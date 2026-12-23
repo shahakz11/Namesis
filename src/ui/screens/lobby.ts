@@ -29,12 +29,9 @@ import {
   X,
 } from "lucide";
 import QRCode from "qrcode";
-import { ROUND_CONSTRAINTS } from "@/engine";
 import type {
   AppRole,
   BotDifficulty,
-  ConstraintId,
-  ConstraintMode,
   GameSettings,
   PeerStatus,
   Player,
@@ -69,13 +66,6 @@ export interface LobbyView {
   element: HTMLElement;
   patch: (room: RoomState, peerStatus: PeerStatus, dbTotalCount: number) => void;
 }
-
-const MODE_LABELS: Readonly<Record<ConstraintMode, string>> = {
-  classic: "קלאסי",
-  spicy: "חריף 🌶️",
-  none: "ללא",
-  custom: "מותאם",
-};
 
 const DIFFICULTY_LABELS: Readonly<Record<BotDifficulty, string>> = {
   easy: "קל",
@@ -599,10 +589,7 @@ export function createLobbyScreen(
   // Track pill button groups for targeted active-state updates
   const roundBtns = new Map<RoundsCount, HTMLButtonElement>();
   const timerBtns = new Map<RoundDurationSec, HTMLButtonElement>();
-  const modeBtns = new Map<ConstraintMode, HTMLButtonElement>();
   const diffBtns = new Map<BotDifficulty, HTMLButtonElement>();
-  let customConstraintRow: HTMLElement | null = null;
-  let customConstraintSelect: HTMLSelectElement | null = null;
   let customDbStatus: HTMLElement | null = null;
   let resetCustomDbBtn: HTMLButtonElement | null = null;
   let playerSettingsSummary: HTMLElement | null = null;
@@ -637,59 +624,6 @@ export function createLobbyScreen(
       timerBtns.set(sec, btn);
       timerGroup.appendChild(btn);
     });
-
-    const modeGroup = el("div", { className: "grid grid-cols-2 sm:grid-cols-4 gap-2" });
-    (["classic", "spicy", "none", "custom"] as const).forEach((mode) => {
-      const btn = el("button", {
-        className: pillClass(initialRoom.settings.constraintMode === mode),
-        text: MODE_LABELS[mode],
-        attrs: { type: "button" },
-        on: { click: () => callbacks.onUpdateSettings({ constraintMode: mode }) },
-      });
-      modeBtns.set(mode, btn);
-      modeGroup.appendChild(btn);
-    });
-
-    customConstraintSelect = el(
-      "select",
-      {
-        id: "sel-constraint",
-        className:
-          "w-full min-h-[44px] rounded-xl bg-slate-950/85 border border-slate-600/80 px-3 text-sm font-bold text-white",
-        on: {
-          change: () => {
-            if (customConstraintSelect) {
-              callbacks.onUpdateSettings({
-                customConstraintId: customConstraintSelect.value as ConstraintId,
-              });
-            }
-          },
-        },
-      },
-      ...ROUND_CONSTRAINTS.map((c) =>
-        el("option", {
-          text: `${c.label} — ${c.description}`,
-          attrs: {
-            value: c.id,
-            selected: c.id === initialRoom.settings.customConstraintId,
-          },
-        }),
-      ),
-    );
-
-    customConstraintRow = el(
-      "div",
-      {
-        className:
-          initialRoom.settings.constraintMode === "custom" ? "space-y-1.5" : "hidden space-y-1.5",
-      },
-      el("label", {
-        className: "block text-xs font-bold text-slate-300",
-        text: "אילוץ לסיבוב הראשון",
-        attrs: { for: "sel-constraint" },
-      }),
-      customConstraintSelect,
-    );
 
     const diffGroup = el("div", { className: "grid grid-cols-3 gap-2" });
     (["easy", "medium", "hard"] as const).forEach((diff) => {
@@ -756,7 +690,7 @@ export function createLobbyScreen(
 
     customDbStatus = el("p", {
       className: "text-xs text-slate-300",
-      text: `מאגר פעיל: ${formatNumber(initialDbTotalCount)} שמות ישראליים`,
+      text: `מאגר הלמ״ס המלא: ${formatNumber(initialDbTotalCount)} שמות ישראליים`,
     });
 
     resetCustomDbBtn = el(
@@ -846,13 +780,6 @@ export function createLobbyScreen(
         el("div", { className: "text-xs font-bold text-slate-300", text: "זמן לסיבוב" }),
         timerGroup,
       ),
-      el(
-        "div",
-        { className: "space-y-1.5" },
-        el("div", { className: "text-xs font-bold text-slate-300", text: "סגנון אילוצים" }),
-        modeGroup,
-      ),
-      customConstraintRow,
       el(
         "div",
         { className: "space-y-1.5" },
@@ -967,25 +894,15 @@ export function createLobbyScreen(
       for (const [sec, btn] of timerBtns) {
         btn.className = pillClass(room.settings.roundDurationSec === sec);
       }
-      for (const [mode, btn] of modeBtns) {
-        btn.className = pillClass(room.settings.constraintMode === mode);
-      }
       for (const [diff, btn] of diffBtns) {
         btn.className = pillClass(room.settings.botDifficulty === diff);
-      }
-
-      if (customConstraintRow) {
-        customConstraintRow.classList.toggle("hidden", room.settings.constraintMode !== "custom");
-      }
-      if (customConstraintSelect && document.activeElement !== customConstraintSelect) {
-        customConstraintSelect.value = room.settings.customConstraintId;
       }
 
       if (customDbStatus) {
         customDbStatus.textContent =
           room.customDbCount > 0
             ? `מאגר פעיל: ${formatNumber(dbTotalCount)} שמות (+${formatNumber(room.customDbCount)} מותאמים)`
-            : `מאגר פעיל: ${formatNumber(dbTotalCount)} שמות ישראליים`;
+            : `מאגר הלמ״ס המלא: ${formatNumber(dbTotalCount)} שמות ישראליים`;
       }
       if (resetCustomDbBtn) {
         resetCustomDbBtn.hidden = room.customDbCount === 0;
@@ -998,7 +915,6 @@ export function createLobbyScreen(
       const pills = [
         `${room.settings.roundsCount} סיבובים`,
         `${room.settings.roundDurationSec} שניות לסיבוב`,
-        `אילוצים: ${MODE_LABELS[room.settings.constraintMode]}`,
       ];
       playerSettingsSummary.replaceChildren(
         ...pills.map((label) =>

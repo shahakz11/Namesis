@@ -101,9 +101,85 @@ export function createBotPlayer(
   };
 }
 
+type BucketedPool = readonly [
+  readonly string[],
+  readonly string[],
+  readonly string[],
+  readonly string[],
+];
+
+interface BotPoolCache {
+  keysRef: readonly string[];
+  byConstraint: Map<ConstraintId, { buckets: BucketedPool; all: readonly string[] }>;
+}
+
+const botPoolCache = new WeakMap<NameDatabase, BotPoolCache>();
+
+function getBucketedPool(
+  db: NameDatabase,
+  constraintId: ConstraintId,
+): { buckets: BucketedPool; all: readonly string[] } {
+  const allKeys = db.getAllKeys();
+  let cache = botPoolCache.get(db);
+  if (!cache || cache.keysRef !== allKeys) {
+    cache = { keysRef: allKeys, byConstraint: new Map() };
+    botPoolCache.set(db, cache);
+  }
+
+  const cached = cache.byConstraint.get(constraintId);
+  if (cached) return cached;
+
+  const constraint = getConstraintById(constraintId);
+  const matching =
+    constraint.id === "none"
+      ? allKeys
+      : allKeys.filter((key) => constraint.matcher(key));
+
+  const buckets: [string[], string[], string[], string[]] = [[], [], [], []];
+  for (const key of matching) {
+    const count = db.getCountForKey(key) ?? 5000;
+    buckets[classifyBucket(count)].push(key);
+  }
+
+  const entry = { buckets: buckets as BucketedPool, all: matching };
+  cache.byConstraint.set(constraintId, entry);
+  return entry;
+}
+
+function pickUniqueFromList(
+  list: readonly string[],
+  pickedUnified: ReadonlySet<string>,
+  rng: () => number,
+): string | null {
+  if (list.length === 0) return null;
+  if (pickedUnified.size === 0) {
+    const idx = Math.floor(rng() * list.length);
+    return list[Math.min(idx, list.length - 1)] ?? list[0]!;
+  }
+
+  // O(1) rejection sampling for fast picks even on 50,000+ name databases
+  const maxAttempts = Math.min(24, list.length * 2);
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    const idx = Math.floor(rng() * list.length);
+    const candidate = list[Math.min(idx, list.length - 1)]!;
+    if (!pickedUnified.has(unifyFinalLetters(candidate))) {
+      return candidate;
+    }
+  }
+
+  // Deterministic fallback when bucket is tiny and almost exhausted
+  const available = list.filter((k) => !pickedUnified.has(unifyFinalLetters(k)));
+  if (available.length === 0) return null;
+  const idx = Math.floor(rng() * available.length);
+  return available[Math.min(idx, available.length - 1)] ?? available[0]!;
+}
+
 /**
  * Picks a constraint-valid Israeli name for a bot using difficulty-weighted
  * rarity tiers while avoiding guesses already chosen by other bots this round.
+ *
+ * Uses cached per-constraint rarity buckets + O(1) rejection sampling so bot
+ * selection remains instant even on full CBS datasets (15,000–50,000+ names).
  */
 export function pickBotGuess(
   constraintId: ConstraintId,
@@ -112,14 +188,9 @@ export function pickBotGuess(
   alreadyPicked: ReadonlySet<string>,
   rng: () => number = Math.random,
 ): string {
-  const allKeys = db.getAllKeys();
-  const constraint = getConstraintById(constraintId);
-  const matching =
-    constraint.id === "none"
-      ? allKeys
-      : allKeys.filter((key) => constraint.matcher(key));
-  if (matching.length === 0) {
-    return allKeys[0] ?? "דוד";
+  const { buckets, all } = getBucketedPool(db, constraintId);
+  if (all.length === 0) {
+    return db.getAllKeys()[0] ?? "דוד";
   }
 
   const pickedUnified = new Set<string>(
@@ -128,41 +199,28 @@ export function pickBotGuess(
     ),
   );
 
-  const uniqueCandidates =
-    pickedUnified.size === 0
-      ? matching
-      : matching.filter((key) => !pickedUnified.has(unifyFinalLetters(key)));
-  const pool = uniqueCandidates.length > 0 ? uniqueCandidates : matching;
-
-  const buckets: [string[], string[], string[], string[]] = [[], [], [], []];
-  for (const key of pool) {
-    const count = db.getCountForKey(key) ?? 5000;
-    buckets[classifyBucket(count)].push(key);
-  }
-
   const targetBucket = sampleBucket(difficulty, rng);
-  let chosenList = buckets[targetBucket];
-
-  if (chosenList.length === 0) {
-    // Walk outward to nearest non-empty bucket (preferring rarer for hard, more common for easy)
-    const stepDirection = difficulty === "hard" ? 1 : -1;
-    for (let distance = 1; distance <= 3; distance++) {
-      const primaryIdx = targetBucket + stepDirection * distance;
-      if (primaryIdx >= 0 && primaryIdx <= 3 && buckets[primaryIdx]!.length > 0) {
-        chosenList = buckets[primaryIdx]!;
-        break;
-      }
-      const secondaryIdx = targetBucket - stepDirection * distance;
-      if (secondaryIdx >= 0 && secondaryIdx <= 3 && buckets[secondaryIdx]!.length > 0) {
-        chosenList = buckets[secondaryIdx]!;
-        break;
-      }
+  const bucketOrder: RarityBucket[] = [targetBucket];
+  const stepDirection = difficulty === "hard" ? 1 : -1;
+  for (let distance = 1; distance <= 3; distance++) {
+    const primaryIdx = targetBucket + stepDirection * distance;
+    if (primaryIdx >= 0 && primaryIdx <= 3) {
+      bucketOrder.push(primaryIdx as RarityBucket);
+    }
+    const secondaryIdx = targetBucket - stepDirection * distance;
+    if (secondaryIdx >= 0 && secondaryIdx <= 3) {
+      bucketOrder.push(secondaryIdx as RarityBucket);
     }
   }
 
-  const finalList = chosenList.length > 0 ? chosenList : pool;
-  const pickIdx = Math.floor(rng() * finalList.length);
-  return finalList[Math.min(pickIdx, finalList.length - 1)] ?? finalList[0]!;
+  for (const bucketIdx of bucketOrder) {
+    const pick = pickUniqueFromList(buckets[bucketIdx], pickedUnified, rng);
+    if (pick !== null) return pick;
+  }
+
+  // All matching names already picked — pick any matching name
+  const fallbackIdx = Math.floor(rng() * all.length);
+  return all[Math.min(fallbackIdx, all.length - 1)] ?? all[0]!;
 }
 
 /**

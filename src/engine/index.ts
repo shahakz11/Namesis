@@ -11,7 +11,10 @@ export {
   normalizeHebrewName,
   unifyFinalLetters,
   lettersOnly,
+  hasInvalidHebrewChars,
   isValidHebrewName,
+  MAX_NAME_LENGTH,
+  MIN_NAME_LETTERS,
 } from "./normalize";
 
 export {

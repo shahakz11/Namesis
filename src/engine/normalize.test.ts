@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { NAMES_DB } from "@/data/namesDb";
+import { NAMES_DB, NAMES_DB_COUNT } from "@/data/namesDb";
 import {
   isValidHebrewName,
   lettersOnly,
@@ -84,9 +84,10 @@ describe("normalize", () => {
       expect(isValidHebrewName("א".repeat(31))).toBe(false);
     });
 
-    it("validates every single one of the 1,233 entries in NAMES_DB", () => {
+    it("validates every single entry in NAMES_DB", () => {
       const keys = Object.keys(NAMES_DB);
-      expect(keys.length).toBe(1233);
+      expect(keys.length).toBe(NAMES_DB_COUNT);
+      expect(keys.length).toBeGreaterThanOrEqual(19734);
       const invalid = keys.filter((k) => !isValidHebrewName(k));
       expect(invalid).toEqual([]);
     });

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { NAMES_DB_COUNT } from "@/data/namesDb";
 import { createRoomState } from "@/engine";
 import type { Player, RoomState, RoundResult } from "@/types";
 import {
@@ -220,7 +221,7 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
     room.roundResults[1] = results;
 
     // Lobby check
-    const lobby = createLobbyScreen(room, "host", null, "ready", "https://namesis.app/", "מארח", 1233, {
+    const lobby = createLobbyScreen(room, "host", null, "ready", "https://namesis.app/", "מארח", NAMES_DB_COUNT, {
       onUpdateSettings: vi.fn(),
       onToggleHostPlays: vi.fn(),
       onHostNicknameChange: vi.fn(),
@@ -237,6 +238,11 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
     // Only the QR <img> should exist in lobby, never an injected xss <img>
     expect(root.querySelectorAll("img").length).toBe(1);
     expect(root.textContent).toContain(xssNick);
+    // Lobby must NOT contain "סגנון אילוצים" or custom constraint dropdown
+    expect(root.textContent).not.toContain("סגנון אילוצים");
+    expect(root.querySelector("#sel-constraint")).toBeNull();
+    expect(root.textContent).toContain("מאגר הלמ״ס המלא");
+    expect(root.textContent).toContain(NAMES_DB_COUNT.toLocaleString("he-IL"));
 
     // Results check (also verifies neutral `0` points, NOT `+0`, and rarityBonus breakdown)
     const resultsView = createResultsScreen(room, "host", null, new Map(), {
@@ -306,6 +312,87 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
     expect(inputAfter?.value).toBe("עתל");
     expect(root.querySelector("#timer-seconds")?.textContent).toBe("5");
     expect(root.querySelector("#submitted-counter")?.textContent).toContain("1 מתוך 2");
+  });
+
+  it("shows NO live typing valid/exists feedback pill on #inp-guess and only validates basic Hebrew syntax on submit", () => {
+    const onSubmitGuess = vi.fn();
+    const room = createRoomState("NOLIV", { hostPlays: true, roundDurationSec: 30 });
+    room.phase = "input";
+    room.constraint = "starts_alef";
+    room.roundRemainingMs = 30000;
+    room.players["p1"] = makePlayer({ id: "p1", nickname: "אני", isHost: true });
+
+    const inputView = createInputScreen(room, "host", "p1", {
+      onSubmitGuess,
+      onFinishRoundEarly: vi.fn(),
+      onKickPlayer: vi.fn(),
+    });
+    root.appendChild(inputView.element);
+
+    // No live validation pill exists in DOM
+    expect(root.querySelector("#live-validation-pill")).toBeNull();
+    expect(root.textContent).not.toContain("עומד באילוץ");
+    expect(root.textContent).not.toContain("שם תקין");
+
+    const inputEl = root.querySelector<HTMLInputElement>("#inp-guess")!;
+    const submitBtn = root.querySelector<HTMLButtonElement>("#btn-submit-guess")!;
+    const form = submitBtn.closest("form")!;
+
+    // Typing a valid or invalid name produces ZERO live feedback badges
+    for (const sample of ["אברהם", "דוד", "שםלאקיים", "David"]) {
+      inputEl.value = sample;
+      inputEl.dispatchEvent(new Event("input", { bubbles: true }));
+      expect(root.querySelector("#live-validation-pill")).toBeNull();
+      expect(root.textContent).not.toContain("עומד באילוץ");
+      expect(root.textContent).not.toContain("שם תקין");
+      const errEl = root.querySelector<HTMLElement>("#submit-error-msg");
+      expect(errEl?.hidden).toBe(true);
+    }
+
+    // Submitting empty string shows simple submit-time error
+    inputEl.value = "   ";
+    form.dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
+    expect(onSubmitGuess).not.toHaveBeenCalled();
+    expect(root.querySelector<HTMLElement>("#submit-error-msg")?.hidden).toBe(false);
+
+    // Submitting non-Hebrew characters shows simple submit-time error
+    inputEl.value = "David123";
+    form.dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
+    expect(onSubmitGuess).not.toHaveBeenCalled();
+    expect(root.querySelector<HTMLElement>("#submit-error-msg")?.textContent).toContain("אותיות בעברית בלבד");
+
+    // Editing clears the submit-time error without showing any live valid badge
+    inputEl.value = "דוד";
+    inputEl.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(root.querySelector<HTMLElement>("#submit-error-msg")?.hidden).toBe(true);
+
+    // Submitting a Hebrew name (even if it does not match starts_alef) is allowed client-side (zero spoiler!)
+    form.dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
+    expect(onSubmitGuess).toHaveBeenCalledWith("דוד");
+  });
+
+  it("hides constraint mode in both Host and Player lobby views and renders dynamic CBS DB count on Home", () => {
+    const dispose = mountNamesisApp(root);
+    expect(root.textContent).toContain("מאגר הלמ״ס המלא");
+    expect(root.textContent).toContain(NAMES_DB_COUNT.toLocaleString("he-IL"));
+    dispose();
+
+    const room = createRoomState("PLAYR", { hostPlays: false });
+    const playerLobby = createLobbyScreen(room, "player", "p2", "ready", "https://namesis.app/", "מארח", NAMES_DB_COUNT, {
+      onUpdateSettings: vi.fn(),
+      onToggleHostPlays: vi.fn(),
+      onHostNicknameChange: vi.fn(),
+      onAddBot: vi.fn(),
+      onKickPlayer: vi.fn(),
+      onStartGame: vi.fn(),
+      onBaseUrlChange: vi.fn(),
+      onUploadCustomDb: vi.fn(),
+      onResetCustomDb: vi.fn(),
+      onNotify: vi.fn(),
+    });
+    root.replaceChildren(playerLobby.element);
+    expect(root.textContent).not.toContain("סגנון אילוצים");
+    expect(root.textContent).not.toContain("אילוצים:");
   });
 
   it("opens accessible How-to-Play and Exit modals with ARIA roles, Escape close, and focus restore", () => {

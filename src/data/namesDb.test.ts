@@ -17,24 +17,41 @@ import {
   sanitizeRoomCode,
 } from "@/types";
 
-describe("NAMES_DB & UNISEX_NAMES integrity", () => {
-  it("contains all 1,233 Israeli Hebrew names with positive counts", () => {
-    const keys = Object.keys(NAMES_DB);
-    expect(keys.length).toBe(1233);
-    expect(NAMES_DB_COUNT).toBe(1233);
-    expect(NAMES_DB_META.count).toBe(1233);
+import { isValidHebrewName } from "@/engine/normalize";
 
+describe("NAMES_DB & UNISEX_NAMES integrity", () => {
+  it("contains the full official CBS 1949-2024 Israeli first-names dataset with positive integer counts", () => {
+    const keys = Object.keys(NAMES_DB);
+    expect(keys.length).toBe(NAMES_DB_COUNT);
+    expect(NAMES_DB_META.count).toBe(NAMES_DB_COUNT);
+    expect(keys.length).toBeGreaterThanOrEqual(19000);
+
+    let minCount = Infinity;
+    let maxCount = 0;
     for (const [name, count] of Object.entries(NAMES_DB)) {
       expect(name.length).toBeGreaterThanOrEqual(2);
-      expect(Number.isFinite(count)).toBe(true);
-      expect(count).toBeGreaterThan(0);
+      expect(isValidHebrewName(name)).toBe(true);
+      expect(Number.isInteger(count)).toBe(true);
+      expect(count).toBeGreaterThanOrEqual(1);
+      if (count < minCount) minCount = count;
+      if (count > maxCount) maxCount = count;
     }
+
+    expect(minCount).toBe(NAMES_DB_META.minCount);
+    expect(maxCount).toBe(NAMES_DB_META.maxCount);
+
+    // Well-known Israeli names have realistic CBS population totals
+    expect(NAMES_DB["מוחמד"]).toBeGreaterThan(100000);
+    expect(NAMES_DB["יוסף"]).toBeGreaterThan(80000);
+    expect(NAMES_DB["דוד"]).toBeGreaterThan(80000);
+    expect(NAMES_DB["נועה"]).toBeGreaterThan(40000);
+    expect(NAMES_DB["תמר"]).toBeGreaterThan(40000);
   });
 
-  it("contains all 116 expanded unisex names verified present in NAMES_DB", () => {
-    expect(UNISEX_NAMES.size).toBe(116);
-    expect(UNISEX_NAMES_COUNT).toBe(116);
-    expect(NAMES_DB_META.unisexCount).toBe(116);
+  it("contains all CBS-verified unisex names present in NAMES_DB", () => {
+    expect(UNISEX_NAMES.size).toBe(UNISEX_NAMES_COUNT);
+    expect(NAMES_DB_META.unisexCount).toBe(UNISEX_NAMES_COUNT);
+    expect(UNISEX_NAMES.size).toBeGreaterThanOrEqual(100);
 
     for (const name of UNISEX_NAMES) {
       expect(NAMES_DB[name]).toBeGreaterThan(0);

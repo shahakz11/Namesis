@@ -90,4 +90,37 @@ describe("bots", () => {
       }
     }
   });
+
+  it("performs fast O(1) cached selection on large 20,000-name CBS datasets", () => {
+    const letters = "אבגדהוזחטיכלמנסעפצקרשת";
+    const largeEntries: Record<string, number> = {};
+    let idx = 0;
+    outer: for (let a = 0; a < letters.length; a++) {
+      for (let b = 0; b < letters.length; b++) {
+        for (let c = 0; c < letters.length; c++) {
+          for (let d = 0; d < 2; d++) {
+            const name = `${letters[a]}${letters[b]}${letters[c]}${letters[(a + b + c + d) % letters.length]}`;
+            largeEntries[name] = ((idx * 37) % 25000) + 5;
+            idx += 1;
+            if (idx >= 20000) break outer;
+          }
+        }
+      }
+    }
+
+    const largeDb = createNameDatabase(largeEntries);
+    expect(largeDb.getCount()).toBe(20000);
+
+    // Warm cache + measure 60 consecutive picks across bots
+    const start = performance.now();
+    const picked = new Set<string>();
+    for (let i = 0; i < 60; i++) {
+      const guess = pickBotGuess("starts_alef", "hard", largeDb, picked);
+      expect(matchesConstraint(guess, "starts_alef")).toBe(true);
+      expect(picked.has(guess)).toBe(false);
+      picked.add(guess);
+    }
+    const elapsedMs = performance.now() - start;
+    expect(elapsedMs).toBeLessThan(500);
+  });
 });

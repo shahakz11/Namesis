@@ -21,7 +21,7 @@ import {
 } from "./normalize";
 
 /**
- * Final-letter-unified index of the 116 verified unisex Israeli names.
+ * Final-letter-unified index of the 333 CBS-verified unisex Israeli names.
  * Used exclusively by the `unisex` matcher during server-side scoring
  * and bot selection (never invoked by `validateLiveInput`).
  */
@@ -35,6 +35,10 @@ function matchesUnisex(norm: string): boolean {
   if (norm.includes(" ")) {
     const hyphenated = norm.replace(/ /g, "-");
     if (UNISEX_FUZZY_SET.has(unifyFinalLetters(hyphenated))) return true;
+  }
+  if (norm.includes("-")) {
+    const spaced = norm.replace(/-/g, " ");
+    if (UNISEX_FUZZY_SET.has(unifyFinalLetters(spaced))) return true;
   }
   return false;
 }

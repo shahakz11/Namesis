@@ -12,10 +12,10 @@
 
 - **Real-Time P2P Multiplayer + Local Multi-Tab:** Host-authoritative WebRTC syncing (`PeerJS`) with reconnection support, secret-guess wire privacy during input, and instant same-browser multi-tab sync (`BroadcastChannel`).
 - **1-Click Solo Mode & Host-Also-Plays:** Launch **Solo vs. Smart Bots** (`שחק/י לבד מול בוטים`) straight from Home with 6 Hebrew bot personas and selectable difficulty (`easy` / `medium` / `hard`), or toggle **Host-Also-Plays** (`המארח גם משחק`) in any Lobby.
-- **Configurable Lobby Settings:** Choose **3 / 5 / 7 rounds** (default `5`), **20s / 30s / 45s** round timers (default `30s`), and constraint styles (**Classic**, **Spicy**, **None**, or **Custom**).
-- **18 Verified Hebrew Round Constraints:** Includes `ללא הגבלה` (no constraint) plus 10 Classic and 7 Spicy constraints (starting letters, length, endings, 116 verified unisex names, final letters, repeated/unique letters, `אל`/`יה`, and more), with spoiler-free live client-side hints.
-- **Israeli CBS Dataset + Live Fallback:** Ships offline-ready with **1,233** Israeli first names, 2.5-second timeout fallback lookup against `data.gov.il`, and hardened custom CBS `.csv` / `.json` upload.
-- **Hebrew-First Normalization:** Strips nikud, normalizes maqaf/dashes/quotes, matches final letters (`ך ם ן ף ץ`), and resolves space-separated compound names (`בת שבע` → `בת-שבע`).
+- **Configurable Lobby Settings:** Choose **3 / 5 / 7 rounds** (default `5`), **20s / 30s / 45s** round timers (default `30s`), and bot difficulty (`קל` / `בינוני` / `קשוח`).
+- **Automatic Fun Round Constraints:** Round 1 starts with an open warm-up (`ללא הגבלה`), followed by automatic non-repeating Hebrew constraints (starting letters, length, endings, **333** CBS-verified unisex names, and more) with zero spoilers while typing.
+- **Full Israeli CBS Dataset + Live Fallback:** Ships offline-ready with **19,734** official Israeli CBS (`למ"ס`, 2025/391) first names, 2.5-second timeout fallback lookup against `data.gov.il`, and hardened custom CBS `.csv` / `.json` upload.
+- **Hebrew-First Normalization:** Strips nikud, normalizes maqaf/dashes/quotes, matches final letters (`ך ם ן ף ץ`), and resolves compound names bidirectionally (`בת-שבע` ↔ `בת שבע`, `טל יה` ↔ `טל-יה`).
 - **Dramatic Party Presentation & Audio:** 3-second pre-round constraint countdown, staggered results reveal with logarithmic rarity bars, duplicate collision callouts, confetti podium with 3 game highlights, WhatsApp-ready share summary, and 9 synthesized Web Audio SFX cues (with persistent mute toggle).
 - **Bundled, Zero-CDN & PWA Ready:** All JS/CSS dependencies bundled via Vite + Tailwind CSS v4 (zero external JS CDNs), vector & raster PWA icons, Hebrew RTL Web App Manifest, and OpenGraph social cards.
 
@@ -25,7 +25,7 @@
 
 1. **Create a Room or Play Solo:** Click **יצירת משחק חדש (מארח)** to host on a shared screen (and optionally enable **המארח גם משחק** to play from the same device), or click **שחק/י לבד מול בוטים** to start immediately with smart bots.
 2. **Join from Phones (Players):** Scan the QR code, open the copied invite link (`?room=XXXXX`), or enter the 5-character room code and a nickname.
-3. **Configure & Start:** Pick rounds (`3 / 5 / 7`), timer (`20s / 30s / 45s`), constraint mode (`קלאסי / חריף / ללא / מותאם`), and bot difficulty (`קל / בינוני / קשוח`), then press **התחל משחק**.
+3. **Configure & Start:** Pick rounds (`3 / 5 / 7`), timer (`20s / 30s / 45s`), and bot difficulty (`קל / בינוני / קשוח`), then press **התחל משחק**.
 4. **Pick the Rarest Valid Name:** After a 3-second constraint preview countdown, submit a real Israeli first name that matches the round's constraint and belongs to as few people in Israel as possible — without duplicating another player's choice!
 5. **Scoring (Competition Ranking `1, 1, 3, 4` on ties):**
    - **1st rarest valid name:** `100` pts

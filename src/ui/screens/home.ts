@@ -263,7 +263,7 @@ export function createHomeScreen(
       },
       icon(Sparkles, "w-4 h-4 text-amber-300"),
       el("span", {
-        text: `משחק מסיבות בזמן אמת • ${formatNumber(dbCount)} שמות ישראליים`,
+        text: `מאגר הלמ״ס המלא • ${formatNumber(dbCount)} שמות ישראליים`,
       }),
     ),
     el("h1", {

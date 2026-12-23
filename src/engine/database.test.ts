@@ -13,34 +13,39 @@ describe("database", () => {
   });
 
   describe("local lookup resolution order", () => {
-    it("resolves exact normalized names, nikud, maqaf, space-to-hyphen, and final-letter variants", () => {
+    it("resolves exact normalized names, nikud, maqaf, bidirectional space<->hyphen, and final-letter variants", () => {
       const db = createNameDatabase();
 
-      // Exact + nikud
+      // Exact + nikud (official CBS 2025/391 count for דוד = 97,354)
       const exact = db.lookup("דָּוִד");
       expect(exact).toEqual({
         found: true,
         canonical: "דוד",
-        count: 94200,
+        count: 97354,
         source: "local_db",
       });
 
-      // Space-to-hyphen fallback ("בת שבע" -> "בת-שבע")
-      const spaceToHyphen = db.lookup("בת שבע");
-      expect(spaceToHyphen.found).toBe(true);
-      expect(spaceToHyphen.canonical).toBe("בת-שבע");
-      expect(spaceToHyphen.count).toBeGreaterThan(0);
+      // Bidirectional hyphen-to-space fallback ("בת-שבע" & "בת־שבע" -> CBS "בת שבע")
+      const hyphenToSpace = db.lookup("בת-שבע");
+      expect(hyphenToSpace.found).toBe(true);
+      expect(hyphenToSpace.canonical).toBe("בת שבע");
+      expect(hyphenToSpace.count).toBeGreaterThan(0);
 
-      // Maqaf normalization
       const maqaf = db.lookup("בת־שבע");
       expect(maqaf.found).toBe(true);
-      expect(maqaf.canonical).toBe("בת-שבע");
+      expect(maqaf.canonical).toBe("בת שבע");
 
-      // Final-letter unified lookup ("אברהמ" -> "אברהם")
+      // Bidirectional space-to-hyphen fallback ("טל יה" -> CBS "טל-יה")
+      const spaceToHyphen = db.lookup("טל יה");
+      expect(spaceToHyphen.found).toBe(true);
+      expect(spaceToHyphen.canonical).toBe("טל-יה");
+      expect(spaceToHyphen.count).toBeGreaterThan(0);
+
+      // Final-letter unified lookup ("אברהמ" -> "אברהם", CBS count = 70,978)
       const fuzzy = db.lookup("אברהמ");
       expect(fuzzy.found).toBe(true);
       expect(fuzzy.canonical).toBe("אברהם");
-      expect(fuzzy.count).toBe(74300);
+      expect(fuzzy.count).toBe(70978);
 
       // Keeps hyphenated vs. joined distinct registered names separate
       const talia = db.lookup("טליה");

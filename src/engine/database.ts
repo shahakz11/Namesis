@@ -34,8 +34,10 @@ const KNOWN_NAME_COLUMNS: readonly string[] = [
 const KNOWN_COUNT_COLUMNS: readonly string[] = [
   'סה"כ',
   "סה״כ",
+  "סהכ",
   "סך הכל",
   "סך הכול",
+  "סך_הכל",
   "total",
   "count",
   "population",
@@ -412,7 +414,9 @@ function findMatchingCkanRecord(
       if (
         unifyFinalLetters(normPreferred) === targetFuzzy ||
         (normPreferred.includes(" ") &&
-          unifyFinalLetters(normPreferred.replace(/ /g, "-")) === targetFuzzy)
+          unifyFinalLetters(normPreferred.replace(/ /g, "-")) === targetFuzzy) ||
+        (normPreferred.includes("-") &&
+          unifyFinalLetters(normPreferred.replace(/-/g, " ")) === targetFuzzy)
       ) {
         matchedName = normPreferred;
       }
@@ -428,7 +432,9 @@ function findMatchingCkanRecord(
         if (
           unifyFinalLetters(normVal) === targetFuzzy ||
           (normVal.includes(" ") &&
-            unifyFinalLetters(normVal.replace(/ /g, "-")) === targetFuzzy)
+            unifyFinalLetters(normVal.replace(/ /g, "-")) === targetFuzzy) ||
+          (normVal.includes("-") &&
+            unifyFinalLetters(normVal.replace(/-/g, " ")) === targetFuzzy)
         ) {
           matchedName = normVal;
           break;
@@ -515,16 +521,26 @@ export function createNameDatabase(
       };
     }
 
-    // 2. Space-to-hyphen fallback (e.g. "בת שבע" -> "בת-שבע")
+    // 2. Bidirectional space <-> hyphen fallback (e.g. "טל יה" -> "טל-יה", "בת-שבע" -> "בת שבע")
     if (norm.includes(" ")) {
-      const hyphenated = norm.replace(/ /g, "-");
-      const hyphenExact = exactIndex.get(hyphenated);
+      const hyphenExact = exactIndex.get(norm.replace(/ /g, "-"));
       if (hyphenExact) {
         return {
           found: true,
           canonical: hyphenExact.canonical,
           count: hyphenExact.count,
           source: hyphenExact.source,
+        };
+      }
+    }
+    if (norm.includes("-")) {
+      const spacedExact = exactIndex.get(norm.replace(/-/g, " "));
+      if (spacedExact) {
+        return {
+          found: true,
+          canonical: spacedExact.canonical,
+          count: spacedExact.count,
+          source: spacedExact.source,
         };
       }
     }
@@ -540,7 +556,7 @@ export function createNameDatabase(
       };
     }
 
-    // 4. Space-to-hyphen + final-letter unified lookup
+    // 4. Bidirectional space <-> hyphen + final-letter unified lookup
     if (norm.includes(" ")) {
       const hyphenFuzzy = fuzzyIndex.get(unifyFinalLetters(norm.replace(/ /g, "-")));
       if (hyphenFuzzy) {
@@ -549,6 +565,17 @@ export function createNameDatabase(
           canonical: hyphenFuzzy.canonical,
           count: hyphenFuzzy.count,
           source: hyphenFuzzy.source,
+        };
+      }
+    }
+    if (norm.includes("-")) {
+      const spacedFuzzy = fuzzyIndex.get(unifyFinalLetters(norm.replace(/-/g, " ")));
+      if (spacedFuzzy) {
+        return {
+          found: true,
+          canonical: spacedFuzzy.canonical,
+          count: spacedFuzzy.count,
+          source: spacedFuzzy.source,
         };
       }
     }
@@ -625,7 +652,14 @@ export function createNameDatabase(
         source: "data_gov_il",
       };
       remoteEntries.set(entry.canonical, entry);
-      rebuildIndexes();
+      if (!customEntries.has(entry.canonical)) {
+        const isNewKey = !exactIndex.has(entry.canonical);
+        exactIndex.set(entry.canonical, entry);
+        fuzzyIndex.set(unifyFinalLetters(entry.canonical), entry);
+        if (isNewKey) {
+          cachedKeys = Object.freeze([...cachedKeys, entry.canonical]);
+        }
+      }
 
       return {
         found: true,
