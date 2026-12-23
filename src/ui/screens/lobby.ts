@@ -184,11 +184,12 @@ export function createLobbyScreen(
   // QR Container
   const qrImg = el("img", {
     id: "lobby-qr-img",
-    className: "w-[168px] h-[168px] rounded-2xl bg-white p-2 shadow-lg hidden",
+    className: "w-[168px] h-[168px] rounded-2xl bg-white p-2 shadow-lg",
     attrs: {
       alt: `קוד QR להצטרפות לחדר ${initialRoom.code}`,
       width: "168",
       height: "168",
+      hidden: true,
     },
   });
 
@@ -207,8 +208,8 @@ export function createLobbyScreen(
     {
       id: "qr-local-warning",
       className:
-        "hidden rounded-2xl border border-amber-400/40 bg-amber-500/12 px-3.5 py-2.5 text-xs text-amber-100 flex items-start gap-2 text-start leading-relaxed",
-      attrs: { role: "note" },
+        "rounded-2xl border border-amber-400/40 bg-amber-500/12 px-3.5 py-2.5 text-xs text-amber-100 flex items-start gap-2 text-start leading-relaxed",
+      attrs: { role: "note", hidden: true },
     },
     icon(AlertTriangle, "w-4 h-4 text-amber-300 shrink-0 mt-0.5"),
     el("span", {
@@ -219,11 +220,11 @@ export function createLobbyScreen(
   const refreshQr = (roomCode: string, baseUrl: string): void => {
     const inviteUrl = buildInviteUrl(baseUrl, roomCode);
     const localWarn = isLocalOrUnreachableOrigin(baseUrl);
-    localOriginWarning.classList.toggle("hidden", !localWarn);
+    localOriginWarning.hidden = !localWarn;
 
     if (!inviteUrl) {
-      qrImg.classList.add("hidden");
-      qrPlaceholder.classList.remove("hidden");
+      qrImg.hidden = true;
+      qrPlaceholder.hidden = false;
       lastQrInviteUrl = "";
       return;
     }
@@ -240,12 +241,12 @@ export function createLobbyScreen(
       .then((dataUrl) => {
         if (lastQrInviteUrl !== inviteUrl) return;
         qrImg.src = dataUrl;
-        qrImg.classList.remove("hidden");
-        qrPlaceholder.classList.add("hidden");
+        qrImg.hidden = false;
+        qrPlaceholder.hidden = true;
       })
       .catch(() => {
-        qrImg.classList.add("hidden");
-        qrPlaceholder.classList.remove("hidden");
+        qrImg.hidden = true;
+        qrPlaceholder.hidden = false;
       });
   };
 
@@ -762,8 +763,8 @@ export function createLobbyScreen(
       "button",
       {
         className:
-          "hidden min-h-[44px] px-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600/70 text-xs font-bold text-slate-200 inline-flex items-center gap-1.5",
-        attrs: { type: "button" },
+          "min-h-[44px] px-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600/70 text-xs font-bold text-slate-200 inline-flex items-center gap-1.5",
+        attrs: { type: "button", hidden: true },
         on: { click: () => callbacks.onResetCustomDb() },
       },
       icon(RotateCcw, "w-3.5 h-3.5"),
@@ -987,12 +988,12 @@ export function createLobbyScreen(
             : `מאגר פעיל: ${formatNumber(dbTotalCount)} שמות ישראליים`;
       }
       if (resetCustomDbBtn) {
-        resetCustomDbBtn.classList.toggle("hidden", room.customDbCount === 0);
+        resetCustomDbBtn.hidden = room.customDbCount === 0;
       }
 
       const canStart = connectedCount >= 2;
       startBtn.disabled = !canStart;
-      startHelper.classList.toggle("hidden", canStart);
+      startHelper.hidden = canStart;
     } else if (playerSettingsSummary) {
       const pills = [
         `${room.settings.roundsCount} סיבובים`,

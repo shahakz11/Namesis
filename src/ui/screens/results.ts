@@ -337,7 +337,7 @@ export function createResultsScreen(
     }
     timers.length = 0;
     revealComplete = true;
-    skipBtn.classList.add("hidden");
+    skipBtn.hidden = true;
     duplicateBanner?.classList.add("reveal-card-visible");
     for (const { card, result } of cardByPlayerId.values()) {
       card.classList.add("reveal-card-visible");
@@ -393,7 +393,7 @@ export function createResultsScreen(
 
           if (idx === validCommonToRare.length - 1) {
             revealComplete = true;
-            skipBtn.classList.add("hidden");
+            skipBtn.hidden = true;
           }
         }, delay),
       );
@@ -404,7 +404,7 @@ export function createResultsScreen(
       timers.push(
         window.setTimeout(() => {
           revealComplete = true;
-          skipBtn.classList.add("hidden");
+          skipBtn.hidden = true;
         }, delay),
       );
     }

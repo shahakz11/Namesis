@@ -34,6 +34,10 @@
     outline: 2px solid #fbbf24;
     outline-offset: 2px;
   }
+
+  [hidden] {
+    display: none !important;
+  }
 }
 
 /* Subtle animated party aurora layer */

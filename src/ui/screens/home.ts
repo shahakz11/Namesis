@@ -52,12 +52,8 @@ export function createHomeScreen(
     className:
       "min-h-[44px] px-3 rounded-xl text-xs font-bold text-amber-300 hover:text-amber-200 hover:bg-amber-400/10 transition",
     text: "החלף חדר",
-    attrs: { type: "button" },
+    attrs: { type: "button", hidden: !deepLinked },
   });
-
-  if (!deepLinked) {
-    clearRoomBtn.classList.add("hidden");
-  }
 
   const roomInput = el("input", {
     id: "inp-room",
@@ -99,7 +95,7 @@ export function createHomeScreen(
     deepLinked = false;
     roomInput.value = "";
     joinHeading.textContent = "הצטרפות לחדר קיים";
-    clearRoomBtn.classList.add("hidden");
+    clearRoomBtn.hidden = true;
     roomFieldWrapper.className = "space-y-1.5";
     callbacks.onClearDeepLink();
     roomInput.focus();
@@ -122,10 +118,11 @@ export function createHomeScreen(
   const errorBanner = el("div", {
     id: "home-error-banner",
     className:
-      "hidden rounded-2xl border border-rose-400/45 bg-rose-500/15 px-3.5 py-2.5 text-sm font-semibold text-rose-200",
+      "rounded-2xl border border-rose-400/45 bg-rose-500/15 px-3.5 py-2.5 text-sm font-semibold text-rose-200",
     attrs: {
       role: "alert",
       "aria-live": "assertive",
+      hidden: true,
     },
   });
 
@@ -133,7 +130,7 @@ export function createHomeScreen(
   const joinBtnIcon = el("span", { className: "inline-flex" }, icon(LogIn, "w-5 h-5"));
   const joinBtnSpinner = el(
     "span",
-    { className: "hidden inline-flex" },
+    { className: "inline-flex", attrs: { hidden: true } },
     icon(Loader2, "w-5 h-5 animate-spin"),
   );
 
@@ -293,23 +290,12 @@ export function createHomeScreen(
 
   const updateJoinStatus = (isJoining: boolean, errorMessage: string): void => {
     joinBtn.disabled = isJoining;
-    if (isJoining) {
-      joinBtnIcon.classList.add("hidden");
-      joinBtnSpinner.classList.remove("hidden");
-      joinBtnLabel.textContent = "מתחבר למארח...";
-    } else {
-      joinBtnIcon.classList.remove("hidden");
-      joinBtnSpinner.classList.add("hidden");
-      joinBtnLabel.textContent = "הצטרפות למשחק";
-    }
+    joinBtnIcon.hidden = isJoining;
+    joinBtnSpinner.hidden = !isJoining;
+    joinBtnLabel.textContent = isJoining ? "מתחבר למארח..." : "הצטרפות למשחק";
 
-    if (errorMessage) {
-      errorBanner.textContent = errorMessage;
-      errorBanner.classList.remove("hidden");
-    } else {
-      errorBanner.textContent = "";
-      errorBanner.classList.add("hidden");
-    }
+    errorBanner.textContent = errorMessage;
+    errorBanner.hidden = !errorMessage;
   };
 
   updateJoinStatus(initial.isJoining, initial.errorMessage);

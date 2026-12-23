@@ -344,8 +344,8 @@ export function createInputScreen(
     {
       id: "finalizing-banner",
       className:
-        "hidden w-full rounded-2xl border border-amber-400/45 bg-amber-500/15 px-4 py-3 text-sm font-bold text-amber-200 flex items-center justify-center gap-2.5",
-      attrs: { role: "status", "aria-live": "polite" },
+        "w-full rounded-2xl border border-amber-400/45 bg-amber-500/15 px-4 py-3 text-sm font-bold text-amber-200 flex items-center justify-center gap-2.5",
+      attrs: { role: "status", "aria-live": "polite", hidden: true },
     },
     icon(Loader2, "w-4 h-4 animate-spin text-amber-300"),
     el("span", { text: "בודק שמות במאגר הלמ״ס ומחשב נקודות..." }),
@@ -475,7 +475,7 @@ export function createInputScreen(
     chipsGrid.replaceChildren(frag);
 
     const isFinalizing = room.phase === "finalizing";
-    finalizingBanner.classList.toggle("hidden", !isFinalizing);
+    finalizingBanner.hidden = !isFinalizing;
     if (isFinalizing && guessInput) {
       guessInput.disabled = true;
     }

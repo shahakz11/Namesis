@@ -2,7 +2,7 @@
 
 ![Namesis Social Preview](public/og-image.png)
 
-**Namesis** is a real-time Hebrew (RTL) multiplayer party game built around Israeli first-name rarity data. One host opens the game on a shared screen (TV, laptop, or projector), and players join straight from their phones via QR code or a 5-character room code — no app install or login required.
+**Namesis** is a real-time Hebrew (RTL) multiplayer party game built around Israeli first-name rarity data. Host a room on a shared screen (TV, laptop, or projector) while friends join from their phones via QR code or a 5-character room code — or jump straight into **Solo vs. Smart Bots** with one click. No app install or login required.
 
 > **משחק מסיבות בזמן אמת • בחרו את השם הישראלי הכי נדיר!**
 
@@ -10,27 +10,31 @@
 
 ## Features
 
-- **Real-Time P2P Multiplayer:** Instant host-to-phone room syncing over WebRTC (`PeerJS`), with local multi-tab sync (`BroadcastChannel`) and built-in demo bots for solo testing.
-- **QR Code & Shareable Room Links:** Hosts display a scannable QR code (`?room=XXXXX`) and 5-character code so friends join in seconds.
-- **Israeli CBS Names Dataset + Live Fallback:** Ships with an offline Israeli first-names frequency database, live fallback lookup against Israel's open data portal (`data.gov.il`), and optional custom CBS `.csv` / `.json` dataset upload.
-- **Dynamic Round Constraints:** 3 fast-paced 30-second rounds featuring twists such as starting letter (`א׳`, `מ׳`, `ש׳`), unisex names, or short names (up to 3 letters).
-- **Hebrew-First Normalization:** Strips nikud, normalizes quotes/hyphens, and matches final letters (`ך ם ן ף ץ`).
-- **PWA & Social Sharing Ready:** Includes vector & raster app icons, Web App Manifest (`he` / `rtl`), and OpenGraph preview cards for WhatsApp, Telegram, and X.
+- **Real-Time P2P Multiplayer + Local Multi-Tab:** Host-authoritative WebRTC syncing (`PeerJS`) with reconnection support, secret-guess wire privacy during input, and instant same-browser multi-tab sync (`BroadcastChannel`).
+- **1-Click Solo Mode & Host-Also-Plays:** Launch **Solo vs. Smart Bots** (`שחק/י לבד מול בוטים`) straight from Home with 6 Hebrew bot personas and selectable difficulty (`easy` / `medium` / `hard`), or toggle **Host-Also-Plays** (`המארח גם משחק`) in any Lobby.
+- **Configurable Lobby Settings:** Choose **3 / 5 / 7 rounds** (default `5`), **20s / 30s / 45s** round timers (default `30s`), and constraint styles (**Classic**, **Spicy**, **None**, or **Custom**).
+- **18 Verified Hebrew Round Constraints:** Includes `ללא הגבלה` (no constraint) plus 10 Classic and 7 Spicy constraints (starting letters, length, endings, 116 verified unisex names, final letters, repeated/unique letters, `אל`/`יה`, and more), with spoiler-free live client-side hints.
+- **Israeli CBS Dataset + Live Fallback:** Ships offline-ready with **1,233** Israeli first names, 2.5-second timeout fallback lookup against `data.gov.il`, and hardened custom CBS `.csv` / `.json` upload.
+- **Hebrew-First Normalization:** Strips nikud, normalizes maqaf/dashes/quotes, matches final letters (`ך ם ן ף ץ`), and resolves space-separated compound names (`בת שבע` → `בת-שבע`).
+- **Dramatic Party Presentation & Audio:** 3-second pre-round constraint countdown, staggered results reveal with logarithmic rarity bars, duplicate collision callouts, confetti podium with 3 game highlights, WhatsApp-ready share summary, and 9 synthesized Web Audio SFX cues (with persistent mute toggle).
+- **Bundled, Zero-CDN & PWA Ready:** All JS/CSS dependencies bundled via Vite + Tailwind CSS v4 (zero external JS CDNs), vector & raster PWA icons, Hebrew RTL Web App Manifest, and OpenGraph social cards.
 
 ---
 
 ## How to Play
 
-1. **Create a Room (Host):** Click **יצירת משחק חדש (מארח)** to open the lobby on a shared screen.
-2. **Join from Phones (Players):** Scan the QR code or enter the 5-character room code and choose a nickname. (Hosts can also add 3 demo bots or switch to the local player view to try it solo.)
-3. **Pick the Rarest Valid Name:** Each of the **3 rounds** lasts **30 seconds** and has a round constraint. Submit a real Israeli first name that matches the constraint and is shared by as few people in Israel as possible.
-4. **Scoring:**
-   - **1st rarest valid name:** `+100` pts
-   - **2nd rarest:** `+70` pts
-   - **3rd rarest:** `+50` pts
-   - **4th+ valid name:** `+25` pts
+1. **Create a Room or Play Solo:** Click **יצירת משחק חדש (מארח)** to host on a shared screen (and optionally enable **המארח גם משחק** to play from the same device), or click **שחק/י לבד מול בוטים** to start immediately with smart bots.
+2. **Join from Phones (Players):** Scan the QR code, open the copied invite link (`?room=XXXXX`), or enter the 5-character room code and a nickname.
+3. **Configure & Start:** Pick rounds (`3 / 5 / 7`), timer (`20s / 30s / 45s`), constraint mode (`קלאסי / חריף / ללא / מותאם`), and bot difficulty (`קל / בינוני / קשוח`), then press **התחל משחק**.
+4. **Pick the Rarest Valid Name:** After a 3-second constraint preview countdown, submit a real Israeli first name that matches the round's constraint and belongs to as few people in Israel as possible — without duplicating another player's choice!
+5. **Scoring (Competition Ranking `1, 1, 3, 4` on ties):**
+   - **1st rarest valid name:** `100` pts
+   - **2nd rarest:** `70` pts
+   - **3rd rarest:** `50` pts
+   - **4th+ valid name:** `25` pts
+   - **Ultra-Rare Bonus (`< 100` people in Israel):** `+15 💎` pts
    - **Duplicate name, not in registry, wrong constraint, or no submission:** `0` pts
-5. **Podium:** After 3 rounds, celebrate the winners on the confetti podium alongside the **rarest name found in the entire game**.
+6. **Podium & Highlights:** Celebrate the top 3 on the confetti podium alongside the **Rarest Name 💎**, **Most Common Blunder 😅**, and **Most Consistent 🎯** awards, then share the WhatsApp-ready summary or play again instantly in the same room.
 
 ---
 
@@ -46,11 +50,17 @@ npm install
 npm run dev
 ```
 
-### Testing & Production Build
+### Typecheck, Testing & Production Build
 
 ```bash
-# Run automated unit tests
+# Run strict TypeScript typecheck
+npm run typecheck
+
+# Run automated unit tests (Vitest)
 npm test
+
+# Watch mode for unit tests
+npm run test:watch
 
 # Build optimized production bundle to dist/
 npm run build

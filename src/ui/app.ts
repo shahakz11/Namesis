@@ -99,7 +99,10 @@ function generatePlayerId(): string {
 function getInitialRoomCodeFromUrl(): string {
   try {
     const params = new URLSearchParams(window.location.search);
-    const raw = params.get("room") ?? "";
+    const raw = (params.get("room") ?? "").trim();
+    if (!/^[A-Za-z0-9]{4,6}$/.test(raw)) {
+      return "";
+    }
     const clean = sanitizeRoomCode(raw);
     return isValidRoomCode(clean) ? clean : "";
   } catch {
@@ -192,16 +195,19 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     {
       id: "btn-exit-room",
       className:
-        "hidden min-h-[44px] px-3 rounded-xl glass-pill hover:bg-slate-800/90 text-slate-100 text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 transition",
-      attrs: { type: "button", "aria-label": "יציאה מהחדר" },
+        "min-h-[44px] min-w-[44px] px-2.5 sm:px-3 rounded-xl glass-pill hover:bg-slate-800/90 text-slate-100 text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition",
+      attrs: { type: "button", "aria-label": "יציאה מהחדר", hidden: true },
     },
-    icon(ArrowRight, "w-4 h-4"),
+    icon(ArrowRight, "w-4 h-4 shrink-0"),
     el("span", { text: "יציאה" }),
   );
 
   const headerBrand = el(
     "div",
-    { className: "hidden items-center gap-2" },
+    {
+      className: "hidden sm:flex items-center gap-2 shrink-0",
+      attrs: { hidden: true },
+    },
     el("span", {
       className: "brand-wordmark text-xl font-black tracking-tight",
       text: "Namesis",
@@ -211,8 +217,13 @@ export function mountNamesisApp(root: HTMLElement): () => void {
 
   const headerRoomPill = el("span", {
     className:
-      "hidden px-2.5 py-1 rounded-lg bg-amber-400/15 border border-amber-400/35 text-amber-200 text-xs font-black tracking-widest",
-    attrs: { dir: "ltr" },
+      "px-2.5 py-1 rounded-lg bg-amber-400/15 border border-amber-400/35 text-amber-200 text-xs font-black tracking-widest whitespace-nowrap shrink-0",
+    attrs: { dir: "ltr", hidden: true },
+  });
+
+  const helpBtnLabel = el("span", {
+    className: "whitespace-nowrap",
+    text: "איך משחקים?",
   });
 
   const helpBtn = el(
@@ -220,7 +231,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     {
       id: "btn-how-to-play",
       className:
-        "min-h-[44px] px-3.5 rounded-xl glass-pill hover:bg-slate-800/90 text-slate-100 text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 transition",
+        "min-h-[44px] min-w-[44px] px-3 sm:px-3.5 rounded-xl glass-pill hover:bg-slate-800/90 text-slate-100 text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition",
       attrs: { type: "button", "aria-label": "איך משחקים?" },
       on: {
         click: () => {
@@ -234,14 +245,14 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         },
       },
     },
-    icon(HelpCircle, "w-4 h-4 text-amber-300"),
-    el("span", { text: "איך משחקים?" }),
+    icon(HelpCircle, "w-4 h-4 text-amber-300 shrink-0"),
+    helpBtnLabel,
   );
 
   const muteBtn = el("button", {
     id: "btn-mute",
     className:
-      "min-h-[44px] min-w-[44px] rounded-xl glass-pill hover:bg-slate-800/90 text-slate-100 inline-flex items-center justify-center transition",
+      "min-h-[44px] min-w-[44px] rounded-xl glass-pill hover:bg-slate-800/90 text-slate-100 inline-flex items-center justify-center shrink-0 transition",
     attrs: { type: "button" },
   });
 
@@ -283,10 +294,14 @@ export function mountNamesisApp(root: HTMLElement): () => void {
 
   const syncHeaderChrome = (): void => {
     const inRoom = screen === "room" && room !== null;
-    backBtn.classList.toggle("hidden", !inRoom);
-    headerBrand.classList.toggle("hidden", !inRoom);
-    headerBrand.classList.toggle("flex", inRoom);
-    headerRoomPill.classList.toggle("hidden", !inRoom);
+    backBtn.hidden = !inRoom;
+    headerBrand.hidden = !inRoom;
+    headerRoomPill.hidden = !inRoom;
+    // Keep "איך משחקים?" label visible on Home (plenty of space) and icon-only on <sm inside a room so 390px mobile never clips #btn-mute
+    helpBtnLabel.className = inRoom ? "hidden sm:inline whitespace-nowrap" : "whitespace-nowrap";
+    helpBtn.className = inRoom
+      ? "min-h-[44px] min-w-[44px] px-2.5 sm:px-3.5 rounded-xl glass-pill hover:bg-slate-800/90 text-slate-100 text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition"
+      : "min-h-[44px] min-w-[44px] px-3.5 rounded-xl glass-pill hover:bg-slate-800/90 text-slate-100 text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition";
     if (inRoom && room) {
       headerRoomPill.textContent = room.code;
     }
@@ -1008,8 +1023,9 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     homeError = "";
     mountedView?.home?.updateJoinStatus(true, "");
 
-    const isRejoin = Boolean(savedSession && sanitizeRoomCode(savedSession.roomCode) === code);
-    const playerId = isRejoin && savedSession ? savedSession.playerId : generatePlayerId();
+    const latestSession = loadPlayerSession();
+    const isRejoin = Boolean(latestSession && sanitizeRoomCode(latestSession.roomCode) === code);
+    const playerId = isRejoin && latestSession ? latestSession.playerId : generatePlayerId();
     localPlayerId = playerId;
     role = "player";
     peerStatus = "connecting";

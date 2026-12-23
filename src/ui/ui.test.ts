@@ -113,20 +113,60 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
     sessionStorage.clear();
   });
 
-  it("sanitizes malicious ?room= query param without injecting HTML", () => {
+  it("rejects malicious ?room= query param without injecting HTML or fake deep-link", () => {
     window.history.replaceState({}, "", "/?room=%3Cimg%20src=x%20onerror=alert(1)%3E");
     const dispose = mountNamesisApp(root);
 
     expect(root.querySelector("img")).toBeNull();
     expect(root.querySelector("script")).toBeNull();
+    expect(root.textContent).not.toContain("IMGSRC");
+    expect(root.textContent).toContain("הצטרפות לחדר קיים");
 
     const roomInput = root.querySelector<HTMLInputElement>("#inp-room");
     expect(roomInput).not.toBeNull();
-    // Sanitized room code contains only uppercase alphanumeric chars (no angle brackets)
-    expect(roomInput?.value).not.toContain("<");
-    expect(roomInput?.value).not.toContain(">");
+    expect(roomInput?.value).toBe("");
+
+    // Exit button MUST be hidden on Home screen (native hidden attr beats Tailwind v4 inline-flex)
+    const exitBtn = root.querySelector<HTMLButtonElement>("#btn-exit-room");
+    expect(exitBtn?.hidden).toBe(true);
 
     dispose();
+  });
+
+  it("hides #btn-skip-reveal via native hidden attribute after clicking skip", () => {
+    const room = createRoomState("SKIP1", { hostPlays: false });
+    room.players["p1"] = makePlayer({ id: "p1", nickname: "יעל", score: 100 });
+    room.roundResults[1] = [
+      {
+        playerId: "p1",
+        nickname: "יעל",
+        submittedName: "עתליה",
+        canonicalName: "עתליה",
+        count: 885,
+        status: "valid",
+        rank: 1,
+        basePoints: 100,
+        rarityBonus: 0,
+        points: 100,
+        rarityTier: "very_rare",
+        rarityPct: 41,
+        source: "local_db",
+      },
+    ];
+
+    const resultsView = createResultsScreen(room, "host", null, new Map(), {
+      onNextRound: vi.fn(),
+      onPlayCue: vi.fn(),
+    });
+    root.replaceChildren(resultsView.element);
+
+    const skipBtn = root.querySelector<HTMLButtonElement>("#btn-skip-reveal");
+    expect(skipBtn).not.toBeNull();
+    expect(skipBtn?.hidden).toBe(false);
+    skipBtn!.click();
+    expect(skipBtn?.hidden).toBe(true);
+
+    resultsView.dispose();
   });
 
   it("renders untrusted nicknames and guesses safely via textContent across Lobby, Results & Podium", () => {
@@ -302,9 +342,12 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
     const dispose = mountNamesisApp(root);
 
     // 1-click Solo Quick Play from Home
+    const exitBtn = root.querySelector<HTMLButtonElement>("#btn-exit-room");
+    expect(exitBtn?.hidden).toBe(true);
     const soloBtn = root.querySelector<HTMLButtonElement>("#btn-solo-quick-play");
     expect(soloBtn).not.toBeNull();
     soloBtn!.click();
+    expect(exitBtn?.hidden).toBe(false);
 
     // Lobby mounted with 1 host player + 3 bots = 4 players
     expect(root.querySelectorAll("#player-list > li").length).toBe(4);
