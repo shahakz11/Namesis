@@ -56,7 +56,7 @@ HOME ──► LOBBY ──► COUNTDOWN (3s) ──► INPUT (20/30/45s) ──
     - Ready: `חיבור חי לטלפונים פעיל` (emerald dot)
     - Offline / PeerJS unavailable: `מצב מקומי (אותו מכשיר / בוטים)` (slate/amber dot — never blocks local or solo play!)
   - Large Room Code (`dir="ltr"`, `tracking-[0.2em]`, `text-5xl`) + **Copy Code** button.
-  - **QR Code** (rendered locally via bundled QR library, high-contrast black on white, 168×168px) encoding `${origin}${pathname}?room=${code}` (with collapsible/advanced URL override only when running on non-public origins like `file://` or preview sandboxes).
+  - **QR Code** (rendered locally via bundled QR library, high-contrast black on white, 168×168px) encoding `${origin}${pathname}?room=${code}` automatically from the current site origin.
   - **Copy Invite Link (`העתק קישור להזמנה`)** button + **Share Link (`שתף קישור`)** button (uses `navigator.share` when supported, falls back to clipboard + toast `הקישור הועתק! שלחו לחברים בוואטסאפ`).
 - **Right / Bottom Panel — Players & Configurable Room Settings:**
   - **Players Roster (`שחקנים בחדר (N)`):**
@@ -70,7 +70,6 @@ HOME ──► LOBBY ──► COUNTDOWN (3s) ──► INPUT (20/30/45s) ──
       - Bot Difficulty segmented control (visible when bots exist or always in settings): `קל` / `בינוני` / `קשוח`.
   - **Room Settings Panel (Host only; visible read-only summary badges for joining players!):**
     - See **Section 3** for full settings specification.
-    - Optional CBS CSV/JSON dataset upload tucked cleanly inside a collapsible `אפשרויות מתקדמות` accordion so the Lobby stays clean and uncluttered.
   - **Start CTA (Host only):**
     - `התחל משחק` — disabled until `players.length >= 2`, with helper text `נדרשים לפחות 2 שחקנים כדי להתחיל`.
   - **Player Waiting Banner (Non-host):**

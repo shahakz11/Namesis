@@ -236,6 +236,27 @@
   transition: width 650ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
+/* Winner Name Insights Card */
+.insights-card {
+  border-color: rgba(251, 191, 36, 0.32);
+  box-shadow:
+    0 24px 55px -22px rgba(76, 29, 149, 0.58),
+    0 0 0 1px rgba(251, 191, 36, 0.14),
+    inset 0 1px 0 rgba(255, 255, 255, 0.14);
+}
+
+.insights-bar-segment {
+  transition: width 550ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.insights-chart-line {
+  filter: drop-shadow(0 0 6px rgba(251, 191, 36, 0.35));
+}
+
+.insights-peak-halo {
+  filter: drop-shadow(0 0 6px rgba(251, 191, 36, 0.45));
+}
+
 /* Accessible reduced-motion safeguard */
 @media (prefers-reduced-motion: reduce) {
   .namesis-aurora::before,

@@ -1,0 +1,715 @@
+/**
+ * Winner Name Insights Spotlight Card (`#winner-insights-card`).
+ *
+ * Displays rich official CBS (למ"ס) demographic & historical popularity insights
+ * for the round's winning name(s):
+ * - Header with trophy/chart icon, winning name, total Israelis badge, and Peak Year pill
+ * - Tied-winner pill switcher (>= 44px touch targets) when multiple names tie for Rank 1
+ * - Gender split horizontal bar (בנים / בנות) with percentages & formatted counts
+ * - Population sector split horizontal bar & legend chips (יהודים / מוסלמים / נוצרים ערבים / דרוזים)
+ * - Chronological (1949-2024) inline SVG area + smooth polyline + data points trend chart (`dir="ltr"`)
+ *   built 100% with `document.createElementNS` (ZERO raw `innerHTML` XSS!)
+ * - Friendly CBS privacy-suppression fallback when all decade counts are 0
+ */
+
+import { BarChart3, Sparkles, TrendingUp, Trophy, Users } from "lucide";
+import {
+  loadNameInsights,
+  type NameInsights,
+  type NameInsightsDecade,
+} from "../../data/nameInsights";
+import { el, formatNumber, icon } from "../dom";
+
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+let chartUidCounter = 0;
+
+export interface WinnerNameCandidate {
+  name: string;
+  playerNames: readonly string[];
+}
+
+export interface WinnerInsightsCardOptions {
+  winners: readonly WinnerNameCandidate[];
+  loader?: (rawName: string) => Promise<NameInsights | null>;
+}
+
+export interface WinnerInsightsCardHandle {
+  element: HTMLElement;
+  dispose: () => void;
+}
+
+interface SectorMeta {
+  key: keyof NameInsights["sectors"];
+  label: string;
+  barClass: string;
+  dotClass: string;
+  chipClass: string;
+}
+
+const SECTOR_META: readonly SectorMeta[] = [
+  {
+    key: "jewish",
+    label: "יהודים",
+    barClass: "bg-indigo-400",
+    dotClass: "bg-indigo-400",
+    chipClass: "border-indigo-400/35 bg-indigo-500/15 text-indigo-100",
+  },
+  {
+    key: "muslim",
+    label: "מוסלמים",
+    barClass: "bg-emerald-400",
+    dotClass: "bg-emerald-400",
+    chipClass: "border-emerald-400/35 bg-emerald-500/15 text-emerald-100",
+  },
+  {
+    key: "christian",
+    label: "נוצרים ערבים",
+    barClass: "bg-amber-400",
+    dotClass: "bg-amber-400",
+    chipClass: "border-amber-400/35 bg-amber-500/15 text-amber-100",
+  },
+  {
+    key: "druze",
+    label: "דרוזים",
+    barClass: "bg-violet-400",
+    dotClass: "bg-violet-400",
+    chipClass: "border-violet-400/35 bg-violet-500/15 text-violet-100",
+  },
+];
+
+function svgEl<K extends keyof SVGElementTagNameMap>(
+  tag: K,
+  attrs: Record<string, string | number> = {},
+  text?: string,
+): SVGElementTagNameMap[K] {
+  const node = document.createElementNS(SVG_NS, tag);
+  for (const [key, value] of Object.entries(attrs)) {
+    node.setAttribute(key, String(value));
+  }
+  if (text !== undefined) {
+    node.textContent = text;
+  }
+  return node;
+}
+
+function formatSharePct(part: number, total: number): string {
+  if (total <= 0 || part <= 0) return "0%";
+  const raw = (part / total) * 100;
+  if (raw < 1) return "<1%";
+  return `${Math.round(raw)}%`;
+}
+
+/**
+ * Builds a smooth cubic Bezier SVG path through a list of points using
+ * Catmull-Rom-to-Bezier tangents clamped cleanly to avoid overshooting below the baseline.
+ */
+function buildSmoothLinePath(
+  points: readonly { x: number; y: number }[],
+  minY: number,
+  maxY: number,
+): string {
+  const first = points[0];
+  if (!first) return "";
+  if (points.length === 1) {
+    return `M ${first.x.toFixed(1)} ${first.y.toFixed(1)}`;
+  }
+
+  const clampY = (y: number): number => Math.max(minY, Math.min(maxY, y));
+  let d = `M ${first.x.toFixed(1)} ${first.y.toFixed(1)}`;
+
+  for (let i = 0; i < points.length - 1; i += 1) {
+    const p1 = points[i];
+    const p2 = points[i + 1];
+    if (!p1 || !p2) continue;
+    const p0 = points[Math.max(0, i - 1)] ?? p1;
+    const p3 = points[Math.min(points.length - 1, i + 2)] ?? p2;
+
+    const cp1x = p1.x + (p2.x - p0.x) / 6;
+    const cp1y = clampY(p1.y + (p2.y - p0.y) / 6);
+    const cp2x = p2.x - (p3.x - p1.x) / 6;
+    const cp2y = clampY(p2.y - (p3.y - p1.y) / 6);
+
+    d += ` C ${cp1x.toFixed(1)} ${cp1y.toFixed(1)}, ${cp2x.toFixed(1)} ${cp2y.toFixed(1)}, ${p2.x.toFixed(1)} ${p2.y.toFixed(1)}`;
+  }
+
+  return d;
+}
+
+function buildTrendChart(
+  decades: readonly NameInsightsDecade[],
+  name: string,
+): HTMLElement {
+  const maxCount = decades.reduce((acc, d) => Math.max(acc, d.count), 0);
+
+  if (decades.length === 0 || maxCount <= 0) {
+    return el(
+      "div",
+      {
+        className:
+          "rounded-2xl border border-slate-700/70 bg-slate-950/60 px-4 py-4 text-center text-xs sm:text-sm text-slate-300 leading-relaxed",
+        dataset: { insightsEmptyTrend: "true" },
+      },
+      "שם נדיר במיוחד — הלמ״ס אינה מפרסמת פירוט שנתי לשמות עם פחות מ-5 לידות בשנה",
+    );
+  }
+
+  chartUidCounter += 1;
+  const uid = chartUidCounter;
+  const areaGradId = `insights-area-grad-${uid}`;
+  const lineGradId = `insights-line-grad-${uid}`;
+
+  const width = 360;
+  const height = 160;
+  const padLeft = 22;
+  const padRight = 22;
+  const padTop = 30;
+  const plotBottom = 124;
+  const plotHeight = plotBottom - padTop;
+  const plotWidth = width - padLeft - padRight;
+
+  const stepX = decades.length > 1 ? plotWidth / (decades.length - 1) : 0;
+
+  let peakIndex = 0;
+  let peakDecadeCount = decades[0]?.count ?? 0;
+  for (let i = 1; i < decades.length; i += 1) {
+    const entry = decades[i];
+    if (entry && entry.count > peakDecadeCount) {
+      peakIndex = i;
+      peakDecadeCount = entry.count;
+    }
+  }
+
+  const points = decades.map((d, idx) => {
+    const x = decades.length === 1 ? width / 2 : padLeft + idx * stepX;
+    const ratio = maxCount > 0 ? d.count / maxCount : 0;
+    const y = plotBottom - ratio * plotHeight;
+    return { x, y, decade: d };
+  });
+
+  const svg = svgEl("svg", {
+    viewBox: `0 0 ${width} ${height}`,
+    class: "insights-chart-svg w-full h-auto block",
+    role: "img",
+    "aria-label": `גרף פופולריות לאורך השנים 1949 עד 2024 עבור ${name}`,
+  });
+
+  // Gradients
+  const defs = svgEl("defs");
+
+  const areaGrad = svgEl("linearGradient", {
+    id: areaGradId,
+    x1: "0",
+    y1: "0",
+    x2: "0",
+    y2: "1",
+  });
+  areaGrad.append(
+    svgEl("stop", { offset: "0%", "stop-color": "#fbbf24", "stop-opacity": "0.38" }),
+    svgEl("stop", { offset: "55%", "stop-color": "#a78bfa", "stop-opacity": "0.18" }),
+    svgEl("stop", { offset: "100%", "stop-color": "#a78bfa", "stop-opacity": "0.0" }),
+  );
+
+  const lineGrad = svgEl("linearGradient", {
+    id: lineGradId,
+    x1: "0",
+    y1: "0",
+    x2: "1",
+    y2: "0",
+  });
+  lineGrad.append(
+    svgEl("stop", { offset: "0%", "stop-color": "#a78bfa" }),
+    svgEl("stop", { offset: "50%", "stop-color": "#f472b6" }),
+    svgEl("stop", { offset: "100%", "stop-color": "#fbbf24" }),
+  );
+
+  defs.append(areaGrad, lineGrad);
+  svg.appendChild(defs);
+
+  // Subtle horizontal gridlines (100%, 50%, baseline 0%)
+  for (const frac of [0, 0.5, 1]) {
+    const gy = plotBottom - frac * plotHeight;
+    svg.appendChild(
+      svgEl("line", {
+        x1: padLeft,
+        y1: gy.toFixed(1),
+        x2: width - padRight,
+        y2: gy.toFixed(1),
+        stroke: frac === 0 ? "rgba(148, 163, 184, 0.28)" : "rgba(148, 163, 184, 0.14)",
+        "stroke-width": "1",
+        "stroke-dasharray": frac === 0 ? "none" : "3 4",
+      }),
+    );
+  }
+
+  // Smooth curve + area fill
+  const linePathD = buildSmoothLinePath(points, padTop, plotBottom);
+  const firstPt = points[0];
+  const lastPt = points[points.length - 1];
+  if (firstPt && lastPt) {
+    const areaPathD = `${linePathD} L ${lastPt.x.toFixed(1)} ${plotBottom.toFixed(1)} L ${firstPt.x.toFixed(1)} ${plotBottom.toFixed(1)} Z`;
+
+    svg.appendChild(
+      svgEl("path", {
+        d: areaPathD,
+        fill: `url(#${areaGradId})`,
+        class: "insights-chart-area",
+      }),
+    );
+  }
+
+  svg.appendChild(
+    svgEl("path", {
+      d: linePathD,
+      fill: "none",
+      stroke: `url(#${lineGradId})`,
+      "stroke-width": "2.75",
+      "stroke-linecap": "round",
+      "stroke-linejoin": "round",
+      class: "insights-chart-line",
+    }),
+  );
+
+  // Data points & X-axis decade labels
+  points.forEach((pt, idx) => {
+    const isPeak = idx === peakIndex;
+
+    if (isPeak) {
+      svg.appendChild(
+        svgEl("circle", {
+          cx: pt.x.toFixed(1),
+          cy: pt.y.toFixed(1),
+          r: "8.5",
+          fill: "rgba(251, 191, 36, 0.22)",
+          class: "insights-peak-halo",
+        }),
+      );
+    }
+
+    const dot = svgEl("circle", {
+      cx: pt.x.toFixed(1),
+      cy: pt.y.toFixed(1),
+      r: isPeak ? "4.6" : "3.2",
+      fill: isPeak ? "#fbbf24" : "#e2e8f0",
+      stroke: isPeak ? "#0f172a" : "#6366f1",
+      "stroke-width": isPeak ? "2" : "1.5",
+      "data-decade-point": pt.decade.shortLabel,
+    });
+    dot.appendChild(
+      svgEl("title", {}, `${pt.decade.label}: ${formatNumber(pt.decade.count)}`),
+    );
+    svg.appendChild(dot);
+
+    if (isPeak) {
+      const labelX = Math.max(34, Math.min(width - 34, pt.x));
+      const labelY = Math.max(15, pt.y - 12);
+      svg.appendChild(
+        svgEl(
+          "text",
+          {
+            x: labelX.toFixed(1),
+            y: labelY.toFixed(1),
+            "text-anchor": "middle",
+            fill: "#fde68a",
+            "font-size": "11",
+            "font-weight": "800",
+            "data-peak-decade-label": "true",
+          },
+          formatNumber(pt.decade.count),
+        ),
+      );
+    }
+
+    svg.appendChild(
+      svgEl(
+        "text",
+        {
+          x: pt.x.toFixed(1),
+          y: String(height - 12),
+          "text-anchor": "middle",
+          fill: isPeak ? "#fde68a" : "#94a3b8",
+          "font-size": "10",
+          "font-weight": isPeak ? "800" : "600",
+        },
+        pt.decade.shortLabel,
+      ),
+    );
+  });
+
+  return el(
+    "div",
+    {
+      className:
+        "rounded-2xl border border-slate-700/60 bg-slate-950/65 px-2.5 pt-2 pb-1.5 w-full overflow-hidden",
+      attrs: { dir: "ltr" },
+    },
+    svg,
+  );
+}
+
+/**
+ * Renders the full demographic & historical insights body for a single `NameInsights` record.
+ * Exported for direct unit testing as well as internal use by `createWinnerInsightsCard`.
+ */
+export function buildNameInsightsBody(insights: NameInsights): HTMLElement {
+  const genderTotal = insights.gender.male + insights.gender.female;
+  const malePct =
+    genderTotal > 0 ? Math.round((insights.gender.male / genderTotal) * 100) : 0;
+  const femalePct = genderTotal > 0 ? 100 - malePct : 0;
+
+  const maleWidth =
+    genderTotal > 0 ? (insights.gender.male / genderTotal) * 100 : 0;
+  const femaleWidth =
+    genderTotal > 0 ? (insights.gender.female / genderTotal) * 100 : 0;
+
+  // Header Badges (Total Israelis + Peak Year)
+  const badgesRow = el(
+    "div",
+    { className: "flex flex-wrap items-center gap-2" },
+    el(
+      "span",
+      {
+        className:
+          "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-emerald-400/35 bg-emerald-500/15 text-emerald-100 text-xs font-bold",
+        dataset: { insightsTotalBadge: "true" },
+      },
+      icon(Users, "w-3.5 h-3.5 text-emerald-300 shrink-0"),
+      el("span", { text: `${formatNumber(insights.total)} אנשים בישראל` }),
+    ),
+    insights.peakYear !== null
+      ? el(
+          "span",
+          {
+            className:
+              "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-amber-400/40 bg-amber-500/15 text-amber-100 text-xs font-bold",
+            dataset: { insightsPeakYear: String(insights.peakYear) },
+          },
+          icon(Sparkles, "w-3.5 h-3.5 text-amber-300 shrink-0"),
+          el("span", {
+            text: `שיא פופולריות: ${insights.peakYear} (${formatNumber(insights.peakYearCount)})`,
+          }),
+        )
+      : null,
+  );
+
+  // Gender Split Section
+  const genderSection = el(
+    "div",
+    { className: "space-y-2" },
+    el("div", {
+      className: "text-xs font-bold text-slate-300",
+      text: "פיצול זכר / נקבה",
+    }),
+    el(
+      "div",
+      {
+        className:
+          "w-full h-3 rounded-full bg-slate-950/85 border border-slate-700/60 overflow-hidden flex",
+        attrs: {
+          role: "img",
+          "aria-label": `פיצול מגדרי: בנים ${malePct} אחוז, בנות ${femalePct} אחוז`,
+        },
+      },
+      insights.gender.male > 0
+        ? el("div", {
+            className: "insights-bar-segment h-full bg-sky-400",
+            attrs: { style: `width: ${maleWidth.toFixed(2)}%` },
+            dataset: { genderSegment: "male" },
+          })
+        : null,
+      insights.gender.female > 0
+        ? el("div", {
+            className: "insights-bar-segment h-full bg-pink-400",
+            attrs: { style: `width: ${femaleWidth.toFixed(2)}%` },
+            dataset: { genderSegment: "female" },
+          })
+        : null,
+    ),
+    el(
+      "div",
+      { className: "flex items-center justify-between gap-2 text-xs flex-wrap" },
+      el(
+        "span",
+        { className: "inline-flex items-center gap-1.5 font-bold text-sky-200" },
+        el("span", { className: "w-2.5 h-2.5 rounded-full bg-sky-400 shrink-0" }),
+        el("span", {
+          text: `בנים ${malePct}% (${formatNumber(insights.gender.male)})`,
+        }),
+      ),
+      el(
+        "span",
+        { className: "inline-flex items-center gap-1.5 font-bold text-pink-200" },
+        el("span", { className: "w-2.5 h-2.5 rounded-full bg-pink-400 shrink-0" }),
+        el("span", {
+          text: `בנות ${femalePct}% (${formatNumber(insights.gender.female)})`,
+        }),
+      ),
+    ),
+  );
+
+  // Population / Sector Split Section
+  const sectorTotal =
+    insights.sectors.jewish +
+    insights.sectors.muslim +
+    insights.sectors.christian +
+    insights.sectors.druze;
+
+  const activeSectors = SECTOR_META.map((meta) => ({
+    meta,
+    count: insights.sectors[meta.key],
+  })).filter((entry) => entry.count > 0);
+
+  const sectorSection =
+    activeSectors.length > 0
+      ? el(
+          "div",
+          { className: "space-y-2" },
+          el("div", {
+            className: "text-xs font-bold text-slate-300",
+            text: "פיצול לפי אוכלוסייה",
+          }),
+          el(
+            "div",
+            {
+              className:
+                "w-full h-3 rounded-full bg-slate-950/85 border border-slate-700/60 overflow-hidden flex gap-[1px]",
+            },
+            ...activeSectors.map(({ meta, count }) => {
+              const pct = sectorTotal > 0 ? (count / sectorTotal) * 100 : 0;
+              return el("div", {
+                className: `insights-bar-segment h-full ${meta.barClass}`,
+                attrs: { style: `width: ${pct.toFixed(2)}%` },
+                dataset: { sectorSegment: meta.key },
+              });
+            }),
+          ),
+          el(
+            "div",
+            { className: "flex flex-wrap items-center gap-1.5" },
+            ...activeSectors.map(({ meta, count }) =>
+              el(
+                "span",
+                {
+                  className: `inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-xs font-bold ${meta.chipClass}`,
+                  dataset: { sectorChip: meta.key },
+                },
+                el("span", {
+                  className: `w-2 h-2 rounded-full shrink-0 ${meta.dotClass}`,
+                }),
+                el("span", {
+                  text: `${meta.label} ${formatSharePct(count, sectorTotal)} (${formatNumber(count)})`,
+                }),
+              ),
+            ),
+          ),
+        )
+      : null;
+
+  // Historical Popularity Chart Section
+  const trendSection = el(
+    "div",
+    { className: "space-y-2" },
+    el(
+      "div",
+      { className: "flex items-center justify-between gap-2 flex-wrap" },
+      el(
+        "div",
+        { className: "inline-flex items-center gap-1.5 text-xs font-bold text-slate-300" },
+        icon(TrendingUp, "w-3.5 h-3.5 text-amber-300 shrink-0"),
+        el("span", { text: "גרף פופולריות לאורך השנים (1949–2024)" }),
+      ),
+      el("span", {
+        className: "text-[11px] font-semibold text-slate-400",
+        text: "מקור: למ״ס (1949–2024)",
+      }),
+    ),
+    buildTrendChart(insights.decades, insights.name),
+  );
+
+  return el(
+    "div",
+    { className: "space-y-4 min-w-0", dataset: { insightsLoaded: "true" } },
+    badgesRow,
+    genderSection,
+    sectorSection,
+    trendSection,
+  );
+}
+
+/**
+ * Creates the async-loading `#winner-insights-card` component for the Results screen.
+ * Supports tied winning names with >=44px pill buttons and guards against stale async
+ * responses via a monotonic render token + `dispose()`.
+ */
+export function createWinnerInsightsCard(
+  options: WinnerInsightsCardOptions,
+): WinnerInsightsCardHandle {
+  const { winners, loader = loadNameInsights } = options;
+  let disposed = false;
+  let renderToken = 0;
+  let selectedIndex = 0;
+
+  const headingTitle = el("h2", {
+    className: "text-base sm:text-lg font-black text-white break-words min-w-0",
+    text: winners[0] ? `מאחורי השם המנצח: ${winners[0].name}` : "מאחורי השם המנצח",
+  });
+
+  const headerRow = el(
+    "div",
+    { className: "flex items-center gap-2.5 min-w-0" },
+    el(
+      "span",
+      {
+        className:
+          "w-9 h-9 rounded-xl bg-amber-400/20 border border-amber-400/40 text-amber-300 flex items-center justify-center shrink-0",
+        attrs: { "aria-hidden": "true" },
+      },
+      icon(Trophy, "w-4 h-4"),
+    ),
+    el(
+      "div",
+      { className: "min-w-0 flex-1" },
+      headingTitle,
+      el(
+        "div",
+        {
+          className:
+            "inline-flex items-center gap-1 text-[11px] font-bold text-indigo-200/90",
+        },
+        icon(BarChart3, "w-3 h-3 text-indigo-300 shrink-0"),
+        el("span", { text: "נתוני הלמ״ס הרשמיים" }),
+      ),
+    ),
+  );
+
+  const switcherButtons: HTMLButtonElement[] = [];
+  const switcherRow =
+    winners.length > 1
+      ? el(
+          "div",
+          {
+            className: "flex flex-wrap items-center gap-2",
+            attrs: { role: "group", "aria-label": "בחירת שם מנצח להצגת נתונים" },
+          },
+          ...winners.map((candidate, idx) => {
+            const btn = el("button", {
+              className: "",
+              text: candidate.name,
+              attrs: {
+                type: "button",
+                "aria-pressed": String(idx === 0),
+              },
+              dataset: { winnerSwitchIndex: String(idx) },
+              on: {
+                click: () => {
+                  if (idx === selectedIndex) return;
+                  selectedIndex = idx;
+                  syncSwitcherStyles();
+                  void loadCandidate(idx);
+                },
+              },
+            });
+            switcherButtons.push(btn);
+            return btn;
+          }),
+        )
+      : null;
+
+  const syncSwitcherStyles = (): void => {
+    switcherButtons.forEach((btn, idx) => {
+      const active = idx === selectedIndex;
+      btn.setAttribute("aria-pressed", String(active));
+      btn.className = active
+        ? "min-h-[44px] px-3.5 rounded-xl bg-amber-400 text-slate-950 border border-amber-300 font-black text-sm shadow transition"
+        : "min-h-[44px] px-3.5 rounded-xl bg-slate-900/75 hover:bg-slate-800 text-slate-200 border border-slate-700/80 font-bold text-sm transition";
+    });
+  };
+  syncSwitcherStyles();
+
+  const bodySlot = el("div", { className: "min-w-0" });
+
+  const card = el(
+    "section",
+    {
+      id: "winner-insights-card",
+      className:
+        "insights-card glass-card-highlight rounded-3xl p-4 sm:p-5 space-y-4 overflow-hidden",
+      attrs: { "aria-live": "polite" },
+    },
+    headerRow,
+    switcherRow,
+    bodySlot,
+  );
+
+  const renderLoading = (): void => {
+    bodySlot.replaceChildren(
+      el(
+        "div",
+        {
+          className:
+            "rounded-2xl bg-slate-900/55 border border-slate-700/50 px-4 py-4 text-xs font-bold text-slate-300 animate-pulse",
+        },
+        "טוען נתוני למ״ס על השם המנצח...",
+      ),
+    );
+  };
+
+  const loadCandidate = async (idx: number): Promise<void> => {
+    const candidate = winners[idx];
+    if (!candidate) {
+      card.hidden = true;
+      return;
+    }
+
+    renderToken += 1;
+    const myToken = renderToken;
+    headingTitle.textContent = `מאחורי השם המנצח: ${candidate.name}`;
+    card.hidden = false;
+    renderLoading();
+
+    let insights: NameInsights | null = null;
+    try {
+      insights = await loader(candidate.name);
+    } catch {
+      insights = null;
+    }
+
+    if (disposed || myToken !== renderToken) return;
+
+    if (!insights) {
+      if (winners.length <= 1) {
+        card.hidden = true;
+        bodySlot.replaceChildren();
+      } else {
+        bodySlot.replaceChildren(
+          el(
+            "p",
+            {
+              className:
+                "rounded-2xl border border-slate-700/60 bg-slate-950/60 px-4 py-3 text-xs text-slate-300",
+            },
+            "לא נמצאו נתוני פירוט במאגר הלמ״ס עבור שם זה.",
+          ),
+        );
+      }
+      return;
+    }
+
+    headingTitle.textContent = `מאחורי השם המנצח: ${insights.name || candidate.name}`;
+    bodySlot.replaceChildren(buildNameInsightsBody(insights));
+  };
+
+  if (winners.length === 0) {
+    card.hidden = true;
+  } else {
+    void loadCandidate(0);
+  }
+
+  return {
+    element: card,
+    dispose: () => {
+      disposed = true;
+      renderToken += 1;
+    },
+  };
+}

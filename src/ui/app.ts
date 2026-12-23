@@ -6,7 +6,7 @@
  * - Targeted view mounting (only remounts when `screen` or `room.phase` changes; patches live regions in-place)
  * - Smooth synced timers on BOTH host and remote clients derived from `roundRemainingMs` + `performance.now()`
  * - Race-free host round lifecycle (`countdown` -> `input` -> `finalizing` mutex with `roundToken` -> `results` -> `podium`)
- * - Solo Quick Play, Host-Also-Plays toggle, Smart Bots, Custom CBS CSV/JSON DB upload, PeerJS/local transports
+ * - Solo Quick Play, Host-Also-Plays toggle, Smart Bots, PeerJS/local transports
  */
 
 import { ArrowRight, HelpCircle, Volume2, VolumeX } from "lucide";
@@ -21,7 +21,6 @@ import {
   disambiguateNickname,
   generateRoomCode,
   normalizeHebrewName,
-  parseCustomDbFile,
   pickBotGuess,
   rankLeaderboard,
   sanitizeRoomForPeer,
@@ -124,7 +123,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   let localPlayerId: string | null = null;
   let hostNickname = "מארח";
   let peerStatus: PeerStatus = "idle";
-  let publicBaseUrl = detectDefaultBaseUrl();
+  const publicBaseUrl = detectDefaultBaseUrl();
   let isJoining = false;
   let homeError = "";
   let hostDisconnected = false;
@@ -824,7 +823,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     if (added > 0) {
       playCue("join");
       broadcastHostRoom();
-      mountedView?.lobby?.patch(room, peerStatus, db.getCount());
+      mountedView?.lobby?.patch(room, peerStatus);
     } else {
       showToast("הגעתם למקסימום הבוטים בחדר (6)");
     }
@@ -848,7 +847,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
 
     broadcastHostRoom();
     if (room.phase === "lobby") {
-      mountedView?.lobby?.patch(room, peerStatus, db.getCount());
+      mountedView?.lobby?.patch(room, peerStatus);
     } else if (room.phase === "input") {
       mountedView?.input?.patchRoom(room);
       if (areAllActiveSubmitted(room)) {
@@ -899,7 +898,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
           room.code = activeCode;
           syncHeaderChrome();
         }
-        mountedView?.lobby?.patch(room, peerStatus, db.getCount());
+        mountedView?.lobby?.patch(room, peerStatus);
       },
       onRoomCodeChanged: (newCode) => {
         if (disposed || !room || role !== "host") return;
@@ -914,7 +913,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         room.code = newCode;
         syncHeaderChrome();
         broadcastHostRoom();
-        mountedView?.lobby?.patch(room, peerStatus, db.getCount());
+        mountedView?.lobby?.patch(room, peerStatus);
       },
       onClientJoin: (playerId, nickname, isRejoin) => {
         if (!room || role !== "host") {
@@ -1048,7 +1047,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
           setReconnectOverlayVisible(false);
         }
         if (room && room.phase === "lobby") {
-          mountedView?.lobby?.patch(room, peerStatus, db.getCount());
+          mountedView?.lobby?.patch(room, peerStatus);
         }
       },
       onJoinAck: (ack) => {
@@ -1224,7 +1223,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   const patchActiveRoomView = (): void => {
     if (!room || !mountedView || mountedView.screen !== "room") return;
     if (room.phase === "lobby" && mountedView.lobby) {
-      mountedView.lobby.patch(room, peerStatus, db.getCount());
+      mountedView.lobby.patch(room, peerStatus);
     } else if ((room.phase === "input" || room.phase === "finalizing") && mountedView.input) {
       mountedView.input.patchRoom(room);
     }
@@ -1284,7 +1283,6 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         peerStatus,
         publicBaseUrl,
         hostNickname,
-        db.getCount(),
         {
           onUpdateSettings: (patch: Partial<GameSettings>) => {
             if (!room || role !== "host") return;
@@ -1295,13 +1293,13 @@ export function mountNamesisApp(root: HTMLElement): () => void {
               }
             }
             broadcastHostRoom();
-            lobbyView.patch(room, peerStatus, db.getCount());
+            lobbyView.patch(room, peerStatus);
           },
           onToggleHostPlays: (enabled, nick) => {
             if (!room || role !== "host") return;
             ensureHostPlayer(room, enabled, nick);
             broadcastHostRoom();
-            lobbyView.patch(room, peerStatus, db.getCount());
+            lobbyView.patch(room, peerStatus);
           },
           onHostNicknameChange: (nick) => {
             if (!room || role !== "host") return;
@@ -1310,44 +1308,12 @@ export function mountNamesisApp(root: HTMLElement): () => void {
             if (room.players[hId]) {
               room.players[hId].nickname = disambiguateNickname(hostNickname, room.players, hId);
               broadcastHostRoom();
-              lobbyView.patch(room, peerStatus, db.getCount());
+              lobbyView.patch(room, peerStatus);
             }
           },
           onAddBot: (count) => addBotsToRoom(count),
           onKickPlayer: (pid) => kickPlayerFromRoom(pid),
           onStartGame: () => startRound(),
-          onBaseUrlChange: (url) => {
-            publicBaseUrl = url;
-          },
-          onUploadCustomDb: (file) => {
-            if (!room || role !== "host") return;
-            void file
-              .text()
-              .then((text) => {
-                if (disposed || !room) return;
-                const parsed = parseCustomDbFile(text, file.name, file.size);
-                if (parsed.error) {
-                  showToast(parsed.error);
-                  return;
-                }
-                const added = db.loadCustomEntries(parsed.entries);
-                room.customDbCount = db.getCustomCount();
-                broadcastHostRoom();
-                lobbyView.patch(room, peerStatus, db.getCount());
-                showToast(`נטענו ${added} שמות מקובץ ${file.name}`);
-              })
-              .catch(() => {
-                showToast("שגיאה בקריאת הקובץ");
-              });
-          },
-          onResetCustomDb: () => {
-            if (!room || role !== "host") return;
-            db.resetCustomDb();
-            room.customDbCount = 0;
-            broadcastHostRoom();
-            lobbyView.patch(room, peerStatus, db.getCount());
-            showToast("המאגר המותאם אופס למאגר ברירת המחדל");
-          },
           onNotify: showToast,
         },
       );

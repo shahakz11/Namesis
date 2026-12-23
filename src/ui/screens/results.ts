@@ -29,6 +29,11 @@ import type {
   RoomState,
   RoundResult,
 } from "@/types";
+import { preloadNameInsights } from "../../data/nameInsights";
+import {
+  createWinnerInsightsCard,
+  type WinnerNameCandidate,
+} from "../components/nameInsightsCard";
 import { el, formatNumber, icon, isReducedMotion, triggerConfetti } from "../dom";
 
 export interface ResultsCallbacks {
@@ -153,6 +158,30 @@ export function createResultsScreen(
   const results = room.roundResults[room.round] ?? [];
   const validResults = results.filter((r) => r.status === "valid");
   const duplicateCallouts = buildDuplicateCallouts(results);
+
+  // Softly preload the lazy CBS Name Insights chunk as soon as Results mounts
+  preloadNameInsights();
+
+  // Extract unique winning name(s) (rank === 1 && status === "valid")
+  const winnerCandidates: WinnerNameCandidate[] = [];
+  const winnerByName = new Map<string, string[]>();
+  for (const res of validResults) {
+    if (res.rank !== 1) continue;
+    const winName = (res.canonicalName || res.submittedName).trim();
+    if (!winName) continue;
+    const list = winnerByName.get(winName);
+    if (list) {
+      list.push(res.nickname);
+    } else {
+      const players = [res.nickname];
+      winnerByName.set(winName, players);
+      winnerCandidates.push({ name: winName, playerNames: players });
+    }
+  }
+  const winnerInsights =
+    winnerCandidates.length > 0
+      ? createWinnerInsightsCard({ winners: winnerCandidates })
+      : null;
 
   const timers: number[] = [];
   let revealComplete = false;
@@ -557,6 +586,7 @@ export function createResultsScreen(
     duplicateBanner,
     gemBanner,
     cardsList,
+    winnerInsights?.element ?? null,
     leaderboardCard,
     advanceSection,
   );
@@ -564,6 +594,7 @@ export function createResultsScreen(
   return {
     element: main,
     dispose: () => {
+      winnerInsights?.dispose();
       for (const t of timers) {
         window.clearTimeout(t);
       }

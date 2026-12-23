@@ -7,22 +7,18 @@
  * - Settings summary & Start button state
  * - QR code (bundled `qrcode` library, zero CDN) + localhost warning + Copy/Share Invite Link
  * - Host-Also-Plays toggle + editable host nickname (zero ghost player!)
- * - Collapsible Advanced section (optional CBS CSV/JSON upload + Base URL override)
  */
 
 import {
   AlertTriangle,
   Bot,
-  ChevronDown,
   Copy,
   Crown,
   Play,
   Plus,
   QrCode,
-  RotateCcw,
   Settings,
   Share2,
-  Upload,
   Users,
   Wifi,
   WifiOff,
@@ -43,10 +39,8 @@ import {
   buildInviteUrl,
   copyToClipboard,
   el,
-  formatNumber,
   icon,
   isLocalOrUnreachableOrigin,
-  safeHttpUrl,
 } from "../dom";
 
 export interface LobbyCallbacks {
@@ -56,15 +50,12 @@ export interface LobbyCallbacks {
   onAddBot: (count: number) => void;
   onKickPlayer: (playerId: string) => void;
   onStartGame: () => void;
-  onBaseUrlChange: (url: string) => void;
-  onUploadCustomDb: (file: File) => void;
-  onResetCustomDb: () => void;
   onNotify: (message: string) => void;
 }
 
 export interface LobbyView {
   element: HTMLElement;
-  patch: (room: RoomState, peerStatus: PeerStatus, dbTotalCount: number) => void;
+  patch: (room: RoomState, peerStatus: PeerStatus) => void;
 }
 
 const DIFFICULTY_LABELS: Readonly<Record<BotDifficulty, string>> = {
@@ -130,12 +121,11 @@ export function createLobbyScreen(
   initialPeerStatus: PeerStatus,
   initialBaseUrl: string,
   initialHostNickname: string,
-  initialDbTotalCount: number,
   callbacks: LobbyCallbacks,
 ): LobbyView {
   const isHost = role === "host";
   let currentRoom = initialRoom;
-  let currentBaseUrl = initialBaseUrl;
+  const currentBaseUrl = initialBaseUrl;
   let lastQrInviteUrl = "";
 
   // Live Peer Status Pill
@@ -190,7 +180,7 @@ export function createLobbyScreen(
         "w-[168px] h-[168px] rounded-2xl bg-slate-900/75 border border-dashed border-slate-600/80 flex flex-col items-center justify-center gap-2 text-slate-300 p-3 text-center text-xs",
     },
     icon(QrCode, "w-8 h-8 text-slate-400"),
-    el("span", { text: "הזינו כתובת אתר כדי ליצור קוד QR" }),
+    el("span", { text: "קוד QR זמין כאשר האתר מתארח בכתובת אינטרנט" }),
   );
 
   const localOriginWarning = el(
@@ -203,7 +193,7 @@ export function createLobbyScreen(
     },
     icon(AlertTriangle, "w-4 h-4 text-amber-300 shrink-0 mt-0.5"),
     el("span", {
-      text: "רצים על localhost — טלפונים ברשת לא יוכלו לפתוח קישור זה. פרסמו או הגדירו כתובת ציבורית ב״אפשרויות מתקדמות״, או שחקו בטאבים נוספים / מול בוטים!",
+      text: "רצים על localhost — טלפונים ברשת לא יוכלו לפתוח קישור זה. פרסמו את האתר כדי לסרוק מטלפונים, או שחקו בטאבים נוספים / מול בוטים!",
     }),
   );
 
@@ -252,7 +242,7 @@ export function createLobbyScreen(
         click: async () => {
           const link = buildInviteUrl(currentBaseUrl, currentRoom.code);
           if (!link) {
-            callbacks.onNotify("הגדירו כתובת אתר תקינה באפשרויות המתקדמות");
+            callbacks.onNotify("אין קישור ציבורי זמין להעתקה כרגע");
             return;
           }
           const ok = await copyToClipboard(link);
@@ -590,8 +580,6 @@ export function createLobbyScreen(
   const roundBtns = new Map<RoundsCount, HTMLButtonElement>();
   const timerBtns = new Map<RoundDurationSec, HTMLButtonElement>();
   const diffBtns = new Map<BotDifficulty, HTMLButtonElement>();
-  let customDbStatus: HTMLElement | null = null;
-  let resetCustomDbBtn: HTMLButtonElement | null = null;
   let playerSettingsSummary: HTMLElement | null = null;
 
   const pillClass = (active: boolean): string =>
@@ -637,130 +625,6 @@ export function createLobbyScreen(
       diffGroup.appendChild(btn);
     });
 
-    // Collapsible Advanced Accordion (Base URL + CBS CSV/JSON upload)
-    const baseUrlInput = el("input", {
-      id: "inp-base-url",
-      className:
-        "w-full min-h-[44px] rounded-xl bg-slate-950/80 border border-slate-600/80 px-3 text-sm text-white placeholder:text-slate-400",
-      attrs: {
-        type: "url",
-        dir: "ltr",
-        placeholder: "https://your-namesis-site.com/",
-        value: initialBaseUrl,
-      },
-      on: {
-        change: () => {
-          const val = baseUrlInput.value.trim();
-          if (!val) {
-            currentBaseUrl = "";
-            callbacks.onBaseUrlChange("");
-            refreshQr(currentRoom.code, "");
-            return;
-          }
-          const validated = safeHttpUrl(val);
-          if (!validated) {
-            callbacks.onNotify("כתובת לא תקינה — חייבת להתחיל ב-https:// או http://");
-            return;
-          }
-          currentBaseUrl = validated;
-          baseUrlInput.value = validated;
-          callbacks.onBaseUrlChange(validated);
-          refreshQr(currentRoom.code, validated);
-        },
-      },
-    });
-
-    const fileInput = el("input", {
-      id: "inp-custom-db",
-      className: "sr-only",
-      attrs: {
-        type: "file",
-        accept: ".csv,.json,text/csv,application/json",
-      },
-      on: {
-        change: () => {
-          const file = fileInput.files?.[0];
-          if (file) {
-            callbacks.onUploadCustomDb(file);
-            fileInput.value = "";
-          }
-        },
-      },
-    });
-
-    customDbStatus = el("p", {
-      className: "text-xs text-slate-300",
-      text: `מאגר הלמ״ס המלא: ${formatNumber(initialDbTotalCount)} שמות ישראליים`,
-    });
-
-    resetCustomDbBtn = el(
-      "button",
-      {
-        className:
-          "min-h-[44px] px-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600/70 text-xs font-bold text-slate-200 inline-flex items-center gap-1.5",
-        attrs: { type: "button", hidden: true },
-        on: { click: () => callbacks.onResetCustomDb() },
-      },
-      icon(RotateCcw, "w-3.5 h-3.5"),
-      el("span", { text: "איפוס מאגר מותאם" }),
-    );
-
-    const advancedDetails = el(
-      "details",
-      {
-        className:
-          "rounded-2xl bg-slate-900/55 border border-slate-700/60 overflow-hidden group",
-      },
-      el(
-        "summary",
-        {
-          className:
-            "min-h-[44px] px-4 py-2.5 flex items-center justify-between cursor-pointer text-sm font-bold text-slate-200 list-none select-none",
-        },
-        el("span", { text: "אפשרויות מתקדמות (קישור QR / קובץ למ״ס)" }),
-        icon(ChevronDown, "w-4 h-4 text-slate-400 transition-transform group-open:rotate-180"),
-      ),
-      el(
-        "div",
-        { className: "px-4 pb-4 pt-2 space-y-4 border-t border-slate-700/50" },
-        el(
-          "div",
-          { className: "space-y-1.5" },
-          el("label", {
-            className: "block text-xs font-bold text-slate-300",
-            text: "כתובת בסיס לקישור ההזמנה ול-QR",
-            attrs: { for: "inp-base-url" },
-          }),
-          baseUrlInput,
-        ),
-        el(
-          "div",
-          { className: "space-y-2" },
-          el("div", {
-            className: "text-xs font-bold text-slate-300",
-            text: "העלאת מאגר שמות נוסף (CSV / JSON של הלמ״ס)",
-          }),
-          customDbStatus,
-          el(
-            "div",
-            { className: "flex items-center gap-2 flex-wrap" },
-            el(
-              "label",
-              {
-                className:
-                  "min-h-[44px] px-3.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600/70 text-xs font-bold text-slate-100 inline-flex items-center gap-2 cursor-pointer transition",
-                attrs: { for: "inp-custom-db" },
-              },
-              icon(Upload, "w-4 h-4 text-amber-300"),
-              el("span", { text: "טעינת קובץ CSV / JSON" }),
-            ),
-            fileInput,
-            resetCustomDbBtn,
-          ),
-        ),
-      ),
-    );
-
     settingsCard.append(
       el(
         "div",
@@ -786,7 +650,6 @@ export function createLobbyScreen(
         el("div", { className: "text-xs font-bold text-slate-300", text: "רמת בוטים" }),
         diffGroup,
       ),
-      advancedDetails,
     );
   } else {
     playerSettingsSummary = el("div", {
@@ -852,7 +715,7 @@ export function createLobbyScreen(
     el("div", { className: "lg:col-span-7" }, rightColumn),
   );
 
-  const patch = (room: RoomState, peerStatus: PeerStatus, dbTotalCount: number): void => {
+  const patch = (room: RoomState, peerStatus: PeerStatus): void => {
     currentRoom = room;
 
     if (codeText.textContent !== room.code) {
@@ -898,16 +761,6 @@ export function createLobbyScreen(
         btn.className = pillClass(room.settings.botDifficulty === diff);
       }
 
-      if (customDbStatus) {
-        customDbStatus.textContent =
-          room.customDbCount > 0
-            ? `מאגר פעיל: ${formatNumber(dbTotalCount)} שמות (+${formatNumber(room.customDbCount)} מותאמים)`
-            : `מאגר הלמ״ס המלא: ${formatNumber(dbTotalCount)} שמות ישראליים`;
-      }
-      if (resetCustomDbBtn) {
-        resetCustomDbBtn.hidden = room.customDbCount === 0;
-      }
-
       const canStart = connectedCount >= 2;
       startBtn.disabled = !canStart;
       startHelper.hidden = canStart;
@@ -928,7 +781,7 @@ export function createLobbyScreen(
     }
   };
 
-  patch(initialRoom, initialPeerStatus, initialDbTotalCount);
+  patch(initialRoom, initialPeerStatus);
 
   return {
     element: main,
