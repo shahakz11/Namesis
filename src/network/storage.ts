@@ -57,55 +57,13 @@ export function localRoomStorageKey(roomCode: string): string {
   return `${LOCAL_ROOM_STORAGE_PREFIX}${sanitizeRoomCode(roomCode)}`;
 }
 
-/**
- * Persists active player identity in `sessionStorage` so mobile browser refreshes
- * can automatically reclaim the same player seat & score via `REJOIN`.
- */
-export function savePlayerSession(session: SavedPlayerSession): void {
-  const storage = getSessionStorage();
-  if (!storage) return;
-
-  const cleanCode = sanitizeRoomCode(session.roomCode);
-  const playerId = String(session.playerId || "").trim();
-  const nickname = String(session.nickname || "").trim();
-  if (!isValidRoomCode(cleanCode) || playerId.length < 2 || nickname.length < 1) {
-    return;
-  }
-
-  const record: SavedPlayerSession = {
-    playerId: playerId.slice(0, 64),
-    roomCode: cleanCode,
-    nickname: nickname.slice(0, 24),
-    savedAt: Number.isFinite(session.savedAt) ? session.savedAt : Date.now(),
-  };
-
-  try {
-    storage.setItem(PLAYER_SESSION_STORAGE_KEY, JSON.stringify(record));
-  } catch {
-    // Ignore QuotaExceededError / SecurityError in private browsing
-  }
-}
-
-/**
- * Loads the persisted player session from `sessionStorage`, returning `null`
- * if absent, corrupted, invalid, or older than `maxAgeMs`.
- */
-export function loadPlayerSession(maxAgeMs = DEFAULT_SESSION_TTL_MS): SavedPlayerSession | null {
-  const storage = getSessionStorage();
-  if (!storage) return null;
-
-  let raw: string | null = null;
-  try {
-    raw = storage.getItem(PLAYER_SESSION_STORAGE_KEY);
-  } catch {
-    return null;
-  }
-  if (!raw) return null;
-
+function parseStoredPlayerSession(
+  raw: string,
+  maxAgeMs: number,
+): SavedPlayerSession | null {
   try {
     const parsed: unknown = JSON.parse(raw);
     if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-      clearPlayerSession();
       return null;
     }
     const obj = parsed as Record<string, unknown>;
@@ -122,32 +80,150 @@ export function loadPlayerSession(maxAgeMs = DEFAULT_SESSION_TTL_MS): SavedPlaye
       nickname.length > 24 ||
       !Number.isFinite(savedAt)
     ) {
-      clearPlayerSession();
       return null;
     }
 
     if (Date.now() - savedAt > maxAgeMs) {
-      clearPlayerSession();
       return null;
     }
 
     return { playerId, roomCode, nickname, savedAt };
   } catch {
-    clearPlayerSession();
     return null;
   }
 }
 
 /**
- * Clears any persisted player session from `sessionStorage`.
+ * Persists active player identity in `localStorage` (2-hour default TTL) so closing
+ * and reopening the tab, mobile browser tab kills, or re-scanning the QR code can
+ * automatically reclaim the same player seat & score via `REJOIN`.
+ * Also removes any legacy `sessionStorage` copy for backward compatibility.
+ */
+export function savePlayerSession(session: SavedPlayerSession): void {
+  const cleanCode = sanitizeRoomCode(session.roomCode);
+  const playerId = String(session.playerId || "").trim();
+  const nickname = String(session.nickname || "").trim();
+  if (!isValidRoomCode(cleanCode) || playerId.length < 2 || nickname.length < 1) {
+    return;
+  }
+
+  const record: SavedPlayerSession = {
+    playerId: playerId.slice(0, 64),
+    roomCode: cleanCode,
+    nickname: nickname.slice(0, 24),
+    savedAt: Number.isFinite(session.savedAt) ? session.savedAt : Date.now(),
+  };
+
+  const local = getLocalStorage();
+  if (local) {
+    try {
+      local.setItem(PLAYER_SESSION_STORAGE_KEY, JSON.stringify(record));
+    } catch {
+      // Ignore QuotaExceededError / SecurityError in private browsing
+    }
+  }
+
+  // Clean up any legacy sessionStorage key so there is a single source of truth
+  const legacySession = getSessionStorage();
+  if (legacySession) {
+    try {
+      legacySession.removeItem(PLAYER_SESSION_STORAGE_KEY);
+    } catch {
+      // Ignore storage errors
+    }
+  }
+}
+
+/**
+ * Loads the persisted player session from `localStorage`, returning `null`
+ * if absent, corrupted, invalid, or older than `maxAgeMs` (default 2 hours).
+ * Migrates and cleans up any legacy `sessionStorage` key if present.
+ */
+export function loadPlayerSession(maxAgeMs = DEFAULT_SESSION_TTL_MS): SavedPlayerSession | null {
+  const local = getLocalStorage();
+  const legacySession = getSessionStorage();
+
+  let rawLocal: string | null = null;
+  if (local) {
+    try {
+      rawLocal = local.getItem(PLAYER_SESSION_STORAGE_KEY);
+    } catch {
+      rawLocal = null;
+    }
+  }
+
+  if (rawLocal !== null) {
+    const parsed = parseStoredPlayerSession(rawLocal, maxAgeMs);
+    if (!parsed) {
+      clearPlayerSession();
+      return null;
+    }
+    // Clean up any leftover legacy sessionStorage entry
+    if (legacySession) {
+      try {
+        legacySession.removeItem(PLAYER_SESSION_STORAGE_KEY);
+      } catch {
+        // Ignore
+      }
+    }
+    return parsed;
+  }
+
+  // Backward-compatible one-time migration from legacy sessionStorage key
+  if (legacySession) {
+    let rawLegacy: string | null = null;
+    try {
+      rawLegacy = legacySession.getItem(PLAYER_SESSION_STORAGE_KEY);
+    } catch {
+      rawLegacy = null;
+    }
+
+    if (rawLegacy !== null) {
+      const parsed = parseStoredPlayerSession(rawLegacy, maxAgeMs);
+      try {
+        legacySession.removeItem(PLAYER_SESSION_STORAGE_KEY);
+      } catch {
+        // Ignore
+      }
+      if (!parsed) {
+        clearPlayerSession();
+        return null;
+      }
+      // Persist migrated session into localStorage
+      if (local) {
+        try {
+          local.setItem(PLAYER_SESSION_STORAGE_KEY, JSON.stringify(parsed));
+        } catch {
+          // Ignore
+        }
+      }
+      return parsed;
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Clears any persisted player session from both `localStorage` and legacy `sessionStorage`.
  */
 export function clearPlayerSession(): void {
-  const storage = getSessionStorage();
-  if (!storage) return;
-  try {
-    storage.removeItem(PLAYER_SESSION_STORAGE_KEY);
-  } catch {
-    // Ignore storage errors
+  const local = getLocalStorage();
+  if (local) {
+    try {
+      local.removeItem(PLAYER_SESSION_STORAGE_KEY);
+    } catch {
+      // Ignore storage errors
+    }
+  }
+
+  const legacySession = getSessionStorage();
+  if (legacySession) {
+    try {
+      legacySession.removeItem(PLAYER_SESSION_STORAGE_KEY);
+    } catch {
+      // Ignore storage errors
+    }
   }
 }
 

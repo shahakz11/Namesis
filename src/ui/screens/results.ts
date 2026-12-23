@@ -272,10 +272,10 @@ export function createResultsScreen(
           });
 
     const rarityRow =
-      res.count > 0 && (res.status === "valid" || res.status === "duplicate")
+      res.count > 0
         ? el(
             "div",
-            { className: "space-y-1.5 pt-1" },
+            { className: "space-y-1.5 pt-1", dataset: { cbsRarityRow: "true" } },
             el(
               "div",
               { className: "flex items-center justify-between gap-2 text-xs" },
@@ -283,10 +283,11 @@ export function createResultsScreen(
                 className: "font-semibold text-slate-200",
                 text: `${formatNumber(res.count)} אנשים בישראל`,
               }),
-              tierMeta
+              tierMeta && res.rarityTier
                 ? el("span", {
                     className: `px-2 py-0.5 rounded-full border font-bold ${tierMeta.badgeClass}`,
                     text: tierMeta.label,
+                    dataset: { rarityTier: res.rarityTier },
                   })
                 : null,
             ),
@@ -321,6 +322,7 @@ export function createResultsScreen(
             el("span", {
               className: `px-2.5 py-0.5 rounded-full border text-xs font-black ${rankBadge.className}`,
               text: rankBadge.text,
+              dataset: { rankBadge: "true" },
             }),
             el("span", {
               className: "font-black text-white text-base truncate max-w-[170px]",

@@ -108,6 +108,7 @@ export function createHostTransport(
   let disposed = false;
   let activePeer: PeerLike | null = null;
   let unavailableIdRetries = 0;
+  let latestRoom: RoomState | null = null;
 
   // Strict authenticated PeerJS connection bindings
   const connToPlayerId = new Map<DataConnectionLike, string>();
@@ -200,6 +201,22 @@ export function createHostTransport(
     }
   }
 
+  function findDisconnectedSeatByNickname(nickname: string): string | null {
+    if (!latestRoom) return null;
+    const normalized = nickname.trim().toLowerCase();
+    if (!normalized) return null;
+
+    for (const player of Object.values(latestRoom.players)) {
+      if (player.isBot || player.isHost || player.connected) continue;
+      if (player.nickname.trim().toLowerCase() !== normalized) continue;
+      const activePeerConn = playerIdToConn.get(player.id);
+      if (activePeerConn && activePeerConn.open) continue;
+      if (localPlayerToSenderId.has(player.id)) continue;
+      return player.id;
+    }
+    return null;
+  }
+
   function handleAuthenticatedMessage(
     msg: ClientToHostMessage,
     transport:
@@ -232,7 +249,8 @@ export function createHostTransport(
           return;
         }
 
-        const isRejoin = msg.type === "REJOIN";
+        let effectivePlayerId = msg.playerId;
+        let isRejoin = msg.type === "REJOIN";
 
         // Prevent a new JOIN from hijacking an already-open active player seat;
         // mobile refresh/reclaim must use REJOIN.
@@ -256,14 +274,46 @@ export function createHostTransport(
             });
             return;
           }
+
+          // Smooth seat recovery: if a returning player sends JOIN with their previous
+          // disconnected playerId or with a nickname matching an already-disconnected
+          // non-bot player, reclaim their exact seat & score as a REJOIN.
+          const existingSeat = latestRoom?.players[msg.playerId];
+          if (
+            existingSeat &&
+            !existingSeat.isBot &&
+            !existingSeat.isHost &&
+            !existingSeat.connected
+          ) {
+            isRejoin = true;
+          } else if (!existingSeat && msg.nickname) {
+            const reclaimedId = findDisconnectedSeatByNickname(msg.nickname);
+            if (reclaimedId) {
+              effectivePlayerId = reclaimedId;
+              isRejoin = true;
+            }
+          }
+        } else if (
+          latestRoom &&
+          !latestRoom.players[msg.playerId] &&
+          msg.nickname
+        ) {
+          const reclaimedId = findDisconnectedSeatByNickname(msg.nickname);
+          if (reclaimedId) {
+            effectivePlayerId = reclaimedId;
+          }
         }
 
-        const decision = callbacks.onClientJoin(msg.playerId, msg.nickname ?? "", isRejoin);
+        const decision = callbacks.onClientJoin(
+          effectivePlayerId,
+          msg.nickname ?? "",
+          isRejoin,
+        );
 
         if (!decision.accepted) {
           sendReply({
             type: "JOIN_ACK",
-            playerId: msg.playerId,
+            playerId: effectivePlayerId,
             accepted: false,
             reason: decision.reason,
           });
@@ -273,30 +323,30 @@ export function createHostTransport(
         // Clean up any previous transport binding for this playerId (e.g. mobile refresh rejoin)
         // BEFORE binding the new connection so the stale socket's close event won't drop the new seat.
         if (transport.kind === "peer") {
-          const oldConn = playerIdToConn.get(msg.playerId);
+          const oldConn = playerIdToConn.get(effectivePlayerId);
           if (oldConn && oldConn !== transport.conn) {
             connToPlayerId.delete(oldConn);
-            playerIdToConn.delete(msg.playerId);
+            playerIdToConn.delete(effectivePlayerId);
             safeClose(oldConn);
           }
-          clearLocalBindingForPlayer(msg.playerId);
+          clearLocalBindingForPlayer(effectivePlayerId);
           unauthenticatedConns.delete(transport.conn);
-          connToPlayerId.set(transport.conn, msg.playerId);
-          playerIdToConn.set(msg.playerId, transport.conn);
+          connToPlayerId.set(transport.conn, effectivePlayerId);
+          playerIdToConn.set(effectivePlayerId, transport.conn);
         } else {
-          const oldSender = localPlayerToSenderId.get(msg.playerId);
+          const oldSender = localPlayerToSenderId.get(effectivePlayerId);
           if (oldSender && oldSender !== transport.senderId) {
             senderIdToLocalPlayer.delete(oldSender);
-            localPlayerToSenderId.delete(msg.playerId);
+            localPlayerToSenderId.delete(effectivePlayerId);
           }
-          clearPeerBindingForPlayer(msg.playerId, true);
-          senderIdToLocalPlayer.set(transport.senderId, msg.playerId);
-          localPlayerToSenderId.set(msg.playerId, transport.senderId);
+          clearPeerBindingForPlayer(effectivePlayerId, true);
+          senderIdToLocalPlayer.set(transport.senderId, effectivePlayerId);
+          localPlayerToSenderId.set(effectivePlayerId, transport.senderId);
         }
 
         sendReply({
           type: "JOIN_ACK",
-          playerId: msg.playerId,
+          playerId: effectivePlayerId,
           accepted: true,
           assignedNickname: decision.assignedNickname,
           room: decision.room,
@@ -632,6 +682,7 @@ export function createHostTransport(
 
     start(initialCode: string): void {
       disposed = false;
+      latestRoom = null;
       clearAllTimers();
       closeAllConnections();
       destroyActivePeer();
@@ -652,6 +703,7 @@ export function createHostTransport(
 
     broadcast(room: RoomState, sanitize: RoomSanitizer): void {
       if (disposed) return;
+      latestRoom = room;
       const serverNow = Date.now();
 
       // Per-peer sanitization over PeerJS (Fix #6 P0-7)
@@ -712,6 +764,7 @@ export function createHostTransport(
     dispose(): void {
       if (disposed) return;
       disposed = true;
+      latestRoom = null;
       clearAllTimers();
       closeBroadcastChannel(true);
       closeAllConnections();

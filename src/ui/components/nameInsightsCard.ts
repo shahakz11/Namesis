@@ -8,8 +8,7 @@
  * - Gender split horizontal bar (בנים / בנות) with percentages & formatted counts
  * - Population sector split horizontal bar & legend chips (יהודים / מוסלמים / נוצרים ערבים / דרוזים)
  * - Chronological (1949-2024) inline SVG area + smooth polyline + data points trend chart (`dir="ltr"`)
- *   built 100% with `document.createElementNS` (ZERO raw `innerHTML` XSS!)
- * - Friendly CBS privacy-suppression fallback when all decade counts are 0
+ *   built 100% with `document.createElementNS` (ZERO raw `innerHTML` XSS!), silently omitted when no decade data exists
  */
 
 import { BarChart3, Sparkles, TrendingUp, Trophy, Users } from "lucide";
@@ -139,19 +138,11 @@ function buildSmoothLinePath(
 function buildTrendChart(
   decades: readonly NameInsightsDecade[],
   name: string,
-): HTMLElement {
+): HTMLElement | null {
   const maxCount = decades.reduce((acc, d) => Math.max(acc, d.count), 0);
 
   if (decades.length === 0 || maxCount <= 0) {
-    return el(
-      "div",
-      {
-        className:
-          "rounded-2xl border border-slate-700/70 bg-slate-950/60 px-4 py-4 text-center text-xs sm:text-sm text-slate-300 leading-relaxed",
-        dataset: { insightsEmptyTrend: "true" },
-      },
-      "שם נדיר במיוחד — הלמ״ס אינה מפרסמת פירוט שנתי לשמות עם פחות מ-5 לידות בשנה",
-    );
+    return null;
   }
 
   chartUidCounter += 1;
@@ -393,59 +384,62 @@ export function buildNameInsightsBody(insights: NameInsights): HTMLElement {
   );
 
   // Gender Split Section
-  const genderSection = el(
-    "div",
-    { className: "space-y-2" },
-    el("div", {
-      className: "text-xs font-bold text-slate-300",
-      text: "פיצול זכר / נקבה",
-    }),
-    el(
-      "div",
-      {
-        className:
-          "w-full h-3 rounded-full bg-slate-950/85 border border-slate-700/60 overflow-hidden flex",
-        attrs: {
-          role: "img",
-          "aria-label": `פיצול מגדרי: בנים ${malePct} אחוז, בנות ${femalePct} אחוז`,
-        },
-      },
-      insights.gender.male > 0
-        ? el("div", {
-            className: "insights-bar-segment h-full bg-sky-400",
-            attrs: { style: `width: ${maleWidth.toFixed(2)}%` },
-            dataset: { genderSegment: "male" },
-          })
-        : null,
-      insights.gender.female > 0
-        ? el("div", {
-            className: "insights-bar-segment h-full bg-pink-400",
-            attrs: { style: `width: ${femaleWidth.toFixed(2)}%` },
-            dataset: { genderSegment: "female" },
-          })
-        : null,
-    ),
-    el(
-      "div",
-      { className: "flex items-center justify-between gap-2 text-xs flex-wrap" },
-      el(
-        "span",
-        { className: "inline-flex items-center gap-1.5 font-bold text-sky-200" },
-        el("span", { className: "w-2.5 h-2.5 rounded-full bg-sky-400 shrink-0" }),
-        el("span", {
-          text: `בנים ${malePct}% (${formatNumber(insights.gender.male)})`,
-        }),
-      ),
-      el(
-        "span",
-        { className: "inline-flex items-center gap-1.5 font-bold text-pink-200" },
-        el("span", { className: "w-2.5 h-2.5 rounded-full bg-pink-400 shrink-0" }),
-        el("span", {
-          text: `בנות ${femalePct}% (${formatNumber(insights.gender.female)})`,
-        }),
-      ),
-    ),
-  );
+  const genderSection =
+    genderTotal > 0
+      ? el(
+          "div",
+          { className: "space-y-2" },
+          el("div", {
+            className: "text-xs font-bold text-slate-300",
+            text: "פיצול זכר / נקבה",
+          }),
+          el(
+            "div",
+            {
+              className:
+                "w-full h-3 rounded-full bg-slate-950/85 border border-slate-700/60 overflow-hidden flex",
+              attrs: {
+                role: "img",
+                "aria-label": `פיצול מגדרי: בנים ${malePct} אחוז, בנות ${femalePct} אחוז`,
+              },
+            },
+            insights.gender.male > 0
+              ? el("div", {
+                  className: "insights-bar-segment h-full bg-sky-400",
+                  attrs: { style: `width: ${maleWidth.toFixed(2)}%` },
+                  dataset: { genderSegment: "male" },
+                })
+              : null,
+            insights.gender.female > 0
+              ? el("div", {
+                  className: "insights-bar-segment h-full bg-pink-400",
+                  attrs: { style: `width: ${femaleWidth.toFixed(2)}%` },
+                  dataset: { genderSegment: "female" },
+                })
+              : null,
+          ),
+          el(
+            "div",
+            { className: "flex items-center justify-between gap-2 text-xs flex-wrap" },
+            el(
+              "span",
+              { className: "inline-flex items-center gap-1.5 font-bold text-sky-200" },
+              el("span", { className: "w-2.5 h-2.5 rounded-full bg-sky-400 shrink-0" }),
+              el("span", {
+                text: `בנים ${malePct}% (${formatNumber(insights.gender.male)})`,
+              }),
+            ),
+            el(
+              "span",
+              { className: "inline-flex items-center gap-1.5 font-bold text-pink-200" },
+              el("span", { className: "w-2.5 h-2.5 rounded-full bg-pink-400 shrink-0" }),
+              el("span", {
+                text: `בנות ${femalePct}% (${formatNumber(insights.gender.female)})`,
+              }),
+            ),
+          ),
+        )
+      : null;
 
   // Population / Sector Split Section
   const sectorTotal =
@@ -505,26 +499,29 @@ export function buildNameInsightsBody(insights: NameInsights): HTMLElement {
         )
       : null;
 
-  // Historical Popularity Chart Section
-  const trendSection = el(
-    "div",
-    { className: "space-y-2" },
-    el(
-      "div",
-      { className: "flex items-center justify-between gap-2 flex-wrap" },
-      el(
+  // Historical Popularity Chart Section (silently omitted when no decade data exists)
+  const trendChartEl = buildTrendChart(insights.decades, insights.name);
+  const trendSection = trendChartEl
+    ? el(
         "div",
-        { className: "inline-flex items-center gap-1.5 text-xs font-bold text-slate-300" },
-        icon(TrendingUp, "w-3.5 h-3.5 text-amber-300 shrink-0"),
-        el("span", { text: "גרף פופולריות לאורך השנים (1949–2024)" }),
-      ),
-      el("span", {
-        className: "text-[11px] font-semibold text-slate-400",
-        text: "מקור: למ״ס (1949–2024)",
-      }),
-    ),
-    buildTrendChart(insights.decades, insights.name),
-  );
+        { className: "space-y-2", dataset: { insightsTrendSection: "true" } },
+        el(
+          "div",
+          { className: "flex items-center justify-between gap-2 flex-wrap" },
+          el(
+            "div",
+            { className: "inline-flex items-center gap-1.5 text-xs font-bold text-slate-300" },
+            icon(TrendingUp, "w-3.5 h-3.5 text-amber-300 shrink-0"),
+            el("span", { text: "גרף פופולריות לאורך השנים (1949–2024)" }),
+          ),
+          el("span", {
+            className: "text-[11px] font-semibold text-slate-400",
+            text: "מקור: למ״ס (1949–2024)",
+          }),
+        ),
+        trendChartEl,
+      )
+    : null;
 
   return el(
     "div",
@@ -676,21 +673,12 @@ export function createWinnerInsightsCard(
 
     if (disposed || myToken !== renderToken) return;
 
-    if (!insights) {
+    if (!insights || insights.total <= 0) {
       if (winners.length <= 1) {
         card.hidden = true;
         bodySlot.replaceChildren();
       } else {
-        bodySlot.replaceChildren(
-          el(
-            "p",
-            {
-              className:
-                "rounded-2xl border border-slate-700/60 bg-slate-950/60 px-4 py-3 text-xs text-slate-300",
-            },
-            "לא נמצאו נתוני פירוט במאגר הלמ״ס עבור שם זה.",
-          ),
-        );
+        bodySlot.replaceChildren();
       }
       return;
     }

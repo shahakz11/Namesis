@@ -50,17 +50,19 @@ describe("scoring", () => {
   });
 
   describe("getRarityTier & computeRarityPct", () => {
-    it("classifies exact rarity tier thresholds", () => {
+    it("classifies exact CBS population-count rarity tier thresholds", () => {
       expect(getRarityTier(1)).toBe("legendary");
+      expect(getRarityTier(5)).toBe("legendary");
       expect(getRarityTier(99)).toBe("legendary");
       expect(getRarityTier(100)).toBe("very_rare");
-      expect(getRarityTier(999)).toBe("very_rare");
-      expect(getRarityTier(1000)).toBe("rare");
-      expect(getRarityTier(4999)).toBe("rare");
-      expect(getRarityTier(5000)).toBe("familiar");
-      expect(getRarityTier(19999)).toBe("familiar");
-      expect(getRarityTier(20000)).toBe("mainstream");
+      expect(getRarityTier(499)).toBe("very_rare");
+      expect(getRarityTier(500)).toBe("rare");
+      expect(getRarityTier(2499)).toBe("rare");
+      expect(getRarityTier(2500)).toBe("familiar");
+      expect(getRarityTier(14999)).toBe("familiar");
+      expect(getRarityTier(15000)).toBe("mainstream");
       expect(getRarityTier(94200)).toBe("mainstream");
+      expect(getRarityTier(130529)).toBe("mainstream");
     });
 
     it("computes bounded monotonic logarithmic rarity percentages", () => {
@@ -253,6 +255,109 @@ describe("scoring", () => {
       expect(byId.get("p2")?.status).toBe("not_found");
       expect(byId.get("p1")?.points).toBe(0);
       expect(byId.get("p2")?.points).toBe(0);
+      expect(byId.get("p1")?.rarityTier).toBeNull();
+      expect(byId.get("p2")?.rarityTier).toBeNull();
+    });
+
+    it("assigns rarityTier strictly from fixed CBS population count regardless of rank or duplicates", async () => {
+      const db = createNameDatabase({
+        אחיתופל: 12, // legendary (< 100)
+        אלישבע: 42, // legendary (< 100)
+        אבנר: 42, // legendary (< 100)
+        אורי: 25_000, // mainstream (>= 15,000)
+        אדם: 80_000, // mainstream (>= 15,000)
+        איתן: 800, // rare (500..2,499)
+        בנימין: 3_200, // familiar (2,500..14,999)
+      });
+
+      // Scenario 1: Mainstream name wins 1st place -> MUST still be "mainstream"
+      const mainstreamPlayers = [
+        makePlayer({ id: "m1", nickname: "יעל" }),
+        makePlayer({ id: "m2", nickname: "תומר" }),
+      ];
+      const mainstreamResults = await scoreRound(
+        mainstreamPlayers,
+        {
+          m1: makeSub("m1", "אורי"),
+          m2: makeSub("m2", "אדם"),
+        },
+        "none",
+        db,
+      );
+      const mainstreamById = new Map(mainstreamResults.map((r) => [r.playerId, r]));
+      expect(mainstreamById.get("m1")).toMatchObject({
+        rank: 1,
+        rarityTier: "mainstream",
+      });
+      expect(mainstreamById.get("m2")).toMatchObject({
+        rank: 2,
+        rarityTier: "mainstream",
+      });
+
+      // Scenario 2: Legendary name finishes last (rank 2 behind count 12) -> MUST still be "legendary",
+      // and duplicate / constraint-failed CBS names STILL receive their exact CBS rarityTier
+      const mixedPlayers = [
+        makePlayer({ id: "p1", nickname: "נועה" }),
+        makePlayer({ id: "p2", nickname: "עידו" }),
+        makePlayer({ id: "p3", nickname: "שירה" }),
+        makePlayer({ id: "p4", nickname: "גיא" }),
+        makePlayer({ id: "p5", nickname: "מאיה" }),
+      ];
+      const mixedResults = await scoreRound(
+        mixedPlayers,
+        {
+          p1: makeSub("p1", "אחיתופל"), // count 12 -> rank 1, legendary
+          p2: makeSub("p2", "אלישבע"), // count 42 -> rank 2 (last valid), STILL legendary
+          p3: makeSub("p3", "איתן"), // duplicate count 800 -> rare
+          p4: makeSub("p4", "איתן"), // duplicate count 800 -> rare (same tier!)
+          p5: makeSub("p5", "בנימין"), // fails starts_alef, count 3200 -> familiar
+        },
+        "starts_alef",
+        db,
+      );
+      const mixedById = new Map(mixedResults.map((r) => [r.playerId, r]));
+
+      expect(mixedById.get("p1")).toMatchObject({
+        status: "valid",
+        rank: 1,
+        rarityTier: "legendary",
+      });
+      expect(mixedById.get("p2")).toMatchObject({
+        status: "valid",
+        rank: 2,
+        rarityTier: "legendary",
+      });
+      expect(mixedById.get("p3")).toMatchObject({
+        status: "duplicate",
+        count: 800,
+        rarityTier: "rare",
+      });
+      expect(mixedById.get("p4")).toMatchObject({
+        status: "duplicate",
+        count: 800,
+        rarityTier: "rare",
+      });
+      expect(mixedById.get("p5")).toMatchObject({
+        status: "invalid_constraint",
+        count: 3_200,
+        rarityTier: "familiar",
+      });
+
+      // Two different names with the exact same count (42) in separate positions get identical rarityTier
+      const tieResults = await scoreRound(
+        [
+          makePlayer({ id: "t1", nickname: "א" }),
+          makePlayer({ id: "t2", nickname: "ב" }),
+        ],
+        {
+          t1: makeSub("t1", "אלישבע"),
+          t2: makeSub("t2", "אבנר"),
+        },
+        "none",
+        db,
+      );
+      expect(tieResults[0]!.rarityTier).toBe("legendary");
+      expect(tieResults[1]!.rarityTier).toBe("legendary");
     });
   });
 

@@ -8,16 +8,23 @@
  * - Patchable joining/error state without ever wiping `#inp-room` or `#inp-nick`!
  */
 
-import { Bot, Crown, Loader2, LogIn, Sparkles, Users } from "lucide";
+import { Bot, Crown, Loader2, LogIn, RotateCcw, Sparkles, Users, X } from "lucide";
 import { NAMES_DB_COUNT } from "@/data/namesDb";
 import { sanitizeRoomCode } from "@/types";
 import { el, formatNumber, icon } from "../dom";
+
+export interface ResumeSessionInfo {
+  roomCode: string;
+  nickname: string;
+}
 
 export interface HomeScreenCallbacks {
   onSoloQuickPlay: (nickname: string) => void;
   onCreateHostRoom: () => void;
   onJoinRoom: (roomCode: string, nickname: string) => void;
   onClearDeepLink: () => void;
+  onResumeSession?: (roomCode: string, nickname: string) => void;
+  onDismissResumeSession?: () => void;
 }
 
 export interface HomeScreenState {
@@ -26,6 +33,7 @@ export interface HomeScreenState {
   isDeepLinked: boolean;
   isJoining: boolean;
   errorMessage: string;
+  resumeSession?: ResumeSessionInfo | null;
   dbCount?: number;
 }
 
@@ -277,6 +285,101 @@ export function createHomeScreen(
     }),
   );
 
+  // Resume Active Game Banner (shown when returning to Home with a saved session and no ?room= deep-link)
+  let resumeBtn: HTMLButtonElement | null = null;
+  let resumeBanner: HTMLElement | null = null;
+  const activeResume =
+    !deepLinked && initial.resumeSession
+      ? {
+          roomCode: sanitizeRoomCode(initial.resumeSession.roomCode),
+          nickname: initial.resumeSession.nickname.trim(),
+        }
+      : null;
+
+  if (activeResume && activeResume.roomCode && activeResume.nickname) {
+    resumeBtn = el(
+      "button",
+      {
+        id: "btn-resume-session",
+        className:
+          "flex-1 min-h-[46px] rounded-2xl bg-amber-400 hover:bg-amber-300 disabled:opacity-60 text-slate-950 font-black text-sm sm:text-base px-4 inline-flex items-center justify-center gap-2 shadow-lg shadow-amber-950/40 transition",
+        attrs: { type: "button" },
+        on: {
+          click: () => {
+            if (callbacks.onResumeSession) {
+              callbacks.onResumeSession(activeResume.roomCode, activeResume.nickname);
+            } else {
+              callbacks.onJoinRoom(activeResume.roomCode, activeResume.nickname);
+            }
+          },
+        },
+      },
+      icon(RotateCcw, "w-4 h-4 shrink-0"),
+      el("span", { text: "חזור למשחק" }),
+    );
+
+    const dismissResumeBtn = el(
+      "button",
+      {
+        id: "btn-dismiss-resume",
+        className:
+          "min-h-[46px] min-w-[46px] px-3 rounded-2xl bg-slate-900/75 hover:bg-slate-800 border border-slate-700/80 text-slate-300 hover:text-white text-xs font-bold inline-flex items-center justify-center gap-1 transition shrink-0",
+        attrs: { type: "button", "aria-label": "סגירת הודעת חזרה למשחק" },
+        on: {
+          click: () => {
+            resumeBanner?.remove();
+            resumeBanner = null;
+            resumeBtn = null;
+            callbacks.onDismissResumeSession?.();
+          },
+        },
+      },
+      icon(X, "w-4 h-4 shrink-0"),
+      el("span", { text: "התעלם" }),
+    );
+
+    resumeBanner = el(
+      "section",
+      {
+        id: "resume-session-banner",
+        className:
+          "glass-card-highlight rounded-3xl p-4 sm:p-5 border border-amber-400/50 bg-amber-500/10 space-y-3",
+        attrs: { "aria-label": "חזרה למשחק הפעיל" },
+      },
+      el(
+        "div",
+        { className: "flex items-start gap-2.5" },
+        el(
+          "span",
+          {
+            className:
+              "w-9 h-9 rounded-xl bg-amber-400/20 border border-amber-400/45 text-amber-300 flex items-center justify-center shrink-0 mt-0.5",
+            attrs: { "aria-hidden": "true" },
+          },
+          icon(RotateCcw, "w-4 h-4"),
+        ),
+        el(
+          "div",
+          { className: "min-w-0 flex-1 space-y-0.5" },
+          el("h2", {
+            className: "text-base font-black text-amber-200",
+            text: "חזרה למשחק הפעיל",
+          }),
+          el("p", {
+            className: "text-sm font-semibold text-slate-100 leading-relaxed break-words",
+            text: `יצאת בטעות מחדר ${activeResume.roomCode}? חזור למשחק כ-${activeResume.nickname}`,
+          }),
+        ),
+      ),
+      el(
+        "div",
+        { className: "flex items-center gap-2" },
+        resumeBtn,
+        dismissResumeBtn,
+      ),
+    );
+  }
+
   const main = el(
     "main",
     {
@@ -284,6 +387,7 @@ export function createHomeScreen(
         "relative z-10 flex-1 w-full max-w-xl mx-auto px-4 pb-10 pt-2 flex flex-col gap-5",
     },
     hero,
+    resumeBanner,
     deepLinked ? joinCard : startCard,
     deepLinked ? startCard : joinCard,
   );
@@ -293,6 +397,10 @@ export function createHomeScreen(
     joinBtnIcon.hidden = isJoining;
     joinBtnSpinner.hidden = !isJoining;
     joinBtnLabel.textContent = isJoining ? "מתחבר למארח..." : "הצטרפות למשחק";
+
+    if (resumeBtn) {
+      resumeBtn.disabled = isJoining;
+    }
 
     errorBanner.textContent = errorMessage;
     errorBanner.hidden = !errorMessage;

@@ -19,8 +19,8 @@ export const PLAYER_SESSION_STORAGE_KEY = "namesis_player_session_v1";
 /** Default TTL for localStorage room snapshots (6 hours, per docs/GAME_SPEC.md §6). */
 export const DEFAULT_LOCAL_ROOM_TTL_MS = 6 * 60 * 60 * 1000;
 
-/** Default TTL for sessionStorage player recovery records (6 hours). */
-export const DEFAULT_SESSION_TTL_MS = 6 * 60 * 60 * 1000;
+/** Default TTL for localStorage player session recovery records (2 hours). */
+export const DEFAULT_SESSION_TTL_MS = 2 * 60 * 60 * 1000;
 
 export const MAX_UNAVAILABLE_ID_RETRIES = 3;
 export const MAX_CLIENT_RECONNECT_ATTEMPTS = 3;

@@ -652,6 +652,234 @@ describe("network module", () => {
       host.dispose();
     });
 
+    it("recovers disconnected player seat via REJOIN after tab close (localStorage) and via JOIN by matching disconnected nickname", async () => {
+      const peerNet = new MockPeerNetwork();
+      const room = makeTestRoom({
+        code: "REC01",
+        phase: "input",
+        players: {
+          p_alice: {
+            id: "p_alice",
+            nickname: "אליס",
+            score: 170,
+            isBot: false,
+            isHost: false,
+            connected: true,
+            joinedMidRound: false,
+            streak: 2,
+            validRounds: 2,
+            firstPlaceCount: 1,
+            bestRarityCount: 42,
+          },
+          p_bot: {
+            id: "p_bot",
+            nickname: "בוט-דני",
+            score: 50,
+            isBot: true,
+            isHost: false,
+            connected: false,
+            joinedMidRound: false,
+            streak: 0,
+            validRounds: 1,
+            firstPlaceCount: 0,
+            bestRarityCount: 500,
+          },
+        },
+      });
+
+      const onClientJoin = vi.fn<HostTransportCallbacks["onClientJoin"]>(
+        (playerId, nickname, _isRejoin) => {
+          const existing = room.players[playerId];
+          if (existing) {
+            existing.connected = true;
+            return {
+              accepted: true,
+              assignedNickname: existing.nickname,
+              room: sanitizeRoomForPeer(room, playerId),
+            };
+          }
+          room.players[playerId] = {
+            id: playerId,
+            nickname,
+            score: 0,
+            isBot: false,
+            isHost: false,
+            connected: true,
+            joinedMidRound: true,
+            streak: 0,
+            validRounds: 0,
+            firstPlaceCount: 0,
+            bestRarityCount: null,
+          };
+          return {
+            accepted: true,
+            assignedNickname: nickname,
+            room: sanitizeRoomForPeer(room, playerId),
+          };
+        },
+      );
+      const onClientSubmit = vi.fn();
+      const onPeerDisconnected = vi.fn((playerId: string) => {
+        const p = room.players[playerId];
+        if (p) p.connected = false;
+      });
+
+      const host = createHostTransport(
+        {
+          onPeerStatusChange: vi.fn(),
+          onClientJoin,
+          onClientSubmit,
+          onClientLeave: vi.fn(),
+          onPeerDisconnected,
+        },
+        {
+          peerFactory: peerNet.createPeer,
+          broadcastChannelFactory: () => null,
+        },
+      );
+
+      host.start("REC01");
+      await flushMicrotasks();
+
+      // Initial client joins and saves session in localStorage
+      const client1 = createClientTransport(
+        {
+          onStatusChange: vi.fn(),
+          onRoomSync: vi.fn(),
+          onJoinAck: (ack) => {
+            if (ack.accepted) {
+              savePlayerSession({
+                playerId: ack.playerId,
+                roomCode: "REC01",
+                nickname: ack.assignedNickname ?? "אליס",
+                savedAt: Date.now(),
+              });
+            }
+          },
+          onKicked: vi.fn(),
+          onError: vi.fn(),
+          onHostDisconnected: vi.fn(),
+        },
+        {
+          peerFactory: peerNet.createPeer,
+          broadcastChannelFactory: () => null,
+        },
+      );
+
+      client1.connect("REC01", "p_alice", "אליס");
+      await flushMicrotasks();
+      host.broadcast(room, sanitizeRoomForPeer);
+
+      // Simulate accidental tab close: dispose client and wipe sessionStorage
+      client1.dispose();
+      sessionStorage.clear();
+      expect(onPeerDisconnected).toHaveBeenCalledWith("p_alice");
+      expect(room.players["p_alice"]!.connected).toBe(false);
+      host.broadcast(room, sanitizeRoomForPeer);
+
+      // Reopen tab: localStorage still holds the saved player session!
+      const recovered = loadPlayerSession();
+      expect(recovered).toMatchObject({
+        playerId: "p_alice",
+        roomCode: "REC01",
+        nickname: "אליס",
+      });
+
+      // Part A: Reconnect via REJOIN using saved playerId
+      const rejoinAcks: Array<Extract<HostToClientMessage, { type: "JOIN_ACK" }>> = [];
+      const client2 = createClientTransport(
+        {
+          onStatusChange: vi.fn(),
+          onRoomSync: vi.fn(),
+          onJoinAck: (ack) => rejoinAcks.push(ack),
+          onKicked: vi.fn(),
+          onError: vi.fn(),
+          onHostDisconnected: vi.fn(),
+        },
+        {
+          peerFactory: peerNet.createPeer,
+          broadcastChannelFactory: () => null,
+        },
+      );
+
+      client2.connect(recovered!.roomCode, recovered!.playerId, recovered!.nickname, true);
+      await flushMicrotasks();
+
+      expect(client2.status).toBe("ready");
+      expect(onClientJoin).toHaveBeenLastCalledWith("p_alice", "אליס", true);
+      expect(room.players["p_alice"]!.connected).toBe(true);
+      expect(room.players["p_alice"]!.score).toBe(170);
+      expect(room.players["p_alice"]!.joinedMidRound).toBe(false);
+      expect(rejoinAcks[0]).toMatchObject({
+        playerId: "p_alice",
+        accepted: true,
+        assignedNickname: "אליס",
+      });
+
+      // Part B: Disconnect again, then reconnect via JOIN with a fresh playerId & matching nickname
+      client2.dispose();
+      expect(room.players["p_alice"]!.connected).toBe(false);
+      host.broadcast(room, sanitizeRoomForPeer);
+
+      const joinReclaimAcks: Array<Extract<HostToClientMessage, { type: "JOIN_ACK" }>> = [];
+      const client3 = createClientTransport(
+        {
+          onStatusChange: vi.fn(),
+          onRoomSync: vi.fn(),
+          onJoinAck: (ack) => joinReclaimAcks.push(ack),
+          onKicked: vi.fn(),
+          onError: vi.fn(),
+          onHostDisconnected: vi.fn(),
+        },
+        {
+          peerFactory: peerNet.createPeer,
+          broadcastChannelFactory: () => null,
+        },
+      );
+
+      client3.connect("REC01", "p_fresh_device", "אליס", false);
+      await flushMicrotasks();
+
+      expect(client3.status).toBe("ready");
+      expect(onClientJoin).toHaveBeenLastCalledWith("p_alice", "אליס", true);
+      expect(joinReclaimAcks[0]).toMatchObject({
+        playerId: "p_alice",
+        accepted: true,
+        assignedNickname: "אליס",
+      });
+      expect(room.players["p_alice"]!.connected).toBe(true);
+      expect(room.players["p_alice"]!.score).toBe(170);
+      expect(room.players["p_alice"]!.joinedMidRound).toBe(false);
+      expect(room.players["p_fresh_device"]).toBeUndefined();
+
+      // Submitting a guess from client3 uses the reclaimed p_alice ID seamlessly
+      expect(client3.submitGuess(1, "אחיתופל")).toBe(true);
+      expect(onClientSubmit).toHaveBeenCalledWith("p_alice", 1, "אחיתופל");
+
+      // Joining with a disconnected BOT's nickname must NOT reclaim the bot's seat
+      const clientBotName = createClientTransport(
+        {
+          onStatusChange: vi.fn(),
+          onRoomSync: vi.fn(),
+          onJoinAck: vi.fn(),
+          onKicked: vi.fn(),
+          onError: vi.fn(),
+          onHostDisconnected: vi.fn(),
+        },
+        {
+          peerFactory: peerNet.createPeer,
+          broadcastChannelFactory: () => null,
+        },
+      );
+      clientBotName.connect("REC01", "p_human_new", "בוט-דני", false);
+      await flushMicrotasks();
+      expect(onClientJoin).toHaveBeenLastCalledWith("p_human_new", "בוט-דני", false);
+
+      client3.dispose();
+      clientBotName.dispose();
+      host.dispose();
+    });
+
     it("retries unavailable-id with a fresh room code and reports offline/error accurately", async () => {
       const peerNet = new MockPeerNetwork();
       peerNet.unavailableIds.add(peerIdForRoom("TAKEN"));
@@ -1057,8 +1285,8 @@ describe("network module", () => {
     });
   });
 
-  describe("Storage hardening (sessionStorage & localStorage TTL)", () => {
-    it("saves, loads, expires, and clears player sessions safely", () => {
+  describe("Storage hardening (localStorage player session 2h TTL & room snapshots)", () => {
+    it("persists player session in localStorage across simulated tab close, enforces 2h TTL, migrates legacy sessionStorage, and clears both", () => {
       const now = Date.now();
       savePlayerSession({
         playerId: "p_123",
@@ -1067,6 +1295,15 @@ describe("network module", () => {
         savedAt: now,
       });
 
+      // Stored in localStorage, not sessionStorage
+      expect(localStorage.getItem(PLAYER_SESSION_STORAGE_KEY)).not.toBeNull();
+      expect(sessionStorage.getItem(PLAYER_SESSION_STORAGE_KEY)).toBeNull();
+
+      // Simulate closing and reopening the tab (sessionStorage is completely wiped)
+      sessionStorage.clear();
+
+      // Still valid just before the 2-hour TTL
+      vi.advanceTimersByTime(119 * 60 * 1000);
       const loaded = loadPlayerSession();
       expect(loaded).toEqual({
         playerId: "p_123",
@@ -1075,28 +1312,45 @@ describe("network module", () => {
         savedAt: now,
       });
 
-      // Expired session returns null and cleans up key
-      vi.advanceTimersByTime(7 * 60 * 60 * 1000);
+      // Expired after 2-hour TTL -> returns null and cleans up key
+      vi.advanceTimersByTime(2 * 60 * 1000);
       expect(loadPlayerSession()).toBeNull();
-      expect(sessionStorage.getItem(PLAYER_SESSION_STORAGE_KEY)).toBeNull();
+      expect(localStorage.getItem(PLAYER_SESSION_STORAGE_KEY)).toBeNull();
 
-      // Corrupt JSON is safely cleared
-      sessionStorage.setItem(PLAYER_SESSION_STORAGE_KEY, "{not-valid-json");
+      // Corrupt JSON in localStorage is safely cleared
+      localStorage.setItem(PLAYER_SESSION_STORAGE_KEY, "{not-valid-json");
       expect(loadPlayerSession()).toBeNull();
-      expect(sessionStorage.getItem(PLAYER_SESSION_STORAGE_KEY)).toBeNull();
+      expect(localStorage.getItem(PLAYER_SESSION_STORAGE_KEY)).toBeNull();
 
-      // Explicit clearPlayerSession
-      savePlayerSession({
-        playerId: "p_456",
-        roomCode: "ZXCVB",
-        nickname: "תומר",
-        savedAt: Date.now(),
+      // Backward-compatible migration from legacy sessionStorage key
+      const legacySavedAt = Date.now();
+      sessionStorage.setItem(
+        PLAYER_SESSION_STORAGE_KEY,
+        JSON.stringify({
+          playerId: "p_legacy",
+          roomCode: "LEG01",
+          nickname: "עומר",
+          savedAt: legacySavedAt,
+        }),
+      );
+      expect(loadPlayerSession()).toEqual({
+        playerId: "p_legacy",
+        roomCode: "LEG01",
+        nickname: "עומר",
+        savedAt: legacySavedAt,
       });
+      expect(sessionStorage.getItem(PLAYER_SESSION_STORAGE_KEY)).toBeNull();
+      expect(localStorage.getItem(PLAYER_SESSION_STORAGE_KEY)).not.toBeNull();
+
+      // Explicit clearPlayerSession clears both localStorage and legacy sessionStorage
+      sessionStorage.setItem(PLAYER_SESSION_STORAGE_KEY, "stale");
       clearPlayerSession();
       expect(loadPlayerSession()).toBeNull();
+      expect(localStorage.getItem(PLAYER_SESSION_STORAGE_KEY)).toBeNull();
+      expect(sessionStorage.getItem(PLAYER_SESSION_STORAGE_KEY)).toBeNull();
     });
 
-    it("handles sessionStorage errors gracefully (private browsing mode)", () => {
+    it("handles localStorage/sessionStorage errors gracefully (private browsing mode)", () => {
       const getItemSpy = vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
         throw new DOMException("Blocked", "SecurityError");
       });

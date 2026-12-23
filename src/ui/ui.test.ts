@@ -1,6 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NAMES_DB_COUNT } from "@/data/namesDb";
 import { createRoomState } from "@/engine";
+import {
+  clearPlayerSession,
+  createClientTransport,
+  loadPlayerSession,
+  savePlayerSession,
+} from "@/network";
 import type { Player, RoomState, RoundResult } from "@/types";
 import {
   buildInviteUrl,
@@ -79,6 +85,15 @@ vi.mock("@/network", async (importOriginal) => {
         dispose: vi.fn(),
       };
     }),
+    createClientTransport: vi.fn(() => ({
+      get status() {
+        return "connecting" as const;
+      },
+      connect: vi.fn(),
+      submitGuess: vi.fn(),
+      leave: vi.fn(),
+      dispose: vi.fn(),
+    })),
   };
 });
 
@@ -513,6 +528,163 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
 
     dispose();
   });
+
+  it("shows resume active game banner on Home for saved session and clears it on dismiss or intentional exit", () => {
+    savePlayerSession({
+      roomCode: "REJN1",
+      playerId: "p_saved_1",
+      nickname: "נועה",
+      savedAt: Date.now(),
+    });
+
+    const dispose = mountNamesisApp(root);
+
+    const banner = root.querySelector<HTMLElement>("#resume-session-banner");
+    expect(banner).not.toBeNull();
+    expect(banner?.textContent).toContain("חזרה למשחק הפעיל");
+    expect(banner?.textContent).toContain("יצאת בטעות מחדר REJN1? חזור למשחק כ-נועה");
+    expect(root.querySelector<HTMLButtonElement>("#btn-resume-session")?.textContent).toContain(
+      "חזור למשחק",
+    );
+
+    // Also pre-fills room code & nickname inputs
+    expect(root.querySelector<HTMLInputElement>("#inp-room")?.value).toBe("REJN1");
+    expect(root.querySelector<HTMLInputElement>("#inp-nick")?.value).toBe("נועה");
+
+    // Dismissing removes banner and clears saved session
+    root.querySelector<HTMLButtonElement>("#btn-dismiss-resume")!.click();
+    expect(root.querySelector("#resume-session-banner")).toBeNull();
+    expect(loadPlayerSession()).toBeNull();
+    dispose();
+
+    // Intentional exit from a room clears saved session and ?room= URL param
+    savePlayerSession({
+      roomCode: "EXIT1",
+      playerId: "p_saved_2",
+      nickname: "דני",
+      savedAt: Date.now(),
+    });
+    window.history.replaceState({}, "", "/?room=EXIT1");
+
+    const dispose2 = mountNamesisApp(root);
+    // Start a room via solo quick play then intentionally exit via confirm modal
+    root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")!.click();
+    root.querySelector<HTMLButtonElement>("#btn-exit-room")!.click();
+    root.querySelector<HTMLButtonElement>("#btn-confirm-exit")!.click();
+
+    expect(loadPlayerSession()).toBeNull();
+    expect(window.location.search).toBe("");
+    expect(root.querySelector("#resume-session-banner")).toBeNull();
+
+    clearPlayerSession();
+    dispose2();
+  });
+
+  it("auto-rejoins on startup when ?room=CODE matches saved player session and guards beforeunload during active rounds", () => {
+    const clientMock = vi.mocked(createClientTransport);
+    clientMock.mockClear();
+
+    savePlayerSession({
+      roomCode: "AUTO7",
+      playerId: "p_auto_7",
+      nickname: "איתי",
+      savedAt: Date.now(),
+    });
+    window.history.replaceState({}, "", "/?room=AUTO7");
+
+    const dispose = mountNamesisApp(root);
+
+    expect(clientMock).toHaveBeenCalledTimes(1);
+    const transportInstance = clientMock.mock.results[0]?.value as {
+      connect: ReturnType<typeof vi.fn>;
+    };
+    expect(transportInstance.connect).toHaveBeenCalledWith("AUTO7", "p_auto_7", "איתי", true);
+    dispose();
+
+    // Verify beforeunload is NOT prevented in lobby, IS prevented in input phase, and cleaned up on dispose
+    vi.useFakeTimers();
+    clearPlayerSession();
+    window.history.replaceState({}, "", "/");
+    const dispose2 = mountNamesisApp(root);
+    root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")!.click();
+
+    const lobbyUnload = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(lobbyUnload);
+    expect(lobbyUnload.defaultPrevented).toBe(false);
+
+    // Start game -> countdown (active game!)
+    root.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
+    const activeUnload = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(activeUnload);
+    expect(activeUnload.defaultPrevented).toBe(true);
+
+    // After dispose, listener is removed
+    dispose2();
+    const afterDisposeUnload = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(afterDisposeUnload);
+    expect(afterDisposeUnload.defaultPrevented).toBe(false);
+  });
+
+  it("renders CBS rarity tier badges strictly from res.rarityTier (independent of player rank)", () => {
+    const room = createRoomState("TIER1", { hostPlays: false });
+    room.players["p1"] = makePlayer({ id: "p1", nickname: "מנצח נפוץ", score: 100 });
+    room.players["p2"] = makePlayer({ id: "p2", nickname: "נפסל באילוץ", score: 0 });
+    room.roundResults[1] = [
+      {
+        playerId: "p1",
+        nickname: "מנצח נפוץ",
+        submittedName: "דוד",
+        canonicalName: "דוד",
+        count: 94200,
+        status: "valid",
+        rank: 1,
+        basePoints: 100,
+        rarityBonus: 0,
+        points: 100,
+        rarityTier: "mainstream",
+        rarityPct: 8,
+        source: "local_db",
+      },
+      {
+        playerId: "p2",
+        nickname: "נפסל באילוץ",
+        submittedName: "אחיתופל",
+        canonicalName: "אחיתופל",
+        count: 9,
+        status: "invalid_constraint",
+        rank: null,
+        basePoints: 0,
+        rarityBonus: 0,
+        points: 0,
+        rarityTier: "legendary",
+        rarityPct: 92,
+        source: "local_db",
+      },
+    ];
+
+    const resultsView = createResultsScreen(room, "host", null, new Map(), {
+      onNextRound: vi.fn(),
+      onPlayCue: vi.fn(),
+    });
+    root.replaceChildren(resultsView.element);
+
+    // 1st-place winner with mainstream name MUST show "🥇 מקום 1" AND "נפוץ 😅" (NOT "נדיר")
+    const p1Card = root.querySelector<HTMLElement>('[data-result-player-id="p1"]')!;
+    expect(p1Card.querySelector('[data-rank-badge="true"]')?.textContent).toBe("🥇 מקום 1");
+    const p1TierBadge = p1Card.querySelector<HTMLElement>('[data-rarity-tier="mainstream"]');
+    expect(p1TierBadge).not.toBeNull();
+    expect(p1TierBadge?.textContent).toBe("נפוץ 😅");
+    expect(p1Card.textContent).not.toContain("נדיר");
+
+    // Any CBS name (count > 0), even if invalid_constraint, still displays its CBS rarity tier badge
+    const p2Card = root.querySelector<HTMLElement>('[data-result-player-id="p2"]')!;
+    expect(p2Card.querySelector('[data-rank-badge="true"]')?.textContent).toBe("לא עמד באילוץ");
+    const p2TierBadge = p2Card.querySelector<HTMLElement>('[data-rarity-tier="legendary"]');
+    expect(p2TierBadge).not.toBeNull();
+    expect(p2TierBadge?.textContent).toBe("אגדי 💎");
+
+    resultsView.dispose();
+  });
 });
 
 describe("Winner Name Insights Card", () => {
@@ -580,7 +752,7 @@ describe("Winner Name Insights Card", () => {
     expect(svg?.textContent).toContain("2020+");
   });
 
-  it("shows friendly CBS privacy-suppression fallback when all decade counts are 0", () => {
+  it("silently omits the trend chart section (and renders NO fallback text) when all decade counts are 0, while keeping gender & sector splits", async () => {
     const rareSample: NameInsights = {
       name: "אחיתופל",
       total: 9,
@@ -603,11 +775,32 @@ describe("Winner Name Insights Card", () => {
     const body = buildNameInsightsBody(rareSample);
     root.appendChild(body);
 
+    // No trend chart, no trend heading, and NO privacy-suppression fallback text
     expect(root.querySelector("svg.insights-chart-svg")).toBeNull();
+    expect(root.querySelector("[data-insights-trend-section]")).toBeNull();
+    expect(root.querySelector("[data-insights-empty-trend]")).toBeNull();
     expect(root.querySelector("[data-insights-peak-year]")).toBeNull();
-    expect(root.querySelector('[data-insights-empty-trend="true"]')?.textContent).toContain(
-      "שם נדיר במיוחד — הלמ״ס אינה מפרסמת פירוט שנתי לשמות עם פחות מ-5 לידות בשנה",
-    );
+    expect(root.textContent).not.toContain("הלמ״ס אינה מפרסמת");
+    expect(root.textContent).not.toContain("פירוט שנתי");
+    expect(root.textContent).not.toContain("גרף פופולריות");
+
+    // Total, gender split, and sector split are still rendered cleanly
+    expect(root.textContent).toContain("9 אנשים בישראל");
+    expect(root.querySelector('[data-gender-segment="male"]')).not.toBeNull();
+    expect(root.textContent).toContain("בנים 100% (9)");
+    expect(root.querySelector('[data-sector-chip="jewish"]')).not.toBeNull();
+    expect(root.textContent).toContain("יהודים 100% (9)");
+
+    // Card stays hidden when insights is null or total <= 0
+    const zeroHandle = createWinnerInsightsCard({
+      winners: [{ name: "לאקיים", playerNames: ["יעל"] }],
+      loader: async () => ({ ...rareSample, total: 0 }),
+    });
+    root.appendChild(zeroHandle.element);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(zeroHandle.element.hidden).toBe(true);
+    zeroHandle.dispose();
   });
 
   it("supports tied winners pill switching with >=44px touch targets and XSS-safe name display", async () => {

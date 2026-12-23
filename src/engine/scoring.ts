@@ -32,11 +32,23 @@ function basePointsForRank(rank: number): number {
   return RANK_BASE_POINTS[3];
 }
 
+/**
+ * Fixed CBS population-count thresholds (19,734-name database, counts 5–130,529).
+ * Rarity tiers are determined 100% by these absolute thresholds — never by round rank,
+ * relative count among players, or within-round percentile.
+ */
+export const RARITY_TIER_THRESHOLDS = {
+  legendaryMaxExclusive: 100,
+  veryRareMaxExclusive: 500,
+  rareMaxExclusive: 2_500,
+  familiarMaxExclusive: 15_000,
+} as const;
+
 export function getRarityTier(count: number): RarityTier {
-  if (count < 100) return "legendary";
-  if (count < 1000) return "very_rare";
-  if (count < 5000) return "rare";
-  if (count < 20000) return "familiar";
+  if (count < RARITY_TIER_THRESHOLDS.legendaryMaxExclusive) return "legendary";
+  if (count < RARITY_TIER_THRESHOLDS.veryRareMaxExclusive) return "very_rare";
+  if (count < RARITY_TIER_THRESHOLDS.rareMaxExclusive) return "rare";
+  if (count < RARITY_TIER_THRESHOLDS.familiarMaxExclusive) return "familiar";
   return "mainstream";
 }
 

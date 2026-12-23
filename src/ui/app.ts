@@ -109,6 +109,21 @@ function getInitialRoomCodeFromUrl(): string {
   }
 }
 
+function updateUrlRoomParam(roomCode: string | null): void {
+  try {
+    const url = new URL(window.location.href);
+    if (roomCode && isValidRoomCode(roomCode)) {
+      url.searchParams.set("room", roomCode);
+    } else {
+      url.searchParams.delete("room");
+    }
+    const nextUrl = `${url.pathname}${url.search}${url.hash}`;
+    window.history.replaceState({}, "", nextUrl);
+  } catch {
+    // Ignore history API restrictions
+  }
+}
+
 export function mountNamesisApp(root: HTMLElement): () => void {
   root.replaceChildren();
   cleanupStaleLocalRooms();
@@ -327,6 +342,21 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     }
   };
   document.addEventListener("keydown", onGlobalKeyDown);
+
+  const onBeforeUnload = (ev: BeforeUnloadEvent): string | undefined => {
+    if (
+      screen === "room" &&
+      room !== null &&
+      room.phase !== "lobby" &&
+      room.phase !== "podium"
+    ) {
+      ev.preventDefault();
+      ev.returnValue = "";
+      return "";
+    }
+    return undefined;
+  };
+  window.addEventListener("beforeunload", onBeforeUnload);
 
   /* ------------------------------------------------------------------------ */
   /* Timers & Cleanup                                                         */
@@ -919,6 +949,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         if (!room || role !== "host") {
           return { accepted: false, reason: "החדר אינו פעיל" };
         }
+        // 1. Returning player matched by playerId: restore connected without touching joinedMidRound/score/streak
         const existing = room.players[playerId];
         if (existing) {
           existing.connected = true;
@@ -930,6 +961,51 @@ export function mountNamesisApp(root: HTMLElement): () => void {
           return {
             accepted: true,
             assignedNickname: existing.nickname,
+            room: sanitizeRoomForPeer(room, playerId),
+          };
+        }
+
+        // 2. Returning player matched by a disconnected human player's nickname
+        const trimmedLowerNick = nickname.trim().toLowerCase();
+        const disconnectedMatch = trimmedLowerNick
+          ? Object.values(room.players).find(
+              (p) =>
+                !p.isBot &&
+                !p.isHost &&
+                !p.connected &&
+                p.nickname.trim().toLowerCase() === trimmedLowerNick,
+            )
+          : undefined;
+
+        if (disconnectedMatch) {
+          const oldId = disconnectedMatch.id;
+          delete room.players[oldId];
+          const restored: Player = {
+            ...disconnectedMatch,
+            id: playerId,
+            connected: true,
+          };
+          room.players[playerId] = restored;
+
+          // Preserve any submission already recorded for this player in any round
+          for (const roundKey of Object.keys(room.submissions)) {
+            const roundMap = room.submissions[Number(roundKey)];
+            if (roundMap && roundMap[oldId]) {
+              roundMap[playerId] = { ...roundMap[oldId], playerId };
+              delete roundMap[oldId];
+            }
+          }
+          if (room.submittedPlayerIds.includes(oldId)) {
+            room.submittedPlayerIds = room.submittedPlayerIds.map((id) =>
+              id === oldId ? playerId : id,
+            );
+          }
+
+          broadcastHostRoom();
+          patchActiveRoomView();
+          return {
+            accepted: true,
+            assignedNickname: restored.nickname,
             room: sanitizeRoomForPeer(room, playerId),
           };
         }
@@ -1029,6 +1105,15 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     role = "player";
     peerStatus = "connecting";
 
+    // Persist session & keep ?room=CODE in URL immediately so accidental refresh/reopen can auto-rejoin
+    savePlayerSession({
+      playerId,
+      roomCode: code,
+      nickname,
+      savedAt: Date.now(),
+    });
+    updateUrlRoomParam(code);
+
     clearJoinTimeout();
     joinTimeoutHandle = window.setTimeout(() => {
       if (isJoining && screen === "home") {
@@ -1069,6 +1154,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
           nickname: finalNick,
           savedAt: Date.now(),
         });
+        updateUrlRoomParam(code);
 
         if (ack.room) {
           applyIncomingRoomSync(ack.room);
@@ -1087,6 +1173,9 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       onKicked: (reason) => {
         if (disposed) return;
         clearPlayerSession();
+        updateUrlRoomParam(null);
+        isDeepLinked = false;
+        initialRoomCode = "";
         leaveToHome();
         showToast(reason || "הוסרת מהחדר על ידי המארח");
       },
@@ -1205,9 +1294,10 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       isHost: role === "host",
       onConfirm: () => {
         activeModal = null;
-        if (role === "player") {
-          clearPlayerSession();
-        }
+        clearPlayerSession();
+        updateUrlRoomParam(null);
+        isDeepLinked = false;
+        initialRoomCode = "";
         leaveToHome();
       },
       onCancel: () => {
@@ -1239,13 +1329,23 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         return;
       }
       unmountCurrentView();
+      const activeSavedSession = loadPlayerSession();
+      const resumeSession =
+        !isDeepLinked && activeSavedSession
+          ? {
+              roomCode: sanitizeRoomCode(activeSavedSession.roomCode),
+              nickname: activeSavedSession.nickname,
+            }
+          : null;
       const homeView = createHomeScreen(
         {
-          initialRoomCode,
-          initialNickname,
+          initialRoomCode:
+            initialRoomCode || (activeSavedSession ? sanitizeRoomCode(activeSavedSession.roomCode) : ""),
+          initialNickname: initialNickname || (activeSavedSession?.nickname ?? ""),
           isDeepLinked,
           isJoining,
           errorMessage: homeError,
+          resumeSession,
           dbCount: db.getCount(),
         },
         {
@@ -1254,6 +1354,12 @@ export function mountNamesisApp(root: HTMLElement): () => void {
           onJoinRoom: (code, nick) => joinExistingRoom(code, nick),
           onClearDeepLink: () => {
             isDeepLinked = false;
+            initialRoomCode = "";
+            updateUrlRoomParam(null);
+          },
+          onResumeSession: (code, nick) => joinExistingRoom(code, nick),
+          onDismissResumeSession: () => {
+            clearPlayerSession();
             initialRoomCode = "";
           },
         },
@@ -1393,7 +1499,10 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       const podiumView = createPodiumScreen(room, role, localPlayerId, shareUrl, {
         onPlayAgain: () => restartSameRoom(),
         onReturnHome: () => {
-          if (role === "player") clearPlayerSession();
+          clearPlayerSession();
+          updateUrlRoomParam(null);
+          isDeepLinked = false;
+          initialRoomCode = "";
           leaveToHome();
         },
         onNotify: showToast,
@@ -1413,6 +1522,15 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   // Initial mount
   syncScreenView();
 
+  // Auto-rejoin seamlessly when URL ?room=CODE matches an active saved player session
+  if (
+    savedSession &&
+    urlRoomCode &&
+    sanitizeRoomCode(savedSession.roomCode) === urlRoomCode
+  ) {
+    joinExistingRoom(savedSession.roomCode, savedSession.nickname);
+  }
+
   // Keep variable referenced for host disconnect state inspection
   void hostDisconnected;
 
@@ -1420,6 +1538,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     disposed = true;
     document.removeEventListener("pointerdown", onFirstGesture);
     document.removeEventListener("keydown", onGlobalKeyDown);
+    window.removeEventListener("beforeunload", onBeforeUnload);
     if (toastTimeoutHandle !== null) {
       window.clearTimeout(toastTimeoutHandle);
       toastTimeoutHandle = null;

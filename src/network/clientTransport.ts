@@ -329,7 +329,12 @@ export function createClientTransport(
 
     switch (raw.type) {
       case "JOIN_ACK": {
-        if (raw.playerId !== playerId) return;
+        const isReclaimedSeat =
+          raw.accepted && !hasJoinedOnce && raw.playerId !== playerId;
+        if (raw.playerId !== playerId && !isReclaimedSeat) return;
+        if (isReclaimedSeat) {
+          playerId = raw.playerId;
+        }
         clearConnectTimer();
 
         if (!raw.accepted) {
