@@ -1,0 +1,350 @@
+import type { Config, Context } from "@netlify/functions";
+import { getStore } from "@netlify/blobs";
+
+export const config: Config = {
+  path: "/api/room",
+};
+
+const STORE_NAME = "namesis-rooms";
+const ROOM_TTL_MS = 2 * 60 * 60 * 1000; // 2 hours
+const MAX_INBOX_SIZE = 200;
+const MAX_OUTBOX_PER_SENDER = 50;
+
+interface InboxMessage {
+  seq: number;
+  senderId: string;
+  payload: unknown;
+}
+
+interface OutboxMessage {
+  seq: number;
+  payload: unknown;
+}
+
+interface RoomSnapshotEntry {
+  room: unknown;
+  serverNow: number;
+}
+
+interface StoredRoomState {
+  hostToken: string;
+  updatedAt: number;
+  nextInboxSeq: number;
+  nextOutboxSeq: number;
+  inbox: InboxMessage[];
+  outboxByPlayer: Record<string, OutboxMessage[]>;
+  latestRoomByPlayer: Record<string, RoomSnapshotEntry>;
+  latestAnonymousRoom?: RoomSnapshotEntry;
+}
+
+interface BlobStoreLike {
+  get(key: string): Promise<string | null>;
+  set(key: string, value: string): Promise<void>;
+  delete(key: string): Promise<void>;
+}
+
+// Safe in-memory fallback for local unit tests when Netlify Blobs env is absent
+const memoryStoreMap = new Map<string, string>();
+
+const memoryStore: BlobStoreLike = {
+  async get(key: string): Promise<string | null> {
+    return memoryStoreMap.get(key) ?? null;
+  },
+  async set(key: string, value: string): Promise<void> {
+    memoryStoreMap.set(key, value);
+  },
+  async delete(key: string): Promise<void> {
+    memoryStoreMap.delete(key);
+  },
+};
+
+export function resetMemoryStoreForTests(): void {
+  memoryStoreMap.clear();
+}
+
+function resolveStore(): BlobStoreLike {
+  try {
+    const store = getStore(STORE_NAME);
+    return {
+      async get(key: string): Promise<string | null> {
+        const val = await store.get(key, { type: "text" });
+        return typeof val === "string" ? val : null;
+      },
+      async set(key: string, value: string): Promise<void> {
+        await store.set(key, value);
+      },
+      async delete(key: string): Promise<void> {
+        await store.delete(key);
+      },
+    };
+  } catch {
+    return memoryStore;
+  }
+}
+
+function jsonResponse(body: Record<string, unknown>, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      "Cache-Control": "no-store",
+    },
+  });
+}
+
+function normalizeCode(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const cleaned = raw.trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
+  if (cleaned.length < 4 || cleaned.length > 8) return null;
+  return cleaned;
+}
+
+function isNonEmptyString(raw: unknown, maxLen = 128): raw is string {
+  return typeof raw === "string" && raw.trim().length > 0 && raw.length <= maxLen;
+}
+
+function roomKey(code: string): string {
+  return `room:${code}`;
+}
+
+async function loadRoom(store: BlobStoreLike, code: string): Promise<StoredRoomState | null> {
+  const raw = await store.get(roomKey(code));
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as StoredRoomState;
+    if (!parsed || typeof parsed.hostToken !== "string" || typeof parsed.updatedAt !== "number") {
+      return null;
+    }
+    if (Date.now() - parsed.updatedAt > ROOM_TTL_MS) {
+      await store.delete(roomKey(code));
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+async function saveRoom(store: BlobStoreLike, code: string, state: StoredRoomState): Promise<void> {
+  state.updatedAt = Date.now();
+  await store.set(roomKey(code), JSON.stringify(state));
+}
+
+export default async function handler(req: Request, _context?: Context): Promise<Response> {
+  if (req.method === "OPTIONS") {
+    return new Response(null, {
+      status: 204,
+      headers: {
+        "Cache-Control": "no-store",
+      },
+    });
+  }
+
+  if (req.method !== "POST") {
+    return jsonResponse({ ok: false, error: "METHOD_NOT_ALLOWED" }, 405);
+  }
+
+  let body: Record<string, unknown>;
+  try {
+    const parsed: unknown = await req.json();
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return jsonResponse({ ok: false, error: "INVALID_JSON" }, 400);
+    }
+    body = parsed as Record<string, unknown>;
+  } catch {
+    return jsonResponse({ ok: false, error: "INVALID_JSON" }, 400);
+  }
+
+  const action = body["action"];
+  const code = normalizeCode(body["code"]);
+  if (!code) {
+    return jsonResponse({ ok: false, error: "INVALID_ROOM_CODE" }, 400);
+  }
+
+  const store = resolveStore();
+
+  switch (action) {
+    case "host_open": {
+      const hostToken = body["hostToken"];
+      if (!isNonEmptyString(hostToken)) {
+        return jsonResponse({ ok: false, error: "INVALID_HOST_TOKEN" }, 400);
+      }
+
+      const fresh: StoredRoomState = {
+        hostToken,
+        updatedAt: Date.now(),
+        nextInboxSeq: 1,
+        nextOutboxSeq: 1,
+        inbox: [],
+        outboxByPlayer: {},
+        latestRoomByPlayer: {},
+      };
+      await saveRoom(store, code, fresh);
+      return jsonResponse({ ok: true });
+    }
+
+    case "host_poll": {
+      const hostToken = body["hostToken"];
+      const afterSeq = typeof body["afterSeq"] === "number" && Number.isFinite(body["afterSeq"])
+        ? body["afterSeq"]
+        : 0;
+
+      const room = await loadRoom(store, code);
+      if (!room) {
+        return jsonResponse({ ok: false, error: "ROOM_NOT_FOUND" }, 404);
+      }
+      if (!isNonEmptyString(hostToken) || room.hostToken !== hostToken) {
+        return jsonResponse({ ok: false, error: "FORBIDDEN" }, 403);
+      }
+
+      const messages = room.inbox.filter((m) => m.seq > afterSeq);
+      if (afterSeq > 0 && room.inbox.some((m) => m.seq <= afterSeq)) {
+        room.inbox = room.inbox.filter((m) => m.seq > afterSeq);
+        await saveRoom(store, code, room);
+      } else {
+        // Refresh TTL periodically on poll
+        if (Date.now() - room.updatedAt > 60_000) {
+          await saveRoom(store, code, room);
+        }
+      }
+
+      return jsonResponse({ ok: true, messages });
+    }
+
+    case "host_send": {
+      const hostToken = body["hostToken"];
+      const targetSenderId = body["targetSenderId"];
+      const payload = body["payload"];
+
+      if (!isNonEmptyString(targetSenderId) || payload === undefined) {
+        return jsonResponse({ ok: false, error: "INVALID_PAYLOAD" }, 400);
+      }
+
+      const room = await loadRoom(store, code);
+      if (!room) {
+        return jsonResponse({ ok: false, error: "ROOM_NOT_FOUND" }, 404);
+      }
+      if (!isNonEmptyString(hostToken) || room.hostToken !== hostToken) {
+        return jsonResponse({ ok: false, error: "FORBIDDEN" }, 403);
+      }
+
+      const seq = room.nextOutboxSeq++;
+      const queue = room.outboxByPlayer[targetSenderId] ?? [];
+      queue.push({ seq, payload });
+      if (queue.length > MAX_OUTBOX_PER_SENDER) {
+        queue.splice(0, queue.length - MAX_OUTBOX_PER_SENDER);
+      }
+      room.outboxByPlayer[targetSenderId] = queue;
+      await saveRoom(store, code, room);
+
+      return jsonResponse({ ok: true, seq });
+    }
+
+    case "host_broadcast": {
+      const hostToken = body["hostToken"];
+      const serverNow =
+        typeof body["serverNow"] === "number" && Number.isFinite(body["serverNow"])
+          ? body["serverNow"]
+          : Date.now();
+      const perPlayerRooms = body["perPlayerRooms"];
+      const anonymousRoom = body["anonymousRoom"];
+
+      const room = await loadRoom(store, code);
+      if (!room) {
+        return jsonResponse({ ok: false, error: "ROOM_NOT_FOUND" }, 404);
+      }
+      if (!isNonEmptyString(hostToken) || room.hostToken !== hostToken) {
+        return jsonResponse({ ok: false, error: "FORBIDDEN" }, 403);
+      }
+
+      if (perPlayerRooms && typeof perPlayerRooms === "object" && !Array.isArray(perPlayerRooms)) {
+        const nextMap: Record<string, RoomSnapshotEntry> = {};
+        for (const [playerId, sanitized] of Object.entries(
+          perPlayerRooms as Record<string, unknown>,
+        )) {
+          nextMap[playerId] = { room: sanitized, serverNow };
+        }
+        room.latestRoomByPlayer = nextMap;
+      }
+
+      if (anonymousRoom !== undefined) {
+        room.latestAnonymousRoom = { room: anonymousRoom, serverNow };
+      }
+
+      await saveRoom(store, code, room);
+      return jsonResponse({ ok: true });
+    }
+
+    case "host_close": {
+      const hostToken = body["hostToken"];
+      const room = await loadRoom(store, code);
+      if (!room) {
+        return jsonResponse({ ok: true });
+      }
+      if (!isNonEmptyString(hostToken) || room.hostToken !== hostToken) {
+        return jsonResponse({ ok: false, error: "FORBIDDEN" }, 403);
+      }
+      await store.delete(roomKey(code));
+      return jsonResponse({ ok: true });
+    }
+
+    case "client_send": {
+      const senderId = body["senderId"];
+      const payload = body["payload"];
+
+      if (!isNonEmptyString(senderId) || payload === undefined) {
+        return jsonResponse({ ok: false, error: "INVALID_PAYLOAD" }, 400);
+      }
+
+      const room = await loadRoom(store, code);
+      if (!room) {
+        return jsonResponse({ ok: false, error: "ROOM_NOT_FOUND" }, 404);
+      }
+
+      const seq = room.nextInboxSeq++;
+      room.inbox.push({ seq, senderId, payload });
+      if (room.inbox.length > MAX_INBOX_SIZE) {
+        room.inbox.splice(0, room.inbox.length - MAX_INBOX_SIZE);
+      }
+      await saveRoom(store, code, room);
+
+      return jsonResponse({ ok: true, seq });
+    }
+
+    case "client_poll": {
+      const senderId = body["senderId"];
+      const playerId = isNonEmptyString(body["playerId"]) ? body["playerId"] : null;
+      const afterSeq = typeof body["afterSeq"] === "number" && Number.isFinite(body["afterSeq"])
+        ? body["afterSeq"]
+        : 0;
+
+      if (!isNonEmptyString(senderId)) {
+        return jsonResponse({ ok: false, error: "INVALID_SENDER" }, 400);
+      }
+
+      const room = await loadRoom(store, code);
+      if (!room) {
+        return jsonResponse({ ok: false, error: "ROOM_NOT_FOUND" }, 404);
+      }
+
+      const outbox = room.outboxByPlayer[senderId] ?? [];
+      const messages = outbox.filter((m) => m.seq > afterSeq);
+
+      if (afterSeq > 0 && outbox.some((m) => m.seq <= afterSeq)) {
+        room.outboxByPlayer[senderId] = outbox.filter((m) => m.seq > afterSeq);
+        await saveRoom(store, code, room);
+      }
+
+      const roomSync = playerId ? (room.latestRoomByPlayer[playerId] ?? null) : null;
+
+      return jsonResponse({
+        ok: true,
+        messages,
+        roomSync,
+      });
+    }
+
+    default:
+      return jsonResponse({ ok: false, error: "UNKNOWN_ACTION" }, 400);
+  }
+}

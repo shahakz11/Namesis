@@ -24,10 +24,14 @@ import {
   BROADCAST_CHANNEL_NAME,
   DEFAULT_HOST_RECONNECT_BASE_DELAY_MS,
   DEFAULT_KICK_CLOSE_DELAY_MS,
+  DEFAULT_RELAY_POLL_INTERVAL_MS,
   MAX_HOST_RECONNECT_ATTEMPTS,
   MAX_UNAVAILABLE_ID_RETRIES,
+  RELAY_API_ENDPOINT,
   createDefaultBroadcastChannel,
+  createDefaultFetch,
   createDefaultPeer,
+  createUniqueSenderId,
   generateFallbackRoomCode,
   isValidBroadcastEnvelope,
   peerIdForRoom,
@@ -35,6 +39,7 @@ import {
   type BroadcastChannelLike,
   type BroadcastEnvelope,
   type DataConnectionLike,
+  type FetchLike,
   type PeerErrorLike,
   type PeerFactory,
   type PeerLike,
@@ -78,6 +83,9 @@ export interface HostTransport {
 export interface HostTransportOptions {
   peerFactory?: PeerFactory;
   broadcastChannelFactory?: BroadcastChannelFactory;
+  relayFetch?: FetchLike | null;
+  relayEndpoint?: string;
+  relayPollIntervalMs?: number;
   generateRoomCode?: () => string;
   maxUnavailableIdRetries?: number;
   maxHostReconnectAttempts?: number;
@@ -102,6 +110,11 @@ export function createHostTransport(
   const peerFactory = options.peerFactory ?? createDefaultPeer;
   const broadcastChannelFactory =
     options.broadcastChannelFactory ?? createDefaultBroadcastChannel;
+  const relayFetch =
+    options.relayFetch !== undefined ? options.relayFetch : createDefaultFetch();
+  const relayEndpoint = options.relayEndpoint ?? RELAY_API_ENDPOINT;
+  const relayPollIntervalMs =
+    options.relayPollIntervalMs ?? DEFAULT_RELAY_POLL_INTERVAL_MS;
   const generateCode = options.generateRoomCode ?? generateFallbackRoomCode;
   const maxUnavailableIdRetries =
     options.maxUnavailableIdRetries ?? MAX_UNAVAILABLE_ID_RETRIES;
@@ -130,6 +143,15 @@ export function createHostTransport(
   let broadcastChannel: BroadcastChannelLike | null = null;
   const senderIdToLocalPlayer = new Map<string, string>();
   const localPlayerToSenderId = new Map<string, string>();
+
+  // Strict authenticated HTTPS Relay bindings (Netlify Function + Blobs)
+  let relayActive = false;
+  let relayHostToken = "";
+  let relayLastInboxSeq = 0;
+  let relayPollTimer: ReturnType<typeof setInterval> | null = null;
+  let relayPollInFlight = false;
+  const relaySenderToPlayer = new Map<string, string>();
+  const relayPlayerToSender = new Map<string, string>();
 
   const pendingTimers = new Set<ReturnType<typeof setTimeout>>();
 
@@ -239,6 +261,157 @@ export function createHostTransport(
     }
   }
 
+  function clearRelayBindingForPlayer(playerId: string): void {
+    const oldSender = relayPlayerToSender.get(playerId);
+    if (oldSender) {
+      relayPlayerToSender.delete(playerId);
+      if (relaySenderToPlayer.get(oldSender) === playerId) {
+        relaySenderToPlayer.delete(oldSender);
+      }
+    }
+  }
+
+  async function relayPost(payload: Record<string, unknown>): Promise<Response | null> {
+    if (!relayFetch) return null;
+    try {
+      return await relayFetch(relayEndpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+    } catch {
+      return null;
+    }
+  }
+
+  function sendToRelaySender(targetSenderId: string, payload: HostToClientMessage): void {
+    if (!relayActive || !currentCode || !relayHostToken) return;
+    void relayPost({
+      action: "host_send",
+      code: currentCode,
+      hostToken: relayHostToken,
+      targetSenderId,
+      payload,
+    });
+  }
+
+  function stopRelayPolling(): void {
+    if (relayPollTimer !== null) {
+      clearInterval(relayPollTimer);
+      relayPollTimer = null;
+    }
+    relayPollInFlight = false;
+  }
+
+  async function pollRelayInbox(): Promise<void> {
+    if (disposed || !relayActive || relayPollInFlight || !currentCode || !relayHostToken) {
+      return;
+    }
+    relayPollInFlight = true;
+    const pollCode = currentCode;
+    const pollToken = relayHostToken;
+    try {
+      const res = await relayPost({
+        action: "host_poll",
+        code: pollCode,
+        hostToken: pollToken,
+        afterSeq: relayLastInboxSeq,
+      });
+      if (!res || !res.ok || disposed || pollCode !== currentCode || !relayActive) {
+        return;
+      }
+      const data = (await res.json()) as {
+        ok?: boolean;
+        messages?: Array<{ seq: number; senderId: string; payload: unknown }>;
+      };
+      if (!data?.ok || !Array.isArray(data.messages)) return;
+
+      for (const item of data.messages) {
+        if (typeof item.seq === "number" && item.seq > relayLastInboxSeq) {
+          relayLastInboxSeq = item.seq;
+        }
+        if (typeof item.senderId !== "string") continue;
+        if (!isValidClientMessage(item.payload)) {
+          sendToRelaySender(item.senderId, {
+            type: "ERROR",
+            code: "INVALID_MESSAGE",
+            message: "הודעה לא תקינה",
+          });
+          continue;
+        }
+        handleAuthenticatedMessage(item.payload, {
+          kind: "relay",
+          senderId: item.senderId,
+        });
+      }
+    } catch {
+      // Ignore transient poll errors; next tick retries
+    } finally {
+      relayPollInFlight = false;
+    }
+  }
+
+  function openRelayRoom(): void {
+    stopRelayPolling();
+    relayActive = false;
+    relayLastInboxSeq = 0;
+    relaySenderToPlayer.clear();
+    relayPlayerToSender.clear();
+    if (!relayFetch || !currentCode) return;
+
+    const targetCode = currentCode;
+    const token = `host_${createUniqueSenderId()}`;
+    relayHostToken = token;
+
+    void (async () => {
+      const res = await relayPost({
+        action: "host_open",
+        code: targetCode,
+        hostToken: token,
+      });
+      if (!res || !res.ok || disposed || currentCode !== targetCode || relayHostToken !== token) {
+        return;
+      }
+      try {
+        const data = (await res.json()) as { ok?: boolean };
+        if (!data?.ok) return;
+      } catch {
+        return;
+      }
+      if (disposed || currentCode !== targetCode || relayHostToken !== token) return;
+
+      relayActive = true;
+      setStatus("ready");
+
+      if (relayPollIntervalMs > 0) {
+        relayPollTimer = setInterval(() => {
+          void pollRelayInbox();
+        }, relayPollIntervalMs);
+      }
+      void pollRelayInbox();
+    })();
+  }
+
+  function closeRelayRoom(notifyServer: boolean): void {
+    const wasActive = relayActive;
+    const oldCode = currentCode;
+    const oldToken = relayHostToken;
+    stopRelayPolling();
+    relayActive = false;
+    relayHostToken = "";
+    relayLastInboxSeq = 0;
+    relaySenderToPlayer.clear();
+    relayPlayerToSender.clear();
+
+    if (notifyServer && wasActive && oldCode && oldToken) {
+      void relayPost({
+        action: "host_close",
+        code: oldCode,
+        hostToken: oldToken,
+      });
+    }
+  }
+
   function clearPeerBindingForPlayer(playerId: string, closeOldSocket: boolean): void {
     const oldConn = playerIdToConn.get(playerId);
     if (oldConn) {
@@ -263,6 +436,7 @@ export function createHostTransport(
       const activePeerConn = playerIdToConn.get(player.id);
       if (activePeerConn && activePeerConn.open) continue;
       if (localPlayerToSenderId.has(player.id)) continue;
+      if (relayPlayerToSender.has(player.id)) continue;
       return player.id;
     }
     return null;
@@ -272,20 +446,25 @@ export function createHostTransport(
     msg: ClientToHostMessage,
     transport:
       | { kind: "peer"; conn: DataConnectionLike }
-      | { kind: "local"; senderId: string },
+      | { kind: "local"; senderId: string }
+      | { kind: "relay"; senderId: string },
   ): void {
     const sendReply = (reply: HostToClientMessage): void => {
       if (transport.kind === "peer") {
         safeSend(transport.conn, reply);
-      } else {
+      } else if (transport.kind === "local") {
         postToLocalTab(transport.senderId, reply);
+      } else {
+        sendToRelaySender(transport.senderId, reply);
       }
     };
 
     const getBoundPlayerId = (): string | undefined =>
       transport.kind === "peer"
         ? connToPlayerId.get(transport.conn)
-        : senderIdToLocalPlayer.get(transport.senderId);
+        : transport.kind === "local"
+          ? senderIdToLocalPlayer.get(transport.senderId)
+          : relaySenderToPlayer.get(transport.senderId);
 
     switch (msg.type) {
       case "JOIN":
@@ -308,6 +487,7 @@ export function createHostTransport(
         if (!isRejoin) {
           const existingPeerConn = playerIdToConn.get(msg.playerId);
           const existingLocalSender = localPlayerToSenderId.get(msg.playerId);
+          const existingRelaySender = relayPlayerToSender.get(msg.playerId);
           const hijackingPeer =
             existingPeerConn &&
             existingPeerConn.open &&
@@ -315,8 +495,11 @@ export function createHostTransport(
           const hijackingLocal =
             existingLocalSender !== undefined &&
             (transport.kind !== "local" || existingLocalSender !== transport.senderId);
+          const hijackingRelay =
+            existingRelaySender !== undefined &&
+            (transport.kind !== "relay" || existingRelaySender !== transport.senderId);
 
-          if (hijackingPeer || hijackingLocal) {
+          if (hijackingPeer || hijackingLocal || hijackingRelay) {
             sendReply({
               type: "JOIN_ACK",
               playerId: msg.playerId,
@@ -381,18 +564,30 @@ export function createHostTransport(
             safeClose(oldConn);
           }
           clearLocalBindingForPlayer(effectivePlayerId);
+          clearRelayBindingForPlayer(effectivePlayerId);
           unauthenticatedConns.delete(transport.conn);
           connToPlayerId.set(transport.conn, effectivePlayerId);
           playerIdToConn.set(effectivePlayerId, transport.conn);
-        } else {
+        } else if (transport.kind === "local") {
           const oldSender = localPlayerToSenderId.get(effectivePlayerId);
           if (oldSender && oldSender !== transport.senderId) {
             senderIdToLocalPlayer.delete(oldSender);
             localPlayerToSenderId.delete(effectivePlayerId);
           }
           clearPeerBindingForPlayer(effectivePlayerId, true);
+          clearRelayBindingForPlayer(effectivePlayerId);
           senderIdToLocalPlayer.set(transport.senderId, effectivePlayerId);
           localPlayerToSenderId.set(effectivePlayerId, transport.senderId);
+        } else {
+          const oldSender = relayPlayerToSender.get(effectivePlayerId);
+          if (oldSender && oldSender !== transport.senderId) {
+            relaySenderToPlayer.delete(oldSender);
+            relayPlayerToSender.delete(effectivePlayerId);
+          }
+          clearPeerBindingForPlayer(effectivePlayerId, true);
+          clearLocalBindingForPlayer(effectivePlayerId);
+          relaySenderToPlayer.set(transport.senderId, effectivePlayerId);
+          relayPlayerToSender.set(effectivePlayerId, transport.senderId);
         }
 
         sendReply({
@@ -453,10 +648,16 @@ export function createHostTransport(
           }
           callbacks.onClientLeave(boundId);
           safeClose(transport.conn);
-        } else {
+        } else if (transport.kind === "local") {
           senderIdToLocalPlayer.delete(transport.senderId);
           if (localPlayerToSenderId.get(boundId) === transport.senderId) {
             localPlayerToSenderId.delete(boundId);
+          }
+          callbacks.onClientLeave(boundId);
+        } else {
+          relaySenderToPlayer.delete(transport.senderId);
+          if (relayPlayerToSender.get(boundId) === transport.senderId) {
+            relayPlayerToSender.delete(boundId);
           }
           callbacks.onClientLeave(boundId);
         }
@@ -634,13 +835,17 @@ export function createHostTransport(
     destroyActivePeer();
     if (disposed) return;
 
-    setStatus("connecting");
+    if (!relayActive) {
+      setStatus("connecting");
+    }
 
     let peer: PeerLike;
     try {
       peer = peerFactory(peerIdForRoom(currentCode));
     } catch {
-      setStatus("offline");
+      if (!relayActive) {
+        setStatus("offline");
+      }
       return;
     }
 
@@ -664,11 +869,15 @@ export function createHostTransport(
     const scheduleHostSignalingReconnect = (targetPeer: PeerLike): void => {
       if (disposed || activePeer !== targetPeer) return;
       if (hostReconnectAttempts >= maxHostReconnectAttempts) {
-        setStatus("offline");
+        if (!relayActive) {
+          setStatus("offline");
+        }
         return;
       }
       hostReconnectAttempts += 1;
-      setStatus("reconnecting");
+      if (!relayActive) {
+        setStatus("reconnecting");
+      }
 
       const attemptReconnect = (): void => {
         if (disposed || activePeer !== targetPeer) return;
@@ -701,7 +910,9 @@ export function createHostTransport(
     peer.on("disconnected", () => {
       if (disposed || activePeer !== peer) return;
       if (peer.destroyed) {
-        setStatus("offline");
+        if (!relayActive) {
+          setStatus("offline");
+        }
         return;
       }
       scheduleHostSignalingReconnect(peer);
@@ -709,7 +920,9 @@ export function createHostTransport(
 
     peer.on("close", () => {
       if (disposed || activePeer !== peer) return;
-      setStatus("offline");
+      if (!relayActive) {
+        setStatus("offline");
+      }
     });
 
     peer.on("error", (err: PeerErrorLike) => {
@@ -717,6 +930,7 @@ export function createHostTransport(
       const errType = err?.type ?? "";
 
       if (errType === "unavailable-id") {
+        if (relayActive) return;
         if (unavailableIdRetries < maxUnavailableIdRetries) {
           unavailableIdRetries += 1;
           const previousCode = currentCode;
@@ -736,11 +950,15 @@ export function createHostTransport(
       }
 
       if (OFFLINE_PEER_ERRORS.has(errType)) {
-        setStatus("offline");
+        if (!relayActive) {
+          setStatus("offline");
+        }
         return;
       }
 
-      setStatus("error");
+      if (!relayActive) {
+        setStatus("error");
+      }
     });
   }
 
@@ -790,6 +1008,7 @@ export function createHostTransport(
       unavailableIdRetries = 0;
       hostReconnectAttempts = 0;
       openBroadcastChannel();
+      openRelayRoom();
       initPeerForCurrentCode();
     },
 
@@ -821,7 +1040,24 @@ export function createHostTransport(
       }
 
       // Persist an anonymous sanitized snapshot (no player's secret guess during input)
-      saveLocalRoomSnapshot(sanitize(room, null));
+      const anonymousSnapshot = sanitize(room, null);
+      saveLocalRoomSnapshot(anonymousSnapshot);
+
+      // Publish per-peer sanitized snapshots over HTTPS Relay
+      if (relayActive && currentCode && relayHostToken) {
+        const perPlayerRooms: Record<string, SanitizedRoomState> = {};
+        for (const playerId of relayPlayerToSender.keys()) {
+          perPlayerRooms[playerId] = sanitize(room, playerId);
+        }
+        void relayPost({
+          action: "host_broadcast",
+          code: currentCode,
+          hostToken: relayHostToken,
+          serverNow,
+          perPlayerRooms,
+          anonymousRoom: anonymousSnapshot,
+        });
+      }
     },
 
     kickPeer(playerId: string, reason?: string): void {
@@ -850,6 +1086,17 @@ export function createHostTransport(
           reason,
         });
       }
+
+      const relaySender = relayPlayerToSender.get(playerId);
+      if (relaySender) {
+        relayPlayerToSender.delete(playerId);
+        relaySenderToPlayer.delete(relaySender);
+        sendToRelaySender(relaySender, {
+          type: "KICKED",
+          playerId,
+          reason,
+        });
+      }
     },
 
     dispose(): void {
@@ -857,6 +1104,7 @@ export function createHostTransport(
       disposed = true;
       latestRoom = null;
       clearAllTimers();
+      closeRelayRoom(true);
       closeBroadcastChannel(true);
       closeAllConnections();
       destroyActivePeer();
