@@ -23,13 +23,30 @@ export const DEFAULT_LOCAL_ROOM_TTL_MS = 6 * 60 * 60 * 1000;
 export const DEFAULT_SESSION_TTL_MS = 2 * 60 * 60 * 1000;
 
 export const MAX_UNAVAILABLE_ID_RETRIES = 3;
+export const MAX_HOST_RECONNECT_ATTEMPTS = 5;
+export const DEFAULT_HOST_RECONNECT_BASE_DELAY_MS = 1000;
 export const MAX_CLIENT_RECONNECT_ATTEMPTS = 3;
+export const MAX_PEER_UNAVAILABLE_RETRIES = 2;
+export const DEFAULT_PEER_UNAVAILABLE_RETRY_DELAY_MS = 1200;
 export const DEFAULT_RECONNECT_BASE_DELAY_MS = 1000;
-export const DEFAULT_CONNECT_TIMEOUT_MS = 10_000;
+export const DEFAULT_CONNECT_TIMEOUT_MS = 15_000;
 export const DEFAULT_LOCAL_PROBE_TIMEOUT_MS = 120;
 export const DEFAULT_HEARTBEAT_INTERVAL_MS = 5000;
 export const DEFAULT_HEARTBEAT_TIMEOUT_MS = 12_000;
 export const DEFAULT_KICK_CLOSE_DELAY_MS = 60;
+export const DEFAULT_PEER_PING_INTERVAL_MS = 5000;
+
+/**
+ * Reliable multi-provider STUN servers.
+ * Overrides PeerJS 1.5's default iceServers which include dead NXDOMAIN
+ * `eu-0.turn.peerjs.com` / `us-0.turn.peerjs.com` entries that stall ICE gathering.
+ */
+export const DEFAULT_ICE_SERVERS: ReadonlyArray<{ urls: string | string[] }> = [
+  { urls: "stun:stun.l.google.com:19302" },
+  { urls: "stun:stun1.l.google.com:19302" },
+  { urls: "stun:stun2.l.google.com:19302" },
+  { urls: "stun:stun.cloudflare.com:3478" },
+];
 
 const ROOM_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
@@ -53,7 +70,10 @@ export interface PeerLike {
   readonly id?: string;
   readonly destroyed?: boolean;
   readonly disconnected?: boolean;
-  connect(peerId: string, options?: { reliable?: boolean }): DataConnectionLike;
+  connect(
+    peerId: string,
+    options?: { reliable?: boolean; serialization?: string },
+  ): DataConnectionLike;
   reconnect?: () => void;
   destroy(): void;
   on(event: "open", cb: (id: string) => void): unknown;
@@ -168,10 +188,23 @@ export function createUniqueSenderId(): string {
 }
 
 export function createDefaultPeer(id?: string): PeerLike {
+  const isSecure =
+    typeof window !== "undefined" && window.location
+      ? window.location.protocol === "https:"
+      : true;
+  const peerOptions = {
+    debug: 0,
+    secure: isSecure,
+    pingInterval: DEFAULT_PEER_PING_INTERVAL_MS,
+    config: {
+      iceServers: DEFAULT_ICE_SERVERS.map((entry) => ({ ...entry })),
+      sdpSemantics: "unified-plan",
+    },
+  };
   if (id) {
-    return new Peer(id, { debug: 0 }) as unknown as PeerLike;
+    return new Peer(id, peerOptions) as unknown as PeerLike;
   }
-  return new Peer({ debug: 0 }) as unknown as PeerLike;
+  return new Peer(peerOptions) as unknown as PeerLike;
 }
 
 export function createDefaultBroadcastChannel(name: string): BroadcastChannelLike | null {

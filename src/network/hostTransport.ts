@@ -22,7 +22,9 @@ import type {
 import { isValidClientMessage, isValidRoomCode, sanitizeRoomCode } from "@/types";
 import {
   BROADCAST_CHANNEL_NAME,
+  DEFAULT_HOST_RECONNECT_BASE_DELAY_MS,
   DEFAULT_KICK_CLOSE_DELAY_MS,
+  MAX_HOST_RECONNECT_ATTEMPTS,
   MAX_UNAVAILABLE_ID_RETRIES,
   createDefaultBroadcastChannel,
   createDefaultPeer,
@@ -78,6 +80,8 @@ export interface HostTransportOptions {
   broadcastChannelFactory?: BroadcastChannelFactory;
   generateRoomCode?: () => string;
   maxUnavailableIdRetries?: number;
+  maxHostReconnectAttempts?: number;
+  hostReconnectBaseDelayMs?: number;
   kickCloseDelayMs?: number;
 }
 
@@ -101,6 +105,10 @@ export function createHostTransport(
   const generateCode = options.generateRoomCode ?? generateFallbackRoomCode;
   const maxUnavailableIdRetries =
     options.maxUnavailableIdRetries ?? MAX_UNAVAILABLE_ID_RETRIES;
+  const maxHostReconnectAttempts =
+    options.maxHostReconnectAttempts ?? MAX_HOST_RECONNECT_ATTEMPTS;
+  const hostReconnectBaseDelayMs =
+    options.hostReconnectBaseDelayMs ?? DEFAULT_HOST_RECONNECT_BASE_DELAY_MS;
   const kickCloseDelayMs = options.kickCloseDelayMs ?? DEFAULT_KICK_CLOSE_DELAY_MS;
 
   let currentStatus: PeerStatus = "idle";
@@ -108,12 +116,15 @@ export function createHostTransport(
   let disposed = false;
   let activePeer: PeerLike | null = null;
   let unavailableIdRetries = 0;
+  let hostReconnectAttempts = 0;
   let latestRoom: RoomState | null = null;
 
   // Strict authenticated PeerJS connection bindings
   const connToPlayerId = new Map<DataConnectionLike, string>();
   const playerIdToConn = new Map<string, DataConnectionLike>();
   const unauthenticatedConns = new Set<DataConnectionLike>();
+  // Outgoing message buffer for PeerJS connections where `data` arrives before `conn.open === true`
+  const pendingPeerMessages = new Map<DataConnectionLike, HostToClientMessage[]>();
 
   // Strict authenticated BroadcastChannel (same-browser multi-tab) bindings
   let broadcastChannel: BroadcastChannelLike | null = null;
@@ -144,8 +155,48 @@ export function createHostTransport(
     pendingTimers.clear();
   }
 
+  function enqueuePendingPeerMessage(
+    conn: DataConnectionLike,
+    msg: HostToClientMessage,
+  ): void {
+    const queue = pendingPeerMessages.get(conn) ?? [];
+    // Coalesce consecutive SYNC_ROOM snapshots so a newly-opening peer gets the latest state
+    if (msg.type === "SYNC_ROOM") {
+      const existingSyncIdx = queue.findIndex((item) => item.type === "SYNC_ROOM");
+      if (existingSyncIdx !== -1) {
+        queue[existingSyncIdx] = msg;
+        pendingPeerMessages.set(conn, queue);
+        return;
+      }
+    }
+    if (queue.length >= 20) {
+      queue.shift();
+    }
+    queue.push(msg);
+    pendingPeerMessages.set(conn, queue);
+  }
+
+  function flushPendingPeerMessages(conn: DataConnectionLike): void {
+    if (disposed || !conn.open) return;
+    const queue = pendingPeerMessages.get(conn);
+    if (!queue || queue.length === 0) return;
+    pendingPeerMessages.delete(conn);
+    for (const msg of queue) {
+      try {
+        conn.send(msg);
+      } catch {
+        // Ignore send errors on closing sockets
+      }
+    }
+  }
+
   function safeSend(conn: DataConnectionLike, msg: HostToClientMessage): boolean {
-    if (!conn.open) return false;
+    if (!conn.open) {
+      // PeerJS can emit `data` on the host side slightly before `conn.open` flips to true;
+      // buffer replies (especially JOIN_ACK) and flush them as soon as `open` fires.
+      enqueuePendingPeerMessage(conn, msg);
+      return true;
+    }
     try {
       conn.send(msg);
       return true;
@@ -442,6 +493,7 @@ export function createHostTransport(
 
   function handlePeerConnectionDrop(conn: DataConnectionLike): void {
     unauthenticatedConns.delete(conn);
+    pendingPeerMessages.delete(conn);
     const boundId = connToPlayerId.get(conn);
     if (!boundId) return;
 
@@ -461,6 +513,11 @@ export function createHostTransport(
     }
 
     unauthenticatedConns.add(conn);
+
+    // Flush any queued JOIN_ACK / SYNC_ROOM if client data arrived before host's `open` settled
+    conn.on("open", () => {
+      flushPendingPeerMessages(conn);
+    });
 
     // IMPORTANT (Audit #6 P0-7 & P1-9):
     // Do NOT send SYNC_ROOM on `open` — wait for validated JOIN / REJOIN first.
@@ -592,6 +649,7 @@ export function createHostTransport(
     peer.on("open", () => {
       if (disposed || activePeer !== peer) return;
       unavailableIdRetries = 0;
+      hostReconnectAttempts = 0;
       setStatus("ready");
     });
 
@@ -603,18 +661,50 @@ export function createHostTransport(
       handleIncomingPeerConnection(conn);
     });
 
+    const scheduleHostSignalingReconnect = (targetPeer: PeerLike): void => {
+      if (disposed || activePeer !== targetPeer) return;
+      if (hostReconnectAttempts >= maxHostReconnectAttempts) {
+        setStatus("offline");
+        return;
+      }
+      hostReconnectAttempts += 1;
+      setStatus("reconnecting");
+
+      const attemptReconnect = (): void => {
+        if (disposed || activePeer !== targetPeer) return;
+        if (targetPeer.destroyed) {
+          initPeerForCurrentCode();
+          return;
+        }
+        try {
+          if (typeof targetPeer.reconnect === "function") {
+            targetPeer.reconnect();
+          } else {
+            initPeerForCurrentCode();
+          }
+        } catch {
+          scheduleHostSignalingReconnect(targetPeer);
+        }
+      };
+
+      if (hostReconnectAttempts === 1) {
+        attemptReconnect();
+      } else {
+        const delay = Math.min(
+          10_000,
+          hostReconnectBaseDelayMs * Math.pow(2, hostReconnectAttempts - 2),
+        );
+        scheduleTimer(attemptReconnect, delay);
+      }
+    };
+
     peer.on("disconnected", () => {
       if (disposed || activePeer !== peer) return;
       if (peer.destroyed) {
         setStatus("offline");
         return;
       }
-      setStatus("reconnecting");
-      try {
-        peer.reconnect?.();
-      } catch {
-        setStatus("offline");
-      }
+      scheduleHostSignalingReconnect(peer);
     });
 
     peer.on("close", () => {
@@ -661,6 +751,7 @@ export function createHostTransport(
       ...playerIdToConn.values(),
     ]);
     unauthenticatedConns.clear();
+    pendingPeerMessages.clear();
     connToPlayerId.clear();
     playerIdToConn.clear();
     senderIdToLocalPlayer.clear();
@@ -697,6 +788,7 @@ export function createHostTransport(
       }
 
       unavailableIdRetries = 0;
+      hostReconnectAttempts = 0;
       openBroadcastChannel();
       initPeerForCurrentCode();
     },
@@ -708,7 +800,6 @@ export function createHostTransport(
 
       // Per-peer sanitization over PeerJS (Fix #6 P0-7)
       for (const [playerId, conn] of playerIdToConn.entries()) {
-        if (!conn.open) continue;
         const sanitized = sanitize(room, playerId);
         safeSend(conn, {
           type: "SYNC_ROOM",

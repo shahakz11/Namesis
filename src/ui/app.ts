@@ -82,7 +82,7 @@ interface MountedView {
   podium?: PodiumView;
 }
 
-const JOIN_TIMEOUT_MS = 10_000;
+const JOIN_TIMEOUT_MS = 18_000;
 
 function generatePlayerId(): string {
   try {
@@ -1119,7 +1119,8 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       if (isJoining && screen === "home") {
         isJoining = false;
         teardownTransports();
-        homeError = "לא הצלחנו להתחבר לחדר תוך 10 שניות. ודאו שקוד החדר נכון ושהמארח פתוח.";
+        homeError =
+          "לא הצלחנו להתחבר לחדר. ודאו שקוד החדר מדויק, שהמארח פתוח, או נסו מרשת Wi-Fi אחרת.";
         mountedView?.home?.updateJoinStatus(false, homeError);
       }
     }, JOIN_TIMEOUT_MS);
@@ -1148,8 +1149,9 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         }
 
         const finalNick = ack.assignedNickname || nickname;
+        localPlayerId = ack.playerId;
         savePlayerSession({
-          playerId,
+          playerId: ack.playerId,
           roomCode: code,
           nickname: finalNick,
           savedAt: Date.now(),

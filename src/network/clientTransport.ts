@@ -30,8 +30,10 @@ import {
   DEFAULT_HEARTBEAT_INTERVAL_MS,
   DEFAULT_HEARTBEAT_TIMEOUT_MS,
   DEFAULT_LOCAL_PROBE_TIMEOUT_MS,
+  DEFAULT_PEER_UNAVAILABLE_RETRY_DELAY_MS,
   DEFAULT_RECONNECT_BASE_DELAY_MS,
   MAX_CLIENT_RECONNECT_ATTEMPTS,
+  MAX_PEER_UNAVAILABLE_RETRIES,
   createDefaultBroadcastChannel,
   createDefaultPeer,
   createUniqueSenderId,
@@ -70,6 +72,8 @@ export interface ClientTransportOptions {
   broadcastChannelFactory?: BroadcastChannelFactory;
   maxReconnectAttempts?: number;
   reconnectBaseDelayMs?: number;
+  maxPeerUnavailableRetries?: number;
+  peerUnavailableRetryDelayMs?: number;
   connectTimeoutMs?: number;
   localProbeTimeoutMs?: number;
   heartbeatIntervalMs?: number;
@@ -87,6 +91,10 @@ export function createClientTransport(
     options.maxReconnectAttempts ?? MAX_CLIENT_RECONNECT_ATTEMPTS;
   const reconnectBaseDelayMs =
     options.reconnectBaseDelayMs ?? DEFAULT_RECONNECT_BASE_DELAY_MS;
+  const maxPeerUnavailableRetries =
+    options.maxPeerUnavailableRetries ?? MAX_PEER_UNAVAILABLE_RETRIES;
+  const peerUnavailableRetryDelayMs =
+    options.peerUnavailableRetryDelayMs ?? DEFAULT_PEER_UNAVAILABLE_RETRY_DELAY_MS;
   const connectTimeoutMs = options.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS;
   const localProbeTimeoutMs =
     options.localProbeTimeoutMs ?? DEFAULT_LOCAL_PROBE_TIMEOUT_MS;
@@ -108,6 +116,7 @@ export function createClientTransport(
   let kicked = false;
   let leftIntentionally = false;
   let reconnectAttempts = 0;
+  let peerUnavailableAttempts = 0;
 
   let lastSyncVersion = -1;
   let lastSyncUpdatedAt = -1;
@@ -350,6 +359,7 @@ export function createClientTransport(
 
         hasJoinedOnce = true;
         reconnectAttempts = 0;
+        peerUnavailableAttempts = 0;
         if (raw.assignedNickname) {
           nickname = raw.assignedNickname;
         }
@@ -420,7 +430,10 @@ export function createClientTransport(
       closeBroadcastChannel(false);
       localTabMode = false;
       setStatus("offline");
-      callbacks.onError("CONNECT_TIMEOUT", "פג זמן ההתחברות למארח");
+      callbacks.onError(
+        "CONNECT_TIMEOUT",
+        "פג זמן ההתחברות למארח. בדקו שהחדר עדיין פתוח או נסו מרשת Wi-Fi אחרת.",
+      );
     }, connectTimeoutMs);
   }
 
@@ -446,7 +459,10 @@ export function createClientTransport(
 
       let conn: DataConnectionLike;
       try {
-        conn = peer.connect(peerIdForRoom(roomCode), { reliable: true });
+        conn = peer.connect(peerIdForRoom(roomCode), {
+          reliable: true,
+          serialization: "json",
+        });
       } catch {
         handleUnexpectedDisconnect();
         return;
@@ -499,10 +515,26 @@ export function createClientTransport(
       const errType = err?.type ?? "";
 
       if (errType === "peer-unavailable" && !hasJoinedOnce) {
+        if (peerUnavailableAttempts < maxPeerUnavailableRetries) {
+          peerUnavailableAttempts += 1;
+          clearConnectTimer();
+          closePeerResources();
+          clearReconnectTimer();
+          const retryDelay = peerUnavailableRetryDelayMs * peerUnavailableAttempts;
+          reconnectTimer = setTimeout(() => {
+            reconnectTimer = null;
+            if (disposed || kicked || leftIntentionally) return;
+            startPeerConnection(useRejoin);
+          }, retryDelay);
+          return;
+        }
         clearConnectTimer();
         closePeerResources();
         setStatus("error");
-        callbacks.onError("PEER_UNAVAILABLE", "החדר לא נמצא או שהמארח לא מחובר");
+        callbacks.onError(
+          "PEER_UNAVAILABLE",
+          "החדר לא נמצא או שהמארח לא מחובר. ודאו שהחדר פתוח ושקוד החדר מדויק.",
+        );
         return;
       }
 
@@ -511,6 +543,11 @@ export function createClientTransport(
 
     peer.on("disconnected", () => {
       if (disposed || activePeer !== peer) return;
+      // If the WebRTC DataChannel is already open & authenticated, do NOT kill the live
+      // P2P session just because the PeerJS signaling WebSocket idled out; heartbeat monitors P2P.
+      if (hasJoinedOnce && activeConn?.open) {
+        return;
+      }
       if (hasJoinedOnce) {
         handleUnexpectedDisconnect();
       }
@@ -621,6 +658,7 @@ export function createClientTransport(
       kicked = false;
       leftIntentionally = false;
       reconnectAttempts = 0;
+      peerUnavailableAttempts = 0;
       lastSyncVersion = -1;
       lastSyncUpdatedAt = -1;
 

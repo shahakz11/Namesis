@@ -436,7 +436,7 @@ export function isValidClientMessage(value: unknown): value is ClientToHostMessa
     case "REJOIN":
       return (
         isNonEmptyString(value["playerId"], 2, 64) &&
-        (value["nickname"] === undefined || isNonEmptyString(value["nickname"], 2, 24))
+        (value["nickname"] == null || isNonEmptyString(value["nickname"], 2, 24))
       );
     case "SUBMIT_GUESS":
       return (
@@ -468,15 +468,15 @@ export function isValidHostMessage(value: unknown): value is HostToClientMessage
       return (
         isNonEmptyString(value["playerId"], 2, 64) &&
         typeof value["accepted"] === "boolean" &&
-        (value["assignedNickname"] === undefined ||
+        (value["assignedNickname"] == null ||
           isNonEmptyString(value["assignedNickname"], 1, 32)) &&
-        (value["reason"] === undefined || typeof value["reason"] === "string") &&
-        (value["room"] === undefined || isValidRoomState(value["room"]))
+        (value["reason"] == null || typeof value["reason"] === "string") &&
+        (value["room"] == null || isValidRoomState(value["room"]))
       );
     case "KICKED":
       return (
         isNonEmptyString(value["playerId"], 2, 64) &&
-        (value["reason"] === undefined || typeof value["reason"] === "string")
+        (value["reason"] == null || typeof value["reason"] === "string")
       );
     case "PONG":
       return isFiniteNumber(value["ts"]) && isFiniteNumber(value["serverNow"]);
