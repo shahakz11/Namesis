@@ -1,0 +1,725 @@
+/**
+ * Host-authoritative multiplayer transport (PeerJS + same-browser BroadcastChannel v2).
+ *
+ * Security & Reliability guarantees (Audit #6 P0-7, P1-8, P1-9):
+ * - Binds every authenticated PeerJS `DataConnection` (and local-tab `senderId`) to its `playerId`.
+ * - Validates every incoming payload with `isValidClientMessage`; drops & errors on malformed packets.
+ * - Rejects unauthenticated messages before `JOIN`/`REJOIN` succeeds and blocks `playerId` spoofing.
+ * - Never broadcasts `SYNC_ROOM` on `conn.on("open")` before authentication completes.
+ * - Invokes `sanitize(room, peerPlayerId)` individually per peer during `broadcast()` so no secret
+ *   guesses ever leak during `"input"` or `"finalizing"`.
+ * - Handles `conn.close` / `conn.error`, `kickPeer`, `unavailable-id` room-code regeneration retries,
+ *   and leak-free `dispose()`.
+ */
+
+import type {
+  ClientToHostMessage,
+  HostToClientMessage,
+  PeerStatus,
+  RoomState,
+  SanitizedRoomState,
+} from "@/types";
+import { isValidClientMessage, isValidRoomCode, sanitizeRoomCode } from "@/types";
+import {
+  BROADCAST_CHANNEL_NAME,
+  DEFAULT_KICK_CLOSE_DELAY_MS,
+  MAX_UNAVAILABLE_ID_RETRIES,
+  createDefaultBroadcastChannel,
+  createDefaultPeer,
+  generateFallbackRoomCode,
+  isValidBroadcastEnvelope,
+  peerIdForRoom,
+  type BroadcastChannelFactory,
+  type BroadcastChannelLike,
+  type BroadcastEnvelope,
+  type DataConnectionLike,
+  type PeerErrorLike,
+  type PeerFactory,
+  type PeerLike,
+} from "./protocol";
+import {
+  cleanupStaleLocalRooms,
+  removeLocalRoomSnapshot,
+  saveLocalRoomSnapshot,
+} from "./storage";
+
+export type RoomSanitizer = (
+  room: RoomState,
+  peerPlayerId: string | null,
+) => SanitizedRoomState;
+
+export interface JoinDecision {
+  accepted: boolean;
+  assignedNickname?: string;
+  reason?: string;
+  room?: SanitizedRoomState;
+}
+
+export interface HostTransportCallbacks {
+  onPeerStatusChange: (status: PeerStatus, roomCode: string) => void;
+  onClientJoin: (playerId: string, nickname: string, isRejoin: boolean) => JoinDecision;
+  onClientSubmit: (playerId: string, round: number, guess: string) => void;
+  onClientLeave: (playerId: string) => void;
+  onPeerDisconnected: (playerId: string) => void;
+  onRoomCodeChanged?: (newCode: string) => void;
+}
+
+export interface HostTransport {
+  readonly status: PeerStatus;
+  readonly roomCode: string;
+  start(initialCode: string): void;
+  broadcast(room: RoomState, sanitize: RoomSanitizer): void;
+  kickPeer(playerId: string, reason?: string): void;
+  dispose(): void;
+}
+
+export interface HostTransportOptions {
+  peerFactory?: PeerFactory;
+  broadcastChannelFactory?: BroadcastChannelFactory;
+  generateRoomCode?: () => string;
+  maxUnavailableIdRetries?: number;
+  kickCloseDelayMs?: number;
+}
+
+const OFFLINE_PEER_ERRORS = new Set([
+  "network",
+  "server-error",
+  "socket-error",
+  "socket-closed",
+  "disconnected",
+  "browser-incompatible",
+  "webrtc",
+]);
+
+export function createHostTransport(
+  callbacks: HostTransportCallbacks,
+  options: HostTransportOptions = {},
+): HostTransport {
+  const peerFactory = options.peerFactory ?? createDefaultPeer;
+  const broadcastChannelFactory =
+    options.broadcastChannelFactory ?? createDefaultBroadcastChannel;
+  const generateCode = options.generateRoomCode ?? generateFallbackRoomCode;
+  const maxUnavailableIdRetries =
+    options.maxUnavailableIdRetries ?? MAX_UNAVAILABLE_ID_RETRIES;
+  const kickCloseDelayMs = options.kickCloseDelayMs ?? DEFAULT_KICK_CLOSE_DELAY_MS;
+
+  let currentStatus: PeerStatus = "idle";
+  let currentCode = "";
+  let disposed = false;
+  let activePeer: PeerLike | null = null;
+  let unavailableIdRetries = 0;
+
+  // Strict authenticated PeerJS connection bindings
+  const connToPlayerId = new Map<DataConnectionLike, string>();
+  const playerIdToConn = new Map<string, DataConnectionLike>();
+  const unauthenticatedConns = new Set<DataConnectionLike>();
+
+  // Strict authenticated BroadcastChannel (same-browser multi-tab) bindings
+  let broadcastChannel: BroadcastChannelLike | null = null;
+  const senderIdToLocalPlayer = new Map<string, string>();
+  const localPlayerToSenderId = new Map<string, string>();
+
+  const pendingTimers = new Set<ReturnType<typeof setTimeout>>();
+
+  function setStatus(next: PeerStatus): void {
+    currentStatus = next;
+    if (!disposed) {
+      callbacks.onPeerStatusChange(next, currentCode);
+    }
+  }
+
+  function scheduleTimer(fn: () => void, delayMs: number): void {
+    const handle = setTimeout(() => {
+      pendingTimers.delete(handle);
+      fn();
+    }, delayMs);
+    pendingTimers.add(handle);
+  }
+
+  function clearAllTimers(): void {
+    for (const handle of pendingTimers) {
+      clearTimeout(handle);
+    }
+    pendingTimers.clear();
+  }
+
+  function safeSend(conn: DataConnectionLike, msg: HostToClientMessage): boolean {
+    if (!conn.open) return false;
+    try {
+      conn.send(msg);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function safeClose(conn: DataConnectionLike): void {
+    try {
+      conn.close();
+    } catch {
+      // Ignore already-closed socket errors
+    }
+  }
+
+  function postToLocalTab(targetId: string, payload: HostToClientMessage): void {
+    if (!broadcastChannel || !currentCode) return;
+    const envelope: BroadcastEnvelope = {
+      channel: BROADCAST_CHANNEL_NAME,
+      roomCode: currentCode,
+      direction: "h2c",
+      targetId,
+      payload,
+    };
+    try {
+      broadcastChannel.postMessage(envelope);
+    } catch {
+      // Ignore closed channel errors
+    }
+  }
+
+  function clearLocalBindingForPlayer(playerId: string): void {
+    const oldSender = localPlayerToSenderId.get(playerId);
+    if (oldSender) {
+      localPlayerToSenderId.delete(playerId);
+      if (senderIdToLocalPlayer.get(oldSender) === playerId) {
+        senderIdToLocalPlayer.delete(oldSender);
+      }
+    }
+  }
+
+  function clearPeerBindingForPlayer(playerId: string, closeOldSocket: boolean): void {
+    const oldConn = playerIdToConn.get(playerId);
+    if (oldConn) {
+      playerIdToConn.delete(playerId);
+      if (connToPlayerId.get(oldConn) === playerId) {
+        connToPlayerId.delete(oldConn);
+      }
+      if (closeOldSocket) {
+        safeClose(oldConn);
+      }
+    }
+  }
+
+  function handleAuthenticatedMessage(
+    msg: ClientToHostMessage,
+    transport:
+      | { kind: "peer"; conn: DataConnectionLike }
+      | { kind: "local"; senderId: string },
+  ): void {
+    const sendReply = (reply: HostToClientMessage): void => {
+      if (transport.kind === "peer") {
+        safeSend(transport.conn, reply);
+      } else {
+        postToLocalTab(transport.senderId, reply);
+      }
+    };
+
+    const getBoundPlayerId = (): string | undefined =>
+      transport.kind === "peer"
+        ? connToPlayerId.get(transport.conn)
+        : senderIdToLocalPlayer.get(transport.senderId);
+
+    switch (msg.type) {
+      case "JOIN":
+      case "REJOIN": {
+        const existingBound = getBoundPlayerId();
+        if (existingBound && existingBound !== msg.playerId) {
+          sendReply({
+            type: "ERROR",
+            code: "ALREADY_BOUND",
+            message: "החיבור כבר משויך לשחקן אחר",
+          });
+          return;
+        }
+
+        const isRejoin = msg.type === "REJOIN";
+
+        // Prevent a new JOIN from hijacking an already-open active player seat;
+        // mobile refresh/reclaim must use REJOIN.
+        if (!isRejoin) {
+          const existingPeerConn = playerIdToConn.get(msg.playerId);
+          const existingLocalSender = localPlayerToSenderId.get(msg.playerId);
+          const hijackingPeer =
+            existingPeerConn &&
+            existingPeerConn.open &&
+            (transport.kind !== "peer" || existingPeerConn !== transport.conn);
+          const hijackingLocal =
+            existingLocalSender !== undefined &&
+            (transport.kind !== "local" || existingLocalSender !== transport.senderId);
+
+          if (hijackingPeer || hijackingLocal) {
+            sendReply({
+              type: "JOIN_ACK",
+              playerId: msg.playerId,
+              accepted: false,
+              reason: "שחקן עם מזהה זה כבר מחובר לחדר",
+            });
+            return;
+          }
+        }
+
+        const decision = callbacks.onClientJoin(msg.playerId, msg.nickname ?? "", isRejoin);
+
+        if (!decision.accepted) {
+          sendReply({
+            type: "JOIN_ACK",
+            playerId: msg.playerId,
+            accepted: false,
+            reason: decision.reason,
+          });
+          return;
+        }
+
+        // Clean up any previous transport binding for this playerId (e.g. mobile refresh rejoin)
+        // BEFORE binding the new connection so the stale socket's close event won't drop the new seat.
+        if (transport.kind === "peer") {
+          const oldConn = playerIdToConn.get(msg.playerId);
+          if (oldConn && oldConn !== transport.conn) {
+            connToPlayerId.delete(oldConn);
+            playerIdToConn.delete(msg.playerId);
+            safeClose(oldConn);
+          }
+          clearLocalBindingForPlayer(msg.playerId);
+          unauthenticatedConns.delete(transport.conn);
+          connToPlayerId.set(transport.conn, msg.playerId);
+          playerIdToConn.set(msg.playerId, transport.conn);
+        } else {
+          const oldSender = localPlayerToSenderId.get(msg.playerId);
+          if (oldSender && oldSender !== transport.senderId) {
+            senderIdToLocalPlayer.delete(oldSender);
+            localPlayerToSenderId.delete(msg.playerId);
+          }
+          clearPeerBindingForPlayer(msg.playerId, true);
+          senderIdToLocalPlayer.set(transport.senderId, msg.playerId);
+          localPlayerToSenderId.set(msg.playerId, transport.senderId);
+        }
+
+        sendReply({
+          type: "JOIN_ACK",
+          playerId: msg.playerId,
+          accepted: true,
+          assignedNickname: decision.assignedNickname,
+          room: decision.room,
+        });
+        return;
+      }
+
+      case "SUBMIT_GUESS": {
+        const boundId = getBoundPlayerId();
+        if (!boundId) {
+          sendReply({
+            type: "ERROR",
+            code: "UNAUTHORIZED",
+            message: "יש להצטרף לחדר לפני שליחת ניחוש",
+          });
+          return;
+        }
+        if (msg.playerId !== boundId) {
+          sendReply({
+            type: "ERROR",
+            code: "FORBIDDEN",
+            message: "זוהתה אי-התאמה במזהה השחקן",
+          });
+          return;
+        }
+        callbacks.onClientSubmit(boundId, msg.round, msg.guess);
+        return;
+      }
+
+      case "LEAVE": {
+        const boundId = getBoundPlayerId();
+        if (!boundId) {
+          sendReply({
+            type: "ERROR",
+            code: "UNAUTHORIZED",
+            message: "חיבור לא מאומת",
+          });
+          return;
+        }
+        if (msg.playerId !== boundId) {
+          sendReply({
+            type: "ERROR",
+            code: "FORBIDDEN",
+            message: "זוהתה אי-התאמה במזהה השחקן",
+          });
+          return;
+        }
+
+        if (transport.kind === "peer") {
+          connToPlayerId.delete(transport.conn);
+          if (playerIdToConn.get(boundId) === transport.conn) {
+            playerIdToConn.delete(boundId);
+          }
+          callbacks.onClientLeave(boundId);
+          safeClose(transport.conn);
+        } else {
+          senderIdToLocalPlayer.delete(transport.senderId);
+          if (localPlayerToSenderId.get(boundId) === transport.senderId) {
+            localPlayerToSenderId.delete(boundId);
+          }
+          callbacks.onClientLeave(boundId);
+        }
+        return;
+      }
+
+      case "PING": {
+        const boundId = getBoundPlayerId();
+        if (!boundId) {
+          sendReply({
+            type: "ERROR",
+            code: "UNAUTHORIZED",
+            message: "חיבור לא מאומת",
+          });
+          return;
+        }
+        if (msg.playerId !== boundId) {
+          sendReply({
+            type: "ERROR",
+            code: "FORBIDDEN",
+            message: "זוהתה אי-התאמה במזהה השחקן",
+          });
+          return;
+        }
+        sendReply({
+          type: "PONG",
+          ts: msg.ts,
+          serverNow: Date.now(),
+        });
+        return;
+      }
+    }
+  }
+
+  function handlePeerConnectionDrop(conn: DataConnectionLike): void {
+    unauthenticatedConns.delete(conn);
+    const boundId = connToPlayerId.get(conn);
+    if (!boundId) return;
+
+    connToPlayerId.delete(conn);
+    if (playerIdToConn.get(boundId) === conn) {
+      playerIdToConn.delete(boundId);
+      if (!disposed) {
+        callbacks.onPeerDisconnected(boundId);
+      }
+    }
+  }
+
+  function handleIncomingPeerConnection(conn: DataConnectionLike): void {
+    if (disposed) {
+      safeClose(conn);
+      return;
+    }
+
+    unauthenticatedConns.add(conn);
+
+    // IMPORTANT (Audit #6 P0-7 & P1-9):
+    // Do NOT send SYNC_ROOM on `open` — wait for validated JOIN / REJOIN first.
+    conn.on("data", (rawData: unknown) => {
+      if (disposed) return;
+      if (!isValidClientMessage(rawData)) {
+        safeSend(conn, {
+          type: "ERROR",
+          code: "INVALID_MESSAGE",
+          message: "הודעה לא תקינה",
+        });
+        return;
+      }
+      handleAuthenticatedMessage(rawData, { kind: "peer", conn });
+    });
+
+    conn.on("close", () => {
+      handlePeerConnectionDrop(conn);
+    });
+
+    conn.on("error", () => {
+      handlePeerConnectionDrop(conn);
+    });
+  }
+
+  function openBroadcastChannel(): void {
+    closeBroadcastChannel(false);
+    const channel = broadcastChannelFactory(BROADCAST_CHANNEL_NAME);
+    if (!channel) return;
+    broadcastChannel = channel;
+
+    channel.onmessage = (ev) => {
+      if (disposed) return;
+      if (!isValidBroadcastEnvelope(ev.data)) return;
+      const env = ev.data;
+      if (env.roomCode !== currentCode) return;
+
+      if (env.direction === "probe") {
+        const ack: BroadcastEnvelope = {
+          channel: BROADCAST_CHANNEL_NAME,
+          roomCode: currentCode,
+          direction: "probe_ack",
+          targetId: env.senderId,
+        };
+        try {
+          channel.postMessage(ack);
+        } catch {
+          // Ignore
+        }
+        return;
+      }
+
+      if (env.direction === "tab_closed") {
+        const boundId = senderIdToLocalPlayer.get(env.senderId);
+        if (boundId) {
+          senderIdToLocalPlayer.delete(env.senderId);
+          if (localPlayerToSenderId.get(boundId) === env.senderId) {
+            localPlayerToSenderId.delete(boundId);
+            if (!disposed) {
+              callbacks.onPeerDisconnected(boundId);
+            }
+          }
+        }
+        return;
+      }
+
+      if (env.direction === "c2h") {
+        handleAuthenticatedMessage(env.payload, {
+          kind: "local",
+          senderId: env.senderId,
+        });
+      }
+    };
+  }
+
+  function closeBroadcastChannel(notifyClosed: boolean): void {
+    const channel = broadcastChannel;
+    broadcastChannel = null;
+    if (!channel) return;
+
+    if (notifyClosed && currentCode) {
+      const closedEnv: BroadcastEnvelope = {
+        channel: BROADCAST_CHANNEL_NAME,
+        roomCode: currentCode,
+        direction: "host_closed",
+      };
+      try {
+        channel.postMessage(closedEnv);
+      } catch {
+        // Ignore
+      }
+    }
+
+    channel.onmessage = null;
+    try {
+      channel.close();
+    } catch {
+      // Ignore
+    }
+  }
+
+  function destroyActivePeer(): void {
+    const peer = activePeer;
+    activePeer = null;
+    if (!peer) return;
+    try {
+      peer.destroy();
+    } catch {
+      // Ignore destroy errors
+    }
+  }
+
+  function initPeerForCurrentCode(): void {
+    destroyActivePeer();
+    if (disposed) return;
+
+    setStatus("connecting");
+
+    let peer: PeerLike;
+    try {
+      peer = peerFactory(peerIdForRoom(currentCode));
+    } catch {
+      setStatus("offline");
+      return;
+    }
+
+    activePeer = peer;
+
+    peer.on("open", () => {
+      if (disposed || activePeer !== peer) return;
+      unavailableIdRetries = 0;
+      setStatus("ready");
+    });
+
+    peer.on("connection", (conn: DataConnectionLike) => {
+      if (disposed || activePeer !== peer) {
+        safeClose(conn);
+        return;
+      }
+      handleIncomingPeerConnection(conn);
+    });
+
+    peer.on("disconnected", () => {
+      if (disposed || activePeer !== peer) return;
+      if (peer.destroyed) {
+        setStatus("offline");
+        return;
+      }
+      setStatus("reconnecting");
+      try {
+        peer.reconnect?.();
+      } catch {
+        setStatus("offline");
+      }
+    });
+
+    peer.on("close", () => {
+      if (disposed || activePeer !== peer) return;
+      setStatus("offline");
+    });
+
+    peer.on("error", (err: PeerErrorLike) => {
+      if (disposed || activePeer !== peer) return;
+      const errType = err?.type ?? "";
+
+      if (errType === "unavailable-id") {
+        if (unavailableIdRetries < maxUnavailableIdRetries) {
+          unavailableIdRetries += 1;
+          const previousCode = currentCode;
+          let nextCode = sanitizeRoomCode(generateCode());
+          if (!isValidRoomCode(nextCode) || nextCode === previousCode) {
+            nextCode = generateFallbackRoomCode();
+          }
+          removeLocalRoomSnapshot(previousCode);
+          currentCode = nextCode;
+          callbacks.onRoomCodeChanged?.(currentCode);
+          initPeerForCurrentCode();
+          return;
+        }
+        destroyActivePeer();
+        setStatus("error");
+        return;
+      }
+
+      if (OFFLINE_PEER_ERRORS.has(errType)) {
+        setStatus("offline");
+        return;
+      }
+
+      setStatus("error");
+    });
+  }
+
+  function closeAllConnections(): void {
+    const connsToClose = new Set<DataConnectionLike>([
+      ...unauthenticatedConns,
+      ...connToPlayerId.keys(),
+      ...playerIdToConn.values(),
+    ]);
+    unauthenticatedConns.clear();
+    connToPlayerId.clear();
+    playerIdToConn.clear();
+    senderIdToLocalPlayer.clear();
+    localPlayerToSenderId.clear();
+
+    for (const conn of connsToClose) {
+      safeClose(conn);
+    }
+  }
+
+  return {
+    get status(): PeerStatus {
+      return currentStatus;
+    },
+
+    get roomCode(): string {
+      return currentCode;
+    },
+
+    start(initialCode: string): void {
+      disposed = false;
+      clearAllTimers();
+      closeAllConnections();
+      destroyActivePeer();
+      cleanupStaleLocalRooms();
+
+      const sanitized = sanitizeRoomCode(initialCode);
+      if (isValidRoomCode(sanitized)) {
+        currentCode = sanitized;
+      } else {
+        currentCode = generateFallbackRoomCode();
+        callbacks.onRoomCodeChanged?.(currentCode);
+      }
+
+      unavailableIdRetries = 0;
+      openBroadcastChannel();
+      initPeerForCurrentCode();
+    },
+
+    broadcast(room: RoomState, sanitize: RoomSanitizer): void {
+      if (disposed) return;
+      const serverNow = Date.now();
+
+      // Per-peer sanitization over PeerJS (Fix #6 P0-7)
+      for (const [playerId, conn] of playerIdToConn.entries()) {
+        if (!conn.open) continue;
+        const sanitized = sanitize(room, playerId);
+        safeSend(conn, {
+          type: "SYNC_ROOM",
+          room: sanitized,
+          serverNow,
+        });
+      }
+
+      // Per-peer sanitization over same-browser BroadcastChannel
+      if (broadcastChannel && localPlayerToSenderId.size > 0) {
+        for (const [playerId, senderId] of localPlayerToSenderId.entries()) {
+          const sanitized = sanitize(room, playerId);
+          postToLocalTab(senderId, {
+            type: "SYNC_ROOM",
+            room: sanitized,
+            serverNow,
+          });
+        }
+      }
+
+      // Persist an anonymous sanitized snapshot (no player's secret guess during input)
+      saveLocalRoomSnapshot(sanitize(room, null));
+    },
+
+    kickPeer(playerId: string, reason?: string): void {
+      const peerConn = playerIdToConn.get(playerId);
+      if (peerConn) {
+        // Unbind immediately so subsequent packets are rejected and close doesn't emit disconnect
+        playerIdToConn.delete(playerId);
+        connToPlayerId.delete(peerConn);
+        safeSend(peerConn, {
+          type: "KICKED",
+          playerId,
+          reason,
+        });
+        scheduleTimer(() => {
+          safeClose(peerConn);
+        }, kickCloseDelayMs);
+      }
+
+      const localSender = localPlayerToSenderId.get(playerId);
+      if (localSender) {
+        localPlayerToSenderId.delete(playerId);
+        senderIdToLocalPlayer.delete(localSender);
+        postToLocalTab(localSender, {
+          type: "KICKED",
+          playerId,
+          reason,
+        });
+      }
+    },
+
+    dispose(): void {
+      if (disposed) return;
+      disposed = true;
+      clearAllTimers();
+      closeBroadcastChannel(true);
+      closeAllConnections();
+      destroyActivePeer();
+      if (currentCode) {
+        removeLocalRoomSnapshot(currentCode);
+      }
+      currentStatus = "idle";
+    },
+  };
+}

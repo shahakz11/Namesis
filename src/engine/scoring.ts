@@ -1,0 +1,465 @@
+/**
+ * Round scoring, competition ranking (1, 1, 3, 4), ultra-rare bonus (+15),
+ * rarity tiers/meters, leaderboard & podium tie-breakers, and WhatsApp share summary.
+ */
+
+import type {
+  ConstraintId,
+  LookupSource,
+  MostConsistentRecord,
+  Player,
+  PodiumEntry,
+  RankedLeaderboardEntry,
+  RarityTier,
+  RoomState,
+  RoundResult,
+  Submission,
+  SubmissionStatus,
+} from "@/types";
+import { matchesConstraint } from "./constraints";
+import type { NameDatabase } from "./database";
+import { isValidHebrewName, normalizeHebrewName, unifyFinalLetters } from "./normalize";
+
+export const ULTRA_RARE_THRESHOLD = 100;
+export const ULTRA_RARE_BONUS_POINTS = 15;
+
+const RANK_BASE_POINTS: readonly [number, number, number, number] = [100, 70, 50, 25];
+
+function basePointsForRank(rank: number): number {
+  if (rank === 1) return RANK_BASE_POINTS[0];
+  if (rank === 2) return RANK_BASE_POINTS[1];
+  if (rank === 3) return RANK_BASE_POINTS[2];
+  return RANK_BASE_POINTS[3];
+}
+
+export function getRarityTier(count: number): RarityTier {
+  if (count < 100) return "legendary";
+  if (count < 1000) return "very_rare";
+  if (count < 5000) return "rare";
+  if (count < 20000) return "familiar";
+  return "mainstream";
+}
+
+export function computeRarityPct(count: number): number {
+  const maxLog = Math.log10(100000);
+  return Math.round(
+    Math.max(8, Math.min(100, (1 - Math.log10(Math.max(1, count)) / maxLog) * 100)),
+  );
+}
+
+interface EvaluatedSubmission {
+  player: Player;
+  rawName: string;
+  canonicalName: string;
+  count: number;
+  status: SubmissionStatus;
+  source: LookupSource;
+  submittedAt: number;
+}
+
+const STATUS_SORT_ORDER: Readonly<Record<SubmissionStatus, number>> = {
+  valid: 0,
+  duplicate: 1,
+  invalid_constraint: 2,
+  not_found: 3,
+  no_submission: 4,
+};
+
+/**
+ * Evaluates and scores all active (`!joinedMidRound`) players' submissions for a round.
+ *
+ * Guarantees:
+ * - Never triggers `data.gov.il` network lookup when constraint fails first.
+ * - Detects duplicates using final-letter-unified canonical keys (`אברהמ` === `אברהם`).
+ * - Applies standard competition ranking (`1, 1, 3, 4`) for population count ties.
+ * - Awards `+15` Ultra-Rare Bonus (`rarityBonus`) for valid unique names with `count < 100`.
+ */
+export async function scoreRound(
+  players: readonly Player[],
+  submissions: Readonly<Record<string, Submission>>,
+  constraintId: ConstraintId,
+  db: NameDatabase,
+): Promise<RoundResult[]> {
+  const activePlayers = players.filter((p) => !p.joinedMidRound);
+
+  const evaluated: EvaluatedSubmission[] = await Promise.all(
+    activePlayers.map(async (player): Promise<EvaluatedSubmission> => {
+      const sub = submissions[player.id];
+      const rawName = (sub?.rawName ?? "").trim();
+      const submittedAt = sub?.submittedAt ?? Number.MAX_SAFE_INTEGER;
+
+      if (!rawName) {
+        return {
+          player,
+          rawName: "",
+          canonicalName: "",
+          count: 0,
+          status: "no_submission",
+          source: "none",
+          submittedAt,
+        };
+      }
+
+      const norm = normalizeHebrewName(rawName);
+      if (!isValidHebrewName(norm)) {
+        return {
+          player,
+          rawName,
+          canonicalName: norm,
+          count: 0,
+          status: "not_found",
+          source: "none",
+          submittedAt,
+        };
+      }
+
+      // 1. Synchronous local lookup first (local_db / custom_db / session-cached remote)
+      const localLookup = db.lookup(norm);
+      const candidateForConstraint = localLookup.found ? localLookup.canonical : norm;
+
+      // 2. Check constraint BEFORE any network fallback (never hit data.gov.il on constraint failure!)
+      if (!matchesConstraint(candidateForConstraint, constraintId)) {
+        return {
+          player,
+          rawName,
+          canonicalName: candidateForConstraint,
+          count: localLookup.found ? localLookup.count : 0,
+          status: "invalid_constraint",
+          source: localLookup.source,
+          submittedAt,
+        };
+      }
+
+      // 3. Resolve via data.gov.il fallback only if local missed and constraint passed
+      const finalLookup = localLookup.found
+        ? localLookup
+        : await db.lookupWithFallback(norm);
+
+      if (!finalLookup.found || finalLookup.count < 1) {
+        return {
+          player,
+          rawName,
+          canonicalName: finalLookup.canonical || norm,
+          count: 0,
+          status: "not_found",
+          source: "none",
+          submittedAt,
+        };
+      }
+
+      // Re-verify constraint against canonical form returned from remote API
+      if (!matchesConstraint(finalLookup.canonical, constraintId)) {
+        return {
+          player,
+          rawName,
+          canonicalName: finalLookup.canonical,
+          count: finalLookup.count,
+          status: "invalid_constraint",
+          source: finalLookup.source,
+          submittedAt,
+        };
+      }
+
+      return {
+        player,
+        rawName,
+        canonicalName: finalLookup.canonical,
+        count: finalLookup.count,
+        status: "valid",
+        source: finalLookup.source,
+        submittedAt,
+      };
+    }),
+  );
+
+  // Duplicate detection across all tentatively valid submissions using canonical final-letter-unified key
+  const dedupeGroups = new Map<string, EvaluatedSubmission[]>();
+  for (const item of evaluated) {
+    if (item.status !== "valid") continue;
+    const dedupeKey = unifyFinalLetters(normalizeHebrewName(item.canonicalName));
+    const bucket = dedupeGroups.get(dedupeKey);
+    if (bucket) {
+      bucket.push(item);
+    } else {
+      dedupeGroups.set(dedupeKey, [item]);
+    }
+  }
+
+  const duplicatePeersByPlayer = new Map<string, string[]>();
+  for (const group of dedupeGroups.values()) {
+    if (group.length > 1) {
+      for (const item of group) {
+        item.status = "duplicate";
+        duplicatePeersByPlayer.set(
+          item.player.id,
+          group
+            .filter((other) => other.player.id !== item.player.id)
+            .map((other) => other.player.nickname),
+        );
+      }
+    }
+  }
+
+  // Sort valid unique submissions ascending by population count
+  const validItems = evaluated
+    .filter((item) => item.status === "valid")
+    .sort((a, b) => {
+      if (a.count !== b.count) return a.count - b.count;
+      if (a.submittedAt !== b.submittedAt) return a.submittedAt - b.submittedAt;
+      return a.player.id.localeCompare(b.player.id);
+    });
+
+  // Competition ranking (1, 1, 3, 4) for exact population count ties
+  const rankByPlayerId = new Map<string, number>();
+  let prevCount: number | null = null;
+  let prevRank = 0;
+  for (let i = 0; i < validItems.length; i++) {
+    const item = validItems[i]!;
+    const rank = prevCount !== null && item.count === prevCount ? prevRank : i + 1;
+    rankByPlayerId.set(item.player.id, rank);
+    prevCount = item.count;
+    prevRank = rank;
+  }
+
+  // Build final RoundResult[]
+  const results: RoundResult[] = evaluated.map((item): RoundResult => {
+    const hasCount = item.count >= 1;
+    if (item.status === "valid") {
+      const rank = rankByPlayerId.get(item.player.id) ?? validItems.length;
+      const basePoints = basePointsForRank(rank);
+      const rarityBonus = item.count < ULTRA_RARE_THRESHOLD ? ULTRA_RARE_BONUS_POINTS : 0;
+      return {
+        playerId: item.player.id,
+        nickname: item.player.nickname,
+        submittedName: item.rawName,
+        canonicalName: item.canonicalName,
+        count: item.count,
+        status: "valid",
+        rank,
+        basePoints,
+        rarityBonus,
+        points: basePoints + rarityBonus,
+        rarityTier: getRarityTier(item.count),
+        rarityPct: computeRarityPct(item.count),
+        source: item.source,
+      };
+    }
+
+    const result: RoundResult = {
+      playerId: item.player.id,
+      nickname: item.player.nickname,
+      submittedName: item.rawName,
+      canonicalName: item.canonicalName,
+      count: hasCount ? item.count : 0,
+      status: item.status,
+      rank: null,
+      basePoints: 0,
+      rarityBonus: 0,
+      points: 0,
+      rarityTier: hasCount ? getRarityTier(item.count) : null,
+      rarityPct: hasCount ? computeRarityPct(item.count) : 0,
+      source: item.source,
+    };
+
+    if (item.status === "duplicate") {
+      result.duplicateWith = duplicatePeersByPlayer.get(item.player.id) ?? [];
+    }
+
+    return result;
+  });
+
+  // Sort results: valid (rank asc, count asc), then duplicate, invalid_constraint, not_found, no_submission
+  results.sort((a, b) => {
+    const statusDiff = STATUS_SORT_ORDER[a.status] - STATUS_SORT_ORDER[b.status];
+    if (statusDiff !== 0) return statusDiff;
+    if (a.status === "valid" && b.status === "valid") {
+      const rankDiff = (a.rank ?? 999) - (b.rank ?? 999);
+      if (rankDiff !== 0) return rankDiff;
+      if (a.count !== b.count) return a.count - b.count;
+    }
+    return a.nickname.localeCompare(b.nickname, "he");
+  });
+
+  return results;
+}
+
+function comparePlayersForStandings(a: Player, b: Player): number {
+  if (b.score !== a.score) return b.score - a.score;
+
+  const aRarity = a.bestRarityCount ?? Number.POSITIVE_INFINITY;
+  const bRarity = b.bestRarityCount ?? Number.POSITIVE_INFINITY;
+  if (aRarity !== bRarity) return aRarity - bRarity;
+
+  if (b.firstPlaceCount !== a.firstPlaceCount) {
+    return b.firstPlaceCount - a.firstPlaceCount;
+  }
+
+  return 0;
+}
+
+/**
+ * Ranks players with podium tie-breakers:
+ * 1. `score` descending
+ * 2. `bestRarityCount` ascending (rarest valid gem wins ties)
+ * 3. `firstPlaceCount` descending
+ *
+ * Players tied across all three criteria share the same competition rank (`1, 1, 3`).
+ */
+export function rankLeaderboard(
+  players: readonly Player[],
+  previousRanks?: ReadonlyMap<string, number>,
+): RankedLeaderboardEntry[] {
+  const sorted = [...players].sort((a, b) => {
+    const cmp = comparePlayersForStandings(a, b);
+    if (cmp !== 0) return cmp;
+    const nameCmp = a.nickname.localeCompare(b.nickname, "he");
+    if (nameCmp !== 0) return nameCmp;
+    return a.id.localeCompare(b.id);
+  });
+
+  let prevPlayer: Player | null = null;
+  let prevRank = 0;
+
+  return sorted.map((player, idx): RankedLeaderboardEntry => {
+    const isTieWithPrev =
+      prevPlayer !== null && comparePlayersForStandings(prevPlayer, player) === 0;
+    const rank = isTieWithPrev ? prevRank : idx + 1;
+    const previousRank = previousRanks?.get(player.id) ?? null;
+    const rankDelta = previousRank !== null ? previousRank - rank : 0;
+
+    prevPlayer = player;
+    prevRank = rank;
+
+    return {
+      player,
+      rank,
+      previousRank,
+      rankDelta,
+    };
+  });
+}
+
+/**
+ * Computes top-3 podium entries respecting tie-breakers and shared ranks.
+ */
+export function computePodium(players: readonly Player[]): PodiumEntry[] {
+  return rankLeaderboard(players)
+    .slice(0, 3)
+    .map(({ player, rank }) => ({ player, rank }));
+}
+
+/**
+ * Computes the "Most Consistent" (`מלך/ת הדיוק`) award winner:
+ * highest `validRounds`, tie-broken by `firstPlaceCount` desc, then `bestRarityCount` asc.
+ * Falls back to deriving stats from `room.roundResults` if player counters are zero.
+ */
+export function computeMostConsistent(room: RoomState): MostConsistentRecord | null {
+  const players = Object.values(room.players);
+  if (players.length === 0) return null;
+
+  const derived = new Map<
+    string,
+    { validRounds: number; firstPlaceCount: number; bestRarityCount: number | null }
+  >();
+
+  for (const roundList of Object.values(room.roundResults)) {
+    for (const res of roundList) {
+      if (res.status !== "valid") continue;
+      const cur = derived.get(res.playerId) ?? {
+        validRounds: 0,
+        firstPlaceCount: 0,
+        bestRarityCount: null,
+      };
+      cur.validRounds += 1;
+      if (res.rank === 1) cur.firstPlaceCount += 1;
+      if (
+        res.count >= 1 &&
+        (cur.bestRarityCount === null || res.count < cur.bestRarityCount)
+      ) {
+        cur.bestRarityCount = res.count;
+      }
+      derived.set(res.playerId, cur);
+    }
+  }
+
+  const candidates = players
+    .map((p) => {
+      const fromResults = derived.get(p.id);
+      const validRounds = Math.max(p.validRounds, fromResults?.validRounds ?? 0);
+      const firstPlaceCount = Math.max(
+        p.firstPlaceCount,
+        fromResults?.firstPlaceCount ?? 0,
+      );
+      const bestRarityCount =
+        p.bestRarityCount !== null && fromResults?.bestRarityCount != null
+          ? Math.min(p.bestRarityCount, fromResults.bestRarityCount)
+          : (p.bestRarityCount ?? fromResults?.bestRarityCount ?? null);
+
+      return {
+        playerId: p.id,
+        nickname: p.nickname,
+        score: p.score,
+        validRounds,
+        firstPlaceCount,
+        bestRarityCount,
+      };
+    })
+    .filter((c) => c.validRounds > 0);
+
+  if (candidates.length === 0) return null;
+
+  candidates.sort((a, b) => {
+    if (b.validRounds !== a.validRounds) return b.validRounds - a.validRounds;
+    if (b.firstPlaceCount !== a.firstPlaceCount) {
+      return b.firstPlaceCount - a.firstPlaceCount;
+    }
+    const aRarity = a.bestRarityCount ?? Number.POSITIVE_INFINITY;
+    const bRarity = b.bestRarityCount ?? Number.POSITIVE_INFINITY;
+    if (aRarity !== bRarity) return aRarity - bRarity;
+    if (b.score !== a.score) return b.score - a.score;
+    return a.nickname.localeCompare(b.nickname, "he");
+  });
+
+  const best = candidates[0]!;
+  return {
+    playerId: best.playerId,
+    nickname: best.nickname,
+    validRounds: best.validRounds,
+    firstPlaceCount: best.firstPlaceCount,
+    bestRarityCount: best.bestRarityCount,
+  };
+}
+
+function medalForRank(rank: number): string {
+  if (rank === 1) return "🥇";
+  if (rank === 2) return "🥈";
+  if (rank === 3) return "🥉";
+  return "🏅";
+}
+
+/**
+ * Formats a WhatsApp/Telegram-ready Hebrew post-game summary per docs/GAME_SPEC.md §7.5.
+ */
+export function formatShareSummary(room: RoomState, shareUrl: string): string {
+  const podium = computePodium(Object.values(room.players));
+  const lines: string[] = ["🏆 Namesis — סיכום משחק!"];
+
+  for (const entry of podium) {
+    lines.push(
+      `${medalForRank(entry.rank)} מקום ${entry.rank}: ${entry.player.nickname} (${entry.player.score} נק׳)`,
+    );
+  }
+
+  if (room.rarestOverall) {
+    const formattedCount = room.rarestOverall.count.toLocaleString("en-US");
+    lines.push(
+      `💎 השם הכי נדיר: "${room.rarestOverall.name}" (רק ${formattedCount} בישראל — ${room.rarestOverall.nickname})`,
+    );
+  }
+
+  lines.push("");
+  lines.push("חושבים שאתם מכירים שמות יותר נדירים? שחקו עכשיו:");
+  lines.push(shareUrl);
+
+  return lines.join("\n");
+}

@@ -1,0 +1,315 @@
+/**
+ * Safe sessionStorage & localStorage persistence with TTL pruning and private-mode guards.
+ */
+
+import type { RoomState, SanitizedRoomState } from "@/types";
+import { isValidRoomCode, isValidRoomState, sanitizeRoomCode } from "@/types";
+import {
+  DEFAULT_LOCAL_ROOM_TTL_MS,
+  DEFAULT_SESSION_TTL_MS,
+  LOCAL_ROOM_STORAGE_PREFIX,
+  PLAYER_SESSION_STORAGE_KEY,
+} from "./protocol";
+
+export interface SavedPlayerSession {
+  playerId: string;
+  roomCode: string;
+  nickname: string;
+  savedAt: number;
+}
+
+interface StoredLocalRoomRecord {
+  code: string;
+  updatedAt: number;
+  version: number;
+  room: SanitizedRoomState;
+}
+
+function getSessionStorage(): Storage | null {
+  try {
+    if (typeof window !== "undefined" && window.sessionStorage) {
+      return window.sessionStorage;
+    }
+    if (typeof globalThis !== "undefined" && "sessionStorage" in globalThis) {
+      return globalThis.sessionStorage;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function getLocalStorage(): Storage | null {
+  try {
+    if (typeof window !== "undefined" && window.localStorage) {
+      return window.localStorage;
+    }
+    if (typeof globalThis !== "undefined" && "localStorage" in globalThis) {
+      return globalThis.localStorage;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+export function localRoomStorageKey(roomCode: string): string {
+  return `${LOCAL_ROOM_STORAGE_PREFIX}${sanitizeRoomCode(roomCode)}`;
+}
+
+/**
+ * Persists active player identity in `sessionStorage` so mobile browser refreshes
+ * can automatically reclaim the same player seat & score via `REJOIN`.
+ */
+export function savePlayerSession(session: SavedPlayerSession): void {
+  const storage = getSessionStorage();
+  if (!storage) return;
+
+  const cleanCode = sanitizeRoomCode(session.roomCode);
+  const playerId = String(session.playerId || "").trim();
+  const nickname = String(session.nickname || "").trim();
+  if (!isValidRoomCode(cleanCode) || playerId.length < 2 || nickname.length < 1) {
+    return;
+  }
+
+  const record: SavedPlayerSession = {
+    playerId: playerId.slice(0, 64),
+    roomCode: cleanCode,
+    nickname: nickname.slice(0, 24),
+    savedAt: Number.isFinite(session.savedAt) ? session.savedAt : Date.now(),
+  };
+
+  try {
+    storage.setItem(PLAYER_SESSION_STORAGE_KEY, JSON.stringify(record));
+  } catch {
+    // Ignore QuotaExceededError / SecurityError in private browsing
+  }
+}
+
+/**
+ * Loads the persisted player session from `sessionStorage`, returning `null`
+ * if absent, corrupted, invalid, or older than `maxAgeMs`.
+ */
+export function loadPlayerSession(maxAgeMs = DEFAULT_SESSION_TTL_MS): SavedPlayerSession | null {
+  const storage = getSessionStorage();
+  if (!storage) return null;
+
+  let raw: string | null = null;
+  try {
+    raw = storage.getItem(PLAYER_SESSION_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+  if (!raw) return null;
+
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+      clearPlayerSession();
+      return null;
+    }
+    const obj = parsed as Record<string, unknown>;
+    const playerId = typeof obj["playerId"] === "string" ? obj["playerId"].trim() : "";
+    const roomCode = typeof obj["roomCode"] === "string" ? sanitizeRoomCode(obj["roomCode"]) : "";
+    const nickname = typeof obj["nickname"] === "string" ? obj["nickname"].trim() : "";
+    const savedAt = typeof obj["savedAt"] === "number" ? obj["savedAt"] : NaN;
+
+    if (
+      playerId.length < 2 ||
+      playerId.length > 64 ||
+      !isValidRoomCode(roomCode) ||
+      nickname.length < 1 ||
+      nickname.length > 24 ||
+      !Number.isFinite(savedAt)
+    ) {
+      clearPlayerSession();
+      return null;
+    }
+
+    if (Date.now() - savedAt > maxAgeMs) {
+      clearPlayerSession();
+      return null;
+    }
+
+    return { playerId, roomCode, nickname, savedAt };
+  } catch {
+    clearPlayerSession();
+    return null;
+  }
+}
+
+/**
+ * Clears any persisted player session from `sessionStorage`.
+ */
+export function clearPlayerSession(): void {
+  const storage = getSessionStorage();
+  if (!storage) return;
+  try {
+    storage.removeItem(PLAYER_SESSION_STORAGE_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+/**
+ * Stores a wire-sanitized room snapshot with timestamp in `localStorage`.
+ * Always pass a sanitized snapshot so no secret guesses are persisted during `"input"`.
+ */
+export function saveLocalRoomSnapshot(room: RoomState | SanitizedRoomState): void {
+  const storage = getLocalStorage();
+  if (!storage) return;
+  if (!isValidRoomCode(room.code)) return;
+
+  const updatedAt = Number.isFinite(room.updatedAt) && room.updatedAt > 0 ? room.updatedAt : Date.now();
+  const record: StoredLocalRoomRecord = {
+    code: room.code,
+    updatedAt,
+    version: room.version,
+    room,
+  };
+
+  try {
+    storage.setItem(localRoomStorageKey(room.code), JSON.stringify(record));
+  } catch {
+    // Ignore quota/security errors
+  }
+}
+
+/**
+ * Reads a persisted local room snapshot if present, valid, and within TTL.
+ * Automatically deletes stale or corrupted records.
+ */
+export function loadLocalRoomSnapshot(
+  roomCode: string,
+  maxAgeMs = DEFAULT_LOCAL_ROOM_TTL_MS,
+): SanitizedRoomState | null {
+  const storage = getLocalStorage();
+  if (!storage) return null;
+
+  const cleanCode = sanitizeRoomCode(roomCode);
+  if (!isValidRoomCode(cleanCode)) return null;
+
+  const key = localRoomStorageKey(cleanCode);
+  let raw: string | null = null;
+  try {
+    raw = storage.getItem(key);
+  } catch {
+    return null;
+  }
+  if (!raw) return null;
+
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+      storage.removeItem(key);
+      return null;
+    }
+    const obj = parsed as Record<string, unknown>;
+    const candidateRoom = "room" in obj ? obj["room"] : obj;
+    const updatedAt =
+      typeof obj["updatedAt"] === "number"
+        ? obj["updatedAt"]
+        : typeof (candidateRoom as Record<string, unknown> | null)?.["updatedAt"] === "number"
+          ? ((candidateRoom as Record<string, unknown>)["updatedAt"] as number)
+          : NaN;
+
+    if (
+      !Number.isFinite(updatedAt) ||
+      Date.now() - updatedAt > maxAgeMs ||
+      !isValidRoomState(candidateRoom) ||
+      candidateRoom.code !== cleanCode
+    ) {
+      storage.removeItem(key);
+      return null;
+    }
+
+    return candidateRoom;
+  } catch {
+    try {
+      storage.removeItem(key);
+    } catch {
+      // Ignore
+    }
+    return null;
+  }
+}
+
+/**
+ * Removes a local room snapshot from `localStorage`.
+ */
+export function removeLocalRoomSnapshot(roomCode: string): void {
+  const storage = getLocalStorage();
+  if (!storage) return;
+  const cleanCode = sanitizeRoomCode(roomCode);
+  if (!isValidRoomCode(cleanCode)) return;
+  try {
+    storage.removeItem(localRoomStorageKey(cleanCode));
+  } catch {
+    // Ignore
+  }
+}
+
+/**
+ * Scans `localStorage` for `namesis_room_*` keys and removes any stale, invalid,
+ * or corrupted snapshots older than `maxAgeMs` (default 6 hours).
+ */
+export function cleanupStaleLocalRooms(maxAgeMs = DEFAULT_LOCAL_ROOM_TTL_MS): void {
+  const storage = getLocalStorage();
+  if (!storage) return;
+
+  const now = Date.now();
+  const keysToInspect: string[] = [];
+
+  try {
+    for (let i = 0; i < storage.length; i += 1) {
+      const key = storage.key(i);
+      if (key && key.startsWith(LOCAL_ROOM_STORAGE_PREFIX)) {
+        keysToInspect.push(key);
+      }
+    }
+  } catch {
+    return;
+  }
+
+  for (const key of keysToInspect) {
+    let shouldDelete = false;
+    try {
+      const raw = storage.getItem(key);
+      if (!raw) {
+        shouldDelete = true;
+      } else {
+        const parsed: unknown = JSON.parse(raw);
+        if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+          shouldDelete = true;
+        } else {
+          const obj = parsed as Record<string, unknown>;
+          const candidateRoom = "room" in obj ? obj["room"] : obj;
+          const updatedAt =
+            typeof obj["updatedAt"] === "number"
+              ? obj["updatedAt"]
+              : typeof (candidateRoom as Record<string, unknown> | null)?.["updatedAt"] === "number"
+                ? ((candidateRoom as Record<string, unknown>)["updatedAt"] as number)
+                : NaN;
+
+          if (
+            !Number.isFinite(updatedAt) ||
+            now - updatedAt > maxAgeMs ||
+            !isValidRoomState(candidateRoom)
+          ) {
+            shouldDelete = true;
+          }
+        }
+      }
+    } catch {
+      shouldDelete = true;
+    }
+
+    if (shouldDelete) {
+      try {
+        storage.removeItem(key);
+      } catch {
+        // Ignore
+      }
+    }
+  }
+}

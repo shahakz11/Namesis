@@ -7,20 +7,244 @@
 @layer base {
   html {
     color-scheme: dark;
+    overflow-x: clip;
   }
 
   body {
     font-family: var(--font-sans);
-    background: radial-gradient(circle at top, #1e1b4b 0%, #0f172a 60%, #020617 100%);
+    background-color: #050816;
+    background-image:
+      radial-gradient(ellipse 80% 55% at 50% -10%, rgba(99, 102, 241, 0.34), transparent 70%),
+      radial-gradient(ellipse 60% 45% at 85% 20%, rgba(236, 72, 153, 0.16), transparent 65%),
+      radial-gradient(ellipse 55% 45% at 15% 85%, rgba(245, 158, 11, 0.12), transparent 65%),
+      linear-gradient(180deg, #121033 0%, #0b1126 48%, #040712 100%);
+    background-attachment: fixed;
     color: #f8fafc;
     min-height: 100vh;
     min-height: 100dvh;
     margin: 0;
+    overflow-x: clip;
   }
+
+  button:not(:disabled) {
+    cursor: pointer;
+  }
+
+  :focus-visible {
+    outline: 2px solid #fbbf24;
+    outline-offset: 2px;
+  }
+}
+
+/* Subtle animated party aurora layer */
+.namesis-aurora {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  overflow: hidden;
+}
+
+.namesis-aurora::before,
+.namesis-aurora::after {
+  content: "";
+  position: absolute;
+  border-radius: 9999px;
+  filter: blur(88px);
+  opacity: 0.35;
+  will-change: transform;
+}
+
+.namesis-aurora::before {
+  width: 42rem;
+  height: 42rem;
+  top: -16rem;
+  inset-inline-start: -10rem;
+  background: radial-gradient(circle, rgba(139, 92, 246, 0.55), rgba(59, 130, 246, 0.12) 65%, transparent 75%);
+  animation: auroraDriftA 22s ease-in-out infinite alternate;
+}
+
+.namesis-aurora::after {
+  width: 36rem;
+  height: 36rem;
+  bottom: -14rem;
+  inset-inline-end: -8rem;
+  background: radial-gradient(circle, rgba(244, 114, 182, 0.42), rgba(251, 191, 36, 0.14) 60%, transparent 75%);
+  animation: auroraDriftB 26s ease-in-out infinite alternate;
+}
+
+@keyframes auroraDriftA {
+  0% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  100% {
+    transform: translate3d(5rem, 3.5rem, 0) scale(1.12);
+  }
+}
+
+@keyframes auroraDriftB {
+  0% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  100% {
+    transform: translate3d(-4.5rem, -3rem, 0) scale(1.1);
+  }
+}
+
+/* Glassmorphic surfaces */
+.glass-card {
+  background: linear-gradient(155deg, rgba(30, 41, 59, 0.78) 0%, rgba(15, 23, 42, 0.86) 100%);
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  box-shadow:
+    0 20px 50px -20px rgba(2, 6, 23, 0.78),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+}
+
+.glass-card-highlight {
+  background: linear-gradient(155deg, rgba(49, 46, 129, 0.62) 0%, rgba(15, 23, 42, 0.9) 100%);
+  border: 1px solid rgba(167, 139, 250, 0.36);
+  box-shadow:
+    0 24px 55px -20px rgba(76, 29, 149, 0.55),
+    inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+}
+
+.glass-pill {
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+
+/* Brand gradient text */
+.brand-wordmark {
+  background: linear-gradient(95deg, #fde047 0%, #fb7185 52%, #a78bfa 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+/* Game-show button shine */
+.btn-primary-glow {
+  background: linear-gradient(135deg, #f59e0b 0%, #ec4899 55%, #8b5cf6 100%);
+  box-shadow: 0 12px 30px -10px rgba(236, 72, 153, 0.55);
+  transition: transform 140ms ease, filter 140ms ease, box-shadow 140ms ease;
+}
+
+.btn-primary-glow:hover:not(:disabled) {
+  filter: brightness(1.08);
+  transform: translateY(-1px);
+  box-shadow: 0 16px 36px -10px rgba(245, 158, 11, 0.52);
+}
+
+.btn-primary-glow:active:not(:disabled) {
+  transform: translateY(0) scale(0.99);
+}
+
+/* Countdown dramatic pop */
+@keyframes countdownPop {
+  0% {
+    opacity: 0;
+    transform: scale(0.55);
+  }
+  45% {
+    opacity: 1;
+    transform: scale(1.08);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.countdown-pop {
+  animation: countdownPop 420ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* Urgent timer pulse */
+@keyframes urgentPulse {
+  0%,
+  100% {
+    transform: scale(1);
+    box-shadow: 0 0 0 0 rgba(244, 63, 94, 0.45);
+  }
+  50% {
+    transform: scale(1.04);
+    box-shadow: 0 0 0 10px rgba(244, 63, 94, 0);
+  }
+}
+
+.timer-urgent {
+  animation: urgentPulse 0.9s ease-in-out infinite;
+}
+
+/* Staggered result card reveal */
+.reveal-card {
+  opacity: 0;
+  transform: translateY(16px) scale(0.97);
+  transition:
+    opacity 360ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 360ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 360ms ease;
+}
+
+.reveal-card-visible {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+}
+
+.winner-card-glow {
+  border-color: rgba(251, 191, 36, 0.65) !important;
+  box-shadow:
+    0 0 0 1px rgba(251, 191, 36, 0.32),
+    0 18px 42px -12px rgba(245, 158, 11, 0.42);
+}
+
+/* Podium column heights & accents */
+.podium-first {
+  background: linear-gradient(180deg, rgba(251, 191, 36, 0.24) 0%, rgba(15, 23, 42, 0.92) 100%);
+  border: 1px solid rgba(251, 191, 36, 0.55);
+  box-shadow: 0 24px 60px -20px rgba(245, 158, 11, 0.45);
+}
+
+.podium-second {
+  background: linear-gradient(180deg, rgba(148, 163, 184, 0.2) 0%, rgba(15, 23, 42, 0.9) 100%);
+  border: 1px solid rgba(203, 213, 225, 0.35);
+}
+
+.podium-third {
+  background: linear-gradient(180deg, rgba(217, 119, 6, 0.2) 0%, rgba(15, 23, 42, 0.9) 100%);
+  border: 1px solid rgba(251, 146, 60, 0.35);
+}
+
+/* Modal backdrop */
+.modal-backdrop {
+  background: rgba(2, 6, 23, 0.78);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+
+/* Rarity bar fill transition */
+.rarity-bar-fill {
+  transition: width 650ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 /* Accessible reduced-motion safeguard */
 @media (prefers-reduced-motion: reduce) {
+  .namesis-aurora::before,
+  .namesis-aurora::after {
+    animation: none !important;
+  }
+
+  .reveal-card {
+    opacity: 1 !important;
+    transform: none !important;
+    transition: none !important;
+  }
+
   *,
   *::before,
   *::after {

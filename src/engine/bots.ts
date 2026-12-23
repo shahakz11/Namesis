@@ -1,0 +1,200 @@
+/**
+ * Smart Hebrew bot personas, difficulty-weighted rarity sampling,
+ * anti-collision selection, and bounded staggered submission delays.
+ */
+
+import type { BotDifficulty, BotPersona, ConstraintId, Player } from "@/types";
+import { getConstraintById } from "./constraints";
+import type { NameDatabase } from "./database";
+import { normalizeHebrewName, unifyFinalLetters } from "./normalize";
+import { disambiguateNickname } from "./room";
+
+export const BOT_PERSONAS: readonly BotPersona[] = Object.freeze([
+  { name: "יעל (בוט)", emoji: "🦊", tag: "חובבת שמות מהטבע" },
+  { name: "תומר (בוט)", emoji: "🦉", tag: "חוקר תנ״ך" },
+  { name: "דנה (בוט)", emoji: "✨", tag: "מחפשת פנינים" },
+  { name: "איתי (בוט)", emoji: "🦁", tag: "שחקן אמיץ" },
+  { name: "רוני (בוט)", emoji: "🐙", tag: "מפתיע/ה תמיד" },
+  { name: "עומר (בוט)", emoji: "🐢", tag: "לוקח/ת את הזמן" },
+]);
+
+export const MAX_BOTS_PER_ROOM = BOT_PERSONAS.length;
+
+type RarityBucket = 0 | 1 | 2 | 3; // 0=common, 1=medium, 2=uncommon, 3=rare
+
+const DIFFICULTY_WEIGHTS: Readonly<
+  Record<BotDifficulty, readonly [number, number, number, number]>
+> = Object.freeze({
+  // [common >= 12000, medium 3000..11999, uncommon 500..2999, rare < 500]
+  easy: [0.55, 0.35, 0.1, 0.0],
+  medium: [0.15, 0.3, 0.4, 0.15],
+  hard: [0.0, 0.1, 0.35, 0.55],
+});
+
+function classifyBucket(count: number): RarityBucket {
+  if (count >= 12000) return 0;
+  if (count >= 3000) return 1;
+  if (count >= 500) return 2;
+  return 3;
+}
+
+function sampleBucket(difficulty: BotDifficulty, rng: () => number): RarityBucket {
+  const weights = DIFFICULTY_WEIGHTS[difficulty];
+  const roll = rng();
+  let cumulative = 0;
+  for (let i = 0; i < weights.length; i++) {
+    cumulative += weights[i]!;
+    if (roll < cumulative) return i as RarityBucket;
+  }
+  return 3;
+}
+
+function generateBotId(existingPlayers: Readonly<Record<string, Player>>): string {
+  for (let attempt = 0; attempt < 20; attempt++) {
+    const suffix = Math.random().toString(36).slice(2, 8);
+    const id = `bot_${Date.now().toString(36)}_${suffix}`;
+    if (!existingPlayers[id]) return id;
+  }
+  return `bot_${Date.now()}_${Object.keys(existingPlayers).length + 1}`;
+}
+
+/**
+ * Creates a new distinct bot player (up to 6 bots per room).
+ * Returns `null` once the room already has 6 bots.
+ */
+export function createBotPlayer(
+  existingPlayers: Readonly<Record<string, Player>>,
+  difficulty: BotDifficulty,
+  joinedMidRound = false,
+): Player | null {
+  const currentPlayers = Object.values(existingPlayers);
+  const existingBots = currentPlayers.filter((p) => p.isBot);
+  if (existingBots.length >= MAX_BOTS_PER_ROOM) {
+    return null;
+  }
+
+  const takenNames = new Set(
+    currentPlayers.map((p) => p.nickname.trim().toLowerCase()),
+  );
+
+  const persona =
+    BOT_PERSONAS.find((p) => !takenNames.has(p.name.trim().toLowerCase())) ??
+    BOT_PERSONAS[existingBots.length % BOT_PERSONAS.length]!;
+
+  const nickname = disambiguateNickname(persona.name, existingPlayers);
+
+  return {
+    id: generateBotId(existingPlayers),
+    nickname,
+    score: 0,
+    isBot: true,
+    isHost: false,
+    botEmoji: persona.emoji,
+    botTag: persona.tag,
+    botDifficulty: difficulty,
+    connected: true,
+    joinedMidRound,
+    streak: 0,
+    validRounds: 0,
+    firstPlaceCount: 0,
+    bestRarityCount: null,
+  };
+}
+
+/**
+ * Picks a constraint-valid Israeli name for a bot using difficulty-weighted
+ * rarity tiers while avoiding guesses already chosen by other bots this round.
+ */
+export function pickBotGuess(
+  constraintId: ConstraintId,
+  difficulty: BotDifficulty,
+  db: NameDatabase,
+  alreadyPicked: ReadonlySet<string>,
+  rng: () => number = Math.random,
+): string {
+  const allKeys = db.getAllKeys();
+  const constraint = getConstraintById(constraintId);
+  const matching =
+    constraint.id === "none"
+      ? allKeys
+      : allKeys.filter((key) => constraint.matcher(key));
+  if (matching.length === 0) {
+    return allKeys[0] ?? "דוד";
+  }
+
+  const pickedUnified = new Set<string>(
+    Array.from(alreadyPicked, (name) =>
+      unifyFinalLetters(normalizeHebrewName(name)),
+    ),
+  );
+
+  const uniqueCandidates =
+    pickedUnified.size === 0
+      ? matching
+      : matching.filter((key) => !pickedUnified.has(unifyFinalLetters(key)));
+  const pool = uniqueCandidates.length > 0 ? uniqueCandidates : matching;
+
+  const buckets: [string[], string[], string[], string[]] = [[], [], [], []];
+  for (const key of pool) {
+    const count = db.getCountForKey(key) ?? 5000;
+    buckets[classifyBucket(count)].push(key);
+  }
+
+  const targetBucket = sampleBucket(difficulty, rng);
+  let chosenList = buckets[targetBucket];
+
+  if (chosenList.length === 0) {
+    // Walk outward to nearest non-empty bucket (preferring rarer for hard, more common for easy)
+    const stepDirection = difficulty === "hard" ? 1 : -1;
+    for (let distance = 1; distance <= 3; distance++) {
+      const primaryIdx = targetBucket + stepDirection * distance;
+      if (primaryIdx >= 0 && primaryIdx <= 3 && buckets[primaryIdx]!.length > 0) {
+        chosenList = buckets[primaryIdx]!;
+        break;
+      }
+      const secondaryIdx = targetBucket - stepDirection * distance;
+      if (secondaryIdx >= 0 && secondaryIdx <= 3 && buckets[secondaryIdx]!.length > 0) {
+        chosenList = buckets[secondaryIdx]!;
+        break;
+      }
+    }
+  }
+
+  const finalList = chosenList.length > 0 ? chosenList : pool;
+  const pickIdx = Math.floor(rng() * finalList.length);
+  return finalList[Math.min(pickIdx, finalList.length - 1)] ?? finalList[0]!;
+}
+
+/**
+ * Computes a realistic staggered submission delay in ms for a bot.
+ *
+ * Uses stratified jitter across `[minDelayMs, maxDelayMs]` so bots submit organically
+ * throughout the round and NEVER exceed `roundDurationSec * 1000`, even with 12+ bots.
+ */
+export function computeBotDelayMs(
+  roundDurationSec: number,
+  botIndex: number,
+  totalBots: number,
+  rng: () => number = Math.random,
+): number {
+  const durationMs = Math.max(2000, Math.round(roundDurationSec * 1000));
+  const hardCeilingMs = Math.max(1000, durationMs - 1000);
+
+  const rawMin = Math.max(3000, Math.round(durationMs * 0.18));
+  const minDelayMs = Math.min(rawMin, Math.max(500, Math.round(durationMs * 0.35)));
+  const maxDelayMs = Math.min(
+    hardCeilingMs,
+    Math.max(minDelayMs + 500, Math.round(durationMs * 0.78)),
+  );
+
+  const safeTotal = Math.max(1, Math.floor(totalBots));
+  const safeIndex =
+    ((Math.floor(botIndex) % safeTotal) + safeTotal) % safeTotal;
+
+  const span = Math.max(0, maxDelayMs - minDelayMs);
+  const slotWidth = span / safeTotal;
+  const jitter = Math.max(0, Math.min(0.999999, rng()));
+  const delay = minDelayMs + safeIndex * slotWidth + jitter * slotWidth;
+
+  return Math.round(Math.max(minDelayMs, Math.min(hardCeilingMs, delay)));
+}

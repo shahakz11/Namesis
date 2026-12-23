@@ -1,0 +1,1280 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { sanitizeRoomForPeer } from "@/engine";
+import type {
+  HostToClientMessage,
+  PeerStatus,
+  RoomState,
+  SanitizedRoomState,
+} from "@/types";
+import { DEFAULT_GAME_SETTINGS } from "@/types";
+import {
+  BROADCAST_CHANNEL_NAME,
+  LOCAL_ROOM_STORAGE_PREFIX,
+  NETWORK_MODULE_READY,
+  PLAYER_SESSION_STORAGE_KEY,
+  buildInviteUrl,
+  cleanupStaleLocalRooms,
+  clearPlayerSession,
+  createClientTransport,
+  createHostTransport,
+  detectSafeBaseUrl,
+  extractRoomCodeFromUrl,
+  isLocalhostUrl,
+  loadLocalRoomSnapshot,
+  loadPlayerSession,
+  localRoomStorageKey,
+  peerIdForRoom,
+  sanitizeBaseUrl,
+  saveLocalRoomSnapshot,
+  savePlayerSession,
+  type BroadcastChannelLike,
+  type BroadcastChannelMessageEventLike,
+  type DataConnectionLike,
+  type HostTransportCallbacks,
+  type PeerErrorLike,
+  type PeerLike,
+} from "./index";
+
+/* -------------------------------------------------------------------------- */
+/* Hermetic In-Memory Mocks for PeerJS & BroadcastChannel                     */
+/* -------------------------------------------------------------------------- */
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type Listener = (...args: any[]) => void;
+
+class MiniEmitter {
+  private listeners: Record<string, Listener[]> = {};
+
+  on(event: string, cb: Listener): this {
+    const list = this.listeners[event] ?? [];
+    list.push(cb);
+    this.listeners[event] = list;
+    return this;
+  }
+
+  emit(event: string, ...args: unknown[]): void {
+    const list = this.listeners[event] ?? [];
+    for (const cb of [...list]) {
+      cb(...args);
+    }
+  }
+}
+
+class MockDataConnection extends MiniEmitter implements DataConnectionLike {
+  readonly peer: string;
+  open = false;
+  closed = false;
+  sent: unknown[] = [];
+  remote: MockDataConnection | null = null;
+
+  constructor(remotePeerId: string) {
+    super();
+    this.peer = remotePeerId;
+  }
+
+  send(data: unknown): void {
+    if (!this.open || this.closed) {
+      throw new Error("Connection is not open");
+    }
+    this.sent.push(data);
+    if (this.remote && this.remote.open && !this.remote.closed) {
+      this.remote.emit("data", data);
+    }
+  }
+
+  close(): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.open = false;
+    this.emit("close");
+    if (this.remote && !this.remote.closed) {
+      const other = this.remote;
+      other.closed = true;
+      other.open = false;
+      other.emit("close");
+    }
+  }
+
+  /** Simulates abrupt one-sided drop or error */
+  simulateOpen(): void {
+    this.open = true;
+    this.emit("open");
+  }
+
+  simulateData(payload: unknown): void {
+    this.emit("data", payload);
+  }
+
+  simulateError(err: PeerErrorLike): void {
+    this.emit("error", err);
+  }
+}
+
+class MockPeer extends MiniEmitter implements PeerLike {
+  readonly id: string;
+  destroyed = false;
+  disconnected = false;
+  readonly connections: MockDataConnection[] = [];
+  private readonly network: MockPeerNetwork;
+
+  constructor(id: string, network: MockPeerNetwork) {
+    super();
+    this.id = id;
+    this.network = network;
+  }
+
+  connect(targetPeerId: string): DataConnectionLike {
+    const clientSide = new MockDataConnection(targetPeerId);
+    const hostPeer = this.network.getPeer(targetPeerId);
+    this.connections.push(clientSide);
+
+    if (!hostPeer || hostPeer.destroyed) {
+      queueMicrotask(() => {
+        if (!this.destroyed) {
+          this.emit("error", { type: "peer-unavailable", message: "Peer unavailable" });
+        }
+      });
+      return clientSide;
+    }
+
+    const hostSide = new MockDataConnection(this.id);
+    clientSide.remote = hostSide;
+    hostSide.remote = clientSide;
+    hostPeer.connections.push(hostSide);
+
+    queueMicrotask(() => {
+      if (this.destroyed || hostPeer.destroyed) return;
+      hostPeer.emit("connection", hostSide);
+      hostSide.simulateOpen();
+      clientSide.simulateOpen();
+    });
+
+    return clientSide;
+  }
+
+  reconnect(): void {
+    this.disconnected = false;
+  }
+
+  destroy(): void {
+    if (this.destroyed) return;
+    this.destroyed = true;
+    this.network.unregister(this.id, this);
+    for (const conn of this.connections) {
+      if (!conn.closed) {
+        conn.close();
+      }
+    }
+    this.emit("close");
+  }
+}
+
+class MockPeerNetwork {
+  private readonly peers = new Map<string, MockPeer>();
+  readonly createdPeers: MockPeer[] = [];
+  private nextAutoId = 1;
+  unavailableIds = new Set<string>();
+  autoOpen = true;
+
+  createPeer = (requestedId?: string): MockPeer => {
+    const id = requestedId ?? `client-peer-${this.nextAutoId++}`;
+    const peer = new MockPeer(id, this);
+    this.createdPeers.push(peer);
+
+    if (requestedId && (this.unavailableIds.has(requestedId) || this.peers.has(requestedId))) {
+      queueMicrotask(() => {
+        if (!peer.destroyed) {
+          peer.emit("error", { type: "unavailable-id", message: `ID ${requestedId} is taken` });
+        }
+      });
+      return peer;
+    }
+
+    this.peers.set(id, peer);
+    if (this.autoOpen) {
+      queueMicrotask(() => {
+        if (!peer.destroyed) {
+          peer.emit("open", id);
+        }
+      });
+    }
+    return peer;
+  };
+
+  getPeer(id: string): MockPeer | undefined {
+    return this.peers.get(id);
+  }
+
+  unregister(id: string, peer: MockPeer): void {
+    if (this.peers.get(id) === peer) {
+      this.peers.delete(id);
+    }
+  }
+}
+
+class MockBroadcastChannelHub {
+  private channels = new Map<string, Set<MockBroadcastChannel>>();
+  readonly allCreated: MockBroadcastChannel[] = [];
+
+  create = (name: string): BroadcastChannelLike => {
+    const ch = new MockBroadcastChannel(name, this);
+    let set = this.channels.get(name);
+    if (!set) {
+      set = new Set();
+      this.channels.set(name, set);
+    }
+    set.add(ch);
+    this.allCreated.push(ch);
+    return ch;
+  };
+
+  dispatch(sender: MockBroadcastChannel, data: unknown): void {
+    const peers = this.channels.get(sender.name);
+    if (!peers) return;
+    // Clone via JSON to mimic structured clone isolation
+    const cloned: unknown = JSON.parse(JSON.stringify(data));
+    for (const target of [...peers]) {
+      if (target === sender || target.closed) continue;
+      target.onmessage?.({ data: cloned });
+    }
+  }
+
+  remove(ch: MockBroadcastChannel): void {
+    this.channels.get(ch.name)?.delete(ch);
+  }
+}
+
+class MockBroadcastChannel implements BroadcastChannelLike {
+  readonly name: string;
+  onmessage: ((ev: BroadcastChannelMessageEventLike) => void) | null = null;
+  closed = false;
+  private readonly hub: MockBroadcastChannelHub;
+
+  constructor(name: string, hub: MockBroadcastChannelHub) {
+    this.name = name;
+    this.hub = hub;
+  }
+
+  postMessage(message: unknown): void {
+    if (this.closed) {
+      throw new Error("BroadcastChannel is closed");
+    }
+    this.hub.dispatch(this, message);
+  }
+
+  close(): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.onmessage = null;
+    this.hub.remove(this);
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/* Helpers                                                                    */
+/* -------------------------------------------------------------------------- */
+
+function makeTestRoom(overrides: Partial<RoomState> = {}): RoomState {
+  const now = Date.now();
+  return {
+    code: "ABCDE",
+    phase: "input",
+    round: 1,
+    constraint: "none",
+    usedConstraints: [],
+    settings: { ...DEFAULT_GAME_SETTINGS },
+    phaseStartedAt: now,
+    roundEndsAt: now + 30_000,
+    roundRemainingMs: 30_000,
+    roundToken: 1,
+    isFinalizingRound: false,
+    players: {
+      p_alice: {
+        id: "p_alice",
+        nickname: "אליס",
+        score: 100,
+        isBot: false,
+        isHost: false,
+        connected: true,
+        joinedMidRound: false,
+        streak: 1,
+        validRounds: 1,
+        firstPlaceCount: 1,
+        bestRarityCount: 42,
+      },
+      p_bob: {
+        id: "p_bob",
+        nickname: "בוב",
+        score: 70,
+        isBot: false,
+        isHost: false,
+        connected: true,
+        joinedMidRound: false,
+        streak: 0,
+        validRounds: 1,
+        firstPlaceCount: 0,
+        bestRarityCount: 300,
+      },
+    },
+    submissions: {
+      1: {
+        p_alice: {
+          playerId: "p_alice",
+          rawName: "אחיתופל",
+          normalizedName: "אחיתופל",
+          submittedAt: now,
+        },
+        p_bob: {
+          playerId: "p_bob",
+          rawName: "עתליה",
+          normalizedName: "עתליה",
+          submittedAt: now,
+        },
+      },
+    },
+    submittedPlayerIds: ["p_alice", "p_bob"],
+    roundResults: {},
+    rarestOverall: null,
+    mostCommonOverall: null,
+    mostConsistentPlayer: null,
+    totalDuplicateCollisions: 0,
+    customDbCount: 0,
+    version: 3,
+    updatedAt: now,
+    ...overrides,
+  };
+}
+
+async function flushMicrotasks(): Promise<void> {
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+}
+
+/* -------------------------------------------------------------------------- */
+/* Test Suites                                                                */
+/* -------------------------------------------------------------------------- */
+
+describe("network module", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    localStorage.clear();
+    sessionStorage.clear();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    localStorage.clear();
+    sessionStorage.clear();
+  });
+
+  it("exports NETWORK_MODULE_READY = true", () => {
+    expect(NETWORK_MODULE_READY).toBe(true);
+  });
+
+  describe("HostTransport security, binding, sanitization & lifecycle", () => {
+    it("does NOT send SYNC_ROOM on conn.open and rejects unauthenticated or malformed messages", async () => {
+      const peerNet = new MockPeerNetwork();
+      const onClientJoin = vi.fn<HostTransportCallbacks["onClientJoin"]>(() => ({
+        accepted: true,
+        assignedNickname: "אליס",
+      }));
+      const onClientSubmit = vi.fn();
+      const onClientLeave = vi.fn();
+      const onPeerDisconnected = vi.fn();
+      const onPeerStatusChange = vi.fn();
+
+      const host = createHostTransport(
+        {
+          onPeerStatusChange,
+          onClientJoin,
+          onClientSubmit,
+          onClientLeave,
+          onPeerDisconnected,
+        },
+        {
+          peerFactory: peerNet.createPeer,
+          broadcastChannelFactory: () => null,
+        },
+      );
+
+      host.start("K7P2M");
+      await flushMicrotasks();
+      expect(host.status).toBe("ready");
+
+      const hostPeer = peerNet.getPeer(peerIdForRoom("K7P2M"))!;
+      const rawConn = new MockDataConnection("attacker");
+      hostPeer.emit("connection", rawConn);
+      rawConn.simulateOpen();
+
+      // Fix #6 P1-9: Zero messages sent on open before JOIN
+      expect(rawConn.sent).toHaveLength(0);
+
+      // Malformed payload dropped with INVALID_MESSAGE
+      rawConn.simulateData({ type: "SUBMIT_GUESS", playerId: "x" });
+      expect(onClientSubmit).not.toHaveBeenCalled();
+      expect(rawConn.sent[0]).toMatchObject({ type: "ERROR", code: "INVALID_MESSAGE" });
+
+      // Valid shape but unauthenticated SUBMIT_GUESS rejected with UNAUTHORIZED
+      rawConn.simulateData({
+        type: "SUBMIT_GUESS",
+        playerId: "p_alice",
+        round: 1,
+        guess: "דוד",
+      });
+      expect(onClientSubmit).not.toHaveBeenCalled();
+      expect(rawConn.sent[1]).toMatchObject({ type: "ERROR", code: "UNAUTHORIZED" });
+
+      // Unauthenticated LEAVE rejected
+      rawConn.simulateData({ type: "LEAVE", playerId: "p_alice" });
+      expect(onClientLeave).not.toHaveBeenCalled();
+      expect(rawConn.sent[2]).toMatchObject({ type: "ERROR", code: "UNAUTHORIZED" });
+
+      host.dispose();
+    });
+
+    it("enforces conn -> playerId binding and blocks spoofing & seat hijacking (Fix #6 P0-7)", async () => {
+      const peerNet = new MockPeerNetwork();
+      const onClientSubmit = vi.fn();
+      const onClientLeave = vi.fn();
+      const onPeerDisconnected = vi.fn();
+
+      const host = createHostTransport(
+        {
+          onPeerStatusChange: vi.fn(),
+          onClientJoin: (_playerId, nickname) => ({
+            accepted: true,
+            assignedNickname: nickname,
+          }),
+          onClientSubmit,
+          onClientLeave,
+          onPeerDisconnected,
+        },
+        {
+          peerFactory: peerNet.createPeer,
+          broadcastChannelFactory: () => null,
+        },
+      );
+
+      host.start("ROOM1");
+      await flushMicrotasks();
+      const hostPeer = peerNet.getPeer(peerIdForRoom("ROOM1"))!;
+
+      // Peer A joins as p_alice
+      const connA = new MockDataConnection("peer-a");
+      hostPeer.emit("connection", connA);
+      connA.simulateOpen();
+      connA.simulateData({ type: "JOIN", playerId: "p_alice", nickname: "אליס" });
+      expect(connA.sent[0]).toMatchObject({
+        type: "JOIN_ACK",
+        playerId: "p_alice",
+        accepted: true,
+        assignedNickname: "אליס",
+      });
+
+      // Peer B tries to hijack p_alice with JOIN (not REJOIN) while Peer A is open -> rejected!
+      const connHijack = new MockDataConnection("peer-hijack");
+      hostPeer.emit("connection", connHijack);
+      connHijack.simulateOpen();
+      connHijack.simulateData({ type: "JOIN", playerId: "p_alice", nickname: "מתחזה" });
+      expect(connHijack.sent[0]).toMatchObject({
+        type: "JOIN_ACK",
+        playerId: "p_alice",
+        accepted: false,
+      });
+
+      // Peer A tries to submit as p_bob -> FORBIDDEN!
+      connA.simulateData({
+        type: "SUBMIT_GUESS",
+        playerId: "p_bob",
+        round: 1,
+        guess: "נועם",
+      });
+      expect(onClientSubmit).not.toHaveBeenCalled();
+      expect(connA.sent[1]).toMatchObject({ type: "ERROR", code: "FORBIDDEN" });
+
+      // Peer A tries to LEAVE as p_bob -> FORBIDDEN!
+      connA.simulateData({ type: "LEAVE", playerId: "p_bob" });
+      expect(onClientLeave).not.toHaveBeenCalled();
+      expect(connA.sent[2]).toMatchObject({ type: "ERROR", code: "FORBIDDEN" });
+
+      // Peer A tries to re-JOIN as p_bob on the same bound connection -> ALREADY_BOUND!
+      connA.simulateData({ type: "JOIN", playerId: "p_bob", nickname: "בוב" });
+      expect(connA.sent[3]).toMatchObject({ type: "ERROR", code: "ALREADY_BOUND" });
+
+      // Peer A submitting as itself succeeds!
+      connA.simulateData({
+        type: "SUBMIT_GUESS",
+        playerId: "p_alice",
+        round: 1,
+        guess: "אחיתופל",
+      });
+      expect(onClientSubmit).toHaveBeenCalledTimes(1);
+      expect(onClientSubmit).toHaveBeenCalledWith("p_alice", 1, "אחיתופל");
+
+      host.dispose();
+    });
+
+    it("sanitizes SYNC_ROOM individually per peer so secret guesses never leak (Fix #6 P0-7)", async () => {
+      const peerNet = new MockPeerNetwork();
+      const host = createHostTransport(
+        {
+          onPeerStatusChange: vi.fn(),
+          onClientJoin: (_id, nick) => ({ accepted: true, assignedNickname: nick }),
+          onClientSubmit: vi.fn(),
+          onClientLeave: vi.fn(),
+          onPeerDisconnected: vi.fn(),
+        },
+        {
+          peerFactory: peerNet.createPeer,
+          broadcastChannelFactory: () => null,
+        },
+      );
+
+      host.start("ABCDE");
+      await flushMicrotasks();
+      const hostPeer = peerNet.getPeer(peerIdForRoom("ABCDE"))!;
+
+      const connAlice = new MockDataConnection("peer-alice");
+      const connBob = new MockDataConnection("peer-bob");
+      hostPeer.emit("connection", connAlice);
+      hostPeer.emit("connection", connBob);
+      connAlice.simulateOpen();
+      connBob.simulateOpen();
+
+      connAlice.simulateData({ type: "JOIN", playerId: "p_alice", nickname: "אליס" });
+      connBob.simulateData({ type: "JOIN", playerId: "p_bob", nickname: "בוב" });
+
+      const room = makeTestRoom({ code: "ABCDE", phase: "input" });
+      const sanitizeSpy = vi.fn(sanitizeRoomForPeer);
+
+      host.broadcast(room, sanitizeSpy);
+
+      // Called for Alice, Bob, and null (localStorage snapshot)
+      expect(sanitizeSpy).toHaveBeenCalledWith(room, "p_alice");
+      expect(sanitizeSpy).toHaveBeenCalledWith(room, "p_bob");
+      expect(sanitizeSpy).toHaveBeenCalledWith(room, null);
+
+      const aliceSync = connAlice.sent.find(
+        (m): m is Extract<HostToClientMessage, { type: "SYNC_ROOM" }> =>
+          typeof m === "object" && m !== null && (m as { type?: string }).type === "SYNC_ROOM",
+      );
+      const bobSync = connBob.sent.find(
+        (m): m is Extract<HostToClientMessage, { type: "SYNC_ROOM" }> =>
+          typeof m === "object" && m !== null && (m as { type?: string }).type === "SYNC_ROOM",
+      );
+
+      expect(aliceSync).toBeDefined();
+      expect(bobSync).toBeDefined();
+      expect(Object.keys(aliceSync!.room.submissions[1] ?? {})).toEqual(["p_alice"]);
+      expect(aliceSync!.room.submissions[1]?.["p_bob"]).toBeUndefined();
+      expect(Object.keys(bobSync!.room.submissions[1] ?? {})).toEqual(["p_bob"]);
+      expect(bobSync!.room.submissions[1]?.["p_alice"]).toBeUndefined();
+
+      // LocalStorage snapshot must not contain any player's secret guess either
+      const saved = loadLocalRoomSnapshot("ABCDE");
+      expect(saved).not.toBeNull();
+      expect(Object.keys(saved!.submissions[1] ?? {})).toEqual([]);
+
+      host.dispose();
+    });
+
+    it("supports REJOIN (after disconnect or half-open refresh), disconnect callback, and kickPeer", async () => {
+      const peerNet = new MockPeerNetwork();
+      const onClientJoin = vi.fn<HostTransportCallbacks["onClientJoin"]>((_id, nick) => ({
+        accepted: true,
+        assignedNickname: nick || "אליס",
+      }));
+      const onPeerDisconnected = vi.fn();
+
+      const host = createHostTransport(
+        {
+          onPeerStatusChange: vi.fn(),
+          onClientJoin,
+          onClientSubmit: vi.fn(),
+          onClientLeave: vi.fn(),
+          onPeerDisconnected,
+        },
+        {
+          peerFactory: peerNet.createPeer,
+          broadcastChannelFactory: () => null,
+          kickCloseDelayMs: 50,
+        },
+      );
+
+      host.start("REJ01");
+      await flushMicrotasks();
+      const hostPeer = peerNet.getPeer(peerIdForRoom("REJ01"))!;
+
+      // Initial JOIN
+      const conn1 = new MockDataConnection("p1-old");
+      hostPeer.emit("connection", conn1);
+      conn1.simulateOpen();
+      conn1.simulateData({ type: "JOIN", playerId: "p_alice", nickname: "אליס" });
+
+      // Mobile refresh sends REJOIN on a new connection while old socket is still half-open
+      const conn2 = new MockDataConnection("p1-new");
+      hostPeer.emit("connection", conn2);
+      conn2.simulateOpen();
+      conn2.simulateData({ type: "REJOIN", playerId: "p_alice", nickname: "אליס" });
+
+      expect(onClientJoin).toHaveBeenLastCalledWith("p_alice", "אליס", true);
+      expect(conn1.closed).toBe(true);
+      // Old socket closing during REJOIN replacement must NOT mark player disconnected
+      expect(onPeerDisconnected).not.toHaveBeenCalled();
+      expect(conn2.sent[0]).toMatchObject({ type: "JOIN_ACK", playerId: "p_alice", accepted: true });
+
+      // Unexpected close on active connection triggers onPeerDisconnected
+      conn2.close();
+      expect(onPeerDisconnected).toHaveBeenCalledTimes(1);
+      expect(onPeerDisconnected).toHaveBeenCalledWith("p_alice");
+
+      // Rejoin again on conn3, then host kicks peer
+      const conn3 = new MockDataConnection("p1-third");
+      hostPeer.emit("connection", conn3);
+      conn3.simulateOpen();
+      conn3.simulateData({ type: "REJOIN", playerId: "p_alice" });
+
+      host.kickPeer("p_alice", "הוסרת על ידי המארח");
+      expect(conn3.sent.at(-1)).toEqual({
+        type: "KICKED",
+        playerId: "p_alice",
+        reason: "הוסרת על ידי המארח",
+      });
+      expect(conn3.closed).toBe(false);
+
+      // Flush tick closes socket without triggering onPeerDisconnected again
+      vi.advanceTimersByTime(60);
+      expect(conn3.closed).toBe(true);
+      expect(onPeerDisconnected).toHaveBeenCalledTimes(1);
+
+      host.dispose();
+    });
+
+    it("retries unavailable-id with a fresh room code and reports offline/error accurately", async () => {
+      const peerNet = new MockPeerNetwork();
+      peerNet.unavailableIds.add(peerIdForRoom("TAKEN"));
+
+      const statuses: Array<[PeerStatus, string]> = [];
+      const onRoomCodeChanged = vi.fn();
+
+      const host = createHostTransport(
+        {
+          onPeerStatusChange: (status, code) => statuses.push([status, code]),
+          onClientJoin: () => ({ accepted: true }),
+          onClientSubmit: vi.fn(),
+          onClientLeave: vi.fn(),
+          onPeerDisconnected: vi.fn(),
+          onRoomCodeChanged,
+        },
+        {
+          peerFactory: peerNet.createPeer,
+          broadcastChannelFactory: () => null,
+          generateRoomCode: () => "FRESH",
+        },
+      );
+
+      host.start("TAKEN");
+      await flushMicrotasks();
+
+      expect(onRoomCodeChanged).toHaveBeenCalledWith("FRESH");
+      expect(host.roomCode).toBe("FRESH");
+      expect(host.status).toBe("ready");
+
+      // Simulate network error on host peer -> offline
+      const activePeer = peerNet.getPeer(peerIdForRoom("FRESH"))!;
+      activePeer.emit("error", { type: "network", message: "Lost signalling server" });
+      expect(host.status).toBe("offline");
+      expect(statuses.at(-1)).toEqual(["offline", "FRESH"]);
+
+      host.dispose();
+    });
+
+    it("reports error when unavailable-id retries are exhausted and handles conn error + LEAVE", async () => {
+      const peerNet = new MockPeerNetwork();
+      peerNet.unavailableIds.add(peerIdForRoom("BUSY1"));
+      peerNet.unavailableIds.add(peerIdForRoom("BUSY2"));
+
+      const onPeerDisconnected = vi.fn();
+      const onClientLeave = vi.fn();
+
+      const host = createHostTransport(
+        {
+          onPeerStatusChange: vi.fn(),
+          onClientJoin: (_id, nick) => ({ accepted: true, assignedNickname: nick }),
+          onClientSubmit: vi.fn(),
+          onClientLeave,
+          onPeerDisconnected,
+        },
+        {
+          peerFactory: peerNet.createPeer,
+          broadcastChannelFactory: () => null,
+          generateRoomCode: () => "BUSY2",
+          maxUnavailableIdRetries: 1,
+        },
+      );
+
+      host.start("BUSY1");
+      await flushMicrotasks();
+      expect(host.status).toBe("error");
+
+      // Restart with an available code and verify conn error + LEAVE
+      host.start("OKAY1");
+      await flushMicrotasks();
+      expect(host.status).toBe("ready");
+      const hostPeer = peerNet.getPeer(peerIdForRoom("OKAY1"))!;
+
+      const connErr = new MockDataConnection("p-err");
+      hostPeer.emit("connection", connErr);
+      connErr.simulateOpen();
+      connErr.simulateData({ type: "JOIN", playerId: "p_err", nickname: "שגיא" });
+      connErr.simulateError({ type: "network", message: "RTC drop" });
+      expect(onPeerDisconnected).toHaveBeenCalledWith("p_err");
+
+      const connLeave = new MockDataConnection("p-leave");
+      hostPeer.emit("connection", connLeave);
+      connLeave.simulateOpen();
+      connLeave.simulateData({ type: "JOIN", playerId: "p_leave", nickname: "ליאור" });
+      connLeave.simulateData({ type: "LEAVE", playerId: "p_leave" });
+      expect(onClientLeave).toHaveBeenCalledWith("p_leave");
+      expect(connLeave.closed).toBe(true);
+      // Intentional LEAVE must not also emit onPeerDisconnected
+      expect(onPeerDisconnected).toHaveBeenCalledTimes(1);
+
+      host.dispose();
+    });
+  });
+
+  describe("ClientTransport PeerJS handshake, reconnect backoff & heartbeat", () => {
+    it("transitions connecting -> ready -> reconnecting -> ready and handles heartbeat timeout", async () => {
+      const peerNet = new MockPeerNetwork();
+      const hostStatuses: PeerStatus[] = [];
+      const clientStatuses: PeerStatus[] = [];
+      const roomSyncs: SanitizedRoomState[] = [];
+      const onJoinAck = vi.fn();
+      const onHostDisconnected = vi.fn();
+      const onKicked = vi.fn();
+      const onError = vi.fn();
+
+      const host = createHostTransport(
+        {
+          onPeerStatusChange: (s) => hostStatuses.push(s),
+          onClientJoin: (_id, nick) => ({
+            accepted: true,
+            assignedNickname: nick || "נועם",
+            room: sanitizeRoomForPeer(makeTestRoom({ code: "LIVE1" }), _id),
+          }),
+          onClientSubmit: vi.fn(),
+          onClientLeave: vi.fn(),
+          onPeerDisconnected: vi.fn(),
+        },
+        {
+          peerFactory: peerNet.createPeer,
+          broadcastChannelFactory: () => null,
+        },
+      );
+      host.start("LIVE1");
+      await flushMicrotasks();
+
+      const client = createClientTransport(
+        {
+          onStatusChange: (s) => clientStatuses.push(s),
+          onRoomSync: (room) => roomSyncs.push(room),
+          onJoinAck,
+          onKicked,
+          onError,
+          onHostDisconnected,
+        },
+        {
+          peerFactory: peerNet.createPeer,
+          broadcastChannelFactory: () => null,
+          reconnectBaseDelayMs: 500,
+          maxReconnectAttempts: 3,
+          heartbeatIntervalMs: 2000,
+          heartbeatTimeoutMs: 1000,
+        },
+      );
+
+      client.connect("LIVE1", "p_noam", "נועם");
+      await flushMicrotasks();
+
+      expect(client.status).toBe("ready");
+      expect(clientStatuses).toEqual(["connecting", "ready"]);
+      expect(onJoinAck).toHaveBeenCalledTimes(1);
+
+      // Heartbeat PING -> host replies PONG -> stays ready
+      vi.advanceTimersByTime(2500);
+      await flushMicrotasks();
+      expect(client.status).toBe("ready");
+
+      // Simulate connection drop -> client enters reconnecting -> succeeds via REJOIN!
+      const hostPeer = peerNet.getPeer(peerIdForRoom("LIVE1"))!;
+      hostPeer.connections[0]!.close();
+      expect(client.status).toBe("reconnecting");
+
+      vi.advanceTimersByTime(500);
+      await flushMicrotasks();
+      expect(client.status).toBe("ready");
+      expect(onJoinAck).toHaveBeenCalledTimes(2);
+      expect(onHostDisconnected).not.toHaveBeenCalled();
+
+      // Now host goes permanently away -> exhaust 3 retries -> offline + onHostDisconnected
+      host.dispose();
+      // Closing host closes conn -> starts retry 1 (500ms), retry 2 (1000ms), retry 3 (2000ms)
+      expect(client.status).toBe("reconnecting");
+
+      vi.advanceTimersByTime(500);
+      await flushMicrotasks();
+      expect(client.status).toBe("reconnecting");
+
+      vi.advanceTimersByTime(1000);
+      await flushMicrotasks();
+      expect(client.status).toBe("reconnecting");
+
+      vi.advanceTimersByTime(2000);
+      await flushMicrotasks();
+
+      expect(client.status).toBe("offline");
+      expect(onHostDisconnected).toHaveBeenCalledTimes(1);
+
+      client.dispose();
+    });
+
+    it("detects dead silent mobile socket via heartbeat timeout and triggers reconnect", async () => {
+      const peerNet = new MockPeerNetwork();
+      const silentHostPeer = peerNet.createPeer(peerIdForRoom("DEAD1"));
+      await flushMicrotasks();
+
+      // Custom silent host that accepts JOIN once, then drops all PINGS
+      silentHostPeer.on("connection", (conn: unknown) => {
+        const dc = conn as MockDataConnection;
+        dc.on("data", (raw: unknown) => {
+          const msg = raw as { type?: string; playerId?: string };
+          if (msg.type === "JOIN") {
+            dc.send({ type: "JOIN_ACK", playerId: msg.playerId, accepted: true });
+          }
+          // Intentionally ignore PING!
+        });
+      });
+
+      const statuses: PeerStatus[] = [];
+      const client = createClientTransport(
+        {
+          onStatusChange: (s) => statuses.push(s),
+          onRoomSync: vi.fn(),
+          onJoinAck: vi.fn(),
+          onKicked: vi.fn(),
+          onError: vi.fn(),
+          onHostDisconnected: vi.fn(),
+        },
+        {
+          peerFactory: peerNet.createPeer,
+          broadcastChannelFactory: () => null,
+          heartbeatIntervalMs: 1000,
+          heartbeatTimeoutMs: 500,
+          reconnectBaseDelayMs: 500,
+          maxReconnectAttempts: 1,
+        },
+      );
+
+      client.connect("DEAD1", "p_mobile", "דנה");
+      await flushMicrotasks();
+      expect(client.status).toBe("ready");
+
+      // Advance past heartbeat interval (1000ms) + pong deadline (500ms)
+      vi.advanceTimersByTime(1500);
+      expect(client.status).toBe("reconnecting");
+
+      client.dispose();
+    });
+
+    it("rejects stale out-of-order SYNC_ROOM packets and handles KICKED without reconnecting", async () => {
+      const peerNet = new MockPeerNetwork();
+      const receivedVersions: number[] = [];
+      const onKicked = vi.fn();
+
+      const host = createHostTransport(
+        {
+          onPeerStatusChange: vi.fn(),
+          onClientJoin: (_id, nick) => ({ accepted: true, assignedNickname: nick }),
+          onClientSubmit: vi.fn(),
+          onClientLeave: vi.fn(),
+          onPeerDisconnected: vi.fn(),
+        },
+        {
+          peerFactory: peerNet.createPeer,
+          broadcastChannelFactory: () => null,
+          kickCloseDelayMs: 20,
+        },
+      );
+      host.start("VER01");
+      await flushMicrotasks();
+
+      const client = createClientTransport(
+        {
+          onStatusChange: vi.fn(),
+          onRoomSync: (room) => receivedVersions.push(room.version),
+          onJoinAck: vi.fn(),
+          onKicked,
+          onError: vi.fn(),
+          onHostDisconnected: vi.fn(),
+        },
+        {
+          peerFactory: peerNet.createPeer,
+          broadcastChannelFactory: () => null,
+        },
+      );
+
+      client.connect("VER01", "p_alice", "אליס");
+      await flushMicrotasks();
+
+      const now = Date.now();
+      host.broadcast(makeTestRoom({ code: "VER01", version: 5, updatedAt: now + 5000 }), sanitizeRoomForPeer);
+      // Stale older packet should be ignored
+      host.broadcast(makeTestRoom({ code: "VER01", version: 3, updatedAt: now + 1000 }), sanitizeRoomForPeer);
+      host.broadcast(makeTestRoom({ code: "VER01", version: 6, updatedAt: now + 6000 }), sanitizeRoomForPeer);
+
+      expect(receivedVersions).toEqual([5, 6]);
+
+      // Kick client -> client gets onKicked and never enters reconnecting
+      host.kickPeer("p_alice", "ביי");
+      vi.advanceTimersByTime(2000);
+      expect(onKicked).toHaveBeenCalledWith("ביי");
+      expect(client.status).toBe("offline");
+
+      client.dispose();
+      host.dispose();
+    });
+  });
+
+  describe("Same-browser multi-tab BroadcastChannel (namesis_channel_v2)", () => {
+    it("connects local tabs via message passing with per-peer sanitization and ignores stale localStorage", async () => {
+      const hub = new MockBroadcastChannelHub();
+      const peerNet = new MockPeerNetwork();
+      const onClientSubmit = vi.fn();
+      const onHostDisconnected = vi.fn();
+
+      const host = createHostTransport(
+        {
+          onPeerStatusChange: vi.fn(),
+          onClientJoin: (_id, nick) => ({ accepted: true, assignedNickname: nick }),
+          onClientSubmit,
+          onClientLeave: vi.fn(),
+          onPeerDisconnected: vi.fn(),
+        },
+        {
+          peerFactory: peerNet.createPeer,
+          broadcastChannelFactory: hub.create,
+        },
+      );
+      host.start("LOCAL");
+      await flushMicrotasks();
+
+      const aliceSyncs: SanitizedRoomState[] = [];
+      const bobSyncs: SanitizedRoomState[] = [];
+
+      const clientAlice = createClientTransport(
+        {
+          onStatusChange: vi.fn(),
+          onRoomSync: (r) => aliceSyncs.push(r),
+          onJoinAck: vi.fn(),
+          onKicked: vi.fn(),
+          onError: vi.fn(),
+          onHostDisconnected,
+        },
+        {
+          peerFactory: peerNet.createPeer,
+          broadcastChannelFactory: hub.create,
+        },
+      );
+
+      const clientBob = createClientTransport(
+        {
+          onStatusChange: vi.fn(),
+          onRoomSync: (r) => bobSyncs.push(r),
+          onJoinAck: vi.fn(),
+          onKicked: vi.fn(),
+          onError: vi.fn(),
+          onHostDisconnected: vi.fn(),
+        },
+        {
+          peerFactory: peerNet.createPeer,
+          broadcastChannelFactory: hub.create,
+        },
+      );
+
+      clientAlice.connect("LOCAL", "p_alice", "אליס");
+      clientBob.connect("LOCAL", "p_bob", "בוב");
+
+      expect(clientAlice.isLocalTab).toBe(true);
+      expect(clientAlice.status).toBe("ready");
+      expect(clientBob.isLocalTab).toBe(true);
+      expect(clientBob.status).toBe("ready");
+
+      // Submit over BroadcastChannel
+      expect(clientAlice.submitGuess(1, "אחיתופל")).toBe(true);
+      expect(onClientSubmit).toHaveBeenCalledWith("p_alice", 1, "אחיתופל");
+
+      // Broadcast sanitized per-peer state over BroadcastChannel
+      host.broadcast(makeTestRoom({ code: "LOCAL", phase: "input" }), sanitizeRoomForPeer);
+      expect(Object.keys(aliceSyncs.at(-1)!.submissions[1] ?? {})).toEqual(["p_alice"]);
+      expect(Object.keys(bobSyncs.at(-1)!.submissions[1] ?? {})).toEqual(["p_bob"]);
+
+      // Host dispose notifies local tabs immediately
+      host.dispose();
+      expect(onHostDisconnected).toHaveBeenCalledTimes(1);
+      expect(clientAlice.status).toBe("offline");
+
+      // Stale localStorage entry MUST NOT hijack a new client join when no live host answers probe
+      saveLocalRoomSnapshot(makeTestRoom({ code: "STALE" }));
+      const onError = vi.fn();
+      const clientStale = createClientTransport(
+        {
+          onStatusChange: vi.fn(),
+          onRoomSync: vi.fn(),
+          onJoinAck: vi.fn(),
+          onKicked: vi.fn(),
+          onError,
+          onHostDisconnected: vi.fn(),
+        },
+        {
+          peerFactory: peerNet.createPeer,
+          broadcastChannelFactory: hub.create,
+          localProbeTimeoutMs: 50,
+        },
+      );
+      clientStale.connect("STALE", "p_test", "טסט");
+      vi.advanceTimersByTime(60);
+      await flushMicrotasks();
+
+      expect(clientStale.isLocalTab).toBe(false);
+      expect(onError).toHaveBeenCalledWith("PEER_UNAVAILABLE", expect.any(String));
+
+      clientAlice.dispose();
+      clientBob.dispose();
+      clientStale.dispose();
+    });
+  });
+
+  describe("Storage hardening (sessionStorage & localStorage TTL)", () => {
+    it("saves, loads, expires, and clears player sessions safely", () => {
+      const now = Date.now();
+      savePlayerSession({
+        playerId: "p_123",
+        roomCode: "ab-12c",
+        nickname: "יעל",
+        savedAt: now,
+      });
+
+      const loaded = loadPlayerSession();
+      expect(loaded).toEqual({
+        playerId: "p_123",
+        roomCode: "AB12C",
+        nickname: "יעל",
+        savedAt: now,
+      });
+
+      // Expired session returns null and cleans up key
+      vi.advanceTimersByTime(7 * 60 * 60 * 1000);
+      expect(loadPlayerSession()).toBeNull();
+      expect(sessionStorage.getItem(PLAYER_SESSION_STORAGE_KEY)).toBeNull();
+
+      // Corrupt JSON is safely cleared
+      sessionStorage.setItem(PLAYER_SESSION_STORAGE_KEY, "{not-valid-json");
+      expect(loadPlayerSession()).toBeNull();
+      expect(sessionStorage.getItem(PLAYER_SESSION_STORAGE_KEY)).toBeNull();
+
+      // Explicit clearPlayerSession
+      savePlayerSession({
+        playerId: "p_456",
+        roomCode: "ZXCVB",
+        nickname: "תומר",
+        savedAt: Date.now(),
+      });
+      clearPlayerSession();
+      expect(loadPlayerSession()).toBeNull();
+    });
+
+    it("handles sessionStorage errors gracefully (private browsing mode)", () => {
+      const getItemSpy = vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+        throw new DOMException("Blocked", "SecurityError");
+      });
+      const setItemSpy = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+        throw new DOMException("Quota", "QuotaExceededError");
+      });
+
+      expect(() =>
+        savePlayerSession({
+          playerId: "p_priv",
+          roomCode: "PRIV1",
+          nickname: "אורח",
+          savedAt: Date.now(),
+        }),
+      ).not.toThrow();
+      expect(loadPlayerSession()).toBeNull();
+
+      getItemSpy.mockRestore();
+      setItemSpy.mockRestore();
+    });
+
+    it("prunes stale & corrupt localStorage rooms while preserving fresh rooms and unrelated keys", () => {
+      const now = Date.now();
+      const freshRoom = makeTestRoom({ code: "FRESH", updatedAt: now - 10_000 });
+      const staleRoom = makeTestRoom({ code: "OLD01", updatedAt: now - 3 * 60 * 60 * 1000 });
+
+      saveLocalRoomSnapshot(freshRoom);
+      saveLocalRoomSnapshot(staleRoom);
+      localStorage.setItem(`${LOCAL_ROOM_STORAGE_PREFIX}BAD01`, "corrupt{{{");
+      localStorage.setItem("namesis_muted", "true");
+
+      // Cleanup with 2-hour TTL
+      cleanupStaleLocalRooms(2 * 60 * 60 * 1000);
+
+      expect(localStorage.getItem(localRoomStorageKey("FRESH"))).not.toBeNull();
+      expect(localStorage.getItem(localRoomStorageKey("OLD01"))).toBeNull();
+      expect(localStorage.getItem(`${LOCAL_ROOM_STORAGE_PREFIX}BAD01`)).toBeNull();
+      expect(localStorage.getItem("namesis_muted")).toBe("true");
+    });
+  });
+
+  describe("URL & QR helpers", () => {
+    it("sanitizes base URLs, strips hashes/queries, blocks javascript:, and detects localhost", () => {
+      expect(sanitizeBaseUrl("https://namesis.app/game/?foo=1#section")).toBe(
+        "https://namesis.app/game",
+      );
+      expect(sanitizeBaseUrl("https://namesis.app/#hash")).toBe("https://namesis.app");
+      expect(sanitizeBaseUrl("javascript:alert(1)")).toBeNull();
+      expect(sanitizeBaseUrl("file:///Users/test/index.html")).toBeNull();
+      expect(sanitizeBaseUrl("not a url")).toBeNull();
+
+      expect(isLocalhostUrl("http://localhost:5173/")).toBe(true);
+      expect(isLocalhostUrl("http://127.0.0.1:4173/")).toBe(true);
+      expect(isLocalhostUrl("http://[::1]:5173/")).toBe(true);
+      expect(isLocalhostUrl("http://my-mac.local:5173/")).toBe(true);
+      expect(isLocalhostUrl("https://namesis.app/")).toBe(false);
+
+      expect(buildInviteUrl("https://namesis.app/#bad", "k7p2m")).toBe(
+        "https://namesis.app?room=K7P2M",
+      );
+      expect(buildInviteUrl("javascript:alert(1)", "K7P2M")).toBeNull();
+      expect(buildInviteUrl("https://namesis.app/", "1")).toBeNull();
+
+      expect(extractRoomCodeFromUrl("https://namesis.app/?room=ab12c")).toBe("AB12C");
+      expect(extractRoomCodeFromUrl("?room=<img src=x onerror=alert(1)>")).toBe("IMGSRC");
+      expect(extractRoomCodeFromUrl("?room=!!")).toBeNull();
+      expect(detectSafeBaseUrl({ href: "https://namesis.app/play#top" })).toBe(
+        "https://namesis.app/play",
+      );
+      expect(detectSafeBaseUrl({ href: "file:///index.html" })).toBeNull();
+    });
+  });
+
+  describe("Clean dispose()", () => {
+    it("closes all sockets, BroadcastChannels, Peers, and clears pending timers cleanly", async () => {
+      const peerNet = new MockPeerNetwork();
+      const hub = new MockBroadcastChannelHub();
+      const onPeerStatusChange = vi.fn();
+      const onPeerDisconnected = vi.fn();
+
+      const host = createHostTransport(
+        {
+          onPeerStatusChange,
+          onClientJoin: (_id, nick) => ({ accepted: true, assignedNickname: nick }),
+          onClientSubmit: vi.fn(),
+          onClientLeave: vi.fn(),
+          onPeerDisconnected,
+        },
+        {
+          peerFactory: peerNet.createPeer,
+          broadcastChannelFactory: hub.create,
+          kickCloseDelayMs: 500,
+        },
+      );
+
+      host.start("DISP1");
+      await flushMicrotasks();
+      const hostPeer = peerNet.getPeer(peerIdForRoom("DISP1"))!;
+
+      // Unauthenticated + authenticated sockets
+      const unauthConn = new MockDataConnection("unauth");
+      const authConn = new MockDataConnection("auth");
+      hostPeer.emit("connection", unauthConn);
+      hostPeer.emit("connection", authConn);
+      unauthConn.simulateOpen();
+      authConn.simulateOpen();
+      authConn.simulateData({ type: "JOIN", playerId: "p_a", nickname: "אליס" });
+
+      host.broadcast(makeTestRoom({ code: "DISP1" }), sanitizeRoomForPeer);
+      expect(localStorage.getItem(localRoomStorageKey("DISP1"))).not.toBeNull();
+
+      host.dispose();
+
+      expect(host.status).toBe("idle");
+      expect(hostPeer.destroyed).toBe(true);
+      expect(unauthConn.closed).toBe(true);
+      expect(authConn.closed).toBe(true);
+      expect(hub.allCreated[0]!.name).toBe(BROADCAST_CHANNEL_NAME);
+      expect(hub.allCreated[0]!.closed).toBe(true);
+      expect(localStorage.getItem(localRoomStorageKey("DISP1"))).toBeNull();
+      expect(onPeerDisconnected).not.toHaveBeenCalled();
+
+      // Advancing timers after dispose causes zero late callbacks
+      const statusCallsAfterDispose = onPeerStatusChange.mock.calls.length;
+      vi.advanceTimersByTime(60_000);
+      expect(onPeerStatusChange.mock.calls.length).toBe(statusCallsAfterDispose);
+    });
+
+    it("notifies host via tab_closed on local client dispose() and stops all client timers", () => {
+      const hub = new MockBroadcastChannelHub();
+      const peerNet = new MockPeerNetwork();
+      const onPeerDisconnected = vi.fn();
+
+      const host = createHostTransport(
+        {
+          onPeerStatusChange: vi.fn(),
+          onClientJoin: (_id, nick) => ({ accepted: true, assignedNickname: nick }),
+          onClientSubmit: vi.fn(),
+          onClientLeave: vi.fn(),
+          onPeerDisconnected,
+        },
+        {
+          peerFactory: peerNet.createPeer,
+          broadcastChannelFactory: hub.create,
+        },
+      );
+      host.start("TAB99");
+
+      const onStatusChange = vi.fn();
+      const client = createClientTransport(
+        {
+          onStatusChange,
+          onRoomSync: vi.fn(),
+          onJoinAck: vi.fn(),
+          onKicked: vi.fn(),
+          onError: vi.fn(),
+          onHostDisconnected: vi.fn(),
+        },
+        {
+          peerFactory: peerNet.createPeer,
+          broadcastChannelFactory: hub.create,
+          heartbeatIntervalMs: 1000,
+        },
+      );
+
+      client.connect("TAB99", "p_tab", "דני");
+      expect(client.isLocalTab).toBe(true);
+      expect(client.status).toBe("ready");
+
+      client.dispose();
+      expect(client.status).toBe("idle");
+      expect(onPeerDisconnected).toHaveBeenCalledWith("p_tab");
+
+      const callsAfterDispose = onStatusChange.mock.calls.length;
+      vi.advanceTimersByTime(30_000);
+      expect(onStatusChange.mock.calls.length).toBe(callsAfterDispose);
+
+      host.dispose();
+    });
+  });
+});

@@ -1,0 +1,384 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Player, Submission } from "@/types";
+import { createNameDatabase } from "./database";
+import { createRoomState } from "./room";
+import {
+  computeMostConsistent,
+  computePodium,
+  computeRarityPct,
+  formatShareSummary,
+  getRarityTier,
+  rankLeaderboard,
+  scoreRound,
+} from "./scoring";
+
+function makePlayer(overrides: Partial<Player> & { id: string; nickname: string }): Player {
+  return {
+    score: 0,
+    isBot: false,
+    isHost: false,
+    connected: true,
+    joinedMidRound: false,
+    streak: 0,
+    validRounds: 0,
+    firstPlaceCount: 0,
+    bestRarityCount: null,
+    ...overrides,
+  };
+}
+
+function makeSub(playerId: string, rawName: string, submittedAt = 1000): Submission {
+  return {
+    playerId,
+    rawName,
+    normalizedName: rawName.trim(),
+    submittedAt,
+  };
+}
+
+describe("scoring", () => {
+  beforeEach(() => {
+    // Guarantee hermetic execution: fail loudly if any test unexpectedly hits real network
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockRejectedValue(new Error("Unexpected unmocked fetch in unit test")),
+    );
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  describe("getRarityTier & computeRarityPct", () => {
+    it("classifies exact rarity tier thresholds", () => {
+      expect(getRarityTier(1)).toBe("legendary");
+      expect(getRarityTier(99)).toBe("legendary");
+      expect(getRarityTier(100)).toBe("very_rare");
+      expect(getRarityTier(999)).toBe("very_rare");
+      expect(getRarityTier(1000)).toBe("rare");
+      expect(getRarityTier(4999)).toBe("rare");
+      expect(getRarityTier(5000)).toBe("familiar");
+      expect(getRarityTier(19999)).toBe("familiar");
+      expect(getRarityTier(20000)).toBe("mainstream");
+      expect(getRarityTier(94200)).toBe("mainstream");
+    });
+
+    it("computes bounded monotonic logarithmic rarity percentages", () => {
+      const pct1 = computeRarityPct(1);
+      const pct9 = computeRarityPct(9);
+      const pct42 = computeRarityPct(42);
+      const pct500 = computeRarityPct(500);
+      const pct94200 = computeRarityPct(94200);
+
+      expect(pct1).toBe(100);
+      expect(pct9).toBeGreaterThan(pct42);
+      expect(pct42).toBeGreaterThan(pct500);
+      expect(pct500).toBeGreaterThan(pct94200);
+      expect(pct94200).toBe(8);
+    });
+  });
+
+  describe("scoreRound", () => {
+    it("applies competition ranking (1, 1, 3, 4), base points [100, 70, 50, 25], and +15 ultra-rare bonus (<100)", async () => {
+      const db = createNameDatabase({
+        אחיתופל: 42,
+        אלישבע: 42,
+        אליעזר: 100, // exactly 100 -> NO ultra-rare bonus
+        אברהם: 5000,
+        אורי: 46500,
+      });
+
+      const players = [
+        makePlayer({ id: "p1", nickname: "יעל" }),
+        makePlayer({ id: "p2", nickname: "תומר" }),
+        makePlayer({ id: "p3", nickname: "דנה" }),
+        makePlayer({ id: "p4", nickname: "איתי" }),
+        makePlayer({ id: "p5", nickname: "רוני" }),
+      ];
+
+      const subs: Record<string, Submission> = {
+        p1: makeSub("p1", "אחיתופל", 100),
+        p2: makeSub("p2", "אלישבע", 200),
+        p3: makeSub("p3", "אליעזר", 300),
+        p4: makeSub("p4", "אברהם", 400),
+        p5: makeSub("p5", "אורי", 500),
+      };
+
+      const results = await scoreRound(players, subs, "starts_alef", db);
+      const byId = new Map(results.map((r) => [r.playerId, r]));
+
+      // Two-way tie for #1 at count 42 -> both rank 1, 100 + 15 = 115
+      expect(byId.get("p1")).toMatchObject({
+        status: "valid",
+        rank: 1,
+        basePoints: 100,
+        rarityBonus: 15,
+        points: 115,
+        rarityTier: "legendary",
+      });
+      expect(byId.get("p2")).toMatchObject({
+        status: "valid",
+        rank: 1,
+        basePoints: 100,
+        rarityBonus: 15,
+        points: 115,
+        rarityTier: "legendary",
+      });
+
+      // Competition ranking skips rank 2 -> p3 gets rank 3 (50 pts, no bonus at count 100)
+      expect(byId.get("p3")).toMatchObject({
+        status: "valid",
+        rank: 3,
+        basePoints: 50,
+        rarityBonus: 0,
+        points: 50,
+        rarityTier: "very_rare",
+      });
+
+      // Rank 4 and 5 both get 25 base points
+      expect(byId.get("p4")).toMatchObject({
+        status: "valid",
+        rank: 4,
+        basePoints: 25,
+        rarityBonus: 0,
+        points: 25,
+      });
+      expect(byId.get("p5")).toMatchObject({
+        status: "valid",
+        rank: 5,
+        basePoints: 25,
+        rarityBonus: 0,
+        points: 25,
+      });
+    });
+
+    it("detects duplicates via canonical final-letter-unified key & space-to-hyphen normalization", async () => {
+      const db = createNameDatabase({
+        אברהם: 50,
+        "בת-שבע": 80,
+        תמר: 49200,
+      });
+
+      const players = [
+        makePlayer({ id: "p1", nickname: "נועה" }),
+        makePlayer({ id: "p2", nickname: "עידו" }),
+        makePlayer({ id: "p3", nickname: "שירה" }),
+        makePlayer({ id: "p4", nickname: "גיא" }),
+        makePlayer({ id: "p5", nickname: "מאיה" }),
+      ];
+
+      const subs: Record<string, Submission> = {
+        p1: makeSub("p1", "אברהם"),
+        p2: makeSub("p2", "אברהמ"), // final-letter collision with p1
+        p3: makeSub("p3", "בת שבע"), // space-to-hyphen collision with p4
+        p4: makeSub("p4", "בת־שבע"),
+        p5: makeSub("p5", "תמר"),
+      };
+
+      const results = await scoreRound(players, subs, "none", db);
+      const byId = new Map(results.map((r) => [r.playerId, r]));
+
+      expect(byId.get("p1")).toMatchObject({
+        status: "duplicate",
+        points: 0,
+        rank: null,
+        rarityBonus: 0,
+        duplicateWith: ["עידו"],
+      });
+      expect(byId.get("p2")).toMatchObject({
+        status: "duplicate",
+        points: 0,
+        duplicateWith: ["נועה"],
+      });
+      expect(byId.get("p3")).toMatchObject({
+        status: "duplicate",
+        points: 0,
+        duplicateWith: ["גיא"],
+      });
+      expect(byId.get("p4")).toMatchObject({
+        status: "duplicate",
+        points: 0,
+        duplicateWith: ["שירה"],
+      });
+
+      // Only p5 survived -> Rank 1 (100 pts)
+      expect(byId.get("p5")).toMatchObject({
+        status: "valid",
+        rank: 1,
+        points: 100,
+      });
+    });
+
+    it("NEVER calls data.gov.il fetch when a submission fails the round constraint first", async () => {
+      const fetchMock = vi.fn();
+      vi.stubGlobal("fetch", fetchMock);
+
+      const db = createNameDatabase({ אברהם: 74300 });
+      const players = [makePlayer({ id: "p1", nickname: "יעל" })];
+      // "בבבבב" is NOT in DB, AND fails "starts_alef" -> MUST fail constraint without fetch!
+      const subs: Record<string, Submission> = {
+        p1: makeSub("p1", "בבבבב"),
+      };
+
+      const results = await scoreRound(players, subs, "starts_alef", db);
+      expect(results[0]).toMatchObject({
+        status: "invalid_constraint",
+        points: 0,
+      });
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it("handles no_submission, not_found, mid-round joiners, and all-disqualified rounds cleanly", async () => {
+      const fetchMock = vi.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({ result: { records: [] } }),
+      });
+      vi.stubGlobal("fetch", fetchMock);
+
+      const db = createNameDatabase({ דוד: 94200 });
+      const players = [
+        makePlayer({ id: "p1", nickname: "יעל" }),
+        makePlayer({ id: "p2", nickname: "תומר" }),
+        makePlayer({ id: "p3", nickname: "מצטרף", joinedMidRound: true }),
+      ];
+
+      const subs: Record<string, Submission> = {
+        p2: makeSub("p2", "שםמומצא"),
+      };
+
+      const results = await scoreRound(players, subs, "none", db);
+      expect(results).toHaveLength(2); // mid-round joiner excluded
+      const byId = new Map(results.map((r) => [r.playerId, r]));
+      expect(byId.get("p1")?.status).toBe("no_submission");
+      expect(byId.get("p2")?.status).toBe("not_found");
+      expect(byId.get("p1")?.points).toBe(0);
+      expect(byId.get("p2")?.points).toBe(0);
+    });
+  });
+
+  describe("rankLeaderboard, computePodium & computeMostConsistent", () => {
+    it("breaks ties by bestRarityCount asc then firstPlaceCount desc, and shares rank on exact ties", () => {
+      const p1 = makePlayer({
+        id: "p1",
+        nickname: "א",
+        score: 200,
+        bestRarityCount: 50,
+        firstPlaceCount: 1,
+      });
+      const p2 = makePlayer({
+        id: "p2",
+        nickname: "ב",
+        score: 200,
+        bestRarityCount: 12, // rarer gem wins tie over p1!
+        firstPlaceCount: 0,
+      });
+      const p3 = makePlayer({
+        id: "p3",
+        nickname: "ג",
+        score: 200,
+        bestRarityCount: 50,
+        firstPlaceCount: 1, // exact tie with p1!
+      });
+      const p4 = makePlayer({
+        id: "p4",
+        nickname: "ד",
+        score: 100,
+        bestRarityCount: 100,
+        firstPlaceCount: 0,
+      });
+
+      const prevRanks = new Map<string, number>([
+        ["p1", 1],
+        ["p2", 3],
+        ["p3", 2],
+        ["p4", 4],
+      ]);
+
+      const ranked = rankLeaderboard([p1, p2, p3, p4], prevRanks);
+      expect(ranked.map((e) => [e.player.id, e.rank, e.rankDelta])).toEqual([
+        ["p2", 1, 2], // moved from 3 -> 1 (+2)
+        ["p1", 2, -1], // moved from 1 -> 2 (-1)
+        ["p3", 2, 0], // tied with p1 at rank 2
+        ["p4", 4, 0], // competition rank skips 3 -> 4
+      ]);
+
+      const podium = computePodium([p1, p2, p3, p4]);
+      expect(podium.map((p) => [p.player.id, p.rank])).toEqual([
+        ["p2", 1],
+        ["p1", 2],
+        ["p3", 2],
+      ]);
+    });
+
+    it("computes mostConsistentPlayer accurately and returns null when zero valid rounds exist", () => {
+      const room = createRoomState("ABCDE");
+      room.players = {
+        p1: makePlayer({
+          id: "p1",
+          nickname: "יעל",
+          validRounds: 4,
+          firstPlaceCount: 1,
+          bestRarityCount: 200,
+        }),
+        p2: makePlayer({
+          id: "p2",
+          nickname: "תומר",
+          validRounds: 4,
+          firstPlaceCount: 2,
+          bestRarityCount: 500,
+        }),
+      };
+
+      expect(computeMostConsistent(room)).toEqual({
+        playerId: "p2",
+        nickname: "תומר",
+        validRounds: 4,
+        firstPlaceCount: 2,
+        bestRarityCount: 500,
+      });
+
+      const emptyRoom = createRoomState("EMPTY");
+      emptyRoom.players = {
+        p1: makePlayer({ id: "p1", nickname: "יעל" }),
+      };
+      expect(computeMostConsistent(emptyRoom)).toBeNull();
+    });
+  });
+
+  describe("formatShareSummary", () => {
+    it("formats a crisp Hebrew WhatsApp/Telegram summary with podium and rarest gem", () => {
+      const room = createRoomState("K7P2M");
+      room.players = {
+        p1: makePlayer({ id: "p1", nickname: "יעל", score: 340, bestRarityCount: 9 }),
+        p2: makePlayer({ id: "p2", nickname: "תומר", score: 270, bestRarityCount: 42 }),
+        p3: makePlayer({ id: "p3", nickname: "דנה", score: 150, bestRarityCount: 800 }),
+      };
+      room.rarestOverall = {
+        name: "אחיתופל",
+        count: 9,
+        playerId: "p1",
+        nickname: "יעל",
+        round: 2,
+      };
+
+      const text = formatShareSummary(room, "https://namesis.app/?room=K7P2M");
+      expect(text).toContain("🏆 Namesis — סיכום משחק!");
+      expect(text).toContain("🥇 מקום 1: יעל (340 נק׳)");
+      expect(text).toContain("🥈 מקום 2: תומר (270 נק׳)");
+      expect(text).toContain("🥉 מקום 3: דנה (150 נק׳)");
+      expect(text).toContain('💎 השם הכי נדיר: "אחיתופל" (רק 9 בישראל — יעל)');
+      expect(text).toContain("https://namesis.app/?room=K7P2M");
+    });
+
+    it("omits 3rd place in 2-player games and omits rarest line when no valid names exist", () => {
+      const room = createRoomState("AB12C");
+      room.players = {
+        p1: makePlayer({ id: "p1", nickname: "נועה", score: 0 }),
+        p2: makePlayer({ id: "p2", nickname: "עומר", score: 0 }),
+      };
+      const text = formatShareSummary(room, "https://namesis.app/");
+      expect(text).not.toContain("🥉");
+      expect(text).not.toContain("💎");
+    });
+  });
+});

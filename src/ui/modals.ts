@@ -1,0 +1,378 @@
+/**
+ * Accessible modals & overlays:
+ * - "איך משחקים?" (How to Play) modal
+ * - Exit room confirmation modal
+ * - Host reconnecting overlay
+ *
+ * All dialogs implement `role="dialog"`, `aria-modal="true"`, `aria-labelledby`,
+ * Escape dismissal, backdrop click dismissal, >=44px close buttons, and focus restoration.
+ */
+
+import { AlertTriangle, HelpCircle, Loader2, LogOut, Sparkles, X } from "lucide";
+import { el, icon } from "./dom";
+
+export interface ModalHandle {
+  element: HTMLElement;
+  close: () => void;
+}
+
+interface DialogConfig {
+  id: string;
+  titleId: string;
+  titleText: string;
+  titleIcon: HTMLElement;
+  body: HTMLElement;
+  footer?: HTMLElement;
+  closeLabel: string;
+  maxWidthClass?: string;
+  onClose?: () => void;
+}
+
+function createAccessibleDialog(
+  container: HTMLElement,
+  config: DialogConfig,
+): ModalHandle {
+  const previouslyFocused =
+    document.activeElement instanceof HTMLElement ? document.activeElement : null;
+
+  let closed = false;
+
+  const close = (): void => {
+    if (closed) return;
+    closed = true;
+    document.removeEventListener("keydown", onKeyDown);
+    backdrop.remove();
+    if (previouslyFocused && document.contains(previouslyFocused)) {
+      previouslyFocused.focus();
+    }
+    config.onClose?.();
+  };
+
+  const onKeyDown = (ev: KeyboardEvent): void => {
+    if (ev.key === "Escape") {
+      ev.preventDefault();
+      close();
+    }
+  };
+
+  const closeBtn = el(
+    "button",
+    {
+      className:
+        "min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl text-slate-300 hover:text-white hover:bg-slate-800/80 transition",
+      attrs: {
+        type: "button",
+        "aria-label": config.closeLabel,
+      },
+      on: { click: close },
+    },
+    icon(X, "w-5 h-5"),
+  );
+
+  const header = el(
+    "div",
+    { className: "flex items-center justify-between gap-3 pb-4 border-b border-slate-700/60" },
+    el(
+      "div",
+      { className: "flex items-center gap-2.5 min-w-0" },
+      config.titleIcon,
+      el("h2", {
+        id: config.titleId,
+        className: "text-xl sm:text-2xl font-black text-white truncate",
+        text: config.titleText,
+      }),
+    ),
+    closeBtn,
+  );
+
+  const dialogBox = el(
+    "div",
+    {
+      id: config.id,
+      className: `glass-card-highlight w-full ${config.maxWidthClass ?? "max-w-lg"} rounded-3xl p-5 sm:p-6 shadow-2xl max-h-[90dvh] overflow-y-auto`,
+      attrs: {
+        role: "dialog",
+        "aria-modal": "true",
+        "aria-labelledby": config.titleId,
+        tabindex: "-1",
+      },
+      on: {
+        click: (ev) => ev.stopPropagation(),
+      },
+    },
+    header,
+    el("div", { className: "py-4" }, config.body),
+    config.footer ?? null,
+  );
+
+  const backdrop = el(
+    "div",
+    {
+      className:
+        "modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-4",
+      attrs: { "data-modal-backdrop": config.id },
+      on: { click: close },
+    },
+    dialogBox,
+  );
+
+  container.appendChild(backdrop);
+  document.addEventListener("keydown", onKeyDown);
+
+  // Move focus inside dialog cleanly
+  closeBtn.focus();
+
+  return { element: backdrop, close };
+}
+
+/**
+ * Opens the "איך משחקים ב-Namesis?" rules modal per docs/GAME_SPEC.md §7.2.
+ */
+export function openHowToPlayModal(
+  container: HTMLElement,
+  onClose?: () => void,
+): ModalHandle {
+  const steps: ReadonlyArray<{ num: string; title: string; desc: string }> = [
+    {
+      num: "1",
+      title: "פותחים חדר ומצטרפים",
+      desc: "המארח פותח חדר ומציג קוד QR לטלפונים — או שמשחקים לבד מול בוטים חכמים בלחיצה אחת.",
+    },
+    {
+      num: "2",
+      title: "חושבים על שם נדיר",
+      desc: "בכל סיבוב מקבלים אילוץ ובוחרים שם פרטי ישראלי אמיתי שיש לכמה שפחות אנשים בארץ.",
+    },
+    {
+      num: "3",
+      title: "נזהרים מכפילויות 💥",
+      desc: "בחרתם אותו שם כמו שחקן אחר? טלפתיה! שניכם נפסלים ומקבלים 0 נקודות בסיבוב הזה.",
+    },
+    {
+      num: "4",
+      title: "אוספים נקודות ויהלומים 💎",
+      desc: "מקום 1 מקבל 100 נק׳, מקום 2 מקבל 70, מקום 3 מקבל 50 וכל שם תקף 25. שם עם פחות מ-100 אנשים בארץ מזכה בבונוס +15 💎!",
+    },
+  ];
+
+  const stepsList = el(
+    "ol",
+    { className: "space-y-3" },
+    ...steps.map((step) =>
+      el(
+        "li",
+        {
+          className:
+            "flex items-start gap-3 rounded-2xl bg-slate-900/60 border border-slate-700/50 p-3.5",
+        },
+        el("span", {
+          className:
+            "shrink-0 w-7 h-7 rounded-full bg-amber-400/20 border border-amber-400/40 text-amber-300 font-black text-sm flex items-center justify-center mt-0.5",
+          text: step.num,
+        }),
+        el(
+          "div",
+          { className: "space-y-0.5 min-w-0" },
+          el("div", { className: "font-bold text-white text-base", text: step.title }),
+          el("p", { className: "text-sm text-slate-300 leading-relaxed", text: step.desc }),
+        ),
+      ),
+    ),
+  );
+
+  const examples: ReadonlyArray<{
+    name: string;
+    detail: string;
+    badge: string;
+    tone: string;
+  }> = [
+    {
+      name: "דוד",
+      detail: "94,200 אנשים",
+      badge: "נפוץ מדי 😅",
+      tone: "border-rose-400/30 bg-rose-500/10 text-rose-200",
+    },
+    {
+      name: "עתליה",
+      detail: "885 אנשים",
+      badge: "בחירה מעולה ✨",
+      tone: "border-amber-400/35 bg-amber-500/10 text-amber-200",
+    },
+    {
+      name: "אחיתופל",
+      detail: "9 אנשים",
+      badge: "יהלום אגדי 💎 +15",
+      tone: "border-violet-400/45 bg-violet-500/15 text-violet-200",
+    },
+  ];
+
+  const exampleStrip = el(
+    "div",
+    { className: "mt-4 rounded-2xl bg-slate-950/60 border border-slate-700/60 p-3.5 space-y-2.5" },
+    el(
+      "div",
+      { className: "flex items-center gap-1.5 text-xs font-bold text-amber-300" },
+      icon(Sparkles, "w-4 h-4"),
+      el("span", { text: "דוגמה מהמאגר הישראלי (למ״ס)" }),
+    ),
+    el(
+      "div",
+      { className: "grid grid-cols-1 sm:grid-cols-3 gap-2" },
+      ...examples.map((ex) =>
+        el(
+          "div",
+          { className: `rounded-xl border p-2.5 text-center space-y-0.5 ${ex.tone}` },
+          el("div", { className: "font-black text-base text-white", text: ex.name }),
+          el("div", { className: "text-xs opacity-90", text: ex.detail }),
+          el("div", { className: "text-xs font-bold", text: ex.badge }),
+        ),
+      ),
+    ),
+  );
+
+  const body = el("div", {}, stepsList, exampleStrip);
+
+  let handle!: ModalHandle;
+  const okBtn = el("button", {
+    className:
+      "w-full min-h-[48px] rounded-2xl btn-primary-glow text-white font-bold text-base px-5",
+    text: "הבנתי, בואו נשחק!",
+    attrs: { type: "button" },
+    on: { click: () => handle.close() },
+  });
+
+  handle = createAccessibleDialog(container, {
+    id: "modal-how-to-play",
+    titleId: "modal-how-to-play-title",
+    titleText: "איך משחקים ב-Namesis?",
+    titleIcon: el(
+      "span",
+      { className: "w-9 h-9 rounded-xl bg-amber-400/20 text-amber-300 flex items-center justify-center shrink-0" },
+      icon(HelpCircle, "w-5 h-5"),
+    ),
+    body,
+    footer: el("div", { className: "pt-2" }, okBtn),
+    closeLabel: "סגירת חלון ההסבר",
+    maxWidthClass: "max-w-xl",
+    onClose,
+  });
+
+  return handle;
+}
+
+/**
+ * Opens an accessible exit-room confirmation dialog.
+ */
+export function openExitConfirmModal(
+  container: HTMLElement,
+  options: {
+    isHost: boolean;
+    onConfirm: () => void;
+    onCancel?: () => void;
+  },
+): ModalHandle {
+  const message = options.isHost
+    ? "יציאה תסגור את החדר ותנתק את כל השחקנים המחוברים. בטוחים שתרצו לצאת?"
+    : "בטוחים שתרצו לעזוב את החדר ולחזור למסך הבית?";
+
+  const body = el(
+    "p",
+    { className: "text-slate-200 text-base leading-relaxed" },
+    message,
+  );
+
+  let handle!: ModalHandle;
+
+  const cancelBtn = el("button", {
+    className:
+      "flex-1 min-h-[48px] rounded-2xl bg-slate-800 hover:bg-slate-700 border border-slate-600/70 text-slate-100 font-bold px-4 transition",
+    text: "הישאר במשחק",
+    attrs: { type: "button" },
+    on: { click: () => handle.close() },
+  });
+
+  const confirmBtn = el(
+    "button",
+    {
+      className:
+        "flex-1 min-h-[48px] rounded-2xl bg-rose-600 hover:bg-rose-500 text-white font-bold px-4 inline-flex items-center justify-center gap-2 transition",
+      attrs: { type: "button", id: "btn-confirm-exit" },
+      on: {
+        click: () => {
+          handle.close();
+          options.onConfirm();
+        },
+      },
+    },
+    icon(LogOut, "w-4 h-4"),
+    el("span", { text: options.isHost ? "סגירת החדר" : "עזיבת החדר" }),
+  );
+
+  handle = createAccessibleDialog(container, {
+    id: "modal-exit-confirm",
+    titleId: "modal-exit-confirm-title",
+    titleText: options.isHost ? "סגירת החדר?" : "עזיבת המשחק?",
+    titleIcon: el(
+      "span",
+      { className: "w-9 h-9 rounded-xl bg-rose-500/20 text-rose-300 flex items-center justify-center shrink-0" },
+      icon(AlertTriangle, "w-5 h-5"),
+    ),
+    body,
+    footer: el("div", { className: "flex flex-col sm:flex-row gap-2.5 pt-2" }, cancelBtn, confirmBtn),
+    closeLabel: "ביטול וסגירת חלון",
+    maxWidthClass: "max-w-md",
+    onClose: options.onCancel,
+  });
+
+  return handle;
+}
+
+/**
+ * Renders a non-destructive Host Reconnecting overlay for remote players.
+ */
+export function createHostReconnectingOverlay(onReturnHome: () => void): HTMLElement {
+  return el(
+    "div",
+    {
+      id: "overlay-host-reconnecting",
+      className:
+        "modal-backdrop fixed inset-0 z-40 flex items-center justify-center p-4",
+      attrs: {
+        role: "alertdialog",
+        "aria-modal": "true",
+        "aria-labelledby": "overlay-reconnecting-title",
+      },
+    },
+    el(
+      "div",
+      {
+        className:
+          "glass-card-highlight w-full max-w-md rounded-3xl p-6 text-center space-y-4 shadow-2xl",
+      },
+      el(
+        "div",
+        {
+          className:
+            "w-14 h-14 mx-auto rounded-2xl bg-amber-400/20 border border-amber-400/40 text-amber-300 flex items-center justify-center",
+        },
+        icon(Loader2, "w-7 h-7 animate-spin"),
+      ),
+      el("h2", {
+        id: "overlay-reconnecting-title",
+        className: "text-xl font-black text-white",
+        text: "החיבור למארח נותק",
+      }),
+      el("p", {
+        className: "text-sm text-slate-300 leading-relaxed",
+        text: "מנסה להתחבר מחדש אוטומטית... אם המארח סגר את החדר, אפשר לחזור למסך הבית.",
+      }),
+      el("button", {
+        className:
+          "w-full min-h-[48px] rounded-2xl bg-slate-800 hover:bg-slate-700 border border-slate-600/80 text-white font-bold px-4 transition",
+        text: "חזרה למסך הבית",
+        attrs: { type: "button" },
+        on: { click: onReturnHome },
+      }),
+    ),
+  );
+}

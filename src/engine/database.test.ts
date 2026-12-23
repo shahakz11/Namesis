@@ -1,0 +1,241 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  createNameDatabase,
+  extractRecordCount,
+  MAX_CUSTOM_DB_BYTES,
+  parseCsvLine,
+  parseCustomDbFile,
+} from "./database";
+
+describe("database", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  describe("local lookup resolution order", () => {
+    it("resolves exact normalized names, nikud, maqaf, space-to-hyphen, and final-letter variants", () => {
+      const db = createNameDatabase();
+
+      // Exact + nikud
+      const exact = db.lookup("דָּוִד");
+      expect(exact).toEqual({
+        found: true,
+        canonical: "דוד",
+        count: 94200,
+        source: "local_db",
+      });
+
+      // Space-to-hyphen fallback ("בת שבע" -> "בת-שבע")
+      const spaceToHyphen = db.lookup("בת שבע");
+      expect(spaceToHyphen.found).toBe(true);
+      expect(spaceToHyphen.canonical).toBe("בת-שבע");
+      expect(spaceToHyphen.count).toBeGreaterThan(0);
+
+      // Maqaf normalization
+      const maqaf = db.lookup("בת־שבע");
+      expect(maqaf.found).toBe(true);
+      expect(maqaf.canonical).toBe("בת-שבע");
+
+      // Final-letter unified lookup ("אברהמ" -> "אברהם")
+      const fuzzy = db.lookup("אברהמ");
+      expect(fuzzy.found).toBe(true);
+      expect(fuzzy.canonical).toBe("אברהם");
+      expect(fuzzy.count).toBe(74300);
+
+      // Keeps hyphenated vs. joined distinct registered names separate
+      const talia = db.lookup("טליה");
+      const talYah = db.lookup("טל-יה");
+      expect(talia.found).toBe(true);
+      expect(talYah.found).toBe(true);
+      expect(talia.canonical).toBe("טליה");
+      expect(talYah.canonical).toBe("טל-יה");
+      expect(talia.count).not.toBe(talYah.count);
+    });
+  });
+
+  describe("data.gov.il live fallback (hermetic mocked fetch)", () => {
+    it("fetches from data.gov.il, parses explicit count column, and caches both hits and misses", async () => {
+      const fetchMock = vi.fn().mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          result: {
+            records: [
+              {
+                _id: 999999,
+                year: 2023,
+                rank: 12,
+                שם: "זבולוני",
+                'סה"כ': "1,234",
+              },
+            ],
+          },
+        }),
+      });
+      vi.stubGlobal("fetch", fetchMock);
+
+      const db = createNameDatabase({ דוד: 94200 });
+
+      const first = await db.lookupWithFallback("זבולוני");
+      expect(first).toEqual({
+        found: true,
+        canonical: "זבולוני",
+        count: 1234,
+        source: "data_gov_il",
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+
+      // Second lookup hits session cache (no extra network call)
+      const second = await db.lookupWithFallback("זבולוני");
+      expect(second).toEqual(first);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+
+      // Miss is also session-cached
+      fetchMock.mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ result: { records: [] } }),
+      });
+      const miss1 = await db.lookupWithFallback("שםלאקיים");
+      const miss2 = await db.lookupWithFallback("שםלאקיים");
+      expect(miss1.found).toBe(false);
+      expect(miss1.source).toBe("none");
+      expect(miss2.found).toBe(false);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
+
+    it("NEVER grabs CKAN _id, id, year, or rank when count column is missing", async () => {
+      expect(
+        extractRecordCount({
+          _id: 42,
+          id: 99,
+          year: 2022,
+          שנה: 2021,
+          rank: 5,
+          "2020": 15,
+          שם: "פלוני",
+        }),
+      ).toBeNull();
+
+      const fetchMock = vi.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({
+          result: {
+            records: [{ _id: 42, year: 2022, rank: 3, שם: "פלוני" }],
+          },
+        }),
+      });
+      vi.stubGlobal("fetch", fetchMock);
+
+      const db = createNameDatabase({ דוד: 94200 });
+      const res = await db.lookupWithFallback("פלוני");
+      expect(res.found).toBe(false);
+      expect(res.source).toBe("none");
+    });
+
+    it("aborts cleanly on AbortController timeout and degrades gracefully offline", async () => {
+      const fetchMock = vi.fn().mockImplementation(
+        (_url: string, init?: RequestInit) =>
+          new Promise((_resolve, reject) => {
+            init?.signal?.addEventListener("abort", () => {
+              reject(new DOMException("Aborted", "AbortError"));
+            });
+          }),
+      );
+      vi.stubGlobal("fetch", fetchMock);
+
+      const db = createNameDatabase({ דוד: 94200 });
+      const start = Date.now();
+      const timedOut = await db.lookupWithFallback("זרובבלי", { timeoutMs: 120 });
+      const elapsed = Date.now() - start;
+
+      expect(timedOut.found).toBe(false);
+      expect(timedOut.source).toBe("none");
+      expect(elapsed).toBeLessThan(1000);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+
+      // Network failure (CORS / offline exception)
+      fetchMock.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+      const offlineErr = await db.lookupWithFallback("אלמוני");
+      expect(offlineErr.found).toBe(false);
+      expect(offlineErr.source).toBe("none");
+    });
+  });
+
+  describe("parseCustomDbFile & custom DB overlay", () => {
+    it("parses RFC-4180 quoted CSV fields including comma-formatted numbers", () => {
+      expect(parseCsvLine('"אברהם","1,234"')).toEqual(["אברהם", "1,234"]);
+      expect(parseCsvLine('"רמב""ם","5,678"')).toEqual(['רמב"ם', "5,678"]);
+
+      const csv = [
+        "\uFEFFשם,כמות",
+        '"אלישע","1,234"',
+        "ירמיהו,42",
+        "bad_latin,500",
+        "דוד,-10",
+        "__proto__,999",
+      ].join("\n");
+
+      const parsed = parseCustomDbFile(csv, "names.csv");
+      expect(parsed.error).toBeUndefined();
+      expect(parsed.entries).toEqual({
+        אלישע: 1234,
+        ירמיהו: 42,
+      });
+      expect(parsed.skipped).toBe(3);
+    });
+
+    it("blocks prototype-pollution keys in JSON and validates Hebrew keys & finite counts", () => {
+      const rawJson =
+        '{"__proto__": 10, "constructor": 20, "prototype": 30, "זבולון": 77, "bad": 5, "יונה": 0}';
+      const parsed = parseCustomDbFile(rawJson, "custom.json");
+
+      expect(parsed.error).toBeUndefined();
+      expect(parsed.entries).toEqual({ זבולון: 77 });
+      expect(Object.prototype.hasOwnProperty.call(parsed.entries, "__proto__")).toBe(
+        false,
+      );
+      expect(Object.prototype.hasOwnProperty.call(parsed.entries, "constructor")).toBe(
+        false,
+      );
+      expect(({} as Record<string, unknown>)["polluted"]).toBeUndefined();
+    });
+
+    it("replaces counts idempotently on re-upload (NEVER doubles) and supports resetCustomDb", () => {
+      const db = createNameDatabase({ דוד: 94200 });
+
+      db.loadCustomEntries({ דוד: 500, זבולון: 17 });
+      expect(db.lookup("דוד")).toMatchObject({
+        found: true,
+        count: 500,
+        source: "custom_db",
+      });
+      expect(db.lookup("זבולון")).toMatchObject({
+        found: true,
+        count: 17,
+        source: "custom_db",
+      });
+      expect(db.getCustomCount()).toBe(2);
+
+      // Re-uploading the exact same entries MUST NOT double counts!
+      db.loadCustomEntries({ דוד: 500, זבולון: 17 });
+      expect(db.lookup("דוד").count).toBe(500);
+      expect(db.lookup("זבולון").count).toBe(17);
+      expect(db.getCustomCount()).toBe(2);
+
+      // Reset restores base DB
+      db.resetCustomDb();
+      expect(db.getCustomCount()).toBe(0);
+      expect(db.lookup("דוד")).toMatchObject({
+        found: true,
+        count: 94200,
+        source: "local_db",
+      });
+      expect(db.lookup("זבולון").found).toBe(false);
+    });
+
+    it("enforces the 5 MB file size limit", () => {
+      const res = parseCustomDbFile("דוד,100", "huge.csv", MAX_CUSTOM_DB_BYTES + 1);
+      expect(res.error).toBeTruthy();
+      expect(Object.keys(res.entries)).toHaveLength(0);
+    });
+  });
+});

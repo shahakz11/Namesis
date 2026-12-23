@@ -1,0 +1,93 @@
+import { describe, expect, it } from "vitest";
+import type { Player } from "@/types";
+import {
+  BOT_PERSONAS,
+  computeBotDelayMs,
+  createBotPlayer,
+  MAX_BOTS_PER_ROOM,
+  pickBotGuess,
+} from "./bots";
+import { matchesConstraint, ROUND_CONSTRAINTS } from "./constraints";
+import { createNameDatabase } from "./database";
+import { normalizeHebrewName, unifyFinalLetters } from "./normalize";
+
+describe("bots", () => {
+  it("creates up to 6 distinct Hebrew bot personas and returns null beyond capacity", () => {
+    const players: Record<string, Player> = {};
+    const names = new Set<string>();
+
+    for (let i = 0; i < MAX_BOTS_PER_ROOM; i++) {
+      const bot = createBotPlayer(players, "medium");
+      expect(bot).not.toBeNull();
+      expect(bot!.isBot).toBe(true);
+      expect(bot!.botEmoji).toBeTruthy();
+      expect(bot!.botTag).toBeTruthy();
+      expect(names.has(bot!.nickname)).toBe(false);
+      names.add(bot!.nickname);
+      players[bot!.id] = bot!;
+    }
+
+    expect(BOT_PERSONAS).toHaveLength(6);
+    expect(createBotPlayer(players, "medium")).toBeNull();
+  });
+
+  it("picks constraint-valid names across all 18 constraints and avoids duplicate bot picks", () => {
+    const db = createNameDatabase();
+
+    for (const constraint of ROUND_CONSTRAINTS) {
+      const picked = new Set<string>();
+      const pickedUnified = new Set<string>();
+
+      for (let botIdx = 0; botIdx < 6; botIdx++) {
+        const guess = pickBotGuess(constraint.id, "medium", db, picked);
+        expect(
+          matchesConstraint(guess, constraint.id),
+          `Bot pick "${guess}" failed constraint "${constraint.id}"`,
+        ).toBe(true);
+
+        const unified = unifyFinalLetters(normalizeHebrewName(guess));
+        expect(pickedUnified.has(unified)).toBe(false);
+        picked.add(guess);
+        pickedUnified.add(unified);
+      }
+    }
+  });
+
+  it("samples rarer names on hard difficulty than on easy difficulty", () => {
+    const db = createNameDatabase();
+    let easyTotal = 0;
+    let hardTotal = 0;
+    const samples = 120;
+
+    // Deterministic LCG for reproducible hermetic test
+    let seed = 42;
+    const rng = (): number => {
+      seed = (seed * 1664525 + 1013904223) % 4294967296;
+      return seed / 4294967296;
+    };
+
+    for (let i = 0; i < samples; i++) {
+      const easyPick = pickBotGuess("none", "easy", db, new Set(), rng);
+      const hardPick = pickBotGuess("none", "hard", db, new Set(), rng);
+      easyTotal += db.getCountForKey(easyPick) ?? 0;
+      hardTotal += db.getCountForKey(hardPick) ?? 0;
+    }
+
+    const easyAvg = easyTotal / samples;
+    const hardAvg = hardTotal / samples;
+    expect(hardAvg).toBeLessThan(easyAvg / 3);
+  });
+
+  it("keeps computeBotDelayMs strictly below roundDurationSec even with 12+ bots", () => {
+    for (const duration of [20, 30, 45]) {
+      const maxAllowed = duration * 1000;
+      for (const totalBots of [1, 3, 6, 12, 25]) {
+        for (let idx = 0; idx < totalBots; idx++) {
+          const delay = computeBotDelayMs(duration, idx, totalBots);
+          expect(delay).toBeGreaterThanOrEqual(2000);
+          expect(delay).toBeLessThan(maxAllowed);
+        }
+      }
+    }
+  });
+});

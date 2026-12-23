@@ -1,0 +1,573 @@
+/**
+ * Dramatic Results Reveal Screen (`room.phase === "results"`).
+ *
+ * Features:
+ * - Staggered card reveal (Beat 1: Disqualified/Duplicates -> Beat 2: Common to Rarest -> Beat 3: Winner)
+ * - Instant "דלג לאנימציה" (Skip Animation) button + automatic instant reveal under `prefers-reduced-motion`
+ * - Duplicate collision banner ("💥 טלפתיה! ...") with `duplicate_buzzer` cue
+ * - Logarithmic rarity meter bar + color-coded rarity tier badge
+ * - Explicit points breakdown (`+100` / `+115` with `+15 💎`) and neutral `0` (never red `+0`!)
+ * - Streak badge (`🔥 רצף x2`), all-disqualified callout, and cumulative leaderboard with rank ties
+ */
+
+import {
+  ArrowDown,
+  ArrowUp,
+  FastForward,
+  Flame,
+  Gem,
+  Minus,
+  Sparkles,
+  Trophy,
+  Users,
+} from "lucide";
+import { getConstraintById, rankLeaderboard } from "@/engine";
+import type {
+  AppRole,
+  AudioCue,
+  RarityTier,
+  RoomState,
+  RoundResult,
+} from "@/types";
+import { el, formatNumber, icon, isReducedMotion, triggerConfetti } from "../dom";
+
+export interface ResultsCallbacks {
+  onNextRound: () => void;
+  onPlayCue: (cue: AudioCue, stepIndex?: number) => void;
+}
+
+export interface ResultsView {
+  element: HTMLElement;
+  dispose: () => void;
+}
+
+const RARITY_TIER_META: Readonly<
+  Record<RarityTier, { label: string; badgeClass: string; barClass: string }>
+> = {
+  legendary: {
+    label: "אגדי 💎",
+    badgeClass: "border-violet-400/55 bg-violet-500/20 text-violet-200",
+    barClass: "bg-gradient-to-l from-amber-300 via-pink-400 to-violet-400",
+  },
+  very_rare: {
+    label: "נדיר מאוד ✨",
+    badgeClass: "border-amber-400/50 bg-amber-500/20 text-amber-200",
+    barClass: "bg-gradient-to-l from-amber-400 to-yellow-300",
+  },
+  rare: {
+    label: "נדיר 🌟",
+    badgeClass: "border-emerald-400/45 bg-emerald-500/15 text-emerald-200",
+    barClass: "bg-gradient-to-l from-emerald-400 to-teal-300",
+  },
+  familiar: {
+    label: "מוכר 👍",
+    badgeClass: "border-sky-400/45 bg-sky-500/15 text-sky-200",
+    barClass: "bg-gradient-to-l from-sky-400 to-indigo-400",
+  },
+  mainstream: {
+    label: "נפוץ 😅",
+    badgeClass: "border-slate-500/50 bg-slate-800/80 text-slate-300",
+    barClass: "bg-gradient-to-l from-slate-400 to-slate-500",
+  },
+};
+
+function formatRankBadge(result: RoundResult): { text: string; className: string } {
+  if (result.status === "valid" && result.rank !== null) {
+    if (result.rank === 1) {
+      return {
+        text: "🥇 מקום 1",
+        className: "border-amber-400/60 bg-amber-400/20 text-amber-200",
+      };
+    }
+    if (result.rank === 2) {
+      return {
+        text: "🥈 מקום 2",
+        className: "border-slate-300/45 bg-slate-300/15 text-slate-100",
+      };
+    }
+    if (result.rank === 3) {
+      return {
+        text: "🥉 מקום 3",
+        className: "border-orange-400/45 bg-orange-500/15 text-orange-200",
+      };
+    }
+    return {
+      text: `מקום ${result.rank}`,
+      className: "border-indigo-400/40 bg-indigo-500/15 text-indigo-200",
+    };
+  }
+
+  switch (result.status) {
+    case "duplicate":
+      return {
+        text: "💥 כפילות",
+        className: "border-pink-400/45 bg-pink-500/15 text-pink-200",
+      };
+    case "invalid_constraint":
+      return {
+        text: "לא עמד באילוץ",
+        className: "border-amber-400/40 bg-amber-500/15 text-amber-200",
+      };
+    case "not_found":
+      return {
+        text: "לא נמצא במאגר",
+        className: "border-rose-400/40 bg-rose-500/15 text-rose-200",
+      };
+    case "no_submission":
+    default:
+      return {
+        text: "לא הוגש שם",
+        className: "border-slate-600/60 bg-slate-800/80 text-slate-300",
+      };
+  }
+}
+
+function buildDuplicateCallouts(results: readonly RoundResult[]): string[] {
+  const byName = new Map<string, string[]>();
+  for (const res of results) {
+    if (res.status !== "duplicate") continue;
+    const key = res.canonicalName || res.submittedName;
+    const list = byName.get(key) ?? [];
+    list.push(res.nickname);
+    byName.set(key, list);
+  }
+  const messages: string[] = [];
+  for (const [name, nicks] of byName) {
+    if (nicks.length >= 2) {
+      messages.push(`💥 טלפתיה! ${nicks.join(" ו-")} בחרו ב״${name}״ ונפסלו!`);
+    }
+  }
+  return messages;
+}
+
+export function createResultsScreen(
+  room: RoomState,
+  role: AppRole,
+  localPlayerId: string | null,
+  previousRanks: ReadonlyMap<string, number>,
+  callbacks: ResultsCallbacks,
+): ResultsView {
+  const isHost = role === "host";
+  const isFinalRound = room.round >= room.settings.roundsCount;
+  const constraint = getConstraintById(room.constraint);
+  const results = room.roundResults[room.round] ?? [];
+  const validResults = results.filter((r) => r.status === "valid");
+  const duplicateCallouts = buildDuplicateCallouts(results);
+
+  const timers: number[] = [];
+  let revealComplete = false;
+
+  const skipBtn = el(
+    "button",
+    {
+      id: "btn-skip-reveal",
+      className:
+        "min-h-[44px] px-3.5 rounded-xl bg-slate-800/85 hover:bg-slate-700 border border-slate-600/70 text-xs font-bold text-slate-200 inline-flex items-center gap-1.5 transition",
+      attrs: { type: "button" },
+    },
+    icon(FastForward, "w-4 h-4 text-amber-300"),
+    el("span", { text: "דלג לאנימציה" }),
+  );
+
+  // Duplicate Callout Banner
+  const duplicateBanner =
+    duplicateCallouts.length > 0
+      ? el(
+          "div",
+          {
+            id: "duplicate-callout-banner",
+            className:
+              "reveal-card rounded-2xl border border-pink-400/50 bg-pink-500/15 px-4 py-3 text-center space-y-1",
+            attrs: { role: "status", "aria-live": "polite" },
+          },
+          ...duplicateCallouts.map((msg) =>
+            el("p", { className: "text-sm sm:text-base font-black text-pink-100", text: msg }),
+          ),
+        )
+      : null;
+
+  // Build result cards in ranked display order, while animating in dramatic order (disqualified -> common -> rarest)
+  const cardByPlayerId = new Map<string, { card: HTMLElement; result: RoundResult }>();
+  const cardsList = el("div", { className: "space-y-3" });
+
+  if (results.length === 0 || validResults.length === 0) {
+    cardsList.appendChild(
+      el(
+        "div",
+        {
+          className:
+            "rounded-2xl border border-slate-700/70 bg-slate-900/70 px-5 py-4 text-center text-base font-bold text-slate-200",
+        },
+        "אף אחד לא קלע בסיבוב הזה! 😅 ממשיכים לסיבוב הבא.",
+      ),
+    );
+  }
+
+  for (const res of results) {
+    const player = room.players[res.playerId];
+    const isMe = res.playerId === localPlayerId;
+    const rankBadge = formatRankBadge(res);
+    const tierMeta = res.rarityTier ? RARITY_TIER_META[res.rarityTier] : null;
+    const isWinner = res.status === "valid" && res.rank === 1;
+
+    const nameDisplay =
+      res.status === "no_submission"
+        ? "—"
+        : res.canonicalName && res.canonicalName !== res.submittedName
+          ? `${res.submittedName} ← ${res.canonicalName}`
+          : res.submittedName || res.canonicalName;
+
+    // Points display: positive gets emerald/amber `+N`, zero gets neutral slate `0` (NEVER red `+0`!)
+    const pointsBlock =
+      res.points > 0
+        ? el(
+            "div",
+            { className: "text-end shrink-0 space-y-0.5" },
+            el("div", {
+              className: `text-xl sm:text-2xl font-black ${isWinner ? "text-amber-300" : "text-emerald-300"}`,
+              text: `+${res.points}`,
+              attrs: { dir: "ltr" },
+            }),
+            res.rarityBonus > 0
+              ? el("div", {
+                  className: "text-[11px] font-bold text-violet-200",
+                  text: `${res.basePoints} + ${res.rarityBonus} 💎`,
+                  attrs: { dir: "ltr" },
+                })
+              : null,
+          )
+        : el("div", {
+            className: "text-xl font-black text-slate-400 shrink-0",
+            text: "0",
+            attrs: { dir: "ltr" },
+          });
+
+    const rarityRow =
+      res.count > 0 && (res.status === "valid" || res.status === "duplicate")
+        ? el(
+            "div",
+            { className: "space-y-1.5 pt-1" },
+            el(
+              "div",
+              { className: "flex items-center justify-between gap-2 text-xs" },
+              el("span", {
+                className: "font-semibold text-slate-200",
+                text: `${formatNumber(res.count)} אנשים בישראל`,
+              }),
+              tierMeta
+                ? el("span", {
+                    className: `px-2 py-0.5 rounded-full border font-bold ${tierMeta.badgeClass}`,
+                    text: tierMeta.label,
+                  })
+                : null,
+            ),
+            el(
+              "div",
+              {
+                className: "w-full h-2 rounded-full bg-slate-950/90 overflow-hidden",
+              },
+              el("div", {
+                className: `rarity-bar-fill h-full rounded-full ${tierMeta?.barClass ?? "bg-indigo-400"}`,
+                attrs: { style: `width: ${Math.max(8, Math.min(100, res.rarityPct))}%` },
+              }),
+            ),
+          )
+        : null;
+
+    const card = el(
+      "article",
+      {
+        className: `reveal-card glass-card rounded-2xl p-4 space-y-2 ${isMe ? "ring-1 ring-indigo-400/50" : ""}`,
+        dataset: { resultPlayerId: res.playerId },
+      },
+      el(
+        "div",
+        { className: "flex items-start justify-between gap-3" },
+        el(
+          "div",
+          { className: "min-w-0 space-y-1" },
+          el(
+            "div",
+            { className: "flex items-center gap-1.5 flex-wrap" },
+            el("span", {
+              className: `px-2.5 py-0.5 rounded-full border text-xs font-black ${rankBadge.className}`,
+              text: rankBadge.text,
+            }),
+            el("span", {
+              className: "font-black text-white text-base truncate max-w-[170px]",
+              text: res.nickname,
+            }),
+            isMe
+              ? el("span", {
+                  className:
+                    "px-2 py-0.5 rounded-full bg-indigo-500/25 text-indigo-200 text-[11px] font-bold",
+                  text: "את/ה",
+                })
+              : null,
+            player && player.streak >= 2
+              ? el(
+                  "span",
+                  {
+                    className:
+                      "inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-orange-500/20 border border-orange-400/40 text-orange-200 text-[11px] font-bold",
+                  },
+                  icon(Flame, "w-3 h-3"),
+                  el("span", { text: `רצף x${player.streak}` }),
+                )
+              : null,
+          ),
+          el("div", {
+            className: "text-lg sm:text-xl font-black text-amber-200 break-words",
+            text: nameDisplay,
+          }),
+        ),
+        pointsBlock,
+      ),
+      rarityRow,
+    );
+
+    cardByPlayerId.set(res.playerId, { card, result: res });
+    cardsList.appendChild(card);
+  }
+
+  // Reveal all cards immediately helper
+  const revealAllNow = (): void => {
+    for (const t of timers) {
+      window.clearTimeout(t);
+    }
+    timers.length = 0;
+    revealComplete = true;
+    skipBtn.classList.add("hidden");
+    duplicateBanner?.classList.add("reveal-card-visible");
+    for (const { card, result } of cardByPlayerId.values()) {
+      card.classList.add("reveal-card-visible");
+      if (result.status === "valid" && result.rank === 1) {
+        card.classList.add("winner-card-glow");
+      }
+    }
+  };
+
+  skipBtn.addEventListener("click", revealAllNow);
+
+  // Schedule dramatic reveal sequence
+  if (isReducedMotion() || results.length === 0) {
+    revealAllNow();
+  } else {
+    let delay = 120;
+
+    // Beat 1: Duplicates & Disqualified
+    const disqualified = results.filter((r) => r.status !== "valid");
+    if (duplicateBanner || disqualified.length > 0) {
+      timers.push(
+        window.setTimeout(() => {
+          duplicateBanner?.classList.add("reveal-card-visible");
+          if (duplicateCallouts.length > 0) {
+            callbacks.onPlayCue("duplicate_buzzer");
+          }
+          for (const item of disqualified) {
+            cardByPlayerId.get(item.playerId)?.card.classList.add("reveal-card-visible");
+          }
+        }, delay),
+      );
+      delay += 480;
+    }
+
+    // Beat 2: Valid submissions revealed from most common -> rarest (building suspense!)
+    const validCommonToRare = [...validResults].sort((a, b) => b.count - a.count);
+    validCommonToRare.forEach((item, idx) => {
+      const isTopWinner = item.rank === 1;
+      timers.push(
+        window.setTimeout(() => {
+          const entry = cardByPlayerId.get(item.playerId);
+          if (!entry) return;
+          entry.card.classList.add("reveal-card-visible");
+          if (isTopWinner) {
+            entry.card.classList.add("winner-card-glow");
+            callbacks.onPlayCue("rare_hit");
+            if (item.count < 100) {
+              triggerConfetti("gem");
+            }
+          } else {
+            callbacks.onPlayCue("reveal_step", idx);
+          }
+
+          if (idx === validCommonToRare.length - 1) {
+            revealComplete = true;
+            skipBtn.classList.add("hidden");
+          }
+        }, delay),
+      );
+      delay += 340;
+    });
+
+    if (validCommonToRare.length === 0) {
+      timers.push(
+        window.setTimeout(() => {
+          revealComplete = true;
+          skipBtn.classList.add("hidden");
+        }, delay),
+      );
+    }
+  }
+
+  // Cumulative Leaderboard
+  const standings = rankLeaderboard(Object.values(room.players), previousRanks);
+  const leaderboardCard = el(
+    "section",
+    { className: "glass-card rounded-3xl p-5 space-y-3" },
+    el(
+      "div",
+      { className: "flex items-center gap-2" },
+      icon(Trophy, "w-5 h-5 text-amber-300"),
+      el("h2", { className: "text-lg font-black text-white", text: "טבלת ניקוד מצטברת" }),
+    ),
+    el(
+      "ol",
+      { className: "space-y-2" },
+      ...standings.map((entry) => {
+        const isMe = entry.player.id === localPlayerId;
+        const deltaNode =
+          entry.rankDelta > 0
+            ? el(
+                "span",
+                { className: "inline-flex items-center text-emerald-300 text-xs font-bold" },
+                icon(ArrowUp, "w-3.5 h-3.5"),
+                String(entry.rankDelta),
+              )
+            : entry.rankDelta < 0
+              ? el(
+                  "span",
+                  { className: "inline-flex items-center text-rose-300 text-xs font-bold" },
+                  icon(ArrowDown, "w-3.5 h-3.5"),
+                  String(Math.abs(entry.rankDelta)),
+                )
+              : el(
+                  "span",
+                  { className: "inline-flex items-center text-slate-500 text-xs" },
+                  icon(Minus, "w-3.5 h-3.5"),
+                );
+
+        return el(
+          "li",
+          {
+            className: `flex items-center justify-between gap-3 rounded-2xl px-3.5 py-2.5 border ${isMe ? "border-indigo-400/50 bg-indigo-500/15" : "border-slate-700/60 bg-slate-900/60"}`,
+          },
+          el(
+            "div",
+            { className: "flex items-center gap-2.5 min-w-0" },
+            el("span", {
+              className:
+                "w-8 h-8 rounded-xl bg-slate-800 border border-slate-700 flex items-center justify-center font-black text-sm text-amber-300 shrink-0",
+              text: `#${entry.rank}`,
+            }),
+            el("span", {
+              className: "font-bold text-white truncate",
+              text: entry.player.nickname,
+            }),
+            deltaNode,
+          ),
+          el("span", {
+            className: "font-black text-base text-amber-200 shrink-0",
+            text: `${formatNumber(entry.player.score)} נק׳`,
+          }),
+        );
+      }),
+    ),
+  );
+
+  // Advance CTA
+  const advanceSection = isHost
+    ? el(
+        "button",
+        {
+          id: "btn-next-round",
+          className:
+            "w-full min-h-[56px] rounded-2xl btn-primary-glow text-white font-black text-lg px-6 inline-flex items-center justify-center gap-2.5",
+          attrs: { type: "button" },
+          on: { click: () => callbacks.onNextRound() },
+        },
+        icon(isFinalRound ? Trophy : Sparkles, "w-5 h-5"),
+        el("span", {
+          text: isFinalRound
+            ? "לפודיום המנצחים! 🏆"
+            : `לסיבוב הבא (סיבוב ${room.round + 1} מתוך ${room.settings.roundsCount})`,
+        }),
+      )
+    : el(
+        "div",
+        {
+          className:
+            "glass-card rounded-2xl px-4 py-3.5 text-center text-sm font-bold text-slate-200 flex items-center justify-center gap-2",
+        },
+        icon(Users, "w-4 h-4 text-indigo-300"),
+        el("span", {
+          text: isFinalRound
+            ? "ממתינים למארח לפתיחת הפודיום..."
+            : "ממתינים למארח שיעבור לסיבוב הבא...",
+        }),
+      );
+
+  const headerRow = el(
+    "div",
+    { className: "flex items-center justify-between gap-3 flex-wrap" },
+    el(
+      "div",
+      { className: "space-y-0.5" },
+      el("div", {
+        className: "text-xs font-bold text-amber-300",
+        text: `תוצאות סיבוב ${room.round} מתוך ${room.settings.roundsCount} • ${constraint.label}`,
+      }),
+      el("h1", {
+        className: "text-2xl sm:text-3xl font-black text-white flex items-center gap-2",
+        text: "חשיפת הנדירות",
+      }),
+    ),
+    !revealComplete ? skipBtn : null,
+  );
+
+  // Clicking on the results card container can also reveal all if user taps impatiently
+  cardsList.addEventListener("dblclick", () => {
+    if (!revealComplete) revealAllNow();
+  });
+
+  // Also show legendary highlight hint if someone found < 100 in this round
+  const roundGems = validResults.filter((r) => r.count < 100);
+  const gemBanner =
+    roundGems.length > 0
+      ? el(
+          "div",
+          {
+            className:
+              "rounded-2xl border border-violet-400/45 bg-violet-500/15 px-4 py-2.5 text-xs sm:text-sm font-bold text-violet-100 flex items-center justify-center gap-2",
+          },
+          icon(Gem, "w-4 h-4 text-violet-300 shrink-0"),
+          el("span", {
+            text: `יהלום נדיר בסיבוב הזה! בונוס +15 נקודות ל-${roundGems.map((g) => g.nickname).join(", ")}`,
+          }),
+        )
+      : null;
+
+  const main = el(
+    "main",
+    {
+      className:
+        "relative z-10 flex-1 w-full max-w-3xl mx-auto px-4 pb-10 pt-2 space-y-5",
+    },
+    headerRow,
+    duplicateBanner,
+    gemBanner,
+    cardsList,
+    leaderboardCard,
+    advanceSection,
+  );
+
+  return {
+    element: main,
+    dispose: () => {
+      for (const t of timers) {
+        window.clearTimeout(t);
+      }
+      timers.length = 0;
+    },
+  };
+}

@@ -1,0 +1,405 @@
+/**
+ * Podium & Highlights Screen (`room.phase === "podium"`).
+ *
+ * - Responsive 3-column podium where 1st place is ALWAYS first on mobile (`order-1 sm:order-2`)
+ *   and centered-tallest on desktop (`sm:order-2`, 2nd `order-2 sm:order-1`, 3rd `order-3`)!
+ * - Confetti celebration respecting `prefers-reduced-motion`
+ * - 3 Highlight cards: השם הכי נדיר 💎, השם הכי נפוץ 😅 (or collision fallback), הכי עקבי/ת 🎯
+ * - 1-click Share / Copy WhatsApp summary (`formatShareSummary`)
+ * - Play Again (same room) & Back to Home
+ */
+
+import {
+  Crown,
+  Gem,
+  Home,
+  RotateCcw,
+  Share2,
+  Sparkles,
+  Target,
+  Trophy,
+} from "lucide";
+import { computePodium, formatShareSummary, rankLeaderboard } from "@/engine";
+import type { AppRole, AudioCue, PodiumEntry, RoomState } from "@/types";
+import {
+  copyToClipboard,
+  el,
+  formatNumber,
+  icon,
+  triggerConfetti,
+} from "../dom";
+
+export interface PodiumCallbacks {
+  onPlayAgain: () => void;
+  onReturnHome: () => void;
+  onNotify: (message: string) => void;
+  onPlayCue: (cue: AudioCue) => void;
+}
+
+export interface PodiumView {
+  element: HTMLElement;
+}
+
+function buildPodiumColumn(
+  entry: PodiumEntry,
+  slot: 1 | 2 | 3,
+  isMe: boolean,
+): HTMLElement {
+  const medal = entry.rank === 1 ? "🥇" : entry.rank === 2 ? "🥈" : "🥉";
+  // CRITICAL mobile-first order: 1st is ALWAYS order-1 on mobile, centered (sm:order-2) on desktop!
+  const slotClasses =
+    slot === 1
+      ? "order-1 sm:order-2 podium-first sm:min-h-[235px] sm:-mt-4"
+      : slot === 2
+        ? "order-2 sm:order-1 podium-second sm:min-h-[195px]"
+        : "order-3 podium-third sm:min-h-[175px]";
+
+  return el(
+    "article",
+    {
+      className: `rounded-3xl p-5 flex flex-col items-center justify-end text-center gap-2 ${slotClasses} ${isMe ? "ring-2 ring-indigo-400/70" : ""}`,
+      dataset: { podiumSlot: String(slot), podiumRank: String(entry.rank) },
+    },
+    slot === 1
+      ? el(
+          "span",
+          { className: "text-amber-300" },
+          icon(Crown, "w-7 h-7"),
+        )
+      : null,
+    el("div", {
+      className: "text-3xl leading-none",
+      text: medal,
+      attrs: { "aria-hidden": "true" },
+    }),
+    el("div", {
+      className: "text-xs font-bold text-slate-300",
+      text: `מקום ${entry.rank}`,
+    }),
+    el("h2", {
+      className: "text-xl font-black text-white break-words max-w-full",
+      text: entry.player.nickname,
+    }),
+    el("div", {
+      className:
+        "px-3.5 py-1 rounded-full bg-slate-950/75 border border-slate-700/80 text-base font-black text-amber-300",
+      text: `${formatNumber(entry.player.score)} נק׳`,
+    }),
+  );
+}
+
+export function createPodiumScreen(
+  room: RoomState,
+  role: AppRole,
+  localPlayerId: string | null,
+  shareUrl: string,
+  callbacks: PodiumCallbacks,
+): PodiumView {
+  const isHost = role === "host";
+  const players = Object.values(room.players);
+  const podiumEntries = computePodium(players);
+  const fullStandings = rankLeaderboard(players);
+
+  // Trigger podium celebration audio + reduced-motion-safe confetti
+  callbacks.onPlayCue("podium_fanfare");
+  triggerConfetti("podium");
+
+  const header = el(
+    "header",
+    { className: "text-center space-y-2 pt-2" },
+    el(
+      "div",
+      {
+        className:
+          "inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-amber-400/15 border border-amber-400/40 text-amber-200 text-xs font-bold",
+      },
+      icon(Trophy, "w-4 h-4 text-amber-300"),
+      el("span", { text: `סיום משחק • ${room.settings.roundsCount} סיבובים` }),
+    ),
+    el("h1", {
+      className: "text-3xl sm:text-4xl font-black brand-wordmark",
+      text: "פודיום המנצחים!",
+    }),
+  );
+
+  // Responsive 3-column podium
+  const podiumGrid = el(
+    "section",
+    {
+      id: "podium-grid",
+      className: "grid grid-cols-1 sm:grid-cols-3 gap-4 items-end pt-3",
+      attrs: { "aria-label": "שלושת המקומות הראשונים" },
+    },
+    ...podiumEntries.map((entry, idx) =>
+      buildPodiumColumn(
+        entry,
+        (idx + 1) as 1 | 2 | 3,
+        entry.player.id === localPlayerId,
+      ),
+    ),
+  );
+
+  // 3 Highlight Cards
+  const highlightCards: HTMLElement[] = [];
+
+  // 1. Rarest Overall
+  highlightCards.push(
+    el(
+      "article",
+      {
+        className:
+          "glass-card rounded-2xl p-4 space-y-1.5 border border-violet-400/35",
+      },
+      el(
+        "div",
+        { className: "flex items-center gap-1.5 text-xs font-bold text-violet-300" },
+        icon(Gem, "w-4 h-4"),
+        el("span", { text: "השם הכי נדיר 💎" }),
+      ),
+      room.rarestOverall
+        ? el(
+            "div",
+            { className: "space-y-0.5" },
+            el("div", {
+              className: "text-xl font-black text-white",
+              text: room.rarestOverall.name,
+            }),
+            el("div", {
+              className: "text-xs text-slate-300",
+              text: `רק ${formatNumber(room.rarestOverall.count)} בישראל • ${room.rarestOverall.nickname}`,
+            }),
+          )
+        : el("div", {
+            className: "text-sm text-slate-400",
+            text: "לא נמצא שם תקף במשחק זה",
+          }),
+    ),
+  );
+
+  // 2. Most Common Blunder (or Duplicate Telepathy fallback if none >= 5,000)
+  const hasBigBlunder = room.mostCommonOverall && room.mostCommonOverall.count >= 5000;
+  highlightCards.push(
+    el(
+      "article",
+      {
+        className:
+          "glass-card rounded-2xl p-4 space-y-1.5 border border-rose-400/30",
+      },
+      el(
+        "div",
+        { className: "flex items-center gap-1.5 text-xs font-bold text-rose-300" },
+        icon(Sparkles, "w-4 h-4"),
+        el("span", {
+          text:
+            !hasBigBlunder && room.totalDuplicateCollisions > 0
+              ? "טלפתיה במשחק 💥"
+              : "השם הכי נפוץ 😅",
+        }),
+      ),
+      hasBigBlunder && room.mostCommonOverall
+        ? el(
+            "div",
+            { className: "space-y-0.5" },
+            el("div", {
+              className: "text-xl font-black text-white",
+              text: room.mostCommonOverall.name,
+            }),
+            el("div", {
+              className: "text-xs text-slate-300",
+              text: `${formatNumber(room.mostCommonOverall.count)} בישראל • ${room.mostCommonOverall.nickname}`,
+            }),
+          )
+        : room.totalDuplicateCollisions > 0
+          ? el(
+              "div",
+              { className: "space-y-0.5" },
+              el("div", {
+                className: "text-xl font-black text-white",
+                text: `${formatNumber(room.totalDuplicateCollisions)} התנגשויות`,
+              }),
+              el("div", {
+                className: "text-xs text-slate-300",
+                text: "בחרתם בדיוק את אותם שמות!",
+              }),
+            )
+          : room.mostCommonOverall
+            ? el(
+                "div",
+                { className: "space-y-0.5" },
+                el("div", {
+                  className: "text-xl font-black text-white",
+                  text: room.mostCommonOverall.name,
+                }),
+                el("div", {
+                  className: "text-xs text-slate-300",
+                  text: `${formatNumber(room.mostCommonOverall.count)} בישראל • ${room.mostCommonOverall.nickname}`,
+                }),
+              )
+            : el("div", {
+                className: "text-sm text-slate-400",
+                text: "משחק נקי מפדיחות!",
+              }),
+    ),
+  );
+
+  // 3. Most Consistent Player
+  highlightCards.push(
+    el(
+      "article",
+      {
+        className:
+          "glass-card rounded-2xl p-4 space-y-1.5 border border-emerald-400/35",
+      },
+      el(
+        "div",
+        { className: "flex items-center gap-1.5 text-xs font-bold text-emerald-300" },
+        icon(Target, "w-4 h-4"),
+        el("span", { text: "הכי עקבי/ת 🎯" }),
+      ),
+      room.mostConsistentPlayer
+        ? el(
+            "div",
+            { className: "space-y-0.5" },
+            el("div", {
+              className: "text-xl font-black text-white",
+              text: room.mostConsistentPlayer.nickname,
+            }),
+            el("div", {
+              className: "text-xs text-slate-300",
+              text: `${room.mostConsistentPlayer.validRounds} סיבובים תקפים • ${room.mostConsistentPlayer.firstPlaceCount} ניצחונות`,
+            }),
+          )
+        : el("div", {
+            className: "text-sm text-slate-400",
+            text: "עדיין אין נתונים",
+          }),
+    ),
+  );
+
+  const highlightsGrid = el(
+    "section",
+    {
+      className: "grid grid-cols-1 sm:grid-cols-3 gap-3",
+      attrs: { "aria-label": "שיאי המשחק" },
+    },
+    ...highlightCards,
+  );
+
+  // Full Standings for 4+ players
+  const extraStandings =
+    fullStandings.length > 3
+      ? el(
+          "section",
+          { className: "glass-card rounded-3xl p-4 space-y-2" },
+          el("h2", {
+            className: "text-sm font-black text-slate-200",
+            text: "דירוג מלא",
+          }),
+          el(
+            "ol",
+            { className: "space-y-1.5" },
+            ...fullStandings.slice(3).map((entry) =>
+              el(
+                "li",
+                {
+                  className:
+                    "flex items-center justify-between gap-2 rounded-xl bg-slate-900/60 border border-slate-700/60 px-3.5 py-2 text-sm",
+                },
+                el(
+                  "span",
+                  { className: "font-bold text-white" },
+                  `#${entry.rank} ${entry.player.nickname}`,
+                ),
+                el("span", {
+                  className: "font-black text-amber-300",
+                  text: `${formatNumber(entry.player.score)} נק׳`,
+                }),
+              ),
+            ),
+          ),
+        )
+      : null;
+
+  // Share WhatsApp Summary + Play Again + Home Actions
+  const shareBtn = el(
+    "button",
+    {
+      id: "btn-share-summary",
+      className:
+        "w-full min-h-[52px] rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-base px-5 inline-flex items-center justify-center gap-2 transition",
+      attrs: { type: "button" },
+      on: {
+        click: async () => {
+          const summary = formatShareSummary(room, shareUrl);
+          if (typeof navigator !== "undefined" && typeof navigator.share === "function") {
+            try {
+              await navigator.share({
+                title: "Namesis — סיכום משחק!",
+                text: summary,
+              });
+              return;
+            } catch {
+              // Fall back to clipboard
+            }
+          }
+          const ok = await copyToClipboard(summary);
+          callbacks.onNotify(
+            ok ? "סיכום המשחק הועתק! אפשר להדביק בוואטסאפ" : "לא ניתן להעתיק אוטומטית",
+          );
+        },
+      },
+    },
+    icon(Share2, "w-5 h-5"),
+    el("span", { text: "שתף תוצאות לוואטסאפ" }),
+  );
+
+  const playAgainBtn = isHost
+    ? el(
+        "button",
+        {
+          id: "btn-play-again",
+          className:
+            "flex-1 min-h-[52px] rounded-2xl btn-primary-glow text-white font-black text-base px-5 inline-flex items-center justify-center gap-2",
+          attrs: { type: "button" },
+          on: { click: () => callbacks.onPlayAgain() },
+        },
+        icon(RotateCcw, "w-5 h-5"),
+        el("span", { text: "משחק חדש באותו חדר" }),
+      )
+    : null;
+
+  const homeBtn = el(
+    "button",
+    {
+      id: "btn-podium-home",
+      className:
+        "flex-1 min-h-[52px] rounded-2xl bg-slate-800/90 hover:bg-slate-700 border border-slate-600/80 text-white font-bold text-base px-5 inline-flex items-center justify-center gap-2 transition",
+      attrs: { type: "button" },
+      on: { click: () => callbacks.onReturnHome() },
+    },
+    icon(Home, "w-5 h-5"),
+    el("span", { text: "חזרה למסך הבית" }),
+  );
+
+  const actionsCard = el(
+    "section",
+    { className: "space-y-3 pt-1" },
+    shareBtn,
+    el("div", { className: "flex flex-col sm:flex-row gap-3" }, playAgainBtn, homeBtn),
+  );
+
+  const main = el(
+    "main",
+    {
+      className:
+        "relative z-10 flex-1 w-full max-w-4xl mx-auto px-4 pb-10 pt-2 space-y-6",
+    },
+    header,
+    podiumGrid,
+    highlightsGrid,
+    extraStandings,
+    actionsCard,
+  );
+
+  return { element: main };
+}

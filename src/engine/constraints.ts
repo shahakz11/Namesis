@@ -1,0 +1,412 @@
+/**
+ * Verified 18 round constraints, live client input hints (spoiler-free),
+ * and non-repeating constraint selection across game modes.
+ */
+
+import { UNISEX_NAMES } from "@/data/namesDb";
+import type {
+  ConstraintDefinition,
+  ConstraintId,
+  LiveInputValidation,
+  RoomState,
+} from "@/types";
+import {
+  hasInvalidHebrewChars,
+  isValidHebrewName,
+  lettersOnly,
+  MAX_NAME_LENGTH,
+  MIN_NAME_LETTERS,
+  normalizeHebrewName,
+  unifyFinalLetters,
+} from "./normalize";
+
+/**
+ * Final-letter-unified index of the 116 verified unisex Israeli names.
+ * Used exclusively by the `unisex` matcher during server-side scoring
+ * and bot selection (never invoked by `validateLiveInput`).
+ */
+const UNISEX_FUZZY_SET: ReadonlySet<string> = new Set<string>(
+  Array.from(UNISEX_NAMES, (name) => unifyFinalLetters(normalizeHebrewName(name))),
+);
+
+function matchesUnisex(norm: string): boolean {
+  if (!norm) return false;
+  if (UNISEX_FUZZY_SET.has(unifyFinalLetters(norm))) return true;
+  if (norm.includes(" ")) {
+    const hyphenated = norm.replace(/ /g, "-");
+    if (UNISEX_FUZZY_SET.has(unifyFinalLetters(hyphenated))) return true;
+  }
+  return false;
+}
+
+/**
+ * All 18 verified constraints per docs/GAME_SPEC.md §4.1:
+ * `none` + 10 Classic + 7 Spicy (every constraint matches >= 97 names in NAMES_DB).
+ */
+export const ROUND_CONSTRAINTS: readonly ConstraintDefinition[] = Object.freeze([
+  // 0. Open / Warm-up
+  {
+    id: "none",
+    tier: "classic",
+    label: "ללא הגבלה",
+    description: "כל שם פרטי ישראלי תקף",
+    liveClientCheck: true,
+    matcher: () => true,
+  },
+
+  // Classic (10)
+  {
+    id: "starts_alef",
+    tier: "classic",
+    label: "מתחיל באות א׳",
+    description: "השם חייב להתחיל באות א",
+    liveClientCheck: true,
+    matcher: (norm: string) => norm.startsWith("א"),
+  },
+  {
+    id: "starts_yod",
+    tier: "classic",
+    label: "מתחיל באות י׳",
+    description: "השם חייב להתחיל באות י",
+    liveClientCheck: true,
+    matcher: (norm: string) => norm.startsWith("י"),
+  },
+  {
+    id: "starts_shin",
+    tier: "classic",
+    label: "מתחיל באות ש׳",
+    description: "השם חייב להתחיל באות ש",
+    liveClientCheck: true,
+    matcher: (norm: string) => norm.startsWith("ש"),
+  },
+  {
+    id: "starts_mem",
+    tier: "classic",
+    label: "מתחיל באות מ׳",
+    description: "השם חייב להתחיל באות מ",
+    liveClientCheck: true,
+    matcher: (norm: string) => norm.startsWith("מ"),
+  },
+  {
+    id: "starts_ayin",
+    tier: "classic",
+    label: "מתחיל באות ע׳",
+    description: "השם חייב להתחיל באות ע",
+    liveClientCheck: true,
+    matcher: (norm: string) => norm.startsWith("ע"),
+  },
+  {
+    id: "short_3",
+    tier: "classic",
+    label: "שם קצר (עד 3 אותיות)",
+    description: "שם פרטי באורך של 2 עד 3 אותיות",
+    liveClientCheck: true,
+    matcher: (norm: string) => {
+      const len = lettersOnly(norm).length;
+      return len >= 2 && len <= 3;
+    },
+  },
+  {
+    id: "long_5",
+    tier: "classic",
+    label: "שם ארוך (5 אותיות ומעלה)",
+    description: "שם פרטי עם 5 אותיות עבריות לפחות",
+    liveClientCheck: true,
+    matcher: (norm: string) => lettersOnly(norm).length >= 5,
+  },
+  {
+    id: "ends_he",
+    tier: "classic",
+    label: "נגמר באות ה׳",
+    description: "השם חייב להסתיים באות ה",
+    liveClientCheck: true,
+    matcher: (norm: string) => norm.endsWith("ה"),
+  },
+  {
+    id: "ends_vowel",
+    tier: "classic",
+    label: "נגמר באם קריאה",
+    description: "השם מסתיים באחת האותיות א / ה / ו / י",
+    liveClientCheck: true,
+    matcher: (norm: string) => /[אהוי]$/.test(norm),
+  },
+  {
+    id: "unisex",
+    tier: "classic",
+    label: "שם יוניסקס",
+    description: "שם הנפוץ אצל בנים ובנות כאחד",
+    liveClientCheck: false,
+    matcher: matchesUnisex,
+  },
+
+  // Spicy (7)
+  {
+    id: "ends_final_letter",
+    tier: "spicy",
+    label: "אות סופית בסוף",
+    description: "השם מסתיים באות סופית (ך / ם / ן / ף / ץ)",
+    liveClientCheck: true,
+    matcher: (norm: string) => /[ךםןףץ]$/.test(norm),
+  },
+  {
+    id: "no_repeated_letters",
+    tier: "spicy",
+    label: "בלי אותיות חוזרות",
+    description: "4 אותיות לפחות, וכל אות מופיעה פעם אחת בלבד",
+    liveClientCheck: true,
+    matcher: (norm: string) => {
+      const s = unifyFinalLetters(lettersOnly(norm));
+      return s.length >= 4 && new Set(s).size === s.length;
+    },
+  },
+  {
+    id: "has_repeated_letter",
+    tier: "spicy",
+    label: "אות שחוזרת פעמיים",
+    description: "לפחות אות אחת בשם מופיעה פעמיים או יותר (למשל: דוד, מרים)",
+    liveClientCheck: true,
+    matcher: (norm: string) => {
+      const s = unifyFinalLetters(lettersOnly(norm));
+      return s.length >= 2 && new Set(s).size < s.length;
+    },
+  },
+  {
+    id: "no_yod_vav",
+    tier: "spicy",
+    label: "בלי י׳ ובלי ו׳",
+    description: "שם שלא מכיל את האותיות י או ו בכלל",
+    liveClientCheck: true,
+    matcher: (norm: string) => norm.length > 0 && !/[יו]/.test(norm),
+  },
+  {
+    id: "contains_het_or_tet",
+    tier: "spicy",
+    label: "מכיל ח׳ או ט׳",
+    description: "השם כולל לפחות פעם אחת את האות ח או ט",
+    liveClientCheck: true,
+    matcher: (norm: string) => /[חט]/.test(norm),
+  },
+  {
+    id: "contains_el_or_yah",
+    tier: "spicy",
+    label: 'מכיל "אל" או "יה"',
+    description: 'שם הכולל את הצירוף "אל" או "יה" (למשל: דניאל, הודיה)',
+    liveClientCheck: true,
+    matcher: (norm: string) => norm.includes("אל") || norm.includes("יה"),
+  },
+  {
+    id: "starts_rare_letter",
+    tier: "spicy",
+    label: "אות פתיחה נדירה",
+    description: "השם מתחיל באחת האותיות: ה / ו / ז / ט / כ / ק",
+    liveClientCheck: true,
+    matcher: (norm: string) => /^[הוזטכק]/.test(norm),
+  },
+]);
+
+const CONSTRAINT_BY_ID: ReadonlyMap<ConstraintId, ConstraintDefinition> = new Map(
+  ROUND_CONSTRAINTS.map((c) => [c.id, c]),
+);
+
+const CLASSIC_ACTIVE_IDS: readonly ConstraintId[] = ROUND_CONSTRAINTS.filter(
+  (c) => c.tier === "classic" && c.id !== "none",
+).map((c) => c.id);
+
+const SPICY_ACTIVE_IDS: readonly ConstraintId[] = ROUND_CONSTRAINTS.filter(
+  (c) => c.tier === "spicy",
+).map((c) => c.id);
+
+const ALL_ACTIVE_IDS: readonly ConstraintId[] = ROUND_CONSTRAINTS.filter(
+  (c) => c.id !== "none",
+).map((c) => c.id);
+
+export function getConstraintById(id: ConstraintId): ConstraintDefinition {
+  return CONSTRAINT_BY_ID.get(id) ?? ROUND_CONSTRAINTS[0]!;
+}
+
+export function matchesConstraint(name: string, constraintId: ConstraintId): boolean {
+  const norm = normalizeHebrewName(name);
+  return getConstraintById(constraintId).matcher(norm);
+}
+
+/**
+ * Validates live user typing during the `input` phase.
+ *
+ * Strictly checks Hebrew syntax and deterministic constraint rules only:
+ * NEVER touches NAMES_DB and NEVER evaluates dictionary-backed constraints
+ * (`liveClientCheck === false`, such as `unisex`) so zero spoilers leak.
+ */
+export function validateLiveInput(
+  rawInput: string,
+  constraintId: ConstraintId,
+): LiveInputValidation {
+  const constraint = getConstraintById(constraintId);
+  const norm = normalizeHebrewName(rawInput);
+
+  if (!norm) {
+    return {
+      validSyntax: false,
+      matchesConstraint: constraint.liveClientCheck ? true : "deferred",
+      level: "neutral",
+      message: "הקלידו שם פרטי בעברית",
+      canSubmit: false,
+    };
+  }
+
+  if (norm.length > MAX_NAME_LENGTH) {
+    return {
+      validSyntax: false,
+      matchesConstraint: false,
+      level: "error",
+      message: `השם ארוך מדי (עד ${MAX_NAME_LENGTH} תווים)`,
+      canSubmit: false,
+    };
+  }
+
+  if (hasInvalidHebrewChars(norm)) {
+    return {
+      validSyntax: false,
+      matchesConstraint: false,
+      level: "error",
+      message: "אותיות בעברית בלבד (ללא מספרים או אנגלית)",
+      canSubmit: false,
+    };
+  }
+
+  const letters = lettersOnly(norm);
+  if (letters.length < MIN_NAME_LETTERS) {
+    return {
+      validSyntax: false,
+      matchesConstraint: false,
+      level: "neutral",
+      message: `הקלידו לפחות ${MIN_NAME_LETTERS} אותיות בעברית`,
+      canSubmit: false,
+    };
+  }
+
+  if (!isValidHebrewName(norm)) {
+    return {
+      validSyntax: false,
+      matchesConstraint: false,
+      level: "error",
+      message: "פורמט שם לא תקין — בדקו רווחים, מקפים וגרשיים",
+      canSubmit: false,
+    };
+  }
+
+  if (!constraint.liveClientCheck) {
+    return {
+      validSyntax: true,
+      matchesConstraint: "deferred",
+      level: "valid",
+      message: `${constraint.label} — נבדק בסיום הסיבוב`,
+      canSubmit: true,
+    };
+  }
+
+  if (constraint.id === "none") {
+    return {
+      validSyntax: true,
+      matchesConstraint: true,
+      level: "valid",
+      message: "✓ שם תקין בעברית — אפשר לשלוח",
+      canSubmit: true,
+    };
+  }
+
+  if (constraint.matcher(norm)) {
+    return {
+      validSyntax: true,
+      matchesConstraint: true,
+      level: "valid",
+      message: "✓ עומד באילוץ הסיבוב",
+      canSubmit: true,
+    };
+  }
+
+  return {
+    validSyntax: true,
+    matchesConstraint: false,
+    level: "warning",
+    message: `⚠ ${constraint.description}`,
+    canSubmit: false,
+  };
+}
+
+function pickFromPool(
+  pool: readonly ConstraintId[],
+  used: ReadonlySet<ConstraintId>,
+  rng: () => number,
+): ConstraintId | null {
+  const available = pool.filter((id) => !used.has(id));
+  if (available.length === 0) return null;
+  const idx = Math.floor(rng() * available.length);
+  return available[Math.min(idx, available.length - 1)] ?? available[0] ?? null;
+}
+
+/**
+ * Selects the next constraint for `roundNum` (1-indexed) without repeating
+ * constraints already present in `room.usedConstraints` whenever possible.
+ */
+export function selectNextConstraint(
+  room: RoomState,
+  roundNum: number,
+  rng: () => number = Math.random,
+): ConstraintId {
+  const mode = room.settings.constraintMode;
+  const used = new Set<ConstraintId>(room.usedConstraints);
+
+  if (mode === "none") {
+    return "none";
+  }
+
+  if (mode === "classic") {
+    if (roundNum <= 1) {
+      return "none";
+    }
+    return (
+      pickFromPool(CLASSIC_ACTIVE_IDS, used, rng) ??
+      pickFromPool(CLASSIC_ACTIVE_IDS, new Set(), rng) ??
+      "none"
+    );
+  }
+
+  if (mode === "spicy") {
+    const preferSpicy = rng() < 0.7;
+    const primary = preferSpicy ? SPICY_ACTIVE_IDS : CLASSIC_ACTIVE_IDS;
+    const secondary = preferSpicy ? CLASSIC_ACTIVE_IDS : SPICY_ACTIVE_IDS;
+
+    return (
+      pickFromPool(primary, used, rng) ??
+      pickFromPool(secondary, used, rng) ??
+      pickFromPool(ALL_ACTIVE_IDS, new Set(), rng) ??
+      "none"
+    );
+  }
+
+  // mode === "custom"
+  const customId = room.settings.customConstraintId;
+  if (roundNum <= 1 && CONSTRAINT_BY_ID.has(customId)) {
+    return customId;
+  }
+
+  const rawPool = room.settings.customConstraintPool;
+  const validPool =
+    Array.isArray(rawPool) && rawPool.length > 0
+      ? rawPool.filter((id) => CONSTRAINT_BY_ID.has(id))
+      : [];
+
+  if (validPool.length > 0) {
+    return (
+      pickFromPool(validPool, used, rng) ??
+      pickFromPool(validPool, new Set(), rng) ??
+      validPool[0]!
+    );
+  }
+
+  return (
+    pickFromPool(ALL_ACTIVE_IDS, used, rng) ??
+    pickFromPool(ALL_ACTIVE_IDS, new Set(), rng) ??
+    "none"
+  );
+}

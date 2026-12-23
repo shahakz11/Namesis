@@ -1,0 +1,186 @@
+/**
+ * Wire protocol constants, PeerJS structural adapters, and BroadcastChannel envelope helpers.
+ */
+
+import Peer from "peerjs";
+import type { ClientToHostMessage, HostToClientMessage } from "@/types";
+import {
+  isValidClientMessage,
+  isValidHostMessage,
+  isValidRoomCode,
+  sanitizeRoomCode,
+} from "@/types";
+
+export const PEER_ID_PREFIX = "namesis-";
+export const BROADCAST_CHANNEL_NAME = "namesis_channel_v2";
+export const LOCAL_ROOM_STORAGE_PREFIX = "namesis_room_";
+export const PLAYER_SESSION_STORAGE_KEY = "namesis_player_session_v1";
+
+/** Default TTL for localStorage room snapshots (6 hours, per docs/GAME_SPEC.md §6). */
+export const DEFAULT_LOCAL_ROOM_TTL_MS = 6 * 60 * 60 * 1000;
+
+/** Default TTL for sessionStorage player recovery records (6 hours). */
+export const DEFAULT_SESSION_TTL_MS = 6 * 60 * 60 * 1000;
+
+export const MAX_UNAVAILABLE_ID_RETRIES = 3;
+export const MAX_CLIENT_RECONNECT_ATTEMPTS = 3;
+export const DEFAULT_RECONNECT_BASE_DELAY_MS = 1000;
+export const DEFAULT_CONNECT_TIMEOUT_MS = 10_000;
+export const DEFAULT_LOCAL_PROBE_TIMEOUT_MS = 120;
+export const DEFAULT_HEARTBEAT_INTERVAL_MS = 5000;
+export const DEFAULT_HEARTBEAT_TIMEOUT_MS = 12_000;
+export const DEFAULT_KICK_CLOSE_DELAY_MS = 60;
+
+const ROOM_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+
+export interface PeerErrorLike {
+  type?: string;
+  message?: string;
+}
+
+export interface DataConnectionLike {
+  readonly peer?: string;
+  readonly open: boolean;
+  send(data: unknown): void;
+  close(): void;
+  on(event: "open", cb: () => void): unknown;
+  on(event: "data", cb: (data: unknown) => void): unknown;
+  on(event: "close", cb: () => void): unknown;
+  on(event: "error", cb: (err: PeerErrorLike) => void): unknown;
+}
+
+export interface PeerLike {
+  readonly id?: string;
+  readonly destroyed?: boolean;
+  readonly disconnected?: boolean;
+  connect(peerId: string, options?: { reliable?: boolean }): DataConnectionLike;
+  reconnect?: () => void;
+  destroy(): void;
+  on(event: "open", cb: (id: string) => void): unknown;
+  on(event: "connection", cb: (conn: DataConnectionLike) => void): unknown;
+  on(event: "disconnected", cb: (id?: string) => void): unknown;
+  on(event: "close", cb: () => void): unknown;
+  on(event: "error", cb: (err: PeerErrorLike) => void): unknown;
+}
+
+export type PeerFactory = (id?: string) => PeerLike;
+
+export interface BroadcastChannelMessageEventLike {
+  data: unknown;
+}
+
+export interface BroadcastChannelLike {
+  readonly name: string;
+  onmessage: ((ev: BroadcastChannelMessageEventLike) => void) | null;
+  postMessage(message: unknown): void;
+  close(): void;
+}
+
+export type BroadcastChannelFactory = (name: string) => BroadcastChannelLike | null;
+
+export type BroadcastEnvelope =
+  | {
+      channel: typeof BROADCAST_CHANNEL_NAME;
+      roomCode: string;
+      direction: "probe";
+      senderId: string;
+    }
+  | {
+      channel: typeof BROADCAST_CHANNEL_NAME;
+      roomCode: string;
+      direction: "probe_ack";
+      targetId: string;
+    }
+  | {
+      channel: typeof BROADCAST_CHANNEL_NAME;
+      roomCode: string;
+      direction: "c2h";
+      senderId: string;
+      payload: ClientToHostMessage;
+    }
+  | {
+      channel: typeof BROADCAST_CHANNEL_NAME;
+      roomCode: string;
+      direction: "h2c";
+      targetId: string;
+      payload: HostToClientMessage;
+    }
+  | {
+      channel: typeof BROADCAST_CHANNEL_NAME;
+      roomCode: string;
+      direction: "host_closed";
+    }
+  | {
+      channel: typeof BROADCAST_CHANNEL_NAME;
+      roomCode: string;
+      direction: "tab_closed";
+      senderId: string;
+    };
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isNonEmptyId(value: unknown): value is string {
+  return typeof value === "string" && value.trim().length >= 2 && value.length <= 128;
+}
+
+export function isValidBroadcastEnvelope(value: unknown): value is BroadcastEnvelope {
+  if (!isRecord(value)) return false;
+  if (value["channel"] !== BROADCAST_CHANNEL_NAME) return false;
+  if (typeof value["roomCode"] !== "string" || !isValidRoomCode(value["roomCode"])) return false;
+
+  switch (value["direction"]) {
+    case "probe":
+    case "tab_closed":
+      return isNonEmptyId(value["senderId"]);
+    case "probe_ack":
+      return isNonEmptyId(value["targetId"]);
+    case "c2h":
+      return isNonEmptyId(value["senderId"]) && isValidClientMessage(value["payload"]);
+    case "h2c":
+      return isNonEmptyId(value["targetId"]) && isValidHostMessage(value["payload"]);
+    case "host_closed":
+      return true;
+    default:
+      return false;
+  }
+}
+
+export function peerIdForRoom(roomCode: string): string {
+  return `${PEER_ID_PREFIX}${sanitizeRoomCode(roomCode)}`;
+}
+
+export function generateFallbackRoomCode(): string {
+  let code = "";
+  for (let i = 0; i < 5; i += 1) {
+    const idx = Math.floor(Math.random() * ROOM_CODE_ALPHABET.length);
+    code += ROOM_CODE_ALPHABET[idx] ?? "A";
+  }
+  return code;
+}
+
+export function createUniqueSenderId(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return `tab_${crypto.randomUUID()}`;
+  }
+  return `tab_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+}
+
+export function createDefaultPeer(id?: string): PeerLike {
+  if (id) {
+    return new Peer(id, { debug: 0 }) as unknown as PeerLike;
+  }
+  return new Peer({ debug: 0 }) as unknown as PeerLike;
+}
+
+export function createDefaultBroadcastChannel(name: string): BroadcastChannelLike | null {
+  if (typeof BroadcastChannel === "undefined") {
+    return null;
+  }
+  try {
+    return new BroadcastChannel(name) as unknown as BroadcastChannelLike;
+  } catch {
+    return null;
+  }
+}
