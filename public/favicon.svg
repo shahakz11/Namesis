@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="Namesis">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="18%" r="88%">
+      <stop offset="0%" stop-color="#312e81" />
+      <stop offset="48%" stop-color="#1e1b4b" />
+      <stop offset="82%" stop-color="#0f172a" />
+      <stop offset="100%" stop-color="#020617" />
+    </radialGradient>
+    <radialGradient id="glow" cx="50%" cy="54%" r="44%">
+      <stop offset="0%" stop-color="#ec4899" stop-opacity="0.34" />
+      <stop offset="55%" stop-color="#8b5cf6" stop-opacity="0.16" />
+      <stop offset="100%" stop-color="#020617" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="brand" x1="15%" y1="10%" x2="88%" y2="90%">
+      <stop offset="0%" stop-color="#fde047" />
+      <stop offset="48%" stop-color="#f472b6" />
+      <stop offset="100%" stop-color="#a78bfa" />
+    </linearGradient>
+    <linearGradient id="crown" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#fef08a" />
+      <stop offset="55%" stop-color="#fbbf24" />
+      <stop offset="100%" stop-color="#f97316" />
+    </linearGradient>
+    <linearGradient id="border" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#fcd34d" stop-opacity="0.85" />
+      <stop offset="50%" stop-color="#f472b6" stop-opacity="0.7" />
+      <stop offset="100%" stop-color="#8b5cf6" stop-opacity="0.85" />
+    </linearGradient>
+    <filter id="shadow" x="-15%" y="-15%" width="130%" height="130%">
+      <feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#020617" flood-opacity="0.65" />
+    </filter>
+  </defs>
+
+  <!-- App squircle background -->
+  <rect x="16" y="16" width="480" height="480" rx="112" fill="url(#bg)" />
+  <rect x="16" y="16" width="480" height="480" rx="112" fill="url(#glow)" />
+  <rect x="24" y="24" width="464" height="464" rx="104" fill="none" stroke="url(#border)" stroke-width="10" />
+
+  <!-- Party sparkles -->
+  <path d="M404 92 L412 114 L434 122 L412 130 L404 152 L396 130 L374 122 L396 114 Z" fill="#fde047" />
+  <path d="M104 364 L110 380 L126 386 L110 392 L104 408 L98 392 L82 386 L98 380 Z" fill="#34d399" />
+  <circle cx="408" cy="390" r="10" fill="#f472b6" opacity="0.9" />
+  <circle cx="106" cy="126" r="8" fill="#a78bfa" opacity="0.85" />
+
+  <!-- Golden party crown -->
+  <g filter="url(#shadow)">
+    <path
+      d="M174 176 L156 106 L216 140 L256 84 L296 140 L356 106 L338 176 Z"
+      fill="url(#crown)"
+      stroke="#fef9c3"
+      stroke-width="6"
+      stroke-linejoin="round"
+    />
+    <rect x="172" y="176" width="168" height="22" rx="11" fill="url(#crown)" />
+    <circle cx="156" cy="100" r="11" fill="#fde047" />
+    <circle cx="256" cy="78" r="13" fill="#f472b6" stroke="#fef08a" stroke-width="4" />
+    <circle cx="356" cy="100" r="11" fill="#fde047" />
+  </g>
+
+  <!-- Bold stylized N monogram -->
+  <g filter="url(#shadow)">
+    <path
+      d="M152 406 V232 C152 218 164 212 178 212 H194 C205 212 214 218 220 227 L314 352 V232 C314 219 324 212 337 212 H354 C367 212 376 221 376 234 V406 C376 419 366 428 352 428 H336 C325 428 316 422 310 413 L214 286 V406 C214 419 204 428 191 428 H174 C161 428 152 419 152 406 Z"
+      fill="url(#brand)"
+    />
+  </g>
+</svg>

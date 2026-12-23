@@ -1,12 +1,12 @@
 import "@/styles/main.css";
-import { mountScaffoldApp } from "@/ui";
+import { mountNamesisApp } from "@/ui";
 
 function bootstrap(): void {
   const root = document.getElementById("app");
   if (!root) {
     throw new Error("Root container #app not found");
   }
-  mountScaffoldApp(root);
+  mountNamesisApp(root);
 }
 
 if (document.readyState === "loading") {

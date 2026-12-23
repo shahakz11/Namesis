@@ -1,18 +1,21 @@
 /**
  * Core domain types, protocol definitions, and runtime validators for Namesis.
  *
+ * Locked v1.0 contract aligned with `docs/GAME_SPEC.md` and `@verifier` audit (#6).
+ *
  * Module boundaries:
- * - src/data/     : Static Hebrew names database & unisex reference set
- * - src/engine/   : Pure game rules, normalization, constraints, scoring, bots, state reducer
- * - src/network/  : PeerJS / BroadcastChannel transport, room sync, host/client sessions
- * - src/audio/    : Web Audio synthesizer & sound cue manager
- * - src/ui/       : Safe DOM rendering, screens, modals, QR & confetti presentation
+ * - src/data/     : Static Hebrew names database (1,233 names) & expanded unisex set (116 names)
+ * - src/engine/   : Pure game rules, normalization, 18 constraints, lookup, scoring, bots, room helpers
+ * - src/network/  : PeerJS / BroadcastChannel / localStorage transports, wire validation, session persistence
+ * - src/audio/    : Synthesized Web Audio SFX controller (9 cues) with autoplay unlock & mute persistence
+ * - src/ui/       : XSS-safe DOM rendering, responsive RTL screens, modals, QR, confetti, live input hints
  */
 
 export type RoundPhase =
   | "lobby"
   | "countdown"
   | "input"
+  | "finalizing"
   | "reveal"
   | "results"
   | "podium";
@@ -29,71 +32,105 @@ export type PeerStatus =
   | "offline"
   | "error";
 
+export type RoundsCount = 3 | 5 | 7;
+
+export type RoundDurationSec = 20 | 30 | 45;
+
 export type ConstraintMode = "classic" | "spicy" | "none" | "custom";
 
 export type ConstraintTier = "classic" | "spicy";
 
 export type BotDifficulty = "easy" | "medium" | "hard";
 
+/**
+ * All 18 verified constraints from docs/GAME_SPEC.md §4.1:
+ * `none` + 10 Classic + 7 Spicy (every constraint verified >= 97 matches in NAMES_DB).
+ */
 export type BuiltInConstraintId =
   | "none"
+  // Classic (10)
   | "starts_alef"
-  | "starts_mem"
-  | "starts_shin"
   | "starts_yod"
-  | "starts_alef_or_he"
-  | "unisex"
+  | "starts_shin"
+  | "starts_mem"
+  | "starts_ayin"
   | "short_3"
-  | "long_6"
-  | "no_repeat_letters"
+  | "long_5"
+  | "ends_he"
   | "ends_vowel"
-  | "contains_resh"
-  | "hyphenated";
+  | "unisex"
+  // Spicy (7)
+  | "ends_final_letter"
+  | "no_repeated_letters"
+  | "has_repeated_letter"
+  | "no_yod_vav"
+  | "contains_het_or_tet"
+  | "contains_el_or_yah"
+  | "starts_rare_letter";
 
 export type ConstraintId = BuiltInConstraintId | (string & {});
 
 export interface ConstraintDefinition {
   id: ConstraintId;
+  tier: ConstraintTier;
   label: string;
   description: string;
-  shortHint?: string;
-  tier: ConstraintTier;
-  /** Receives a normalized Hebrew name (nikud-stripped, trimmed). */
+  /** False for dictionary-backed constraints (e.g. `unisex`) so live input hints never leak DB membership. */
+  liveClientCheck: boolean;
+  /** Receives a canonical normalized Hebrew name (nikud-stripped, trimmed). */
   matcher: (normalizedName: string) => boolean;
 }
 
 export interface GameSettings {
-  roundsCount: number;
-  roundDurationSec: number;
+  roundsCount: RoundsCount;
+  roundDurationSec: RoundDurationSec;
   constraintMode: ConstraintMode;
-  customConstraintId?: ConstraintId;
+  customConstraintId: ConstraintId;
+  customConstraintPool?: ConstraintId[];
+  botDifficulty: BotDifficulty;
+  hostPlays: boolean;
   allowCustomDb: boolean;
   soundEnabled: boolean;
-  botDifficulty?: BotDifficulty;
-  countdownSec?: number;
+  countdownSec: number;
 }
 
-export const DEFAULT_GAME_SETTINGS: Readonly<GameSettings> = {
-  roundsCount: 3,
+export const DEFAULT_GAME_SETTINGS: Readonly<GameSettings> = Object.freeze({
+  roundsCount: 5,
   roundDurationSec: 30,
   constraintMode: "classic",
+  customConstraintId: "none",
+  botDifficulty: "medium",
+  hostPlays: false,
   allowCustomDb: true,
   soundEnabled: true,
-  botDifficulty: "medium",
   countdownSec: 3,
-};
+});
+
+export interface BotPersona {
+  name: string;
+  emoji: string;
+  tag: string;
+}
 
 export interface Player {
   id: string;
   nickname: string;
   score: number;
   isBot: boolean;
+  isHost: boolean;
+  botEmoji?: string;
+  botTag?: string;
   botDifficulty?: BotDifficulty;
-  isHostPlayer?: boolean;
   connected: boolean;
   joinedMidRound: boolean;
-  streak?: number;
-  avatarColor?: string;
+  /** Consecutive Rank-1 wins (cosmetic streak badge) */
+  streak: number;
+  /** Total valid rounds scored across this game */
+  validRounds: number;
+  /** Number of Rank-1 finishes (podium tie-breaker #2) */
+  firstPlaceCount: number;
+  /** Lowest valid population count achieved by this player (podium tie-breaker #1) */
+  bestRarityCount: number | null;
 }
 
 export interface Submission {
@@ -108,8 +145,14 @@ export type SubmissionStatus =
   | "duplicate"
   | "invalid_constraint"
   | "not_found"
-  | "invalid_format"
   | "no_submission";
+
+export type RarityTier =
+  | "legendary"
+  | "very_rare"
+  | "rare"
+  | "familiar"
+  | "mainstream";
 
 export type LookupSource = "local_db" | "custom_db" | "data_gov_il" | "none";
 
@@ -120,6 +163,15 @@ export interface NameLookupResult {
   source: LookupSource;
 }
 
+export interface LiveInputValidation {
+  validSyntax: boolean;
+  matchesConstraint: boolean | "deferred";
+  level: "neutral" | "valid" | "warning" | "error";
+  message: string;
+  /** True when the client should allow form submission */
+  canSubmit: boolean;
+}
+
 export interface RoundResult {
   playerId: string;
   nickname: string;
@@ -128,8 +180,15 @@ export interface RoundResult {
   count: number;
   status: SubmissionStatus;
   rank: number | null;
+  basePoints: number;
+  rarityBonus: number;
   points: number;
-  source?: LookupSource;
+  rarityTier: RarityTier | null;
+  /** 0–100 logarithmic rarity meter (higher = rarer) */
+  rarityPct: number;
+  /** Nicknames of colliding players when `status === "duplicate"` */
+  duplicateWith?: string[];
+  source: LookupSource;
 }
 
 export interface RarestRecord {
@@ -148,41 +207,91 @@ export interface MostCommonRecord {
   round: number;
 }
 
+export interface MostConsistentRecord {
+  playerId: string;
+  nickname: string;
+  validRounds: number;
+  firstPlaceCount: number;
+  bestRarityCount: number | null;
+}
+
+export interface RankedLeaderboardEntry {
+  player: Player;
+  rank: number;
+  previousRank: number | null;
+  /** Positive means moved up, negative means moved down, 0 means unchanged */
+  rankDelta: number;
+}
+
+export interface PodiumEntry {
+  player: Player;
+  rank: number;
+}
+
+export interface CsvUploadResult {
+  added: number;
+  skipped: number;
+  totalDbSize: number;
+  fileName: string;
+  error?: string;
+}
+
 export interface RoomState {
   code: string;
   phase: RoundPhase;
   round: number;
   constraint: ConstraintId;
+  usedConstraints: ConstraintId[];
   settings: GameSettings;
   phaseStartedAt: number | null;
   roundEndsAt: number | null;
+  /** Remaining ms computed by host at broadcast time (immune to client/host clock skew) */
+  roundRemainingMs: number;
+  /** Monotonic token incremented on every round start/reset to cancel stale async/bot work */
+  roundToken: number;
+  /** Mutex flag preventing concurrent finalizeRound execution */
+  isFinalizingRound: boolean;
   players: Record<string, Player>;
-  /** Round number (1-indexed) -> playerId -> Submission (sanitized for non-host peers during input) */
+  /** Round number (1-indexed) -> playerId -> Submission (host keeps full map) */
   submissions: Record<number, Record<string, Submission>>;
-  /** Player IDs who have submitted in the current round (safe to broadcast during input without leaking guesses) */
-  submittedPlayerIds?: string[];
+  /** Safe list of player IDs who have submitted in the current round (no secret guess leak) */
+  submittedPlayerIds: string[];
   /** Round number (1-indexed) -> sorted RoundResult[] */
   roundResults: Record<number, RoundResult[]>;
   rarestOverall: RarestRecord | null;
-  mostCommonOverall?: MostCommonRecord | null;
-  customDbCount?: number;
+  mostCommonOverall: MostCommonRecord | null;
+  mostConsistentPlayer: MostConsistentRecord | null;
+  /** Total duplicate collisions across the game (fallback highlight if no blunder >= 5,000) */
+  totalDuplicateCollisions: number;
+  customDbCount: number;
   /** Monotonic state revision for ordered sync & stale-packet rejection */
   version: number;
+  /** Epoch ms of last mutation (used for 6-hour localStorage TTL cleanup) */
+  updatedAt: number;
 }
 
+/**
+ * Wire-safe projection of RoomState broadcast from Host to a specific remote peer.
+ * During `input` and `finalizing` phases, `submissions[room.round]` contains AT MOST
+ * the recipient peer's own submission, preventing real-time secret guess leakage.
+ */
+export interface SanitizedRoomState extends RoomState {
+  readonly sanitizedForPlayerId?: string | null;
+}
+
+/**
+ * 9 synthesized Web Audio cues per docs/GAME_SPEC.md §7.6.
+ */
 export type AudioCue =
   | "join"
   | "countdown_tick"
   | "round_start"
-  | "timer_tick"
+  | "timer_urgent"
   | "submit"
   | "reveal_step"
   | "rare_hit"
-  | "duplicate"
-  | "invalid"
-  | "results"
-  | "podium"
-  | "click";
+  | "duplicate_buzzer"
+  | "podium_fanfare";
 
 /* -------------------------------------------------------------------------- */
 /* Network Protocol (Host <-> Player) + Runtime Validators                    */
@@ -218,15 +327,16 @@ export type ClientToHostMessage =
 export type HostToClientMessage =
   | {
       type: "SYNC_ROOM";
-      room: RoomState;
+      room: SanitizedRoomState;
       serverNow: number;
     }
   | {
       type: "JOIN_ACK";
       playerId: string;
       accepted: boolean;
+      assignedNickname?: string;
       reason?: string;
-      room?: RoomState;
+      room?: SanitizedRoomState;
     }
   | {
       type: "KICKED";
@@ -250,17 +360,22 @@ const VALID_PHASES: ReadonlySet<string> = new Set<RoundPhase>([
   "lobby",
   "countdown",
   "input",
+  "finalizing",
   "reveal",
   "results",
   "podium",
 ]);
 
+const ROOM_CODE_REGEX = /^[A-Z0-9]{4,6}$/;
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function isNonEmptyString(value: unknown, maxLen = 128): value is string {
-  return typeof value === "string" && value.trim().length > 0 && value.length <= maxLen;
+function isNonEmptyString(value: unknown, minLen = 1, maxLen = 128): value is string {
+  if (typeof value !== "string") return false;
+  const trimmed = value.trim();
+  return trimmed.length >= minLen && value.length <= maxLen;
 }
 
 function isFiniteNumber(value: unknown): value is number {
@@ -268,19 +383,41 @@ function isFiniteNumber(value: unknown): value is number {
 }
 
 /**
- * Shallow structural validation for a RoomState payload received over the wire.
+ * Validates and normalizes a room code (4-6 uppercase ASCII alphanumeric chars).
  */
-export function isValidRoomState(value: unknown): value is RoomState {
+export function sanitizeRoomCode(raw: string): string {
+  return String(raw || "")
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, "")
+    .slice(0, 6);
+}
+
+export function isValidRoomCode(code: string): boolean {
+  return ROOM_CODE_REGEX.test(code);
+}
+
+/**
+ * Shallow structural validation for a RoomState / SanitizedRoomState payload received over the wire.
+ */
+export function isValidRoomState(value: unknown): value is SanitizedRoomState {
   if (!isRecord(value)) return false;
-  if (!isNonEmptyString(value["code"], 12)) return false;
+  if (typeof value["code"] !== "string" || !ROOM_CODE_REGEX.test(value["code"])) return false;
   if (typeof value["phase"] !== "string" || !VALID_PHASES.has(value["phase"])) return false;
-  if (!isFiniteNumber(value["round"]) || value["round"] < 1) return false;
+  if (!isFiniteNumber(value["round"]) || !Number.isInteger(value["round"]) || value["round"] < 1) {
+    return false;
+  }
   if (typeof value["constraint"] !== "string") return false;
+  if (!Array.isArray(value["usedConstraints"])) return false;
   if (!isRecord(value["settings"])) return false;
+  if (!isFiniteNumber(value["roundRemainingMs"]) || value["roundRemainingMs"] < 0) return false;
+  if (!isFiniteNumber(value["roundToken"]) || value["roundToken"] < 0) return false;
+  if (typeof value["isFinalizingRound"] !== "boolean") return false;
   if (!isRecord(value["players"])) return false;
   if (!isRecord(value["submissions"])) return false;
+  if (!Array.isArray(value["submittedPlayerIds"])) return false;
   if (!isRecord(value["roundResults"])) return false;
   if (!isFiniteNumber(value["version"]) || value["version"] < 0) return false;
+  if (!isFiniteNumber(value["updatedAt"]) || value["updatedAt"] < 0) return false;
   return true;
 }
 
@@ -293,26 +430,26 @@ export function isValidClientMessage(value: unknown): value is ClientToHostMessa
   switch (value["type"]) {
     case "JOIN":
       return (
-        isNonEmptyString(value["playerId"], 64) &&
-        isNonEmptyString(value["nickname"], 32)
+        isNonEmptyString(value["playerId"], 2, 64) &&
+        isNonEmptyString(value["nickname"], 2, 24)
       );
     case "REJOIN":
       return (
-        isNonEmptyString(value["playerId"], 64) &&
-        (value["nickname"] === undefined || isNonEmptyString(value["nickname"], 32))
+        isNonEmptyString(value["playerId"], 2, 64) &&
+        (value["nickname"] === undefined || isNonEmptyString(value["nickname"], 2, 24))
       );
     case "SUBMIT_GUESS":
       return (
-        isNonEmptyString(value["playerId"], 64) &&
+        isNonEmptyString(value["playerId"], 2, 64) &&
         isFiniteNumber(value["round"]) &&
-        value["round"] >= 1 &&
         Number.isInteger(value["round"]) &&
-        isNonEmptyString(value["guess"], 64)
+        value["round"] >= 1 &&
+        isNonEmptyString(value["guess"], 1, 60)
       );
     case "LEAVE":
-      return isNonEmptyString(value["playerId"], 64);
+      return isNonEmptyString(value["playerId"], 2, 64);
     case "PING":
-      return isNonEmptyString(value["playerId"], 64) && isFiniteNumber(value["ts"]);
+      return isNonEmptyString(value["playerId"], 2, 64) && isFiniteNumber(value["ts"]);
     default:
       return false;
   }
@@ -329,20 +466,22 @@ export function isValidHostMessage(value: unknown): value is HostToClientMessage
       return isValidRoomState(value["room"]) && isFiniteNumber(value["serverNow"]);
     case "JOIN_ACK":
       return (
-        isNonEmptyString(value["playerId"], 64) &&
+        isNonEmptyString(value["playerId"], 2, 64) &&
         typeof value["accepted"] === "boolean" &&
+        (value["assignedNickname"] === undefined ||
+          isNonEmptyString(value["assignedNickname"], 1, 32)) &&
         (value["reason"] === undefined || typeof value["reason"] === "string") &&
         (value["room"] === undefined || isValidRoomState(value["room"]))
       );
     case "KICKED":
       return (
-        isNonEmptyString(value["playerId"], 64) &&
+        isNonEmptyString(value["playerId"], 2, 64) &&
         (value["reason"] === undefined || typeof value["reason"] === "string")
       );
     case "PONG":
       return isFiniteNumber(value["ts"]) && isFiniteNumber(value["serverNow"]);
     case "ERROR":
-      return isNonEmptyString(value["code"], 64) && isNonEmptyString(value["message"], 256);
+      return isNonEmptyString(value["code"], 1, 64) && isNonEmptyString(value["message"], 1, 256);
     default:
       return false;
   }

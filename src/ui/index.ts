@@ -1,21 +1,38 @@
 /**
- * UI & Presentation module boundary (Wave 2 implementation target).
+ * UI & Presentation module contract (Wave 2 `ui` implementation target).
  *
- * Planned responsibilities:
- * - XSS-safe DOM rendering (textContent / safe element builders, zero untrusted innerHTML)
- * - Screens: Home, Lobby (QR + settings + roster), Countdown, Input, Reveal, Results, Podium
- * - Modals: How to Play ("איך משחקים?"), Exit Confirmation, Toast notifications
- * - Accessibility: RTL layout, keyboard navigation, >=44px touch targets, ARIA live regions
+ * Planned responsibilities (per docs/GAME_SPEC.md & verifier audit #6):
+ * - XSS-safe DOM rendering (textContent / safe helpers / escapeHtml, zero raw innerHTML of untrusted inputs)
+ * - Screens: Home, Lobby (QR + settings + host-plays + bots + roster), Countdown (3s),
+ *   Input (zero focus loss on timer/sync, live constraint hints without spoiling rarity),
+ *   Results (staggered reveal, rarity bar, duplicate banner, streaks), Podium (mobile 1st-on-top, highlights, share)
+ * - Accessible modals ("איך משחקים?", exit confirmation, host-reconnecting overlay) & toasts
  */
 
 import { NAMES_DB_COUNT } from "@/data/namesDb";
 
 export const UI_MODULE_READY = true;
 
+const HTML_ESCAPE_MAP: Readonly<Record<string, string>> = {
+  "&": "&amp;",
+  "<": "&lt;",
+  ">": "&gt;",
+  '"': "&quot;",
+  "'": "&#39;",
+};
+
 /**
- * Minimal scaffold mount so the Vite bundle boots cleanly before Wave 2 UI lands.
+ * Escapes HTML special characters for safe interpolation when string markup is unavoidable.
  */
-export function mountScaffoldApp(root: HTMLElement): void {
+export function escapeHtml(value: string): string {
+  return String(value ?? "").replace(/[&<>"']/g, (ch) => HTML_ESCAPE_MAP[ch] ?? ch);
+}
+
+/**
+ * Mounts the Namesis application into `root` and returns a teardown/cleanup callback.
+ * Scaffold placeholder until Wave 2 `ui` replaces with the full interactive app.
+ */
+export function mountNamesisApp(root: HTMLElement): () => void {
   root.replaceChildren();
 
   const main = document.createElement("main");
@@ -43,4 +60,8 @@ export function mountScaffoldApp(root: HTMLElement): void {
   card.append(title, subtitle, badge);
   main.append(card);
   root.append(main);
+
+  return () => {
+    root.replaceChildren();
+  };
 }

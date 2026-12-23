@@ -1,0 +1,153 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 630" width="1200" height="630" role="img" aria-label="Namesis — משחק מסיבות בזמן אמת">
+  <defs>
+    <radialGradient id="ogBg" cx="50%" cy="8%" r="95%">
+      <stop offset="0%" stop-color="#2e1065" />
+      <stop offset="38%" stop-color="#1e1b4b" />
+      <stop offset="72%" stop-color="#0f172a" />
+      <stop offset="100%" stop-color="#020617" />
+    </radialGradient>
+    <radialGradient id="glowAmber" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#fbbf24" stop-opacity="0.28" />
+      <stop offset="100%" stop-color="#fbbf24" stop-opacity="0" />
+    </radialGradient>
+    <radialGradient id="glowPink" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#ec4899" stop-opacity="0.26" />
+      <stop offset="100%" stop-color="#ec4899" stop-opacity="0" />
+    </radialGradient>
+    <radialGradient id="glowViolet" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#8b5cf6" stop-opacity="0.28" />
+      <stop offset="100%" stop-color="#8b5cf6" stop-opacity="0" />
+    </radialGradient>
+    <radialGradient id="glowEmerald" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#10b981" stop-opacity="0.22" />
+      <stop offset="100%" stop-color="#10b981" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="wordmarkGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#fde047" />
+      <stop offset="50%" stop-color="#f472b6" />
+      <stop offset="100%" stop-color="#a78bfa" />
+    </linearGradient>
+    <linearGradient id="crownGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#fef08a" />
+      <stop offset="55%" stop-color="#fbbf24" />
+      <stop offset="100%" stop-color="#f97316" />
+    </linearGradient>
+    <linearGradient id="cardStroke" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#fcd34d" stop-opacity="0.45" />
+      <stop offset="50%" stop-color="#f472b6" stop-opacity="0.35" />
+      <stop offset="100%" stop-color="#a78bfa" stop-opacity="0.45" />
+    </linearGradient>
+    <linearGradient id="badgeIconBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#312e81" />
+      <stop offset="100%" stop-color="#0f172a" />
+    </linearGradient>
+    <filter id="textShadow" x="-10%" y="-10%" width="120%" height="120%">
+      <feDropShadow dx="0" dy="8" stdDeviation="12" flood-color="#020617" flood-opacity="0.6" />
+    </filter>
+  </defs>
+
+  <!-- Background & ambient party glows -->
+  <rect width="1200" height="630" fill="url(#ogBg)" />
+  <circle cx="210" cy="130" r="280" fill="url(#glowViolet)" />
+  <circle cx="980" cy="140" r="290" fill="url(#glowAmber)" />
+  <circle cx="620" cy="310" r="320" fill="url(#glowPink)" />
+  <circle cx="190" cy="540" r="240" fill="url(#glowEmerald)" />
+
+  <!-- Subtle confetti accents (kept cleanly in outer margins away from text & cards) -->
+  <g opacity="0.85">
+    <path d="M120 112 L126 126 L140 132 L126 138 L120 152 L114 138 L100 132 L114 126 Z" fill="#fde047" />
+    <path d="M1080 112 L1086 126 L1100 132 L1086 138 L1080 152 L1074 138 L1060 132 L1074 126 Z" fill="#f472b6" />
+    <path d="M1126 322 L1130 332 L1140 336 L1130 340 L1126 350 L1122 340 L1112 336 L1122 332 Z" fill="#34d399" />
+    <circle cx="152" cy="242" r="6" fill="#a78bfa" />
+    <circle cx="1044" cy="236" r="6" fill="#fbbf24" />
+    <circle cx="80" cy="340" r="5" fill="#f472b6" />
+    <rect x="978" y="168" width="14" height="7" rx="3.5" fill="#fcd34d" transform="rotate(-24 985 171)" />
+    <rect x="202" y="166" width="14" height="7" rx="3.5" fill="#34d399" transform="rotate(28 209 169)" />
+  </g>
+
+  <!-- Main glass frame -->
+  <rect x="48" y="44" width="1104" height="542" rx="36" fill="#0f172a" fill-opacity="0.58" stroke="url(#cardStroke)" stroke-width="2.5" />
+
+  <!-- Top eyebrow pill -->
+  <g>
+    <rect x="380" y="84" width="440" height="46" rx="23" fill="#fbbf24" fill-opacity="0.14" stroke="#fbbf24" stroke-opacity="0.45" stroke-width="1.5" />
+    <text
+      x="600"
+      y="114"
+      text-anchor="middle"
+      direction="rtl"
+      unicode-bidi="plaintext"
+      fill="#fcd34d"
+      font-family="Rubik, 'Arial Hebrew', system-ui, sans-serif"
+      font-size="22"
+      font-weight="700"
+    >✦ מאגר השמות של ישראל • חינם בדפדפן ✦</text>
+  </g>
+
+  <!-- Brand mark + Wordmark centered -->
+  <g filter="url(#textShadow)">
+    <!-- Emblem badge -->
+    <g transform="translate(264, 162)">
+      <rect x="0" y="0" width="124" height="124" rx="30" fill="url(#badgeIconBg)" stroke="url(#wordmarkGrad)" stroke-width="4" />
+      <path d="M40 44 L35 23 L52 33 L62 17 L72 33 L89 23 L84 44 Z" fill="url(#crownGrad)" stroke="#fef9c3" stroke-width="1.8" stroke-linejoin="round" />
+      <rect x="39" y="44" width="46" height="7" rx="3.5" fill="url(#crownGrad)" />
+      <path d="M36 102 V57 C36 53 39 51 43 51 H47 C50 51 52 53 54 55 L76 85 V57 C76 53 79 51 82 51 H86 C90 51 92 54 92 57 V102 C92 106 89 108 86 108 H82 C79 108 77 106 75 104 L52 73 V102 C52 106 49 108 46 108 H42 C38 108 36 106 36 102 Z" fill="url(#wordmarkGrad)" />
+    </g>
+
+    <!-- Wordmark -->
+    <text
+      x="416"
+      y="266"
+      text-anchor="start"
+      direction="ltr"
+      fill="url(#wordmarkGrad)"
+      font-family="Rubik, system-ui, -apple-system, sans-serif"
+      font-size="118"
+      font-weight="900"
+      letter-spacing="-2"
+    >Namesis</text>
+  </g>
+
+  <!-- Primary Hebrew tagline -->
+  <text
+    x="600"
+    y="354"
+    text-anchor="middle"
+    direction="rtl"
+    unicode-bidi="plaintext"
+    fill="#f8fafc"
+    font-family="Rubik, 'Arial Hebrew', system-ui, sans-serif"
+    font-size="33"
+    font-weight="800"
+  >משחק מסיבות בזמן אמת • בחרו את השם הישראלי הכי נדיר!</text>
+
+  <text
+    x="600"
+    y="398"
+    text-anchor="middle"
+    direction="rtl"
+    unicode-bidi="plaintext"
+    fill="#cbd5e1"
+    font-family="Rubik, 'Arial Hebrew', system-ui, sans-serif"
+    font-size="23"
+    font-weight="500"
+  >כמה שפחות אנשים במדינה, יותר נקודות • כפילות פוסלת!</text>
+
+  <!-- Bottom feature / live-score preview pills -->
+  <g transform="translate(0, 444)">
+    <!-- Pill 1 (right in RTL reading order) -->
+    <rect x="780" y="0" width="320" height="86" rx="22" fill="#10b981" fill-opacity="0.14" stroke="#34d399" stroke-opacity="0.45" stroke-width="1.8" />
+    <text x="940" y="36" text-anchor="middle" direction="rtl" unicode-bidi="plaintext" fill="#6ee7b7" font-family="Rubik, 'Arial Hebrew', sans-serif" font-size="23" font-weight="800">מקום 1 • 100 נק׳</text>
+    <text x="940" y="66" text-anchor="middle" direction="rtl" unicode-bidi="plaintext" fill="#e2e8f0" font-family="Rubik, 'Arial Hebrew', sans-serif" font-size="19" font-weight="500">עתליה • 420 בישראל</text>
+
+    <!-- Pill 2 (center) -->
+    <rect x="440" y="0" width="320" height="86" rx="22" fill="#8b5cf6" fill-opacity="0.16" stroke="#a78bfa" stroke-opacity="0.45" stroke-width="1.8" />
+    <text x="600" y="36" text-anchor="middle" direction="rtl" unicode-bidi="plaintext" fill="#ddd6fe" font-family="Rubik, 'Arial Hebrew', sans-serif" font-size="23" font-weight="800">סורקים QR מהנייד</text>
+    <text x="600" y="66" text-anchor="middle" direction="rtl" unicode-bidi="plaintext" fill="#e2e8f0" font-family="Rubik, 'Arial Hebrew', sans-serif" font-size="19" font-weight="500">חיבור מיידי ללא הורדה</text>
+
+    <!-- Pill 3 (left) -->
+    <rect x="100" y="0" width="320" height="86" rx="22" fill="#f59e0b" fill-opacity="0.14" stroke="#fbbf24" stroke-opacity="0.45" stroke-width="1.8" />
+    <text x="260" y="36" text-anchor="middle" direction="rtl" unicode-bidi="plaintext" fill="#fcd34d" font-family="Rubik, 'Arial Hebrew', sans-serif" font-size="23" font-weight="800">3 סיבובים • 30 שניות</text>
+    <text x="260" y="66" text-anchor="middle" direction="rtl" unicode-bidi="plaintext" fill="#e2e8f0" font-family="Rubik, 'Arial Hebrew', sans-serif" font-size="19" font-weight="500">אילוצים מפתיעים ופודיום</text>
+  </g>
+</svg>
