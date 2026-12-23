@@ -1,0 +1,19 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+
+# Local tooling / private workspace files
+private/
+.agents
+StartBacklog.command
+
+# OS & editor files
+.DS_Store
+*.log
+
+# Test & coverage reports
+playwright-report/
+test-results/
+coverage/
