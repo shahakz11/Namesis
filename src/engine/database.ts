@@ -465,41 +465,85 @@ interface IndexedEntry {
 export function createNameDatabase(
   baseDb: Readonly<Record<string, number>> = NAMES_DB,
 ): NameDatabase {
-  const baseEntries = new Map<string, IndexedEntry>();
+  const isBundledBase = baseDb === NAMES_DB;
+  const baseEntries = isBundledBase ? null : new Map<string, IndexedEntry>();
   const customEntries = new Map<string, IndexedEntry>();
   const remoteEntries = new Map<string, IndexedEntry>();
   const remoteMissCache = new Set<string>();
 
-  for (const rawKey of Object.keys(baseDb)) {
-    if (!isSafeKey(rawKey)) continue;
-    const count = parsePositiveCount(baseDb[rawKey]);
-    if (count === null) continue;
-    const norm = normalizeHebrewName(rawKey);
-    if (!norm) continue;
-    baseEntries.set(norm, { canonical: norm, count, source: "local_db" });
+  if (baseEntries) {
+    for (const rawKey of Object.keys(baseDb)) {
+      if (!isSafeKey(rawKey)) continue;
+      const count = parsePositiveCount(baseDb[rawKey]);
+      if (count === null) continue;
+      const norm = normalizeHebrewName(rawKey);
+      if (!norm) continue;
+      baseEntries.set(norm, { canonical: norm, count, source: "local_db" });
+    }
   }
 
   let exactIndex = new Map<string, IndexedEntry>();
-  let fuzzyIndex = new Map<string, IndexedEntry>();
+  let fuzzyIndex: Map<string, IndexedEntry> | null = null;
   let cachedKeys: readonly string[] = [];
 
   function rebuildIndexes(): void {
     exactIndex = new Map<string, IndexedEntry>();
-    fuzzyIndex = new Map<string, IndexedEntry>();
+    fuzzyIndex = null;
 
     const applyLayer = (layer: Map<string, IndexedEntry>): void => {
       for (const [key, entry] of layer.entries()) {
         exactIndex.set(key, entry);
-        fuzzyIndex.set(unifyFinalLetters(key), entry);
       }
     };
 
     // Precedence: local_db -> data_gov_il (session) -> custom_db (highest priority)
-    applyLayer(baseEntries);
+    if (isBundledBase) {
+      // Bundled NAMES_DB is frozen with pre-audited canonical keys and positive integer counts.
+      const bundledKeys = Object.keys(NAMES_DB);
+      for (let i = 0; i < bundledKeys.length; i += 1) {
+        const key = bundledKeys[i]!;
+        exactIndex.set(key, {
+          canonical: key,
+          count: NAMES_DB[key]!,
+          source: "local_db",
+        });
+      }
+      if (remoteEntries.size === 0 && customEntries.size === 0) {
+        cachedKeys = Object.freeze(bundledKeys);
+        return;
+      }
+    } else if (baseEntries) {
+      applyLayer(baseEntries);
+    }
+
     applyLayer(remoteEntries);
     applyLayer(customEntries);
 
     cachedKeys = Object.freeze(Array.from(exactIndex.keys()));
+  }
+
+  function ensureFuzzyIndex(): Map<string, IndexedEntry> {
+    if (fuzzyIndex) return fuzzyIndex;
+    const next = new Map<string, IndexedEntry>();
+    for (const [key, entry] of exactIndex.entries()) {
+      next.set(unifyFinalLetters(key), entry);
+    }
+    // Re-apply overlays in precedence order so a higher-priority layer always wins
+    // on final-letter collisions even when exactIndex key insertion order differs.
+    if (remoteEntries.size > 0) {
+      for (const [key, entry] of remoteEntries.entries()) {
+        if (!customEntries.has(key)) {
+          next.set(unifyFinalLetters(key), entry);
+        }
+      }
+    }
+    if (customEntries.size > 0) {
+      for (const [key, entry] of customEntries.entries()) {
+        next.set(unifyFinalLetters(key), entry);
+      }
+    }
+    fuzzyIndex = next;
+    return next;
   }
 
   rebuildIndexes();
@@ -546,7 +590,8 @@ export function createNameDatabase(
     }
 
     // 3. Final-letter unified lookup (e.g. "אברהמ" -> "אברהם")
-    const fuzzyHit = fuzzyIndex.get(unifyFinalLetters(norm));
+    const fuzzy = ensureFuzzyIndex();
+    const fuzzyHit = fuzzy.get(unifyFinalLetters(norm));
     if (fuzzyHit) {
       return {
         found: true,
@@ -558,7 +603,7 @@ export function createNameDatabase(
 
     // 4. Bidirectional space <-> hyphen + final-letter unified lookup
     if (norm.includes(" ")) {
-      const hyphenFuzzy = fuzzyIndex.get(unifyFinalLetters(norm.replace(/ /g, "-")));
+      const hyphenFuzzy = fuzzy.get(unifyFinalLetters(norm.replace(/ /g, "-")));
       if (hyphenFuzzy) {
         return {
           found: true,
@@ -569,7 +614,7 @@ export function createNameDatabase(
       }
     }
     if (norm.includes("-")) {
-      const spacedFuzzy = fuzzyIndex.get(unifyFinalLetters(norm.replace(/-/g, " ")));
+      const spacedFuzzy = fuzzy.get(unifyFinalLetters(norm.replace(/-/g, " ")));
       if (spacedFuzzy) {
         return {
           found: true,
@@ -655,7 +700,9 @@ export function createNameDatabase(
       if (!customEntries.has(entry.canonical)) {
         const isNewKey = !exactIndex.has(entry.canonical);
         exactIndex.set(entry.canonical, entry);
-        fuzzyIndex.set(unifyFinalLetters(entry.canonical), entry);
+        if (fuzzyIndex) {
+          fuzzyIndex.set(unifyFinalLetters(entry.canonical), entry);
+        }
         if (isNewKey) {
           cachedKeys = Object.freeze([...cachedKeys, entry.canonical]);
         }
