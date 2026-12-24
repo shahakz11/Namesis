@@ -9,10 +9,8 @@ export const NETWORK_MODULE_READY = true;
 
 export {
   BROADCAST_CHANNEL_NAME,
-  DEFAULT_LOCAL_ROOM_TTL_MS,
   DEFAULT_RELAY_POLL_INTERVAL_MS,
   DEFAULT_SESSION_TTL_MS,
-  LOCAL_ROOM_STORAGE_PREFIX,
   PEER_ID_PREFIX,
   PLAYER_SESSION_STORAGE_KEY,
   RELAY_API_ENDPOINT,
@@ -28,13 +26,8 @@ export {
 } from "./protocol";
 
 export {
-  cleanupStaleLocalRooms,
   clearPlayerSession,
-  loadLocalRoomSnapshot,
   loadPlayerSession,
-  localRoomStorageKey,
-  removeLocalRoomSnapshot,
-  saveLocalRoomSnapshot,
   savePlayerSession,
   type SavedPlayerSession,
 } from "./storage";
