@@ -2,14 +2,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NAMES_DB_COUNT } from "@/data/namesDb";
 import { createRoomState } from "@/engine";
 import {
+  buildInviteUrl,
   clearPlayerSession,
   createClientTransport,
+  isLocalhostUrl,
   loadPlayerSession,
+  sanitizeBaseUrl,
   savePlayerSession,
 } from "@/network";
 import type { Player, RoomState, RoundResult } from "@/types";
 import {
-  buildInviteUrl,
   buildNameInsightsBody,
   createInputScreen,
   createLobbyScreen,
@@ -17,11 +19,9 @@ import {
   createResultsScreen,
   createWinnerInsightsCard,
   escapeHtml,
-  isLocalOrUnreachableOrigin,
   mountNamesisApp,
   openExitConfirmModal,
   openHowToPlayModal,
-  safeHttpUrl,
 } from "./index";
 import type { NameInsights } from "../data/nameInsights";
 
@@ -126,19 +126,19 @@ describe("UI Security & XSS Helpers", () => {
   });
 
   it("blocks javascript:/file: URLs and strips hashes from invite links", () => {
-    expect(safeHttpUrl("javascript:alert(1)")).toBeNull();
-    expect(safeHttpUrl("data:text/html,<script>alert(1)</script>")).toBeNull();
-    expect(safeHttpUrl("file:///Users/test/index.html")).toBeNull();
-    expect(safeHttpUrl("https://namesis.app/play#secret?foo=1")).toBe(
+    expect(sanitizeBaseUrl("javascript:alert(1)")).toBeNull();
+    expect(sanitizeBaseUrl("data:text/html,<script>alert(1)</script>")).toBeNull();
+    expect(sanitizeBaseUrl("file:///Users/test/index.html")).toBeNull();
+    expect(sanitizeBaseUrl("https://namesis.app/play#secret?foo=1")).toBe(
       "https://namesis.app/play",
     );
 
     expect(buildInviteUrl("https://namesis.app/#hash", "K7P2M")).toBe(
       "https://namesis.app/?room=K7P2M",
     );
-    expect(isLocalOrUnreachableOrigin("http://localhost:5173/")).toBe(true);
-    expect(isLocalOrUnreachableOrigin("http://127.0.0.1:4173/")).toBe(true);
-    expect(isLocalOrUnreachableOrigin("https://namesis.app/")).toBe(false);
+    expect(isLocalhostUrl("http://localhost:5173/")).toBe(true);
+    expect(isLocalhostUrl("http://127.0.0.1:4173/")).toBe(true);
+    expect(isLocalhostUrl("https://namesis.app/")).toBe(false);
   });
 });
 
