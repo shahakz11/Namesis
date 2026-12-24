@@ -44,11 +44,6 @@ import {
   type PeerFactory,
   type PeerLike,
 } from "./protocol";
-import {
-  cleanupStaleLocalRooms,
-  removeLocalRoomSnapshot,
-  saveLocalRoomSnapshot,
-} from "./storage";
 
 export type RoomSanitizer = (
   room: RoomState,
@@ -334,7 +329,6 @@ export function createHostTransport(
     room: RoomState,
     sanitize: RoomSanitizer,
     serverNow: number,
-    anonymousSnapshot: SanitizedRoomState,
   ): void {
     if (!relayActive || !currentCode || !relayHostToken) return;
     const perPlayerRooms: Record<string, SanitizedRoomState> = {};
@@ -353,14 +347,12 @@ export function createHostTransport(
       hostToken: relayHostToken,
       serverNow,
       perPlayerRooms,
-      anonymousRoom: anonymousSnapshot,
     });
   }
 
   function publishLatestRoomToRelay(): void {
     if (!latestRoom || !latestSanitizer) return;
-    const anonymousSnapshot = latestSanitizer(latestRoom, null);
-    publishRoomToRelay(latestRoom, latestSanitizer, Date.now(), anonymousSnapshot);
+    publishRoomToRelay(latestRoom, latestSanitizer, Date.now());
   }
 
   async function pollRelayInbox(): Promise<void> {
@@ -1036,7 +1028,6 @@ export function createHostTransport(
           if (!isValidRoomCode(nextCode) || nextCode === previousCode) {
             nextCode = generateFallbackRoomCode();
           }
-          removeLocalRoomSnapshot(previousCode);
           currentCode = nextCode;
           callbacks.onRoomCodeChanged?.(currentCode);
           initPeerForCurrentCode();
@@ -1098,7 +1089,6 @@ export function createHostTransport(
       clearAllTimers();
       closeAllConnections();
       destroyActivePeer();
-      cleanupStaleLocalRooms();
 
       const sanitized = sanitizeRoomCode(initialCode);
       if (isValidRoomCode(sanitized)) {
@@ -1145,12 +1135,8 @@ export function createHostTransport(
         }
       }
 
-      // Persist an anonymous sanitized snapshot (no player's secret guess during input)
-      const anonymousSnapshot = sanitize(room, null);
-      saveLocalRoomSnapshot(anonymousSnapshot);
-
       // Publish per-peer sanitized snapshots over HTTPS Relay
-      publishRoomToRelay(room, sanitize, serverNow, anonymousSnapshot);
+      publishRoomToRelay(room, sanitize, serverNow);
     },
 
     kickPeer(playerId: string, reason?: string): void {
@@ -1203,9 +1189,6 @@ export function createHostTransport(
       closeBroadcastChannel(true);
       closeAllConnections();
       destroyActivePeer();
-      if (currentCode) {
-        removeLocalRoomSnapshot(currentCode);
-      }
       currentStatus = "idle";
     },
   };
