@@ -13,7 +13,6 @@ import {
 
 export const PEER_ID_PREFIX = "namesis-";
 export const BROADCAST_CHANNEL_NAME = "namesis_channel_v2";
-export const LOCAL_ROOM_STORAGE_PREFIX = "namesis_room_";
 export const PLAYER_SESSION_STORAGE_KEY = "namesis_player_session_v1";
 export const SOLO_NICKNAME_STORAGE_KEY = "namesis_solo_nickname_v1";
 export const RELAY_API_ENDPOINT = "/api/room";
@@ -31,9 +30,6 @@ export function createDefaultFetch(): FetchLike | null {
   }
   return (input: string, init?: RequestInit) => globalThis.fetch(input, init);
 }
-
-/** Default TTL for localStorage room snapshots (6 hours, per docs/GAME_SPEC.md §6). */
-export const DEFAULT_LOCAL_ROOM_TTL_MS = 6 * 60 * 60 * 1000;
 
 /** Default TTL for localStorage player session recovery records (2 hours). */
 export const DEFAULT_SESSION_TTL_MS = 2 * 60 * 60 * 1000;

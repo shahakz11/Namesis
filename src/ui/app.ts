@@ -28,7 +28,6 @@ import {
   selectNextConstraint,
 } from "@/engine";
 import {
-  cleanupStaleLocalRooms,
   clearPlayerSession,
   createClientTransport,
   createHostTransport,
@@ -128,7 +127,6 @@ function updateUrlRoomParam(roomCode: string | null): void {
 
 export function mountNamesisApp(root: HTMLElement): () => void {
   root.replaceChildren();
-  cleanupStaleLocalRooms();
 
   const db = createNameDatabase();
   const sound = createSoundController();
