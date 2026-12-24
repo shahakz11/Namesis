@@ -1010,4 +1010,108 @@ describe("Winner Name Insights Card", () => {
     cleanup();
     vi.useRealTimers();
   });
+
+  it("skips DOM list rebuilds (replaceChildren) on equal-version SYNC_ROOM packets in lobby and input phases", () => {
+    type ClientCbs = Parameters<typeof createClientTransport>[0];
+    let capturedCallbacks: ClientCbs | null = null;
+    vi.mocked(createClientTransport).mockImplementationOnce((cbs) => {
+      capturedCallbacks = cbs;
+      return {
+        get status() {
+          return "ready" as const;
+        },
+        get isLocalTab() {
+          return false;
+        },
+        connect: vi.fn(),
+        submitGuess: vi.fn(() => true),
+        leave: vi.fn(),
+        dispose: vi.fn(),
+      };
+    });
+
+    const cleanup = mountNamesisApp(root);
+
+    const codeInput = root.querySelector<HTMLInputElement>("#inp-room")!;
+    const nickInput = root.querySelector<HTMLInputElement>("#inp-nick")!;
+    const joinForm = codeInput.closest("form")!;
+    codeInput.value = "NODOM";
+    nickInput.value = "יעל";
+    joinForm.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+
+    expect(capturedCallbacks).not.toBeNull();
+
+    const baseUpdatedAt = 1_700_000_000_000;
+    const makeSyncedRoom = (overrides: Partial<RoomState>): RoomState => {
+      const r = createRoomState("NODOM", { hostPlays: false });
+      r.players["p_yael"] = makePlayer({ id: "p_yael", nickname: "יעל" });
+      r.players["p_other"] = makePlayer({ id: "p_other", nickname: "תומר" });
+      r.updatedAt = baseUpdatedAt;
+      return { ...r, ...overrides };
+    };
+
+    // 1. Mount lobby at version 1
+    const lobbyV1 = makeSyncedRoom({ phase: "lobby", version: 1 });
+    capturedCallbacks!.onJoinAck({
+      type: "JOIN_ACK",
+      accepted: true,
+      playerId: "p_yael",
+      assignedNickname: "יעל",
+      room: lobbyV1,
+    });
+
+    const playerList = root.querySelector("#player-list")!;
+    expect(playerList).not.toBeNull();
+    const lobbyReplaceSpy = vi.spyOn(playerList, "replaceChildren");
+
+    // Equal-version SYNC_ROOM packets must NOT rebuild lobby player list
+    for (let i = 0; i < 5; i += 1) {
+      capturedCallbacks!.onRoomSync({ ...lobbyV1 }, baseUpdatedAt + i * 750);
+    }
+    expect(lobbyReplaceSpy).toHaveBeenCalledTimes(0);
+
+    // Version bump MUST still update lobby player list
+    const lobbyV2 = makeSyncedRoom({ phase: "lobby", version: 2, updatedAt: baseUpdatedAt + 1000 });
+    lobbyV2.players["p_third"] = makePlayer({ id: "p_third", nickname: "נועה" });
+    capturedCallbacks!.onRoomSync(lobbyV2, baseUpdatedAt + 1000);
+    expect(lobbyReplaceSpy).toHaveBeenCalledTimes(1);
+
+    // 2. Transition to input phase at version 3
+    const inputV3 = makeSyncedRoom({
+      phase: "input",
+      round: 1,
+      roundToken: 1,
+      version: 3,
+      updatedAt: baseUpdatedAt + 2000,
+      roundRemainingMs: 30_000,
+      roundEndsAt: baseUpdatedAt + 32_000,
+    });
+    capturedCallbacks!.onRoomSync(inputV3, baseUpdatedAt + 2000);
+
+    const chipsGrid = root.querySelector("#submission-status-chips")!;
+    expect(chipsGrid).not.toBeNull();
+    const chipsReplaceSpy = vi.spyOn(chipsGrid, "replaceChildren");
+
+    // Equal-version SYNC_ROOM packets must NOT rebuild input player chips
+    for (let i = 0; i < 5; i += 1) {
+      capturedCallbacks!.onRoomSync({ ...inputV3 }, baseUpdatedAt + 2000 + i * 750);
+    }
+    expect(chipsReplaceSpy).toHaveBeenCalledTimes(0);
+
+    // Version bump MUST still patch input player chips
+    const inputV4 = makeSyncedRoom({
+      phase: "input",
+      round: 1,
+      roundToken: 1,
+      version: 4,
+      updatedAt: baseUpdatedAt + 3000,
+      submittedPlayerIds: ["p_other"],
+      roundRemainingMs: 29_000,
+      roundEndsAt: baseUpdatedAt + 32_000,
+    });
+    capturedCallbacks!.onRoomSync(inputV4, baseUpdatedAt + 3000);
+    expect(chipsReplaceSpy).toHaveBeenCalledTimes(1);
+
+    cleanup();
+  });
 });

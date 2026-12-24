@@ -1043,19 +1043,22 @@ export function createHostTransport(
       const anonymousSnapshot = sanitize(room, null);
       saveLocalRoomSnapshot(anonymousSnapshot);
 
-      // Publish per-peer sanitized snapshots over HTTPS Relay
+      // Publish a single anonymous base snapshot + active-round per-player submission map over HTTPS Relay
       if (relayActive && currentCode && relayHostToken) {
-        const perPlayerRooms: Record<string, SanitizedRoomState> = {};
-        for (const playerId of relayPlayerToSender.keys()) {
-          perPlayerRooms[playerId] = sanitize(room, playerId);
-        }
+        const isSecretPhase =
+          room.phase === "countdown" ||
+          room.phase === "input" ||
+          room.phase === "finalizing";
+        const playerCurrentSubmissions = isSecretPhase
+          ? { ...(room.submissions[room.round] ?? {}) }
+          : {};
         void relayPost({
           action: "host_broadcast",
           code: currentCode,
           hostToken: relayHostToken,
           serverNow,
-          perPlayerRooms,
-          anonymousRoom: anonymousSnapshot,
+          baseRoom: anonymousSnapshot,
+          playerCurrentSubmissions,
         });
       }
     },

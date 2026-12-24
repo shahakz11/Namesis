@@ -362,4 +362,286 @@ describe("Netlify HTTPS Relay (/api/room)", () => {
     expect(peerFactory).toHaveBeenCalledTimes(1);
     client.dispose();
   });
+
+  it("uploads single baseRoom + playerCurrentSubmissions (no perPlayerRooms) and projects without leaking opponent guesses", async () => {
+    const capturedRequests: Array<Record<string, unknown>> = [];
+    const baseFetch = makeRelayFetch();
+    const spyingFetch: FetchLike = async (input, init) => {
+      if (typeof init?.body === "string") {
+        capturedRequests.push(JSON.parse(init.body) as Record<string, unknown>);
+      }
+      return baseFetch(input, init);
+    };
+
+    const host = createHostTransport(
+      {
+        onPeerStatusChange: vi.fn(),
+        onClientJoin: (_id, nick) => ({ accepted: true, assignedNickname: nick }),
+        onClientSubmit: vi.fn(),
+        onClientLeave: vi.fn(),
+        onPeerDisconnected: vi.fn(),
+      },
+      {
+        peerFactory: () => {
+          throw new Error("PeerJS blocked");
+        },
+        broadcastChannelFactory: () => null,
+        relayFetch: spyingFetch,
+        relayPollIntervalMs: 200,
+      },
+    );
+
+    host.start("DEDU1");
+    await flushAsync();
+
+    for (const phase of ["countdown", "input", "finalizing"] as const) {
+      const room = makeRoom("DEDU1");
+      room.phase = phase;
+      room.version += phase === "countdown" ? 1 : phase === "input" ? 2 : 3;
+      host.broadcast(room, sanitizeRoomForPeer);
+      await flushAsync();
+
+      const lastBroadcast = [...capturedRequests]
+        .reverse()
+        .find((r) => r["action"] === "host_broadcast");
+      expect(lastBroadcast).toBeDefined();
+      expect(lastBroadcast!["baseRoom"]).toBeDefined();
+      expect(lastBroadcast!["playerCurrentSubmissions"]).toBeDefined();
+      expect(lastBroadcast!["perPlayerRooms"]).toBeUndefined();
+
+      // baseRoom itself must never leak any player's guess during secret phases
+      const baseRoom = lastBroadcast!["baseRoom"] as {
+        submissions: Record<number, Record<string, unknown>>;
+      };
+      expect(baseRoom.submissions[1]).toEqual({});
+
+      // Polling as Alice returns ONLY Alice's guess and sanitizedForPlayerId === "p_alice"
+      const aliceRes = await baseFetch("/api/room", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "client_poll",
+          code: "DEDU1",
+          senderId: "sender_alice",
+          playerId: "p_alice",
+          afterSeq: 0,
+        }),
+      });
+      const aliceData = (await aliceRes.json()) as {
+        roomSync: {
+          room: {
+            submissions: Record<number, Record<string, unknown>>;
+            sanitizedForPlayerId: string | null;
+          };
+        };
+      };
+      expect(aliceData.roomSync.room.sanitizedForPlayerId).toBe("p_alice");
+      expect(Object.keys(aliceData.roomSync.room.submissions[1] ?? {})).toEqual(["p_alice"]);
+      expect(aliceData.roomSync.room.submissions[1]?.["p_bob"]).toBeUndefined();
+
+      // Polling as Bob returns ONLY Bob's guess and sanitizedForPlayerId === "p_bob"
+      const bobRes = await baseFetch("/api/room", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "client_poll",
+          code: "DEDU1",
+          senderId: "sender_bob",
+          playerId: "p_bob",
+          afterSeq: 0,
+        }),
+      });
+      const bobData = (await bobRes.json()) as {
+        roomSync: {
+          room: {
+            submissions: Record<number, Record<string, unknown>>;
+            sanitizedForPlayerId: string | null;
+          };
+        };
+      };
+      expect(bobData.roomSync.room.sanitizedForPlayerId).toBe("p_bob");
+      expect(Object.keys(bobData.roomSync.room.submissions[1] ?? {})).toEqual(["p_bob"]);
+      expect(bobData.roomSync.room.submissions[1]?.["p_alice"]).toBeUndefined();
+    }
+
+    host.dispose();
+  });
+
+  it("gates client_poll by sinceVersion (< 200 bytes when unchanged) while still delivering unread messages and supporting mid-round reconnect", async () => {
+    const relayFetch = makeRelayFetch();
+    const postRaw = async (body: Record<string, unknown>) => {
+      const res = await relayFetch("/api/room", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const text = await res.text();
+      return {
+        status: res.status,
+        byteLength: new TextEncoder().encode(text).byteLength,
+        data: JSON.parse(text) as Record<string, unknown>,
+      };
+    };
+
+    await postRaw({ action: "host_open", code: "VER77", hostToken: "tok" });
+    const room = makeRoom("VER77");
+    room.version = 5;
+
+    await postRaw({
+      action: "host_broadcast",
+      code: "VER77",
+      hostToken: "tok",
+      serverNow: 555_000,
+      baseRoom: sanitizeRoomForPeer(room, null),
+      playerCurrentSubmissions: room.submissions[1],
+    });
+
+    // 1. Poll with sinceVersion === current version -> roomSync: null and < 200 bytes
+    const idlePoll = await postRaw({
+      action: "client_poll",
+      code: "VER77",
+      senderId: "s_alice",
+      playerId: "p_alice",
+      afterSeq: 0,
+      sinceVersion: 5,
+    });
+    expect(idlePoll.status).toBe(200);
+    expect(idlePoll.data["roomSync"]).toBeNull();
+    expect(idlePoll.byteLength).toBeLessThan(200);
+
+    // 2. Unread outbox messages are STILL returned even when sinceVersion matches
+    await postRaw({
+      action: "host_send",
+      code: "VER77",
+      hostToken: "tok",
+      targetSenderId: "s_alice",
+      payload: { type: "PONG", ts: 1, serverNow: 2 },
+    });
+    const msgPoll = await postRaw({
+      action: "client_poll",
+      code: "VER77",
+      senderId: "s_alice",
+      playerId: "p_alice",
+      afterSeq: 0,
+      sinceVersion: 5,
+    });
+    expect(msgPoll.data["roomSync"]).toBeNull();
+    expect(msgPoll.data["messages"]).toHaveLength(1);
+
+    // 3. Mid-round reconnect with sinceVersion: 0 recovers Alice's locked submission without leaking Bob's
+    const rejoinPoll = await postRaw({
+      action: "client_poll",
+      code: "VER77",
+      senderId: "s_alice_rejoined",
+      playerId: "p_alice",
+      afterSeq: 0,
+      sinceVersion: 0,
+    });
+    const rejoinSync = rejoinPoll.data["roomSync"] as {
+      room: {
+        version: number;
+        submissions: Record<number, Record<string, { rawName: string }>>;
+        sanitizedForPlayerId: string;
+      };
+      serverNow: number;
+    };
+    expect(rejoinSync).not.toBeNull();
+    expect(rejoinSync.room.version).toBe(5);
+    expect(rejoinSync.room.sanitizedForPlayerId).toBe("p_alice");
+    expect(rejoinSync.room.submissions[1]?.["p_alice"]?.rawName).toBe("אחיתופל");
+    expect(rejoinSync.room.submissions[1]?.["p_bob"]).toBeUndefined();
+  });
+
+  it("stops invoking onRoomSync on idle relay polls when room.version is unchanged", async () => {
+    const pollBodies: Array<Record<string, unknown>> = [];
+    const baseFetch = makeRelayFetch();
+    const spyingFetch: FetchLike = async (input, init) => {
+      if (typeof init?.body === "string") {
+        const parsed = JSON.parse(init.body) as Record<string, unknown>;
+        if (parsed["action"] === "client_poll") {
+          pollBodies.push(parsed);
+        }
+      }
+      return baseFetch(input, init);
+    };
+
+    const onRoomSync = vi.fn();
+    const host = createHostTransport(
+      {
+        onPeerStatusChange: vi.fn(),
+        onClientJoin: (_id, nick) => ({ accepted: true, assignedNickname: nick }),
+        onClientSubmit: vi.fn(),
+        onClientLeave: vi.fn(),
+        onPeerDisconnected: vi.fn(),
+      },
+      {
+        peerFactory: () => {
+          throw new Error("PeerJS blocked");
+        },
+        broadcastChannelFactory: () => null,
+        relayFetch: spyingFetch,
+        relayPollIntervalMs: 200,
+      },
+    );
+
+    host.start("IDL01");
+    await flushAsync();
+
+    const client = createClientTransport(
+      {
+        onStatusChange: vi.fn(),
+        onRoomSync,
+        onJoinAck: vi.fn(),
+        onKicked: vi.fn(),
+        onError: vi.fn(),
+        onHostDisconnected: vi.fn(),
+      },
+      {
+        peerFactory: () => {
+          throw new Error("PeerJS blocked");
+        },
+        broadcastChannelFactory: () => null,
+        relayFetch: spyingFetch,
+        relayPollIntervalMs: 200,
+      },
+    );
+
+    client.connect("IDL01", "p_alice", "אליס");
+    await flushAsync();
+    await vi.advanceTimersByTimeAsync(250);
+    await flushAsync();
+    await vi.advanceTimersByTimeAsync(250);
+    await flushAsync();
+
+    // Host broadcasts version 5 once
+    const roomV5 = makeRoom("IDL01");
+    roomV5.version = 5;
+    host.broadcast(roomV5, sanitizeRoomForPeer);
+    await vi.advanceTimersByTimeAsync(250);
+    await flushAsync();
+
+    expect(onRoomSync).toHaveBeenCalledTimes(1);
+
+    // Advance 5 more idle poll cycles -> client sends sinceVersion: 5 and onRoomSync stays at 1
+    for (let i = 0; i < 5; i += 1) {
+      await vi.advanceTimersByTimeAsync(250);
+      await flushAsync();
+    }
+    expect(onRoomSync).toHaveBeenCalledTimes(1);
+    expect(pollBodies.at(-1)?.["sinceVersion"]).toBe(5);
+
+    // Host broadcasts version 6 -> client receives the update once
+    const roomV6 = makeRoom("IDL01");
+    roomV6.version = 6;
+    roomV6.updatedAt = roomV5.updatedAt + 1000;
+    host.broadcast(roomV6, sanitizeRoomForPeer);
+    await vi.advanceTimersByTimeAsync(250);
+    await flushAsync();
+
+    expect(onRoomSync).toHaveBeenCalledTimes(2);
+    expect(onRoomSync.mock.calls.at(-1)?.[0].version).toBe(6);
+
+    client.dispose();
+    host.dispose();
+  });
 });
