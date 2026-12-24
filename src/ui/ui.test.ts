@@ -685,6 +685,77 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
 
     resultsView.dispose();
   });
+
+  it("shows waiting banner and demoted secondary exit button for guests on Podium without #btn-play-again", () => {
+    const room = createRoomState("PODG1", { hostPlays: true });
+    room.phase = "podium";
+    room.players["p_host"] = makePlayer({ id: "p_host", nickname: "מארח", isHost: true, score: 240 });
+    room.players["p_guest"] = makePlayer({ id: "p_guest", nickname: "נועה", score: 185 });
+
+    const onPlayAgain = vi.fn();
+    const onReturnHome = vi.fn();
+    const podium = createPodiumScreen(room, "player", "p_guest", "https://namesis.app/?room=PODG1", {
+      onPlayAgain,
+      onReturnHome,
+      onNotify: vi.fn(),
+      onPlayCue: vi.fn(),
+    });
+    root.replaceChildren(podium.element);
+
+    // Guest sees waiting banner with role="status" and rematch notice, no #btn-play-again
+    const waitingBanner = root.querySelector<HTMLElement>("#podium-guest-waiting");
+    expect(waitingBanner).not.toBeNull();
+    expect(waitingBanner?.getAttribute("role")).toBe("status");
+    expect(waitingBanner?.className).toContain("glass-card");
+    expect(waitingBanner?.textContent).toContain("ממתינים למארח");
+    expect(waitingBanner?.textContent).toContain("הישארו בחדר");
+    expect(root.querySelector("#btn-play-again")).toBeNull();
+
+    // Share button remains present
+    expect(root.querySelector<HTMLButtonElement>("#btn-share-summary")).not.toBeNull();
+
+    // Home/exit button is demoted (not flex-1, smaller secondary styling) and still triggers onReturnHome
+    const homeBtn = root.querySelector<HTMLButtonElement>("#btn-podium-home");
+    expect(homeBtn).not.toBeNull();
+    expect(homeBtn?.className).not.toContain("flex-1");
+    expect(homeBtn?.className).toContain("min-h-[44px]");
+    homeBtn!.click();
+    expect(onReturnHome).toHaveBeenCalledTimes(1);
+    expect(onPlayAgain).not.toHaveBeenCalled();
+  });
+
+  it("shows #btn-play-again and full host home button on Podium without guest waiting banner for hosts", () => {
+    const room = createRoomState("PODH1", { hostPlays: true });
+    room.phase = "podium";
+    room.players["p_host"] = makePlayer({ id: "p_host", nickname: "מארח", isHost: true, score: 240 });
+    room.players["p_guest"] = makePlayer({ id: "p_guest", nickname: "נועה", score: 185 });
+
+    const onPlayAgain = vi.fn();
+    const onReturnHome = vi.fn();
+    const podium = createPodiumScreen(room, "host", "p_host", "https://namesis.app/?room=PODH1", {
+      onPlayAgain,
+      onReturnHome,
+      onNotify: vi.fn(),
+      onPlayCue: vi.fn(),
+    });
+    root.replaceChildren(podium.element);
+
+    // Host sees #btn-play-again and NO guest waiting banner
+    expect(root.querySelector("#podium-guest-waiting")).toBeNull();
+    const playAgainBtn = root.querySelector<HTMLButtonElement>("#btn-play-again");
+    expect(playAgainBtn).not.toBeNull();
+    expect(playAgainBtn?.textContent).toContain("משחק חדש באותו חדר");
+    playAgainBtn!.click();
+    expect(onPlayAgain).toHaveBeenCalledTimes(1);
+
+    // Host retains standard side-by-side home button
+    const homeBtn = root.querySelector<HTMLButtonElement>("#btn-podium-home");
+    expect(homeBtn).not.toBeNull();
+    expect(homeBtn?.className).toContain("flex-1");
+    expect(homeBtn?.textContent).toContain("חזרה למסך הבית");
+    homeBtn!.click();
+    expect(onReturnHome).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("Winner Name Insights Card", () => {
