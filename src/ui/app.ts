@@ -28,10 +28,13 @@ import {
   selectNextConstraint,
 } from "@/engine";
 import {
+  buildInviteUrl,
   cleanupStaleLocalRooms,
   clearPlayerSession,
   createClientTransport,
   createHostTransport,
+  detectSafeBaseUrl,
+  extractRoomCodeFromUrl,
   loadPlayerSession,
   savePlayerSession,
   type ClientTransport,
@@ -51,8 +54,6 @@ import {
   type RoundResult,
 } from "@/types";
 import {
-  buildInviteUrl,
-  detectDefaultBaseUrl,
   el,
   icon,
 } from "./dom";
@@ -95,20 +96,6 @@ function generatePlayerId(): string {
   return `p_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
 }
 
-function getInitialRoomCodeFromUrl(): string {
-  try {
-    const params = new URLSearchParams(window.location.search);
-    const raw = (params.get("room") ?? "").trim();
-    if (!/^[A-Za-z0-9]{4,6}$/.test(raw)) {
-      return "";
-    }
-    const clean = sanitizeRoomCode(raw);
-    return isValidRoomCode(clean) ? clean : "";
-  } catch {
-    return "";
-  }
-}
-
 function updateUrlRoomParam(roomCode: string | null): void {
   try {
     const url = new URL(window.location.href);
@@ -138,14 +125,14 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   let localPlayerId: string | null = null;
   let hostNickname = "מארח";
   let peerStatus: PeerStatus = "idle";
-  const publicBaseUrl = detectDefaultBaseUrl();
+  const publicBaseUrl = detectSafeBaseUrl() ?? "";
   let isJoining = false;
   let homeError = "";
   let hostDisconnected = false;
   let previousRanks = new Map<string, number>();
 
   // Deep-link & saved session hints
-  const urlRoomCode = getInitialRoomCodeFromUrl();
+  const urlRoomCode = extractRoomCodeFromUrl(window.location.search) ?? "";
   const savedSession = loadPlayerSession();
   let initialRoomCode = urlRoomCode || (savedSession ? sanitizeRoomCode(savedSession.roomCode) : "");
   let initialNickname = savedSession?.nickname ?? "";
