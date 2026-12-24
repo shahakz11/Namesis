@@ -16,6 +16,7 @@ export {
   PEER_ID_PREFIX,
   PLAYER_SESSION_STORAGE_KEY,
   RELAY_API_ENDPOINT,
+  SOLO_NICKNAME_STORAGE_KEY,
   peerIdForRoom,
   type BroadcastChannelFactory,
   type BroadcastChannelLike,
@@ -32,10 +33,12 @@ export {
   clearPlayerSession,
   loadLocalRoomSnapshot,
   loadPlayerSession,
+  loadSoloNickname,
   localRoomStorageKey,
   removeLocalRoomSnapshot,
   saveLocalRoomSnapshot,
   savePlayerSession,
+  saveSoloNickname,
   type SavedPlayerSession,
 } from "./storage";
 
