@@ -897,6 +897,116 @@ describe("Winner Name Insights Card", () => {
     resultsView.dispose();
   });
 
+  it("prefetches only the active rank-1 winner name on Results mount and makes zero insight requests when all players are disqualified", async () => {
+    const { loadNameInsights: mockedLoad, preloadNameInsights: mockedPreload } =
+      await import("../data/nameInsights");
+
+    vi.mocked(mockedLoad).mockClear();
+    vi.mocked(mockedPreload).mockClear();
+
+    // Case 1: Tied rank-1 winners -> prefetches only the first (active) rank-1 winner
+    const tiedRoom = createRoomState("INSG2", { hostPlays: false });
+    tiedRoom.players["p1"] = makePlayer({ id: "p1", nickname: "יעל", score: 100 });
+    tiedRoom.players["p2"] = makePlayer({ id: "p2", nickname: "דני", score: 100 });
+    tiedRoom.roundResults[1] = [
+      {
+        playerId: "p1",
+        nickname: "יעל",
+        submittedName: "עתליה",
+        canonicalName: "עתליה",
+        count: 885,
+        status: "valid",
+        rank: 1,
+        basePoints: 100,
+        rarityBonus: 0,
+        points: 100,
+        rarityTier: "very_rare",
+        rarityPct: 41,
+        source: "local_db",
+      },
+      {
+        playerId: "p2",
+        nickname: "דני",
+        submittedName: "דוד",
+        canonicalName: "דוד",
+        count: 885,
+        status: "valid",
+        rank: 1,
+        basePoints: 100,
+        rarityBonus: 0,
+        points: 100,
+        rarityTier: "very_rare",
+        rarityPct: 41,
+        source: "local_db",
+      },
+    ];
+
+    const tiedView = createResultsScreen(tiedRoom, "host", null, new Map(), {
+      onNextRound: vi.fn(),
+      onPlayCue: vi.fn(),
+    });
+    root.replaceChildren(tiedView.element);
+    await Promise.resolve();
+
+    expect(mockedPreload).toHaveBeenCalledTimes(1);
+    expect(mockedPreload).toHaveBeenCalledWith("עתליה");
+    expect(mockedLoad).toHaveBeenCalledTimes(1);
+    expect(mockedLoad).toHaveBeenCalledWith("עתליה");
+    tiedView.dispose();
+
+    // Case 2: All players disqualified -> zero preload or load calls, no trivia card
+    vi.mocked(mockedLoad).mockClear();
+    vi.mocked(mockedPreload).mockClear();
+
+    const disqRoom = createRoomState("INSG3", { hostPlays: false });
+    disqRoom.players["p1"] = makePlayer({ id: "p1", nickname: "יעל", score: 0 });
+    disqRoom.players["p2"] = makePlayer({ id: "p2", nickname: "דני", score: 0 });
+    disqRoom.roundResults[1] = [
+      {
+        playerId: "p1",
+        nickname: "יעל",
+        submittedName: "דוד",
+        canonicalName: "דוד",
+        count: 0,
+        status: "duplicate",
+        rank: null,
+        basePoints: 0,
+        rarityBonus: 0,
+        points: 0,
+        rarityTier: null,
+        rarityPct: 0,
+        source: "local_db",
+      },
+      {
+        playerId: "p2",
+        nickname: "דני",
+        submittedName: "דוד",
+        canonicalName: "דוד",
+        count: 0,
+        status: "duplicate",
+        rank: null,
+        basePoints: 0,
+        rarityBonus: 0,
+        points: 0,
+        rarityTier: null,
+        rarityPct: 0,
+        source: "local_db",
+      },
+    ];
+
+    const disqView = createResultsScreen(disqRoom, "host", null, new Map(), {
+      onNextRound: vi.fn(),
+      onPlayCue: vi.fn(),
+    });
+    root.replaceChildren(disqView.element);
+    await Promise.resolve();
+
+    expect(root.querySelector("#winner-insights-card")).toBeNull();
+    expect(mockedPreload).not.toHaveBeenCalled();
+    expect(mockedLoad).not.toHaveBeenCalled();
+    disqView.dispose();
+  });
+
   it("ticks non-host client timer smoothly in BOTH countdown and input even with repeated stale SYNC_ROOM updates", () => {
     vi.useFakeTimers();
     const baseNow = 1_700_000_000_000;

@@ -8,11 +8,15 @@
  * aggregated across all 8 population × gender sheets (Jewish, Muslim, Christian-Arab,
  * and Druze; Male & Female).
  *
- * The packed JSON payload (`./nameInsightsData.json`) is loaded on demand via
- * dynamic `import()` so initial page load adds 0 KB.
+ * The dataset (`./nameInsightsData.json`) is partitioned at build/dev time into
+ * 64 deterministic hash-sharded static JSON assets so initial page load adds
+ * 0 KB and each results reveal fetches only the single shard (~15 KB raw,
+ * ~4.5 KB gzip) containing the winning name.
  */
 
+import { loadShardInTest, SHARD_URLS } from "virtual:name-insights-shards";
 import { normalizeHebrewName, unifyFinalLetters } from "@/engine/normalize";
+import { getNameInsightsShardIndex } from "./nameInsightsShard";
 
 export interface NameInsightsDecade {
   label: string;
@@ -64,41 +68,89 @@ const DECADE_META: readonly DecadeMeta[] = Object.freeze([
   { label: "2020–2024", shortLabel: "2020+", startYear: 2020, endYear: 2024 },
 ]);
 
-interface InsightsIndex {
-  readonly exact: ReadonlyMap<string, PackedInsightRow>;
-  readonly fuzzy: ReadonlyMap<string, { readonly canonical: string; readonly row: PackedInsightRow }>;
+interface FuzzyHit {
+  readonly canonical: string;
+  readonly row: PackedInsightRow;
 }
 
-let indexPromise: Promise<InsightsIndex> | null = null;
+interface ShardEntry {
+  readonly raw: Record<string, PackedInsightRow>;
+  fuzzy: Map<string, FuzzyHit> | null;
+}
 
-function buildIndex(raw: Record<string, PackedInsightRow>): InsightsIndex {
-  const exact = new Map<string, PackedInsightRow>();
-  const fuzzy = new Map<string, { canonical: string; row: PackedInsightRow }>();
+type ShardFetcher = (
+  shardIndex: number,
+  url: string,
+) => Promise<Record<string, PackedInsightRow>>;
 
-  for (const [canonical, row] of Object.entries(raw)) {
-    exact.set(canonical, row);
-    const total = (row[0] ?? 0) + (row[1] ?? 0);
-    const fuzzyKey = unifyFinalLetters(canonical);
-    const existing = fuzzy.get(fuzzyKey);
-    const existingTotal = existing ? (existing.row[0] ?? 0) + (existing.row[1] ?? 0) : -1;
-    if (!existing || total > existingTotal) {
-      fuzzy.set(fuzzyKey, { canonical, row });
+const shardCache = new Map<number, Promise<ShardEntry>>();
+let customShardFetcher: ShardFetcher | null = null;
+
+async function defaultFetchShard(
+  shardIndex: number,
+  url: string,
+): Promise<Record<string, PackedInsightRow>> {
+  if (loadShardInTest) {
+    return loadShardInTest(shardIndex);
+  }
+  const response = await fetch(url);
+  if (!response.ok) {
+    throw new Error(
+      `Failed to fetch name insights shard ${shardIndex}: HTTP ${response.status}`,
+    );
+  }
+  return (await response.json()) as Record<string, PackedInsightRow>;
+}
+
+function getShard(shardIndex: number): Promise<ShardEntry> {
+  const existing = shardCache.get(shardIndex);
+  if (existing) {
+    return existing;
+  }
+
+  const url = SHARD_URLS[shardIndex];
+  if (!url) {
+    return Promise.reject(
+      new Error(`Invalid name insights shard index: ${shardIndex}`),
+    );
+  }
+
+  const fetcher = customShardFetcher ?? defaultFetchShard;
+  const promise = fetcher(shardIndex, url)
+    .then((raw): ShardEntry => ({ raw, fuzzy: null }))
+    .catch((err) => {
+      shardCache.delete(shardIndex);
+      throw err;
+    });
+
+  shardCache.set(shardIndex, promise);
+  return promise;
+}
+
+function getExactRow(
+  raw: Record<string, PackedInsightRow>,
+  key: string,
+): PackedInsightRow | undefined {
+  return Object.prototype.hasOwnProperty.call(raw, key) ? raw[key] : undefined;
+}
+
+function getShardFuzzyIndex(shard: ShardEntry): ReadonlyMap<string, FuzzyHit> {
+  if (!shard.fuzzy) {
+    const fuzzy = new Map<string, FuzzyHit>();
+    for (const [canonical, row] of Object.entries(shard.raw)) {
+      const total = (row[0] ?? 0) + (row[1] ?? 0);
+      const fuzzyKey = unifyFinalLetters(canonical);
+      const existing = fuzzy.get(fuzzyKey);
+      const existingTotal = existing
+        ? (existing.row[0] ?? 0) + (existing.row[1] ?? 0)
+        : -1;
+      if (!existing || total > existingTotal) {
+        fuzzy.set(fuzzyKey, { canonical, row });
+      }
     }
+    shard.fuzzy = fuzzy;
   }
-
-  return { exact, fuzzy };
-}
-
-function getInsightsIndex(): Promise<InsightsIndex> {
-  if (!indexPromise) {
-    indexPromise = import("./nameInsightsData.json")
-      .then((mod) => buildIndex(mod.default as Record<string, PackedInsightRow>))
-      .catch((err) => {
-        indexPromise = null;
-        throw err;
-      });
-  }
-  return indexPromise;
+  return shard.fuzzy;
 }
 
 function unpackInsight(canonical: string, row: PackedInsightRow): NameInsights {
@@ -130,12 +182,9 @@ function unpackInsight(canonical: string, row: PackedInsightRow): NameInsights {
   };
 }
 
-function resolveInIndex(
-  index: InsightsIndex,
-  norm: string,
-): { canonical: string; row: PackedInsightRow } | null {
-  // 1. Exact normalized match
-  const exactRow = index.exact.get(norm);
+function resolveInShard(shard: ShardEntry, norm: string): FuzzyHit | null {
+  // 1. Exact normalized match (zero fuzzy indexing)
+  const exactRow = getExactRow(shard.raw, norm);
   if (exactRow) {
     return { canonical: norm, row: exactRow };
   }
@@ -143,34 +192,35 @@ function resolveInIndex(
   // 2. Bidirectional space <-> hyphen fallback (e.g. "בת-שבע" -> "בת שבע")
   if (norm.includes(" ")) {
     const hyphenKey = norm.replace(/ /g, "-");
-    const hyphenRow = index.exact.get(hyphenKey);
+    const hyphenRow = getExactRow(shard.raw, hyphenKey);
     if (hyphenRow) {
       return { canonical: hyphenKey, row: hyphenRow };
     }
   }
   if (norm.includes("-")) {
     const spacedKey = norm.replace(/-/g, " ");
-    const spacedRow = index.exact.get(spacedKey);
+    const spacedRow = getExactRow(shard.raw, spacedKey);
     if (spacedRow) {
       return { canonical: spacedKey, row: spacedRow };
     }
   }
 
-  // 3. Final-letter unified lookup (e.g. "אברהמ" -> "אברהם")
-  const fuzzyHit = index.fuzzy.get(unifyFinalLetters(norm));
+  // 3. Lazily build per-shard final-letter unified index only on exact miss
+  const fuzzy = getShardFuzzyIndex(shard);
+  const fuzzyHit = fuzzy.get(unifyFinalLetters(norm));
   if (fuzzyHit) {
     return fuzzyHit;
   }
 
   // 4. Bidirectional space <-> hyphen + final-letter unified lookup
   if (norm.includes(" ")) {
-    const hyphenFuzzy = index.fuzzy.get(unifyFinalLetters(norm.replace(/ /g, "-")));
+    const hyphenFuzzy = fuzzy.get(unifyFinalLetters(norm.replace(/ /g, "-")));
     if (hyphenFuzzy) {
       return hyphenFuzzy;
     }
   }
   if (norm.includes("-")) {
-    const spacedFuzzy = index.fuzzy.get(unifyFinalLetters(norm.replace(/-/g, " ")));
+    const spacedFuzzy = fuzzy.get(unifyFinalLetters(norm.replace(/-/g, " ")));
     if (spacedFuzzy) {
       return spacedFuzzy;
     }
@@ -180,11 +230,17 @@ function resolveInIndex(
 }
 
 /**
- * Triggers background loading of the CBS name insights chunk so subsequent
- * `loadNameInsights()` calls resolve immediately from cache.
+ * Triggers background loading of the single CBS name insights shard for `rawName`
+ * so subsequent `loadNameInsights(rawName)` calls resolve immediately from cache.
+ * Calling without a name (or with an empty name) is a safe no-op.
  */
-export function preloadNameInsights(): void {
-  void getInsightsIndex().catch(() => {
+export function preloadNameInsights(rawName?: string): void {
+  if (!rawName) return;
+  const norm = normalizeHebrewName(rawName);
+  if (!norm) return;
+
+  const shardIndex = getNameInsightsShardIndex(norm);
+  void getShard(shardIndex).catch(() => {
     // Swallow preload errors; explicit `loadNameInsights` calls will retry.
   });
 }
@@ -197,9 +253,21 @@ export async function loadNameInsights(rawName: string): Promise<NameInsights | 
   const norm = normalizeHebrewName(rawName);
   if (!norm) return null;
 
-  const index = await getInsightsIndex();
-  const hit = resolveInIndex(index, norm);
+  const shardIndex = getNameInsightsShardIndex(norm);
+  const shard = await getShard(shardIndex);
+  const hit = resolveInShard(shard, norm);
   if (!hit) return null;
 
   return unpackInsight(hit.canonical, hit.row);
+}
+
+/**
+ * Test-only helper to clear the per-shard cache and optionally install a custom
+ * shard fetcher for verifying single-shard isolation and retry recovery.
+ */
+export function __resetNameInsightsForTests(fetcher?: ShardFetcher | null): void {
+  shardCache.clear();
+  if (fetcher !== undefined) {
+    customShardFetcher = fetcher;
+  }
 }
