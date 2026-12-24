@@ -487,6 +487,7 @@ describe("Netlify HTTPS Relay (/api/room)", () => {
     await vi.advanceTimersByTimeAsync(150);
     await flushAsync();
     host.broadcast(room, sanitizeRoomForPeer);
+    await flushAsync();
     expect(room.submissions[1]?.["p-victim-marker"]?.rawName).toBe("VictimSecretMarker");
 
     // Step 3: Control JOIN hijack attempt rejected
@@ -571,6 +572,7 @@ describe("Netlify HTTPS Relay (/api/room)", () => {
     room.players["p-victim-marker"]!.connected = false;
     room.players["p-victim-marker"]!.score = 120;
     host.broadcast(room, sanitizeRoomForPeer);
+    await flushAsync();
 
     await postRelay({
       action: "client_send",
