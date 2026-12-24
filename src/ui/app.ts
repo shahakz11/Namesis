@@ -11,6 +11,7 @@
 
 import { ArrowRight, HelpCircle, Volume2, VolumeX } from "lucide";
 import { createSoundController } from "@/audio";
+import { NAMES_DB_COUNT } from "@/data/namesDb";
 import {
   areAllActiveSubmitted,
   computeBotDelayMs,
@@ -26,6 +27,7 @@ import {
   sanitizeRoomForPeer,
   scoreRound,
   selectNextConstraint,
+  type NameDatabase,
 } from "@/engine";
 import {
   cleanupStaleLocalRooms,
@@ -128,7 +130,13 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   root.replaceChildren();
   cleanupStaleLocalRooms();
 
-  const db = createNameDatabase();
+  let db: NameDatabase | null = null;
+  const getDb = (): NameDatabase => {
+    if (!db) {
+      db = createNameDatabase();
+    }
+    return db;
+  };
   const sound = createSoundController();
 
   // Application State
@@ -554,7 +562,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       const guess = pickBotGuess(
         room.constraint,
         bot.botDifficulty ?? room.settings.botDifficulty,
-        db,
+        getDb(),
         alreadyPicked,
       );
       alreadyPicked.add(normalizeHebrewName(guess));
@@ -728,7 +736,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
 
     let results: RoundResult[] = [];
     try {
-      results = await scoreRound(activePlayers, submissions, room.constraint, db);
+      results = await scoreRound(activePlayers, submissions, room.constraint, getDb());
     } catch {
       results = [];
     }
@@ -1372,7 +1380,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
           isJoining,
           errorMessage: homeError,
           resumeSession,
-          dbCount: db.getCount(),
+          dbCount: db ? db.getCount() : NAMES_DB_COUNT,
         },
         {
           onSoloQuickPlay: (nick) => createHostSession({ soloMode: true, initialNick: nick }),
