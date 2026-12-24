@@ -44,11 +44,6 @@ import {
   type PeerFactory,
   type PeerLike,
 } from "./protocol";
-import {
-  cleanupStaleLocalRooms,
-  removeLocalRoomSnapshot,
-  saveLocalRoomSnapshot,
-} from "./storage";
 
 export type RoomSanitizer = (
   room: RoomState,
@@ -951,7 +946,6 @@ export function createHostTransport(
           if (!isValidRoomCode(nextCode) || nextCode === previousCode) {
             nextCode = generateFallbackRoomCode();
           }
-          removeLocalRoomSnapshot(previousCode);
           currentCode = nextCode;
           callbacks.onRoomCodeChanged?.(currentCode);
           initPeerForCurrentCode();
@@ -1009,7 +1003,6 @@ export function createHostTransport(
       clearAllTimers();
       closeAllConnections();
       destroyActivePeer();
-      cleanupStaleLocalRooms();
 
       const sanitized = sanitizeRoomCode(initialCode);
       if (isValidRoomCode(sanitized)) {
@@ -1053,10 +1046,6 @@ export function createHostTransport(
         }
       }
 
-      // Persist an anonymous sanitized snapshot (no player's secret guess during input)
-      const anonymousSnapshot = sanitize(room, null);
-      saveLocalRoomSnapshot(anonymousSnapshot);
-
       // Publish per-peer sanitized snapshots over HTTPS Relay
       if (relayActive && currentCode && relayHostToken) {
         const perPlayerRooms: Record<string, SanitizedRoomState> = {};
@@ -1069,7 +1058,6 @@ export function createHostTransport(
           hostToken: relayHostToken,
           serverNow,
           perPlayerRooms,
-          anonymousRoom: anonymousSnapshot,
         });
       }
     },
@@ -1124,9 +1112,6 @@ export function createHostTransport(
       closeBroadcastChannel(true);
       closeAllConnections();
       destroyActivePeer();
-      if (currentCode) {
-        removeLocalRoomSnapshot(currentCode);
-      }
       currentStatus = "idle";
     },
   };
