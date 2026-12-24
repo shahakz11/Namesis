@@ -91,6 +91,41 @@ export function appendChildren(parent: Element | DocumentFragment, children: rea
   }
 }
 
+/**
+ * Sets or clears `aria-invalid="true"` and safely merges or removes `errorElementId`
+ * inside space-separated `aria-describedby` tokens without disturbing unrelated IDs.
+ * Removes `aria-describedby` completely when no tokens remain.
+ */
+export function setFieldError(
+  input: HTMLElement | null | undefined,
+  errorElementId: string,
+  hasError: boolean,
+): void {
+  if (!input) return;
+
+  const id = errorElementId.trim();
+  const existingTokens = (input.getAttribute("aria-describedby") ?? "")
+    .split(/\s+/)
+    .filter(Boolean);
+
+  if (hasError) {
+    input.setAttribute("aria-invalid", "true");
+    const nextTokens = id && !existingTokens.includes(id) ? [...existingTokens, id] : existingTokens;
+    if (nextTokens.length > 0) {
+      input.setAttribute("aria-describedby", nextTokens.join(" "));
+    }
+    return;
+  }
+
+  input.removeAttribute("aria-invalid");
+  const nextTokens = id ? existingTokens.filter((token) => token !== id) : existingTokens;
+  if (nextTokens.length > 0) {
+    input.setAttribute("aria-describedby", nextTokens.join(" "));
+  } else {
+    input.removeAttribute("aria-describedby");
+  }
+}
+
 export type LucideIconNode = Parameters<typeof createLucideElement>[0];
 
 /**

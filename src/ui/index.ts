@@ -14,10 +14,11 @@ export {
   escapeHtml,
   isLocalOrUnreachableOrigin,
   safeHttpUrl,
+  setFieldError,
 } from "./dom";
 export { openExitConfirmModal, openHowToPlayModal } from "./modals";
 export { createCountdownScreen } from "./screens/countdown";
-export { createHomeScreen } from "./screens/home";
+export { createHomeScreen, type HomeJoinErrorField } from "./screens/home";
 export { createInputScreen } from "./screens/input";
 export { createLobbyScreen } from "./screens/lobby";
 export { createPodiumScreen } from "./screens/podium";

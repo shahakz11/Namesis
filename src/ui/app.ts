@@ -63,7 +63,7 @@ import {
   type ModalHandle,
 } from "./modals";
 import { createCountdownScreen, type CountdownView } from "./screens/countdown";
-import { createHomeScreen, type HomeScreenView } from "./screens/home";
+import { createHomeScreen, type HomeJoinErrorField, type HomeScreenView } from "./screens/home";
 import { createInputScreen, type InputView } from "./screens/input";
 import { createLobbyScreen, type LobbyView } from "./screens/lobby";
 import { createPodiumScreen, type PodiumView } from "./screens/podium";
@@ -141,6 +141,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   const publicBaseUrl = detectDefaultBaseUrl();
   let isJoining = false;
   let homeError = "";
+  let homeErrorField: HomeJoinErrorField = null;
   let hostDisconnected = false;
   let previousRanks = new Map<string, number>();
 
@@ -1084,19 +1085,22 @@ export function mountNamesisApp(root: HTMLElement): () => void {
 
     if (!isValidRoomCode(code)) {
       homeError = "קוד חדר חייב להכיל 4 עד 6 אותיות או ספרות באנגלית";
-      mountedView?.home?.updateJoinStatus(false, homeError);
+      homeErrorField = "room";
+      mountedView?.home?.updateJoinStatus(false, homeError, homeErrorField);
       return;
     }
     if (nickname.length < 2 || nickname.length > 18) {
       homeError = "הכינוי חייב להיות באורך 2 עד 18 תווים";
-      mountedView?.home?.updateJoinStatus(false, homeError);
+      homeErrorField = "nick";
+      mountedView?.home?.updateJoinStatus(false, homeError, homeErrorField);
       return;
     }
 
     teardownTransports();
     isJoining = true;
     homeError = "";
-    mountedView?.home?.updateJoinStatus(true, "");
+    homeErrorField = null;
+    mountedView?.home?.updateJoinStatus(true, "", null);
 
     const latestSession = loadPlayerSession();
     const isRejoin = Boolean(latestSession && sanitizeRoomCode(latestSession.roomCode) === code);
@@ -1121,7 +1125,8 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         teardownTransports();
         homeError =
           "לא הצלחנו להתחבר לחדר. ודאו שקוד החדר מדויק, שהמארח פתוח, או נסו מרשת Wi-Fi אחרת.";
-        mountedView?.home?.updateJoinStatus(false, homeError);
+        homeErrorField = "form";
+        mountedView?.home?.updateJoinStatus(false, homeError, homeErrorField);
       }
     }, JOIN_TIMEOUT_MS);
 
@@ -1144,7 +1149,8 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         if (!ack.accepted) {
           teardownTransports();
           homeError = ack.reason || "ההצטרפות לחדר נדחתה";
-          mountedView?.home?.updateJoinStatus(false, homeError);
+          homeErrorField = "form";
+          mountedView?.home?.updateJoinStatus(false, homeError, homeErrorField);
           return;
         }
 
@@ -1187,7 +1193,8 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         if (screen === "home") {
           isJoining = false;
           homeError = message || "שגיאת חיבור לחדר";
-          mountedView?.home?.updateJoinStatus(false, homeError);
+          homeErrorField = "form";
+          mountedView?.home?.updateJoinStatus(false, homeError, homeErrorField);
         } else {
           showToast(message || "שגיאת תקשורת עם המארח");
         }
@@ -1302,6 +1309,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     peerStatus = "idle";
     isJoining = false;
     homeError = "";
+    homeErrorField = null;
     localPlayerId = null;
     previousRanks = new Map();
     syncScreenView();
@@ -1351,7 +1359,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     if (screen === "home" || !room) {
       const targetKey = "home";
       if (mountedView?.key === targetKey) {
-        mountedView.home?.updateJoinStatus(isJoining, homeError);
+        mountedView.home?.updateJoinStatus(isJoining, homeError, homeErrorField);
         return;
       }
       unmountCurrentView();
@@ -1371,6 +1379,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
           isDeepLinked,
           isJoining,
           errorMessage: homeError,
+          errorField: homeErrorField,
           resumeSession,
           dbCount: db.getCount(),
         },
