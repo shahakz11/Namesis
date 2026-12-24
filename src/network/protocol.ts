@@ -31,6 +31,23 @@ export function createDefaultFetch(): FetchLike | null {
   return (input: string, init?: RequestInit) => globalThis.fetch(input, init);
 }
 
+export async function postRelayJson(
+  relayFetch: FetchLike | null,
+  endpoint: string,
+  payload: Record<string, unknown>,
+): Promise<Response | null> {
+  if (!relayFetch) return null;
+  try {
+    return await relayFetch(endpoint, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  } catch {
+    return null;
+  }
+}
+
 /** Default TTL for localStorage room snapshots (6 hours, per docs/GAME_SPEC.md §6). */
 export const DEFAULT_LOCAL_ROOM_TTL_MS = 6 * 60 * 60 * 1000;
 
