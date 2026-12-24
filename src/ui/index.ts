@@ -9,12 +9,7 @@ export {
   buildNameInsightsBody,
   createWinnerInsightsCard,
 } from "./components/nameInsightsCard";
-export {
-  buildInviteUrl,
-  escapeHtml,
-  isLocalOrUnreachableOrigin,
-  safeHttpUrl,
-} from "./dom";
+export { escapeHtml } from "./dom";
 export {
   openExitConfirmModal,
   openHowToPlayModal,

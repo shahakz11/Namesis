@@ -8,13 +8,8 @@
 
 import { AlertTriangle, Copy, QrCode, Share2 } from "lucide";
 import QRCode from "qrcode";
-import {
-  buildInviteUrl,
-  copyToClipboard,
-  el,
-  icon,
-  isLocalOrUnreachableOrigin,
-} from "../dom";
+import { buildInviteUrl, isLocalhostUrl } from "@/network";
+import { copyToClipboard, el, icon } from "../dom";
 
 export interface InvitePanelIds {
   roomCode?: string;
@@ -113,7 +108,7 @@ export function createInvitePanel(options: InvitePanelOptions): InvitePanelHandl
     if (disposed) return;
 
     const inviteUrl = buildInviteUrl(baseUrl, roomCode);
-    const localWarn = isLocalOrUnreachableOrigin(baseUrl);
+    const localWarn = isLocalhostUrl(baseUrl);
     localOriginWarning.hidden = !localWarn;
 
     if (!inviteUrl) {
