@@ -1,3 +1,4 @@
+import QRCode from "qrcode";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NAMES_DB_COUNT } from "@/data/namesDb";
 import { createRoomState } from "@/engine";
@@ -21,6 +22,7 @@ import {
   mountNamesisApp,
   openExitConfirmModal,
   openHowToPlayModal,
+  openRoomInviteModal,
   safeHttpUrl,
 } from "./index";
 import type { NameInsights } from "../data/nameInsights";
@@ -1009,5 +1011,197 @@ describe("Winner Name Insights Card", () => {
 
     cleanup();
     vi.useRealTimers();
+  });
+
+  it("opens accessible mid-game invite modal from #btn-room-invite with QR, copy, share, and Escape focus restore", async () => {
+    vi.useFakeTimers();
+    const writeTextMock = vi.fn(async () => undefined);
+    const shareMock = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: writeTextMock },
+      configurable: true,
+    });
+    Object.defineProperty(navigator, "share", {
+      value: shareMock,
+      configurable: true,
+    });
+
+    const dispose = mountNamesisApp(root);
+
+    // Hidden on Home screen
+    const roomInviteBtn = root.querySelector<HTMLButtonElement>("#btn-room-invite");
+    expect(roomInviteBtn).not.toBeNull();
+    expect(roomInviteBtn?.tagName).toBe("BUTTON");
+    expect(roomInviteBtn?.type).toBe("button");
+    expect(roomInviteBtn?.className).toContain("min-h-[44px]");
+    expect(roomInviteBtn?.hidden).toBe(true);
+
+    // Enter a room via Solo Quick Play and advance into active Input round
+    root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")!.click();
+    expect(roomInviteBtn?.hidden).toBe(false);
+    expect(roomInviteBtn?.querySelector("svg")).not.toBeNull();
+
+    const roomCode = roomInviteBtn!.textContent?.trim() ?? "";
+    expect(roomCode.length).toBeGreaterThanOrEqual(4);
+    expect(roomInviteBtn?.getAttribute("aria-label")).toContain(roomCode);
+
+    root.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
+    vi.advanceTimersByTime(3200);
+
+    const guessInput = root.querySelector<HTMLInputElement>("#inp-guess");
+    expect(guessInput).not.toBeNull();
+
+    // Focus and click header room pill during active round
+    roomInviteBtn!.focus();
+    roomInviteBtn!.click();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const dialog = root.querySelector<HTMLElement>('#modal-room-invite[role="dialog"]');
+    expect(dialog).not.toBeNull();
+    expect(dialog?.getAttribute("aria-modal")).toBe("true");
+    expect(dialog?.getAttribute("aria-labelledby")).toBe("modal-room-invite-title");
+    expect(dialog?.querySelector("#modal-invite-room-code")?.textContent).toBe(roomCode);
+
+    const qrImg = dialog?.querySelector<HTMLImageElement>("#modal-invite-qr-img");
+    expect(qrImg).not.toBeNull();
+    expect(qrImg?.hidden).toBe(false);
+    expect(qrImg?.src).toContain("data:image/png;base64,MOCK_QR");
+
+    // Copy room code action
+    dialog?.querySelector<HTMLButtonElement>("#btn-modal-copy-code")?.click();
+    await Promise.resolve();
+    expect(writeTextMock).toHaveBeenCalledWith(roomCode);
+
+    // Copy invite link action
+    dialog?.querySelector<HTMLButtonElement>("#btn-modal-copy-invite")?.click();
+    await Promise.resolve();
+    expect(writeTextMock).toHaveBeenCalledWith(expect.stringContaining(`?room=${roomCode}`));
+
+    // Share action
+    dialog?.querySelector<HTMLButtonElement>("#btn-modal-share-invite")?.click();
+    await Promise.resolve();
+    expect(shareMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: expect.stringContaining(roomCode),
+        url: expect.stringContaining(`?room=${roomCode}`),
+      }),
+    );
+
+    // Escape closes dialog, restores focus to #btn-room-invite, and keeps #inp-guess intact
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(root.querySelector("#modal-room-invite")).toBeNull();
+    expect(document.activeElement).toBe(roomInviteBtn);
+    expect(root.querySelector("#inp-guess")).toBe(guessInput);
+
+    dispose();
+    vi.useRealTimers();
+  });
+
+  it("closes invite modal on room exit and ignores stale pending QRCode.toDataURL resolution", async () => {
+    let resolvePendingQr!: (url: string) => void;
+    const qrMock = vi.mocked(QRCode.toDataURL);
+    qrMock.mockImplementationOnce(
+      () =>
+        new Promise<string>((resolve) => {
+          resolvePendingQr = resolve;
+        }) as unknown as Promise<void>,
+    );
+
+    type ClientCbs = Parameters<typeof createClientTransport>[0];
+    let capturedCallbacks: ClientCbs | null = null;
+    vi.mocked(createClientTransport).mockImplementationOnce((cbs) => {
+      capturedCallbacks = cbs;
+      return {
+        get status() {
+          return "ready" as const;
+        },
+        get isLocalTab() {
+          return false;
+        },
+        connect: vi.fn(),
+        submitGuess: vi.fn(() => true),
+        leave: vi.fn(),
+        dispose: vi.fn(),
+      };
+    });
+
+    const cleanup = mountNamesisApp(root);
+
+    // Join as non-host player into an active input round
+    const codeInput = root.querySelector<HTMLInputElement>("#inp-room")!;
+    const nickInput = root.querySelector<HTMLInputElement>("#inp-nick")!;
+    codeInput.value = "LATE9";
+    nickInput.value = "דני";
+    codeInput.closest("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+
+    const activeRoom = createRoomState("LATE9", { hostPlays: false });
+    activeRoom.phase = "input";
+    activeRoom.players["p_dani"] = makePlayer({ id: "p_dani", nickname: "דני" });
+    capturedCallbacks!.onJoinAck({
+      type: "JOIN_ACK",
+      accepted: true,
+      playerId: "p_dani",
+      assignedNickname: "דני",
+      room: activeRoom,
+    });
+
+    // Open invite modal while QRCode.toDataURL is still pending
+    root.querySelector<HTMLButtonElement>("#btn-room-invite")!.click();
+    const qrImg = root.querySelector<HTMLImageElement>("#modal-invite-qr-img")!;
+    expect(root.querySelector("#modal-room-invite")).not.toBeNull();
+    expect(qrImg.hidden).toBe(true);
+
+    // Kicked from room -> leaveToHome must close the invite modal
+    capturedCallbacks!.onKicked("החדר נסגר");
+    expect(root.querySelector("#modal-room-invite")).toBeNull();
+
+    // Resolving the stale QR promise after modal close must be safely ignored
+    resolvePendingQr("data:image/png;base64,STALE_QR");
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(qrImg.src).toBe("");
+    expect(qrImg.hidden).toBe(true);
+
+    cleanup();
+  });
+
+  it("shows fallback QR placeholder for empty baseUrl and localhost warning for localhost baseUrl in openRoomInviteModal", async () => {
+    const onNotify = vi.fn();
+
+    // Empty baseUrl -> fallback placeholder visible, QR image hidden
+    const emptyModal = openRoomInviteModal(root, {
+      roomCode: "EMPT1",
+      baseUrl: "",
+      onNotify,
+    });
+    expect(root.querySelector<HTMLImageElement>("#modal-invite-qr-img")?.hidden).toBe(true);
+    expect(root.querySelector<HTMLElement>("#modal-invite-qr-placeholder")?.hidden).toBe(false);
+    expect(root.querySelector<HTMLElement>("#modal-invite-local-warning")?.hidden).toBe(false);
+    emptyModal.close();
+
+    // Localhost baseUrl -> localhost warning visible, QR still generated
+    const localModal = openRoomInviteModal(root, {
+      roomCode: "LOCL1",
+      baseUrl: "http://localhost:5173/",
+      onNotify,
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(root.querySelector<HTMLElement>("#modal-invite-local-warning")?.hidden).toBe(false);
+    expect(root.querySelector<HTMLImageElement>("#modal-invite-qr-img")?.hidden).toBe(false);
+    localModal.close();
+
+    // Public HTTPS baseUrl -> localhost warning hidden, QR visible
+    const prodModal = openRoomInviteModal(root, {
+      roomCode: "PROD1",
+      baseUrl: "https://namesis.app/",
+      onNotify,
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(root.querySelector<HTMLElement>("#modal-invite-local-warning")?.hidden).toBe(true);
+    expect(root.querySelector<HTMLImageElement>("#modal-invite-qr-img")?.hidden).toBe(false);
+    prodModal.close();
   });
 });
