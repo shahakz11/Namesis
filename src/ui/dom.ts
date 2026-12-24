@@ -1,5 +1,5 @@
 /**
- * Safe DOM creation helpers, XSS escaping, bundled Lucide icons, URL validation,
+ * Safe DOM creation helpers, XSS escaping, bundled Lucide icons,
  * and reduced-motion-aware confetti utilities.
  */
 
@@ -151,81 +151,6 @@ export function isReducedMotion(): boolean {
       window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   } catch {
     return false;
-  }
-}
-
-/**
- * Strictly validates that a URL uses http:// or https:// and strips any hash/query
- * so it is safe to embed in QR codes and invite links (blocks `javascript:` URIs).
- */
-export function safeHttpUrl(raw: string): string | null {
-  const trimmed = String(raw || "").trim();
-  if (!trimmed) return null;
-  try {
-    const parsed = new URL(trimmed);
-    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-      return null;
-    }
-    parsed.hash = "";
-    parsed.search = "";
-    return parsed.toString().replace(/\/+$/, parsed.pathname === "/" ? "/" : "");
-  } catch {
-    return null;
-  }
-}
-
-/**
- * Returns the current page's clean origin + pathname (without query or #hash),
- * or empty string if running from a non-HTTP origin (e.g. `file://`).
- */
-export function detectDefaultBaseUrl(): string {
-  try {
-    const loc = window.location;
-    if (!loc || (loc.protocol !== "http:" && loc.protocol !== "https:")) {
-      return "";
-    }
-    const cleanPath = loc.pathname || "/";
-    return `${loc.origin}${cleanPath}`;
-  } catch {
-    return "";
-  }
-}
-
-/**
- * Detects whether a URL points to localhost / private loopback / non-HTTP origin
- * where external mobile phones on Wi-Fi cannot reach it via QR code.
- */
-export function isLocalOrUnreachableOrigin(url: string): boolean {
-  if (!url) return true;
-  try {
-    const parsed = new URL(url);
-    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return true;
-    const host = parsed.hostname.toLowerCase();
-    return (
-      host === "localhost" ||
-      host === "127.0.0.1" ||
-      host === "0.0.0.0" ||
-      host === "[::1]" ||
-      host.endsWith(".local")
-    );
-  } catch {
-    return true;
-  }
-}
-
-/**
- * Builds an invite URL encoding `?room=CODE` cleanly without preserving `#hash`.
- */
-export function buildInviteUrl(baseUrl: string, roomCode: string): string {
-  const safeBase = safeHttpUrl(baseUrl);
-  if (!safeBase) return "";
-  try {
-    const url = new URL(safeBase);
-    url.searchParams.set("room", roomCode);
-    url.hash = "";
-    return url.toString();
-  } catch {
-    return "";
   }
 }
 
