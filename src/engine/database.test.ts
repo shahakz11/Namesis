@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { NAMES_DB, NAMES_DB_COUNT } from "@/data/namesDb";
 import {
   createNameDatabase,
   extractRecordCount,
@@ -6,6 +7,7 @@ import {
   parseCsvLine,
   parseCustomDbFile,
 } from "./database";
+import { normalizeHebrewName } from "./normalize";
 
 describe("database", () => {
   afterEach(() => {
@@ -55,6 +57,65 @@ describe("database", () => {
       expect(talia.canonical).toBe("טליה");
       expect(talYah.canonical).toBe("טל-יה");
       expect(talia.count).not.toBe(talYah.count);
+    });
+
+    it("guarantees all bundled NAMES_DB keys are canonical with positive integer counts", () => {
+      const entries = Object.entries(NAMES_DB);
+      expect(entries.length).toBe(NAMES_DB_COUNT);
+      for (const [key, count] of entries) {
+        expect(normalizeHebrewName(key)).toBe(key);
+        expect(Number.isInteger(count) && count > 0).toBe(true);
+      }
+
+      const db = createNameDatabase();
+      expect(db.getCount()).toBe(NAMES_DB_COUNT);
+      expect(Object.isFrozen(db.getAllKeys())).toBe(true);
+      expect(db.getAllKeys().length).toBe(NAMES_DB_COUNT);
+    });
+
+    it("builds fuzzyIndex lazily and resolves final-letter and remote entries", async () => {
+      const fetchMock = vi.fn().mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          result: {
+            records: [{ שם: "פלונים", 'סה"כ': "42" }],
+          },
+        }),
+      });
+      vi.stubGlobal("fetch", fetchMock);
+
+      const db = createNameDatabase({ "בן ציון": 500 });
+
+      // Exact lookup succeeds without needing fuzzy match
+      expect(db.lookup("בן ציון")).toMatchObject({
+        found: true,
+        canonical: "בן ציון",
+        count: 500,
+        source: "local_db",
+      });
+
+      // Space <-> hyphen + final-letter lookup triggers lazy fuzzyIndex
+      expect(db.lookup("בן-ציונ")).toEqual({
+        found: true,
+        canonical: "בן ציון",
+        count: 500,
+        source: "local_db",
+      });
+
+      // Remote entry fetched via fallback is also resolvable via final-letter fuzzy lookup
+      const remote = await db.lookupWithFallback("פלונים");
+      expect(remote).toEqual({
+        found: true,
+        canonical: "פלונים",
+        count: 42,
+        source: "data_gov_il",
+      });
+      expect(db.lookup("פלונימ")).toEqual({
+        found: true,
+        canonical: "פלונים",
+        count: 42,
+        source: "data_gov_il",
+      });
     });
   });
 
@@ -235,6 +296,57 @@ describe("database", () => {
         source: "local_db",
       });
       expect(db.lookup("זבולון").found).toBe(false);
+    });
+
+    it("invalidates exactIndex, lazy fuzzyIndex, and frozen getAllKeys() on bundled NAMES_DB overlays", () => {
+      const db = createNameDatabase();
+      const initialKeys = db.getAllKeys();
+      expect(Object.isFrozen(initialKeys)).toBe(true);
+
+      // Prime lazy fuzzyIndex before applying custom entries
+      expect(db.lookup("אברהמ")).toEqual({
+        found: true,
+        canonical: "אברהם",
+        count: 70978,
+        source: "local_db",
+      });
+
+      db.loadCustomEntries({ אברהם: 123, שםחדשייחודי: 7 });
+      const customKeys = db.getAllKeys();
+      expect(customKeys).not.toBe(initialKeys);
+      expect(Object.isFrozen(customKeys)).toBe(true);
+      expect(db.getCount()).toBe(NAMES_DB_COUNT + 1);
+      expect(db.lookup("אברהם")).toEqual({
+        found: true,
+        canonical: "אברהם",
+        count: 123,
+        source: "custom_db",
+      });
+      expect(db.lookup("אברהמ")).toEqual({
+        found: true,
+        canonical: "אברהם",
+        count: 123,
+        source: "custom_db",
+      });
+      expect(db.lookup("שםחדשייחודי")).toEqual({
+        found: true,
+        canonical: "שםחדשייחודי",
+        count: 7,
+        source: "custom_db",
+      });
+
+      db.resetCustomDb();
+      const resetKeys = db.getAllKeys();
+      expect(resetKeys).not.toBe(customKeys);
+      expect(Object.isFrozen(resetKeys)).toBe(true);
+      expect(db.getCount()).toBe(NAMES_DB_COUNT);
+      expect(db.lookup("אברהמ")).toEqual({
+        found: true,
+        canonical: "אברהם",
+        count: 70978,
+        source: "local_db",
+      });
+      expect(db.lookup("שםחדשייחודי").found).toBe(false);
     });
 
     it("enforces the 5 MB file size limit", () => {

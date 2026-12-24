@@ -11,6 +11,7 @@
 
 import { ArrowRight, HelpCircle, Volume2, VolumeX } from "lucide";
 import { createSoundController } from "@/audio";
+import { NAMES_DB_COUNT } from "@/data/namesDb";
 import {
   areAllActiveSubmitted,
   computeBotDelayMs,
@@ -26,12 +27,15 @@ import {
   sanitizeRoomForPeer,
   scoreRound,
   selectNextConstraint,
+  type NameDatabase,
 } from "@/engine";
 import {
-  cleanupStaleLocalRooms,
+  buildInviteUrl,
   clearPlayerSession,
   createClientTransport,
   createHostTransport,
+  detectSafeBaseUrl,
+  extractRoomCodeFromUrl,
   loadPlayerSession,
   savePlayerSession,
   type ClientTransport,
@@ -51,8 +55,6 @@ import {
   type RoundResult,
 } from "@/types";
 import {
-  buildInviteUrl,
-  detectDefaultBaseUrl,
   el,
   icon,
 } from "./dom";
@@ -95,20 +97,6 @@ function generatePlayerId(): string {
   return `p_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
 }
 
-function getInitialRoomCodeFromUrl(): string {
-  try {
-    const params = new URLSearchParams(window.location.search);
-    const raw = (params.get("room") ?? "").trim();
-    if (!/^[A-Za-z0-9]{4,6}$/.test(raw)) {
-      return "";
-    }
-    const clean = sanitizeRoomCode(raw);
-    return isValidRoomCode(clean) ? clean : "";
-  } catch {
-    return "";
-  }
-}
-
 function updateUrlRoomParam(roomCode: string | null): void {
   try {
     const url = new URL(window.location.href);
@@ -126,9 +114,14 @@ function updateUrlRoomParam(roomCode: string | null): void {
 
 export function mountNamesisApp(root: HTMLElement): () => void {
   root.replaceChildren();
-  cleanupStaleLocalRooms();
 
-  const db = createNameDatabase();
+  let db: NameDatabase | null = null;
+  const getDb = (): NameDatabase => {
+    if (!db) {
+      db = createNameDatabase();
+    }
+    return db;
+  };
   const sound = createSoundController();
 
   // Application State
@@ -138,14 +131,14 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   let localPlayerId: string | null = null;
   let hostNickname = "מארח";
   let peerStatus: PeerStatus = "idle";
-  const publicBaseUrl = detectDefaultBaseUrl();
+  const publicBaseUrl = detectSafeBaseUrl() ?? "";
   let isJoining = false;
   let homeError = "";
   let hostDisconnected = false;
   let previousRanks = new Map<string, number>();
 
   // Deep-link & saved session hints
-  const urlRoomCode = getInitialRoomCodeFromUrl();
+  const urlRoomCode = extractRoomCodeFromUrl(window.location.search) ?? "";
   const savedSession = loadPlayerSession();
   let initialRoomCode = urlRoomCode || (savedSession ? sanitizeRoomCode(savedSession.roomCode) : "");
   let initialNickname = savedSession?.nickname ?? "";
@@ -554,7 +547,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       const guess = pickBotGuess(
         room.constraint,
         bot.botDifficulty ?? room.settings.botDifficulty,
-        db,
+        getDb(),
         alreadyPicked,
       );
       alreadyPicked.add(normalizeHebrewName(guess));
@@ -728,7 +721,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
 
     let results: RoundResult[] = [];
     try {
-      results = await scoreRound(activePlayers, submissions, room.constraint, db);
+      results = await scoreRound(activePlayers, submissions, room.constraint, getDb());
     } catch {
       results = [];
     }
@@ -1372,7 +1365,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
           isJoining,
           errorMessage: homeError,
           resumeSession,
-          dbCount: db.getCount(),
+          dbCount: db ? db.getCount() : NAMES_DB_COUNT,
         },
         {
           onSoloQuickPlay: (nick) => createHostSession({ soloMode: true, initialNick: nick }),
