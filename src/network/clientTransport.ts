@@ -142,6 +142,7 @@ export function createClientTransport(
   let relayPollTimer: ReturnType<typeof setInterval> | null = null;
   let relayPollInFlight = false;
   let relayConsecutiveErrors = 0;
+  let lastAutoRejoinAt = 0;
 
   let probeTimer: ReturnType<typeof setTimeout> | null = null;
   let connectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -440,6 +441,21 @@ export function createClientTransport(
         }
         lastSyncVersion = raw.room.version;
         lastSyncUpdatedAt = raw.room.updatedAt;
+        const selfPlayer = raw.room.players[playerId];
+        if (
+          relayMode &&
+          hasJoinedOnce &&
+          selfPlayer &&
+          !selfPlayer.connected &&
+          Date.now() - lastAutoRejoinAt > 2000
+        ) {
+          lastAutoRejoinAt = Date.now();
+          sendClientMessage(
+            nickname
+              ? { type: "REJOIN", playerId, nickname }
+              : { type: "REJOIN", playerId },
+          );
+        }
         callbacks.onRoomSync(raw.room, raw.serverNow);
         return;
       }
