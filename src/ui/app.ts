@@ -163,7 +163,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   let joinTimeoutHandle: number | null = null;
   let toastTimeoutHandle: number | null = null;
   let activeModal: ModalHandle | null = null;
-  let reconnectOverlayEl: HTMLElement | null = null;
+  let reconnectOverlay: ModalHandle | null = null;
   let mountedView: MountedView | null = null;
   let disposed = false;
 
@@ -330,6 +330,9 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   const onGlobalKeyDown = (ev: KeyboardEvent): void => {
     sound.unlock();
     if (ev.key === "m" || ev.key === "M" || ev.key === "צ") {
+      if (activeModal || reconnectOverlay || modalRoot.querySelector("dialog[open]")) {
+        return;
+      }
       const target = ev.target as HTMLElement | null;
       const tag = target?.tagName?.toLowerCase();
       if (tag === "input" || tag === "textarea" || tag === "select" || target?.isContentEditable) {
@@ -386,14 +389,14 @@ export function mountNamesisApp(root: HTMLElement): () => void {
 
   const setReconnectOverlayVisible = (visible: boolean): void => {
     hostDisconnected = visible;
-    if (visible && !reconnectOverlayEl) {
-      reconnectOverlayEl = createHostReconnectingOverlay(() => {
+    if (visible && !reconnectOverlay) {
+      reconnectOverlay = createHostReconnectingOverlay(modalRoot, () => {
         leaveToHome();
       });
-      modalRoot.appendChild(reconnectOverlayEl);
-    } else if (!visible && reconnectOverlayEl) {
-      reconnectOverlayEl.remove();
-      reconnectOverlayEl = null;
+    } else if (!visible && reconnectOverlay) {
+      const handle = reconnectOverlay;
+      reconnectOverlay = null;
+      handle.close();
     }
   };
 

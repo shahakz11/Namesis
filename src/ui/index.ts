@@ -15,7 +15,11 @@ export {
   isLocalOrUnreachableOrigin,
   safeHttpUrl,
 } from "./dom";
-export { openExitConfirmModal, openHowToPlayModal } from "./modals";
+export {
+  createHostReconnectingOverlay,
+  openExitConfirmModal,
+  openHowToPlayModal,
+} from "./modals";
 export { createCountdownScreen } from "./screens/countdown";
 export { createHomeScreen } from "./screens/home";
 export { createInputScreen } from "./screens/input";
