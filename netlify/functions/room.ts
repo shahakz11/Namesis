@@ -308,6 +308,34 @@ async function touchPresence(
   await store.set(key, JSON.stringify(entry));
 }
 
+type HostRoomAuthResult =
+  | { ok: true; meta: RoomMeta }
+  | { ok: false; response: Response };
+
+async function loadAuthorizedHostRoom(
+  store: BlobStoreLike,
+  code: string,
+  hostToken: unknown,
+  missingResponse?: () => Response,
+): Promise<HostRoomAuthResult> {
+  const meta = await loadRoomMeta(store, code);
+  if (!meta) {
+    return {
+      ok: false,
+      response: missingResponse
+        ? missingResponse()
+        : jsonResponse({ ok: false, error: "ROOM_NOT_FOUND" }, 404),
+    };
+  }
+  if (!isNonEmptyString(hostToken) || meta.hostToken !== hostToken) {
+    return {
+      ok: false,
+      response: jsonResponse({ ok: false, error: "FORBIDDEN" }, 403),
+    };
+  }
+  return { ok: true, meta };
+}
+
 export default async function handler(req: Request, _context?: Context): Promise<Response> {
   if (req.method === "OPTIONS") {
     return new Response(null, {
@@ -387,13 +415,9 @@ export default async function handler(req: Request, _context?: Context): Promise
           : 0;
       const ackIds = extractAckIds(body["ackIds"]);
 
-      const meta = await loadRoomMeta(store, code);
-      if (!meta) {
-        return jsonResponse({ ok: false, error: "ROOM_NOT_FOUND" }, 404);
-      }
-      if (!isNonEmptyString(hostToken) || meta.hostToken !== hostToken) {
-        return jsonResponse({ ok: false, error: "FORBIDDEN" }, 403);
-      }
+      const auth = await loadAuthorizedHostRoom(store, code, hostToken);
+      if (!auth.ok) return auth.response;
+      const { meta } = auth;
 
       if (ackIds.length > 0) {
         await Promise.all(ackIds.map((id) => store.delete(inboxItemKey(code, id))));
@@ -469,13 +493,8 @@ export default async function handler(req: Request, _context?: Context): Promise
         return jsonResponse({ ok: false, error: "INVALID_PAYLOAD" }, 400);
       }
 
-      const meta = await loadRoomMeta(store, code);
-      if (!meta) {
-        return jsonResponse({ ok: false, error: "ROOM_NOT_FOUND" }, 404);
-      }
-      if (!isNonEmptyString(hostToken) || meta.hostToken !== hostToken) {
-        return jsonResponse({ ok: false, error: "FORBIDDEN" }, 403);
-      }
+      const auth = await loadAuthorizedHostRoom(store, code, hostToken);
+      if (!auth.ok) return auth.response;
 
       const now = Date.now();
       const { id, seq } = createSortableMessageMeta(now);
@@ -499,13 +518,8 @@ export default async function handler(req: Request, _context?: Context): Promise
           : Date.now();
       const perPlayerRooms = body["perPlayerRooms"];
 
-      const meta = await loadRoomMeta(store, code);
-      if (!meta) {
-        return jsonResponse({ ok: false, error: "ROOM_NOT_FOUND" }, 404);
-      }
-      if (!isNonEmptyString(hostToken) || meta.hostToken !== hostToken) {
-        return jsonResponse({ ok: false, error: "FORBIDDEN" }, 403);
-      }
+      const auth = await loadAuthorizedHostRoom(store, code, hostToken);
+      if (!auth.ok) return auth.response;
 
       const writes: Array<Promise<BlobWriteResult>> = [];
 
@@ -528,13 +542,10 @@ export default async function handler(req: Request, _context?: Context): Promise
 
     case "host_close": {
       const hostToken = body["hostToken"];
-      const meta = await loadRoomMeta(store, code);
-      if (!meta) {
-        return jsonResponse({ ok: true });
-      }
-      if (!isNonEmptyString(hostToken) || meta.hostToken !== hostToken) {
-        return jsonResponse({ ok: false, error: "FORBIDDEN" }, 403);
-      }
+      const auth = await loadAuthorizedHostRoom(store, code, hostToken, () =>
+        jsonResponse({ ok: true }),
+      );
+      if (!auth.ok) return auth.response;
       await deleteRoomKeys(store, code);
       return jsonResponse({ ok: true });
     }
