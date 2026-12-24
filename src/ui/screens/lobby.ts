@@ -25,6 +25,7 @@ import {
   X,
 } from "lucide";
 import QRCode from "qrcode";
+import { buildInviteUrl, isLocalhostUrl } from "@/network";
 import type {
   AppRole,
   BotDifficulty,
@@ -36,11 +37,9 @@ import type {
   RoundsCount,
 } from "@/types";
 import {
-  buildInviteUrl,
   copyToClipboard,
   el,
   icon,
-  isLocalOrUnreachableOrigin,
 } from "../dom";
 
 export interface LobbyCallbacks {
@@ -199,7 +198,7 @@ export function createLobbyScreen(
 
   const refreshQr = (roomCode: string, baseUrl: string): void => {
     const inviteUrl = buildInviteUrl(baseUrl, roomCode);
-    const localWarn = isLocalOrUnreachableOrigin(baseUrl);
+    const localWarn = isLocalhostUrl(baseUrl);
     localOriginWarning.hidden = !localWarn;
 
     if (!inviteUrl) {

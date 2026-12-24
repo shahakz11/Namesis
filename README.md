@@ -41,7 +41,7 @@
 
 ## Local Development
 
-Requires **Node.js 18+**.
+Requires **Node.js 22 LTS** (`>=22.12.0`).
 
 ```bash
 # 1. Install dependencies
