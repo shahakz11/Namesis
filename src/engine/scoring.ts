@@ -1,5 +1,5 @@
 /**
- * Round scoring, competition ranking (1, 1, 3, 4), ultra-rare bonus (+15),
+ * Round scoring, competition ranking (1, 1, 3, 4), uniqueness bonus (+20 for < 15 people),
  * rarity tiers/meters, leaderboard & podium tie-breakers, and WhatsApp share summary.
  */
 
@@ -20,8 +20,8 @@ import { matchesConstraint } from "./constraints";
 import type { NameDatabase } from "./database";
 import { isValidHebrewName, normalizeHebrewName, unifyFinalLetters } from "./normalize";
 
-export const ULTRA_RARE_THRESHOLD = 100;
-export const ULTRA_RARE_BONUS_POINTS = 15;
+export const ULTRA_RARE_THRESHOLD = 15;
+export const ULTRA_RARE_BONUS_POINTS = 20;
 
 const RANK_BASE_POINTS: readonly [number, number, number, number] = [100, 70, 50, 25];
 
@@ -84,7 +84,7 @@ const STATUS_SORT_ORDER: Readonly<Record<SubmissionStatus, number>> = {
  * - Never triggers `data.gov.il` network lookup when constraint fails first.
  * - Detects duplicates using final-letter-unified canonical keys (`אברהמ` === `אברהם`).
  * - Applies standard competition ranking (`1, 1, 3, 4`) for population count ties.
- * - Awards `+15` Ultra-Rare Bonus (`rarityBonus`) for valid unique names with `count < 100`.
+ * - Awards `+20` Uniqueness Bonus (`rarityBonus`) for valid unique names with `count > 0 && count < 15`.
  */
 export async function scoreRound(
   players: readonly Player[],
@@ -239,7 +239,8 @@ export async function scoreRound(
     if (item.status === "valid") {
       const rank = rankByPlayerId.get(item.player.id) ?? validItems.length;
       const basePoints = basePointsForRank(rank);
-      const rarityBonus = item.count < ULTRA_RARE_THRESHOLD ? ULTRA_RARE_BONUS_POINTS : 0;
+      const rarityBonus =
+        item.count > 0 && item.count < ULTRA_RARE_THRESHOLD ? ULTRA_RARE_BONUS_POINTS : 0;
       return {
         playerId: item.player.id,
         nickname: item.player.nickname,

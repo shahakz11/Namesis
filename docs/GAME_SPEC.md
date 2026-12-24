@@ -123,7 +123,7 @@ HOME ──► LOBBY ──► COUNTDOWN (3s) ──► INPUT (20/30/45s) ──
   - Results are sorted for **dramatic reveal order** (while rendered into their final ranked positions or revealed card-by-card):
     1. **Beat 1 (0–600ms):** Disqualified / No Submission / Duplicate callouts appear with distinct visual flair. If duplicates occurred, display a highlighted **Duplicate Callout Banner** (`💥 טלפתיה! יעל ותומר בחרו שניהם ב״אורי״ ונפסלו!`) with `duplicate_buzzer` SFX.
     2. **Beat 2 (staggered 350ms per card):** Valid submissions reveal from **most common → rarest** (highest population count to lowest), building suspense toward #1.
-    3. **Beat 3 (Winner):** Rank #1 card highlights with golden glow, `rare_hit` fanfare SFX (and mini confetti burst if `< 100` "יהלום נדיר 💎").
+    3. **Beat 3 (Winner):** Rank #1 card highlights with golden glow, `rare_hit` fanfare SFX (and mini confetti burst if `< 15` "בונוס ייחודיות 💎").
     4. **Skip / Instant Reveal:** Clicking anywhere on the reveal area or pressing a subtle `הצג הכל מיד` button (or having `prefers-reduced-motion: reduce`) reveals all cards immediately.
 - **Per-Player Result Card:**
   - Player nickname + rank medal/number (`🥇 מקום 1`, `🥈 מקום 2`, `🥉 מקום 3`, or status pill).
@@ -132,7 +132,7 @@ HOME ──► LOBBY ──► COUNTDOWN (3s) ──► INPUT (20/30/45s) ──
     - Exact Hebrew formatted count: `42 אנשים בישראל` (`count.toLocaleString("he-IL")`).
     - Rarity Tier badge (see Section 5.6).
     - Visual logarithmic rarity meter (rarer = fuller golden/violet bar; mainstream = short slate/rose bar).
-  - **Points Breakdown (`dir="ltr"`):** `+100` (or `+115` with `+15 💎` tooltip/pill for `< 100` ultra-rare bonus), `0` (never `+0`) in rose/slate if disqualified.
+  - **Points Breakdown (`dir="ltr"`):** `+100` (or `+120` with `+20 💎` tooltip/pill for `< 15` uniqueness bonus), `0` (never `+0`) in rose/slate if disqualified.
   - **Streak Badge:** `🔥 רצף x2` when a player wins Rank 1 in 2+ consecutive rounds.
 - **Cumulative Leaderboard:**
   - Clean sorted standings below results showing rank movement (`▲` / `▼` / `—`), total score, and host badge.
@@ -369,10 +369,10 @@ Among remaining `status === "valid"` items, sort ascending by `count` (`a.count 
   - `rank === 2`: **70 pts**
   - `rank === 3`: **50 pts**
   - `rank >= 4`: **25 pts**
-- **Ultra-Rare Bonus (`יהלום נדיר 💎`):**
-  - If `status === "valid"` and `count < 100`: **`rarityBonus = +15 pts`** (otherwise `0`).
+- **Uniqueness Bonus (`בונוס ייחודיות 💎`):**
+  - If `status === "valid"` and `count > 0 && count < 15`: **`rarityBonus = +20 pts`** (otherwise `0`).
   - `points = basePoints + rarityBonus`.
-  - *(Example: Two players tie for #1 with two different rare names both having `count = 42` → both get `rank: 1`, `basePoints: 100`, `rarityBonus: 15`, `points: 115`. The next rarest valid player gets `rank: 3`, `basePoints: 50`.)*
+  - *(Example: Two players tie for #1 with two different rare names both having `count = 12` → both get `rank: 1`, `basePoints: 100`, `rarityBonus: 20`, `points: 120`. The next rarest valid player gets `rank: 3`, `basePoints: 50`.)*
 - **Streak Tracking (Cosmetic Badge Only — No Snowballing Points):**
   - If `rank === 1`, increment `player.winStreak += 1`; else reset `player.winStreak = 0`.
   - Track `player.validRounds += 1` if `status === "valid"`.
@@ -444,11 +444,11 @@ Accessible via a persistent button on **Home** and **Lobby** (and room header):
   1. **פותחים חדר ומצטרפים:** המארח פותח חדר ומציג קוד QR (או שמשחקים לבד נגד בוטים חכמים).
   2. **חושבים על שם נדיר:** בכל סיבוב מקבלים אילוץ ובוחרים שם פרטי ישראלי אמיתי שיש לכמה שפחות אנשים בארץ.
   3. **נזהרים מכפילויות:** בחרתם אותו שם כמו שחקן אחר? שניכם נפסלים בסיבוב הזה! 💥
-  4. **אוספים נקודות ויהלומים:** השם הכי נדיר מקבל **100 נק׳**, מקום שני **70**, שלישי **50**, וכל שם תקף **25**. שם עם פחות מ-100 אנשים בארץ מזכה בבונוס **+15 💎**!
+  4. **אוספים נקודות ויהלומים:** השם הכי נדיר מקבל **100 נק׳**, מקום שני **70**, שלישי **50**, וכל שם תקף **25**. שם עם פחות מ-15 אנשים בישראל מזכה בבונוס ייחודיות **+20 💎**!
 - **Concrete Example Strip:**
   - `דוד` — 94,200 אנשים (נפוץ מדי 😅)
   - `עתליה` — 885 אנשים (בחירה מעולה ✨)
-  - `אחיתופל` — 9 אנשים (יהלום אגדי 💎 +15)
+  - `אחיתופל` — 9 אנשים (בונוס ייחודיות 💎 +20)
 - **Modal Accessibility:** `role="dialog"`, `aria-modal="true"`, `aria-labelledby`, closes on `Escape`, backdrop click, or `×` button (`>=44px`), restores focus to trigger on close.
 
 ### 7.3 Keyboard Shortcuts & Input Ergonomics

@@ -33,7 +33,7 @@
    - **2nd rarest:** `70` pts
    - **3rd rarest:** `50` pts
    - **4th+ valid name:** `25` pts
-   - **Ultra-Rare Bonus (`< 100` people in Israel):** `+15 💎` pts
+   - **Uniqueness Bonus (`< 15` people in Israel):** `+20 💎` pts
    - **Duplicate name, not in registry, wrong constraint, or no submission:** `0` pts
 6. **Podium & Highlights:** Celebrate the top 3 on the confetti podium alongside the **Rarest Name 💎**, **Most Common Blunder 😅**, and **Most Consistent 🎯** awards, then share the WhatsApp-ready summary or play again instantly in the same room.
 

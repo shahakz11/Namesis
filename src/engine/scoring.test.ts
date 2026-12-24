@@ -81,11 +81,11 @@ describe("scoring", () => {
   });
 
   describe("scoreRound", () => {
-    it("applies competition ranking (1, 1, 3, 4), base points [100, 70, 50, 25], and +15 ultra-rare bonus (<100)", async () => {
+    it("applies competition ranking (1, 1, 3, 4), base points [100, 70, 50, 25], and +20 uniqueness bonus (<15)", async () => {
       const db = createNameDatabase({
-        אחיתופל: 42,
-        אלישבע: 42,
-        אליעזר: 100, // exactly 100 -> NO ultra-rare bonus
+        אחיתופל: 14, // < 15 -> +20 uniqueness bonus
+        אלישבע: 14, // < 15 -> +20 uniqueness bonus
+        אליעזר: 15, // exactly 15 -> NO uniqueness bonus
         אברהם: 5000,
         אורי: 46500,
       });
@@ -109,32 +109,32 @@ describe("scoring", () => {
       const results = await scoreRound(players, subs, "starts_alef", db);
       const byId = new Map(results.map((r) => [r.playerId, r]));
 
-      // Two-way tie for #1 at count 42 -> both rank 1, 100 + 15 = 115
+      // Two-way tie for #1 at count 14 -> both rank 1, 100 + 20 = 120
       expect(byId.get("p1")).toMatchObject({
         status: "valid",
         rank: 1,
         basePoints: 100,
-        rarityBonus: 15,
-        points: 115,
+        rarityBonus: 20,
+        points: 120,
         rarityTier: "legendary",
       });
       expect(byId.get("p2")).toMatchObject({
         status: "valid",
         rank: 1,
         basePoints: 100,
-        rarityBonus: 15,
-        points: 115,
+        rarityBonus: 20,
+        points: 120,
         rarityTier: "legendary",
       });
 
-      // Competition ranking skips rank 2 -> p3 gets rank 3 (50 pts, no bonus at count 100)
+      // Competition ranking skips rank 2 -> p3 gets rank 3 (50 pts, no bonus at count 15)
       expect(byId.get("p3")).toMatchObject({
         status: "valid",
         rank: 3,
         basePoints: 50,
         rarityBonus: 0,
         points: 50,
-        rarityTier: "very_rare",
+        rarityTier: "legendary",
       });
 
       // Rank 4 and 5 both get 25 base points
@@ -151,6 +151,56 @@ describe("scoring", () => {
         basePoints: 25,
         rarityBonus: 0,
         points: 25,
+      });
+    });
+
+    it("awards +20 uniqueness bonus strictly for valid unique count < 15 (14 -> +20, 15 -> 0, duplicate count 10 -> 0)", async () => {
+      const db = createNameDatabase({
+        אחיתופל: 14,
+        אליעזר: 15,
+        אבנר: 10,
+      });
+
+      const players = [
+        makePlayer({ id: "p1", nickname: "יעל" }),
+        makePlayer({ id: "p2", nickname: "תומר" }),
+        makePlayer({ id: "p3", nickname: "דנה" }),
+        makePlayer({ id: "p4", nickname: "איתי" }),
+      ];
+
+      const subs: Record<string, Submission> = {
+        p1: makeSub("p1", "אחיתופל", 100),
+        p2: makeSub("p2", "אליעזר", 200),
+        p3: makeSub("p3", "אבנר", 300),
+        p4: makeSub("p4", "אבנר", 400), // duplicate with count 10
+      };
+
+      const results = await scoreRound(players, subs, "starts_alef", db);
+      const byId = new Map(results.map((r) => [r.playerId, r]));
+
+      expect(byId.get("p1")).toMatchObject({
+        status: "valid",
+        rank: 1,
+        basePoints: 100,
+        rarityBonus: 20,
+        points: 120,
+      });
+      expect(byId.get("p2")).toMatchObject({
+        status: "valid",
+        rank: 2,
+        basePoints: 70,
+        rarityBonus: 0,
+        points: 70,
+      });
+      expect(byId.get("p3")).toMatchObject({
+        status: "duplicate",
+        rarityBonus: 0,
+        points: 0,
+      });
+      expect(byId.get("p4")).toMatchObject({
+        status: "duplicate",
+        rarityBonus: 0,
+        points: 0,
       });
     });
 

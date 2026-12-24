@@ -1165,12 +1165,12 @@ export function mountNamesisApp(root: HTMLElement): () => void {
           syncScreenView();
         }
       },
-      onRoomSync: (incomingRoom) => {
+      onRoomSync: (incomingRoom, serverNow) => {
         if (disposed) return;
         clearJoinTimeout();
         isJoining = false;
         setReconnectOverlayVisible(false);
-        applyIncomingRoomSync(incomingRoom);
+        applyIncomingRoomSync(incomingRoom, serverNow);
       },
       onKicked: (reason) => {
         if (disposed) return;
@@ -1203,7 +1203,16 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     clientTransport.connect(code, playerId, nickname, isRejoin);
   };
 
-  const applyIncomingRoomSync = (incoming: RoomState): void => {
+  const computeSyncedRemainingMs = (incoming: RoomState, serverNow?: number): number => {
+    if (typeof incoming.roundEndsAt === "number" && Number.isFinite(incoming.roundEndsAt)) {
+      const now =
+        typeof serverNow === "number" && Number.isFinite(serverNow) ? serverNow : Date.now();
+      return Math.max(0, incoming.roundEndsAt - now);
+    }
+    return Math.max(0, incoming.roundRemainingMs);
+  };
+
+  const applyIncomingRoomSync = (incoming: RoomState, serverNow?: number): void => {
     // Reject out-of-order stale versions for the same room
     if (room && room.code === incoming.code && incoming.version < room.version) {
       return;
@@ -1228,11 +1237,13 @@ export function mountNamesisApp(root: HTMLElement): () => void {
 
       if (incoming.phase === "countdown") {
         const totalMs = Math.max(1, incoming.settings.countdownSec) * 1000;
-        startSyncedPhaseTimer("countdown", incoming.roundRemainingMs, totalMs, incoming.roundToken);
+        const remainingMs = Math.min(totalMs, computeSyncedRemainingMs(incoming, serverNow));
+        startSyncedPhaseTimer("countdown", remainingMs, totalMs, incoming.roundToken);
       } else if (incoming.phase === "input") {
         playCue("round_start");
         const totalMs = incoming.settings.roundDurationSec * 1000;
-        startSyncedPhaseTimer("input", incoming.roundRemainingMs, totalMs, incoming.roundToken);
+        const remainingMs = Math.min(totalMs, computeSyncedRemainingMs(incoming, serverNow));
+        startSyncedPhaseTimer("input", remainingMs, totalMs, incoming.roundToken);
         mountedView?.input?.focusInput();
       } else {
         stopPhaseTimer();
@@ -1241,9 +1252,22 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       // Same screen & phase -> patch ONLY dynamic sub-regions (ZERO input focus loss!)
       patchActiveRoomView();
       if (incoming.phase === "countdown" || incoming.phase === "input") {
-        // Re-anchor remote timer smoothly without recreating timer or input
-        timerAnchorPerfMs = performance.now();
-        timerAnchorRemainingMs = Math.max(0, incoming.roundRemainingMs);
+        const totalMs =
+          incoming.phase === "countdown"
+            ? Math.max(1, incoming.settings.countdownSec) * 1000
+            : incoming.settings.roundDurationSec * 1000;
+        const syncedRemainingMs = Math.min(totalMs, computeSyncedRemainingMs(incoming, serverNow));
+
+        if (phaseTimerInterval === null) {
+          startSyncedPhaseTimer(incoming.phase, syncedRemainingMs, totalMs, incoming.roundToken);
+        } else {
+          // Only re-anchor if clock drift exceeds 1.5s so periodic SYNC_ROOM polls never stall the local timer
+          const currentLocalRemainingMs = computeCurrentRemainingMs();
+          if (Math.abs(syncedRemainingMs - currentLocalRemainingMs) > 1500) {
+            timerAnchorPerfMs = performance.now();
+            timerAnchorRemainingMs = syncedRemainingMs;
+          }
+        }
       }
     }
   };

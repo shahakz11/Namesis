@@ -896,4 +896,118 @@ describe("Winner Name Insights Card", () => {
 
     resultsView.dispose();
   });
+
+  it("ticks non-host client timer smoothly in BOTH countdown and input even with repeated stale SYNC_ROOM updates", () => {
+    vi.useFakeTimers();
+    const baseNow = 1_700_000_000_000;
+    vi.setSystemTime(baseNow);
+
+    type ClientCbs = Parameters<typeof createClientTransport>[0];
+    let capturedCallbacks: ClientCbs | null = null;
+    vi.mocked(createClientTransport).mockImplementationOnce((cbs) => {
+      capturedCallbacks = cbs;
+      return {
+        get status() {
+          return "ready" as const;
+        },
+        get isLocalTab() {
+          return false;
+        },
+        connect: vi.fn(),
+        submitGuess: vi.fn(() => true),
+        leave: vi.fn(),
+        dispose: vi.fn(),
+      };
+    });
+
+    const cleanup = mountNamesisApp(root);
+
+    // Join room as non-host player
+    const codeInput = root.querySelector<HTMLInputElement>("#inp-room")!;
+    const nickInput = root.querySelector<HTMLInputElement>("#inp-nick")!;
+    const joinForm = codeInput.closest("form")!;
+    codeInput.value = "TMR99";
+    nickInput.value = "יעל";
+    joinForm.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+
+    expect(capturedCallbacks).not.toBeNull();
+
+    const makeSyncedRoom = (overrides: Partial<RoomState>): RoomState => {
+      const r = createRoomState("TMR99", {
+        hostPlays: false,
+        countdownSec: 3,
+        roundDurationSec: 30,
+      });
+      r.players["p_yael"] = makePlayer({ id: "p_yael", nickname: "יעל" });
+      r.players["p_other"] = makePlayer({ id: "p_other", nickname: "תומר" });
+      return { ...r, ...overrides };
+    };
+
+    // 1. Enter lobby via JOIN_ACK
+    capturedCallbacks!.onJoinAck({
+      type: "JOIN_ACK",
+      accepted: true,
+      playerId: "p_yael",
+      assignedNickname: "יעל",
+      room: makeSyncedRoom({ phase: "lobby", version: 1 }),
+    });
+
+    // 2. Host starts 3s countdown
+    const countdownStart = Date.now();
+    const countdownRoom = makeSyncedRoom({
+      phase: "countdown",
+      round: 1,
+      roundToken: 1,
+      version: 2,
+      roundRemainingMs: 3000,
+      roundEndsAt: countdownStart + 3000,
+    });
+    capturedCallbacks!.onRoomSync(countdownRoom, countdownStart);
+
+    expect(root.querySelector("#countdown-number")?.textContent).toBe("3");
+
+    // Simulate relay polling delivering the SAME stale roundRemainingMs=3000 every 750ms
+    vi.advanceTimersByTime(750);
+    capturedCallbacks!.onRoomSync(countdownRoom, Date.now());
+    vi.advanceTimersByTime(450); // 1200ms elapsed -> ~1.8s left -> "2"
+    expect(root.querySelector("#countdown-number")?.textContent).toBe("2");
+
+    vi.advanceTimersByTime(300); // 1500ms elapsed
+    capturedCallbacks!.onRoomSync(countdownRoom, Date.now());
+    vi.advanceTimersByTime(700); // 2200ms elapsed -> ~0.8s left -> "1"
+    expect(root.querySelector("#countdown-number")?.textContent).toBe("1");
+
+    // 3. Host transitions to 30s input phase
+    const inputStart = Date.now();
+    const inputRoom = makeSyncedRoom({
+      phase: "input",
+      round: 1,
+      roundToken: 1,
+      version: 3,
+      roundRemainingMs: 30_000,
+      roundEndsAt: inputStart + 30_000,
+    });
+    capturedCallbacks!.onRoomSync(inputRoom, inputStart);
+
+    const guessInput = root.querySelector<HTMLInputElement>("#inp-guess")!;
+    expect(guessInput).not.toBeNull();
+    guessInput.focus();
+    guessInput.value = "עתליה";
+    expect(root.querySelector("#timer-seconds")?.textContent).toBe("30");
+
+    // Simulate 4 relay polls (every 750ms = 3000ms) with stale roundRemainingMs=30000
+    for (let i = 0; i < 4; i++) {
+      vi.advanceTimersByTime(750);
+      capturedCallbacks!.onRoomSync(inputRoom, Date.now());
+    }
+    vi.advanceTimersByTime(200); // 3200ms elapsed -> 26.8s left -> "27"
+
+    expect(root.querySelector("#timer-seconds")?.textContent).toBe("27");
+    expect(root.querySelector<HTMLInputElement>("#inp-guess")).toBe(guessInput);
+    expect(guessInput.value).toBe("עתליה");
+    expect(document.activeElement).toBe(guessInput);
+
+    cleanup();
+    vi.useRealTimers();
+  });
 });

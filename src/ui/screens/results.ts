@@ -6,7 +6,7 @@
  * - Instant "דלג לאנימציה" (Skip Animation) button + automatic instant reveal under `prefers-reduced-motion`
  * - Duplicate collision banner ("💥 טלפתיה! ...") with `duplicate_buzzer` cue
  * - Logarithmic rarity meter bar + color-coded rarity tier badge
- * - Explicit points breakdown (`+100` / `+115` with `+15 💎`) and neutral `0` (never red `+0`!)
+ * - Explicit points breakdown (`+100` / `+120` with `+20 💎`) and neutral `0` (never red `+0`!)
  * - Streak badge (`🔥 רצף x2`), all-disqualified callout, and cumulative leaderboard with rank ties
  */
 
@@ -21,7 +21,12 @@ import {
   Trophy,
   Users,
 } from "lucide";
-import { getConstraintById, rankLeaderboard } from "@/engine";
+import {
+  getConstraintById,
+  rankLeaderboard,
+  ULTRA_RARE_BONUS_POINTS,
+  ULTRA_RARE_THRESHOLD,
+} from "@/engine";
 import type {
   AppRole,
   AudioCue,
@@ -415,7 +420,7 @@ export function createResultsScreen(
           if (isTopWinner) {
             entry.card.classList.add("winner-card-glow");
             callbacks.onPlayCue("rare_hit");
-            if (item.count < 100) {
+            if (item.count > 0 && item.count < ULTRA_RARE_THRESHOLD) {
               triggerConfetti("gem");
             }
           } else {
@@ -561,8 +566,8 @@ export function createResultsScreen(
     if (!revealComplete) revealAllNow();
   });
 
-  // Also show legendary highlight hint if someone found < 100 in this round
-  const roundGems = validResults.filter((r) => r.count < 100);
+  // Show uniqueness bonus highlight if someone found < 15 people in Israel in this round
+  const roundGems = validResults.filter((r) => r.rarityBonus > 0);
   const gemBanner =
     roundGems.length > 0
       ? el(
@@ -573,7 +578,7 @@ export function createResultsScreen(
           },
           icon(Gem, "w-4 h-4 text-violet-300 shrink-0"),
           el("span", {
-            text: `יהלום נדיר בסיבוב הזה! בונוס +15 נקודות ל-${roundGems.map((g) => g.nickname).join(", ")}`,
+            text: `בונוס ייחודיות +${ULTRA_RARE_BONUS_POINTS} (פחות מ-${ULTRA_RARE_THRESHOLD} אנשים בישראל) ל-${roundGems.map((g) => g.nickname).join(", ")}`,
           }),
         )
       : null;
