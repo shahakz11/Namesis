@@ -176,6 +176,34 @@ async function saveRoom(store: BlobStoreLike, code: string, state: StoredRoomSta
   await store.set(roomKey(code), JSON.stringify(state));
 }
 
+type HostRoomAuthResult =
+  | { ok: true; room: StoredRoomState }
+  | { ok: false; response: Response };
+
+async function loadAuthorizedHostRoom(
+  store: BlobStoreLike,
+  code: string,
+  hostToken: unknown,
+  missingResponse?: () => Response,
+): Promise<HostRoomAuthResult> {
+  const room = await loadRoom(store, code);
+  if (!room) {
+    return {
+      ok: false,
+      response: missingResponse
+        ? missingResponse()
+        : jsonResponse({ ok: false, error: "ROOM_NOT_FOUND" }, 404),
+    };
+  }
+  if (!isNonEmptyString(hostToken) || room.hostToken !== hostToken) {
+    return {
+      ok: false,
+      response: jsonResponse({ ok: false, error: "FORBIDDEN" }, 403),
+    };
+  }
+  return { ok: true, room };
+}
+
 export default async function handler(req: Request, _context?: Context): Promise<Response> {
   if (req.method === "OPTIONS") {
     return new Response(null, {
@@ -235,13 +263,9 @@ export default async function handler(req: Request, _context?: Context): Promise
         ? body["afterSeq"]
         : 0;
 
-      const room = await loadRoom(store, code);
-      if (!room) {
-        return jsonResponse({ ok: false, error: "ROOM_NOT_FOUND" }, 404);
-      }
-      if (!isNonEmptyString(hostToken) || room.hostToken !== hostToken) {
-        return jsonResponse({ ok: false, error: "FORBIDDEN" }, 403);
-      }
+      const auth = await loadAuthorizedHostRoom(store, code, hostToken);
+      if (!auth.ok) return auth.response;
+      const { room } = auth;
 
       const messages = room.inbox.filter((m) => m.seq > afterSeq);
       if (afterSeq > 0 && room.inbox.some((m) => m.seq <= afterSeq)) {
@@ -266,13 +290,9 @@ export default async function handler(req: Request, _context?: Context): Promise
         return jsonResponse({ ok: false, error: "INVALID_PAYLOAD" }, 400);
       }
 
-      const room = await loadRoom(store, code);
-      if (!room) {
-        return jsonResponse({ ok: false, error: "ROOM_NOT_FOUND" }, 404);
-      }
-      if (!isNonEmptyString(hostToken) || room.hostToken !== hostToken) {
-        return jsonResponse({ ok: false, error: "FORBIDDEN" }, 403);
-      }
+      const auth = await loadAuthorizedHostRoom(store, code, hostToken);
+      if (!auth.ok) return auth.response;
+      const { room } = auth;
 
       const seq = room.nextOutboxSeq++;
       const queue = room.outboxByPlayer[targetSenderId] ?? [];
@@ -296,13 +316,9 @@ export default async function handler(req: Request, _context?: Context): Promise
       const playerCurrentSubmissions = body["playerCurrentSubmissions"];
       const perPlayerRooms = body["perPlayerRooms"];
 
-      const room = await loadRoom(store, code);
-      if (!room) {
-        return jsonResponse({ ok: false, error: "ROOM_NOT_FOUND" }, 404);
-      }
-      if (!isNonEmptyString(hostToken) || room.hostToken !== hostToken) {
-        return jsonResponse({ ok: false, error: "FORBIDDEN" }, 403);
-      }
+      const auth = await loadAuthorizedHostRoom(store, code, hostToken);
+      if (!auth.ok) return auth.response;
+      const { room } = auth;
 
       if (isPlainObject(baseRoom)) {
         room.latestBaseRoom = { room: baseRoom, serverNow };
@@ -337,13 +353,10 @@ export default async function handler(req: Request, _context?: Context): Promise
 
     case "host_close": {
       const hostToken = body["hostToken"];
-      const room = await loadRoom(store, code);
-      if (!room) {
-        return jsonResponse({ ok: true });
-      }
-      if (!isNonEmptyString(hostToken) || room.hostToken !== hostToken) {
-        return jsonResponse({ ok: false, error: "FORBIDDEN" }, 403);
-      }
+      const auth = await loadAuthorizedHostRoom(store, code, hostToken, () =>
+        jsonResponse({ ok: true }),
+      );
+      if (!auth.ok) return auth.response;
       await store.delete(roomKey(code));
       return jsonResponse({ ok: true });
     }
