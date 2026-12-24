@@ -181,7 +181,6 @@ describe("Netlify HTTPS Relay (/api/room)", () => {
         sender_alice: sanitizeRoomForPeer(room, "p_alice"),
         sender_bob: sanitizeRoomForPeer(room, "p_bob"),
       },
-      anonymousRoom: sanitizeRoomForPeer(room, null),
     });
     expect(bcRes.status).toBe(200);
 

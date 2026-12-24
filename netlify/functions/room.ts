@@ -36,7 +36,6 @@ interface StoredRoomState {
   outboxByPlayer: Record<string, OutboxMessage[]>;
   latestRoomBySender: Record<string, RoomSnapshotEntry>;
   clientTokensBySender: Record<string, string>;
-  latestAnonymousRoom?: RoomSnapshotEntry;
 }
 
 interface BlobStoreLike {
@@ -268,7 +267,6 @@ export default async function handler(req: Request, _context?: Context): Promise
           ? body["serverNow"]
           : Date.now();
       const perSenderRooms = body["perSenderRooms"];
-      const anonymousRoom = body["anonymousRoom"];
 
       const room = await loadRoom(store, code);
       if (!room) {
@@ -289,10 +287,6 @@ export default async function handler(req: Request, _context?: Context): Promise
           nextMap[senderId] = { room: sanitized, serverNow };
         }
         room.latestRoomBySender = nextMap;
-      }
-
-      if (anonymousRoom !== undefined) {
-        room.latestAnonymousRoom = { room: anonymousRoom, serverNow };
       }
 
       await saveRoom(store, code, room);
