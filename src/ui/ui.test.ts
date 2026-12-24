@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NAMES_DB_COUNT } from "@/data/namesDb";
-import { createRoomState } from "@/engine";
+import { createNameDatabase, createRoomState } from "@/engine";
 import {
   buildInviteUrl,
   clearPlayerSession,
@@ -61,6 +61,14 @@ vi.mock("../data/nameInsights", () => ({
   loadNameInsights: vi.fn(async (rawName: string) => MOCK_INSIGHTS_MAP[rawName] ?? null),
   preloadNameInsights: vi.fn(),
 }));
+
+vi.mock("@/engine", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/engine")>();
+  return {
+    ...actual,
+    createNameDatabase: vi.fn(actual.createNameDatabase),
+  };
+});
 
 // Mock network transport so UI tests remain 100% hermetic (no real PeerJS / sockets)
 vi.mock("@/network", async (importOriginal) => {
@@ -415,7 +423,11 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
   });
 
   it("hides constraint mode in both Host and Player lobby views and renders dynamic CBS DB count on Home", () => {
+    const dbFactoryMock = vi.mocked(createNameDatabase);
+    dbFactoryMock.mockClear();
+
     const dispose = mountNamesisApp(root);
+    expect(dbFactoryMock).not.toHaveBeenCalled();
     expect(root.textContent).toContain("מאגר הלמ״ס המלא");
     expect(root.textContent).toContain(NAMES_DB_COUNT.toLocaleString("he-IL"));
     dispose();
