@@ -133,13 +133,14 @@
 
 /* Game-show button shine */
 .btn-primary-glow {
-  background: linear-gradient(135deg, #f59e0b 0%, #ec4899 55%, #8b5cf6 100%);
+  background: linear-gradient(135deg, #9a3412 0%, #be185d 55%, #6d28d9 100%);
+  border: 1px solid rgba(255, 255, 255, 0.28);
   box-shadow: 0 12px 30px -10px rgba(236, 72, 153, 0.55);
-  transition: transform 140ms ease, filter 140ms ease, box-shadow 140ms ease;
+  transition: transform 140ms ease, box-shadow 140ms ease, border-color 140ms ease;
 }
 
 .btn-primary-glow:hover:not(:disabled) {
-  filter: brightness(1.08);
+  background: linear-gradient(135deg, #b45309 0%, #be185d 55%, #7c3aed 100%);
   transform: translateY(-1px);
   box-shadow: 0 16px 36px -10px rgba(245, 158, 11, 0.52);
 }

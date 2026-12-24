@@ -685,6 +685,32 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
 
     resultsView.dispose();
   });
+
+  it("applies high-contrast emerald fill and border on #btn-share-summary and preserves .btn-primary-glow on #btn-play-again", () => {
+    const room = createRoomState("CNTR1", { hostPlays: false });
+    room.players["p1"] = makePlayer({ id: "p1", nickname: "יעל", score: 100 });
+    const podium = createPodiumScreen(room, "host", null, "https://namesis.app/?room=CNTR1", {
+      onPlayAgain: vi.fn(),
+      onReturnHome: vi.fn(),
+      onNotify: vi.fn(),
+      onPlayCue: vi.fn(),
+    });
+    root.replaceChildren(podium.element);
+
+    const shareBtn = root.querySelector<HTMLButtonElement>("#btn-share-summary");
+    expect(shareBtn).not.toBeNull();
+    expect(shareBtn?.className).toContain("bg-emerald-700");
+    expect(shareBtn?.className).toContain("hover:bg-emerald-800");
+    expect(shareBtn?.className).toContain("border-emerald-300/40");
+    expect(shareBtn?.className).toContain("text-white");
+    expect(shareBtn?.className).not.toContain("bg-emerald-600");
+    expect(shareBtn?.className).not.toContain("hover:bg-emerald-500");
+
+    const playAgainBtn = root.querySelector<HTMLButtonElement>("#btn-play-again");
+    expect(playAgainBtn).not.toBeNull();
+    expect(playAgainBtn?.className).toContain("btn-primary-glow");
+    expect(playAgainBtn?.className).toContain("text-white");
+  });
 });
 
 describe("Winner Name Insights Card", () => {
