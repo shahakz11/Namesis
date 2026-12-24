@@ -199,10 +199,6 @@ function snapshotKey(code: string, playerId: string): string {
   return `room:${code}:snapshot:${encodeSegment(playerId)}`;
 }
 
-function anonymousSnapshotKey(code: string): string {
-  return `room:${code}:snapshot:anonymous`;
-}
-
 function presencePrefix(code: string): string {
   return `room:${code}:presence:`;
 }
@@ -502,7 +498,6 @@ export default async function handler(req: Request, _context?: Context): Promise
           ? body["serverNow"]
           : Date.now();
       const perPlayerRooms = body["perPlayerRooms"];
-      const anonymousRoom = body["anonymousRoom"];
 
       const meta = await loadRoomMeta(store, code);
       if (!meta) {
@@ -518,15 +513,10 @@ export default async function handler(req: Request, _context?: Context): Promise
         for (const [playerId, sanitized] of Object.entries(
           perPlayerRooms as Record<string, unknown>,
         )) {
-          if (!isNonEmptyString(playerId) || playerId === "anonymous") continue;
+          if (!isNonEmptyString(playerId)) continue;
           const entry: RoomSnapshotEntry = { room: sanitized, serverNow };
           writes.push(store.set(snapshotKey(code, playerId), JSON.stringify(entry)));
         }
-      }
-
-      if (anonymousRoom !== undefined) {
-        const entry: RoomSnapshotEntry = { room: anonymousRoom, serverNow };
-        writes.push(store.set(anonymousSnapshotKey(code), JSON.stringify(entry)));
       }
 
       if (writes.length > 0) {
@@ -605,7 +595,7 @@ export default async function handler(req: Request, _context?: Context): Promise
       const now = Date.now();
       const [outboxList, rawSnapshot] = await Promise.all([
         store.list({ prefix: outboxPrefix(code, senderId) }),
-        playerId && playerId !== "anonymous" ? store.get(snapshotKey(code, playerId)) : Promise.resolve(null),
+        playerId ? store.get(snapshotKey(code, playerId)) : Promise.resolve(null),
         touchPresence(store, code, senderId, now, PRESENCE_WRITE_THROTTLE_MS),
       ]);
 

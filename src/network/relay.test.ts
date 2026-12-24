@@ -197,7 +197,6 @@ describe("Netlify HTTPS Relay (/api/room)", () => {
         p_alice: sanitizeRoomForPeer(room, "p_alice"),
         p_bob: sanitizeRoomForPeer(room, "p_bob"),
       },
-      anonymousRoom: sanitizeRoomForPeer(room, null),
     });
     expect(bcRes.status).toBe(200);
 
@@ -234,7 +233,6 @@ describe("Netlify HTTPS Relay (/api/room)", () => {
     expect(keysBeforeClose).toContain("room:AB12C:meta");
     expect(keysBeforeClose).toContain("room:AB12C:snapshot:p_alice");
     expect(keysBeforeClose).toContain("room:AB12C:snapshot:p_bob");
-    expect(keysBeforeClose).toContain("room:AB12C:snapshot:anonymous");
     expect(keysBeforeClose.some((k) => k.startsWith("room:AB12C:inbox:"))).toBe(true);
     expect(keysBeforeClose.some((k) => k.startsWith("room:AB12C:presence:"))).toBe(true);
 
@@ -446,7 +444,6 @@ describe("Netlify HTTPS Relay (/api/room)", () => {
           p_alice: sanitizeRoomForPeer(room, "p_alice"),
           p_bob: sanitizeRoomForPeer(room, "p_bob"),
         },
-        anonymousRoom: sanitizeRoomForPeer(room, null),
       }),
       post({
         action: "host_broadcast",
@@ -457,7 +454,6 @@ describe("Netlify HTTPS Relay (/api/room)", () => {
           p_alice: sanitizeRoomForPeer(room, "p_alice"),
           p_bob: sanitizeRoomForPeer(room, "p_bob"),
         },
-        anonymousRoom: sanitizeRoomForPeer(room, null),
       }),
       post({
         action: "host_poll",
