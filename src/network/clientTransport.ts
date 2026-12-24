@@ -42,6 +42,7 @@ import {
   createUniqueSenderId,
   isValidBroadcastEnvelope,
   peerIdForRoom,
+  postRelayJson,
   type BroadcastChannelFactory,
   type BroadcastChannelLike,
   type BroadcastEnvelope,
@@ -156,32 +157,11 @@ export function createClientTransport(
     }
   }
 
-  function clearProbeTimer(): void {
-    if (probeTimer !== null) {
-      clearTimeout(probeTimer);
-      probeTimer = null;
+  function clearTimer(handle: ReturnType<typeof setTimeout> | null): null {
+    if (handle !== null) {
+      clearTimeout(handle);
     }
-  }
-
-  function clearConnectTimer(): void {
-    if (connectTimer !== null) {
-      clearTimeout(connectTimer);
-      connectTimer = null;
-    }
-  }
-
-  function clearReconnectTimer(): void {
-    if (reconnectTimer !== null) {
-      clearTimeout(reconnectTimer);
-      reconnectTimer = null;
-    }
-  }
-
-  function clearPongDeadline(): void {
-    if (pongDeadlineTimer !== null) {
-      clearTimeout(pongDeadlineTimer);
-      pongDeadlineTimer = null;
-    }
+    return null;
   }
 
   function stopHeartbeat(): void {
@@ -189,7 +169,7 @@ export function createClientTransport(
       clearInterval(heartbeatInterval);
       heartbeatInterval = null;
     }
-    clearPongDeadline();
+    pongDeadlineTimer = clearTimer(pongDeadlineTimer);
   }
 
   function stopRelayPolling(): void {
@@ -202,9 +182,9 @@ export function createClientTransport(
   }
 
   function clearAllTimers(): void {
-    clearProbeTimer();
-    clearConnectTimer();
-    clearReconnectTimer();
+    probeTimer = clearTimer(probeTimer);
+    connectTimer = clearTimer(connectTimer);
+    reconnectTimer = clearTimer(reconnectTimer);
     stopHeartbeat();
     stopRelayPolling();
   }
@@ -258,17 +238,13 @@ export function createClientTransport(
     }
   }
 
-  async function relayPost(payload: Record<string, unknown>): Promise<Response | null> {
-    if (!relayFetch) return null;
-    try {
-      return await relayFetch(relayEndpoint, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      });
-    } catch {
-      return null;
+  function buildJoinMessage(useRejoin: boolean): ClientToHostMessage {
+    if (!useRejoin) {
+      return { type: "JOIN", playerId, nickname };
     }
+    return nickname
+      ? { type: "REJOIN", playerId, nickname }
+      : { type: "REJOIN", playerId };
   }
 
   function sendClientMessage(msg: ClientToHostMessage): boolean {
@@ -293,7 +269,7 @@ export function createClientTransport(
 
     if (relayMode) {
       if (!relayFetch || !roomCode) return false;
-      void relayPost({
+      void postRelayJson(relayFetch, relayEndpoint, {
         action: "client_send",
         code: roomCode,
         senderId: tabSenderId,
@@ -346,7 +322,7 @@ export function createClientTransport(
   function handleUnexpectedDisconnect(): void {
     if (disposed || kicked || leftIntentionally) return;
 
-    clearConnectTimer();
+    connectTimer = clearTimer(connectTimer);
     stopHeartbeat();
     stopRelayPolling();
     closePeerResources();
@@ -370,7 +346,7 @@ export function createClientTransport(
       reconnectAttempts += 1;
       setStatus("reconnecting");
       const delay = reconnectBaseDelayMs * Math.pow(2, reconnectAttempts - 1);
-      clearReconnectTimer();
+      reconnectTimer = clearTimer(reconnectTimer);
       reconnectTimer = setTimeout(() => {
         reconnectTimer = null;
         if (disposed || kicked || leftIntentionally) return;
@@ -388,7 +364,7 @@ export function createClientTransport(
     if (!isValidHostMessage(raw)) return;
 
     // Any valid message from the host proves the link is alive
-    clearPongDeadline();
+    pongDeadlineTimer = clearTimer(pongDeadlineTimer);
 
     switch (raw.type) {
       case "JOIN_ACK": {
@@ -398,7 +374,7 @@ export function createClientTransport(
         if (isReclaimedSeat) {
           playerId = raw.playerId;
         }
-        clearConnectTimer();
+        connectTimer = clearTimer(connectTimer);
 
         if (!raw.accepted) {
           leftIntentionally = true;
@@ -485,7 +461,7 @@ export function createClientTransport(
   }
 
   function armConnectTimeout(): void {
-    clearConnectTimer();
+    connectTimer = clearTimer(connectTimer);
     if (connectTimeoutMs <= 0) return;
 
     connectTimer = setTimeout(() => {
@@ -521,7 +497,7 @@ export function createClientTransport(
     try {
       peer = peerFactory();
     } catch {
-      clearConnectTimer();
+      connectTimer = clearTimer(connectTimer);
       handleUnexpectedDisconnect();
       return;
     }
@@ -548,13 +524,9 @@ export function createClientTransport(
       const sendHandshake = (): void => {
         if (handshakeSent || disposed || activeConn !== conn) return;
         handshakeSent = true;
-        const msg: ClientToHostMessage = useRejoin
-          ? nickname
-            ? { type: "REJOIN", playerId, nickname }
-            : { type: "REJOIN", playerId }
-          : { type: "JOIN", playerId, nickname };
+        const msg = buildJoinMessage(useRejoin);
         if (!sendClientMessage(msg)) {
-          clearConnectTimer();
+          connectTimer = clearTimer(connectTimer);
           closePeerResources();
           setStatus("error");
           callbacks.onError("INVALID_JOIN_PAYLOAD", "פרטי ההצטרפות אינם תקינים");
@@ -591,9 +563,9 @@ export function createClientTransport(
       if (errType === "peer-unavailable" && !hasJoinedOnce) {
         if (peerUnavailableAttempts < maxPeerUnavailableRetries) {
           peerUnavailableAttempts += 1;
-          clearConnectTimer();
+          connectTimer = clearTimer(connectTimer);
           closePeerResources();
-          clearReconnectTimer();
+          reconnectTimer = clearTimer(reconnectTimer);
           const retryDelay = peerUnavailableRetryDelayMs * peerUnavailableAttempts;
           reconnectTimer = setTimeout(() => {
             reconnectTimer = null;
@@ -602,7 +574,7 @@ export function createClientTransport(
           }, retryDelay);
           return;
         }
-        clearConnectTimer();
+        connectTimer = clearTimer(connectTimer);
         closePeerResources();
         setStatus("error");
         callbacks.onError(
@@ -635,7 +607,7 @@ export function createClientTransport(
     relayPollInFlight = true;
     const targetCode = roomCode;
     try {
-      const res = await relayPost({
+      const res = await postRelayJson(relayFetch, relayEndpoint, {
         action: "client_poll",
         code: targetCode,
         senderId: tabSenderId,
@@ -660,7 +632,7 @@ export function createClientTransport(
           const errBody = (await res.json()) as { ok?: boolean; error?: string };
           if (errBody?.error === "ROOM_NOT_FOUND") {
             stopRelayPolling();
-            clearConnectTimer();
+            connectTimer = clearTimer(connectTimer);
             stopHeartbeat();
             relayMode = false;
             setStatus("offline");
@@ -730,11 +702,7 @@ export function createClientTransport(
       return;
     }
 
-    const msg: ClientToHostMessage = useRejoin
-      ? nickname
-        ? { type: "REJOIN", playerId, nickname }
-        : { type: "REJOIN", playerId }
-      : { type: "JOIN", playerId, nickname };
+    const msg = buildJoinMessage(useRejoin);
 
     if (!isValidClientMessage(msg)) {
       setStatus("error");
@@ -746,7 +714,7 @@ export function createClientTransport(
     armConnectTimeout();
 
     void (async () => {
-      const res = await relayPost({
+      const res = await postRelayJson(relayFetch, relayEndpoint, {
         action: "client_send",
         code: targetCode,
         senderId: tabSenderId,
@@ -781,7 +749,7 @@ export function createClientTransport(
         try {
           const errBody = (await res.json()) as { ok?: boolean; error?: string };
           if (errBody?.ok === false && errBody?.error === "ROOM_NOT_FOUND") {
-            clearConnectTimer();
+            connectTimer = clearTimer(connectTimer);
             setStatus("error");
             callbacks.onError(
               "ROOM_NOT_FOUND",
@@ -795,7 +763,7 @@ export function createClientTransport(
       }
 
       // Relay unavailable on this host -> seamlessly fall back to PeerJS P2P
-      clearConnectTimer();
+      connectTimer = clearTimer(connectTimer);
       startPeerConnection(useRejoin);
     })();
   }
@@ -818,16 +786,12 @@ export function createClientTransport(
 
       if (env.direction === "probe_ack" && env.targetId === tabSenderId && !answered) {
         answered = true;
-        clearProbeTimer();
+        probeTimer = clearTimer(probeTimer);
         localTabMode = true;
         armConnectTimeout();
-        const msg: ClientToHostMessage = useRejoin
-          ? nickname
-            ? { type: "REJOIN", playerId, nickname }
-            : { type: "REJOIN", playerId }
-          : { type: "JOIN", playerId, nickname };
+        const msg = buildJoinMessage(useRejoin);
         if (!sendClientMessage(msg)) {
-          clearConnectTimer();
+          connectTimer = clearTimer(connectTimer);
           closeBroadcastChannel(false);
           localTabMode = false;
           setStatus("error");

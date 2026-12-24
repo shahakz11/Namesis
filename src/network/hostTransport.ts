@@ -35,6 +35,7 @@ import {
   generateFallbackRoomCode,
   isValidBroadcastEnvelope,
   peerIdForRoom,
+  postRelayJson,
   type BroadcastChannelFactory,
   type BroadcastChannelLike,
   type BroadcastEnvelope,
@@ -250,42 +251,24 @@ export function createHostTransport(
     }
   }
 
-  function clearLocalBindingForPlayer(playerId: string): void {
-    const oldSender = localPlayerToSenderId.get(playerId);
-    if (oldSender) {
-      localPlayerToSenderId.delete(playerId);
-      if (senderIdToLocalPlayer.get(oldSender) === playerId) {
-        senderIdToLocalPlayer.delete(oldSender);
-      }
+  function unbindPlayer<T>(
+    playerId: string,
+    playerToTarget: Map<string, T>,
+    targetToPlayer: Map<T, string>,
+    onRemoved?: (target: T) => void,
+  ): void {
+    const existing = playerToTarget.get(playerId);
+    if (existing === undefined) return;
+    playerToTarget.delete(playerId);
+    if (targetToPlayer.get(existing) === playerId) {
+      targetToPlayer.delete(existing);
     }
-  }
-
-  function clearRelayBindingForPlayer(playerId: string): void {
-    const oldSender = relayPlayerToSender.get(playerId);
-    if (oldSender) {
-      relayPlayerToSender.delete(playerId);
-      if (relaySenderToPlayer.get(oldSender) === playerId) {
-        relaySenderToPlayer.delete(oldSender);
-      }
-    }
-  }
-
-  async function relayPost(payload: Record<string, unknown>): Promise<Response | null> {
-    if (!relayFetch) return null;
-    try {
-      return await relayFetch(relayEndpoint, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      });
-    } catch {
-      return null;
-    }
+    onRemoved?.(existing);
   }
 
   function sendToRelaySender(targetSenderId: string, payload: HostToClientMessage): void {
     if (!relayActive || !currentCode || !relayHostToken) return;
-    void relayPost({
+    void postRelayJson(relayFetch, relayEndpoint, {
       action: "host_send",
       code: currentCode,
       hostToken: relayHostToken,
@@ -341,7 +324,7 @@ export function createHostTransport(
     for (const playerId of playerIds) {
       perPlayerRooms[playerId] = sanitize(room, playerId);
     }
-    void relayPost({
+    void postRelayJson(relayFetch, relayEndpoint, {
       action: "host_broadcast",
       code: currentCode,
       hostToken: relayHostToken,
@@ -363,7 +346,7 @@ export function createHostTransport(
     const pollCode = currentCode;
     const pollToken = relayHostToken;
     try {
-      const res = await relayPost({
+      const res = await postRelayJson(relayFetch, relayEndpoint, {
         action: "host_poll",
         code: pollCode,
         hostToken: pollToken,
@@ -422,7 +405,7 @@ export function createHostTransport(
     void (async () => {
       try {
         if (resumingExisting) {
-          const pollRes = await relayPost({
+          const pollRes = await postRelayJson(relayFetch, relayEndpoint, {
             action: "host_poll",
             code: targetCode,
             hostToken: token,
@@ -455,7 +438,7 @@ export function createHostTransport(
           }
         }
 
-        const res = await relayPost({
+        const res = await postRelayJson(relayFetch, relayEndpoint, {
           action: "host_open",
           code: targetCode,
           hostToken: token,
@@ -494,24 +477,11 @@ export function createHostTransport(
     relayPlayerToSender.clear();
 
     if (notifyServer && wasActive && oldCode && oldToken) {
-      void relayPost({
+      void postRelayJson(relayFetch, relayEndpoint, {
         action: "host_close",
         code: oldCode,
         hostToken: oldToken,
       });
-    }
-  }
-
-  function clearPeerBindingForPlayer(playerId: string, closeOldSocket: boolean): void {
-    const oldConn = playerIdToConn.get(playerId);
-    if (oldConn) {
-      playerIdToConn.delete(playerId);
-      if (connToPlayerId.get(oldConn) === playerId) {
-        connToPlayerId.delete(oldConn);
-      }
-      if (closeOldSocket) {
-        safeClose(oldConn);
-      }
     }
   }
 
@@ -555,6 +525,30 @@ export function createHostTransport(
         : transport.kind === "local"
           ? senderIdToLocalPlayer.get(transport.senderId)
           : relaySenderToPlayer.get(transport.senderId);
+
+    const requireBoundPlayer = (
+      claimedPlayerId: string,
+      unauthorizedMessage = "חיבור לא מאומת",
+    ): string | null => {
+      const boundId = getBoundPlayerId();
+      if (!boundId) {
+        sendReply({
+          type: "ERROR",
+          code: "UNAUTHORIZED",
+          message: unauthorizedMessage,
+        });
+        return null;
+      }
+      if (claimedPlayerId !== boundId) {
+        sendReply({
+          type: "ERROR",
+          code: "FORBIDDEN",
+          message: "זוהתה אי-התאמה במזהה השחקן",
+        });
+        return null;
+      }
+      return boundId;
+    };
 
     switch (msg.type) {
       case "JOIN":
@@ -653,8 +647,8 @@ export function createHostTransport(
             playerIdToConn.delete(effectivePlayerId);
             safeClose(oldConn);
           }
-          clearLocalBindingForPlayer(effectivePlayerId);
-          clearRelayBindingForPlayer(effectivePlayerId);
+          unbindPlayer(effectivePlayerId, localPlayerToSenderId, senderIdToLocalPlayer);
+          unbindPlayer(effectivePlayerId, relayPlayerToSender, relaySenderToPlayer);
           unauthenticatedConns.delete(transport.conn);
           connToPlayerId.set(transport.conn, effectivePlayerId);
           playerIdToConn.set(effectivePlayerId, transport.conn);
@@ -664,8 +658,8 @@ export function createHostTransport(
             senderIdToLocalPlayer.delete(oldSender);
             localPlayerToSenderId.delete(effectivePlayerId);
           }
-          clearPeerBindingForPlayer(effectivePlayerId, true);
-          clearRelayBindingForPlayer(effectivePlayerId);
+          unbindPlayer(effectivePlayerId, playerIdToConn, connToPlayerId, safeClose);
+          unbindPlayer(effectivePlayerId, relayPlayerToSender, relaySenderToPlayer);
           senderIdToLocalPlayer.set(transport.senderId, effectivePlayerId);
           localPlayerToSenderId.set(effectivePlayerId, transport.senderId);
         } else {
@@ -674,8 +668,8 @@ export function createHostTransport(
             relaySenderToPlayer.delete(oldSender);
             relayPlayerToSender.delete(effectivePlayerId);
           }
-          clearPeerBindingForPlayer(effectivePlayerId, true);
-          clearLocalBindingForPlayer(effectivePlayerId);
+          unbindPlayer(effectivePlayerId, playerIdToConn, connToPlayerId, safeClose);
+          unbindPlayer(effectivePlayerId, localPlayerToSenderId, senderIdToLocalPlayer);
           relaySenderToPlayer.set(transport.senderId, effectivePlayerId);
           relayPlayerToSender.set(effectivePlayerId, transport.senderId);
         }
@@ -691,45 +685,18 @@ export function createHostTransport(
       }
 
       case "SUBMIT_GUESS": {
-        const boundId = getBoundPlayerId();
-        if (!boundId) {
-          sendReply({
-            type: "ERROR",
-            code: "UNAUTHORIZED",
-            message: "יש להצטרף לחדר לפני שליחת ניחוש",
-          });
-          return;
-        }
-        if (msg.playerId !== boundId) {
-          sendReply({
-            type: "ERROR",
-            code: "FORBIDDEN",
-            message: "זוהתה אי-התאמה במזהה השחקן",
-          });
-          return;
-        }
+        const boundId = requireBoundPlayer(
+          msg.playerId,
+          "יש להצטרף לחדר לפני שליחת ניחוש",
+        );
+        if (!boundId) return;
         callbacks.onClientSubmit(boundId, msg.round, msg.guess);
         return;
       }
 
       case "LEAVE": {
-        const boundId = getBoundPlayerId();
-        if (!boundId) {
-          sendReply({
-            type: "ERROR",
-            code: "UNAUTHORIZED",
-            message: "חיבור לא מאומת",
-          });
-          return;
-        }
-        if (msg.playerId !== boundId) {
-          sendReply({
-            type: "ERROR",
-            code: "FORBIDDEN",
-            message: "זוהתה אי-התאמה במזהה השחקן",
-          });
-          return;
-        }
+        const boundId = requireBoundPlayer(msg.playerId);
+        if (!boundId) return;
 
         if (transport.kind === "peer") {
           connToPlayerId.delete(transport.conn);
@@ -755,23 +722,8 @@ export function createHostTransport(
       }
 
       case "PING": {
-        const boundId = getBoundPlayerId();
-        if (!boundId) {
-          sendReply({
-            type: "ERROR",
-            code: "UNAUTHORIZED",
-            message: "חיבור לא מאומת",
-          });
-          return;
-        }
-        if (msg.playerId !== boundId) {
-          sendReply({
-            type: "ERROR",
-            code: "FORBIDDEN",
-            message: "זוהתה אי-התאמה במזהה השחקן",
-          });
-          return;
-        }
+        const boundId = requireBoundPlayer(msg.playerId);
+        if (!boundId) return;
         sendReply({
           type: "PONG",
           ts: msg.ts,
