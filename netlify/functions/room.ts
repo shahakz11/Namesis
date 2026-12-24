@@ -37,7 +37,6 @@ interface StoredRoomState {
   latestPlayerSubmissions?: Record<string, unknown>;
   latestRoomVersion?: number;
   latestRoomByPlayer?: Record<string, RoomSnapshotEntry>;
-  latestAnonymousRoom?: RoomSnapshotEntry;
 }
 
 interface BlobStoreLike {
@@ -296,7 +295,6 @@ export default async function handler(req: Request, _context?: Context): Promise
       const baseRoom = body["baseRoom"];
       const playerCurrentSubmissions = body["playerCurrentSubmissions"];
       const perPlayerRooms = body["perPlayerRooms"];
-      const anonymousRoom = body["anonymousRoom"];
 
       const room = await loadRoom(store, code);
       if (!room) {
@@ -313,9 +311,8 @@ export default async function handler(req: Request, _context?: Context): Promise
           : {};
         room.latestRoomVersion = extractRoomVersion(baseRoom);
         room.latestRoomByPlayer = {};
-        room.latestAnonymousRoom = undefined;
       } else {
-        // Legacy format backward compatibility (perPlayerRooms + anonymousRoom)
+        // Legacy format backward compatibility (perPlayerRooms)
         let legacyVersion: number | undefined;
         if (isPlainObject(perPlayerRooms)) {
           const nextMap: Record<string, RoomSnapshotEntry> = {};
@@ -328,20 +325,12 @@ export default async function handler(req: Request, _context?: Context): Promise
           room.latestRoomByPlayer = nextMap;
         }
 
-        if (anonymousRoom !== undefined) {
-          room.latestAnonymousRoom = { room: anonymousRoom, serverNow };
-          if (legacyVersion === undefined) {
-            legacyVersion = extractRoomVersion(anonymousRoom);
-          }
-        }
-
         if (legacyVersion !== undefined) {
           room.latestRoomVersion = legacyVersion;
         }
         room.latestBaseRoom = undefined;
         room.latestPlayerSubmissions = undefined;
       }
-
       await saveRoom(store, code, room);
       return jsonResponse({ ok: true });
     }

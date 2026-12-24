@@ -51,7 +51,6 @@ import {
   type PeerFactory,
   type PeerLike,
 } from "./protocol";
-import { cleanupStaleLocalRooms } from "./storage";
 
 export interface ClientTransportCallbacks {
   onStatusChange: (status: PeerStatus) => void;
@@ -879,7 +878,6 @@ export function createClientTransport(
       clearAllTimers();
       closePeerResources();
       closeBroadcastChannel(false);
-      cleanupStaleLocalRooms();
 
       const cleanCode = sanitizeRoomCode(targetRoomCode);
       if (!isValidRoomCode(cleanCode)) {
