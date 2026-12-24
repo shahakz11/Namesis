@@ -65,7 +65,13 @@ export interface ClientTransportCallbacks {
 export interface ClientTransport {
   readonly status: PeerStatus;
   readonly isLocalTab: boolean;
-  connect(roomCode: string, playerId: string, nickname: string, isRejoin?: boolean): void;
+  connect(
+    roomCode: string,
+    playerId: string,
+    nickname: string,
+    isRejoin?: boolean,
+    reconnectToken?: string,
+  ): void;
   submitGuess(round: number, guess: string): boolean;
   leave(): void;
   dispose(): void;
@@ -125,6 +131,7 @@ export function createClientTransport(
   let roomCode = "";
   let playerId = "";
   let nickname = "";
+  let reconnectToken: string | undefined = undefined;
   let hasJoinedOnce = false;
   let kicked = false;
   let leftIntentionally = false;
@@ -271,6 +278,23 @@ export function createClientTransport(
     }
   }
 
+  function buildHandshakeMessage(useRejoin: boolean): ClientToHostMessage {
+    if (!useRejoin) {
+      return { type: "JOIN", playerId, nickname };
+    }
+    const msg: Extract<ClientToHostMessage, { type: "REJOIN" }> = {
+      type: "REJOIN",
+      playerId,
+    };
+    if (nickname) {
+      msg.nickname = nickname;
+    }
+    if (reconnectToken) {
+      msg.reconnectToken = reconnectToken;
+    }
+    return msg;
+  }
+
   function sendClientMessage(msg: ClientToHostMessage): boolean {
     if (!isValidClientMessage(msg)) return false;
 
@@ -392,12 +416,7 @@ export function createClientTransport(
 
     switch (raw.type) {
       case "JOIN_ACK": {
-        const isReclaimedSeat =
-          raw.accepted && !hasJoinedOnce && raw.playerId !== playerId;
-        if (raw.playerId !== playerId && !isReclaimedSeat) return;
-        if (isReclaimedSeat) {
-          playerId = raw.playerId;
-        }
+        if (raw.playerId !== playerId) return;
         clearConnectTimer();
 
         if (!raw.accepted) {
@@ -418,6 +437,9 @@ export function createClientTransport(
         peerUnavailableAttempts = 0;
         if (raw.assignedNickname) {
           nickname = raw.assignedNickname;
+        }
+        if (raw.reconnectToken) {
+          reconnectToken = raw.reconnectToken;
         }
         if (raw.room) {
           lastSyncVersion = raw.room.version;
@@ -533,11 +555,7 @@ export function createClientTransport(
       const sendHandshake = (): void => {
         if (handshakeSent || disposed || activeConn !== conn) return;
         handshakeSent = true;
-        const msg: ClientToHostMessage = useRejoin
-          ? nickname
-            ? { type: "REJOIN", playerId, nickname }
-            : { type: "REJOIN", playerId }
-          : { type: "JOIN", playerId, nickname };
+        const msg = buildHandshakeMessage(useRejoin);
         if (!sendClientMessage(msg)) {
           clearConnectTimer();
           closePeerResources();
@@ -715,11 +733,7 @@ export function createClientTransport(
       return;
     }
 
-    const msg: ClientToHostMessage = useRejoin
-      ? nickname
-        ? { type: "REJOIN", playerId, nickname }
-        : { type: "REJOIN", playerId }
-      : { type: "JOIN", playerId, nickname };
+    const msg = buildHandshakeMessage(useRejoin);
 
     if (!isValidClientMessage(msg)) {
       setStatus("error");
@@ -806,11 +820,7 @@ export function createClientTransport(
         clearProbeTimer();
         localTabMode = true;
         armConnectTimeout();
-        const msg: ClientToHostMessage = useRejoin
-          ? nickname
-            ? { type: "REJOIN", playerId, nickname }
-            : { type: "REJOIN", playerId }
-          : { type: "JOIN", playerId, nickname };
+        const msg = buildHandshakeMessage(useRejoin);
         if (!sendClientMessage(msg)) {
           clearConnectTimer();
           closeBroadcastChannel(false);
@@ -867,6 +877,7 @@ export function createClientTransport(
       targetPlayerId: string,
       targetNickname: string,
       isRejoin = false,
+      targetReconnectToken?: string,
     ): void {
       disposed = false;
       clearAllTimers();
@@ -884,6 +895,7 @@ export function createClientTransport(
       roomCode = cleanCode;
       playerId = targetPlayerId.trim();
       nickname = targetNickname.trim();
+      reconnectToken = isRejoin ? targetReconnectToken?.trim() || undefined : undefined;
       localTabMode = false;
       relayMode = false;
       relayLastOutboxSeq = 0;
@@ -922,6 +934,7 @@ export function createClientTransport(
       localTabMode = false;
       relayMode = false;
       hasJoinedOnce = false;
+      reconnectToken = undefined;
       setStatus("idle");
     },
 

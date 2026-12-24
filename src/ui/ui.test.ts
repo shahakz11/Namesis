@@ -584,10 +584,12 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
     const clientMock = vi.mocked(createClientTransport);
     clientMock.mockClear();
 
+    const savedToken = "a".repeat(64);
     savePlayerSession({
       roomCode: "AUTO7",
       playerId: "p_auto_7",
       nickname: "איתי",
+      reconnectToken: savedToken,
       savedAt: Date.now(),
     });
     window.history.replaceState({}, "", "/?room=AUTO7");
@@ -598,7 +600,13 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
     const transportInstance = clientMock.mock.results[0]?.value as {
       connect: ReturnType<typeof vi.fn>;
     };
-    expect(transportInstance.connect).toHaveBeenCalledWith("AUTO7", "p_auto_7", "איתי", true);
+    expect(transportInstance.connect).toHaveBeenCalledWith(
+      "AUTO7",
+      "p_auto_7",
+      "איתי",
+      true,
+      savedToken,
+    );
     dispose();
 
     // Verify beforeunload is NOT prevented in lobby, IS prevented in input phase, and cleaned up on dispose

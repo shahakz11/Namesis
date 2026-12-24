@@ -103,6 +103,31 @@ const OFFLINE_PEER_ERRORS = new Set([
   "webrtc",
 ]);
 
+function generateReconnectToken(): string {
+  const bytes = new Uint8Array(32); // 256 bits of entropy
+  if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
+    crypto.getRandomValues(bytes);
+  } else {
+    throw new Error("Secure random generator unavailable");
+  }
+  let hex = "";
+  for (let i = 0; i < bytes.length; i += 1) {
+    hex += bytes[i]!.toString(16).padStart(2, "0");
+  }
+  return hex;
+}
+
+function constantTimeEquals(a: string, b: string): boolean {
+  const maxLen = Math.max(a.length, b.length);
+  let diff = a.length ^ b.length;
+  for (let i = 0; i < maxLen; i += 1) {
+    const codeA = i < a.length ? a.charCodeAt(i) : 0;
+    const codeB = i < b.length ? b.charCodeAt(i) : 0;
+    diff |= codeA ^ codeB;
+  }
+  return diff === 0;
+}
+
 export function createHostTransport(
   callbacks: HostTransportCallbacks,
   options: HostTransportOptions = {},
@@ -152,6 +177,9 @@ export function createHostTransport(
   let relayPollInFlight = false;
   const relaySenderToPlayer = new Map<string, string>();
   const relayPlayerToSender = new Map<string, string>();
+
+  // Host-only secret per-player seat tokens (never serialized into RoomState / SanitizedRoomState)
+  const playerReconnectTokens = new Map<string, string>();
 
   const pendingTimers = new Set<ReturnType<typeof setTimeout>>();
 
@@ -425,23 +453,6 @@ export function createHostTransport(
     }
   }
 
-  function findDisconnectedSeatByNickname(nickname: string): string | null {
-    if (!latestRoom) return null;
-    const normalized = nickname.trim().toLowerCase();
-    if (!normalized) return null;
-
-    for (const player of Object.values(latestRoom.players)) {
-      if (player.isBot || player.isHost || player.connected) continue;
-      if (player.nickname.trim().toLowerCase() !== normalized) continue;
-      const activePeerConn = playerIdToConn.get(player.id);
-      if (activePeerConn && activePeerConn.open) continue;
-      if (localPlayerToSenderId.has(player.id)) continue;
-      if (relayPlayerToSender.has(player.id)) continue;
-      return player.id;
-    }
-    return null;
-  }
-
   function handleAuthenticatedMessage(
     msg: ClientToHostMessage,
     transport:
@@ -479,15 +490,32 @@ export function createHostTransport(
           return;
         }
 
-        let effectivePlayerId = msg.playerId;
-        let isRejoin = msg.type === "REJOIN";
+        const effectivePlayerId = msg.playerId;
+        const isRejoin = msg.type === "REJOIN";
 
-        // Prevent a new JOIN from hijacking an already-open active player seat;
-        // mobile refresh/reclaim must use REJOIN.
-        if (!isRejoin) {
-          const existingPeerConn = playerIdToConn.get(msg.playerId);
-          const existingLocalSender = localPlayerToSenderId.get(msg.playerId);
-          const existingRelaySender = relayPlayerToSender.get(msg.playerId);
+        if (isRejoin) {
+          // Require a valid host-issued secret seat token before calling onClientJoin
+          // or replacing any existing PeerJS, BroadcastChannel, or relay binding.
+          const expectedToken = playerReconnectTokens.get(effectivePlayerId);
+          if (
+            !expectedToken ||
+            typeof msg.reconnectToken !== "string" ||
+            !constantTimeEquals(expectedToken, msg.reconnectToken)
+          ) {
+            sendReply({
+              type: "JOIN_ACK",
+              playerId: effectivePlayerId,
+              accepted: false,
+              reason: "אסימון החיבור מחדש אינו תקף",
+            });
+            return;
+          }
+        } else {
+          // Prevent a new JOIN from hijacking an active or disconnected player seat;
+          // reclaiming an existing playerId requires REJOIN with the secret reconnectToken.
+          const existingPeerConn = playerIdToConn.get(effectivePlayerId);
+          const existingLocalSender = localPlayerToSenderId.get(effectivePlayerId);
+          const existingRelaySender = relayPlayerToSender.get(effectivePlayerId);
           const hijackingPeer =
             existingPeerConn &&
             existingPeerConn.open &&
@@ -498,43 +526,19 @@ export function createHostTransport(
           const hijackingRelay =
             existingRelaySender !== undefined &&
             (transport.kind !== "relay" || existingRelaySender !== transport.senderId);
+          const reclaimingExistingSeat =
+            existingBound !== effectivePlayerId &&
+            (playerReconnectTokens.has(effectivePlayerId) ||
+              Boolean(latestRoom?.players[effectivePlayerId]));
 
-          if (hijackingPeer || hijackingLocal || hijackingRelay) {
+          if (hijackingPeer || hijackingLocal || hijackingRelay || reclaimingExistingSeat) {
             sendReply({
               type: "JOIN_ACK",
-              playerId: msg.playerId,
+              playerId: effectivePlayerId,
               accepted: false,
               reason: "שחקן עם מזהה זה כבר מחובר לחדר",
             });
             return;
-          }
-
-          // Smooth seat recovery: if a returning player sends JOIN with their previous
-          // disconnected playerId or with a nickname matching an already-disconnected
-          // non-bot player, reclaim their exact seat & score as a REJOIN.
-          const existingSeat = latestRoom?.players[msg.playerId];
-          if (
-            existingSeat &&
-            !existingSeat.isBot &&
-            !existingSeat.isHost &&
-            !existingSeat.connected
-          ) {
-            isRejoin = true;
-          } else if (!existingSeat && msg.nickname) {
-            const reclaimedId = findDisconnectedSeatByNickname(msg.nickname);
-            if (reclaimedId) {
-              effectivePlayerId = reclaimedId;
-              isRejoin = true;
-            }
-          }
-        } else if (
-          latestRoom &&
-          !latestRoom.players[msg.playerId] &&
-          msg.nickname
-        ) {
-          const reclaimedId = findDisconnectedSeatByNickname(msg.nickname);
-          if (reclaimedId) {
-            effectivePlayerId = reclaimedId;
           }
         }
 
@@ -552,6 +556,13 @@ export function createHostTransport(
             reason: decision.reason,
           });
           return;
+        }
+
+        // Issue or reuse the host-only secret reconnect token for this authenticated seat
+        let reconnectToken = playerReconnectTokens.get(effectivePlayerId);
+        if (!reconnectToken) {
+          reconnectToken = generateReconnectToken();
+          playerReconnectTokens.set(effectivePlayerId, reconnectToken);
         }
 
         // Clean up any previous transport binding for this playerId (e.g. mobile refresh rejoin)
@@ -595,6 +606,7 @@ export function createHostTransport(
           playerId: effectivePlayerId,
           accepted: true,
           assignedNickname: decision.assignedNickname,
+          reconnectToken,
           room: decision.room,
         });
         return;
@@ -641,6 +653,7 @@ export function createHostTransport(
           return;
         }
 
+        playerReconnectTokens.delete(boundId);
         if (transport.kind === "peer") {
           connToPlayerId.delete(transport.conn);
           if (playerIdToConn.get(boundId) === transport.conn) {
@@ -992,6 +1005,7 @@ export function createHostTransport(
     start(initialCode: string): void {
       disposed = false;
       latestRoom = null;
+      playerReconnectTokens.clear();
       clearAllTimers();
       closeAllConnections();
       destroyActivePeer();
@@ -1061,6 +1075,7 @@ export function createHostTransport(
     },
 
     kickPeer(playerId: string, reason?: string): void {
+      playerReconnectTokens.delete(playerId);
       const peerConn = playerIdToConn.get(playerId);
       if (peerConn) {
         // Unbind immediately so subsequent packets are rejected and close doesn't emit disconnect
@@ -1103,6 +1118,7 @@ export function createHostTransport(
       if (disposed) return;
       disposed = true;
       latestRoom = null;
+      playerReconnectTokens.clear();
       clearAllTimers();
       closeRelayRoom(true);
       closeBroadcastChannel(true);

@@ -362,4 +362,276 @@ describe("Netlify HTTPS Relay (/api/room)", () => {
     expect(peerFactory).toHaveBeenCalledTimes(1);
     client.dispose();
   });
+
+  it("blocks unauthenticated REJOIN hijack, guess exfiltration, and disconnected nickname takeover over HTTPS Relay", async () => {
+    const relayFetch = makeRelayFetch();
+    const room = makeRoom("SEC99");
+    room.players = {};
+    room.submissions = { 1: {} };
+    room.submittedPlayerIds = [];
+
+    const onClientJoin = vi.fn((playerId: string, nickname: string, isRejoin: boolean) => {
+      const existing = room.players[playerId];
+      if (existing) {
+        if (!isRejoin) {
+          return { accepted: false, reason: "שחקן עם מזהה זה כבר מחובר לחדר" };
+        }
+        existing.connected = true;
+        return {
+          accepted: true,
+          assignedNickname: existing.nickname,
+          room: sanitizeRoomForPeer(room, playerId),
+        };
+      }
+      const assignedNickname = Object.values(room.players).some((p) => p.nickname === nickname)
+        ? `${nickname} 2`
+        : nickname;
+      room.players[playerId] = {
+        id: playerId,
+        nickname: assignedNickname,
+        score: 0,
+        isBot: false,
+        isHost: false,
+        connected: true,
+        joinedMidRound: false,
+        streak: 0,
+        validRounds: 0,
+        firstPlaceCount: 0,
+        bestRarityCount: null,
+      };
+      return {
+        accepted: true,
+        assignedNickname,
+        room: sanitizeRoomForPeer(room, playerId),
+      };
+    });
+
+    const onClientSubmit = vi.fn((playerId: string, round: number, guess: string) => {
+      if (!room.submissions[round]) room.submissions[round] = {};
+      room.submissions[round]![playerId] = {
+        playerId,
+        rawName: guess,
+        normalizedName: guess,
+        submittedAt: Date.now(),
+      };
+      if (!room.submittedPlayerIds.includes(playerId)) {
+        room.submittedPlayerIds.push(playerId);
+      }
+    });
+
+    const host = createHostTransport(
+      {
+        onPeerStatusChange: vi.fn(),
+        onClientJoin,
+        onClientSubmit,
+        onClientLeave: vi.fn(),
+        onPeerDisconnected: vi.fn(),
+      },
+      {
+        peerFactory: () => {
+          throw new Error("PeerJS disabled for relay test");
+        },
+        broadcastChannelFactory: () => null,
+        relayFetch,
+        relayPollIntervalMs: 100,
+      },
+    );
+
+    const postRelay = async (body: Record<string, unknown>) => {
+      const res = await relayFetch("/api/room", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      return (await res.json()) as Record<string, unknown>;
+    };
+
+    host.start("SEC99");
+    await flushAsync();
+    expect(host.status).toBe("ready");
+
+    // Step 1: Victim joins via relay and receives secret reconnectToken
+    await postRelay({
+      action: "client_send",
+      code: "SEC99",
+      senderId: "sender_victim",
+      payload: { type: "JOIN", playerId: "p-victim-marker", nickname: "VictimMarker" },
+    });
+    await vi.advanceTimersByTimeAsync(150);
+    await flushAsync();
+
+    const victimPoll1 = await postRelay({
+      action: "client_poll",
+      code: "SEC99",
+      senderId: "sender_victim",
+      playerId: "p-victim-marker",
+      afterSeq: 0,
+    });
+    const victimAck = (victimPoll1["messages"] as Array<{ payload: HostToClientMessage }>)[0]
+      ?.payload as Extract<HostToClientMessage, { type: "JOIN_ACK" }>;
+    expect(victimAck.accepted).toBe(true);
+    expect(typeof victimAck.reconnectToken).toBe("string");
+    const victimToken = victimAck.reconnectToken!;
+
+    // Step 2: Victim submits secret guess in round 1
+    await postRelay({
+      action: "client_send",
+      code: "SEC99",
+      senderId: "sender_victim",
+      payload: {
+        type: "SUBMIT_GUESS",
+        playerId: "p-victim-marker",
+        round: 1,
+        guess: "VictimSecretMarker",
+      },
+    });
+    await vi.advanceTimersByTimeAsync(150);
+    await flushAsync();
+    host.broadcast(room, sanitizeRoomForPeer);
+    expect(room.submissions[1]?.["p-victim-marker"]?.rawName).toBe("VictimSecretMarker");
+
+    // Step 3: Control JOIN hijack attempt rejected
+    await postRelay({
+      action: "client_send",
+      code: "SEC99",
+      senderId: "sender_attacker_join",
+      payload: { type: "JOIN", playerId: "p-victim-marker", nickname: "Attacker" },
+    });
+    await vi.advanceTimersByTimeAsync(150);
+    await flushAsync();
+    const attackerJoinPoll = await postRelay({
+      action: "client_poll",
+      code: "SEC99",
+      senderId: "sender_attacker_join",
+      afterSeq: 0,
+    });
+    expect((attackerJoinPoll["messages"] as Array<{ payload: unknown }>)[0]?.payload).toMatchObject({
+      type: "JOIN_ACK",
+      playerId: "p-victim-marker",
+      accepted: false,
+    });
+
+    // Step 4: Attacker REJOIN without victim's reconnectToken MUST be rejected without leaking guess
+    await postRelay({
+      action: "client_send",
+      code: "SEC99",
+      senderId: "sender_attacker_rejoin",
+      payload: { type: "REJOIN", playerId: "p-victim-marker", nickname: "VictimMarker" },
+    });
+    await vi.advanceTimersByTimeAsync(150);
+    await flushAsync();
+    const attackerRejoinPoll = await postRelay({
+      action: "client_poll",
+      code: "SEC99",
+      senderId: "sender_attacker_rejoin",
+      afterSeq: 0,
+    });
+    const attackerRejoinAck = (
+      attackerRejoinPoll["messages"] as Array<{ payload: HostToClientMessage }>
+    )[0]?.payload as Extract<HostToClientMessage, { type: "JOIN_ACK" }>;
+    expect(attackerRejoinAck).toMatchObject({
+      type: "JOIN_ACK",
+      playerId: "p-victim-marker",
+      accepted: false,
+    });
+    expect(attackerRejoinAck.room).toBeUndefined();
+
+    // Step 5: Attacker cannot impersonate victim SUBMIT_GUESS
+    await postRelay({
+      action: "client_send",
+      code: "SEC99",
+      senderId: "sender_attacker_rejoin",
+      payload: {
+        type: "SUBMIT_GUESS",
+        playerId: "p-victim-marker",
+        round: 1,
+        guess: "OverwrittenByAttacker",
+      },
+    });
+    await vi.advanceTimersByTimeAsync(150);
+    await flushAsync();
+    expect(room.submissions[1]?.["p-victim-marker"]?.rawName).toBe("VictimSecretMarker");
+
+    // Step 6: Legitimate victim's relay binding is still intact (NOT evicted)
+    await postRelay({
+      action: "client_send",
+      code: "SEC99",
+      senderId: "sender_victim",
+      payload: {
+        type: "SUBMIT_GUESS",
+        playerId: "p-victim-marker",
+        round: 1,
+        guess: "VictimUpdatedSecret",
+      },
+    });
+    await vi.advanceTimersByTimeAsync(150);
+    await flushAsync();
+    expect(room.submissions[1]?.["p-victim-marker"]?.rawName).toBe("VictimUpdatedSecret");
+
+    // Step 7: Mark victim disconnected; unauthenticated JOIN with only "VictimMarker" creates a NEW player
+    room.players["p-victim-marker"]!.connected = false;
+    room.players["p-victim-marker"]!.score = 120;
+    host.broadcast(room, sanitizeRoomForPeer);
+
+    await postRelay({
+      action: "client_send",
+      code: "SEC99",
+      senderId: "sender_nickname_attacker",
+      payload: { type: "JOIN", playerId: "p-attacker-new", nickname: "VictimMarker" },
+    });
+    await vi.advanceTimersByTimeAsync(150);
+    await flushAsync();
+    const nickAttackPoll = await postRelay({
+      action: "client_poll",
+      code: "SEC99",
+      senderId: "sender_nickname_attacker",
+      afterSeq: 0,
+    });
+    const nickAttackAck = (
+      nickAttackPoll["messages"] as Array<{ payload: HostToClientMessage }>
+    )[0]?.payload as Extract<HostToClientMessage, { type: "JOIN_ACK" }>;
+    expect(nickAttackAck).toMatchObject({
+      type: "JOIN_ACK",
+      playerId: "p-attacker-new",
+      accepted: true,
+      assignedNickname: "VictimMarker 2",
+    });
+    expect(room.players["p-victim-marker"]!.connected).toBe(false);
+    expect(room.players["p-victim-marker"]!.score).toBe(120);
+    expect(room.players["p-attacker-new"]!.score).toBe(0);
+
+    // Step 8: Legitimate victim REJOIN with valid reconnectToken succeeds and restores seat
+    await postRelay({
+      action: "client_send",
+      code: "SEC99",
+      senderId: "sender_victim_reconnected",
+      payload: {
+        type: "REJOIN",
+        playerId: "p-victim-marker",
+        nickname: "VictimMarker",
+        reconnectToken: victimToken,
+      },
+    });
+    await vi.advanceTimersByTimeAsync(150);
+    await flushAsync();
+    const victimRejoinPoll = await postRelay({
+      action: "client_poll",
+      code: "SEC99",
+      senderId: "sender_victim_reconnected",
+      afterSeq: 0,
+    });
+    const victimRejoinAck = (
+      victimRejoinPoll["messages"] as Array<{ payload: HostToClientMessage }>
+    )[0]?.payload as Extract<HostToClientMessage, { type: "JOIN_ACK" }>;
+    expect(victimRejoinAck).toMatchObject({
+      type: "JOIN_ACK",
+      playerId: "p-victim-marker",
+      accepted: true,
+      reconnectToken: victimToken,
+    });
+    expect(room.players["p-victim-marker"]!.connected).toBe(true);
+    expect(room.players["p-victim-marker"]!.score).toBe(120);
+
+    host.dispose();
+  });
 });

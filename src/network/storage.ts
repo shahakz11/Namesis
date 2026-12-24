@@ -3,7 +3,12 @@
  */
 
 import type { RoomState, SanitizedRoomState } from "@/types";
-import { isValidRoomCode, isValidRoomState, sanitizeRoomCode } from "@/types";
+import {
+  isValidReconnectToken,
+  isValidRoomCode,
+  isValidRoomState,
+  sanitizeRoomCode,
+} from "@/types";
 import {
   DEFAULT_LOCAL_ROOM_TTL_MS,
   DEFAULT_SESSION_TTL_MS,
@@ -15,6 +20,7 @@ export interface SavedPlayerSession {
   playerId: string;
   roomCode: string;
   nickname: string;
+  reconnectToken?: string;
   savedAt: number;
 }
 
@@ -87,7 +93,11 @@ function parseStoredPlayerSession(
       return null;
     }
 
-    return { playerId, roomCode, nickname, savedAt };
+    const session: SavedPlayerSession = { playerId, roomCode, nickname, savedAt };
+    if (isValidReconnectToken(obj["reconnectToken"])) {
+      session.reconnectToken = obj["reconnectToken"];
+    }
+    return session;
   } catch {
     return null;
   }
@@ -113,6 +123,9 @@ export function savePlayerSession(session: SavedPlayerSession): void {
     nickname: nickname.slice(0, 24),
     savedAt: Number.isFinite(session.savedAt) ? session.savedAt : Date.now(),
   };
+  if (isValidReconnectToken(session.reconnectToken)) {
+    record.reconnectToken = session.reconnectToken;
+  }
 
   const local = getLocalStorage();
   if (local) {

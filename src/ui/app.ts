@@ -949,63 +949,18 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         if (!room || role !== "host") {
           return { accepted: false, reason: "החדר אינו פעיל" };
         }
-        // 1. Returning player matched by playerId: restore connected without touching joinedMidRound/score/streak
+        // 1. Returning player authenticated via REJOIN: restore connected without touching joinedMidRound/score/streak
         const existing = room.players[playerId];
         if (existing) {
-          existing.connected = true;
-          if (!isRejoin && nickname.trim().length >= 2) {
-            existing.nickname = disambiguateNickname(nickname, room.players, playerId);
+          if (!isRejoin) {
+            return { accepted: false, reason: "שחקן עם מזהה זה כבר מחובר לחדר" };
           }
+          existing.connected = true;
           broadcastHostRoom();
           patchActiveRoomView();
           return {
             accepted: true,
             assignedNickname: existing.nickname,
-            room: sanitizeRoomForPeer(room, playerId),
-          };
-        }
-
-        // 2. Returning player matched by a disconnected human player's nickname
-        const trimmedLowerNick = nickname.trim().toLowerCase();
-        const disconnectedMatch = trimmedLowerNick
-          ? Object.values(room.players).find(
-              (p) =>
-                !p.isBot &&
-                !p.isHost &&
-                !p.connected &&
-                p.nickname.trim().toLowerCase() === trimmedLowerNick,
-            )
-          : undefined;
-
-        if (disconnectedMatch) {
-          const oldId = disconnectedMatch.id;
-          delete room.players[oldId];
-          const restored: Player = {
-            ...disconnectedMatch,
-            id: playerId,
-            connected: true,
-          };
-          room.players[playerId] = restored;
-
-          // Preserve any submission already recorded for this player in any round
-          for (const roundKey of Object.keys(room.submissions)) {
-            const roundMap = room.submissions[Number(roundKey)];
-            if (roundMap && roundMap[oldId]) {
-              roundMap[playerId] = { ...roundMap[oldId], playerId };
-              delete roundMap[oldId];
-            }
-          }
-          if (room.submittedPlayerIds.includes(oldId)) {
-            room.submittedPlayerIds = room.submittedPlayerIds.map((id) =>
-              id === oldId ? playerId : id,
-            );
-          }
-
-          broadcastHostRoom();
-          patchActiveRoomView();
-          return {
-            accepted: true,
-            assignedNickname: restored.nickname,
             room: sanitizeRoomForPeer(room, playerId),
           };
         }
@@ -1099,8 +1054,13 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     mountedView?.home?.updateJoinStatus(true, "");
 
     const latestSession = loadPlayerSession();
-    const isRejoin = Boolean(latestSession && sanitizeRoomCode(latestSession.roomCode) === code);
+    const isRejoin = Boolean(
+      latestSession &&
+        sanitizeRoomCode(latestSession.roomCode) === code &&
+        latestSession.reconnectToken,
+    );
     const playerId = isRejoin && latestSession ? latestSession.playerId : generatePlayerId();
+    const savedReconnectToken = isRejoin && latestSession ? latestSession.reconnectToken : undefined;
     localPlayerId = playerId;
     role = "player";
     peerStatus = "connecting";
@@ -1110,6 +1070,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       playerId,
       roomCode: code,
       nickname,
+      reconnectToken: savedReconnectToken,
       savedAt: Date.now(),
     });
     updateUrlRoomParam(code);
@@ -1142,6 +1103,9 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         isJoining = false;
 
         if (!ack.accepted) {
+          if (isRejoin) {
+            clearPlayerSession();
+          }
           teardownTransports();
           homeError = ack.reason || "ההצטרפות לחדר נדחתה";
           mountedView?.home?.updateJoinStatus(false, homeError);
@@ -1154,6 +1118,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
           playerId: ack.playerId,
           roomCode: code,
           nickname: finalNick,
+          reconnectToken: ack.reconnectToken ?? savedReconnectToken,
           savedAt: Date.now(),
         });
         updateUrlRoomParam(code);
@@ -1200,7 +1165,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       },
     });
 
-    clientTransport.connect(code, playerId, nickname, isRejoin);
+    clientTransport.connect(code, playerId, nickname, isRejoin, savedReconnectToken);
   };
 
   const computeSyncedRemainingMs = (incoming: RoomState, serverNow?: number): number => {
