@@ -33,8 +33,7 @@ export function createCountdownScreen(room: RoomState, initialSeconds: number): 
   const constraintCard = el(
     "section",
     {
-      className:
-        "glass-card-highlight w-full max-w-lg rounded-3xl p-6 text-center space-y-2.5",
+      className: "glass-card-highlight w-full max-w-lg rounded-3xl p-6 text-center space-y-2.5",
     },
     el(
       "div",
@@ -62,8 +61,7 @@ export function createCountdownScreen(room: RoomState, initialSeconds: number): 
         "relative z-10 flex-1 w-full max-w-2xl mx-auto px-4 py-8 flex flex-col items-center justify-center gap-7 text-center",
     },
     el("div", {
-      className:
-        "px-4 py-1.5 rounded-full glass-pill text-sm font-black text-indigo-200",
+      className: "px-4 py-1.5 rounded-full glass-pill text-sm font-black text-indigo-200",
       text: `סיבוב ${room.round} מתוך ${room.settings.roundsCount}`,
     }),
     el(

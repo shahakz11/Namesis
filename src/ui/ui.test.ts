@@ -122,15 +122,9 @@ function makePlayer(overrides: Partial<Player> & { id: string; nickname: string 
 
 describe("UI Security & XSS Helpers", () => {
   it("escapes all HTML special characters and attribute breakout vectors", () => {
-    expect(escapeHtml('<img src=x onerror=alert(1)>')).toBe(
-      "&lt;img src=x onerror=alert(1)&gt;",
-    );
-    expect(escapeHtml('" onmouseover="alert(1)')).toBe(
-      "&quot; onmouseover=&quot;alert(1)",
-    );
-    expect(escapeHtml("רמב\"ם & 'פלמ\"ח'")).toBe(
-      "רמב&quot;ם &amp; &#39;פלמ&quot;ח&#39;",
-    );
+    expect(escapeHtml("<img src=x onerror=alert(1)>")).toBe("&lt;img src=x onerror=alert(1)&gt;");
+    expect(escapeHtml('" onmouseover="alert(1)')).toBe("&quot; onmouseover=&quot;alert(1)");
+    expect(escapeHtml("רמב\"ם & 'פלמ\"ח'")).toBe("רמב&quot;ם &amp; &#39;פלמ&quot;ח&#39;");
   });
 
   it("blocks javascript:/file: URLs and strips hashes from invite links", () => {
@@ -227,7 +221,14 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
     const xssGuess = "<script>window.__pwned=1</script>";
 
     const room: RoomState = createRoomState("ABCDE", { hostPlays: false });
-    room.players["p1"] = makePlayer({ id: "p1", nickname: xssNick, score: 115, firstPlaceCount: 1, validRounds: 1, bestRarityCount: 9 });
+    room.players["p1"] = makePlayer({
+      id: "p1",
+      nickname: xssNick,
+      score: 115,
+      firstPlaceCount: 1,
+      validRounds: 1,
+      bestRarityCount: 9,
+    });
     room.players["p2"] = makePlayer({ id: "p2", nickname: "יעל", score: 70, validRounds: 1 });
     room.rarestOverall = {
       name: xssGuess,
@@ -410,7 +411,9 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
     inputEl.value = "David123";
     form.dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
     expect(onSubmitGuess).not.toHaveBeenCalled();
-    expect(root.querySelector<HTMLElement>("#submit-error-msg")?.textContent).toContain("אותיות בעברית בלבד");
+    expect(root.querySelector<HTMLElement>("#submit-error-msg")?.textContent).toContain(
+      "אותיות בעברית בלבד",
+    );
 
     // Editing clears the submit-time error without showing any live valid badge
     inputEl.value = "דוד";
@@ -433,15 +436,23 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
     dispose();
 
     const room = createRoomState("PLAYR", { hostPlays: false });
-    const playerLobby = createLobbyScreen(room, "player", "p2", "ready", "https://namesis.app/", "מארח", {
-      onUpdateSettings: vi.fn(),
-      onToggleHostPlays: vi.fn(),
-      onHostNicknameChange: vi.fn(),
-      onAddBot: vi.fn(),
-      onKickPlayer: vi.fn(),
-      onStartGame: vi.fn(),
-      onNotify: vi.fn(),
-    });
+    const playerLobby = createLobbyScreen(
+      room,
+      "player",
+      "p2",
+      "ready",
+      "https://namesis.app/",
+      "מארח",
+      {
+        onUpdateSettings: vi.fn(),
+        onToggleHostPlays: vi.fn(),
+        onHostNicknameChange: vi.fn(),
+        onAddBot: vi.fn(),
+        onKickPlayer: vi.fn(),
+        onStartGame: vi.fn(),
+        onNotify: vi.fn(),
+      },
+    );
     root.replaceChildren(playerLobby.element);
     expect(root.textContent).not.toContain("סגנון אילוצים");
     expect(root.textContent).not.toContain("אילוצים:");
@@ -529,7 +540,9 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
     guessInput!.dispatchEvent(new Event("input", { bubbles: true }));
     const submitBtn = root.querySelector<HTMLButtonElement>("#btn-submit-guess");
     expect(submitBtn?.disabled).toBe(false);
-    submitBtn!.closest("form")!.dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
+    submitBtn!
+      .closest("form")!
+      .dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
 
     // Locked confirmation card appears
     expect(root.textContent).toContain("הניחוש נשלח");
@@ -701,17 +714,28 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
   it("shows waiting banner and demoted secondary exit button for guests on Podium without #btn-play-again", () => {
     const room = createRoomState("PODG1", { hostPlays: true });
     room.phase = "podium";
-    room.players["p_host"] = makePlayer({ id: "p_host", nickname: "מארח", isHost: true, score: 240 });
+    room.players["p_host"] = makePlayer({
+      id: "p_host",
+      nickname: "מארח",
+      isHost: true,
+      score: 240,
+    });
     room.players["p_guest"] = makePlayer({ id: "p_guest", nickname: "נועה", score: 185 });
 
     const onPlayAgain = vi.fn();
     const onReturnHome = vi.fn();
-    const podium = createPodiumScreen(room, "player", "p_guest", "https://namesis.app/?room=PODG1", {
-      onPlayAgain,
-      onReturnHome,
-      onNotify: vi.fn(),
-      onPlayCue: vi.fn(),
-    });
+    const podium = createPodiumScreen(
+      room,
+      "player",
+      "p_guest",
+      "https://namesis.app/?room=PODG1",
+      {
+        onPlayAgain,
+        onReturnHome,
+        onNotify: vi.fn(),
+        onPlayCue: vi.fn(),
+      },
+    );
     root.replaceChildren(podium.element);
 
     // Guest sees waiting banner with role="status" and rematch notice, no #btn-play-again
@@ -739,7 +763,12 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
   it("shows #btn-play-again and full host home button on Podium without guest waiting banner for hosts", () => {
     const room = createRoomState("PODH1", { hostPlays: true });
     room.phase = "podium";
-    room.players["p_host"] = makePlayer({ id: "p_host", nickname: "מארח", isHost: true, score: 240 });
+    room.players["p_host"] = makePlayer({
+      id: "p_host",
+      nickname: "מארח",
+      isHost: true,
+      score: 240,
+    });
     room.players["p_guest"] = makePlayer({ id: "p_guest", nickname: "נועה", score: 185 });
 
     const onPlayAgain = vi.fn();
@@ -887,7 +916,7 @@ describe("Winner Name Insights Card", () => {
   });
 
   it("supports tied winners pill switching with >=44px touch targets and XSS-safe name display", async () => {
-    const xssName = '<img src=x onerror=alert(1)>';
+    const xssName = "<img src=x onerror=alert(1)>";
     const dataByName: Record<string, NameInsights> = {
       [xssName]: {
         name: xssName,

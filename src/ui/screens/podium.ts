@@ -9,26 +9,10 @@
  * - Play Again (same room) & Back to Home
  */
 
-import {
-  Crown,
-  Gem,
-  Home,
-  RotateCcw,
-  Share2,
-  Sparkles,
-  Target,
-  Trophy,
-  Users,
-} from "lucide";
+import { Crown, Gem, Home, RotateCcw, Share2, Sparkles, Target, Trophy, Users } from "lucide";
 import { computePodium, formatShareSummary, rankLeaderboard } from "@/engine";
 import type { AppRole, AudioCue, PodiumEntry, RoomState } from "@/types";
-import {
-  copyToClipboard,
-  el,
-  formatNumber,
-  icon,
-  triggerConfetti,
-} from "../dom";
+import { copyToClipboard, el, formatNumber, icon, triggerConfetti } from "../dom";
 
 export interface PodiumCallbacks {
   onPlayAgain: () => void;
@@ -41,11 +25,7 @@ export interface PodiumView {
   element: HTMLElement;
 }
 
-function buildPodiumColumn(
-  entry: PodiumEntry,
-  slot: 1 | 2 | 3,
-  isMe: boolean,
-): HTMLElement {
+function buildPodiumColumn(entry: PodiumEntry, slot: 1 | 2 | 3, isMe: boolean): HTMLElement {
   const medal = entry.rank === 1 ? "🥇" : entry.rank === 2 ? "🥈" : "🥉";
   // CRITICAL mobile-first order: 1st is ALWAYS order-1 on mobile, centered (sm:order-2) on desktop!
   const slotClasses =
@@ -61,13 +41,7 @@ function buildPodiumColumn(
       className: `rounded-3xl p-5 flex flex-col items-center justify-end text-center gap-2 ${slotClasses} ${isMe ? "ring-2 ring-indigo-400/70" : ""}`,
       dataset: { podiumSlot: String(slot), podiumRank: String(entry.rank) },
     },
-    slot === 1
-      ? el(
-          "span",
-          { className: "text-amber-300" },
-          icon(Crown, "w-7 h-7"),
-        )
-      : null,
+    slot === 1 ? el("span", { className: "text-amber-300" }, icon(Crown, "w-7 h-7")) : null,
     el("div", {
       className: "text-3xl leading-none",
       text: medal,
@@ -132,11 +106,7 @@ export function createPodiumScreen(
       attrs: { "aria-label": "שלושת המקומות הראשונים" },
     },
     ...podiumEntries.map((entry, idx) =>
-      buildPodiumColumn(
-        entry,
-        (idx + 1) as 1 | 2 | 3,
-        entry.player.id === localPlayerId,
-      ),
+      buildPodiumColumn(entry, (idx + 1) as 1 | 2 | 3, entry.player.id === localPlayerId),
     ),
   );
 
@@ -148,8 +118,7 @@ export function createPodiumScreen(
     el(
       "article",
       {
-        className:
-          "glass-card rounded-2xl p-4 space-y-1.5 border border-violet-400/35",
+        className: "glass-card rounded-2xl p-4 space-y-1.5 border border-violet-400/35",
       },
       el(
         "div",
@@ -183,8 +152,7 @@ export function createPodiumScreen(
     el(
       "article",
       {
-        className:
-          "glass-card rounded-2xl p-4 space-y-1.5 border border-rose-400/30",
+        className: "glass-card rounded-2xl p-4 space-y-1.5 border border-rose-400/30",
       },
       el(
         "div",
@@ -248,8 +216,7 @@ export function createPodiumScreen(
     el(
       "article",
       {
-        className:
-          "glass-card rounded-2xl p-4 space-y-1.5 border border-emerald-400/35",
+        className: "glass-card rounded-2xl p-4 space-y-1.5 border border-emerald-400/35",
       },
       el(
         "div",
@@ -413,8 +380,7 @@ export function createPodiumScreen(
   const main = el(
     "main",
     {
-      className:
-        "relative z-10 flex-1 w-full max-w-4xl mx-auto px-4 pb-10 pt-2 space-y-6",
+      className: "relative z-10 flex-1 w-full max-w-4xl mx-auto px-4 pb-10 pt-2 space-y-6",
     },
     header,
     podiumGrid,

@@ -66,7 +66,10 @@ const DECADE_META: readonly DecadeMeta[] = Object.freeze([
 
 interface InsightsIndex {
   readonly exact: ReadonlyMap<string, PackedInsightRow>;
-  readonly fuzzy: ReadonlyMap<string, { readonly canonical: string; readonly row: PackedInsightRow }>;
+  readonly fuzzy: ReadonlyMap<
+    string,
+    { readonly canonical: string; readonly row: PackedInsightRow }
+  >;
 }
 
 let indexPromise: Promise<InsightsIndex> | null = null;

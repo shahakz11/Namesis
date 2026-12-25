@@ -36,11 +36,7 @@ import type {
   RoundDurationSec,
   RoundsCount,
 } from "@/types";
-import {
-  copyToClipboard,
-  el,
-  icon,
-} from "../dom";
+import { copyToClipboard, el, icon } from "../dom";
 
 export interface LobbyCallbacks {
   onUpdateSettings: (patch: Partial<GameSettings>) => void;
@@ -63,11 +59,7 @@ const DIFFICULTY_LABELS: Readonly<Record<BotDifficulty, string>> = {
   hard: "קשוח",
 };
 
-function renderPeerBadgeContent(
-  badge: HTMLElement,
-  status: PeerStatus,
-  isHost: boolean,
-): void {
+function renderPeerBadgeContent(badge: HTMLElement, status: PeerStatus, isHost: boolean): void {
   badge.replaceChildren();
   let dotClass = "bg-amber-400 animate-pulse";
   let badgeTone = "border-amber-400/35 bg-amber-500/15 text-amber-200";
@@ -245,9 +237,7 @@ export function createLobbyScreen(
             return;
           }
           const ok = await copyToClipboard(link);
-          callbacks.onNotify(
-            ok ? "הקישור הועתק! שלחו לחברים בוואטסאפ" : "לא ניתן להעתיק אוטומטית",
-          );
+          callbacks.onNotify(ok ? "הקישור הועתק! שלחו לחברים בוואטסאפ" : "לא ניתן להעתיק אוטומטית");
         },
       },
     },
@@ -282,9 +272,7 @@ export function createLobbyScreen(
             }
           }
           const ok = await copyToClipboard(link);
-          callbacks.onNotify(
-            ok ? "הקישור הועתק! שלחו לחברים בוואטסאפ" : "לא ניתן לשתף כרגע",
-          );
+          callbacks.onNotify(ok ? "הקישור הועתק! שלחו לחברים בוואטסאפ" : "לא ניתן לשתף כרגע");
         },
       },
     },
@@ -497,8 +485,7 @@ export function createLobbyScreen(
     );
 
     const switchKnob = el("span", {
-      className:
-        "inline-block w-5 h-5 rounded-full bg-white shadow transition-transform",
+      className: "inline-block w-5 h-5 rounded-full bg-white shadow transition-transform",
     });
 
     hostPlaysSwitch = el(

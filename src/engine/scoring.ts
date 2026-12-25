@@ -143,9 +143,7 @@ export async function scoreRound(
       }
 
       // 3. Resolve via data.gov.il fallback only if local missed and constraint passed
-      const finalLookup = localLookup.found
-        ? localLookup
-        : await db.lookupWithFallback(norm);
+      const finalLookup = localLookup.found ? localLookup : await db.lookupWithFallback(norm);
 
       if (!finalLookup.found || finalLookup.count < 1) {
         return {
@@ -385,10 +383,7 @@ export function computeMostConsistent(room: RoomState): MostConsistentRecord | n
       };
       cur.validRounds += 1;
       if (res.rank === 1) cur.firstPlaceCount += 1;
-      if (
-        res.count >= 1 &&
-        (cur.bestRarityCount === null || res.count < cur.bestRarityCount)
-      ) {
+      if (res.count >= 1 && (cur.bestRarityCount === null || res.count < cur.bestRarityCount)) {
         cur.bestRarityCount = res.count;
       }
       derived.set(res.playerId, cur);
@@ -399,10 +394,7 @@ export function computeMostConsistent(room: RoomState): MostConsistentRecord | n
     .map((p) => {
       const fromResults = derived.get(p.id);
       const validRounds = Math.max(p.validRounds, fromResults?.validRounds ?? 0);
-      const firstPlaceCount = Math.max(
-        p.firstPlaceCount,
-        fromResults?.firstPlaceCount ?? 0,
-      );
+      const firstPlaceCount = Math.max(p.firstPlaceCount, fromResults?.firstPlaceCount ?? 0);
       const bestRarityCount =
         p.bestRarityCount !== null && fromResults?.bestRarityCount != null
           ? Math.min(p.bestRarityCount, fromResults.bestRarityCount)

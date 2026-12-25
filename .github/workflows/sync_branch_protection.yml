@@ -1,0 +1,184 @@
+name: Sync Branch Protection
+
+on:
+  schedule:
+    - cron: "0 6 * * *"
+  push:
+    branches:
+      - main
+    paths:
+      - ".github/rulesets/main-branch-protection.json"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Audit drift only without modifying the live ruleset"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sync-branch-protection
+  cancel-in-progress: false
+
+jobs:
+  sync-ruleset:
+    name: Sync & Audit Main Branch Protection Ruleset
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Audit or apply declarative ruleset
+        env:
+          ADMIN_RULESET_TOKEN: ${{ secrets.ADMIN_RULESET_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+          RULESET_FILE: ".github/rulesets/main-branch-protection.json"
+        run: |
+          is_dry_run="false"
+          if [ "$GITHUB_EVENT_NAME" = "schedule" ] || [ "$INPUT_DRY_RUN" = "true" ]; then
+            is_dry_run="true"
+          fi
+
+          if [ -z "$ADMIN_RULESET_TOKEN" ]; then
+            if [ "$is_dry_run" = "true" ]; then
+              echo "::warning::ADMIN_RULESET_TOKEN secret is not configured. Skipping read-only branch protection drift audit."
+              exit 0
+            else
+              echo "::error::ADMIN_RULESET_TOKEN secret is required to sync branch protection rulesets (fine-grained PAT with Administration: Read and write)."
+              exit 1
+            fi
+          fi
+
+          DRY_RUN="$is_dry_run" node - <<'NODE'
+          import { appendFileSync, readFileSync } from "node:fs";
+
+          const token = process.env.ADMIN_RULESET_TOKEN;
+          const repo = process.env.GITHUB_REPOSITORY;
+          const dryRun = process.env.DRY_RUN === "true";
+          const rulesetFile = process.env.RULESET_FILE;
+          const summaryPath = process.env.GITHUB_STEP_SUMMARY;
+          const apiBase = `https://api.github.com/repos/${repo}/rulesets`;
+          const headers = {
+            Authorization: `Bearer ${token}`,
+            Accept: "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+            "User-Agent": "namesis-sync-branch-protection",
+          };
+
+          function canonicalize(value) {
+            if (Array.isArray(value)) {
+              return value.map(canonicalize);
+            }
+            if (value && typeof value === "object") {
+              return Object.fromEntries(
+                Object.keys(value)
+                  .sort()
+                  .map((k) => [k, canonicalize(value[k])]),
+              );
+            }
+            return value;
+          }
+
+          function normalizeRuleset(rs) {
+            const rules = (rs.rules ?? []).map((rule) => {
+              if (rule.type === "required_status_checks" && rule.parameters?.required_status_checks) {
+                return {
+                  type: rule.type,
+                  parameters: {
+                    do_not_enforce_on_create: Boolean(rule.parameters.do_not_enforce_on_create),
+                    strict_required_status_checks_policy: Boolean(
+                      rule.parameters.strict_required_status_checks_policy,
+                    ),
+                    required_status_checks: [...rule.parameters.required_status_checks]
+                      .map((c) => ({ context: c.context }))
+                      .sort((a, b) => a.context.localeCompare(b.context)),
+                  },
+                };
+              }
+              return rule.parameters ? { type: rule.type, parameters: rule.parameters } : { type: rule.type };
+            });
+            rules.sort((a, b) => a.type.localeCompare(b.type));
+
+            return canonicalize({
+              name: rs.name,
+              target: rs.target,
+              enforcement: rs.enforcement,
+              conditions: rs.conditions,
+              bypass_actors: rs.bypass_actors ?? [],
+              rules,
+            });
+          }
+
+          const desired = JSON.parse(readFileSync(rulesetFile, "utf8"));
+          const desiredNormalized = JSON.stringify(normalizeRuleset(desired), null, 2);
+
+          const listRes = await fetch(`${apiBase}?includes_parents=false`, { headers });
+          if (!listRes.ok) {
+            throw new Error(`Failed to list rulesets (HTTP ${listRes.status}): ${await listRes.text()}`);
+          }
+          const existingList = await listRes.json();
+          const match = existingList.find((r) => r.name === desired.name);
+
+          let live = null;
+          if (match) {
+            const getRes = await fetch(`${apiBase}/${match.id}`, { headers });
+            if (!getRes.ok) {
+              throw new Error(`Failed to fetch ruleset ${match.id} (HTTP ${getRes.status}): ${await getRes.text()}`);
+            }
+            live = await getRes.json();
+          }
+
+          const liveNormalized = live ? JSON.stringify(normalizeRuleset(live), null, 2) : null;
+          const inSync = liveNormalized === desiredNormalized;
+
+          if (inSync) {
+            console.log(`Ruleset "${desired.name}" is in sync with ${rulesetFile}.`);
+            if (summaryPath) {
+              appendFileSync(summaryPath, `### Branch Protection Sync\n- Ruleset \`${desired.name}\` is **in sync**.\n`);
+            }
+            process.exit(0);
+          }
+
+          if (dryRun) {
+            const reason = live ? "differs from" : "does not exist on GitHub compared to";
+            console.log(`::error::Branch protection drift detected: live ruleset "${desired.name}" ${reason} ${rulesetFile}.`);
+            if (summaryPath) {
+              appendFileSync(
+                summaryPath,
+                [
+                  "### Branch Protection Drift Detected (Read-Only Audit)",
+                  `Live ruleset \`${desired.name}\` ${reason} \`${rulesetFile}\`.`,
+                  "Run **Sync Branch Protection** manually (`dry_run: false`) or push an update to sync.",
+                  "",
+                ].join("\n"),
+              );
+            }
+            process.exit(1);
+          }
+
+          const method = live ? "PUT" : "POST";
+          const url = live ? `${apiBase}/${live.id}` : apiBase;
+          const applyRes = await fetch(url, {
+            method,
+            headers: { ...headers, "Content-Type": "application/json" },
+            body: JSON.stringify(desired),
+          });
+          if (!applyRes.ok) {
+            throw new Error(`Failed to ${method} ruleset (HTTP ${applyRes.status}): ${await applyRes.text()}`);
+          }
+
+          const actionWord = live ? "Updated" : "Created";
+          console.log(`${actionWord} ruleset "${desired.name}" from ${rulesetFile}.`);
+          if (summaryPath) {
+            appendFileSync(
+              summaryPath,
+              `### Branch Protection Sync\n- **${actionWord}** ruleset \`${desired.name}\` from \`${rulesetFile}\`.\n`,
+            );
+          }
+          NODE

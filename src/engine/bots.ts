@@ -73,9 +73,7 @@ export function createBotPlayer(
     return null;
   }
 
-  const takenNames = new Set(
-    currentPlayers.map((p) => p.nickname.trim().toLowerCase()),
-  );
+  const takenNames = new Set(currentPlayers.map((p) => p.nickname.trim().toLowerCase()));
 
   const persona =
     BOT_PERSONAS.find((p) => !takenNames.has(p.name.trim().toLowerCase())) ??
@@ -131,9 +129,7 @@ function getBucketedPool(
 
   const constraint = getConstraintById(constraintId);
   const matching =
-    constraint.id === "none"
-      ? allKeys
-      : allKeys.filter((key) => constraint.matcher(key));
+    constraint.id === "none" ? allKeys : allKeys.filter((key) => constraint.matcher(key));
 
   const buckets: [string[], string[], string[], string[]] = [[], [], [], []];
   for (const key of matching) {
@@ -194,9 +190,7 @@ export function pickBotGuess(
   }
 
   const pickedUnified = new Set<string>(
-    Array.from(alreadyPicked, (name) =>
-      unifyFinalLetters(normalizeHebrewName(name)),
-    ),
+    Array.from(alreadyPicked, (name) => unifyFinalLetters(normalizeHebrewName(name))),
   );
 
   const targetBucket = sampleBucket(difficulty, rng);
@@ -246,8 +240,7 @@ export function computeBotDelayMs(
   );
 
   const safeTotal = Math.max(1, Math.floor(totalBots));
-  const safeIndex =
-    ((Math.floor(botIndex) % safeTotal) + safeTotal) % safeTotal;
+  const safeIndex = ((Math.floor(botIndex) % safeTotal) + safeTotal) % safeTotal;
 
   const span = Math.max(0, maxDelayMs - minDelayMs);
   const slotWidth = span / safeTotal;

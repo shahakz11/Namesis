@@ -100,7 +100,10 @@ function jsonResponse(body: Record<string, unknown>, status = 200): Response {
 
 function normalizeCode(raw: unknown): string | null {
   if (typeof raw !== "string") return null;
-  const cleaned = raw.trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
+  const cleaned = raw
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, "");
   if (cleaned.length < 4 || cleaned.length > 8) return null;
   return cleaned;
 }
@@ -147,9 +150,7 @@ async function createRoomIfAbsent(
   return store.set(roomKey(code), JSON.stringify(state), { onlyIfNew: true });
 }
 
-type HostRoomAuthResult =
-  | { ok: true; room: StoredRoomState }
-  | { ok: false; response: Response };
+type HostRoomAuthResult = { ok: true; room: StoredRoomState } | { ok: false; response: Response };
 
 async function loadAuthorizedHostRoom(
   store: BlobStoreLike,
@@ -249,9 +250,10 @@ export default async function handler(req: Request, _context?: Context): Promise
 
     case "host_poll": {
       const hostToken = body["hostToken"];
-      const afterSeq = typeof body["afterSeq"] === "number" && Number.isFinite(body["afterSeq"])
-        ? body["afterSeq"]
-        : 0;
+      const afterSeq =
+        typeof body["afterSeq"] === "number" && Number.isFinite(body["afterSeq"])
+          ? body["afterSeq"]
+          : 0;
 
       const auth = await loadAuthorizedHostRoom(store, code, hostToken);
       if (!auth.ok) return auth.response;
@@ -358,9 +360,10 @@ export default async function handler(req: Request, _context?: Context): Promise
     case "client_poll": {
       const senderId = body["senderId"];
       const playerId = isNonEmptyString(body["playerId"]) ? body["playerId"] : null;
-      const afterSeq = typeof body["afterSeq"] === "number" && Number.isFinite(body["afterSeq"])
-        ? body["afterSeq"]
-        : 0;
+      const afterSeq =
+        typeof body["afterSeq"] === "number" && Number.isFinite(body["afterSeq"])
+          ? body["afterSeq"]
+          : 0;
 
       if (!isNonEmptyString(senderId)) {
         return jsonResponse({ ok: false, error: "INVALID_SENDER" }, 400);
