@@ -44,13 +44,21 @@
   />
   <meta name="twitter:image" content="/og-image.png" />
 
-  <!-- Typography: Rubik (Hebrew + Latin) -->
+  <!-- Typography: Rubik (Hebrew + Latin, non-blocking async load) -->
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link
     href="https://fonts.googleapis.com/css2?family=Rubik:wght@400;500;700;900&display=swap"
     rel="stylesheet"
+    media="print"
+    onload="this.media='all'"
   />
+  <noscript>
+    <link
+      href="https://fonts.googleapis.com/css2?family=Rubik:wght@400;500;700;900&display=swap"
+      rel="stylesheet"
+    />
+  </noscript>
   <style id="namesis-boot-styles">
     :where(html) {
       color-scheme: dark;
@@ -306,6 +314,54 @@
   </noscript>
 </head>
 <body class="antialiased selection:bg-amber-400 selection:text-slate-950">
+  <div
+    id="namesis-browser-banner"
+    role="alert"
+    aria-live="assertive"
+    dir="rtl"
+    hidden
+    style="display:none;position:relative;z-index:10000;background-color:#1e1b4b;color:#f8fafc;border-bottom:2px solid #fbbf24;padding:16px 20px;font-family:system-ui,-apple-system,BlinkMacSystemFont,'Segoe UI',Arial,sans-serif;direction:rtl;text-align:right;box-sizing:border-box;"
+  >
+    <div style="max-width:640px;margin:0 auto;">
+      <p style="margin:0 0 6px;font-size:17px;font-weight:700;line-height:1.35;color:#fde68a;">
+        הדפדפן שלך ישן מדי להרצת Namesis
+      </p>
+      <p style="margin:0 0 12px;font-size:14px;line-height:1.6;color:#f1f5f9;">
+        נראה שהדפדפן אינו תומך בתכונות אינטרנט עדכניות הנדרשות למשחק. אנא עדכנו את הדפדפן (<span dir="ltr">Chrome, Safari, Firefox, Edge</span>) לגרסה העדכנית ביותר ורעננו את העמוד.
+      </p>
+      <a
+        href="./"
+        style="display:inline-block;padding:8px 16px;border-radius:10px;background-color:#f59e0b;color:#0f172a;font-size:14px;font-weight:700;text-decoration:none;"
+      >רענן עמוד</a>
+    </div>
+  </div>
+  <script>
+    (function () {
+      function showBrowserBanner() {
+        var banner = document.getElementById("namesis-browser-banner");
+        if (!banner) return;
+        banner.style.display = "block";
+        banner.removeAttribute("hidden");
+      }
+      window.__NAMESIS_SHOW_BROWSER_BANNER__ = showBrowserBanner;
+
+      var hasCssSupports =
+        typeof window.CSS !== "undefined" && typeof window.CSS.supports === "function";
+      var supportsOklch =
+        hasCssSupports && window.CSS.supports("color", "oklch(0.5 0.1 180)");
+      var supportsColorMix =
+        hasCssSupports && window.CSS.supports("color", "color-mix(in oklab, white, black)");
+
+      if (!supportsOklch || !supportsColorMix) {
+        showBrowserBanner();
+      }
+    })();
+  </script>
+  <script nomodule>
+    if (window.__NAMESIS_SHOW_BROWSER_BANNER__) {
+      window.__NAMESIS_SHOW_BROWSER_BANNER__();
+    }
+  </script>
   <div id="app" class="min-h-screen flex flex-col">
     <div class="namesis-boot-shell" id="namesis-boot-shell" role="status" aria-live="polite">
       <main class="namesis-boot-main">

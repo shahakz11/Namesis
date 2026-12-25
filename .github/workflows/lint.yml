@@ -60,6 +60,9 @@ jobs:
       - name: Check formatting
         run: npm run format:check
 
+      - name: Run Biome check
+        run: npm run check
+
   workflow-lint:
     name: Workflow Lint (actionlint)
     runs-on: ubuntu-latest
