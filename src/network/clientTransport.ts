@@ -850,6 +850,20 @@ export function createClientTransport(
         }
       }
 
+      if (res && res.status === 429) {
+        try {
+          const errBody = (await res.json()) as { ok?: boolean; error?: string };
+          if (errBody?.ok === false && errBody?.error === "ROOM_FULL") {
+            connectTimer = clearTimer(connectTimer);
+            setStatus("error");
+            callbacks.onError("ROOM_FULL", "החדר מלא, לא ניתן להצטרף כרגע");
+            return;
+          }
+        } catch {
+          // Ignore non-JSON 429
+        }
+      }
+
       if (res && res.status === 404) {
         try {
           const errBody = (await res.json()) as { ok?: boolean; error?: string };
