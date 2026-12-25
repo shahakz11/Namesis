@@ -67,14 +67,12 @@ class MockAudioContext {
 }
 
 const originalAudioContext = (globalThis as Record<string, unknown>)["AudioContext"];
-const originalWebkitAudioContext = (globalThis as Record<string, unknown>)["webkitAudioContext"];
 
 describe("SoundController (Web Audio synthesizer)", () => {
   beforeEach(() => {
     MockAudioContext.instances = [];
     localStorage.clear();
     (globalThis as Record<string, unknown>)["AudioContext"] = MockAudioContext;
-    delete (globalThis as Record<string, unknown>)["webkitAudioContext"];
   });
 
   afterEach(() => {
@@ -82,11 +80,6 @@ describe("SoundController (Web Audio synthesizer)", () => {
       delete (globalThis as Record<string, unknown>)["AudioContext"];
     } else {
       (globalThis as Record<string, unknown>)["AudioContext"] = originalAudioContext;
-    }
-    if (originalWebkitAudioContext === undefined) {
-      delete (globalThis as Record<string, unknown>)["webkitAudioContext"];
-    } else {
-      (globalThis as Record<string, unknown>)["webkitAudioContext"] = originalWebkitAudioContext;
     }
     vi.restoreAllMocks();
   });
@@ -177,7 +170,6 @@ describe("SoundController (Web Audio synthesizer)", () => {
 
   it("degrades gracefully without throwing when Web Audio API is unavailable", () => {
     delete (globalThis as Record<string, unknown>)["AudioContext"];
-    delete (globalThis as Record<string, unknown>)["webkitAudioContext"];
 
     const ctrl = createSoundController();
     expect(() => ctrl.unlock()).not.toThrow();

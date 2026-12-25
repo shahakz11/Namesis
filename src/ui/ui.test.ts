@@ -36,6 +36,7 @@ import {
   setFieldError,
 } from "./index";
 import type { NameInsights } from "../data/nameInsights";
+import { copyToClipboard } from "./dom";
 
 // Mock qrcode & canvas-confetti for fast hermetic jsdom tests
 vi.mock("qrcode", () => ({
@@ -3489,5 +3490,69 @@ describe("WCAG 2.2 AA & Hebrew ARIA Remediation", () => {
     expect(hostNickInput?.getAttribute("enterkeyhint")).toBe("done");
 
     dispose();
+  });
+});
+
+describe("copyToClipboard", () => {
+  let originalClipboard: PropertyDescriptor | undefined;
+
+  beforeEach(() => {
+    originalClipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+  });
+
+  afterEach(() => {
+    if (originalClipboard) {
+      Object.defineProperty(navigator, "clipboard", originalClipboard);
+    } else {
+      Reflect.deleteProperty(navigator, "clipboard");
+    }
+    vi.restoreAllMocks();
+  });
+
+  it("writes text via navigator.clipboard.writeText and returns true on success", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    const ok = await copyToClipboard("NAMESIS42");
+    expect(ok).toBe(true);
+    expect(writeText).toHaveBeenCalledTimes(1);
+    expect(writeText).toHaveBeenCalledWith("NAMESIS42");
+  });
+
+  it("returns false when navigator.clipboard is unavailable", async () => {
+    Object.defineProperty(navigator, "clipboard", {
+      value: undefined,
+      configurable: true,
+    });
+
+    const ok = await copyToClipboard("NAMESIS42");
+    expect(ok).toBe(false);
+  });
+
+  it("returns false when navigator.clipboard.writeText rejects", async () => {
+    const writeText = vi.fn().mockRejectedValue(new Error("NotAllowedError"));
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    const ok = await copyToClipboard("NAMESIS42");
+    expect(ok).toBe(false);
+    expect(writeText).toHaveBeenCalledTimes(1);
+  });
+
+  it("returns false without calling writeText when text is empty", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    const ok = await copyToClipboard("");
+    expect(ok).toBe(false);
+    expect(writeText).not.toHaveBeenCalled();
   });
 });
