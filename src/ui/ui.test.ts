@@ -1,5 +1,6 @@
 import QRCode from "qrcode";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createSoundController } from "@/audio";
 import { NAMES_DB_COUNT } from "@/data/namesDb";
 import { createNameDatabase, createRoomState } from "@/engine";
 import {
@@ -74,6 +75,26 @@ vi.mock("../data/nameInsights", () => ({
   preloadNameInsights: vi.fn(),
 }));
 
+const soundPlaySpy = vi.fn();
+
+vi.mock("@/audio", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/audio")>();
+  return {
+    ...actual,
+    createSoundController: vi.fn((...args: Parameters<typeof actual.createSoundController>) => {
+      const ctrl = actual.createSoundController(...args);
+      const origPlay = ctrl.play.bind(ctrl);
+      return {
+        ...ctrl,
+        play: (cue: Parameters<typeof ctrl.play>[0], opts?: Parameters<typeof ctrl.play>[1]) => {
+          soundPlaySpy(cue, opts);
+          return origPlay(cue, opts);
+        },
+      };
+    }),
+  };
+});
+
 vi.mock("@/engine", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/engine")>();
   return {
@@ -116,8 +137,20 @@ vi.mock("@/network", async (importOriginal) => {
       get status() {
         return "connecting" as const;
       },
+      get isLocalTab() {
+        return false;
+      },
+      get reconnectState() {
+        return {
+          state: "idle" as const,
+          attempt: 0,
+          maxAttempts: 3,
+          reason: null,
+        };
+      },
       connect: vi.fn(),
-      submitGuess: vi.fn(),
+      reconnect: vi.fn(() => true),
+      submitGuess: vi.fn(() => Promise.resolve(true)),
       leave: vi.fn(),
       dispose: vi.fn(),
     })),
@@ -933,6 +966,27 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
     dispose2();
   });
 
+  it("emits 0 /api/room requests and 0 hostTransport/PeerJS connections over a 5-minute solo session", async () => {
+    vi.useFakeTimers();
+    const hostTransportMock = vi.mocked(createHostTransport);
+    hostTransportMock.mockClear();
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+
+    const dispose = mountNamesisApp(root);
+    root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")!.click();
+
+    // Advance through a full 5-minute solo session (300,000 ms)
+    await vi.advanceTimersByTimeAsync(5 * 60 * 1000);
+
+    expect(hostTransportMock).not.toHaveBeenCalled();
+    const roomApiCalls = fetchSpy.mock.calls.filter(([input]) =>
+      String(input).includes("/api/room"),
+    );
+    expect(roomApiCalls).toHaveLength(0);
+
+    dispose();
+  });
+
   it("preserves multiplayer host lobby QR, peer badge, sticky Start bar, and hostPlays toggle without ghosts", () => {
     saveSoloNickname("סולו");
     const hostTransportMock = vi.mocked(createHostTransport);
@@ -1593,8 +1647,12 @@ describe("Winner Name Insights Card", () => {
         get isLocalTab() {
           return false;
         },
+        get reconnectState() {
+          return { state: "idle" as const, attempt: 0, maxAttempts: 3, reason: null };
+        },
         connect: vi.fn(),
-        submitGuess: vi.fn(() => true),
+        reconnect: vi.fn(() => true),
+        submitGuess: vi.fn(() => Promise.resolve(true)),
         leave: vi.fn(),
         dispose: vi.fn(),
       };
@@ -1703,8 +1761,12 @@ describe("Winner Name Insights Card", () => {
         get isLocalTab() {
           return false;
         },
+        get reconnectState() {
+          return { state: "idle" as const, attempt: 0, maxAttempts: 3, reason: null };
+        },
         connect: vi.fn(),
-        submitGuess: vi.fn(() => true),
+        reconnect: vi.fn(() => true),
+        submitGuess: vi.fn(() => Promise.resolve(true)),
         leave: vi.fn(),
         dispose: vi.fn(),
       };
@@ -1911,8 +1973,12 @@ describe("Winner Name Insights Card", () => {
         get isLocalTab() {
           return false;
         },
+        get reconnectState() {
+          return { state: "idle" as const, attempt: 0, maxAttempts: 3, reason: null };
+        },
         connect: vi.fn(),
-        submitGuess: vi.fn(() => true),
+        reconnect: vi.fn(() => true),
+        submitGuess: vi.fn(() => Promise.resolve(true)),
         leave: vi.fn(),
         dispose: vi.fn(),
       };
@@ -2240,8 +2306,12 @@ describe("Results Screen Post-Reveal Gating & Polish", () => {
         get isLocalTab() {
           return false;
         },
+        get reconnectState() {
+          return { state: "idle" as const, attempt: 0, maxAttempts: 3, reason: null };
+        },
         connect: vi.fn(),
-        submitGuess: vi.fn(() => true),
+        reconnect: vi.fn(() => true),
+        submitGuess: vi.fn(() => Promise.resolve(true)),
         leave: vi.fn(),
         dispose: vi.fn(),
       };
@@ -3572,5 +3642,283 @@ describe("WCAG 2.2 AA & Hebrew ARIA Remediation", () => {
     expect(hostNickInput?.getAttribute("enterkeyhint")).toBe("done");
 
     dispose();
+  });
+});
+
+describe("State-driven Reconnect Overlay & Confirmed Guess Delivery", () => {
+  let root: HTMLElement;
+
+  beforeEach(() => {
+    window.history.replaceState({}, "", "/");
+    localStorage.clear();
+    sessionStorage.clear();
+    soundPlaySpy.mockClear();
+    vi.mocked(createSoundController).mockClear();
+    root = document.createElement("div");
+    document.body.appendChild(root);
+  });
+
+  afterEach(() => {
+    root.remove();
+    window.history.replaceState({}, "", "/");
+    localStorage.clear();
+    sessionStorage.clear();
+  });
+
+  it("renders retrying progress, transitions to static offline recovery with Retry CTA, and handles room_closed copy", () => {
+    const onReturnHome = vi.fn();
+    const onRetry = vi.fn();
+
+    const overlay = createHostReconnectingOverlay(root, {
+      onReturnHome,
+      onRetry,
+      initialState: { status: "reconnecting", attempt: 2, maxAttempts: 3, reason: null },
+    });
+
+    const dialog = root.querySelector<HTMLDialogElement>("dialog#overlay-host-reconnecting")!;
+    expect(dialog).not.toBeNull();
+    expect(dialog.getAttribute("data-reconnect-state")).toBe("reconnecting");
+    expect(dialog.querySelector(".animate-spin")).not.toBeNull();
+    expect(dialog.querySelector("#overlay-reconnecting-progress")?.textContent).toBe(
+      "ניסיון 2 מתוך 3",
+    );
+    expect(dialog.querySelector("#btn-reconnect-retry")).toBeNull();
+    expect(dialog.querySelector("#btn-reconnect-return-home")).not.toBeNull();
+
+    // Transition to terminal offline (connection_lost): spinner stops, static warning icon + Retry button appear
+    overlay.update({ status: "offline", attempt: 3, maxAttempts: 3, reason: "connection_lost" });
+    expect(dialog.getAttribute("data-reconnect-state")).toBe("offline");
+    expect(dialog.querySelector(".animate-spin")).toBeNull();
+    expect(dialog.querySelector("#overlay-reconnecting-title")?.textContent).toBe(
+      "החיבור למארח אבד",
+    );
+    expect(dialog.querySelector<HTMLElement>("#overlay-reconnecting-progress")?.hidden).toBe(true);
+
+    const retryBtn = dialog.querySelector<HTMLButtonElement>("#btn-reconnect-retry")!;
+    const returnHomeBtn = dialog.querySelector<HTMLButtonElement>("#btn-reconnect-return-home")!;
+    expect(retryBtn).not.toBeNull();
+    expect(returnHomeBtn).not.toBeNull();
+    expect(document.activeElement).toBe(retryBtn);
+
+    retryBtn.click();
+    expect(onRetry).toHaveBeenCalledTimes(1);
+
+    // Room closed variant updates heading & copy cleanly
+    overlay.update({ status: "offline", attempt: 0, maxAttempts: 3, reason: "room_closed" });
+    expect(dialog.querySelector("#overlay-reconnecting-title")?.textContent).toBe("החדר נסגר");
+    expect(dialog.querySelector(".animate-spin")).toBeNull();
+
+    // Retrying again restores spinner & attempt progress
+    overlay.update({ status: "reconnecting", attempt: 1, maxAttempts: 3, reason: null });
+    expect(dialog.querySelector(".animate-spin")).not.toBeNull();
+    expect(dialog.querySelector("#overlay-reconnecting-progress")?.textContent).toBe(
+      "ניסיון 1 מתוך 3",
+    );
+    expect(dialog.querySelector("#btn-reconnect-retry")).toBeNull();
+
+    overlay.close();
+  });
+
+  it("enters sending state on async submitGuess, unlocks with preserved text & alert on failure, and locks on confirmation or SYNC_ROOM", async () => {
+    let resolveFirst!: (ok: boolean) => void;
+    let resolveSecond!: (ok: boolean) => void;
+    const onSubmitGuess = vi
+      .fn<(guess: string) => Promise<boolean>>()
+      .mockImplementationOnce(
+        () =>
+          new Promise<boolean>((resolve) => {
+            resolveFirst = resolve;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise<boolean>((resolve) => {
+            resolveSecond = resolve;
+          }),
+      );
+
+    const room = createRoomState("DELV1", { hostPlays: false, roundDurationSec: 30 });
+    room.phase = "input";
+    room.round = 1;
+    room.roundRemainingMs = 30000;
+    room.players["p_guest"] = makePlayer({ id: "p_guest", nickname: "יעל" });
+
+    const inputView = createInputScreen(room, "player", "p_guest", {
+      onSubmitGuess,
+      onFinishRoundEarly: vi.fn(),
+      onKickPlayer: vi.fn(),
+    });
+    root.appendChild(inputView.element);
+
+    const inputEl = root.querySelector<HTMLInputElement>("#inp-guess")!;
+    const submitBtn = root.querySelector<HTMLButtonElement>("#btn-submit-guess")!;
+    const errorEl = root.querySelector<HTMLElement>("#submit-error-msg")!;
+    const form = submitBtn.closest("form")!;
+
+    // 1. Submit -> enters sending state without locking or destroying #inp-guess
+    inputEl.value = "עתליה";
+    form.dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
+
+    expect(onSubmitGuess).toHaveBeenCalledWith("עתליה");
+    expect(root.querySelector("#inp-guess")).toBe(inputEl);
+    expect(inputEl.disabled).toBe(true);
+    expect(submitBtn.disabled).toBe(true);
+    expect(submitBtn.getAttribute("aria-busy")).toBe("true");
+    expect(submitBtn.textContent).toContain("שולח");
+
+    // 2. Delivery fails -> unlocks input with typed text preserved, shows inline alert, re-enables submit
+    resolveFirst(false);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(root.querySelector("#inp-guess")).toBe(inputEl);
+    expect(inputEl.value).toBe("עתליה");
+    expect(inputEl.disabled).toBe(false);
+    expect(submitBtn.disabled).toBe(false);
+    expect(submitBtn.getAttribute("aria-busy")).toBeNull();
+    expect(errorEl.hidden).toBe(false);
+    expect(errorEl.getAttribute("role")).toBe("alert");
+    expect(inputEl.getAttribute("aria-invalid")).toBe("true");
+
+    // 3. Retry submit -> SYNC_ROOM confirms player ID in submittedPlayerIds -> locks cleanly
+    form.dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
+    expect(submitBtn.disabled).toBe(true);
+
+    const syncedRoom: RoomState = {
+      ...room,
+      version: room.version + 1,
+      submittedPlayerIds: ["p_guest"],
+    };
+    inputView.patchRoom(syncedRoom);
+    expect(root.querySelector("#inp-guess")).toBeNull();
+    expect(root.textContent).toContain("עתליה");
+
+    // Late resolution of second promise does not throw or overwrite locked card
+    resolveSecond(false);
+    await Promise.resolve();
+    expect(root.querySelector("#inp-guess")).toBeNull();
+    inputView.dispose?.();
+  });
+
+  it("app integration: does not play submit SFX or lock on failed submitGuess, plays SFX on success, and wires Retry to clientTransport.reconnect()", async () => {
+    type ClientCbs = Parameters<typeof createClientTransport>[0];
+    let capturedCallbacks: ClientCbs | null = null;
+    let currentReconnectState: {
+      state: "idle" | "reconnecting" | "offline";
+      attempt: number;
+      maxAttempts: number;
+      reason: "connection_lost" | "room_closed" | null;
+    } = { state: "idle", attempt: 0, maxAttempts: 3, reason: null };
+
+    const submitGuessMock = vi
+      .fn<(round: number, guess: string) => Promise<boolean>>()
+      .mockResolvedValueOnce(false)
+      .mockResolvedValueOnce(true);
+    const reconnectMock = vi.fn(() => {
+      currentReconnectState = { state: "reconnecting", attempt: 1, maxAttempts: 3, reason: null };
+      capturedCallbacks?.onReconnectStateChange?.(currentReconnectState);
+      return true;
+    });
+
+    vi.mocked(createClientTransport).mockImplementationOnce((cbs) => {
+      capturedCallbacks = cbs;
+      return {
+        get status() {
+          return "ready" as const;
+        },
+        get isLocalTab() {
+          return false;
+        },
+        get reconnectState() {
+          return currentReconnectState;
+        },
+        connect: vi.fn(),
+        reconnect: reconnectMock,
+        submitGuess: submitGuessMock,
+        leave: vi.fn(),
+        dispose: vi.fn(),
+      };
+    });
+
+    const cleanup = mountNamesisApp(root);
+
+    // Join room as guest
+    const codeInput = root.querySelector<HTMLInputElement>("#inp-room")!;
+    const nickInput = root.querySelector<HTMLInputElement>("#inp-nick")!;
+    codeInput.value = "CONF1";
+    nickInput.value = "יעל";
+    codeInput
+      .closest("form")!
+      .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+
+    const inputRoom = createRoomState("CONF1", { hostPlays: false, roundDurationSec: 30 });
+    inputRoom.phase = "input";
+    inputRoom.round = 1;
+    inputRoom.roundRemainingMs = 30000;
+    inputRoom.players["p_yael"] = makePlayer({ id: "p_yael", nickname: "יעל" });
+
+    capturedCallbacks!.onJoinAck({
+      type: "JOIN_ACK",
+      playerId: "p_yael",
+      accepted: true,
+      assignedNickname: "יעל",
+      room: inputRoom,
+    });
+    soundPlaySpy.mockClear();
+
+    const guessInput = root.querySelector<HTMLInputElement>("#inp-guess")!;
+    const submitBtn = root.querySelector<HTMLButtonElement>("#btn-submit-guess")!;
+    const form = submitBtn.closest("form")!;
+
+    // 1. Failed delivery: never locks card, never plays submit audio, preserves text with inline alert
+    guessInput.value = "אחיתופל";
+    form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(submitGuessMock).toHaveBeenCalledTimes(1);
+    expect(root.querySelector("#inp-guess")).toBe(guessInput);
+    expect(guessInput.value).toBe("אחיתופל");
+    expect(root.querySelector<HTMLElement>("#submit-error-msg")?.hidden).toBe(false);
+    expect(soundPlaySpy).not.toHaveBeenCalledWith("submit", undefined);
+
+    // 2. Successful delivery: locks card and plays submit audio once
+    form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(submitGuessMock).toHaveBeenCalledTimes(2);
+    expect(root.querySelector("#inp-guess")).toBeNull();
+    expect(soundPlaySpy.mock.calls.filter(([cue]) => cue === "submit")).toHaveLength(1);
+
+    // 3. Reconnect overlay transitions: reconnecting (attempt 1/3) -> offline -> Retry calls reconnect()
+    currentReconnectState = { state: "reconnecting", attempt: 1, maxAttempts: 3, reason: null };
+    capturedCallbacks!.onReconnectStateChange?.(currentReconnectState);
+    const dialog = root.querySelector<HTMLDialogElement>("dialog#overlay-host-reconnecting")!;
+    expect(dialog).not.toBeNull();
+    expect(dialog.querySelector("#overlay-reconnecting-progress")?.textContent).toBe(
+      "ניסיון 1 מתוך 3",
+    );
+
+    currentReconnectState = {
+      state: "offline",
+      attempt: 3,
+      maxAttempts: 3,
+      reason: "connection_lost",
+    };
+    capturedCallbacks!.onReconnectStateChange?.(currentReconnectState);
+    capturedCallbacks!.onHostDisconnected();
+    expect(dialog.querySelector(".animate-spin")).toBeNull();
+    const retryBtn = dialog.querySelector<HTMLButtonElement>("#btn-reconnect-retry")!;
+    expect(retryBtn).not.toBeNull();
+
+    retryBtn.click();
+    expect(reconnectMock).toHaveBeenCalledTimes(1);
+    expect(dialog.getAttribute("data-reconnect-state")).toBe("reconnecting");
+    expect(dialog.querySelector(".animate-spin")).not.toBeNull();
+
+    cleanup();
   });
 });
