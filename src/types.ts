@@ -170,15 +170,7 @@ export interface RoundResult {
   source: LookupSource;
 }
 
-export interface RarestRecord {
-  name: string;
-  count: number;
-  playerId: string;
-  nickname: string;
-  round: number;
-}
-
-export interface MostCommonRecord {
+export interface NameHighlightRecord {
   name: string;
   count: number;
   playerId: string;
@@ -237,8 +229,8 @@ export interface RoomState {
   submittedPlayerIds: string[];
   /** Round number (1-indexed) -> sorted RoundResult[] */
   roundResults: Record<number, RoundResult[]>;
-  rarestOverall: RarestRecord | null;
-  mostCommonOverall: MostCommonRecord | null;
+  rarestOverall: NameHighlightRecord | null;
+  mostCommonOverall: NameHighlightRecord | null;
   mostConsistentPlayer: MostConsistentRecord | null;
   /** Total duplicate collisions across the game (fallback highlight if no blunder >= 5,000) */
   totalDuplicateCollisions: number;

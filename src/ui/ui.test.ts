@@ -3491,3 +3491,125 @@ describe("WCAG 2.2 AA & Hebrew ARIA Remediation", () => {
     dispose();
   });
 });
+
+describe("Podium Second-Card Highlight States", () => {
+  const makePodiumCallbacks = () => ({
+    onPlayAgain: vi.fn(),
+    onReturnHome: vi.fn(),
+    onNotify: vi.fn(),
+    onPlayCue: vi.fn(),
+  });
+
+  const makePodiumRoom = (): RoomState => {
+    const room = createRoomState("POD99", { hostPlays: false });
+    room.phase = "podium";
+    room.players["p1"] = makePlayer({ id: "p1", nickname: "יעל", score: 100, validRounds: 1 });
+    room.players["p2"] = makePlayer({ id: "p2", nickname: "תומר", score: 70, validRounds: 1 });
+    return room;
+  };
+
+  const getSecondHighlightCard = (podiumEl: HTMLElement): HTMLElement => {
+    const highlightsSection = podiumEl.querySelector('section[aria-label="שיאי המשחק"]');
+    const cards = highlightsSection?.querySelectorAll("article");
+    expect(cards?.length).toBe(3);
+    return cards![1] as HTMLElement;
+  };
+
+  it("renders big blunder (count >= 5000) with most-common header even when duplicate collisions exist", () => {
+    const room = makePodiumRoom();
+    room.mostCommonOverall = {
+      name: "דוד",
+      count: 94200,
+      playerId: "p2",
+      nickname: "תומר",
+      round: 2,
+    };
+    room.totalDuplicateCollisions = 3;
+
+    const podium = createPodiumScreen(
+      room,
+      "host",
+      null,
+      "https://namesis.app/?room=POD99",
+      makePodiumCallbacks(),
+    );
+    const secondCard = getSecondHighlightCard(podium.element);
+
+    expect(secondCard.textContent).toContain("השם הכי נפוץ 😅");
+    expect(secondCard.textContent).not.toContain("טלפתיה במשחק 💥");
+    expect(secondCard.textContent).toContain("דוד");
+    expect(secondCard.textContent).toContain("94,200 בישראל • תומר");
+  });
+
+  it("renders duplicate telepathy fallback when count < 5000 and collisions > 0", () => {
+    const room = makePodiumRoom();
+    room.mostCommonOverall = {
+      name: "נועה",
+      count: 4999,
+      playerId: "p1",
+      nickname: "יעל",
+      round: 1,
+    };
+    room.totalDuplicateCollisions = 2;
+
+    const podium = createPodiumScreen(
+      room,
+      "host",
+      null,
+      "https://namesis.app/?room=POD99",
+      makePodiumCallbacks(),
+    );
+    const secondCard = getSecondHighlightCard(podium.element);
+
+    expect(secondCard.textContent).toContain("טלפתיה במשחק 💥");
+    expect(secondCard.textContent).not.toContain("השם הכי נפוץ 😅");
+    expect(secondCard.textContent).toContain("2 התנגשויות");
+    expect(secondCard.textContent).toContain("בחרתם בדיוק את אותם שמות!");
+    expect(secondCard.textContent).not.toContain("נועה");
+  });
+
+  it("renders sub-5,000 most-common fallback when totalDuplicateCollisions is zero", () => {
+    const room = makePodiumRoom();
+    room.mostCommonOverall = {
+      name: "עתליה",
+      count: 885,
+      playerId: "p1",
+      nickname: "יעל",
+      round: 1,
+    };
+    room.totalDuplicateCollisions = 0;
+
+    const podium = createPodiumScreen(
+      room,
+      "host",
+      null,
+      "https://namesis.app/?room=POD99",
+      makePodiumCallbacks(),
+    );
+    const secondCard = getSecondHighlightCard(podium.element);
+
+    expect(secondCard.textContent).toContain("השם הכי נפוץ 😅");
+    expect(secondCard.textContent).not.toContain("טלפתיה במשחק 💥");
+    expect(secondCard.textContent).toContain("עתליה");
+    expect(secondCard.textContent).toContain("885 בישראל • יעל");
+  });
+
+  it("renders empty clean-game state when mostCommonOverall is null and collisions is zero", () => {
+    const room = makePodiumRoom();
+    room.mostCommonOverall = null;
+    room.totalDuplicateCollisions = 0;
+
+    const podium = createPodiumScreen(
+      room,
+      "host",
+      null,
+      "https://namesis.app/?room=POD99",
+      makePodiumCallbacks(),
+    );
+    const secondCard = getSecondHighlightCard(podium.element);
+
+    expect(secondCard.textContent).toContain("השם הכי נפוץ 😅");
+    expect(secondCard.textContent).not.toContain("טלפתיה במשחק 💥");
+    expect(secondCard.textContent).toContain("משחק נקי מפדיחות!");
+  });
+});
