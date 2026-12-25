@@ -209,7 +209,7 @@ export function createInputScreen(
             "w-full min-h-[54px] rounded-2xl btn-primary-glow disabled:opacity-45 disabled:pointer-events-none text-white font-black text-lg px-5 inline-flex items-center justify-center gap-2",
           attrs: { type: "submit" },
         },
-        icon(Send, "w-5 h-5"),
+        icon(Send, "w-5 h-5 rtl:scale-x-[-1]"),
         el("span", { text: "שלח שם!" }),
       );
 
@@ -320,7 +320,7 @@ export function createInputScreen(
           attrs: { type: "button", disabled: true },
           on: { click: () => callbacks.onFinishRoundEarly() },
         },
-        icon(SkipForward, "w-4 h-4 text-amber-300"),
+        icon(SkipForward, "w-4 h-4 text-amber-300 rtl:scale-x-[-1]"),
         el("span", { text: "סיים סיבוב עכשיו" }),
       )
     : null;

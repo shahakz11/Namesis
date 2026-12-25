@@ -15,9 +15,19 @@ describe("CBS Name Insights (lazy-loaded 1949-2024 dataset)", () => {
     expect(david!.gender.female).toBeLessThan(100);
     expect(david!.sectors.jewish).toBeGreaterThan(90000);
     expect(david!.decades).toHaveLength(8);
+    expect(david!.decades.map((d) => d.shortLabel)).toEqual([
+      "50׳",
+      "60׳",
+      "70׳",
+      "80׳",
+      "90׳",
+      "2000׳",
+      "2010׳",
+      "2020+",
+    ]);
     expect(david!.decades[0]).toMatchObject({
       label: "שנות ה-50",
-      shortLabel: "50s",
+      shortLabel: "50׳",
       startYear: 1949,
       endYear: 1959,
     });
