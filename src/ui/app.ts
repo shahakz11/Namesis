@@ -9,7 +9,7 @@
  * - Solo Quick Play, Host-Also-Plays toggle, Smart Bots, PeerJS/local transports
  */
 
-import { ArrowRight, HelpCircle, Volume2, VolumeX } from "lucide";
+import { ArrowRight, HelpCircle, QrCode, Volume2, VolumeX } from "lucide";
 import { createSoundController } from "@/audio";
 import { NAMES_DB_COUNT } from "@/data/namesDb";
 import {
@@ -62,6 +62,7 @@ import {
   createHostReconnectingOverlay,
   openExitConfirmModal,
   openHowToPlayModal,
+  openRoomInviteModal,
   type ModalHandle,
 } from "./modals";
 import { createCountdownScreen, type CountdownView } from "./screens/countdown";
@@ -223,11 +224,43 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     }),
   );
 
-  const headerRoomPill = el("span", {
-    className:
-      "px-2.5 py-1 rounded-lg bg-amber-400/15 border border-amber-400/35 text-amber-200 text-xs font-black tracking-widest whitespace-nowrap shrink-0",
-    attrs: { dir: "ltr", hidden: true },
+  const headerRoomCodeLabel = el("span", {
+    attrs: { dir: "ltr" },
   });
+
+  const headerRoomPill = el(
+    "button",
+    {
+      id: "btn-room-invite",
+      className:
+        "min-h-[44px] min-w-[44px] px-2.5 sm:px-3 rounded-xl bg-amber-400/15 hover:bg-amber-400/25 border border-amber-400/35 text-amber-200 text-xs font-black tracking-widest inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition",
+      attrs: {
+        type: "button",
+        "aria-label": "הזמנת שחקנים לחדר",
+        title: "הצגת קוד QR וקישור הזמנה לחדר",
+        hidden: true,
+      },
+      on: {
+        click: () => {
+          sound.unlock();
+          if (!room) return;
+          if (activeModal) {
+            activeModal.close();
+          }
+          activeModal = openRoomInviteModal(modalRoot, {
+            roomCode: room.code,
+            baseUrl: publicBaseUrl,
+            onNotify: showToast,
+            onClose: () => {
+              activeModal = null;
+            },
+          });
+        },
+      },
+    },
+    icon(QrCode, "w-4 h-4 shrink-0"),
+    headerRoomCodeLabel,
+  );
 
   const helpBtnLabel = el("span", {
     className: "whitespace-nowrap",
@@ -311,7 +344,11 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       ? "min-h-[44px] min-w-[44px] px-2.5 sm:px-3.5 rounded-xl glass-pill hover:bg-slate-800/90 text-slate-100 text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition"
       : "min-h-[44px] min-w-[44px] px-3.5 rounded-xl glass-pill hover:bg-slate-800/90 text-slate-100 text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition";
     if (inRoom && room) {
-      headerRoomPill.textContent = room.code;
+      headerRoomCodeLabel.textContent = room.code;
+      headerRoomPill.setAttribute(
+        "aria-label",
+        `הצגת קוד QR וקישור הזמנה לחדר ${room.code}`,
+      );
     }
   };
 
@@ -392,6 +429,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   };
 
   const unmountCurrentView = (): void => {
+    mountedView?.lobby?.dispose();
     mountedView?.results?.dispose();
     mountedView = null;
   };
@@ -500,10 +538,13 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       return;
     }
 
-    // Snapshot ranks before this round for leaderboard arrows
-    previousRanks = new Map(
-      rankLeaderboard(Object.values(room.players)).map((e) => [e.player.id, e.rank]),
-    );
+    // Snapshot ranks before this round for leaderboard arrows (skip Round 1 where all players start tied at 0)
+    previousRanks =
+      room.round <= 1
+        ? new Map()
+        : new Map(
+            rankLeaderboard(Object.values(room.players)).map((e) => [e.player.id, e.rank]),
+          );
 
     // Admit any mid-round joiners cleanly for the upcoming round
     for (const p of Object.values(room.players)) {
@@ -1222,9 +1263,12 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     const prevRound = room?.round ?? 0;
 
     if (room && prevPhase !== "results" && incoming.phase === "results") {
-      previousRanks = new Map(
-        rankLeaderboard(Object.values(room.players)).map((e) => [e.player.id, e.rank]),
-      );
+      previousRanks =
+        incoming.round <= 1
+          ? new Map()
+          : new Map(
+              rankLeaderboard(Object.values(room.players)).map((e) => [e.player.id, e.rank]),
+            );
     }
 
     room = incoming;
@@ -1293,6 +1337,10 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   };
 
   const leaveToHome = (): void => {
+    if (activeModal) {
+      activeModal.close();
+      activeModal = null;
+    }
     if (role === "player" && clientTransport) {
       clientTransport.leave();
     }

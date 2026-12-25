@@ -10,7 +10,11 @@ export {
   createWinnerInsightsCard,
 } from "./components/nameInsightsCard";
 export { escapeHtml, setFieldError } from "./dom";
-export { openExitConfirmModal, openHowToPlayModal } from "./modals";
+export {
+  openExitConfirmModal,
+  openHowToPlayModal,
+  openRoomInviteModal,
+} from "./modals";
 export { createCountdownScreen } from "./screens/countdown";
 export { createHomeScreen, type HomeJoinErrorField } from "./screens/home";
 export { createInputScreen } from "./screens/input";
