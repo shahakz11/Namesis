@@ -40,9 +40,7 @@ export function sanitizeBaseUrl(rawUrl: string): string | null {
  * Detects a safe http(s) base URL from the current browser location (or an explicit location-like object).
  * Returns `null` when running from `file://`, `about:blank`, or non-browser environments.
  */
-export function detectSafeBaseUrl(
-  loc?: Pick<Location, "href"> | null,
-): string | null {
+export function detectSafeBaseUrl(loc?: Pick<Location, "href"> | null): string | null {
   try {
     const target =
       loc ?? (typeof window !== "undefined" && window.location ? window.location : null);

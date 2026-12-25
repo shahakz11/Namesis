@@ -8,7 +8,8 @@
  * Escape dismissal, backdrop click dismissal, >=44px close buttons, and focus restoration.
  */
 
-import { AlertTriangle, HelpCircle, Loader2, LogOut, Sparkles, X } from "lucide";
+import { AlertTriangle, HelpCircle, Loader2, LogOut, QrCode, Sparkles, X } from "lucide";
+import { createInvitePanel } from "./components/invitePanel";
 import { el, icon } from "./dom";
 
 export interface ModalHandle {
@@ -28,10 +29,7 @@ interface DialogConfig {
   onClose?: () => void;
 }
 
-function createAccessibleDialog(
-  container: HTMLElement,
-  config: DialogConfig,
-): ModalHandle {
+function createAccessibleDialog(container: HTMLElement, config: DialogConfig): ModalHandle {
   const previouslyFocused =
     document.activeElement instanceof HTMLElement ? document.activeElement : null;
 
@@ -108,8 +106,7 @@ function createAccessibleDialog(
   const backdrop = el(
     "div",
     {
-      className:
-        "modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-4",
+      className: "modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-4",
       attrs: { "data-modal-backdrop": config.id },
       on: { click: close },
     },
@@ -128,10 +125,7 @@ function createAccessibleDialog(
 /**
  * Opens the "איך משחקים ב-Namesis?" rules modal per docs/GAME_SPEC.md §7.2.
  */
-export function openHowToPlayModal(
-  container: HTMLElement,
-  onClose?: () => void,
-): ModalHandle {
+export function openHowToPlayModal(container: HTMLElement, onClose?: () => void): ModalHandle {
   const steps: ReadonlyArray<{ num: string; title: string; desc: string }> = [
     {
       num: "1",
@@ -247,7 +241,10 @@ export function openHowToPlayModal(
     titleText: "איך משחקים ב-Namesis?",
     titleIcon: el(
       "span",
-      { className: "w-9 h-9 rounded-xl bg-amber-400/20 text-amber-300 flex items-center justify-center shrink-0" },
+      {
+        className:
+          "w-9 h-9 rounded-xl bg-amber-400/20 text-amber-300 flex items-center justify-center shrink-0",
+      },
       icon(HelpCircle, "w-5 h-5"),
     ),
     body,
@@ -275,11 +272,7 @@ export function openExitConfirmModal(
     ? "יציאה תסגור את החדר ותנתק את כל השחקנים המחוברים. בטוחים שתרצו לצאת?"
     : "בטוחים שתרצו לעזוב את החדר ולחזור למסך הבית?";
 
-  const body = el(
-    "p",
-    { className: "text-slate-200 text-base leading-relaxed" },
-    message,
-  );
+  const body = el("p", { className: "text-slate-200 text-base leading-relaxed" }, message);
 
   let handle!: ModalHandle;
 
@@ -314,17 +307,87 @@ export function openExitConfirmModal(
     titleText: options.isHost ? "סגירת החדר?" : "עזיבת המשחק?",
     titleIcon: el(
       "span",
-      { className: "w-9 h-9 rounded-xl bg-rose-500/20 text-rose-300 flex items-center justify-center shrink-0" },
+      {
+        className:
+          "w-9 h-9 rounded-xl bg-rose-500/20 text-rose-300 flex items-center justify-center shrink-0",
+      },
       icon(AlertTriangle, "w-5 h-5"),
     ),
     body,
-    footer: el("div", { className: "flex flex-col sm:flex-row gap-2.5 pt-2" }, cancelBtn, confirmBtn),
+    footer: el(
+      "div",
+      { className: "flex flex-col sm:flex-row gap-2.5 pt-2" },
+      cancelBtn,
+      confirmBtn,
+    ),
     closeLabel: "ביטול וסגירת חלון",
     maxWidthClass: "max-w-md",
     onClose: options.onCancel,
   });
 
   return handle;
+}
+
+/**
+ * Opens an accessible mid-game room invite dialog with room code, QR code,
+ * localhost warning, copy link, and share actions.
+ */
+export function openRoomInviteModal(
+  container: HTMLElement,
+  options: {
+    roomCode: string;
+    baseUrl: string;
+    onNotify: (message: string) => void;
+    onClose?: () => void;
+  },
+): ModalHandle {
+  const invitePanel = createInvitePanel({
+    roomCode: options.roomCode,
+    baseUrl: options.baseUrl,
+    onNotify: options.onNotify,
+    ids: {
+      roomCode: "modal-invite-room-code",
+      copyCodeBtn: "btn-modal-copy-code",
+      qrImg: "modal-invite-qr-img",
+      qrPlaceholder: "modal-invite-qr-placeholder",
+      localWarning: "modal-invite-local-warning",
+      copyLinkBtn: "btn-modal-copy-invite",
+      shareLinkBtn: "btn-modal-share-invite",
+    },
+  });
+
+  const subtitle = el("p", {
+    className: "text-xs sm:text-sm text-slate-300 text-center leading-relaxed",
+    text: "שחקנים חדשים יכולים לסרוק או לפתוח את הקישור ולהצטרף גם באמצע המשחק.",
+  });
+
+  const body = el(
+    "div",
+    { className: "flex flex-col items-center gap-4" },
+    subtitle,
+    invitePanel.element,
+  );
+
+  return createAccessibleDialog(container, {
+    id: "modal-room-invite",
+    titleId: "modal-room-invite-title",
+    titleText: "הזמנת שחקנים לחדר",
+    titleIcon: el(
+      "span",
+      {
+        className:
+          "w-9 h-9 rounded-xl bg-amber-400/20 text-amber-300 flex items-center justify-center shrink-0",
+      },
+      icon(QrCode, "w-5 h-5"),
+    ),
+    body,
+    closeLabel: "סגירת חלון ההזמנה",
+    maxWidthClass: "max-w-md",
+    onClose: () => {
+      invitePanel.dispose();
+      options.onClose?.();
+    },
+  });
 }
 
 /**
@@ -335,8 +398,7 @@ export function createHostReconnectingOverlay(onReturnHome: () => void): HTMLEle
     "div",
     {
       id: "overlay-host-reconnecting",
-      className:
-        "modal-backdrop fixed inset-0 z-40 flex items-center justify-center p-4",
+      className: "modal-backdrop fixed inset-0 z-40 flex items-center justify-center p-4",
       attrs: {
         role: "alertdialog",
         "aria-modal": "true",

@@ -1,0 +1,337 @@
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import handler, { resetMemoryStoreForTests } from "./room";
+
+async function post(body: Record<string, unknown>): Promise<{
+  status: number;
+  data: Record<string, unknown>;
+}> {
+  const req = new Request("https://namesis.netlify.app/api/room", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const res = await handler(req);
+  expect(res.headers.get("Cache-Control")).toBe("no-store");
+  return {
+    status: res.status,
+    data: (await res.json()) as Record<string, unknown>,
+  };
+}
+
+describe("netlify/functions/room relay authentication & sender-bound snapshots", () => {
+  beforeEach(() => {
+    resetMemoryStoreForTests();
+  });
+
+  afterEach(() => {
+    resetMemoryStoreForTests();
+  });
+
+  it("rejects unauthenticated and mismatched-token client_poll calls with 403 FORBIDDEN without leaking snapshots or draining outboxes", async () => {
+    // Host opens room
+    const openRes = await post({
+      action: "host_open",
+      code: "TEST2",
+      hostToken: "host-token-marker",
+    });
+    expect(openRes.status).toBe(200);
+
+    // Victim registers via first client_send and receives a 64-char hex clientToken
+    const victimJoin = await post({
+      action: "client_send",
+      code: "TEST2",
+      senderId: "victim-sender-marker",
+      payload: { type: "JOIN", playerId: "player-victim", nickname: "Victim" },
+    });
+    expect(victimJoin.status).toBe(200);
+    const victimToken = victimJoin.data["clientToken"];
+    expect(typeof victimToken).toBe("string");
+    expect(victimToken).toMatch(/^[0-9a-f]{64}$/);
+
+    // Host broadcasts victim's private round-1 snapshot keyed by victim's senderId
+    // and queues a direct message in victim's outbox
+    const bcRes = await post({
+      action: "host_broadcast",
+      code: "TEST2",
+      hostToken: "host-token-marker",
+      serverNow: 1000,
+      perSenderRooms: {
+        "victim-sender-marker": {
+          phase: "input",
+          round: 1,
+          submissions: {
+            "1": { "player-victim": { raw: "SECRET_MARKER_GUESS" } },
+          },
+        },
+      },
+      anonymousRoom: {
+        phase: "input",
+        round: 1,
+        submissions: { "1": {} },
+      },
+    });
+    expect(bcRes.status).toBe(200);
+
+    const sendRes = await post({
+      action: "host_send",
+      code: "TEST2",
+      hostToken: "host-token-marker",
+      targetSenderId: "victim-sender-marker",
+      payload: { type: "JOIN_ACK", accepted: true, playerId: "player-victim" },
+    });
+    expect(sendRes.status).toBe(200);
+    expect(sendRes.data["seq"]).toBe(1);
+
+    // 1. Unregistered/unauthenticated caller tries to read victim snapshot by passing playerId
+    const unauthOtherSender = await post({
+      action: "client_poll",
+      code: "TEST2",
+      senderId: "unrelated-sender-marker",
+      playerId: "player-victim",
+      afterSeq: 0,
+    });
+    expect(unauthOtherSender.status).toBe(403);
+    expect(unauthOtherSender.data).toEqual({ ok: false, error: "FORBIDDEN" });
+
+    // 2. Unauthenticated caller tries to read & drain victim's outbox using victim's senderId
+    const unauthDrain = await post({
+      action: "client_poll",
+      code: "TEST2",
+      senderId: "victim-sender-marker",
+      playerId: "player-victim",
+      afterSeq: 1,
+    });
+    expect(unauthDrain.status).toBe(403);
+    expect(unauthDrain.data).toEqual({ ok: false, error: "FORBIDDEN" });
+
+    // 3. Registered attacker uses their own valid token to poll victim's senderId -> 403 FORBIDDEN
+    const attackerJoin = await post({
+      action: "client_send",
+      code: "TEST2",
+      senderId: "attacker-sender-marker",
+      payload: { type: "JOIN", playerId: "player-attacker", nickname: "Attacker" },
+    });
+    expect(attackerJoin.status).toBe(200);
+    const attackerToken = attackerJoin.data["clientToken"] as string;
+    expect(attackerToken).not.toBe(victimToken);
+
+    const crossSenderPoll = await post({
+      action: "client_poll",
+      code: "TEST2",
+      senderId: "victim-sender-marker",
+      clientToken: attackerToken,
+      afterSeq: 1,
+    });
+    expect(crossSenderPoll.status).toBe(403);
+    expect(crossSenderPoll.data).toEqual({ ok: false, error: "FORBIDDEN" });
+
+    // 4. Registered attacker polls with their own senderId + token, spoofing victim's playerId
+    // Must NOT receive victim's private snapshot (gets null since attacker has no snapshot yet)
+    const spoofedPlayerIdPoll = await post({
+      action: "client_poll",
+      code: "TEST2",
+      senderId: "attacker-sender-marker",
+      clientToken: attackerToken,
+      playerId: "player-victim",
+      afterSeq: 0,
+    });
+    expect(spoofedPlayerIdPoll.status).toBe(200);
+    expect(spoofedPlayerIdPoll.data["roomSync"]).toBeNull();
+    expect(spoofedPlayerIdPoll.data["messages"]).toEqual([]);
+
+    // 5. Victim's outbox was NOT drained and victim can still read their own message + snapshot
+    const victimPoll = await post({
+      action: "client_poll",
+      code: "TEST2",
+      senderId: "victim-sender-marker",
+      clientToken: victimToken,
+      afterSeq: 0,
+    });
+    expect(victimPoll.status).toBe(200);
+    expect(victimPoll.data["messages"]).toEqual([
+      {
+        seq: 1,
+        payload: { type: "JOIN_ACK", accepted: true, playerId: "player-victim" },
+      },
+    ]);
+    expect(victimPoll.data["roomSync"]).toEqual({
+      serverNow: 1000,
+      room: {
+        phase: "input",
+        round: 1,
+        submissions: {
+          "1": { "player-victim": { raw: "SECRET_MARKER_GUESS" } },
+        },
+      },
+    });
+  });
+
+  it("requires valid clientToken on subsequent client_send calls for a registered senderId", async () => {
+    await post({
+      action: "host_open",
+      code: "TEST3",
+      hostToken: "host-token-3",
+    });
+
+    const firstSend = await post({
+      action: "client_send",
+      code: "TEST3",
+      senderId: "sender-1",
+      payload: { type: "JOIN", playerId: "p1", nickname: "Alice" },
+    });
+    expect(firstSend.status).toBe(200);
+    const token = firstSend.data["clientToken"] as string;
+    expect(token).toMatch(/^[0-9a-f]{64}$/);
+
+    // Missing token on subsequent client_send -> 403
+    const missingTokenSend = await post({
+      action: "client_send",
+      code: "TEST3",
+      senderId: "sender-1",
+      payload: { type: "SUBMIT_GUESS", playerId: "p1", round: 1, guess: "spoofed" },
+    });
+    expect(missingTokenSend.status).toBe(403);
+    expect(missingTokenSend.data).toEqual({ ok: false, error: "FORBIDDEN" });
+
+    // Wrong token on subsequent client_send -> 403
+    const wrongTokenSend = await post({
+      action: "client_send",
+      code: "TEST3",
+      senderId: "sender-1",
+      clientToken: "0".repeat(64),
+      payload: { type: "SUBMIT_GUESS", playerId: "p1", round: 1, guess: "spoofed" },
+    });
+    expect(wrongTokenSend.status).toBe(403);
+    expect(wrongTokenSend.data).toEqual({ ok: false, error: "FORBIDDEN" });
+
+    // Correct token on subsequent client_send -> 200 (does not re-issue a new token)
+    const validSend = await post({
+      action: "client_send",
+      code: "TEST3",
+      senderId: "sender-1",
+      clientToken: token,
+      payload: { type: "SUBMIT_GUESS", playerId: "p1", round: 1, guess: "legit" },
+    });
+    expect(validSend.status).toBe(200);
+    expect(validSend.data).toEqual({ ok: true, seq: 2 });
+
+    // Verify only the legitimate messages reached the host inbox
+    const hostPoll = await post({
+      action: "host_poll",
+      code: "TEST3",
+      hostToken: "host-token-3",
+      afterSeq: 0,
+    });
+    expect(hostPoll.status).toBe(200);
+    expect(hostPoll.data["messages"]).toHaveLength(2);
+  });
+
+  it("isolates per-sender snapshots across multiple authenticated players and supports reconnect with a fresh senderId", async () => {
+    await post({
+      action: "host_open",
+      code: "TEST4",
+      hostToken: "host-token-4",
+    });
+
+    const aliceJoin = await post({
+      action: "client_send",
+      code: "TEST4",
+      senderId: "sender-alice-1",
+      payload: { type: "JOIN", playerId: "p_alice", nickname: "Alice" },
+    });
+    const bobJoin = await post({
+      action: "client_send",
+      code: "TEST4",
+      senderId: "sender-bob-1",
+      payload: { type: "JOIN", playerId: "p_bob", nickname: "Bob" },
+    });
+    const aliceToken1 = aliceJoin.data["clientToken"] as string;
+    const bobToken1 = bobJoin.data["clientToken"] as string;
+
+    await post({
+      action: "host_broadcast",
+      code: "TEST4",
+      hostToken: "host-token-4",
+      serverNow: 2000,
+      perSenderRooms: {
+        "sender-alice-1": { owner: "alice", secret: "ALICE_GUESS" },
+        "sender-bob-1": { owner: "bob", secret: "BOB_GUESS" },
+      },
+    });
+
+    const alicePoll = await post({
+      action: "client_poll",
+      code: "TEST4",
+      senderId: "sender-alice-1",
+      clientToken: aliceToken1,
+      afterSeq: 0,
+    });
+    const bobPoll = await post({
+      action: "client_poll",
+      code: "TEST4",
+      senderId: "sender-bob-1",
+      clientToken: bobToken1,
+      afterSeq: 0,
+    });
+
+    expect(alicePoll.status).toBe(200);
+    expect(alicePoll.data["roomSync"]).toEqual({
+      serverNow: 2000,
+      room: { owner: "alice", secret: "ALICE_GUESS" },
+    });
+    expect(bobPoll.status).toBe(200);
+    expect(bobPoll.data["roomSync"]).toEqual({
+      serverNow: 2000,
+      room: { owner: "bob", secret: "BOB_GUESS" },
+    });
+
+    // Alice reconnects with a new senderId and gets a fresh clientToken
+    const aliceRejoin = await post({
+      action: "client_send",
+      code: "TEST4",
+      senderId: "sender-alice-2",
+      payload: { type: "REJOIN", playerId: "p_alice", nickname: "Alice" },
+    });
+    expect(aliceRejoin.status).toBe(200);
+    const aliceToken2 = aliceRejoin.data["clientToken"] as string;
+    expect(aliceToken2).toMatch(/^[0-9a-f]{64}$/);
+    expect(aliceToken2).not.toBe(aliceToken1);
+
+    // Host updates broadcast to key Alice's snapshot under her new senderId
+    await post({
+      action: "host_broadcast",
+      code: "TEST4",
+      hostToken: "host-token-4",
+      serverNow: 3000,
+      perSenderRooms: {
+        "sender-alice-2": { owner: "alice", secret: "ALICE_ROUND_2" },
+        "sender-bob-1": { owner: "bob", secret: "BOB_ROUND_2" },
+      },
+    });
+
+    // Old senderId no longer receives Alice's updated snapshot
+    const oldAlicePoll = await post({
+      action: "client_poll",
+      code: "TEST4",
+      senderId: "sender-alice-1",
+      clientToken: aliceToken1,
+      afterSeq: 0,
+    });
+    expect(oldAlicePoll.status).toBe(200);
+    expect(oldAlicePoll.data["roomSync"]).toBeNull();
+
+    // New senderId receives Alice's updated snapshot
+    const newAlicePoll = await post({
+      action: "client_poll",
+      code: "TEST4",
+      senderId: "sender-alice-2",
+      clientToken: aliceToken2,
+      afterSeq: 0,
+    });
+    expect(newAlicePoll.status).toBe(200);
+    expect(newAlicePoll.data["roomSync"]).toEqual({
+      serverNow: 3000,
+      room: { owner: "alice", secret: "ALICE_ROUND_2" },
+    });
+  });
+});

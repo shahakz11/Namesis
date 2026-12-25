@@ -44,10 +44,7 @@ function getLocalStorage(): Storage | null {
   return null;
 }
 
-function parseStoredPlayerSession(
-  raw: string,
-  maxAgeMs: number,
-): SavedPlayerSession | null {
+function parseStoredPlayerSession(raw: string, maxAgeMs: number): SavedPlayerSession | null {
   try {
     const parsed: unknown = JSON.parse(raw);
     if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
@@ -221,7 +218,9 @@ export function clearPlayerSession(): void {
 export function saveSoloNickname(nickname: string): void {
   const local = getLocalStorage();
   if (!local) return;
-  const trimmed = String(nickname || "").trim().slice(0, 18);
+  const trimmed = String(nickname || "")
+    .trim()
+    .slice(0, 18);
   try {
     if (!trimmed) {
       local.removeItem(SOLO_NICKNAME_STORAGE_KEY);

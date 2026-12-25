@@ -1,3 +1,4 @@
+import QRCode from "qrcode";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NAMES_DB_COUNT } from "@/data/namesDb";
 import { createNameDatabase, createRoomState } from "@/engine";
@@ -25,6 +26,7 @@ import {
   mountNamesisApp,
   openExitConfirmModal,
   openHowToPlayModal,
+  openRoomInviteModal,
 } from "./index";
 import type { NameInsights } from "../data/nameInsights";
 
@@ -125,15 +127,9 @@ function makePlayer(overrides: Partial<Player> & { id: string; nickname: string 
 
 describe("UI Security & XSS Helpers", () => {
   it("escapes all HTML special characters and attribute breakout vectors", () => {
-    expect(escapeHtml('<img src=x onerror=alert(1)>')).toBe(
-      "&lt;img src=x onerror=alert(1)&gt;",
-    );
-    expect(escapeHtml('" onmouseover="alert(1)')).toBe(
-      "&quot; onmouseover=&quot;alert(1)",
-    );
-    expect(escapeHtml("רמב\"ם & 'פלמ\"ח'")).toBe(
-      "רמב&quot;ם &amp; &#39;פלמ&quot;ח&#39;",
-    );
+    expect(escapeHtml("<img src=x onerror=alert(1)>")).toBe("&lt;img src=x onerror=alert(1)&gt;");
+    expect(escapeHtml('" onmouseover="alert(1)')).toBe("&quot; onmouseover=&quot;alert(1)");
+    expect(escapeHtml("רמב\"ם & 'פלמ\"ח'")).toBe("רמב&quot;ם &amp; &#39;פלמ&quot;ח&#39;");
   });
 
   it("blocks javascript:/file: URLs and strips hashes from invite links", () => {
@@ -230,7 +226,14 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
     const xssGuess = "<script>window.__pwned=1</script>";
 
     const room: RoomState = createRoomState("ABCDE", { hostPlays: false });
-    room.players["p1"] = makePlayer({ id: "p1", nickname: xssNick, score: 115, firstPlaceCount: 1, validRounds: 1, bestRarityCount: 9 });
+    room.players["p1"] = makePlayer({
+      id: "p1",
+      nickname: xssNick,
+      score: 115,
+      firstPlaceCount: 1,
+      validRounds: 1,
+      bestRarityCount: 9,
+    });
     room.players["p2"] = makePlayer({ id: "p2", nickname: "יעל", score: 70, validRounds: 1 });
     room.rarestOverall = {
       name: xssGuess,
@@ -413,7 +416,9 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
     inputEl.value = "David123";
     form.dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
     expect(onSubmitGuess).not.toHaveBeenCalled();
-    expect(root.querySelector<HTMLElement>("#submit-error-msg")?.textContent).toContain("אותיות בעברית בלבד");
+    expect(root.querySelector<HTMLElement>("#submit-error-msg")?.textContent).toContain(
+      "אותיות בעברית בלבד",
+    );
 
     // Editing clears the submit-time error without showing any live valid badge
     inputEl.value = "דוד";
@@ -436,15 +441,23 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
     dispose();
 
     const room = createRoomState("PLAYR", { hostPlays: false });
-    const playerLobby = createLobbyScreen(room, "player", "p2", "ready", "https://namesis.app/", "מארח", {
-      onUpdateSettings: vi.fn(),
-      onToggleHostPlays: vi.fn(),
-      onHostNicknameChange: vi.fn(),
-      onAddBot: vi.fn(),
-      onKickPlayer: vi.fn(),
-      onStartGame: vi.fn(),
-      onNotify: vi.fn(),
-    });
+    const playerLobby = createLobbyScreen(
+      room,
+      "player",
+      "p2",
+      "ready",
+      "https://namesis.app/",
+      "מארח",
+      {
+        onUpdateSettings: vi.fn(),
+        onToggleHostPlays: vi.fn(),
+        onHostNicknameChange: vi.fn(),
+        onAddBot: vi.fn(),
+        onKickPlayer: vi.fn(),
+        onStartGame: vi.fn(),
+        onNotify: vi.fn(),
+      },
+    );
     root.replaceChildren(playerLobby.element);
     expect(root.textContent).not.toContain("סגנון אילוצים");
     expect(root.textContent).not.toContain("אילוצים:");
@@ -512,7 +525,7 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
     expect(root.querySelector("#btn-toggle-host-plays")).toBeNull();
 
     // Header room code pill is hidden in solo mode
-    const headerRoomPill = root.querySelector<HTMLElement>('nav span[dir="ltr"]:not(.brand-wordmark)');
+    const headerRoomPill = root.querySelector<HTMLButtonElement>("#btn-room-invite");
     expect(headerRoomPill?.hidden).toBe(true);
     expect(headerRoomPill?.textContent).toBe("");
 
@@ -563,7 +576,9 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
     guessInput!.dispatchEvent(new Event("input", { bubbles: true }));
     const submitBtn = root.querySelector<HTMLButtonElement>("#btn-submit-guess");
     expect(submitBtn?.disabled).toBe(false);
-    submitBtn!.closest("form")!.dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
+    submitBtn!
+      .closest("form")!
+      .dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
 
     // Locked confirmation card appears
     expect(root.textContent).toContain("הניחוש נשלח");
@@ -781,20 +796,57 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
     resultsView.dispose();
   });
 
+  it("applies high-contrast emerald fill and border on #btn-share-summary and preserves .btn-primary-glow on #btn-play-again", () => {
+    const room = createRoomState("CNTR1", { hostPlays: false });
+    room.players["p1"] = makePlayer({ id: "p1", nickname: "יעל", score: 100 });
+    const podium = createPodiumScreen(room, "host", null, "https://namesis.app/?room=CNTR1", {
+      onPlayAgain: vi.fn(),
+      onReturnHome: vi.fn(),
+      onNotify: vi.fn(),
+      onPlayCue: vi.fn(),
+    });
+    root.replaceChildren(podium.element);
+
+    const shareBtn = root.querySelector<HTMLButtonElement>("#btn-share-summary");
+    expect(shareBtn).not.toBeNull();
+    expect(shareBtn?.className).toContain("bg-emerald-700");
+    expect(shareBtn?.className).toContain("hover:bg-emerald-800");
+    expect(shareBtn?.className).toContain("border-emerald-300/40");
+    expect(shareBtn?.className).toContain("text-white");
+    expect(shareBtn?.className).not.toContain("bg-emerald-600");
+    expect(shareBtn?.className).not.toContain("hover:bg-emerald-500");
+
+    const playAgainBtn = root.querySelector<HTMLButtonElement>("#btn-play-again");
+    expect(playAgainBtn).not.toBeNull();
+    expect(playAgainBtn?.className).toContain("btn-primary-glow");
+    expect(playAgainBtn?.className).toContain("text-white");
+  });
+
   it("shows waiting banner and demoted secondary exit button for guests on Podium without #btn-play-again", () => {
     const room = createRoomState("PODG1", { hostPlays: true });
     room.phase = "podium";
-    room.players["p_host"] = makePlayer({ id: "p_host", nickname: "מארח", isHost: true, score: 240 });
+    room.players["p_host"] = makePlayer({
+      id: "p_host",
+      nickname: "מארח",
+      isHost: true,
+      score: 240,
+    });
     room.players["p_guest"] = makePlayer({ id: "p_guest", nickname: "נועה", score: 185 });
 
     const onPlayAgain = vi.fn();
     const onReturnHome = vi.fn();
-    const podium = createPodiumScreen(room, "player", "p_guest", "https://namesis.app/?room=PODG1", {
-      onPlayAgain,
-      onReturnHome,
-      onNotify: vi.fn(),
-      onPlayCue: vi.fn(),
-    });
+    const podium = createPodiumScreen(
+      room,
+      "player",
+      "p_guest",
+      "https://namesis.app/?room=PODG1",
+      {
+        onPlayAgain,
+        onReturnHome,
+        onNotify: vi.fn(),
+        onPlayCue: vi.fn(),
+      },
+    );
     root.replaceChildren(podium.element);
 
     // Guest sees waiting banner with role="status" and rematch notice, no #btn-play-again
@@ -822,7 +874,12 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
   it("shows #btn-play-again and full host home button on Podium without guest waiting banner for hosts", () => {
     const room = createRoomState("PODH1", { hostPlays: true });
     room.phase = "podium";
-    room.players["p_host"] = makePlayer({ id: "p_host", nickname: "מארח", isHost: true, score: 240 });
+    room.players["p_host"] = makePlayer({
+      id: "p_host",
+      nickname: "מארח",
+      isHost: true,
+      score: 240,
+    });
     room.players["p_guest"] = makePlayer({ id: "p_guest", nickname: "נועה", score: 185 });
 
     const onPlayAgain = vi.fn();
@@ -970,7 +1027,7 @@ describe("Winner Name Insights Card", () => {
   });
 
   it("supports tied winners pill switching with >=44px touch targets and XSS-safe name display", async () => {
-    const xssName = '<img src=x onerror=alert(1)>';
+    const xssName = "<img src=x onerror=alert(1)>";
     const dataByName: Record<string, NameInsights> = {
       [xssName]: {
         name: xssName,
@@ -1175,5 +1232,633 @@ describe("Winner Name Insights Card", () => {
 
     cleanup();
     vi.useRealTimers();
+  });
+
+  it("opens accessible mid-game invite modal from #btn-room-invite with QR, copy, share, and Escape focus restore", async () => {
+    vi.useFakeTimers();
+    const writeTextMock = vi.fn(async () => undefined);
+    const shareMock = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: writeTextMock },
+      configurable: true,
+    });
+    Object.defineProperty(navigator, "share", {
+      value: shareMock,
+      configurable: true,
+    });
+
+    const dispose = mountNamesisApp(root);
+
+    // Hidden on Home screen
+    const roomInviteBtn = root.querySelector<HTMLButtonElement>("#btn-room-invite");
+    expect(roomInviteBtn).not.toBeNull();
+    expect(roomInviteBtn?.tagName).toBe("BUTTON");
+    expect(roomInviteBtn?.type).toBe("button");
+    expect(roomInviteBtn?.className).toContain("min-h-[44px]");
+    expect(roomInviteBtn?.hidden).toBe(true);
+
+    // Enter a multiplayer host room with host playing + bots and advance into active Input round
+    root.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
+    expect(roomInviteBtn?.hidden).toBe(false);
+    expect(roomInviteBtn?.querySelector("svg")).not.toBeNull();
+
+    const roomCode = roomInviteBtn!.textContent?.trim() ?? "";
+    expect(roomCode.length).toBeGreaterThanOrEqual(4);
+    expect(roomInviteBtn?.getAttribute("aria-label")).toContain(roomCode);
+
+    root.querySelector<HTMLButtonElement>("#btn-toggle-host-plays")!.click();
+    root.querySelector<HTMLButtonElement>("#btn-add-3-bots")!.click();
+    root.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
+    vi.advanceTimersByTime(3200);
+
+    const guessInput = root.querySelector<HTMLInputElement>("#inp-guess");
+    expect(guessInput).not.toBeNull();
+
+    // Focus and click header room pill during active round
+    roomInviteBtn!.focus();
+    roomInviteBtn!.click();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const dialog = root.querySelector<HTMLElement>('#modal-room-invite[role="dialog"]');
+    expect(dialog).not.toBeNull();
+    expect(dialog?.getAttribute("aria-modal")).toBe("true");
+    expect(dialog?.getAttribute("aria-labelledby")).toBe("modal-room-invite-title");
+    expect(dialog?.querySelector("#modal-invite-room-code")?.textContent).toBe(roomCode);
+
+    const qrImg = dialog?.querySelector<HTMLImageElement>("#modal-invite-qr-img");
+    expect(qrImg).not.toBeNull();
+    expect(qrImg?.hidden).toBe(false);
+    expect(qrImg?.src).toContain("data:image/png;base64,MOCK_QR");
+
+    // Copy room code action
+    dialog?.querySelector<HTMLButtonElement>("#btn-modal-copy-code")?.click();
+    await Promise.resolve();
+    expect(writeTextMock).toHaveBeenCalledWith(roomCode);
+
+    // Copy invite link action
+    dialog?.querySelector<HTMLButtonElement>("#btn-modal-copy-invite")?.click();
+    await Promise.resolve();
+    expect(writeTextMock).toHaveBeenCalledWith(expect.stringContaining(`?room=${roomCode}`));
+
+    // Share action
+    dialog?.querySelector<HTMLButtonElement>("#btn-modal-share-invite")?.click();
+    await Promise.resolve();
+    expect(shareMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: expect.stringContaining(roomCode),
+        url: expect.stringContaining(`?room=${roomCode}`),
+      }),
+    );
+
+    // Escape closes dialog, restores focus to #btn-room-invite, and keeps #inp-guess intact
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(root.querySelector("#modal-room-invite")).toBeNull();
+    expect(document.activeElement).toBe(roomInviteBtn);
+    expect(root.querySelector("#inp-guess")).toBe(guessInput);
+
+    dispose();
+    vi.useRealTimers();
+  });
+
+  it("closes invite modal on room exit and ignores stale pending QRCode.toDataURL resolution", async () => {
+    let resolvePendingQr!: (url: string) => void;
+    const qrMock = vi.mocked(QRCode.toDataURL);
+    qrMock.mockImplementationOnce(
+      () =>
+        new Promise<string>((resolve) => {
+          resolvePendingQr = resolve;
+        }) as unknown as Promise<void>,
+    );
+
+    type ClientCbs = Parameters<typeof createClientTransport>[0];
+    let capturedCallbacks: ClientCbs | null = null;
+    vi.mocked(createClientTransport).mockImplementationOnce((cbs) => {
+      capturedCallbacks = cbs;
+      return {
+        get status() {
+          return "ready" as const;
+        },
+        get isLocalTab() {
+          return false;
+        },
+        connect: vi.fn(),
+        submitGuess: vi.fn(() => true),
+        leave: vi.fn(),
+        dispose: vi.fn(),
+      };
+    });
+
+    const cleanup = mountNamesisApp(root);
+
+    // Join as non-host player into an active input round
+    const codeInput = root.querySelector<HTMLInputElement>("#inp-room")!;
+    const nickInput = root.querySelector<HTMLInputElement>("#inp-nick")!;
+    codeInput.value = "LATE9";
+    nickInput.value = "דני";
+    codeInput
+      .closest("form")!
+      .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+
+    const activeRoom = createRoomState("LATE9", { hostPlays: false });
+    activeRoom.phase = "input";
+    activeRoom.players["p_dani"] = makePlayer({ id: "p_dani", nickname: "דני" });
+    capturedCallbacks!.onJoinAck({
+      type: "JOIN_ACK",
+      accepted: true,
+      playerId: "p_dani",
+      assignedNickname: "דני",
+      room: activeRoom,
+    });
+
+    // Open invite modal while QRCode.toDataURL is still pending
+    root.querySelector<HTMLButtonElement>("#btn-room-invite")!.click();
+    const qrImg = root.querySelector<HTMLImageElement>("#modal-invite-qr-img")!;
+    expect(root.querySelector("#modal-room-invite")).not.toBeNull();
+    expect(qrImg.hidden).toBe(true);
+
+    // Kicked from room -> leaveToHome must close the invite modal
+    capturedCallbacks!.onKicked("החדר נסגר");
+    expect(root.querySelector("#modal-room-invite")).toBeNull();
+
+    // Resolving the stale QR promise after modal close must be safely ignored
+    resolvePendingQr("data:image/png;base64,STALE_QR");
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(qrImg.src).toBe("");
+    expect(qrImg.hidden).toBe(true);
+
+    cleanup();
+  });
+
+  it("shows fallback QR placeholder for empty baseUrl and localhost warning for localhost baseUrl in openRoomInviteModal", async () => {
+    const onNotify = vi.fn();
+
+    // Empty baseUrl -> fallback placeholder visible, QR image hidden
+    const emptyModal = openRoomInviteModal(root, {
+      roomCode: "EMPT1",
+      baseUrl: "",
+      onNotify,
+    });
+    expect(root.querySelector<HTMLImageElement>("#modal-invite-qr-img")?.hidden).toBe(true);
+    expect(root.querySelector<HTMLElement>("#modal-invite-qr-placeholder")?.hidden).toBe(false);
+    expect(root.querySelector<HTMLElement>("#modal-invite-local-warning")?.hidden).toBe(false);
+    emptyModal.close();
+
+    // Localhost baseUrl -> localhost warning visible, QR still generated
+    const localModal = openRoomInviteModal(root, {
+      roomCode: "LOCL1",
+      baseUrl: "http://localhost:5173/",
+      onNotify,
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(root.querySelector<HTMLElement>("#modal-invite-local-warning")?.hidden).toBe(false);
+    expect(root.querySelector<HTMLImageElement>("#modal-invite-qr-img")?.hidden).toBe(false);
+    localModal.close();
+
+    // Public HTTPS baseUrl -> localhost warning hidden, QR visible
+    const prodModal = openRoomInviteModal(root, {
+      roomCode: "PROD1",
+      baseUrl: "https://namesis.app/",
+      onNotify,
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(root.querySelector<HTMLElement>("#modal-invite-local-warning")?.hidden).toBe(true);
+    expect(root.querySelector<HTMLImageElement>("#modal-invite-qr-img")?.hidden).toBe(false);
+    prodModal.close();
+  });
+});
+
+describe("Results Screen Post-Reveal Gating & Polish", () => {
+  let root: HTMLElement;
+
+  beforeEach(() => {
+    root = document.createElement("div");
+    document.body.appendChild(root);
+    window.history.replaceState({}, "", "/");
+  });
+
+  afterEach(() => {
+    root.remove();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    localStorage.clear();
+    sessionStorage.clear();
+  });
+
+  function makeStandardResultsRoom(): RoomState {
+    const room = createRoomState("GATE1", { hostPlays: false, roundsCount: 5 });
+    room.phase = "results";
+    room.round = 1;
+    room.players["p1"] = makePlayer({
+      id: "p1",
+      nickname: "יעל",
+      score: 120,
+      firstPlaceCount: 1,
+      validRounds: 1,
+      bestRarityCount: 9,
+    });
+    room.players["p2"] = makePlayer({
+      id: "p2",
+      nickname: "תומר",
+      score: 75,
+      validRounds: 1,
+      bestRarityCount: 42180,
+    });
+    room.players["p3"] = makePlayer({ id: "p3", nickname: "דנה", score: 0 });
+    room.roundResults[1] = [
+      {
+        playerId: "p1",
+        nickname: "יעל",
+        submittedName: "עתליה",
+        canonicalName: "עתליה",
+        count: 9,
+        status: "valid",
+        rank: 1,
+        basePoints: 100,
+        rarityBonus: 20,
+        points: 120,
+        rarityTier: "legendary",
+        rarityPct: 92,
+        source: "local_db",
+      },
+      {
+        playerId: "p2",
+        nickname: "תומר",
+        submittedName: "דניאל",
+        canonicalName: "דניאל",
+        count: 42180,
+        status: "valid",
+        rank: 2,
+        basePoints: 75,
+        rarityBonus: 0,
+        points: 75,
+        rarityTier: "mainstream",
+        rarityPct: 20,
+        source: "local_db",
+      },
+      {
+        playerId: "p3",
+        nickname: "דנה",
+        submittedName: "",
+        canonicalName: "",
+        count: 0,
+        status: "no_submission",
+        rank: null,
+        basePoints: 0,
+        rarityBonus: 0,
+        points: 0,
+        rarityTier: null,
+        rarityPct: 0,
+        source: "local_db",
+      },
+    ];
+    return room;
+  }
+
+  it("gates gemBanner, #winner-insights-card, and leaderboardCard until Beat 3 finishes", async () => {
+    vi.useFakeTimers();
+    const { preloadNameInsights } = await import("../data/nameInsights");
+    vi.mocked(preloadNameInsights).mockClear();
+
+    const room = makeStandardResultsRoom();
+    const resultsView = createResultsScreen(room, "host", "p1", new Map(), {
+      onNextRound: vi.fn(),
+      onPlayCue: vi.fn(),
+    });
+    root.replaceChildren(resultsView.element);
+
+    // Preload still runs immediately on mount
+    expect(preloadNameInsights).toHaveBeenCalledTimes(1);
+
+    const postReveal = root.querySelector<HTMLElement>("#post-reveal-sections")!;
+    const gemBanner = root.querySelector<HTMLElement>("#gem-bonus-banner")!;
+    const insightsCard = root.querySelector<HTMLElement>("#winner-insights-card")!;
+    const leaderboardCard = root.querySelector<HTMLElement>("#leaderboard-card")!;
+    const pendingHint = root.querySelector<HTMLElement>("#reveal-pending-hint")!;
+    const skipBtn = root.querySelector<HTMLButtonElement>("#btn-skip-reveal")!;
+
+    // At t=0, post-reveal sections are hidden and aria-hidden, skip button has corrected Hebrew label
+    expect(skipBtn.textContent).toContain("דלג על האנימציה");
+    expect(skipBtn.hidden).toBe(false);
+    expect(pendingHint.hidden).toBe(false);
+    expect(postReveal.hidden).toBe(true);
+    expect(postReveal.getAttribute("aria-hidden")).toBe("true");
+    expect(gemBanner.getAttribute("aria-hidden")).toBe("true");
+    expect(insightsCard.getAttribute("aria-hidden")).toBe("true");
+    expect(leaderboardCard.getAttribute("aria-hidden")).toBe("true");
+    expect(leaderboardCard.classList.contains("reveal-card-visible")).toBe(false);
+
+    // After Beat 1 (120ms) and Beat 2 non-winner (600ms), post-reveal is STILL hidden
+    vi.advanceTimersByTime(650);
+    expect(postReveal.hidden).toBe(true);
+    expect(pendingHint.hidden).toBe(false);
+
+    // After Beat 3 winner reveals (600ms + 340ms = 940ms), post-reveal sections unlock
+    vi.advanceTimersByTime(350);
+    expect(postReveal.hidden).toBe(false);
+    expect(postReveal.hasAttribute("aria-hidden")).toBe(false);
+    expect(pendingHint.hidden).toBe(true);
+    expect(skipBtn.hidden).toBe(true);
+    expect(gemBanner.classList.contains("reveal-card-visible")).toBe(true);
+    expect(insightsCard.classList.contains("reveal-card-visible")).toBe(true);
+    expect(leaderboardCard.classList.contains("reveal-card-visible")).toBe(true);
+    expect(leaderboardCard.hasAttribute("aria-hidden")).toBe(false);
+
+    resultsView.dispose();
+  });
+
+  it("reveals all cards and post-reveal sections immediately on skip click, cardsList dblclick, or reduced-motion", () => {
+    // 1. Skip button click
+    const room1 = makeStandardResultsRoom();
+    const view1 = createResultsScreen(room1, "host", "p1", new Map(), {
+      onNextRound: vi.fn(),
+      onPlayCue: vi.fn(),
+    });
+    root.replaceChildren(view1.element);
+    expect(root.querySelector<HTMLElement>("#post-reveal-sections")?.hidden).toBe(true);
+    root.querySelector<HTMLButtonElement>("#btn-skip-reveal")!.click();
+    expect(root.querySelector<HTMLElement>("#post-reveal-sections")?.hidden).toBe(false);
+    expect(root.querySelector<HTMLElement>("#reveal-pending-hint")?.hidden).toBe(true);
+    view1.dispose();
+
+    // 2. Double-clicking cardsList
+    const room2 = makeStandardResultsRoom();
+    const view2 = createResultsScreen(room2, "host", "p1", new Map(), {
+      onNextRound: vi.fn(),
+      onPlayCue: vi.fn(),
+    });
+    root.replaceChildren(view2.element);
+    expect(root.querySelector<HTMLElement>("#post-reveal-sections")?.hidden).toBe(true);
+    const firstCard = root.querySelector<HTMLElement>('[data-result-player-id="p1"]')!;
+    firstCard.parentElement!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+    expect(root.querySelector<HTMLElement>("#post-reveal-sections")?.hidden).toBe(false);
+    expect(root.querySelector<HTMLButtonElement>("#btn-skip-reveal")?.hidden).toBe(true);
+    view2.dispose();
+
+    // 3. prefers-reduced-motion: reduce
+    const originalMatchMedia = window.matchMedia;
+    Object.defineProperty(window, "matchMedia", {
+      configurable: true,
+      value: vi.fn((query: string) => ({
+        matches: query === "(prefers-reduced-motion: reduce)",
+        media: query,
+        onchange: null,
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      })),
+    });
+
+    try {
+      const room3 = makeStandardResultsRoom();
+      const view3 = createResultsScreen(room3, "host", "p1", new Map(), {
+        onNextRound: vi.fn(),
+        onPlayCue: vi.fn(),
+      });
+      root.replaceChildren(view3.element);
+      expect(root.querySelector("#btn-skip-reveal")).toBeNull();
+      expect(root.querySelector<HTMLElement>("#post-reveal-sections")?.hidden).toBe(false);
+      expect(root.querySelector<HTMLElement>("#reveal-pending-hint")?.hidden).toBe(true);
+      expect(
+        root
+          .querySelector<HTMLElement>('[data-result-player-id="p1"]')
+          ?.classList.contains("reveal-card-visible"),
+      ).toBe(true);
+      view3.dispose();
+    } finally {
+      Object.defineProperty(window, "matchMedia", {
+        configurable: true,
+        value: originalMatchMedia,
+      });
+    }
+  });
+
+  it("shows zero red rank-drop arrows after Round 1 for both host and guest clients", async () => {
+    // 1. Host flow (Solo Quick Play -> Round 1 results)
+    vi.useFakeTimers();
+    const disposeHost = mountNamesisApp(root);
+    root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")!.click();
+    root.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
+    vi.advanceTimersByTime(3200);
+    const guessInput = root.querySelector<HTMLInputElement>("#inp-guess")!;
+    guessInput.value = "עתליה";
+    guessInput.dispatchEvent(new Event("input", { bubbles: true }));
+    root
+      .querySelector<HTMLButtonElement>("#btn-submit-guess")!
+      .closest("form")!
+      .dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
+    await vi.advanceTimersByTimeAsync(31_000);
+
+    const hostLeaderboard = root.querySelector<HTMLElement>("#leaderboard-card");
+    expect(hostLeaderboard).not.toBeNull();
+    expect(hostLeaderboard?.querySelectorAll(".text-rose-300").length).toBe(0);
+    disposeHost();
+
+    // 2. Guest flow via applyIncomingRoomSync
+    type ClientCbs = Parameters<typeof createClientTransport>[0];
+    let capturedCallbacks: ClientCbs | null = null;
+    vi.mocked(createClientTransport).mockImplementationOnce((cbs) => {
+      capturedCallbacks = cbs;
+      return {
+        get status() {
+          return "ready" as const;
+        },
+        get isLocalTab() {
+          return false;
+        },
+        connect: vi.fn(),
+        submitGuess: vi.fn(() => true),
+        leave: vi.fn(),
+        dispose: vi.fn(),
+      };
+    });
+
+    const disposeGuest = mountNamesisApp(root);
+    const codeInput = root.querySelector<HTMLInputElement>("#inp-room")!;
+    const nickInput = root.querySelector<HTMLInputElement>("#inp-nick")!;
+    codeInput.value = "RND1X";
+    nickInput.value = "יעל";
+    codeInput
+      .closest("form")!
+      .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+
+    const baseRoom = createRoomState("RND1X", { hostPlays: false });
+    baseRoom.players["p1"] = makePlayer({ id: "p1", nickname: "יעל", score: 0 });
+    baseRoom.players["p2"] = makePlayer({ id: "p2", nickname: "תומר", score: 0 });
+
+    capturedCallbacks!.onJoinAck({
+      type: "JOIN_ACK",
+      accepted: true,
+      playerId: "p1",
+      assignedNickname: "יעל",
+      room: { ...baseRoom, phase: "input", round: 1, version: 1 },
+    });
+
+    const round1ResultsRoom: RoomState = {
+      ...baseRoom,
+      phase: "results",
+      round: 1,
+      version: 2,
+      players: {
+        p1: makePlayer({
+          id: "p1",
+          nickname: "יעל",
+          score: 100,
+          firstPlaceCount: 1,
+          validRounds: 1,
+        }),
+        p2: makePlayer({ id: "p2", nickname: "תומר", score: 75, validRounds: 1 }),
+      },
+      roundResults: { 1: makeStandardResultsRoom().roundResults[1]!.slice(0, 2) },
+    };
+    capturedCallbacks!.onRoomSync(round1ResultsRoom, Date.now());
+
+    const guestLeaderboard = root.querySelector<HTMLElement>("#leaderboard-card");
+    expect(guestLeaderboard).not.toBeNull();
+    expect(guestLeaderboard?.querySelectorAll(".text-rose-300").length).toBe(0);
+    disposeGuest();
+  });
+
+  it("shows podium copy on final round with zero valid submissions and next-round copy on earlier rounds", () => {
+    const baseRoom = createRoomState("ZERO1", { hostPlays: false, roundsCount: 3 });
+    baseRoom.players["p1"] = makePlayer({ id: "p1", nickname: "יעל", score: 0 });
+    const noValidResult: RoundResult[] = [
+      {
+        playerId: "p1",
+        nickname: "יעל",
+        submittedName: "",
+        canonicalName: "",
+        count: 0,
+        status: "no_submission",
+        rank: null,
+        basePoints: 0,
+        rarityBonus: 0,
+        points: 0,
+        rarityTier: null,
+        rarityPct: 0,
+        source: "local_db",
+      },
+    ];
+
+    // Non-final round
+    baseRoom.round = 1;
+    baseRoom.roundResults[1] = noValidResult;
+    const round1View = createResultsScreen(baseRoom, "host", "p1", new Map(), {
+      onNextRound: vi.fn(),
+      onPlayCue: vi.fn(),
+    });
+    expect(round1View.element.textContent).toContain("ממשיכים לסיבוב הבא");
+    round1View.dispose();
+
+    // Final round
+    baseRoom.round = 3;
+    baseRoom.roundResults[3] = noValidResult;
+    const finalView = createResultsScreen(baseRoom, "host", "p1", new Map(), {
+      onNextRound: vi.fn(),
+      onPlayCue: vi.fn(),
+    });
+    expect(finalView.element.textContent).toContain("עוברים לפודיום המנצחים");
+    expect(finalView.element.textContent).not.toContain("ממשיכים לסיבוב הבא");
+    finalView.dispose();
+  });
+
+  it("formats 3 or more duplicate players with commas and a single 'ו-' before the final player", () => {
+    const room = createRoomState("DUPS3", { hostPlays: false });
+    const mkDup = (id: string, nickname: string): RoundResult => ({
+      playerId: id,
+      nickname,
+      submittedName: "דוד",
+      canonicalName: "דוד",
+      count: 94200,
+      status: "duplicate",
+      rank: null,
+      basePoints: 0,
+      rarityBonus: 0,
+      points: 0,
+      rarityTier: "mainstream",
+      rarityPct: 8,
+      source: "local_db",
+    });
+    room.players["p1"] = makePlayer({ id: "p1", nickname: "יעל" });
+    room.players["p2"] = makePlayer({ id: "p2", nickname: "תומר" });
+    room.players["p3"] = makePlayer({ id: "p3", nickname: "דנה" });
+    room.roundResults[1] = [mkDup("p1", "יעל"), mkDup("p2", "תומר"), mkDup("p3", "דנה")];
+
+    const view = createResultsScreen(room, "host", "p1", new Map(), {
+      onNextRound: vi.fn(),
+      onPlayCue: vi.fn(),
+    });
+    const bannerText = view.element.querySelector("#duplicate-callout-banner")?.textContent ?? "";
+    expect(bannerText).toContain("יעל, תומר ו-דנה בחרו ב״דוד״ ונפסלו!");
+    view.dispose();
+  });
+
+  it("plays rare_hit and gem confetti at most once when multiple players tie for rank 1", async () => {
+    vi.useFakeTimers();
+    const confettiMod = await import("canvas-confetti");
+    const confettiMock = vi.mocked(confettiMod.default);
+    confettiMock.mockClear();
+
+    const onPlayCue = vi.fn();
+    const room = createRoomState("TIE11", { hostPlays: false });
+    room.players["p1"] = makePlayer({ id: "p1", nickname: "יעל", score: 120 });
+    room.players["p2"] = makePlayer({ id: "p2", nickname: "תומר", score: 120 });
+    room.roundResults[1] = [
+      {
+        playerId: "p1",
+        nickname: "יעל",
+        submittedName: "אחיתופל",
+        canonicalName: "אחיתופל",
+        count: 9,
+        status: "valid",
+        rank: 1,
+        basePoints: 100,
+        rarityBonus: 20,
+        points: 120,
+        rarityTier: "legendary",
+        rarityPct: 92,
+        source: "local_db",
+      },
+      {
+        playerId: "p2",
+        nickname: "תומר",
+        submittedName: "זבולון",
+        canonicalName: "זבולון",
+        count: 9,
+        status: "valid",
+        rank: 1,
+        basePoints: 100,
+        rarityBonus: 20,
+        points: 120,
+        rarityTier: "legendary",
+        rarityPct: 92,
+        source: "local_db",
+      },
+    ];
+
+    const view = createResultsScreen(room, "host", "p1", new Map(), {
+      onNextRound: vi.fn(),
+      onPlayCue,
+    });
+    root.replaceChildren(view.element);
+
+    vi.advanceTimersByTime(1000);
+
+    const rareHitCalls = onPlayCue.mock.calls.filter(([cue]) => cue === "rare_hit");
+    expect(rareHitCalls.length).toBe(1);
+    expect(confettiMock).toHaveBeenCalledTimes(1);
+    expect(
+      root.querySelector('[data-result-player-id="p1"]')?.classList.contains("winner-card-glow"),
+    ).toBe(true);
+    expect(
+      root.querySelector('[data-result-player-id="p2"]')?.classList.contains("winner-card-glow"),
+    ).toBe(true);
+
+    view.dispose();
   });
 });
