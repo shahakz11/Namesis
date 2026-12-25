@@ -15,6 +15,9 @@ export {
   openExitConfirmModal,
   openHowToPlayModal,
   openRoomInviteModal,
+  type HostReconnectOverlayHandle,
+  type HostReconnectOverlayOptions,
+  type HostReconnectOverlayState,
 } from "./modals";
 export { createCountdownScreen } from "./screens/countdown";
 export { createHomeScreen, type HomeJoinErrorField } from "./screens/home";

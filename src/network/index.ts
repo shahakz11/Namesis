@@ -54,7 +54,9 @@ export {
 
 export {
   createClientTransport,
+  type ClientReconnectState,
   type ClientTransport,
   type ClientTransportCallbacks,
   type ClientTransportOptions,
+  type ReconnectTerminalReason,
 } from "./clientTransport";
