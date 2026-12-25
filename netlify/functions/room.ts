@@ -8,8 +8,15 @@ export const config: Config = {
 
 const STORE_NAME = "namesis-rooms";
 const ROOM_TTL_MS = 2 * 60 * 60 * 1000; // 2 hours
+const IDLE_ROOM_TTL_MS = 15 * 60 * 1000; // 15 minutes for rooms with zero joined clients
 const MAX_INBOX_SIZE = 200;
 const MAX_OUTBOX_PER_SENDER = 50;
+const HOST_OPEN_RATE_LIMIT_WINDOW_MS = 10 * 60 * 1000; // 10 minutes
+const HOST_OPEN_RATE_LIMIT_MAX = 10;
+const DEFAULT_MAX_MEMORY_ROOMS = 250;
+const MAX_MEMORY_RATE_LIMIT_KEYS = 2000;
+const ROOM_KEY_PREFIX = "room:";
+const RATE_LIMIT_KEY_PREFIX = "ratelimit:host_open:";
 
 interface InboxMessage {
   seq: number;
@@ -48,17 +55,134 @@ interface BlobStoreLike {
   delete(key: string): Promise<void>;
 }
 
+interface RateLimitBucket {
+  timestamps: number[];
+}
+
+class CapacityExceededError extends Error {
+  constructor() {
+    super("CAPACITY_EXCEEDED");
+    this.name = "CapacityExceededError";
+  }
+}
+
 // Safe in-memory fallback for local unit tests when Netlify Blobs env is absent
 const memoryStoreMap = new Map<string, string>();
+let maxMemoryRooms = DEFAULT_MAX_MEMORY_ROOMS;
+
+function getRoomTtlMs(room: Pick<StoredRoomState, "clientTokensBySender">): number {
+  const hasJoinedClients =
+    Boolean(room.clientTokensBySender) &&
+    typeof room.clientTokensBySender === "object" &&
+    Object.keys(room.clientTokensBySender).length > 0;
+  return hasJoinedClients ? ROOM_TTL_MS : IDLE_ROOM_TTL_MS;
+}
+
+function isStoredRoomExpired(raw: string, now: number): boolean {
+  try {
+    const parsed = JSON.parse(raw) as Partial<StoredRoomState>;
+    if (!parsed || typeof parsed.hostToken !== "string" || typeof parsed.updatedAt !== "number") {
+      return true;
+    }
+    const ttlMs = getRoomTtlMs({
+      clientTokensBySender:
+        parsed.clientTokensBySender && typeof parsed.clientTokensBySender === "object"
+          ? parsed.clientTokensBySender
+          : {},
+    });
+    return now - parsed.updatedAt > ttlMs;
+  } catch {
+    return true;
+  }
+}
+
+function isRateLimitBucketExpired(raw: string, now: number): boolean {
+  try {
+    const parsed = JSON.parse(raw) as Partial<RateLimitBucket>;
+    if (!parsed || !Array.isArray(parsed.timestamps)) {
+      return true;
+    }
+    return !parsed.timestamps.some(
+      (ts) =>
+        typeof ts === "number" && Number.isFinite(ts) && now - ts < HOST_OPEN_RATE_LIMIT_WINDOW_MS,
+    );
+  } catch {
+    return true;
+  }
+}
+
+function countMemoryKeysWithPrefix(prefix: string): number {
+  let count = 0;
+  for (const key of memoryStoreMap.keys()) {
+    if (key.startsWith(prefix)) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+function pruneExpiredMemoryEntries(now: number): void {
+  for (const [key, raw] of memoryStoreMap.entries()) {
+    if (key.startsWith(ROOM_KEY_PREFIX)) {
+      if (isStoredRoomExpired(raw, now)) {
+        memoryStoreMap.delete(key);
+      }
+    } else if (key.startsWith(RATE_LIMIT_KEY_PREFIX)) {
+      if (isRateLimitBucketExpired(raw, now)) {
+        memoryStoreMap.delete(key);
+      }
+    }
+  }
+}
 
 const memoryStore: BlobStoreLike = {
   async get(key: string): Promise<string | null> {
     return memoryStoreMap.get(key) ?? null;
   },
   async set(key: string, value: string, options?: { onlyIfNew?: boolean }): Promise<boolean> {
+    const now = Date.now();
+    if (key.startsWith(ROOM_KEY_PREFIX)) {
+      const existingRaw = memoryStoreMap.get(key);
+      if (existingRaw !== undefined) {
+        if (isStoredRoomExpired(existingRaw, now)) {
+          memoryStoreMap.delete(key);
+        } else if (options?.onlyIfNew) {
+          return false;
+        } else {
+          memoryStoreMap.set(key, value);
+          return true;
+        }
+      }
+      if (countMemoryKeysWithPrefix(ROOM_KEY_PREFIX) >= maxMemoryRooms) {
+        pruneExpiredMemoryEntries(now);
+        if (countMemoryKeysWithPrefix(ROOM_KEY_PREFIX) >= maxMemoryRooms) {
+          throw new CapacityExceededError();
+        }
+      }
+      memoryStoreMap.set(key, value);
+      return true;
+    }
+
     if (options?.onlyIfNew && memoryStoreMap.has(key)) {
       return false;
     }
+
+    if (
+      key.startsWith(RATE_LIMIT_KEY_PREFIX) &&
+      !memoryStoreMap.has(key) &&
+      countMemoryKeysWithPrefix(RATE_LIMIT_KEY_PREFIX) >= MAX_MEMORY_RATE_LIMIT_KEYS
+    ) {
+      pruneExpiredMemoryEntries(now);
+      if (countMemoryKeysWithPrefix(RATE_LIMIT_KEY_PREFIX) >= MAX_MEMORY_RATE_LIMIT_KEYS) {
+        for (const existingKey of memoryStoreMap.keys()) {
+          if (existingKey.startsWith(RATE_LIMIT_KEY_PREFIX)) {
+            memoryStoreMap.delete(existingKey);
+            break;
+          }
+        }
+      }
+    }
+
     memoryStoreMap.set(key, value);
     return true;
   },
@@ -69,6 +193,11 @@ const memoryStore: BlobStoreLike = {
 
 export function resetMemoryStoreForTests(): void {
   memoryStoreMap.clear();
+  maxMemoryRooms = DEFAULT_MAX_MEMORY_ROOMS;
+}
+
+export function setMaxMemoryRoomsForTests(limit: number): void {
+  maxMemoryRooms = Math.max(1, Math.floor(limit));
 }
 
 function resolveStore(): BlobStoreLike {
@@ -94,12 +223,17 @@ function resolveStore(): BlobStoreLike {
   }
 }
 
-function jsonResponse(body: Record<string, unknown>, status = 200): Response {
+function jsonResponse(
+  body: Record<string, unknown>,
+  status = 200,
+  extraHeaders?: Record<string, string>,
+): Response {
   return new Response(JSON.stringify(body), {
     status,
     headers: {
       "Content-Type": "application/json; charset=utf-8",
       "Cache-Control": "no-store",
+      ...extraHeaders,
     },
   });
 }
@@ -174,7 +308,90 @@ function projectRoomForPlayer(
 }
 
 function roomKey(code: string): string {
-  return `room:${code}`;
+  return `${ROOM_KEY_PREFIX}${code}`;
+}
+
+function rateLimitKey(clientIp: string): string {
+  return `${RATE_LIMIT_KEY_PREFIX}${clientIp}`;
+}
+
+function normalizeClientIp(raw: string | null | undefined): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim().toLowerCase();
+  if (!trimmed) return null;
+  const sanitized = trimmed.replace(/[^a-z0-9.:_-]/g, "").slice(0, 64);
+  return sanitized.length > 0 ? sanitized : null;
+}
+
+function extractClientIp(req: Request, context?: Context): string {
+  return (
+    normalizeClientIp(context?.ip) ??
+    normalizeClientIp(req.headers.get("x-nf-client-connection-ip")) ??
+    "unknown"
+  );
+}
+
+async function loadActiveRateLimitTimestamps(
+  store: BlobStoreLike,
+  clientIp: string,
+  now: number,
+): Promise<number[]> {
+  const key = rateLimitKey(clientIp);
+  const raw = await store.get(key);
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw) as Partial<RateLimitBucket>;
+    if (!parsed || !Array.isArray(parsed.timestamps)) {
+      await store.delete(key);
+      return [];
+    }
+    const active = parsed.timestamps
+      .filter(
+        (ts): ts is number =>
+          typeof ts === "number" &&
+          Number.isFinite(ts) &&
+          now - ts < HOST_OPEN_RATE_LIMIT_WINDOW_MS,
+      )
+      .sort((a, b) => a - b);
+    if (active.length === 0) {
+      await store.delete(key);
+    }
+    return active;
+  } catch {
+    await store.delete(key);
+    return [];
+  }
+}
+
+async function checkHostOpenRateLimit(
+  store: BlobStoreLike,
+  clientIp: string,
+  now: number,
+): Promise<{ allowed: true } | { allowed: false; retryAfterSeconds: number }> {
+  const active = await loadActiveRateLimitTimestamps(store, clientIp, now);
+  if (active.length >= HOST_OPEN_RATE_LIMIT_MAX) {
+    const oldest = active[0] ?? now;
+    const retryAfterSeconds = Math.max(
+      1,
+      Math.ceil((oldest + HOST_OPEN_RATE_LIMIT_WINDOW_MS - now) / 1000),
+    );
+    return { allowed: false, retryAfterSeconds };
+  }
+  return { allowed: true };
+}
+
+async function recordHostOpenCreation(
+  store: BlobStoreLike,
+  clientIp: string,
+  now: number,
+): Promise<void> {
+  const active = await loadActiveRateLimitTimestamps(store, clientIp, now);
+  active.push(now);
+  const bounded =
+    active.length > HOST_OPEN_RATE_LIMIT_MAX
+      ? active.slice(active.length - HOST_OPEN_RATE_LIMIT_MAX)
+      : active;
+  await store.set(rateLimitKey(clientIp), JSON.stringify({ timestamps: bounded }));
 }
 
 async function loadRoom(store: BlobStoreLike, code: string): Promise<StoredRoomState | null> {
@@ -186,15 +403,15 @@ async function loadRoom(store: BlobStoreLike, code: string): Promise<StoredRoomS
       await store.delete(roomKey(code));
       return null;
     }
-    if (Date.now() - parsed.updatedAt > ROOM_TTL_MS) {
-      await store.delete(roomKey(code));
-      return null;
-    }
     if (!parsed.latestRoomBySender || typeof parsed.latestRoomBySender !== "object") {
       parsed.latestRoomBySender = {};
     }
     if (!parsed.clientTokensBySender || typeof parsed.clientTokensBySender !== "object") {
       parsed.clientTokensBySender = {};
+    }
+    if (Date.now() - parsed.updatedAt > getRoomTtlMs(parsed)) {
+      await store.delete(roomKey(code));
+      return null;
     }
     return parsed;
   } catch {
@@ -243,7 +460,7 @@ async function loadAuthorizedHostRoom(
   return { ok: true, room };
 }
 
-export default async function handler(req: Request, _context?: Context): Promise<Response> {
+export default async function handler(req: Request, context?: Context): Promise<Response> {
   if (req.method === "OPTIONS") {
     return new Response(null, {
       status: 204,
@@ -293,9 +510,18 @@ export default async function handler(req: Request, _context?: Context): Promise
         return jsonResponse({ ok: true });
       }
 
+      const now = Date.now();
+      const clientIp = extractClientIp(req, context);
+      const rateLimit = await checkHostOpenRateLimit(store, clientIp, now);
+      if (!rateLimit.allowed) {
+        return jsonResponse({ ok: false, error: "RATE_LIMITED" }, 429, {
+          "Retry-After": String(rateLimit.retryAfterSeconds),
+        });
+      }
+
       const fresh: StoredRoomState = {
         hostToken,
-        updatedAt: Date.now(),
+        updatedAt: now,
         nextInboxSeq: 1,
         nextOutboxSeq: 1,
         inbox: [],
@@ -303,7 +529,15 @@ export default async function handler(req: Request, _context?: Context): Promise
         latestRoomBySender: {},
         clientTokensBySender: {},
       };
-      const created = await createRoomIfAbsent(store, code, fresh);
+      let created: boolean;
+      try {
+        created = await createRoomIfAbsent(store, code, fresh);
+      } catch (err) {
+        if (err instanceof CapacityExceededError) {
+          return jsonResponse({ ok: false, error: "CAPACITY_EXCEEDED" }, 503);
+        }
+        throw err;
+      }
       if (!created) {
         // Another concurrent host_open won the create race; verify ownership
         const raced = await loadRoom(store, code);
@@ -313,6 +547,7 @@ export default async function handler(req: Request, _context?: Context): Promise
         }
         return jsonResponse({ ok: false, error: "ROOM_ALREADY_EXISTS" }, 409);
       }
+      await recordHostOpenCreation(store, clientIp, now);
       return jsonResponse({ ok: true });
     }
 
