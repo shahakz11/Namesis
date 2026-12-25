@@ -618,11 +618,21 @@ describe("network module", () => {
       conn1.simulateOpen();
       conn1.simulateData({ type: "JOIN", playerId: "p_alice", nickname: "אליס" });
 
+      const initialAck = conn1.sent[0] as Extract<HostToClientMessage, { type: "JOIN_ACK" }>;
+      expect(initialAck.accepted).toBe(true);
+      expect(typeof initialAck.reconnectToken).toBe("string");
+      expect(initialAck.reconnectToken!.length).toBeGreaterThanOrEqual(32);
+
       // Mobile refresh sends REJOIN on a new connection while old socket is still half-open
       const conn2 = new MockDataConnection("p1-new");
       hostPeer.emit("connection", conn2);
       conn2.simulateOpen();
-      conn2.simulateData({ type: "REJOIN", playerId: "p_alice", nickname: "אליס" });
+      conn2.simulateData({
+        type: "REJOIN",
+        playerId: "p_alice",
+        nickname: "אליס",
+        reconnectToken: initialAck.reconnectToken,
+      });
 
       expect(onClientJoin).toHaveBeenLastCalledWith("p_alice", "אליס", true);
       expect(conn1.closed).toBe(true);
@@ -632,6 +642,7 @@ describe("network module", () => {
         type: "JOIN_ACK",
         playerId: "p_alice",
         accepted: true,
+        reconnectToken: initialAck.reconnectToken,
       });
 
       // Unexpected close on active connection triggers onPeerDisconnected
@@ -643,7 +654,11 @@ describe("network module", () => {
       const conn3 = new MockDataConnection("p1-third");
       hostPeer.emit("connection", conn3);
       conn3.simulateOpen();
-      conn3.simulateData({ type: "REJOIN", playerId: "p_alice" });
+      conn3.simulateData({
+        type: "REJOIN",
+        playerId: "p_alice",
+        reconnectToken: initialAck.reconnectToken,
+      });
 
       host.kickPeer("p_alice", "הוסרת על ידי המארח");
       expect(conn3.sent.at(-1)).toEqual({
@@ -658,10 +673,224 @@ describe("network module", () => {
       expect(conn3.closed).toBe(true);
       expect(onPeerDisconnected).toHaveBeenCalledTimes(1);
 
+      // After kickPeer, the revoked reconnectToken MUST be rejected on REJOIN
+      const connAfterKick = new MockDataConnection("p1-after-kick");
+      hostPeer.emit("connection", connAfterKick);
+      connAfterKick.simulateOpen();
+      connAfterKick.simulateData({
+        type: "REJOIN",
+        playerId: "p_alice",
+        reconnectToken: initialAck.reconnectToken,
+      });
+      expect(connAfterKick.sent[0]).toMatchObject({
+        type: "JOIN_ACK",
+        playerId: "p_alice",
+        accepted: false,
+      });
+
       host.dispose();
     });
 
-    it("recovers disconnected player seat via REJOIN after tab close (localStorage) and via JOIN by matching disconnected nickname", async () => {
+    it("blocks unauthenticated REJOIN seat hijacking, secret guess exfiltration, and disconnected playerId reclaim across PeerJS & BroadcastChannel", async () => {
+      const peerNet = new MockPeerNetwork();
+      const bcNet = new MockBroadcastChannelHub();
+      const room = makeTestRoom({ code: "SEC01", phase: "input" });
+      const onClientJoin = vi.fn<HostTransportCallbacks["onClientJoin"]>(
+        (playerId, nickname, _isRejoin) => {
+          const existing = room.players[playerId];
+          if (existing) {
+            existing.connected = true;
+            return {
+              accepted: true,
+              assignedNickname: existing.nickname,
+              room: sanitizeRoomForPeer(room, playerId),
+            };
+          }
+          room.players[playerId] = {
+            id: playerId,
+            nickname,
+            score: 0,
+            isBot: false,
+            isHost: false,
+            connected: true,
+            joinedMidRound: true,
+            streak: 0,
+            validRounds: 0,
+            firstPlaceCount: 0,
+            bestRarityCount: null,
+          };
+          return {
+            accepted: true,
+            assignedNickname: nickname,
+            room: sanitizeRoomForPeer(room, playerId),
+          };
+        },
+      );
+      const onClientSubmit = vi.fn();
+      const onPeerDisconnected = vi.fn((playerId: string) => {
+        const p = room.players[playerId];
+        if (p) p.connected = false;
+      });
+
+      const host = createHostTransport(
+        {
+          onPeerStatusChange: vi.fn(),
+          onClientJoin,
+          onClientSubmit,
+          onClientLeave: vi.fn(),
+          onPeerDisconnected,
+        },
+        {
+          peerFactory: peerNet.createPeer,
+          broadcastChannelFactory: bcNet.create,
+        },
+      );
+
+      host.start("SEC01");
+      await flushMicrotasks();
+      const hostPeer = peerNet.getPeer(peerIdForRoom("SEC01"))!;
+
+      // Victim (p_alice) joins and receives host-issued secret reconnectToken
+      const victimConn = new MockDataConnection("victim-peer");
+      hostPeer.emit("connection", victimConn);
+      victimConn.simulateOpen();
+      victimConn.simulateData({ type: "JOIN", playerId: "p_alice", nickname: "אליס" });
+
+      const victimAck = victimConn.sent[0] as Extract<HostToClientMessage, { type: "JOIN_ACK" }>;
+      expect(victimAck.accepted).toBe(true);
+      expect(victimAck.reconnectToken).toBeDefined();
+      host.broadcast(room, sanitizeRoomForPeer);
+
+      const joinCallsBeforeAttack = onClientJoin.mock.calls.length;
+
+      // Attacker tries REJOIN without reconnectToken -> rejected, no room/guess leaked, victim untouched
+      const attackerConn = new MockDataConnection("attacker-peer");
+      hostPeer.emit("connection", attackerConn);
+      attackerConn.simulateOpen();
+      attackerConn.simulateData({ type: "REJOIN", playerId: "p_alice", nickname: "אליס" });
+
+      expect(attackerConn.sent[0]).toMatchObject({
+        type: "JOIN_ACK",
+        playerId: "p_alice",
+        accepted: false,
+      });
+      expect(
+        (attackerConn.sent[0] as Extract<HostToClientMessage, { type: "JOIN_ACK" }>).room,
+      ).toBeUndefined();
+      expect(onClientJoin).toHaveBeenCalledTimes(joinCallsBeforeAttack);
+      expect(victimConn.closed).toBe(false);
+
+      // Attacker tries REJOIN with wrong valid-format reconnectToken -> rejected, victim untouched
+      attackerConn.simulateData({
+        type: "REJOIN",
+        playerId: "p_alice",
+        reconnectToken: "f".repeat(64),
+      });
+      expect(attackerConn.sent[1]).toMatchObject({
+        type: "JOIN_ACK",
+        playerId: "p_alice",
+        accepted: false,
+      });
+      expect(victimConn.closed).toBe(false);
+
+      // Attacker tries to submit as victim -> UNAUTHORIZED
+      attackerConn.simulateData({
+        type: "SUBMIT_GUESS",
+        playerId: "p_alice",
+        round: 1,
+        guess: "גנוב",
+      });
+      expect(attackerConn.sent[2]).toMatchObject({ type: "ERROR", code: "UNAUTHORIZED" });
+      expect(onClientSubmit).not.toHaveBeenCalled();
+
+      // Victim connection is still bound and works
+      victimConn.simulateData({
+        type: "SUBMIT_GUESS",
+        playerId: "p_alice",
+        round: 1,
+        guess: "אחיתופל",
+      });
+      expect(onClientSubmit).toHaveBeenCalledWith("p_alice", 1, "אחיתופל");
+
+      // Victim disconnects; attacker tries JOIN with disconnected p_alice -> rejected!
+      victimConn.close();
+      expect(room.players["p_alice"]!.connected).toBe(false);
+      host.broadcast(room, sanitizeRoomForPeer);
+
+      const reclaimConn = new MockDataConnection("attacker-reclaim");
+      hostPeer.emit("connection", reclaimConn);
+      reclaimConn.simulateOpen();
+      reclaimConn.simulateData({ type: "JOIN", playerId: "p_alice", nickname: "אליס" });
+      expect(reclaimConn.sent[0]).toMatchObject({
+        type: "JOIN_ACK",
+        playerId: "p_alice",
+        accepted: false,
+      });
+
+      // Local BroadcastChannel REJOIN without valid token is also rejected
+      const attackerTab = bcNet.create(BROADCAST_CHANNEL_NAME);
+      const attackerTabReplies: HostToClientMessage[] = [];
+      attackerTab.onmessage = (ev) => {
+        const env = ev.data as {
+          direction?: string;
+          targetId?: string;
+          payload?: HostToClientMessage;
+        };
+        if (env.direction === "h2c" && env.targetId === "tab_attacker" && env.payload) {
+          attackerTabReplies.push(env.payload);
+        }
+      };
+      attackerTab.postMessage({
+        channel: BROADCAST_CHANNEL_NAME,
+        roomCode: "SEC01",
+        direction: "c2h",
+        senderId: "tab_attacker",
+        payload: { type: "REJOIN", playerId: "p_alice", reconnectToken: "0".repeat(64) },
+      });
+      expect(attackerTabReplies[0]).toMatchObject({
+        type: "JOIN_ACK",
+        playerId: "p_alice",
+        accepted: false,
+      });
+
+      // Legitimate victim REJOIN via BroadcastChannel with valid token succeeds
+      const victimTab = bcNet.create(BROADCAST_CHANNEL_NAME);
+      const victimTabReplies: HostToClientMessage[] = [];
+      victimTab.onmessage = (ev) => {
+        const env = ev.data as {
+          direction?: string;
+          targetId?: string;
+          payload?: HostToClientMessage;
+        };
+        if (env.direction === "h2c" && env.targetId === "tab_victim" && env.payload) {
+          victimTabReplies.push(env.payload);
+        }
+      };
+      victimTab.postMessage({
+        channel: BROADCAST_CHANNEL_NAME,
+        roomCode: "SEC01",
+        direction: "c2h",
+        senderId: "tab_victim",
+        payload: {
+          type: "REJOIN",
+          playerId: "p_alice",
+          nickname: "אליס",
+          reconnectToken: victimAck.reconnectToken,
+        },
+      });
+      expect(victimTabReplies[0]).toMatchObject({
+        type: "JOIN_ACK",
+        playerId: "p_alice",
+        accepted: true,
+        reconnectToken: victimAck.reconnectToken,
+      });
+
+      attackerTab.close();
+      victimTab.close();
+      host.dispose();
+    });
+
+    it("recovers disconnected player seat via authenticated REJOIN after tab close (localStorage) and does not allow unauthenticated nickname takeover", async () => {
       const peerNet = new MockPeerNetwork();
       const room = makeTestRoom({
         code: "REC01",
@@ -761,6 +990,7 @@ describe("network module", () => {
                 playerId: ack.playerId,
                 roomCode: "REC01",
                 nickname: ack.assignedNickname ?? "אליס",
+                reconnectToken: ack.reconnectToken,
                 savedAt: Date.now(),
               });
             }
@@ -786,15 +1016,16 @@ describe("network module", () => {
       expect(room.players["p_alice"]!.connected).toBe(false);
       host.broadcast(room, sanitizeRoomForPeer);
 
-      // Reopen tab: localStorage still holds the saved player session!
+      // Reopen tab: localStorage still holds the saved player session + secret reconnectToken!
       const recovered = loadPlayerSession();
       expect(recovered).toMatchObject({
         playerId: "p_alice",
         roomCode: "REC01",
         nickname: "אליס",
       });
+      expect(typeof recovered!.reconnectToken).toBe("string");
 
-      // Part A: Reconnect via REJOIN using saved playerId
+      // Part A: Reconnect via authenticated REJOIN using saved playerId + reconnectToken
       const rejoinAcks: Array<Extract<HostToClientMessage, { type: "JOIN_ACK" }>> = [];
       const client2 = createClientTransport(
         {
@@ -811,7 +1042,13 @@ describe("network module", () => {
         },
       );
 
-      client2.connect(recovered!.roomCode, recovered!.playerId, recovered!.nickname, true);
+      client2.connect(
+        recovered!.roomCode,
+        recovered!.playerId,
+        recovered!.nickname,
+        true,
+        recovered!.reconnectToken,
+      );
       await flushMicrotasks();
 
       expect(client2.status).toBe("ready");
@@ -823,19 +1060,20 @@ describe("network module", () => {
         playerId: "p_alice",
         accepted: true,
         assignedNickname: "אליס",
+        reconnectToken: recovered!.reconnectToken,
       });
 
-      // Part B: Disconnect again, then reconnect via JOIN with a fresh playerId & matching nickname
+      // Part B: Disconnect again; JOIN with a fresh playerId & matching nickname MUST NOT hijack p_alice's seat
       client2.dispose();
       expect(room.players["p_alice"]!.connected).toBe(false);
       host.broadcast(room, sanitizeRoomForPeer);
 
-      const joinReclaimAcks: Array<Extract<HostToClientMessage, { type: "JOIN_ACK" }>> = [];
+      const joinNewAcks: Array<Extract<HostToClientMessage, { type: "JOIN_ACK" }>> = [];
       const client3 = createClientTransport(
         {
           onStatusChange: vi.fn(),
           onRoomSync: vi.fn(),
-          onJoinAck: (ack) => joinReclaimAcks.push(ack),
+          onJoinAck: (ack) => joinNewAcks.push(ack),
           onKicked: vi.fn(),
           onError: vi.fn(),
           onHostDisconnected: vi.fn(),
@@ -850,20 +1088,19 @@ describe("network module", () => {
       await flushMicrotasks();
 
       expect(client3.status).toBe("ready");
-      expect(onClientJoin).toHaveBeenLastCalledWith("p_alice", "אליס", true);
-      expect(joinReclaimAcks[0]).toMatchObject({
-        playerId: "p_alice",
+      expect(onClientJoin).toHaveBeenLastCalledWith("p_fresh_device", "אליס", false);
+      expect(joinNewAcks[0]).toMatchObject({
+        playerId: "p_fresh_device",
         accepted: true,
-        assignedNickname: "אליס",
       });
-      expect(room.players["p_alice"]!.connected).toBe(true);
+      expect(room.players["p_alice"]!.connected).toBe(false);
       expect(room.players["p_alice"]!.score).toBe(170);
-      expect(room.players["p_alice"]!.joinedMidRound).toBe(false);
-      expect(room.players["p_fresh_device"]).toBeUndefined();
+      expect(room.players["p_fresh_device"]).toBeDefined();
+      expect(room.players["p_fresh_device"]!.score).toBe(0);
 
-      // Submitting a guess from client3 uses the reclaimed p_alice ID seamlessly
+      // Submitting a guess from client3 submits as its own new playerId, NOT p_alice
       expect(client3.submitGuess(1, "אחיתופל")).toBe(true);
-      expect(onClientSubmit).toHaveBeenCalledWith("p_alice", 1, "אחיתופל");
+      expect(onClientSubmit).toHaveBeenCalledWith("p_fresh_device", 1, "אחיתופל");
 
       // Joining with a disconnected BOT's nickname must NOT reclaim the bot's seat
       const clientBotName = createClientTransport(
@@ -1750,8 +1987,49 @@ describe("network module", () => {
           type: "REJOIN",
           playerId: "p_null_test",
           nickname: null,
+          reconnectToken: null,
         }),
       ).toBe(true);
+
+      // Valid reconnectToken accepted; malformed / short / oversized tokens rejected
+      const validToken = "a1b2c3d4e5f60718293a4b5c6d7e8f90";
+      expect(
+        isValidClientMessage({
+          type: "REJOIN",
+          playerId: "p_tok_test",
+          reconnectToken: validToken,
+        }),
+      ).toBe(true);
+      expect(
+        isValidHostMessage({
+          type: "JOIN_ACK",
+          playerId: "p_tok_test",
+          accepted: true,
+          reconnectToken: validToken,
+        }),
+      ).toBe(true);
+      expect(
+        isValidClientMessage({
+          type: "REJOIN",
+          playerId: "p_tok_test",
+          reconnectToken: "too-short",
+        }),
+      ).toBe(false);
+      expect(
+        isValidClientMessage({
+          type: "REJOIN",
+          playerId: "p_tok_test",
+          reconnectToken: "!".repeat(64),
+        }),
+      ).toBe(false);
+      expect(
+        isValidHostMessage({
+          type: "JOIN_ACK",
+          playerId: "p_tok_test",
+          accepted: true,
+          reconnectToken: "a".repeat(200),
+        }),
+      ).toBe(false);
     });
 
     it("persists, loads, prunes expired/corrupted host sessions, and handles private-mode storage errors safely", () => {

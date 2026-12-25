@@ -286,6 +286,7 @@ export type ClientToHostMessage =
       type: "REJOIN";
       playerId: string;
       nickname?: string;
+      reconnectToken?: string;
     }
   | {
       type: "SUBMIT_GUESS";
@@ -314,6 +315,7 @@ export type HostToClientMessage =
       playerId: string;
       accepted: boolean;
       assignedNickname?: string;
+      reconnectToken?: string;
       reason?: string;
       room?: SanitizedRoomState;
     }
@@ -346,6 +348,11 @@ const VALID_PHASES: ReadonlySet<string> = new Set<RoundPhase>([
 ]);
 
 const ROOM_CODE_REGEX = /^[A-Z0-9]{4,6}$/;
+const RECONNECT_TOKEN_REGEX = /^[A-Za-z0-9_-]{32,128}$/;
+
+export function isValidReconnectToken(value: unknown): value is string {
+  return typeof value === "string" && RECONNECT_TOKEN_REGEX.test(value);
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -414,7 +421,8 @@ export function isValidClientMessage(value: unknown): value is ClientToHostMessa
     case "REJOIN":
       return (
         isNonEmptyString(value["playerId"], 2, 64) &&
-        (value["nickname"] == null || isNonEmptyString(value["nickname"], 2, 24))
+        (value["nickname"] == null || isNonEmptyString(value["nickname"], 2, 24)) &&
+        (value["reconnectToken"] == null || isValidReconnectToken(value["reconnectToken"]))
       );
     case "SUBMIT_GUESS":
       return (
@@ -447,6 +455,7 @@ export function isValidHostMessage(value: unknown): value is HostToClientMessage
         isNonEmptyString(value["playerId"], 2, 64) &&
         typeof value["accepted"] === "boolean" &&
         (value["assignedNickname"] == null || isNonEmptyString(value["assignedNickname"], 1, 32)) &&
+        (value["reconnectToken"] == null || isValidReconnectToken(value["reconnectToken"])) &&
         (value["reason"] == null || typeof value["reason"] === "string") &&
         (value["room"] == null || isValidRoomState(value["room"]))
       );

@@ -532,5 +532,28 @@ describe("scoring", () => {
       expect(text).not.toContain("🥉");
       expect(text).not.toContain("💎");
     });
+
+    it("formats rarestOverall.count using he-IL locale", () => {
+      const localeSpy = vi.spyOn(Number.prototype, "toLocaleString");
+      try {
+        const room = createRoomState("HEIL1");
+        room.players = {
+          p1: makePlayer({ id: "p1", nickname: "יעל", score: 100 }),
+        };
+        room.rarestOverall = {
+          name: "עתליה",
+          count: 12345,
+          playerId: "p1",
+          nickname: "יעל",
+          round: 1,
+        };
+        const text = formatShareSummary(room, "https://namesis.app/");
+        expect(localeSpy).toHaveBeenCalledWith("he-IL");
+        expect(localeSpy).not.toHaveBeenCalledWith("en-US");
+        expect(text).toContain((12345).toLocaleString("he-IL"));
+      } finally {
+        localeSpy.mockRestore();
+      }
+    });
   });
 });

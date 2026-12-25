@@ -2,7 +2,13 @@
  * Safe sessionStorage & localStorage persistence with TTL pruning and private-mode guards.
  */
 
-import { isValidRoomCode, isValidRoomState, type RoomState, sanitizeRoomCode } from "@/types";
+import {
+  isValidReconnectToken,
+  isValidRoomCode,
+  isValidRoomState,
+  type RoomState,
+  sanitizeRoomCode,
+} from "@/types";
 import {
   DEFAULT_SESSION_TTL_MS,
   HOST_SESSION_STORAGE_KEY,
@@ -14,6 +20,7 @@ export interface SavedPlayerSession {
   playerId: string;
   roomCode: string;
   nickname: string;
+  reconnectToken?: string;
   savedAt: number;
 }
 
@@ -21,6 +28,7 @@ export interface SavedHostSession {
   roomCode: string;
   relayHostToken: string;
   relayPlayerSenders?: Record<string, string>;
+  playerReconnectTokens?: Record<string, string>;
   hostNickname: string;
   localPlayerId: string | null;
   room: RoomState;
@@ -82,7 +90,11 @@ function parseStoredPlayerSession(raw: string, maxAgeMs: number): SavedPlayerSes
       return null;
     }
 
-    return { playerId, roomCode, nickname, savedAt };
+    const session: SavedPlayerSession = { playerId, roomCode, nickname, savedAt };
+    if (isValidReconnectToken(obj["reconnectToken"])) {
+      session.reconnectToken = obj["reconnectToken"];
+    }
+    return session;
   } catch {
     return null;
   }
@@ -108,6 +120,9 @@ export function savePlayerSession(session: SavedPlayerSession): void {
     nickname: nickname.slice(0, 24),
     savedAt: Number.isFinite(session.savedAt) ? session.savedAt : Date.now(),
   };
+  if (isValidReconnectToken(session.reconnectToken)) {
+    record.reconnectToken = session.reconnectToken;
+  }
 
   const local = getLocalStorage();
   if (local) {
@@ -248,6 +263,26 @@ function sanitizeRelayPlayerSenders(input: unknown): Record<string, string> | un
   return count > 0 ? result : undefined;
 }
 
+function sanitizePlayerReconnectTokens(input: unknown): Record<string, string> | undefined {
+  if (!input || typeof input !== "object" || Array.isArray(input)) {
+    return undefined;
+  }
+  const result: Record<string, string> = {};
+  let count = 0;
+  for (const [key, value] of Object.entries(input as Record<string, unknown>)) {
+    if (key === "__proto__" || key === "constructor" || key === "prototype") {
+      continue;
+    }
+    const cleanKey = key.trim();
+    if (cleanKey.length >= 2 && cleanKey.length <= 64 && isValidReconnectToken(value)) {
+      result[cleanKey] = value;
+      count += 1;
+      if (count >= 64) break;
+    }
+  }
+  return count > 0 ? result : undefined;
+}
+
 function parseStoredHostSession(raw: string, maxAgeMs: number): SavedHostSession | null {
   try {
     const parsed: unknown = JSON.parse(raw);
@@ -282,11 +317,13 @@ function parseStoredHostSession(raw: string, maxAgeMs: number): SavedHostSession
     }
 
     const relayPlayerSenders = sanitizeRelayPlayerSenders(obj["relayPlayerSenders"]);
+    const playerReconnectTokens = sanitizePlayerReconnectTokens(obj["playerReconnectTokens"]);
 
     return {
       roomCode,
       relayHostToken,
       ...(relayPlayerSenders ? { relayPlayerSenders } : {}),
+      ...(playerReconnectTokens ? { playerReconnectTokens } : {}),
       hostNickname: (hostNickname || "מארח").slice(0, 24),
       localPlayerId,
       room: candidateRoom,
@@ -321,11 +358,13 @@ export function saveHostSession(session: SavedHostSession): void {
       : null;
 
   const relayPlayerSenders = sanitizeRelayPlayerSenders(session.relayPlayerSenders);
+  const playerReconnectTokens = sanitizePlayerReconnectTokens(session.playerReconnectTokens);
 
   const record: SavedHostSession = {
     roomCode: cleanCode,
     relayHostToken,
     ...(relayPlayerSenders ? { relayPlayerSenders } : {}),
+    ...(playerReconnectTokens ? { playerReconnectTokens } : {}),
     hostNickname,
     localPlayerId,
     room: session.room,

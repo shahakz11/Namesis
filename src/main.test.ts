@@ -1,0 +1,240 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  initAppBootstrap,
+  isBenignRuntimeError,
+  type NamesisBootController,
+  renderStartupRecoveryCard,
+  showRuntimeRecoveryBanner,
+} from "./main";
+
+describe("src/main.ts startup & runtime error recovery", () => {
+  let root: HTMLDivElement;
+  let cleanup: (() => void) | null = null;
+  let markMountedSpy: ReturnType<typeof vi.fn>;
+  let showFailureSpy: ReturnType<typeof vi.fn>;
+
+  beforeEach(() => {
+    document.body.innerHTML = "";
+    root = document.createElement("div");
+    root.id = "app";
+    root.innerHTML = '<div id="namesis-boot-shell">טוען את המשחק...</div>';
+    document.body.appendChild(root);
+
+    markMountedSpy = vi.fn();
+    showFailureSpy = vi.fn();
+    const bootController: NamesisBootController = {
+      mounted: false,
+      timerId: 123,
+      markMounted: markMountedSpy,
+      showFailure: showFailureSpy,
+    };
+    window.__NAMESIS_BOOT__ = bootController;
+  });
+
+  afterEach(() => {
+    cleanup?.();
+    cleanup = null;
+    document.body.innerHTML = "";
+    delete window.__NAMESIS_BOOT__;
+  });
+
+  it("mounts the app and clears the boot watchdog on healthy startup", () => {
+    const unmountSpy = vi.fn();
+    const mountSpy = vi.fn((container: HTMLElement) => {
+      container.replaceChildren();
+      const home = document.createElement("div");
+      home.id = "home-mounted";
+      container.appendChild(home);
+      return unmountSpy;
+    });
+
+    cleanup = initAppBootstrap({ mount: mountSpy, reload: vi.fn() });
+
+    expect(mountSpy).toHaveBeenCalledTimes(1);
+    expect(mountSpy).toHaveBeenCalledWith(root);
+    expect(markMountedSpy).toHaveBeenCalledTimes(1);
+    expect(document.getElementById("home-mounted")).not.toBeNull();
+    expect(document.getElementById("namesis-boot-shell")).toBeNull();
+    expect(document.getElementById("namesis-startup-recovery")).toBeNull();
+  });
+
+  it("renders the Hebrew recovery card with a working reload button when mount throws", () => {
+    const reloadSpy = vi.fn();
+    const throwingMount = vi.fn(() => {
+      throw new Error("SECRET_INTERNAL_STACK_TRACE_42");
+    });
+
+    cleanup = initAppBootstrap({ mount: throwingMount, reload: reloadSpy });
+
+    expect(markMountedSpy).toHaveBeenCalledTimes(1);
+    const recovery = document.getElementById("namesis-startup-recovery");
+    expect(recovery).not.toBeNull();
+    expect(recovery?.textContent).toContain("המשחק לא נטען");
+    expect(recovery?.textContent).toContain("רענן עמוד");
+    expect(recovery?.textContent).not.toContain("SECRET_INTERNAL_STACK_TRACE_42");
+
+    const reloadBtn = document.getElementById("namesis-recovery-reload-btn");
+    expect(reloadBtn).not.toBeNull();
+    reloadBtn?.click();
+    expect(reloadSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("renders the Hebrew recovery card into document.body when #app is missing", () => {
+    root.remove();
+    const reloadSpy = vi.fn();
+    const mountSpy = vi.fn(() => () => {});
+
+    cleanup = initAppBootstrap({ mount: mountSpy, reload: reloadSpy });
+
+    expect(mountSpy).not.toHaveBeenCalled();
+    expect(markMountedSpy).toHaveBeenCalledTimes(1);
+    const recovery = document.getElementById("namesis-startup-recovery");
+    expect(recovery).not.toBeNull();
+    expect(recovery?.textContent).toContain("המשחק לא נטען");
+
+    document.getElementById("namesis-recovery-reload-btn")?.click();
+    expect(reloadSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("renders startup recovery UI when an unhandledrejection fires before mount completes", () => {
+    const reloadSpy = vi.fn();
+    const readyStateDescriptor = Object.getOwnPropertyDescriptor(document, "readyState");
+    Object.defineProperty(document, "readyState", {
+      configurable: true,
+      get: () => "loading",
+    });
+
+    try {
+      cleanup = initAppBootstrap({ mount: vi.fn(() => () => {}), reload: reloadSpy });
+
+      const rejectionEvent = new Event("unhandledrejection") as PromiseRejectionEvent;
+      Object.defineProperty(rejectionEvent, "reason", {
+        value: new Error("Startup promise failed"),
+      });
+      window.dispatchEvent(rejectionEvent);
+
+      expect(markMountedSpy).toHaveBeenCalledTimes(1);
+      const recovery = document.getElementById("namesis-startup-recovery");
+      expect(recovery).not.toBeNull();
+      expect(recovery?.textContent).toContain("המשחק לא נטען");
+      expect(recovery?.textContent).not.toContain("Startup promise failed");
+
+      document.getElementById("namesis-recovery-reload-btn")?.click();
+      expect(reloadSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      if (readyStateDescriptor) {
+        Object.defineProperty(document, "readyState", readyStateDescriptor);
+      } else {
+        Object.defineProperty(document, "readyState", {
+          configurable: true,
+          get: () => "complete",
+        });
+      }
+    }
+  });
+
+  it("ignores benign non-fatal errors after mount succeeds", () => {
+    cleanup = initAppBootstrap({
+      mount: (container) => {
+        container.replaceChildren();
+        const active = document.createElement("div");
+        active.id = "active-game";
+        container.appendChild(active);
+        return () => {};
+      },
+      reload: vi.fn(),
+    });
+
+    window.dispatchEvent(
+      new ErrorEvent("error", {
+        message: "ResizeObserver loop completed with undelivered notifications.",
+      }),
+    );
+    window.dispatchEvent(
+      new ErrorEvent("error", {
+        message: "Script error.",
+      }),
+    );
+    window.dispatchEvent(
+      new ErrorEvent("error", {
+        message: "Extension failure",
+        filename: "chrome-extension://abcdef/content.js",
+      }),
+    );
+
+    expect(document.getElementById("namesis-runtime-error-banner")).toBeNull();
+    expect(document.getElementById("active-game")).not.toBeNull();
+  });
+
+  it("shows a non-destructive dismissible Hebrew recovery banner for real post-mount errors", () => {
+    const reloadSpy = vi.fn();
+    cleanup = initAppBootstrap({
+      mount: (container) => {
+        container.replaceChildren();
+        const active = document.createElement("div");
+        active.id = "active-game";
+        container.appendChild(active);
+        return () => {};
+      },
+      reload: reloadSpy,
+    });
+
+    window.dispatchEvent(
+      new ErrorEvent("error", {
+        message: "Cannot read properties of undefined",
+        error: new TypeError("Cannot read properties of undefined"),
+      }),
+    );
+    // Second error should not create duplicate banners
+    window.dispatchEvent(
+      new ErrorEvent("error", {
+        message: "Another runtime crash",
+        error: new Error("Another runtime crash"),
+      }),
+    );
+
+    const banners = document.querySelectorAll("#namesis-runtime-error-banner");
+    expect(banners.length).toBe(1);
+    expect(document.getElementById("active-game")).not.toBeNull();
+    expect(banners[0]?.textContent).toContain("אירעה תקלה זמנית במשחק");
+    expect(banners[0]?.textContent).not.toContain("Cannot read properties of undefined");
+
+    document.getElementById("namesis-banner-reload-btn")?.click();
+    expect(reloadSpy).toHaveBeenCalledTimes(1);
+
+    document.getElementById("namesis-banner-dismiss-btn")?.click();
+    expect(document.getElementById("namesis-runtime-error-banner")).toBeNull();
+  });
+
+  it("classifies benign vs real runtime errors accurately", () => {
+    expect(isBenignRuntimeError({ message: "ResizeObserver loop limit exceeded" })).toBe(true);
+    expect(isBenignRuntimeError({ message: "Script error." })).toBe(true);
+    expect(
+      isBenignRuntimeError({
+        message: "Something broke",
+        filename: "moz-extension://1234/script.js",
+      }),
+    ).toBe(true);
+    expect(isBenignRuntimeError({ error: { name: "AbortError", message: "aborted" } })).toBe(true);
+    expect(isBenignRuntimeError({})).toBe(true);
+
+    expect(
+      isBenignRuntimeError({
+        message: "Unexpected token",
+        error: new SyntaxError("Unexpected token"),
+      }),
+    ).toBe(false);
+  });
+
+  it("exposes standalone recovery render helpers for direct usage", () => {
+    const reloadSpy = vi.fn();
+    const card = renderStartupRecoveryCard(root, reloadSpy);
+    expect(card.getAttribute("role")).toBe("alert");
+    expect(root.contains(card)).toBe(true);
+
+    const banner = showRuntimeRecoveryBanner(reloadSpy);
+    expect(banner.getAttribute("role")).toBe("alert");
+    expect(document.body.contains(banner)).toBe(true);
+    banner.remove();
+  });
+});

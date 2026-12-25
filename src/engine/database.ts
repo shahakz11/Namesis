@@ -214,7 +214,7 @@ export function parseCustomDbFile(
         return {
           entries: {},
           skipped: 0,
-          error: `יותר מדי שורות בקובץ (מקסימום ${MAX_CUSTOM_DB_ROWS.toLocaleString("en-US")})`,
+          error: `יותר מדי שורות בקובץ (מקסימום ${MAX_CUSTOM_DB_ROWS.toLocaleString("he-IL")})`,
         };
       }
       for (const item of parsed) {
@@ -243,7 +243,7 @@ export function parseCustomDbFile(
         return {
           entries: {},
           skipped: 0,
-          error: `יותר מדי רשומות בקובץ (מקסימום ${MAX_CUSTOM_DB_ROWS.toLocaleString("en-US")})`,
+          error: `יותר מדי רשומות בקובץ (מקסימום ${MAX_CUSTOM_DB_ROWS.toLocaleString("he-IL")})`,
         };
       }
       for (const rawKey of ownKeys) {
@@ -272,7 +272,7 @@ export function parseCustomDbFile(
       return {
         entries: {},
         skipped: 0,
-        error: `יותר מדי שורות בקובץ (מקסימום ${MAX_CUSTOM_DB_ROWS.toLocaleString("en-US")})`,
+        error: `יותר מדי שורות בקובץ (מקסימום ${MAX_CUSTOM_DB_ROWS.toLocaleString("he-IL")})`,
       };
     }
 
