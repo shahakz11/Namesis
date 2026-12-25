@@ -11,7 +11,7 @@
 
 import { ArrowRight, HelpCircle, QrCode, Volume2, VolumeX } from "lucide";
 import { createSoundController } from "@/audio";
-import { NAMES_DB_COUNT } from "@/data/namesDb";
+import { loadNamesDb, NAMES_DB_COUNT } from "@/data/namesMeta";
 import {
   areAllActiveSubmitted,
   computeBotDelayMs,
@@ -116,11 +116,23 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   root.replaceChildren();
 
   let db: NameDatabase | null = null;
-  const getDb = (): NameDatabase => {
-    if (!db) {
-      db = createNameDatabase();
+  let dbPromise: Promise<NameDatabase> | null = null;
+  const ensureDb = async (): Promise<NameDatabase> => {
+    if (db) {
+      return db;
     }
-    return db;
+    if (!dbPromise) {
+      dbPromise = loadNamesDb()
+        .then((rawDb) => {
+          db = createNameDatabase(rawDb);
+          return db;
+        })
+        .catch((err) => {
+          dbPromise = null;
+          throw err;
+        });
+    }
+    return dbPromise;
   };
   const sound = createSoundController();
 
@@ -573,6 +585,9 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     broadcastHostRoom();
     syncScreenView();
     startSyncedPhaseTimer("countdown", countdownMs, countdownMs, token);
+    void ensureDb().catch(() => {
+      // Retry lazily on bot selection or round scoring if preload fails
+    });
   };
 
   const scheduleBotSubmissions = (expectedToken: number): void => {
@@ -582,37 +597,66 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     const roomCode = room.code;
     const targetRound = room.round;
     const bots = Object.values(room.players).filter((p) => p.isBot && !p.joinedMidRound);
-    const alreadyPicked = new Set<string>();
+    if (bots.length === 0) return;
 
-    bots.forEach((bot, idx) => {
-      if (!room) return;
-      const guess = pickBotGuess(
-        room.constraint,
-        bot.botDifficulty ?? room.settings.botDifficulty,
-        getDb(),
-        alreadyPicked,
-      );
-      alreadyPicked.add(normalizeHebrewName(guess));
+    const scheduleWithDb = (database: NameDatabase): void => {
+      if (
+        disposed ||
+        !room ||
+        role !== "host" ||
+        room.code !== roomCode ||
+        room.phase !== "input" ||
+        room.round !== targetRound ||
+        room.roundToken !== expectedToken ||
+        room.isFinalizingRound
+      ) {
+        return;
+      }
 
-      const delayMs = computeBotDelayMs(room.settings.roundDurationSec, idx, bots.length);
-      const handle = window.setTimeout(() => {
-        if (
-          disposed ||
-          !room ||
-          role !== "host" ||
-          room.code !== roomCode ||
-          room.phase !== "input" ||
-          room.round !== targetRound ||
-          room.roundToken !== expectedToken ||
-          room.isFinalizingRound
-        ) {
-          return;
-        }
-        recordHostSubmission(bot.id, targetRound, guess);
-      }, delayMs);
+      const alreadyPicked = new Set<string>();
+      bots.forEach((bot, idx) => {
+        if (!room) return;
+        const guess = pickBotGuess(
+          room.constraint,
+          bot.botDifficulty ?? room.settings.botDifficulty,
+          database,
+          alreadyPicked,
+        );
+        alreadyPicked.add(normalizeHebrewName(guess));
 
-      botTimeouts.push(handle);
-    });
+        const delayMs = computeBotDelayMs(room.settings.roundDurationSec, idx, bots.length);
+        const handle = window.setTimeout(() => {
+          if (
+            disposed ||
+            !room ||
+            role !== "host" ||
+            room.code !== roomCode ||
+            room.phase !== "input" ||
+            room.round !== targetRound ||
+            room.roundToken !== expectedToken ||
+            room.isFinalizingRound
+          ) {
+            return;
+          }
+          recordHostSubmission(bot.id, targetRound, guess);
+        }, delayMs);
+
+        botTimeouts.push(handle);
+      });
+    };
+
+    if (db) {
+      scheduleWithDb(db);
+      return;
+    }
+
+    void ensureDb()
+      .then((loadedDb) => {
+        scheduleWithDb(loadedDb);
+      })
+      .catch(() => {
+        // Ignore if database chunk failed to load; round scoring will retry
+      });
   };
 
   const beginInputPhase = (expectedToken: number): void => {
@@ -765,7 +809,8 @@ export function mountNamesisApp(root: HTMLElement): () => void {
 
     let results: RoundResult[] = [];
     try {
-      results = await scoreRound(activePlayers, submissions, room.constraint, getDb());
+      const database = await ensureDb();
+      results = await scoreRound(activePlayers, submissions, room.constraint, database);
     } catch {
       results = [];
     }

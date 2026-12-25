@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   initAppBootstrap,
@@ -236,5 +238,36 @@ describe("src/main.ts startup & runtime error recovery", () => {
     expect(banner.getAttribute("role")).toBe("alert");
     expect(document.body.contains(banner)).toBe(true);
     banner.remove();
+  });
+});
+
+describe("index.html async fonts & browser compatibility banner", () => {
+  const indexHtml = readFileSync(resolve(process.cwd(), "index.html"), "utf8");
+
+  it("loads Google Fonts Rubik asynchronously with media=print swap and noscript fallback", () => {
+    expect(indexHtml).toMatch(
+      /<link[^>]*href="https:\/\/fonts\.googleapis\.com\/css2\?family=Rubik[^"]*"[^>]*rel="stylesheet"[^>]*media="print"[^>]*onload="this\.media='all'"/,
+    );
+    expect(indexHtml).toMatch(
+      /<noscript>[\s\S]*?<link[^>]*href="https:\/\/fonts\.googleapis\.com\/css2\?family=Rubik[^"]*"[^>]*rel="stylesheet"/,
+    );
+  });
+
+  it("includes an ES5-safe compatibility check, nomodule fallback, and plain inline-CSS RTL Hebrew banner", () => {
+    expect(indexHtml).toContain('id="namesis-browser-banner"');
+    expect(indexHtml).toContain('CSS.supports("color", "oklch(0.5 0.1 180)")');
+    expect(indexHtml).toContain('CSS.supports("color", "color-mix(in oklab, white, black)")');
+    expect(indexHtml).toMatch(/<script\s+nomodule>/);
+
+    const bannerMatch = indexHtml.match(
+      /<div[\s\S]*?id="namesis-browser-banner"[\s\S]*?<\/div>\s*<\/div>/,
+    );
+    expect(bannerMatch).not.toBeNull();
+    const bannerHtml = bannerMatch![0];
+    expect(bannerHtml).toContain('dir="rtl"');
+    expect(bannerHtml).toContain('role="alert"');
+    expect(bannerHtml).not.toContain("oklch(");
+    expect(bannerHtml).not.toContain("color-mix(");
+    expect(bannerHtml).not.toMatch(/\bclass="/);
   });
 });

@@ -141,6 +141,7 @@ export function createHostTransport(
   let currentCode = "";
   let disposed = false;
   let activePeer: PeerLike | null = null;
+  let peerInitGeneration = 0;
   let unavailableIdRetries = 0;
   let hostReconnectAttempts = 0;
   let latestRoom: RoomState | null = null;
@@ -792,6 +793,7 @@ export function createHostTransport(
   }
 
   function destroyActivePeer(): void {
+    peerInitGeneration += 1;
     const peer = activePeer;
     activePeer = null;
     if (!peer) return;
@@ -810,9 +812,125 @@ export function createHostTransport(
       setStatus("connecting");
     }
 
-    let peer: PeerLike;
+    const generation = peerInitGeneration;
+
+    const attachPeer = (peer: PeerLike): void => {
+      if (disposed || generation !== peerInitGeneration) {
+        try {
+          peer.destroy();
+        } catch {
+          // Ignore destroy errors
+        }
+        return;
+      }
+
+      activePeer = peer;
+
+      peer.on("open", () => {
+        if (disposed || activePeer !== peer) return;
+        unavailableIdRetries = 0;
+        hostReconnectAttempts = 0;
+        setStatus("ready");
+      });
+
+      peer.on("connection", (conn: DataConnectionLike) => {
+        if (disposed || activePeer !== peer) {
+          safeClose(conn);
+          return;
+        }
+        handleIncomingPeerConnection(conn);
+      });
+
+      const scheduleHostSignalingReconnect = (targetPeer: PeerLike): void => {
+        if (disposed || activePeer !== targetPeer) return;
+        if (hostReconnectAttempts >= maxHostReconnectAttempts) {
+          if (!relayActive) {
+            setStatus("offline");
+          }
+          return;
+        }
+        hostReconnectAttempts += 1;
+        if (!relayActive) {
+          setStatus("reconnecting");
+        }
+
+        const attemptReconnect = (): void => {
+          if (disposed || activePeer !== targetPeer) return;
+          if (targetPeer.destroyed) {
+            initPeerForCurrentCode();
+            return;
+          }
+          try {
+            if (typeof targetPeer.reconnect === "function") {
+              targetPeer.reconnect();
+            } else {
+              initPeerForCurrentCode();
+            }
+          } catch {
+            scheduleHostSignalingReconnect(targetPeer);
+          }
+        };
+
+        if (hostReconnectAttempts === 1) {
+          attemptReconnect();
+        } else {
+          const delay = Math.min(
+            10_000,
+            hostReconnectBaseDelayMs * Math.pow(2, hostReconnectAttempts - 2),
+          );
+          scheduleTimer(attemptReconnect, delay);
+        }
+      };
+
+      peer.on("disconnected", () => {
+        if (disposed || activePeer !== peer) return;
+        if (peer.destroyed) {
+          if (!relayActive) {
+            setStatus("offline");
+          }
+          return;
+        }
+        scheduleHostSignalingReconnect(peer);
+      });
+
+      peer.on("close", () => {
+        if (disposed || activePeer !== peer) return;
+        if (!relayActive) {
+          setStatus("offline");
+        }
+      });
+
+      peer.on("error", (err: PeerErrorLike) => {
+        if (disposed || activePeer !== peer) return;
+        const errType = err?.type ?? "";
+
+        if (errType === "unavailable-id") {
+          if (relayActive) return;
+          if (rotateRoomCodeOnCollision()) {
+            initPeerForCurrentCode();
+            return;
+          }
+          destroyActivePeer();
+          setStatus("error");
+          return;
+        }
+
+        if (OFFLINE_PEER_ERRORS.has(errType)) {
+          if (!relayActive) {
+            setStatus("offline");
+          }
+          return;
+        }
+
+        if (!relayActive) {
+          setStatus("error");
+        }
+      });
+    };
+
+    let peerOrPromise: PeerLike | Promise<PeerLike>;
     try {
-      peer = peerFactory(peerIdForRoom(currentCode));
+      peerOrPromise = peerFactory(peerIdForRoom(currentCode));
     } catch {
       if (!relayActive) {
         setStatus("offline");
@@ -820,108 +938,16 @@ export function createHostTransport(
       return;
     }
 
-    activePeer = peer;
-
-    peer.on("open", () => {
-      if (disposed || activePeer !== peer) return;
-      unavailableIdRetries = 0;
-      hostReconnectAttempts = 0;
-      setStatus("ready");
-    });
-
-    peer.on("connection", (conn: DataConnectionLike) => {
-      if (disposed || activePeer !== peer) {
-        safeClose(conn);
-        return;
-      }
-      handleIncomingPeerConnection(conn);
-    });
-
-    const scheduleHostSignalingReconnect = (targetPeer: PeerLike): void => {
-      if (disposed || activePeer !== targetPeer) return;
-      if (hostReconnectAttempts >= maxHostReconnectAttempts) {
+    if (peerOrPromise instanceof Promise) {
+      void peerOrPromise.then(attachPeer, () => {
+        if (disposed || generation !== peerInitGeneration) return;
         if (!relayActive) {
           setStatus("offline");
         }
-        return;
-      }
-      hostReconnectAttempts += 1;
-      if (!relayActive) {
-        setStatus("reconnecting");
-      }
-
-      const attemptReconnect = (): void => {
-        if (disposed || activePeer !== targetPeer) return;
-        if (targetPeer.destroyed) {
-          initPeerForCurrentCode();
-          return;
-        }
-        try {
-          if (typeof targetPeer.reconnect === "function") {
-            targetPeer.reconnect();
-          } else {
-            initPeerForCurrentCode();
-          }
-        } catch {
-          scheduleHostSignalingReconnect(targetPeer);
-        }
-      };
-
-      if (hostReconnectAttempts === 1) {
-        attemptReconnect();
-      } else {
-        const delay = Math.min(
-          10_000,
-          hostReconnectBaseDelayMs * Math.pow(2, hostReconnectAttempts - 2),
-        );
-        scheduleTimer(attemptReconnect, delay);
-      }
-    };
-
-    peer.on("disconnected", () => {
-      if (disposed || activePeer !== peer) return;
-      if (peer.destroyed) {
-        if (!relayActive) {
-          setStatus("offline");
-        }
-        return;
-      }
-      scheduleHostSignalingReconnect(peer);
-    });
-
-    peer.on("close", () => {
-      if (disposed || activePeer !== peer) return;
-      if (!relayActive) {
-        setStatus("offline");
-      }
-    });
-
-    peer.on("error", (err: PeerErrorLike) => {
-      if (disposed || activePeer !== peer) return;
-      const errType = err?.type ?? "";
-
-      if (errType === "unavailable-id") {
-        if (relayActive) return;
-        if (rotateRoomCodeOnCollision()) {
-          initPeerForCurrentCode();
-          return;
-        }
-        destroyActivePeer();
-        setStatus("error");
-        return;
-      }
-
-      if (OFFLINE_PEER_ERRORS.has(errType)) {
-        if (!relayActive) {
-          setStatus("offline");
-        }
-        return;
-      }
-
-      if (!relayActive) {
-        setStatus("error");
-      }
-    });
+      });
+    } else {
+      attachPeer(peerOrPromise);
+    }
   }
 
   function closeAllConnections(): void {
