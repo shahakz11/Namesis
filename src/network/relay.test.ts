@@ -133,7 +133,7 @@ describe("Netlify HTTPS Relay (/api/room)", () => {
     });
     expect(badPoll.status).toBe(403);
 
-    // 3. client_send JOIN
+    // 3. client_send JOIN (issues per-sender clientToken)
     const joinRes = await post({
       action: "client_send",
       code: "AB12C",
@@ -142,6 +142,8 @@ describe("Netlify HTTPS Relay (/api/room)", () => {
     });
     expect(joinRes.status).toBe(200);
     expect(joinRes.data).toMatchObject({ ok: true, seq: 1 });
+    const aliceClientToken = joinRes.data["clientToken"];
+    expect(typeof aliceClientToken).toBe("string");
 
     // 4. host_poll receives JOIN
     const pollRes = await post({
@@ -159,7 +161,7 @@ describe("Netlify HTTPS Relay (/api/room)", () => {
       },
     ]);
 
-    // 5. host_send JOIN_ACK + host_broadcast
+    // 5. host_send JOIN_ACK + host_broadcast keyed by senderId
     const ackSend = await post({
       action: "host_send",
       code: "AB12C",
@@ -175,9 +177,9 @@ describe("Netlify HTTPS Relay (/api/room)", () => {
       code: "AB12C",
       hostToken: "secret-host-token",
       serverNow: 123456,
-      perPlayerRooms: {
-        p_alice: sanitizeRoomForPeer(room, "p_alice"),
-        p_bob: sanitizeRoomForPeer(room, "p_bob"),
+      perSenderRooms: {
+        sender_alice: sanitizeRoomForPeer(room, "p_alice"),
+        sender_bob: sanitizeRoomForPeer(room, "p_bob"),
       },
     });
     expect(bcRes.status).toBe(200);
@@ -187,7 +189,7 @@ describe("Netlify HTTPS Relay (/api/room)", () => {
       action: "client_poll",
       code: "AB12C",
       senderId: "sender_alice",
-      playerId: "p_alice",
+      clientToken: aliceClientToken,
       afterSeq: 0,
     });
     expect(clientPoll.status).toBe(200);
@@ -199,11 +201,12 @@ describe("Netlify HTTPS Relay (/api/room)", () => {
     expect(roomSync.serverNow).toBe(123456);
     expect(Object.keys(roomSync.room.submissions[1] ?? {})).toEqual(["p_alice"]);
 
-    // 7. client_send SUBMIT_GUESS
+    // 7. client_send SUBMIT_GUESS with valid clientToken
     const guessRes = await post({
       action: "client_send",
       code: "AB12C",
       senderId: "sender_alice",
+      clientToken: aliceClientToken,
       payload: { type: "SUBMIT_GUESS", playerId: "p_alice", round: 1, guess: "אחיתופל" },
     });
     expect(guessRes.status).toBe(200);
@@ -221,7 +224,7 @@ describe("Netlify HTTPS Relay (/api/room)", () => {
       action: "client_poll",
       code: "AB12C",
       senderId: "sender_alice",
-      playerId: "p_alice",
+      clientToken: aliceClientToken,
       afterSeq: 1,
     });
     expect(afterClose.status).toBe(404);
@@ -362,7 +365,7 @@ describe("Netlify HTTPS Relay (/api/room)", () => {
     client.dispose();
   });
 
-  it("uploads single baseRoom + playerCurrentSubmissions (no perPlayerRooms) and projects without leaking opponent guesses", async () => {
+  it("uploads single baseRoom + playerCurrentSubmissions + senderToPlayerId (no perPlayerRooms / perSenderRooms) and projects without leaking opponent guesses", async () => {
     const capturedRequests: Array<Record<string, unknown>> = [];
     const baseFetch = makeRelayFetch();
     const spyingFetch: FetchLike = async (input, init) => {
@@ -393,6 +396,35 @@ describe("Netlify HTTPS Relay (/api/room)", () => {
     host.start("DEDU1");
     await flushAsync();
 
+    // Register Alice and Bob via client_send so they receive clientTokens and bind on host
+    const aliceJoinRes = await baseFetch("/api/room", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "client_send",
+        code: "DEDU1",
+        senderId: "sender_alice",
+        payload: { type: "JOIN", playerId: "p_alice", nickname: "אליס" },
+      }),
+    });
+    const aliceToken = ((await aliceJoinRes.json()) as { clientToken: string }).clientToken;
+
+    const bobJoinRes = await baseFetch("/api/room", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "client_send",
+        code: "DEDU1",
+        senderId: "sender_bob",
+        payload: { type: "JOIN", playerId: "p_bob", nickname: "בוב" },
+      }),
+    });
+    const bobToken = ((await bobJoinRes.json()) as { clientToken: string }).clientToken;
+
+    // Advance one poll cycle so host binds sender_alice -> p_alice and sender_bob -> p_bob
+    await vi.advanceTimersByTimeAsync(250);
+    await flushAsync();
+
     for (const phase of ["countdown", "input", "finalizing"] as const) {
       const room = makeRoom("DEDU1");
       room.phase = phase;
@@ -406,7 +438,12 @@ describe("Netlify HTTPS Relay (/api/room)", () => {
       expect(lastBroadcast).toBeDefined();
       expect(lastBroadcast!["baseRoom"]).toBeDefined();
       expect(lastBroadcast!["playerCurrentSubmissions"]).toBeDefined();
+      expect(lastBroadcast!["senderToPlayerId"]).toEqual({
+        sender_alice: "p_alice",
+        sender_bob: "p_bob",
+      });
       expect(lastBroadcast!["perPlayerRooms"]).toBeUndefined();
+      expect(lastBroadcast!["perSenderRooms"]).toBeUndefined();
 
       // baseRoom itself must never leak any player's guess during secret phases
       const baseRoom = lastBroadcast!["baseRoom"] as {
@@ -422,7 +459,7 @@ describe("Netlify HTTPS Relay (/api/room)", () => {
           action: "client_poll",
           code: "DEDU1",
           senderId: "sender_alice",
-          playerId: "p_alice",
+          clientToken: aliceToken,
           afterSeq: 0,
         }),
       });
@@ -446,7 +483,7 @@ describe("Netlify HTTPS Relay (/api/room)", () => {
           action: "client_poll",
           code: "DEDU1",
           senderId: "sender_bob",
-          playerId: "p_bob",
+          clientToken: bobToken,
           afterSeq: 0,
         }),
       });
@@ -483,6 +520,14 @@ describe("Netlify HTTPS Relay (/api/room)", () => {
     };
 
     await postRaw({ action: "host_open", code: "VER77", hostToken: "tok" });
+    const aliceJoin = await postRaw({
+      action: "client_send",
+      code: "VER77",
+      senderId: "s_alice",
+      payload: { type: "JOIN", playerId: "p_alice", nickname: "אליס" },
+    });
+    const aliceToken = aliceJoin.data["clientToken"] as string;
+
     const room = makeRoom("VER77");
     room.version = 5;
 
@@ -493,6 +538,7 @@ describe("Netlify HTTPS Relay (/api/room)", () => {
       serverNow: 555_000,
       baseRoom: sanitizeRoomForPeer(room, null),
       playerCurrentSubmissions: room.submissions[1],
+      senderToPlayerId: { s_alice: "p_alice" },
     });
 
     // 1. Poll with sinceVersion === current version -> roomSync: null and < 200 bytes
@@ -500,7 +546,7 @@ describe("Netlify HTTPS Relay (/api/room)", () => {
       action: "client_poll",
       code: "VER77",
       senderId: "s_alice",
-      playerId: "p_alice",
+      clientToken: aliceToken,
       afterSeq: 0,
       sinceVersion: 5,
     });
@@ -520,19 +566,37 @@ describe("Netlify HTTPS Relay (/api/room)", () => {
       action: "client_poll",
       code: "VER77",
       senderId: "s_alice",
-      playerId: "p_alice",
+      clientToken: aliceToken,
       afterSeq: 0,
       sinceVersion: 5,
     });
     expect(msgPoll.data["roomSync"]).toBeNull();
     expect(msgPoll.data["messages"]).toHaveLength(1);
 
-    // 3. Mid-round reconnect with sinceVersion: 0 recovers Alice's locked submission without leaking Bob's
+    // 3. Mid-round reconnect with fresh senderId + sinceVersion: 0 recovers Alice's locked submission without leaking Bob's
+    const aliceRejoin = await postRaw({
+      action: "client_send",
+      code: "VER77",
+      senderId: "s_alice_rejoined",
+      payload: { type: "REJOIN", playerId: "p_alice", nickname: "אליס" },
+    });
+    const aliceRejoinToken = aliceRejoin.data["clientToken"] as string;
+
+    await postRaw({
+      action: "host_broadcast",
+      code: "VER77",
+      hostToken: "tok",
+      serverNow: 556_000,
+      baseRoom: sanitizeRoomForPeer(room, null),
+      playerCurrentSubmissions: room.submissions[1],
+      senderToPlayerId: { s_alice_rejoined: "p_alice" },
+    });
+
     const rejoinPoll = await postRaw({
       action: "client_poll",
       code: "VER77",
       senderId: "s_alice_rejoined",
-      playerId: "p_alice",
+      clientToken: aliceRejoinToken,
       afterSeq: 0,
       sinceVersion: 0,
     });
@@ -549,6 +613,18 @@ describe("Netlify HTTPS Relay (/api/room)", () => {
     expect(rejoinSync.room.sanitizedForPlayerId).toBe("p_alice");
     expect(rejoinSync.room.submissions[1]?.["p_alice"]?.rawName).toBe("אחיתופל");
     expect(rejoinSync.room.submissions[1]?.["p_bob"]).toBeUndefined();
+
+    // Old senderId no longer receives snapshots once rebound
+    const stalePoll = await postRaw({
+      action: "client_poll",
+      code: "VER77",
+      senderId: "s_alice",
+      clientToken: aliceToken,
+      afterSeq: 0,
+      sinceVersion: 0,
+    });
+    expect(stalePoll.status).toBe(200);
+    expect(stalePoll.data["roomSync"]).toBeNull();
   });
 
   it("stops invoking onRoomSync on idle relay polls when room.version is unchanged", async () => {
@@ -639,6 +715,93 @@ describe("Netlify HTTPS Relay (/api/room)", () => {
 
     expect(onRoomSync).toHaveBeenCalledTimes(2);
     expect(onRoomSync.mock.calls.at(-1)?.[0].version).toBe(6);
+
+    client.dispose();
+    host.dispose();
+  });
+
+  it("re-registers a fresh senderId and clientToken cleanly when a relay client reconnects via REJOIN", async () => {
+    const relayFetch = makeRelayFetch();
+    const onRoomSync = vi.fn();
+    const onJoinAck = vi.fn();
+    const onClientError = vi.fn();
+
+    const host = createHostTransport(
+      {
+        onPeerStatusChange: vi.fn(),
+        onClientJoin: (_id, nick) => ({
+          accepted: true,
+          assignedNickname: nick || "אליס",
+        }),
+        onClientSubmit: vi.fn(),
+        onClientLeave: vi.fn(),
+        onPeerDisconnected: vi.fn(),
+      },
+      {
+        peerFactory: () => {
+          throw new Error("PeerJS blocked");
+        },
+        broadcastChannelFactory: () => null,
+        relayFetch,
+        relayPollIntervalMs: 200,
+      },
+    );
+
+    host.start("RLY03");
+    await flushAsync();
+    expect(host.status).toBe("ready");
+
+    const client = createClientTransport(
+      {
+        onStatusChange: vi.fn(),
+        onRoomSync,
+        onJoinAck,
+        onKicked: vi.fn(),
+        onError: onClientError,
+        onHostDisconnected: vi.fn(),
+      },
+      {
+        peerFactory: () => {
+          throw new Error("PeerJS should not be used when relay succeeds");
+        },
+        broadcastChannelFactory: () => null,
+        relayFetch,
+        relayPollIntervalMs: 200,
+      },
+    );
+
+    // Initial JOIN
+    client.connect("RLY03", "p_alice", "אליס");
+    await flushAsync();
+    await vi.advanceTimersByTimeAsync(250);
+    await flushAsync();
+    await vi.advanceTimersByTimeAsync(250);
+    await flushAsync();
+    expect(client.status).toBe("ready");
+
+    // Leave clears token; reconnect with REJOIN registers a fresh senderId + clientToken
+    client.leave();
+    await flushAsync();
+    expect(client.status).toBe("idle");
+
+    client.connect("RLY03", "p_alice", "אליס", true);
+    await flushAsync();
+    await vi.advanceTimersByTimeAsync(250);
+    await flushAsync();
+    await vi.advanceTimersByTimeAsync(250);
+    await flushAsync();
+    expect(client.status).toBe("ready");
+    expect(onClientError).not.toHaveBeenCalled();
+
+    // Host broadcasts after REJOIN -> new senderId receives Alice's sanitized snapshot
+    host.broadcast(makeRoom("RLY03"), sanitizeRoomForPeer);
+    await vi.advanceTimersByTimeAsync(250);
+    await flushAsync();
+
+    expect(onRoomSync).toHaveBeenCalled();
+    const lastRoom = onRoomSync.mock.calls.at(-1)?.[0];
+    expect(Object.keys(lastRoom.submissions[1] ?? {})).toEqual(["p_alice"]);
+    expect(lastRoom.submissions[1]?.["p_bob"]).toBeUndefined();
 
     client.dispose();
     host.dispose();
