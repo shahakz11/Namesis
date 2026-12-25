@@ -27,7 +27,7 @@ export interface ResumeHostSessionInfo {
 }
 
 export interface HomeScreenCallbacks {
-  onSoloQuickPlay: (nickname: string) => void;
+  onSoloQuickPlay: () => void;
   onCreateHostRoom: () => void;
   onJoinRoom: (roomCode: string, nickname: string) => void;
   onClearDeepLink: () => void;
@@ -254,7 +254,7 @@ export function createHomeScreen(
       attrs: { type: "button" },
       on: {
         click: () => {
-          callbacks.onSoloQuickPlay(nickInput.value.trim());
+          callbacks.onSoloQuickPlay();
         },
       },
     },
