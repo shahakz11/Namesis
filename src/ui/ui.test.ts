@@ -4,12 +4,12 @@ import { createSoundController } from "@/audio";
 import { NAMES_DB_COUNT } from "@/data/namesDb";
 import { createNameDatabase, createRoomState } from "@/engine";
 import {
-  HOST_SESSION_STORAGE_KEY,
   buildInviteUrl,
   clearHostSession,
   clearPlayerSession,
   createClientTransport,
   createHostTransport,
+  HOST_SESSION_STORAGE_KEY,
   isLocalhostUrl,
   loadHostSession,
   loadPlayerSession,
@@ -20,8 +20,10 @@ import {
   saveSoloNickname,
 } from "@/network";
 import type { Player, RoomState, RoundResult } from "@/types";
+import type { NameInsights } from "../data/nameInsights";
 import {
   buildNameInsightsBody,
+  createCountdownScreen,
   createHomeScreen,
   createHostReconnectingOverlay,
   createInputScreen,
@@ -36,7 +38,6 @@ import {
   openRoomInviteModal,
   setFieldError,
 } from "./index";
-import type { NameInsights } from "../data/nameInsights";
 
 // Mock qrcode & canvas-confetti for fast hermetic jsdom tests
 vi.mock("qrcode", () => ({
@@ -1892,7 +1893,7 @@ describe("Winner Name Insights Card", () => {
     root.querySelector<HTMLButtonElement>("#btn-toggle-host-plays")!.click();
     root.querySelector<HTMLButtonElement>("#btn-add-3-bots")!.click();
     root.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
-    vi.advanceTimersByTime(3200);
+    await vi.advanceTimersByTimeAsync(3200);
 
     const guessInput = root.querySelector<HTMLInputElement>("#inp-guess");
     expect(guessInput).not.toBeNull();
@@ -1900,8 +1901,7 @@ describe("Winner Name Insights Card", () => {
     // Focus and click header room pill during active round
     roomInviteBtn!.focus();
     roomInviteBtn!.click();
-    await Promise.resolve();
-    await Promise.resolve();
+    await vi.advanceTimersByTimeAsync(0);
 
     const dialog = root.querySelector<HTMLElement>('#modal-room-invite[role="dialog"]');
     expect(dialog).not.toBeNull();
@@ -2008,6 +2008,9 @@ describe("Winner Name Insights Card", () => {
 
     // Open invite modal while QRCode.toDataURL is still pending
     root.querySelector<HTMLButtonElement>("#btn-room-invite")!.click();
+    await vi.waitFor(() => {
+      expect(typeof resolvePendingQr).toBe("function");
+    });
     const qrImg = root.querySelector<HTMLImageElement>("#modal-invite-qr-img")!;
     expect(root.querySelector("#modal-room-invite")).not.toBeNull();
     expect(qrImg.hidden).toBe(true);
@@ -2046,10 +2049,10 @@ describe("Winner Name Insights Card", () => {
       baseUrl: "http://localhost:5173/",
       onNotify,
     });
-    await Promise.resolve();
-    await Promise.resolve();
+    await vi.waitFor(() => {
+      expect(root.querySelector<HTMLImageElement>("#modal-invite-qr-img")?.hidden).toBe(false);
+    });
     expect(root.querySelector<HTMLElement>("#modal-invite-local-warning")?.hidden).toBe(false);
-    expect(root.querySelector<HTMLImageElement>("#modal-invite-qr-img")?.hidden).toBe(false);
     localModal.close();
 
     // Public HTTPS baseUrl -> localhost warning hidden, QR visible
@@ -2058,10 +2061,10 @@ describe("Winner Name Insights Card", () => {
       baseUrl: "https://namesis.app/",
       onNotify,
     });
-    await Promise.resolve();
-    await Promise.resolve();
+    await vi.waitFor(() => {
+      expect(root.querySelector<HTMLImageElement>("#modal-invite-qr-img")?.hidden).toBe(false);
+    });
     expect(root.querySelector<HTMLElement>("#modal-invite-local-warning")?.hidden).toBe(true);
-    expect(root.querySelector<HTMLImageElement>("#modal-invite-qr-img")?.hidden).toBe(false);
     prodModal.close();
   });
 });
@@ -2486,7 +2489,7 @@ describe("Results Screen Post-Reveal Gating & Polish", () => {
     });
     root.replaceChildren(view.element);
 
-    vi.advanceTimersByTime(1000);
+    await vi.advanceTimersByTimeAsync(1000);
 
     const rareHitCalls = onPlayCue.mock.calls.filter(([cue]) => cue === "rare_hit");
     expect(rareHitCalls.length).toBe(1);
@@ -3304,6 +3307,263 @@ describe("ARIA Field Error Association & Focus Management", () => {
   });
 });
 
+describe("Editable Submitted Guesses Until Round Locks", () => {
+  let root: HTMLElement;
+
+  beforeEach(() => {
+    root = document.createElement("div");
+    document.body.appendChild(root);
+    window.history.replaceState({}, "", "/");
+  });
+
+  afterEach(() => {
+    root.remove();
+    vi.useRealTimers();
+    localStorage.clear();
+    sessionStorage.clear();
+  });
+
+  it("unlocks a submitted guess via #btn-edit-guess, pre-fills #inp-guess, and allows resubmission while time remains", () => {
+    const onSubmitGuess = vi.fn();
+    const room = createRoomState("EDIT1", { hostPlays: true, roundDurationSec: 30 });
+    room.phase = "input";
+    room.roundRemainingMs = 25000;
+    room.players["p1"] = makePlayer({ id: "p1", nickname: "אני", isHost: true });
+    room.players["p2"] = makePlayer({ id: "p2", nickname: "יעל" });
+
+    const inputView = createInputScreen(room, "host", "p1", {
+      onSubmitGuess,
+      onFinishRoundEarly: vi.fn(),
+      onKickPlayer: vi.fn(),
+    });
+    root.appendChild(inputView.element);
+
+    // 1. Initial submit locks card with #btn-edit-guess enabled
+    const initialInput = root.querySelector<HTMLInputElement>("#inp-guess")!;
+    const initialForm = root
+      .querySelector<HTMLButtonElement>("#btn-submit-guess")!
+      .closest("form")!;
+    initialInput.value = "דוד";
+    initialForm.dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
+
+    expect(onSubmitGuess).toHaveBeenCalledTimes(1);
+    expect(onSubmitGuess).toHaveBeenLastCalledWith("דוד");
+    expect(root.querySelector("#inp-guess")).toBeNull();
+    expect(root.textContent).toContain("דוד");
+
+    const editBtn = root.querySelector<HTMLButtonElement>("#btn-edit-guess");
+    expect(editBtn).not.toBeNull();
+    expect(editBtn?.disabled).toBe(false);
+
+    // 2. Clicking #btn-edit-guess reopens the form pre-filled and focused
+    editBtn!.click();
+    const editInput = root.querySelector<HTMLInputElement>("#inp-guess");
+    expect(editInput).not.toBeNull();
+    expect(editInput?.value).toBe("דוד");
+    expect(document.activeElement).toBe(editInput);
+    expect(root.querySelector("#btn-edit-guess")).toBeNull();
+
+    // 3. Resubmitting a new guess re-locks the card with the revised name
+    editInput!.value = "עתליה";
+    const editForm = root.querySelector<HTMLButtonElement>("#btn-submit-guess")!.closest("form")!;
+    editForm.dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
+
+    expect(onSubmitGuess).toHaveBeenCalledTimes(2);
+    expect(onSubmitGuess).toHaveBeenLastCalledWith("עתליה");
+    expect(root.querySelector("#inp-guess")).toBeNull();
+    expect(root.textContent).toContain("עתליה");
+    expect(root.querySelector<HTMLButtonElement>("#btn-edit-guess")?.disabled).toBe(false);
+  });
+
+  it("keeps #inp-guess mounted and focused across timer ticks and patchRoom SYNC_ROOM updates while editing a submitted guess", () => {
+    const onSubmitGuess = vi.fn();
+    const room = createRoomState("EDIT2", { hostPlays: false, roundDurationSec: 30 });
+    room.phase = "input";
+    room.roundRemainingMs = 25000;
+    room.players["p1"] = makePlayer({ id: "p1", nickname: "אני" });
+    room.players["p2"] = makePlayer({ id: "p2", nickname: "יעל" });
+    room.players["p3"] = makePlayer({ id: "p3", nickname: "נועם" });
+
+    const inputView = createInputScreen(room, "player", "p1", {
+      onSubmitGuess,
+      onFinishRoundEarly: vi.fn(),
+      onKickPlayer: vi.fn(),
+    });
+    root.appendChild(inputView.element);
+
+    // Submit initial guess, then simulate host syncing our submission back
+    const firstInput = root.querySelector<HTMLInputElement>("#inp-guess")!;
+    firstInput.value = "דוד";
+    firstInput
+      .closest("form")!
+      .dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
+
+    room.submittedPlayerIds = ["p1"];
+    room.submissions[1] = {
+      p1: { playerId: "p1", rawName: "דוד", normalizedName: "דוד", submittedAt: Date.now() },
+    };
+    inputView.patchRoom(room);
+
+    // Reopen edit mode and start typing a revised guess
+    root.querySelector<HTMLButtonElement>("#btn-edit-guess")!.click();
+    const editInput = root.querySelector<HTMLInputElement>("#inp-guess")!;
+    editInput.focus();
+    editInput.value = "עתל";
+    editInput.dispatchEvent(new Event("input", { bubbles: true }));
+
+    // Timer ticks + another player submits via SYNC_ROOM
+    inputView.updateTimer(19200, 30000);
+    room.submittedPlayerIds = ["p1", "p2"];
+    inputView.patchRoom(room);
+    inputView.updateTimer(14800, 30000);
+
+    const inputAfter = root.querySelector<HTMLInputElement>("#inp-guess");
+    expect(inputAfter).toBe(editInput);
+    expect(document.activeElement).toBe(editInput);
+    expect(inputAfter?.value).toBe("עתל");
+    expect(root.querySelector("#submitted-counter")?.textContent).toContain("2 מתוך 3");
+  });
+
+  it("disables editing and resubmission when the round enters finalizing or reaches 0 ms", () => {
+    const onSubmitGuess = vi.fn();
+    const room = createRoomState("EDIT3", { hostPlays: true, roundDurationSec: 30 });
+    room.phase = "input";
+    room.roundRemainingMs = 20000;
+    room.players["p1"] = makePlayer({ id: "p1", nickname: "אני", isHost: true });
+    room.players["p2"] = makePlayer({ id: "p2", nickname: "יעל" });
+
+    const inputView = createInputScreen(room, "host", "p1", {
+      onSubmitGuess,
+      onFinishRoundEarly: vi.fn(),
+      onKickPlayer: vi.fn(),
+    });
+    root.appendChild(inputView.element);
+
+    // Submit initial guess
+    const firstInput = root.querySelector<HTMLInputElement>("#inp-guess")!;
+    firstInput.value = "דוד";
+    firstInput
+      .closest("form")!
+      .dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
+    expect(onSubmitGuess).toHaveBeenCalledTimes(1);
+
+    // Case 1: Timer hits 0 ms while on locked card -> #btn-edit-guess is disabled and cannot reopen form
+    inputView.updateTimer(0, 30000);
+    const editBtnAtZero = root.querySelector<HTMLButtonElement>("#btn-edit-guess")!;
+    expect(editBtnAtZero.disabled).toBe(true);
+    editBtnAtZero.click();
+    expect(root.querySelector("#inp-guess")).toBeNull();
+
+    // Case 2: Re-mount fresh screen, open edit mode, then enter finalizing -> form stays mounted but disabled
+    const onSubmitCase2 = vi.fn();
+    const room2 = createRoomState("EDIT4", { hostPlays: true, roundDurationSec: 30 });
+    room2.phase = "input";
+    room2.roundRemainingMs = 20000;
+    room2.players["p1"] = makePlayer({ id: "p1", nickname: "אני", isHost: true });
+    room2.players["p2"] = makePlayer({ id: "p2", nickname: "יעל" });
+
+    root.replaceChildren();
+    const inputView2 = createInputScreen(room2, "host", "p1", {
+      onSubmitGuess: onSubmitCase2,
+      onFinishRoundEarly: vi.fn(),
+      onKickPlayer: vi.fn(),
+    });
+    root.appendChild(inputView2.element);
+
+    const input2 = root.querySelector<HTMLInputElement>("#inp-guess")!;
+    input2.value = "דוד";
+    input2.closest("form")!.dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
+    expect(onSubmitCase2).toHaveBeenCalledTimes(1);
+
+    root.querySelector<HTMLButtonElement>("#btn-edit-guess")!.click();
+    const editInput2 = root.querySelector<HTMLInputElement>("#inp-guess")!;
+    const editSubmitBtn2 = root.querySelector<HTMLButtonElement>("#btn-submit-guess")!;
+    editInput2.value = "עתליה";
+
+    room2.phase = "finalizing";
+    room2.roundRemainingMs = 0;
+    inputView2.patchRoom(room2);
+
+    expect(root.querySelector("#inp-guess")).toBe(editInput2);
+    expect(editInput2.disabled).toBe(true);
+    expect(editSubmitBtn2.disabled).toBe(true);
+    expect(root.querySelector<HTMLElement>("#finalizing-banner")?.hidden).toBe(false);
+
+    // Programmatic submit during finalizing must be ignored
+    editInput2
+      .closest("form")!
+      .dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
+    expect(onSubmitCase2).toHaveBeenCalledTimes(1);
+  });
+
+  it("allows the host to overwrite submitted guesses while time remains and ignores late overwrites after 0 ms", () => {
+    vi.useFakeTimers();
+    const hostTransportMock = vi.mocked(createHostTransport);
+    hostTransportMock.mockClear();
+
+    const dispose = mountNamesisApp(root);
+
+    // Create party room with host-also-plays enabled and one remote player
+    root.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
+    root.querySelector<HTMLButtonElement>("#btn-toggle-host-plays")!.click();
+
+    const hostCallbacks = hostTransportMock.mock.calls[0]?.[0];
+    const hostTransport = hostTransportMock.mock.results[0]?.value as {
+      broadcast: ReturnType<typeof vi.fn>;
+    };
+    expect(hostCallbacks).toBeDefined();
+
+    hostCallbacks!.onClientJoin("p_remote", "יעל", false);
+    root.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
+
+    // Advance past 3s countdown into active input phase
+    vi.advanceTimersByTime(3200);
+    const guessInput = root.querySelector<HTMLInputElement>("#inp-guess");
+    expect(guessInput).not.toBeNull();
+
+    // 1. Host submits initial guess via UI
+    guessInput!.value = "דוד";
+    guessInput!
+      .closest("form")!
+      .dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
+
+    const afterFirstHostSub = hostTransport.broadcast.mock.calls.at(-1)?.[0] as RoomState;
+    const hostId = Object.values(afterFirstHostSub.players).find((p) => p.isHost)!.id;
+    expect(afterFirstHostSub.submissions[1]?.[hostId]?.rawName).toBe("דוד");
+    expect(afterFirstHostSub.submittedPlayerIds.filter((id) => id === hostId)).toHaveLength(1);
+
+    // 2. Host unlocks via #btn-edit-guess and resubmits a revised guess
+    const editBtn = root.querySelector<HTMLButtonElement>("#btn-edit-guess")!;
+    expect(editBtn.disabled).toBe(false);
+    editBtn.click();
+
+    const revisedInput = root.querySelector<HTMLInputElement>("#inp-guess")!;
+    expect(revisedInput.value).toBe("דוד");
+    revisedInput.value = "עתליה";
+    revisedInput
+      .closest("form")!
+      .dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
+
+    const afterRevisedHostSub = hostTransport.broadcast.mock.calls.at(-1)?.[0] as RoomState;
+    expect(afterRevisedHostSub.submissions[1]?.[hostId]?.rawName).toBe("עתליה");
+    expect(afterRevisedHostSub.submissions[1]?.[hostId]?.normalizedName).toBe("עתליה");
+    expect(afterRevisedHostSub.submittedPlayerIds.filter((id) => id === hostId)).toHaveLength(1);
+
+    // 3. After timer expires (0 ms), late host or remote submissions cannot overwrite stored guesses
+    vi.advanceTimersByTime(30500);
+    const broadcastsBeforeLate = hostTransport.broadcast.mock.calls.length;
+    hostCallbacks!.onClientSubmit(hostId, 1, "אביב");
+    hostCallbacks!.onClientSubmit("p_remote", 1, "איתמר");
+
+    const latestRoom = hostTransport.broadcast.mock.calls.at(-1)?.[0] as RoomState;
+    expect(latestRoom.submissions[1]?.[hostId]?.rawName).toBe("עתליה");
+    expect(latestRoom.submissions[1]?.["p_remote"]).toBeUndefined();
+    expect(hostTransport.broadcast.mock.calls.length).toBe(broadcastsBeforeLate);
+
+    dispose();
+  });
+});
+
 describe("WCAG 2.2 AA & Hebrew ARIA Remediation", () => {
   let root: HTMLElement;
 
@@ -3360,7 +3620,7 @@ describe("WCAG 2.2 AA & Hebrew ARIA Remediation", () => {
     const dispose = mountNamesisApp(root);
 
     const topNav = root.querySelector<HTMLElement>("nav")!;
-    const screenMount = root.querySelector<HTMLElement>("#screen-mount")!;
+    const screenMount = root.querySelector<HTMLElement>("#main-content")!;
     const toastBanner = root.querySelector<HTMLElement>("#toast-banner")!;
     const helpBtn = root.querySelector<HTMLButtonElement>("#btn-how-to-play")!;
 
@@ -3464,7 +3724,7 @@ describe("WCAG 2.2 AA & Hebrew ARIA Remediation", () => {
     const dispose = mountNamesisApp(root);
 
     const topNav = root.querySelector<HTMLElement>("nav")!;
-    const screenMount = root.querySelector<HTMLElement>("#screen-mount")!;
+    const screenMount = root.querySelector<HTMLElement>("#main-content")!;
     const toastBanner = root.querySelector<HTMLElement>("#toast-banner")!;
     const modalRoot = root.querySelector<HTMLElement>("#modal-root")!;
     const triggerBtn = root.querySelector<HTMLButtonElement>("#btn-create-room")!;
@@ -3645,6 +3905,495 @@ describe("WCAG 2.2 AA & Hebrew ARIA Remediation", () => {
   });
 });
 
+describe("Auto-Flush Bots & Inline Two-Tap Early Finish Confirmation", () => {
+  let root: HTMLElement;
+
+  beforeEach(() => {
+    root = document.createElement("div");
+    document.body.appendChild(root);
+    window.history.replaceState({}, "", "/");
+    localStorage.clear();
+    sessionStorage.clear();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    root.remove();
+    window.history.replaceState({}, "", "/");
+    localStorage.clear();
+    sessionStorage.clear();
+  });
+
+  it("shows live pending-human count, requires two-tap inline confirmation, supports cancel & 5s auto-reset, and single-taps when only bots remain", () => {
+    vi.useFakeTimers();
+    const onFinishRoundEarly = vi.fn();
+
+    const room = createRoomState("CONF1", { hostPlays: true, roundDurationSec: 30 });
+    room.phase = "input";
+    room.roundRemainingMs = 30000;
+    room.players["host"] = makePlayer({ id: "host", nickname: "אתה", isHost: true });
+    room.players["h1"] = makePlayer({ id: "h1", nickname: "נועה" });
+    room.players["h2"] = makePlayer({ id: "h2", nickname: "דניאל" });
+    room.players["bot1"] = makePlayer({ id: "bot1", nickname: "יעל (בוט)", isBot: true });
+    room.submissions[1] = {
+      host: {
+        playerId: "host",
+        rawName: "אליאב",
+        normalizedName: "אליאב",
+        submittedAt: Date.now(),
+      },
+    };
+    room.submittedPlayerIds = ["host"];
+
+    const inputView = createInputScreen(room, "host", "host", {
+      onSubmitGuess: vi.fn(),
+      onFinishRoundEarly,
+      onKickPlayer: vi.fn(),
+    });
+    root.appendChild(inputView.element);
+
+    // Enable early finish immediately because host submitted
+    inputView.updateTimer(29000, 30000);
+
+    const earlyBtn = root.querySelector<HTMLButtonElement>("#btn-finish-round-early")!;
+    const confirmBar = root.querySelector<HTMLElement>("#early-finish-confirm-bar")!;
+    const confirmBtn = root.querySelector<HTMLButtonElement>("#btn-confirm-finish-round-early")!;
+    const cancelBtn = root.querySelector<HTMLButtonElement>("#btn-cancel-finish-round-early")!;
+
+    expect(earlyBtn.disabled).toBe(false);
+    expect(earlyBtn.hidden).toBe(false);
+    expect(confirmBar.hidden).toBe(true);
+    expect(earlyBtn.textContent).toContain("סיים סיבוב מוקדם (נותרו 2 שחקנים)");
+
+    // First tap opens inline confirmation bar without ending the round
+    earlyBtn.click();
+    expect(onFinishRoundEarly).not.toHaveBeenCalled();
+    expect(earlyBtn.hidden).toBe(true);
+    expect(confirmBar.hidden).toBe(false);
+    expect(confirmBar.textContent).toContain(
+      "2 שחקנים טרם הגישו ויקבלו 0 נק׳ (הבוטים יושלמו אוטומטית)",
+    );
+    expect(confirmBtn.textContent).toBe("אישור סיום: 2 שחקנים יקבלו 0 נק׳");
+    expect(cancelBtn.textContent).toBe("ביטול");
+
+    // Cancel restores the default button without ending the round
+    cancelBtn.click();
+    expect(onFinishRoundEarly).not.toHaveBeenCalled();
+    expect(earlyBtn.hidden).toBe(false);
+    expect(confirmBar.hidden).toBe(true);
+
+    // Re-open confirmation and verify 5-second auto-reset
+    earlyBtn.click();
+    expect(confirmBar.hidden).toBe(false);
+    vi.advanceTimersByTime(4999);
+    expect(confirmBar.hidden).toBe(false);
+    vi.advanceTimersByTime(1);
+    expect(confirmBar.hidden).toBe(true);
+    expect(earlyBtn.hidden).toBe(false);
+    expect(onFinishRoundEarly).not.toHaveBeenCalled();
+
+    // Open confirmation, then one human submits -> live count updates to 1
+    earlyBtn.click();
+    room.submittedPlayerIds = ["host", "h1"];
+    inputView.patchRoom(room);
+    expect(confirmBar.hidden).toBe(false);
+    expect(confirmBtn.textContent).toBe("אישור סיום: שחקן 1 יקבל 0 נק׳");
+
+    // Second human submits -> only bot remains -> confirmation immediately resets & single-tap label appears
+    room.submittedPlayerIds = ["host", "h1", "h2"];
+    inputView.patchRoom(room);
+    expect(confirmBar.hidden).toBe(true);
+    expect(earlyBtn.hidden).toBe(false);
+    expect(earlyBtn.textContent).toContain("זרז בוטים וסיים עכשיו");
+
+    // Single tap when only bots remain fires onFinishRoundEarly immediately
+    earlyBtn.click();
+    expect(onFinishRoundEarly).toHaveBeenCalledTimes(1);
+
+    inputView.dispose();
+  });
+
+  it("resets inline confirmation on phase=finalizing and preserves #inp-guess identity across live patches", () => {
+    vi.useFakeTimers();
+    const onFinishRoundEarly = vi.fn();
+
+    const room = createRoomState("CONF2", { hostPlays: true, roundDurationSec: 30 });
+    room.phase = "input";
+    room.roundRemainingMs = 24000;
+    room.players["host"] = makePlayer({ id: "host", nickname: "אתה", isHost: true });
+    room.players["h1"] = makePlayer({ id: "h1", nickname: "נועה" });
+
+    const inputView = createInputScreen(room, "host", "host", {
+      onSubmitGuess: vi.fn(),
+      onFinishRoundEarly,
+      onKickPlayer: vi.fn(),
+    });
+    root.appendChild(inputView.element);
+
+    const guessInput = root.querySelector<HTMLInputElement>("#inp-guess")!;
+    guessInput.value = "עת";
+    guessInput.focus();
+
+    // After 5s elapsed, host can open early finish even before submitting
+    inputView.updateTimer(24000, 30000);
+    const earlyBtn = root.querySelector<HTMLButtonElement>("#btn-finish-round-early")!;
+    const confirmBar = root.querySelector<HTMLElement>("#early-finish-confirm-bar")!;
+    const confirmBtn = root.querySelector<HTMLButtonElement>("#btn-confirm-finish-round-early")!;
+
+    earlyBtn.click();
+    expect(confirmBar.hidden).toBe(false);
+    expect(root.querySelector("#inp-guess")).toBe(guessInput);
+    expect(guessInput.value).toBe("עת");
+
+    // Second tap confirms early finish
+    confirmBtn.click();
+    expect(onFinishRoundEarly).toHaveBeenCalledTimes(1);
+    expect(confirmBar.hidden).toBe(true);
+
+    // Re-open and transition to finalizing -> resets immediately and disables controls
+    earlyBtn.click();
+    expect(confirmBar.hidden).toBe(false);
+    room.phase = "finalizing";
+    inputView.patchRoom(room);
+    expect(confirmBar.hidden).toBe(true);
+    expect(earlyBtn.disabled).toBe(true);
+    expect(confirmBtn.disabled).toBe(true);
+
+    // Timer tick during finalizing does not re-enable early finish
+    inputView.updateTimer(0, 30000);
+    expect(earlyBtn.disabled).toBe(true);
+
+    inputView.dispose();
+  });
+
+  it("fast-forwards remaining bots in under 400ms after sole human submits in Solo Quick Play with no no_submission bots", async () => {
+    vi.useFakeTimers();
+    const dispose = mountNamesisApp(root);
+
+    root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")!.click();
+    root.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
+
+    // Advance past 3s countdown into input phase
+    await vi.advanceTimersByTimeAsync(3200);
+
+    const guessInput = root.querySelector<HTMLInputElement>("#inp-guess")!;
+    expect(guessInput).not.toBeNull();
+    guessInput.value = "עתליה";
+    guessInput
+      .closest("form")!
+      .dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
+
+    // All bots should fast-forward and finish well under 400ms (without waiting 20s)
+    await vi.advanceTimersByTimeAsync(450);
+
+    // Results screen should now be rendered with scored bot entries and zero "לא הוגש שם"
+    expect(root.querySelector("#btn-next-round")).not.toBeNull();
+    expect(root.textContent).not.toContain("לא הוגש שם");
+
+    dispose();
+  });
+
+  it("flushes pending bot guesses when host clicks early finish immediately after submitting in Solo Quick Play", async () => {
+    vi.useFakeTimers();
+    const dispose = mountNamesisApp(root);
+
+    root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")!.click();
+    root.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
+
+    await vi.advanceTimersByTimeAsync(3200);
+
+    const guessInput = root.querySelector<HTMLInputElement>("#inp-guess")!;
+    guessInput.value = "עתליה";
+    guessInput
+      .closest("form")!
+      .dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
+
+    // Let 100ms timer tick enable #btn-finish-round-early before all bots finish fast-forwarding
+    await vi.advanceTimersByTimeAsync(100);
+
+    const earlyBtn = root.querySelector<HTMLButtonElement>("#btn-finish-round-early");
+    if (earlyBtn && !earlyBtn.disabled) {
+      expect(earlyBtn.textContent).toContain("זרז בוטים וסיים עכשיו");
+      earlyBtn.click();
+    }
+
+    await vi.advanceTimersByTimeAsync(50);
+
+    // Results screen rendered, every bot flushed and scored (no "לא הוגש שם")
+    expect(root.querySelector("#btn-next-round")).not.toBeNull();
+    expect(root.textContent).not.toContain("לא הוגש שם");
+
+    dispose();
+  });
+
+  it("flushes pending bots and requires two-tap confirmation when finishing early with pending human players", async () => {
+    vi.useFakeTimers();
+    type HostCallbacksArg = Parameters<typeof createHostTransport>[0];
+    let capturedCallbacks: HostCallbacksArg | null = null;
+    const mockedCreateHostTransport = vi.mocked(createHostTransport);
+    mockedCreateHostTransport.mockImplementationOnce((callbacks) => {
+      capturedCallbacks = callbacks;
+      let currentCode = "";
+      return {
+        get status() {
+          return "ready" as const;
+        },
+        get roomCode() {
+          return currentCode;
+        },
+        get relayHostToken() {
+          return "mock_relay_token";
+        },
+        get relayPlayerSenders() {
+          return {};
+        },
+        get playerReconnectTokens() {
+          return {};
+        },
+        start(code: string) {
+          currentCode = code;
+          callbacks.onPeerStatusChange("ready", code);
+        },
+        broadcast: vi.fn(),
+        kickPeer: vi.fn(),
+        dispose: vi.fn(),
+      };
+    });
+
+    const dispose = mountNamesisApp(root);
+
+    // Create multiplayer host room, enable host plays, add 1 bot, and join 2 human players
+    root.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
+    root.querySelector<HTMLButtonElement>("#btn-toggle-host-plays")!.click();
+    root.querySelector<HTMLButtonElement>("#btn-add-bot")!.click();
+
+    expect(capturedCallbacks).not.toBeNull();
+    capturedCallbacks!.onClientJoin("peer_noa", "נועה", false);
+    capturedCallbacks!.onClientJoin("peer_dan", "דניאל", false);
+
+    root.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
+    await vi.advanceTimersByTimeAsync(3200);
+
+    // Host submits guess; 2 humans and 1 bot remain pending
+    const guessInput = root.querySelector<HTMLInputElement>("#inp-guess")!;
+    guessInput.value = "עתליה";
+    guessInput
+      .closest("form")!
+      .dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
+
+    await vi.advanceTimersByTimeAsync(120);
+
+    const earlyBtn = root.querySelector<HTMLButtonElement>("#btn-finish-round-early")!;
+    const confirmBar = root.querySelector<HTMLElement>("#early-finish-confirm-bar")!;
+    const confirmBtn = root.querySelector<HTMLButtonElement>("#btn-confirm-finish-round-early")!;
+
+    expect(earlyBtn.disabled).toBe(false);
+    expect(earlyBtn.textContent).toContain("סיים סיבוב מוקדם (נותרו 2 שחקנים)");
+
+    // First tap shows inline confirmation and does NOT finalize
+    earlyBtn.click();
+    expect(confirmBar.hidden).toBe(false);
+    expect(root.querySelector("#btn-next-round")).toBeNull();
+
+    // Second tap flushes the pending bot and finalizes once
+    confirmBtn.click();
+    await vi.advanceTimersByTimeAsync(50);
+
+    expect(root.querySelector("#btn-next-round")).not.toBeNull();
+    // Exactly 2 human forfeits ("לא הוגש שם"), while host and bot both have scored entries
+    const noSubMatches = root.textContent?.match(/לא הוגש שם/g) ?? [];
+    expect(noSubMatches.length).toBe(2);
+
+    dispose();
+  });
+});
+
+describe("Accessibility: Skip Link, Semantic h1 Headings & Route-Change Focus", () => {
+  let root: HTMLElement;
+  let unmount: (() => void) | null = null;
+
+  beforeEach(() => {
+    window.history.replaceState({}, "", "/");
+    localStorage.clear();
+    sessionStorage.clear();
+    root = document.createElement("div");
+    document.body.appendChild(root);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    unmount?.();
+    unmount = null;
+    root.remove();
+    window.history.replaceState({}, "", "/");
+    localStorage.clear();
+    sessionStorage.clear();
+  });
+
+  it("renders skip-to-main link before top nav targeting unique <main id='main-content' tabindex='-1'>", () => {
+    unmount = mountNamesisApp(root);
+
+    const skipLink = root.querySelector<HTMLAnchorElement>("#skip-to-main");
+    const topNav = root.querySelector<HTMLElement>('nav[aria-label="סרגל ניווט עליון"]');
+    const mainEl = root.querySelector<HTMLElement>("#main-content");
+
+    expect(skipLink).not.toBeNull();
+    expect(skipLink?.textContent).toBe("דלג לתוכן הראשי");
+    expect(skipLink?.getAttribute("href")).toBe("#main-content");
+    expect(skipLink?.className).toContain("sr-only");
+    expect(skipLink?.className).toContain("focus:not-sr-only");
+
+    expect(topNav).not.toBeNull();
+    expect(mainEl?.tagName).toBe("MAIN");
+    expect(mainEl?.getAttribute("tabindex")).toBe("-1");
+    expect(root.querySelectorAll("main")).toHaveLength(1);
+
+    // Skip link appears before topNav in DOM order
+    expect(skipLink!.compareDocumentPosition(topNav!) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(
+      0,
+    );
+
+    // Initial mount on Home (non-deep-linked) does not steal focus past the skip link
+    expect(document.activeElement).not.toBe(mainEl);
+
+    // Activating the skip link moves focus directly to #main-content
+    skipLink!.click();
+    expect(document.activeElement).toBe(mainEl);
+  });
+
+  it("renders exactly one <h1> on Lobby (party & solo), Countdown, and Input screens with <h2> section headings", () => {
+    const partyRoom = createRoomState("A11Y1", { hostPlays: false });
+    partyRoom.players["p1"] = makePlayer({ id: "p1", nickname: "אלון" });
+
+    const partyLobby = createLobbyScreen(
+      partyRoom,
+      "host",
+      null,
+      "ready",
+      "https://namesis.app",
+      "מארח",
+      {
+        onUpdateSettings: vi.fn(),
+        onToggleHostPlays: vi.fn(),
+        onHostNicknameChange: vi.fn(),
+        onAddBot: vi.fn(),
+        onKickPlayer: vi.fn(),
+        onStartGame: vi.fn(),
+        onNotify: vi.fn(),
+      },
+      { soloMode: false },
+    );
+    expect(partyLobby.element.tagName).toBe("DIV");
+    expect(partyLobby.element.querySelectorAll("h1")).toHaveLength(1);
+    expect(partyLobby.element.querySelectorAll("h2").length).toBeGreaterThanOrEqual(2);
+    partyLobby.dispose();
+
+    const soloLobby = createLobbyScreen(
+      partyRoom,
+      "host",
+      "host-1",
+      "ready",
+      "https://namesis.app",
+      "שחקן",
+      {
+        onUpdateSettings: vi.fn(),
+        onToggleHostPlays: vi.fn(),
+        onHostNicknameChange: vi.fn(),
+        onAddBot: vi.fn(),
+        onKickPlayer: vi.fn(),
+        onStartGame: vi.fn(),
+        onNotify: vi.fn(),
+      },
+      { soloMode: true },
+    );
+    expect(soloLobby.element.tagName).toBe("DIV");
+    expect(soloLobby.element.querySelectorAll("h1")).toHaveLength(1);
+    expect(soloLobby.element.querySelectorAll("h2")).toHaveLength(1);
+    soloLobby.dispose();
+
+    partyRoom.phase = "countdown";
+    const countdown = createCountdownScreen(partyRoom, 3);
+    expect(countdown.element.tagName).toBe("DIV");
+    expect(countdown.element.querySelectorAll("h1")).toHaveLength(1);
+    expect(countdown.element.querySelectorAll("h2")).toHaveLength(0);
+
+    partyRoom.phase = "input";
+    const input = createInputScreen(partyRoom, "host", null, {
+      onSubmitGuess: vi.fn(),
+      onFinishRoundEarly: vi.fn(),
+      onKickPlayer: vi.fn(),
+    });
+    expect(input.element.tagName).toBe("DIV");
+    expect(input.element.querySelectorAll("h1")).toHaveLength(1);
+    expect(input.element.querySelectorAll("h2")).toHaveLength(1);
+  });
+
+  it("moves focus to the mounted view <h1> on route transitions and preserves focus on in-place patches and M shortcut", async () => {
+    vi.useFakeTimers();
+    unmount = mountNamesisApp(root);
+
+    // 1. Home -> Party Lobby (host spectating: hostPlays = false)
+    const createRoomBtn = root.querySelector<HTMLButtonElement>("#btn-create-room")!;
+    createRoomBtn.click();
+
+    expect(root.querySelectorAll("main")).toHaveLength(1);
+    const lobbyH1 = root.querySelector<HTMLElement>("#main-content h1")!;
+    expect(lobbyH1).not.toBeNull();
+    expect(lobbyH1.getAttribute("tabindex")).toBe("-1");
+    expect(document.activeElement).toBe(lobbyH1);
+
+    // M mute shortcut still works when h1 is focused
+    const muteBtn = root.querySelector<HTMLButtonElement>("#btn-mute")!;
+    const initialPressed = muteBtn.getAttribute("aria-pressed");
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "m", bubbles: true }));
+    expect(muteBtn.getAttribute("aria-pressed")).not.toBe(initialPressed);
+
+    // In-place Lobby patch preserves user's focus on a button
+    const add3BotsBtn = root.querySelector<HTMLButtonElement>("#btn-add-3-bots")!;
+    add3BotsBtn.focus();
+    add3BotsBtn.click();
+    expect(document.activeElement).toBe(add3BotsBtn);
+
+    // 2. Lobby -> Countdown
+    const startBtn = root.querySelector<HTMLButtonElement>("#btn-start-game")!;
+    startBtn.click();
+
+    const countdownH1 = root.querySelector<HTMLElement>("#main-content h1")!;
+    expect(countdownH1).not.toBeNull();
+    expect(countdownH1.getAttribute("tabindex")).toBe("-1");
+    expect(document.activeElement).toBe(countdownH1);
+
+    // 3. Countdown -> Input (spectating host: #inp-guess is absent, focus lands on h1, NOT document.body)
+    await vi.advanceTimersByTimeAsync(3500);
+    expect(root.querySelector("#inp-guess")).toBeNull();
+    const inputH1 = root.querySelector<HTMLElement>("#main-content h1")!;
+    expect(inputH1).not.toBeNull();
+    expect(inputH1.getAttribute("tabindex")).toBe("-1");
+    expect(document.activeElement).toBe(inputH1);
+    expect(document.activeElement).not.toBe(document.body);
+
+    // 4. Input -> Results (advance through round timer + finalizing delay)
+    await vi.advanceTimersByTimeAsync(35_000);
+    const resultsH1 = root.querySelector<HTMLElement>("#main-content h1")!;
+    expect(resultsH1).not.toBeNull();
+    expect(resultsH1.textContent).toBe("חשיפת הנדירות");
+    expect(resultsH1.getAttribute("tabindex")).toBe("-1");
+    expect(document.activeElement).toBe(resultsH1);
+
+    // 5. Return to Home via Exit confirm modal -> Home h1 receives focus
+    const backBtn = root.querySelector<HTMLButtonElement>("#btn-exit-room")!;
+    backBtn.click();
+    const confirmExitBtn = root.querySelector<HTMLButtonElement>("#btn-confirm-exit")!;
+    confirmExitBtn.click();
+
+    const homeH1 = root.querySelector<HTMLElement>("#main-content h1")!;
+    expect(homeH1).not.toBeNull();
+    expect(homeH1.textContent).toBe("Namesis");
+    expect(homeH1.getAttribute("tabindex")).toBe("-1");
+    expect(document.activeElement).toBe(homeH1);
+  });
+});
+
 describe("State-driven Reconnect Overlay & Confirmed Guess Delivery", () => {
   let root: HTMLElement;
 
@@ -3797,7 +4546,7 @@ describe("State-driven Reconnect Overlay & Confirmed Guess Delivery", () => {
     resolveSecond(false);
     await Promise.resolve();
     expect(root.querySelector("#inp-guess")).toBeNull();
-    inputView.dispose?.();
+    inputView.dispose();
   });
 
   it("app integration: does not play submit SFX or lock on failed submitGuess, plays SFX on success, and wires Retry to clientTransport.reconnect()", async () => {
