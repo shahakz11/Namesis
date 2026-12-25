@@ -21,57 +21,57 @@ import {
   createRoomState,
   disambiguateNickname,
   generateRoomCode,
+  type NameDatabase,
   normalizeHebrewName,
   pickBotGuess,
   rankLeaderboard,
   sanitizeRoomForPeer,
   scoreRound,
   selectNextConstraint,
-  type NameDatabase,
 } from "@/engine";
 import {
   buildInviteUrl,
+  type ClientReconnectState,
+  type ClientTransport,
   clearHostSession,
   clearPlayerSession,
   createClientTransport,
   createHostTransport,
   detectSafeBaseUrl,
   extractRoomCodeFromUrl,
+  type HostTransport,
   loadHostSession,
   loadPlayerSession,
   loadSoloNickname,
+  type SavedHostSession,
   saveHostSession,
   savePlayerSession,
   saveSoloNickname,
-  type ClientReconnectState,
-  type ClientTransport,
-  type HostTransport,
-  type SavedHostSession,
 } from "@/network";
 import {
-  MAX_PLAYERS_PER_ROOM,
-  isValidRoomCode,
-  sanitizeRoomCode,
   type AppRole,
   type AppScreen,
   type AudioCue,
   type GameSettings,
+  isValidRoomCode,
+  MAX_PLAYERS_PER_ROOM,
   type PeerStatus,
   type Player,
   type RoomState,
   type RoundPhase,
   type RoundResult,
+  sanitizeRoomCode,
 } from "@/types";
 import { el, icon } from "./dom";
 import {
   createHostReconnectingOverlay,
+  type HostReconnectOverlayHandle,
+  type ModalHandle,
   openExitConfirmModal,
   openHowToPlayModal,
   openRoomInviteModal,
-  type HostReconnectOverlayHandle,
-  type ModalHandle,
 } from "./modals";
-import { createCountdownScreen, type CountdownView } from "./screens/countdown";
+import { type CountdownView, createCountdownScreen } from "./screens/countdown";
 import { createHomeScreen, type HomeJoinErrorField, type HomeScreenView } from "./screens/home";
 import { createInputScreen, type InputView } from "./screens/input";
 import { createLobbyScreen, type LobbyView } from "./screens/lobby";
@@ -176,7 +176,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   const savedSession = loadPlayerSession();
   let initialRoomCode =
     urlRoomCode || (savedSession ? sanitizeRoomCode(savedSession.roomCode) : "");
-  let initialNickname = savedSession?.nickname ?? "";
+  const initialNickname = savedSession?.nickname ?? "";
   let isDeepLinked = Boolean(urlRoomCode);
 
   // Transports & timers
