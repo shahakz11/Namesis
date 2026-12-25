@@ -364,7 +364,7 @@ export function createPodiumScreen(
       );
 
   const main = el(
-    "main",
+    "div",
     {
       className: "relative z-10 flex-1 w-full max-w-4xl mx-auto px-4 pb-10 pt-2 space-y-6",
     },
