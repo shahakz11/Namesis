@@ -27,6 +27,7 @@ export {
 
 export {
   createNameDatabase,
+  loadNameDatabase,
   extractRecordCount,
   DATA_GOV_RESOURCE_ID,
   DATA_GOV_ENDPOINT,

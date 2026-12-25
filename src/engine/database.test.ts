@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { NAMES_DB, NAMES_DB_COUNT } from "@/data/namesDb";
-import { createNameDatabase, extractRecordCount } from "./database";
+import { createNameDatabase, extractRecordCount, loadNameDatabase } from "./database";
 import { normalizeHebrewName } from "./normalize";
 
 describe("database", () => {
@@ -217,6 +217,15 @@ describe("database", () => {
       const offlineErr = await db.lookupWithFallback("אלמוני");
       expect(offlineErr.found).toBe(false);
       expect(offlineErr.source).toBe("none");
+    });
+  });
+  describe("loadNameDatabase", () => {
+    it("lazily loads the bundled CBS dataset and returns a populated NameDatabase", async () => {
+      const db = await loadNameDatabase();
+      expect(db.getCount()).toBe(NAMES_DB_COUNT);
+      const hit = db.lookup("דוד");
+      expect(hit.found).toBe(true);
+      expect(hit.count).toBeGreaterThan(80000);
     });
   });
 });

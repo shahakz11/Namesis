@@ -81,6 +81,8 @@ export interface GameSettings {
   countdownSec: number;
 }
 
+export const MAX_PLAYERS_PER_ROOM = 24;
+
 export const DEFAULT_GAME_SETTINGS: Readonly<GameSettings> = Object.freeze({
   roundsCount: 5,
   roundDurationSec: 30,
