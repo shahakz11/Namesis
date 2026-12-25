@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Player } from "@/types";
-import { isValidRoomCode } from "@/types";
+import { isValidClientMessage, isValidHostMessage, isValidRoomCode } from "@/types";
 import {
   areAllActiveSubmitted,
   createRoomState,
@@ -201,6 +201,69 @@ describe("room", () => {
     it("returns false when there are no active connected players", () => {
       const room = createRoomState("K7P2M");
       expect(areAllActiveSubmitted(room)).toBe(false);
+    });
+
+    it("uses own-property lookup so prototype keys are not treated as submitted", () => {
+      const room = createRoomState("K7P2M");
+      room.round = 1;
+      room.players = {
+        toString: makePlayer({ id: "toString", nickname: "Prototype" }),
+      };
+      room.submissions[1] = {};
+      expect(areAllActiveSubmitted(room)).toBe(false);
+    });
+  });
+
+  describe("prototype-key protection", () => {
+    it("sanitizeRoomForPeer returns empty submissions for prototype keys instead of Object.prototype properties", () => {
+      const room = createRoomState("K7P2M");
+      room.phase = "input";
+      room.round = 1;
+      room.submissions[1] = {
+        p1: { playerId: "p1", rawName: "אחיתופל", normalizedName: "אחיתופל", submittedAt: 10 },
+      };
+
+      for (const badKey of ["toString", "__proto__", "constructor", "prototype", "valueOf"]) {
+        const sanitized = sanitizeRoomForPeer(room, badKey);
+        const roundSubs = sanitized.submissions[1];
+        expect(roundSubs).toBeDefined();
+        expect(Object.keys(roundSubs ?? {})).toEqual([]);
+        expect(typeof roundSubs?.[badKey]).not.toBe("function");
+        expect(roundSubs?.[badKey]).toBeUndefined();
+      }
+    });
+
+    it("isValidClientMessage and isValidHostMessage reject reserved prototype keys as playerId", () => {
+      const forbiddenIds = ["toString", "__proto__", "constructor", "prototype", "hasOwnProperty"];
+
+      for (const badId of forbiddenIds) {
+        expect(
+          isValidClientMessage({ type: "JOIN", playerId: badId, nickname: "MarkerUser" }),
+        ).toBe(false);
+        expect(isValidClientMessage({ type: "REJOIN", playerId: badId })).toBe(false);
+        expect(
+          isValidClientMessage({ type: "SUBMIT_GUESS", playerId: badId, round: 1, guess: "דוד" }),
+        ).toBe(false);
+        expect(isValidClientMessage({ type: "LEAVE", playerId: badId })).toBe(false);
+        expect(isValidClientMessage({ type: "PING", playerId: badId, ts: 123 })).toBe(false);
+
+        expect(isValidHostMessage({ type: "JOIN_ACK", playerId: badId, accepted: true })).toBe(
+          false,
+        );
+        expect(isValidHostMessage({ type: "KICKED", playerId: badId })).toBe(false);
+      }
+
+      // Valid player IDs (alphanumeric, hyphen, underscore, UUID) continue to pass
+      expect(
+        isValidClientMessage({
+          type: "JOIN",
+          playerId: "550e8400-e29b-41d4-a716-446655440000",
+          nickname: "MarkerUser",
+        }),
+      ).toBe(true);
+      expect(
+        isValidClientMessage({ type: "JOIN", playerId: "p_alice-1", nickname: "MarkerUser" }),
+      ).toBe(true);
     });
   });
 });

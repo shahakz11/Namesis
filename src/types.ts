@@ -349,6 +349,42 @@ const VALID_PHASES: ReadonlySet<string> = new Set<RoundPhase>([
 
 const ROOM_CODE_REGEX = /^[A-Z0-9]{4,6}$/;
 const RECONNECT_TOKEN_REGEX = /^[A-Za-z0-9_-]{32,128}$/;
+const SAFE_IDENTIFIER_REGEX = /^[A-Za-z0-9_-]+$/;
+const RESERVED_PROPERTY_KEYS: ReadonlySet<string> = new Set([
+  "__proto__",
+  "constructor",
+  "prototype",
+]);
+
+/**
+ * Returns true if `key` is a reserved prototype key or exists on `Object.prototype`.
+ */
+export function isUnsafePropertyKey(key: string): boolean {
+  return RESERVED_PROPERTY_KEYS.has(key) || Object.hasOwn(Object.prototype, key);
+}
+
+/**
+ * Validates an identifier (such as `playerId` or `senderId`) against a strict
+ * alphanumeric/hyphen/underscore allowlist and rejects reserved prototype keys.
+ */
+export function isSafeIdentifier(value: unknown, minLen = 2, maxLen = 64): value is string {
+  if (typeof value !== "string") return false;
+  if (value.length < minLen || value.length > maxLen) return false;
+  if (!SAFE_IDENTIFIER_REGEX.test(value)) return false;
+  return !isUnsafePropertyKey(value);
+}
+
+/**
+ * Safely reads an own property from a plain-object map without resolving
+ * inherited `Object.prototype` properties.
+ */
+export function getOwnRecordValue<T>(
+  record: Readonly<Record<string, T>> | undefined,
+  key: string,
+): T | undefined {
+  if (!record || !Object.hasOwn(record, key)) return undefined;
+  return record[key];
+}
 
 export function isValidReconnectToken(value: unknown): value is string {
   return typeof value === "string" && RECONNECT_TOKEN_REGEX.test(value);
@@ -439,26 +475,26 @@ export function isValidClientMessage(value: unknown): value is ClientToHostMessa
   switch (value["type"]) {
     case "JOIN":
       return (
-        isNonEmptyString(value["playerId"], 2, 64) && isNonEmptyString(value["nickname"], 2, 24)
+        isSafeIdentifier(value["playerId"], 2, 64) && isNonEmptyString(value["nickname"], 2, 24)
       );
     case "REJOIN":
       return (
-        isNonEmptyString(value["playerId"], 2, 64) &&
+        isSafeIdentifier(value["playerId"], 2, 64) &&
         (value["nickname"] == null || isNonEmptyString(value["nickname"], 2, 24)) &&
         (value["reconnectToken"] == null || isValidReconnectToken(value["reconnectToken"]))
       );
     case "SUBMIT_GUESS":
       return (
-        isNonEmptyString(value["playerId"], 2, 64) &&
+        isSafeIdentifier(value["playerId"], 2, 64) &&
         isFiniteNumber(value["round"]) &&
         Number.isInteger(value["round"]) &&
         value["round"] >= 1 &&
         isNonEmptyString(value["guess"], 1, 60)
       );
     case "LEAVE":
-      return isNonEmptyString(value["playerId"], 2, 64);
+      return isSafeIdentifier(value["playerId"], 2, 64);
     case "PING":
-      return isNonEmptyString(value["playerId"], 2, 64) && isFiniteNumber(value["ts"]);
+      return isSafeIdentifier(value["playerId"], 2, 64) && isFiniteNumber(value["ts"]);
     default:
       return false;
   }
@@ -475,7 +511,7 @@ export function isValidHostMessage(value: unknown): value is HostToClientMessage
       return isValidRoomState(value["room"]) && isFiniteNumber(value["serverNow"]);
     case "JOIN_ACK":
       return (
-        isNonEmptyString(value["playerId"], 2, 64) &&
+        isSafeIdentifier(value["playerId"], 2, 64) &&
         typeof value["accepted"] === "boolean" &&
         (value["assignedNickname"] == null || isNonEmptyString(value["assignedNickname"], 1, 32)) &&
         (value["reconnectToken"] == null || isValidReconnectToken(value["reconnectToken"])) &&
@@ -484,7 +520,7 @@ export function isValidHostMessage(value: unknown): value is HostToClientMessage
       );
     case "KICKED":
       return (
-        isNonEmptyString(value["playerId"], 2, 64) &&
+        isSafeIdentifier(value["playerId"], 2, 64) &&
         (value["reason"] == null || typeof value["reason"] === "string")
       );
     case "PONG":

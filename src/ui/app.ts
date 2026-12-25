@@ -48,6 +48,8 @@ import {
   type SavedHostSession,
 } from "@/network";
 import {
+  getOwnRecordValue,
+  isSafeIdentifier,
   isValidRoomCode,
   sanitizeRoomCode,
   type AppRole,
@@ -597,7 +599,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     const targetRound = room.round;
     const existingRoundSubs = room.submissions[targetRound] ?? {};
     const bots = Object.values(room.players).filter(
-      (p) => p.isBot && !p.joinedMidRound && !existingRoundSubs[p.id],
+      (p) => p.isBot && !p.joinedMidRound && !getOwnRecordValue(existingRoundSubs, p.id),
     );
     const alreadyPicked = new Set<string>(
       Object.values(existingRoundSubs).map((s) => s.normalizedName),
@@ -658,11 +660,11 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     if (!room || role !== "host") return;
     if (room.phase !== "input" || room.isFinalizingRound || room.round !== targetRound) return;
 
-    const player = room.players[playerId];
+    const player = getOwnRecordValue(room.players, playerId);
     if (!player || player.joinedMidRound) return;
 
     const roundSubs = room.submissions[targetRound] ?? {};
-    if (roundSubs[playerId]) return; // Already submitted
+    if (getOwnRecordValue(roundSubs, playerId)) return; // Already submitted
 
     const trimmed = String(rawGuess || "")
       .trim()
@@ -701,7 +703,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
 
     const duplicateGroups = new Set<string>();
     for (const res of results) {
-      const player = targetRoom.players[res.playerId];
+      const player = getOwnRecordValue(targetRoom.players, res.playerId);
       if (!player) continue;
 
       player.score += res.points;
@@ -870,7 +872,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     targetRoom.settings.hostPlays = enabled;
 
     if (enabled) {
-      const existing = targetRoom.players[hId];
+      const existing = getOwnRecordValue(targetRoom.players, hId);
       const desired = rawNick.trim().slice(0, 18) || "מארח";
       hostNickname = desired;
       const safeNick = disambiguateNickname(desired, targetRoom.players, hId);
@@ -918,7 +920,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
 
   const kickPlayerFromRoom = (playerId: string): void => {
     if (!room || role !== "host") return;
-    const target = room.players[playerId];
+    const target = getOwnRecordValue(room.players, playerId);
     if (!target || target.isHost) return;
 
     delete room.players[playerId];
@@ -959,10 +961,10 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         if (disposed || !room || role !== "host") return;
         const oldHostId = hostPlayerIdFor(room.code);
         const newHostId = hostPlayerIdFor(newCode);
-        if (room.players[oldHostId]) {
-          const existing = room.players[oldHostId];
+        const existingHost = getOwnRecordValue(room.players, oldHostId);
+        if (existingHost) {
           delete room.players[oldHostId];
-          room.players[newHostId] = { ...existing, id: newHostId };
+          room.players[newHostId] = { ...existingHost, id: newHostId };
           localPlayerId = newHostId;
         }
         room.code = newCode;
@@ -974,8 +976,11 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         if (!room || role !== "host") {
           return { accepted: false, reason: "החדר אינו פעיל" };
         }
+        if (!isSafeIdentifier(playerId, 2, 64)) {
+          return { accepted: false, reason: "מזהה שחקן לא תקין" };
+        }
         // 1. Returning player authenticated via REJOIN: restore connected without touching joinedMidRound/score/streak
-        const existing = room.players[playerId];
+        const existing = getOwnRecordValue(room.players, playerId);
         if (existing) {
           if (!isRejoin) {
             return { accepted: false, reason: "שחקן עם מזהה זה כבר מחובר לחדר" };
@@ -1023,7 +1028,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       },
       onClientLeave: (playerId) => {
         if (!room || role !== "host") return;
-        const leaving = room.players[playerId];
+        const leaving = getOwnRecordValue(room.players, playerId);
         if (!leaving) return;
         delete room.players[playerId];
         room.submittedPlayerIds = room.submittedPlayerIds.filter((id) => id !== playerId);
@@ -1035,7 +1040,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       },
       onPeerDisconnected: (playerId) => {
         if (!room || role !== "host") return;
-        const p = room.players[playerId];
+        const p = getOwnRecordValue(room.players, playerId);
         if (!p || p.isBot) return;
         p.connected = false;
         broadcastHostRoom();
@@ -1110,9 +1115,9 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     hostNickname = saved.hostNickname || "מארח";
     if (restoredRoom.settings.hostPlays) {
       const defaultHostId = hostPlayerIdFor(restoredRoom.code);
-      if (saved.localPlayerId && restoredRoom.players[saved.localPlayerId]) {
+      if (saved.localPlayerId && getOwnRecordValue(restoredRoom.players, saved.localPlayerId)) {
         localPlayerId = saved.localPlayerId;
-      } else if (restoredRoom.players[defaultHostId]) {
+      } else if (getOwnRecordValue(restoredRoom.players, defaultHostId)) {
         localPlayerId = defaultHostId;
       } else {
         localPlayerId = saved.localPlayerId;
@@ -1619,8 +1624,9 @@ export function mountNamesisApp(root: HTMLElement): () => void {
               hostNickname = trimmed || "מארח";
             }
             const hId = hostPlayerIdFor(room.code);
-            if (room.players[hId]) {
-              room.players[hId].nickname = disambiguateNickname(hostNickname, room.players, hId);
+            const hostPlayer = getOwnRecordValue(room.players, hId);
+            if (hostPlayer) {
+              hostPlayer.nickname = disambiguateNickname(hostNickname, room.players, hId);
               broadcastHostRoom();
               lobbyView.patch(room, peerStatus);
             }

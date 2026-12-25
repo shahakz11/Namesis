@@ -10,7 +10,7 @@
 
 import { Check, Clock, Loader2, Lock, Send, SkipForward, Sparkles, X } from "lucide";
 import { getConstraintById, validateLiveInput } from "@/engine";
-import type { AppRole, Player, RoomState } from "@/types";
+import { getOwnRecordValue, type AppRole, type Player, type RoomState } from "@/types";
 import { el, icon, setFieldError } from "../dom";
 
 export interface InputCallbacks {
@@ -34,15 +34,17 @@ export function createInputScreen(
 ): InputView {
   const isHost = role === "host";
   const constraint = getConstraintById(initialRoom.constraint);
-  const localPlayer = localPlayerId ? initialRoom.players[localPlayerId] : undefined;
+  const localPlayer = localPlayerId
+    ? getOwnRecordValue(initialRoom.players, localPlayerId)
+    : undefined;
   const localCanPlay = Boolean(localPlayer && !localPlayer.joinedMidRound);
   const localJoinedMidRound = Boolean(localPlayer && localPlayer.joinedMidRound);
 
-  let hasSubmittedLocally = Boolean(
-    localPlayerId && initialRoom.submissions[initialRoom.round]?.[localPlayerId],
-  );
-  let submittedGuessText =
-    (localPlayerId && initialRoom.submissions[initialRoom.round]?.[localPlayerId]?.rawName) || "";
+  const initialSubmission = localPlayerId
+    ? getOwnRecordValue(initialRoom.submissions[initialRoom.round], localPlayerId)
+    : undefined;
+  let hasSubmittedLocally = Boolean(initialSubmission);
+  let submittedGuessText = initialSubmission?.rawName || "";
 
   // Top Timer Bar & Pill (updated in-place without touching input!)
   const timerSecondsEl = el("span", {
@@ -460,14 +462,16 @@ export function createInputScreen(
     const submittedSet = new Set(room.submittedPlayerIds);
 
     // If local player's submission came back via SYNC_ROOM (e.g., after reconnect), lock cleanly
+    const currentSubmission = localPlayerId
+      ? getOwnRecordValue(room.submissions[room.round], localPlayerId)
+      : undefined;
     if (
       localPlayerId &&
       !hasSubmittedLocally &&
-      (submittedSet.has(localPlayerId) || Boolean(room.submissions[room.round]?.[localPlayerId]))
+      (submittedSet.has(localPlayerId) || Boolean(currentSubmission))
     ) {
       hasSubmittedLocally = true;
-      submittedGuessText =
-        room.submissions[room.round]?.[localPlayerId]?.rawName || submittedGuessText || "נשלח";
+      submittedGuessText = currentSubmission?.rawName || submittedGuessText || "נשלח";
       renderLockedSubmissionCard(submittedGuessText);
     }
 

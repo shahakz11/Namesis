@@ -190,8 +190,17 @@ function isPlainObject(raw: unknown): raw is Record<string, unknown> {
   return Boolean(raw) && typeof raw === "object" && !Array.isArray(raw);
 }
 
+const RESERVED_KEYS: ReadonlySet<string> = new Set(["__proto__", "constructor", "prototype"]);
+const SAFE_IDENTIFIER_REGEX = /^[A-Za-z0-9_-]+$/;
+
 function isUnsafeKey(key: string): boolean {
-  return key === "__proto__" || key === "constructor" || key === "prototype";
+  return RESERVED_KEYS.has(key) || Object.hasOwn(Object.prototype, key);
+}
+
+function isSafeIdentifier(raw: unknown, maxLen = 128): raw is string {
+  if (typeof raw !== "string" || raw.length === 0 || raw.length > maxLen) return false;
+  if (!SAFE_IDENTIFIER_REGEX.test(raw)) return false;
+  return !isUnsafeKey(raw);
 }
 
 function getOwn<T>(record: Record<string, T>, key: string): T | undefined {
@@ -223,9 +232,15 @@ function projectRoomForPlayer(
   const isSecretPhase = phase === "countdown" || phase === "input" || phase === "finalizing";
 
   if (isSecretPhase && typeof round === "number") {
-    const ownSub = playerSubmissions ? getOwn(playerSubmissions, playerId) : undefined;
-    const filteredRoundSubs: Record<string, unknown> =
-      ownSub !== undefined ? { [playerId]: ownSub } : {};
+    const ownSub =
+      playerSubmissions && !isUnsafeKey(playerId) ? getOwn(playerSubmissions, playerId) : undefined;
+    const filteredRoundSubs: Record<string, unknown> = Object.create(null) as Record<
+      string,
+      unknown
+    >;
+    if (ownSub !== undefined && !isUnsafeKey(playerId)) {
+      filteredRoundSubs[playerId] = ownSub;
+    }
     return {
       ...baseRoomRaw,
       submissions: {
@@ -537,7 +552,7 @@ export default async function handler(req: Request, _context?: Context): Promise
         await Promise.all(keysToDelete.map((key) => store.delete(key)));
       }
 
-      const presence: Record<string, number> = {};
+      const presence: Record<string, number> = Object.create(null) as Record<string, number>;
       if (presenceList.blobs.length > 0) {
         const rawPresenceValues = await Promise.all(
           presenceList.blobs.map((blob) => store.get(blob.key)),
@@ -546,7 +561,7 @@ export default async function handler(req: Request, _context?: Context): Promise
           const entry = parseJson<PresenceEntry>(raw);
           if (
             entry &&
-            typeof entry.senderId === "string" &&
+            isSafeIdentifier(entry.senderId) &&
             typeof entry.lastSeen === "number" &&
             Number.isFinite(entry.lastSeen)
           ) {
@@ -569,7 +584,7 @@ export default async function handler(req: Request, _context?: Context): Promise
       const targetSenderId = body["targetSenderId"];
       const payload = body["payload"];
 
-      if (!isNonEmptyString(targetSenderId) || payload === undefined) {
+      if (!isSafeIdentifier(targetSenderId) || payload === undefined) {
         return jsonResponse({ ok: false, error: "INVALID_PAYLOAD" }, 400);
       }
 
@@ -607,18 +622,21 @@ export default async function handler(req: Request, _context?: Context): Promise
       const writes: Array<Promise<BlobWriteResult>> = [];
 
       if (isPlainObject(baseRoom)) {
-        const cleanSubs: Record<string, unknown> = {};
+        const cleanSubs: Record<string, unknown> = Object.create(null) as Record<string, unknown>;
         if (isPlainObject(playerCurrentSubmissions)) {
           for (const [playerId, sub] of Object.entries(playerCurrentSubmissions)) {
-            if (isUnsafeKey(playerId)) continue;
+            if (!isSafeIdentifier(playerId)) continue;
             cleanSubs[playerId] = sub;
           }
         }
 
-        const cleanSenderMap: Record<string, string> = {};
+        const cleanSenderMap: Record<string, string> = Object.create(null) as Record<
+          string,
+          string
+        >;
         if (isPlainObject(senderToPlayerId)) {
           for (const [senderId, playerId] of Object.entries(senderToPlayerId)) {
-            if (isUnsafeKey(senderId) || typeof playerId !== "string" || !playerId) {
+            if (!isSafeIdentifier(senderId) || !isSafeIdentifier(playerId)) {
               continue;
             }
             cleanSenderMap[senderId] = playerId;
@@ -639,7 +657,7 @@ export default async function handler(req: Request, _context?: Context): Promise
       } else if (isPlainObject(perSenderRooms)) {
         const activeSnapshotKeys = new Set<string>();
         for (const [senderId, sanitized] of Object.entries(perSenderRooms)) {
-          if (!isNonEmptyString(senderId) || isUnsafeKey(senderId)) {
+          if (!isSafeIdentifier(senderId)) {
             continue;
           }
           const key = snapshotKey(code, senderId);
@@ -674,7 +692,7 @@ export default async function handler(req: Request, _context?: Context): Promise
       const clientToken = body["clientToken"];
       const payload = body["payload"];
 
-      if (!isNonEmptyString(senderId) || payload === undefined) {
+      if (!isSafeIdentifier(senderId) || payload === undefined) {
         return jsonResponse({ ok: false, error: "INVALID_PAYLOAD" }, 400);
       }
 
@@ -741,7 +759,7 @@ export default async function handler(req: Request, _context?: Context): Promise
           ? body["sinceVersion"]
           : null;
 
-      if (!isNonEmptyString(senderId)) {
+      if (!isSafeIdentifier(senderId)) {
         return jsonResponse({ ok: false, error: "INVALID_SENDER" }, 400);
       }
 
