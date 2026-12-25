@@ -9,7 +9,7 @@
 import { AlertTriangle, Copy, QrCode, Share2 } from "lucide";
 import QRCode from "qrcode";
 import { buildInviteUrl, isLocalhostUrl } from "@/network";
-import { copyToClipboard, el, icon } from "../dom";
+import { copyToClipboard, el, icon, isShareAbortError } from "../dom";
 
 export interface InvitePanelIds {
   roomCode?: string;
@@ -187,8 +187,11 @@ export function createInvitePanel(options: InvitePanelOptions): InvitePanelHandl
                 url: link,
               });
               return;
-            } catch {
-              // User cancelled or share failed — fall back to copy
+            } catch (err) {
+              if (isShareAbortError(err)) {
+                return;
+              }
+              // Share failed — fall back to copy
             }
           }
           const ok = await copyToClipboard(link);
