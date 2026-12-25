@@ -859,6 +859,27 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
     dispose2();
   });
 
+  it("emits 0 /api/room requests and 0 hostTransport/PeerJS connections over a 5-minute solo session", async () => {
+    vi.useFakeTimers();
+    const hostTransportMock = vi.mocked(createHostTransport);
+    hostTransportMock.mockClear();
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+
+    const dispose = mountNamesisApp(root);
+    root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")!.click();
+
+    // Advance through a full 5-minute solo session (300,000 ms)
+    await vi.advanceTimersByTimeAsync(5 * 60 * 1000);
+
+    expect(hostTransportMock).not.toHaveBeenCalled();
+    const roomApiCalls = fetchSpy.mock.calls.filter(([input]) =>
+      String(input).includes("/api/room"),
+    );
+    expect(roomApiCalls).toHaveLength(0);
+
+    dispose();
+  });
+
   it("preserves multiplayer host lobby QR, peer badge, sticky Start bar, and hostPlays toggle without ghosts", () => {
     saveSoloNickname("סולו");
     const hostTransportMock = vi.mocked(createHostTransport);
