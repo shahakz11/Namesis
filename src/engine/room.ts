@@ -32,9 +32,7 @@ export function generateRoomCode(): string {
     return chars.join("");
   }
   for (let i = 0; i < ROOM_CODE_LENGTH; i++) {
-    chars.push(
-      ROOM_CODE_ALPHABET[Math.floor(Math.random() * ROOM_CODE_ALPHABET.length)]!,
-    );
+    chars.push(ROOM_CODE_ALPHABET[Math.floor(Math.random() * ROOM_CODE_ALPHABET.length)]!);
   }
   return chars.join("");
 }
@@ -42,10 +40,7 @@ export function generateRoomCode(): string {
 /**
  * Initializes a fresh RoomState in `"lobby"` phase with merged defaults.
  */
-export function createRoomState(
-  code: string,
-  settings: Partial<GameSettings> = {},
-): RoomState {
+export function createRoomState(code: string, settings: Partial<GameSettings> = {}): RoomState {
   const now = Date.now();
   return {
     code,
@@ -93,15 +88,12 @@ export function sanitizeRoomForPeer(
   const prunedRoundResults: Record<number, RoundResult[]> =
     currentRoundResults !== undefined ? { [room.round]: currentRoundResults } : {};
 
-  if (
-    room.phase !== "countdown" &&
-    room.phase !== "input" &&
-    room.phase !== "finalizing"
-  ) {
-    const prunedSubmissions: Record<number, Record<string, Submission>> =
-      room.submissions[room.round] !== undefined
-        ? { [room.round]: currentRoundSubs }
-        : {};
+  if (room.phase !== "countdown" && room.phase !== "input" && room.phase !== "finalizing") {
+    const prunedSubmissions: Record<number, Record<string, Submission>> = room.submissions[
+      room.round
+    ] !== undefined
+      ? { [room.round]: currentRoundSubs }
+      : {};
     return {
       ...room,
       submissions: prunedSubmissions,
@@ -171,9 +163,7 @@ export function disambiguateNickname(
  * and every such player has submitted a guess for `room.round`.
  */
 export function areAllActiveSubmitted(room: RoomState): boolean {
-  const active = Object.values(room.players).filter(
-    (p) => !p.joinedMidRound && p.connected,
-  );
+  const active = Object.values(room.players).filter((p) => !p.joinedMidRound && p.connected);
   if (active.length === 0) return false;
   const subs = room.submissions[room.round] ?? {};
   return active.every((p) => Boolean(subs[p.id]));

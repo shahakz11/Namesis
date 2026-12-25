@@ -1,16 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { sanitizeRoomForPeer } from "@/engine";
-import type {
-  HostToClientMessage,
-  PeerStatus,
-  RoomState,
-  SanitizedRoomState,
-} from "@/types";
-import {
-  DEFAULT_GAME_SETTINGS,
-  isValidClientMessage,
-  isValidHostMessage,
-} from "@/types";
+import type { HostToClientMessage, PeerStatus, RoomState, SanitizedRoomState } from "@/types";
+import { DEFAULT_GAME_SETTINGS, isValidClientMessage, isValidHostMessage } from "@/types";
 import {
   BROADCAST_CHANNEL_NAME,
   NETWORK_MODULE_READY,
@@ -633,7 +624,11 @@ describe("network module", () => {
       expect(conn1.closed).toBe(true);
       // Old socket closing during REJOIN replacement must NOT mark player disconnected
       expect(onPeerDisconnected).not.toHaveBeenCalled();
-      expect(conn2.sent[0]).toMatchObject({ type: "JOIN_ACK", playerId: "p_alice", accepted: true });
+      expect(conn2.sent[0]).toMatchObject({
+        type: "JOIN_ACK",
+        playerId: "p_alice",
+        accepted: true,
+      });
 
       // Unexpected close on active connection triggers onPeerDisconnected
       conn2.close();
@@ -1168,12 +1163,24 @@ describe("network module", () => {
       await flushMicrotasks();
 
       const now = Date.now();
-      host.broadcast(makeTestRoom({ code: "VER01", version: 5, updatedAt: now + 5000 }), sanitizeRoomForPeer);
+      host.broadcast(
+        makeTestRoom({ code: "VER01", version: 5, updatedAt: now + 5000 }),
+        sanitizeRoomForPeer,
+      );
       // Duplicate equal-version packet should be dropped
-      host.broadcast(makeTestRoom({ code: "VER01", version: 5, updatedAt: now + 5000 }), sanitizeRoomForPeer);
+      host.broadcast(
+        makeTestRoom({ code: "VER01", version: 5, updatedAt: now + 5000 }),
+        sanitizeRoomForPeer,
+      );
       // Stale older packet should be ignored
-      host.broadcast(makeTestRoom({ code: "VER01", version: 3, updatedAt: now + 1000 }), sanitizeRoomForPeer);
-      host.broadcast(makeTestRoom({ code: "VER01", version: 6, updatedAt: now + 6000 }), sanitizeRoomForPeer);
+      host.broadcast(
+        makeTestRoom({ code: "VER01", version: 3, updatedAt: now + 1000 }),
+        sanitizeRoomForPeer,
+      );
+      host.broadcast(
+        makeTestRoom({ code: "VER01", version: 6, updatedAt: now + 6000 }),
+        sanitizeRoomForPeer,
+      );
 
       expect(receivedVersions).toEqual([5, 6]);
 
@@ -1429,9 +1436,7 @@ describe("network module", () => {
       expect(detectSafeBaseUrl({ href: "https://namesis.app/play#top" })).toBe(
         "https://namesis.app/play",
       );
-      expect(detectSafeBaseUrl({ href: "https://namesis.app/#top" })).toBe(
-        "https://namesis.app/",
-      );
+      expect(detectSafeBaseUrl({ href: "https://namesis.app/#top" })).toBe("https://namesis.app/");
       expect(detectSafeBaseUrl({ href: "file:///index.html" })).toBeNull();
     });
   });

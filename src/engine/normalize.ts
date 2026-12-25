@@ -45,10 +45,7 @@ export function normalizeHebrewName(input: string): string {
  * for fuzzy database lookups, repeated-letter checks, and duplicate detection.
  */
 export function unifyFinalLetters(input: string): string {
-  return String(input ?? "").replace(
-    FINAL_LETTER_REGEX,
-    (ch) => FINAL_LETTER_MAP[ch] ?? ch,
-  );
+  return String(input ?? "").replace(FINAL_LETTER_REGEX, (ch) => FINAL_LETTER_MAP[ch] ?? ch);
 }
 
 /**

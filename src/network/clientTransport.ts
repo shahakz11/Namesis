@@ -92,28 +92,20 @@ export function createClientTransport(
   options: ClientTransportOptions = {},
 ): ClientTransport {
   const peerFactory = options.peerFactory ?? createDefaultPeer;
-  const broadcastChannelFactory =
-    options.broadcastChannelFactory ?? createDefaultBroadcastChannel;
-  const relayFetch =
-    options.relayFetch !== undefined ? options.relayFetch : createDefaultFetch();
+  const broadcastChannelFactory = options.broadcastChannelFactory ?? createDefaultBroadcastChannel;
+  const relayFetch = options.relayFetch !== undefined ? options.relayFetch : createDefaultFetch();
   const relayEndpoint = options.relayEndpoint ?? RELAY_API_ENDPOINT;
-  const relayPollIntervalMs =
-    options.relayPollIntervalMs ?? DEFAULT_RELAY_POLL_INTERVAL_MS;
-  const maxReconnectAttempts =
-    options.maxReconnectAttempts ?? MAX_CLIENT_RECONNECT_ATTEMPTS;
-  const reconnectBaseDelayMs =
-    options.reconnectBaseDelayMs ?? DEFAULT_RECONNECT_BASE_DELAY_MS;
+  const relayPollIntervalMs = options.relayPollIntervalMs ?? DEFAULT_RELAY_POLL_INTERVAL_MS;
+  const maxReconnectAttempts = options.maxReconnectAttempts ?? MAX_CLIENT_RECONNECT_ATTEMPTS;
+  const reconnectBaseDelayMs = options.reconnectBaseDelayMs ?? DEFAULT_RECONNECT_BASE_DELAY_MS;
   const maxPeerUnavailableRetries =
     options.maxPeerUnavailableRetries ?? MAX_PEER_UNAVAILABLE_RETRIES;
   const peerUnavailableRetryDelayMs =
     options.peerUnavailableRetryDelayMs ?? DEFAULT_PEER_UNAVAILABLE_RETRY_DELAY_MS;
   const connectTimeoutMs = options.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS;
-  const localProbeTimeoutMs =
-    options.localProbeTimeoutMs ?? DEFAULT_LOCAL_PROBE_TIMEOUT_MS;
-  const heartbeatIntervalMs =
-    options.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_INTERVAL_MS;
-  const heartbeatTimeoutMs =
-    options.heartbeatTimeoutMs ?? DEFAULT_HEARTBEAT_TIMEOUT_MS;
+  const localProbeTimeoutMs = options.localProbeTimeoutMs ?? DEFAULT_LOCAL_PROBE_TIMEOUT_MS;
+  const heartbeatIntervalMs = options.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_INTERVAL_MS;
+  const heartbeatTimeoutMs = options.heartbeatTimeoutMs ?? DEFAULT_HEARTBEAT_TIMEOUT_MS;
 
   let tabSenderId = createUniqueSenderId();
 
@@ -242,9 +234,7 @@ export function createClientTransport(
     if (!useRejoin) {
       return { type: "JOIN", playerId, nickname };
     }
-    return nickname
-      ? { type: "REJOIN", playerId, nickname }
-      : { type: "REJOIN", playerId };
+    return nickname ? { type: "REJOIN", playerId, nickname } : { type: "REJOIN", playerId };
   }
 
   function sendClientMessage(msg: ClientToHostMessage): boolean {
@@ -372,8 +362,7 @@ export function createClientTransport(
 
     switch (raw.type) {
       case "JOIN_ACK": {
-        const isReclaimedSeat =
-          raw.accepted && !hasJoinedOnce && raw.playerId !== playerId;
+        const isReclaimedSeat = raw.accepted && !hasJoinedOnce && raw.playerId !== playerId;
         if (raw.playerId !== playerId && !isReclaimedSeat) return;
         if (isReclaimedSeat) {
           playerId = raw.playerId;
@@ -414,10 +403,8 @@ export function createClientTransport(
       case "SYNC_ROOM": {
         if (
           raw.room.code === roomCode &&
-          ((raw.room.version < lastSyncVersion &&
-            raw.room.updatedAt < lastSyncUpdatedAt) ||
-            (raw.room.version === lastSyncVersion &&
-              raw.room.updatedAt === lastSyncUpdatedAt))
+          ((raw.room.version < lastSyncVersion && raw.room.updatedAt < lastSyncUpdatedAt) ||
+            (raw.room.version === lastSyncVersion && raw.room.updatedAt === lastSyncUpdatedAt))
         ) {
           return;
         }
@@ -616,9 +603,7 @@ export function createClientTransport(
         senderId: tabSenderId,
         clientToken: token,
         afterSeq: relayLastOutboxSeq,
-        ...(hasJoinedOnce && lastSyncVersion >= 0
-          ? { sinceVersion: lastSyncVersion }
-          : {}),
+        ...(hasJoinedOnce && lastSyncVersion >= 0 ? { sinceVersion: lastSyncVersion } : {}),
       });
 
       if (disposed || kicked || leftIntentionally || !relayMode || targetCode !== roomCode) {
@@ -759,10 +744,7 @@ export function createClientTransport(
           if (errBody?.ok === false && errBody?.error === "ROOM_NOT_FOUND") {
             connectTimer = clearTimer(connectTimer);
             setStatus("error");
-            callbacks.onError(
-              "ROOM_NOT_FOUND",
-              "החדר לא נמצא או שהמארח סגר את החדר",
-            );
+            callbacks.onError("ROOM_NOT_FOUND", "החדר לא נמצא או שהמארח סגר את החדר");
             return;
           }
         } catch {

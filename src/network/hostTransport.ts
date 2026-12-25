@@ -46,10 +46,7 @@ import {
   type PeerLike,
 } from "./protocol";
 
-export type RoomSanitizer = (
-  room: RoomState,
-  peerPlayerId: string | null,
-) => SanitizedRoomState;
+export type RoomSanitizer = (room: RoomState, peerPlayerId: string | null) => SanitizedRoomState;
 
 export interface JoinDecision {
   accepted: boolean;
@@ -104,18 +101,13 @@ export function createHostTransport(
   options: HostTransportOptions = {},
 ): HostTransport {
   const peerFactory = options.peerFactory ?? createDefaultPeer;
-  const broadcastChannelFactory =
-    options.broadcastChannelFactory ?? createDefaultBroadcastChannel;
-  const relayFetch =
-    options.relayFetch !== undefined ? options.relayFetch : createDefaultFetch();
+  const broadcastChannelFactory = options.broadcastChannelFactory ?? createDefaultBroadcastChannel;
+  const relayFetch = options.relayFetch !== undefined ? options.relayFetch : createDefaultFetch();
   const relayEndpoint = options.relayEndpoint ?? RELAY_API_ENDPOINT;
-  const relayPollIntervalMs =
-    options.relayPollIntervalMs ?? DEFAULT_RELAY_POLL_INTERVAL_MS;
+  const relayPollIntervalMs = options.relayPollIntervalMs ?? DEFAULT_RELAY_POLL_INTERVAL_MS;
   const generateCode = options.generateRoomCode ?? generateFallbackRoomCode;
-  const maxUnavailableIdRetries =
-    options.maxUnavailableIdRetries ?? MAX_UNAVAILABLE_ID_RETRIES;
-  const maxHostReconnectAttempts =
-    options.maxHostReconnectAttempts ?? MAX_HOST_RECONNECT_ATTEMPTS;
+  const maxUnavailableIdRetries = options.maxUnavailableIdRetries ?? MAX_UNAVAILABLE_ID_RETRIES;
+  const maxHostReconnectAttempts = options.maxHostReconnectAttempts ?? MAX_HOST_RECONNECT_ATTEMPTS;
   const hostReconnectBaseDelayMs =
     options.hostReconnectBaseDelayMs ?? DEFAULT_HOST_RECONNECT_BASE_DELAY_MS;
   const kickCloseDelayMs = options.kickCloseDelayMs ?? DEFAULT_KICK_CLOSE_DELAY_MS;
@@ -173,10 +165,7 @@ export function createHostTransport(
     pendingTimers.clear();
   }
 
-  function enqueuePendingPeerMessage(
-    conn: DataConnectionLike,
-    msg: HostToClientMessage,
-  ): void {
+  function enqueuePendingPeerMessage(conn: DataConnectionLike, msg: HostToClientMessage): void {
     const queue = pendingPeerMessages.get(conn) ?? [];
     // Coalesce consecutive SYNC_ROOM snapshots so a newly-opening peer gets the latest state
     if (msg.type === "SYNC_ROOM") {
@@ -545,22 +534,14 @@ export function createHostTransport(
               isRejoin = true;
             }
           }
-        } else if (
-          latestRoom &&
-          !latestRoom.players[msg.playerId] &&
-          msg.nickname
-        ) {
+        } else if (latestRoom && !latestRoom.players[msg.playerId] && msg.nickname) {
           const reclaimedId = findDisconnectedSeatByNickname(msg.nickname);
           if (reclaimedId) {
             effectivePlayerId = reclaimedId;
           }
         }
 
-        const decision = callbacks.onClientJoin(
-          effectivePlayerId,
-          msg.nickname ?? "",
-          isRejoin,
-        );
+        const decision = callbacks.onClientJoin(effectivePlayerId, msg.nickname ?? "", isRejoin);
 
         if (!decision.accepted) {
           sendReply({
@@ -619,10 +600,7 @@ export function createHostTransport(
       }
 
       case "SUBMIT_GUESS": {
-        const boundId = requireBoundPlayer(
-          msg.playerId,
-          "יש להצטרף לחדר לפני שליחת ניחוש",
-        );
+        const boundId = requireBoundPlayer(msg.playerId, "יש להצטרף לחדר לפני שליחת ניחוש");
         if (!boundId) return;
         callbacks.onClientSubmit(boundId, msg.round, msg.guess);
         return;
@@ -1010,9 +988,7 @@ export function createHostTransport(
       if (relayActive && currentCode && relayHostToken) {
         const baseRoom = sanitize(room, null);
         const isSecretPhase =
-          room.phase === "countdown" ||
-          room.phase === "input" ||
-          room.phase === "finalizing";
+          room.phase === "countdown" || room.phase === "input" || room.phase === "finalizing";
         const playerCurrentSubmissions = isSecretPhase
           ? { ...(room.submissions[room.round] ?? {}) }
           : {};

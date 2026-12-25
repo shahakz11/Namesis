@@ -217,9 +217,7 @@ export function createUniqueSenderId(): string {
 
 export function createDefaultPeer(id?: string): PeerLike {
   const isSecure =
-    typeof window !== "undefined" && window.location
-      ? window.location.protocol === "https:"
-      : true;
+    typeof window !== "undefined" && window.location ? window.location.protocol === "https:" : true;
   const peerOptions = {
     debug: 0,
     secure: isSecure,
