@@ -44,6 +44,7 @@ import {
   type HostTransport,
 } from "@/network";
 import {
+  isReservedLocalPlayerId,
   isValidRoomCode,
   sanitizeRoomCode,
   type AppRole,
@@ -989,9 +990,15 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         if (!room || role !== "host") {
           return { accepted: false, reason: "החדר אינו פעיל" };
         }
+        if (isReservedLocalPlayerId(playerId)) {
+          return { accepted: false, reason: "מזהה השחקן שמור למארח או לבוט" };
+        }
         // 1. Returning player authenticated via REJOIN: restore connected without touching joinedMidRound/score/streak
         const existing = room.players[playerId];
         if (existing) {
+          if (existing.isHost || existing.isBot) {
+            return { accepted: false, reason: "לא ניתן להתחבר למושב של מארח או בוט" };
+          }
           if (!isRejoin) {
             return { accepted: false, reason: "שחקן עם מזהה זה כבר מחובר לחדר" };
           }
@@ -1034,12 +1041,17 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         };
       },
       onClientSubmit: (playerId, targetRound, guess) => {
+        if (!room || role !== "host") return;
+        if (isReservedLocalPlayerId(playerId)) return;
+        const sender = room.players[playerId];
+        if (!sender || sender.isHost || sender.isBot) return;
         recordHostSubmission(playerId, targetRound, guess);
       },
       onClientLeave: (playerId) => {
         if (!room || role !== "host") return;
+        if (isReservedLocalPlayerId(playerId)) return;
         const leaving = room.players[playerId];
-        if (!leaving) return;
+        if (!leaving || leaving.isHost || leaving.isBot) return;
         delete room.players[playerId];
         room.submittedPlayerIds = room.submittedPlayerIds.filter((id) => id !== playerId);
         broadcastHostRoom();
@@ -1050,8 +1062,9 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       },
       onPeerDisconnected: (playerId) => {
         if (!room || role !== "host") return;
+        if (isReservedLocalPlayerId(playerId)) return;
         const p = room.players[playerId];
-        if (!p || p.isBot) return;
+        if (!p || p.isHost || p.isBot) return;
         p.connected = false;
         broadcastHostRoom();
         patchActiveRoomView();

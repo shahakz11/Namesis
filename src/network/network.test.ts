@@ -1,7 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import relayHandler, { resetMemoryStoreForTests } from "../../netlify/functions/room";
 import { sanitizeRoomForPeer } from "@/engine";
 import type { HostToClientMessage, PeerStatus, RoomState, SanitizedRoomState } from "@/types";
-import { DEFAULT_GAME_SETTINGS, isValidClientMessage, isValidHostMessage } from "@/types";
+import {
+  DEFAULT_GAME_SETTINGS,
+  isReservedLocalPlayerId,
+  isValidClientMessage,
+  isValidHostMessage,
+} from "@/types";
 import {
   BROADCAST_CHANNEL_NAME,
   NETWORK_MODULE_READY,
@@ -2026,6 +2032,339 @@ describe("network module", () => {
           reconnectToken: "a".repeat(200),
         }),
       ).toBe(false);
+    });
+
+    it("rejects reserved host_ and bot_ playerIds (case-insensitive) in isValidClientMessage", () => {
+      const reservedIds = [
+        "host_ABC12",
+        "HOST_ABC12",
+        "Host_room1",
+        "  host_ABC12  ",
+        "bot_1",
+        "BOT_alpha",
+        "Bot_123_abc",
+        " bot_99",
+      ];
+
+      for (const id of reservedIds) {
+        expect(isReservedLocalPlayerId(id)).toBe(true);
+        expect(isValidClientMessage({ type: "JOIN", playerId: id, nickname: "מתחזה" })).toBe(false);
+        expect(isValidClientMessage({ type: "REJOIN", playerId: id, nickname: "מתחזה" })).toBe(
+          false,
+        );
+        expect(
+          isValidClientMessage({ type: "SUBMIT_GUESS", playerId: id, round: 1, guess: "דוד" }),
+        ).toBe(false);
+        expect(isValidClientMessage({ type: "LEAVE", playerId: id })).toBe(false);
+        expect(isValidClientMessage({ type: "PING", playerId: id, ts: 123 })).toBe(false);
+      }
+
+      // Normal human player IDs remain valid
+      expect(isReservedLocalPlayerId("p_abc123")).toBe(false);
+      expect(isReservedLocalPlayerId("my_host_fan")).toBe(false);
+      expect(isReservedLocalPlayerId("robot_1")).toBe(false);
+      expect(isValidClientMessage({ type: "JOIN", playerId: "p_abc123", nickname: "דנה" })).toBe(
+        true,
+      );
+    });
+
+    it("blocks remote JOIN, REJOIN, SUBMIT_GUESS, and LEAVE on host and bot seats across PeerJS, BroadcastChannel, and HTTP relay", async () => {
+      resetMemoryStoreForTests();
+      const peerNet = new MockPeerNetwork();
+      const bcNet = new MockBroadcastChannelHub();
+      const relayFetch = async (input: string, init?: RequestInit): Promise<Response> => {
+        const req = new Request(`https://namesis.netlify.app${input}`, {
+          method: init?.method ?? "POST",
+          headers: init?.headers,
+          body: init?.body,
+        });
+        return relayHandler(req);
+      };
+
+      const roomCode = "GUARD";
+      const hostId = `host_${roomCode}`;
+      const botId = "bot_m1_abcd";
+      const customHostId = "p_local_host_flag";
+      const customBotId = "p_local_bot_flag";
+      const secretHostGuess = "אחיתופל";
+
+      const room = makeTestRoom({ code: roomCode, phase: "input" });
+      room.players[hostId] = {
+        id: hostId,
+        nickname: "מארח",
+        score: 0,
+        isBot: false,
+        isHost: true,
+        connected: true,
+        joinedMidRound: false,
+        streak: 0,
+        validRounds: 0,
+        firstPlaceCount: 0,
+        bestRarityCount: null,
+      };
+      room.players[botId] = {
+        id: botId,
+        nickname: "בוט-דני",
+        score: 0,
+        isBot: true,
+        isHost: false,
+        connected: true,
+        joinedMidRound: false,
+        streak: 0,
+        validRounds: 0,
+        firstPlaceCount: 0,
+        bestRarityCount: null,
+      };
+      // Non-prefixed seats marked isHost/isBot to verify hostTransport's own defense-in-depth guard
+      room.players[customHostId] = { ...room.players[hostId]!, id: customHostId };
+      room.players[customBotId] = { ...room.players[botId]!, id: customBotId };
+      room.submissions[1] = {
+        ...room.submissions[1],
+        [hostId]: {
+          playerId: hostId,
+          rawName: secretHostGuess,
+          normalizedName: secretHostGuess,
+          submittedAt: Date.now(),
+        },
+        [customHostId]: {
+          playerId: customHostId,
+          rawName: secretHostGuess,
+          normalizedName: secretHostGuess,
+          submittedAt: Date.now(),
+        },
+      };
+      room.submittedPlayerIds = [hostId, customHostId];
+
+      const onClientJoin = vi.fn<HostTransportCallbacks["onClientJoin"]>((_id, nick) => ({
+        accepted: true,
+        assignedNickname: nick,
+        room: sanitizeRoomForPeer(room, _id),
+      }));
+      const onClientSubmit = vi.fn();
+      const onClientLeave = vi.fn();
+
+      const host = createHostTransport(
+        {
+          onPeerStatusChange: vi.fn(),
+          onClientJoin,
+          onClientSubmit,
+          onClientLeave,
+          onPeerDisconnected: vi.fn(),
+        },
+        {
+          peerFactory: peerNet.createPeer,
+          broadcastChannelFactory: bcNet.create,
+          relayFetch,
+          relayPollIntervalMs: 100,
+        },
+      );
+
+      host.start(roomCode);
+      await flushMicrotasks();
+      host.broadcast(room, sanitizeRoomForPeer);
+      await flushMicrotasks();
+
+      const hostPeer = peerNet.getPeer(peerIdForRoom(roomCode))!;
+
+      // 1. PeerJS: reserved prefixes rejected with INVALID_MESSAGE; isHost/isBot non-prefixed seats rejected with JOIN_ACK(accepted: false)
+      const peerAttacker = new MockDataConnection("peer-attacker");
+      hostPeer.emit("connection", peerAttacker);
+      peerAttacker.simulateOpen();
+
+      for (const targetId of [hostId, `HOST_${roomCode}`, botId, "Bot_99"]) {
+        peerAttacker.sent.length = 0;
+        peerAttacker.simulateData({ type: "JOIN", playerId: targetId, nickname: "Hijack" });
+        peerAttacker.simulateData({ type: "REJOIN", playerId: targetId, nickname: "Hijack" });
+        peerAttacker.simulateData({
+          type: "SUBMIT_GUESS",
+          playerId: targetId,
+          round: 1,
+          guess: "דוד",
+        });
+        peerAttacker.simulateData({ type: "LEAVE", playerId: targetId });
+
+        expect(peerAttacker.sent).toHaveLength(4);
+        for (const msg of peerAttacker.sent) {
+          expect(msg).toMatchObject({ type: "ERROR", code: "INVALID_MESSAGE" });
+          expect(JSON.stringify(msg)).not.toContain(secretHostGuess);
+        }
+      }
+
+      for (const localFlagId of [customHostId, customBotId]) {
+        peerAttacker.sent.length = 0;
+        peerAttacker.simulateData({ type: "JOIN", playerId: localFlagId, nickname: "Hijack" });
+        peerAttacker.simulateData({ type: "REJOIN", playerId: localFlagId, nickname: "Hijack" });
+        peerAttacker.simulateData({
+          type: "SUBMIT_GUESS",
+          playerId: localFlagId,
+          round: 1,
+          guess: "דוד",
+        });
+        peerAttacker.simulateData({ type: "LEAVE", playerId: localFlagId });
+
+        expect(peerAttacker.sent[0]).toMatchObject({
+          type: "JOIN_ACK",
+          playerId: localFlagId,
+          accepted: false,
+        });
+        expect(peerAttacker.sent[1]).toMatchObject({
+          type: "JOIN_ACK",
+          playerId: localFlagId,
+          accepted: false,
+        });
+        expect(peerAttacker.sent[2]).toMatchObject({ type: "ERROR", code: "UNAUTHORIZED" });
+        expect(peerAttacker.sent[3]).toMatchObject({ type: "ERROR", code: "UNAUTHORIZED" });
+        expect(JSON.stringify(peerAttacker.sent)).not.toContain(secretHostGuess);
+      }
+
+      // 2. BroadcastChannel: reserved prefixes dropped at envelope validation; isHost/isBot seats rejected with JOIN_ACK(accepted: false)
+      const bcAttacker = bcNet.create(BROADCAST_CHANNEL_NAME);
+      const bcReceived: unknown[] = [];
+      bcAttacker.onmessage = (ev) => bcReceived.push(ev.data);
+
+      for (const targetId of [hostId, botId]) {
+        bcAttacker.postMessage({
+          channel: BROADCAST_CHANNEL_NAME,
+          roomCode,
+          direction: "c2h",
+          senderId: "bc_attacker_reserved",
+          payload: { type: "JOIN", playerId: targetId, nickname: "Hijack" },
+        });
+        bcAttacker.postMessage({
+          channel: BROADCAST_CHANNEL_NAME,
+          roomCode,
+          direction: "c2h",
+          senderId: "bc_attacker_reserved",
+          payload: { type: "REJOIN", playerId: targetId, nickname: "Hijack" },
+        });
+        bcAttacker.postMessage({
+          channel: BROADCAST_CHANNEL_NAME,
+          roomCode,
+          direction: "c2h",
+          senderId: "bc_attacker_reserved",
+          payload: { type: "SUBMIT_GUESS", playerId: targetId, round: 1, guess: "דוד" },
+        });
+        bcAttacker.postMessage({
+          channel: BROADCAST_CHANNEL_NAME,
+          roomCode,
+          direction: "c2h",
+          senderId: "bc_attacker_reserved",
+          payload: { type: "LEAVE", playerId: targetId },
+        });
+      }
+      expect(bcReceived).toHaveLength(0);
+
+      bcAttacker.postMessage({
+        channel: BROADCAST_CHANNEL_NAME,
+        roomCode,
+        direction: "c2h",
+        senderId: "bc_attacker_flag",
+        payload: { type: "JOIN", playerId: customHostId, nickname: "Hijack" },
+      });
+      expect(bcReceived).toHaveLength(1);
+      expect(bcReceived[0]).toMatchObject({
+        direction: "h2c",
+        targetId: "bc_attacker_flag",
+        payload: { type: "JOIN_ACK", playerId: customHostId, accepted: false },
+      });
+      expect(JSON.stringify(bcReceived)).not.toContain(secretHostGuess);
+
+      // 3. HTTP relay: reserved prefixes and isHost/isBot seats rejected and never leak secret guess
+      const postRelay = async (body: Record<string, unknown>) => {
+        const res = await relayFetch("/api/room", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        });
+        return (await res.json()) as Record<string, unknown>;
+      };
+
+      const relayCases: Array<{
+        senderId: string;
+        targetId: string;
+        expectType: "ERROR" | "JOIN_ACK";
+      }> = [
+        { senderId: "relay_atk_host", targetId: hostId, expectType: "ERROR" },
+        { senderId: "relay_atk_bot", targetId: botId, expectType: "ERROR" },
+        { senderId: "relay_atk_flag", targetId: customHostId, expectType: "JOIN_ACK" },
+      ];
+
+      for (const tc of relayCases) {
+        let clientToken: string | undefined;
+        let lastSeq = 0;
+        const payloads: Array<{
+          payload: Record<string, unknown>;
+          expectKind: "ERROR" | "JOIN_ACK" | "UNAUTHORIZED";
+        }> = [
+          {
+            payload: { type: "JOIN", playerId: tc.targetId, nickname: "Hijack" },
+            expectKind: tc.expectType,
+          },
+          {
+            payload: { type: "REJOIN", playerId: tc.targetId, nickname: "Hijack" },
+            expectKind: tc.expectType,
+          },
+          {
+            payload: { type: "SUBMIT_GUESS", playerId: tc.targetId, round: 1, guess: "דוד" },
+            expectKind: tc.expectType === "ERROR" ? "ERROR" : "UNAUTHORIZED",
+          },
+          {
+            payload: { type: "LEAVE", playerId: tc.targetId },
+            expectKind: tc.expectType === "ERROR" ? "ERROR" : "UNAUTHORIZED",
+          },
+        ];
+
+        for (const step of payloads) {
+          const sent = await postRelay({
+            action: "client_send",
+            code: roomCode,
+            senderId: tc.senderId,
+            ...(clientToken ? { clientToken } : {}),
+            payload: step.payload,
+          });
+          if (!clientToken) {
+            clientToken = sent["clientToken"] as string;
+          }
+
+          await vi.advanceTimersByTimeAsync(150);
+          for (let i = 0; i < 30; i += 1) {
+            await Promise.resolve();
+          }
+
+          const polled = await postRelay({
+            action: "client_poll",
+            code: roomCode,
+            senderId: tc.senderId,
+            clientToken,
+            afterSeq: lastSeq,
+          });
+          const msgs =
+            (polled["messages"] as Array<{ seq: number; payload: HostToClientMessage }>) ?? [];
+          expect(msgs.length).toBeGreaterThanOrEqual(1);
+          lastSeq = msgs[msgs.length - 1]!.seq;
+          if (step.expectKind === "ERROR") {
+            expect(msgs[0]!.payload).toMatchObject({ type: "ERROR", code: "INVALID_MESSAGE" });
+          } else if (step.expectKind === "UNAUTHORIZED") {
+            expect(msgs[0]!.payload).toMatchObject({ type: "ERROR", code: "UNAUTHORIZED" });
+          } else {
+            expect(msgs[0]!.payload).toMatchObject({
+              type: "JOIN_ACK",
+              playerId: tc.targetId,
+              accepted: false,
+            });
+          }
+          expect(JSON.stringify(polled)).not.toContain(secretHostGuess);
+        }
+      }
+
+      // Host callbacks were NEVER invoked for any attack across any transport
+      expect(onClientJoin).not.toHaveBeenCalled();
+      expect(onClientSubmit).not.toHaveBeenCalled();
+      expect(onClientLeave).not.toHaveBeenCalled();
+
+      bcAttacker.close();
+      host.dispose();
+      resetMemoryStoreForTests();
     });
   });
 });
