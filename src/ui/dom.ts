@@ -113,7 +113,8 @@ export function setFieldError(
 
   if (hasError) {
     input.setAttribute("aria-invalid", "true");
-    const nextTokens = id && !existingTokens.includes(id) ? [...existingTokens, id] : existingTokens;
+    const nextTokens =
+      id && !existingTokens.includes(id) ? [...existingTokens, id] : existingTokens;
     if (nextTokens.length > 0) {
       input.setAttribute("aria-describedby", nextTokens.join(" "));
     }

@@ -39,6 +39,11 @@
   [hidden] {
     display: none !important;
   }
+
+  dialog.namesis-dialog {
+    margin: auto;
+    color: #f8fafc;
+  }
 }
 
 /* Subtle animated party aurora layer */
@@ -254,8 +259,8 @@
   border: 1px solid rgba(251, 146, 60, 0.35);
 }
 
-/* Modal backdrop */
-.modal-backdrop {
+/* Native modal dialog backdrop */
+dialog::backdrop {
   background: rgba(2, 6, 23, 0.78);
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
