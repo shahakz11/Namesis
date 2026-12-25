@@ -22,6 +22,7 @@ import {
 import type { Player, RoomState, RoundResult } from "@/types";
 import {
   buildNameInsightsBody,
+  createCountdownScreen,
   createHomeScreen,
   createHostReconnectingOverlay,
   createInputScreen,
@@ -3278,7 +3279,7 @@ describe("WCAG 2.2 AA & Hebrew ARIA Remediation", () => {
     const dispose = mountNamesisApp(root);
 
     const topNav = root.querySelector<HTMLElement>("nav")!;
-    const screenMount = root.querySelector<HTMLElement>("#screen-mount")!;
+    const screenMount = root.querySelector<HTMLElement>("#main-content")!;
     const toastBanner = root.querySelector<HTMLElement>("#toast-banner")!;
     const helpBtn = root.querySelector<HTMLButtonElement>("#btn-how-to-play")!;
 
@@ -3382,7 +3383,7 @@ describe("WCAG 2.2 AA & Hebrew ARIA Remediation", () => {
     const dispose = mountNamesisApp(root);
 
     const topNav = root.querySelector<HTMLElement>("nav")!;
-    const screenMount = root.querySelector<HTMLElement>("#screen-mount")!;
+    const screenMount = root.querySelector<HTMLElement>("#main-content")!;
     const toastBanner = root.querySelector<HTMLElement>("#toast-banner")!;
     const modalRoot = root.querySelector<HTMLElement>("#modal-root")!;
     const triggerBtn = root.querySelector<HTMLButtonElement>("#btn-create-room")!;
@@ -3624,6 +3625,192 @@ describe("copyToClipboard", () => {
     const ok = await copyToClipboard("");
     expect(ok).toBe(false);
     expect(writeText).not.toHaveBeenCalled();
+  });
+});
+
+describe("Accessibility: Skip Link, Semantic h1 Headings & Route-Change Focus", () => {
+  let root: HTMLElement;
+  let unmount: (() => void) | null = null;
+
+  beforeEach(() => {
+    window.history.replaceState({}, "", "/");
+    localStorage.clear();
+    sessionStorage.clear();
+    root = document.createElement("div");
+    document.body.appendChild(root);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    unmount?.();
+    unmount = null;
+    root.remove();
+    window.history.replaceState({}, "", "/");
+    localStorage.clear();
+    sessionStorage.clear();
+  });
+
+  it("renders skip-to-main link before top nav targeting unique <main id='main-content' tabindex='-1'>", () => {
+    unmount = mountNamesisApp(root);
+
+    const skipLink = root.querySelector<HTMLAnchorElement>("#skip-to-main");
+    const topNav = root.querySelector<HTMLElement>('nav[aria-label="סרגל ניווט עליון"]');
+    const mainEl = root.querySelector<HTMLElement>("#main-content");
+
+    expect(skipLink).not.toBeNull();
+    expect(skipLink?.textContent).toBe("דלג לתוכן הראשי");
+    expect(skipLink?.getAttribute("href")).toBe("#main-content");
+    expect(skipLink?.className).toContain("sr-only");
+    expect(skipLink?.className).toContain("focus:not-sr-only");
+
+    expect(topNav).not.toBeNull();
+    expect(mainEl?.tagName).toBe("MAIN");
+    expect(mainEl?.getAttribute("tabindex")).toBe("-1");
+    expect(root.querySelectorAll("main")).toHaveLength(1);
+
+    // Skip link appears before topNav in DOM order
+    expect(skipLink!.compareDocumentPosition(topNav!) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(
+      0,
+    );
+
+    // Initial mount on Home (non-deep-linked) does not steal focus past the skip link
+    expect(document.activeElement).not.toBe(mainEl);
+
+    // Activating the skip link moves focus directly to #main-content
+    skipLink!.click();
+    expect(document.activeElement).toBe(mainEl);
+  });
+
+  it("renders exactly one <h1> on Lobby (party & solo), Countdown, and Input screens with <h2> section headings", () => {
+    const partyRoom = createRoomState("A11Y1", { hostPlays: false });
+    partyRoom.players["p1"] = makePlayer({ id: "p1", nickname: "אלון" });
+
+    const partyLobby = createLobbyScreen(
+      partyRoom,
+      "host",
+      null,
+      "ready",
+      "https://namesis.app",
+      "מארח",
+      {
+        onUpdateSettings: vi.fn(),
+        onToggleHostPlays: vi.fn(),
+        onHostNicknameChange: vi.fn(),
+        onAddBot: vi.fn(),
+        onKickPlayer: vi.fn(),
+        onStartGame: vi.fn(),
+        onNotify: vi.fn(),
+      },
+      { soloMode: false },
+    );
+    expect(partyLobby.element.tagName).toBe("DIV");
+    expect(partyLobby.element.querySelectorAll("h1")).toHaveLength(1);
+    expect(partyLobby.element.querySelectorAll("h2").length).toBeGreaterThanOrEqual(2);
+    partyLobby.dispose();
+
+    const soloLobby = createLobbyScreen(
+      partyRoom,
+      "host",
+      "host-1",
+      "ready",
+      "https://namesis.app",
+      "שחקן",
+      {
+        onUpdateSettings: vi.fn(),
+        onToggleHostPlays: vi.fn(),
+        onHostNicknameChange: vi.fn(),
+        onAddBot: vi.fn(),
+        onKickPlayer: vi.fn(),
+        onStartGame: vi.fn(),
+        onNotify: vi.fn(),
+      },
+      { soloMode: true },
+    );
+    expect(soloLobby.element.tagName).toBe("DIV");
+    expect(soloLobby.element.querySelectorAll("h1")).toHaveLength(1);
+    expect(soloLobby.element.querySelectorAll("h2")).toHaveLength(1);
+    soloLobby.dispose();
+
+    partyRoom.phase = "countdown";
+    const countdown = createCountdownScreen(partyRoom, 3);
+    expect(countdown.element.tagName).toBe("DIV");
+    expect(countdown.element.querySelectorAll("h1")).toHaveLength(1);
+    expect(countdown.element.querySelectorAll("h2")).toHaveLength(0);
+
+    partyRoom.phase = "input";
+    const input = createInputScreen(partyRoom, "host", null, {
+      onSubmitGuess: vi.fn(),
+      onFinishRoundEarly: vi.fn(),
+      onKickPlayer: vi.fn(),
+    });
+    expect(input.element.tagName).toBe("DIV");
+    expect(input.element.querySelectorAll("h1")).toHaveLength(1);
+    expect(input.element.querySelectorAll("h2")).toHaveLength(1);
+  });
+
+  it("moves focus to the mounted view <h1> on route transitions and preserves focus on in-place patches and M shortcut", async () => {
+    vi.useFakeTimers();
+    unmount = mountNamesisApp(root);
+
+    // 1. Home -> Party Lobby (host spectating: hostPlays = false)
+    const createRoomBtn = root.querySelector<HTMLButtonElement>("#btn-create-room")!;
+    createRoomBtn.click();
+
+    expect(root.querySelectorAll("main")).toHaveLength(1);
+    const lobbyH1 = root.querySelector<HTMLElement>("#main-content h1")!;
+    expect(lobbyH1).not.toBeNull();
+    expect(lobbyH1.getAttribute("tabindex")).toBe("-1");
+    expect(document.activeElement).toBe(lobbyH1);
+
+    // M mute shortcut still works when h1 is focused
+    const muteBtn = root.querySelector<HTMLButtonElement>("#btn-mute")!;
+    const initialPressed = muteBtn.getAttribute("aria-pressed");
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "m", bubbles: true }));
+    expect(muteBtn.getAttribute("aria-pressed")).not.toBe(initialPressed);
+
+    // In-place Lobby patch preserves user's focus on a button
+    const add3BotsBtn = root.querySelector<HTMLButtonElement>("#btn-add-3-bots")!;
+    add3BotsBtn.focus();
+    add3BotsBtn.click();
+    expect(document.activeElement).toBe(add3BotsBtn);
+
+    // 2. Lobby -> Countdown
+    const startBtn = root.querySelector<HTMLButtonElement>("#btn-start-game")!;
+    startBtn.click();
+
+    const countdownH1 = root.querySelector<HTMLElement>("#main-content h1")!;
+    expect(countdownH1).not.toBeNull();
+    expect(countdownH1.getAttribute("tabindex")).toBe("-1");
+    expect(document.activeElement).toBe(countdownH1);
+
+    // 3. Countdown -> Input (spectating host: #inp-guess is absent, focus lands on h1, NOT document.body)
+    await vi.advanceTimersByTimeAsync(3500);
+    expect(root.querySelector("#inp-guess")).toBeNull();
+    const inputH1 = root.querySelector<HTMLElement>("#main-content h1")!;
+    expect(inputH1).not.toBeNull();
+    expect(inputH1.getAttribute("tabindex")).toBe("-1");
+    expect(document.activeElement).toBe(inputH1);
+    expect(document.activeElement).not.toBe(document.body);
+
+    // 4. Input -> Results (advance through round timer + finalizing delay)
+    await vi.advanceTimersByTimeAsync(35_000);
+    const resultsH1 = root.querySelector<HTMLElement>("#main-content h1")!;
+    expect(resultsH1).not.toBeNull();
+    expect(resultsH1.textContent).toBe("חשיפת הנדירות");
+    expect(resultsH1.getAttribute("tabindex")).toBe("-1");
+    expect(document.activeElement).toBe(resultsH1);
+
+    // 5. Return to Home via Exit confirm modal -> Home h1 receives focus
+    const backBtn = root.querySelector<HTMLButtonElement>("#btn-exit-room")!;
+    backBtn.click();
+    const confirmExitBtn = root.querySelector<HTMLButtonElement>("#btn-confirm-exit")!;
+    confirmExitBtn.click();
+
+    const homeH1 = root.querySelector<HTMLElement>("#main-content h1")!;
+    expect(homeH1).not.toBeNull();
+    expect(homeH1.textContent).toBe("Namesis");
+    expect(homeH1.getAttribute("tabindex")).toBe("-1");
+    expect(document.activeElement).toBe(homeH1);
   });
 });
 
