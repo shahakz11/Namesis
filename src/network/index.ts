@@ -30,6 +30,7 @@ export {
   DEFAULT_RELAY_POLL_INTERVAL_MS,
   DEFAULT_SESSION_TTL_MS,
   type FetchLike,
+  HOST_SESSION_STORAGE_KEY,
   PEER_ID_PREFIX,
   type PeerErrorLike,
   type PeerFactory,
@@ -40,10 +41,14 @@ export {
   SOLO_NICKNAME_STORAGE_KEY,
 } from "./protocol";
 export {
+  clearHostSession,
   clearPlayerSession,
+  loadHostSession,
   loadPlayerSession,
   loadSoloNickname,
+  type SavedHostSession,
   type SavedPlayerSession,
+  saveHostSession,
   savePlayerSession,
   saveSoloNickname,
 } from "./storage";

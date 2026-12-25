@@ -19,6 +19,7 @@ npm run format:check
 npm run check
 npm test
 npm run build
+npm run build:deploy
 ```
 
 Command details:
@@ -29,7 +30,8 @@ Command details:
 - `npm run format:check` — verifies Biome formatting (`biome format .`). Use `npm run format` to auto-format.
 - `npm run check` — runs unified Biome linting, formatting, and import-order checks (`biome check .`).
 - `npm test` — runs the Vitest unit test suite (`vitest run`).
-- `npm run build` — runs `tsc --noEmit && vite build` (also used by Netlify deployments in `netlify.toml`).
+- `npm run build` — runs `tsc --noEmit && vite build` for fast local bundling and preview workflows.
+- `npm run build:deploy` — runs `npm test && npm run build` (the test-gated deployment command configured in `netlify.toml` and `vercel.json`).
 
 Both `npm run typecheck` and `npm run build` typecheck `src`, `netlify`, and `vite.config.ts` with `tsc --noEmit`. All commands must exit with status `0`.
 
