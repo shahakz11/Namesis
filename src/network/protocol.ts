@@ -2,7 +2,6 @@
  * Wire protocol constants, PeerJS structural adapters, and BroadcastChannel envelope helpers.
  */
 
-import Peer from "peerjs";
 import type { ClientToHostMessage, HostToClientMessage } from "@/types";
 import {
   isSafeIdentifier,
@@ -117,7 +116,7 @@ export interface PeerLike {
   on(event: "error", cb: (err: PeerErrorLike) => void): unknown;
 }
 
-export type PeerFactory = (id?: string) => PeerLike;
+export type PeerFactory = (id?: string) => PeerLike | Promise<PeerLike>;
 
 export interface BroadcastChannelMessageEventLike {
   data: unknown;
@@ -212,7 +211,8 @@ export function createUniqueSenderId(): string {
   return `tab_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
 }
 
-export function createDefaultPeer(id?: string): PeerLike {
+export async function createDefaultPeer(id?: string): Promise<PeerLike> {
+  const { default: Peer } = await import("peerjs");
   const isSecure =
     typeof window !== "undefined" && window.location ? window.location.protocol === "https:" : true;
   const peerOptions = {

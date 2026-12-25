@@ -4,8 +4,8 @@
  */
 
 import {
-  getOwnRecordValue,
   type ConstraintId,
+  getOwnRecordValue,
   type LookupSource,
   type MostConsistentRecord,
   type Player,
