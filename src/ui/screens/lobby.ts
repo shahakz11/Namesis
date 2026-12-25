@@ -887,7 +887,7 @@ export function createLobbyScreen(
       : null;
 
     main = el(
-      "main",
+      "div",
       {
         className:
           "relative z-10 flex-1 w-full max-w-lg mx-auto px-4 pt-1 pb-28 flex flex-col gap-2.5",
@@ -898,6 +898,11 @@ export function createLobbyScreen(
       stickyStartBar,
     );
   } else {
+    const lobbyHeading = el("h1", {
+      className: "lg:col-span-12 text-xl sm:text-2xl font-black text-white tracking-tight",
+      text: "לובי המשחק",
+    });
+
     const playersCard = el(
       "section",
       { className: "glass-card rounded-3xl p-5 space-y-3.5" },
@@ -914,10 +919,11 @@ export function createLobbyScreen(
     const rightColumn = el("div", { className: "space-y-5" }, playersCard, settingsCard);
 
     main = el(
-      "main",
+      "div",
       {
         className: `relative z-10 flex-1 w-full max-w-5xl mx-auto px-4 pt-2 ${isHost ? "pb-28" : "pb-10"} grid grid-cols-1 lg:grid-cols-12 gap-5 items-start`,
       },
+      lobbyHeading,
       el("div", { className: "lg:col-span-5" }, inviteCard),
       el("div", { className: "lg:col-span-7" }, rightColumn),
       stickyStartBar,
