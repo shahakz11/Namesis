@@ -422,9 +422,12 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
     expect(root.querySelector("#submitted-counter")?.textContent).toContain("1 מתוך 2");
   });
 
-  it("shows NO live typing valid/exists feedback pill on #inp-guess and only validates basic Hebrew syntax on submit", () => {
+  it("validates live input spoiler-free, blocks deterministic constraint mismatches, keeps unisex deferred, and preserves focus", () => {
+    const dbFactoryMock = vi.mocked(createNameDatabase);
+    dbFactoryMock.mockClear();
+
     const onSubmitGuess = vi.fn();
-    const room = createRoomState("NOLIV", { hostPlays: true, roundDurationSec: 30 });
+    const room = createRoomState("LIVEC", { hostPlays: true, roundDurationSec: 30 });
     room.phase = "input";
     room.constraint = "starts_alef";
     room.roundRemainingMs = 30000;
@@ -437,48 +440,94 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
     });
     root.appendChild(inputView.element);
 
-    // No live validation pill exists in DOM
-    expect(root.querySelector("#live-validation-pill")).toBeNull();
-    expect(root.textContent).not.toContain("עומד באילוץ");
-    expect(root.textContent).not.toContain("שם תקין");
-
     const inputEl = root.querySelector<HTMLInputElement>("#inp-guess")!;
+    const liveFeedbackEl = root.querySelector<HTMLElement>("#live-constraint-feedback")!;
+    const submitErrorEl = root.querySelector<HTMLElement>("#submit-error-msg")!;
     const submitBtn = root.querySelector<HTMLButtonElement>("#btn-submit-guess")!;
     const form = submitBtn.closest("form")!;
 
-    // Typing a valid or invalid name produces ZERO live feedback badges
-    for (const sample of ["אברהם", "דוד", "שםלאקיים", "David"]) {
-      inputEl.value = sample;
+    expect(liveFeedbackEl).not.toBeNull();
+    expect(liveFeedbackEl.getAttribute("aria-live")).toBe("polite");
+    expect(liveFeedbackEl.hidden).toBe(true);
+
+    // Focus input and verify focus + element identity survive all live feedback transitions
+    inputEl.focus();
+    expect(document.activeElement).toBe(inputEl);
+
+    // 1a. Empty & single-letter input keep live feedback hidden (no aggressive error mid-typing)
+    for (const quietSample of ["", "   ", "א"]) {
+      inputEl.value = quietSample;
       inputEl.dispatchEvent(new Event("input", { bubbles: true }));
-      expect(root.querySelector("#live-validation-pill")).toBeNull();
-      expect(root.textContent).not.toContain("עומד באילוץ");
-      expect(root.textContent).not.toContain("שם תקין");
-      const errEl = root.querySelector<HTMLElement>("#submit-error-msg");
-      expect(errEl?.hidden).toBe(true);
+      expect(liveFeedbackEl.hidden).toBe(true);
+      expect(root.querySelector("#inp-guess")).toBe(inputEl);
+      expect(document.activeElement).toBe(inputEl);
     }
 
-    // Submitting empty string shows simple submit-time error
-    inputEl.value = "   ";
-    form.dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
-    expect(onSubmitGuess).not.toHaveBeenCalled();
-    expect(root.querySelector<HTMLElement>("#submit-error-msg")?.hidden).toBe(false);
-
-    // Submitting non-Hebrew characters shows simple submit-time error
+    // 1b. Non-Hebrew characters show live error feedback without losing focus
     inputEl.value = "David123";
-    form.dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
-    expect(onSubmitGuess).not.toHaveBeenCalled();
-    expect(root.querySelector<HTMLElement>("#submit-error-msg")?.textContent).toContain(
-      "אותיות בעברית בלבד",
-    );
+    inputEl.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(liveFeedbackEl.hidden).toBe(false);
+    expect(liveFeedbackEl.textContent).toContain("אותיות בעברית בלבד");
+    expect(document.activeElement).toBe(inputEl);
 
-    // Editing clears the submit-time error without showing any live valid badge
+    // 1c. Deterministic constraint mismatch shows Hebrew warning live, blocks submit, and keeps #inp-guess active
     inputEl.value = "דוד";
     inputEl.dispatchEvent(new Event("input", { bubbles: true }));
-    expect(root.querySelector<HTMLElement>("#submit-error-msg")?.hidden).toBe(true);
+    expect(liveFeedbackEl.hidden).toBe(false);
+    expect(liveFeedbackEl.textContent).toContain("השם חייב להתחיל באות א");
+    expect(document.activeElement).toBe(inputEl);
 
-    // Submitting a Hebrew name (even if it does not match starts_alef) is allowed client-side (zero spoiler!)
     form.dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
-    expect(onSubmitGuess).toHaveBeenCalledWith("דוד");
+    expect(onSubmitGuess).not.toHaveBeenCalled();
+    expect(submitErrorEl.hidden).toBe(false);
+    expect(submitErrorEl.textContent).toContain("השם חייב להתחיל באות א");
+    expect(liveFeedbackEl.hidden).toBe(true);
+    expect(root.querySelector<HTMLInputElement>("#inp-guess")).toBe(inputEl);
+    expect(inputEl.disabled).toBe(false);
+
+    // 2. Valid deterministic input clears warnings, shows NO valid/exists spoiler message, and submits cleanly
+    inputEl.value = "אבגדהוז";
+    inputEl.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(submitErrorEl.hidden).toBe(true);
+    expect(liveFeedbackEl.hidden).toBe(true);
+    expect(root.textContent).not.toContain("עומד באילוץ");
+    expect(root.textContent).not.toContain("שם תקין");
+    expect(document.activeElement).toBe(inputEl);
+
+    form.dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
+    expect(onSubmitGuess).toHaveBeenCalledWith("אבגדהוז");
+    expect(root.querySelector("#inp-guess")).toBeNull();
+
+    // 3. Unisex constraint stays deferred: no live warning/spoiler, submits cleanly without touching NAMES_DB
+    const onSubmitUnisex = vi.fn();
+    const unisexRoom = createRoomState("UNISX", { hostPlays: true, roundDurationSec: 30 });
+    unisexRoom.phase = "input";
+    unisexRoom.constraint = "unisex";
+    unisexRoom.roundRemainingMs = 30000;
+    unisexRoom.players["p1"] = makePlayer({ id: "p1", nickname: "אני", isHost: true });
+
+    root.replaceChildren();
+    const unisexView = createInputScreen(unisexRoom, "host", "p1", {
+      onSubmitGuess: onSubmitUnisex,
+      onFinishRoundEarly: vi.fn(),
+      onKickPlayer: vi.fn(),
+    });
+    root.appendChild(unisexView.element);
+
+    const unisexInput = root.querySelector<HTMLInputElement>("#inp-guess")!;
+    const unisexFeedback = root.querySelector<HTMLElement>("#live-constraint-feedback")!;
+    const unisexForm = root.querySelector<HTMLButtonElement>("#btn-submit-guess")!.closest("form")!;
+
+    unisexInput.focus();
+    unisexInput.value = "דוד";
+    unisexInput.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(unisexFeedback.hidden).toBe(true);
+    expect(unisexFeedback.textContent).toBe("");
+    expect(document.activeElement).toBe(unisexInput);
+
+    unisexForm.dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
+    expect(onSubmitUnisex).toHaveBeenCalledWith("דוד");
+    expect(dbFactoryMock).not.toHaveBeenCalled();
   });
 
   it("hides constraint mode in both Host and Player lobby views and renders dynamic CBS DB count on Home", () => {
