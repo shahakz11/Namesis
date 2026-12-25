@@ -310,14 +310,14 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     id: "btn-mute",
     className:
       "min-h-[44px] min-w-[44px] rounded-xl glass-pill hover:bg-slate-800/90 text-slate-100 inline-flex items-center justify-center shrink-0 transition",
-    attrs: { type: "button" },
+    attrs: { type: "button", "aria-keyshortcuts": "m צ" },
   });
 
   const syncMuteButton = (): void => {
     const muted = sound.isMuted();
     muteBtn.setAttribute("aria-pressed", String(muted));
     muteBtn.setAttribute("aria-label", muted ? "הפעלת צלילים" : "השתקת צלילים");
-    muteBtn.setAttribute("title", muted ? "הפעל צלילים (M)" : "השתק צלילים (M)");
+    muteBtn.setAttribute("title", muted ? "הפעל צלילים (M / צ)" : "השתק צלילים (M / צ)");
     muteBtn.replaceChildren(
       icon(muted ? VolumeX : Volume2, muted ? "w-5 h-5 text-rose-300" : "w-5 h-5 text-emerald-300"),
     );
