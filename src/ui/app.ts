@@ -11,7 +11,7 @@
 
 import { ArrowRight, HelpCircle, QrCode, Volume2, VolumeX } from "lucide";
 import { createSoundController } from "@/audio";
-import { NAMES_DB_COUNT } from "@/data/namesDb";
+import { getLoadedNamesDb, loadNamesDb, NAMES_DB_COUNT } from "@/data/namesMeta";
 import {
   areAllActiveSubmitted,
   computeBotDelayMs,
@@ -21,57 +21,57 @@ import {
   createRoomState,
   disambiguateNickname,
   generateRoomCode,
+  type NameDatabase,
   normalizeHebrewName,
   pickBotGuess,
   rankLeaderboard,
   sanitizeRoomForPeer,
   scoreRound,
   selectNextConstraint,
-  type NameDatabase,
 } from "@/engine";
 import {
   buildInviteUrl,
+  type ClientReconnectState,
+  type ClientTransport,
   clearHostSession,
   clearPlayerSession,
   createClientTransport,
   createHostTransport,
   detectSafeBaseUrl,
   extractRoomCodeFromUrl,
+  type HostTransport,
   loadHostSession,
   loadPlayerSession,
   loadSoloNickname,
+  type SavedHostSession,
   saveHostSession,
   savePlayerSession,
   saveSoloNickname,
-  type ClientReconnectState,
-  type ClientTransport,
-  type HostTransport,
-  type SavedHostSession,
 } from "@/network";
 import {
-  MAX_PLAYERS_PER_ROOM,
-  isValidRoomCode,
-  sanitizeRoomCode,
   type AppRole,
   type AppScreen,
   type AudioCue,
   type GameSettings,
+  isValidRoomCode,
+  MAX_PLAYERS_PER_ROOM,
   type PeerStatus,
   type Player,
   type RoomState,
   type RoundPhase,
   type RoundResult,
+  sanitizeRoomCode,
 } from "@/types";
 import { el, icon } from "./dom";
 import {
   createHostReconnectingOverlay,
+  type HostReconnectOverlayHandle,
+  type ModalHandle,
   openExitConfirmModal,
   openHowToPlayModal,
   openRoomInviteModal,
-  type HostReconnectOverlayHandle,
-  type ModalHandle,
 } from "./modals";
-import { createCountdownScreen, type CountdownView } from "./screens/countdown";
+import { type CountdownView, createCountdownScreen } from "./screens/countdown";
 import { createHomeScreen, type HomeJoinErrorField, type HomeScreenView } from "./screens/home";
 import { createInputScreen, type InputView } from "./screens/input";
 import { createLobbyScreen, type LobbyView } from "./screens/lobby";
@@ -123,11 +123,35 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   root.replaceChildren();
 
   let db: NameDatabase | null = null;
-  const getDb = (): NameDatabase => {
-    if (!db) {
-      db = createNameDatabase();
+  let dbPromise: Promise<NameDatabase> | null = null;
+  const getSyncDb = (): NameDatabase | null => {
+    if (db) {
+      return db;
     }
-    return db;
+    const loadedRaw = getLoadedNamesDb();
+    if (loadedRaw) {
+      db = createNameDatabase(loadedRaw);
+      return db;
+    }
+    return null;
+  };
+  const ensureDb = async (): Promise<NameDatabase> => {
+    const syncDb = getSyncDb();
+    if (syncDb) {
+      return syncDb;
+    }
+    if (!dbPromise) {
+      dbPromise = loadNamesDb()
+        .then((rawDb) => {
+          db = createNameDatabase(rawDb);
+          return db;
+        })
+        .catch((err) => {
+          dbPromise = null;
+          throw err;
+        });
+    }
+    return dbPromise;
   };
   const sound = createSoundController();
 
@@ -152,7 +176,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   const savedSession = loadPlayerSession();
   let initialRoomCode =
     urlRoomCode || (savedSession ? sanitizeRoomCode(savedSession.roomCode) : "");
-  let initialNickname = savedSession?.nickname ?? "";
+  const initialNickname = savedSession?.nickname ?? "";
   let isDeepLinked = Boolean(urlRoomCode);
 
   // Transports & timers
@@ -657,6 +681,9 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     broadcastHostRoom();
     syncScreenView();
     startSyncedPhaseTimer("countdown", countdownMs, countdownMs, token);
+    void ensureDb().catch(() => {
+      // Retry lazily on bot selection or round scoring if preload fails
+    });
   };
 
   const areAllActiveHumansSubmitted = (targetRoom: RoomState): boolean => {
@@ -683,41 +710,76 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     const bots = Object.values(room.players).filter(
       (p) => p.isBot && !p.joinedMidRound && !existingRoundSubs[p.id],
     );
-    const alreadyPicked = new Set<string>(
-      Object.values(existingRoundSubs).map((s) => s.normalizedName),
-    );
+    if (bots.length === 0) return;
     const effectiveDurationSec = overrideDurationSec ?? room.settings.roundDurationSec;
 
-    bots.forEach((bot, idx) => {
-      if (!room) return;
-      const guess = pickBotGuess(
-        room.constraint,
-        bot.botDifficulty ?? room.settings.botDifficulty,
-        getDb(),
-        alreadyPicked,
+    const scheduleWithDb = (database: NameDatabase): void => {
+      if (
+        disposed ||
+        !room ||
+        role !== "host" ||
+        room.code !== roomCode ||
+        room.phase !== "input" ||
+        room.round !== targetRound ||
+        room.roundToken !== expectedToken ||
+        room.isFinalizingRound
+      ) {
+        return;
+      }
+
+      const currentRoundSubs = room.submissions[targetRound] ?? {};
+      const alreadyPicked = new Set<string>(
+        Object.values(currentRoundSubs).map((s) => s.normalizedName),
       );
-      alreadyPicked.add(normalizeHebrewName(guess));
-      pendingBotGuesses.set(bot.id, guess);
+      bots.forEach((bot, idx) => {
+        if (!room || currentRoundSubs[bot.id]) return;
+        const guess = pickBotGuess(
+          room.constraint,
+          bot.botDifficulty ?? room.settings.botDifficulty,
+          database,
+          alreadyPicked,
+        );
+        alreadyPicked.add(normalizeHebrewName(guess));
+        pendingBotGuesses.set(bot.id, guess);
 
-      const delayMs = computeBotDelayMs(effectiveDurationSec, idx, bots.length);
-      const handle = window.setTimeout(() => {
-        if (
-          disposed ||
-          !room ||
-          role !== "host" ||
-          room.code !== roomCode ||
-          room.phase !== "input" ||
-          room.round !== targetRound ||
-          room.roundToken !== expectedToken ||
-          room.isFinalizingRound
-        ) {
-          return;
-        }
-        recordHostSubmission(bot.id, targetRound, guess);
-      }, delayMs);
+        const delayMs = computeBotDelayMs(effectiveDurationSec, idx, bots.length);
+        const handle = window.setTimeout(() => {
+          if (
+            disposed ||
+            !room ||
+            role !== "host" ||
+            room.code !== roomCode ||
+            room.phase !== "input" ||
+            room.round !== targetRound ||
+            room.roundToken !== expectedToken ||
+            room.isFinalizingRound
+          ) {
+            return;
+          }
+          recordHostSubmission(bot.id, targetRound, guess);
+        }, delayMs);
 
-      botTimeouts.push(handle);
-    });
+        botTimeouts.push(handle);
+      });
+
+      if (areAllActiveHumansSubmitted(room)) {
+        fastForwardPendingBots();
+      }
+    };
+
+    const syncDb = getSyncDb();
+    if (syncDb) {
+      scheduleWithDb(syncDb);
+      return;
+    }
+
+    void ensureDb()
+      .then((loadedDb) => {
+        scheduleWithDb(loadedDb);
+      })
+      .catch(() => {
+        // Ignore if database chunk failed to load; round scoring will retry
+      });
   };
 
   const fastForwardPendingBots = (): void => {
@@ -775,9 +837,12 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     });
   };
 
-  const flushPendingBotGuesses = (): void => {
+  const flushPendingBotGuesses = (
+    database?: NameDatabase | null,
+    allowFinalizing = false,
+  ): void => {
     if (!room || role !== "host") return;
-    if (room.phase !== "input" || room.isFinalizingRound) return;
+    if (!allowFinalizing && (room.phase !== "input" || room.isFinalizingRound)) return;
 
     const targetRound = room.round;
     const roundSubs = room.submissions[targetRound] ?? {};
@@ -786,6 +851,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     );
     if (activePendingBots.length === 0) return;
 
+    const resolvedDb = database ?? getSyncDb();
     const alreadyPicked = new Set<string>(Object.values(roundSubs).map((s) => s.normalizedName));
     const now = Date.now();
 
@@ -796,12 +862,14 @@ export function mountNamesisApp(root: HTMLElement): () => void {
           : undefined;
       const guess =
         preselected ??
-        pickBotGuess(
-          room.constraint,
-          bot.botDifficulty ?? room.settings.botDifficulty,
-          getDb(),
-          alreadyPicked,
-        );
+        (resolvedDb
+          ? pickBotGuess(
+              room.constraint,
+              bot.botDifficulty ?? room.settings.botDifficulty,
+              resolvedDb,
+              alreadyPicked,
+            )
+          : "");
       const trimmed = String(guess || "")
         .trim()
         .slice(0, 60);
@@ -961,7 +1029,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     targetRoom.mostConsistentPlayer = computeMostConsistent(targetRoom);
   };
 
-  const finalizeRound = async (): Promise<void> => {
+  const finalizeRound = async (options?: { flushPendingBots?: boolean }): Promise<void> => {
     if (!room || role !== "host") return;
     if (room.phase !== "input" || room.isFinalizingRound) return;
 
@@ -980,11 +1048,25 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     mountedView?.input?.patchRoom(room);
 
     const activePlayers = Object.values(room.players).filter((p) => !p.joinedMidRound);
-    const submissions = room.submissions[targetRound] ?? {};
 
     let results: RoundResult[] = [];
     try {
-      results = await scoreRound(activePlayers, submissions, room.constraint, getDb());
+      const database = await ensureDb();
+      if (
+        disposed ||
+        !room ||
+        role !== "host" ||
+        room.code !== roomCode ||
+        room.roundToken !== token ||
+        room.round !== targetRound
+      ) {
+        return;
+      }
+      if (options?.flushPendingBots) {
+        flushPendingBotGuesses(database, true);
+      }
+      const submissions = room.submissions[targetRound] ?? {};
+      results = await scoreRound(activePlayers, submissions, room.constraint, database);
     } catch {
       results = [];
     }
@@ -1970,7 +2052,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         },
         onFinishRoundEarly: () => {
           flushPendingBotGuesses();
-          void finalizeRound();
+          void finalizeRound({ flushPendingBots: true });
         },
         onKickPlayer: (pid) => kickPlayerFromRoom(pid),
       });
