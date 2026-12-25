@@ -4,12 +4,12 @@ import { createSoundController } from "@/audio";
 import { NAMES_DB_COUNT } from "@/data/namesDb";
 import { createNameDatabase, createRoomState } from "@/engine";
 import {
-  HOST_SESSION_STORAGE_KEY,
   buildInviteUrl,
   clearHostSession,
   clearPlayerSession,
   createClientTransport,
   createHostTransport,
+  HOST_SESSION_STORAGE_KEY,
   isLocalhostUrl,
   loadHostSession,
   loadPlayerSession,
@@ -20,6 +20,7 @@ import {
   saveSoloNickname,
 } from "@/network";
 import type { Player, RoomState, RoundResult } from "@/types";
+import type { NameInsights } from "../data/nameInsights";
 import {
   buildNameInsightsBody,
   createCountdownScreen,
@@ -37,7 +38,6 @@ import {
   openRoomInviteModal,
   setFieldError,
 } from "./index";
-import type { NameInsights } from "../data/nameInsights";
 
 // Mock qrcode & canvas-confetti for fast hermetic jsdom tests
 vi.mock("qrcode", () => ({
@@ -3221,6 +3221,263 @@ describe("ARIA Field Error Association & Focus Management", () => {
     expect(onSubmitGuess).toHaveBeenCalledWith("עתליה");
     expect(guessInput.getAttribute("aria-invalid")).toBeNull();
     expect(guessInput.getAttribute("aria-describedby")).toBeNull();
+  });
+});
+
+describe("Editable Submitted Guesses Until Round Locks", () => {
+  let root: HTMLElement;
+
+  beforeEach(() => {
+    root = document.createElement("div");
+    document.body.appendChild(root);
+    window.history.replaceState({}, "", "/");
+  });
+
+  afterEach(() => {
+    root.remove();
+    vi.useRealTimers();
+    localStorage.clear();
+    sessionStorage.clear();
+  });
+
+  it("unlocks a submitted guess via #btn-edit-guess, pre-fills #inp-guess, and allows resubmission while time remains", () => {
+    const onSubmitGuess = vi.fn();
+    const room = createRoomState("EDIT1", { hostPlays: true, roundDurationSec: 30 });
+    room.phase = "input";
+    room.roundRemainingMs = 25000;
+    room.players["p1"] = makePlayer({ id: "p1", nickname: "אני", isHost: true });
+    room.players["p2"] = makePlayer({ id: "p2", nickname: "יעל" });
+
+    const inputView = createInputScreen(room, "host", "p1", {
+      onSubmitGuess,
+      onFinishRoundEarly: vi.fn(),
+      onKickPlayer: vi.fn(),
+    });
+    root.appendChild(inputView.element);
+
+    // 1. Initial submit locks card with #btn-edit-guess enabled
+    const initialInput = root.querySelector<HTMLInputElement>("#inp-guess")!;
+    const initialForm = root
+      .querySelector<HTMLButtonElement>("#btn-submit-guess")!
+      .closest("form")!;
+    initialInput.value = "דוד";
+    initialForm.dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
+
+    expect(onSubmitGuess).toHaveBeenCalledTimes(1);
+    expect(onSubmitGuess).toHaveBeenLastCalledWith("דוד");
+    expect(root.querySelector("#inp-guess")).toBeNull();
+    expect(root.textContent).toContain("דוד");
+
+    const editBtn = root.querySelector<HTMLButtonElement>("#btn-edit-guess");
+    expect(editBtn).not.toBeNull();
+    expect(editBtn?.disabled).toBe(false);
+
+    // 2. Clicking #btn-edit-guess reopens the form pre-filled and focused
+    editBtn!.click();
+    const editInput = root.querySelector<HTMLInputElement>("#inp-guess");
+    expect(editInput).not.toBeNull();
+    expect(editInput?.value).toBe("דוד");
+    expect(document.activeElement).toBe(editInput);
+    expect(root.querySelector("#btn-edit-guess")).toBeNull();
+
+    // 3. Resubmitting a new guess re-locks the card with the revised name
+    editInput!.value = "עתליה";
+    const editForm = root.querySelector<HTMLButtonElement>("#btn-submit-guess")!.closest("form")!;
+    editForm.dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
+
+    expect(onSubmitGuess).toHaveBeenCalledTimes(2);
+    expect(onSubmitGuess).toHaveBeenLastCalledWith("עתליה");
+    expect(root.querySelector("#inp-guess")).toBeNull();
+    expect(root.textContent).toContain("עתליה");
+    expect(root.querySelector<HTMLButtonElement>("#btn-edit-guess")?.disabled).toBe(false);
+  });
+
+  it("keeps #inp-guess mounted and focused across timer ticks and patchRoom SYNC_ROOM updates while editing a submitted guess", () => {
+    const onSubmitGuess = vi.fn();
+    const room = createRoomState("EDIT2", { hostPlays: false, roundDurationSec: 30 });
+    room.phase = "input";
+    room.roundRemainingMs = 25000;
+    room.players["p1"] = makePlayer({ id: "p1", nickname: "אני" });
+    room.players["p2"] = makePlayer({ id: "p2", nickname: "יעל" });
+    room.players["p3"] = makePlayer({ id: "p3", nickname: "נועם" });
+
+    const inputView = createInputScreen(room, "player", "p1", {
+      onSubmitGuess,
+      onFinishRoundEarly: vi.fn(),
+      onKickPlayer: vi.fn(),
+    });
+    root.appendChild(inputView.element);
+
+    // Submit initial guess, then simulate host syncing our submission back
+    const firstInput = root.querySelector<HTMLInputElement>("#inp-guess")!;
+    firstInput.value = "דוד";
+    firstInput
+      .closest("form")!
+      .dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
+
+    room.submittedPlayerIds = ["p1"];
+    room.submissions[1] = {
+      p1: { playerId: "p1", rawName: "דוד", normalizedName: "דוד", submittedAt: Date.now() },
+    };
+    inputView.patchRoom(room);
+
+    // Reopen edit mode and start typing a revised guess
+    root.querySelector<HTMLButtonElement>("#btn-edit-guess")!.click();
+    const editInput = root.querySelector<HTMLInputElement>("#inp-guess")!;
+    editInput.focus();
+    editInput.value = "עתל";
+    editInput.dispatchEvent(new Event("input", { bubbles: true }));
+
+    // Timer ticks + another player submits via SYNC_ROOM
+    inputView.updateTimer(19200, 30000);
+    room.submittedPlayerIds = ["p1", "p2"];
+    inputView.patchRoom(room);
+    inputView.updateTimer(14800, 30000);
+
+    const inputAfter = root.querySelector<HTMLInputElement>("#inp-guess");
+    expect(inputAfter).toBe(editInput);
+    expect(document.activeElement).toBe(editInput);
+    expect(inputAfter?.value).toBe("עתל");
+    expect(root.querySelector("#submitted-counter")?.textContent).toContain("2 מתוך 3");
+  });
+
+  it("disables editing and resubmission when the round enters finalizing or reaches 0 ms", () => {
+    const onSubmitGuess = vi.fn();
+    const room = createRoomState("EDIT3", { hostPlays: true, roundDurationSec: 30 });
+    room.phase = "input";
+    room.roundRemainingMs = 20000;
+    room.players["p1"] = makePlayer({ id: "p1", nickname: "אני", isHost: true });
+    room.players["p2"] = makePlayer({ id: "p2", nickname: "יעל" });
+
+    const inputView = createInputScreen(room, "host", "p1", {
+      onSubmitGuess,
+      onFinishRoundEarly: vi.fn(),
+      onKickPlayer: vi.fn(),
+    });
+    root.appendChild(inputView.element);
+
+    // Submit initial guess
+    const firstInput = root.querySelector<HTMLInputElement>("#inp-guess")!;
+    firstInput.value = "דוד";
+    firstInput
+      .closest("form")!
+      .dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
+    expect(onSubmitGuess).toHaveBeenCalledTimes(1);
+
+    // Case 1: Timer hits 0 ms while on locked card -> #btn-edit-guess is disabled and cannot reopen form
+    inputView.updateTimer(0, 30000);
+    const editBtnAtZero = root.querySelector<HTMLButtonElement>("#btn-edit-guess")!;
+    expect(editBtnAtZero.disabled).toBe(true);
+    editBtnAtZero.click();
+    expect(root.querySelector("#inp-guess")).toBeNull();
+
+    // Case 2: Re-mount fresh screen, open edit mode, then enter finalizing -> form stays mounted but disabled
+    const onSubmitCase2 = vi.fn();
+    const room2 = createRoomState("EDIT4", { hostPlays: true, roundDurationSec: 30 });
+    room2.phase = "input";
+    room2.roundRemainingMs = 20000;
+    room2.players["p1"] = makePlayer({ id: "p1", nickname: "אני", isHost: true });
+    room2.players["p2"] = makePlayer({ id: "p2", nickname: "יעל" });
+
+    root.replaceChildren();
+    const inputView2 = createInputScreen(room2, "host", "p1", {
+      onSubmitGuess: onSubmitCase2,
+      onFinishRoundEarly: vi.fn(),
+      onKickPlayer: vi.fn(),
+    });
+    root.appendChild(inputView2.element);
+
+    const input2 = root.querySelector<HTMLInputElement>("#inp-guess")!;
+    input2.value = "דוד";
+    input2.closest("form")!.dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
+    expect(onSubmitCase2).toHaveBeenCalledTimes(1);
+
+    root.querySelector<HTMLButtonElement>("#btn-edit-guess")!.click();
+    const editInput2 = root.querySelector<HTMLInputElement>("#inp-guess")!;
+    const editSubmitBtn2 = root.querySelector<HTMLButtonElement>("#btn-submit-guess")!;
+    editInput2.value = "עתליה";
+
+    room2.phase = "finalizing";
+    room2.roundRemainingMs = 0;
+    inputView2.patchRoom(room2);
+
+    expect(root.querySelector("#inp-guess")).toBe(editInput2);
+    expect(editInput2.disabled).toBe(true);
+    expect(editSubmitBtn2.disabled).toBe(true);
+    expect(root.querySelector<HTMLElement>("#finalizing-banner")?.hidden).toBe(false);
+
+    // Programmatic submit during finalizing must be ignored
+    editInput2
+      .closest("form")!
+      .dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
+    expect(onSubmitCase2).toHaveBeenCalledTimes(1);
+  });
+
+  it("allows the host to overwrite submitted guesses while time remains and ignores late overwrites after 0 ms", () => {
+    vi.useFakeTimers();
+    const hostTransportMock = vi.mocked(createHostTransport);
+    hostTransportMock.mockClear();
+
+    const dispose = mountNamesisApp(root);
+
+    // Create party room with host-also-plays enabled and one remote player
+    root.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
+    root.querySelector<HTMLButtonElement>("#btn-toggle-host-plays")!.click();
+
+    const hostCallbacks = hostTransportMock.mock.calls[0]?.[0];
+    const hostTransport = hostTransportMock.mock.results[0]?.value as {
+      broadcast: ReturnType<typeof vi.fn>;
+    };
+    expect(hostCallbacks).toBeDefined();
+
+    hostCallbacks!.onClientJoin("p_remote", "יעל", false);
+    root.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
+
+    // Advance past 3s countdown into active input phase
+    vi.advanceTimersByTime(3200);
+    const guessInput = root.querySelector<HTMLInputElement>("#inp-guess");
+    expect(guessInput).not.toBeNull();
+
+    // 1. Host submits initial guess via UI
+    guessInput!.value = "דוד";
+    guessInput!
+      .closest("form")!
+      .dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
+
+    const afterFirstHostSub = hostTransport.broadcast.mock.calls.at(-1)?.[0] as RoomState;
+    const hostId = Object.values(afterFirstHostSub.players).find((p) => p.isHost)!.id;
+    expect(afterFirstHostSub.submissions[1]?.[hostId]?.rawName).toBe("דוד");
+    expect(afterFirstHostSub.submittedPlayerIds.filter((id) => id === hostId)).toHaveLength(1);
+
+    // 2. Host unlocks via #btn-edit-guess and resubmits a revised guess
+    const editBtn = root.querySelector<HTMLButtonElement>("#btn-edit-guess")!;
+    expect(editBtn.disabled).toBe(false);
+    editBtn.click();
+
+    const revisedInput = root.querySelector<HTMLInputElement>("#inp-guess")!;
+    expect(revisedInput.value).toBe("דוד");
+    revisedInput.value = "עתליה";
+    revisedInput
+      .closest("form")!
+      .dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
+
+    const afterRevisedHostSub = hostTransport.broadcast.mock.calls.at(-1)?.[0] as RoomState;
+    expect(afterRevisedHostSub.submissions[1]?.[hostId]?.rawName).toBe("עתליה");
+    expect(afterRevisedHostSub.submissions[1]?.[hostId]?.normalizedName).toBe("עתליה");
+    expect(afterRevisedHostSub.submittedPlayerIds.filter((id) => id === hostId)).toHaveLength(1);
+
+    // 3. After timer expires (0 ms), late host or remote submissions cannot overwrite stored guesses
+    vi.advanceTimersByTime(30500);
+    const broadcastsBeforeLate = hostTransport.broadcast.mock.calls.length;
+    hostCallbacks!.onClientSubmit(hostId, 1, "אביב");
+    hostCallbacks!.onClientSubmit("p_remote", 1, "איתמר");
+
+    const latestRoom = hostTransport.broadcast.mock.calls.at(-1)?.[0] as RoomState;
+    expect(latestRoom.submissions[1]?.[hostId]?.rawName).toBe("עתליה");
+    expect(latestRoom.submissions[1]?.["p_remote"]).toBeUndefined();
+    expect(hostTransport.broadcast.mock.calls.length).toBe(broadcastsBeforeLate);
+
+    dispose();
   });
 });
 

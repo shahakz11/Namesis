@@ -20,11 +20,11 @@ import type {
   SanitizedRoomState,
 } from "@/types";
 import {
-  MAX_PLAYERS_PER_ROOM,
   generateRoomCode,
   isValidClientMessage,
   isValidReconnectToken,
   isValidRoomCode,
+  MAX_PLAYERS_PER_ROOM,
   sanitizeRoomCode,
 } from "@/types";
 import {
