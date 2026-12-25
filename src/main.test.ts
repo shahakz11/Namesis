@@ -3,6 +3,8 @@ import {
   initAppBootstrap,
   isBenignRuntimeError,
   type NamesisBootController,
+  PRELOAD_RELOAD_COOLDOWN_MS,
+  PRELOAD_RELOAD_STORAGE_KEY,
   renderStartupRecoveryCard,
   showRuntimeRecoveryBanner,
 } from "./main";
@@ -14,6 +16,7 @@ describe("src/main.ts startup & runtime error recovery", () => {
   let showFailureSpy: ReturnType<typeof vi.fn>;
 
   beforeEach(() => {
+    window.sessionStorage.clear();
     document.body.innerHTML = "";
     root = document.createElement("div");
     root.id = "app";
@@ -34,6 +37,9 @@ describe("src/main.ts startup & runtime error recovery", () => {
   afterEach(() => {
     cleanup?.();
     cleanup = null;
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    window.sessionStorage.clear();
     document.body.innerHTML = "";
     delete window.__NAMESIS_BOOT__;
   });
@@ -236,5 +242,86 @@ describe("src/main.ts startup & runtime error recovery", () => {
     expect(banner.getAttribute("role")).toBe("alert");
     expect(document.body.contains(banner)).toBe(true);
     banner.remove();
+  });
+
+  it("reloads once on vite:preloadError and suppresses a second reload during the guard cooldown", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
+    const reloadSpy = vi.fn();
+
+    cleanup = initAppBootstrap({ mount: vi.fn(() => () => {}), reload: reloadSpy });
+
+    const firstEvent = new Event("vite:preloadError", { cancelable: true });
+    window.dispatchEvent(firstEvent);
+
+    expect(reloadSpy).toHaveBeenCalledTimes(1);
+    expect(firstEvent.defaultPrevented).toBe(true);
+    expect(window.sessionStorage.getItem(PRELOAD_RELOAD_STORAGE_KEY)).toBe(String(Date.now()));
+
+    // A second preload error within the cooldown window must not reload again
+    vi.advanceTimersByTime(PRELOAD_RELOAD_COOLDOWN_MS - 1000);
+    const secondEvent = new Event("vite:preloadError", { cancelable: true });
+    window.dispatchEvent(secondEvent);
+
+    expect(reloadSpy).toHaveBeenCalledTimes(1);
+    expect(secondEvent.defaultPrevented).toBe(false);
+  });
+
+  it("clears the preload reload guard after cooldown expires on a mounted app and allows future recovery", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
+    const reloadSpy = vi.fn();
+
+    // Simulate a page that just reloaded 2 seconds ago
+    window.sessionStorage.setItem(PRELOAD_RELOAD_STORAGE_KEY, String(Date.now() - 2000));
+    cleanup = initAppBootstrap({ mount: vi.fn(() => () => {}), reload: reloadSpy });
+
+    // Still inside cooldown -> suppressed
+    window.dispatchEvent(new Event("vite:preloadError", { cancelable: true }));
+    expect(reloadSpy).toHaveBeenCalledTimes(0);
+
+    // Advance past remaining cooldown -> mount timer clears the flag
+    vi.advanceTimersByTime(PRELOAD_RELOAD_COOLDOWN_MS);
+    expect(window.sessionStorage.getItem(PRELOAD_RELOAD_STORAGE_KEY)).toBeNull();
+
+    // Future deployment preload error triggers a clean one-shot reload
+    const nextEvent = new Event("vite:preloadError", { cancelable: true });
+    window.dispatchEvent(nextEvent);
+    expect(reloadSpy).toHaveBeenCalledTimes(1);
+    expect(nextEvent.defaultPrevented).toBe(true);
+  });
+
+  it("clears expired preload guard flags immediately on healthy mount", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-01-01T00:01:00Z"));
+
+    window.sessionStorage.setItem(
+      PRELOAD_RELOAD_STORAGE_KEY,
+      String(Date.now() - PRELOAD_RELOAD_COOLDOWN_MS - 5000),
+    );
+    cleanup = initAppBootstrap({ mount: vi.fn(() => () => {}), reload: vi.fn() });
+
+    expect(window.sessionStorage.getItem(PRELOAD_RELOAD_STORAGE_KEY)).toBeNull();
+  });
+
+  it("survives restricted sessionStorage without crashing or triggering an unguarded reload loop", () => {
+    const reloadSpy = vi.fn();
+    vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+      throw new DOMException("Storage disabled", "SecurityError");
+    });
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("Storage disabled", "SecurityError");
+    });
+    vi.spyOn(Storage.prototype, "removeItem").mockImplementation(() => {
+      throw new DOMException("Storage disabled", "SecurityError");
+    });
+
+    const mountSpy = vi.fn(() => () => {});
+    cleanup = initAppBootstrap({ mount: mountSpy, reload: reloadSpy });
+    expect(mountSpy).toHaveBeenCalledTimes(1);
+
+    const preloadEvent = new Event("vite:preloadError", { cancelable: true });
+    expect(() => window.dispatchEvent(preloadEvent)).not.toThrow();
+    expect(reloadSpy).not.toHaveBeenCalled();
   });
 });

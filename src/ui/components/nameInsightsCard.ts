@@ -11,7 +11,7 @@
  *   built 100% with `document.createElementNS` (ZERO raw `innerHTML` XSS!), silently omitted when no decade data exists
  */
 
-import { BarChart3, Sparkles, TrendingUp, Trophy, Users } from "lucide";
+import { AlertCircle, BarChart3, RefreshCw, Sparkles, TrendingUp, Trophy, Users } from "lucide";
 import {
   loadNameInsights,
   type NameInsights,
@@ -642,6 +642,77 @@ export function createWinnerInsightsCard(
     );
   };
 
+  const renderError = (candidateName: string): void => {
+    bodySlot.replaceChildren(
+      el(
+        "div",
+        {
+          className: "rounded-xl bg-slate-950/75 border border-rose-400/30 p-3.5 space-y-3",
+          attrs: { role: "alert" },
+          dataset: { insightsError: "true" },
+        },
+        el(
+          "div",
+          { className: "flex items-start gap-2.5" },
+          el(
+            "span",
+            {
+              className:
+                "w-6 h-6 rounded-full bg-rose-500/15 border border-rose-400/40 flex items-center justify-center text-rose-300 shrink-0 mt-0.5",
+              attrs: { "aria-hidden": "true" },
+            },
+            icon(AlertCircle, "w-3.5 h-3.5"),
+          ),
+          el(
+            "div",
+            { className: "flex flex-col gap-1 min-w-0" },
+            el("p", {
+              className: "text-sm font-bold text-white leading-snug",
+              text: "לא הצלחנו לטעון את נתוני הלמ״ס כרגע.",
+            }),
+            el("p", {
+              className: "text-xs text-slate-400 leading-relaxed",
+              text: "בדקו את החיבור או נסו לטעון שוב.",
+            }),
+          ),
+        ),
+        el(
+          "button",
+          {
+            className:
+              "w-full min-h-[44px] px-4 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/40 text-amber-200 font-bold text-sm inline-flex items-center justify-center gap-2 transition",
+            attrs: {
+              type: "button",
+              "aria-label": `נסה שוב לטעון את נתוני הלמ״ס עבור ${candidateName}`,
+            },
+            dataset: { insightsRetryBtn: "true" },
+            on: {
+              click: () => {
+                void loadCandidate(selectedIndex);
+              },
+            },
+          },
+          icon(RefreshCw, "w-4 h-4 shrink-0"),
+          el("span", { text: "נסה שוב" }),
+        ),
+      ),
+    );
+  };
+
+  const renderNoData = (): void => {
+    bodySlot.replaceChildren(
+      el(
+        "div",
+        {
+          className:
+            "rounded-xl bg-slate-900/55 border border-slate-700/50 px-4 py-3 text-xs font-semibold text-slate-300",
+          dataset: { insightsNoData: "true" },
+        },
+        "אין נתוני למ״ס זמינים עבור השם הזה.",
+      ),
+    );
+  };
+
   const loadCandidate = async (idx: number): Promise<void> => {
     const candidate = winners[idx];
     if (!candidate) {
@@ -656,20 +727,27 @@ export function createWinnerInsightsCard(
     renderLoading();
 
     let insights: NameInsights | null = null;
+    let loadFailed = false;
     try {
       insights = await loader(candidate.name);
     } catch {
-      insights = null;
+      loadFailed = true;
     }
 
     if (disposed || myToken !== renderToken) return;
+
+    if (loadFailed) {
+      card.hidden = false;
+      renderError(candidate.name);
+      return;
+    }
 
     if (!insights || insights.total <= 0) {
       if (winners.length <= 1) {
         card.hidden = true;
         bodySlot.replaceChildren();
       } else {
-        bodySlot.replaceChildren();
+        renderNoData();
       }
       return;
     }

@@ -1322,6 +1322,121 @@ describe("Winner Name Insights Card", () => {
     handle.dispose();
   });
 
+  it("renders Hebrew error and retry button when loader rejects for a single winner, and recovers on retry", async () => {
+    let attempts = 0;
+    const loader = vi.fn(async () => {
+      attempts += 1;
+      if (attempts === 1) {
+        throw new Error("Chunk load failed");
+      }
+      return MOCK_INSIGHTS_MAP["עתליה"]!;
+    });
+
+    const handle = createWinnerInsightsCard({
+      winners: [{ name: "עתליה", playerNames: ["יעל"] }],
+      loader,
+    });
+    root.appendChild(handle.element);
+
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(handle.element.hidden).toBe(false);
+    expect(handle.element.textContent).toContain("מאחורי השם המנצח: עתליה");
+
+    const alertBox = handle.element.querySelector<HTMLElement>('[role="alert"]');
+    expect(alertBox).not.toBeNull();
+    expect(alertBox?.textContent).toContain("לא הצלחנו לטעון את נתוני הלמ״ס כרגע.");
+    expect(alertBox?.textContent).toContain("בדקו את החיבור או נסו לטעון שוב.");
+
+    const retryBtn = handle.element.querySelector<HTMLButtonElement>("[data-insights-retry-btn]");
+    expect(retryBtn).not.toBeNull();
+    expect(retryBtn?.textContent).toContain("נסה שוב");
+    expect(retryBtn?.className).toContain("min-h-[44px]");
+    expect(retryBtn?.getAttribute("aria-label")).toContain("נסה שוב");
+
+    // Click retry -> recovers and renders demographic insights
+    retryBtn!.click();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(loader).toHaveBeenCalledTimes(2);
+    expect(handle.element.querySelector('[role="alert"]')).toBeNull();
+    expect(handle.element.querySelector('[data-insights-loaded="true"]')).not.toBeNull();
+    expect(handle.element.textContent).toContain("885 אנשים בישראל");
+
+    handle.dispose();
+  });
+
+  it("keeps tied-winner pills interactive on error, guards against stale rejections, and shows neutral no-data note for null", async () => {
+    let rejectFirst!: (err: Error) => void;
+    let firstAttemptCount = 0;
+
+    const loader = vi.fn((name: string) => {
+      if (name === "עתליה") {
+        firstAttemptCount += 1;
+        if (firstAttemptCount === 1) {
+          return new Promise<NameInsights | null>((_resolve, reject) => {
+            rejectFirst = reject;
+          });
+        }
+        return Promise.resolve(MOCK_INSIGHTS_MAP["עתליה"]!);
+      }
+      if (name === "שםחסר") {
+        return Promise.resolve(null);
+      }
+      return Promise.reject(new Error("Network error"));
+    });
+
+    const handle = createWinnerInsightsCard({
+      winners: [
+        { name: "עתליה", playerNames: ["יעל"] },
+        { name: "שםחסר", playerNames: ["דנה"] },
+        { name: "שגיאה", playerNames: ["תומר"] },
+      ],
+      loader,
+    });
+    root.appendChild(handle.element);
+
+    const pills = handle.element.querySelectorAll<HTMLButtonElement>("[data-winner-switch-index]");
+    expect(pills.length).toBe(3);
+
+    // Switch to null-data tied winner while first request is still pending
+    pills[1]!.click();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Now reject the stale first request; renderToken must ignore it
+    rejectFirst(new Error("Stale chunk error"));
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(handle.element.hidden).toBe(false);
+    expect(handle.element.querySelector('[role="alert"]')).toBeNull();
+    expect(handle.element.querySelector("[data-insights-retry-btn]")).toBeNull();
+    expect(handle.element.querySelector('[data-insights-no-data="true"]')).not.toBeNull();
+    expect(handle.element.textContent).toContain("אין נתוני למ״ס זמינים עבור השם הזה.");
+
+    // Switch to failing tied winner -> shows error box while keeping pills interactive
+    pills[2]!.click();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(handle.element.hidden).toBe(false);
+    expect(handle.element.querySelector('[role="alert"]')).not.toBeNull();
+    expect(handle.element.querySelector("[data-insights-retry-btn]")).not.toBeNull();
+
+    // Switch back to first winner -> loads cleanly on second attempt
+    pills[0]!.click();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(handle.element.querySelector('[role="alert"]')).toBeNull();
+    expect(handle.element.textContent).toContain("885 אנשים בישראל");
+
+    handle.dispose();
+  });
+
   it("mounts #winner-insights-card inside Results screen for the round winner", async () => {
     const room = createRoomState("INSG1", { hostPlays: false });
     room.players["p1"] = makePlayer({ id: "p1", nickname: "יעל", score: 100 });
