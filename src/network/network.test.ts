@@ -4,6 +4,7 @@ import { sanitizeRoomForPeer } from "@/engine";
 import type { HostToClientMessage, PeerStatus, RoomState, SanitizedRoomState } from "@/types";
 import {
   DEFAULT_GAME_SETTINGS,
+  MAX_PLAYERS_PER_ROOM,
   isReservedLocalPlayerId,
   isValidClientMessage,
   isValidHostMessage,
@@ -2360,7 +2361,7 @@ describe("network module", () => {
         let lastSeq = 0;
         const payloads: Array<{
           payload: Record<string, unknown>;
-          expectKind: "ERROR" | "JOIN_ACK" | "UNAUTHORIZED";
+          expectKind: "ERROR" | "JOIN_ACK" | "UNAUTHORIZED" | "SLOT_RECLAIMED";
         }> = [
           {
             payload: { type: "JOIN", playerId: tc.targetId, nickname: "Hijack" },
@@ -2376,7 +2377,7 @@ describe("network module", () => {
           },
           {
             payload: { type: "LEAVE", playerId: tc.targetId },
-            expectKind: tc.expectType === "ERROR" ? "ERROR" : "UNAUTHORIZED",
+            expectKind: "SLOT_RECLAIMED",
           },
         ];
 
@@ -2404,6 +2405,11 @@ describe("network module", () => {
             clientToken,
             afterSeq: lastSeq,
           });
+          if (step.expectKind === "SLOT_RECLAIMED") {
+            expect(polled).toMatchObject({ ok: false, error: "FORBIDDEN" });
+            expect(JSON.stringify(polled)).not.toContain(secretHostGuess);
+            continue;
+          }
           const msgs =
             (polled["messages"] as Array<{ seq: number; payload: HostToClientMessage }>) ?? [];
           expect(msgs.length).toBeGreaterThanOrEqual(1);
@@ -2431,6 +2437,122 @@ describe("network module", () => {
       bcAttacker.close();
       host.dispose();
       resetMemoryStoreForTests();
+    });
+
+    it("caps concurrent PeerJS connections and bound peers at MAX_PLAYERS_PER_ROOM while allowing REJOIN and post-leave joins", async () => {
+      const peerNet = new MockPeerNetwork();
+      const onClientJoin = vi.fn((_id: string, nick: string) => ({
+        accepted: true,
+        assignedNickname: nick,
+      }));
+      const host = createHostTransport(
+        {
+          onPeerStatusChange: vi.fn(),
+          onClientJoin,
+          onClientSubmit: vi.fn(),
+          onClientLeave: vi.fn(),
+          onPeerDisconnected: vi.fn(),
+        },
+        {
+          peerFactory: peerNet.createPeer,
+          broadcastChannelFactory: () => null,
+          relayFetch: null,
+        },
+      );
+
+      host.start("CAP11");
+      await Promise.resolve();
+      const hostPeer = peerNet.getPeer(peerIdForRoom("CAP11"))!;
+      expect(hostPeer).toBeDefined();
+
+      // 1. Bind MAX_PLAYERS_PER_ROOM distinct PeerJS players
+      const boundConns: MockDataConnection[] = [];
+      let firstReconnectToken = "";
+      for (let i = 1; i <= MAX_PLAYERS_PER_ROOM; i += 1) {
+        const hostConn = new MockDataConnection(`peer-player-${i}`);
+        hostPeer.emit("connection", hostConn);
+        hostConn.simulateOpen();
+        hostConn.simulateData({
+          type: "JOIN",
+          playerId: `p_${i}`,
+          nickname: `Player ${i}`,
+        });
+        const ack = hostConn.sent.at(-1) as Extract<HostToClientMessage, { type: "JOIN_ACK" }>;
+        expect(ack.accepted).toBe(true);
+        if (i === 1) {
+          firstReconnectToken = ack.reconnectToken!;
+        }
+        boundConns.push(hostConn);
+      }
+
+      // 2. Next JOIN beyond MAX_PLAYERS_PER_ROOM is rejected with JOIN_ACK accepted: false
+      const overflowConn = new MockDataConnection("peer-overflow");
+      hostPeer.emit("connection", overflowConn);
+      overflowConn.simulateOpen();
+      overflowConn.simulateData({
+        type: "JOIN",
+        playerId: "p_overflow",
+        nickname: "Overflow",
+      });
+      expect(overflowConn.sent.at(-1)).toMatchObject({
+        type: "JOIN_ACK",
+        playerId: "p_overflow",
+        accepted: false,
+      });
+      expect(onClientJoin).toHaveBeenCalledTimes(MAX_PLAYERS_PER_ROOM);
+      overflowConn.close();
+
+      // 3. Returning player can still REJOIN the full room with valid reconnectToken
+      const rejoinConn = new MockDataConnection("peer-player-1-rejoin");
+      hostPeer.emit("connection", rejoinConn);
+      rejoinConn.simulateOpen();
+      rejoinConn.simulateData({
+        type: "REJOIN",
+        playerId: "p_1",
+        nickname: "Player 1",
+        reconnectToken: firstReconnectToken,
+      });
+      expect(rejoinConn.sent.at(-1)).toMatchObject({
+        type: "JOIN_ACK",
+        playerId: "p_1",
+        accepted: true,
+      });
+      boundConns[0] = rejoinConn;
+
+      // 4. Unauthenticated connections beyond MAX_PLAYERS_PER_ROOM * 2 are closed immediately
+      const unauthConns: MockDataConnection[] = [];
+      const remainingSlots = MAX_PLAYERS_PER_ROOM * 2 - MAX_PLAYERS_PER_ROOM;
+      for (let i = 0; i < remainingSlots; i += 1) {
+        const c = new MockDataConnection(`unauth-${i}`);
+        hostPeer.emit("connection", c);
+        expect(c.closed).toBe(false);
+        unauthConns.push(c);
+      }
+      const rejectedConn = new MockDataConnection("unauth-overflow");
+      hostPeer.emit("connection", rejectedConn);
+      expect(rejectedConn.closed).toBe(true);
+
+      for (const c of unauthConns) {
+        c.close();
+      }
+
+      // 5. Departing player (LEAVE) frees a seat so a new player can join
+      boundConns[1]!.simulateData({ type: "LEAVE", playerId: "p_2" });
+      const replacementConn = new MockDataConnection("peer-replacement");
+      hostPeer.emit("connection", replacementConn);
+      replacementConn.simulateOpen();
+      replacementConn.simulateData({
+        type: "JOIN",
+        playerId: "p_replacement",
+        nickname: "Replacement",
+      });
+      expect(replacementConn.sent.at(-1)).toMatchObject({
+        type: "JOIN_ACK",
+        playerId: "p_replacement",
+        accepted: true,
+      });
+
+      host.dispose();
     });
 
     it("persists, loads, prunes expired/corrupted host sessions, and handles private-mode storage errors safely", () => {
