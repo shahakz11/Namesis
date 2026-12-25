@@ -12,25 +12,13 @@
  */
 
 export type RoundPhase =
-  | "lobby"
-  | "countdown"
-  | "input"
-  | "finalizing"
-  | "reveal"
-  | "results"
-  | "podium";
+  "lobby" | "countdown" | "input" | "finalizing" | "reveal" | "results" | "podium";
 
 export type AppScreen = "home" | "room";
 
 export type AppRole = "host" | "player";
 
-export type PeerStatus =
-  | "idle"
-  | "connecting"
-  | "ready"
-  | "reconnecting"
-  | "offline"
-  | "error";
+export type PeerStatus = "idle" | "connecting" | "ready" | "reconnecting" | "offline" | "error";
 
 export type RoundsCount = 3 | 5 | 7;
 
@@ -141,18 +129,9 @@ export interface Submission {
 }
 
 export type SubmissionStatus =
-  | "valid"
-  | "duplicate"
-  | "invalid_constraint"
-  | "not_found"
-  | "no_submission";
+  "valid" | "duplicate" | "invalid_constraint" | "not_found" | "no_submission";
 
-export type RarityTier =
-  | "legendary"
-  | "very_rare"
-  | "rare"
-  | "familiar"
-  | "mainstream";
+export type RarityTier = "legendary" | "very_rare" | "rare" | "familiar" | "mainstream";
 
 export type LookupSource = "local_db" | "custom_db" | "data_gov_il" | "none";
 
@@ -437,8 +416,7 @@ export function isValidClientMessage(value: unknown): value is ClientToHostMessa
   switch (value["type"]) {
     case "JOIN":
       return (
-        isNonEmptyString(value["playerId"], 2, 64) &&
-        isNonEmptyString(value["nickname"], 2, 24)
+        isNonEmptyString(value["playerId"], 2, 64) && isNonEmptyString(value["nickname"], 2, 24)
       );
     case "REJOIN":
       return (
@@ -476,10 +454,8 @@ export function isValidHostMessage(value: unknown): value is HostToClientMessage
       return (
         isNonEmptyString(value["playerId"], 2, 64) &&
         typeof value["accepted"] === "boolean" &&
-        (value["assignedNickname"] == null ||
-          isNonEmptyString(value["assignedNickname"], 1, 32)) &&
-        (value["reconnectToken"] == null ||
-          isValidReconnectToken(value["reconnectToken"])) &&
+        (value["assignedNickname"] == null || isNonEmptyString(value["assignedNickname"], 1, 32)) &&
+        (value["reconnectToken"] == null || isValidReconnectToken(value["reconnectToken"])) &&
         (value["reason"] == null || typeof value["reason"] === "string") &&
         (value["room"] == null || isValidRoomState(value["room"]))
       );

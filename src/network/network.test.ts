@@ -1,16 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { sanitizeRoomForPeer } from "@/engine";
-import type {
-  HostToClientMessage,
-  PeerStatus,
-  RoomState,
-  SanitizedRoomState,
-} from "@/types";
-import {
-  DEFAULT_GAME_SETTINGS,
-  isValidClientMessage,
-  isValidHostMessage,
-} from "@/types";
+import type { HostToClientMessage, PeerStatus, RoomState, SanitizedRoomState } from "@/types";
+import { DEFAULT_GAME_SETTINGS, isValidClientMessage, isValidHostMessage } from "@/types";
 import {
   BROADCAST_CHANNEL_NAME,
   NETWORK_MODULE_READY,
@@ -779,7 +770,9 @@ describe("network module", () => {
         playerId: "p_alice",
         accepted: false,
       });
-      expect((attackerConn.sent[0] as Extract<HostToClientMessage, { type: "JOIN_ACK" }>).room).toBeUndefined();
+      expect(
+        (attackerConn.sent[0] as Extract<HostToClientMessage, { type: "JOIN_ACK" }>).room,
+      ).toBeUndefined();
       expect(onClientJoin).toHaveBeenCalledTimes(joinCallsBeforeAttack);
       expect(victimConn.closed).toBe(false);
 
@@ -834,7 +827,11 @@ describe("network module", () => {
       const attackerTab = bcNet.create(BROADCAST_CHANNEL_NAME);
       const attackerTabReplies: HostToClientMessage[] = [];
       attackerTab.onmessage = (ev) => {
-        const env = ev.data as { direction?: string; targetId?: string; payload?: HostToClientMessage };
+        const env = ev.data as {
+          direction?: string;
+          targetId?: string;
+          payload?: HostToClientMessage;
+        };
         if (env.direction === "h2c" && env.targetId === "tab_attacker" && env.payload) {
           attackerTabReplies.push(env.payload);
         }
@@ -856,7 +853,11 @@ describe("network module", () => {
       const victimTab = bcNet.create(BROADCAST_CHANNEL_NAME);
       const victimTabReplies: HostToClientMessage[] = [];
       victimTab.onmessage = (ev) => {
-        const env = ev.data as { direction?: string; targetId?: string; payload?: HostToClientMessage };
+        const env = ev.data as {
+          direction?: string;
+          targetId?: string;
+          payload?: HostToClientMessage;
+        };
         if (env.direction === "h2c" && env.targetId === "tab_victim" && env.payload) {
           victimTabReplies.push(env.payload);
         }
@@ -1399,10 +1400,19 @@ describe("network module", () => {
       await flushMicrotasks();
 
       const now = Date.now();
-      host.broadcast(makeTestRoom({ code: "VER01", version: 5, updatedAt: now + 5000 }), sanitizeRoomForPeer);
+      host.broadcast(
+        makeTestRoom({ code: "VER01", version: 5, updatedAt: now + 5000 }),
+        sanitizeRoomForPeer,
+      );
       // Stale older packet should be ignored
-      host.broadcast(makeTestRoom({ code: "VER01", version: 3, updatedAt: now + 1000 }), sanitizeRoomForPeer);
-      host.broadcast(makeTestRoom({ code: "VER01", version: 6, updatedAt: now + 6000 }), sanitizeRoomForPeer);
+      host.broadcast(
+        makeTestRoom({ code: "VER01", version: 3, updatedAt: now + 1000 }),
+        sanitizeRoomForPeer,
+      );
+      host.broadcast(
+        makeTestRoom({ code: "VER01", version: 6, updatedAt: now + 6000 }),
+        sanitizeRoomForPeer,
+      );
 
       expect(receivedVersions).toEqual([5, 6]);
 
@@ -1658,9 +1668,7 @@ describe("network module", () => {
       expect(detectSafeBaseUrl({ href: "https://namesis.app/play#top" })).toBe(
         "https://namesis.app/play",
       );
-      expect(detectSafeBaseUrl({ href: "https://namesis.app/#top" })).toBe(
-        "https://namesis.app/",
-      );
+      expect(detectSafeBaseUrl({ href: "https://namesis.app/#top" })).toBe("https://namesis.app/");
       expect(detectSafeBaseUrl({ href: "file:///index.html" })).toBeNull();
     });
   });

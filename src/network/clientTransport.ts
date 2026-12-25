@@ -98,28 +98,20 @@ export function createClientTransport(
   options: ClientTransportOptions = {},
 ): ClientTransport {
   const peerFactory = options.peerFactory ?? createDefaultPeer;
-  const broadcastChannelFactory =
-    options.broadcastChannelFactory ?? createDefaultBroadcastChannel;
-  const relayFetch =
-    options.relayFetch !== undefined ? options.relayFetch : createDefaultFetch();
+  const broadcastChannelFactory = options.broadcastChannelFactory ?? createDefaultBroadcastChannel;
+  const relayFetch = options.relayFetch !== undefined ? options.relayFetch : createDefaultFetch();
   const relayEndpoint = options.relayEndpoint ?? RELAY_API_ENDPOINT;
-  const relayPollIntervalMs =
-    options.relayPollIntervalMs ?? DEFAULT_RELAY_POLL_INTERVAL_MS;
-  const maxReconnectAttempts =
-    options.maxReconnectAttempts ?? MAX_CLIENT_RECONNECT_ATTEMPTS;
-  const reconnectBaseDelayMs =
-    options.reconnectBaseDelayMs ?? DEFAULT_RECONNECT_BASE_DELAY_MS;
+  const relayPollIntervalMs = options.relayPollIntervalMs ?? DEFAULT_RELAY_POLL_INTERVAL_MS;
+  const maxReconnectAttempts = options.maxReconnectAttempts ?? MAX_CLIENT_RECONNECT_ATTEMPTS;
+  const reconnectBaseDelayMs = options.reconnectBaseDelayMs ?? DEFAULT_RECONNECT_BASE_DELAY_MS;
   const maxPeerUnavailableRetries =
     options.maxPeerUnavailableRetries ?? MAX_PEER_UNAVAILABLE_RETRIES;
   const peerUnavailableRetryDelayMs =
     options.peerUnavailableRetryDelayMs ?? DEFAULT_PEER_UNAVAILABLE_RETRY_DELAY_MS;
   const connectTimeoutMs = options.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS;
-  const localProbeTimeoutMs =
-    options.localProbeTimeoutMs ?? DEFAULT_LOCAL_PROBE_TIMEOUT_MS;
-  const heartbeatIntervalMs =
-    options.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_INTERVAL_MS;
-  const heartbeatTimeoutMs =
-    options.heartbeatTimeoutMs ?? DEFAULT_HEARTBEAT_TIMEOUT_MS;
+  const localProbeTimeoutMs = options.localProbeTimeoutMs ?? DEFAULT_LOCAL_PROBE_TIMEOUT_MS;
+  const heartbeatIntervalMs = options.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_INTERVAL_MS;
+  const heartbeatTimeoutMs = options.heartbeatTimeoutMs ?? DEFAULT_HEARTBEAT_TIMEOUT_MS;
 
   let tabSenderId = createUniqueSenderId();
 
@@ -765,10 +757,7 @@ export function createClientTransport(
           if (errBody?.ok === false && errBody?.error === "ROOM_NOT_FOUND") {
             connectTimer = clearTimer(connectTimer);
             setStatus("error");
-            callbacks.onError(
-              "ROOM_NOT_FOUND",
-              "החדר לא נמצא או שהמארח סגר את החדר",
-            );
+            callbacks.onError("ROOM_NOT_FOUND", "החדר לא נמצא או שהמארח סגר את החדר");
             return;
           }
         } catch {

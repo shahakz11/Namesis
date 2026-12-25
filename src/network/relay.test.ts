@@ -513,11 +513,13 @@ describe("Netlify HTTPS Relay (/api/room)", () => {
       clientToken: attackerJoinClientToken,
       afterSeq: 0,
     });
-    expect((attackerJoinPoll["messages"] as Array<{ payload: unknown }>)[0]?.payload).toMatchObject({
-      type: "JOIN_ACK",
-      playerId: "p-victim-marker",
-      accepted: false,
-    });
+    expect((attackerJoinPoll["messages"] as Array<{ payload: unknown }>)[0]?.payload).toMatchObject(
+      {
+        type: "JOIN_ACK",
+        playerId: "p-victim-marker",
+        accepted: false,
+      },
+    );
 
     // Step 4: Attacker REJOIN without victim's reconnectToken MUST be rejected without leaking guess
     const attackerRejoinSend = await postRelay({
@@ -602,9 +604,8 @@ describe("Netlify HTTPS Relay (/api/room)", () => {
       clientToken: nickAttackClientToken,
       afterSeq: 0,
     });
-    const nickAttackAck = (
-      nickAttackPoll["messages"] as Array<{ payload: HostToClientMessage }>
-    )[0]?.payload as Extract<HostToClientMessage, { type: "JOIN_ACK" }>;
+    const nickAttackAck = (nickAttackPoll["messages"] as Array<{ payload: HostToClientMessage }>)[0]
+      ?.payload as Extract<HostToClientMessage, { type: "JOIN_ACK" }>;
     expect(nickAttackAck).toMatchObject({
       type: "JOIN_ACK",
       playerId: "p-attacker-new",
@@ -864,15 +865,15 @@ describe("Netlify HTTPS Relay (/api/room)", () => {
     };
 
     // Reuse after host_close
-    expect(
-      (await post({ action: "host_open", code: "REUS1", hostToken: "host-a" })).status,
-    ).toBe(200);
-    expect(
-      (await post({ action: "host_close", code: "REUS1", hostToken: "host-a" })).status,
-    ).toBe(200);
-    expect(
-      (await post({ action: "host_open", code: "REUS1", hostToken: "host-b" })).status,
-    ).toBe(200);
+    expect((await post({ action: "host_open", code: "REUS1", hostToken: "host-a" })).status).toBe(
+      200,
+    );
+    expect((await post({ action: "host_close", code: "REUS1", hostToken: "host-a" })).status).toBe(
+      200,
+    );
+    expect((await post({ action: "host_open", code: "REUS1", hostToken: "host-b" })).status).toBe(
+      200,
+    );
     expect(
       (await post({ action: "host_poll", code: "REUS1", hostToken: "host-b", afterSeq: 0 })).status,
     ).toBe(200);

@@ -2,15 +2,8 @@
  * Safe sessionStorage & localStorage persistence with TTL pruning and private-mode guards.
  */
 
-import {
-  isValidReconnectToken,
-  isValidRoomCode,
-  sanitizeRoomCode,
-} from "@/types";
-import {
-  DEFAULT_SESSION_TTL_MS,
-  PLAYER_SESSION_STORAGE_KEY,
-} from "./protocol";
+import { isValidReconnectToken, isValidRoomCode, sanitizeRoomCode } from "@/types";
+import { DEFAULT_SESSION_TTL_MS, PLAYER_SESSION_STORAGE_KEY } from "./protocol";
 
 export interface SavedPlayerSession {
   playerId: string;
@@ -48,10 +41,7 @@ function getLocalStorage(): Storage | null {
   return null;
 }
 
-function parseStoredPlayerSession(
-  raw: string,
-  maxAgeMs: number,
-): SavedPlayerSession | null {
+function parseStoredPlayerSession(raw: string, maxAgeMs: number): SavedPlayerSession | null {
   try {
     const parsed: unknown = JSON.parse(raw);
     if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {

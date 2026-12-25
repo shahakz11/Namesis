@@ -147,12 +147,8 @@ export function parseCsvLine(line: string): string[] {
 function isLikelyHeaderRow(fields: string[]): boolean {
   if (fields.length < 2) return false;
   const normalizedCells = fields.map((f) => f.trim().toLowerCase());
-  const hasNameHeader = normalizedCells.some((cell) =>
-    KNOWN_NAME_COLUMNS.includes(cell),
-  );
-  const hasCountHeader = normalizedCells.some((cell) =>
-    KNOWN_COUNT_COLUMNS.includes(cell),
-  );
+  const hasNameHeader = normalizedCells.some((cell) => KNOWN_NAME_COLUMNS.includes(cell));
+  const hasCountHeader = normalizedCells.some((cell) => KNOWN_COUNT_COLUMNS.includes(cell));
   if (hasNameHeader || hasCountHeader) return true;
   // Also treat as header if col 1+ has no numeric value at all and col 0 is not a valid Hebrew name
   const hasNumeric = fields.slice(1).some((f) => parsePositiveCount(f) !== null);
@@ -196,9 +192,7 @@ export function parseCustomDbFile(
 
   const lowerName = String(fileName ?? "").toLowerCase();
   const isJson =
-    lowerName.endsWith(".json") ||
-    stripped.startsWith("{") ||
-    stripped.startsWith("[");
+    lowerName.endsWith(".json") || stripped.startsWith("{") || stripped.startsWith("[");
 
   const entries: Record<string, number> = {};
   let skipped = 0;
@@ -291,12 +285,8 @@ export function parseCustomDbFile(
       if (isLikelyHeaderRow(firstRow)) {
         startIndex = 1;
         const lowerCells = firstRow.map((c) => c.trim().toLowerCase());
-        const detectedNameIdx = lowerCells.findIndex((c) =>
-          KNOWN_NAME_COLUMNS.includes(c),
-        );
-        const detectedCountIdx = lowerCells.findIndex((c) =>
-          KNOWN_COUNT_COLUMNS.includes(c),
-        );
+        const detectedNameIdx = lowerCells.findIndex((c) => KNOWN_NAME_COLUMNS.includes(c));
+        const detectedCountIdx = lowerCells.findIndex((c) => KNOWN_COUNT_COLUMNS.includes(c));
         if (detectedNameIdx >= 0) nameColIdx = detectedNameIdx;
         if (detectedCountIdx >= 0) countColIdx = detectedCountIdx;
       }
@@ -433,8 +423,7 @@ function findMatchingCkanRecord(
           unifyFinalLetters(normVal) === targetFuzzy ||
           (normVal.includes(" ") &&
             unifyFinalLetters(normVal.replace(/ /g, "-")) === targetFuzzy) ||
-          (normVal.includes("-") &&
-            unifyFinalLetters(normVal.replace(/-/g, " ")) === targetFuzzy)
+          (normVal.includes("-") && unifyFinalLetters(normVal.replace(/-/g, " ")) === targetFuzzy)
         ) {
           matchedName = normVal;
           break;
@@ -677,7 +666,7 @@ export function createNameDatabase(
         typeof (payload as { result?: unknown }).result === "object" &&
         (payload as { result?: unknown }).result !== null &&
         Array.isArray((payload as { result: { records?: unknown } }).result.records)
-          ? ((payload as { result: { records: unknown[] } }).result.records)
+          ? (payload as { result: { records: unknown[] } }).result.records
           : null;
 
       if (!records || records.length === 0) {

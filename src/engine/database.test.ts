@@ -256,12 +256,8 @@ describe("database", () => {
 
       expect(parsed.error).toBeUndefined();
       expect(parsed.entries).toEqual({ זבולון: 77 });
-      expect(Object.prototype.hasOwnProperty.call(parsed.entries, "__proto__")).toBe(
-        false,
-      );
-      expect(Object.prototype.hasOwnProperty.call(parsed.entries, "constructor")).toBe(
-        false,
-      );
+      expect(Object.prototype.hasOwnProperty.call(parsed.entries, "__proto__")).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(parsed.entries, "constructor")).toBe(false);
       expect(({} as Record<string, unknown>)["polluted"]).toBeUndefined();
     });
 
