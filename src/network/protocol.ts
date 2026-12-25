@@ -18,6 +18,7 @@ export const HOST_SESSION_STORAGE_KEY = "namesis_host_session_v1";
 export const SOLO_NICKNAME_STORAGE_KEY = "namesis_solo_nickname_v1";
 export const RELAY_API_ENDPOINT = "/api/room";
 export const DEFAULT_RELAY_POLL_INTERVAL_MS = 750;
+export const DEFAULT_RELAY_IDLE_POLL_INTERVAL_MS = 3000;
 export const DEFAULT_RELAY_CLIENT_TIMEOUT_MS = 12_000;
 export const DEFAULT_RELAY_LIVENESS_SWEEP_INTERVAL_MS = 2_000;
 export const DEFAULT_RELAY_RECONNECTING_ERRORS = 2;
@@ -81,8 +82,6 @@ export const DEFAULT_ICE_SERVERS: ReadonlyArray<{ urls: string | string[] }> = [
   { urls: "stun:stun2.l.google.com:19302" },
   { urls: "stun:stun.cloudflare.com:3478" },
 ];
-
-const ROOM_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
 export interface PeerErrorLike {
   type?: string;
@@ -203,15 +202,6 @@ export function isValidBroadcastEnvelope(value: unknown): value is BroadcastEnve
 
 export function peerIdForRoom(roomCode: string): string {
   return `${PEER_ID_PREFIX}${sanitizeRoomCode(roomCode)}`;
-}
-
-export function generateFallbackRoomCode(): string {
-  let code = "";
-  for (let i = 0; i < 5; i += 1) {
-    const idx = Math.floor(Math.random() * ROOM_CODE_ALPHABET.length);
-    code += ROOM_CODE_ALPHABET[idx] ?? "A";
-  }
-  return code;
 }
 
 export function createUniqueSenderId(): string {
