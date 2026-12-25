@@ -12,6 +12,8 @@ const META_TTL_REFRESH_MS = 60_000; // 1 minute
 const PRESENCE_WRITE_THROTTLE_MS = 3_000; // 3 seconds
 const MAX_INBOX_SIZE = 200;
 const MAX_OUTBOX_PER_SENDER = 50;
+export const MAX_SENDERS_PER_ROOM = 40;
+export const MAX_REQUEST_BODY_BYTES = 512 * 1024; // 512 KiB
 
 interface RoomMeta {
   hostToken: string;
@@ -198,6 +200,13 @@ function getOwn<T>(record: Record<string, T>, key: string): T | undefined {
   return Object.hasOwn(record, key) ? record[key] : undefined;
 }
 
+function hasKickedMessage(messages: Array<{ payload: unknown }> | undefined): boolean {
+  if (!messages || messages.length === 0) return false;
+  return messages.some(
+    (entry) => isPlainObject(entry.payload) && entry.payload["type"] === "KICKED",
+  );
+}
+
 function tokensMatch(provided: unknown, expected: string): boolean {
   if (!isNonEmptyString(provided)) return false;
   const providedBuf = Buffer.from(provided, "utf8");
@@ -277,8 +286,59 @@ function snapshotKey(code: string, senderId: string): string {
   return `room:${code}:snapshot:${encodeSegment(senderId)}`;
 }
 
+function clientTokenPrefix(code: string): string {
+  return `room:${code}:client:`;
+}
+
 function clientTokenKey(code: string, senderId: string): string {
   return `room:${code}:client:${encodeSegment(senderId)}`;
+}
+
+function extractSenderIdFromClientTokenKey(code: string, key: string): string | null {
+  const prefix = clientTokenPrefix(code);
+  if (!key.startsWith(prefix)) return null;
+  try {
+    return decodeURIComponent(key.slice(prefix.length));
+  } catch {
+    return null;
+  }
+}
+
+async function removeSenderSlot(
+  store: BlobStoreLike,
+  code: string,
+  senderId: string,
+): Promise<void> {
+  const outboxList = await store.list({ prefix: outboxPrefix(code, senderId) });
+  await Promise.all([
+    store.delete(clientTokenKey(code, senderId)),
+    store.delete(snapshotKey(code, senderId)),
+    store.delete(presenceKey(code, senderId)),
+    ...outboxList.blobs.map((blob) => store.delete(blob.key)),
+  ]);
+}
+
+async function reclaimKickedSenderSlots(
+  store: BlobStoreLike,
+  code: string,
+  clientKeys: string[],
+): Promise<number> {
+  let remaining = clientKeys.length;
+  for (const key of clientKeys) {
+    const registeredSenderId = extractSenderIdFromClientTokenKey(code, key);
+    if (!registeredSenderId) continue;
+    const outboxList = await store.list({ prefix: outboxPrefix(code, registeredSenderId) });
+    if (outboxList.blobs.length === 0) continue;
+    const rawValues = await Promise.all(outboxList.blobs.map((blob) => store.get(blob.key)));
+    const parsedEntries = rawValues
+      .map((raw) => parseJson<OutboxMessage>(raw))
+      .filter((entry): entry is OutboxMessage => entry !== null);
+    if (hasKickedMessage(parsedEntries)) {
+      await removeSenderSlot(store, code, registeredSenderId);
+      remaining -= 1;
+    }
+  }
+  return remaining;
 }
 
 function presencePrefix(code: string): string {
@@ -429,7 +489,11 @@ export default async function handler(req: Request, _context?: Context): Promise
 
   let body: Record<string, unknown>;
   try {
-    const parsed: unknown = await req.json();
+    const rawText = await req.text();
+    if (Buffer.byteLength(rawText, "utf8") > MAX_REQUEST_BODY_BYTES) {
+      return jsonResponse({ ok: false, error: "PAYLOAD_TOO_LARGE" }, 413);
+    }
+    const parsed: unknown = JSON.parse(rawText);
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
       return jsonResponse({ ok: false, error: "INVALID_JSON" }, 400);
     }
@@ -609,19 +673,25 @@ export default async function handler(req: Request, _context?: Context): Promise
       if (isPlainObject(baseRoom)) {
         const cleanSubs: Record<string, unknown> = {};
         if (isPlainObject(playerCurrentSubmissions)) {
+          let subCount = 0;
           for (const [playerId, sub] of Object.entries(playerCurrentSubmissions)) {
             if (isUnsafeKey(playerId)) continue;
+            if (subCount >= MAX_SENDERS_PER_ROOM) break;
             cleanSubs[playerId] = sub;
+            subCount += 1;
           }
         }
 
         const cleanSenderMap: Record<string, string> = {};
         if (isPlainObject(senderToPlayerId)) {
+          let senderCount = 0;
           for (const [senderId, playerId] of Object.entries(senderToPlayerId)) {
             if (isUnsafeKey(senderId) || typeof playerId !== "string" || !playerId) {
               continue;
             }
+            if (senderCount >= MAX_SENDERS_PER_ROOM) break;
             cleanSenderMap[senderId] = playerId;
+            senderCount += 1;
           }
         }
 
@@ -638,10 +708,13 @@ export default async function handler(req: Request, _context?: Context): Promise
         ]);
       } else if (isPlainObject(perSenderRooms)) {
         const activeSnapshotKeys = new Set<string>();
+        let senderCount = 0;
         for (const [senderId, sanitized] of Object.entries(perSenderRooms)) {
           if (!isNonEmptyString(senderId) || isUnsafeKey(senderId)) {
             continue;
           }
+          if (senderCount >= MAX_SENDERS_PER_ROOM) break;
+          senderCount += 1;
           const key = snapshotKey(code, senderId);
           activeSnapshotKeys.add(key);
           const entry: RoomSnapshotEntry = { room: sanitized, serverNow };
@@ -674,7 +747,7 @@ export default async function handler(req: Request, _context?: Context): Promise
       const clientToken = body["clientToken"];
       const payload = body["payload"];
 
-      if (!isNonEmptyString(senderId) || payload === undefined) {
+      if (!isNonEmptyString(senderId) || isUnsafeKey(senderId) || payload === undefined) {
         return jsonResponse({ ok: false, error: "INVALID_PAYLOAD" }, 400);
       }
 
@@ -686,8 +759,20 @@ export default async function handler(req: Request, _context?: Context): Promise
       const tokenKey = clientTokenKey(code, senderId);
       const existingTokenEntry = parseJson<ClientTokenEntry>(await store.get(tokenKey));
       let issuedToken: string | undefined;
-
       if (!existingTokenEntry || !isNonEmptyString(existingTokenEntry.token)) {
+        const existingClients = await store.list({ prefix: clientTokenPrefix(code) });
+        let activeSenderCount = existingClients.blobs.length;
+        if (activeSenderCount >= MAX_SENDERS_PER_ROOM) {
+          activeSenderCount = await reclaimKickedSenderSlots(
+            store,
+            code,
+            existingClients.blobs.map((blob) => blob.key),
+          );
+        }
+        if (activeSenderCount >= MAX_SENDERS_PER_ROOM) {
+          return jsonResponse({ ok: false, error: "ROOM_FULL" }, 429);
+        }
+
         const candidateToken = randomBytes(32).toString("hex");
         const tokenWrite = await store.set(
           tokenKey,
@@ -715,10 +800,17 @@ export default async function handler(req: Request, _context?: Context): Promise
         payload,
         createdAt: now,
       };
-      await Promise.all([
-        store.set(inboxItemKey(code, id), JSON.stringify(entry)),
-        touchPresence(store, code, senderId, now, 0),
-      ]);
+      if (isPlainObject(payload) && payload["type"] === "LEAVE") {
+        await Promise.all([
+          store.set(inboxItemKey(code, id), JSON.stringify(entry)),
+          removeSenderSlot(store, code, senderId),
+        ]);
+      } else {
+        await Promise.all([
+          store.set(inboxItemKey(code, id), JSON.stringify(entry)),
+          touchPresence(store, code, senderId, now, 0),
+        ]);
+      }
       await pruneExcessKeys(store, inboxPrefix(code), MAX_INBOX_SIZE);
 
       return jsonResponse(
@@ -797,7 +889,9 @@ export default async function handler(req: Request, _context?: Context): Promise
         });
       }
 
-      if (keysToDelete.length > 0) {
+      if (hasKickedMessage(messages)) {
+        await removeSenderSlot(store, code, senderId);
+      } else if (keysToDelete.length > 0) {
         await Promise.all(keysToDelete.map((key) => store.delete(key)));
       }
 
