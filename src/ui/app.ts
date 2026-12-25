@@ -537,10 +537,13 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       return;
     }
 
-    // Snapshot ranks before this round for leaderboard arrows
-    previousRanks = new Map(
-      rankLeaderboard(Object.values(room.players)).map((e) => [e.player.id, e.rank]),
-    );
+    // Snapshot ranks before this round for leaderboard arrows (skip Round 1 where all players start tied at 0)
+    previousRanks =
+      room.round <= 1
+        ? new Map()
+        : new Map(
+            rankLeaderboard(Object.values(room.players)).map((e) => [e.player.id, e.rank]),
+          );
 
     // Admit any mid-round joiners cleanly for the upcoming round
     for (const p of Object.values(room.players)) {
@@ -1253,9 +1256,12 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     const prevRound = room?.round ?? 0;
 
     if (room && prevPhase !== "results" && incoming.phase === "results") {
-      previousRanks = new Map(
-        rankLeaderboard(Object.values(room.players)).map((e) => [e.player.id, e.rank]),
-      );
+      previousRanks =
+        incoming.round <= 1
+          ? new Map()
+          : new Map(
+              rankLeaderboard(Object.values(room.players)).map((e) => [e.player.id, e.rank]),
+            );
     }
 
     room = incoming;

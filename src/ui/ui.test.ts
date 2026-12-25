@@ -1314,3 +1314,407 @@ describe("Winner Name Insights Card", () => {
     prodModal.close();
   });
 });
+
+describe("Results Screen Post-Reveal Gating & Polish", () => {
+  let root: HTMLElement;
+
+  beforeEach(() => {
+    root = document.createElement("div");
+    document.body.appendChild(root);
+    window.history.replaceState({}, "", "/");
+  });
+
+  afterEach(() => {
+    root.remove();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    localStorage.clear();
+    sessionStorage.clear();
+  });
+
+  function makeStandardResultsRoom(): RoomState {
+    const room = createRoomState("GATE1", { hostPlays: false, roundsCount: 5 });
+    room.phase = "results";
+    room.round = 1;
+    room.players["p1"] = makePlayer({ id: "p1", nickname: "יעל", score: 120, firstPlaceCount: 1, validRounds: 1, bestRarityCount: 9 });
+    room.players["p2"] = makePlayer({ id: "p2", nickname: "תומר", score: 75, validRounds: 1, bestRarityCount: 42180 });
+    room.players["p3"] = makePlayer({ id: "p3", nickname: "דנה", score: 0 });
+    room.roundResults[1] = [
+      {
+        playerId: "p1",
+        nickname: "יעל",
+        submittedName: "עתליה",
+        canonicalName: "עתליה",
+        count: 9,
+        status: "valid",
+        rank: 1,
+        basePoints: 100,
+        rarityBonus: 20,
+        points: 120,
+        rarityTier: "legendary",
+        rarityPct: 92,
+        source: "local_db",
+      },
+      {
+        playerId: "p2",
+        nickname: "תומר",
+        submittedName: "דניאל",
+        canonicalName: "דניאל",
+        count: 42180,
+        status: "valid",
+        rank: 2,
+        basePoints: 75,
+        rarityBonus: 0,
+        points: 75,
+        rarityTier: "mainstream",
+        rarityPct: 20,
+        source: "local_db",
+      },
+      {
+        playerId: "p3",
+        nickname: "דנה",
+        submittedName: "",
+        canonicalName: "",
+        count: 0,
+        status: "no_submission",
+        rank: null,
+        basePoints: 0,
+        rarityBonus: 0,
+        points: 0,
+        rarityTier: null,
+        rarityPct: 0,
+        source: "local_db",
+      },
+    ];
+    return room;
+  }
+
+  it("gates gemBanner, #winner-insights-card, and leaderboardCard until Beat 3 finishes", async () => {
+    vi.useFakeTimers();
+    const { preloadNameInsights } = await import("../data/nameInsights");
+    vi.mocked(preloadNameInsights).mockClear();
+
+    const room = makeStandardResultsRoom();
+    const resultsView = createResultsScreen(room, "host", "p1", new Map(), {
+      onNextRound: vi.fn(),
+      onPlayCue: vi.fn(),
+    });
+    root.replaceChildren(resultsView.element);
+
+    // Preload still runs immediately on mount
+    expect(preloadNameInsights).toHaveBeenCalledTimes(1);
+
+    const postReveal = root.querySelector<HTMLElement>("#post-reveal-sections")!;
+    const gemBanner = root.querySelector<HTMLElement>("#gem-bonus-banner")!;
+    const insightsCard = root.querySelector<HTMLElement>("#winner-insights-card")!;
+    const leaderboardCard = root.querySelector<HTMLElement>("#leaderboard-card")!;
+    const pendingHint = root.querySelector<HTMLElement>("#reveal-pending-hint")!;
+    const skipBtn = root.querySelector<HTMLButtonElement>("#btn-skip-reveal")!;
+
+    // At t=0, post-reveal sections are hidden and aria-hidden, skip button has corrected Hebrew label
+    expect(skipBtn.textContent).toContain("דלג על האנימציה");
+    expect(skipBtn.hidden).toBe(false);
+    expect(pendingHint.hidden).toBe(false);
+    expect(postReveal.hidden).toBe(true);
+    expect(postReveal.getAttribute("aria-hidden")).toBe("true");
+    expect(gemBanner.getAttribute("aria-hidden")).toBe("true");
+    expect(insightsCard.getAttribute("aria-hidden")).toBe("true");
+    expect(leaderboardCard.getAttribute("aria-hidden")).toBe("true");
+    expect(leaderboardCard.classList.contains("reveal-card-visible")).toBe(false);
+
+    // After Beat 1 (120ms) and Beat 2 non-winner (600ms), post-reveal is STILL hidden
+    vi.advanceTimersByTime(650);
+    expect(postReveal.hidden).toBe(true);
+    expect(pendingHint.hidden).toBe(false);
+
+    // After Beat 3 winner reveals (600ms + 340ms = 940ms), post-reveal sections unlock
+    vi.advanceTimersByTime(350);
+    expect(postReveal.hidden).toBe(false);
+    expect(postReveal.hasAttribute("aria-hidden")).toBe(false);
+    expect(pendingHint.hidden).toBe(true);
+    expect(skipBtn.hidden).toBe(true);
+    expect(gemBanner.classList.contains("reveal-card-visible")).toBe(true);
+    expect(insightsCard.classList.contains("reveal-card-visible")).toBe(true);
+    expect(leaderboardCard.classList.contains("reveal-card-visible")).toBe(true);
+    expect(leaderboardCard.hasAttribute("aria-hidden")).toBe(false);
+
+    resultsView.dispose();
+  });
+
+  it("reveals all cards and post-reveal sections immediately on skip click, cardsList dblclick, or reduced-motion", () => {
+    // 1. Skip button click
+    const room1 = makeStandardResultsRoom();
+    const view1 = createResultsScreen(room1, "host", "p1", new Map(), {
+      onNextRound: vi.fn(),
+      onPlayCue: vi.fn(),
+    });
+    root.replaceChildren(view1.element);
+    expect(root.querySelector<HTMLElement>("#post-reveal-sections")?.hidden).toBe(true);
+    root.querySelector<HTMLButtonElement>("#btn-skip-reveal")!.click();
+    expect(root.querySelector<HTMLElement>("#post-reveal-sections")?.hidden).toBe(false);
+    expect(root.querySelector<HTMLElement>("#reveal-pending-hint")?.hidden).toBe(true);
+    view1.dispose();
+
+    // 2. Double-clicking cardsList
+    const room2 = makeStandardResultsRoom();
+    const view2 = createResultsScreen(room2, "host", "p1", new Map(), {
+      onNextRound: vi.fn(),
+      onPlayCue: vi.fn(),
+    });
+    root.replaceChildren(view2.element);
+    expect(root.querySelector<HTMLElement>("#post-reveal-sections")?.hidden).toBe(true);
+    const firstCard = root.querySelector<HTMLElement>('[data-result-player-id="p1"]')!;
+    firstCard.parentElement!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+    expect(root.querySelector<HTMLElement>("#post-reveal-sections")?.hidden).toBe(false);
+    expect(root.querySelector<HTMLButtonElement>("#btn-skip-reveal")?.hidden).toBe(true);
+    view2.dispose();
+
+    // 3. prefers-reduced-motion: reduce
+    const originalMatchMedia = window.matchMedia;
+    Object.defineProperty(window, "matchMedia", {
+      configurable: true,
+      value: vi.fn((query: string) => ({
+        matches: query === "(prefers-reduced-motion: reduce)",
+        media: query,
+        onchange: null,
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      })),
+    });
+
+    try {
+      const room3 = makeStandardResultsRoom();
+      const view3 = createResultsScreen(room3, "host", "p1", new Map(), {
+        onNextRound: vi.fn(),
+        onPlayCue: vi.fn(),
+      });
+      root.replaceChildren(view3.element);
+      expect(root.querySelector("#btn-skip-reveal")).toBeNull();
+      expect(root.querySelector<HTMLElement>("#post-reveal-sections")?.hidden).toBe(false);
+      expect(root.querySelector<HTMLElement>("#reveal-pending-hint")?.hidden).toBe(true);
+      expect(
+        root.querySelector<HTMLElement>('[data-result-player-id="p1"]')?.classList.contains("reveal-card-visible"),
+      ).toBe(true);
+      view3.dispose();
+    } finally {
+      Object.defineProperty(window, "matchMedia", {
+        configurable: true,
+        value: originalMatchMedia,
+      });
+    }
+  });
+
+  it("shows zero red rank-drop arrows after Round 1 for both host and guest clients", async () => {
+    // 1. Host flow (Solo Quick Play -> Round 1 results)
+    vi.useFakeTimers();
+    const disposeHost = mountNamesisApp(root);
+    root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")!.click();
+    root.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
+    vi.advanceTimersByTime(3200);
+    const guessInput = root.querySelector<HTMLInputElement>("#inp-guess")!;
+    guessInput.value = "עתליה";
+    guessInput.dispatchEvent(new Event("input", { bubbles: true }));
+    root.querySelector<HTMLButtonElement>("#btn-submit-guess")!
+      .closest("form")!
+      .dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
+    await vi.advanceTimersByTimeAsync(31_000);
+
+    const hostLeaderboard = root.querySelector<HTMLElement>("#leaderboard-card");
+    expect(hostLeaderboard).not.toBeNull();
+    expect(hostLeaderboard?.querySelectorAll(".text-rose-300").length).toBe(0);
+    disposeHost();
+
+    // 2. Guest flow via applyIncomingRoomSync
+    type ClientCbs = Parameters<typeof createClientTransport>[0];
+    let capturedCallbacks: ClientCbs | null = null;
+    vi.mocked(createClientTransport).mockImplementationOnce((cbs) => {
+      capturedCallbacks = cbs;
+      return {
+        get status() {
+          return "ready" as const;
+        },
+        get isLocalTab() {
+          return false;
+        },
+        connect: vi.fn(),
+        submitGuess: vi.fn(() => true),
+        leave: vi.fn(),
+        dispose: vi.fn(),
+      };
+    });
+
+    const disposeGuest = mountNamesisApp(root);
+    const codeInput = root.querySelector<HTMLInputElement>("#inp-room")!;
+    const nickInput = root.querySelector<HTMLInputElement>("#inp-nick")!;
+    codeInput.value = "RND1X";
+    nickInput.value = "יעל";
+    codeInput.closest("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+
+    const baseRoom = createRoomState("RND1X", { hostPlays: false });
+    baseRoom.players["p1"] = makePlayer({ id: "p1", nickname: "יעל", score: 0 });
+    baseRoom.players["p2"] = makePlayer({ id: "p2", nickname: "תומר", score: 0 });
+
+    capturedCallbacks!.onJoinAck({
+      type: "JOIN_ACK",
+      accepted: true,
+      playerId: "p1",
+      assignedNickname: "יעל",
+      room: { ...baseRoom, phase: "input", round: 1, version: 1 },
+    });
+
+    const round1ResultsRoom: RoomState = {
+      ...baseRoom,
+      phase: "results",
+      round: 1,
+      version: 2,
+      players: {
+        p1: makePlayer({ id: "p1", nickname: "יעל", score: 100, firstPlaceCount: 1, validRounds: 1 }),
+        p2: makePlayer({ id: "p2", nickname: "תומר", score: 75, validRounds: 1 }),
+      },
+      roundResults: { 1: makeStandardResultsRoom().roundResults[1]!.slice(0, 2) },
+    };
+    capturedCallbacks!.onRoomSync(round1ResultsRoom, Date.now());
+
+    const guestLeaderboard = root.querySelector<HTMLElement>("#leaderboard-card");
+    expect(guestLeaderboard).not.toBeNull();
+    expect(guestLeaderboard?.querySelectorAll(".text-rose-300").length).toBe(0);
+    disposeGuest();
+  });
+
+  it("shows podium copy on final round with zero valid submissions and next-round copy on earlier rounds", () => {
+    const baseRoom = createRoomState("ZERO1", { hostPlays: false, roundsCount: 3 });
+    baseRoom.players["p1"] = makePlayer({ id: "p1", nickname: "יעל", score: 0 });
+    const noValidResult: RoundResult[] = [
+      {
+        playerId: "p1",
+        nickname: "יעל",
+        submittedName: "",
+        canonicalName: "",
+        count: 0,
+        status: "no_submission",
+        rank: null,
+        basePoints: 0,
+        rarityBonus: 0,
+        points: 0,
+        rarityTier: null,
+        rarityPct: 0,
+        source: "local_db",
+      },
+    ];
+
+    // Non-final round
+    baseRoom.round = 1;
+    baseRoom.roundResults[1] = noValidResult;
+    const round1View = createResultsScreen(baseRoom, "host", "p1", new Map(), {
+      onNextRound: vi.fn(),
+      onPlayCue: vi.fn(),
+    });
+    expect(round1View.element.textContent).toContain("ממשיכים לסיבוב הבא");
+    round1View.dispose();
+
+    // Final round
+    baseRoom.round = 3;
+    baseRoom.roundResults[3] = noValidResult;
+    const finalView = createResultsScreen(baseRoom, "host", "p1", new Map(), {
+      onNextRound: vi.fn(),
+      onPlayCue: vi.fn(),
+    });
+    expect(finalView.element.textContent).toContain("עוברים לפודיום המנצחים");
+    expect(finalView.element.textContent).not.toContain("ממשיכים לסיבוב הבא");
+    finalView.dispose();
+  });
+
+  it("formats 3 or more duplicate players with commas and a single 'ו-' before the final player", () => {
+    const room = createRoomState("DUPS3", { hostPlays: false });
+    const mkDup = (id: string, nickname: string): RoundResult => ({
+      playerId: id,
+      nickname,
+      submittedName: "דוד",
+      canonicalName: "דוד",
+      count: 94200,
+      status: "duplicate",
+      rank: null,
+      basePoints: 0,
+      rarityBonus: 0,
+      points: 0,
+      rarityTier: "mainstream",
+      rarityPct: 8,
+      source: "local_db",
+    });
+    room.players["p1"] = makePlayer({ id: "p1", nickname: "יעל" });
+    room.players["p2"] = makePlayer({ id: "p2", nickname: "תומר" });
+    room.players["p3"] = makePlayer({ id: "p3", nickname: "דנה" });
+    room.roundResults[1] = [mkDup("p1", "יעל"), mkDup("p2", "תומר"), mkDup("p3", "דנה")];
+
+    const view = createResultsScreen(room, "host", "p1", new Map(), {
+      onNextRound: vi.fn(),
+      onPlayCue: vi.fn(),
+    });
+    const bannerText = view.element.querySelector("#duplicate-callout-banner")?.textContent ?? "";
+    expect(bannerText).toContain("יעל, תומר ו-דנה בחרו ב״דוד״ ונפסלו!");
+    view.dispose();
+  });
+
+  it("plays rare_hit and gem confetti at most once when multiple players tie for rank 1", async () => {
+    vi.useFakeTimers();
+    const confettiMod = await import("canvas-confetti");
+    const confettiMock = vi.mocked(confettiMod.default);
+    confettiMock.mockClear();
+
+    const onPlayCue = vi.fn();
+    const room = createRoomState("TIE11", { hostPlays: false });
+    room.players["p1"] = makePlayer({ id: "p1", nickname: "יעל", score: 120 });
+    room.players["p2"] = makePlayer({ id: "p2", nickname: "תומר", score: 120 });
+    room.roundResults[1] = [
+      {
+        playerId: "p1",
+        nickname: "יעל",
+        submittedName: "אחיתופל",
+        canonicalName: "אחיתופל",
+        count: 9,
+        status: "valid",
+        rank: 1,
+        basePoints: 100,
+        rarityBonus: 20,
+        points: 120,
+        rarityTier: "legendary",
+        rarityPct: 92,
+        source: "local_db",
+      },
+      {
+        playerId: "p2",
+        nickname: "תומר",
+        submittedName: "זבולון",
+        canonicalName: "זבולון",
+        count: 9,
+        status: "valid",
+        rank: 1,
+        basePoints: 100,
+        rarityBonus: 20,
+        points: 120,
+        rarityTier: "legendary",
+        rarityPct: 92,
+        source: "local_db",
+      },
+    ];
+
+    const view = createResultsScreen(room, "host", "p1", new Map(), {
+      onNextRound: vi.fn(),
+      onPlayCue,
+    });
+    root.replaceChildren(view.element);
+
+    vi.advanceTimersByTime(1000);
+
+    const rareHitCalls = onPlayCue.mock.calls.filter(([cue]) => cue === "rare_hit");
+    expect(rareHitCalls.length).toBe(1);
+    expect(confettiMock).toHaveBeenCalledTimes(1);
+    expect(root.querySelector('[data-result-player-id="p1"]')?.classList.contains("winner-card-glow")).toBe(true);
+    expect(root.querySelector('[data-result-player-id="p2"]')?.classList.contains("winner-card-glow")).toBe(true);
+
+    view.dispose();
+  });
+});

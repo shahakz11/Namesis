@@ -3,7 +3,7 @@
  *
  * Features:
  * - Staggered card reveal (Beat 1: Disqualified/Duplicates -> Beat 2: Common to Rarest -> Beat 3: Winner)
- * - Instant "דלג לאנימציה" (Skip Animation) button + automatic instant reveal under `prefers-reduced-motion`
+ * - Instant "דלג על האנימציה" (Skip Animation) button + automatic instant reveal under `prefers-reduced-motion`
  * - Duplicate collision banner ("💥 טלפתיה! ...") with `duplicate_buzzer` cue
  * - Logarithmic rarity meter bar + color-coded rarity tier badge
  * - Explicit points breakdown (`+100` / `+120` with `+20 💎`) and neutral `0` (never red `+0`!)
@@ -132,6 +132,13 @@ function formatRankBadge(result: RoundResult): { text: string; className: string
   }
 }
 
+function formatHebrewList(items: readonly string[]): string {
+  if (items.length === 0) return "";
+  if (items.length === 1) return items[0]!;
+  if (items.length === 2) return `${items[0]} ו-${items[1]}`;
+  return `${items.slice(0, -1).join(", ")} ו-${items[items.length - 1]}`;
+}
+
 function buildDuplicateCallouts(results: readonly RoundResult[]): string[] {
   const byName = new Map<string, string[]>();
   for (const res of results) {
@@ -144,7 +151,7 @@ function buildDuplicateCallouts(results: readonly RoundResult[]): string[] {
   const messages: string[] = [];
   for (const [name, nicks] of byName) {
     if (nicks.length >= 2) {
-      messages.push(`💥 טלפתיה! ${nicks.join(" ו-")} בחרו ב״${name}״ ונפסלו!`);
+      messages.push(`💥 טלפתיה! ${formatHebrewList(nicks)} בחרו ב״${name}״ ונפסלו!`);
     }
   }
   return messages;
@@ -200,7 +207,7 @@ export function createResultsScreen(
       attrs: { type: "button" },
     },
     icon(FastForward, "w-4 h-4 text-amber-300"),
-    el("span", { text: "דלג לאנימציה" }),
+    el("span", { text: "דלג על האנימציה" }),
   );
 
   // Duplicate Callout Banner
@@ -232,7 +239,9 @@ export function createResultsScreen(
           className:
             "rounded-2xl border border-slate-700/70 bg-slate-900/70 px-5 py-4 text-center text-base font-bold text-slate-200",
         },
-        "אף אחד לא קלע בסיבוב הזה! 😅 ממשיכים לסיבוב הבא.",
+        isFinalRound
+          ? "אף אחד לא קלע בסיבוב האחרון! 😅 עוברים לפודיום המנצחים."
+          : "אף אחד לא קלע בסיבוב הזה! 😅 ממשיכים לסיבוב הבא.",
       ),
     );
   }
@@ -366,91 +375,39 @@ export function createResultsScreen(
     cardsList.appendChild(card);
   }
 
-  // Reveal all cards immediately helper
-  const revealAllNow = (): void => {
-    for (const t of timers) {
-      window.clearTimeout(t);
-    }
-    timers.length = 0;
-    revealComplete = true;
-    skipBtn.hidden = true;
-    duplicateBanner?.classList.add("reveal-card-visible");
-    for (const { card, result } of cardByPlayerId.values()) {
-      card.classList.add("reveal-card-visible");
-      if (result.status === "valid" && result.rank === 1) {
-        card.classList.add("winner-card-glow");
-      }
-    }
-  };
+  // Post-reveal sections (gated behind revealComplete to prevent spoiling the winner & standings early)
+  const roundGems = validResults.filter((r) => r.rarityBonus > 0);
+  const gemBanner =
+    roundGems.length > 0
+      ? el(
+          "div",
+          {
+            id: "gem-bonus-banner",
+            className:
+              "reveal-card rounded-2xl border border-violet-400/45 bg-violet-500/15 px-4 py-2.5 text-xs sm:text-sm font-bold text-violet-100 flex items-center justify-center gap-2",
+            attrs: { "aria-hidden": "true" },
+          },
+          icon(Gem, "w-4 h-4 text-violet-300 shrink-0"),
+          el("span", {
+            text: `בונוס ייחודיות +${ULTRA_RARE_BONUS_POINTS} (פחות מ-${ULTRA_RARE_THRESHOLD} אנשים בישראל) ל-${formatHebrewList(roundGems.map((g) => g.nickname))}`,
+          }),
+        )
+      : null;
 
-  skipBtn.addEventListener("click", revealAllNow);
-
-  // Schedule dramatic reveal sequence
-  if (isReducedMotion() || results.length === 0) {
-    revealAllNow();
-  } else {
-    let delay = 120;
-
-    // Beat 1: Duplicates & Disqualified
-    const disqualified = results.filter((r) => r.status !== "valid");
-    if (duplicateBanner || disqualified.length > 0) {
-      timers.push(
-        window.setTimeout(() => {
-          duplicateBanner?.classList.add("reveal-card-visible");
-          if (duplicateCallouts.length > 0) {
-            callbacks.onPlayCue("duplicate_buzzer");
-          }
-          for (const item of disqualified) {
-            cardByPlayerId.get(item.playerId)?.card.classList.add("reveal-card-visible");
-          }
-        }, delay),
-      );
-      delay += 480;
-    }
-
-    // Beat 2: Valid submissions revealed from most common -> rarest (building suspense!)
-    const validCommonToRare = [...validResults].sort((a, b) => b.count - a.count);
-    validCommonToRare.forEach((item, idx) => {
-      const isTopWinner = item.rank === 1;
-      timers.push(
-        window.setTimeout(() => {
-          const entry = cardByPlayerId.get(item.playerId);
-          if (!entry) return;
-          entry.card.classList.add("reveal-card-visible");
-          if (isTopWinner) {
-            entry.card.classList.add("winner-card-glow");
-            callbacks.onPlayCue("rare_hit");
-            if (item.count > 0 && item.count < ULTRA_RARE_THRESHOLD) {
-              triggerConfetti("gem");
-            }
-          } else {
-            callbacks.onPlayCue("reveal_step", idx);
-          }
-
-          if (idx === validCommonToRare.length - 1) {
-            revealComplete = true;
-            skipBtn.hidden = true;
-          }
-        }, delay),
-      );
-      delay += 340;
-    });
-
-    if (validCommonToRare.length === 0) {
-      timers.push(
-        window.setTimeout(() => {
-          revealComplete = true;
-          skipBtn.hidden = true;
-        }, delay),
-      );
-    }
+  if (winnerInsights) {
+    winnerInsights.element.classList.add("reveal-card");
+    winnerInsights.element.setAttribute("aria-hidden", "true");
   }
 
   // Cumulative Leaderboard
   const standings = rankLeaderboard(Object.values(room.players), previousRanks);
   const leaderboardCard = el(
     "section",
-    { className: "glass-card rounded-3xl p-5 space-y-3" },
+    {
+      id: "leaderboard-card",
+      className: "reveal-card glass-card rounded-3xl p-5 space-y-3",
+      attrs: { "aria-hidden": "true" },
+    },
     el(
       "div",
       { className: "flex items-center gap-2" },
@@ -511,6 +468,129 @@ export function createResultsScreen(
     ),
   );
 
+  const postRevealSection = el(
+    "div",
+    {
+      id: "post-reveal-sections",
+      className: "space-y-5",
+      attrs: { hidden: true, "aria-hidden": "true" },
+    },
+    gemBanner,
+    winnerInsights?.element ?? null,
+    leaderboardCard,
+  );
+
+  const revealPendingHint = el(
+    "div",
+    {
+      id: "reveal-pending-hint",
+      className:
+        "rounded-2xl border border-slate-700/45 bg-slate-900/55 px-4 py-2.5 text-center text-xs font-semibold text-slate-400",
+    },
+    "טבלת הניקוד ונתוני השם המנצח ייחשפו בסיום החשיפה",
+  );
+
+  const unlockPostReveal = (animate: boolean): void => {
+    revealPendingHint.hidden = true;
+    postRevealSection.hidden = false;
+    postRevealSection.removeAttribute("aria-hidden");
+    if (animate) {
+      postRevealSection.classList.add("post-reveal-enter");
+    }
+    for (const section of [gemBanner, winnerInsights?.element ?? null, leaderboardCard]) {
+      if (!section) continue;
+      section.classList.add("reveal-card-visible");
+      section.removeAttribute("aria-hidden");
+    }
+  };
+
+  // Reveal all cards immediately helper
+  const revealAllNow = (): void => {
+    for (const t of timers) {
+      window.clearTimeout(t);
+    }
+    timers.length = 0;
+    revealComplete = true;
+    skipBtn.hidden = true;
+    duplicateBanner?.classList.add("reveal-card-visible");
+    for (const { card, result } of cardByPlayerId.values()) {
+      card.classList.add("reveal-card-visible");
+      if (result.status === "valid" && result.rank === 1) {
+        card.classList.add("winner-card-glow");
+      }
+    }
+    unlockPostReveal(false);
+  };
+
+  skipBtn.addEventListener("click", revealAllNow);
+
+  // Schedule dramatic reveal sequence
+  if (isReducedMotion() || results.length === 0) {
+    revealAllNow();
+  } else {
+    let delay = 120;
+
+    // Beat 1: Duplicates & Disqualified
+    const disqualified = results.filter((r) => r.status !== "valid");
+    if (duplicateBanner || disqualified.length > 0) {
+      timers.push(
+        window.setTimeout(() => {
+          duplicateBanner?.classList.add("reveal-card-visible");
+          if (duplicateCallouts.length > 0) {
+            callbacks.onPlayCue("duplicate_buzzer");
+          }
+          for (const item of disqualified) {
+            cardByPlayerId.get(item.playerId)?.card.classList.add("reveal-card-visible");
+          }
+        }, delay),
+      );
+      delay += 480;
+    }
+
+    // Beat 2: Valid submissions revealed from most common -> rarest (building suspense!)
+    const validCommonToRare = [...validResults].sort((a, b) => b.count - a.count);
+    let winnerFanfarePlayed = false;
+    validCommonToRare.forEach((item, idx) => {
+      const isTopWinner = item.rank === 1;
+      timers.push(
+        window.setTimeout(() => {
+          const entry = cardByPlayerId.get(item.playerId);
+          if (!entry) return;
+          entry.card.classList.add("reveal-card-visible");
+          if (isTopWinner) {
+            entry.card.classList.add("winner-card-glow");
+            if (!winnerFanfarePlayed) {
+              winnerFanfarePlayed = true;
+              callbacks.onPlayCue("rare_hit");
+              if (item.count > 0 && item.count < ULTRA_RARE_THRESHOLD) {
+                triggerConfetti("gem");
+              }
+            }
+          } else {
+            callbacks.onPlayCue("reveal_step", idx);
+          }
+
+          if (idx === validCommonToRare.length - 1) {
+            revealComplete = true;
+            skipBtn.hidden = true;
+            unlockPostReveal(true);
+          }
+        }, delay),
+      );
+      delay += 340;
+    });
+
+    if (validCommonToRare.length === 0) {
+      timers.push(
+        window.setTimeout(() => {
+          revealComplete = true;
+          skipBtn.hidden = true;
+          unlockPostReveal(true);
+        }, delay),
+      );
+    }
+  }
+
   // Advance CTA
   const advanceSection = isHost
     ? el(
@@ -566,23 +646,6 @@ export function createResultsScreen(
     if (!revealComplete) revealAllNow();
   });
 
-  // Show uniqueness bonus highlight if someone found < 15 people in Israel in this round
-  const roundGems = validResults.filter((r) => r.rarityBonus > 0);
-  const gemBanner =
-    roundGems.length > 0
-      ? el(
-          "div",
-          {
-            className:
-              "rounded-2xl border border-violet-400/45 bg-violet-500/15 px-4 py-2.5 text-xs sm:text-sm font-bold text-violet-100 flex items-center justify-center gap-2",
-          },
-          icon(Gem, "w-4 h-4 text-violet-300 shrink-0"),
-          el("span", {
-            text: `בונוס ייחודיות +${ULTRA_RARE_BONUS_POINTS} (פחות מ-${ULTRA_RARE_THRESHOLD} אנשים בישראל) ל-${roundGems.map((g) => g.nickname).join(", ")}`,
-          }),
-        )
-      : null;
-
   const main = el(
     "main",
     {
@@ -591,10 +654,9 @@ export function createResultsScreen(
     },
     headerRow,
     duplicateBanner,
-    gemBanner,
     cardsList,
-    winnerInsights?.element ?? null,
-    leaderboardCard,
+    revealPendingHint,
+    postRevealSection,
     advanceSection,
   );
 
