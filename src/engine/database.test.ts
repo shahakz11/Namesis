@@ -3,6 +3,7 @@ import { NAMES_DB, NAMES_DB_COUNT } from "@/data/namesDb";
 import {
   createNameDatabase,
   extractRecordCount,
+  loadNameDatabase,
   MAX_CUSTOM_DB_BYTES,
   MAX_CUSTOM_DB_ROWS,
   parseCsvLine,
@@ -369,6 +370,16 @@ describe("database", () => {
 
       expect(localeSpy).toHaveBeenCalledWith("he-IL");
       expect(localeSpy).not.toHaveBeenCalledWith("en-US");
+    });
+  });
+
+  describe("loadNameDatabase", () => {
+    it("lazily loads the bundled CBS dataset and returns a populated NameDatabase", async () => {
+      const db = await loadNameDatabase();
+      expect(db.getCount()).toBe(NAMES_DB_COUNT);
+      const hit = db.lookup("דוד");
+      expect(hit.found).toBe(true);
+      expect(hit.count).toBeGreaterThan(80000);
     });
   });
 });
