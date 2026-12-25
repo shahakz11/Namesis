@@ -11,7 +11,7 @@
 import { Check, Clock, Loader2, Lock, Send, SkipForward, Sparkles, X } from "lucide";
 import { getConstraintById, validateLiveInput } from "@/engine";
 import type { AppRole, Player, RoomState } from "@/types";
-import { el, icon } from "../dom";
+import { el, icon, setFieldError } from "../dom";
 
 export interface InputCallbacks {
   onSubmitGuess: (guess: string) => void;
@@ -254,12 +254,19 @@ export function createInputScreen(
         }
       };
 
+      const clearSubmitError = (): void => {
+        if (!submitErrorMsg.hidden || submitErrorMsg.textContent) {
+          submitErrorMsg.hidden = true;
+          submitErrorMsg.textContent = "";
+        }
+        setFieldError(guessInput, "submit-error-msg", false);
+      };
+
       // Show spoiler-free syntax and deterministic-constraint warnings while typing;
       // NEVER display messages that imply a name exists in NAMES_DB.
       guessInput.addEventListener("input", () => {
-        if (!submitErrorMsg.hidden) {
-          submitErrorMsg.hidden = true;
-          submitErrorMsg.textContent = "";
+        if (!submitErrorMsg.hidden || guessInput?.getAttribute("aria-invalid") === "true") {
+          clearSubmitError();
         }
         if (guessInput) {
           updateLiveFeedback(guessInput.value);
@@ -270,6 +277,8 @@ export function createInputScreen(
         clearLiveFeedback();
         submitErrorMsg.textContent = msg;
         submitErrorMsg.hidden = false;
+        setFieldError(guessInput, "submit-error-msg", true);
+        guessInput?.focus();
       };
 
       const form = el(
@@ -290,8 +299,7 @@ export function createInputScreen(
               }
 
               clearLiveFeedback();
-              submitErrorMsg.hidden = true;
-              submitErrorMsg.textContent = "";
+              clearSubmitError();
               hasSubmittedLocally = true;
               submittedGuessText = raw;
               renderLockedSubmissionCard(raw);

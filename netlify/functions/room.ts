@@ -34,6 +34,10 @@ interface StoredRoomState {
   nextOutboxSeq: number;
   inbox: InboxMessage[];
   outboxByPlayer: Record<string, OutboxMessage[]>;
+  latestBaseRoom?: RoomSnapshotEntry;
+  latestPlayerSubmissions?: Record<string, unknown>;
+  latestSenderToPlayer?: Record<string, string>;
+  latestRoomVersion?: number;
   latestRoomBySender: Record<string, RoomSnapshotEntry>;
   clientTokensBySender: Record<string, string>;
 }
@@ -114,6 +118,14 @@ function isNonEmptyString(raw: unknown, maxLen = 128): raw is string {
   return typeof raw === "string" && raw.trim().length > 0 && raw.length <= maxLen;
 }
 
+function isPlainObject(raw: unknown): raw is Record<string, unknown> {
+  return Boolean(raw) && typeof raw === "object" && !Array.isArray(raw);
+}
+
+function isUnsafeKey(key: string): boolean {
+  return key === "__proto__" || key === "constructor" || key === "prototype";
+}
+
 function getOwn<T>(record: Record<string, T>, key: string): T | undefined {
   return Object.prototype.hasOwnProperty.call(record, key) ? record[key] : undefined;
 }
@@ -124,6 +136,41 @@ function tokensMatch(provided: unknown, expected: string): boolean {
   const expectedBuf = Buffer.from(expected, "utf8");
   if (providedBuf.length !== expectedBuf.length) return false;
   return timingSafeEqual(providedBuf, expectedBuf);
+}
+
+function extractRoomVersion(raw: unknown): number | undefined {
+  if (!isPlainObject(raw)) return undefined;
+  const version = raw["version"];
+  return typeof version === "number" && Number.isFinite(version) ? version : undefined;
+}
+
+function projectRoomForPlayer(
+  baseRoomRaw: unknown,
+  playerSubmissions: Record<string, unknown> | undefined,
+  playerId: string,
+): Record<string, unknown> | null {
+  if (!isPlainObject(baseRoomRaw)) return null;
+  const phase = baseRoomRaw["phase"];
+  const round = baseRoomRaw["round"];
+  const isSecretPhase = phase === "countdown" || phase === "input" || phase === "finalizing";
+
+  if (isSecretPhase && typeof round === "number") {
+    const ownSub = playerSubmissions ? getOwn(playerSubmissions, playerId) : undefined;
+    const filteredRoundSubs: Record<string, unknown> =
+      ownSub !== undefined ? { [playerId]: ownSub } : {};
+    return {
+      ...baseRoomRaw,
+      submissions: {
+        [round]: filteredRoundSubs,
+      },
+      sanitizedForPlayerId: playerId,
+    };
+  }
+
+  return {
+    ...baseRoomRaw,
+    sanitizedForPlayerId: playerId,
+  };
 }
 
 function roomKey(code: string): string {
@@ -325,25 +372,54 @@ export default async function handler(req: Request, _context?: Context): Promise
         typeof body["serverNow"] === "number" && Number.isFinite(body["serverNow"])
           ? body["serverNow"]
           : Date.now();
+      const baseRoom = body["baseRoom"];
+      const playerCurrentSubmissions = body["playerCurrentSubmissions"];
+      const senderToPlayerId = body["senderToPlayerId"];
       const perSenderRooms = body["perSenderRooms"];
 
       const auth = await loadAuthorizedHostRoom(store, code, hostToken);
       if (!auth.ok) return auth.response;
       const { room } = auth;
 
-      if (perSenderRooms && typeof perSenderRooms === "object" && !Array.isArray(perSenderRooms)) {
-        const nextMap: Record<string, RoomSnapshotEntry> = {};
-        for (const [senderId, sanitized] of Object.entries(
-          perSenderRooms as Record<string, unknown>,
-        )) {
-          if (senderId === "__proto__" || senderId === "constructor" || senderId === "prototype") {
-            continue;
+      if (isPlainObject(baseRoom)) {
+        room.latestBaseRoom = { room: baseRoom, serverNow };
+        const cleanSubs: Record<string, unknown> = {};
+        if (isPlainObject(playerCurrentSubmissions)) {
+          for (const [playerId, sub] of Object.entries(playerCurrentSubmissions)) {
+            if (isUnsafeKey(playerId)) continue;
+            cleanSubs[playerId] = sub;
           }
+        }
+        room.latestPlayerSubmissions = cleanSubs;
+
+        const cleanSenderMap: Record<string, string> = {};
+        if (isPlainObject(senderToPlayerId)) {
+          for (const [senderId, playerId] of Object.entries(senderToPlayerId)) {
+            if (isUnsafeKey(senderId) || typeof playerId !== "string" || !playerId) {
+              continue;
+            }
+            cleanSenderMap[senderId] = playerId;
+          }
+        }
+        room.latestSenderToPlayer = cleanSenderMap;
+        room.latestRoomVersion = extractRoomVersion(baseRoom);
+        room.latestRoomBySender = {};
+      } else if (isPlainObject(perSenderRooms)) {
+        let legacyVersion: number | undefined;
+        const nextMap: Record<string, RoomSnapshotEntry> = {};
+        for (const [senderId, sanitized] of Object.entries(perSenderRooms)) {
+          if (isUnsafeKey(senderId)) continue;
           nextMap[senderId] = { room: sanitized, serverNow };
+          if (legacyVersion === undefined) {
+            legacyVersion = extractRoomVersion(sanitized);
+          }
         }
         room.latestRoomBySender = nextMap;
+        room.latestRoomVersion = legacyVersion;
+        room.latestBaseRoom = undefined;
+        room.latestPlayerSubmissions = undefined;
+        room.latestSenderToPlayer = undefined;
       }
-
       await saveRoom(store, code, room);
       return jsonResponse({ ok: true });
     }
@@ -400,6 +476,10 @@ export default async function handler(req: Request, _context?: Context): Promise
         typeof body["afterSeq"] === "number" && Number.isFinite(body["afterSeq"])
           ? body["afterSeq"]
           : 0;
+      const sinceVersion =
+        typeof body["sinceVersion"] === "number" && Number.isFinite(body["sinceVersion"])
+          ? body["sinceVersion"]
+          : null;
 
       if (!isNonEmptyString(senderId)) {
         return jsonResponse({ ok: false, error: "INVALID_SENDER" }, 400);
@@ -423,7 +503,50 @@ export default async function handler(req: Request, _context?: Context): Promise
         await saveRoom(store, code, room);
       }
 
-      const roomSync = getOwn(room.latestRoomBySender, senderId) ?? null;
+      let roomSync: RoomSnapshotEntry | null = null;
+      if (room.latestBaseRoom) {
+        const boundPlayerId = room.latestSenderToPlayer
+          ? getOwn(room.latestSenderToPlayer, senderId)
+          : undefined;
+        if (boundPlayerId) {
+          const storedVersion =
+            typeof room.latestRoomVersion === "number"
+              ? room.latestRoomVersion
+              : extractRoomVersion(room.latestBaseRoom.room);
+
+          const isUpToDate =
+            sinceVersion !== null && storedVersion !== undefined && sinceVersion >= storedVersion;
+
+          if (!isUpToDate) {
+            const projected = projectRoomForPlayer(
+              room.latestBaseRoom.room,
+              room.latestPlayerSubmissions,
+              boundPlayerId,
+            );
+            if (projected) {
+              roomSync = {
+                room: projected,
+                serverNow: room.latestBaseRoom.serverNow,
+              };
+            }
+          }
+        }
+      } else {
+        const senderEntry = getOwn(room.latestRoomBySender, senderId) ?? null;
+        if (senderEntry) {
+          const storedVersion =
+            typeof room.latestRoomVersion === "number"
+              ? room.latestRoomVersion
+              : extractRoomVersion(senderEntry.room);
+
+          const isUpToDate =
+            sinceVersion !== null && storedVersion !== undefined && sinceVersion >= storedVersion;
+
+          if (!isUpToDate) {
+            roomSync = senderEntry;
+          }
+        }
+      }
 
       return jsonResponse({
         ok: true,

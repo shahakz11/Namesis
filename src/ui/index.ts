@@ -9,14 +9,14 @@ export {
   buildNameInsightsBody,
   createWinnerInsightsCard,
 } from "./components/nameInsightsCard";
-export { escapeHtml } from "./dom";
+export { escapeHtml, setFieldError } from "./dom";
 export {
   openExitConfirmModal,
   openHowToPlayModal,
   openRoomInviteModal,
 } from "./modals";
 export { createCountdownScreen } from "./screens/countdown";
-export { createHomeScreen } from "./screens/home";
+export { createHomeScreen, type HomeJoinErrorField } from "./screens/home";
 export { createInputScreen } from "./screens/input";
 export { createLobbyScreen } from "./screens/lobby";
 export { createPodiumScreen } from "./screens/podium";
