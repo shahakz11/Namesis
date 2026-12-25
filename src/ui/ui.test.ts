@@ -4,12 +4,12 @@ import { createSoundController } from "@/audio";
 import { NAMES_DB_COUNT } from "@/data/namesDb";
 import { createNameDatabase, createRoomState } from "@/engine";
 import {
-  HOST_SESSION_STORAGE_KEY,
   buildInviteUrl,
   clearHostSession,
   clearPlayerSession,
   createClientTransport,
   createHostTransport,
+  HOST_SESSION_STORAGE_KEY,
   isLocalhostUrl,
   loadHostSession,
   loadPlayerSession,
@@ -20,6 +20,8 @@ import {
   saveSoloNickname,
 } from "@/network";
 import type { Player, RoomState, RoundResult } from "@/types";
+import type { NameInsights } from "../data/nameInsights";
+import { copyToClipboard } from "./dom";
 import {
   buildNameInsightsBody,
   createCountdownScreen,
@@ -37,8 +39,6 @@ import {
   openRoomInviteModal,
   setFieldError,
 } from "./index";
-import type { NameInsights } from "../data/nameInsights";
-import { copyToClipboard } from "./dom";
 
 // Mock qrcode & canvas-confetti for fast hermetic jsdom tests
 vi.mock("qrcode", () => ({
@@ -1820,7 +1820,7 @@ describe("Winner Name Insights Card", () => {
     root.querySelector<HTMLButtonElement>("#btn-toggle-host-plays")!.click();
     root.querySelector<HTMLButtonElement>("#btn-add-3-bots")!.click();
     root.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
-    vi.advanceTimersByTime(3200);
+    await vi.advanceTimersByTimeAsync(3200);
 
     const guessInput = root.querySelector<HTMLInputElement>("#inp-guess");
     expect(guessInput).not.toBeNull();
@@ -1828,8 +1828,7 @@ describe("Winner Name Insights Card", () => {
     // Focus and click header room pill during active round
     roomInviteBtn!.focus();
     roomInviteBtn!.click();
-    await Promise.resolve();
-    await Promise.resolve();
+    await vi.advanceTimersByTimeAsync(0);
 
     const dialog = root.querySelector<HTMLElement>('#modal-room-invite[role="dialog"]');
     expect(dialog).not.toBeNull();
@@ -1936,6 +1935,9 @@ describe("Winner Name Insights Card", () => {
 
     // Open invite modal while QRCode.toDataURL is still pending
     root.querySelector<HTMLButtonElement>("#btn-room-invite")!.click();
+    await vi.waitFor(() => {
+      expect(typeof resolvePendingQr).toBe("function");
+    });
     const qrImg = root.querySelector<HTMLImageElement>("#modal-invite-qr-img")!;
     expect(root.querySelector("#modal-room-invite")).not.toBeNull();
     expect(qrImg.hidden).toBe(true);
@@ -1974,10 +1976,10 @@ describe("Winner Name Insights Card", () => {
       baseUrl: "http://localhost:5173/",
       onNotify,
     });
-    await Promise.resolve();
-    await Promise.resolve();
+    await vi.waitFor(() => {
+      expect(root.querySelector<HTMLImageElement>("#modal-invite-qr-img")?.hidden).toBe(false);
+    });
     expect(root.querySelector<HTMLElement>("#modal-invite-local-warning")?.hidden).toBe(false);
-    expect(root.querySelector<HTMLImageElement>("#modal-invite-qr-img")?.hidden).toBe(false);
     localModal.close();
 
     // Public HTTPS baseUrl -> localhost warning hidden, QR visible
@@ -1986,10 +1988,10 @@ describe("Winner Name Insights Card", () => {
       baseUrl: "https://namesis.app/",
       onNotify,
     });
-    await Promise.resolve();
-    await Promise.resolve();
+    await vi.waitFor(() => {
+      expect(root.querySelector<HTMLImageElement>("#modal-invite-qr-img")?.hidden).toBe(false);
+    });
     expect(root.querySelector<HTMLElement>("#modal-invite-local-warning")?.hidden).toBe(true);
-    expect(root.querySelector<HTMLImageElement>("#modal-invite-qr-img")?.hidden).toBe(false);
     prodModal.close();
   });
 });
@@ -2414,7 +2416,7 @@ describe("Results Screen Post-Reveal Gating & Polish", () => {
     });
     root.replaceChildren(view.element);
 
-    vi.advanceTimersByTime(1000);
+    await vi.advanceTimersByTimeAsync(1000);
 
     const rareHitCalls = onPlayCue.mock.calls.filter(([cue]) => cue === "rare_hit");
     expect(rareHitCalls.length).toBe(1);
