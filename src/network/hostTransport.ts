@@ -24,6 +24,7 @@ import {
   BROADCAST_CHANNEL_NAME,
   DEFAULT_HOST_RECONNECT_BASE_DELAY_MS,
   DEFAULT_KICK_CLOSE_DELAY_MS,
+  DEFAULT_RELAY_IDLE_POLL_INTERVAL_MS,
   DEFAULT_RELAY_POLL_INTERVAL_MS,
   MAX_HOST_RECONNECT_ATTEMPTS,
   MAX_UNAVAILABLE_ID_RETRIES,
@@ -79,6 +80,7 @@ export interface HostTransportOptions {
   relayFetch?: FetchLike | null;
   relayEndpoint?: string;
   relayPollIntervalMs?: number;
+  relayIdlePollIntervalMs?: number;
   generateRoomCode?: () => string;
   maxUnavailableIdRetries?: number;
   maxHostReconnectAttempts?: number;
@@ -130,6 +132,11 @@ export function createHostTransport(
   const relayFetch = options.relayFetch !== undefined ? options.relayFetch : createDefaultFetch();
   const relayEndpoint = options.relayEndpoint ?? RELAY_API_ENDPOINT;
   const relayPollIntervalMs = options.relayPollIntervalMs ?? DEFAULT_RELAY_POLL_INTERVAL_MS;
+  const relayIdlePollIntervalMs =
+    options.relayIdlePollIntervalMs ??
+    (options.relayPollIntervalMs !== undefined
+      ? options.relayPollIntervalMs
+      : DEFAULT_RELAY_IDLE_POLL_INTERVAL_MS);
   const generateCode = options.generateRoomCode ?? generateFallbackRoomCode;
   const maxUnavailableIdRetries = options.maxUnavailableIdRetries ?? MAX_UNAVAILABLE_ID_RETRIES;
   const maxHostReconnectAttempts = options.maxHostReconnectAttempts ?? MAX_HOST_RECONNECT_ATTEMPTS;
@@ -144,6 +151,7 @@ export function createHostTransport(
   let unavailableIdRetries = 0;
   let hostReconnectAttempts = 0;
   let latestRoom: RoomState | null = null;
+  let latestSanitizer: RoomSanitizer | null = null;
 
   // Strict authenticated PeerJS connection bindings
   const connToPlayerId = new Map<DataConnectionLike, string>();
@@ -159,10 +167,14 @@ export function createHostTransport(
 
   // Strict authenticated HTTPS Relay bindings (Netlify Function + Blobs)
   let relayActive = false;
+  let relaySessionId = 0;
   let relayHostToken = "";
   let relayLastInboxSeq = 0;
   let relayPollTimer: ReturnType<typeof setInterval> | null = null;
+  let relayPollIntervalActiveMs: number | null = null;
   let relayPollInFlight = false;
+  let relayBroadcastInFlight = false;
+  let pendingRelayBroadcast: { room: RoomState; sanitize: RoomSanitizer } | null = null;
   const relaySenderToPlayer = new Map<string, string>();
   const relayPlayerToSender = new Map<string, string>();
 
@@ -295,7 +307,112 @@ export function createHostTransport(
       clearInterval(relayPollTimer);
       relayPollTimer = null;
     }
+    relayPollIntervalActiveMs = null;
     relayPollInFlight = false;
+  }
+
+  function getDesiredRelayPollIntervalMs(): number {
+    if (relayPollIntervalMs <= 0) return 0;
+    return relayPlayerToSender.size > 0 ? relayPollIntervalMs : relayIdlePollIntervalMs;
+  }
+
+  function syncRelayPollInterval(): void {
+    if (disposed || !relayActive) {
+      stopRelayPolling();
+      return;
+    }
+    const desired = getDesiredRelayPollIntervalMs();
+    if (desired <= 0) {
+      stopRelayPolling();
+      return;
+    }
+    if (relayPollTimer !== null && relayPollIntervalActiveMs === desired) {
+      return;
+    }
+    if (relayPollTimer !== null) {
+      clearInterval(relayPollTimer);
+      relayPollTimer = null;
+    }
+    relayPollIntervalActiveMs = desired;
+    relayPollTimer = setInterval(() => {
+      void pollRelayInbox();
+    }, desired);
+  }
+
+  function enqueueRelayBroadcast(room: RoomState, sanitize: RoomSanitizer): void {
+    if (
+      disposed ||
+      !relayActive ||
+      !currentCode ||
+      !relayHostToken ||
+      relayPlayerToSender.size === 0
+    ) {
+      return;
+    }
+    pendingRelayBroadcast = { room, sanitize };
+    if (relayBroadcastInFlight) {
+      return;
+    }
+    void flushRelayBroadcastQueue();
+  }
+
+  async function flushRelayBroadcastQueue(): Promise<void> {
+    if (relayBroadcastInFlight) return;
+    relayBroadcastInFlight = true;
+    const sessionId = relaySessionId;
+    try {
+      while (
+        pendingRelayBroadcast &&
+        !disposed &&
+        relayActive &&
+        sessionId === relaySessionId &&
+        currentCode &&
+        relayHostToken &&
+        relayPlayerToSender.size > 0
+      ) {
+        const next = pendingRelayBroadcast;
+        pendingRelayBroadcast = null;
+
+        const targetCode = currentCode;
+        const targetToken = relayHostToken;
+        const baseRoom = next.sanitize(next.room, null);
+        const isSecretPhase =
+          next.room.phase === "countdown" ||
+          next.room.phase === "input" ||
+          next.room.phase === "finalizing";
+        const playerCurrentSubmissions = isSecretPhase
+          ? { ...(next.room.submissions[next.room.round] ?? {}) }
+          : {};
+        const senderToPlayerId: Record<string, string> = {};
+        for (const [playerId, senderId] of relayPlayerToSender.entries()) {
+          senderToPlayerId[senderId] = playerId;
+        }
+
+        await postRelayJson(relayFetch, relayEndpoint, {
+          action: "host_broadcast",
+          code: targetCode,
+          hostToken: targetToken,
+          serverNow: Date.now(),
+          baseRoom,
+          playerCurrentSubmissions,
+          senderToPlayerId,
+        });
+      }
+    } finally {
+      if (sessionId === relaySessionId) {
+        relayBroadcastInFlight = false;
+        if (
+          pendingRelayBroadcast &&
+          !disposed &&
+          relayActive &&
+          currentCode &&
+          relayHostToken &&
+          relayPlayerToSender.size > 0
+        ) {
+          void flushRelayBroadcastQueue();
+        }
+      }
+    }
   }
 
   async function pollRelayInbox(): Promise<void> {
@@ -363,7 +480,10 @@ export function createHostTransport(
 
   function openRelayRoom(): void {
     stopRelayPolling();
+    relaySessionId += 1;
     relayActive = false;
+    relayBroadcastInFlight = false;
+    pendingRelayBroadcast = null;
     relayLastInboxSeq = 0;
     relaySenderToPlayer.clear();
     relayPlayerToSender.clear();
@@ -407,11 +527,7 @@ export function createHostTransport(
       relayActive = true;
       setStatus("ready");
 
-      if (relayPollIntervalMs > 0) {
-        relayPollTimer = setInterval(() => {
-          void pollRelayInbox();
-        }, relayPollIntervalMs);
-      }
+      syncRelayPollInterval();
       void pollRelayInbox();
     })();
   }
@@ -421,7 +537,10 @@ export function createHostTransport(
     const oldCode = currentCode;
     const oldToken = relayHostToken;
     stopRelayPolling();
+    relaySessionId += 1;
     relayActive = false;
+    relayBroadcastInFlight = false;
+    pendingRelayBroadcast = null;
     relayHostToken = "";
     relayLastInboxSeq = 0;
     relaySenderToPlayer.clear();
@@ -570,6 +689,7 @@ export function createHostTransport(
 
         // Clean up any previous transport binding for this playerId (e.g. mobile refresh rejoin)
         // BEFORE binding the new connection so the stale socket's close event won't drop the new seat.
+        let firstRelayPlayerJoined = false;
         if (transport.kind === "peer") {
           const oldConn = playerIdToConn.get(effectivePlayerId);
           if (oldConn && oldConn !== transport.conn) {
@@ -582,6 +702,7 @@ export function createHostTransport(
           unauthenticatedConns.delete(transport.conn);
           connToPlayerId.set(transport.conn, effectivePlayerId);
           playerIdToConn.set(effectivePlayerId, transport.conn);
+          syncRelayPollInterval();
         } else if (transport.kind === "local") {
           const oldSender = localPlayerToSenderId.get(effectivePlayerId);
           if (oldSender && oldSender !== transport.senderId) {
@@ -592,7 +713,9 @@ export function createHostTransport(
           unbindPlayer(effectivePlayerId, relayPlayerToSender, relaySenderToPlayer);
           senderIdToLocalPlayer.set(transport.senderId, effectivePlayerId);
           localPlayerToSenderId.set(effectivePlayerId, transport.senderId);
+          syncRelayPollInterval();
         } else {
+          const wasRelayEmpty = relayPlayerToSender.size === 0;
           const oldSender = relayPlayerToSender.get(effectivePlayerId);
           if (oldSender && oldSender !== transport.senderId) {
             relaySenderToPlayer.delete(oldSender);
@@ -602,6 +725,8 @@ export function createHostTransport(
           unbindPlayer(effectivePlayerId, localPlayerToSenderId, senderIdToLocalPlayer);
           relaySenderToPlayer.set(transport.senderId, effectivePlayerId);
           relayPlayerToSender.set(effectivePlayerId, transport.senderId);
+          firstRelayPlayerJoined = wasRelayEmpty && relayPlayerToSender.size > 0;
+          syncRelayPollInterval();
         }
 
         sendReply({
@@ -612,6 +737,10 @@ export function createHostTransport(
           reconnectToken,
           room: decision.room,
         });
+
+        if (firstRelayPlayerJoined && latestRoom && latestSanitizer) {
+          enqueueRelayBroadcast(latestRoom, latestSanitizer);
+        }
         return;
       }
 
@@ -645,6 +774,7 @@ export function createHostTransport(
           if (relayPlayerToSender.get(boundId) === transport.senderId) {
             relayPlayerToSender.delete(boundId);
           }
+          syncRelayPollInterval();
           callbacks.onClientLeave(boundId);
         }
         return;
@@ -954,6 +1084,7 @@ export function createHostTransport(
     start(initialCode: string): void {
       disposed = false;
       latestRoom = null;
+      latestSanitizer = null;
       playerReconnectTokens.clear();
       clearAllTimers();
       closeAllConnections();
@@ -977,6 +1108,7 @@ export function createHostTransport(
     broadcast(room: RoomState, sanitize: RoomSanitizer): void {
       if (disposed) return;
       latestRoom = room;
+      latestSanitizer = sanitize;
       const serverNow = Date.now();
 
       // Per-peer sanitization over PeerJS (Fix #6 P0-7)
@@ -1002,27 +1134,10 @@ export function createHostTransport(
       }
 
       // Publish a single anonymous base snapshot + active-round per-player submission map
-      // + authenticated senderId->playerId bindings over HTTPS Relay
-      if (relayActive && currentCode && relayHostToken) {
-        const baseRoom = sanitize(room, null);
-        const isSecretPhase =
-          room.phase === "countdown" || room.phase === "input" || room.phase === "finalizing";
-        const playerCurrentSubmissions = isSecretPhase
-          ? { ...(room.submissions[room.round] ?? {}) }
-          : {};
-        const senderToPlayerId: Record<string, string> = {};
-        for (const [playerId, senderId] of relayPlayerToSender.entries()) {
-          senderToPlayerId[senderId] = playerId;
-        }
-        void postRelayJson(relayFetch, relayEndpoint, {
-          action: "host_broadcast",
-          code: currentCode,
-          hostToken: relayHostToken,
-          serverNow,
-          baseRoom,
-          playerCurrentSubmissions,
-          senderToPlayerId,
-        });
+      // + authenticated senderId->playerId bindings over HTTPS Relay (single-flight coalesced,
+      // skipped when no relay players are connected).
+      if (relayActive && currentCode && relayHostToken && relayPlayerToSender.size > 0) {
+        enqueueRelayBroadcast(room, sanitize);
       }
     },
 
@@ -1058,6 +1173,7 @@ export function createHostTransport(
       if (relaySender) {
         relayPlayerToSender.delete(playerId);
         relaySenderToPlayer.delete(relaySender);
+        syncRelayPollInterval();
         sendToRelaySender(relaySender, {
           type: "KICKED",
           playerId,
@@ -1070,6 +1186,7 @@ export function createHostTransport(
       if (disposed) return;
       disposed = true;
       latestRoom = null;
+      latestSanitizer = null;
       playerReconnectTokens.clear();
       clearAllTimers();
       closeRelayRoom(true);

@@ -1,5 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import handler, { resetMemoryStoreForTests } from "./room";
+import handler, {
+  type BlobGetWithMetadataResult,
+  type BlobSetOptions,
+  type BlobStoreLike,
+  resetMemoryStoreForTests,
+  setStoreForTests,
+} from "./room";
 
 async function post(body: Record<string, unknown>): Promise<{
   status: number;
@@ -410,5 +416,285 @@ describe("netlify/functions/room relay authentication & sender-bound snapshots",
         sanitizedForPlayerId: "player-victim",
       },
     });
+  });
+
+  it("preserves 100% of inbox messages during concurrent client_send + host_broadcast and concurrent client_send races via ETag CAS", async () => {
+    // Custom store with a read barrier that forces two concurrent handlers to read the same ETag
+    // before either writes, proving CAS retries prevent lost writes.
+    const backing = new Map<string, { value: string; etag: string }>();
+    let etagSeq = 0;
+    let casRejectCount = 0;
+    let barrierWaiters: Array<() => void> = [];
+    let barrierTarget = 0;
+
+    const armReadBarrier = (count: number): void => {
+      barrierTarget = count;
+      barrierWaiters = [];
+    };
+
+    const raceStore: BlobStoreLike = {
+      async get(key: string): Promise<string | null> {
+        return backing.get(key)?.value ?? null;
+      },
+      async getWithMetadata(key: string): Promise<BlobGetWithMetadataResult | null> {
+        const entry = backing.get(key);
+        const snapshot = entry ? { data: entry.value, etag: entry.etag } : null;
+        if (barrierTarget > 0) {
+          await new Promise<void>((resolve) => {
+            barrierWaiters.push(resolve);
+            if (barrierWaiters.length >= barrierTarget) {
+              barrierTarget = 0;
+              const toRelease = barrierWaiters;
+              barrierWaiters = [];
+              for (const fn of toRelease) fn();
+            }
+          });
+        }
+        return snapshot;
+      },
+      async set(key: string, value: string, options?: BlobSetOptions): Promise<boolean> {
+        const existing = backing.get(key);
+        if (options?.onlyIfNew && existing !== undefined) {
+          return false;
+        }
+        if (options?.onlyIfMatch !== undefined) {
+          if (!existing || existing.etag !== options.onlyIfMatch) {
+            casRejectCount += 1;
+            return false;
+          }
+        }
+        etagSeq += 1;
+        backing.set(key, { value, etag: `"race-${etagSeq}"` });
+        return true;
+      },
+      async delete(key: string): Promise<void> {
+        backing.delete(key);
+      },
+    };
+
+    setStoreForTests(raceStore);
+
+    await post({
+      action: "host_open",
+      code: "CAS01",
+      hostToken: "host-cas-token",
+    });
+
+    // Register Alice and Bob sequentially so both have valid clientTokens
+    const aliceJoin = await post({
+      action: "client_send",
+      code: "CAS01",
+      senderId: "sender-alice",
+      payload: { type: "JOIN", playerId: "p_alice", nickname: "Alice" },
+    });
+    const bobJoin = await post({
+      action: "client_send",
+      code: "CAS01",
+      senderId: "sender-bob",
+      payload: { type: "JOIN", playerId: "p_bob", nickname: "Bob" },
+    });
+    const aliceToken = aliceJoin.data["clientToken"] as string;
+    const bobToken = bobJoin.data["clientToken"] as string;
+
+    // 1. Concurrent client_send + host_broadcast reading the exact same ETag
+    casRejectCount = 0;
+    armReadBarrier(2);
+    const [sendRes, bcRes] = await Promise.all([
+      post({
+        action: "client_send",
+        code: "CAS01",
+        senderId: "sender-alice",
+        clientToken: aliceToken,
+        payload: { type: "SUBMIT_GUESS", playerId: "p_alice", round: 1, guess: "אחיתופל" },
+      }),
+      post({
+        action: "host_broadcast",
+        code: "CAS01",
+        hostToken: "host-cas-token",
+        serverNow: 5000,
+        baseRoom: { phase: "input", round: 1, version: 10, submissions: { 1: {} } },
+        playerCurrentSubmissions: {},
+        senderToPlayerId: { "sender-alice": "p_alice", "sender-bob": "p_bob" },
+      }),
+    ]);
+
+    expect(sendRes.status).toBe(200);
+    expect(bcRes.status).toBe(200);
+    expect(casRejectCount).toBeGreaterThanOrEqual(1);
+
+    // 2. Two concurrent client_send calls reading the exact same ETag
+    casRejectCount = 0;
+    armReadBarrier(2);
+    const [concurrentA, concurrentB] = await Promise.all([
+      post({
+        action: "client_send",
+        code: "CAS01",
+        senderId: "sender-alice",
+        clientToken: aliceToken,
+        payload: { type: "SUBMIT_GUESS", playerId: "p_alice", round: 2, guess: "עתליה" },
+      }),
+      post({
+        action: "client_send",
+        code: "CAS01",
+        senderId: "sender-bob",
+        clientToken: bobToken,
+        payload: { type: "SUBMIT_GUESS", playerId: "p_bob", round: 2, guess: "זרובבל" },
+      }),
+    ]);
+
+    expect(concurrentA.status).toBe(200);
+    expect(concurrentB.status).toBe(200);
+    expect(casRejectCount).toBeGreaterThanOrEqual(1);
+    expect(concurrentA.data["seq"]).not.toBe(concurrentB.data["seq"]);
+
+    // Verify 100% of inbox messages (2 JOIN + 3 SUBMIT_GUESS = 5) reached the host inbox
+    const hostPoll = await post({
+      action: "host_poll",
+      code: "CAS01",
+      hostToken: "host-cas-token",
+      afterSeq: 0,
+    });
+    expect(hostPoll.status).toBe(200);
+    const messages = hostPoll.data["messages"] as Array<{ seq: number; senderId: string }>;
+    expect(messages).toHaveLength(5);
+    expect(messages.map((m) => m.seq)).toEqual([1, 2, 3, 4, 5]);
+
+    // Verify the concurrent host_broadcast snapshot (version 10) was also preserved
+    const alicePoll = await post({
+      action: "client_poll",
+      code: "CAS01",
+      senderId: "sender-alice",
+      clientToken: aliceToken,
+      afterSeq: 0,
+    });
+    expect(alicePoll.status).toBe(200);
+    expect((alicePoll.data["roomSync"] as { room: { version: number } } | null)?.room.version).toBe(
+      10,
+    );
+  });
+
+  it("ignores stale host_broadcast payloads with an older room.version while allowing equal or newer versions", async () => {
+    await post({
+      action: "host_open",
+      code: "VER01",
+      hostToken: "host-ver-token",
+    });
+
+    const aliceJoin = await post({
+      action: "client_send",
+      code: "VER01",
+      senderId: "sender-alice",
+      payload: { type: "JOIN", playerId: "p_alice", nickname: "Alice" },
+    });
+    const aliceToken = aliceJoin.data["clientToken"] as string;
+
+    // Publish version 11
+    const bcV11 = await post({
+      action: "host_broadcast",
+      code: "VER01",
+      hostToken: "host-ver-token",
+      serverNow: 11_000,
+      baseRoom: { phase: "reveal", round: 1, version: 11, submissions: { 1: {} } },
+      playerCurrentSubmissions: {},
+      senderToPlayerId: { "sender-alice": "p_alice" },
+    });
+    expect(bcV11.status).toBe(200);
+
+    // Out-of-order stale broadcast with version 10 must be ignored
+    const bcV10 = await post({
+      action: "host_broadcast",
+      code: "VER01",
+      hostToken: "host-ver-token",
+      serverNow: 10_000,
+      baseRoom: { phase: "input", round: 1, version: 10, submissions: { 1: {} } },
+      playerCurrentSubmissions: {},
+      senderToPlayerId: { "sender-alice": "p_alice" },
+    });
+    expect(bcV10.status).toBe(200);
+    expect(bcV10.data["ok"]).toBe(true);
+    expect(bcV10.data["ignored"]).toBe(true);
+
+    // Stored snapshot remains version 11 ("reveal")
+    const pollAfterStale = await post({
+      action: "client_poll",
+      code: "VER01",
+      senderId: "sender-alice",
+      clientToken: aliceToken,
+      afterSeq: 0,
+    });
+    expect(pollAfterStale.status).toBe(200);
+    expect(pollAfterStale.data["roomSync"]).toEqual({
+      serverNow: 11_000,
+      room: {
+        phase: "reveal",
+        round: 1,
+        version: 11,
+        submissions: { 1: {} },
+        sanitizedForPlayerId: "p_alice",
+      },
+    });
+
+    // Equal version (11) with updated timestamp/bindings is accepted
+    const bcV11Refresh = await post({
+      action: "host_broadcast",
+      code: "VER01",
+      hostToken: "host-ver-token",
+      serverNow: 11_500,
+      baseRoom: { phase: "reveal", round: 1, version: 11, submissions: { 1: {} } },
+      playerCurrentSubmissions: {},
+      senderToPlayerId: { "sender-alice": "p_alice" },
+    });
+    expect(bcV11Refresh.status).toBe(200);
+    expect(bcV11Refresh.data["ignored"]).toBeUndefined();
+  });
+
+  it("returns HTTP 409 WRITE_CONFLICT when all 5 ETag CAS retry attempts fail", async () => {
+    const backing = new Map<string, { value: string; etag: string }>();
+    let casAttempts = 0;
+
+    const alwaysConflictingStore: BlobStoreLike = {
+      async get(key: string): Promise<string | null> {
+        return backing.get(key)?.value ?? null;
+      },
+      async getWithMetadata(key: string): Promise<BlobGetWithMetadataResult | null> {
+        const entry = backing.get(key);
+        return entry ? { data: entry.value, etag: entry.etag } : null;
+      },
+      async set(key: string, value: string, options?: BlobSetOptions): Promise<boolean> {
+        if (options?.onlyIfNew) {
+          if (backing.has(key)) return false;
+          backing.set(key, { value, etag: '"initial-etag"' });
+          return true;
+        }
+        if (options?.onlyIfMatch !== undefined) {
+          casAttempts += 1;
+          return false;
+        }
+        backing.set(key, { value, etag: '"unconditional"' });
+        return true;
+      },
+      async delete(key: string): Promise<void> {
+        backing.delete(key);
+      },
+    };
+
+    setStoreForTests(alwaysConflictingStore);
+
+    const openRes = await post({
+      action: "host_open",
+      code: "CONF1",
+      hostToken: "host-conf-token",
+    });
+    expect(openRes.status).toBe(200);
+
+    const sendRes = await post({
+      action: "client_send",
+      code: "CONF1",
+      senderId: "sender-alice",
+      payload: { type: "JOIN", playerId: "p_alice", nickname: "Alice" },
+    });
+    expect(sendRes.status).toBe(409);
+    expect(sendRes.data).toEqual({ ok: false, error: "WRITE_CONFLICT" });
+    expect(casAttempts).toBe(5);
   });
 });
