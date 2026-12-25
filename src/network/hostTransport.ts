@@ -307,15 +307,21 @@ export function createHostTransport(
 
   function publishRoomToRelay(room: RoomState, sanitize: RoomSanitizer, serverNow: number): void {
     if (!relayActive || !currentCode || !relayHostToken) return;
-    const perSenderRooms: Record<string, SanitizedRoomState> = {};
+    const baseRoom = sanitize(room, null);
+    const isSecretPhase =
+      room.phase === "countdown" || room.phase === "input" || room.phase === "finalizing";
+    const playerCurrentSubmissions = isSecretPhase
+      ? { ...(room.submissions[room.round] ?? {}) }
+      : {};
+    const senderToPlayerId: Record<string, string> = {};
     for (const [playerId, senderId] of relayPlayerToSender.entries()) {
-      perSenderRooms[senderId] = sanitize(room, playerId);
+      senderToPlayerId[senderId] = playerId;
     }
     for (const [playerId, senderId] of pendingResumeRelaySenders.entries()) {
       if (relayPlayerToSender.has(playerId)) continue;
       const player = room.players[playerId];
       if (player && !player.isBot && !player.isHost) {
-        perSenderRooms[senderId] = sanitize(room, playerId);
+        senderToPlayerId[senderId] = playerId;
       }
     }
     void postRelayJson(relayFetch, relayEndpoint, {
@@ -323,7 +329,9 @@ export function createHostTransport(
       code: currentCode,
       hostToken: relayHostToken,
       serverNow,
-      perSenderRooms,
+      baseRoom,
+      playerCurrentSubmissions,
+      senderToPlayerId,
     });
   }
 
@@ -1123,7 +1131,8 @@ export function createHostTransport(
         }
       }
 
-      // Publish per-peer sanitized snapshots over HTTPS Relay keyed by authenticated senderId
+      // Publish a single anonymous base snapshot + active-round per-player submission map
+      // + authenticated senderId->playerId bindings over HTTPS Relay
       publishRoomToRelay(room, sanitize, serverNow);
     },
 
