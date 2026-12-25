@@ -416,6 +416,8 @@ export function createLobbyScreen(
         "w-full min-h-[44px] rounded-xl bg-slate-950/75 border border-slate-600/70 focus:border-amber-400 px-3.5 text-sm font-bold text-white placeholder:text-slate-400",
       attrs: {
         type: "text",
+        lang: "he",
+        enterkeyhint: "done",
         maxlength: "18",
         placeholder: "הכינוי של המארח",
         value: initialHostNickname,
@@ -518,6 +520,8 @@ export function createLobbyScreen(
         "w-full min-h-[44px] bg-transparent border-0 p-0 text-sm font-bold text-white placeholder:text-slate-500 focus:outline-none text-end",
       attrs: {
         type: "text",
+        lang: "he",
+        enterkeyhint: "done",
         name: "soloNickname",
         autocomplete: "nickname",
         maxlength: "18",
@@ -639,14 +643,15 @@ export function createLobbyScreen(
 
     const roundsGroup = el("div", {
       className: groupClass,
-      attrs: { role: "group", "aria-label": "מספר סיבובים" },
+      attrs: { role: "group", "aria-labelledby": "lobby-rounds-label" },
     });
     ([3, 5, 7] as const).forEach((n) => {
       const label = n === 3 ? "3 (מהיר)" : n === 5 ? "5 (קלאסי)" : "7 (מרתון)";
+      const isActive = initialRoom.settings.roundsCount === n;
       const btn = el("button", {
-        className: pillClass(initialRoom.settings.roundsCount === n),
+        className: pillClass(isActive),
         text: label,
-        attrs: { type: "button" },
+        attrs: { type: "button", "aria-pressed": String(isActive) },
         on: { click: () => callbacks.onUpdateSettings({ roundsCount: n }) },
       });
       roundBtns.set(n, btn);
@@ -655,13 +660,14 @@ export function createLobbyScreen(
 
     const timerGroup = el("div", {
       className: groupClass,
-      attrs: { role: "group", "aria-label": "זמן לסיבוב" },
+      attrs: { role: "group", "aria-labelledby": "lobby-timer-label" },
     });
     ([20, 30, 45] as const).forEach((sec) => {
+      const isActive = initialRoom.settings.roundDurationSec === sec;
       const btn = el("button", {
-        className: pillClass(initialRoom.settings.roundDurationSec === sec),
+        className: pillClass(isActive),
         text: `${sec} שנ׳`,
-        attrs: { type: "button" },
+        attrs: { type: "button", "aria-pressed": String(isActive) },
         on: { click: () => callbacks.onUpdateSettings({ roundDurationSec: sec }) },
       });
       timerBtns.set(sec, btn);
@@ -670,13 +676,14 @@ export function createLobbyScreen(
 
     const diffGroup = el("div", {
       className: groupClass,
-      attrs: { role: "group", "aria-label": "רמת בוטים" },
+      attrs: { role: "group", "aria-labelledby": "lobby-diff-label" },
     });
     (["easy", "medium", "hard"] as const).forEach((diff) => {
+      const isActive = initialRoom.settings.botDifficulty === diff;
       const btn = el("button", {
-        className: pillClass(initialRoom.settings.botDifficulty === diff),
+        className: pillClass(isActive),
         text: DIFFICULTY_LABELS[diff],
-        attrs: { type: "button" },
+        attrs: { type: "button", "aria-pressed": String(isActive) },
         on: { click: () => callbacks.onUpdateSettings({ botDifficulty: diff }) },
       });
       diffBtns.set(diff, btn);
@@ -705,19 +712,31 @@ export function createLobbyScreen(
       el(
         "div",
         { className: "space-y-1.5" },
-        el("div", { className: "text-xs font-bold text-slate-300", text: "מספר סיבובים" }),
+        el("div", {
+          id: "lobby-rounds-label",
+          className: "text-xs font-bold text-slate-300",
+          text: "מספר סיבובים",
+        }),
         roundsGroup,
       ),
       el(
         "div",
         { className: "space-y-1.5" },
-        el("div", { className: "text-xs font-bold text-slate-300", text: "זמן לסיבוב" }),
+        el("div", {
+          id: "lobby-timer-label",
+          className: "text-xs font-bold text-slate-300",
+          text: "זמן לסיבוב",
+        }),
         timerGroup,
       ),
       el(
         "div",
         { className: "space-y-1.5" },
-        el("div", { className: "text-xs font-bold text-slate-300", text: "רמת בוטים" }),
+        el("div", {
+          id: "lobby-diff-label",
+          className: "text-xs font-bold text-slate-300",
+          text: "רמת בוטים",
+        }),
         diffGroup,
       ),
     );
@@ -842,7 +861,7 @@ export function createLobbyScreen(
       : null;
 
     main = el(
-      "main",
+      "div",
       {
         className:
           "relative z-10 flex-1 w-full max-w-lg mx-auto px-4 pt-1 pb-28 flex flex-col gap-2.5",
@@ -853,6 +872,11 @@ export function createLobbyScreen(
       stickyStartBar,
     );
   } else {
+    const lobbyHeading = el("h1", {
+      className: "lg:col-span-12 text-xl sm:text-2xl font-black text-white tracking-tight",
+      text: "לובי המשחק",
+    });
+
     const playersCard = el(
       "section",
       { className: "glass-card rounded-3xl p-5 space-y-3.5" },
@@ -869,10 +893,11 @@ export function createLobbyScreen(
     const rightColumn = el("div", { className: "space-y-5" }, playersCard, settingsCard);
 
     main = el(
-      "main",
+      "div",
       {
         className: `relative z-10 flex-1 w-full max-w-5xl mx-auto px-4 pt-2 ${isHost ? "pb-28" : "pb-10"} grid grid-cols-1 lg:grid-cols-12 gap-5 items-start`,
       },
+      lobbyHeading,
       el("div", { className: "lg:col-span-5" }, inviteCard),
       el("div", { className: "lg:col-span-7" }, rightColumn),
       stickyStartBar,
@@ -932,13 +957,19 @@ export function createLobbyScreen(
       updateModePreview(activeMode);
 
       for (const [n, btn] of roundBtns) {
-        btn.className = pillClass(room.settings.roundsCount === n);
+        const active = room.settings.roundsCount === n;
+        btn.className = pillClass(active);
+        btn.setAttribute("aria-pressed", String(active));
       }
       for (const [sec, btn] of timerBtns) {
-        btn.className = pillClass(room.settings.roundDurationSec === sec);
+        const active = room.settings.roundDurationSec === sec;
+        btn.className = pillClass(active);
+        btn.setAttribute("aria-pressed", String(active));
       }
       for (const [diff, btn] of diffBtns) {
-        btn.className = pillClass(room.settings.botDifficulty === diff);
+        const active = room.settings.botDifficulty === diff;
+        btn.className = pillClass(active);
+        btn.setAttribute("aria-pressed", String(active));
       }
 
       const canStart = connectedCount >= 2;

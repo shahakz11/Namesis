@@ -1,36 +1,45 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { sanitizeRoomForPeer } from "@/engine";
 import type { HostToClientMessage, PeerStatus, RoomState, SanitizedRoomState } from "@/types";
-import { DEFAULT_GAME_SETTINGS, isValidClientMessage, isValidHostMessage } from "@/types";
+import {
+  DEFAULT_GAME_SETTINGS,
+  isValidClientMessage,
+  isValidHostMessage,
+  isValidRoomCode,
+  MAX_PLAYERS_PER_ROOM,
+} from "@/types";
 import {
   BROADCAST_CHANNEL_NAME,
-  NETWORK_MODULE_READY,
-  PLAYER_SESSION_STORAGE_KEY,
+  type BroadcastChannelLike,
+  type BroadcastChannelMessageEventLike,
   buildInviteUrl,
+  clearHostSession,
   clearPlayerSession,
   createClientTransport,
   createHostTransport,
+  type DataConnectionLike,
   detectSafeBaseUrl,
   extractRoomCodeFromUrl,
-  isLocalhostUrl,
-  loadPlayerSession,
-  peerIdForRoom,
-  sanitizeBaseUrl,
-  savePlayerSession,
-  type BroadcastChannelLike,
-  type BroadcastChannelMessageEventLike,
-  type DataConnectionLike,
+  HOST_SESSION_STORAGE_KEY,
   type HostTransportCallbacks,
+  isLocalhostUrl,
+  loadHostSession,
+  loadPlayerSession,
+  NETWORK_MODULE_READY,
   type PeerErrorLike,
   type PeerLike,
+  PLAYER_SESSION_STORAGE_KEY,
+  peerIdForRoom,
+  sanitizeBaseUrl,
+  saveHostSession,
+  savePlayerSession,
 } from "./index";
 
 /* -------------------------------------------------------------------------- */
 /* Hermetic In-Memory Mocks for PeerJS & BroadcastChannel                     */
 /* -------------------------------------------------------------------------- */
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-type Listener = (...args: any[]) => void;
+type Listener = (...args: never[]) => void;
 
 class MiniEmitter {
   private listeners: Record<string, Listener[]> = {};
@@ -45,7 +54,7 @@ class MiniEmitter {
   emit(event: string, ...args: unknown[]): void {
     const list = this.listeners[event] ?? [];
     for (const cb of [...list]) {
-      cb(...args);
+      (cb as (...a: unknown[]) => void)(...args);
     }
   }
 }
@@ -1095,7 +1104,7 @@ describe("network module", () => {
       expect(room.players["p_fresh_device"]!.score).toBe(0);
 
       // Submitting a guess from client3 submits as its own new playerId, NOT p_alice
-      expect(client3.submitGuess(1, "אחיתופל")).toBe(true);
+      expect(await client3.submitGuess(1, "אחיתופל")).toBe(true);
       expect(onClientSubmit).toHaveBeenCalledWith("p_fresh_device", 1, "אחיתופל");
 
       // Joining with a disconnected BOT's nickname must NOT reclaim the bot's seat
@@ -1158,6 +1167,60 @@ describe("network module", () => {
       expect(host.status).toBe("offline");
       expect(statuses.at(-1)).toEqual(["offline", "FRESH"]);
 
+      host.dispose();
+    });
+
+    it("uses canonical generateRoomCode for default collision retry and invalid initial code fallback", async () => {
+      const peerNet = new MockPeerNetwork();
+      peerNet.unavailableIds.add(peerIdForRoom("TAKEN"));
+
+      const getRandomValuesSpy = vi.spyOn(crypto, "getRandomValues");
+      const onRoomCodeChanged = vi.fn();
+
+      const host = createHostTransport(
+        {
+          onPeerStatusChange: vi.fn(),
+          onClientJoin: () => ({ accepted: true }),
+          onClientSubmit: vi.fn(),
+          onClientLeave: vi.fn(),
+          onPeerDisconnected: vi.fn(),
+          onRoomCodeChanged,
+        },
+        {
+          peerFactory: peerNet.createPeer,
+          broadcastChannelFactory: () => null,
+        },
+      );
+
+      // 1. Default unavailable-id collision retry without options.generateRoomCode
+      host.start("TAKEN");
+      await flushMicrotasks();
+
+      expect(onRoomCodeChanged).toHaveBeenCalledTimes(1);
+      const retryCode = host.roomCode;
+      expect(retryCode).not.toBe("TAKEN");
+      expect(retryCode).toHaveLength(5);
+      expect(isValidRoomCode(retryCode)).toBe(true);
+      expect(retryCode).not.toMatch(/[01IO]/);
+      expect(host.status).toBe("ready");
+      expect(getRandomValuesSpy).toHaveBeenCalled();
+
+      // 2. Invalid initial room code fallback without options.generateRoomCode
+      getRandomValuesSpy.mockClear();
+      onRoomCodeChanged.mockClear();
+
+      host.start("!!!");
+      await flushMicrotasks();
+
+      expect(onRoomCodeChanged).toHaveBeenCalledTimes(1);
+      const fallbackCode = host.roomCode;
+      expect(fallbackCode).toHaveLength(5);
+      expect(isValidRoomCode(fallbackCode)).toBe(true);
+      expect(fallbackCode).not.toMatch(/[01IO]/);
+      expect(host.status).toBe("ready");
+      expect(getRandomValuesSpy).toHaveBeenCalled();
+
+      getRandomValuesSpy.mockRestore();
       host.dispose();
     });
 
@@ -1497,7 +1560,7 @@ describe("network module", () => {
       expect(clientBob.status).toBe("ready");
 
       // Submit over BroadcastChannel
-      expect(clientAlice.submitGuess(1, "אחיתופל")).toBe(true);
+      expect(await clientAlice.submitGuess(1, "אחיתופל")).toBe(true);
       expect(onClientSubmit).toHaveBeenCalledWith("p_alice", 1, "אחיתופל");
 
       // Broadcast sanitized per-peer state over BroadcastChannel
@@ -1614,19 +1677,26 @@ describe("network module", () => {
       const setItemSpy = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
         throw new DOMException("Quota", "QuotaExceededError");
       });
+      const removeItemSpy = vi.spyOn(Storage.prototype, "removeItem").mockImplementation(() => {
+        throw new DOMException("Blocked", "SecurityError");
+      });
 
-      expect(() =>
-        savePlayerSession({
-          playerId: "p_priv",
-          roomCode: "PRIV1",
-          nickname: "אורח",
-          savedAt: Date.now(),
-        }),
-      ).not.toThrow();
-      expect(loadPlayerSession()).toBeNull();
-
-      getItemSpy.mockRestore();
-      setItemSpy.mockRestore();
+      try {
+        expect(() =>
+          savePlayerSession({
+            playerId: "p_priv",
+            roomCode: "PRIV1",
+            nickname: "אורח",
+            savedAt: Date.now(),
+          }),
+        ).not.toThrow();
+        expect(loadPlayerSession()).toBeNull();
+        expect(() => clearPlayerSession()).not.toThrow();
+      } finally {
+        getItemSpy.mockRestore();
+        setItemSpy.mockRestore();
+        removeItemSpy.mockRestore();
+      }
     });
   });
 
@@ -1952,7 +2022,7 @@ describe("network module", () => {
       // Client MUST stay ready and NOT kill the healthy P2P connection
       expect(client.status).toBe("ready");
       expect(onHostDisconnected).not.toHaveBeenCalled();
-      expect(client.submitGuess(1, "עמית")).toBe(true);
+      expect(await client.submitGuess(1, "עמית")).toBe(true);
 
       client.dispose();
       host.dispose();
@@ -2026,6 +2096,371 @@ describe("network module", () => {
           reconnectToken: "a".repeat(200),
         }),
       ).toBe(false);
+    });
+
+    it("tracks PeerJS reconnectState attempts and recovers cleanly via manual reconnect()", async () => {
+      const peerNet = new MockPeerNetwork();
+      const reconnectHistory: Array<{
+        state: string;
+        attempt: number;
+        maxAttempts: number;
+        reason: string | null;
+      }> = [];
+      const onHostDisconnected = vi.fn();
+
+      const host = createHostTransport(
+        {
+          onPeerStatusChange: vi.fn(),
+          onClientJoin: (_id, nick) => ({
+            accepted: true,
+            assignedNickname: nick || "נועם",
+            room: sanitizeRoomForPeer(makeTestRoom({ code: "MAN99" }), _id),
+          }),
+          onClientSubmit: vi.fn(),
+          onClientLeave: vi.fn(),
+          onPeerDisconnected: vi.fn(),
+        },
+        {
+          peerFactory: peerNet.createPeer,
+          broadcastChannelFactory: () => null,
+        },
+      );
+
+      host.start("MAN99");
+      await flushMicrotasks();
+
+      let blockClientNetwork = false;
+      const clientPeerFactory = (id?: string) => {
+        if (blockClientNetwork) {
+          throw new Error("Simulated client offline");
+        }
+        return peerNet.createPeer(id);
+      };
+
+      const client = createClientTransport(
+        {
+          onStatusChange: vi.fn(),
+          onReconnectStateChange: (s) => reconnectHistory.push({ ...s }),
+          onRoomSync: vi.fn(),
+          onJoinAck: vi.fn(),
+          onKicked: vi.fn(),
+          onError: vi.fn(),
+          onHostDisconnected,
+        },
+        {
+          peerFactory: clientPeerFactory,
+          broadcastChannelFactory: () => null,
+          reconnectBaseDelayMs: 250,
+          maxReconnectAttempts: 2,
+        },
+      );
+
+      client.connect("MAN99", "p_noam", "נועם");
+      await flushMicrotasks();
+      expect(client.status).toBe("ready");
+
+      // Simulate client network drop -> exhaust 2 automatic retries -> offline
+      blockClientNetwork = true;
+      const hostPeer = peerNet.getPeer(peerIdForRoom("MAN99"))!;
+      hostPeer.connections[0]!.close();
+      expect(client.reconnectState).toEqual({
+        state: "reconnecting",
+        attempt: 1,
+        maxAttempts: 2,
+        reason: null,
+      });
+
+      vi.advanceTimersByTime(250);
+      await flushMicrotasks();
+      expect(client.reconnectState).toEqual({
+        state: "reconnecting",
+        attempt: 2,
+        maxAttempts: 2,
+        reason: null,
+      });
+
+      vi.advanceTimersByTime(500);
+      await flushMicrotasks();
+      expect(client.status).toBe("offline");
+      expect(client.reconnectState).toEqual({
+        state: "offline",
+        attempt: 2,
+        maxAttempts: 2,
+        reason: "connection_lost",
+      });
+      expect(onHostDisconnected).toHaveBeenCalledTimes(1);
+      expect(await client.submitGuess(1, "אחיתופל")).toBe(false);
+
+      // Client network returns -> manual reconnect() resets counters and rejoins cleanly
+      blockClientNetwork = false;
+      expect(client.reconnect()).toBe(true);
+      expect(client.status).toBe("reconnecting");
+      expect(client.reconnectState).toEqual({
+        state: "reconnecting",
+        attempt: 1,
+        maxAttempts: 2,
+        reason: null,
+      });
+
+      await flushMicrotasks();
+      expect(client.status).toBe("ready");
+      expect(client.reconnectState).toEqual({
+        state: "idle",
+        attempt: 0,
+        maxAttempts: 2,
+        reason: null,
+      });
+      expect(await client.submitGuess(1, "אחיתופל")).toBe(true);
+      expect(
+        reconnectHistory.some((s) => s.state === "offline" && s.reason === "connection_lost"),
+      ).toBe(true);
+
+      client.dispose();
+      host.dispose();
+    });
+
+    it("caps concurrent PeerJS connections and bound peers at MAX_PLAYERS_PER_ROOM while allowing REJOIN and post-leave joins", async () => {
+      const peerNet = new MockPeerNetwork();
+      const onClientJoin = vi.fn((_id: string, nick: string) => ({
+        accepted: true,
+        assignedNickname: nick,
+      }));
+      const host = createHostTransport(
+        {
+          onPeerStatusChange: vi.fn(),
+          onClientJoin,
+          onClientSubmit: vi.fn(),
+          onClientLeave: vi.fn(),
+          onPeerDisconnected: vi.fn(),
+        },
+        {
+          peerFactory: peerNet.createPeer,
+          broadcastChannelFactory: () => null,
+          relayFetch: null,
+        },
+      );
+
+      host.start("CAP11");
+      await Promise.resolve();
+      const hostPeer = peerNet.getPeer(peerIdForRoom("CAP11"))!;
+      expect(hostPeer).toBeDefined();
+
+      // 1. Bind MAX_PLAYERS_PER_ROOM distinct PeerJS players
+      const boundConns: MockDataConnection[] = [];
+      let firstReconnectToken = "";
+      for (let i = 1; i <= MAX_PLAYERS_PER_ROOM; i += 1) {
+        const hostConn = new MockDataConnection(`peer-player-${i}`);
+        hostPeer.emit("connection", hostConn);
+        hostConn.simulateOpen();
+        hostConn.simulateData({
+          type: "JOIN",
+          playerId: `p_${i}`,
+          nickname: `Player ${i}`,
+        });
+        const ack = hostConn.sent.at(-1) as Extract<HostToClientMessage, { type: "JOIN_ACK" }>;
+        expect(ack.accepted).toBe(true);
+        if (i === 1) {
+          firstReconnectToken = ack.reconnectToken!;
+        }
+        boundConns.push(hostConn);
+      }
+
+      // 2. Next JOIN beyond MAX_PLAYERS_PER_ROOM is rejected with JOIN_ACK accepted: false
+      const overflowConn = new MockDataConnection("peer-overflow");
+      hostPeer.emit("connection", overflowConn);
+      overflowConn.simulateOpen();
+      overflowConn.simulateData({
+        type: "JOIN",
+        playerId: "p_overflow",
+        nickname: "Overflow",
+      });
+      expect(overflowConn.sent.at(-1)).toMatchObject({
+        type: "JOIN_ACK",
+        playerId: "p_overflow",
+        accepted: false,
+      });
+      expect(onClientJoin).toHaveBeenCalledTimes(MAX_PLAYERS_PER_ROOM);
+      overflowConn.close();
+
+      // 3. Returning player can still REJOIN the full room with valid reconnectToken
+      const rejoinConn = new MockDataConnection("peer-player-1-rejoin");
+      hostPeer.emit("connection", rejoinConn);
+      rejoinConn.simulateOpen();
+      rejoinConn.simulateData({
+        type: "REJOIN",
+        playerId: "p_1",
+        nickname: "Player 1",
+        reconnectToken: firstReconnectToken,
+      });
+      expect(rejoinConn.sent.at(-1)).toMatchObject({
+        type: "JOIN_ACK",
+        playerId: "p_1",
+        accepted: true,
+      });
+      boundConns[0] = rejoinConn;
+
+      // 4. Unauthenticated connections beyond MAX_PLAYERS_PER_ROOM * 2 are closed immediately
+      const unauthConns: MockDataConnection[] = [];
+      const remainingSlots = MAX_PLAYERS_PER_ROOM * 2 - MAX_PLAYERS_PER_ROOM;
+      for (let i = 0; i < remainingSlots; i += 1) {
+        const c = new MockDataConnection(`unauth-${i}`);
+        hostPeer.emit("connection", c);
+        expect(c.closed).toBe(false);
+        unauthConns.push(c);
+      }
+      const rejectedConn = new MockDataConnection("unauth-overflow");
+      hostPeer.emit("connection", rejectedConn);
+      expect(rejectedConn.closed).toBe(true);
+
+      for (const c of unauthConns) {
+        c.close();
+      }
+
+      // 5. Departing player (LEAVE) frees a seat so a new player can join
+      boundConns[1]!.simulateData({ type: "LEAVE", playerId: "p_2" });
+      const replacementConn = new MockDataConnection("peer-replacement");
+      hostPeer.emit("connection", replacementConn);
+      replacementConn.simulateOpen();
+      replacementConn.simulateData({
+        type: "JOIN",
+        playerId: "p_replacement",
+        nickname: "Replacement",
+      });
+      expect(replacementConn.sent.at(-1)).toMatchObject({
+        type: "JOIN_ACK",
+        playerId: "p_replacement",
+        accepted: true,
+      });
+
+      host.dispose();
+    });
+
+    it("persists, loads, prunes expired/corrupted host sessions, and handles private-mode storage errors safely", () => {
+      const now = Date.now();
+      const room: RoomState = {
+        code: "HST99",
+        phase: "input",
+        round: 2,
+        constraint: "none",
+        usedConstraints: [],
+        settings: { ...DEFAULT_GAME_SETTINGS, hostPlays: true },
+        phaseStartedAt: now,
+        roundEndsAt: now + 20_000,
+        roundRemainingMs: 20_000,
+        roundToken: 2,
+        isFinalizingRound: false,
+        players: {
+          host_HST99: {
+            id: "host_HST99",
+            nickname: "מארח",
+            score: 100,
+            isBot: false,
+            isHost: true,
+            connected: true,
+            joinedMidRound: false,
+            streak: 1,
+            validRounds: 1,
+            firstPlaceCount: 1,
+            bestRarityCount: 12,
+          },
+          p_alice: {
+            id: "p_alice",
+            nickname: "אליס",
+            score: 70,
+            isBot: false,
+            isHost: false,
+            connected: true,
+            joinedMidRound: false,
+            streak: 0,
+            validRounds: 1,
+            firstPlaceCount: 0,
+            bestRarityCount: 80,
+          },
+        },
+        submissions: {
+          2: {
+            p_alice: {
+              playerId: "p_alice",
+              rawName: "אחיתופל",
+              normalizedName: "אחיתופל",
+              submittedAt: now,
+            },
+          },
+        },
+        submittedPlayerIds: ["p_alice"],
+        roundResults: {},
+        rarestOverall: null,
+        mostCommonOverall: null,
+        mostConsistentPlayer: null,
+        totalDuplicateCollisions: 0,
+        customDbCount: 0,
+        version: 4,
+        updatedAt: now,
+      };
+
+      saveHostSession({
+        roomCode: "HST99",
+        relayHostToken: "host_tok_abc",
+        hostNickname: "מארח",
+        localPlayerId: "host_HST99",
+        room,
+        savedAt: now,
+      });
+
+      const loaded = loadHostSession();
+      expect(loaded).not.toBeNull();
+      expect(loaded?.roomCode).toBe("HST99");
+      expect(loaded?.relayHostToken).toBe("host_tok_abc");
+      expect(loaded?.hostNickname).toBe("מארח");
+      expect(loaded?.localPlayerId).toBe("host_HST99");
+      expect(loaded?.room.submissions[2]?.["p_alice"]?.rawName).toBe("אחיתופל");
+
+      // Expired host session is pruned automatically
+      saveHostSession({
+        roomCode: "HST99",
+        relayHostToken: "host_tok_abc",
+        hostNickname: "מארח",
+        localPlayerId: "host_HST99",
+        room,
+        savedAt: now - 3 * 60 * 60 * 1000,
+      });
+      expect(loadHostSession()).toBeNull();
+      expect(localStorage.getItem(HOST_SESSION_STORAGE_KEY)).toBeNull();
+
+      // Corrupted JSON is pruned automatically without throwing
+      localStorage.setItem(HOST_SESSION_STORAGE_KEY, "{not-valid-json");
+      expect(() => loadHostSession()).not.toThrow();
+      expect(loadHostSession()).toBeNull();
+      expect(localStorage.getItem(HOST_SESSION_STORAGE_KEY)).toBeNull();
+
+      // Private-mode QuotaExceededError / SecurityError never throws
+      const setItemSpy = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+        throw new Error("QuotaExceededError");
+      });
+      expect(() =>
+        saveHostSession({
+          roomCode: "HST99",
+          relayHostToken: "host_tok_abc",
+          hostNickname: "מארח",
+          localPlayerId: "host_HST99",
+          room,
+          savedAt: now,
+        }),
+      ).not.toThrow();
+      setItemSpy.mockRestore();
+
+      // Explicit clear removes the record
+      saveHostSession({
+        roomCode: "HST99",
+        relayHostToken: "host_tok_abc",
+        hostNickname: "מארח",
+        localPlayerId: null,
+        room,
+        savedAt: now,
+      });
+      expect(localStorage.getItem(HOST_SESSION_STORAGE_KEY)).not.toBeNull();
+      clearHostSession();
+      expect(localStorage.getItem(HOST_SESSION_STORAGE_KEY)).toBeNull();
     });
   });
 });
