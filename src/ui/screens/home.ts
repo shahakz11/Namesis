@@ -9,7 +9,7 @@
  */
 
 import { Bot, Crown, LoaderCircle, LogIn, RotateCcw, Sparkles, Users, X } from "lucide";
-import { NAMES_DB_COUNT } from "@/data/namesDb";
+import { NAMES_DB_COUNT } from "@/data/namesMeta";
 import { type RoundPhase, sanitizeRoomCode } from "@/types";
 import { el, formatNumber, icon, setFieldError } from "../dom";
 

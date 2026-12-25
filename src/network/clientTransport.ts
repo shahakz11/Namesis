@@ -151,6 +151,7 @@ export function createClientTransport(
 
   let activePeer: PeerLike | null = null;
   let activeConn: DataConnectionLike | null = null;
+  let peerInitGeneration = 0;
   let broadcastChannel: BroadcastChannelLike | null = null;
 
   let relayClientToken: string | null = null;
@@ -245,6 +246,7 @@ export function createClientTransport(
   }
 
   function closePeerResources(): void {
+    peerInitGeneration += 1;
     const conn = activeConn;
     const peer = activePeer;
     activeConn = null;
@@ -580,111 +582,134 @@ export function createClientTransport(
 
     armConnectTimeout();
 
-    let peer: PeerLike;
+    const generation = peerInitGeneration;
+
+    const attachPeer = (peer: PeerLike): void => {
+      if (disposed || kicked || leftIntentionally || generation !== peerInitGeneration) {
+        try {
+          peer.destroy();
+        } catch {
+          // Ignore
+        }
+        return;
+      }
+
+      activePeer = peer;
+
+      peer.on("open", () => {
+        if (disposed || activePeer !== peer) return;
+
+        let conn: DataConnectionLike;
+        try {
+          conn = peer.connect(peerIdForRoom(roomCode), {
+            reliable: true,
+            serialization: "json",
+          });
+        } catch {
+          handleUnexpectedDisconnect();
+          return;
+        }
+
+        activeConn = conn;
+
+        let handshakeSent = false;
+        const sendHandshake = (): void => {
+          if (handshakeSent || disposed || activeConn !== conn) return;
+          handshakeSent = true;
+          const msg = buildHandshakeMessage(useRejoin);
+          if (!sendClientMessage(msg)) {
+            connectTimer = clearTimer(connectTimer);
+            closePeerResources();
+            setStatus("error");
+            callbacks.onError("INVALID_JOIN_PAYLOAD", "פרטי ההצטרפות אינם תקינים");
+          }
+        };
+
+        conn.on("open", sendHandshake);
+
+        conn.on("data", (rawData: unknown) => {
+          if (disposed || activeConn !== conn) return;
+          handleHostMessage(rawData);
+        });
+
+        conn.on("close", () => {
+          if (disposed || activeConn !== conn) return;
+          handleUnexpectedDisconnect();
+        });
+
+        conn.on("error", () => {
+          if (disposed || activeConn !== conn) return;
+          handleUnexpectedDisconnect();
+        });
+
+        // Handle synchronously-open mock or pre-opened connection
+        if (conn.open) {
+          sendHandshake();
+        }
+      });
+
+      peer.on("error", (err: PeerErrorLike) => {
+        if (disposed || activePeer !== peer) return;
+        const errType = err?.type ?? "";
+
+        if (errType === "peer-unavailable" && !hasJoinedOnce) {
+          if (peerUnavailableAttempts < maxPeerUnavailableRetries) {
+            peerUnavailableAttempts += 1;
+            connectTimer = clearTimer(connectTimer);
+            closePeerResources();
+            reconnectTimer = clearTimer(reconnectTimer);
+            const retryDelay = peerUnavailableRetryDelayMs * peerUnavailableAttempts;
+            reconnectTimer = setTimeout(() => {
+              reconnectTimer = null;
+              if (disposed || kicked || leftIntentionally) return;
+              startPeerConnection(useRejoin);
+            }, retryDelay);
+            return;
+          }
+          connectTimer = clearTimer(connectTimer);
+          closePeerResources();
+          setStatus("error");
+          callbacks.onError(
+            "PEER_UNAVAILABLE",
+            "החדר לא נמצא או שהמארח לא מחובר. ודאו שהחדר פתוח ושקוד החדר מדויק.",
+          );
+          return;
+        }
+
+        handleUnexpectedDisconnect();
+      });
+
+      peer.on("disconnected", () => {
+        if (disposed || activePeer !== peer) return;
+        // If the WebRTC DataChannel is already open & authenticated, do NOT kill the live
+        // P2P session just because the PeerJS signaling WebSocket idled out; heartbeat monitors P2P.
+        if (hasJoinedOnce && activeConn?.open) {
+          return;
+        }
+        if (hasJoinedOnce) {
+          handleUnexpectedDisconnect();
+        }
+      });
+    };
+
+    let peerOrPromise: PeerLike | Promise<PeerLike>;
     try {
-      peer = peerFactory();
+      peerOrPromise = peerFactory();
     } catch {
       connectTimer = clearTimer(connectTimer);
       handleUnexpectedDisconnect();
       return;
     }
 
-    activePeer = peer;
-
-    peer.on("open", () => {
-      if (disposed || activePeer !== peer) return;
-
-      let conn: DataConnectionLike;
-      try {
-        conn = peer.connect(peerIdForRoom(roomCode), {
-          reliable: true,
-          serialization: "json",
-        });
-      } catch {
-        handleUnexpectedDisconnect();
-        return;
-      }
-
-      activeConn = conn;
-
-      let handshakeSent = false;
-      const sendHandshake = (): void => {
-        if (handshakeSent || disposed || activeConn !== conn) return;
-        handshakeSent = true;
-        const msg = buildHandshakeMessage(useRejoin);
-        if (!sendClientMessage(msg)) {
-          connectTimer = clearTimer(connectTimer);
-          closePeerResources();
-          setStatus("error");
-          callbacks.onError("INVALID_JOIN_PAYLOAD", "פרטי ההצטרפות אינם תקינים");
-        }
-      };
-
-      conn.on("open", sendHandshake);
-
-      conn.on("data", (rawData: unknown) => {
-        if (disposed || activeConn !== conn) return;
-        handleHostMessage(rawData);
-      });
-
-      conn.on("close", () => {
-        if (disposed || activeConn !== conn) return;
-        handleUnexpectedDisconnect();
-      });
-
-      conn.on("error", () => {
-        if (disposed || activeConn !== conn) return;
-        handleUnexpectedDisconnect();
-      });
-
-      // Handle synchronously-open mock or pre-opened connection
-      if (conn.open) {
-        sendHandshake();
-      }
-    });
-
-    peer.on("error", (err: PeerErrorLike) => {
-      if (disposed || activePeer !== peer) return;
-      const errType = err?.type ?? "";
-
-      if (errType === "peer-unavailable" && !hasJoinedOnce) {
-        if (peerUnavailableAttempts < maxPeerUnavailableRetries) {
-          peerUnavailableAttempts += 1;
-          connectTimer = clearTimer(connectTimer);
-          closePeerResources();
-          reconnectTimer = clearTimer(reconnectTimer);
-          const retryDelay = peerUnavailableRetryDelayMs * peerUnavailableAttempts;
-          reconnectTimer = setTimeout(() => {
-            reconnectTimer = null;
-            if (disposed || kicked || leftIntentionally) return;
-            startPeerConnection(useRejoin);
-          }, retryDelay);
-          return;
-        }
+    if (peerOrPromise instanceof Promise) {
+      void peerOrPromise.then(attachPeer, () => {
+        if (disposed || kicked || leftIntentionally || generation !== peerInitGeneration) return;
         connectTimer = clearTimer(connectTimer);
-        closePeerResources();
-        setStatus("error");
-        callbacks.onError(
-          "PEER_UNAVAILABLE",
-          "החדר לא נמצא או שהמארח לא מחובר. ודאו שהחדר פתוח ושקוד החדר מדויק.",
-        );
-        return;
-      }
-
-      handleUnexpectedDisconnect();
-    });
-
-    peer.on("disconnected", () => {
-      if (disposed || activePeer !== peer) return;
-      // If the WebRTC DataChannel is already open & authenticated, do NOT kill the live
-      // P2P session just because the PeerJS signaling WebSocket idled out; heartbeat monitors P2P.
-      if (hasJoinedOnce && activeConn?.open) {
-        return;
-      }
-      if (hasJoinedOnce) {
         handleUnexpectedDisconnect();
-      }
-    });
+      });
+    } else {
+      attachPeer(peerOrPromise);
+    }
   }
 
   function recordRelayPollFailure(): void {
