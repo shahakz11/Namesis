@@ -128,6 +128,54 @@ function makePlayer(overrides: Partial<Player> & { id: string; nickname: string 
   };
 }
 
+const openModalDialogs: HTMLDialogElement[] = [];
+
+const onTestEscape = (ev: KeyboardEvent): void => {
+  if (ev.key !== "Escape") return;
+  for (let i = openModalDialogs.length - 1; i >= 0; i -= 1) {
+    const dlg = openModalDialogs[i];
+    if (!dlg || !dlg.isConnected || !dlg.hasAttribute("open")) continue;
+    const cancelEv = new Event("cancel", { cancelable: true });
+    dlg.dispatchEvent(cancelEv);
+    if (!cancelEv.defaultPrevented && typeof dlg.close === "function") {
+      dlg.close();
+    }
+    break;
+  }
+};
+
+beforeEach(() => {
+  const dialogProto = HTMLDialogElement.prototype as HTMLDialogElement & {
+    showModal?: () => void;
+    close?: () => void;
+  };
+  if (typeof dialogProto.showModal !== "function") {
+    dialogProto.showModal = function showModal(this: HTMLDialogElement) {
+      this.setAttribute("open", "");
+      if (!openModalDialogs.includes(this)) {
+        openModalDialogs.push(this);
+      }
+    };
+  }
+  if (typeof dialogProto.close !== "function") {
+    dialogProto.close = function close(this: HTMLDialogElement) {
+      const wasOpen = this.hasAttribute("open");
+      this.removeAttribute("open");
+      const idx = openModalDialogs.indexOf(this);
+      if (idx >= 0) openModalDialogs.splice(idx, 1);
+      if (wasOpen) {
+        this.dispatchEvent(new Event("close"));
+      }
+    };
+  }
+  document.addEventListener("keydown", onTestEscape);
+});
+
+afterEach(() => {
+  document.removeEventListener("keydown", onTestEscape);
+  openModalDialogs.length = 0;
+});
+
 describe("UI Security & XSS Helpers", () => {
   it("escapes all HTML special characters and attribute breakout vectors", () => {
     expect(escapeHtml("<img src=x onerror=alert(1)>")).toBe("&lt;img src=x onerror=alert(1)&gt;");
@@ -374,9 +422,12 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
     expect(root.querySelector("#submitted-counter")?.textContent).toContain("1 מתוך 2");
   });
 
-  it("shows NO live typing valid/exists feedback pill on #inp-guess and only validates basic Hebrew syntax on submit", () => {
+  it("validates live input spoiler-free, blocks deterministic constraint mismatches, keeps unisex deferred, and preserves focus", () => {
+    const dbFactoryMock = vi.mocked(createNameDatabase);
+    dbFactoryMock.mockClear();
+
     const onSubmitGuess = vi.fn();
-    const room = createRoomState("NOLIV", { hostPlays: true, roundDurationSec: 30 });
+    const room = createRoomState("LIVEC", { hostPlays: true, roundDurationSec: 30 });
     room.phase = "input";
     room.constraint = "starts_alef";
     room.roundRemainingMs = 30000;
@@ -389,48 +440,94 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
     });
     root.appendChild(inputView.element);
 
-    // No live validation pill exists in DOM
-    expect(root.querySelector("#live-validation-pill")).toBeNull();
-    expect(root.textContent).not.toContain("עומד באילוץ");
-    expect(root.textContent).not.toContain("שם תקין");
-
     const inputEl = root.querySelector<HTMLInputElement>("#inp-guess")!;
+    const liveFeedbackEl = root.querySelector<HTMLElement>("#live-constraint-feedback")!;
+    const submitErrorEl = root.querySelector<HTMLElement>("#submit-error-msg")!;
     const submitBtn = root.querySelector<HTMLButtonElement>("#btn-submit-guess")!;
     const form = submitBtn.closest("form")!;
 
-    // Typing a valid or invalid name produces ZERO live feedback badges
-    for (const sample of ["אברהם", "דוד", "שםלאקיים", "David"]) {
-      inputEl.value = sample;
+    expect(liveFeedbackEl).not.toBeNull();
+    expect(liveFeedbackEl.getAttribute("aria-live")).toBe("polite");
+    expect(liveFeedbackEl.hidden).toBe(true);
+
+    // Focus input and verify focus + element identity survive all live feedback transitions
+    inputEl.focus();
+    expect(document.activeElement).toBe(inputEl);
+
+    // 1a. Empty & single-letter input keep live feedback hidden (no aggressive error mid-typing)
+    for (const quietSample of ["", "   ", "א"]) {
+      inputEl.value = quietSample;
       inputEl.dispatchEvent(new Event("input", { bubbles: true }));
-      expect(root.querySelector("#live-validation-pill")).toBeNull();
-      expect(root.textContent).not.toContain("עומד באילוץ");
-      expect(root.textContent).not.toContain("שם תקין");
-      const errEl = root.querySelector<HTMLElement>("#submit-error-msg");
-      expect(errEl?.hidden).toBe(true);
+      expect(liveFeedbackEl.hidden).toBe(true);
+      expect(root.querySelector("#inp-guess")).toBe(inputEl);
+      expect(document.activeElement).toBe(inputEl);
     }
 
-    // Submitting empty string shows simple submit-time error
-    inputEl.value = "   ";
-    form.dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
-    expect(onSubmitGuess).not.toHaveBeenCalled();
-    expect(root.querySelector<HTMLElement>("#submit-error-msg")?.hidden).toBe(false);
-
-    // Submitting non-Hebrew characters shows simple submit-time error
+    // 1b. Non-Hebrew characters show live error feedback without losing focus
     inputEl.value = "David123";
-    form.dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
-    expect(onSubmitGuess).not.toHaveBeenCalled();
-    expect(root.querySelector<HTMLElement>("#submit-error-msg")?.textContent).toContain(
-      "אותיות בעברית בלבד",
-    );
+    inputEl.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(liveFeedbackEl.hidden).toBe(false);
+    expect(liveFeedbackEl.textContent).toContain("אותיות בעברית בלבד");
+    expect(document.activeElement).toBe(inputEl);
 
-    // Editing clears the submit-time error without showing any live valid badge
+    // 1c. Deterministic constraint mismatch shows Hebrew warning live, blocks submit, and keeps #inp-guess active
     inputEl.value = "דוד";
     inputEl.dispatchEvent(new Event("input", { bubbles: true }));
-    expect(root.querySelector<HTMLElement>("#submit-error-msg")?.hidden).toBe(true);
+    expect(liveFeedbackEl.hidden).toBe(false);
+    expect(liveFeedbackEl.textContent).toContain("השם חייב להתחיל באות א");
+    expect(document.activeElement).toBe(inputEl);
 
-    // Submitting a Hebrew name (even if it does not match starts_alef) is allowed client-side (zero spoiler!)
     form.dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
-    expect(onSubmitGuess).toHaveBeenCalledWith("דוד");
+    expect(onSubmitGuess).not.toHaveBeenCalled();
+    expect(submitErrorEl.hidden).toBe(false);
+    expect(submitErrorEl.textContent).toContain("השם חייב להתחיל באות א");
+    expect(liveFeedbackEl.hidden).toBe(true);
+    expect(root.querySelector<HTMLInputElement>("#inp-guess")).toBe(inputEl);
+    expect(inputEl.disabled).toBe(false);
+
+    // 2. Valid deterministic input clears warnings, shows NO valid/exists spoiler message, and submits cleanly
+    inputEl.value = "אבגדהוז";
+    inputEl.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(submitErrorEl.hidden).toBe(true);
+    expect(liveFeedbackEl.hidden).toBe(true);
+    expect(root.textContent).not.toContain("עומד באילוץ");
+    expect(root.textContent).not.toContain("שם תקין");
+    expect(document.activeElement).toBe(inputEl);
+
+    form.dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
+    expect(onSubmitGuess).toHaveBeenCalledWith("אבגדהוז");
+    expect(root.querySelector("#inp-guess")).toBeNull();
+
+    // 3. Unisex constraint stays deferred: no live warning/spoiler, submits cleanly without touching NAMES_DB
+    const onSubmitUnisex = vi.fn();
+    const unisexRoom = createRoomState("UNISX", { hostPlays: true, roundDurationSec: 30 });
+    unisexRoom.phase = "input";
+    unisexRoom.constraint = "unisex";
+    unisexRoom.roundRemainingMs = 30000;
+    unisexRoom.players["p1"] = makePlayer({ id: "p1", nickname: "אני", isHost: true });
+
+    root.replaceChildren();
+    const unisexView = createInputScreen(unisexRoom, "host", "p1", {
+      onSubmitGuess: onSubmitUnisex,
+      onFinishRoundEarly: vi.fn(),
+      onKickPlayer: vi.fn(),
+    });
+    root.appendChild(unisexView.element);
+
+    const unisexInput = root.querySelector<HTMLInputElement>("#inp-guess")!;
+    const unisexFeedback = root.querySelector<HTMLElement>("#live-constraint-feedback")!;
+    const unisexForm = root.querySelector<HTMLButtonElement>("#btn-submit-guess")!.closest("form")!;
+
+    unisexInput.focus();
+    unisexInput.value = "דוד";
+    unisexInput.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(unisexFeedback.hidden).toBe(true);
+    expect(unisexFeedback.textContent).toBe("");
+    expect(document.activeElement).toBe(unisexInput);
+
+    unisexForm.dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
+    expect(onSubmitUnisex).toHaveBeenCalledWith("דוד");
+    expect(dbFactoryMock).not.toHaveBeenCalled();
   });
 
   it("hides constraint mode in both Host and Player lobby views and renders dynamic CBS DB count on Home", () => {
@@ -489,11 +586,143 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
     const onConfirm = vi.fn();
     openExitConfirmModal(root, { isHost: true, onConfirm });
     const exitDialog = root.querySelector('[role="dialog"]');
+    expect(exitDialog?.tagName).toBe("DIALOG");
     expect(exitDialog?.getAttribute("aria-modal")).toBe("true");
     const confirmBtn = root.querySelector<HTMLButtonElement>("#btn-confirm-exit");
     confirmBtn?.click();
     expect(onConfirm).toHaveBeenCalledTimes(1);
     expect(root.querySelector('[role="dialog"]')).toBeNull();
+  });
+
+  it("dismisses native <dialog> on outside backdrop click but stays open on inside card click", () => {
+    const triggerBtn = document.createElement("button");
+    triggerBtn.textContent = "פתח";
+    root.appendChild(triggerBtn);
+    triggerBtn.focus();
+
+    const modal = openHowToPlayModal(root);
+    const dialog = root.querySelector<HTMLDialogElement>("dialog#modal-how-to-play");
+    expect(dialog).not.toBeNull();
+    expect(dialog?.hasAttribute("open")).toBe(true);
+
+    vi.spyOn(dialog!, "getBoundingClientRect").mockReturnValue({
+      left: 100,
+      right: 500,
+      top: 100,
+      bottom: 400,
+      width: 400,
+      height: 300,
+      x: 100,
+      y: 100,
+      toJSON: () => ({}),
+    });
+
+    // Click inside dialog bounds -> remains open
+    dialog!.dispatchEvent(new MouseEvent("click", { bubbles: true, clientX: 250, clientY: 200 }));
+    expect(root.querySelector("dialog#modal-how-to-play")).not.toBeNull();
+
+    // Click outside dialog bounds (on ::backdrop) -> closes & restores focus
+    dialog!.dispatchEvent(new MouseEvent("click", { bubbles: true, clientX: 20, clientY: 20 }));
+    expect(root.querySelector("dialog#modal-how-to-play")).toBeNull();
+    expect(document.activeElement).toBe(triggerBtn);
+    modal.close();
+  });
+
+  it("wraps Tab and Shift+Tab focus strictly inside open native <dialog>", () => {
+    const modal = openHowToPlayModal(root);
+    const dialog = root.querySelector<HTMLDialogElement>("dialog#modal-how-to-play")!;
+    const buttons = Array.from(dialog.querySelectorAll<HTMLButtonElement>("button"));
+    expect(buttons.length).toBe(2);
+    const [closeBtn, okBtn] = buttons;
+
+    // Initial focus is on closeBtn; Shift+Tab wraps to okBtn
+    expect(document.activeElement).toBe(closeBtn);
+    const shiftTab = new KeyboardEvent("keydown", {
+      key: "Tab",
+      shiftKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    dialog.dispatchEvent(shiftTab);
+    expect(shiftTab.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(okBtn);
+
+    // Tab from okBtn wraps back to closeBtn
+    const forwardTab = new KeyboardEvent("keydown", {
+      key: "Tab",
+      bubbles: true,
+      cancelable: true,
+    });
+    dialog.dispatchEvent(forwardTab);
+    expect(forwardTab.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(closeBtn);
+
+    modal.close();
+  });
+
+  it("opens Host Reconnecting alertdialog with aria-describedby, blocks Escape, and restores focus on close", () => {
+    const gameBtn = document.createElement("button");
+    gameBtn.textContent = "שליחה";
+    root.appendChild(gameBtn);
+    gameBtn.focus();
+
+    const onReturnHome = vi.fn();
+    const overlay = createHostReconnectingOverlay(root, onReturnHome);
+    const dialog = root.querySelector<HTMLDialogElement>("dialog#overlay-host-reconnecting");
+
+    expect(dialog).not.toBeNull();
+    expect(dialog?.getAttribute("role")).toBe("alertdialog");
+    expect(dialog?.getAttribute("aria-modal")).toBe("true");
+    expect(dialog?.getAttribute("aria-labelledby")).toBe("overlay-reconnecting-title");
+    expect(dialog?.getAttribute("aria-describedby")).toBe("overlay-reconnecting-desc");
+    expect(root.querySelector("#overlay-reconnecting-desc")).not.toBeNull();
+
+    // Initial focus moves immediately to the return-home button
+    const returnHomeBtn = dialog?.querySelector<HTMLButtonElement>("button");
+    expect(returnHomeBtn).not.toBeNull();
+    expect(document.activeElement).toBe(returnHomeBtn);
+
+    // Escape is prevented and does not dismiss the alertdialog
+    const cancelEv = new Event("cancel", { cancelable: true });
+    dialog!.dispatchEvent(cancelEv);
+    expect(cancelEv.defaultPrevented).toBe(true);
+    expect(root.querySelector("dialog#overlay-host-reconnecting")).not.toBeNull();
+
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(root.querySelector("dialog#overlay-host-reconnecting")).not.toBeNull();
+
+    // Return-home button remains keyboard/click operable
+    returnHomeBtn!.click();
+    expect(onReturnHome).toHaveBeenCalledTimes(1);
+
+    // Closing on reconnect removes dialog and restores focus to prior element
+    overlay.close();
+    expect(root.querySelector("dialog#overlay-host-reconnecting")).toBeNull();
+    expect(document.activeElement).toBe(gameBtn);
+  });
+
+  it("suppresses global M mute shortcut while a modal dialog is open", () => {
+    const dispose = mountNamesisApp(root);
+    const muteBtn = root.querySelector<HTMLButtonElement>("#btn-mute")!;
+    const helpBtn = root.querySelector<HTMLButtonElement>("#btn-how-to-play")!;
+
+    expect(muteBtn.getAttribute("aria-pressed")).toBe("false");
+
+    // Open How-to-Play modal and press M -> mute state must NOT change
+    helpBtn.click();
+    expect(root.querySelector("dialog#modal-how-to-play")).not.toBeNull();
+
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "m", bubbles: true }));
+    expect(muteBtn.getAttribute("aria-pressed")).toBe("false");
+
+    // Close modal via Escape -> M shortcut works again
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(root.querySelector("dialog#modal-how-to-play")).toBeNull();
+
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "m", bubbles: true }));
+    expect(muteBtn.getAttribute("aria-pressed")).toBe("true");
+
+    dispose();
   });
 
   it("runs compact Solo Quick Play without multiplayer chrome or hostTransport, persists solo nickname, and completes a round", async () => {
@@ -697,10 +926,12 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
     const clientMock = vi.mocked(createClientTransport);
     clientMock.mockClear();
 
+    const savedToken = "a".repeat(64);
     savePlayerSession({
       roomCode: "AUTO7",
       playerId: "p_auto_7",
       nickname: "איתי",
+      reconnectToken: savedToken,
       savedAt: Date.now(),
     });
     window.history.replaceState({}, "", "/?room=AUTO7");
@@ -711,7 +942,13 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
     const transportInstance = clientMock.mock.results[0]?.value as {
       connect: ReturnType<typeof vi.fn>;
     };
-    expect(transportInstance.connect).toHaveBeenCalledWith("AUTO7", "p_auto_7", "איתי", true);
+    expect(transportInstance.connect).toHaveBeenCalledWith(
+      "AUTO7",
+      "p_auto_7",
+      "איתי",
+      true,
+      savedToken,
+    );
     dispose();
 
     // Verify beforeunload is NOT prevented in lobby, IS prevented in input phase, and cleaned up on dispose

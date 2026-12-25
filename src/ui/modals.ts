@@ -4,8 +4,10 @@
  * - Exit room confirmation modal
  * - Host reconnecting overlay
  *
- * All dialogs implement `role="dialog"`, `aria-modal="true"`, `aria-labelledby`,
- * Escape dismissal, backdrop click dismissal, >=44px close buttons, and focus restoration.
+ * All dialogs use native `<dialog>` opened via `showModal()` for top-layer rendering,
+ * built-in background inertness, focus containment, `aria-labelledby` / `aria-describedby`,
+ * `cancel` event interception, backdrop bounds dismissal, >=44px close buttons,
+ * and focus restoration on close.
  */
 
 import { AlertTriangle, HelpCircle, Loader2, LogOut, QrCode, Sparkles, X } from "lucide";
@@ -13,19 +15,26 @@ import { createInvitePanel } from "./components/invitePanel";
 import { el, icon } from "./dom";
 
 export interface ModalHandle {
-  element: HTMLElement;
+  element: HTMLDialogElement;
   close: () => void;
 }
 
+export type DialogRole = "dialog" | "alertdialog";
+
 interface DialogConfig {
   id: string;
+  role?: DialogRole;
   titleId: string;
   titleText: string;
   titleIcon: HTMLElement;
+  descriptionId?: string;
   body: HTMLElement;
   footer?: HTMLElement;
-  closeLabel: string;
+  closeLabel?: string;
+  dismissible?: boolean;
+  centered?: boolean;
   maxWidthClass?: string;
+  initialFocus?: HTMLElement | (() => HTMLElement | null);
   onClose?: () => void;
 }
 
@@ -146,6 +155,8 @@ function applyBackgroundInert(container: HTMLElement): () => void {
 function createAccessibleDialog(container: HTMLElement, config: DialogConfig): ModalHandle {
   const previouslyFocused =
     document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  const dismissible = config.dismissible !== false;
+  const role: DialogRole = config.role ?? "dialog";
 
   let closed = false;
   const releaseBackgroundInert = applyBackgroundInert(container);
@@ -153,8 +164,16 @@ function createAccessibleDialog(container: HTMLElement, config: DialogConfig): M
   const close = (): void => {
     if (closed) return;
     closed = true;
-    document.removeEventListener("keydown", onKeyDown);
-    backdrop.remove();
+    dialog.removeEventListener("cancel", onCancel);
+    dialog.removeEventListener("close", onNativeClose);
+    dialog.removeEventListener("click", onDialogClick);
+    document.removeEventListener("keydown", onDocumentKeyDown);
+    if (dialog.open && typeof dialog.close === "function") {
+      dialog.close();
+    } else {
+      dialog.removeAttribute("open");
+    }
+    dialog.remove();
     releaseBackgroundInert();
     if (previouslyFocused && document.contains(previouslyFocused)) {
       previouslyFocused.focus();
@@ -162,82 +181,129 @@ function createAccessibleDialog(container: HTMLElement, config: DialogConfig): M
     config.onClose?.();
   };
 
-  const onKeyDown = (ev: KeyboardEvent): void => {
-    if (ev.key === "Escape") {
-      ev.preventDefault();
+  const onCancel = (ev: Event): void => {
+    ev.preventDefault();
+    if (dismissible) {
       close();
-      return;
     }
-    trapFocusOnTab(ev, dialogBox);
   };
 
-  const closeBtn = el(
-    "button",
-    {
-      className:
-        "min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl text-slate-300 hover:text-white hover:bg-slate-800/80 transition",
-      attrs: {
-        type: "button",
-        "aria-label": config.closeLabel,
-      },
-      on: { click: close },
-    },
-    icon(X, "w-5 h-5"),
-  );
+  const onNativeClose = (): void => {
+    if (!closed) {
+      close();
+    }
+  };
 
-  const header = el(
-    "div",
-    { className: "flex items-center justify-between gap-3 pb-4 border-b border-slate-700/60" },
-    el(
+  const onDocumentKeyDown = (ev: KeyboardEvent): void => {
+    if (closed || ev.defaultPrevented) return;
+    trapFocusOnTab(ev, dialog);
+  };
+
+  const onDialogClick = (ev: MouseEvent): void => {
+    if (!dismissible || ev.target !== dialog) return;
+    const rect = dialog.getBoundingClientRect();
+    const clickedOutside =
+      ev.clientX < rect.left ||
+      ev.clientX > rect.right ||
+      ev.clientY < rect.top ||
+      ev.clientY > rect.bottom;
+    if (clickedOutside) {
+      close();
+    }
+  };
+
+  let closeBtn: HTMLButtonElement | null = null;
+  let dialogContent: HTMLElement[];
+
+  if (config.centered) {
+    dialogContent = [
+      el(
+        "div",
+        { className: "text-center space-y-4" },
+        config.titleIcon,
+        el("h2", {
+          id: config.titleId,
+          className: "text-xl font-black text-white",
+          text: config.titleText,
+        }),
+        config.body,
+        config.footer ?? null,
+      ),
+    ];
+  } else {
+    if (dismissible) {
+      closeBtn = el(
+        "button",
+        {
+          className:
+            "min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl text-slate-300 hover:text-white hover:bg-slate-800/80 transition",
+          attrs: {
+            type: "button",
+            "aria-label": config.closeLabel ?? "סגירה",
+          },
+          on: { click: close },
+        },
+        icon(X, "w-5 h-5"),
+      );
+    }
+
+    const header = el(
       "div",
-      { className: "flex items-center gap-2.5 min-w-0" },
-      config.titleIcon,
-      el("h2", {
-        id: config.titleId,
-        className: "text-xl sm:text-2xl font-black text-white truncate",
-        text: config.titleText,
-      }),
-    ),
-    closeBtn,
-  );
+      { className: "flex items-center justify-between gap-3 pb-4 border-b border-slate-700/60" },
+      el(
+        "div",
+        { className: "flex items-center gap-2.5 min-w-0" },
+        config.titleIcon,
+        el("h2", {
+          id: config.titleId,
+          className: "text-xl sm:text-2xl font-black text-white truncate",
+          text: config.titleText,
+        }),
+      ),
+      closeBtn,
+    );
 
-  const dialogBox = el(
-    "div",
+    dialogContent = [
+      header,
+      el("div", { className: "py-4" }, config.body),
+      ...(config.footer ? [config.footer] : []),
+    ];
+  }
+
+  const dialog = el(
+    "dialog",
     {
       id: config.id,
-      className: `glass-card-highlight w-full ${config.maxWidthClass ?? "max-w-lg"} rounded-3xl p-5 sm:p-6 shadow-2xl max-h-[90dvh] overflow-y-auto`,
+      className: `namesis-dialog glass-card-highlight w-[calc(100%-2rem)] ${config.maxWidthClass ?? "max-w-lg"} rounded-3xl ${config.centered ? "p-6" : "p-5 sm:p-6"} shadow-2xl max-h-[90dvh] overflow-y-auto text-slate-50`,
       attrs: {
-        role: "dialog",
+        role,
         "aria-modal": "true",
         "aria-labelledby": config.titleId,
-        tabindex: "-1",
-      },
-      on: {
-        click: (ev) => ev.stopPropagation(),
+        "aria-describedby": config.descriptionId,
       },
     },
-    header,
-    el("div", { className: "py-4" }, config.body),
-    config.footer ?? null,
+    ...dialogContent,
   );
 
-  const backdrop = el(
-    "div",
-    {
-      className: "modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-4",
-      attrs: { "data-modal-backdrop": config.id },
-      on: { click: close },
-    },
-    dialogBox,
-  );
+  dialog.addEventListener("cancel", onCancel);
+  dialog.addEventListener("close", onNativeClose);
+  dialog.addEventListener("click", onDialogClick);
+  document.addEventListener("keydown", onDocumentKeyDown);
 
-  container.appendChild(backdrop);
-  document.addEventListener("keydown", onKeyDown);
+  container.appendChild(dialog);
+  if (typeof dialog.showModal === "function") {
+    dialog.showModal();
+  } else {
+    dialog.setAttribute("open", "");
+  }
 
-  // Move focus inside dialog cleanly
-  closeBtn.focus();
+  // Move focus cleanly to the intended initial control
+  const explicitTarget =
+    typeof config.initialFocus === "function" ? config.initialFocus() : config.initialFocus;
+  const focusTarget = explicitTarget ?? closeBtn ?? dialog;
+  focusTarget.focus();
 
-  return { element: backdrop, close };
+  return { element: dialog, close };
 }
 
 /**
@@ -509,18 +575,27 @@ export function openRoomInviteModal(
 }
 
 /**
- * Renders a non-destructive Host Reconnecting overlay for remote players with
+ * Renders a non-destructive Host Reconnecting alert dialog for remote players with
  * focus containment, background inertness, and focus restoration on close.
  */
 export function createHostReconnectingOverlay(
   container: HTMLElement,
   onReturnHome: () => void,
 ): ModalHandle {
-  const previouslyFocused =
-    document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  const titleIcon = el(
+    "div",
+    {
+      className:
+        "w-14 h-14 mx-auto rounded-2xl bg-amber-400/20 border border-amber-400/40 text-amber-300 flex items-center justify-center",
+    },
+    icon(Loader2, "w-7 h-7 animate-spin"),
+  );
 
-  let closed = false;
-  const releaseBackgroundInert = applyBackgroundInert(container);
+  const description = el("p", {
+    id: "overlay-reconnecting-desc",
+    className: "text-sm text-slate-300 leading-relaxed",
+    text: "מנסה להתחבר מחדש אוטומטית... אם המארח סגר את החדר, אפשר לחזור למסך הבית.",
+  });
 
   const returnHomeBtn = el("button", {
     className:
@@ -530,63 +605,18 @@ export function createHostReconnectingOverlay(
     on: { click: onReturnHome },
   });
 
-  const overlay = el(
-    "div",
-    {
-      id: "overlay-host-reconnecting",
-      className: "modal-backdrop fixed inset-0 z-40 flex items-center justify-center p-4",
-      attrs: {
-        role: "alertdialog",
-        "aria-modal": "true",
-        "aria-labelledby": "overlay-reconnecting-title",
-        tabindex: "-1",
-      },
-    },
-    el(
-      "div",
-      {
-        className:
-          "glass-card-highlight w-full max-w-md rounded-3xl p-6 text-center space-y-4 shadow-2xl",
-      },
-      el(
-        "div",
-        {
-          className:
-            "w-14 h-14 mx-auto rounded-2xl bg-amber-400/20 border border-amber-400/40 text-amber-300 flex items-center justify-center",
-        },
-        icon(Loader2, "w-7 h-7 animate-spin"),
-      ),
-      el("h2", {
-        id: "overlay-reconnecting-title",
-        className: "text-xl font-black text-white",
-        text: "החיבור למארח נותק",
-      }),
-      el("p", {
-        className: "text-sm text-slate-300 leading-relaxed",
-        text: "מנסה להתחבר מחדש אוטומטית... אם המארח סגר את החדר, אפשר לחזור למסך הבית.",
-      }),
-      returnHomeBtn,
-    ),
-  );
-
-  const onKeyDown = (ev: KeyboardEvent): void => {
-    trapFocusOnTab(ev, overlay);
-  };
-
-  const close = (): void => {
-    if (closed) return;
-    closed = true;
-    document.removeEventListener("keydown", onKeyDown);
-    overlay.remove();
-    releaseBackgroundInert();
-    if (previouslyFocused && document.contains(previouslyFocused)) {
-      previouslyFocused.focus();
-    }
-  };
-
-  container.appendChild(overlay);
-  document.addEventListener("keydown", onKeyDown);
-  returnHomeBtn.focus();
-
-  return { element: overlay, close };
+  return createAccessibleDialog(container, {
+    id: "overlay-host-reconnecting",
+    role: "alertdialog",
+    titleId: "overlay-reconnecting-title",
+    titleText: "החיבור למארח נותק",
+    titleIcon,
+    descriptionId: "overlay-reconnecting-desc",
+    body: description,
+    footer: returnHomeBtn,
+    dismissible: false,
+    centered: true,
+    maxWidthClass: "max-w-md",
+    initialFocus: returnHomeBtn,
+  });
 }
