@@ -198,6 +198,37 @@ export async function copyToClipboard(text: string): Promise<boolean> {
   }
 }
 
+let confettiCanvas: HTMLCanvasElement | null = null;
+let confettiLauncher: confetti.CreateTypes | null = null;
+
+function getConfettiLauncher(): confetti.CreateTypes | null {
+  if (typeof window === "undefined" || typeof document === "undefined" || !document.body) {
+    return null;
+  }
+
+  if (confettiCanvas && confettiLauncher && confettiCanvas.isConnected) {
+    return confettiLauncher;
+  }
+
+  const canvas = document.createElement("canvas");
+  canvas.className = "fixed inset-0 w-full h-full pointer-events-none z-[100]";
+  canvas.setAttribute("aria-hidden", "true");
+  canvas.setAttribute("tabindex", "-1");
+  canvas.dataset.confettiCanvas = "true";
+
+  let launcher: confetti.CreateTypes;
+  try {
+    launcher = confetti.create(canvas, { resize: true, useWorker: false });
+  } catch {
+    return null;
+  }
+
+  document.body.appendChild(canvas);
+  confettiCanvas = canvas;
+  confettiLauncher = launcher;
+  return launcher;
+}
+
 /**
  * Fires celebratory confetti while respecting `prefers-reduced-motion` and
  * safely no-oping in headless/canvas-less environments (e.g., jsdom).
@@ -206,15 +237,17 @@ export function triggerConfetti(kind: "gem" | "podium"): void {
   if (isReducedMotion()) return;
   if (typeof window === "undefined" || typeof document === "undefined") return;
   try {
+    const fire = getConfettiLauncher();
+    if (!fire) return;
     if (kind === "gem") {
-      void confetti({
+      void fire({
         particleCount: 45,
         spread: 65,
         origin: { y: 0.62 },
         colors: ["#fbbf24", "#a78bfa", "#38bdf8", "#f472b6"],
       });
     } else {
-      void confetti({
+      void fire({
         particleCount: 95,
         spread: 85,
         origin: { y: 0.58 },
@@ -223,13 +256,15 @@ export function triggerConfetti(kind: "gem" | "podium"): void {
       window.setTimeout(() => {
         if (isReducedMotion()) return;
         try {
-          void confetti({
+          const delayedFire = getConfettiLauncher();
+          if (!delayedFire) return;
+          void delayedFire({
             particleCount: 55,
             angle: 60,
             spread: 55,
             origin: { x: 0.1, y: 0.68 },
           });
-          void confetti({
+          void delayedFire({
             particleCount: 55,
             angle: 120,
             spread: 55,

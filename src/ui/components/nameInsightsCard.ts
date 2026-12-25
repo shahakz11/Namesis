@@ -146,6 +146,7 @@ function buildTrendChart(decades: readonly NameInsightsDecade[], name: string): 
   const uid = chartUidCounter;
   const areaGradId = `insights-area-grad-${uid}`;
   const lineGradId = `insights-line-grad-${uid}`;
+  const summaryId = `insights-trend-summary-${uid}`;
 
   const width = 360;
   const height = 160;
@@ -180,6 +181,7 @@ function buildTrendChart(decades: readonly NameInsightsDecade[], name: string): 
     class: "insights-chart-svg w-full h-auto block",
     role: "img",
     "aria-label": `גרף פופולריות לאורך השנים 1949 עד 2024 עבור ${name}`,
+    "aria-describedby": summaryId,
   });
 
   // Gradients
@@ -322,6 +324,21 @@ function buildTrendChart(decades: readonly NameInsightsDecade[], name: string): 
     );
   });
 
+  const srSummary = el(
+    "ul",
+    {
+      id: summaryId,
+      className: "sr-only",
+      attrs: { dir: "rtl" },
+      dataset: { insightsTrendSummary: "true" },
+    },
+    ...decades.map((d) =>
+      el("li", {
+        text: `${d.label}: ${formatNumber(d.count)}`,
+      }),
+    ),
+  );
+
   return el(
     "div",
     {
@@ -330,6 +347,7 @@ function buildTrendChart(decades: readonly NameInsightsDecade[], name: string): 
       attrs: { dir: "ltr" },
     },
     svg,
+    srSummary,
   );
 }
 
@@ -445,6 +463,10 @@ export function buildNameInsightsBody(insights: NameInsights): HTMLElement {
     count: insights.sectors[meta.key],
   })).filter((entry) => entry.count > 0);
 
+  const sectorAriaLabel = `פיצול לפי אוכלוסייה: ${activeSectors
+    .map(({ meta, count }) => `${meta.label} ${formatSharePct(count, sectorTotal)}`)
+    .join(", ")}`;
+
   const sectorSection =
     activeSectors.length > 0
       ? el(
@@ -459,6 +481,10 @@ export function buildNameInsightsBody(insights: NameInsights): HTMLElement {
             {
               className:
                 "w-full h-3 rounded-full bg-slate-950/85 border border-slate-700/60 overflow-hidden flex gap-[1px]",
+              attrs: {
+                role: "img",
+                "aria-label": sectorAriaLabel,
+              },
             },
             ...activeSectors.map(({ meta, count }) => {
               const pct = sectorTotal > 0 ? (count / sectorTotal) * 100 : 0;

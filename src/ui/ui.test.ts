@@ -36,6 +36,7 @@ import {
   setFieldError,
 } from "./index";
 import type { NameInsights } from "../data/nameInsights";
+import { triggerConfetti } from "./dom";
 
 // Mock qrcode & canvas-confetti for fast hermetic jsdom tests
 vi.mock("qrcode", () => ({
@@ -44,9 +45,15 @@ vi.mock("qrcode", () => ({
   },
 }));
 
-vi.mock("canvas-confetti", () => ({
-  default: vi.fn(() => null),
-}));
+vi.mock("canvas-confetti", () => {
+  const confettiFn = vi.fn(() => null);
+  const confettiMock = Object.assign(confettiFn, {
+    create: vi.fn(() => confettiFn),
+  });
+  return {
+    default: confettiMock,
+  };
+});
 
 const MOCK_INSIGHTS_MAP: Record<string, NameInsights> = {
   עתליה: {
@@ -1226,7 +1233,7 @@ describe("Winner Name Insights Card", () => {
     expect(root.textContent).toContain("בנים 62% (26,350)");
     expect(root.textContent).toContain("בנות 38% (16,150)");
 
-    // Non-zero sectors only (druze === 0 omitted)
+    // Non-zero sectors only (druze === 0 omitted) with accessible role="img" summary
     expect(root.querySelector('[data-sector-chip="jewish"]')).not.toBeNull();
     expect(root.querySelector('[data-sector-chip="muslim"]')).not.toBeNull();
     expect(root.querySelector('[data-sector-chip="christian"]')).not.toBeNull();
@@ -1236,7 +1243,13 @@ describe("Winner Name Insights Card", () => {
     expect(root.textContent).toContain("נוצרים ערבים");
     expect(root.textContent).not.toContain("דרוזים");
 
-    // Chronological LTR SVG chart with 8 decade points and peak label
+    const sectorBar = root.querySelector('[data-sector-segment="jewish"]')?.parentElement;
+    expect(sectorBar?.getAttribute("role")).toBe("img");
+    expect(sectorBar?.getAttribute("aria-label")).toBe(
+      "פיצול לפי אוכלוסייה: יהודים 96%, מוסלמים 3%, נוצרים ערבים <1%",
+    );
+
+    // Chronological LTR SVG chart with 8 decade points, peak label, and sr-only RTL summary
     const svg = root.querySelector("svg.insights-chart-svg");
     expect(svg).not.toBeNull();
     expect(svg?.closest('[dir="ltr"]')).not.toBeNull();
@@ -1245,6 +1258,25 @@ describe("Winner Name Insights Card", () => {
     expect(svg?.textContent).toContain("50׳");
     expect(svg?.textContent).not.toContain("50s");
     expect(svg?.textContent).toContain("2020+");
+
+    const summaryId = svg?.getAttribute("aria-describedby");
+    expect(summaryId).toBeTruthy();
+    const srSummary = summaryId ? root.querySelector(`#${summaryId}`) : null;
+    expect(srSummary).not.toBeNull();
+    expect(srSummary?.tagName).toBe("UL");
+    expect(srSummary?.classList.contains("sr-only")).toBe(true);
+    expect(srSummary?.getAttribute("dir")).toBe("rtl");
+    const srItems = Array.from(srSummary?.querySelectorAll("li") ?? []).map((li) => li.textContent);
+    expect(srItems).toEqual([
+      "שנות ה-50: 120",
+      "שנות ה-60: 380",
+      "שנות ה-70: 950",
+      "שנות ה-80: 2,400",
+      "שנות ה-90: 6,500",
+      "שנות ה-2000: 12,500",
+      "שנות ה-2010: 14,200",
+      "2020–2024: 5,450",
+    ]);
   });
 
   it("silently omits the trend chart section (and renders NO fallback text) when all decade counts are 0, while keeping gender & sector splits", async () => {
@@ -1270,8 +1302,9 @@ describe("Winner Name Insights Card", () => {
     const body = buildNameInsightsBody(rareSample);
     root.appendChild(body);
 
-    // No trend chart, no trend heading, and NO privacy-suppression fallback text
+    // No trend chart, no sr-only decade summary, no trend heading, and NO privacy-suppression fallback text
     expect(root.querySelector("svg.insights-chart-svg")).toBeNull();
+    expect(root.querySelector("[data-insights-trend-summary]")).toBeNull();
     expect(root.querySelector("[data-insights-trend-section]")).toBeNull();
     expect(root.querySelector("[data-insights-empty-trend]")).toBeNull();
     expect(root.querySelector("[data-insights-peak-year]")).toBeNull();
@@ -1285,6 +1318,9 @@ describe("Winner Name Insights Card", () => {
     expect(root.textContent).toContain("בנים 100% (9)");
     expect(root.querySelector('[data-sector-chip="jewish"]')).not.toBeNull();
     expect(root.textContent).toContain("יהודים 100% (9)");
+    const rareSectorBar = root.querySelector('[data-sector-segment="jewish"]')?.parentElement;
+    expect(rareSectorBar?.getAttribute("role")).toBe("img");
+    expect(rareSectorBar?.getAttribute("aria-label")).toBe("פיצול לפי אוכלוסייה: יהודים 100%");
 
     // Card stays hidden when insights is null or total <= 0
     const zeroHandle = createWinnerInsightsCard({
@@ -1296,6 +1332,38 @@ describe("Winner Name Insights Card", () => {
     await Promise.resolve();
     expect(zeroHandle.element.hidden).toBe(true);
     zeroHandle.dispose();
+  });
+
+  it("renders decorative confetti on a shared aria-hidden canvas and never leaves an unhidden canvas on error", async () => {
+    const confettiMod = await import("canvas-confetti");
+    const createMock = vi.mocked(confettiMod.default.create);
+
+    // Clear any existing confetti canvases from earlier tests
+    for (const canvas of Array.from(document.body.querySelectorAll("canvas"))) {
+      canvas.remove();
+    }
+    createMock.mockClear();
+
+    triggerConfetti("gem");
+    triggerConfetti("gem");
+
+    const canvases = Array.from(document.body.querySelectorAll("canvas"));
+    expect(canvases.length).toBe(1);
+    expect(createMock).toHaveBeenCalledTimes(1);
+    expect(createMock).toHaveBeenCalledWith(canvases[0], { resize: true, useWorker: false });
+    expect(canvases[0]?.getAttribute("aria-hidden")).toBe("true");
+    expect(canvases[0]?.getAttribute("tabindex")).toBe("-1");
+    expect(canvases[0]?.className).toContain("pointer-events-none");
+    expect(canvases[0]?.className).toContain("fixed");
+
+    // If confetti.create throws (e.g. canvas context failure), no unhidden canvas is left behind
+    canvases[0]?.remove();
+    createMock.mockImplementationOnce(() => {
+      throw new Error("canvas 2d context unavailable");
+    });
+
+    expect(() => triggerConfetti("gem")).not.toThrow();
+    expect(document.body.querySelectorAll("canvas").length).toBe(0);
   });
 
   it("supports tied winners pill switching with >=44px touch targets and XSS-safe name display", async () => {
