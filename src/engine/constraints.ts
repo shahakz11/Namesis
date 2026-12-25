@@ -6,6 +6,7 @@
 import { UNISEX_NAMES } from "@/data/namesDb";
 import type { ConstraintDefinition, ConstraintId, LiveInputValidation, RoomState } from "@/types";
 import {
+  getFuzzyHebrewNameVariants,
   hasInvalidHebrewChars,
   isValidHebrewName,
   lettersOnly,
@@ -25,17 +26,7 @@ const UNISEX_FUZZY_SET: ReadonlySet<string> = new Set<string>(
 );
 
 function matchesUnisex(norm: string): boolean {
-  if (!norm) return false;
-  if (UNISEX_FUZZY_SET.has(unifyFinalLetters(norm))) return true;
-  if (norm.includes(" ")) {
-    const hyphenated = norm.replace(/ /g, "-");
-    if (UNISEX_FUZZY_SET.has(unifyFinalLetters(hyphenated))) return true;
-  }
-  if (norm.includes("-")) {
-    const spaced = norm.replace(/-/g, " ");
-    if (UNISEX_FUZZY_SET.has(unifyFinalLetters(spaced))) return true;
-  }
-  return false;
+  return getFuzzyHebrewNameVariants(norm).some((variant) => UNISEX_FUZZY_SET.has(variant));
 }
 
 /**

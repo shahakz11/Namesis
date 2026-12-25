@@ -5,7 +5,13 @@
 
 import { NAMES_DB } from "@/data/namesDb";
 import type { LookupSource, NameLookupResult } from "@/types";
-import { isValidHebrewName, normalizeHebrewName, unifyFinalLetters } from "./normalize";
+import {
+  getFuzzyHebrewNameVariants,
+  isValidHebrewName,
+  normalizeHebrewName,
+  resolveHebrewName,
+  unifyFinalLetters,
+} from "./normalize";
 
 export const DATA_GOV_RESOURCE_ID = "c4fb2685-381f-4e99-a88e-b9b7ed703117";
 export const DATA_GOV_ENDPOINT = "https://data.gov.il/api/3/action/datastore_search";
@@ -401,13 +407,7 @@ function findMatchingCkanRecord(
     const preferredName = findRecordNameField(rec);
     if (preferredName) {
       const normPreferred = normalizeHebrewName(preferredName);
-      if (
-        unifyFinalLetters(normPreferred) === targetFuzzy ||
-        (normPreferred.includes(" ") &&
-          unifyFinalLetters(normPreferred.replace(/ /g, "-")) === targetFuzzy) ||
-        (normPreferred.includes("-") &&
-          unifyFinalLetters(normPreferred.replace(/-/g, " ")) === targetFuzzy)
-      ) {
+      if (getFuzzyHebrewNameVariants(normPreferred).includes(targetFuzzy)) {
         matchedName = normPreferred;
       }
     }
@@ -419,12 +419,7 @@ function findMatchingCkanRecord(
         const val = rec[key];
         if (typeof val !== "string") continue;
         const normVal = normalizeHebrewName(val);
-        if (
-          unifyFinalLetters(normVal) === targetFuzzy ||
-          (normVal.includes(" ") &&
-            unifyFinalLetters(normVal.replace(/ /g, "-")) === targetFuzzy) ||
-          (normVal.includes("-") && unifyFinalLetters(normVal.replace(/-/g, " ")) === targetFuzzy)
-        ) {
+        if (getFuzzyHebrewNameVariants(normVal).includes(targetFuzzy)) {
           matchedName = normVal;
           break;
         }
@@ -543,75 +538,18 @@ export function createNameDatabase(
       return { found: false, canonical: "", count: 0, source: "none" };
     }
 
-    // 1. Exact normalized match
-    const exactHit = exactIndex.get(norm);
-    if (exactHit) {
+    const hit = resolveHebrewName(
+      norm,
+      (variant) => exactIndex.get(variant),
+      (variant) => ensureFuzzyIndex().get(variant),
+    );
+    if (hit) {
       return {
         found: true,
-        canonical: exactHit.canonical,
-        count: exactHit.count,
-        source: exactHit.source,
+        canonical: hit.canonical,
+        count: hit.count,
+        source: hit.source,
       };
-    }
-
-    // 2. Bidirectional space <-> hyphen fallback (e.g. "טל יה" -> "טל-יה", "בת-שבע" -> "בת שבע")
-    if (norm.includes(" ")) {
-      const hyphenExact = exactIndex.get(norm.replace(/ /g, "-"));
-      if (hyphenExact) {
-        return {
-          found: true,
-          canonical: hyphenExact.canonical,
-          count: hyphenExact.count,
-          source: hyphenExact.source,
-        };
-      }
-    }
-    if (norm.includes("-")) {
-      const spacedExact = exactIndex.get(norm.replace(/-/g, " "));
-      if (spacedExact) {
-        return {
-          found: true,
-          canonical: spacedExact.canonical,
-          count: spacedExact.count,
-          source: spacedExact.source,
-        };
-      }
-    }
-
-    // 3. Final-letter unified lookup (e.g. "אברהמ" -> "אברהם")
-    const fuzzy = ensureFuzzyIndex();
-    const fuzzyHit = fuzzy.get(unifyFinalLetters(norm));
-    if (fuzzyHit) {
-      return {
-        found: true,
-        canonical: fuzzyHit.canonical,
-        count: fuzzyHit.count,
-        source: fuzzyHit.source,
-      };
-    }
-
-    // 4. Bidirectional space <-> hyphen + final-letter unified lookup
-    if (norm.includes(" ")) {
-      const hyphenFuzzy = fuzzy.get(unifyFinalLetters(norm.replace(/ /g, "-")));
-      if (hyphenFuzzy) {
-        return {
-          found: true,
-          canonical: hyphenFuzzy.canonical,
-          count: hyphenFuzzy.count,
-          source: hyphenFuzzy.source,
-        };
-      }
-    }
-    if (norm.includes("-")) {
-      const spacedFuzzy = fuzzy.get(unifyFinalLetters(norm.replace(/-/g, " ")));
-      if (spacedFuzzy) {
-        return {
-          found: true,
-          canonical: spacedFuzzy.canonical,
-          count: spacedFuzzy.count,
-          source: spacedFuzzy.source,
-        };
-      }
     }
 
     return { found: false, canonical: norm, count: 0, source: "none" };
