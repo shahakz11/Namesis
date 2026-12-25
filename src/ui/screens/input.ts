@@ -77,6 +77,26 @@ export function createInputScreen(
     attrs: { style: "width: 100%;" },
   });
 
+  const initialMaxSecs = Math.max(1, Math.round(initialRoom.settings.roundDurationSec));
+  const initialSecs = Math.max(0, Math.ceil(initialRoom.roundRemainingMs / 1000));
+
+  const timerProgressBar = el(
+    "div",
+    {
+      className:
+        "w-full h-2.5 rounded-full bg-slate-900/90 border border-slate-700/70 overflow-hidden",
+      attrs: {
+        role: "progressbar",
+        "aria-label": "זמן שנותר לסיבוב",
+        "aria-valuemin": "0",
+        "aria-valuemax": String(initialMaxSecs),
+        "aria-valuenow": String(initialSecs),
+        "aria-valuetext": `${initialSecs} שניות`,
+      },
+    },
+    timerBarFill,
+  );
+
   const topStrip = el(
     "div",
     { className: "w-full space-y-2.5" },
@@ -90,15 +110,7 @@ export function createInputScreen(
       }),
       timerPill,
     ),
-    el(
-      "div",
-      {
-        className:
-          "w-full h-2.5 rounded-full bg-slate-900/90 border border-slate-700/70 overflow-hidden",
-        attrs: { role: "progressbar", "aria-label": "זמן שנותר לסיבוב" },
-      },
-      timerBarFill,
-    ),
+    timerProgressBar,
     timerSrAlert,
   );
 
@@ -394,10 +406,26 @@ export function createInputScreen(
   );
 
   let alertedUrgent = false;
+  let lastAriaSecs = initialSecs;
+  let lastAriaMaxSecs = initialMaxSecs;
 
   const updateTimer = (remainingMs: number, totalMs: number): void => {
     const secs = Math.max(0, Math.ceil(remainingMs / 1000));
     timerSecondsEl.textContent = String(secs);
+
+    const maxSecs =
+      totalMs > 0
+        ? Math.max(1, Math.ceil(totalMs / 1000))
+        : Math.max(1, Math.round(initialRoom.settings.roundDurationSec));
+    if (maxSecs !== lastAriaMaxSecs) {
+      lastAriaMaxSecs = maxSecs;
+      timerProgressBar.setAttribute("aria-valuemax", String(maxSecs));
+    }
+    if (secs !== lastAriaSecs) {
+      lastAriaSecs = secs;
+      timerProgressBar.setAttribute("aria-valuenow", String(secs));
+      timerProgressBar.setAttribute("aria-valuetext", `${secs} שניות`);
+    }
 
     const pct = totalMs > 0 ? Math.max(0, Math.min(100, (remainingMs / totalMs) * 100)) : 0;
     timerBarFill.style.width = `${pct.toFixed(1)}%`;
