@@ -7,9 +7,32 @@
  */
 
 import { AlertTriangle, Copy, QrCode, Share2 } from "lucide";
-import QRCode from "qrcode";
 import { buildInviteUrl, isLocalhostUrl } from "@/network";
 import { copyToClipboard, el, icon } from "../dom";
+
+type QrCodeApi = typeof import("qrcode");
+
+let cachedQrCode: QrCodeApi | null = null;
+let qrCodeLoaderPromise: Promise<QrCodeApi> | null = null;
+
+function loadQrCode(): Promise<QrCodeApi> {
+  if (cachedQrCode) {
+    return Promise.resolve(cachedQrCode);
+  }
+  if (!qrCodeLoaderPromise) {
+    qrCodeLoaderPromise = import("qrcode")
+      .then((mod) => {
+        const api = ((mod as { default?: QrCodeApi }).default ?? mod) as QrCodeApi;
+        cachedQrCode = api;
+        return api;
+      })
+      .catch((err) => {
+        qrCodeLoaderPromise = null;
+        throw err;
+      });
+  }
+  return qrCodeLoaderPromise;
+}
 
 export interface InvitePanelIds {
   roomCode?: string;
@@ -124,13 +147,27 @@ export function createInvitePanel(options: InvitePanelOptions): InvitePanelHandl
     const reqSeq = ++qrRequestSeq;
 
     qrImg.alt = `קוד QR להצטרפות לחדר ${roomCode}`;
-    void QRCode.toDataURL(inviteUrl, {
-      width: 168,
-      margin: 1,
-      color: { dark: "#0f172a", light: "#ffffff" },
-    })
+    const renderQrWithApi = (api: QrCodeApi): Promise<string> =>
+      api.toDataURL(inviteUrl, {
+        width: 168,
+        margin: 1,
+        color: { dark: "#0f172a", light: "#ffffff" },
+      });
+
+    const dataUrlPromise = cachedQrCode
+      ? renderQrWithApi(cachedQrCode)
+      : loadQrCode().then((api) => {
+          if (disposed || reqSeq !== qrRequestSeq || lastQrInviteUrl !== inviteUrl) {
+            return "";
+          }
+          return renderQrWithApi(api);
+        });
+
+    void dataUrlPromise
       .then((dataUrl) => {
-        if (disposed || reqSeq !== qrRequestSeq || lastQrInviteUrl !== inviteUrl) return;
+        if (!dataUrl || disposed || reqSeq !== qrRequestSeq || lastQrInviteUrl !== inviteUrl) {
+          return;
+        }
         qrImg.src = dataUrl;
         qrImg.hidden = false;
         qrPlaceholder.hidden = true;

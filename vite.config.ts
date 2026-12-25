@@ -155,14 +155,20 @@ export default defineConfig({
     rollupOptions: {
       output: {
         manualChunks(id) {
-          if (id.includes("src/data/namesDb")) {
+          if (id.includes("src/data/namesDbData.json") || id.includes("src/data/namesDb.ts")) {
             return "names-db";
           }
           if (id.includes("node_modules/peerjs")) {
             return "peerjs";
           }
-          if (id.includes("node_modules/qrcode") || id.includes("node_modules/canvas-confetti")) {
-            return "party-fx";
+          if (id.includes("node_modules/qrcode")) {
+            return "qrcode";
+          }
+          if (id.includes("node_modules/canvas-confetti")) {
+            return "canvas-confetti";
+          }
+          if (id.includes("commonjsHelpers")) {
+            return "cjs-helpers";
           }
           return undefined;
         },

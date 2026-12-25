@@ -3,8 +3,31 @@
  * and reduced-motion-aware confetti utilities.
  */
 
-import confetti from "canvas-confetti";
 import { createElement as createLucideElement } from "lucide";
+
+type ConfettiFn = typeof import("canvas-confetti");
+
+let cachedConfetti: ConfettiFn | null = null;
+let confettiLoaderPromise: Promise<ConfettiFn> | null = null;
+
+function loadConfetti(): Promise<ConfettiFn> {
+  if (cachedConfetti) {
+    return Promise.resolve(cachedConfetti);
+  }
+  if (!confettiLoaderPromise) {
+    confettiLoaderPromise = import("canvas-confetti")
+      .then((mod) => {
+        const fn = ((mod as { default?: ConfettiFn }).default ?? mod) as ConfettiFn;
+        cachedConfetti = fn;
+        return fn;
+      })
+      .catch((err) => {
+        confettiLoaderPromise = null;
+        throw err;
+      });
+  }
+  return confettiLoaderPromise;
+}
 
 const HTML_ESCAPE_MAP: Readonly<Record<string, string>> = {
   "&": "&amp;",
@@ -205,42 +228,59 @@ export async function copyToClipboard(text: string): Promise<boolean> {
 export function triggerConfetti(kind: "gem" | "podium"): void {
   if (isReducedMotion()) return;
   if (typeof window === "undefined" || typeof document === "undefined") return;
-  try {
-    if (kind === "gem") {
-      void confetti({
-        particleCount: 45,
-        spread: 65,
-        origin: { y: 0.62 },
-        colors: ["#fbbf24", "#a78bfa", "#38bdf8", "#f472b6"],
-      });
-    } else {
-      void confetti({
-        particleCount: 95,
-        spread: 85,
-        origin: { y: 0.58 },
-        colors: ["#fbbf24", "#ec4899", "#8b5cf6", "#34d399", "#38bdf8"],
-      });
-      window.setTimeout(() => {
-        if (isReducedMotion()) return;
-        try {
-          void confetti({
-            particleCount: 55,
-            angle: 60,
-            spread: 55,
-            origin: { x: 0.1, y: 0.68 },
-          });
-          void confetti({
-            particleCount: 55,
-            angle: 120,
-            spread: 55,
-            origin: { x: 0.9, y: 0.68 },
-          });
-        } catch {
-          // Ignore canvas errors in headless browsers
-        }
-      }, 260);
+
+  const fire = (confetti: ConfettiFn): void => {
+    if (isReducedMotion()) return;
+    try {
+      if (kind === "gem") {
+        void confetti({
+          particleCount: 45,
+          spread: 65,
+          origin: { y: 0.62 },
+          colors: ["#fbbf24", "#a78bfa", "#38bdf8", "#f472b6"],
+        });
+      } else {
+        void confetti({
+          particleCount: 95,
+          spread: 85,
+          origin: { y: 0.58 },
+          colors: ["#fbbf24", "#ec4899", "#8b5cf6", "#34d399", "#38bdf8"],
+        });
+        window.setTimeout(() => {
+          if (isReducedMotion()) return;
+          try {
+            void confetti({
+              particleCount: 55,
+              angle: 60,
+              spread: 55,
+              origin: { x: 0.1, y: 0.68 },
+            });
+            void confetti({
+              particleCount: 55,
+              angle: 120,
+              spread: 55,
+              origin: { x: 0.9, y: 0.68 },
+            });
+          } catch {
+            // Ignore canvas errors in headless browsers
+          }
+        }, 260);
+      }
+    } catch {
+      // Ignore canvas errors in jsdom
     }
-  } catch {
-    // Ignore canvas errors in jsdom
+  };
+
+  if (cachedConfetti) {
+    fire(cachedConfetti);
+    return;
   }
+
+  void loadConfetti()
+    .then((confetti) => {
+      fire(confetti);
+    })
+    .catch(() => {
+      // Gracefully no-op if canvas-confetti fails to load on a flaky network
+    });
 }

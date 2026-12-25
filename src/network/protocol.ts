@@ -2,7 +2,6 @@
  * Wire protocol constants, PeerJS structural adapters, and BroadcastChannel envelope helpers.
  */
 
-import Peer from "peerjs";
 import type { ClientToHostMessage, HostToClientMessage } from "@/types";
 import {
   isValidClientMessage,
@@ -216,7 +215,24 @@ export function createUniqueSenderId(): string {
   return `tab_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
 }
 
-export function createDefaultPeer(id?: string): PeerLike {
+type PeerConstructor = typeof import("peerjs").default;
+
+let peerConstructorPromise: Promise<PeerConstructor> | null = null;
+
+function loadPeerConstructor(): Promise<PeerConstructor> {
+  if (!peerConstructorPromise) {
+    peerConstructorPromise = import("peerjs")
+      .then((mod) => mod.default)
+      .catch((err) => {
+        peerConstructorPromise = null;
+        throw err;
+      });
+  }
+  return peerConstructorPromise;
+}
+
+export async function createDefaultPeer(id?: string): Promise<PeerLike> {
+  const PeerCtor = await loadPeerConstructor();
   const isSecure =
     typeof window !== "undefined" && window.location ? window.location.protocol === "https:" : true;
   const peerOptions = {
@@ -229,9 +245,9 @@ export function createDefaultPeer(id?: string): PeerLike {
     },
   };
   if (id) {
-    return new Peer(id, peerOptions) as unknown as PeerLike;
+    return new PeerCtor(id, peerOptions) as unknown as PeerLike;
   }
-  return new Peer(peerOptions) as unknown as PeerLike;
+  return new PeerCtor(peerOptions) as unknown as PeerLike;
 }
 
 export function createDefaultBroadcastChannel(name: string): BroadcastChannelLike | null {

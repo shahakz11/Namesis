@@ -11,16 +11,16 @@
 
 import { ArrowRight, HelpCircle, QrCode, Volume2, VolumeX } from "lucide";
 import { createSoundController } from "@/audio";
-import { NAMES_DB_COUNT } from "@/data/namesDb";
+import { NAMES_DB_COUNT } from "@/data/namesMeta";
 import {
   areAllActiveSubmitted,
   computeBotDelayMs,
   computeMostConsistent,
   createBotPlayer,
-  createNameDatabase,
   createRoomState,
   disambiguateNickname,
   generateRoomCode,
+  loadDefaultNameDatabase,
   normalizeHebrewName,
   pickBotGuess,
   rankLeaderboard,
@@ -116,11 +116,23 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   root.replaceChildren();
 
   let db: NameDatabase | null = null;
-  const getDb = (): NameDatabase => {
-    if (!db) {
-      db = createNameDatabase();
+  let dbLoadPromise: Promise<NameDatabase> | null = null;
+  const ensureHostDb = (): Promise<NameDatabase> => {
+    if (db) {
+      return Promise.resolve(db);
     }
-    return db;
+    if (!dbLoadPromise) {
+      dbLoadPromise = loadDefaultNameDatabase()
+        .then((loaded) => {
+          db = loaded;
+          return loaded;
+        })
+        .catch((err) => {
+          dbLoadPromise = null;
+          throw err;
+        });
+    }
+    return dbLoadPromise;
   };
   const sound = createSoundController();
 
@@ -582,37 +594,68 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     const roomCode = room.code;
     const targetRound = room.round;
     const bots = Object.values(room.players).filter((p) => p.isBot && !p.joinedMidRound);
-    const alreadyPicked = new Set<string>();
+    if (bots.length === 0) return;
 
-    bots.forEach((bot, idx) => {
-      if (!room) return;
-      const guess = pickBotGuess(
-        room.constraint,
-        bot.botDifficulty ?? room.settings.botDifficulty,
-        getDb(),
-        alreadyPicked,
-      );
-      alreadyPicked.add(normalizeHebrewName(guess));
+    const scheduleWithDb = (activeDb: NameDatabase): void => {
+      if (
+        disposed ||
+        !room ||
+        role !== "host" ||
+        room.code !== roomCode ||
+        room.phase !== "input" ||
+        room.round !== targetRound ||
+        room.roundToken !== expectedToken ||
+        room.isFinalizingRound
+      ) {
+        return;
+      }
 
-      const delayMs = computeBotDelayMs(room.settings.roundDurationSec, idx, bots.length);
-      const handle = window.setTimeout(() => {
-        if (
-          disposed ||
-          !room ||
-          role !== "host" ||
-          room.code !== roomCode ||
-          room.phase !== "input" ||
-          room.round !== targetRound ||
-          room.roundToken !== expectedToken ||
-          room.isFinalizingRound
-        ) {
-          return;
+      const alreadyPicked = new Set<string>();
+      bots.forEach((bot, idx) => {
+        if (!room) return;
+        const guess = pickBotGuess(
+          room.constraint,
+          bot.botDifficulty ?? room.settings.botDifficulty,
+          activeDb,
+          alreadyPicked,
+        );
+        alreadyPicked.add(normalizeHebrewName(guess));
+
+        const delayMs = computeBotDelayMs(room.settings.roundDurationSec, idx, bots.length);
+        const handle = window.setTimeout(() => {
+          if (
+            disposed ||
+            !room ||
+            role !== "host" ||
+            room.code !== roomCode ||
+            room.phase !== "input" ||
+            room.round !== targetRound ||
+            room.roundToken !== expectedToken ||
+            room.isFinalizingRound
+          ) {
+            return;
+          }
+          recordHostSubmission(bot.id, targetRound, guess);
+        }, delayMs);
+
+        botTimeouts.push(handle);
+      });
+    };
+
+    if (db) {
+      scheduleWithDb(db);
+      return;
+    }
+
+    void ensureHostDb()
+      .then((loadedDb) => {
+        scheduleWithDb(loadedDb);
+      })
+      .catch(() => {
+        if (!disposed && room && role === "host" && room.code === roomCode) {
+          showToast("שגיאה בטעינת מאגר השמות — נסו שוב");
         }
-        recordHostSubmission(bot.id, targetRound, guess);
-      }, delayMs);
-
-      botTimeouts.push(handle);
-    });
+      });
   };
 
   const beginInputPhase = (expectedToken: number): void => {
@@ -765,8 +808,22 @@ export function mountNamesisApp(root: HTMLElement): () => void {
 
     let results: RoundResult[] = [];
     try {
-      results = await scoreRound(activePlayers, submissions, room.constraint, getDb());
+      const activeDb = db ?? (await ensureHostDb());
+      if (
+        disposed ||
+        !room ||
+        role !== "host" ||
+        room.code !== roomCode ||
+        room.roundToken !== token ||
+        room.round !== targetRound
+      ) {
+        return;
+      }
+      results = await scoreRound(activePlayers, submissions, room.constraint, activeDb);
     } catch {
+      if (!disposed && room && role === "host" && room.code === roomCode && !db) {
+        showToast("שגיאה בטעינת מאגר השמות — נסו שוב");
+      }
       results = [];
     }
 
@@ -927,6 +984,13 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   const createHostSession = (options: { soloMode: boolean }): void => {
     sound.unlock();
     teardownTransports();
+
+    // Begin loading the full 19,734-name dataset in the background for host scoring & bots
+    void ensureHostDb().catch(() => {
+      if (!disposed && screen === "room" && role === "host") {
+        showToast("שגיאה בטעינת מאגר השמות — נסו שוב");
+      }
+    });
 
     const code = generateRoomCode();
     const newRoom = createRoomState(code, {

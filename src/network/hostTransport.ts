@@ -125,7 +125,7 @@ export function createHostTransport(
   callbacks: HostTransportCallbacks,
   options: HostTransportOptions = {},
 ): HostTransport {
-  const peerFactory = options.peerFactory ?? createDefaultPeer;
+  const customPeerFactory = options.peerFactory;
   const broadcastChannelFactory = options.broadcastChannelFactory ?? createDefaultBroadcastChannel;
   const relayFetch = options.relayFetch !== undefined ? options.relayFetch : createDefaultFetch();
   const relayEndpoint = options.relayEndpoint ?? RELAY_API_ENDPOINT;
@@ -141,6 +141,7 @@ export function createHostTransport(
   let currentCode = "";
   let disposed = false;
   let activePeer: PeerLike | null = null;
+  let peerInitSeq = 0;
   let unavailableIdRetries = 0;
   let hostReconnectAttempts = 0;
   let latestRoom: RoomState | null = null;
@@ -792,6 +793,7 @@ export function createHostTransport(
   }
 
   function destroyActivePeer(): void {
+    peerInitSeq += 1;
     const peer = activePeer;
     activePeer = null;
     if (!peer) return;
@@ -802,24 +804,7 @@ export function createHostTransport(
     }
   }
 
-  function initPeerForCurrentCode(): void {
-    destroyActivePeer();
-    if (disposed) return;
-
-    if (!relayActive) {
-      setStatus("connecting");
-    }
-
-    let peer: PeerLike;
-    try {
-      peer = peerFactory(peerIdForRoom(currentCode));
-    } catch {
-      if (!relayActive) {
-        setStatus("offline");
-      }
-      return;
-    }
-
+  function attachPeerListeners(peer: PeerLike): void {
     activePeer = peer;
 
     peer.on("open", () => {
@@ -922,6 +907,51 @@ export function createHostTransport(
         setStatus("error");
       }
     });
+  }
+
+  function initPeerForCurrentCode(): void {
+    destroyActivePeer();
+    if (disposed) return;
+
+    if (!relayActive) {
+      setStatus("connecting");
+    }
+
+    const peerId = peerIdForRoom(currentCode);
+
+    if (customPeerFactory) {
+      let peer: PeerLike;
+      try {
+        peer = customPeerFactory(peerId);
+      } catch {
+        if (!relayActive) {
+          setStatus("offline");
+        }
+        return;
+      }
+      attachPeerListeners(peer);
+      return;
+    }
+
+    const initSeq = ++peerInitSeq;
+    void createDefaultPeer(peerId)
+      .then((peer) => {
+        if (disposed || initSeq !== peerInitSeq) {
+          try {
+            peer.destroy();
+          } catch {
+            // Ignore destroy errors on stale peer
+          }
+          return;
+        }
+        attachPeerListeners(peer);
+      })
+      .catch(() => {
+        if (disposed || initSeq !== peerInitSeq) return;
+        if (!relayActive) {
+          setStatus("offline");
+        }
+      });
   }
 
   function closeAllConnections(): void {

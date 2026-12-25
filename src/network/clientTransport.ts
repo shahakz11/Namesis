@@ -97,7 +97,7 @@ export function createClientTransport(
   callbacks: ClientTransportCallbacks,
   options: ClientTransportOptions = {},
 ): ClientTransport {
-  const peerFactory = options.peerFactory ?? createDefaultPeer;
+  const customPeerFactory = options.peerFactory;
   const broadcastChannelFactory = options.broadcastChannelFactory ?? createDefaultBroadcastChannel;
   const relayFetch = options.relayFetch !== undefined ? options.relayFetch : createDefaultFetch();
   const relayEndpoint = options.relayEndpoint ?? RELAY_API_ENDPOINT;
@@ -135,6 +135,7 @@ export function createClientTransport(
 
   let activePeer: PeerLike | null = null;
   let activeConn: DataConnectionLike | null = null;
+  let peerInitSeq = 0;
   let broadcastChannel: BroadcastChannelLike | null = null;
 
   let relayClientToken: string | null = null;
@@ -189,6 +190,7 @@ export function createClientTransport(
   }
 
   function closePeerResources(): void {
+    peerInitSeq += 1;
     const conn = activeConn;
     const peer = activePeer;
     activeConn = null;
@@ -484,21 +486,7 @@ export function createClientTransport(
     }, connectTimeoutMs);
   }
 
-  function startPeerConnection(useRejoin: boolean): void {
-    closePeerResources();
-    if (disposed || kicked || leftIntentionally) return;
-
-    armConnectTimeout();
-
-    let peer: PeerLike;
-    try {
-      peer = peerFactory();
-    } catch {
-      connectTimer = clearTimer(connectTimer);
-      handleUnexpectedDisconnect();
-      return;
-    }
-
+  function attachPeerListeners(peer: PeerLike, useRejoin: boolean): void {
     activePeer = peer;
 
     peer.on("open", () => {
@@ -595,6 +583,45 @@ export function createClientTransport(
         handleUnexpectedDisconnect();
       }
     });
+  }
+
+  function startPeerConnection(useRejoin: boolean): void {
+    closePeerResources();
+    if (disposed || kicked || leftIntentionally) return;
+
+    armConnectTimeout();
+
+    if (customPeerFactory) {
+      let peer: PeerLike;
+      try {
+        peer = customPeerFactory();
+      } catch {
+        connectTimer = clearTimer(connectTimer);
+        handleUnexpectedDisconnect();
+        return;
+      }
+      attachPeerListeners(peer, useRejoin);
+      return;
+    }
+
+    const initSeq = ++peerInitSeq;
+    void createDefaultPeer()
+      .then((peer) => {
+        if (disposed || kicked || leftIntentionally || initSeq !== peerInitSeq) {
+          try {
+            peer.destroy();
+          } catch {
+            // Ignore destroy errors on stale peer
+          }
+          return;
+        }
+        attachPeerListeners(peer, useRejoin);
+      })
+      .catch(() => {
+        if (disposed || kicked || leftIntentionally || initSeq !== peerInitSeq) return;
+        connectTimer = clearTimer(connectTimer);
+        handleUnexpectedDisconnect();
+      });
   }
 
   async function pollRelayOutbox(): Promise<void> {

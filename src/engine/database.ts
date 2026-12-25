@@ -3,7 +3,6 @@
  * and strict-timeout `data.gov.il` fallback with session caching.
  */
 
-import { NAMES_DB } from "@/data/namesDb";
 import type { LookupSource, NameLookupResult } from "@/types";
 import { isValidHebrewName, normalizeHebrewName, unifyFinalLetters } from "./normalize";
 
@@ -447,15 +446,24 @@ interface IndexedEntry {
   source: LookupSource;
 }
 
+export interface CreateNameDatabaseOptions {
+  /**
+   * Internal optimization when `baseDb` keys are pre-audited canonical Hebrew names
+   * with positive integer counts (e.g. bundled `namesDbData.json`).
+   */
+  preNormalized?: boolean;
+}
+
 /**
- * Creates a NameDatabase backed by `baseDb` (defaults to bundled `NAMES_DB`),
+ * Creates a NameDatabase backed by `baseDb` (synchronous for custom inputs and tests),
  * supporting custom overlays and live `data.gov.il` fallback with session caching.
  */
 export function createNameDatabase(
-  baseDb: Readonly<Record<string, number>> = NAMES_DB,
+  baseDb: Readonly<Record<string, number>> = {},
+  options?: CreateNameDatabaseOptions,
 ): NameDatabase {
-  const isBundledBase = baseDb === NAMES_DB;
-  const baseEntries = isBundledBase ? null : new Map<string, IndexedEntry>();
+  const isPreNormalizedBase = Boolean(options?.preNormalized);
+  const baseEntries = isPreNormalizedBase ? null : new Map<string, IndexedEntry>();
   const customEntries = new Map<string, IndexedEntry>();
   const remoteEntries = new Map<string, IndexedEntry>();
   const remoteMissCache = new Set<string>();
@@ -486,14 +494,14 @@ export function createNameDatabase(
     };
 
     // Precedence: local_db -> data_gov_il (session) -> custom_db (highest priority)
-    if (isBundledBase) {
-      // Bundled NAMES_DB is frozen with pre-audited canonical keys and positive integer counts.
-      const bundledKeys = Object.keys(NAMES_DB);
+    if (isPreNormalizedBase) {
+      // Pre-audited bundled dataset with canonical keys and positive integer counts.
+      const bundledKeys = Object.keys(baseDb);
       for (let i = 0; i < bundledKeys.length; i += 1) {
         const key = bundledKeys[i]!;
         exactIndex.set(key, {
           canonical: key,
-          count: NAMES_DB[key]!,
+          count: baseDb[key]!,
           source: "local_db",
         });
       }
@@ -768,4 +776,45 @@ export function createNameDatabase(
     getAllKeys,
     getCountForKey,
   };
+}
+
+type DefaultNamesDbLoader = () => Promise<Readonly<Record<string, number>>>;
+
+let defaultDbPromise: Promise<NameDatabase> | null = null;
+let customDefaultDbLoader: DefaultNamesDbLoader | null = null;
+
+async function importBundledNamesDb(): Promise<Readonly<Record<string, number>>> {
+  const mod = await import("@/data/namesDbData.json");
+  return (mod.default ?? mod) as Readonly<Record<string, number>>;
+}
+
+/**
+ * Lazily loads the bundled 19,734-name CBS dataset via dynamic `import()` and caches
+ * the resulting `NameDatabase` instance across host sessions.
+ *
+ * If loading fails (e.g., transient network chunk error), the cached promise is cleared
+ * so a subsequent call can retry cleanly.
+ */
+export function loadDefaultNameDatabase(): Promise<NameDatabase> {
+  if (!defaultDbPromise) {
+    const loader = customDefaultDbLoader ?? importBundledNamesDb;
+    defaultDbPromise = loader()
+      .then((raw) => createNameDatabase(raw, { preNormalized: true }))
+      .catch((err) => {
+        defaultDbPromise = null;
+        throw err;
+      });
+  }
+  return defaultDbPromise;
+}
+
+/**
+ * Test-only helper to reset the cached default `NameDatabase` loader and optionally
+ * inject a custom loader to test retry recovery after failure.
+ */
+export function __resetDefaultNameDatabaseForTests(loader?: DefaultNamesDbLoader | null): void {
+  defaultDbPromise = null;
+  if (loader !== undefined) {
+    customDefaultDbLoader = loader;
+  }
 }

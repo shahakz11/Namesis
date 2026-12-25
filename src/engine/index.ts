@@ -28,6 +28,7 @@ export {
 export {
   parseCustomDbFile,
   createNameDatabase,
+  loadDefaultNameDatabase,
   parseCsvLine,
   extractRecordCount,
   DATA_GOV_RESOURCE_ID,
@@ -36,7 +37,7 @@ export {
   MAX_CUSTOM_DB_BYTES,
   MAX_CUSTOM_DB_ROWS,
 } from "./database";
-export type { CustomDbParseResult, NameDatabase } from "./database";
+export type { CreateNameDatabaseOptions, CustomDbParseResult, NameDatabase } from "./database";
 
 export {
   getRarityTier,
