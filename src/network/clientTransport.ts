@@ -138,6 +138,7 @@ export function createClientTransport(
   let relayLastOutboxSeq = 0;
   const relayPoll = createRelayPollController();
   let relayConsecutiveErrors = 0;
+  let lastAutoRejoinAt = 0;
   let relayPendingAckIds: string[] = [];
   const relaySeenMessageIds = new Set<string>();
 
@@ -425,6 +426,17 @@ export function createClientTransport(
         }
         lastSyncVersion = raw.room.version;
         lastSyncUpdatedAt = raw.room.updatedAt;
+        const selfPlayer = raw.room.players[playerId];
+        if (
+          relayMode &&
+          hasJoinedOnce &&
+          selfPlayer &&
+          !selfPlayer.connected &&
+          Date.now() - lastAutoRejoinAt > 2000
+        ) {
+          lastAutoRejoinAt = Date.now();
+          sendClientMessage(buildHandshakeMessage(true));
+        }
         callbacks.onRoomSync(raw.room, raw.serverNow);
         return;
       }
@@ -449,6 +461,16 @@ export function createClientTransport(
       }
 
       case "ERROR": {
+        if (
+          raw.code === "UNAUTHORIZED" &&
+          relayMode &&
+          hasJoinedOnce &&
+          Date.now() - lastAutoRejoinAt > 2000
+        ) {
+          lastAutoRejoinAt = Date.now();
+          sendClientMessage(buildHandshakeMessage(true));
+          return;
+        }
         callbacks.onError(raw.code, raw.message);
         return;
       }

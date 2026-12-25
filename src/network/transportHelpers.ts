@@ -69,7 +69,7 @@ export function teardownBroadcastChannel(
 
 export interface RelayPollController {
   readonly isInFlight: boolean;
-  start(pollFn: () => Promise<void>, intervalMs: number): void;
+  start(pollFn: () => Promise<void>, intervalMs: number, immediate?: boolean): void;
   stop(): void;
   run(task: () => Promise<void>): Promise<void>;
 }
@@ -83,7 +83,7 @@ export function createRelayPollController(): RelayPollController {
       return inFlight;
     },
 
-    start(pollFn: () => Promise<void>, intervalMs: number): void {
+    start(pollFn: () => Promise<void>, intervalMs: number, immediate = true): void {
       if (timer !== null) {
         clearInterval(timer);
         timer = null;
@@ -93,7 +93,9 @@ export function createRelayPollController(): RelayPollController {
           void pollFn();
         }, intervalMs);
       }
-      void pollFn();
+      if (immediate) {
+        void pollFn();
+      }
     },
 
     stop(): void {
