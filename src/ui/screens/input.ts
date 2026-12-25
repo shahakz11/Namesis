@@ -9,15 +9,7 @@
  */
 
 import { Check, Clock, Loader2, Lock, Send, SkipForward, Sparkles, X } from "lucide";
-import {
-  getConstraintById,
-  hasInvalidHebrewChars,
-  isValidHebrewName,
-  lettersOnly,
-  MAX_NAME_LENGTH,
-  MIN_NAME_LETTERS,
-  normalizeHebrewName,
-} from "@/engine";
+import { getConstraintById, validateLiveInput } from "@/engine";
 import type { AppRole, Player, RoomState } from "@/types";
 import { el, icon } from "../dom";
 
@@ -195,6 +187,12 @@ export function createInputScreen(
     if (hasSubmittedLocally) {
       renderLockedSubmissionCard(submittedGuessText);
     } else {
+      const liveFeedbackMsg = el("p", {
+        id: "live-constraint-feedback",
+        className: "text-xs sm:text-sm font-bold text-center text-amber-300",
+        attrs: { "aria-live": "polite", hidden: true },
+      });
+
       const submitErrorMsg = el("p", {
         id: "submit-error-msg",
         className: "text-xs sm:text-sm font-bold text-center text-rose-300",
@@ -231,16 +229,45 @@ export function createInputScreen(
         },
       });
 
-      // Only clear a prior submit-time error when the player edits their input;
-      // NEVER show live "valid / exists / matches" feedback while typing.
+      const clearLiveFeedback = (): void => {
+        if (!liveFeedbackMsg.hidden) {
+          liveFeedbackMsg.hidden = true;
+          liveFeedbackMsg.textContent = "";
+        }
+      };
+
+      const updateLiveFeedback = (rawValue: string): void => {
+        if (!rawValue.trim()) {
+          clearLiveFeedback();
+          return;
+        }
+        const result = validateLiveInput(rawValue, initialRoom.constraint);
+        if (result.level === "warning" || result.level === "error") {
+          liveFeedbackMsg.textContent = result.message;
+          liveFeedbackMsg.className =
+            result.level === "error"
+              ? "text-xs sm:text-sm font-bold text-center text-rose-300"
+              : "text-xs sm:text-sm font-bold text-center text-amber-300";
+          liveFeedbackMsg.hidden = false;
+        } else {
+          clearLiveFeedback();
+        }
+      };
+
+      // Show spoiler-free syntax and deterministic-constraint warnings while typing;
+      // NEVER display messages that imply a name exists in NAMES_DB.
       guessInput.addEventListener("input", () => {
         if (!submitErrorMsg.hidden) {
           submitErrorMsg.hidden = true;
           submitErrorMsg.textContent = "";
         }
+        if (guessInput) {
+          updateLiveFeedback(guessInput.value);
+        }
       });
 
       const showSubmitError = (msg: string): void => {
+        clearLiveFeedback();
         submitErrorMsg.textContent = msg;
         submitErrorMsg.hidden = false;
       };
@@ -255,25 +282,14 @@ export function createInputScreen(
               ev.preventDefault();
               if (!guessInput || hasSubmittedLocally) return;
               const raw = guessInput.value.trim();
-              const norm = normalizeHebrewName(raw);
+              const result = validateLiveInput(raw, initialRoom.constraint);
 
-              if (!norm) {
-                showSubmitError("נא להקליד שם פרטי בעברית");
-                return;
-              }
-              if (norm.length > MAX_NAME_LENGTH) {
-                showSubmitError(`השם ארוך מדי (עד ${MAX_NAME_LENGTH} תווים)`);
-                return;
-              }
-              if (hasInvalidHebrewChars(norm)) {
-                showSubmitError("אותיות בעברית בלבד (ללא מספרים או אנגלית)");
-                return;
-              }
-              if (lettersOnly(norm).length < MIN_NAME_LETTERS || !isValidHebrewName(norm)) {
-                showSubmitError("נא להקליד שם פרטי תקין בעברית");
+              if (!result.canSubmit) {
+                showSubmitError(result.message);
                 return;
               }
 
+              clearLiveFeedback();
               submitErrorMsg.hidden = true;
               submitErrorMsg.textContent = "";
               hasSubmittedLocally = true;
@@ -289,6 +305,7 @@ export function createInputScreen(
           attrs: { for: "inp-guess" },
         }),
         guessInput,
+        liveFeedbackMsg,
         submitErrorMsg,
         submitBtn,
       );
