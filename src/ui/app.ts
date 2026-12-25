@@ -636,13 +636,19 @@ export function mountNamesisApp(root: HTMLElement): () => void {
 
   const recordHostSubmission = (playerId: string, targetRound: number, rawGuess: string): void => {
     if (!room || role !== "host") return;
-    if (room.phase !== "input" || room.isFinalizingRound || room.round !== targetRound) return;
+    if (
+      room.phase !== "input" ||
+      room.isFinalizingRound ||
+      room.round !== targetRound ||
+      computeCurrentRemainingMs() <= 0
+    ) {
+      return;
+    }
 
     const player = room.players[playerId];
     if (!player || player.joinedMidRound) return;
 
     const roundSubs = room.submissions[targetRound] ?? {};
-    if (roundSubs[playerId]) return; // Already submitted
 
     const trimmed = String(rawGuess || "")
       .trim()
