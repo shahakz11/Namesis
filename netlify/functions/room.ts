@@ -163,7 +163,10 @@ function jsonResponse(body: Record<string, unknown>, status = 200): Response {
 
 function normalizeCode(raw: unknown): string | null {
   if (typeof raw !== "string") return null;
-  const cleaned = raw.trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
+  const cleaned = raw
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, "");
   if (cleaned.length < 4 || cleaned.length > 8) return null;
   return cleaned;
 }
@@ -318,11 +321,7 @@ async function touchPresence(
   const key = presenceKey(code, senderId);
   if (throttleMs > 0) {
     const existing = parseJson<PresenceEntry>(await store.get(key));
-    if (
-      existing &&
-      typeof existing.lastSeen === "number" &&
-      now - existing.lastSeen < throttleMs
-    ) {
+    if (existing && typeof existing.lastSeen === "number" && now - existing.lastSeen < throttleMs) {
       return;
     }
   }
@@ -330,9 +329,7 @@ async function touchPresence(
   await store.set(key, JSON.stringify(entry));
 }
 
-type HostRoomAuthResult =
-  | { ok: true; meta: RoomMeta }
-  | { ok: false; response: Response };
+type HostRoomAuthResult = { ok: true; meta: RoomMeta } | { ok: false; response: Response };
 
 async function loadAuthorizedHostRoom(
   store: BlobStoreLike,

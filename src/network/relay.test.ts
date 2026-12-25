@@ -7,12 +7,7 @@ import handler, {
 import { areAllActiveSubmitted, sanitizeRoomForPeer } from "@/engine";
 import { DEFAULT_GAME_SETTINGS, type HostToClientMessage, type RoomState } from "@/types";
 import { createInputScreen } from "@/ui/screens/input";
-import {
-  createClientTransport,
-  createHostTransport,
-  type FetchLike,
-  type PeerLike,
-} from "./index";
+import { createClientTransport, createHostTransport, type FetchLike, type PeerLike } from "./index";
 
 function makeRelayFetch(): FetchLike {
   return async (input: string, init?: RequestInit): Promise<Response> => {
@@ -455,7 +450,12 @@ describe("Netlify HTTPS Relay (/api/room)", () => {
           code: "CONC1",
           senderId,
           clientToken: clientTokens[senderId],
-          payload: { type: "SUBMIT_GUESS", playerId: `p_${idx + 1}`, round: 1, guess: `שם_${idx + 1}` },
+          payload: {
+            type: "SUBMIT_GUESS",
+            playerId: `p_${idx + 1}`,
+            round: 1,
+            guess: `שם_${idx + 1}`,
+          },
         }),
       ),
       ...playerSenders.map((targetSenderId, idx) =>
@@ -858,9 +858,7 @@ describe("Netlify HTTPS Relay (/api/room)", () => {
       onFinishRoundEarly: vi.fn(),
       onKickPlayer: vi.fn(),
     });
-    const kickBtn = inputScreen.element.querySelector(
-      'button[aria-label="הסרת שחקן מנותק בוב"]',
-    );
+    const kickBtn = inputScreen.element.querySelector('button[aria-label="הסרת שחקן מנותק בוב"]');
     expect(kickBtn).not.toBeNull();
 
     // Bob reconnects later using REJOIN -> reclaims disconnected seat and score (70)
@@ -1028,7 +1026,9 @@ describe("Netlify HTTPS Relay (/api/room)", () => {
       connect: vi.fn(),
       destroy: vi.fn(),
       on(event: string, cb: (...args: unknown[]) => void) {
-        (peerListeners[event] ??= []).push(cb);
+        const list = peerListeners[event] ?? [];
+        list.push(cb);
+        peerListeners[event] = list;
         return this;
       },
     } as unknown as PeerLike;
@@ -1052,7 +1052,9 @@ describe("Netlify HTTPS Relay (/api/room)", () => {
 
     hostWithPeer.start("ERR03");
     await flushAsync();
-    peerListeners["open"]?.forEach((cb) => cb("namesis-ERR03"));
+    for (const cb of peerListeners["open"] ?? []) {
+      cb("namesis-ERR03");
+    }
     expect(hostWithPeer.status).toBe("ready");
 
     pollMode = "404";
@@ -1275,15 +1277,15 @@ describe("Netlify HTTPS Relay (/api/room)", () => {
     };
 
     // Reuse after host_close
-    expect(
-      (await post({ action: "host_open", code: "REUS1", hostToken: "host-a" })).status,
-    ).toBe(200);
-    expect(
-      (await post({ action: "host_close", code: "REUS1", hostToken: "host-a" })).status,
-    ).toBe(200);
-    expect(
-      (await post({ action: "host_open", code: "REUS1", hostToken: "host-b" })).status,
-    ).toBe(200);
+    expect((await post({ action: "host_open", code: "REUS1", hostToken: "host-a" })).status).toBe(
+      200,
+    );
+    expect((await post({ action: "host_close", code: "REUS1", hostToken: "host-a" })).status).toBe(
+      200,
+    );
+    expect((await post({ action: "host_open", code: "REUS1", hostToken: "host-b" })).status).toBe(
+      200,
+    );
     expect(
       (await post({ action: "host_poll", code: "REUS1", hostToken: "host-b", afterSeq: 0 })).status,
     ).toBe(200);

@@ -135,10 +135,7 @@ function buildSmoothLinePath(
   return d;
 }
 
-function buildTrendChart(
-  decades: readonly NameInsightsDecade[],
-  name: string,
-): HTMLElement | null {
+function buildTrendChart(decades: readonly NameInsightsDecade[], name: string): HTMLElement | null {
   const maxCount = decades.reduce((acc, d) => Math.max(acc, d.count), 0);
 
   if (decades.length === 0 || maxCount <= 0) {
@@ -286,9 +283,7 @@ function buildTrendChart(
       "stroke-width": isPeak ? "2" : "1.5",
       "data-decade-point": pt.decade.shortLabel,
     });
-    dot.appendChild(
-      svgEl("title", {}, `${pt.decade.label}: ${formatNumber(pt.decade.count)}`),
-    );
+    dot.appendChild(svgEl("title", {}, `${pt.decade.label}: ${formatNumber(pt.decade.count)}`));
     svg.appendChild(dot);
 
     if (isPeak) {
@@ -344,14 +339,11 @@ function buildTrendChart(
  */
 export function buildNameInsightsBody(insights: NameInsights): HTMLElement {
   const genderTotal = insights.gender.male + insights.gender.female;
-  const malePct =
-    genderTotal > 0 ? Math.round((insights.gender.male / genderTotal) * 100) : 0;
+  const malePct = genderTotal > 0 ? Math.round((insights.gender.male / genderTotal) * 100) : 0;
   const femalePct = genderTotal > 0 ? 100 - malePct : 0;
 
-  const maleWidth =
-    genderTotal > 0 ? (insights.gender.male / genderTotal) * 100 : 0;
-  const femaleWidth =
-    genderTotal > 0 ? (insights.gender.female / genderTotal) * 100 : 0;
+  const maleWidth = genderTotal > 0 ? (insights.gender.male / genderTotal) * 100 : 0;
+  const femaleWidth = genderTotal > 0 ? (insights.gender.female / genderTotal) * 100 : 0;
 
   // Header Badges (Total Israelis + Peak Year)
   const badgesRow = el(
@@ -570,8 +562,7 @@ export function createWinnerInsightsCard(
       el(
         "div",
         {
-          className:
-            "inline-flex items-center gap-1 text-[11px] font-bold text-indigo-200/90",
+          className: "inline-flex items-center gap-1 text-[11px] font-bold text-indigo-200/90",
         },
         icon(BarChart3, "w-3 h-3 text-indigo-300 shrink-0"),
         el("span", { text: "נתוני הלמ״ס הרשמיים" }),

@@ -124,15 +124,9 @@ function makePlayer(overrides: Partial<Player> & { id: string; nickname: string 
 
 describe("UI Security & XSS Helpers", () => {
   it("escapes all HTML special characters and attribute breakout vectors", () => {
-    expect(escapeHtml('<img src=x onerror=alert(1)>')).toBe(
-      "&lt;img src=x onerror=alert(1)&gt;",
-    );
-    expect(escapeHtml('" onmouseover="alert(1)')).toBe(
-      "&quot; onmouseover=&quot;alert(1)",
-    );
-    expect(escapeHtml("רמב\"ם & 'פלמ\"ח'")).toBe(
-      "רמב&quot;ם &amp; &#39;פלמ&quot;ח&#39;",
-    );
+    expect(escapeHtml("<img src=x onerror=alert(1)>")).toBe("&lt;img src=x onerror=alert(1)&gt;");
+    expect(escapeHtml('" onmouseover="alert(1)')).toBe("&quot; onmouseover=&quot;alert(1)");
+    expect(escapeHtml("רמב\"ם & 'פלמ\"ח'")).toBe("רמב&quot;ם &amp; &#39;פלמ&quot;ח&#39;");
   });
 
   it("blocks javascript:/file: URLs and strips hashes from invite links", () => {
@@ -229,7 +223,14 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
     const xssGuess = "<script>window.__pwned=1</script>";
 
     const room: RoomState = createRoomState("ABCDE", { hostPlays: false });
-    room.players["p1"] = makePlayer({ id: "p1", nickname: xssNick, score: 115, firstPlaceCount: 1, validRounds: 1, bestRarityCount: 9 });
+    room.players["p1"] = makePlayer({
+      id: "p1",
+      nickname: xssNick,
+      score: 115,
+      firstPlaceCount: 1,
+      validRounds: 1,
+      bestRarityCount: 9,
+    });
     room.players["p2"] = makePlayer({ id: "p2", nickname: "יעל", score: 70, validRounds: 1 });
     room.rarestOverall = {
       name: xssGuess,
@@ -412,7 +413,9 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
     inputEl.value = "David123";
     form.dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
     expect(onSubmitGuess).not.toHaveBeenCalled();
-    expect(root.querySelector<HTMLElement>("#submit-error-msg")?.textContent).toContain("אותיות בעברית בלבד");
+    expect(root.querySelector<HTMLElement>("#submit-error-msg")?.textContent).toContain(
+      "אותיות בעברית בלבד",
+    );
 
     // Editing clears the submit-time error without showing any live valid badge
     inputEl.value = "דוד";
@@ -435,15 +438,23 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
     dispose();
 
     const room = createRoomState("PLAYR", { hostPlays: false });
-    const playerLobby = createLobbyScreen(room, "player", "p2", "ready", "https://namesis.app/", "מארח", {
-      onUpdateSettings: vi.fn(),
-      onToggleHostPlays: vi.fn(),
-      onHostNicknameChange: vi.fn(),
-      onAddBot: vi.fn(),
-      onKickPlayer: vi.fn(),
-      onStartGame: vi.fn(),
-      onNotify: vi.fn(),
-    });
+    const playerLobby = createLobbyScreen(
+      room,
+      "player",
+      "p2",
+      "ready",
+      "https://namesis.app/",
+      "מארח",
+      {
+        onUpdateSettings: vi.fn(),
+        onToggleHostPlays: vi.fn(),
+        onHostNicknameChange: vi.fn(),
+        onAddBot: vi.fn(),
+        onKickPlayer: vi.fn(),
+        onStartGame: vi.fn(),
+        onNotify: vi.fn(),
+      },
+    );
     root.replaceChildren(playerLobby.element);
     expect(root.textContent).not.toContain("סגנון אילוצים");
     expect(root.textContent).not.toContain("אילוצים:");
@@ -531,7 +542,9 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
     guessInput!.dispatchEvent(new Event("input", { bubbles: true }));
     const submitBtn = root.querySelector<HTMLButtonElement>("#btn-submit-guess");
     expect(submitBtn?.disabled).toBe(false);
-    submitBtn!.closest("form")!.dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
+    submitBtn!
+      .closest("form")!
+      .dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
 
     // Locked confirmation card appears
     expect(root.textContent).toContain("הניחוש נשלח");
@@ -729,17 +742,28 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
   it("shows waiting banner and demoted secondary exit button for guests on Podium without #btn-play-again", () => {
     const room = createRoomState("PODG1", { hostPlays: true });
     room.phase = "podium";
-    room.players["p_host"] = makePlayer({ id: "p_host", nickname: "מארח", isHost: true, score: 240 });
+    room.players["p_host"] = makePlayer({
+      id: "p_host",
+      nickname: "מארח",
+      isHost: true,
+      score: 240,
+    });
     room.players["p_guest"] = makePlayer({ id: "p_guest", nickname: "נועה", score: 185 });
 
     const onPlayAgain = vi.fn();
     const onReturnHome = vi.fn();
-    const podium = createPodiumScreen(room, "player", "p_guest", "https://namesis.app/?room=PODG1", {
-      onPlayAgain,
-      onReturnHome,
-      onNotify: vi.fn(),
-      onPlayCue: vi.fn(),
-    });
+    const podium = createPodiumScreen(
+      room,
+      "player",
+      "p_guest",
+      "https://namesis.app/?room=PODG1",
+      {
+        onPlayAgain,
+        onReturnHome,
+        onNotify: vi.fn(),
+        onPlayCue: vi.fn(),
+      },
+    );
     root.replaceChildren(podium.element);
 
     // Guest sees waiting banner with role="status" and rematch notice, no #btn-play-again
@@ -767,7 +791,12 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
   it("shows #btn-play-again and full host home button on Podium without guest waiting banner for hosts", () => {
     const room = createRoomState("PODH1", { hostPlays: true });
     room.phase = "podium";
-    room.players["p_host"] = makePlayer({ id: "p_host", nickname: "מארח", isHost: true, score: 240 });
+    room.players["p_host"] = makePlayer({
+      id: "p_host",
+      nickname: "מארח",
+      isHost: true,
+      score: 240,
+    });
     room.players["p_guest"] = makePlayer({ id: "p_guest", nickname: "נועה", score: 185 });
 
     const onPlayAgain = vi.fn();
@@ -915,7 +944,7 @@ describe("Winner Name Insights Card", () => {
   });
 
   it("supports tied winners pill switching with >=44px touch targets and XSS-safe name display", async () => {
-    const xssName = '<img src=x onerror=alert(1)>';
+    const xssName = "<img src=x onerror=alert(1)>";
     const dataByName: Record<string, NameInsights> = {
       [xssName]: {
         name: xssName,
@@ -1242,7 +1271,9 @@ describe("Winner Name Insights Card", () => {
     const nickInput = root.querySelector<HTMLInputElement>("#inp-nick")!;
     codeInput.value = "LATE9";
     nickInput.value = "דני";
-    codeInput.closest("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    codeInput
+      .closest("form")!
+      .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
 
     const activeRoom = createRoomState("LATE9", { hostPlays: false });
     activeRoom.phase = "input";
@@ -1336,8 +1367,21 @@ describe("Results Screen Post-Reveal Gating & Polish", () => {
     const room = createRoomState("GATE1", { hostPlays: false, roundsCount: 5 });
     room.phase = "results";
     room.round = 1;
-    room.players["p1"] = makePlayer({ id: "p1", nickname: "יעל", score: 120, firstPlaceCount: 1, validRounds: 1, bestRarityCount: 9 });
-    room.players["p2"] = makePlayer({ id: "p2", nickname: "תומר", score: 75, validRounds: 1, bestRarityCount: 42180 });
+    room.players["p1"] = makePlayer({
+      id: "p1",
+      nickname: "יעל",
+      score: 120,
+      firstPlaceCount: 1,
+      validRounds: 1,
+      bestRarityCount: 9,
+    });
+    room.players["p2"] = makePlayer({
+      id: "p2",
+      nickname: "תומר",
+      score: 75,
+      validRounds: 1,
+      bestRarityCount: 42180,
+    });
     room.players["p3"] = makePlayer({ id: "p3", nickname: "דנה", score: 0 });
     room.roundResults[1] = [
       {
@@ -1496,7 +1540,9 @@ describe("Results Screen Post-Reveal Gating & Polish", () => {
       expect(root.querySelector<HTMLElement>("#post-reveal-sections")?.hidden).toBe(false);
       expect(root.querySelector<HTMLElement>("#reveal-pending-hint")?.hidden).toBe(true);
       expect(
-        root.querySelector<HTMLElement>('[data-result-player-id="p1"]')?.classList.contains("reveal-card-visible"),
+        root
+          .querySelector<HTMLElement>('[data-result-player-id="p1"]')
+          ?.classList.contains("reveal-card-visible"),
       ).toBe(true);
       view3.dispose();
     } finally {
@@ -1517,7 +1563,8 @@ describe("Results Screen Post-Reveal Gating & Polish", () => {
     const guessInput = root.querySelector<HTMLInputElement>("#inp-guess")!;
     guessInput.value = "עתליה";
     guessInput.dispatchEvent(new Event("input", { bubbles: true }));
-    root.querySelector<HTMLButtonElement>("#btn-submit-guess")!
+    root
+      .querySelector<HTMLButtonElement>("#btn-submit-guess")!
       .closest("form")!
       .dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
     await vi.advanceTimersByTimeAsync(31_000);
@@ -1551,7 +1598,9 @@ describe("Results Screen Post-Reveal Gating & Polish", () => {
     const nickInput = root.querySelector<HTMLInputElement>("#inp-nick")!;
     codeInput.value = "RND1X";
     nickInput.value = "יעל";
-    codeInput.closest("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    codeInput
+      .closest("form")!
+      .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
 
     const baseRoom = createRoomState("RND1X", { hostPlays: false });
     baseRoom.players["p1"] = makePlayer({ id: "p1", nickname: "יעל", score: 0 });
@@ -1571,7 +1620,13 @@ describe("Results Screen Post-Reveal Gating & Polish", () => {
       round: 1,
       version: 2,
       players: {
-        p1: makePlayer({ id: "p1", nickname: "יעל", score: 100, firstPlaceCount: 1, validRounds: 1 }),
+        p1: makePlayer({
+          id: "p1",
+          nickname: "יעל",
+          score: 100,
+          firstPlaceCount: 1,
+          validRounds: 1,
+        }),
         p2: makePlayer({ id: "p2", nickname: "תומר", score: 75, validRounds: 1 }),
       },
       roundResults: { 1: makeStandardResultsRoom().roundResults[1]!.slice(0, 2) },
@@ -1712,8 +1767,12 @@ describe("Results Screen Post-Reveal Gating & Polish", () => {
     const rareHitCalls = onPlayCue.mock.calls.filter(([cue]) => cue === "rare_hit");
     expect(rareHitCalls.length).toBe(1);
     expect(confettiMock).toHaveBeenCalledTimes(1);
-    expect(root.querySelector('[data-result-player-id="p1"]')?.classList.contains("winner-card-glow")).toBe(true);
-    expect(root.querySelector('[data-result-player-id="p2"]')?.classList.contains("winner-card-glow")).toBe(true);
+    expect(
+      root.querySelector('[data-result-player-id="p1"]')?.classList.contains("winner-card-glow"),
+    ).toBe(true);
+    expect(
+      root.querySelector('[data-result-player-id="p2"]')?.classList.contains("winner-card-glow"),
+    ).toBe(true);
 
     view.dispose();
   });

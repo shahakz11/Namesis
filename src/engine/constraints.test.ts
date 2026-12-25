@@ -14,9 +14,7 @@ describe("constraints", () => {
     expect(ROUND_CONSTRAINTS).toHaveLength(18);
     expect(ROUND_CONSTRAINTS[0]?.id).toBe("none");
 
-    const classicActive = ROUND_CONSTRAINTS.filter(
-      (c) => c.tier === "classic" && c.id !== "none",
-    );
+    const classicActive = ROUND_CONSTRAINTS.filter((c) => c.tier === "classic" && c.id !== "none");
     const spicyActive = ROUND_CONSTRAINTS.filter((c) => c.tier === "spicy");
 
     expect(classicActive).toHaveLength(10);
