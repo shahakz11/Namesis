@@ -2,7 +2,6 @@
  * Wire protocol constants, PeerJS structural adapters, and BroadcastChannel envelope helpers.
  */
 
-import Peer from "peerjs";
 import type { ClientToHostMessage, HostToClientMessage } from "@/types";
 import {
   isValidClientMessage,
@@ -18,6 +17,7 @@ export const HOST_SESSION_STORAGE_KEY = "namesis_host_session_v1";
 export const SOLO_NICKNAME_STORAGE_KEY = "namesis_solo_nickname_v1";
 export const RELAY_API_ENDPOINT = "/api/room";
 export const DEFAULT_RELAY_POLL_INTERVAL_MS = 750;
+export const DEFAULT_RELAY_IDLE_POLL_INTERVAL_MS = 3000;
 export const DEFAULT_RELAY_CLIENT_TIMEOUT_MS = 12_000;
 export const DEFAULT_RELAY_LIVENESS_SWEEP_INTERVAL_MS = 2_000;
 export const DEFAULT_RELAY_RECONNECTING_ERRORS = 2;
@@ -115,7 +115,7 @@ export interface PeerLike {
   on(event: "error", cb: (err: PeerErrorLike) => void): unknown;
 }
 
-export type PeerFactory = (id?: string) => PeerLike;
+export type PeerFactory = (id?: string) => PeerLike | Promise<PeerLike>;
 
 export interface BroadcastChannelMessageEventLike {
   data: unknown;
@@ -210,7 +210,8 @@ export function createUniqueSenderId(): string {
   return `tab_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
 }
 
-export function createDefaultPeer(id?: string): PeerLike {
+export async function createDefaultPeer(id?: string): Promise<PeerLike> {
+  const { default: Peer } = await import("peerjs");
   const isSecure =
     typeof window !== "undefined" && window.location ? window.location.protocol === "https:" : true;
   const peerOptions = {
