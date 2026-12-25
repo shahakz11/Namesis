@@ -157,9 +157,7 @@ export function createInvitePanel(options: InvitePanelOptions): InvitePanelHandl
             return;
           }
           const ok = await copyToClipboard(link);
-          options.onNotify(
-            ok ? "הקישור הועתק! שלחו לחברים בוואטסאפ" : "לא ניתן להעתיק אוטומטית",
-          );
+          options.onNotify(ok ? "הקישור הועתק! שלחו לחברים בוואטסאפ" : "לא ניתן להעתיק אוטומטית");
         },
       },
     },
@@ -194,9 +192,7 @@ export function createInvitePanel(options: InvitePanelOptions): InvitePanelHandl
             }
           }
           const ok = await copyToClipboard(link);
-          options.onNotify(
-            ok ? "הקישור הועתק! שלחו לחברים בוואטסאפ" : "לא ניתן לשתף כרגע",
-          );
+          options.onNotify(ok ? "הקישור הועתק! שלחו לחברים בוואטסאפ" : "לא ניתן לשתף כרגע");
         },
       },
     },
