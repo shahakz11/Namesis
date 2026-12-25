@@ -370,6 +370,29 @@ function isFiniteNumber(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value);
 }
 
+const ROOM_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+const ROOM_CODE_LENGTH = 5;
+
+/**
+ * Generates an unambiguous 5-character room code (omits 0/O/1/I).
+ * Uses `crypto.getRandomValues` when available for stronger collision resistance.
+ */
+export function generateRoomCode(): string {
+  const chars: string[] = [];
+  if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
+    const bytes = new Uint8Array(ROOM_CODE_LENGTH);
+    crypto.getRandomValues(bytes);
+    for (let i = 0; i < ROOM_CODE_LENGTH; i++) {
+      chars.push(ROOM_CODE_ALPHABET[bytes[i]! % ROOM_CODE_ALPHABET.length]!);
+    }
+    return chars.join("");
+  }
+  for (let i = 0; i < ROOM_CODE_LENGTH; i++) {
+    chars.push(ROOM_CODE_ALPHABET[Math.floor(Math.random() * ROOM_CODE_ALPHABET.length)]!);
+  }
+  return chars.join("");
+}
+
 /**
  * Validates and normalizes a room code (4-6 uppercase ASCII alphanumeric chars).
  */
