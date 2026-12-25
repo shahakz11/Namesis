@@ -535,7 +535,7 @@ export function createHomeScreen(
   }
 
   const main = el(
-    "main",
+    "div",
     {
       className:
         "relative z-10 flex-1 w-full max-w-xl mx-auto px-4 pt-2 safe-bottom-clearance flex flex-col gap-5",

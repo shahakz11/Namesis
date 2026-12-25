@@ -44,6 +44,11 @@
     outline-offset: 2px;
   }
 
+  h1[tabindex="-1"]:focus:not(:focus-visible),
+  #main-content:focus:not(:focus-visible) {
+    outline: none;
+  }
+
   [hidden] {
     display: none !important;
   }
