@@ -443,7 +443,8 @@ export function createLobbyScreen(
     );
 
     const switchKnob = el("span", {
-      className: "inline-block w-5 h-5 rounded-full bg-white shadow transition-transform",
+      className:
+        "inline-block w-5 h-5 rounded-full bg-white shadow transition-transform duration-200 translate-x-0",
     });
 
     hostPlaysSwitch = el(
@@ -474,7 +475,7 @@ export function createLobbyScreen(
         "span",
         {
           className:
-            "w-11 h-6 rounded-full p-0.5 inline-flex items-center transition-colors bg-slate-700",
+            "w-11 h-6 rounded-full p-0.5 inline-flex items-center justify-start transition-colors bg-slate-700",
           dataset: { switchTrack: "true" },
         },
         switchKnob,
@@ -504,8 +505,9 @@ export function createLobbyScreen(
         attrs: { type: "button" },
         on: { click: () => callbacks.onAddBot(3) },
       },
+      icon(Plus, "w-4 h-4"),
       icon(Bot, "w-4 h-4 text-violet-300"),
-      el("span", { text: "+ 3 בוטים" }),
+      el("span", { text: "3 בוטים" }),
     );
 
     hostPlayerTools.append(
@@ -932,7 +934,8 @@ export function createLobbyScreen(
         const track = hostPlaysSwitch.querySelector<HTMLElement>("[data-switch-track]");
         const knob = track?.firstElementChild as HTMLElement | null;
         if (track && knob) {
-          track.className = `w-11 h-6 rounded-full p-0.5 inline-flex items-center transition-colors ${active ? "bg-amber-400 justify-end" : "bg-slate-700 justify-start"}`;
+          track.className = `w-11 h-6 rounded-full p-0.5 inline-flex items-center justify-start transition-colors ${active ? "bg-amber-400" : "bg-slate-700"}`;
+          knob.className = `inline-block w-5 h-5 rounded-full bg-white shadow transition-transform duration-200 ${active ? "rtl:-translate-x-5 ltr:translate-x-5" : "translate-x-0"}`;
         }
       }
 

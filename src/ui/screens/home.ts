@@ -202,7 +202,7 @@ export function createHomeScreen(
     {
       id: "btn-join-room",
       className:
-        "w-full min-h-[52px] rounded-2xl bg-indigo-500 hover:bg-indigo-400 disabled:opacity-60 text-white font-black text-base px-5 inline-flex items-center justify-center gap-2 shadow-lg shadow-indigo-950/50 transition",
+        "mt-auto w-full min-h-[52px] rounded-2xl bg-indigo-500 hover:bg-indigo-400 disabled:opacity-60 text-white font-black text-base px-5 inline-flex items-center justify-center gap-2 shadow-lg shadow-indigo-950/50 transition",
       attrs: { type: "submit" },
     },
     joinBtnIcon,
@@ -213,7 +213,7 @@ export function createHomeScreen(
   const joinForm = el(
     "form",
     {
-      className: "space-y-3.5",
+      className: "flex-1 flex flex-col gap-3.5",
       attrs: { novalidate: true },
       on: {
         submit: (ev) => {
@@ -242,7 +242,7 @@ export function createHomeScreen(
 
   const joinCard = el(
     "section",
-    { className: "glass-card rounded-3xl p-5 sm:p-6 space-y-4" },
+    { className: "glass-card rounded-3xl p-5 sm:p-6 flex flex-col gap-4" },
     el(
       "div",
       { className: "flex items-center justify-between gap-2" },
@@ -297,10 +297,12 @@ export function createHomeScreen(
 
   const startCard = el(
     "section",
-    { className: "glass-card-highlight rounded-3xl p-5 sm:p-6 space-y-3.5" },
+    {
+      className: "glass-card-highlight rounded-3xl p-5 sm:p-6 flex flex-col justify-between gap-4",
+    },
     el(
       "div",
-      { className: "space-y-1 text-center sm:text-start" },
+      { className: "space-y-1 text-start" },
       el("h2", {
         className: "text-lg sm:text-xl font-black text-white",
         text: "מתחילים לשחק תוך שניות",
@@ -310,8 +312,7 @@ export function createHomeScreen(
         text: "רוצים סיבוב מהיר עכשיו מול 3 בוטים חכמים, או לארח מסיבה על המסך הגדול?",
       }),
     ),
-    soloBtn,
-    createHostBtn,
+    el("div", { className: "flex flex-col gap-3.5 mt-auto" }, soloBtn, createHostBtn),
   );
 
   // Hero Header
@@ -534,16 +535,22 @@ export function createHomeScreen(
     );
   }
 
+  const cardsGrid = el(
+    "div",
+    { className: "grid grid-cols-1 md:grid-cols-2 gap-5 items-stretch" },
+    deepLinked ? joinCard : startCard,
+    deepLinked ? startCard : joinCard,
+  );
+
   const main = el(
     "main",
     {
-      className: "relative z-10 flex-1 w-full max-w-xl mx-auto px-4 pb-10 pt-2 flex flex-col gap-5",
+      className: "relative z-10 flex-1 w-full max-w-4xl mx-auto px-4 pb-8 pt-2 flex flex-col gap-5",
     },
     hero,
     resumeHostBanner,
     resumeBanner,
-    deepLinked ? joinCard : startCard,
-    deepLinked ? startCard : joinCard,
+    cardsGrid,
   );
 
   const updateJoinStatus = (
