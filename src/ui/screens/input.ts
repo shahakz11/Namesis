@@ -114,7 +114,7 @@ export function createInputScreen(
       icon(Sparkles, "w-3.5 h-3.5"),
       el("span", { text: "אילוץ הסיבוב" }),
     ),
-    el("div", {
+    el("h1", {
       className: "text-xl sm:text-2xl font-black text-white",
       text: constraint.label,
     }),
@@ -381,7 +381,7 @@ export function createInputScreen(
   );
 
   const main = el(
-    "main",
+    "div",
     {
       className:
         "relative z-10 flex-1 w-full max-w-2xl mx-auto px-4 pb-10 pt-2 flex flex-col items-center gap-4",
