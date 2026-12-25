@@ -3,7 +3,14 @@
  * nickname disambiguation, and round completion checks.
  */
 
-import type { GameSettings, Player, RoomState, SanitizedRoomState, Submission } from "@/types";
+import type {
+  GameSettings,
+  Player,
+  RoomState,
+  RoundResult,
+  SanitizedRoomState,
+  Submission,
+} from "@/types";
 import { DEFAULT_GAME_SETTINGS } from "@/types";
 
 const ROOM_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -77,9 +84,20 @@ export function sanitizeRoomForPeer(
     new Set<string>([...room.submittedPlayerIds, ...Object.keys(currentRoundSubs)]),
   );
 
+  const currentRoundResults = room.roundResults[room.round];
+  const prunedRoundResults: Record<number, RoundResult[]> =
+    currentRoundResults !== undefined ? { [room.round]: currentRoundResults } : {};
+
   if (room.phase !== "countdown" && room.phase !== "input" && room.phase !== "finalizing") {
+    const prunedSubmissions: Record<number, Record<string, Submission>> = room.submissions[
+      room.round
+    ] !== undefined
+      ? { [room.round]: currentRoundSubs }
+      : {};
     return {
       ...room,
+      submissions: prunedSubmissions,
+      roundResults: prunedRoundResults,
       submittedPlayerIds: submittedIds,
       sanitizedForPlayerId: peerPlayerId,
     };
@@ -92,9 +110,9 @@ export function sanitizeRoomForPeer(
   return {
     ...room,
     submissions: {
-      ...room.submissions,
       [room.round]: filteredRoundSubs,
     },
+    roundResults: prunedRoundResults,
     submittedPlayerIds: submittedIds,
     sanitizedForPlayerId: peerPlayerId,
   };
