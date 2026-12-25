@@ -559,4 +559,275 @@ describe("Netlify HTTPS Relay (/api/room)", () => {
 
     host.dispose();
   });
+
+  it("rejects host_open overwrite from a different hostToken and preserves original host access", async () => {
+    const relayFetch = makeRelayFetch();
+    const post = async (body: Record<string, unknown>) => {
+      const res = await relayFetch("/api/room", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      return { status: res.status, data: (await res.json()) as Record<string, unknown> };
+    };
+
+    // 1. Legitimate host opens room
+    const open1 = await post({
+      action: "host_open",
+      code: "TEST1",
+      hostToken: "legit-host-token-marker",
+    });
+    expect(open1.status).toBe(200);
+    expect(open1.data).toEqual({ ok: true });
+
+    // Queue a client message so we can confirm state is not wiped
+    const sendRes = await post({
+      action: "client_send",
+      code: "TEST1",
+      senderId: "sender_alice",
+      payload: { type: "JOIN", playerId: "p_alice", nickname: "אליס" },
+    });
+    expect(sendRes.status).toBe(200);
+
+    // 2. Different hostToken attempting host_open is rejected with 409 ROOM_ALREADY_EXISTS
+    const open2 = await post({
+      action: "host_open",
+      code: "TEST1",
+      hostToken: "takeover-host-token-marker",
+    });
+    expect(open2.status).toBe(409);
+    expect(open2.data).toEqual({ ok: false, error: "ROOM_ALREADY_EXISTS" });
+
+    // 3. Original host retains host_poll access and queued messages
+    const legitPoll = await post({
+      action: "host_poll",
+      code: "TEST1",
+      hostToken: "legit-host-token-marker",
+      afterSeq: 0,
+    });
+    expect(legitPoll.status).toBe(200);
+    expect(legitPoll.data).toEqual({
+      ok: true,
+      messages: [
+        {
+          seq: 1,
+          senderId: "sender_alice",
+          payload: { type: "JOIN", playerId: "p_alice", nickname: "אליס" },
+        },
+      ],
+    });
+
+    // 4. Attacker host_poll is rejected with 403 FORBIDDEN
+    const attackerPoll = await post({
+      action: "host_poll",
+      code: "TEST1",
+      hostToken: "takeover-host-token-marker",
+      afterSeq: 0,
+    });
+    expect(attackerPoll.status).toBe(403);
+    expect(attackerPoll.data).toEqual({ ok: false, error: "FORBIDDEN" });
+  });
+
+  it("treats host_open with the same hostToken as an idempotent refresh without wiping queues", async () => {
+    const relayFetch = makeRelayFetch();
+    const post = async (body: Record<string, unknown>) => {
+      const res = await relayFetch("/api/room", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      return { status: res.status, data: (await res.json()) as Record<string, unknown> };
+    };
+
+    expect(
+      (await post({ action: "host_open", code: "IDEM1", hostToken: "host-token-1" })).status,
+    ).toBe(200);
+
+    await post({
+      action: "client_send",
+      code: "IDEM1",
+      senderId: "sender_alice",
+      payload: { type: "JOIN", playerId: "p_alice", nickname: "אליס" },
+    });
+
+    // Advance 1 hour and retry host_open with the same token
+    vi.advanceTimersByTime(60 * 60 * 1000);
+    const retryOpen = await post({
+      action: "host_open",
+      code: "IDEM1",
+      hostToken: "host-token-1",
+    });
+    expect(retryOpen.status).toBe(200);
+    expect(retryOpen.data).toEqual({ ok: true });
+
+    // Queued message is still intact
+    const pollRes = await post({
+      action: "host_poll",
+      code: "IDEM1",
+      hostToken: "host-token-1",
+      afterSeq: 0,
+    });
+    expect(pollRes.status).toBe(200);
+    expect(pollRes.data["messages"]).toHaveLength(1);
+  });
+
+  it("allows a new host_open after host_close or ROOM_TTL_MS expiry", async () => {
+    const relayFetch = makeRelayFetch();
+    const post = async (body: Record<string, unknown>) => {
+      const res = await relayFetch("/api/room", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      return { status: res.status, data: (await res.json()) as Record<string, unknown> };
+    };
+
+    // Reuse after host_close
+    expect(
+      (await post({ action: "host_open", code: "REUS1", hostToken: "host-a" })).status,
+    ).toBe(200);
+    expect(
+      (await post({ action: "host_close", code: "REUS1", hostToken: "host-a" })).status,
+    ).toBe(200);
+    expect(
+      (await post({ action: "host_open", code: "REUS1", hostToken: "host-b" })).status,
+    ).toBe(200);
+    expect(
+      (await post({ action: "host_poll", code: "REUS1", hostToken: "host-b", afterSeq: 0 })).status,
+    ).toBe(200);
+
+    // Reuse after ROOM_TTL_MS (2 hours) expiry
+    vi.advanceTimersByTime(2 * 60 * 60 * 1000 + 1);
+    const afterExpiry = await post({
+      action: "host_open",
+      code: "REUS1",
+      hostToken: "host-c",
+    });
+    expect(afterExpiry.status).toBe(200);
+    expect(afterExpiry.data).toEqual({ ok: true });
+
+    expect(
+      (await post({ action: "host_poll", code: "REUS1", hostToken: "host-c", afterSeq: 0 })).status,
+    ).toBe(200);
+    expect(
+      (await post({ action: "host_poll", code: "REUS1", hostToken: "host-b", afterSeq: 0 })).status,
+    ).toBe(403);
+  });
+
+  it("prevents concurrent host_open requests from overwriting each other", async () => {
+    const relayFetch = makeRelayFetch();
+    const post = async (body: Record<string, unknown>) => {
+      const res = await relayFetch("/api/room", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      return { status: res.status, data: (await res.json()) as Record<string, unknown> };
+    };
+
+    const [resA, resB] = await Promise.all([
+      post({ action: "host_open", code: "RACE1", hostToken: "host-alpha" }),
+      post({ action: "host_open", code: "RACE1", hostToken: "host-beta" }),
+    ]);
+
+    const statuses = [resA.status, resB.status].sort((a, b) => a - b);
+    expect(statuses).toEqual([200, 409]);
+
+    const winnerToken = resA.status === 200 ? "host-alpha" : "host-beta";
+    const loserToken = resA.status === 200 ? "host-beta" : "host-alpha";
+
+    expect(
+      (await post({ action: "host_poll", code: "RACE1", hostToken: winnerToken, afterSeq: 0 }))
+        .status,
+    ).toBe(200);
+    expect(
+      (await post({ action: "host_poll", code: "RACE1", hostToken: loserToken, afterSeq: 0 }))
+        .status,
+    ).toBe(403);
+  });
+
+  it("retries with a fresh room code in HostTransport when relay host_open returns 409", async () => {
+    const relayFetch = makeRelayFetch();
+
+    // Occupy TAKEN1 with another host
+    const host1 = createHostTransport(
+      {
+        onPeerStatusChange: vi.fn(),
+        onClientJoin: () => ({ accepted: true }),
+        onClientSubmit: vi.fn(),
+        onClientLeave: vi.fn(),
+        onPeerDisconnected: vi.fn(),
+      },
+      {
+        peerFactory: () => {
+          throw new Error("PeerJS blocked");
+        },
+        broadcastChannelFactory: () => null,
+        relayFetch,
+        relayPollIntervalMs: 0,
+      },
+    );
+    host1.start("TAKEN1");
+    await flushAsync();
+    expect(host1.status).toBe("ready");
+    expect(host1.roomCode).toBe("TAKEN1");
+
+    // Second host collides on TAKEN1 and should rotate to FRESH1
+    const onRoomCodeChanged = vi.fn();
+    const host2 = createHostTransport(
+      {
+        onPeerStatusChange: vi.fn(),
+        onClientJoin: () => ({ accepted: true }),
+        onClientSubmit: vi.fn(),
+        onClientLeave: vi.fn(),
+        onPeerDisconnected: vi.fn(),
+        onRoomCodeChanged,
+      },
+      {
+        peerFactory: () => {
+          throw new Error("PeerJS blocked");
+        },
+        broadcastChannelFactory: () => null,
+        relayFetch,
+        relayPollIntervalMs: 0,
+        generateRoomCode: () => "FRESH1",
+      },
+    );
+
+    host2.start("TAKEN1");
+    await flushAsync(60);
+
+    expect(onRoomCodeChanged).toHaveBeenCalledWith("FRESH1");
+    expect(host2.roomCode).toBe("FRESH1");
+    expect(host2.status).toBe("ready");
+
+    // Exhausting retries on consecutive 409s transitions host to error
+    const host3 = createHostTransport(
+      {
+        onPeerStatusChange: vi.fn(),
+        onClientJoin: () => ({ accepted: true }),
+        onClientSubmit: vi.fn(),
+        onClientLeave: vi.fn(),
+        onPeerDisconnected: vi.fn(),
+      },
+      {
+        peerFactory: () => {
+          throw new Error("PeerJS blocked");
+        },
+        broadcastChannelFactory: () => null,
+        relayFetch,
+        relayPollIntervalMs: 0,
+        generateRoomCode: () => "FRESH1",
+        maxUnavailableIdRetries: 1,
+      },
+    );
+
+    host3.start("TAKEN1");
+    await flushAsync(60);
+    expect(host3.status).toBe("error");
+
+    host3.dispose();
+    host2.dispose();
+    host1.dispose();
+  });
 });

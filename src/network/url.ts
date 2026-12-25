@@ -32,7 +32,7 @@ export function sanitizeBaseUrl(rawUrl: string): string | null {
   parsed.hash = "";
 
   // Preserve origin + normalized pathname without redundant trailing slash (except root)
-  const cleanPath = parsed.pathname.replace(/\/+$/, "");
+  const cleanPath = parsed.pathname.replace(/\/+$/, "") || "/";
   return `${parsed.origin}${cleanPath}`;
 }
 
@@ -43,22 +43,26 @@ export function sanitizeBaseUrl(rawUrl: string): string | null {
 export function detectSafeBaseUrl(
   loc?: Pick<Location, "href"> | null,
 ): string | null {
-  const target =
-    loc ?? (typeof window !== "undefined" && window.location ? window.location : null);
-  if (!target || typeof target.href !== "string") {
+  try {
+    const target =
+      loc ?? (typeof window !== "undefined" && window.location ? window.location : null);
+    if (!target || typeof target.href !== "string") {
+      return null;
+    }
+    return sanitizeBaseUrl(target.href);
+  } catch {
     return null;
   }
-  return sanitizeBaseUrl(target.href);
 }
 
 /**
- * Returns `true` when the URL points to a loopback or local-only host (`localhost`, `127.0.0.1`,
- * `::1`, `0.0.0.0`, `*.local`) so the Lobby UI can warn the host that phones on other networks
- * cannot scan that QR link.
+ * Returns `true` when the URL is empty, malformed, non-http(s), or points to a loopback /
+ * local-only host (`localhost`, `127.0.0.1`, `0.0.0.0`, `::1`, `[::1]`, `*.localhost`, `*.local`)
+ * so the Lobby UI can warn the host that phones on other networks cannot scan that QR link.
  */
 export function isLocalhostUrl(rawUrl: string): boolean {
   const sanitized = sanitizeBaseUrl(rawUrl);
-  if (!sanitized) return false;
+  if (!sanitized) return true;
 
   try {
     const { hostname } = new URL(sanitized);
@@ -67,12 +71,13 @@ export function isLocalhostUrl(rawUrl: string): boolean {
     if (lower.endsWith(".localhost") || lower.endsWith(".local")) return true;
     return false;
   } catch {
-    return false;
+    return true;
   }
 }
 
 /**
- * Builds a clean, XSS-safe invite URL (`https://example.com/path?room=ABCDE`) with `#hash` stripped.
+ * Builds a clean, XSS-safe invite URL (`https://example.com/?room=ABCDE` or
+ * `https://example.com/path?room=ABCDE`) with `#hash` stripped.
  * Returns `null` if either `baseUrl` or `roomCode` is invalid.
  */
 export function buildInviteUrl(baseUrl: string, roomCode: string): string | null {
@@ -86,7 +91,8 @@ export function buildInviteUrl(baseUrl: string, roomCode: string): string | null
 
 /**
  * Safely extracts and validates a `?room=` code from a full URL or query string.
- * Strips all non-alphanumeric characters to prevent reflected XSS.
+ * Enforces strict raw alphanumeric validation (`/^[A-Za-z0-9]{4,6}$/`) so malformed
+ * or XSS payloads return `null` instead of producing synthetic room codes.
  */
 export function extractRoomCodeFromUrl(urlOrSearch: string): string | null {
   const input = String(urlOrSearch || "").trim();
@@ -95,7 +101,9 @@ export function extractRoomCodeFromUrl(urlOrSearch: string): string | null {
   let rawRoom: string | null = null;
   try {
     if (input.startsWith("?")) {
-      rawRoom = new URLSearchParams(input).get("room");
+      const hashIdx = input.indexOf("#");
+      const cleanSearch = hashIdx >= 0 ? input.slice(0, hashIdx) : input;
+      rawRoom = new URLSearchParams(cleanSearch).get("room");
     } else if (/^https?:\/\//i.test(input)) {
       rawRoom = new URL(input).searchParams.get("room");
     } else {
@@ -109,7 +117,10 @@ export function extractRoomCodeFromUrl(urlOrSearch: string): string | null {
     return null;
   }
 
-  if (!rawRoom) return null;
-  const clean = sanitizeRoomCode(rawRoom);
+  const trimmedRoom = (rawRoom ?? "").trim();
+  if (!/^[A-Za-z0-9]{4,6}$/.test(trimmedRoom)) {
+    return null;
+  }
+  const clean = sanitizeRoomCode(trimmedRoom);
   return isValidRoomCode(clean) ? clean : null;
 }
