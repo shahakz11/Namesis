@@ -9,7 +9,7 @@
  */
 
 import { Bot, Crown, Loader2, LogIn, RotateCcw, Sparkles, Users, X } from "lucide";
-import { NAMES_DB_COUNT } from "@/data/namesDb";
+import { NAMES_DB_COUNT } from "@/data/namesMeta";
 import { type RoundPhase, sanitizeRoomCode } from "@/types";
 import { el, formatNumber, icon, setFieldError } from "../dom";
 
@@ -543,7 +543,7 @@ export function createHomeScreen(
   );
 
   const main = el(
-    "main",
+    "div",
     {
       className: "relative z-10 flex-1 w-full max-w-4xl mx-auto px-4 pb-8 pt-2 flex flex-col gap-5",
     },

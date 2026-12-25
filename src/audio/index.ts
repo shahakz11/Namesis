@@ -9,8 +9,6 @@
 
 import type { AudioCue } from "@/types";
 
-export const AUDIO_MODULE_READY = true;
-
 export const AUDIO_MUTE_STORAGE_KEY = "namesis_muted";
 
 export const ALL_AUDIO_CUES: readonly AudioCue[] = Object.freeze([
