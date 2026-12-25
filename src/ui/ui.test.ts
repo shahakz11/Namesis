@@ -1,15 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NAMES_DB_COUNT } from "@/data/namesDb";
-import { createRoomState } from "@/engine";
+import { createNameDatabase, createRoomState } from "@/engine";
 import {
+  buildInviteUrl,
   clearPlayerSession,
   createClientTransport,
+  isLocalhostUrl,
   loadPlayerSession,
+  sanitizeBaseUrl,
   savePlayerSession,
 } from "@/network";
 import type { Player, RoomState, RoundResult } from "@/types";
 import {
-  buildInviteUrl,
   buildNameInsightsBody,
   createInputScreen,
   createLobbyScreen,
@@ -17,11 +19,9 @@ import {
   createResultsScreen,
   createWinnerInsightsCard,
   escapeHtml,
-  isLocalOrUnreachableOrigin,
   mountNamesisApp,
   openExitConfirmModal,
   openHowToPlayModal,
-  safeHttpUrl,
 } from "./index";
 import type { NameInsights } from "../data/nameInsights";
 
@@ -61,6 +61,14 @@ vi.mock("../data/nameInsights", () => ({
   loadNameInsights: vi.fn(async (rawName: string) => MOCK_INSIGHTS_MAP[rawName] ?? null),
   preloadNameInsights: vi.fn(),
 }));
+
+vi.mock("@/engine", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/engine")>();
+  return {
+    ...actual,
+    createNameDatabase: vi.fn(actual.createNameDatabase),
+  };
+});
 
 // Mock network transport so UI tests remain 100% hermetic (no real PeerJS / sockets)
 vi.mock("@/network", async (importOriginal) => {
@@ -126,19 +134,19 @@ describe("UI Security & XSS Helpers", () => {
   });
 
   it("blocks javascript:/file: URLs and strips hashes from invite links", () => {
-    expect(safeHttpUrl("javascript:alert(1)")).toBeNull();
-    expect(safeHttpUrl("data:text/html,<script>alert(1)</script>")).toBeNull();
-    expect(safeHttpUrl("file:///Users/test/index.html")).toBeNull();
-    expect(safeHttpUrl("https://namesis.app/play#secret?foo=1")).toBe(
+    expect(sanitizeBaseUrl("javascript:alert(1)")).toBeNull();
+    expect(sanitizeBaseUrl("data:text/html,<script>alert(1)</script>")).toBeNull();
+    expect(sanitizeBaseUrl("file:///Users/test/index.html")).toBeNull();
+    expect(sanitizeBaseUrl("https://namesis.app/play#secret?foo=1")).toBe(
       "https://namesis.app/play",
     );
 
     expect(buildInviteUrl("https://namesis.app/#hash", "K7P2M")).toBe(
       "https://namesis.app/?room=K7P2M",
     );
-    expect(isLocalOrUnreachableOrigin("http://localhost:5173/")).toBe(true);
-    expect(isLocalOrUnreachableOrigin("http://127.0.0.1:4173/")).toBe(true);
-    expect(isLocalOrUnreachableOrigin("https://namesis.app/")).toBe(false);
+    expect(isLocalhostUrl("http://localhost:5173/")).toBe(true);
+    expect(isLocalhostUrl("http://127.0.0.1:4173/")).toBe(true);
+    expect(isLocalhostUrl("https://namesis.app/")).toBe(false);
   });
 });
 
@@ -415,7 +423,11 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
   });
 
   it("hides constraint mode in both Host and Player lobby views and renders dynamic CBS DB count on Home", () => {
+    const dbFactoryMock = vi.mocked(createNameDatabase);
+    dbFactoryMock.mockClear();
+
     const dispose = mountNamesisApp(root);
+    expect(dbFactoryMock).not.toHaveBeenCalled();
     expect(root.textContent).toContain("מאגר הלמ״ס המלא");
     expect(root.textContent).toContain(NAMES_DB_COUNT.toLocaleString("he-IL"));
     dispose();
@@ -684,6 +696,77 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
     expect(p2TierBadge?.textContent).toBe("אגדי 💎");
 
     resultsView.dispose();
+  });
+
+  it("shows waiting banner and demoted secondary exit button for guests on Podium without #btn-play-again", () => {
+    const room = createRoomState("PODG1", { hostPlays: true });
+    room.phase = "podium";
+    room.players["p_host"] = makePlayer({ id: "p_host", nickname: "מארח", isHost: true, score: 240 });
+    room.players["p_guest"] = makePlayer({ id: "p_guest", nickname: "נועה", score: 185 });
+
+    const onPlayAgain = vi.fn();
+    const onReturnHome = vi.fn();
+    const podium = createPodiumScreen(room, "player", "p_guest", "https://namesis.app/?room=PODG1", {
+      onPlayAgain,
+      onReturnHome,
+      onNotify: vi.fn(),
+      onPlayCue: vi.fn(),
+    });
+    root.replaceChildren(podium.element);
+
+    // Guest sees waiting banner with role="status" and rematch notice, no #btn-play-again
+    const waitingBanner = root.querySelector<HTMLElement>("#podium-guest-waiting");
+    expect(waitingBanner).not.toBeNull();
+    expect(waitingBanner?.getAttribute("role")).toBe("status");
+    expect(waitingBanner?.className).toContain("glass-card");
+    expect(waitingBanner?.textContent).toContain("ממתינים למארח");
+    expect(waitingBanner?.textContent).toContain("הישארו בחדר");
+    expect(root.querySelector("#btn-play-again")).toBeNull();
+
+    // Share button remains present
+    expect(root.querySelector<HTMLButtonElement>("#btn-share-summary")).not.toBeNull();
+
+    // Home/exit button is demoted (not flex-1, smaller secondary styling) and still triggers onReturnHome
+    const homeBtn = root.querySelector<HTMLButtonElement>("#btn-podium-home");
+    expect(homeBtn).not.toBeNull();
+    expect(homeBtn?.className).not.toContain("flex-1");
+    expect(homeBtn?.className).toContain("min-h-[44px]");
+    homeBtn!.click();
+    expect(onReturnHome).toHaveBeenCalledTimes(1);
+    expect(onPlayAgain).not.toHaveBeenCalled();
+  });
+
+  it("shows #btn-play-again and full host home button on Podium without guest waiting banner for hosts", () => {
+    const room = createRoomState("PODH1", { hostPlays: true });
+    room.phase = "podium";
+    room.players["p_host"] = makePlayer({ id: "p_host", nickname: "מארח", isHost: true, score: 240 });
+    room.players["p_guest"] = makePlayer({ id: "p_guest", nickname: "נועה", score: 185 });
+
+    const onPlayAgain = vi.fn();
+    const onReturnHome = vi.fn();
+    const podium = createPodiumScreen(room, "host", "p_host", "https://namesis.app/?room=PODH1", {
+      onPlayAgain,
+      onReturnHome,
+      onNotify: vi.fn(),
+      onPlayCue: vi.fn(),
+    });
+    root.replaceChildren(podium.element);
+
+    // Host sees #btn-play-again and NO guest waiting banner
+    expect(root.querySelector("#podium-guest-waiting")).toBeNull();
+    const playAgainBtn = root.querySelector<HTMLButtonElement>("#btn-play-again");
+    expect(playAgainBtn).not.toBeNull();
+    expect(playAgainBtn?.textContent).toContain("משחק חדש באותו חדר");
+    playAgainBtn!.click();
+    expect(onPlayAgain).toHaveBeenCalledTimes(1);
+
+    // Host retains standard side-by-side home button
+    const homeBtn = root.querySelector<HTMLButtonElement>("#btn-podium-home");
+    expect(homeBtn).not.toBeNull();
+    expect(homeBtn?.className).toContain("flex-1");
+    expect(homeBtn?.textContent).toContain("חזרה למסך הבית");
+    homeBtn!.click();
+    expect(onReturnHome).toHaveBeenCalledTimes(1);
   });
 });
 

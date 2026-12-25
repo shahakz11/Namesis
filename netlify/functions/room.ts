@@ -41,7 +41,7 @@ interface StoredRoomState {
 
 interface BlobStoreLike {
   get(key: string): Promise<string | null>;
-  set(key: string, value: string): Promise<void>;
+  set(key: string, value: string, options?: { onlyIfNew?: boolean }): Promise<boolean>;
   delete(key: string): Promise<void>;
 }
 
@@ -52,8 +52,12 @@ const memoryStore: BlobStoreLike = {
   async get(key: string): Promise<string | null> {
     return memoryStoreMap.get(key) ?? null;
   },
-  async set(key: string, value: string): Promise<void> {
+  async set(key: string, value: string, options?: { onlyIfNew?: boolean }): Promise<boolean> {
+    if (options?.onlyIfNew && memoryStoreMap.has(key)) {
+      return false;
+    }
     memoryStoreMap.set(key, value);
+    return true;
   },
   async delete(key: string): Promise<void> {
     memoryStoreMap.delete(key);
@@ -72,8 +76,11 @@ function resolveStore(): BlobStoreLike {
         const val = await store.get(key, { type: "text" });
         return typeof val === "string" ? val : null;
       },
-      async set(key: string, value: string): Promise<void> {
-        await store.set(key, value);
+      async set(key: string, value: string, options?: { onlyIfNew?: boolean }): Promise<boolean> {
+        const result = options?.onlyIfNew
+          ? await store.set(key, value, { onlyIfNew: true })
+          : await store.set(key, value);
+        return result.modified;
       },
       async delete(key: string): Promise<void> {
         await store.delete(key);
@@ -159,6 +166,7 @@ async function loadRoom(store: BlobStoreLike, code: string): Promise<StoredRoomS
   try {
     const parsed = JSON.parse(raw) as StoredRoomState;
     if (!parsed || typeof parsed.hostToken !== "string" || typeof parsed.updatedAt !== "number") {
+      await store.delete(roomKey(code));
       return null;
     }
     if (Date.now() - parsed.updatedAt > ROOM_TTL_MS) {
@@ -167,6 +175,7 @@ async function loadRoom(store: BlobStoreLike, code: string): Promise<StoredRoomS
     }
     return parsed;
   } catch {
+    await store.delete(roomKey(code));
     return null;
   }
 }
@@ -174,6 +183,15 @@ async function loadRoom(store: BlobStoreLike, code: string): Promise<StoredRoomS
 async function saveRoom(store: BlobStoreLike, code: string, state: StoredRoomState): Promise<void> {
   state.updatedAt = Date.now();
   await store.set(roomKey(code), JSON.stringify(state));
+}
+
+async function createRoomIfAbsent(
+  store: BlobStoreLike,
+  code: string,
+  state: StoredRoomState,
+): Promise<boolean> {
+  state.updatedAt = Date.now();
+  return store.set(roomKey(code), JSON.stringify(state), { onlyIfNew: true });
 }
 
 type HostRoomAuthResult =
@@ -244,6 +262,16 @@ export default async function handler(req: Request, _context?: Context): Promise
         return jsonResponse({ ok: false, error: "INVALID_HOST_TOKEN" }, 400);
       }
 
+      const existing = await loadRoom(store, code);
+      if (existing) {
+        if (existing.hostToken !== hostToken) {
+          return jsonResponse({ ok: false, error: "ROOM_ALREADY_EXISTS" }, 409);
+        }
+        // Idempotent refresh from the same hostToken without wiping active queues
+        await saveRoom(store, code, existing);
+        return jsonResponse({ ok: true });
+      }
+
       const fresh: StoredRoomState = {
         hostToken,
         updatedAt: Date.now(),
@@ -253,7 +281,16 @@ export default async function handler(req: Request, _context?: Context): Promise
         outboxByPlayer: {},
         latestRoomByPlayer: {},
       };
-      await saveRoom(store, code, fresh);
+      const created = await createRoomIfAbsent(store, code, fresh);
+      if (!created) {
+        // Another concurrent host_open won the create race; verify ownership
+        const raced = await loadRoom(store, code);
+        if (raced && raced.hostToken === hostToken) {
+          await saveRoom(store, code, raced);
+          return jsonResponse({ ok: true });
+        }
+        return jsonResponse({ ok: false, error: "ROOM_ALREADY_EXISTS" }, 409);
+      }
       return jsonResponse({ ok: true });
     }
 

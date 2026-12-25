@@ -1387,32 +1387,50 @@ describe("network module", () => {
   });
 
   describe("URL & QR helpers", () => {
-    it("sanitizes base URLs, strips hashes/queries, blocks javascript:, and detects localhost", () => {
+    it("sanitizes base URLs, preserves root trailing slash, blocks non-http(s), detects unreachable origins, and validates ?room= strictly", () => {
       expect(sanitizeBaseUrl("https://namesis.app/game/?foo=1#section")).toBe(
         "https://namesis.app/game",
       );
-      expect(sanitizeBaseUrl("https://namesis.app/#hash")).toBe("https://namesis.app");
+      expect(sanitizeBaseUrl("https://namesis.app/#hash")).toBe("https://namesis.app/");
+      expect(sanitizeBaseUrl("https://namesis.app")).toBe("https://namesis.app/");
       expect(sanitizeBaseUrl("javascript:alert(1)")).toBeNull();
+      expect(sanitizeBaseUrl("data:text/html,<script>alert(1)</script>")).toBeNull();
       expect(sanitizeBaseUrl("file:///Users/test/index.html")).toBeNull();
       expect(sanitizeBaseUrl("not a url")).toBeNull();
 
+      expect(isLocalhostUrl("")).toBe(true);
+      expect(isLocalhostUrl("not a url")).toBe(true);
+      expect(isLocalhostUrl("file:///Users/test/index.html")).toBe(true);
+      expect(isLocalhostUrl("javascript:alert(1)")).toBe(true);
       expect(isLocalhostUrl("http://localhost:5173/")).toBe(true);
       expect(isLocalhostUrl("http://127.0.0.1:4173/")).toBe(true);
+      expect(isLocalhostUrl("http://0.0.0.0:5173/")).toBe(true);
       expect(isLocalhostUrl("http://[::1]:5173/")).toBe(true);
+      expect(isLocalhostUrl("http://app.localhost:5173/")).toBe(true);
       expect(isLocalhostUrl("http://my-mac.local:5173/")).toBe(true);
       expect(isLocalhostUrl("https://namesis.app/")).toBe(false);
 
       expect(buildInviteUrl("https://namesis.app/#bad", "k7p2m")).toBe(
-        "https://namesis.app?room=K7P2M",
+        "https://namesis.app/?room=K7P2M",
+      );
+      expect(buildInviteUrl("https://namesis.app/game/?foo=1#bad", "k7p2m")).toBe(
+        "https://namesis.app/game?room=K7P2M",
       );
       expect(buildInviteUrl("javascript:alert(1)", "K7P2M")).toBeNull();
       expect(buildInviteUrl("https://namesis.app/", "1")).toBeNull();
 
       expect(extractRoomCodeFromUrl("https://namesis.app/?room=ab12c")).toBe("AB12C");
-      expect(extractRoomCodeFromUrl("?room=<img src=x onerror=alert(1)>")).toBe("IMGSRC");
+      expect(extractRoomCodeFromUrl("?room=ab12c#hash")).toBe("AB12C");
+      expect(extractRoomCodeFromUrl("?room=<img src=x onerror=alert(1)>")).toBeNull();
       expect(extractRoomCodeFromUrl("?room=!!")).toBeNull();
+      expect(extractRoomCodeFromUrl("?room=abc")).toBeNull();
+      expect(extractRoomCodeFromUrl("?room=abcdefg")).toBeNull();
+      expect(extractRoomCodeFromUrl("?room=ab-12")).toBeNull();
       expect(detectSafeBaseUrl({ href: "https://namesis.app/play#top" })).toBe(
         "https://namesis.app/play",
+      );
+      expect(detectSafeBaseUrl({ href: "https://namesis.app/#top" })).toBe(
+        "https://namesis.app/",
       );
       expect(detectSafeBaseUrl({ href: "file:///index.html" })).toBeNull();
     });
