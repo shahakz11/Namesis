@@ -42,7 +42,6 @@ export function createRoomState(code: string, settings: Partial<GameSettings> = 
     mostCommonOverall: null,
     mostConsistentPlayer: null,
     totalDuplicateCollisions: 0,
-    customDbCount: 0,
     version: 0,
     updatedAt: now,
   };

@@ -84,7 +84,6 @@ function makeRoom(code = "RLY01"): RoomState {
     mostCommonOverall: null,
     mostConsistentPlayer: null,
     totalDuplicateCollisions: 0,
-    customDbCount: 0,
     version: 5,
     updatedAt: now,
   };

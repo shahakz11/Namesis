@@ -26,17 +26,13 @@ export {
 } from "./constraints";
 
 export {
-  parseCustomDbFile,
   createNameDatabase,
-  parseCsvLine,
   extractRecordCount,
   DATA_GOV_RESOURCE_ID,
   DATA_GOV_ENDPOINT,
   DEFAULT_LOOKUP_TIMEOUT_MS,
-  MAX_CUSTOM_DB_BYTES,
-  MAX_CUSTOM_DB_ROWS,
 } from "./database";
-export type { CustomDbParseResult, NameDatabase } from "./database";
+export type { NameDatabase } from "./database";
 
 export {
   getRarityTier,
