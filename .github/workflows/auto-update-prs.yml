@@ -1,0 +1,123 @@
+name: Auto-Update PRs
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: auto-update-prs
+  cancel-in-progress: false
+
+jobs:
+  update-prs:
+    name: Update Eligible Pull Requests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Update open non-draft PRs with auto-merge or auto-update label
+        env:
+          PR_AUTO_UPDATE_TOKEN: ${{ secrets.PR_AUTO_UPDATE_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          if [ -z "$PR_AUTO_UPDATE_TOKEN" ]; then
+            echo "::warning::PR_AUTO_UPDATE_TOKEN secret is not configured. Skipping automatic PR branch updates so CI re-triggers can be enabled once the secret is added."
+            exit 0
+          fi
+
+          node --input-type=module - <<'NODE'
+          import { appendFileSync } from "node:fs";
+
+          const token = process.env.PR_AUTO_UPDATE_TOKEN;
+          const repo = process.env.GITHUB_REPOSITORY;
+          const summaryPath = process.env.GITHUB_STEP_SUMMARY;
+          const apiBase = `https://api.github.com/repos/${repo}`;
+          const headers = {
+            Authorization: `Bearer ${token}`,
+            Accept: "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+            "User-Agent": "namesis-auto-update-prs",
+          };
+
+          async function listOpenMainPrs() {
+            const prs = [];
+            for (let page = 1; page <= 20; page += 1) {
+              const res = await fetch(
+                `${apiBase}/pulls?state=open&base=main&per_page=100&page=${page}`,
+                { headers },
+              );
+              if (!res.ok) {
+                throw new Error(`Failed to list pull requests (HTTP ${res.status}): ${await res.text()}`);
+              }
+              const batch = await res.json();
+              prs.push(...batch);
+              if (batch.length < 100) break;
+            }
+            return prs;
+          }
+
+          const allPrs = await listOpenMainPrs();
+          const eligible = allPrs.filter((pr) => {
+            if (pr.draft) return false;
+            const hasAutoMerge = Boolean(pr.auto_merge);
+            const hasAutoUpdateLabel = Array.isArray(pr.labels)
+              && pr.labels.some((label) => label.name === "auto-update");
+            return hasAutoMerge || hasAutoUpdateLabel;
+          });
+
+          const results = [];
+          let unexpectedFailures = 0;
+
+          for (const pr of eligible) {
+            const res = await fetch(`${apiBase}/pulls/${pr.number}/update-branch`, {
+              method: "PUT",
+              headers: { ...headers, "Content-Type": "application/json" },
+              body: JSON.stringify({ expected_head_sha: pr.head.sha }),
+            });
+
+            if (res.status === 202 || res.ok) {
+              console.log(`Updated PR #${pr.number} (${pr.title})`);
+              results.push(`- #${pr.number} (${pr.head.ref}): updated`);
+              continue;
+            }
+
+            const bodyText = await res.text();
+            if (res.status === 403) {
+              console.log(
+                `::warning::Skipping PR #${pr.number} (${pr.head.ref}): HTTP 403 Forbidden (likely modifies .github/workflows/* and PR_AUTO_UPDATE_TOKEN lacks workflows permission). Details: ${bodyText}`,
+              );
+              results.push(`- #${pr.number} (${pr.head.ref}): skipped (HTTP 403)`);
+              continue;
+            }
+
+            if (res.status === 422) {
+              console.log(
+                `::notice::Skipping PR #${pr.number} (${pr.head.ref}): HTTP 422 (already up to date, stale SHA, or merge conflict). Details: ${bodyText}`,
+              );
+              results.push(`- #${pr.number} (${pr.head.ref}): skipped (HTTP 422)`);
+              continue;
+            }
+
+            unexpectedFailures += 1;
+            console.log(`::error::Failed to update PR #${pr.number} (HTTP ${res.status}): ${bodyText}`);
+            results.push(`- #${pr.number} (${pr.head.ref}): error (HTTP ${res.status})`);
+          }
+
+          if (summaryPath) {
+            const lines = [
+              "### Auto-Update PRs Summary",
+              `Evaluated ${allPrs.length} open PR(s) targeting \`main\`; ${eligible.length} eligible.`,
+              ...(results.length > 0 ? results : ["- No eligible PRs required updates."]),
+              "",
+            ];
+            appendFileSync(summaryPath, `${lines.join("\n")}\n`);
+          }
+
+          if (unexpectedFailures > 0) {
+            process.exit(1);
+          }
+          NODE

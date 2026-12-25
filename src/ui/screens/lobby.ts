@@ -9,17 +9,7 @@
  * - Host-Also-Plays toggle + editable host nickname (zero ghost player!)
  */
 
-import {
-  Bot,
-  Crown,
-  Play,
-  Plus,
-  Settings,
-  Users,
-  Wifi,
-  WifiOff,
-  X,
-} from "lucide";
+import { Bot, Crown, Play, Plus, Settings, Users, Wifi, WifiOff, X } from "lucide";
 import type {
   AppRole,
   BotDifficulty,
@@ -55,11 +45,7 @@ const DIFFICULTY_LABELS: Readonly<Record<BotDifficulty, string>> = {
   hard: "קשוח",
 };
 
-function renderPeerBadgeContent(
-  badge: HTMLElement,
-  status: PeerStatus,
-  isHost: boolean,
-): void {
+function renderPeerBadgeContent(badge: HTMLElement, status: PeerStatus, isHost: boolean): void {
   badge.replaceChildren();
   let dotClass = "bg-amber-400 animate-pulse";
   let badgeTone = "border-amber-400/35 bg-amber-500/15 text-amber-200";
@@ -332,8 +318,7 @@ export function createLobbyScreen(
     );
 
     const switchKnob = el("span", {
-      className:
-        "inline-block w-5 h-5 rounded-full bg-white shadow transition-transform",
+      className: "inline-block w-5 h-5 rounded-full bg-white shadow transition-transform",
     });
 
     hostPlaysSwitch = el(

@@ -389,12 +389,7 @@ export function createHomeScreen(
           }),
         ),
       ),
-      el(
-        "div",
-        { className: "flex items-center gap-2" },
-        resumeHostBtn,
-        dismissHostResumeBtn,
-      ),
+      el("div", { className: "flex items-center gap-2" }, resumeHostBtn, dismissHostResumeBtn),
     );
   }
 
@@ -484,20 +479,14 @@ export function createHomeScreen(
           }),
         ),
       ),
-      el(
-        "div",
-        { className: "flex items-center gap-2" },
-        resumeBtn,
-        dismissResumeBtn,
-      ),
+      el("div", { className: "flex items-center gap-2" }, resumeBtn, dismissResumeBtn),
     );
   }
 
   const main = el(
     "main",
     {
-      className:
-        "relative z-10 flex-1 w-full max-w-xl mx-auto px-4 pb-10 pt-2 flex flex-col gap-5",
+      className: "relative z-10 flex-1 w-full max-w-xl mx-auto px-4 pb-10 pt-2 flex flex-col gap-5",
     },
     hero,
     resumeHostBanner,

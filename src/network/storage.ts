@@ -2,12 +2,7 @@
  * Safe sessionStorage & localStorage persistence with TTL pruning and private-mode guards.
  */
 
-import {
-  isValidRoomCode,
-  isValidRoomState,
-  sanitizeRoomCode,
-  type RoomState,
-} from "@/types";
+import { isValidRoomCode, isValidRoomState, type RoomState, sanitizeRoomCode } from "@/types";
 import {
   DEFAULT_SESSION_TTL_MS,
   HOST_SESSION_STORAGE_KEY,
@@ -59,10 +54,7 @@ function getLocalStorage(): Storage | null {
   return null;
 }
 
-function parseStoredPlayerSession(
-  raw: string,
-  maxAgeMs: number,
-): SavedPlayerSession | null {
+function parseStoredPlayerSession(raw: string, maxAgeMs: number): SavedPlayerSession | null {
   try {
     const parsed: unknown = JSON.parse(raw);
     if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
@@ -229,9 +221,7 @@ export function clearPlayerSession(): void {
   }
 }
 
-function sanitizeRelayPlayerSenders(
-  input: unknown,
-): Record<string, string> | undefined {
+function sanitizeRelayPlayerSenders(input: unknown): Record<string, string> | undefined {
   if (!input || typeof input !== "object" || Array.isArray(input)) {
     return undefined;
   }
@@ -257,10 +247,7 @@ function sanitizeRelayPlayerSenders(
   return count > 0 ? result : undefined;
 }
 
-function parseStoredHostSession(
-  raw: string,
-  maxAgeMs: number,
-): SavedHostSession | null {
+function parseStoredHostSession(raw: string, maxAgeMs: number): SavedHostSession | null {
   try {
     const parsed: unknown = JSON.parse(raw);
     if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
@@ -270,8 +257,7 @@ function parseStoredHostSession(
     const roomCode = typeof obj["roomCode"] === "string" ? sanitizeRoomCode(obj["roomCode"]) : "";
     const relayHostToken =
       typeof obj["relayHostToken"] === "string" ? obj["relayHostToken"].trim() : null;
-    const hostNickname =
-      typeof obj["hostNickname"] === "string" ? obj["hostNickname"].trim() : "";
+    const hostNickname = typeof obj["hostNickname"] === "string" ? obj["hostNickname"].trim() : "";
     const rawLocalPlayerId = obj["localPlayerId"];
     const localPlayerId =
       rawLocalPlayerId === null || rawLocalPlayerId === undefined
@@ -324,7 +310,9 @@ export function saveHostSession(session: SavedHostSession): void {
     return;
   }
 
-  const relayHostToken = String(session.relayHostToken || "").trim().slice(0, 128);
+  const relayHostToken = String(session.relayHostToken || "")
+    .trim()
+    .slice(0, 128);
   const hostNickname = (String(session.hostNickname || "").trim() || "מארח").slice(0, 24);
   const localPlayerId =
     typeof session.localPlayerId === "string" && session.localPlayerId.trim().length > 0

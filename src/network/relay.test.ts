@@ -467,7 +467,10 @@ describe("Netlify HTTPS Relay (/api/room)", () => {
               return mockPeer;
             },
           };
-          return mockPeer as unknown as ReturnType<NonNullable<Parameters<typeof createHostTransport>[1]>["peerFactory"] & ((id?: string) => never)>;
+          return mockPeer as unknown as ReturnType<
+            NonNullable<Parameters<typeof createHostTransport>[1]>["peerFactory"] &
+              ((id?: string) => never)
+          >;
         },
         broadcastChannelFactory: () => null,
         relayFetch: spyingFetch,
@@ -776,15 +779,15 @@ describe("Netlify HTTPS Relay (/api/room)", () => {
     };
 
     // Reuse after host_close
-    expect(
-      (await post({ action: "host_open", code: "REUS1", hostToken: "host-a" })).status,
-    ).toBe(200);
-    expect(
-      (await post({ action: "host_close", code: "REUS1", hostToken: "host-a" })).status,
-    ).toBe(200);
-    expect(
-      (await post({ action: "host_open", code: "REUS1", hostToken: "host-b" })).status,
-    ).toBe(200);
+    expect((await post({ action: "host_open", code: "REUS1", hostToken: "host-a" })).status).toBe(
+      200,
+    );
+    expect((await post({ action: "host_close", code: "REUS1", hostToken: "host-a" })).status).toBe(
+      200,
+    );
+    expect((await post({ action: "host_open", code: "REUS1", hostToken: "host-b" })).status).toBe(
+      200,
+    );
     expect(
       (await post({ action: "host_poll", code: "REUS1", hostToken: "host-b", afterSeq: 0 })).status,
     ).toBe(200);
