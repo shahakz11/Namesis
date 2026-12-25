@@ -22,28 +22,28 @@ import type {
 import { isValidClientMessage, isValidRoomCode, sanitizeRoomCode } from "@/types";
 import {
   BROADCAST_CHANNEL_NAME,
-  DEFAULT_HOST_RECONNECT_BASE_DELAY_MS,
-  DEFAULT_KICK_CLOSE_DELAY_MS,
-  DEFAULT_RELAY_POLL_INTERVAL_MS,
-  MAX_HOST_RECONNECT_ATTEMPTS,
-  MAX_UNAVAILABLE_ID_RETRIES,
-  RELAY_API_ENDPOINT,
+  type BroadcastChannelFactory,
+  type BroadcastChannelLike,
+  type BroadcastEnvelope,
   createDefaultBroadcastChannel,
   createDefaultFetch,
   createDefaultPeer,
   createUniqueSenderId,
+  type DataConnectionLike,
+  DEFAULT_HOST_RECONNECT_BASE_DELAY_MS,
+  DEFAULT_KICK_CLOSE_DELAY_MS,
+  DEFAULT_RELAY_POLL_INTERVAL_MS,
+  type FetchLike,
   generateFallbackRoomCode,
   isValidBroadcastEnvelope,
-  peerIdForRoom,
-  postRelayJson,
-  type BroadcastChannelFactory,
-  type BroadcastChannelLike,
-  type BroadcastEnvelope,
-  type DataConnectionLike,
-  type FetchLike,
+  MAX_HOST_RECONNECT_ATTEMPTS,
+  MAX_UNAVAILABLE_ID_RETRIES,
   type PeerErrorLike,
   type PeerFactory,
   type PeerLike,
+  peerIdForRoom,
+  postRelayJson,
+  RELAY_API_ENDPOINT,
 } from "./protocol";
 
 export type RoomSanitizer = (room: RoomState, peerPlayerId: string | null) => SanitizedRoomState;
@@ -870,10 +870,7 @@ export function createHostTransport(
       if (hostReconnectAttempts === 1) {
         attemptReconnect();
       } else {
-        const delay = Math.min(
-          10_000,
-          hostReconnectBaseDelayMs * Math.pow(2, hostReconnectAttempts - 2),
-        );
+        const delay = Math.min(10_000, hostReconnectBaseDelayMs * 2 ** (hostReconnectAttempts - 2));
         scheduleTimer(attemptReconnect, delay);
       }
     };

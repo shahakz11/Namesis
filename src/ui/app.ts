@@ -21,50 +21,50 @@ import {
   createRoomState,
   disambiguateNickname,
   generateRoomCode,
+  type NameDatabase,
   normalizeHebrewName,
   pickBotGuess,
   rankLeaderboard,
   sanitizeRoomForPeer,
   scoreRound,
   selectNextConstraint,
-  type NameDatabase,
 } from "@/engine";
 import {
   buildInviteUrl,
+  type ClientTransport,
   clearPlayerSession,
   createClientTransport,
   createHostTransport,
   detectSafeBaseUrl,
   extractRoomCodeFromUrl,
+  type HostTransport,
   loadPlayerSession,
   loadSoloNickname,
   savePlayerSession,
   saveSoloNickname,
-  type ClientTransport,
-  type HostTransport,
 } from "@/network";
 import {
-  isValidRoomCode,
-  sanitizeRoomCode,
   type AppRole,
   type AppScreen,
   type AudioCue,
   type GameSettings,
+  isValidRoomCode,
   type PeerStatus,
   type Player,
   type RoomState,
   type RoundPhase,
   type RoundResult,
+  sanitizeRoomCode,
 } from "@/types";
 import { el, icon } from "./dom";
 import {
   createHostReconnectingOverlay,
+  type ModalHandle,
   openExitConfirmModal,
   openHowToPlayModal,
   openRoomInviteModal,
-  type ModalHandle,
 } from "./modals";
-import { createCountdownScreen, type CountdownView } from "./screens/countdown";
+import { type CountdownView, createCountdownScreen } from "./screens/countdown";
 import { createHomeScreen, type HomeJoinErrorField, type HomeScreenView } from "./screens/home";
 import { createInputScreen, type InputView } from "./screens/input";
 import { createLobbyScreen, type LobbyView } from "./screens/lobby";
@@ -145,7 +145,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   const savedSession = loadPlayerSession();
   let initialRoomCode =
     urlRoomCode || (savedSession ? sanitizeRoomCode(savedSession.roomCode) : "");
-  let initialNickname = savedSession?.nickname ?? "";
+  const initialNickname = savedSession?.nickname ?? "";
   let isDeepLinked = Boolean(urlRoomCode);
 
   // Transports & timers

@@ -15,6 +15,7 @@ import {
   saveSoloNickname,
 } from "@/network";
 import type { Player, RoomState, RoundResult } from "@/types";
+import type { NameInsights } from "../data/nameInsights";
 import {
   buildNameInsightsBody,
   createHomeScreen,
@@ -31,7 +32,6 @@ import {
   openRoomInviteModal,
   setFieldError,
 } from "./index";
-import type { NameInsights } from "../data/nameInsights";
 
 // Mock qrcode & canvas-confetti for fast hermetic jsdom tests
 vi.mock("qrcode", () => ({

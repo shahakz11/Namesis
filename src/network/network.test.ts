@@ -4,33 +4,32 @@ import type { HostToClientMessage, PeerStatus, RoomState, SanitizedRoomState } f
 import { DEFAULT_GAME_SETTINGS, isValidClientMessage, isValidHostMessage } from "@/types";
 import {
   BROADCAST_CHANNEL_NAME,
-  NETWORK_MODULE_READY,
-  PLAYER_SESSION_STORAGE_KEY,
+  type BroadcastChannelLike,
+  type BroadcastChannelMessageEventLike,
   buildInviteUrl,
   clearPlayerSession,
   createClientTransport,
   createHostTransport,
+  type DataConnectionLike,
   detectSafeBaseUrl,
   extractRoomCodeFromUrl,
+  type HostTransportCallbacks,
   isLocalhostUrl,
   loadPlayerSession,
+  NETWORK_MODULE_READY,
+  type PeerErrorLike,
+  type PeerLike,
+  PLAYER_SESSION_STORAGE_KEY,
   peerIdForRoom,
   sanitizeBaseUrl,
   savePlayerSession,
-  type BroadcastChannelLike,
-  type BroadcastChannelMessageEventLike,
-  type DataConnectionLike,
-  type HostTransportCallbacks,
-  type PeerErrorLike,
-  type PeerLike,
 } from "./index";
 
 /* -------------------------------------------------------------------------- */
 /* Hermetic In-Memory Mocks for PeerJS & BroadcastChannel                     */
 /* -------------------------------------------------------------------------- */
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-type Listener = (...args: any[]) => void;
+type Listener = (...args: never[]) => void;
 
 class MiniEmitter {
   private listeners: Record<string, Listener[]> = {};
@@ -45,7 +44,7 @@ class MiniEmitter {
   emit(event: string, ...args: unknown[]): void {
     const list = this.listeners[event] ?? [];
     for (const cb of [...list]) {
-      cb(...args);
+      (cb as (...a: unknown[]) => void)(...args);
     }
   }
 }

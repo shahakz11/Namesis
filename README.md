@@ -51,9 +51,21 @@ npm install
 npm run dev
 ```
 
-### Typecheck, Testing & Production Build
+### Linting, Formatting, Typecheck, Testing & Production Build
 
 ```bash
+# Run Biome linter across src/, netlify/, vite.config.ts, and CSS
+npm run lint
+
+# Auto-format files with Biome
+npm run format
+
+# Verify formatting without modifying files (CI parity)
+npm run format:check
+
+# Run unified Biome lint, format, and import-order checks
+npm run check
+
 # Run strict TypeScript typecheck
 npm run typecheck
 

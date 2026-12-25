@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import handler, { resetMemoryStoreForTests } from "../../netlify/functions/room";
 import { sanitizeRoomForPeer } from "@/engine";
 import { DEFAULT_GAME_SETTINGS, type HostToClientMessage, type RoomState } from "@/types";
+import handler, { resetMemoryStoreForTests } from "../../netlify/functions/room";
 import { createClientTransport, createHostTransport, type FetchLike } from "./index";
 
 function makeRelayFetch(): FetchLike {

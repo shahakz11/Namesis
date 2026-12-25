@@ -1,6 +1,6 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
-import type { Config, Context } from "@netlify/functions";
 import { getStore } from "@netlify/blobs";
+import type { Config, Context } from "@netlify/functions";
 
 export const config: Config = {
   path: "/api/room",
@@ -127,7 +127,7 @@ function isUnsafeKey(key: string): boolean {
 }
 
 function getOwn<T>(record: Record<string, T>, key: string): T | undefined {
-  return Object.prototype.hasOwnProperty.call(record, key) ? record[key] : undefined;
+  return Object.hasOwn(record, key) ? record[key] : undefined;
 }
 
 function tokensMatch(provided: unknown, expected: string): boolean {

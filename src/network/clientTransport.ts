@@ -26,6 +26,14 @@ import {
 } from "@/types";
 import {
   BROADCAST_CHANNEL_NAME,
+  type BroadcastChannelFactory,
+  type BroadcastChannelLike,
+  type BroadcastEnvelope,
+  createDefaultBroadcastChannel,
+  createDefaultFetch,
+  createDefaultPeer,
+  createUniqueSenderId,
+  type DataConnectionLike,
   DEFAULT_CONNECT_TIMEOUT_MS,
   DEFAULT_HEARTBEAT_INTERVAL_MS,
   DEFAULT_HEARTBEAT_TIMEOUT_MS,
@@ -33,24 +41,16 @@ import {
   DEFAULT_PEER_UNAVAILABLE_RETRY_DELAY_MS,
   DEFAULT_RECONNECT_BASE_DELAY_MS,
   DEFAULT_RELAY_POLL_INTERVAL_MS,
+  type FetchLike,
+  isValidBroadcastEnvelope,
   MAX_CLIENT_RECONNECT_ATTEMPTS,
   MAX_PEER_UNAVAILABLE_RETRIES,
-  RELAY_API_ENDPOINT,
-  createDefaultBroadcastChannel,
-  createDefaultFetch,
-  createDefaultPeer,
-  createUniqueSenderId,
-  isValidBroadcastEnvelope,
-  peerIdForRoom,
-  postRelayJson,
-  type BroadcastChannelFactory,
-  type BroadcastChannelLike,
-  type BroadcastEnvelope,
-  type DataConnectionLike,
-  type FetchLike,
   type PeerErrorLike,
   type PeerFactory,
   type PeerLike,
+  peerIdForRoom,
+  postRelayJson,
+  RELAY_API_ENDPOINT,
 } from "./protocol";
 
 export interface ClientTransportCallbacks {
@@ -123,7 +123,7 @@ export function createClientTransport(
   let roomCode = "";
   let playerId = "";
   let nickname = "";
-  let reconnectToken: string | undefined = undefined;
+  let reconnectToken: string | undefined;
   let hasJoinedOnce = false;
   let kicked = false;
   let leftIntentionally = false;
@@ -356,7 +356,7 @@ export function createClientTransport(
     if (reconnectAttempts < maxReconnectAttempts) {
       reconnectAttempts += 1;
       setStatus("reconnecting");
-      const delay = reconnectBaseDelayMs * Math.pow(2, reconnectAttempts - 1);
+      const delay = reconnectBaseDelayMs * 2 ** (reconnectAttempts - 1);
       reconnectTimer = clearTimer(reconnectTimer);
       reconnectTimer = setTimeout(() => {
         reconnectTimer = null;

@@ -8,41 +8,11 @@
 export const NETWORK_MODULE_READY = true;
 
 export {
-  BROADCAST_CHANNEL_NAME,
-  DEFAULT_RELAY_POLL_INTERVAL_MS,
-  DEFAULT_SESSION_TTL_MS,
-  PEER_ID_PREFIX,
-  PLAYER_SESSION_STORAGE_KEY,
-  RELAY_API_ENDPOINT,
-  SOLO_NICKNAME_STORAGE_KEY,
-  peerIdForRoom,
-  type BroadcastChannelFactory,
-  type BroadcastChannelLike,
-  type BroadcastChannelMessageEventLike,
-  type DataConnectionLike,
-  type FetchLike,
-  type PeerErrorLike,
-  type PeerFactory,
-  type PeerLike,
-} from "./protocol";
-
-export {
-  clearPlayerSession,
-  loadPlayerSession,
-  loadSoloNickname,
-  savePlayerSession,
-  saveSoloNickname,
-  type SavedPlayerSession,
-} from "./storage";
-
-export {
-  buildInviteUrl,
-  detectSafeBaseUrl,
-  extractRoomCodeFromUrl,
-  isLocalhostUrl,
-  sanitizeBaseUrl,
-} from "./url";
-
+  type ClientTransport,
+  type ClientTransportCallbacks,
+  type ClientTransportOptions,
+  createClientTransport,
+} from "./clientTransport";
 export {
   createHostTransport,
   type HostTransport,
@@ -51,10 +21,36 @@ export {
   type JoinDecision,
   type RoomSanitizer,
 } from "./hostTransport";
-
 export {
-  createClientTransport,
-  type ClientTransport,
-  type ClientTransportCallbacks,
-  type ClientTransportOptions,
-} from "./clientTransport";
+  BROADCAST_CHANNEL_NAME,
+  type BroadcastChannelFactory,
+  type BroadcastChannelLike,
+  type BroadcastChannelMessageEventLike,
+  type DataConnectionLike,
+  DEFAULT_RELAY_POLL_INTERVAL_MS,
+  DEFAULT_SESSION_TTL_MS,
+  type FetchLike,
+  PEER_ID_PREFIX,
+  type PeerErrorLike,
+  type PeerFactory,
+  type PeerLike,
+  PLAYER_SESSION_STORAGE_KEY,
+  peerIdForRoom,
+  RELAY_API_ENDPOINT,
+  SOLO_NICKNAME_STORAGE_KEY,
+} from "./protocol";
+export {
+  clearPlayerSession,
+  loadPlayerSession,
+  loadSoloNickname,
+  type SavedPlayerSession,
+  savePlayerSession,
+  saveSoloNickname,
+} from "./storage";
+export {
+  buildInviteUrl,
+  detectSafeBaseUrl,
+  extractRoomCodeFromUrl,
+  isLocalhostUrl,
+  sanitizeBaseUrl,
+} from "./url";
