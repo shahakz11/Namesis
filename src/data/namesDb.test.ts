@@ -7,6 +7,7 @@ import {
   UNISEX_NAMES_COUNT,
 } from "@/data/namesDb";
 import { createRoomState, sanitizeRoomForPeer } from "@/engine";
+import { isValidHebrewName } from "@/engine/normalize";
 import {
   DEFAULT_GAME_SETTINGS,
   isValidClientMessage,
@@ -15,8 +16,6 @@ import {
   isValidRoomState,
   sanitizeRoomCode,
 } from "@/types";
-
-import { isValidHebrewName } from "@/engine/normalize";
 
 describe("NAMES_DB & UNISEX_NAMES integrity", () => {
   it("contains the full official CBS 1949-2024 Israeli first-names dataset with positive integer counts", () => {
