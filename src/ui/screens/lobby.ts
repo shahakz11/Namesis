@@ -13,6 +13,7 @@ import { Bot, Crown, Play, Plus, Settings, Users, Wifi, WifiOff, X } from "lucid
 import type {
   AppRole,
   BotDifficulty,
+  ConstraintMode,
   GameSettings,
   PeerStatus,
   Player,
@@ -31,6 +32,11 @@ export interface LobbyCallbacks {
   onKickPlayer: (playerId: string) => void;
   onStartGame: () => void;
   onNotify: (message: string) => void;
+  onSwitchToParty?: () => void;
+}
+
+export interface LobbyOptions {
+  soloMode?: boolean;
 }
 
 export interface LobbyView {
@@ -44,6 +50,61 @@ const DIFFICULTY_LABELS: Readonly<Record<BotDifficulty, string>> = {
   medium: "בינוני",
   hard: "קשוח",
 };
+
+type LobbyConstraintMode = "classic" | "spicy" | "none";
+
+interface LobbyModePreset {
+  label: string;
+  guestBadge: string;
+  tierLabel: string;
+  tierClass: string;
+  guestBadgeClass: string;
+  preview: string;
+}
+
+const LOBBY_MODE_ORDER: readonly LobbyConstraintMode[] = ["classic", "spicy", "none"];
+
+const LOBBY_MODE_PRESETS: Readonly<Record<LobbyConstraintMode, LobbyModePreset>> = {
+  classic: {
+    label: "קלאסי",
+    guestBadge: "מצב קלאסי",
+    tierLabel: "מאגר קלאסי",
+    tierClass: "bg-indigo-500/20 border-indigo-400/40 text-indigo-200",
+    guestBadgeClass: "bg-indigo-500/20 border-indigo-400/40 text-indigo-200",
+    preview: "סיבוב 1 פתוח לחימום, ומהסיבוב השני חוקים קלאסיים כמו אות פתיחה, אורך שם ויוניסקס.",
+  },
+  spicy: {
+    label: "חריף 🌶️",
+    guestBadge: "מצב חריף 🌶️",
+    tierLabel: "מאגר חריף 🌶️",
+    tierClass: "bg-rose-500/20 border-rose-400/45 text-rose-200",
+    guestBadgeClass: "bg-rose-500/20 border-rose-400/45 text-rose-200",
+    preview:
+      "אתגרים מתקדמים כבר מהסיבוב הראשון — בלי אותיות חוזרות, בלי י׳/ו׳, אותיות נדירות ועוד.",
+  },
+  none: {
+    label: "פתוח",
+    guestBadge: "מצב פתוח",
+    tierLabel: "ללא אילוצים",
+    tierClass: "bg-emerald-500/20 border-emerald-400/40 text-emerald-200",
+    guestBadgeClass: "bg-emerald-500/20 border-emerald-400/40 text-emerald-200",
+    preview: "משחק חופשי בלי הגבלות — כל שם פרטי תקין בעברית מתקבל בכל סיבוב.",
+  },
+};
+
+function resolveLobbyMode(mode: ConstraintMode): LobbyConstraintMode {
+  if (mode === "spicy" || mode === "none") return mode;
+  return "classic";
+}
+
+function getPlayerListSignature(room: RoomState): string {
+  return Object.values(room.players)
+    .map(
+      (p) =>
+        `${p.id}|${p.nickname}|${p.isHost ? 1 : 0}|${p.isBot ? 1 : 0}|${p.botEmoji ?? ""}|${p.botTag ?? ""}|${p.connected ? 1 : 0}`,
+    )
+    .join("\n");
+}
 
 function renderPeerBadgeContent(badge: HTMLElement, status: PeerStatus, isHost: boolean): void {
   badge.replaceChildren();
@@ -99,40 +160,49 @@ export function createLobbyScreen(
   initialBaseUrl: string,
   initialHostNickname: string,
   callbacks: LobbyCallbacks,
+  options?: LobbyOptions,
 ): LobbyView {
   const isHost = role === "host";
+  const soloMode = Boolean(options?.soloMode && isHost);
   let currentRoom = initialRoom;
   const currentBaseUrl = initialBaseUrl;
 
-  // Live Peer Status Pill
-  const peerStatusBadge = el("div", {
-    id: "peer-status-badge",
-    attrs: { role: "status", "aria-live": "polite" },
-  });
-  renderPeerBadgeContent(peerStatusBadge, initialPeerStatus, isHost);
+  // Multiplayer invite card & QR (omitted completely in solo mode)
+  let peerStatusBadge: HTMLElement | null = null;
+  let invitePanel: ReturnType<typeof createInvitePanel> | null = null;
+  let inviteCard: HTMLElement | null = null;
 
-  const invitePanel = createInvitePanel({
-    roomCode: initialRoom.code,
-    baseUrl: currentBaseUrl,
-    onNotify: callbacks.onNotify,
-    ids: {
-      roomCode: "lobby-room-code",
-      qrImg: "lobby-qr-img",
-      localWarning: "qr-local-warning",
-      copyLinkBtn: "btn-copy-invite",
-      shareLinkBtn: "btn-share-invite",
-    },
-  });
+  if (!soloMode) {
+    // Live Peer Status Pill
+    peerStatusBadge = el("div", {
+      id: "peer-status-badge",
+      attrs: { role: "status", "aria-live": "polite" },
+    });
+    renderPeerBadgeContent(peerStatusBadge, initialPeerStatus, isHost);
 
-  const inviteCard = el(
-    "section",
-    {
-      className:
-        "glass-card-highlight rounded-3xl p-5 sm:p-6 flex flex-col items-center text-center gap-4",
-    },
-    peerStatusBadge,
-    invitePanel.element,
-  );
+    invitePanel = createInvitePanel({
+      roomCode: initialRoom.code,
+      baseUrl: currentBaseUrl,
+      onNotify: callbacks.onNotify,
+      ids: {
+        roomCode: "lobby-room-code",
+        qrImg: "lobby-qr-img",
+        localWarning: "qr-local-warning",
+        copyLinkBtn: "btn-copy-invite",
+        shareLinkBtn: "btn-share-invite",
+      },
+    });
+
+    inviteCard = el(
+      "section",
+      {
+        className:
+          "glass-card-highlight rounded-3xl p-5 sm:p-6 flex flex-col items-center text-center gap-4",
+      },
+      peerStatusBadge,
+      invitePanel.element,
+    );
+  }
 
   // Players Roster (patched in-place via `#player-list`)
   const playerCountHeading = el("h2", {
@@ -142,12 +212,65 @@ export function createLobbyScreen(
 
   const playerList = el("ul", {
     id: "player-list",
-    className: "space-y-2",
+    className: soloMode ? "contents" : "space-y-2",
     attrs: { "aria-live": "polite" },
   });
 
+  const soloBotsCountHint = soloMode
+    ? el("span", {
+        className: "text-xs font-semibold text-slate-400",
+      })
+    : null;
+
   const renderPlayerList = (room: RoomState): void => {
     const players: Player[] = Object.values(room.players);
+
+    if (soloMode) {
+      const bots = players.filter((p) => p.isBot);
+      if (soloBotsCountHint) {
+        soloBotsCountHint.textContent = `${bots.length} / 6 בוטים`;
+      }
+      const fragment = document.createDocumentFragment();
+      for (const bot of bots) {
+        const removeBtn = el(
+          "button",
+          {
+            className:
+              "min-h-[44px] min-w-[44px] -me-1 rounded-full text-slate-400 hover:text-rose-200 hover:bg-rose-500/20 inline-flex items-center justify-center transition",
+            attrs: {
+              type: "button",
+              "aria-label": `הסרת בוט ${bot.nickname}`,
+            },
+            on: { click: () => callbacks.onKickPlayer(bot.id) },
+          },
+          icon(X, "w-3.5 h-3.5"),
+        );
+
+        fragment.appendChild(
+          el(
+            "li",
+            {
+              className:
+                "inline-flex items-center gap-1.5 min-h-[44px] bg-slate-900/85 border border-slate-700/75 rounded-full ps-2 pe-1 text-xs font-bold text-slate-100",
+            },
+            el("span", {
+              className:
+                "w-7 h-7 rounded-full bg-violet-500/20 border border-violet-400/25 flex items-center justify-center text-sm leading-none shrink-0",
+              text: bot.botEmoji ?? "🤖",
+              attrs: { "aria-hidden": "true" },
+            }),
+            el("span", {
+              className: "text-xs font-bold text-slate-100 max-w-[110px] truncate",
+              text: bot.nickname.replace(/\s*\(בוט\)$/, ""),
+            }),
+            removeBtn,
+          ),
+        );
+      }
+      playerList.replaceChildren(fragment);
+      return;
+    }
+
     playerCountHeading.textContent = `שחקנים בחדר (${players.length})`;
 
     const fragment = document.createDocumentFragment();
@@ -286,7 +409,7 @@ export function createLobbyScreen(
 
   const hostPlayerTools = el("div", { className: "space-y-3 pt-1" });
 
-  if (isHost) {
+  if (isHost && !soloMode) {
     hostNickInput = el("input", {
       id: "inp-host-nick",
       className:
@@ -388,26 +511,136 @@ export function createLobbyScreen(
       hostNickRow,
       el("div", { className: "flex items-center gap-2" }, addOneBotBtn, addThreeBotsBtn),
     );
+  } else if (soloMode) {
+    hostNickInput = el("input", {
+      id: "inp-host-nick",
+      className:
+        "w-full min-h-[44px] bg-transparent border-0 p-0 text-sm font-bold text-white placeholder:text-slate-500 focus:outline-none text-end",
+      attrs: {
+        type: "text",
+        name: "soloNickname",
+        autocomplete: "nickname",
+        maxlength: "18",
+        placeholder: "שחקן",
+        value: initialHostNickname,
+      },
+      on: {
+        input: () => {
+          if (hostNickInput) {
+            callbacks.onHostNicknameChange(hostNickInput.value);
+          }
+        },
+      },
+    });
+
+    addOneBotBtn = el(
+      "button",
+      {
+        id: "btn-add-bot",
+        className:
+          "min-h-[44px] rounded-full bg-white/[0.04] hover:bg-white/[0.09] disabled:opacity-45 border border-dashed border-slate-500/70 px-3.5 inline-flex items-center justify-center gap-1 text-xs font-bold text-slate-200 transition",
+        attrs: { type: "button" },
+        on: { click: () => callbacks.onAddBot(1) },
+      },
+      icon(Plus, "w-3.5 h-3.5"),
+      el("span", { text: "הוסף בוט" }),
+    );
   }
 
   // Settings Panel
   const settingsCard = el("section", {
-    className: "glass-card rounded-3xl p-5 space-y-4",
+    className: soloMode
+      ? "glass-card rounded-3xl p-4 space-y-2.5"
+      : "glass-card rounded-3xl p-5 space-y-4",
   });
 
   // Track pill button groups for targeted active-state updates
+  const modeBtns = new Map<LobbyConstraintMode, HTMLButtonElement>();
   const roundBtns = new Map<RoundsCount, HTMLButtonElement>();
   const timerBtns = new Map<RoundDurationSec, HTMLButtonElement>();
   const diffBtns = new Map<BotDifficulty, HTMLButtonElement>();
+  let modePreviewTier: HTMLElement | null = null;
+  let modePreviewText: HTMLElement | null = null;
   let playerSettingsSummary: HTMLElement | null = null;
 
   const pillClass = (active: boolean): string =>
-    active
-      ? "min-h-[44px] px-3 rounded-xl font-bold text-sm bg-amber-400 text-slate-950 border border-amber-300 shadow transition"
-      : "min-h-[44px] px-3 rounded-xl font-bold text-sm bg-slate-900/75 hover:bg-slate-800 text-slate-200 border border-slate-700/80 transition";
+    soloMode
+      ? active
+        ? "min-h-[44px] px-2 rounded-xl font-bold text-xs sm:text-sm bg-amber-400 text-slate-950 shadow-sm transition"
+        : "min-h-[44px] px-2 rounded-xl font-semibold text-xs sm:text-sm text-slate-300 hover:text-white hover:bg-white/5 transition"
+      : active
+        ? "min-h-[44px] px-3 rounded-xl font-bold text-sm bg-amber-400 text-slate-950 border border-amber-300 shadow transition"
+        : "min-h-[44px] px-3 rounded-xl font-bold text-sm bg-slate-900/75 hover:bg-slate-800 text-slate-200 border border-slate-700/80 transition";
+
+  const updateModePreview = (mode: LobbyConstraintMode): void => {
+    const preset = LOBBY_MODE_PRESETS[mode];
+    if (modePreviewTier) {
+      modePreviewTier.textContent = preset.tierLabel;
+      modePreviewTier.className = `inline-flex items-center px-2.5 py-0.5 rounded-full border text-[11px] font-bold shrink-0 ${preset.tierClass}`;
+      modePreviewTier.dataset["modeTier"] = mode;
+    }
+    if (modePreviewText) {
+      modePreviewText.textContent = preset.preview;
+    }
+  };
 
   if (isHost) {
-    const roundsGroup = el("div", { className: "grid grid-cols-3 gap-2" });
+    const groupClass = soloMode
+      ? "grid grid-cols-3 gap-1 bg-slate-950/75 p-1 rounded-2xl border border-white/10"
+      : "grid grid-cols-3 gap-2";
+
+    const initialMode = resolveLobbyMode(initialRoom.settings.constraintMode);
+    const modeGroup = el("div", {
+      id: "mode-selector-group",
+      className: groupClass,
+      attrs: { role: "group", "aria-label": "מצב משחק" },
+    });
+    for (const mode of LOBBY_MODE_ORDER) {
+      const active = initialMode === mode;
+      const btn = el("button", {
+        id: `btn-mode-${mode}`,
+        className: pillClass(active),
+        text: LOBBY_MODE_PRESETS[mode].label,
+        attrs: {
+          type: "button",
+          "aria-pressed": String(active),
+        },
+        dataset: { constraintMode: mode },
+        on: { click: () => callbacks.onUpdateSettings({ constraintMode: mode }) },
+      });
+      modeBtns.set(mode, btn);
+      modeGroup.appendChild(btn);
+    }
+
+    modePreviewTier = el("span", {
+      id: "mode-preview-tier",
+    });
+    modePreviewText = el("p", {
+      id: "mode-preview-text",
+      className: "text-xs leading-relaxed text-slate-300 break-words",
+    });
+    updateModePreview(initialMode);
+
+    const modePreviewBox = el(
+      "div",
+      {
+        id: "mode-preview-box",
+        className:
+          "rounded-2xl border border-slate-700/75 bg-slate-900/65 px-3.5 py-2.5 space-y-1.5 text-right",
+        attrs: { dir: "rtl" },
+      },
+      el(
+        "div",
+        { className: "flex items-center justify-between gap-2 flex-wrap" },
+        modePreviewTier,
+      ),
+      modePreviewText,
+    );
+
+    const roundsGroup = el("div", {
+      className: groupClass,
+      attrs: { role: "group", "aria-label": "מספר סיבובים" },
+    });
     ([3, 5, 7] as const).forEach((n) => {
       const label = n === 3 ? "3 (מהיר)" : n === 5 ? "5 (קלאסי)" : "7 (מרתון)";
       const btn = el("button", {
@@ -420,7 +653,10 @@ export function createLobbyScreen(
       roundsGroup.appendChild(btn);
     });
 
-    const timerGroup = el("div", { className: "grid grid-cols-3 gap-2" });
+    const timerGroup = el("div", {
+      className: groupClass,
+      attrs: { role: "group", "aria-label": "זמן לסיבוב" },
+    });
     ([20, 30, 45] as const).forEach((sec) => {
       const btn = el("button", {
         className: pillClass(initialRoom.settings.roundDurationSec === sec),
@@ -432,7 +668,10 @@ export function createLobbyScreen(
       timerGroup.appendChild(btn);
     });
 
-    const diffGroup = el("div", { className: "grid grid-cols-3 gap-2" });
+    const diffGroup = el("div", {
+      className: groupClass,
+      attrs: { role: "group", "aria-label": "רמת בוטים" },
+    });
     (["easy", "medium", "hard"] as const).forEach((diff) => {
       const btn = el("button", {
         className: pillClass(initialRoom.settings.botDifficulty === diff),
@@ -449,7 +688,19 @@ export function createLobbyScreen(
         "div",
         { className: "flex items-center gap-2" },
         icon(Settings, "w-5 h-5 text-amber-300"),
-        el("h2", { className: "text-lg font-black text-white", text: "הגדרות המשחק" }),
+        el("h2", {
+          className: soloMode
+            ? "text-base sm:text-lg font-black text-white"
+            : "text-lg font-black text-white",
+          text: "הגדרות המשחק",
+        }),
+      ),
+      el(
+        "div",
+        { className: "space-y-2" },
+        el("div", { className: "text-xs font-bold text-slate-300", text: "מצב משחק" }),
+        modeGroup,
+        modePreviewBox,
       ),
       el(
         "div",
@@ -484,10 +735,10 @@ export function createLobbyScreen(
     );
   }
 
-  // Start CTA (Host only)
+  // Start CTA (Host only, pinned in sticky bottom bar for both solo and multiplayer hosts)
   const startHelper = el("p", {
     className: "text-xs text-center text-slate-300",
-    text: "נדרשים לפחות 2 שחקנים כדי להתחיל",
+    text: soloMode ? "הוסיפו לפחות בוט אחד כדי להתחיל" : "נדרשים לפחות 2 שחקנים כדי להתחיל",
   });
 
   const startBtn = el(
@@ -495,7 +746,7 @@ export function createLobbyScreen(
     {
       id: "btn-start-game",
       className:
-        "w-full min-h-[56px] rounded-2xl btn-primary-glow disabled:opacity-45 disabled:pointer-events-none text-white font-black text-lg px-6 inline-flex items-center justify-center gap-2.5",
+        "w-full min-h-[54px] rounded-2xl btn-primary-glow disabled:opacity-45 disabled:pointer-events-none text-white font-black text-lg px-6 inline-flex items-center justify-center gap-2.5",
       attrs: { type: "button" },
       on: { click: () => callbacks.onStartGame() },
     },
@@ -503,47 +754,153 @@ export function createLobbyScreen(
     el("span", { text: "התחל משחק!" }),
   );
 
-  const playersCard = el(
-    "section",
-    { className: "glass-card rounded-3xl p-5 space-y-3.5" },
-    el(
-      "div",
-      { className: "flex items-center gap-2" },
-      icon(Users, "w-5 h-5 text-indigo-300"),
-      playerCountHeading,
-    ),
-    playerList,
-    isHost ? hostPlayerTools : null,
-  );
+  const stickyStartBar = isHost
+    ? el(
+        "footer",
+        {
+          id: "lobby-start-bar",
+          className:
+            "fixed bottom-0 inset-x-0 z-30 bg-slate-950/85 backdrop-blur-xl border-t border-white/10 px-4 pt-3 pb-[max(1rem,env(safe-area-inset-bottom))]",
+        },
+        el(
+          "div",
+          {
+            className: soloMode
+              ? "w-full max-w-lg mx-auto space-y-1.5"
+              : "w-full max-w-5xl mx-auto space-y-1.5",
+          },
+          startHelper,
+          startBtn,
+        ),
+      )
+    : null;
 
-  const rightColumn = el(
-    "div",
-    { className: "space-y-5" },
-    playersCard,
-    settingsCard,
-    isHost ? el("div", { className: "space-y-2" }, startBtn, startHelper) : null,
-  );
+  let main: HTMLElement;
 
-  const main = el(
-    "main",
-    {
-      className:
-        "relative z-10 flex-1 w-full max-w-5xl mx-auto px-4 pb-10 pt-2 grid grid-cols-1 lg:grid-cols-12 gap-5 items-start",
-    },
-    el("div", { className: "lg:col-span-5" }, inviteCard),
-    el("div", { className: "lg:col-span-7" }, rightColumn),
-  );
+  if (soloMode) {
+    const soloSetupCard = el(
+      "section",
+      {
+        id: "solo-setup-card",
+        className: "glass-card rounded-3xl p-4 flex flex-col gap-3",
+      },
+      el(
+        "div",
+        { className: "flex items-center justify-between gap-2" },
+        el("h1", {
+          className: "text-base sm:text-lg font-black text-white tracking-tight",
+          text: "משחק יחיד מול בוטים",
+        }),
+        el("span", {
+          className:
+            "text-xs font-bold text-indigo-200 bg-indigo-500/15 border border-indigo-400/30 px-2.5 py-0.5 rounded-full shrink-0",
+          text: "מצב סולו",
+        }),
+      ),
+      el(
+        "div",
+        {
+          className:
+            "flex items-center gap-3 bg-slate-950/75 border border-slate-700/75 rounded-2xl px-3.5 min-h-[48px] focus-within:border-amber-400/70 transition-colors",
+        },
+        el("label", {
+          className: "text-xs font-bold text-slate-300 shrink-0",
+          text: "הכינוי שלך",
+          attrs: { for: "inp-host-nick" },
+        }),
+        hostNickInput,
+      ),
+      el(
+        "div",
+        { className: "flex flex-col gap-2" },
+        el(
+          "div",
+          { className: "flex items-center justify-between gap-2" },
+          el("span", {
+            className: "text-xs font-bold text-slate-300",
+            text: "יריבים במשחק",
+          }),
+          soloBotsCountHint,
+        ),
+        el("div", { className: "flex items-center gap-2 flex-wrap" }, playerList, addOneBotBtn),
+      ),
+    );
+
+    const switchToPartyBtn = callbacks.onSwitchToParty
+      ? el(
+          "button",
+          {
+            id: "btn-switch-to-party",
+            className:
+              "w-full min-h-[44px] rounded-2xl bg-slate-900/55 hover:bg-slate-800/80 border border-slate-700/65 text-slate-300 hover:text-white text-xs sm:text-sm font-bold px-4 inline-flex items-center justify-center gap-2 transition",
+            attrs: { type: "button" },
+            on: { click: () => callbacks.onSwitchToParty?.() },
+          },
+          icon(Users, "w-4 h-4 text-indigo-300 shrink-0"),
+          el("span", { text: "רוצים לשחק עם חברים? פתח חדר מסיבה" }),
+        )
+      : null;
+
+    main = el(
+      "main",
+      {
+        className:
+          "relative z-10 flex-1 w-full max-w-lg mx-auto px-4 pt-1 pb-28 flex flex-col gap-2.5",
+      },
+      soloSetupCard,
+      settingsCard,
+      switchToPartyBtn,
+      stickyStartBar,
+    );
+  } else {
+    const playersCard = el(
+      "section",
+      { className: "glass-card rounded-3xl p-5 space-y-3.5" },
+      el(
+        "div",
+        { className: "flex items-center gap-2" },
+        icon(Users, "w-5 h-5 text-indigo-300"),
+        playerCountHeading,
+      ),
+      playerList,
+      isHost ? hostPlayerTools : null,
+    );
+
+    const rightColumn = el("div", { className: "space-y-5" }, playersCard, settingsCard);
+
+    main = el(
+      "main",
+      {
+        className: `relative z-10 flex-1 w-full max-w-5xl mx-auto px-4 pt-2 ${isHost ? "pb-28" : "pb-10"} grid grid-cols-1 lg:grid-cols-12 gap-5 items-start`,
+      },
+      el("div", { className: "lg:col-span-5" }, inviteCard),
+      el("div", { className: "lg:col-span-7" }, rightColumn),
+      stickyStartBar,
+    );
+  }
+
+  let lastPlayerListSignature: string | null = null;
 
   const patch = (room: RoomState, peerStatus: PeerStatus): void => {
     currentRoom = room;
 
-    invitePanel.update(room.code, currentBaseUrl);
-    renderPeerBadgeContent(peerStatusBadge, peerStatus, isHost);
-    renderPlayerList(room);
+    if (!soloMode) {
+      invitePanel?.update(room.code, currentBaseUrl);
+      if (peerStatusBadge) {
+        renderPeerBadgeContent(peerStatusBadge, peerStatus, isHost);
+      }
+    }
+
+    const nextPlayerListSignature = getPlayerListSignature(room);
+    if (nextPlayerListSignature !== lastPlayerListSignature) {
+      lastPlayerListSignature = nextPlayerListSignature;
+      renderPlayerList(room);
+    }
 
     const players = Object.values(room.players);
     const botCount = players.filter((p) => p.isBot).length;
     const connectedCount = players.filter((p) => p.connected || p.isBot).length;
+    const activeMode = resolveLobbyMode(room.settings.constraintMode);
 
     if (isHost) {
       if (hostPlaysSwitch) {
@@ -567,6 +924,13 @@ export function createLobbyScreen(
       if (addOneBotBtn) addOneBotBtn.disabled = botCount >= 6;
       if (addThreeBotsBtn) addThreeBotsBtn.disabled = botCount >= 6;
 
+      for (const [mode, btn] of modeBtns) {
+        const isActive = activeMode === mode;
+        btn.className = pillClass(isActive);
+        btn.setAttribute("aria-pressed", String(isActive));
+      }
+      updateModePreview(activeMode);
+
       for (const [n, btn] of roundBtns) {
         btn.className = pillClass(room.settings.roundsCount === n);
       }
@@ -581,11 +945,18 @@ export function createLobbyScreen(
       startBtn.disabled = !canStart;
       startHelper.hidden = canStart;
     } else if (playerSettingsSummary) {
+      const modePreset = LOBBY_MODE_PRESETS[activeMode];
       const pills = [
         `${room.settings.roundsCount} סיבובים`,
         `${room.settings.roundDurationSec} שניות לסיבוב`,
       ];
       playerSettingsSummary.replaceChildren(
+        el("span", {
+          id: "guest-mode-badge",
+          className: `px-3 py-1 rounded-full border text-xs font-bold ${modePreset.guestBadgeClass}`,
+          text: modePreset.guestBadge,
+          dataset: { guestModeBadge: "true", constraintMode: activeMode },
+        }),
         ...pills.map((label) =>
           el("span", {
             className:
@@ -603,7 +974,7 @@ export function createLobbyScreen(
     element: main,
     patch,
     dispose: () => {
-      invitePanel.dispose();
+      invitePanel?.dispose();
     },
   };
 }

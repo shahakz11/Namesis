@@ -19,7 +19,7 @@ export interface ResumeSessionInfo {
 }
 
 export interface HomeScreenCallbacks {
-  onSoloQuickPlay: (nickname: string) => void;
+  onSoloQuickPlay: () => void;
   onCreateHostRoom: () => void;
   onJoinRoom: (roomCode: string, nickname: string) => void;
   onClearDeepLink: () => void;
@@ -58,10 +58,17 @@ export function createHomeScreen(
 
   const sanitizedInitialCode = sanitizeRoomCode(initial.initialRoomCode);
 
-  const joinHeading = el("h2", {
-    className: "text-lg sm:text-xl font-black text-white",
-    text: deepLinked ? `הצטרפות לחדר ${sanitizedInitialCode}` : "הצטרפות לחדר קיים",
-  });
+  const joinHeading = deepLinked
+    ? el(
+        "h2",
+        { className: "text-lg sm:text-xl font-black text-white" },
+        "הצטרפות לחדר ",
+        el("bdi", { text: sanitizedInitialCode }),
+      )
+    : el("h2", {
+        className: "text-lg sm:text-xl font-black text-white",
+        text: "הצטרפות לחדר קיים",
+      });
 
   const clearRoomBtn = el("button", {
     className:
@@ -77,7 +84,7 @@ export function createHomeScreen(
     attrs: {
       type: "text",
       name: "roomCode",
-      dir: "ltr",
+      dir: sanitizedInitialCode ? "ltr" : "rtl",
       inputmode: "text",
       autocomplete: "off",
       autocapitalize: "characters",
@@ -87,6 +94,10 @@ export function createHomeScreen(
       value: sanitizedInitialCode,
     },
   });
+
+  const syncRoomInputDir = (): void => {
+    roomInput.dir = roomInput.value.length > 0 ? "ltr" : "rtl";
+  };
 
   let activeErrorField: HomeJoinErrorField = null;
 
@@ -106,6 +117,7 @@ export function createHomeScreen(
     if (roomInput.value !== clean) {
       roomInput.value = clean;
     }
+    syncRoomInputDir();
     clearFieldErrorOnEdit("room");
   });
 
@@ -123,6 +135,7 @@ export function createHomeScreen(
   clearRoomBtn.addEventListener("click", () => {
     deepLinked = false;
     roomInput.value = "";
+    syncRoomInputDir();
     joinHeading.textContent = "הצטרפות לחדר קיים";
     clearRoomBtn.hidden = true;
     roomFieldWrapper.className = "space-y-1.5";
@@ -160,7 +173,11 @@ export function createHomeScreen(
   });
 
   const joinBtnLabel = el("span", { text: "הצטרפות למשחק" });
-  const joinBtnIcon = el("span", { className: "inline-flex" }, icon(LogIn, "w-5 h-5"));
+  const joinBtnIcon = el(
+    "span",
+    { className: "inline-flex" },
+    icon(LogIn, "w-5 h-5 rtl:scale-x-[-1]"),
+  );
   const joinBtnSpinner = el(
     "span",
     { className: "inline-flex", attrs: { hidden: true } },
@@ -190,6 +207,7 @@ export function createHomeScreen(
           ev.preventDefault();
           const cleanCode = sanitizeRoomCode(roomInput.value);
           roomInput.value = cleanCode;
+          syncRoomInputDir();
           callbacks.onJoinRoom(cleanCode, nickInput.value.trim());
         },
       },
@@ -243,7 +261,7 @@ export function createHomeScreen(
       attrs: { type: "button" },
       on: {
         click: () => {
-          callbacks.onSoloQuickPlay(nickInput.value.trim());
+          callbacks.onSoloQuickPlay();
         },
       },
     },
@@ -390,10 +408,16 @@ export function createHomeScreen(
             className: "text-base font-black text-amber-200",
             text: "חזרה למשחק הפעיל",
           }),
-          el("p", {
-            className: "text-sm font-semibold text-slate-100 leading-relaxed break-words",
-            text: `יצאת בטעות מחדר ${activeResume.roomCode}? חזור למשחק כ-${activeResume.nickname}`,
-          }),
+          el(
+            "p",
+            {
+              className: "text-sm font-semibold text-slate-100 leading-relaxed break-words",
+            },
+            "יצאת בטעות מחדר ",
+            el("bdi", { text: activeResume.roomCode }),
+            "? חזור למשחק כ-",
+            el("bdi", { text: activeResume.nickname }),
+          ),
         ),
       ),
       el("div", { className: "flex items-center gap-2" }, resumeBtn, dismissResumeBtn),

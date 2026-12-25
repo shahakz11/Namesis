@@ -14,6 +14,7 @@ import {
 export const PEER_ID_PREFIX = "namesis-";
 export const BROADCAST_CHANNEL_NAME = "namesis_channel_v2";
 export const PLAYER_SESSION_STORAGE_KEY = "namesis_player_session_v1";
+export const SOLO_NICKNAME_STORAGE_KEY = "namesis_solo_nickname_v1";
 export const RELAY_API_ENDPOINT = "/api/room";
 export const DEFAULT_RELAY_POLL_INTERVAL_MS = 750;
 export const DEFAULT_RELAY_CLIENT_TIMEOUT_MS = 12_000;

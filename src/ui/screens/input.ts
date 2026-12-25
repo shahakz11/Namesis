@@ -9,15 +9,7 @@
  */
 
 import { Check, Clock, Loader2, Lock, Send, SkipForward, Sparkles, X } from "lucide";
-import {
-  getConstraintById,
-  hasInvalidHebrewChars,
-  isValidHebrewName,
-  lettersOnly,
-  MAX_NAME_LENGTH,
-  MIN_NAME_LETTERS,
-  normalizeHebrewName,
-} from "@/engine";
+import { getConstraintById, validateLiveInput } from "@/engine";
 import type { AppRole, Player, RoomState } from "@/types";
 import { el, icon, setFieldError } from "../dom";
 
@@ -195,6 +187,12 @@ export function createInputScreen(
     if (hasSubmittedLocally) {
       renderLockedSubmissionCard(submittedGuessText);
     } else {
+      const liveFeedbackMsg = el("p", {
+        id: "live-constraint-feedback",
+        className: "text-xs sm:text-sm font-bold text-center text-amber-300",
+        attrs: { "aria-live": "polite", hidden: true },
+      });
+
       const submitErrorMsg = el("p", {
         id: "submit-error-msg",
         className: "text-xs sm:text-sm font-bold text-center text-rose-300",
@@ -209,7 +207,7 @@ export function createInputScreen(
             "w-full min-h-[54px] rounded-2xl btn-primary-glow disabled:opacity-45 disabled:pointer-events-none text-white font-black text-lg px-5 inline-flex items-center justify-center gap-2",
           attrs: { type: "submit" },
         },
-        icon(Send, "w-5 h-5"),
+        icon(Send, "w-5 h-5 rtl:scale-x-[-1]"),
         el("span", { text: "שלח שם!" }),
       );
 
@@ -231,6 +229,31 @@ export function createInputScreen(
         },
       });
 
+      const clearLiveFeedback = (): void => {
+        if (!liveFeedbackMsg.hidden) {
+          liveFeedbackMsg.hidden = true;
+          liveFeedbackMsg.textContent = "";
+        }
+      };
+
+      const updateLiveFeedback = (rawValue: string): void => {
+        if (!rawValue.trim()) {
+          clearLiveFeedback();
+          return;
+        }
+        const result = validateLiveInput(rawValue, initialRoom.constraint);
+        if (result.level === "warning" || result.level === "error") {
+          liveFeedbackMsg.textContent = result.message;
+          liveFeedbackMsg.className =
+            result.level === "error"
+              ? "text-xs sm:text-sm font-bold text-center text-rose-300"
+              : "text-xs sm:text-sm font-bold text-center text-amber-300";
+          liveFeedbackMsg.hidden = false;
+        } else {
+          clearLiveFeedback();
+        }
+      };
+
       const clearSubmitError = (): void => {
         if (!submitErrorMsg.hidden || submitErrorMsg.textContent) {
           submitErrorMsg.hidden = true;
@@ -239,15 +262,19 @@ export function createInputScreen(
         setFieldError(guessInput, "submit-error-msg", false);
       };
 
-      // Only clear a prior submit-time error when the player edits their input;
-      // NEVER show live "valid / exists / matches" feedback while typing.
+      // Show spoiler-free syntax and deterministic-constraint warnings while typing;
+      // NEVER display messages that imply a name exists in NAMES_DB.
       guessInput.addEventListener("input", () => {
         if (!submitErrorMsg.hidden || guessInput?.getAttribute("aria-invalid") === "true") {
           clearSubmitError();
         }
+        if (guessInput) {
+          updateLiveFeedback(guessInput.value);
+        }
       });
 
       const showSubmitError = (msg: string): void => {
+        clearLiveFeedback();
         submitErrorMsg.textContent = msg;
         submitErrorMsg.hidden = false;
         setFieldError(guessInput, "submit-error-msg", true);
@@ -264,25 +291,14 @@ export function createInputScreen(
               ev.preventDefault();
               if (!guessInput || hasSubmittedLocally) return;
               const raw = guessInput.value.trim();
-              const norm = normalizeHebrewName(raw);
+              const result = validateLiveInput(raw, initialRoom.constraint);
 
-              if (!norm) {
-                showSubmitError("נא להקליד שם פרטי בעברית");
-                return;
-              }
-              if (norm.length > MAX_NAME_LENGTH) {
-                showSubmitError(`השם ארוך מדי (עד ${MAX_NAME_LENGTH} תווים)`);
-                return;
-              }
-              if (hasInvalidHebrewChars(norm)) {
-                showSubmitError("אותיות בעברית בלבד (ללא מספרים או אנגלית)");
-                return;
-              }
-              if (lettersOnly(norm).length < MIN_NAME_LETTERS || !isValidHebrewName(norm)) {
-                showSubmitError("נא להקליד שם פרטי תקין בעברית");
+              if (!result.canSubmit) {
+                showSubmitError(result.message);
                 return;
               }
 
+              clearLiveFeedback();
               clearSubmitError();
               hasSubmittedLocally = true;
               submittedGuessText = raw;
@@ -297,6 +313,7 @@ export function createInputScreen(
           attrs: { for: "inp-guess" },
         }),
         guessInput,
+        liveFeedbackMsg,
         submitErrorMsg,
         submitBtn,
       );
@@ -328,7 +345,7 @@ export function createInputScreen(
           attrs: { type: "button", disabled: true },
           on: { click: () => callbacks.onFinishRoundEarly() },
         },
-        icon(SkipForward, "w-4 h-4 text-amber-300"),
+        icon(SkipForward, "w-4 h-4 text-amber-300 rtl:scale-x-[-1]"),
         el("span", { text: "סיים סיבוב עכשיו" }),
       )
     : null;

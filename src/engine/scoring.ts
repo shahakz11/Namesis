@@ -456,7 +456,7 @@ export function formatShareSummary(room: RoomState, shareUrl: string): string {
   }
 
   if (room.rarestOverall) {
-    const formattedCount = room.rarestOverall.count.toLocaleString("en-US");
+    const formattedCount = room.rarestOverall.count.toLocaleString("he-IL");
     lines.push(
       `💎 השם הכי נדיר: "${room.rarestOverall.name}" (רק ${formattedCount} בישראל — ${room.rarestOverall.nickname})`,
     );

@@ -37,7 +37,9 @@ import {
   detectSafeBaseUrl,
   extractRoomCodeFromUrl,
   loadPlayerSession,
+  loadSoloNickname,
   savePlayerSession,
+  saveSoloNickname,
   type ClientTransport,
   type HostTransport,
 } from "@/network";
@@ -128,6 +130,8 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   let room: RoomState | null = null;
   let localPlayerId: string | null = null;
   let hostNickname = "מארח";
+  let isSoloSession = false;
+  let soloNicknameInputValue = "";
   let peerStatus: PeerStatus = "idle";
   const publicBaseUrl = detectSafeBaseUrl() ?? "";
   let isJoining = false;
@@ -156,7 +160,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   let joinTimeoutHandle: number | null = null;
   let toastTimeoutHandle: number | null = null;
   let activeModal: ModalHandle | null = null;
-  let reconnectOverlayEl: HTMLElement | null = null;
+  let reconnectOverlay: ModalHandle | null = null;
   let mountedView: MountedView | null = null;
   let disposed = false;
 
@@ -241,7 +245,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       on: {
         click: () => {
           sound.unlock();
-          if (!room) return;
+          if (!room || isSoloSession) return;
           if (activeModal) {
             activeModal.close();
           }
@@ -335,15 +339,17 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     const inRoom = screen === "room" && room !== null;
     backBtn.hidden = !inRoom;
     headerBrand.hidden = !inRoom;
-    headerRoomPill.hidden = !inRoom;
+    headerRoomPill.hidden = !inRoom || isSoloSession;
     // Keep "איך משחקים?" label visible on Home (plenty of space) and icon-only on <sm inside a room so 390px mobile never clips #btn-mute
     helpBtnLabel.className = inRoom ? "hidden sm:inline whitespace-nowrap" : "whitespace-nowrap";
     helpBtn.className = inRoom
       ? "min-h-[44px] min-w-[44px] px-2.5 sm:px-3.5 rounded-xl glass-pill hover:bg-slate-800/90 text-slate-100 text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition"
       : "min-h-[44px] min-w-[44px] px-3.5 rounded-xl glass-pill hover:bg-slate-800/90 text-slate-100 text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition";
-    if (inRoom && room) {
+    if (inRoom && room && !isSoloSession) {
       headerRoomCodeLabel.textContent = room.code;
       headerRoomPill.setAttribute("aria-label", `הצגת קוד QR וקישור הזמנה לחדר ${room.code}`);
+    } else {
+      headerRoomCodeLabel.textContent = "";
     }
   };
 
@@ -356,6 +362,9 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   const onGlobalKeyDown = (ev: KeyboardEvent): void => {
     sound.unlock();
     if (ev.key === "m" || ev.key === "M" || ev.key === "צ") {
+      if (activeModal || reconnectOverlay || modalRoot.querySelector("dialog[open]")) {
+        return;
+      }
       const target = ev.target as HTMLElement | null;
       const tag = target?.tagName?.toLowerCase();
       if (tag === "input" || tag === "textarea" || tag === "select" || target?.isContentEditable) {
@@ -407,14 +416,14 @@ export function mountNamesisApp(root: HTMLElement): () => void {
 
   const setReconnectOverlayVisible = (visible: boolean): void => {
     hostDisconnected = visible;
-    if (visible && !reconnectOverlayEl) {
-      reconnectOverlayEl = createHostReconnectingOverlay(() => {
+    if (visible && !reconnectOverlay) {
+      reconnectOverlay = createHostReconnectingOverlay(modalRoot, () => {
         leaveToHome();
       });
-      modalRoot.appendChild(reconnectOverlayEl);
-    } else if (!visible && reconnectOverlayEl) {
-      reconnectOverlayEl.remove();
-      reconnectOverlayEl = null;
+    } else if (!visible && reconnectOverlay) {
+      const handle = reconnectOverlay;
+      reconnectOverlay = null;
+      handle.close();
     }
   };
 
@@ -915,7 +924,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     showToast(`${target.nickname} הוסר/ה מהחדר`);
   };
 
-  const createHostSession = (options: { soloMode: boolean; initialNick?: string }): void => {
+  const createHostSession = (options: { soloMode: boolean }): void => {
     sound.unlock();
     teardownTransports();
 
@@ -928,12 +937,15 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     role = "host";
     room = newRoom;
     screen = "room";
-    peerStatus = "connecting";
+    isSoloSession = options.soloMode;
+    peerStatus = options.soloMode ? "offline" : "connecting";
     hostDisconnected = false;
     previousRanks = new Map();
 
     if (options.soloMode) {
-      const nick = options.initialNick?.trim() || "שחקן/ית";
+      const savedSoloNick = loadSoloNickname();
+      soloNicknameInputValue = savedSoloNick ?? "";
+      const nick = savedSoloNick || "שחקן";
       ensureHostPlayer(newRoom, true, nick);
       for (let i = 0; i < 3; i += 1) {
         const bot = createBotPlayer(newRoom.players, "medium", false);
@@ -941,9 +953,12 @@ export function mountNamesisApp(root: HTMLElement): () => void {
           newRoom.players[bot.id] = bot;
         }
       }
-    } else {
-      localPlayerId = null;
+      syncScreenView();
+      return;
     }
+
+    localPlayerId = null;
+    hostNickname = "מארח";
 
     hostTransport = createHostTransport({
       onPeerStatusChange: (status, activeCode) => {
@@ -974,63 +989,18 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         if (!room || role !== "host") {
           return { accepted: false, reason: "החדר אינו פעיל" };
         }
-        // 1. Returning player matched by playerId: restore connected without touching joinedMidRound/score/streak
+        // 1. Returning player authenticated via REJOIN: restore connected without touching joinedMidRound/score/streak
         const existing = room.players[playerId];
         if (existing) {
-          existing.connected = true;
-          if (!isRejoin && nickname.trim().length >= 2) {
-            existing.nickname = disambiguateNickname(nickname, room.players, playerId);
+          if (!isRejoin) {
+            return { accepted: false, reason: "שחקן עם מזהה זה כבר מחובר לחדר" };
           }
+          existing.connected = true;
           broadcastHostRoom();
           patchActiveRoomView();
           return {
             accepted: true,
             assignedNickname: existing.nickname,
-            room: sanitizeRoomForPeer(room, playerId),
-          };
-        }
-
-        // 2. Returning player matched by a disconnected human player's nickname
-        const trimmedLowerNick = nickname.trim().toLowerCase();
-        const disconnectedMatch = trimmedLowerNick
-          ? Object.values(room.players).find(
-              (p) =>
-                !p.isBot &&
-                !p.isHost &&
-                !p.connected &&
-                p.nickname.trim().toLowerCase() === trimmedLowerNick,
-            )
-          : undefined;
-
-        if (disconnectedMatch) {
-          const oldId = disconnectedMatch.id;
-          delete room.players[oldId];
-          const restored: Player = {
-            ...disconnectedMatch,
-            id: playerId,
-            connected: true,
-          };
-          room.players[playerId] = restored;
-
-          // Preserve any submission already recorded for this player in any round
-          for (const roundKey of Object.keys(room.submissions)) {
-            const roundMap = room.submissions[Number(roundKey)];
-            if (roundMap && roundMap[oldId]) {
-              roundMap[playerId] = { ...roundMap[oldId], playerId };
-              delete roundMap[oldId];
-            }
-          }
-          if (room.submittedPlayerIds.includes(oldId)) {
-            room.submittedPlayerIds = room.submittedPlayerIds.map((id) =>
-              id === oldId ? playerId : id,
-            );
-          }
-
-          broadcastHostRoom();
-          patchActiveRoomView();
-          return {
-            accepted: true,
-            assignedNickname: restored.nickname,
             room: sanitizeRoomForPeer(room, playerId),
           };
         }
@@ -1125,8 +1095,14 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     mountedView?.home?.updateJoinStatus(true, "", null);
 
     const latestSession = loadPlayerSession();
-    const isRejoin = Boolean(latestSession && sanitizeRoomCode(latestSession.roomCode) === code);
+    const isRejoin = Boolean(
+      latestSession &&
+        sanitizeRoomCode(latestSession.roomCode) === code &&
+        latestSession.reconnectToken,
+    );
     const playerId = isRejoin && latestSession ? latestSession.playerId : generatePlayerId();
+    const savedReconnectToken =
+      isRejoin && latestSession ? latestSession.reconnectToken : undefined;
     localPlayerId = playerId;
     role = "player";
     peerStatus = "connecting";
@@ -1136,6 +1112,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       playerId,
       roomCode: code,
       nickname,
+      reconnectToken: savedReconnectToken,
       savedAt: Date.now(),
     });
     updateUrlRoomParam(code);
@@ -1169,6 +1146,9 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         isJoining = false;
 
         if (!ack.accepted) {
+          if (isRejoin) {
+            clearPlayerSession();
+          }
           teardownTransports();
           homeError = ack.reason || "ההצטרפות לחדר נדחתה";
           homeErrorField = "form";
@@ -1182,6 +1162,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
           playerId: ack.playerId,
           roomCode: code,
           nickname: finalNick,
+          reconnectToken: ack.reconnectToken ?? savedReconnectToken,
           savedAt: Date.now(),
         });
         updateUrlRoomParam(code);
@@ -1229,7 +1210,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       },
     });
 
-    clientTransport.connect(code, playerId, nickname, isRejoin);
+    clientTransport.connect(code, playerId, nickname, isRejoin, savedReconnectToken);
   };
 
   const computeSyncedRemainingMs = (incoming: RoomState, serverNow?: number): number => {
@@ -1345,6 +1326,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     teardownTransports();
     room = null;
     screen = "home";
+    isSoloSession = false;
     peerStatus = "idle";
     isJoining = false;
     homeError = "";
@@ -1424,7 +1406,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
           dbCount: db ? db.getCount() : NAMES_DB_COUNT,
         },
         {
-          onSoloQuickPlay: (nick) => createHostSession({ soloMode: true, initialNick: nick }),
+          onSoloQuickPlay: () => createHostSession({ soloMode: true }),
           onCreateHostRoom: () => createHostSession({ soloMode: false }),
           onJoinRoom: (code, nick) => joinExistingRoom(code, nick),
           onClearDeepLink: () => {
@@ -1447,7 +1429,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
 
     // Keep InputView mounted across `input` -> `finalizing` so DOM never flashes
     const effectivePhase: RoundPhase = room.phase === "finalizing" ? "input" : room.phase;
-    const viewKey = `room:${room.code}:${effectivePhase}:${room.round}:${role}`;
+    const viewKey = `room:${room.code}:${effectivePhase}:${room.round}:${role}:${isSoloSession ? "solo" : "party"}`;
 
     if (mountedView?.key === viewKey) {
       patchActiveRoomView();
@@ -1463,7 +1445,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         localPlayerId,
         peerStatus,
         publicBaseUrl,
-        hostNickname,
+        isSoloSession ? soloNicknameInputValue : hostNickname,
         {
           onUpdateSettings: (patch: Partial<GameSettings>) => {
             if (!room || role !== "host") return;
@@ -1484,7 +1466,14 @@ export function mountNamesisApp(root: HTMLElement): () => void {
           },
           onHostNicknameChange: (nick) => {
             if (!room || role !== "host") return;
-            hostNickname = nick.trim().slice(0, 18) || "מארח";
+            const trimmed = nick.trim().slice(0, 18);
+            if (isSoloSession) {
+              soloNicknameInputValue = nick.slice(0, 18);
+              saveSoloNickname(trimmed);
+              hostNickname = trimmed || "שחקן";
+            } else {
+              hostNickname = trimmed || "מארח";
+            }
             const hId = hostPlayerIdFor(room.code);
             if (room.players[hId]) {
               room.players[hId].nickname = disambiguateNickname(hostNickname, room.players, hId);
@@ -1496,7 +1485,9 @@ export function mountNamesisApp(root: HTMLElement): () => void {
           onKickPlayer: (pid) => kickPlayerFromRoom(pid),
           onStartGame: () => startRound(),
           onNotify: showToast,
+          onSwitchToParty: () => createHostSession({ soloMode: false }),
         },
+        { soloMode: isSoloSession },
       );
       screenMount.replaceChildren(lobbyView.element);
       mountedView = {
