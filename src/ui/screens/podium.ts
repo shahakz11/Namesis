@@ -18,6 +18,7 @@ import {
   Sparkles,
   Target,
   Trophy,
+  Users,
 } from "lucide";
 import { computePodium, formatShareSummary, rankLeaderboard } from "@/engine";
 import type { AppRole, AudioCue, PodiumEntry, RoomState } from "@/types";
@@ -326,7 +327,7 @@ export function createPodiumScreen(
     {
       id: "btn-share-summary",
       className:
-        "w-full min-h-[52px] rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-base px-5 inline-flex items-center justify-center gap-2 transition",
+        "w-full min-h-[52px] rounded-2xl bg-emerald-700 hover:bg-emerald-800 border border-emerald-300/40 text-white font-black text-base px-5 inline-flex items-center justify-center gap-2 transition",
       attrs: { type: "button" },
       on: {
         click: async () => {
@@ -353,7 +354,7 @@ export function createPodiumScreen(
     el("span", { text: "שתף תוצאות לוואטסאפ" }),
   );
 
-  const playAgainBtn = isHost
+  const playAgainOrWaiting = isHost
     ? el(
         "button",
         {
@@ -366,27 +367,48 @@ export function createPodiumScreen(
         icon(RotateCcw, "w-5 h-5"),
         el("span", { text: "משחק חדש באותו חדר" }),
       )
-    : null;
+    : el(
+        "div",
+        {
+          id: "podium-guest-waiting",
+          className:
+            "glass-card rounded-2xl px-4 py-3.5 text-center text-sm font-bold text-slate-200 flex items-center justify-center gap-2 border border-indigo-400/30",
+          attrs: { role: "status" },
+        },
+        icon(Users, "w-4 h-4 text-indigo-300 shrink-0"),
+        el("span", {
+          text: "ממתינים למארח למשחק חדש — הישארו בחדר למשחק חוזר",
+        }),
+      );
 
   const homeBtn = el(
     "button",
     {
       id: "btn-podium-home",
-      className:
-        "flex-1 min-h-[52px] rounded-2xl bg-slate-800/90 hover:bg-slate-700 border border-slate-600/80 text-white font-bold text-base px-5 inline-flex items-center justify-center gap-2 transition",
+      className: isHost
+        ? "flex-1 min-h-[52px] rounded-2xl bg-slate-800/90 hover:bg-slate-700 border border-slate-600/80 text-white font-bold text-base px-5 inline-flex items-center justify-center gap-2 transition"
+        : "min-h-[44px] rounded-xl bg-slate-900/60 hover:bg-slate-800/80 border border-slate-700/70 text-slate-300 hover:text-white font-semibold text-sm px-4 inline-flex items-center justify-center gap-2 transition",
       attrs: { type: "button" },
       on: { click: () => callbacks.onReturnHome() },
     },
-    icon(Home, "w-5 h-5"),
-    el("span", { text: "חזרה למסך הבית" }),
+    icon(Home, isHost ? "w-5 h-5" : "w-4 h-4"),
+    el("span", { text: isHost ? "חזרה למסך הבית" : "יציאה למסך הבית" }),
   );
 
-  const actionsCard = el(
-    "section",
-    { className: "space-y-3 pt-1" },
-    shareBtn,
-    el("div", { className: "flex flex-col sm:flex-row gap-3" }, playAgainBtn, homeBtn),
-  );
+  const actionsCard = isHost
+    ? el(
+        "section",
+        { className: "space-y-3 pt-1" },
+        shareBtn,
+        el("div", { className: "flex flex-col sm:flex-row gap-3" }, playAgainOrWaiting, homeBtn),
+      )
+    : el(
+        "section",
+        { className: "space-y-3 pt-1" },
+        shareBtn,
+        playAgainOrWaiting,
+        el("div", { className: "flex justify-center pt-1" }, homeBtn),
+      );
 
   const main = el(
     "main",

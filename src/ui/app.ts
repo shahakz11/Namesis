@@ -9,8 +9,9 @@
  * - Solo Quick Play, Host-Also-Plays toggle, Smart Bots, PeerJS/local transports
  */
 
-import { ArrowRight, HelpCircle, Volume2, VolumeX } from "lucide";
+import { ArrowRight, HelpCircle, QrCode, Volume2, VolumeX } from "lucide";
 import { createSoundController } from "@/audio";
+import { NAMES_DB_COUNT } from "@/data/namesDb";
 import {
   areAllActiveSubmitted,
   computeBotDelayMs,
@@ -26,12 +27,15 @@ import {
   sanitizeRoomForPeer,
   scoreRound,
   selectNextConstraint,
+  type NameDatabase,
 } from "@/engine";
 import {
-  cleanupStaleLocalRooms,
+  buildInviteUrl,
   clearPlayerSession,
   createClientTransport,
   createHostTransport,
+  detectSafeBaseUrl,
+  extractRoomCodeFromUrl,
   loadPlayerSession,
   savePlayerSession,
   type ClientTransport,
@@ -51,8 +55,6 @@ import {
   type RoundResult,
 } from "@/types";
 import {
-  buildInviteUrl,
-  detectDefaultBaseUrl,
   el,
   icon,
 } from "./dom";
@@ -60,6 +62,7 @@ import {
   createHostReconnectingOverlay,
   openExitConfirmModal,
   openHowToPlayModal,
+  openRoomInviteModal,
   type ModalHandle,
 } from "./modals";
 import { createCountdownScreen, type CountdownView } from "./screens/countdown";
@@ -95,20 +98,6 @@ function generatePlayerId(): string {
   return `p_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
 }
 
-function getInitialRoomCodeFromUrl(): string {
-  try {
-    const params = new URLSearchParams(window.location.search);
-    const raw = (params.get("room") ?? "").trim();
-    if (!/^[A-Za-z0-9]{4,6}$/.test(raw)) {
-      return "";
-    }
-    const clean = sanitizeRoomCode(raw);
-    return isValidRoomCode(clean) ? clean : "";
-  } catch {
-    return "";
-  }
-}
-
 function updateUrlRoomParam(roomCode: string | null): void {
   try {
     const url = new URL(window.location.href);
@@ -126,9 +115,14 @@ function updateUrlRoomParam(roomCode: string | null): void {
 
 export function mountNamesisApp(root: HTMLElement): () => void {
   root.replaceChildren();
-  cleanupStaleLocalRooms();
 
-  const db = createNameDatabase();
+  let db: NameDatabase | null = null;
+  const getDb = (): NameDatabase => {
+    if (!db) {
+      db = createNameDatabase();
+    }
+    return db;
+  };
   const sound = createSoundController();
 
   // Application State
@@ -138,14 +132,14 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   let localPlayerId: string | null = null;
   let hostNickname = "מארח";
   let peerStatus: PeerStatus = "idle";
-  const publicBaseUrl = detectDefaultBaseUrl();
+  const publicBaseUrl = detectSafeBaseUrl() ?? "";
   let isJoining = false;
   let homeError = "";
   let hostDisconnected = false;
   let previousRanks = new Map<string, number>();
 
   // Deep-link & saved session hints
-  const urlRoomCode = getInitialRoomCodeFromUrl();
+  const urlRoomCode = extractRoomCodeFromUrl(window.location.search) ?? "";
   const savedSession = loadPlayerSession();
   let initialRoomCode = urlRoomCode || (savedSession ? sanitizeRoomCode(savedSession.roomCode) : "");
   let initialNickname = savedSession?.nickname ?? "";
@@ -229,11 +223,43 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     }),
   );
 
-  const headerRoomPill = el("span", {
-    className:
-      "px-2.5 py-1 rounded-lg bg-amber-400/15 border border-amber-400/35 text-amber-200 text-xs font-black tracking-widest whitespace-nowrap shrink-0",
-    attrs: { dir: "ltr", hidden: true },
+  const headerRoomCodeLabel = el("span", {
+    attrs: { dir: "ltr" },
   });
+
+  const headerRoomPill = el(
+    "button",
+    {
+      id: "btn-room-invite",
+      className:
+        "min-h-[44px] min-w-[44px] px-2.5 sm:px-3 rounded-xl bg-amber-400/15 hover:bg-amber-400/25 border border-amber-400/35 text-amber-200 text-xs font-black tracking-widest inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition",
+      attrs: {
+        type: "button",
+        "aria-label": "הזמנת שחקנים לחדר",
+        title: "הצגת קוד QR וקישור הזמנה לחדר",
+        hidden: true,
+      },
+      on: {
+        click: () => {
+          sound.unlock();
+          if (!room) return;
+          if (activeModal) {
+            activeModal.close();
+          }
+          activeModal = openRoomInviteModal(modalRoot, {
+            roomCode: room.code,
+            baseUrl: publicBaseUrl,
+            onNotify: showToast,
+            onClose: () => {
+              activeModal = null;
+            },
+          });
+        },
+      },
+    },
+    icon(QrCode, "w-4 h-4 shrink-0"),
+    headerRoomCodeLabel,
+  );
 
   const helpBtnLabel = el("span", {
     className: "whitespace-nowrap",
@@ -317,7 +343,11 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       ? "min-h-[44px] min-w-[44px] px-2.5 sm:px-3.5 rounded-xl glass-pill hover:bg-slate-800/90 text-slate-100 text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition"
       : "min-h-[44px] min-w-[44px] px-3.5 rounded-xl glass-pill hover:bg-slate-800/90 text-slate-100 text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition";
     if (inRoom && room) {
-      headerRoomPill.textContent = room.code;
+      headerRoomCodeLabel.textContent = room.code;
+      headerRoomPill.setAttribute(
+        "aria-label",
+        `הצגת קוד QR וקישור הזמנה לחדר ${room.code}`,
+      );
     }
   };
 
@@ -398,6 +428,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   };
 
   const unmountCurrentView = (): void => {
+    mountedView?.lobby?.dispose();
     mountedView?.results?.dispose();
     mountedView = null;
   };
@@ -506,10 +537,13 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       return;
     }
 
-    // Snapshot ranks before this round for leaderboard arrows
-    previousRanks = new Map(
-      rankLeaderboard(Object.values(room.players)).map((e) => [e.player.id, e.rank]),
-    );
+    // Snapshot ranks before this round for leaderboard arrows (skip Round 1 where all players start tied at 0)
+    previousRanks =
+      room.round <= 1
+        ? new Map()
+        : new Map(
+            rankLeaderboard(Object.values(room.players)).map((e) => [e.player.id, e.rank]),
+          );
 
     // Admit any mid-round joiners cleanly for the upcoming round
     for (const p of Object.values(room.players)) {
@@ -554,7 +588,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       const guess = pickBotGuess(
         room.constraint,
         bot.botDifficulty ?? room.settings.botDifficulty,
-        db,
+        getDb(),
         alreadyPicked,
       );
       alreadyPicked.add(normalizeHebrewName(guess));
@@ -728,7 +762,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
 
     let results: RoundResult[] = [];
     try {
-      results = await scoreRound(activePlayers, submissions, room.constraint, db);
+      results = await scoreRound(activePlayers, submissions, room.constraint, getDb());
     } catch {
       results = [];
     }
@@ -1222,9 +1256,12 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     const prevRound = room?.round ?? 0;
 
     if (room && prevPhase !== "results" && incoming.phase === "results") {
-      previousRanks = new Map(
-        rankLeaderboard(Object.values(room.players)).map((e) => [e.player.id, e.rank]),
-      );
+      previousRanks =
+        incoming.round <= 1
+          ? new Map()
+          : new Map(
+              rankLeaderboard(Object.values(room.players)).map((e) => [e.player.id, e.rank]),
+            );
     }
 
     room = incoming;
@@ -1293,6 +1330,10 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   };
 
   const leaveToHome = (): void => {
+    if (activeModal) {
+      activeModal.close();
+      activeModal = null;
+    }
     if (role === "player" && clientTransport) {
       clientTransport.leave();
     }
@@ -1372,7 +1413,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
           isJoining,
           errorMessage: homeError,
           resumeSession,
-          dbCount: db.getCount(),
+          dbCount: db ? db.getCount() : NAMES_DB_COUNT,
         },
         {
           onSoloQuickPlay: (nick) => createHostSession({ soloMode: true, initialNick: nick }),

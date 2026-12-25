@@ -173,6 +173,6 @@ export default defineConfig({
     environment: "jsdom",
     globals: true,
     testTimeout: 15000,
-    include: ["src/**/*.test.ts", "tests/**/*.test.ts"],
+    include: ["src/**/*.test.ts", "tests/**/*.test.ts", "netlify/**/*.test.ts"],
   },
 });

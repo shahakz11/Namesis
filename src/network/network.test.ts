@@ -13,23 +13,18 @@ import {
 } from "@/types";
 import {
   BROADCAST_CHANNEL_NAME,
-  LOCAL_ROOM_STORAGE_PREFIX,
   NETWORK_MODULE_READY,
   PLAYER_SESSION_STORAGE_KEY,
   buildInviteUrl,
-  cleanupStaleLocalRooms,
   clearPlayerSession,
   createClientTransport,
   createHostTransport,
   detectSafeBaseUrl,
   extractRoomCodeFromUrl,
   isLocalhostUrl,
-  loadLocalRoomSnapshot,
   loadPlayerSession,
-  localRoomStorageKey,
   peerIdForRoom,
   sanitizeBaseUrl,
-  saveLocalRoomSnapshot,
   savePlayerSession,
   type BroadcastChannelLike,
   type BroadcastChannelMessageEventLike,
@@ -560,10 +555,11 @@ describe("network module", () => {
 
       host.broadcast(room, sanitizeSpy);
 
-      // Called for Alice, Bob, and null (localStorage snapshot)
+      // Called only for connected peers (Alice and Bob), never for an anonymous snapshot
+      expect(sanitizeSpy).toHaveBeenCalledTimes(2);
       expect(sanitizeSpy).toHaveBeenCalledWith(room, "p_alice");
       expect(sanitizeSpy).toHaveBeenCalledWith(room, "p_bob");
-      expect(sanitizeSpy).toHaveBeenCalledWith(room, null);
+      expect(sanitizeSpy).not.toHaveBeenCalledWith(room, null);
 
       const aliceSync = connAlice.sent.find(
         (m): m is Extract<HostToClientMessage, { type: "SYNC_ROOM" }> =>
@@ -581,10 +577,15 @@ describe("network module", () => {
       expect(Object.keys(bobSync!.room.submissions[1] ?? {})).toEqual(["p_bob"]);
       expect(bobSync!.room.submissions[1]?.["p_alice"]).toBeUndefined();
 
-      // LocalStorage snapshot must not contain any player's secret guess either
-      const saved = loadLocalRoomSnapshot("ABCDE");
-      expect(saved).not.toBeNull();
-      expect(Object.keys(saved!.submissions[1] ?? {})).toEqual([]);
+      // broadcast() must not write any namesis_room_* snapshot keys to localStorage
+      const roomKeys: string[] = [];
+      for (let i = 0; i < localStorage.length; i += 1) {
+        const key = localStorage.key(i);
+        if (key?.startsWith("namesis_room_")) {
+          roomKeys.push(key);
+        }
+      }
+      expect(roomKeys).toEqual([]);
 
       host.dispose();
     });
@@ -1264,7 +1265,7 @@ describe("network module", () => {
       expect(clientAlice.status).toBe("offline");
 
       // Stale localStorage entry MUST NOT hijack a new client join when no live host answers probe
-      saveLocalRoomSnapshot(makeTestRoom({ code: "STALE" }));
+      localStorage.setItem("namesis_room_STALE", JSON.stringify(makeTestRoom({ code: "STALE" })));
       const onError = vi.fn();
       const clientStale = createClientTransport(
         {
@@ -1295,7 +1296,7 @@ describe("network module", () => {
     });
   });
 
-  describe("Storage hardening (localStorage player session 2h TTL & room snapshots)", () => {
+  describe("Storage hardening (localStorage player session 2h TTL)", () => {
     it("persists player session in localStorage across simulated tab close, enforces 2h TTL, migrates legacy sessionStorage, and clears both", () => {
       const now = Date.now();
       savePlayerSession({
@@ -1381,54 +1382,53 @@ describe("network module", () => {
       getItemSpy.mockRestore();
       setItemSpy.mockRestore();
     });
-
-    it("prunes stale & corrupt localStorage rooms while preserving fresh rooms and unrelated keys", () => {
-      const now = Date.now();
-      const freshRoom = makeTestRoom({ code: "FRESH", updatedAt: now - 10_000 });
-      const staleRoom = makeTestRoom({ code: "OLD01", updatedAt: now - 3 * 60 * 60 * 1000 });
-
-      saveLocalRoomSnapshot(freshRoom);
-      saveLocalRoomSnapshot(staleRoom);
-      localStorage.setItem(`${LOCAL_ROOM_STORAGE_PREFIX}BAD01`, "corrupt{{{");
-      localStorage.setItem("namesis_muted", "true");
-
-      // Cleanup with 2-hour TTL
-      cleanupStaleLocalRooms(2 * 60 * 60 * 1000);
-
-      expect(localStorage.getItem(localRoomStorageKey("FRESH"))).not.toBeNull();
-      expect(localStorage.getItem(localRoomStorageKey("OLD01"))).toBeNull();
-      expect(localStorage.getItem(`${LOCAL_ROOM_STORAGE_PREFIX}BAD01`)).toBeNull();
-      expect(localStorage.getItem("namesis_muted")).toBe("true");
-    });
   });
 
   describe("URL & QR helpers", () => {
-    it("sanitizes base URLs, strips hashes/queries, blocks javascript:, and detects localhost", () => {
+    it("sanitizes base URLs, preserves root trailing slash, blocks non-http(s), detects unreachable origins, and validates ?room= strictly", () => {
       expect(sanitizeBaseUrl("https://namesis.app/game/?foo=1#section")).toBe(
         "https://namesis.app/game",
       );
-      expect(sanitizeBaseUrl("https://namesis.app/#hash")).toBe("https://namesis.app");
+      expect(sanitizeBaseUrl("https://namesis.app/#hash")).toBe("https://namesis.app/");
+      expect(sanitizeBaseUrl("https://namesis.app")).toBe("https://namesis.app/");
       expect(sanitizeBaseUrl("javascript:alert(1)")).toBeNull();
+      expect(sanitizeBaseUrl("data:text/html,<script>alert(1)</script>")).toBeNull();
       expect(sanitizeBaseUrl("file:///Users/test/index.html")).toBeNull();
       expect(sanitizeBaseUrl("not a url")).toBeNull();
 
+      expect(isLocalhostUrl("")).toBe(true);
+      expect(isLocalhostUrl("not a url")).toBe(true);
+      expect(isLocalhostUrl("file:///Users/test/index.html")).toBe(true);
+      expect(isLocalhostUrl("javascript:alert(1)")).toBe(true);
       expect(isLocalhostUrl("http://localhost:5173/")).toBe(true);
       expect(isLocalhostUrl("http://127.0.0.1:4173/")).toBe(true);
+      expect(isLocalhostUrl("http://0.0.0.0:5173/")).toBe(true);
       expect(isLocalhostUrl("http://[::1]:5173/")).toBe(true);
+      expect(isLocalhostUrl("http://app.localhost:5173/")).toBe(true);
       expect(isLocalhostUrl("http://my-mac.local:5173/")).toBe(true);
       expect(isLocalhostUrl("https://namesis.app/")).toBe(false);
 
       expect(buildInviteUrl("https://namesis.app/#bad", "k7p2m")).toBe(
-        "https://namesis.app?room=K7P2M",
+        "https://namesis.app/?room=K7P2M",
+      );
+      expect(buildInviteUrl("https://namesis.app/game/?foo=1#bad", "k7p2m")).toBe(
+        "https://namesis.app/game?room=K7P2M",
       );
       expect(buildInviteUrl("javascript:alert(1)", "K7P2M")).toBeNull();
       expect(buildInviteUrl("https://namesis.app/", "1")).toBeNull();
 
       expect(extractRoomCodeFromUrl("https://namesis.app/?room=ab12c")).toBe("AB12C");
-      expect(extractRoomCodeFromUrl("?room=<img src=x onerror=alert(1)>")).toBe("IMGSRC");
+      expect(extractRoomCodeFromUrl("?room=ab12c#hash")).toBe("AB12C");
+      expect(extractRoomCodeFromUrl("?room=<img src=x onerror=alert(1)>")).toBeNull();
       expect(extractRoomCodeFromUrl("?room=!!")).toBeNull();
+      expect(extractRoomCodeFromUrl("?room=abc")).toBeNull();
+      expect(extractRoomCodeFromUrl("?room=abcdefg")).toBeNull();
+      expect(extractRoomCodeFromUrl("?room=ab-12")).toBeNull();
       expect(detectSafeBaseUrl({ href: "https://namesis.app/play#top" })).toBe(
         "https://namesis.app/play",
+      );
+      expect(detectSafeBaseUrl({ href: "https://namesis.app/#top" })).toBe(
+        "https://namesis.app/",
       );
       expect(detectSafeBaseUrl({ href: "file:///index.html" })).toBeNull();
     });
@@ -1470,7 +1470,7 @@ describe("network module", () => {
       authConn.simulateData({ type: "JOIN", playerId: "p_a", nickname: "אליס" });
 
       host.broadcast(makeTestRoom({ code: "DISP1" }), sanitizeRoomForPeer);
-      expect(localStorage.getItem(localRoomStorageKey("DISP1"))).not.toBeNull();
+      expect(localStorage.getItem("namesis_room_DISP1")).toBeNull();
 
       host.dispose();
 
@@ -1480,7 +1480,7 @@ describe("network module", () => {
       expect(authConn.closed).toBe(true);
       expect(hub.allCreated[0]!.name).toBe(BROADCAST_CHANNEL_NAME);
       expect(hub.allCreated[0]!.closed).toBe(true);
-      expect(localStorage.getItem(localRoomStorageKey("DISP1"))).toBeNull();
+      expect(localStorage.getItem("namesis_room_DISP1")).toBeNull();
       expect(onPeerDisconnected).not.toHaveBeenCalled();
 
       // Advancing timers after dispose causes zero late callbacks

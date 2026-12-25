@@ -4,6 +4,9 @@
   "private": true,
   "description": "Namesis — משחק מסיבות בזמן אמת לבחירת השם הפרטי הישראלי הנדיר ביותר",
   "type": "module",
+  "engines": {
+    "node": ">=22.12.0"
+  },
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",

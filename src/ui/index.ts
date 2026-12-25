@@ -9,13 +9,12 @@ export {
   buildNameInsightsBody,
   createWinnerInsightsCard,
 } from "./components/nameInsightsCard";
+export { escapeHtml } from "./dom";
 export {
-  buildInviteUrl,
-  escapeHtml,
-  isLocalOrUnreachableOrigin,
-  safeHttpUrl,
-} from "./dom";
-export { openExitConfirmModal, openHowToPlayModal } from "./modals";
+  openExitConfirmModal,
+  openHowToPlayModal,
+  openRoomInviteModal,
+} from "./modals";
 export { createCountdownScreen } from "./screens/countdown";
 export { createHomeScreen } from "./screens/home";
 export { createInputScreen } from "./screens/input";

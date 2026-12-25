@@ -129,7 +129,7 @@ describe("CBS Name Insights (lazy-loaded 1949-2024 dataset)", () => {
 
     // Rare names with < 5 births in every single year have CBS privacy-suppressed yearly cells
     expect(suppressedPeakCount).toBeGreaterThan(0);
-  });
+  }, 15000);
 
   it("returns null peakYear and 0 peakYearCount for privacy-suppressed rare names", async () => {
     const suppressedEntry = Object.entries(rawInsights as Record<string, number[]>).find(
