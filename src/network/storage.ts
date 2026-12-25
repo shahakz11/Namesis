@@ -24,6 +24,7 @@ export interface SavedPlayerSession {
 export interface SavedHostSession {
   roomCode: string;
   relayHostToken: string;
+  relayPlayerSenders?: Record<string, string>;
   hostNickname: string;
   localPlayerId: string | null;
   room: RoomState;
@@ -228,6 +229,34 @@ export function clearPlayerSession(): void {
   }
 }
 
+function sanitizeRelayPlayerSenders(
+  input: unknown,
+): Record<string, string> | undefined {
+  if (!input || typeof input !== "object" || Array.isArray(input)) {
+    return undefined;
+  }
+  const result: Record<string, string> = {};
+  let count = 0;
+  for (const [key, value] of Object.entries(input as Record<string, unknown>)) {
+    if (key === "__proto__" || key === "constructor" || key === "prototype") {
+      continue;
+    }
+    const cleanKey = key.trim();
+    const cleanVal = typeof value === "string" ? value.trim() : "";
+    if (
+      cleanKey.length >= 2 &&
+      cleanKey.length <= 64 &&
+      cleanVal.length >= 2 &&
+      cleanVal.length <= 128
+    ) {
+      result[cleanKey] = cleanVal;
+      count += 1;
+      if (count >= 64) break;
+    }
+  }
+  return count > 0 ? result : undefined;
+}
+
 function parseStoredHostSession(
   raw: string,
   maxAgeMs: number,
@@ -265,9 +294,12 @@ function parseStoredHostSession(
       return null;
     }
 
+    const relayPlayerSenders = sanitizeRelayPlayerSenders(obj["relayPlayerSenders"]);
+
     return {
       roomCode,
       relayHostToken,
+      ...(relayPlayerSenders ? { relayPlayerSenders } : {}),
       hostNickname: (hostNickname || "מארח").slice(0, 24),
       localPlayerId,
       room: candidateRoom,
@@ -299,9 +331,12 @@ export function saveHostSession(session: SavedHostSession): void {
       ? session.localPlayerId.trim().slice(0, 64)
       : null;
 
+  const relayPlayerSenders = sanitizeRelayPlayerSenders(session.relayPlayerSenders);
+
   const record: SavedHostSession = {
     roomCode: cleanCode,
     relayHostToken,
+    ...(relayPlayerSenders ? { relayPlayerSenders } : {}),
     hostNickname,
     localPlayerId,
     room: session.room,

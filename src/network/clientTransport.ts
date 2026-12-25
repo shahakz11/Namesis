@@ -115,7 +115,7 @@ export function createClientTransport(
   const heartbeatTimeoutMs =
     options.heartbeatTimeoutMs ?? DEFAULT_HEARTBEAT_TIMEOUT_MS;
 
-  const tabSenderId = createUniqueSenderId();
+  let tabSenderId = createUniqueSenderId();
 
   let currentStatus: PeerStatus = "idle";
   let localTabMode = false;
@@ -138,6 +138,7 @@ export function createClientTransport(
   let activeConn: DataConnectionLike | null = null;
   let broadcastChannel: BroadcastChannelLike | null = null;
 
+  let relayClientToken: string | null = null;
   let relayLastOutboxSeq = 0;
   let relayPollTimer: ReturnType<typeof setInterval> | null = null;
   let relayPollInFlight = false;
@@ -268,11 +269,12 @@ export function createClientTransport(
     }
 
     if (relayMode) {
-      if (!relayFetch || !roomCode) return false;
+      if (!relayFetch || !roomCode || !relayClientToken) return false;
       void postRelayJson(relayFetch, relayEndpoint, {
         action: "client_send",
         code: roomCode,
         senderId: tabSenderId,
+        clientToken: relayClientToken,
         payload: msg,
       });
       return true;
@@ -331,6 +333,7 @@ export function createClientTransport(
       closeBroadcastChannel(false);
       localTabMode = false;
       relayMode = false;
+      relayClientToken = null;
       setStatus("offline");
       callbacks.onHostDisconnected();
       return;
@@ -383,6 +386,7 @@ export function createClientTransport(
           closePeerResources();
           closeBroadcastChannel(false);
           relayMode = false;
+          relayClientToken = null;
           setStatus("error");
           callbacks.onJoinAck(raw);
           callbacks.onError("JOIN_REJECTED", raw.reason ?? "ההצטרפות לחדר נדחתה");
@@ -443,6 +447,7 @@ export function createClientTransport(
         closeBroadcastChannel(false);
         localTabMode = false;
         relayMode = false;
+        relayClientToken = null;
         setStatus("offline");
         callbacks.onKicked(raw.reason);
         return;
@@ -454,6 +459,20 @@ export function createClientTransport(
       }
 
       case "ERROR": {
+        if (
+          raw.code === "UNAUTHORIZED" &&
+          relayMode &&
+          hasJoinedOnce &&
+          Date.now() - lastAutoRejoinAt > 2000
+        ) {
+          lastAutoRejoinAt = Date.now();
+          sendClientMessage(
+            nickname
+              ? { type: "REJOIN", playerId, nickname }
+              : { type: "REJOIN", playerId },
+          );
+          return;
+        }
         callbacks.onError(raw.code, raw.message);
         return;
       }
@@ -479,6 +498,7 @@ export function createClientTransport(
       stopRelayPolling();
       localTabMode = false;
       relayMode = false;
+      relayClientToken = null;
       setStatus("offline");
       callbacks.onError(
         "CONNECT_TIMEOUT",
@@ -601,17 +621,26 @@ export function createClientTransport(
   }
 
   async function pollRelayOutbox(): Promise<void> {
-    if (disposed || kicked || leftIntentionally || !relayMode || relayPollInFlight || !roomCode) {
+    if (
+      disposed ||
+      kicked ||
+      leftIntentionally ||
+      !relayMode ||
+      relayPollInFlight ||
+      !roomCode ||
+      !relayClientToken
+    ) {
       return;
     }
     relayPollInFlight = true;
     const targetCode = roomCode;
+    const token = relayClientToken;
     try {
       const res = await postRelayJson(relayFetch, relayEndpoint, {
         action: "client_poll",
         code: targetCode,
         senderId: tabSenderId,
-        playerId: hasJoinedOnce ? playerId : undefined,
+        clientToken: token,
         afterSeq: relayLastOutboxSeq,
       });
 
@@ -635,6 +664,7 @@ export function createClientTransport(
             connectTimer = clearTimer(connectTimer);
             stopHeartbeat();
             relayMode = false;
+            relayClientToken = null;
             setStatus("offline");
             callbacks.onHostDisconnected();
             return;
@@ -727,8 +757,9 @@ export function createClientTransport(
 
       if (res && res.ok) {
         try {
-          const data = (await res.json()) as { ok?: boolean };
-          if (data?.ok) {
+          const data = (await res.json()) as { ok?: boolean; clientToken?: unknown };
+          if (data?.ok && typeof data.clientToken === "string" && data.clientToken.length > 0) {
+            relayClientToken = data.clientToken;
             relayMode = true;
             relayLastOutboxSeq = 0;
             relayConsecutiveErrors = 0;
@@ -859,11 +890,13 @@ export function createClientTransport(
         return;
       }
 
+      tabSenderId = createUniqueSenderId();
       roomCode = cleanCode;
       playerId = targetPlayerId.trim();
       nickname = targetNickname.trim();
       localTabMode = false;
       relayMode = false;
+      relayClientToken = null;
       relayLastOutboxSeq = 0;
       hasJoinedOnce = false;
       kicked = false;
@@ -899,6 +932,7 @@ export function createClientTransport(
       closeBroadcastChannel(false);
       localTabMode = false;
       relayMode = false;
+      relayClientToken = null;
       hasJoinedOnce = false;
       setStatus("idle");
     },
@@ -911,6 +945,7 @@ export function createClientTransport(
       closePeerResources();
       localTabMode = false;
       relayMode = false;
+      relayClientToken = null;
       currentStatus = "idle";
     },
   };

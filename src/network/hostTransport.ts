@@ -71,7 +71,12 @@ export interface HostTransport {
   readonly status: PeerStatus;
   readonly roomCode: string;
   readonly relayHostToken: string;
-  start(initialCode: string, persistedRelayHostToken?: string): void;
+  readonly relayPlayerSenders: Record<string, string>;
+  start(
+    initialCode: string,
+    persistedRelayHostToken?: string,
+    persistedRelayPlayerSenders?: Record<string, string>,
+  ): void;
   broadcast(room: RoomState, sanitize: RoomSanitizer): void;
   kickPeer(playerId: string, reason?: string): void;
   dispose(): void;
@@ -152,6 +157,9 @@ export function createHostTransport(
   let relayPollInFlight = false;
   const relaySenderToPlayer = new Map<string, string>();
   const relayPlayerToSender = new Map<string, string>();
+  // Preserved playerId -> senderId mappings from a previous host session so
+  // resumed broadcasts can still target authenticated senderIds before REJOIN.
+  const pendingResumeRelaySenders = new Map<string, string>();
 
   const pendingTimers = new Set<ReturnType<typeof setTimeout>>();
 
@@ -314,22 +322,23 @@ export function createHostTransport(
     serverNow: number,
   ): void {
     if (!relayActive || !currentCode || !relayHostToken) return;
-    const perPlayerRooms: Record<string, SanitizedRoomState> = {};
-    const playerIds = new Set<string>(relayPlayerToSender.keys());
-    for (const player of Object.values(room.players)) {
-      if (!player.isBot && !player.isHost) {
-        playerIds.add(player.id);
-      }
+    const perSenderRooms: Record<string, SanitizedRoomState> = {};
+    for (const [playerId, senderId] of relayPlayerToSender.entries()) {
+      perSenderRooms[senderId] = sanitize(room, playerId);
     }
-    for (const playerId of playerIds) {
-      perPlayerRooms[playerId] = sanitize(room, playerId);
+    for (const [playerId, senderId] of pendingResumeRelaySenders.entries()) {
+      if (relayPlayerToSender.has(playerId)) continue;
+      const player = room.players[playerId];
+      if (player && !player.isBot && !player.isHost) {
+        perSenderRooms[senderId] = sanitize(room, playerId);
+      }
     }
     void postRelayJson(relayFetch, relayEndpoint, {
       action: "host_broadcast",
       code: currentCode,
       hostToken: relayHostToken,
       serverNow,
-      perPlayerRooms,
+      perSenderRooms,
     });
   }
 
@@ -505,6 +514,7 @@ export function createHostTransport(
     relayLastInboxSeq = 0;
     relaySenderToPlayer.clear();
     relayPlayerToSender.clear();
+    pendingResumeRelaySenders.clear();
 
     if (notifyServer && wasActive && oldCode && oldToken) {
       void postRelayJson(relayFetch, relayEndpoint, {
@@ -670,6 +680,7 @@ export function createHostTransport(
 
         // Clean up any previous transport binding for this playerId (e.g. mobile refresh rejoin)
         // BEFORE binding the new connection so the stale socket's close event won't drop the new seat.
+        pendingResumeRelaySenders.delete(effectivePlayerId);
         if (transport.kind === "peer") {
           const oldConn = playerIdToConn.get(effectivePlayerId);
           if (oldConn && oldConn !== transport.conn) {
@@ -746,6 +757,7 @@ export function createHostTransport(
           if (relayPlayerToSender.get(boundId) === transport.senderId) {
             relayPlayerToSender.delete(boundId);
           }
+          pendingResumeRelaySenders.delete(boundId);
           callbacks.onClientLeave(boundId);
         }
         return;
@@ -1056,7 +1068,22 @@ export function createHostTransport(
       return relayHostToken;
     },
 
-    start(initialCode: string, persistedRelayHostToken?: string): void {
+    get relayPlayerSenders(): Record<string, string> {
+      const snapshot: Record<string, string> = {};
+      for (const [playerId, senderId] of pendingResumeRelaySenders.entries()) {
+        snapshot[playerId] = senderId;
+      }
+      for (const [playerId, senderId] of relayPlayerToSender.entries()) {
+        snapshot[playerId] = senderId;
+      }
+      return snapshot;
+    },
+
+    start(
+      initialCode: string,
+      persistedRelayHostToken?: string,
+      persistedRelayPlayerSenders?: Record<string, string>,
+    ): void {
       disposed = false;
       latestRoom = null;
       latestSanitizer = null;
@@ -1074,6 +1101,19 @@ export function createHostTransport(
 
       isResumeMode =
         typeof persistedRelayHostToken === "string" && persistedRelayHostToken.trim().length > 0;
+      pendingResumeRelaySenders.clear();
+      if (isResumeMode && persistedRelayPlayerSenders) {
+        for (const [playerId, senderId] of Object.entries(persistedRelayPlayerSenders)) {
+          if (
+            typeof playerId === "string" &&
+            playerId.trim().length > 0 &&
+            typeof senderId === "string" &&
+            senderId.trim().length > 0
+          ) {
+            pendingResumeRelaySenders.set(playerId.trim(), senderId.trim());
+          }
+        }
+      }
       unavailableIdRetries = 0;
       hostReconnectAttempts = 0;
       openBroadcastChannel();
@@ -1109,7 +1149,7 @@ export function createHostTransport(
         }
       }
 
-      // Publish per-peer sanitized snapshots over HTTPS Relay
+      // Publish per-peer sanitized snapshots over HTTPS Relay keyed by authenticated senderId
       publishRoomToRelay(room, sanitize, serverNow);
     },
 
@@ -1140,6 +1180,7 @@ export function createHostTransport(
         });
       }
 
+      pendingResumeRelaySenders.delete(playerId);
       const relaySender = relayPlayerToSender.get(playerId);
       if (relaySender) {
         relayPlayerToSender.delete(playerId);
