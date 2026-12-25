@@ -44,7 +44,7 @@ export function createCountdownScreen(room: RoomState, initialSeconds: number): 
       icon(Sparkles, "w-3.5 h-3.5"),
       el("span", { text: "אילוץ הסיבוב הקרוב" }),
     ),
-    el("h2", {
+    el("h1", {
       className: "text-2xl sm:text-3xl font-black text-white",
       text: constraint.label,
     }),
@@ -55,7 +55,7 @@ export function createCountdownScreen(room: RoomState, initialSeconds: number): 
   );
 
   const main = el(
-    "main",
+    "div",
     {
       className:
         "relative z-10 flex-1 w-full max-w-2xl mx-auto px-4 py-8 flex flex-col items-center justify-center gap-7 text-center",

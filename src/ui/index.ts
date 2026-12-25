@@ -12,6 +12,9 @@ export {
 export { escapeHtml, setFieldError } from "./dom";
 export {
   createHostReconnectingOverlay,
+  type HostReconnectOverlayHandle,
+  type HostReconnectOverlayOptions,
+  type HostReconnectOverlayState,
   openExitConfirmModal,
   openHowToPlayModal,
   openRoomInviteModal,
