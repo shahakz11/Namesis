@@ -29,7 +29,7 @@ jobs:
             exit 0
           fi
 
-          node - <<'NODE'
+          node --input-type=module - <<'NODE'
           import { appendFileSync } from "node:fs";
 
           const token = process.env.PR_AUTO_UPDATE_TOKEN;

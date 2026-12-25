@@ -55,7 +55,7 @@ jobs:
             fi
           fi
 
-          DRY_RUN="$is_dry_run" node - <<'NODE'
+          DRY_RUN="$is_dry_run" node --input-type=module - <<'NODE'
           import { appendFileSync, readFileSync } from "node:fs";
 
           const token = process.env.ADMIN_RULESET_TOKEN;
