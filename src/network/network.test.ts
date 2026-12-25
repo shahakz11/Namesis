@@ -1,48 +1,47 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import relayHandler, { resetMemoryStoreForTests } from "../../netlify/functions/room";
 import { sanitizeRoomForPeer } from "@/engine";
 import type { HostToClientMessage, PeerStatus, RoomState, SanitizedRoomState } from "@/types";
 import {
   DEFAULT_GAME_SETTINGS,
-  MAX_PLAYERS_PER_ROOM,
   isReservedLocalPlayerId,
   isValidClientMessage,
   isValidHostMessage,
   isValidRoomCode,
+  MAX_PLAYERS_PER_ROOM,
 } from "@/types";
+import relayHandler, { resetMemoryStoreForTests } from "../../netlify/functions/room";
 import {
   BROADCAST_CHANNEL_NAME,
-  HOST_SESSION_STORAGE_KEY,
-  NETWORK_MODULE_READY,
-  PLAYER_SESSION_STORAGE_KEY,
+  type BroadcastChannelLike,
+  type BroadcastChannelMessageEventLike,
   buildInviteUrl,
   clearHostSession,
   clearPlayerSession,
   createClientTransport,
   createHostTransport,
+  type DataConnectionLike,
   detectSafeBaseUrl,
   extractRoomCodeFromUrl,
+  HOST_SESSION_STORAGE_KEY,
+  type HostTransportCallbacks,
   isLocalhostUrl,
   loadHostSession,
   loadPlayerSession,
+  NETWORK_MODULE_READY,
+  type PeerErrorLike,
+  type PeerLike,
+  PLAYER_SESSION_STORAGE_KEY,
   peerIdForRoom,
   sanitizeBaseUrl,
   saveHostSession,
   savePlayerSession,
-  type BroadcastChannelLike,
-  type BroadcastChannelMessageEventLike,
-  type DataConnectionLike,
-  type HostTransportCallbacks,
-  type PeerErrorLike,
-  type PeerLike,
 } from "./index";
 
 /* -------------------------------------------------------------------------- */
 /* Hermetic In-Memory Mocks for PeerJS & BroadcastChannel                     */
 /* -------------------------------------------------------------------------- */
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-type Listener = (...args: any[]) => void;
+type Listener = (...args: never[]) => void;
 
 class MiniEmitter {
   private listeners: Record<string, Listener[]> = {};
@@ -57,7 +56,7 @@ class MiniEmitter {
   emit(event: string, ...args: unknown[]): void {
     const list = this.listeners[event] ?? [];
     for (const cb of [...list]) {
-      cb(...args);
+      (cb as (...a: unknown[]) => void)(...args);
     }
   }
 }
