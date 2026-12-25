@@ -66,6 +66,9 @@ npm run test:watch
 # Build optimized production bundle to dist/
 npm run build
 
+# Run unit tests and build production bundle (used by Netlify & Vercel)
+npm run build:deploy
+
 # Preview the production build locally
 npm run preview
 ```
@@ -74,12 +77,12 @@ npm run preview
 
 ## Deployment
 
-Namesis builds to a static Vite bundle (`dist/`) and includes ready-to-use security headers, immutable asset caching, and SPA fallback routing.
+Namesis builds to a static Vite bundle (`dist/`) and includes ready-to-use security headers, immutable asset caching, and SPA fallback routing. Both Netlify and Vercel run `npm run build:deploy` (`npm test && npm run build`) so the full Vitest unit test suite must pass before `dist/` is built and published.
 
 ### Deploy to Vercel
 
 1. Push this repository to GitHub, GitLab, or Bitbucket.
-2. Import the repository in [Vercel](https://vercel.com/new) — `vercel.json` is automatically detected (`npm run build` -> `dist`).
+2. Import the repository in [Vercel](https://vercel.com/new) — `vercel.json` is automatically detected (`npm run build:deploy` -> runs `npm test` before `npm run build` -> publishes `dist/`).
 3. Click **Deploy**.
 
 Or via CLI:
@@ -91,7 +94,7 @@ npx vercel --prod
 ### Deploy to Netlify
 
 1. Push this repository to your Git provider.
-2. Import the repository in [Netlify](https://app.netlify.com/start) — `netlify.toml` configures `npm run build`, `dist` publish directory, security headers, and SPA redirects automatically.
+2. Import the repository in [Netlify](https://app.netlify.com/start) — `netlify.toml` configures `npm run build:deploy` (running `npm test` before `npm run build`), the `dist` publish directory (alongside `netlify/functions/room.ts`), security headers, and SPA redirects automatically.
 3. Click **Deploy site**.
 
 Or via CLI:
@@ -102,7 +105,7 @@ npx netlify deploy --prod
 
 ### Any Static Host
 
-Run `npm run build` and upload the generated `dist/` directory to Cloudflare Pages, GitHub Pages, AWS S3/CloudFront, or any static file server configured with an SPA fallback to `index.html`.
+Run `npm run build:deploy` (to verify unit tests before bundling) or `npm run build` and upload the generated `dist/` directory to Cloudflare Pages, GitHub Pages, AWS S3/CloudFront, or any static file server configured with an SPA fallback to `index.html`.
 
 ---
 
