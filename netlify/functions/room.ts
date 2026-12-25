@@ -265,6 +265,7 @@ async function loadRoomMeta(store: BlobStoreLike, code: string): Promise<RoomMet
   if (!raw) return null;
   const parsed = parseJson<RoomMeta>(raw);
   if (!parsed || typeof parsed.hostToken !== "string" || typeof parsed.updatedAt !== "number") {
+    await deleteRoomKeys(store, code);
     return null;
   }
   if (Date.now() - parsed.updatedAt > ROOM_TTL_MS) {
@@ -376,19 +377,15 @@ export default async function handler(req: Request, _context?: Context): Promise
         return jsonResponse({ ok: false, error: "INVALID_HOST_TOKEN" }, 400);
       }
 
-      const existingRaw = await store.get(metaKey(code));
-      if (existingRaw !== null) {
-        const existing = parseJson<RoomMeta>(existingRaw);
-        const isExpiredOrCorrupt =
-          !existing ||
-          typeof existing.hostToken !== "string" ||
-          typeof existing.updatedAt !== "number" ||
-          Date.now() - existing.updatedAt > ROOM_TTL_MS;
-
-        if (!isExpiredOrCorrupt) {
-          return jsonResponse({ ok: false, error: "ROOM_CODE_IN_USE" }, 409);
+      const existing = await loadRoomMeta(store, code);
+      if (existing) {
+        if (existing.hostToken !== hostToken) {
+          return jsonResponse({ ok: false, error: "ROOM_ALREADY_EXISTS" }, 409);
         }
-        await deleteRoomKeys(store, code);
+        // Idempotent refresh from the same hostToken without wiping active queues
+        const refreshed: RoomMeta = { ...existing, updatedAt: Date.now() };
+        await store.set(metaKey(code), JSON.stringify(refreshed));
+        return jsonResponse({ ok: true });
       }
 
       const now = Date.now();
@@ -401,7 +398,14 @@ export default async function handler(req: Request, _context?: Context): Promise
         onlyIfNew: true,
       });
       if (!writeResult.modified) {
-        return jsonResponse({ ok: false, error: "ROOM_CODE_IN_USE" }, 409);
+        // Another concurrent host_open won the create race; verify ownership
+        const raced = await loadRoomMeta(store, code);
+        if (raced && raced.hostToken === hostToken) {
+          const refreshed: RoomMeta = { ...raced, updatedAt: Date.now() };
+          await store.set(metaKey(code), JSON.stringify(refreshed));
+          return jsonResponse({ ok: true });
+        }
+        return jsonResponse({ ok: false, error: "ROOM_ALREADY_EXISTS" }, 409);
       }
 
       return jsonResponse({ ok: true });

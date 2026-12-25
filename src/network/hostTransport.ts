@@ -500,6 +500,21 @@ export function createHostTransport(
     }
   }
 
+  function rotateRoomCodeOnCollision(): boolean {
+    if (unavailableIdRetries >= maxUnavailableIdRetries) {
+      return false;
+    }
+    unavailableIdRetries += 1;
+    const previousCode = currentCode;
+    let nextCode = sanitizeRoomCode(generateCode());
+    if (!isValidRoomCode(nextCode) || nextCode === previousCode) {
+      nextCode = generateFallbackRoomCode();
+    }
+    currentCode = nextCode;
+    callbacks.onRoomCodeChanged?.(currentCode);
+    return true;
+  }
+
   function openRelayRoom(): void {
     stopRelayPolling();
     relayActive = false;
@@ -526,22 +541,11 @@ export function createHostTransport(
       if (!res || disposed || currentCode !== targetCode || relayHostToken !== token) {
         return;
       }
-
       if (res.status === 409) {
-        if (unavailableIdRetries < maxUnavailableIdRetries) {
-          unavailableIdRetries += 1;
-          const previousCode = currentCode;
-          let nextCode = sanitizeRoomCode(generateCode());
-          if (!isValidRoomCode(nextCode) || nextCode === previousCode) {
-            nextCode = generateFallbackRoomCode();
-          }
-          currentCode = nextCode;
-          callbacks.onRoomCodeChanged?.(currentCode);
+        if (rotateRoomCodeOnCollision()) {
           openRelayRoom();
           initPeerForCurrentCode();
-          return;
-        }
-        if (!peerReady) {
+        } else if (!peerReady) {
           destroyActivePeer();
           setStatus("error");
         }
@@ -559,6 +563,7 @@ export function createHostTransport(
       }
       if (disposed || currentCode !== targetCode || relayHostToken !== token) return;
 
+      unavailableIdRetries = 0;
       relayActive = true;
       relayConsecutiveErrors = 0;
       setStatus("ready");
@@ -1106,15 +1111,7 @@ export function createHostTransport(
 
       if (errType === "unavailable-id") {
         if (relayActive) return;
-        if (unavailableIdRetries < maxUnavailableIdRetries) {
-          unavailableIdRetries += 1;
-          const previousCode = currentCode;
-          let nextCode = sanitizeRoomCode(generateCode());
-          if (!isValidRoomCode(nextCode) || nextCode === previousCode) {
-            nextCode = generateFallbackRoomCode();
-          }
-          currentCode = nextCode;
-          callbacks.onRoomCodeChanged?.(currentCode);
+        if (rotateRoomCodeOnCollision()) {
           openRelayRoom();
           initPeerForCurrentCode();
           return;
