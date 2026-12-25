@@ -6,14 +6,18 @@ import {
   buildInviteUrl,
   clearPlayerSession,
   createClientTransport,
+  createHostTransport,
   isLocalhostUrl,
   loadPlayerSession,
+  loadSoloNickname,
   sanitizeBaseUrl,
   savePlayerSession,
+  saveSoloNickname,
 } from "@/network";
 import type { Player, RoomState, RoundResult } from "@/types";
 import {
   buildNameInsightsBody,
+  createHomeScreen,
   createInputScreen,
   createLobbyScreen,
   createPodiumScreen,
@@ -24,6 +28,7 @@ import {
   openExitConfirmModal,
   openHowToPlayModal,
   openRoomInviteModal,
+  setFieldError,
 } from "./index";
 import type { NameInsights } from "../data/nameInsights";
 
@@ -490,9 +495,16 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
     expect(root.querySelector('[role="dialog"]')).toBeNull();
   });
 
-  it("runs Solo Quick Play, hostPlays toggle without ghosts, and mute toggle without wiping DOM", async () => {
+  it("runs compact Solo Quick Play without multiplayer chrome or hostTransport, persists solo nickname, and completes a round", async () => {
     vi.useFakeTimers();
+    const hostTransportMock = vi.mocked(createHostTransport);
+    hostTransportMock.mockClear();
+
     const dispose = mountNamesisApp(root);
+
+    // Typing into the separate Join card nickname input MUST NOT leak into Solo Quick Play
+    const joinNickInput = root.querySelector<HTMLInputElement>("#inp-nick")!;
+    joinNickInput.value = "אורח מהצטרפות";
 
     // 1-click Solo Quick Play from Home
     const exitBtn = root.querySelector<HTMLButtonElement>("#btn-exit-room");
@@ -502,24 +514,48 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
     soloBtn!.click();
     expect(exitBtn?.hidden).toBe(false);
 
-    // Lobby mounted with 1 host player + 3 bots = 4 players
-    expect(root.querySelectorAll("#player-list > li").length).toBe(4);
-    expect(root.querySelector("#peer-status-badge")?.textContent).toContain("חיבור חי");
+    // Zero multiplayer hostTransport / POST /api/room calls in solo mode
+    expect(hostTransportMock).not.toHaveBeenCalled();
 
-    // Toggling hostPlays OFF removes host cleanly (3 bots left, no ghost player!)
-    const hostSwitch = root.querySelector<HTMLButtonElement>("#btn-toggle-host-plays");
-    expect(hostSwitch?.getAttribute("aria-checked")).toBe("true");
-    hostSwitch!.click();
-    expect(hostSwitch?.getAttribute("aria-checked")).toBe("false");
+    // Compact solo setup omits QR, room code, invite buttons, peer badge, localhost warning, and hostPlays toggle
+    expect(root.querySelector("#peer-status-badge")).toBeNull();
+    expect(root.querySelector("#lobby-qr-img")).toBeNull();
+    expect(root.querySelector("#lobby-room-code")).toBeNull();
+    expect(root.querySelector("#qr-local-warning")).toBeNull();
+    expect(root.querySelector("#btn-copy-invite")).toBeNull();
+    expect(root.querySelector("#btn-share-invite")).toBeNull();
+    expect(root.querySelector("#btn-toggle-host-plays")).toBeNull();
+
+    // Header room code pill is hidden in solo mode
+    const headerRoomPill = root.querySelector<HTMLButtonElement>("#btn-room-invite");
+    expect(headerRoomPill?.hidden).toBe(true);
+    expect(headerRoomPill?.textContent).toBe("");
+
+    // First-time solo player does NOT see "שחקן/ית" or the Join card nickname
+    const soloNickInput = root.querySelector<HTMLInputElement>("#inp-host-nick");
+    expect(soloNickInput).not.toBeNull();
+    expect(soloNickInput?.value).toBe("");
+    expect(root.textContent).not.toContain("שחקן/ית");
+    expect(root.textContent).not.toContain("אורח מהצטרפות");
+
+    // Editing inline nickname persists it for future solo matches
+    soloNickInput!.value = "רוני";
+    soloNickInput!.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(loadSoloNickname()).toBe("רוני");
+
+    // Compact bot roster starts with 3 bots; adding and removing bots works
+    expect(root.querySelectorAll("#player-list > li").length).toBe(3);
+    root.querySelector<HTMLButtonElement>("#btn-add-bot")!.click();
+    expect(root.querySelectorAll("#player-list > li").length).toBe(4);
+    const firstRemoveBotBtn = root.querySelector<HTMLButtonElement>("#player-list > li button");
+    firstRemoveBotBtn!.click();
     expect(root.querySelectorAll("#player-list > li").length).toBe(3);
 
-    // Toggle back ON -> 4 players again
-    hostSwitch!.click();
-    expect(hostSwitch?.getAttribute("aria-checked")).toBe("true");
-    expect(root.querySelectorAll("#player-list > li").length).toBe(4);
-
-    // Start game -> Countdown -> Input
-    const startBtn = root.querySelector<HTMLButtonElement>("#btn-start-game");
+    // Start CTA is pinned inside the sticky bottom bar and enabled
+    const startBar = root.querySelector<HTMLElement>("#lobby-start-bar");
+    expect(startBar).not.toBeNull();
+    const startBtn = startBar!.querySelector<HTMLButtonElement>("#btn-start-game");
+    expect(startBtn).not.toBeNull();
     expect(startBtn?.disabled).toBe(false);
     startBtn!.click();
 
@@ -549,9 +585,58 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
     // Locked confirmation card appears
     expect(root.textContent).toContain("הניחוש נשלח");
 
-    // Advance timers so bots finish and round finalizes to Results
+    // Advance timers so bots finish and round finalizes to Results with the edited solo nickname
     await vi.advanceTimersByTimeAsync(31_000);
     expect(root.textContent).toContain("חשיפת הנדירות");
+    expect(root.textContent).toContain("רוני");
+
+    dispose();
+
+    // Re-mounting and starting Solo Quick Play pre-fills the persisted solo nickname
+    const dispose2 = mountNamesisApp(root);
+    root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")!.click();
+    expect(root.querySelector<HTMLInputElement>("#inp-host-nick")?.value).toBe("רוני");
+
+    // Switch-to-party action opens a networked multiplayer host room with QR & invite controls
+    const switchBtn = root.querySelector<HTMLButtonElement>("#btn-switch-to-party");
+    expect(switchBtn).not.toBeNull();
+    switchBtn!.click();
+    expect(hostTransportMock).toHaveBeenCalledTimes(1);
+    expect(root.querySelector("#peer-status-badge")?.textContent).toContain("חיבור חי");
+    expect(root.querySelector("#lobby-room-code")).not.toBeNull();
+    expect(root.querySelector("#btn-toggle-host-plays")).not.toBeNull();
+
+    dispose2();
+  });
+
+  it("preserves multiplayer host lobby QR, peer badge, sticky Start bar, and hostPlays toggle without ghosts", () => {
+    saveSoloNickname("סולו");
+    const hostTransportMock = vi.mocked(createHostTransport);
+    hostTransportMock.mockClear();
+
+    const dispose = mountNamesisApp(root);
+    root.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
+
+    expect(hostTransportMock).toHaveBeenCalledTimes(1);
+    expect(root.querySelector("#peer-status-badge")?.textContent).toContain("חיבור חי");
+    expect(root.querySelector("#lobby-room-code")).not.toBeNull();
+    expect(root.querySelector("#btn-copy-invite")).not.toBeNull();
+    expect(root.querySelector("#btn-share-invite")).not.toBeNull();
+    expect(root.querySelector("#lobby-start-bar #btn-start-game")).not.toBeNull();
+
+    // Add 3 bots, toggle hostPlays ON then OFF -> no ghost host player
+    root.querySelector<HTMLButtonElement>("#btn-add-3-bots")!.click();
+    expect(root.querySelectorAll("#player-list > li").length).toBe(3);
+
+    const hostSwitch = root.querySelector<HTMLButtonElement>("#btn-toggle-host-plays");
+    expect(hostSwitch?.getAttribute("aria-checked")).toBe("false");
+    hostSwitch!.click();
+    expect(hostSwitch?.getAttribute("aria-checked")).toBe("true");
+    expect(root.querySelectorAll("#player-list > li").length).toBe(4);
+
+    hostSwitch!.click();
+    expect(hostSwitch?.getAttribute("aria-checked")).toBe("false");
+    expect(root.querySelectorAll("#player-list > li").length).toBe(3);
 
     dispose();
   });
@@ -1037,6 +1122,117 @@ describe("Winner Name Insights Card", () => {
     resultsView.dispose();
   });
 
+  it("prefetches only the active rank-1 winner name on Results mount and makes zero insight requests when all players are disqualified", async () => {
+    const { loadNameInsights: mockedLoad, preloadNameInsights: mockedPreload } = await import(
+      "../data/nameInsights"
+    );
+
+    vi.mocked(mockedLoad).mockClear();
+    vi.mocked(mockedPreload).mockClear();
+
+    // Case 1: Tied rank-1 winners -> prefetches only the first (active) rank-1 winner
+    const tiedRoom = createRoomState("INSG2", { hostPlays: false });
+    tiedRoom.players["p1"] = makePlayer({ id: "p1", nickname: "יעל", score: 100 });
+    tiedRoom.players["p2"] = makePlayer({ id: "p2", nickname: "דני", score: 100 });
+    tiedRoom.roundResults[1] = [
+      {
+        playerId: "p1",
+        nickname: "יעל",
+        submittedName: "עתליה",
+        canonicalName: "עתליה",
+        count: 885,
+        status: "valid",
+        rank: 1,
+        basePoints: 100,
+        rarityBonus: 0,
+        points: 100,
+        rarityTier: "very_rare",
+        rarityPct: 41,
+        source: "local_db",
+      },
+      {
+        playerId: "p2",
+        nickname: "דני",
+        submittedName: "דוד",
+        canonicalName: "דוד",
+        count: 885,
+        status: "valid",
+        rank: 1,
+        basePoints: 100,
+        rarityBonus: 0,
+        points: 100,
+        rarityTier: "very_rare",
+        rarityPct: 41,
+        source: "local_db",
+      },
+    ];
+
+    const tiedView = createResultsScreen(tiedRoom, "host", null, new Map(), {
+      onNextRound: vi.fn(),
+      onPlayCue: vi.fn(),
+    });
+    root.replaceChildren(tiedView.element);
+    await Promise.resolve();
+
+    expect(mockedPreload).toHaveBeenCalledTimes(1);
+    expect(mockedPreload).toHaveBeenCalledWith("עתליה");
+    expect(mockedLoad).toHaveBeenCalledTimes(1);
+    expect(mockedLoad).toHaveBeenCalledWith("עתליה");
+    tiedView.dispose();
+
+    // Case 2: All players disqualified -> zero preload or load calls, no trivia card
+    vi.mocked(mockedLoad).mockClear();
+    vi.mocked(mockedPreload).mockClear();
+
+    const disqRoom = createRoomState("INSG3", { hostPlays: false });
+    disqRoom.players["p1"] = makePlayer({ id: "p1", nickname: "יעל", score: 0 });
+    disqRoom.players["p2"] = makePlayer({ id: "p2", nickname: "דני", score: 0 });
+    disqRoom.roundResults[1] = [
+      {
+        playerId: "p1",
+        nickname: "יעל",
+        submittedName: "דוד",
+        canonicalName: "דוד",
+        count: 0,
+        status: "duplicate",
+        rank: null,
+        basePoints: 0,
+        rarityBonus: 0,
+        points: 0,
+        rarityTier: null,
+        rarityPct: 0,
+        source: "local_db",
+      },
+      {
+        playerId: "p2",
+        nickname: "דני",
+        submittedName: "דוד",
+        canonicalName: "דוד",
+        count: 0,
+        status: "duplicate",
+        rank: null,
+        basePoints: 0,
+        rarityBonus: 0,
+        points: 0,
+        rarityTier: null,
+        rarityPct: 0,
+        source: "local_db",
+      },
+    ];
+
+    const disqView = createResultsScreen(disqRoom, "host", null, new Map(), {
+      onNextRound: vi.fn(),
+      onPlayCue: vi.fn(),
+    });
+    root.replaceChildren(disqView.element);
+    await Promise.resolve();
+
+    expect(root.querySelector("#winner-insights-card")).toBeNull();
+    expect(mockedPreload).not.toHaveBeenCalled();
+    expect(mockedLoad).not.toHaveBeenCalled();
+    disqView.dispose();
+  });
+
   it("ticks non-host client timer smoothly in BOTH countdown and input even with repeated stale SYNC_ROOM updates", () => {
     vi.useFakeTimers();
     const baseNow = 1_700_000_000_000;
@@ -1151,6 +1347,110 @@ describe("Winner Name Insights Card", () => {
     vi.useRealTimers();
   });
 
+  it("skips DOM list rebuilds (replaceChildren) on equal-version SYNC_ROOM packets in lobby and input phases", () => {
+    type ClientCbs = Parameters<typeof createClientTransport>[0];
+    let capturedCallbacks: ClientCbs | null = null;
+    vi.mocked(createClientTransport).mockImplementationOnce((cbs) => {
+      capturedCallbacks = cbs;
+      return {
+        get status() {
+          return "ready" as const;
+        },
+        get isLocalTab() {
+          return false;
+        },
+        connect: vi.fn(),
+        submitGuess: vi.fn(() => true),
+        leave: vi.fn(),
+        dispose: vi.fn(),
+      };
+    });
+
+    const cleanup = mountNamesisApp(root);
+
+    const codeInput = root.querySelector<HTMLInputElement>("#inp-room")!;
+    const nickInput = root.querySelector<HTMLInputElement>("#inp-nick")!;
+    const joinForm = codeInput.closest("form")!;
+    codeInput.value = "NODOM";
+    nickInput.value = "יעל";
+    joinForm.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+
+    expect(capturedCallbacks).not.toBeNull();
+
+    const baseUpdatedAt = 1_700_000_000_000;
+    const makeSyncedRoom = (overrides: Partial<RoomState>): RoomState => {
+      const r = createRoomState("NODOM", { hostPlays: false });
+      r.players["p_yael"] = makePlayer({ id: "p_yael", nickname: "יעל" });
+      r.players["p_other"] = makePlayer({ id: "p_other", nickname: "תומר" });
+      r.updatedAt = baseUpdatedAt;
+      return { ...r, ...overrides };
+    };
+
+    // 1. Mount lobby at version 1
+    const lobbyV1 = makeSyncedRoom({ phase: "lobby", version: 1 });
+    capturedCallbacks!.onJoinAck({
+      type: "JOIN_ACK",
+      accepted: true,
+      playerId: "p_yael",
+      assignedNickname: "יעל",
+      room: lobbyV1,
+    });
+
+    const playerList = root.querySelector("#player-list")!;
+    expect(playerList).not.toBeNull();
+    const lobbyReplaceSpy = vi.spyOn(playerList, "replaceChildren");
+
+    // Equal-version SYNC_ROOM packets must NOT rebuild lobby player list
+    for (let i = 0; i < 5; i += 1) {
+      capturedCallbacks!.onRoomSync({ ...lobbyV1 }, baseUpdatedAt + i * 750);
+    }
+    expect(lobbyReplaceSpy).toHaveBeenCalledTimes(0);
+
+    // Version bump MUST still update lobby player list
+    const lobbyV2 = makeSyncedRoom({ phase: "lobby", version: 2, updatedAt: baseUpdatedAt + 1000 });
+    lobbyV2.players["p_third"] = makePlayer({ id: "p_third", nickname: "נועה" });
+    capturedCallbacks!.onRoomSync(lobbyV2, baseUpdatedAt + 1000);
+    expect(lobbyReplaceSpy).toHaveBeenCalledTimes(1);
+
+    // 2. Transition to input phase at version 3
+    const inputV3 = makeSyncedRoom({
+      phase: "input",
+      round: 1,
+      roundToken: 1,
+      version: 3,
+      updatedAt: baseUpdatedAt + 2000,
+      roundRemainingMs: 30_000,
+      roundEndsAt: baseUpdatedAt + 32_000,
+    });
+    capturedCallbacks!.onRoomSync(inputV3, baseUpdatedAt + 2000);
+
+    const chipsGrid = root.querySelector("#submission-status-chips")!;
+    expect(chipsGrid).not.toBeNull();
+    const chipsReplaceSpy = vi.spyOn(chipsGrid, "replaceChildren");
+
+    // Equal-version SYNC_ROOM packets must NOT rebuild input player chips
+    for (let i = 0; i < 5; i += 1) {
+      capturedCallbacks!.onRoomSync({ ...inputV3 }, baseUpdatedAt + 2000 + i * 750);
+    }
+    expect(chipsReplaceSpy).toHaveBeenCalledTimes(0);
+
+    // Version bump MUST still patch input player chips
+    const inputV4 = makeSyncedRoom({
+      phase: "input",
+      round: 1,
+      roundToken: 1,
+      version: 4,
+      updatedAt: baseUpdatedAt + 3000,
+      submittedPlayerIds: ["p_other"],
+      roundRemainingMs: 29_000,
+      roundEndsAt: baseUpdatedAt + 32_000,
+    });
+    capturedCallbacks!.onRoomSync(inputV4, baseUpdatedAt + 3000);
+    expect(chipsReplaceSpy).toHaveBeenCalledTimes(1);
+
+    cleanup();
+  });
+
   it("opens accessible mid-game invite modal from #btn-room-invite with QR, copy, share, and Escape focus restore", async () => {
     vi.useFakeTimers();
     const writeTextMock = vi.fn(async () => undefined);
@@ -1174,8 +1474,8 @@ describe("Winner Name Insights Card", () => {
     expect(roomInviteBtn?.className).toContain("min-h-[44px]");
     expect(roomInviteBtn?.hidden).toBe(true);
 
-    // Enter a room via Solo Quick Play and advance into active Input round
-    root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")!.click();
+    // Enter a multiplayer host room with host playing + bots and advance into active Input round
+    root.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
     expect(roomInviteBtn?.hidden).toBe(false);
     expect(roomInviteBtn?.querySelector("svg")).not.toBeNull();
 
@@ -1183,6 +1483,8 @@ describe("Winner Name Insights Card", () => {
     expect(roomCode.length).toBeGreaterThanOrEqual(4);
     expect(roomInviteBtn?.getAttribute("aria-label")).toContain(roomCode);
 
+    root.querySelector<HTMLButtonElement>("#btn-toggle-host-plays")!.click();
+    root.querySelector<HTMLButtonElement>("#btn-add-3-bots")!.click();
     root.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
     vi.advanceTimersByTime(3200);
 
@@ -1775,5 +2077,218 @@ describe("Results Screen Post-Reveal Gating & Polish", () => {
     ).toBe(true);
 
     view.dispose();
+  });
+});
+
+describe("ARIA Field Error Association & Focus Management", () => {
+  let root: HTMLElement;
+
+  beforeEach(() => {
+    root = document.createElement("div");
+    document.body.appendChild(root);
+    window.history.replaceState({}, "", "/");
+  });
+
+  afterEach(() => {
+    root.remove();
+    vi.useRealTimers();
+    localStorage.clear();
+    sessionStorage.clear();
+  });
+
+  it("setFieldError toggles aria-invalid and merges/removes aria-describedby tokens safely", () => {
+    const input = document.createElement("input");
+    input.setAttribute("aria-describedby", "hint-a hint-b");
+
+    // Adding error preserves unrelated tokens and avoids duplicates
+    setFieldError(input, "err-banner", true);
+    expect(input.getAttribute("aria-invalid")).toBe("true");
+    expect(input.getAttribute("aria-describedby")).toBe("hint-a hint-b err-banner");
+
+    setFieldError(input, "err-banner", true);
+    expect(input.getAttribute("aria-describedby")).toBe("hint-a hint-b err-banner");
+
+    // Clearing error removes aria-invalid and only removes err-banner
+    setFieldError(input, "err-banner", false);
+    expect(input.getAttribute("aria-invalid")).toBeNull();
+    expect(input.getAttribute("aria-describedby")).toBe("hint-a hint-b");
+
+    // Removing the last token removes aria-describedby completely
+    const bareInput = document.createElement("input");
+    setFieldError(bareInput, "err-only", true);
+    expect(bareInput.getAttribute("aria-invalid")).toBe("true");
+    expect(bareInput.getAttribute("aria-describedby")).toBe("err-only");
+
+    setFieldError(bareInput, "err-only", false);
+    expect(bareInput.getAttribute("aria-invalid")).toBeNull();
+    expect(bareInput.getAttribute("aria-describedby")).toBeNull();
+
+    // Null/undefined inputs safely no-op
+    expect(() => setFieldError(null, "err-only", true)).not.toThrow();
+    expect(() => setFieldError(undefined, "err-only", false)).not.toThrow();
+  });
+
+  it("links #home-error-banner to #inp-room and #inp-nick on validation errors, manages focus, and clears on edit or valid join", () => {
+    const dispose = mountNamesisApp(root);
+
+    const roomInput = root.querySelector<HTMLInputElement>("#inp-room")!;
+    const nickInput = root.querySelector<HTMLInputElement>("#inp-nick")!;
+    const joinBtn = root.querySelector<HTMLButtonElement>("#btn-join-room")!;
+    const banner = root.querySelector<HTMLElement>("#home-error-banner")!;
+    const form = joinBtn.closest("form")!;
+
+    // 1. Invalid room code -> marks #inp-room, leaves #inp-nick clean, focuses #inp-room
+    joinBtn.focus();
+    roomInput.value = "A1";
+    nickInput.value = "יעל";
+    form.dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
+
+    expect(banner.hidden).toBe(false);
+    expect(roomInput.getAttribute("aria-invalid")).toBe("true");
+    expect(roomInput.getAttribute("aria-describedby")).toBe("home-error-banner");
+    expect(nickInput.getAttribute("aria-invalid")).toBeNull();
+    expect(nickInput.getAttribute("aria-describedby")).toBeNull();
+    expect(document.activeElement).toBe(roomInput);
+
+    // Editing #inp-room clears error banner and ARIA attributes
+    roomInput.value = "K7P2M";
+    roomInput.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(banner.hidden).toBe(true);
+    expect(banner.textContent).toBe("");
+    expect(roomInput.getAttribute("aria-invalid")).toBeNull();
+    expect(roomInput.getAttribute("aria-describedby")).toBeNull();
+
+    // 2. Invalid nickname -> marks #inp-nick, leaves #inp-room clean, focuses #inp-nick
+    joinBtn.focus();
+    nickInput.value = "א";
+    form.dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
+
+    expect(banner.hidden).toBe(false);
+    expect(nickInput.getAttribute("aria-invalid")).toBe("true");
+    expect(nickInput.getAttribute("aria-describedby")).toBe("home-error-banner");
+    expect(roomInput.getAttribute("aria-invalid")).toBeNull();
+    expect(roomInput.getAttribute("aria-describedby")).toBeNull();
+    expect(document.activeElement).toBe(nickInput);
+
+    // Editing #inp-nick clears error banner and ARIA attributes
+    nickInput.value = "יעל";
+    nickInput.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(banner.hidden).toBe(true);
+    expect(nickInput.getAttribute("aria-invalid")).toBeNull();
+    expect(nickInput.getAttribute("aria-describedby")).toBeNull();
+
+    // 3. Valid submit starts joining and keeps both inputs clean
+    form.dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
+    expect(banner.hidden).toBe(true);
+    expect(roomInput.getAttribute("aria-invalid")).toBeNull();
+    expect(roomInput.getAttribute("aria-describedby")).toBeNull();
+    expect(nickInput.getAttribute("aria-invalid")).toBeNull();
+    expect(nickInput.getAttribute("aria-describedby")).toBeNull();
+
+    dispose();
+  });
+
+  it("keeps #inp-room and #inp-nick clean on generic form/network errors and never focuses hidden #inp-room in deep-link mode", () => {
+    const homeView = createHomeScreen(
+      {
+        initialRoomCode: "K7P2M",
+        initialNickname: "",
+        isDeepLinked: true,
+        isJoining: false,
+        errorMessage: "",
+      },
+      {
+        onSoloQuickPlay: vi.fn(),
+        onCreateHostRoom: vi.fn(),
+        onJoinRoom: vi.fn(),
+        onClearDeepLink: vi.fn(),
+      },
+    );
+    root.appendChild(homeView.element);
+
+    const roomInput = root.querySelector<HTMLInputElement>("#inp-room")!;
+    const nickInput = root.querySelector<HTMLInputElement>("#inp-nick")!;
+    const joinBtn = root.querySelector<HTMLButtonElement>("#btn-join-room")!;
+    const banner = root.querySelector<HTMLElement>("#home-error-banner")!;
+
+    // Deep-linked room wrapper is hidden; room error must NOT move focus to hidden #inp-room
+    joinBtn.focus();
+    homeView.updateJoinStatus(false, "קוד חדר לא תקין", "room");
+    expect(banner.hidden).toBe(false);
+    expect(document.activeElement).not.toBe(roomInput);
+
+    // Nickname error marks and focuses visible #inp-nick and leaves #inp-room clean
+    homeView.updateJoinStatus(false, "הכינוי חייב להיות באורך 2 עד 18 תווים", "nick");
+    expect(nickInput.getAttribute("aria-invalid")).toBe("true");
+    expect(nickInput.getAttribute("aria-describedby")).toBe("home-error-banner");
+    expect(roomInput.getAttribute("aria-invalid")).toBeNull();
+    expect(roomInput.getAttribute("aria-describedby")).toBeNull();
+    expect(document.activeElement).toBe(nickInput);
+
+    // Generic form error (timeout / host rejection) announces via banner without marking inputs invalid
+    homeView.updateJoinStatus(false, "ההצטרפות לחדר נדחתה", "form");
+    expect(banner.hidden).toBe(false);
+    expect(banner.textContent).toBe("ההצטרפות לחדר נדחתה");
+    expect(roomInput.getAttribute("aria-invalid")).toBeNull();
+    expect(roomInput.getAttribute("aria-describedby")).toBeNull();
+    expect(nickInput.getAttribute("aria-invalid")).toBeNull();
+    expect(nickInput.getAttribute("aria-describedby")).toBeNull();
+  });
+
+  it("links #submit-error-msg to #inp-guess on validation errors, preserves unrelated tokens, returns focus, and clears on edit or valid submit", () => {
+    const onSubmitGuess = vi.fn();
+    const room = createRoomState("ARIA1", { hostPlays: true, roundDurationSec: 30 });
+    room.phase = "input";
+    room.roundRemainingMs = 30000;
+    room.players["p1"] = makePlayer({ id: "p1", nickname: "אני", isHost: true });
+
+    const inputView = createInputScreen(room, "host", "p1", {
+      onSubmitGuess,
+      onFinishRoundEarly: vi.fn(),
+      onKickPlayer: vi.fn(),
+    });
+    root.appendChild(inputView.element);
+
+    const guessInput = root.querySelector<HTMLInputElement>("#inp-guess")!;
+    const submitBtn = root.querySelector<HTMLButtonElement>("#btn-submit-guess")!;
+    const errorMsg = root.querySelector<HTMLElement>("#submit-error-msg")!;
+    const form = submitBtn.closest("form")!;
+
+    // Attach an unrelated describedby token to verify token preservation
+    guessInput.setAttribute("aria-describedby", "custom-helper");
+
+    // Submit invalid empty guess while focus is on submit button
+    submitBtn.focus();
+    guessInput.value = "   ";
+    form.dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
+
+    expect(onSubmitGuess).not.toHaveBeenCalled();
+    expect(errorMsg.hidden).toBe(false);
+    expect(guessInput.getAttribute("aria-invalid")).toBe("true");
+    expect(guessInput.getAttribute("aria-describedby")).toBe("custom-helper submit-error-msg");
+    expect(document.activeElement).toBe(guessInput);
+
+    // Editing #inp-guess clears error and removes only submit-error-msg without showing live hints
+    guessInput.value = "עת";
+    guessInput.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(errorMsg.hidden).toBe(true);
+    expect(errorMsg.textContent).toBe("");
+    expect(guessInput.getAttribute("aria-invalid")).toBeNull();
+    expect(guessInput.getAttribute("aria-describedby")).toBe("custom-helper");
+    expect(root.querySelector("#live-validation-pill")).toBeNull();
+
+    // Remove custom token and test full attribute removal on valid submit
+    guessInput.removeAttribute("aria-describedby");
+    guessInput.value = "David123";
+    form.dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
+    expect(guessInput.getAttribute("aria-invalid")).toBe("true");
+    expect(guessInput.getAttribute("aria-describedby")).toBe("submit-error-msg");
+
+    // Valid submit without intermediate input event also clears ARIA attributes cleanly
+    guessInput.value = "עתליה";
+    form.dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
+    expect(onSubmitGuess).toHaveBeenCalledWith("עתליה");
+    expect(guessInput.getAttribute("aria-invalid")).toBeNull();
+    expect(guessInput.getAttribute("aria-describedby")).toBeNull();
   });
 });

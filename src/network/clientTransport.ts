@@ -317,6 +317,8 @@ export function createClientTransport(
     stopHeartbeat();
     stopRelayPolling();
     closePeerResources();
+    lastSyncVersion = -1;
+    lastSyncUpdatedAt = -1;
 
     if (localTabMode || relayMode) {
       closeBroadcastChannel(false);
@@ -401,8 +403,8 @@ export function createClientTransport(
       case "SYNC_ROOM": {
         if (
           raw.room.code === roomCode &&
-          raw.room.version < lastSyncVersion &&
-          raw.room.updatedAt < lastSyncUpdatedAt
+          ((raw.room.version < lastSyncVersion && raw.room.updatedAt < lastSyncUpdatedAt) ||
+            (raw.room.version === lastSyncVersion && raw.room.updatedAt === lastSyncUpdatedAt))
         ) {
           return;
         }
@@ -601,6 +603,7 @@ export function createClientTransport(
         senderId: tabSenderId,
         clientToken: token,
         afterSeq: relayLastOutboxSeq,
+        ...(hasJoinedOnce && lastSyncVersion >= 0 ? { sinceVersion: lastSyncVersion } : {}),
       });
 
       if (disposed || kicked || leftIntentionally || !relayMode || targetCode !== roomCode) {
@@ -890,6 +893,8 @@ export function createClientTransport(
       relayMode = false;
       relayClientToken = null;
       hasJoinedOnce = false;
+      lastSyncVersion = -1;
+      lastSyncUpdatedAt = -1;
       setStatus("idle");
     },
 
