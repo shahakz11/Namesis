@@ -9,13 +9,21 @@
  */
 
 import { Bot, Crown, Loader2, LogIn, RotateCcw, Sparkles, Users, X } from "lucide";
-import { NAMES_DB_COUNT } from "@/data/namesDb";
-import { sanitizeRoomCode } from "@/types";
+import { NAMES_DB_COUNT } from "@/data/namesMeta";
+import { type RoundPhase, sanitizeRoomCode } from "@/types";
 import { el, formatNumber, icon, setFieldError } from "../dom";
 
 export interface ResumeSessionInfo {
   roomCode: string;
   nickname: string;
+}
+
+export interface ResumeHostSessionInfo {
+  roomCode: string;
+  phase: RoundPhase;
+  round: number;
+  roundsCount: number;
+  playerCount: number;
 }
 
 export interface HomeScreenCallbacks {
@@ -25,6 +33,8 @@ export interface HomeScreenCallbacks {
   onClearDeepLink: () => void;
   onResumeSession?: (roomCode: string, nickname: string) => void;
   onDismissResumeSession?: () => void;
+  onResumeHostSession?: () => void;
+  onDismissResumeHostSession?: () => void;
 }
 
 export type HomeJoinErrorField = "room" | "nick" | "form" | null;
@@ -37,6 +47,7 @@ export interface HomeScreenState {
   errorMessage: string;
   errorField?: HomeJoinErrorField;
   resumeSession?: ResumeSessionInfo | null;
+  resumeHostSession?: ResumeHostSessionInfo | null;
   dbCount?: number;
 }
 
@@ -330,6 +341,103 @@ export function createHomeScreen(
     }),
   );
 
+  // Resume Hosted Room Banner (shown when a valid saved host session exists and no ?room= deep-link is active)
+  let resumeHostBtn: HTMLButtonElement | null = null;
+  let resumeHostBanner: HTMLElement | null = null;
+  const activeHostResume =
+    !deepLinked && initial.resumeHostSession
+      ? {
+          ...initial.resumeHostSession,
+          roomCode: sanitizeRoomCode(initial.resumeHostSession.roomCode),
+        }
+      : null;
+
+  if (activeHostResume && activeHostResume.roomCode) {
+    const phaseLabel =
+      activeHostResume.phase === "lobby"
+        ? "בלובי"
+        : activeHostResume.phase === "results" || activeHostResume.phase === "reveal"
+          ? `תוצאות סיבוב ${activeHostResume.round} מתוך ${activeHostResume.roundsCount}`
+          : activeHostResume.phase === "podium"
+            ? "מסך הסיום"
+            : `סיבוב ${activeHostResume.round} מתוך ${activeHostResume.roundsCount}`;
+    const playersSuffix =
+      activeHostResume.playerCount > 0 ? ` • ${activeHostResume.playerCount} שחקנים` : "";
+
+    resumeHostBtn = el(
+      "button",
+      {
+        id: "btn-resume-host-session",
+        className:
+          "flex-1 min-h-[46px] rounded-2xl bg-emerald-400 hover:bg-emerald-300 disabled:opacity-60 text-slate-950 font-black text-sm sm:text-base px-4 inline-flex items-center justify-center gap-2 shadow-lg shadow-emerald-950/40 transition",
+        attrs: { type: "button" },
+        on: {
+          click: () => {
+            callbacks.onResumeHostSession?.();
+          },
+        },
+      },
+      icon(RotateCcw, "w-4 h-4 shrink-0"),
+      el("span", { text: "המשך אירוח החדר" }),
+    );
+
+    const dismissHostResumeBtn = el(
+      "button",
+      {
+        id: "btn-dismiss-resume-host",
+        className:
+          "min-h-[46px] min-w-[46px] px-3 rounded-2xl bg-slate-900/75 hover:bg-slate-800 border border-slate-700/80 text-slate-300 hover:text-white text-xs font-bold inline-flex items-center justify-center gap-1 transition shrink-0",
+        attrs: { type: "button", "aria-label": "סגירת הודעת המשך אירוח חדר" },
+        on: {
+          click: () => {
+            resumeHostBanner?.remove();
+            resumeHostBanner = null;
+            resumeHostBtn = null;
+            callbacks.onDismissResumeHostSession?.();
+          },
+        },
+      },
+      icon(X, "w-4 h-4 shrink-0"),
+      el("span", { text: "התעלם" }),
+    );
+
+    resumeHostBanner = el(
+      "section",
+      {
+        id: "resume-host-session-banner",
+        className:
+          "glass-card-highlight rounded-3xl p-4 sm:p-5 border border-emerald-400/50 bg-emerald-500/10 space-y-3",
+        attrs: { "aria-label": "המשך אירוח חדר פעיל" },
+      },
+      el(
+        "div",
+        { className: "flex items-start gap-2.5" },
+        el(
+          "span",
+          {
+            className:
+              "w-9 h-9 rounded-xl bg-emerald-400/20 border border-emerald-400/45 text-emerald-300 flex items-center justify-center shrink-0 mt-0.5",
+            attrs: { "aria-hidden": "true" },
+          },
+          icon(Crown, "w-4 h-4"),
+        ),
+        el(
+          "div",
+          { className: "min-w-0 flex-1 space-y-0.5" },
+          el("h2", {
+            className: "text-base font-black text-emerald-200",
+            text: "המשך אירוח חדר פעיל",
+          }),
+          el("p", {
+            className: "text-sm font-semibold text-slate-100 leading-relaxed break-words",
+            text: `חדר ${activeHostResume.roomCode} (${phaseLabel}${playersSuffix}) נשמר לאחר הרענון — לחצו כדי להמשיך ולאחד את השחקנים.`,
+          }),
+        ),
+      ),
+      el("div", { className: "flex items-center gap-2" }, resumeHostBtn, dismissHostResumeBtn),
+    );
+  }
+
   // Resume Active Game Banner (shown when returning to Home with a saved session and no ?room= deep-link)
   let resumeBtn: HTMLButtonElement | null = null;
   let resumeBanner: HTMLElement | null = null;
@@ -427,11 +535,12 @@ export function createHomeScreen(
   }
 
   const main = el(
-    "main",
+    "div",
     {
       className: "relative z-10 flex-1 w-full max-w-xl mx-auto px-4 pb-10 pt-2 flex flex-col gap-5",
     },
     hero,
+    resumeHostBanner,
     resumeBanner,
     deepLinked ? joinCard : startCard,
     deepLinked ? startCard : joinCard,
@@ -449,6 +558,9 @@ export function createHomeScreen(
 
     if (resumeBtn) {
       resumeBtn.disabled = isJoining;
+    }
+    if (resumeHostBtn) {
+      resumeHostBtn.disabled = isJoining;
     }
 
     errorBanner.textContent = errorMessage;

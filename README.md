@@ -58,9 +58,21 @@ npm run dev
 - **Staged `.ts` / `.tsx` files:** runs `npm run typecheck` (`tsc --noEmit`) and `vitest related --run --passWithNoTests` for tests affected by the staged files. If either check fails, the commit is aborted.
 - **Docs or asset-only commits** (no `.ts` / `.tsx` files staged): skips TypeScript compilation and Vitest so commits complete immediately.
 
-### Typecheck, Testing & Production Build
+### Linting, Formatting, Typecheck, Testing & Production Build
 
 ```bash
+# Run Biome linter across src/, netlify/, vite.config.ts, and CSS
+npm run lint
+
+# Auto-format files with Biome
+npm run format
+
+# Verify formatting without modifying files (CI parity)
+npm run format:check
+
+# Run unified Biome lint, format, and import-order checks
+npm run check
+
 # Run strict TypeScript typecheck
 npm run typecheck
 
