@@ -562,6 +562,15 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
     expect(root.textContent).not.toContain("סגנון אילוצים");
     expect(root.textContent).not.toContain("אילוצים:");
     expect(root.textContent).not.toContain("אפשרויות מתקדמות");
+
+    const copyCodeBtn = Array.from(root.querySelectorAll<HTMLButtonElement>("button")).find(
+      (btn) => btn.textContent?.trim() === "העתק",
+    );
+    expect(copyCodeBtn).toBeDefined();
+    expect(copyCodeBtn?.getAttribute("aria-label")).toBe("העתק קוד חדר");
+    expect(
+      copyCodeBtn?.getAttribute("aria-label")?.startsWith(copyCodeBtn.textContent?.trim() ?? ""),
+    ).toBe(true);
   });
 
   it("opens accessible How-to-Play and Exit modals with ARIA roles, Escape close, and focus restore", () => {
@@ -893,8 +902,19 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
     expect(root.querySelector<HTMLInputElement>("#inp-room")?.value).toBe("REJN1");
     expect(root.querySelector<HTMLInputElement>("#inp-nick")?.value).toBe("נועה");
 
+    // Dismiss button aria-label starts with its visible Hebrew label (WCAG 2.5.3 Label in Name)
+    const dismissResumeBtn = root.querySelector<HTMLButtonElement>("#btn-dismiss-resume");
+    expect(dismissResumeBtn).not.toBeNull();
+    expect(dismissResumeBtn?.textContent?.trim()).toBe("התעלם");
+    expect(dismissResumeBtn?.getAttribute("aria-label")).toBe("התעלם מחזרה למשחק");
+    expect(
+      dismissResumeBtn
+        ?.getAttribute("aria-label")
+        ?.startsWith(dismissResumeBtn.textContent?.trim() ?? ""),
+    ).toBe(true);
+
     // Dismissing removes banner and clears saved session
-    root.querySelector<HTMLButtonElement>("#btn-dismiss-resume")!.click();
+    dismissResumeBtn!.click();
     expect(root.querySelector("#resume-session-banner")).toBeNull();
     expect(loadPlayerSession()).toBeNull();
     dispose();
@@ -1747,8 +1767,16 @@ describe("Winner Name Insights Card", () => {
     expect(qrImg?.hidden).toBe(false);
     expect(qrImg?.src).toContain("data:image/png;base64,MOCK_QR");
 
-    // Copy room code action
-    dialog?.querySelector<HTMLButtonElement>("#btn-modal-copy-code")?.click();
+    // Copy room code action & label-in-name alignment
+    const modalCopyCodeBtn = dialog?.querySelector<HTMLButtonElement>("#btn-modal-copy-code");
+    expect(modalCopyCodeBtn?.textContent?.trim()).toBe("העתק");
+    expect(modalCopyCodeBtn?.getAttribute("aria-label")).toBe("העתק קוד חדר");
+    expect(
+      modalCopyCodeBtn
+        ?.getAttribute("aria-label")
+        ?.startsWith(modalCopyCodeBtn.textContent?.trim() ?? ""),
+    ).toBe(true);
+    modalCopyCodeBtn?.click();
     await Promise.resolve();
     expect(writeTextMock).toHaveBeenCalledWith(roomCode);
 
