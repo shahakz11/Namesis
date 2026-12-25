@@ -3,7 +3,7 @@
  * and non-repeating constraint selection across game modes.
  */
 
-import { UNISEX_NAMES } from "@/data/namesDb";
+import { UNISEX_NAMES } from "@/data/namesMeta";
 import type { ConstraintDefinition, ConstraintId, LiveInputValidation, RoomState } from "@/types";
 import {
   getFuzzyHebrewNameVariants,

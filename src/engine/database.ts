@@ -3,7 +3,7 @@
  * and strict-timeout `data.gov.il` fallback with session caching.
  */
 
-import { NAMES_DB } from "@/data/namesDb";
+import { getLoadedNamesDb, loadNamesDb } from "@/data/namesMeta";
 import type { LookupSource, NameLookupResult } from "@/types";
 import {
   getFuzzyHebrewNameVariants,
@@ -443,22 +443,22 @@ interface IndexedEntry {
 }
 
 /**
- * Creates a NameDatabase backed by `baseDb` (defaults to bundled `NAMES_DB`),
+ * Creates a NameDatabase backed by `baseDb` (defaults to the loaded bundled CBS dataset),
  * supporting custom overlays and live `data.gov.il` fallback with session caching.
  */
-export function createNameDatabase(
-  baseDb: Readonly<Record<string, number>> = NAMES_DB,
-): NameDatabase {
-  const isBundledBase = baseDb === NAMES_DB;
+export function createNameDatabase(baseDb?: Readonly<Record<string, number>>): NameDatabase {
+  const loadedBundledDb = getLoadedNamesDb();
+  const effectiveBase = baseDb ?? loadedBundledDb ?? {};
+  const isBundledBase = loadedBundledDb !== null && effectiveBase === loadedBundledDb;
   const baseEntries = isBundledBase ? null : new Map<string, IndexedEntry>();
   const customEntries = new Map<string, IndexedEntry>();
   const remoteEntries = new Map<string, IndexedEntry>();
   const remoteMissCache = new Set<string>();
 
   if (baseEntries) {
-    for (const rawKey of Object.keys(baseDb)) {
+    for (const rawKey of Object.keys(effectiveBase)) {
       if (!isSafeKey(rawKey)) continue;
-      const count = parsePositiveCount(baseDb[rawKey]);
+      const count = parsePositiveCount(effectiveBase[rawKey]);
       if (count === null) continue;
       const norm = normalizeHebrewName(rawKey);
       if (!norm) continue;
@@ -481,14 +481,14 @@ export function createNameDatabase(
     };
 
     // Precedence: local_db -> data_gov_il (session) -> custom_db (highest priority)
-    if (isBundledBase) {
+    if (isBundledBase && loadedBundledDb) {
       // Bundled NAMES_DB is frozen with pre-audited canonical keys and positive integer counts.
-      const bundledKeys = Object.keys(NAMES_DB);
+      const bundledKeys = Object.keys(loadedBundledDb);
       for (let i = 0; i < bundledKeys.length; i += 1) {
         const key = bundledKeys[i]!;
         exactIndex.set(key, {
           canonical: key,
-          count: NAMES_DB[key]!,
+          count: loadedBundledDb[key]!,
           source: "local_db",
         });
       }
@@ -706,4 +706,12 @@ export function createNameDatabase(
     getAllKeys,
     getCountForKey,
   };
+}
+
+/**
+ * Lazily loads the bundled CBS names dataset and creates a NameDatabase instance.
+ */
+export async function loadNameDatabase(): Promise<NameDatabase> {
+  const baseDb = await loadNamesDb();
+  return createNameDatabase(baseDb);
 }

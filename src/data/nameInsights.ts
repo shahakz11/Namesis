@@ -124,7 +124,7 @@ function getExactRow(
   raw: Record<string, PackedInsightRow>,
   key: string,
 ): PackedInsightRow | undefined {
-  return Object.prototype.hasOwnProperty.call(raw, key) ? raw[key] : undefined;
+  return Object.hasOwn(raw, key) ? raw[key] : undefined;
 }
 
 function getShardFuzzyIndex(shard: ShardEntry): ReadonlyMap<string, FuzzyHit> {
