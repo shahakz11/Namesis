@@ -115,7 +115,7 @@ export interface PeerLike {
   on(event: "error", cb: (err: PeerErrorLike) => void): unknown;
 }
 
-export type PeerFactory = (id?: string) => PeerLike;
+export type PeerFactory = (id?: string) => PeerLike | Promise<PeerLike>;
 
 export interface BroadcastChannelMessageEventLike {
   data: unknown;

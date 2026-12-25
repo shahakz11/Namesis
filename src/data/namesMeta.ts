@@ -1,7 +1,7 @@
 /**
- * Lightweight metadata and verified CBS unisex name set decoupled from the
- * 19,734-entry `namesDbData.json` dataset so Home screen and live constraint
- * checks never pull the full names database into the initial bundle.
+ * Lightweight CBS (למ"ס) metadata, verified unisex reference set, and lazy loader
+ * for `namesDbData.json` so Home screen and live constraint checks never pull the
+ * 19,734-entry dataset into the initial bundle.
  */
 
 export const UNISEX_NAMES: ReadonlySet<string> = new Set<string>([
@@ -350,3 +350,43 @@ export const NAMES_DB_META = Object.freeze({
   minCount: 5,
   maxCount: 130529,
 });
+let cachedNamesDb: Readonly<Record<string, number>> | null = null;
+let pendingNamesDb: Promise<Readonly<Record<string, number>>> | null = null;
+
+/**
+ * Registers an already-loaded bundled CBS names dataset (e.g. from `namesDb.ts`).
+ */
+export function registerLoadedNamesDb(data: Readonly<Record<string, number>>): void {
+  cachedNamesDb = data;
+}
+
+/**
+ * Returns the cached bundled CBS names dataset if it has already been loaded.
+ */
+export function getLoadedNamesDb(): Readonly<Record<string, number>> | null {
+  return cachedNamesDb;
+}
+
+/**
+ * Lazily loads `namesDbData.json` via dynamic `import()` so the 281 kB dataset
+ * stays in a separate async chunk outside the initial entry bundle.
+ */
+export async function loadNamesDb(): Promise<Readonly<Record<string, number>>> {
+  if (cachedNamesDb) {
+    return cachedNamesDb;
+  }
+  if (!pendingNamesDb) {
+    pendingNamesDb = import("./namesDbData.json")
+      .then((mod) => {
+        const raw = (mod.default ?? mod) as Record<string, number>;
+        const frozen = Object.freeze(raw);
+        cachedNamesDb = frozen;
+        return frozen;
+      })
+      .catch((err) => {
+        pendingNamesDb = null;
+        throw err;
+      });
+  }
+  return pendingNamesDb;
+}

@@ -29,6 +29,7 @@ export {
   parseCustomDbFile,
   createNameDatabase,
   loadDefaultNameDatabase,
+  loadNameDatabase,
   parseCsvLine,
   extractRecordCount,
   DATA_GOV_RESOURCE_ID,

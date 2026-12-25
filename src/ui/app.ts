@@ -11,12 +11,13 @@
 
 import { ArrowRight, HelpCircle, QrCode, Volume2, VolumeX } from "lucide";
 import { createSoundController } from "@/audio";
-import { NAMES_DB_COUNT } from "@/data/namesMeta";
+import { getLoadedNamesDb, NAMES_DB_COUNT } from "@/data/namesMeta";
 import {
   areAllActiveSubmitted,
   computeBotDelayMs,
   computeMostConsistent,
   createBotPlayer,
+  createNameDatabase,
   createRoomState,
   disambiguateNickname,
   generateRoomCode,
@@ -124,9 +125,21 @@ export function mountNamesisApp(root: HTMLElement): () => void {
 
   let db: NameDatabase | null = null;
   let dbLoadPromise: Promise<NameDatabase> | null = null;
-  const ensureHostDb = (): Promise<NameDatabase> => {
+  const getSyncDb = (): NameDatabase | null => {
     if (db) {
-      return Promise.resolve(db);
+      return db;
+    }
+    const loadedRaw = getLoadedNamesDb();
+    if (loadedRaw) {
+      db = createNameDatabase(loadedRaw, { preNormalized: true });
+      return db;
+    }
+    return null;
+  };
+  const ensureHostDb = (): Promise<NameDatabase> => {
+    const syncDb = getSyncDb();
+    if (syncDb) {
+      return Promise.resolve(syncDb);
     }
     if (!dbLoadPromise) {
       dbLoadPromise = loadDefaultNameDatabase()
@@ -669,6 +682,9 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     broadcastHostRoom();
     syncScreenView();
     startSyncedPhaseTimer("countdown", countdownMs, countdownMs, token);
+    void ensureHostDb().catch(() => {
+      // Retry lazily on bot selection or round scoring if preload fails
+    });
   };
 
   const areAllActiveHumansSubmitted = (targetRoom: RoomState): boolean => {
@@ -752,8 +768,9 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       }
     };
 
-    if (db) {
-      scheduleWithDb(db);
+    const syncDb = getSyncDb();
+    if (syncDb) {
+      scheduleWithDb(syncDb);
       return;
     }
 
@@ -824,7 +841,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   };
 
   const flushPendingBotGuesses = (
-    activeDb: NameDatabase | null = db,
+    activeDb?: NameDatabase | null,
     allowDuringFinalizing = false,
   ): void => {
     if (!room || role !== "host") return;
@@ -837,6 +854,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     );
     if (activePendingBots.length === 0) return;
 
+    const resolvedDb = activeDb ?? getSyncDb();
     const alreadyPicked = new Set<string>(Object.values(roundSubs).map((s) => s.normalizedName));
     const now = Date.now();
 
@@ -847,11 +865,11 @@ export function mountNamesisApp(root: HTMLElement): () => void {
           : undefined;
       const guess =
         preselected ??
-        (activeDb
+        (resolvedDb
           ? pickBotGuess(
               room.constraint,
               bot.botDifficulty ?? room.settings.botDifficulty,
-              activeDb,
+              resolvedDb,
               alreadyPicked,
             )
           : undefined);
@@ -1031,7 +1049,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
 
     let results: RoundResult[] = [];
     try {
-      const activeDb = db ?? (await ensureHostDb());
+      const activeDb = await ensureHostDb();
       if (
         disposed ||
         !room ||

@@ -3,6 +3,7 @@
  * and strict-timeout `data.gov.il` fallback with session caching.
  */
 
+import { getLoadedNamesDb, loadNamesDb } from "@/data/namesMeta";
 import type { LookupSource, NameLookupResult } from "@/types";
 import { isValidHebrewName, normalizeHebrewName, unifyFinalLetters } from "./normalize";
 
@@ -455,23 +456,28 @@ export interface CreateNameDatabaseOptions {
 }
 
 /**
- * Creates a NameDatabase backed by `baseDb` (synchronous for custom inputs and tests),
- * supporting custom overlays and live `data.gov.il` fallback with session caching.
+ * Creates a NameDatabase backed by `baseDb` (defaults to the loaded bundled CBS dataset
+ * when available, otherwise `{}`), supporting custom overlays and live `data.gov.il` fallback
+ * with session caching.
  */
 export function createNameDatabase(
-  baseDb: Readonly<Record<string, number>> = {},
+  baseDb?: Readonly<Record<string, number>>,
   options?: CreateNameDatabaseOptions,
 ): NameDatabase {
-  const isPreNormalizedBase = Boolean(options?.preNormalized);
+  const loadedBundledDb = getLoadedNamesDb();
+  const effectiveBase = baseDb ?? loadedBundledDb ?? {};
+  const isPreNormalizedBase =
+    Boolean(options?.preNormalized) ||
+    (loadedBundledDb !== null && effectiveBase === loadedBundledDb);
   const baseEntries = isPreNormalizedBase ? null : new Map<string, IndexedEntry>();
   const customEntries = new Map<string, IndexedEntry>();
   const remoteEntries = new Map<string, IndexedEntry>();
   const remoteMissCache = new Set<string>();
 
   if (baseEntries) {
-    for (const rawKey of Object.keys(baseDb)) {
+    for (const rawKey of Object.keys(effectiveBase)) {
       if (!isSafeKey(rawKey)) continue;
-      const count = parsePositiveCount(baseDb[rawKey]);
+      const count = parsePositiveCount(effectiveBase[rawKey]);
       if (count === null) continue;
       const norm = normalizeHebrewName(rawKey);
       if (!norm) continue;
@@ -496,12 +502,12 @@ export function createNameDatabase(
     // Precedence: local_db -> data_gov_il (session) -> custom_db (highest priority)
     if (isPreNormalizedBase) {
       // Pre-audited bundled dataset with canonical keys and positive integer counts.
-      const bundledKeys = Object.keys(baseDb);
+      const bundledKeys = Object.keys(effectiveBase);
       for (let i = 0; i < bundledKeys.length; i += 1) {
         const key = bundledKeys[i]!;
         exactIndex.set(key, {
           canonical: key,
-          count: baseDb[key]!,
+          count: effectiveBase[key]!,
           source: "local_db",
         });
       }
@@ -783,11 +789,6 @@ type DefaultNamesDbLoader = () => Promise<Readonly<Record<string, number>>>;
 let defaultDbPromise: Promise<NameDatabase> | null = null;
 let customDefaultDbLoader: DefaultNamesDbLoader | null = null;
 
-async function importBundledNamesDb(): Promise<Readonly<Record<string, number>>> {
-  const mod = await import("@/data/namesDbData.json");
-  return (mod.default ?? mod) as Readonly<Record<string, number>>;
-}
-
 /**
  * Lazily loads the bundled 19,734-name CBS dataset via dynamic `import()` and caches
  * the resulting `NameDatabase` instance across host sessions.
@@ -797,7 +798,7 @@ async function importBundledNamesDb(): Promise<Readonly<Record<string, number>>>
  */
 export function loadDefaultNameDatabase(): Promise<NameDatabase> {
   if (!defaultDbPromise) {
-    const loader = customDefaultDbLoader ?? importBundledNamesDb;
+    const loader = customDefaultDbLoader ?? loadNamesDb;
     defaultDbPromise = loader()
       .then((raw) => createNameDatabase(raw, { preNormalized: true }))
       .catch((err) => {
@@ -806,6 +807,14 @@ export function loadDefaultNameDatabase(): Promise<NameDatabase> {
       });
   }
   return defaultDbPromise;
+}
+
+/**
+ * Lazily loads the bundled CBS names dataset and creates a fresh NameDatabase instance.
+ */
+export async function loadNameDatabase(): Promise<NameDatabase> {
+  const baseDb = await loadNamesDb();
+  return createNameDatabase(baseDb, { preNormalized: true });
 }
 
 /**

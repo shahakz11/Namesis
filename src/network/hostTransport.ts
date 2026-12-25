@@ -1371,40 +1371,40 @@ export function createHostTransport(
     }
 
     const peerId = peerIdForRoom(currentCode);
+    const initSeq = ++peerInitSeq;
 
-    if (customPeerFactory) {
-      let peer: PeerLike;
-      try {
-        peer = customPeerFactory(peerId);
-      } catch {
-        if (!relayActive) {
-          setStatus("offline");
-        }
-        return;
+    let peerOrPromise: PeerLike | Promise<PeerLike>;
+    try {
+      peerOrPromise = customPeerFactory ? customPeerFactory(peerId) : createDefaultPeer(peerId);
+    } catch {
+      if (!relayActive) {
+        setStatus("offline");
       }
-      attachPeerListeners(peer);
       return;
     }
 
-    const initSeq = ++peerInitSeq;
-    void createDefaultPeer(peerId)
-      .then((peer) => {
-        if (disposed || initSeq !== peerInitSeq) {
-          try {
-            peer.destroy();
-          } catch {
-            // Ignore destroy errors on stale peer
+    if (peerOrPromise instanceof Promise) {
+      void peerOrPromise
+        .then((peer) => {
+          if (disposed || initSeq !== peerInitSeq) {
+            try {
+              peer.destroy();
+            } catch {
+              // Ignore destroy errors on stale peer
+            }
+            return;
           }
-          return;
-        }
-        attachPeerListeners(peer);
-      })
-      .catch(() => {
-        if (disposed || initSeq !== peerInitSeq) return;
-        if (!relayActive) {
-          setStatus("offline");
-        }
-      });
+          attachPeerListeners(peer);
+        })
+        .catch(() => {
+          if (disposed || initSeq !== peerInitSeq) return;
+          if (!relayActive) {
+            setStatus("offline");
+          }
+        });
+    } else {
+      attachPeerListeners(peerOrPromise);
+    }
   }
 
   function closeAllConnections(): void {

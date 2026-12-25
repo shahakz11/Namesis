@@ -687,37 +687,38 @@ export function createClientTransport(
 
     armConnectTimeout();
 
-    if (customPeerFactory) {
-      let peer: PeerLike;
-      try {
-        peer = customPeerFactory();
-      } catch {
-        connectTimer = clearTimer(connectTimer);
-        handleUnexpectedDisconnect();
-        return;
-      }
-      attachPeerListeners(peer, useRejoin);
+    const initSeq = ++peerInitSeq;
+
+    let peerOrPromise: PeerLike | Promise<PeerLike>;
+    try {
+      peerOrPromise = customPeerFactory ? customPeerFactory() : createDefaultPeer();
+    } catch {
+      connectTimer = clearTimer(connectTimer);
+      handleUnexpectedDisconnect();
       return;
     }
 
-    const initSeq = ++peerInitSeq;
-    void createDefaultPeer()
-      .then((peer) => {
-        if (disposed || kicked || leftIntentionally || initSeq !== peerInitSeq) {
-          try {
-            peer.destroy();
-          } catch {
-            // Ignore destroy errors on stale peer
+    if (peerOrPromise instanceof Promise) {
+      void peerOrPromise
+        .then((peer) => {
+          if (disposed || kicked || leftIntentionally || initSeq !== peerInitSeq) {
+            try {
+              peer.destroy();
+            } catch {
+              // Ignore destroy errors on stale peer
+            }
+            return;
           }
-          return;
-        }
-        attachPeerListeners(peer, useRejoin);
-      })
-      .catch(() => {
-        if (disposed || kicked || leftIntentionally || initSeq !== peerInitSeq) return;
-        connectTimer = clearTimer(connectTimer);
-        handleUnexpectedDisconnect();
-      });
+          attachPeerListeners(peer, useRejoin);
+        })
+        .catch(() => {
+          if (disposed || kicked || leftIntentionally || initSeq !== peerInitSeq) return;
+          connectTimer = clearTimer(connectTimer);
+          handleUnexpectedDisconnect();
+        });
+    } else {
+      attachPeerListeners(peerOrPromise, useRejoin);
+    }
   }
 
   function recordRelayPollFailure(): void {

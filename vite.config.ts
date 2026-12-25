@@ -155,7 +155,7 @@ export default defineConfig({
     rollupOptions: {
       output: {
         manualChunks(id) {
-          if (id.includes("src/data/namesDbData.json") || id.includes("src/data/namesDb.ts")) {
+          if (id.includes("src/data/namesDbData") || id.endsWith("/src/data/namesDb.ts")) {
             return "names-db";
           }
           if (id.includes("node_modules/peerjs")) {
@@ -179,6 +179,7 @@ export default defineConfig({
     environment: "jsdom",
     globals: true,
     testTimeout: 15000,
+    setupFiles: ["./src/data/namesDb.ts"],
     include: ["src/**/*.test.ts", "tests/**/*.test.ts", "netlify/**/*.test.ts"],
   },
 });
