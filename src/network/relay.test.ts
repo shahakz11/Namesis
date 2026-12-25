@@ -349,7 +349,7 @@ describe("Netlify HTTPS Relay (/api/room)", () => {
     expect(lastRoom.submissions[1]?.["p_bob"]).toBeUndefined();
 
     // Client submits guess -> host receives it via relay
-    expect(client.submitGuess(1, "אחיתופל")).toBe(true);
+    expect(await client.submitGuess(1, "אחיתופל")).toBe(true);
     await vi.advanceTimersByTimeAsync(250);
     await flushAsync();
     expect(onClientSubmit).toHaveBeenCalledWith("p_alice", 1, "אחיתופל");
@@ -537,7 +537,7 @@ describe("Netlify HTTPS Relay (/api/room)", () => {
     expect(onClientJoin2).toHaveBeenCalledWith("p_alice", "אליס", true);
 
     // Client can now submit guesses to the resumed host
-    expect(client.submitGuess(1, "עתליה")).toBe(true);
+    expect(await client.submitGuess(1, "עתליה")).toBe(true);
     await vi.advanceTimersByTimeAsync(250);
     await flushAsync();
     expect(onClientSubmit2).toHaveBeenCalledWith("p_alice", 1, "עתליה");
@@ -2287,6 +2287,509 @@ describe("Netlify HTTPS Relay (/api/room)", () => {
     host3.dispose();
     host2.dispose();
     host1.dispose();
+  });
+
+  it("runs bounded exponential-backoff reconnects in relay mode, supports manual reconnect(), and treats 404 ROOM_NOT_FOUND as terminal room_closed", async () => {
+    const baseRelayFetch = makeRelayFetch();
+    let failNetwork = false;
+    const flakyRelayFetch: FetchLike = async (url, init) => {
+      if (failNetwork) {
+        throw new Error("Simulated offline network");
+      }
+      return baseRelayFetch(url, init);
+    };
+
+    const host = createHostTransport(
+      {
+        onPeerStatusChange: vi.fn(),
+        onClientJoin: (_id, nick) => ({
+          accepted: true,
+          assignedNickname: nick || "אליס",
+          room: sanitizeRoomForPeer(makeRoom("RLY77"), _id),
+        }),
+        onClientSubmit: vi.fn(),
+        onClientLeave: vi.fn(),
+        onPeerDisconnected: vi.fn(),
+      },
+      {
+        peerFactory: () => {
+          throw new Error("PeerJS should not be used");
+        },
+        broadcastChannelFactory: () => null,
+        relayFetch: baseRelayFetch,
+        relayPollIntervalMs: 100,
+      },
+    );
+
+    host.start("RLY77");
+    await flushAsync();
+
+    const reconnectStates: Array<{
+      state: string;
+      attempt: number;
+      maxAttempts: number;
+      reason: string | null;
+    }> = [];
+    const onHostDisconnected = vi.fn();
+
+    const client = createClientTransport(
+      {
+        onStatusChange: vi.fn(),
+        onReconnectStateChange: (s) => reconnectStates.push({ ...s }),
+        onRoomSync: vi.fn(),
+        onJoinAck: vi.fn(),
+        onKicked: vi.fn(),
+        onError: vi.fn(),
+        onHostDisconnected,
+      },
+      {
+        peerFactory: () => {
+          throw new Error("PeerJS should not be used during relay reconnect");
+        },
+        broadcastChannelFactory: () => null,
+        relayFetch: flakyRelayFetch,
+        relayPollIntervalMs: 100,
+        reconnectBaseDelayMs: 200,
+        maxReconnectAttempts: 2,
+      },
+    );
+
+    client.connect("RLY77", "p_alice", "אליס");
+    await flushAsync();
+    await vi.advanceTimersByTimeAsync(150);
+    await flushAsync();
+    await vi.advanceTimersByTimeAsync(150);
+    await flushAsync();
+
+    expect(client.status).toBe("ready");
+    expect(client.reconnectState).toEqual({
+      state: "idle",
+      attempt: 0,
+      maxAttempts: 2,
+      reason: null,
+    });
+
+    // Drop network -> 5 consecutive poll errors trigger bounded backoff retries (attempt 1: 200ms, attempt 2: 400ms) -> terminal offline
+    failNetwork = true;
+    for (let i = 0; i < 6; i += 1) {
+      await vi.advanceTimersByTimeAsync(110);
+      await flushAsync();
+    }
+
+    expect(client.status).toBe("reconnecting");
+    expect(client.reconnectState).toEqual({
+      state: "reconnecting",
+      attempt: 1,
+      maxAttempts: 2,
+      reason: null,
+    });
+    expect(onHostDisconnected).not.toHaveBeenCalled();
+
+    // Advance past attempt 1 (200ms) -> fails -> schedules attempt 2 (400ms)
+    await vi.advanceTimersByTimeAsync(210);
+    await flushAsync();
+    expect(client.status).toBe("reconnecting");
+    expect(client.reconnectState).toEqual({
+      state: "reconnecting",
+      attempt: 2,
+      maxAttempts: 2,
+      reason: null,
+    });
+
+    // Advance past attempt 2 (400ms) -> exhausts retries -> offline (connection_lost)
+    await vi.advanceTimersByTimeAsync(410);
+    await flushAsync();
+    expect(client.status).toBe("offline");
+    expect(client.reconnectState).toEqual({
+      state: "offline",
+      attempt: 2,
+      maxAttempts: 2,
+      reason: "connection_lost",
+    });
+    expect(onHostDisconnected).toHaveBeenCalledTimes(1);
+
+    // Restore network and call manual reconnect() -> transitions back to reconnecting (attempt 1) -> ready
+    failNetwork = false;
+    expect(client.reconnect()).toBe(true);
+    expect(client.status).toBe("reconnecting");
+    expect(client.reconnectState).toEqual({
+      state: "reconnecting",
+      attempt: 1,
+      maxAttempts: 2,
+      reason: null,
+    });
+
+    await flushAsync();
+    await vi.advanceTimersByTimeAsync(150);
+    await flushAsync();
+    await vi.advanceTimersByTimeAsync(150);
+    await flushAsync();
+
+    expect(client.status).toBe("ready");
+    expect(client.reconnectState).toEqual({
+      state: "idle",
+      attempt: 0,
+      maxAttempts: 2,
+      reason: null,
+    });
+
+    // Closing host room -> relay returns 404 ROOM_NOT_FOUND -> immediately enters terminal offline (room_closed) without retries
+    host.dispose();
+    await flushAsync();
+    await vi.advanceTimersByTimeAsync(150);
+    await flushAsync();
+
+    expect(client.status).toBe("offline");
+    expect(client.reconnectState).toEqual({
+      state: "offline",
+      attempt: 0,
+      maxAttempts: 2,
+      reason: "room_closed",
+    });
+    expect(onHostDisconnected).toHaveBeenCalledTimes(2);
+    expect(reconnectStates.some((s) => s.state === "reconnecting" && s.attempt === 1)).toBe(true);
+    expect(reconnectStates.some((s) => s.state === "offline" && s.reason === "room_closed")).toBe(
+      true,
+    );
+
+    client.dispose();
+  });
+
+  it("awaits relayPost in submitGuess and returns false on network error, 500, or 404 ROOM_NOT_FOUND", async () => {
+    const baseRelayFetch = makeRelayFetch();
+    let mode: "ok" | "network_fail" | "server_500" | "room_404" = "ok";
+    const controlledFetch: FetchLike = async (url, init) => {
+      const body = typeof init?.body === "string" ? JSON.parse(init.body) : {};
+      if (body.action === "client_send" && body.payload?.type === "SUBMIT_GUESS") {
+        if (mode === "network_fail") {
+          throw new Error("Network dropped");
+        }
+        if (mode === "server_500") {
+          return new Response(JSON.stringify({ ok: false, error: "INTERNAL" }), { status: 500 });
+        }
+        if (mode === "room_404") {
+          return new Response(JSON.stringify({ ok: false, error: "ROOM_NOT_FOUND" }), {
+            status: 404,
+          });
+        }
+      }
+      return baseRelayFetch(url, init);
+    };
+
+    const host = createHostTransport(
+      {
+        onPeerStatusChange: vi.fn(),
+        onClientJoin: (_id, nick) => ({
+          accepted: true,
+          assignedNickname: nick || "אליס",
+          room: sanitizeRoomForPeer(makeRoom("SUB88"), _id),
+        }),
+        onClientSubmit: vi.fn(),
+        onClientLeave: vi.fn(),
+        onPeerDisconnected: vi.fn(),
+      },
+      {
+        peerFactory: () => {
+          throw new Error("PeerJS should not be used");
+        },
+        broadcastChannelFactory: () => null,
+        relayFetch: baseRelayFetch,
+        relayPollIntervalMs: 100,
+      },
+    );
+
+    host.start("SUB88");
+    await flushAsync();
+
+    const onHostDisconnected = vi.fn();
+    const client = createClientTransport(
+      {
+        onStatusChange: vi.fn(),
+        onRoomSync: vi.fn(),
+        onJoinAck: vi.fn(),
+        onKicked: vi.fn(),
+        onError: vi.fn(),
+        onHostDisconnected,
+      },
+      {
+        peerFactory: () => {
+          throw new Error("PeerJS should not be used");
+        },
+        broadcastChannelFactory: () => null,
+        relayFetch: controlledFetch,
+        relayPollIntervalMs: 100,
+      },
+    );
+
+    client.connect("SUB88", "p_alice", "אליס");
+    await flushAsync();
+    await vi.advanceTimersByTimeAsync(150);
+    await flushAsync();
+    await vi.advanceTimersByTimeAsync(150);
+    await flushAsync();
+    expect(client.status).toBe("ready");
+
+    mode = "network_fail";
+    expect(await client.submitGuess(1, "עתליה")).toBe(false);
+
+    mode = "server_500";
+    expect(await client.submitGuess(1, "עתליה")).toBe(false);
+
+    mode = "ok";
+    expect(await client.submitGuess(1, "עתליה")).toBe(true);
+
+    mode = "room_404";
+    expect(await client.submitGuess(1, "עתליה")).toBe(false);
+    expect(client.status).toBe("offline");
+    expect(client.reconnectState.reason).toBe("room_closed");
+    expect(onHostDisconnected).toHaveBeenCalledTimes(1);
+
+    client.dispose();
+    host.dispose();
+  });
+
+  it("skips host_broadcast and backs off host_poll to idle interval when 0 relay players exist, then sends immediate snapshot and resumes 750ms polling on first join", async () => {
+    const actions: Array<{ action: string; version?: number }> = [];
+    const baseFetch = makeRelayFetch();
+    const spyingFetch: FetchLike = async (input, init) => {
+      if (typeof init?.body === "string") {
+        const parsed = JSON.parse(init.body) as Record<string, unknown>;
+        const baseRoom = parsed["baseRoom"] as { version?: number } | undefined;
+        actions.push({
+          action: String(parsed["action"]),
+          version: baseRoom?.version,
+        });
+      }
+      return baseFetch(input, init);
+    };
+
+    const host = createHostTransport(
+      {
+        onPeerStatusChange: vi.fn(),
+        onClientJoin: (_id, nick) => ({ accepted: true, assignedNickname: nick }),
+        onClientSubmit: vi.fn(),
+        onClientLeave: vi.fn(),
+        onPeerDisconnected: vi.fn(),
+      },
+      {
+        peerFactory: () => {
+          throw new Error("PeerJS blocked");
+        },
+        broadcastChannelFactory: () => null,
+        relayFetch: spyingFetch,
+        // Use production defaults: 750ms active, 3000ms idle
+      },
+    );
+
+    host.start("IDLE1");
+    await flushAsync();
+    expect(host.status).toBe("ready");
+
+    // Multiple broadcasts with 0 relay players must emit 0 host_broadcast POSTs
+    const roomV1 = makeRoom("IDLE1");
+    roomV1.players = {};
+    roomV1.version = 1;
+    const roomV2 = makeRoom("IDLE1");
+    roomV2.players = {};
+    roomV2.version = 2;
+    host.broadcast(roomV1, sanitizeRoomForPeer);
+    host.broadcast(roomV2, sanitizeRoomForPeer);
+    await flushAsync();
+
+    expect(actions.filter((a) => a.action === "host_broadcast")).toHaveLength(0);
+
+    // Clear initial open + initial poll, then advance 6000ms -> should poll only twice at 3000ms idle interval
+    actions.length = 0;
+    await vi.advanceTimersByTimeAsync(6000);
+    await flushAsync();
+    const idlePolls = actions.filter((a) => a.action === "host_poll");
+    expect(idlePolls).toHaveLength(2);
+    expect(actions.filter((a) => a.action === "host_broadcast")).toHaveLength(0);
+
+    // First relay player joins
+    const joinRes = await baseFetch("/api/room", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "client_send",
+        code: "IDLE1",
+        senderId: "sender_alice",
+        payload: { type: "JOIN", playerId: "p_alice", nickname: "אליס" },
+      }),
+    });
+    const aliceToken = ((await joinRes.json()) as { clientToken: string }).clientToken;
+
+    // Advance one idle interval (3000ms) so host picks up JOIN, plus 50ms for any CAS retry jitter
+    actions.length = 0;
+    await vi.advanceTimersByTimeAsync(3000);
+    await flushAsync();
+    await vi.advanceTimersByTimeAsync(50);
+    await flushAsync();
+
+    // First relay join must immediately publish the latest snapshot (version 2)
+    const immediateBroadcasts = actions.filter((a) => a.action === "host_broadcast");
+    expect(immediateBroadcasts).toHaveLength(1);
+    expect(immediateBroadcasts[0]?.version).toBe(2);
+
+    // Verify Alice can immediately poll the snapshot
+    const alicePollRes = await baseFetch("/api/room", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "client_poll",
+        code: "IDLE1",
+        senderId: "sender_alice",
+        clientToken: aliceToken,
+        afterSeq: 0,
+      }),
+    });
+    const alicePollData = (await alicePollRes.json()) as {
+      roomSync: { room: { version: number } } | null;
+    };
+    expect(alicePollData.roomSync?.room.version).toBe(2);
+
+    // With 1 active relay player, polling resumes 750ms interval (4 polls in 3000ms)
+    actions.length = 0;
+    await vi.advanceTimersByTimeAsync(3000);
+    await flushAsync();
+    expect(actions.filter((a) => a.action === "host_poll")).toHaveLength(4);
+
+    // Kick the only relay player -> backs off to 3000ms idle interval and skips broadcasts again
+    host.kickPeer("p_alice", "done");
+    await flushAsync();
+
+    actions.length = 0;
+    const roomV3 = makeRoom("IDLE1");
+    roomV3.version = 3;
+    host.broadcast(roomV3, sanitizeRoomForPeer);
+    await vi.advanceTimersByTimeAsync(6000);
+    await flushAsync();
+
+    expect(actions.filter((a) => a.action === "host_broadcast")).toHaveLength(0);
+    expect(actions.filter((a) => a.action === "host_poll")).toHaveLength(2);
+
+    host.dispose();
+  });
+
+  it("coalesces synchronous back-to-back host.broadcast calls into single-flight POSTs and stores the highest room.version", async () => {
+    const baseFetch = makeRelayFetch();
+    let inFlightBroadcasts = 0;
+    let maxInFlightBroadcasts = 0;
+    const sentBroadcastVersions: number[] = [];
+    const pendingBroadcastGates: Array<() => void> = [];
+
+    const gatedFetch: FetchLike = async (input, init) => {
+      if (typeof init?.body === "string") {
+        const parsed = JSON.parse(init.body) as Record<string, unknown>;
+        if (parsed["action"] === "host_broadcast") {
+          inFlightBroadcasts += 1;
+          maxInFlightBroadcasts = Math.max(maxInFlightBroadcasts, inFlightBroadcasts);
+          const baseRoom = parsed["baseRoom"] as { version?: number } | undefined;
+          if (typeof baseRoom?.version === "number") {
+            sentBroadcastVersions.push(baseRoom.version);
+          }
+          await new Promise<void>((resolve) => {
+            pendingBroadcastGates.push(resolve);
+          });
+          try {
+            return await baseFetch(input, init);
+          } finally {
+            inFlightBroadcasts -= 1;
+          }
+        }
+      }
+      return baseFetch(input, init);
+    };
+
+    const host = createHostTransport(
+      {
+        onPeerStatusChange: vi.fn(),
+        onClientJoin: (_id, nick) => ({ accepted: true, assignedNickname: nick }),
+        onClientSubmit: vi.fn(),
+        onClientLeave: vi.fn(),
+        onPeerDisconnected: vi.fn(),
+      },
+      {
+        peerFactory: () => {
+          throw new Error("PeerJS blocked");
+        },
+        broadcastChannelFactory: () => null,
+        relayFetch: gatedFetch,
+        relayPollIntervalMs: 200,
+      },
+    );
+
+    host.start("COAL1");
+    await flushAsync();
+
+    const joinRes = await baseFetch("/api/room", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "client_send",
+        code: "COAL1",
+        senderId: "sender_alice",
+        payload: { type: "JOIN", playerId: "p_alice", nickname: "אליס" },
+      }),
+    });
+    const aliceToken = ((await joinRes.json()) as { clientToken: string }).clientToken;
+
+    await vi.advanceTimersByTimeAsync(250);
+    await flushAsync();
+
+    // Fire three synchronous back-to-back broadcasts while POST #1 is still in flight
+    const roomV10 = makeRoom("COAL1");
+    roomV10.version = 10;
+    const roomV11 = makeRoom("COAL1");
+    roomV11.version = 11;
+    const roomV12 = makeRoom("COAL1");
+    roomV12.version = 12;
+
+    host.broadcast(roomV10, sanitizeRoomForPeer);
+    host.broadcast(roomV11, sanitizeRoomForPeer);
+    host.broadcast(roomV12, sanitizeRoomForPeer);
+    await flushAsync();
+
+    // Only 1 host_broadcast POST may be in flight at any time
+    expect(maxInFlightBroadcasts).toBe(1);
+    expect(inFlightBroadcasts).toBe(1);
+    expect(pendingBroadcastGates).toHaveLength(1);
+    expect(sentBroadcastVersions).toEqual([10]);
+
+    // Release POST #1 -> queued v11 was coalesced into v12, so POST #2 sends v12
+    pendingBroadcastGates.shift()!();
+    await flushAsync();
+
+    expect(maxInFlightBroadcasts).toBe(1);
+    expect(inFlightBroadcasts).toBe(1);
+    expect(pendingBroadcastGates).toHaveLength(1);
+    expect(sentBroadcastVersions).toEqual([10, 12]);
+
+    // Release POST #2 -> queue drains cleanly
+    pendingBroadcastGates.shift()!();
+    await flushAsync();
+
+    expect(inFlightBroadcasts).toBe(0);
+    expect(maxInFlightBroadcasts).toBe(1);
+
+    // Server stored the highest version (12)
+    const pollRes = await baseFetch("/api/room", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "client_poll",
+        code: "COAL1",
+        senderId: "sender_alice",
+        clientToken: aliceToken,
+        afterSeq: 0,
+      }),
+    });
+    const pollData = (await pollRes.json()) as {
+      roomSync: { room: { version: number } } | null;
+    };
+    expect(pollData.roomSync?.room.version).toBe(12);
+
+    host.dispose();
   });
 
   it("rate-limits burst host_open room creation per IP with 429 RATE_LIMITED and Retry-After", async () => {

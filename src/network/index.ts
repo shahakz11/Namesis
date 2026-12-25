@@ -8,10 +8,12 @@
 export const NETWORK_MODULE_READY = true;
 
 export {
+  type ClientReconnectState,
   type ClientTransport,
   type ClientTransportCallbacks,
   type ClientTransportOptions,
   createClientTransport,
+  type ReconnectTerminalReason,
 } from "./clientTransport";
 export {
   createHostTransport,
