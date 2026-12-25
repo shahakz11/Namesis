@@ -1,0 +1,118 @@
+name: Lint
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  typecheck:
+    name: TypeScript Typecheck
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run TypeScript typecheck
+        run: npm run typecheck
+
+  lint-and-format:
+    name: Lint & Format (Biome)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run Biome lint
+        run: npm run lint
+
+      - name: Check formatting
+        run: npm run format:check
+
+  workflow-lint:
+    name: Workflow Lint (actionlint)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install and run actionlint
+        env:
+          ACTIONLINT_VERSION: "1.7.7"
+        run: |
+          curl -fsSL "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz" \
+            | tar -xz -C /tmp actionlint
+          /tmp/actionlint -color
+
+  pre-commit:
+    name: Pre-Commit Hygiene
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run pre-commit hygiene hooks
+        uses: pre-commit/action@v3.0.1
+        env:
+          SKIP: actionlint
+
+  lint-gate:
+    name: Lint Gate (All Checks)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    needs:
+      - typecheck
+      - lint-and-format
+      - workflow-lint
+      - pre-commit
+    if: always()
+    steps:
+      - name: Verify all lint jobs succeeded
+        env:
+          NEEDS_RESULTS: ${{ toJson(needs.*.result) }}
+        run: |
+          echo "Lint upstream job results: $NEEDS_RESULTS"
+          if echo "$NEEDS_RESULTS" | jq -e 'all(. == "success")' > /dev/null; then
+            echo "All lint, format, typecheck, and hygiene checks passed."
+          else
+            echo "::error::One or more lint jobs failed, were cancelled, or were skipped."
+            exit 1
+          fi

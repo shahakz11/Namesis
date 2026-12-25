@@ -27,18 +27,9 @@ import {
   ULTRA_RARE_BONUS_POINTS,
   ULTRA_RARE_THRESHOLD,
 } from "@/engine";
-import type {
-  AppRole,
-  AudioCue,
-  RarityTier,
-  RoomState,
-  RoundResult,
-} from "@/types";
+import type { AppRole, AudioCue, RarityTier, RoomState, RoundResult } from "@/types";
 import { preloadNameInsights } from "../../data/nameInsights";
-import {
-  createWinnerInsightsCard,
-  type WinnerNameCandidate,
-} from "../components/nameInsightsCard";
+import { createWinnerInsightsCard, type WinnerNameCandidate } from "../components/nameInsightsCard";
 import { el, formatNumber, icon, isReducedMotion, triggerConfetti } from "../dom";
 
 export interface ResultsCallbacks {
@@ -195,9 +186,7 @@ export function createResultsScreen(
   }
 
   const winnerInsights =
-    winnerCandidates.length > 0
-      ? createWinnerInsightsCard({ winners: winnerCandidates })
-      : null;
+    winnerCandidates.length > 0 ? createWinnerInsightsCard({ winners: winnerCandidates }) : null;
 
   const timers: number[] = [];
   let revealComplete = false;
@@ -653,8 +642,7 @@ export function createResultsScreen(
   const main = el(
     "main",
     {
-      className:
-        "relative z-10 flex-1 w-full max-w-3xl mx-auto px-4 pb-10 pt-2 space-y-5",
+      className: "relative z-10 flex-1 w-full max-w-3xl mx-auto px-4 pb-10 pt-2 space-y-5",
     },
     headerRow,
     duplicateBanner,

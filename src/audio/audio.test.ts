@@ -1,9 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  ALL_AUDIO_CUES,
-  AUDIO_MUTE_STORAGE_KEY,
-  createSoundController,
-} from "@/audio";
+import { ALL_AUDIO_CUES, AUDIO_MUTE_STORAGE_KEY, createSoundController } from "@/audio";
 
 interface MockOscillator {
   type: OscillatorType;
@@ -157,8 +153,10 @@ describe("SoundController (Web Audio synthesizer)", () => {
     ctrl.play("reveal_step", { stepIndex: 99 });
 
     const f0 = ctx.oscillators[beforeStep]!.frequency.setValueAtTime.mock.calls[0]![0] as number;
-    const f3 = ctx.oscillators[beforeStep + 1]!.frequency.setValueAtTime.mock.calls[0]![0] as number;
-    const fMax = ctx.oscillators[beforeStep + 2]!.frequency.setValueAtTime.mock.calls[0]![0] as number;
+    const f3 = ctx.oscillators[beforeStep + 1]!.frequency.setValueAtTime.mock
+      .calls[0]![0] as number;
+    const fMax = ctx.oscillators[beforeStep + 2]!.frequency.setValueAtTime.mock
+      .calls[0]![0] as number;
     expect(f0).toBe(440);
     expect(f3).toBe(440 + 3 * 45);
     expect(fMax).toBe(440 + 12 * 45);

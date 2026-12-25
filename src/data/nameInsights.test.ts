@@ -150,9 +150,7 @@ describe("CBS Name Insights (lazy-loaded 1949-2024 dataset)", () => {
     });
 
     it("partitions all 19,734 entries into 64 balanced shards under 20 kB raw each", () => {
-      const shards = partitionNameInsightsData(
-        rawInsights as Record<string, readonly number[]>,
-      );
+      const shards = partitionNameInsightsData(rawInsights as Record<string, readonly number[]>);
       expect(shards).toHaveLength(NAME_INSIGHTS_SHARD_COUNT);
 
       let totalEntries = 0;
@@ -170,15 +168,9 @@ describe("CBS Name Insights (lazy-loaded 1949-2024 dataset)", () => {
     });
 
     it("routes exact, space<->hyphen, and final-letter variants to the same shard", () => {
-      expect(getNameInsightsShardIndex("בת שבע")).toBe(
-        getNameInsightsShardIndex("בת-שבע"),
-      );
-      expect(getNameInsightsShardIndex("אברהם")).toBe(
-        getNameInsightsShardIndex("אברהמ"),
-      );
-      expect(getNameInsightsShardIndex("בן-ציון")).toBe(
-        getNameInsightsShardIndex("בנ ציונ"),
-      );
+      expect(getNameInsightsShardIndex("בת שבע")).toBe(getNameInsightsShardIndex("בת-שבע"));
+      expect(getNameInsightsShardIndex("אברהם")).toBe(getNameInsightsShardIndex("אברהמ"));
+      expect(getNameInsightsShardIndex("בן-ציון")).toBe(getNameInsightsShardIndex("בנ ציונ"));
     });
 
     it("matches monolithic loader output with exact parity across all 19,734 canonical names and variant spellings", async () => {
@@ -186,18 +178,13 @@ describe("CBS Name Insights (lazy-loaded 1949-2024 dataset)", () => {
 
       // Build reference monolithic index (identical to pre-sharding implementation)
       const exactRef = new Map<string, readonly number[]>();
-      const fuzzyRef = new Map<
-        string,
-        { canonical: string; row: readonly number[] }
-      >();
+      const fuzzyRef = new Map<string, { canonical: string; row: readonly number[] }>();
       for (const [canonical, row] of Object.entries(rawMap)) {
         exactRef.set(canonical, row);
         const total = (row[0] ?? 0) + (row[1] ?? 0);
         const fuzzyKey = unifyFinalLetters(canonical);
         const existing = fuzzyRef.get(fuzzyKey);
-        const existingTotal = existing
-          ? (existing.row[0] ?? 0) + (existing.row[1] ?? 0)
-          : -1;
+        const existingTotal = existing ? (existing.row[0] ?? 0) + (existing.row[1] ?? 0) : -1;
         if (!existing || total > existingTotal) {
           fuzzyRef.set(fuzzyKey, { canonical, row });
         }
@@ -250,14 +237,62 @@ describe("CBS Name Insights (lazy-loaded 1949-2024 dataset)", () => {
             druze: row[5] ?? 0,
           },
           decades: [
-            { label: "שנות ה-50", shortLabel: "50s", startYear: 1949, endYear: 1959, count: row[8] ?? 0 },
-            { label: "שנות ה-60", shortLabel: "60s", startYear: 1960, endYear: 1969, count: row[9] ?? 0 },
-            { label: "שנות ה-70", shortLabel: "70s", startYear: 1970, endYear: 1979, count: row[10] ?? 0 },
-            { label: "שנות ה-80", shortLabel: "80s", startYear: 1980, endYear: 1989, count: row[11] ?? 0 },
-            { label: "שנות ה-90", shortLabel: "90s", startYear: 1990, endYear: 1999, count: row[12] ?? 0 },
-            { label: "שנות ה-2000", shortLabel: "2000s", startYear: 2000, endYear: 2009, count: row[13] ?? 0 },
-            { label: "שנות ה-2010", shortLabel: "2010s", startYear: 2010, endYear: 2019, count: row[14] ?? 0 },
-            { label: "2020–2024", shortLabel: "2020+", startYear: 2020, endYear: 2024, count: row[15] ?? 0 },
+            {
+              label: "שנות ה-50",
+              shortLabel: "50s",
+              startYear: 1949,
+              endYear: 1959,
+              count: row[8] ?? 0,
+            },
+            {
+              label: "שנות ה-60",
+              shortLabel: "60s",
+              startYear: 1960,
+              endYear: 1969,
+              count: row[9] ?? 0,
+            },
+            {
+              label: "שנות ה-70",
+              shortLabel: "70s",
+              startYear: 1970,
+              endYear: 1979,
+              count: row[10] ?? 0,
+            },
+            {
+              label: "שנות ה-80",
+              shortLabel: "80s",
+              startYear: 1980,
+              endYear: 1989,
+              count: row[11] ?? 0,
+            },
+            {
+              label: "שנות ה-90",
+              shortLabel: "90s",
+              startYear: 1990,
+              endYear: 1999,
+              count: row[12] ?? 0,
+            },
+            {
+              label: "שנות ה-2000",
+              shortLabel: "2000s",
+              startYear: 2000,
+              endYear: 2009,
+              count: row[13] ?? 0,
+            },
+            {
+              label: "שנות ה-2010",
+              shortLabel: "2010s",
+              startYear: 2010,
+              endYear: 2019,
+              count: row[14] ?? 0,
+            },
+            {
+              label: "2020–2024",
+              shortLabel: "2020+",
+              startYear: 2020,
+              endYear: 2024,
+              count: row[15] ?? 0,
+            },
           ],
           peakYear: peakYearOr0 > 0 ? peakYearOr0 : null,
           peakYearCount: peakYearOr0 > 0 ? (row[7] ?? 0) : 0,
@@ -322,9 +357,7 @@ describe("CBS Name Insights (lazy-loaded 1949-2024 dataset)", () => {
     });
 
     it("fetches and caches only the single target shard per name lookup", async () => {
-      const shards = partitionNameInsightsData(
-        rawInsights as Record<string, readonly number[]>,
-      );
+      const shards = partitionNameInsightsData(rawInsights as Record<string, readonly number[]>);
       const fetcher = vi.fn(async (shardIndex: number) => shards[shardIndex]!);
       __resetNameInsightsForTests(fetcher);
 
@@ -355,9 +388,7 @@ describe("CBS Name Insights (lazy-loaded 1949-2024 dataset)", () => {
     });
 
     it("clears rejected shard promises from cache so failed fetches are retryable", async () => {
-      const shards = partitionNameInsightsData(
-        rawInsights as Record<string, readonly number[]>,
-      );
+      const shards = partitionNameInsightsData(rawInsights as Record<string, readonly number[]>);
       let shouldFail = true;
       const fetcher = vi.fn(async (shardIndex: number) => {
         if (shouldFail) {
@@ -367,9 +398,7 @@ describe("CBS Name Insights (lazy-loaded 1949-2024 dataset)", () => {
       });
       __resetNameInsightsForTests(fetcher);
 
-      await expect(loadNameInsights("נועה")).rejects.toThrow(
-        "Simulated transient network failure",
-      );
+      await expect(loadNameInsights("נועה")).rejects.toThrow("Simulated transient network failure");
       expect(fetcher).toHaveBeenCalledTimes(1);
 
       shouldFail = false;

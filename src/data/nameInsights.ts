@@ -78,10 +78,7 @@ interface ShardEntry {
   fuzzy: Map<string, FuzzyHit> | null;
 }
 
-type ShardFetcher = (
-  shardIndex: number,
-  url: string,
-) => Promise<Record<string, PackedInsightRow>>;
+type ShardFetcher = (shardIndex: number, url: string) => Promise<Record<string, PackedInsightRow>>;
 
 const shardCache = new Map<number, Promise<ShardEntry>>();
 let customShardFetcher: ShardFetcher | null = null;
@@ -95,9 +92,7 @@ async function defaultFetchShard(
   }
   const response = await fetch(url);
   if (!response.ok) {
-    throw new Error(
-      `Failed to fetch name insights shard ${shardIndex}: HTTP ${response.status}`,
-    );
+    throw new Error(`Failed to fetch name insights shard ${shardIndex}: HTTP ${response.status}`);
   }
   return (await response.json()) as Record<string, PackedInsightRow>;
 }
@@ -110,9 +105,7 @@ function getShard(shardIndex: number): Promise<ShardEntry> {
 
   const url = SHARD_URLS[shardIndex];
   if (!url) {
-    return Promise.reject(
-      new Error(`Invalid name insights shard index: ${shardIndex}`),
-    );
+    return Promise.reject(new Error(`Invalid name insights shard index: ${shardIndex}`));
   }
 
   const fetcher = customShardFetcher ?? defaultFetchShard;
@@ -141,9 +134,7 @@ function getShardFuzzyIndex(shard: ShardEntry): ReadonlyMap<string, FuzzyHit> {
       const total = (row[0] ?? 0) + (row[1] ?? 0);
       const fuzzyKey = unifyFinalLetters(canonical);
       const existing = fuzzy.get(fuzzyKey);
-      const existingTotal = existing
-        ? (existing.row[0] ?? 0) + (existing.row[1] ?? 0)
-        : -1;
+      const existingTotal = existing ? (existing.row[0] ?? 0) + (existing.row[1] ?? 0) : -1;
       if (!existing || total > existingTotal) {
         fuzzy.set(fuzzyKey, { canonical, row });
       }

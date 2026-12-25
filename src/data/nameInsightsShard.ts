@@ -53,13 +53,8 @@ export function formatShardId(shardIndex: number): string {
  * preserving original entry insertion order within each shard so fuzzy
  * collision tie-breaking remains identical to the monolithic index.
  */
-export function partitionNameInsightsData<T>(
-  raw: Record<string, T>,
-): Record<string, T>[] {
-  const shards: Record<string, T>[] = Array.from(
-    { length: NAME_INSIGHTS_SHARD_COUNT },
-    () => ({}),
-  );
+export function partitionNameInsightsData<T>(raw: Record<string, T>): Record<string, T>[] {
+  const shards: Record<string, T>[] = Array.from({ length: NAME_INSIGHTS_SHARD_COUNT }, () => ({}));
 
   for (const [canonical, row] of Object.entries(raw)) {
     const shardIndex = getNameInsightsShardIndex(canonical);
