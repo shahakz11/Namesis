@@ -19,7 +19,7 @@ import type {
   RoomState,
   SanitizedRoomState,
 } from "@/types";
-import { isValidClientMessage, isValidRoomCode, sanitizeRoomCode } from "@/types";
+import { generateRoomCode, isValidClientMessage, isValidRoomCode, sanitizeRoomCode } from "@/types";
 import {
   BROADCAST_CHANNEL_NAME,
   DEFAULT_HOST_RECONNECT_BASE_DELAY_MS,
@@ -32,7 +32,6 @@ import {
   createDefaultFetch,
   createDefaultPeer,
   createUniqueSenderId,
-  generateFallbackRoomCode,
   isValidBroadcastEnvelope,
   peerIdForRoom,
   postRelayJson,
@@ -130,7 +129,7 @@ export function createHostTransport(
   const relayFetch = options.relayFetch !== undefined ? options.relayFetch : createDefaultFetch();
   const relayEndpoint = options.relayEndpoint ?? RELAY_API_ENDPOINT;
   const relayPollIntervalMs = options.relayPollIntervalMs ?? DEFAULT_RELAY_POLL_INTERVAL_MS;
-  const generateCode = options.generateRoomCode ?? generateFallbackRoomCode;
+  const generateCode = options.generateRoomCode ?? generateRoomCode;
   const maxUnavailableIdRetries = options.maxUnavailableIdRetries ?? MAX_UNAVAILABLE_ID_RETRIES;
   const maxHostReconnectAttempts = options.maxHostReconnectAttempts ?? MAX_HOST_RECONNECT_ATTEMPTS;
   const hostReconnectBaseDelayMs =
@@ -354,7 +353,7 @@ export function createHostTransport(
     const previousCode = currentCode;
     let nextCode = sanitizeRoomCode(generateCode());
     if (!isValidRoomCode(nextCode) || nextCode === previousCode) {
-      nextCode = generateFallbackRoomCode();
+      nextCode = generateRoomCode();
     }
     currentCode = nextCode;
     callbacks.onRoomCodeChanged?.(currentCode);
@@ -963,7 +962,7 @@ export function createHostTransport(
       if (isValidRoomCode(sanitized)) {
         currentCode = sanitized;
       } else {
-        currentCode = generateFallbackRoomCode();
+        currentCode = generateRoomCode();
         callbacks.onRoomCodeChanged?.(currentCode);
       }
 

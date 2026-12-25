@@ -77,8 +77,6 @@ export const DEFAULT_ICE_SERVERS: ReadonlyArray<{ urls: string | string[] }> = [
   { urls: "stun:stun.cloudflare.com:3478" },
 ];
 
-const ROOM_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-
 export interface PeerErrorLike {
   type?: string;
   message?: string;
@@ -198,15 +196,6 @@ export function isValidBroadcastEnvelope(value: unknown): value is BroadcastEnve
 
 export function peerIdForRoom(roomCode: string): string {
   return `${PEER_ID_PREFIX}${sanitizeRoomCode(roomCode)}`;
-}
-
-export function generateFallbackRoomCode(): string {
-  let code = "";
-  for (let i = 0; i < 5; i += 1) {
-    const idx = Math.floor(Math.random() * ROOM_CODE_ALPHABET.length);
-    code += ROOM_CODE_ALPHABET[idx] ?? "A";
-  }
-  return code;
 }
 
 export function createUniqueSenderId(): string {
