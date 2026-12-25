@@ -11,7 +11,16 @@
  *   built 100% with `document.createElementNS` (ZERO raw `innerHTML` XSS!), silently omitted when no decade data exists
  */
 
-import { BarChart3, Sparkles, TrendingUp, Trophy, Users } from "lucide";
+import {
+  AlertTriangle,
+  BarChart3,
+  Info,
+  RotateCcw,
+  Sparkles,
+  TrendingUp,
+  Trophy,
+  Users,
+} from "lucide";
 import {
   loadNameInsights,
   type NameInsights,
@@ -287,7 +296,8 @@ function buildTrendChart(decades: readonly NameInsightsDecade[], name: string): 
     svg.appendChild(dot);
 
     if (isPeak) {
-      const labelX = Math.max(34, Math.min(width - 34, pt.x));
+      const labelHalfMargin = 54;
+      const labelX = Math.max(labelHalfMargin, Math.min(width - labelHalfMargin, pt.x));
       const labelY = Math.max(15, pt.y - 12);
       svg.appendChild(
         svgEl(
@@ -296,12 +306,13 @@ function buildTrendChart(decades: readonly NameInsightsDecade[], name: string): 
             x: labelX.toFixed(1),
             y: labelY.toFixed(1),
             "text-anchor": "middle",
+            direction: "rtl",
             fill: "#fde68a",
             "font-size": "11",
             "font-weight": "800",
             "data-peak-decade-label": "true",
           },
-          formatNumber(pt.decade.count),
+          `${formatNumber(pt.decade.count)} בעשור`,
         ),
       );
     }
@@ -608,13 +619,13 @@ export function createWinnerInsightsCard(
       const active = idx === selectedIndex;
       btn.setAttribute("aria-pressed", String(active));
       btn.className = active
-        ? "min-h-[44px] px-3.5 rounded-xl bg-amber-400 text-slate-950 border border-amber-300 font-black text-sm shadow transition"
-        : "min-h-[44px] px-3.5 rounded-xl bg-slate-900/75 hover:bg-slate-800 text-slate-200 border border-slate-700/80 font-bold text-sm transition";
+        ? "min-h-[44px] px-4 rounded-full bg-amber-400 text-slate-950 border border-amber-300 font-black text-sm shadow-[0_4px_16px_rgba(251,191,36,0.28)] transition active:scale-[0.98]"
+        : "min-h-[44px] px-4 rounded-full bg-slate-900/75 hover:bg-slate-800 text-slate-200 border border-slate-700/80 font-bold text-sm transition active:scale-[0.98]";
     });
   };
   syncSwitcherStyles();
 
-  const bodySlot = el("div", { className: "min-w-0" });
+  const bodySlot = el("div", { className: "min-w-0 min-h-[420px]" });
 
   const card = el(
     "section",
@@ -629,15 +640,178 @@ export function createWinnerInsightsCard(
     bodySlot,
   );
 
+  const buildSkeletonOutlines = (animated: boolean): HTMLElement =>
+    el(
+      "div",
+      {
+        className: animated
+          ? "insights-skeleton min-h-[420px] flex flex-col justify-between gap-4 animate-pulse motion-reduce:animate-none"
+          : "absolute inset-0 flex flex-col justify-between gap-4 opacity-25 pointer-events-none select-none",
+        attrs: { "aria-hidden": "true" },
+      },
+      // Two header badge placeholders
+      el(
+        "div",
+        { className: "flex flex-wrap items-center gap-2" },
+        el("div", {
+          className: "h-7 w-36 rounded-full bg-slate-700/60 border border-slate-600/35",
+        }),
+        el("div", {
+          className: "h-7 w-44 rounded-full bg-slate-700/50 border border-slate-600/35",
+        }),
+      ),
+      // Gender bar placeholder
+      el(
+        "div",
+        { className: "space-y-2" },
+        el("div", { className: "h-3 w-28 rounded bg-slate-700/55" }),
+        el("div", { className: "h-3 w-full rounded-full bg-slate-700/65" }),
+        el(
+          "div",
+          { className: "flex items-center justify-between gap-2" },
+          el("div", { className: "h-3 w-24 rounded bg-slate-700/45" }),
+          el("div", { className: "h-3 w-24 rounded bg-slate-700/45" }),
+        ),
+      ),
+      // Sector bar placeholder
+      el(
+        "div",
+        { className: "space-y-2" },
+        el("div", { className: "h-3 w-32 rounded bg-slate-700/55" }),
+        el("div", { className: "h-3 w-full rounded-full bg-slate-700/65" }),
+        el(
+          "div",
+          { className: "flex flex-wrap items-center gap-1.5" },
+          el("div", { className: "h-6 w-28 rounded-full bg-slate-700/45" }),
+          el("div", { className: "h-6 w-24 rounded-full bg-slate-700/40" }),
+        ),
+      ),
+      // 160px trend chart area placeholder
+      el(
+        "div",
+        { className: "space-y-2" },
+        el(
+          "div",
+          { className: "flex items-center justify-between gap-2" },
+          el("div", { className: "h-3 w-44 rounded bg-slate-700/55" }),
+          el("div", { className: "h-3 w-24 rounded bg-slate-700/40" }),
+        ),
+        el("div", {
+          className: "h-[160px] w-full rounded-2xl bg-slate-800/60 border border-slate-700/50",
+        }),
+      ),
+    );
+
   const renderLoading = (): void => {
     bodySlot.replaceChildren(
       el(
         "div",
         {
-          className:
-            "rounded-2xl bg-slate-900/55 border border-slate-700/50 px-4 py-4 text-xs font-bold text-slate-300 animate-pulse",
+          className: "min-h-[420px]",
+          attrs: { role: "status", "aria-label": "טוען נתוני למ״ס על השם המנצח..." },
+          dataset: { insightsSkeleton: "true" },
         },
-        "טוען נתוני למ״ס על השם המנצח...",
+        el("span", {
+          className: "sr-only",
+          text: "טוען נתוני למ״ס על השם המנצח...",
+        }),
+        buildSkeletonOutlines(true),
+      ),
+    );
+  };
+
+  const renderError = (idx: number): void => {
+    const retryBtn = el(
+      "button",
+      {
+        className:
+          "mt-5 min-h-[44px] px-7 rounded-full bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-sm shadow-[0_4px_16px_rgba(251,191,36,0.25)] inline-flex items-center justify-center gap-2 transition active:scale-[0.98]",
+        attrs: { type: "button" },
+        dataset: { insightsRetry: "true" },
+        on: {
+          click: () => {
+            void loadCandidate(idx);
+          },
+        },
+      },
+      icon(RotateCcw, "w-4 h-4 shrink-0"),
+      el("span", { text: "נסה שוב" }),
+    );
+
+    bodySlot.replaceChildren(
+      el(
+        "div",
+        {
+          className:
+            "relative min-h-[420px] rounded-2xl overflow-hidden flex items-center justify-center",
+          dataset: { insightsError: "true" },
+        },
+        buildSkeletonOutlines(false),
+        el(
+          "div",
+          {
+            className:
+              "relative z-10 w-full rounded-2xl bg-slate-950/92 border border-slate-700/60 shadow-[0_12px_32px_rgba(0,0,0,0.55)] p-5 flex flex-col items-center text-center",
+            attrs: { role: "alert" },
+          },
+          el(
+            "div",
+            {
+              className:
+                "w-12 h-12 rounded-2xl bg-amber-500/15 border border-amber-400/25 flex items-center justify-center mb-3.5",
+              attrs: { "aria-hidden": "true" },
+            },
+            icon(AlertTriangle, "w-6 h-6 text-amber-400"),
+          ),
+          el("h3", {
+            className: "text-base font-bold text-white leading-snug",
+            text: "לא הצלחנו לטעון את נתוני הלמ״ס",
+          }),
+          el("p", {
+            className: "text-xs text-slate-400 mt-1.5 leading-relaxed max-w-[240px]",
+            text: "אפשר לנסות שוב בלי לעזוב את המשחק",
+          }),
+          retryBtn,
+        ),
+      ),
+    );
+  };
+
+  const renderEmpty = (candidateName: string): void => {
+    bodySlot.replaceChildren(
+      el(
+        "div",
+        {
+          className:
+            "relative min-h-[420px] rounded-2xl overflow-hidden flex items-center justify-center",
+          dataset: { insightsEmpty: "true" },
+        },
+        buildSkeletonOutlines(false),
+        el(
+          "div",
+          {
+            className:
+              "relative z-10 w-full rounded-2xl bg-slate-950/92 border border-slate-700/60 shadow-[0_12px_32px_rgba(0,0,0,0.55)] p-5 flex flex-col items-center text-center",
+            attrs: { role: "status" },
+          },
+          el(
+            "div",
+            {
+              className:
+                "w-12 h-12 rounded-2xl bg-indigo-500/15 border border-indigo-400/25 flex items-center justify-center mb-3.5",
+              attrs: { "aria-hidden": "true" },
+            },
+            icon(Info, "w-6 h-6 text-indigo-300"),
+          ),
+          el("h3", {
+            className: "text-base font-bold text-white leading-snug break-words",
+            text: `אין נתוני למ״ס זמינים עבור ${candidateName}`,
+          }),
+          el("p", {
+            className: "text-xs text-slate-400 mt-1.5 leading-relaxed max-w-[260px]",
+            text: "ניתן לבחור שם מנצח אחר למעלה כדי לצפות בנתונים",
+          }),
+        ),
       ),
     );
   };
@@ -656,20 +830,26 @@ export function createWinnerInsightsCard(
     renderLoading();
 
     let insights: NameInsights | null = null;
+    let loadFailed = false;
     try {
       insights = await loader(candidate.name);
     } catch {
-      insights = null;
+      loadFailed = true;
     }
 
     if (disposed || myToken !== renderToken) return;
+
+    if (loadFailed) {
+      renderError(idx);
+      return;
+    }
 
     if (!insights || insights.total <= 0) {
       if (winners.length <= 1) {
         card.hidden = true;
         bodySlot.replaceChildren();
       } else {
-        bodySlot.replaceChildren();
+        renderEmpty(candidate.name);
       }
       return;
     }

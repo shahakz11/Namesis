@@ -1241,7 +1241,7 @@ describe("Winner Name Insights Card", () => {
     expect(svg).not.toBeNull();
     expect(svg?.closest('[dir="ltr"]')).not.toBeNull();
     expect(svg?.querySelectorAll("[data-decade-point]").length).toBe(8);
-    expect(svg?.querySelector("[data-peak-decade-label]")?.textContent).toBe("14,200");
+    expect(svg?.querySelector("[data-peak-decade-label]")?.textContent).toBe("14,200 בעשור");
     expect(svg?.textContent).toContain("50׳");
     expect(svg?.textContent).not.toContain("50s");
     expect(svg?.textContent).toContain("2020+");
@@ -1392,7 +1392,7 @@ describe("Winner Name Insights Card", () => {
     resultsView.dispose();
   });
 
-  it("prefetches only the active rank-1 winner name on Results mount and makes zero insight requests when all players are disqualified", async () => {
+  it("prefetches all unique rank-1 tied winner names on Results mount and makes zero insight requests when all players are disqualified", async () => {
     const { loadNameInsights: mockedLoad, preloadNameInsights: mockedPreload } = await import(
       "../data/nameInsights"
     );
@@ -1400,7 +1400,7 @@ describe("Winner Name Insights Card", () => {
     vi.mocked(mockedLoad).mockClear();
     vi.mocked(mockedPreload).mockClear();
 
-    // Case 1: Tied rank-1 winners -> prefetches only the first (active) rank-1 winner
+    // Case 1: Tied rank-1 winners -> prefetches every unique rank-1 winner name
     const tiedRoom = createRoomState("INSG2", { hostPlays: false });
     tiedRoom.players["p1"] = makePlayer({ id: "p1", nickname: "יעל", score: 100 });
     tiedRoom.players["p2"] = makePlayer({ id: "p2", nickname: "דני", score: 100 });
@@ -1444,8 +1444,9 @@ describe("Winner Name Insights Card", () => {
     root.replaceChildren(tiedView.element);
     await Promise.resolve();
 
-    expect(mockedPreload).toHaveBeenCalledTimes(1);
+    expect(mockedPreload).toHaveBeenCalledTimes(2);
     expect(mockedPreload).toHaveBeenCalledWith("עתליה");
+    expect(mockedPreload).toHaveBeenCalledWith("דוד");
     expect(mockedLoad).toHaveBeenCalledTimes(1);
     expect(mockedLoad).toHaveBeenCalledWith("עתליה");
     tiedView.dispose();
@@ -1501,6 +1502,125 @@ describe("Winner Name Insights Card", () => {
     expect(mockedPreload).not.toHaveBeenCalled();
     expect(mockedLoad).not.toHaveBeenCalled();
     disqView.dispose();
+  });
+
+  it("renders a reserved-height structured pulsing skeleton while loading and recovers cleanly on Retry after shard errors", async () => {
+    let attempt = 0;
+    let resolveSecond!: (value: NameInsights | null) => void;
+    let rejectFirst!: (reason?: unknown) => void;
+
+    const loader = vi.fn((_rawName: string) => {
+      attempt += 1;
+      if (attempt === 1) {
+        return new Promise<NameInsights | null>((_resolve, reject) => {
+          rejectFirst = reject;
+        });
+      }
+      return new Promise<NameInsights | null>((resolve) => {
+        resolveSecond = resolve;
+      });
+    });
+
+    const handle = createWinnerInsightsCard({
+      winners: [{ name: "עתליה", playerNames: ["יעל"] }],
+      loader,
+    });
+    root.appendChild(handle.element);
+
+    // Pending state: structured skeleton with reserved >=420px body height and reduced-motion safeguard
+    const skeleton = root.querySelector<HTMLElement>("[data-insights-skeleton]");
+    expect(skeleton).not.toBeNull();
+    expect(skeleton?.className).toContain("min-h-[420px]");
+    const pulseEl = skeleton?.querySelector<HTMLElement>(".insights-skeleton");
+    expect(pulseEl).not.toBeNull();
+    expect(pulseEl?.className).toContain("animate-pulse");
+    expect(pulseEl?.className).toContain("motion-reduce:animate-none");
+    expect(skeleton?.querySelector(".h-\\[160px\\]")).not.toBeNull();
+
+    // Reject first attempt -> card stays visible with inline Hebrew error & 44px Retry button
+    rejectFirst(new Error("Network error"));
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(handle.element.hidden).toBe(false);
+    const errorPanel = root.querySelector<HTMLElement>("[data-insights-error]");
+    expect(errorPanel).not.toBeNull();
+    expect(errorPanel?.className).toContain("min-h-[420px]");
+    expect(errorPanel?.textContent).toContain("לא הצלחנו לטעון את נתוני הלמ״ס");
+
+    const retryBtn = root.querySelector<HTMLButtonElement>("[data-insights-retry]");
+    expect(retryBtn).not.toBeNull();
+    expect(retryBtn?.className).toContain("min-h-[44px]");
+    expect(retryBtn?.textContent).toContain("נסה שוב");
+
+    // Click Retry -> re-invokes loader, shows skeleton, then renders insights on resolve
+    retryBtn!.click();
+    expect(loader).toHaveBeenCalledTimes(2);
+    expect(root.querySelector("[data-insights-skeleton]")).not.toBeNull();
+
+    resolveSecond(MOCK_INSIGHTS_MAP["עתליה"]!);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(root.querySelector("[data-insights-error]")).toBeNull();
+    expect(root.querySelector("[data-insights-loaded]")).not.toBeNull();
+    expect(root.textContent).toContain("885 אנשים בישראל");
+
+    handle.dispose();
+  });
+
+  it("renders an XSS-safe inline Hebrew empty-state notice for tied winners missing CBS data", async () => {
+    const xssMissingName = "<img src=x onerror=alert(1)>";
+    const handle = createWinnerInsightsCard({
+      winners: [
+        { name: "עתליה", playerNames: ["יעל"] },
+        { name: xssMissingName, playerNames: ["דני"] },
+      ],
+      loader: async (n) => MOCK_INSIGHTS_MAP[n] ?? null,
+    });
+    root.appendChild(handle.element);
+
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const pills = root.querySelectorAll<HTMLButtonElement>("[data-winner-switch-index]");
+    expect(pills.length).toBe(2);
+    pills[1]!.click();
+
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(handle.element.hidden).toBe(false);
+    const emptyPanel = root.querySelector<HTMLElement>("[data-insights-empty]");
+    expect(emptyPanel).not.toBeNull();
+    expect(emptyPanel?.className).toContain("min-h-[420px]");
+    expect(emptyPanel?.textContent).toContain(`אין נתוני למ״ס זמינים עבור ${xssMissingName}`);
+    expect(root.querySelector("img")).toBeNull();
+
+    handle.dispose();
+  });
+
+  it("clamps the בעשור peak decade label inside the 0..360 SVG viewBox across all 8 decade positions", () => {
+    const baseDecades = MOCK_INSIGHTS_MAP["עתליה"]!.decades;
+
+    for (let peakIdx = 0; peakIdx < baseDecades.length; peakIdx += 1) {
+      const decades = baseDecades.map((d, idx) => ({
+        ...d,
+        count: idx === peakIdx ? 2458 : 100,
+      }));
+
+      const body = buildNameInsightsBody({
+        ...MOCK_INSIGHTS_MAP["עתליה"]!,
+        decades,
+      });
+      const peakLabel = body.querySelector<SVGTextElement>("[data-peak-decade-label]");
+      expect(peakLabel).not.toBeNull();
+      expect(peakLabel?.textContent).toBe("2,458 בעשור");
+
+      const x = Number(peakLabel?.getAttribute("x"));
+      expect(x).toBeGreaterThanOrEqual(54);
+      expect(x).toBeLessThanOrEqual(306);
+    }
   });
 
   it("ticks non-host client timer smoothly in BOTH countdown and input even with repeated stale SYNC_ROOM updates", () => {
