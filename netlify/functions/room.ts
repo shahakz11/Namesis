@@ -1,3 +1,4 @@
+import { randomBytes, timingSafeEqual } from "node:crypto";
 import type { Config, Context } from "@netlify/functions";
 import { getStore } from "@netlify/blobs";
 
@@ -41,6 +42,10 @@ interface RoomSnapshotEntry {
 interface PresenceEntry {
   senderId: string;
   lastSeen: number;
+}
+
+interface ClientTokenEntry {
+  token: string;
 }
 
 export interface BlobSetOptions {
@@ -171,6 +176,14 @@ function encodeSegment(raw: string): string {
   return encodeURIComponent(raw);
 }
 
+function tokensMatch(provided: unknown, expected: string): boolean {
+  if (!isNonEmptyString(provided)) return false;
+  const providedBuf = Buffer.from(provided, "utf8");
+  const expectedBuf = Buffer.from(expected, "utf8");
+  if (providedBuf.length !== expectedBuf.length) return false;
+  return timingSafeEqual(providedBuf, expectedBuf);
+}
+
 function roomPrefix(code: string): string {
   return `room:${code}:`;
 }
@@ -195,8 +208,16 @@ function outboxItemKey(code: string, senderId: string, id: string): string {
   return `room:${code}:outbox:${encodeSegment(senderId)}:${id}`;
 }
 
-function snapshotKey(code: string, playerId: string): string {
-  return `room:${code}:snapshot:${encodeSegment(playerId)}`;
+function snapshotPrefix(code: string): string {
+  return `room:${code}:snapshot:`;
+}
+
+function snapshotKey(code: string, senderId: string): string {
+  return `room:${code}:snapshot:${encodeSegment(senderId)}`;
+}
+
+function clientTokenKey(code: string, senderId: string): string {
+  return `room:${code}:client:${encodeSegment(senderId)}`;
 }
 
 function presencePrefix(code: string): string {
@@ -328,7 +349,7 @@ async function loadAuthorizedHostRoom(
         : jsonResponse({ ok: false, error: "ROOM_NOT_FOUND" }, 404),
     };
   }
-  if (!isNonEmptyString(hostToken) || meta.hostToken !== hostToken) {
+  if (!tokensMatch(hostToken, meta.hostToken)) {
     return {
       ok: false,
       response: jsonResponse({ ok: false, error: "FORBIDDEN" }, 403),
@@ -379,7 +400,7 @@ export default async function handler(req: Request, _context?: Context): Promise
 
       const existing = await loadRoomMeta(store, code);
       if (existing) {
-        if (existing.hostToken !== hostToken) {
+        if (!tokensMatch(hostToken, existing.hostToken)) {
           return jsonResponse({ ok: false, error: "ROOM_ALREADY_EXISTS" }, 409);
         }
         // Idempotent refresh from the same hostToken without wiping active queues
@@ -400,7 +421,7 @@ export default async function handler(req: Request, _context?: Context): Promise
       if (!writeResult.modified) {
         // Another concurrent host_open won the create race; verify ownership
         const raced = await loadRoomMeta(store, code);
-        if (raced && raced.hostToken === hostToken) {
+        if (raced && tokensMatch(hostToken, raced.hostToken)) {
           const refreshed: RoomMeta = { ...raced, updatedAt: Date.now() };
           await store.set(metaKey(code), JSON.stringify(refreshed));
           return jsonResponse({ ok: true });
@@ -520,25 +541,39 @@ export default async function handler(req: Request, _context?: Context): Promise
         typeof body["serverNow"] === "number" && Number.isFinite(body["serverNow"])
           ? body["serverNow"]
           : Date.now();
-      const perPlayerRooms = body["perPlayerRooms"];
+      const perSenderRooms = body["perSenderRooms"];
 
       const auth = await loadAuthorizedHostRoom(store, code, hostToken);
       if (!auth.ok) return auth.response;
 
       const writes: Array<Promise<BlobWriteResult>> = [];
 
-      if (perPlayerRooms && typeof perPlayerRooms === "object" && !Array.isArray(perPlayerRooms)) {
-        for (const [playerId, sanitized] of Object.entries(
-          perPlayerRooms as Record<string, unknown>,
+      if (perSenderRooms && typeof perSenderRooms === "object" && !Array.isArray(perSenderRooms)) {
+        const activeSnapshotKeys = new Set<string>();
+        for (const [senderId, sanitized] of Object.entries(
+          perSenderRooms as Record<string, unknown>,
         )) {
-          if (!isNonEmptyString(playerId)) continue;
+          if (
+            !isNonEmptyString(senderId) ||
+            senderId === "__proto__" ||
+            senderId === "constructor" ||
+            senderId === "prototype"
+          ) {
+            continue;
+          }
+          const key = snapshotKey(code, senderId);
+          activeSnapshotKeys.add(key);
           const entry: RoomSnapshotEntry = { room: sanitized, serverNow };
-          writes.push(store.set(snapshotKey(code, playerId), JSON.stringify(entry)));
+          writes.push(store.set(key, JSON.stringify(entry)));
         }
-      }
 
-      if (writes.length > 0) {
-        await Promise.all(writes);
+        const existingSnapshots = await store.list({ prefix: snapshotPrefix(code) });
+        const staleDeletes = existingSnapshots.blobs
+          .map((blob) => blob.key)
+          .filter((key) => !activeSnapshotKeys.has(key))
+          .map((key) => store.delete(key));
+
+        await Promise.all([...writes, ...staleDeletes]);
       }
 
       return jsonResponse({ ok: true });
@@ -556,6 +591,7 @@ export default async function handler(req: Request, _context?: Context): Promise
 
     case "client_send": {
       const senderId = body["senderId"];
+      const clientToken = body["clientToken"];
       const payload = body["payload"];
 
       if (!isNonEmptyString(senderId) || payload === undefined) {
@@ -565,6 +601,29 @@ export default async function handler(req: Request, _context?: Context): Promise
       const meta = await loadRoomMeta(store, code);
       if (!meta) {
         return jsonResponse({ ok: false, error: "ROOM_NOT_FOUND" }, 404);
+      }
+
+      const tokenKey = clientTokenKey(code, senderId);
+      const existingTokenEntry = parseJson<ClientTokenEntry>(await store.get(tokenKey));
+      let issuedToken: string | undefined;
+
+      if (!existingTokenEntry || !isNonEmptyString(existingTokenEntry.token)) {
+        const candidateToken = randomBytes(32).toString("hex");
+        const tokenWrite = await store.set(
+          tokenKey,
+          JSON.stringify({ token: candidateToken } satisfies ClientTokenEntry),
+          { onlyIfNew: true },
+        );
+        if (tokenWrite.modified) {
+          issuedToken = candidateToken;
+        } else {
+          const racedEntry = parseJson<ClientTokenEntry>(await store.get(tokenKey));
+          if (!racedEntry || !tokensMatch(clientToken, racedEntry.token)) {
+            return jsonResponse({ ok: false, error: "FORBIDDEN" }, 403);
+          }
+        }
+      } else if (!tokensMatch(clientToken, existingTokenEntry.token)) {
+        return jsonResponse({ ok: false, error: "FORBIDDEN" }, 403);
       }
 
       const now = Date.now();
@@ -582,12 +641,16 @@ export default async function handler(req: Request, _context?: Context): Promise
       ]);
       await pruneExcessKeys(store, inboxPrefix(code), MAX_INBOX_SIZE);
 
-      return jsonResponse({ ok: true, id, seq });
+      return jsonResponse(
+        issuedToken !== undefined
+          ? { ok: true, id, seq, clientToken: issuedToken }
+          : { ok: true, id, seq },
+      );
     }
 
     case "client_poll": {
       const senderId = body["senderId"];
-      const playerId = isNonEmptyString(body["playerId"]) ? body["playerId"] : null;
+      const clientToken = body["clientToken"];
       const afterSeq =
         typeof body["afterSeq"] === "number" && Number.isFinite(body["afterSeq"])
           ? body["afterSeq"]
@@ -603,6 +666,17 @@ export default async function handler(req: Request, _context?: Context): Promise
         return jsonResponse({ ok: false, error: "ROOM_NOT_FOUND" }, 404);
       }
 
+      const expectedTokenEntry = parseJson<ClientTokenEntry>(
+        await store.get(clientTokenKey(code, senderId)),
+      );
+      if (
+        !expectedTokenEntry ||
+        !isNonEmptyString(expectedTokenEntry.token) ||
+        !tokensMatch(clientToken, expectedTokenEntry.token)
+      ) {
+        return jsonResponse({ ok: false, error: "FORBIDDEN" }, 403);
+      }
+
       if (ackIds.length > 0) {
         await Promise.all(ackIds.map((id) => store.delete(outboxItemKey(code, senderId, id))));
       }
@@ -610,7 +684,7 @@ export default async function handler(req: Request, _context?: Context): Promise
       const now = Date.now();
       const [outboxList, rawSnapshot] = await Promise.all([
         store.list({ prefix: outboxPrefix(code, senderId) }),
-        playerId ? store.get(snapshotKey(code, playerId)) : Promise.resolve(null),
+        store.get(snapshotKey(code, senderId)),
         touchPresence(store, code, senderId, now, PRESENCE_WRITE_THROTTLE_MS),
       ]);
 
