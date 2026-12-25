@@ -84,7 +84,10 @@ describe("netlify/functions/room relay authentication & sender-bound snapshots",
       payload: { type: "JOIN_ACK", accepted: true, playerId: "player-victim" },
     });
     expect(sendRes.status).toBe(200);
-    expect(sendRes.data["seq"]).toBe(1);
+    const sendId = sendRes.data["id"] as string;
+    const sendSeq = sendRes.data["seq"] as number;
+    expect(typeof sendId).toBe("string");
+    expect(typeof sendSeq).toBe("number");
 
     // 1. Unregistered/unauthenticated caller tries to read victim snapshot by passing playerId
     const unauthOtherSender = await post({
@@ -154,7 +157,8 @@ describe("netlify/functions/room relay authentication & sender-bound snapshots",
     expect(victimPoll.status).toBe(200);
     expect(victimPoll.data["messages"]).toEqual([
       {
-        seq: 1,
+        id: sendId,
+        seq: sendSeq,
         payload: { type: "JOIN_ACK", accepted: true, playerId: "player-victim" },
       },
     ]);
@@ -217,7 +221,10 @@ describe("netlify/functions/room relay authentication & sender-bound snapshots",
       payload: { type: "SUBMIT_GUESS", playerId: "p1", round: 1, guess: "legit" },
     });
     expect(validSend.status).toBe(200);
-    expect(validSend.data).toEqual({ ok: true, seq: 2 });
+    expect(validSend.data).toMatchObject({ ok: true });
+    expect(validSend.data["clientToken"]).toBeUndefined();
+    expect(typeof validSend.data["id"]).toBe("string");
+    expect(validSend.data["seq"] as number).toBeGreaterThan(firstSend.data["seq"] as number);
 
     // Verify only the legitimate messages reached the host inbox
     const hostPoll = await post({

@@ -8,20 +8,32 @@ export const config: Config = {
 
 const STORE_NAME = "namesis-rooms";
 const ROOM_TTL_MS = 2 * 60 * 60 * 1000; // 2 hours
+const META_TTL_REFRESH_MS = 60_000; // 1 minute
+const PRESENCE_WRITE_THROTTLE_MS = 3_000; // 3 seconds
 const MAX_INBOX_SIZE = 200;
 const MAX_OUTBOX_PER_SENDER = 50;
 export const MAX_SENDERS_PER_ROOM = 40;
 export const MAX_REQUEST_BODY_BYTES = 512 * 1024; // 512 KiB
 
+interface RoomMeta {
+  hostToken: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
 interface InboxMessage {
+  id: string;
   seq: number;
   senderId: string;
   payload: unknown;
+  createdAt: number;
 }
 
 interface OutboxMessage {
+  id: string;
   seq: number;
   payload: unknown;
+  createdAt: number;
 }
 
 interface RoomSnapshotEntry {
@@ -29,66 +41,118 @@ interface RoomSnapshotEntry {
   serverNow: number;
 }
 
-interface StoredRoomState {
-  hostToken: string;
-  updatedAt: number;
-  nextInboxSeq: number;
-  nextOutboxSeq: number;
-  inbox: InboxMessage[];
-  outboxByPlayer: Record<string, OutboxMessage[]>;
-  latestBaseRoom?: RoomSnapshotEntry;
-  latestPlayerSubmissions?: Record<string, unknown>;
-  latestSenderToPlayer?: Record<string, string>;
-  latestRoomVersion?: number;
-  latestRoomBySender: Record<string, RoomSnapshotEntry>;
-  clientTokensBySender: Record<string, string>;
+interface PresenceEntry {
+  senderId: string;
+  lastSeen: number;
 }
 
-interface BlobStoreLike {
+interface BroadcastState {
+  baseRoom: RoomSnapshotEntry;
+  playerSubmissions: Record<string, unknown>;
+  senderToPlayer: Record<string, string>;
+  roomVersion?: number;
+}
+
+interface ClientTokenEntry {
+  token: string;
+}
+
+export interface BlobSetOptions {
+  onlyIfNew?: boolean;
+}
+
+export interface BlobWriteResult {
+  modified: boolean;
+}
+
+export interface BlobListResult {
+  blobs: Array<{ key: string }>;
+}
+
+export interface BlobStoreLike {
   get(key: string): Promise<string | null>;
-  set(key: string, value: string, options?: { onlyIfNew?: boolean }): Promise<boolean>;
+  set(key: string, value: string, options?: BlobSetOptions): Promise<BlobWriteResult>;
   delete(key: string): Promise<void>;
+  list(options?: { prefix?: string }): Promise<BlobListResult>;
 }
 
 // Safe in-memory fallback for local unit tests when Netlify Blobs env is absent
 const memoryStoreMap = new Map<string, string>();
+let memoryStoreSetCount = 0;
+
+let sortableCounter = 0;
+let lastGeneratedSeq = 0;
 
 const memoryStore: BlobStoreLike = {
   async get(key: string): Promise<string | null> {
     return memoryStoreMap.get(key) ?? null;
   },
-  async set(key: string, value: string, options?: { onlyIfNew?: boolean }): Promise<boolean> {
+  async set(key: string, value: string, options?: BlobSetOptions): Promise<BlobWriteResult> {
     if (options?.onlyIfNew && memoryStoreMap.has(key)) {
-      return false;
+      return { modified: false };
     }
+    memoryStoreSetCount += 1;
     memoryStoreMap.set(key, value);
-    return true;
+    return { modified: true };
   },
   async delete(key: string): Promise<void> {
     memoryStoreMap.delete(key);
+  },
+  async list(options?: { prefix?: string }): Promise<BlobListResult> {
+    const prefix = options?.prefix ?? "";
+    const keys: string[] = [];
+    for (const key of memoryStoreMap.keys()) {
+      if (!prefix || key.startsWith(prefix)) {
+        keys.push(key);
+      }
+    }
+    keys.sort();
+    return { blobs: keys.map((key) => ({ key })) };
   },
 };
 
 export function resetMemoryStoreForTests(): void {
   memoryStoreMap.clear();
+  memoryStoreSetCount = 0;
+  sortableCounter = 0;
+  lastGeneratedSeq = 0;
+}
+
+export function listMemoryStoreKeysForTests(prefix = ""): string[] {
+  const keys: string[] = [];
+  for (const key of memoryStoreMap.keys()) {
+    if (!prefix || key.startsWith(prefix)) {
+      keys.push(key);
+    }
+  }
+  keys.sort();
+  return keys;
+}
+
+export function getMemoryStoreSetCountForTests(): number {
+  return memoryStoreSetCount;
 }
 
 function resolveStore(): BlobStoreLike {
   try {
-    const store = getStore(STORE_NAME);
+    const store = getStore(STORE_NAME, { consistency: "strong" });
     return {
       async get(key: string): Promise<string | null> {
         const val = await store.get(key, { type: "text" });
         return typeof val === "string" ? val : null;
       },
-      async set(key: string, value: string, options?: { onlyIfNew?: boolean }): Promise<boolean> {
+      async set(key: string, value: string, options?: BlobSetOptions): Promise<BlobWriteResult> {
         const result = options?.onlyIfNew
           ? await store.set(key, value, { onlyIfNew: true })
           : await store.set(key, value);
-        return result.modified;
+        return { modified: result?.modified ?? true };
       },
       async delete(key: string): Promise<void> {
         await store.delete(key);
+      },
+      async list(options?: { prefix?: string }): Promise<BlobListResult> {
+        const result = await store.list({ prefix: options?.prefix });
+        return { blobs: result.blobs.map((b) => ({ key: b.key })) };
       },
     };
   } catch {
@@ -120,6 +184,10 @@ function isNonEmptyString(raw: unknown, maxLen = 128): raw is string {
   return typeof raw === "string" && raw.trim().length > 0 && raw.length <= maxLen;
 }
 
+function encodeSegment(raw: string): string {
+  return encodeURIComponent(raw);
+}
+
 function isPlainObject(raw: unknown): raw is Record<string, unknown> {
   return Boolean(raw) && typeof raw === "object" && !Array.isArray(raw);
 }
@@ -132,28 +200,11 @@ function getOwn<T>(record: Record<string, T>, key: string): T | undefined {
   return Object.prototype.hasOwnProperty.call(record, key) ? record[key] : undefined;
 }
 
-function removeSenderSlot(room: StoredRoomState, senderId: string): void {
-  delete room.clientTokensBySender[senderId];
-  delete room.outboxByPlayer[senderId];
-  delete room.latestRoomBySender[senderId];
-  if (room.latestSenderToPlayer) {
-    delete room.latestSenderToPlayer[senderId];
-  }
-}
-
-function hasKickedMessage(messages: OutboxMessage[] | undefined): boolean {
+function hasKickedMessage(messages: Array<{ payload: unknown }> | undefined): boolean {
   if (!messages || messages.length === 0) return false;
   return messages.some(
     (entry) => isPlainObject(entry.payload) && entry.payload["type"] === "KICKED",
   );
-}
-
-function reclaimKickedSenderSlots(room: StoredRoomState): void {
-  for (const registeredSenderId of Object.keys(room.clientTokensBySender)) {
-    if (hasKickedMessage(getOwn(room.outboxByPlayer, registeredSenderId))) {
-      removeSenderSlot(room, registeredSenderId);
-    }
-  }
 }
 
 function tokensMatch(provided: unknown, expected: string): boolean {
@@ -199,51 +250,204 @@ function projectRoomForPlayer(
   };
 }
 
-function roomKey(code: string): string {
-  return `room:${code}`;
+function roomPrefix(code: string): string {
+  return `room:${code}:`;
 }
 
-async function loadRoom(store: BlobStoreLike, code: string): Promise<StoredRoomState | null> {
-  const raw = await store.get(roomKey(code));
-  if (!raw) return null;
+function broadcastKey(code: string): string {
+  return `room:${code}:broadcast`;
+}
+
+function metaKey(code: string): string {
+  return `room:${code}:meta`;
+}
+
+function inboxPrefix(code: string): string {
+  return `room:${code}:inbox:`;
+}
+
+function inboxItemKey(code: string, id: string): string {
+  return `room:${code}:inbox:${id}`;
+}
+
+function outboxPrefix(code: string, senderId: string): string {
+  return `room:${code}:outbox:${encodeSegment(senderId)}:`;
+}
+
+function outboxItemKey(code: string, senderId: string, id: string): string {
+  return `room:${code}:outbox:${encodeSegment(senderId)}:${id}`;
+}
+
+function snapshotPrefix(code: string): string {
+  return `room:${code}:snapshot:`;
+}
+
+function snapshotKey(code: string, senderId: string): string {
+  return `room:${code}:snapshot:${encodeSegment(senderId)}`;
+}
+
+function clientTokenPrefix(code: string): string {
+  return `room:${code}:client:`;
+}
+
+function clientTokenKey(code: string, senderId: string): string {
+  return `room:${code}:client:${encodeSegment(senderId)}`;
+}
+
+function extractSenderIdFromClientTokenKey(code: string, key: string): string | null {
+  const prefix = clientTokenPrefix(code);
+  if (!key.startsWith(prefix)) return null;
   try {
-    const parsed = JSON.parse(raw) as StoredRoomState;
-    if (!parsed || typeof parsed.hostToken !== "string" || typeof parsed.updatedAt !== "number") {
-      await store.delete(roomKey(code));
-      return null;
-    }
-    if (Date.now() - parsed.updatedAt > ROOM_TTL_MS) {
-      await store.delete(roomKey(code));
-      return null;
-    }
-    if (!parsed.latestRoomBySender || typeof parsed.latestRoomBySender !== "object") {
-      parsed.latestRoomBySender = {};
-    }
-    if (!parsed.clientTokensBySender || typeof parsed.clientTokensBySender !== "object") {
-      parsed.clientTokensBySender = {};
-    }
-    return parsed;
+    return decodeURIComponent(key.slice(prefix.length));
   } catch {
-    await store.delete(roomKey(code));
     return null;
   }
 }
 
-async function saveRoom(store: BlobStoreLike, code: string, state: StoredRoomState): Promise<void> {
-  state.updatedAt = Date.now();
-  await store.set(roomKey(code), JSON.stringify(state));
-}
-
-async function createRoomIfAbsent(
+async function removeSenderSlot(
   store: BlobStoreLike,
   code: string,
-  state: StoredRoomState,
-): Promise<boolean> {
-  state.updatedAt = Date.now();
-  return store.set(roomKey(code), JSON.stringify(state), { onlyIfNew: true });
+  senderId: string,
+): Promise<void> {
+  const outboxList = await store.list({ prefix: outboxPrefix(code, senderId) });
+  await Promise.all([
+    store.delete(clientTokenKey(code, senderId)),
+    store.delete(snapshotKey(code, senderId)),
+    store.delete(presenceKey(code, senderId)),
+    ...outboxList.blobs.map((blob) => store.delete(blob.key)),
+  ]);
 }
 
-type HostRoomAuthResult = { ok: true; room: StoredRoomState } | { ok: false; response: Response };
+async function reclaimKickedSenderSlots(
+  store: BlobStoreLike,
+  code: string,
+  clientKeys: string[],
+): Promise<number> {
+  let remaining = clientKeys.length;
+  for (const key of clientKeys) {
+    const registeredSenderId = extractSenderIdFromClientTokenKey(code, key);
+    if (!registeredSenderId) continue;
+    const outboxList = await store.list({ prefix: outboxPrefix(code, registeredSenderId) });
+    if (outboxList.blobs.length === 0) continue;
+    const rawValues = await Promise.all(outboxList.blobs.map((blob) => store.get(blob.key)));
+    const parsedEntries = rawValues
+      .map((raw) => parseJson<OutboxMessage>(raw))
+      .filter((entry): entry is OutboxMessage => entry !== null);
+    if (hasKickedMessage(parsedEntries)) {
+      await removeSenderSlot(store, code, registeredSenderId);
+      remaining -= 1;
+    }
+  }
+  return remaining;
+}
+
+function presencePrefix(code: string): string {
+  return `room:${code}:presence:`;
+}
+
+function presenceKey(code: string, senderId: string): string {
+  return `room:${code}:presence:${encodeSegment(senderId)}`;
+}
+
+function createUniqueSuffix(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID().replace(/-/g, "").slice(0, 12);
+  }
+  return Math.random().toString(36).slice(2, 14).padEnd(12, "0");
+}
+
+function createSortableMessageMeta(now: number): { id: string; seq: number } {
+  sortableCounter = (sortableCounter + 1) % 1_000_000;
+  const seqBase = now * 1000;
+  lastGeneratedSeq = lastGeneratedSeq >= seqBase ? lastGeneratedSeq + 1 : seqBase;
+  const tsPart = String(now).padStart(15, "0");
+  const counterPart = String(sortableCounter).padStart(6, "0");
+  const id = `${tsPart}_${counterPart}_${createUniqueSuffix()}`;
+  return { id, seq: lastGeneratedSeq };
+}
+
+function isValidMessageId(raw: unknown): raw is string {
+  return (
+    typeof raw === "string" &&
+    raw.length > 0 &&
+    raw.length <= 128 &&
+    !raw.includes(":") &&
+    !raw.includes("/")
+  );
+}
+
+function extractAckIds(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const ids: string[] = [];
+  for (const entry of raw) {
+    if (isValidMessageId(entry)) {
+      ids.push(entry);
+    }
+  }
+  return ids;
+}
+
+function parseJson<T>(raw: string | null): T | null {
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return null;
+  }
+}
+
+async function deleteRoomKeys(store: BlobStoreLike, code: string): Promise<void> {
+  const { blobs } = await store.list({ prefix: roomPrefix(code) });
+  if (blobs.length === 0) return;
+  await Promise.all(blobs.map((blob) => store.delete(blob.key)));
+}
+
+async function loadRoomMeta(store: BlobStoreLike, code: string): Promise<RoomMeta | null> {
+  const raw = await store.get(metaKey(code));
+  if (!raw) return null;
+  const parsed = parseJson<RoomMeta>(raw);
+  if (!parsed || typeof parsed.hostToken !== "string" || typeof parsed.updatedAt !== "number") {
+    await deleteRoomKeys(store, code);
+    return null;
+  }
+  if (Date.now() - parsed.updatedAt > ROOM_TTL_MS) {
+    await deleteRoomKeys(store, code);
+    return null;
+  }
+  return parsed;
+}
+
+async function pruneExcessKeys(
+  store: BlobStoreLike,
+  prefix: string,
+  maxSize: number,
+): Promise<void> {
+  const { blobs } = await store.list({ prefix });
+  if (blobs.length <= maxSize) return;
+  const sorted = blobs.map((b) => b.key).sort();
+  const excess = sorted.slice(0, sorted.length - maxSize);
+  await Promise.all(excess.map((key) => store.delete(key)));
+}
+
+async function touchPresence(
+  store: BlobStoreLike,
+  code: string,
+  senderId: string,
+  now: number,
+  throttleMs: number,
+): Promise<void> {
+  const key = presenceKey(code, senderId);
+  if (throttleMs > 0) {
+    const existing = parseJson<PresenceEntry>(await store.get(key));
+    if (existing && typeof existing.lastSeen === "number" && now - existing.lastSeen < throttleMs) {
+      return;
+    }
+  }
+  const entry: PresenceEntry = { senderId, lastSeen: now };
+  await store.set(key, JSON.stringify(entry));
+}
+
+type HostRoomAuthResult = { ok: true; meta: RoomMeta } | { ok: false; response: Response };
 
 async function loadAuthorizedHostRoom(
   store: BlobStoreLike,
@@ -251,8 +455,8 @@ async function loadAuthorizedHostRoom(
   hostToken: unknown,
   missingResponse?: () => Response,
 ): Promise<HostRoomAuthResult> {
-  const room = await loadRoom(store, code);
-  if (!room) {
+  const meta = await loadRoomMeta(store, code);
+  if (!meta) {
     return {
       ok: false,
       response: missingResponse
@@ -260,13 +464,13 @@ async function loadAuthorizedHostRoom(
         : jsonResponse({ ok: false, error: "ROOM_NOT_FOUND" }, 404),
     };
   }
-  if (!tokensMatch(hostToken, room.hostToken)) {
+  if (!tokensMatch(hostToken, meta.hostToken)) {
     return {
       ok: false,
       response: jsonResponse({ ok: false, error: "FORBIDDEN" }, 403),
     };
   }
-  return { ok: true, room };
+  return { ok: true, meta };
 }
 
 export default async function handler(req: Request, _context?: Context): Promise<Response> {
@@ -313,36 +517,37 @@ export default async function handler(req: Request, _context?: Context): Promise
         return jsonResponse({ ok: false, error: "INVALID_HOST_TOKEN" }, 400);
       }
 
-      const existing = await loadRoom(store, code);
+      const existing = await loadRoomMeta(store, code);
       if (existing) {
         if (!tokensMatch(hostToken, existing.hostToken)) {
           return jsonResponse({ ok: false, error: "ROOM_ALREADY_EXISTS" }, 409);
         }
         // Idempotent refresh from the same hostToken without wiping active queues
-        await saveRoom(store, code, existing);
+        const refreshed: RoomMeta = { ...existing, updatedAt: Date.now() };
+        await store.set(metaKey(code), JSON.stringify(refreshed));
         return jsonResponse({ ok: true });
       }
 
-      const fresh: StoredRoomState = {
+      const now = Date.now();
+      const freshMeta: RoomMeta = {
         hostToken,
-        updatedAt: Date.now(),
-        nextInboxSeq: 1,
-        nextOutboxSeq: 1,
-        inbox: [],
-        outboxByPlayer: {},
-        latestRoomBySender: {},
-        clientTokensBySender: {},
+        createdAt: now,
+        updatedAt: now,
       };
-      const created = await createRoomIfAbsent(store, code, fresh);
-      if (!created) {
+      const writeResult = await store.set(metaKey(code), JSON.stringify(freshMeta), {
+        onlyIfNew: true,
+      });
+      if (!writeResult.modified) {
         // Another concurrent host_open won the create race; verify ownership
-        const raced = await loadRoom(store, code);
+        const raced = await loadRoomMeta(store, code);
         if (raced && tokensMatch(hostToken, raced.hostToken)) {
-          await saveRoom(store, code, raced);
+          const refreshed: RoomMeta = { ...raced, updatedAt: Date.now() };
+          await store.set(metaKey(code), JSON.stringify(refreshed));
           return jsonResponse({ ok: true });
         }
         return jsonResponse({ ok: false, error: "ROOM_ALREADY_EXISTS" }, 409);
       }
+
       return jsonResponse({ ok: true });
     }
 
@@ -352,23 +557,75 @@ export default async function handler(req: Request, _context?: Context): Promise
         typeof body["afterSeq"] === "number" && Number.isFinite(body["afterSeq"])
           ? body["afterSeq"]
           : 0;
+      const ackIds = extractAckIds(body["ackIds"]);
 
       const auth = await loadAuthorizedHostRoom(store, code, hostToken);
       if (!auth.ok) return auth.response;
-      const { room } = auth;
+      const { meta } = auth;
 
-      const messages = room.inbox.filter((m) => m.seq > afterSeq);
-      if (afterSeq > 0 && room.inbox.some((m) => m.seq <= afterSeq)) {
-        room.inbox = room.inbox.filter((m) => m.seq > afterSeq);
-        await saveRoom(store, code, room);
-      } else {
-        // Refresh TTL periodically on poll
-        if (Date.now() - room.updatedAt > 60_000) {
-          await saveRoom(store, code, room);
+      if (ackIds.length > 0) {
+        await Promise.all(ackIds.map((id) => store.delete(inboxItemKey(code, id))));
+      }
+
+      const [inboxList, presenceList] = await Promise.all([
+        store.list({ prefix: inboxPrefix(code) }),
+        store.list({ prefix: presencePrefix(code) }),
+      ]);
+
+      const sortedInboxKeys = inboxList.blobs.map((b) => b.key).sort();
+      const rawInboxValues = await Promise.all(sortedInboxKeys.map((key) => store.get(key)));
+
+      const messages: Array<{ id: string; seq: number; senderId: string; payload: unknown }> = [];
+      const keysToDelete: string[] = [];
+
+      for (let i = 0; i < sortedInboxKeys.length; i += 1) {
+        const key = sortedInboxKeys[i]!;
+        const parsed = parseJson<InboxMessage>(rawInboxValues[i] ?? null);
+        if (!parsed || typeof parsed.senderId !== "string" || typeof parsed.seq !== "number") {
+          keysToDelete.push(key);
+          continue;
+        }
+        if (ackIds.length === 0 && afterSeq > 0 && parsed.seq <= afterSeq) {
+          keysToDelete.push(key);
+          continue;
+        }
+        messages.push({
+          id: parsed.id,
+          seq: parsed.seq,
+          senderId: parsed.senderId,
+          payload: parsed.payload,
+        });
+      }
+
+      if (keysToDelete.length > 0) {
+        await Promise.all(keysToDelete.map((key) => store.delete(key)));
+      }
+
+      const presence: Record<string, number> = {};
+      if (presenceList.blobs.length > 0) {
+        const rawPresenceValues = await Promise.all(
+          presenceList.blobs.map((blob) => store.get(blob.key)),
+        );
+        for (const raw of rawPresenceValues) {
+          const entry = parseJson<PresenceEntry>(raw);
+          if (
+            entry &&
+            typeof entry.senderId === "string" &&
+            typeof entry.lastSeen === "number" &&
+            Number.isFinite(entry.lastSeen)
+          ) {
+            presence[entry.senderId] = entry.lastSeen;
+          }
         }
       }
 
-      return jsonResponse({ ok: true, messages });
+      const now = Date.now();
+      if (now - meta.updatedAt > META_TTL_REFRESH_MS) {
+        const refreshed: RoomMeta = { ...meta, updatedAt: now };
+        await store.set(metaKey(code), JSON.stringify(refreshed));
+      }
+
+      return jsonResponse({ ok: true, messages, presence });
     }
 
     case "host_send": {
@@ -382,18 +639,19 @@ export default async function handler(req: Request, _context?: Context): Promise
 
       const auth = await loadAuthorizedHostRoom(store, code, hostToken);
       if (!auth.ok) return auth.response;
-      const { room } = auth;
 
-      const seq = room.nextOutboxSeq++;
-      const queue = getOwn(room.outboxByPlayer, targetSenderId) ?? [];
-      queue.push({ seq, payload });
-      if (queue.length > MAX_OUTBOX_PER_SENDER) {
-        queue.splice(0, queue.length - MAX_OUTBOX_PER_SENDER);
-      }
-      room.outboxByPlayer[targetSenderId] = queue;
-      await saveRoom(store, code, room);
+      const now = Date.now();
+      const { id, seq } = createSortableMessageMeta(now);
+      const entry: OutboxMessage = {
+        id,
+        seq,
+        payload,
+        createdAt: now,
+      };
+      await store.set(outboxItemKey(code, targetSenderId, id), JSON.stringify(entry));
+      await pruneExcessKeys(store, outboxPrefix(code, targetSenderId), MAX_OUTBOX_PER_SENDER);
 
-      return jsonResponse({ ok: true, seq });
+      return jsonResponse({ ok: true, id, seq });
     }
 
     case "host_broadcast": {
@@ -409,10 +667,10 @@ export default async function handler(req: Request, _context?: Context): Promise
 
       const auth = await loadAuthorizedHostRoom(store, code, hostToken);
       if (!auth.ok) return auth.response;
-      const { room } = auth;
+
+      const writes: Array<Promise<BlobWriteResult>> = [];
 
       if (isPlainObject(baseRoom)) {
-        room.latestBaseRoom = { room: baseRoom, serverNow };
         const cleanSubs: Record<string, unknown> = {};
         if (isPlainObject(playerCurrentSubmissions)) {
           let subCount = 0;
@@ -423,7 +681,6 @@ export default async function handler(req: Request, _context?: Context): Promise
             subCount += 1;
           }
         }
-        room.latestPlayerSubmissions = cleanSubs;
 
         const cleanSenderMap: Record<string, string> = {};
         if (isPlainObject(senderToPlayerId)) {
@@ -437,29 +694,41 @@ export default async function handler(req: Request, _context?: Context): Promise
             senderCount += 1;
           }
         }
-        room.latestSenderToPlayer = cleanSenderMap;
-        room.latestRoomVersion = extractRoomVersion(baseRoom);
-        room.latestRoomBySender = {};
+
+        const broadcastState: BroadcastState = {
+          baseRoom: { room: baseRoom, serverNow },
+          playerSubmissions: cleanSubs,
+          senderToPlayer: cleanSenderMap,
+          roomVersion: extractRoomVersion(baseRoom),
+        };
+        const existingSnapshots = await store.list({ prefix: snapshotPrefix(code) });
+        await Promise.all([
+          store.set(broadcastKey(code), JSON.stringify(broadcastState)),
+          ...existingSnapshots.blobs.map((blob) => store.delete(blob.key)),
+        ]);
       } else if (isPlainObject(perSenderRooms)) {
-        let legacyVersion: number | undefined;
-        const nextMap: Record<string, RoomSnapshotEntry> = {};
+        const activeSnapshotKeys = new Set<string>();
         let senderCount = 0;
         for (const [senderId, sanitized] of Object.entries(perSenderRooms)) {
-          if (isUnsafeKey(senderId)) continue;
-          if (senderCount >= MAX_SENDERS_PER_ROOM) break;
-          nextMap[senderId] = { room: sanitized, serverNow };
-          senderCount += 1;
-          if (legacyVersion === undefined) {
-            legacyVersion = extractRoomVersion(sanitized);
+          if (!isNonEmptyString(senderId) || isUnsafeKey(senderId)) {
+            continue;
           }
+          if (senderCount >= MAX_SENDERS_PER_ROOM) break;
+          senderCount += 1;
+          const key = snapshotKey(code, senderId);
+          activeSnapshotKeys.add(key);
+          const entry: RoomSnapshotEntry = { room: sanitized, serverNow };
+          writes.push(store.set(key, JSON.stringify(entry)));
         }
-        room.latestRoomBySender = nextMap;
-        room.latestRoomVersion = legacyVersion;
-        room.latestBaseRoom = undefined;
-        room.latestPlayerSubmissions = undefined;
-        room.latestSenderToPlayer = undefined;
+
+        const existingSnapshots = await store.list({ prefix: snapshotPrefix(code) });
+        const staleDeletes = existingSnapshots.blobs
+          .map((blob) => blob.key)
+          .filter((key) => !activeSnapshotKeys.has(key))
+          .map((key) => store.delete(key));
+
+        await Promise.all([...writes, ...staleDeletes, store.delete(broadcastKey(code))]);
       }
-      await saveRoom(store, code, room);
       return jsonResponse({ ok: true });
     }
 
@@ -469,7 +738,7 @@ export default async function handler(req: Request, _context?: Context): Promise
         jsonResponse({ ok: true }),
       );
       if (!auth.ok) return auth.response;
-      await store.delete(roomKey(code));
+      await deleteRoomKeys(store, code);
       return jsonResponse({ ok: true });
     }
 
@@ -482,38 +751,72 @@ export default async function handler(req: Request, _context?: Context): Promise
         return jsonResponse({ ok: false, error: "INVALID_PAYLOAD" }, 400);
       }
 
-      const room = await loadRoom(store, code);
-      if (!room) {
+      const meta = await loadRoomMeta(store, code);
+      if (!meta) {
         return jsonResponse({ ok: false, error: "ROOM_NOT_FOUND" }, 404);
       }
 
-      const existingToken = getOwn(room.clientTokensBySender, senderId);
+      const tokenKey = clientTokenKey(code, senderId);
+      const existingTokenEntry = parseJson<ClientTokenEntry>(await store.get(tokenKey));
       let issuedToken: string | undefined;
-      if (existingToken === undefined) {
-        if (Object.keys(room.clientTokensBySender).length >= MAX_SENDERS_PER_ROOM) {
-          reclaimKickedSenderSlots(room);
+      if (!existingTokenEntry || !isNonEmptyString(existingTokenEntry.token)) {
+        const existingClients = await store.list({ prefix: clientTokenPrefix(code) });
+        let activeSenderCount = existingClients.blobs.length;
+        if (activeSenderCount >= MAX_SENDERS_PER_ROOM) {
+          activeSenderCount = await reclaimKickedSenderSlots(
+            store,
+            code,
+            existingClients.blobs.map((blob) => blob.key),
+          );
         }
-        if (Object.keys(room.clientTokensBySender).length >= MAX_SENDERS_PER_ROOM) {
+        if (activeSenderCount >= MAX_SENDERS_PER_ROOM) {
           return jsonResponse({ ok: false, error: "ROOM_FULL" }, 429);
         }
-        issuedToken = randomBytes(32).toString("hex");
-        room.clientTokensBySender[senderId] = issuedToken;
-      } else if (!tokensMatch(clientToken, existingToken)) {
+
+        const candidateToken = randomBytes(32).toString("hex");
+        const tokenWrite = await store.set(
+          tokenKey,
+          JSON.stringify({ token: candidateToken } satisfies ClientTokenEntry),
+          { onlyIfNew: true },
+        );
+        if (tokenWrite.modified) {
+          issuedToken = candidateToken;
+        } else {
+          const racedEntry = parseJson<ClientTokenEntry>(await store.get(tokenKey));
+          if (!racedEntry || !tokensMatch(clientToken, racedEntry.token)) {
+            return jsonResponse({ ok: false, error: "FORBIDDEN" }, 403);
+          }
+        }
+      } else if (!tokensMatch(clientToken, existingTokenEntry.token)) {
         return jsonResponse({ ok: false, error: "FORBIDDEN" }, 403);
       }
 
-      const seq = room.nextInboxSeq++;
-      room.inbox.push({ seq, senderId, payload });
-      if (room.inbox.length > MAX_INBOX_SIZE) {
-        room.inbox.splice(0, room.inbox.length - MAX_INBOX_SIZE);
-      }
+      const now = Date.now();
+      const { id, seq } = createSortableMessageMeta(now);
+      const entry: InboxMessage = {
+        id,
+        seq,
+        senderId,
+        payload,
+        createdAt: now,
+      };
       if (isPlainObject(payload) && payload["type"] === "LEAVE") {
-        removeSenderSlot(room, senderId);
+        await Promise.all([
+          store.set(inboxItemKey(code, id), JSON.stringify(entry)),
+          removeSenderSlot(store, code, senderId),
+        ]);
+      } else {
+        await Promise.all([
+          store.set(inboxItemKey(code, id), JSON.stringify(entry)),
+          touchPresence(store, code, senderId, now, 0),
+        ]);
       }
-      await saveRoom(store, code, room);
+      await pruneExcessKeys(store, inboxPrefix(code), MAX_INBOX_SIZE);
 
       return jsonResponse(
-        issuedToken !== undefined ? { ok: true, seq, clientToken: issuedToken } : { ok: true, seq },
+        issuedToken !== undefined
+          ? { ok: true, id, seq, clientToken: issuedToken }
+          : { ok: true, id, seq },
       );
     }
 
@@ -524,6 +827,7 @@ export default async function handler(req: Request, _context?: Context): Promise
         typeof body["afterSeq"] === "number" && Number.isFinite(body["afterSeq"])
           ? body["afterSeq"]
           : 0;
+      const ackIds = extractAckIds(body["ackIds"]);
       const sinceVersion =
         typeof body["sinceVersion"] === "number" && Number.isFinite(body["sinceVersion"])
           ? body["sinceVersion"]
@@ -533,64 +837,97 @@ export default async function handler(req: Request, _context?: Context): Promise
         return jsonResponse({ ok: false, error: "INVALID_SENDER" }, 400);
       }
 
-      const room = await loadRoom(store, code);
-      if (!room) {
+      const meta = await loadRoomMeta(store, code);
+      if (!meta) {
         return jsonResponse({ ok: false, error: "ROOM_NOT_FOUND" }, 404);
       }
 
-      const expectedToken = getOwn(room.clientTokensBySender, senderId);
-      if (!expectedToken || !tokensMatch(clientToken, expectedToken)) {
+      const expectedTokenEntry = parseJson<ClientTokenEntry>(
+        await store.get(clientTokenKey(code, senderId)),
+      );
+      if (
+        !expectedTokenEntry ||
+        !isNonEmptyString(expectedTokenEntry.token) ||
+        !tokensMatch(clientToken, expectedTokenEntry.token)
+      ) {
         return jsonResponse({ ok: false, error: "FORBIDDEN" }, 403);
       }
 
-      const outbox = getOwn(room.outboxByPlayer, senderId) ?? [];
-      const messages = outbox.filter((m) => m.seq > afterSeq);
-      const deliveredKick = hasKickedMessage(messages);
+      if (ackIds.length > 0) {
+        await Promise.all(ackIds.map((id) => store.delete(outboxItemKey(code, senderId, id))));
+      }
 
-      if (deliveredKick) {
-        removeSenderSlot(room, senderId);
-        await saveRoom(store, code, room);
-      } else if (afterSeq > 0 && outbox.some((m) => m.seq <= afterSeq)) {
-        room.outboxByPlayer[senderId] = outbox.filter((m) => m.seq > afterSeq);
-        await saveRoom(store, code, room);
+      const now = Date.now();
+      const [outboxList, rawBroadcast, rawSnapshot] = await Promise.all([
+        store.list({ prefix: outboxPrefix(code, senderId) }),
+        store.get(broadcastKey(code)),
+        store.get(snapshotKey(code, senderId)),
+        touchPresence(store, code, senderId, now, PRESENCE_WRITE_THROTTLE_MS),
+      ]);
+
+      const sortedOutboxKeys = outboxList.blobs.map((b) => b.key).sort();
+      const rawOutboxValues = await Promise.all(sortedOutboxKeys.map((key) => store.get(key)));
+
+      const messages: Array<{ id: string; seq: number; payload: unknown }> = [];
+      const keysToDelete: string[] = [];
+
+      for (let i = 0; i < sortedOutboxKeys.length; i += 1) {
+        const key = sortedOutboxKeys[i]!;
+        const parsed = parseJson<OutboxMessage>(rawOutboxValues[i] ?? null);
+        if (!parsed || typeof parsed.seq !== "number") {
+          keysToDelete.push(key);
+          continue;
+        }
+        if (ackIds.length === 0 && afterSeq > 0 && parsed.seq <= afterSeq) {
+          keysToDelete.push(key);
+          continue;
+        }
+        messages.push({
+          id: parsed.id,
+          seq: parsed.seq,
+          payload: parsed.payload,
+        });
+      }
+
+      if (hasKickedMessage(messages)) {
+        await removeSenderSlot(store, code, senderId);
+      } else if (keysToDelete.length > 0) {
+        await Promise.all(keysToDelete.map((key) => store.delete(key)));
       }
 
       let roomSync: RoomSnapshotEntry | null = null;
-      if (room.latestBaseRoom) {
-        const boundPlayerId = room.latestSenderToPlayer
-          ? getOwn(room.latestSenderToPlayer, senderId)
+      const broadcastState = parseJson<BroadcastState>(rawBroadcast);
+      if (broadcastState?.baseRoom) {
+        const boundPlayerId = broadcastState.senderToPlayer
+          ? getOwn(broadcastState.senderToPlayer, senderId)
           : undefined;
         if (boundPlayerId) {
           const storedVersion =
-            typeof room.latestRoomVersion === "number"
-              ? room.latestRoomVersion
-              : extractRoomVersion(room.latestBaseRoom.room);
+            typeof broadcastState.roomVersion === "number"
+              ? broadcastState.roomVersion
+              : extractRoomVersion(broadcastState.baseRoom.room);
 
           const isUpToDate =
             sinceVersion !== null && storedVersion !== undefined && sinceVersion >= storedVersion;
 
           if (!isUpToDate) {
             const projected = projectRoomForPlayer(
-              room.latestBaseRoom.room,
-              room.latestPlayerSubmissions,
+              broadcastState.baseRoom.room,
+              broadcastState.playerSubmissions,
               boundPlayerId,
             );
             if (projected) {
               roomSync = {
                 room: projected,
-                serverNow: room.latestBaseRoom.serverNow,
+                serverNow: broadcastState.baseRoom.serverNow,
               };
             }
           }
         }
       } else {
-        const senderEntry = getOwn(room.latestRoomBySender, senderId) ?? null;
+        const senderEntry = parseJson<RoomSnapshotEntry>(rawSnapshot);
         if (senderEntry) {
-          const storedVersion =
-            typeof room.latestRoomVersion === "number"
-              ? room.latestRoomVersion
-              : extractRoomVersion(senderEntry.room);
-
+          const storedVersion = extractRoomVersion(senderEntry.room);
           const isUpToDate =
             sinceVersion !== null && storedVersion !== undefined && sinceVersion >= storedVersion;
 
