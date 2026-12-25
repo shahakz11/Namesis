@@ -1,20 +1,20 @@
 import type { Context } from "@netlify/functions";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import handler, {
-  MAX_SENDERS_PER_ROOM,
-  getMemoryStoreSetCountForTests,
-  listMemoryStoreKeysForTests,
-  resetMemoryStoreForTests,
-  setMaxMemoryRoomsForTests,
-} from "../../netlify/functions/room";
 import { areAllActiveSubmitted, sanitizeRoomForPeer } from "@/engine";
 import {
   DEFAULT_GAME_SETTINGS,
-  MAX_PLAYERS_PER_ROOM,
   type HostToClientMessage,
+  MAX_PLAYERS_PER_ROOM,
   type RoomState,
 } from "@/types";
 import { createInputScreen } from "@/ui/screens/input";
+import handler, {
+  getMemoryStoreSetCountForTests,
+  listMemoryStoreKeysForTests,
+  MAX_SENDERS_PER_ROOM,
+  resetMemoryStoreForTests,
+  setMaxMemoryRoomsForTests,
+} from "../../netlify/functions/room";
 import { createClientTransport, createHostTransport, type FetchLike, type PeerLike } from "./index";
 
 function makeRelayFetch(): FetchLike {
@@ -349,7 +349,7 @@ describe("Netlify HTTPS Relay (/api/room)", () => {
     expect(lastRoom.submissions[1]?.["p_bob"]).toBeUndefined();
 
     // Client submits guess -> host receives it via relay
-    expect(client.submitGuess(1, "אחיתופל")).toBe(true);
+    expect(await client.submitGuess(1, "אחיתופל")).toBe(true);
     await vi.advanceTimersByTimeAsync(250);
     await flushAsync();
     expect(onClientSubmit).toHaveBeenCalledWith("p_alice", 1, "אחיתופל");
@@ -537,7 +537,7 @@ describe("Netlify HTTPS Relay (/api/room)", () => {
     expect(onClientJoin2).toHaveBeenCalledWith("p_alice", "אליס", true);
 
     // Client can now submit guesses to the resumed host
-    expect(client.submitGuess(1, "עתליה")).toBe(true);
+    expect(await client.submitGuess(1, "עתליה")).toBe(true);
     await vi.advanceTimersByTimeAsync(250);
     await flushAsync();
     expect(onClientSubmit2).toHaveBeenCalledWith("p_alice", 1, "עתליה");
@@ -2287,6 +2287,265 @@ describe("Netlify HTTPS Relay (/api/room)", () => {
     host3.dispose();
     host2.dispose();
     host1.dispose();
+  });
+
+  it("runs bounded exponential-backoff reconnects in relay mode, supports manual reconnect(), and treats 404 ROOM_NOT_FOUND as terminal room_closed", async () => {
+    const baseRelayFetch = makeRelayFetch();
+    let failNetwork = false;
+    const flakyRelayFetch: FetchLike = async (url, init) => {
+      if (failNetwork) {
+        throw new Error("Simulated offline network");
+      }
+      return baseRelayFetch(url, init);
+    };
+
+    const host = createHostTransport(
+      {
+        onPeerStatusChange: vi.fn(),
+        onClientJoin: (_id, nick) => ({
+          accepted: true,
+          assignedNickname: nick || "אליס",
+          room: sanitizeRoomForPeer(makeRoom("RLY77"), _id),
+        }),
+        onClientSubmit: vi.fn(),
+        onClientLeave: vi.fn(),
+        onPeerDisconnected: vi.fn(),
+      },
+      {
+        peerFactory: () => {
+          throw new Error("PeerJS should not be used");
+        },
+        broadcastChannelFactory: () => null,
+        relayFetch: baseRelayFetch,
+        relayPollIntervalMs: 100,
+      },
+    );
+
+    host.start("RLY77");
+    await flushAsync();
+
+    const reconnectStates: Array<{
+      state: string;
+      attempt: number;
+      maxAttempts: number;
+      reason: string | null;
+    }> = [];
+    const onHostDisconnected = vi.fn();
+
+    const client = createClientTransport(
+      {
+        onStatusChange: vi.fn(),
+        onReconnectStateChange: (s) => reconnectStates.push({ ...s }),
+        onRoomSync: vi.fn(),
+        onJoinAck: vi.fn(),
+        onKicked: vi.fn(),
+        onError: vi.fn(),
+        onHostDisconnected,
+      },
+      {
+        peerFactory: () => {
+          throw new Error("PeerJS should not be used during relay reconnect");
+        },
+        broadcastChannelFactory: () => null,
+        relayFetch: flakyRelayFetch,
+        relayPollIntervalMs: 100,
+        reconnectBaseDelayMs: 200,
+        maxReconnectAttempts: 2,
+      },
+    );
+
+    client.connect("RLY77", "p_alice", "אליס");
+    await flushAsync();
+    await vi.advanceTimersByTimeAsync(150);
+    await flushAsync();
+    await vi.advanceTimersByTimeAsync(150);
+    await flushAsync();
+
+    expect(client.status).toBe("ready");
+    expect(client.reconnectState).toEqual({
+      state: "idle",
+      attempt: 0,
+      maxAttempts: 2,
+      reason: null,
+    });
+
+    // Drop network -> 5 consecutive poll errors trigger bounded backoff retries (attempt 1: 200ms, attempt 2: 400ms) -> terminal offline
+    failNetwork = true;
+    for (let i = 0; i < 6; i += 1) {
+      await vi.advanceTimersByTimeAsync(110);
+      await flushAsync();
+    }
+
+    expect(client.status).toBe("reconnecting");
+    expect(client.reconnectState).toEqual({
+      state: "reconnecting",
+      attempt: 1,
+      maxAttempts: 2,
+      reason: null,
+    });
+    expect(onHostDisconnected).not.toHaveBeenCalled();
+
+    // Advance past attempt 1 (200ms) -> fails -> schedules attempt 2 (400ms)
+    await vi.advanceTimersByTimeAsync(210);
+    await flushAsync();
+    expect(client.status).toBe("reconnecting");
+    expect(client.reconnectState).toEqual({
+      state: "reconnecting",
+      attempt: 2,
+      maxAttempts: 2,
+      reason: null,
+    });
+
+    // Advance past attempt 2 (400ms) -> exhausts retries -> offline (connection_lost)
+    await vi.advanceTimersByTimeAsync(410);
+    await flushAsync();
+    expect(client.status).toBe("offline");
+    expect(client.reconnectState).toEqual({
+      state: "offline",
+      attempt: 2,
+      maxAttempts: 2,
+      reason: "connection_lost",
+    });
+    expect(onHostDisconnected).toHaveBeenCalledTimes(1);
+
+    // Restore network and call manual reconnect() -> transitions back to reconnecting (attempt 1) -> ready
+    failNetwork = false;
+    expect(client.reconnect()).toBe(true);
+    expect(client.status).toBe("reconnecting");
+    expect(client.reconnectState).toEqual({
+      state: "reconnecting",
+      attempt: 1,
+      maxAttempts: 2,
+      reason: null,
+    });
+
+    await flushAsync();
+    await vi.advanceTimersByTimeAsync(150);
+    await flushAsync();
+    await vi.advanceTimersByTimeAsync(150);
+    await flushAsync();
+
+    expect(client.status).toBe("ready");
+    expect(client.reconnectState).toEqual({
+      state: "idle",
+      attempt: 0,
+      maxAttempts: 2,
+      reason: null,
+    });
+
+    // Closing host room -> relay returns 404 ROOM_NOT_FOUND -> immediately enters terminal offline (room_closed) without retries
+    host.dispose();
+    await flushAsync();
+    await vi.advanceTimersByTimeAsync(150);
+    await flushAsync();
+
+    expect(client.status).toBe("offline");
+    expect(client.reconnectState).toEqual({
+      state: "offline",
+      attempt: 0,
+      maxAttempts: 2,
+      reason: "room_closed",
+    });
+    expect(onHostDisconnected).toHaveBeenCalledTimes(2);
+    expect(reconnectStates.some((s) => s.state === "reconnecting" && s.attempt === 1)).toBe(true);
+    expect(reconnectStates.some((s) => s.state === "offline" && s.reason === "room_closed")).toBe(
+      true,
+    );
+
+    client.dispose();
+  });
+
+  it("awaits relayPost in submitGuess and returns false on network error, 500, or 404 ROOM_NOT_FOUND", async () => {
+    const baseRelayFetch = makeRelayFetch();
+    let mode: "ok" | "network_fail" | "server_500" | "room_404" = "ok";
+    const controlledFetch: FetchLike = async (url, init) => {
+      const body = typeof init?.body === "string" ? JSON.parse(init.body) : {};
+      if (body.action === "client_send" && body.payload?.type === "SUBMIT_GUESS") {
+        if (mode === "network_fail") {
+          throw new Error("Network dropped");
+        }
+        if (mode === "server_500") {
+          return new Response(JSON.stringify({ ok: false, error: "INTERNAL" }), { status: 500 });
+        }
+        if (mode === "room_404") {
+          return new Response(JSON.stringify({ ok: false, error: "ROOM_NOT_FOUND" }), {
+            status: 404,
+          });
+        }
+      }
+      return baseRelayFetch(url, init);
+    };
+
+    const host = createHostTransport(
+      {
+        onPeerStatusChange: vi.fn(),
+        onClientJoin: (_id, nick) => ({
+          accepted: true,
+          assignedNickname: nick || "אליס",
+          room: sanitizeRoomForPeer(makeRoom("SUB88"), _id),
+        }),
+        onClientSubmit: vi.fn(),
+        onClientLeave: vi.fn(),
+        onPeerDisconnected: vi.fn(),
+      },
+      {
+        peerFactory: () => {
+          throw new Error("PeerJS should not be used");
+        },
+        broadcastChannelFactory: () => null,
+        relayFetch: baseRelayFetch,
+        relayPollIntervalMs: 100,
+      },
+    );
+
+    host.start("SUB88");
+    await flushAsync();
+
+    const onHostDisconnected = vi.fn();
+    const client = createClientTransport(
+      {
+        onStatusChange: vi.fn(),
+        onRoomSync: vi.fn(),
+        onJoinAck: vi.fn(),
+        onKicked: vi.fn(),
+        onError: vi.fn(),
+        onHostDisconnected,
+      },
+      {
+        peerFactory: () => {
+          throw new Error("PeerJS should not be used");
+        },
+        broadcastChannelFactory: () => null,
+        relayFetch: controlledFetch,
+        relayPollIntervalMs: 100,
+      },
+    );
+
+    client.connect("SUB88", "p_alice", "אליס");
+    await flushAsync();
+    await vi.advanceTimersByTimeAsync(150);
+    await flushAsync();
+    await vi.advanceTimersByTimeAsync(150);
+    await flushAsync();
+    expect(client.status).toBe("ready");
+
+    mode = "network_fail";
+    expect(await client.submitGuess(1, "עתליה")).toBe(false);
+
+    mode = "server_500";
+    expect(await client.submitGuess(1, "עתליה")).toBe(false);
+
+    mode = "ok";
+    expect(await client.submitGuess(1, "עתליה")).toBe(true);
+
+    mode = "room_404";
+    expect(await client.submitGuess(1, "עתליה")).toBe(false);
+    expect(client.status).toBe("offline");
+    expect(client.reconnectState.reason).toBe("room_closed");
+    expect(onHostDisconnected).toHaveBeenCalledTimes(1);
+
+    client.dispose();
+    host.dispose();
   });
 
   it("skips host_broadcast and backs off host_poll to idle interval when 0 relay players exist, then sends immediate snapshot and resumes 750ms polling on first join", async () => {

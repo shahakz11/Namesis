@@ -1,6 +1,6 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import type { Config, Context } from "@netlify/functions";
 import { getStore } from "@netlify/blobs";
+import type { Config, Context } from "@netlify/functions";
 import { isValidClientMessage } from "../../src/types";
 
 export const config: Config = {
@@ -432,7 +432,7 @@ function isUnsafeKey(key: string): boolean {
 }
 
 function getOwn<T>(record: Record<string, T>, key: string): T | undefined {
-  return Object.prototype.hasOwnProperty.call(record, key) ? record[key] : undefined;
+  return Object.hasOwn(record, key) ? record[key] : undefined;
 }
 
 function hasKickedMessage(messages: Array<{ payload: unknown }> | undefined): boolean {
