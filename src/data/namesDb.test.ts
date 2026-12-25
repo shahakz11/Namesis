@@ -12,7 +12,6 @@ import {
   DEFAULT_GAME_SETTINGS,
   isValidClientMessage,
   isValidHostMessage,
-  isValidNetworkMessage,
   isValidRoomCode,
   isValidRoomState,
   sanitizeRoomCode,
@@ -115,7 +114,7 @@ describe("Locked GameSettings, RoomState & NetworkMessage contracts", () => {
         room,
       }),
     ).toBe(true);
-    expect(isValidNetworkMessage({ type: "PONG", ts: 100, serverNow: 200 })).toBe(true);
+    expect(isValidHostMessage({ type: "PONG", ts: 100, serverNow: 200 })).toBe(true);
     expect(isValidHostMessage({ type: "SYNC_ROOM", room: { code: "BAD!" }, serverNow: 1 })).toBe(
       false,
     );

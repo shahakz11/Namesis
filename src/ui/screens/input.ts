@@ -15,6 +15,7 @@ import {
   Loader2,
   Lock,
   Pause,
+  Pencil,
   Play,
   Plus,
   Send,
@@ -67,6 +68,10 @@ export function createInputScreen(
   let sendTimeoutHandle: ReturnType<typeof setTimeout> | null = null;
   let submittedGuessText =
     (localPlayerId && initialRoom.submissions[initialRoom.round]?.[localPlayerId]?.rawName) || "";
+  let isEditingSubmitted = false;
+  let currentPhase: RoomState["phase"] = initialRoom.phase;
+  let latestRemainingMs = Math.max(0, initialRoom.roundRemainingMs);
+  let latestSubmittedCountHintText = "ממתינים לשאר השחקנים...";
 
   const clearSendTimeout = (): void => {
     if (sendTimeoutHandle !== null) {
@@ -170,10 +175,11 @@ export function createInputScreen(
     }),
   );
 
-  // Guess Card Slot (only swaps ONCE when player submission is confirmed; NEVER touched on sync/timer ticks!)
+  // Guess Card Slot (only swaps on explicit confirmed submit / edit toggle; NEVER touched on sync/timer ticks!)
   const guessCardSlot = el("div", { id: "guess-card-slot", className: "w-full" });
   let guessInput: HTMLInputElement | null = null;
   let submitBtn: HTMLButtonElement | null = null;
+  let editGuessBtn: HTMLButtonElement | null = null;
   let submittedCountHint: HTMLElement | null = null;
   let isRoomPaused = Boolean(initialRoom.isPaused);
   let isRoomFinalizing = initialRoom.phase === "finalizing" || initialRoom.isFinalizingRound;
@@ -185,15 +191,278 @@ export function createInputScreen(
   let prevPausedForSr = isRoomPaused;
   let prevTotalDurationMs = initialTotalMs;
 
+  const canEditSubmitted = (): boolean =>
+    currentPhase === "input" && !isRoomFinalizing && !isRoomPaused && latestRemainingMs > 0;
+
+  const syncInteractiveLockState = (): void => {
+    const locked = !canEditSubmitted();
+    if (editGuessBtn) {
+      editGuessBtn.disabled = locked;
+    }
+    const inputDisabled = locked || submitState === "sending";
+    if (guessInput) {
+      guessInput.disabled = inputDisabled;
+    }
+    if (submitBtn) {
+      submitBtn.disabled = inputDisabled;
+    }
+  };
+
+  const renderGuessForm = (initialValue = ""): void => {
+    editGuessBtn = null;
+    submittedCountHint = null;
+
+    const liveFeedbackMsg = el("p", {
+      id: "live-constraint-feedback",
+      className: "text-xs sm:text-sm font-bold text-center text-amber-300",
+      attrs: { "aria-live": "polite", hidden: true },
+    });
+
+    const submitErrorMsg = el("p", {
+      id: "submit-error-msg",
+      className: "text-xs sm:text-sm font-bold text-center text-rose-300",
+      attrs: { role: "alert", "aria-live": "assertive", hidden: true },
+    });
+
+    const localSubmitBtn = el(
+      "button",
+      {
+        id: "btn-submit-guess",
+        className:
+          "w-full min-h-[54px] rounded-2xl btn-primary-glow disabled:opacity-45 disabled:pointer-events-none text-white font-black text-lg px-5 inline-flex items-center justify-center gap-2",
+        attrs: { type: "submit" },
+      },
+      icon(Send, "w-5 h-5 rtl:scale-x-[-1]"),
+      el("span", { text: isEditingSubmitted ? "עדכן שם!" : "שלח שם!" }),
+    );
+    submitBtn = localSubmitBtn;
+
+    const setSendingVisualState = (sending: boolean): void => {
+      if (sending) {
+        localSubmitBtn.disabled = true;
+        localSubmitBtn.setAttribute("aria-busy", "true");
+        localSubmitBtn.replaceChildren(
+          icon(Loader2, "w-5 h-5 animate-spin"),
+          el("span", { text: "שולח..." }),
+        );
+        if (guessInput) {
+          guessInput.disabled = true;
+        }
+      } else {
+        const locked = !canEditSubmitted();
+        localSubmitBtn.disabled = locked;
+        localSubmitBtn.removeAttribute("aria-busy");
+        localSubmitBtn.replaceChildren(
+          icon(Send, "w-5 h-5 rtl:scale-x-[-1]"),
+          el("span", { text: isEditingSubmitted ? "עדכן שם!" : "שלח שם!" }),
+        );
+        if (guessInput) {
+          guessInput.disabled = locked;
+        }
+      }
+    };
+
+    guessInput = el("input", {
+      id: "inp-guess",
+      className:
+        "w-full min-h-[60px] rounded-2xl bg-slate-950/85 border-2 border-slate-600/80 focus:border-amber-400 px-4 text-center text-2xl sm:text-3xl font-black text-white placeholder:text-slate-500 placeholder:text-lg placeholder:font-medium transition",
+      attrs: {
+        type: "text",
+        dir: "rtl",
+        lang: "he",
+        autocomplete: "off",
+        autocorrect: "off",
+        autocapitalize: "off",
+        spellcheck: "false",
+        enterkeyhint: "send",
+        maxlength: "30",
+        placeholder: "הקלידו שם פרטי בעברית...",
+      },
+    });
+    guessInput.value = initialValue;
+
+    const clearLiveFeedback = (): void => {
+      if (!liveFeedbackMsg.hidden) {
+        liveFeedbackMsg.hidden = true;
+        liveFeedbackMsg.textContent = "";
+      }
+    };
+
+    const updateLiveFeedback = (rawValue: string): void => {
+      if (!rawValue.trim()) {
+        clearLiveFeedback();
+        return;
+      }
+      const result = validateLiveInput(rawValue, initialRoom.constraint);
+      if (result.level === "warning" || result.level === "error") {
+        liveFeedbackMsg.textContent = result.message;
+        liveFeedbackMsg.className =
+          result.level === "error"
+            ? "text-xs sm:text-sm font-bold text-center text-rose-300"
+            : "text-xs sm:text-sm font-bold text-center text-amber-300";
+        liveFeedbackMsg.hidden = false;
+      } else {
+        clearLiveFeedback();
+      }
+    };
+
+    const clearSubmitError = (): void => {
+      if (!submitErrorMsg.hidden || submitErrorMsg.textContent) {
+        submitErrorMsg.hidden = true;
+        submitErrorMsg.textContent = "";
+      }
+      setFieldError(guessInput, "submit-error-msg", false);
+    };
+
+    // Show spoiler-free syntax and deterministic-constraint warnings while typing;
+    // NEVER display messages that imply a name exists in NAMES_DB.
+    guessInput.addEventListener("input", () => {
+      if (!submitErrorMsg.hidden || guessInput?.getAttribute("aria-invalid") === "true") {
+        clearSubmitError();
+      }
+      if (guessInput) {
+        updateLiveFeedback(guessInput.value);
+      }
+    });
+
+    const showSubmitError = (msg: string): void => {
+      clearLiveFeedback();
+      submitErrorMsg.textContent = msg;
+      submitErrorMsg.hidden = false;
+      setFieldError(guessInput, "submit-error-msg", true);
+      guessInput?.focus();
+    };
+
+    const handleSendFailure = (msg: string): void => {
+      clearSendTimeout();
+      if (submitState === "locked") return;
+      submitState = "idle";
+      setSendingVisualState(false);
+      showSubmitError(msg);
+    };
+
+    const form = el(
+      "form",
+      {
+        className: "glass-card rounded-3xl p-5 sm:p-6 space-y-3.5",
+        attrs: { novalidate: true },
+        on: {
+          submit: (ev) => {
+            ev.preventDefault();
+            if (!guessInput || !canEditSubmitted() || submitState !== "idle") return;
+            if (hasSubmittedLocally && !isEditingSubmitted) return;
+            const raw = guessInput.value.trim();
+            const result = validateLiveInput(raw, initialRoom.constraint);
+
+            if (!result.canSubmit) {
+              showSubmitError(result.message);
+              return;
+            }
+
+            clearLiveFeedback();
+            clearSubmitError();
+            submittedGuessText = raw;
+
+            let submitOutcome: boolean | Promise<boolean> | void;
+            try {
+              submitOutcome = callbacks.onSubmitGuess(raw);
+            } catch {
+              handleSendFailure("שליחת הניחוש נכשלה. בדקו את החיבור ונסו שוב.");
+              return;
+            }
+
+            if (submitOutcome === undefined || submitOutcome === true) {
+              renderLockedSubmissionCard(raw);
+              return;
+            }
+
+            if (submitOutcome === false) {
+              handleSendFailure("שליחת הניחוש נכשלה. בדקו את החיבור ונסו שוב.");
+              return;
+            }
+
+            // Asynchronous delivery confirmation
+            submitState = "sending";
+            setSendingVisualState(true);
+            pendingSubmitToken += 1;
+            const token = pendingSubmitToken;
+
+            clearSendTimeout();
+            sendTimeoutHandle = setTimeout(() => {
+              sendTimeoutHandle = null;
+              if (token !== pendingSubmitToken || submitState !== "sending") return;
+              handleSendFailure("לא התקבל אישור מהמארח. נסו לשלוח שוב.");
+            }, GUESS_SEND_TIMEOUT_MS);
+
+            void Promise.resolve(submitOutcome).then(
+              (delivered) => {
+                if (token !== pendingSubmitToken || submitState !== "sending") return;
+                if (delivered) {
+                  renderLockedSubmissionCard(raw);
+                } else {
+                  handleSendFailure("שליחת הניחוש נכשלה. בדקו את החיבור ונסו שוב.");
+                }
+              },
+              () => {
+                if (token !== pendingSubmitToken || submitState !== "sending") return;
+                handleSendFailure("שליחת הניחוש נכשלה. בדקו את החיבור ונסו שוב.");
+              },
+            );
+          },
+        },
+      },
+      el("label", {
+        className: "sr-only",
+        text: "הקלידו שם פרטי בעברית",
+        attrs: { for: "inp-guess" },
+      }),
+      guessInput,
+      liveFeedbackMsg,
+      submitErrorMsg,
+      localSubmitBtn,
+    );
+
+    guessCardSlot.replaceChildren(form);
+    syncInteractiveLockState();
+  };
+
   const renderLockedSubmissionCard = (guessText: string): void => {
     clearSendTimeout();
     pendingSubmitToken += 1;
     hasSubmittedLocally = true;
     submitState = "locked";
+    isEditingSubmitted = false;
+    guessInput = null;
+    submitBtn = null;
     submittedCountHint = el("p", {
       className: "text-sm text-slate-300 font-medium",
-      text: "ממתינים לשאר השחקנים...",
+      text: latestSubmittedCountHintText,
     });
+
+    editGuessBtn = el(
+      "button",
+      {
+        id: "btn-edit-guess",
+        className:
+          "min-h-[44px] px-4 rounded-xl bg-slate-800/90 hover:bg-slate-700 disabled:opacity-40 disabled:pointer-events-none border border-slate-600/80 text-slate-100 text-sm font-bold inline-flex items-center justify-center gap-2 transition",
+        attrs: { type: "button", disabled: !canEditSubmitted() },
+        on: {
+          click: () => {
+            if (!canEditSubmitted()) return;
+            isEditingSubmitted = true;
+            submitState = "idle";
+            renderGuessForm(submittedGuessText);
+            if (guessInput && !guessInput.disabled) {
+              guessInput.focus();
+              const len = guessInput.value.length;
+              guessInput.setSelectionRange(len, len);
+            }
+          },
+        },
+      },
+      icon(Pencil, "w-4 h-4 text-amber-300"),
+      el("span", { text: "ערוך ניחוש" }),
+    );
 
     guessCardSlot.replaceChildren(
       el(
@@ -221,10 +490,9 @@ export function createInputScreen(
           text: guessText,
         }),
         submittedCountHint,
+        el("div", { className: "pt-1 flex justify-center" }, editGuessBtn),
       ),
     );
-    guessInput = null;
-    submitBtn = null;
   };
 
   if (localJoinedMidRound) {
@@ -248,222 +516,7 @@ export function createInputScreen(
     if (hasSubmittedLocally) {
       renderLockedSubmissionCard(submittedGuessText);
     } else {
-      const liveFeedbackMsg = el("p", {
-        id: "live-constraint-feedback",
-        className: "text-xs sm:text-sm font-bold text-center text-amber-300",
-        attrs: { "aria-live": "polite", hidden: true },
-      });
-
-      const submitErrorMsg = el("p", {
-        id: "submit-error-msg",
-        className: "text-xs sm:text-sm font-bold text-center text-rose-300",
-        attrs: { role: "alert", "aria-live": "assertive", hidden: true },
-      });
-
-      const btn = el(
-        "button",
-        {
-          id: "btn-submit-guess",
-          className:
-            "w-full min-h-[54px] rounded-2xl btn-primary-glow disabled:opacity-45 disabled:pointer-events-none text-white font-black text-lg px-5 inline-flex items-center justify-center gap-2",
-          attrs: { type: "submit" },
-        },
-        icon(Send, "w-5 h-5 rtl:scale-x-[-1]"),
-        el("span", { text: "שלח שם!" }),
-      );
-      submitBtn = btn;
-
-      const setSendingVisualState = (sending: boolean): void => {
-        if (sending) {
-          btn.disabled = true;
-          btn.setAttribute("aria-busy", "true");
-          btn.replaceChildren(
-            icon(Loader2, "w-5 h-5 animate-spin"),
-            el("span", { text: "שולח..." }),
-          );
-          if (guessInput) {
-            guessInput.disabled = true;
-          }
-        } else {
-          btn.disabled = isRoomFinalizing || isRoomPaused;
-          btn.removeAttribute("aria-busy");
-          btn.replaceChildren(
-            icon(Send, "w-5 h-5 rtl:scale-x-[-1]"),
-            el("span", { text: "שלח שם!" }),
-          );
-          if (guessInput) {
-            guessInput.disabled = isRoomFinalizing || isRoomPaused;
-          }
-        }
-      };
-
-      guessInput = el("input", {
-        id: "inp-guess",
-        className:
-          "w-full min-h-[60px] rounded-2xl bg-slate-950/85 border-2 border-slate-600/80 focus:border-amber-400 px-4 text-center text-2xl sm:text-3xl font-black text-white placeholder:text-slate-500 placeholder:text-lg placeholder:font-medium transition",
-        attrs: {
-          type: "text",
-          dir: "rtl",
-          lang: "he",
-          autocomplete: "off",
-          autocorrect: "off",
-          autocapitalize: "off",
-          spellcheck: "false",
-          enterkeyhint: "send",
-          maxlength: "30",
-          placeholder: "הקלידו שם פרטי בעברית...",
-        },
-      });
-
-      const clearLiveFeedback = (): void => {
-        if (!liveFeedbackMsg.hidden) {
-          liveFeedbackMsg.hidden = true;
-          liveFeedbackMsg.textContent = "";
-        }
-      };
-
-      const updateLiveFeedback = (rawValue: string): void => {
-        if (!rawValue.trim()) {
-          clearLiveFeedback();
-          return;
-        }
-        const result = validateLiveInput(rawValue, initialRoom.constraint);
-        if (result.level === "warning" || result.level === "error") {
-          liveFeedbackMsg.textContent = result.message;
-          liveFeedbackMsg.className =
-            result.level === "error"
-              ? "text-xs sm:text-sm font-bold text-center text-rose-300"
-              : "text-xs sm:text-sm font-bold text-center text-amber-300";
-          liveFeedbackMsg.hidden = false;
-        } else {
-          clearLiveFeedback();
-        }
-      };
-
-      const clearSubmitError = (): void => {
-        if (!submitErrorMsg.hidden || submitErrorMsg.textContent) {
-          submitErrorMsg.hidden = true;
-          submitErrorMsg.textContent = "";
-        }
-        setFieldError(guessInput, "submit-error-msg", false);
-      };
-
-      // Show spoiler-free syntax and deterministic-constraint warnings while typing;
-      // NEVER display messages that imply a name exists in NAMES_DB.
-      guessInput.addEventListener("input", () => {
-        if (!submitErrorMsg.hidden || guessInput?.getAttribute("aria-invalid") === "true") {
-          clearSubmitError();
-        }
-        if (guessInput) {
-          updateLiveFeedback(guessInput.value);
-        }
-      });
-
-      const showSubmitError = (msg: string): void => {
-        clearLiveFeedback();
-        submitErrorMsg.textContent = msg;
-        submitErrorMsg.hidden = false;
-        setFieldError(guessInput, "submit-error-msg", true);
-        guessInput?.focus();
-      };
-
-      const handleSendFailure = (msg: string): void => {
-        clearSendTimeout();
-        if (submitState === "locked") return;
-        submitState = "idle";
-        setSendingVisualState(false);
-        showSubmitError(msg);
-      };
-
-      const form = el(
-        "form",
-        {
-          className: "glass-card rounded-3xl p-5 sm:p-6 space-y-3.5",
-          attrs: { novalidate: true },
-          on: {
-            submit: (ev) => {
-              ev.preventDefault();
-              if (
-                !guessInput ||
-                hasSubmittedLocally ||
-                submitState !== "idle" ||
-                isRoomPaused ||
-                isRoomFinalizing
-              ) {
-                return;
-              }
-              const raw = guessInput.value.trim();
-              const result = validateLiveInput(raw, initialRoom.constraint);
-
-              if (!result.canSubmit) {
-                showSubmitError(result.message);
-                return;
-              }
-
-              clearLiveFeedback();
-              clearSubmitError();
-              submittedGuessText = raw;
-
-              let submitOutcome: boolean | Promise<boolean> | void;
-              try {
-                submitOutcome = callbacks.onSubmitGuess(raw);
-              } catch {
-                handleSendFailure("שליחת הניחוש נכשלה. בדקו את החיבור ונסו שוב.");
-                return;
-              }
-
-              if (submitOutcome === undefined || submitOutcome === true) {
-                renderLockedSubmissionCard(raw);
-                return;
-              }
-
-              if (submitOutcome === false) {
-                handleSendFailure("שליחת הניחוש נכשלה. בדקו את החיבור ונסו שוב.");
-                return;
-              }
-
-              // Asynchronous delivery confirmation
-              submitState = "sending";
-              setSendingVisualState(true);
-              pendingSubmitToken += 1;
-              const token = pendingSubmitToken;
-
-              clearSendTimeout();
-              sendTimeoutHandle = setTimeout(() => {
-                sendTimeoutHandle = null;
-                if (token !== pendingSubmitToken || submitState !== "sending") return;
-                handleSendFailure("לא התקבל אישור מהמארח. נסו לשלוח שוב.");
-              }, GUESS_SEND_TIMEOUT_MS);
-
-              void Promise.resolve(submitOutcome).then(
-                (delivered) => {
-                  if (token !== pendingSubmitToken || submitState !== "sending") return;
-                  if (delivered) {
-                    renderLockedSubmissionCard(raw);
-                  } else {
-                    handleSendFailure("שליחת הניחוש נכשלה. בדקו את החיבור ונסו שוב.");
-                  }
-                },
-                () => {
-                  if (token !== pendingSubmitToken || submitState !== "sending") return;
-                  handleSendFailure("שליחת הניחוש נכשלה. בדקו את החיבור ונסו שוב.");
-                },
-              );
-            },
-          },
-        },
-        el("label", {
-          className: "sr-only",
-          text: "הקלידו שם פרטי בעברית",
-          attrs: { for: "inp-guess" },
-        }),
-        guessInput,
-        liveFeedbackMsg,
-        submitErrorMsg,
-        submitBtn,
-      );
-
-      guessCardSlot.appendChild(form);
+      renderGuessForm();
     }
   }
 
@@ -768,7 +821,7 @@ export function createInputScreen(
 
   const syncEarlyFinishAvailability = (): void => {
     if (!earlyFinishBtn) return;
-    if (isRoomFinalizing) {
+    if (isRoomFinalizing || currentPhase !== "input" || latestRemainingMs <= 0) {
       earlyFinishBtn.disabled = true;
       return;
     }
@@ -780,7 +833,8 @@ export function createInputScreen(
   };
 
   const updateTimer = (remainingMs: number, totalMs: number): void => {
-    const secs = Math.max(0, Math.ceil(remainingMs / 1000));
+    latestRemainingMs = Math.max(0, remainingMs);
+    const secs = Math.max(0, Math.ceil(latestRemainingMs / 1000));
     timerSecondsEl.textContent = String(secs);
 
     const maxSecs =
@@ -797,7 +851,7 @@ export function createInputScreen(
       timerProgressBar.setAttribute("aria-valuetext", `${secs} שניות`);
     }
 
-    const pct = totalMs > 0 ? Math.max(0, Math.min(100, (remainingMs / totalMs) * 100)) : 0;
+    const pct = totalMs > 0 ? Math.max(0, Math.min(100, (latestRemainingMs / totalMs) * 100)) : 0;
     timerBarFill.style.width = `${pct.toFixed(1)}%`;
 
     if (secs > 5) {
@@ -826,18 +880,28 @@ export function createInputScreen(
         "h-full rounded-full bg-gradient-to-l from-amber-400 via-pink-500 to-violet-500 transition-[width] duration-150 ease-linear";
     }
 
-    lastElapsedMs = Math.max(0, totalMs - remainingMs);
+    lastElapsedMs = Math.max(0, totalMs - latestRemainingMs);
+    syncInteractiveLockState();
     syncEarlyFinishAvailability();
   };
 
   const patchRoom = (room: RoomState): void => {
+    currentPhase = room.phase;
+    if (room.phase === "finalizing" || room.roundRemainingMs <= 0) {
+      latestRemainingMs = 0;
+    } else if (room.isPaused || latestRemainingMs === 0) {
+      latestRemainingMs = room.roundRemainingMs;
+    }
+
     const activePlayers: Player[] = Object.values(room.players).filter((p) => !p.joinedMidRound);
     const submittedSet = new Set(room.submittedPlayerIds);
 
-    // If local player's submission came back via SYNC_ROOM (e.g., after reconnect), lock cleanly
+    // If local player's submission came back via SYNC_ROOM (e.g., after reconnect), lock cleanly —
+    // never tear down `#inp-guess` if the player is actively editing a submitted guess!
     if (
       localPlayerId &&
       !hasSubmittedLocally &&
+      !isEditingSubmitted &&
       (submittedSet.has(localPlayerId) || Boolean(room.submissions[room.round]?.[localPlayerId]))
     ) {
       hasSubmittedLocally = true;
@@ -849,8 +913,9 @@ export function createInputScreen(
     const submittedCount = activePlayers.filter((p) => submittedSet.has(p.id)).length;
     submittedCounter.textContent = `הוגשו ${submittedCount} מתוך ${activePlayers.length}`;
 
+    latestSubmittedCountHintText = `${submittedCount} מתוך ${activePlayers.length} שחקנים כבר הגישו`;
     if (submittedCountHint) {
-      submittedCountHint.textContent = `${submittedCount} מתוך ${activePlayers.length} שחקנים כבר הגישו`;
+      submittedCountHint.textContent = latestSubmittedCountHintText;
     }
 
     const frag = document.createDocumentFragment();
@@ -921,14 +986,7 @@ export function createInputScreen(
 
     finalizingBanner.hidden = !isFinalizing;
     pausedBanner.hidden = !isPaused;
-
-    const inputDisabled = isFinalizing || isPaused || submitState === "sending";
-    if (guessInput) {
-      guessInput.disabled = inputDisabled;
-    }
-    if (submitBtn) {
-      submitBtn.disabled = inputDisabled;
-    }
+    syncInteractiveLockState();
 
     if (pauseToggleBtn) {
       pauseToggleBtn.disabled = isFinalizing;

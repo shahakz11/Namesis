@@ -1089,7 +1089,8 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       room.phase !== "input" ||
       room.isFinalizingRound ||
       room.isPaused ||
-      room.round !== targetRound
+      room.round !== targetRound ||
+      computeCurrentRemainingMs() <= 0
     ) {
       return;
     }
@@ -1098,7 +1099,6 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     if (!player || player.joinedMidRound) return;
 
     const roundSubs = room.submissions[targetRound] ?? {};
-    if (roundSubs[playerId]) return; // Already submitted
 
     const trimmed = String(rawGuess || "")
       .trim()

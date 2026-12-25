@@ -25,7 +25,6 @@ import {
   isLocalhostUrl,
   loadHostSession,
   loadPlayerSession,
-  NETWORK_MODULE_READY,
   type PeerErrorLike,
   type PeerLike,
   PLAYER_SESSION_STORAGE_KEY,
@@ -373,10 +372,6 @@ describe("network module", () => {
     vi.restoreAllMocks();
     localStorage.clear();
     sessionStorage.clear();
-  });
-
-  it("exports NETWORK_MODULE_READY = true", () => {
-    expect(NETWORK_MODULE_READY).toBe(true);
   });
 
   describe("HostTransport security, binding, sanitization & lifecycle", () => {
