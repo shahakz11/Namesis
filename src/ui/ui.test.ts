@@ -2318,6 +2318,219 @@ describe("Results Screen Post-Reveal Gating & Polish", () => {
   });
 });
 
+describe("Lobby Mode Selector (Classic, Spicy & Open)", () => {
+  let root: HTMLElement;
+
+  beforeEach(() => {
+    root = document.createElement("div");
+    document.body.appendChild(root);
+    window.history.replaceState({}, "", "/");
+  });
+
+  afterEach(() => {
+    root.remove();
+    vi.useRealTimers();
+    localStorage.clear();
+    sessionStorage.clear();
+  });
+
+  it("renders segmented 3-mode host selector with classic default, updates preview and aria-pressed, and preserves #player-list and #inp-host-nick focus", () => {
+    const room = createRoomState("MODE1", { hostPlays: true });
+    room.players["p_host"] = makePlayer({ id: "p_host", nickname: "מארח", isHost: true });
+    room.players["p_bot"] = makePlayer({ id: "p_bot", nickname: "יעל (בוט)", isBot: true });
+
+    const onUpdateSettings = vi.fn((patch: Partial<RoomState["settings"]>) => {
+      room.settings = { ...room.settings, ...patch };
+      lobby.patch(room, "ready");
+    });
+
+    const lobby = createLobbyScreen(
+      room,
+      "host",
+      "p_host",
+      "ready",
+      "https://namesis.app/",
+      "מארח",
+      {
+        onUpdateSettings,
+        onToggleHostPlays: vi.fn(),
+        onHostNicknameChange: vi.fn(),
+        onAddBot: vi.fn(),
+        onKickPlayer: vi.fn(),
+        onStartGame: vi.fn(),
+        onNotify: vi.fn(),
+      },
+    );
+    root.replaceChildren(lobby.element);
+
+    const modeButtons = Array.from(
+      root.querySelectorAll<HTMLButtonElement>("#mode-selector-group button[data-constraint-mode]"),
+    );
+    expect(modeButtons.map((b) => b.dataset["constraintMode"])).toEqual([
+      "classic",
+      "spicy",
+      "none",
+    ]);
+    expect(root.querySelector('[data-constraint-mode="custom"]')).toBeNull();
+
+    for (const btn of modeButtons) {
+      expect(btn.className).toContain("min-h-[44px]");
+    }
+
+    const classicBtn = root.querySelector<HTMLButtonElement>("#btn-mode-classic")!;
+    const spicyBtn = root.querySelector<HTMLButtonElement>("#btn-mode-spicy")!;
+    const noneBtn = root.querySelector<HTMLButtonElement>("#btn-mode-none")!;
+    const previewBox = root.querySelector<HTMLElement>("#mode-preview-box")!;
+    const previewTier = root.querySelector<HTMLElement>("#mode-preview-tier")!;
+    const previewText = root.querySelector<HTMLElement>("#mode-preview-text")!;
+
+    // Default state: classic active
+    expect(classicBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(classicBtn.className).toContain("bg-amber-400");
+    expect(spicyBtn.getAttribute("aria-pressed")).toBe("false");
+    expect(noneBtn.getAttribute("aria-pressed")).toBe("false");
+    expect(previewBox.getAttribute("dir")).toBe("rtl");
+    expect(previewTier.textContent).toContain("קלאסי");
+    expect(previewText.textContent).toContain("סיבוב 1 פתוח");
+
+    // Capture #player-list <li> identity and focus #inp-host-nick before patching mode
+    const initialListItems = Array.from(root.querySelectorAll("#player-list > li"));
+    expect(initialListItems.length).toBe(2);
+    const hostNickInput = root.querySelector<HTMLInputElement>("#inp-host-nick")!;
+    hostNickInput.focus();
+    expect(document.activeElement).toBe(hostNickInput);
+
+    // Click Spicy preset
+    spicyBtn.click();
+    expect(onUpdateSettings).toHaveBeenCalledWith({ constraintMode: "spicy" });
+    expect(spicyBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(spicyBtn.className).toContain("bg-amber-400");
+    expect(classicBtn.getAttribute("aria-pressed")).toBe("false");
+    expect(noneBtn.getAttribute("aria-pressed")).toBe("false");
+    expect(previewTier.textContent).toContain("חריף");
+    expect(previewText.textContent).toContain("מהסיבוב הראשון");
+
+    // #player-list nodes must NOT be re-rendered and #inp-host-nick must remain focused
+    const afterSpicyItems = Array.from(root.querySelectorAll("#player-list > li"));
+    expect(afterSpicyItems[0]).toBe(initialListItems[0]);
+    expect(afterSpicyItems[1]).toBe(initialListItems[1]);
+    expect(document.activeElement).toBe(hostNickInput);
+
+    // Click Open (none) preset
+    noneBtn.click();
+    expect(onUpdateSettings).toHaveBeenCalledWith({ constraintMode: "none" });
+    expect(noneBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(noneBtn.className).toContain("bg-amber-400");
+    expect(spicyBtn.getAttribute("aria-pressed")).toBe("false");
+    expect(classicBtn.getAttribute("aria-pressed")).toBe("false");
+    expect(previewTier.textContent).toContain("ללא אילוצים");
+    expect(previewText.textContent).toContain("משחק חופשי");
+
+    const afterNoneItems = Array.from(root.querySelectorAll("#player-list > li"));
+    expect(afterNoneItems[0]).toBe(initialListItems[0]);
+    expect(afterNoneItems[1]).toBe(initialListItems[1]);
+    expect(document.activeElement).toBe(hostNickInput);
+
+    lobby.dispose();
+  });
+
+  it("renders guest mode badge in playerSettingsSummary and updates live on patch", () => {
+    const room = createRoomState("MODEG", { hostPlays: false });
+    room.players["p_guest"] = makePlayer({ id: "p_guest", nickname: "נועה" });
+
+    const lobby = createLobbyScreen(
+      room,
+      "player",
+      "p_guest",
+      "ready",
+      "https://namesis.app/",
+      "מארח",
+      {
+        onUpdateSettings: vi.fn(),
+        onToggleHostPlays: vi.fn(),
+        onHostNicknameChange: vi.fn(),
+        onAddBot: vi.fn(),
+        onKickPlayer: vi.fn(),
+        onStartGame: vi.fn(),
+        onNotify: vi.fn(),
+      },
+    );
+    root.replaceChildren(lobby.element);
+
+    // Guest does not see host mode buttons
+    expect(root.querySelector("#mode-selector-group")).toBeNull();
+
+    // Default classic badge next to rounds & timer pills
+    const getBadge = () => root.querySelector<HTMLElement>('[data-guest-mode-badge="true"]');
+    expect(getBadge()?.dataset["constraintMode"]).toBe("classic");
+    expect(getBadge()?.textContent).toBe("מצב קלאסי");
+    expect(root.textContent).toContain("5 סיבובים");
+    expect(root.textContent).toContain("30 שניות לסיבוב");
+
+    // Host switches to spicy -> SYNC_ROOM patch updates guest pill live
+    room.settings = { ...room.settings, constraintMode: "spicy" };
+    lobby.patch(room, "ready");
+    expect(getBadge()?.dataset["constraintMode"]).toBe("spicy");
+    expect(getBadge()?.textContent).toBe("מצב חריף 🌶️");
+
+    // Host switches to open (none) -> SYNC_ROOM patch updates guest pill live
+    room.settings = { ...room.settings, constraintMode: "none" };
+    lobby.patch(room, "ready");
+    expect(getBadge()?.dataset["constraintMode"]).toBe("none");
+    expect(getBadge()?.textContent).toBe("מצב פתוח");
+
+    lobby.dispose();
+  });
+
+  it("applies spicy and none presets from lobby through round 1 constraint selection", async () => {
+    vi.useFakeTimers();
+    const { createHostTransport } = await import("@/network");
+    const hostTransportMock = vi.mocked(createHostTransport);
+    hostTransportMock.mockClear();
+
+    // Case 1: Host selects Spicy in lobby and launches round 1 -> non-"none" constraint immediately
+    const disposeSpicy = mountNamesisApp(root);
+    root.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
+    root.querySelector<HTMLButtonElement>("#btn-add-3-bots")!.click();
+
+    const spicyBtn = root.querySelector<HTMLButtonElement>("#btn-mode-spicy")!;
+    spicyBtn.click();
+    expect(spicyBtn.getAttribute("aria-pressed")).toBe("true");
+
+    const transportSpicy = hostTransportMock.mock.results[0]?.value as {
+      broadcast: ReturnType<typeof vi.fn>;
+    };
+    const roomBroadcastOnToggle = transportSpicy.broadcast.mock.calls.at(-1)?.[0] as RoomState;
+    expect(roomBroadcastOnToggle.settings.constraintMode).toBe("spicy");
+
+    root.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
+    const spicyStartRoom = transportSpicy.broadcast.mock.calls.at(-1)?.[0] as RoomState;
+    expect(spicyStartRoom.round).toBe(1);
+    expect(spicyStartRoom.constraint).not.toBe("none");
+    disposeSpicy();
+
+    // Case 2: Host selects Open (none) in lobby and launches round 1 -> "none" constraint
+    hostTransportMock.mockClear();
+    const disposeNone = mountNamesisApp(root);
+    root.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
+    root.querySelector<HTMLButtonElement>("#btn-add-3-bots")!.click();
+
+    const noneBtn = root.querySelector<HTMLButtonElement>("#btn-mode-none")!;
+    noneBtn.click();
+    expect(noneBtn.getAttribute("aria-pressed")).toBe("true");
+
+    root.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
+    const transportNone = hostTransportMock.mock.results[0]?.value as {
+      broadcast: ReturnType<typeof vi.fn>;
+    };
+    const noneStartRoom = transportNone.broadcast.mock.calls.at(-1)?.[0] as RoomState;
+    expect(noneStartRoom.round).toBe(1);
+    expect(noneStartRoom.settings.constraintMode).toBe("none");
+    expect(noneStartRoom.constraint).toBe("none");
+    disposeNone();
+  });
+});
+
 describe("ARIA Field Error Association & Focus Management", () => {
   let root: HTMLElement;
 
