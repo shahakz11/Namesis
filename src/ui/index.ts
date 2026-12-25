@@ -12,12 +12,12 @@ export {
 export { escapeHtml, setFieldError } from "./dom";
 export {
   createHostReconnectingOverlay,
-  openExitConfirmModal,
-  openHowToPlayModal,
-  openRoomInviteModal,
   type HostReconnectOverlayHandle,
   type HostReconnectOverlayOptions,
   type HostReconnectOverlayState,
+  openExitConfirmModal,
+  openHowToPlayModal,
+  openRoomInviteModal,
 } from "./modals";
 export { createCountdownScreen } from "./screens/countdown";
 export { createHomeScreen, type HomeJoinErrorField } from "./screens/home";

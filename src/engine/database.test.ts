@@ -219,6 +219,7 @@ describe("database", () => {
       expect(offlineErr.source).toBe("none");
     });
   });
+
   describe("loadNameDatabase", () => {
     it("lazily loads the bundled CBS dataset and returns a populated NameDatabase", async () => {
       const db = await loadNameDatabase();
