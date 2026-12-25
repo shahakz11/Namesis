@@ -1105,7 +1105,7 @@ describe("network module", () => {
       expect(room.players["p_fresh_device"]!.score).toBe(0);
 
       // Submitting a guess from client3 submits as its own new playerId, NOT p_alice
-      expect(client3.submitGuess(1, "אחיתופל")).toBe(true);
+      expect(await client3.submitGuess(1, "אחיתופל")).toBe(true);
       expect(onClientSubmit).toHaveBeenCalledWith("p_fresh_device", 1, "אחיתופל");
 
       // Joining with a disconnected BOT's nickname must NOT reclaim the bot's seat
@@ -1561,7 +1561,7 @@ describe("network module", () => {
       expect(clientBob.status).toBe("ready");
 
       // Submit over BroadcastChannel
-      expect(clientAlice.submitGuess(1, "אחיתופל")).toBe(true);
+      expect(await clientAlice.submitGuess(1, "אחיתופל")).toBe(true);
       expect(onClientSubmit).toHaveBeenCalledWith("p_alice", 1, "אחיתופל");
 
       // Broadcast sanitized per-peer state over BroadcastChannel
@@ -2023,7 +2023,7 @@ describe("network module", () => {
       // Client MUST stay ready and NOT kill the healthy P2P connection
       expect(client.status).toBe("ready");
       expect(onHostDisconnected).not.toHaveBeenCalled();
-      expect(client.submitGuess(1, "עמית")).toBe(true);
+      expect(await client.submitGuess(1, "עמית")).toBe(true);
 
       client.dispose();
       host.dispose();
@@ -2097,6 +2097,127 @@ describe("network module", () => {
           reconnectToken: "a".repeat(200),
         }),
       ).toBe(false);
+    });
+
+    it("tracks PeerJS reconnectState attempts and recovers cleanly via manual reconnect()", async () => {
+      const peerNet = new MockPeerNetwork();
+      const reconnectHistory: Array<{
+        state: string;
+        attempt: number;
+        maxAttempts: number;
+        reason: string | null;
+      }> = [];
+      const onHostDisconnected = vi.fn();
+
+      const host = createHostTransport(
+        {
+          onPeerStatusChange: vi.fn(),
+          onClientJoin: (_id, nick) => ({
+            accepted: true,
+            assignedNickname: nick || "נועם",
+            room: sanitizeRoomForPeer(makeTestRoom({ code: "MAN99" }), _id),
+          }),
+          onClientSubmit: vi.fn(),
+          onClientLeave: vi.fn(),
+          onPeerDisconnected: vi.fn(),
+        },
+        {
+          peerFactory: peerNet.createPeer,
+          broadcastChannelFactory: () => null,
+        },
+      );
+
+      host.start("MAN99");
+      await flushMicrotasks();
+
+      let blockClientNetwork = false;
+      const clientPeerFactory = (id?: string) => {
+        if (blockClientNetwork) {
+          throw new Error("Simulated client offline");
+        }
+        return peerNet.createPeer(id);
+      };
+
+      const client = createClientTransport(
+        {
+          onStatusChange: vi.fn(),
+          onReconnectStateChange: (s) => reconnectHistory.push({ ...s }),
+          onRoomSync: vi.fn(),
+          onJoinAck: vi.fn(),
+          onKicked: vi.fn(),
+          onError: vi.fn(),
+          onHostDisconnected,
+        },
+        {
+          peerFactory: clientPeerFactory,
+          broadcastChannelFactory: () => null,
+          reconnectBaseDelayMs: 250,
+          maxReconnectAttempts: 2,
+        },
+      );
+
+      client.connect("MAN99", "p_noam", "נועם");
+      await flushMicrotasks();
+      expect(client.status).toBe("ready");
+
+      // Simulate client network drop -> exhaust 2 automatic retries -> offline
+      blockClientNetwork = true;
+      const hostPeer = peerNet.getPeer(peerIdForRoom("MAN99"))!;
+      hostPeer.connections[0]!.close();
+      expect(client.reconnectState).toEqual({
+        state: "reconnecting",
+        attempt: 1,
+        maxAttempts: 2,
+        reason: null,
+      });
+
+      vi.advanceTimersByTime(250);
+      await flushMicrotasks();
+      expect(client.reconnectState).toEqual({
+        state: "reconnecting",
+        attempt: 2,
+        maxAttempts: 2,
+        reason: null,
+      });
+
+      vi.advanceTimersByTime(500);
+      await flushMicrotasks();
+      expect(client.status).toBe("offline");
+      expect(client.reconnectState).toEqual({
+        state: "offline",
+        attempt: 2,
+        maxAttempts: 2,
+        reason: "connection_lost",
+      });
+      expect(onHostDisconnected).toHaveBeenCalledTimes(1);
+      expect(await client.submitGuess(1, "אחיתופל")).toBe(false);
+
+      // Client network returns -> manual reconnect() resets counters and rejoins cleanly
+      blockClientNetwork = false;
+      expect(client.reconnect()).toBe(true);
+      expect(client.status).toBe("reconnecting");
+      expect(client.reconnectState).toEqual({
+        state: "reconnecting",
+        attempt: 1,
+        maxAttempts: 2,
+        reason: null,
+      });
+
+      await flushMicrotasks();
+      expect(client.status).toBe("ready");
+      expect(client.reconnectState).toEqual({
+        state: "idle",
+        attempt: 0,
+        maxAttempts: 2,
+        reason: null,
+      });
+      expect(await client.submitGuess(1, "אחיתופל")).toBe(true);
+      expect(
+        reconnectHistory.some((s) => s.state === "offline" && s.reason === "connection_lost"),
+      ).toBe(true);
+
+      client.dispose();
+      host.dispose();
     });
 
     it("caps concurrent PeerJS connections and bound peers at MAX_PLAYERS_PER_ROOM while allowing REJOIN and post-leave joins", async () => {

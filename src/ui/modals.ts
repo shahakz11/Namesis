@@ -10,7 +10,7 @@
  * and focus restoration on close.
  */
 
-import { AlertTriangle, HelpCircle, Loader2, LogOut, QrCode, Sparkles, X } from "lucide";
+import { AlertTriangle, HelpCircle, Loader2, LogOut, QrCode, RefreshCw, Sparkles, X } from "lucide";
 import { createInvitePanel } from "./components/invitePanel";
 import { el, icon } from "./dom";
 
@@ -574,49 +574,184 @@ export function openRoomInviteModal(
   });
 }
 
+export interface HostReconnectOverlayState {
+  status: "reconnecting" | "offline";
+  attempt?: number;
+  maxAttempts?: number;
+  reason?: "connection_lost" | "room_closed" | null;
+}
+
+export interface HostReconnectOverlayOptions {
+  onReturnHome: () => void;
+  onRetry?: () => void;
+  initialState?: HostReconnectOverlayState;
+}
+
+export interface HostReconnectOverlayHandle extends ModalHandle {
+  update: (state: HostReconnectOverlayState) => void;
+}
+
 /**
- * Renders a non-destructive Host Reconnecting alert dialog for remote players with
- * focus containment, background inertness, and focus restoration on close.
+ * Renders a state-driven Host Reconnecting / Offline recovery alert dialog for remote players
+ * with focus containment, background inertness, and focus restoration on close.
+ * Supports two distinct visual states:
+ * - `reconnecting`: spinning loader with live attempt progress
+ * - `offline`: static rose warning icon, clear Hebrew status copy, primary Retry button, and Return Home button
  */
 export function createHostReconnectingOverlay(
   container: HTMLElement,
-  onReturnHome: () => void,
-): ModalHandle {
-  const titleIcon = el(
-    "div",
-    {
-      className:
-        "w-14 h-14 mx-auto rounded-2xl bg-amber-400/20 border border-amber-400/40 text-amber-300 flex items-center justify-center",
-    },
-    icon(Loader2, "w-7 h-7 animate-spin"),
-  );
+  optionsOrReturnHome: (() => void) | HostReconnectOverlayOptions,
+): HostReconnectOverlayHandle {
+  const options: HostReconnectOverlayOptions =
+    typeof optionsOrReturnHome === "function"
+      ? { onReturnHome: optionsOrReturnHome }
+      : optionsOrReturnHome;
+
+  const initialState: HostReconnectOverlayState = options.initialState ?? {
+    status: "reconnecting",
+  };
+
+  const titleIcon = el("div", {
+    id: "overlay-reconnecting-icon",
+    className:
+      "w-14 h-14 mx-auto rounded-2xl bg-amber-400/20 border border-amber-400/40 text-amber-300 flex items-center justify-center",
+  });
+
+  const progressBadge = el("div", {
+    id: "overlay-reconnecting-progress",
+    className:
+      "inline-flex items-center justify-center rounded-full bg-amber-400/15 border border-amber-400/35 px-3 py-1 text-xs font-bold text-amber-200 tabular-nums",
+    attrs: { hidden: true },
+  });
 
   const description = el("p", {
     id: "overlay-reconnecting-desc",
-    className: "text-sm text-slate-300 leading-relaxed",
-    text: "מנסה להתחבר מחדש אוטומטית... אם המארח סגר את החדר, אפשר לחזור למסך הבית.",
+    className: "text-sm text-slate-300/90 leading-relaxed px-1",
   });
+
+  const body = el("div", { className: "space-y-3" }, progressBadge, description);
+
+  const retryBtn = el(
+    "button",
+    {
+      id: "btn-reconnect-retry",
+      className:
+        "w-full min-h-[48px] rounded-xl btn-primary-glow text-white font-bold text-base px-4 py-3 inline-flex items-center justify-center gap-2 transition",
+      attrs: { type: "button" },
+      on: {
+        click: () => {
+          options.onRetry?.();
+        },
+      },
+    },
+    icon(RefreshCw, "w-4 h-4 shrink-0"),
+    el("span", { text: "נסו להתחבר מחדש" }),
+  );
 
   const returnHomeBtn = el("button", {
+    id: "btn-reconnect-return-home",
     className:
-      "w-full min-h-[48px] rounded-2xl bg-slate-800 hover:bg-slate-700 border border-slate-600/80 text-white font-bold px-4 transition",
+      "w-full min-h-[48px] rounded-xl bg-slate-800/80 hover:bg-slate-800 border border-white/10 text-white font-bold text-sm px-4 py-3 inline-flex items-center justify-center transition",
     text: "חזרה למסך הבית",
     attrs: { type: "button" },
-    on: { click: onReturnHome },
+    on: { click: options.onReturnHome },
   });
 
-  return createAccessibleDialog(container, {
+  const footer = el("div", { className: "w-full flex flex-col gap-3 pt-2" });
+
+  const handle = createAccessibleDialog(container, {
     id: "overlay-host-reconnecting",
     role: "alertdialog",
     titleId: "overlay-reconnecting-title",
-    titleText: "החיבור למארח נותק",
+    titleText: "מנסה להתחבר מחדש...",
     titleIcon,
     descriptionId: "overlay-reconnecting-desc",
-    body: description,
-    footer: returnHomeBtn,
+    body,
+    footer,
     dismissible: false,
     centered: true,
-    maxWidthClass: "max-w-md",
-    initialFocus: returnHomeBtn,
+    maxWidthClass: "max-w-[342px]",
+    initialFocus: () =>
+      initialState.status === "offline" && options.onRetry ? retryBtn : returnHomeBtn,
   });
+
+  const titleEl = handle.element.querySelector<HTMLElement>("#overlay-reconnecting-title");
+
+  const applyState = (state: HostReconnectOverlayState, moveFocus: boolean): void => {
+    const isOffline = state.status === "offline";
+    const isRoomClosed = state.reason === "room_closed";
+
+    handle.element.classList.toggle("border-rose-400/30", isOffline);
+    handle.element.setAttribute("data-reconnect-state", state.status);
+
+    if (isOffline) {
+      titleIcon.className =
+        "w-14 h-14 mx-auto rounded-2xl bg-gradient-to-br from-rose-500/20 to-amber-500/15 border border-rose-400/30 text-rose-400 flex items-center justify-center shadow-inner";
+      titleIcon.replaceChildren(icon(AlertTriangle, "w-7 h-7"));
+
+      if (titleEl) {
+        titleEl.textContent = isRoomClosed ? "החדר נסגר" : "החיבור למארח אבד";
+      }
+
+      progressBadge.hidden = true;
+      progressBadge.textContent = "";
+
+      description.textContent = isRoomClosed
+        ? "המארח סגר את החדר או שהחדר כבר לא פעיל. אפשר לנסות שוב או לחזור למסך הבית."
+        : "הניסיונות האוטומטיים הסתיימו. בדקו את החיבור ונסו שוב, או חזרו למסך הבית.";
+
+      if (options.onRetry) {
+        footer.replaceChildren(retryBtn, returnHomeBtn);
+      } else {
+        footer.replaceChildren(returnHomeBtn);
+      }
+
+      if (moveFocus) {
+        (options.onRetry ? retryBtn : returnHomeBtn).focus();
+      }
+      return;
+    }
+
+    // Active retrying state
+    titleIcon.className =
+      "w-14 h-14 mx-auto rounded-2xl bg-amber-400/20 border border-amber-400/40 text-amber-300 flex items-center justify-center";
+    titleIcon.replaceChildren(icon(Loader2, "w-7 h-7 animate-spin"));
+
+    if (titleEl) {
+      titleEl.textContent = "מנסה להתחבר מחדש...";
+    }
+
+    if (
+      typeof state.attempt === "number" &&
+      typeof state.maxAttempts === "number" &&
+      state.attempt > 0 &&
+      state.maxAttempts > 0
+    ) {
+      progressBadge.textContent = `ניסיון ${state.attempt} מתוך ${state.maxAttempts}`;
+      progressBadge.hidden = false;
+    } else {
+      progressBadge.textContent = "";
+      progressBadge.hidden = true;
+    }
+
+    description.textContent =
+      "מנסה להתחבר מחדש למארח אוטומטית... אם החדר נסגר, אפשר לחזור למסך הבית.";
+    footer.replaceChildren(returnHomeBtn);
+
+    if (moveFocus) {
+      returnHomeBtn.focus();
+    }
+  };
+
+  applyState(initialState, true);
+
+  return {
+    ...handle,
+    update(nextState: HostReconnectOverlayState): void {
+      const wasOffline = handle.element.getAttribute("data-reconnect-state") === "offline";
+      const isNowOffline = nextState.status === "offline";
+      const focusInside = handle.element.contains(document.activeElement);
+      applyState(nextState, focusInside && wasOffline !== isNowOffline);
+    },
+  };
 }
