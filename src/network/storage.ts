@@ -17,13 +17,13 @@ export interface SavedPlayerSession {
   savedAt: number;
 }
 
-function getSessionStorage(): Storage | null {
+function getBrowserStorage(kind: "localStorage" | "sessionStorage"): Storage | null {
   try {
-    if (typeof window !== "undefined" && window.sessionStorage) {
-      return window.sessionStorage;
+    if (typeof window !== "undefined" && window[kind]) {
+      return window[kind];
     }
-    if (typeof globalThis !== "undefined" && "sessionStorage" in globalThis) {
-      return globalThis.sessionStorage;
+    if (typeof globalThis !== "undefined" && kind in globalThis) {
+      return globalThis[kind];
     }
   } catch {
     return null;
@@ -31,18 +31,37 @@ function getSessionStorage(): Storage | null {
   return null;
 }
 
-function getLocalStorage(): Storage | null {
+function readSessionItem(storage: Storage | null): string | null {
+  if (!storage) {
+    return null;
+  }
   try {
-    if (typeof window !== "undefined" && window.localStorage) {
-      return window.localStorage;
-    }
-    if (typeof globalThis !== "undefined" && "localStorage" in globalThis) {
-      return globalThis.localStorage;
-    }
+    return storage.getItem(PLAYER_SESSION_STORAGE_KEY);
   } catch {
     return null;
   }
-  return null;
+}
+
+function writeSessionItem(storage: Storage | null, value: string): void {
+  if (!storage) {
+    return;
+  }
+  try {
+    storage.setItem(PLAYER_SESSION_STORAGE_KEY, value);
+  } catch {
+    // Ignore QuotaExceededError / SecurityError in private browsing
+  }
+}
+
+function removeSessionItem(storage: Storage | null): void {
+  if (!storage) {
+    return;
+  }
+  try {
+    storage.removeItem(PLAYER_SESSION_STORAGE_KEY);
+  } catch {
+    // Ignore storage errors
+  }
 }
 
 function parseStoredPlayerSession(raw: string, maxAgeMs: number): SavedPlayerSession | null {
@@ -106,24 +125,10 @@ export function savePlayerSession(session: SavedPlayerSession): void {
     record.reconnectToken = session.reconnectToken;
   }
 
-  const local = getLocalStorage();
-  if (local) {
-    try {
-      local.setItem(PLAYER_SESSION_STORAGE_KEY, JSON.stringify(record));
-    } catch {
-      // Ignore QuotaExceededError / SecurityError in private browsing
-    }
-  }
+  writeSessionItem(getBrowserStorage("localStorage"), JSON.stringify(record));
 
   // Clean up any legacy sessionStorage key so there is a single source of truth
-  const legacySession = getSessionStorage();
-  if (legacySession) {
-    try {
-      legacySession.removeItem(PLAYER_SESSION_STORAGE_KEY);
-    } catch {
-      // Ignore storage errors
-    }
-  }
+  removeSessionItem(getBrowserStorage("sessionStorage"));
 }
 
 /**
@@ -132,18 +137,10 @@ export function savePlayerSession(session: SavedPlayerSession): void {
  * Migrates and cleans up any legacy `sessionStorage` key if present.
  */
 export function loadPlayerSession(maxAgeMs = DEFAULT_SESSION_TTL_MS): SavedPlayerSession | null {
-  const local = getLocalStorage();
-  const legacySession = getSessionStorage();
+  const local = getBrowserStorage("localStorage");
+  const legacySession = getBrowserStorage("sessionStorage");
 
-  let rawLocal: string | null = null;
-  if (local) {
-    try {
-      rawLocal = local.getItem(PLAYER_SESSION_STORAGE_KEY);
-    } catch {
-      rawLocal = null;
-    }
-  }
-
+  const rawLocal = readSessionItem(local);
   if (rawLocal !== null) {
     const parsed = parseStoredPlayerSession(rawLocal, maxAgeMs);
     if (!parsed) {
@@ -151,46 +148,22 @@ export function loadPlayerSession(maxAgeMs = DEFAULT_SESSION_TTL_MS): SavedPlaye
       return null;
     }
     // Clean up any leftover legacy sessionStorage entry
-    if (legacySession) {
-      try {
-        legacySession.removeItem(PLAYER_SESSION_STORAGE_KEY);
-      } catch {
-        // Ignore
-      }
-    }
+    removeSessionItem(legacySession);
     return parsed;
   }
 
   // Backward-compatible one-time migration from legacy sessionStorage key
-  if (legacySession) {
-    let rawLegacy: string | null = null;
-    try {
-      rawLegacy = legacySession.getItem(PLAYER_SESSION_STORAGE_KEY);
-    } catch {
-      rawLegacy = null;
+  const rawLegacy = readSessionItem(legacySession);
+  if (rawLegacy !== null) {
+    const parsed = parseStoredPlayerSession(rawLegacy, maxAgeMs);
+    removeSessionItem(legacySession);
+    if (!parsed) {
+      clearPlayerSession();
+      return null;
     }
-
-    if (rawLegacy !== null) {
-      const parsed = parseStoredPlayerSession(rawLegacy, maxAgeMs);
-      try {
-        legacySession.removeItem(PLAYER_SESSION_STORAGE_KEY);
-      } catch {
-        // Ignore
-      }
-      if (!parsed) {
-        clearPlayerSession();
-        return null;
-      }
-      // Persist migrated session into localStorage
-      if (local) {
-        try {
-          local.setItem(PLAYER_SESSION_STORAGE_KEY, JSON.stringify(parsed));
-        } catch {
-          // Ignore
-        }
-      }
-      return parsed;
-    }
+    // Persist migrated session into localStorage
+    writeSessionItem(local, JSON.stringify(parsed));
+    return parsed;
   }
 
   return null;
@@ -200,23 +173,8 @@ export function loadPlayerSession(maxAgeMs = DEFAULT_SESSION_TTL_MS): SavedPlaye
  * Clears any persisted player session from both `localStorage` and legacy `sessionStorage`.
  */
 export function clearPlayerSession(): void {
-  const local = getLocalStorage();
-  if (local) {
-    try {
-      local.removeItem(PLAYER_SESSION_STORAGE_KEY);
-    } catch {
-      // Ignore storage errors
-    }
-  }
-
-  const legacySession = getSessionStorage();
-  if (legacySession) {
-    try {
-      legacySession.removeItem(PLAYER_SESSION_STORAGE_KEY);
-    } catch {
-      // Ignore storage errors
-    }
-  }
+  removeSessionItem(getBrowserStorage("localStorage"));
+  removeSessionItem(getBrowserStorage("sessionStorage"));
 }
 
 /**
@@ -224,7 +182,7 @@ export function clearPlayerSession(): void {
  * multiplayer Join Room inputs. Removes the key if cleared to empty.
  */
 export function saveSoloNickname(nickname: string): void {
-  const local = getLocalStorage();
+  const local = getBrowserStorage("localStorage");
   if (!local) return;
   const trimmed = String(nickname || "")
     .trim()
@@ -244,7 +202,7 @@ export function saveSoloNickname(nickname: string): void {
  * Loads the persisted solo nickname preference from `localStorage`, or `null` if none.
  */
 export function loadSoloNickname(): string | null {
-  const local = getLocalStorage();
+  const local = getBrowserStorage("localStorage");
   if (!local) return null;
   try {
     const raw = local.getItem(SOLO_NICKNAME_STORAGE_KEY);
