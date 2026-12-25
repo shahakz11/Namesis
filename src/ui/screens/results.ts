@@ -7,7 +7,7 @@
  * - Duplicate collision banner ("💥 טלפתיה! ...") with `duplicate_buzzer` cue
  * - Logarithmic rarity meter bar + color-coded rarity tier badge
  * - Explicit points breakdown (`+100` / `+120` with `+20 💎`) and neutral `0` (never red `+0`!)
- * - Streak badge (`🔥 רצף x2`), all-disqualified callout, and cumulative leaderboard with rank ties
+ * - Streak badge (`🔥 רצף ×2`), all-disqualified callout, and cumulative leaderboard with rank ties
  */
 
 import {
@@ -199,7 +199,7 @@ export function createResultsScreen(
         "min-h-[44px] px-3.5 rounded-xl bg-slate-800/85 hover:bg-slate-700 border border-slate-600/70 text-xs font-bold text-slate-200 inline-flex items-center gap-1.5 transition",
       attrs: { type: "button" },
     },
-    icon(FastForward, "w-4 h-4 text-amber-300"),
+    icon(FastForward, "w-4 h-4 text-amber-300 rtl:scale-x-[-1]"),
     el("span", { text: "דלג על האנימציה" }),
   );
 
@@ -350,7 +350,12 @@ export function createResultsScreen(
                       "inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-orange-500/20 border border-orange-400/40 text-orange-200 text-[11px] font-bold",
                   },
                   icon(Flame, "w-3 h-3"),
-                  el("span", { text: `רצף x${player.streak}` }),
+                  el(
+                    "span",
+                    {},
+                    "רצף ",
+                    el("bdi", { attrs: { dir: "ltr" }, text: `×${player.streak}` }),
+                  ),
                 )
               : null,
           ),
@@ -445,6 +450,7 @@ export function createResultsScreen(
               className:
                 "w-8 h-8 rounded-xl bg-slate-800 border border-slate-700 flex items-center justify-center font-black text-sm text-amber-300 shrink-0",
               text: `#${entry.rank}`,
+              attrs: { dir: "ltr" },
             }),
             el("span", {
               className: "font-bold text-white truncate",

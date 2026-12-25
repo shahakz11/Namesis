@@ -51,13 +51,13 @@ const MOCK_INSIGHTS_MAP: Record<string, NameInsights> = {
     gender: { male: 15, female: 870 },
     sectors: { jewish: 880, muslim: 5, christian: 0, druze: 0 },
     decades: [
-      { label: "שנות ה-50", shortLabel: "50s", startYear: 1949, endYear: 1959, count: 40 },
-      { label: "שנות ה-60", shortLabel: "60s", startYear: 1960, endYear: 1969, count: 65 },
-      { label: "שנות ה-70", shortLabel: "70s", startYear: 1970, endYear: 1979, count: 95 },
-      { label: "שנות ה-80", shortLabel: "80s", startYear: 1980, endYear: 1989, count: 120 },
-      { label: "שנות ה-90", shortLabel: "90s", startYear: 1990, endYear: 1999, count: 140 },
-      { label: "שנות ה-2000", shortLabel: "2000s", startYear: 2000, endYear: 2009, count: 175 },
-      { label: "שנות ה-2010", shortLabel: "2010s", startYear: 2010, endYear: 2019, count: 190 },
+      { label: "שנות ה-50", shortLabel: "50׳", startYear: 1949, endYear: 1959, count: 40 },
+      { label: "שנות ה-60", shortLabel: "60׳", startYear: 1960, endYear: 1969, count: 65 },
+      { label: "שנות ה-70", shortLabel: "70׳", startYear: 1970, endYear: 1979, count: 95 },
+      { label: "שנות ה-80", shortLabel: "80׳", startYear: 1980, endYear: 1989, count: 120 },
+      { label: "שנות ה-90", shortLabel: "90׳", startYear: 1990, endYear: 1999, count: 140 },
+      { label: "שנות ה-2000", shortLabel: "2000׳", startYear: 2000, endYear: 2009, count: 175 },
+      { label: "שנות ה-2010", shortLabel: "2010׳", startYear: 2010, endYear: 2019, count: 190 },
       { label: "2020–2024", shortLabel: "2020+", startYear: 2020, endYear: 2024, count: 60 },
     ],
     peakYear: 2018,
@@ -1169,13 +1169,13 @@ describe("Winner Name Insights Card", () => {
       gender: { male: 26350, female: 16150 },
       sectors: { jewish: 41000, muslim: 1200, christian: 300, druze: 0 },
       decades: [
-        { label: "שנות ה-50", shortLabel: "50s", startYear: 1949, endYear: 1959, count: 120 },
-        { label: "שנות ה-60", shortLabel: "60s", startYear: 1960, endYear: 1969, count: 380 },
-        { label: "שנות ה-70", shortLabel: "70s", startYear: 1970, endYear: 1979, count: 950 },
-        { label: "שנות ה-80", shortLabel: "80s", startYear: 1980, endYear: 1989, count: 2400 },
-        { label: "שנות ה-90", shortLabel: "90s", startYear: 1990, endYear: 1999, count: 6500 },
-        { label: "שנות ה-2000", shortLabel: "2000s", startYear: 2000, endYear: 2009, count: 12500 },
-        { label: "שנות ה-2010", shortLabel: "2010s", startYear: 2010, endYear: 2019, count: 14200 },
+        { label: "שנות ה-50", shortLabel: "50׳", startYear: 1949, endYear: 1959, count: 120 },
+        { label: "שנות ה-60", shortLabel: "60׳", startYear: 1960, endYear: 1969, count: 380 },
+        { label: "שנות ה-70", shortLabel: "70׳", startYear: 1970, endYear: 1979, count: 950 },
+        { label: "שנות ה-80", shortLabel: "80׳", startYear: 1980, endYear: 1989, count: 2400 },
+        { label: "שנות ה-90", shortLabel: "90׳", startYear: 1990, endYear: 1999, count: 6500 },
+        { label: "שנות ה-2000", shortLabel: "2000׳", startYear: 2000, endYear: 2009, count: 12500 },
+        { label: "שנות ה-2010", shortLabel: "2010׳", startYear: 2010, endYear: 2019, count: 14200 },
         { label: "2020–2024", shortLabel: "2020+", startYear: 2020, endYear: 2024, count: 5450 },
       ],
       peakYear: 2018,
@@ -1211,7 +1211,8 @@ describe("Winner Name Insights Card", () => {
     expect(svg?.closest('[dir="ltr"]')).not.toBeNull();
     expect(svg?.querySelectorAll("[data-decade-point]").length).toBe(8);
     expect(svg?.querySelector("[data-peak-decade-label]")?.textContent).toBe("14,200");
-    expect(svg?.textContent).toContain("50s");
+    expect(svg?.textContent).toContain("50׳");
+    expect(svg?.textContent).not.toContain("50s");
     expect(svg?.textContent).toContain("2020+");
   });
 
@@ -1222,13 +1223,13 @@ describe("Winner Name Insights Card", () => {
       gender: { male: 9, female: 0 },
       sectors: { jewish: 9, muslim: 0, christian: 0, druze: 0 },
       decades: [
-        { label: "שנות ה-50", shortLabel: "50s", startYear: 1949, endYear: 1959, count: 0 },
-        { label: "שנות ה-60", shortLabel: "60s", startYear: 1960, endYear: 1969, count: 0 },
-        { label: "שנות ה-70", shortLabel: "70s", startYear: 1970, endYear: 1979, count: 0 },
-        { label: "שנות ה-80", shortLabel: "80s", startYear: 1980, endYear: 1989, count: 0 },
-        { label: "שנות ה-90", shortLabel: "90s", startYear: 1990, endYear: 1999, count: 0 },
-        { label: "שנות ה-2000", shortLabel: "2000s", startYear: 2000, endYear: 2009, count: 0 },
-        { label: "שנות ה-2010", shortLabel: "2010s", startYear: 2010, endYear: 2019, count: 0 },
+        { label: "שנות ה-50", shortLabel: "50׳", startYear: 1949, endYear: 1959, count: 0 },
+        { label: "שנות ה-60", shortLabel: "60׳", startYear: 1960, endYear: 1969, count: 0 },
+        { label: "שנות ה-70", shortLabel: "70׳", startYear: 1970, endYear: 1979, count: 0 },
+        { label: "שנות ה-80", shortLabel: "80׳", startYear: 1980, endYear: 1989, count: 0 },
+        { label: "שנות ה-90", shortLabel: "90׳", startYear: 1990, endYear: 1999, count: 0 },
+        { label: "שנות ה-2000", shortLabel: "2000׳", startYear: 2000, endYear: 2009, count: 0 },
+        { label: "שנות ה-2010", shortLabel: "2010׳", startYear: 2010, endYear: 2019, count: 0 },
         { label: "2020–2024", shortLabel: "2020+", startYear: 2020, endYear: 2024, count: 0 },
       ],
       peakYear: null,
@@ -2315,6 +2316,357 @@ describe("Results Screen Post-Reveal Gating & Polish", () => {
     ).toBe(true);
 
     view.dispose();
+  });
+
+  it("applies RTL bidi isolation, dynamic #inp-room dir, Hebrew streak badge, and directional icon mirroring", () => {
+    // 1. Home screen: empty #inp-room starts dir="rtl", switches to dir="ltr" on input, restores dir="rtl" when cleared
+    const disposeHome = mountNamesisApp(root);
+    const roomInput = root.querySelector<HTMLInputElement>("#inp-room")!;
+    expect(roomInput.getAttribute("dir")).toBe("rtl");
+
+    roomInput.value = "k7p2m";
+    roomInput.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(roomInput.value).toBe("K7P2M");
+    expect(roomInput.getAttribute("dir")).toBe("ltr");
+
+    roomInput.value = "";
+    roomInput.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(roomInput.getAttribute("dir")).toBe("rtl");
+
+    // LogIn icon on #btn-join-room mirrors in RTL
+    const joinIcon = root.querySelector("#btn-join-room svg");
+    expect(joinIcon?.getAttribute("class")).toContain("rtl:scale-x-[-1]");
+    disposeHome();
+
+    // 2. Deep-link heading wraps room code in <bdi>, #inp-room starts dir="ltr", clearing restores dir="rtl"
+    window.history.replaceState({}, "", "/?room=K7P2M");
+    const disposeDeep = mountNamesisApp(root);
+    const deepHeadingBdi = root.querySelector("h2 bdi");
+    expect(deepHeadingBdi?.textContent).toBe("K7P2M");
+    expect(root.querySelector<HTMLInputElement>("#inp-room")?.getAttribute("dir")).toBe("ltr");
+    const clearRoomBtn = Array.from(root.querySelectorAll("button")).find(
+      (b) => b.textContent?.trim() === "החלף חדר",
+    );
+    clearRoomBtn?.click();
+    expect(root.querySelector<HTMLInputElement>("#inp-room")?.getAttribute("dir")).toBe("rtl");
+    disposeDeep();
+
+    // 3. Resume banner wraps room code and nickname in <bdi>
+    window.history.replaceState({}, "", "/");
+    savePlayerSession({
+      roomCode: "RTL99",
+      playerId: "p_rtl",
+      nickname: "Alex",
+      savedAt: Date.now(),
+    });
+    const disposeResume = mountNamesisApp(root);
+    const resumeBdis = Array.from(root.querySelectorAll("#resume-session-banner p bdi")).map(
+      (n) => n.textContent,
+    );
+    expect(resumeBdis).toEqual(["RTL99", "Alex"]);
+    clearPlayerSession();
+    disposeResume();
+
+    // 4. Input screen: Send and SkipForward icons mirror in RTL
+    const inputRoom = createRoomState("INP11", { hostPlays: true });
+    inputRoom.phase = "input";
+    inputRoom.players["p1"] = makePlayer({ id: "p1", nickname: "אני", isHost: true });
+    const inputView = createInputScreen(inputRoom, "host", "p1", {
+      onSubmitGuess: vi.fn(),
+      onFinishRoundEarly: vi.fn(),
+      onKickPlayer: vi.fn(),
+    });
+    root.replaceChildren(inputView.element);
+    expect(root.querySelector("#btn-submit-guess svg")?.getAttribute("class")).toContain(
+      "rtl:scale-x-[-1]",
+    );
+    expect(root.querySelector("#btn-finish-round-early svg")?.getAttribute("class")).toContain(
+      "rtl:scale-x-[-1]",
+    );
+
+    // 5. Results screen: FastForward mirrored, streak uses × in <bdi dir="ltr"> (no Latin x), leaderboard #rank has dir="ltr"
+    const resRoom = createRoomState("RES11", { hostPlays: false });
+    resRoom.players["p1"] = makePlayer({ id: "p1", nickname: "יעל", score: 200, streak: 3 });
+    resRoom.players["p2"] = makePlayer({ id: "p2", nickname: "תומר", score: 100, streak: 1 });
+    resRoom.roundResults[1] = [
+      {
+        playerId: "p1",
+        nickname: "יעל",
+        submittedName: "עתליה",
+        canonicalName: "עתליה",
+        count: 885,
+        status: "valid",
+        rank: 1,
+        basePoints: 100,
+        rarityBonus: 0,
+        points: 100,
+        rarityTier: "very_rare",
+        rarityPct: 41,
+        source: "local_db",
+      },
+    ];
+    const resultsView = createResultsScreen(resRoom, "host", "p1", new Map(), {
+      onNextRound: vi.fn(),
+      onPlayCue: vi.fn(),
+    });
+    root.replaceChildren(resultsView.element);
+    expect(root.querySelector("#btn-skip-reveal svg")?.getAttribute("class")).toContain(
+      "rtl:scale-x-[-1]",
+    );
+    const p1Card = root.querySelector('[data-result-player-id="p1"]')!;
+    expect(p1Card.textContent).toContain("רצף ×3");
+    expect(p1Card.textContent).not.toContain("רצף x3");
+    const streakBdi = p1Card.querySelector("bdi");
+    expect(streakBdi?.textContent).toBe("×3");
+    expect(streakBdi?.getAttribute("dir")).toBe("ltr");
+
+    const rankBadges = Array.from(root.querySelectorAll("#leaderboard-card ol li span")).filter(
+      (s) => s.textContent?.startsWith("#"),
+    );
+    expect(rankBadges.length).toBe(2);
+    for (const badge of rankBadges) {
+      expect(badge.getAttribute("dir")).toBe("ltr");
+    }
+    resultsView.dispose();
+
+    // 6. Podium full standings: #rank in <bdi dir="ltr"> and nickname in <bdi>
+    const podRoom = createRoomState("POD44", { hostPlays: false });
+    podRoom.players["p1"] = makePlayer({ id: "p1", nickname: "יעל", score: 300 });
+    podRoom.players["p2"] = makePlayer({ id: "p2", nickname: "תומר", score: 200 });
+    podRoom.players["p3"] = makePlayer({ id: "p3", nickname: "דנה", score: 150 });
+    podRoom.players["p4"] = makePlayer({ id: "p4", nickname: "Alex", score: 50 });
+    const podiumView = createPodiumScreen(podRoom, "host", "p1", "https://namesis.app/", {
+      onPlayAgain: vi.fn(),
+      onReturnHome: vi.fn(),
+      onNotify: vi.fn(),
+      onPlayCue: vi.fn(),
+    });
+    root.replaceChildren(podiumView.element);
+    const extraRowBdis = root.querySelectorAll("ol li bdi");
+    expect(extraRowBdis.length).toBe(2);
+    expect(extraRowBdis[0]?.textContent).toBe("#4");
+    expect(extraRowBdis[0]?.getAttribute("dir")).toBe("ltr");
+    expect(extraRowBdis[1]?.textContent).toBe("Alex");
+
+    // 7. Exit confirm modal: LogOut icon mirrors in RTL
+    const exitModal = openExitConfirmModal(root, { isHost: true, onConfirm: vi.fn() });
+    expect(root.querySelector("#btn-confirm-exit svg")?.getAttribute("class")).toContain(
+      "rtl:scale-x-[-1]",
+    );
+    exitModal.close();
+  });
+});
+
+describe("Lobby Mode Selector (Classic, Spicy & Open)", () => {
+  let root: HTMLElement;
+
+  beforeEach(() => {
+    root = document.createElement("div");
+    document.body.appendChild(root);
+    window.history.replaceState({}, "", "/");
+  });
+
+  afterEach(() => {
+    root.remove();
+    vi.useRealTimers();
+    localStorage.clear();
+    sessionStorage.clear();
+  });
+
+  it("renders segmented 3-mode host selector with classic default, updates preview and aria-pressed, and preserves #player-list and #inp-host-nick focus", () => {
+    const room = createRoomState("MODE1", { hostPlays: true });
+    room.players["p_host"] = makePlayer({ id: "p_host", nickname: "מארח", isHost: true });
+    room.players["p_bot"] = makePlayer({ id: "p_bot", nickname: "יעל (בוט)", isBot: true });
+
+    const onUpdateSettings = vi.fn((patch: Partial<RoomState["settings"]>) => {
+      room.settings = { ...room.settings, ...patch };
+      lobby.patch(room, "ready");
+    });
+
+    const lobby = createLobbyScreen(
+      room,
+      "host",
+      "p_host",
+      "ready",
+      "https://namesis.app/",
+      "מארח",
+      {
+        onUpdateSettings,
+        onToggleHostPlays: vi.fn(),
+        onHostNicknameChange: vi.fn(),
+        onAddBot: vi.fn(),
+        onKickPlayer: vi.fn(),
+        onStartGame: vi.fn(),
+        onNotify: vi.fn(),
+      },
+    );
+    root.replaceChildren(lobby.element);
+
+    const modeButtons = Array.from(
+      root.querySelectorAll<HTMLButtonElement>("#mode-selector-group button[data-constraint-mode]"),
+    );
+    expect(modeButtons.map((b) => b.dataset["constraintMode"])).toEqual([
+      "classic",
+      "spicy",
+      "none",
+    ]);
+    expect(root.querySelector('[data-constraint-mode="custom"]')).toBeNull();
+
+    for (const btn of modeButtons) {
+      expect(btn.className).toContain("min-h-[44px]");
+    }
+
+    const classicBtn = root.querySelector<HTMLButtonElement>("#btn-mode-classic")!;
+    const spicyBtn = root.querySelector<HTMLButtonElement>("#btn-mode-spicy")!;
+    const noneBtn = root.querySelector<HTMLButtonElement>("#btn-mode-none")!;
+    const previewBox = root.querySelector<HTMLElement>("#mode-preview-box")!;
+    const previewTier = root.querySelector<HTMLElement>("#mode-preview-tier")!;
+    const previewText = root.querySelector<HTMLElement>("#mode-preview-text")!;
+
+    // Default state: classic active
+    expect(classicBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(classicBtn.className).toContain("bg-amber-400");
+    expect(spicyBtn.getAttribute("aria-pressed")).toBe("false");
+    expect(noneBtn.getAttribute("aria-pressed")).toBe("false");
+    expect(previewBox.getAttribute("dir")).toBe("rtl");
+    expect(previewTier.textContent).toContain("קלאסי");
+    expect(previewText.textContent).toContain("סיבוב 1 פתוח");
+
+    // Capture #player-list <li> identity and focus #inp-host-nick before patching mode
+    const initialListItems = Array.from(root.querySelectorAll("#player-list > li"));
+    expect(initialListItems.length).toBe(2);
+    const hostNickInput = root.querySelector<HTMLInputElement>("#inp-host-nick")!;
+    hostNickInput.focus();
+    expect(document.activeElement).toBe(hostNickInput);
+
+    // Click Spicy preset
+    spicyBtn.click();
+    expect(onUpdateSettings).toHaveBeenCalledWith({ constraintMode: "spicy" });
+    expect(spicyBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(spicyBtn.className).toContain("bg-amber-400");
+    expect(classicBtn.getAttribute("aria-pressed")).toBe("false");
+    expect(noneBtn.getAttribute("aria-pressed")).toBe("false");
+    expect(previewTier.textContent).toContain("חריף");
+    expect(previewText.textContent).toContain("מהסיבוב הראשון");
+
+    // #player-list nodes must NOT be re-rendered and #inp-host-nick must remain focused
+    const afterSpicyItems = Array.from(root.querySelectorAll("#player-list > li"));
+    expect(afterSpicyItems[0]).toBe(initialListItems[0]);
+    expect(afterSpicyItems[1]).toBe(initialListItems[1]);
+    expect(document.activeElement).toBe(hostNickInput);
+
+    // Click Open (none) preset
+    noneBtn.click();
+    expect(onUpdateSettings).toHaveBeenCalledWith({ constraintMode: "none" });
+    expect(noneBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(noneBtn.className).toContain("bg-amber-400");
+    expect(spicyBtn.getAttribute("aria-pressed")).toBe("false");
+    expect(classicBtn.getAttribute("aria-pressed")).toBe("false");
+    expect(previewTier.textContent).toContain("ללא אילוצים");
+    expect(previewText.textContent).toContain("משחק חופשי");
+
+    const afterNoneItems = Array.from(root.querySelectorAll("#player-list > li"));
+    expect(afterNoneItems[0]).toBe(initialListItems[0]);
+    expect(afterNoneItems[1]).toBe(initialListItems[1]);
+    expect(document.activeElement).toBe(hostNickInput);
+
+    lobby.dispose();
+  });
+
+  it("renders guest mode badge in playerSettingsSummary and updates live on patch", () => {
+    const room = createRoomState("MODEG", { hostPlays: false });
+    room.players["p_guest"] = makePlayer({ id: "p_guest", nickname: "נועה" });
+
+    const lobby = createLobbyScreen(
+      room,
+      "player",
+      "p_guest",
+      "ready",
+      "https://namesis.app/",
+      "מארח",
+      {
+        onUpdateSettings: vi.fn(),
+        onToggleHostPlays: vi.fn(),
+        onHostNicknameChange: vi.fn(),
+        onAddBot: vi.fn(),
+        onKickPlayer: vi.fn(),
+        onStartGame: vi.fn(),
+        onNotify: vi.fn(),
+      },
+    );
+    root.replaceChildren(lobby.element);
+
+    // Guest does not see host mode buttons
+    expect(root.querySelector("#mode-selector-group")).toBeNull();
+
+    // Default classic badge next to rounds & timer pills
+    const getBadge = () => root.querySelector<HTMLElement>('[data-guest-mode-badge="true"]');
+    expect(getBadge()?.dataset["constraintMode"]).toBe("classic");
+    expect(getBadge()?.textContent).toBe("מצב קלאסי");
+    expect(root.textContent).toContain("5 סיבובים");
+    expect(root.textContent).toContain("30 שניות לסיבוב");
+
+    // Host switches to spicy -> SYNC_ROOM patch updates guest pill live
+    room.settings = { ...room.settings, constraintMode: "spicy" };
+    lobby.patch(room, "ready");
+    expect(getBadge()?.dataset["constraintMode"]).toBe("spicy");
+    expect(getBadge()?.textContent).toBe("מצב חריף 🌶️");
+
+    // Host switches to open (none) -> SYNC_ROOM patch updates guest pill live
+    room.settings = { ...room.settings, constraintMode: "none" };
+    lobby.patch(room, "ready");
+    expect(getBadge()?.dataset["constraintMode"]).toBe("none");
+    expect(getBadge()?.textContent).toBe("מצב פתוח");
+
+    lobby.dispose();
+  });
+
+  it("applies spicy and none presets from lobby through round 1 constraint selection", async () => {
+    vi.useFakeTimers();
+    const { createHostTransport } = await import("@/network");
+    const hostTransportMock = vi.mocked(createHostTransport);
+    hostTransportMock.mockClear();
+
+    // Case 1: Host selects Spicy in lobby and launches round 1 -> non-"none" constraint immediately
+    const disposeSpicy = mountNamesisApp(root);
+    root.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
+    root.querySelector<HTMLButtonElement>("#btn-add-3-bots")!.click();
+
+    const spicyBtn = root.querySelector<HTMLButtonElement>("#btn-mode-spicy")!;
+    spicyBtn.click();
+    expect(spicyBtn.getAttribute("aria-pressed")).toBe("true");
+
+    const transportSpicy = hostTransportMock.mock.results[0]?.value as {
+      broadcast: ReturnType<typeof vi.fn>;
+    };
+    const roomBroadcastOnToggle = transportSpicy.broadcast.mock.calls.at(-1)?.[0] as RoomState;
+    expect(roomBroadcastOnToggle.settings.constraintMode).toBe("spicy");
+
+    root.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
+    const spicyStartRoom = transportSpicy.broadcast.mock.calls.at(-1)?.[0] as RoomState;
+    expect(spicyStartRoom.round).toBe(1);
+    expect(spicyStartRoom.constraint).not.toBe("none");
+    disposeSpicy();
+
+    // Case 2: Host selects Open (none) in lobby and launches round 1 -> "none" constraint
+    hostTransportMock.mockClear();
+    const disposeNone = mountNamesisApp(root);
+    root.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
+    root.querySelector<HTMLButtonElement>("#btn-add-3-bots")!.click();
+
+    const noneBtn = root.querySelector<HTMLButtonElement>("#btn-mode-none")!;
+    noneBtn.click();
+    expect(noneBtn.getAttribute("aria-pressed")).toBe("true");
+
+    root.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
+    const transportNone = hostTransportMock.mock.results[0]?.value as {
+      broadcast: ReturnType<typeof vi.fn>;
+    };
+    const noneStartRoom = transportNone.broadcast.mock.calls.at(-1)?.[0] as RoomState;
+    expect(noneStartRoom.round).toBe(1);
+    expect(noneStartRoom.settings.constraintMode).toBe("none");
+    expect(noneStartRoom.constraint).toBe("none");
+    disposeNone();
   });
 });
 
