@@ -1,3 +1,4 @@
+import type { Context } from "@netlify/functions";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { areAllActiveSubmitted, sanitizeRoomForPeer } from "@/engine";
 import {
@@ -12,6 +13,7 @@ import handler, {
   listMemoryStoreKeysForTests,
   MAX_SENDERS_PER_ROOM,
   resetMemoryStoreForTests,
+  setMaxMemoryRoomsForTests,
 } from "../../netlify/functions/room";
 import { createClientTransport, createHostTransport, type FetchLike, type PeerLike } from "./index";
 
@@ -2285,6 +2287,250 @@ describe("Netlify HTTPS Relay (/api/room)", () => {
     host3.dispose();
     host2.dispose();
     host1.dispose();
+  });
+
+  it("rate-limits burst host_open room creation per IP with 429 RATE_LIMITED and Retry-After", async () => {
+    const statuses: number[] = [];
+    let firstThrottledRetryAfter: string | null = null;
+    let firstThrottledBody: Record<string, unknown> | null = null;
+
+    for (let i = 1; i <= 50; i += 1) {
+      const code = `TEST${String(i).padStart(4, "0")}`;
+      const req = new Request("https://namesis.local/api/room", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-nf-client-connection-ip": "203.0.113.10",
+        },
+        body: JSON.stringify({ action: "host_open", code, hostToken: "probe-host-token" }),
+      });
+      const res = await handler(req, { ip: "203.0.113.10" } as Context);
+      statuses.push(res.status);
+      if (res.status === 429 && firstThrottledBody === null) {
+        firstThrottledRetryAfter = res.headers.get("Retry-After");
+        firstThrottledBody = (await res.json()) as Record<string, unknown>;
+      }
+    }
+
+    expect(statuses.slice(0, 10)).toEqual(Array(10).fill(200));
+    expect(statuses.slice(10)).toEqual(Array(40).fill(429));
+    expect(firstThrottledBody).toEqual({ ok: false, error: "RATE_LIMITED" });
+    expect(Number(firstThrottledRetryAfter)).toBeGreaterThanOrEqual(1);
+    expect(Number(firstThrottledRetryAfter)).toBeLessThanOrEqual(600);
+
+    // Rejected room TEST0050 was not persisted
+    const pollRejected = await handler(
+      new Request("https://namesis.local/api/room", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "host_poll",
+          code: "TEST0050",
+          hostToken: "probe-host-token",
+          afterSeq: 0,
+        }),
+      }),
+    );
+    expect(pollRejected.status).toBe(404);
+
+    // Advancing past the 10-minute window restores room creation quota
+    vi.advanceTimersByTime(10 * 60 * 1000 + 1);
+    const afterWindow = await handler(
+      new Request("https://namesis.local/api/room", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-nf-client-connection-ip": "203.0.113.10",
+        },
+        body: JSON.stringify({
+          action: "host_open",
+          code: "TEST0051",
+          hostToken: "probe-host-token",
+        }),
+      }),
+      { ip: "203.0.113.10" } as Context,
+    );
+    expect(afterWindow.status).toBe(200);
+  });
+
+  it("exempts idempotent same-hostToken refreshes from host_open rate limiting", async () => {
+    const ip = "203.0.113.55";
+    const postAsIp = (body: Record<string, unknown>) =>
+      handler(
+        new Request("https://namesis.local/api/room", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        }),
+        { ip } as Context,
+      );
+
+    // Create 10 rooms to exhaust the per-IP window
+    for (let i = 1; i <= 10; i += 1) {
+      const res = await postAsIp({
+        action: "host_open",
+        code: `IDMP${String(i).padStart(2, "0")}`,
+        hostToken: `token-${i}`,
+      });
+      expect(res.status).toBe(200);
+    }
+
+    // Creating an 11th distinct room is throttled
+    const blocked = await postAsIp({
+      action: "host_open",
+      code: "IDMP11",
+      hostToken: "token-11",
+    });
+    expect(blocked.status).toBe(429);
+
+    // Idempotent refresh on an existing room with matching hostToken still succeeds
+    for (let i = 0; i < 5; i += 1) {
+      const refresh = await postAsIp({
+        action: "host_open",
+        code: "IDMP01",
+        hostToken: "token-1",
+      });
+      expect(refresh.status).toBe(200);
+      expect(await refresh.json()).toEqual({ ok: true });
+    }
+  });
+
+  it("isolates host_open rate limits per IP, prefers context.ip, and ignores spoofed x-forwarded-for", async () => {
+    // Exhaust IP A via x-nf-client-connection-ip fallback
+    for (let i = 1; i <= 10; i += 1) {
+      const res = await handler(
+        new Request("https://namesis.local/api/room", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "x-nf-client-connection-ip": "198.51.100.1",
+          },
+          body: JSON.stringify({
+            action: "host_open",
+            code: `IPA${String(i).padStart(3, "0")}`,
+            hostToken: "tok-a",
+          }),
+        }),
+      );
+      expect(res.status).toBe(200);
+    }
+
+    const blockedA = await handler(
+      new Request("https://namesis.local/api/room", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-nf-client-connection-ip": "198.51.100.1",
+        },
+        body: JSON.stringify({ action: "host_open", code: "IPA011", hostToken: "tok-a" }),
+      }),
+    );
+    expect(blockedA.status).toBe(429);
+
+    // Different IP B is unaffected; context.ip takes precedence over x-nf-client-connection-ip
+    const allowedB = await handler(
+      new Request("https://namesis.local/api/room", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-nf-client-connection-ip": "198.51.100.1",
+        },
+        body: JSON.stringify({ action: "host_open", code: "IPB001", hostToken: "tok-b" }),
+      }),
+      { ip: "198.51.100.2" } as Context,
+    );
+    expect(allowedB.status).toBe(200);
+
+    // Spoofing x-forwarded-for without Netlify IP headers maps to the shared fallback bucket
+    for (let i = 1; i <= 10; i += 1) {
+      const res = await handler(
+        new Request("https://namesis.local/api/room", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "x-forwarded-for": `192.0.2.${i}`,
+          },
+          body: JSON.stringify({
+            action: "host_open",
+            code: `XFF${String(i).padStart(3, "0")}`,
+            hostToken: "tok-xff",
+          }),
+        }),
+      );
+      expect(res.status).toBe(200);
+    }
+
+    const blockedSpoof = await handler(
+      new Request("https://namesis.local/api/room", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-forwarded-for": "192.0.2.99",
+        },
+        body: JSON.stringify({ action: "host_open", code: "XFF011", hostToken: "tok-xff" }),
+      }),
+    );
+    expect(blockedSpoof.status).toBe(429);
+  });
+
+  it("enforces memoryStoreMap room capacity with 503 CAPACITY_EXCEEDED and prunes expired idle rooms", async () => {
+    setMaxMemoryRoomsForTests(3);
+
+    const openRoom = (code: string, ip: string, hostToken = "tok") =>
+      handler(
+        new Request("https://namesis.local/api/room", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "host_open", code, hostToken }),
+        }),
+        { ip } as Context,
+      );
+
+    expect((await openRoom("CAP01", "203.0.113.1")).status).toBe(200);
+    expect((await openRoom("CAP02", "203.0.113.2")).status).toBe(200);
+    expect((await openRoom("CAP03", "203.0.113.3")).status).toBe(200);
+
+    // 4th active room exceeds capacity even from a fresh IP
+    const rejected = await openRoom("CAP04", "203.0.113.4");
+    expect(rejected.status).toBe(503);
+    expect(await rejected.json()).toEqual({ ok: false, error: "CAPACITY_EXCEEDED" });
+
+    // Join a client to CAP01 so CAP01 uses full 2h TTL while CAP02/CAP03 remain idle (15m TTL)
+    const joinRes = await handler(
+      new Request("https://namesis.local/api/room", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "client_send",
+          code: "CAP01",
+          senderId: "sender_alive",
+          payload: { type: "JOIN", playerId: "p_alive", nickname: "אליס" },
+        }),
+      }),
+    );
+    expect(joinRes.status).toBe(200);
+
+    // Advance 15 minutes + 1ms: idle rooms CAP02 & CAP03 expire and are pruned on next host_open
+    vi.advanceTimersByTime(15 * 60 * 1000 + 1);
+
+    const afterPrune = await openRoom("CAP04", "203.0.113.4");
+    expect(afterPrune.status).toBe(200);
+    expect(await afterPrune.json()).toEqual({ ok: true });
+
+    // Active room CAP01 (with a joined client) is still alive after 15 minutes
+    const cap01Poll = await handler(
+      new Request("https://namesis.local/api/room", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "host_poll",
+          code: "CAP01",
+          hostToken: "tok",
+          afterSeq: 0,
+        }),
+      }),
+    );
+    expect(cap01Poll.status).toBe(200);
   });
 
   it("caps synthetic relay JOIN floods at MAX_PLAYERS_PER_ROOM, rejects excess senders at MAX_SENDERS_PER_ROOM, allows REJOIN when full, and frees seats on kick/leave", async () => {
