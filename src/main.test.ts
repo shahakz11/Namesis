@@ -234,7 +234,63 @@ describe("src/main.ts startup & runtime error recovery", () => {
 
     const banner = showRuntimeRecoveryBanner(reloadSpy);
     expect(banner.getAttribute("role")).toBe("alert");
+    expect(banner.getAttribute("popover")).toBe("manual");
     expect(document.body.contains(banner)).toBe(true);
     banner.remove();
+  });
+
+  it("promotes #namesis-runtime-error-banner via Popover API when available and re-promotes on repeat calls", () => {
+    const callOrder: string[] = [];
+    const origShow = HTMLElement.prototype.showPopover;
+    const origHide = HTMLElement.prototype.hidePopover;
+
+    const showSpy = vi.fn(() => {
+      callOrder.push("show");
+    });
+    const hideSpy = vi.fn(() => {
+      callOrder.push("hide");
+    });
+
+    Object.defineProperty(HTMLElement.prototype, "showPopover", {
+      configurable: true,
+      value: showSpy,
+    });
+    Object.defineProperty(HTMLElement.prototype, "hidePopover", {
+      configurable: true,
+      value: hideSpy,
+    });
+
+    try {
+      const banner = showRuntimeRecoveryBanner(vi.fn());
+      expect(banner.getAttribute("popover")).toBe("manual");
+      expect(callOrder).toEqual(["show"]);
+
+      // Re-calling promotes existing banner back to top of Top Layer
+      const sameBanner = showRuntimeRecoveryBanner(vi.fn());
+      expect(sameBanner).toBe(banner);
+      expect(callOrder).toEqual(["show", "hide", "show"]);
+
+      // Dismissing hides popover before removing
+      document.getElementById("namesis-banner-dismiss-btn")?.click();
+      expect(callOrder).toEqual(["show", "hide", "show", "hide"]);
+      expect(document.getElementById("namesis-runtime-error-banner")).toBeNull();
+    } finally {
+      if (origShow) {
+        Object.defineProperty(HTMLElement.prototype, "showPopover", {
+          configurable: true,
+          value: origShow,
+        });
+      } else {
+        delete (HTMLElement.prototype as { showPopover?: unknown }).showPopover;
+      }
+      if (origHide) {
+        Object.defineProperty(HTMLElement.prototype, "hidePopover", {
+          configurable: true,
+          value: origHide,
+        });
+      } else {
+        delete (HTMLElement.prototype as { hidePopover?: unknown }).hidePopover;
+      }
+    }
   });
 });

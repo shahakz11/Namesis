@@ -6,10 +6,12 @@
  * native Web Share / clipboard fallback behave identically everywhere.
  */
 
-import { AlertTriangle, Copy, QrCode, Share2 } from "lucide";
+import { AlertTriangle, Check, Copy, QrCode, Share2 } from "lucide";
 import QRCode from "qrcode";
 import { buildInviteUrl, isLocalhostUrl } from "@/network";
-import { copyToClipboard, el, icon } from "../dom";
+import { copyToClipboard, el, icon, type LucideIconNode } from "../dom";
+
+const COPY_FEEDBACK_MS = 2000;
 
 export interface InvitePanelIds {
   roomCode?: string;
@@ -41,6 +43,43 @@ export function createInvitePanel(options: InvitePanelOptions): InvitePanelHandl
   let lastQrInviteUrl = "";
   let qrRequestSeq = 0;
   let disposed = false;
+  const copyResetTimers = new Map<HTMLButtonElement, number>();
+
+  const flashCopiedState = (
+    button: HTMLButtonElement,
+    labelEl: HTMLSpanElement,
+    originalIcon: LucideIconNode,
+    originalLabel: string,
+    checkIconClass: string,
+    originalAriaLabel?: string,
+  ): void => {
+    if (disposed) return;
+
+    const existingTimer = copyResetTimers.get(button);
+    if (existingTimer !== undefined) {
+      window.clearTimeout(existingTimer);
+    }
+
+    labelEl.textContent = "הועתק!";
+    button.replaceChildren(icon(Check, checkIconClass), labelEl);
+    button.dataset.copied = "true";
+    if (originalAriaLabel !== undefined) {
+      button.setAttribute("aria-label", "הועתק!");
+    }
+
+    const timer = window.setTimeout(() => {
+      copyResetTimers.delete(button);
+      if (disposed) return;
+      labelEl.textContent = originalLabel;
+      button.replaceChildren(icon(originalIcon, "w-4 h-4"), labelEl);
+      delete button.dataset.copied;
+      if (originalAriaLabel !== undefined) {
+        button.setAttribute("aria-label", originalAriaLabel);
+      }
+    }, COPY_FEEDBACK_MS);
+
+    copyResetTimers.set(button, timer);
+  };
 
   const codeText = el("div", {
     id: ids.roomCode,
@@ -50,6 +89,7 @@ export function createInvitePanel(options: InvitePanelOptions): InvitePanelHandl
     attrs: { dir: "ltr" },
   });
 
+  const copyCodeLabel = el("span", { text: "העתק" });
   const copyCodeBtn = el(
     "button",
     {
@@ -60,12 +100,22 @@ export function createInvitePanel(options: InvitePanelOptions): InvitePanelHandl
       on: {
         click: async () => {
           const ok = await copyToClipboard(currentRoomCode);
+          if (ok) {
+            flashCopiedState(
+              copyCodeBtn,
+              copyCodeLabel,
+              Copy,
+              "העתק",
+              "w-4 h-4 text-emerald-300",
+              "העתק קוד חדר",
+            );
+          }
           options.onNotify(ok ? "קוד החדר הועתק!" : "לא ניתן להעתיק אוטומטית");
         },
       },
     },
     icon(Copy, "w-4 h-4"),
-    el("span", { text: "העתק" }),
+    copyCodeLabel,
   );
 
   const qrImg = el("img", {
@@ -142,6 +192,7 @@ export function createInvitePanel(options: InvitePanelOptions): InvitePanelHandl
       });
   };
 
+  const copyLinkLabel = el("span", { text: "העתק קישור להזמנה" });
   const copyLinkBtn = el(
     "button",
     {
@@ -157,14 +208,24 @@ export function createInvitePanel(options: InvitePanelOptions): InvitePanelHandl
             return;
           }
           const ok = await copyToClipboard(link);
+          if (ok) {
+            flashCopiedState(
+              copyLinkBtn,
+              copyLinkLabel,
+              Copy,
+              "העתק קישור להזמנה",
+              "w-4 h-4 text-emerald-200",
+            );
+          }
           options.onNotify(ok ? "הקישור הועתק! שלחו לחברים בוואטסאפ" : "לא ניתן להעתיק אוטומטית");
         },
       },
     },
     icon(Copy, "w-4 h-4"),
-    el("span", { text: "העתק קישור להזמנה" }),
+    copyLinkLabel,
   );
 
+  const shareLinkLabel = el("span", { text: "שתף" });
   const shareLinkBtn = el(
     "button",
     {
@@ -192,12 +253,21 @@ export function createInvitePanel(options: InvitePanelOptions): InvitePanelHandl
             }
           }
           const ok = await copyToClipboard(link);
+          if (ok) {
+            flashCopiedState(
+              shareLinkBtn,
+              shareLinkLabel,
+              Share2,
+              "שתף",
+              "w-4 h-4 text-emerald-300",
+            );
+          }
           options.onNotify(ok ? "הקישור הועתק! שלחו לחברים בוואטסאפ" : "לא ניתן לשתף כרגע");
         },
       },
     },
     icon(Share2, "w-4 h-4"),
-    el("span", { text: "שתף" }),
+    shareLinkLabel,
   );
 
   const element = el(
@@ -231,6 +301,10 @@ export function createInvitePanel(options: InvitePanelOptions): InvitePanelHandl
     disposed = true;
     qrRequestSeq += 1;
     lastQrInviteUrl = "";
+    for (const timer of copyResetTimers.values()) {
+      window.clearTimeout(timer);
+    }
+    copyResetTimers.clear();
   };
 
   refreshQr(currentRoomCode, currentBaseUrl);

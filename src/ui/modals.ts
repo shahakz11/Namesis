@@ -173,6 +173,22 @@ function createAccessibleDialog(container: HTMLElement, config: DialogConfig): M
     } else {
       dialog.removeAttribute("open");
     }
+    const hostedToast = dialog.querySelector<HTMLElement>("#toast-banner");
+    if (hostedToast && container.parentElement) {
+      container.parentElement.insertBefore(hostedToast, container);
+    }
+    const hostedErrorBanner = dialog.querySelector<HTMLElement>("#namesis-runtime-error-banner");
+    if (hostedErrorBanner && document.body) {
+      document.body.appendChild(hostedErrorBanner);
+      if (typeof hostedErrorBanner.showPopover === "function") {
+        try {
+          hostedErrorBanner.showPopover();
+          hostedErrorBanner.dataset.popoverOpen = "true";
+        } catch {
+          // Ignore if already open or unsupported
+        }
+      }
+    }
     dialog.remove();
     releaseBackgroundInert();
     if (previouslyFocused && document.contains(previouslyFocused)) {
