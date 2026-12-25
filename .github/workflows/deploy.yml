@@ -55,8 +55,8 @@ jobs:
           build_cmd = build.get("command")
           if publish_dir != "dist":
             sys.exit(f"Expected netlify.toml [build].publish == 'dist', got {publish_dir!r}")
-          if build_cmd != "npm run build":
-            sys.exit(f"Expected netlify.toml [build].command == 'npm run build', got {build_cmd!r}")
+          if build_cmd != "npm run build:deploy":
+            sys.exit(f"Expected netlify.toml [build].command == 'npm run build:deploy', got {build_cmd!r}")
 
           dist = pathlib.Path(publish_dir)
           for required in [dist / "index.html", dist / "manifest.webmanifest", dist / "assets"]:
