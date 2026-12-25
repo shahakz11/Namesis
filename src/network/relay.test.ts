@@ -2289,6 +2289,250 @@ describe("Netlify HTTPS Relay (/api/room)", () => {
     host1.dispose();
   });
 
+  it("skips host_broadcast and backs off host_poll to idle interval when 0 relay players exist, then sends immediate snapshot and resumes 750ms polling on first join", async () => {
+    const actions: Array<{ action: string; version?: number }> = [];
+    const baseFetch = makeRelayFetch();
+    const spyingFetch: FetchLike = async (input, init) => {
+      if (typeof init?.body === "string") {
+        const parsed = JSON.parse(init.body) as Record<string, unknown>;
+        const baseRoom = parsed["baseRoom"] as { version?: number } | undefined;
+        actions.push({
+          action: String(parsed["action"]),
+          version: baseRoom?.version,
+        });
+      }
+      return baseFetch(input, init);
+    };
+
+    const host = createHostTransport(
+      {
+        onPeerStatusChange: vi.fn(),
+        onClientJoin: (_id, nick) => ({ accepted: true, assignedNickname: nick }),
+        onClientSubmit: vi.fn(),
+        onClientLeave: vi.fn(),
+        onPeerDisconnected: vi.fn(),
+      },
+      {
+        peerFactory: () => {
+          throw new Error("PeerJS blocked");
+        },
+        broadcastChannelFactory: () => null,
+        relayFetch: spyingFetch,
+        // Use production defaults: 750ms active, 3000ms idle
+      },
+    );
+
+    host.start("IDLE1");
+    await flushAsync();
+    expect(host.status).toBe("ready");
+
+    // Multiple broadcasts with 0 relay players must emit 0 host_broadcast POSTs
+    const roomV1 = makeRoom("IDLE1");
+    roomV1.players = {};
+    roomV1.version = 1;
+    const roomV2 = makeRoom("IDLE1");
+    roomV2.players = {};
+    roomV2.version = 2;
+    host.broadcast(roomV1, sanitizeRoomForPeer);
+    host.broadcast(roomV2, sanitizeRoomForPeer);
+    await flushAsync();
+
+    expect(actions.filter((a) => a.action === "host_broadcast")).toHaveLength(0);
+
+    // Clear initial open + initial poll, then advance 6000ms -> should poll only twice at 3000ms idle interval
+    actions.length = 0;
+    await vi.advanceTimersByTimeAsync(6000);
+    await flushAsync();
+    const idlePolls = actions.filter((a) => a.action === "host_poll");
+    expect(idlePolls).toHaveLength(2);
+    expect(actions.filter((a) => a.action === "host_broadcast")).toHaveLength(0);
+
+    // First relay player joins
+    const joinRes = await baseFetch("/api/room", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "client_send",
+        code: "IDLE1",
+        senderId: "sender_alice",
+        payload: { type: "JOIN", playerId: "p_alice", nickname: "אליס" },
+      }),
+    });
+    const aliceToken = ((await joinRes.json()) as { clientToken: string }).clientToken;
+
+    // Advance one idle interval (3000ms) so host picks up JOIN, plus 50ms for any CAS retry jitter
+    actions.length = 0;
+    await vi.advanceTimersByTimeAsync(3000);
+    await flushAsync();
+    await vi.advanceTimersByTimeAsync(50);
+    await flushAsync();
+
+    // First relay join must immediately publish the latest snapshot (version 2)
+    const immediateBroadcasts = actions.filter((a) => a.action === "host_broadcast");
+    expect(immediateBroadcasts).toHaveLength(1);
+    expect(immediateBroadcasts[0]?.version).toBe(2);
+
+    // Verify Alice can immediately poll the snapshot
+    const alicePollRes = await baseFetch("/api/room", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "client_poll",
+        code: "IDLE1",
+        senderId: "sender_alice",
+        clientToken: aliceToken,
+        afterSeq: 0,
+      }),
+    });
+    const alicePollData = (await alicePollRes.json()) as {
+      roomSync: { room: { version: number } } | null;
+    };
+    expect(alicePollData.roomSync?.room.version).toBe(2);
+
+    // With 1 active relay player, polling resumes 750ms interval (4 polls in 3000ms)
+    actions.length = 0;
+    await vi.advanceTimersByTimeAsync(3000);
+    await flushAsync();
+    expect(actions.filter((a) => a.action === "host_poll")).toHaveLength(4);
+
+    // Kick the only relay player -> backs off to 3000ms idle interval and skips broadcasts again
+    host.kickPeer("p_alice", "done");
+    await flushAsync();
+
+    actions.length = 0;
+    const roomV3 = makeRoom("IDLE1");
+    roomV3.version = 3;
+    host.broadcast(roomV3, sanitizeRoomForPeer);
+    await vi.advanceTimersByTimeAsync(6000);
+    await flushAsync();
+
+    expect(actions.filter((a) => a.action === "host_broadcast")).toHaveLength(0);
+    expect(actions.filter((a) => a.action === "host_poll")).toHaveLength(2);
+
+    host.dispose();
+  });
+
+  it("coalesces synchronous back-to-back host.broadcast calls into single-flight POSTs and stores the highest room.version", async () => {
+    const baseFetch = makeRelayFetch();
+    let inFlightBroadcasts = 0;
+    let maxInFlightBroadcasts = 0;
+    const sentBroadcastVersions: number[] = [];
+    const pendingBroadcastGates: Array<() => void> = [];
+
+    const gatedFetch: FetchLike = async (input, init) => {
+      if (typeof init?.body === "string") {
+        const parsed = JSON.parse(init.body) as Record<string, unknown>;
+        if (parsed["action"] === "host_broadcast") {
+          inFlightBroadcasts += 1;
+          maxInFlightBroadcasts = Math.max(maxInFlightBroadcasts, inFlightBroadcasts);
+          const baseRoom = parsed["baseRoom"] as { version?: number } | undefined;
+          if (typeof baseRoom?.version === "number") {
+            sentBroadcastVersions.push(baseRoom.version);
+          }
+          await new Promise<void>((resolve) => {
+            pendingBroadcastGates.push(resolve);
+          });
+          try {
+            return await baseFetch(input, init);
+          } finally {
+            inFlightBroadcasts -= 1;
+          }
+        }
+      }
+      return baseFetch(input, init);
+    };
+
+    const host = createHostTransport(
+      {
+        onPeerStatusChange: vi.fn(),
+        onClientJoin: (_id, nick) => ({ accepted: true, assignedNickname: nick }),
+        onClientSubmit: vi.fn(),
+        onClientLeave: vi.fn(),
+        onPeerDisconnected: vi.fn(),
+      },
+      {
+        peerFactory: () => {
+          throw new Error("PeerJS blocked");
+        },
+        broadcastChannelFactory: () => null,
+        relayFetch: gatedFetch,
+        relayPollIntervalMs: 200,
+      },
+    );
+
+    host.start("COAL1");
+    await flushAsync();
+
+    const joinRes = await baseFetch("/api/room", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "client_send",
+        code: "COAL1",
+        senderId: "sender_alice",
+        payload: { type: "JOIN", playerId: "p_alice", nickname: "אליס" },
+      }),
+    });
+    const aliceToken = ((await joinRes.json()) as { clientToken: string }).clientToken;
+
+    await vi.advanceTimersByTimeAsync(250);
+    await flushAsync();
+
+    // Fire three synchronous back-to-back broadcasts while POST #1 is still in flight
+    const roomV10 = makeRoom("COAL1");
+    roomV10.version = 10;
+    const roomV11 = makeRoom("COAL1");
+    roomV11.version = 11;
+    const roomV12 = makeRoom("COAL1");
+    roomV12.version = 12;
+
+    host.broadcast(roomV10, sanitizeRoomForPeer);
+    host.broadcast(roomV11, sanitizeRoomForPeer);
+    host.broadcast(roomV12, sanitizeRoomForPeer);
+    await flushAsync();
+
+    // Only 1 host_broadcast POST may be in flight at any time
+    expect(maxInFlightBroadcasts).toBe(1);
+    expect(inFlightBroadcasts).toBe(1);
+    expect(pendingBroadcastGates).toHaveLength(1);
+    expect(sentBroadcastVersions).toEqual([10]);
+
+    // Release POST #1 -> queued v11 was coalesced into v12, so POST #2 sends v12
+    pendingBroadcastGates.shift()!();
+    await flushAsync();
+
+    expect(maxInFlightBroadcasts).toBe(1);
+    expect(inFlightBroadcasts).toBe(1);
+    expect(pendingBroadcastGates).toHaveLength(1);
+    expect(sentBroadcastVersions).toEqual([10, 12]);
+
+    // Release POST #2 -> queue drains cleanly
+    pendingBroadcastGates.shift()!();
+    await flushAsync();
+
+    expect(inFlightBroadcasts).toBe(0);
+    expect(maxInFlightBroadcasts).toBe(1);
+
+    // Server stored the highest version (12)
+    const pollRes = await baseFetch("/api/room", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "client_poll",
+        code: "COAL1",
+        senderId: "sender_alice",
+        clientToken: aliceToken,
+        afterSeq: 0,
+      }),
+    });
+    const pollData = (await pollRes.json()) as {
+      roomSync: { room: { version: number } } | null;
+    };
+    expect(pollData.roomSync?.room.version).toBe(12);
+
+    host.dispose();
+  });
+
   it("rate-limits burst host_open room creation per IP with 429 RATE_LIMITED and Retry-After", async () => {
     const statuses: number[] = [];
     let firstThrottledRetryAfter: string | null = null;

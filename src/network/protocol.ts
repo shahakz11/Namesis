@@ -19,6 +19,7 @@ export const HOST_SESSION_STORAGE_KEY = "namesis_host_session_v1";
 export const SOLO_NICKNAME_STORAGE_KEY = "namesis_solo_nickname_v1";
 export const RELAY_API_ENDPOINT = "/api/room";
 export const DEFAULT_RELAY_POLL_INTERVAL_MS = 750;
+export const DEFAULT_RELAY_IDLE_POLL_INTERVAL_MS = 3000;
 export const DEFAULT_RELAY_CLIENT_TIMEOUT_MS = 12_000;
 export const DEFAULT_RELAY_LIVENESS_SWEEP_INTERVAL_MS = 2_000;
 export const DEFAULT_RELAY_RECONNECTING_ERRORS = 2;
