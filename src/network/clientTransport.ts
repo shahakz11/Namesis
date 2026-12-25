@@ -161,6 +161,8 @@ export function createClientTransport(
   let relayPollTimer: ReturnType<typeof setInterval> | null = null;
   let relayPollInFlight = false;
   let relayConsecutiveErrors = 0;
+  let relayPendingAckIds: string[] = [];
+  const relaySeenMessageIds = new Set<string>();
 
   let probeTimer: ReturnType<typeof setTimeout> | null = null;
   let connectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -225,6 +227,20 @@ export function createClientTransport(
     }
     relayPollInFlight = false;
     relayConsecutiveErrors = 0;
+    relayPendingAckIds = [];
+    relaySeenMessageIds.clear();
+  }
+
+  function rememberRelaySeenMessageId(id: string): boolean {
+    if (relaySeenMessageIds.has(id)) return false;
+    relaySeenMessageIds.add(id);
+    if (relaySeenMessageIds.size > 500) {
+      const oldest = relaySeenMessageIds.values().next().value;
+      if (oldest !== undefined) {
+        relaySeenMessageIds.delete(oldest);
+      }
+    }
+    return true;
   }
 
   function clearAllTimers(): void {
@@ -681,6 +697,7 @@ export function createClientTransport(
     relayPollInFlight = true;
     const targetCode = roomCode;
     const token = relayClientToken;
+    const ackBatch = relayPendingAckIds.slice();
     try {
       const res = await postRelayJson(relayFetch, relayEndpoint, {
         action: "client_poll",
@@ -688,6 +705,7 @@ export function createClientTransport(
         senderId: tabSenderId,
         clientToken: token,
         afterSeq: relayLastOutboxSeq,
+        ackIds: ackBatch.length > 0 ? ackBatch : undefined,
         ...(hasJoinedOnce && lastSyncVersion >= 0 ? { sinceVersion: lastSyncVersion } : {}),
       });
 
@@ -725,15 +743,26 @@ export function createClientTransport(
 
       const data = (await res.json()) as {
         ok?: boolean;
-        messages?: Array<{ seq: number; payload: unknown }>;
+        messages?: Array<{ id?: string; seq: number; payload: unknown }>;
         roomSync?: { room: SanitizedRoomState; serverNow: number } | null;
       };
       if (!data?.ok) return;
+
+      if (ackBatch.length > 0) {
+        const ackedSet = new Set(ackBatch);
+        relayPendingAckIds = relayPendingAckIds.filter((id) => !ackedSet.has(id));
+      }
 
       relayConsecutiveErrors = 0;
 
       if (Array.isArray(data.messages)) {
         for (const item of data.messages) {
+          if (typeof item.id === "string" && item.id.length > 0) {
+            relayPendingAckIds.push(item.id);
+            if (!rememberRelaySeenMessageId(item.id)) {
+              continue;
+            }
+          }
           if (typeof item.seq === "number" && item.seq > relayLastOutboxSeq) {
             relayLastOutboxSeq = item.seq;
           }
@@ -809,6 +838,8 @@ export function createClientTransport(
             lastTransportMode = "relay";
             relayLastOutboxSeq = 0;
             relayConsecutiveErrors = 0;
+            relayPendingAckIds = [];
+            relaySeenMessageIds.clear();
             if (relayPollIntervalMs > 0) {
               relayPollTimer = setInterval(() => {
                 void pollRelayOutbox();

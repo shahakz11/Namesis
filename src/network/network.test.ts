@@ -1614,19 +1614,26 @@ describe("network module", () => {
       const setItemSpy = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
         throw new DOMException("Quota", "QuotaExceededError");
       });
+      const removeItemSpy = vi.spyOn(Storage.prototype, "removeItem").mockImplementation(() => {
+        throw new DOMException("Blocked", "SecurityError");
+      });
 
-      expect(() =>
-        savePlayerSession({
-          playerId: "p_priv",
-          roomCode: "PRIV1",
-          nickname: "אורח",
-          savedAt: Date.now(),
-        }),
-      ).not.toThrow();
-      expect(loadPlayerSession()).toBeNull();
-
-      getItemSpy.mockRestore();
-      setItemSpy.mockRestore();
+      try {
+        expect(() =>
+          savePlayerSession({
+            playerId: "p_priv",
+            roomCode: "PRIV1",
+            nickname: "אורח",
+            savedAt: Date.now(),
+          }),
+        ).not.toThrow();
+        expect(loadPlayerSession()).toBeNull();
+        expect(() => clearPlayerSession()).not.toThrow();
+      } finally {
+        getItemSpy.mockRestore();
+        setItemSpy.mockRestore();
+        removeItemSpy.mockRestore();
+      }
     });
   });
 
