@@ -116,7 +116,9 @@ export function createHomeScreen(
     attrs: {
       type: "text",
       name: "nickname",
+      lang: "he",
       autocomplete: "nickname",
+      enterkeyhint: "go",
       maxlength: "18",
       placeholder: "השם או הכינוי שלך (2–18 תווים)",
       value: initial.initialNickname,

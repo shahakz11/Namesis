@@ -11,6 +11,7 @@ export {
 } from "./components/nameInsightsCard";
 export { escapeHtml } from "./dom";
 export {
+  createHostReconnectingOverlay,
   openExitConfirmModal,
   openHowToPlayModal,
   openRoomInviteModal,

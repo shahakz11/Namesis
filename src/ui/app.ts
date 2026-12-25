@@ -155,7 +155,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   let joinTimeoutHandle: number | null = null;
   let toastTimeoutHandle: number | null = null;
   let activeModal: ModalHandle | null = null;
-  let reconnectOverlayEl: HTMLElement | null = null;
+  let reconnectOverlay: ModalHandle | null = null;
   let mountedView: MountedView | null = null;
   let disposed = false;
 
@@ -291,14 +291,14 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     id: "btn-mute",
     className:
       "min-h-[44px] min-w-[44px] rounded-xl glass-pill hover:bg-slate-800/90 text-slate-100 inline-flex items-center justify-center shrink-0 transition",
-    attrs: { type: "button" },
+    attrs: { type: "button", "aria-keyshortcuts": "m צ" },
   });
 
   const syncMuteButton = (): void => {
     const muted = sound.isMuted();
     muteBtn.setAttribute("aria-pressed", String(muted));
     muteBtn.setAttribute("aria-label", muted ? "הפעלת צלילים" : "השתקת צלילים");
-    muteBtn.setAttribute("title", muted ? "הפעל צלילים (M)" : "השתק צלילים (M)");
+    muteBtn.setAttribute("title", muted ? "הפעל צלילים (M / צ)" : "השתק צלילים (M / צ)");
     muteBtn.replaceChildren(
       icon(muted ? VolumeX : Volume2, muted ? "w-5 h-5 text-rose-300" : "w-5 h-5 text-emerald-300"),
     );
@@ -406,14 +406,13 @@ export function mountNamesisApp(root: HTMLElement): () => void {
 
   const setReconnectOverlayVisible = (visible: boolean): void => {
     hostDisconnected = visible;
-    if (visible && !reconnectOverlayEl) {
-      reconnectOverlayEl = createHostReconnectingOverlay(() => {
+    if (visible && !reconnectOverlay) {
+      reconnectOverlay = createHostReconnectingOverlay(modalRoot, () => {
         leaveToHome();
       });
-      modalRoot.appendChild(reconnectOverlayEl);
-    } else if (!visible && reconnectOverlayEl) {
-      reconnectOverlayEl.remove();
-      reconnectOverlayEl = null;
+    } else if (!visible && reconnectOverlay) {
+      reconnectOverlay.close();
+      reconnectOverlay = null;
     }
   };
 

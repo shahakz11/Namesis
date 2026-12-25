@@ -29,17 +29,133 @@ interface DialogConfig {
   onClose?: () => void;
 }
 
+const FOCUSABLE_SELECTOR = [
+  "a[href]",
+  "button:not([disabled])",
+  'input:not([disabled]):not([type="hidden"])',
+  "select:not([disabled])",
+  "textarea:not([disabled])",
+  '[tabindex]:not([tabindex="-1"])',
+].join(", ");
+
+const inertRefCounts = new WeakMap<HTMLElement, { count: number; hadInert: boolean }>();
+
+function getFocusableElements(root: HTMLElement): HTMLElement[] {
+  const candidates = root.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR);
+  const result: HTMLElement[] = [];
+  for (const node of candidates) {
+    if (node.hidden) continue;
+    if (node.getAttribute("aria-hidden") === "true") continue;
+    if (node.closest("[hidden], [inert]") !== null) continue;
+    if (typeof window !== "undefined" && typeof window.getComputedStyle === "function") {
+      const style = window.getComputedStyle(node);
+      if (style.display === "none" || style.visibility === "hidden") continue;
+    }
+    result.push(node);
+  }
+  return result;
+}
+
+function trapFocusOnTab(ev: KeyboardEvent, dialogRoot: HTMLElement): void {
+  if (ev.key !== "Tab") return;
+
+  const focusables = getFocusableElements(dialogRoot);
+  if (focusables.length === 0) {
+    ev.preventDefault();
+    dialogRoot.focus();
+    return;
+  }
+
+  const first = focusables[0];
+  const last = focusables[focusables.length - 1];
+  if (!first || !last) {
+    ev.preventDefault();
+    dialogRoot.focus();
+    return;
+  }
+  const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+
+  if (focusables.length === 1) {
+    ev.preventDefault();
+    first.focus();
+    return;
+  }
+
+  if (ev.shiftKey) {
+    if (!active || active === first || !dialogRoot.contains(active) || active === dialogRoot) {
+      ev.preventDefault();
+      last.focus();
+    }
+  } else if (!active || active === last || !dialogRoot.contains(active) || active === dialogRoot) {
+    ev.preventDefault();
+    first.focus();
+  }
+}
+
+function applyBackgroundInert(container: HTMLElement): () => void {
+  const parent = container.parentElement;
+  const targets: HTMLElement[] = [];
+
+  if (parent && parent !== document.body) {
+    for (const child of Array.from(parent.children)) {
+      if (!(child instanceof HTMLElement)) continue;
+      if (child === container) continue;
+      if (child.id === "toast-banner") continue;
+      if (child.getAttribute("aria-hidden") === "true") continue;
+      targets.push(child);
+    }
+  }
+
+  for (const target of targets) {
+    const existing = inertRefCounts.get(target);
+    if (existing) {
+      existing.count += 1;
+    } else {
+      const hadInert = target.hasAttribute("inert") || Boolean(target.inert);
+      inertRefCounts.set(target, { count: 1, hadInert });
+      if (!hadInert) {
+        target.setAttribute("inert", "");
+        if ("inert" in target) {
+          target.inert = true;
+        }
+      }
+    }
+  }
+
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    for (const target of targets) {
+      const existing = inertRefCounts.get(target);
+      if (!existing) continue;
+      existing.count -= 1;
+      if (existing.count <= 0) {
+        inertRefCounts.delete(target);
+        if (!existing.hadInert) {
+          target.removeAttribute("inert");
+          if ("inert" in target) {
+            target.inert = false;
+          }
+        }
+      }
+    }
+  };
+}
+
 function createAccessibleDialog(container: HTMLElement, config: DialogConfig): ModalHandle {
   const previouslyFocused =
     document.activeElement instanceof HTMLElement ? document.activeElement : null;
 
   let closed = false;
+  const releaseBackgroundInert = applyBackgroundInert(container);
 
   const close = (): void => {
     if (closed) return;
     closed = true;
     document.removeEventListener("keydown", onKeyDown);
     backdrop.remove();
+    releaseBackgroundInert();
     if (previouslyFocused && document.contains(previouslyFocused)) {
       previouslyFocused.focus();
     }
@@ -50,7 +166,9 @@ function createAccessibleDialog(container: HTMLElement, config: DialogConfig): M
     if (ev.key === "Escape") {
       ev.preventDefault();
       close();
+      return;
     }
+    trapFocusOnTab(ev, dialogBox);
   };
 
   const closeBtn = el(
@@ -391,10 +509,28 @@ export function openRoomInviteModal(
 }
 
 /**
- * Renders a non-destructive Host Reconnecting overlay for remote players.
+ * Renders a non-destructive Host Reconnecting overlay for remote players with
+ * focus containment, background inertness, and focus restoration on close.
  */
-export function createHostReconnectingOverlay(onReturnHome: () => void): HTMLElement {
-  return el(
+export function createHostReconnectingOverlay(
+  container: HTMLElement,
+  onReturnHome: () => void,
+): ModalHandle {
+  const previouslyFocused =
+    document.activeElement instanceof HTMLElement ? document.activeElement : null;
+
+  let closed = false;
+  const releaseBackgroundInert = applyBackgroundInert(container);
+
+  const returnHomeBtn = el("button", {
+    className:
+      "w-full min-h-[48px] rounded-2xl bg-slate-800 hover:bg-slate-700 border border-slate-600/80 text-white font-bold px-4 transition",
+    text: "חזרה למסך הבית",
+    attrs: { type: "button" },
+    on: { click: onReturnHome },
+  });
+
+  const overlay = el(
     "div",
     {
       id: "overlay-host-reconnecting",
@@ -403,6 +539,7 @@ export function createHostReconnectingOverlay(onReturnHome: () => void): HTMLEle
         role: "alertdialog",
         "aria-modal": "true",
         "aria-labelledby": "overlay-reconnecting-title",
+        tabindex: "-1",
       },
     },
     el(
@@ -428,13 +565,28 @@ export function createHostReconnectingOverlay(onReturnHome: () => void): HTMLEle
         className: "text-sm text-slate-300 leading-relaxed",
         text: "מנסה להתחבר מחדש אוטומטית... אם המארח סגר את החדר, אפשר לחזור למסך הבית.",
       }),
-      el("button", {
-        className:
-          "w-full min-h-[48px] rounded-2xl bg-slate-800 hover:bg-slate-700 border border-slate-600/80 text-white font-bold px-4 transition",
-        text: "חזרה למסך הבית",
-        attrs: { type: "button" },
-        on: { click: onReturnHome },
-      }),
+      returnHomeBtn,
     ),
   );
+
+  const onKeyDown = (ev: KeyboardEvent): void => {
+    trapFocusOnTab(ev, overlay);
+  };
+
+  const close = (): void => {
+    if (closed) return;
+    closed = true;
+    document.removeEventListener("keydown", onKeyDown);
+    overlay.remove();
+    releaseBackgroundInert();
+    if (previouslyFocused && document.contains(previouslyFocused)) {
+      previouslyFocused.focus();
+    }
+  };
+
+  container.appendChild(overlay);
+  document.addEventListener("keydown", onKeyDown);
+  returnHomeBtn.focus();
+
+  return { element: overlay, close };
 }
