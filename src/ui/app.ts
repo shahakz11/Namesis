@@ -51,6 +51,7 @@ import {
   getOwnRecordValue,
   isSafeIdentifier,
   isValidRoomCode,
+  MAX_PLAYERS_PER_ROOM,
   sanitizeRoomCode,
   type AppRole,
   type AppScreen,
@@ -901,9 +902,14 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   const addBotsToRoom = (count: number): void => {
     if (!room || role !== "host") return;
     let added = 0;
+    let hitRoomCap = false;
     for (let i = 0; i < count; i += 1) {
       const botCount = Object.values(room.players).filter((p) => p.isBot).length;
       if (botCount >= 6) break;
+      if (Object.keys(room.players).length >= MAX_PLAYERS_PER_ROOM) {
+        hitRoomCap = true;
+        break;
+      }
       const bot = createBotPlayer(room.players, room.settings.botDifficulty, false);
       if (!bot) break;
       room.players[bot.id] = bot;
@@ -913,6 +919,8 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       playCue("join");
       broadcastHostRoom();
       mountedView?.lobby?.patch(room, peerStatus);
+    } else if (hitRoomCap) {
+      showToast(`החדר מלא (מקסימום ${MAX_PLAYERS_PER_ROOM} שחקנים)`);
     } else {
       showToast("הגעתם למקסימום הבוטים בחדר (6)");
     }
@@ -992,6 +1000,13 @@ export function mountNamesisApp(root: HTMLElement): () => void {
             accepted: true,
             assignedNickname: existing.nickname,
             room: sanitizeRoomForPeer(room, playerId),
+          };
+        }
+
+        if (Object.keys(room.players).length >= MAX_PLAYERS_PER_ROOM) {
+          return {
+            accepted: false,
+            reason: `החדר מלא (מקסימום ${MAX_PLAYERS_PER_ROOM} שחקנים)`,
           };
         }
 

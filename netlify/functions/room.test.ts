@@ -1,5 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import handler, { listMemoryStoreKeysForTests, resetMemoryStoreForTests } from "./room";
+import handler, {
+  listMemoryStoreKeysForTests,
+  MAX_REQUEST_BODY_BYTES,
+  MAX_SENDERS_PER_ROOM,
+  resetMemoryStoreForTests,
+} from "./room";
 
 async function post(body: Record<string, unknown>): Promise<{
   status: number;
@@ -547,5 +552,158 @@ describe("netlify/functions/room relay authentication & sender-bound snapshots",
         sanitizedForPlayerId: "p_alice",
       },
     });
+  });
+
+  it("rejects distinct senders past MAX_SENDERS_PER_ROOM with 429 and frees slots on LEAVE and KICKED", async () => {
+    await post({
+      action: "host_open",
+      code: "CAP01",
+      hostToken: "host-token-cap",
+    });
+
+    const tokens: Record<string, string> = {};
+    for (let i = 1; i <= MAX_SENDERS_PER_ROOM; i += 1) {
+      const senderId = `sender_${i}`;
+      const res = await post({
+        action: "client_send",
+        code: "CAP01",
+        senderId,
+        payload: { type: "JOIN", playerId: `p_${i}`, nickname: `Player ${i}` },
+      });
+      expect(res.status).toBe(200);
+      expect(typeof res.data["clientToken"]).toBe("string");
+      tokens[senderId] = res.data["clientToken"] as string;
+    }
+
+    // Distinct sender beyond MAX_SENDERS_PER_ROOM is rejected with 429 ROOM_FULL
+    const overflow = await post({
+      action: "client_send",
+      code: "CAP01",
+      senderId: "sender_overflow",
+      payload: { type: "JOIN", playerId: "p_overflow", nickname: "Overflow" },
+    });
+    expect(overflow.status).toBe(429);
+    expect(overflow.data).toEqual({ ok: false, error: "ROOM_FULL" });
+
+    // Existing registered sender can still send messages with its valid clientToken
+    const existingSend = await post({
+      action: "client_send",
+      code: "CAP01",
+      senderId: "sender_1",
+      clientToken: tokens["sender_1"],
+      payload: { type: "SUBMIT_GUESS", playerId: "p_1", round: 1, guess: "נועה" },
+    });
+    expect(existingSend.status).toBe(200);
+
+    // Departing sender (LEAVE) frees its slot so a new sender can register
+    const leaveRes = await post({
+      action: "client_send",
+      code: "CAP01",
+      senderId: "sender_1",
+      clientToken: tokens["sender_1"],
+      payload: { type: "LEAVE", playerId: "p_1" },
+    });
+    expect(leaveRes.status).toBe(200);
+
+    const afterLeave = await post({
+      action: "client_send",
+      code: "CAP01",
+      senderId: "sender_after_leave",
+      payload: { type: "JOIN", playerId: "p_after_leave", nickname: "Newcomer" },
+    });
+    expect(afterLeave.status).toBe(200);
+    expect(typeof afterLeave.data["clientToken"]).toBe("string");
+
+    // Kicked sender frees its slot once KICKED is sent (even before/after client polls)
+    const kickRes = await post({
+      action: "host_send",
+      code: "CAP01",
+      hostToken: "host-token-cap",
+      targetSenderId: "sender_2",
+      payload: { type: "KICKED", playerId: "p_2", reason: "kicked" },
+    });
+    expect(kickRes.status).toBe(200);
+
+    const afterKick = await post({
+      action: "client_send",
+      code: "CAP01",
+      senderId: "sender_after_kick",
+      payload: { type: "JOIN", playerId: "p_after_kick", nickname: "Replacement" },
+    });
+    expect(afterKick.status).toBe(200);
+    expect(typeof afterKick.data["clientToken"]).toBe("string");
+  });
+
+  it("caps perSenderRooms and senderToPlayerId keys to MAX_SENDERS_PER_ROOM and rejects oversized bodies with 413", async () => {
+    await post({
+      action: "host_open",
+      code: "CAP02",
+      hostToken: "host-token-cap2",
+    });
+
+    const firstJoin = await post({
+      action: "client_send",
+      code: "CAP02",
+      senderId: "s_1",
+      payload: { type: "JOIN", playerId: "p_1", nickname: "First" },
+    });
+    const lastJoin = await post({
+      action: "client_send",
+      code: "CAP02",
+      senderId: `s_${MAX_SENDERS_PER_ROOM + 5}`,
+      payload: { type: "JOIN", playerId: `p_${MAX_SENDERS_PER_ROOM + 5}`, nickname: "Extra" },
+    });
+    const firstToken = firstJoin.data["clientToken"] as string;
+    const lastToken = lastJoin.data["clientToken"] as string;
+
+    const perSenderRooms: Record<string, unknown> = {};
+    for (let i = 1; i <= MAX_SENDERS_PER_ROOM + 5; i += 1) {
+      perSenderRooms[`s_${i}`] = { version: 2, owner: `p_${i}` };
+    }
+
+    const bcRes = await post({
+      action: "host_broadcast",
+      code: "CAP02",
+      hostToken: "host-token-cap2",
+      serverNow: 5000,
+      perSenderRooms,
+    });
+    expect(bcRes.status).toBe(200);
+
+    // First sender within cap gets its snapshot
+    const firstPoll = await post({
+      action: "client_poll",
+      code: "CAP02",
+      senderId: "s_1",
+      clientToken: firstToken,
+      afterSeq: 0,
+    });
+    expect(firstPoll.status).toBe(200);
+    expect(firstPoll.data["roomSync"]).toEqual({
+      serverNow: 5000,
+      room: { version: 2, owner: "p_1" },
+    });
+
+    // Sender beyond MAX_SENDERS_PER_ROOM key cap in perSenderRooms is dropped
+    const overflowPoll = await post({
+      action: "client_poll",
+      code: "CAP02",
+      senderId: `s_${MAX_SENDERS_PER_ROOM + 5}`,
+      clientToken: lastToken,
+      afterSeq: 0,
+    });
+    expect(overflowPoll.status).toBe(200);
+    expect(overflowPoll.data["roomSync"]).toBeNull();
+
+    // Oversized host_broadcast body (> MAX_REQUEST_BODY_BYTES) is rejected with 413
+    const hugeRes = await post({
+      action: "host_broadcast",
+      code: "CAP02",
+      hostToken: "host-token-cap2",
+      serverNow: 6000,
+      baseRoom: { version: 3, filler: "x".repeat(MAX_REQUEST_BODY_BYTES + 1024) },
+    });
+    expect(hugeRes.status).toBe(413);
+    expect(hugeRes.data).toEqual({ ok: false, error: "PAYLOAD_TOO_LARGE" });
   });
 });
