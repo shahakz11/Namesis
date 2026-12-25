@@ -162,9 +162,6 @@ export function createResultsScreen(
   const validResults = results.filter((r) => r.status === "valid");
   const duplicateCallouts = buildDuplicateCallouts(results);
 
-  // Softly preload the lazy CBS Name Insights chunk as soon as Results mounts
-  preloadNameInsights();
-
   // Extract unique winning name(s) (rank === 1 && status === "valid")
   const winnerCandidates: WinnerNameCandidate[] = [];
   const winnerByName = new Map<string, string[]>();
@@ -181,6 +178,13 @@ export function createResultsScreen(
       winnerCandidates.push({ name: winName, playerNames: players });
     }
   }
+
+  // Softly preload only the active rank-1 winner's shard when a winner exists
+  const activeWinnerName = winnerCandidates[0]?.name;
+  if (activeWinnerName) {
+    preloadNameInsights(activeWinnerName);
+  }
+
   const winnerInsights =
     winnerCandidates.length > 0 ? createWinnerInsightsCard({ winners: winnerCandidates }) : null;
 

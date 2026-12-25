@@ -3,7 +3,11 @@
  */
 
 import { isValidRoomCode, sanitizeRoomCode } from "@/types";
-import { DEFAULT_SESSION_TTL_MS, PLAYER_SESSION_STORAGE_KEY } from "./protocol";
+import {
+  DEFAULT_SESSION_TTL_MS,
+  PLAYER_SESSION_STORAGE_KEY,
+  SOLO_NICKNAME_STORAGE_KEY,
+} from "./protocol";
 
 export interface SavedPlayerSession {
   playerId: string;
@@ -204,5 +208,42 @@ export function clearPlayerSession(): void {
     } catch {
       // Ignore storage errors
     }
+  }
+}
+
+/**
+ * Persists the player's preferred solo nickname in `localStorage`, decoupled from
+ * multiplayer Join Room inputs. Removes the key if cleared to empty.
+ */
+export function saveSoloNickname(nickname: string): void {
+  const local = getLocalStorage();
+  if (!local) return;
+  const trimmed = String(nickname || "")
+    .trim()
+    .slice(0, 18);
+  try {
+    if (!trimmed) {
+      local.removeItem(SOLO_NICKNAME_STORAGE_KEY);
+    } else {
+      local.setItem(SOLO_NICKNAME_STORAGE_KEY, trimmed);
+    }
+  } catch {
+    // Ignore storage errors in private browsing
+  }
+}
+
+/**
+ * Loads the persisted solo nickname preference from `localStorage`, or `null` if none.
+ */
+export function loadSoloNickname(): string | null {
+  const local = getLocalStorage();
+  if (!local) return null;
+  try {
+    const raw = local.getItem(SOLO_NICKNAME_STORAGE_KEY);
+    if (!raw) return null;
+    const trimmed = raw.trim().slice(0, 18);
+    return trimmed.length > 0 ? trimmed : null;
+  } catch {
+    return null;
   }
 }

@@ -11,7 +11,7 @@
 import { Bot, Crown, Loader2, LogIn, RotateCcw, Sparkles, Users, X } from "lucide";
 import { NAMES_DB_COUNT } from "@/data/namesDb";
 import { sanitizeRoomCode } from "@/types";
-import { el, formatNumber, icon } from "../dom";
+import { el, formatNumber, icon, setFieldError } from "../dom";
 
 export interface ResumeSessionInfo {
   roomCode: string;
@@ -19,7 +19,7 @@ export interface ResumeSessionInfo {
 }
 
 export interface HomeScreenCallbacks {
-  onSoloQuickPlay: (nickname: string) => void;
+  onSoloQuickPlay: () => void;
   onCreateHostRoom: () => void;
   onJoinRoom: (roomCode: string, nickname: string) => void;
   onClearDeepLink: () => void;
@@ -27,19 +27,26 @@ export interface HomeScreenCallbacks {
   onDismissResumeSession?: () => void;
 }
 
+export type HomeJoinErrorField = "room" | "nick" | "form" | null;
+
 export interface HomeScreenState {
   initialRoomCode: string;
   initialNickname: string;
   isDeepLinked: boolean;
   isJoining: boolean;
   errorMessage: string;
+  errorField?: HomeJoinErrorField;
   resumeSession?: ResumeSessionInfo | null;
   dbCount?: number;
 }
 
 export interface HomeScreenView {
   element: HTMLElement;
-  updateJoinStatus: (isJoining: boolean, errorMessage: string) => void;
+  updateJoinStatus: (
+    isJoining: boolean,
+    errorMessage: string,
+    errorField?: HomeJoinErrorField,
+  ) => void;
   focusPrimaryInput: () => void;
 }
 
@@ -81,11 +88,25 @@ export function createHomeScreen(
     },
   });
 
+  let activeErrorField: HomeJoinErrorField = null;
+
+  const isRoomFieldVisible = (): boolean =>
+    !deepLinked && !roomFieldWrapper.hidden && !roomFieldWrapper.classList.contains("hidden");
+
+  const clearFieldErrorOnEdit = (field: "room" | "nick"): void => {
+    if (activeErrorField !== field) return;
+    activeErrorField = null;
+    errorBanner.textContent = "";
+    errorBanner.hidden = true;
+    setFieldError(field === "room" ? roomInput : nickInput, "home-error-banner", false);
+  };
+
   roomInput.addEventListener("input", () => {
     const clean = sanitizeRoomCode(roomInput.value);
     if (roomInput.value !== clean) {
       roomInput.value = clean;
     }
+    clearFieldErrorOnEdit("room");
   });
 
   const roomFieldWrapper = el(
@@ -121,6 +142,10 @@ export function createHomeScreen(
       placeholder: "השם או הכינוי שלך (2–18 תווים)",
       value: initial.initialNickname,
     },
+  });
+
+  nickInput.addEventListener("input", () => {
+    clearFieldErrorOnEdit("nick");
   });
 
   const errorBanner = el("div", {
@@ -218,7 +243,7 @@ export function createHomeScreen(
       attrs: { type: "button" },
       on: {
         click: () => {
-          callbacks.onSoloQuickPlay(nickInput.value.trim());
+          callbacks.onSoloQuickPlay();
         },
       },
     },
@@ -386,7 +411,11 @@ export function createHomeScreen(
     deepLinked ? startCard : joinCard,
   );
 
-  const updateJoinStatus = (isJoining: boolean, errorMessage: string): void => {
+  const updateJoinStatus = (
+    isJoining: boolean,
+    errorMessage: string,
+    errorField: HomeJoinErrorField = null,
+  ): void => {
     joinBtn.disabled = isJoining;
     joinBtnIcon.hidden = isJoining;
     joinBtnSpinner.hidden = !isJoining;
@@ -398,9 +427,21 @@ export function createHomeScreen(
 
     errorBanner.textContent = errorMessage;
     errorBanner.hidden = !errorMessage;
+
+    const nextField: HomeJoinErrorField = !isJoining && errorMessage ? errorField : null;
+    activeErrorField = nextField;
+
+    setFieldError(roomInput, "home-error-banner", nextField === "room");
+    setFieldError(nickInput, "home-error-banner", nextField === "nick");
+
+    if (nextField === "room" && isRoomFieldVisible()) {
+      roomInput.focus();
+    } else if (nextField === "nick") {
+      nickInput.focus();
+    }
   };
 
-  updateJoinStatus(initial.isJoining, initial.errorMessage);
+  updateJoinStatus(initial.isJoining, initial.errorMessage, initial.errorField ?? null);
 
   return {
     element: main,
