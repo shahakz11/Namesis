@@ -1,16 +1,322 @@
 import "@/styles/main.css";
 import { mountNamesisApp } from "@/ui";
 
-function bootstrap(): void {
-  const root = document.getElementById("app");
-  if (!root) {
-    throw new Error("Root container #app not found");
-  }
-  mountNamesisApp(root);
+export interface NamesisBootController {
+  mounted: boolean;
+  timerId: number | null;
+  markMounted: () => void;
+  showFailure: () => void;
 }
 
-if (document.readyState === "loading") {
-  document.addEventListener("DOMContentLoaded", bootstrap, { once: true });
-} else {
-  bootstrap();
+declare global {
+  interface Window {
+    __NAMESIS_BOOT__?: NamesisBootController;
+  }
+}
+
+export interface BootstrapOptions {
+  mount?: (root: HTMLElement) => () => void;
+  reload?: () => void;
+}
+
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+const BENIGN_ERROR_PATTERNS: readonly RegExp[] = [
+  /ResizeObserver loop/i,
+  /^Script error\.?$/i,
+  /AbortError/i,
+  /The user aborted a request/i,
+];
+
+const EXTENSION_URL_PATTERN = /^(?:chrome|moz|safari|ms-browser)-extension:\/\//i;
+
+function createSvgIcon(paths: readonly string[], size: number, strokeWidth: number): SVGSVGElement {
+  const svg = document.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("width", String(size));
+  svg.setAttribute("height", String(size));
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", String(strokeWidth));
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+
+  for (const raw of paths) {
+    if (raw.startsWith("M")) {
+      const path = document.createElementNS(SVG_NS, "path");
+      path.setAttribute("d", raw);
+      svg.appendChild(path);
+    } else if (raw.startsWith("L:")) {
+      const [x1 = "0", y1 = "0", x2 = "0", y2 = "0"] = raw.slice(2).split(",");
+      const line = document.createElementNS(SVG_NS, "line");
+      line.setAttribute("x1", x1);
+      line.setAttribute("y1", y1);
+      line.setAttribute("x2", x2);
+      line.setAttribute("y2", y2);
+      svg.appendChild(line);
+    } else if (raw.startsWith("P:")) {
+      const polyline = document.createElementNS(SVG_NS, "polyline");
+      polyline.setAttribute("points", raw.slice(2));
+      svg.appendChild(polyline);
+    }
+  }
+  return svg;
+}
+
+function createWarningIcon(size = 24): SVGSVGElement {
+  return createSvgIcon(
+    [
+      "M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z",
+      "L:12,9,12,13",
+      "L:12,17,12.01,17",
+    ],
+    size,
+    2,
+  );
+}
+
+function createRefreshIcon(size = 20): SVGSVGElement {
+  return createSvgIcon(["P:23 4 23 10 17 10", "M20.49 15a9 9 0 1 1-2.12-9.36L23 10"], size, 2.2);
+}
+
+function defaultReload(): void {
+  window.location.reload();
+}
+
+function markBootWatchdogDone(): void {
+  window.__NAMESIS_BOOT__?.markMounted();
+}
+
+export function isBenignRuntimeError(info: {
+  message?: string;
+  filename?: string;
+  error?: unknown;
+}): boolean {
+  const filename = info.filename?.trim() ?? "";
+  if (filename && EXTENSION_URL_PATTERN.test(filename)) {
+    return true;
+  }
+
+  const errObj = info.error;
+  const errName =
+    typeof errObj === "object" && errObj !== null && "name" in errObj
+      ? String((errObj as { name?: unknown }).name ?? "")
+      : "";
+  const errMsg =
+    typeof errObj === "object" && errObj !== null && "message" in errObj
+      ? String((errObj as { message?: unknown }).message ?? "")
+      : typeof errObj === "string"
+        ? errObj
+        : "";
+  const message = (info.message || errMsg || errName).trim();
+
+  if (!message && errObj == null) {
+    return true;
+  }
+
+  if (errName === "AbortError") {
+    return true;
+  }
+
+  return BENIGN_ERROR_PATTERNS.some((pattern) => pattern.test(message));
+}
+
+export function renderStartupRecoveryCard(
+  container: HTMLElement | null,
+  reload: () => void = defaultReload,
+): HTMLElement {
+  const target = container ?? document.body;
+
+  const shell = document.createElement("div");
+  shell.id = "namesis-startup-recovery";
+  shell.className = "namesis-boot-shell";
+  shell.setAttribute("role", "alert");
+  shell.setAttribute("aria-live", "assertive");
+  shell.setAttribute("dir", "rtl");
+
+  const main = document.createElement("main");
+  main.className = "namesis-boot-main";
+
+  const header = document.createElement("header");
+  header.className = "namesis-boot-header";
+  const wordmark = document.createElement("h1");
+  wordmark.className = "namesis-boot-wordmark";
+  wordmark.setAttribute("dir", "ltr");
+  wordmark.textContent = "Namesis";
+  header.appendChild(wordmark);
+
+  const card = document.createElement("section");
+  card.className = "namesis-boot-card";
+  card.setAttribute("aria-labelledby", "namesis-recovery-heading");
+
+  const iconBox = document.createElement("div");
+  iconBox.className = "namesis-boot-icon";
+  iconBox.setAttribute("aria-hidden", "true");
+  iconBox.appendChild(createWarningIcon(24));
+
+  const heading = document.createElement("h2");
+  heading.id = "namesis-recovery-heading";
+  heading.className = "namesis-boot-title";
+  heading.textContent = "המשחק לא נטען";
+
+  const description = document.createElement("p");
+  description.className = "namesis-boot-text";
+  description.textContent =
+    "נראה שיש בעיית חיבור או תקלה זמנית בטעינת העמוד. נסו לרענן כדי לחזור למשחק.";
+
+  const reloadBtn = document.createElement("button");
+  reloadBtn.id = "namesis-recovery-reload-btn";
+  reloadBtn.type = "button";
+  reloadBtn.className = "namesis-boot-btn";
+  reloadBtn.appendChild(createRefreshIcon(20));
+  const btnLabel = document.createElement("span");
+  btnLabel.textContent = "רענן עמוד";
+  reloadBtn.appendChild(btnLabel);
+  reloadBtn.addEventListener("click", () => {
+    reload();
+  });
+
+  card.append(iconBox, heading, description, reloadBtn);
+  main.append(header, card);
+  shell.appendChild(main);
+
+  target.replaceChildren(shell);
+  return shell;
+}
+
+export function showRuntimeRecoveryBanner(reload: () => void = defaultReload): HTMLElement {
+  const existing = document.getElementById("namesis-runtime-error-banner");
+  if (existing) {
+    return existing;
+  }
+
+  const banner = document.createElement("div");
+  banner.id = "namesis-runtime-error-banner";
+  banner.className = "namesis-error-banner";
+  banner.setAttribute("role", "alert");
+  banner.setAttribute("aria-live", "assertive");
+  banner.setAttribute("dir", "rtl");
+
+  const card = document.createElement("div");
+  card.className = "namesis-error-banner-card";
+
+  const content = document.createElement("div");
+  content.className = "namesis-error-banner-content";
+
+  const iconWrap = document.createElement("span");
+  iconWrap.setAttribute("aria-hidden", "true");
+  iconWrap.style.color = "#fbbf24";
+  iconWrap.style.display = "inline-flex";
+  iconWrap.style.flexShrink = "0";
+  iconWrap.appendChild(createWarningIcon(20));
+
+  const text = document.createElement("p");
+  text.className = "namesis-error-banner-text";
+  text.textContent = "אירעה תקלה זמנית במשחק. אם המסך לא מגיב, נסו לרענן את העמוד.";
+
+  content.append(iconWrap, text);
+
+  const actions = document.createElement("div");
+  actions.className = "namesis-error-banner-actions";
+
+  const reloadBtn = document.createElement("button");
+  reloadBtn.id = "namesis-banner-reload-btn";
+  reloadBtn.type = "button";
+  reloadBtn.className = "namesis-error-banner-reload";
+  reloadBtn.textContent = "רענן עמוד";
+  reloadBtn.addEventListener("click", () => {
+    reload();
+  });
+
+  const dismissBtn = document.createElement("button");
+  dismissBtn.id = "namesis-banner-dismiss-btn";
+  dismissBtn.type = "button";
+  dismissBtn.className = "namesis-error-banner-dismiss";
+  dismissBtn.setAttribute("aria-label", "סגירת הודעת התקלה");
+  dismissBtn.textContent = "סגור";
+  dismissBtn.addEventListener("click", () => {
+    banner.remove();
+  });
+
+  actions.append(reloadBtn, dismissBtn);
+  card.append(content, actions);
+  banner.appendChild(card);
+  document.body.appendChild(banner);
+  return banner;
+}
+
+export function initAppBootstrap(options: BootstrapOptions = {}): () => void {
+  const mount = options.mount ?? mountNamesisApp;
+  const reload = options.reload ?? defaultReload;
+
+  let isMounted = false;
+  let unmountApp: (() => void) | null = null;
+
+  const handleFailure = (info: { message?: string; filename?: string; error?: unknown }): void => {
+    if (!isMounted) {
+      markBootWatchdogDone();
+      const root = document.getElementById("app");
+      renderStartupRecoveryCard(root, reload);
+      return;
+    }
+
+    if (isBenignRuntimeError(info)) {
+      return;
+    }
+
+    showRuntimeRecoveryBanner(reload);
+  };
+
+  const onWindowError = (event: ErrorEvent): void => {
+    handleFailure({
+      message: event.message,
+      filename: event.filename,
+      error: event.error,
+    });
+  };
+
+  const onUnhandledRejection = (event: PromiseRejectionEvent): void => {
+    handleFailure({
+      error: event.reason,
+    });
+  };
+
+  window.addEventListener("error", onWindowError);
+  window.addEventListener("unhandledrejection", onUnhandledRejection);
+
+  const bootstrap = (): void => {
+    const root = document.getElementById("app");
+    try {
+      if (!root) {
+        throw new Error("Root container #app not found");
+      }
+      unmountApp = mount(root);
+      isMounted = true;
+      markBootWatchdogDone();
+    } catch {
+      markBootWatchdogDone();
+      renderStartupRecoveryCard(root, reload);
+    }
+  };
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", bootstrap, { once: true });
+  } else {
+    bootstrap();
+  }
+
+  return () => {
+    window.removeEventListener("error", onWindowError);
+    window.removeEventListener("unhandledrejection", onUnhandledRejection);
+    document.removeEventListener("DOMContentLoaded", bootstrap);
+    unmountApp?.();
+    unmountApp = null;
+    document.getElementById("namesis-runtime-error-banner")?.remove();
+  };
+}
+
+const isVitest = typeof globalThis === "object" && "__vitest_worker__" in globalThis;
+if (!isVitest) {
+  initAppBootstrap();
 }
