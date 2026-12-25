@@ -35,6 +35,7 @@
     "@types/node": "^22.15.0",
     "@types/qrcode": "^1.5.5",
     "jsdom": "^26.1.0",
+    "netlify-cli": "19.1.7",
     "tailwindcss": "^4.1.4",
     "typescript": "^5.8.3",
     "vite": "^6.3.3",
