@@ -1,7 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { sanitizeRoomForPeer } from "@/engine";
 import type { HostToClientMessage, PeerStatus, RoomState, SanitizedRoomState } from "@/types";
-import { DEFAULT_GAME_SETTINGS, isValidClientMessage, isValidHostMessage } from "@/types";
+import {
+  DEFAULT_GAME_SETTINGS,
+  isValidClientMessage,
+  isValidHostMessage,
+  isValidRoomCode,
+} from "@/types";
 import {
   BROADCAST_CHANNEL_NAME,
   HOST_SESSION_STORAGE_KEY,
@@ -1162,6 +1167,60 @@ describe("network module", () => {
       expect(host.status).toBe("offline");
       expect(statuses.at(-1)).toEqual(["offline", "FRESH"]);
 
+      host.dispose();
+    });
+
+    it("uses canonical generateRoomCode for default collision retry and invalid initial code fallback", async () => {
+      const peerNet = new MockPeerNetwork();
+      peerNet.unavailableIds.add(peerIdForRoom("TAKEN"));
+
+      const getRandomValuesSpy = vi.spyOn(crypto, "getRandomValues");
+      const onRoomCodeChanged = vi.fn();
+
+      const host = createHostTransport(
+        {
+          onPeerStatusChange: vi.fn(),
+          onClientJoin: () => ({ accepted: true }),
+          onClientSubmit: vi.fn(),
+          onClientLeave: vi.fn(),
+          onPeerDisconnected: vi.fn(),
+          onRoomCodeChanged,
+        },
+        {
+          peerFactory: peerNet.createPeer,
+          broadcastChannelFactory: () => null,
+        },
+      );
+
+      // 1. Default unavailable-id collision retry without options.generateRoomCode
+      host.start("TAKEN");
+      await flushMicrotasks();
+
+      expect(onRoomCodeChanged).toHaveBeenCalledTimes(1);
+      const retryCode = host.roomCode;
+      expect(retryCode).not.toBe("TAKEN");
+      expect(retryCode).toHaveLength(5);
+      expect(isValidRoomCode(retryCode)).toBe(true);
+      expect(retryCode).not.toMatch(/[01IO]/);
+      expect(host.status).toBe("ready");
+      expect(getRandomValuesSpy).toHaveBeenCalled();
+
+      // 2. Invalid initial room code fallback without options.generateRoomCode
+      getRandomValuesSpy.mockClear();
+      onRoomCodeChanged.mockClear();
+
+      host.start("!!!");
+      await flushMicrotasks();
+
+      expect(onRoomCodeChanged).toHaveBeenCalledTimes(1);
+      const fallbackCode = host.roomCode;
+      expect(fallbackCode).toHaveLength(5);
+      expect(isValidRoomCode(fallbackCode)).toBe(true);
+      expect(fallbackCode).not.toMatch(/[01IO]/);
+      expect(host.status).toBe("ready");
+      expect(getRandomValuesSpy).toHaveBeenCalled();
+
+      getRandomValuesSpy.mockRestore();
       host.dispose();
     });
 
