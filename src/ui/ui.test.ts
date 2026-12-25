@@ -4,12 +4,12 @@ import { createSoundController } from "@/audio";
 import { NAMES_DB_COUNT } from "@/data/namesDb";
 import { createNameDatabase, createRoomState } from "@/engine";
 import {
-  HOST_SESSION_STORAGE_KEY,
   buildInviteUrl,
   clearHostSession,
   clearPlayerSession,
   createClientTransport,
   createHostTransport,
+  HOST_SESSION_STORAGE_KEY,
   isLocalhostUrl,
   loadHostSession,
   loadPlayerSession,
@@ -20,6 +20,7 @@ import {
   saveSoloNickname,
 } from "@/network";
 import type { Player, RoomState, RoundResult } from "@/types";
+import type { NameInsights } from "../data/nameInsights";
 import {
   buildNameInsightsBody,
   createCountdownScreen,
@@ -37,7 +38,6 @@ import {
   openRoomInviteModal,
   setFieldError,
 } from "./index";
-import type { NameInsights } from "../data/nameInsights";
 
 // Mock qrcode & canvas-confetti for fast hermetic jsdom tests
 vi.mock("qrcode", () => ({
