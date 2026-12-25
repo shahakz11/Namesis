@@ -330,6 +330,20 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   });
   syncMuteButton();
 
+  const skipLink = el("a", {
+    id: "skip-to-main",
+    className:
+      "sr-only focus:not-sr-only focus:fixed focus:top-3 focus:start-3 focus:z-50 focus:inline-flex focus:items-center focus:justify-center focus:min-h-[44px] focus:px-4 focus:py-2 focus:rounded-xl focus:bg-amber-400 focus:text-slate-950 focus:font-black focus:text-sm focus:shadow-xl focus:outline-2 focus:outline-offset-2 focus:outline-white",
+    text: "דלג לתוכן הראשי",
+    attrs: { href: "#main-content" },
+    on: {
+      click: (ev) => {
+        ev.preventDefault();
+        screenMount.focus();
+      },
+    },
+  });
+
   const topNav = el(
     "nav",
     {
@@ -341,12 +355,13 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     el("div", { className: "flex items-center gap-2" }, helpBtn, muteBtn),
   );
 
-  const screenMount = el("div", {
-    id: "screen-mount",
+  const screenMount = el("main", {
+    id: "main-content",
     className: "relative z-10 flex-1 flex flex-col",
+    attrs: { tabindex: "-1" },
   });
 
-  root.append(auroraLayer, topNav, screenMount, toastEl, modalRoot);
+  root.append(auroraLayer, skipLink, topNav, screenMount, toastEl, modalRoot);
 
   const syncHeaderChrome = (): void => {
     const inRoom = screen === "room" && room !== null;
@@ -1738,6 +1753,20 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     }
   };
 
+  const focusMountedScreen = (shouldFocus: boolean): void => {
+    const heading = screenMount.querySelector<HTMLElement>("h1");
+    if (heading) {
+      heading.tabIndex = -1;
+      if (shouldFocus) {
+        heading.focus({ preventScroll: true });
+      }
+      return;
+    }
+    if (shouldFocus) {
+      screenMount.focus({ preventScroll: true });
+    }
+  };
+
   const syncScreenView = (): void => {
     syncHeaderChrome();
 
@@ -1747,6 +1776,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         mountedView.home?.updateJoinStatus(isJoining, homeError, homeErrorField);
         return;
       }
+      const hadMountedView = mountedView !== null;
       unmountCurrentView();
       const activeSavedHostSession = !isDeepLinked ? loadHostSession() : null;
       const resumeHostSessionInfo = activeSavedHostSession
@@ -1813,6 +1843,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       );
       screenMount.replaceChildren(homeView.element);
       mountedView = { key: targetKey, screen: "home", phase: null, round: 0, home: homeView };
+      focusMountedScreen(hadMountedView);
       homeView.focusPrimaryInput();
       return;
     }
@@ -1826,6 +1857,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       return;
     }
 
+    const hadMountedView = mountedView !== null;
     unmountCurrentView();
 
     if (effectivePhase === "lobby") {
@@ -1887,10 +1919,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         round: room.round,
         lobby: lobbyView,
       };
-      return;
-    }
-
-    if (effectivePhase === "countdown") {
+    } else if (effectivePhase === "countdown") {
       const countdownView = createCountdownScreen(
         room,
         Math.max(1, Math.ceil(room.roundRemainingMs / 1000) || room.settings.countdownSec),
@@ -1903,10 +1932,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         round: room.round,
         countdown: countdownView,
       };
-      return;
-    }
-
-    if (effectivePhase === "input") {
+    } else if (effectivePhase === "input") {
       const inputView = createInputScreen(room, role, localPlayerId, {
         onSubmitGuess: (guess) => {
           if (!room) return false;
@@ -1950,10 +1976,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         round: room.round,
         input: inputView,
       };
-      return;
-    }
-
-    if (effectivePhase === "results" || effectivePhase === "reveal") {
+    } else if (effectivePhase === "results" || effectivePhase === "reveal") {
       const resultsView = createResultsScreen(room, role, localPlayerId, previousRanks, {
         onNextRound: () => advanceFromResults(),
         onPlayCue: playCue,
@@ -1966,10 +1989,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         round: room.round,
         results: resultsView,
       };
-      return;
-    }
-
-    if (effectivePhase === "podium") {
+    } else if (effectivePhase === "podium") {
       const shareUrl =
         buildInviteUrl(publicBaseUrl, room.code) || publicBaseUrl || "https://namesis.app";
       const podiumView = createPodiumScreen(room, role, localPlayerId, shareUrl, {
@@ -1994,6 +2014,8 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         podium: podiumView,
       };
     }
+
+    focusMountedScreen(hadMountedView);
   };
 
   // Initial mount
