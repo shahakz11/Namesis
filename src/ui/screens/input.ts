@@ -19,7 +19,7 @@ import {
   normalizeHebrewName,
 } from "@/engine";
 import type { AppRole, Player, RoomState } from "@/types";
-import { el, icon } from "../dom";
+import { el, icon, setFieldError } from "../dom";
 
 export interface InputCallbacks {
   onSubmitGuess: (guess: string) => void;
@@ -231,18 +231,27 @@ export function createInputScreen(
         },
       });
 
+      const clearSubmitError = (): void => {
+        if (!submitErrorMsg.hidden || submitErrorMsg.textContent) {
+          submitErrorMsg.hidden = true;
+          submitErrorMsg.textContent = "";
+        }
+        setFieldError(guessInput, "submit-error-msg", false);
+      };
+
       // Only clear a prior submit-time error when the player edits their input;
       // NEVER show live "valid / exists / matches" feedback while typing.
       guessInput.addEventListener("input", () => {
-        if (!submitErrorMsg.hidden) {
-          submitErrorMsg.hidden = true;
-          submitErrorMsg.textContent = "";
+        if (!submitErrorMsg.hidden || guessInput?.getAttribute("aria-invalid") === "true") {
+          clearSubmitError();
         }
       });
 
       const showSubmitError = (msg: string): void => {
         submitErrorMsg.textContent = msg;
         submitErrorMsg.hidden = false;
+        setFieldError(guessInput, "submit-error-msg", true);
+        guessInput?.focus();
       };
 
       const form = el(
@@ -274,8 +283,7 @@ export function createInputScreen(
                 return;
               }
 
-              submitErrorMsg.hidden = true;
-              submitErrorMsg.textContent = "";
+              clearSubmitError();
               hasSubmittedLocally = true;
               submittedGuessText = raw;
               renderLockedSubmissionCard(raw);
