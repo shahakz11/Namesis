@@ -3,7 +3,7 @@
  * and reduced-motion-aware confetti utilities.
  */
 
-import confetti from "canvas-confetti";
+import type confettiType from "canvas-confetti";
 import { createElement as createLucideElement } from "lucide";
 
 const HTML_ESCAPE_MAP: Readonly<Record<string, string>> = {
@@ -198,10 +198,25 @@ export async function copyToClipboard(text: string): Promise<boolean> {
   }
 }
 
-let confettiCanvas: HTMLCanvasElement | null = null;
-let confettiLauncher: confetti.CreateTypes | null = null;
+type ConfettiFn = typeof confettiType;
 
-function getConfettiLauncher(): confetti.CreateTypes | null {
+let confettiPromise: Promise<ConfettiFn | null> | null = null;
+let confettiCanvas: HTMLCanvasElement | null = null;
+let confettiLauncher: confettiType.CreateTypes | null = null;
+
+function loadConfetti(): Promise<ConfettiFn | null> {
+  if (!confettiPromise) {
+    confettiPromise = import("canvas-confetti")
+      .then((mod) => (typeof mod.default === "function" ? mod.default : null))
+      .catch(() => {
+        confettiPromise = null;
+        return null;
+      });
+  }
+  return confettiPromise;
+}
+
+function getConfettiLauncher(confettiMod: ConfettiFn): confettiType.CreateTypes | null {
   if (typeof window === "undefined" || typeof document === "undefined" || !document.body) {
     return null;
   }
@@ -216,9 +231,9 @@ function getConfettiLauncher(): confetti.CreateTypes | null {
   canvas.setAttribute("tabindex", "-1");
   canvas.dataset.confettiCanvas = "true";
 
-  let launcher: confetti.CreateTypes;
+  let launcher: confettiType.CreateTypes;
   try {
-    launcher = confetti.create(canvas, { resize: true, useWorker: false });
+    launcher = confettiMod.create(canvas, { resize: true, useWorker: false });
   } catch {
     return null;
   }
@@ -236,46 +251,49 @@ function getConfettiLauncher(): confetti.CreateTypes | null {
 export function triggerConfetti(kind: "gem" | "podium"): void {
   if (isReducedMotion()) return;
   if (typeof window === "undefined" || typeof document === "undefined") return;
-  try {
-    const fire = getConfettiLauncher();
-    if (!fire) return;
-    if (kind === "gem") {
-      void fire({
-        particleCount: 45,
-        spread: 65,
-        origin: { y: 0.62 },
-        colors: ["#fbbf24", "#a78bfa", "#38bdf8", "#f472b6"],
-      });
-    } else {
-      void fire({
-        particleCount: 95,
-        spread: 85,
-        origin: { y: 0.58 },
-        colors: ["#fbbf24", "#ec4899", "#8b5cf6", "#34d399", "#38bdf8"],
-      });
-      window.setTimeout(() => {
-        if (isReducedMotion()) return;
-        try {
-          const delayedFire = getConfettiLauncher();
-          if (!delayedFire) return;
-          void delayedFire({
-            particleCount: 55,
-            angle: 60,
-            spread: 55,
-            origin: { x: 0.1, y: 0.68 },
-          });
-          void delayedFire({
-            particleCount: 55,
-            angle: 120,
-            spread: 55,
-            origin: { x: 0.9, y: 0.68 },
-          });
-        } catch {
-          // Ignore canvas errors in headless browsers
-        }
-      }, 260);
+  void loadConfetti().then((confettiMod) => {
+    if (!confettiMod || isReducedMotion()) return;
+    try {
+      const fire = getConfettiLauncher(confettiMod);
+      if (!fire) return;
+      if (kind === "gem") {
+        void fire({
+          particleCount: 45,
+          spread: 65,
+          origin: { y: 0.62 },
+          colors: ["#fbbf24", "#a78bfa", "#38bdf8", "#f472b6"],
+        });
+      } else {
+        void fire({
+          particleCount: 95,
+          spread: 85,
+          origin: { y: 0.58 },
+          colors: ["#fbbf24", "#ec4899", "#8b5cf6", "#34d399", "#38bdf8"],
+        });
+        window.setTimeout(() => {
+          if (isReducedMotion()) return;
+          try {
+            const delayedFire = getConfettiLauncher(confettiMod);
+            if (!delayedFire) return;
+            void delayedFire({
+              particleCount: 55,
+              angle: 60,
+              spread: 55,
+              origin: { x: 0.1, y: 0.68 },
+            });
+            void delayedFire({
+              particleCount: 55,
+              angle: 120,
+              spread: 55,
+              origin: { x: 0.9, y: 0.68 },
+            });
+          } catch {
+            // Ignore canvas errors in headless browsers
+          }
+        }, 260);
+      }
+    } catch {
+      // Ignore canvas errors in jsdom
     }
-  } catch {
-    // Ignore canvas errors in jsdom
-  }
+  });
 }
