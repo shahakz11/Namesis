@@ -9,6 +9,7 @@
  */
 
 import {
+  AlertTriangle,
   Check,
   Clock,
   Loader2,
@@ -41,7 +42,7 @@ export interface InputView {
   updateTimer: (remainingMs: number, totalMs: number) => void;
   patchRoom: (room: RoomState) => void;
   focusInput: () => void;
-  dispose?: () => void;
+  dispose: () => void;
 }
 
 const GUESS_SEND_TIMEOUT_MS = 8_000;
@@ -159,7 +160,7 @@ export function createInputScreen(
       icon(Sparkles, "w-3.5 h-3.5"),
       el("span", { text: "אילוץ הסיבוב" }),
     ),
-    el("div", {
+    el("h1", {
       className: "text-xl sm:text-2xl font-black text-white",
       text: constraint.label,
     }),
@@ -478,7 +479,7 @@ export function createInputScreen(
     attrs: { "aria-live": "polite" },
   });
 
-  // Host Round Controls: Pause/Resume, +15s Extension, Early-Finish CTA
+  // Host Round Controls: Pause/Resume, +15s Extension, Early-Finish CTA & Inline Two-Tap Confirmation Strip
   const pauseToggleBtn = isHost
     ? el(
         "button",
@@ -509,20 +510,175 @@ export function createInputScreen(
       )
     : null;
 
-  const earlyFinishBtn = isHost
-    ? el(
-        "button",
-        {
-          id: "btn-finish-round-early",
-          className:
-            "min-h-[44px] px-4 rounded-xl bg-slate-800/90 hover:bg-slate-700 disabled:opacity-40 disabled:pointer-events-none border border-slate-600/80 text-slate-100 text-sm font-bold inline-flex items-center justify-center gap-2 transition",
-          attrs: { type: "button", disabled: true },
-          on: { click: () => callbacks.onFinishRoundEarly() },
-        },
-        icon(SkipForward, "w-4 h-4 text-amber-300 rtl:scale-x-[-1]"),
-        el("span", { text: "סיים סיבוב עכשיו" }),
-      )
+  let pendingHumanCount = 0;
+  let pendingBotCount = 0;
+  let isConfirmingEarlyFinish = false;
+  let confirmResetTimeout: number | null = null;
+
+  const formatEarlyFinishLabel = (humansPending: number, botsPending: number): string => {
+    if (humansPending > 0) {
+      return humansPending === 1
+        ? "סיים סיבוב מוקדם (נותר שחקן 1)"
+        : `סיים סיבוב מוקדם (נותרו ${humansPending} שחקנים)`;
+    }
+    if (botsPending > 0) {
+      return "זרז בוטים וסיים עכשיו";
+    }
+    return "סיים סיבוב עכשיו";
+  };
+
+  const formatConfirmWarningText = (humansPending: number, botsPending: number): string => {
+    const humanPart =
+      humansPending === 1
+        ? "שחקן 1 טרם הגיש ויקבל 0 נק׳"
+        : `${humansPending} שחקנים טרם הגישו ויקבלו 0 נק׳`;
+    return botsPending > 0 ? `${humanPart} (הבוטים יושלמו אוטומטית)` : humanPart;
+  };
+
+  const formatConfirmButtonLabel = (humansPending: number): string =>
+    humansPending === 1
+      ? "אישור סיום: שחקן 1 יקבל 0 נק׳"
+      : `אישור סיום: ${humansPending} שחקנים יקבלו 0 נק׳`;
+
+  const earlyFinishLabel = isHost
+    ? el("span", {
+        text: "סיים סיבוב עכשיו",
+      })
     : null;
+
+  const earlyFinishConfirmWarningText = isHost ? el("span", { text: "" }) : null;
+  const earlyFinishConfirmBtn = isHost
+    ? el("button", {
+        id: "btn-confirm-finish-round-early",
+        className:
+          "flex-1 min-h-[44px] py-2.5 px-4 rounded-2xl bg-rose-600 hover:bg-rose-500 active:scale-[0.98] disabled:opacity-40 disabled:pointer-events-none text-white text-sm font-bold shadow-lg shadow-rose-900/30 transition",
+        attrs: { type: "button" },
+      })
+    : null;
+
+  const earlyFinishCancelBtn = isHost
+    ? el("button", {
+        id: "btn-cancel-finish-round-early",
+        className:
+          "min-h-[44px] py-2.5 px-4 rounded-2xl bg-slate-800/90 hover:bg-slate-700 active:scale-[0.98] border border-white/10 text-slate-200 text-sm font-semibold transition shrink-0",
+        attrs: { type: "button" },
+        text: "ביטול",
+      })
+    : null;
+
+  const earlyFinishConfirmBar =
+    isHost && earlyFinishConfirmWarningText && earlyFinishConfirmBtn && earlyFinishCancelBtn
+      ? el(
+          "div",
+          {
+            id: "early-finish-confirm-bar",
+            className: "w-full flex flex-col gap-2.5 pt-1",
+            attrs: { hidden: true, role: "alert", "aria-live": "polite" },
+          },
+          el(
+            "div",
+            {
+              className:
+                "flex items-start gap-2 px-3.5 py-2.5 rounded-2xl bg-rose-500/10 border border-rose-400/25 text-rose-200 text-xs leading-relaxed",
+            },
+            icon(AlertTriangle, "w-4 h-4 text-rose-400 shrink-0 mt-0.5"),
+            earlyFinishConfirmWarningText,
+          ),
+          el(
+            "div",
+            { className: "flex items-center gap-2.5" },
+            earlyFinishConfirmBtn,
+            earlyFinishCancelBtn,
+          ),
+        )
+      : null;
+
+  const clearConfirmResetTimeout = (): void => {
+    if (confirmResetTimeout !== null) {
+      window.clearTimeout(confirmResetTimeout);
+      confirmResetTimeout = null;
+    }
+  };
+
+  let earlyFinishBtn: HTMLButtonElement | null = null;
+
+  const resetEarlyFinishConfirm = (): void => {
+    clearConfirmResetTimeout();
+    isConfirmingEarlyFinish = false;
+    if (earlyFinishConfirmBar) {
+      earlyFinishConfirmBar.hidden = true;
+    }
+    if (earlyFinishBtn) {
+      earlyFinishBtn.hidden = false;
+    }
+  };
+
+  const syncEarlyFinishCopy = (): void => {
+    if (earlyFinishLabel) {
+      earlyFinishLabel.textContent = formatEarlyFinishLabel(pendingHumanCount, pendingBotCount);
+    }
+    if (earlyFinishConfirmWarningText && pendingHumanCount > 0) {
+      earlyFinishConfirmWarningText.textContent = formatConfirmWarningText(
+        pendingHumanCount,
+        pendingBotCount,
+      );
+    }
+    if (earlyFinishConfirmBtn && pendingHumanCount > 0) {
+      earlyFinishConfirmBtn.textContent = formatConfirmButtonLabel(pendingHumanCount);
+    }
+  };
+
+  const enterEarlyFinishConfirm = (): void => {
+    if (!earlyFinishBtn || !earlyFinishConfirmBar || isRoomFinalizing || pendingHumanCount <= 0) {
+      return;
+    }
+    isConfirmingEarlyFinish = true;
+    syncEarlyFinishCopy();
+    earlyFinishBtn.hidden = true;
+    earlyFinishConfirmBar.hidden = false;
+    clearConfirmResetTimeout();
+    confirmResetTimeout = window.setTimeout(() => {
+      resetEarlyFinishConfirm();
+    }, 5000);
+  };
+
+  if (isHost && earlyFinishLabel) {
+    earlyFinishBtn = el(
+      "button",
+      {
+        id: "btn-finish-round-early",
+        className:
+          "min-h-[44px] px-4 rounded-xl bg-slate-800/90 hover:bg-slate-700 disabled:opacity-40 disabled:pointer-events-none border border-slate-600/80 text-slate-100 text-sm font-bold inline-flex items-center justify-center gap-2 transition",
+        attrs: { type: "button", disabled: true },
+        on: {
+          click: () => {
+            if (isRoomFinalizing || earlyFinishBtn?.disabled) return;
+            if (pendingHumanCount > 0) {
+              enterEarlyFinishConfirm();
+            } else {
+              callbacks.onFinishRoundEarly();
+            }
+          },
+        },
+      },
+      icon(SkipForward, "w-4 h-4 text-amber-300 rtl:scale-x-[-1] shrink-0"),
+      earlyFinishLabel,
+    );
+  }
+
+  if (earlyFinishCancelBtn) {
+    earlyFinishCancelBtn.addEventListener("click", () => {
+      resetEarlyFinishConfirm();
+    });
+  }
+
+  if (earlyFinishConfirmBtn) {
+    earlyFinishConfirmBtn.addEventListener("click", () => {
+      if (isRoomFinalizing) return;
+      resetEarlyFinishConfirm();
+      callbacks.onFinishRoundEarly();
+    });
+  }
 
   const progressCard = el(
     "section",
@@ -541,10 +697,15 @@ export function createInputScreen(
     isHost
       ? el(
           "div",
-          { className: "pt-1 flex flex-wrap items-center justify-center gap-2.5" },
-          pauseToggleBtn,
-          extendTimerBtn,
-          earlyFinishBtn,
+          { className: "pt-1 flex flex-col items-center w-full gap-2.5" },
+          el(
+            "div",
+            { className: "flex flex-wrap items-center justify-center gap-2.5" },
+            pauseToggleBtn,
+            extendTimerBtn,
+            earlyFinishBtn,
+          ),
+          earlyFinishConfirmBar,
         )
       : null,
   );
@@ -587,7 +748,7 @@ export function createInputScreen(
   );
 
   const main = el(
-    "main",
+    "div",
     {
       className:
         "relative z-10 flex-1 w-full max-w-2xl mx-auto px-4 pb-10 pt-2 flex flex-col items-center gap-4",
@@ -750,6 +911,13 @@ export function createInputScreen(
     const isPaused = Boolean(room.isPaused) && !isFinalizing;
     isRoomFinalizing = isFinalizing;
     isRoomPaused = isPaused;
+    pendingHumanCount = activePlayers.filter((p) => !p.isBot && !submittedSet.has(p.id)).length;
+    pendingBotCount = activePlayers.filter((p) => p.isBot && !submittedSet.has(p.id)).length;
+
+    if (isConfirmingEarlyFinish && (pendingHumanCount === 0 || isFinalizing)) {
+      resetEarlyFinishConfirm();
+    }
+    syncEarlyFinishCopy();
 
     finalizingBanner.hidden = !isFinalizing;
     pausedBanner.hidden = !isPaused;
@@ -781,7 +949,6 @@ export function createInputScreen(
         );
       }
     }
-
     const baseDurationMs = room.settings.roundDurationSec * 1000;
     const effectiveTotalMs =
       room.roundTotalDurationMs > 0 ? room.roundTotalDurationMs : baseDurationMs;
@@ -795,6 +962,10 @@ export function createInputScreen(
       extendTimerBtn.title = maxedOut
         ? "הגעתם למקסימום ההארכות לסיבוב (+45 שנ׳)"
         : "הוספת 15 שניות לסיבוב";
+    }
+
+    if (earlyFinishConfirmBtn) {
+      earlyFinishConfirmBtn.disabled = isFinalizing;
     }
 
     syncEarlyFinishAvailability();
@@ -820,6 +991,7 @@ export function createInputScreen(
       }
     },
     dispose: () => {
+      clearConfirmResetTimeout();
       clearSendTimeout();
       pendingSubmitToken += 1;
     },
