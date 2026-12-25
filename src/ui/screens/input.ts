@@ -8,15 +8,32 @@
  *   host early-finish enablement, and `finalizing` overlay patch strictly in-place.
  */
 
-import { Check, Clock, Loader2, Lock, Send, SkipForward, Sparkles, X } from "lucide";
+import {
+  Check,
+  Clock,
+  Loader2,
+  Lock,
+  Pause,
+  Play,
+  Plus,
+  Send,
+  SkipForward,
+  Sparkles,
+  X,
+} from "lucide";
 import { getConstraintById, validateLiveInput } from "@/engine";
 import type { AppRole, Player, RoomState } from "@/types";
 import { el, icon, setFieldError } from "../dom";
+
+const ROUND_EXTENSION_MS = 15_000;
+const MAX_ROUND_EXTENSIONS = 3;
 
 export interface InputCallbacks {
   onSubmitGuess: (guess: string) => void;
   onFinishRoundEarly: () => void;
   onKickPlayer: (playerId: string) => void;
+  onTogglePause?: () => void;
+  onExtendTimer?: () => void;
 }
 
 export interface InputView {
@@ -127,7 +144,17 @@ export function createInputScreen(
   // Guess Card Slot (only swaps ONCE when player submits; NEVER touched on sync/timer ticks!)
   const guessCardSlot = el("div", { id: "guess-card-slot", className: "w-full" });
   let guessInput: HTMLInputElement | null = null;
+  let submitBtn: HTMLButtonElement | null = null;
   let submittedCountHint: HTMLElement | null = null;
+  let isRoomPaused = Boolean(initialRoom.isPaused);
+  let isRoomFinalizing = initialRoom.phase === "finalizing" || initialRoom.isFinalizingRound;
+  const initialTotalMs =
+    initialRoom.roundTotalDurationMs > 0
+      ? initialRoom.roundTotalDurationMs
+      : initialRoom.settings.roundDurationSec * 1000;
+  let lastElapsedMs = Math.max(0, initialTotalMs - initialRoom.roundRemainingMs);
+  let prevPausedForSr = isRoomPaused;
+  let prevTotalDurationMs = initialTotalMs;
 
   const renderLockedSubmissionCard = (guessText: string): void => {
     submittedCountHint = el("p", {
@@ -164,6 +191,7 @@ export function createInputScreen(
       ),
     );
     guessInput = null;
+    submitBtn = null;
   };
 
   if (localJoinedMidRound) {
@@ -199,7 +227,7 @@ export function createInputScreen(
         attrs: { role: "alert", "aria-live": "assertive", hidden: true },
       });
 
-      const submitBtn = el(
+      submitBtn = el(
         "button",
         {
           id: "btn-submit-guess",
@@ -289,7 +317,7 @@ export function createInputScreen(
           on: {
             submit: (ev) => {
               ev.preventDefault();
-              if (!guessInput || hasSubmittedLocally) return;
+              if (!guessInput || hasSubmittedLocally || isRoomPaused || isRoomFinalizing) return;
               const raw = guessInput.value.trim();
               const result = validateLiveInput(raw, initialRoom.constraint);
 
@@ -334,7 +362,37 @@ export function createInputScreen(
     attrs: { "aria-live": "polite" },
   });
 
-  // Host Early-Finish CTA
+  // Host Round Controls: Pause/Resume, +15s Extension, Early-Finish CTA
+  const pauseToggleBtn = isHost
+    ? el(
+        "button",
+        {
+          id: "btn-toggle-pause",
+          className:
+            "min-h-[44px] px-4 rounded-xl bg-slate-800/90 hover:bg-slate-700 disabled:opacity-40 disabled:pointer-events-none border border-slate-600/80 text-slate-100 text-sm font-bold inline-flex items-center justify-center gap-2 transition",
+          attrs: { type: "button", "aria-pressed": "false" },
+          on: { click: () => callbacks.onTogglePause?.() },
+        },
+        icon(Pause, "w-4 h-4 text-amber-300"),
+        el("span", { text: "השהה סיבוב" }),
+      )
+    : null;
+
+  const extendTimerBtn = isHost
+    ? el(
+        "button",
+        {
+          id: "btn-extend-timer",
+          className:
+            "min-h-[44px] px-4 rounded-xl bg-indigo-600/85 hover:bg-indigo-500 disabled:opacity-40 disabled:pointer-events-none border border-indigo-400/60 text-white text-sm font-bold inline-flex items-center justify-center gap-1.5 transition",
+          attrs: { type: "button", "aria-label": "הוספת 15 שניות לסיבוב" },
+          on: { click: () => callbacks.onExtendTimer?.() },
+        },
+        icon(Plus, "w-4 h-4 text-amber-300"),
+        el("span", { text: "15 שנ׳" }),
+      )
+    : null;
+
   const earlyFinishBtn = isHost
     ? el(
         "button",
@@ -364,8 +422,40 @@ export function createInputScreen(
       submittedCounter,
     ),
     chipsGrid,
-    earlyFinishBtn ? el("div", { className: "pt-1 flex justify-center" }, earlyFinishBtn) : null,
+    isHost
+      ? el(
+          "div",
+          { className: "pt-1 flex flex-wrap items-center justify-center gap-2.5" },
+          pauseToggleBtn,
+          extendTimerBtn,
+          earlyFinishBtn,
+        )
+      : null,
   );
+
+  // Paused Banner (shown in-place on all screens when `room.isPaused && !isFinalizing`)
+  const pausedBanner = el(
+    "div",
+    {
+      id: "paused-banner",
+      className:
+        "w-full rounded-2xl border border-amber-400/50 bg-amber-500/15 px-4 py-3 text-sm font-bold text-amber-100 flex items-center justify-center gap-2.5",
+      attrs: { role: "status", "aria-live": "polite", hidden: true },
+    },
+    icon(Pause, "w-4 h-4 text-amber-300 shrink-0"),
+    el("span", {
+      text: isHost
+        ? "הסיבוב מושהה — לחצו על ״המשך סיבוב״ כדי להמשיך"
+        : "הסיבוב מושהה על ידי המארח — ממתינים להמשך...",
+    }),
+  );
+
+  // Screen-reader polite status region for pause/resume/+15s transitions
+  const roundControlSrStatus = el("div", {
+    id: "round-control-sr-status",
+    className: "sr-only",
+    attrs: { "aria-live": "polite", "aria-atomic": "true" },
+  });
 
   // Finalizing Banner (shown in-place when `phase === "finalizing"`)
   const finalizingBanner = el(
@@ -388,12 +478,27 @@ export function createInputScreen(
     },
     topStrip,
     constraintBanner,
+    pausedBanner,
     finalizingBanner,
+    roundControlSrStatus,
     localCanPlay || localJoinedMidRound ? guessCardSlot : null,
     progressCard,
   );
 
   let alertedUrgent = false;
+
+  const syncEarlyFinishAvailability = (): void => {
+    if (!earlyFinishBtn) return;
+    if (isRoomFinalizing) {
+      earlyFinishBtn.disabled = true;
+      return;
+    }
+    const enableEarly =
+      isRoomPaused ||
+      lastElapsedMs >= 5000 ||
+      (initialRoom.settings.hostPlays && hasSubmittedLocally);
+    earlyFinishBtn.disabled = !enableEarly;
+  };
 
   const updateTimer = (remainingMs: number, totalMs: number): void => {
     const secs = Math.max(0, Math.ceil(remainingMs / 1000));
@@ -402,8 +507,17 @@ export function createInputScreen(
     const pct = totalMs > 0 ? Math.max(0, Math.min(100, (remainingMs / totalMs) * 100)) : 0;
     timerBarFill.style.width = `${pct.toFixed(1)}%`;
 
-    const isUrgent = secs <= 5 && secs > 0;
-    if (isUrgent) {
+    if (secs > 5) {
+      alertedUrgent = false;
+    }
+
+    const isUrgent = !isRoomPaused && secs <= 5 && secs > 0;
+    if (isRoomPaused) {
+      timerPill.className =
+        "inline-flex items-center gap-2 px-4 py-2 rounded-2xl border border-amber-400/65 bg-amber-500/20 text-amber-100 transition-colors";
+      timerBarFill.className =
+        "h-full rounded-full bg-gradient-to-l from-amber-400 via-amber-500 to-amber-400 transition-[width] duration-150 ease-linear";
+    } else if (isUrgent) {
       timerPill.className =
         "timer-urgent inline-flex items-center gap-2 px-4 py-2 rounded-2xl border border-rose-400/70 bg-rose-500/20 text-rose-100 transition-colors";
       timerBarFill.className =
@@ -419,12 +533,8 @@ export function createInputScreen(
         "h-full rounded-full bg-gradient-to-l from-amber-400 via-pink-500 to-violet-500 transition-[width] duration-150 ease-linear";
     }
 
-    if (earlyFinishBtn) {
-      const elapsedMs = Math.max(0, totalMs - remainingMs);
-      const enableEarly =
-        elapsedMs >= 5000 || (initialRoom.settings.hostPlays && hasSubmittedLocally);
-      earlyFinishBtn.disabled = !enableEarly;
-    }
+    lastElapsedMs = Math.max(0, totalMs - remainingMs);
+    syncEarlyFinishAvailability();
   };
 
   const patchRoom = (room: RoomState): void => {
@@ -504,14 +614,65 @@ export function createInputScreen(
     }
     chipsGrid.replaceChildren(frag);
 
-    const isFinalizing = room.phase === "finalizing";
+    const isFinalizing = room.phase === "finalizing" || room.isFinalizingRound;
+    const isPaused = Boolean(room.isPaused) && !isFinalizing;
+    isRoomFinalizing = isFinalizing;
+    isRoomPaused = isPaused;
+
     finalizingBanner.hidden = !isFinalizing;
-    if (isFinalizing && guessInput) {
-      guessInput.disabled = true;
+    pausedBanner.hidden = !isPaused;
+
+    if (guessInput) {
+      guessInput.disabled = isFinalizing || isPaused;
     }
-    if (earlyFinishBtn && isFinalizing) {
-      earlyFinishBtn.disabled = true;
+    if (submitBtn) {
+      submitBtn.disabled = isFinalizing || isPaused;
     }
+
+    if (pauseToggleBtn) {
+      pauseToggleBtn.disabled = isFinalizing;
+      pauseToggleBtn.setAttribute("aria-pressed", String(isPaused));
+      if (isPaused) {
+        pauseToggleBtn.className =
+          "min-h-[44px] px-4 rounded-xl bg-emerald-600/90 hover:bg-emerald-500 disabled:opacity-40 disabled:pointer-events-none border border-emerald-400/70 text-white text-sm font-bold inline-flex items-center justify-center gap-2 transition";
+        pauseToggleBtn.replaceChildren(
+          icon(Play, "w-4 h-4 text-white"),
+          el("span", { text: "המשך סיבוב" }),
+        );
+      } else {
+        pauseToggleBtn.className =
+          "min-h-[44px] px-4 rounded-xl bg-slate-800/90 hover:bg-slate-700 disabled:opacity-40 disabled:pointer-events-none border border-slate-600/80 text-slate-100 text-sm font-bold inline-flex items-center justify-center gap-2 transition";
+        pauseToggleBtn.replaceChildren(
+          icon(Pause, "w-4 h-4 text-amber-300"),
+          el("span", { text: "השהה סיבוב" }),
+        );
+      }
+    }
+
+    const baseDurationMs = room.settings.roundDurationSec * 1000;
+    const effectiveTotalMs =
+      room.roundTotalDurationMs > 0 ? room.roundTotalDurationMs : baseDurationMs;
+    const extensionsUsed = Math.floor(
+      Math.max(0, effectiveTotalMs - baseDurationMs) / ROUND_EXTENSION_MS,
+    );
+
+    if (extendTimerBtn) {
+      const maxedOut = extensionsUsed >= MAX_ROUND_EXTENSIONS;
+      extendTimerBtn.disabled = isFinalizing || maxedOut;
+      extendTimerBtn.title = maxedOut
+        ? "הגעתם למקסימום ההארכות לסיבוב (+45 שנ׳)"
+        : "הוספת 15 שניות לסיבוב";
+    }
+
+    syncEarlyFinishAvailability();
+
+    if (isPaused !== prevPausedForSr) {
+      prevPausedForSr = isPaused;
+      roundControlSrStatus.textContent = isPaused ? "הסיבוב הושהה" : "הסיבוב חודש";
+    } else if (effectiveTotalMs > prevTotalDurationMs) {
+      roundControlSrStatus.textContent = "נוספו 15 שניות לסיבוב";
+    }
+    prevTotalDurationMs = effectiveTotalMs;
   };
 
   patchRoom(initialRoom);

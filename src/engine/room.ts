@@ -42,16 +42,19 @@ export function generateRoomCode(): string {
  */
 export function createRoomState(code: string, settings: Partial<GameSettings> = {}): RoomState {
   const now = Date.now();
+  const mergedSettings: GameSettings = { ...DEFAULT_GAME_SETTINGS, ...settings };
   return {
     code,
     phase: "lobby",
     round: 1,
     constraint: "none",
     usedConstraints: [],
-    settings: { ...DEFAULT_GAME_SETTINGS, ...settings },
+    settings: mergedSettings,
     phaseStartedAt: null,
     roundEndsAt: null,
     roundRemainingMs: 0,
+    roundTotalDurationMs: mergedSettings.roundDurationSec * 1000,
+    isPaused: false,
     roundToken: 0,
     isFinalizingRound: false,
     players: {},

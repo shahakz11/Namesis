@@ -281,6 +281,8 @@ function makeTestRoom(overrides: Partial<RoomState> = {}): RoomState {
     phaseStartedAt: now,
     roundEndsAt: now + 30_000,
     roundRemainingMs: 30_000,
+    roundTotalDurationMs: 30_000,
+    isPaused: false,
     roundToken: 1,
     isFinalizingRound: false,
     players: {
