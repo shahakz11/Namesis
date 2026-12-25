@@ -38,8 +38,119 @@ interface DialogConfig {
   onClose?: () => void;
 }
 
-const FOCUSABLE_SELECTOR =
-  'a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])';
+const FOCUSABLE_SELECTOR = [
+  "a[href]",
+  "button:not([disabled])",
+  'input:not([disabled]):not([type="hidden"])',
+  "select:not([disabled])",
+  "textarea:not([disabled])",
+  '[tabindex]:not([tabindex="-1"])',
+].join(", ");
+
+const inertRefCounts = new WeakMap<HTMLElement, { count: number; hadInert: boolean }>();
+
+function getFocusableElements(root: HTMLElement): HTMLElement[] {
+  const candidates = root.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR);
+  const result: HTMLElement[] = [];
+  for (const node of candidates) {
+    if (node.hidden) continue;
+    if (node.getAttribute("aria-hidden") === "true") continue;
+    if (node.closest("[hidden], [inert]") !== null) continue;
+    if (typeof window !== "undefined" && typeof window.getComputedStyle === "function") {
+      const style = window.getComputedStyle(node);
+      if (style.display === "none" || style.visibility === "hidden") continue;
+    }
+    result.push(node);
+  }
+  return result;
+}
+
+function trapFocusOnTab(ev: KeyboardEvent, dialogRoot: HTMLElement): void {
+  if (ev.key !== "Tab") return;
+
+  const focusables = getFocusableElements(dialogRoot);
+  if (focusables.length === 0) {
+    ev.preventDefault();
+    dialogRoot.focus();
+    return;
+  }
+
+  const first = focusables[0];
+  const last = focusables[focusables.length - 1];
+  if (!first || !last) {
+    ev.preventDefault();
+    dialogRoot.focus();
+    return;
+  }
+  const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+
+  if (focusables.length === 1) {
+    ev.preventDefault();
+    first.focus();
+    return;
+  }
+
+  if (ev.shiftKey) {
+    if (!active || active === first || !dialogRoot.contains(active) || active === dialogRoot) {
+      ev.preventDefault();
+      last.focus();
+    }
+  } else if (!active || active === last || !dialogRoot.contains(active) || active === dialogRoot) {
+    ev.preventDefault();
+    first.focus();
+  }
+}
+
+function applyBackgroundInert(container: HTMLElement): () => void {
+  const parent = container.parentElement;
+  const targets: HTMLElement[] = [];
+
+  if (parent && parent !== document.body) {
+    for (const child of Array.from(parent.children)) {
+      if (!(child instanceof HTMLElement)) continue;
+      if (child === container) continue;
+      if (child.id === "toast-banner") continue;
+      if (child.getAttribute("aria-hidden") === "true") continue;
+      targets.push(child);
+    }
+  }
+
+  for (const target of targets) {
+    const existing = inertRefCounts.get(target);
+    if (existing) {
+      existing.count += 1;
+    } else {
+      const hadInert = target.hasAttribute("inert") || Boolean(target.inert);
+      inertRefCounts.set(target, { count: 1, hadInert });
+      if (!hadInert) {
+        target.setAttribute("inert", "");
+        if ("inert" in target) {
+          target.inert = true;
+        }
+      }
+    }
+  }
+
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    for (const target of targets) {
+      const existing = inertRefCounts.get(target);
+      if (!existing) continue;
+      existing.count -= 1;
+      if (existing.count <= 0) {
+        inertRefCounts.delete(target);
+        if (!existing.hadInert) {
+          target.removeAttribute("inert");
+          if ("inert" in target) {
+            target.inert = false;
+          }
+        }
+      }
+    }
+  };
+}
 
 function createAccessibleDialog(container: HTMLElement, config: DialogConfig): ModalHandle {
   const previouslyFocused =
@@ -48,6 +159,7 @@ function createAccessibleDialog(container: HTMLElement, config: DialogConfig): M
   const role: DialogRole = config.role ?? "dialog";
 
   let closed = false;
+  const releaseBackgroundInert = applyBackgroundInert(container);
 
   const close = (): void => {
     if (closed) return;
@@ -55,13 +167,14 @@ function createAccessibleDialog(container: HTMLElement, config: DialogConfig): M
     dialog.removeEventListener("cancel", onCancel);
     dialog.removeEventListener("close", onNativeClose);
     dialog.removeEventListener("click", onDialogClick);
-    dialog.removeEventListener("keydown", onDialogKeyDown);
+    document.removeEventListener("keydown", onDocumentKeyDown);
     if (dialog.open && typeof dialog.close === "function") {
       dialog.close();
     } else {
       dialog.removeAttribute("open");
     }
     dialog.remove();
+    releaseBackgroundInert();
     if (previouslyFocused && document.contains(previouslyFocused)) {
       previouslyFocused.focus();
     }
@@ -81,28 +194,9 @@ function createAccessibleDialog(container: HTMLElement, config: DialogConfig): M
     }
   };
 
-  const onDialogKeyDown = (ev: KeyboardEvent): void => {
-    if (ev.key !== "Tab") return;
-    const focusables = Array.from(dialog.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
-      (node) => !node.hasAttribute("hidden") && node.getAttribute("aria-hidden") !== "true",
-    );
-    const first = focusables[0];
-    const last = focusables[focusables.length - 1];
-    if (!first || !last) {
-      ev.preventDefault();
-      dialog.focus();
-      return;
-    }
-    const active = document.activeElement;
-    if (ev.shiftKey) {
-      if (active === first || !dialog.contains(active)) {
-        ev.preventDefault();
-        last.focus();
-      }
-    } else if (active === last || !dialog.contains(active)) {
-      ev.preventDefault();
-      first.focus();
-    }
+  const onDocumentKeyDown = (ev: KeyboardEvent): void => {
+    if (closed || ev.defaultPrevented) return;
+    trapFocusOnTab(ev, dialog);
   };
 
   const onDialogClick = (ev: MouseEvent): void => {
@@ -194,7 +288,7 @@ function createAccessibleDialog(container: HTMLElement, config: DialogConfig): M
   dialog.addEventListener("cancel", onCancel);
   dialog.addEventListener("close", onNativeClose);
   dialog.addEventListener("click", onDialogClick);
-  dialog.addEventListener("keydown", onDialogKeyDown);
+  document.addEventListener("keydown", onDocumentKeyDown);
 
   container.appendChild(dialog);
   if (typeof dialog.showModal === "function") {
@@ -481,7 +575,8 @@ export function openRoomInviteModal(
 }
 
 /**
- * Renders a non-destructive Host Reconnecting alert dialog for remote players.
+ * Renders a non-destructive Host Reconnecting alert dialog for remote players with
+ * focus containment, background inertness, and focus restoration on close.
  */
 export function createHostReconnectingOverlay(
   container: HTMLElement,

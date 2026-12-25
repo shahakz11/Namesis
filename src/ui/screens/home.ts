@@ -150,7 +150,9 @@ export function createHomeScreen(
     attrs: {
       type: "text",
       name: "nickname",
+      lang: "he",
       autocomplete: "nickname",
+      enterkeyhint: "go",
       maxlength: "18",
       placeholder: "השם או הכינוי שלך (2–18 תווים)",
       value: initial.initialNickname,
@@ -367,7 +369,7 @@ export function createHomeScreen(
         id: "btn-dismiss-resume",
         className:
           "min-h-[46px] min-w-[46px] px-3 rounded-2xl bg-slate-900/75 hover:bg-slate-800 border border-slate-700/80 text-slate-300 hover:text-white text-xs font-bold inline-flex items-center justify-center gap-1 transition shrink-0",
-        attrs: { type: "button", "aria-label": "סגירת הודעת חזרה למשחק" },
+        attrs: { type: "button", "aria-label": "התעלם מחזרה למשחק" },
         on: {
           click: () => {
             resumeBanner?.remove();

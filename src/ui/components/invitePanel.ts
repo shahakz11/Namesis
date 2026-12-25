@@ -71,7 +71,7 @@ export function createInvitePanel(options: InvitePanelOptions): InvitePanelHandl
       id: ids.copyCodeBtn,
       className:
         "min-h-[44px] min-w-[44px] px-3 rounded-xl bg-slate-800/80 hover:bg-slate-700 border border-slate-600/70 text-slate-200 inline-flex items-center justify-center gap-1.5 text-xs font-bold transition",
-      attrs: { type: "button", "aria-label": "העתקת קוד החדר" },
+      attrs: { type: "button", "aria-label": "העתק קוד חדר" },
       on: {
         click: async () => {
           const ok = await copyToClipboard(currentRoomCode);
