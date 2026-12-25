@@ -24,13 +24,8 @@ import {
   BROADCAST_CHANNEL_NAME,
   DEFAULT_HOST_RECONNECT_BASE_DELAY_MS,
   DEFAULT_KICK_CLOSE_DELAY_MS,
-  DEFAULT_RELAY_POLL_INTERVAL_MS,
   MAX_HOST_RECONNECT_ATTEMPTS,
   MAX_UNAVAILABLE_ID_RETRIES,
-  RELAY_API_ENDPOINT,
-  createDefaultBroadcastChannel,
-  createDefaultFetch,
-  createDefaultPeer,
   createUniqueSenderId,
   generateFallbackRoomCode,
   isValidBroadcastEnvelope,
@@ -45,6 +40,11 @@ import {
   type PeerFactory,
   type PeerLike,
 } from "./protocol";
+import {
+  createRelayPollController,
+  resolveTransportOptions,
+  teardownBroadcastChannel,
+} from "./transportHelpers";
 
 export type RoomSanitizer = (room: RoomState, peerPlayerId: string | null) => SanitizedRoomState;
 
@@ -125,11 +125,8 @@ export function createHostTransport(
   callbacks: HostTransportCallbacks,
   options: HostTransportOptions = {},
 ): HostTransport {
-  const peerFactory = options.peerFactory ?? createDefaultPeer;
-  const broadcastChannelFactory = options.broadcastChannelFactory ?? createDefaultBroadcastChannel;
-  const relayFetch = options.relayFetch !== undefined ? options.relayFetch : createDefaultFetch();
-  const relayEndpoint = options.relayEndpoint ?? RELAY_API_ENDPOINT;
-  const relayPollIntervalMs = options.relayPollIntervalMs ?? DEFAULT_RELAY_POLL_INTERVAL_MS;
+  const { peerFactory, broadcastChannelFactory, relayFetch, relayEndpoint, relayPollIntervalMs } =
+    resolveTransportOptions(options);
   const generateCode = options.generateRoomCode ?? generateFallbackRoomCode;
   const maxUnavailableIdRetries = options.maxUnavailableIdRetries ?? MAX_UNAVAILABLE_ID_RETRIES;
   const maxHostReconnectAttempts = options.maxHostReconnectAttempts ?? MAX_HOST_RECONNECT_ATTEMPTS;
@@ -161,8 +158,7 @@ export function createHostTransport(
   let relayActive = false;
   let relayHostToken = "";
   let relayLastInboxSeq = 0;
-  let relayPollTimer: ReturnType<typeof setInterval> | null = null;
-  let relayPollInFlight = false;
+  const relayPoll = createRelayPollController();
   const relaySenderToPlayer = new Map<string, string>();
   const relayPlayerToSender = new Map<string, string>();
 
@@ -290,60 +286,51 @@ export function createHostTransport(
     });
   }
 
-  function stopRelayPolling(): void {
-    if (relayPollTimer !== null) {
-      clearInterval(relayPollTimer);
-      relayPollTimer = null;
-    }
-    relayPollInFlight = false;
-  }
-
   async function pollRelayInbox(): Promise<void> {
-    if (disposed || !relayActive || relayPollInFlight || !currentCode || !relayHostToken) {
+    if (disposed || !relayActive || relayPoll.isInFlight || !currentCode || !relayHostToken) {
       return;
     }
-    relayPollInFlight = true;
     const pollCode = currentCode;
     const pollToken = relayHostToken;
-    try {
-      const res = await postRelayJson(relayFetch, relayEndpoint, {
-        action: "host_poll",
-        code: pollCode,
-        hostToken: pollToken,
-        afterSeq: relayLastInboxSeq,
-      });
-      if (!res || !res.ok || disposed || pollCode !== currentCode || !relayActive) {
-        return;
-      }
-      const data = (await res.json()) as {
-        ok?: boolean;
-        messages?: Array<{ seq: number; senderId: string; payload: unknown }>;
-      };
-      if (!data?.ok || !Array.isArray(data.messages)) return;
-
-      for (const item of data.messages) {
-        if (typeof item.seq === "number" && item.seq > relayLastInboxSeq) {
-          relayLastInboxSeq = item.seq;
-        }
-        if (typeof item.senderId !== "string") continue;
-        if (!isValidClientMessage(item.payload)) {
-          sendToRelaySender(item.senderId, {
-            type: "ERROR",
-            code: "INVALID_MESSAGE",
-            message: "הודעה לא תקינה",
-          });
-          continue;
-        }
-        handleAuthenticatedMessage(item.payload, {
-          kind: "relay",
-          senderId: item.senderId,
+    await relayPoll.run(async () => {
+      try {
+        const res = await postRelayJson(relayFetch, relayEndpoint, {
+          action: "host_poll",
+          code: pollCode,
+          hostToken: pollToken,
+          afterSeq: relayLastInboxSeq,
         });
+        if (!res || !res.ok || disposed || pollCode !== currentCode || !relayActive) {
+          return;
+        }
+        const data = (await res.json()) as {
+          ok?: boolean;
+          messages?: Array<{ seq: number; senderId: string; payload: unknown }>;
+        };
+        if (!data?.ok || !Array.isArray(data.messages)) return;
+
+        for (const item of data.messages) {
+          if (typeof item.seq === "number" && item.seq > relayLastInboxSeq) {
+            relayLastInboxSeq = item.seq;
+          }
+          if (typeof item.senderId !== "string") continue;
+          if (!isValidClientMessage(item.payload)) {
+            sendToRelaySender(item.senderId, {
+              type: "ERROR",
+              code: "INVALID_MESSAGE",
+              message: "הודעה לא תקינה",
+            });
+            continue;
+          }
+          handleAuthenticatedMessage(item.payload, {
+            kind: "relay",
+            senderId: item.senderId,
+          });
+        }
+      } catch {
+        // Ignore transient poll errors; next tick retries
       }
-    } catch {
-      // Ignore transient poll errors; next tick retries
-    } finally {
-      relayPollInFlight = false;
-    }
+    });
   }
 
   function rotateRoomCodeOnCollision(): boolean {
@@ -362,7 +349,7 @@ export function createHostTransport(
   }
 
   function openRelayRoom(): void {
-    stopRelayPolling();
+    relayPoll.stop();
     relayActive = false;
     relayLastInboxSeq = 0;
     relaySenderToPlayer.clear();
@@ -407,12 +394,7 @@ export function createHostTransport(
       relayActive = true;
       setStatus("ready");
 
-      if (relayPollIntervalMs > 0) {
-        relayPollTimer = setInterval(() => {
-          void pollRelayInbox();
-        }, relayPollIntervalMs);
-      }
-      void pollRelayInbox();
+      relayPoll.start(pollRelayInbox, relayPollIntervalMs);
     })();
   }
 
@@ -420,7 +402,7 @@ export function createHostTransport(
     const wasActive = relayActive;
     const oldCode = currentCode;
     const oldToken = relayHostToken;
-    stopRelayPolling();
+    relayPoll.stop();
     relayActive = false;
     relayHostToken = "";
     relayLastInboxSeq = 0;
@@ -770,25 +752,16 @@ export function createHostTransport(
     broadcastChannel = null;
     if (!channel) return;
 
-    if (notifyClosed && currentCode) {
-      const closedEnv: BroadcastEnvelope = {
-        channel: BROADCAST_CHANNEL_NAME,
-        roomCode: currentCode,
-        direction: "host_closed",
-      };
-      try {
-        channel.postMessage(closedEnv);
-      } catch {
-        // Ignore
-      }
-    }
+    const closeEnvelope: BroadcastEnvelope | undefined =
+      notifyClosed && currentCode
+        ? {
+            channel: BROADCAST_CHANNEL_NAME,
+            roomCode: currentCode,
+            direction: "host_closed",
+          }
+        : undefined;
 
-    channel.onmessage = null;
-    try {
-      channel.close();
-    } catch {
-      // Ignore
-    }
+    teardownBroadcastChannel(channel, closeEnvelope);
   }
 
   function destroyActivePeer(): void {

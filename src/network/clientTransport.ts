@@ -32,13 +32,8 @@ import {
   DEFAULT_LOCAL_PROBE_TIMEOUT_MS,
   DEFAULT_PEER_UNAVAILABLE_RETRY_DELAY_MS,
   DEFAULT_RECONNECT_BASE_DELAY_MS,
-  DEFAULT_RELAY_POLL_INTERVAL_MS,
   MAX_CLIENT_RECONNECT_ATTEMPTS,
   MAX_PEER_UNAVAILABLE_RETRIES,
-  RELAY_API_ENDPOINT,
-  createDefaultBroadcastChannel,
-  createDefaultFetch,
-  createDefaultPeer,
   createUniqueSenderId,
   isValidBroadcastEnvelope,
   peerIdForRoom,
@@ -52,6 +47,11 @@ import {
   type PeerFactory,
   type PeerLike,
 } from "./protocol";
+import {
+  createRelayPollController,
+  resolveTransportOptions,
+  teardownBroadcastChannel,
+} from "./transportHelpers";
 
 export interface ClientTransportCallbacks {
   onStatusChange: (status: PeerStatus) => void;
@@ -97,11 +97,8 @@ export function createClientTransport(
   callbacks: ClientTransportCallbacks,
   options: ClientTransportOptions = {},
 ): ClientTransport {
-  const peerFactory = options.peerFactory ?? createDefaultPeer;
-  const broadcastChannelFactory = options.broadcastChannelFactory ?? createDefaultBroadcastChannel;
-  const relayFetch = options.relayFetch !== undefined ? options.relayFetch : createDefaultFetch();
-  const relayEndpoint = options.relayEndpoint ?? RELAY_API_ENDPOINT;
-  const relayPollIntervalMs = options.relayPollIntervalMs ?? DEFAULT_RELAY_POLL_INTERVAL_MS;
+  const { peerFactory, broadcastChannelFactory, relayFetch, relayEndpoint, relayPollIntervalMs } =
+    resolveTransportOptions(options);
   const maxReconnectAttempts = options.maxReconnectAttempts ?? MAX_CLIENT_RECONNECT_ATTEMPTS;
   const reconnectBaseDelayMs = options.reconnectBaseDelayMs ?? DEFAULT_RECONNECT_BASE_DELAY_MS;
   const maxPeerUnavailableRetries =
@@ -139,8 +136,7 @@ export function createClientTransport(
 
   let relayClientToken: string | null = null;
   let relayLastOutboxSeq = 0;
-  let relayPollTimer: ReturnType<typeof setInterval> | null = null;
-  let relayPollInFlight = false;
+  const relayPoll = createRelayPollController();
   let relayConsecutiveErrors = 0;
 
   let probeTimer: ReturnType<typeof setTimeout> | null = null;
@@ -172,11 +168,7 @@ export function createClientTransport(
   }
 
   function stopRelayPolling(): void {
-    if (relayPollTimer !== null) {
-      clearInterval(relayPollTimer);
-      relayPollTimer = null;
-    }
-    relayPollInFlight = false;
+    relayPoll.stop();
     relayConsecutiveErrors = 0;
   }
 
@@ -215,26 +207,17 @@ export function createClientTransport(
     broadcastChannel = null;
     if (!channel) return;
 
-    if (notifyTabClosed && localTabMode && hasJoinedOnce && roomCode) {
-      const env: BroadcastEnvelope = {
-        channel: BROADCAST_CHANNEL_NAME,
-        roomCode,
-        direction: "tab_closed",
-        senderId: tabSenderId,
-      };
-      try {
-        channel.postMessage(env);
-      } catch {
-        // Ignore
-      }
-    }
+    const closeEnvelope: BroadcastEnvelope | undefined =
+      notifyTabClosed && localTabMode && hasJoinedOnce && roomCode
+        ? {
+            channel: BROADCAST_CHANNEL_NAME,
+            roomCode,
+            direction: "tab_closed",
+            senderId: tabSenderId,
+          }
+        : undefined;
 
-    channel.onmessage = null;
-    try {
-      channel.close();
-    } catch {
-      // Ignore
-    }
+    teardownBroadcastChannel(channel, closeEnvelope);
   }
 
   function buildHandshakeMessage(useRejoin: boolean): ClientToHostMessage {
@@ -597,110 +580,107 @@ export function createClientTransport(
     });
   }
 
+  function recordRelayPollFailure(): void {
+    relayConsecutiveErrors += 1;
+    if (relayConsecutiveErrors >= 5) {
+      handleUnexpectedDisconnect();
+    }
+  }
+
   async function pollRelayOutbox(): Promise<void> {
     if (
       disposed ||
       kicked ||
       leftIntentionally ||
       !relayMode ||
-      relayPollInFlight ||
+      relayPoll.isInFlight ||
       !roomCode ||
       !relayClientToken
     ) {
       return;
     }
-    relayPollInFlight = true;
     const targetCode = roomCode;
     const token = relayClientToken;
-    try {
-      const res = await postRelayJson(relayFetch, relayEndpoint, {
-        action: "client_poll",
-        code: targetCode,
-        senderId: tabSenderId,
-        clientToken: token,
-        afterSeq: relayLastOutboxSeq,
-        ...(hasJoinedOnce && lastSyncVersion >= 0 ? { sinceVersion: lastSyncVersion } : {}),
-      });
-
-      if (disposed || kicked || leftIntentionally || !relayMode || targetCode !== roomCode) {
-        return;
-      }
-
-      if (!res) {
-        relayConsecutiveErrors += 1;
-        if (relayConsecutiveErrors >= 5) {
-          handleUnexpectedDisconnect();
-        }
-        return;
-      }
-
-      if (res.status === 404) {
-        try {
-          const errBody = (await res.json()) as { ok?: boolean; error?: string };
-          if (errBody?.error === "ROOM_NOT_FOUND") {
-            stopRelayPolling();
-            connectTimer = clearTimer(connectTimer);
-            stopHeartbeat();
-            relayMode = false;
-            relayClientToken = null;
-            setStatus("offline");
-            callbacks.onHostDisconnected();
-            return;
-          }
-        } catch {
-          // Non-JSON 404
-        }
-      }
-
-      if (!res.ok) {
-        relayConsecutiveErrors += 1;
-        if (relayConsecutiveErrors >= 5) {
-          handleUnexpectedDisconnect();
-        }
-        return;
-      }
-
-      const data = (await res.json()) as {
-        ok?: boolean;
-        messages?: Array<{ seq: number; payload: unknown }>;
-        roomSync?: { room: SanitizedRoomState; serverNow: number } | null;
-      };
-      if (!data?.ok) return;
-
-      relayConsecutiveErrors = 0;
-
-      if (Array.isArray(data.messages)) {
-        for (const item of data.messages) {
-          if (typeof item.seq === "number" && item.seq > relayLastOutboxSeq) {
-            relayLastOutboxSeq = item.seq;
-          }
-          handleHostMessage(item.payload);
-        }
-      }
-
-      if (
-        !disposed &&
-        !kicked &&
-        !leftIntentionally &&
-        relayMode &&
-        data.roomSync &&
-        typeof data.roomSync === "object" &&
-        data.roomSync.room
-      ) {
-        handleHostMessage({
-          type: "SYNC_ROOM",
-          room: data.roomSync.room,
-          serverNow: data.roomSync.serverNow,
+    await relayPoll.run(async () => {
+      try {
+        const res = await postRelayJson(relayFetch, relayEndpoint, {
+          action: "client_poll",
+          code: targetCode,
+          senderId: tabSenderId,
+          clientToken: token,
+          afterSeq: relayLastOutboxSeq,
+          ...(hasJoinedOnce && lastSyncVersion >= 0 ? { sinceVersion: lastSyncVersion } : {}),
         });
+
+        if (disposed || kicked || leftIntentionally || !relayMode || targetCode !== roomCode) {
+          return;
+        }
+
+        if (!res) {
+          recordRelayPollFailure();
+          return;
+        }
+
+        if (res.status === 404) {
+          try {
+            const errBody = (await res.json()) as { ok?: boolean; error?: string };
+            if (errBody?.error === "ROOM_NOT_FOUND") {
+              stopRelayPolling();
+              connectTimer = clearTimer(connectTimer);
+              stopHeartbeat();
+              relayMode = false;
+              relayClientToken = null;
+              setStatus("offline");
+              callbacks.onHostDisconnected();
+              return;
+            }
+          } catch {
+            // Non-JSON 404
+          }
+        }
+
+        if (!res.ok) {
+          recordRelayPollFailure();
+          return;
+        }
+
+        const data = (await res.json()) as {
+          ok?: boolean;
+          messages?: Array<{ seq: number; payload: unknown }>;
+          roomSync?: { room: SanitizedRoomState; serverNow: number } | null;
+        };
+        if (!data?.ok) return;
+
+        relayConsecutiveErrors = 0;
+
+        if (Array.isArray(data.messages)) {
+          for (const item of data.messages) {
+            if (typeof item.seq === "number" && item.seq > relayLastOutboxSeq) {
+              relayLastOutboxSeq = item.seq;
+            }
+            handleHostMessage(item.payload);
+          }
+        }
+
+        if (
+          !disposed &&
+          !kicked &&
+          !leftIntentionally &&
+          relayMode &&
+          data.roomSync &&
+          typeof data.roomSync === "object" &&
+          data.roomSync.room
+        ) {
+          handleHostMessage({
+            type: "SYNC_ROOM",
+            room: data.roomSync.room,
+            serverNow: data.roomSync.serverNow,
+          });
+        }
+      } catch {
+        recordRelayPollFailure();
       }
-    } catch {
-      relayConsecutiveErrors += 1;
-      if (relayConsecutiveErrors >= 5) {
-        handleUnexpectedDisconnect();
-      }
-    } finally {
-      relayPollInFlight = false;
-    }
+    });
   }
 
   function tryRelayOrFallbackToPeer(useRejoin: boolean): void {
@@ -741,12 +721,7 @@ export function createClientTransport(
             relayMode = true;
             relayLastOutboxSeq = 0;
             relayConsecutiveErrors = 0;
-            if (relayPollIntervalMs > 0) {
-              relayPollTimer = setInterval(() => {
-                void pollRelayOutbox();
-              }, relayPollIntervalMs);
-            }
-            void pollRelayOutbox();
+            relayPoll.start(pollRelayOutbox, relayPollIntervalMs);
             return;
           }
         } catch {
