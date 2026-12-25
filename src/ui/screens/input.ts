@@ -10,8 +10,23 @@
 
 import { Check, Clock, Loader2, Lock, Send, SkipForward, Sparkles, X } from "lucide";
 import { getConstraintById, validateLiveInput } from "@/engine";
-import type { AppRole, Player, RoomState } from "@/types";
+import type { AppRole, LiveInputValidation, Player, RoomState } from "@/types";
 import { el, icon, setFieldError } from "../dom";
+
+const LIVE_FEEDBACK_BASE_CLASS = "text-xs sm:text-sm font-bold text-center";
+const SUBMIT_BTN_BASE_CLASS =
+  "w-full min-h-[54px] rounded-2xl disabled:opacity-45 disabled:pointer-events-none font-black text-lg px-5 inline-flex items-center justify-center gap-2 transition";
+const SUBMIT_BTN_READY_CLASS = `${SUBMIT_BTN_BASE_CLASS} btn-primary-glow text-white`;
+const SUBMIT_BTN_BLOCKED_CLASS = `${SUBMIT_BTN_BASE_CLASS} bg-slate-800/80 border border-slate-700/80 text-slate-300 hover:bg-slate-800`;
+
+function getLiveFeedbackToneClass(result: LiveInputValidation): string {
+  if (result.level === "valid") {
+    return result.matchesConstraint === "deferred" ? "text-sky-300" : "text-emerald-300";
+  }
+  if (result.level === "warning") return "text-amber-300";
+  if (result.level === "error") return "text-rose-300";
+  return "text-slate-300";
+}
 
 export interface InputCallbacks {
   onSubmitGuess: (guess: string) => void;
@@ -139,6 +154,7 @@ export function createInputScreen(
   // Guess Card Slot (only swaps ONCE when player submits; NEVER touched on sync/timer ticks!)
   const guessCardSlot = el("div", { id: "guess-card-slot", className: "w-full" });
   let guessInput: HTMLInputElement | null = null;
+  let submitBtn: HTMLButtonElement | null = null;
   let submittedCountHint: HTMLElement | null = null;
 
   const renderLockedSubmissionCard = (guessText: string): void => {
@@ -176,6 +192,7 @@ export function createInputScreen(
       ),
     );
     guessInput = null;
+    submitBtn = null;
   };
 
   if (localJoinedMidRound) {
@@ -201,27 +218,47 @@ export function createInputScreen(
     } else {
       const liveFeedbackMsg = el("p", {
         id: "live-constraint-feedback",
-        className: "text-xs sm:text-sm font-bold text-center text-amber-300",
+        className: `${LIVE_FEEDBACK_BASE_CLASS} text-slate-300`,
         attrs: { "aria-live": "polite", hidden: true },
       });
 
       const submitErrorMsg = el("p", {
         id: "submit-error-msg",
-        className: "text-xs sm:text-sm font-bold text-center text-rose-300",
+        className: `${LIVE_FEEDBACK_BASE_CLASS} text-rose-300`,
         attrs: { role: "alert", "aria-live": "assertive", hidden: true },
       });
 
-      const submitBtn = el(
+      const feedbackSlot = el(
+        "div",
+        {
+          id: "guess-feedback-slot",
+          className: "min-h-[2.25rem] flex items-center justify-center",
+        },
+        liveFeedbackMsg,
+        submitErrorMsg,
+      );
+
+      submitBtn = el(
         "button",
         {
           id: "btn-submit-guess",
-          className:
-            "w-full min-h-[54px] rounded-2xl btn-primary-glow disabled:opacity-45 disabled:pointer-events-none text-white font-black text-lg px-5 inline-flex items-center justify-center gap-2",
-          attrs: { type: "submit" },
+          className: SUBMIT_BTN_BLOCKED_CLASS,
+          attrs: { type: "submit", "aria-disabled": "true" },
         },
         icon(Send, "w-5 h-5 rtl:scale-x-[-1]"),
         el("span", { text: "שלח שם!" }),
       );
+
+      const syncSubmitButtonState = (canSubmit: boolean): void => {
+        if (!submitBtn) return;
+        if (canSubmit) {
+          submitBtn.removeAttribute("aria-disabled");
+          submitBtn.className = SUBMIT_BTN_READY_CLASS;
+        } else {
+          submitBtn.setAttribute("aria-disabled", "true");
+          submitBtn.className = SUBMIT_BTN_BLOCKED_CLASS;
+        }
+      };
 
       guessInput = el("input", {
         id: "inp-guess",
@@ -238,11 +275,12 @@ export function createInputScreen(
           enterkeyhint: "send",
           maxlength: "30",
           placeholder: "הקלידו שם פרטי בעברית...",
+          "aria-describedby": "live-constraint-feedback",
         },
       });
 
       const clearLiveFeedback = (): void => {
-        if (!liveFeedbackMsg.hidden) {
+        if (!liveFeedbackMsg.hidden || liveFeedbackMsg.textContent) {
           liveFeedbackMsg.hidden = true;
           liveFeedbackMsg.textContent = "";
         }
@@ -251,19 +289,14 @@ export function createInputScreen(
       const updateLiveFeedback = (rawValue: string): void => {
         if (!rawValue.trim()) {
           clearLiveFeedback();
+          syncSubmitButtonState(false);
           return;
         }
         const result = validateLiveInput(rawValue, initialRoom.constraint);
-        if (result.level === "warning" || result.level === "error") {
-          liveFeedbackMsg.textContent = result.message;
-          liveFeedbackMsg.className =
-            result.level === "error"
-              ? "text-xs sm:text-sm font-bold text-center text-rose-300"
-              : "text-xs sm:text-sm font-bold text-center text-amber-300";
-          liveFeedbackMsg.hidden = false;
-        } else {
-          clearLiveFeedback();
-        }
+        syncSubmitButtonState(result.canSubmit);
+        liveFeedbackMsg.textContent = result.message;
+        liveFeedbackMsg.className = `${LIVE_FEEDBACK_BASE_CLASS} ${getLiveFeedbackToneClass(result)}`;
+        liveFeedbackMsg.hidden = false;
       };
 
       const clearSubmitError = (): void => {
@@ -274,8 +307,8 @@ export function createInputScreen(
         setFieldError(guessInput, "submit-error-msg", false);
       };
 
-      // Show spoiler-free syntax and deterministic-constraint warnings while typing;
-      // NEVER display messages that imply a name exists in NAMES_DB.
+      // Show spoiler-free syntax and deterministic-constraint feedback while typing;
+      // NEVER query NAMES_DB or reveal dictionary membership.
       guessInput.addEventListener("input", () => {
         if (!submitErrorMsg.hidden || guessInput?.getAttribute("aria-invalid") === "true") {
           clearSubmitError();
@@ -301,11 +334,12 @@ export function createInputScreen(
           on: {
             submit: (ev) => {
               ev.preventDefault();
-              if (!guessInput || hasSubmittedLocally) return;
+              if (!guessInput || guessInput.disabled || hasSubmittedLocally) return;
               const raw = guessInput.value.trim();
               const result = validateLiveInput(raw, initialRoom.constraint);
 
               if (!result.canSubmit) {
+                syncSubmitButtonState(false);
                 showSubmitError(result.message);
                 return;
               }
@@ -325,8 +359,7 @@ export function createInputScreen(
           attrs: { for: "inp-guess" },
         }),
         guessInput,
-        liveFeedbackMsg,
-        submitErrorMsg,
+        feedbackSlot,
         submitBtn,
       );
 
@@ -534,8 +567,13 @@ export function createInputScreen(
 
     const isFinalizing = room.phase === "finalizing";
     finalizingBanner.hidden = !isFinalizing;
-    if (isFinalizing && guessInput) {
-      guessInput.disabled = true;
+    if (isFinalizing) {
+      if (guessInput) {
+        guessInput.disabled = true;
+      }
+      if (submitBtn) {
+        submitBtn.disabled = true;
+      }
     }
     if (earlyFinishBtn && isFinalizing) {
       earlyFinishBtn.disabled = true;
