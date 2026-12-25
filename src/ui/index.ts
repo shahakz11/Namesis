@@ -9,6 +9,12 @@ export {
   buildNameInsightsBody,
   createWinnerInsightsCard,
 } from "./components/nameInsightsCard";
+export {
+  createRadioPillGroup,
+  type RadioPillGroupOptions,
+  type RadioPillGroupView,
+  type RadioPillOption,
+} from "./components/radioPillGroup";
 export { escapeHtml, setFieldError } from "./dom";
 export {
   createHostReconnectingOverlay,
