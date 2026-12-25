@@ -276,7 +276,9 @@ export function createPodiumScreen(
                 el(
                   "span",
                   { className: "font-bold text-white" },
-                  `#${entry.rank} ${entry.player.nickname}`,
+                  el("bdi", { attrs: { dir: "ltr" }, text: `#${entry.rank}` }),
+                  " ",
+                  el("bdi", { text: entry.player.nickname }),
                 ),
                 el("span", {
                   className: "font-black text-amber-300",

@@ -58,13 +58,13 @@ interface DecadeMeta {
 }
 
 const DECADE_META: readonly DecadeMeta[] = Object.freeze([
-  { label: "שנות ה-50", shortLabel: "50s", startYear: 1949, endYear: 1959 },
-  { label: "שנות ה-60", shortLabel: "60s", startYear: 1960, endYear: 1969 },
-  { label: "שנות ה-70", shortLabel: "70s", startYear: 1970, endYear: 1979 },
-  { label: "שנות ה-80", shortLabel: "80s", startYear: 1980, endYear: 1989 },
-  { label: "שנות ה-90", shortLabel: "90s", startYear: 1990, endYear: 1999 },
-  { label: "שנות ה-2000", shortLabel: "2000s", startYear: 2000, endYear: 2009 },
-  { label: "שנות ה-2010", shortLabel: "2010s", startYear: 2010, endYear: 2019 },
+  { label: "שנות ה-50", shortLabel: "50׳", startYear: 1949, endYear: 1959 },
+  { label: "שנות ה-60", shortLabel: "60׳", startYear: 1960, endYear: 1969 },
+  { label: "שנות ה-70", shortLabel: "70׳", startYear: 1970, endYear: 1979 },
+  { label: "שנות ה-80", shortLabel: "80׳", startYear: 1980, endYear: 1989 },
+  { label: "שנות ה-90", shortLabel: "90׳", startYear: 1990, endYear: 1999 },
+  { label: "שנות ה-2000", shortLabel: "2000׳", startYear: 2000, endYear: 2009 },
+  { label: "שנות ה-2010", shortLabel: "2010׳", startYear: 2010, endYear: 2019 },
   { label: "2020–2024", shortLabel: "2020+", startYear: 2020, endYear: 2024 },
 ]);
 

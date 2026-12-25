@@ -51,13 +51,13 @@ const MOCK_INSIGHTS_MAP: Record<string, NameInsights> = {
     gender: { male: 15, female: 870 },
     sectors: { jewish: 880, muslim: 5, christian: 0, druze: 0 },
     decades: [
-      { label: "שנות ה-50", shortLabel: "50s", startYear: 1949, endYear: 1959, count: 40 },
-      { label: "שנות ה-60", shortLabel: "60s", startYear: 1960, endYear: 1969, count: 65 },
-      { label: "שנות ה-70", shortLabel: "70s", startYear: 1970, endYear: 1979, count: 95 },
-      { label: "שנות ה-80", shortLabel: "80s", startYear: 1980, endYear: 1989, count: 120 },
-      { label: "שנות ה-90", shortLabel: "90s", startYear: 1990, endYear: 1999, count: 140 },
-      { label: "שנות ה-2000", shortLabel: "2000s", startYear: 2000, endYear: 2009, count: 175 },
-      { label: "שנות ה-2010", shortLabel: "2010s", startYear: 2010, endYear: 2019, count: 190 },
+      { label: "שנות ה-50", shortLabel: "50׳", startYear: 1949, endYear: 1959, count: 40 },
+      { label: "שנות ה-60", shortLabel: "60׳", startYear: 1960, endYear: 1969, count: 65 },
+      { label: "שנות ה-70", shortLabel: "70׳", startYear: 1970, endYear: 1979, count: 95 },
+      { label: "שנות ה-80", shortLabel: "80׳", startYear: 1980, endYear: 1989, count: 120 },
+      { label: "שנות ה-90", shortLabel: "90׳", startYear: 1990, endYear: 1999, count: 140 },
+      { label: "שנות ה-2000", shortLabel: "2000׳", startYear: 2000, endYear: 2009, count: 175 },
+      { label: "שנות ה-2010", shortLabel: "2010׳", startYear: 2010, endYear: 2019, count: 190 },
       { label: "2020–2024", shortLabel: "2020+", startYear: 2020, endYear: 2024, count: 60 },
     ],
     peakYear: 2018,
@@ -1169,13 +1169,13 @@ describe("Winner Name Insights Card", () => {
       gender: { male: 26350, female: 16150 },
       sectors: { jewish: 41000, muslim: 1200, christian: 300, druze: 0 },
       decades: [
-        { label: "שנות ה-50", shortLabel: "50s", startYear: 1949, endYear: 1959, count: 120 },
-        { label: "שנות ה-60", shortLabel: "60s", startYear: 1960, endYear: 1969, count: 380 },
-        { label: "שנות ה-70", shortLabel: "70s", startYear: 1970, endYear: 1979, count: 950 },
-        { label: "שנות ה-80", shortLabel: "80s", startYear: 1980, endYear: 1989, count: 2400 },
-        { label: "שנות ה-90", shortLabel: "90s", startYear: 1990, endYear: 1999, count: 6500 },
-        { label: "שנות ה-2000", shortLabel: "2000s", startYear: 2000, endYear: 2009, count: 12500 },
-        { label: "שנות ה-2010", shortLabel: "2010s", startYear: 2010, endYear: 2019, count: 14200 },
+        { label: "שנות ה-50", shortLabel: "50׳", startYear: 1949, endYear: 1959, count: 120 },
+        { label: "שנות ה-60", shortLabel: "60׳", startYear: 1960, endYear: 1969, count: 380 },
+        { label: "שנות ה-70", shortLabel: "70׳", startYear: 1970, endYear: 1979, count: 950 },
+        { label: "שנות ה-80", shortLabel: "80׳", startYear: 1980, endYear: 1989, count: 2400 },
+        { label: "שנות ה-90", shortLabel: "90׳", startYear: 1990, endYear: 1999, count: 6500 },
+        { label: "שנות ה-2000", shortLabel: "2000׳", startYear: 2000, endYear: 2009, count: 12500 },
+        { label: "שנות ה-2010", shortLabel: "2010׳", startYear: 2010, endYear: 2019, count: 14200 },
         { label: "2020–2024", shortLabel: "2020+", startYear: 2020, endYear: 2024, count: 5450 },
       ],
       peakYear: 2018,
@@ -1211,7 +1211,8 @@ describe("Winner Name Insights Card", () => {
     expect(svg?.closest('[dir="ltr"]')).not.toBeNull();
     expect(svg?.querySelectorAll("[data-decade-point]").length).toBe(8);
     expect(svg?.querySelector("[data-peak-decade-label]")?.textContent).toBe("14,200");
-    expect(svg?.textContent).toContain("50s");
+    expect(svg?.textContent).toContain("50׳");
+    expect(svg?.textContent).not.toContain("50s");
     expect(svg?.textContent).toContain("2020+");
   });
 
@@ -1222,13 +1223,13 @@ describe("Winner Name Insights Card", () => {
       gender: { male: 9, female: 0 },
       sectors: { jewish: 9, muslim: 0, christian: 0, druze: 0 },
       decades: [
-        { label: "שנות ה-50", shortLabel: "50s", startYear: 1949, endYear: 1959, count: 0 },
-        { label: "שנות ה-60", shortLabel: "60s", startYear: 1960, endYear: 1969, count: 0 },
-        { label: "שנות ה-70", shortLabel: "70s", startYear: 1970, endYear: 1979, count: 0 },
-        { label: "שנות ה-80", shortLabel: "80s", startYear: 1980, endYear: 1989, count: 0 },
-        { label: "שנות ה-90", shortLabel: "90s", startYear: 1990, endYear: 1999, count: 0 },
-        { label: "שנות ה-2000", shortLabel: "2000s", startYear: 2000, endYear: 2009, count: 0 },
-        { label: "שנות ה-2010", shortLabel: "2010s", startYear: 2010, endYear: 2019, count: 0 },
+        { label: "שנות ה-50", shortLabel: "50׳", startYear: 1949, endYear: 1959, count: 0 },
+        { label: "שנות ה-60", shortLabel: "60׳", startYear: 1960, endYear: 1969, count: 0 },
+        { label: "שנות ה-70", shortLabel: "70׳", startYear: 1970, endYear: 1979, count: 0 },
+        { label: "שנות ה-80", shortLabel: "80׳", startYear: 1980, endYear: 1989, count: 0 },
+        { label: "שנות ה-90", shortLabel: "90׳", startYear: 1990, endYear: 1999, count: 0 },
+        { label: "שנות ה-2000", shortLabel: "2000׳", startYear: 2000, endYear: 2009, count: 0 },
+        { label: "שנות ה-2010", shortLabel: "2010׳", startYear: 2010, endYear: 2019, count: 0 },
         { label: "2020–2024", shortLabel: "2020+", startYear: 2020, endYear: 2024, count: 0 },
       ],
       peakYear: null,
@@ -2315,6 +2316,144 @@ describe("Results Screen Post-Reveal Gating & Polish", () => {
     ).toBe(true);
 
     view.dispose();
+  });
+
+  it("applies RTL bidi isolation, dynamic #inp-room dir, Hebrew streak badge, and directional icon mirroring", () => {
+    // 1. Home screen: empty #inp-room starts dir="rtl", switches to dir="ltr" on input, restores dir="rtl" when cleared
+    const disposeHome = mountNamesisApp(root);
+    const roomInput = root.querySelector<HTMLInputElement>("#inp-room")!;
+    expect(roomInput.getAttribute("dir")).toBe("rtl");
+
+    roomInput.value = "k7p2m";
+    roomInput.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(roomInput.value).toBe("K7P2M");
+    expect(roomInput.getAttribute("dir")).toBe("ltr");
+
+    roomInput.value = "";
+    roomInput.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(roomInput.getAttribute("dir")).toBe("rtl");
+
+    // LogIn icon on #btn-join-room mirrors in RTL
+    const joinIcon = root.querySelector("#btn-join-room svg");
+    expect(joinIcon?.getAttribute("class")).toContain("rtl:scale-x-[-1]");
+    disposeHome();
+
+    // 2. Deep-link heading wraps room code in <bdi>, #inp-room starts dir="ltr", clearing restores dir="rtl"
+    window.history.replaceState({}, "", "/?room=K7P2M");
+    const disposeDeep = mountNamesisApp(root);
+    const deepHeadingBdi = root.querySelector("h2 bdi");
+    expect(deepHeadingBdi?.textContent).toBe("K7P2M");
+    expect(root.querySelector<HTMLInputElement>("#inp-room")?.getAttribute("dir")).toBe("ltr");
+    const clearRoomBtn = Array.from(root.querySelectorAll("button")).find(
+      (b) => b.textContent?.trim() === "החלף חדר",
+    );
+    clearRoomBtn?.click();
+    expect(root.querySelector<HTMLInputElement>("#inp-room")?.getAttribute("dir")).toBe("rtl");
+    disposeDeep();
+
+    // 3. Resume banner wraps room code and nickname in <bdi>
+    window.history.replaceState({}, "", "/");
+    savePlayerSession({
+      roomCode: "RTL99",
+      playerId: "p_rtl",
+      nickname: "Alex",
+      savedAt: Date.now(),
+    });
+    const disposeResume = mountNamesisApp(root);
+    const resumeBdis = Array.from(root.querySelectorAll("#resume-session-banner p bdi")).map(
+      (n) => n.textContent,
+    );
+    expect(resumeBdis).toEqual(["RTL99", "Alex"]);
+    clearPlayerSession();
+    disposeResume();
+
+    // 4. Input screen: Send and SkipForward icons mirror in RTL
+    const inputRoom = createRoomState("INP11", { hostPlays: true });
+    inputRoom.phase = "input";
+    inputRoom.players["p1"] = makePlayer({ id: "p1", nickname: "אני", isHost: true });
+    const inputView = createInputScreen(inputRoom, "host", "p1", {
+      onSubmitGuess: vi.fn(),
+      onFinishRoundEarly: vi.fn(),
+      onKickPlayer: vi.fn(),
+    });
+    root.replaceChildren(inputView.element);
+    expect(root.querySelector("#btn-submit-guess svg")?.getAttribute("class")).toContain(
+      "rtl:scale-x-[-1]",
+    );
+    expect(root.querySelector("#btn-finish-round-early svg")?.getAttribute("class")).toContain(
+      "rtl:scale-x-[-1]",
+    );
+
+    // 5. Results screen: FastForward mirrored, streak uses × in <bdi dir="ltr"> (no Latin x), leaderboard #rank has dir="ltr"
+    const resRoom = createRoomState("RES11", { hostPlays: false });
+    resRoom.players["p1"] = makePlayer({ id: "p1", nickname: "יעל", score: 200, streak: 3 });
+    resRoom.players["p2"] = makePlayer({ id: "p2", nickname: "תומר", score: 100, streak: 1 });
+    resRoom.roundResults[1] = [
+      {
+        playerId: "p1",
+        nickname: "יעל",
+        submittedName: "עתליה",
+        canonicalName: "עתליה",
+        count: 885,
+        status: "valid",
+        rank: 1,
+        basePoints: 100,
+        rarityBonus: 0,
+        points: 100,
+        rarityTier: "very_rare",
+        rarityPct: 41,
+        source: "local_db",
+      },
+    ];
+    const resultsView = createResultsScreen(resRoom, "host", "p1", new Map(), {
+      onNextRound: vi.fn(),
+      onPlayCue: vi.fn(),
+    });
+    root.replaceChildren(resultsView.element);
+    expect(root.querySelector("#btn-skip-reveal svg")?.getAttribute("class")).toContain(
+      "rtl:scale-x-[-1]",
+    );
+    const p1Card = root.querySelector('[data-result-player-id="p1"]')!;
+    expect(p1Card.textContent).toContain("רצף ×3");
+    expect(p1Card.textContent).not.toContain("רצף x3");
+    const streakBdi = p1Card.querySelector("bdi");
+    expect(streakBdi?.textContent).toBe("×3");
+    expect(streakBdi?.getAttribute("dir")).toBe("ltr");
+
+    const rankBadges = Array.from(root.querySelectorAll("#leaderboard-card ol li span")).filter(
+      (s) => s.textContent?.startsWith("#"),
+    );
+    expect(rankBadges.length).toBe(2);
+    for (const badge of rankBadges) {
+      expect(badge.getAttribute("dir")).toBe("ltr");
+    }
+    resultsView.dispose();
+
+    // 6. Podium full standings: #rank in <bdi dir="ltr"> and nickname in <bdi>
+    const podRoom = createRoomState("POD44", { hostPlays: false });
+    podRoom.players["p1"] = makePlayer({ id: "p1", nickname: "יעל", score: 300 });
+    podRoom.players["p2"] = makePlayer({ id: "p2", nickname: "תומר", score: 200 });
+    podRoom.players["p3"] = makePlayer({ id: "p3", nickname: "דנה", score: 150 });
+    podRoom.players["p4"] = makePlayer({ id: "p4", nickname: "Alex", score: 50 });
+    const podiumView = createPodiumScreen(podRoom, "host", "p1", "https://namesis.app/", {
+      onPlayAgain: vi.fn(),
+      onReturnHome: vi.fn(),
+      onNotify: vi.fn(),
+      onPlayCue: vi.fn(),
+    });
+    root.replaceChildren(podiumView.element);
+    const extraRowBdis = root.querySelectorAll("ol li bdi");
+    expect(extraRowBdis.length).toBe(2);
+    expect(extraRowBdis[0]?.textContent).toBe("#4");
+    expect(extraRowBdis[0]?.getAttribute("dir")).toBe("ltr");
+    expect(extraRowBdis[1]?.textContent).toBe("Alex");
+
+    // 7. Exit confirm modal: LogOut icon mirrors in RTL
+    const exitModal = openExitConfirmModal(root, { isHost: true, onConfirm: vi.fn() });
+    expect(root.querySelector("#btn-confirm-exit svg")?.getAttribute("class")).toContain(
+      "rtl:scale-x-[-1]",
+    );
+    exitModal.close();
   });
 });
 

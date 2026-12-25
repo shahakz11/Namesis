@@ -26,9 +26,19 @@ describe("CBS Name Insights (lazy-loaded 1949-2024 dataset)", () => {
     expect(david!.gender.female).toBeLessThan(100);
     expect(david!.sectors.jewish).toBeGreaterThan(90000);
     expect(david!.decades).toHaveLength(8);
+    expect(david!.decades.map((d) => d.shortLabel)).toEqual([
+      "50׳",
+      "60׳",
+      "70׳",
+      "80׳",
+      "90׳",
+      "2000׳",
+      "2010׳",
+      "2020+",
+    ]);
     expect(david!.decades[0]).toMatchObject({
       label: "שנות ה-50",
-      shortLabel: "50s",
+      shortLabel: "50׳",
       startYear: 1949,
       endYear: 1959,
     });
@@ -239,49 +249,49 @@ describe("CBS Name Insights (lazy-loaded 1949-2024 dataset)", () => {
           decades: [
             {
               label: "שנות ה-50",
-              shortLabel: "50s",
+              shortLabel: "50׳",
               startYear: 1949,
               endYear: 1959,
               count: row[8] ?? 0,
             },
             {
               label: "שנות ה-60",
-              shortLabel: "60s",
+              shortLabel: "60׳",
               startYear: 1960,
               endYear: 1969,
               count: row[9] ?? 0,
             },
             {
               label: "שנות ה-70",
-              shortLabel: "70s",
+              shortLabel: "70׳",
               startYear: 1970,
               endYear: 1979,
               count: row[10] ?? 0,
             },
             {
               label: "שנות ה-80",
-              shortLabel: "80s",
+              shortLabel: "80׳",
               startYear: 1980,
               endYear: 1989,
               count: row[11] ?? 0,
             },
             {
               label: "שנות ה-90",
-              shortLabel: "90s",
+              shortLabel: "90׳",
               startYear: 1990,
               endYear: 1999,
               count: row[12] ?? 0,
             },
             {
               label: "שנות ה-2000",
-              shortLabel: "2000s",
+              shortLabel: "2000׳",
               startYear: 2000,
               endYear: 2009,
               count: row[13] ?? 0,
             },
             {
               label: "שנות ה-2010",
-              shortLabel: "2010s",
+              shortLabel: "2010׳",
               startYear: 2010,
               endYear: 2019,
               count: row[14] ?? 0,

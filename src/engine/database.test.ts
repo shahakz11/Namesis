@@ -4,6 +4,7 @@ import {
   createNameDatabase,
   extractRecordCount,
   MAX_CUSTOM_DB_BYTES,
+  MAX_CUSTOM_DB_ROWS,
   parseCsvLine,
   parseCustomDbFile,
 } from "./database";
@@ -349,6 +350,25 @@ describe("database", () => {
       const res = parseCustomDbFile("דוד,100", "huge.csv", MAX_CUSTOM_DB_BYTES + 1);
       expect(res.error).toBeTruthy();
       expect(Object.keys(res.entries)).toHaveLength(0);
+    });
+
+    it("formats custom DB row-limit error messages with he-IL locale", () => {
+      const localeSpy = vi.spyOn(Number.prototype, "toLocaleString");
+
+      // CSV exceeding MAX_CUSTOM_DB_ROWS + 1 lines
+      const hugeCsv = "א,1\n".repeat(MAX_CUSTOM_DB_ROWS + 2);
+      const csvRes = parseCustomDbFile(hugeCsv, "huge.csv");
+      expect(csvRes.error).toContain(MAX_CUSTOM_DB_ROWS.toLocaleString("he-IL"));
+
+      // JSON array exceeding MAX_CUSTOM_DB_ROWS
+      const hugeArray = `[${Array(MAX_CUSTOM_DB_ROWS + 1)
+        .fill("0")
+        .join(",")}]`;
+      const arrRes = parseCustomDbFile(hugeArray, "huge.json");
+      expect(arrRes.error).toContain(MAX_CUSTOM_DB_ROWS.toLocaleString("he-IL"));
+
+      expect(localeSpy).toHaveBeenCalledWith("he-IL");
+      expect(localeSpy).not.toHaveBeenCalledWith("en-US");
     });
   });
 });

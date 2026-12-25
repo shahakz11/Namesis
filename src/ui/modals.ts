@@ -387,7 +387,7 @@ export function openExitConfirmModal(
         },
       },
     },
-    icon(LogOut, "w-4 h-4"),
+    icon(LogOut, "w-4 h-4 rtl:scale-x-[-1]"),
     el("span", { text: options.isHost ? "סגירת החדר" : "עזיבת החדר" }),
   );
 
