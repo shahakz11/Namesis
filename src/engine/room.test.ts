@@ -95,6 +95,59 @@ describe("room", () => {
         expect(Object.keys(sanitized.submissions[1]!)).toEqual(["p1", "p2"]);
       }
     });
+
+    it("prunes prior rounds from submissions and roundResults while preserving host history", () => {
+      const room = createRoomState("K7P2M");
+      room.round = 3;
+      room.submissions[1] = {
+        p1: { playerId: "p1", rawName: "דוד", normalizedName: "דוד", submittedAt: 10 },
+      };
+      room.submissions[2] = {
+        p1: { playerId: "p1", rawName: "תמר", normalizedName: "תמר", submittedAt: 20 },
+      };
+      room.submissions[3] = {
+        p1: { playerId: "p1", rawName: "אחיתופל", normalizedName: "אחיתופל", submittedAt: 30 },
+        p2: { playerId: "p2", rawName: "עתליה", normalizedName: "עתליה", submittedAt: 40 },
+      };
+      const sampleResult = (round: number) => [
+        {
+          playerId: "p1",
+          nickname: "שחקן 1",
+          submittedName: `שם${round}`,
+          canonicalName: `שם${round}`,
+          count: 100,
+          status: "valid" as const,
+          rank: 1,
+          basePoints: 100,
+          rarityBonus: 20,
+          points: 120,
+          rarityTier: "rare" as const,
+          rarityPct: 75,
+          source: "local_db" as const,
+        },
+      ];
+      room.roundResults[1] = sampleResult(1);
+      room.roundResults[2] = sampleResult(2);
+      room.roundResults[3] = sampleResult(3);
+
+      // Secret phase: only active round + only peer's own submission, no prior rounds
+      room.phase = "input";
+      const secretSanitized = sanitizeRoomForPeer(room, "p1");
+      expect(Object.keys(secretSanitized.submissions)).toEqual(["3"]);
+      expect(Object.keys(secretSanitized.submissions[3] ?? {})).toEqual(["p1"]);
+      expect(Object.keys(secretSanitized.roundResults)).toEqual(["3"]);
+
+      // Public phase: only active round submissions and roundResults, no prior rounds
+      room.phase = "results";
+      const publicSanitized = sanitizeRoomForPeer(room, "p1");
+      expect(Object.keys(publicSanitized.submissions)).toEqual(["3"]);
+      expect(Object.keys(publicSanitized.submissions[3] ?? {})).toEqual(["p1", "p2"]);
+      expect(Object.keys(publicSanitized.roundResults)).toEqual(["3"]);
+
+      // Host authoritative state retains full history across all rounds
+      expect(Object.keys(room.submissions)).toEqual(["1", "2", "3"]);
+      expect(Object.keys(room.roundResults)).toEqual(["1", "2", "3"]);
+    });
   });
 
   describe("disambiguateNickname", () => {

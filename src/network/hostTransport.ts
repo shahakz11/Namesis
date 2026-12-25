@@ -1001,18 +1001,27 @@ export function createHostTransport(
         }
       }
 
-      // Publish per-peer sanitized snapshots over HTTPS Relay keyed by authenticated senderId
+      // Publish a single anonymous base snapshot + active-round per-player submission map
+      // + authenticated senderId->playerId bindings over HTTPS Relay
       if (relayActive && currentCode && relayHostToken) {
-        const perSenderRooms: Record<string, SanitizedRoomState> = {};
+        const baseRoom = sanitize(room, null);
+        const isSecretPhase =
+          room.phase === "countdown" || room.phase === "input" || room.phase === "finalizing";
+        const playerCurrentSubmissions = isSecretPhase
+          ? { ...(room.submissions[room.round] ?? {}) }
+          : {};
+        const senderToPlayerId: Record<string, string> = {};
         for (const [playerId, senderId] of relayPlayerToSender.entries()) {
-          perSenderRooms[senderId] = sanitize(room, playerId);
+          senderToPlayerId[senderId] = playerId;
         }
         void postRelayJson(relayFetch, relayEndpoint, {
           action: "host_broadcast",
           code: currentCode,
           hostToken: relayHostToken,
           serverNow,
-          perSenderRooms,
+          baseRoom,
+          playerCurrentSubmissions,
+          senderToPlayerId,
         });
       }
     },

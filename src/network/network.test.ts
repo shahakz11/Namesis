@@ -1404,6 +1404,11 @@ describe("network module", () => {
         makeTestRoom({ code: "VER01", version: 5, updatedAt: now + 5000 }),
         sanitizeRoomForPeer,
       );
+      // Duplicate equal-version packet should be dropped
+      host.broadcast(
+        makeTestRoom({ code: "VER01", version: 5, updatedAt: now + 5000 }),
+        sanitizeRoomForPeer,
+      );
       // Stale older packet should be ignored
       host.broadcast(
         makeTestRoom({ code: "VER01", version: 3, updatedAt: now + 1000 }),
