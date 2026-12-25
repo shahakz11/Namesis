@@ -235,22 +235,18 @@ describe("scoring", () => {
         points: 0,
         rank: null,
         rarityBonus: 0,
-        duplicateWith: ["עידו"],
       });
       expect(byId.get("p2")).toMatchObject({
         status: "duplicate",
         points: 0,
-        duplicateWith: ["נועה"],
       });
       expect(byId.get("p3")).toMatchObject({
         status: "duplicate",
         points: 0,
-        duplicateWith: ["גיא"],
       });
       expect(byId.get("p4")).toMatchObject({
         status: "duplicate",
         points: 0,
-        duplicateWith: ["שירה"],
       });
 
       // Only p5 survived -> Rank 1 (100 pts)

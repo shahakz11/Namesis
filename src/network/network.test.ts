@@ -10,7 +10,6 @@ import {
 import {
   BROADCAST_CHANNEL_NAME,
   HOST_SESSION_STORAGE_KEY,
-  NETWORK_MODULE_READY,
   PLAYER_SESSION_STORAGE_KEY,
   buildInviteUrl,
   clearHostSession,
@@ -371,10 +370,6 @@ describe("network module", () => {
     vi.restoreAllMocks();
     localStorage.clear();
     sessionStorage.clear();
-  });
-
-  it("exports NETWORK_MODULE_READY = true", () => {
-    expect(NETWORK_MODULE_READY).toBe(true);
   });
 
   describe("HostTransport security, binding, sanitization & lifecycle", () => {

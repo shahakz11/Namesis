@@ -5,8 +5,6 @@
  * clean, focused submodules (`normalize`, `constraints`, `database`, `scoring`, `bots`, `room`).
  */
 
-export const ENGINE_MODULE_READY = true;
-
 export {
   normalizeHebrewName,
   unifyFinalLetters,

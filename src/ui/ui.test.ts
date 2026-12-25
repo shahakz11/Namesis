@@ -28,7 +28,6 @@ import {
   createPodiumScreen,
   createResultsScreen,
   createWinnerInsightsCard,
-  escapeHtml,
   mountNamesisApp,
   openExitConfirmModal,
   openHowToPlayModal,
@@ -188,12 +187,6 @@ afterEach(() => {
 });
 
 describe("UI Security & XSS Helpers", () => {
-  it("escapes all HTML special characters and attribute breakout vectors", () => {
-    expect(escapeHtml("<img src=x onerror=alert(1)>")).toBe("&lt;img src=x onerror=alert(1)&gt;");
-    expect(escapeHtml('" onmouseover="alert(1)')).toBe("&quot; onmouseover=&quot;alert(1)");
-    expect(escapeHtml("רמב\"ם & 'פלמ\"ח'")).toBe("רמב&quot;ם &amp; &#39;פלמ&quot;ח&#39;");
-  });
-
   it("blocks javascript:/file: URLs and strips hashes from invite links", () => {
     expect(sanitizeBaseUrl("javascript:alert(1)")).toBeNull();
     expect(sanitizeBaseUrl("data:text/html,<script>alert(1)</script>")).toBeNull();
@@ -334,7 +327,6 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
         points: 0,
         rarityTier: "mainstream",
         rarityPct: 8,
-        duplicateWith: ["תומר"],
         source: "local_db",
       },
     ];

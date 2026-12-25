@@ -78,7 +78,6 @@ export interface GameSettings {
   botDifficulty: BotDifficulty;
   hostPlays: boolean;
   allowCustomDb: boolean;
-  soundEnabled: boolean;
   countdownSec: number;
 }
 
@@ -90,7 +89,6 @@ export const DEFAULT_GAME_SETTINGS: Readonly<GameSettings> = Object.freeze({
   botDifficulty: "medium",
   hostPlays: false,
   allowCustomDb: true,
-  soundEnabled: true,
   countdownSec: 3,
 });
 
@@ -165,8 +163,6 @@ export interface RoundResult {
   rarityTier: RarityTier | null;
   /** 0–100 logarithmic rarity meter (higher = rarer) */
   rarityPct: number;
-  /** Nicknames of colliding players when `status === "duplicate"` */
-  duplicateWith?: string[];
   source: LookupSource;
 }
 
@@ -494,11 +490,4 @@ export function isValidHostMessage(value: unknown): value is HostToClientMessage
     default:
       return false;
   }
-}
-
-/**
- * Validates any protocol message in either direction.
- */
-export function isValidNetworkMessage(value: unknown): value is NetworkMessage {
-  return isValidClientMessage(value) || isValidHostMessage(value);
 }
