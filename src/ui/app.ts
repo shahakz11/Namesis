@@ -334,7 +334,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
 
   const screenMount = el("div", {
     id: "screen-mount",
-    className: "relative z-10 flex-1 flex flex-col",
+    className: "relative z-10 flex-1 flex flex-col safe-area-bottom",
   });
 
   root.append(auroraLayer, topNav, screenMount, toastEl, modalRoot);
