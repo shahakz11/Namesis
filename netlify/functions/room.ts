@@ -1,3 +1,4 @@
+import { randomBytes, timingSafeEqual } from "node:crypto";
 import type { Config, Context } from "@netlify/functions";
 import { getStore } from "@netlify/blobs";
 
@@ -33,7 +34,8 @@ interface StoredRoomState {
   nextOutboxSeq: number;
   inbox: InboxMessage[];
   outboxByPlayer: Record<string, OutboxMessage[]>;
-  latestRoomByPlayer: Record<string, RoomSnapshotEntry>;
+  latestRoomBySender: Record<string, RoomSnapshotEntry>;
+  clientTokensBySender: Record<string, string>;
 }
 
 interface BlobStoreLike {
@@ -112,6 +114,18 @@ function isNonEmptyString(raw: unknown, maxLen = 128): raw is string {
   return typeof raw === "string" && raw.trim().length > 0 && raw.length <= maxLen;
 }
 
+function getOwn<T>(record: Record<string, T>, key: string): T | undefined {
+  return Object.prototype.hasOwnProperty.call(record, key) ? record[key] : undefined;
+}
+
+function tokensMatch(provided: unknown, expected: string): boolean {
+  if (!isNonEmptyString(provided)) return false;
+  const providedBuf = Buffer.from(provided, "utf8");
+  const expectedBuf = Buffer.from(expected, "utf8");
+  if (providedBuf.length !== expectedBuf.length) return false;
+  return timingSafeEqual(providedBuf, expectedBuf);
+}
+
 function roomKey(code: string): string {
   return `room:${code}`;
 }
@@ -128,6 +142,12 @@ async function loadRoom(store: BlobStoreLike, code: string): Promise<StoredRoomS
     if (Date.now() - parsed.updatedAt > ROOM_TTL_MS) {
       await store.delete(roomKey(code));
       return null;
+    }
+    if (!parsed.latestRoomBySender || typeof parsed.latestRoomBySender !== "object") {
+      parsed.latestRoomBySender = {};
+    }
+    if (!parsed.clientTokensBySender || typeof parsed.clientTokensBySender !== "object") {
+      parsed.clientTokensBySender = {};
     }
     return parsed;
   } catch {
@@ -167,7 +187,7 @@ async function loadAuthorizedHostRoom(
         : jsonResponse({ ok: false, error: "ROOM_NOT_FOUND" }, 404),
     };
   }
-  if (!isNonEmptyString(hostToken) || room.hostToken !== hostToken) {
+  if (!tokensMatch(hostToken, room.hostToken)) {
     return {
       ok: false,
       response: jsonResponse({ ok: false, error: "FORBIDDEN" }, 403),
@@ -218,7 +238,7 @@ export default async function handler(req: Request, _context?: Context): Promise
 
       const existing = await loadRoom(store, code);
       if (existing) {
-        if (existing.hostToken !== hostToken) {
+        if (!tokensMatch(hostToken, existing.hostToken)) {
           return jsonResponse({ ok: false, error: "ROOM_ALREADY_EXISTS" }, 409);
         }
         // Idempotent refresh from the same hostToken without wiping active queues
@@ -233,13 +253,14 @@ export default async function handler(req: Request, _context?: Context): Promise
         nextOutboxSeq: 1,
         inbox: [],
         outboxByPlayer: {},
-        latestRoomByPlayer: {},
+        latestRoomBySender: {},
+        clientTokensBySender: {},
       };
       const created = await createRoomIfAbsent(store, code, fresh);
       if (!created) {
         // Another concurrent host_open won the create race; verify ownership
         const raced = await loadRoom(store, code);
-        if (raced && raced.hostToken === hostToken) {
+        if (raced && tokensMatch(hostToken, raced.hostToken)) {
           await saveRoom(store, code, raced);
           return jsonResponse({ ok: true });
         }
@@ -287,7 +308,7 @@ export default async function handler(req: Request, _context?: Context): Promise
       const { room } = auth;
 
       const seq = room.nextOutboxSeq++;
-      const queue = room.outboxByPlayer[targetSenderId] ?? [];
+      const queue = getOwn(room.outboxByPlayer, targetSenderId) ?? [];
       queue.push({ seq, payload });
       if (queue.length > MAX_OUTBOX_PER_SENDER) {
         queue.splice(0, queue.length - MAX_OUTBOX_PER_SENDER);
@@ -304,20 +325,23 @@ export default async function handler(req: Request, _context?: Context): Promise
         typeof body["serverNow"] === "number" && Number.isFinite(body["serverNow"])
           ? body["serverNow"]
           : Date.now();
-      const perPlayerRooms = body["perPlayerRooms"];
+      const perSenderRooms = body["perSenderRooms"];
 
       const auth = await loadAuthorizedHostRoom(store, code, hostToken);
       if (!auth.ok) return auth.response;
       const { room } = auth;
 
-      if (perPlayerRooms && typeof perPlayerRooms === "object" && !Array.isArray(perPlayerRooms)) {
+      if (perSenderRooms && typeof perSenderRooms === "object" && !Array.isArray(perSenderRooms)) {
         const nextMap: Record<string, RoomSnapshotEntry> = {};
-        for (const [playerId, sanitized] of Object.entries(
-          perPlayerRooms as Record<string, unknown>,
+        for (const [senderId, sanitized] of Object.entries(
+          perSenderRooms as Record<string, unknown>,
         )) {
-          nextMap[playerId] = { room: sanitized, serverNow };
+          if (senderId === "__proto__" || senderId === "constructor" || senderId === "prototype") {
+            continue;
+          }
+          nextMap[senderId] = { room: sanitized, serverNow };
         }
-        room.latestRoomByPlayer = nextMap;
+        room.latestRoomBySender = nextMap;
       }
 
       await saveRoom(store, code, room);
@@ -336,6 +360,7 @@ export default async function handler(req: Request, _context?: Context): Promise
 
     case "client_send": {
       const senderId = body["senderId"];
+      const clientToken = body["clientToken"];
       const payload = body["payload"];
 
       if (!isNonEmptyString(senderId) || payload === undefined) {
@@ -347,6 +372,15 @@ export default async function handler(req: Request, _context?: Context): Promise
         return jsonResponse({ ok: false, error: "ROOM_NOT_FOUND" }, 404);
       }
 
+      const existingToken = getOwn(room.clientTokensBySender, senderId);
+      let issuedToken: string | undefined;
+      if (existingToken === undefined) {
+        issuedToken = randomBytes(32).toString("hex");
+        room.clientTokensBySender[senderId] = issuedToken;
+      } else if (!tokensMatch(clientToken, existingToken)) {
+        return jsonResponse({ ok: false, error: "FORBIDDEN" }, 403);
+      }
+
       const seq = room.nextInboxSeq++;
       room.inbox.push({ seq, senderId, payload });
       if (room.inbox.length > MAX_INBOX_SIZE) {
@@ -354,12 +388,14 @@ export default async function handler(req: Request, _context?: Context): Promise
       }
       await saveRoom(store, code, room);
 
-      return jsonResponse({ ok: true, seq });
+      return jsonResponse(
+        issuedToken !== undefined ? { ok: true, seq, clientToken: issuedToken } : { ok: true, seq },
+      );
     }
 
     case "client_poll": {
       const senderId = body["senderId"];
-      const playerId = isNonEmptyString(body["playerId"]) ? body["playerId"] : null;
+      const clientToken = body["clientToken"];
       const afterSeq =
         typeof body["afterSeq"] === "number" && Number.isFinite(body["afterSeq"])
           ? body["afterSeq"]
@@ -374,7 +410,12 @@ export default async function handler(req: Request, _context?: Context): Promise
         return jsonResponse({ ok: false, error: "ROOM_NOT_FOUND" }, 404);
       }
 
-      const outbox = room.outboxByPlayer[senderId] ?? [];
+      const expectedToken = getOwn(room.clientTokensBySender, senderId);
+      if (!expectedToken || !tokensMatch(clientToken, expectedToken)) {
+        return jsonResponse({ ok: false, error: "FORBIDDEN" }, 403);
+      }
+
+      const outbox = getOwn(room.outboxByPlayer, senderId) ?? [];
       const messages = outbox.filter((m) => m.seq > afterSeq);
 
       if (afterSeq > 0 && outbox.some((m) => m.seq <= afterSeq)) {
@@ -382,7 +423,7 @@ export default async function handler(req: Request, _context?: Context): Promise
         await saveRoom(store, code, room);
       }
 
-      const roomSync = playerId ? (room.latestRoomByPlayer[playerId] ?? null) : null;
+      const roomSync = getOwn(room.latestRoomBySender, senderId) ?? null;
 
       return jsonResponse({
         ok: true,
