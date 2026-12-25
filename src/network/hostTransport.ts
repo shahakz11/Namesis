@@ -20,6 +20,7 @@ import type {
   SanitizedRoomState,
 } from "@/types";
 import {
+  generateRoomCode,
   isValidClientMessage,
   isValidReconnectToken,
   isValidRoomCode,
@@ -27,33 +28,33 @@ import {
 } from "@/types";
 import {
   BROADCAST_CHANNEL_NAME,
+  type BroadcastChannelFactory,
+  type BroadcastChannelLike,
+  type BroadcastEnvelope,
+  createDefaultPeer,
+  createUniqueSenderId,
+  type DataConnectionLike,
   DEFAULT_HOST_RECONNECT_BASE_DELAY_MS,
   DEFAULT_KICK_CLOSE_DELAY_MS,
   DEFAULT_RELAY_CLIENT_TIMEOUT_MS,
   DEFAULT_RELAY_LIVENESS_SWEEP_INTERVAL_MS,
   DEFAULT_RELAY_MAX_CONSECUTIVE_ERRORS,
-  DEFAULT_RELAY_POLL_INTERVAL_MS,
   DEFAULT_RELAY_RECONNECTING_ERRORS,
+  type FetchLike,
+  isValidBroadcastEnvelope,
   MAX_HOST_RECONNECT_ATTEMPTS,
   MAX_UNAVAILABLE_ID_RETRIES,
-  RELAY_API_ENDPOINT,
-  createDefaultBroadcastChannel,
-  createDefaultFetch,
-  createDefaultPeer,
-  createUniqueSenderId,
-  generateFallbackRoomCode,
-  isValidBroadcastEnvelope,
-  peerIdForRoom,
-  postRelayJson,
-  type BroadcastChannelFactory,
-  type BroadcastChannelLike,
-  type BroadcastEnvelope,
-  type DataConnectionLike,
-  type FetchLike,
   type PeerErrorLike,
   type PeerFactory,
   type PeerLike,
+  peerIdForRoom,
+  postRelayJson,
 } from "./protocol";
+import {
+  createRelayPollController,
+  resolveTransportOptions,
+  teardownBroadcastChannel,
+} from "./transportHelpers";
 
 export type RoomSanitizer = (room: RoomState, peerPlayerId: string | null) => SanitizedRoomState;
 
@@ -146,11 +147,13 @@ export function createHostTransport(
   callbacks: HostTransportCallbacks,
   options: HostTransportOptions = {},
 ): HostTransport {
-  const customPeerFactory = options.peerFactory;
-  const broadcastChannelFactory = options.broadcastChannelFactory ?? createDefaultBroadcastChannel;
-  const relayFetch = options.relayFetch !== undefined ? options.relayFetch : createDefaultFetch();
-  const relayEndpoint = options.relayEndpoint ?? RELAY_API_ENDPOINT;
-  const relayPollIntervalMs = options.relayPollIntervalMs ?? DEFAULT_RELAY_POLL_INTERVAL_MS;
+  const {
+    peerFactory: customPeerFactory,
+    broadcastChannelFactory,
+    relayFetch,
+    relayEndpoint,
+    relayPollIntervalMs,
+  } = resolveTransportOptions(options);
   const relayClientTimeoutMs = options.relayClientTimeoutMs ?? DEFAULT_RELAY_CLIENT_TIMEOUT_MS;
   const relayLivenessSweepIntervalMs =
     options.relayLivenessSweepIntervalMs ??
@@ -162,7 +165,7 @@ export function createHostTransport(
     options.relayReconnectingErrors ?? DEFAULT_RELAY_RECONNECTING_ERRORS;
   const relayMaxConsecutiveErrors =
     options.relayMaxConsecutiveErrors ?? DEFAULT_RELAY_MAX_CONSECUTIVE_ERRORS;
-  const generateCode = options.generateRoomCode ?? generateFallbackRoomCode;
+  const generateCode = options.generateRoomCode ?? generateRoomCode;
   const maxUnavailableIdRetries = options.maxUnavailableIdRetries ?? MAX_UNAVAILABLE_ID_RETRIES;
   const maxHostReconnectAttempts = options.maxHostReconnectAttempts ?? MAX_HOST_RECONNECT_ATTEMPTS;
   const hostReconnectBaseDelayMs =
@@ -198,9 +201,8 @@ export function createHostTransport(
   let isResumeMode = false;
   let relayHostToken = "";
   let relayLastInboxSeq = 0;
-  let relayPollTimer: ReturnType<typeof setInterval> | null = null;
+  const relayPoll = createRelayPollController();
   let relayLivenessTimer: ReturnType<typeof setInterval> | null = null;
-  let relayPollInFlight = false;
   let relayConsecutiveErrors = 0;
   let relayPendingAckIds: string[] = [];
   const relaySeenMessageIds = new Set<string>();
@@ -397,12 +399,8 @@ export function createHostTransport(
   }
 
   function stopRelayPolling(): void {
-    if (relayPollTimer !== null) {
-      clearInterval(relayPollTimer);
-      relayPollTimer = null;
-    }
+    relayPoll.stop();
     stopRelayLivenessSweeper();
-    relayPollInFlight = false;
   }
 
   function processRelayInboxMessages(
@@ -516,70 +514,69 @@ export function createHostTransport(
     }
   }
   async function pollRelayInbox(): Promise<void> {
-    if (disposed || !relayActive || relayPollInFlight || !currentCode || !relayHostToken) {
+    if (disposed || !relayActive || relayPoll.isInFlight || !currentCode || !relayHostToken) {
       return;
     }
-    relayPollInFlight = true;
     const pollCode = currentCode;
     const pollToken = relayHostToken;
     const ackBatch = relayPendingAckIds.slice();
-    try {
-      const res = await postRelayJson(relayFetch, relayEndpoint, {
-        action: "host_poll",
-        code: pollCode,
-        hostToken: pollToken,
-        afterSeq: relayLastInboxSeq,
-        ackIds: ackBatch.length > 0 ? ackBatch : undefined,
-      });
-      if (disposed || pollCode !== currentCode || pollToken !== relayHostToken || !relayActive) {
-        return;
-      }
-      if (!res) {
-        handleRelayPollFailure();
-        return;
-      }
-      if (res.status === 403 || res.status === 404) {
-        handleRelayPollFailure(res.status);
-        return;
-      }
-      if (!res.ok) {
-        handleRelayPollFailure();
-        return;
-      }
-      const data = (await res.json()) as {
-        ok?: boolean;
-        messages?: Array<{ id?: string; seq: number; senderId: string; payload: unknown }>;
-        presence?: Record<string, number>;
-      };
-      if (disposed || pollCode !== currentCode || pollToken !== relayHostToken || !relayActive) {
-        return;
-      }
-      if (!data?.ok || !Array.isArray(data.messages)) {
-        handleRelayPollFailure();
-        return;
-      }
+    await relayPoll.run(async () => {
+      try {
+        const res = await postRelayJson(relayFetch, relayEndpoint, {
+          action: "host_poll",
+          code: pollCode,
+          hostToken: pollToken,
+          afterSeq: relayLastInboxSeq,
+          ackIds: ackBatch.length > 0 ? ackBatch : undefined,
+        });
+        if (disposed || pollCode !== currentCode || pollToken !== relayHostToken || !relayActive) {
+          return;
+        }
+        if (!res) {
+          handleRelayPollFailure();
+          return;
+        }
+        if (res.status === 403 || res.status === 404) {
+          handleRelayPollFailure(res.status);
+          return;
+        }
+        if (!res.ok) {
+          handleRelayPollFailure();
+          return;
+        }
+        const data = (await res.json()) as {
+          ok?: boolean;
+          messages?: Array<{ id?: string; seq: number; senderId: string; payload: unknown }>;
+          presence?: Record<string, number>;
+        };
+        if (disposed || pollCode !== currentCode || pollToken !== relayHostToken || !relayActive) {
+          return;
+        }
+        if (!data?.ok || !Array.isArray(data.messages)) {
+          handleRelayPollFailure();
+          return;
+        }
 
-      if (ackBatch.length > 0) {
-        const ackedSet = new Set(ackBatch);
-        relayPendingAckIds = relayPendingAckIds.filter((id) => !ackedSet.has(id));
-      }
+        if (ackBatch.length > 0) {
+          const ackedSet = new Set(ackBatch);
+          relayPendingAckIds = relayPendingAckIds.filter((id) => !ackedSet.has(id));
+        }
 
-      relayConsecutiveErrors = 0;
-      if (currentStatus !== "ready") {
-        setStatus("ready");
-      }
+        relayConsecutiveErrors = 0;
+        if (currentStatus !== "ready") {
+          setStatus("ready");
+        }
 
-      const now = Date.now();
-      processRelayInboxMessages(data.messages, now);
-      processRelayPresence(data.presence, now);
-      sweepExpiredRelaySenders();
-    } catch {
-      if (!disposed && pollCode === currentCode && pollToken === relayHostToken && relayActive) {
-        handleRelayPollFailure();
+        const now = Date.now();
+        processRelayInboxMessages(data.messages, now);
+        processRelayPresence(data.presence, now);
+        sweepExpiredRelaySenders();
+      } catch {
+        if (!disposed && pollCode === currentCode && pollToken === relayHostToken && relayActive) {
+          handleRelayPollFailure();
+        }
       }
-    } finally {
-      relayPollInFlight = false;
-    }
+    });
   }
 
   function rotateRoomCodeOnCollision(): boolean {
@@ -590,7 +587,7 @@ export function createHostTransport(
     const previousCode = currentCode;
     let nextCode = sanitizeRoomCode(generateCode());
     if (!isValidRoomCode(nextCode) || nextCode === previousCode) {
-      nextCode = generateFallbackRoomCode();
+      nextCode = generateRoomCode();
     }
     currentCode = nextCode;
     callbacks.onRoomCodeChanged?.(currentCode);
@@ -635,11 +632,7 @@ export function createHostTransport(
         processRelayPresence(initialPresence, now);
       }
       publishLatestRoomToRelay();
-      if (relayPollIntervalMs > 0) {
-        relayPollTimer = setInterval(() => {
-          void pollRelayInbox();
-        }, relayPollIntervalMs);
-      }
+      relayPoll.start(pollRelayInbox, relayPollIntervalMs, false);
       startRelayLivenessSweeper();
     };
 
@@ -1101,25 +1094,16 @@ export function createHostTransport(
     broadcastChannel = null;
     if (!channel) return;
 
-    if (notifyClosed && currentCode) {
-      const closedEnv: BroadcastEnvelope = {
-        channel: BROADCAST_CHANNEL_NAME,
-        roomCode: currentCode,
-        direction: "host_closed",
-      };
-      try {
-        channel.postMessage(closedEnv);
-      } catch {
-        // Ignore
-      }
-    }
+    const closeEnvelope: BroadcastEnvelope | undefined =
+      notifyClosed && currentCode
+        ? {
+            channel: BROADCAST_CHANNEL_NAME,
+            roomCode: currentCode,
+            direction: "host_closed",
+          }
+        : undefined;
 
-    channel.onmessage = null;
-    try {
-      channel.close();
-    } catch {
-      // Ignore
-    }
+    teardownBroadcastChannel(channel, closeEnvelope);
   }
 
   function destroyActivePeer(): void {
@@ -1187,10 +1171,7 @@ export function createHostTransport(
       if (hostReconnectAttempts === 1) {
         attemptReconnect();
       } else {
-        const delay = Math.min(
-          10_000,
-          hostReconnectBaseDelayMs * Math.pow(2, hostReconnectAttempts - 2),
-        );
+        const delay = Math.min(10_000, hostReconnectBaseDelayMs * 2 ** (hostReconnectAttempts - 2));
         scheduleTimer(attemptReconnect, delay);
       }
     };
@@ -1358,7 +1339,7 @@ export function createHostTransport(
       if (isValidRoomCode(sanitized)) {
         currentCode = sanitized;
       } else {
-        currentCode = generateFallbackRoomCode();
+        currentCode = generateRoomCode();
         callbacks.onRoomCodeChanged?.(currentCode);
       }
 
