@@ -8,7 +8,7 @@
  * - Patchable joining/error state without ever wiping `#inp-room` or `#inp-nick`!
  */
 
-import { Bot, Crown, Loader2, LogIn, RotateCcw, Sparkles, Users, X } from "lucide";
+import { Bot, Crown, LoaderCircle, LogIn, RotateCcw, Sparkles, Users, X } from "lucide";
 import { NAMES_DB_COUNT } from "@/data/namesDb";
 import { type RoundPhase, sanitizeRoomCode } from "@/types";
 import { el, formatNumber, icon, setFieldError } from "../dom";
@@ -194,7 +194,7 @@ export function createHomeScreen(
   const joinBtnSpinner = el(
     "span",
     { className: "inline-flex", attrs: { hidden: true } },
-    icon(Loader2, "w-5 h-5 animate-spin"),
+    icon(LoaderCircle, "w-5 h-5 animate-spin"),
   );
 
   const joinBtn = el(

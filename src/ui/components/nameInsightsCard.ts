@@ -11,7 +11,7 @@
  *   built 100% with `document.createElementNS` (ZERO raw `innerHTML` XSS!), silently omitted when no decade data exists
  */
 
-import { BarChart3, Sparkles, TrendingUp, Trophy, Users } from "lucide";
+import { ChartColumn, Sparkles, TrendingUp, Trophy, Users } from "lucide";
 import {
   loadNameInsights,
   type NameInsights,
@@ -564,7 +564,7 @@ export function createWinnerInsightsCard(
         {
           className: "inline-flex items-center gap-1 text-[11px] font-bold text-indigo-200/90",
         },
-        icon(BarChart3, "w-3 h-3 text-indigo-300 shrink-0"),
+        icon(ChartColumn, "w-3 h-3 text-indigo-300 shrink-0"),
         el("span", { text: "נתוני הלמ״ס הרשמיים" }),
       ),
     ),

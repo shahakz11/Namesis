@@ -10,7 +10,7 @@
  * and focus restoration on close.
  */
 
-import { AlertTriangle, HelpCircle, Loader2, LogOut, QrCode, Sparkles, X } from "lucide";
+import { CircleHelp, LoaderCircle, LogOut, QrCode, Sparkles, TriangleAlert, X } from "lucide";
 import { createInvitePanel } from "./components/invitePanel";
 import { el, icon } from "./dom";
 
@@ -429,7 +429,7 @@ export function openHowToPlayModal(container: HTMLElement, onClose?: () => void)
         className:
           "w-9 h-9 rounded-xl bg-amber-400/20 text-amber-300 flex items-center justify-center shrink-0",
       },
-      icon(HelpCircle, "w-5 h-5"),
+      icon(CircleHelp, "w-5 h-5"),
     ),
     body,
     footer: el("div", { className: "pt-2" }, okBtn),
@@ -495,7 +495,7 @@ export function openExitConfirmModal(
         className:
           "w-9 h-9 rounded-xl bg-rose-500/20 text-rose-300 flex items-center justify-center shrink-0",
       },
-      icon(AlertTriangle, "w-5 h-5"),
+      icon(TriangleAlert, "w-5 h-5"),
     ),
     body,
     footer: el(
@@ -588,7 +588,7 @@ export function createHostReconnectingOverlay(
       className:
         "w-14 h-14 mx-auto rounded-2xl bg-amber-400/20 border border-amber-400/40 text-amber-300 flex items-center justify-center",
     },
-    icon(Loader2, "w-7 h-7 animate-spin"),
+    icon(LoaderCircle, "w-7 h-7 animate-spin"),
   );
 
   const description = el("p", {

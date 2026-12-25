@@ -8,7 +8,7 @@
  *   host early-finish enablement, and `finalizing` overlay patch strictly in-place.
  */
 
-import { Check, Clock, Loader2, Lock, Send, SkipForward, Sparkles, X } from "lucide";
+import { Check, Clock, LoaderCircle, Lock, Send, SkipForward, Sparkles, X } from "lucide";
 import { getConstraintById, validateLiveInput } from "@/engine";
 import type { AppRole, Player, RoomState } from "@/types";
 import { el, icon, setFieldError } from "../dom";
@@ -388,7 +388,7 @@ export function createInputScreen(
         "w-full rounded-2xl border border-amber-400/45 bg-amber-500/15 px-4 py-3 text-sm font-bold text-amber-200 flex items-center justify-center gap-2.5",
       attrs: { role: "status", "aria-live": "polite", hidden: true },
     },
-    icon(Loader2, "w-4 h-4 animate-spin text-amber-300"),
+    icon(LoaderCircle, "w-4 h-4 animate-spin text-amber-300"),
     el("span", { text: "בודק שמות במאגר הלמ״ס ומחשב נקודות..." }),
   );
 
