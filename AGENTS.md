@@ -4,7 +4,8 @@ Instructions for coding agents and contributors working on **Namesis**.
 
 ## Runtime & Environment
 
-- **Node.js 22** (aligned with CI in `.github/workflows/ci.yml` and `@types/node` `^22.15.0` in `package.json`).
+- **Node.js 22 LTS** (`>=22.12.0`), matching `.nvmrc`, `package.json` (`engines.node`), `netlify.toml` (`NODE_VERSION = "22"`), `.github/workflows/ci.yml`, and `@types/node` `^22.15.0` in `package.json`.
+- Installed Netlify packages (`@netlify/functions` and `@netlify/blobs`) require Node.js `>=22.12.0`.
 
 ## Local Verification (CI Parity)
 
@@ -19,6 +20,7 @@ npm run build
 
 Command details:
 
+- `npm ci` — installs dependencies from `package-lock.json`.
 - `npm run typecheck` — runs `tsc --noEmit` against the root `tsconfig.json`.
 - `npm test` — runs the Vitest unit test suite (`vitest run`).
 - `npm run build` — runs `tsc --noEmit && vite build` (also used by Netlify deployments in `netlify.toml`).

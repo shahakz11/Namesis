@@ -357,6 +357,21 @@ export function createHostTransport(
     }
   }
 
+  function rotateRoomCodeOnCollision(): boolean {
+    if (unavailableIdRetries >= maxUnavailableIdRetries) {
+      return false;
+    }
+    unavailableIdRetries += 1;
+    const previousCode = currentCode;
+    let nextCode = sanitizeRoomCode(generateCode());
+    if (!isValidRoomCode(nextCode) || nextCode === previousCode) {
+      nextCode = generateFallbackRoomCode();
+    }
+    currentCode = nextCode;
+    callbacks.onRoomCodeChanged?.(currentCode);
+    return true;
+  }
+
   function openRelayRoom(): void {
     stopRelayPolling();
     relayActive = false;
@@ -375,7 +390,20 @@ export function createHostTransport(
         code: targetCode,
         hostToken: token,
       });
-      if (!res || !res.ok || disposed || currentCode !== targetCode || relayHostToken !== token) {
+      if (!res || disposed || currentCode !== targetCode || relayHostToken !== token) {
+        return;
+      }
+      if (res.status === 409) {
+        if (rotateRoomCodeOnCollision()) {
+          openRelayRoom();
+          initPeerForCurrentCode();
+        } else {
+          destroyActivePeer();
+          setStatus("error");
+        }
+        return;
+      }
+      if (!res.ok) {
         return;
       }
       try {
@@ -386,6 +414,7 @@ export function createHostTransport(
       }
       if (disposed || currentCode !== targetCode || relayHostToken !== token) return;
 
+      unavailableIdRetries = 0;
       relayActive = true;
       setStatus("ready");
 
@@ -891,15 +920,7 @@ export function createHostTransport(
 
       if (errType === "unavailable-id") {
         if (relayActive) return;
-        if (unavailableIdRetries < maxUnavailableIdRetries) {
-          unavailableIdRetries += 1;
-          const previousCode = currentCode;
-          let nextCode = sanitizeRoomCode(generateCode());
-          if (!isValidRoomCode(nextCode) || nextCode === previousCode) {
-            nextCode = generateFallbackRoomCode();
-          }
-          currentCode = nextCode;
-          callbacks.onRoomCodeChanged?.(currentCode);
+        if (rotateRoomCodeOnCollision()) {
           initPeerForCurrentCode();
           return;
         }
