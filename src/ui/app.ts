@@ -43,11 +43,13 @@ import {
   saveHostSession,
   savePlayerSession,
   saveSoloNickname,
+  type ClientReconnectState,
   type ClientTransport,
   type HostTransport,
   type SavedHostSession,
 } from "@/network";
 import {
+  MAX_PLAYERS_PER_ROOM,
   isValidRoomCode,
   sanitizeRoomCode,
   type AppRole,
@@ -66,6 +68,7 @@ import {
   openExitConfirmModal,
   openHowToPlayModal,
   openRoomInviteModal,
+  type HostReconnectOverlayHandle,
   type ModalHandle,
 } from "./modals";
 import { createCountdownScreen, type CountdownView } from "./screens/countdown";
@@ -168,7 +171,9 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   let joinTimeoutHandle: number | null = null;
   let toastTimeoutHandle: number | null = null;
   let activeModal: ModalHandle | null = null;
-  let reconnectOverlay: ModalHandle | null = null;
+  let reconnectOverlay: HostReconnectOverlayHandle | null = null;
+  let pendingPlayerSubmitRound: number | null = null;
+  let submittedSoundRound = -1;
   let mountedView: MountedView | null = null;
   let disposed = false;
 
@@ -429,17 +434,54 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     }
   };
 
-  const setReconnectOverlayVisible = (visible: boolean): void => {
+  const setReconnectOverlayVisible = (visible: boolean, state?: ClientReconnectState): void => {
     hostDisconnected = visible;
-    if (visible && !reconnectOverlay) {
-      reconnectOverlay = createHostReconnectingOverlay(modalRoot, () => {
-        leaveToHome();
-      });
-    } else if (!visible && reconnectOverlay) {
+    if (visible) {
+      const overlayState =
+        state && state.state !== "idle"
+          ? {
+              status: state.state,
+              attempt: state.attempt,
+              maxAttempts: state.maxAttempts,
+              reason: state.reason,
+            }
+          : {
+              status: "offline" as const,
+              reason: "connection_lost" as const,
+            };
+
+      if (!reconnectOverlay) {
+        reconnectOverlay = createHostReconnectingOverlay(modalRoot, {
+          onReturnHome: () => {
+            leaveToHome();
+          },
+          onRetry: () => {
+            clientTransport?.reconnect();
+          },
+          initialState: overlayState,
+        });
+      } else {
+        reconnectOverlay.update(overlayState);
+      }
+    } else if (reconnectOverlay) {
       const handle = reconnectOverlay;
       reconnectOverlay = null;
       handle.close();
     }
+  };
+
+  const syncReconnectOverlay = (state: ClientReconnectState): void => {
+    if (screen !== "room" || role !== "player") {
+      if (state.state === "idle") {
+        setReconnectOverlayVisible(false);
+      }
+      return;
+    }
+    if (state.state === "idle") {
+      setReconnectOverlayVisible(false);
+      return;
+    }
+    setReconnectOverlayVisible(true, state);
   };
 
   const unmountCurrentView = (): void => {
@@ -1036,9 +1078,14 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   const addBotsToRoom = (count: number): void => {
     if (!room || role !== "host") return;
     let added = 0;
+    let hitRoomCap = false;
     for (let i = 0; i < count; i += 1) {
       const botCount = Object.values(room.players).filter((p) => p.isBot).length;
       if (botCount >= 6) break;
+      if (Object.keys(room.players).length >= MAX_PLAYERS_PER_ROOM) {
+        hitRoomCap = true;
+        break;
+      }
       const bot = createBotPlayer(room.players, room.settings.botDifficulty, false);
       if (!bot) break;
       room.players[bot.id] = bot;
@@ -1048,6 +1095,8 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       playCue("join");
       broadcastHostRoom();
       mountedView?.lobby?.patch(room, peerStatus);
+    } else if (hitRoomCap) {
+      showToast(`החדר מלא (מקסימום ${MAX_PLAYERS_PER_ROOM} שחקנים)`);
     } else {
       showToast("הגעתם למקסימום הבוטים בחדר (6)");
     }
@@ -1127,6 +1176,13 @@ export function mountNamesisApp(root: HTMLElement): () => void {
             accepted: true,
             assignedNickname: existing.nickname,
             room: sanitizeRoomForPeer(room, playerId),
+          };
+        }
+
+        if (Object.keys(room.players).length >= MAX_PLAYERS_PER_ROOM) {
+          return {
+            accepted: false,
+            reason: `החדר מלא (מקסימום ${MAX_PLAYERS_PER_ROOM} שחקנים)`,
           };
         }
 
@@ -1210,6 +1266,8 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     isSoloSession = options.soloMode;
     peerStatus = options.soloMode ? "offline" : "connecting";
     hostDisconnected = false;
+    pendingPlayerSubmitRound = null;
+    submittedSoundRound = -1;
     previousRanks = new Map();
 
     if (options.soloMode) {
@@ -1255,6 +1313,8 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     isSoloSession = false;
     peerStatus = "connecting";
     hostDisconnected = false;
+    pendingPlayerSubmitRound = null;
+    submittedSoundRound = -1;
     hostNickname = saved.hostNickname || "מארח";
     if (restoredRoom.settings.hostPlays) {
       const defaultHostId = hostPlayerIdFor(restoredRoom.code);
@@ -1400,10 +1460,23 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         peerStatus = status;
         if (status === "ready") {
           setReconnectOverlayVisible(false);
+        } else if (status === "reconnecting" && screen === "room") {
+          syncReconnectOverlay(
+            clientTransport?.reconnectState ?? {
+              state: "reconnecting",
+              attempt: 1,
+              maxAttempts: 3,
+              reason: null,
+            },
+          );
         }
         if (room && room.phase === "lobby") {
           mountedView?.lobby?.patch(room, peerStatus);
         }
+      },
+      onReconnectStateChange: (state) => {
+        if (disposed) return;
+        syncReconnectOverlay(state);
       },
       onJoinAck: (ack) => {
         if (disposed) return;
@@ -1470,7 +1543,17 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       onHostDisconnected: () => {
         if (disposed) return;
         if (screen === "room") {
-          setReconnectOverlayVisible(true);
+          const transportState = clientTransport?.reconnectState;
+          syncReconnectOverlay(
+            transportState && transportState.state === "offline"
+              ? transportState
+              : {
+                  state: "offline",
+                  attempt: transportState?.attempt ?? 0,
+                  maxAttempts: transportState?.maxAttempts ?? 3,
+                  reason: transportState?.reason ?? "connection_lost",
+                },
+          );
         }
       },
     });
@@ -1517,6 +1600,20 @@ export function mountNamesisApp(root: HTMLElement): () => void {
 
     room = incoming;
     screen = "room";
+
+    if (
+      role === "player" &&
+      localPlayerId &&
+      pendingPlayerSubmitRound === incoming.round &&
+      (incoming.submittedPlayerIds.includes(localPlayerId) ||
+        Boolean(incoming.submissions[incoming.round]?.[localPlayerId]))
+    ) {
+      pendingPlayerSubmitRound = null;
+      if (submittedSoundRound !== incoming.round) {
+        submittedSoundRound = incoming.round;
+        playCue("submit");
+      }
+    }
 
     const phaseChanged = prevPhase !== incoming.phase || prevRound !== incoming.round;
 
@@ -1812,13 +1909,32 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     if (effectivePhase === "input") {
       const inputView = createInputScreen(room, role, localPlayerId, {
         onSubmitGuess: (guess) => {
-          if (!room) return;
+          if (!room) return false;
+          const targetRound = room.round;
           if (role === "host" && localPlayerId) {
-            recordHostSubmission(localPlayerId, room.round, guess);
-          } else if (role === "player" && clientTransport) {
-            playCue("submit");
-            clientTransport.submitGuess(room.round, guess);
+            recordHostSubmission(localPlayerId, targetRound, guess);
+            return true;
           }
+          if (role === "player" && clientTransport) {
+            pendingPlayerSubmitRound = targetRound;
+            return clientTransport.submitGuess(targetRound, guess).then((delivered) => {
+              if (pendingPlayerSubmitRound === targetRound) {
+                pendingPlayerSubmitRound = null;
+              }
+              if (
+                delivered &&
+                !disposed &&
+                room &&
+                room.round === targetRound &&
+                submittedSoundRound !== targetRound
+              ) {
+                submittedSoundRound = targetRound;
+                playCue("submit");
+              }
+              return delivered;
+            });
+          }
+          return false;
         },
         onFinishRoundEarly: () => {
           flushPendingBotGuesses();
