@@ -14,7 +14,7 @@ import type { AppRole, Player, RoomState } from "@/types";
 import { el, icon, setFieldError } from "../dom";
 
 export interface InputCallbacks {
-  onSubmitGuess: (guess: string) => void;
+  onSubmitGuess: (guess: string) => boolean | Promise<boolean> | void;
   onFinishRoundEarly: () => void;
   onKickPlayer: (playerId: string) => void;
 }
@@ -24,7 +24,10 @@ export interface InputView {
   updateTimer: (remainingMs: number, totalMs: number) => void;
   patchRoom: (room: RoomState) => void;
   focusInput: () => void;
+  dispose?: () => void;
 }
+
+const GUESS_SEND_TIMEOUT_MS = 8_000;
 
 export function createInputScreen(
   initialRoom: RoomState,
@@ -41,12 +44,22 @@ export function createInputScreen(
   let hasSubmittedLocally = Boolean(
     localPlayerId && initialRoom.submissions[initialRoom.round]?.[localPlayerId],
   );
+  let submitState: "idle" | "sending" | "locked" = hasSubmittedLocally ? "locked" : "idle";
+  let pendingSubmitToken = 0;
+  let sendTimeoutHandle: ReturnType<typeof setTimeout> | null = null;
   let submittedGuessText =
     (localPlayerId && initialRoom.submissions[initialRoom.round]?.[localPlayerId]?.rawName) || "";
   let isEditingSubmitted = false;
   let currentPhase: RoomState["phase"] = initialRoom.phase;
   let latestRemainingMs = Math.max(0, initialRoom.roundRemainingMs);
   let latestSubmittedCountHintText = "ממתינים לשאר השחקנים...";
+
+  const clearSendTimeout = (): void => {
+    if (sendTimeoutHandle !== null) {
+      clearTimeout(sendTimeoutHandle);
+      sendTimeoutHandle = null;
+    }
+  };
 
   // Top Timer Bar & Pill (updated in-place without touching input!)
   const timerSecondsEl = el("span", {
@@ -140,7 +153,7 @@ export function createInputScreen(
     }),
   );
 
-  // Guess Card Slot (only swaps on explicit submit / edit toggle; NEVER touched on sync/timer ticks!)
+  // Guess Card Slot (only swaps on explicit confirmed submit / edit toggle; NEVER touched on sync/timer ticks!)
   const guessCardSlot = el("div", { id: "guess-card-slot", className: "w-full" });
   let guessInput: HTMLInputElement | null = null;
   let submitBtn: HTMLButtonElement | null = null;
@@ -180,7 +193,7 @@ export function createInputScreen(
       attrs: { role: "alert", "aria-live": "assertive", hidden: true },
     });
 
-    submitBtn = el(
+    const localSubmitBtn = el(
       "button",
       {
         id: "btn-submit-guess",
@@ -191,6 +204,32 @@ export function createInputScreen(
       icon(Send, "w-5 h-5 rtl:scale-x-[-1]"),
       el("span", { text: isEditingSubmitted ? "עדכן שם!" : "שלח שם!" }),
     );
+    submitBtn = localSubmitBtn;
+
+    const setSendingVisualState = (sending: boolean): void => {
+      if (sending) {
+        localSubmitBtn.disabled = true;
+        localSubmitBtn.setAttribute("aria-busy", "true");
+        localSubmitBtn.replaceChildren(
+          icon(Loader2, "w-5 h-5 animate-spin"),
+          el("span", { text: "שולח..." }),
+        );
+        if (guessInput) {
+          guessInput.disabled = true;
+        }
+      } else {
+        const locked = !canEditSubmitted();
+        localSubmitBtn.disabled = locked;
+        localSubmitBtn.removeAttribute("aria-busy");
+        localSubmitBtn.replaceChildren(
+          icon(Send, "w-5 h-5 rtl:scale-x-[-1]"),
+          el("span", { text: isEditingSubmitted ? "עדכן שם!" : "שלח שם!" }),
+        );
+        if (guessInput) {
+          guessInput.disabled = locked;
+        }
+      }
+    };
 
     guessInput = el("input", {
       id: "inp-guess",
@@ -263,6 +302,14 @@ export function createInputScreen(
       guessInput?.focus();
     };
 
+    const handleSendFailure = (msg: string): void => {
+      clearSendTimeout();
+      if (submitState === "locked") return;
+      submitState = "idle";
+      setSendingVisualState(false);
+      showSubmitError(msg);
+    };
+
     const form = el(
       "form",
       {
@@ -271,7 +318,7 @@ export function createInputScreen(
         on: {
           submit: (ev) => {
             ev.preventDefault();
-            if (!guessInput || !canEditSubmitted()) return;
+            if (!guessInput || !canEditSubmitted() || submitState !== "idle") return;
             if (hasSubmittedLocally && !isEditingSubmitted) return;
             const raw = guessInput.value.trim();
             const result = validateLiveInput(raw, initialRoom.constraint);
@@ -283,11 +330,53 @@ export function createInputScreen(
 
             clearLiveFeedback();
             clearSubmitError();
-            hasSubmittedLocally = true;
-            isEditingSubmitted = false;
             submittedGuessText = raw;
-            renderLockedSubmissionCard(raw);
-            callbacks.onSubmitGuess(raw);
+
+            let submitOutcome: boolean | Promise<boolean> | void;
+            try {
+              submitOutcome = callbacks.onSubmitGuess(raw);
+            } catch {
+              handleSendFailure("שליחת הניחוש נכשלה. בדקו את החיבור ונסו שוב.");
+              return;
+            }
+
+            if (submitOutcome === undefined || submitOutcome === true) {
+              renderLockedSubmissionCard(raw);
+              return;
+            }
+
+            if (submitOutcome === false) {
+              handleSendFailure("שליחת הניחוש נכשלה. בדקו את החיבור ונסו שוב.");
+              return;
+            }
+
+            // Asynchronous delivery confirmation
+            submitState = "sending";
+            setSendingVisualState(true);
+            pendingSubmitToken += 1;
+            const token = pendingSubmitToken;
+
+            clearSendTimeout();
+            sendTimeoutHandle = setTimeout(() => {
+              sendTimeoutHandle = null;
+              if (token !== pendingSubmitToken || submitState !== "sending") return;
+              handleSendFailure("לא התקבל אישור מהמארח. נסו לשלוח שוב.");
+            }, GUESS_SEND_TIMEOUT_MS);
+
+            void Promise.resolve(submitOutcome).then(
+              (delivered) => {
+                if (token !== pendingSubmitToken || submitState !== "sending") return;
+                if (delivered) {
+                  renderLockedSubmissionCard(raw);
+                } else {
+                  handleSendFailure("שליחת הניחוש נכשלה. בדקו את החיבור ונסו שוב.");
+                }
+              },
+              () => {
+                if (token !== pendingSubmitToken || submitState !== "sending") return;
+                handleSendFailure("שליחת הניחוש נכשלה. בדקו את החיבור ונסו שוב.");
+              },
+            );
           },
         },
       },
@@ -299,7 +388,7 @@ export function createInputScreen(
       guessInput,
       liveFeedbackMsg,
       submitErrorMsg,
-      submitBtn,
+      localSubmitBtn,
     );
 
     guessCardSlot.replaceChildren(form);
@@ -307,10 +396,13 @@ export function createInputScreen(
   };
 
   const renderLockedSubmissionCard = (guessText: string): void => {
+    clearSendTimeout();
+    pendingSubmitToken += 1;
+    hasSubmittedLocally = true;
+    submitState = "locked";
     isEditingSubmitted = false;
     guessInput = null;
     submitBtn = null;
-
     submittedCountHint = el("p", {
       className: "text-sm text-slate-300 font-medium",
       text: latestSubmittedCountHintText,
@@ -327,6 +419,7 @@ export function createInputScreen(
           click: () => {
             if (!canEditSubmitted()) return;
             isEditingSubmitted = true;
+            submitState = "idle";
             renderGuessForm(submittedGuessText);
             if (guessInput && !guessInput.disabled) {
               guessInput.focus();
@@ -625,6 +718,10 @@ export function createInputScreen(
       if (guessInput && !guessInput.disabled) {
         guessInput.focus();
       }
+    },
+    dispose: () => {
+      clearSendTimeout();
+      pendingSubmitToken += 1;
     },
   };
 }

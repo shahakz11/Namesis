@@ -11,6 +11,7 @@ export {
   BROADCAST_CHANNEL_NAME,
   DEFAULT_RELAY_POLL_INTERVAL_MS,
   DEFAULT_SESSION_TTL_MS,
+  HOST_SESSION_STORAGE_KEY,
   PEER_ID_PREFIX,
   PLAYER_SESSION_STORAGE_KEY,
   RELAY_API_ENDPOINT,
@@ -27,11 +28,15 @@ export {
 } from "./protocol";
 
 export {
+  clearHostSession,
   clearPlayerSession,
+  loadHostSession,
   loadPlayerSession,
   loadSoloNickname,
+  saveHostSession,
   savePlayerSession,
   saveSoloNickname,
+  type SavedHostSession,
   type SavedPlayerSession,
 } from "./storage";
 
@@ -54,7 +59,9 @@ export {
 
 export {
   createClientTransport,
+  type ClientReconnectState,
   type ClientTransport,
   type ClientTransportCallbacks,
   type ClientTransportOptions,
+  type ReconnectTerminalReason,
 } from "./clientTransport";

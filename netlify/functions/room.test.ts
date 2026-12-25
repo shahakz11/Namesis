@@ -1,5 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import handler, { resetMemoryStoreForTests } from "./room";
+import handler, {
+  type BlobGetWithMetadataResult,
+  type BlobListResult,
+  type BlobSetOptions,
+  type BlobStoreLike,
+  type BlobWriteResult,
+  MAX_REQUEST_BODY_BYTES,
+  MAX_SENDERS_PER_ROOM,
+  resetMemoryStoreForTests,
+  setStoreForTests,
+} from "./room";
 
 async function post(body: Record<string, unknown>): Promise<{
   status: number;
@@ -417,5 +427,491 @@ describe("netlify/functions/room relay authentication & sender-bound snapshots",
         sanitizedForPlayerId: "player-victim",
       },
     });
+  });
+
+  it("preserves 100% of inbox messages and resolves concurrent host_broadcast races via ETag CAS", async () => {
+    // Custom store with a read barrier on the broadcast key that forces two concurrent
+    // host_broadcast handlers to read the same ETag before either writes, proving CAS retries
+    // prevent lost or out-of-order writes while partitioned inbox keys preserve 100% of messages.
+    const backing = new Map<string, { value: string; etag: string }>();
+    let etagSeq = 0;
+    let casRejectCount = 0;
+    let barrierWaiters: Array<() => void> = [];
+    let barrierTarget = 0;
+    let barrierKeyFilter: string | null = null;
+
+    const armReadBarrier = (count: number, keyFilter: string): void => {
+      barrierTarget = count;
+      barrierKeyFilter = keyFilter;
+      barrierWaiters = [];
+    };
+
+    const raceStore: BlobStoreLike = {
+      async get(key: string): Promise<string | null> {
+        return backing.get(key)?.value ?? null;
+      },
+      async getWithMetadata(key: string): Promise<BlobGetWithMetadataResult | null> {
+        const entry = backing.get(key);
+        const snapshot = entry ? { data: entry.value, etag: entry.etag } : null;
+        if (barrierTarget > 0 && (barrierKeyFilter === null || key === barrierKeyFilter)) {
+          await new Promise<void>((resolve) => {
+            barrierWaiters.push(resolve);
+            if (barrierWaiters.length >= barrierTarget) {
+              barrierTarget = 0;
+              barrierKeyFilter = null;
+              const toRelease = barrierWaiters;
+              barrierWaiters = [];
+              for (const fn of toRelease) fn();
+            }
+          });
+        }
+        return snapshot;
+      },
+      async set(key: string, value: string, options?: BlobSetOptions): Promise<BlobWriteResult> {
+        const existing = backing.get(key);
+        if (options?.onlyIfNew && existing !== undefined) {
+          casRejectCount += 1;
+          return { modified: false };
+        }
+        if (options?.onlyIfMatch !== undefined) {
+          if (!existing || existing.etag !== options.onlyIfMatch) {
+            casRejectCount += 1;
+            return { modified: false };
+          }
+        }
+        etagSeq += 1;
+        backing.set(key, { value, etag: `"race-${etagSeq}"` });
+        return { modified: true };
+      },
+      async delete(key: string): Promise<void> {
+        backing.delete(key);
+      },
+      async list(options?: { prefix?: string }): Promise<BlobListResult> {
+        const prefix = options?.prefix ?? "";
+        const keys = [...backing.keys()].filter((k) => !prefix || k.startsWith(prefix)).sort();
+        return { blobs: keys.map((key) => ({ key })) };
+      },
+    };
+
+    setStoreForTests(raceStore);
+
+    await post({
+      action: "host_open",
+      code: "CAS01",
+      hostToken: "host-cas-token",
+    });
+
+    // Register Alice and Bob sequentially so both have valid clientTokens
+    const aliceJoin = await post({
+      action: "client_send",
+      code: "CAS01",
+      senderId: "sender-alice",
+      payload: { type: "JOIN", playerId: "p_alice", nickname: "Alice" },
+    });
+    const bobJoin = await post({
+      action: "client_send",
+      code: "CAS01",
+      senderId: "sender-bob",
+      payload: { type: "JOIN", playerId: "p_bob", nickname: "Bob" },
+    });
+    const aliceToken = aliceJoin.data["clientToken"] as string;
+    const bobToken = bobJoin.data["clientToken"] as string;
+
+    // 1. Concurrent client_send + host_broadcast
+    const [sendRes, bcRes] = await Promise.all([
+      post({
+        action: "client_send",
+        code: "CAS01",
+        senderId: "sender-alice",
+        clientToken: aliceToken,
+        payload: { type: "SUBMIT_GUESS", playerId: "p_alice", round: 1, guess: "אחיתופל" },
+      }),
+      post({
+        action: "host_broadcast",
+        code: "CAS01",
+        hostToken: "host-cas-token",
+        serverNow: 5000,
+        baseRoom: { phase: "input", round: 1, version: 10, submissions: { 1: {} } },
+        playerCurrentSubmissions: {},
+        senderToPlayerId: { "sender-alice": "p_alice", "sender-bob": "p_bob" },
+      }),
+    ]);
+
+    expect(sendRes.status).toBe(200);
+    expect(bcRes.status).toBe(200);
+
+    // 2. Two concurrent host_broadcast calls reading the exact same broadcast ETag
+    casRejectCount = 0;
+    armReadBarrier(2, "room:CAS01:broadcast");
+    const [bcRaceOld, bcRaceNew] = await Promise.all([
+      post({
+        action: "host_broadcast",
+        code: "CAS01",
+        hostToken: "host-cas-token",
+        serverNow: 5100,
+        baseRoom: { phase: "input", round: 1, version: 11, submissions: { 1: {} } },
+        playerCurrentSubmissions: {},
+        senderToPlayerId: { "sender-alice": "p_alice", "sender-bob": "p_bob" },
+      }),
+      post({
+        action: "host_broadcast",
+        code: "CAS01",
+        hostToken: "host-cas-token",
+        serverNow: 5200,
+        baseRoom: { phase: "reveal", round: 1, version: 12, submissions: { 1: {} } },
+        playerCurrentSubmissions: {},
+        senderToPlayerId: { "sender-alice": "p_alice", "sender-bob": "p_bob" },
+      }),
+    ]);
+
+    expect(bcRaceOld.status).toBe(200);
+    expect(bcRaceNew.status).toBe(200);
+    expect(casRejectCount).toBeGreaterThanOrEqual(1);
+
+    // 3. Two concurrent client_send calls
+    const [concurrentA, concurrentB] = await Promise.all([
+      post({
+        action: "client_send",
+        code: "CAS01",
+        senderId: "sender-alice",
+        clientToken: aliceToken,
+        payload: { type: "SUBMIT_GUESS", playerId: "p_alice", round: 2, guess: "עתליה" },
+      }),
+      post({
+        action: "client_send",
+        code: "CAS01",
+        senderId: "sender-bob",
+        clientToken: bobToken,
+        payload: { type: "SUBMIT_GUESS", playerId: "p_bob", round: 2, guess: "זרובבל" },
+      }),
+    ]);
+
+    expect(concurrentA.status).toBe(200);
+    expect(concurrentB.status).toBe(200);
+    expect(concurrentA.data["seq"]).not.toBe(concurrentB.data["seq"]);
+
+    // Verify 100% of inbox messages (2 JOIN + 3 SUBMIT_GUESS = 5) reached the host inbox
+    const hostPoll = await post({
+      action: "host_poll",
+      code: "CAS01",
+      hostToken: "host-cas-token",
+      afterSeq: 0,
+    });
+    expect(hostPoll.status).toBe(200);
+    const messages = hostPoll.data["messages"] as Array<{ seq: number; senderId: string }>;
+    expect(messages).toHaveLength(5);
+    expect(new Set(messages.map((m) => m.seq)).size).toBe(5);
+
+    // Verify the highest broadcast snapshot (version 12) won the CAS race
+    const alicePoll = await post({
+      action: "client_poll",
+      code: "CAS01",
+      senderId: "sender-alice",
+      clientToken: aliceToken,
+      afterSeq: 0,
+    });
+    expect(alicePoll.status).toBe(200);
+    expect((alicePoll.data["roomSync"] as { room: { version: number } } | null)?.room.version).toBe(
+      12,
+    );
+  });
+
+  it("ignores stale host_broadcast payloads with an older room.version while allowing equal or newer versions", async () => {
+    await post({
+      action: "host_open",
+      code: "VER01",
+      hostToken: "host-ver-token",
+    });
+
+    const aliceJoin = await post({
+      action: "client_send",
+      code: "VER01",
+      senderId: "sender-alice",
+      payload: { type: "JOIN", playerId: "p_alice", nickname: "Alice" },
+    });
+    const aliceToken = aliceJoin.data["clientToken"] as string;
+
+    // Publish version 11
+    const bcV11 = await post({
+      action: "host_broadcast",
+      code: "VER01",
+      hostToken: "host-ver-token",
+      serverNow: 11_000,
+      baseRoom: { phase: "reveal", round: 1, version: 11, submissions: { 1: {} } },
+      playerCurrentSubmissions: {},
+      senderToPlayerId: { "sender-alice": "p_alice" },
+    });
+    expect(bcV11.status).toBe(200);
+
+    // Out-of-order stale broadcast with version 10 must be ignored
+    const bcV10 = await post({
+      action: "host_broadcast",
+      code: "VER01",
+      hostToken: "host-ver-token",
+      serverNow: 10_000,
+      baseRoom: { phase: "input", round: 1, version: 10, submissions: { 1: {} } },
+      playerCurrentSubmissions: {},
+      senderToPlayerId: { "sender-alice": "p_alice" },
+    });
+    expect(bcV10.status).toBe(200);
+    expect(bcV10.data["ok"]).toBe(true);
+    expect(bcV10.data["ignored"]).toBe(true);
+
+    // Stored snapshot remains version 11 ("reveal")
+    const pollAfterStale = await post({
+      action: "client_poll",
+      code: "VER01",
+      senderId: "sender-alice",
+      clientToken: aliceToken,
+      afterSeq: 0,
+    });
+    expect(pollAfterStale.status).toBe(200);
+    expect(pollAfterStale.data["roomSync"]).toEqual({
+      serverNow: 11_000,
+      room: {
+        phase: "reveal",
+        round: 1,
+        version: 11,
+        submissions: { 1: {} },
+        sanitizedForPlayerId: "p_alice",
+      },
+    });
+
+    // Equal version (11) with updated timestamp/bindings is accepted
+    const bcV11Refresh = await post({
+      action: "host_broadcast",
+      code: "VER01",
+      hostToken: "host-ver-token",
+      serverNow: 11_500,
+      baseRoom: { phase: "reveal", round: 1, version: 11, submissions: { 1: {} } },
+      playerCurrentSubmissions: {},
+      senderToPlayerId: { "sender-alice": "p_alice" },
+    });
+    expect(bcV11Refresh.status).toBe(200);
+    expect(bcV11Refresh.data["ignored"]).toBeUndefined();
+  });
+
+  it("returns HTTP 409 WRITE_CONFLICT when all 5 ETag CAS retry attempts fail", async () => {
+    const backing = new Map<string, { value: string; etag: string }>();
+    let casAttempts = 0;
+
+    const alwaysConflictingStore: BlobStoreLike = {
+      async get(key: string): Promise<string | null> {
+        return backing.get(key)?.value ?? null;
+      },
+      async getWithMetadata(key: string): Promise<BlobGetWithMetadataResult | null> {
+        const entry = backing.get(key);
+        return entry ? { data: entry.value, etag: entry.etag } : null;
+      },
+      async set(key: string, value: string, options?: BlobSetOptions): Promise<BlobWriteResult> {
+        if (options?.onlyIfNew) {
+          if (backing.has(key)) return { modified: false };
+          backing.set(key, { value, etag: '"initial-etag"' });
+          return { modified: true };
+        }
+        if (options?.onlyIfMatch !== undefined) {
+          casAttempts += 1;
+          return { modified: false };
+        }
+        backing.set(key, { value, etag: '"unconditional"' });
+        return { modified: true };
+      },
+      async delete(key: string): Promise<void> {
+        backing.delete(key);
+      },
+      async list(options?: { prefix?: string }): Promise<BlobListResult> {
+        const prefix = options?.prefix ?? "";
+        const keys = [...backing.keys()].filter((k) => !prefix || k.startsWith(prefix)).sort();
+        return { blobs: keys.map((key) => ({ key })) };
+      },
+    };
+
+    setStoreForTests(alwaysConflictingStore);
+
+    const openRes = await post({
+      action: "host_open",
+      code: "CONF1",
+      hostToken: "host-conf-token",
+    });
+    expect(openRes.status).toBe(200);
+
+    // First broadcast creates the broadcast key via onlyIfNew
+    const firstBc = await post({
+      action: "host_broadcast",
+      code: "CONF1",
+      hostToken: "host-conf-token",
+      serverNow: 1000,
+      baseRoom: { phase: "input", round: 1, version: 1, submissions: { 1: {} } },
+      playerCurrentSubmissions: {},
+      senderToPlayerId: {},
+    });
+    expect(firstBc.status).toBe(200);
+
+    // Subsequent broadcast fails all 5 onlyIfMatch CAS retries -> 409 WRITE_CONFLICT
+    const conflictBc = await post({
+      action: "host_broadcast",
+      code: "CONF1",
+      hostToken: "host-conf-token",
+      serverNow: 2000,
+      baseRoom: { phase: "input", round: 1, version: 2, submissions: { 1: {} } },
+      playerCurrentSubmissions: {},
+      senderToPlayerId: {},
+    });
+    expect(conflictBc.status).toBe(409);
+    expect(conflictBc.data).toEqual({ ok: false, error: "WRITE_CONFLICT" });
+    expect(casAttempts).toBe(5);
+  });
+
+  it("rejects distinct senders past MAX_SENDERS_PER_ROOM with 429 and frees slots on LEAVE and KICKED", async () => {
+    await post({
+      action: "host_open",
+      code: "CAP01",
+      hostToken: "host-token-cap",
+    });
+
+    const tokens: Record<string, string> = {};
+    for (let i = 1; i <= MAX_SENDERS_PER_ROOM; i += 1) {
+      const senderId = `sender_${i}`;
+      const res = await post({
+        action: "client_send",
+        code: "CAP01",
+        senderId,
+        payload: { type: "JOIN", playerId: `p_${i}`, nickname: `Player ${i}` },
+      });
+      expect(res.status).toBe(200);
+      expect(typeof res.data["clientToken"]).toBe("string");
+      tokens[senderId] = res.data["clientToken"] as string;
+    }
+
+    // Distinct sender beyond MAX_SENDERS_PER_ROOM is rejected with 429 ROOM_FULL
+    const overflow = await post({
+      action: "client_send",
+      code: "CAP01",
+      senderId: "sender_overflow",
+      payload: { type: "JOIN", playerId: "p_overflow", nickname: "Overflow" },
+    });
+    expect(overflow.status).toBe(429);
+    expect(overflow.data).toEqual({ ok: false, error: "ROOM_FULL" });
+
+    // Existing registered sender can still send messages with its valid clientToken
+    const existingSend = await post({
+      action: "client_send",
+      code: "CAP01",
+      senderId: "sender_1",
+      clientToken: tokens["sender_1"],
+      payload: { type: "SUBMIT_GUESS", playerId: "p_1", round: 1, guess: "נועה" },
+    });
+    expect(existingSend.status).toBe(200);
+
+    // Departing sender (LEAVE) frees its slot so a new sender can register
+    const leaveRes = await post({
+      action: "client_send",
+      code: "CAP01",
+      senderId: "sender_1",
+      clientToken: tokens["sender_1"],
+      payload: { type: "LEAVE", playerId: "p_1" },
+    });
+    expect(leaveRes.status).toBe(200);
+
+    const afterLeave = await post({
+      action: "client_send",
+      code: "CAP01",
+      senderId: "sender_after_leave",
+      payload: { type: "JOIN", playerId: "p_after_leave", nickname: "Newcomer" },
+    });
+    expect(afterLeave.status).toBe(200);
+    expect(typeof afterLeave.data["clientToken"]).toBe("string");
+
+    // Kicked sender frees its slot once KICKED is sent (even before/after client polls)
+    const kickRes = await post({
+      action: "host_send",
+      code: "CAP01",
+      hostToken: "host-token-cap",
+      targetSenderId: "sender_2",
+      payload: { type: "KICKED", playerId: "p_2", reason: "kicked" },
+    });
+    expect(kickRes.status).toBe(200);
+
+    const afterKick = await post({
+      action: "client_send",
+      code: "CAP01",
+      senderId: "sender_after_kick",
+      payload: { type: "JOIN", playerId: "p_after_kick", nickname: "Replacement" },
+    });
+    expect(afterKick.status).toBe(200);
+    expect(typeof afterKick.data["clientToken"]).toBe("string");
+  });
+
+  it("caps perSenderRooms and senderToPlayerId keys to MAX_SENDERS_PER_ROOM and rejects oversized bodies with 413", async () => {
+    await post({
+      action: "host_open",
+      code: "CAP02",
+      hostToken: "host-token-cap2",
+    });
+
+    const firstJoin = await post({
+      action: "client_send",
+      code: "CAP02",
+      senderId: "s_1",
+      payload: { type: "JOIN", playerId: "p_1", nickname: "First" },
+    });
+    const lastJoin = await post({
+      action: "client_send",
+      code: "CAP02",
+      senderId: `s_${MAX_SENDERS_PER_ROOM + 5}`,
+      payload: { type: "JOIN", playerId: `p_${MAX_SENDERS_PER_ROOM + 5}`, nickname: "Extra" },
+    });
+    const firstToken = firstJoin.data["clientToken"] as string;
+    const lastToken = lastJoin.data["clientToken"] as string;
+
+    const perSenderRooms: Record<string, unknown> = {};
+    for (let i = 1; i <= MAX_SENDERS_PER_ROOM + 5; i += 1) {
+      perSenderRooms[`s_${i}`] = { version: 2, owner: `p_${i}` };
+    }
+
+    const bcRes = await post({
+      action: "host_broadcast",
+      code: "CAP02",
+      hostToken: "host-token-cap2",
+      serverNow: 5000,
+      perSenderRooms,
+    });
+    expect(bcRes.status).toBe(200);
+
+    // First sender within cap gets its snapshot
+    const firstPoll = await post({
+      action: "client_poll",
+      code: "CAP02",
+      senderId: "s_1",
+      clientToken: firstToken,
+      afterSeq: 0,
+    });
+    expect(firstPoll.status).toBe(200);
+    expect(firstPoll.data["roomSync"]).toEqual({
+      serverNow: 5000,
+      room: { version: 2, owner: "p_1" },
+    });
+
+    // Sender beyond MAX_SENDERS_PER_ROOM key cap in perSenderRooms is dropped
+    const overflowPoll = await post({
+      action: "client_poll",
+      code: "CAP02",
+      senderId: `s_${MAX_SENDERS_PER_ROOM + 5}`,
+      clientToken: lastToken,
+      afterSeq: 0,
+    });
+    expect(overflowPoll.status).toBe(200);
+    expect(overflowPoll.data["roomSync"]).toBeNull();
+
+    // Oversized host_broadcast body (> MAX_REQUEST_BODY_BYTES) is rejected with 413
+    const hugeRes = await post({
+      action: "host_broadcast",
+      code: "CAP02",
+      hostToken: "host-token-cap2",
+      serverNow: 6000,
+      baseRoom: { version: 3, filler: "x".repeat(MAX_REQUEST_BODY_BYTES + 1024) },
+    });
+    expect(hugeRes.status).toBe(413);
+    expect(hugeRes.data).toEqual({ ok: false, error: "PAYLOAD_TOO_LARGE" });
   });
 });
