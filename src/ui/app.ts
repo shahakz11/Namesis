@@ -11,7 +11,7 @@
 
 import { ArrowRight, HelpCircle, QrCode, Volume2, VolumeX } from "lucide";
 import { createSoundController } from "@/audio";
-import { NAMES_DB_COUNT } from "@/data/namesDb";
+import { getLoadedNamesDb, loadNamesDb, NAMES_DB_COUNT } from "@/data/namesMeta";
 import {
   areAllActiveSubmitted,
   computeBotDelayMs,
@@ -136,11 +136,35 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   root.replaceChildren();
 
   let db: NameDatabase | null = null;
-  const getDb = (): NameDatabase => {
-    if (!db) {
-      db = createNameDatabase();
+  let dbPromise: Promise<NameDatabase> | null = null;
+  const getSyncDb = (): NameDatabase | null => {
+    if (db) {
+      return db;
     }
-    return db;
+    const loadedRaw = getLoadedNamesDb();
+    if (loadedRaw) {
+      db = createNameDatabase(loadedRaw);
+      return db;
+    }
+    return null;
+  };
+  const ensureDb = async (): Promise<NameDatabase> => {
+    const syncDb = getSyncDb();
+    if (syncDb) {
+      return syncDb;
+    }
+    if (!dbPromise) {
+      dbPromise = loadNamesDb()
+        .then((rawDb) => {
+          db = createNameDatabase(rawDb);
+          return db;
+        })
+        .catch((err) => {
+          dbPromise = null;
+          throw err;
+        });
+    }
+    return dbPromise;
   };
   const sound = createSoundController();
 
@@ -689,6 +713,9 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     broadcastHostRoom();
     syncScreenView();
     startSyncedPhaseTimer("countdown", countdownMs, countdownMs, token);
+    void ensureDb().catch(() => {
+      // Retry lazily on bot selection or round scoring if preload fails
+    });
   };
 
   const scheduleBotEntry = (entry: ScheduledBotSubmission): void => {
@@ -763,38 +790,73 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     const bots = Object.values(room.players).filter(
       (p) => p.isBot && !p.joinedMidRound && !existingRoundSubs[p.id],
     );
-    const alreadyPicked = new Set<string>(
-      Object.values(existingRoundSubs).map((s) => s.normalizedName),
-    );
+    if (bots.length === 0) return;
     const effectiveDurationSec = overrideDurationSec ?? room.settings.roundDurationSec;
 
-    bots.forEach((bot, idx) => {
-      if (!room) return;
-      const guess = pickBotGuess(
-        room.constraint,
-        bot.botDifficulty ?? room.settings.botDifficulty,
-        getDb(),
-        alreadyPicked,
-      );
-      alreadyPicked.add(normalizeHebrewName(guess));
-      pendingBotGuesses.set(bot.id, guess);
-
-      const delayMs = computeBotDelayMs(effectiveDurationSec, idx, bots.length);
-      const entry: ScheduledBotSubmission = {
-        botId: bot.id,
-        guess,
-        targetRound,
-        expectedToken,
-        roomCode,
-        remainingDelayMs: delayMs,
-        scheduledAtPerfMs: performance.now(),
-        handle: null,
-      };
-      scheduledBotSubmissions.push(entry);
-      if (!room.isPaused) {
-        scheduleBotEntry(entry);
+    const scheduleWithDb = (database: NameDatabase): void => {
+      if (
+        disposed ||
+        !room ||
+        role !== "host" ||
+        room.code !== roomCode ||
+        room.phase !== "input" ||
+        room.round !== targetRound ||
+        room.roundToken !== expectedToken ||
+        room.isFinalizingRound
+      ) {
+        return;
       }
-    });
+
+      const currentRoundSubs = room.submissions[targetRound] ?? {};
+      const alreadyPicked = new Set<string>(
+        Object.values(currentRoundSubs).map((s) => s.normalizedName),
+      );
+      bots.forEach((bot, idx) => {
+        if (!room || currentRoundSubs[bot.id]) return;
+        const guess = pickBotGuess(
+          room.constraint,
+          bot.botDifficulty ?? room.settings.botDifficulty,
+          database,
+          alreadyPicked,
+        );
+        alreadyPicked.add(normalizeHebrewName(guess));
+        pendingBotGuesses.set(bot.id, guess);
+
+        const delayMs = computeBotDelayMs(effectiveDurationSec, idx, bots.length);
+        const entry: ScheduledBotSubmission = {
+          botId: bot.id,
+          guess,
+          targetRound,
+          expectedToken,
+          roomCode,
+          remainingDelayMs: delayMs,
+          scheduledAtPerfMs: performance.now(),
+          handle: null,
+        };
+        scheduledBotSubmissions.push(entry);
+        if (!room.isPaused) {
+          scheduleBotEntry(entry);
+        }
+      });
+
+      if (!room.isPaused && areAllActiveHumansSubmitted(room)) {
+        fastForwardPendingBots();
+      }
+    };
+
+    const syncDb = getSyncDb();
+    if (syncDb) {
+      scheduleWithDb(syncDb);
+      return;
+    }
+
+    void ensureDb()
+      .then((loadedDb) => {
+        scheduleWithDb(loadedDb);
+      })
+      .catch(() => {
+        // Ignore if database chunk failed to load; round scoring will retry
+      });
   };
 
   const fastForwardPendingBots = (): void => {
@@ -848,9 +910,12 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     });
   };
 
-  const flushPendingBotGuesses = (): void => {
+  const flushPendingBotGuesses = (
+    database?: NameDatabase | null,
+    allowFinalizing = false,
+  ): void => {
     if (!room || role !== "host") return;
-    if (room.phase !== "input" || room.isFinalizingRound) return;
+    if (!allowFinalizing && (room.phase !== "input" || room.isFinalizingRound)) return;
 
     const targetRound = room.round;
     const roundSubs = room.submissions[targetRound] ?? {};
@@ -859,6 +924,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     );
     if (activePendingBots.length === 0) return;
 
+    const resolvedDb = database ?? getSyncDb();
     const alreadyPicked = new Set<string>(Object.values(roundSubs).map((s) => s.normalizedName));
     const now = Date.now();
 
@@ -869,12 +935,14 @@ export function mountNamesisApp(root: HTMLElement): () => void {
           : undefined;
       const guess =
         preselected ??
-        pickBotGuess(
-          room.constraint,
-          bot.botDifficulty ?? room.settings.botDifficulty,
-          getDb(),
-          alreadyPicked,
-        );
+        (resolvedDb
+          ? pickBotGuess(
+              room.constraint,
+              bot.botDifficulty ?? room.settings.botDifficulty,
+              resolvedDb,
+              alreadyPicked,
+            )
+          : "");
       const trimmed = String(guess || "")
         .trim()
         .slice(0, 60);
@@ -1134,7 +1202,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     targetRoom.mostConsistentPlayer = computeMostConsistent(targetRoom);
   };
 
-  const finalizeRound = async (): Promise<void> => {
+  const finalizeRound = async (options?: { flushPendingBots?: boolean }): Promise<void> => {
     if (!room || role !== "host") return;
     if (room.phase !== "input" || room.isFinalizingRound) return;
 
@@ -1156,11 +1224,25 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     mountedView?.input?.patchRoom(room);
 
     const activePlayers = Object.values(room.players).filter((p) => !p.joinedMidRound);
-    const submissions = room.submissions[targetRound] ?? {};
 
     let results: RoundResult[] = [];
     try {
-      results = await scoreRound(activePlayers, submissions, room.constraint, getDb());
+      const database = await ensureDb();
+      if (
+        disposed ||
+        !room ||
+        role !== "host" ||
+        room.code !== roomCode ||
+        room.roundToken !== token ||
+        room.round !== targetRound
+      ) {
+        return;
+      }
+      if (options?.flushPendingBots) {
+        flushPendingBotGuesses(database, true);
+      }
+      const submissions = room.submissions[targetRound] ?? {};
+      results = await scoreRound(activePlayers, submissions, room.constraint, database);
     } catch {
       results = [];
     }
@@ -2220,7 +2302,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         },
         onFinishRoundEarly: () => {
           flushPendingBotGuesses();
-          void finalizeRound();
+          void finalizeRound({ flushPendingBots: true });
         },
         onTogglePause: () => {
           togglePauseRound();
