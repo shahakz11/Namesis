@@ -19,7 +19,12 @@ import type {
   RoomState,
   SanitizedRoomState,
 } from "@/types";
-import { isValidClientMessage, isValidRoomCode, sanitizeRoomCode } from "@/types";
+import {
+  MAX_PLAYERS_PER_ROOM,
+  isValidClientMessage,
+  isValidRoomCode,
+  sanitizeRoomCode,
+} from "@/types";
 import {
   BROADCAST_CHANNEL_NAME,
   DEFAULT_HOST_RECONNECT_BASE_DELAY_MS,
@@ -85,6 +90,8 @@ export interface HostTransportOptions {
   hostReconnectBaseDelayMs?: number;
   kickCloseDelayMs?: number;
 }
+
+const MAX_CONCURRENT_PEER_CONNECTIONS = MAX_PLAYERS_PER_ROOM * 2;
 
 const OFFLINE_PEER_ERRORS = new Set([
   "network",
@@ -279,15 +286,25 @@ export function createHostTransport(
     onRemoved?.(existing);
   }
 
+  let relaySendChain: Promise<unknown> = Promise.resolve();
+
   function sendToRelaySender(targetSenderId: string, payload: HostToClientMessage): void {
     if (!relayActive || !currentCode || !relayHostToken) return;
-    void postRelayJson(relayFetch, relayEndpoint, {
-      action: "host_send",
-      code: currentCode,
-      hostToken: relayHostToken,
-      targetSenderId,
-      payload,
-    });
+    const code = currentCode;
+    const hostToken = relayHostToken;
+    relaySendChain = relaySendChain
+      .then(() =>
+        postRelayJson(relayFetch, relayEndpoint, {
+          action: "host_send",
+          code,
+          hostToken,
+          targetSenderId,
+          payload,
+        }),
+      )
+      .catch(() => {
+        // Ignore transient relay send errors
+      });
   }
 
   function stopRelayPolling(): void {
@@ -547,6 +564,18 @@ export function createHostTransport(
             });
             return;
           }
+
+          const totalBoundPeers =
+            playerIdToConn.size + localPlayerToSenderId.size + relayPlayerToSender.size;
+          if (existingBound !== effectivePlayerId && totalBoundPeers >= MAX_PLAYERS_PER_ROOM) {
+            sendReply({
+              type: "JOIN_ACK",
+              playerId: effectivePlayerId,
+              accepted: false,
+              reason: `החדר מלא (מקסימום ${MAX_PLAYERS_PER_ROOM} שחקנים)`,
+            });
+            return;
+          }
         }
 
         const decision = callbacks.onClientJoin(effectivePlayerId, msg.nickname ?? "", isRejoin);
@@ -679,7 +708,10 @@ export function createHostTransport(
   }
 
   function handleIncomingPeerConnection(conn: DataConnectionLike): void {
-    if (disposed) {
+    if (
+      disposed ||
+      unauthenticatedConns.size + playerIdToConn.size >= MAX_CONCURRENT_PEER_CONNECTIONS
+    ) {
       safeClose(conn);
       return;
     }

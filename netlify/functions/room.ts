@@ -10,6 +10,8 @@ const STORE_NAME = "namesis-rooms";
 const ROOM_TTL_MS = 2 * 60 * 60 * 1000; // 2 hours
 const MAX_INBOX_SIZE = 200;
 const MAX_OUTBOX_PER_SENDER = 50;
+export const MAX_SENDERS_PER_ROOM = 40;
+export const MAX_REQUEST_BODY_BYTES = 512 * 1024; // 512 KiB
 
 interface InboxMessage {
   seq: number;
@@ -128,6 +130,30 @@ function isUnsafeKey(key: string): boolean {
 
 function getOwn<T>(record: Record<string, T>, key: string): T | undefined {
   return Object.prototype.hasOwnProperty.call(record, key) ? record[key] : undefined;
+}
+
+function removeSenderSlot(room: StoredRoomState, senderId: string): void {
+  delete room.clientTokensBySender[senderId];
+  delete room.outboxByPlayer[senderId];
+  delete room.latestRoomBySender[senderId];
+  if (room.latestSenderToPlayer) {
+    delete room.latestSenderToPlayer[senderId];
+  }
+}
+
+function hasKickedMessage(messages: OutboxMessage[] | undefined): boolean {
+  if (!messages || messages.length === 0) return false;
+  return messages.some(
+    (entry) => isPlainObject(entry.payload) && entry.payload["type"] === "KICKED",
+  );
+}
+
+function reclaimKickedSenderSlots(room: StoredRoomState): void {
+  for (const registeredSenderId of Object.keys(room.clientTokensBySender)) {
+    if (hasKickedMessage(getOwn(room.outboxByPlayer, registeredSenderId))) {
+      removeSenderSlot(room, registeredSenderId);
+    }
+  }
 }
 
 function tokensMatch(provided: unknown, expected: string): boolean {
@@ -259,7 +285,11 @@ export default async function handler(req: Request, _context?: Context): Promise
 
   let body: Record<string, unknown>;
   try {
-    const parsed: unknown = await req.json();
+    const rawText = await req.text();
+    if (Buffer.byteLength(rawText, "utf8") > MAX_REQUEST_BODY_BYTES) {
+      return jsonResponse({ ok: false, error: "PAYLOAD_TOO_LARGE" }, 413);
+    }
+    const parsed: unknown = JSON.parse(rawText);
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
       return jsonResponse({ ok: false, error: "INVALID_JSON" }, 400);
     }
@@ -385,20 +415,26 @@ export default async function handler(req: Request, _context?: Context): Promise
         room.latestBaseRoom = { room: baseRoom, serverNow };
         const cleanSubs: Record<string, unknown> = {};
         if (isPlainObject(playerCurrentSubmissions)) {
+          let subCount = 0;
           for (const [playerId, sub] of Object.entries(playerCurrentSubmissions)) {
             if (isUnsafeKey(playerId)) continue;
+            if (subCount >= MAX_SENDERS_PER_ROOM) break;
             cleanSubs[playerId] = sub;
+            subCount += 1;
           }
         }
         room.latestPlayerSubmissions = cleanSubs;
 
         const cleanSenderMap: Record<string, string> = {};
         if (isPlainObject(senderToPlayerId)) {
+          let senderCount = 0;
           for (const [senderId, playerId] of Object.entries(senderToPlayerId)) {
             if (isUnsafeKey(senderId) || typeof playerId !== "string" || !playerId) {
               continue;
             }
+            if (senderCount >= MAX_SENDERS_PER_ROOM) break;
             cleanSenderMap[senderId] = playerId;
+            senderCount += 1;
           }
         }
         room.latestSenderToPlayer = cleanSenderMap;
@@ -407,9 +443,12 @@ export default async function handler(req: Request, _context?: Context): Promise
       } else if (isPlainObject(perSenderRooms)) {
         let legacyVersion: number | undefined;
         const nextMap: Record<string, RoomSnapshotEntry> = {};
+        let senderCount = 0;
         for (const [senderId, sanitized] of Object.entries(perSenderRooms)) {
           if (isUnsafeKey(senderId)) continue;
+          if (senderCount >= MAX_SENDERS_PER_ROOM) break;
           nextMap[senderId] = { room: sanitized, serverNow };
+          senderCount += 1;
           if (legacyVersion === undefined) {
             legacyVersion = extractRoomVersion(sanitized);
           }
@@ -439,7 +478,7 @@ export default async function handler(req: Request, _context?: Context): Promise
       const clientToken = body["clientToken"];
       const payload = body["payload"];
 
-      if (!isNonEmptyString(senderId) || payload === undefined) {
+      if (!isNonEmptyString(senderId) || isUnsafeKey(senderId) || payload === undefined) {
         return jsonResponse({ ok: false, error: "INVALID_PAYLOAD" }, 400);
       }
 
@@ -451,6 +490,12 @@ export default async function handler(req: Request, _context?: Context): Promise
       const existingToken = getOwn(room.clientTokensBySender, senderId);
       let issuedToken: string | undefined;
       if (existingToken === undefined) {
+        if (Object.keys(room.clientTokensBySender).length >= MAX_SENDERS_PER_ROOM) {
+          reclaimKickedSenderSlots(room);
+        }
+        if (Object.keys(room.clientTokensBySender).length >= MAX_SENDERS_PER_ROOM) {
+          return jsonResponse({ ok: false, error: "ROOM_FULL" }, 429);
+        }
         issuedToken = randomBytes(32).toString("hex");
         room.clientTokensBySender[senderId] = issuedToken;
       } else if (!tokensMatch(clientToken, existingToken)) {
@@ -461,6 +506,9 @@ export default async function handler(req: Request, _context?: Context): Promise
       room.inbox.push({ seq, senderId, payload });
       if (room.inbox.length > MAX_INBOX_SIZE) {
         room.inbox.splice(0, room.inbox.length - MAX_INBOX_SIZE);
+      }
+      if (isPlainObject(payload) && payload["type"] === "LEAVE") {
+        removeSenderSlot(room, senderId);
       }
       await saveRoom(store, code, room);
 
@@ -497,8 +545,12 @@ export default async function handler(req: Request, _context?: Context): Promise
 
       const outbox = getOwn(room.outboxByPlayer, senderId) ?? [];
       const messages = outbox.filter((m) => m.seq > afterSeq);
+      const deliveredKick = hasKickedMessage(messages);
 
-      if (afterSeq > 0 && outbox.some((m) => m.seq <= afterSeq)) {
+      if (deliveredKick) {
+        removeSenderSlot(room, senderId);
+        await saveRoom(store, code, room);
+      } else if (afterSeq > 0 && outbox.some((m) => m.seq <= afterSeq)) {
         room.outboxByPlayer[senderId] = outbox.filter((m) => m.seq > afterSeq);
         await saveRoom(store, code, room);
       }
