@@ -44,12 +44,19 @@
 Requires **Node.js 22 LTS** (`>=22.12.0`).
 
 ```bash
-# 1. Install dependencies
+# 1. Install dependencies (automatically installs Husky pre-commit hooks)
 npm install
 
 # 2. Start the local Vite dev server
 npm run dev
 ```
+
+### Pre-Commit Hooks
+
+`npm install` runs the `prepare` script (`husky`) to configure `.husky/pre-commit` automatically. On every `git commit`, Husky runs `npx lint-staged` (`lint-staged.config.mjs`):
+
+- **Staged `.ts` / `.tsx` files:** runs `npm run typecheck` (`tsc --noEmit`) and `vitest related --run --passWithNoTests` for tests affected by the staged files. If either check fails, the commit is aborted.
+- **Docs or asset-only commits** (no `.ts` / `.tsx` files staged): skips TypeScript compilation and Vitest so commits complete immediately.
 
 ### Typecheck, Testing & Production Build
 
@@ -62,6 +69,9 @@ npm test
 
 # Watch mode for unit tests
 npm run test:watch
+
+# Run pre-commit checks manually on staged files
+npx lint-staged
 
 # Build optimized production bundle to dist/
 npm run build

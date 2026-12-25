@@ -17,7 +17,8 @@
     "lint": "biome lint .",
     "format": "biome format --write .",
     "format:check": "biome format .",
-    "check": "biome check ."
+    "check": "biome check .",
+    "prepare": "husky"
   },
   "dependencies": {
     "@netlify/blobs": "^11.1.15",
@@ -33,7 +34,9 @@
     "@types/canvas-confetti": "^1.9.0",
     "@types/node": "^22.15.0",
     "@types/qrcode": "^1.5.5",
+    "husky": "^9.1.7",
     "jsdom": "^26.1.0",
+    "lint-staged": "^17.7.1",
     "tailwindcss": "^4.1.4",
     "typescript": "^5.8.3",
     "vite": "^6.3.3",
