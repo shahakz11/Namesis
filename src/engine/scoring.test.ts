@@ -395,10 +395,7 @@ describe("scoring", () => {
 
       // Two different names with the exact same count (42) in separate positions get identical rarityTier
       const tieResults = await scoreRound(
-        [
-          makePlayer({ id: "t1", nickname: "א" }),
-          makePlayer({ id: "t2", nickname: "ב" }),
-        ],
+        [makePlayer({ id: "t1", nickname: "א" }), makePlayer({ id: "t2", nickname: "ב" })],
         {
           t1: makeSub("t1", "אלישבע"),
           t2: makeSub("t2", "אבנר"),

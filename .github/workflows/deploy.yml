@@ -1,0 +1,131 @@
+name: Deploy
+
+on:
+  pull_request:
+    branches:
+      - main
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  deploy-pr-verification:
+    name: Deploy PR Verification Gate
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build production bundle
+        run: npm run build
+
+      - name: Verify Netlify configuration, functions, and static assets
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          import sys
+          import tomllib
+
+          config_path = pathlib.Path("netlify.toml")
+          if not config_path.is_file():
+            sys.exit("netlify.toml not found")
+
+          config = tomllib.loads(config_path.read_text(encoding="utf-8"))
+          build = config.get("build", {})
+          publish_dir = build.get("publish")
+          build_cmd = build.get("command")
+          if publish_dir != "dist":
+            sys.exit(f"Expected netlify.toml [build].publish == 'dist', got {publish_dir!r}")
+          if build_cmd != "npm run build":
+            sys.exit(f"Expected netlify.toml [build].command == 'npm run build', got {build_cmd!r}")
+
+          dist = pathlib.Path(publish_dir)
+          for required in [dist / "index.html", dist / "manifest.webmanifest", dist / "assets"]:
+            if not required.exists():
+              sys.exit(f"Missing required build output: {required}")
+
+          if not any((dist / "assets").iterdir()):
+            sys.exit("Expected compiled assets in dist/assets/")
+
+          functions_dir = pathlib.Path("netlify/functions")
+          function_files = list(functions_dir.glob("*.ts"))
+          if not function_files:
+            sys.exit("No Netlify Function TypeScript files found in netlify/functions/")
+
+          print(f"Verified netlify.toml (publish={publish_dir}, command={build_cmd})")
+          print(f"Verified static build output in {dist}/ and {len(function_files)} Netlify Function(s)")
+          PY
+
+  ci:
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    uses: ./.github/workflows/ci.yml
+
+  lint:
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    uses: ./.github/workflows/lint.yml
+
+  deploy-production:
+    name: Deploy Production (Netlify)
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    needs:
+      - ci
+      - lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Verify Netlify deployment secrets
+        env:
+          NETLIFY_AUTH_TOKEN: ${{ secrets.NETLIFY_AUTH_TOKEN }}
+          NETLIFY_SITE_ID: ${{ secrets.NETLIFY_SITE_ID }}
+        run: |
+          missing=()
+          if [ -z "$NETLIFY_AUTH_TOKEN" ]; then
+            missing+=("NETLIFY_AUTH_TOKEN")
+          fi
+          if [ -z "$NETLIFY_SITE_ID" ]; then
+            missing+=("NETLIFY_SITE_ID")
+          fi
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "::error::Missing required Netlify deployment secret(s): ${missing[*]}. Configure them in Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build production bundle
+        run: npm run build
+
+      - name: Deploy to Netlify production
+        env:
+          NETLIFY_AUTH_TOKEN: ${{ secrets.NETLIFY_AUTH_TOKEN }}
+          NETLIFY_SITE_ID: ${{ secrets.NETLIFY_SITE_ID }}
+        run: npx --yes netlify-cli@19 deploy --prod --dir=dist

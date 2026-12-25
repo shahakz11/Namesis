@@ -80,7 +80,10 @@ export function el<K extends keyof HTMLElementTagNameMap>(
   return node;
 }
 
-export function appendChildren(parent: Element | DocumentFragment, children: readonly DomChild[]): void {
+export function appendChildren(
+  parent: Element | DocumentFragment,
+  children: readonly DomChild[],
+): void {
   for (const child of children) {
     if (child === null || child === undefined || child === false) continue;
     if (typeof child === "string" || typeof child === "number") {
@@ -111,9 +114,11 @@ export function icon(iconNode: LucideIconNode, className = "w-5 h-5"): SVGElemen
  */
 export function isReducedMotion(): boolean {
   try {
-    return typeof window !== "undefined" &&
+    return (
+      typeof window !== "undefined" &&
       typeof window.matchMedia === "function" &&
-      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    );
   } catch {
     return false;
   }

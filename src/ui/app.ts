@@ -54,10 +54,7 @@ import {
   type RoundPhase,
   type RoundResult,
 } from "@/types";
-import {
-  el,
-  icon,
-} from "./dom";
+import { el, icon } from "./dom";
 import {
   createHostReconnectingOverlay,
   openExitConfirmModal,
@@ -141,7 +138,8 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   // Deep-link & saved session hints
   const urlRoomCode = extractRoomCodeFromUrl(window.location.search) ?? "";
   const savedSession = loadPlayerSession();
-  let initialRoomCode = urlRoomCode || (savedSession ? sanitizeRoomCode(savedSession.roomCode) : "");
+  let initialRoomCode =
+    urlRoomCode || (savedSession ? sanitizeRoomCode(savedSession.roomCode) : "");
   let initialNickname = savedSession?.nickname ?? "";
   let isDeepLinked = Boolean(urlRoomCode);
 
@@ -344,10 +342,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       : "min-h-[44px] min-w-[44px] px-3.5 rounded-xl glass-pill hover:bg-slate-800/90 text-slate-100 text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition";
     if (inRoom && room) {
       headerRoomCodeLabel.textContent = room.code;
-      headerRoomPill.setAttribute(
-        "aria-label",
-        `הצגת קוד QR וקישור הזמנה לחדר ${room.code}`,
-      );
+      headerRoomPill.setAttribute("aria-label", `הצגת קוד QR וקישור הזמנה לחדר ${room.code}`);
     }
   };
 
@@ -377,12 +372,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   document.addEventListener("keydown", onGlobalKeyDown);
 
   const onBeforeUnload = (ev: BeforeUnloadEvent): string | undefined => {
-    if (
-      screen === "room" &&
-      room !== null &&
-      room.phase !== "lobby" &&
-      room.phase !== "podium"
-    ) {
+    if (screen === "room" && room !== null && room.phase !== "lobby" && room.phase !== "podium") {
       ev.preventDefault();
       ev.returnValue = "";
       return "";
@@ -448,7 +438,10 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     if (!room) return 0;
     if (room.phase !== "countdown" && room.phase !== "input") return 0;
     if (phaseTimerInterval !== null) {
-      return Math.max(0, Math.round(timerAnchorRemainingMs - (performance.now() - timerAnchorPerfMs)));
+      return Math.max(
+        0,
+        Math.round(timerAnchorRemainingMs - (performance.now() - timerAnchorPerfMs)),
+      );
     }
     return Math.max(0, room.roundRemainingMs);
   };
@@ -544,9 +537,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     previousRanks =
       room.round <= 1
         ? new Map()
-        : new Map(
-            rankLeaderboard(Object.values(room.players)).map((e) => [e.player.id, e.rank]),
-          );
+        : new Map(rankLeaderboard(Object.values(room.players)).map((e) => [e.player.id, e.rank]));
 
     // Admit any mid-round joiners cleanly for the upcoming round
     for (const p of Object.values(room.players)) {
@@ -646,7 +637,9 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     const roundSubs = room.submissions[targetRound] ?? {};
     if (roundSubs[playerId]) return; // Already submitted
 
-    const trimmed = String(rawGuess || "").trim().slice(0, 60);
+    const trimmed = String(rawGuess || "")
+      .trim()
+      .slice(0, 60);
     if (!trimmed) return;
 
     roundSubs[playerId] = {
@@ -924,10 +917,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     showToast(`${target.nickname} הוסר/ה מהחדר`);
   };
 
-  const createHostSession = (options: {
-    soloMode: boolean;
-    initialNick?: string;
-  }): void => {
+  const createHostSession = (options: { soloMode: boolean; initialNick?: string }): void => {
     sound.unlock();
     teardownTransports();
 
@@ -1049,9 +1039,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
 
         const assignedNickname = disambiguateNickname(nickname, room.players);
         const midRound =
-          room.phase === "countdown" ||
-          room.phase === "input" ||
-          room.phase === "finalizing";
+          room.phase === "countdown" || room.phase === "input" || room.phase === "finalizing";
 
         const player: Player = {
           id: playerId,
@@ -1262,9 +1250,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       previousRanks =
         incoming.round <= 1
           ? new Map()
-          : new Map(
-              rankLeaderboard(Object.values(room.players)).map((e) => [e.player.id, e.rank]),
-            );
+          : new Map(rankLeaderboard(Object.values(room.players)).map((e) => [e.player.id, e.rank]));
     }
 
     room = incoming;
@@ -1410,7 +1396,8 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       const homeView = createHomeScreen(
         {
           initialRoomCode:
-            initialRoomCode || (activeSavedSession ? sanitizeRoomCode(activeSavedSession.roomCode) : ""),
+            initialRoomCode ||
+            (activeSavedSession ? sanitizeRoomCode(activeSavedSession.roomCode) : ""),
           initialNickname: initialNickname || (activeSavedSession?.nickname ?? ""),
           isDeepLinked,
           isJoining,
@@ -1593,11 +1580,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   syncScreenView();
 
   // Auto-rejoin seamlessly when URL ?room=CODE matches an active saved player session
-  if (
-    savedSession &&
-    urlRoomCode &&
-    sanitizeRoomCode(savedSession.roomCode) === urlRoomCode
-  ) {
+  if (savedSession && urlRoomCode && sanitizeRoomCode(savedSession.roomCode) === urlRoomCode) {
     joinExistingRoom(savedSession.roomCode, savedSession.nickname);
   }
 

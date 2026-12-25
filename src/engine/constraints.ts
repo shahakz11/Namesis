@@ -4,12 +4,7 @@
  */
 
 import { UNISEX_NAMES } from "@/data/namesDb";
-import type {
-  ConstraintDefinition,
-  ConstraintId,
-  LiveInputValidation,
-  RoomState,
-} from "@/types";
+import type { ConstraintDefinition, ConstraintId, LiveInputValidation, RoomState } from "@/types";
 import {
   hasInvalidHebrewChars,
   isValidHebrewName,
@@ -402,9 +397,7 @@ export function selectNextConstraint(
 
   if (validPool.length > 0) {
     return (
-      pickFromPool(validPool, used, rng) ??
-      pickFromPool(validPool, new Set(), rng) ??
-      validPool[0]!
+      pickFromPool(validPool, used, rng) ?? pickFromPool(validPool, new Set(), rng) ?? validPool[0]!
     );
   }
 

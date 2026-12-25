@@ -8,16 +8,7 @@
  *   host early-finish enablement, and `finalizing` overlay patch strictly in-place.
  */
 
-import {
-  Check,
-  Clock,
-  Loader2,
-  Lock,
-  Send,
-  SkipForward,
-  Sparkles,
-  X,
-} from "lucide";
+import { Check, Clock, Loader2, Lock, Send, SkipForward, Sparkles, X } from "lucide";
 import {
   getConstraintById,
   hasInvalidHebrewChars,
@@ -110,7 +101,8 @@ export function createInputScreen(
     el(
       "div",
       {
-        className: "w-full h-2.5 rounded-full bg-slate-900/90 border border-slate-700/70 overflow-hidden",
+        className:
+          "w-full h-2.5 rounded-full bg-slate-900/90 border border-slate-700/70 overflow-hidden",
         attrs: { role: "progressbar", "aria-label": "זמן שנותר לסיבוב" },
       },
       timerBarFill,
@@ -122,8 +114,7 @@ export function createInputScreen(
   const constraintBanner = el(
     "section",
     {
-      className:
-        "glass-card-highlight w-full rounded-3xl px-5 py-4 text-center space-y-1",
+      className: "glass-card-highlight w-full rounded-3xl px-5 py-4 text-center space-y-1",
     },
     el(
       "div",
@@ -342,7 +333,8 @@ export function createInputScreen(
       { className: "flex items-center justify-between gap-2 flex-wrap" },
       el("h2", {
         className: "text-sm font-black text-white",
-        text: isHost && !initialRoom.settings.hostPlays ? "סטטוס שחקנים בזמן אמת" : "התקדמות הסיבוב",
+        text:
+          isHost && !initialRoom.settings.hostPlays ? "סטטוס שחקנים בזמן אמת" : "התקדמות הסיבוב",
       }),
       submittedCounter,
     ),
@@ -404,7 +396,8 @@ export function createInputScreen(
 
     if (earlyFinishBtn) {
       const elapsedMs = Math.max(0, totalMs - remainingMs);
-      const enableEarly = elapsedMs >= 5000 || (initialRoom.settings.hostPlays && hasSubmittedLocally);
+      const enableEarly =
+        elapsedMs >= 5000 || (initialRoom.settings.hostPlays && hasSubmittedLocally);
       earlyFinishBtn.disabled = !enableEarly;
     }
   };

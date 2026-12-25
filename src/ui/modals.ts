@@ -41,10 +41,7 @@ interface DialogConfig {
 const FOCUSABLE_SELECTOR =
   'a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])';
 
-function createAccessibleDialog(
-  container: HTMLElement,
-  config: DialogConfig,
-): ModalHandle {
+function createAccessibleDialog(container: HTMLElement, config: DialogConfig): ModalHandle {
   const previouslyFocused =
     document.activeElement instanceof HTMLElement ? document.activeElement : null;
   const dismissible = config.dismissible !== false;
@@ -89,13 +86,13 @@ function createAccessibleDialog(
     const focusables = Array.from(dialog.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
       (node) => !node.hasAttribute("hidden") && node.getAttribute("aria-hidden") !== "true",
     );
-    if (focusables.length === 0) {
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    if (!first || !last) {
       ev.preventDefault();
       dialog.focus();
       return;
     }
-    const first = focusables[0]!;
-    const last = focusables[focusables.length - 1]!;
     const active = document.activeElement;
     if (ev.shiftKey) {
       if (active === first || !dialog.contains(active)) {
@@ -218,10 +215,7 @@ function createAccessibleDialog(
 /**
  * Opens the "איך משחקים ב-Namesis?" rules modal per docs/GAME_SPEC.md §7.2.
  */
-export function openHowToPlayModal(
-  container: HTMLElement,
-  onClose?: () => void,
-): ModalHandle {
+export function openHowToPlayModal(container: HTMLElement, onClose?: () => void): ModalHandle {
   const steps: ReadonlyArray<{ num: string; title: string; desc: string }> = [
     {
       num: "1",
@@ -337,7 +331,10 @@ export function openHowToPlayModal(
     titleText: "איך משחקים ב-Namesis?",
     titleIcon: el(
       "span",
-      { className: "w-9 h-9 rounded-xl bg-amber-400/20 text-amber-300 flex items-center justify-center shrink-0" },
+      {
+        className:
+          "w-9 h-9 rounded-xl bg-amber-400/20 text-amber-300 flex items-center justify-center shrink-0",
+      },
       icon(HelpCircle, "w-5 h-5"),
     ),
     body,
@@ -365,11 +362,7 @@ export function openExitConfirmModal(
     ? "יציאה תסגור את החדר ותנתק את כל השחקנים המחוברים. בטוחים שתרצו לצאת?"
     : "בטוחים שתרצו לעזוב את החדר ולחזור למסך הבית?";
 
-  const body = el(
-    "p",
-    { className: "text-slate-200 text-base leading-relaxed" },
-    message,
-  );
+  const body = el("p", { className: "text-slate-200 text-base leading-relaxed" }, message);
 
   let handle!: ModalHandle;
 
@@ -404,11 +397,19 @@ export function openExitConfirmModal(
     titleText: options.isHost ? "סגירת החדר?" : "עזיבת המשחק?",
     titleIcon: el(
       "span",
-      { className: "w-9 h-9 rounded-xl bg-rose-500/20 text-rose-300 flex items-center justify-center shrink-0" },
+      {
+        className:
+          "w-9 h-9 rounded-xl bg-rose-500/20 text-rose-300 flex items-center justify-center shrink-0",
+      },
       icon(AlertTriangle, "w-5 h-5"),
     ),
     body,
-    footer: el("div", { className: "flex flex-col sm:flex-row gap-2.5 pt-2" }, cancelBtn, confirmBtn),
+    footer: el(
+      "div",
+      { className: "flex flex-col sm:flex-row gap-2.5 pt-2" },
+      cancelBtn,
+      confirmBtn,
+    ),
     closeLabel: "ביטול וסגירת חלון",
     maxWidthClass: "max-w-md",
     onClose: options.onCancel,
@@ -450,7 +451,12 @@ export function openRoomInviteModal(
     text: "שחקנים חדשים יכולים לסרוק או לפתוח את הקישור ולהצטרף גם באמצע המשחק.",
   });
 
-  const body = el("div", { className: "flex flex-col items-center gap-4" }, subtitle, invitePanel.element);
+  const body = el(
+    "div",
+    { className: "flex flex-col items-center gap-4" },
+    subtitle,
+    invitePanel.element,
+  );
 
   return createAccessibleDialog(container, {
     id: "modal-room-invite",
@@ -458,7 +464,10 @@ export function openRoomInviteModal(
     titleText: "הזמנת שחקנים לחדר",
     titleIcon: el(
       "span",
-      { className: "w-9 h-9 rounded-xl bg-amber-400/20 text-amber-300 flex items-center justify-center shrink-0" },
+      {
+        className:
+          "w-9 h-9 rounded-xl bg-amber-400/20 text-amber-300 flex items-center justify-center shrink-0",
+      },
       icon(QrCode, "w-5 h-5"),
     ),
     body,

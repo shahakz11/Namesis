@@ -21,6 +21,7 @@
     background-attachment: fixed;
     color: #f8fafc;
     min-height: 100vh;
+    /* biome-ignore lint/suspicious/noDuplicateProperties: 100vh fallback before 100dvh */
     min-height: 100dvh;
     margin: 0;
     overflow-x: clip;
@@ -69,7 +70,12 @@
   height: 42rem;
   top: -16rem;
   inset-inline-start: -10rem;
-  background: radial-gradient(circle, rgba(139, 92, 246, 0.55), rgba(59, 130, 246, 0.12) 65%, transparent 75%);
+  background: radial-gradient(
+    circle,
+    rgba(139, 92, 246, 0.55),
+    rgba(59, 130, 246, 0.12) 65%,
+    transparent 75%
+  );
   animation: auroraDriftA 22s ease-in-out infinite alternate;
 }
 
@@ -78,7 +84,12 @@
   height: 36rem;
   bottom: -14rem;
   inset-inline-end: -8rem;
-  background: radial-gradient(circle, rgba(244, 114, 182, 0.42), rgba(251, 191, 36, 0.14) 60%, transparent 75%);
+  background: radial-gradient(
+    circle,
+    rgba(244, 114, 182, 0.42),
+    rgba(251, 191, 36, 0.14) 60%,
+    transparent 75%
+  );
   animation: auroraDriftB 26s ease-in-out infinite alternate;
 }
 
@@ -141,7 +152,10 @@
   background: linear-gradient(135deg, #9a3412 0%, #be185d 55%, #6d28d9 100%);
   border: 1px solid rgba(255, 255, 255, 0.28);
   box-shadow: 0 12px 30px -10px rgba(236, 72, 153, 0.55);
-  transition: transform 140ms ease, box-shadow 140ms ease, border-color 140ms ease;
+  transition:
+    transform 140ms ease,
+    box-shadow 140ms ease,
+    border-color 140ms ease;
 }
 
 .btn-primary-glow:hover:not(:disabled) {
