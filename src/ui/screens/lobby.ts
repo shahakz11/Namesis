@@ -9,7 +9,7 @@
  * - Host-Also-Plays toggle + editable host nickname (zero ghost player!)
  */
 
-import { Bot, Crown, Play, Plus, Settings, Users, Wifi, WifiOff, X } from "lucide";
+import { Bot, ChevronLeft, Crown, Play, Plus, Settings, Users, Wifi, WifiOff, X } from "lucide";
 import type {
   AppRole,
   BotDifficulty,
@@ -851,12 +851,38 @@ export function createLobbyScreen(
           {
             id: "btn-switch-to-party",
             className:
-              "w-full min-h-[44px] rounded-2xl bg-slate-900/55 hover:bg-slate-800/80 border border-slate-700/65 text-slate-300 hover:text-white text-xs sm:text-sm font-bold px-4 inline-flex items-center justify-center gap-2 transition",
+              "w-full min-h-[56px] glass-card hover:bg-slate-800/80 border border-white/15 rounded-2xl px-4 py-3 flex items-center justify-between gap-3 text-right transition group",
             attrs: { type: "button" },
             on: { click: () => callbacks.onSwitchToParty?.() },
           },
-          icon(Users, "w-4 h-4 text-indigo-300 shrink-0"),
-          el("span", { text: "רוצים לשחק עם חברים? פתח חדר מסיבה" }),
+          el(
+            "div",
+            { className: "flex items-center gap-3 text-right min-w-0" },
+            el(
+              "span",
+              {
+                className:
+                  "w-10 h-10 rounded-xl bg-indigo-500/15 border border-indigo-400/25 flex items-center justify-center text-indigo-300 shrink-0",
+              },
+              icon(Users, "w-5 h-5"),
+            ),
+            el(
+              "div",
+              { className: "min-w-0" },
+              el("div", {
+                className: "text-sm font-bold text-white leading-snug",
+                text: "פתח חדר מסיבה עם ההגדרות שלך",
+              }),
+              el("div", {
+                className: "text-xs text-slate-300 mt-0.5 leading-snug",
+                text: "הכינוי, מצב המשחק וההגדרות יישמרו בחדר החדש",
+              }),
+            ),
+          ),
+          icon(
+            ChevronLeft,
+            "w-5 h-5 text-slate-400 group-hover:text-white transition-colors shrink-0",
+          ),
         )
       : null;
 
