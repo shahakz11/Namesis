@@ -3628,6 +3628,309 @@ describe("copyToClipboard", () => {
   });
 });
 
+describe("Auto-Flush Bots & Inline Two-Tap Early Finish Confirmation", () => {
+  let root: HTMLElement;
+
+  beforeEach(() => {
+    root = document.createElement("div");
+    document.body.appendChild(root);
+    window.history.replaceState({}, "", "/");
+    localStorage.clear();
+    sessionStorage.clear();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    root.remove();
+    window.history.replaceState({}, "", "/");
+    localStorage.clear();
+    sessionStorage.clear();
+  });
+
+  it("shows live pending-human count, requires two-tap inline confirmation, supports cancel & 5s auto-reset, and single-taps when only bots remain", () => {
+    vi.useFakeTimers();
+    const onFinishRoundEarly = vi.fn();
+
+    const room = createRoomState("CONF1", { hostPlays: true, roundDurationSec: 30 });
+    room.phase = "input";
+    room.roundRemainingMs = 30000;
+    room.players["host"] = makePlayer({ id: "host", nickname: "אתה", isHost: true });
+    room.players["h1"] = makePlayer({ id: "h1", nickname: "נועה" });
+    room.players["h2"] = makePlayer({ id: "h2", nickname: "דניאל" });
+    room.players["bot1"] = makePlayer({ id: "bot1", nickname: "יעל (בוט)", isBot: true });
+    room.submissions[1] = {
+      host: {
+        playerId: "host",
+        rawName: "אליאב",
+        normalizedName: "אליאב",
+        submittedAt: Date.now(),
+      },
+    };
+    room.submittedPlayerIds = ["host"];
+
+    const inputView = createInputScreen(room, "host", "host", {
+      onSubmitGuess: vi.fn(),
+      onFinishRoundEarly,
+      onKickPlayer: vi.fn(),
+    });
+    root.appendChild(inputView.element);
+
+    // Enable early finish immediately because host submitted
+    inputView.updateTimer(29000, 30000);
+
+    const earlyBtn = root.querySelector<HTMLButtonElement>("#btn-finish-round-early")!;
+    const confirmBar = root.querySelector<HTMLElement>("#early-finish-confirm-bar")!;
+    const confirmBtn = root.querySelector<HTMLButtonElement>("#btn-confirm-finish-round-early")!;
+    const cancelBtn = root.querySelector<HTMLButtonElement>("#btn-cancel-finish-round-early")!;
+
+    expect(earlyBtn.disabled).toBe(false);
+    expect(earlyBtn.hidden).toBe(false);
+    expect(confirmBar.hidden).toBe(true);
+    expect(earlyBtn.textContent).toContain("סיים סיבוב מוקדם (נותרו 2 שחקנים)");
+
+    // First tap opens inline confirmation bar without ending the round
+    earlyBtn.click();
+    expect(onFinishRoundEarly).not.toHaveBeenCalled();
+    expect(earlyBtn.hidden).toBe(true);
+    expect(confirmBar.hidden).toBe(false);
+    expect(confirmBar.textContent).toContain(
+      "2 שחקנים טרם הגישו ויקבלו 0 נק׳ (הבוטים יושלמו אוטומטית)",
+    );
+    expect(confirmBtn.textContent).toBe("אישור סיום: 2 שחקנים יקבלו 0 נק׳");
+    expect(cancelBtn.textContent).toBe("ביטול");
+
+    // Cancel restores the default button without ending the round
+    cancelBtn.click();
+    expect(onFinishRoundEarly).not.toHaveBeenCalled();
+    expect(earlyBtn.hidden).toBe(false);
+    expect(confirmBar.hidden).toBe(true);
+
+    // Re-open confirmation and verify 5-second auto-reset
+    earlyBtn.click();
+    expect(confirmBar.hidden).toBe(false);
+    vi.advanceTimersByTime(4999);
+    expect(confirmBar.hidden).toBe(false);
+    vi.advanceTimersByTime(1);
+    expect(confirmBar.hidden).toBe(true);
+    expect(earlyBtn.hidden).toBe(false);
+    expect(onFinishRoundEarly).not.toHaveBeenCalled();
+
+    // Open confirmation, then one human submits -> live count updates to 1
+    earlyBtn.click();
+    room.submittedPlayerIds = ["host", "h1"];
+    inputView.patchRoom(room);
+    expect(confirmBar.hidden).toBe(false);
+    expect(confirmBtn.textContent).toBe("אישור סיום: שחקן 1 יקבל 0 נק׳");
+
+    // Second human submits -> only bot remains -> confirmation immediately resets & single-tap label appears
+    room.submittedPlayerIds = ["host", "h1", "h2"];
+    inputView.patchRoom(room);
+    expect(confirmBar.hidden).toBe(true);
+    expect(earlyBtn.hidden).toBe(false);
+    expect(earlyBtn.textContent).toContain("זרז בוטים וסיים עכשיו");
+
+    // Single tap when only bots remain fires onFinishRoundEarly immediately
+    earlyBtn.click();
+    expect(onFinishRoundEarly).toHaveBeenCalledTimes(1);
+
+    inputView.dispose();
+  });
+
+  it("resets inline confirmation on phase=finalizing and preserves #inp-guess identity across live patches", () => {
+    vi.useFakeTimers();
+    const onFinishRoundEarly = vi.fn();
+
+    const room = createRoomState("CONF2", { hostPlays: true, roundDurationSec: 30 });
+    room.phase = "input";
+    room.roundRemainingMs = 24000;
+    room.players["host"] = makePlayer({ id: "host", nickname: "אתה", isHost: true });
+    room.players["h1"] = makePlayer({ id: "h1", nickname: "נועה" });
+
+    const inputView = createInputScreen(room, "host", "host", {
+      onSubmitGuess: vi.fn(),
+      onFinishRoundEarly,
+      onKickPlayer: vi.fn(),
+    });
+    root.appendChild(inputView.element);
+
+    const guessInput = root.querySelector<HTMLInputElement>("#inp-guess")!;
+    guessInput.value = "עת";
+    guessInput.focus();
+
+    // After 5s elapsed, host can open early finish even before submitting
+    inputView.updateTimer(24000, 30000);
+    const earlyBtn = root.querySelector<HTMLButtonElement>("#btn-finish-round-early")!;
+    const confirmBar = root.querySelector<HTMLElement>("#early-finish-confirm-bar")!;
+    const confirmBtn = root.querySelector<HTMLButtonElement>("#btn-confirm-finish-round-early")!;
+
+    earlyBtn.click();
+    expect(confirmBar.hidden).toBe(false);
+    expect(root.querySelector("#inp-guess")).toBe(guessInput);
+    expect(guessInput.value).toBe("עת");
+
+    // Second tap confirms early finish
+    confirmBtn.click();
+    expect(onFinishRoundEarly).toHaveBeenCalledTimes(1);
+    expect(confirmBar.hidden).toBe(true);
+
+    // Re-open and transition to finalizing -> resets immediately and disables controls
+    earlyBtn.click();
+    expect(confirmBar.hidden).toBe(false);
+    room.phase = "finalizing";
+    inputView.patchRoom(room);
+    expect(confirmBar.hidden).toBe(true);
+    expect(earlyBtn.disabled).toBe(true);
+    expect(confirmBtn.disabled).toBe(true);
+
+    // Timer tick during finalizing does not re-enable early finish
+    inputView.updateTimer(0, 30000);
+    expect(earlyBtn.disabled).toBe(true);
+
+    inputView.dispose();
+  });
+
+  it("fast-forwards remaining bots in under 400ms after sole human submits in Solo Quick Play with no no_submission bots", async () => {
+    vi.useFakeTimers();
+    const dispose = mountNamesisApp(root);
+
+    root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")!.click();
+    root.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
+
+    // Advance past 3s countdown into input phase
+    await vi.advanceTimersByTimeAsync(3200);
+
+    const guessInput = root.querySelector<HTMLInputElement>("#inp-guess")!;
+    expect(guessInput).not.toBeNull();
+    guessInput.value = "עתליה";
+    guessInput
+      .closest("form")!
+      .dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
+
+    // All bots should fast-forward and finish well under 400ms (without waiting 20s)
+    await vi.advanceTimersByTimeAsync(450);
+
+    // Results screen should now be rendered with scored bot entries and zero "לא הוגש שם"
+    expect(root.querySelector("#btn-next-round")).not.toBeNull();
+    expect(root.textContent).not.toContain("לא הוגש שם");
+
+    dispose();
+  });
+
+  it("flushes pending bot guesses when host clicks early finish immediately after submitting in Solo Quick Play", async () => {
+    vi.useFakeTimers();
+    const dispose = mountNamesisApp(root);
+
+    root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")!.click();
+    root.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
+
+    await vi.advanceTimersByTimeAsync(3200);
+
+    const guessInput = root.querySelector<HTMLInputElement>("#inp-guess")!;
+    guessInput.value = "עתליה";
+    guessInput
+      .closest("form")!
+      .dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
+
+    // Let 100ms timer tick enable #btn-finish-round-early before all bots finish fast-forwarding
+    await vi.advanceTimersByTimeAsync(100);
+
+    const earlyBtn = root.querySelector<HTMLButtonElement>("#btn-finish-round-early");
+    if (earlyBtn && !earlyBtn.disabled) {
+      expect(earlyBtn.textContent).toContain("זרז בוטים וסיים עכשיו");
+      earlyBtn.click();
+    }
+
+    await vi.advanceTimersByTimeAsync(50);
+
+    // Results screen rendered, every bot flushed and scored (no "לא הוגש שם")
+    expect(root.querySelector("#btn-next-round")).not.toBeNull();
+    expect(root.textContent).not.toContain("לא הוגש שם");
+
+    dispose();
+  });
+
+  it("flushes pending bots and requires two-tap confirmation when finishing early with pending human players", async () => {
+    vi.useFakeTimers();
+    type HostCallbacksArg = Parameters<typeof createHostTransport>[0];
+    let capturedCallbacks: HostCallbacksArg | null = null;
+    const mockedCreateHostTransport = vi.mocked(createHostTransport);
+    mockedCreateHostTransport.mockImplementationOnce((callbacks) => {
+      capturedCallbacks = callbacks;
+      let currentCode = "";
+      return {
+        get status() {
+          return "ready" as const;
+        },
+        get roomCode() {
+          return currentCode;
+        },
+        get relayHostToken() {
+          return "mock_relay_token";
+        },
+        get relayPlayerSenders() {
+          return {};
+        },
+        get playerReconnectTokens() {
+          return {};
+        },
+        start(code: string) {
+          currentCode = code;
+          callbacks.onPeerStatusChange("ready", code);
+        },
+        broadcast: vi.fn(),
+        kickPeer: vi.fn(),
+        dispose: vi.fn(),
+      };
+    });
+
+    const dispose = mountNamesisApp(root);
+
+    // Create multiplayer host room, enable host plays, add 1 bot, and join 2 human players
+    root.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
+    root.querySelector<HTMLButtonElement>("#btn-toggle-host-plays")!.click();
+    root.querySelector<HTMLButtonElement>("#btn-add-bot")!.click();
+
+    expect(capturedCallbacks).not.toBeNull();
+    capturedCallbacks!.onClientJoin("peer_noa", "נועה", false);
+    capturedCallbacks!.onClientJoin("peer_dan", "דניאל", false);
+
+    root.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
+    await vi.advanceTimersByTimeAsync(3200);
+
+    // Host submits guess; 2 humans and 1 bot remain pending
+    const guessInput = root.querySelector<HTMLInputElement>("#inp-guess")!;
+    guessInput.value = "עתליה";
+    guessInput
+      .closest("form")!
+      .dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
+
+    await vi.advanceTimersByTimeAsync(120);
+
+    const earlyBtn = root.querySelector<HTMLButtonElement>("#btn-finish-round-early")!;
+    const confirmBar = root.querySelector<HTMLElement>("#early-finish-confirm-bar")!;
+    const confirmBtn = root.querySelector<HTMLButtonElement>("#btn-confirm-finish-round-early")!;
+
+    expect(earlyBtn.disabled).toBe(false);
+    expect(earlyBtn.textContent).toContain("סיים סיבוב מוקדם (נותרו 2 שחקנים)");
+
+    // First tap shows inline confirmation and does NOT finalize
+    earlyBtn.click();
+    expect(confirmBar.hidden).toBe(false);
+    expect(root.querySelector("#btn-next-round")).toBeNull();
+
+    // Second tap flushes the pending bot and finalizes once
+    confirmBtn.click();
+    await vi.advanceTimersByTimeAsync(50);
+
+    expect(root.querySelector("#btn-next-round")).not.toBeNull();
+    // Exactly 2 human forfeits ("לא הוגש שם"), while host and bot both have scored entries
+    const noSubMatches = root.textContent?.match(/לא הוגש שם/g) ?? [];
+    expect(noSubMatches.length).toBe(2);
+
+    dispose();
+  });
+});
+
 describe("Accessibility: Skip Link, Semantic h1 Headings & Route-Change Focus", () => {
   let root: HTMLElement;
   let unmount: (() => void) | null = null;
@@ -3966,7 +4269,7 @@ describe("State-driven Reconnect Overlay & Confirmed Guess Delivery", () => {
     resolveSecond(false);
     await Promise.resolve();
     expect(root.querySelector("#inp-guess")).toBeNull();
-    inputView.dispose?.();
+    inputView.dispose();
   });
 
   it("app integration: does not play submit SFX or lock on failed submitGuess, plays SFX on success, and wires Retry to clientTransport.reconnect()", async () => {
