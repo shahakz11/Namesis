@@ -389,6 +389,212 @@ describe("Netlify HTTPS Relay (/api/room)", () => {
     client.dispose();
   });
 
+  it("resumes an existing relay room via host_poll without calling host_open and reconnects remote clients automatically", async () => {
+    const actions: string[] = [];
+    const baseFetch = makeRelayFetch();
+    const spyingFetch: FetchLike = async (input, init) => {
+      if (typeof init?.body === "string") {
+        const parsed = JSON.parse(init.body) as { action?: string };
+        if (parsed.action) actions.push(parsed.action);
+      }
+      return baseFetch(input, init);
+    };
+
+    const onClientSubmit1 = vi.fn();
+    const host1 = createHostTransport(
+      {
+        onPeerStatusChange: vi.fn(),
+        onClientJoin: (_id, nick) => ({ accepted: true, assignedNickname: nick }),
+        onClientSubmit: onClientSubmit1,
+        onClientLeave: vi.fn(),
+        onPeerDisconnected: vi.fn(),
+      },
+      {
+        peerFactory: () => {
+          throw new Error("PeerJS blocked");
+        },
+        broadcastChannelFactory: () => null,
+        relayFetch: spyingFetch,
+        relayPollIntervalMs: 200,
+      },
+    );
+
+    host1.start("RSM01");
+    await flushAsync();
+    const savedToken = host1.relayHostToken;
+    expect(savedToken.length).toBeGreaterThan(0);
+
+    const onRoomSync = vi.fn();
+    const onJoinAck = vi.fn();
+    const client = createClientTransport(
+      {
+        onStatusChange: vi.fn(),
+        onRoomSync,
+        onJoinAck,
+        onKicked: vi.fn(),
+        onError: vi.fn(),
+        onHostDisconnected: vi.fn(),
+      },
+      {
+        peerFactory: () => {
+          throw new Error("PeerJS blocked");
+        },
+        broadcastChannelFactory: () => null,
+        relayFetch: spyingFetch,
+        relayPollIntervalMs: 200,
+      },
+    );
+
+    client.connect("RSM01", "p_alice", "אליס");
+    await flushAsync();
+    await vi.advanceTimersByTimeAsync(250);
+    await flushAsync();
+    await vi.advanceTimersByTimeAsync(250);
+    await flushAsync();
+    expect(client.status).toBe("ready");
+
+    // Capture persisted sender bindings and seat reconnect tokens before simulated host tab reload
+    const savedSenders = host1.relayPlayerSenders;
+    const savedReconnectTokens = host1.playerReconnectTokens;
+    expect(savedSenders["p_alice"]).toBeTruthy();
+    expect(savedReconnectTokens["p_alice"]).toBeTruthy();
+
+    // Simulate host tab reload WITHOUT calling host1.dispose() (no host_close sent)
+    actions.length = 0;
+    const onClientJoin2 = vi.fn((_id: string, nick: string) => ({
+      accepted: true,
+      assignedNickname: nick,
+    }));
+    const onClientSubmit2 = vi.fn();
+    const onRoomCodeChanged2 = vi.fn();
+
+    const host2 = createHostTransport(
+      {
+        onPeerStatusChange: vi.fn(),
+        onClientJoin: onClientJoin2,
+        onClientSubmit: onClientSubmit2,
+        onClientLeave: vi.fn(),
+        onPeerDisconnected: vi.fn(),
+        onRoomCodeChanged: onRoomCodeChanged2,
+      },
+      {
+        // Simulate PeerJS unavailable-id while resuming relay room
+        peerFactory: () => {
+          const listeners: Record<string, Array<(...args: unknown[]) => void>> = {};
+          const mockPeer = {
+            connect: vi.fn(),
+            destroy: vi.fn(),
+            on(event: string, cb: (...args: unknown[]) => void) {
+              listeners[event] = listeners[event] ?? [];
+              listeners[event].push(cb);
+              if (event === "error") {
+                queueMicrotask(() => cb({ type: "unavailable-id", message: "taken" }));
+              }
+              return mockPeer;
+            },
+          };
+          return mockPeer as unknown as ReturnType<
+            NonNullable<Parameters<typeof createHostTransport>[1]>["peerFactory"] &
+              ((id?: string) => never)
+          >;
+        },
+        broadcastChannelFactory: () => null,
+        relayFetch: spyingFetch,
+        relayPollIntervalMs: 200,
+      },
+    );
+
+    host2.start("RSM01", savedToken, savedSenders, savedReconnectTokens);
+    const resumedRoom = makeRoom("RSM01");
+    resumedRoom.version = 10;
+    resumedRoom.players["p_alice"]!.connected = false;
+    host2.broadcast(resumedRoom, sanitizeRoomForPeer);
+
+    await flushAsync();
+
+    // Must NOT call host_open when existing relay room is alive, and must NOT change roomCode!
+    expect(actions).toContain("host_poll");
+    expect(actions).not.toContain("host_open");
+    expect(host2.roomCode).toBe("RSM01");
+    expect(onRoomCodeChanged2).not.toHaveBeenCalled();
+    expect(host2.status).toBe("ready");
+
+    // Advance poll cycles: client receives SYNC_ROOM with connected=false, auto-sends authenticated REJOIN, host2 binds Alice
+    await vi.advanceTimersByTimeAsync(250);
+    await flushAsync();
+    await vi.advanceTimersByTimeAsync(250);
+    await flushAsync();
+
+    expect(onRoomSync).toHaveBeenCalled();
+    expect(onClientJoin2).toHaveBeenCalledWith("p_alice", "אליס", true);
+
+    // Client can now submit guesses to the resumed host
+    expect(await client.submitGuess(1, "עתליה")).toBe(true);
+    await vi.advanceTimersByTimeAsync(250);
+    await flushAsync();
+    expect(onClientSubmit2).toHaveBeenCalledWith("p_alice", 1, "עתליה");
+
+    client.dispose();
+    host2.dispose();
+    host1.dispose();
+  });
+
+  it("falls back to host_open with the same room code and token if host_poll returns ROOM_NOT_FOUND on resume", async () => {
+    const calls: Array<{ action: string; code: string; hostToken?: string }> = [];
+    const baseFetch = makeRelayFetch();
+    const spyingFetch: FetchLike = async (input, init) => {
+      if (typeof init?.body === "string") {
+        const parsed = JSON.parse(init.body) as {
+          action: string;
+          code: string;
+          hostToken?: string;
+        };
+        calls.push(parsed);
+      }
+      return baseFetch(input, init);
+    };
+
+    const host = createHostTransport(
+      {
+        onPeerStatusChange: vi.fn(),
+        onClientJoin: (_id, nick) => ({ accepted: true, assignedNickname: nick }),
+        onClientSubmit: vi.fn(),
+        onClientLeave: vi.fn(),
+        onPeerDisconnected: vi.fn(),
+      },
+      {
+        peerFactory: () => {
+          throw new Error("PeerJS blocked");
+        },
+        broadcastChannelFactory: () => null,
+        relayFetch: spyingFetch,
+        relayPollIntervalMs: 200,
+      },
+    );
+
+    // Relay store is empty -> host_poll returns 404 ROOM_NOT_FOUND -> must fall back to host_open with same code & token
+    host.start("RSM02", "host_persisted_token_42");
+    await flushAsync(60);
+    await vi.advanceTimersByTimeAsync(10);
+    await flushAsync(60);
+
+    expect(calls[0]).toMatchObject({
+      action: "host_poll",
+      code: "RSM02",
+      hostToken: "host_persisted_token_42",
+    });
+    expect(calls[1]).toMatchObject({
+      action: "host_open",
+      code: "RSM02",
+      hostToken: "host_persisted_token_42",
+    });
+    expect(host.status).toBe("ready");
+    expect(host.roomCode).toBe("RSM02");
+    expect(host.relayHostToken).toBe("host_persisted_token_42");
+
+    host.dispose();
+  });
+
   it("delivers every message with zero dropped writes under concurrent client_send, client_poll, host_poll, host_send, and host_broadcast", async () => {
     const relayFetch = makeRelayFetch();
     const post = async (body: Record<string, unknown>) => {
@@ -1712,7 +1918,6 @@ describe("Netlify HTTPS Relay (/api/room)", () => {
     client.dispose();
     host.dispose();
   });
-
   it("re-registers a fresh senderId and clientToken cleanly when a relay client reconnects via REJOIN", async () => {
     const relayFetch = makeRelayFetch();
     const onRoomSync = vi.fn();
