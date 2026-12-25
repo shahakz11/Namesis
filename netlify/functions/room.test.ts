@@ -334,4 +334,81 @@ describe("netlify/functions/room relay authentication & sender-bound snapshots",
       room: { owner: "alice", secret: "ALICE_ROUND_2" },
     });
   });
+
+  it("enforces sender-bound projection on deduplicated baseRoom broadcasts and blocks playerId spoofing", async () => {
+    await post({
+      action: "host_open",
+      code: "TEST5",
+      hostToken: "host-token-5",
+    });
+
+    const victimJoin = await post({
+      action: "client_send",
+      code: "TEST5",
+      senderId: "sender-victim",
+      payload: { type: "JOIN", playerId: "player-victim", nickname: "Victim" },
+    });
+    const attackerJoin = await post({
+      action: "client_send",
+      code: "TEST5",
+      senderId: "sender-attacker",
+      payload: { type: "JOIN", playerId: "player-attacker", nickname: "Attacker" },
+    });
+    const victimToken = victimJoin.data["clientToken"] as string;
+    const attackerToken = attackerJoin.data["clientToken"] as string;
+
+    const bcRes = await post({
+      action: "host_broadcast",
+      code: "TEST5",
+      hostToken: "host-token-5",
+      serverNow: 4000,
+      baseRoom: {
+        phase: "input",
+        round: 1,
+        version: 3,
+        submissions: { 1: {} },
+      },
+      playerCurrentSubmissions: {
+        "player-victim": { rawName: "VICTIM_SECRET" },
+      },
+      senderToPlayerId: {
+        "sender-victim": "player-victim",
+      },
+    });
+    expect(bcRes.status).toBe(200);
+
+    // Authenticated attacker spoofing victim's playerId must get roomSync: null
+    const spoofedPoll = await post({
+      action: "client_poll",
+      code: "TEST5",
+      senderId: "sender-attacker",
+      clientToken: attackerToken,
+      playerId: "player-victim",
+      afterSeq: 0,
+    });
+    expect(spoofedPoll.status).toBe(200);
+    expect(spoofedPoll.data["roomSync"]).toBeNull();
+
+    // Victim receives only their own projected submission
+    const victimPoll = await post({
+      action: "client_poll",
+      code: "TEST5",
+      senderId: "sender-victim",
+      clientToken: victimToken,
+      afterSeq: 0,
+    });
+    expect(victimPoll.status).toBe(200);
+    expect(victimPoll.data["roomSync"]).toEqual({
+      serverNow: 4000,
+      room: {
+        phase: "input",
+        round: 1,
+        version: 3,
+        submissions: {
+          1: { "player-victim": { rawName: "VICTIM_SECRET" } },
+        },
+        sanitizedForPlayerId: "player-victim",
+      },
+    });
+  });
 });

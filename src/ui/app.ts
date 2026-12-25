@@ -1242,9 +1242,21 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   };
 
   const applyIncomingRoomSync = (incoming: RoomState, serverNow?: number): void => {
-    // Reject out-of-order stale versions for the same room
-    if (room && room.code === incoming.code && incoming.version < room.version) {
-      return;
+    if (room && room.code === incoming.code) {
+      // Reject out-of-order stale versions for the same room
+      if (incoming.version < room.version) {
+        return;
+      }
+      // Drop duplicate equal-version snapshots once mounted on the same phase & round
+      if (
+        incoming.version === room.version &&
+        incoming.updatedAt === room.updatedAt &&
+        room.phase === incoming.phase &&
+        room.round === incoming.round &&
+        mountedView?.screen === "room"
+      ) {
+        return;
+      }
     }
 
     const prevPhase = room?.phase ?? null;
