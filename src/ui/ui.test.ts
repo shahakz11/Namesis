@@ -6,10 +6,13 @@ import {
   buildInviteUrl,
   clearPlayerSession,
   createClientTransport,
+  createHostTransport,
   isLocalhostUrl,
   loadPlayerSession,
+  loadSoloNickname,
   sanitizeBaseUrl,
   savePlayerSession,
+  saveSoloNickname,
 } from "@/network";
 import type { Player, RoomState, RoundResult } from "@/types";
 import {
@@ -673,9 +676,16 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
     dispose();
   });
 
-  it("runs Solo Quick Play, hostPlays toggle without ghosts, and mute toggle without wiping DOM", async () => {
+  it("runs compact Solo Quick Play without multiplayer chrome or hostTransport, persists solo nickname, and completes a round", async () => {
     vi.useFakeTimers();
+    const hostTransportMock = vi.mocked(createHostTransport);
+    hostTransportMock.mockClear();
+
     const dispose = mountNamesisApp(root);
+
+    // Typing into the separate Join card nickname input MUST NOT leak into Solo Quick Play
+    const joinNickInput = root.querySelector<HTMLInputElement>("#inp-nick")!;
+    joinNickInput.value = "אורח מהצטרפות";
 
     // 1-click Solo Quick Play from Home
     const exitBtn = root.querySelector<HTMLButtonElement>("#btn-exit-room");
@@ -685,24 +695,48 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
     soloBtn!.click();
     expect(exitBtn?.hidden).toBe(false);
 
-    // Lobby mounted with 1 host player + 3 bots = 4 players
-    expect(root.querySelectorAll("#player-list > li").length).toBe(4);
-    expect(root.querySelector("#peer-status-badge")?.textContent).toContain("חיבור חי");
+    // Zero multiplayer hostTransport / POST /api/room calls in solo mode
+    expect(hostTransportMock).not.toHaveBeenCalled();
 
-    // Toggling hostPlays OFF removes host cleanly (3 bots left, no ghost player!)
-    const hostSwitch = root.querySelector<HTMLButtonElement>("#btn-toggle-host-plays");
-    expect(hostSwitch?.getAttribute("aria-checked")).toBe("true");
-    hostSwitch!.click();
-    expect(hostSwitch?.getAttribute("aria-checked")).toBe("false");
+    // Compact solo setup omits QR, room code, invite buttons, peer badge, localhost warning, and hostPlays toggle
+    expect(root.querySelector("#peer-status-badge")).toBeNull();
+    expect(root.querySelector("#lobby-qr-img")).toBeNull();
+    expect(root.querySelector("#lobby-room-code")).toBeNull();
+    expect(root.querySelector("#qr-local-warning")).toBeNull();
+    expect(root.querySelector("#btn-copy-invite")).toBeNull();
+    expect(root.querySelector("#btn-share-invite")).toBeNull();
+    expect(root.querySelector("#btn-toggle-host-plays")).toBeNull();
+
+    // Header room code pill is hidden in solo mode
+    const headerRoomPill = root.querySelector<HTMLButtonElement>("#btn-room-invite");
+    expect(headerRoomPill?.hidden).toBe(true);
+    expect(headerRoomPill?.textContent).toBe("");
+
+    // First-time solo player does NOT see "שחקן/ית" or the Join card nickname
+    const soloNickInput = root.querySelector<HTMLInputElement>("#inp-host-nick");
+    expect(soloNickInput).not.toBeNull();
+    expect(soloNickInput?.value).toBe("");
+    expect(root.textContent).not.toContain("שחקן/ית");
+    expect(root.textContent).not.toContain("אורח מהצטרפות");
+
+    // Editing inline nickname persists it for future solo matches
+    soloNickInput!.value = "רוני";
+    soloNickInput!.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(loadSoloNickname()).toBe("רוני");
+
+    // Compact bot roster starts with 3 bots; adding and removing bots works
+    expect(root.querySelectorAll("#player-list > li").length).toBe(3);
+    root.querySelector<HTMLButtonElement>("#btn-add-bot")!.click();
+    expect(root.querySelectorAll("#player-list > li").length).toBe(4);
+    const firstRemoveBotBtn = root.querySelector<HTMLButtonElement>("#player-list > li button");
+    firstRemoveBotBtn!.click();
     expect(root.querySelectorAll("#player-list > li").length).toBe(3);
 
-    // Toggle back ON -> 4 players again
-    hostSwitch!.click();
-    expect(hostSwitch?.getAttribute("aria-checked")).toBe("true");
-    expect(root.querySelectorAll("#player-list > li").length).toBe(4);
-
-    // Start game -> Countdown -> Input
-    const startBtn = root.querySelector<HTMLButtonElement>("#btn-start-game");
+    // Start CTA is pinned inside the sticky bottom bar and enabled
+    const startBar = root.querySelector<HTMLElement>("#lobby-start-bar");
+    expect(startBar).not.toBeNull();
+    const startBtn = startBar!.querySelector<HTMLButtonElement>("#btn-start-game");
+    expect(startBtn).not.toBeNull();
     expect(startBtn?.disabled).toBe(false);
     startBtn!.click();
 
@@ -732,9 +766,58 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
     // Locked confirmation card appears
     expect(root.textContent).toContain("הניחוש נשלח");
 
-    // Advance timers so bots finish and round finalizes to Results
+    // Advance timers so bots finish and round finalizes to Results with the edited solo nickname
     await vi.advanceTimersByTimeAsync(31_000);
     expect(root.textContent).toContain("חשיפת הנדירות");
+    expect(root.textContent).toContain("רוני");
+
+    dispose();
+
+    // Re-mounting and starting Solo Quick Play pre-fills the persisted solo nickname
+    const dispose2 = mountNamesisApp(root);
+    root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")!.click();
+    expect(root.querySelector<HTMLInputElement>("#inp-host-nick")?.value).toBe("רוני");
+
+    // Switch-to-party action opens a networked multiplayer host room with QR & invite controls
+    const switchBtn = root.querySelector<HTMLButtonElement>("#btn-switch-to-party");
+    expect(switchBtn).not.toBeNull();
+    switchBtn!.click();
+    expect(hostTransportMock).toHaveBeenCalledTimes(1);
+    expect(root.querySelector("#peer-status-badge")?.textContent).toContain("חיבור חי");
+    expect(root.querySelector("#lobby-room-code")).not.toBeNull();
+    expect(root.querySelector("#btn-toggle-host-plays")).not.toBeNull();
+
+    dispose2();
+  });
+
+  it("preserves multiplayer host lobby QR, peer badge, sticky Start bar, and hostPlays toggle without ghosts", () => {
+    saveSoloNickname("סולו");
+    const hostTransportMock = vi.mocked(createHostTransport);
+    hostTransportMock.mockClear();
+
+    const dispose = mountNamesisApp(root);
+    root.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
+
+    expect(hostTransportMock).toHaveBeenCalledTimes(1);
+    expect(root.querySelector("#peer-status-badge")?.textContent).toContain("חיבור חי");
+    expect(root.querySelector("#lobby-room-code")).not.toBeNull();
+    expect(root.querySelector("#btn-copy-invite")).not.toBeNull();
+    expect(root.querySelector("#btn-share-invite")).not.toBeNull();
+    expect(root.querySelector("#lobby-start-bar #btn-start-game")).not.toBeNull();
+
+    // Add 3 bots, toggle hostPlays ON then OFF -> no ghost host player
+    root.querySelector<HTMLButtonElement>("#btn-add-3-bots")!.click();
+    expect(root.querySelectorAll("#player-list > li").length).toBe(3);
+
+    const hostSwitch = root.querySelector<HTMLButtonElement>("#btn-toggle-host-plays");
+    expect(hostSwitch?.getAttribute("aria-checked")).toBe("false");
+    hostSwitch!.click();
+    expect(hostSwitch?.getAttribute("aria-checked")).toBe("true");
+    expect(root.querySelectorAll("#player-list > li").length).toBe(4);
+
+    hostSwitch!.click();
+    expect(hostSwitch?.getAttribute("aria-checked")).toBe("false");
+    expect(root.querySelectorAll("#player-list > li").length).toBe(3);
 
     dispose();
   });
@@ -1220,6 +1303,117 @@ describe("Winner Name Insights Card", () => {
     resultsView.dispose();
   });
 
+  it("prefetches only the active rank-1 winner name on Results mount and makes zero insight requests when all players are disqualified", async () => {
+    const { loadNameInsights: mockedLoad, preloadNameInsights: mockedPreload } = await import(
+      "../data/nameInsights"
+    );
+
+    vi.mocked(mockedLoad).mockClear();
+    vi.mocked(mockedPreload).mockClear();
+
+    // Case 1: Tied rank-1 winners -> prefetches only the first (active) rank-1 winner
+    const tiedRoom = createRoomState("INSG2", { hostPlays: false });
+    tiedRoom.players["p1"] = makePlayer({ id: "p1", nickname: "יעל", score: 100 });
+    tiedRoom.players["p2"] = makePlayer({ id: "p2", nickname: "דני", score: 100 });
+    tiedRoom.roundResults[1] = [
+      {
+        playerId: "p1",
+        nickname: "יעל",
+        submittedName: "עתליה",
+        canonicalName: "עתליה",
+        count: 885,
+        status: "valid",
+        rank: 1,
+        basePoints: 100,
+        rarityBonus: 0,
+        points: 100,
+        rarityTier: "very_rare",
+        rarityPct: 41,
+        source: "local_db",
+      },
+      {
+        playerId: "p2",
+        nickname: "דני",
+        submittedName: "דוד",
+        canonicalName: "דוד",
+        count: 885,
+        status: "valid",
+        rank: 1,
+        basePoints: 100,
+        rarityBonus: 0,
+        points: 100,
+        rarityTier: "very_rare",
+        rarityPct: 41,
+        source: "local_db",
+      },
+    ];
+
+    const tiedView = createResultsScreen(tiedRoom, "host", null, new Map(), {
+      onNextRound: vi.fn(),
+      onPlayCue: vi.fn(),
+    });
+    root.replaceChildren(tiedView.element);
+    await Promise.resolve();
+
+    expect(mockedPreload).toHaveBeenCalledTimes(1);
+    expect(mockedPreload).toHaveBeenCalledWith("עתליה");
+    expect(mockedLoad).toHaveBeenCalledTimes(1);
+    expect(mockedLoad).toHaveBeenCalledWith("עתליה");
+    tiedView.dispose();
+
+    // Case 2: All players disqualified -> zero preload or load calls, no trivia card
+    vi.mocked(mockedLoad).mockClear();
+    vi.mocked(mockedPreload).mockClear();
+
+    const disqRoom = createRoomState("INSG3", { hostPlays: false });
+    disqRoom.players["p1"] = makePlayer({ id: "p1", nickname: "יעל", score: 0 });
+    disqRoom.players["p2"] = makePlayer({ id: "p2", nickname: "דני", score: 0 });
+    disqRoom.roundResults[1] = [
+      {
+        playerId: "p1",
+        nickname: "יעל",
+        submittedName: "דוד",
+        canonicalName: "דוד",
+        count: 0,
+        status: "duplicate",
+        rank: null,
+        basePoints: 0,
+        rarityBonus: 0,
+        points: 0,
+        rarityTier: null,
+        rarityPct: 0,
+        source: "local_db",
+      },
+      {
+        playerId: "p2",
+        nickname: "דני",
+        submittedName: "דוד",
+        canonicalName: "דוד",
+        count: 0,
+        status: "duplicate",
+        rank: null,
+        basePoints: 0,
+        rarityBonus: 0,
+        points: 0,
+        rarityTier: null,
+        rarityPct: 0,
+        source: "local_db",
+      },
+    ];
+
+    const disqView = createResultsScreen(disqRoom, "host", null, new Map(), {
+      onNextRound: vi.fn(),
+      onPlayCue: vi.fn(),
+    });
+    root.replaceChildren(disqView.element);
+    await Promise.resolve();
+
+    expect(root.querySelector("#winner-insights-card")).toBeNull();
+    expect(mockedPreload).not.toHaveBeenCalled();
+    expect(mockedLoad).not.toHaveBeenCalled();
+    disqView.dispose();
+  });
+
   it("ticks non-host client timer smoothly in BOTH countdown and input even with repeated stale SYNC_ROOM updates", () => {
     vi.useFakeTimers();
     const baseNow = 1_700_000_000_000;
@@ -1461,8 +1655,8 @@ describe("Winner Name Insights Card", () => {
     expect(roomInviteBtn?.className).toContain("min-h-[44px]");
     expect(roomInviteBtn?.hidden).toBe(true);
 
-    // Enter a room via Solo Quick Play and advance into active Input round
-    root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")!.click();
+    // Enter a multiplayer host room with host playing + bots and advance into active Input round
+    root.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
     expect(roomInviteBtn?.hidden).toBe(false);
     expect(roomInviteBtn?.querySelector("svg")).not.toBeNull();
 
@@ -1470,6 +1664,8 @@ describe("Winner Name Insights Card", () => {
     expect(roomCode.length).toBeGreaterThanOrEqual(4);
     expect(roomInviteBtn?.getAttribute("aria-label")).toContain(roomCode);
 
+    root.querySelector<HTMLButtonElement>("#btn-toggle-host-plays")!.click();
+    root.querySelector<HTMLButtonElement>("#btn-add-3-bots")!.click();
     root.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
     vi.advanceTimersByTime(3200);
 
