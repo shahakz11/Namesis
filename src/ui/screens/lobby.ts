@@ -10,22 +10,16 @@
  */
 
 import {
-  AlertTriangle,
   Bot,
-  Copy,
   Crown,
   Play,
   Plus,
-  QrCode,
   Settings,
-  Share2,
   Users,
   Wifi,
   WifiOff,
   X,
 } from "lucide";
-import QRCode from "qrcode";
-import { buildInviteUrl, isLocalhostUrl } from "@/network";
 import type {
   AppRole,
   BotDifficulty,
@@ -36,11 +30,8 @@ import type {
   RoundDurationSec,
   RoundsCount,
 } from "@/types";
-import {
-  copyToClipboard,
-  el,
-  icon,
-} from "../dom";
+import { createInvitePanel } from "../components/invitePanel";
+import { el, icon } from "../dom";
 
 export interface LobbyCallbacks {
   onUpdateSettings: (patch: Partial<GameSettings>) => void;
@@ -55,6 +46,7 @@ export interface LobbyCallbacks {
 export interface LobbyView {
   element: HTMLElement;
   patch: (room: RoomState, peerStatus: PeerStatus) => void;
+  dispose: () => void;
 }
 
 const DIFFICULTY_LABELS: Readonly<Record<BotDifficulty, string>> = {
@@ -125,7 +117,6 @@ export function createLobbyScreen(
   const isHost = role === "host";
   let currentRoom = initialRoom;
   const currentBaseUrl = initialBaseUrl;
-  let lastQrInviteUrl = "";
 
   // Live Peer Status Pill
   const peerStatusBadge = el("div", {
@@ -134,163 +125,18 @@ export function createLobbyScreen(
   });
   renderPeerBadgeContent(peerStatusBadge, initialPeerStatus, isHost);
 
-  // Room Code Display
-  const codeText = el("div", {
-    id: "lobby-room-code",
-    className:
-      "text-4xl sm:text-5xl font-black tracking-[0.22em] text-amber-300 select-all leading-none",
-    text: initialRoom.code,
-    attrs: { dir: "ltr" },
-  });
-
-  const copyCodeBtn = el(
-    "button",
-    {
-      className:
-        "min-h-[44px] min-w-[44px] px-3 rounded-xl bg-slate-800/80 hover:bg-slate-700 border border-slate-600/70 text-slate-200 inline-flex items-center justify-center gap-1.5 text-xs font-bold transition",
-      attrs: { type: "button", "aria-label": "העתקת קוד החדר" },
-      on: {
-        click: async () => {
-          const ok = await copyToClipboard(currentRoom.code);
-          callbacks.onNotify(ok ? "קוד החדר הועתק!" : "לא ניתן להעתיק אוטומטית");
-        },
-      },
-    },
-    icon(Copy, "w-4 h-4"),
-    el("span", { text: "העתק" }),
-  );
-
-  // QR Container
-  const qrImg = el("img", {
-    id: "lobby-qr-img",
-    className: "w-[168px] h-[168px] rounded-2xl bg-white p-2 shadow-lg",
-    attrs: {
-      alt: `קוד QR להצטרפות לחדר ${initialRoom.code}`,
-      width: "168",
-      height: "168",
-      hidden: true,
+  const invitePanel = createInvitePanel({
+    roomCode: initialRoom.code,
+    baseUrl: currentBaseUrl,
+    onNotify: callbacks.onNotify,
+    ids: {
+      roomCode: "lobby-room-code",
+      qrImg: "lobby-qr-img",
+      localWarning: "qr-local-warning",
+      copyLinkBtn: "btn-copy-invite",
+      shareLinkBtn: "btn-share-invite",
     },
   });
-
-  const qrPlaceholder = el(
-    "div",
-    {
-      className:
-        "w-[168px] h-[168px] rounded-2xl bg-slate-900/75 border border-dashed border-slate-600/80 flex flex-col items-center justify-center gap-2 text-slate-300 p-3 text-center text-xs",
-    },
-    icon(QrCode, "w-8 h-8 text-slate-400"),
-    el("span", { text: "קוד QR זמין כאשר האתר מתארח בכתובת אינטרנט" }),
-  );
-
-  const localOriginWarning = el(
-    "div",
-    {
-      id: "qr-local-warning",
-      className:
-        "rounded-2xl border border-amber-400/40 bg-amber-500/12 px-3.5 py-2.5 text-xs text-amber-100 flex items-start gap-2 text-start leading-relaxed",
-      attrs: { role: "note", hidden: true },
-    },
-    icon(AlertTriangle, "w-4 h-4 text-amber-300 shrink-0 mt-0.5"),
-    el("span", {
-      text: "רצים על localhost — טלפונים ברשת לא יוכלו לפתוח קישור זה. פרסמו את האתר כדי לסרוק מטלפונים, או שחקו בטאבים נוספים / מול בוטים!",
-    }),
-  );
-
-  const refreshQr = (roomCode: string, baseUrl: string): void => {
-    const inviteUrl = buildInviteUrl(baseUrl, roomCode);
-    const localWarn = isLocalhostUrl(baseUrl);
-    localOriginWarning.hidden = !localWarn;
-
-    if (!inviteUrl) {
-      qrImg.hidden = true;
-      qrPlaceholder.hidden = false;
-      lastQrInviteUrl = "";
-      return;
-    }
-
-    if (inviteUrl === lastQrInviteUrl) return;
-    lastQrInviteUrl = inviteUrl;
-
-    qrImg.alt = `קוד QR להצטרפות לחדר ${roomCode}`;
-    void QRCode.toDataURL(inviteUrl, {
-      width: 168,
-      margin: 1,
-      color: { dark: "#0f172a", light: "#ffffff" },
-    })
-      .then((dataUrl) => {
-        if (lastQrInviteUrl !== inviteUrl) return;
-        qrImg.src = dataUrl;
-        qrImg.hidden = false;
-        qrPlaceholder.hidden = true;
-      })
-      .catch(() => {
-        qrImg.hidden = true;
-        qrPlaceholder.hidden = false;
-      });
-  };
-
-  // Invite Actions
-  const copyLinkBtn = el(
-    "button",
-    {
-      id: "btn-copy-invite",
-      className:
-        "flex-1 min-h-[44px] rounded-2xl bg-indigo-500/90 hover:bg-indigo-400 text-white font-bold text-sm px-4 inline-flex items-center justify-center gap-2 transition",
-      attrs: { type: "button" },
-      on: {
-        click: async () => {
-          const link = buildInviteUrl(currentBaseUrl, currentRoom.code);
-          if (!link) {
-            callbacks.onNotify("אין קישור ציבורי זמין להעתקה כרגע");
-            return;
-          }
-          const ok = await copyToClipboard(link);
-          callbacks.onNotify(
-            ok ? "הקישור הועתק! שלחו לחברים בוואטסאפ" : "לא ניתן להעתיק אוטומטית",
-          );
-        },
-      },
-    },
-    icon(Copy, "w-4 h-4"),
-    el("span", { text: "העתק קישור להזמנה" }),
-  );
-
-  const shareLinkBtn = el(
-    "button",
-    {
-      id: "btn-share-invite",
-      className:
-        "min-h-[44px] rounded-2xl bg-slate-800/85 hover:bg-slate-700 border border-slate-600/70 text-slate-100 font-bold text-sm px-4 inline-flex items-center justify-center gap-2 transition",
-      attrs: { type: "button" },
-      on: {
-        click: async () => {
-          const link = buildInviteUrl(currentBaseUrl, currentRoom.code);
-          if (!link) {
-            callbacks.onNotify("אין קישור ציבורי לשיתוף כרגע");
-            return;
-          }
-          if (typeof navigator !== "undefined" && typeof navigator.share === "function") {
-            try {
-              await navigator.share({
-                title: `Namesis — הצטרפו לחדר ${currentRoom.code}`,
-                text: `בואו לשחק Namesis! קוד חדר: ${currentRoom.code}`,
-                url: link,
-              });
-              return;
-            } catch {
-              // User cancelled or share failed — fall back to copy
-            }
-          }
-          const ok = await copyToClipboard(link);
-          callbacks.onNotify(
-            ok ? "הקישור הועתק! שלחו לחברים בוואטסאפ" : "לא ניתן לשתף כרגע",
-          );
-        },
-      },
-    },
-    icon(Share2, "w-4 h-4"),
-    el("span", { text: "שתף" }),
-  );
 
   const inviteCard = el(
     "section",
@@ -299,18 +145,7 @@ export function createLobbyScreen(
         "glass-card-highlight rounded-3xl p-5 sm:p-6 flex flex-col items-center text-center gap-4",
     },
     peerStatusBadge,
-    el(
-      "div",
-      { className: "space-y-1.5" },
-      el("div", {
-        className: "text-xs font-bold uppercase tracking-wider text-slate-300",
-        text: "קוד החדר להצטרפות",
-      }),
-      el("div", { className: "flex items-center justify-center gap-2.5" }, codeText, copyCodeBtn),
-    ),
-    el("div", { className: "flex items-center justify-center" }, qrImg, qrPlaceholder),
-    localOriginWarning,
-    el("div", { className: "w-full flex items-center gap-2.5" }, copyLinkBtn, shareLinkBtn),
+    invitePanel.element,
   );
 
   // Players Roster (patched in-place via `#player-list`)
@@ -717,10 +552,7 @@ export function createLobbyScreen(
   const patch = (room: RoomState, peerStatus: PeerStatus): void => {
     currentRoom = room;
 
-    if (codeText.textContent !== room.code) {
-      codeText.textContent = room.code;
-    }
-    refreshQr(room.code, currentBaseUrl);
+    invitePanel.update(room.code, currentBaseUrl);
     renderPeerBadgeContent(peerStatusBadge, peerStatus, isHost);
     renderPlayerList(room);
 
@@ -785,5 +617,8 @@ export function createLobbyScreen(
   return {
     element: main,
     patch,
+    dispose: () => {
+      invitePanel.dispose();
+    },
   };
 }

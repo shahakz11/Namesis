@@ -327,7 +327,7 @@ export function createPodiumScreen(
     {
       id: "btn-share-summary",
       className:
-        "w-full min-h-[52px] rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-base px-5 inline-flex items-center justify-center gap-2 transition",
+        "w-full min-h-[52px] rounded-2xl bg-emerald-700 hover:bg-emerald-800 border border-emerald-300/40 text-white font-black text-base px-5 inline-flex items-center justify-center gap-2 transition",
       attrs: { type: "button" },
       on: {
         click: async () => {
