@@ -3151,7 +3151,9 @@ describe("WCAG 2.2 AA & Hebrew ARIA Remediation", () => {
     });
     root.replaceChildren(lobby.element);
 
-    const groups = Array.from(root.querySelectorAll<HTMLElement>('[role="group"]'));
+    const groups = Array.from(
+      root.querySelectorAll<HTMLElement>('[role="group"][aria-labelledby]'),
+    );
     expect(groups.length).toBe(3);
 
     const expectedLabels = ["מספר סיבובים", "זמן לסיבוב", "רמת בוטים"];
