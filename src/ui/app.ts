@@ -236,6 +236,8 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   let botsFastForwarding = false;
   let joinTimeoutHandle: number | null = null;
   let toastTimeoutHandle: number | null = null;
+  let toastHideTimeoutHandle: number | null = null;
+  let isToastPopoverOpen = false;
   let activeModal: ModalHandle | null = null;
   let reconnectOverlay: HostReconnectOverlayHandle | null = null;
   let pendingPlayerSubmitRound: number | null = null;
@@ -251,31 +253,116 @@ export function mountNamesisApp(root: HTMLElement): () => void {
 
   const modalRoot = el("div", { id: "modal-root" });
 
-  // Toast region (`aria-live="polite"`, patched in-place)
+  // Toast region (`popover="manual"` in Top Layer below topNav, `aria-live="polite"`, patched in-place)
   const toastEl = el("div", {
     id: "toast-banner",
     className:
-      "pointer-events-none fixed bottom-4 inset-x-4 z-50 flex justify-center transition-opacity duration-200 opacity-0",
-    attrs: { role: "status", "aria-live": "polite", "aria-atomic": "true" },
+      "namesis-toast-popover transition-[opacity,transform] duration-200 opacity-0 -translate-y-2",
+    attrs: {
+      popover: "manual",
+      role: "status",
+      "aria-live": "polite",
+      "aria-atomic": "true",
+    },
   });
   const toastInner = el("div", {
     className:
-      "glass-card-highlight rounded-2xl px-4 py-2.5 text-sm font-bold text-white shadow-2xl max-w-md text-center",
+      "pointer-events-none namesis-toast-pill rounded-full px-5 py-2 text-sm font-bold text-white max-w-md text-center",
   });
   toastEl.appendChild(toastInner);
 
+  const isToastOpenInTopLayer = (): boolean => {
+    if (isToastPopoverOpen) return true;
+    try {
+      return toastEl.matches(":popover-open");
+    } catch {
+      return false;
+    }
+  };
+
+  const safeHideToastPopover = (): void => {
+    if (typeof toastEl.hidePopover !== "function") {
+      isToastPopoverOpen = false;
+      return;
+    }
+    if (isToastOpenInTopLayer()) {
+      try {
+        toastEl.hidePopover();
+      } catch {
+        // Ignore when popover is already closed or unsupported
+      }
+    }
+    isToastPopoverOpen = false;
+  };
+
+  const syncToastMountTarget = (): void => {
+    const openDialog = modalRoot.querySelector<HTMLDialogElement>("dialog[open]");
+    const targetParent: HTMLElement = openDialog ?? root;
+    if (toastEl.parentElement === targetParent) return;
+    safeHideToastPopover();
+    if (targetParent === root) {
+      if (modalRoot.parentElement === root) {
+        root.insertBefore(toastEl, modalRoot);
+      } else {
+        root.appendChild(toastEl);
+      }
+    } else {
+      targetParent.appendChild(toastEl);
+    }
+  };
+
   const showToast = (message: string): void => {
     if (disposed || !message) return;
-    toastInner.textContent = message;
-    toastEl.classList.remove("opacity-0");
-    toastEl.classList.add("opacity-100");
+
     if (toastTimeoutHandle !== null) {
       window.clearTimeout(toastTimeoutHandle);
-    }
-    toastTimeoutHandle = window.setTimeout(() => {
-      toastEl.classList.remove("opacity-100");
-      toastEl.classList.add("opacity-0");
       toastTimeoutHandle = null;
+    }
+    if (toastHideTimeoutHandle !== null) {
+      window.clearTimeout(toastHideTimeoutHandle);
+      toastHideTimeoutHandle = null;
+    }
+
+    syncToastMountTarget();
+    toastInner.textContent = message;
+
+    const hasPopoverApi =
+      typeof toastEl.showPopover === "function" && typeof toastEl.hidePopover === "function";
+    if (hasPopoverApi) {
+      if (isToastOpenInTopLayer()) {
+        try {
+          toastEl.hidePopover();
+        } catch {
+          // Ignore if already closed
+        }
+        isToastPopoverOpen = false;
+      }
+      try {
+        toastEl.showPopover();
+        isToastPopoverOpen = true;
+      } catch {
+        isToastPopoverOpen = false;
+      }
+    }
+
+    toastEl.classList.remove("opacity-0", "-translate-y-2");
+    toastEl.classList.add("opacity-100", "translate-y-0");
+    toastInner.classList.remove("pointer-events-none");
+    toastInner.classList.add("pointer-events-auto");
+
+    toastTimeoutHandle = window.setTimeout(() => {
+      toastEl.classList.remove("opacity-100", "translate-y-0");
+      toastEl.classList.add("opacity-0", "-translate-y-2");
+      toastInner.classList.remove("pointer-events-auto");
+      toastInner.classList.add("pointer-events-none");
+      toastTimeoutHandle = null;
+
+      if (hasPopoverApi) {
+        toastHideTimeoutHandle = window.setTimeout(() => {
+          safeHideToastPopover();
+          toastHideTimeoutHandle = null;
+        }, 200);
+      }
     }, 3200);
   };
 
@@ -2486,6 +2573,11 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       window.clearTimeout(toastTimeoutHandle);
       toastTimeoutHandle = null;
     }
+    if (toastHideTimeoutHandle !== null) {
+      window.clearTimeout(toastHideTimeoutHandle);
+      toastHideTimeoutHandle = null;
+    }
+    safeHideToastPopover();
     activeModal?.close();
     activeModal = null;
     unmountCurrentView();

@@ -5138,6 +5138,174 @@ describe("WCAG 2.2 AA & Hebrew ARIA Remediation", () => {
 
     dispose();
   });
+
+  it("promotes #toast-banner via popover='manual' above open modals without stealing focus and falls back cleanly without Popover API", async () => {
+    vi.useFakeTimers();
+
+    const writeTextMock = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: writeTextMock },
+    });
+
+    // 1. Popover API path
+    const dispose = mountNamesisApp(root);
+    const toastBanner = root.querySelector<HTMLElement>("#toast-banner")!;
+    expect(toastBanner.getAttribute("popover")).toBe("manual");
+    expect(toastBanner.getAttribute("role")).toBe("status");
+    expect(toastBanner.getAttribute("aria-live")).toBe("polite");
+    expect(toastBanner.getAttribute("aria-atomic")).toBe("true");
+    expect(toastBanner.classList.contains("namesis-toast-popover")).toBe(true);
+
+    const callOrder: string[] = [];
+    const showPopoverSpy = vi.fn(() => {
+      callOrder.push("show");
+    });
+    const hidePopoverSpy = vi.fn(() => {
+      callOrder.push("hide");
+    });
+    Object.defineProperty(toastBanner, "showPopover", {
+      configurable: true,
+      value: showPopoverSpy,
+    });
+    Object.defineProperty(toastBanner, "hidePopover", {
+      configurable: true,
+      value: hidePopoverSpy,
+    });
+
+    // Trigger toast via #btn-mute
+    const muteBtn = root.querySelector<HTMLButtonElement>("#btn-mute")!;
+    muteBtn.focus();
+    muteBtn.click();
+    expect(showPopoverSpy).toHaveBeenCalledTimes(1);
+    expect(hidePopoverSpy).not.toHaveBeenCalled();
+    expect(toastBanner.classList.contains("opacity-100")).toBe(true);
+    expect(toastBanner.textContent).toContain("הצלילים הושתקו");
+    expect(document.activeElement).toBe(muteBtn);
+
+    // Create room and open #modal-room-invite while toast is still open
+    root.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
+    const inviteTrigger = root.querySelector<HTMLButtonElement>("#btn-room-invite")!;
+    inviteTrigger.click();
+    const dialog = root.querySelector<HTMLDialogElement>("#modal-room-invite")!;
+    expect(dialog).not.toBeNull();
+
+    const modalCopyCodeBtn = dialog.querySelector<HTMLButtonElement>("#btn-modal-copy-code")!;
+    modalCopyCodeBtn.focus();
+    modalCopyCodeBtn.click();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Must re-invoke hidePopover() then showPopover() so toast enters Top Layer above the dialog
+    expect(callOrder).toEqual(["show", "hide", "show"]);
+    expect(toastBanner.textContent).toContain("קוד החדר הועתק!");
+    expect(document.activeElement).toBe(modalCopyCodeBtn);
+
+    // Escape still closes the modal dialog cleanly while toast is open
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(root.querySelector("#modal-room-invite")).toBeNull();
+
+    // Auto-dismiss fades out at 3200ms and closes popover after 200ms transition
+    vi.advanceTimersByTime(3200);
+    expect(toastBanner.classList.contains("opacity-0")).toBe(true);
+    vi.advanceTimersByTime(200);
+    expect(hidePopoverSpy).toHaveBeenCalledTimes(2);
+
+    dispose();
+
+    // 2. Fallback path when showPopover/hidePopover are unavailable (default jsdom)
+    const disposeFallback = mountNamesisApp(root);
+    const fallbackToast = root.querySelector<HTMLElement>("#toast-banner")!;
+    expect(typeof fallbackToast.showPopover).not.toBe("function");
+
+    root.querySelector<HTMLButtonElement>("#btn-mute")!.click();
+    expect(fallbackToast.classList.contains("opacity-100")).toBe(true);
+    expect(fallbackToast.classList.contains("opacity-0")).toBe(false);
+
+    vi.advanceTimersByTime(3200);
+    expect(fallbackToast.classList.contains("opacity-0")).toBe(true);
+    expect(fallbackToast.classList.contains("opacity-100")).toBe(false);
+
+    disposeFallback();
+    vi.useRealTimers();
+  });
+
+  it("shows temporary 2s inline checkmark + 'הועתק!' confirmation on invite copy and share fallback buttons", async () => {
+    vi.useFakeTimers();
+
+    const writeTextMock = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: writeTextMock },
+    });
+    Object.defineProperty(navigator, "share", {
+      configurable: true,
+      value: undefined,
+    });
+
+    const onNotify = vi.fn();
+    const modal = openRoomInviteModal(root, {
+      roomCode: "TOP99",
+      baseUrl: "https://namesis.app/",
+      onNotify,
+    });
+
+    const copyCodeBtn = root.querySelector<HTMLButtonElement>("#btn-modal-copy-code")!;
+    const copyLinkBtn = root.querySelector<HTMLButtonElement>("#btn-modal-copy-invite")!;
+    const shareBtn = root.querySelector<HTMLButtonElement>("#btn-modal-share-invite")!;
+
+    // 1. Copy room code button
+    expect(copyCodeBtn.textContent?.trim()).toBe("העתק");
+    copyCodeBtn.click();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(copyCodeBtn.textContent?.trim()).toBe("הועתק!");
+    expect(copyCodeBtn.dataset.copied).toBe("true");
+    expect(copyCodeBtn.querySelector("svg")).not.toBeNull();
+    expect(onNotify).toHaveBeenCalledWith("קוד החדר הועתק!");
+
+    // 2. Copy invite link button
+    expect(copyLinkBtn.textContent?.trim()).toBe("העתק קישור להזמנה");
+    copyLinkBtn.click();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(copyLinkBtn.textContent?.trim()).toBe("הועתק!");
+    expect(copyLinkBtn.dataset.copied).toBe("true");
+
+    // 3. Share button clipboard fallback
+    expect(shareBtn.textContent?.trim()).toBe("שתף");
+    shareBtn.click();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(shareBtn.textContent?.trim()).toBe("הועתק!");
+    expect(shareBtn.dataset.copied).toBe("true");
+
+    // After 2 seconds, all buttons restore their original labels and aria-label
+    vi.advanceTimersByTime(2000);
+    expect(copyCodeBtn.textContent?.trim()).toBe("העתק");
+    expect(copyCodeBtn.getAttribute("aria-label")).toBe("העתק קוד חדר");
+    expect(copyCodeBtn.dataset.copied).toBeUndefined();
+    expect(copyLinkBtn.textContent?.trim()).toBe("העתק קישור להזמנה");
+    expect(copyLinkBtn.dataset.copied).toBeUndefined();
+    expect(shareBtn.textContent?.trim()).toBe("שתף");
+    expect(shareBtn.dataset.copied).toBeUndefined();
+
+    // Failed clipboard copy should not flash 'הועתק!'
+    writeTextMock.mockRejectedValueOnce(new Error("denied"));
+    const execCommandSpy = vi.fn(() => false);
+    Object.defineProperty(document, "execCommand", {
+      configurable: true,
+      value: execCommandSpy,
+    });
+    copyCodeBtn.click();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(copyCodeBtn.textContent?.trim()).toBe("העתק");
+    expect(copyCodeBtn.dataset.copied).toBeUndefined();
+
+    modal.close();
+    vi.useRealTimers();
+  });
 });
 
 describe("Context-aware Solo exit, Party upgrade, and host copy", () => {

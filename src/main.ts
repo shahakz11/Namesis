@@ -218,15 +218,67 @@ export function renderStartupRecoveryCard(
   return shell;
 }
 
+function promoteRuntimeBannerPopover(banner: HTMLElement): void {
+  if (typeof banner.showPopover !== "function") return;
+  if (typeof banner.hidePopover === "function") {
+    let isOpen = banner.dataset.popoverOpen === "true";
+    if (!isOpen) {
+      try {
+        isOpen = banner.matches(":popover-open");
+      } catch {
+        isOpen = false;
+      }
+    }
+    if (isOpen) {
+      try {
+        banner.hidePopover();
+      } catch {
+        // Ignore if already closed
+      }
+      delete banner.dataset.popoverOpen;
+    }
+  }
+  try {
+    banner.showPopover();
+    banner.dataset.popoverOpen = "true";
+  } catch {
+    delete banner.dataset.popoverOpen;
+  }
+}
+
+function safeHideRuntimeBannerPopover(banner: HTMLElement): void {
+  if (typeof banner.hidePopover === "function") {
+    try {
+      banner.hidePopover();
+    } catch {
+      // Ignore if already closed
+    }
+  }
+  delete banner.dataset.popoverOpen;
+}
+
+function getRuntimeBannerHost(): HTMLElement {
+  const openDialogs = document.querySelectorAll<HTMLDialogElement>("dialog[open]");
+  const topDialog = openDialogs[openDialogs.length - 1];
+  return topDialog ?? document.body;
+}
+
 export function showRuntimeRecoveryBanner(reload: () => void = defaultReload): HTMLElement {
+  const host = getRuntimeBannerHost();
   const existing = document.getElementById("namesis-runtime-error-banner");
   if (existing) {
+    if (existing.parentElement !== host) {
+      safeHideRuntimeBannerPopover(existing);
+      host.appendChild(existing);
+    }
+    promoteRuntimeBannerPopover(existing);
     return existing;
   }
 
   const banner = document.createElement("div");
   banner.id = "namesis-runtime-error-banner";
   banner.className = "namesis-error-banner";
+  banner.setAttribute("popover", "manual");
   banner.setAttribute("role", "alert");
   banner.setAttribute("aria-live", "assertive");
   banner.setAttribute("dir", "rtl");
@@ -269,13 +321,15 @@ export function showRuntimeRecoveryBanner(reload: () => void = defaultReload): H
   dismissBtn.setAttribute("aria-label", "סגירת הודעת התקלה");
   dismissBtn.textContent = "סגור";
   dismissBtn.addEventListener("click", () => {
+    safeHideRuntimeBannerPopover(banner);
     banner.remove();
   });
 
   actions.append(reloadBtn, dismissBtn);
   card.append(content, actions);
   banner.appendChild(card);
-  document.body.appendChild(banner);
+  host.appendChild(banner);
+  promoteRuntimeBannerPopover(banner);
   return banner;
 }
 
@@ -392,7 +446,11 @@ export function initAppBootstrap(options: BootstrapOptions = {}): () => void {
     clearGuardTimer();
     unmountApp?.();
     unmountApp = null;
-    document.getElementById("namesis-runtime-error-banner")?.remove();
+    const existingBanner = document.getElementById("namesis-runtime-error-banner");
+    if (existingBanner) {
+      safeHideRuntimeBannerPopover(existingBanner);
+      existingBanner.remove();
+    }
   };
 }
 
