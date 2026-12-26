@@ -2445,14 +2445,20 @@ describe("Winner Name Insights Card", () => {
     const chipsGrid = root.querySelector("#submission-status-chips")!;
     expect(chipsGrid).not.toBeNull();
     const chipsReplaceSpy = vi.spyOn(chipsGrid, "replaceChildren");
+    const yaelChipBefore = chipsGrid.children[0];
+    const otherChipBefore = chipsGrid.children[1];
+    expect(yaelChipBefore).toBeDefined();
+    expect(otherChipBefore).toBeDefined();
 
     // Equal-version SYNC_ROOM packets must NOT rebuild input player chips
     for (let i = 0; i < 5; i += 1) {
       capturedCallbacks!.onRoomSync({ ...inputV3 }, baseUpdatedAt + 2000 + i * 750);
     }
     expect(chipsReplaceSpy).toHaveBeenCalledTimes(0);
+    expect(chipsGrid.children[0]).toBe(yaelChipBefore);
+    expect(chipsGrid.children[1]).toBe(otherChipBefore);
 
-    // Version bump MUST still patch input player chips
+    // Version bump with single-player submission patches only the changed chip node in place
     const inputV4 = makeSyncedRoom({
       phase: "input",
       round: 1,
@@ -2464,9 +2470,250 @@ describe("Winner Name Insights Card", () => {
       roundEndsAt: baseUpdatedAt + 32_000,
     });
     capturedCallbacks!.onRoomSync(inputV4, baseUpdatedAt + 3000);
-    expect(chipsReplaceSpy).toHaveBeenCalledTimes(1);
+    expect(chipsReplaceSpy).toHaveBeenCalledTimes(0);
+    expect(chipsGrid.children[0]).toBe(yaelChipBefore);
+    expect(chipsGrid.children[1]).not.toBe(otherChipBefore);
+    expect(chipsGrid.children[1]?.textContent).toContain("תומר");
+    expect(chipsGrid.children[1]?.textContent).toContain("הוגש");
 
     cleanup();
+  });
+
+  it("uses composited scaleX and dirty-checks timer text, urgency classes, and host disabled state on 10Hz ticks", () => {
+    const room = createRoomState("TMR01", { hostPlays: true, roundDurationSec: 30 });
+    room.phase = "input";
+    room.round = 1;
+    room.roundRemainingMs = 30_000;
+    room.roundTotalDurationMs = 30_000;
+    room.players["p1"] = makePlayer({ id: "p1", nickname: "מארח", isHost: true });
+    room.players["p2"] = makePlayer({ id: "p2", nickname: "יעל" });
+
+    const inputView = createInputScreen(room, "host", "p1", {
+      onSubmitGuess: vi.fn(),
+      onFinishRoundEarly: vi.fn(),
+      onKickPlayer: vi.fn(),
+    });
+    root.appendChild(inputView.element);
+
+    const timerSeconds = root.querySelector<HTMLElement>("#timer-seconds")!;
+    const timerPill = root.querySelector<HTMLElement>("#timer-pill")!;
+    const timerBarFill = root.querySelector<HTMLElement>("#timer-bar-fill")!;
+    const earlyFinishBtn = root.querySelector<HTMLButtonElement>("#btn-finish-round-early")!;
+
+    // Verify composited classes and initial scaleX(1)
+    expect(timerBarFill.className).toContain("w-full");
+    expect(timerBarFill.className).toContain("origin-left");
+    expect(timerBarFill.className).toContain("rtl:origin-right");
+    expect(timerBarFill.className).toContain("transition-transform");
+    expect(timerBarFill.className).toContain("will-change-transform");
+    expect(timerBarFill.style.transform).toBe("scaleX(1)");
+    expect(timerBarFill.style.width).toBe("");
+
+    const counts = {
+      textContent: 0,
+      pillClass: 0,
+      barClass: 0,
+      styleWidth: 0,
+      styleTransform: 0,
+      earlyDisabled: 0,
+    };
+
+    const spySetter = <T extends object, K extends keyof T>(obj: T, key: K, onSet: () => void) => {
+      let proto: object | null = obj;
+      let desc: PropertyDescriptor | undefined;
+      while (proto && !desc) {
+        desc = Object.getOwnPropertyDescriptor(proto, key);
+        proto = Object.getPrototypeOf(proto);
+      }
+      if (!desc?.set || !desc?.get) throw new Error(`Missing accessor for ${String(key)}`);
+      Object.defineProperty(obj, key, {
+        configurable: true,
+        get() {
+          return desc!.get!.call(this);
+        },
+        set(val) {
+          onSet();
+          desc!.set!.call(this, val);
+        },
+      });
+    };
+
+    spySetter(timerSeconds, "textContent", () => {
+      counts.textContent += 1;
+    });
+    spySetter(timerPill, "className", () => {
+      counts.pillClass += 1;
+    });
+    spySetter(timerBarFill, "className", () => {
+      counts.barClass += 1;
+    });
+    spySetter(timerBarFill.style, "width", () => {
+      counts.styleWidth += 1;
+    });
+    spySetter(timerBarFill.style, "transform", () => {
+      counts.styleTransform += 1;
+    });
+    spySetter(earlyFinishBtn, "disabled", () => {
+      counts.earlyDisabled += 1;
+    });
+
+    // Sub-second ticks within second 30 (initial sec = 30, scale = 1)
+    inputView.updateTimer(30_000, 30_000);
+    expect(counts.textContent).toBe(0);
+    expect(counts.pillClass).toBe(0);
+    expect(counts.barClass).toBe(0);
+    expect(counts.styleWidth).toBe(0);
+    expect(counts.styleTransform).toBe(0);
+    expect(counts.earlyDisabled).toBe(0);
+
+    // 29.9s -> still 30s text, but scale changes to 0.997
+    inputView.updateTimer(29_900, 30_000);
+    expect(counts.textContent).toBe(0);
+    expect(counts.pillClass).toBe(0);
+    expect(counts.barClass).toBe(0);
+    expect(counts.styleWidth).toBe(0);
+    expect(counts.styleTransform).toBe(1);
+    expect(timerBarFill.style.transform).toBe("scaleX(0.997)");
+    expect(counts.earlyDisabled).toBe(0);
+
+    // Repeated tick with identical rounded scale skips style.transform write
+    inputView.updateTimer(29_900, 30_000);
+    expect(counts.styleTransform).toBe(1);
+
+    // Crossing 5s elapsed unlocks earlyFinishBtn exactly once
+    inputView.updateTimer(25_000, 30_000);
+    expect(earlyFinishBtn.disabled).toBe(false);
+    expect(counts.earlyDisabled).toBe(1);
+    inputView.updateTimer(24_900, 30_000);
+    expect(counts.earlyDisabled).toBe(1);
+
+    // Entering urgent <= 5s writes classes once and keeps them across sub-second urgent ticks
+    inputView.updateTimer(5_000, 30_000);
+    expect(timerPill.className).toContain("timer-urgent");
+    expect(counts.pillClass).toBe(1);
+    expect(counts.barClass).toBe(1);
+    inputView.updateTimer(4_500, 30_000);
+    inputView.updateTimer(3_200, 30_000);
+    expect(counts.pillClass).toBe(1);
+    expect(counts.barClass).toBe(1);
+
+    // totalMs <= 0 renders scaleX(0) without NaN and disables early finish once
+    inputView.updateTimer(0, 0);
+    expect(timerBarFill.style.transform).toBe("scaleX(0)");
+    expect(timerBarFill.style.transform).not.toContain("NaN");
+    expect(counts.styleWidth).toBe(0);
+    expect(earlyFinishBtn.disabled).toBe(true);
+    expect(counts.earlyDisabled).toBe(2);
+
+    // Finalizing patch keeps earlyFinishBtn disabled without redundant write
+    room.phase = "finalizing";
+    room.isFinalizingRound = true;
+    inputView.patchRoom(room);
+    expect(earlyFinishBtn.disabled).toBe(true);
+    expect(counts.earlyDisabled).toBe(2);
+
+    inputView.dispose();
+  });
+
+  it("reconciles keyed player chips across submissions, disconnects, reconnects, kicks, and finalizing while dirty-checking counters", () => {
+    const onKickPlayer = vi.fn();
+    const room = createRoomState("CHP01", { hostPlays: true, roundDurationSec: 30 });
+    room.phase = "input";
+    room.round = 1;
+    room.roundRemainingMs = 30_000;
+    room.roundTotalDurationMs = 30_000;
+    room.players["p1"] = makePlayer({ id: "p1", nickname: "מארח", isHost: true });
+    room.players["p2"] = makePlayer({ id: "p2", nickname: "יעל" });
+    room.players["p3"] = makePlayer({ id: "p3", nickname: "תומר" });
+
+    const inputView = createInputScreen(room, "host", "p1", {
+      onSubmitGuess: vi.fn(),
+      onFinishRoundEarly: vi.fn(),
+      onKickPlayer,
+    });
+    root.appendChild(inputView.element);
+
+    const chipsGrid = root.querySelector<HTMLElement>("#submission-status-chips")!;
+    const submittedCounter = root.querySelector<HTMLElement>("#submitted-counter")!;
+    const replaceChildrenSpy = vi.spyOn(chipsGrid, "replaceChildren");
+
+    let counterWrites = 0;
+    const textDesc = Object.getOwnPropertyDescriptor(Node.prototype, "textContent")!;
+    Object.defineProperty(submittedCounter, "textContent", {
+      configurable: true,
+      get() {
+        return textDesc.get!.call(this);
+      },
+      set(val) {
+        counterWrites += 1;
+        textDesc.set!.call(this, val);
+      },
+    });
+
+    const chip1Initial = chipsGrid.children[0];
+    const chip2Initial = chipsGrid.children[1];
+    const chip3Initial = chipsGrid.children[2];
+
+    // Identical patchRoom skips chip and counter writes completely
+    inputView.patchRoom({ ...room });
+    expect(counterWrites).toBe(0);
+    expect(replaceChildrenSpy).toHaveBeenCalledTimes(0);
+    expect(chipsGrid.children[0]).toBe(chip1Initial);
+    expect(chipsGrid.children[1]).toBe(chip2Initial);
+    expect(chipsGrid.children[2]).toBe(chip3Initial);
+
+    // Single player submits -> only p2 chip is replaced, p1 and p3 keep exact DOM identity
+    room.submittedPlayerIds = ["p2"];
+    inputView.patchRoom(room);
+    expect(counterWrites).toBe(1);
+    expect(submittedCounter.textContent).toBe("הוגשו 1 מתוך 3");
+    expect(replaceChildrenSpy).toHaveBeenCalledTimes(0);
+    expect(chipsGrid.children[0]).toBe(chip1Initial);
+    expect(chipsGrid.children[1]).not.toBe(chip2Initial);
+    expect(chipsGrid.children[1]?.textContent).toContain("הוגש");
+    expect(chipsGrid.children[2]).toBe(chip3Initial);
+
+    const chip2Submitted = chipsGrid.children[1];
+
+    // p3 disconnects -> only p3 chip is replaced (showing מנותק + host kick button)
+    room.players["p3"] = { ...room.players["p3"]!, connected: false };
+    inputView.patchRoom(room);
+    expect(counterWrites).toBe(1); // count unchanged -> skipped
+    expect(chipsGrid.children[0]).toBe(chip1Initial);
+    expect(chipsGrid.children[1]).toBe(chip2Submitted);
+    expect(chipsGrid.children[2]).not.toBe(chip3Initial);
+    expect(chipsGrid.children[2]?.textContent).toContain("מנותק");
+
+    const chip3Disconnected = chipsGrid.children[2];
+
+    // p3 reconnects -> only p3 chip is replaced back to pending
+    room.players["p3"] = { ...room.players["p3"]!, connected: true };
+    inputView.patchRoom(room);
+    expect(counterWrites).toBe(1);
+    expect(chipsGrid.children[0]).toBe(chip1Initial);
+    expect(chipsGrid.children[1]).toBe(chip2Submitted);
+    expect(chipsGrid.children[2]).not.toBe(chip3Disconnected);
+    expect(chipsGrid.children[2]?.textContent).not.toContain("מנותק");
+
+    // p3 kicked mid-round -> p3 node removed, p1 and p2 keep exact DOM identity
+    delete room.players["p3"];
+    inputView.patchRoom(room);
+    expect(counterWrites).toBe(2);
+    expect(submittedCounter.textContent).toBe("הוגשו 1 מתוך 2");
+    expect(chipsGrid.children.length).toBe(2);
+    expect(chipsGrid.children[0]).toBe(chip1Initial);
+    expect(chipsGrid.children[1]).toBe(chip2Submitted);
+
+    // Finalizing transition with unchanged players skips chip rebuild and counter write
+    room.phase = "finalizing";
+    room.isFinalizingRound = true;
+    inputView.patchRoom(room);
+    expect(counterWrites).toBe(2);
+    expect(replaceChildrenSpy).toHaveBeenCalledTimes(0);
+    expect(chipsGrid.children[0]).toBe(chip1Initial);
+    expect(chipsGrid.children[1]).toBe(chip2Submitted);
+
+    inputView.dispose();
   });
 
   it("opens accessible mid-game invite modal from #btn-room-invite with QR, copy, share, and Escape focus restore", async () => {

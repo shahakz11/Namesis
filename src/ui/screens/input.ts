@@ -42,6 +42,36 @@ const SUBMIT_BTN_BLOCKED_CLASS = `${SUBMIT_BTN_BASE_CLASS} bg-slate-800/80 borde
 const ROUND_EXTENSION_MS = 15_000;
 const MAX_ROUND_EXTENSIONS = 3;
 
+const TIMER_PILL_BASE_CLASS =
+  "inline-flex items-center gap-2 px-4 py-2 rounded-2xl border transition-colors";
+const TIMER_PILL_NORMAL_CLASS = `${TIMER_PILL_BASE_CLASS} glass-pill border-indigo-400/35 text-white`;
+const TIMER_PILL_URGENT_CLASS = `timer-urgent ${TIMER_PILL_BASE_CLASS} border-rose-400/70 bg-rose-500/20 text-rose-100`;
+const TIMER_PILL_PAUSED_CLASS = `${TIMER_PILL_BASE_CLASS} border-amber-400/65 bg-amber-500/20 text-amber-100`;
+
+const TIMER_BAR_BASE_CLASS =
+  "h-full w-full rounded-full origin-left rtl:origin-right transition-transform duration-150 ease-linear will-change-transform";
+const TIMER_BAR_NORMAL_CLASS = `${TIMER_BAR_BASE_CLASS} bg-gradient-to-l from-amber-400 via-pink-500 to-violet-500`;
+const TIMER_BAR_URGENT_CLASS = `${TIMER_BAR_BASE_CLASS} bg-gradient-to-l from-rose-500 to-amber-500`;
+const TIMER_BAR_PAUSED_CLASS = `${TIMER_BAR_BASE_CLASS} bg-gradient-to-l from-amber-400 via-amber-500 to-amber-400`;
+
+type TimerVisualState = "normal" | "urgent" | "paused";
+
+function getPlayerChipItemSignature(player: Player, done: boolean, isHostView: boolean): string {
+  const disconnected = !player.connected && !player.isBot;
+  const canKick = isHostView && disconnected && !player.isHost;
+  return `${player.id}|${player.nickname}|${player.isHost ? 1 : 0}|${player.isBot ? 1 : 0}|${player.avatarEmoji ?? ""}|${player.avatarColor ?? ""}|${player.botEmoji ?? ""}|${player.connected ? 1 : 0}|${done ? 1 : 0}|${canKick ? 1 : 0}`;
+}
+
+function getPlayerChipSignature(
+  activePlayers: readonly Player[],
+  submittedSet: ReadonlySet<string>,
+  isHostView: boolean,
+): string {
+  return activePlayers
+    .map((p) => getPlayerChipItemSignature(p, submittedSet.has(p.id), isHostView))
+    .join("\n");
+}
+
 function getLiveFeedbackToneClass(result: LiveInputValidation): string {
   if (result.level === "valid") {
     return result.matchesConstraint === "deferred" ? "text-sky-300" : "text-emerald-300";
@@ -95,6 +125,7 @@ export function createInputScreen(
   let currentPhase: RoomState["phase"] = initialRoom.phase;
   let latestRemainingMs = Math.max(0, initialRoom.roundRemainingMs);
   let latestSubmittedCountHintText = "ממתינים לשאר השחקנים...";
+  let lastRenderedHintText = "";
 
   const clearSendTimeout = (): void => {
     if (sendTimeoutHandle !== null) {
@@ -114,8 +145,7 @@ export function createInputScreen(
     "div",
     {
       id: "timer-pill",
-      className:
-        "inline-flex items-center gap-2 px-4 py-2 rounded-2xl glass-pill border border-indigo-400/35 text-white transition-colors",
+      className: TIMER_PILL_NORMAL_CLASS,
       attrs: { "aria-live": "off" },
     },
     icon(Clock, "w-5 h-5 text-amber-300"),
@@ -131,9 +161,8 @@ export function createInputScreen(
 
   const timerBarFill = el("div", {
     id: "timer-bar-fill",
-    className:
-      "h-full rounded-full bg-gradient-to-l from-amber-400 via-pink-500 to-violet-500 transition-[width] duration-150 ease-linear",
-    attrs: { style: "width: 100%;" },
+    className: TIMER_BAR_NORMAL_CLASS,
+    attrs: { style: "transform: scaleX(1);" },
   });
 
   const initialMaxSecs =
@@ -219,14 +248,14 @@ export function createInputScreen(
 
   const syncInteractiveLockState = (): void => {
     const locked = !canEditSubmitted();
-    if (editGuessBtn) {
+    if (editGuessBtn && editGuessBtn.disabled !== locked) {
       editGuessBtn.disabled = locked;
     }
     const inputDisabled = locked || submitState === "sending";
-    if (guessInput) {
+    if (guessInput && guessInput.disabled !== inputDisabled) {
       guessInput.disabled = inputDisabled;
     }
-    if (submitBtn) {
+    if (submitBtn && submitBtn.disabled !== inputDisabled) {
       submitBtn.disabled = inputDisabled;
     }
   };
@@ -234,6 +263,7 @@ export function createInputScreen(
   const renderGuessForm = (initialValue = ""): void => {
     editGuessBtn = null;
     submittedCountHint = null;
+    lastRenderedHintText = "";
 
     const liveFeedbackMsg = el("p", {
       id: "live-constraint-feedback",
@@ -487,6 +517,7 @@ export function createInputScreen(
       className: "text-sm text-slate-300 font-medium",
       text: latestSubmittedCountHintText,
     });
+    lastRenderedHintText = latestSubmittedCountHintText;
 
     editGuessBtn = el(
       "button",
@@ -865,26 +896,104 @@ export function createInputScreen(
   );
 
   let alertedUrgent = false;
+  let lastDisplayedSec = initialSecs;
   let lastAriaSecs = initialSecs;
   let lastAriaMaxSecs = initialMaxSecs;
+  let lastTimerScale = 1;
+  let lastTimerVisualState: TimerVisualState = "normal";
+  let lastEarlyFinishDisabled = true;
+  let lastSubmittedCounterText = "";
+  let lastChipsSignature = "";
+  const chipEntries = new Map<string, { node: HTMLElement; signature: string }>();
+
+  const buildPlayerChip = (player: Player, done: boolean): HTMLElement => {
+    const disconnected = !player.connected && !player.isBot;
+
+    const chipTone = done
+      ? "border-emerald-400/45 bg-emerald-500/15 text-emerald-100"
+      : disconnected
+        ? "border-rose-400/40 bg-rose-500/10 text-rose-200"
+        : "border-slate-700/80 bg-slate-900/70 text-slate-200";
+
+    const kickMidRoundBtn =
+      isHost && disconnected && !player.isHost
+        ? el(
+            "button",
+            {
+              className:
+                "min-h-[44px] min-w-[44px] -my-2 -me-2 rounded-xl hover:bg-rose-500/25 text-rose-200 inline-flex items-center justify-center transition",
+              attrs: {
+                type: "button",
+                "aria-label": `הסרת שחקן מנותק ${player.nickname}`,
+                title: "הסרת שחקן מנותק",
+              },
+              on: { click: () => callbacks.onKickPlayer(player.id) },
+            },
+            icon(X, "w-4 h-4"),
+          )
+        : null;
+
+    return el(
+      "div",
+      {
+        className: `inline-flex items-center gap-2 px-3 py-1.5 rounded-2xl border text-sm font-bold ${chipTone}`,
+      },
+      createPlayerAvatarBadge(player, { size: "xs" }),
+      done
+        ? icon(Check, "w-4 h-4 text-emerald-300 shrink-0")
+        : el("span", {
+            className: `w-2 h-2 rounded-full shrink-0 ${disconnected ? "bg-rose-400" : "bg-amber-400 animate-pulse"}`,
+            attrs: { "aria-hidden": "true" },
+          }),
+      el("span", {
+        className: "truncate max-w-[140px]",
+        text: player.nickname,
+      }),
+      done || disconnected
+        ? el("span", {
+            className: "text-xs opacity-80",
+            text: done ? "הוגש" : "מנותק",
+          })
+        : el(
+            "span",
+            { className: "text-xs opacity-80" },
+            el("span", {
+              attrs: { "aria-hidden": "true" },
+              text: "...",
+            }),
+            el("span", {
+              className: "sr-only",
+              text: "ממתין להגשה",
+            }),
+          ),
+      kickMidRoundBtn,
+    );
+  };
 
   const syncEarlyFinishAvailability = (): void => {
     if (!earlyFinishBtn) return;
-    if (isRoomFinalizing || currentPhase !== "input" || latestRemainingMs <= 0) {
-      earlyFinishBtn.disabled = true;
-      return;
+    const shouldDisable =
+      isRoomFinalizing ||
+      currentPhase !== "input" ||
+      latestRemainingMs <= 0 ||
+      !(
+        isRoomPaused ||
+        lastElapsedMs >= 5000 ||
+        (initialRoom.settings.hostPlays && hasSubmittedLocally)
+      );
+    if (shouldDisable !== lastEarlyFinishDisabled) {
+      lastEarlyFinishDisabled = shouldDisable;
+      earlyFinishBtn.disabled = shouldDisable;
     }
-    const enableEarly =
-      isRoomPaused ||
-      lastElapsedMs >= 5000 ||
-      (initialRoom.settings.hostPlays && hasSubmittedLocally);
-    earlyFinishBtn.disabled = !enableEarly;
   };
 
   const updateTimer = (remainingMs: number, totalMs: number): void => {
     latestRemainingMs = Math.max(0, remainingMs);
     const secs = Math.max(0, Math.ceil(latestRemainingMs / 1000));
-    timerSecondsEl.textContent = String(secs);
+    if (secs !== lastDisplayedSec) {
+      lastDisplayedSec = secs;
+      timerSecondsEl.textContent = String(secs);
+    }
 
     const maxSecs =
       totalMs > 0
@@ -900,33 +1009,39 @@ export function createInputScreen(
       timerProgressBar.setAttribute("aria-valuetext", `${secs} שניות`);
     }
 
-    const pct = totalMs > 0 ? Math.max(0, Math.min(100, (latestRemainingMs / totalMs) * 100)) : 0;
-    timerBarFill.style.width = `${pct.toFixed(1)}%`;
+    const rawScale = totalMs > 0 ? Math.max(0, Math.min(1, latestRemainingMs / totalMs)) : 0;
+    const roundedScale = Math.round(rawScale * 1000) / 1000;
+    if (roundedScale !== lastTimerScale) {
+      lastTimerScale = roundedScale;
+      timerBarFill.style.transform = `scaleX(${roundedScale})`;
+    }
 
     if (secs > 5) {
       alertedUrgent = false;
     }
 
     const isUrgent = !isRoomPaused && secs <= 5 && secs > 0;
-    if (isRoomPaused) {
-      timerPill.className =
-        "inline-flex items-center gap-2 px-4 py-2 rounded-2xl border border-amber-400/65 bg-amber-500/20 text-amber-100 transition-colors";
-      timerBarFill.className =
-        "h-full rounded-full bg-gradient-to-l from-amber-400 via-amber-500 to-amber-400 transition-[width] duration-150 ease-linear";
-    } else if (isUrgent) {
-      timerPill.className =
-        "timer-urgent inline-flex items-center gap-2 px-4 py-2 rounded-2xl border border-rose-400/70 bg-rose-500/20 text-rose-100 transition-colors";
-      timerBarFill.className =
-        "h-full rounded-full bg-gradient-to-l from-rose-500 to-amber-500 transition-[width] duration-150 ease-linear";
-      if (!alertedUrgent) {
-        alertedUrgent = true;
-        timerSrAlert.textContent = "נותרו 5 שניות לסיום הסיבוב!";
+    const nextVisualState: TimerVisualState = isRoomPaused
+      ? "paused"
+      : isUrgent
+        ? "urgent"
+        : "normal";
+    if (nextVisualState !== lastTimerVisualState) {
+      lastTimerVisualState = nextVisualState;
+      if (nextVisualState === "paused") {
+        timerPill.className = TIMER_PILL_PAUSED_CLASS;
+        timerBarFill.className = TIMER_BAR_PAUSED_CLASS;
+      } else if (nextVisualState === "urgent") {
+        timerPill.className = TIMER_PILL_URGENT_CLASS;
+        timerBarFill.className = TIMER_BAR_URGENT_CLASS;
+      } else {
+        timerPill.className = TIMER_PILL_NORMAL_CLASS;
+        timerBarFill.className = TIMER_BAR_NORMAL_CLASS;
       }
-    } else {
-      timerPill.className =
-        "inline-flex items-center gap-2 px-4 py-2 rounded-2xl glass-pill border border-indigo-400/35 text-white transition-colors";
-      timerBarFill.className =
-        "h-full rounded-full bg-gradient-to-l from-amber-400 via-pink-500 to-violet-500 transition-[width] duration-150 ease-linear";
+    }
+    if (isUrgent && !alertedUrgent) {
+      alertedUrgent = true;
+      timerSrAlert.textContent = "נותרו 5 שניות לסיום הסיבוב!";
     }
 
     lastElapsedMs = Math.max(0, totalMs - latestRemainingMs);
@@ -962,81 +1077,65 @@ export function createInputScreen(
     }
 
     const submittedCount = activePlayers.filter((p) => submittedSet.has(p.id)).length;
-    submittedCounter.textContent = `הוגשו ${submittedCount} מתוך ${activePlayers.length}`;
+    const nextCounterText = `הוגשו ${submittedCount} מתוך ${activePlayers.length}`;
+    if (nextCounterText !== lastSubmittedCounterText) {
+      lastSubmittedCounterText = nextCounterText;
+      submittedCounter.textContent = nextCounterText;
+    }
 
     latestSubmittedCountHintText = `${submittedCount} מתוך ${activePlayers.length} שחקנים כבר הגישו`;
-    if (submittedCountHint) {
+    if (submittedCountHint && latestSubmittedCountHintText !== lastRenderedHintText) {
+      lastRenderedHintText = latestSubmittedCountHintText;
       submittedCountHint.textContent = latestSubmittedCountHintText;
     }
 
-    const frag = document.createDocumentFragment();
-    for (const player of activePlayers) {
-      const done = submittedSet.has(player.id);
-      const disconnected = !player.connected && !player.isBot;
+    const nextChipsSignature = getPlayerChipSignature(activePlayers, submittedSet, isHost);
+    if (nextChipsSignature !== lastChipsSignature) {
+      lastChipsSignature = nextChipsSignature;
 
-      const chipTone = done
-        ? "border-emerald-400/45 bg-emerald-500/15 text-emerald-100"
-        : disconnected
-          ? "border-rose-400/40 bg-rose-500/10 text-rose-200"
-          : "border-slate-700/80 bg-slate-900/70 text-slate-200";
+      if (chipEntries.size === 0 && activePlayers.length > 0) {
+        const frag = document.createDocumentFragment();
+        for (const player of activePlayers) {
+          const done = submittedSet.has(player.id);
+          const itemSig = getPlayerChipItemSignature(player, done, isHost);
+          const node = buildPlayerChip(player, done);
+          chipEntries.set(player.id, { node, signature: itemSig });
+          frag.appendChild(node);
+        }
+        chipsGrid.appendChild(frag);
+      } else {
+        const activeIds = new Set(activePlayers.map((p) => p.id));
+        for (const [id, entry] of chipEntries) {
+          if (!activeIds.has(id)) {
+            entry.node.remove();
+            chipEntries.delete(id);
+          }
+        }
 
-      const kickMidRoundBtn =
-        isHost && disconnected && !player.isHost
-          ? el(
-              "button",
-              {
-                className:
-                  "min-h-[44px] min-w-[44px] -my-2 -me-2 rounded-xl hover:bg-rose-500/25 text-rose-200 inline-flex items-center justify-center transition",
-                attrs: {
-                  type: "button",
-                  "aria-label": `הסרת שחקן מנותק ${player.nickname}`,
-                  title: "הסרת שחקן מנותק",
-                },
-                on: { click: () => callbacks.onKickPlayer(player.id) },
-              },
-              icon(X, "w-4 h-4"),
-            )
-          : null;
+        for (let i = 0; i < activePlayers.length; i += 1) {
+          const player = activePlayers[i]!;
+          const done = submittedSet.has(player.id);
+          const itemSig = getPlayerChipItemSignature(player, done, isHost);
+          const existing = chipEntries.get(player.id);
 
-      frag.appendChild(
-        el(
-          "div",
-          {
-            className: `inline-flex items-center gap-2 px-3 py-1.5 rounded-2xl border text-sm font-bold ${chipTone}`,
-          },
-          createPlayerAvatarBadge(player, { size: "xs" }),
-          done
-            ? icon(Check, "w-4 h-4 text-emerald-300 shrink-0")
-            : el("span", {
-                className: `w-2 h-2 rounded-full shrink-0 ${disconnected ? "bg-rose-400" : "bg-amber-400 animate-pulse"}`,
-                attrs: { "aria-hidden": "true" },
-              }),
-          el("span", {
-            className: "truncate max-w-[140px]",
-            text: player.nickname,
-          }),
-          done || disconnected
-            ? el("span", {
-                className: "text-xs opacity-80",
-                text: done ? "הוגש" : "מנותק",
-              })
-            : el(
-                "span",
-                { className: "text-xs opacity-80" },
-                el("span", {
-                  attrs: { "aria-hidden": "true" },
-                  text: "...",
-                }),
-                el("span", {
-                  className: "sr-only",
-                  text: "ממתין להגשה",
-                }),
-              ),
-          kickMidRoundBtn,
-        ),
-      );
+          if (!existing) {
+            const node = buildPlayerChip(player, done);
+            chipEntries.set(player.id, { node, signature: itemSig });
+            chipsGrid.insertBefore(node, chipsGrid.children[i] ?? null);
+          } else if (existing.signature !== itemSig) {
+            const node = buildPlayerChip(player, done);
+            existing.node.replaceWith(node);
+            existing.node = node;
+            existing.signature = itemSig;
+            if (chipsGrid.children[i] !== node) {
+              chipsGrid.insertBefore(node, chipsGrid.children[i] ?? null);
+            }
+          } else if (chipsGrid.children[i] !== existing.node) {
+            chipsGrid.insertBefore(existing.node, chipsGrid.children[i] ?? null);
+          }
+        }
+      }
     }
-    chipsGrid.replaceChildren(frag);
 
     const isFinalizing = room.phase === "finalizing" || room.isFinalizingRound;
     const isPaused = Boolean(room.isPaused) && !isFinalizing;
