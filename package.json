@@ -19,6 +19,8 @@
     "format": "biome format --write .",
     "format:check": "biome format .",
     "check": "biome check .",
+    "audit": "npm audit --audit-level=high",
+    "audit:prod": "npm audit --omit=dev --audit-level=high",
     "prepare": "husky"
   },
   "dependencies": {
