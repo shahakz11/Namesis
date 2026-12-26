@@ -4494,8 +4494,10 @@ describe("Host Pause, Resume, and +15s Timer Extension", () => {
     vi.useFakeTimers();
     const cleanup = mountNamesisApp(root);
 
-    // Solo Quick Play starts with host + 3 bots
-    root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")!.click();
+    // Multiplayer host room with host playing + 3 bots
+    root.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
+    root.querySelector<HTMLButtonElement>("#btn-toggle-host-plays")!.click();
+    root.querySelector<HTMLButtonElement>("#btn-add-3-bots")!.click();
     root.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
     vi.advanceTimersByTime(3100);
 
@@ -6531,11 +6533,13 @@ describe("Auto-Flush Bots & Inline Two-Tap Early Finish Confirmation", () => {
     dispose();
   });
 
-  it("flushes pending bot guesses when host clicks early finish immediately after submitting in Solo Quick Play", async () => {
+  it("flushes pending bot guesses when host clicks early finish immediately after submitting in multiplayer host room", async () => {
     vi.useFakeTimers();
     const dispose = mountNamesisApp(root);
 
-    root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")!.click();
+    root.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
+    root.querySelector<HTMLButtonElement>("#btn-toggle-host-plays")!.click();
+    root.querySelector<HTMLButtonElement>("#btn-add-3-bots")!.click();
     root.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
 
     await vi.advanceTimersByTimeAsync(3200);
@@ -10770,5 +10774,175 @@ describe("WCAG 2.2 SC 2.5.3 Label in Name Guard", () => {
     );
     root.replaceChildren(podiumView.element);
     assertButtonAriaLabelsMatchVisibleText(root, "podium");
+  });
+});
+
+describe("Solo Input Screen: Simplified Progress Card & Personal Time Controls", () => {
+  let root: HTMLElement;
+
+  beforeEach(() => {
+    localStorage.clear();
+    sessionStorage.clear();
+    root = document.createElement("div");
+    document.body.replaceChildren(root);
+    vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    document.body.replaceChildren();
+  });
+
+  it("omits early-finish controls, renders only bot chips with bot-only counter, and uses singular paused copy when soloMode is true", () => {
+    const room = createRoomState("SOLO1", { hostPlays: true, roundDurationSec: 30 });
+    room.phase = "input";
+    room.round = 1;
+    room.roundRemainingMs = 30_000;
+    room.roundTotalDurationMs = 30_000;
+    room.players["host_SOLO1"] = makePlayer({
+      id: "host_SOLO1",
+      nickname: "שחקן",
+      isHost: true,
+      isBot: false,
+    });
+    room.players["bot_1"] = makePlayer({
+      id: "bot_1",
+      nickname: "יעל (בוט)",
+      isBot: true,
+      botDifficulty: "medium",
+    });
+    room.players["bot_2"] = makePlayer({
+      id: "bot_2",
+      nickname: "תומר (בוט)",
+      isBot: true,
+      botDifficulty: "medium",
+    });
+    room.players["bot_3"] = makePlayer({
+      id: "bot_3",
+      nickname: "דנה (בוט)",
+      isBot: true,
+      botDifficulty: "medium",
+    });
+
+    const onTogglePause = vi.fn();
+    const onExtendTimer = vi.fn();
+    const inputView = createInputScreen(
+      room,
+      "host",
+      "host_SOLO1",
+      {
+        onSubmitGuess: vi.fn(),
+        onFinishRoundEarly: vi.fn(),
+        onKickPlayer: vi.fn(),
+        onTogglePause,
+        onExtendTimer,
+      },
+      { soloMode: true },
+    );
+    root.replaceChildren(inputView.element);
+
+    // Multiplayer early-finish controls must not exist in the DOM
+    expect(root.querySelector("#btn-finish-round-early")).toBeNull();
+    expect(root.querySelector("#early-finish-confirm-bar")).toBeNull();
+    expect(root.querySelector("#btn-confirm-finish-round-early")).toBeNull();
+    expect(root.querySelector("#btn-cancel-finish-round-early")).toBeNull();
+
+    // Personal time controls remain present with >=44px touch targets
+    const pauseBtn = root.querySelector<HTMLButtonElement>("#btn-toggle-pause")!;
+    const extendBtn = root.querySelector<HTMLButtonElement>("#btn-extend-timer")!;
+    expect(pauseBtn).not.toBeNull();
+    expect(extendBtn).not.toBeNull();
+    expect(pauseBtn.className).toContain("min-h-[44px]");
+    expect(extendBtn.className).toContain("min-h-[44px]");
+
+    // Only the 3 bot chips are shown (human player chip omitted)
+    const chipsContainer = root.querySelector<HTMLElement>("#submission-status-chips")!;
+    expect(chipsContainer.children.length).toBe(3);
+    expect(chipsContainer.textContent).toContain("יעל (בוט)");
+    expect(chipsContainer.textContent).toContain("תומר (בוט)");
+    expect(chipsContainer.textContent).toContain("דנה (בוט)");
+    expect(chipsContainer.textContent).not.toContain("שחקן");
+
+    // Bot-only counter starts at 0 / 3 and updates as bots submit without recreating #inp-guess
+    const guessInput = root.querySelector<HTMLInputElement>("#inp-guess")!;
+    const counter = root.querySelector<HTMLElement>("#submitted-counter")!;
+    expect(counter.textContent).toBe("הוגשו 0 מתוך 3 בוטים");
+
+    room.submittedPlayerIds = ["bot_1"];
+    inputView.patchRoom(room);
+    expect(counter.textContent).toBe("הוגשו 1 מתוך 3 בוטים");
+    expect(root.querySelector<HTMLInputElement>("#inp-guess")).toBe(guessInput);
+
+    room.submittedPlayerIds = ["bot_1", "bot_3"];
+    inputView.patchRoom(room);
+    expect(counter.textContent).toBe("הוגשו 2 מתוך 3 בוטים");
+    expect(chipsContainer.children.length).toBe(3);
+    expect(root.querySelector<HTMLInputElement>("#inp-guess")).toBe(guessInput);
+
+    // Pausing displays singular Hebrew copy addressed directly to the solo player
+    room.isPaused = true;
+    inputView.patchRoom(room);
+    const pausedBanner = root.querySelector<HTMLElement>("#paused-banner")!;
+    expect(pausedBanner.hidden).toBe(false);
+    expect(pausedBanner.textContent).toContain("הסיבוב מושהה — לחץ/י על ״המשך סיבוב״ כדי להמשיך");
+    expect(pausedBanner.textContent).not.toContain("לחצו");
+
+    pauseBtn.click();
+    extendBtn.click();
+    expect(onTogglePause).toHaveBeenCalledTimes(1);
+    expect(onExtendTimer).toHaveBeenCalledTimes(1);
+
+    inputView.dispose();
+  });
+
+  it("wires soloMode through mountNamesisApp Solo Quick Play: hides early-finish, supports pause/+15s, and fast-forwards bots on submit", async () => {
+    vi.useFakeTimers();
+    const dispose = mountNamesisApp(root);
+
+    root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")!.click();
+    root.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
+    await vi.advanceTimersByTimeAsync(3200);
+
+    // No early-finish controls in Solo Quick Play
+    expect(root.querySelector("#btn-finish-round-early")).toBeNull();
+    expect(root.querySelector("#early-finish-confirm-bar")).toBeNull();
+
+    // Only 3 bot chips and bot-only counter
+    const chipsContainer = root.querySelector<HTMLElement>("#submission-status-chips")!;
+    expect(chipsContainer.children.length).toBe(3);
+    expect(root.querySelector("#submitted-counter")!.textContent).toBe("הוגשו 0 מתוך 3 בוטים");
+
+    const guessInput = root.querySelector<HTMLInputElement>("#inp-guess")!;
+    const pauseBtn = root.querySelector<HTMLButtonElement>("#btn-toggle-pause")!;
+    const extendBtn = root.querySelector<HTMLButtonElement>("#btn-extend-timer")!;
+    const pausedBanner = root.querySelector<HTMLElement>("#paused-banner")!;
+
+    // Extend timer by +15s and pause without recreating #inp-guess
+    guessInput.value = "עתליה";
+    extendBtn.click();
+    expect(Number(root.querySelector("#timer-seconds")!.textContent)).toBe(45);
+    expect(root.querySelector<HTMLInputElement>("#inp-guess")).toBe(guessInput);
+
+    pauseBtn.click();
+    expect(pausedBanner.hidden).toBe(false);
+    expect(pausedBanner.textContent).toContain("הסיבוב מושהה — לחץ/י על ״המשך סיבוב״ כדי להמשיך");
+    expect(guessInput.disabled).toBe(true);
+
+    // Resume and submit guess -> bots fast-forward to results screen
+    pauseBtn.click();
+    expect(pausedBanner.hidden).toBe(true);
+    expect(guessInput.disabled).toBe(false);
+
+    guessInput.dispatchEvent(new Event("input", { bubbles: true }));
+    guessInput
+      .closest("form")!
+      .dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
+
+    await vi.advanceTimersByTimeAsync(450);
+
+    expect(root.querySelector("#btn-next-round")).not.toBeNull();
+    expect(root.textContent).not.toContain("לא הוגש שם");
+
+    dispose();
   });
 });

@@ -2960,47 +2960,53 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         countdown: countdownView,
       };
     } else if (effectivePhase === "input") {
-      const inputView = createInputScreen(room, role, localPlayerId, {
-        onSubmitGuess: (guess) => {
-          if (!room) return false;
-          const targetRound = room.round;
-          if (role === "host" && localPlayerId) {
-            recordHostSubmission(localPlayerId, targetRound, guess);
-            return true;
-          }
-          if (role === "player" && clientTransport) {
-            pendingPlayerSubmitRound = targetRound;
-            return clientTransport.submitGuess(targetRound, guess).then((delivered) => {
-              if (pendingPlayerSubmitRound === targetRound) {
-                pendingPlayerSubmitRound = null;
-              }
-              if (
-                delivered &&
-                !disposed &&
-                room &&
-                room.round === targetRound &&
-                submittedSoundRound !== targetRound
-              ) {
-                submittedSoundRound = targetRound;
-                playCue("submit");
-              }
-              return delivered;
-            });
-          }
-          return false;
+      const inputView = createInputScreen(
+        room,
+        role,
+        localPlayerId,
+        {
+          onSubmitGuess: (guess) => {
+            if (!room) return false;
+            const targetRound = room.round;
+            if (role === "host" && localPlayerId) {
+              recordHostSubmission(localPlayerId, targetRound, guess);
+              return true;
+            }
+            if (role === "player" && clientTransport) {
+              pendingPlayerSubmitRound = targetRound;
+              return clientTransport.submitGuess(targetRound, guess).then((delivered) => {
+                if (pendingPlayerSubmitRound === targetRound) {
+                  pendingPlayerSubmitRound = null;
+                }
+                if (
+                  delivered &&
+                  !disposed &&
+                  room &&
+                  room.round === targetRound &&
+                  submittedSoundRound !== targetRound
+                ) {
+                  submittedSoundRound = targetRound;
+                  playCue("submit");
+                }
+                return delivered;
+              });
+            }
+            return false;
+          },
+          onFinishRoundEarly: () => {
+            flushPendingBotGuesses();
+            void finalizeRound({ flushPendingBots: true });
+          },
+          onTogglePause: () => {
+            togglePauseRound();
+          },
+          onExtendTimer: () => {
+            extendRoundTimer();
+          },
+          onKickPlayer: (pid) => kickPlayerFromRoom(pid),
         },
-        onFinishRoundEarly: () => {
-          flushPendingBotGuesses();
-          void finalizeRound({ flushPendingBots: true });
-        },
-        onTogglePause: () => {
-          togglePauseRound();
-        },
-        onExtendTimer: () => {
-          extendRoundTimer();
-        },
-        onKickPlayer: (pid) => kickPlayerFromRoom(pid),
-      });
+        { soloMode: isSoloSession },
+      );
       screenMount.replaceChildren(inputView.element);
       mountedView = {
         key: viewKey,
