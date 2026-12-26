@@ -558,7 +558,7 @@ export function createLobbyScreen(
     hostNickInput = el("input", {
       id: "inp-host-nick",
       className:
-        "w-full min-h-[44px] rounded-xl bg-slate-950/75 border border-slate-600/70 focus:border-amber-400 px-3.5 text-sm font-bold text-white placeholder:text-slate-400",
+        "namesis-input w-full min-h-[44px] rounded-xl bg-slate-950/75 focus:border-amber-400 px-3.5 text-sm font-bold text-white placeholder:text-slate-400",
       attrs: {
         type: "text",
         lang: "he",
@@ -623,8 +623,11 @@ export function createLobbyScreen(
         "span",
         {
           className:
-            "w-11 h-6 rounded-full p-0.5 inline-flex items-center justify-start transition-colors bg-slate-700",
-          dataset: { switchTrack: "true" },
+            "namesis-switch-track w-11 h-6 rounded-full inline-flex items-center justify-start transition-colors",
+          dataset: {
+            switchTrack: "true",
+            checked: String(initialRoom.settings.hostPlays),
+          },
         },
         switchKnob,
       ),
@@ -1029,7 +1032,7 @@ export function createLobbyScreen(
           "div",
           {
             className:
-              "flex-1 min-w-0 flex items-center gap-3 bg-slate-950/75 border border-slate-700/75 rounded-2xl px-3.5 min-h-[48px] focus-within:border-amber-400/70 has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-amber-400 transition-colors",
+              "namesis-input flex-1 min-w-0 flex items-center gap-3 bg-slate-950/75 rounded-2xl px-3.5 min-h-[48px] focus-within:border-amber-400/70 has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-amber-400 transition-colors",
           },
           el("label", {
             className: "text-xs font-bold text-slate-300 shrink-0",
@@ -1185,12 +1188,14 @@ export function createLobbyScreen(
         hostPlaysSwitch.setAttribute("aria-checked", String(active));
         hostPlaysSwitch.className = active
           ? "min-h-[44px] px-3.5 rounded-2xl border border-amber-400/50 bg-amber-400/15 flex items-center justify-between gap-3 w-full transition"
-          : "min-h-[44px] px-3.5 rounded-2xl border border-slate-700/80 bg-slate-900/65 flex items-center justify-between gap-3 w-full transition";
+          : "min-h-[44px] px-3.5 rounded-2xl border border-slate-400/80 bg-slate-900/65 flex items-center justify-between gap-3 w-full transition";
 
         const track = hostPlaysSwitch.querySelector<HTMLElement>("[data-switch-track]");
         const knob = track?.firstElementChild as HTMLElement | null;
         if (track && knob) {
-          track.className = `w-11 h-6 rounded-full p-0.5 inline-flex items-center justify-start transition-colors ${active ? "bg-amber-400" : "bg-slate-700"}`;
+          track.dataset["checked"] = String(active);
+          track.className =
+            "namesis-switch-track w-11 h-6 rounded-full inline-flex items-center justify-start transition-colors";
           knob.className = `inline-block w-5 h-5 rounded-full bg-white shadow transition-transform duration-200 ${active ? "rtl:-translate-x-5 ltr:translate-x-5" : "translate-x-0"}`;
         }
       }

@@ -307,7 +307,7 @@ export function createInputScreen(
     guessInput = el("input", {
       id: "inp-guess",
       className:
-        "w-full min-h-[60px] rounded-2xl bg-slate-950/85 border-2 border-slate-600/80 px-4 text-center text-2xl sm:text-3xl font-black text-white placeholder:text-slate-500 placeholder:text-lg placeholder:font-medium transition",
+        "namesis-input w-full min-h-[60px] rounded-2xl bg-slate-950/85 border-2 px-4 text-center text-2xl sm:text-3xl font-black text-white placeholder:text-slate-500 placeholder:text-lg placeholder:font-medium transition",
       attrs: {
         type: "text",
         dir: "rtl",
