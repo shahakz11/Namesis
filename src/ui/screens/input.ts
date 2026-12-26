@@ -32,7 +32,15 @@ import {
   type RoomState,
 } from "@/types";
 import { createPlayerAvatarBadge } from "../components/avatarBadge";
-import { el, icon, setFieldError } from "../dom";
+import {
+  el,
+  focusFirstAvailable,
+  icon,
+  isFocusWithin,
+  mutateContainerPreservingFocus,
+  setFieldError,
+  transferFocusIfContained,
+} from "../dom";
 
 const LIVE_FEEDBACK_BASE_CLASS = "text-xs sm:text-sm font-bold text-center";
 const SUBMIT_BTN_BASE_CLASS =
@@ -483,6 +491,7 @@ export function createInputScreen(
             }
 
             // Asynchronous delivery confirmation
+            const focusedBeforeSend = isFocusWithin(guessCardSlot);
             submitState = "sending";
             setSendingVisualState(true);
             pendingSubmitToken += 1;
@@ -499,7 +508,7 @@ export function createInputScreen(
               (delivered) => {
                 if (token !== pendingSubmitToken || submitState !== "sending") return;
                 if (delivered) {
-                  renderLockedSubmissionCard(raw);
+                  renderLockedSubmissionCard(raw, focusedBeforeSend);
                 } else {
                   handleSendFailure("שליחת הניחוש נכשלה. בדקו את החיבור ונסו שוב.");
                 }
@@ -530,7 +539,12 @@ export function createInputScreen(
     syncInteractiveLockState();
   };
 
-  const renderLockedSubmissionCard = (guessText: string): void => {
+  const renderLockedSubmissionCard = (guessText: string, restoreIfBody = false): void => {
+    const shouldMoveFocus =
+      isFocusWithin(guessCardSlot) ||
+      (restoreIfBody &&
+        typeof document !== "undefined" &&
+        document.activeElement === document.body);
     clearSendTimeout();
     pendingSubmitToken += 1;
     hasSubmittedLocally = true;
@@ -543,6 +557,12 @@ export function createInputScreen(
       text: latestSubmittedCountHintText,
     });
     lastRenderedHintText = latestSubmittedCountHintText;
+
+    const lockedHeading = el("h2", {
+      className: "text-xl font-black text-white",
+      text: "הניחוש נשלח! 🔒",
+      attrs: { tabindex: "-1" },
+    });
 
     editGuessBtn = el(
       "button",
@@ -585,10 +605,7 @@ export function createInputScreen(
           },
           icon(Lock, "w-7 h-7"),
         ),
-        el("h2", {
-          className: "text-xl font-black text-white",
-          text: "הניחוש נשלח! 🔒",
-        }),
+        lockedHeading,
         el("div", {
           className:
             "inline-block px-5 py-2 rounded-2xl bg-slate-950/80 border border-slate-700 text-2xl font-black text-amber-300",
@@ -598,6 +615,10 @@ export function createInputScreen(
         el("div", { className: "pt-1 flex justify-center" }, editGuessBtn),
       ),
     );
+
+    if (shouldMoveFocus) {
+      focusFirstAvailable(editGuessBtn, lockedHeading);
+    }
   };
 
   if (localJoinedMidRound) {
@@ -671,7 +692,6 @@ export function createInputScreen(
   let pendingHumanCount = 0;
   let pendingBotCount = 0;
   let isConfirmingEarlyFinish = false;
-  let confirmResetTimeout: number | null = null;
 
   const formatEarlyFinishLabel = (humansPending: number, botsPending: number): string => {
     if (humansPending > 0) {
@@ -751,23 +771,28 @@ export function createInputScreen(
         )
       : null;
 
-  const clearConfirmResetTimeout = (): void => {
-    if (confirmResetTimeout !== null) {
-      window.clearTimeout(confirmResetTimeout);
-      confirmResetTimeout = null;
-    }
-  };
+  const progressHeading = el("h2", {
+    className: "text-sm font-black text-white",
+    text: isHost && !initialRoom.settings.hostPlays ? "סטטוס שחקנים בזמן אמת" : "התקדמות הסיבוב",
+    attrs: { tabindex: "-1" },
+  });
 
   let earlyFinishBtn: HTMLButtonElement | null = null;
 
   const resetEarlyFinishConfirm = (): void => {
-    clearConfirmResetTimeout();
     isConfirmingEarlyFinish = false;
-    if (earlyFinishConfirmBar) {
-      earlyFinishConfirmBar.hidden = true;
-    }
     if (earlyFinishBtn) {
       earlyFinishBtn.hidden = false;
+    }
+    if (earlyFinishConfirmBar) {
+      transferFocusIfContained(
+        earlyFinishConfirmBar,
+        earlyFinishBtn,
+        pauseToggleBtn,
+        extendTimerBtn,
+        progressHeading,
+      );
+      earlyFinishConfirmBar.hidden = true;
     }
   };
 
@@ -792,12 +817,9 @@ export function createInputScreen(
     }
     isConfirmingEarlyFinish = true;
     syncEarlyFinishCopy();
-    earlyFinishBtn.hidden = true;
     earlyFinishConfirmBar.hidden = false;
-    clearConfirmResetTimeout();
-    confirmResetTimeout = window.setTimeout(() => {
-      resetEarlyFinishConfirm();
-    }, 5000);
+    transferFocusIfContained(earlyFinishBtn, earlyFinishCancelBtn, earlyFinishConfirmBtn);
+    earlyFinishBtn.hidden = true;
   };
 
   if (isHost && earlyFinishLabel) {
@@ -824,6 +846,16 @@ export function createInputScreen(
     );
   }
 
+  if (earlyFinishConfirmBar) {
+    earlyFinishConfirmBar.addEventListener("keydown", (ev) => {
+      if (ev.key === "Escape" && isConfirmingEarlyFinish) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        resetEarlyFinishConfirm();
+      }
+    });
+  }
+
   if (earlyFinishCancelBtn) {
     earlyFinishCancelBtn.addEventListener("click", () => {
       resetEarlyFinishConfirm();
@@ -844,11 +876,7 @@ export function createInputScreen(
     el(
       "div",
       { className: "flex items-center justify-between gap-2 flex-wrap" },
-      el("h2", {
-        className: "text-sm font-black text-white",
-        text:
-          isHost && !initialRoom.settings.hostPlays ? "סטטוס שחקנים בזמן אמת" : "התקדמות הסיבוב",
-      }),
+      progressHeading,
       submittedCounter,
     ),
     chipsGrid,
@@ -957,7 +985,7 @@ export function createInputScreen(
                   "aria-label": `הסרת שחקן מנותק ${player.nickname}`,
                   title: "הסרת שחקן מנותק",
                 },
-                dataset: { kickPlayerId: player.id },
+                dataset: { kickBtn: "true", kickPlayerId: player.id },
                 on: {
                   click: () => {
                     resetKickConfirm();
@@ -977,7 +1005,7 @@ export function createInputScreen(
                     type: "button",
                     "aria-label": `אשר הסרה של ${player.nickname}`,
                   },
-                  dataset: { confirmKickPlayerId: player.id },
+                  dataset: { kickBtn: "true", confirmKickPlayerId: player.id },
                   on: {
                     click: () => {
                       resetKickConfirm();
@@ -997,7 +1025,7 @@ export function createInputScreen(
                     "aria-label": `הסרת שחקן ${player.nickname}`,
                     title: "הסרת שחקן",
                   },
-                  dataset: { kickPlayerId: player.id },
+                  dataset: { kickBtn: "true", kickPlayerId: player.id },
                   on: {
                     click: () => {
                       confirmingKickPlayerId = player.id;
@@ -1153,48 +1181,73 @@ export function createInputScreen(
     if (nextChipsSignature !== lastChipsSignature) {
       lastChipsSignature = nextChipsSignature;
 
-      if (chipEntries.size === 0 && activePlayers.length > 0) {
-        const frag = document.createDocumentFragment();
-        for (const player of activePlayers) {
-          const done = submittedSet.has(player.id);
-          const itemSig = getPlayerChipItemSignature(player, done, isHost, confirmingKickPlayerId);
-          const node = buildPlayerChip(player, done);
-          chipEntries.set(player.id, { node, signature: itemSig });
-          frag.appendChild(node);
-        }
-        chipsGrid.appendChild(frag);
-      } else {
-        const activeIds = new Set(activePlayers.map((p) => p.id));
-        for (const [id, entry] of chipEntries) {
-          if (!activeIds.has(id)) {
-            entry.node.remove();
-            chipEntries.delete(id);
-          }
-        }
-
-        for (let i = 0; i < activePlayers.length; i += 1) {
-          const player = activePlayers[i]!;
-          const done = submittedSet.has(player.id);
-          const itemSig = getPlayerChipItemSignature(player, done, isHost, confirmingKickPlayerId);
-          const existing = chipEntries.get(player.id);
-
-          if (!existing) {
-            const node = buildPlayerChip(player, done);
-            chipEntries.set(player.id, { node, signature: itemSig });
-            chipsGrid.insertBefore(node, chipsGrid.children[i] ?? null);
-          } else if (existing.signature !== itemSig) {
-            const node = buildPlayerChip(player, done);
-            existing.node.replaceWith(node);
-            existing.node = node;
-            existing.signature = itemSig;
-            if (chipsGrid.children[i] !== node) {
-              chipsGrid.insertBefore(node, chipsGrid.children[i] ?? null);
+      mutateContainerPreservingFocus(
+        chipsGrid,
+        () => {
+          if (chipEntries.size === 0 && activePlayers.length > 0) {
+            const frag = document.createDocumentFragment();
+            for (const player of activePlayers) {
+              const done = submittedSet.has(player.id);
+              const itemSig = getPlayerChipItemSignature(
+                player,
+                done,
+                isHost,
+                confirmingKickPlayerId,
+              );
+              const node = buildPlayerChip(player, done);
+              chipEntries.set(player.id, { node, signature: itemSig });
+              frag.appendChild(node);
             }
-          } else if (chipsGrid.children[i] !== existing.node) {
-            chipsGrid.insertBefore(existing.node, chipsGrid.children[i] ?? null);
+            chipsGrid.appendChild(frag);
+          } else {
+            const activeIds = new Set(activePlayers.map((p) => p.id));
+            for (const [id, entry] of chipEntries) {
+              if (!activeIds.has(id)) {
+                entry.node.remove();
+                chipEntries.delete(id);
+              }
+            }
+
+            for (let i = 0; i < activePlayers.length; i += 1) {
+              const player = activePlayers[i]!;
+              const done = submittedSet.has(player.id);
+              const itemSig = getPlayerChipItemSignature(
+                player,
+                done,
+                isHost,
+                confirmingKickPlayerId,
+              );
+              const existing = chipEntries.get(player.id);
+
+              if (!existing) {
+                const node = buildPlayerChip(player, done);
+                chipEntries.set(player.id, { node, signature: itemSig });
+                chipsGrid.insertBefore(node, chipsGrid.children[i] ?? null);
+              } else if (existing.signature !== itemSig) {
+                const node = buildPlayerChip(player, done);
+                existing.node.replaceWith(node);
+                existing.node = node;
+                existing.signature = itemSig;
+                if (chipsGrid.children[i] !== node) {
+                  chipsGrid.insertBefore(node, chipsGrid.children[i] ?? null);
+                }
+              } else if (chipsGrid.children[i] !== existing.node) {
+                chipsGrid.insertBefore(existing.node, chipsGrid.children[i] ?? null);
+              }
+            }
           }
-        }
-      }
+        },
+        {
+          itemSelector: 'button[data-kick-btn="true"]',
+          fallbacks: [
+            pauseToggleBtn,
+            extendTimerBtn,
+            earlyFinishBtn,
+            earlyFinishCancelBtn,
+            progressHeading,
+          ],
+        },
+      );
     }
 
     if (focusConfirmForId) {
@@ -1256,11 +1309,6 @@ export function createInputScreen(
     ).length;
     pendingBotCount = activePlayers.filter((p) => p.isBot && !submittedSet.has(p.id)).length;
 
-    if (isConfirmingEarlyFinish && (pendingHumanCount === 0 || isFinalizing)) {
-      resetEarlyFinishConfirm();
-    }
-    syncEarlyFinishCopy();
-
     finalizingBanner.hidden = !isFinalizing;
     pausedBanner.hidden = !isPaused;
     syncInteractiveLockState();
@@ -1305,6 +1353,11 @@ export function createInputScreen(
 
     syncEarlyFinishAvailability();
 
+    if (isConfirmingEarlyFinish && (pendingHumanCount === 0 || isFinalizing)) {
+      resetEarlyFinishConfirm();
+    }
+    syncEarlyFinishCopy();
+
     if (isPaused !== prevPausedForSr) {
       prevPausedForSr = isPaused;
       roundControlSrStatus.textContent = isPaused ? "הסיבוב הושהה" : "הסיבוב חודש";
@@ -1326,7 +1379,6 @@ export function createInputScreen(
       }
     },
     dispose: () => {
-      clearConfirmResetTimeout();
       clearKickConfirmResetTimer();
       clearSendTimeout();
       pendingSubmitToken += 1;
