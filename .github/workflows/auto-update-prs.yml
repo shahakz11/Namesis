@@ -25,8 +25,19 @@ jobs:
           GITHUB_REPOSITORY: ${{ github.repository }}
         run: |
           if [ -z "$PR_AUTO_UPDATE_TOKEN" ]; then
-            echo "::warning::PR_AUTO_UPDATE_TOKEN secret is not configured. Skipping automatic PR branch updates so CI re-triggers can be enabled once the secret is added."
-            exit 0
+            echo "::error::PR_AUTO_UPDATE_TOKEN secret is required to automatically update eligible pull requests and re-trigger CI (fine-grained PAT with Contents: Read and write and Pull requests: Read and write)."
+            if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+              printf '%s\n' \
+                '### Auto-Update PRs Failed (Missing Secret)' \
+                '' \
+                '`PR_AUTO_UPDATE_TOKEN` is not configured, so eligible pull requests cannot be automatically updated after pushes to `main`.' \
+                '' \
+                "**Required secret:** \`PR_AUTO_UPDATE_TOKEN\` — fine-grained PAT scoped to \`${GITHUB_REPOSITORY}\` with **Contents: Read and write** and **Pull requests: Read and write** permissions." \
+                '' \
+                'Add `PR_AUTO_UPDATE_TOKEN` under **Settings -> Secrets and variables -> Actions** so stale PRs update automatically and re-run required status checks.' \
+                >> "$GITHUB_STEP_SUMMARY"
+            fi
+            exit 1
           fi
 
           node --input-type=module - <<'NODE'
