@@ -34,6 +34,7 @@ import {
   type RoomState,
   type RoundResult,
 } from "@/types";
+import { createPlayerAvatarBadge } from "../components/avatarBadge";
 import { createSoloCareerStrip } from "../components/soloCareerStrip";
 import {
   copyToClipboard,
@@ -476,6 +477,7 @@ function buildPodiumColumn(
       className: "text-xs font-bold text-slate-300",
       text: `מקום ${entry.rank}`,
     }),
+    createPlayerAvatarBadge(entry.player, { size: "lg", className: "my-1" }),
     el("h2", {
       className: "text-xl font-black text-white break-words max-w-full",
       text: entry.player.nickname,
@@ -699,10 +701,13 @@ export function createPodiumScreen(
                 },
                 el(
                   "span",
-                  { className: "font-bold text-white inline-flex items-center gap-2 flex-wrap" },
+                  {
+                    className:
+                      "inline-flex items-center gap-2 font-bold text-white min-w-0 flex-wrap",
+                  },
                   el("bdi", { attrs: { dir: "ltr" }, text: `#${entry.rank}` }),
-                  " ",
-                  el("bdi", { text: entry.player.nickname }),
+                  createPlayerAvatarBadge(entry.player, { size: "xs" }),
+                  el("bdi", { className: "truncate", text: entry.player.nickname }),
                   showExtraNewBest ? buildNewPersonalBestBadge() : null,
                 ),
                 el("span", {

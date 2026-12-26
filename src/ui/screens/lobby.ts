@@ -10,17 +10,29 @@
  */
 
 import { Bot, ChevronLeft, Crown, Play, Plus, Settings, Users, Wifi, WifiOff, X } from "lucide";
-import type {
-  AppRole,
-  BotDifficulty,
-  ConstraintMode,
-  GameSettings,
-  PeerStatus,
-  Player,
-  RoomState,
-  RoundDurationSec,
-  RoundsCount,
+import {
+  type AppRole,
+  type BotDifficulty,
+  type ConstraintMode,
+  DEFAULT_PLAYER_AVATAR,
+  type GameSettings,
+  getFallbackAvatar,
+  getRandomAvatar,
+  isValidAvatarColor,
+  isValidAvatarEmoji,
+  type PeerStatus,
+  type Player,
+  type PlayerAvatar,
+  type RoomState,
+  type RoundDurationSec,
+  type RoundsCount,
 } from "@/types";
+import {
+  createAvatarBadge,
+  createPlayerAvatarBadge,
+  updateAvatarBadge,
+} from "../components/avatarBadge";
+import { type AvatarPickerView, createAvatarPicker } from "../components/avatarPicker";
 import { createInvitePanel } from "../components/invitePanel";
 import { createRadioPillGroup, type RadioPillGroupView } from "../components/radioPillGroup";
 import { el, icon } from "../dom";
@@ -29,6 +41,7 @@ export interface LobbyCallbacks {
   onUpdateSettings: (patch: Partial<GameSettings>) => void;
   onToggleHostPlays: (enabled: boolean, nickname: string) => void;
   onHostNicknameChange: (nickname: string) => void;
+  onUpdateAvatar?: (avatar: PlayerAvatar) => void;
   onAddBot: (count: number) => void;
   onKickPlayer: (playerId: string) => void;
   onStartGame: () => void;
@@ -102,9 +115,17 @@ function getPlayerListSignature(room: RoomState): string {
   return Object.values(room.players)
     .map(
       (p) =>
-        `${p.id}|${p.nickname}|${p.isHost ? 1 : 0}|${p.isBot ? 1 : 0}|${p.botEmoji ?? ""}|${p.botTag ?? ""}|${p.connected ? 1 : 0}`,
+        `${p.id}|${p.nickname}|${p.isHost ? 1 : 0}|${p.isBot ? 1 : 0}|${p.avatarEmoji ?? ""}|${p.avatarColor ?? ""}|${p.botEmoji ?? ""}|${p.botTag ?? ""}|${p.connected ? 1 : 0}`,
     )
     .join("\n");
+}
+
+function resolveEditableAvatar(player: Player): PlayerAvatar {
+  const fallback = getFallbackAvatar(player.id);
+  return {
+    emoji: isValidAvatarEmoji(player.avatarEmoji) ? player.avatarEmoji : fallback.emoji,
+    color: isValidAvatarColor(player.avatarColor) ? player.avatarColor : fallback.color,
+  };
 }
 
 function renderPeerBadgeContent(badge: HTMLElement, status: PeerStatus, isHost: boolean): void {
@@ -223,6 +244,12 @@ export function createLobbyScreen(
       })
     : null;
 
+  let isLobbyPickerOpen = false;
+  let lobbyAvatarPicker: AvatarPickerView | null = null;
+
+  const isEditableSelf = (player: Player): boolean =>
+    player.id === localPlayerId || (isHost && player.isHost);
+
   const renderPlayerList = (room: RoomState): void => {
     const players: Player[] = Object.values(room.players);
 
@@ -254,12 +281,7 @@ export function createLobbyScreen(
               className:
                 "inline-flex items-center gap-1.5 min-h-[44px] bg-slate-900/85 border border-slate-700/75 rounded-full ps-2 pe-1 text-xs font-bold text-slate-100",
             },
-            el("span", {
-              className:
-                "w-7 h-7 rounded-full bg-violet-500/20 border border-violet-400/25 flex items-center justify-center text-sm leading-none shrink-0",
-              text: bot.botEmoji ?? "🤖",
-              attrs: { "aria-hidden": "true" },
-            }),
+            createPlayerAvatarBadge(bot, { size: "xs", className: "rounded-full" }),
             el("span", {
               className: "text-xs font-bold text-slate-100 max-w-[110px] truncate",
               text: bot.nickname.replace(/\s*\(בוט\)$/, ""),
@@ -272,11 +294,17 @@ export function createLobbyScreen(
       return;
     }
 
+    const activeEl = document.activeElement as HTMLElement | null;
+    const focusedInsidePicker = Boolean(
+      lobbyAvatarPicker && activeEl && lobbyAvatarPicker.element.contains(activeEl),
+    );
+
     playerCountHeading.textContent = `שחקנים בחדר (${players.length})`;
 
     const fragment = document.createDocumentFragment();
 
     if (players.length === 0) {
+      isLobbyPickerOpen = false;
       fragment.appendChild(
         el("li", {
           className:
@@ -285,11 +313,10 @@ export function createLobbyScreen(
         }),
       );
     } else {
+      let hasEditableSelf = false;
       for (const player of players) {
-        const isMe = player.id === localPlayerId;
-        const avatarText = player.isBot
-          ? (player.botEmoji ?? "🤖")
-          : player.nickname.trim().slice(0, 1) || "👤";
+        const isMe = isEditableSelf(player);
+        if (isMe) hasEditableSelf = true;
 
         const badges: HTMLElement[] = [];
         if (isMe) {
@@ -329,6 +356,54 @@ export function createLobbyScreen(
           );
         }
 
+        const toggleLobbyPicker = (): void => {
+          isLobbyPickerOpen = !isLobbyPickerOpen;
+          renderPlayerList(currentRoom);
+          if (isLobbyPickerOpen) {
+            lobbyAvatarPicker?.focusSelected();
+          }
+        };
+
+        const avatarBadge = createPlayerAvatarBadge(player, { size: "md" });
+        const avatarNode = isMe
+          ? el(
+              "button",
+              {
+                id: "btn-lobby-avatar-badge",
+                className:
+                  "min-h-[44px] min-w-[44px] rounded-xl inline-flex items-center justify-center shrink-0 hover:scale-[1.04] transition",
+                attrs: {
+                  type: "button",
+                  "aria-label": "שינוי אווטאר",
+                  "aria-expanded": String(isLobbyPickerOpen),
+                  "aria-controls": "lobby-avatar-picker",
+                  title: "שינוי אווטאר",
+                },
+                on: { click: toggleLobbyPicker },
+              },
+              avatarBadge,
+            )
+          : avatarBadge;
+
+        const editAvatarBtn = isMe
+          ? el(
+              "button",
+              {
+                id: "btn-toggle-avatar-picker",
+                className:
+                  "min-h-[44px] inline-flex items-center gap-1.5 bg-white/5 hover:bg-white/10 border border-white/15 text-slate-200 hover:text-white text-xs font-bold px-3 rounded-xl transition-colors",
+                attrs: {
+                  type: "button",
+                  "aria-expanded": String(isLobbyPickerOpen),
+                  "aria-controls": "lobby-avatar-picker",
+                },
+                on: { click: toggleLobbyPicker },
+              },
+              el("span", { text: "🎲", attrs: { "aria-hidden": "true" } }),
+              el("span", { text: "שנה אווטאר" }),
+            )
+          : null;
+
         const kickBtn =
           isHost && !player.isHost
             ? el(
@@ -356,12 +431,7 @@ export function createLobbyScreen(
             el(
               "div",
               { className: "flex items-center gap-3 min-w-0" },
-              el("span", {
-                className:
-                  "w-9 h-9 rounded-xl bg-slate-800 border border-slate-700 flex items-center justify-center text-base font-black text-amber-200 shrink-0",
-                text: avatarText,
-                attrs: { "aria-hidden": "true" },
-              }),
+              avatarNode,
               el(
                 "div",
                 { className: "min-w-0" },
@@ -373,6 +443,7 @@ export function createLobbyScreen(
                     text: player.nickname,
                   }),
                   ...badges,
+                  editAvatarBtn,
                 ),
                 player.isBot && player.botTag
                   ? el("div", {
@@ -402,10 +473,49 @@ export function createLobbyScreen(
             ),
           ),
         );
+
+        if (isMe && isLobbyPickerOpen) {
+          const currentAvatar = resolveEditableAvatar(player);
+          if (!lobbyAvatarPicker) {
+            lobbyAvatarPicker = createAvatarPicker({
+              id: "lobby-avatar-picker",
+              value: currentAvatar,
+              onChange: (next) => {
+                callbacks.onUpdateAvatar?.(next);
+              },
+              onClose: () => {
+                isLobbyPickerOpen = false;
+                renderPlayerList(currentRoom);
+                playerList.querySelector<HTMLButtonElement>("#btn-toggle-avatar-picker")?.focus();
+              },
+            });
+          } else {
+            lobbyAvatarPicker.setValue(currentAvatar);
+          }
+
+          fragment.appendChild(
+            el(
+              "li",
+              {
+                className: "list-none",
+                dataset: { lobbyAvatarDrawerRow: "true" },
+              },
+              lobbyAvatarPicker.element,
+            ),
+          );
+        }
+      }
+
+      if (!hasEditableSelf) {
+        isLobbyPickerOpen = false;
       }
     }
 
     playerList.replaceChildren(fragment);
+
+    if (focusedInsidePicker && activeEl && playerList.contains(activeEl)) {
+      activeEl.focus();
+    }
   };
 
   // Host Controls: Host-Also-Plays Toggle + Bot buttons
@@ -806,8 +916,92 @@ export function createLobbyScreen(
     : null;
 
   let main: HTMLElement;
+  let soloAvatarBadge: HTMLElement | null = null;
+  let soloAvatarPicker: AvatarPickerView | null = null;
 
   if (soloMode) {
+    const initialSoloPlayer = Object.values(initialRoom.players).find((p) => p.isHost) ?? null;
+    let soloAvatar: PlayerAvatar = initialSoloPlayer
+      ? resolveEditableAvatar(initialSoloPlayer)
+      : { ...DEFAULT_PLAYER_AVATAR };
+    let isSoloPickerOpen = false;
+
+    soloAvatarBadge = createAvatarBadge({
+      id: "solo-avatar-preview",
+      emoji: soloAvatar.emoji,
+      color: soloAvatar.color,
+      size: "md",
+    });
+
+    const syncSoloAvatar = (next: PlayerAvatar): void => {
+      soloAvatar = { ...next };
+      if (soloAvatarBadge) {
+        updateAvatarBadge(soloAvatarBadge, soloAvatar.emoji, soloAvatar.color, "md");
+      }
+      soloAvatarPicker?.setValue(soloAvatar);
+      callbacks.onUpdateAvatar?.({ ...soloAvatar });
+    };
+
+    const setSoloPickerOpen = (open: boolean): void => {
+      isSoloPickerOpen = open;
+      if (soloAvatarPicker) {
+        soloAvatarPicker.element.hidden = !open;
+      }
+      soloAvatarToggleBtn.setAttribute("aria-expanded", String(open));
+    };
+
+    const soloAvatarToggleBtn = el(
+      "button",
+      {
+        id: "btn-solo-avatar-toggle",
+        className:
+          "min-h-[48px] min-w-[48px] rounded-2xl bg-slate-950/75 hover:bg-slate-900 border border-slate-700/75 hover:border-indigo-400/60 inline-flex items-center justify-center shrink-0 transition",
+        attrs: {
+          type: "button",
+          "aria-label": "בחירת אווטאר וצבע מסגרת",
+          "aria-expanded": "false",
+          "aria-controls": "solo-avatar-picker",
+          title: "שינוי אווטאר",
+        },
+        on: {
+          click: () => {
+            setSoloPickerOpen(!isSoloPickerOpen);
+          },
+        },
+      },
+      soloAvatarBadge,
+    );
+
+    const soloAvatarRandomBtn = el("button", {
+      id: "btn-solo-avatar-random",
+      className:
+        "min-h-[48px] min-w-[48px] rounded-2xl bg-indigo-500/20 hover:bg-indigo-500/30 border border-indigo-400/35 text-lg inline-flex items-center justify-center shrink-0 transition",
+      text: "🎲",
+      attrs: {
+        type: "button",
+        "aria-label": "אווטאר אקראי",
+        title: "אווטאר אקראי",
+      },
+      on: {
+        click: () => {
+          syncSoloAvatar(getRandomAvatar(soloAvatar));
+        },
+      },
+    });
+
+    soloAvatarPicker = createAvatarPicker({
+      id: "solo-avatar-picker",
+      value: soloAvatar,
+      onChange: (next) => {
+        syncSoloAvatar(next);
+      },
+      onClose: () => {
+        setSoloPickerOpen(false);
+        soloAvatarToggleBtn.focus();
+      },
+    });
+    soloAvatarPicker.element.hidden = true;
+
     const soloSetupCard = el(
       "section",
       {
@@ -829,17 +1023,24 @@ export function createLobbyScreen(
       ),
       el(
         "div",
-        {
-          className:
-            "flex items-center gap-3 bg-slate-950/75 border border-slate-700/75 rounded-2xl px-3.5 min-h-[48px] focus-within:border-amber-400/70 has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-amber-400 transition-colors",
-        },
-        el("label", {
-          className: "text-xs font-bold text-slate-300 shrink-0",
-          text: "הכינוי שלך",
-          attrs: { for: "inp-host-nick" },
-        }),
-        hostNickInput,
+        { className: "flex items-center gap-2" },
+        soloAvatarToggleBtn,
+        el(
+          "div",
+          {
+            className:
+              "flex-1 min-w-0 flex items-center gap-3 bg-slate-950/75 border border-slate-700/75 rounded-2xl px-3.5 min-h-[48px] focus-within:border-amber-400/70 has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-amber-400 transition-colors",
+          },
+          el("label", {
+            className: "text-xs font-bold text-slate-300 shrink-0",
+            text: "הכינוי שלך",
+            attrs: { for: "inp-host-nick" },
+          }),
+          hostNickInput,
+        ),
+        soloAvatarRandomBtn,
       ),
+      soloAvatarPicker.element,
       el(
         "div",
         { className: "flex flex-col gap-2" },
@@ -962,6 +1163,15 @@ export function createLobbyScreen(
     if (nextPlayerListSignature !== lastPlayerListSignature) {
       lastPlayerListSignature = nextPlayerListSignature;
       renderPlayerList(room);
+    }
+
+    if (soloMode && soloAvatarBadge) {
+      const soloPlayer = Object.values(room.players).find((p) => p.isHost);
+      if (soloPlayer) {
+        const resolved = resolveEditableAvatar(soloPlayer);
+        updateAvatarBadge(soloAvatarBadge, resolved.emoji, resolved.color, "md");
+        soloAvatarPicker?.setValue(resolved);
+      }
     }
 
     const players = Object.values(room.players);

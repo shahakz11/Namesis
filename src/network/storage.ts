@@ -3,15 +3,21 @@
  */
 
 import {
+  type AvatarColor,
+  type AvatarEmoji,
+  isValidAvatarColor,
+  isValidAvatarEmoji,
   isValidReconnectToken,
   isValidRoomCode,
   isValidRoomState,
+  type PlayerAvatar,
   type RoomState,
   sanitizeRoomCode,
 } from "@/types";
 import {
   DEFAULT_SESSION_TTL_MS,
   HOST_SESSION_STORAGE_KEY,
+  PLAYER_AVATAR_STORAGE_KEY,
   PLAYER_SESSION_STORAGE_KEY,
   SOLO_CAREER_STATS_STORAGE_KEY,
   SOLO_NICKNAME_STORAGE_KEY,
@@ -21,6 +27,8 @@ export interface SavedPlayerSession {
   playerId: string;
   roomCode: string;
   nickname: string;
+  avatarEmoji?: AvatarEmoji;
+  avatarColor?: AvatarColor;
   reconnectToken?: string;
   savedAt: number;
 }
@@ -114,6 +122,12 @@ function parseStoredPlayerSession(raw: string, maxAgeMs: number): SavedPlayerSes
     if (isValidReconnectToken(obj["reconnectToken"])) {
       session.reconnectToken = obj["reconnectToken"];
     }
+    if (isValidAvatarEmoji(obj["avatarEmoji"])) {
+      session.avatarEmoji = obj["avatarEmoji"];
+    }
+    if (isValidAvatarColor(obj["avatarColor"])) {
+      session.avatarColor = obj["avatarColor"];
+    }
     return session;
   } catch {
     return null;
@@ -142,6 +156,12 @@ export function savePlayerSession(session: SavedPlayerSession): void {
   };
   if (isValidReconnectToken(session.reconnectToken)) {
     record.reconnectToken = session.reconnectToken;
+  }
+  if (isValidAvatarEmoji(session.avatarEmoji)) {
+    record.avatarEmoji = session.avatarEmoji;
+  }
+  if (isValidAvatarColor(session.avatarColor)) {
+    record.avatarColor = session.avatarColor;
   }
 
   writeSessionItem(getBrowserStorage("localStorage"), JSON.stringify(record));
@@ -427,6 +447,49 @@ export function loadSoloNickname(): string | null {
     if (!raw) return null;
     const trimmed = raw.trim().slice(0, 18);
     return trimmed.length > 0 ? trimmed : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Persists the player's last chosen curated avatar emoji and ring color in `localStorage`.
+ * Rejects values outside the curated allowlists.
+ */
+export function savePlayerAvatar(avatar: PlayerAvatar): void {
+  if (!isValidAvatarEmoji(avatar.emoji) || !isValidAvatarColor(avatar.color)) {
+    return;
+  }
+  const local = getBrowserStorage("localStorage");
+  if (!local) return;
+  try {
+    local.setItem(
+      PLAYER_AVATAR_STORAGE_KEY,
+      JSON.stringify({ emoji: avatar.emoji, color: avatar.color }),
+    );
+  } catch {
+    // Ignore storage errors in private browsing
+  }
+}
+
+/**
+ * Loads the persisted player avatar preference from `localStorage`, or `null` if absent/invalid.
+ */
+export function loadPlayerAvatar(): PlayerAvatar | null {
+  const local = getBrowserStorage("localStorage");
+  if (!local) return null;
+  try {
+    const raw = local.getItem(PLAYER_AVATAR_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+      return null;
+    }
+    const obj = parsed as Record<string, unknown>;
+    if (!isValidAvatarEmoji(obj["emoji"]) || !isValidAvatarColor(obj["color"])) {
+      return null;
+    }
+    return { emoji: obj["emoji"], color: obj["color"] };
   } catch {
     return null;
   }

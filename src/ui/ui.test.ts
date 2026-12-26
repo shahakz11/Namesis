@@ -16,11 +16,14 @@ import {
   HOST_SESSION_STORAGE_KEY,
   isLocalhostUrl,
   loadHostSession,
+  loadPlayerAvatar,
   loadPlayerSession,
   loadSoloCareerStats,
   loadSoloNickname,
+  PLAYER_AVATAR_STORAGE_KEY,
   sanitizeBaseUrl,
   saveHostSession,
+  savePlayerAvatar,
   savePlayerSession,
   saveSoloNickname,
 } from "@/network";
@@ -7355,7 +7358,7 @@ describe("Mobile Modal, Desktop Home Layout & Control Polish", () => {
       const srLabel = row.querySelector("span.sr-only");
       expect(srLabel?.textContent).toBe(exp.srText);
 
-      const hiddenCount = row.querySelector('span[aria-hidden="true"]');
+      const hiddenCount = srLabel?.parentElement?.querySelector('span[aria-hidden="true"]') ?? null;
       if (exp.visualDelta !== null) {
         expect(hiddenCount?.textContent).toBe(exp.visualDelta);
       } else {
@@ -8062,5 +8065,323 @@ describe("Debounced Host Nickname & Coalesced Host Storage", () => {
     expect(loadHostSession()).toBeNull();
 
     dispose();
+  });
+});
+
+describe("Curated Emoji & Color-Ring Avatar Picker", () => {
+  let root: HTMLElement;
+
+  beforeEach(() => {
+    localStorage.clear();
+    sessionStorage.clear();
+    root = document.createElement("div");
+    document.body.appendChild(root);
+  });
+
+  afterEach(() => {
+    root.remove();
+    localStorage.clear();
+    sessionStorage.clear();
+  });
+
+  it("lets players pick or randomize avatars on Home without clearing inputs and submits chosen avatar on JOIN", () => {
+    const onJoinRoom = vi.fn();
+    const onAvatarChange = vi.fn();
+
+    const home = createHomeScreen(
+      {
+        initialRoomCode: "",
+        initialNickname: "",
+        initialAvatar: { emoji: "🦁", color: "amber" },
+        isDeepLinked: false,
+        isJoining: false,
+        errorMessage: "",
+      },
+      {
+        onSoloQuickPlay: vi.fn(),
+        onCreateHostRoom: vi.fn(),
+        onJoinRoom,
+        onAvatarChange,
+        onClearDeepLink: vi.fn(),
+      },
+    );
+    root.appendChild(home.element);
+
+    const roomInput = root.querySelector<HTMLInputElement>("#inp-room")!;
+    const nickInput = root.querySelector<HTMLInputElement>("#inp-nick")!;
+    roomInput.value = "ABCDE";
+    nickInput.value = "יעל";
+
+    const toggleBtn = root.querySelector<HTMLButtonElement>("#btn-home-avatar-toggle")!;
+    const randomBtn = root.querySelector<HTMLButtonElement>("#btn-home-avatar-random")!;
+    const drawer = root.querySelector<HTMLElement>("#home-avatar-picker")!;
+
+    expect(toggleBtn.className).toContain("min-h-[48px]");
+    expect(randomBtn.className).toContain("min-h-[48px]");
+    expect(drawer.hidden).toBe(true);
+
+    // Open picker and select rocket + violet
+    toggleBtn.click();
+    expect(drawer.hidden).toBe(false);
+    expect(toggleBtn.getAttribute("aria-expanded")).toBe("true");
+
+    const rocketBtn = drawer.querySelector<HTMLButtonElement>('[data-avatar-emoji-option="🚀"]')!;
+    const violetBtn = drawer.querySelector<HTMLButtonElement>(
+      '[data-avatar-color-option="violet"]',
+    )!;
+    expect(rocketBtn.className).toContain("min-h-[44px]");
+    expect(violetBtn.className).toContain("min-h-[44px]");
+
+    rocketBtn.click();
+    violetBtn.click();
+
+    expect(onAvatarChange).toHaveBeenLastCalledWith({ emoji: "🚀", color: "violet" });
+    expect(toggleBtn.querySelector("[data-avatar-badge]")?.getAttribute("data-avatar-emoji")).toBe(
+      "🚀",
+    );
+    expect(toggleBtn.querySelector("[data-avatar-badge]")?.getAttribute("data-avatar-color")).toBe(
+      "violet",
+    );
+
+    // Existing room/nick inputs must never be cleared
+    expect(roomInput.value).toBe("ABCDE");
+    expect(nickInput.value).toBe("יעל");
+
+    // Submitting form forwards chosen avatar
+    const form = roomInput.closest("form")!;
+    form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    expect(onJoinRoom).toHaveBeenCalledWith("ABCDE", "יעל", { emoji: "🚀", color: "violet" });
+  });
+
+  it("persists chosen avatar in localStorage across reload in mountNamesisApp", () => {
+    savePlayerAvatar({ emoji: "🦊", color: "teal" });
+
+    const cleanup1 = mountNamesisApp(root);
+    const badge = root.querySelector<HTMLElement>("#btn-home-avatar-toggle [data-avatar-badge]");
+    expect(badge?.getAttribute("data-avatar-emoji")).toBe("🦊");
+    expect(badge?.getAttribute("data-avatar-color")).toBe("teal");
+
+    // Pick a new avatar via picker
+    root.querySelector<HTMLButtonElement>("#btn-home-avatar-toggle")!.click();
+    root.querySelector<HTMLButtonElement>('[data-avatar-emoji-option="🦉"]')!.click();
+    root.querySelector<HTMLButtonElement>('[data-avatar-color-option="indigo"]')!.click();
+
+    expect(loadPlayerAvatar()).toEqual({ emoji: "🦉", color: "indigo" });
+    cleanup1();
+
+    // Remount simulates reload -> restores saved avatar
+    const cleanup2 = mountNamesisApp(root);
+    const reloadedBadge = root.querySelector<HTMLElement>(
+      "#btn-home-avatar-toggle [data-avatar-badge]",
+    );
+    expect(reloadedBadge?.getAttribute("data-avatar-emoji")).toBe("🦉");
+    expect(reloadedBadge?.getAttribute("data-avatar-color")).toBe("indigo");
+    cleanup2();
+  });
+
+  it("renders inline avatar picker on Lobby player row & Solo setup without stealing #inp-host-nick focus", () => {
+    const room = createRoomState("LBY99", { hostPlays: true });
+    room.players["host_LBY99"] = makePlayer({
+      id: "host_LBY99",
+      nickname: "שחקן",
+      isHost: true,
+      avatarEmoji: "🦁",
+      avatarColor: "amber",
+    });
+    room.players["bot_1"] = makePlayer({
+      id: "bot_1",
+      nickname: "יעל",
+      isBot: true,
+      botEmoji: "🦊",
+      avatarColor: "orange",
+    });
+
+    const onUpdateAvatar = vi.fn();
+    const lobby = createLobbyScreen(
+      room,
+      "host",
+      "host_LBY99",
+      "ready",
+      "https://namesis.app",
+      "שחקן",
+      {
+        onUpdateSettings: vi.fn(),
+        onToggleHostPlays: vi.fn(),
+        onHostNicknameChange: vi.fn(),
+        onUpdateAvatar,
+        onAddBot: vi.fn(),
+        onKickPlayer: vi.fn(),
+        onStartGame: vi.fn(),
+        onNotify: vi.fn(),
+      },
+    );
+    root.appendChild(lobby.element);
+
+    // Host row has avatar badge + edit button; bot row has bot avatar badge
+    expect(root.querySelectorAll('[data-avatar-badge="true"]').length).toBeGreaterThanOrEqual(2);
+    const editBtn = root.querySelector<HTMLButtonElement>("#btn-toggle-avatar-picker")!;
+    expect(editBtn).not.toBeNull();
+    expect(editBtn.className).toContain("min-h-[44px]");
+
+    editBtn.click();
+    const picker = root.querySelector<HTMLElement>("#lobby-avatar-picker")!;
+    expect(picker.hidden).toBe(false);
+
+    picker.querySelector<HTMLButtonElement>('[data-avatar-emoji-option="🐼"]')!.click();
+    expect(onUpdateAvatar).toHaveBeenCalledWith({ emoji: "🐼", color: "amber" });
+
+    // Patching player list must preserve focus on #inp-host-nick
+    const hostNickInput = root.querySelector<HTMLInputElement>("#inp-host-nick")!;
+    hostNickInput.focus();
+    expect(document.activeElement).toBe(hostNickInput);
+
+    room.players["host_LBY99"]!.avatarEmoji = "🐼";
+    lobby.patch(room, "ready");
+    expect(document.activeElement).toBe(hostNickInput);
+    lobby.dispose();
+
+    // Solo mode setup card renders its own avatar picker & randomizer
+    const soloRoom = createRoomState("SOL99", { hostPlays: true });
+    soloRoom.players["host_SOL99"] = makePlayer({
+      id: "host_SOL99",
+      nickname: "דני",
+      isHost: true,
+      avatarEmoji: "🦁",
+      avatarColor: "amber",
+    });
+    const onSoloAvatar = vi.fn();
+    const soloLobby = createLobbyScreen(
+      soloRoom,
+      "host",
+      "host_SOL99",
+      "ready",
+      "https://namesis.app",
+      "דני",
+      {
+        onUpdateSettings: vi.fn(),
+        onToggleHostPlays: vi.fn(),
+        onHostNicknameChange: vi.fn(),
+        onUpdateAvatar: onSoloAvatar,
+        onAddBot: vi.fn(),
+        onKickPlayer: vi.fn(),
+        onStartGame: vi.fn(),
+        onNotify: vi.fn(),
+      },
+      { soloMode: true },
+    );
+    root.replaceChildren(soloLobby.element);
+    const soloToggle = root.querySelector<HTMLButtonElement>("#btn-solo-avatar-toggle")!;
+    const soloRandom = root.querySelector<HTMLButtonElement>("#btn-solo-avatar-random")!;
+    expect(soloToggle).not.toBeNull();
+    expect(soloRandom).not.toBeNull();
+    soloToggle.click();
+    root
+      .querySelector<HTMLButtonElement>('#solo-avatar-picker [data-avatar-color-option="sky"]')!
+      .click();
+    expect(onSoloAvatar).toHaveBeenCalledWith({ emoji: "🦁", color: "sky" });
+    soloLobby.dispose();
+  });
+
+  it("renders colored-ring avatar badges across Input chips, Results cards/leaderboard, and Podium", () => {
+    const room = createRoomState("AVTR1", { hostPlays: true });
+    room.players["p1"] = makePlayer({
+      id: "p1",
+      nickname: "יעל",
+      score: 210,
+      avatarEmoji: "🦁",
+      avatarColor: "amber",
+    });
+    room.players["p2"] = makePlayer({
+      id: "p2",
+      nickname: "תומר",
+      score: 160,
+      avatarEmoji: "🚀",
+      avatarColor: "sky",
+    });
+    room.players["p3"] = makePlayer({
+      id: "p3",
+      nickname: "דנה",
+      score: 120,
+      avatarEmoji: "🦄",
+      avatarColor: "violet",
+    });
+    room.players["p4"] = makePlayer({
+      id: "p4",
+      nickname: "עומר",
+      score: 80,
+      avatarEmoji: "🐸",
+      avatarColor: "emerald",
+    });
+
+    // 1. Input screen submission chips
+    room.phase = "input";
+    room.round = 1;
+    const inputView = createInputScreen(room, "player", "p1", {
+      onSubmitGuess: vi.fn(),
+      onFinishRoundEarly: vi.fn(),
+      onKickPlayer: vi.fn(),
+    });
+    root.replaceChildren(inputView.element);
+    const inputBadges = root.querySelectorAll(
+      '#submission-status-chips [data-avatar-badge="true"]',
+    );
+    expect(inputBadges.length).toBe(4);
+    expect(inputBadges[0]?.getAttribute("data-avatar-emoji")).toBe("🦁");
+
+    // 2. Results screen reveal cards + cumulative leaderboard
+    room.phase = "results";
+    room.roundResults[1] = [
+      {
+        playerId: "p1",
+        nickname: "יעל",
+        submittedName: "עתליה",
+        canonicalName: "עתליה",
+        count: 885,
+        status: "valid",
+        rank: 1,
+        basePoints: 100,
+        rarityBonus: 20,
+        points: 120,
+        rarityTier: "very_rare",
+        rarityPct: 41,
+        source: "local_db",
+      },
+      {
+        playerId: "p2",
+        nickname: "תומר",
+        submittedName: "דוד",
+        canonicalName: "דוד",
+        count: 50000,
+        status: "valid",
+        rank: 2,
+        basePoints: 60,
+        rarityBonus: 0,
+        points: 60,
+        rarityTier: null,
+        rarityPct: 90,
+        source: "local_db",
+      },
+    ];
+    const resultsView = createResultsScreen(room, "host", "p1", new Map(), {
+      onNextRound: vi.fn(),
+      onPlayCue: vi.fn(),
+    });
+    root.replaceChildren(resultsView.element);
+    expect(root.querySelectorAll('#leaderboard-card [data-avatar-badge="true"]').length).toBe(4);
+    expect(root.querySelectorAll('[data-avatar-badge="true"]').length).toBe(6);
+    resultsView.dispose();
+
+    // 3. Podium pedestals (top 3) + extra standings (4th place)
+    room.phase = "podium";
+    const podiumView = createPodiumScreen(room, "host", "p1", "https://namesis.app/?room=AVTR1", {
+      onPlayAgain: vi.fn(),
+      onReturnHome: vi.fn(),
+      onNotify: vi.fn(),
+      onPlayCue: vi.fn(),
+    });
+    root.replaceChildren(podiumView.element);
+    const podiumBadges = root.querySelectorAll('[data-avatar-badge="true"]');
+    expect(podiumBadges.length).toBe(4);
+    expect(localStorage.getItem(PLAYER_AVATAR_STORAGE_KEY)).toBeNull();
   });
 });

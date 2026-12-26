@@ -11,7 +11,15 @@
 import { Bot, Crown, LoaderCircle, LogIn, RotateCcw, Sparkles, Users, X } from "lucide";
 import { NAMES_DB_COUNT } from "@/data/namesMeta";
 import type { SoloCareerStats } from "@/network";
-import { type RoundPhase, sanitizeRoomCode } from "@/types";
+import {
+  DEFAULT_PLAYER_AVATAR,
+  getRandomAvatar,
+  type PlayerAvatar,
+  type RoundPhase,
+  sanitizeRoomCode,
+} from "@/types";
+import { createAvatarBadge, updateAvatarBadge } from "../components/avatarBadge";
+import { createAvatarPicker } from "../components/avatarPicker";
 import { createSoloCareerStrip } from "../components/soloCareerStrip";
 import { el, formatNumber, icon, setFieldError } from "../dom";
 
@@ -31,7 +39,8 @@ export interface ResumeHostSessionInfo {
 export interface HomeScreenCallbacks {
   onSoloQuickPlay: () => void;
   onCreateHostRoom: () => void;
-  onJoinRoom: (roomCode: string, nickname: string) => void;
+  onJoinRoom: (roomCode: string, nickname: string, avatar?: PlayerAvatar) => void;
+  onAvatarChange?: (avatar: PlayerAvatar) => void;
   onClearDeepLink: () => void;
   onResumeSession?: (roomCode: string, nickname: string) => void;
   onDismissResumeSession?: () => void;
@@ -44,6 +53,7 @@ export type HomeJoinErrorField = "room" | "nick" | "form" | null;
 export interface HomeScreenState {
   initialRoomCode: string;
   initialNickname: string;
+  initialAvatar?: PlayerAvatar;
   isDeepLinked: boolean;
   isJoining: boolean;
   errorMessage: string;
@@ -160,7 +170,7 @@ export function createHomeScreen(
   const nickInput = el("input", {
     id: "inp-nick",
     className:
-      "w-full min-h-[48px] rounded-2xl bg-slate-950/75 border border-slate-600/70 focus:border-amber-400 px-4 text-base font-bold text-white placeholder:text-slate-400 transition",
+      "flex-1 min-w-0 min-h-[48px] rounded-2xl bg-slate-950/75 border border-slate-600/70 focus:border-amber-400 px-4 text-base font-bold text-white placeholder:text-slate-400 transition",
     attrs: {
       type: "text",
       name: "nickname",
@@ -176,6 +186,84 @@ export function createHomeScreen(
   nickInput.addEventListener("input", () => {
     clearFieldErrorOnEdit("nick");
   });
+
+  let selectedAvatar: PlayerAvatar = initial.initialAvatar
+    ? { ...initial.initialAvatar }
+    : { ...DEFAULT_PLAYER_AVATAR };
+  let isAvatarPickerOpen = false;
+
+  const avatarPreviewBadge = createAvatarBadge({
+    id: "home-avatar-preview",
+    emoji: selectedAvatar.emoji,
+    color: selectedAvatar.color,
+    size: "md",
+  });
+
+  const syncAvatarUI = (next: PlayerAvatar): void => {
+    selectedAvatar = { ...next };
+    updateAvatarBadge(avatarPreviewBadge, selectedAvatar.emoji, selectedAvatar.color, "md");
+    avatarPicker.setValue(selectedAvatar);
+    callbacks.onAvatarChange?.({ ...selectedAvatar });
+  };
+
+  const setAvatarPickerOpen = (open: boolean): void => {
+    isAvatarPickerOpen = open;
+    avatarPicker.element.hidden = !open;
+    avatarToggleBtn.setAttribute("aria-expanded", String(open));
+  };
+
+  const avatarToggleBtn = el(
+    "button",
+    {
+      id: "btn-home-avatar-toggle",
+      className:
+        "min-h-[48px] min-w-[48px] rounded-2xl bg-slate-950/75 hover:bg-slate-900 border border-slate-600/70 hover:border-indigo-400/60 inline-flex items-center justify-center shrink-0 transition",
+      attrs: {
+        type: "button",
+        "aria-label": "בחירת אווטאר וצבע מסגרת",
+        "aria-expanded": "false",
+        "aria-controls": "home-avatar-picker",
+        title: "שינוי אווטאר",
+      },
+      on: {
+        click: () => {
+          setAvatarPickerOpen(!isAvatarPickerOpen);
+        },
+      },
+    },
+    avatarPreviewBadge,
+  );
+
+  const avatarRandomBtn = el("button", {
+    id: "btn-home-avatar-random",
+    className:
+      "min-h-[48px] min-w-[48px] rounded-2xl bg-indigo-500/20 hover:bg-indigo-500/30 border border-indigo-400/35 text-lg inline-flex items-center justify-center shrink-0 transition",
+    text: "🎲",
+    attrs: {
+      type: "button",
+      "aria-label": "אווטאר אקראי",
+      title: "אווטאר אקראי",
+    },
+    on: {
+      click: () => {
+        syncAvatarUI(getRandomAvatar(selectedAvatar));
+      },
+    },
+  });
+
+  const avatarPicker = createAvatarPicker({
+    id: "home-avatar-picker",
+    value: selectedAvatar,
+    compact: true,
+    onChange: (next) => {
+      syncAvatarUI(next);
+    },
+    onClose: () => {
+      setAvatarPickerOpen(false);
+      avatarToggleBtn.focus();
+    },
+  });
+  avatarPicker.element.hidden = true;
 
   const errorBanner = el("div", {
     id: "home-error-banner",
@@ -224,7 +312,7 @@ export function createHomeScreen(
           const cleanCode = sanitizeRoomCode(roomInput.value);
           roomInput.value = cleanCode;
           syncRoomInputDir();
-          callbacks.onJoinRoom(cleanCode, nickInput.value.trim());
+          callbacks.onJoinRoom(cleanCode, nickInput.value.trim(), { ...selectedAvatar });
         },
       },
     },
@@ -237,7 +325,14 @@ export function createHomeScreen(
         text: "כינוי במשחק",
         attrs: { for: "inp-nick" },
       }),
-      nickInput,
+      el(
+        "div",
+        { className: "flex items-center gap-2" },
+        avatarToggleBtn,
+        nickInput,
+        avatarRandomBtn,
+      ),
+      avatarPicker.element,
     ),
     errorBanner,
     joinBtn,

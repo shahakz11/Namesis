@@ -31,6 +31,7 @@ import {
   type Player,
   type RoomState,
 } from "@/types";
+import { createPlayerAvatarBadge } from "../components/avatarBadge";
 import { el, icon, setFieldError } from "../dom";
 
 const LIVE_FEEDBACK_BASE_CLASS = "text-xs sm:text-sm font-bold text-center";
@@ -1001,8 +1002,9 @@ export function createInputScreen(
         el(
           "div",
           {
-            className: `inline-flex items-center gap-2 px-3.5 py-2 rounded-2xl border text-sm font-bold ${chipTone}`,
+            className: `inline-flex items-center gap-2 px-3 py-1.5 rounded-2xl border text-sm font-bold ${chipTone}`,
           },
+          createPlayerAvatarBadge(player, { size: "xs" }),
           done
             ? icon(Check, "w-4 h-4 text-emerald-300 shrink-0")
             : el("span", {

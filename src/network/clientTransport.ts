@@ -13,13 +13,18 @@
  */
 
 import type {
+  AvatarColor,
+  AvatarEmoji,
   ClientToHostMessage,
   HostToClientMessage,
   PeerStatus,
+  PlayerAvatar,
   SanitizedRoomState,
 } from "@/types";
 import {
   getOwnRecordValue,
+  isValidAvatarColor,
+  isValidAvatarEmoji,
   isValidClientMessage,
   isValidHostMessage,
   isValidRoomCode,
@@ -84,8 +89,10 @@ export interface ClientTransport {
     nickname: string,
     isRejoin?: boolean,
     reconnectToken?: string,
+    avatar?: PlayerAvatar,
   ): void;
   reconnect(): boolean;
+  updateAvatar?(avatarEmoji: AvatarEmoji, avatarColor: AvatarColor): boolean;
   submitGuess(round: number, guess: string): Promise<boolean>;
   leave(): void;
   dispose(): void;
@@ -148,6 +155,7 @@ export function createClientTransport(
   let roomCode = "";
   let playerId = "";
   let nickname = "";
+  let avatar: PlayerAvatar | undefined;
   let reconnectToken: string | undefined;
   let hasJoinedOnce = false;
   let kicked = false;
@@ -297,7 +305,18 @@ export function createClientTransport(
 
   function buildHandshakeMessage(useRejoin: boolean): ClientToHostMessage {
     if (!useRejoin) {
-      return { type: "JOIN", playerId, nickname };
+      const msg: Extract<ClientToHostMessage, { type: "JOIN" }> = {
+        type: "JOIN",
+        playerId,
+        nickname,
+      };
+      if (avatar && isValidAvatarEmoji(avatar.emoji)) {
+        msg.avatarEmoji = avatar.emoji;
+      }
+      if (avatar && isValidAvatarColor(avatar.color)) {
+        msg.avatarColor = avatar.color;
+      }
+      return msg;
     }
     const msg: Extract<ClientToHostMessage, { type: "REJOIN" }> = {
       type: "REJOIN",
@@ -308,6 +327,12 @@ export function createClientTransport(
     }
     if (reconnectToken) {
       msg.reconnectToken = reconnectToken;
+    }
+    if (avatar && isValidAvatarEmoji(avatar.emoji)) {
+      msg.avatarEmoji = avatar.emoji;
+    }
+    if (avatar && isValidAvatarColor(avatar.color)) {
+      msg.avatarColor = avatar.color;
     }
     return msg;
   }
@@ -1013,6 +1038,7 @@ export function createClientTransport(
       targetNickname: string,
       isRejoin = false,
       targetReconnectToken?: string,
+      targetAvatar?: PlayerAvatar,
     ): void {
       disposed = false;
       clearAllTimers();
@@ -1030,6 +1056,12 @@ export function createClientTransport(
       roomCode = cleanCode;
       playerId = targetPlayerId.trim();
       nickname = targetNickname.trim();
+      avatar =
+        targetAvatar &&
+        isValidAvatarEmoji(targetAvatar.emoji) &&
+        isValidAvatarColor(targetAvatar.color)
+          ? { emoji: targetAvatar.emoji, color: targetAvatar.color }
+          : undefined;
       reconnectToken = isRejoin ? targetReconnectToken?.trim() || undefined : undefined;
       localTabMode = false;
       relayMode = false;
@@ -1091,6 +1123,22 @@ export function createClientTransport(
         probeLocalHostOrFallback(true);
       }
       return true;
+    },
+
+    updateAvatar(avatarEmoji: AvatarEmoji, avatarColor: AvatarColor): boolean {
+      if (disposed || kicked || leftIntentionally || currentStatus !== "ready") {
+        return false;
+      }
+      if (!isValidAvatarEmoji(avatarEmoji) || !isValidAvatarColor(avatarColor)) {
+        return false;
+      }
+      avatar = { emoji: avatarEmoji, color: avatarColor };
+      return sendClientMessage({
+        type: "UPDATE_AVATAR",
+        playerId,
+        avatarEmoji,
+        avatarColor,
+      });
     },
 
     async submitGuess(round: number, guess: string): Promise<boolean> {

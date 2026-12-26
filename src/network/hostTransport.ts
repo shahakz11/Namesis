@@ -13,9 +13,12 @@
  */
 
 import type {
+  AvatarColor,
+  AvatarEmoji,
   ClientToHostMessage,
   HostToClientMessage,
   PeerStatus,
+  PlayerAvatar,
   RoomState,
   SanitizedRoomState,
 } from "@/types";
@@ -71,7 +74,17 @@ export interface JoinDecision {
 
 export interface HostTransportCallbacks {
   onPeerStatusChange: (status: PeerStatus, roomCode: string) => void;
-  onClientJoin: (playerId: string, nickname: string, isRejoin: boolean) => JoinDecision;
+  onClientJoin: (
+    playerId: string,
+    nickname: string,
+    isRejoin: boolean,
+    avatar?: Partial<PlayerAvatar>,
+  ) => JoinDecision;
+  onClientUpdateAvatar?: (
+    playerId: string,
+    avatarEmoji: AvatarEmoji,
+    avatarColor: AvatarColor,
+  ) => void;
   onClientSubmit: (playerId: string, round: number, guess: string) => void;
   onClientLeave: (playerId: string) => void;
   onPeerDisconnected: (playerId: string) => void;
@@ -112,9 +125,11 @@ export interface HostTransportOptions {
   maxHostReconnectAttempts?: number;
   hostReconnectBaseDelayMs?: number;
   kickCloseDelayMs?: number;
+  avatarUpdateThrottleMs?: number;
 }
 
 const MAX_CONCURRENT_PEER_CONNECTIONS = MAX_PLAYERS_PER_ROOM * 2;
+const DEFAULT_AVATAR_UPDATE_THROTTLE_MS = 250;
 
 const OFFLINE_PEER_ERRORS = new Set([
   "network",
@@ -185,6 +200,8 @@ export function createHostTransport(
   const hostReconnectBaseDelayMs =
     options.hostReconnectBaseDelayMs ?? DEFAULT_HOST_RECONNECT_BASE_DELAY_MS;
   const kickCloseDelayMs = options.kickCloseDelayMs ?? DEFAULT_KICK_CLOSE_DELAY_MS;
+  const avatarUpdateThrottleMs =
+    options.avatarUpdateThrottleMs ?? DEFAULT_AVATAR_UPDATE_THROTTLE_MS;
 
   let currentStatus: PeerStatus = "idle";
   let currentCode = "";
@@ -234,6 +251,7 @@ export function createHostTransport(
 
   // Host-only secret per-player seat tokens (never serialized into RoomState / SanitizedRoomState)
   const playerReconnectTokens = new Map<string, string>();
+  const lastAvatarUpdateAt = new Map<string, number>();
 
   const pendingTimers = new Set<ReturnType<typeof setTimeout>>();
 
@@ -1006,7 +1024,13 @@ export function createHostTransport(
           }
         }
 
-        const decision = callbacks.onClientJoin(effectivePlayerId, msg.nickname ?? "", isRejoin);
+        const avatarPayload: Partial<PlayerAvatar> | undefined =
+          msg.avatarEmoji !== undefined || msg.avatarColor !== undefined
+            ? { emoji: msg.avatarEmoji, color: msg.avatarColor }
+            : undefined;
+        const decision = avatarPayload
+          ? callbacks.onClientJoin(effectivePlayerId, msg.nickname ?? "", isRejoin, avatarPayload)
+          : callbacks.onClientJoin(effectivePlayerId, msg.nickname ?? "", isRejoin);
 
         if (!decision.accepted) {
           sendReply({
@@ -1096,6 +1120,27 @@ export function createHostTransport(
         return;
       }
 
+      case "UPDATE_AVATAR": {
+        const boundId = requireBoundPlayer(msg.playerId, "יש להצטרף לחדר לפני שינוי אווטאר");
+        if (!boundId) return;
+        if (latestRoom && latestRoom.phase !== "lobby") {
+          sendReply({
+            type: "ERROR",
+            code: "INVALID_PHASE",
+            message: "ניתן לשנות אווטאר רק בלובי",
+          });
+          return;
+        }
+        const now = Date.now();
+        const lastAt = lastAvatarUpdateAt.get(boundId) ?? 0;
+        if (avatarUpdateThrottleMs > 0 && now - lastAt < avatarUpdateThrottleMs) {
+          return;
+        }
+        lastAvatarUpdateAt.set(boundId, now);
+        callbacks.onClientUpdateAvatar?.(boundId, msg.avatarEmoji, msg.avatarColor);
+        return;
+      }
+
       case "SUBMIT_GUESS": {
         const boundId = requireBoundPlayer(msg.playerId, "יש להצטרף לחדר לפני שליחת ניחוש");
         if (!boundId) return;
@@ -1108,6 +1153,7 @@ export function createHostTransport(
         if (!boundId) return;
 
         playerReconnectTokens.delete(boundId);
+        lastAvatarUpdateAt.delete(boundId);
         if (transport.kind === "peer") {
           connToPlayerId.delete(transport.conn);
           if (playerIdToConn.get(boundId) === transport.conn) {
@@ -1495,6 +1541,7 @@ export function createHostTransport(
       latestRoom = null;
       latestSanitizer = null;
       playerReconnectTokens.clear();
+      lastAvatarUpdateAt.clear();
       clearAllTimers();
       closeAllConnections();
       destroyActivePeer();
