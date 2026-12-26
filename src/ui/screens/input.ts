@@ -1000,7 +1000,7 @@ export function createInputScreen(
                 "button",
                 {
                   className:
-                    "min-h-[44px] px-3 -my-2 -me-1 rounded-xl bg-rose-600 hover:bg-rose-500 border border-rose-400/60 text-white text-xs font-black inline-flex items-center justify-center whitespace-nowrap transition",
+                    "min-h-[44px] px-3 -my-2 -me-1 rounded-xl btn-action-danger border border-rose-400/60 text-white text-xs font-black inline-flex items-center justify-center whitespace-nowrap transition",
                   attrs: {
                     type: "button",
                     "aria-label": `אשר הסרה של ${player.nickname}`,
