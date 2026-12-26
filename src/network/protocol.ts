@@ -221,7 +221,6 @@ export async function createDefaultPeer(id?: string): Promise<PeerLike> {
     pingInterval: DEFAULT_PEER_PING_INTERVAL_MS,
     config: {
       iceServers: DEFAULT_ICE_SERVERS.map((entry) => ({ ...entry })),
-      sdpSemantics: "unified-plan",
     },
   };
   if (id) {

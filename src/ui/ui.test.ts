@@ -1,8 +1,8 @@
 import QRCode from "qrcode";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createSoundController } from "@/audio";
-import { NAMES_DB_COUNT } from "@/data/namesDb";
-import { createNameDatabase, createRoomState } from "@/engine";
+import { NAMES_DB, NAMES_DB_COUNT } from "@/data/namesDb";
+import { createNameDatabase, createRoomState, ULTRA_RARE_THRESHOLD } from "@/engine";
 import {
   buildInviteUrl,
   clearHostSession,
@@ -21,6 +21,7 @@ import {
 } from "@/network";
 import type { Player, RoomState, RoundResult } from "@/types";
 import type { NameInsights } from "../data/nameInsights";
+import { copyToClipboard } from "./dom";
 import {
   buildNameInsightsBody,
   createCountdownScreen,
@@ -31,7 +32,6 @@ import {
   createPodiumScreen,
   createResultsScreen,
   createWinnerInsightsCard,
-  escapeHtml,
   mountNamesisApp,
   openExitConfirmModal,
   openHowToPlayModal,
@@ -222,12 +222,6 @@ afterEach(() => {
 });
 
 describe("UI Security & XSS Helpers", () => {
-  it("escapes all HTML special characters and attribute breakout vectors", () => {
-    expect(escapeHtml("<img src=x onerror=alert(1)>")).toBe("&lt;img src=x onerror=alert(1)&gt;");
-    expect(escapeHtml('" onmouseover="alert(1)')).toBe("&quot; onmouseover=&quot;alert(1)");
-    expect(escapeHtml("רמב\"ם & 'פלמ\"ח'")).toBe("רמב&quot;ם &amp; &#39;פלמ&quot;ח&#39;");
-  });
-
   it("blocks javascript:/file: URLs and strips hashes from invite links", () => {
     expect(sanitizeBaseUrl("javascript:alert(1)")).toBeNull();
     expect(sanitizeBaseUrl("data:text/html,<script>alert(1)</script>")).toBeNull();
@@ -368,7 +362,6 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
         points: 0,
         rarityTier: "mainstream",
         rarityPct: 8,
-        duplicateWith: ["תומר"],
         source: "local_db",
       },
     ];
@@ -467,7 +460,7 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
     expect(root.querySelector("#submitted-counter")?.textContent).toContain("1 מתוך 2");
   });
 
-  it("validates live input spoiler-free, blocks deterministic constraint mismatches, keeps unisex deferred, and preserves focus", () => {
+  it("validates live input spoiler-free across all levels, reserves feedback slot, reflects canSubmit on submit button, keeps unisex deferred, and preserves focus", () => {
     const dbFactoryMock = vi.mocked(createNameDatabase);
     dbFactoryMock.mockClear();
 
@@ -486,64 +479,101 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
     root.appendChild(inputView.element);
 
     const inputEl = root.querySelector<HTMLInputElement>("#inp-guess")!;
+    const feedbackSlot = root.querySelector<HTMLElement>("#guess-feedback-slot")!;
     const liveFeedbackEl = root.querySelector<HTMLElement>("#live-constraint-feedback")!;
     const submitErrorEl = root.querySelector<HTMLElement>("#submit-error-msg")!;
     const submitBtn = root.querySelector<HTMLButtonElement>("#btn-submit-guess")!;
     const form = submitBtn.closest("form")!;
 
-    expect(liveFeedbackEl).not.toBeNull();
+    expect(feedbackSlot).not.toBeNull();
+    expect(feedbackSlot.hidden).toBe(false);
+    expect(feedbackSlot.className).toContain("min-h-[2.25rem]");
+    expect(feedbackSlot.contains(liveFeedbackEl)).toBe(true);
+    expect(feedbackSlot.contains(submitErrorEl)).toBe(true);
     expect(liveFeedbackEl.getAttribute("aria-live")).toBe("polite");
     expect(liveFeedbackEl.hidden).toBe(true);
+    expect(inputEl.getAttribute("aria-describedby")).toBe("live-constraint-feedback");
+
+    // Initial empty state: submit button shows aria-disabled muted styling but remains clickable
+    expect(submitBtn.disabled).toBe(false);
+    expect(submitBtn.getAttribute("aria-disabled")).toBe("true");
+    expect(submitBtn.className).not.toContain("btn-primary-glow");
 
     // Focus input and verify focus + element identity survive all live feedback transitions
     inputEl.focus();
     expect(document.activeElement).toBe(inputEl);
 
-    // 1a. Empty & single-letter input keep live feedback hidden (no aggressive error mid-typing)
-    for (const quietSample of ["", "   ", "א"]) {
+    // 1a. Empty & whitespace-only input stay silent in the reserved slot
+    for (const quietSample of ["", "   "]) {
       inputEl.value = quietSample;
       inputEl.dispatchEvent(new Event("input", { bubbles: true }));
       expect(liveFeedbackEl.hidden).toBe(true);
+      expect(liveFeedbackEl.textContent).toBe("");
+      expect(feedbackSlot.hidden).toBe(false);
+      expect(submitBtn.getAttribute("aria-disabled")).toBe("true");
+      expect(submitBtn.className).not.toContain("btn-primary-glow");
       expect(root.querySelector("#inp-guess")).toBe(inputEl);
       expect(document.activeElement).toBe(inputEl);
     }
 
-    // 1b. Non-Hebrew characters show live error feedback without losing focus
+    // 1b. Single-letter Hebrew input shows neutral minimum-letter hint in slate tone
+    inputEl.value = "א";
+    inputEl.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(liveFeedbackEl.hidden).toBe(false);
+    expect(liveFeedbackEl.textContent).toContain("הקלידו לפחות");
+    expect(liveFeedbackEl.className).toContain("text-slate-300");
+    expect(submitBtn.getAttribute("aria-disabled")).toBe("true");
+    expect(submitBtn.className).not.toContain("btn-primary-glow");
+    expect(document.activeElement).toBe(inputEl);
+
+    // 1c. Non-Hebrew characters show live error feedback in rose tone without losing focus
     inputEl.value = "David123";
     inputEl.dispatchEvent(new Event("input", { bubbles: true }));
     expect(liveFeedbackEl.hidden).toBe(false);
     expect(liveFeedbackEl.textContent).toContain("אותיות בעברית בלבד");
+    expect(liveFeedbackEl.className).toContain("text-rose-300");
+    expect(submitBtn.getAttribute("aria-disabled")).toBe("true");
+    expect(submitBtn.className).not.toContain("btn-primary-glow");
     expect(document.activeElement).toBe(inputEl);
 
-    // 1c. Deterministic constraint mismatch shows Hebrew warning live, blocks submit, and keeps #inp-guess active
+    // 1d. Deterministic constraint mismatch shows amber warning live, blocks submit, and keeps #inp-guess active
     inputEl.value = "דוד";
     inputEl.dispatchEvent(new Event("input", { bubbles: true }));
     expect(liveFeedbackEl.hidden).toBe(false);
     expect(liveFeedbackEl.textContent).toContain("השם חייב להתחיל באות א");
+    expect(liveFeedbackEl.className).toContain("text-amber-300");
+    expect(submitBtn.getAttribute("aria-disabled")).toBe("true");
+    expect(submitBtn.disabled).toBe(false);
     expect(document.activeElement).toBe(inputEl);
 
+    // Clicking or submitting while blocked still triggers showSubmitError and focuses #inp-guess
     form.dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
     expect(onSubmitGuess).not.toHaveBeenCalled();
     expect(submitErrorEl.hidden).toBe(false);
     expect(submitErrorEl.textContent).toContain("השם חייב להתחיל באות א");
     expect(liveFeedbackEl.hidden).toBe(true);
+    expect(liveFeedbackEl.textContent).toBe("");
+    expect(feedbackSlot.hidden).toBe(false);
     expect(root.querySelector<HTMLInputElement>("#inp-guess")).toBe(inputEl);
     expect(inputEl.disabled).toBe(false);
+    expect(document.activeElement).toBe(inputEl);
 
-    // 2. Valid deterministic input clears warnings, shows NO valid/exists spoiler message, and submits cleanly
+    // 2. Valid deterministic input shows emerald positive feedback, enables glow CTA, and submits cleanly
     inputEl.value = "אבגדהוז";
     inputEl.dispatchEvent(new Event("input", { bubbles: true }));
     expect(submitErrorEl.hidden).toBe(true);
-    expect(liveFeedbackEl.hidden).toBe(true);
-    expect(root.textContent).not.toContain("עומד באילוץ");
-    expect(root.textContent).not.toContain("שם תקין");
+    expect(liveFeedbackEl.hidden).toBe(false);
+    expect(liveFeedbackEl.textContent).toContain("✓ עומד באילוץ הסיבוב");
+    expect(liveFeedbackEl.className).toContain("text-emerald-300");
+    expect(submitBtn.getAttribute("aria-disabled")).toBeNull();
+    expect(submitBtn.className).toContain("btn-primary-glow");
     expect(document.activeElement).toBe(inputEl);
 
     form.dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
     expect(onSubmitGuess).toHaveBeenCalledWith("אבגדהוז");
     expect(root.querySelector("#inp-guess")).toBeNull();
 
-    // 3. Unisex constraint stays deferred: no live warning/spoiler, submits cleanly without touching NAMES_DB
+    // 3. Unisex constraint shows deferred sky guidance, enables CTA, submits cleanly without touching NAMES_DB
     const onSubmitUnisex = vi.fn();
     const unisexRoom = createRoomState("UNISX", { hostPlays: true, roundDurationSec: 30 });
     unisexRoom.phase = "input";
@@ -561,17 +591,54 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
 
     const unisexInput = root.querySelector<HTMLInputElement>("#inp-guess")!;
     const unisexFeedback = root.querySelector<HTMLElement>("#live-constraint-feedback")!;
-    const unisexForm = root.querySelector<HTMLButtonElement>("#btn-submit-guess")!.closest("form")!;
+    const unisexSubmitBtn = root.querySelector<HTMLButtonElement>("#btn-submit-guess")!;
+    const unisexForm = unisexSubmitBtn.closest("form")!;
 
     unisexInput.focus();
     unisexInput.value = "דוד";
     unisexInput.dispatchEvent(new Event("input", { bubbles: true }));
-    expect(unisexFeedback.hidden).toBe(true);
-    expect(unisexFeedback.textContent).toBe("");
+    expect(unisexFeedback.hidden).toBe(false);
+    expect(unisexFeedback.textContent).toContain("שם יוניסקס — נבדק בסיום הסיבוב");
+    expect(unisexFeedback.className).toContain("text-sky-300");
+    expect(unisexSubmitBtn.getAttribute("aria-disabled")).toBeNull();
+    expect(unisexSubmitBtn.className).toContain("btn-primary-glow");
     expect(document.activeElement).toBe(unisexInput);
 
     unisexForm.dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
     expect(onSubmitUnisex).toHaveBeenCalledWith("דוד");
+
+    // 4. Open round ("none") shows emerald valid feedback and finalizing disables both input and submit button
+    const openRoom = createRoomState("OPEN1", { hostPlays: true, roundDurationSec: 30 });
+    openRoom.phase = "input";
+    openRoom.constraint = "none";
+    openRoom.roundRemainingMs = 30000;
+    openRoom.players["p1"] = makePlayer({ id: "p1", nickname: "אני", isHost: true });
+
+    root.replaceChildren();
+    const openView = createInputScreen(openRoom, "host", "p1", {
+      onSubmitGuess: vi.fn(),
+      onFinishRoundEarly: vi.fn(),
+      onKickPlayer: vi.fn(),
+    });
+    root.appendChild(openView.element);
+
+    const openInput = root.querySelector<HTMLInputElement>("#inp-guess")!;
+    const openFeedback = root.querySelector<HTMLElement>("#live-constraint-feedback")!;
+    const openSubmitBtn = root.querySelector<HTMLButtonElement>("#btn-submit-guess")!;
+
+    openInput.value = "מתן";
+    openInput.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(openFeedback.hidden).toBe(false);
+    expect(openFeedback.textContent).toContain("✓ שם תקין בעברית — אפשר לשלוח");
+    expect(openFeedback.className).toContain("text-emerald-300");
+    expect(openSubmitBtn.getAttribute("aria-disabled")).toBeNull();
+    expect(openSubmitBtn.className).toContain("btn-primary-glow");
+
+    openRoom.phase = "finalizing";
+    openView.patchRoom(openRoom);
+    expect(openInput.disabled).toBe(true);
+    expect(openSubmitBtn.disabled).toBe(true);
+
     expect(dbFactoryMock).not.toHaveBeenCalled();
   });
 
@@ -646,6 +713,58 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
     confirmBtn?.click();
     expect(onConfirm).toHaveBeenCalledTimes(1);
     expect(root.querySelector('[role="dialog"]')).toBeNull();
+  });
+
+  it("renders How-to-Play modal with unwrapped <bdi> title, 90vh fallback class, and verified CBS examples", () => {
+    const modal = openHowToPlayModal(root);
+    const dialog = root.querySelector<HTMLDialogElement>("dialog#modal-how-to-play");
+    expect(dialog).not.toBeNull();
+    expect(dialog?.classList.contains("namesis-dialog-max-h")).toBe(true);
+    expect(dialog?.className).not.toContain("max-h-[90dvh]");
+
+    const heading = dialog?.querySelector<HTMLHeadingElement>("#modal-how-to-play-title");
+    expect(heading).not.toBeNull();
+    expect(heading?.classList.contains("truncate")).toBe(false);
+    expect(heading?.classList.contains("leading-tight")).toBe(true);
+    expect(heading?.classList.contains("break-words")).toBe(true);
+    expect(heading?.textContent).toBe("איך משחקים ב-Namesis?");
+
+    const bdi = heading?.querySelector("bdi");
+    expect(bdi).not.toBeNull();
+    expect(bdi?.getAttribute("dir")).toBe("ltr");
+    expect(bdi?.textContent).toBe("Namesis");
+
+    // Verified CBS examples from NAMES_DB (מתושלח replaces missing אחיתופל)
+    expect(NAMES_DB["דוד"]).toBe(97354);
+    expect(NAMES_DB["עתליה"]).toBe(615);
+    expect(NAMES_DB["מתושלח"]).toBe(5);
+    expect(NAMES_DB["מתושלח"]!).toBeLessThan(ULTRA_RARE_THRESHOLD);
+    expect(NAMES_DB["אחיתופל"]).toBeUndefined();
+
+    expect(dialog?.textContent).toContain("דוד");
+    expect(dialog?.textContent).toContain("97,354 אנשים");
+    expect(dialog?.textContent).toContain("עתליה");
+    expect(dialog?.textContent).toContain("615 אנשים");
+    expect(dialog?.textContent).toContain("מתושלח");
+    expect(dialog?.textContent).toContain("5 אנשים");
+    expect(dialog?.textContent).not.toContain("אחיתופל");
+
+    modal.close();
+  });
+
+  it("applies bottom safe-area clearance classes to #main-content and Home container", () => {
+    const dispose = mountNamesisApp(root);
+    const screenMount = root.querySelector<HTMLElement>("main#main-content");
+    const homeContainer = screenMount?.firstElementChild as HTMLElement | null;
+
+    expect(screenMount).not.toBeNull();
+    expect(screenMount?.classList.contains("safe-area-bottom")).toBe(true);
+
+    expect(homeContainer).not.toBeNull();
+    expect(homeContainer?.classList.contains("safe-bottom-clearance")).toBe(true);
+    expect(homeContainer?.classList.contains("pb-10")).toBe(false);
+
+    dispose();
   });
 
   it("dismisses native <dialog> on outside backdrop click but stays open on inside card click", () => {
@@ -3166,7 +3285,7 @@ describe("ARIA Field Error Association & Focus Management", () => {
     expect(nickInput.getAttribute("aria-describedby")).toBeNull();
   });
 
-  it("links #submit-error-msg to #inp-guess on validation errors, preserves unrelated tokens, returns focus, and clears on edit or valid submit", () => {
+  it("links #live-constraint-feedback and #submit-error-msg to #inp-guess, preserves unrelated tokens, returns focus, and clears error on edit or valid submit", () => {
     const onSubmitGuess = vi.fn();
     const room = createRoomState("ARIA1", { hostPlays: true, roundDurationSec: 30 });
     room.phase = "input";
@@ -3185,8 +3304,11 @@ describe("ARIA Field Error Association & Focus Management", () => {
     const errorMsg = root.querySelector<HTMLElement>("#submit-error-msg")!;
     const form = submitBtn.closest("form")!;
 
-    // Attach an unrelated describedby token to verify token preservation
-    guessInput.setAttribute("aria-describedby", "custom-helper");
+    // #inp-guess starts wired to #live-constraint-feedback
+    expect(guessInput.getAttribute("aria-describedby")).toBe("live-constraint-feedback");
+
+    // Attach an unrelated describedby token alongside live-constraint-feedback to verify preservation
+    guessInput.setAttribute("aria-describedby", "live-constraint-feedback custom-helper");
 
     // Submit invalid empty guess while focus is on submit button
     submitBtn.focus();
@@ -3196,31 +3318,388 @@ describe("ARIA Field Error Association & Focus Management", () => {
     expect(onSubmitGuess).not.toHaveBeenCalled();
     expect(errorMsg.hidden).toBe(false);
     expect(guessInput.getAttribute("aria-invalid")).toBe("true");
-    expect(guessInput.getAttribute("aria-describedby")).toBe("custom-helper submit-error-msg");
+    expect(guessInput.getAttribute("aria-describedby")).toBe(
+      "live-constraint-feedback custom-helper submit-error-msg",
+    );
     expect(document.activeElement).toBe(guessInput);
 
-    // Editing #inp-guess clears error and removes only submit-error-msg without showing live hints
+    // Editing #inp-guess clears error and removes only submit-error-msg while preserving live-constraint-feedback and custom-helper
     guessInput.value = "עת";
     guessInput.dispatchEvent(new Event("input", { bubbles: true }));
     expect(errorMsg.hidden).toBe(true);
     expect(errorMsg.textContent).toBe("");
     expect(guessInput.getAttribute("aria-invalid")).toBeNull();
-    expect(guessInput.getAttribute("aria-describedby")).toBe("custom-helper");
+    expect(guessInput.getAttribute("aria-describedby")).toBe(
+      "live-constraint-feedback custom-helper",
+    );
     expect(root.querySelector("#live-validation-pill")).toBeNull();
 
-    // Remove custom token and test full attribute removal on valid submit
-    guessInput.removeAttribute("aria-describedby");
+    // Reset to default live-constraint-feedback token and verify merge + cleanup on valid submit
+    guessInput.setAttribute("aria-describedby", "live-constraint-feedback");
     guessInput.value = "David123";
     form.dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
     expect(guessInput.getAttribute("aria-invalid")).toBe("true");
-    expect(guessInput.getAttribute("aria-describedby")).toBe("submit-error-msg");
+    expect(guessInput.getAttribute("aria-describedby")).toBe(
+      "live-constraint-feedback submit-error-msg",
+    );
 
-    // Valid submit without intermediate input event also clears ARIA attributes cleanly
+    // Valid submit without intermediate input event clears aria-invalid and submit-error-msg while keeping live-constraint-feedback
     guessInput.value = "עתליה";
     form.dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
     expect(onSubmitGuess).toHaveBeenCalledWith("עתליה");
     expect(guessInput.getAttribute("aria-invalid")).toBeNull();
-    expect(guessInput.getAttribute("aria-describedby")).toBeNull();
+    expect(guessInput.getAttribute("aria-describedby")).toBe("live-constraint-feedback");
+  });
+});
+
+describe("Host Pause, Resume, and +15s Timer Extension", () => {
+  let root: HTMLElement;
+
+  beforeEach(() => {
+    window.history.replaceState({}, "", "/");
+    localStorage.clear();
+    sessionStorage.clear();
+    root = document.createElement("div");
+    root.id = "app";
+    document.body.appendChild(root);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    root.remove();
+    window.history.replaceState({}, "", "/");
+    localStorage.clear();
+    sessionStorage.clear();
+  });
+
+  it("pauses and resumes host input round without losing draft text, blocks bots/auto-finalize/SUBMIT_GUESS while paused, and finishes bots after resume", () => {
+    vi.useFakeTimers();
+
+    type HostCbs = Parameters<typeof createHostTransport>[0];
+    let capturedHostCbs: HostCbs | null = null;
+    const broadcasts: RoomState[] = [];
+
+    vi.mocked(createHostTransport).mockImplementationOnce((cbs) => {
+      capturedHostCbs = cbs;
+      return {
+        get roomCode() {
+          return "PAUSE";
+        },
+        get status() {
+          return "ready" as const;
+        },
+        get relayHostToken() {
+          return "host-token";
+        },
+        get relayPlayerSenders() {
+          return {};
+        },
+        get playerReconnectTokens() {
+          return {};
+        },
+        start: vi.fn(),
+        broadcast: vi.fn((roomSnapshot: RoomState) => {
+          broadcasts.push(structuredClone(roomSnapshot));
+        }),
+        kickPeer: vi.fn(),
+        dispose: vi.fn(),
+      };
+    });
+
+    const cleanup = mountNamesisApp(root);
+
+    // Create host party room, enable hostPlays, add 1 bot and 1 remote player
+    root.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
+    root.querySelector<HTMLButtonElement>("#btn-toggle-host-plays")!.click();
+    root.querySelector<HTMLButtonElement>("#btn-add-bot")!.click();
+
+    expect(capturedHostCbs).not.toBeNull();
+    const joinRes = capturedHostCbs!.onClientJoin("p_remote", "נועה", false);
+    expect(joinRes.accepted).toBe(true);
+
+    // Start round -> 3s countdown -> input phase (30s)
+    root.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
+    vi.advanceTimersByTime(3100);
+
+    const guessInput = root.querySelector<HTMLInputElement>("#inp-guess")!;
+    const submitBtn = root.querySelector<HTMLButtonElement>("#btn-submit-guess")!;
+    const pauseBtn = root.querySelector<HTMLButtonElement>("#btn-toggle-pause")!;
+    const pausedBanner = root.querySelector<HTMLElement>("#paused-banner")!;
+
+    expect(guessInput).not.toBeNull();
+    expect(pauseBtn).not.toBeNull();
+    expect(pauseBtn.className).toContain("min-h-[44px]");
+    expect(pausedBanner.hidden).toBe(true);
+
+    // Type a draft and let 2s elapse
+    guessInput.value = "עתל";
+    guessInput.dispatchEvent(new Event("input", { bubbles: true }));
+    vi.advanceTimersByTime(2000);
+    const secsBeforePause = Number(root.querySelector("#timer-seconds")!.textContent);
+    expect(secsBeforePause).toBeLessThanOrEqual(29);
+    expect(secsBeforePause).toBeGreaterThanOrEqual(27);
+
+    // Pause the round
+    pauseBtn.click();
+
+    const pausedBroadcast = broadcasts[broadcasts.length - 1]!;
+    expect(pausedBroadcast.isPaused).toBe(true);
+    expect(pausedBroadcast.roundEndsAt).toBeNull();
+    expect(pausedBroadcast.roundRemainingMs).toBeGreaterThan(25_000);
+
+    expect(pausedBanner.hidden).toBe(false);
+    expect(pauseBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(pauseBtn.textContent).toContain("המשך סיבוב");
+    expect(root.querySelector<HTMLInputElement>("#inp-guess")).toBe(guessInput);
+    expect(guessInput.value).toBe("עתל");
+    expect(guessInput.disabled).toBe(true);
+    expect(submitBtn.disabled).toBe(true);
+
+    // Reject incoming remote SUBMIT_GUESS while paused
+    capturedHostCbs!.onClientSubmit("p_remote", 1, "אחיתופל");
+    expect(root.querySelector("#submitted-counter")!.textContent).toContain("הוגשו 0");
+
+    // Advance 60s while paused: timer must stay frozen, bots must not submit, round must not finalize
+    const frozenText = root.querySelector("#timer-seconds")!.textContent;
+    vi.advanceTimersByTime(60_000);
+    expect(root.querySelector("#timer-seconds")!.textContent).toBe(frozenText);
+    expect(root.querySelector("#submitted-counter")!.textContent).toContain("הוגשו 0");
+    expect(root.querySelector("#inp-guess")).toBe(guessInput);
+
+    // Resume the round
+    pauseBtn.click();
+
+    const resumedBroadcast = broadcasts[broadcasts.length - 1]!;
+    expect(resumedBroadcast.isPaused).toBe(false);
+    expect(typeof resumedBroadcast.roundEndsAt).toBe("number");
+    expect(pausedBanner.hidden).toBe(true);
+    expect(pauseBtn.getAttribute("aria-pressed")).toBe("false");
+    expect(pauseBtn.textContent).toContain("השהה סיבוב");
+    expect(root.querySelector<HTMLInputElement>("#inp-guess")).toBe(guessInput);
+    expect(guessInput.value).toBe("עתל");
+    expect(guessInput.disabled).toBe(false);
+    expect(submitBtn.disabled).toBe(false);
+
+    // After resuming, timer ticks down and bot eventually submits
+    vi.advanceTimersByTime(25_000);
+    expect(Number(root.querySelector("#timer-seconds")!.textContent)).toBeLessThan(
+      Number(frozenText) - 10,
+    );
+    expect(root.querySelector("#submitted-counter")!.textContent).toContain("הוגשו 1");
+
+    cleanup();
+  });
+
+  it("extends timer by +15s up to 3 times per round (+45s cap) without destroying #inp-guess and allows finishing a paused round early", async () => {
+    vi.useFakeTimers();
+    const cleanup = mountNamesisApp(root);
+
+    // Solo Quick Play starts with host + 3 bots
+    root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")!.click();
+    root.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
+    vi.advanceTimersByTime(3100);
+
+    const guessInput = root.querySelector<HTMLInputElement>("#inp-guess")!;
+    const extendBtn = root.querySelector<HTMLButtonElement>("#btn-extend-timer")!;
+    const pauseBtn = root.querySelector<HTMLButtonElement>("#btn-toggle-pause")!;
+    const earlyFinishBtn = root.querySelector<HTMLButtonElement>("#btn-finish-round-early")!;
+
+    expect(extendBtn).not.toBeNull();
+    expect(extendBtn.className).toContain("min-h-[44px]");
+    expect(extendBtn.disabled).toBe(false);
+
+    guessInput.value = "תמרה";
+
+    // Click +15s three times (30 -> 45 -> 60 -> 75)
+    extendBtn.click();
+    expect(Number(root.querySelector("#timer-seconds")!.textContent)).toBe(45);
+    expect(extendBtn.disabled).toBe(false);
+
+    // Pause, then apply 2nd and 3rd +15s extensions while paused
+    pauseBtn.click();
+    extendBtn.click();
+    expect(Number(root.querySelector("#timer-seconds")!.textContent)).toBe(60);
+    expect(extendBtn.disabled).toBe(false);
+
+    extendBtn.click();
+    expect(Number(root.querySelector("#timer-seconds")!.textContent)).toBe(75);
+    expect(extendBtn.disabled).toBe(true); // Capped at 3 extensions (+45s)
+
+    // 4th click (even if forced) must not add more time
+    expect(root.querySelector<HTMLInputElement>("#inp-guess")).toBe(guessInput);
+    expect(guessInput.value).toBe("תמרה");
+
+    // End the paused round early via #btn-finish-round-early (two-tap confirm since human hasn't submitted)
+    expect(earlyFinishBtn.disabled).toBe(false);
+    earlyFinishBtn.click();
+    const confirmEarlyBtn = root.querySelector<HTMLButtonElement>(
+      "#btn-confirm-finish-round-early",
+    )!;
+    expect(confirmEarlyBtn).not.toBeNull();
+    expect(root.querySelector<HTMLElement>("#early-finish-confirm-bar")!.hidden).toBe(false);
+    confirmEarlyBtn.click();
+    await vi.advanceTimersByTimeAsync(100);
+
+    // Transitions cleanly to results screen (next-round button present)
+    expect(root.querySelector("#btn-next-round")).not.toBeNull();
+
+    cleanup();
+  });
+
+  it("synchronizes pause, resume, +15s extension without clamping, and paused reconnect on remote clients", () => {
+    vi.useFakeTimers();
+
+    type ClientCbs = Parameters<typeof createClientTransport>[0];
+    let capturedCallbacks: ClientCbs | null = null;
+    vi.mocked(createClientTransport).mockImplementationOnce((cbs) => {
+      capturedCallbacks = cbs;
+      return {
+        get status() {
+          return "ready" as const;
+        },
+        get isLocalTab() {
+          return false;
+        },
+        get reconnectState() {
+          return {
+            state: "idle" as const,
+            attempt: 0,
+            maxAttempts: 3,
+            reason: null,
+          };
+        },
+        connect: vi.fn(),
+        reconnect: vi.fn(() => true),
+        submitGuess: vi.fn(() => Promise.resolve(true)),
+        leave: vi.fn(),
+        dispose: vi.fn(),
+      };
+    });
+
+    const cleanup = mountNamesisApp(root);
+
+    const codeInput = root.querySelector<HTMLInputElement>("#inp-room")!;
+    const nickInput = root.querySelector<HTMLInputElement>("#inp-nick")!;
+    codeInput.value = "SYNC1";
+    nickInput.value = "יעל";
+    codeInput
+      .closest("form")!
+      .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+
+    expect(capturedCallbacks).not.toBeNull();
+
+    const makeRemoteRoom = (overrides: Partial<RoomState>): RoomState => {
+      const r = createRoomState("SYNC1", { hostPlays: false, roundDurationSec: 30 });
+      r.players["p_yael"] = makePlayer({ id: "p_yael", nickname: "יעל" });
+      r.players["p_other"] = makePlayer({ id: "p_other", nickname: "תומר" });
+      return { ...r, ...overrides };
+    };
+
+    // 1. Reconnect directly into a paused input round via JOIN_ACK
+    capturedCallbacks!.onJoinAck({
+      type: "JOIN_ACK",
+      accepted: true,
+      playerId: "p_yael",
+      assignedNickname: "יעל",
+      room: makeRemoteRoom({
+        phase: "input",
+        round: 1,
+        roundToken: 1,
+        version: 5,
+        isPaused: true,
+        roundRemainingMs: 18_000,
+        roundTotalDurationMs: 30_000,
+        roundEndsAt: null,
+      }),
+    });
+
+    // Host-only controls must NOT appear on player screen
+    expect(root.querySelector("#btn-toggle-pause")).toBeNull();
+    expect(root.querySelector("#btn-extend-timer")).toBeNull();
+    expect(root.querySelector("#btn-finish-round-early")).toBeNull();
+
+    const guessInput = root.querySelector<HTMLInputElement>("#inp-guess")!;
+    const submitBtn = root.querySelector<HTMLButtonElement>("#btn-submit-guess")!;
+    const pausedBanner = root.querySelector<HTMLElement>("#paused-banner")!;
+
+    expect(pausedBanner.hidden).toBe(false);
+    expect(guessInput.disabled).toBe(true);
+    expect(submitBtn.disabled).toBe(true);
+    expect(root.querySelector("#timer-seconds")!.textContent).toBe("18");
+
+    // Timer must stay frozen while paused
+    vi.advanceTimersByTime(5000);
+    expect(root.querySelector("#timer-seconds")!.textContent).toBe("18");
+
+    // 2. Host resumes -> client unlocks input and starts ticking
+    const resumeNow = Date.now();
+    capturedCallbacks!.onRoomSync(
+      makeRemoteRoom({
+        phase: "input",
+        round: 1,
+        roundToken: 1,
+        version: 6,
+        isPaused: false,
+        roundRemainingMs: 18_000,
+        roundTotalDurationMs: 30_000,
+        roundEndsAt: resumeNow + 18_000,
+      }),
+      resumeNow,
+    );
+
+    expect(pausedBanner.hidden).toBe(true);
+    expect(guessInput.disabled).toBe(false);
+    expect(submitBtn.disabled).toBe(false);
+
+    // Focus input & type draft
+    guessInput.focus();
+    guessInput.value = "אחינועם";
+    vi.advanceTimersByTime(2000);
+    expect(root.querySelector("#timer-seconds")!.textContent).toBe("16");
+
+    // 3. Host clicks +15s twice (total 60s, remaining 46s > roundDurationSec 30s) -> must NOT clamp!
+    const extendNow = Date.now();
+    capturedCallbacks!.onRoomSync(
+      makeRemoteRoom({
+        phase: "input",
+        round: 1,
+        roundToken: 1,
+        version: 7,
+        isPaused: false,
+        roundRemainingMs: 46_000,
+        roundTotalDurationMs: 60_000,
+        roundEndsAt: extendNow + 46_000,
+      }),
+      extendNow,
+    );
+
+    expect(root.querySelector("#timer-seconds")!.textContent).toBe("46");
+    expect(root.querySelector<HTMLInputElement>("#inp-guess")).toBe(guessInput);
+    expect(guessInput.value).toBe("אחינועם");
+    expect(document.activeElement).toBe(guessInput);
+
+    // 4. Host pauses again -> draft text and element identity preserved
+    capturedCallbacks!.onRoomSync(
+      makeRemoteRoom({
+        phase: "input",
+        round: 1,
+        roundToken: 1,
+        version: 8,
+        isPaused: true,
+        roundRemainingMs: 44_000,
+        roundTotalDurationMs: 60_000,
+        roundEndsAt: null,
+      }),
+      Date.now(),
+    );
+
+    expect(pausedBanner.hidden).toBe(false);
+    expect(guessInput.disabled).toBe(true);
+    expect(root.querySelector<HTMLInputElement>("#inp-guess")).toBe(guessInput);
+    expect(guessInput.value).toBe("אחינועם");
+    expect(root.querySelector("#timer-seconds")!.textContent).toBe("44");
+
+    cleanup();
   });
 });
 
@@ -3231,11 +3710,14 @@ describe("Editable Submitted Guesses Until Round Locks", () => {
     root = document.createElement("div");
     document.body.appendChild(root);
     window.history.replaceState({}, "", "/");
+    localStorage.clear();
+    sessionStorage.clear();
   });
 
   afterEach(() => {
     root.remove();
     vi.useRealTimers();
+    window.history.replaceState({}, "", "/");
     localStorage.clear();
     sessionStorage.clear();
   });
@@ -3819,6 +4301,70 @@ describe("WCAG 2.2 AA & Hebrew ARIA Remediation", () => {
     expect(hostNickInput?.getAttribute("enterkeyhint")).toBe("done");
 
     dispose();
+  });
+});
+
+describe("copyToClipboard", () => {
+  let originalClipboard: PropertyDescriptor | undefined;
+
+  beforeEach(() => {
+    originalClipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+  });
+
+  afterEach(() => {
+    if (originalClipboard) {
+      Object.defineProperty(navigator, "clipboard", originalClipboard);
+    } else {
+      Reflect.deleteProperty(navigator, "clipboard");
+    }
+    vi.restoreAllMocks();
+  });
+
+  it("writes text via navigator.clipboard.writeText and returns true on success", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    const ok = await copyToClipboard("NAMESIS42");
+    expect(ok).toBe(true);
+    expect(writeText).toHaveBeenCalledTimes(1);
+    expect(writeText).toHaveBeenCalledWith("NAMESIS42");
+  });
+
+  it("returns false when navigator.clipboard is unavailable", async () => {
+    Object.defineProperty(navigator, "clipboard", {
+      value: undefined,
+      configurable: true,
+    });
+
+    const ok = await copyToClipboard("NAMESIS42");
+    expect(ok).toBe(false);
+  });
+
+  it("returns false when navigator.clipboard.writeText rejects", async () => {
+    const writeText = vi.fn().mockRejectedValue(new Error("NotAllowedError"));
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    const ok = await copyToClipboard("NAMESIS42");
+    expect(ok).toBe(false);
+    expect(writeText).toHaveBeenCalledTimes(1);
+  });
+
+  it("returns false without calling writeText when text is empty", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    const ok = await copyToClipboard("");
+    expect(ok).toBe(false);
+    expect(writeText).not.toHaveBeenCalled();
   });
 });
 

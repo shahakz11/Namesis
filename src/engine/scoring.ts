@@ -126,7 +126,7 @@ export async function scoreRound(
         };
       }
 
-      // 1. Synchronous local lookup first (local_db / custom_db / session-cached remote)
+      // 1. Synchronous local lookup first (local_db / session-cached remote)
       const localLookup = db.lookup(norm);
       const candidateForConstraint = localLookup.found ? localLookup.canonical : norm;
 
@@ -196,17 +196,10 @@ export async function scoreRound(
     }
   }
 
-  const duplicatePeersByPlayer = new Map<string, string[]>();
   for (const group of dedupeGroups.values()) {
     if (group.length > 1) {
       for (const item of group) {
         item.status = "duplicate";
-        duplicatePeersByPlayer.set(
-          item.player.id,
-          group
-            .filter((other) => other.player.id !== item.player.id)
-            .map((other) => other.player.nickname),
-        );
       }
     }
   }
@@ -257,7 +250,7 @@ export async function scoreRound(
       };
     }
 
-    const result: RoundResult = {
+    return {
       playerId: item.player.id,
       nickname: item.player.nickname,
       submittedName: item.rawName,
@@ -272,12 +265,6 @@ export async function scoreRound(
       rarityPct: hasCount ? computeRarityPct(item.count) : 0,
       source: item.source,
     };
-
-    if (item.status === "duplicate") {
-      result.duplicateWith = duplicatePeersByPlayer.get(item.player.id) ?? [];
-    }
-
-    return result;
   });
 
   // Sort results: valid (rank asc, count asc), then duplicate, invalid_constraint, not_found, no_submission

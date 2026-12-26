@@ -14,20 +14,48 @@ import {
   Clock,
   Loader2,
   Lock,
+  Pause,
   Pencil,
+  Play,
+  Plus,
   Send,
   SkipForward,
   Sparkles,
   X,
 } from "lucide";
 import { getConstraintById, validateLiveInput } from "@/engine";
-import { type AppRole, getOwnRecordValue, type Player, type RoomState } from "@/types";
+import {
+  type AppRole,
+  getOwnRecordValue,
+  type LiveInputValidation,
+  type Player,
+  type RoomState,
+} from "@/types";
 import { el, icon, setFieldError } from "../dom";
+
+const LIVE_FEEDBACK_BASE_CLASS = "text-xs sm:text-sm font-bold text-center";
+const SUBMIT_BTN_BASE_CLASS =
+  "w-full min-h-[54px] rounded-2xl disabled:opacity-45 disabled:pointer-events-none font-black text-lg px-5 inline-flex items-center justify-center gap-2 transition";
+const SUBMIT_BTN_READY_CLASS = `${SUBMIT_BTN_BASE_CLASS} btn-primary-glow text-white`;
+const SUBMIT_BTN_BLOCKED_CLASS = `${SUBMIT_BTN_BASE_CLASS} bg-slate-800/80 border border-slate-700/80 text-slate-300 hover:bg-slate-800`;
+const ROUND_EXTENSION_MS = 15_000;
+const MAX_ROUND_EXTENSIONS = 3;
+
+function getLiveFeedbackToneClass(result: LiveInputValidation): string {
+  if (result.level === "valid") {
+    return result.matchesConstraint === "deferred" ? "text-sky-300" : "text-emerald-300";
+  }
+  if (result.level === "warning") return "text-amber-300";
+  if (result.level === "error") return "text-rose-300";
+  return "text-slate-300";
+}
 
 export interface InputCallbacks {
   onSubmitGuess: (guess: string) => boolean | Promise<boolean> | void;
   onFinishRoundEarly: () => void;
   onKickPlayer: (playerId: string) => void;
+  onTogglePause?: () => void;
+  onExtendTimer?: () => void;
 }
 
 export interface InputView {
@@ -64,7 +92,6 @@ export function createInputScreen(
   let submittedGuessText = initialSubmission?.rawName || "";
   let isEditingSubmitted = false;
   let currentPhase: RoomState["phase"] = initialRoom.phase;
-  let isFinalizingRoom = initialRoom.phase === "finalizing";
   let latestRemainingMs = Math.max(0, initialRoom.roundRemainingMs);
   let latestSubmittedCountHintText = "ממתינים לשאר השחקנים...";
 
@@ -108,7 +135,10 @@ export function createInputScreen(
     attrs: { style: "width: 100%;" },
   });
 
-  const initialMaxSecs = Math.max(1, Math.round(initialRoom.settings.roundDurationSec));
+  const initialMaxSecs =
+    initialRoom.roundTotalDurationMs > 0
+      ? Math.max(1, Math.ceil(initialRoom.roundTotalDurationMs / 1000))
+      : Math.max(1, Math.round(initialRoom.settings.roundDurationSec));
   const initialSecs = Math.max(0, Math.ceil(initialRoom.roundRemainingMs / 1000));
 
   const timerProgressBar = el(
@@ -173,21 +203,30 @@ export function createInputScreen(
   let submitBtn: HTMLButtonElement | null = null;
   let editGuessBtn: HTMLButtonElement | null = null;
   let submittedCountHint: HTMLElement | null = null;
+  let isRoomPaused = Boolean(initialRoom.isPaused);
+  let isRoomFinalizing = initialRoom.phase === "finalizing" || initialRoom.isFinalizingRound;
+  const initialTotalMs =
+    initialRoom.roundTotalDurationMs > 0
+      ? initialRoom.roundTotalDurationMs
+      : initialRoom.settings.roundDurationSec * 1000;
+  let lastElapsedMs = Math.max(0, initialTotalMs - initialRoom.roundRemainingMs);
+  let prevPausedForSr = isRoomPaused;
+  let prevTotalDurationMs = initialTotalMs;
 
-  const canEditSubmitted = (): boolean => currentPhase === "input" && latestRemainingMs > 0;
+  const canEditSubmitted = (): boolean =>
+    currentPhase === "input" && !isRoomFinalizing && !isRoomPaused && latestRemainingMs > 0;
 
   const syncInteractiveLockState = (): void => {
     const locked = !canEditSubmitted();
     if (editGuessBtn) {
       editGuessBtn.disabled = locked;
     }
-    if (locked) {
-      if (guessInput) {
-        guessInput.disabled = true;
-      }
-      if (submitBtn) {
-        submitBtn.disabled = true;
-      }
+    const inputDisabled = locked || submitState === "sending";
+    if (guessInput) {
+      guessInput.disabled = inputDisabled;
+    }
+    if (submitBtn) {
+      submitBtn.disabled = inputDisabled;
     }
   };
 
@@ -197,23 +236,32 @@ export function createInputScreen(
 
     const liveFeedbackMsg = el("p", {
       id: "live-constraint-feedback",
-      className: "text-xs sm:text-sm font-bold text-center text-amber-300",
+      className: `${LIVE_FEEDBACK_BASE_CLASS} text-slate-300`,
       attrs: { "aria-live": "polite", hidden: true },
     });
 
     const submitErrorMsg = el("p", {
       id: "submit-error-msg",
-      className: "text-xs sm:text-sm font-bold text-center text-rose-300",
+      className: `${LIVE_FEEDBACK_BASE_CLASS} text-rose-300`,
       attrs: { role: "alert", "aria-live": "assertive", hidden: true },
     });
+
+    const feedbackSlot = el(
+      "div",
+      {
+        id: "guess-feedback-slot",
+        className: "min-h-[2.25rem] flex items-center justify-center",
+      },
+      liveFeedbackMsg,
+      submitErrorMsg,
+    );
 
     const localSubmitBtn = el(
       "button",
       {
         id: "btn-submit-guess",
-        className:
-          "w-full min-h-[54px] rounded-2xl btn-primary-glow disabled:opacity-45 disabled:pointer-events-none text-white font-black text-lg px-5 inline-flex items-center justify-center gap-2",
-        attrs: { type: "submit" },
+        className: SUBMIT_BTN_BLOCKED_CLASS,
+        attrs: { type: "submit", "aria-disabled": "true" },
       },
       icon(Send, "w-5 h-5 rtl:scale-x-[-1]"),
       el("span", { text: isEditingSubmitted ? "עדכן שם!" : "שלח שם!" }),
@@ -245,6 +293,16 @@ export function createInputScreen(
       }
     };
 
+    const syncSubmitButtonState = (canSubmit: boolean): void => {
+      if (canSubmit) {
+        localSubmitBtn.removeAttribute("aria-disabled");
+        localSubmitBtn.className = SUBMIT_BTN_READY_CLASS;
+      } else {
+        localSubmitBtn.setAttribute("aria-disabled", "true");
+        localSubmitBtn.className = SUBMIT_BTN_BLOCKED_CLASS;
+      }
+    };
+
     guessInput = el("input", {
       id: "inp-guess",
       className:
@@ -260,12 +318,13 @@ export function createInputScreen(
         enterkeyhint: "send",
         maxlength: "30",
         placeholder: "הקלידו שם פרטי בעברית...",
+        "aria-describedby": "live-constraint-feedback",
       },
     });
     guessInput.value = initialValue;
 
     const clearLiveFeedback = (): void => {
-      if (!liveFeedbackMsg.hidden) {
+      if (!liveFeedbackMsg.hidden || liveFeedbackMsg.textContent) {
         liveFeedbackMsg.hidden = true;
         liveFeedbackMsg.textContent = "";
       }
@@ -274,19 +333,14 @@ export function createInputScreen(
     const updateLiveFeedback = (rawValue: string): void => {
       if (!rawValue.trim()) {
         clearLiveFeedback();
+        syncSubmitButtonState(false);
         return;
       }
       const result = validateLiveInput(rawValue, initialRoom.constraint);
-      if (result.level === "warning" || result.level === "error") {
-        liveFeedbackMsg.textContent = result.message;
-        liveFeedbackMsg.className =
-          result.level === "error"
-            ? "text-xs sm:text-sm font-bold text-center text-rose-300"
-            : "text-xs sm:text-sm font-bold text-center text-amber-300";
-        liveFeedbackMsg.hidden = false;
-      } else {
-        clearLiveFeedback();
-      }
+      syncSubmitButtonState(result.canSubmit);
+      liveFeedbackMsg.textContent = result.message;
+      liveFeedbackMsg.className = `${LIVE_FEEDBACK_BASE_CLASS} ${getLiveFeedbackToneClass(result)}`;
+      liveFeedbackMsg.hidden = false;
     };
 
     const clearSubmitError = (): void => {
@@ -297,8 +351,8 @@ export function createInputScreen(
       setFieldError(guessInput, "submit-error-msg", false);
     };
 
-    // Show spoiler-free syntax and deterministic-constraint warnings while typing;
-    // NEVER display messages that imply a name exists in NAMES_DB.
+    // Show spoiler-free syntax and deterministic-constraint feedback while typing;
+    // NEVER query NAMES_DB or reveal dictionary membership.
     guessInput.addEventListener("input", () => {
       if (!submitErrorMsg.hidden || guessInput?.getAttribute("aria-invalid") === "true") {
         clearSubmitError();
@@ -332,12 +386,20 @@ export function createInputScreen(
         on: {
           submit: (ev) => {
             ev.preventDefault();
-            if (!guessInput || !canEditSubmitted() || submitState !== "idle") return;
+            if (
+              !guessInput ||
+              guessInput.disabled ||
+              !canEditSubmitted() ||
+              submitState !== "idle"
+            ) {
+              return;
+            }
             if (hasSubmittedLocally && !isEditingSubmitted) return;
             const raw = guessInput.value.trim();
             const result = validateLiveInput(raw, initialRoom.constraint);
 
             if (!result.canSubmit) {
+              syncSubmitButtonState(false);
               showSubmitError(result.message);
               return;
             }
@@ -400,10 +462,13 @@ export function createInputScreen(
         attrs: { for: "inp-guess" },
       }),
       guessInput,
-      liveFeedbackMsg,
-      submitErrorMsg,
+      feedbackSlot,
       localSubmitBtn,
     );
+
+    if (initialValue.trim()) {
+      updateLiveFeedback(initialValue);
+    }
 
     guessCardSlot.replaceChildren(form);
     syncInteractiveLockState();
@@ -515,7 +580,37 @@ export function createInputScreen(
     attrs: { "aria-live": "polite" },
   });
 
-  // Host Early-Finish CTA & Inline Two-Tap Confirmation Strip
+  // Host Round Controls: Pause/Resume, +15s Extension, Early-Finish CTA & Inline Two-Tap Confirmation Strip
+  const pauseToggleBtn = isHost
+    ? el(
+        "button",
+        {
+          id: "btn-toggle-pause",
+          className:
+            "min-h-[44px] px-4 rounded-xl bg-slate-800/90 hover:bg-slate-700 disabled:opacity-40 disabled:pointer-events-none border border-slate-600/80 text-slate-100 text-sm font-bold inline-flex items-center justify-center gap-2 transition",
+          attrs: { type: "button", "aria-pressed": "false" },
+          on: { click: () => callbacks.onTogglePause?.() },
+        },
+        icon(Pause, "w-4 h-4 text-amber-300"),
+        el("span", { text: "השהה סיבוב" }),
+      )
+    : null;
+
+  const extendTimerBtn = isHost
+    ? el(
+        "button",
+        {
+          id: "btn-extend-timer",
+          className:
+            "min-h-[44px] px-4 rounded-xl bg-indigo-600/85 hover:bg-indigo-500 disabled:opacity-40 disabled:pointer-events-none border border-indigo-400/60 text-white text-sm font-bold inline-flex items-center justify-center gap-1.5 transition",
+          attrs: { type: "button", "aria-label": "הוספת 15 שניות לסיבוב" },
+          on: { click: () => callbacks.onExtendTimer?.() },
+        },
+        icon(Plus, "w-4 h-4 text-amber-300"),
+        el("span", { text: "15 שנ׳" }),
+      )
+    : null;
+
   let pendingHumanCount = 0;
   let pendingBotCount = 0;
   let isConfirmingEarlyFinish = false;
@@ -635,7 +730,7 @@ export function createInputScreen(
   };
 
   const enterEarlyFinishConfirm = (): void => {
-    if (!earlyFinishBtn || !earlyFinishConfirmBar || isFinalizingRoom || pendingHumanCount <= 0) {
+    if (!earlyFinishBtn || !earlyFinishConfirmBar || isRoomFinalizing || pendingHumanCount <= 0) {
       return;
     }
     isConfirmingEarlyFinish = true;
@@ -658,7 +753,7 @@ export function createInputScreen(
         attrs: { type: "button", disabled: true },
         on: {
           click: () => {
-            if (isFinalizingRoom || earlyFinishBtn?.disabled) return;
+            if (isRoomFinalizing || earlyFinishBtn?.disabled) return;
             if (pendingHumanCount > 0) {
               enterEarlyFinishConfirm();
             } else {
@@ -680,7 +775,7 @@ export function createInputScreen(
 
   if (earlyFinishConfirmBtn) {
     earlyFinishConfirmBtn.addEventListener("click", () => {
-      if (isFinalizingRoom) return;
+      if (isRoomFinalizing) return;
       resetEarlyFinishConfirm();
       callbacks.onFinishRoundEarly();
     });
@@ -700,15 +795,45 @@ export function createInputScreen(
       submittedCounter,
     ),
     chipsGrid,
-    earlyFinishBtn
+    isHost
       ? el(
           "div",
-          { className: "pt-1 flex flex-col items-center w-full" },
-          earlyFinishBtn,
+          { className: "pt-1 flex flex-col items-center w-full gap-2.5" },
+          el(
+            "div",
+            { className: "flex flex-wrap items-center justify-center gap-2.5" },
+            pauseToggleBtn,
+            extendTimerBtn,
+            earlyFinishBtn,
+          ),
           earlyFinishConfirmBar,
         )
       : null,
   );
+
+  // Paused Banner (shown in-place on all screens when `room.isPaused && !isFinalizing`)
+  const pausedBanner = el(
+    "div",
+    {
+      id: "paused-banner",
+      className:
+        "w-full rounded-2xl border border-amber-400/50 bg-amber-500/15 px-4 py-3 text-sm font-bold text-amber-100 flex items-center justify-center gap-2.5",
+      attrs: { role: "status", "aria-live": "polite", hidden: true },
+    },
+    icon(Pause, "w-4 h-4 text-amber-300 shrink-0"),
+    el("span", {
+      text: isHost
+        ? "הסיבוב מושהה — לחצו על ״המשך סיבוב״ כדי להמשיך"
+        : "הסיבוב מושהה על ידי המארח — ממתינים להמשך...",
+    }),
+  );
+
+  // Screen-reader polite status region for pause/resume/+15s transitions
+  const roundControlSrStatus = el("div", {
+    id: "round-control-sr-status",
+    className: "sr-only",
+    attrs: { "aria-live": "polite", "aria-atomic": "true" },
+  });
 
   // Finalizing Banner (shown in-place when `phase === "finalizing"`)
   const finalizingBanner = el(
@@ -731,7 +856,9 @@ export function createInputScreen(
     },
     topStrip,
     constraintBanner,
+    pausedBanner,
     finalizingBanner,
+    roundControlSrStatus,
     localCanPlay || localJoinedMidRound ? guessCardSlot : null,
     progressCard,
   );
@@ -739,6 +866,19 @@ export function createInputScreen(
   let alertedUrgent = false;
   let lastAriaSecs = initialSecs;
   let lastAriaMaxSecs = initialMaxSecs;
+
+  const syncEarlyFinishAvailability = (): void => {
+    if (!earlyFinishBtn) return;
+    if (isRoomFinalizing || currentPhase !== "input" || latestRemainingMs <= 0) {
+      earlyFinishBtn.disabled = true;
+      return;
+    }
+    const enableEarly =
+      isRoomPaused ||
+      lastElapsedMs >= 5000 ||
+      (initialRoom.settings.hostPlays && hasSubmittedLocally);
+    earlyFinishBtn.disabled = !enableEarly;
+  };
 
   const updateTimer = (remainingMs: number, totalMs: number): void => {
     latestRemainingMs = Math.max(0, remainingMs);
@@ -762,8 +902,17 @@ export function createInputScreen(
     const pct = totalMs > 0 ? Math.max(0, Math.min(100, (latestRemainingMs / totalMs) * 100)) : 0;
     timerBarFill.style.width = `${pct.toFixed(1)}%`;
 
-    const isUrgent = secs <= 5 && secs > 0;
-    if (isUrgent) {
+    if (secs > 5) {
+      alertedUrgent = false;
+    }
+
+    const isUrgent = !isRoomPaused && secs <= 5 && secs > 0;
+    if (isRoomPaused) {
+      timerPill.className =
+        "inline-flex items-center gap-2 px-4 py-2 rounded-2xl border border-amber-400/65 bg-amber-500/20 text-amber-100 transition-colors";
+      timerBarFill.className =
+        "h-full rounded-full bg-gradient-to-l from-amber-400 via-amber-500 to-amber-400 transition-[width] duration-150 ease-linear";
+    } else if (isUrgent) {
       timerPill.className =
         "timer-urgent inline-flex items-center gap-2 px-4 py-2 rounded-2xl border border-rose-400/70 bg-rose-500/20 text-rose-100 transition-colors";
       timerBarFill.className =
@@ -779,23 +928,17 @@ export function createInputScreen(
         "h-full rounded-full bg-gradient-to-l from-amber-400 via-pink-500 to-violet-500 transition-[width] duration-150 ease-linear";
     }
 
+    lastElapsedMs = Math.max(0, totalMs - latestRemainingMs);
     syncInteractiveLockState();
-
-    if (earlyFinishBtn) {
-      const elapsedMs = Math.max(0, totalMs - latestRemainingMs);
-      const enableEarly =
-        !isFinalizingRoom &&
-        currentPhase === "input" &&
-        latestRemainingMs > 0 &&
-        (elapsedMs >= 5000 || (initialRoom.settings.hostPlays && hasSubmittedLocally));
-      earlyFinishBtn.disabled = !enableEarly;
-    }
+    syncEarlyFinishAvailability();
   };
 
   const patchRoom = (room: RoomState): void => {
     currentPhase = room.phase;
     if (room.phase === "finalizing" || room.roundRemainingMs <= 0) {
       latestRemainingMs = 0;
+    } else if (room.isPaused || latestRemainingMs === 0) {
+      latestRemainingMs = room.roundRemainingMs;
     }
 
     const activePlayers: Player[] = Object.values(room.players).filter((p) => !p.joinedMidRound);
@@ -879,8 +1022,10 @@ export function createInputScreen(
     }
     chipsGrid.replaceChildren(frag);
 
-    const isFinalizing = room.phase === "finalizing";
-    isFinalizingRoom = isFinalizing;
+    const isFinalizing = room.phase === "finalizing" || room.isFinalizingRound;
+    const isPaused = Boolean(room.isPaused) && !isFinalizing;
+    isRoomFinalizing = isFinalizing;
+    isRoomPaused = isPaused;
     pendingHumanCount = activePlayers.filter((p) => !p.isBot && !submittedSet.has(p.id)).length;
     pendingBotCount = activePlayers.filter((p) => p.isBot && !submittedSet.has(p.id)).length;
 
@@ -890,13 +1035,56 @@ export function createInputScreen(
     syncEarlyFinishCopy();
 
     finalizingBanner.hidden = !isFinalizing;
+    pausedBanner.hidden = !isPaused;
     syncInteractiveLockState();
-    if (earlyFinishBtn && isFinalizing) {
-      earlyFinishBtn.disabled = true;
+
+    if (pauseToggleBtn) {
+      pauseToggleBtn.disabled = isFinalizing;
+      pauseToggleBtn.setAttribute("aria-pressed", String(isPaused));
+      if (isPaused) {
+        pauseToggleBtn.className =
+          "min-h-[44px] px-4 rounded-xl bg-emerald-600/90 hover:bg-emerald-500 disabled:opacity-40 disabled:pointer-events-none border border-emerald-400/70 text-white text-sm font-bold inline-flex items-center justify-center gap-2 transition";
+        pauseToggleBtn.replaceChildren(
+          icon(Play, "w-4 h-4 text-white"),
+          el("span", { text: "המשך סיבוב" }),
+        );
+      } else {
+        pauseToggleBtn.className =
+          "min-h-[44px] px-4 rounded-xl bg-slate-800/90 hover:bg-slate-700 disabled:opacity-40 disabled:pointer-events-none border border-slate-600/80 text-slate-100 text-sm font-bold inline-flex items-center justify-center gap-2 transition";
+        pauseToggleBtn.replaceChildren(
+          icon(Pause, "w-4 h-4 text-amber-300"),
+          el("span", { text: "השהה סיבוב" }),
+        );
+      }
     }
+    const baseDurationMs = room.settings.roundDurationSec * 1000;
+    const effectiveTotalMs =
+      room.roundTotalDurationMs > 0 ? room.roundTotalDurationMs : baseDurationMs;
+    const extensionsUsed = Math.floor(
+      Math.max(0, effectiveTotalMs - baseDurationMs) / ROUND_EXTENSION_MS,
+    );
+
+    if (extendTimerBtn) {
+      const maxedOut = extensionsUsed >= MAX_ROUND_EXTENSIONS;
+      extendTimerBtn.disabled = isFinalizing || maxedOut;
+      extendTimerBtn.title = maxedOut
+        ? "הגעתם למקסימום ההארכות לסיבוב (+45 שנ׳)"
+        : "הוספת 15 שניות לסיבוב";
+    }
+
     if (earlyFinishConfirmBtn) {
       earlyFinishConfirmBtn.disabled = isFinalizing;
     }
+
+    syncEarlyFinishAvailability();
+
+    if (isPaused !== prevPausedForSr) {
+      prevPausedForSr = isPaused;
+      roundControlSrStatus.textContent = isPaused ? "הסיבוב הושהה" : "הסיבוב חודש";
+    } else if (effectiveTotalMs > prevTotalDurationMs) {
+      roundControlSrStatus.textContent = "נוספו 15 שניות לסיבוב";
+    }
+    prevTotalDurationMs = effectiveTotalMs;
   };
 
   patchRoom(initialRoom);
