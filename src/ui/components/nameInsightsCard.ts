@@ -1,10 +1,11 @@
 /**
- * Winner Name Insights Spotlight Card (`#winner-insights-card`).
+ * Generalized CBS Name Insights Spotlight Card (`#winner-insights-card` / `#podium-insights-card`).
  *
  * Displays rich official CBS (למ"ס) demographic & historical popularity insights
- * for the round's winning name(s):
- * - Header with trophy/chart icon, winning name, total Israelis badge, and Peak Year pill
- * - Tied-winner pill switcher (>= 44px touch targets) when multiple names tie for Rank 1
+ * for any submitted round name or podium highlight name:
+ * - Header with trophy/chart icon, dynamic winner vs non-winner heading, subtitle, total Israelis badge, and Peak Year pill
+ * - Quick-select pill switcher (>= 44px touch targets) whenever 2+ candidate names exist
+ * - External synchronization via `selectName(name)` and `onSelectName`
  * - Gender split horizontal bar (בנים / בנות) with percentages & formatted counts
  * - Population sector split horizontal bar & legend chips (יהודים / מוסלמים / נוצרים ערבים / דרוזים)
  * - Chronological (1949-2024) inline SVG area + smooth polyline + data points trend chart (`dir="ltr"`)
@@ -32,6 +33,41 @@ const SVG_NS = "http://www.w3.org/2000/svg";
 
 let chartUidCounter = 0;
 
+export interface NameInsightCandidate {
+  name: string;
+  playerNames: readonly string[];
+  /** Optional chip label override (e.g. "🥇 נבו" or "את/ה • נועה"). Defaults to `name`. */
+  chipLabel?: string;
+  /** True for Rank 1 round winners (uses winner heading + trophy icon). */
+  isWinner?: boolean;
+  /** Optional subtitle detail appended after "נתוני הלמ״ס הרשמיים" (e.g. "הוגש ע״י שחק (את/ה)"). */
+  subtitleDetail?: string;
+  /** Optional custom heading prefix before `: ${name}` (defaults to winner vs generic heading). */
+  headingPrefix?: string;
+}
+
+export interface NameInsightsCardOptions {
+  candidates: readonly NameInsightCandidate[];
+  loader?: (rawName: string) => Promise<NameInsights | null>;
+  /** Card element id (defaults to "winner-insights-card"). */
+  id?: string;
+  /** Initial candidate name to select (defaults to the first candidate). */
+  initialSelectedName?: string;
+  /** Accessible label for the switcher pill group. */
+  switcherAriaLabel?: string;
+  /** Fired whenever the active candidate changes via chip click or `selectName()`. */
+  onSelectName?: (name: string, candidate: NameInsightCandidate) => void;
+}
+
+export interface NameInsightsCardHandle {
+  element: HTMLElement;
+  /** Programmatically selects a candidate by name and loads its CBS insights. */
+  selectName: (name: string) => boolean;
+  /** Returns the currently selected candidate name, or `null` if none exist. */
+  getSelectedName: () => string | null;
+  dispose: () => void;
+}
+
 export interface WinnerNameCandidate {
   name: string;
   playerNames: readonly string[];
@@ -42,10 +78,7 @@ export interface WinnerInsightsCardOptions {
   loader?: (rawName: string) => Promise<NameInsights | null>;
 }
 
-export interface WinnerInsightsCardHandle {
-  element: HTMLElement;
-  dispose: () => void;
-}
+export type WinnerInsightsCardHandle = NameInsightsCardHandle;
 
 interface SectorMeta {
   key: keyof NameInsights["sectors"];
@@ -574,36 +607,87 @@ export function buildNameInsightsBody(insights: NameInsights): HTMLElement {
   );
 }
 
+function formatCandidateHeading(
+  candidate: NameInsightCandidate | undefined,
+  displayName?: string,
+): string {
+  if (!candidate) {
+    return "מאחורי השם";
+  }
+  const name = displayName || candidate.name;
+  const prefix =
+    candidate.headingPrefix ?? (candidate.isWinner ? "מאחורי השם המנצח" : "מאחורי השם");
+  return `${prefix}: ${name}`;
+}
+
+function formatCandidateSubtitle(candidate: NameInsightCandidate | undefined): string {
+  if (candidate?.subtitleDetail) {
+    return `נתוני הלמ״ס הרשמיים • ${candidate.subtitleDetail}`;
+  }
+  return "נתוני הלמ״ס הרשמיים";
+}
+
 /**
- * Creates the async-loading `#winner-insights-card` component for the Results screen.
- * Supports tied winning names with >=44px pill buttons and guards against stale async
- * responses via a monotonic render token + `dispose()`.
+ * Creates the async-loading CBS Name Insights card component for Results and Podium screens.
+ * Supports multi-name switching with >=44px pill buttons, external selection synchronization
+ * via `selectName()` / `onSelectName`, and guards against stale async responses via a
+ * monotonic render token + `dispose()`.
  */
-export function createWinnerInsightsCard(
-  options: WinnerInsightsCardOptions,
-): WinnerInsightsCardHandle {
-  const { winners, loader = loadNameInsights } = options;
+export function createNameInsightsCard(options: NameInsightsCardOptions): NameInsightsCardHandle {
+  const {
+    candidates,
+    loader = loadNameInsights,
+    id = "winner-insights-card",
+    initialSelectedName,
+    switcherAriaLabel,
+    onSelectName,
+  } = options;
   let disposed = false;
   let renderToken = 0;
-  let selectedIndex = 0;
+
+  const initialIdx = initialSelectedName
+    ? Math.max(
+        0,
+        candidates.findIndex((c) => c.name === initialSelectedName),
+      )
+    : 0;
+  let selectedIndex = candidates.length > 0 ? initialIdx : -1;
+
+  const allWinners = candidates.length > 0 && candidates.every((c) => Boolean(c.isWinner));
+  const initialCandidate = selectedIndex >= 0 ? candidates[selectedIndex] : undefined;
+
+  const headerIconBox = el(
+    "span",
+    {
+      className:
+        "w-9 h-9 rounded-xl bg-amber-400/20 border border-amber-400/40 text-amber-300 flex items-center justify-center shrink-0",
+      attrs: { "aria-hidden": "true" },
+    },
+    icon(initialCandidate?.isWinner ? Trophy : ChartColumn, "w-4 h-4"),
+  );
 
   const headingTitle = el("h2", {
     className: "text-base sm:text-lg font-black text-white break-words min-w-0",
-    text: winners[0] ? `מאחורי השם המנצח: ${winners[0].name}` : "מאחורי השם המנצח",
+    text: formatCandidateHeading(initialCandidate),
   });
+
+  const subtitleText = el("span", {
+    text: formatCandidateSubtitle(initialCandidate),
+  });
+
+  const syncHeaderForCandidate = (
+    candidate: NameInsightCandidate | undefined,
+    displayName?: string,
+  ): void => {
+    headingTitle.textContent = formatCandidateHeading(candidate, displayName);
+    subtitleText.textContent = formatCandidateSubtitle(candidate);
+    headerIconBox.replaceChildren(icon(candidate?.isWinner ? Trophy : ChartColumn, "w-4 h-4"));
+  };
 
   const headerRow = el(
     "div",
     { className: "flex items-center gap-2.5 min-w-0" },
-    el(
-      "span",
-      {
-        className:
-          "w-9 h-9 rounded-xl bg-amber-400/20 border border-amber-400/40 text-amber-300 flex items-center justify-center shrink-0",
-        attrs: { "aria-hidden": "true" },
-      },
-      icon(Trophy, "w-4 h-4"),
-    ),
+    headerIconBox,
     el(
       "div",
       { className: "min-w-0 flex-1" },
@@ -614,35 +698,40 @@ export function createWinnerInsightsCard(
           className: "inline-flex items-center gap-1 text-[11px] font-bold text-indigo-200/90",
         },
         icon(ChartColumn, "w-3 h-3 text-indigo-300 shrink-0"),
-        el("span", { text: "נתוני הלמ״ס הרשמיים" }),
+        subtitleText,
       ),
     ),
   );
 
   const switcherButtons: HTMLButtonElement[] = [];
   const switcherRow =
-    winners.length > 1
+    candidates.length > 1
       ? el(
           "div",
           {
             className: "flex flex-wrap items-center gap-2",
-            attrs: { role: "group", "aria-label": "בחירת שם מנצח להצגת נתונים" },
+            attrs: {
+              role: "group",
+              "aria-label":
+                switcherAriaLabel ??
+                (allWinners ? "בחירת שם מנצח להצגת נתונים" : "בחירת שם להצגת נתוני למ״ס"),
+            },
           },
-          ...winners.map((candidate, idx) => {
+          ...candidates.map((candidate, idx) => {
             const btn = el("button", {
               className: "",
-              text: candidate.name,
+              text: candidate.chipLabel ?? candidate.name,
               attrs: {
                 type: "button",
-                "aria-pressed": String(idx === 0),
+                "aria-pressed": String(idx === selectedIndex),
               },
-              dataset: { winnerSwitchIndex: String(idx) },
+              dataset: {
+                winnerSwitchIndex: String(idx),
+                insightSwitchName: candidate.name,
+              },
               on: {
                 click: () => {
-                  if (idx === selectedIndex) return;
-                  selectedIndex = idx;
-                  syncSwitcherStyles();
-                  void loadCandidate(idx);
+                  selectIndex(idx);
                 },
               },
             });
@@ -668,7 +757,7 @@ export function createWinnerInsightsCard(
   const card = el(
     "section",
     {
-      id: "winner-insights-card",
+      id,
       className:
         "insights-card glass-card-highlight rounded-3xl p-4 sm:p-5 space-y-4 overflow-hidden",
       attrs: { "aria-live": "polite" },
@@ -740,18 +829,21 @@ export function createWinnerInsightsCard(
       ),
     );
 
-  const renderLoading = (): void => {
+  const renderLoading = (candidate: NameInsightCandidate): void => {
+    const loadingLabel = candidate.isWinner
+      ? "טוען נתוני למ״ס על השם המנצח..."
+      : `טוען נתוני למ״ס עבור ${candidate.name}...`;
     bodySlot.replaceChildren(
       el(
         "div",
         {
           className: "min-h-[420px]",
-          attrs: { role: "status", "aria-label": "טוען נתוני למ״ס על השם המנצח..." },
+          attrs: { role: "status", "aria-label": loadingLabel },
           dataset: { insightsSkeleton: "true" },
         },
         el("span", {
           className: "sr-only",
-          text: "טוען נתוני למ״ס על השם המנצח...",
+          text: loadingLabel,
         }),
         buildSkeletonOutlines(true),
       ),
@@ -850,7 +942,9 @@ export function createWinnerInsightsCard(
           }),
           el("p", {
             className: "text-xs text-slate-400 mt-1.5 leading-relaxed max-w-[260px]",
-            text: "ניתן לבחור שם מנצח אחר למעלה כדי לצפות בנתונים",
+            text: allWinners
+              ? "ניתן לבחור שם מנצח אחר למעלה כדי לצפות בנתונים"
+              : "ניתן לבחור שם אחר למעלה כדי לצפות בנתונים",
           }),
         ),
       ),
@@ -858,7 +952,7 @@ export function createWinnerInsightsCard(
   };
 
   const loadCandidate = async (idx: number): Promise<void> => {
-    const candidate = winners[idx];
+    const candidate = candidates[idx];
     if (!candidate) {
       card.hidden = true;
       return;
@@ -866,9 +960,9 @@ export function createWinnerInsightsCard(
 
     renderToken += 1;
     const myToken = renderToken;
-    headingTitle.textContent = `מאחורי השם המנצח: ${candidate.name}`;
+    syncHeaderForCandidate(candidate);
     card.hidden = false;
-    renderLoading();
+    renderLoading(candidate);
 
     let insights: NameInsights | null = null;
     let loadFailed = false;
@@ -887,7 +981,7 @@ export function createWinnerInsightsCard(
     }
 
     if (!insights || insights.total <= 0) {
-      if (winners.length <= 1) {
+      if (candidates.length <= 1) {
         card.hidden = true;
         bodySlot.replaceChildren();
       } else {
@@ -896,21 +990,67 @@ export function createWinnerInsightsCard(
       return;
     }
 
-    headingTitle.textContent = `מאחורי השם המנצח: ${insights.name || candidate.name}`;
+    syncHeaderForCandidate(candidate, insights.name || candidate.name);
     bodySlot.replaceChildren(buildNameInsightsBody(insights));
   };
 
-  if (winners.length === 0) {
+  const selectIndex = (idx: number): boolean => {
+    const candidate = candidates[idx];
+    if (!candidate) return false;
+    if (idx === selectedIndex) {
+      syncSwitcherStyles();
+      return true;
+    }
+    selectedIndex = idx;
+    syncSwitcherStyles();
+    onSelectName?.(candidate.name, candidate);
+    void loadCandidate(idx);
+    return true;
+  };
+
+  const selectName = (name: string): boolean => {
+    const trimmed = name.trim();
+    if (!trimmed) return false;
+    const idx = candidates.findIndex((c) => c.name === trimmed);
+    if (idx < 0) return false;
+    return selectIndex(idx);
+  };
+
+  const getSelectedName = (): string | null => {
+    const candidate = selectedIndex >= 0 ? candidates[selectedIndex] : undefined;
+    return candidate ? candidate.name : null;
+  };
+
+  if (candidates.length === 0) {
     card.hidden = true;
   } else {
-    void loadCandidate(0);
+    void loadCandidate(selectedIndex);
   }
 
   return {
     element: card,
+    selectName,
+    getSelectedName,
     dispose: () => {
       disposed = true;
       renderToken += 1;
     },
   };
+}
+
+/**
+ * Compatible wrapper around `createNameInsightsCard` for Rank 1 winning name(s).
+ */
+export function createWinnerInsightsCard(
+  options: WinnerInsightsCardOptions,
+): WinnerInsightsCardHandle {
+  return createNameInsightsCard({
+    candidates: options.winners.map((winner) => ({
+      name: winner.name,
+      playerNames: winner.playerNames,
+      isWinner: true,
+    })),
+    loader: options.loader,
+    id: "winner-insights-card",
+  });
 }
