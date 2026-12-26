@@ -1,36 +1,46 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import handler, {
   type BlobGetWithMetadataResult,
   type BlobListResult,
   type BlobSetOptions,
   type BlobStoreLike,
   type BlobWriteResult,
+  CLIENT_REGISTER_RATE_WINDOW_MS,
   listMemoryStoreKeysForTests,
+  MAX_CLIENT_REGISTER_PER_IP,
+  MAX_CLIENT_REGISTER_PER_ROOM_IP,
   MAX_INBOX_SIZE,
-  MAX_NEW_SENDERS_PER_IP_WINDOW,
   MAX_OUTBOX_PER_SENDER,
   MAX_REQUEST_BODY_BYTES,
   MAX_SENDERS_PER_ROOM,
   resetMemoryStoreForTests,
+  STALE_SENDER_IDLE_TTL_MS,
   setStoreForTests,
+  UNPOLLED_SENDER_GRACE_MS,
 } from "./room";
 
 async function post(
   body: Record<string, unknown>,
-  extraHeaders?: Record<string, string>,
+  clientIp?: string,
 ): Promise<{
   status: number;
+  headers: Headers;
   data: Record<string, unknown>;
 }> {
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (clientIp) {
+    headers["x-nf-client-connection-ip"] = clientIp;
+  }
   const req = new Request("https://namesis.netlify.app/api/room", {
     method: "POST",
-    headers: { "Content-Type": "application/json", ...extraHeaders },
+    headers,
     body: JSON.stringify(body),
   });
   const res = await handler(req);
   expect(res.headers.get("Cache-Control")).toBe("no-store");
   return {
     status: res.status,
+    headers: res.headers,
     data: (await res.json()) as Record<string, unknown>,
   };
 }
@@ -909,53 +919,68 @@ describe("netlify/functions/room relay authentication & sender-bound snapshots",
     const tokens: Record<string, string> = {};
     for (let i = 1; i <= MAX_SENDERS_PER_ROOM; i += 1) {
       const senderId = `sender_${i}`;
-      const res = await post({
-        action: "client_send",
-        code: "CAP01",
-        senderId,
-        payload: { type: "JOIN", playerId: `p_${i}`, nickname: `Player ${i}` },
-      });
+      const res = await post(
+        {
+          action: "client_send",
+          code: "CAP01",
+          senderId,
+          payload: { type: "JOIN", playerId: `p_${i}`, nickname: `Player ${i}` },
+        },
+        `198.51.100.${i}`,
+      );
       expect(res.status).toBe(200);
       expect(typeof res.data["clientToken"]).toBe("string");
       tokens[senderId] = res.data["clientToken"] as string;
     }
 
     // Distinct sender beyond MAX_SENDERS_PER_ROOM is rejected with 429 ROOM_FULL
-    const overflow = await post({
-      action: "client_send",
-      code: "CAP01",
-      senderId: "sender_overflow",
-      payload: { type: "JOIN", playerId: "p_overflow", nickname: "Overflow" },
-    });
+    const overflow = await post(
+      {
+        action: "client_send",
+        code: "CAP01",
+        senderId: "sender_overflow",
+        payload: { type: "JOIN", playerId: "p_overflow", nickname: "Overflow" },
+      },
+      "198.51.100.200",
+    );
     expect(overflow.status).toBe(429);
     expect(overflow.data).toEqual({ ok: false, error: "ROOM_FULL" });
 
     // Existing registered sender can still send messages with its valid clientToken
-    const existingSend = await post({
-      action: "client_send",
-      code: "CAP01",
-      senderId: "sender_1",
-      clientToken: tokens["sender_1"],
-      payload: { type: "SUBMIT_GUESS", playerId: "p_1", round: 1, guess: "נועה" },
-    });
+    const existingSend = await post(
+      {
+        action: "client_send",
+        code: "CAP01",
+        senderId: "sender_1",
+        clientToken: tokens["sender_1"],
+        payload: { type: "SUBMIT_GUESS", playerId: "p_1", round: 1, guess: "נועה" },
+      },
+      "198.51.100.1",
+    );
     expect(existingSend.status).toBe(200);
 
     // Departing sender (LEAVE) frees its slot so a new sender can register
-    const leaveRes = await post({
-      action: "client_send",
-      code: "CAP01",
-      senderId: "sender_1",
-      clientToken: tokens["sender_1"],
-      payload: { type: "LEAVE", playerId: "p_1" },
-    });
+    const leaveRes = await post(
+      {
+        action: "client_send",
+        code: "CAP01",
+        senderId: "sender_1",
+        clientToken: tokens["sender_1"],
+        payload: { type: "LEAVE", playerId: "p_1" },
+      },
+      "198.51.100.1",
+    );
     expect(leaveRes.status).toBe(200);
 
-    const afterLeave = await post({
-      action: "client_send",
-      code: "CAP01",
-      senderId: "sender_after_leave",
-      payload: { type: "JOIN", playerId: "p_after_leave", nickname: "Newcomer" },
-    });
+    const afterLeave = await post(
+      {
+        action: "client_send",
+        code: "CAP01",
+        senderId: "sender_after_leave",
+        payload: { type: "JOIN", playerId: "p_after_leave", nickname: "Newcomer" },
+      },
+      "198.51.100.201",
+    );
     expect(afterLeave.status).toBe(200);
     expect(typeof afterLeave.data["clientToken"]).toBe("string");
 
@@ -969,12 +994,15 @@ describe("netlify/functions/room relay authentication & sender-bound snapshots",
     });
     expect(kickRes.status).toBe(200);
 
-    const afterKick = await post({
-      action: "client_send",
-      code: "CAP01",
-      senderId: "sender_after_kick",
-      payload: { type: "JOIN", playerId: "p_after_kick", nickname: "Replacement" },
-    });
+    const afterKick = await post(
+      {
+        action: "client_send",
+        code: "CAP01",
+        senderId: "sender_after_kick",
+        payload: { type: "JOIN", playerId: "p_after_kick", nickname: "Replacement" },
+      },
+      "198.51.100.202",
+    );
     expect(afterKick.status).toBe(200);
     expect(typeof afterKick.data["clientToken"]).toBe("string");
   });
@@ -1050,6 +1078,360 @@ describe("netlify/functions/room relay authentication & sender-bound snapshots",
     });
     expect(hugeRes.status).toBe(413);
     expect(hugeRes.data).toEqual({ ok: false, error: "PAYLOAD_TOO_LARGE" });
+  });
+
+  it("rejects unauthenticated PING, SUBMIT_GUESS, and LEAVE probes with 403 without allocating slots and lets legitimate JOIN succeed", async () => {
+    const openRes = await post(
+      { action: "host_open", code: "ABCDE", hostToken: "host-token-probe" },
+      "192.0.2.5",
+    );
+    expect(openRes.status).toBe(200);
+
+    // 40 unauthenticated PING probes from one IP with distinct senderIds must all be rejected
+    for (let i = 1; i <= MAX_SENDERS_PER_ROOM; i += 1) {
+      const probeRes = await post(
+        {
+          action: "client_send",
+          code: "ABCDE",
+          senderId: `s_${i}`,
+          payload: { type: "PING", playerId: "p_probe", ts: i },
+        },
+        "203.0.113.10",
+      );
+      expect(probeRes.status).toBe(403);
+      expect(probeRes.data).toEqual({ ok: false, error: "FORBIDDEN" });
+    }
+
+    // Unauthenticated SUBMIT_GUESS and LEAVE from unregistered senderIds are also rejected
+    const unauthGuess = await post(
+      {
+        action: "client_send",
+        code: "ABCDE",
+        senderId: "s_guess_probe",
+        payload: { type: "SUBMIT_GUESS", playerId: "p_probe", round: 1, guess: "נועה" },
+      },
+      "203.0.113.10",
+    );
+    expect(unauthGuess.status).toBe(403);
+    expect(unauthGuess.data).toEqual({ ok: false, error: "FORBIDDEN" });
+
+    const unauthLeave = await post(
+      {
+        action: "client_send",
+        code: "ABCDE",
+        senderId: "s_leave_probe",
+        payload: { type: "LEAVE", playerId: "p_probe" },
+      },
+      "203.0.113.10",
+    );
+    expect(unauthLeave.status).toBe(403);
+    expect(unauthLeave.data).toEqual({ ok: false, error: "FORBIDDEN" });
+
+    // Zero client slots, inbox entries, or presence records were created by the probes
+    expect(listMemoryStoreKeysForTests("room:ABCDE:client:")).toEqual([]);
+    expect(listMemoryStoreKeysForTests("room:ABCDE:inbox:")).toEqual([]);
+    expect(listMemoryStoreKeysForTests("room:ABCDE:presence:")).toEqual([]);
+
+    // Legitimate player JOIN from another IP succeeds with HTTP 200 (not 429 ROOM_FULL)
+    const legit = await post(
+      {
+        action: "client_send",
+        code: "ABCDE",
+        senderId: "s_legit",
+        payload: { type: "JOIN", playerId: "p_legit", nickname: "Alice" },
+      },
+      "198.51.100.20",
+    );
+    expect(legit.status).toBe(200);
+    expect(typeof legit.data["clientToken"]).toBe("string");
+  });
+
+  it("rate-limits rapid new-sender registrations per IP while keeping shared-NAT gameplay and other IPs unaffected", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2026-01-01T00:00:00.000Z"));
+      await post({ action: "host_open", code: "IPRL1", hostToken: "host-iprl1" }, "192.0.2.1");
+
+      const sharedNatIp = "203.0.113.50";
+      const sharedTokens: string[] = [];
+
+      // Small group behind a shared NAT can join up to MAX_CLIENT_REGISTER_PER_ROOM_IP
+      for (let i = 1; i <= MAX_CLIENT_REGISTER_PER_ROOM_IP; i += 1) {
+        const res = await post(
+          {
+            action: "client_send",
+            code: "IPRL1",
+            senderId: `nat_s_${i}`,
+            payload: { type: "JOIN", playerId: `nat_p_${i}`, nickname: `Nat ${i}` },
+          },
+          sharedNatIp,
+        );
+        expect(res.status).toBe(200);
+        sharedTokens.push(res.data["clientToken"] as string);
+      }
+
+      // Next new-sender registration from the same IP in the same room hits 429 RATE_LIMITED
+      const blocked = await post(
+        {
+          action: "client_send",
+          code: "IPRL1",
+          senderId: "nat_s_overflow",
+          payload: { type: "JOIN", playerId: "nat_p_overflow", nickname: "Blocked" },
+        },
+        sharedNatIp,
+      );
+      expect(blocked.status).toBe(429);
+      expect(blocked.data).toEqual({ ok: false, error: "RATE_LIMITED" });
+      expect(Number(blocked.headers.get("Retry-After"))).toBeGreaterThanOrEqual(1);
+
+      // Authenticated gameplay traffic from the shared NAT remains unaffected
+      const legitGuess = await post(
+        {
+          action: "client_send",
+          code: "IPRL1",
+          senderId: "nat_s_1",
+          clientToken: sharedTokens[0],
+          payload: { type: "SUBMIT_GUESS", playerId: "nat_p_1", round: 1, guess: "אחיתופל" },
+        },
+        sharedNatIp,
+      );
+      expect(legitGuess.status).toBe(200);
+
+      const legitPing = await post(
+        {
+          action: "client_send",
+          code: "IPRL1",
+          senderId: "nat_s_2",
+          clientToken: sharedTokens[1],
+          payload: { type: "PING", playerId: "nat_p_2", ts: 1234 },
+        },
+        sharedNatIp,
+      );
+      expect(legitPing.status).toBe(200);
+
+      // Legitimate player from a different IP can still join immediately
+      const otherIpJoin = await post(
+        {
+          action: "client_send",
+          code: "IPRL1",
+          senderId: "other_ip_sender",
+          payload: { type: "JOIN", playerId: "other_p", nickname: "Bob" },
+        },
+        "198.51.100.77",
+      );
+      expect(otherIpJoin.status).toBe(200);
+
+      // Cross-room global per-IP registration limit caps a single IP across multiple rooms
+      await post({ action: "host_open", code: "IPRL2", hostToken: "host-iprl2" }, "192.0.2.2");
+      await post({ action: "host_open", code: "IPRL3", hostToken: "host-iprl3" }, "192.0.2.3");
+
+      const remainingGlobalBudget = MAX_CLIENT_REGISTER_PER_IP - MAX_CLIENT_REGISTER_PER_ROOM_IP;
+      for (let i = 1; i <= remainingGlobalBudget; i += 1) {
+        const res = await post(
+          {
+            action: "client_send",
+            code: "IPRL2",
+            senderId: `room2_s_${i}`,
+            payload: { type: "JOIN", playerId: `room2_p_${i}`, nickname: `Room2 ${i}` },
+          },
+          sharedNatIp,
+        );
+        expect(res.status).toBe(200);
+      }
+
+      // Exceeding global per-IP budget in a third room hits 429 RATE_LIMITED
+      const globalBlocked = await post(
+        {
+          action: "client_send",
+          code: "IPRL3",
+          senderId: "room3_s_1",
+          payload: { type: "JOIN", playerId: "room3_p_1", nickname: "Room3 1" },
+        },
+        sharedNatIp,
+      );
+      expect(globalBlocked.status).toBe(429);
+      expect(globalBlocked.data).toEqual({ ok: false, error: "RATE_LIMITED" });
+
+      // After the registration window expires, new joins from the IP succeed again
+      vi.advanceTimersByTime(CLIENT_REGISTER_RATE_WINDOW_MS + 1_000);
+      const afterWindow = await post(
+        {
+          action: "client_send",
+          code: "IPRL3",
+          senderId: "room3_s_after",
+          payload: { type: "JOIN", playerId: "room3_p_after", nickname: "AfterWindow" },
+        },
+        sharedNatIp,
+      );
+      expect(afterWindow.status).toBe(200);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("reclaims idle, never-polled, and UNAUTHORIZED slots at capacity while preserving active polling players", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2026-01-01T00:00:00.000Z"));
+      await post({ action: "host_open", code: "RCLM1", hostToken: "host-rclm1" }, "192.0.2.10");
+
+      const tokens: Record<string, string> = {};
+      for (let i = 1; i <= MAX_SENDERS_PER_ROOM; i += 1) {
+        const senderId = `s_${i}`;
+        const res = await post(
+          {
+            action: "client_send",
+            code: "RCLM1",
+            senderId,
+            payload: { type: "JOIN", playerId: `p_${i}`, nickname: `Player ${i}` },
+          },
+          `198.51.100.${i}`,
+        );
+        expect(res.status).toBe(200);
+        tokens[senderId] = res.data["clientToken"] as string;
+      }
+
+      // 1. Slot with ERROR: UNAUTHORIZED and no JOIN_ACK is reclaimed immediately at capacity
+      await post(
+        {
+          action: "host_send",
+          code: "RCLM1",
+          hostToken: "host-rclm1",
+          targetSenderId: "s_1",
+          payload: { type: "ERROR", code: "UNAUTHORIZED", message: "Not bound" },
+        },
+        "192.0.2.10",
+      );
+
+      // Slot with BOTH accepted JOIN_ACK and ERROR: UNAUTHORIZED must NOT be reclaimed
+      await post(
+        {
+          action: "host_send",
+          code: "RCLM1",
+          hostToken: "host-rclm1",
+          targetSenderId: "s_2",
+          payload: { type: "JOIN_ACK", accepted: true, playerId: "p_2" },
+        },
+        "192.0.2.10",
+      );
+      await post(
+        {
+          action: "host_send",
+          code: "RCLM1",
+          hostToken: "host-rclm1",
+          targetSenderId: "s_2",
+          payload: { type: "ERROR", code: "UNAUTHORIZED", message: "Transient" },
+        },
+        "192.0.2.10",
+      );
+
+      const afterUnauthReclaim = await post(
+        {
+          action: "client_send",
+          code: "RCLM1",
+          senderId: "s_reclaim_unauth",
+          payload: { type: "JOIN", playerId: "p_reclaim_unauth", nickname: "Legit1" },
+        },
+        "198.51.100.210",
+      );
+      expect(afterUnauthReclaim.status).toBe(200);
+      const keysAfterUnauth = listMemoryStoreKeysForTests("room:RCLM1:client:");
+      expect(keysAfterUnauth).not.toContain("room:RCLM1:client:s_1");
+      expect(keysAfterUnauth).toContain("room:RCLM1:client:s_2");
+
+      // 2. Have all remaining senders except s_3 poll once, then advance past UNPOLLED_SENDER_GRACE_MS
+      tokens["s_reclaim_unauth"] = afterUnauthReclaim.data["clientToken"] as string;
+      for (const [senderId, clientToken] of Object.entries(tokens)) {
+        if (senderId === "s_1" || senderId === "s_3") continue;
+        const pollRes = await post(
+          {
+            action: "client_poll",
+            code: "RCLM1",
+            senderId,
+            clientToken,
+            afterSeq: 0,
+          },
+          "198.51.100.250",
+        );
+        expect(pollRes.status).toBe(200);
+      }
+
+      vi.advanceTimersByTime(UNPOLLED_SENDER_GRACE_MS + 1_000);
+
+      // s_3 never polled and is past grace period -> reclaimed so s_reclaim_unpolled succeeds
+      const afterUnpolledReclaim = await post(
+        {
+          action: "client_send",
+          code: "RCLM1",
+          senderId: "s_reclaim_unpolled",
+          payload: { type: "JOIN", playerId: "p_reclaim_unpolled", nickname: "Legit2" },
+        },
+        "198.51.100.211",
+      );
+      expect(afterUnpolledReclaim.status).toBe(200);
+      expect(listMemoryStoreKeysForTests("room:RCLM1:client:")).not.toContain(
+        "room:RCLM1:client:s_3",
+      );
+
+      // 3. Advance past STALE_SENDER_IDLE_TTL_MS while keeping s_4 active via client_poll ONLY
+      tokens["s_reclaim_unpolled"] = afterUnpolledReclaim.data["clientToken"] as string;
+      const halfTtl = Math.floor(STALE_SENDER_IDLE_TTL_MS / 2);
+      vi.advanceTimersByTime(halfTtl);
+      const keepAlivePoll1 = await post(
+        {
+          action: "client_poll",
+          code: "RCLM1",
+          senderId: "s_4",
+          clientToken: tokens["s_4"],
+          afterSeq: 0,
+        },
+        "198.51.100.4",
+      );
+      expect(keepAlivePoll1.status).toBe(200);
+
+      vi.advanceTimersByTime(halfTtl + 5_000);
+      const keepAlivePoll2 = await post(
+        {
+          action: "client_poll",
+          code: "RCLM1",
+          senderId: "s_4",
+          clientToken: tokens["s_4"],
+          afterSeq: 0,
+        },
+        "198.51.100.4",
+      );
+      expect(keepAlivePoll2.status).toBe(200);
+
+      // Idle slots are reclaimed, new legitimate player joins, and active polling player s_4 is preserved
+      const afterIdleReclaim = await post(
+        {
+          action: "client_send",
+          code: "RCLM1",
+          senderId: "s_reclaim_idle",
+          payload: { type: "JOIN", playerId: "p_reclaim_idle", nickname: "Legit3" },
+        },
+        "198.51.100.212",
+      );
+      expect(afterIdleReclaim.status).toBe(200);
+      const keysAfterIdle = listMemoryStoreKeysForTests("room:RCLM1:client:");
+      expect(keysAfterIdle).toContain("room:RCLM1:client:s_4");
+      expect(keysAfterIdle).not.toContain("room:RCLM1:client:s_5");
+
+      // Active polling player s_4 can still poll cleanly
+      const s4StillAlive = await post(
+        {
+          action: "client_poll",
+          code: "RCLM1",
+          senderId: "s_4",
+          clientToken: tokens["s_4"],
+          afterSeq: 0,
+        },
+        "198.51.100.4",
+      );
+      expect(s4StillAlive.status).toBe(200);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("deduplicates and bounds ackIds in host_poll and client_poll to prevent blob delete amplification", async () => {
@@ -1219,7 +1601,7 @@ describe("netlify/functions/room relay authentication & sender-bound snapshots",
         senderId: "legit_sender",
         payload: { type: "JOIN", playerId: "p_legit", nickname: "Legit" },
       },
-      { "x-nf-client-connection-ip": "198.51.100.10" },
+      "198.51.100.10",
     );
     expect(legitJoin.status).toBe(200);
     const legitToken = legitJoin.data["clientToken"] as string;
@@ -1237,7 +1619,7 @@ describe("netlify/functions/room relay authentication & sender-bound snapshots",
           senderId: `leave_${String(i).padStart(3, "0")}`,
           payload: { type: "LEAVE", playerId: "p_probe" },
         },
-        { "x-nf-client-connection-ip": "203.0.113.50" },
+        "203.0.113.50",
       );
       expect(res.status).toBe(403);
       expect(res.data).toEqual({ ok: false, error: "FORBIDDEN" });
@@ -1258,7 +1640,7 @@ describe("netlify/functions/room relay authentication & sender-bound snapshots",
         clientToken: legitToken,
         payload: { type: "SUBMIT_GUESS", playerId: "p_legit", round: 1, guess: "נועה" },
       },
-      { "x-nf-client-connection-ip": "198.51.100.10" },
+      "198.51.100.10",
     );
     expect(guessRes.status).toBe(200);
 
@@ -1271,7 +1653,7 @@ describe("netlify/functions/room relay authentication & sender-bound snapshots",
         clientToken: legitToken,
         payload: { type: "LEAVE", playerId: "p_legit" },
       },
-      { "x-nf-client-connection-ip": "198.51.100.10" },
+      "198.51.100.10",
     );
     expect(authLeave.status).toBe(200);
     expect(listMemoryStoreKeysForTests("room:LV001:client:")).toEqual([]);
@@ -1286,7 +1668,7 @@ describe("netlify/functions/room relay authentication & sender-bound snapshots",
         clientToken: legitToken,
         payload: { type: "LEAVE", playerId: "p_legit" },
       },
-      { "x-nf-client-connection-ip": "198.51.100.10" },
+      "198.51.100.10",
     );
     expect(retryLeave.status).toBe(403);
     expect(retryLeave.data).toEqual({ ok: false, error: "FORBIDDEN" });
@@ -1300,8 +1682,8 @@ describe("netlify/functions/room relay authentication & sender-bound snapshots",
       hostToken: "host-token-chrn1",
     });
 
-    const legitIp = { "x-nf-client-connection-ip": "198.51.100.20" };
-    const attackerIp = { "x-nf-client-connection-ip": "203.0.113.99" };
+    const legitIp = "198.51.100.20";
+    const attackerIp = "203.0.113.99";
 
     // Register a legitimate player on a separate IP
     const legitJoin = await post(
@@ -1317,7 +1699,7 @@ describe("netlify/functions/room relay authentication & sender-bound snapshots",
     const legitToken = legitJoin.data["clientToken"] as string;
 
     // Attacker churns JOIN + authenticated LEAVE from a single IP
-    for (let i = 1; i <= MAX_NEW_SENDERS_PER_IP_WINDOW; i += 1) {
+    for (let i = 1; i <= MAX_CLIENT_REGISTER_PER_ROOM_IP; i += 1) {
       const senderId = `churn_${i}`;
       const joinRes = await post(
         {
@@ -1378,7 +1760,7 @@ describe("netlify/functions/room relay authentication & sender-bound snapshots",
         senderId: "other_legit_player",
         payload: { type: "JOIN", playerId: "p_other", nickname: "Other" },
       },
-      { "x-nf-client-connection-ip": "198.51.100.21" },
+      "198.51.100.21",
     );
     expect(otherIpJoin.status).toBe(200);
     expect(typeof otherIpJoin.data["clientToken"]).toBe("string");
