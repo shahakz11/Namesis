@@ -4,6 +4,13 @@
 
 export { mountNamesisApp } from "./app";
 export {
+  createHostStatusBanner,
+  type HostBannerAlertStatus,
+  type HostStatusBannerCallbacks,
+  type HostStatusBannerView,
+  isHostBannerAlertStatus,
+} from "./components/hostStatusBanner";
+export {
   buildNameInsightsBody,
   createWinnerInsightsCard,
 } from "./components/nameInsightsCard";
