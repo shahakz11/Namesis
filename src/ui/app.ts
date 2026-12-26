@@ -897,6 +897,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     mountedView?.lobby?.dispose();
     mountedView?.input?.dispose();
     mountedView?.results?.dispose();
+    mountedView?.podium?.dispose?.();
     mountedView = null;
   };
 
