@@ -40,6 +40,8 @@ export function createRoomState(code: string, settings: Partial<GameSettings> = 
     isLocked: false,
     roundToken: 0,
     isFinalizingRound: false,
+    scoringError: null,
+    skippedRounds: [],
     players: {},
     submissions: {},
     submittedPlayerIds: [],
