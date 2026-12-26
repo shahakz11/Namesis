@@ -13,18 +13,26 @@
   body {
     font-family: var(--font-sans);
     background-color: #050816;
-    background-image:
-      radial-gradient(ellipse 80% 55% at 50% -10%, rgba(99, 102, 241, 0.34), transparent 70%),
-      radial-gradient(ellipse 60% 45% at 85% 20%, rgba(236, 72, 153, 0.16), transparent 65%),
-      radial-gradient(ellipse 55% 45% at 15% 85%, rgba(245, 158, 11, 0.12), transparent 65%),
-      linear-gradient(180deg, #121033 0%, #0b1126 48%, #040712 100%);
-    background-attachment: fixed;
     color: #f8fafc;
     min-height: 100vh;
     /* biome-ignore lint/suspicious/noDuplicateProperties: 100vh fallback before 100dvh */
     min-height: 100dvh;
     margin: 0;
     overflow-x: clip;
+  }
+
+  body::before {
+    content: "";
+    position: fixed;
+    inset: 0;
+    z-index: -1;
+    pointer-events: none;
+    background-color: #050816;
+    background-image:
+      radial-gradient(ellipse 80% 55% at 50% -10%, rgba(99, 102, 241, 0.34), transparent 70%),
+      radial-gradient(ellipse 60% 45% at 85% 20%, rgba(236, 72, 153, 0.16), transparent 65%),
+      radial-gradient(ellipse 55% 45% at 15% 85%, rgba(245, 158, 11, 0.12), transparent 65%),
+      linear-gradient(180deg, #121033 0%, #0b1126 48%, #040712 100%);
   }
 
   button:not(:disabled) {
@@ -49,6 +57,20 @@
     margin: auto;
     color: #f8fafc;
   }
+}
+
+.namesis-dialog-max-h {
+  max-height: 90vh;
+  /* biome-ignore lint/suspicious/noDuplicateProperties: 90vh fallback before 90dvh */
+  max-height: 90dvh;
+}
+
+.safe-area-bottom {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+.safe-bottom-clearance {
+  padding-bottom: calc(5.5rem + env(safe-area-inset-bottom, 0px));
 }
 
 /* Subtle animated party aurora layer */

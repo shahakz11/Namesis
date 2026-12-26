@@ -1,26 +1,10 @@
 /**
- * Safe DOM creation helpers, XSS escaping, bundled Lucide icons,
+ * Safe DOM creation helpers, bundled Lucide icons,
  * and reduced-motion-aware confetti utilities.
  */
 
 import type confettiType from "canvas-confetti";
 import { createElement as createLucideElement } from "lucide";
-
-const HTML_ESCAPE_MAP: Readonly<Record<string, string>> = {
-  "&": "&amp;",
-  "<": "&lt;",
-  ">": "&gt;",
-  '"': "&quot;",
-  "'": "&#39;",
-};
-
-/**
- * Escapes HTML special characters (`&`, `<`, `>`, `"`, `'`) for safe interpolation
- * in both HTML text and attribute contexts.
- */
-export function escapeHtml(value: string): string {
-  return String(value ?? "").replace(/[&<>"']/g, (ch) => HTML_ESCAPE_MAP[ch] ?? ch);
-}
 
 export type DomChild = Node | string | number | null | undefined | false;
 
@@ -168,31 +152,20 @@ export function formatNumber(value: number): string {
 }
 
 /**
- * Copies text to clipboard using Navigator Clipboard API with safe fallback.
+ * Copies text to clipboard using the Navigator Clipboard API.
  */
 export async function copyToClipboard(text: string): Promise<boolean> {
   if (!text) return false;
-  try {
-    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
-      await navigator.clipboard.writeText(text);
-      return true;
-    }
-  } catch {
-    // Fall through to execCommand fallback
+  if (
+    typeof navigator === "undefined" ||
+    !navigator.clipboard ||
+    typeof navigator.clipboard.writeText !== "function"
+  ) {
+    return false;
   }
-
   try {
-    const textarea = document.createElement("textarea");
-    textarea.value = text;
-    textarea.setAttribute("readonly", "");
-    textarea.style.position = "fixed";
-    textarea.style.opacity = "0";
-    textarea.style.pointerEvents = "none";
-    document.body.appendChild(textarea);
-    textarea.select();
-    const ok = document.execCommand("copy");
-    textarea.remove();
-    return ok;
+    await navigator.clipboard.writeText(text);
+    return true;
   } catch {
     return false;
   }
