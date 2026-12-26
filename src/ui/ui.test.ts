@@ -7547,6 +7547,113 @@ describe("Mobile Modal, Desktop Home Layout & Control Polish", () => {
     expect(guessInput.classList.contains("focus:border-amber-400")).toBe(false);
   });
 
+  it("applies shared high-contrast .namesis-input and .namesis-switch-track classes across home, lobby, and round input screens", () => {
+    // 1. Home screen inputs (#inp-room and #inp-nick)
+    const home = createHomeScreen(
+      {
+        initialRoomCode: "",
+        initialNickname: "",
+        isDeepLinked: false,
+        isJoining: false,
+        errorMessage: "",
+      },
+      {
+        onSoloQuickPlay: vi.fn(),
+        onCreateHostRoom: vi.fn(),
+        onJoinRoom: vi.fn(),
+        onClearDeepLink: vi.fn(),
+      },
+    );
+    const roomInput = home.element.querySelector<HTMLInputElement>("#inp-room")!;
+    const nickInput = home.element.querySelector<HTMLInputElement>("#inp-nick")!;
+    for (const input of [roomInput, nickInput]) {
+      expect(input.classList.contains("namesis-input")).toBe(true);
+      expect(input.classList.contains("border-slate-600/70")).toBe(false);
+      expect(input.classList.contains("focus:border-amber-400")).toBe(true);
+    }
+
+    // 2. Party lobby host nickname input and host-plays switch
+    const partyRoom = createRoomState("PTY01");
+    const partyLobby = createLobbyScreen(
+      partyRoom,
+      "host",
+      null,
+      "ready",
+      "https://namesis.app/",
+      "מארח",
+      {
+        onUpdateSettings: vi.fn(),
+        onToggleHostPlays: vi.fn(),
+        onHostNicknameChange: vi.fn(),
+        onAddBot: vi.fn(),
+        onKickPlayer: vi.fn(),
+        onStartGame: vi.fn(),
+        onNotify: vi.fn(),
+      },
+    );
+    const hostNickInput = partyLobby.element.querySelector<HTMLInputElement>("#inp-host-nick")!;
+    expect(hostNickInput.classList.contains("namesis-input")).toBe(true);
+    expect(hostNickInput.classList.contains("border-slate-600/70")).toBe(false);
+
+    const hostSwitch =
+      partyLobby.element.querySelector<HTMLButtonElement>("#btn-toggle-host-plays")!;
+    const track = hostSwitch.querySelector<HTMLElement>("[data-switch-track]")!;
+    expect(hostSwitch.classList.contains("border-slate-400/80")).toBe(true);
+    expect(hostSwitch.classList.contains("border-slate-700/80")).toBe(false);
+    expect(track.classList.contains("namesis-switch-track")).toBe(true);
+    expect(track.dataset["checked"]).toBe("false");
+
+    partyRoom.settings.hostPlays = true;
+    partyLobby.patch(partyRoom, "ready");
+    expect(track.classList.contains("namesis-switch-track")).toBe(true);
+    expect(track.dataset["checked"]).toBe("true");
+    partyLobby.dispose();
+
+    // 3. Solo lobby nickname wrapper
+    const soloRoom = createRoomState("SLO01");
+    soloRoom.settings.hostPlays = true;
+    const soloLobby = createLobbyScreen(
+      soloRoom,
+      "host",
+      null,
+      "ready",
+      "https://namesis.app/",
+      "שחקן",
+      {
+        onUpdateSettings: vi.fn(),
+        onToggleHostPlays: vi.fn(),
+        onHostNicknameChange: vi.fn(),
+        onAddBot: vi.fn(),
+        onKickPlayer: vi.fn(),
+        onStartGame: vi.fn(),
+        onNotify: vi.fn(),
+      },
+      { soloMode: true },
+    );
+    const soloNickWrapper =
+      soloLobby.element.querySelector<HTMLInputElement>("#inp-host-nick")!.parentElement!;
+    expect(soloNickWrapper.classList.contains("namesis-input")).toBe(true);
+    expect(soloNickWrapper.classList.contains("border-slate-700/75")).toBe(false);
+    expect(soloNickWrapper.classList.contains("focus-within:border-amber-400/70")).toBe(true);
+    soloLobby.dispose();
+
+    // 4. Round guess input (#inp-guess)
+    const inputRoom = createRoomState("INP02");
+    inputRoom.phase = "input";
+    inputRoom.round = 1;
+    inputRoom.players["p1"] = makePlayer({ id: "p1", nickname: "דני" });
+    const inputView = createInputScreen(inputRoom, "player", "p1", {
+      onSubmitGuess: vi.fn(),
+      onFinishRoundEarly: vi.fn(),
+      onKickPlayer: vi.fn(),
+    });
+    const guessInput2 = inputView.element.querySelector<HTMLInputElement>("#inp-guess")!;
+    expect(guessInput2.classList.contains("namesis-input")).toBe(true);
+    expect(guessInput2.classList.contains("border-2")).toBe(true);
+    expect(guessInput2.classList.contains("border-slate-600/80")).toBe(false);
+    expect(guessInput2.classList.contains("focus:border-amber-400")).toBe(false);
+  });
+
   it("renders solo career stats strip on Home only when gamesPlayed >= 1", () => {
     const emptyHome = createHomeScreen(
       {
