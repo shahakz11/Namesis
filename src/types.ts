@@ -325,6 +325,14 @@ export interface PodiumEntry {
   rank: number;
 }
 
+export type ScoringErrorKind = "db_load_failed" | "scoring_failed";
+
+export interface ScoringError {
+  kind: ScoringErrorKind;
+  message: string;
+  occurredAt: number;
+}
+
 export interface RoomState {
   code: string;
   phase: RoundPhase;
@@ -346,6 +354,10 @@ export interface RoomState {
   roundToken: number;
   /** Mutex flag preventing concurrent finalizeRound execution */
   isFinalizingRound: boolean;
+  /** Synced scoring failure state while holding the room in `finalizing` for host retry/skip */
+  scoringError?: ScoringError | null;
+  /** Round numbers (1-indexed) explicitly skipped by the host after a scoring failure */
+  skippedRounds?: number[];
   players: Record<string, Player>;
   /** Round number (1-indexed) -> playerId -> Submission (host keeps full map) */
   submissions: Record<number, Record<string, Submission>>;
@@ -602,6 +614,26 @@ export function isValidRoomState(value: unknown): value is SanitizedRoomState {
   if (typeof value["isPaused"] !== "boolean") return false;
   if (!isFiniteNumber(value["roundToken"]) || value["roundToken"] < 0) return false;
   if (typeof value["isFinalizingRound"] !== "boolean") return false;
+  if (value["scoringError"] !== undefined && value["scoringError"] !== null) {
+    if (!isRecord(value["scoringError"])) return false;
+    const errKind = value["scoringError"]["kind"];
+    if (errKind !== "db_load_failed" && errKind !== "scoring_failed") return false;
+    if (!isNonEmptyString(value["scoringError"]["message"], 1, 256)) return false;
+    if (
+      !isFiniteNumber(value["scoringError"]["occurredAt"]) ||
+      value["scoringError"]["occurredAt"] < 0
+    ) {
+      return false;
+    }
+  }
+  if (value["skippedRounds"] !== undefined) {
+    if (!Array.isArray(value["skippedRounds"])) return false;
+    for (const roundNum of value["skippedRounds"]) {
+      if (!isFiniteNumber(roundNum) || !Number.isInteger(roundNum) || roundNum < 1) {
+        return false;
+      }
+    }
+  }
   if (!isRecord(value["players"])) return false;
   if (!isRecord(value["submissions"])) return false;
   if (!Array.isArray(value["submittedPlayerIds"])) return false;

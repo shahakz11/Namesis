@@ -231,7 +231,30 @@ export function createResultsScreen(
   const cardByPlayerId = new Map<string, { card: HTMLElement; result: RoundResult }>();
   const cardsList = el("div", { className: "space-y-3" });
 
-  if (results.length === 0 || validResults.length === 0) {
+  const isSkippedRound = Boolean(room.skippedRounds?.includes(room.round));
+  if (isSkippedRound) {
+    cardsList.appendChild(
+      el(
+        "div",
+        {
+          id: "skipped-round-notice",
+          className:
+            "rounded-2xl border border-amber-400/45 bg-amber-500/15 px-5 py-4 text-center space-y-1",
+          attrs: { role: "status", "aria-live": "polite" },
+        },
+        el("p", {
+          className: "text-base font-black text-amber-100",
+          text: "הסיבוב דולג על ידי המארח (0 נק׳)",
+        }),
+        el("p", {
+          className: "text-sm font-medium text-amber-200/85",
+          text: isFinalRound
+            ? "לא חולקו נקודות בסיבוב האחרון עקב תקלת חישוב. עוברים לפודיום המנצחים."
+            : "לא חולקו נקודות בסיבוב הזה עקב תקלת חישוב. ממשיכים לסיבוב הבא.",
+        }),
+      ),
+    );
+  } else if (results.length === 0 || validResults.length === 0) {
     cardsList.appendChild(
       el(
         "div",

@@ -17,6 +17,7 @@ import {
   Pencil,
   Play,
   Plus,
+  RefreshCw,
   Send,
   SkipForward,
   Sparkles,
@@ -95,6 +96,8 @@ export interface InputCallbacks {
   onKickPlayer: (playerId: string) => void;
   onTogglePause?: () => void;
   onExtendTimer?: () => void;
+  onRetryScoring?: () => void;
+  onSkipRound?: () => void;
 }
 
 export interface InputView {
@@ -895,7 +898,7 @@ export function createInputScreen(
     attrs: { "aria-live": "polite", "aria-atomic": "true" },
   });
 
-  // Finalizing Banner (shown in-place when `phase === "finalizing"`)
+  // Finalizing Banner (shown in-place when `phase === "finalizing"` and no active scoring error)
   const finalizingBanner = el(
     "div",
     {
@@ -908,6 +911,178 @@ export function createInputScreen(
     el("span", { text: "בודק שמות במאגר הלמ״ס ומחשב נקודות..." }),
   );
 
+  // Scoring Error Recovery Banner (shown in-place when `phase === "finalizing"` and `room.scoringError` is active)
+  let isConfirmingSkipRound = false;
+  let lastScoringErrorMessage = "";
+
+  const scoringErrorDetail = el("p", {
+    id: "scoring-error-detail",
+    className: isHost
+      ? "text-sm text-rose-100/85 mt-1 leading-relaxed"
+      : "text-sm font-semibold text-rose-100/90 leading-relaxed",
+    text: isHost
+      ? "שגיאה בטעינת מאגר השמות. כל הניחושים שמורים ולא אבדו."
+      : "שגיאה בחישוב התוצאות. המארח מנסה שוב, והניחושים שלכם שמורים.",
+  });
+
+  const retryScoringBtn = isHost
+    ? el(
+        "button",
+        {
+          id: "btn-retry-scoring",
+          className:
+            "min-h-[44px] inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl btn-primary-glow text-white text-sm font-bold shadow-md shadow-purple-950/40 transition cursor-pointer",
+          attrs: { type: "button" },
+        },
+        icon(RefreshCw, "w-4 h-4 shrink-0"),
+        el("span", { text: "נסה לחשב שוב" }),
+      )
+    : null;
+
+  const skipRoundBtn = isHost
+    ? el("button", {
+        id: "btn-skip-round",
+        className:
+          "min-h-[44px] inline-flex items-center justify-center px-4 py-2.5 rounded-xl bg-slate-900/75 border border-slate-600/75 text-slate-200 hover:bg-slate-800 hover:border-slate-500 text-sm font-semibold transition cursor-pointer",
+        attrs: { type: "button" },
+        text: "דלג על הסיבוב (0 נק׳)",
+      })
+    : null;
+
+  const skipRoundConfirmBtn = isHost
+    ? el("button", {
+        id: "btn-confirm-skip-round",
+        className:
+          "flex-1 min-h-[44px] py-2.5 px-4 rounded-xl bg-rose-600 hover:bg-rose-500 active:scale-[0.98] text-white text-sm font-bold shadow-lg shadow-rose-950/35 transition cursor-pointer",
+        attrs: { type: "button" },
+        text: "אישור דילוג (0 נק׳)",
+      })
+    : null;
+
+  const skipRoundCancelBtn = isHost
+    ? el("button", {
+        id: "btn-cancel-skip-round",
+        className:
+          "min-h-[44px] py-2.5 px-4 rounded-xl bg-slate-900/80 hover:bg-slate-800 active:scale-[0.98] border border-slate-600/70 text-slate-200 text-sm font-semibold transition shrink-0 cursor-pointer",
+        attrs: { type: "button" },
+        text: "ביטול",
+      })
+    : null;
+
+  const skipRoundConfirmBar =
+    isHost && skipRoundConfirmBtn && skipRoundCancelBtn
+      ? el(
+          "div",
+          {
+            id: "skip-round-confirm-bar",
+            className: "w-full flex flex-col gap-2.5 mt-3 pt-3 border-t border-rose-500/25",
+            attrs: { hidden: true, role: "alert", "aria-live": "polite" },
+          },
+          el("p", {
+            className: "text-xs text-rose-100/90 leading-relaxed",
+            text: "דילוג על הסיבוב יעביר את כולם למסך התוצאות עם 0 נק׳ לסיבוב זה. הניקוד הקודם יישמר.",
+          }),
+          el(
+            "div",
+            { className: "flex flex-wrap items-center gap-2.5" },
+            skipRoundConfirmBtn,
+            skipRoundCancelBtn,
+          ),
+        )
+      : null;
+
+  const resetSkipRoundConfirm = (): void => {
+    isConfirmingSkipRound = false;
+    if (skipRoundBtn) {
+      skipRoundBtn.hidden = false;
+    }
+    if (skipRoundConfirmBar) {
+      transferFocusIfContained(skipRoundConfirmBar, skipRoundBtn, retryScoringBtn, progressHeading);
+      skipRoundConfirmBar.hidden = true;
+    }
+  };
+
+  if (retryScoringBtn) {
+    retryScoringBtn.addEventListener("click", () => {
+      resetSkipRoundConfirm();
+      callbacks.onRetryScoring?.();
+    });
+  }
+
+  if (skipRoundBtn && skipRoundConfirmBar) {
+    skipRoundBtn.addEventListener("click", () => {
+      isConfirmingSkipRound = true;
+      skipRoundConfirmBar.hidden = false;
+      transferFocusIfContained(skipRoundBtn, skipRoundCancelBtn, skipRoundConfirmBtn);
+      skipRoundBtn.hidden = true;
+    });
+  }
+
+  if (skipRoundConfirmBar) {
+    skipRoundConfirmBar.addEventListener("keydown", (ev) => {
+      if (ev.key === "Escape" && isConfirmingSkipRound) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        resetSkipRoundConfirm();
+      }
+    });
+  }
+
+  if (skipRoundCancelBtn) {
+    skipRoundCancelBtn.addEventListener("click", () => {
+      resetSkipRoundConfirm();
+    });
+  }
+
+  if (skipRoundConfirmBtn) {
+    skipRoundConfirmBtn.addEventListener("click", () => {
+      resetSkipRoundConfirm();
+      callbacks.onSkipRound?.();
+    });
+  }
+
+  const scoringErrorBanner = el(
+    "section",
+    {
+      id: "scoring-error-banner",
+      className:
+        "w-full rounded-2xl bg-rose-950/45 backdrop-blur-md border border-rose-500/40 px-5 py-4 sm:px-6 sm:py-5 shadow-lg shadow-rose-950/25",
+      attrs: isHost
+        ? { role: "alert", "aria-live": "assertive", "aria-atomic": "true", hidden: true }
+        : { role: "status", "aria-live": "polite", "aria-atomic": "true", hidden: true },
+    },
+    el(
+      "div",
+      { className: "flex items-start gap-3.5" },
+      el(
+        "div",
+        {
+          className:
+            "shrink-0 w-10 h-10 rounded-xl bg-rose-500/20 border border-rose-400/30 flex items-center justify-center text-rose-400 mt-0.5",
+        },
+        icon(TriangleAlert, "w-5 h-5"),
+      ),
+      isHost
+        ? el(
+            "div",
+            { className: "flex-1 min-w-0" },
+            el("p", {
+              className: "text-base font-bold text-white",
+              text: "לא הצלחנו לחשב את תוצאות הסיבוב",
+            }),
+            scoringErrorDetail,
+            el(
+              "div",
+              { className: "flex flex-wrap items-center gap-3 mt-4" },
+              retryScoringBtn,
+              skipRoundBtn,
+            ),
+            skipRoundConfirmBar,
+          )
+        : el("div", { className: "flex-1 min-w-0 py-1" }, scoringErrorDetail),
+    ),
+  );
+
   const main = el(
     "div",
     {
@@ -918,6 +1093,7 @@ export function createInputScreen(
     constraintBanner,
     pausedBanner,
     finalizingBanner,
+    scoringErrorBanner,
     roundControlSrStatus,
     localCanPlay || localJoinedMidRound ? guessCardSlot : null,
     progressCard,
@@ -1182,14 +1358,33 @@ export function createInputScreen(
     }
 
     const isFinalizing = room.phase === "finalizing" || room.isFinalizingRound;
+    const hasScoringError = room.phase === "finalizing" && Boolean(room.scoringError);
     const isPaused = Boolean(room.isPaused) && !isFinalizing;
     isRoomFinalizing = isFinalizing;
     isRoomPaused = isPaused;
     pendingHumanCount = activePlayers.filter((p) => !p.isBot && !submittedSet.has(p.id)).length;
     pendingBotCount = activePlayers.filter((p) => p.isBot && !submittedSet.has(p.id)).length;
 
-    finalizingBanner.hidden = !isFinalizing;
+    finalizingBanner.hidden = !isFinalizing || hasScoringError;
+    scoringErrorBanner.hidden = !hasScoringError;
     pausedBanner.hidden = !isPaused;
+
+    if (hasScoringError && room.scoringError) {
+      const nextDetail = isHost
+        ? submittedCount > 1
+          ? `${room.scoringError.message}. כל ${submittedCount} הניחושים שמורים ולא אבדו.`
+          : submittedCount === 1
+            ? `${room.scoringError.message}. הניחוש שהוגש שמור ולא אבד.`
+            : `${room.scoringError.message}. אפשר לנסות שוב או לדלג על הסיבוב.`
+        : "שגיאה בחישוב התוצאות. המארח מנסה שוב, והניחושים שלכם שמורים.";
+      if (nextDetail !== lastScoringErrorMessage) {
+        lastScoringErrorMessage = nextDetail;
+        scoringErrorDetail.textContent = nextDetail;
+      }
+    } else if (isConfirmingSkipRound) {
+      resetSkipRoundConfirm();
+    }
+
     syncInteractiveLockState();
 
     if (pauseToggleBtn) {

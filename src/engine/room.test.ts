@@ -100,6 +100,68 @@ describe("room", () => {
     expect(isValidRoomState(sanitized)).toBe(true);
   });
 
+  it("validates scoringError and skippedRounds in isValidRoomState", () => {
+    const valid = createRoomState("K7P2M");
+    expect(valid.scoringError).toBeNull();
+    expect(valid.skippedRounds).toEqual([]);
+    expect(isValidRoomState(valid)).toBe(true);
+
+    expect(
+      isValidRoomState({
+        ...valid,
+        scoringError: {
+          kind: "db_load_failed",
+          message: "שגיאה בטעינת מאגר השמות",
+          occurredAt: Date.now(),
+        },
+        skippedRounds: [1, 3],
+      }),
+    ).toBe(true);
+
+    expect(
+      isValidRoomState({
+        ...valid,
+        scoringError: { kind: "unknown", message: "err", occurredAt: 1 },
+      }),
+    ).toBe(false);
+    expect(
+      isValidRoomState({
+        ...valid,
+        scoringError: { kind: "scoring_failed", message: "", occurredAt: 1 },
+      }),
+    ).toBe(false);
+    expect(
+      isValidRoomState({
+        ...valid,
+        scoringError: { kind: "scoring_failed", message: "err", occurredAt: -5 },
+      }),
+    ).toBe(false);
+    expect(isValidRoomState({ ...valid, skippedRounds: [0] })).toBe(false);
+    expect(isValidRoomState({ ...valid, skippedRounds: ["1"] })).toBe(false);
+  });
+
+  it("syncs scoringError while continuing to strip other players' guesses during finalizing", () => {
+    const room = createRoomState("K7P2M");
+    room.phase = "finalizing";
+    room.isFinalizingRound = false;
+    room.round = 2;
+    room.scoringError = {
+      kind: "db_load_failed",
+      message: "שגיאה בטעינת מאגר השמות",
+      occurredAt: 123456,
+    };
+    room.submissions[2] = {
+      p1: { playerId: "p1", rawName: "אחיתופל", normalizedName: "אחיתופל", submittedAt: 100 },
+      p2: { playerId: "p2", rawName: "תמרה", normalizedName: "תמרה", submittedAt: 200 },
+    };
+
+    const forP1 = sanitizeRoomForPeer(room, "p1");
+    expect(forP1.scoringError).toEqual(room.scoringError);
+    expect(forP1.submissions[2]).toEqual({ p1: room.submissions[2]!["p1"] });
+    expect(forP1.submissions[2]!["p2"]).toBeUndefined();
+    expect(isValidRoomState(forP1)).toBe(true);
+  });
+
   describe("sanitizeRoomForPeer (anti-cheat secret guess stripping)", () => {
     it("strips ALL other players' guesses during countdown, input, and finalizing phases", () => {
       for (const phase of ["countdown", "input", "finalizing"] as const) {
