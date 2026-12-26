@@ -1,5 +1,5 @@
 /**
- * Safe DOM creation helpers, XSS escaping, bundled Lucide icons,
+ * Safe DOM creation helpers, bundled Lucide icons,
  * and reduced-motion-aware confetti utilities.
  */
 
@@ -27,22 +27,6 @@ function loadConfetti(): Promise<ConfettiFn> {
       });
   }
   return confettiLoaderPromise;
-}
-
-const HTML_ESCAPE_MAP: Readonly<Record<string, string>> = {
-  "&": "&amp;",
-  "<": "&lt;",
-  ">": "&gt;",
-  '"': "&quot;",
-  "'": "&#39;",
-};
-
-/**
- * Escapes HTML special characters (`&`, `<`, `>`, `"`, `'`) for safe interpolation
- * in both HTML text and attribute contexts.
- */
-export function escapeHtml(value: string): string {
-  return String(value ?? "").replace(/[&<>"']/g, (ch) => HTML_ESCAPE_MAP[ch] ?? ch);
 }
 
 export type DomChild = Node | string | number | null | undefined | false;
