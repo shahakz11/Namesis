@@ -12,12 +12,12 @@
  */
 
 import {
-  AlertTriangle,
-  BarChart3,
+  ChartColumn,
   Info,
   RotateCcw,
   Sparkles,
   TrendingUp,
+  TriangleAlert,
   Trophy,
   Users,
 } from "lucide";
@@ -601,7 +601,7 @@ export function createWinnerInsightsCard(
         {
           className: "inline-flex items-center gap-1 text-[11px] font-bold text-indigo-200/90",
         },
-        icon(BarChart3, "w-3 h-3 text-indigo-300 shrink-0"),
+        icon(ChartColumn, "w-3 h-3 text-indigo-300 shrink-0"),
         el("span", { text: "נתוני הלמ״ס הרשמיים" }),
       ),
     ),
@@ -790,7 +790,7 @@ export function createWinnerInsightsCard(
                 "w-12 h-12 rounded-2xl bg-amber-500/15 border border-amber-400/25 flex items-center justify-center mb-3.5",
               attrs: { "aria-hidden": "true" },
             },
-            icon(AlertTriangle, "w-6 h-6 text-amber-400"),
+            icon(TriangleAlert, "w-6 h-6 text-amber-400"),
           ),
           el("h3", {
             className: "text-base font-bold text-white leading-snug",

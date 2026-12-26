@@ -5,6 +5,7 @@ import handler, {
   type BlobSetOptions,
   type BlobStoreLike,
   type BlobWriteResult,
+  listMemoryStoreKeysForTests,
   MAX_REQUEST_BODY_BYTES,
   MAX_SENDERS_PER_ROOM,
   resetMemoryStoreForTests,
@@ -425,6 +426,136 @@ describe("netlify/functions/room relay authentication & sender-bound snapshots",
           1: { "player-victim": { rawName: "VICTIM_SECRET" } },
         },
         sanitizedForPlayerId: "player-victim",
+      },
+    });
+  });
+
+  it("rejects reserved prototype keys in client_send, client_poll, and host_send with HTTP 400 without mutating room state", async () => {
+    await post({
+      action: "host_open",
+      code: "TEST6",
+      hostToken: "host-token-6",
+    });
+
+    const forbiddenIds = ["__proto__", "constructor", "prototype", "toString", "hasOwnProperty"];
+
+    // Consecutive client_send calls with __proto__ and other prototype keys must return 400
+    for (const badId of forbiddenIds) {
+      const send1 = await post({
+        action: "client_send",
+        code: "TEST6",
+        senderId: badId,
+        payload: { type: "PING", playerId: badId, ts: 1 },
+      });
+      const send2 = await post({
+        action: "client_send",
+        code: "TEST6",
+        senderId: badId,
+        payload: { type: "PING", playerId: badId, ts: 2 },
+      });
+      expect(send1.status).toBe(400);
+      expect(send1.data).toEqual({ ok: false, error: "INVALID_PAYLOAD" });
+      expect(send1.data["clientToken"]).toBeUndefined();
+      expect(send2.status).toBe(400);
+      expect(send2.data).toEqual({ ok: false, error: "INVALID_PAYLOAD" });
+      expect(send2.data["clientToken"]).toBeUndefined();
+
+      const pollRes = await post({
+        action: "client_poll",
+        code: "TEST6",
+        senderId: badId,
+        afterSeq: 0,
+      });
+      expect(pollRes.status).toBe(400);
+      expect(pollRes.data).toEqual({ ok: false, error: "INVALID_SENDER" });
+
+      const hostSendRes = await post({
+        action: "host_send",
+        code: "TEST6",
+        hostToken: "host-token-6",
+        targetSenderId: badId,
+        payload: { type: "ERROR", code: "X", message: "Y" },
+      });
+      expect(hostSendRes.status).toBe(400);
+      expect(hostSendRes.data).toEqual({ ok: false, error: "INVALID_PAYLOAD" });
+    }
+
+    // Verify no inbox, outbox, client token, or presence keys were created
+    const hostPoll = await post({
+      action: "host_poll",
+      code: "TEST6",
+      hostToken: "host-token-6",
+      afterSeq: 0,
+    });
+    expect(hostPoll.status).toBe(200);
+    expect(hostPoll.data["messages"]).toEqual([]);
+    expect(listMemoryStoreKeysForTests("room:TEST6:")).toEqual(["room:TEST6:meta"]);
+  });
+
+  it("ignores reserved prototype keys in host_broadcast maps while keeping valid senders", async () => {
+    await post({
+      action: "host_open",
+      code: "TEST7",
+      hostToken: "host-token-7",
+    });
+
+    const aliceJoin = await post({
+      action: "client_send",
+      code: "TEST7",
+      senderId: "sender_alice",
+      payload: { type: "JOIN", playerId: "p_alice", nickname: "Alice" },
+    });
+    expect(aliceJoin.status).toBe(200);
+    const aliceToken = aliceJoin.data["clientToken"] as string;
+
+    const rawBody = JSON.stringify({
+      action: "host_broadcast",
+      code: "TEST7",
+      hostToken: "host-token-7",
+      serverNow: 5000,
+      baseRoom: {
+        phase: "input",
+        round: 1,
+        version: 1,
+        submissions: { 1: {} },
+      },
+      playerCurrentSubmissions: {
+        __proto__: { rawName: "BAD" },
+        toString: { rawName: "BAD2" },
+        p_alice: { rawName: "ALICE_OK" },
+      },
+      senderToPlayerId: {
+        __proto__: "p_alice",
+        toString: "toString",
+        sender_alice: "p_alice",
+      },
+    });
+    const req = new Request("https://namesis.netlify.app/api/room", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: rawBody,
+    });
+    const bcRes = await handler(req);
+    expect(bcRes.status).toBe(200);
+
+    const alicePoll = await post({
+      action: "client_poll",
+      code: "TEST7",
+      senderId: "sender_alice",
+      clientToken: aliceToken,
+      afterSeq: 0,
+    });
+    expect(alicePoll.status).toBe(200);
+    expect(alicePoll.data["roomSync"]).toEqual({
+      serverNow: 5000,
+      room: {
+        phase: "input",
+        round: 1,
+        version: 1,
+        submissions: {
+          1: { p_alice: { rawName: "ALICE_OK" } },
+        },
+        sanitizedForPlayerId: "p_alice",
       },
     });
   });

@@ -2385,7 +2385,9 @@ describe("network module", () => {
             payload: step.payload,
           });
           if (tc.expectType === "ERROR") {
+            // Reserved host_/bot_ playerIds are rejected at the HTTP relay boundary
             expect(sent).toMatchObject({ ok: false, error: "INVALID_PAYLOAD" });
+            expect(sent["clientToken"]).toBeUndefined();
             expect(JSON.stringify(sent)).not.toContain(secretHostGuess);
             continue;
           }
@@ -2414,9 +2416,7 @@ describe("network module", () => {
             (polled["messages"] as Array<{ seq: number; payload: HostToClientMessage }>) ?? [];
           expect(msgs.length).toBeGreaterThanOrEqual(1);
           lastSeq = msgs[msgs.length - 1]!.seq;
-          if (step.expectKind === "ERROR") {
-            expect(msgs[0]!.payload).toMatchObject({ type: "ERROR", code: "INVALID_MESSAGE" });
-          } else if (step.expectKind === "UNAUTHORIZED") {
+          if (step.expectKind === "UNAUTHORIZED") {
             expect(msgs[0]!.payload).toMatchObject({ type: "ERROR", code: "UNAUTHORIZED" });
           } else {
             expect(msgs[0]!.payload).toMatchObject({

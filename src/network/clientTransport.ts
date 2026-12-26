@@ -19,6 +19,7 @@ import type {
   SanitizedRoomState,
 } from "@/types";
 import {
+  getOwnRecordValue,
   isValidClientMessage,
   isValidHostMessage,
   isValidRoomCode,
@@ -503,7 +504,7 @@ export function createClientTransport(
         }
         lastSyncVersion = raw.room.version;
         lastSyncUpdatedAt = raw.room.updatedAt;
-        const selfPlayer = raw.room.players[playerId];
+        const selfPlayer = getOwnRecordValue(raw.room.players, playerId);
         if (
           relayMode &&
           hasJoinedOnce &&
