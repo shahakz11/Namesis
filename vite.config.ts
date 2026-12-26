@@ -179,6 +179,13 @@ export default defineConfig({
           if (id.includes("src/ui/components/avatarPicker")) {
             return "avatar-picker";
           }
+          if (
+            id.includes("src/ui/components/nameInsightsCard") ||
+            id.includes("src/data/nameInsights") ||
+            id.includes("virtual:name-insights-shards")
+          ) {
+            return "name-insights";
+          }
           return undefined;
         },
       },
