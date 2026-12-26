@@ -40,6 +40,7 @@ export interface SavedHostSession {
   playerReconnectTokens?: Record<string, string>;
   hostNickname: string;
   localPlayerId: string | null;
+  isSolo?: boolean;
   room: RoomState;
   savedAt: number;
 }
@@ -269,6 +270,14 @@ function parseStoredHostSession(raw: string, maxAgeMs: number): SavedHostSession
       return null;
     }
     const obj = parsed as Record<string, unknown>;
+    if (
+      obj["isSolo"] === true ||
+      obj["soloMode"] === true ||
+      obj["isSoloSession"] === true ||
+      (obj["isSolo"] !== undefined && typeof obj["isSolo"] !== "boolean")
+    ) {
+      return null;
+    }
     const roomCode = typeof obj["roomCode"] === "string" ? sanitizeRoomCode(obj["roomCode"]) : "";
     const relayHostToken =
       typeof obj["relayHostToken"] === "string" ? obj["relayHostToken"].trim() : null;
@@ -305,6 +314,7 @@ function parseStoredHostSession(raw: string, maxAgeMs: number): SavedHostSession
       ...(playerReconnectTokens ? { playerReconnectTokens } : {}),
       hostNickname: (hostNickname || "מארח").slice(0, 24),
       localPlayerId,
+      isSolo: false,
       room: candidateRoom,
       savedAt,
     };
@@ -334,6 +344,9 @@ function pruneRoomForHostStorage(room: RoomState): RoomState {
  * in `localStorage` so an accidental host tab reload can resume the live room.
  */
 export function saveHostSession(session: SavedHostSession): void {
+  if (session.isSolo === true) {
+    return;
+  }
   const cleanCode = sanitizeRoomCode(session.roomCode);
   if (
     !isValidRoomCode(cleanCode) ||
@@ -362,6 +375,7 @@ export function saveHostSession(session: SavedHostSession): void {
     ...(playerReconnectTokens ? { playerReconnectTokens } : {}),
     hostNickname,
     localPlayerId,
+    isSolo: false,
     room: pruneRoomForHostStorage(session.room),
     savedAt: Number.isFinite(session.savedAt) ? session.savedAt : Date.now(),
   };

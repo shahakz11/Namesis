@@ -1268,19 +1268,54 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
     expect(loadPlayerSession()).toBeNull();
     dispose();
 
-    // Intentional exit from a room clears saved session and ?room= URL param
+    // Intentional exit from a solo lobby does NOT wipe a saved guest player session,
+    // while intentional exit as a joined guest player clears the saved session and ?room= URL param
     savePlayerSession({
       roomCode: "EXIT1",
       playerId: "p_saved_2",
       nickname: "דני",
       savedAt: Date.now(),
     });
+    window.history.replaceState({}, "", "/");
+
+    const disposeSoloCheck = mountNamesisApp(root);
+    root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")!.click();
+    root.querySelector<HTMLButtonElement>("#btn-exit-room")!.click();
+    expect(root.querySelector("#modal-exit-confirm")).toBeNull();
+    expect(loadPlayerSession()?.roomCode).toBe("EXIT1");
+    disposeSoloCheck();
+
+    vi.mocked(createClientTransport).mockImplementationOnce((callbacks) => ({
+      get status() {
+        return "ready" as const;
+      },
+      get isLocalTab() {
+        return false;
+      },
+      get reconnectState() {
+        return { state: "idle" as const, attempt: 0, maxAttempts: 3, reason: null };
+      },
+      connect: vi.fn((code: string, playerId: string, nickname: string) => {
+        const joinedRoom = createRoomState(code);
+        joinedRoom.players[playerId] = makePlayer({ id: playerId, nickname });
+        callbacks.onJoinAck({
+          type: "JOIN_ACK",
+          accepted: true,
+          playerId,
+          assignedNickname: nickname,
+          room: joinedRoom,
+        });
+      }),
+      reconnect: vi.fn(() => true),
+      submitGuess: vi.fn(async () => true),
+      leave: vi.fn(),
+      dispose: vi.fn(),
+    }));
     window.history.replaceState({}, "", "/?room=EXIT1");
 
     const dispose2 = mountNamesisApp(root);
-    // Start a Solo Lobby then exit directly (no confirm modal in Solo Lobby)
-    root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")!.click();
     root.querySelector<HTMLButtonElement>("#btn-exit-room")!.click();
+    root.querySelector<HTMLButtonElement>("#btn-confirm-exit")!.click();
     expect(root.querySelector("#modal-exit-confirm")).toBeNull();
 
     expect(loadPlayerSession()).toBeNull();
@@ -8383,5 +8418,252 @@ describe("Curated Emoji & Color-Ring Avatar Picker", () => {
     const podiumBadges = root.querySelectorAll('[data-avatar-badge="true"]');
     expect(podiumBadges.length).toBe(4);
     expect(localStorage.getItem(PLAYER_AVATAR_STORAGE_KEY)).toBeNull();
+  });
+});
+
+describe("Solo Play Host Session Persistence Isolation", () => {
+  let root: HTMLElement;
+
+  beforeEach(() => {
+    localStorage.clear();
+    sessionStorage.clear();
+    window.history.replaceState({}, "", "/");
+    root = document.createElement("div");
+    document.body.appendChild(root);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    root.remove();
+    localStorage.clear();
+    sessionStorage.clear();
+    window.history.replaceState({}, "", "/");
+  });
+
+  it("never writes HOST_SESSION_STORAGE_KEY across solo lobby, round, podium, restart, or reload while preserving solo nickname", async () => {
+    vi.useFakeTimers();
+    const setItemSpy = vi.spyOn(Storage.prototype, "setItem");
+    const hostStorageWrites = (): number =>
+      setItemSpy.mock.calls.filter(([key]) => key === HOST_SESSION_STORAGE_KEY).length;
+
+    const dispose = mountNamesisApp(root);
+    root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")!.click();
+
+    // Edit solo nickname -> persists solo nickname only, never host session
+    const soloNickInput = root.querySelector<HTMLInputElement>("#inp-host-nick")!;
+    soloNickInput.value = "איתן";
+    soloNickInput.dispatchEvent(new Event("input", { bubbles: true }));
+    await vi.advanceTimersByTimeAsync(350);
+    expect(loadSoloNickname()).toBe("איתן");
+
+    // Change settings, add a bot, kick a bot
+    root.querySelector<HTMLButtonElement>("#btn-mode-spicy")!.click();
+    root.querySelector<HTMLInputElement>('input[name="lobby-rounds"][value="3"]')!.click();
+    root.querySelector<HTMLInputElement>('input[name="lobby-timer"][value="20"]')!.click();
+    root.querySelector<HTMLButtonElement>("#btn-add-bot")!.click();
+    const kickBotBtn = root.querySelector<HTMLButtonElement>(
+      '#player-list button[aria-label*="הסר"]',
+    );
+    expect(kickBotBtn).not.toBeNull();
+    kickBotBtn!.click();
+
+    // Start round -> play 3 rounds through results -> podium -> restart
+    root.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
+    const guesses = ["עתליה", "אחיתופל", "אביגיל"];
+    for (let i = 0; i < 3; i += 1) {
+      await vi.advanceTimersByTimeAsync(4_000);
+      const guessInput = root.querySelector<HTMLInputElement>("#inp-guess");
+      expect(guessInput).not.toBeNull();
+      guessInput!.value = guesses[i]!;
+      guessInput!.dispatchEvent(new Event("input", { bubbles: true }));
+      root
+        .querySelector<HTMLFormElement>("form")!
+        .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      await vi.advanceTimersByTimeAsync(21_000);
+      root.querySelector<HTMLButtonElement>("#btn-skip-reveal")?.click();
+      const nextBtn = root.querySelector<HTMLButtonElement>("#btn-next-round");
+      expect(nextBtn).not.toBeNull();
+      nextBtn!.click();
+    }
+
+    const playAgainBtn = root.querySelector<HTMLButtonElement>("#btn-play-again");
+    expect(playAgainBtn).not.toBeNull();
+    playAgainBtn!.click();
+    await vi.advanceTimersByTimeAsync(500);
+
+    expect(hostStorageWrites()).toBe(0);
+    expect(loadHostSession()).toBeNull();
+    expect(loadSoloNickname()).toBe("איתן");
+
+    // Simulate page reload -> Home must not show #resume-host-session-banner
+    dispose();
+    const disposeReloaded = mountNamesisApp(root);
+    expect(root.querySelector("#resume-host-session-banner")).toBeNull();
+    disposeReloaded();
+  });
+
+  it("preserves saved multiplayer host and guest sessions when exiting solo lobby, active round, and podium", async () => {
+    vi.useFakeTimers();
+    const now = Date.now();
+    const savedPartyRoom = createRoomState("PRTY9", { roundsCount: 5, hostPlays: true });
+    savedPartyRoom.phase = "lobby";
+    savedPartyRoom.players["host_PRTY9"] = makePlayer({
+      id: "host_PRTY9",
+      nickname: "אביב",
+      isHost: true,
+    });
+    savedPartyRoom.players["p_friend"] = makePlayer({
+      id: "p_friend",
+      nickname: "נועה",
+    });
+
+    saveHostSession({
+      roomCode: "PRTY9",
+      relayHostToken: "tok_party_9",
+      hostNickname: "אביב",
+      localPlayerId: "host_PRTY9",
+      room: savedPartyRoom,
+      savedAt: now,
+    });
+    savePlayerSession({
+      playerId: "p_guest_1",
+      roomCode: "GUST1",
+      nickname: "דנה",
+      savedAt: now,
+    });
+
+    const dispose = mountNamesisApp(root);
+    expect(root.querySelector("#resume-host-session-banner")?.textContent).toContain("PRTY9");
+
+    // 1. Enter solo lobby, mutate settings, and exit via back button
+    root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")!.click();
+    root.querySelector<HTMLButtonElement>("#btn-mode-spicy")!.click();
+    await vi.advanceTimersByTimeAsync(300);
+    root.querySelector<HTMLButtonElement>("#btn-exit-room")!.click();
+
+    expect(loadHostSession()?.roomCode).toBe("PRTY9");
+    expect(loadPlayerSession()?.roomCode).toBe("GUST1");
+    expect(root.querySelector("#resume-host-session-banner")?.textContent).toContain("PRTY9");
+
+    // 2. Enter solo, start an active round, and exit via confirm modal
+    root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")!.click();
+    root.querySelector<HTMLInputElement>('input[name="lobby-rounds"][value="3"]')!.click();
+    root.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
+    await vi.advanceTimersByTimeAsync(3500);
+    root.querySelector<HTMLButtonElement>("#btn-exit-room")!.click();
+    root.querySelector<HTMLButtonElement>("#btn-confirm-exit")!.click();
+
+    expect(loadHostSession()?.roomCode).toBe("PRTY9");
+    expect(loadPlayerSession()?.roomCode).toBe("GUST1");
+    expect(root.querySelector("#resume-host-session-banner")?.textContent).toContain("PRTY9");
+
+    // 3. Enter solo, finish a 3-round match to podium, and exit via #btn-podium-home
+    root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")!.click();
+    root.querySelector<HTMLInputElement>('input[name="lobby-rounds"][value="3"]')!.click();
+    root.querySelector<HTMLInputElement>('input[name="lobby-timer"][value="20"]')!.click();
+    root.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
+    for (let r = 0; r < 3; r += 1) {
+      await vi.advanceTimersByTimeAsync(4_000);
+      await vi.advanceTimersByTimeAsync(21_000);
+      root.querySelector<HTMLButtonElement>("#btn-skip-reveal")?.click();
+      root.querySelector<HTMLButtonElement>("#btn-next-round")!.click();
+    }
+    const podiumHomeBtn = root.querySelector<HTMLButtonElement>("#btn-podium-home");
+    expect(podiumHomeBtn).not.toBeNull();
+    podiumHomeBtn!.click();
+
+    expect(loadHostSession()?.roomCode).toBe("PRTY9");
+    expect(loadPlayerSession()?.roomCode).toBe("GUST1");
+    expect(root.querySelector("#resume-host-session-banner")?.textContent).toContain("PRTY9");
+
+    // 4. Resuming the saved multiplayer host session still starts hostTransport and clears on party exit
+    const startSpy = vi.fn();
+    vi.mocked(createHostTransport).mockImplementationOnce((cbs) => ({
+      get status() {
+        return "ready" as const;
+      },
+      get roomCode() {
+        return "PRTY9";
+      },
+      get relayHostToken() {
+        return "tok_party_9";
+      },
+      get relayPlayerSenders() {
+        return {};
+      },
+      get playerReconnectTokens() {
+        return {};
+      },
+      start(code: string, persistedToken?: string) {
+        startSpy(code, persistedToken);
+        cbs.onPeerStatusChange("ready", code);
+      },
+      broadcast: vi.fn(),
+      kickPeer: vi.fn(),
+      dispose: vi.fn(),
+    }));
+
+    root.querySelector<HTMLButtonElement>("#btn-resume-host-session")!.click();
+    expect(startSpy).toHaveBeenCalledWith("PRTY9", "tok_party_9");
+    expect(root.querySelector<HTMLButtonElement>("#btn-room-invite")?.hidden).toBe(false);
+
+    // Exiting the real multiplayer host room clears HOST_SESSION_STORAGE_KEY while keeping guest session intact
+    root.querySelector<HTMLButtonElement>("#btn-exit-room")!.click();
+    root.querySelector<HTMLButtonElement>("#btn-confirm-exit")!.click();
+    expect(loadHostSession()).toBeNull();
+    expect(loadPlayerSession()?.roomCode).toBe("GUST1");
+
+    dispose();
+  });
+
+  it("persists a newly created party room when upgrading from a solo lobby via #btn-switch-to-party", () => {
+    const startSpy = vi.fn();
+    const broadcastSpy = vi.fn();
+    vi.mocked(createHostTransport).mockImplementationOnce((cbs) => {
+      let currentCode = "";
+      return {
+        get status() {
+          return "ready" as const;
+        },
+        get roomCode() {
+          return currentCode;
+        },
+        get relayHostToken() {
+          return "tok_upgraded_party";
+        },
+        get relayPlayerSenders() {
+          return {};
+        },
+        get playerReconnectTokens() {
+          return {};
+        },
+        start(code: string) {
+          currentCode = code;
+          startSpy(code);
+          cbs.onPeerStatusChange("ready", code);
+        },
+        broadcast: broadcastSpy,
+        kickPeer: vi.fn(),
+        dispose: vi.fn(),
+      };
+    });
+
+    const dispose = mountNamesisApp(root);
+    root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")!.click();
+    expect(loadHostSession()).toBeNull();
+
+    const switchBtn = root.querySelector<HTMLButtonElement>("#btn-switch-to-party");
+    expect(switchBtn).not.toBeNull();
+    switchBtn!.click();
+
+    expect(startSpy).toHaveBeenCalledTimes(1);
+    expect(broadcastSpy).toHaveBeenCalled();
+    const savedParty = loadHostSession();
+    expect(savedParty).not.toBeNull();
+    expect(savedParty?.isSolo).toBe(false);
+    expect(savedParty?.relayHostToken).toBe("tok_upgraded_party");
+
+    dispose();
   });
 });
