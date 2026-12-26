@@ -13,6 +13,7 @@
 import {
   ArrowDown,
   ArrowUp,
+  ChartColumn,
   FastForward,
   Flame,
   Gem,
@@ -38,7 +39,7 @@ import {
 } from "@/types";
 import { preloadNameInsights } from "../../data/nameInsights";
 import { createPlayerAvatarBadge } from "../components/avatarBadge";
-import { createWinnerInsightsCard, type WinnerNameCandidate } from "../components/nameInsightsCard";
+import { createNameInsightsCard, type NameInsightCandidate } from "../components/nameInsightsCard";
 import { el, formatNumber, icon, isReducedMotion, triggerConfetti } from "../dom";
 
 export interface ResultsCallbacks {
@@ -173,30 +174,98 @@ export function createResultsScreen(
   const validResults = results.filter((r) => r.status === "valid");
   const duplicateCallouts = buildDuplicateCallouts(results);
 
-  // Extract unique winning name(s) (rank === 1 && status === "valid")
-  const winnerCandidates: WinnerNameCandidate[] = [];
-  const winnerByName = new Map<string, string[]>();
-  for (const res of validResults) {
-    if (res.rank !== 1) continue;
-    const winName = (res.canonicalName || res.submittedName).trim();
-    if (!winName) continue;
-    const list = winnerByName.get(winName);
-    if (list) {
-      list.push(res.nickname);
+  // Extract deduplicated CBS-backed round names (count > 0), ordered:
+  // Rank 1 winners first, then local player name, then other unique names by rarity (ascending count).
+  interface RoundInsightEntry {
+    name: string;
+    playerNames: string[];
+    isWinner: boolean;
+    isLocalPlayer: boolean;
+    minCount: number;
+    firstIndex: number;
+  }
+
+  const insightEntries: RoundInsightEntry[] = [];
+  const insightByName = new Map<string, RoundInsightEntry>();
+  results.forEach((res, idx) => {
+    if (res.count <= 0) return;
+    const roundName = (res.canonicalName || res.submittedName).trim();
+    if (!roundName) return;
+    const isWinner = res.status === "valid" && res.rank === 1;
+    const isLocalPlayer = localPlayerId !== null && res.playerId === localPlayerId;
+    const displayNick = isLocalPlayer ? `${res.nickname} (את/ה)` : res.nickname;
+    const existing = insightByName.get(roundName);
+    if (existing) {
+      if (!existing.playerNames.includes(displayNick)) {
+        existing.playerNames.push(displayNick);
+      }
+      if (isWinner) existing.isWinner = true;
+      if (isLocalPlayer) existing.isLocalPlayer = true;
+      if (res.count < existing.minCount) existing.minCount = res.count;
     } else {
-      const players = [res.nickname];
-      winnerByName.set(winName, players);
-      winnerCandidates.push({ name: winName, playerNames: players });
+      const entry: RoundInsightEntry = {
+        name: roundName,
+        playerNames: [displayNick],
+        isWinner,
+        isLocalPlayer,
+        minCount: res.count,
+        firstIndex: idx,
+      };
+      insightByName.set(roundName, entry);
+      insightEntries.push(entry);
+    }
+  });
+
+  insightEntries.sort((a, b) => {
+    const groupA = a.isWinner ? 0 : a.isLocalPlayer ? 1 : 2;
+    const groupB = b.isWinner ? 0 : b.isLocalPlayer ? 1 : 2;
+    if (groupA !== groupB) return groupA - groupB;
+    if (a.minCount !== b.minCount) return a.minCount - b.minCount;
+    return a.firstIndex - b.firstIndex;
+  });
+
+  const roundCandidates: NameInsightCandidate[] = insightEntries.map((entry) => ({
+    name: entry.name,
+    playerNames: entry.playerNames,
+    isWinner: entry.isWinner,
+    chipLabel: entry.isWinner
+      ? `🥇 ${entry.name}`
+      : entry.isLocalPlayer
+        ? `את/ה • ${entry.name}`
+        : entry.name,
+    subtitleDetail:
+      entry.playerNames.length > 0 ? `הוגש ע״י ${formatHebrewList(entry.playerNames)}` : undefined,
+  }));
+
+  // Softly preload shards only for Rank 1 winners and the local player name to limit initial requests
+  for (const entry of insightEntries) {
+    if (entry.isWinner || entry.isLocalPlayer) {
+      preloadNameInsights(entry.name);
     }
   }
 
-  // Softly preload shards for all unique rank-1 winning names so tied-winner switches resolve from cache
-  for (const candidate of winnerCandidates) {
-    preloadNameInsights(candidate.name);
-  }
+  const inspectButtons: Array<{ name: string; button: HTMLButtonElement }> = [];
+  const syncInspectButtonStyles = (activeName: string | null): void => {
+    for (const { name, button } of inspectButtons) {
+      const active = activeName !== null && name === activeName;
+      button.setAttribute("aria-pressed", String(active));
+      button.className = active
+        ? "min-h-[44px] px-3 rounded-full bg-amber-400/20 border border-amber-400 text-amber-200 font-bold text-xs shadow-[0_0_12px_rgba(251,191,36,0.25)] inline-flex items-center gap-1.5 shrink-0 transition active:scale-[0.98]"
+        : "min-h-[44px] px-3 rounded-full bg-slate-800/80 hover:bg-slate-700/90 border border-slate-600/75 hover:border-amber-400/45 text-slate-200 hover:text-white font-bold text-xs inline-flex items-center gap-1.5 shrink-0 transition active:scale-[0.98]";
+    }
+  };
 
   const winnerInsights =
-    winnerCandidates.length > 0 ? createWinnerInsightsCard({ winners: winnerCandidates }) : null;
+    roundCandidates.length > 0
+      ? createNameInsightsCard({
+          candidates: roundCandidates,
+          id: "winner-insights-card",
+          switcherAriaLabel: "בחירת שם מהסיבוב להצגת נתוני למ״ס",
+          onSelectName: (selectedName) => {
+            syncInspectButtonStyles(selectedName);
+          },
+        })
+      : null;
 
   const timers: number[] = [];
   let revealComplete = false;
@@ -288,36 +357,87 @@ export function createResultsScreen(
             attrs: { dir: "ltr" },
           });
 
+    const inspectName = res.count > 0 ? (res.canonicalName || res.submittedName).trim() : "";
+    const inspectBtn =
+      inspectName && winnerInsights
+        ? el(
+            "button",
+            {
+              className: "",
+              attrs: {
+                type: "button",
+                hidden: true,
+                disabled: true,
+                "aria-hidden": "true",
+                "aria-pressed": "false",
+                "aria-controls": "winner-insights-card",
+                "aria-label": `הצגת נתוני למ״ס עבור ${inspectName}`,
+              },
+              dataset: {
+                inspectName,
+                resultInspectBtn: "true",
+              },
+              on: {
+                click: () => {
+                  if (!revealComplete) return;
+                  winnerInsights.selectName(inspectName);
+                  syncInspectButtonStyles(winnerInsights.getSelectedName());
+                  if (typeof winnerInsights.element.scrollIntoView === "function") {
+                    winnerInsights.element.scrollIntoView({
+                      behavior: isReducedMotion() ? "auto" : "smooth",
+                      block: "nearest",
+                    });
+                  }
+                },
+              },
+            },
+            icon(ChartColumn, "w-3.5 h-3.5 shrink-0"),
+            el("span", { text: "נתוני למ״ס" }),
+          )
+        : null;
+
+    if (inspectBtn) {
+      inspectButtons.push({ name: inspectName, button: inspectBtn });
+    }
+
     const rarityRow =
       res.count > 0
         ? el(
             "div",
-            { className: "space-y-1.5 pt-1", dataset: { cbsRarityRow: "true" } },
+            {
+              className: "flex flex-wrap items-center justify-between gap-3 pt-1",
+              dataset: { cbsRarityRow: "true" },
+            },
             el(
               "div",
-              { className: "flex items-center justify-between gap-2 text-xs" },
-              el("span", {
-                className: "font-semibold text-slate-200",
-                text: `${formatNumber(res.count)} אנשים בישראל`,
-              }),
-              tierMeta && res.rarityTier
-                ? el("span", {
-                    className: `px-2 py-0.5 rounded-full border font-bold ${tierMeta.badgeClass}`,
-                    text: tierMeta.label,
-                    dataset: { rarityTier: res.rarityTier },
-                  })
-                : null,
+              { className: "flex-1 min-w-[200px] space-y-1.5" },
+              el(
+                "div",
+                { className: "flex items-center justify-between gap-2 text-xs" },
+                el("span", {
+                  className: "font-semibold text-slate-200",
+                  text: `${formatNumber(res.count)} אנשים בישראל`,
+                }),
+                tierMeta && res.rarityTier
+                  ? el("span", {
+                      className: `px-2 py-0.5 rounded-full border font-bold ${tierMeta.badgeClass}`,
+                      text: tierMeta.label,
+                      dataset: { rarityTier: res.rarityTier },
+                    })
+                  : null,
+              ),
+              el(
+                "div",
+                {
+                  className: "w-full h-2 rounded-full bg-slate-950/90 overflow-hidden",
+                },
+                el("div", {
+                  className: `rarity-bar-fill h-full rounded-full ${tierMeta?.barClass ?? "bg-indigo-400"}`,
+                  attrs: { style: `width: ${Math.max(8, Math.min(100, res.rarityPct))}%` },
+                }),
+              ),
             ),
-            el(
-              "div",
-              {
-                className: "w-full h-2 rounded-full bg-slate-950/90 overflow-hidden",
-              },
-              el("div", {
-                className: `rarity-bar-fill h-full rounded-full ${tierMeta?.barClass ?? "bg-indigo-400"}`,
-                attrs: { style: `width: ${Math.max(8, Math.min(100, res.rarityPct))}%` },
-              }),
-            ),
+            inspectBtn,
           )
         : null;
 
@@ -383,6 +503,8 @@ export function createResultsScreen(
     cardByPlayerId.set(res.playerId, { card, result: res });
     cardsList.appendChild(card);
   }
+
+  syncInspectButtonStyles(winnerInsights?.getSelectedName() ?? null);
 
   // Post-reveal sections (gated behind revealComplete to prevent spoiling the winner & standings early)
   const roundGems = validResults.filter((r) => r.rarityBonus > 0);
@@ -596,8 +718,8 @@ export function createResultsScreen(
         "rounded-2xl border border-slate-700/45 bg-slate-900/55 px-4 py-2.5 text-center text-xs font-semibold text-slate-400",
     },
     isHost
-      ? "טבלת הניקוד, נתוני השם המנצח וכפתור ההמשך ייחשפו בסיום החשיפה"
-      : "טבלת הניקוד ונתוני השם המנצח ייחשפו בסיום החשיפה",
+      ? "טבלת הניקוד, נתוני השמות בסיבוב וכפתור ההמשך ייחשפו בסיום החשיפה"
+      : "טבלת הניקוד ונתוני השמות בסיבוב ייחשפו בסיום החשיפה",
   );
 
   const unlockPostReveal = (animate: boolean): void => {
@@ -606,6 +728,11 @@ export function createResultsScreen(
     postRevealSection.removeAttribute("aria-hidden");
     if (animate) {
       postRevealSection.classList.add("post-reveal-enter");
+    }
+    for (const { button } of inspectButtons) {
+      button.hidden = false;
+      button.disabled = false;
+      button.removeAttribute("aria-hidden");
     }
     for (const section of [
       gemBanner,
