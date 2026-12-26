@@ -20,7 +20,15 @@ export {
   type RadioPillGroupView,
   type RadioPillOption,
 } from "./components/radioPillGroup";
-export { setFieldError } from "./dom";
+export {
+  focusFirstAvailable,
+  isFocusWithin,
+  type ListFocusRestoreOptions,
+  mutateContainerPreservingFocus,
+  replaceChildrenPreservingFocus,
+  setFieldError,
+  transferFocusIfContained,
+} from "./dom";
 export {
   createHostReconnectingOverlay,
   type HostReconnectOverlayHandle,
