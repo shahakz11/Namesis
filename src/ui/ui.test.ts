@@ -50,6 +50,7 @@ import {
   createPodiumScreen,
   createResultsScreen,
   createWinnerInsightsCard,
+  formatDocumentTitle,
   mountNamesisApp,
   openExitConfirmModal,
   openHowToPlayModal,
@@ -12392,6 +12393,141 @@ describe("Cancel edit action & confirmed guess state", () => {
     expect(soundPlaySpy.mock.calls.filter(([cue]) => cue === "submit")).toHaveLength(2);
 
     cleanup();
+  });
+});
+
+describe("WCAG 2.2 SC 2.4.2 Document Title Sync", () => {
+  let root: HTMLDivElement;
+
+  beforeEach(() => {
+    root = document.createElement("div");
+    document.body.appendChild(root);
+    window.history.replaceState({}, "", "/");
+    localStorage.clear();
+    sessionStorage.clear();
+    document.title = "Namesis — משחק השמות הנדירים | משחק מסיבות בזמן אמת";
+  });
+
+  afterEach(() => {
+    root.remove();
+    vi.useRealTimers();
+    window.history.replaceState({}, "", "/");
+    localStorage.clear();
+    sessionStorage.clear();
+  });
+
+  it("formats descriptive Hebrew titles for home and all RoundPhase values", () => {
+    const homeTitle = "Namesis — משחק השמות הנדירים | משחק מסיבות בזמן אמת";
+
+    expect(formatDocumentTitle({ screen: "home" })).toBe(homeTitle);
+    expect(formatDocumentTitle({ screen: "home", phase: "lobby", round: 1, roundsCount: 5 })).toBe(
+      homeTitle,
+    );
+    expect(formatDocumentTitle({ screen: "room", phase: null })).toBe(homeTitle);
+
+    expect(formatDocumentTitle({ screen: "room", phase: "lobby", isSoloSession: false })).toBe(
+      "לובי המשחק — Namesis",
+    );
+    expect(formatDocumentTitle({ screen: "room", phase: "lobby", isSoloSession: true })).toBe(
+      "משחק יחיד — Namesis",
+    );
+
+    expect(
+      formatDocumentTitle({ screen: "room", phase: "countdown", round: 2, roundsCount: 5 }),
+    ).toBe("ספירה לאחור • סיבוב 2 מתוך 5 — Namesis");
+    expect(
+      formatDocumentTitle({ screen: "room", phase: "countdown", round: 0, roundsCount: 5 }),
+    ).toBe("ספירה לאחור — Namesis");
+
+    expect(formatDocumentTitle({ screen: "room", phase: "input", round: 2, roundsCount: 5 })).toBe(
+      "סיבוב 2 מתוך 5 — Namesis",
+    );
+    expect(
+      formatDocumentTitle({ screen: "room", phase: "finalizing", round: 2, roundsCount: 5 }),
+    ).toBe("סיבוב 2 מתוך 5 — Namesis");
+    expect(formatDocumentTitle({ screen: "room", phase: "input", round: 0, roundsCount: 5 })).toBe(
+      "בחירת שם — Namesis",
+    );
+    expect(formatDocumentTitle({ screen: "room", phase: "input", round: 3 })).toBe(
+      "סיבוב 3 — Namesis",
+    );
+
+    expect(formatDocumentTitle({ screen: "room", phase: "reveal", round: 2, roundsCount: 5 })).toBe(
+      "תוצאות סיבוב 2 מתוך 5 — Namesis",
+    );
+    expect(
+      formatDocumentTitle({ screen: "room", phase: "results", round: 2, roundsCount: 5 }),
+    ).toBe("תוצאות סיבוב 2 מתוך 5 — Namesis");
+    expect(
+      formatDocumentTitle({ screen: "room", phase: "results", round: -1, roundsCount: 5 }),
+    ).toBe("תוצאות הסיבוב — Namesis");
+
+    expect(formatDocumentTitle({ screen: "room", phase: "podium", round: 5, roundsCount: 5 })).toBe(
+      "פודיום המנצחים — Namesis",
+    );
+  });
+
+  it("updates document.title across mountNamesisApp transitions from home through podium and back to home", async () => {
+    vi.useFakeTimers();
+    document.title = "stale-title";
+
+    const dispose = mountNamesisApp(root);
+    expect(document.title).toBe("Namesis — משחק השמות הנדירים | משחק מסיבות בזמן אמת");
+
+    // Solo Quick Play -> solo lobby
+    root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")?.click();
+    expect(document.title).toBe("משחק יחיד — Namesis");
+
+    // Switch to party lobby
+    root.querySelector<HTMLButtonElement>("#btn-switch-to-party")?.click();
+    expect(document.title).toBe("לובי המשחק — Namesis");
+
+    // Configure 3 rounds and 20s timer for a quick full-match walkthrough
+    const threeRoundsInput = root.querySelector<HTMLInputElement>(
+      'input[name="lobby-rounds"][value="3"]',
+    );
+    expect(threeRoundsInput).not.toBeNull();
+    threeRoundsInput?.click();
+    root.querySelector<HTMLInputElement>('input[name="lobby-timer"][value="20"]')?.click();
+
+    root.querySelector<HTMLButtonElement>("#btn-add-3-bots")?.click();
+
+    // Play all 3 rounds: countdown -> input -> results -> next round
+    for (let r = 1; r <= 3; r++) {
+      if (r === 1) {
+        root.querySelector<HTMLButtonElement>("#btn-start-game")?.click();
+      } else {
+        root.querySelector<HTMLButtonElement>("#btn-next-round")?.click();
+      }
+
+      expect(document.title).toBe(`ספירה לאחור • סיבוב ${r} מתוך 3 — Namesis`);
+
+      // Countdown -> Input
+      await vi.advanceTimersByTimeAsync(3_500);
+      expect(document.title).toBe(`סיבוב ${r} מתוך 3 — Namesis`);
+
+      // Input -> Results
+      await vi.advanceTimersByTimeAsync(21_000);
+      expect(document.title).toBe(`תוצאות סיבוב ${r} מתוך 3 — Namesis`);
+
+      // Skip reveal so #btn-next-round is enabled
+      const skipBtn = root.querySelector<HTMLButtonElement>("#btn-skip-reveal");
+      if (skipBtn && !skipBtn.hidden) {
+        skipBtn.click();
+      }
+    }
+
+    // Results (round 3) -> Podium
+    root.querySelector<HTMLButtonElement>("#btn-next-round")?.click();
+    expect(document.title).toBe("פודיום המנצחים — Namesis");
+
+    // Podium -> Home
+    const podiumHomeBtn = root.querySelector<HTMLButtonElement>("#btn-podium-home");
+    expect(podiumHomeBtn).not.toBeNull();
+    podiumHomeBtn?.click();
+    expect(document.title).toBe("Namesis — משחק השמות הנדירים | משחק מסיבות בזמן אמת");
+
+    dispose();
   });
 });
 
