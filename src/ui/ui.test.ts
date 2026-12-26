@@ -4,7 +4,14 @@ import QRCode from "qrcode";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createSoundController } from "@/audio";
 import { NAMES_DB, NAMES_DB_COUNT } from "@/data/namesDb";
-import { createNameDatabase, createRoomState, ULTRA_RARE_THRESHOLD } from "@/engine";
+import { getLoadedNamesDb } from "@/data/namesMeta";
+import {
+  createNameDatabase,
+  createRoomState,
+  loadDefaultNameDatabase,
+  scoreRound,
+  ULTRA_RARE_THRESHOLD,
+} from "@/engine";
 import {
   buildInviteUrl,
   clearHostSession,
@@ -115,11 +122,21 @@ vi.mock("@/audio", async (importOriginal) => {
   };
 });
 
+vi.mock("@/data/namesMeta", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/data/namesMeta")>();
+  return {
+    ...actual,
+    getLoadedNamesDb: vi.fn(actual.getLoadedNamesDb),
+  };
+});
+
 vi.mock("@/engine", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/engine")>();
   return {
     ...actual,
     createNameDatabase: vi.fn(actual.createNameDatabase),
+    loadDefaultNameDatabase: vi.fn(actual.loadDefaultNameDatabase),
+    scoreRound: vi.fn(actual.scoreRound),
   };
 });
 
@@ -11765,6 +11782,348 @@ describe("Solo Input Screen: Simplified Progress Card & Personal Time Controls",
     expect(getPoliteText()).toBe("אורי עזב/ה את החדר (1 שחקנים)");
 
     lobby.dispose();
+    dispose();
+  });
+});
+
+describe("Scoring Error Recovery in Finalizing Phase", () => {
+  let root: HTMLDivElement;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    localStorage.clear();
+    document.body.innerHTML = "";
+    root = document.createElement("div");
+    document.body.appendChild(root);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    localStorage.clear();
+    document.body.innerHTML = "";
+  });
+
+  it("renders host inline retry & skip+confirm banner and toggles back to spinner when retrying", () => {
+    const room = createRoomState("ERR01", { hostPlays: true });
+    room.phase = "finalizing";
+    room.isFinalizingRound = false;
+    room.roundRemainingMs = 0;
+    room.players["host_ERR01"] = makePlayer({ id: "host_ERR01", nickname: "שחקן", isHost: true });
+    room.players["b1"] = makePlayer({ id: "b1", nickname: "יעל (בוט)", isBot: true });
+    room.submittedPlayerIds = ["host_ERR01", "b1"];
+    room.submissions[1] = {
+      host_ERR01: {
+        playerId: "host_ERR01",
+        rawName: "עתליה",
+        normalizedName: "עתליה",
+        submittedAt: 1,
+      },
+      b1: { playerId: "b1", rawName: "דוד", normalizedName: "דוד", submittedAt: 2 },
+    };
+    room.scoringError = {
+      kind: "db_load_failed",
+      message: "שגיאה בטעינת מאגר השמות",
+      occurredAt: Date.now(),
+    };
+
+    const onRetryScoring = vi.fn();
+    const onSkipRound = vi.fn();
+    const view = createInputScreen(room, "host", "host_ERR01", {
+      onSubmitGuess: vi.fn(),
+      onFinishRoundEarly: vi.fn(),
+      onKickPlayer: vi.fn(),
+      onRetryScoring,
+      onSkipRound,
+    });
+    root.replaceChildren(view.element);
+
+    const spinner = root.querySelector<HTMLElement>("#finalizing-banner")!;
+    const errorBanner = root.querySelector<HTMLElement>("#scoring-error-banner")!;
+    const retryBtn = root.querySelector<HTMLButtonElement>("#btn-retry-scoring")!;
+    const skipBtn = root.querySelector<HTMLButtonElement>("#btn-skip-round")!;
+    const confirmBar = root.querySelector<HTMLElement>("#skip-round-confirm-bar")!;
+    const confirmSkipBtn = root.querySelector<HTMLButtonElement>("#btn-confirm-skip-round")!;
+    const cancelSkipBtn = root.querySelector<HTMLButtonElement>("#btn-cancel-skip-round")!;
+
+    expect(spinner.hidden).toBe(true);
+    expect(errorBanner.hidden).toBe(false);
+    expect(errorBanner.getAttribute("role")).toBe("alert");
+    expect(errorBanner.textContent).toContain("לא הצלחנו לחשב את תוצאות הסיבוב");
+    expect(errorBanner.textContent).toContain("כל 2 הניחושים שמורים ולא אבדו");
+    expect(retryBtn.textContent).toContain("נסה לחשב שוב");
+    expect(skipBtn.textContent).toContain("דלג על הסיבוב (0 נק׳)");
+    expect(confirmBar.hidden).toBe(true);
+
+    // Locked submission card stays intact and edit button stays disabled
+    expect(root.querySelector<HTMLButtonElement>("#btn-edit-guess")?.disabled).toBe(true);
+
+    // Clicking skip opens inline confirmation; Escape cancels it
+    skipBtn.focus();
+    skipBtn.click();
+    expect(confirmBar.hidden).toBe(false);
+    expect(skipBtn.hidden).toBe(true);
+    expect(onSkipRound).not.toHaveBeenCalled();
+
+    confirmBar.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(confirmBar.hidden).toBe(true);
+    expect(skipBtn.hidden).toBe(false);
+
+    // Re-open skip confirmation and confirm
+    skipBtn.click();
+    expect(confirmBar.hidden).toBe(false);
+    cancelSkipBtn.click();
+    expect(confirmBar.hidden).toBe(true);
+
+    skipBtn.click();
+    confirmSkipBtn.click();
+    expect(onSkipRound).toHaveBeenCalledTimes(1);
+
+    // Clicking retry invokes callback and patching room with cleared scoringError restores spinner
+    retryBtn.click();
+    expect(onRetryScoring).toHaveBeenCalledTimes(1);
+
+    room.scoringError = null;
+    room.isFinalizingRound = true;
+    view.patchRoom(room);
+    expect(errorBanner.hidden).toBe(true);
+    expect(spinner.hidden).toBe(false);
+
+    view.dispose();
+  });
+
+  it("renders calm waiting banner for guests with no host recovery buttons", () => {
+    const room = createRoomState("ERR02", { hostPlays: false });
+    room.phase = "finalizing";
+    room.isFinalizingRound = false;
+    room.roundRemainingMs = 0;
+    room.players["p1"] = makePlayer({ id: "p1", nickname: "נועה" });
+    room.players["p2"] = makePlayer({ id: "p2", nickname: "איתמר" });
+    room.submittedPlayerIds = ["p1", "p2"];
+    room.submissions[1] = {
+      p1: { playerId: "p1", rawName: "עתליה", normalizedName: "עתליה", submittedAt: 1 },
+    };
+    room.scoringError = {
+      kind: "scoring_failed",
+      message: "שגיאה בחישוב תוצאות הסיבוב",
+      occurredAt: Date.now(),
+    };
+
+    const view = createInputScreen(room, "player", "p1", {
+      onSubmitGuess: vi.fn(),
+      onFinishRoundEarly: vi.fn(),
+      onKickPlayer: vi.fn(),
+    });
+    root.replaceChildren(view.element);
+
+    const spinner = root.querySelector<HTMLElement>("#finalizing-banner")!;
+    const errorBanner = root.querySelector<HTMLElement>("#scoring-error-banner")!;
+
+    expect(spinner.hidden).toBe(true);
+    expect(errorBanner.hidden).toBe(false);
+    expect(errorBanner.getAttribute("role")).toBe("status");
+    expect(errorBanner.getAttribute("aria-live")).toBe("polite");
+    expect(errorBanner.textContent).toContain(
+      "שגיאה בחישוב התוצאות. המארח מנסה שוב, והניחושים שלכם שמורים.",
+    );
+    expect(root.querySelector("#btn-retry-scoring")).toBeNull();
+    expect(root.querySelector("#btn-skip-round")).toBeNull();
+    // Guest's own locked submission remains visible and non-editable
+    expect(root.textContent).toContain("עתליה");
+    expect(root.querySelector<HTMLButtonElement>("#btn-edit-guess")?.disabled).toBe(true);
+
+    view.dispose();
+  });
+
+  it("renders explicit skipped-round notice on Results screen instead of 'nobody scored'", () => {
+    const room = createRoomState("SKP01", { hostPlays: true, roundsCount: 5 });
+    room.phase = "results";
+    room.round = 1;
+    room.players["p1"] = makePlayer({ id: "p1", nickname: "דני", isHost: true, score: 120 });
+    room.roundResults[1] = [];
+    room.skippedRounds = [1];
+
+    const view = createResultsScreen(room, "host", "p1", new Map(), {
+      onNextRound: vi.fn(),
+      onPlayCue: vi.fn(),
+    });
+    root.replaceChildren(view.element);
+
+    const notice = root.querySelector<HTMLElement>("#skipped-round-notice");
+    expect(notice).not.toBeNull();
+    expect(notice?.textContent).toContain("הסיבוב דולג על ידי המארח (0 נק׳)");
+    expect(root.textContent).not.toContain("אף אחד לא קלע");
+    view.dispose();
+  });
+
+  it("holds room in finalizing when loadDefaultNameDatabase rejects, then scores preserved guesses on retry", async () => {
+    const getLoadedMock = vi.mocked(getLoadedNamesDb);
+    const loadDbMock = vi.mocked(loadDefaultNameDatabase);
+    const origGetLoaded = getLoadedMock.getMockImplementation();
+    const origLoadDb = loadDbMock.getMockImplementation();
+    const actualDb = createNameDatabase(NAMES_DB, { preNormalized: true });
+
+    // Force ensureHostDb() to call loadDefaultNameDatabase() and fail on first attempts
+    getLoadedMock.mockReturnValue(null);
+    let failDb = true;
+    loadDbMock.mockImplementation(async () => {
+      if (failDb) {
+        throw new Error("Network offline");
+      }
+      return actualDb;
+    });
+
+    const dispose = mountNamesisApp(root);
+    try {
+      // Start solo game (host + bots), submit a real guess, then finish round
+      root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")!.click();
+      root.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
+      vi.advanceTimersByTime(3100);
+
+      const guessInput = root.querySelector<HTMLInputElement>("#inp-guess")!;
+      guessInput.value = "עתליה";
+      guessInput.dispatchEvent(new Event("input", { bubbles: true }));
+      guessInput.form!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      await vi.advanceTimersByTimeAsync(100);
+
+      // Let the solo round timer expire while DB load rejects
+      await vi.advanceTimersByTimeAsync(31_000);
+
+      // Room must stay on InputView in finalizing with scoring-error banner (NOT results!)
+      expect(root.querySelector("#btn-next-round")).toBeNull();
+      const errorBanner = root.querySelector<HTMLElement>("#scoring-error-banner")!;
+      expect(errorBanner.hidden).toBe(false);
+      expect(errorBanner.textContent).toContain("שגיאה בטעינת מאגר השמות");
+
+      // Connectivity returns -> click retry -> transitions to real results with preserved guess scored
+      failDb = false;
+      root.querySelector<HTMLButtonElement>("#btn-retry-scoring")!.click();
+      await vi.advanceTimersByTimeAsync(100);
+
+      expect(root.querySelector("#btn-next-round")).not.toBeNull();
+      expect(root.textContent).toContain("עתליה");
+      expect(root.textContent).not.toContain("אף אחד לא קלע");
+    } finally {
+      dispose();
+      if (origGetLoaded) getLoadedMock.mockImplementation(origGetLoaded);
+      if (origLoadDb) loadDbMock.mockImplementation(origLoadDb);
+    }
+  });
+
+  it("shows inline retry banner when scoreRound throws and supports both retry and confirmed skip", async () => {
+    const scoreRoundMock = vi.mocked(scoreRound);
+    const originalImpl = scoreRoundMock.getMockImplementation();
+
+    // Case 1: scoreRound throws once, then succeeds on retry
+    let shouldThrow = true;
+    scoreRoundMock.mockImplementation(async (...args) => {
+      if (shouldThrow) {
+        throw new Error("Scoring boom");
+      }
+      return originalImpl ? originalImpl(...args) : [];
+    });
+
+    const dispose = mountNamesisApp(root);
+    try {
+      root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")!.click();
+      root.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
+      vi.advanceTimersByTime(3100);
+
+      const guessInput = root.querySelector<HTMLInputElement>("#inp-guess")!;
+      guessInput.value = "עתליה";
+      guessInput.dispatchEvent(new Event("input", { bubbles: true }));
+      guessInput.form!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      await vi.advanceTimersByTimeAsync(31_000);
+
+      const errorBanner = root.querySelector<HTMLElement>("#scoring-error-banner")!;
+      expect(errorBanner.hidden).toBe(false);
+      expect(errorBanner.textContent).toContain("שגיאה בחישוב תוצאות הסיבוב");
+      expect(root.querySelector("#btn-next-round")).toBeNull();
+
+      // Retry succeeds -> transitions to results
+      shouldThrow = false;
+      root.querySelector<HTMLButtonElement>("#btn-retry-scoring")!.click();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(root.querySelector("#btn-next-round")).not.toBeNull();
+      expect(root.textContent).toContain("עתליה");
+
+      // Complete reveal animation so #btn-next-round is unlocked
+      root.querySelector<HTMLButtonElement>("#btn-skip-reveal")?.click();
+
+      // Case 2: Next round fails persistently on timer expiry -> host skips with confirmation
+      shouldThrow = true;
+      root.querySelector<HTMLButtonElement>("#btn-next-round")!.click();
+      await vi.advanceTimersByTimeAsync(3100);
+      await vi.advanceTimersByTimeAsync(31_000);
+
+      expect(root.querySelector<HTMLElement>("#scoring-error-banner")?.hidden).toBe(false);
+      root.querySelector<HTMLButtonElement>("#btn-skip-round")!.click();
+      root.querySelector<HTMLButtonElement>("#btn-confirm-skip-round")!.click();
+      await vi.advanceTimersByTimeAsync(50);
+
+      // Advances cleanly to results with explicit skipped-round notice
+      expect(root.querySelector("#skipped-round-notice")).not.toBeNull();
+      expect(root.querySelector("#btn-next-round")).not.toBeNull();
+      expect(root.textContent).not.toContain("אף אחד לא קלע");
+    } finally {
+      dispose();
+      if (originalImpl) scoreRoundMock.mockImplementation(originalImpl);
+    }
+  });
+
+  it("safely re-enters finalizeRound when resuming a host session saved in finalizing", async () => {
+    const savedRoom = createRoomState("RES99", { hostPlays: true });
+    savedRoom.phase = "finalizing";
+    savedRoom.isFinalizingRound = false;
+    savedRoom.round = 1;
+    savedRoom.scoringError = {
+      kind: "db_load_failed",
+      message: "שגיאה בטעינת מאגר השמות",
+      occurredAt: Date.now(),
+    };
+    savedRoom.players["host_RES99"] = makePlayer({
+      id: "host_RES99",
+      nickname: "דני",
+      isHost: true,
+    });
+    savedRoom.players["bot_1"] = makePlayer({
+      id: "bot_1",
+      nickname: "יעל (בוט)",
+      isBot: true,
+    });
+    savedRoom.submittedPlayerIds = ["host_RES99", "bot_1"];
+    savedRoom.submissions[1] = {
+      host_RES99: {
+        playerId: "host_RES99",
+        rawName: "עתליה",
+        normalizedName: "עתליה",
+        submittedAt: 10,
+      },
+      bot_1: {
+        playerId: "bot_1",
+        rawName: "דוד",
+        normalizedName: "דוד",
+        submittedAt: 20,
+      },
+    };
+    saveHostSession({
+      roomCode: "RES99",
+      relayHostToken: "tok_res99",
+      hostNickname: "דני",
+      localPlayerId: "host_RES99",
+      room: savedRoom,
+      savedAt: Date.now(),
+    });
+
+    const dispose = mountNamesisApp(root);
+    root.querySelector<HTMLButtonElement>("#btn-resume-host-session")!.click();
+    await vi.advanceTimersByTimeAsync(100);
+
+    // Re-entered finalizeRound, scored preserved submissions, and transitioned to results
+    expect(root.querySelector("#btn-next-round")).not.toBeNull();
+    expect(root.textContent).toContain("עתליה");
+    expect(root.textContent).toContain("דוד");
+
     dispose();
   });
 });
