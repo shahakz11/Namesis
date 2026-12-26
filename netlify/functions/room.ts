@@ -32,7 +32,7 @@ const MAX_CAS_RETRIES = 5;
 const CAS_RETRY_MIN_JITTER_MS = 5;
 const CAS_RETRY_MAX_JITTER_MS = 20;
 const HOST_OPEN_RATE_LIMIT_WINDOW_MS = 10 * 60 * 1000; // 10 minutes
-const HOST_OPEN_RATE_LIMIT_MAX = 10;
+export const HOST_OPEN_RATE_LIMIT_MAX = 10;
 const DEFAULT_MAX_MEMORY_ROOMS = 250;
 const MAX_MEMORY_RATE_LIMIT_KEYS = 2000;
 const ROOM_KEY_PREFIX = "room:";
@@ -546,21 +546,18 @@ function extractClientIp(req: Request, context?: Context): string {
   );
 }
 
-async function loadActiveRateLimitTimestamps(
-  store: BlobStoreLike,
-  clientIp: string,
-  now: number,
-): Promise<number[]> {
-  const key = rateLimitKey(clientIp);
-  const raw = await store.get(key);
-  if (!raw) return [];
+type HostOpenRateLimitReservation =
+  | { status: "allowed" }
+  | { status: "rate_limited"; retryAfterSeconds: number }
+  | { status: "conflict" };
+
+function parseActiveRateLimitTimestamps(raw: string, now: number): number[] {
   try {
     const parsed = JSON.parse(raw) as Partial<RateLimitBucket>;
     if (!parsed || !Array.isArray(parsed.timestamps)) {
-      await store.delete(key);
       return [];
     }
-    const active = parsed.timestamps
+    return parsed.timestamps
       .filter(
         (ts): ts is number =>
           typeof ts === "number" &&
@@ -568,45 +565,48 @@ async function loadActiveRateLimitTimestamps(
           now - ts < HOST_OPEN_RATE_LIMIT_WINDOW_MS,
       )
       .sort((a, b) => a - b);
-    if (active.length === 0) {
-      await store.delete(key);
-    }
-    return active;
   } catch {
-    await store.delete(key);
     return [];
   }
 }
 
-async function checkHostOpenRateLimit(
+async function reserveHostOpenRateLimitSlot(
   store: BlobStoreLike,
   clientIp: string,
   now: number,
-): Promise<{ allowed: true } | { allowed: false; retryAfterSeconds: number }> {
-  const active = await loadActiveRateLimitTimestamps(store, clientIp, now);
-  if (active.length >= HOST_OPEN_RATE_LIMIT_MAX) {
-    const oldest = active[0] ?? now;
-    const retryAfterSeconds = Math.max(
-      1,
-      Math.ceil((oldest + HOST_OPEN_RATE_LIMIT_WINDOW_MS - now) / 1000),
-    );
-    return { allowed: false, retryAfterSeconds };
-  }
-  return { allowed: true };
-}
+): Promise<HostOpenRateLimitReservation> {
+  const key = rateLimitKey(clientIp);
+  for (let attempt = 0; attempt < MAX_CAS_RETRIES; attempt += 1) {
+    const existing = await store.getWithMetadata(key);
+    const active = existing ? parseActiveRateLimitTimestamps(existing.data, now) : [];
+    if (active.length >= HOST_OPEN_RATE_LIMIT_MAX) {
+      const oldest = active[0] ?? now;
+      const retryAfterSeconds = Math.max(
+        1,
+        Math.ceil((oldest + HOST_OPEN_RATE_LIMIT_WINDOW_MS - now) / 1000),
+      );
+      return { status: "rate_limited", retryAfterSeconds };
+    }
 
-async function recordHostOpenCreation(
-  store: BlobStoreLike,
-  clientIp: string,
-  now: number,
-): Promise<void> {
-  const active = await loadActiveRateLimitTimestamps(store, clientIp, now);
-  active.push(now);
-  const bounded =
-    active.length > HOST_OPEN_RATE_LIMIT_MAX
-      ? active.slice(active.length - HOST_OPEN_RATE_LIMIT_MAX)
-      : active;
-  await store.set(rateLimitKey(clientIp), JSON.stringify({ timestamps: bounded }));
+    const payload = JSON.stringify({ timestamps: [...active, now] });
+    const writeOptions: BlobSetOptions | undefined =
+      existing === null
+        ? { onlyIfNew: true }
+        : existing.etag !== undefined
+          ? { onlyIfMatch: existing.etag }
+          : undefined;
+    const writeResult = await store.set(key, payload, writeOptions);
+    if (writeResult.modified) {
+      return { status: "allowed" };
+    }
+    if (attempt < MAX_CAS_RETRIES - 1) {
+      const jitterMs =
+        CAS_RETRY_MIN_JITTER_MS +
+        Math.floor(Math.random() * (CAS_RETRY_MAX_JITTER_MS - CAS_RETRY_MIN_JITTER_MS + 1));
+      await sleep(jitterMs);
+    }
+  }
+  return { status: "conflict" };
 }
 
 function roomPrefix(code: string): string {
@@ -1070,8 +1070,12 @@ async function touchPresence(
   await store.set(key, JSON.stringify(entry));
 }
 
+const nativeSetTimeout = globalThis.setTimeout;
+
 function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+  return new Promise((resolve) => {
+    nativeSetTimeout(resolve, ms);
+  });
 }
 
 async function runWithCasRetry(
@@ -1160,6 +1164,9 @@ export default async function handler(req: Request, context?: Context): Promise<
         return jsonResponse({ ok: false, error: "INVALID_HOST_TOKEN" }, 400);
       }
 
+      const clientIp = extractClientIp(req, context);
+      let rateLimitSlotReserved = false;
+
       return runWithCasRetry(async () => {
         const existing = await loadRoomMetaWithEtag(store, code);
         if (existing) {
@@ -1181,15 +1188,23 @@ export default async function handler(req: Request, context?: Context): Promise<
         }
 
         const now = Date.now();
-        const clientIp = extractClientIp(req, context);
-        const rateLimit = await checkHostOpenRateLimit(store, clientIp, now);
-        if (!rateLimit.allowed) {
-          return {
-            committed: true,
-            response: jsonResponse({ ok: false, error: "RATE_LIMITED" }, 429, {
-              "Retry-After": String(rateLimit.retryAfterSeconds),
-            }),
-          };
+        if (!rateLimitSlotReserved) {
+          const reservation = await reserveHostOpenRateLimitSlot(store, clientIp, now);
+          if (reservation.status === "rate_limited") {
+            return {
+              committed: true,
+              response: jsonResponse({ ok: false, error: "RATE_LIMITED" }, 429, {
+                "Retry-After": String(reservation.retryAfterSeconds),
+              }),
+            };
+          }
+          if (reservation.status === "conflict") {
+            return {
+              committed: true,
+              response: jsonResponse({ ok: false, error: "WRITE_CONFLICT" }, 409),
+            };
+          }
+          rateLimitSlotReserved = true;
         }
 
         const freshMeta: RoomMeta = {
@@ -1230,7 +1245,6 @@ export default async function handler(req: Request, context?: Context): Promise<
           };
         }
 
-        await recordHostOpenCreation(store, clientIp, now);
         return { committed: true, response: jsonResponse({ ok: true }) };
       });
     }
