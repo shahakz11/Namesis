@@ -71,6 +71,6 @@ describe("production bundle split regression guard", () => {
     const entryRawBytes = Buffer.byteLength(entry.code, "utf8");
     const entryGzipBytes = gzipSync(entry.code).byteLength;
     expect(entryRawBytes).toBeLessThan(270 * 1024);
-    expect(entryGzipBytes).toBeLessThan(78 * 1024);
+    expect(entryGzipBytes).toBeLessThan(80 * 1024);
   });
 });

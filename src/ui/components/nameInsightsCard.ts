@@ -27,6 +27,7 @@ import {
   type NameInsights,
   type NameInsightsDecade,
 } from "../../data/nameInsights";
+import { announceAssertive, announcePolite } from "../announcer";
 import { el, formatNumber, icon } from "../dom";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -760,7 +761,6 @@ export function createNameInsightsCard(options: NameInsightsCardOptions): NameIn
       id,
       className:
         "insights-card glass-card-highlight rounded-3xl p-4 sm:p-5 space-y-4 overflow-hidden",
-      attrs: { "aria-live": "polite" },
     },
     headerRow,
     switcherRow,
@@ -838,7 +838,7 @@ export function createNameInsightsCard(options: NameInsightsCardOptions): NameIn
         "div",
         {
           className: "min-h-[420px]",
-          attrs: { role: "status", "aria-label": loadingLabel },
+          attrs: { "aria-label": loadingLabel },
           dataset: { insightsSkeleton: "true" },
         },
         el("span", {
@@ -885,7 +885,6 @@ export function createNameInsightsCard(options: NameInsightsCardOptions): NameIn
           {
             className:
               "relative z-10 w-full rounded-2xl bg-slate-950/92 border border-slate-700/60 shadow-[0_12px_32px_rgba(0,0,0,0.55)] p-5 flex flex-col items-center text-center",
-            attrs: { role: "alert" },
           },
           el(
             "div",
@@ -925,7 +924,6 @@ export function createNameInsightsCard(options: NameInsightsCardOptions): NameIn
           {
             className:
               "relative z-10 w-full rounded-2xl bg-slate-950/92 border border-slate-700/60 shadow-[0_12px_32px_rgba(0,0,0,0.55)] p-5 flex flex-col items-center text-center",
-            attrs: { role: "status" },
           },
           el(
             "div",
@@ -963,6 +961,7 @@ export function createNameInsightsCard(options: NameInsightsCardOptions): NameIn
     syncHeaderForCandidate(candidate);
     card.hidden = false;
     renderLoading(candidate);
+    announcePolite(`טוען נתוני למ״ס עבור ${candidate.name}...`);
 
     let insights: NameInsights | null = null;
     let loadFailed = false;
@@ -977,6 +976,7 @@ export function createNameInsightsCard(options: NameInsightsCardOptions): NameIn
     if (loadFailed) {
       card.hidden = false;
       renderError(idx, candidate.name);
+      announceAssertive(`לא הצלחנו לטעון את נתוני הלמ״ס עבור ${candidate.name}`);
       return;
     }
 
@@ -986,12 +986,15 @@ export function createNameInsightsCard(options: NameInsightsCardOptions): NameIn
         bodySlot.replaceChildren();
       } else {
         renderEmpty(candidate.name);
+        announcePolite(`אין נתוני למ״ס זמינים עבור ${candidate.name}`);
       }
       return;
     }
 
-    syncHeaderForCandidate(candidate, insights.name || candidate.name);
+    const displayName = insights.name || candidate.name;
+    syncHeaderForCandidate(candidate, displayName);
     bodySlot.replaceChildren(buildNameInsightsBody(insights));
+    announcePolite(`נטענו נתוני למ״ס עבור ${displayName}`);
   };
 
   const selectIndex = (idx: number): boolean => {

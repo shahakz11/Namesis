@@ -2,7 +2,7 @@
  * UI & Presentation module barrel exports.
  */
 
-export { mountNamesisApp } from "./app";
+export { type DocumentTitleOptions, formatDocumentTitle, mountNamesisApp } from "./app";
 export {
   createHostStatusBanner,
   type HostBannerAlertStatus,

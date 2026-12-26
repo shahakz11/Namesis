@@ -32,6 +32,7 @@ import {
   type Player,
   type RoomState,
 } from "@/types";
+import { announcePolite } from "../announcer";
 import { createPlayerAvatarBadge } from "../components/avatarBadge";
 import {
   el,
@@ -148,7 +149,8 @@ export function createInputScreen(
   let submitState: "idle" | "sending" | "locked" = hasSubmittedLocally ? "locked" : "idle";
   let pendingSubmitToken = 0;
   let sendTimeoutHandle: ReturnType<typeof setTimeout> | null = null;
-  let submittedGuessText = initialSubmission?.rawName || "";
+  let confirmedGuessText = initialSubmission?.rawName || "";
+  let pendingGuessText = "";
   let isEditingSubmitted = false;
   let currentPhase: RoomState["phase"] = initialRoom.phase;
   let latestRoom: RoomState = initialRoom;
@@ -274,6 +276,8 @@ export function createInputScreen(
   const guessCardSlot = el("div", { id: "guess-card-slot", className: "w-full" });
   let guessInput: HTMLInputElement | null = null;
   let submitBtn: HTMLButtonElement | null = null;
+  let cancelEditBtn: HTMLButtonElement | null = null;
+  let lockedGuessIndicatorText: HTMLElement | null = null;
   let editGuessBtn: HTMLButtonElement | null = null;
   let submittedCountHint: HTMLElement | null = null;
   let isRoomPaused = Boolean(initialRoom.isPaused);
@@ -284,7 +288,11 @@ export function createInputScreen(
       : initialRoom.settings.roundDurationSec * 1000;
   let lastElapsedMs = Math.max(0, initialTotalMs - initialRoom.roundRemainingMs);
   let prevPausedForSr = isRoomPaused;
+  let prevFinalizingForSr = isRoomFinalizing;
   let prevTotalDurationMs = initialTotalMs;
+  const initialActivePlayers = Object.values(initialRoom.players).filter((p) => !p.joinedMidRound);
+  const initialSubmittedSet = new Set(initialRoom.submittedPlayerIds);
+  let prevSubmittedCount = initialActivePlayers.filter((p) => initialSubmittedSet.has(p.id)).length;
 
   const canEditSubmitted = (): boolean =>
     currentPhase === "input" && !isRoomFinalizing && !isRoomPaused && latestRemainingMs > 0;
@@ -301,10 +309,16 @@ export function createInputScreen(
     if (submitBtn && submitBtn.disabled !== inputDisabled) {
       submitBtn.disabled = inputDisabled;
     }
+    const cancelDisabled = submitState === "sending" || isRoomFinalizing;
+    if (cancelEditBtn && cancelEditBtn.disabled !== cancelDisabled) {
+      cancelEditBtn.disabled = cancelDisabled;
+    }
   };
 
   const renderGuessForm = (initialValue = ""): void => {
     editGuessBtn = null;
+    cancelEditBtn = null;
+    lockedGuessIndicatorText = null;
     submittedCountHint = null;
     lastRenderedHintText = "";
 
@@ -342,6 +356,60 @@ export function createInputScreen(
     );
     submitBtn = localSubmitBtn;
 
+    const showEditControls = isEditingSubmitted && Boolean(confirmedGuessText);
+
+    const cancelEdit = (): void => {
+      if (submitState === "sending" || isRoomFinalizing || !confirmedGuessText) return;
+      renderLockedSubmissionCard(confirmedGuessText);
+    };
+
+    const localCancelEditBtn = showEditControls
+      ? el(
+          "button",
+          {
+            id: "btn-cancel-edit",
+            className:
+              "w-full min-h-[54px] rounded-2xl bg-slate-800/90 hover:bg-slate-700 disabled:opacity-45 disabled:pointer-events-none border border-slate-600/80 text-slate-200 font-bold text-base px-5 inline-flex items-center justify-center gap-2 transition",
+            attrs: { type: "button", disabled: submitState === "sending" || isRoomFinalizing },
+            on: { click: cancelEdit },
+          },
+          icon(X, "w-4 h-4 text-slate-400"),
+          el("span", { text: "ביטול עריכה" }),
+        )
+      : null;
+    cancelEditBtn = localCancelEditBtn;
+
+    const lockedGuessIndicator = showEditControls
+      ? (() => {
+          const textEl = el("span", { text: `הניחוש השמור כרגע: ${confirmedGuessText}` });
+          lockedGuessIndicatorText = textEl;
+          return el(
+            "div",
+            { className: "flex justify-center" },
+            el(
+              "div",
+              {
+                id: "locked-guess-indicator",
+                className:
+                  "inline-flex items-center gap-2 bg-emerald-500/10 border border-emerald-500/35 text-emerald-300 text-xs font-bold px-3.5 py-1.5 rounded-full",
+                attrs: { role: "status", "aria-live": "polite" },
+              },
+              icon(Lock, "w-3.5 h-3.5 shrink-0"),
+              textEl,
+            ),
+          );
+        })()
+      : null;
+
+    const actionRow = localCancelEditBtn
+      ? el(
+          "div",
+          { className: "grid grid-cols-1 sm:grid-cols-2 gap-3" },
+          localSubmitBtn,
+          localCancelEditBtn,
+        )
+      : localSubmitBtn;
+
     const setSendingVisualState = (sending: boolean): void => {
       if (sending) {
         localSubmitBtn.disabled = true;
@@ -353,6 +421,9 @@ export function createInputScreen(
         if (guessInput) {
           guessInput.disabled = true;
         }
+        if (cancelEditBtn) {
+          cancelEditBtn.disabled = true;
+        }
       } else {
         const locked = !canEditSubmitted();
         localSubmitBtn.disabled = locked;
@@ -363,6 +434,9 @@ export function createInputScreen(
         );
         if (guessInput) {
           guessInput.disabled = locked;
+        }
+        if (cancelEditBtn) {
+          cancelEditBtn.disabled = isRoomFinalizing;
         }
       }
     };
@@ -446,6 +520,7 @@ export function createInputScreen(
 
     const handleSendFailure = (msg: string): void => {
       clearSendTimeout();
+      pendingGuessText = "";
       if (submitState === "locked") return;
       submitState = "idle";
       setSendingVisualState(false);
@@ -458,6 +533,19 @@ export function createInputScreen(
         className: "glass-card rounded-3xl p-5 sm:p-6 space-y-3.5",
         attrs: { novalidate: true },
         on: {
+          keydown: (ev) => {
+            if (
+              ev.key === "Escape" &&
+              isEditingSubmitted &&
+              submitState !== "sending" &&
+              !isRoomFinalizing &&
+              confirmedGuessText
+            ) {
+              ev.preventDefault();
+              ev.stopPropagation();
+              cancelEdit();
+            }
+          },
           submit: (ev) => {
             ev.preventDefault();
             if (
@@ -480,7 +568,7 @@ export function createInputScreen(
 
             clearLiveFeedback();
             clearSubmitError();
-            submittedGuessText = raw;
+            pendingGuessText = raw;
 
             let submitOutcome: boolean | Promise<boolean> | void;
             try {
@@ -531,6 +619,7 @@ export function createInputScreen(
           },
         },
       },
+      lockedGuessIndicator,
       el("label", {
         className: "sr-only",
         text: "הקלידו שם פרטי בעברית",
@@ -538,7 +627,7 @@ export function createInputScreen(
       }),
       guessInput,
       feedbackSlot,
-      localSubmitBtn,
+      actionRow,
     );
 
     if (initialValue.trim()) {
@@ -557,11 +646,17 @@ export function createInputScreen(
         document.activeElement === document.body);
     clearSendTimeout();
     pendingSubmitToken += 1;
+    if (guessText) {
+      confirmedGuessText = guessText;
+    }
+    pendingGuessText = "";
     hasSubmittedLocally = true;
     submitState = "locked";
     isEditingSubmitted = false;
     guessInput = null;
     submitBtn = null;
+    cancelEditBtn = null;
+    lockedGuessIndicatorText = null;
     submittedCountHint = el("p", {
       className: "text-sm text-slate-300 font-medium",
       text: latestSubmittedCountHintText,
@@ -586,7 +681,7 @@ export function createInputScreen(
             if (!canEditSubmitted()) return;
             isEditingSubmitted = true;
             submitState = "idle";
-            renderGuessForm(submittedGuessText);
+            renderGuessForm(confirmedGuessText);
             if (guessInput && !guessInput.disabled) {
               guessInput.focus();
               const len = guessInput.value.length;
@@ -650,7 +745,7 @@ export function createInputScreen(
     );
   } else if (localCanPlay) {
     if (hasSubmittedLocally) {
-      renderLockedSubmissionCard(submittedGuessText);
+      renderLockedSubmissionCard(confirmedGuessText);
     } else {
       renderGuessForm();
     }
@@ -665,7 +760,6 @@ export function createInputScreen(
   const chipsGrid = el("div", {
     id: "submission-status-chips",
     className: "flex flex-wrap items-center justify-center gap-2",
-    attrs: { "aria-live": "polite" },
   });
 
   // Host Round Controls: Pause/Resume, +15s Extension, Early-Finish CTA & Inline Two-Tap Confirmation Strip
@@ -916,7 +1010,7 @@ export function createInputScreen(
       id: "paused-banner",
       className:
         "w-full rounded-2xl border border-amber-400/50 bg-amber-500/15 px-4 py-3 text-sm font-bold text-amber-100 flex items-center justify-center gap-2.5",
-      attrs: { role: "status", "aria-live": "polite", hidden: true },
+      attrs: { hidden: true },
     },
     icon(Pause, "w-4 h-4 text-amber-300 shrink-0"),
     el("span", {
@@ -928,13 +1022,6 @@ export function createInputScreen(
     }),
   );
 
-  // Screen-reader polite status region for pause/resume/+15s transitions
-  const roundControlSrStatus = el("div", {
-    id: "round-control-sr-status",
-    className: "sr-only",
-    attrs: { "aria-live": "polite", "aria-atomic": "true" },
-  });
-
   // Finalizing Banner (shown in-place when `phase === "finalizing"` and no active scoring error)
   const finalizingBanner = el(
     "div",
@@ -942,7 +1029,7 @@ export function createInputScreen(
       id: "finalizing-banner",
       className:
         "w-full rounded-2xl border border-amber-400/45 bg-amber-500/15 px-4 py-3 text-sm font-bold text-amber-200 flex items-center justify-center gap-2.5",
-      attrs: { role: "status", "aria-live": "polite", hidden: true },
+      attrs: { hidden: true },
     },
     icon(LoaderCircle, "w-4 h-4 animate-spin text-amber-300"),
     el("span", { text: "בודק שמות במאגר הלמ״ס ומחשב נקודות..." }),
@@ -1131,7 +1218,6 @@ export function createInputScreen(
     pausedBanner,
     finalizingBanner,
     scoringErrorBanner,
-    roundControlSrStatus,
     localCanPlay || localJoinedMidRound ? guessCardSlot : null,
     progressCard,
   );
@@ -1463,6 +1549,12 @@ export function createInputScreen(
     const currentSubmission = localPlayerId
       ? getOwnRecordValue(room.submissions[room.round], localPlayerId)
       : undefined;
+    if (currentSubmission?.rawName) {
+      confirmedGuessText = currentSubmission.rawName;
+      if (lockedGuessIndicatorText && isEditingSubmitted) {
+        lockedGuessIndicatorText.textContent = `הניחוש השמור כרגע: ${confirmedGuessText}`;
+      }
+    }
     if (
       localPlayerId &&
       !hasSubmittedLocally &&
@@ -1470,12 +1562,16 @@ export function createInputScreen(
       (submittedSet.has(localPlayerId) || Boolean(currentSubmission))
     ) {
       hasSubmittedLocally = true;
-      submittedGuessText = currentSubmission?.rawName || submittedGuessText || "נשלח";
-      renderLockedSubmissionCard(submittedGuessText);
+      const resolvedGuess =
+        currentSubmission?.rawName || pendingGuessText || confirmedGuessText || "נשלח";
+      renderLockedSubmissionCard(resolvedGuess);
     }
 
+    const submittedCount = activePlayers.filter((p) => submittedSet.has(p.id)).length;
     const displayPlayers = isSoloMode ? activePlayers.filter((p) => p.isBot) : activePlayers;
-    const displaySubmittedCount = displayPlayers.filter((p) => submittedSet.has(p.id)).length;
+    const displaySubmittedCount = isSoloMode
+      ? displayPlayers.filter((p) => submittedSet.has(p.id)).length
+      : submittedCount;
     const nextCounterText = isSoloMode
       ? `הוגשו ${displaySubmittedCount} מתוך ${displayPlayers.length} בוטים`
       : `הוגשו ${displaySubmittedCount} מתוך ${displayPlayers.length}`;
@@ -1574,11 +1670,26 @@ export function createInputScreen(
     }
     syncEarlyFinishCopy();
 
-    if (isPaused !== prevPausedForSr) {
+    if (isFinalizing && !prevFinalizingForSr) {
+      prevFinalizingForSr = true;
       prevPausedForSr = isPaused;
-      roundControlSrStatus.textContent = isPaused ? "הסיבוב הושהה" : "הסיבוב חודש";
-    } else if (effectiveTotalMs > prevTotalDurationMs) {
-      roundControlSrStatus.textContent = "נוספו 15 שניות לסיבוב";
+      prevSubmittedCount = submittedCount;
+      announcePolite("בודק שמות במאגר הלמ״ס ומחשב נקודות...");
+    } else {
+      prevFinalizingForSr = isFinalizing;
+      if (isPaused !== prevPausedForSr) {
+        prevPausedForSr = isPaused;
+        announcePolite(isPaused ? "הסיבוב הושהה" : "הסיבוב חודש");
+      } else if (effectiveTotalMs > prevTotalDurationMs) {
+        announcePolite("נוספו 15 שניות לסיבוב");
+      } else if (submittedCount !== prevSubmittedCount && activePlayers.length > 0) {
+        announcePolite(
+          submittedCount === activePlayers.length
+            ? `כל ${activePlayers.length} השחקנים הגישו`
+            : `הוגשו ${submittedCount} מתוך ${activePlayers.length} שחקנים`,
+        );
+      }
+      prevSubmittedCount = submittedCount;
     }
     prevTotalDurationMs = effectiveTotalMs;
   };

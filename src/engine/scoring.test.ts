@@ -515,7 +515,47 @@ describe("scoring", () => {
       expect(text).toContain("🥈 מקום 2: תומר (270 נק׳)");
       expect(text).toContain("🥉 מקום 3: דנה (150 נק׳)");
       expect(text).toContain('💎 השם הכי נדיר: "אחיתופל" (רק 9 בישראל — יעל)');
-      expect(text).toContain("https://namesis.app/?room=K7P2M");
+      expect(text).toContain("https://namesis.app/");
+      expect(text).not.toContain("?room=");
+    });
+
+    it("strips query params and hash fragments while preserving subpath deployments", () => {
+      const room = createRoomState("SUB12");
+      room.players = {
+        p1: makePlayer({ id: "p1", nickname: "יעל", score: 200 }),
+      };
+
+      const partyText = formatShareSummary(room, "https://example.com/namesis/?room=SUB12#podium");
+      expect(partyText.trim().split("\n").pop()).toBe("https://example.com/namesis");
+      expect(partyText).not.toContain("?room=");
+      expect(partyText).not.toContain("#podium");
+
+      const soloText = formatShareSummary(room, "https://example.com/namesis/?room=SUB12#top", {
+        soloMode: true,
+        soloPlayerId: "p1",
+      });
+      expect(soloText.trim().split("\n").pop()).toBe("https://example.com/namesis");
+      expect(soloText).not.toContain("?room=");
+      expect(soloText).not.toContain("#top");
+    });
+
+    it("falls back to https://namesis.app when shareUrl is empty, malformed, or non-http(s)", () => {
+      const room = createRoomState("FALL1");
+      room.players = {
+        p1: makePlayer({ id: "p1", nickname: "יעל", score: 100 }),
+      };
+
+      for (const badUrl of [
+        "",
+        "   ",
+        "not-a-url",
+        "file:///index.html",
+        "about:blank",
+        "javascript:alert(1)",
+      ]) {
+        const text = formatShareSummary(room, badUrl);
+        expect(text.trim().split("\n").pop()).toBe("https://namesis.app");
+      }
     });
 
     it("omits 3rd place in 2-player games and omits rarest line when no valid names exist", () => {

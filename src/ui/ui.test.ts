@@ -50,6 +50,7 @@ import {
   createPodiumScreen,
   createResultsScreen,
   createWinnerInsightsCard,
+  formatDocumentTitle,
   mountNamesisApp,
   openExitConfirmModal,
   openHowToPlayModal,
@@ -1414,6 +1415,7 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
       roomCode: "EXIT1",
       playerId: "p_saved_2",
       nickname: "דני",
+      reconnectToken: "b".repeat(64),
       savedAt: Date.now(),
     });
     window.history.replaceState({}, "", "/");
@@ -1953,7 +1955,7 @@ describe("Winner Name Insights Card", () => {
     expect(handle.element.hidden).toBe(false);
     expect(handle.element.textContent).toContain("מאחורי השם המנצח: עתליה");
 
-    const alertBox = handle.element.querySelector<HTMLElement>('[role="alert"]');
+    const alertBox = handle.element.querySelector<HTMLElement>('[data-insights-error="true"]');
     expect(alertBox).not.toBeNull();
     expect(alertBox?.textContent).toContain("לא הצלחנו לטעון את נתוני הלמ״ס");
     expect(alertBox?.textContent).toContain("אפשר לנסות שוב בלי לעזוב את המשחק");
@@ -1970,7 +1972,7 @@ describe("Winner Name Insights Card", () => {
     await Promise.resolve();
 
     expect(loader).toHaveBeenCalledTimes(2);
-    expect(handle.element.querySelector('[role="alert"]')).toBeNull();
+    expect(handle.element.querySelector('[data-insights-error="true"]')).toBeNull();
     expect(handle.element.querySelector('[data-insights-loaded="true"]')).not.toBeNull();
     expect(handle.element.textContent).toContain("885 אנשים בישראל");
 
@@ -2032,7 +2034,7 @@ describe("Winner Name Insights Card", () => {
     await Promise.resolve();
 
     expect(handle.element.hidden).toBe(false);
-    expect(handle.element.querySelector('[role="alert"]')).not.toBeNull();
+    expect(handle.element.querySelector('[data-insights-error="true"]')).not.toBeNull();
     expect(handle.element.querySelector("[data-insights-retry-btn]")).not.toBeNull();
 
     // Switch back to first winner -> loads cleanly on second attempt
@@ -2040,7 +2042,7 @@ describe("Winner Name Insights Card", () => {
     await Promise.resolve();
     await Promise.resolve();
 
-    expect(handle.element.querySelector('[role="alert"]')).toBeNull();
+    expect(handle.element.querySelector('[data-insights-error="true"]')).toBeNull();
     expect(handle.element.textContent).toContain("885 אנשים בישראל");
 
     handle.dispose();
@@ -5722,10 +5724,17 @@ describe("WCAG 2.2 AA & Hebrew ARIA Remediation", () => {
     const dispose = mountNamesisApp(root);
     const toastBanner = root.querySelector<HTMLElement>("#toast-banner")!;
     expect(toastBanner.getAttribute("popover")).toBe("manual");
-    expect(toastBanner.getAttribute("role")).toBe("status");
-    expect(toastBanner.getAttribute("aria-live")).toBe("polite");
-    expect(toastBanner.getAttribute("aria-atomic")).toBe("true");
+    expect(toastBanner.getAttribute("role")).toBeNull();
+    expect(toastBanner.getAttribute("aria-live")).toBeNull();
+    expect(toastBanner.getAttribute("aria-atomic")).toBeNull();
     expect(toastBanner.classList.contains("namesis-toast-popover")).toBe(true);
+
+    const rootAnnouncer = root.querySelector<HTMLElement>('[data-namesis-announcer-scope="root"]')!;
+    expect(rootAnnouncer).not.toBeNull();
+    const getPoliteText = (scope: ParentNode): string =>
+      Array.from(scope.querySelectorAll<HTMLElement>('[data-namesis-live-region="polite"]'))
+        .map((node) => node.textContent ?? "")
+        .join("");
 
     const callOrder: string[] = [];
     const showPopoverSpy = vi.fn(() => {
@@ -5751,6 +5760,8 @@ describe("WCAG 2.2 AA & Hebrew ARIA Remediation", () => {
     expect(hidePopoverSpy).not.toHaveBeenCalled();
     expect(toastBanner.classList.contains("opacity-100")).toBe(true);
     expect(toastBanner.textContent).toContain("הצלילים הושתקו");
+    expect(getPoliteText(rootAnnouncer)).toContain("הצלילים הושתקו");
+    expect(rootAnnouncer.closest("[inert], [hidden]")).toBeNull();
     expect(document.activeElement).toBe(muteBtn);
 
     // Create room and open #modal-room-invite while toast is still open
@@ -5759,6 +5770,10 @@ describe("WCAG 2.2 AA & Hebrew ARIA Remediation", () => {
     inviteTrigger.click();
     const dialog = root.querySelector<HTMLDialogElement>("#modal-room-invite")!;
     expect(dialog).not.toBeNull();
+    const dialogAnnouncer = dialog.querySelector<HTMLElement>(
+      '[data-namesis-announcer-scope="dialog"]',
+    )!;
+    expect(dialogAnnouncer).not.toBeNull();
 
     const modalCopyCodeBtn = dialog.querySelector<HTMLButtonElement>("#btn-modal-copy-code")!;
     modalCopyCodeBtn.focus();
@@ -5769,6 +5784,8 @@ describe("WCAG 2.2 AA & Hebrew ARIA Remediation", () => {
     // Must re-invoke hidePopover() then showPopover() so toast enters Top Layer above the dialog
     expect(callOrder).toEqual(["show", "hide", "show"]);
     expect(toastBanner.textContent).toContain("קוד החדר הועתק!");
+    expect(getPoliteText(dialogAnnouncer)).toContain("קוד החדר הועתק!");
+    expect(dialogAnnouncer.closest("[inert], [hidden]")).toBeNull();
     expect(document.activeElement).toBe(modalCopyCodeBtn);
 
     // Escape still closes the modal dialog cleanly while toast is open
@@ -11540,6 +11557,978 @@ describe("Solo Input Screen: Simplified Progress Card & Personal Time Controls",
 
     dispose();
   });
+
+  it("announces reconnect progress politely and offline/room-closed transitions assertively inside #overlay-host-reconnecting without duplicating initial open", () => {
+    const dispose = mountNamesisApp(root);
+    const modalRoot = root.querySelector<HTMLElement>("#modal-root")!;
+
+    const overlay = createHostReconnectingOverlay(modalRoot, {
+      onReturnHome: vi.fn(),
+      onRetry: vi.fn(),
+      initialState: { status: "reconnecting", attempt: 1, maxAttempts: 5 },
+    });
+
+    const dialog = root.querySelector<HTMLDialogElement>("#overlay-host-reconnecting")!;
+    const dialogAnnouncer = dialog.querySelector<HTMLElement>(
+      '[data-namesis-announcer-scope="dialog"]',
+    )!;
+    expect(dialogAnnouncer).not.toBeNull();
+
+    const getRegionText = (politeness: "polite" | "assertive"): string =>
+      Array.from(
+        dialogAnnouncer.querySelectorAll<HTMLElement>(`[data-namesis-live-region="${politeness}"]`),
+      )
+        .map((n) => n.textContent ?? "")
+        .join("");
+
+    // Initial open relies on alertdialog semantics and must not duplicate into the live region
+    expect(getRegionText("polite")).toBe("");
+    expect(getRegionText("assertive")).toBe("");
+
+    // Retry attempt update announces politely
+    overlay.update({ status: "reconnecting", attempt: 2, maxAttempts: 5 });
+    expect(getRegionText("polite")).toContain("ניסיון 2 מתוך 5");
+    expect(getRegionText("assertive")).toBe("");
+
+    // Offline transition announces assertively
+    overlay.update({ status: "offline" });
+    expect(getRegionText("assertive")).toContain("החיבור למארח אבד");
+
+    // Room-closed transition announces assertively
+    overlay.update({ status: "offline", reason: "room_closed" });
+    expect(getRegionText("assertive")).toContain("החדר נסגר");
+
+    overlay.close();
+    dispose();
+  });
+
+  it("routes input finalizing, pause/resume/+15s, and concise submission deltas through the shared announcer without hidden or bulk-list live regions", () => {
+    const dispose = mountNamesisApp(root);
+    const rootAnnouncer = root.querySelector<HTMLElement>('[data-namesis-announcer-scope="root"]')!;
+    const getPoliteText = (): string =>
+      Array.from(rootAnnouncer.querySelectorAll<HTMLElement>('[data-namesis-live-region="polite"]'))
+        .map((n) => n.textContent ?? "")
+        .join("");
+
+    const room = createRoomState("INP42", { hostPlays: true, roundDurationSec: 30 });
+    room.phase = "input";
+    room.round = 1;
+    room.roundTotalDurationMs = 30_000;
+    room.roundRemainingMs = 25_000;
+    room.players["p1"] = makePlayer({ id: "p1", nickname: "נועה", isHost: true });
+    room.players["p2"] = makePlayer({ id: "p2", nickname: "אדם" });
+
+    const inputView = createInputScreen(room, "host", "p1", {
+      onSubmitGuess: vi.fn(),
+      onFinishRoundEarly: vi.fn(),
+      onKickPlayer: vi.fn(),
+      onTogglePause: vi.fn(),
+      onExtendTimer: vi.fn(),
+    });
+    root.querySelector("#main-content")!.replaceChildren(inputView.element);
+
+    // Retired #round-control-sr-status and removed aria-live from hidden banners & bulk chips container
+    expect(inputView.element.querySelector("#round-control-sr-status")).toBeNull();
+    expect(inputView.element.querySelector("#paused-banner")?.getAttribute("aria-live")).toBeNull();
+    expect(
+      inputView.element.querySelector("#finalizing-banner")?.getAttribute("aria-live"),
+    ).toBeNull();
+    expect(
+      inputView.element.querySelector("#submission-status-chips")?.getAttribute("aria-live"),
+    ).toBeNull();
+
+    // Concise submission delta (does not re-read full player roster)
+    room.submittedPlayerIds = ["p2"];
+    inputView.patchRoom(room);
+    expect(getPoliteText()).toBe("הוגשו 1 מתוך 2 שחקנים");
+
+    // Pause and resume
+    room.isPaused = true;
+    inputView.patchRoom(room);
+    expect(getPoliteText()).toBe("הסיבוב הושהה");
+
+    room.isPaused = false;
+    inputView.patchRoom(room);
+    expect(getPoliteText()).toBe("הסיבוב חודש");
+
+    // +15s timer extension
+    room.roundTotalDurationMs = 45_000;
+    inputView.patchRoom(room);
+    expect(getPoliteText()).toBe("נוספו 15 שניות לסיבוב");
+
+    // Finalizing transition announces once
+    room.phase = "finalizing";
+    room.isFinalizingRound = true;
+    inputView.patchRoom(room);
+    expect(getPoliteText()).toBe("בודק שמות במאגר הלמ״ס ומחשב נקודות...");
+
+    inputView.dispose();
+    dispose();
+  });
+
+  it("announces #winner-insights-card loading, loaded, empty, and error states via shared announcer without nested live regions", async () => {
+    const dispose = mountNamesisApp(root);
+    const rootAnnouncer = root.querySelector<HTMLElement>('[data-namesis-announcer-scope="root"]')!;
+    const getRegionText = (politeness: "polite" | "assertive"): string =>
+      Array.from(
+        rootAnnouncer.querySelectorAll<HTMLElement>(`[data-namesis-live-region="${politeness}"]`),
+      )
+        .map((n) => n.textContent ?? "")
+        .join("");
+
+    let resolveFirst!: (val: NameInsights | null) => void;
+    let resolveSecond!: (val: NameInsights | null) => void;
+    let rejectThird!: (err: Error) => void;
+
+    const loader = vi.fn((name: string) => {
+      if (name === "תמר") {
+        return new Promise<NameInsights | null>((res) => {
+          resolveFirst = res;
+        });
+      }
+      if (name === "זוהר") {
+        return new Promise<NameInsights | null>((res) => {
+          resolveSecond = res;
+        });
+      }
+      return new Promise<NameInsights | null>((_res, rej) => {
+        rejectThird = rej;
+      });
+    });
+
+    const card = createWinnerInsightsCard({
+      winners: [
+        { name: "תמר", playerNames: ["נועה"] },
+        { name: "זוהר", playerNames: ["אדם"] },
+        { name: "ירדן", playerNames: ["דנה"] },
+      ],
+      loader,
+    });
+    root.querySelector("#main-content")!.replaceChildren(card.element);
+
+    // No aria-live on the interactive section and no nested role="status"/role="alert"
+    expect(card.element.getAttribute("aria-live")).toBeNull();
+    expect(card.element.querySelector('[role="status"], [role="alert"], [aria-live]')).toBeNull();
+    expect(getRegionText("polite")).toContain("טוען נתוני למ״ס עבור תמר");
+
+    resolveFirst({
+      name: "תמר",
+      total: 1200,
+      gender: { male: 10, female: 1190 },
+      sectors: { jewish: 1200, muslim: 0, christian: 0, druze: 0 },
+      peakYear: 2018,
+      peakYearCount: 80,
+      decades: [],
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(getRegionText("polite")).toContain("נטענו נתוני למ״ס עבור תמר");
+
+    // Switch to empty candidate
+    const buttons = Array.from(card.element.querySelectorAll<HTMLButtonElement>("button"));
+    buttons[1]!.click();
+    expect(getRegionText("polite")).toContain("טוען נתוני למ״ס עבור זוהר");
+    resolveSecond(null);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(card.element.querySelector('[role="status"], [role="alert"], [aria-live]')).toBeNull();
+    expect(getRegionText("polite")).toContain("אין נתוני למ״ס זמינים עבור זוהר");
+
+    // Switch to error candidate -> assertive alert
+    buttons[2]!.click();
+    rejectThird(new Error("network failure"));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(card.element.querySelector('[role="status"], [role="alert"], [aria-live]')).toBeNull();
+    expect(getRegionText("assertive")).toContain("לא הצלחנו לטעון את נתוני הלמ״ס עבור ירדן");
+
+    card.dispose();
+    dispose();
+  });
+
+  it("removes aria-live from lobby #player-list and announces concise membership deltas on join and leave", () => {
+    const dispose = mountNamesisApp(root);
+    const rootAnnouncer = root.querySelector<HTMLElement>('[data-namesis-announcer-scope="root"]')!;
+    const getPoliteText = (): string =>
+      Array.from(rootAnnouncer.querySelectorAll<HTMLElement>('[data-namesis-live-region="polite"]'))
+        .map((n) => n.textContent ?? "")
+        .join("");
+
+    const room = createRoomState("LOB42", { hostPlays: true });
+    room.players["p1"] = makePlayer({ id: "p1", nickname: "יעל", isHost: true });
+
+    const lobby = createLobbyScreen(room, "host", "p1", "ready", "https://namesis.app", "יעל", {
+      onUpdateSettings: vi.fn(),
+      onToggleHostPlays: vi.fn(),
+      onHostNicknameChange: vi.fn(),
+      onUpdateAvatar: vi.fn(),
+      onAddBot: vi.fn(),
+      onKickPlayer: vi.fn(),
+      onStartGame: vi.fn(),
+      onNotify: vi.fn(),
+    });
+    root.querySelector("#main-content")!.replaceChildren(lobby.element);
+
+    const playerList = lobby.element.querySelector("#player-list")!;
+    expect(playerList.getAttribute("aria-live")).toBeNull();
+    expect(getPoliteText()).toBe("");
+
+    // Player joins
+    room.players["p2"] = makePlayer({ id: "p2", nickname: "אורי" });
+    lobby.patch(room, "ready");
+    expect(getPoliteText()).toBe("אורי הצטרף/ה לחדר (2 שחקנים)");
+
+    // Player leaves
+    delete room.players["p2"];
+    lobby.patch(room, "ready");
+    expect(getPoliteText()).toBe("אורי עזב/ה את החדר (1 שחקנים)");
+
+    lobby.dispose();
+    dispose();
+  });
+});
+
+describe("Deferred session and URL persistence until JOIN_ACK", () => {
+  let root: HTMLElement;
+
+  beforeEach(() => {
+    root = document.createElement("div");
+    document.body.replaceChildren(root);
+    localStorage.clear();
+    sessionStorage.clear();
+    window.history.replaceState({}, "", "/");
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    localStorage.clear();
+    sessionStorage.clear();
+    window.history.replaceState({}, "", "/");
+  });
+
+  const makeMockClientTransport = () => ({
+    get status() {
+      return "connecting" as const;
+    },
+    get isLocalTab() {
+      return false;
+    },
+    get reconnectState() {
+      return { state: "idle" as const, attempt: 0, maxAttempts: 3, reason: null };
+    },
+    connect: vi.fn(),
+    reconnect: vi.fn(() => true),
+    submitGuess: vi.fn(() => Promise.resolve(true)),
+    leave: vi.fn(),
+    dispose: vi.fn(),
+  });
+
+  it("defers player session and URL persistence until JOIN_ACK accepted, keeping localStorage and URL clean on timeout", () => {
+    vi.useFakeTimers();
+    const clientMock = vi.mocked(createClientTransport);
+    clientMock.mockClear();
+    clientMock.mockImplementationOnce(() => makeMockClientTransport());
+
+    const dispose = mountNamesisApp(root);
+
+    const codeInput = root.querySelector<HTMLInputElement>("#inp-room")!;
+    const nickInput = root.querySelector<HTMLInputElement>("#inp-nick")!;
+    const joinForm = codeInput.closest("form")!;
+    codeInput.value = "NOPE1";
+    nickInput.value = "דני";
+    joinForm.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+
+    // Before JOIN_ACK, neither session nor ?room= URL is persisted
+    expect(clientMock).toHaveBeenCalledTimes(1);
+    expect(loadPlayerSession()).toBeNull();
+    expect(window.location.search).toBe("");
+
+    // After JOIN_TIMEOUT_MS (18,000 ms), error is shown and storage/URL remain untouched
+    vi.advanceTimersByTime(18_000);
+    expect(loadPlayerSession()).toBeNull();
+    expect(window.location.search).toBe("");
+    const errorBanner = root.querySelector<HTMLElement>("#home-error-banner");
+    expect(errorBanner?.hidden).toBe(false);
+    expect(errorBanner?.textContent).toContain("לא הצלחנו להתחבר לחדר");
+    dispose();
+
+    // Reloading on `/` neither auto-rejoins nor shows a phantom #resume-session-banner
+    clientMock.mockClear();
+    const disposeReload = mountNamesisApp(root);
+    expect(clientMock).not.toHaveBeenCalled();
+    expect(root.querySelector("#resume-session-banner")).toBeNull();
+    disposeReload();
+  });
+
+  it("preserves an existing active SavedPlayerSession and URL when a new join fails via transport error or host rejection", () => {
+    const clientMock = vi.mocked(createClientTransport);
+    clientMock.mockClear();
+
+    const activeToken = "b".repeat(64);
+    const savedAt = Date.now();
+    savePlayerSession({
+      roomCode: "LIVE1",
+      playerId: "p_live_1",
+      nickname: "נועה",
+      reconnectToken: activeToken,
+      savedAt,
+    });
+
+    type ClientCbs = Parameters<typeof createClientTransport>[0];
+    let capturedCbs: ClientCbs | null = null;
+    const captureOnce = () => {
+      clientMock.mockImplementationOnce((cbs) => {
+        capturedCbs = cbs;
+        return makeMockClientTransport();
+      });
+    };
+
+    const dispose = mountNamesisApp(root);
+    expect(root.querySelector("#resume-session-banner")).not.toBeNull();
+
+    const codeInput = root.querySelector<HTMLInputElement>("#inp-room")!;
+    const nickInput = root.querySelector<HTMLInputElement>("#inp-nick")!;
+    const joinForm = codeInput.closest("form")!;
+
+    // 1. Mistype another room code and fail via transport onError
+    captureOnce();
+    codeInput.value = "TYPO1";
+    nickInput.value = "נועה";
+    joinForm.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+
+    expect(loadPlayerSession()?.roomCode).toBe("LIVE1");
+    expect(loadPlayerSession()?.reconnectToken).toBe(activeToken);
+    expect(window.location.search).toBe("");
+
+    capturedCbs!.onError("PEER_UNAVAILABLE", "החדר לא זמין");
+    expect(loadPlayerSession()?.roomCode).toBe("LIVE1");
+    expect(loadPlayerSession()?.playerId).toBe("p_live_1");
+    expect(loadPlayerSession()?.reconnectToken).toBe(activeToken);
+    expect(window.location.search).toBe("");
+    expect(root.querySelector("#resume-session-banner")).not.toBeNull();
+
+    // 2. Mistype another room code and fail via host JOIN_ACK rejection
+    captureOnce();
+    codeInput.value = "TYPO2";
+    joinForm.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    capturedCbs!.onJoinAck({
+      type: "JOIN_ACK",
+      accepted: false,
+      playerId: "p_temp",
+      reason: "החדר מלא",
+    });
+
+    expect(loadPlayerSession()?.roomCode).toBe("LIVE1");
+    expect(loadPlayerSession()?.playerId).toBe("p_live_1");
+    expect(loadPlayerSession()?.reconnectToken).toBe(activeToken);
+    expect(window.location.search).toBe("");
+    expect(root.querySelector("#resume-session-banner")).not.toBeNull();
+
+    dispose();
+  });
+
+  it("clears stale session, URL, deep-link state, and #resume-session-banner on rejected rejoin and does not auto-rejoin without a valid reconnectToken", () => {
+    const clientMock = vi.mocked(createClientTransport);
+    clientMock.mockClear();
+
+    type ClientCbs = Parameters<typeof createClientTransport>[0];
+    let capturedCbs: ClientCbs | null = null;
+    const captureOnce = () => {
+      clientMock.mockImplementationOnce((cbs) => {
+        capturedCbs = cbs;
+        return makeMockClientTransport();
+      });
+    };
+
+    // 1. Rejected rejoin from #resume-session-banner clears storage and hides the banner immediately
+    const expiredToken = "c".repeat(64);
+    savePlayerSession({
+      roomCode: "OLD01",
+      playerId: "p_old_1",
+      nickname: "איתמר",
+      reconnectToken: expiredToken,
+      savedAt: Date.now(),
+    });
+    const dispose1 = mountNamesisApp(root);
+    const resumeBtn = root.querySelector<HTMLButtonElement>("#btn-resume-session")!;
+    expect(resumeBtn).not.toBeNull();
+    captureOnce();
+    resumeBtn.focus();
+    resumeBtn.click();
+
+    capturedCbs!.onJoinAck({
+      type: "JOIN_ACK",
+      accepted: false,
+      playerId: "p_old_1",
+      reason: "החדר כבר נסגר",
+    });
+
+    expect(loadPlayerSession()).toBeNull();
+    expect(window.location.search).toBe("");
+    expect(root.querySelector("#resume-session-banner")).toBeNull();
+    expect(root.querySelector<HTMLElement>("#home-error-banner")?.textContent).toContain(
+      "החדר כבר נסגר",
+    );
+    dispose1();
+
+    // 2. Rejected auto-rejoin from ?room=OLD02 clears storage, URL, and stale deep-link UI
+    savePlayerSession({
+      roomCode: "OLD02",
+      playerId: "p_old_2",
+      nickname: "שירה",
+      reconnectToken: expiredToken,
+      savedAt: Date.now(),
+    });
+    window.history.replaceState({}, "", "/?room=OLD02");
+
+    captureOnce();
+    const dispose2 = mountNamesisApp(root);
+    expect(clientMock).toHaveBeenCalledTimes(2);
+    capturedCbs!.onJoinAck({
+      type: "JOIN_ACK",
+      accepted: false,
+      playerId: "p_old_2",
+      reason: "פג תוקף החיבור לחדר",
+    });
+
+    expect(loadPlayerSession()).toBeNull();
+    expect(window.location.search).toBe("");
+    expect(root.querySelector<HTMLInputElement>("#inp-room")?.closest(".hidden")).toBeNull();
+    dispose2();
+
+    // Reloading after rejected auto-rejoin opens Home cleanly without retrying
+    clientMock.mockClear();
+    const disposeAfterReject = mountNamesisApp(root);
+    expect(clientMock).not.toHaveBeenCalled();
+    expect(root.querySelector("#resume-session-banner")).toBeNull();
+    disposeAfterReject();
+
+    // 3. Unconfirmed saved session without reconnectToken must NOT trigger auto-rejoin on mount
+    savePlayerSession({
+      roomCode: "UNCF1",
+      playerId: "p_uncf_1",
+      nickname: "תמר",
+      savedAt: Date.now(),
+    });
+    window.history.replaceState({}, "", "/?room=UNCF1");
+
+    const dispose3 = mountNamesisApp(root);
+    expect(clientMock).not.toHaveBeenCalled();
+    dispose3();
+
+    // 4. Successful JOIN_ACK persists confirmed session + ?room=CODE and auto-rejoins on reload
+    clearPlayerSession();
+    window.history.replaceState({}, "", "/");
+    const confirmedToken = "d".repeat(64);
+
+    const dispose4 = mountNamesisApp(root);
+    const codeInput = root.querySelector<HTMLInputElement>("#inp-room")!;
+    const nickInput = root.querySelector<HTMLInputElement>("#inp-nick")!;
+    const joinForm = codeInput.closest("form")!;
+    captureOnce();
+    codeInput.value = "GOOD1";
+    nickInput.value = "אור";
+    joinForm.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+
+    expect(loadPlayerSession()).toBeNull();
+    expect(window.location.search).toBe("");
+
+    const lobbyRoom = createRoomState("GOOD1", { hostPlays: false });
+    lobbyRoom.players["p_good_1"] = makePlayer({ id: "p_good_1", nickname: "אור 2" });
+    capturedCbs!.onJoinAck({
+      type: "JOIN_ACK",
+      accepted: true,
+      playerId: "p_good_1",
+      assignedNickname: "אור 2",
+      reconnectToken: confirmedToken,
+      room: lobbyRoom,
+    });
+
+    const persisted = loadPlayerSession();
+    expect(persisted?.roomCode).toBe("GOOD1");
+    expect(persisted?.playerId).toBe("p_good_1");
+    expect(persisted?.nickname).toBe("אור 2");
+    expect(persisted?.reconnectToken).toBe(confirmedToken);
+    expect(window.location.search).toBe("?room=GOOD1");
+    dispose4();
+
+    // Refreshing the tab auto-rejoins using the confirmed reconnectToken
+    clientMock.mockClear();
+    captureOnce();
+    const dispose5 = mountNamesisApp(root);
+    expect(clientMock).toHaveBeenCalledTimes(1);
+    const transportInstance = clientMock.mock.results[0]?.value as {
+      connect: ReturnType<typeof vi.fn>;
+    };
+    expect(transportInstance.connect).toHaveBeenCalledWith(
+      "GOOD1",
+      "p_good_1",
+      "אור 2",
+      true,
+      confirmedToken,
+      expect.objectContaining({
+        emoji: expect.any(String),
+        color: expect.any(String),
+      }),
+    );
+
+    dispose5();
+  });
+});
+
+describe("Cancel edit action & confirmed guess state", () => {
+  let root: HTMLElement;
+
+  beforeEach(() => {
+    window.history.replaceState({}, "", "/");
+    localStorage.clear();
+    sessionStorage.clear();
+    soundPlaySpy.mockClear();
+    root = document.createElement("div");
+    document.body.appendChild(root);
+  });
+
+  afterEach(() => {
+    root.remove();
+    vi.useRealTimers();
+    window.history.replaceState({}, "", "/");
+    localStorage.clear();
+    sessionStorage.clear();
+  });
+
+  it("shows locked-guess indicator and cancels edit back to the locked card via #btn-cancel-edit and Escape", () => {
+    const onSubmitGuess = vi.fn(() => true);
+    const room = createRoomState("CNCL1", { hostPlays: true, roundDurationSec: 30 });
+    room.phase = "input";
+    room.roundRemainingMs = 25000;
+    room.players["p1"] = makePlayer({ id: "p1", nickname: "אני", isHost: true });
+    room.players["p2"] = makePlayer({ id: "p2", nickname: "יעל" });
+
+    const inputView = createInputScreen(room, "host", "p1", {
+      onSubmitGuess,
+      onFinishRoundEarly: vi.fn(),
+      onKickPlayer: vi.fn(),
+    });
+    root.appendChild(inputView.element);
+
+    // Initial first-time submission form has no cancel button or locked-guess indicator
+    expect(root.querySelector("#btn-cancel-edit")).toBeNull();
+    expect(root.querySelector("#locked-guess-indicator")).toBeNull();
+
+    const firstInput = root.querySelector<HTMLInputElement>("#inp-guess")!;
+    firstInput.value = "דוד";
+    firstInput
+      .closest("form")!
+      .dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
+    expect(onSubmitGuess).toHaveBeenCalledTimes(1);
+
+    // Open edit mode -> locked-guess indicator and #btn-cancel-edit appear
+    root.querySelector<HTMLButtonElement>("#btn-edit-guess")!.click();
+    const editInput = root.querySelector<HTMLInputElement>("#inp-guess")!;
+    const lockedIndicator = root.querySelector<HTMLElement>("#locked-guess-indicator");
+    const cancelBtn = root.querySelector<HTMLButtonElement>("#btn-cancel-edit");
+
+    expect(lockedIndicator?.textContent).toContain("הניחוש השמור כרגע: דוד");
+    expect(cancelBtn).not.toBeNull();
+    expect(cancelBtn?.disabled).toBe(false);
+
+    // Type an unsubmitted draft, then click #btn-cancel-edit -> returns to locked card with "דוד"
+    editInput.value = "עתליה";
+    editInput.dispatchEvent(new Event("input", { bubbles: true }));
+    cancelBtn!.click();
+
+    expect(onSubmitGuess).toHaveBeenCalledTimes(1);
+    expect(root.querySelector("#inp-guess")).toBeNull();
+    expect(root.textContent).toContain("דוד");
+    expect(root.textContent).not.toContain("עתליה");
+
+    // Reopen edit mode -> Escape returns to locked card with "דוד"
+    root.querySelector<HTMLButtonElement>("#btn-edit-guess")!.click();
+    const editInput2 = root.querySelector<HTMLInputElement>("#inp-guess")!;
+    editInput2.value = "נועם";
+    editInput2.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+    );
+
+    expect(onSubmitGuess).toHaveBeenCalledTimes(1);
+    expect(root.querySelector("#inp-guess")).toBeNull();
+    expect(root.textContent).toContain("דוד");
+    expect(root.textContent).not.toContain("נועם");
+  });
+
+  it("preserves confirmedGuessText after failed and timed-out remote edit deliveries", async () => {
+    vi.useFakeTimers();
+
+    let resolveFail!: (ok: boolean) => void;
+    const onSubmitGuess = vi
+      .fn<(guess: string) => Promise<boolean>>()
+      .mockResolvedValueOnce(true)
+      .mockImplementationOnce(
+        () =>
+          new Promise<boolean>((resolve) => {
+            resolveFail = resolve;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise<boolean>(() => {
+            // Never resolves -> triggers send timeout
+          }),
+      );
+
+    const room = createRoomState("CNCL2", { hostPlays: false, roundDurationSec: 30 });
+    room.phase = "input";
+    room.round = 1;
+    room.roundRemainingMs = 25000;
+    room.players["p_guest"] = makePlayer({ id: "p_guest", nickname: "יעל" });
+
+    const inputView = createInputScreen(room, "player", "p_guest", {
+      onSubmitGuess,
+      onFinishRoundEarly: vi.fn(),
+      onKickPlayer: vi.fn(),
+    });
+    root.appendChild(inputView.element);
+
+    // 1. Initial confirmed submission: "דוד"
+    const initialInput = root.querySelector<HTMLInputElement>("#inp-guess")!;
+    initialInput.value = "דוד";
+    initialInput
+      .closest("form")!
+      .dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(root.querySelector("#inp-guess")).toBeNull();
+    expect(root.textContent).toContain("דוד");
+
+    // 2. Open edit mode, submit "עתליה", delivery fails -> confirmed guess remains "דוד"
+    root.querySelector<HTMLButtonElement>("#btn-edit-guess")!.click();
+    const editInput = root.querySelector<HTMLInputElement>("#inp-guess")!;
+    const cancelBtn = root.querySelector<HTMLButtonElement>("#btn-cancel-edit")!;
+    const form = editInput.closest("form")!;
+
+    editInput.value = "עתליה";
+    form.dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
+
+    // While sending, cancel button is disabled
+    expect(cancelBtn.disabled).toBe(true);
+
+    resolveFail(false);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(cancelBtn.disabled).toBe(false);
+    expect(root.querySelector("#locked-guess-indicator")?.textContent).toContain("דוד");
+    expect(root.querySelector<HTMLElement>("#submit-error-msg")?.hidden).toBe(false);
+
+    // 3. Submit "נועם", delivery times out -> confirmed guess still remains "דוד"
+    editInput.value = "נועם";
+    form.dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
+    expect(cancelBtn.disabled).toBe(true);
+
+    await vi.advanceTimersByTimeAsync(8_100);
+    expect(cancelBtn.disabled).toBe(false);
+    expect(root.querySelector("#locked-guess-indicator")?.textContent).toContain("דוד");
+    expect(root.querySelector<HTMLElement>("#submit-error-msg")?.hidden).toBe(false);
+
+    // 4. Cancel edit -> restores locked card showing confirmed "דוד" (not "נועם")
+    cancelBtn.click();
+    expect(root.querySelector("#inp-guess")).toBeNull();
+    expect(root.textContent).toContain("דוד");
+    expect(root.textContent).not.toContain("נועם");
+
+    inputView.dispose();
+  });
+
+  it("shows locked-guess indicator and keeps #btn-cancel-edit enabled during host pause, but disables it on finalizing", () => {
+    const onSubmitGuess = vi.fn(() => true);
+    const room = createRoomState("CNCL3", { hostPlays: false, roundDurationSec: 30 });
+    room.phase = "input";
+    room.round = 1;
+    room.roundRemainingMs = 20000;
+    room.players["p1"] = makePlayer({ id: "p1", nickname: "יעל" });
+    room.submittedPlayerIds = ["p1"];
+    room.submissions[1] = {
+      p1: { playerId: "p1", rawName: "דוד", normalizedName: "דוד", submittedAt: Date.now() },
+    };
+
+    const inputView = createInputScreen(room, "player", "p1", {
+      onSubmitGuess,
+      onFinishRoundEarly: vi.fn(),
+      onKickPlayer: vi.fn(),
+    });
+    root.appendChild(inputView.element);
+
+    // Enter edit mode
+    root.querySelector<HTMLButtonElement>("#btn-edit-guess")!.click();
+    const editInput = root.querySelector<HTMLInputElement>("#inp-guess")!;
+    const submitBtn = root.querySelector<HTMLButtonElement>("#btn-submit-guess")!;
+    const cancelBtn = root.querySelector<HTMLButtonElement>("#btn-cancel-edit")!;
+    editInput.value = "עתליה";
+
+    // Host pauses round mid-edit
+    room.isPaused = true;
+    inputView.patchRoom(room);
+
+    expect(root.querySelector("#inp-guess")).toBe(editInput);
+    expect(editInput.disabled).toBe(true);
+    expect(submitBtn.disabled).toBe(true);
+    expect(root.querySelector("#locked-guess-indicator")?.textContent).toContain(
+      "הניחוש השמור כרגע: דוד",
+    );
+    expect(cancelBtn.disabled).toBe(false);
+
+    // Clicking cancel while paused returns to the locked card showing "דוד" with edit disabled
+    cancelBtn.click();
+    expect(root.querySelector("#inp-guess")).toBeNull();
+    expect(root.textContent).toContain("דוד");
+    expect(root.querySelector<HTMLButtonElement>("#btn-edit-guess")?.disabled).toBe(true);
+
+    // Unpause, reopen edit mode, then enter finalizing -> #btn-cancel-edit is disabled
+    room.isPaused = false;
+    inputView.patchRoom(room);
+    root.querySelector<HTMLButtonElement>("#btn-edit-guess")!.click();
+    const cancelBtnBeforeFinalize = root.querySelector<HTMLButtonElement>("#btn-cancel-edit")!;
+    expect(cancelBtnBeforeFinalize.disabled).toBe(false);
+
+    room.phase = "finalizing";
+    room.roundRemainingMs = 0;
+    inputView.patchRoom(room);
+    expect(cancelBtnBeforeFinalize.disabled).toBe(true);
+    cancelBtnBeforeFinalize.click();
+    expect(root.querySelector("#inp-guess")).not.toBeNull();
+  });
+
+  it("app integration: plays submit audio cue on each confirmed remote guess edit in the same round", async () => {
+    type ClientCbs = Parameters<typeof createClientTransport>[0];
+    let capturedCallbacks: ClientCbs | null = null;
+
+    const submitGuessMock = vi
+      .fn<(round: number, guess: string) => Promise<boolean>>()
+      .mockResolvedValueOnce(true)
+      .mockResolvedValueOnce(false)
+      .mockResolvedValueOnce(true);
+
+    vi.mocked(createClientTransport).mockImplementationOnce((cbs) => {
+      capturedCallbacks = cbs;
+      return {
+        get status() {
+          return "ready" as const;
+        },
+        get isLocalTab() {
+          return false;
+        },
+        get reconnectState() {
+          return { state: "idle" as const, attempt: 0, maxAttempts: 3, reason: null };
+        },
+        connect: vi.fn(),
+        reconnect: vi.fn(() => true),
+        submitGuess: submitGuessMock,
+        leave: vi.fn(),
+        dispose: vi.fn(),
+      };
+    });
+
+    const cleanup = mountNamesisApp(root);
+
+    const codeInput = root.querySelector<HTMLInputElement>("#inp-room")!;
+    const nickInput = root.querySelector<HTMLInputElement>("#inp-nick")!;
+    codeInput.value = "AUD11";
+    nickInput.value = "יעל";
+    codeInput
+      .closest("form")!
+      .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+
+    const inputRoom = createRoomState("AUD11", { hostPlays: false, roundDurationSec: 30 });
+    inputRoom.phase = "input";
+    inputRoom.round = 1;
+    inputRoom.roundRemainingMs = 30000;
+    inputRoom.players["p_yael"] = makePlayer({ id: "p_yael", nickname: "יעל" });
+
+    capturedCallbacks!.onJoinAck({
+      type: "JOIN_ACK",
+      playerId: "p_yael",
+      accepted: true,
+      assignedNickname: "יעל",
+      room: inputRoom,
+    });
+    soundPlaySpy.mockClear();
+
+    // 1. First confirmed submission -> plays submit audio once
+    const firstInput = root.querySelector<HTMLInputElement>("#inp-guess")!;
+    firstInput.value = "דוד";
+    firstInput
+      .closest("form")!
+      .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(soundPlaySpy.mock.calls.filter(([cue]) => cue === "submit")).toHaveLength(1);
+
+    // 2. Edit and submit -> delivery fails -> does NOT play submit audio
+    root.querySelector<HTMLButtonElement>("#btn-edit-guess")!.click();
+    const editInput = root.querySelector<HTMLInputElement>("#inp-guess")!;
+    editInput.value = "עתליה";
+    editInput
+      .closest("form")!
+      .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(soundPlaySpy.mock.calls.filter(([cue]) => cue === "submit")).toHaveLength(1);
+    expect(root.querySelector("#locked-guess-indicator")?.textContent).toContain("דוד");
+
+    // 3. Retry edit -> delivery succeeds -> plays submit audio a second time
+    editInput
+      .closest("form")!
+      .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(submitGuessMock).toHaveBeenCalledTimes(3);
+    expect(root.querySelector("#inp-guess")).toBeNull();
+    expect(root.textContent).toContain("עתליה");
+    expect(soundPlaySpy.mock.calls.filter(([cue]) => cue === "submit")).toHaveLength(2);
+
+    cleanup();
+  });
+});
+
+describe("WCAG 2.2 SC 2.4.2 Document Title Sync", () => {
+  let root: HTMLDivElement;
+
+  beforeEach(() => {
+    root = document.createElement("div");
+    document.body.appendChild(root);
+    window.history.replaceState({}, "", "/");
+    localStorage.clear();
+    sessionStorage.clear();
+    document.title = "Namesis — משחק השמות הנדירים | משחק מסיבות בזמן אמת";
+  });
+
+  afterEach(() => {
+    root.remove();
+    vi.useRealTimers();
+    window.history.replaceState({}, "", "/");
+    localStorage.clear();
+    sessionStorage.clear();
+  });
+
+  it("formats descriptive Hebrew titles for home and all RoundPhase values", () => {
+    const homeTitle = "Namesis — משחק השמות הנדירים | משחק מסיבות בזמן אמת";
+
+    expect(formatDocumentTitle({ screen: "home" })).toBe(homeTitle);
+    expect(formatDocumentTitle({ screen: "home", phase: "lobby", round: 1, roundsCount: 5 })).toBe(
+      homeTitle,
+    );
+    expect(formatDocumentTitle({ screen: "room", phase: null })).toBe(homeTitle);
+
+    expect(formatDocumentTitle({ screen: "room", phase: "lobby", isSoloSession: false })).toBe(
+      "לובי המשחק — Namesis",
+    );
+    expect(formatDocumentTitle({ screen: "room", phase: "lobby", isSoloSession: true })).toBe(
+      "משחק יחיד — Namesis",
+    );
+
+    expect(
+      formatDocumentTitle({ screen: "room", phase: "countdown", round: 2, roundsCount: 5 }),
+    ).toBe("ספירה לאחור • סיבוב 2 מתוך 5 — Namesis");
+    expect(
+      formatDocumentTitle({ screen: "room", phase: "countdown", round: 0, roundsCount: 5 }),
+    ).toBe("ספירה לאחור — Namesis");
+
+    expect(formatDocumentTitle({ screen: "room", phase: "input", round: 2, roundsCount: 5 })).toBe(
+      "סיבוב 2 מתוך 5 — Namesis",
+    );
+    expect(
+      formatDocumentTitle({ screen: "room", phase: "finalizing", round: 2, roundsCount: 5 }),
+    ).toBe("סיבוב 2 מתוך 5 — Namesis");
+    expect(formatDocumentTitle({ screen: "room", phase: "input", round: 0, roundsCount: 5 })).toBe(
+      "בחירת שם — Namesis",
+    );
+    expect(formatDocumentTitle({ screen: "room", phase: "input", round: 3 })).toBe(
+      "סיבוב 3 — Namesis",
+    );
+
+    expect(formatDocumentTitle({ screen: "room", phase: "reveal", round: 2, roundsCount: 5 })).toBe(
+      "תוצאות סיבוב 2 מתוך 5 — Namesis",
+    );
+    expect(
+      formatDocumentTitle({ screen: "room", phase: "results", round: 2, roundsCount: 5 }),
+    ).toBe("תוצאות סיבוב 2 מתוך 5 — Namesis");
+    expect(
+      formatDocumentTitle({ screen: "room", phase: "results", round: -1, roundsCount: 5 }),
+    ).toBe("תוצאות הסיבוב — Namesis");
+
+    expect(formatDocumentTitle({ screen: "room", phase: "podium", round: 5, roundsCount: 5 })).toBe(
+      "פודיום המנצחים — Namesis",
+    );
+  });
+
+  it("updates document.title across mountNamesisApp transitions from home through podium and back to home", async () => {
+    vi.useFakeTimers();
+    document.title = "stale-title";
+
+    const dispose = mountNamesisApp(root);
+    expect(document.title).toBe("Namesis — משחק השמות הנדירים | משחק מסיבות בזמן אמת");
+
+    // Solo Quick Play -> solo lobby
+    root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")?.click();
+    expect(document.title).toBe("משחק יחיד — Namesis");
+
+    // Switch to party lobby
+    root.querySelector<HTMLButtonElement>("#btn-switch-to-party")?.click();
+    expect(document.title).toBe("לובי המשחק — Namesis");
+
+    // Configure 3 rounds and 20s timer for a quick full-match walkthrough
+    const threeRoundsInput = root.querySelector<HTMLInputElement>(
+      'input[name="lobby-rounds"][value="3"]',
+    );
+    expect(threeRoundsInput).not.toBeNull();
+    threeRoundsInput?.click();
+    root.querySelector<HTMLInputElement>('input[name="lobby-timer"][value="20"]')?.click();
+
+    root.querySelector<HTMLButtonElement>("#btn-add-3-bots")?.click();
+
+    // Play all 3 rounds: countdown -> input -> results -> next round
+    for (let r = 1; r <= 3; r++) {
+      if (r === 1) {
+        root.querySelector<HTMLButtonElement>("#btn-start-game")?.click();
+      } else {
+        root.querySelector<HTMLButtonElement>("#btn-next-round")?.click();
+      }
+
+      expect(document.title).toBe(`ספירה לאחור • סיבוב ${r} מתוך 3 — Namesis`);
+
+      // Countdown -> Input
+      await vi.advanceTimersByTimeAsync(3_500);
+      expect(document.title).toBe(`סיבוב ${r} מתוך 3 — Namesis`);
+
+      // Input -> Results
+      await vi.advanceTimersByTimeAsync(21_000);
+      expect(document.title).toBe(`תוצאות סיבוב ${r} מתוך 3 — Namesis`);
+
+      // Skip reveal so #btn-next-round is enabled
+      const skipBtn = root.querySelector<HTMLButtonElement>("#btn-skip-reveal");
+      if (skipBtn && !skipBtn.hidden) {
+        skipBtn.click();
+      }
+    }
+
+    // Results (round 3) -> Podium
+    root.querySelector<HTMLButtonElement>("#btn-next-round")?.click();
+    expect(document.title).toBe("פודיום המנצחים — Namesis");
+
+    // Podium -> Home
+    const podiumHomeBtn = root.querySelector<HTMLButtonElement>("#btn-podium-home");
+    expect(podiumHomeBtn).not.toBeNull();
+    podiumHomeBtn?.click();
+    expect(document.title).toBe("Namesis — משחק השמות הנדירים | משחק מסיבות בזמן אמת");
+
+    dispose();
+  });
 });
 
 describe("Semantic High-Contrast Button & Placeholder Tokens (WCAG 2.2 SC 1.4.3)", () => {
@@ -12115,5 +13104,175 @@ describe("Scoring Error Recovery in Finalizing Phase", () => {
     expect(root.textContent).toContain("דוד");
 
     dispose();
+  });
+});
+
+describe("Podium clean base URL sharing", () => {
+  beforeEach(() => {
+    window.history.replaceState({}, "", "/");
+    localStorage.clear();
+    sessionStorage.clear();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    window.history.replaceState({}, "", "/");
+    localStorage.clear();
+    sessionStorage.clear();
+  });
+
+  it("sanitizes ?room= and #hash from shareUrl in createPodiumScreen for both party and solo modes while preserving subpaths and fallback", async () => {
+    const root = document.createElement("div");
+    const origShare = navigator.share;
+    const sharedTexts: string[] = [];
+    Object.defineProperty(navigator, "share", {
+      value: vi.fn(async (data: { text?: string }) => {
+        sharedTexts.push(data.text ?? "");
+      }),
+      configurable: true,
+      writable: true,
+    });
+
+    try {
+      const room = createRoomState("SHR99", { hostPlays: true });
+      room.phase = "podium";
+      room.players["p1"] = makePlayer({ id: "p1", nickname: "יעל", isHost: true, score: 340 });
+
+      const flushAsync = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+      // 1. Party podium with subpath + ?room= + #hash
+      const partyPodium = createPodiumScreen(
+        room,
+        "host",
+        "p1",
+        "https://example.com/namesis/?room=SHR99#podium",
+        {
+          onPlayAgain: vi.fn(),
+          onReturnHome: vi.fn(),
+          onNotify: vi.fn(),
+          onPlayCue: vi.fn(),
+        },
+      );
+      root.replaceChildren(partyPodium.element);
+      root.querySelector<HTMLButtonElement>("#btn-share-summary")!.click();
+      await flushAsync();
+
+      expect(sharedTexts[0]).toContain("🏆 Namesis — סיכום משחק!");
+      expect(sharedTexts[0]).not.toContain("?room=");
+      expect(sharedTexts[0]!.trim().split("\n").pop()).toBe("https://example.com/namesis");
+
+      // 2. Solo podium with ?room=
+      const soloPodium = createPodiumScreen(
+        room,
+        "host",
+        "p1",
+        "https://namesis.app/?room=SHR99",
+        {
+          onPlayAgain: vi.fn(),
+          onReturnHome: vi.fn(),
+          onNotify: vi.fn(),
+          onPlayCue: vi.fn(),
+        },
+        { soloMode: true },
+      );
+      root.replaceChildren(soloPodium.element);
+      root.querySelector<HTMLButtonElement>("#btn-share-summary")!.click();
+      await flushAsync();
+
+      expect(sharedTexts[1]).toContain("🏆 Namesis — אתגר סולו!");
+      expect(sharedTexts[1]).not.toContain("?room=");
+      expect(sharedTexts[1]!.trim().split("\n").pop()).toBe("https://namesis.app/");
+
+      // 3. Invalid / non-http(s) shareUrl falls back cleanly
+      const fallbackPodium = createPodiumScreen(room, "host", "p1", "file:///index.html", {
+        onPlayAgain: vi.fn(),
+        onReturnHome: vi.fn(),
+        onNotify: vi.fn(),
+        onPlayCue: vi.fn(),
+      });
+      root.replaceChildren(fallbackPodium.element);
+      root.querySelector<HTMLButtonElement>("#btn-share-summary")!.click();
+      await flushAsync();
+
+      expect(sharedTexts[2]).not.toContain("file://");
+      expect(sharedTexts[2]).not.toContain("?room=");
+      expect(sharedTexts[2]!.trim().split("\n").pop()).toBe("https://namesis.app/");
+    } finally {
+      Object.defineProperty(navigator, "share", {
+        value: origShare,
+        configurable: true,
+        writable: true,
+      });
+    }
+  });
+
+  it("preserves ?room= on lobby invites while sharing clean base URL from party podium in mountNamesisApp", async () => {
+    vi.useFakeTimers();
+    const root = document.createElement("div");
+    document.body.appendChild(root);
+    const origShare = navigator.share;
+    const shareSpy = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, "share", {
+      value: shareSpy,
+      configurable: true,
+      writable: true,
+    });
+
+    const dispose = mountNamesisApp(root);
+    try {
+      // Create a party room
+      root.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
+      expect(root.querySelector("#btn-share-invite")).not.toBeNull();
+
+      // Active lobby invite must still contain ?room=<CODE>
+      root.querySelector<HTMLButtonElement>("#btn-share-invite")!.click();
+      await vi.advanceTimersByTimeAsync(10);
+      expect(shareSpy).toHaveBeenCalledTimes(1);
+      const lobbyShare = (shareSpy.mock.calls[0] as unknown[] | undefined)?.[0] as
+        | { url?: string; text?: string }
+        | undefined;
+      expect(lobbyShare?.url).toBeTruthy();
+      expect(lobbyShare?.url).toContain("?room=");
+      expect(extractRoomCodeFromUrl(lobbyShare?.url ?? "")).not.toBeNull();
+
+      // Configure 3 rounds (20s timer) with bots and play through to Party Podium
+      root.querySelector<HTMLButtonElement>("#btn-add-3-bots")!.click();
+      root.querySelector<HTMLInputElement>('input[name="lobby-rounds"][value="3"]')!.click();
+      root.querySelector<HTMLInputElement>('input[name="lobby-timer"][value="20"]')!.click();
+      root.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
+
+      await vi.advanceTimersByTimeAsync(3_500);
+      for (let round = 1; round <= 3; round += 1) {
+        await vi.advanceTimersByTimeAsync(21_000);
+        root.querySelector<HTMLButtonElement>("#btn-skip-reveal")?.click();
+        root.querySelector<HTMLButtonElement>("#btn-next-round")!.click();
+        if (round < 3) {
+          await vi.advanceTimersByTimeAsync(3_500);
+        }
+      }
+
+      expect(root.querySelector("#podium-grid")).not.toBeNull();
+
+      // Party podium share must omit ?room= and share clean base URL
+      root.querySelector<HTMLButtonElement>("#btn-share-summary")!.click();
+      await vi.advanceTimersByTimeAsync(10);
+      expect(shareSpy).toHaveBeenCalledTimes(2);
+      const podiumShare = (shareSpy.mock.calls[1] as unknown[] | undefined)?.[0] as
+        | { title?: string; text?: string }
+        | undefined;
+      expect(podiumShare?.text).toContain("🏆 Namesis — סיכום משחק!");
+      expect(podiumShare?.text).not.toContain("?room=");
+      const lastLine = (podiumShare?.text ?? "").trim().split("\n").pop() ?? "";
+      expect(lastLine).toMatch(/^https?:\/\//);
+      expect(extractRoomCodeFromUrl(lastLine)).toBeNull();
+    } finally {
+      dispose();
+      root.remove();
+      Object.defineProperty(navigator, "share", {
+        value: origShare,
+        configurable: true,
+        writable: true,
+      });
+    }
   });
 });

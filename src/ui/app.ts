@@ -31,7 +31,6 @@ import {
   selectNextConstraint,
 } from "@/engine";
 import {
-  buildInviteUrl,
   type ClientReconnectState,
   type ClientTransport,
   clearHostSession,
@@ -69,6 +68,7 @@ import {
   isSafeIdentifier,
   isValidAvatarColor,
   isValidAvatarEmoji,
+  isValidReconnectToken,
   isValidRoomCode,
   MAX_PLAYERS_PER_ROOM,
   type NameHighlightRecord,
@@ -81,6 +81,7 @@ import {
   type ScoringErrorKind,
   sanitizeRoomCode,
 } from "@/types";
+import { announcePolite, mountAnnouncerScope } from "./announcer";
 import { createHostStatusBanner, isHostBannerAlertStatus } from "./components/hostStatusBanner";
 import { el, icon } from "./dom";
 import {
@@ -123,6 +124,64 @@ function normalizeBlockedNickname(nickname: string): string {
     .trim()
     .replace(/\s+/g, " ")
     .toLowerCase();
+}
+
+const HOME_DOCUMENT_TITLE = "Namesis — משחק השמות הנדירים | משחק מסיבות בזמן אמת";
+const DOCUMENT_TITLE_SUFFIX = "Namesis";
+
+export interface DocumentTitleOptions {
+  screen: AppScreen;
+  phase?: RoundPhase | null;
+  round?: number;
+  roundsCount?: number;
+  isSoloSession?: boolean;
+}
+
+/**
+ * Formats a descriptive Hebrew document title for the active screen and round phase
+ * (WCAG 2.2 SC 2.4.2, Sufficient Technique G88 & Advisory Technique G127).
+ * Places the active phase before the `Namesis` suffix so truncated tabs and
+ * screen readers announce the current view first.
+ */
+export function formatDocumentTitle(options: DocumentTitleOptions): string {
+  const { screen, phase, isSoloSession = false } = options;
+  if (screen === "home" || !phase) {
+    return HOME_DOCUMENT_TITLE;
+  }
+
+  const round =
+    typeof options.round === "number" && Number.isFinite(options.round) && options.round > 0
+      ? Math.floor(options.round)
+      : 0;
+  const roundsCount =
+    typeof options.roundsCount === "number" &&
+    Number.isFinite(options.roundsCount) &&
+    options.roundsCount > 0
+      ? Math.floor(options.roundsCount)
+      : 0;
+  const roundLabel =
+    round > 0 ? (roundsCount > 0 ? `סיבוב ${round} מתוך ${roundsCount}` : `סיבוב ${round}`) : "";
+
+  switch (phase) {
+    case "lobby":
+      return `${isSoloSession ? "משחק יחיד" : "לובי המשחק"} — ${DOCUMENT_TITLE_SUFFIX}`;
+    case "countdown":
+      return roundLabel
+        ? `ספירה לאחור • ${roundLabel} — ${DOCUMENT_TITLE_SUFFIX}`
+        : `ספירה לאחור — ${DOCUMENT_TITLE_SUFFIX}`;
+    case "input":
+    case "finalizing":
+      return roundLabel
+        ? `${roundLabel} — ${DOCUMENT_TITLE_SUFFIX}`
+        : `בחירת שם — ${DOCUMENT_TITLE_SUFFIX}`;
+    case "reveal":
+    case "results":
+      return roundLabel
+        ? `תוצאות ${roundLabel} — ${DOCUMENT_TITLE_SUFFIX}`
+        : `תוצאות הסיבוב — ${DOCUMENT_TITLE_SUFFIX}`;
+    case "podium":
+      return `פודיום המנצחים — ${DOCUMENT_TITLE_SUFFIX}`;
+  }
 }
 
 interface ScheduledBotSubmission {
@@ -363,7 +422,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
 
   const modalRoot = el("div", { id: "modal-root" });
 
-  // Toast region (`popover="manual"` in Top Layer anchored at bottom, `aria-live="polite"`, patched in-place)
+  // Visual toast overlay (`popover="manual"` in Top Layer anchored at bottom; screen-reader announcements go through the shared persistent announcer)
   const TOAST_STICKY_FOOTER_GAP_PX = 12;
   const toastEl = el("div", {
     id: "toast-banner",
@@ -371,9 +430,6 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       "namesis-toast-popover transition-[opacity,transform] duration-200 opacity-0 translate-y-2",
     attrs: {
       popover: "manual",
-      role: "status",
-      "aria-live": "polite",
-      "aria-atomic": "true",
     },
   });
   const toastInner = el("div", {
@@ -464,6 +520,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
 
     syncToastMountTarget();
     toastInner.textContent = message;
+    announcePolite(message);
 
     const hasPopoverApi =
       typeof toastEl.showPopover === "function" && typeof toastEl.hidePopover === "function";
@@ -711,6 +768,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     toastEl,
     modalRoot,
   );
+  const unmountRootAnnouncer = mountAnnouncerScope(root, "root");
 
   const syncHeaderChrome = (): void => {
     const inRoom = screen === "room" && room !== null;
@@ -755,6 +813,20 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       headerRoomCodeLabel.textContent = "";
     }
     syncHostStatusBanner();
+  };
+
+  const syncDocumentTitle = (): void => {
+    if (typeof document === "undefined") return;
+    const nextTitle = formatDocumentTitle({
+      screen,
+      phase: room?.phase ?? null,
+      round: room?.round ?? 0,
+      roundsCount: room?.settings.roundsCount ?? 0,
+      isSoloSession,
+    });
+    if (document.title !== nextTitle) {
+      document.title = nextTitle;
+    }
   };
 
   // Global first-gesture Web Audio unlock & `Alt+M` mute shortcut
@@ -2363,7 +2435,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     const isRejoin = Boolean(
       latestSession &&
         sanitizeRoomCode(latestSession.roomCode) === code &&
-        latestSession.reconnectToken,
+        isValidReconnectToken(latestSession.reconnectToken),
     );
     const playerId = isRejoin && latestSession ? latestSession.playerId : generatePlayerId();
     const savedReconnectToken =
@@ -2371,18 +2443,6 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     localPlayerId = playerId;
     role = "player";
     peerStatus = "connecting";
-
-    // Persist session & keep ?room=CODE in URL immediately so accidental refresh/reopen can auto-rejoin
-    savePlayerSession({
-      playerId,
-      roomCode: code,
-      nickname,
-      avatarEmoji: activeAvatar.emoji,
-      avatarColor: activeAvatar.color,
-      reconnectToken: savedReconnectToken,
-      savedAt: Date.now(),
-    });
-    updateUrlRoomParam(code);
 
     clearJoinTimeout();
     joinTimeoutHandle = window.setTimeout(() => {
@@ -2428,6 +2488,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         if (!ack.accepted) {
           if (isRejoin) {
             clearPlayerSession();
+            mountedView?.home?.clearResumeSession();
             if (allowFreshFallback && isInvalidReconnectTokenReason(ack.reason)) {
               teardownTransports();
               joinExistingRoom(code, nickname, hasExplicitAvatar ? activeAvatar : undefined, {
@@ -2435,6 +2496,10 @@ export function mountNamesisApp(root: HTMLElement): () => void {
               });
               return;
             }
+            updateUrlRoomParam(null);
+            isDeepLinked = false;
+            initialRoomCode = "";
+            mountedView?.home?.clearDeepLink();
           }
           teardownTransports();
           homeError = isInvalidReconnectTokenReason(ack.reason)
@@ -2801,6 +2866,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
 
   const syncScreenView = (): void => {
     syncHeaderChrome();
+    syncDocumentTitle();
 
     if (screen === "home" || !room) {
       const targetKey = "home";
@@ -3039,8 +3105,13 @@ export function mountNamesisApp(root: HTMLElement): () => void {
               return true;
             }
             if (role === "player" && clientTransport) {
-              pendingPlayerSubmitRound = targetRound;
+              const wasAlreadySoundedThisRound = submittedSoundRound === targetRound;
+              if (!wasAlreadySoundedThisRound) {
+                pendingPlayerSubmitRound = targetRound;
+              }
               return clientTransport.submitGuess(targetRound, guess).then((delivered) => {
+                const playedDuringSync =
+                  !wasAlreadySoundedThisRound && submittedSoundRound === targetRound;
                 if (pendingPlayerSubmitRound === targetRound) {
                   pendingPlayerSubmitRound = null;
                 }
@@ -3049,7 +3120,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
                   !disposed &&
                   room &&
                   room.round === targetRound &&
-                  submittedSoundRound !== targetRound
+                  !playedDuringSync
                 ) {
                   submittedSoundRound = targetRound;
                   playCue("submit");
@@ -3102,9 +3173,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         results: resultsView,
       };
     } else if (effectivePhase === "podium") {
-      const shareUrl = isSoloSession
-        ? sanitizeBaseUrl(publicBaseUrl) || "https://namesis.app/"
-        : buildInviteUrl(publicBaseUrl, room.code) || publicBaseUrl || "https://namesis.app";
+      const shareUrl = sanitizeBaseUrl(publicBaseUrl) || "https://namesis.app";
       const soloCareerStats = isSoloSession
         ? (lastSoloPodiumRecord?.stats ?? loadSoloCareerStats())
         : null;
@@ -3145,8 +3214,13 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   // Initial mount
   syncScreenView();
 
-  // Auto-rejoin seamlessly when URL ?room=CODE matches an active saved player session
-  if (savedSession && urlRoomCode && sanitizeRoomCode(savedSession.roomCode) === urlRoomCode) {
+  // Auto-rejoin seamlessly when URL ?room=CODE matches a confirmed saved player session
+  if (
+    savedSession &&
+    isValidReconnectToken(savedSession.reconnectToken) &&
+    urlRoomCode &&
+    sanitizeRoomCode(savedSession.roomCode) === urlRoomCode
+  ) {
     joinExistingRoom(savedSession.roomCode, savedSession.nickname);
   }
 
@@ -3172,6 +3246,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     activeModal?.close();
     activeModal = null;
     unmountCurrentView();
+    unmountRootAnnouncer();
     teardownTransports();
     sound.dispose();
     root.replaceChildren();
