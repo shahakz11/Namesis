@@ -21,6 +21,10 @@ export interface PodiumCallbacks {
   onPlayCue: (cue: AudioCue) => void;
 }
 
+export interface PodiumOptions {
+  soloMode?: boolean;
+}
+
 export interface PodiumView {
   element: HTMLElement;
 }
@@ -84,8 +88,10 @@ export function createPodiumScreen(
   localPlayerId: string | null,
   shareUrl: string,
   callbacks: PodiumCallbacks,
+  options: PodiumOptions = {},
 ): PodiumView {
   const isHost = role === "host";
+  const soloMode = Boolean(options.soloMode);
   const players = Object.values(room.players);
   const podiumEntries = computePodium(players);
   const fullStandings = rankLeaderboard(players);
@@ -318,7 +324,7 @@ export function createPodiumScreen(
           on: { click: () => callbacks.onPlayAgain() },
         },
         icon(RotateCcw, "w-5 h-5"),
-        el("span", { text: "משחק חדש באותו חדר" }),
+        el("span", { text: soloMode ? "משחק חדש" : "משחק חדש באותו חדר" }),
       )
     : el(
         "div",

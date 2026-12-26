@@ -459,13 +459,20 @@ export function openExitConfirmModal(
   container: HTMLElement,
   options: {
     isHost: boolean;
+    soloMode?: boolean;
     onConfirm: () => void;
     onCancel?: () => void;
   },
 ): ModalHandle {
-  const message = options.isHost
-    ? "יציאה תסגור את החדר ותנתק את כל השחקנים המחוברים. בטוחים שתרצו לצאת?"
-    : "בטוחים שתרצו לעזוב את החדר ולחזור למסך הבית?";
+  const isSolo = Boolean(options.soloMode);
+  const message = isSolo
+    ? "יציאה עכשיו תסיים את המשחק הנוכחי ותחזיר אותך למסך הבית. ההתקדמות במשחק תאבד."
+    : options.isHost
+      ? "יציאה תסגור את החדר ותנתק את כל השחקנים המחוברים. בטוחים שתרצו לצאת?"
+      : "בטוחים שתרצו לעזוב את החדר ולחזור למסך הבית?";
+
+  const confirmText = isSolo ? "יציאה למסך הבית" : options.isHost ? "סגירת החדר" : "עזיבת החדר";
+  const titleText = isSolo ? "יציאה מהמשחק?" : options.isHost ? "סגירת החדר?" : "עזיבת המשחק?";
 
   const body = el("p", { className: "text-slate-200 text-base leading-relaxed" }, message);
 
@@ -493,13 +500,13 @@ export function openExitConfirmModal(
       },
     },
     icon(LogOut, "w-4 h-4 rtl:scale-x-[-1]"),
-    el("span", { text: options.isHost ? "סגירת החדר" : "עזיבת החדר" }),
+    el("span", { text: confirmText }),
   );
 
   handle = createAccessibleDialog(container, {
     id: "modal-exit-confirm",
     titleId: "modal-exit-confirm-title",
-    titleText: options.isHost ? "סגירת החדר?" : "עזיבת המשחק?",
+    titleText,
     titleIcon: el(
       "span",
       {

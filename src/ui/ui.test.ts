@@ -1222,10 +1222,10 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
     window.history.replaceState({}, "", "/?room=EXIT1");
 
     const dispose2 = mountNamesisApp(root);
-    // Start a room via solo quick play then intentionally exit via confirm modal
+    // Start a Solo Lobby then exit directly (no confirm modal in Solo Lobby)
     root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")!.click();
     root.querySelector<HTMLButtonElement>("#btn-exit-room")!.click();
-    root.querySelector<HTMLButtonElement>("#btn-confirm-exit")!.click();
+    expect(root.querySelector("#modal-exit-confirm")).toBeNull();
 
     expect(loadPlayerSession()).toBeNull();
     expect(window.location.search).toBe("");
@@ -4856,6 +4856,341 @@ describe("WCAG 2.2 AA & Hebrew ARIA Remediation", () => {
     const hostNickInput = root.querySelector<HTMLInputElement>("#inp-host-nick");
     expect(hostNickInput?.getAttribute("lang")).toBe("he");
     expect(hostNickInput?.getAttribute("enterkeyhint")).toBe("done");
+
+    dispose();
+  });
+});
+
+describe("Context-aware Solo exit, Party upgrade, and host copy", () => {
+  let root: HTMLElement;
+
+  beforeEach(() => {
+    window.history.replaceState({}, "", "/");
+    localStorage.clear();
+    sessionStorage.clear();
+    root = document.createElement("div");
+    document.body.appendChild(root);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    root.remove();
+    window.history.replaceState({}, "", "/");
+    localStorage.clear();
+    sessionStorage.clear();
+  });
+
+  it("renders Solo-specific copy in openExitConfirmModal when soloMode is true and preserves Party copy otherwise", () => {
+    const onConfirmSolo = vi.fn();
+    openExitConfirmModal(root, { isHost: true, soloMode: true, onConfirm: onConfirmSolo });
+    const soloDialog = root.querySelector<HTMLDialogElement>("#modal-exit-confirm");
+    expect(soloDialog).not.toBeNull();
+    expect(soloDialog?.querySelector("#modal-exit-confirm-title")?.textContent).toBe(
+      "יציאה מהמשחק?",
+    );
+    expect(soloDialog?.textContent).not.toContain("חדר");
+    expect(soloDialog?.textContent).not.toContain("לנתק");
+    expect(soloDialog?.textContent).not.toContain("שחקנים");
+    expect(soloDialog?.querySelector("#btn-confirm-exit")?.textContent).toContain(
+      "יציאה למסך הבית",
+    );
+    soloDialog?.querySelector<HTMLButtonElement>("#btn-confirm-exit")?.click();
+    expect(onConfirmSolo).toHaveBeenCalledTimes(1);
+
+    // Party host copy remains unchanged
+    const onConfirmPartyHost = vi.fn();
+    openExitConfirmModal(root, { isHost: true, onConfirm: onConfirmPartyHost });
+    const hostDialog = root.querySelector<HTMLDialogElement>("#modal-exit-confirm");
+    expect(hostDialog?.querySelector("#modal-exit-confirm-title")?.textContent).toBe("סגירת החדר?");
+    expect(hostDialog?.textContent).toContain("תסגור את החדר ותנתק את כל השחקנים המחוברים");
+    expect(hostDialog?.querySelector("#btn-confirm-exit")?.textContent).toContain("סגירת החדר");
+    hostDialog?.querySelector<HTMLButtonElement>("#btn-confirm-exit")?.click();
+    expect(onConfirmPartyHost).toHaveBeenCalledTimes(1);
+
+    // Party guest copy remains unchanged
+    const onConfirmGuest = vi.fn();
+    openExitConfirmModal(root, { isHost: false, onConfirm: onConfirmGuest });
+    const guestDialog = root.querySelector<HTMLDialogElement>("#modal-exit-confirm");
+    expect(guestDialog?.querySelector("#modal-exit-confirm-title")?.textContent).toBe(
+      "עזיבת המשחק?",
+    );
+    expect(guestDialog?.textContent).toContain("לעזוב את החדר");
+    expect(guestDialog?.querySelector("#btn-confirm-exit")?.textContent).toContain("עזיבת החדר");
+    guestDialog?.querySelector<HTMLButtonElement>("#btn-confirm-exit")?.click();
+    expect(onConfirmGuest).toHaveBeenCalledTimes(1);
+  });
+
+  it("renders single-player replay copy on Podium #btn-play-again when soloMode is true and keeps Party copy otherwise", () => {
+    const room = createRoomState("SOLO1");
+    room.phase = "podium";
+    room.players = {
+      p1: {
+        id: "p1",
+        nickname: "שירה",
+        score: 250,
+        isBot: false,
+        isHost: true,
+        connected: true,
+        joinedMidRound: false,
+        streak: 1,
+        validRounds: 3,
+        firstPlaceCount: 2,
+        bestRarityCount: 150,
+      },
+    };
+
+    const soloPodium = createPodiumScreen(
+      room,
+      "host",
+      "p1",
+      "https://namesis.app/",
+      {
+        onPlayAgain: vi.fn(),
+        onReturnHome: vi.fn(),
+        onNotify: vi.fn(),
+        onPlayCue: vi.fn(),
+      },
+      { soloMode: true },
+    );
+    const soloPlayAgain = soloPodium.element.querySelector<HTMLButtonElement>("#btn-play-again");
+    expect(soloPlayAgain?.textContent?.trim()).toBe("משחק חדש");
+    expect(soloPlayAgain?.textContent).not.toContain("חדר");
+
+    const partyPodium = createPodiumScreen(room, "host", "p1", "https://namesis.app/", {
+      onPlayAgain: vi.fn(),
+      onReturnHome: vi.fn(),
+      onNotify: vi.fn(),
+      onPlayCue: vi.fn(),
+    });
+    const partyPlayAgain = partyPodium.element.querySelector<HTMLButtonElement>("#btn-play-again");
+    expect(partyPlayAgain?.textContent?.trim()).toBe("משחק חדש באותו חדר");
+  });
+
+  it("exits Solo Lobby and Solo Podium in one click without modal, prompts with Solo copy mid-match, and preserves Party host confirm dialog", async () => {
+    vi.useFakeTimers();
+    const dispose = mountNamesisApp(root);
+
+    // 1. Solo Lobby -> 1-click exit returns to Home with no modal
+    root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")!.click();
+    const exitBtn = root.querySelector<HTMLButtonElement>("#btn-exit-room")!;
+    expect(exitBtn.getAttribute("aria-label")).toBe("יציאה מהמשחק");
+    exitBtn.click();
+    expect(root.querySelector("#modal-exit-confirm")).toBeNull();
+    expect(root.querySelector("#btn-solo-quick-play")).not.toBeNull();
+
+    // 2. Party Lobby -> header aria-label restores room copy and exit opens room-closing modal
+    root.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
+    expect(exitBtn.getAttribute("aria-label")).toBe("יציאה מהחדר");
+    exitBtn.click();
+    const partyModal = root.querySelector("#modal-exit-confirm");
+    expect(partyModal).not.toBeNull();
+    expect(partyModal?.textContent).toContain("סגירת החדר?");
+    partyModal?.querySelector<HTMLButtonElement>("#btn-confirm-exit")?.click();
+    expect(root.querySelector("#btn-solo-quick-play")).not.toBeNull();
+
+    // 3. Active Solo match (countdown, input, results) -> opens Solo-specific confirm modal
+    root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")!.click();
+    // Choose 3 rounds & 20s timer
+    const roundsButtons = Array.from(
+      root.querySelectorAll<HTMLButtonElement>('[aria-labelledby="lobby-rounds-label"] button'),
+    );
+    roundsButtons.find((b) => b.textContent?.includes("3"))?.click();
+    const timerButtons = Array.from(
+      root.querySelectorAll<HTMLButtonElement>('[aria-labelledby="lobby-timer-label"] button'),
+    );
+    timerButtons.find((b) => b.textContent?.includes("20"))?.click();
+
+    // Start game -> countdown phase
+    root.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
+    exitBtn.click();
+    let soloModal = root.querySelector("#modal-exit-confirm");
+    expect(soloModal).not.toBeNull();
+    expect(soloModal?.querySelector("#modal-exit-confirm-title")?.textContent).toBe(
+      "יציאה מהמשחק?",
+    );
+    expect(soloModal?.textContent).not.toContain("חדר");
+    expect(soloModal?.textContent).not.toContain("לנתק");
+    // Cancel to continue playing
+    soloModal?.querySelector<HTMLButtonElement>("button:not(#btn-confirm-exit)")?.click();
+
+    // Advance into input phase
+    await vi.advanceTimersByTimeAsync(3_500);
+    expect(root.querySelector("#inp-guess")).not.toBeNull();
+    exitBtn.click();
+    soloModal = root.querySelector("#modal-exit-confirm");
+    expect(soloModal).not.toBeNull();
+    expect(soloModal?.textContent).not.toContain("חדר");
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+
+    // Play through 3 rounds to reach Solo Podium
+    for (let round = 1; round <= 3; round += 1) {
+      await vi.advanceTimersByTimeAsync(21_000);
+      expect(root.textContent).toContain("חשיפת הנדירות");
+
+      if (round === 1) {
+        // Results phase -> opens Solo-specific confirm modal
+        exitBtn.click();
+        soloModal = root.querySelector("#modal-exit-confirm");
+        expect(soloModal).not.toBeNull();
+        expect(soloModal?.textContent).not.toContain("חדר");
+        document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      }
+
+      root.querySelector<HTMLButtonElement>("#btn-next-round")!.click();
+      if (round < 3) {
+        await vi.advanceTimersByTimeAsync(3_500);
+      }
+    }
+
+    // Now on Solo Podium
+    const playAgainBtn = root.querySelector<HTMLButtonElement>("#btn-play-again");
+    expect(playAgainBtn?.textContent?.trim()).toBe("משחק חדש");
+    expect(playAgainBtn?.textContent).not.toContain("חדר");
+
+    // Clicking play again in Solo shows single-player restart toast without room phrasing
+    playAgainBtn!.click();
+    expect(root.querySelector("#toast-banner")?.textContent).toBe("מוכנים למשחק חדש!");
+    expect(root.querySelector("#toast-banner")?.textContent).not.toContain("חדר");
+
+    // Advance back to podium via quick 1-click check on Solo Podium exit
+    // (Play again returned us to Solo Lobby; start 3 rounds quickly again is unnecessary—let's verify exit on Podium separately below)
+    dispose();
+  });
+
+  it("exits Solo Podium directly on #btn-exit-room click without opening confirmation modal", async () => {
+    vi.useFakeTimers();
+    const dispose = mountNamesisApp(root);
+
+    root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")!.click();
+    const roundsButtons = Array.from(
+      root.querySelectorAll<HTMLButtonElement>('[aria-labelledby="lobby-rounds-label"] button'),
+    );
+    roundsButtons.find((b) => b.textContent?.includes("3"))?.click();
+    const timerButtons = Array.from(
+      root.querySelectorAll<HTMLButtonElement>('[aria-labelledby="lobby-timer-label"] button'),
+    );
+    timerButtons.find((b) => b.textContent?.includes("20"))?.click();
+
+    root.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
+    for (let round = 1; round <= 3; round += 1) {
+      await vi.advanceTimersByTimeAsync(3_500);
+      await vi.advanceTimersByTimeAsync(21_000);
+      root.querySelector<HTMLButtonElement>("#btn-next-round")!.click();
+    }
+
+    expect(root.querySelector("#podium-grid")).not.toBeNull();
+    root.querySelector<HTMLButtonElement>("#btn-exit-room")!.click();
+    expect(root.querySelector("#modal-exit-confirm")).toBeNull();
+    expect(root.querySelector("#btn-solo-quick-play")).not.toBeNull();
+
+    dispose();
+  });
+
+  it("preserves nickname, Spicy mode, 3 rounds, 20s timer, and host-plays when upgrading Solo Lobby to Party mode", () => {
+    const hostTransportMock = vi.mocked(createHostTransport);
+    hostTransportMock.mockClear();
+
+    const dispose = mountNamesisApp(root);
+    root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")!.click();
+
+    // Configure nickname, Spicy mode, 3 rounds, 20s timer
+    const soloNickInput = root.querySelector<HTMLInputElement>("#inp-host-nick")!;
+    soloNickInput.value = "שירה";
+    soloNickInput.dispatchEvent(new Event("input", { bubbles: true }));
+
+    root.querySelector<HTMLButtonElement>("#btn-mode-spicy")!.click();
+
+    const soloRoundsBtns = Array.from(
+      root.querySelectorAll<HTMLButtonElement>('[aria-labelledby="lobby-rounds-label"] button'),
+    );
+    soloRoundsBtns.find((b) => b.textContent?.includes("3"))!.click();
+
+    const soloTimerBtns = Array.from(
+      root.querySelectorAll<HTMLButtonElement>('[aria-labelledby="lobby-timer-label"] button'),
+    );
+    soloTimerBtns.find((b) => b.textContent?.includes("20"))!.click();
+
+    // Verify approved Solo Party upgrade bar copy
+    const switchBtn = root.querySelector<HTMLButtonElement>("#btn-switch-to-party")!;
+    expect(switchBtn.textContent).toContain("פתח חדר מסיבה עם ההגדרות שלך");
+    expect(switchBtn.textContent).toContain("הכינוי, מצב המשחק וההגדרות יישמרו בחדר החדש");
+
+    // Upgrade to Party mode
+    switchBtn.click();
+
+    // Fresh hostTransport initialized, live Party Lobby rendered with QR & room code
+    expect(hostTransportMock).toHaveBeenCalledTimes(1);
+    expect(root.querySelector("#lobby-room-code")).not.toBeNull();
+    expect(root.querySelector("#peer-status-badge")?.textContent).toContain("חיבור חי");
+    expect(
+      root.querySelector<HTMLButtonElement>("#btn-exit-room")?.getAttribute("aria-label"),
+    ).toBe("יציאה מהחדר");
+
+    // Host-plays is enabled with the Solo nickname enrolled as a participant
+    const hostPlaysToggle = root.querySelector<HTMLButtonElement>("#btn-toggle-host-plays")!;
+    expect(hostPlaysToggle.getAttribute("aria-checked")).toBe("true");
+    expect(root.querySelector<HTMLInputElement>("#inp-host-nick")?.value).toBe("שירה");
+    expect(root.querySelector("#player-list")?.textContent).toContain("שירה");
+
+    // Spicy mode, 3 rounds, and 20s timer are all preserved
+    expect(root.querySelector("#btn-mode-spicy")?.getAttribute("aria-pressed")).toBe("true");
+    const partyRoundsBtns = Array.from(
+      root.querySelectorAll<HTMLButtonElement>('[aria-labelledby="lobby-rounds-label"] button'),
+    );
+    expect(
+      partyRoundsBtns.find((b) => b.textContent?.includes("3"))?.getAttribute("aria-pressed"),
+    ).toBe("true");
+    const partyTimerBtns = Array.from(
+      root.querySelectorAll<HTMLButtonElement>('[aria-labelledby="lobby-timer-label"] button'),
+    );
+    expect(
+      partyTimerBtns.find((b) => b.textContent?.includes("20"))?.getAttribute("aria-pressed"),
+    ).toBe("true");
+
+    // Confirmation toast indicates settings carried over
+    expect(root.querySelector("#toast-banner")?.textContent).toContain("ההגדרות");
+
+    dispose();
+  });
+
+  it("uses single-player wording for Solo bot limit and bot removal toasts while keeping Party wording unchanged", () => {
+    const dispose = mountNamesisApp(root);
+
+    // Solo mode: add bots past max (starts with 3, add 3 more -> 6, then 1 more -> limit toast)
+    root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")!.click();
+    const addBotBtn = root.querySelector<HTMLButtonElement>("#btn-add-bot")!;
+    addBotBtn.click();
+    addBotBtn.click();
+    addBotBtn.click();
+    // Force click even when disabled? No, check removal toast first, then check Party mode too.
+    // Remove a bot in Solo mode -> single-player removal toast
+    const kickBtn = root.querySelector<HTMLButtonElement>("#player-list button")!;
+    kickBtn.click();
+    const soloRemoveToast = root.querySelector("#toast-banner")?.textContent ?? "";
+    expect(soloRemoveToast).toContain("הוסר/ה מהמשחק");
+    expect(soloRemoveToast).not.toContain("חדר");
+
+    // Fill back to 6 bots and click add-bot with disabled bypassed to trigger max-bot toast handler
+    addBotBtn.click();
+    addBotBtn.disabled = false;
+    addBotBtn.click();
+    const soloLimitToast = root.querySelector("#toast-banner")?.textContent ?? "";
+    expect(soloLimitToast).toBe("הגעת למקסימום הבוטים במשחק (6)");
+    expect(soloLimitToast).not.toContain("חדר");
+
+    // Return to Home (1-click in Solo Lobby) and verify Party mode toasts remain unchanged
+    root.querySelector<HTMLButtonElement>("#btn-exit-room")!.click();
+    root.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
+    root.querySelector<HTMLButtonElement>("#btn-add-3-bots")!.click();
+    root.querySelector<HTMLButtonElement>("#btn-add-3-bots")!.click();
+    const partyAddBotsBtn = root.querySelector<HTMLButtonElement>("#btn-add-3-bots")!;
+    partyAddBotsBtn.disabled = false;
+    partyAddBotsBtn.click();
+    expect(root.querySelector("#toast-banner")?.textContent).toBe("הגעתם למקסימום הבוטים בחדר (6)");
+
+    const partyKickBtn = root.querySelector<HTMLButtonElement>("#player-list button")!;
+    partyKickBtn.click();
+    expect(root.querySelector("#toast-banner")?.textContent).toContain("הוסר/ה מהחדר");
 
     dispose();
   });
