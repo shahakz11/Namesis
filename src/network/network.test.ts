@@ -2344,10 +2344,10 @@ describe("network module", () => {
       const relayCases: Array<{
         senderId: string;
         targetId: string;
-        expectType: "ERROR" | "JOIN_ACK";
+        expectType: "RELAY_EDGE_REJECT" | "JOIN_ACK";
       }> = [
-        { senderId: "relay_atk_host", targetId: hostId, expectType: "ERROR" },
-        { senderId: "relay_atk_bot", targetId: botId, expectType: "ERROR" },
+        { senderId: "relay_atk_host", targetId: hostId, expectType: "RELAY_EDGE_REJECT" },
+        { senderId: "relay_atk_bot", targetId: botId, expectType: "RELAY_EDGE_REJECT" },
         { senderId: "relay_atk_flag", targetId: customHostId, expectType: "JOIN_ACK" },
       ];
 
@@ -2356,7 +2356,7 @@ describe("network module", () => {
         let lastSeq = 0;
         const payloads: Array<{
           payload: Record<string, unknown>;
-          expectKind: "ERROR" | "JOIN_ACK" | "UNAUTHORIZED" | "SLOT_RECLAIMED";
+          expectKind: "RELAY_EDGE_REJECT" | "JOIN_ACK" | "UNAUTHORIZED" | "SLOT_RECLAIMED";
         }> = [
           {
             payload: { type: "JOIN", playerId: tc.targetId, nickname: "Hijack" },
@@ -2368,11 +2368,13 @@ describe("network module", () => {
           },
           {
             payload: { type: "SUBMIT_GUESS", playerId: tc.targetId, round: 1, guess: "דוד" },
-            expectKind: tc.expectType === "ERROR" ? "ERROR" : "UNAUTHORIZED",
+            expectKind:
+              tc.expectType === "RELAY_EDGE_REJECT" ? "RELAY_EDGE_REJECT" : "UNAUTHORIZED",
           },
           {
             payload: { type: "LEAVE", playerId: tc.targetId },
-            expectKind: "SLOT_RECLAIMED",
+            expectKind:
+              tc.expectType === "RELAY_EDGE_REJECT" ? "RELAY_EDGE_REJECT" : "SLOT_RECLAIMED",
           },
         ];
 
@@ -2384,11 +2386,21 @@ describe("network module", () => {
             ...(clientToken ? { clientToken } : {}),
             payload: step.payload,
           });
-          if (tc.expectType === "ERROR") {
+          if (step.expectKind === "RELAY_EDGE_REJECT") {
             // Reserved host_/bot_ playerIds are rejected at the HTTP relay boundary
             expect(sent).toMatchObject({ ok: false, error: "INVALID_PAYLOAD" });
             expect(sent["clientToken"]).toBeUndefined();
             expect(JSON.stringify(sent)).not.toContain(secretHostGuess);
+
+            const polled = await postRelay({
+              action: "client_poll",
+              code: roomCode,
+              senderId: tc.senderId,
+              clientToken: "unissued",
+              afterSeq: lastSeq,
+            });
+            expect(polled).toMatchObject({ ok: false, error: "FORBIDDEN" });
+            expect(JSON.stringify(polled)).not.toContain(secretHostGuess);
             continue;
           }
           if (!clientToken) {

@@ -4694,67 +4694,39 @@ describe("Editable Submitted Guesses Until Round Locks", () => {
       .dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
     await flushAsync();
 
-    // 1. Attacker sends plain JOIN then LEAVE for host_<CODE> over HTTP relay
-    const hostJoin = await postRelay({
-      action: "client_send",
-      code: roomCode,
-      senderId: "attacker_sender_host_1",
-      payload: { type: "JOIN", playerId: hostId, nickname: "HijackHost" },
-    });
-    expect(hostJoin).toMatchObject({ ok: false, error: "INVALID_PAYLOAD" });
-    expect(hostJoin["clientToken"]).toBeUndefined();
-    expect(JSON.stringify(hostJoin)).not.toContain(secretHostGuess);
-    await vi.advanceTimersByTimeAsync(150);
-    await flushAsync();
+    // 1. Attacker sends JOIN, REJOIN, SUBMIT_GUESS, and LEAVE for host_<CODE> and bot_* over HTTP relay
+    for (const { senderId, targetId, nickname } of [
+      { senderId: "attacker_sender_host_1", targetId: hostId, nickname: "HijackHost" },
+      { senderId: "attacker_sender_bot_1", targetId: botId, nickname: "HijackBot" },
+    ]) {
+      const attackPayloads = [
+        { type: "JOIN", playerId: targetId, nickname },
+        { type: "REJOIN", playerId: targetId, nickname },
+        { type: "SUBMIT_GUESS", playerId: targetId, round: 1, guess: "דוד" },
+        { type: "LEAVE", playerId: targetId },
+      ];
+      for (const payload of attackPayloads) {
+        const res = await postRelay({
+          action: "client_send",
+          code: roomCode,
+          senderId,
+          payload,
+        });
+        expect(res).toMatchObject({ ok: false, error: "INVALID_PAYLOAD" });
+        expect(res["clientToken"]).toBeUndefined();
+        expect(JSON.stringify(res)).not.toContain(secretHostGuess);
+      }
 
-    const hostPoll = await postRelay({
-      action: "client_poll",
-      code: roomCode,
-      senderId: "attacker_sender_host_1",
-      afterSeq: 0,
-    });
-    expect(hostPoll).toMatchObject({ ok: false, error: "FORBIDDEN" });
-    expect(JSON.stringify(hostPoll)).not.toContain(secretHostGuess);
-
-    const hostLeave = await postRelay({
-      action: "client_send",
-      code: roomCode,
-      senderId: "attacker_sender_host_1",
-      payload: { type: "LEAVE", playerId: hostId },
-    });
-    expect(hostLeave).toMatchObject({ ok: false, error: "INVALID_PAYLOAD" });
-    await vi.advanceTimersByTimeAsync(150);
-    await flushAsync();
-
-    // 2. Attacker sends plain JOIN then LEAVE for discovered bot_* over HTTP relay
-    const botJoin = await postRelay({
-      action: "client_send",
-      code: roomCode,
-      senderId: "attacker_sender_bot_1",
-      payload: { type: "JOIN", playerId: botId, nickname: "HijackBot" },
-    });
-    expect(botJoin).toMatchObject({ ok: false, error: "INVALID_PAYLOAD" });
-    expect(botJoin["clientToken"]).toBeUndefined();
-    expect(JSON.stringify(botJoin)).not.toContain(secretHostGuess);
-    await vi.advanceTimersByTimeAsync(150);
-    await flushAsync();
-
-    const botPoll = await postRelay({
-      action: "client_poll",
-      code: roomCode,
-      senderId: "attacker_sender_bot_1",
-      afterSeq: 0,
-    });
-    expect(botPoll).toMatchObject({ ok: false, error: "FORBIDDEN" });
-    expect(JSON.stringify(botPoll)).not.toContain(secretHostGuess);
-
-    const botLeave = await postRelay({
-      action: "client_send",
-      code: roomCode,
-      senderId: "attacker_sender_bot_1",
-      payload: { type: "LEAVE", playerId: botId },
-    });
-    expect(botLeave).toMatchObject({ ok: false, error: "INVALID_PAYLOAD" });
+      const poll = await postRelay({
+        action: "client_poll",
+        code: roomCode,
+        senderId,
+        clientToken: "unissued",
+        afterSeq: 0,
+      });
+      expect(poll).toMatchObject({ ok: false, error: "FORBIDDEN" });
+      expect(JSON.stringify(poll)).not.toContain(secretHostGuess);
+    }
     await vi.advanceTimersByTimeAsync(150);
     await flushAsync();
 
@@ -5477,6 +5449,7 @@ describe("Context-aware Solo exit, Party upgrade, and host copy", () => {
         document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
       }
 
+      root.querySelector<HTMLButtonElement>("#btn-skip-reveal")?.click();
       root.querySelector<HTMLButtonElement>("#btn-next-round")!.click();
       if (round < 3) {
         await vi.advanceTimersByTimeAsync(3_500);
@@ -5510,6 +5483,7 @@ describe("Context-aware Solo exit, Party upgrade, and host copy", () => {
     for (let round = 1; round <= 3; round += 1) {
       await vi.advanceTimersByTimeAsync(3_500);
       await vi.advanceTimersByTimeAsync(21_000);
+      root.querySelector<HTMLButtonElement>("#btn-skip-reveal")?.click();
       root.querySelector<HTMLButtonElement>("#btn-next-round")!.click();
     }
 
@@ -6227,7 +6201,7 @@ describe("Accessibility: Skip Link, Semantic h1 Headings & Route-Change Focus", 
     expect(input.element.querySelectorAll("h2")).toHaveLength(1);
   });
 
-  it("moves focus to the mounted view <h1> on route transitions and preserves focus on in-place patches and M shortcut", async () => {
+  it("moves focus to the mounted view <h1> on route transitions and preserves focus on in-place patches and Alt+M shortcut", async () => {
     vi.useFakeTimers();
     unmount = mountNamesisApp(root);
 
@@ -6241,10 +6215,14 @@ describe("Accessibility: Skip Link, Semantic h1 Headings & Route-Change Focus", 
     expect(lobbyH1.getAttribute("tabindex")).toBe("-1");
     expect(document.activeElement).toBe(lobbyH1);
 
-    // Alt+M mute shortcut still works when h1 is focused
+    // Alt+M mute shortcut works when h1 is focused (and bare M does not)
     const muteBtn = root.querySelector<HTMLButtonElement>("#btn-mute")!;
     const initialPressed = muteBtn.getAttribute("aria-pressed");
-    document.dispatchEvent(new KeyboardEvent("keydown", { key: "m", altKey: true, bubbles: true }));
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "m", code: "KeyM", bubbles: true }));
+    expect(muteBtn.getAttribute("aria-pressed")).toBe(initialPressed);
+    document.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "m", code: "KeyM", altKey: true, bubbles: true }),
+    );
     expect(muteBtn.getAttribute("aria-pressed")).not.toBe(initialPressed);
 
     // In-place Lobby patch preserves user's focus on a button
