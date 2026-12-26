@@ -38,18 +38,27 @@ export {
   PLAYER_SESSION_STORAGE_KEY,
   peerIdForRoom,
   RELAY_API_ENDPOINT,
+  SOLO_CAREER_STATS_STORAGE_KEY,
   SOLO_NICKNAME_STORAGE_KEY,
 } from "./protocol";
 export {
   clearHostSession,
   clearPlayerSession,
+  clearSoloCareerStats,
   loadHostSession,
   loadPlayerSession,
+  loadSoloCareerStats,
   loadSoloNickname,
+  recordSoloGameResult,
   type SavedHostSession,
   type SavedPlayerSession,
+  type SoloCareerStats,
+  type SoloMatchRecordInput,
+  type SoloMatchRecordResult,
+  type SoloRarestNameRecord,
   saveHostSession,
   savePlayerSession,
+  saveSoloCareerStats,
   saveSoloNickname,
 } from "./storage";
 export {

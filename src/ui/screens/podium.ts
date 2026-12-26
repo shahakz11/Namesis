@@ -22,6 +22,7 @@ import {
   Users,
 } from "lucide";
 import { computePodium, formatShareSummary, getConstraintById, rankLeaderboard } from "@/engine";
+import type { SoloCareerStats, SoloRarestNameRecord } from "@/network";
 import {
   type AppRole,
   type AudioCue,
@@ -33,6 +34,7 @@ import {
   type RoomState,
   type RoundResult,
 } from "@/types";
+import { createSoloCareerStrip } from "../components/soloCareerStrip";
 import {
   copyToClipboard,
   el,
@@ -51,6 +53,10 @@ export interface PodiumCallbacks {
 
 export interface PodiumOptions {
   soloMode?: boolean;
+  soloCareerStats?: SoloCareerStats | null;
+  isNewBestScore?: boolean;
+  isNewRarestName?: boolean;
+  soloMatchRarestName?: SoloRarestNameRecord | null;
 }
 
 export interface PodiumView {
@@ -413,11 +419,25 @@ function buildNameHighlightBody(record: NameHighlightRecord, subtitle: string): 
   );
 }
 
+function buildNewPersonalBestBadge(): HTMLElement {
+  return el(
+    "span",
+    {
+      id: "podium-new-best-badge",
+      className:
+        "inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-400/20 border border-amber-300/60 text-amber-200 text-xs font-black shadow-sm",
+    },
+    icon(Sparkles, "w-3.5 h-3.5 text-amber-300 shrink-0"),
+    el("span", { text: "שיא אישי חדש!" }),
+  );
+}
+
 function buildPodiumColumn(
   entry: PodiumEntry,
   slot: 1 | 2 | 3,
   isMe: boolean,
   useCenterFirstOrder: boolean,
+  showNewBestBadge = false,
 ): HTMLElement {
   const medal = entry.rank === 1 ? "🥇" : entry.rank === 2 ? "🥈" : "🥉";
   const rankClasses =
@@ -465,6 +485,7 @@ function buildPodiumColumn(
         "px-3.5 py-1 rounded-full bg-slate-950/75 border border-slate-700/80 text-base font-black text-amber-300",
       text: `${formatNumber(entry.player.score)} נק׳`,
     }),
+    showNewBestBadge ? buildNewPersonalBestBadge() : null,
   );
 }
 
@@ -521,14 +542,16 @@ export function createPodiumScreen(
       className: podiumGridClass,
       attrs: { "aria-label": "שלושת המקומות הראשונים" },
     },
-    ...podiumEntries.map((entry, idx) =>
-      buildPodiumColumn(
+    ...podiumEntries.map((entry, idx) => {
+      const isMe = entry.player.id === localPlayerId;
+      return buildPodiumColumn(
         entry,
         (idx + 1) as 1 | 2 | 3,
-        entry.player.id === localPlayerId,
+        isMe,
         useCenterFirstOrder,
-      ),
-    ),
+        soloMode && isMe && Boolean(options.isNewBestScore),
+      );
+    }),
   );
 
   // 3 Highlight Cards
@@ -643,6 +666,15 @@ export function createPodiumScreen(
     ...highlightCards,
   );
 
+  const soloCareerStrip =
+    soloMode && options.soloCareerStats && options.soloCareerStats.gamesPlayed >= 1
+      ? createSoloCareerStrip(options.soloCareerStats, {
+          id: "podium-solo-stats-strip",
+          isNewBestScore: options.isNewBestScore,
+          isNewRarestName: options.isNewRarestName,
+        })
+      : null;
+
   // Full Standings for 4+ players
   const extraStandings =
     fullStandings.length > 3
@@ -656,8 +688,10 @@ export function createPodiumScreen(
           el(
             "ol",
             { className: "space-y-1.5" },
-            ...fullStandings.slice(3).map((entry) =>
-              el(
+            ...fullStandings.slice(3).map((entry) => {
+              const showExtraNewBest =
+                soloMode && entry.player.id === localPlayerId && Boolean(options.isNewBestScore);
+              return el(
                 "li",
                 {
                   className:
@@ -665,17 +699,18 @@ export function createPodiumScreen(
                 },
                 el(
                   "span",
-                  { className: "font-bold text-white" },
+                  { className: "font-bold text-white inline-flex items-center gap-2 flex-wrap" },
                   el("bdi", { attrs: { dir: "ltr" }, text: `#${entry.rank}` }),
                   " ",
                   el("bdi", { text: entry.player.nickname }),
+                  showExtraNewBest ? buildNewPersonalBestBadge() : null,
                 ),
                 el("span", {
                   className: "font-black text-amber-300",
                   text: `${formatNumber(entry.player.score)} נק׳`,
                 }),
-              ),
-            ),
+              );
+            }),
           ),
         )
       : null;
@@ -692,11 +727,18 @@ export function createPodiumScreen(
       attrs: { type: "button" },
       on: {
         click: async () => {
-          const summary = formatShareSummary(room, shareUrl);
+          const summary = soloMode
+            ? formatShareSummary(room, shareUrl, {
+                soloMode: true,
+                soloPlayerId: localPlayerId,
+                soloRarestName: options.soloMatchRarestName,
+                isNewBestScore: options.isNewBestScore,
+              })
+            : formatShareSummary(room, shareUrl);
           if (typeof navigator !== "undefined" && typeof navigator.share === "function") {
             try {
               await navigator.share({
-                title: "Namesis — סיכום משחק!",
+                title: soloMode ? "Namesis — אתגר סולו!" : "Namesis — סיכום משחק!",
                 text: summary,
               });
               return;
@@ -782,6 +824,7 @@ export function createPodiumScreen(
     header,
     podiumGrid,
     highlightsGrid,
+    soloCareerStrip,
     extraStandings,
     roundRecapAccordion,
     actionsCard,
