@@ -229,6 +229,7 @@ export function createNameDatabase(
   const baseEntries = isPreNormalizedBase ? null : new Map<string, IndexedEntry>();
   const remoteEntries = new Map<string, IndexedEntry>();
   const remoteMissCache = new Set<string>();
+  const inFlightLookups = new Map<string, Promise<NameLookupResult | null>>();
 
   if (baseEntries) {
     for (const rawKey of Object.keys(effectiveBase)) {
@@ -348,69 +349,86 @@ export function createNameDatabase(
       return localResult;
     }
 
+    const existingInFlight = inFlightLookups.get(cacheKey);
+    if (existingInFlight) {
+      const sharedResult = await existingInFlight;
+      return sharedResult ? { ...sharedResult } : localResult;
+    }
+
     const timeoutMs = Math.max(100, options?.timeoutMs ?? DEFAULT_LOOKUP_TIMEOUT_MS);
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+    const fetchRemote = async (): Promise<NameLookupResult | null> => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+      try {
+        const url = `${DATA_GOV_ENDPOINT}?resource_id=${encodeURIComponent(
+          DATA_GOV_RESOURCE_ID,
+        )}&q=${encodeURIComponent(norm)}&limit=10`;
+
+        const response = await fetch(url, { signal: controller.signal });
+        if (!response.ok) {
+          remoteMissCache.add(cacheKey);
+          return null;
+        }
+
+        const payload: unknown = await response.json();
+        const records =
+          typeof payload === "object" &&
+          payload !== null &&
+          "result" in payload &&
+          typeof (payload as { result?: unknown }).result === "object" &&
+          (payload as { result?: unknown }).result !== null &&
+          Array.isArray((payload as { result: { records?: unknown } }).result.records)
+            ? (payload as { result: { records: unknown[] } }).result.records
+            : null;
+
+        if (!records || records.length === 0) {
+          remoteMissCache.add(cacheKey);
+          return null;
+        }
+
+        const matched = findMatchingCkanRecord(records, cacheKey);
+        if (!matched) {
+          remoteMissCache.add(cacheKey);
+          return null;
+        }
+
+        const entry: IndexedEntry = {
+          canonical: matched.canonical,
+          count: matched.count,
+          source: "data_gov_il",
+        };
+        remoteEntries.set(entry.canonical, entry);
+        exactIndex.set(entry.canonical, entry);
+        if (fuzzyIndex) {
+          fuzzyIndex.set(unifyFinalLetters(entry.canonical), entry);
+        }
+
+        return {
+          found: true,
+          canonical: entry.canonical,
+          count: entry.count,
+          source: "data_gov_il",
+        };
+      } catch {
+        remoteMissCache.add(cacheKey);
+        return null;
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+
+    const requestPromise = fetchRemote();
+    inFlightLookups.set(cacheKey, requestPromise);
 
     try {
-      const url = `${DATA_GOV_ENDPOINT}?resource_id=${encodeURIComponent(
-        DATA_GOV_RESOURCE_ID,
-      )}&q=${encodeURIComponent(norm)}&limit=10`;
-
-      const response = await fetch(url, { signal: controller.signal });
-      if (!response.ok) {
-        remoteMissCache.add(cacheKey);
-        return localResult;
-      }
-
-      const payload: unknown = await response.json();
-      const records =
-        typeof payload === "object" &&
-        payload !== null &&
-        "result" in payload &&
-        typeof (payload as { result?: unknown }).result === "object" &&
-        (payload as { result?: unknown }).result !== null &&
-        Array.isArray((payload as { result: { records?: unknown } }).result.records)
-          ? (payload as { result: { records: unknown[] } }).result.records
-          : null;
-
-      if (!records || records.length === 0) {
-        remoteMissCache.add(cacheKey);
-        return localResult;
-      }
-
-      const matched = findMatchingCkanRecord(records, cacheKey);
-      if (!matched) {
-        remoteMissCache.add(cacheKey);
-        return localResult;
-      }
-
-      const entry: IndexedEntry = {
-        canonical: matched.canonical,
-        count: matched.count,
-        source: "data_gov_il",
-      };
-      remoteEntries.set(entry.canonical, entry);
-      const isNewKey = !exactIndex.has(entry.canonical);
-      exactIndex.set(entry.canonical, entry);
-      if (fuzzyIndex) {
-        fuzzyIndex.set(unifyFinalLetters(entry.canonical), entry);
-      }
-      if (isNewKey) {
-        cachedKeys = Object.freeze([...cachedKeys, entry.canonical]);
-      }
-
-      return {
-        found: true,
-        canonical: entry.canonical,
-        count: entry.count,
-        source: "data_gov_il",
-      };
-    } catch {
-      remoteMissCache.add(cacheKey);
-      return localResult;
+      const sharedResult = await requestPromise;
+      return sharedResult ? { ...sharedResult } : localResult;
     } finally {
-      clearTimeout(timer);
+      if (inFlightLookups.get(cacheKey) === requestPromise) {
+        inFlightLookups.delete(cacheKey);
+      }
     }
   }
 

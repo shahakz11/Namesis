@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { NAMES_DB, NAMES_DB_COUNT } from "@/data/namesDb";
+import type { Player, Submission } from "@/types";
 import {
   __resetDefaultNameDatabaseForTests,
   createNameDatabase,
@@ -8,6 +9,7 @@ import {
   loadNameDatabase,
 } from "./database";
 import { normalizeHebrewName } from "./normalize";
+import { scoreRound } from "./scoring";
 
 describe("database", () => {
   afterEach(() => {
@@ -224,6 +226,239 @@ describe("database", () => {
       const offlineErr = await db.lookupWithFallback("אלמוני");
       expect(offlineErr.found).toBe(false);
       expect(offlineErr.source).toBe("none");
+    });
+
+    it("deduplicates 5 concurrent lookupWithFallback calls for identical names and final-letter variants", async () => {
+      let resolveFetch!: (value: unknown) => void;
+      const fetchMock = vi.fn(
+        () =>
+          new Promise((resolve) => {
+            resolveFetch = resolve;
+          }),
+      );
+      vi.stubGlobal("fetch", fetchMock);
+
+      const db = createNameDatabase({ דוד: 94200 });
+      const pending = Promise.all([
+        db.lookupWithFallback("פלונים"),
+        db.lookupWithFallback("פלונים"),
+        db.lookupWithFallback("פלונימ"),
+        db.lookupWithFallback("פלונים"),
+        db.lookupWithFallback("פלונימ"),
+      ]);
+
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+
+      resolveFetch({
+        ok: true,
+        json: async () => ({
+          result: {
+            records: [{ שם: "פלונים", 'סה"כ': "42" }],
+          },
+        }),
+      });
+
+      const results = await pending;
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      for (const result of results) {
+        expect(result).toEqual({
+          found: true,
+          canonical: "פלונים",
+          count: 42,
+          source: "data_gov_il",
+        });
+      }
+    });
+
+    it("deduplicates concurrent misses and preserves each caller's own localResult.canonical", async () => {
+      let resolveFetch!: (value: unknown) => void;
+      const fetchMock = vi.fn(
+        () =>
+          new Promise((resolve) => {
+            resolveFetch = resolve;
+          }),
+      );
+      vi.stubGlobal("fetch", fetchMock);
+
+      const db = createNameDatabase({ דוד: 94200 });
+      const inputs = ["זרובבלים", "זרובבלימ", "זרובבלים", "זרובבלימ", "זרובבלים"];
+      const pending = Promise.all(inputs.map((name) => db.lookupWithFallback(name)));
+
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+
+      resolveFetch({
+        ok: true,
+        json: async () => ({ result: { records: [] } }),
+      });
+
+      const results = await pending;
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(results.map((r) => r.canonical)).toEqual(inputs);
+      for (const result of results) {
+        expect(result.found).toBe(false);
+        expect(result.source).toBe("none");
+        expect(result.count).toBe(0);
+      }
+    });
+
+    it("cleans up in-flight tracking after HTTP error, AbortController timeout, and thrown network errors", async () => {
+      const db = createNameDatabase({ דוד: 94200 });
+
+      // 1. HTTP error with concurrent final-letter variants
+      let resolveHttpErr!: (value: unknown) => void;
+      const httpErrFetch = vi.fn(
+        () =>
+          new Promise((resolve) => {
+            resolveHttpErr = resolve;
+          }),
+      );
+      vi.stubGlobal("fetch", httpErrFetch);
+      const httpPending = Promise.all([
+        db.lookupWithFallback("שגיאתים"),
+        db.lookupWithFallback("שגיאתימ"),
+      ]);
+      expect(httpErrFetch).toHaveBeenCalledTimes(1);
+      resolveHttpErr({ ok: false, status: 500 });
+      const httpResults = await httpPending;
+      expect(httpResults.map((r) => r.canonical)).toEqual(["שגיאתים", "שגיאתימ"]);
+      expect(httpResults.every((r) => !r.found && r.source === "none")).toBe(true);
+
+      // 2. AbortController timeout with concurrent final-letter variants
+      const timeoutFetch = vi.fn(
+        (_url: string, init?: RequestInit) =>
+          new Promise((_resolve, reject) => {
+            init?.signal?.addEventListener("abort", () => {
+              reject(new DOMException("Aborted", "AbortError"));
+            });
+          }),
+      );
+      vi.stubGlobal("fetch", timeoutFetch);
+      const timeoutResults = await Promise.all([
+        db.lookupWithFallback("איטיותים", { timeoutMs: 120 }),
+        db.lookupWithFallback("איטיותימ", { timeoutMs: 120 }),
+      ]);
+      expect(timeoutFetch).toHaveBeenCalledTimes(1);
+      expect(timeoutResults.map((r) => r.canonical)).toEqual(["איטיותים", "איטיותימ"]);
+      expect(timeoutResults.every((r) => !r.found && r.source === "none")).toBe(true);
+
+      // 3. Thrown network error (both rejected and synchronous throw)
+      let rejectNetErr!: (reason: unknown) => void;
+      const asyncErrFetch = vi.fn(
+        () =>
+          new Promise((_resolve, reject) => {
+            rejectNetErr = reject;
+          }),
+      );
+      vi.stubGlobal("fetch", asyncErrFetch);
+      const asyncErrPending = Promise.all([
+        db.lookupWithFallback("מנותקים"),
+        db.lookupWithFallback("מנותקימ"),
+      ]);
+      expect(asyncErrFetch).toHaveBeenCalledTimes(1);
+      rejectNetErr(new TypeError("Failed to fetch"));
+      const asyncErrResults = await asyncErrPending;
+      expect(asyncErrResults.map((r) => r.canonical)).toEqual(["מנותקים", "מנותקימ"]);
+      expect(asyncErrResults.every((r) => !r.found && r.source === "none")).toBe(true);
+
+      const syncErrFetch = vi.fn(() => {
+        throw new TypeError("Synchronous fetch failure");
+      });
+      vi.stubGlobal("fetch", syncErrFetch);
+      const syncErrResults = await Promise.all([
+        db.lookupWithFallback("קריסתים"),
+        db.lookupWithFallback("קריסתימ"),
+      ]);
+      expect(syncErrFetch).toHaveBeenCalledTimes(1);
+      expect(syncErrResults.map((r) => r.canonical)).toEqual(["קריסתים", "קריסתימ"]);
+      expect(syncErrResults.every((r) => !r.found && r.source === "none")).toBe(true);
+    });
+
+    it("keeps getAllKeys() reference identity unchanged on remote hits while updating lookup and counts", async () => {
+      const fetchMock = vi.fn().mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          result: {
+            records: [{ שם: "זבולוני", 'סה"כ': "1234" }],
+          },
+        }),
+      });
+      vi.stubGlobal("fetch", fetchMock);
+
+      const db = createNameDatabase(NAMES_DB, { preNormalized: true });
+      const keysBefore = db.getAllKeys();
+      const countBefore = db.getCount();
+
+      const hit = await db.lookupWithFallback("זבולוני");
+      expect(hit).toEqual({
+        found: true,
+        canonical: "זבולוני",
+        count: 1234,
+        source: "data_gov_il",
+      });
+
+      expect(db.getAllKeys()).toBe(keysBefore);
+      expect(Object.isFrozen(db.getAllKeys())).toBe(true);
+      expect(db.getCount()).toBe(countBefore + 1);
+      expect(db.getCountForKey("זבולוני")).toBe(1234);
+      expect(db.lookup("זבולוני")).toEqual(hit);
+    });
+
+    it("issues only 1 fetch during concurrent scoreRound submissions of the same unlisted name", async () => {
+      let resolveFetch!: (value: unknown) => void;
+      const fetchMock = vi.fn(
+        () =>
+          new Promise((resolve) => {
+            resolveFetch = resolve;
+          }),
+      );
+      vi.stubGlobal("fetch", fetchMock);
+
+      const db = createNameDatabase({ דוד: 94200 });
+      const variants = ["פלונים", "פלונימ", "פלונים", "פלונימ", "פלונים"];
+      const players: Player[] = variants.map((_, idx) => ({
+        id: `p${idx + 1}`,
+        nickname: `Player ${idx + 1}`,
+        score: 0,
+        isBot: false,
+        isHost: idx === 0,
+        connected: true,
+        joinedMidRound: false,
+        streak: 0,
+        validRounds: 0,
+        firstPlaceCount: 0,
+        bestRarityCount: null,
+      }));
+      const submissions: Record<string, Submission> = {};
+      for (const [idx, rawName] of variants.entries()) {
+        const playerId = `p${idx + 1}`;
+        submissions[playerId] = {
+          playerId,
+          rawName,
+          normalizedName: rawName,
+          submittedAt: 1000 + idx,
+        };
+      }
+
+      const scoringPromise = scoreRound(players, submissions, "none", db);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+
+      resolveFetch({
+        ok: true,
+        json: async () => ({
+          result: {
+            records: [{ שם: "פלונים", 'סה"כ': "42" }],
+          },
+        }),
+      });
+
+      const roundResults = await scoringPromise;
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(roundResults).toHaveLength(5);
+      for (const result of roundResults) {
+        expect(result.status).toBe("duplicate");
+        expect(result.canonicalName).toBe("פלונים");
+        expect(result.count).toBe(42);
+      }
     });
   });
 
