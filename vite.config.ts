@@ -1,13 +1,19 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import tailwindcss from "@tailwindcss/vite";
-import type { Plugin } from "vite";
-import { defineConfig } from "vitest/config";
+import { defineConfig, type Plugin } from "vite";
+import type { ViteUserConfig } from "vitest/config";
 import {
   formatShardId,
   NAME_INSIGHTS_SHARD_COUNT,
   partitionNameInsightsData,
 } from "./src/data/nameInsightsShard";
+
+declare module "vite" {
+  interface UserConfig {
+    test?: ViteUserConfig["test"];
+  }
+}
 
 const VIRTUAL_SHARDS_ID = "virtual:name-insights-shards";
 const RESOLVED_VIRTUAL_SHARDS_ID = `\0${VIRTUAL_SHARDS_ID}`;

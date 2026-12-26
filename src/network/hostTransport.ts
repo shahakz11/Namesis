@@ -21,6 +21,7 @@ import type {
 } from "@/types";
 import {
   generateRoomCode,
+  isReservedLocalPlayerId,
   isValidClientMessage,
   isValidReconnectToken,
   isValidRoomCode,
@@ -898,6 +899,15 @@ export function createHostTransport(
         });
         return null;
       }
+      const boundPlayer = latestRoom?.players[boundId];
+      if (isReservedLocalPlayerId(boundId) || boundPlayer?.isHost || boundPlayer?.isBot) {
+        sendReply({
+          type: "ERROR",
+          code: "FORBIDDEN",
+          message: "מזהה השחקן שמור למארח או לבוט",
+        });
+        return null;
+      }
       return boundId;
     };
 
@@ -916,6 +926,21 @@ export function createHostTransport(
 
         const effectivePlayerId = msg.playerId;
         const isRejoin = msg.type === "REJOIN";
+        const existingLocalSeat = latestRoom?.players[effectivePlayerId];
+
+        if (
+          isReservedLocalPlayerId(effectivePlayerId) ||
+          existingLocalSeat?.isHost ||
+          existingLocalSeat?.isBot
+        ) {
+          sendReply({
+            type: "JOIN_ACK",
+            playerId: effectivePlayerId,
+            accepted: false,
+            reason: "מזהה השחקן שמור למארח או לבוט",
+          });
+          return;
+        }
 
         if (isRejoin) {
           // Require a valid host-issued secret seat token before calling onClientJoin

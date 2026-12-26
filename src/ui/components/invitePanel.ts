@@ -8,7 +8,7 @@
 
 import { Copy, QrCode, Share2, TriangleAlert } from "lucide";
 import { buildInviteUrl, isLocalhostUrl } from "@/network";
-import { copyToClipboard, el, icon } from "../dom";
+import { copyToClipboard, el, icon, isShareAbortError } from "../dom";
 
 type QrCodeApi = typeof import("qrcode");
 
@@ -224,8 +224,11 @@ export function createInvitePanel(options: InvitePanelOptions): InvitePanelHandl
                 url: link,
               });
               return;
-            } catch {
-              // User cancelled or share failed — fall back to copy
+            } catch (err) {
+              if (isShareAbortError(err)) {
+                return;
+              }
+              // Share failed — fall back to copy
             }
           }
           const ok = await copyToClipboard(link);

@@ -332,6 +332,11 @@ const VALID_PHASES: ReadonlySet<string> = new Set<RoundPhase>([
 
 const ROOM_CODE_REGEX = /^[A-Z0-9]{4,6}$/;
 const RECONNECT_TOKEN_REGEX = /^[A-Za-z0-9_-]{32,128}$/;
+const RESERVED_LOCAL_PLAYER_ID_REGEX = /^(?:host|bot)_/i;
+
+export function isReservedLocalPlayerId(playerId: string): boolean {
+  return RESERVED_LOCAL_PLAYER_ID_REGEX.test(playerId.trim());
+}
 
 export function isValidReconnectToken(value: unknown): value is string {
   return typeof value === "string" && RECONNECT_TOKEN_REGEX.test(value);
@@ -417,6 +422,10 @@ export function isValidRoomState(value: unknown): value is SanitizedRoomState {
   return true;
 }
 
+function isValidClientPlayerId(value: unknown): value is string {
+  return isNonEmptyString(value, 2, 64) && !isReservedLocalPlayerId(value);
+}
+
 /**
  * Validates an untrusted message sent from a player client to the host.
  */
@@ -425,27 +434,25 @@ export function isValidClientMessage(value: unknown): value is ClientToHostMessa
 
   switch (value["type"]) {
     case "JOIN":
-      return (
-        isNonEmptyString(value["playerId"], 2, 64) && isNonEmptyString(value["nickname"], 2, 24)
-      );
+      return isValidClientPlayerId(value["playerId"]) && isNonEmptyString(value["nickname"], 2, 24);
     case "REJOIN":
       return (
-        isNonEmptyString(value["playerId"], 2, 64) &&
+        isValidClientPlayerId(value["playerId"]) &&
         (value["nickname"] == null || isNonEmptyString(value["nickname"], 2, 24)) &&
         (value["reconnectToken"] == null || isValidReconnectToken(value["reconnectToken"]))
       );
     case "SUBMIT_GUESS":
       return (
-        isNonEmptyString(value["playerId"], 2, 64) &&
+        isValidClientPlayerId(value["playerId"]) &&
         isFiniteNumber(value["round"]) &&
         Number.isInteger(value["round"]) &&
         value["round"] >= 1 &&
         isNonEmptyString(value["guess"], 1, 60)
       );
     case "LEAVE":
-      return isNonEmptyString(value["playerId"], 2, 64);
+      return isValidClientPlayerId(value["playerId"]);
     case "PING":
-      return isNonEmptyString(value["playerId"], 2, 64) && isFiniteNumber(value["ts"]);
+      return isValidClientPlayerId(value["playerId"]) && isFiniteNumber(value["ts"]);
     default:
       return false;
   }
