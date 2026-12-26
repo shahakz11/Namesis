@@ -125,7 +125,7 @@ export async function scoreRound(
         };
       }
 
-      // 1. Synchronous local lookup first (local_db / custom_db / session-cached remote)
+      // 1. Synchronous local lookup first (local_db / session-cached remote)
       const localLookup = db.lookup(norm);
       const candidateForConstraint = localLookup.found ? localLookup.canonical : norm;
 
