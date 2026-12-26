@@ -36,6 +36,7 @@ import {
   type RoundResult,
 } from "@/types";
 import { preloadNameInsights } from "../../data/nameInsights";
+import { createPlayerAvatarBadge } from "../components/avatarBadge";
 import { createWinnerInsightsCard, type WinnerNameCandidate } from "../components/nameInsightsCard";
 import { el, formatNumber, icon, isReducedMotion, triggerConfetti } from "../dom";
 
@@ -337,6 +338,7 @@ export function createResultsScreen(
               text: rankBadge.text,
               dataset: { rankBadge: "true" },
             }),
+            createPlayerAvatarBadge(player ?? { id: res.playerId, isBot: false }, { size: "sm" }),
             el("span", {
               className: "font-black text-white text-base truncate max-w-[170px]",
               text: res.nickname,
@@ -458,6 +460,7 @@ export function createResultsScreen(
               text: `#${entry.rank}`,
               attrs: { dir: "ltr" },
             }),
+            createPlayerAvatarBadge(entry.player, { size: "sm" }),
             el("span", {
               className: "font-bold text-white truncate",
               text: entry.player.nickname,

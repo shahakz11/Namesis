@@ -12,6 +12,7 @@
 import { Crown, Gem, House, RotateCcw, Share2, Sparkles, Target, Trophy, Users } from "lucide";
 import { computePodium, formatShareSummary, rankLeaderboard } from "@/engine";
 import type { AppRole, AudioCue, NameHighlightRecord, PodiumEntry, RoomState } from "@/types";
+import { createPlayerAvatarBadge } from "../components/avatarBadge";
 import {
   copyToClipboard,
   el,
@@ -94,6 +95,7 @@ function buildPodiumColumn(
       className: "text-xs font-bold text-slate-300",
       text: `מקום ${entry.rank}`,
     }),
+    createPlayerAvatarBadge(entry.player, { size: "lg", className: "my-1" }),
     el("h2", {
       className: "text-xl font-black text-white break-words max-w-full",
       text: entry.player.nickname,
@@ -303,10 +305,10 @@ export function createPodiumScreen(
                 },
                 el(
                   "span",
-                  { className: "font-bold text-white" },
+                  { className: "inline-flex items-center gap-2 font-bold text-white min-w-0" },
                   el("bdi", { attrs: { dir: "ltr" }, text: `#${entry.rank}` }),
-                  " ",
-                  el("bdi", { text: entry.player.nickname }),
+                  createPlayerAvatarBadge(entry.player, { size: "xs" }),
+                  el("bdi", { className: "truncate", text: entry.player.nickname }),
                 ),
                 el("span", {
                   className: "font-black text-amber-300",

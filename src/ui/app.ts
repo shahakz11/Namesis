@@ -42,10 +42,12 @@ import {
   extractRoomCodeFromUrl,
   type HostTransport,
   loadHostSession,
+  loadPlayerAvatar,
   loadPlayerSession,
   loadSoloNickname,
   type SavedHostSession,
   saveHostSession,
+  savePlayerAvatar,
   savePlayerSession,
   saveSoloNickname,
 } from "@/network";
@@ -53,15 +55,20 @@ import {
   type AppRole,
   type AppScreen,
   type AudioCue,
+  DEFAULT_PLAYER_AVATAR,
   type GameSettings,
+  getFallbackAvatar,
   getOwnRecordValue,
   isReservedLocalPlayerId,
   isSafeIdentifier,
+  isValidAvatarColor,
+  isValidAvatarEmoji,
   isValidRoomCode,
   MAX_PLAYERS_PER_ROOM,
   type NameHighlightRecord,
   type PeerStatus,
   type Player,
+  type PlayerAvatar,
   type RoomState,
   type RoundPhase,
   type RoundResult,
@@ -215,6 +222,14 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   // Deep-link & saved session hints
   const urlRoomCode = extractRoomCodeFromUrl(window.location.search) ?? "";
   const savedSession = loadPlayerSession();
+  const savedAvatar = loadPlayerAvatar();
+  let preferredAvatar: PlayerAvatar = savedAvatar
+    ? { ...savedAvatar }
+    : savedSession &&
+        isValidAvatarEmoji(savedSession.avatarEmoji) &&
+        isValidAvatarColor(savedSession.avatarColor)
+      ? { emoji: savedSession.avatarEmoji, color: savedSession.avatarColor }
+      : { ...DEFAULT_PLAYER_AVATAR };
   let initialRoomCode =
     urlRoomCode || (savedSession ? sanitizeRoomCode(savedSession.roomCode) : "");
   const initialNickname = savedSession?.nickname ?? "";
@@ -1437,13 +1452,22 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       hostNickname = desired;
       const safeNick = disambiguateNickname(desired, targetRoom.players, hId);
       targetRoom.players[hId] = existing
-        ? { ...existing, nickname: safeNick, connected: true, isHost: true }
+        ? {
+            ...existing,
+            nickname: safeNick,
+            avatarEmoji: existing.avatarEmoji ?? preferredAvatar.emoji,
+            avatarColor: existing.avatarColor ?? preferredAvatar.color,
+            connected: true,
+            isHost: true,
+          }
         : {
             id: hId,
             nickname: safeNick,
             score: 0,
             isBot: false,
             isHost: true,
+            avatarEmoji: preferredAvatar.emoji,
+            avatarColor: preferredAvatar.color,
             connected: true,
             joinedMidRound: false,
             streak: 0,
@@ -1548,7 +1572,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         broadcastHostRoom();
         mountedView?.lobby?.patch(room, peerStatus);
       },
-      onClientJoin: (playerId, nickname, isRejoin) => {
+      onClientJoin: (playerId, nickname, isRejoin, avatar) => {
         if (!room || role !== "host") {
           return { accepted: false, reason: "החדר אינו פעיל" };
         }
@@ -1568,6 +1592,10 @@ export function mountNamesisApp(root: HTMLElement): () => void {
             return { accepted: false, reason: "שחקן עם מזהה זה כבר מחובר לחדר" };
           }
           existing.connected = true;
+          if (room.phase === "lobby" && avatar) {
+            if (isValidAvatarEmoji(avatar.emoji)) existing.avatarEmoji = avatar.emoji;
+            if (isValidAvatarColor(avatar.color)) existing.avatarColor = avatar.color;
+          }
           broadcastHostRoom();
           patchActiveRoomView();
           return {
@@ -1587,6 +1615,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         const assignedNickname = disambiguateNickname(nickname, room.players);
         const midRound =
           room.phase === "countdown" || room.phase === "input" || room.phase === "finalizing";
+        const fallbackAvatar = getFallbackAvatar(playerId);
 
         const player: Player = {
           id: playerId,
@@ -1594,6 +1623,8 @@ export function mountNamesisApp(root: HTMLElement): () => void {
           score: 0,
           isBot: false,
           isHost: false,
+          avatarEmoji: isValidAvatarEmoji(avatar?.emoji) ? avatar.emoji : fallbackAvatar.emoji,
+          avatarColor: isValidAvatarColor(avatar?.color) ? avatar.color : fallbackAvatar.color,
           connected: true,
           joinedMidRound: midRound,
           streak: 0,
@@ -1611,6 +1642,18 @@ export function mountNamesisApp(root: HTMLElement): () => void {
           assignedNickname,
           room: sanitizeRoomForPeer(room, playerId),
         };
+      },
+      onClientUpdateAvatar: (playerId, avatarEmoji, avatarColor) => {
+        if (!room || role !== "host" || room.phase !== "lobby") return;
+        if (isReservedLocalPlayerId(playerId)) return;
+        if (!isValidAvatarEmoji(avatarEmoji) || !isValidAvatarColor(avatarColor)) return;
+        const target = getOwnRecordValue(room.players, playerId);
+        if (!target || target.isHost || target.isBot) return;
+        if (target.avatarEmoji === avatarEmoji && target.avatarColor === avatarColor) return;
+        target.avatarEmoji = avatarEmoji;
+        target.avatarColor = avatarColor;
+        broadcastHostRoom();
+        patchActiveRoomView();
       },
       onClientSubmit: (playerId, targetRound, guess) => {
         if (!room || role !== "host") return;
@@ -1864,10 +1907,26 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   /* Client (Player) Joining & Sync                                           */
   /* ------------------------------------------------------------------------ */
 
-  const joinExistingRoom = (rawCode: string, rawNickname: string): void => {
+  const joinExistingRoom = (
+    rawCode: string,
+    rawNickname: string,
+    chosenAvatar?: PlayerAvatar,
+  ): void => {
     sound.unlock();
     const code = sanitizeRoomCode(rawCode);
     const nickname = rawNickname.trim();
+    const hasExplicitAvatar = Boolean(
+      chosenAvatar &&
+        isValidAvatarEmoji(chosenAvatar.emoji) &&
+        isValidAvatarColor(chosenAvatar.color),
+    );
+    const activeAvatar: PlayerAvatar = hasExplicitAvatar
+      ? { emoji: chosenAvatar!.emoji, color: chosenAvatar!.color }
+      : { ...preferredAvatar };
+    if (hasExplicitAvatar) {
+      preferredAvatar = { ...activeAvatar };
+      savePlayerAvatar(preferredAvatar);
+    }
 
     if (!isValidRoomCode(code)) {
       homeError = "קוד חדר חייב להכיל 4 עד 6 אותיות או ספרות באנגלית";
@@ -1906,6 +1965,8 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       playerId,
       roomCode: code,
       nickname,
+      avatarEmoji: activeAvatar.emoji,
+      avatarColor: activeAvatar.color,
       reconnectToken: savedReconnectToken,
       savedAt: Date.now(),
     });
@@ -1969,6 +2030,8 @@ export function mountNamesisApp(root: HTMLElement): () => void {
           playerId: ack.playerId,
           roomCode: code,
           nickname: finalNick,
+          avatarEmoji: activeAvatar.emoji,
+          avatarColor: activeAvatar.color,
           reconnectToken: ack.reconnectToken ?? savedReconnectToken,
           savedAt: Date.now(),
         });
@@ -2027,7 +2090,26 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       },
     });
 
-    clientTransport.connect(code, playerId, nickname, isRejoin, savedReconnectToken);
+    const shouldSendAvatar =
+      hasExplicitAvatar ||
+      Boolean(loadPlayerAvatar()) ||
+      Boolean(
+        latestSession &&
+          isValidAvatarEmoji(latestSession.avatarEmoji) &&
+          isValidAvatarColor(latestSession.avatarColor),
+      );
+    if (shouldSendAvatar) {
+      clientTransport.connect(
+        code,
+        playerId,
+        nickname,
+        isRejoin,
+        savedReconnectToken,
+        activeAvatar,
+      );
+    } else {
+      clientTransport.connect(code, playerId, nickname, isRejoin, savedReconnectToken);
+    }
   };
 
   const getInputTotalDurationMs = (target: RoomState): number =>
@@ -2320,6 +2402,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
             initialRoomCode ||
             (activeSavedSession ? sanitizeRoomCode(activeSavedSession.roomCode) : ""),
           initialNickname: initialNickname || (activeSavedSession?.nickname ?? ""),
+          initialAvatar: preferredAvatar,
           isDeepLinked,
           isJoining,
           errorMessage: homeError,
@@ -2331,7 +2414,11 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         {
           onSoloQuickPlay: () => createHostSession({ soloMode: true }),
           onCreateHostRoom: () => createHostSession({ soloMode: false }),
-          onJoinRoom: (code, nick) => joinExistingRoom(code, nick),
+          onJoinRoom: (code, nick, avatar) => joinExistingRoom(code, nick, avatar),
+          onAvatarChange: (avatar) => {
+            preferredAvatar = { ...avatar };
+            savePlayerAvatar(preferredAvatar);
+          },
           onClearDeepLink: () => {
             isDeepLinked = false;
             initialRoomCode = "";
@@ -2417,6 +2504,45 @@ export function mountNamesisApp(root: HTMLElement): () => void {
               hostPlayer.nickname = disambiguateNickname(hostNickname, room.players, hId);
               broadcastHostRoom();
               lobbyView.patch(room, peerStatus);
+            }
+          },
+          onUpdateAvatar: (nextAvatar) => {
+            if (!room || room.phase !== "lobby") return;
+            if (!isValidAvatarEmoji(nextAvatar.emoji) || !isValidAvatarColor(nextAvatar.color)) {
+              return;
+            }
+            preferredAvatar = { ...nextAvatar };
+            savePlayerAvatar(preferredAvatar);
+
+            if (role === "host") {
+              const hId = hostPlayerIdFor(room.code);
+              const hostPlayer = getOwnRecordValue(room.players, hId);
+              if (hostPlayer) {
+                hostPlayer.avatarEmoji = nextAvatar.emoji;
+                hostPlayer.avatarColor = nextAvatar.color;
+                broadcastHostRoom();
+                lobbyView.patch(room, peerStatus);
+              }
+              return;
+            }
+
+            if (role === "player" && localPlayerId && clientTransport) {
+              clientTransport.updateAvatar?.(nextAvatar.emoji, nextAvatar.color);
+              const selfPlayer = getOwnRecordValue(room.players, localPlayerId);
+              if (selfPlayer) {
+                selfPlayer.avatarEmoji = nextAvatar.emoji;
+                selfPlayer.avatarColor = nextAvatar.color;
+                lobbyView.patch(room, peerStatus);
+              }
+              const currentSession = loadPlayerSession();
+              if (currentSession && sanitizeRoomCode(currentSession.roomCode) === room.code) {
+                savePlayerSession({
+                  ...currentSession,
+                  avatarEmoji: nextAvatar.emoji,
+                  avatarColor: nextAvatar.color,
+                  savedAt: Date.now(),
+                });
+              }
             }
           },
           onAddBot: (count) => addBotsToRoom(count),

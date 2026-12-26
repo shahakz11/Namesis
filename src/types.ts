@@ -82,6 +82,133 @@ export interface GameSettings {
 
 export const MAX_PLAYERS_PER_ROOM = 24;
 
+/**
+ * Curated allowlist of 16 playful emojis for human player avatars.
+ * Strictly validated on the wire to prevent arbitrary string/emoji injection.
+ */
+export const AVATAR_EMOJIS = [
+  "🦁",
+  "🐼",
+  "🦄",
+  "🐸",
+  "🐙",
+  "🚀",
+  "⚡",
+  "🌵",
+  "🍕",
+  "🎸",
+  "🦊",
+  "🦉",
+  "🦋",
+  "🦖",
+  "🌈",
+  "🎯",
+] as const;
+
+export type AvatarEmoji = (typeof AVATAR_EMOJIS)[number];
+
+/**
+ * Curated allowlist of 8 high-contrast ring colors for player avatars.
+ */
+export const AVATAR_COLORS = [
+  "amber",
+  "orange",
+  "pink",
+  "violet",
+  "indigo",
+  "sky",
+  "emerald",
+  "teal",
+] as const;
+
+export type AvatarColor = (typeof AVATAR_COLORS)[number];
+
+export interface PlayerAvatar {
+  emoji: AvatarEmoji;
+  color: AvatarColor;
+}
+
+export const DEFAULT_PLAYER_AVATAR: Readonly<PlayerAvatar> = Object.freeze({
+  emoji: "🦁",
+  color: "amber",
+});
+
+const VALID_AVATAR_EMOJIS: ReadonlySet<string> = new Set<string>(AVATAR_EMOJIS);
+const VALID_AVATAR_COLORS: ReadonlySet<string> = new Set<string>(AVATAR_COLORS);
+
+export function isValidAvatarEmoji(value: unknown): value is AvatarEmoji {
+  return typeof value === "string" && VALID_AVATAR_EMOJIS.has(value);
+}
+
+export function isValidAvatarColor(value: unknown): value is AvatarColor {
+  return typeof value === "string" && VALID_AVATAR_COLORS.has(value);
+}
+
+function hashPlayerId(playerId: string): number {
+  let hash = 2166136261;
+  for (let i = 0; i < playerId.length; i += 1) {
+    hash ^= playerId.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return hash >>> 0;
+}
+
+/**
+ * Returns a deterministic curated avatar emoji + ring color derived from `playerId`
+ * for backward compatibility when a player joins without explicit avatar fields.
+ */
+export function getFallbackAvatar(playerId: string): PlayerAvatar {
+  const hash = hashPlayerId(playerId || "player");
+  const emoji = AVATAR_EMOJIS[hash % AVATAR_EMOJIS.length]!;
+  const color = AVATAR_COLORS[(hash >>> 4) % AVATAR_COLORS.length]!;
+  return { emoji, color };
+}
+
+/**
+ * Resolves the display emoji and ring color for any player (human or bot).
+ * Preserves bot `botEmoji` styling while providing a validated ring color.
+ */
+export function resolvePlayerAvatar(
+  player: Pick<Player, "id" | "isBot" | "botEmoji" | "avatarEmoji" | "avatarColor">,
+): { emoji: string; color: AvatarColor } {
+  const fallback = getFallbackAvatar(player.id);
+  const color = isValidAvatarColor(player.avatarColor) ? player.avatarColor : fallback.color;
+  if (player.isBot) {
+    return {
+      emoji: player.botEmoji || "🤖",
+      color,
+    };
+  }
+  const emoji = isValidAvatarEmoji(player.avatarEmoji) ? player.avatarEmoji : fallback.emoji;
+  return { emoji, color };
+}
+
+/**
+ * Picks a random curated avatar combination, avoiding repeating `exclude` when possible.
+ */
+export function getRandomAvatar(
+  exclude?: Partial<PlayerAvatar>,
+  rng: () => number = Math.random,
+): PlayerAvatar {
+  const pickIndex = (len: number): number =>
+    Math.min(len - 1, Math.max(0, Math.floor(rng() * len)));
+  for (let attempt = 0; attempt < 6; attempt += 1) {
+    const emoji = AVATAR_EMOJIS[pickIndex(AVATAR_EMOJIS.length)]!;
+    const color = AVATAR_COLORS[pickIndex(AVATAR_COLORS.length)]!;
+    if (!exclude || emoji !== exclude.emoji || color !== exclude.color) {
+      return { emoji, color };
+    }
+  }
+  const nextEmojiIdx =
+    (AVATAR_EMOJIS.indexOf(exclude?.emoji ?? AVATAR_EMOJIS[0]) + 1) % AVATAR_EMOJIS.length;
+  const nextColorIdx =
+    (AVATAR_COLORS.indexOf(exclude?.color ?? AVATAR_COLORS[0]) + 1) % AVATAR_COLORS.length;
+  return {
+    emoji: AVATAR_EMOJIS[nextEmojiIdx]!,
+    color: AVATAR_COLORS[nextColorIdx]!,
+  };
+}
+
 export const DEFAULT_GAME_SETTINGS: Readonly<GameSettings> = Object.freeze({
   roundsCount: 5,
   roundDurationSec: 30,
@@ -96,6 +223,7 @@ export interface BotPersona {
   name: string;
   emoji: string;
   tag: string;
+  color: AvatarColor;
 }
 
 export interface Player {
@@ -104,6 +232,8 @@ export interface Player {
   score: number;
   isBot: boolean;
   isHost: boolean;
+  avatarEmoji?: AvatarEmoji;
+  avatarColor?: AvatarColor;
   botEmoji?: string;
   botTag?: string;
   botDifficulty?: BotDifficulty;
@@ -264,12 +394,22 @@ export type ClientToHostMessage =
       type: "JOIN";
       playerId: string;
       nickname: string;
+      avatarEmoji?: AvatarEmoji;
+      avatarColor?: AvatarColor;
     }
   | {
       type: "REJOIN";
       playerId: string;
       nickname?: string;
       reconnectToken?: string;
+      avatarEmoji?: AvatarEmoji;
+      avatarColor?: AvatarColor;
+    }
+  | {
+      type: "UPDATE_AVATAR";
+      playerId: string;
+      avatarEmoji: AvatarEmoji;
+      avatarColor: AvatarColor;
     }
   | {
       type: "SUBMIT_GUESS";
@@ -470,12 +610,25 @@ export function isValidClientMessage(value: unknown): value is ClientToHostMessa
 
   switch (value["type"]) {
     case "JOIN":
-      return isValidClientPlayerId(value["playerId"]) && isNonEmptyString(value["nickname"], 2, 24);
+      return (
+        isValidClientPlayerId(value["playerId"]) &&
+        isNonEmptyString(value["nickname"], 2, 24) &&
+        (value["avatarEmoji"] == null || isValidAvatarEmoji(value["avatarEmoji"])) &&
+        (value["avatarColor"] == null || isValidAvatarColor(value["avatarColor"]))
+      );
     case "REJOIN":
       return (
         isValidClientPlayerId(value["playerId"]) &&
         (value["nickname"] == null || isNonEmptyString(value["nickname"], 2, 24)) &&
-        (value["reconnectToken"] == null || isValidReconnectToken(value["reconnectToken"]))
+        (value["reconnectToken"] == null || isValidReconnectToken(value["reconnectToken"])) &&
+        (value["avatarEmoji"] == null || isValidAvatarEmoji(value["avatarEmoji"])) &&
+        (value["avatarColor"] == null || isValidAvatarColor(value["avatarColor"]))
+      );
+    case "UPDATE_AVATAR":
+      return (
+        isValidClientPlayerId(value["playerId"]) &&
+        isValidAvatarEmoji(value["avatarEmoji"]) &&
+        isValidAvatarColor(value["avatarColor"])
       );
     case "SUBMIT_GUESS":
       return (

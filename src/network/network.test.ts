@@ -3,11 +3,15 @@ import { sanitizeRoomForPeer } from "@/engine";
 import type { HostToClientMessage, PeerStatus, RoomState, SanitizedRoomState } from "@/types";
 import {
   DEFAULT_GAME_SETTINGS,
+  getFallbackAvatar,
   isReservedLocalPlayerId,
+  isValidAvatarColor,
+  isValidAvatarEmoji,
   isValidClientMessage,
   isValidHostMessage,
   isValidRoomCode,
   MAX_PLAYERS_PER_ROOM,
+  resolvePlayerAvatar,
 } from "@/types";
 import relayHandler, { resetMemoryStoreForTests } from "../../netlify/functions/room";
 import {
@@ -26,13 +30,16 @@ import {
   type HostTransportCallbacks,
   isLocalhostUrl,
   loadHostSession,
+  loadPlayerAvatar,
   loadPlayerSession,
   type PeerErrorLike,
   type PeerLike,
+  PLAYER_AVATAR_STORAGE_KEY,
   PLAYER_SESSION_STORAGE_KEY,
   peerIdForRoom,
   sanitizeBaseUrl,
   saveHostSession,
+  savePlayerAvatar,
   savePlayerSession,
 } from "./index";
 
@@ -2815,6 +2822,236 @@ describe("network module", () => {
       expect(localStorage.getItem(HOST_SESSION_STORAGE_KEY)).not.toBeNull();
       clearHostSession();
       expect(localStorage.getItem(HOST_SESSION_STORAGE_KEY)).toBeNull();
+    });
+  });
+
+  describe("Avatar allowlist validation, storage, fallback & UPDATE_AVATAR throttling", () => {
+    it("strictly validates curated emojis and colors on JOIN, REJOIN, and UPDATE_AVATAR", () => {
+      expect(isValidAvatarEmoji("🦁")).toBe(true);
+      expect(isValidAvatarEmoji("🚀")).toBe(true);
+      expect(isValidAvatarEmoji("💩")).toBe(false);
+      expect(isValidAvatarEmoji("evil")).toBe(false);
+
+      expect(isValidAvatarColor("amber")).toBe(true);
+      expect(isValidAvatarColor("teal")).toBe(true);
+      expect(isValidAvatarColor("red")).toBe(false);
+      expect(isValidAvatarColor("#ff0000")).toBe(false);
+
+      // Valid JOIN / REJOIN / UPDATE_AVATAR
+      expect(
+        isValidClientMessage({
+          type: "JOIN",
+          playerId: "p_1",
+          nickname: "יעל",
+          avatarEmoji: "🦁",
+          avatarColor: "amber",
+        }),
+      ).toBe(true);
+      expect(
+        isValidClientMessage({
+          type: "REJOIN",
+          playerId: "p_1",
+          avatarEmoji: "🦊",
+          avatarColor: "violet",
+        }),
+      ).toBe(true);
+      expect(
+        isValidClientMessage({
+          type: "UPDATE_AVATAR",
+          playerId: "p_1",
+          avatarEmoji: "🚀",
+          avatarColor: "sky",
+        }),
+      ).toBe(true);
+
+      // Rejected arbitrary emojis/colors or missing fields
+      expect(
+        isValidClientMessage({
+          type: "JOIN",
+          playerId: "p_1",
+          nickname: "יעל",
+          avatarEmoji: "💩",
+          avatarColor: "amber",
+        }),
+      ).toBe(false);
+      expect(
+        isValidClientMessage({
+          type: "JOIN",
+          playerId: "p_1",
+          nickname: "יעל",
+          avatarEmoji: "🦁",
+          avatarColor: "neon",
+        }),
+      ).toBe(false);
+      expect(
+        isValidClientMessage({
+          type: "UPDATE_AVATAR",
+          playerId: "p_1",
+          avatarEmoji: "🦁",
+        }),
+      ).toBe(false);
+      expect(
+        isValidClientMessage({
+          type: "UPDATE_AVATAR",
+          playerId: "p_1",
+          avatarEmoji: "<script>",
+          avatarColor: "amber",
+        }),
+      ).toBe(false);
+    });
+
+    it("persists valid avatar preferences in localStorage and ignores corrupted data", () => {
+      localStorage.removeItem(PLAYER_AVATAR_STORAGE_KEY);
+      expect(loadPlayerAvatar()).toBeNull();
+
+      savePlayerAvatar({ emoji: "🦄", color: "pink" });
+      expect(loadPlayerAvatar()).toEqual({ emoji: "🦄", color: "pink" });
+
+      localStorage.setItem(
+        PLAYER_AVATAR_STORAGE_KEY,
+        JSON.stringify({ emoji: "💩", color: "pink" }),
+      );
+      expect(loadPlayerAvatar()).toBeNull();
+
+      localStorage.setItem(PLAYER_AVATAR_STORAGE_KEY, "{bad-json");
+      expect(loadPlayerAvatar()).toBeNull();
+    });
+
+    it("resolves deterministic fallback avatars for players without avatar fields and preserves botEmoji", () => {
+      const fallbackA = getFallbackAvatar("p_legacy_42");
+      const fallbackB = getFallbackAvatar("p_legacy_42");
+      expect(fallbackA).toEqual(fallbackB);
+      expect(isValidAvatarEmoji(fallbackA.emoji)).toBe(true);
+      expect(isValidAvatarColor(fallbackA.color)).toBe(true);
+
+      expect(
+        resolvePlayerAvatar({
+          id: "p_human",
+          isBot: false,
+          avatarEmoji: "🦉",
+          avatarColor: "indigo",
+        }),
+      ).toEqual({ emoji: "🦉", color: "indigo" });
+
+      expect(
+        resolvePlayerAvatar({
+          id: "bot_1",
+          isBot: true,
+          botEmoji: "🤖",
+          avatarColor: "orange",
+        }),
+      ).toEqual({ emoji: "🤖", color: "orange" });
+    });
+
+    it("forwards avatar on JOIN, enforces lobby-only + auth + throttling on UPDATE_AVATAR", async () => {
+      const peerNet = new MockPeerNetwork();
+      const onClientJoin = vi.fn<HostTransportCallbacks["onClientJoin"]>((_id, nick) => ({
+        accepted: true,
+        assignedNickname: nick,
+      }));
+      const onClientUpdateAvatar = vi.fn();
+
+      const host = createHostTransport(
+        {
+          onPeerStatusChange: vi.fn(),
+          onClientJoin,
+          onClientUpdateAvatar,
+          onClientSubmit: vi.fn(),
+          onClientLeave: vi.fn(),
+          onPeerDisconnected: vi.fn(),
+        },
+        {
+          peerFactory: peerNet.createPeer,
+          broadcastChannelFactory: () => null,
+          avatarUpdateThrottleMs: 250,
+        },
+      );
+
+      host.start("AVT01");
+      await flushMicrotasks();
+      const hostPeer = peerNet.getPeer(peerIdForRoom("AVT01"))!;
+
+      // Unbound connection sending UPDATE_AVATAR -> UNAUTHORIZED
+      const connUnbound = new MockDataConnection("peer-unbound");
+      hostPeer.emit("connection", connUnbound);
+      connUnbound.simulateOpen();
+      connUnbound.simulateData({
+        type: "UPDATE_AVATAR",
+        playerId: "p_alice",
+        avatarEmoji: "🐼",
+        avatarColor: "emerald",
+      });
+      expect(connUnbound.sent[0]).toMatchObject({ type: "ERROR", code: "UNAUTHORIZED" });
+      expect(onClientUpdateAvatar).not.toHaveBeenCalled();
+
+      // Alice joins with curated avatar
+      const connAlice = new MockDataConnection("peer-alice");
+      hostPeer.emit("connection", connAlice);
+      connAlice.simulateOpen();
+      connAlice.simulateData({
+        type: "JOIN",
+        playerId: "p_alice",
+        nickname: "אליס",
+        avatarEmoji: "🦁",
+        avatarColor: "amber",
+      });
+      expect(onClientJoin).toHaveBeenCalledWith("p_alice", "אליס", false, {
+        emoji: "🦁",
+        color: "amber",
+      });
+
+      // Spoofing another playerId on UPDATE_AVATAR -> FORBIDDEN
+      connAlice.simulateData({
+        type: "UPDATE_AVATAR",
+        playerId: "p_bob",
+        avatarEmoji: "🐼",
+        avatarColor: "emerald",
+      });
+      expect(connAlice.sent.at(-1)).toMatchObject({ type: "ERROR", code: "FORBIDDEN" });
+      expect(onClientUpdateAvatar).not.toHaveBeenCalled();
+
+      // Valid UPDATE_AVATAR in lobby succeeds
+      connAlice.simulateData({
+        type: "UPDATE_AVATAR",
+        playerId: "p_alice",
+        avatarEmoji: "🐼",
+        avatarColor: "emerald",
+      });
+      expect(onClientUpdateAvatar).toHaveBeenCalledTimes(1);
+      expect(onClientUpdateAvatar).toHaveBeenLastCalledWith("p_alice", "🐼", "emerald");
+
+      // Rapid second UPDATE_AVATAR within 250ms throttle window is silently ignored
+      connAlice.simulateData({
+        type: "UPDATE_AVATAR",
+        playerId: "p_alice",
+        avatarEmoji: "🚀",
+        avatarColor: "sky",
+      });
+      expect(onClientUpdateAvatar).toHaveBeenCalledTimes(1);
+
+      // After throttle window passes, UPDATE_AVATAR succeeds again
+      vi.advanceTimersByTime(300);
+      connAlice.simulateData({
+        type: "UPDATE_AVATAR",
+        playerId: "p_alice",
+        avatarEmoji: "🚀",
+        avatarColor: "sky",
+      });
+      expect(onClientUpdateAvatar).toHaveBeenCalledTimes(2);
+
+      // Outside lobby phase -> returns INVALID_PHASE error
+      host.broadcast(makeTestRoom({ code: "AVT01", phase: "input" }), sanitizeRoomForPeer);
+      vi.advanceTimersByTime(300);
+      connAlice.simulateData({
+        type: "UPDATE_AVATAR",
+        playerId: "p_alice",
+        avatarEmoji: "🦊",
+        avatarColor: "orange",
+      });
+      expect(connAlice.sent.at(-1)).toMatchObject({ type: "ERROR", code: "INVALID_PHASE" });
+      expect(onClientUpdateAvatar).toHaveBeenCalledTimes(2);
+
+      host.dispose();
     });
   });
 });

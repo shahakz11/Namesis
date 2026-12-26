@@ -10,12 +10,12 @@ import { normalizeHebrewName, unifyFinalLetters } from "./normalize";
 import { disambiguateNickname } from "./room";
 
 export const BOT_PERSONAS: readonly BotPersona[] = Object.freeze([
-  { name: "יעל (בוט)", emoji: "🦊", tag: "חובבת שמות מהטבע" },
-  { name: "תומר (בוט)", emoji: "🦉", tag: "חוקר תנ״ך" },
-  { name: "דנה (בוט)", emoji: "✨", tag: "מחפשת פנינים" },
-  { name: "איתי (בוט)", emoji: "🦁", tag: "שחקן אמיץ" },
-  { name: "רוני (בוט)", emoji: "🐙", tag: "מפתיע/ה תמיד" },
-  { name: "עומר (בוט)", emoji: "🐢", tag: "לוקח/ת את הזמן" },
+  { name: "יעל (בוט)", emoji: "🦊", tag: "חובבת שמות מהטבע", color: "orange" },
+  { name: "תומר (בוט)", emoji: "🦉", tag: "חוקר תנ״ך", color: "sky" },
+  { name: "דנה (בוט)", emoji: "✨", tag: "מחפשת פנינים", color: "violet" },
+  { name: "איתי (בוט)", emoji: "🦁", tag: "שחקן אמיץ", color: "amber" },
+  { name: "רוני (בוט)", emoji: "🐙", tag: "מפתיע/ה תמיד", color: "pink" },
+  { name: "עומר (בוט)", emoji: "🐢", tag: "לוקח/ת את הזמן", color: "emerald" },
 ]);
 
 export const MAX_BOTS_PER_ROOM = BOT_PERSONAS.length;
@@ -87,6 +87,7 @@ export function createBotPlayer(
     score: 0,
     isBot: true,
     isHost: false,
+    avatarColor: persona.color,
     botEmoji: persona.emoji,
     botTag: persona.tag,
     botDifficulty: difficulty,

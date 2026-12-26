@@ -176,6 +176,9 @@ export default defineConfig({
           if (id.includes("commonjsHelpers")) {
             return "cjs-helpers";
           }
+          if (id.includes("src/ui/components/avatarPicker")) {
+            return "avatar-picker";
+          }
           return undefined;
         },
       },
