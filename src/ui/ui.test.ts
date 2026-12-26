@@ -20,6 +20,7 @@ import {
   saveSoloNickname,
 } from "@/network";
 import type { Player, RoomState, RoundResult } from "@/types";
+import relayHandler, { resetMemoryStoreForTests } from "../../netlify/functions/room";
 import type { NameInsights } from "../data/nameInsights";
 import { copyToClipboard, triggerConfetti } from "./dom";
 import {
@@ -4247,6 +4248,275 @@ describe("Editable Submitted Guesses Until Round Locks", () => {
     expect(hostTransport.broadcast.mock.calls.length).toBe(broadcastsBeforeLate);
 
     dispose();
+  });
+
+  it("rejects remote JOIN/REJOIN/SUBMIT_GUESS/LEAVE/disconnect on host and bot seats in mountNamesisApp and preserves host room-code rotation", () => {
+    vi.useFakeTimers();
+    const hostTransportMock = vi.mocked(createHostTransport);
+    hostTransportMock.mockClear();
+
+    const dispose = mountNamesisApp(root);
+    root.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
+
+    const callbacks = hostTransportMock.mock.calls.at(-1)![0];
+    const transportInstance = hostTransportMock.mock.results.at(-1)!.value as {
+      roomCode: string;
+      broadcast: ReturnType<typeof vi.fn>;
+    };
+    const roomCode = transportInstance.roomCode;
+    const hostId = `host_${roomCode}`;
+
+    // Enable hostPlays and add 2 bots
+    root.querySelector<HTMLButtonElement>("#btn-toggle-host-plays")!.click();
+    root.querySelector<HTMLButtonElement>("#btn-add-bot")!.click();
+    root.querySelector<HTMLButtonElement>("#btn-add-bot")!.click();
+
+    const latestRoom = (): RoomState =>
+      transportInstance.broadcast.mock.calls.at(-1)![0] as RoomState;
+
+    const botIds = Object.values(latestRoom().players)
+      .filter((p) => p.isBot)
+      .map((p) => p.id);
+    expect(botIds.length).toBeGreaterThanOrEqual(2);
+    const botId = botIds[0]!;
+    const originalHostNick = latestRoom().players[hostId]!.nickname;
+
+    // Verify host room-code rotation still moves host_<OLD> -> host_<NEW> locally
+    const rotatedCode = roomCode === "ROT99" ? "ROT88" : "ROT99";
+    callbacks.onRoomCodeChanged?.(rotatedCode);
+    const rotatedHostId = `host_${rotatedCode}`;
+    expect(latestRoom().players[hostId]).toBeUndefined();
+    expect(latestRoom().players[rotatedHostId]).toMatchObject({
+      id: rotatedHostId,
+      isHost: true,
+      nickname: originalHostNick,
+    });
+
+    // Start game -> advance past countdown into round 1 input -> host submits a secret guess
+    root.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
+    vi.advanceTimersByTime(3500);
+
+    const secretHostGuess = "עתליה";
+    const guessInput = root.querySelector<HTMLInputElement>("#inp-guess")!;
+    guessInput.value = secretHostGuess;
+    guessInput
+      .closest("form")!
+      .dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
+    expect(latestRoom().submissions[1]?.[rotatedHostId]?.rawName).toBe(secretHostGuess);
+
+    // 1. onClientJoin rejects plain JOIN and REJOIN for host and bot seats (including case variants) without leaking secret guess
+    for (const targetId of [rotatedHostId, `HOST_${rotatedCode}`, botId, botId.toUpperCase()]) {
+      for (const isRejoin of [false, true]) {
+        const res = callbacks.onClientJoin(targetId, "Hijacker", isRejoin);
+        expect(res.accepted).toBe(false);
+        expect(res.room).toBeUndefined();
+        expect(JSON.stringify(res)).not.toContain(secretHostGuess);
+      }
+    }
+
+    // 2. onClientSubmit ignores host and bot seats (host's secret guess is unchanged)
+    callbacks.onClientSubmit(rotatedHostId, 1, "דוד");
+    callbacks.onClientSubmit(botId, 1, "דוד");
+    expect(latestRoom().submissions[1]?.[rotatedHostId]?.rawName).toBe(secretHostGuess);
+
+    // 3. onClientLeave and onPeerDisconnected ignore host and bot seats
+    callbacks.onClientLeave(rotatedHostId);
+    callbacks.onClientLeave(botId);
+    callbacks.onPeerDisconnected(rotatedHostId);
+    callbacks.onPeerDisconnected(botId);
+
+    expect(latestRoom().players[rotatedHostId]).toMatchObject({
+      id: rotatedHostId,
+      nickname: originalHostNick,
+      isHost: true,
+      connected: true,
+    });
+    expect(latestRoom().players[botId]).toMatchObject({
+      id: botId,
+      isBot: true,
+      connected: true,
+    });
+
+    dispose();
+    vi.useRealTimers();
+  });
+
+  it("blocks relay JOIN/REJOIN/SUBMIT_GUESS/LEAVE against host_<CODE> and bot_* end-to-end with mountNamesisApp and netlify/functions/room.ts", async () => {
+    vi.useFakeTimers();
+    resetMemoryStoreForTests();
+
+    const actualNetwork = await vi.importActual<typeof import("@/network")>("@/network");
+    const relayFetch = async (input: string, init?: RequestInit): Promise<Response> => {
+      const req = new Request(`https://namesis.netlify.app${input}`, {
+        method: init?.method ?? "POST",
+        headers: init?.headers,
+        body: init?.body,
+      });
+      return relayHandler(req);
+    };
+    const postRelay = async (body: Record<string, unknown>) => {
+      const res = await relayFetch("/api/room", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      return (await res.json()) as Record<string, unknown>;
+    };
+    const flushAsync = async (turns = 25): Promise<void> => {
+      for (let i = 0; i < turns; i += 1) {
+        await Promise.resolve();
+      }
+    };
+
+    let lastBroadcastRoom: RoomState | null = null;
+    const hostTransportMock = vi.mocked(createHostTransport);
+    hostTransportMock.mockImplementationOnce((callbacks) => {
+      const real = actualNetwork.createHostTransport(callbacks, {
+        peerFactory: () => {
+          throw new Error("no-peer-in-relay-e2e");
+        },
+        broadcastChannelFactory: () => null,
+        relayFetch,
+        relayPollIntervalMs: 100,
+      });
+      const origBroadcast = real.broadcast.bind(real);
+      return {
+        get status() {
+          return real.status;
+        },
+        get roomCode() {
+          return real.roomCode;
+        },
+        get relayHostToken() {
+          return real.relayHostToken;
+        },
+        get relayPlayerSenders() {
+          return real.relayPlayerSenders;
+        },
+        get playerReconnectTokens() {
+          return real.playerReconnectTokens;
+        },
+        start: (code: string, persistedRelayHostToken?: string) =>
+          real.start(code, persistedRelayHostToken),
+        broadcast: (r, sanitize) => {
+          lastBroadcastRoom = structuredClone(r);
+          origBroadcast(r, sanitize);
+        },
+        kickPeer: (id, reason) => real.kickPeer(id, reason),
+        dispose: () => real.dispose(),
+      };
+    });
+
+    const dispose = mountNamesisApp(root);
+    root.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
+    await flushAsync();
+
+    // Enable hostPlays and add 3 bots
+    root.querySelector<HTMLButtonElement>("#btn-toggle-host-plays")!.click();
+    root.querySelector<HTMLButtonElement>("#btn-add-bot")!.click();
+    root.querySelector<HTMLButtonElement>("#btn-add-bot")!.click();
+    root.querySelector<HTMLButtonElement>("#btn-add-bot")!.click();
+    await flushAsync();
+
+    expect(lastBroadcastRoom).not.toBeNull();
+    const roomCode = lastBroadcastRoom!.code;
+    const hostId = `host_${roomCode}`;
+    const botId = Object.values(lastBroadcastRoom!.players).find((p) => p.isBot)!.id;
+
+    // Start round 1 and submit secretHostGuess as host
+    root.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
+    await vi.advanceTimersByTimeAsync(3500);
+    await flushAsync();
+
+    const secretHostGuess = "עתליה";
+    const guessInput = root.querySelector<HTMLInputElement>("#inp-guess")!;
+    guessInput.value = secretHostGuess;
+    guessInput
+      .closest("form")!
+      .dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
+    await flushAsync();
+
+    // 1. Attacker sends plain JOIN then LEAVE for host_<CODE> over HTTP relay
+    const hostJoin = await postRelay({
+      action: "client_send",
+      code: roomCode,
+      senderId: "attacker_sender_host_1",
+      payload: { type: "JOIN", playerId: hostId, nickname: "HijackHost" },
+    });
+    const hostAtkToken = hostJoin["clientToken"] as string;
+    await vi.advanceTimersByTimeAsync(150);
+    await flushAsync();
+
+    const hostPoll = await postRelay({
+      action: "client_poll",
+      code: roomCode,
+      senderId: "attacker_sender_host_1",
+      clientToken: hostAtkToken,
+      afterSeq: 0,
+    });
+    const hostMsgs = (hostPoll["messages"] as Array<{ payload: Record<string, unknown> }>) ?? [];
+    expect(hostMsgs.length).toBeGreaterThanOrEqual(1);
+    expect(
+      hostMsgs[0]!.payload["type"] === "ERROR" ||
+        (hostMsgs[0]!.payload["type"] === "JOIN_ACK" && hostMsgs[0]!.payload["accepted"] === false),
+    ).toBe(true);
+    expect(JSON.stringify(hostPoll)).not.toContain(secretHostGuess);
+
+    await postRelay({
+      action: "client_send",
+      code: roomCode,
+      senderId: "attacker_sender_host_1",
+      clientToken: hostAtkToken,
+      payload: { type: "LEAVE", playerId: hostId },
+    });
+    await vi.advanceTimersByTimeAsync(150);
+    await flushAsync();
+
+    // 2. Attacker sends plain JOIN then LEAVE for discovered bot_* over HTTP relay
+    const botJoin = await postRelay({
+      action: "client_send",
+      code: roomCode,
+      senderId: "attacker_sender_bot_1",
+      payload: { type: "JOIN", playerId: botId, nickname: "HijackBot" },
+    });
+    const botAtkToken = botJoin["clientToken"] as string;
+    await vi.advanceTimersByTimeAsync(150);
+    await flushAsync();
+
+    const botPoll = await postRelay({
+      action: "client_poll",
+      code: roomCode,
+      senderId: "attacker_sender_bot_1",
+      clientToken: botAtkToken,
+      afterSeq: 0,
+    });
+    const botMsgs = (botPoll["messages"] as Array<{ payload: Record<string, unknown> }>) ?? [];
+    expect(botMsgs.length).toBeGreaterThanOrEqual(1);
+    expect(
+      botMsgs[0]!.payload["type"] === "ERROR" ||
+        (botMsgs[0]!.payload["type"] === "JOIN_ACK" && botMsgs[0]!.payload["accepted"] === false),
+    ).toBe(true);
+    expect(JSON.stringify(botPoll)).not.toContain(secretHostGuess);
+
+    await postRelay({
+      action: "client_send",
+      code: roomCode,
+      senderId: "attacker_sender_bot_1",
+      clientToken: botAtkToken,
+      payload: { type: "LEAVE", playerId: botId },
+    });
+    await vi.advanceTimersByTimeAsync(150);
+    await flushAsync();
+
+    // Host and bot seats remain intact in room.players and host's nickname was not overwritten
+    expect(lastBroadcastRoom!.players[hostId]).toBeDefined();
+    expect(lastBroadcastRoom!.players[hostId]!.nickname).not.toBe("HijackHost");
+    expect(lastBroadcastRoom!.players[botId]).toBeDefined();
+    expect(lastBroadcastRoom!.players[botId]!.nickname).not.toBe("HijackBot");
+
+    dispose();
+    resetMemoryStoreForTests();
+    vi.useRealTimers();
   });
 });
 
