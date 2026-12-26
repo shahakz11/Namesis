@@ -12531,6 +12531,240 @@ describe("WCAG 2.2 SC 2.4.2 Document Title Sync", () => {
   });
 });
 
+describe("Semantic High-Contrast Button & Placeholder Tokens (WCAG 2.2 SC 1.4.3)", () => {
+  let root: HTMLElement;
+
+  beforeEach(() => {
+    document.body.innerHTML = "";
+    root = document.createElement("div");
+    document.body.appendChild(root);
+  });
+
+  afterEach(() => {
+    document.body.innerHTML = "";
+  });
+
+  it("applies semantic button classes and omits placeholder:text-slate-500 across updated screens and modals", () => {
+    // 1. Home screen: #btn-join-room & #inp-room
+    const home = createHomeScreen(
+      {
+        initialRoomCode: "",
+        initialNickname: "",
+        isDeepLinked: false,
+        isJoining: false,
+        errorMessage: "",
+      },
+      {
+        onSoloQuickPlay: vi.fn(),
+        onCreateHostRoom: vi.fn(),
+        onJoinRoom: vi.fn(),
+        onClearDeepLink: vi.fn(),
+      },
+    );
+    root.replaceChildren(home.element);
+
+    const joinBtn = root.querySelector<HTMLButtonElement>("#btn-join-room");
+    expect(joinBtn).not.toBeNull();
+    expect(joinBtn?.classList.contains("btn-action-indigo")).toBe(true);
+    expect(joinBtn?.className).not.toContain("hover:bg-indigo-400");
+
+    const roomInput = root.querySelector<HTMLInputElement>("#inp-room");
+    expect(roomInput).not.toBeNull();
+    expect(roomInput?.className).not.toContain("placeholder:text-slate-500");
+
+    // 2. Invite panel (via room invite modal): copyLinkBtn
+    const inviteModal = openRoomInviteModal(root, {
+      roomCode: "K7P2M",
+      baseUrl: "https://namesis.app/",
+      onNotify: vi.fn(),
+    });
+    const copyLinkBtn = root.querySelector<HTMLButtonElement>("#btn-modal-copy-invite");
+    expect(copyLinkBtn).not.toBeNull();
+    expect(copyLinkBtn?.classList.contains("btn-action-indigo")).toBe(true);
+    expect(copyLinkBtn?.className).not.toContain("hover:bg-indigo-400");
+    inviteModal.close();
+
+    // 3. Exit confirmation modal: #btn-confirm-exit
+    const exitModal = openExitConfirmModal(root, {
+      isHost: true,
+      onConfirm: vi.fn(),
+    });
+    const confirmExitBtn = root.querySelector<HTMLButtonElement>("#btn-confirm-exit");
+    expect(confirmExitBtn).not.toBeNull();
+    expect(confirmExitBtn?.classList.contains("btn-action-danger")).toBe(true);
+    expect(confirmExitBtn?.className).not.toContain("hover:bg-rose-500");
+    exitModal.close();
+
+    // 4. Input screen (host): #inp-guess, #btn-extend-timer, #btn-confirm-finish-round-early, #btn-confirm-skip-round, paused #btn-toggle-pause
+    const inputRoom = createRoomState("CTRL1", { hostPlays: true });
+    inputRoom.phase = "input";
+    inputRoom.players["p_host"] = makePlayer({
+      id: "p_host",
+      nickname: "מארח",
+      isHost: true,
+    });
+    inputRoom.players["p_guest"] = makePlayer({
+      id: "p_guest",
+      nickname: "נועה",
+    });
+
+    const inputView = createInputScreen(inputRoom, "host", "p_host", {
+      onSubmitGuess: vi.fn(),
+      onFinishRoundEarly: vi.fn(),
+      onTogglePause: vi.fn(),
+      onExtendTimer: vi.fn(),
+      onKickPlayer: vi.fn(),
+    });
+    root.replaceChildren(inputView.element);
+
+    const guessInput = root.querySelector<HTMLInputElement>("#inp-guess");
+    expect(guessInput).not.toBeNull();
+    expect(guessInput?.className).not.toContain("placeholder:text-slate-500");
+
+    const extendTimerBtn = root.querySelector<HTMLButtonElement>("#btn-extend-timer");
+    expect(extendTimerBtn).not.toBeNull();
+    expect(extendTimerBtn?.classList.contains("btn-action-indigo")).toBe(true);
+    expect(extendTimerBtn?.className).not.toContain("hover:bg-indigo-400");
+    expect(extendTimerBtn?.className).not.toContain("hover:bg-indigo-500");
+
+    const confirmFinishBtn = root.querySelector<HTMLButtonElement>(
+      "#btn-confirm-finish-round-early",
+    );
+    expect(confirmFinishBtn).not.toBeNull();
+    expect(confirmFinishBtn?.classList.contains("btn-action-danger")).toBe(true);
+    expect(confirmFinishBtn?.className).not.toContain("hover:bg-rose-500");
+
+    const confirmSkipRoundBtn = root.querySelector<HTMLButtonElement>("#btn-confirm-skip-round");
+    expect(confirmSkipRoundBtn).not.toBeNull();
+    expect(confirmSkipRoundBtn?.classList.contains("btn-action-danger")).toBe(true);
+    expect(confirmSkipRoundBtn?.className).not.toContain("hover:bg-rose-500");
+
+    inputRoom.isPaused = true;
+    inputView.patchRoom(inputRoom);
+
+    const pauseToggleBtn = root.querySelector<HTMLButtonElement>("#btn-toggle-pause");
+    expect(pauseToggleBtn).not.toBeNull();
+    expect(pauseToggleBtn?.classList.contains("btn-action-emerald")).toBe(true);
+    expect(pauseToggleBtn?.className).not.toContain("bg-emerald-600/90");
+    expect(pauseToggleBtn?.className).not.toContain("hover:bg-emerald-500");
+
+    // 5. Solo lobby: #inp-host-nick
+    const soloRoom = createRoomState("SOLO9", { hostPlays: true });
+    soloRoom.players["p_solo"] = makePlayer({
+      id: "p_solo",
+      nickname: "שחקן",
+      isHost: true,
+    });
+    const soloLobby = createLobbyScreen(
+      soloRoom,
+      "host",
+      "p_solo",
+      "ready",
+      "https://namesis.app/",
+      "שחקן",
+      {
+        onUpdateSettings: vi.fn(),
+        onToggleHostPlays: vi.fn(),
+        onHostNicknameChange: vi.fn(),
+        onAddBot: vi.fn(),
+        onKickPlayer: vi.fn(),
+        onStartGame: vi.fn(),
+        onNotify: vi.fn(),
+      },
+      { soloMode: true },
+    );
+    root.replaceChildren(soloLobby.element);
+
+    const soloNickInput = root.querySelector<HTMLInputElement>("#inp-host-nick");
+    expect(soloNickInput).not.toBeNull();
+    expect(soloNickInput?.className).not.toContain("placeholder:text-slate-500");
+    soloLobby.dispose();
+  });
+
+  it("defines centralized placeholder and semantic button tokens in main.css and boot gradient stops in index.html", () => {
+    const mainCss = readFileSync(resolve(process.cwd(), "src/styles/main.css"), "utf8");
+    const baseLayerMatch = mainCss.match(/@layer base\s*\{([\s\S]*?)\n\}/);
+    const componentsLayerMatch = mainCss.match(/@layer components\s*\{([\s\S]*?)\n\}/);
+    expect(baseLayerMatch).not.toBeNull();
+    expect(componentsLayerMatch).not.toBeNull();
+
+    const baseLayer = baseLayerMatch?.[1] ?? "";
+    const componentsLayer = componentsLayerMatch?.[1] ?? "";
+
+    expect(baseLayer).toMatch(
+      /input::placeholder,\s*textarea::placeholder\s*\{[^}]*color:\s*var\(--color-slate-400\);/,
+    );
+    expect(componentsLayer).toMatch(
+      /\.btn-action-indigo\s*\{[^}]*background-color:\s*var\(--color-indigo-600\);[^}]*color:\s*#ffffff;/,
+    );
+    expect(componentsLayer).toMatch(
+      /\.btn-action-indigo:hover:not\(:disabled\)\s*\{[^}]*background-color:\s*var\(--color-indigo-700\);/,
+    );
+    expect(componentsLayer).toMatch(
+      /\.btn-action-emerald\s*\{[^}]*background-color:\s*var\(--color-emerald-700\);[^}]*color:\s*#ffffff;/,
+    );
+    expect(componentsLayer).toMatch(
+      /\.btn-action-emerald:hover:not\(:disabled\)\s*\{[^}]*background-color:\s*var\(--color-emerald-800\);/,
+    );
+    expect(componentsLayer).toMatch(
+      /\.btn-action-danger\s*\{[^}]*background-color:\s*var\(--color-rose-700\);[^}]*color:\s*#ffffff;/,
+    );
+    expect(componentsLayer).toMatch(
+      /\.btn-action-danger:hover:not\(:disabled\)\s*\{[^}]*background-color:\s*var\(--color-rose-800\);/,
+    );
+
+    const html = readFileSync(resolve(process.cwd(), "index.html"), "utf8");
+    const bootStyleMatch = html.match(/<style id="namesis-boot-styles">([\s\S]*?)<\/style>/);
+    expect(bootStyleMatch).not.toBeNull();
+    const bootCss = bootStyleMatch?.[1] ?? "";
+
+    expect(bootCss).toContain("--namesis-primary-stop-start: #9a3412;");
+    expect(bootCss).toContain("--namesis-primary-stop-mid: #be185d;");
+    expect(bootCss).toContain("--namesis-primary-stop-end: #6d28d9;");
+    expect(bootCss).toContain("--namesis-primary-hover-stop-start: #b45309;");
+    expect(bootCss).toContain("--namesis-primary-hover-stop-mid: #be185d;");
+    expect(bootCss).toContain("--namesis-primary-hover-stop-end: #7c3aed;");
+    expect(bootCss).toMatch(/\.namesis-boot-btn\s*\{[^}]*var\(--namesis-primary-stop-start\)/);
+    expect(bootCss).toMatch(
+      /\.namesis-boot-btn:hover:not\(:disabled\)\s*\{[^}]*var\(--namesis-primary-hover-stop-start\)/,
+    );
+    expect(bootCss).toMatch(
+      /\.namesis-error-banner-reload\s*\{[^}]*var\(--namesis-primary-stop-start\)/,
+    );
+    expect(bootCss).toMatch(
+      /\.namesis-error-banner-reload:hover:not\(:disabled\)\s*\{[^}]*var\(--namesis-primary-hover-stop-start\)/,
+    );
+    expect(bootCss).not.toContain("#f59e0b");
+    expect(bootCss).not.toContain("#ec4899");
+  });
+
+  it("forbids low-contrast placeholder and hover utility regressions in UI source files", () => {
+    const uiFiles = [
+      "src/ui/screens/home.ts",
+      "src/ui/components/invitePanel.ts",
+      "src/ui/modals.ts",
+      "src/ui/screens/input.ts",
+      "src/ui/screens/lobby.ts",
+    ];
+    const forbiddenTokenPatterns = [
+      {
+        token: "placeholder:text-slate-500",
+        regex: /(?:^|[\s"'`])placeholder:text-slate-500(?:$|[\s"'`])/,
+      },
+      { token: "hover:bg-indigo-400", regex: /(?:^|[\s"'`])hover:bg-indigo-400(?:$|[\s"'`])/ },
+      { token: "hover:bg-rose-500", regex: /(?:^|[\s"'`])hover:bg-rose-500(?:$|[\s"'`])/ },
+      { token: "hover:bg-emerald-500", regex: /(?:^|[\s"'`])hover:bg-emerald-500(?:$|[\s"'`])/ },
+    ];
+
+    for (const relPath of uiFiles) {
+      const source = readFileSync(resolve(process.cwd(), relPath), "utf8");
+      for (const { token, regex } of forbiddenTokenPatterns) {
+        expect(source, `${relPath} should not contain ${token}`).not.toMatch(regex);
+      }
+    }
+  });
+});
+
 describe("Scoring Error Recovery in Finalizing Phase", () => {
   let root: HTMLDivElement;
 

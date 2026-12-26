@@ -723,7 +723,7 @@ export function createLobbyScreen(
     hostNickInput = el("input", {
       id: "inp-host-nick",
       className:
-        "w-full min-h-[44px] bg-transparent border-0 p-0 text-sm font-bold text-white placeholder:text-slate-500 focus:outline-none text-end",
+        "w-full min-h-[44px] bg-transparent border-0 p-0 text-sm font-bold text-white focus:outline-none text-end",
       attrs: {
         type: "text",
         lang: "he",

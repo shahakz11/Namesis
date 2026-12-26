@@ -240,7 +240,7 @@ export function createInvitePanel(options: InvitePanelOptions): InvitePanelHandl
     {
       id: ids.copyLinkBtn,
       className:
-        "flex-1 min-h-[44px] rounded-2xl bg-indigo-500/90 hover:bg-indigo-400 text-white font-bold text-sm px-4 inline-flex items-center justify-center gap-2 transition",
+        "flex-1 min-h-[44px] rounded-2xl btn-action-indigo text-white font-bold text-sm px-4 inline-flex items-center justify-center gap-2 transition",
       attrs: { type: "button" },
       on: {
         click: async () => {
