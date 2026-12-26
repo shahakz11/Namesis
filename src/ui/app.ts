@@ -114,6 +114,64 @@ const ROUND_EXTENSION_MS = 15_000;
 const MAX_ROUND_EXTENSIONS = 3;
 const HOST_STORAGE_DEBOUNCE_MS = 250;
 
+const HOME_DOCUMENT_TITLE = "Namesis — משחק השמות הנדירים | משחק מסיבות בזמן אמת";
+const DOCUMENT_TITLE_SUFFIX = "Namesis";
+
+export interface DocumentTitleOptions {
+  screen: AppScreen;
+  phase?: RoundPhase | null;
+  round?: number;
+  roundsCount?: number;
+  isSoloSession?: boolean;
+}
+
+/**
+ * Formats a descriptive Hebrew document title for the active screen and round phase
+ * (WCAG 2.2 SC 2.4.2, Sufficient Technique G88 & Advisory Technique G127).
+ * Places the active phase before the `Namesis` suffix so truncated tabs and
+ * screen readers announce the current view first.
+ */
+export function formatDocumentTitle(options: DocumentTitleOptions): string {
+  const { screen, phase, isSoloSession = false } = options;
+  if (screen === "home" || !phase) {
+    return HOME_DOCUMENT_TITLE;
+  }
+
+  const round =
+    typeof options.round === "number" && Number.isFinite(options.round) && options.round > 0
+      ? Math.floor(options.round)
+      : 0;
+  const roundsCount =
+    typeof options.roundsCount === "number" &&
+    Number.isFinite(options.roundsCount) &&
+    options.roundsCount > 0
+      ? Math.floor(options.roundsCount)
+      : 0;
+  const roundLabel =
+    round > 0 ? (roundsCount > 0 ? `סיבוב ${round} מתוך ${roundsCount}` : `סיבוב ${round}`) : "";
+
+  switch (phase) {
+    case "lobby":
+      return `${isSoloSession ? "משחק יחיד" : "לובי המשחק"} — ${DOCUMENT_TITLE_SUFFIX}`;
+    case "countdown":
+      return roundLabel
+        ? `ספירה לאחור • ${roundLabel} — ${DOCUMENT_TITLE_SUFFIX}`
+        : `ספירה לאחור — ${DOCUMENT_TITLE_SUFFIX}`;
+    case "input":
+    case "finalizing":
+      return roundLabel
+        ? `${roundLabel} — ${DOCUMENT_TITLE_SUFFIX}`
+        : `בחירת שם — ${DOCUMENT_TITLE_SUFFIX}`;
+    case "reveal":
+    case "results":
+      return roundLabel
+        ? `תוצאות ${roundLabel} — ${DOCUMENT_TITLE_SUFFIX}`
+        : `תוצאות הסיבוב — ${DOCUMENT_TITLE_SUFFIX}`;
+    case "podium":
+      return `פודיום המנצחים — ${DOCUMENT_TITLE_SUFFIX}`;
+  }
+}
+
 interface ScheduledBotSubmission {
   botId: string;
   guess: string;
@@ -642,6 +700,20 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       headerRoomCodeLabel.textContent = "";
     }
     syncHostStatusBanner();
+  };
+
+  const syncDocumentTitle = (): void => {
+    if (typeof document === "undefined") return;
+    const nextTitle = formatDocumentTitle({
+      screen,
+      phase: room?.phase ?? null,
+      round: room?.round ?? 0,
+      roundsCount: room?.settings.roundsCount ?? 0,
+      isSoloSession,
+    });
+    if (document.title !== nextTitle) {
+      document.title = nextTitle;
+    }
   };
 
   // Global first-gesture Web Audio unlock & `Alt+M` mute shortcut
@@ -2549,6 +2621,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
 
   const syncScreenView = (): void => {
     syncHeaderChrome();
+    syncDocumentTitle();
 
     if (screen === "home" || !room) {
       const targetKey = "home";
