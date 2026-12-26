@@ -789,9 +789,13 @@ describe("network module", () => {
         playerId: "p_alice",
         accepted: false,
       });
-      expect(
-        (attackerConn.sent[0] as Extract<HostToClientMessage, { type: "JOIN_ACK" }>).room,
-      ).toBeUndefined();
+      const missingTokenAck = attackerConn.sent[0] as Extract<
+        HostToClientMessage,
+        { type: "JOIN_ACK" }
+      >;
+      expect(missingTokenAck.reason).toBeTruthy();
+      expect(missingTokenAck.reason).not.toContain("אסימון");
+      expect(missingTokenAck.room).toBeUndefined();
       expect(onClientJoin).toHaveBeenCalledTimes(joinCallsBeforeAttack);
       expect(victimConn.closed).toBe(false);
 
@@ -806,6 +810,12 @@ describe("network module", () => {
         playerId: "p_alice",
         accepted: false,
       });
+      const wrongTokenAck = attackerConn.sent[1] as Extract<
+        HostToClientMessage,
+        { type: "JOIN_ACK" }
+      >;
+      expect(wrongTokenAck.reason).toBeTruthy();
+      expect(wrongTokenAck.reason).not.toContain("אסימון");
       expect(victimConn.closed).toBe(false);
 
       // Attacker tries to submit as victim -> UNAUTHORIZED
