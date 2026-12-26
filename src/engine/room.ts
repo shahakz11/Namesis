@@ -11,7 +11,7 @@ import type {
   SanitizedRoomState,
   Submission,
 } from "@/types";
-import { DEFAULT_GAME_SETTINGS } from "@/types";
+import { DEFAULT_GAME_SETTINGS, getOwnRecordValue, isUnsafePropertyKey } from "@/types";
 
 export { generateRoomCode } from "@/types";
 
@@ -85,9 +85,17 @@ export function sanitizeRoomForPeer(
     };
   }
 
-  const ownSub = peerPlayerId ? currentRoundSubs[peerPlayerId] : undefined;
-  const filteredRoundSubs: Record<string, Submission> =
-    ownSub && peerPlayerId ? { [peerPlayerId]: ownSub } : {};
+  const ownSub =
+    peerPlayerId && !isUnsafePropertyKey(peerPlayerId)
+      ? getOwnRecordValue(currentRoundSubs, peerPlayerId)
+      : undefined;
+  const filteredRoundSubs: Record<string, Submission> = Object.create(null) as Record<
+    string,
+    Submission
+  >;
+  if (ownSub && peerPlayerId && !isUnsafePropertyKey(peerPlayerId)) {
+    filteredRoundSubs[peerPlayerId] = ownSub;
+  }
 
   return {
     ...room,
@@ -148,5 +156,5 @@ export function areAllActiveSubmitted(room: RoomState): boolean {
   const active = Object.values(room.players).filter((p) => !p.joinedMidRound && p.connected);
   if (active.length === 0) return false;
   const subs = room.submissions[room.round] ?? {};
-  return active.every((p) => Boolean(subs[p.id]));
+  return active.every((p) => getOwnRecordValue(subs, p.id) !== undefined);
 }

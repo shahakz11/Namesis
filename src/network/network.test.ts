@@ -2387,6 +2387,7 @@ describe("network module", () => {
             payload: step.payload,
           });
           if (step.expectKind === "RELAY_EDGE_REJECT") {
+            // Reserved host_/bot_ playerIds are rejected at the HTTP relay boundary
             expect(sent).toMatchObject({ ok: false, error: "INVALID_PAYLOAD" });
             expect(sent["clientToken"]).toBeUndefined();
             expect(JSON.stringify(sent)).not.toContain(secretHostGuess);

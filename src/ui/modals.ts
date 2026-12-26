@@ -10,7 +10,16 @@
  * and focus restoration on close.
  */
 
-import { AlertTriangle, HelpCircle, Loader2, LogOut, QrCode, RefreshCw, Sparkles, X } from "lucide";
+import {
+  CircleHelp,
+  LoaderCircle,
+  LogOut,
+  QrCode,
+  RefreshCw,
+  Sparkles,
+  TriangleAlert,
+  X,
+} from "lucide";
 import { getLoadedNamesDb } from "@/data/namesMeta";
 import { createInvitePanel } from "./components/invitePanel";
 import { type DomChild, el, formatNumber, icon } from "./dom";
@@ -445,7 +454,7 @@ export function openHowToPlayModal(container: HTMLElement, onClose?: () => void)
         className:
           "w-9 h-9 rounded-xl bg-amber-400/20 text-amber-300 flex items-center justify-center shrink-0",
       },
-      icon(HelpCircle, "w-5 h-5"),
+      icon(CircleHelp, "w-5 h-5"),
     ),
     body,
     footer: okBtn,
@@ -518,7 +527,7 @@ export function openExitConfirmModal(
         className:
           "w-9 h-9 rounded-xl bg-rose-500/20 text-rose-300 flex items-center justify-center shrink-0",
       },
-      icon(AlertTriangle, "w-5 h-5"),
+      icon(TriangleAlert, "w-5 h-5"),
     ),
     body,
     footer: el("div", { className: "flex flex-col sm:flex-row gap-2.5" }, cancelBtn, confirmBtn),
@@ -705,7 +714,7 @@ export function createHostReconnectingOverlay(
     if (isOffline) {
       titleIcon.className =
         "w-14 h-14 mx-auto rounded-2xl bg-gradient-to-br from-rose-500/20 to-amber-500/15 border border-rose-400/30 text-rose-400 flex items-center justify-center shadow-inner";
-      titleIcon.replaceChildren(icon(AlertTriangle, "w-7 h-7"));
+      titleIcon.replaceChildren(icon(TriangleAlert, "w-7 h-7"));
 
       if (titleEl) {
         titleEl.textContent = isRoomClosed ? "החדר נסגר" : "החיבור למארח אבד";
@@ -733,7 +742,7 @@ export function createHostReconnectingOverlay(
     // Active retrying state
     titleIcon.className =
       "w-14 h-14 mx-auto rounded-2xl bg-amber-400/20 border border-amber-400/40 text-amber-300 flex items-center justify-center";
-    titleIcon.replaceChildren(icon(Loader2, "w-7 h-7 animate-spin"));
+    titleIcon.replaceChildren(icon(LoaderCircle, "w-7 h-7 animate-spin"));
 
     if (titleEl) {
       titleEl.textContent = "מנסה להתחבר מחדש...";

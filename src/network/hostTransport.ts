@@ -21,6 +21,7 @@ import type {
 } from "@/types";
 import {
   generateRoomCode,
+  getOwnRecordValue,
   isReservedLocalPlayerId,
   isValidClientMessage,
   isValidReconnectToken,
@@ -503,7 +504,7 @@ export function createHostTransport(
         }
         for (const [playerId, senderId] of pendingResumeRelaySenders.entries()) {
           if (relayPlayerToSender.has(playerId)) continue;
-          const player = next.room.players[playerId];
+          const player = getOwnRecordValue(next.room.players, playerId);
           if (player && !player.isBot && !player.isHost) {
             senderToPlayerId[senderId] = playerId;
           }
@@ -978,7 +979,7 @@ export function createHostTransport(
           const reclaimingExistingSeat =
             existingBound !== effectivePlayerId &&
             (playerReconnectTokens.has(effectivePlayerId) ||
-              Boolean(latestRoom?.players[effectivePlayerId]));
+              Boolean(getOwnRecordValue(latestRoom?.players, effectivePlayerId)));
 
           if (hijackingPeer || hijackingLocal || hijackingRelay || reclaimingExistingSeat) {
             sendReply({

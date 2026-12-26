@@ -6,7 +6,7 @@
  * native Web Share / clipboard fallback behave identically everywhere.
  */
 
-import { AlertTriangle, Copy, QrCode, Share2 } from "lucide";
+import { Copy, QrCode, Share2, TriangleAlert } from "lucide";
 import { buildInviteUrl, isLocalhostUrl } from "@/network";
 import { copyToClipboard, el, icon, isShareAbortError } from "../dom";
 
@@ -121,7 +121,7 @@ export function createInvitePanel(options: InvitePanelOptions): InvitePanelHandl
         "rounded-2xl border border-amber-400/40 bg-amber-500/12 px-3.5 py-2.5 text-xs text-amber-100 flex items-start gap-2 text-start leading-relaxed",
       attrs: { role: "note", hidden: true },
     },
-    icon(AlertTriangle, "w-4 h-4 text-amber-300 shrink-0 mt-0.5"),
+    icon(TriangleAlert, "w-4 h-4 text-amber-300 shrink-0 mt-0.5"),
     el("span", {
       text: "רצים על localhost — טלפונים ברשת לא יוכלו לפתוח קישור זה. פרסמו את האתר כדי לסרוק מטלפונים, או שחקו בטאבים נוספים / מול בוטים!",
     }),

@@ -9,7 +9,7 @@
  * - Play Again (same room) & Back to Home
  */
 
-import { Crown, Gem, Home, RotateCcw, Share2, Sparkles, Target, Trophy, Users } from "lucide";
+import { Crown, Gem, House, RotateCcw, Share2, Sparkles, Target, Trophy, Users } from "lucide";
 import { computePodium, formatShareSummary, rankLeaderboard } from "@/engine";
 import type { AppRole, AudioCue, NameHighlightRecord, PodiumEntry, RoomState } from "@/types";
 import {
@@ -391,7 +391,7 @@ export function createPodiumScreen(
       attrs: { type: "button" },
       on: { click: () => callbacks.onReturnHome() },
     },
-    icon(Home, isHost ? "w-5 h-5" : "w-4 h-4"),
+    icon(House, isHost ? "w-5 h-5" : "w-4 h-4"),
     el("span", { text: isHost ? "חזרה למסך הבית" : "יציאה למסך הבית" }),
   );
 
