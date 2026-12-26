@@ -144,6 +144,7 @@ vi.mock("@/network", async (importOriginal) => {
           }
           callbacks.onPeerStatusChange("ready", code);
         },
+        reconnect: vi.fn(),
         broadcast: vi.fn(),
         kickPeer: vi.fn(),
         dispose: vi.fn(),
@@ -2118,6 +2119,108 @@ describe("Winner Name Insights Card", () => {
     handle.dispose();
   });
 
+  it("omits min-h-[420px] on bodySlot after loading a rare name without decade data while preserving 420px on loading state", async () => {
+    let resolveRare!: (value: NameInsights | null) => void;
+    const rareWithoutDecades: NameInsights = {
+      name: "עוודאללה",
+      total: 13,
+      gender: { male: 13, female: 0 },
+      sectors: { jewish: 0, muslim: 13, christian: 0, druze: 0 },
+      decades: [
+        { label: "שנות ה-50", shortLabel: "50׳", startYear: 1949, endYear: 1959, count: 0 },
+        { label: "שנות ה-60", shortLabel: "60׳", startYear: 1960, endYear: 1969, count: 0 },
+        { label: "שנות ה-70", shortLabel: "70׳", startYear: 1970, endYear: 1979, count: 0 },
+        { label: "שנות ה-80", shortLabel: "80׳", startYear: 1980, endYear: 1989, count: 0 },
+        { label: "שנות ה-90", shortLabel: "90׳", startYear: 1990, endYear: 1999, count: 0 },
+        { label: "שנות ה-2000", shortLabel: "2000׳", startYear: 2000, endYear: 2009, count: 0 },
+        { label: "שנות ה-2010", shortLabel: "2010׳", startYear: 2010, endYear: 2019, count: 0 },
+        { label: "2020–2024", shortLabel: "2020+", startYear: 2020, endYear: 2024, count: 0 },
+      ],
+      peakYear: null,
+      peakYearCount: 0,
+    };
+
+    const handle = createWinnerInsightsCard({
+      winners: [{ name: "עוודאללה", playerNames: ["דנה"] }],
+      loader: () =>
+        new Promise<NameInsights | null>((resolve) => {
+          resolveRare = resolve;
+        }),
+    });
+    root.appendChild(handle.element);
+
+    // Loading state still reserves 420px height via the skeleton wrapper, not bodySlot
+    const skeleton = handle.element.querySelector<HTMLElement>("[data-insights-skeleton]");
+    expect(skeleton?.className).toContain("min-h-[420px]");
+    const bodySlot = skeleton?.parentElement;
+    expect(bodySlot).not.toBeNull();
+    expect(bodySlot?.className).not.toContain("min-h-[420px]");
+
+    resolveRare(rareWithoutDecades);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const loadedBody = handle.element.querySelector<HTMLElement>('[data-insights-loaded="true"]');
+    expect(loadedBody).not.toBeNull();
+    expect(loadedBody?.parentElement?.className).not.toContain("min-h-[420px]");
+    expect(loadedBody?.className).not.toContain("min-h-[420px]");
+    expect(handle.element.querySelector("[data-insights-trend-section]")).toBeNull();
+    expect(handle.element.textContent).toContain("בנים 100% (13)");
+    expect(handle.element.textContent).toContain("בנות 0% (0)");
+    expect(handle.element.textContent).toContain("מוסלמים 100% (13)");
+
+    handle.dispose();
+  });
+
+  it('isolates sub-1% shares in <bdi dir="ltr"> and renders <1% instead of 0% for non-zero gender counts', () => {
+    const skewedSample: NameInsights = {
+      name: "דוד",
+      total: 97354,
+      gender: { male: 97334, female: 20 },
+      sectors: { jewish: 97000, muslim: 200, christian: 100, druze: 54 },
+      decades: [
+        { label: "שנות ה-50", shortLabel: "50׳", startYear: 1949, endYear: 1959, count: 12000 },
+        { label: "שנות ה-60", shortLabel: "60׳", startYear: 1960, endYear: 1969, count: 14000 },
+      ],
+      peakYear: 1962,
+      peakYearCount: 1800,
+    };
+
+    const body = buildNameInsightsBody(skewedSample);
+    root.appendChild(body);
+
+    // Non-zero sub-1% gender count renders <1% instead of 0%
+    expect(body.textContent).toContain("בנים 100% (97,334)");
+    expect(body.textContent).toContain("בנות <1% (20)");
+    expect(body.textContent).not.toContain("בנות 0% (20)");
+
+    // Gender bar aria-label uses formatted share strings directly without duplicate percent words
+    const genderBar = body.querySelector('[data-gender-segment="male"]')?.parentElement;
+    expect(genderBar?.getAttribute("role")).toBe("img");
+    expect(genderBar?.getAttribute("aria-label")).toBe("פיצול מגדרי: בנים 100%, בנות <1%");
+
+    // Both gender rows and sector chips wrap percentages in <bdi dir="ltr">
+    const genderBdis = Array.from(
+      genderBar?.nextElementSibling?.querySelectorAll<HTMLElement>("bdi") ?? [],
+    );
+    expect(genderBdis.map((el) => ({ dir: el.getAttribute("dir"), text: el.textContent }))).toEqual(
+      [
+        { dir: "ltr", text: "100%" },
+        { dir: "ltr", text: "<1%" },
+      ],
+    );
+
+    const muslimBdi = body.querySelector<HTMLElement>('[data-sector-chip="muslim"] bdi');
+    const christianBdi = body.querySelector<HTMLElement>('[data-sector-chip="christian"] bdi');
+    const druzeBdi = body.querySelector<HTMLElement>('[data-sector-chip="druze"] bdi');
+    expect(muslimBdi?.getAttribute("dir")).toBe("ltr");
+    expect(muslimBdi?.textContent).toBe("<1%");
+    expect(christianBdi?.getAttribute("dir")).toBe("ltr");
+    expect(christianBdi?.textContent).toBe("<1%");
+    expect(druzeBdi?.getAttribute("dir")).toBe("ltr");
+    expect(druzeBdi?.textContent).toBe("<1%");
+  });
+
   it("clamps the בעשור peak decade label inside the 0..360 SVG viewBox across all 8 decade positions", () => {
     const baseDecades = MOCK_INSIGHTS_MAP["עתליה"]!.decades;
 
@@ -2343,14 +2446,20 @@ describe("Winner Name Insights Card", () => {
     const chipsGrid = root.querySelector("#submission-status-chips")!;
     expect(chipsGrid).not.toBeNull();
     const chipsReplaceSpy = vi.spyOn(chipsGrid, "replaceChildren");
+    const yaelChipBefore = chipsGrid.children[0];
+    const otherChipBefore = chipsGrid.children[1];
+    expect(yaelChipBefore).toBeDefined();
+    expect(otherChipBefore).toBeDefined();
 
     // Equal-version SYNC_ROOM packets must NOT rebuild input player chips
     for (let i = 0; i < 5; i += 1) {
       capturedCallbacks!.onRoomSync({ ...inputV3 }, baseUpdatedAt + 2000 + i * 750);
     }
     expect(chipsReplaceSpy).toHaveBeenCalledTimes(0);
+    expect(chipsGrid.children[0]).toBe(yaelChipBefore);
+    expect(chipsGrid.children[1]).toBe(otherChipBefore);
 
-    // Version bump MUST still patch input player chips
+    // Version bump with single-player submission patches only the changed chip node in place
     const inputV4 = makeSyncedRoom({
       phase: "input",
       round: 1,
@@ -2362,9 +2471,250 @@ describe("Winner Name Insights Card", () => {
       roundEndsAt: baseUpdatedAt + 32_000,
     });
     capturedCallbacks!.onRoomSync(inputV4, baseUpdatedAt + 3000);
-    expect(chipsReplaceSpy).toHaveBeenCalledTimes(1);
+    expect(chipsReplaceSpy).toHaveBeenCalledTimes(0);
+    expect(chipsGrid.children[0]).toBe(yaelChipBefore);
+    expect(chipsGrid.children[1]).not.toBe(otherChipBefore);
+    expect(chipsGrid.children[1]?.textContent).toContain("תומר");
+    expect(chipsGrid.children[1]?.textContent).toContain("הוגש");
 
     cleanup();
+  });
+
+  it("uses composited scaleX and dirty-checks timer text, urgency classes, and host disabled state on 10Hz ticks", () => {
+    const room = createRoomState("TMR01", { hostPlays: true, roundDurationSec: 30 });
+    room.phase = "input";
+    room.round = 1;
+    room.roundRemainingMs = 30_000;
+    room.roundTotalDurationMs = 30_000;
+    room.players["p1"] = makePlayer({ id: "p1", nickname: "מארח", isHost: true });
+    room.players["p2"] = makePlayer({ id: "p2", nickname: "יעל" });
+
+    const inputView = createInputScreen(room, "host", "p1", {
+      onSubmitGuess: vi.fn(),
+      onFinishRoundEarly: vi.fn(),
+      onKickPlayer: vi.fn(),
+    });
+    root.appendChild(inputView.element);
+
+    const timerSeconds = root.querySelector<HTMLElement>("#timer-seconds")!;
+    const timerPill = root.querySelector<HTMLElement>("#timer-pill")!;
+    const timerBarFill = root.querySelector<HTMLElement>("#timer-bar-fill")!;
+    const earlyFinishBtn = root.querySelector<HTMLButtonElement>("#btn-finish-round-early")!;
+
+    // Verify composited classes and initial scaleX(1)
+    expect(timerBarFill.className).toContain("w-full");
+    expect(timerBarFill.className).toContain("origin-left");
+    expect(timerBarFill.className).toContain("rtl:origin-right");
+    expect(timerBarFill.className).toContain("transition-transform");
+    expect(timerBarFill.className).toContain("will-change-transform");
+    expect(timerBarFill.style.transform).toBe("scaleX(1)");
+    expect(timerBarFill.style.width).toBe("");
+
+    const counts = {
+      textContent: 0,
+      pillClass: 0,
+      barClass: 0,
+      styleWidth: 0,
+      styleTransform: 0,
+      earlyDisabled: 0,
+    };
+
+    const spySetter = <T extends object, K extends keyof T>(obj: T, key: K, onSet: () => void) => {
+      let proto: object | null = obj;
+      let desc: PropertyDescriptor | undefined;
+      while (proto && !desc) {
+        desc = Object.getOwnPropertyDescriptor(proto, key);
+        proto = Object.getPrototypeOf(proto);
+      }
+      if (!desc?.set || !desc?.get) throw new Error(`Missing accessor for ${String(key)}`);
+      Object.defineProperty(obj, key, {
+        configurable: true,
+        get() {
+          return desc!.get!.call(this);
+        },
+        set(val) {
+          onSet();
+          desc!.set!.call(this, val);
+        },
+      });
+    };
+
+    spySetter(timerSeconds, "textContent", () => {
+      counts.textContent += 1;
+    });
+    spySetter(timerPill, "className", () => {
+      counts.pillClass += 1;
+    });
+    spySetter(timerBarFill, "className", () => {
+      counts.barClass += 1;
+    });
+    spySetter(timerBarFill.style, "width", () => {
+      counts.styleWidth += 1;
+    });
+    spySetter(timerBarFill.style, "transform", () => {
+      counts.styleTransform += 1;
+    });
+    spySetter(earlyFinishBtn, "disabled", () => {
+      counts.earlyDisabled += 1;
+    });
+
+    // Sub-second ticks within second 30 (initial sec = 30, scale = 1)
+    inputView.updateTimer(30_000, 30_000);
+    expect(counts.textContent).toBe(0);
+    expect(counts.pillClass).toBe(0);
+    expect(counts.barClass).toBe(0);
+    expect(counts.styleWidth).toBe(0);
+    expect(counts.styleTransform).toBe(0);
+    expect(counts.earlyDisabled).toBe(0);
+
+    // 29.9s -> still 30s text, but scale changes to 0.997
+    inputView.updateTimer(29_900, 30_000);
+    expect(counts.textContent).toBe(0);
+    expect(counts.pillClass).toBe(0);
+    expect(counts.barClass).toBe(0);
+    expect(counts.styleWidth).toBe(0);
+    expect(counts.styleTransform).toBe(1);
+    expect(timerBarFill.style.transform).toBe("scaleX(0.997)");
+    expect(counts.earlyDisabled).toBe(0);
+
+    // Repeated tick with identical rounded scale skips style.transform write
+    inputView.updateTimer(29_900, 30_000);
+    expect(counts.styleTransform).toBe(1);
+
+    // Crossing 5s elapsed unlocks earlyFinishBtn exactly once
+    inputView.updateTimer(25_000, 30_000);
+    expect(earlyFinishBtn.disabled).toBe(false);
+    expect(counts.earlyDisabled).toBe(1);
+    inputView.updateTimer(24_900, 30_000);
+    expect(counts.earlyDisabled).toBe(1);
+
+    // Entering urgent <= 5s writes classes once and keeps them across sub-second urgent ticks
+    inputView.updateTimer(5_000, 30_000);
+    expect(timerPill.className).toContain("timer-urgent");
+    expect(counts.pillClass).toBe(1);
+    expect(counts.barClass).toBe(1);
+    inputView.updateTimer(4_500, 30_000);
+    inputView.updateTimer(3_200, 30_000);
+    expect(counts.pillClass).toBe(1);
+    expect(counts.barClass).toBe(1);
+
+    // totalMs <= 0 renders scaleX(0) without NaN and disables early finish once
+    inputView.updateTimer(0, 0);
+    expect(timerBarFill.style.transform).toBe("scaleX(0)");
+    expect(timerBarFill.style.transform).not.toContain("NaN");
+    expect(counts.styleWidth).toBe(0);
+    expect(earlyFinishBtn.disabled).toBe(true);
+    expect(counts.earlyDisabled).toBe(2);
+
+    // Finalizing patch keeps earlyFinishBtn disabled without redundant write
+    room.phase = "finalizing";
+    room.isFinalizingRound = true;
+    inputView.patchRoom(room);
+    expect(earlyFinishBtn.disabled).toBe(true);
+    expect(counts.earlyDisabled).toBe(2);
+
+    inputView.dispose();
+  });
+
+  it("reconciles keyed player chips across submissions, disconnects, reconnects, kicks, and finalizing while dirty-checking counters", () => {
+    const onKickPlayer = vi.fn();
+    const room = createRoomState("CHP01", { hostPlays: true, roundDurationSec: 30 });
+    room.phase = "input";
+    room.round = 1;
+    room.roundRemainingMs = 30_000;
+    room.roundTotalDurationMs = 30_000;
+    room.players["p1"] = makePlayer({ id: "p1", nickname: "מארח", isHost: true });
+    room.players["p2"] = makePlayer({ id: "p2", nickname: "יעל" });
+    room.players["p3"] = makePlayer({ id: "p3", nickname: "תומר" });
+
+    const inputView = createInputScreen(room, "host", "p1", {
+      onSubmitGuess: vi.fn(),
+      onFinishRoundEarly: vi.fn(),
+      onKickPlayer,
+    });
+    root.appendChild(inputView.element);
+
+    const chipsGrid = root.querySelector<HTMLElement>("#submission-status-chips")!;
+    const submittedCounter = root.querySelector<HTMLElement>("#submitted-counter")!;
+    const replaceChildrenSpy = vi.spyOn(chipsGrid, "replaceChildren");
+
+    let counterWrites = 0;
+    const textDesc = Object.getOwnPropertyDescriptor(Node.prototype, "textContent")!;
+    Object.defineProperty(submittedCounter, "textContent", {
+      configurable: true,
+      get() {
+        return textDesc.get!.call(this);
+      },
+      set(val) {
+        counterWrites += 1;
+        textDesc.set!.call(this, val);
+      },
+    });
+
+    const chip1Initial = chipsGrid.children[0];
+    const chip2Initial = chipsGrid.children[1];
+    const chip3Initial = chipsGrid.children[2];
+
+    // Identical patchRoom skips chip and counter writes completely
+    inputView.patchRoom({ ...room });
+    expect(counterWrites).toBe(0);
+    expect(replaceChildrenSpy).toHaveBeenCalledTimes(0);
+    expect(chipsGrid.children[0]).toBe(chip1Initial);
+    expect(chipsGrid.children[1]).toBe(chip2Initial);
+    expect(chipsGrid.children[2]).toBe(chip3Initial);
+
+    // Single player submits -> only p2 chip is replaced, p1 and p3 keep exact DOM identity
+    room.submittedPlayerIds = ["p2"];
+    inputView.patchRoom(room);
+    expect(counterWrites).toBe(1);
+    expect(submittedCounter.textContent).toBe("הוגשו 1 מתוך 3");
+    expect(replaceChildrenSpy).toHaveBeenCalledTimes(0);
+    expect(chipsGrid.children[0]).toBe(chip1Initial);
+    expect(chipsGrid.children[1]).not.toBe(chip2Initial);
+    expect(chipsGrid.children[1]?.textContent).toContain("הוגש");
+    expect(chipsGrid.children[2]).toBe(chip3Initial);
+
+    const chip2Submitted = chipsGrid.children[1];
+
+    // p3 disconnects -> only p3 chip is replaced (showing מנותק + host kick button)
+    room.players["p3"] = { ...room.players["p3"]!, connected: false };
+    inputView.patchRoom(room);
+    expect(counterWrites).toBe(1); // count unchanged -> skipped
+    expect(chipsGrid.children[0]).toBe(chip1Initial);
+    expect(chipsGrid.children[1]).toBe(chip2Submitted);
+    expect(chipsGrid.children[2]).not.toBe(chip3Initial);
+    expect(chipsGrid.children[2]?.textContent).toContain("מנותק");
+
+    const chip3Disconnected = chipsGrid.children[2];
+
+    // p3 reconnects -> only p3 chip is replaced back to pending
+    room.players["p3"] = { ...room.players["p3"]!, connected: true };
+    inputView.patchRoom(room);
+    expect(counterWrites).toBe(1);
+    expect(chipsGrid.children[0]).toBe(chip1Initial);
+    expect(chipsGrid.children[1]).toBe(chip2Submitted);
+    expect(chipsGrid.children[2]).not.toBe(chip3Disconnected);
+    expect(chipsGrid.children[2]?.textContent).not.toContain("מנותק");
+
+    // p3 kicked mid-round -> p3 node removed, p1 and p2 keep exact DOM identity
+    delete room.players["p3"];
+    inputView.patchRoom(room);
+    expect(counterWrites).toBe(2);
+    expect(submittedCounter.textContent).toBe("הוגשו 1 מתוך 2");
+    expect(chipsGrid.children.length).toBe(2);
+    expect(chipsGrid.children[0]).toBe(chip1Initial);
+    expect(chipsGrid.children[1]).toBe(chip2Submitted);
+
+    // Finalizing transition with unchanged players skips chip rebuild and counter write
+    room.phase = "finalizing";
+    room.isFinalizingRound = true;
+    inputView.patchRoom(room);
+    expect(counterWrites).toBe(2);
+    expect(replaceChildrenSpy).toHaveBeenCalledTimes(0);
+    expect(chipsGrid.children[0]).toBe(chip1Initial);
+    expect(chipsGrid.children[1]).toBe(chip2Submitted);
+
+    inputView.dispose();
   });
 
   it("opens accessible mid-game invite modal from #btn-room-invite with QR, copy, share, and Escape focus restore", async () => {
@@ -3608,6 +3958,7 @@ describe("Host Session Persistence & Resume", () => {
           startSpy(code, persistedToken);
           cbs.onPeerStatusChange("ready", code);
         },
+        reconnect: vi.fn(),
         broadcast: vi.fn(),
         kickPeer: vi.fn(),
         dispose: vi.fn(),
@@ -4005,6 +4356,7 @@ describe("Host Pause, Resume, and +15s Timer Extension", () => {
           return {};
         },
         start: vi.fn(),
+        reconnect: vi.fn(),
         broadcast: vi.fn((roomSnapshot: RoomState) => {
           broadcasts.push(structuredClone(roomSnapshot));
         }),
@@ -4722,6 +5074,7 @@ describe("Editable Submitted Guesses Until Round Locks", () => {
         },
         start: (code: string, persistedRelayHostToken?: string) =>
           real.start(code, persistedRelayHostToken),
+        reconnect: () => real.reconnect(),
         broadcast: (r, sanitize) => {
           lastBroadcastRoom = structuredClone(r);
           origBroadcast(r, sanitize);
@@ -6191,6 +6544,7 @@ describe("Auto-Flush Bots & Inline Two-Tap Early Finish Confirmation", () => {
           currentCode = code;
           callbacks.onPeerStatusChange("ready", code);
         },
+        reconnect: vi.fn(),
         broadcast: vi.fn(),
         kickPeer: vi.fn(),
         dispose: vi.fn(),
@@ -7198,6 +7552,113 @@ describe("Mobile Modal, Desktop Home Layout & Control Polish", () => {
     expect(guessInput.classList.contains("focus:border-amber-400")).toBe(false);
   });
 
+  it("applies shared high-contrast .namesis-input and .namesis-switch-track classes across home, lobby, and round input screens", () => {
+    // 1. Home screen inputs (#inp-room and #inp-nick)
+    const home = createHomeScreen(
+      {
+        initialRoomCode: "",
+        initialNickname: "",
+        isDeepLinked: false,
+        isJoining: false,
+        errorMessage: "",
+      },
+      {
+        onSoloQuickPlay: vi.fn(),
+        onCreateHostRoom: vi.fn(),
+        onJoinRoom: vi.fn(),
+        onClearDeepLink: vi.fn(),
+      },
+    );
+    const roomInput = home.element.querySelector<HTMLInputElement>("#inp-room")!;
+    const nickInput = home.element.querySelector<HTMLInputElement>("#inp-nick")!;
+    for (const input of [roomInput, nickInput]) {
+      expect(input.classList.contains("namesis-input")).toBe(true);
+      expect(input.classList.contains("border-slate-600/70")).toBe(false);
+      expect(input.classList.contains("focus:border-amber-400")).toBe(true);
+    }
+
+    // 2. Party lobby host nickname input and host-plays switch
+    const partyRoom = createRoomState("PTY01");
+    const partyLobby = createLobbyScreen(
+      partyRoom,
+      "host",
+      null,
+      "ready",
+      "https://namesis.app/",
+      "מארח",
+      {
+        onUpdateSettings: vi.fn(),
+        onToggleHostPlays: vi.fn(),
+        onHostNicknameChange: vi.fn(),
+        onAddBot: vi.fn(),
+        onKickPlayer: vi.fn(),
+        onStartGame: vi.fn(),
+        onNotify: vi.fn(),
+      },
+    );
+    const hostNickInput = partyLobby.element.querySelector<HTMLInputElement>("#inp-host-nick")!;
+    expect(hostNickInput.classList.contains("namesis-input")).toBe(true);
+    expect(hostNickInput.classList.contains("border-slate-600/70")).toBe(false);
+
+    const hostSwitch =
+      partyLobby.element.querySelector<HTMLButtonElement>("#btn-toggle-host-plays")!;
+    const track = hostSwitch.querySelector<HTMLElement>("[data-switch-track]")!;
+    expect(hostSwitch.classList.contains("border-slate-400/80")).toBe(true);
+    expect(hostSwitch.classList.contains("border-slate-700/80")).toBe(false);
+    expect(track.classList.contains("namesis-switch-track")).toBe(true);
+    expect(track.dataset["checked"]).toBe("false");
+
+    partyRoom.settings.hostPlays = true;
+    partyLobby.patch(partyRoom, "ready");
+    expect(track.classList.contains("namesis-switch-track")).toBe(true);
+    expect(track.dataset["checked"]).toBe("true");
+    partyLobby.dispose();
+
+    // 3. Solo lobby nickname wrapper
+    const soloRoom = createRoomState("SLO01");
+    soloRoom.settings.hostPlays = true;
+    const soloLobby = createLobbyScreen(
+      soloRoom,
+      "host",
+      null,
+      "ready",
+      "https://namesis.app/",
+      "שחקן",
+      {
+        onUpdateSettings: vi.fn(),
+        onToggleHostPlays: vi.fn(),
+        onHostNicknameChange: vi.fn(),
+        onAddBot: vi.fn(),
+        onKickPlayer: vi.fn(),
+        onStartGame: vi.fn(),
+        onNotify: vi.fn(),
+      },
+      { soloMode: true },
+    );
+    const soloNickWrapper =
+      soloLobby.element.querySelector<HTMLInputElement>("#inp-host-nick")!.parentElement!;
+    expect(soloNickWrapper.classList.contains("namesis-input")).toBe(true);
+    expect(soloNickWrapper.classList.contains("border-slate-700/75")).toBe(false);
+    expect(soloNickWrapper.classList.contains("focus-within:border-amber-400/70")).toBe(true);
+    soloLobby.dispose();
+
+    // 4. Round guess input (#inp-guess)
+    const inputRoom = createRoomState("INP02");
+    inputRoom.phase = "input";
+    inputRoom.round = 1;
+    inputRoom.players["p1"] = makePlayer({ id: "p1", nickname: "דני" });
+    const inputView = createInputScreen(inputRoom, "player", "p1", {
+      onSubmitGuess: vi.fn(),
+      onFinishRoundEarly: vi.fn(),
+      onKickPlayer: vi.fn(),
+    });
+    const guessInput2 = inputView.element.querySelector<HTMLInputElement>("#inp-guess")!;
+    expect(guessInput2.classList.contains("namesis-input")).toBe(true);
+    expect(guessInput2.classList.contains("border-2")).toBe(true);
+    expect(guessInput2.classList.contains("border-slate-600/80")).toBe(false);
+    expect(guessInput2.classList.contains("focus:border-amber-400")).toBe(false);
+  });
+
   it("renders solo career stats strip on Home only when gamesPlayed >= 1", () => {
     const emptyHome = createHomeScreen(
       {
@@ -7971,6 +8432,7 @@ describe("Debounced Host Nickname & Coalesced Host Storage", () => {
           currentCode = code;
           callbacks.onPeerStatusChange("ready", code);
         },
+        reconnect: vi.fn(),
         broadcast: broadcastSpy,
         kickPeer: vi.fn(),
         dispose: vi.fn(),
@@ -8090,6 +8552,7 @@ describe("Debounced Host Nickname & Coalesced Host Storage", () => {
           currentCode = code;
           callbacks.onPeerStatusChange("ready", code);
         },
+        reconnect: vi.fn(),
         broadcast: vi.fn(),
         kickPeer: vi.fn(),
         dispose: vi.fn(),
@@ -8495,6 +8958,247 @@ describe("Curated Emoji & Color-Ring Avatar Picker", () => {
     const podiumBadges = root.querySelectorAll('[data-avatar-badge="true"]');
     expect(podiumBadges.length).toBe(4);
     expect(localStorage.getItem(PLAYER_AVATAR_STORAGE_KEY)).toBeNull();
+  });
+
+  it("shows persistent host disconnect banner across lobby, countdown, input, results, and podium, preserves #inp-guess focus/value, and reconnects live with recovery toast", async () => {
+    vi.useFakeTimers();
+    type HostCallbacksArg = Parameters<typeof createHostTransport>[0];
+    let capturedHostCbs: HostCallbacksArg | null = null;
+    let activeCode = "";
+    let currentStatus: "idle" | "connecting" | "ready" | "reconnecting" | "offline" | "error" =
+      "ready";
+    const reconnectSpy = vi.fn(() => {
+      currentStatus = "reconnecting";
+      capturedHostCbs?.onPeerStatusChange("reconnecting", activeCode);
+    });
+
+    vi.mocked(createHostTransport).mockImplementationOnce((callbacks) => {
+      capturedHostCbs = callbacks;
+      return {
+        get status() {
+          return currentStatus;
+        },
+        get roomCode() {
+          return activeCode;
+        },
+        get relayHostToken() {
+          return "tok_banner_test";
+        },
+        get relayPlayerSenders() {
+          return {};
+        },
+        get playerReconnectTokens() {
+          return {};
+        },
+        start(code: string) {
+          activeCode = code;
+          currentStatus = "ready";
+          callbacks.onPeerStatusChange("ready", code);
+        },
+        reconnect: reconnectSpy,
+        broadcast: vi.fn(),
+        kickPeer: vi.fn(),
+        dispose: vi.fn(),
+      };
+    });
+
+    const dispose = mountNamesisApp(root);
+
+    // Create multiplayer party room, enable hostPlays, add 1 bot, set 1 round for full lifecycle traversal
+    root.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
+    expect(capturedHostCbs).not.toBeNull();
+
+    const bannerWrap = root.querySelector<HTMLElement>("#host-status-banner-wrap")!;
+    const bannerEl = root.querySelector<HTMLElement>("#host-disconnect-banner")!;
+    const retryBtn = root.querySelector<HTMLButtonElement>("#btn-host-banner-reconnect")!;
+    expect(bannerWrap).not.toBeNull();
+    expect(bannerWrap.hidden).toBe(true);
+    expect(bannerEl.getAttribute("role")).toBe("status");
+    expect(bannerEl.getAttribute("aria-live")).toBe("polite");
+
+    // Verify banner is directly below topNav and before #main-content
+    const navEl = root.querySelector("nav")!;
+    const mainEl = root.querySelector("#main-content")!;
+    expect(navEl.nextElementSibling).toBe(bannerWrap);
+    expect(bannerWrap.nextElementSibling).toBe(mainEl);
+
+    // 1. LOBBY phase: offline -> shows banner AND lobby #btn-lobby-reconnect
+    capturedHostCbs!.onPeerStatusChange("offline", activeCode);
+    expect(bannerWrap.hidden).toBe(false);
+    expect(bannerEl.textContent).toContain("החיבור לרשת נותק");
+    expect(retryBtn.disabled).toBe(false);
+
+    const lobbyReconnectBtn = root.querySelector<HTMLButtonElement>("#btn-lobby-reconnect")!;
+    expect(lobbyReconnectBtn).not.toBeNull();
+    lobbyReconnectBtn.click();
+    expect(reconnectSpy).toHaveBeenCalledTimes(1);
+    expect(bannerWrap.hidden).toBe(false);
+    expect(bannerEl.textContent).toContain("מנסה להתחבר מחדש");
+    expect(retryBtn.disabled).toBe(true);
+
+    // Recovery back to ready hides banner and shows Hebrew recovery toast
+    capturedHostCbs!.onPeerStatusChange("ready", activeCode);
+    expect(bannerWrap.hidden).toBe(true);
+    expect(root.querySelector("#toast-banner")?.textContent).toContain("החיבור לחדר חזר");
+
+    // Prepare 3-round game (hostPlays + 1 bot) to traverse countdown -> input -> results -> podium
+    root.querySelector<HTMLButtonElement>("#btn-toggle-host-plays")!.click();
+    root.querySelector<HTMLButtonElement>("#btn-add-bot")!.click();
+    const threeRoundsRadio = root.querySelector<HTMLInputElement>('input[type="radio"][value="3"]');
+    expect(threeRoundsRadio).not.toBeNull();
+    threeRoundsRadio!.checked = true;
+    threeRoundsRadio!.dispatchEvent(new Event("change", { bubbles: true }));
+
+    // Start game -> COUNTDOWN phase
+    root.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
+    expect(root.querySelector("#countdown-number")).not.toBeNull();
+
+    // 2. COUNTDOWN phase: error state displays banner
+    capturedHostCbs!.onPeerStatusChange("error", activeCode);
+    expect(bannerWrap.hidden).toBe(false);
+    expect(bannerEl.textContent).toContain("שגיאה בחיבור לחדר");
+    expect(retryBtn.disabled).toBe(false);
+    capturedHostCbs!.onPeerStatusChange("ready", activeCode);
+    expect(bannerWrap.hidden).toBe(true);
+
+    // Advance past countdown -> INPUT phase
+    await vi.advanceTimersByTimeAsync(4_000);
+    const inpGuess = root.querySelector<HTMLInputElement>("#inp-guess")!;
+    expect(inpGuess).not.toBeNull();
+    const roomCodeBeforeDrop = root.querySelector("#btn-room-invite")?.textContent?.trim();
+    expect(roomCodeBeforeDrop).toBe(activeCode);
+
+    // Focus #inp-guess and type a partial Hebrew name
+    inpGuess.focus();
+    inpGuess.value = "אביג";
+    inpGuess.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(document.activeElement).toBe(inpGuess);
+
+    // 3. INPUT phase: toggle reconnecting -> offline -> click banner Retry -> ready
+    capturedHostCbs!.onPeerStatusChange("reconnecting", activeCode);
+    expect(bannerWrap.hidden).toBe(false);
+    expect(retryBtn.disabled).toBe(true);
+    expect(root.querySelector("#inp-guess")).toBe(inpGuess);
+    expect(inpGuess.value).toBe("אביג");
+    expect(document.activeElement).toBe(inpGuess);
+
+    capturedHostCbs!.onPeerStatusChange("offline", activeCode);
+    expect(bannerWrap.hidden).toBe(false);
+    expect(retryBtn.disabled).toBe(false);
+    expect(root.querySelector("#inp-guess")).toBe(inpGuess);
+    expect(inpGuess.value).toBe("אביג");
+    expect(document.activeElement).toBe(inpGuess);
+
+    // Click Retry button on banner -> triggers reconnect(), disables button, then ready hides banner
+    retryBtn.click();
+    expect(reconnectSpy).toHaveBeenCalledTimes(2);
+    expect(retryBtn.disabled).toBe(true);
+
+    capturedHostCbs!.onPeerStatusChange("ready", activeCode);
+    expect(bannerWrap.hidden).toBe(true);
+    expect(root.querySelector("#inp-guess")).toBe(inpGuess);
+    expect(inpGuess.value).toBe("אביג");
+    expect(root.querySelector("#btn-room-invite")?.textContent?.trim()).toBe(roomCodeBeforeDrop);
+
+    // Submit guess and finish rounds to reach RESULTS and PODIUM
+    inpGuess.value = "עתליה";
+    inpGuess.dispatchEvent(new Event("input", { bubbles: true }));
+    root.querySelector<HTMLButtonElement>("#btn-submit-guess")!.click();
+    await vi.advanceTimersByTimeAsync(35_000);
+
+    // 4. RESULTS phase: offline shows banner, ready hides it
+    expect(root.querySelector("#btn-next-round")).not.toBeNull();
+    capturedHostCbs!.onPeerStatusChange("offline", activeCode);
+    expect(bannerWrap.hidden).toBe(false);
+    capturedHostCbs!.onPeerStatusChange("ready", activeCode);
+    expect(bannerWrap.hidden).toBe(true);
+
+    // Finish remaining rounds to reach PODIUM
+    for (let r = 2; r <= 3; r += 1) {
+      root.querySelector<HTMLButtonElement>("#btn-next-round")!.click();
+      await vi.advanceTimersByTimeAsync(4_000);
+      const roundInp = root.querySelector<HTMLInputElement>("#inp-guess");
+      if (roundInp) {
+        roundInp.value = "דוד";
+        roundInp.dispatchEvent(new Event("input", { bubbles: true }));
+        root.querySelector<HTMLButtonElement>("#btn-submit-guess")?.click();
+      }
+      await vi.advanceTimersByTimeAsync(35_000);
+    }
+    root.querySelector<HTMLButtonElement>("#btn-next-round")!.click();
+
+    // 5. PODIUM phase: offline shows banner, leaving room hides it
+    expect(root.querySelector("#btn-play-again")).not.toBeNull();
+    capturedHostCbs!.onPeerStatusChange("offline", activeCode);
+    expect(bannerWrap.hidden).toBe(false);
+
+    // Leaving room hides the banner
+    root.querySelector<HTMLButtonElement>("#btn-exit-room")!.click();
+    root.querySelector<HTMLButtonElement>("#btn-confirm-exit")!.click();
+    expect(bannerWrap.hidden).toBe(true);
+
+    dispose();
+  });
+
+  it("never shows the host disconnect banner in solo host sessions or guest sessions", () => {
+    // 1. Solo host session starts with peerStatus="offline" -> banner must stay hidden
+    const disposeSolo = mountNamesisApp(root);
+    root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")!.click();
+    const soloBannerWrap = root.querySelector<HTMLElement>("#host-status-banner-wrap")!;
+    expect(soloBannerWrap.hidden).toBe(true);
+    disposeSolo();
+
+    // 2. Guest session receiving offline/reconnecting status -> banner must stay hidden
+    let capturedClientCbs: Parameters<typeof createClientTransport>[0] | null = null;
+    vi.mocked(createClientTransport).mockImplementationOnce((cbs) => {
+      capturedClientCbs = cbs;
+      return {
+        get status() {
+          return "offline" as const;
+        },
+        get isLocalTab() {
+          return false;
+        },
+        get reconnectState() {
+          return {
+            state: "offline" as const,
+            attempt: 3,
+            maxAttempts: 3,
+            reason: "connection_lost" as const,
+          };
+        },
+        connect: vi.fn(),
+        reconnect: vi.fn(() => true),
+        submitGuess: vi.fn(() => Promise.resolve(true)),
+        leave: vi.fn(),
+        dispose: vi.fn(),
+      };
+    });
+
+    const disposeGuest = mountNamesisApp(root);
+    const codeInput = root.querySelector<HTMLInputElement>("#inp-room")!;
+    const nickInput = root.querySelector<HTMLInputElement>("#inp-nick")!;
+    codeInput.value = "GST12";
+    codeInput.dispatchEvent(new Event("input", { bubbles: true }));
+    nickInput.value = "אורח";
+    nickInput.dispatchEvent(new Event("input", { bubbles: true }));
+    root.querySelector<HTMLButtonElement>("#btn-join-room")!.click();
+
+    const guestRoom = createRoomState("GST12");
+    guestRoom.players["p_guest"] = makePlayer({ id: "p_guest", nickname: "אורח" });
+    capturedClientCbs!.onJoinAck({
+      type: "JOIN_ACK",
+      accepted: true,
+      playerId: "p_guest",
+      assignedNickname: "אורח",
+      room: guestRoom,
+    });
+    capturedClientCbs!.onStatusChange("offline");
+
+    const guestBannerWrap = root.querySelector<HTMLElement>("#host-status-banner-wrap")!;
+    expect(guestBannerWrap.hidden).toBe(true);
+    expect(root.querySelector("#btn-lobby-reconnect")).toBeNull();
+    disposeGuest();
   });
 });
 

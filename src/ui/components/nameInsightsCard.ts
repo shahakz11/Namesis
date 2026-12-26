@@ -368,8 +368,8 @@ function buildTrendChart(decades: readonly NameInsightsDecade[], name: string): 
  */
 export function buildNameInsightsBody(insights: NameInsights): HTMLElement {
   const genderTotal = insights.gender.male + insights.gender.female;
-  const malePct = genderTotal > 0 ? Math.round((insights.gender.male / genderTotal) * 100) : 0;
-  const femalePct = genderTotal > 0 ? 100 - malePct : 0;
+  const maleShare = formatSharePct(insights.gender.male, genderTotal);
+  const femaleShare = formatSharePct(insights.gender.female, genderTotal);
 
   const maleWidth = genderTotal > 0 ? (insights.gender.male / genderTotal) * 100 : 0;
   const femaleWidth = genderTotal > 0 ? (insights.gender.female / genderTotal) * 100 : 0;
@@ -421,7 +421,7 @@ export function buildNameInsightsBody(insights: NameInsights): HTMLElement {
                 "w-full h-3 rounded-full bg-slate-950/85 border border-slate-700/60 overflow-hidden flex",
               attrs: {
                 role: "img",
-                "aria-label": `פיצול מגדרי: בנים ${malePct} אחוז, בנות ${femalePct} אחוז`,
+                "aria-label": `פיצול מגדרי: בנים ${maleShare}, בנות ${femaleShare}`,
               },
             },
             insights.gender.male > 0
@@ -446,17 +446,25 @@ export function buildNameInsightsBody(insights: NameInsights): HTMLElement {
               "span",
               { className: "inline-flex items-center gap-1.5 font-bold text-sky-200" },
               el("span", { className: "w-2.5 h-2.5 rounded-full bg-sky-400 shrink-0" }),
-              el("span", {
-                text: `בנים ${malePct}% (${formatNumber(insights.gender.male)})`,
-              }),
+              el(
+                "span",
+                {},
+                "בנים ",
+                el("bdi", { attrs: { dir: "ltr" }, text: maleShare }),
+                ` (${formatNumber(insights.gender.male)})`,
+              ),
             ),
             el(
               "span",
               { className: "inline-flex items-center gap-1.5 font-bold text-pink-200" },
               el("span", { className: "w-2.5 h-2.5 rounded-full bg-pink-400 shrink-0" }),
-              el("span", {
-                text: `בנות ${femalePct}% (${formatNumber(insights.gender.female)})`,
-              }),
+              el(
+                "span",
+                {},
+                "בנות ",
+                el("bdi", { attrs: { dir: "ltr" }, text: femaleShare }),
+                ` (${formatNumber(insights.gender.female)})`,
+              ),
             ),
           ),
         )
@@ -519,9 +527,13 @@ export function buildNameInsightsBody(insights: NameInsights): HTMLElement {
                 el("span", {
                   className: `w-2 h-2 rounded-full shrink-0 ${meta.dotClass}`,
                 }),
-                el("span", {
-                  text: `${meta.label} ${formatSharePct(count, sectorTotal)} (${formatNumber(count)})`,
-                }),
+                el(
+                  "span",
+                  {},
+                  `${meta.label} `,
+                  el("bdi", { attrs: { dir: "ltr" }, text: formatSharePct(count, sectorTotal) }),
+                  ` (${formatNumber(count)})`,
+                ),
               ),
             ),
           ),
@@ -651,7 +663,7 @@ export function createWinnerInsightsCard(
   };
   syncSwitcherStyles();
 
-  const bodySlot = el("div", { className: "min-w-0 min-h-[420px]" });
+  const bodySlot = el("div", { className: "min-w-0" });
 
   const card = el(
     "section",

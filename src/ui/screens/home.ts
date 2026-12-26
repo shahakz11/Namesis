@@ -104,7 +104,7 @@ export function createHomeScreen(
   const roomInput = el("input", {
     id: "inp-room",
     className:
-      "w-full min-h-[48px] rounded-2xl bg-slate-950/75 border border-slate-600/70 focus:border-amber-400 px-4 text-center text-xl font-black tracking-[0.22em] text-white placeholder:text-slate-500 placeholder:tracking-normal placeholder:font-medium transition",
+      "namesis-input w-full min-h-[48px] rounded-2xl bg-slate-950/75 focus:border-amber-400 px-4 text-center text-xl font-black tracking-[0.22em] text-white placeholder:text-slate-500 placeholder:tracking-normal placeholder:font-medium transition",
     attrs: {
       type: "text",
       name: "roomCode",
@@ -170,7 +170,7 @@ export function createHomeScreen(
   const nickInput = el("input", {
     id: "inp-nick",
     className:
-      "flex-1 min-w-0 min-h-[48px] rounded-2xl bg-slate-950/75 border border-slate-600/70 focus:border-amber-400 px-4 text-base font-bold text-white placeholder:text-slate-400 transition",
+      "namesis-input flex-1 min-w-0 min-h-[48px] rounded-2xl bg-slate-950/75 focus:border-amber-400 px-4 text-base font-bold text-white placeholder:text-slate-400 transition",
     attrs: {
       type: "text",
       name: "nickname",
