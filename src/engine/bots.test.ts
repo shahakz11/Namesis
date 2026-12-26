@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { NAMES_DB } from "@/data/namesDb";
 import type { Player } from "@/types";
 import {
   BOT_PERSONAS,
@@ -32,7 +33,7 @@ describe("bots", () => {
   });
 
   it("picks constraint-valid names across all 18 constraints and avoids duplicate bot picks", () => {
-    const db = createNameDatabase();
+    const db = createNameDatabase(NAMES_DB);
 
     for (const constraint of ROUND_CONSTRAINTS) {
       const picked = new Set<string>();
@@ -54,7 +55,7 @@ describe("bots", () => {
   });
 
   it("samples rarer names on hard difficulty than on easy difficulty", () => {
-    const db = createNameDatabase();
+    const db = createNameDatabase(NAMES_DB);
     let easyTotal = 0;
     let hardTotal = 0;
     const samples = 120;

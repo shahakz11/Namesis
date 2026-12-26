@@ -358,7 +358,8 @@ dialog::backdrop {
 /* Accessible reduced-motion safeguard */
 @media (prefers-reduced-motion: reduce) {
   .namesis-aurora::before,
-  .namesis-aurora::after {
+  .namesis-aurora::after,
+  .insights-skeleton {
     animation: none !important;
   }
 

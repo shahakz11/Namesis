@@ -15,7 +15,7 @@
  */
 
 import { loadShardInTest, SHARD_URLS } from "virtual:name-insights-shards";
-import { normalizeHebrewName, unifyFinalLetters } from "@/engine/normalize";
+import { normalizeHebrewName, resolveHebrewName, unifyFinalLetters } from "@/engine/normalize";
 import { getNameInsightsShardIndex } from "./nameInsightsShard";
 
 export interface NameInsightsDecade {
@@ -174,50 +174,14 @@ function unpackInsight(canonical: string, row: PackedInsightRow): NameInsights {
 }
 
 function resolveInShard(shard: ShardEntry, norm: string): FuzzyHit | null {
-  // 1. Exact normalized match (zero fuzzy indexing)
-  const exactRow = getExactRow(shard.raw, norm);
-  if (exactRow) {
-    return { canonical: norm, row: exactRow };
-  }
-
-  // 2. Bidirectional space <-> hyphen fallback (e.g. "בת-שבע" -> "בת שבע")
-  if (norm.includes(" ")) {
-    const hyphenKey = norm.replace(/ /g, "-");
-    const hyphenRow = getExactRow(shard.raw, hyphenKey);
-    if (hyphenRow) {
-      return { canonical: hyphenKey, row: hyphenRow };
-    }
-  }
-  if (norm.includes("-")) {
-    const spacedKey = norm.replace(/-/g, " ");
-    const spacedRow = getExactRow(shard.raw, spacedKey);
-    if (spacedRow) {
-      return { canonical: spacedKey, row: spacedRow };
-    }
-  }
-
-  // 3. Lazily build per-shard final-letter unified index only on exact miss
-  const fuzzy = getShardFuzzyIndex(shard);
-  const fuzzyHit = fuzzy.get(unifyFinalLetters(norm));
-  if (fuzzyHit) {
-    return fuzzyHit;
-  }
-
-  // 4. Bidirectional space <-> hyphen + final-letter unified lookup
-  if (norm.includes(" ")) {
-    const hyphenFuzzy = fuzzy.get(unifyFinalLetters(norm.replace(/ /g, "-")));
-    if (hyphenFuzzy) {
-      return hyphenFuzzy;
-    }
-  }
-  if (norm.includes("-")) {
-    const spacedFuzzy = fuzzy.get(unifyFinalLetters(norm.replace(/-/g, " ")));
-    if (spacedFuzzy) {
-      return spacedFuzzy;
-    }
-  }
-
-  return null;
+  return resolveHebrewName(
+    norm,
+    (variant) => {
+      const row = getExactRow(shard.raw, variant);
+      return row ? { canonical: variant, row } : null;
+    },
+    (variant) => getShardFuzzyIndex(shard).get(variant),
+  );
 }
 
 /**

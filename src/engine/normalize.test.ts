@@ -1,9 +1,12 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { NAMES_DB, NAMES_DB_COUNT } from "@/data/namesDb";
 import {
+  getFuzzyHebrewNameVariants,
+  getHebrewNameVariants,
   isValidHebrewName,
   lettersOnly,
   normalizeHebrewName,
+  resolveHebrewName,
   unifyFinalLetters,
 } from "./normalize";
 
@@ -49,6 +52,127 @@ describe("normalize", () => {
       expect(unifyFinalLetters("מלך")).toBe("מלכ");
       expect(unifyFinalLetters("יוסף")).toBe("יוספ");
       expect(unifyFinalLetters("עץ")).toBe("עצ");
+    });
+  });
+
+  describe("getHebrewNameVariants", () => {
+    it("returns an empty array for empty input", () => {
+      expect(getHebrewNameVariants("")).toEqual([]);
+    });
+
+    it("returns only the normalized name when neither space nor hyphen is present", () => {
+      expect(getHebrewNameVariants("דוד")).toEqual(["דוד"]);
+    });
+
+    it("returns exact, then space-to-hyphen for spaced names", () => {
+      expect(getHebrewNameVariants("טל יה")).toEqual(["טל יה", "טל-יה"]);
+    });
+
+    it("returns exact, then hyphen-to-space for hyphenated names", () => {
+      expect(getHebrewNameVariants("בת-שבע")).toEqual(["בת-שבע", "בת שבע"]);
+    });
+
+    it("preserves exact, space-to-hyphen, then hyphen-to-space order for mixed inputs", () => {
+      expect(getHebrewNameVariants("בן-ציון דוד")).toEqual([
+        "בן-ציון דוד",
+        "בן-ציון-דוד",
+        "בן ציון דוד",
+      ]);
+    });
+  });
+
+  describe("getFuzzyHebrewNameVariants", () => {
+    it("returns an empty array for empty input", () => {
+      expect(getFuzzyHebrewNameVariants("")).toEqual([]);
+    });
+
+    it("applies unifyFinalLetters to each exact variant in the same order", () => {
+      expect(getFuzzyHebrewNameVariants("אברהם")).toEqual(["אברהמ"]);
+      expect(getFuzzyHebrewNameVariants("בן ציון")).toEqual(["בנ ציונ", "בנ-ציונ"]);
+      expect(getFuzzyHebrewNameVariants("בן-ציון")).toEqual(["בנ-ציונ", "בנ ציונ"]);
+      expect(getFuzzyHebrewNameVariants("בן-ציון דוד")).toEqual([
+        "בנ-ציונ דוד",
+        "בנ-ציונ-דוד",
+        "בנ ציונ דוד",
+      ]);
+    });
+  });
+
+  describe("resolveHebrewName", () => {
+    it("returns null for empty input without invoking lookup callbacks", () => {
+      const exactLookup = vi.fn();
+      const fuzzyLookup = vi.fn();
+      expect(resolveHebrewName("", exactLookup, fuzzyLookup)).toBeNull();
+      expect(exactLookup).not.toHaveBeenCalled();
+      expect(fuzzyLookup).not.toHaveBeenCalled();
+    });
+
+    it("enforces full 6-step precedence and tie-breaking for mixed space-hyphen inputs", () => {
+      const input = "בן-ציון דוד";
+      const exactEntries = new Map<string, string>([
+        ["בן-ציון דוד", "stage1-exact"],
+        ["בן-ציון-דוד", "stage2a-space-to-hyphen"],
+        ["בן ציון דוד", "stage2b-hyphen-to-space"],
+      ]);
+      const fuzzyEntries = new Map<string, string>([
+        ["בנ-ציונ דוד", "stage3-fuzzy"],
+        ["בנ-ציונ-דוד", "stage4a-space-to-hyphen-fuzzy"],
+        ["בנ ציונ דוד", "stage4b-hyphen-to-space-fuzzy"],
+      ]);
+
+      const fuzzySpy = vi.fn((variant: string) => fuzzyEntries.get(variant));
+
+      // Stage 1: exact normalized match wins without invoking fuzzyLookup
+      expect(resolveHebrewName(input, (v) => exactEntries.get(v), fuzzySpy)).toBe("stage1-exact");
+      expect(fuzzySpy).not.toHaveBeenCalled();
+
+      // Stage 2a: space-to-hyphen exact wins over hyphen-to-space exact without invoking fuzzyLookup
+      exactEntries.delete("בן-ציון דוד");
+      expect(resolveHebrewName(input, (v) => exactEntries.get(v), fuzzySpy)).toBe(
+        "stage2a-space-to-hyphen",
+      );
+      expect(fuzzySpy).not.toHaveBeenCalled();
+
+      // Stage 2b: hyphen-to-space exact wins over fuzzy stages without invoking fuzzyLookup
+      exactEntries.delete("בן-ציון-דוד");
+      expect(resolveHebrewName(input, (v) => exactEntries.get(v), fuzzySpy)).toBe(
+        "stage2b-hyphen-to-space",
+      );
+      expect(fuzzySpy).not.toHaveBeenCalled();
+
+      // Stage 3: fuzzy normalized match wins over space-hyphen fuzzy variants
+      exactEntries.delete("בן ציון דוד");
+      expect(resolveHebrewName(input, (v) => exactEntries.get(v), fuzzySpy)).toBe("stage3-fuzzy");
+      expect(fuzzySpy).toHaveBeenCalledTimes(1);
+
+      // Stage 4a: space-to-hyphen fuzzy wins over hyphen-to-space fuzzy
+      fuzzyEntries.delete("בנ-ציונ דוד");
+      expect(resolveHebrewName(input, (v) => exactEntries.get(v), fuzzySpy)).toBe(
+        "stage4a-space-to-hyphen-fuzzy",
+      );
+
+      // Stage 4b: hyphen-to-space fuzzy resolves when earlier stages miss
+      fuzzyEntries.delete("בנ-ציונ-דוד");
+      expect(resolveHebrewName(input, (v) => exactEntries.get(v), fuzzySpy)).toBe(
+        "stage4b-hyphen-to-space-fuzzy",
+      );
+
+      // Miss across all stages returns null
+      fuzzyEntries.delete("בנ ציונ דוד");
+      expect(resolveHebrewName(input, (v) => exactEntries.get(v), fuzzySpy)).toBeNull();
+    });
+
+    it("treats falsy non-nullish values (such as 0 or empty string) as valid hits", () => {
+      const fuzzySpy = vi.fn(() => 99);
+      expect(resolveHebrewName("דוד", () => 0, fuzzySpy)).toBe(0);
+      expect(fuzzySpy).not.toHaveBeenCalled();
+      expect(
+        resolveHebrewName(
+          "דוד",
+          () => undefined,
+          () => "",
+        ),
+      ).toBe("");
     });
   });
 

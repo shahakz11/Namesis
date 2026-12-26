@@ -49,6 +49,67 @@ export function unifyFinalLetters(input: string): string {
 }
 
 /**
+ * Returns deterministic exact space/hyphen variants for an already-normalized
+ * Hebrew name:
+ * 1. The normalized name itself
+ * 2. Spaces replaced with hyphens (if spaces exist)
+ * 3. Hyphens replaced with spaces (if hyphens exist)
+ */
+export function getHebrewNameVariants(normalizedName: string): string[] {
+  if (!normalizedName) return [];
+  const variants: string[] = [normalizedName];
+  if (normalizedName.includes(" ")) {
+    variants.push(normalizedName.replace(/ /g, "-"));
+  }
+  if (normalizedName.includes("-")) {
+    variants.push(normalizedName.replace(/-/g, " "));
+  }
+  return variants;
+}
+
+/**
+ * Returns deterministic final-letter-unified variants for an already-normalized
+ * Hebrew name, preserving the exact variant precedence order.
+ */
+export function getFuzzyHebrewNameVariants(normalizedName: string): string[] {
+  return getHebrewNameVariants(normalizedName).map(unifyFinalLetters);
+}
+
+/**
+ * Resolves an already-normalized Hebrew name using the canonical 4-stage order:
+ * 1. Exact normalized match
+ * 2. Bidirectional space <-> hyphen exact fallback (space-to-hyphen, then hyphen-to-space)
+ * 3. Final-letter-unified fuzzy match
+ * 4. Bidirectional space <-> hyphen fuzzy fallback (space-to-hyphen, then hyphen-to-space)
+ *
+ * `fuzzyLookup` is only invoked if all exact variants miss, preserving lazy
+ * fuzzy-index initialization in callers.
+ */
+export function resolveHebrewName<T>(
+  normalizedName: string,
+  exactLookup: (variant: string) => T | null | undefined,
+  fuzzyLookup: (variant: string) => T | null | undefined,
+): T | null {
+  if (!normalizedName) return null;
+
+  for (const variant of getHebrewNameVariants(normalizedName)) {
+    const hit = exactLookup(variant);
+    if (hit !== null && hit !== undefined) {
+      return hit;
+    }
+  }
+
+  for (const variant of getFuzzyHebrewNameVariants(normalizedName)) {
+    const hit = fuzzyLookup(variant);
+    if (hit !== null && hit !== undefined) {
+      return hit;
+    }
+  }
+
+  return null;
+}
+
+/**
  * Strips spaces, hyphens, and quote characters so length/letter constraints
  * count only actual Hebrew letters.
  */

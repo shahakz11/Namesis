@@ -8,24 +8,32 @@
 
 import { AlertTriangle, Check, Copy, QrCode, Share2 } from "lucide";
 import { buildInviteUrl, isLocalhostUrl } from "@/network";
-import { copyToClipboard, el, icon, type LucideIconNode } from "../dom";
+import { copyToClipboard, el, icon, isShareAbortError, type LucideIconNode } from "../dom";
 
 const COPY_FEEDBACK_MS = 2000;
 
-type QrCodeModule = typeof import("qrcode");
+type QrCodeApi = typeof import("qrcode");
 
-let qrCodePromise: Promise<QrCodeModule> | null = null;
+let cachedQrCode: QrCodeApi | null = null;
+let qrCodeLoaderPromise: Promise<QrCodeApi> | null = null;
 
-function loadQrCode(): Promise<QrCodeModule> {
-  if (!qrCodePromise) {
-    qrCodePromise = import("qrcode")
-      .then((mod) => (mod as { default?: QrCodeModule }).default ?? mod)
+function loadQrCode(): Promise<QrCodeApi> {
+  if (cachedQrCode) {
+    return Promise.resolve(cachedQrCode);
+  }
+  if (!qrCodeLoaderPromise) {
+    qrCodeLoaderPromise = import("qrcode")
+      .then((mod) => {
+        const api = ((mod as { default?: QrCodeApi }).default ?? mod) as QrCodeApi;
+        cachedQrCode = api;
+        return api;
+      })
       .catch((err) => {
-        qrCodePromise = null;
+        qrCodeLoaderPromise = null;
         throw err;
       });
   }
-  return qrCodePromise;
+  return qrCodeLoaderPromise;
 }
 
 export interface InvitePanelIds {
@@ -189,16 +197,27 @@ export function createInvitePanel(options: InvitePanelOptions): InvitePanelHandl
     const reqSeq = ++qrRequestSeq;
 
     qrImg.alt = `קוד QR להצטרפות לחדר ${roomCode}`;
-    void loadQrCode()
-      .then((QRCode) =>
-        QRCode.toDataURL(inviteUrl, {
-          width: 168,
-          margin: 1,
-          color: { dark: "#0f172a", light: "#ffffff" },
-        }),
-      )
+    const renderQrWithApi = (api: QrCodeApi): Promise<string> =>
+      api.toDataURL(inviteUrl, {
+        width: 168,
+        margin: 1,
+        color: { dark: "#0f172a", light: "#ffffff" },
+      });
+
+    const dataUrlPromise = cachedQrCode
+      ? renderQrWithApi(cachedQrCode)
+      : loadQrCode().then((api) => {
+          if (disposed || reqSeq !== qrRequestSeq || lastQrInviteUrl !== inviteUrl) {
+            return "";
+          }
+          return renderQrWithApi(api);
+        });
+
+    void dataUrlPromise
       .then((dataUrl) => {
-        if (disposed || reqSeq !== qrRequestSeq || lastQrInviteUrl !== inviteUrl) return;
+        if (!dataUrl || disposed || reqSeq !== qrRequestSeq || lastQrInviteUrl !== inviteUrl) {
+          return;
+        }
         qrImg.src = dataUrl;
         qrImg.hidden = false;
         qrPlaceholder.hidden = true;
@@ -266,8 +285,11 @@ export function createInvitePanel(options: InvitePanelOptions): InvitePanelHandl
                 url: link,
               });
               return;
-            } catch {
-              // User cancelled or share failed — fall back to copy
+            } catch (err) {
+              if (isShareAbortError(err)) {
+                return;
+              }
+              // Share failed — fall back to copy
             }
           }
           const ok = await copyToClipboard(link);

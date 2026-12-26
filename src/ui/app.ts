@@ -11,7 +11,7 @@
 
 import { ArrowRight, HelpCircle, QrCode, Volume2, VolumeX } from "lucide";
 import { createSoundController } from "@/audio";
-import { getLoadedNamesDb, loadNamesDb, NAMES_DB_COUNT } from "@/data/namesMeta";
+import { getLoadedNamesDb, NAMES_DB_COUNT } from "@/data/namesMeta";
 import {
   areAllActiveSubmitted,
   computeBotDelayMs,
@@ -21,6 +21,7 @@ import {
   createRoomState,
   disambiguateNickname,
   generateRoomCode,
+  loadDefaultNameDatabase,
   type NameDatabase,
   normalizeHebrewName,
   pickBotGuess,
@@ -53,6 +54,7 @@ import {
   type AppScreen,
   type AudioCue,
   type GameSettings,
+  isReservedLocalPlayerId,
   isValidRoomCode,
   MAX_PLAYERS_PER_ROOM,
   type NameHighlightRecord,
@@ -160,35 +162,35 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   root.replaceChildren();
 
   let db: NameDatabase | null = null;
-  let dbPromise: Promise<NameDatabase> | null = null;
+  let dbLoadPromise: Promise<NameDatabase> | null = null;
   const getSyncDb = (): NameDatabase | null => {
     if (db) {
       return db;
     }
     const loadedRaw = getLoadedNamesDb();
     if (loadedRaw) {
-      db = createNameDatabase(loadedRaw);
+      db = createNameDatabase(loadedRaw, { preNormalized: true });
       return db;
     }
     return null;
   };
-  const ensureDb = async (): Promise<NameDatabase> => {
+  const ensureHostDb = (): Promise<NameDatabase> => {
     const syncDb = getSyncDb();
     if (syncDb) {
-      return syncDb;
+      return Promise.resolve(syncDb);
     }
-    if (!dbPromise) {
-      dbPromise = loadNamesDb()
-        .then((rawDb) => {
-          db = createNameDatabase(rawDb);
-          return db;
+    if (!dbLoadPromise) {
+      dbLoadPromise = loadDefaultNameDatabase()
+        .then((loaded) => {
+          db = loaded;
+          return loaded;
         })
         .catch((err) => {
-          dbPromise = null;
+          dbLoadPromise = null;
           throw err;
         });
     }
-    return dbPromise;
+    return dbLoadPromise;
   };
   const sound = createSoundController();
 
@@ -458,14 +460,14 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     id: "btn-mute",
     className:
       "min-h-[44px] min-w-[44px] rounded-xl glass-pill hover:bg-slate-800/90 text-slate-100 inline-flex items-center justify-center shrink-0 transition",
-    attrs: { type: "button", "aria-keyshortcuts": "m צ" },
+    attrs: { type: "button", "aria-keyshortcuts": "Alt+M" },
   });
 
   const syncMuteButton = (): void => {
     const muted = sound.isMuted();
     muteBtn.setAttribute("aria-pressed", String(muted));
     muteBtn.setAttribute("aria-label", muted ? "הפעלת צלילים" : "השתקת צלילים");
-    muteBtn.setAttribute("title", muted ? "הפעל צלילים (M / צ)" : "השתק צלילים (M / צ)");
+    muteBtn.setAttribute("title", muted ? "הפעל צלילים (Alt+M)" : "השתק צלילים (Alt+M)");
     muteBtn.replaceChildren(
       icon(muted ? VolumeX : Volume2, muted ? "w-5 h-5 text-rose-300" : "w-5 h-5 text-emerald-300"),
     );
@@ -515,6 +517,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   const syncHeaderChrome = (): void => {
     const inRoom = screen === "room" && room !== null;
     backBtn.hidden = !inRoom;
+    backBtn.setAttribute("aria-label", isSoloSession ? "יציאה מהמשחק" : "יציאה מהחדר");
     headerBrand.hidden = !inRoom;
     headerRoomPill.hidden = !inRoom || isSoloSession;
     // Keep "איך משחקים?" label visible on Home (plenty of space) and icon-only on <sm inside a room so 390px mobile never clips #btn-mute
@@ -530,7 +533,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     }
   };
 
-  // Global first-gesture Web Audio unlock & `M` mute shortcut
+  // Global first-gesture Web Audio unlock & `Alt+M` mute shortcut
   const onFirstGesture = (): void => {
     sound.unlock();
   };
@@ -538,7 +541,10 @@ export function mountNamesisApp(root: HTMLElement): () => void {
 
   const onGlobalKeyDown = (ev: KeyboardEvent): void => {
     sound.unlock();
-    if (ev.key === "m" || ev.key === "M" || ev.key === "צ") {
+    if (ev.repeat) return;
+    const isAltOnly = ev.altKey && !ev.ctrlKey && !ev.metaKey && !ev.shiftKey;
+    const isMuteKey = ev.code === "KeyM" || ev.key === "m" || ev.key === "M" || ev.key === "צ";
+    if (isAltOnly && isMuteKey) {
       if (activeModal || reconnectOverlay || modalRoot.querySelector("dialog[open]")) {
         return;
       }
@@ -547,7 +553,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       if (tag === "input" || tag === "textarea" || tag === "select" || target?.isContentEditable) {
         return;
       }
-      if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
+      ev.preventDefault();
       const nextMuted = sound.toggleMuted();
       syncMuteButton();
       showToast(nextMuted ? "הצלילים הושתקו" : "הצלילים הופעלו");
@@ -821,7 +827,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     broadcastHostRoom();
     syncScreenView();
     startSyncedPhaseTimer("countdown", countdownMs, countdownMs, token);
-    void ensureDb().catch(() => {
+    void ensureHostDb().catch(() => {
       // Retry lazily on bot selection or round scoring if preload fails
     });
   };
@@ -901,7 +907,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     if (bots.length === 0) return;
     const effectiveDurationSec = overrideDurationSec ?? room.settings.roundDurationSec;
 
-    const scheduleWithDb = (database: NameDatabase): void => {
+    const scheduleWithDb = (activeDb: NameDatabase): void => {
       if (
         disposed ||
         !room ||
@@ -924,7 +930,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         const guess = pickBotGuess(
           room.constraint,
           bot.botDifficulty ?? room.settings.botDifficulty,
-          database,
+          activeDb,
           alreadyPicked,
         );
         alreadyPicked.add(normalizeHebrewName(guess));
@@ -947,7 +953,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         }
       });
 
-      if (!room.isPaused && areAllActiveHumansSubmitted(room)) {
+      if (room && !room.isPaused && areAllActiveHumansSubmitted(room)) {
         fastForwardPendingBots();
       }
     };
@@ -958,12 +964,14 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       return;
     }
 
-    void ensureDb()
+    void ensureHostDb()
       .then((loadedDb) => {
         scheduleWithDb(loadedDb);
       })
       .catch(() => {
-        // Ignore if database chunk failed to load; round scoring will retry
+        if (!disposed && room && role === "host" && room.code === roomCode) {
+          showToast("שגיאה בטעינת מאגר השמות — נסו שוב");
+        }
       });
   };
 
@@ -1019,11 +1027,11 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   };
 
   const flushPendingBotGuesses = (
-    database?: NameDatabase | null,
-    allowFinalizing = false,
+    activeDb?: NameDatabase | null,
+    allowDuringFinalizing = false,
   ): void => {
     if (!room || role !== "host") return;
-    if (!allowFinalizing && (room.phase !== "input" || room.isFinalizingRound)) return;
+    if (!allowDuringFinalizing && (room.phase !== "input" || room.isFinalizingRound)) return;
 
     const targetRound = room.round;
     const roundSubs = room.submissions[targetRound] ?? {};
@@ -1032,7 +1040,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     );
     if (activePendingBots.length === 0) return;
 
-    const resolvedDb = database ?? getSyncDb();
+    const resolvedDb = activeDb ?? getSyncDb();
     const alreadyPicked = new Set<string>(Object.values(roundSubs).map((s) => s.normalizedName));
     const now = Date.now();
 
@@ -1050,7 +1058,8 @@ export function mountNamesisApp(root: HTMLElement): () => void {
               resolvedDb,
               alreadyPicked,
             )
-          : "");
+          : undefined);
+      if (!guess) continue;
       const trimmed = String(guess || "")
         .trim()
         .slice(0, 60);
@@ -1310,7 +1319,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
 
     let results: RoundResult[] = [];
     try {
-      const database = await ensureDb();
+      const activeDb = await ensureHostDb();
       if (
         disposed ||
         !room ||
@@ -1322,11 +1331,14 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         return;
       }
       if (options?.flushPendingBots) {
-        flushPendingBotGuesses(database, true);
+        flushPendingBotGuesses(activeDb, true);
       }
       const submissions = room.submissions[targetRound] ?? {};
-      results = await scoreRound(activePlayers, submissions, room.constraint, database);
+      results = await scoreRound(activePlayers, submissions, room.constraint, activeDb);
     } catch {
+      if (!disposed && room && role === "host" && room.code === roomCode && !db) {
+        showToast("שגיאה בטעינת מאגר השמות — נסו שוב");
+      }
       results = [];
     }
 
@@ -1400,7 +1412,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
 
     broadcastHostRoom();
     syncScreenView();
-    showToast("חדר מוכן למשחק חדש!");
+    showToast(isSoloSession ? "מוכנים למשחק חדש!" : "חדר מוכן למשחק חדש!");
   };
 
   /* ------------------------------------------------------------------------ */
@@ -1463,7 +1475,9 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     } else if (hitRoomCap) {
       showToast(`החדר מלא (מקסימום ${MAX_PLAYERS_PER_ROOM} שחקנים)`);
     } else {
-      showToast("הגעתם למקסימום הבוטים בחדר (6)");
+      showToast(
+        isSoloSession ? "הגעת למקסימום הבוטים במשחק (6)" : "הגעתם למקסימום הבוטים בחדר (6)",
+      );
     }
   };
 
@@ -1497,7 +1511,9 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         }
       }
     }
-    showToast(`${target.nickname} הוסר/ה מהחדר`);
+    showToast(
+      isSoloSession ? `${target.nickname} הוסר/ה מהמשחק` : `${target.nickname} הוסר/ה מהחדר`,
+    );
   };
 
   const createAppHostTransport = (): HostTransport =>
@@ -1530,9 +1546,15 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         if (!room || role !== "host") {
           return { accepted: false, reason: "החדר אינו פעיל" };
         }
+        if (isReservedLocalPlayerId(playerId)) {
+          return { accepted: false, reason: "מזהה השחקן שמור למארח או לבוט" };
+        }
         // 1. Returning player authenticated via REJOIN: restore connected without touching joinedMidRound/score/streak
         const existing = room.players[playerId];
         if (existing) {
+          if (existing.isHost || existing.isBot) {
+            return { accepted: false, reason: "לא ניתן להתחבר למושב של מארח או בוט" };
+          }
           if (!isRejoin) {
             return { accepted: false, reason: "שחקן עם מזהה זה כבר מחובר לחדר" };
           }
@@ -1582,12 +1604,17 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         };
       },
       onClientSubmit: (playerId, targetRound, guess) => {
+        if (!room || role !== "host") return;
+        if (isReservedLocalPlayerId(playerId)) return;
+        const sender = room.players[playerId];
+        if (!sender || sender.isHost || sender.isBot) return;
         recordHostSubmission(playerId, targetRound, guess);
       },
       onClientLeave: (playerId) => {
         if (!room || role !== "host") return;
+        if (isReservedLocalPlayerId(playerId)) return;
         const leaving = room.players[playerId];
-        if (!leaving) return;
+        if (!leaving || leaving.isHost || leaving.isBot) return;
         delete room.players[playerId];
         room.submittedPlayerIds = room.submittedPlayerIds.filter((id) => id !== playerId);
         broadcastHostRoom();
@@ -1602,8 +1629,9 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       },
       onPeerDisconnected: (playerId) => {
         if (!room || role !== "host") return;
+        if (isReservedLocalPlayerId(playerId)) return;
         const p = room.players[playerId];
-        if (!p || p.isBot) return;
+        if (!p || p.isHost || p.isBot) return;
         p.connected = false;
         broadcastHostRoom();
         patchActiveRoomView();
@@ -1617,15 +1645,38 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       },
     });
 
-  const createHostSession = (options: { soloMode: boolean }): void => {
+  const createHostSession = (options: {
+    soloMode: boolean;
+    preserveFromSolo?: {
+      settings: GameSettings;
+      nickname: string;
+    };
+  }): void => {
     sound.unlock();
     teardownTransports();
 
-    const code = generateRoomCode();
-    const newRoom = createRoomState(code, {
-      hostPlays: options.soloMode,
-      botDifficulty: "medium",
+    // Begin loading the full 19,734-name dataset in the background for host scoring & bots
+    void ensureHostDb().catch(() => {
+      if (!disposed && screen === "room" && role === "host") {
+        showToast("שגיאה בטעינת מאגר השמות — נסו שוב");
+      }
     });
+
+    const code = generateRoomCode();
+    const preserved = !options.soloMode ? options.preserveFromSolo : undefined;
+    const initialSettings: Partial<GameSettings> = preserved
+      ? {
+          ...preserved.settings,
+          customConstraintPool: preserved.settings.customConstraintPool
+            ? [...preserved.settings.customConstraintPool]
+            : undefined,
+          hostPlays: true,
+        }
+      : {
+          hostPlays: options.soloMode,
+          botDifficulty: "medium",
+        };
+    const newRoom = createRoomState(code, initialSettings);
 
     role = "host";
     room = newRoom;
@@ -1652,18 +1703,33 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       return;
     }
 
-    localPlayerId = null;
-    hostNickname = "מארח";
+    if (preserved) {
+      const preservedNick = preserved.nickname.trim().slice(0, 18) || "מארח";
+      ensureHostPlayer(newRoom, true, preservedNick);
+    } else {
+      localPlayerId = null;
+      hostNickname = "מארח";
+    }
 
     hostTransport = createAppHostTransport();
     hostTransport.start(newRoom.code);
     broadcastHostRoom();
     syncScreenView();
+    if (preserved) {
+      showToast("חדר מסיבה נפתח עם ההגדרות והכינוי שלך!");
+    }
   };
 
   const resumeHostSession = (saved: SavedHostSession): void => {
     sound.unlock();
     teardownTransports();
+
+    // Begin loading the full 19,734-name dataset in the background for host scoring & bots
+    void ensureHostDb().catch(() => {
+      if (!disposed && screen === "room" && role === "host") {
+        showToast("שגיאה בטעינת מאגר השמות — נסו שוב");
+      }
+    });
 
     const restoredRoom = JSON.parse(JSON.stringify(saved.room)) as RoomState;
     for (const player of Object.values(restoredRoom.players)) {
@@ -2135,10 +2201,23 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     syncScreenView();
   };
 
+  const exitRoomToHome = (): void => {
+    clearPlayerSession();
+    clearHostSession();
+    updateUrlRoomParam(null);
+    isDeepLinked = false;
+    initialRoomCode = "";
+    leaveToHome();
+  };
+
   backBtn.addEventListener("click", () => {
     sound.unlock();
     if (!room) {
       leaveToHome();
+      return;
+    }
+    if (isSoloSession && (room.phase === "lobby" || room.phase === "podium")) {
+      exitRoomToHome();
       return;
     }
     if (activeModal) {
@@ -2146,14 +2225,10 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     }
     activeModal = openExitConfirmModal(modalRoot, {
       isHost: role === "host",
+      soloMode: isSoloSession,
       onConfirm: () => {
         activeModal = null;
-        clearPlayerSession();
-        clearHostSession();
-        updateUrlRoomParam(null);
-        isDeepLinked = false;
-        initialRoomCode = "";
-        leaveToHome();
+        exitRoomToHome();
       },
       onCancel: () => {
         activeModal = null;
@@ -2164,6 +2239,15 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   /* ------------------------------------------------------------------------ */
   /* View Mounting & Targeted Patching                                        */
   /* ------------------------------------------------------------------------ */
+
+  const resetWindowScroll = (): void => {
+    if (typeof window === "undefined" || typeof window.scrollTo !== "function") return;
+    try {
+      window.scrollTo(0, 0);
+    } catch {
+      // Ignore in non-scrolling environments (e.g. jsdom)
+    }
+  };
 
   const patchActiveRoomView = (): void => {
     if (!room || !mountedView || mountedView.screen !== "room") return;
@@ -2264,6 +2348,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       );
       screenMount.replaceChildren(homeView.element);
       mountedView = { key: targetKey, screen: "home", phase: null, round: 0, home: homeView };
+      resetWindowScroll();
       focusMountedScreen(hadMountedView);
       homeView.focusPrimaryInput();
       return;
@@ -2328,7 +2413,19 @@ export function mountNamesisApp(root: HTMLElement): () => void {
           onKickPlayer: (pid) => kickPlayerFromRoom(pid),
           onStartGame: () => startRound(),
           onNotify: showToast,
-          onSwitchToParty: () => createHostSession({ soloMode: false }),
+          onSwitchToParty: () => {
+            if (!room) {
+              createHostSession({ soloMode: false });
+              return;
+            }
+            createHostSession({
+              soloMode: false,
+              preserveFromSolo: {
+                settings: { ...room.settings },
+                nickname: hostNickname,
+              },
+            });
+          },
         },
         { soloMode: isSoloSession },
       );
@@ -2419,19 +2516,19 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     } else if (effectivePhase === "podium") {
       const shareUrl =
         buildInviteUrl(publicBaseUrl, room.code) || publicBaseUrl || "https://namesis.app";
-      const podiumView = createPodiumScreen(room, role, localPlayerId, shareUrl, {
-        onPlayAgain: () => restartSameRoom(),
-        onReturnHome: () => {
-          clearPlayerSession();
-          clearHostSession();
-          updateUrlRoomParam(null);
-          isDeepLinked = false;
-          initialRoomCode = "";
-          leaveToHome();
+      const podiumView = createPodiumScreen(
+        room,
+        role,
+        localPlayerId,
+        shareUrl,
+        {
+          onPlayAgain: () => restartSameRoom(),
+          onReturnHome: () => exitRoomToHome(),
+          onNotify: showToast,
+          onPlayCue: (cue) => playCue(cue),
         },
-        onNotify: showToast,
-        onPlayCue: (cue) => playCue(cue),
-      });
+        { soloMode: isSoloSession },
+      );
       screenMount.replaceChildren(podiumView.element);
       mountedView = {
         key: viewKey,
@@ -2442,6 +2539,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       };
     }
 
+    resetWindowScroll();
     focusMountedScreen(hadMountedView);
   };
 
