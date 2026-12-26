@@ -77,7 +77,6 @@ export interface GameSettings {
   customConstraintPool?: ConstraintId[];
   botDifficulty: BotDifficulty;
   hostPlays: boolean;
-  soundEnabled: boolean;
   countdownSec: number;
 }
 
@@ -90,7 +89,6 @@ export const DEFAULT_GAME_SETTINGS: Readonly<GameSettings> = Object.freeze({
   customConstraintId: "none",
   botDifficulty: "medium",
   hostPlays: false,
-  soundEnabled: true,
   countdownSec: 3,
 });
 
@@ -165,8 +163,6 @@ export interface RoundResult {
   rarityTier: RarityTier | null;
   /** 0–100 logarithmic rarity meter (higher = rarer) */
   rarityPct: number;
-  /** Nicknames of colliding players when `status === "duplicate"` */
-  duplicateWith?: string[];
   source: LookupSource;
 }
 
@@ -218,6 +214,10 @@ export interface RoomState {
   roundEndsAt: number | null;
   /** Remaining ms computed by host at broadcast time (immune to client/host clock skew) */
   roundRemainingMs: number;
+  /** Total duration of the current round in ms (grows when host applies +15s extensions) */
+  roundTotalDurationMs: number;
+  /** Whether the host has paused the active input round */
+  isPaused: boolean;
   /** Monotonic token incremented on every round start/reset to cancel stale async/bot work */
   roundToken: number;
   /** Mutex flag preventing concurrent finalizeRound execution */
@@ -410,6 +410,10 @@ export function isValidRoomState(value: unknown): value is SanitizedRoomState {
   if (!Array.isArray(value["usedConstraints"])) return false;
   if (!isRecord(value["settings"])) return false;
   if (!isFiniteNumber(value["roundRemainingMs"]) || value["roundRemainingMs"] < 0) return false;
+  if (!isFiniteNumber(value["roundTotalDurationMs"]) || value["roundTotalDurationMs"] < 0) {
+    return false;
+  }
+  if (typeof value["isPaused"] !== "boolean") return false;
   if (!isFiniteNumber(value["roundToken"]) || value["roundToken"] < 0) return false;
   if (typeof value["isFinalizingRound"] !== "boolean") return false;
   if (!isRecord(value["players"])) return false;
@@ -485,11 +489,4 @@ export function isValidHostMessage(value: unknown): value is HostToClientMessage
     default:
       return false;
   }
-}
-
-/**
- * Validates any protocol message in either direction.
- */
-export function isValidNetworkMessage(value: unknown): value is NetworkMessage {
-  return isValidClientMessage(value) || isValidHostMessage(value);
 }
