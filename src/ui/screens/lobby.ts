@@ -389,8 +389,15 @@ export function createLobbyScreen(
                 className: `w-2.5 h-2.5 rounded-full ${player.connected || player.isBot ? "bg-emerald-400" : "bg-rose-400"}`,
                 attrs: {
                   title: player.connected || player.isBot ? "מחובר" : "מנותק",
+                  "aria-hidden": "true",
                 },
               }),
+              player.connected || player.isBot
+                ? el("span", {
+                    className: "sr-only",
+                    text: "מחובר",
+                  })
+                : null,
               kickBtn,
             ),
           ),
