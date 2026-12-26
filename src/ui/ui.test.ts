@@ -1095,9 +1095,11 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
     expect(root.textContent).not.toContain("שחקן/ית");
     expect(root.textContent).not.toContain("אורח מהצטרפות");
 
-    // Editing inline nickname persists it for future solo matches
+    // Editing inline nickname persists it for future solo matches after 250ms debounce
     soloNickInput!.value = "רוני";
     soloNickInput!.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(loadSoloNickname()).toBeNull();
+    vi.advanceTimersByTime(250);
     expect(loadSoloNickname()).toBe("רוני");
 
     // Compact bot roster starts with 3 bots; adding and removing bots works
@@ -7241,5 +7243,258 @@ describe("Mobile Modal, Desktop Home Layout & Control Polish", () => {
     expect(discDot?.getAttribute("aria-hidden")).toBe("true");
     expect(discChip.textContent).toContain("מנותק");
     expect(discChip.querySelector("span.sr-only")).toBeNull();
+  });
+});
+
+describe("Debounced Host Nickname & Coalesced Host Storage", () => {
+  let root: HTMLElement;
+
+  beforeEach(() => {
+    document.body.innerHTML = "";
+    root = document.createElement("div");
+    document.body.appendChild(root);
+    localStorage.clear();
+    sessionStorage.clear();
+    vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    document.body.innerHTML = "";
+  });
+
+  it("debounces host nickname broadcasts in party mode and flushes on blur, startGame, and dispose", () => {
+    vi.useFakeTimers();
+
+    const broadcastSpy = vi.fn();
+    vi.mocked(createHostTransport).mockImplementationOnce((callbacks) => {
+      let currentCode = "";
+      return {
+        get status() {
+          return "ready" as const;
+        },
+        get roomCode() {
+          return currentCode;
+        },
+        get relayHostToken() {
+          return "tok_nick";
+        },
+        get relayPlayerSenders() {
+          return {};
+        },
+        get playerReconnectTokens() {
+          return {};
+        },
+        start(code: string) {
+          currentCode = code;
+          callbacks.onPeerStatusChange("ready", code);
+        },
+        broadcast: broadcastSpy,
+        kickPeer: vi.fn(),
+        dispose: vi.fn(),
+      };
+    });
+
+    const dispose = mountNamesisApp(root);
+    root.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
+
+    // Enable hostPlays and add a bot so Start is enabled
+    root.querySelector<HTMLButtonElement>("#btn-toggle-host-plays")!.click();
+    root.querySelector<HTMLButtonElement>("#btn-add-bot")!.click();
+    vi.advanceTimersByTime(250);
+    broadcastSpy.mockClear();
+
+    const hostNickInput = root.querySelector<HTMLInputElement>("#inp-host-nick")!;
+    expect(hostNickInput).not.toBeNull();
+
+    // Typing multiple characters does not broadcast until 250ms elapses
+    for (const partial of ["ד", "דנ", "דנה", "דנה ", "דנה ל"]) {
+      hostNickInput.value = partial;
+      hostNickInput.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    expect(hostNickInput.value).toBe("דנה ל");
+    expect(broadcastSpy).not.toHaveBeenCalled();
+
+    vi.advanceTimersByTime(249);
+    expect(broadcastSpy).not.toHaveBeenCalled();
+
+    vi.advanceTimersByTime(1);
+    expect(broadcastSpy).toHaveBeenCalledTimes(1);
+    expect(root.querySelector("#player-list")?.textContent).toContain("דנה ל");
+
+    // Blur flushes immediately without waiting 250ms
+    broadcastSpy.mockClear();
+    hostNickInput.value = "אביב";
+    hostNickInput.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(broadcastSpy).not.toHaveBeenCalled();
+    hostNickInput.dispatchEvent(new Event("blur"));
+    expect(broadcastSpy).toHaveBeenCalledTimes(1);
+    expect(root.querySelector("#player-list")?.textContent).toContain("אביב");
+
+    // Advancing timers after blur does not double-fire
+    vi.advanceTimersByTime(300);
+    expect(broadcastSpy).toHaveBeenCalledTimes(1);
+
+    // Clicking Start immediately after typing flushes nickname before startRound broadcasts
+    broadcastSpy.mockClear();
+    hostNickInput.value = "מארח על";
+    hostNickInput.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(broadcastSpy).not.toHaveBeenCalled();
+
+    root.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
+    expect(broadcastSpy).toHaveBeenCalledTimes(2);
+    const startRoomArg = broadcastSpy.mock.calls[1]?.[0] as RoomState;
+    expect(startRoomArg.phase).toBe("countdown");
+    const hostPlayer = Object.values(startRoomArg.players).find((p) => p.isHost);
+    expect(hostPlayer?.nickname).toBe("מארח על");
+
+    // Standalone LobbyView dispose flushes pending change and clears timer so no stale callback fires
+    const onNick = vi.fn();
+    const standaloneRoom = createRoomState("DSP01", { hostPlays: true });
+    const lobbyView = createLobbyScreen(
+      standaloneRoom,
+      "host",
+      "host_DSP01",
+      "ready",
+      "https://namesis.app/",
+      "מארח",
+      {
+        onUpdateSettings: vi.fn(),
+        onToggleHostPlays: vi.fn(),
+        onHostNicknameChange: onNick,
+        onAddBot: vi.fn(),
+        onKickPlayer: vi.fn(),
+        onStartGame: vi.fn(),
+        onNotify: vi.fn(),
+      },
+    );
+    const standaloneInput = lobbyView.element.querySelector<HTMLInputElement>("#inp-host-nick")!;
+    standaloneInput.value = "תמר";
+    standaloneInput.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(onNick).not.toHaveBeenCalled();
+    lobbyView.dispose();
+    expect(onNick).toHaveBeenCalledTimes(1);
+    expect(onNick).toHaveBeenCalledWith("תמר");
+    vi.advanceTimersByTime(500);
+    expect(onNick).toHaveBeenCalledTimes(1);
+
+    dispose();
+  });
+
+  it("coalesces rapid submission storage writes, flushes on pagehide, cancels on clearHostSession/dispose, and skips host storage in solo mode", () => {
+    vi.useFakeTimers();
+
+    let capturedHostCbs: Parameters<typeof createHostTransport>[0] | null = null;
+    vi.mocked(createHostTransport).mockImplementationOnce((callbacks) => {
+      capturedHostCbs = callbacks;
+      let currentCode = "";
+      return {
+        get status() {
+          return "ready" as const;
+        },
+        get roomCode() {
+          return currentCode;
+        },
+        get relayHostToken() {
+          return "tok_coalesce";
+        },
+        get relayPlayerSenders() {
+          return {};
+        },
+        get playerReconnectTokens() {
+          return {};
+        },
+        start(code: string) {
+          currentCode = code;
+          callbacks.onPeerStatusChange("ready", code);
+        },
+        broadcast: vi.fn(),
+        kickPeer: vi.fn(),
+        dispose: vi.fn(),
+      };
+    });
+
+    const setItemSpy = vi.spyOn(Storage.prototype, "setItem");
+    const hostStorageWrites = (): number =>
+      setItemSpy.mock.calls.filter(([key]) => key === HOST_SESSION_STORAGE_KEY).length;
+
+    const dispose = mountNamesisApp(root);
+    root.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
+
+    // createHostSession flushes immediately
+    expect(hostStorageWrites()).toBe(1);
+    expect(loadHostSession()).not.toBeNull();
+
+    // onClientJoin flushes immediately
+    expect(capturedHostCbs).not.toBeNull();
+    capturedHostCbs!.onClientJoin("p_1", "אלון", false);
+    capturedHostCbs!.onClientJoin("p_2", "נועה", false);
+    capturedHostCbs!.onClientJoin("p_3", "יואב", false);
+    expect(hostStorageWrites()).toBe(4);
+
+    // Rapid lobby setting edits coalesce into a single storage write
+    setItemSpy.mockClear();
+    root.querySelector<HTMLButtonElement>("#btn-mode-spicy")!.click();
+    root.querySelector<HTMLInputElement>('input[name="lobby-rounds"][value="7"]')!.click();
+    root.querySelector<HTMLInputElement>('input[name="lobby-timer"][value="45"]')!.click();
+    expect(hostStorageWrites()).toBe(0);
+    vi.advanceTimersByTime(250);
+    expect(hostStorageWrites()).toBe(1);
+    expect(loadHostSession()?.room.settings.roundsCount).toBe(7);
+
+    // Start game -> countdown (immediate) -> input (immediate)
+    setItemSpy.mockClear();
+    root.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
+    expect(hostStorageWrites()).toBe(1);
+    vi.advanceTimersByTime(3200);
+    expect(hostStorageWrites()).toBe(2);
+    expect(loadHostSession()?.room.phase).toBe("input");
+
+    // Multiple rapid submissions coalesce into a single storage write after 250ms
+    setItemSpy.mockClear();
+    capturedHostCbs!.onClientSubmit("p_1", 1, "עתליה");
+    capturedHostCbs!.onClientSubmit("p_2", 1, "מתושלח");
+    expect(hostStorageWrites()).toBe(0);
+    vi.advanceTimersByTime(250);
+    expect(hostStorageWrites()).toBe(1);
+    const afterSubs = loadHostSession();
+    expect(afterSubs?.room.submittedPlayerIds).toContain("p_1");
+    expect(afterSubs?.room.submittedPlayerIds).toContain("p_2");
+
+    // Deferred write flushes synchronously on pagehide and does not double-write at 250ms
+    setItemSpy.mockClear();
+    capturedHostCbs!.onClientSubmit("p_1", 1, "עמרי");
+    expect(hostStorageWrites()).toBe(0);
+    window.dispatchEvent(new Event("pagehide"));
+    expect(hostStorageWrites()).toBe(1);
+    expect(loadHostSession()?.room.submissions[1]?.["p_1"]?.rawName).toBe("עמרי");
+    vi.advanceTimersByTime(300);
+    expect(hostStorageWrites()).toBe(1);
+
+    // Confirming exit cancels any queued storage write so a delayed timer cannot resurrect it
+    setItemSpy.mockClear();
+    capturedHostCbs!.onClientSubmit("p_2", 1, "יובל");
+    expect(hostStorageWrites()).toBe(0);
+    root.querySelector<HTMLButtonElement>("#btn-exit-room")!.click();
+    root.querySelector<HTMLButtonElement>("#btn-confirm-exit")!.click();
+    expect(loadHostSession()).toBeNull();
+    vi.advanceTimersByTime(500);
+    expect(loadHostSession()).toBeNull();
+    expect(hostStorageWrites()).toBe(0);
+
+    // Solo mode never writes HOST_SESSION_STORAGE_KEY at all
+    setItemSpy.mockClear();
+    root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")!.click();
+    const soloNickInput = root.querySelector<HTMLInputElement>("#inp-host-nick")!;
+    soloNickInput.value = "גיא";
+    soloNickInput.dispatchEvent(new Event("input", { bubbles: true }));
+    root.querySelector<HTMLButtonElement>("#btn-mode-spicy")!.click();
+    root.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
+    vi.advanceTimersByTime(4000);
+    expect(hostStorageWrites()).toBe(0);
+    expect(loadHostSession()).toBeNull();
+
+    dispose();
   });
 });
