@@ -4,6 +4,7 @@
  */
 
 import type {
+  ConstraintId,
   GameSettings,
   Player,
   RoomState,
@@ -29,6 +30,7 @@ export function createRoomState(code: string, settings: Partial<GameSettings> = 
     round: 1,
     constraint: "none",
     usedConstraints: [],
+    roundConstraints: {},
     settings: mergedSettings,
     phaseStartedAt: null,
     roundEndsAt: null,
@@ -70,6 +72,23 @@ export function sanitizeRoomForPeer(
   const prunedRoundResults: Record<number, RoundResult[]> =
     currentRoundResults !== undefined ? { [room.round]: currentRoundResults } : {};
 
+  const currentRoundConstraint = room.roundConstraints
+    ? getOwnRecordValue(room.roundConstraints as Record<string, ConstraintId>, String(room.round))
+    : undefined;
+  const prunedRoundConstraints: Record<number, ConstraintId> =
+    currentRoundConstraint !== undefined ? { [room.round]: currentRoundConstraint } : {};
+
+  if (room.phase === "podium") {
+    return {
+      ...room,
+      submissions: {},
+      roundResults: { ...room.roundResults },
+      roundConstraints: { ...(room.roundConstraints ?? {}) },
+      submittedPlayerIds: submittedIds,
+      sanitizedForPlayerId: peerPlayerId,
+    };
+  }
+
   if (room.phase !== "countdown" && room.phase !== "input" && room.phase !== "finalizing") {
     const prunedSubmissions: Record<number, Record<string, Submission>> = room.submissions[
       room.round
@@ -80,6 +99,7 @@ export function sanitizeRoomForPeer(
       ...room,
       submissions: prunedSubmissions,
       roundResults: prunedRoundResults,
+      roundConstraints: prunedRoundConstraints,
       submittedPlayerIds: submittedIds,
       sanitizedForPlayerId: peerPlayerId,
     };
@@ -103,6 +123,7 @@ export function sanitizeRoomForPeer(
       [room.round]: filteredRoundSubs,
     },
     roundResults: prunedRoundResults,
+    roundConstraints: prunedRoundConstraints,
     submittedPlayerIds: submittedIds,
     sanitizedForPlayerId: peerPlayerId,
   };

@@ -862,6 +862,10 @@ export function mountNamesisApp(root: HTMLElement): () => void {
 
     const nextConstraint = selectNextConstraint(room, room.round);
     room.constraint = nextConstraint;
+    room.roundConstraints = {
+      ...(room.roundConstraints ?? {}),
+      [room.round]: nextConstraint,
+    };
     if (nextConstraint !== "none" && !room.usedConstraints.includes(nextConstraint)) {
       room.usedConstraints = [...room.usedConstraints, nextConstraint];
     }
@@ -1444,6 +1448,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     room.round = 1;
     room.constraint = "none";
     room.usedConstraints = [];
+    room.roundConstraints = {};
     room.submissions = {};
     room.submittedPlayerIds = [];
     room.roundResults = {};

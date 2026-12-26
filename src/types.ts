@@ -201,6 +201,8 @@ export interface RoomState {
   round: number;
   constraint: ConstraintId;
   usedConstraints: ConstraintId[];
+  /** Round number (1-indexed) -> active ConstraintId for that round (including `"none"`) */
+  roundConstraints?: Record<number, ConstraintId>;
   settings: GameSettings;
   phaseStartedAt: number | null;
   roundEndsAt: number | null;
@@ -441,6 +443,17 @@ export function isValidRoomState(value: unknown): value is SanitizedRoomState {
   }
   if (typeof value["constraint"] !== "string") return false;
   if (!Array.isArray(value["usedConstraints"])) return false;
+  if (value["roundConstraints"] !== undefined) {
+    if (!isRecord(value["roundConstraints"])) return false;
+    for (const [roundKey, constraintVal] of Object.entries(value["roundConstraints"])) {
+      if (isUnsafePropertyKey(roundKey)) return false;
+      const parsedRound = Number(roundKey);
+      if (!Number.isInteger(parsedRound) || parsedRound < 1 || String(parsedRound) !== roundKey) {
+        return false;
+      }
+      if (!isNonEmptyString(constraintVal, 1, 64)) return false;
+    }
+  }
   if (!isRecord(value["settings"])) return false;
   if (!isFiniteNumber(value["roundRemainingMs"]) || value["roundRemainingMs"] < 0) return false;
   if (!isFiniteNumber(value["roundTotalDurationMs"]) || value["roundTotalDurationMs"] < 0) {
