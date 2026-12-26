@@ -71,6 +71,8 @@ export interface HomeScreenView {
     errorMessage: string,
     errorField?: HomeJoinErrorField,
   ) => void;
+  clearResumeSession: () => void;
+  clearDeepLink: () => void;
   focusPrimaryInput: () => void;
 }
 
@@ -171,6 +173,16 @@ export function createHomeScreen(
     }),
     roomInput,
   );
+
+  const clearDeepLink = (): void => {
+    if (!deepLinked) return;
+    deepLinked = false;
+    roomInput.value = "";
+    syncRoomInputDir();
+    joinHeading.textContent = "הצטרפות לחדר קיים";
+    clearRoomBtn.hidden = true;
+    roomFieldWrapper.className = "space-y-1.5";
+  };
 
   const clearDeepLinkAndEditRoom = (): void => {
     deepLinked = false;
@@ -807,11 +819,21 @@ export function createHomeScreen(
     }
   };
 
+  const clearResumeSession = (): void => {
+    if (!resumeBanner) return;
+    transferFocusIfContained(resumeBanner, resumeHostBtn, soloBtn, roomInput, nickInput);
+    resumeBanner.remove();
+    resumeBanner = null;
+    resumeBtn = null;
+  };
+
   updateJoinStatus(initial.isJoining, initial.errorMessage, initial.errorField ?? null);
 
   return {
     element: main,
     updateJoinStatus,
+    clearResumeSession,
+    clearDeepLink,
     focusPrimaryInput: () => {
       if (deepLinked) {
         nickInput.focus();
