@@ -4,7 +4,7 @@ Instructions for coding agents and contributors working on **Namesis**.
 
 ## Runtime & Environment
 
-- **Node.js 22 LTS** (`>=22.12.0`), matching `.nvmrc`, `package.json` (`engines.node`), `netlify.toml` (`NODE_VERSION = "22"`), `.github/workflows/ci.yml`, and `@types/node` `^22.15.0` in `package.json`.
+- **Node.js 22 LTS** (`>=22.13.0`), matching `.nvmrc`, `package.json` (`engines.node`), `netlify.toml` (`NODE_VERSION = "22"`), `.github/workflows/ci.yml`, and `@types/node` `^22.15.0` in `package.json`.
 - Installed Netlify packages (`@netlify/functions` and `@netlify/blobs`) require Node.js `>=22.12.0`.
 
 ## Local Verification (CI Parity)
@@ -28,7 +28,7 @@ Command details:
 
 - `npm ci` — installs dependencies from `package-lock.json` and runs `"prepare": "husky"` to configure `.husky/` git hooks.
 - `npm run audit:prod` — runs `npm audit --omit=dev --audit-level=high` against production dependencies (blocking check in `.github/workflows/dependency-audit.yml`).
-- `npm run audit` — runs `npm audit --audit-level=high` across all dependencies, reporting high or critical advisories in `devDependencies` (non-blocking report in `.github/workflows/dependency-audit.yml`).
+- `npm run audit` — runs `npm audit --audit-level=high` across all dependencies, blocking on high or critical advisories in production or `devDependencies` (blocking check in `.github/workflows/dependency-audit.yml`).
 - `npm run typecheck` — runs `tsc --noEmit` against the root `tsconfig.json`.
 - `npm run lint` — runs Biome linting (`biome lint .`).
 - `npm run format:check` — verifies Biome formatting (`biome format .`). Use `npm run format` to auto-format.
@@ -38,7 +38,7 @@ Command details:
 - `npm run build:deploy` — runs `npm test && npm run build` (the test-gated deployment command configured in `netlify.toml` and `vercel.json`).
 - `npx lint-staged` — runs the configured pre-commit checks against currently staged files (`lint-staged.config.mjs`).
 
-Both `npm run typecheck` and `npm run build` typecheck `src`, `netlify`, and `vite.config.ts` with `tsc --noEmit`. All blocking commands (`npm run audit:prod`, `npm run typecheck`, `npm run lint`, `npm run format:check`, `npm test`, `npm run build`, and `npm run build:deploy`) must exit with status `0`.
+Both `npm run typecheck` and `npm run build` typecheck `src`, `netlify`, and `vite.config.ts` with `tsc --noEmit`. All blocking commands (`npm run audit:prod`, `npm run audit`, `npm run typecheck`, `npm run lint`, `npm run format:check`, `npm test`, `npm run build`, and `npm run build:deploy`) must exit with status `0`.
 
 ## Pre-Commit Hooks
 
@@ -50,6 +50,26 @@ Running `npm install` (or `npm ci`) automatically runs `"prepare": "husky"` and 
   2. `vitest related --run --passWithNoTests` on the staged files (runs only affected unit tests to keep commit latency low).
 - When no `.ts` or `.tsx` files are staged (e.g., docs or static assets only), typecheck and Vitest are skipped so the commit completes immediately.
 - Any non-zero exit code aborts the commit. Do not bypass hooks or suppress check errors.
+
+## Branch Protection & PR Automation Secrets
+
+Declarative branch protection for `main` is defined in `.github/rulesets/main-branch-protection.json` (corresponding to live GitHub ruleset `30523556`). It enforces `strict_required_status_checks_policy: true` alongside all three required status checks (`CI Gate (All Tests & Builds)`, `Lint Gate (All Checks)`, and `Deploy PR Verification Gate`).
+
+Both governance workflows keep least-privilege `GITHUB_TOKEN` permissions (`permissions: contents: read`) and fail closed (exit `1` with an `::error::` annotation and `GITHUB_STEP_SUMMARY` note) whenever their required Actions secret is unset. Never commit tokens or credentials to the repository; store them only under **Settings -> Secrets and variables -> Actions**.
+
+| Secret | Workflow | Fine-Grained PAT Repository Permissions (`shahakz11/Namesis`) | Purpose |
+| --- | --- | --- | --- |
+| `ADMIN_RULESET_TOKEN` | `.github/workflows/sync_branch_protection.yml` | **Administration: Read and write** | Audits live ruleset `30523556` daily (`schedule`, read-only) and applies `.github/rulesets/main-branch-protection.json` on `push` or `workflow_dispatch` (`dry_run: false`). |
+| `PR_AUTO_UPDATE_TOKEN` | `.github/workflows/auto-update-prs.yml` | **Contents: Read and write**, **Pull requests: Read and write** | Updates eligible open non-draft PRs (auto-merge enabled or `auto-update` label) after pushes to `main` (or `workflow_dispatch`) so all three required status check workflows re-run. |
+
+Note: `PR_AUTO_UPDATE_TOKEN` intentionally omits `Workflows: Read and write` to preserve least privilege; PRs that modify `.github/workflows/*` are logged with a warning and skipped for manual update.
+
+### Provisioning Tokens & Manual Drift Remediation
+
+1. Create or rotate the fine-grained PATs scoped only to `shahakz11/Namesis` with the permissions listed above and save them as repository Actions secrets (`ADMIN_RULESET_TOKEN` and `PR_AUTO_UPDATE_TOKEN`).
+2. Open **Actions -> Sync Branch Protection -> Run workflow**, set `dry_run` to `false`, and run it to synchronize live ruleset `30523556` with `.github/rulesets/main-branch-protection.json` (ensuring `strict_required_status_checks_policy: true`).
+3. Confirm zero drift by running **Sync Branch Protection** with `dry_run: true` (or verifying the next scheduled `06:00 UTC` audit passes).
+4. Confirm automatic PR updates by pushing to `main` (or running **Actions -> Auto-Update PRs -> Run workflow**) and verifying eligible open non-draft PRs update and re-run `CI Gate (All Tests & Builds)`, `Lint Gate (All Checks)`, and `Deploy PR Verification Gate`.
 
 ## Guardrails
 

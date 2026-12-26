@@ -2998,5 +2998,184 @@ describe("network module", () => {
       getItemSpy.mockRestore();
       clearSoloCareerStats();
     });
+
+    it("saveHostSession prunes prior rounds from localStorage while keeping room.round and in-memory history intact", () => {
+      const now = Date.now();
+      const room: RoomState = {
+        code: "PRN03",
+        phase: "input",
+        round: 3,
+        constraint: "none",
+        usedConstraints: [],
+        settings: { ...DEFAULT_GAME_SETTINGS, roundsCount: 5, hostPlays: true },
+        phaseStartedAt: now,
+        roundEndsAt: now + 20_000,
+        roundRemainingMs: 20_000,
+        roundTotalDurationMs: 30_000,
+        isPaused: false,
+        roundToken: 3,
+        isFinalizingRound: false,
+        players: {
+          host_PRN03: {
+            id: "host_PRN03",
+            nickname: "מארח",
+            score: 180,
+            isBot: false,
+            isHost: true,
+            connected: true,
+            joinedMidRound: false,
+            streak: 2,
+            validRounds: 2,
+            firstPlaceCount: 1,
+            bestRarityCount: 12,
+          },
+          p_alice: {
+            id: "p_alice",
+            nickname: "אליס",
+            score: 140,
+            isBot: false,
+            isHost: false,
+            connected: true,
+            joinedMidRound: false,
+            streak: 0,
+            validRounds: 2,
+            firstPlaceCount: 1,
+            bestRarityCount: 25,
+          },
+        },
+        submissions: {
+          1: {
+            host_PRN03: {
+              playerId: "host_PRN03",
+              rawName: "עתליה",
+              normalizedName: "עתליה",
+              submittedAt: now - 120_000,
+            },
+            p_alice: {
+              playerId: "p_alice",
+              rawName: "דוד",
+              normalizedName: "דוד",
+              submittedAt: now - 119_000,
+            },
+          },
+          2: {
+            host_PRN03: {
+              playerId: "host_PRN03",
+              rawName: "מתושלח",
+              normalizedName: "מתושלח",
+              submittedAt: now - 60_000,
+            },
+          },
+          3: {
+            host_PRN03: {
+              playerId: "host_PRN03",
+              rawName: "עמרי",
+              normalizedName: "עמרי",
+              submittedAt: now - 2_000,
+            },
+            p_alice: {
+              playerId: "p_alice",
+              rawName: "יואב",
+              normalizedName: "יואב",
+              submittedAt: now - 1_000,
+            },
+          },
+        },
+        submittedPlayerIds: ["host_PRN03", "p_alice"],
+        roundResults: {
+          1: [
+            {
+              playerId: "host_PRN03",
+              nickname: "מארח",
+              submittedName: "עתליה",
+              canonicalName: "עתליה",
+              status: "valid",
+              count: 615,
+              basePoints: 90,
+              rarityBonus: 10,
+              points: 100,
+              rarityTier: "rare",
+              rarityPct: 0.01,
+              source: "local_db",
+              rank: 1,
+            },
+          ],
+          2: [
+            {
+              playerId: "host_PRN03",
+              nickname: "מארח",
+              submittedName: "מתושלח",
+              canonicalName: "מתושלח",
+              status: "valid",
+              count: 5,
+              basePoints: 90,
+              rarityBonus: 10,
+              points: 100,
+              rarityTier: "legendary",
+              rarityPct: 0.0001,
+              source: "local_db",
+              rank: 1,
+            },
+          ],
+          3: [
+            {
+              playerId: "p_alice",
+              nickname: "אליס",
+              submittedName: "יואב",
+              canonicalName: "יואב",
+              status: "valid",
+              count: 1500,
+              basePoints: 80,
+              rarityBonus: 0,
+              points: 80,
+              rarityTier: "rare",
+              rarityPct: 0.05,
+              source: "local_db",
+              rank: 2,
+            },
+          ],
+        },
+        rarestOverall: {
+          name: "מתושלח",
+          count: 5,
+          playerId: "host_PRN03",
+          nickname: "מארח",
+          round: 2,
+        },
+        mostCommonOverall: null,
+        mostConsistentPlayer: null,
+        totalDuplicateCollisions: 0,
+        version: 12,
+        updatedAt: now,
+      };
+
+      saveHostSession({
+        roomCode: "PRN03",
+        relayHostToken: "host_tok_prn",
+        hostNickname: "מארח",
+        localPlayerId: "host_PRN03",
+        room,
+        savedAt: now,
+      });
+
+      const loaded = loadHostSession();
+      expect(loaded).not.toBeNull();
+      expect(Object.keys(loaded!.room.submissions)).toEqual(["3"]);
+      expect(loaded!.room.submissions[1]).toBeUndefined();
+      expect(loaded!.room.submissions[2]).toBeUndefined();
+      expect(loaded!.room.submissions[3]?.["host_PRN03"]?.rawName).toBe("עמרי");
+      expect(loaded!.room.submissions[3]?.["p_alice"]?.rawName).toBe("יואב");
+
+      expect(Object.keys(loaded!.room.roundResults)).toEqual(["3"]);
+      expect(loaded!.room.roundResults[1]).toBeUndefined();
+      expect(loaded!.room.roundResults[2]).toBeUndefined();
+      expect(loaded!.room.roundResults[3]?.[0]?.submittedName).toBe("יואב");
+
+      // Caller's in-memory RoomState history remains completely unmutated
+      expect(Object.keys(room.submissions)).toEqual(["1", "2", "3"]);
+      expect(Object.keys(room.roundResults)).toEqual(["1", "2", "3"]);
+      expect(room.submissions[1]?.["host_PRN03"]?.rawName).toBe("עתליה");
+      expect(room.roundResults[2]?.[0]?.submittedName).toBe("מתושלח");
+    });
   });
 });
