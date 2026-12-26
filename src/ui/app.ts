@@ -41,6 +41,7 @@ import {
   detectSafeBaseUrl,
   extractRoomCodeFromUrl,
   type HostTransport,
+  INVALID_REJOIN_REASON,
   loadHostSession,
   loadPlayerAvatar,
   loadPlayerSession,
@@ -2087,11 +2088,22 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   /* Client (Player) Joining & Sync                                           */
   /* ------------------------------------------------------------------------ */
 
+  const isInvalidReconnectTokenReason = (reason?: string): boolean => {
+    if (!reason) return false;
+    return (
+      reason === INVALID_REJOIN_REASON ||
+      reason.includes("אסימון") ||
+      reason.toLowerCase().includes("reconnect token")
+    );
+  };
+
   const joinExistingRoom = (
     rawCode: string,
     rawNickname: string,
     chosenAvatar?: PlayerAvatar,
+    options: { allowFreshFallback?: boolean } = {},
   ): void => {
+    const allowFreshFallback = options.allowFreshFallback ?? true;
     sound.unlock();
     const code = sanitizeRoomCode(rawCode);
     const nickname = rawNickname.trim();
@@ -2184,14 +2196,23 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         if (!ack.accepted) {
           if (isRejoin) {
             clearPlayerSession();
+            mountedView?.home?.clearResumeSession();
+            if (allowFreshFallback && isInvalidReconnectTokenReason(ack.reason)) {
+              teardownTransports();
+              joinExistingRoom(code, nickname, hasExplicitAvatar ? activeAvatar : undefined, {
+                allowFreshFallback: false,
+              });
+              return;
+            }
             updateUrlRoomParam(null);
             isDeepLinked = false;
             initialRoomCode = "";
-            mountedView?.home?.clearResumeSession();
             mountedView?.home?.clearDeepLink();
           }
           teardownTransports();
-          homeError = ack.reason || "ההצטרפות לחדר נדחתה";
+          homeError = isInvalidReconnectTokenReason(ack.reason)
+            ? INVALID_REJOIN_REASON
+            : ack.reason || "ההצטרפות לחדר נדחתה";
           homeErrorField = "form";
           mountedView?.home?.updateJoinStatus(false, homeError, homeErrorField);
           return;
