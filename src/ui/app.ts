@@ -81,6 +81,7 @@ import {
   type ScoringErrorKind,
   sanitizeRoomCode,
 } from "@/types";
+import { announcePolite, mountAnnouncerScope } from "./announcer";
 import { createHostStatusBanner, isHostBannerAlertStatus } from "./components/hostStatusBanner";
 import { el, icon } from "./dom";
 import {
@@ -363,7 +364,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
 
   const modalRoot = el("div", { id: "modal-root" });
 
-  // Toast region (`popover="manual"` in Top Layer anchored at bottom, `aria-live="polite"`, patched in-place)
+  // Visual toast overlay (`popover="manual"` in Top Layer anchored at bottom; screen-reader announcements go through the shared persistent announcer)
   const TOAST_STICKY_FOOTER_GAP_PX = 12;
   const toastEl = el("div", {
     id: "toast-banner",
@@ -371,9 +372,6 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       "namesis-toast-popover transition-[opacity,transform] duration-200 opacity-0 translate-y-2",
     attrs: {
       popover: "manual",
-      role: "status",
-      "aria-live": "polite",
-      "aria-atomic": "true",
     },
   });
   const toastInner = el("div", {
@@ -464,6 +462,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
 
     syncToastMountTarget();
     toastInner.textContent = message;
+    announcePolite(message);
 
     const hasPopoverApi =
       typeof toastEl.showPopover === "function" && typeof toastEl.hidePopover === "function";
@@ -711,6 +710,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     toastEl,
     modalRoot,
   );
+  const unmountRootAnnouncer = mountAnnouncerScope(root, "root");
 
   const syncHeaderChrome = (): void => {
     const inRoom = screen === "room" && room !== null;
@@ -3172,6 +3172,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     activeModal?.close();
     activeModal = null;
     unmountCurrentView();
+    unmountRootAnnouncer();
     teardownTransports();
     sound.dispose();
     root.replaceChildren();

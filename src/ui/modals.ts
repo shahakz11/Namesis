@@ -21,6 +21,7 @@ import {
   X,
 } from "lucide";
 import { getLoadedNamesDb } from "@/data/namesMeta";
+import { announceAssertive, announcePolite, mountAnnouncerScope } from "./announcer";
 import { createInvitePanel } from "./components/invitePanel";
 import { type DomChild, el, formatNumber, icon } from "./dom";
 
@@ -170,6 +171,7 @@ function createAccessibleDialog(container: HTMLElement, config: DialogConfig): M
   const role: DialogRole = config.role ?? "dialog";
 
   let closed = false;
+  let unmountDialogAnnouncer: (() => void) | null = null;
   let scrollWrapper: HTMLElement | null = null;
   let scrollBody: HTMLElement | null = null;
   let fadeRafId: number | null = null;
@@ -222,6 +224,8 @@ function createAccessibleDialog(container: HTMLElement, config: DialogConfig): M
         }
       }
     }
+    unmountDialogAnnouncer?.();
+    unmountDialogAnnouncer = null;
     dialog.remove();
     releaseBackgroundInert();
     if (previouslyFocused && document.contains(previouslyFocused)) {
@@ -375,6 +379,7 @@ function createAccessibleDialog(container: HTMLElement, config: DialogConfig): M
   document.addEventListener("keydown", onDocumentKeyDown);
 
   container.appendChild(dialog);
+  unmountDialogAnnouncer = mountAnnouncerScope(dialogContent[0] ?? dialog, "dialog");
   if (typeof dialog.showModal === "function") {
     dialog.showModal();
   } else {
@@ -807,10 +812,21 @@ export function createHostReconnectingOverlay(
   });
 
   const titleEl = handle.element.querySelector<HTMLElement>("#overlay-reconnecting-title");
+  let lastAnnouncementKey = "";
 
-  const applyState = (state: HostReconnectOverlayState, moveFocus: boolean): void => {
+  const getAnnouncementKey = (state: HostReconnectOverlayState): string =>
+    `${state.status}|${state.reason ?? ""}|${state.attempt ?? ""}|${state.maxAttempts ?? ""}`;
+
+  const applyState = (
+    state: HostReconnectOverlayState,
+    moveFocus: boolean,
+    shouldAnnounce: boolean,
+  ): void => {
     const isOffline = state.status === "offline";
     const isRoomClosed = state.reason === "room_closed";
+    const nextAnnouncementKey = getAnnouncementKey(state);
+    const announcementChanged = nextAnnouncementKey !== lastAnnouncementKey;
+    lastAnnouncementKey = nextAnnouncementKey;
 
     handle.element.classList.toggle("border-rose-400/30", isOffline);
     handle.element.setAttribute("data-reconnect-state", state.status);
@@ -820,21 +836,28 @@ export function createHostReconnectingOverlay(
         "w-14 h-14 mx-auto rounded-2xl bg-gradient-to-br from-rose-500/20 to-amber-500/15 border border-rose-400/30 text-rose-400 flex items-center justify-center shadow-inner";
       titleIcon.replaceChildren(icon(TriangleAlert, "w-7 h-7"));
 
+      const offlineTitle = isRoomClosed ? "החדר נסגר" : "החיבור למארח אבד";
+      const offlineDesc = isRoomClosed
+        ? "המארח סגר את החדר או שהחדר כבר לא פעיל. אפשר לנסות שוב או לחזור למסך הבית."
+        : "הניסיונות האוטומטיים הסתיימו. בדקו את החיבור ונסו שוב, או חזרו למסך הבית.";
+
       if (titleEl) {
-        titleEl.textContent = isRoomClosed ? "החדר נסגר" : "החיבור למארח אבד";
+        titleEl.textContent = offlineTitle;
       }
 
       progressBadge.hidden = true;
       progressBadge.textContent = "";
 
-      description.textContent = isRoomClosed
-        ? "המארח סגר את החדר או שהחדר כבר לא פעיל. אפשר לנסות שוב או לחזור למסך הבית."
-        : "הניסיונות האוטומטיים הסתיימו. בדקו את החיבור ונסו שוב, או חזרו למסך הבית.";
+      description.textContent = offlineDesc;
 
       if (options.onRetry) {
         footer.replaceChildren(retryBtn, returnHomeBtn);
       } else {
         footer.replaceChildren(returnHomeBtn);
+      }
+
+      if (shouldAnnounce && announcementChanged) {
+        announceAssertive(`${offlineTitle}. ${offlineDesc}`);
       }
 
       if (moveFocus) {
@@ -852,12 +875,13 @@ export function createHostReconnectingOverlay(
       titleEl.textContent = "מנסה להתחבר מחדש...";
     }
 
-    if (
+    const hasAttemptProgress =
       typeof state.attempt === "number" &&
       typeof state.maxAttempts === "number" &&
       state.attempt > 0 &&
-      state.maxAttempts > 0
-    ) {
+      state.maxAttempts > 0;
+
+    if (hasAttemptProgress) {
       progressBadge.textContent = `ניסיון ${state.attempt} מתוך ${state.maxAttempts}`;
       progressBadge.hidden = false;
     } else {
@@ -869,12 +893,20 @@ export function createHostReconnectingOverlay(
       "מנסה להתחבר מחדש למארח אוטומטית... אם החדר נסגר, אפשר לחזור למסך הבית.";
     footer.replaceChildren(returnHomeBtn);
 
+    if (shouldAnnounce && announcementChanged) {
+      announcePolite(
+        hasAttemptProgress
+          ? `מנסה להתחבר מחדש. ניסיון ${state.attempt} מתוך ${state.maxAttempts}`
+          : "מנסה להתחבר מחדש למארח...",
+      );
+    }
+
     if (moveFocus) {
       returnHomeBtn.focus();
     }
   };
 
-  applyState(initialState, true);
+  applyState(initialState, true, false);
 
   return {
     ...handle,
@@ -882,7 +914,7 @@ export function createHostReconnectingOverlay(
       const wasOffline = handle.element.getAttribute("data-reconnect-state") === "offline";
       const isNowOffline = nextState.status === "offline";
       const focusInside = handle.element.contains(document.activeElement);
-      applyState(nextState, focusInside && wasOffline !== isNowOffline);
+      applyState(nextState, focusInside && wasOffline !== isNowOffline, true);
     },
   };
 }

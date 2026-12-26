@@ -1953,7 +1953,7 @@ describe("Winner Name Insights Card", () => {
     expect(handle.element.hidden).toBe(false);
     expect(handle.element.textContent).toContain("מאחורי השם המנצח: עתליה");
 
-    const alertBox = handle.element.querySelector<HTMLElement>('[role="alert"]');
+    const alertBox = handle.element.querySelector<HTMLElement>('[data-insights-error="true"]');
     expect(alertBox).not.toBeNull();
     expect(alertBox?.textContent).toContain("לא הצלחנו לטעון את נתוני הלמ״ס");
     expect(alertBox?.textContent).toContain("אפשר לנסות שוב בלי לעזוב את המשחק");
@@ -1970,7 +1970,7 @@ describe("Winner Name Insights Card", () => {
     await Promise.resolve();
 
     expect(loader).toHaveBeenCalledTimes(2);
-    expect(handle.element.querySelector('[role="alert"]')).toBeNull();
+    expect(handle.element.querySelector('[data-insights-error="true"]')).toBeNull();
     expect(handle.element.querySelector('[data-insights-loaded="true"]')).not.toBeNull();
     expect(handle.element.textContent).toContain("885 אנשים בישראל");
 
@@ -2032,7 +2032,7 @@ describe("Winner Name Insights Card", () => {
     await Promise.resolve();
 
     expect(handle.element.hidden).toBe(false);
-    expect(handle.element.querySelector('[role="alert"]')).not.toBeNull();
+    expect(handle.element.querySelector('[data-insights-error="true"]')).not.toBeNull();
     expect(handle.element.querySelector("[data-insights-retry-btn]")).not.toBeNull();
 
     // Switch back to first winner -> loads cleanly on second attempt
@@ -2040,7 +2040,7 @@ describe("Winner Name Insights Card", () => {
     await Promise.resolve();
     await Promise.resolve();
 
-    expect(handle.element.querySelector('[role="alert"]')).toBeNull();
+    expect(handle.element.querySelector('[data-insights-error="true"]')).toBeNull();
     expect(handle.element.textContent).toContain("885 אנשים בישראל");
 
     handle.dispose();
@@ -5722,10 +5722,17 @@ describe("WCAG 2.2 AA & Hebrew ARIA Remediation", () => {
     const dispose = mountNamesisApp(root);
     const toastBanner = root.querySelector<HTMLElement>("#toast-banner")!;
     expect(toastBanner.getAttribute("popover")).toBe("manual");
-    expect(toastBanner.getAttribute("role")).toBe("status");
-    expect(toastBanner.getAttribute("aria-live")).toBe("polite");
-    expect(toastBanner.getAttribute("aria-atomic")).toBe("true");
+    expect(toastBanner.getAttribute("role")).toBeNull();
+    expect(toastBanner.getAttribute("aria-live")).toBeNull();
+    expect(toastBanner.getAttribute("aria-atomic")).toBeNull();
     expect(toastBanner.classList.contains("namesis-toast-popover")).toBe(true);
+
+    const rootAnnouncer = root.querySelector<HTMLElement>('[data-namesis-announcer-scope="root"]')!;
+    expect(rootAnnouncer).not.toBeNull();
+    const getPoliteText = (scope: ParentNode): string =>
+      Array.from(scope.querySelectorAll<HTMLElement>('[data-namesis-live-region="polite"]'))
+        .map((node) => node.textContent ?? "")
+        .join("");
 
     const callOrder: string[] = [];
     const showPopoverSpy = vi.fn(() => {
@@ -5751,6 +5758,8 @@ describe("WCAG 2.2 AA & Hebrew ARIA Remediation", () => {
     expect(hidePopoverSpy).not.toHaveBeenCalled();
     expect(toastBanner.classList.contains("opacity-100")).toBe(true);
     expect(toastBanner.textContent).toContain("הצלילים הושתקו");
+    expect(getPoliteText(rootAnnouncer)).toContain("הצלילים הושתקו");
+    expect(rootAnnouncer.closest("[inert], [hidden]")).toBeNull();
     expect(document.activeElement).toBe(muteBtn);
 
     // Create room and open #modal-room-invite while toast is still open
@@ -5759,6 +5768,10 @@ describe("WCAG 2.2 AA & Hebrew ARIA Remediation", () => {
     inviteTrigger.click();
     const dialog = root.querySelector<HTMLDialogElement>("#modal-room-invite")!;
     expect(dialog).not.toBeNull();
+    const dialogAnnouncer = dialog.querySelector<HTMLElement>(
+      '[data-namesis-announcer-scope="dialog"]',
+    )!;
+    expect(dialogAnnouncer).not.toBeNull();
 
     const modalCopyCodeBtn = dialog.querySelector<HTMLButtonElement>("#btn-modal-copy-code")!;
     modalCopyCodeBtn.focus();
@@ -5769,6 +5782,8 @@ describe("WCAG 2.2 AA & Hebrew ARIA Remediation", () => {
     // Must re-invoke hidePopover() then showPopover() so toast enters Top Layer above the dialog
     expect(callOrder).toEqual(["show", "hide", "show"]);
     expect(toastBanner.textContent).toContain("קוד החדר הועתק!");
+    expect(getPoliteText(dialogAnnouncer)).toContain("קוד החדר הועתק!");
+    expect(dialogAnnouncer.closest("[inert], [hidden]")).toBeNull();
     expect(document.activeElement).toBe(modalCopyCodeBtn);
 
     // Escape still closes the modal dialog cleanly while toast is open
@@ -11538,6 +11553,235 @@ describe("Solo Input Screen: Simplified Progress Card & Personal Time Controls",
     expect(root.querySelector("#btn-next-round")).not.toBeNull();
     expect(root.textContent).not.toContain("לא הוגש שם");
 
+    dispose();
+  });
+
+  it("announces reconnect progress politely and offline/room-closed transitions assertively inside #overlay-host-reconnecting without duplicating initial open", () => {
+    const dispose = mountNamesisApp(root);
+    const modalRoot = root.querySelector<HTMLElement>("#modal-root")!;
+
+    const overlay = createHostReconnectingOverlay(modalRoot, {
+      onReturnHome: vi.fn(),
+      onRetry: vi.fn(),
+      initialState: { status: "reconnecting", attempt: 1, maxAttempts: 5 },
+    });
+
+    const dialog = root.querySelector<HTMLDialogElement>("#overlay-host-reconnecting")!;
+    const dialogAnnouncer = dialog.querySelector<HTMLElement>(
+      '[data-namesis-announcer-scope="dialog"]',
+    )!;
+    expect(dialogAnnouncer).not.toBeNull();
+
+    const getRegionText = (politeness: "polite" | "assertive"): string =>
+      Array.from(
+        dialogAnnouncer.querySelectorAll<HTMLElement>(`[data-namesis-live-region="${politeness}"]`),
+      )
+        .map((n) => n.textContent ?? "")
+        .join("");
+
+    // Initial open relies on alertdialog semantics and must not duplicate into the live region
+    expect(getRegionText("polite")).toBe("");
+    expect(getRegionText("assertive")).toBe("");
+
+    // Retry attempt update announces politely
+    overlay.update({ status: "reconnecting", attempt: 2, maxAttempts: 5 });
+    expect(getRegionText("polite")).toContain("ניסיון 2 מתוך 5");
+    expect(getRegionText("assertive")).toBe("");
+
+    // Offline transition announces assertively
+    overlay.update({ status: "offline" });
+    expect(getRegionText("assertive")).toContain("החיבור למארח אבד");
+
+    // Room-closed transition announces assertively
+    overlay.update({ status: "offline", reason: "room_closed" });
+    expect(getRegionText("assertive")).toContain("החדר נסגר");
+
+    overlay.close();
+    dispose();
+  });
+
+  it("routes input finalizing, pause/resume/+15s, and concise submission deltas through the shared announcer without hidden or bulk-list live regions", () => {
+    const dispose = mountNamesisApp(root);
+    const rootAnnouncer = root.querySelector<HTMLElement>('[data-namesis-announcer-scope="root"]')!;
+    const getPoliteText = (): string =>
+      Array.from(rootAnnouncer.querySelectorAll<HTMLElement>('[data-namesis-live-region="polite"]'))
+        .map((n) => n.textContent ?? "")
+        .join("");
+
+    const room = createRoomState("INP42", { hostPlays: true, roundDurationSec: 30 });
+    room.phase = "input";
+    room.round = 1;
+    room.roundTotalDurationMs = 30_000;
+    room.roundRemainingMs = 25_000;
+    room.players["p1"] = makePlayer({ id: "p1", nickname: "נועה", isHost: true });
+    room.players["p2"] = makePlayer({ id: "p2", nickname: "אדם" });
+
+    const inputView = createInputScreen(room, "host", "p1", {
+      onSubmitGuess: vi.fn(),
+      onFinishRoundEarly: vi.fn(),
+      onKickPlayer: vi.fn(),
+      onTogglePause: vi.fn(),
+      onExtendTimer: vi.fn(),
+    });
+    root.querySelector("#main-content")!.replaceChildren(inputView.element);
+
+    // Retired #round-control-sr-status and removed aria-live from hidden banners & bulk chips container
+    expect(inputView.element.querySelector("#round-control-sr-status")).toBeNull();
+    expect(inputView.element.querySelector("#paused-banner")?.getAttribute("aria-live")).toBeNull();
+    expect(
+      inputView.element.querySelector("#finalizing-banner")?.getAttribute("aria-live"),
+    ).toBeNull();
+    expect(
+      inputView.element.querySelector("#submission-status-chips")?.getAttribute("aria-live"),
+    ).toBeNull();
+
+    // Concise submission delta (does not re-read full player roster)
+    room.submittedPlayerIds = ["p2"];
+    inputView.patchRoom(room);
+    expect(getPoliteText()).toBe("הוגשו 1 מתוך 2 שחקנים");
+
+    // Pause and resume
+    room.isPaused = true;
+    inputView.patchRoom(room);
+    expect(getPoliteText()).toBe("הסיבוב הושהה");
+
+    room.isPaused = false;
+    inputView.patchRoom(room);
+    expect(getPoliteText()).toBe("הסיבוב חודש");
+
+    // +15s timer extension
+    room.roundTotalDurationMs = 45_000;
+    inputView.patchRoom(room);
+    expect(getPoliteText()).toBe("נוספו 15 שניות לסיבוב");
+
+    // Finalizing transition announces once
+    room.phase = "finalizing";
+    room.isFinalizingRound = true;
+    inputView.patchRoom(room);
+    expect(getPoliteText()).toBe("בודק שמות במאגר הלמ״ס ומחשב נקודות...");
+
+    inputView.dispose();
+    dispose();
+  });
+
+  it("announces #winner-insights-card loading, loaded, empty, and error states via shared announcer without nested live regions", async () => {
+    const dispose = mountNamesisApp(root);
+    const rootAnnouncer = root.querySelector<HTMLElement>('[data-namesis-announcer-scope="root"]')!;
+    const getRegionText = (politeness: "polite" | "assertive"): string =>
+      Array.from(
+        rootAnnouncer.querySelectorAll<HTMLElement>(`[data-namesis-live-region="${politeness}"]`),
+      )
+        .map((n) => n.textContent ?? "")
+        .join("");
+
+    let resolveFirst!: (val: NameInsights | null) => void;
+    let resolveSecond!: (val: NameInsights | null) => void;
+    let rejectThird!: (err: Error) => void;
+
+    const loader = vi.fn((name: string) => {
+      if (name === "תמר") {
+        return new Promise<NameInsights | null>((res) => {
+          resolveFirst = res;
+        });
+      }
+      if (name === "זוהר") {
+        return new Promise<NameInsights | null>((res) => {
+          resolveSecond = res;
+        });
+      }
+      return new Promise<NameInsights | null>((_res, rej) => {
+        rejectThird = rej;
+      });
+    });
+
+    const card = createWinnerInsightsCard({
+      winners: [
+        { name: "תמר", playerNames: ["נועה"] },
+        { name: "זוהר", playerNames: ["אדם"] },
+        { name: "ירדן", playerNames: ["דנה"] },
+      ],
+      loader,
+    });
+    root.querySelector("#main-content")!.replaceChildren(card.element);
+
+    // No aria-live on the interactive section and no nested role="status"/role="alert"
+    expect(card.element.getAttribute("aria-live")).toBeNull();
+    expect(card.element.querySelector('[role="status"], [role="alert"], [aria-live]')).toBeNull();
+    expect(getRegionText("polite")).toContain("טוען נתוני למ״ס עבור תמר");
+
+    resolveFirst({
+      name: "תמר",
+      total: 1200,
+      gender: { male: 10, female: 1190 },
+      sectors: { jewish: 1200, muslim: 0, christian: 0, druze: 0 },
+      peakYear: 2018,
+      peakYearCount: 80,
+      decades: [],
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(getRegionText("polite")).toContain("נטענו נתוני למ״ס עבור תמר");
+
+    // Switch to empty candidate
+    const buttons = Array.from(card.element.querySelectorAll<HTMLButtonElement>("button"));
+    buttons[1]!.click();
+    expect(getRegionText("polite")).toContain("טוען נתוני למ״ס עבור זוהר");
+    resolveSecond(null);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(card.element.querySelector('[role="status"], [role="alert"], [aria-live]')).toBeNull();
+    expect(getRegionText("polite")).toContain("אין נתוני למ״ס זמינים עבור זוהר");
+
+    // Switch to error candidate -> assertive alert
+    buttons[2]!.click();
+    rejectThird(new Error("network failure"));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(card.element.querySelector('[role="status"], [role="alert"], [aria-live]')).toBeNull();
+    expect(getRegionText("assertive")).toContain("לא הצלחנו לטעון את נתוני הלמ״ס עבור ירדן");
+
+    card.dispose();
+    dispose();
+  });
+
+  it("removes aria-live from lobby #player-list and announces concise membership deltas on join and leave", () => {
+    const dispose = mountNamesisApp(root);
+    const rootAnnouncer = root.querySelector<HTMLElement>('[data-namesis-announcer-scope="root"]')!;
+    const getPoliteText = (): string =>
+      Array.from(rootAnnouncer.querySelectorAll<HTMLElement>('[data-namesis-live-region="polite"]'))
+        .map((n) => n.textContent ?? "")
+        .join("");
+
+    const room = createRoomState("LOB42", { hostPlays: true });
+    room.players["p1"] = makePlayer({ id: "p1", nickname: "יעל", isHost: true });
+
+    const lobby = createLobbyScreen(room, "host", "p1", "ready", "https://namesis.app", "יעל", {
+      onUpdateSettings: vi.fn(),
+      onToggleHostPlays: vi.fn(),
+      onHostNicknameChange: vi.fn(),
+      onUpdateAvatar: vi.fn(),
+      onAddBot: vi.fn(),
+      onKickPlayer: vi.fn(),
+      onStartGame: vi.fn(),
+      onNotify: vi.fn(),
+    });
+    root.querySelector("#main-content")!.replaceChildren(lobby.element);
+
+    const playerList = lobby.element.querySelector("#player-list")!;
+    expect(playerList.getAttribute("aria-live")).toBeNull();
+    expect(getPoliteText()).toBe("");
+
+    // Player joins
+    room.players["p2"] = makePlayer({ id: "p2", nickname: "אורי" });
+    lobby.patch(room, "ready");
+    expect(getPoliteText()).toBe("אורי הצטרף/ה לחדר (2 שחקנים)");
+
+    // Player leaves
+    delete room.players["p2"];
+    lobby.patch(room, "ready");
+    expect(getPoliteText()).toBe("אורי עזב/ה את החדר (1 שחקנים)");
+
+    lobby.dispose();
     dispose();
   });
 });

@@ -32,6 +32,7 @@ import {
   type Player,
   type RoomState,
 } from "@/types";
+import { announcePolite } from "../announcer";
 import { createPlayerAvatarBadge } from "../components/avatarBadge";
 import {
   el,
@@ -284,7 +285,11 @@ export function createInputScreen(
       : initialRoom.settings.roundDurationSec * 1000;
   let lastElapsedMs = Math.max(0, initialTotalMs - initialRoom.roundRemainingMs);
   let prevPausedForSr = isRoomPaused;
+  let prevFinalizingForSr = isRoomFinalizing;
   let prevTotalDurationMs = initialTotalMs;
+  const initialActivePlayers = Object.values(initialRoom.players).filter((p) => !p.joinedMidRound);
+  const initialSubmittedSet = new Set(initialRoom.submittedPlayerIds);
+  let prevSubmittedCount = initialActivePlayers.filter((p) => initialSubmittedSet.has(p.id)).length;
 
   const canEditSubmitted = (): boolean =>
     currentPhase === "input" && !isRoomFinalizing && !isRoomPaused && latestRemainingMs > 0;
@@ -665,7 +670,6 @@ export function createInputScreen(
   const chipsGrid = el("div", {
     id: "submission-status-chips",
     className: "flex flex-wrap items-center justify-center gap-2",
-    attrs: { "aria-live": "polite" },
   });
 
   // Host Round Controls: Pause/Resume, +15s Extension, Early-Finish CTA & Inline Two-Tap Confirmation Strip
@@ -916,7 +920,7 @@ export function createInputScreen(
       id: "paused-banner",
       className:
         "w-full rounded-2xl border border-amber-400/50 bg-amber-500/15 px-4 py-3 text-sm font-bold text-amber-100 flex items-center justify-center gap-2.5",
-      attrs: { role: "status", "aria-live": "polite", hidden: true },
+      attrs: { hidden: true },
     },
     icon(Pause, "w-4 h-4 text-amber-300 shrink-0"),
     el("span", {
@@ -928,13 +932,6 @@ export function createInputScreen(
     }),
   );
 
-  // Screen-reader polite status region for pause/resume/+15s transitions
-  const roundControlSrStatus = el("div", {
-    id: "round-control-sr-status",
-    className: "sr-only",
-    attrs: { "aria-live": "polite", "aria-atomic": "true" },
-  });
-
   // Finalizing Banner (shown in-place when `phase === "finalizing"` and no active scoring error)
   const finalizingBanner = el(
     "div",
@@ -942,7 +939,7 @@ export function createInputScreen(
       id: "finalizing-banner",
       className:
         "w-full rounded-2xl border border-amber-400/45 bg-amber-500/15 px-4 py-3 text-sm font-bold text-amber-200 flex items-center justify-center gap-2.5",
-      attrs: { role: "status", "aria-live": "polite", hidden: true },
+      attrs: { hidden: true },
     },
     icon(LoaderCircle, "w-4 h-4 animate-spin text-amber-300"),
     el("span", { text: "בודק שמות במאגר הלמ״ס ומחשב נקודות..." }),
@@ -1131,7 +1128,6 @@ export function createInputScreen(
     pausedBanner,
     finalizingBanner,
     scoringErrorBanner,
-    roundControlSrStatus,
     localCanPlay || localJoinedMidRound ? guessCardSlot : null,
     progressCard,
   );
@@ -1474,8 +1470,11 @@ export function createInputScreen(
       renderLockedSubmissionCard(submittedGuessText);
     }
 
+    const submittedCount = activePlayers.filter((p) => submittedSet.has(p.id)).length;
     const displayPlayers = isSoloMode ? activePlayers.filter((p) => p.isBot) : activePlayers;
-    const displaySubmittedCount = displayPlayers.filter((p) => submittedSet.has(p.id)).length;
+    const displaySubmittedCount = isSoloMode
+      ? displayPlayers.filter((p) => submittedSet.has(p.id)).length
+      : submittedCount;
     const nextCounterText = isSoloMode
       ? `הוגשו ${displaySubmittedCount} מתוך ${displayPlayers.length} בוטים`
       : `הוגשו ${displaySubmittedCount} מתוך ${displayPlayers.length}`;
@@ -1574,11 +1573,26 @@ export function createInputScreen(
     }
     syncEarlyFinishCopy();
 
-    if (isPaused !== prevPausedForSr) {
+    if (isFinalizing && !prevFinalizingForSr) {
+      prevFinalizingForSr = true;
       prevPausedForSr = isPaused;
-      roundControlSrStatus.textContent = isPaused ? "הסיבוב הושהה" : "הסיבוב חודש";
-    } else if (effectiveTotalMs > prevTotalDurationMs) {
-      roundControlSrStatus.textContent = "נוספו 15 שניות לסיבוב";
+      prevSubmittedCount = submittedCount;
+      announcePolite("בודק שמות במאגר הלמ״ס ומחשב נקודות...");
+    } else {
+      prevFinalizingForSr = isFinalizing;
+      if (isPaused !== prevPausedForSr) {
+        prevPausedForSr = isPaused;
+        announcePolite(isPaused ? "הסיבוב הושהה" : "הסיבוב חודש");
+      } else if (effectiveTotalMs > prevTotalDurationMs) {
+        announcePolite("נוספו 15 שניות לסיבוב");
+      } else if (submittedCount !== prevSubmittedCount && activePlayers.length > 0) {
+        announcePolite(
+          submittedCount === activePlayers.length
+            ? `כל ${activePlayers.length} השחקנים הגישו`
+            : `הוגשו ${submittedCount} מתוך ${activePlayers.length} שחקנים`,
+        );
+      }
+      prevSubmittedCount = submittedCount;
     }
     prevTotalDurationMs = effectiveTotalMs;
   };
