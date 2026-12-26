@@ -4701,32 +4701,16 @@ describe("Editable Submitted Guesses Until Round Locks", () => {
       senderId: "attacker_sender_host_1",
       payload: { type: "JOIN", playerId: hostId, nickname: "HijackHost" },
     });
-    const hostAtkToken = hostJoin["clientToken"] as string;
-    await vi.advanceTimersByTimeAsync(150);
-    await flushAsync();
+    expect(hostJoin).toMatchObject({ ok: false, error: "INVALID_PAYLOAD" });
+    expect(JSON.stringify(hostJoin)).not.toContain(secretHostGuess);
 
-    const hostPoll = await postRelay({
-      action: "client_poll",
-      code: roomCode,
-      senderId: "attacker_sender_host_1",
-      clientToken: hostAtkToken,
-      afterSeq: 0,
-    });
-    const hostMsgs = (hostPoll["messages"] as Array<{ payload: Record<string, unknown> }>) ?? [];
-    expect(hostMsgs.length).toBeGreaterThanOrEqual(1);
-    expect(
-      hostMsgs[0]!.payload["type"] === "ERROR" ||
-        (hostMsgs[0]!.payload["type"] === "JOIN_ACK" && hostMsgs[0]!.payload["accepted"] === false),
-    ).toBe(true);
-    expect(JSON.stringify(hostPoll)).not.toContain(secretHostGuess);
-
-    await postRelay({
+    const hostLeave = await postRelay({
       action: "client_send",
       code: roomCode,
       senderId: "attacker_sender_host_1",
-      clientToken: hostAtkToken,
       payload: { type: "LEAVE", playerId: hostId },
     });
+    expect(hostLeave).toMatchObject({ ok: false, error: "INVALID_PAYLOAD" });
     await vi.advanceTimersByTimeAsync(150);
     await flushAsync();
 
@@ -4737,32 +4721,16 @@ describe("Editable Submitted Guesses Until Round Locks", () => {
       senderId: "attacker_sender_bot_1",
       payload: { type: "JOIN", playerId: botId, nickname: "HijackBot" },
     });
-    const botAtkToken = botJoin["clientToken"] as string;
-    await vi.advanceTimersByTimeAsync(150);
-    await flushAsync();
+    expect(botJoin).toMatchObject({ ok: false, error: "INVALID_PAYLOAD" });
+    expect(JSON.stringify(botJoin)).not.toContain(secretHostGuess);
 
-    const botPoll = await postRelay({
-      action: "client_poll",
-      code: roomCode,
-      senderId: "attacker_sender_bot_1",
-      clientToken: botAtkToken,
-      afterSeq: 0,
-    });
-    const botMsgs = (botPoll["messages"] as Array<{ payload: Record<string, unknown> }>) ?? [];
-    expect(botMsgs.length).toBeGreaterThanOrEqual(1);
-    expect(
-      botMsgs[0]!.payload["type"] === "ERROR" ||
-        (botMsgs[0]!.payload["type"] === "JOIN_ACK" && botMsgs[0]!.payload["accepted"] === false),
-    ).toBe(true);
-    expect(JSON.stringify(botPoll)).not.toContain(secretHostGuess);
-
-    await postRelay({
+    const botLeave = await postRelay({
       action: "client_send",
       code: roomCode,
       senderId: "attacker_sender_bot_1",
-      clientToken: botAtkToken,
       payload: { type: "LEAVE", playerId: botId },
     });
+    expect(botLeave).toMatchObject({ ok: false, error: "INVALID_PAYLOAD" });
     await vi.advanceTimersByTimeAsync(150);
     await flushAsync();
 
@@ -5278,14 +5246,8 @@ describe("Context-aware Solo exit, Party upgrade, and host copy", () => {
     // 3. Active Solo match (countdown, input, results) -> opens Solo-specific confirm modal
     root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")!.click();
     // Choose 3 rounds & 20s timer
-    const roundsButtons = Array.from(
-      root.querySelectorAll<HTMLButtonElement>('[aria-labelledby="lobby-rounds-label"] button'),
-    );
-    roundsButtons.find((b) => b.textContent?.includes("3"))?.click();
-    const timerButtons = Array.from(
-      root.querySelectorAll<HTMLButtonElement>('[aria-labelledby="lobby-timer-label"] button'),
-    );
-    timerButtons.find((b) => b.textContent?.includes("20"))?.click();
+    root.querySelector<HTMLInputElement>('input[name="lobby-rounds"][value="3"]')!.click();
+    root.querySelector<HTMLInputElement>('input[name="lobby-timer"][value="20"]')!.click();
 
     // Start game -> countdown phase
     root.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
@@ -5349,14 +5311,8 @@ describe("Context-aware Solo exit, Party upgrade, and host copy", () => {
     const dispose = mountNamesisApp(root);
 
     root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")!.click();
-    const roundsButtons = Array.from(
-      root.querySelectorAll<HTMLButtonElement>('[aria-labelledby="lobby-rounds-label"] button'),
-    );
-    roundsButtons.find((b) => b.textContent?.includes("3"))?.click();
-    const timerButtons = Array.from(
-      root.querySelectorAll<HTMLButtonElement>('[aria-labelledby="lobby-timer-label"] button'),
-    );
-    timerButtons.find((b) => b.textContent?.includes("20"))?.click();
+    root.querySelector<HTMLInputElement>('input[name="lobby-rounds"][value="3"]')!.click();
+    root.querySelector<HTMLInputElement>('input[name="lobby-timer"][value="20"]')!.click();
 
     root.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
     for (let round = 1; round <= 3; round += 1) {
@@ -5387,15 +5343,8 @@ describe("Context-aware Solo exit, Party upgrade, and host copy", () => {
 
     root.querySelector<HTMLButtonElement>("#btn-mode-spicy")!.click();
 
-    const soloRoundsBtns = Array.from(
-      root.querySelectorAll<HTMLButtonElement>('[aria-labelledby="lobby-rounds-label"] button'),
-    );
-    soloRoundsBtns.find((b) => b.textContent?.includes("3"))!.click();
-
-    const soloTimerBtns = Array.from(
-      root.querySelectorAll<HTMLButtonElement>('[aria-labelledby="lobby-timer-label"] button'),
-    );
-    soloTimerBtns.find((b) => b.textContent?.includes("20"))!.click();
+    root.querySelector<HTMLInputElement>('input[name="lobby-rounds"][value="3"]')!.click();
+    root.querySelector<HTMLInputElement>('input[name="lobby-timer"][value="20"]')!.click();
 
     // Verify approved Solo Party upgrade bar copy
     const switchBtn = root.querySelector<HTMLButtonElement>("#btn-switch-to-party")!;
@@ -5421,18 +5370,12 @@ describe("Context-aware Solo exit, Party upgrade, and host copy", () => {
 
     // Spicy mode, 3 rounds, and 20s timer are all preserved
     expect(root.querySelector("#btn-mode-spicy")?.getAttribute("aria-pressed")).toBe("true");
-    const partyRoundsBtns = Array.from(
-      root.querySelectorAll<HTMLButtonElement>('[aria-labelledby="lobby-rounds-label"] button'),
-    );
     expect(
-      partyRoundsBtns.find((b) => b.textContent?.includes("3"))?.getAttribute("aria-pressed"),
-    ).toBe("true");
-    const partyTimerBtns = Array.from(
-      root.querySelectorAll<HTMLButtonElement>('[aria-labelledby="lobby-timer-label"] button'),
-    );
+      root.querySelector<HTMLInputElement>('input[name="lobby-rounds"][value="3"]')?.checked,
+    ).toBe(true);
     expect(
-      partyTimerBtns.find((b) => b.textContent?.includes("20"))?.getAttribute("aria-pressed"),
-    ).toBe("true");
+      root.querySelector<HTMLInputElement>('input[name="lobby-timer"][value="20"]')?.checked,
+    ).toBe(true);
 
     // Confirmation toast indicates settings carried over
     expect(root.querySelector("#toast-banner")?.textContent).toContain("ההגדרות");
@@ -6106,10 +6049,10 @@ describe("Accessibility: Skip Link, Semantic h1 Headings & Route-Change Focus", 
     expect(lobbyH1.getAttribute("tabindex")).toBe("-1");
     expect(document.activeElement).toBe(lobbyH1);
 
-    // M mute shortcut still works when h1 is focused
+    // Alt+M mute shortcut still works when h1 is focused
     const muteBtn = root.querySelector<HTMLButtonElement>("#btn-mute")!;
     const initialPressed = muteBtn.getAttribute("aria-pressed");
-    document.dispatchEvent(new KeyboardEvent("keydown", { key: "m", bubbles: true }));
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "m", altKey: true, bubbles: true }));
     expect(muteBtn.getAttribute("aria-pressed")).not.toBe(initialPressed);
 
     // In-place Lobby patch preserves user's focus on a button
@@ -6710,5 +6653,203 @@ describe("Rank-Driven Podium, Scroll Reset & Guarded Native Share", () => {
     expect(scrollToSpy).toHaveBeenLastCalledWith(0, 0);
 
     dispose();
+  });
+});
+
+describe("Mobile Modal, Desktop Home Layout & Control Polish", () => {
+  let root: HTMLElement;
+
+  beforeEach(() => {
+    root = document.createElement("div");
+    document.body.appendChild(root);
+    window.history.replaceState({}, "", "/");
+    localStorage.clear();
+    sessionStorage.clear();
+  });
+
+  afterEach(() => {
+    root.remove();
+    window.history.replaceState({}, "", "/");
+    localStorage.clear();
+    sessionStorage.clear();
+  });
+
+  it("pins modal header and footer with scrollable body and isolates Namesis title without truncation", () => {
+    const howTo = openHowToPlayModal(root);
+    const dialog = howTo.element;
+
+    expect(dialog.classList.contains("flex")).toBe(true);
+    expect(dialog.classList.contains("flex-col")).toBe(true);
+    expect(dialog.classList.contains("namesis-dialog-max-h")).toBe(true);
+    expect(dialog.classList.contains("overflow-hidden")).toBe(true);
+    expect(dialog.classList.contains("overflow-y-auto")).toBe(false);
+
+    const children = Array.from(dialog.children) as HTMLElement[];
+    expect(children.length).toBe(3);
+    const [header, bodyWrapper, footerWrapper] = children;
+    expect(header?.classList.contains("shrink-0")).toBe(true);
+    expect(bodyWrapper?.classList.contains("flex-1")).toBe(true);
+    expect(bodyWrapper?.classList.contains("min-h-0")).toBe(true);
+    expect(bodyWrapper?.classList.contains("overflow-y-auto")).toBe(true);
+    expect(footerWrapper?.classList.contains("shrink-0")).toBe(true);
+
+    const heading = dialog.querySelector<HTMLHeadingElement>("#modal-how-to-play-title");
+    expect(heading).not.toBeNull();
+    expect(heading?.classList.contains("truncate")).toBe(false);
+    expect(heading?.textContent).toBe("איך משחקים ב-Namesis?");
+
+    const bdi = heading?.querySelector("bdi");
+    expect(bdi).not.toBeNull();
+    expect(bdi?.textContent).toBe("Namesis");
+    expect(bdi?.getAttribute("dir")).toBe("ltr");
+
+    howTo.close();
+
+    // Short exit-confirm dialog uses the same sticky flex structure without truncation
+    const exitModal = openExitConfirmModal(root, { isHost: true, onConfirm: vi.fn() });
+    expect(exitModal.element.classList.contains("flex-col")).toBe(true);
+    expect(exitModal.element.classList.contains("overflow-hidden")).toBe(true);
+    const exitHeading = exitModal.element.querySelector<HTMLHeadingElement>(
+      "#modal-exit-confirm-title",
+    );
+    expect(exitHeading?.classList.contains("truncate")).toBe(false);
+    exitModal.close();
+  });
+
+  it("renders Home in a max-w-4xl two-column desktop grid with text-start header, deep-link ordering, full-width resume banner, and #inp-room BiDi", () => {
+    const callbacks = {
+      onSoloQuickPlay: vi.fn(),
+      onCreateHostRoom: vi.fn(),
+      onJoinRoom: vi.fn(),
+      onClearDeepLink: vi.fn(),
+    };
+
+    // 1. Default Home with resumeSession banner
+    const home = createHomeScreen(
+      {
+        initialRoomCode: "",
+        initialNickname: "",
+        isDeepLinked: false,
+        isJoining: false,
+        errorMessage: "",
+        resumeSession: { roomCode: "K7P2M", nickname: "נועה" },
+      },
+      callbacks,
+    );
+    root.appendChild(home.element);
+
+    expect(home.element.classList.contains("max-w-4xl")).toBe(true);
+    expect(home.element.classList.contains("max-w-xl")).toBe(false);
+
+    const cardsGrid = home.element.querySelector<HTMLElement>(".grid.grid-cols-1.md\\:grid-cols-2");
+    expect(cardsGrid).not.toBeNull();
+    expect(cardsGrid?.classList.contains("items-stretch")).toBe(true);
+
+    // Resume banner sits full-width as a direct child of <main> above the two-column grid
+    const resumeBanner = home.element.querySelector<HTMLElement>("#resume-session-banner");
+    expect(resumeBanner?.parentElement).toBe(home.element);
+    expect(cardsGrid?.contains(resumeBanner)).toBe(false);
+
+    // Default order: startCard first, joinCard second
+    const gridCards = Array.from(cardsGrid!.children) as HTMLElement[];
+    expect(gridCards.length).toBe(2);
+    expect(gridCards[0]?.querySelector("#btn-solo-quick-play")).not.toBeNull();
+    expect(gridCards[1]?.querySelector("#btn-join-room")).not.toBeNull();
+
+    // startCard header uses text-start on all widths (no text-center)
+    const startHeadingWrapper = gridCards[0]?.querySelector("h2")?.parentElement;
+    expect(startHeadingWrapper?.classList.contains("text-start")).toBe(true);
+    expect(startHeadingWrapper?.classList.contains("text-center")).toBe(false);
+
+    // #inp-room starts dir="rtl" when empty and switches to dir="ltr" on input
+    const roomInput = home.element.querySelector<HTMLInputElement>("#inp-room")!;
+    expect(roomInput.getAttribute("dir")).toBe("rtl");
+    expect(roomInput.getAttribute("placeholder")).toBe("למשל: K7P2M");
+    roomInput.value = "k7p2m";
+    roomInput.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(roomInput.value).toBe("K7P2M");
+    expect(roomInput.getAttribute("dir")).toBe("ltr");
+
+    home.element.remove();
+
+    // 2. Deep-linked Home places joinCard first inside the two-column grid
+    const deepHome = createHomeScreen(
+      {
+        initialRoomCode: "ABC12",
+        initialNickname: "",
+        isDeepLinked: true,
+        isJoining: false,
+        errorMessage: "",
+      },
+      callbacks,
+    );
+    root.appendChild(deepHome.element);
+
+    const deepGrid = deepHome.element.querySelector<HTMLElement>(
+      ".grid.grid-cols-1.md\\:grid-cols-2",
+    );
+    const deepCards = Array.from(deepGrid!.children) as HTMLElement[];
+    expect(deepCards[0]?.querySelector("#btn-join-room")).not.toBeNull();
+    expect(deepCards[1]?.querySelector("#btn-solo-quick-play")).not.toBeNull();
+  });
+
+  it("standardizes Lobby bot button icons and animates the host-plays switch knob with translate classes", () => {
+    const room = createRoomState("LBY01");
+    const lobby = createLobbyScreen(room, "host", null, "ready", "https://namesis.app/", "מארח", {
+      onUpdateSettings: vi.fn(),
+      onToggleHostPlays: vi.fn(),
+      onHostNicknameChange: vi.fn(),
+      onAddBot: vi.fn(),
+      onKickPlayer: vi.fn(),
+      onStartGame: vi.fn(),
+      onNotify: vi.fn(),
+    });
+    root.appendChild(lobby.element);
+
+    // Both bot buttons render Plus + Bot SVG icons and clean labels
+    const addOneBtn = lobby.element.querySelector<HTMLButtonElement>("#btn-add-bot")!;
+    const addThreeBtn = lobby.element.querySelector<HTMLButtonElement>("#btn-add-3-bots")!;
+    expect(addOneBtn.querySelectorAll("svg").length).toBe(2);
+    expect(addThreeBtn.querySelectorAll("svg").length).toBe(2);
+    expect(addThreeBtn.textContent?.trim()).toBe("3 בוטים");
+
+    // Host-Also-Plays switch keeps track pinned to justify-start and translates the knob
+    const hostSwitch = lobby.element.querySelector<HTMLButtonElement>("#btn-toggle-host-plays")!;
+    const track = hostSwitch.querySelector<HTMLElement>("[data-switch-track]")!;
+    const knob = track.firstElementChild as HTMLElement;
+
+    expect(track.classList.contains("justify-start")).toBe(true);
+    expect(track.classList.contains("justify-end")).toBe(false);
+    expect(knob.classList.contains("translate-x-0")).toBe(true);
+    expect(knob.classList.contains("rtl:-translate-x-5")).toBe(false);
+
+    // Toggle hostPlays ON -> track stays justify-start, knob gets RTL/LTR translate classes
+    room.settings.hostPlays = true;
+    lobby.patch(room, "ready");
+    expect(track.classList.contains("justify-start")).toBe(true);
+    expect(track.classList.contains("justify-end")).toBe(false);
+    expect(knob.classList.contains("rtl:-translate-x-5")).toBe(true);
+    expect(knob.classList.contains("ltr:translate-x-5")).toBe(true);
+    expect(knob.classList.contains("translate-x-0")).toBe(false);
+
+    lobby.dispose();
+  });
+
+  it("removes duplicate focus:border-amber-400 from #inp-guess so only the global :focus-visible outline renders", () => {
+    const room = createRoomState("INP01");
+    room.phase = "input";
+    room.round = 1;
+    room.players["p1"] = makePlayer({ id: "p1", nickname: "דני" });
+
+    const inputView = createInputScreen(room, "player", "p1", {
+      onSubmitGuess: vi.fn(),
+      onFinishRoundEarly: vi.fn(),
+      onKickPlayer: vi.fn(),
+    });
+    root.appendChild(inputView.element);
+
+    const guessInput = inputView.element.querySelector<HTMLInputElement>("#inp-guess")!;
+    expect(guessInput).not.toBeNull();
+    expect(guessInput.classList.contains("focus:border-amber-400")).toBe(false);
   });
 });
