@@ -1,20 +1,20 @@
 import type { Context } from "@netlify/functions";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import handler, {
-  MAX_SENDERS_PER_ROOM,
-  getMemoryStoreSetCountForTests,
-  listMemoryStoreKeysForTests,
-  resetMemoryStoreForTests,
-  setMaxMemoryRoomsForTests,
-} from "../../netlify/functions/room";
 import { areAllActiveSubmitted, sanitizeRoomForPeer } from "@/engine";
 import {
   DEFAULT_GAME_SETTINGS,
-  MAX_PLAYERS_PER_ROOM,
   type HostToClientMessage,
+  MAX_PLAYERS_PER_ROOM,
   type RoomState,
 } from "@/types";
 import { createInputScreen } from "@/ui/screens/input";
+import handler, {
+  getMemoryStoreSetCountForTests,
+  listMemoryStoreKeysForTests,
+  MAX_SENDERS_PER_ROOM,
+  resetMemoryStoreForTests,
+  setMaxMemoryRoomsForTests,
+} from "../../netlify/functions/room";
 import { createClientTransport, createHostTransport, type FetchLike, type PeerLike } from "./index";
 
 function makeRelayFetch(): FetchLike {
@@ -40,6 +40,8 @@ function makeRoom(code = "RLY01"): RoomState {
     phaseStartedAt: now,
     roundEndsAt: now + 30_000,
     roundRemainingMs: 30_000,
+    roundTotalDurationMs: 30_000,
+    isPaused: false,
     roundToken: 1,
     isFinalizingRound: false,
     players: {
@@ -92,7 +94,6 @@ function makeRoom(code = "RLY01"): RoomState {
     mostCommonOverall: null,
     mostConsistentPlayer: null,
     totalDuplicateCollisions: 0,
-    customDbCount: 0,
     version: 5,
     updatedAt: now,
   };
