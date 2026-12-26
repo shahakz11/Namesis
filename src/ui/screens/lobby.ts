@@ -831,7 +831,7 @@ export function createLobbyScreen(
         "div",
         {
           className:
-            "flex items-center gap-3 bg-slate-950/75 border border-slate-700/75 rounded-2xl px-3.5 min-h-[48px] focus-within:border-amber-400/70 transition-colors",
+            "flex items-center gap-3 bg-slate-950/75 border border-slate-700/75 rounded-2xl px-3.5 min-h-[48px] focus-within:border-amber-400/70 has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-amber-400 transition-colors",
         },
         el("label", {
           className: "text-xs font-bold text-slate-300 shrink-0",
