@@ -35,6 +35,5 @@ jobs:
       - name: Audit production dependencies
         run: npm run audit:prod
 
-      - name: Report devDependency advisories
-        continue-on-error: true
+      - name: Audit all dependencies
         run: npm run audit
