@@ -3073,6 +3073,116 @@ describe("network module", () => {
       expect(localStorage.getItem(HOST_SESSION_STORAGE_KEY)).toBeNull();
     });
 
+    it("rejects solo-flagged host session payloads while preserving empty relayHostToken multiplayer sessions", () => {
+      const now = Date.now();
+      const room: RoomState = {
+        code: "MP001",
+        phase: "lobby",
+        round: 1,
+        constraint: "none",
+        usedConstraints: [],
+        settings: { ...DEFAULT_GAME_SETTINGS, roundsCount: 5, hostPlays: true },
+        phaseStartedAt: now,
+        roundEndsAt: null,
+        roundRemainingMs: 0,
+        roundTotalDurationMs: 0,
+        isPaused: false,
+        roundToken: 0,
+        isFinalizingRound: false,
+        players: {
+          host_MP001: {
+            id: "host_MP001",
+            nickname: "מארח",
+            score: 0,
+            isBot: false,
+            isHost: true,
+            connected: true,
+            joinedMidRound: false,
+            streak: 0,
+            validRounds: 0,
+            firstPlaceCount: 0,
+            bestRarityCount: null,
+          },
+        },
+        submissions: {},
+        submittedPlayerIds: [],
+        roundResults: {},
+        rarestOverall: null,
+        mostCommonOverall: null,
+        mostConsistentPlayer: null,
+        totalDuplicateCollisions: 0,
+        version: 1,
+        updatedAt: now,
+      };
+
+      // PeerJS-only / test-mode multiplayer host with empty relayHostToken is valid
+      saveHostSession({
+        roomCode: "MP001",
+        relayHostToken: "",
+        hostNickname: "מארח",
+        localPlayerId: "host_MP001",
+        room,
+        savedAt: now,
+      });
+      const loadedEmptyToken = loadHostSession();
+      expect(loadedEmptyToken).not.toBeNull();
+      expect(loadedEmptyToken?.roomCode).toBe("MP001");
+      expect(loadedEmptyToken?.relayHostToken).toBe("");
+      expect(loadedEmptyToken?.isSolo).toBe(false);
+
+      // Attempting to save a solo-flagged session is ignored and leaves existing multiplayer session intact
+      saveHostSession({
+        roomCode: "SOLO1",
+        relayHostToken: "",
+        hostNickname: "שחקן",
+        localPlayerId: "host_SOLO1",
+        isSolo: true,
+        room: { ...room, code: "SOLO1" },
+        savedAt: now + 1000,
+      });
+      expect(loadHostSession()?.roomCode).toBe("MP001");
+
+      // Stored payloads flagged with isSolo, soloMode, or isSoloSession are rejected and pruned
+      for (const soloFlag of [
+        { isSolo: true },
+        { soloMode: true },
+        { isSoloSession: true },
+        { isSolo: "true" },
+      ]) {
+        localStorage.setItem(
+          HOST_SESSION_STORAGE_KEY,
+          JSON.stringify({
+            roomCode: "MP001",
+            relayHostToken: "",
+            hostNickname: "שחקן",
+            localPlayerId: "host_MP001",
+            room,
+            savedAt: now,
+            ...soloFlag,
+          }),
+        );
+        expect(loadHostSession()).toBeNull();
+        expect(localStorage.getItem(HOST_SESSION_STORAGE_KEY)).toBeNull();
+      }
+
+      // Legacy multiplayer payloads without an explicit isSolo field remain valid
+      localStorage.setItem(
+        HOST_SESSION_STORAGE_KEY,
+        JSON.stringify({
+          roomCode: "MP001",
+          relayHostToken: "",
+          hostNickname: "מארח",
+          localPlayerId: "host_MP001",
+          room,
+          savedAt: now,
+        }),
+      );
+      const legacyLoaded = loadHostSession();
+      expect(legacyLoaded).not.toBeNull();
+      expect(legacyLoaded?.roomCode).toBe("MP001");
+      expect(legacyLoaded?.isSolo).toBe(false);
+    });
+
     it("persists, updates, validates, and guards solo career stats in localStorage", () => {
       clearSoloCareerStats();
       expect(loadSoloCareerStats()).toBeNull();
