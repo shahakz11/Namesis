@@ -774,6 +774,124 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
     modal.close();
   });
 
+  it("renders How-to-Play modal with all 4 steps and 3 CBS examples using compact spacing", () => {
+    const modal = openHowToPlayModal(root);
+    const dialog = root.querySelector<HTMLDialogElement>("dialog#modal-how-to-play")!;
+    expect(dialog).not.toBeNull();
+
+    const stepsList = dialog.querySelector<HTMLOListElement>("ol");
+    expect(stepsList).not.toBeNull();
+    expect(stepsList?.classList.contains("space-y-2")).toBe(true);
+
+    const stepItems = Array.from(stepsList?.querySelectorAll<HTMLLIElement>(":scope > li") ?? []);
+    expect(stepItems).toHaveLength(4);
+    for (const item of stepItems) {
+      expect(item.classList.contains("px-3")).toBe(true);
+      expect(item.classList.contains("py-2.5")).toBe(true);
+      const desc = item.querySelector("p");
+      expect(desc?.classList.contains("leading-snug")).toBe(true);
+      expect(desc?.classList.contains("leading-relaxed")).toBe(false);
+    }
+
+    const exampleStrip = stepsList?.nextElementSibling as HTMLElement | null;
+    expect(exampleStrip).not.toBeNull();
+    expect(exampleStrip?.classList.contains("mt-2.5")).toBe(true);
+
+    const exampleGrid = exampleStrip?.querySelector<HTMLElement>(".grid");
+    const exampleCards = Array.from(exampleGrid?.children ?? []) as HTMLElement[];
+    expect(exampleCards).toHaveLength(3);
+    expect(exampleCards.map((c) => c.firstElementChild?.textContent)).toEqual([
+      "דוד",
+      "עתליה",
+      "מתושלח",
+    ]);
+    for (const card of exampleCards) {
+      expect(card.classList.contains("p-2")).toBe(true);
+      expect(card.classList.contains("p-2.5")).toBe(false);
+    }
+
+    modal.close();
+  });
+
+  it("toggles the non-interactive dialog scroll fade only during vertical overflow and cleans up listeners on close", () => {
+    const addWindowListenerSpy = vi.spyOn(window, "addEventListener");
+    const removeWindowListenerSpy = vi.spyOn(window, "removeEventListener");
+
+    const modal = openHowToPlayModal(root);
+    const dialog = root.querySelector<HTMLDialogElement>("dialog#modal-how-to-play")!;
+    const scrollBody = dialog.querySelector<HTMLElement>('[role="region"]')!;
+    const scrollWrapper = scrollBody.parentElement as HTMLElement;
+    const scrollFade = scrollWrapper.querySelector<HTMLElement>(".namesis-dialog-scroll-fade");
+
+    expect(scrollWrapper).not.toBeNull();
+    expect(scrollWrapper.classList.contains("relative")).toBe(true);
+    expect(scrollFade).not.toBeNull();
+    expect(scrollFade?.getAttribute("aria-hidden")).toBe("true");
+
+    // Default jsdom layout (scrollHeight === 0, clientHeight === 0) keeps fade hidden
+    expect(scrollWrapper.dataset.scrollFade).toBe("false");
+
+    // Simulate vertical overflow via configurable layout getters
+    let mockScrollHeight = 600;
+    let mockClientHeight = 320;
+    let mockScrollTop = 0;
+    Object.defineProperties(scrollBody, {
+      scrollHeight: { configurable: true, get: () => mockScrollHeight },
+      clientHeight: { configurable: true, get: () => mockClientHeight },
+      scrollTop: {
+        configurable: true,
+        get: () => mockScrollTop,
+        set: (value: number) => {
+          mockScrollTop = value;
+        },
+      },
+    });
+
+    // Resize triggers recomputation -> remaining = 280px > 2px -> fade visible
+    window.dispatchEvent(new Event("resize"));
+    expect(scrollWrapper.dataset.scrollFade).toBe("true");
+
+    // Scrolling near bottom (remaining = 3px > 2px) keeps fade visible
+    mockScrollTop = 277;
+    scrollBody.dispatchEvent(new Event("scroll"));
+    expect(scrollWrapper.dataset.scrollFade).toBe("true");
+
+    // Scrolling within 2px of bottom (remaining = 2px) hides fade
+    mockScrollTop = 278;
+    scrollBody.dispatchEvent(new Event("scroll"));
+    expect(scrollWrapper.dataset.scrollFade).toBe("false");
+
+    // Scrolling back up reveals fade again
+    mockScrollTop = 100;
+    scrollBody.dispatchEvent(new Event("scroll"));
+    expect(scrollWrapper.dataset.scrollFade).toBe("true");
+
+    // Viewport resize where content fits (clientHeight >= scrollHeight) hides fade
+    mockScrollTop = 0;
+    mockClientHeight = 600;
+    window.dispatchEvent(new Event("resize"));
+    expect(scrollWrapper.dataset.scrollFade).toBe("false");
+
+    const resizeAddCall = addWindowListenerSpy.mock.calls.find(([type]) => type === "resize");
+    expect(resizeAddCall).toBeDefined();
+    const resizeHandler = resizeAddCall?.[1];
+
+    const removeScrollListenerSpy = vi.spyOn(scrollBody, "removeEventListener");
+    modal.close();
+
+    expect(removeScrollListenerSpy).toHaveBeenCalledWith("scroll", resizeHandler);
+    expect(removeWindowListenerSpy).toHaveBeenCalledWith("resize", resizeHandler);
+
+    // Events dispatched after close must not mutate data-scroll-fade
+    mockClientHeight = 200;
+    window.dispatchEvent(new Event("resize"));
+    scrollBody.dispatchEvent(new Event("scroll"));
+    expect(scrollWrapper.dataset.scrollFade).toBe("false");
+
+    addWindowListenerSpy.mockRestore();
+    removeWindowListenerSpy.mockRestore();
+  });
+
   it("applies bottom safe-area clearance classes to #main-content and Home container", () => {
     const dispose = mountNamesisApp(root);
     const screenMount = root.querySelector<HTMLElement>("main#main-content");
@@ -7383,8 +7501,12 @@ describe("Mobile Modal, Desktop Home Layout & Control Polish", () => {
 
     const children = Array.from(dialog.children) as HTMLElement[];
     expect(children.length).toBe(3);
-    const [header, bodyWrapper, footerWrapper] = children;
+    const [header, scrollContainer, footerWrapper] = children;
     expect(header?.classList.contains("shrink-0")).toBe(true);
+    expect(scrollContainer?.classList.contains("relative")).toBe(true);
+    expect(scrollContainer?.classList.contains("flex-1")).toBe(true);
+    expect(scrollContainer?.classList.contains("min-h-0")).toBe(true);
+    const bodyWrapper = scrollContainer?.querySelector<HTMLElement>('[role="region"]');
     expect(bodyWrapper?.classList.contains("flex-1")).toBe(true);
     expect(bodyWrapper?.classList.contains("min-h-0")).toBe(true);
     expect(bodyWrapper?.classList.contains("overflow-y-auto")).toBe(true);
@@ -7395,6 +7517,8 @@ describe("Mobile Modal, Desktop Home Layout & Control Polish", () => {
     expect(bodyWrapper?.getAttribute("tabindex")).toBe("0");
     expect(bodyWrapper?.getAttribute("role")).toBe("region");
     expect(bodyWrapper?.getAttribute("aria-labelledby")).toBe("modal-how-to-play-title");
+    const scrollFade = scrollContainer?.querySelector<HTMLElement>(".namesis-dialog-scroll-fade");
+    expect(scrollFade?.getAttribute("aria-hidden")).toBe("true");
     expect(footerWrapper?.classList.contains("shrink-0")).toBe(true);
 
     const heading = dialog.querySelector<HTMLHeadingElement>("#modal-how-to-play-title");
@@ -7413,7 +7537,11 @@ describe("Mobile Modal, Desktop Home Layout & Control Polish", () => {
     const exitModal = openExitConfirmModal(root, { isHost: true, onConfirm: vi.fn() });
     expect(exitModal.element.classList.contains("flex-col")).toBe(true);
     expect(exitModal.element.classList.contains("overflow-hidden")).toBe(true);
-    const exitBodyWrapper = Array.from(exitModal.element.children)[1] as HTMLElement | undefined;
+    const exitScrollContainer = Array.from(exitModal.element.children)[1] as
+      | HTMLElement
+      | undefined;
+    expect(exitScrollContainer?.classList.contains("relative")).toBe(true);
+    const exitBodyWrapper = exitScrollContainer?.querySelector<HTMLElement>('[role="region"]');
     expect(exitBodyWrapper?.getAttribute("tabindex")).toBe("0");
     expect(exitBodyWrapper?.getAttribute("role")).toBe("region");
     expect(exitBodyWrapper?.getAttribute("aria-labelledby")).toBe("modal-exit-confirm-title");
