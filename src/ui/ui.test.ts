@@ -5254,6 +5254,104 @@ describe("WCAG 2.2 AA & Hebrew ARIA Remediation", () => {
     vi.useRealTimers();
   });
 
+  it("anchors #toast-banner at the bottom with upward motion, 12px #lobby-start-bar clearance, and modal offset reset", async () => {
+    vi.useFakeTimers();
+
+    const mainCss = readFileSync(resolve(process.cwd(), "src/styles/main.css"), "utf8");
+    const popoverRuleMatch = mainCss.match(/\.namesis-toast-popover\s*\{[\s\S]*?\}/);
+    expect(popoverRuleMatch).not.toBeNull();
+    const popoverRule = popoverRuleMatch![0];
+    expect(popoverRule).toContain("top: auto;");
+    expect(popoverRule).toContain(
+      "bottom: var(--namesis-toast-bottom-offset, calc(env(safe-area-inset-bottom, 0px) + 1rem));",
+    );
+    expect(popoverRule).toContain("pointer-events: none;");
+    expect(popoverRule).not.toContain("env(safe-area-inset-top");
+
+    const reducedMotionMatch = mainCss.match(
+      /@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{[\s\S]*?\.namesis-toast-popover\s*\{[\s\S]*?\}/,
+    );
+    expect(reducedMotionMatch).not.toBeNull();
+    expect(reducedMotionMatch![0]).toContain("transform: none !important;");
+    expect(reducedMotionMatch![0]).toContain("transition: none !important;");
+
+    const writeTextMock = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: writeTextMock },
+    });
+
+    const dispose = mountNamesisApp(root);
+    const toastBanner = root.querySelector<HTMLElement>("#toast-banner")!;
+
+    // Initial hidden state uses positive translate-y-2 so it slides up from below
+    expect(toastBanner.classList.contains("opacity-0")).toBe(true);
+    expect(toastBanner.classList.contains("translate-y-2")).toBe(true);
+    expect(toastBanner.classList.contains("-translate-y-2")).toBe(false);
+
+    // On Home screen (no #lobby-start-bar), bottom offset custom property is unset
+    const muteBtn = root.querySelector<HTMLButtonElement>("#btn-mute")!;
+    muteBtn.click();
+    expect(toastBanner.classList.contains("opacity-100")).toBe(true);
+    expect(toastBanner.classList.contains("translate-y-0")).toBe(true);
+    expect(toastBanner.classList.contains("translate-y-2")).toBe(false);
+    expect(toastBanner.style.getPropertyValue("--namesis-toast-bottom-offset")).toBe("");
+
+    // Dismiss restores translate-y-2 (slides back down)
+    vi.advanceTimersByTime(3200);
+    expect(toastBanner.classList.contains("opacity-0")).toBe(true);
+    expect(toastBanner.classList.contains("translate-y-2")).toBe(true);
+    expect(toastBanner.classList.contains("-translate-y-2")).toBe(false);
+
+    // Create a host party room -> #lobby-start-bar is visible
+    root.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
+    const startBar = root.querySelector<HTMLElement>("#lobby-start-bar")!;
+    expect(startBar).not.toBeNull();
+    vi.spyOn(startBar, "getBoundingClientRect").mockReturnValue({
+      x: 0,
+      y: 755.6,
+      width: 390,
+      height: 88.4,
+      top: 755.6,
+      right: 390,
+      bottom: 844,
+      left: 0,
+      toJSON: () => ({}),
+    });
+
+    // Triggering toast on host lobby clears #lobby-start-bar by at least 12px (ceil(88.4) + 12 = 101px)
+    muteBtn.click();
+    expect(toastBanner.parentElement).toBe(root);
+    expect(toastBanner.style.getPropertyValue("--namesis-toast-bottom-offset")).toBe("101px");
+
+    // Opening invite modal and triggering toast mounts inside <dialog> and resets sticky-bar offset
+    root.querySelector<HTMLButtonElement>("#btn-room-invite")!.click();
+    const dialog = root.querySelector<HTMLDialogElement>("#modal-room-invite")!;
+    expect(dialog).not.toBeNull();
+
+    dialog.querySelector<HTMLButtonElement>("#btn-modal-copy-code")!.click();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(toastBanner.parentElement).toBe(dialog);
+    expect(toastBanner.style.getPropertyValue("--namesis-toast-bottom-offset")).toBe("");
+
+    // Closing modal while on host lobby restores clearance above #lobby-start-bar
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(root.querySelector("#modal-room-invite")).toBeNull();
+    expect(toastBanner.parentElement).toBe(root);
+    expect(toastBanner.style.getPropertyValue("--namesis-toast-bottom-offset")).toBe("101px");
+
+    // Exiting back to Home removes #lobby-start-bar and clears offset on next toast
+    root.querySelector<HTMLButtonElement>("#btn-exit-room")!.click();
+    root.querySelector<HTMLButtonElement>("#btn-confirm-exit")!.click();
+    expect(root.querySelector("#lobby-start-bar")).toBeNull();
+    muteBtn.click();
+    expect(toastBanner.style.getPropertyValue("--namesis-toast-bottom-offset")).toBe("");
+
+    dispose();
+    vi.useRealTimers();
+  });
+
   it("shows temporary 2s inline checkmark + 'הועתק!' confirmation on invite copy and share fallback buttons", async () => {
     vi.useFakeTimers();
 

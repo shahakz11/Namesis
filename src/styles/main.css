@@ -302,12 +302,12 @@ dialog::backdrop {
   -webkit-backdrop-filter: blur(8px);
 }
 
-/* Top Layer toast popover positioned cleanly below persistent topNav */
+/* Top Layer toast popover anchored cleanly at the bottom edge with sticky footer clearance */
 .namesis-toast-popover {
   position: fixed;
-  top: calc(env(safe-area-inset-top, 0px) + 4.25rem);
+  top: auto;
   inset-inline: 1rem;
-  bottom: auto;
+  bottom: var(--namesis-toast-bottom-offset, calc(env(safe-area-inset-bottom, 0px) + 1rem));
   margin: 0;
   padding: 0;
   border: 0;
