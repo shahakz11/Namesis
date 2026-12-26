@@ -38,6 +38,7 @@ import {
   createHostReconnectingOverlay,
   createInputScreen,
   createLobbyScreen,
+  createNameInsightsCard,
   createPodiumScreen,
   createResultsScreen,
   createWinnerInsightsCard,
@@ -9825,5 +9826,454 @@ describe("WCAG 2.2 SC 2.5.3 Label in Name Guard", () => {
     );
     root.replaceChildren(podiumView.element);
     assertButtonAriaLabelsMatchVisibleText(root, "podium");
+    podiumView.dispose?.();
+  });
+
+  it("supports multi-name chip switching, dynamic winner/non-winner headings, and selectName/onSelectName sync in createNameInsightsCard", async () => {
+    const noaInsights: NameInsights = {
+      name: "נועה",
+      total: 64820,
+      gender: { male: 648, female: 64172 },
+      sectors: { jewish: 64172, muslim: 320, christian: 180, druze: 148 },
+      decades: [
+        { label: "שנות ה-2000", shortLabel: "2000׳", startYear: 2000, endYear: 2009, count: 18000 },
+      ],
+      peakYear: 2004,
+      peakYearCount: 1842,
+    };
+    const onSelectName = vi.fn();
+
+    const handle = createNameInsightsCard({
+      candidates: [
+        {
+          name: "עתליה",
+          playerNames: ["דנה"],
+          isWinner: true,
+          chipLabel: "🥇 עתליה",
+          subtitleDetail: "הוגש ע״י דנה",
+        },
+        {
+          name: "נועה",
+          playerNames: ["שחק (את/ה)"],
+          isWinner: false,
+          chipLabel: "את/ה • נועה",
+          subtitleDetail: "הוגש ע״י שחק (את/ה)",
+        },
+      ],
+      loader: async (name) => (name === "נועה" ? noaInsights : (MOCK_INSIGHTS_MAP[name] ?? null)),
+      onSelectName,
+    });
+    root.appendChild(handle.element);
+
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Defaults to Rank 1 winner with winner heading
+    expect(handle.getSelectedName()).toBe("עתליה");
+    expect(handle.element.querySelector("h2")?.textContent).toBe("מאחורי השם המנצח: עתליה");
+    expect(handle.element.textContent).toContain("נתוני הלמ״ס הרשמיים • הוגש ע״י דנה");
+
+    const chips = handle.element.querySelectorAll<HTMLButtonElement>("[data-insight-switch-name]");
+    expect(chips.length).toBe(2);
+    expect(chips[0]?.textContent).toBe("🥇 עתליה");
+    expect(chips[1]?.textContent).toBe("את/ה • נועה");
+    expect(chips[0]?.getAttribute("aria-pressed")).toBe("true");
+    expect(chips[1]?.getAttribute("aria-pressed")).toBe("false");
+
+    // Programmatic selectName switches to non-winner, updates heading & chips, and fires onSelectName
+    expect(handle.selectName("נועה")).toBe(true);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(onSelectName).toHaveBeenCalledTimes(1);
+    expect(onSelectName).toHaveBeenCalledWith("נועה", expect.objectContaining({ name: "נועה" }));
+    expect(handle.getSelectedName()).toBe("נועה");
+    expect(handle.element.querySelector("h2")?.textContent).toBe("מאחורי השם: נועה");
+    expect(handle.element.textContent).toContain("נתוני הלמ״ס הרשמיים • הוגש ע״י שחק (את/ה)");
+    expect(handle.element.textContent).toContain("64,820 אנשים בישראל");
+    expect(chips[0]?.getAttribute("aria-pressed")).toBe("false");
+    expect(chips[1]?.getAttribute("aria-pressed")).toBe("true");
+
+    // Clicking first chip switches back to winner
+    chips[0]!.click();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(onSelectName).toHaveBeenCalledTimes(2);
+    expect(handle.element.querySelector("h2")?.textContent).toBe("מאחורי השם המנצח: עתליה");
+
+    // Unknown name returns false without changing state
+    expect(handle.selectName("לאקיים")).toBe(false);
+    expect(handle.getSelectedName()).toBe("עתליה");
+
+    handle.dispose();
+  });
+
+  it("orders round insight chips (winners -> local player -> rarity), bounds preloads, gates inspect buttons until revealComplete, and excludes non-CBS rows", async () => {
+    const { loadNameInsights: mockedLoad, preloadNameInsights: mockedPreload } = await import(
+      "../data/nameInsights"
+    );
+    vi.mocked(mockedLoad).mockClear();
+    vi.mocked(mockedPreload).mockClear();
+
+    // Disable reduced motion so reveal animation runs and gates inspect controls initially
+    const originalMatchMedia = window.matchMedia;
+    Object.defineProperty(window, "matchMedia", {
+      configurable: true,
+      value: vi.fn((query: string) => ({
+        matches: false,
+        media: query,
+        onchange: null,
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      })),
+    });
+
+    try {
+      const room = createRoomState("ALLN1", { hostPlays: true });
+      room.players["p1"] = makePlayer({ id: "p1", nickname: "דנה", isHost: true, score: 100 });
+      room.players["p2"] = makePlayer({ id: "p2", nickname: "עומר", score: 70 });
+      room.players["p3"] = makePlayer({ id: "p3", nickname: "שחק", score: 50 });
+      room.players["p4"] = makePlayer({ id: "p4", nickname: "נועם", score: 25 });
+      room.players["p5"] = makePlayer({ id: "p5", nickname: "גיל", score: 0 });
+      room.players["p6"] = makePlayer({ id: "p6", nickname: "רועי", score: 0 });
+      room.players["p7"] = makePlayer({ id: "p7", nickname: "אביב", score: 0 });
+
+      room.roundResults[1] = [
+        {
+          playerId: "p1",
+          nickname: "דנה",
+          submittedName: "עתליה",
+          canonicalName: "עתליה",
+          count: 885,
+          status: "valid",
+          rank: 1,
+          basePoints: 100,
+          rarityBonus: 0,
+          points: 100,
+          rarityTier: "rare",
+          rarityPct: 45,
+          source: "local_db",
+        },
+        {
+          playerId: "p2",
+          nickname: "עומר",
+          submittedName: "נדב",
+          canonicalName: "נדב",
+          count: 28410,
+          status: "valid",
+          rank: 2,
+          basePoints: 70,
+          rarityBonus: 0,
+          points: 70,
+          rarityTier: "mainstream",
+          rarityPct: 22,
+          source: "local_db",
+        },
+        {
+          playerId: "p3",
+          nickname: "שחק",
+          submittedName: "נועה",
+          canonicalName: "נועה",
+          count: 64820,
+          status: "valid",
+          rank: 3,
+          basePoints: 50,
+          rarityBonus: 0,
+          points: 50,
+          rarityTier: "mainstream",
+          rarityPct: 14,
+          source: "local_db",
+        },
+        {
+          playerId: "p4",
+          nickname: "נועם",
+          submittedName: "דוד",
+          canonicalName: "דוד",
+          count: 97354,
+          status: "valid",
+          rank: 4,
+          basePoints: 25,
+          rarityBonus: 0,
+          points: 25,
+          rarityTier: "mainstream",
+          rarityPct: 8,
+          source: "local_db",
+        },
+        {
+          playerId: "p5",
+          nickname: "גיל",
+          submittedName: "שםלאקיים",
+          canonicalName: "שםלאקיים",
+          count: 0,
+          status: "not_found",
+          rank: null,
+          basePoints: 0,
+          rarityBonus: 0,
+          points: 0,
+          rarityTier: null,
+          rarityPct: 0,
+          source: "none",
+        },
+        {
+          playerId: "p6",
+          nickname: "רועי",
+          submittedName: "אילוץלאתקין",
+          canonicalName: "אילוץלאתקין",
+          count: 0,
+          status: "invalid_constraint",
+          rank: null,
+          basePoints: 0,
+          rarityBonus: 0,
+          points: 0,
+          rarityTier: null,
+          rarityPct: 0,
+          source: "none",
+        },
+        {
+          playerId: "p7",
+          nickname: "אביב",
+          submittedName: "",
+          canonicalName: "",
+          count: 0,
+          status: "no_submission",
+          rank: null,
+          basePoints: 0,
+          rarityBonus: 0,
+          points: 0,
+          rarityTier: null,
+          rarityPct: 0,
+          source: "none",
+        },
+      ];
+
+      // Local player is p3 ("שחק" -> "נועה", rank 3)
+      const resultsView = createResultsScreen(room, "player", "p3", new Map(), {
+        onNextRound: vi.fn(),
+        onPlayCue: vi.fn(),
+      });
+      root.replaceChildren(resultsView.element);
+
+      // Only Rank 1 winner ("עתליה") and local player ("נועה") are preloaded
+      expect(mockedPreload).toHaveBeenCalledTimes(2);
+      expect(mockedPreload).toHaveBeenCalledWith("עתליה");
+      expect(mockedPreload).toHaveBeenCalledWith("נועה");
+      expect(mockedPreload).not.toHaveBeenCalledWith("נדב");
+      expect(mockedPreload).not.toHaveBeenCalledWith("דוד");
+
+      // Pending hint refers to round names rather than only the winning name
+      const pendingHint = root.querySelector<HTMLElement>("#reveal-pending-hint");
+      expect(pendingHint?.textContent).toContain("נתוני השמות בסיבוב");
+
+      // Chips are ordered: winner -> local player -> remaining names by rarity (ascending count)
+      const chips = Array.from(
+        root.querySelectorAll<HTMLButtonElement>("[data-insight-switch-name]"),
+      );
+      expect(chips.map((c) => c.dataset.insightSwitchName)).toEqual([
+        "עתליה",
+        "נועה",
+        "נדב",
+        "דוד",
+      ]);
+      expect(chips[0]?.textContent).toBe("🥇 עתליה");
+      expect(chips[1]?.textContent).toBe("את/ה • נועה");
+      expect(chips[2]?.textContent).toBe("נדב");
+
+      // Non-CBS rows (not_found, invalid_constraint with count 0, no_submission) have NO inspect button
+      const inspectBtns = Array.from(
+        root.querySelectorAll<HTMLButtonElement>("[data-result-inspect-btn]"),
+      );
+      expect(inspectBtns.map((b) => b.dataset.inspectName)).toEqual([
+        "עתליה",
+        "נדב",
+        "נועה",
+        "דוד",
+      ]);
+
+      // Before reveal finishes, inspect buttons are hidden & disabled
+      for (const btn of inspectBtns) {
+        expect(btn.hidden).toBe(true);
+        expect(btn.disabled).toBe(true);
+      }
+
+      // Skip reveal -> inspect buttons unlock
+      root.querySelector<HTMLButtonElement>("#btn-skip-reveal")!.click();
+      for (const btn of inspectBtns) {
+        expect(btn.hidden).toBe(false);
+        expect(btn.disabled).toBe(false);
+      }
+
+      // Spy on scrollIntoView on #winner-insights-card
+      const insightsCard = root.querySelector<HTMLElement>("#winner-insights-card")!;
+      const scrollSpy = vi.fn();
+      insightsCard.scrollIntoView = scrollSpy;
+
+      // Click local player's inspect button ("נועה")
+      const noaBtn = inspectBtns.find((b) => b.dataset.inspectName === "נועה")!;
+      noaBtn.click();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(noaBtn.getAttribute("aria-pressed")).toBe("true");
+      expect(chips[1]?.getAttribute("aria-pressed")).toBe("true");
+      expect(insightsCard.querySelector("h2")?.textContent).toBe("מאחורי השם: נועה");
+      expect(scrollSpy).toHaveBeenCalledWith({ behavior: "smooth", block: "nearest" });
+
+      assertButtonAriaLabelsMatchVisibleText(root, "results-all-names");
+      resultsView.dispose();
+    } finally {
+      Object.defineProperty(window, "matchMedia", {
+        configurable: true,
+        value: originalMatchMedia,
+      });
+    }
+  });
+
+  it("lazily inspects podium highlight names on click, skips telepathy fallback, and cancels in-flight loads on dispose", async () => {
+    const { loadNameInsights: mockedLoad, preloadNameInsights: mockedPreload } = await import(
+      "../data/nameInsights"
+    );
+    vi.mocked(mockedLoad).mockClear();
+    vi.mocked(mockedPreload).mockClear();
+
+    // Case 1: Both rarestOverall and mostCommonOverall present (no telepathy fallback)
+    const podiumRoom = createRoomState("PODIN1", { hostPlays: true });
+    podiumRoom.phase = "podium";
+    podiumRoom.players["p1"] = makePlayer({ id: "p1", nickname: "יעל", isHost: true, score: 200 });
+    podiumRoom.rarestOverall = {
+      name: "עתליה",
+      count: 885,
+      playerId: "p1",
+      nickname: "יעל",
+      round: 1,
+    };
+    podiumRoom.mostCommonOverall = {
+      name: "דוד",
+      count: 97354,
+      playerId: "p2",
+      nickname: "דני",
+      round: 2,
+    };
+
+    const podiumView = createPodiumScreen(
+      podiumRoom,
+      "host",
+      "p1",
+      "https://namesis.app/?room=PODIN1",
+      {
+        onPlayAgain: vi.fn(),
+        onReturnHome: vi.fn(),
+        onNotify: vi.fn(),
+        onPlayCue: vi.fn(),
+      },
+    );
+    root.replaceChildren(podiumView.element);
+
+    // Zero shard loads or preloads on initial podium mount
+    expect(mockedLoad).not.toHaveBeenCalled();
+    expect(mockedPreload).not.toHaveBeenCalled();
+    expect(root.querySelector("#podium-insights-card")).toBeNull();
+    expect(root.querySelector<HTMLElement>("#podium-insights-slot")?.hidden).toBe(true);
+
+    const rarestBtn = root.querySelector<HTMLButtonElement>(
+      '[data-podium-highlight-inspect="rarest"]',
+    );
+    const commonBtn = root.querySelector<HTMLButtonElement>(
+      '[data-podium-highlight-inspect="most_common"]',
+    );
+    expect(rarestBtn).not.toBeNull();
+    expect(commonBtn).not.toBeNull();
+    assertButtonAriaLabelsMatchVisibleText(root, "podium-highlights");
+
+    // First click lazily mounts #podium-insights-card and loads only the clicked highlight
+    rarestBtn!.click();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(mockedLoad).toHaveBeenCalledTimes(1);
+    expect(mockedLoad).toHaveBeenCalledWith("עתליה");
+    expect(root.querySelector<HTMLElement>("#podium-insights-slot")?.hidden).toBe(false);
+    expect(root.querySelector("#podium-insights-card")?.textContent).toContain("885 אנשים בישראל");
+    expect(rarestBtn?.getAttribute("aria-pressed")).toBe("true");
+    expect(commonBtn?.getAttribute("aria-pressed")).toBe("false");
+
+    // Clicking the second highlight switches without remounting
+    let resolveCommon!: (val: NameInsights | null) => void;
+    vi.mocked(mockedLoad).mockImplementationOnce(
+      () =>
+        new Promise<NameInsights | null>((resolve) => {
+          resolveCommon = resolve;
+        }),
+    );
+    commonBtn!.click();
+    expect(mockedLoad).toHaveBeenCalledTimes(2);
+    expect(mockedLoad).toHaveBeenLastCalledWith("דוד");
+    expect(commonBtn?.getAttribute("aria-pressed")).toBe("true");
+
+    // Disposing podium view cancels in-flight load so stale response does not mutate DOM
+    podiumView.dispose?.();
+    resolveCommon({
+      name: "דוד",
+      total: 97354,
+      gender: { male: 97334, female: 20 },
+      sectors: { jewish: 97000, muslim: 200, christian: 100, druze: 54 },
+      decades: [],
+      peakYear: 1962,
+      peakYearCount: 1800,
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(root.querySelector("#podium-insights-card")?.textContent).not.toContain(
+      "97,354 אנשים בישראל",
+    );
+
+    // Case 2: Telepathy fallback active -> second card skips inspect button
+    const telepathyRoom = createRoomState("PODIN2", { hostPlays: true });
+    telepathyRoom.phase = "podium";
+    telepathyRoom.players["p1"] = makePlayer({
+      id: "p1",
+      nickname: "יעל",
+      isHost: true,
+      score: 100,
+    });
+    telepathyRoom.rarestOverall = {
+      name: "עתליה",
+      count: 885,
+      playerId: "p1",
+      nickname: "יעל",
+      round: 1,
+    };
+    telepathyRoom.mostCommonOverall = {
+      name: "עתליה",
+      count: 885,
+      playerId: "p1",
+      nickname: "יעל",
+      round: 1,
+    };
+    telepathyRoom.totalDuplicateCollisions = 2;
+
+    const telepathyView = createPodiumScreen(
+      telepathyRoom,
+      "host",
+      "p1",
+      "https://namesis.app/?room=PODIN2",
+      {
+        onPlayAgain: vi.fn(),
+        onReturnHome: vi.fn(),
+        onNotify: vi.fn(),
+        onPlayCue: vi.fn(),
+      },
+    );
+    root.replaceChildren(telepathyView.element);
+
+    expect(
+      root.querySelector<HTMLButtonElement>('[data-podium-highlight-inspect="rarest"]'),
+    ).not.toBeNull();
+    expect(
+      root.querySelector<HTMLButtonElement>('[data-podium-highlight-inspect="most_common"]'),
+    ).toBeNull();
+    telepathyView.dispose?.();
   });
 });
