@@ -2414,9 +2414,7 @@ describe("network module", () => {
             (polled["messages"] as Array<{ seq: number; payload: HostToClientMessage }>) ?? [];
           expect(msgs.length).toBeGreaterThanOrEqual(1);
           lastSeq = msgs[msgs.length - 1]!.seq;
-          if (step.expectKind === "ERROR") {
-            expect(msgs[0]!.payload).toMatchObject({ type: "ERROR", code: "INVALID_MESSAGE" });
-          } else if (step.expectKind === "UNAUTHORIZED") {
+          if (step.expectKind === "UNAUTHORIZED") {
             expect(msgs[0]!.payload).toMatchObject({ type: "ERROR", code: "UNAUTHORIZED" });
           } else {
             expect(msgs[0]!.payload).toMatchObject({

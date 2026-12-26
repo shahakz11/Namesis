@@ -9,10 +9,9 @@
  */
 
 import {
-  AlertTriangle,
   Check,
   Clock,
-  Loader2,
+  LoaderCircle,
   Lock,
   Pause,
   Pencil,
@@ -21,6 +20,7 @@ import {
   Send,
   SkipForward,
   Sparkles,
+  TriangleAlert,
   X,
 } from "lucide";
 import { getConstraintById, validateLiveInput } from "@/engine";
@@ -265,7 +265,7 @@ export function createInputScreen(
         localSubmitBtn.disabled = true;
         localSubmitBtn.setAttribute("aria-busy", "true");
         localSubmitBtn.replaceChildren(
-          icon(Loader2, "w-5 h-5 animate-spin"),
+          icon(LoaderCircle, "w-5 h-5 animate-spin"),
           el("span", { text: "שולח..." }),
         );
         if (guessInput) {
@@ -674,7 +674,7 @@ export function createInputScreen(
               className:
                 "flex items-start gap-2 px-3.5 py-2.5 rounded-2xl bg-rose-500/10 border border-rose-400/25 text-rose-200 text-xs leading-relaxed",
             },
-            icon(AlertTriangle, "w-4 h-4 text-rose-400 shrink-0 mt-0.5"),
+            icon(TriangleAlert, "w-4 h-4 text-rose-400 shrink-0 mt-0.5"),
             earlyFinishConfirmWarningText,
           ),
           el(
@@ -836,7 +836,7 @@ export function createInputScreen(
         "w-full rounded-2xl border border-amber-400/45 bg-amber-500/15 px-4 py-3 text-sm font-bold text-amber-200 flex items-center justify-center gap-2.5",
       attrs: { role: "status", "aria-live": "polite", hidden: true },
     },
-    icon(Loader2, "w-4 h-4 animate-spin text-amber-300"),
+    icon(LoaderCircle, "w-4 h-4 animate-spin text-amber-300"),
     el("span", { text: "בודק שמות במאגר הלמ״ס ומחשב נקודות..." }),
   );
 
