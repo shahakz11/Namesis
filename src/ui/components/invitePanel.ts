@@ -7,9 +7,24 @@
  */
 
 import { AlertTriangle, Copy, QrCode, Share2 } from "lucide";
-import QRCode from "qrcode";
 import { buildInviteUrl, isLocalhostUrl } from "@/network";
 import { copyToClipboard, el, icon, isShareAbortError } from "../dom";
+
+type QrCodeModule = typeof import("qrcode");
+
+let qrCodePromise: Promise<QrCodeModule> | null = null;
+
+function loadQrCode(): Promise<QrCodeModule> {
+  if (!qrCodePromise) {
+    qrCodePromise = import("qrcode")
+      .then((mod) => (mod as { default?: QrCodeModule }).default ?? mod)
+      .catch((err) => {
+        qrCodePromise = null;
+        throw err;
+      });
+  }
+  return qrCodePromise;
+}
 
 export interface InvitePanelIds {
   roomCode?: string;
@@ -124,11 +139,14 @@ export function createInvitePanel(options: InvitePanelOptions): InvitePanelHandl
     const reqSeq = ++qrRequestSeq;
 
     qrImg.alt = `קוד QR להצטרפות לחדר ${roomCode}`;
-    void QRCode.toDataURL(inviteUrl, {
-      width: 168,
-      margin: 1,
-      color: { dark: "#0f172a", light: "#ffffff" },
-    })
+    void loadQrCode()
+      .then((QRCode) =>
+        QRCode.toDataURL(inviteUrl, {
+          width: 168,
+          margin: 1,
+          color: { dark: "#0f172a", light: "#ffffff" },
+        }),
+      )
       .then((dataUrl) => {
         if (disposed || reqSeq !== qrRequestSeq || lastQrInviteUrl !== inviteUrl) return;
         qrImg.src = dataUrl;

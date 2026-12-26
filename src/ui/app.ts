@@ -11,7 +11,7 @@
 
 import { ArrowRight, HelpCircle, QrCode, Volume2, VolumeX } from "lucide";
 import { createSoundController } from "@/audio";
-import { NAMES_DB_COUNT } from "@/data/namesDb";
+import { getLoadedNamesDb, loadNamesDb, NAMES_DB_COUNT } from "@/data/namesMeta";
 import {
   areAllActiveSubmitted,
   computeBotDelayMs,
@@ -21,57 +21,57 @@ import {
   createRoomState,
   disambiguateNickname,
   generateRoomCode,
+  type NameDatabase,
   normalizeHebrewName,
   pickBotGuess,
   rankLeaderboard,
   sanitizeRoomForPeer,
   scoreRound,
   selectNextConstraint,
-  type NameDatabase,
 } from "@/engine";
 import {
   buildInviteUrl,
+  type ClientReconnectState,
+  type ClientTransport,
   clearHostSession,
   clearPlayerSession,
   createClientTransport,
   createHostTransport,
   detectSafeBaseUrl,
   extractRoomCodeFromUrl,
+  type HostTransport,
   loadHostSession,
   loadPlayerSession,
   loadSoloNickname,
+  type SavedHostSession,
   saveHostSession,
   savePlayerSession,
   saveSoloNickname,
-  type ClientReconnectState,
-  type ClientTransport,
-  type HostTransport,
-  type SavedHostSession,
 } from "@/network";
 import {
-  MAX_PLAYERS_PER_ROOM,
-  isValidRoomCode,
-  sanitizeRoomCode,
   type AppRole,
   type AppScreen,
   type AudioCue,
   type GameSettings,
+  isValidRoomCode,
+  MAX_PLAYERS_PER_ROOM,
   type PeerStatus,
   type Player,
   type RoomState,
   type RoundPhase,
   type RoundResult,
+  sanitizeRoomCode,
 } from "@/types";
 import { el, icon } from "./dom";
 import {
   createHostReconnectingOverlay,
+  type HostReconnectOverlayHandle,
+  type ModalHandle,
   openExitConfirmModal,
   openHowToPlayModal,
   openRoomInviteModal,
-  type HostReconnectOverlayHandle,
-  type ModalHandle,
 } from "./modals";
-import { createCountdownScreen, type CountdownView } from "./screens/countdown";
+import { type CountdownView, createCountdownScreen } from "./screens/countdown";
 import { createHomeScreen, type HomeJoinErrorField, type HomeScreenView } from "./screens/home";
 import { createInputScreen, type InputView } from "./screens/input";
 import { createLobbyScreen, type LobbyView } from "./screens/lobby";
@@ -92,6 +92,19 @@ interface MountedView {
 }
 
 const JOIN_TIMEOUT_MS = 18_000;
+const ROUND_EXTENSION_MS = 15_000;
+const MAX_ROUND_EXTENSIONS = 3;
+
+interface ScheduledBotSubmission {
+  botId: string;
+  guess: string;
+  targetRound: number;
+  expectedToken: number;
+  roomCode: string;
+  remainingDelayMs: number;
+  scheduledAtPerfMs: number;
+  handle: number | null;
+}
 
 function generatePlayerId(): string {
   try {
@@ -123,11 +136,35 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   root.replaceChildren();
 
   let db: NameDatabase | null = null;
-  const getDb = (): NameDatabase => {
-    if (!db) {
-      db = createNameDatabase();
+  let dbPromise: Promise<NameDatabase> | null = null;
+  const getSyncDb = (): NameDatabase | null => {
+    if (db) {
+      return db;
     }
-    return db;
+    const loadedRaw = getLoadedNamesDb();
+    if (loadedRaw) {
+      db = createNameDatabase(loadedRaw);
+      return db;
+    }
+    return null;
+  };
+  const ensureDb = async (): Promise<NameDatabase> => {
+    const syncDb = getSyncDb();
+    if (syncDb) {
+      return syncDb;
+    }
+    if (!dbPromise) {
+      dbPromise = loadNamesDb()
+        .then((rawDb) => {
+          db = createNameDatabase(rawDb);
+          return db;
+        })
+        .catch((err) => {
+          dbPromise = null;
+          throw err;
+        });
+    }
+    return dbPromise;
   };
   const sound = createSoundController();
 
@@ -152,7 +189,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   const savedSession = loadPlayerSession();
   let initialRoomCode =
     urlRoomCode || (savedSession ? sanitizeRoomCode(savedSession.roomCode) : "");
-  let initialNickname = savedSession?.nickname ?? "";
+  const initialNickname = savedSession?.nickname ?? "";
   let isDeepLinked = Boolean(urlRoomCode);
 
   // Transports & timers
@@ -163,7 +200,12 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   let timerAnchorRemainingMs = 0;
   let timerTotalDurationMs = 0;
   let lastTickWholeSec = -1;
-  let botTimeouts: number[] = [];
+  let scheduledBotSubmissions: ScheduledBotSubmission[] = [];
+  let roundExtensionsUsed = 0;
+  let pendingBotGuesses = new Map<string, string>();
+  let pendingBotGuessesRound = -1;
+  let pendingBotGuessesToken = -1;
+  let botsFastForwarding = false;
   let joinTimeoutHandle: number | null = null;
   let toastTimeoutHandle: number | null = null;
   let activeModal: ModalHandle | null = null;
@@ -353,7 +395,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
 
   const screenMount = el("main", {
     id: "main-content",
-    className: "relative z-10 flex-1 flex flex-col",
+    className: "relative z-10 flex-1 flex flex-col safe-area-bottom",
     attrs: { tabindex: "-1" },
   });
 
@@ -402,13 +444,10 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   };
   document.addEventListener("keydown", onGlobalKeyDown);
 
-  const onBeforeUnload = (ev: BeforeUnloadEvent): string | undefined => {
+  const onBeforeUnload = (ev: BeforeUnloadEvent): void => {
     if (screen === "room" && room !== null && room.phase !== "lobby" && room.phase !== "podium") {
       ev.preventDefault();
-      ev.returnValue = "";
-      return "";
     }
-    return undefined;
   };
   window.addEventListener("beforeunload", onBeforeUnload);
 
@@ -417,10 +456,32 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   /* ------------------------------------------------------------------------ */
 
   const clearBotTimeouts = (): void => {
-    for (const handle of botTimeouts) {
-      window.clearTimeout(handle);
+    for (const entry of scheduledBotSubmissions) {
+      if (entry.handle !== null) {
+        window.clearTimeout(entry.handle);
+        entry.handle = null;
+      }
     }
-    botTimeouts = [];
+    scheduledBotSubmissions = [];
+  };
+
+  const pauseBotTimeouts = (): void => {
+    const now = performance.now();
+    for (const entry of scheduledBotSubmissions) {
+      if (entry.handle !== null) {
+        window.clearTimeout(entry.handle);
+        entry.handle = null;
+        const elapsed = Math.max(0, now - entry.scheduledAtPerfMs);
+        entry.remainingDelayMs = Math.max(0, entry.remainingDelayMs - elapsed);
+      }
+    }
+  };
+
+  const clearPendingBotGuesses = (): void => {
+    pendingBotGuesses.clear();
+    pendingBotGuessesRound = -1;
+    pendingBotGuessesToken = -1;
+    botsFastForwarding = false;
   };
 
   const stopPhaseTimer = (): void => {
@@ -490,7 +551,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
 
   const unmountCurrentView = (): void => {
     mountedView?.lobby?.dispose();
-    mountedView?.input?.dispose?.();
+    mountedView?.input?.dispose();
     mountedView?.results?.dispose();
     mountedView = null;
   };
@@ -550,7 +611,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         stopPhaseTimer();
         return;
       }
-      if (room.phase !== phase) {
+      if (room.phase !== phase || (phase === "input" && room.isPaused)) {
         stopPhaseTimer();
         return;
       }
@@ -604,6 +665,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   const startRound = (): void => {
     if (!room || role !== "host") return;
     clearBotTimeouts();
+    clearPendingBotGuesses();
     stopPhaseTimer();
 
     const connectedPlayers = Object.values(room.players).filter((p) => p.connected || p.isBot);
@@ -625,6 +687,8 @@ export function mountNamesisApp(root: HTMLElement): () => void {
 
     room.roundToken += 1;
     room.isFinalizingRound = false;
+    room.isPaused = false;
+    roundExtensionsUsed = 0;
     const token = room.roundToken;
 
     const nextConstraint = selectNextConstraint(room, room.round);
@@ -640,57 +704,262 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     room.phase = "countdown";
     room.phaseStartedAt = Date.now();
     room.roundRemainingMs = countdownMs;
+    room.roundTotalDurationMs = countdownMs;
     room.roundEndsAt = room.phaseStartedAt + countdownMs;
 
     broadcastHostRoom();
     syncScreenView();
     startSyncedPhaseTimer("countdown", countdownMs, countdownMs, token);
+    void ensureDb().catch(() => {
+      // Retry lazily on bot selection or round scoring if preload fails
+    });
   };
 
-  const scheduleBotSubmissions = (expectedToken: number, overrideDurationSec?: number): void => {
-    clearBotTimeouts();
-    if (!room || role !== "host") return;
-
-    const roomCode = room.code;
-    const targetRound = room.round;
-    const existingRoundSubs = room.submissions[targetRound] ?? {};
-    const bots = Object.values(room.players).filter(
-      (p) => p.isBot && !p.joinedMidRound && !existingRoundSubs[p.id],
-    );
-    const alreadyPicked = new Set<string>(
-      Object.values(existingRoundSubs).map((s) => s.normalizedName),
-    );
-    const effectiveDurationSec = overrideDurationSec ?? room.settings.roundDurationSec;
-
-    bots.forEach((bot, idx) => {
-      if (!room) return;
-      const guess = pickBotGuess(
-        room.constraint,
-        bot.botDifficulty ?? room.settings.botDifficulty,
-        getDb(),
-        alreadyPicked,
-      );
-      alreadyPicked.add(normalizeHebrewName(guess));
-
-      const delayMs = computeBotDelayMs(effectiveDurationSec, idx, bots.length);
-      const handle = window.setTimeout(() => {
+  const scheduleBotEntry = (entry: ScheduledBotSubmission): void => {
+    entry.scheduledAtPerfMs = performance.now();
+    entry.handle = window.setTimeout(
+      () => {
+        entry.handle = null;
+        scheduledBotSubmissions = scheduledBotSubmissions.filter((item) => item !== entry);
         if (
           disposed ||
           !room ||
           role !== "host" ||
-          room.code !== roomCode ||
+          room.code !== entry.roomCode ||
           room.phase !== "input" ||
-          room.round !== targetRound ||
-          room.roundToken !== expectedToken ||
+          room.isPaused ||
+          room.round !== entry.targetRound ||
+          room.roundToken !== entry.expectedToken ||
           room.isFinalizingRound
         ) {
           return;
         }
-        recordHostSubmission(bot.id, targetRound, guess);
-      }, delayMs);
+        recordHostSubmission(entry.botId, entry.targetRound, entry.guess);
+      },
+      Math.max(0, entry.remainingDelayMs),
+    );
+  };
 
-      botTimeouts.push(handle);
+  const resumeBotTimeouts = (): void => {
+    if (!room || role !== "host" || room.phase !== "input" || room.isPaused) return;
+    const remainingEntries: ScheduledBotSubmission[] = [];
+    for (const entry of scheduledBotSubmissions) {
+      if (
+        entry.roomCode !== room.code ||
+        entry.targetRound !== room.round ||
+        entry.expectedToken !== room.roundToken ||
+        !room.players[entry.botId] ||
+        Boolean(room.submissions[entry.targetRound]?.[entry.botId])
+      ) {
+        continue;
+      }
+      remainingEntries.push(entry);
+    }
+    scheduledBotSubmissions = remainingEntries;
+    for (const entry of scheduledBotSubmissions) {
+      if (entry.handle === null) {
+        scheduleBotEntry(entry);
+      }
+    }
+  };
+
+  const areAllActiveHumansSubmitted = (targetRoom: RoomState): boolean => {
+    const activeHumans = Object.values(targetRoom.players).filter(
+      (p) => !p.isBot && !p.joinedMidRound && p.connected,
+    );
+    if (activeHumans.length === 0) return false;
+    const subs = targetRoom.submissions[targetRoom.round] ?? {};
+    return activeHumans.every((p) => Boolean(subs[p.id]));
+  };
+
+  const scheduleBotSubmissions = (expectedToken: number, overrideDurationSec?: number): void => {
+    clearBotTimeouts();
+    clearPendingBotGuesses();
+    if (!room || role !== "host") return;
+
+    const roomCode = room.code;
+    const targetRound = room.round;
+    pendingBotGuessesRound = targetRound;
+    pendingBotGuessesToken = expectedToken;
+    botsFastForwarding = false;
+
+    const existingRoundSubs = room.submissions[targetRound] ?? {};
+    const bots = Object.values(room.players).filter(
+      (p) => p.isBot && !p.joinedMidRound && !existingRoundSubs[p.id],
+    );
+    if (bots.length === 0) return;
+    const effectiveDurationSec = overrideDurationSec ?? room.settings.roundDurationSec;
+
+    const scheduleWithDb = (database: NameDatabase): void => {
+      if (
+        disposed ||
+        !room ||
+        role !== "host" ||
+        room.code !== roomCode ||
+        room.phase !== "input" ||
+        room.round !== targetRound ||
+        room.roundToken !== expectedToken ||
+        room.isFinalizingRound
+      ) {
+        return;
+      }
+
+      const currentRoundSubs = room.submissions[targetRound] ?? {};
+      const alreadyPicked = new Set<string>(
+        Object.values(currentRoundSubs).map((s) => s.normalizedName),
+      );
+      bots.forEach((bot, idx) => {
+        if (!room || currentRoundSubs[bot.id]) return;
+        const guess = pickBotGuess(
+          room.constraint,
+          bot.botDifficulty ?? room.settings.botDifficulty,
+          database,
+          alreadyPicked,
+        );
+        alreadyPicked.add(normalizeHebrewName(guess));
+        pendingBotGuesses.set(bot.id, guess);
+
+        const delayMs = computeBotDelayMs(effectiveDurationSec, idx, bots.length);
+        const entry: ScheduledBotSubmission = {
+          botId: bot.id,
+          guess,
+          targetRound,
+          expectedToken,
+          roomCode,
+          remainingDelayMs: delayMs,
+          scheduledAtPerfMs: performance.now(),
+          handle: null,
+        };
+        scheduledBotSubmissions.push(entry);
+        if (!room.isPaused) {
+          scheduleBotEntry(entry);
+        }
+      });
+
+      if (!room.isPaused && areAllActiveHumansSubmitted(room)) {
+        fastForwardPendingBots();
+      }
+    };
+
+    const syncDb = getSyncDb();
+    if (syncDb) {
+      scheduleWithDb(syncDb);
+      return;
+    }
+
+    void ensureDb()
+      .then((loadedDb) => {
+        scheduleWithDb(loadedDb);
+      })
+      .catch(() => {
+        // Ignore if database chunk failed to load; round scoring will retry
+      });
+  };
+
+  const fastForwardPendingBots = (): void => {
+    if (
+      disposed ||
+      !room ||
+      role !== "host" ||
+      room.phase !== "input" ||
+      room.isPaused ||
+      room.isFinalizingRound ||
+      botsFastForwarding
+    ) {
+      return;
+    }
+    if (room.round !== pendingBotGuessesRound || room.roundToken !== pendingBotGuessesToken) {
+      return;
+    }
+    if (!areAllActiveHumansSubmitted(room)) return;
+
+    const roomCode = room.code;
+    const targetRound = room.round;
+    const expectedToken = room.roundToken;
+    const roundSubs = room.submissions[targetRound] ?? {};
+    const pendingBots = Object.values(room.players).filter(
+      (p) => p.isBot && !p.joinedMidRound && !roundSubs[p.id] && pendingBotGuesses.has(p.id),
+    );
+    if (pendingBots.length === 0) return;
+
+    botsFastForwarding = true;
+    clearBotTimeouts();
+
+    const stepMs =
+      pendingBots.length > 1 ? Math.min(90, Math.floor(260 / (pendingBots.length - 1))) : 0;
+
+    pendingBots.forEach((bot, idx) => {
+      const guess = pendingBotGuesses.get(bot.id);
+      if (!guess) return;
+      const delayMs = 80 + idx * stepMs;
+      const entry: ScheduledBotSubmission = {
+        botId: bot.id,
+        guess,
+        targetRound,
+        expectedToken,
+        roomCode,
+        remainingDelayMs: delayMs,
+        scheduledAtPerfMs: performance.now(),
+        handle: null,
+      };
+      scheduledBotSubmissions.push(entry);
+      scheduleBotEntry(entry);
     });
+  };
+
+  const flushPendingBotGuesses = (
+    database?: NameDatabase | null,
+    allowFinalizing = false,
+  ): void => {
+    if (!room || role !== "host") return;
+    if (!allowFinalizing && (room.phase !== "input" || room.isFinalizingRound)) return;
+
+    const targetRound = room.round;
+    const roundSubs = room.submissions[targetRound] ?? {};
+    const activePendingBots = Object.values(room.players).filter(
+      (p) => p.isBot && !p.joinedMidRound && !roundSubs[p.id],
+    );
+    if (activePendingBots.length === 0) return;
+
+    const resolvedDb = database ?? getSyncDb();
+    const alreadyPicked = new Set<string>(Object.values(roundSubs).map((s) => s.normalizedName));
+    const now = Date.now();
+
+    for (const bot of activePendingBots) {
+      const preselected =
+        room.round === pendingBotGuessesRound && room.roundToken === pendingBotGuessesToken
+          ? pendingBotGuesses.get(bot.id)
+          : undefined;
+      const guess =
+        preselected ??
+        (resolvedDb
+          ? pickBotGuess(
+              room.constraint,
+              bot.botDifficulty ?? room.settings.botDifficulty,
+              resolvedDb,
+              alreadyPicked,
+            )
+          : "");
+      const trimmed = String(guess || "")
+        .trim()
+        .slice(0, 60);
+      if (!trimmed) continue;
+
+      const normalized = normalizeHebrewName(trimmed);
+      alreadyPicked.add(normalized);
+      roundSubs[bot.id] = {
+        playerId: bot.id,
+        rawName: trimmed,
+        normalizedName: normalized,
+        submittedAt: now,
+      };
+      if (!room.submittedPlayerIds.includes(bot.id)) {
+        room.submittedPlayerIds = [...room.submittedPlayerIds, bot.id];
+      }
+      pendingBotGuesses.delete(bot.id);
+    }
+
+    room.submissions[targetRound] = roundSubs;
   };
 
   const beginInputPhase = (expectedToken: number): void => {
@@ -699,8 +968,11 @@ export function mountNamesisApp(root: HTMLElement): () => void {
 
     const durationMs = room.settings.roundDurationSec * 1000;
     room.phase = "input";
+    room.isPaused = false;
+    roundExtensionsUsed = 0;
     room.phaseStartedAt = Date.now();
     room.roundRemainingMs = durationMs;
+    room.roundTotalDurationMs = durationMs;
     room.roundEndsAt = room.phaseStartedAt + durationMs;
 
     playCue("round_start");
@@ -712,15 +984,118 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     scheduleBotSubmissions(expectedToken);
   };
 
+  const pauseRound = (): void => {
+    if (!room || role !== "host") return;
+    if (room.phase !== "input" || room.isFinalizingRound || room.isPaused) return;
+
+    const remainingMs = computeCurrentRemainingMs();
+    stopPhaseTimer();
+    pauseBotTimeouts();
+
+    room.isPaused = true;
+    room.roundRemainingMs = remainingMs;
+    room.roundEndsAt = null;
+
+    broadcastHostRoom();
+    mountedView?.input?.patchRoom(room);
+    mountedView?.input?.updateTimer(
+      room.roundRemainingMs,
+      room.roundTotalDurationMs || room.settings.roundDurationSec * 1000,
+    );
+  };
+
+  const resumeRound = (): void => {
+    if (!room || role !== "host") return;
+    if (room.phase !== "input" || room.isFinalizingRound || !room.isPaused) return;
+
+    const remainingMs = Math.max(0, room.roundRemainingMs);
+    const totalMs = Math.max(
+      1000,
+      room.roundTotalDurationMs || room.settings.roundDurationSec * 1000,
+    );
+
+    room.isPaused = false;
+    room.roundEndsAt = Date.now() + remainingMs;
+
+    if (areAllActiveSubmitted(room) || remainingMs <= 0) {
+      void finalizeRound();
+      return;
+    }
+
+    startSyncedPhaseTimer("input", remainingMs, totalMs, room.roundToken);
+    if (areAllActiveHumansSubmitted(room) && !botsFastForwarding) {
+      fastForwardPendingBots();
+    } else {
+      resumeBotTimeouts();
+    }
+    broadcastHostRoom();
+    mountedView?.input?.patchRoom(room);
+    mountedView?.input?.updateTimer(remainingMs, totalMs);
+    mountedView?.input?.focusInput();
+  };
+
+  const togglePauseRound = (): void => {
+    if (!room || role !== "host") return;
+    if (room.isPaused) {
+      resumeRound();
+    } else {
+      pauseRound();
+    }
+  };
+
+  const extendRoundTimer = (): void => {
+    if (!room || role !== "host") return;
+    if (room.phase !== "input" || room.isFinalizingRound) return;
+    if (roundExtensionsUsed >= MAX_ROUND_EXTENSIONS) return;
+
+    roundExtensionsUsed += 1;
+    const currentRemainingMs = computeCurrentRemainingMs();
+    const nextRemainingMs = currentRemainingMs + ROUND_EXTENSION_MS;
+    const baseTotalMs =
+      room.roundTotalDurationMs > 0
+        ? room.roundTotalDurationMs
+        : room.settings.roundDurationSec * 1000;
+    const nextTotalMs = baseTotalMs + ROUND_EXTENSION_MS;
+
+    room.roundRemainingMs = nextRemainingMs;
+    room.roundTotalDurationMs = nextTotalMs;
+
+    if (!room.isPaused) {
+      room.roundEndsAt = Date.now() + nextRemainingMs;
+      if (phaseTimerInterval !== null) {
+        timerAnchorPerfMs = performance.now();
+        timerAnchorRemainingMs = nextRemainingMs;
+        timerTotalDurationMs = Math.max(1000, nextTotalMs);
+        lastTickWholeSec = Math.ceil(nextRemainingMs / 1000);
+      } else {
+        startSyncedPhaseTimer("input", nextRemainingMs, nextTotalMs, room.roundToken);
+      }
+    } else {
+      room.roundEndsAt = null;
+      timerTotalDurationMs = Math.max(1000, nextTotalMs);
+    }
+
+    broadcastHostRoom();
+    mountedView?.input?.patchRoom(room);
+    mountedView?.input?.updateTimer(nextRemainingMs, nextTotalMs);
+  };
+
   const recordHostSubmission = (playerId: string, targetRound: number, rawGuess: string): void => {
     if (!room || role !== "host") return;
-    if (room.phase !== "input" || room.isFinalizingRound || room.round !== targetRound) return;
+    if (
+      room.phase !== "input" ||
+      room.isFinalizingRound ||
+      room.isPaused ||
+      room.round !== targetRound ||
+      computeCurrentRemainingMs() <= 0
+    ) {
+      return;
+    }
 
     const player = room.players[playerId];
     if (!player || player.joinedMidRound) return;
 
     const roundSubs = room.submissions[targetRound] ?? {};
-    if (roundSubs[playerId]) return; // Already submitted
 
     const trimmed = String(rawGuess || "")
       .trim()
@@ -737,6 +1112,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     if (!room.submittedPlayerIds.includes(playerId)) {
       room.submittedPlayerIds = [...room.submittedPlayerIds, playerId];
     }
+    pendingBotGuesses.delete(playerId);
 
     if (playerId === localPlayerId) {
       playCue("submit");
@@ -747,6 +1123,8 @@ export function mountNamesisApp(root: HTMLElement): () => void {
 
     if (areAllActiveSubmitted(room)) {
       void finalizeRound();
+    } else if (areAllActiveHumansSubmitted(room)) {
+      fastForwardPendingBots();
     }
   };
 
@@ -821,29 +1199,47 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     targetRoom.mostConsistentPlayer = computeMostConsistent(targetRoom);
   };
 
-  const finalizeRound = async (): Promise<void> => {
+  const finalizeRound = async (options?: { flushPendingBots?: boolean }): Promise<void> => {
     if (!room || role !== "host") return;
     if (room.phase !== "input" || room.isFinalizingRound) return;
 
     // Immediate mutex lock & phase transition BEFORE any await (fixes #6 P0-4!)
     room.isFinalizingRound = true;
+    room.isPaused = false;
     room.phase = "finalizing";
     room.roundRemainingMs = 0;
+    room.roundEndsAt = null;
+    roundExtensionsUsed = 0;
     const token = room.roundToken;
     const targetRound = room.round;
     const roomCode = room.code;
 
     clearBotTimeouts();
+    clearPendingBotGuesses();
     stopPhaseTimer();
     broadcastHostRoom();
     mountedView?.input?.patchRoom(room);
 
     const activePlayers = Object.values(room.players).filter((p) => !p.joinedMidRound);
-    const submissions = room.submissions[targetRound] ?? {};
 
     let results: RoundResult[] = [];
     try {
-      results = await scoreRound(activePlayers, submissions, room.constraint, getDb());
+      const database = await ensureDb();
+      if (
+        disposed ||
+        !room ||
+        role !== "host" ||
+        room.code !== roomCode ||
+        room.roundToken !== token ||
+        room.round !== targetRound
+      ) {
+        return;
+      }
+      if (options?.flushPendingBots) {
+        flushPendingBotGuesses(database, true);
+      }
+      const submissions = room.submissions[targetRound] ?? {};
+      results = await scoreRound(activePlayers, submissions, room.constraint, database);
     } catch {
       results = [];
     }
@@ -883,10 +1279,13 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   const restartSameRoom = (): void => {
     if (!room || role !== "host") return;
     clearBotTimeouts();
+    clearPendingBotGuesses();
     stopPhaseTimer();
 
     room.roundToken += 1;
     room.isFinalizingRound = false;
+    room.isPaused = false;
+    roundExtensionsUsed = 0;
     room.phase = "lobby";
     room.round = 1;
     room.constraint = "none";
@@ -899,6 +1298,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     room.mostConsistentPlayer = null;
     room.totalDuplicateCollisions = 0;
     room.roundRemainingMs = 0;
+    room.roundTotalDurationMs = room.settings.roundDurationSec * 1000;
     room.roundEndsAt = null;
     room.phaseStartedAt = null;
     previousRanks = new Map();
@@ -987,6 +1387,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     if (!target || target.isHost) return;
 
     delete room.players[playerId];
+    pendingBotGuesses.delete(playerId);
     const roundSubs = room.submissions[room.round];
     if (roundSubs) {
       delete roundSubs[playerId];
@@ -1002,8 +1403,12 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       mountedView?.lobby?.patch(room, peerStatus);
     } else if (room.phase === "input") {
       mountedView?.input?.patchRoom(room);
-      if (areAllActiveSubmitted(room)) {
-        void finalizeRound();
+      if (!room.isPaused) {
+        if (areAllActiveSubmitted(room)) {
+          void finalizeRound();
+        } else if (areAllActiveHumansSubmitted(room)) {
+          fastForwardPendingBots();
+        }
       }
     }
     showToast(`${target.nickname} הוסר/ה מהחדר`);
@@ -1101,8 +1506,12 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         room.submittedPlayerIds = room.submittedPlayerIds.filter((id) => id !== playerId);
         broadcastHostRoom();
         patchActiveRoomView();
-        if (room.phase === "input" && areAllActiveSubmitted(room)) {
-          void finalizeRound();
+        if (room.phase === "input" && !room.isPaused) {
+          if (areAllActiveSubmitted(room)) {
+            void finalizeRound();
+          } else if (areAllActiveHumansSubmitted(room)) {
+            fastForwardPendingBots();
+          }
         }
       },
       onPeerDisconnected: (playerId) => {
@@ -1112,8 +1521,12 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         p.connected = false;
         broadcastHostRoom();
         patchActiveRoomView();
-        if (room.phase === "input" && areAllActiveSubmitted(room)) {
-          void finalizeRound();
+        if (room.phase === "input" && !room.isPaused) {
+          if (areAllActiveSubmitted(room)) {
+            void finalizeRound();
+          } else if (areAllActiveHumansSubmitted(room)) {
+            fastForwardPendingBots();
+          }
         }
       },
     });
@@ -1212,7 +1625,9 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     if (restoredRoom.phase === "finalizing") {
       restoredRoom.phase = "input";
       restoredRoom.isFinalizingRound = false;
+      restoredRoom.isPaused = false;
       restoredRoom.roundRemainingMs = 0;
+      roundExtensionsUsed = 0;
       broadcastHostRoom();
       syncScreenView();
       void finalizeRound();
@@ -1222,8 +1637,11 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     if (restoredRoom.phase === "countdown") {
       const totalMs = Math.max(1, restoredRoom.settings.countdownSec) * 1000;
       const remainingMs = Math.min(totalMs, computeSyncedRemainingMs(restoredRoom));
+      restoredRoom.isPaused = false;
       restoredRoom.roundRemainingMs = remainingMs;
+      restoredRoom.roundTotalDurationMs = totalMs;
       restoredRoom.roundEndsAt = Date.now() + remainingMs;
+      roundExtensionsUsed = 0;
       broadcastHostRoom();
       syncScreenView();
       if (remainingMs <= 0) {
@@ -1235,7 +1653,28 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     }
 
     if (restoredRoom.phase === "input") {
-      const totalMs = restoredRoom.settings.roundDurationSec * 1000;
+      const baseDurationMs = restoredRoom.settings.roundDurationSec * 1000;
+      const totalMs =
+        restoredRoom.roundTotalDurationMs > 0 ? restoredRoom.roundTotalDurationMs : baseDurationMs;
+      restoredRoom.roundTotalDurationMs = totalMs;
+      roundExtensionsUsed = Math.max(
+        0,
+        Math.min(
+          MAX_ROUND_EXTENSIONS,
+          Math.round(Math.max(0, totalMs - baseDurationMs) / ROUND_EXTENSION_MS),
+        ),
+      );
+      if (restoredRoom.isPaused) {
+        const remainingMs = Math.max(0, Math.min(totalMs, restoredRoom.roundRemainingMs));
+        restoredRoom.roundRemainingMs = remainingMs;
+        restoredRoom.roundEndsAt = null;
+        broadcastHostRoom();
+        syncScreenView();
+        mountedView?.input?.updateTimer(remainingMs, totalMs);
+        const botWindowSec = Math.max(2, Math.ceil(remainingMs / 1000));
+        scheduleBotSubmissions(restoredRoom.roundToken, botWindowSec);
+        return;
+      }
       const remainingMs = Math.min(totalMs, computeSyncedRemainingMs(restoredRoom));
       restoredRoom.roundRemainingMs = remainingMs;
       restoredRoom.roundEndsAt = Date.now() + remainingMs;
@@ -1247,7 +1686,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       } else {
         startSyncedPhaseTimer("input", remainingMs, totalMs, restoredRoom.roundToken);
         const botWindowSec = Math.min(
-          restoredRoom.settings.roundDurationSec,
+          Math.ceil(totalMs / 1000),
           Math.max(2, Math.ceil(remainingMs / 1000)),
         );
         scheduleBotSubmissions(restoredRoom.roundToken, botWindowSec);
@@ -1255,6 +1694,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       return;
     }
 
+    roundExtensionsUsed = 0;
     broadcastHostRoom();
     syncScreenView();
   };
@@ -1429,7 +1869,15 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     clientTransport.connect(code, playerId, nickname, isRejoin, savedReconnectToken);
   };
 
+  const getInputTotalDurationMs = (target: RoomState): number =>
+    target.roundTotalDurationMs > 0
+      ? target.roundTotalDurationMs
+      : target.settings.roundDurationSec * 1000;
+
   const computeSyncedRemainingMs = (incoming: RoomState, serverNow?: number): number => {
+    if (incoming.isPaused) {
+      return Math.max(0, incoming.roundRemainingMs);
+    }
     if (typeof incoming.roundEndsAt === "number" && Number.isFinite(incoming.roundEndsAt)) {
       const now =
         typeof serverNow === "number" && Number.isFinite(serverNow) ? serverNow : Date.now();
@@ -1493,32 +1941,65 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         const remainingMs = Math.min(totalMs, computeSyncedRemainingMs(incoming, serverNow));
         startSyncedPhaseTimer("countdown", remainingMs, totalMs, incoming.roundToken);
       } else if (incoming.phase === "input") {
-        playCue("round_start");
-        const totalMs = incoming.settings.roundDurationSec * 1000;
-        const remainingMs = Math.min(totalMs, computeSyncedRemainingMs(incoming, serverNow));
-        startSyncedPhaseTimer("input", remainingMs, totalMs, incoming.roundToken);
-        mountedView?.input?.focusInput();
+        const totalMs = getInputTotalDurationMs(incoming);
+        if (incoming.isPaused) {
+          stopPhaseTimer();
+          const frozenRemainingMs = Math.min(totalMs, Math.max(0, incoming.roundRemainingMs));
+          timerTotalDurationMs = Math.max(1000, totalMs);
+          mountedView?.input?.updateTimer(frozenRemainingMs, totalMs);
+        } else {
+          playCue("round_start");
+          const remainingMs = Math.min(totalMs, computeSyncedRemainingMs(incoming, serverNow));
+          startSyncedPhaseTimer("input", remainingMs, totalMs, incoming.roundToken);
+          mountedView?.input?.focusInput();
+        }
       } else {
         stopPhaseTimer();
       }
     } else {
       // Same screen & phase -> patch ONLY dynamic sub-regions (ZERO input focus loss!)
       patchActiveRoomView();
-      if (incoming.phase === "countdown" || incoming.phase === "input") {
-        const totalMs =
-          incoming.phase === "countdown"
-            ? Math.max(1, incoming.settings.countdownSec) * 1000
-            : incoming.settings.roundDurationSec * 1000;
+      if (incoming.phase === "countdown") {
+        const totalMs = Math.max(1, incoming.settings.countdownSec) * 1000;
         const syncedRemainingMs = Math.min(totalMs, computeSyncedRemainingMs(incoming, serverNow));
 
         if (phaseTimerInterval === null) {
-          startSyncedPhaseTimer(incoming.phase, syncedRemainingMs, totalMs, incoming.roundToken);
+          startSyncedPhaseTimer("countdown", syncedRemainingMs, totalMs, incoming.roundToken);
         } else {
-          // Only re-anchor if clock drift exceeds 1.5s so periodic SYNC_ROOM polls never stall the local timer
           const currentLocalRemainingMs = computeCurrentRemainingMs();
           if (Math.abs(syncedRemainingMs - currentLocalRemainingMs) > 1500) {
             timerAnchorPerfMs = performance.now();
             timerAnchorRemainingMs = syncedRemainingMs;
+          }
+        }
+      } else if (incoming.phase === "input") {
+        const totalMs = getInputTotalDurationMs(incoming);
+        if (incoming.isPaused) {
+          stopPhaseTimer();
+          const frozenRemainingMs = Math.min(totalMs, Math.max(0, incoming.roundRemainingMs));
+          timerTotalDurationMs = Math.max(1000, totalMs);
+          mountedView?.input?.updateTimer(frozenRemainingMs, totalMs);
+        } else {
+          const syncedRemainingMs = Math.min(
+            totalMs,
+            computeSyncedRemainingMs(incoming, serverNow),
+          );
+
+          if (phaseTimerInterval === null) {
+            startSyncedPhaseTimer("input", syncedRemainingMs, totalMs, incoming.roundToken);
+          } else {
+            const currentLocalRemainingMs = computeCurrentRemainingMs();
+            const normalizedTotalMs = Math.max(1000, totalMs);
+            if (
+              normalizedTotalMs !== timerTotalDurationMs ||
+              Math.abs(syncedRemainingMs - currentLocalRemainingMs) > 1500
+            ) {
+              timerAnchorPerfMs = performance.now();
+              timerAnchorRemainingMs = syncedRemainingMs;
+              timerTotalDurationMs = normalizedTotalMs;
+              lastTickWholeSec = Math.ceil(syncedRemainingMs / 1000);
+              mountedView?.input?.updateTimer(syncedRemainingMs, timerTotalDurationMs);
+            }
           }
         }
       }
@@ -1531,6 +2012,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
 
   const teardownTransports = (): void => {
     clearBotTimeouts();
+    clearPendingBotGuesses();
     stopPhaseTimer();
     clearJoinTimeout();
     setReconnectOverlayVisible(false);
@@ -1555,6 +2037,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     }
     teardownTransports();
     room = null;
+    roundExtensionsUsed = 0;
     screen = "home";
     isSoloSession = false;
     peerStatus = "idle";
@@ -1825,7 +2308,14 @@ export function mountNamesisApp(root: HTMLElement): () => void {
           return false;
         },
         onFinishRoundEarly: () => {
-          void finalizeRound();
+          flushPendingBotGuesses();
+          void finalizeRound({ flushPendingBots: true });
+        },
+        onTogglePause: () => {
+          togglePauseRound();
+        },
+        onExtendTimer: () => {
+          extendRoundTimer();
         },
         onKickPlayer: (pid) => kickPlayerFromRoom(pid),
       });
