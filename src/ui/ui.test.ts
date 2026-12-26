@@ -3584,6 +3584,15 @@ describe("Host Session Persistence & Resume", () => {
       const banner = root.querySelector("#resume-host-session-banner");
       expect(banner).not.toBeNull();
       expect(banner?.textContent).toContain("HST12");
+      const dismissHostBtn = root.querySelector<HTMLButtonElement>("#btn-dismiss-resume-host");
+      expect(dismissHostBtn).not.toBeNull();
+      expect(dismissHostBtn?.textContent?.trim()).toBe("התעלם");
+      expect(dismissHostBtn?.getAttribute("aria-label")).toBe("התעלם מהמשך אירוח החדר");
+      expect(
+        dismissHostBtn
+          ?.getAttribute("aria-label")
+          ?.startsWith(dismissHostBtn.textContent?.trim() ?? ""),
+      ).toBe(true);
       dispose();
     }
 
@@ -4140,6 +4149,11 @@ describe("Host Pause, Resume, and +15s Timer Extension", () => {
     expect(extendBtn).not.toBeNull();
     expect(extendBtn.className).toContain("min-h-[44px]");
     expect(extendBtn.disabled).toBe(false);
+    expect(extendBtn.textContent?.trim()).toBe("15 שנ׳");
+    expect(extendBtn.getAttribute("aria-label")).toBe("15 שנ׳ נוספות לסיבוב");
+    expect(
+      extendBtn.getAttribute("aria-label")?.startsWith(extendBtn.textContent?.trim() ?? ""),
+    ).toBe(true);
 
     guessInput.value = "תמרה";
 
@@ -5286,6 +5300,104 @@ describe("WCAG 2.2 AA & Hebrew ARIA Remediation", () => {
     expect(fallbackToast.classList.contains("opacity-100")).toBe(false);
 
     disposeFallback();
+    vi.useRealTimers();
+  });
+
+  it("anchors #toast-banner at the bottom with upward motion, 12px #lobby-start-bar clearance, and modal offset reset", async () => {
+    vi.useFakeTimers();
+
+    const mainCss = readFileSync(resolve(process.cwd(), "src/styles/main.css"), "utf8");
+    const popoverRuleMatch = mainCss.match(/\.namesis-toast-popover\s*\{[\s\S]*?\}/);
+    expect(popoverRuleMatch).not.toBeNull();
+    const popoverRule = popoverRuleMatch![0];
+    expect(popoverRule).toContain("top: auto;");
+    expect(popoverRule).toContain(
+      "bottom: var(--namesis-toast-bottom-offset, calc(env(safe-area-inset-bottom, 0px) + 1rem));",
+    );
+    expect(popoverRule).toContain("pointer-events: none;");
+    expect(popoverRule).not.toContain("env(safe-area-inset-top");
+
+    const reducedMotionMatch = mainCss.match(
+      /@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{[\s\S]*?\.namesis-toast-popover\s*\{[\s\S]*?\}/,
+    );
+    expect(reducedMotionMatch).not.toBeNull();
+    expect(reducedMotionMatch![0]).toContain("transform: none !important;");
+    expect(reducedMotionMatch![0]).toContain("transition: none !important;");
+
+    const writeTextMock = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: writeTextMock },
+    });
+
+    const dispose = mountNamesisApp(root);
+    const toastBanner = root.querySelector<HTMLElement>("#toast-banner")!;
+
+    // Initial hidden state uses positive translate-y-2 so it slides up from below
+    expect(toastBanner.classList.contains("opacity-0")).toBe(true);
+    expect(toastBanner.classList.contains("translate-y-2")).toBe(true);
+    expect(toastBanner.classList.contains("-translate-y-2")).toBe(false);
+
+    // On Home screen (no #lobby-start-bar), bottom offset custom property is unset
+    const muteBtn = root.querySelector<HTMLButtonElement>("#btn-mute")!;
+    muteBtn.click();
+    expect(toastBanner.classList.contains("opacity-100")).toBe(true);
+    expect(toastBanner.classList.contains("translate-y-0")).toBe(true);
+    expect(toastBanner.classList.contains("translate-y-2")).toBe(false);
+    expect(toastBanner.style.getPropertyValue("--namesis-toast-bottom-offset")).toBe("");
+
+    // Dismiss restores translate-y-2 (slides back down)
+    vi.advanceTimersByTime(3200);
+    expect(toastBanner.classList.contains("opacity-0")).toBe(true);
+    expect(toastBanner.classList.contains("translate-y-2")).toBe(true);
+    expect(toastBanner.classList.contains("-translate-y-2")).toBe(false);
+
+    // Create a host party room -> #lobby-start-bar is visible
+    root.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
+    const startBar = root.querySelector<HTMLElement>("#lobby-start-bar")!;
+    expect(startBar).not.toBeNull();
+    vi.spyOn(startBar, "getBoundingClientRect").mockReturnValue({
+      x: 0,
+      y: 755.6,
+      width: 390,
+      height: 88.4,
+      top: 755.6,
+      right: 390,
+      bottom: 844,
+      left: 0,
+      toJSON: () => ({}),
+    });
+
+    // Triggering toast on host lobby clears #lobby-start-bar by at least 12px (ceil(88.4) + 12 = 101px)
+    muteBtn.click();
+    expect(toastBanner.parentElement).toBe(root);
+    expect(toastBanner.style.getPropertyValue("--namesis-toast-bottom-offset")).toBe("101px");
+
+    // Opening invite modal and triggering toast mounts inside <dialog> and resets sticky-bar offset
+    root.querySelector<HTMLButtonElement>("#btn-room-invite")!.click();
+    const dialog = root.querySelector<HTMLDialogElement>("#modal-room-invite")!;
+    expect(dialog).not.toBeNull();
+
+    dialog.querySelector<HTMLButtonElement>("#btn-modal-copy-code")!.click();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(toastBanner.parentElement).toBe(dialog);
+    expect(toastBanner.style.getPropertyValue("--namesis-toast-bottom-offset")).toBe("");
+
+    // Closing modal while on host lobby restores clearance above #lobby-start-bar
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(root.querySelector("#modal-room-invite")).toBeNull();
+    expect(toastBanner.parentElement).toBe(root);
+    expect(toastBanner.style.getPropertyValue("--namesis-toast-bottom-offset")).toBe("101px");
+
+    // Exiting back to Home removes #lobby-start-bar and clears offset on next toast
+    root.querySelector<HTMLButtonElement>("#btn-exit-room")!.click();
+    root.querySelector<HTMLButtonElement>("#btn-confirm-exit")!.click();
+    expect(root.querySelector("#lobby-start-bar")).toBeNull();
+    muteBtn.click();
+    expect(toastBanner.style.getPropertyValue("--namesis-toast-bottom-offset")).toBe("");
+
+    dispose();
     vi.useRealTimers();
   });
 
@@ -8665,5 +8777,146 @@ describe("Solo Play Host Session Persistence Isolation", () => {
     expect(savedParty?.relayHostToken).toBe("tok_upgraded_party");
 
     dispose();
+  });
+});
+
+/**
+ * Shared WCAG 2.2 SC 2.5.3 (Label in Name) guard:
+ * Inspects every visible `button[aria-label]` with non-icon text inside `container`
+ * and asserts that its accessible name contains its exact visible text.
+ */
+function getVisibleButtonText(button: HTMLButtonElement): string {
+  const collect = (node: Node): string => {
+    if (node.nodeType === Node.TEXT_NODE) {
+      return node.textContent ?? "";
+    }
+    if (node.nodeType === Node.ELEMENT_NODE) {
+      const elem = node as Element;
+      if (
+        elem.getAttribute("aria-hidden") === "true" ||
+        elem.hasAttribute("hidden") ||
+        elem.tagName.toLowerCase() === "svg"
+      ) {
+        return "";
+      }
+      let out = "";
+      for (const child of elem.childNodes) {
+        out += collect(child);
+      }
+      return out;
+    }
+    return "";
+  };
+  return collect(button).replace(/\s+/g, " ").trim();
+}
+
+function assertButtonAriaLabelsMatchVisibleText(container: ParentNode, screenLabel: string): void {
+  const buttons = Array.from(container.querySelectorAll<HTMLButtonElement>("button[aria-label]"));
+  for (const btn of buttons) {
+    if (btn.hidden || btn.closest("[hidden]") !== null) continue;
+    const visibleText = getVisibleButtonText(btn);
+    // Skip icon-only or emoji-only buttons without visible alphanumeric/Hebrew text
+    if (!/[\p{L}\p{N}]/u.test(visibleText)) continue;
+    const ariaLabel = (btn.getAttribute("aria-label") ?? "").replace(/\s+/g, " ").trim();
+    expect(
+      ariaLabel,
+      `[${screenLabel}] button#${btn.id || "(no-id)"} aria-label "${ariaLabel}" must contain visible text "${visibleText}" (WCAG 2.2 SC 2.5.3)`,
+    ).toContain(visibleText);
+  }
+}
+
+describe("WCAG 2.2 SC 2.5.3 Label in Name Guard", () => {
+  let root: HTMLDivElement;
+
+  beforeEach(() => {
+    root = document.createElement("div");
+    document.body.appendChild(root);
+    window.history.replaceState({}, "", "/");
+    localStorage.clear();
+    sessionStorage.clear();
+  });
+
+  afterEach(() => {
+    root.remove();
+    vi.useRealTimers();
+    window.history.replaceState({}, "", "/");
+    localStorage.clear();
+    sessionStorage.clear();
+  });
+
+  it("ensures every visible button[aria-label] with text across mounted screens satisfies WCAG 2.2 SC 2.5.3 Label in Name", async () => {
+    vi.useFakeTimers();
+    const now = Date.now();
+    const savedRoom = createRoomState("LBL99", { hostPlays: true });
+    savedRoom.phase = "input";
+    savedRoom.round = 1;
+    savedRoom.players["host_LBL99"] = makePlayer({
+      id: "host_LBL99",
+      nickname: "דני",
+      isHost: true,
+      score: 100,
+    });
+    saveHostSession({
+      roomCode: "LBL99",
+      relayHostToken: "tok_lbl_guard",
+      hostNickname: "דני",
+      localPlayerId: "host_LBL99",
+      room: savedRoom,
+      savedAt: now,
+    });
+    savePlayerSession({
+      roomCode: "LBL88",
+      playerId: "p_lbl_1",
+      nickname: "נועה",
+      savedAt: now,
+    });
+
+    // 1. Home screen (including both host-resume and player-resume banners)
+    const dispose = mountNamesisApp(root);
+    expect(root.querySelector("#btn-dismiss-resume-host")).not.toBeNull();
+    expect(root.querySelector("#btn-dismiss-resume")).not.toBeNull();
+    assertButtonAriaLabelsMatchVisibleText(root, "home");
+
+    // 2. Host Lobby screen
+    root.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
+    assertButtonAriaLabelsMatchVisibleText(root, "lobby");
+
+    // 3. Active Round Input screen (host controls including #btn-extend-timer)
+    root.querySelector<HTMLButtonElement>("#btn-add-3-bots")!.click();
+    root.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
+    vi.advanceTimersByTime(3100);
+    expect(root.querySelector("#btn-extend-timer")).not.toBeNull();
+    assertButtonAriaLabelsMatchVisibleText(root, "input");
+
+    // 4. Results screen
+    root.querySelector<HTMLButtonElement>("#btn-finish-round-early")!.click();
+    await vi.advanceTimersByTimeAsync(100);
+    assertButtonAriaLabelsMatchVisibleText(root, "results");
+
+    dispose();
+
+    // 5. Podium screen
+    const podiumRoom = createRoomState("POD99", { hostPlays: true });
+    podiumRoom.phase = "podium";
+    podiumRoom.players["p1"] = makePlayer({
+      id: "p1",
+      nickname: "יעל",
+      isHost: true,
+      score: 150,
+    });
+    const podiumView = createPodiumScreen(
+      podiumRoom,
+      "host",
+      "p1",
+      "https://namesis.app/?room=POD99",
+      {
+        onPlayAgain: vi.fn(),
+        onReturnHome: vi.fn(),
+        onNotify: vi.fn(),
+        onPlayCue: vi.fn(),
+      },
+    );
+    root.replaceChildren(podiumView.element);
+    assertButtonAriaLabelsMatchVisibleText(root, "podium");
   });
 });

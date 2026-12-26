@@ -126,10 +126,12 @@ export interface HostTransportOptions {
   hostReconnectBaseDelayMs?: number;
   kickCloseDelayMs?: number;
   avatarUpdateThrottleMs?: number;
+  peerHandshakeTimeoutMs?: number;
 }
 
 const MAX_CONCURRENT_PEER_CONNECTIONS = MAX_PLAYERS_PER_ROOM * 2;
 const DEFAULT_AVATAR_UPDATE_THROTTLE_MS = 250;
+const DEFAULT_PEER_HANDSHAKE_TIMEOUT_MS = 10_000;
 
 const OFFLINE_PEER_ERRORS = new Set([
   "network",
@@ -202,6 +204,8 @@ export function createHostTransport(
   const kickCloseDelayMs = options.kickCloseDelayMs ?? DEFAULT_KICK_CLOSE_DELAY_MS;
   const avatarUpdateThrottleMs =
     options.avatarUpdateThrottleMs ?? DEFAULT_AVATAR_UPDATE_THROTTLE_MS;
+  const peerHandshakeTimeoutMs =
+    options.peerHandshakeTimeoutMs ?? DEFAULT_PEER_HANDSHAKE_TIMEOUT_MS;
 
   let currentStatus: PeerStatus = "idle";
   let currentCode = "";
@@ -218,6 +222,7 @@ export function createHostTransport(
   const connToPlayerId = new Map<DataConnectionLike, string>();
   const playerIdToConn = new Map<string, DataConnectionLike>();
   const unauthenticatedConns = new Set<DataConnectionLike>();
+  const unauthenticatedTimers = new Map<DataConnectionLike, ReturnType<typeof setTimeout>>();
   // Outgoing message buffer for PeerJS connections where `data` arrives before `conn.open === true`
   const pendingPeerMessages = new Map<DataConnectionLike, HostToClientMessage[]>();
 
@@ -270,11 +275,55 @@ export function createHostTransport(
     pendingTimers.add(handle);
   }
 
+  function clearHandshakeTimer(conn: DataConnectionLike): void {
+    const handle = unauthenticatedTimers.get(conn);
+    if (handle !== undefined) {
+      clearTimeout(handle);
+      unauthenticatedTimers.delete(conn);
+    }
+  }
+
+  function clearAllHandshakeTimers(): void {
+    for (const handle of unauthenticatedTimers.values()) {
+      clearTimeout(handle);
+    }
+    unauthenticatedTimers.clear();
+  }
+
+  function scheduleUnauthenticatedClose(conn: DataConnectionLike, delayMs: number): void {
+    clearHandshakeTimer(conn);
+    const handle = setTimeout(() => {
+      unauthenticatedTimers.delete(conn);
+      if (disposed || connToPlayerId.has(conn) || !unauthenticatedConns.has(conn)) return;
+      unauthenticatedConns.delete(conn);
+      pendingPeerMessages.delete(conn);
+      safeClose(conn);
+    }, delayMs);
+    unauthenticatedTimers.set(conn, handle);
+  }
+
+  function startHandshakeTimer(conn: DataConnectionLike): void {
+    clearHandshakeTimer(conn);
+    if (peerHandshakeTimeoutMs <= 0) return;
+    scheduleUnauthenticatedClose(conn, peerHandshakeTimeoutMs);
+  }
+
+  function closeUnauthenticatedConnections(): void {
+    clearAllHandshakeTimers();
+    const connsToClose = [...unauthenticatedConns];
+    unauthenticatedConns.clear();
+    for (const conn of connsToClose) {
+      pendingPeerMessages.delete(conn);
+      safeClose(conn);
+    }
+  }
+
   function clearAllTimers(): void {
     for (const handle of pendingTimers) {
       clearTimeout(handle);
     }
     pendingTimers.clear();
+    clearAllHandshakeTimers();
   }
 
   function enqueuePendingPeerMessage(conn: DataConnectionLike, msg: HostToClientMessage): void {
@@ -709,6 +758,7 @@ export function createHostTransport(
     if (unavailableIdRetries >= maxUnavailableIdRetries) {
       return false;
     }
+    closeUnauthenticatedConnections();
     unavailableIdRetries += 1;
     const previousCode = currentCode;
     let nextCode = sanitizeRoomCode(generateCode());
@@ -949,17 +999,24 @@ export function createHostTransport(
         const isRejoin = msg.type === "REJOIN";
         const existingLocalSeat = latestRoom?.players[effectivePlayerId];
 
+        const rejectJoin = (reason?: string): void => {
+          sendReply({
+            type: "JOIN_ACK",
+            playerId: effectivePlayerId,
+            accepted: false,
+            reason,
+          });
+          if (transport.kind === "peer" && !connToPlayerId.has(transport.conn)) {
+            scheduleUnauthenticatedClose(transport.conn, kickCloseDelayMs);
+          }
+        };
+
         if (
           isReservedLocalPlayerId(effectivePlayerId) ||
           existingLocalSeat?.isHost ||
           existingLocalSeat?.isBot
         ) {
-          sendReply({
-            type: "JOIN_ACK",
-            playerId: effectivePlayerId,
-            accepted: false,
-            reason: "מזהה השחקן שמור למארח או לבוט",
-          });
+          rejectJoin("מזהה השחקן שמור למארח או לבוט");
           return;
         }
 
@@ -972,12 +1029,7 @@ export function createHostTransport(
             typeof msg.reconnectToken !== "string" ||
             !constantTimeEquals(expectedToken, msg.reconnectToken)
           ) {
-            sendReply({
-              type: "JOIN_ACK",
-              playerId: effectivePlayerId,
-              accepted: false,
-              reason: "אסימון החיבור מחדש אינו תקף",
-            });
+            rejectJoin("אסימון החיבור מחדש אינו תקף");
             return;
           }
         } else {
@@ -1002,24 +1054,14 @@ export function createHostTransport(
               Boolean(getOwnRecordValue(latestRoom?.players, effectivePlayerId)));
 
           if (hijackingPeer || hijackingLocal || hijackingRelay || reclaimingExistingSeat) {
-            sendReply({
-              type: "JOIN_ACK",
-              playerId: effectivePlayerId,
-              accepted: false,
-              reason: "שחקן עם מזהה זה כבר מחובר לחדר",
-            });
+            rejectJoin("שחקן עם מזהה זה כבר מחובר לחדר");
             return;
           }
 
           const totalBoundPeers =
             playerIdToConn.size + localPlayerToSenderId.size + relayPlayerToSender.size;
           if (existingBound !== effectivePlayerId && totalBoundPeers >= MAX_PLAYERS_PER_ROOM) {
-            sendReply({
-              type: "JOIN_ACK",
-              playerId: effectivePlayerId,
-              accepted: false,
-              reason: `החדר מלא (מקסימום ${MAX_PLAYERS_PER_ROOM} שחקנים)`,
-            });
+            rejectJoin(`החדר מלא (מקסימום ${MAX_PLAYERS_PER_ROOM} שחקנים)`);
             return;
           }
         }
@@ -1033,12 +1075,7 @@ export function createHostTransport(
           : callbacks.onClientJoin(effectivePlayerId, msg.nickname ?? "", isRejoin);
 
         if (!decision.accepted) {
-          sendReply({
-            type: "JOIN_ACK",
-            playerId: effectivePlayerId,
-            accepted: false,
-            reason: decision.reason,
-          });
+          rejectJoin(decision.reason);
           return;
         }
 
@@ -1067,6 +1104,7 @@ export function createHostTransport(
             relaySenderToPlayer,
             clearRelaySenderLiveness,
           );
+          clearHandshakeTimer(transport.conn);
           unauthenticatedConns.delete(transport.conn);
           connToPlayerId.set(transport.conn, effectivePlayerId);
           playerIdToConn.set(effectivePlayerId, transport.conn);
@@ -1195,6 +1233,7 @@ export function createHostTransport(
   }
 
   function handlePeerConnectionDrop(conn: DataConnectionLike): void {
+    clearHandshakeTimer(conn);
     unauthenticatedConns.delete(conn);
     pendingPeerMessages.delete(conn);
     const boundId = connToPlayerId.get(conn);
@@ -1219,6 +1258,7 @@ export function createHostTransport(
     }
 
     unauthenticatedConns.add(conn);
+    startHandshakeTimer(conn);
 
     // Flush any queued JOIN_ACK / SYNC_ROOM if client data arrived before host's `open` settled
     conn.on("open", () => {
@@ -1482,6 +1522,7 @@ export function createHostTransport(
   }
 
   function closeAllConnections(): void {
+    clearAllHandshakeTimers();
     const connsToClose = new Set<DataConnectionLike>([
       ...unauthenticatedConns,
       ...connToPlayerId.keys(),

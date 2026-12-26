@@ -299,11 +299,12 @@ export function mountNamesisApp(root: HTMLElement): () => void {
 
   const modalRoot = el("div", { id: "modal-root" });
 
-  // Toast region (`popover="manual"` in Top Layer below topNav, `aria-live="polite"`, patched in-place)
+  // Toast region (`popover="manual"` in Top Layer anchored at bottom, `aria-live="polite"`, patched in-place)
+  const TOAST_STICKY_FOOTER_GAP_PX = 12;
   const toastEl = el("div", {
     id: "toast-banner",
     className:
-      "namesis-toast-popover transition-[opacity,transform] duration-200 opacity-0 -translate-y-2",
+      "namesis-toast-popover transition-[opacity,transform] duration-200 opacity-0 translate-y-2",
     attrs: {
       popover: "manual",
       role: "status",
@@ -341,20 +342,48 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     isToastPopoverOpen = false;
   };
 
+  const syncToastBottomOffset = (mountedInModal: boolean): void => {
+    if (mountedInModal) {
+      toastEl.style.removeProperty("--namesis-toast-bottom-offset");
+      return;
+    }
+    const startBar = root.querySelector<HTMLElement>("#lobby-start-bar");
+    if (!startBar || startBar.hidden) {
+      toastEl.style.removeProperty("--namesis-toast-bottom-offset");
+      return;
+    }
+    const computed = window.getComputedStyle(startBar);
+    if (computed.display === "none" || computed.visibility === "hidden") {
+      toastEl.style.removeProperty("--namesis-toast-bottom-offset");
+      return;
+    }
+    const rectHeight = startBar.getBoundingClientRect().height;
+    const barHeight = rectHeight > 0 ? rectHeight : startBar.offsetHeight;
+    if (barHeight <= 0) {
+      toastEl.style.removeProperty("--namesis-toast-bottom-offset");
+      return;
+    }
+    const bottomOffsetPx = Math.ceil(barHeight) + TOAST_STICKY_FOOTER_GAP_PX;
+    toastEl.style.setProperty("--namesis-toast-bottom-offset", `${bottomOffsetPx}px`);
+  };
+
   const syncToastMountTarget = (): void => {
     const openDialog = modalRoot.querySelector<HTMLDialogElement>("dialog[open]");
+    const mountedInModal = openDialog !== null;
     const targetParent: HTMLElement = openDialog ?? root;
-    if (toastEl.parentElement === targetParent) return;
-    safeHideToastPopover();
-    if (targetParent === root) {
-      if (modalRoot.parentElement === root) {
-        root.insertBefore(toastEl, modalRoot);
+    if (toastEl.parentElement !== targetParent) {
+      safeHideToastPopover();
+      if (targetParent === root) {
+        if (modalRoot.parentElement === root) {
+          root.insertBefore(toastEl, modalRoot);
+        } else {
+          root.appendChild(toastEl);
+        }
       } else {
-        root.appendChild(toastEl);
+        targetParent.appendChild(toastEl);
       }
-    } else {
-      targetParent.appendChild(toastEl);
     }
+    syncToastBottomOffset(mountedInModal);
   };
 
   const showToast = (message: string): void => {
@@ -391,14 +420,14 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       }
     }
 
-    toastEl.classList.remove("opacity-0", "-translate-y-2");
+    toastEl.classList.remove("opacity-0", "translate-y-2");
     toastEl.classList.add("opacity-100", "translate-y-0");
     toastInner.classList.remove("pointer-events-none");
     toastInner.classList.add("pointer-events-auto");
 
     toastTimeoutHandle = window.setTimeout(() => {
       toastEl.classList.remove("opacity-100", "translate-y-0");
-      toastEl.classList.add("opacity-0", "-translate-y-2");
+      toastEl.classList.add("opacity-0", "translate-y-2");
       toastInner.classList.remove("pointer-events-auto");
       toastInner.classList.add("pointer-events-none");
       toastTimeoutHandle = null;
@@ -467,6 +496,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
             onNotify: showToast,
             onClose: () => {
               activeModal = null;
+              syncToastBottomOffset(false);
             },
           });
         },
@@ -496,6 +526,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
           }
           activeModal = openHowToPlayModal(modalRoot, () => {
             activeModal = null;
+            syncToastBottomOffset(false);
           });
         },
       },
@@ -2434,6 +2465,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       },
       onCancel: () => {
         activeModal = null;
+        syncToastBottomOffset(false);
       },
     });
   });
