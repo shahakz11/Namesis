@@ -9,7 +9,19 @@
  * - Host-Also-Plays toggle + editable host nickname (zero ghost player!)
  */
 
-import { Bot, ChevronLeft, Crown, Play, Plus, Settings, Users, Wifi, WifiOff, X } from "lucide";
+import {
+  Bot,
+  ChevronLeft,
+  Crown,
+  Play,
+  Plus,
+  RefreshCw,
+  Settings,
+  Users,
+  Wifi,
+  WifiOff,
+  X,
+} from "lucide";
 import {
   type AppRole,
   type BotDifficulty,
@@ -47,6 +59,7 @@ export interface LobbyCallbacks {
   onStartGame: () => void;
   onNotify: (message: string) => void;
   onSwitchToParty?: () => void;
+  onReconnect?: () => void;
 }
 
 export interface LobbyOptions {
@@ -128,12 +141,18 @@ function resolveEditableAvatar(player: Player): PlayerAvatar {
   };
 }
 
-function renderPeerBadgeContent(badge: HTMLElement, status: PeerStatus, isHost: boolean): void {
+function renderPeerBadgeContent(
+  badge: HTMLElement,
+  status: PeerStatus,
+  isHost: boolean,
+  onReconnect?: () => void,
+): void {
   badge.replaceChildren();
   let dotClass = "bg-amber-400 animate-pulse";
   let badgeTone = "border-amber-400/35 bg-amber-500/15 text-amber-200";
   let label = isHost ? "מאתחל חיבור חי לטלפונים..." : "מתחבר לחדר...";
   let IconNode = Wifi;
+  let iconExtraClass = "";
 
   switch (status) {
     case "ready":
@@ -146,7 +165,8 @@ function renderPeerBadgeContent(badge: HTMLElement, status: PeerStatus, isHost: 
       dotClass = "bg-amber-400 animate-pulse";
       badgeTone = "border-amber-400/40 bg-amber-500/15 text-amber-200";
       label = "מנסה להתחבר מחדש...";
-      IconNode = Wifi;
+      IconNode = isHost ? RefreshCw : Wifi;
+      iconExtraClass = isHost ? " animate-spin" : "";
       break;
     case "offline":
       dotClass = "bg-slate-400";
@@ -166,12 +186,37 @@ function renderPeerBadgeContent(badge: HTMLElement, status: PeerStatus, isHost: 
       break;
   }
 
-  badge.className = `inline-flex items-center gap-2 px-3 py-1.5 rounded-full border text-xs font-bold ${badgeTone}`;
+  const showReconnectBtn = Boolean(
+    isHost && onReconnect && (status === "offline" || status === "error"),
+  );
+
+  badge.className = `inline-flex flex-wrap items-center justify-center gap-2 px-3 py-1.5 rounded-full border text-xs font-bold ${badgeTone}`;
   badge.append(
     el("span", { className: `w-2 h-2 rounded-full shrink-0 ${dotClass}` }),
-    icon(IconNode, "w-3.5 h-3.5 shrink-0"),
+    icon(IconNode, `w-3.5 h-3.5 shrink-0${iconExtraClass}`),
     el("span", { text: label }),
   );
+
+  if (showReconnectBtn && onReconnect) {
+    badge.append(
+      el(
+        "button",
+        {
+          id: "btn-lobby-reconnect",
+          className:
+            "inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-rose-500 hover:bg-rose-600 active:bg-rose-700 text-white text-xs font-bold shadow-sm transition-colors",
+          attrs: { type: "button" },
+          on: {
+            click: () => {
+              onReconnect();
+            },
+          },
+        },
+        icon(RefreshCw, "w-3 h-3 shrink-0"),
+        el("span", { text: "התחבר מחדש" }),
+      ),
+    );
+  }
 }
 
 export function createLobbyScreen(
@@ -194,13 +239,16 @@ export function createLobbyScreen(
   let invitePanel: ReturnType<typeof createInvitePanel> | null = null;
   let inviteCard: HTMLElement | null = null;
 
+  let lastPeerStatus: PeerStatus | null = null;
+
   if (!soloMode) {
     // Live Peer Status Pill
     peerStatusBadge = el("div", {
       id: "peer-status-badge",
       attrs: { role: "status", "aria-live": "polite" },
     });
-    renderPeerBadgeContent(peerStatusBadge, initialPeerStatus, isHost);
+    renderPeerBadgeContent(peerStatusBadge, initialPeerStatus, isHost, callbacks.onReconnect);
+    lastPeerStatus = initialPeerStatus;
 
     invitePanel = createInvitePanel({
       roomCode: initialRoom.code,
@@ -1154,8 +1202,9 @@ export function createLobbyScreen(
 
     if (!soloMode) {
       invitePanel?.update(room.code, currentBaseUrl);
-      if (peerStatusBadge) {
-        renderPeerBadgeContent(peerStatusBadge, peerStatus, isHost);
+      if (peerStatusBadge && peerStatus !== lastPeerStatus) {
+        lastPeerStatus = peerStatus;
+        renderPeerBadgeContent(peerStatusBadge, peerStatus, isHost, callbacks.onReconnect);
       }
     }
 

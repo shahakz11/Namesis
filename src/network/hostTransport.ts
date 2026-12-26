@@ -103,6 +103,7 @@ export interface HostTransport {
     persistedRelayPlayerSenders?: Record<string, string>,
     persistedPlayerReconnectTokens?: Record<string, string>,
   ): void;
+  reconnect(): void;
   broadcast(room: RoomState, sanitize: RoomSanitizer): void;
   kickPeer(playerId: string, reason?: string): void;
   dispose(): void;
@@ -720,9 +721,10 @@ export function createHostTransport(
     return true;
   }
 
-  function openRelayRoom(persistedToken?: string): void {
+  function openRelayRoom(persistedToken?: string, options: { reportFailure?: boolean } = {}): void {
     stopRelayPolling();
     relaySessionId += 1;
+    const sessionId = relaySessionId;
     relayActive = false;
     relayBroadcastInFlight = false;
     pendingRelayBroadcast = null;
@@ -743,6 +745,19 @@ export function createHostTransport(
     const token = resumingExisting ? trimmedPersisted : `host_${createUniqueSenderId()}`;
     relayHostToken = token;
     relayOpening = true;
+
+    const isStaleSession = (): boolean =>
+      disposed ||
+      sessionId !== relaySessionId ||
+      currentCode !== targetCode ||
+      relayHostToken !== token;
+
+    const reportRelayOpenFailure = (status: "offline" | "error" = "offline"): void => {
+      if (!options.reportFailure || isStaleSession()) return;
+      if (!peerReady && !relayActive) {
+        setStatus(status);
+      }
+    };
 
     const activateRelay = (
       initialMessages?: Array<{ id?: string; seq: number; senderId: string; payload: unknown }>,
@@ -774,7 +789,11 @@ export function createHostTransport(
             hostToken: token,
             afterSeq: 0,
           });
-          if (!pollRes || disposed || currentCode !== targetCode || relayHostToken !== token) {
+          if (isStaleSession()) {
+            return;
+          }
+          if (!pollRes) {
+            reportRelayOpenFailure("offline");
             return;
           }
           type RelayPollResponse = {
@@ -787,9 +806,10 @@ export function createHostTransport(
           try {
             pollData = (await pollRes.json()) as RelayPollResponse;
           } catch {
+            reportRelayOpenFailure(pollRes.status === 403 ? "error" : "offline");
             return;
           }
-          if (disposed || currentCode !== targetCode || relayHostToken !== token) return;
+          if (isStaleSession()) return;
 
           if (pollRes.ok && pollData?.ok) {
             activateRelay(
@@ -801,6 +821,7 @@ export function createHostTransport(
 
           // Only fall back to host_open if the relay room expired or was not found
           if (pollRes.status !== 404 && pollData?.error !== "ROOM_NOT_FOUND") {
+            reportRelayOpenFailure(pollRes.status === 403 ? "error" : "offline");
             return;
           }
         }
@@ -810,7 +831,11 @@ export function createHostTransport(
           code: targetCode,
           hostToken: token,
         });
-        if (!res || disposed || currentCode !== targetCode || relayHostToken !== token) {
+        if (isStaleSession()) {
+          return;
+        }
+        if (!res) {
+          reportRelayOpenFailure("offline");
           return;
         }
         if (res.status === 409) {
@@ -825,20 +850,25 @@ export function createHostTransport(
           return;
         }
         if (!res.ok) {
+          reportRelayOpenFailure(res.status === 403 ? "error" : "offline");
           return;
         }
         try {
           const data = (await res.json()) as { ok?: boolean };
-          if (!data?.ok) return;
+          if (!data?.ok) {
+            reportRelayOpenFailure("offline");
+            return;
+          }
         } catch {
+          reportRelayOpenFailure("offline");
           return;
         }
-        if (disposed || currentCode !== targetCode || relayHostToken !== token) return;
+        if (isStaleSession()) return;
 
         activateRelay();
         void pollRelayInbox();
       } finally {
-        if (relayHostToken === token) {
+        if (sessionId === relaySessionId) {
           relayOpening = false;
         }
       }
@@ -1436,12 +1466,12 @@ export function createHostTransport(
     });
   }
 
-  function initPeerForCurrentCode(): void {
+  function initPeerForCurrentCode(initialStatus: PeerStatus = "connecting"): void {
     destroyActivePeer();
     if (disposed) return;
 
-    if (!relayActive) {
-      setStatus("connecting");
+    if (!relayActive && currentStatus !== initialStatus) {
+      setStatus(initialStatus);
     }
 
     const peerId = peerIdForRoom(currentCode);
@@ -1451,7 +1481,7 @@ export function createHostTransport(
     try {
       peerOrPromise = customPeerFactory ? customPeerFactory(peerId) : createDefaultPeer(peerId);
     } catch {
-      if (!relayActive) {
+      if (!relayActive && !(initialStatus === "reconnecting" && relayOpening)) {
         setStatus("offline");
       }
       return;
@@ -1472,7 +1502,7 @@ export function createHostTransport(
         })
         .catch(() => {
           if (disposed || initSeq !== peerInitSeq) return;
-          if (!relayActive) {
+          if (!relayActive && !(initialStatus === "reconnecting" && relayOpening)) {
             setStatus("offline");
           }
         });
@@ -1582,6 +1612,31 @@ export function createHostTransport(
       openBroadcastChannel();
       openRelayRoom(persistedRelayHostToken);
       initPeerForCurrentCode();
+    },
+
+    reconnect(): void {
+      if (disposed || !currentCode) return;
+      clearAllTimers();
+      relayConsecutiveErrors = 0;
+      hostReconnectAttempts = 0;
+      unavailableIdRetries = 0;
+
+      // Preserve active relay player bindings across reconnect so the latest room snapshot
+      // is republished to all existing guests as soon as the relay room re-activates.
+      for (const [playerId, senderId] of relayPlayerToSender.entries()) {
+        pendingResumeRelaySenders.set(playerId, senderId);
+      }
+
+      const existingRelayToken = relayHostToken.trim();
+      isResumeMode = existingRelayToken.length > 0;
+
+      if (!broadcastChannel) {
+        openBroadcastChannel();
+      }
+
+      setStatus("reconnecting");
+      openRelayRoom(existingRelayToken || undefined, { reportFailure: true });
+      initPeerForCurrentCode("reconnecting");
     },
 
     broadcast(room: RoomState, sanitize: RoomSanitizer): void {
