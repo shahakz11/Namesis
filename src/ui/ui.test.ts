@@ -2118,6 +2118,108 @@ describe("Winner Name Insights Card", () => {
     handle.dispose();
   });
 
+  it("omits min-h-[420px] on bodySlot after loading a rare name without decade data while preserving 420px on loading state", async () => {
+    let resolveRare!: (value: NameInsights | null) => void;
+    const rareWithoutDecades: NameInsights = {
+      name: "עוודאללה",
+      total: 13,
+      gender: { male: 13, female: 0 },
+      sectors: { jewish: 0, muslim: 13, christian: 0, druze: 0 },
+      decades: [
+        { label: "שנות ה-50", shortLabel: "50׳", startYear: 1949, endYear: 1959, count: 0 },
+        { label: "שנות ה-60", shortLabel: "60׳", startYear: 1960, endYear: 1969, count: 0 },
+        { label: "שנות ה-70", shortLabel: "70׳", startYear: 1970, endYear: 1979, count: 0 },
+        { label: "שנות ה-80", shortLabel: "80׳", startYear: 1980, endYear: 1989, count: 0 },
+        { label: "שנות ה-90", shortLabel: "90׳", startYear: 1990, endYear: 1999, count: 0 },
+        { label: "שנות ה-2000", shortLabel: "2000׳", startYear: 2000, endYear: 2009, count: 0 },
+        { label: "שנות ה-2010", shortLabel: "2010׳", startYear: 2010, endYear: 2019, count: 0 },
+        { label: "2020–2024", shortLabel: "2020+", startYear: 2020, endYear: 2024, count: 0 },
+      ],
+      peakYear: null,
+      peakYearCount: 0,
+    };
+
+    const handle = createWinnerInsightsCard({
+      winners: [{ name: "עוודאללה", playerNames: ["דנה"] }],
+      loader: () =>
+        new Promise<NameInsights | null>((resolve) => {
+          resolveRare = resolve;
+        }),
+    });
+    root.appendChild(handle.element);
+
+    // Loading state still reserves 420px height via the skeleton wrapper, not bodySlot
+    const skeleton = handle.element.querySelector<HTMLElement>("[data-insights-skeleton]");
+    expect(skeleton?.className).toContain("min-h-[420px]");
+    const bodySlot = skeleton?.parentElement;
+    expect(bodySlot).not.toBeNull();
+    expect(bodySlot?.className).not.toContain("min-h-[420px]");
+
+    resolveRare(rareWithoutDecades);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const loadedBody = handle.element.querySelector<HTMLElement>('[data-insights-loaded="true"]');
+    expect(loadedBody).not.toBeNull();
+    expect(loadedBody?.parentElement?.className).not.toContain("min-h-[420px]");
+    expect(loadedBody?.className).not.toContain("min-h-[420px]");
+    expect(handle.element.querySelector("[data-insights-trend-section]")).toBeNull();
+    expect(handle.element.textContent).toContain("בנים 100% (13)");
+    expect(handle.element.textContent).toContain("בנות 0% (0)");
+    expect(handle.element.textContent).toContain("מוסלמים 100% (13)");
+
+    handle.dispose();
+  });
+
+  it('isolates sub-1% shares in <bdi dir="ltr"> and renders <1% instead of 0% for non-zero gender counts', () => {
+    const skewedSample: NameInsights = {
+      name: "דוד",
+      total: 97354,
+      gender: { male: 97334, female: 20 },
+      sectors: { jewish: 97000, muslim: 200, christian: 100, druze: 54 },
+      decades: [
+        { label: "שנות ה-50", shortLabel: "50׳", startYear: 1949, endYear: 1959, count: 12000 },
+        { label: "שנות ה-60", shortLabel: "60׳", startYear: 1960, endYear: 1969, count: 14000 },
+      ],
+      peakYear: 1962,
+      peakYearCount: 1800,
+    };
+
+    const body = buildNameInsightsBody(skewedSample);
+    root.appendChild(body);
+
+    // Non-zero sub-1% gender count renders <1% instead of 0%
+    expect(body.textContent).toContain("בנים 100% (97,334)");
+    expect(body.textContent).toContain("בנות <1% (20)");
+    expect(body.textContent).not.toContain("בנות 0% (20)");
+
+    // Gender bar aria-label uses formatted share strings directly without duplicate percent words
+    const genderBar = body.querySelector('[data-gender-segment="male"]')?.parentElement;
+    expect(genderBar?.getAttribute("role")).toBe("img");
+    expect(genderBar?.getAttribute("aria-label")).toBe("פיצול מגדרי: בנים 100%, בנות <1%");
+
+    // Both gender rows and sector chips wrap percentages in <bdi dir="ltr">
+    const genderBdis = Array.from(
+      genderBar?.nextElementSibling?.querySelectorAll<HTMLElement>("bdi") ?? [],
+    );
+    expect(genderBdis.map((el) => ({ dir: el.getAttribute("dir"), text: el.textContent }))).toEqual(
+      [
+        { dir: "ltr", text: "100%" },
+        { dir: "ltr", text: "<1%" },
+      ],
+    );
+
+    const muslimBdi = body.querySelector<HTMLElement>('[data-sector-chip="muslim"] bdi');
+    const christianBdi = body.querySelector<HTMLElement>('[data-sector-chip="christian"] bdi');
+    const druzeBdi = body.querySelector<HTMLElement>('[data-sector-chip="druze"] bdi');
+    expect(muslimBdi?.getAttribute("dir")).toBe("ltr");
+    expect(muslimBdi?.textContent).toBe("<1%");
+    expect(christianBdi?.getAttribute("dir")).toBe("ltr");
+    expect(christianBdi?.textContent).toBe("<1%");
+    expect(druzeBdi?.getAttribute("dir")).toBe("ltr");
+    expect(druzeBdi?.textContent).toBe("<1%");
+  });
+
   it("clamps the בעשור peak decade label inside the 0..360 SVG viewBox across all 8 decade positions", () => {
     const baseDecades = MOCK_INSIGHTS_MAP["עתליה"]!.decades;
 
