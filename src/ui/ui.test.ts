@@ -1397,6 +1397,7 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
       roomCode: "EXIT1",
       playerId: "p_saved_2",
       nickname: "דני",
+      reconnectToken: "b".repeat(64),
       savedAt: Date.now(),
     });
     window.history.replaceState({}, "", "/");
