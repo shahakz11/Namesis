@@ -7247,6 +7247,289 @@ describe("Mobile Modal, Desktop Home Layout & Control Polish", () => {
     expect(discChip.querySelector("span.sr-only")).toBeNull();
   });
 
+  it("renders a collapsible round-by-round recap accordion on Podium with constraints, winners, rarity, and telepathy badges", () => {
+    const room = createRoomState("REC01", { roundsCount: 3 });
+    room.phase = "podium";
+    room.round = 3;
+    room.players = {
+      p1: makePlayer({ id: "p1", nickname: "נועה", score: 220 }),
+      p2: makePlayer({ id: "p2", nickname: "עומר", score: 170 }),
+      p3: makePlayer({ id: "p3", nickname: "מאיה", score: 100 }),
+    };
+    room.roundConstraints = {
+      1: "none",
+      2: "starts_alef",
+      3: "no_repeated_letters",
+    };
+    room.roundResults = {
+      1: [
+        {
+          playerId: "p1",
+          nickname: "נועה",
+          submittedName: "אליעזר",
+          canonicalName: "אליעזר",
+          count: 420,
+          status: "valid",
+          rank: 1,
+          basePoints: 100,
+          rarityBonus: 0,
+          points: 100,
+          rarityTier: "rare",
+          rarityPct: 72,
+          source: "local_db",
+        },
+        {
+          playerId: "p2",
+          nickname: "עומר",
+          submittedName: "דוד",
+          canonicalName: "דוד",
+          count: 85000,
+          status: "valid",
+          rank: 2,
+          basePoints: 70,
+          rarityBonus: 0,
+          points: 70,
+          rarityTier: "mainstream",
+          rarityPct: 12,
+          source: "local_db",
+        },
+      ],
+      2: [
+        {
+          playerId: "p2",
+          nickname: "עומר",
+          submittedName: "אבישג",
+          canonicalName: "אבישג",
+          count: 18,
+          status: "valid",
+          rank: 1,
+          basePoints: 100,
+          rarityBonus: 20,
+          points: 120,
+          rarityTier: "legendary",
+          rarityPct: 96,
+          source: "local_db",
+        },
+        {
+          playerId: "p1",
+          nickname: "נועה",
+          submittedName: "איתי",
+          canonicalName: "איתי",
+          count: 14200,
+          status: "duplicate",
+          rank: null,
+          basePoints: 0,
+          rarityBonus: 0,
+          points: 0,
+          rarityTier: null,
+          rarityPct: 0,
+          source: "local_db",
+        },
+        {
+          playerId: "p3",
+          nickname: "מאיה",
+          submittedName: "איתי",
+          canonicalName: "איתי",
+          count: 14200,
+          status: "duplicate",
+          rank: null,
+          basePoints: 0,
+          rarityBonus: 0,
+          points: 0,
+          rarityTier: null,
+          rarityPct: 0,
+          source: "local_db",
+        },
+      ],
+      3: [
+        {
+          playerId: "p3",
+          nickname: "מאיה",
+          submittedName: "כרמל",
+          canonicalName: "כרמל",
+          count: 1450,
+          status: "valid",
+          rank: 1,
+          basePoints: 100,
+          rarityBonus: 0,
+          points: 100,
+          rarityTier: "familiar",
+          rarityPct: 55,
+          source: "local_db",
+        },
+        {
+          playerId: "p1",
+          nickname: "נועה",
+          submittedName: "",
+          canonicalName: "",
+          count: 0,
+          status: "no_submission",
+          rank: null,
+          basePoints: 0,
+          rarityBonus: 0,
+          points: 0,
+          rarityTier: null,
+          rarityPct: 0,
+          source: "none",
+        },
+      ],
+    };
+
+    const podium = createPodiumScreen(room, "player", "p1", "https://namesis.app/?room=REC01", {
+      onPlayAgain: vi.fn(),
+      onReturnHome: vi.fn(),
+      onNotify: vi.fn(),
+      onPlayCue: vi.fn(),
+    });
+    root.appendChild(podium.element);
+
+    const recapSection = podium.element.querySelector<HTMLElement>("#podium-round-recap")!;
+    expect(recapSection).not.toBeNull();
+    expect(recapSection.textContent).toContain("היסטוריית סיבובים");
+
+    // Positioned below highlights and above action buttons
+    const shareBtn = podium.element.querySelector<HTMLElement>("#btn-share-summary")!;
+    expect(
+      Boolean(recapSection.compareDocumentPosition(shareBtn) & Node.DOCUMENT_POSITION_FOLLOWING),
+    ).toBe(true);
+
+    // All 3 rounds rendered and collapsed by default
+    const triggers = [1, 2, 3].map(
+      (n) => podium.element.querySelector<HTMLButtonElement>(`#recap-round-trigger-${n}`)!,
+    );
+    const panels = [1, 2, 3].map(
+      (n) => podium.element.querySelector<HTMLElement>(`#recap-round-panel-${n}`)!,
+    );
+    for (let i = 0; i < 3; i += 1) {
+      expect(triggers[i]!.getAttribute("aria-expanded")).toBe("false");
+      expect(triggers[i]!.className).toContain("min-h-[44px]");
+      expect(panels[i]!.hidden).toBe(true);
+    }
+
+    // Round 1 summary includes "ללא הגבלה", winner, and rarest gem
+    expect(triggers[0]!.textContent).toContain("סיבוב 1");
+    expect(triggers[0]!.textContent).toContain("ללא הגבלה");
+    expect(triggers[0]!.textContent).toContain("נועה");
+    expect(triggers[0]!.textContent).toContain("💎 אליעזר");
+    expect(triggers[0]!.querySelector("[data-recap-collision]")).toBeNull();
+
+    // Round 2 summary includes constraint, winner, rarest gem, and telepathy badge
+    expect(triggers[1]!.textContent).toContain("מתחיל באות א׳");
+    expect(triggers[1]!.textContent).toContain("עומר");
+    expect(triggers[1]!.textContent).toContain("💎 אבישג");
+    expect(triggers[1]!.textContent).toContain("💥 טלפתיה");
+
+    // Expanding Round 2 reveals all players' submissions, population counts, badges, and points
+    triggers[1]!.click();
+    expect(triggers[1]!.getAttribute("aria-expanded")).toBe("true");
+    expect(panels[1]!.hidden).toBe(false);
+    expect(panels[1]!.textContent).toContain("אבישג");
+    expect(panels[1]!.textContent).toContain("רק 18 בישראל");
+    expect(panels[1]!.textContent).toContain("אגדי 💎");
+    expect(panels[1]!.textContent).toContain("+120 נק׳");
+    expect(panels[1]!.textContent).toContain("כפילות 💥");
+    expect(panels[1]!.textContent).toContain("14,200 בישראל");
+    expect(panels[1]!.textContent).toContain("0 נק׳");
+    expect(panels[1]!.textContent).toContain("את/ה");
+
+    // Clicking again collapses Round 2
+    triggers[1]!.click();
+    expect(triggers[1]!.getAttribute("aria-expanded")).toBe("false");
+    expect(panels[1]!.hidden).toBe(true);
+  });
+
+  it("handles missing legacy roundConstraints gracefully with a neutral fallback label", () => {
+    const room = createRoomState("LEG01", { roundsCount: 3 });
+    room.phase = "podium";
+    room.round = 1;
+    delete room.roundConstraints;
+    room.players = {
+      p1: makePlayer({ id: "p1", nickname: "<img src=x onerror=alert(1)>", score: 100 }),
+    };
+    room.roundResults = {
+      1: [
+        {
+          playerId: "p1",
+          nickname: "<img src=x onerror=alert(1)>",
+          submittedName: "<script>alert(2)</script>",
+          canonicalName: "<script>alert(2)</script>",
+          count: 50,
+          status: "valid",
+          rank: 1,
+          basePoints: 100,
+          rarityBonus: 0,
+          points: 100,
+          rarityTier: "very_rare",
+          rarityPct: 85,
+          source: "local_db",
+        },
+      ],
+    };
+
+    const podium = createPodiumScreen(room, "player", null, "https://namesis.app/", {
+      onPlayAgain: vi.fn(),
+      onReturnHome: vi.fn(),
+      onNotify: vi.fn(),
+      onPlayCue: vi.fn(),
+    });
+    root.appendChild(podium.element);
+
+    const trigger = podium.element.querySelector<HTMLButtonElement>("#recap-round-trigger-1")!;
+    expect(trigger).not.toBeNull();
+    expect(trigger.textContent).toContain("סיבוב רגיל");
+    // Strict XSS check: no injected elements inside recap
+    expect(podium.element.querySelectorAll("script, img").length).toBe(0);
+  });
+
+  it("records roundConstraints across a 3-round Party match and clears them on Play Again", async () => {
+    vi.useFakeTimers();
+    try {
+      const dispose = mountNamesisApp(root);
+      root.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
+      root.querySelector<HTMLButtonElement>("#btn-add-bot")!.click();
+      root.querySelector<HTMLButtonElement>("#btn-add-bot")!.click();
+      root.querySelector<HTMLInputElement>('input[name="lobby-rounds"][value="3"]')!.click();
+      root.querySelector<HTMLInputElement>('input[name="lobby-timer"][value="20"]')!.click();
+      root.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
+
+      await vi.advanceTimersByTimeAsync(3_500);
+      for (let round = 1; round <= 3; round += 1) {
+        await vi.advanceTimersByTimeAsync(21_000);
+        root.querySelector<HTMLButtonElement>("#btn-skip-reveal")?.click();
+        root.querySelector<HTMLButtonElement>("#btn-next-round")!.click();
+        if (round < 3) {
+          await vi.advanceTimersByTimeAsync(3_500);
+        }
+      }
+
+      // On Podium: all 3 rounds appear in the accordion, Round 1 has "ללא הגבלה",
+      // and persisted host session retains all 3 roundConstraints
+      const recap = root.querySelector<HTMLElement>("#podium-round-recap")!;
+      expect(recap).not.toBeNull();
+      expect(recap.querySelectorAll("[data-recap-round]").length).toBe(3);
+      expect(recap.querySelector("#recap-round-trigger-1")?.textContent).toContain("ללא הגבלה");
+      const podiumSaved = loadHostSession();
+      expect(Object.keys(podiumSaved?.room.roundConstraints ?? {})).toEqual(["1", "2", "3"]);
+      expect(podiumSaved?.room.roundConstraints?.[1]).toBe("none");
+
+      // Expand Round 1 and verify players are listed
+      recap.querySelector<HTMLButtonElement>("#recap-round-trigger-1")!.click();
+      const panel1 = recap.querySelector<HTMLElement>("#recap-round-panel-1")!;
+      expect(panel1.hidden).toBe(false);
+      expect(panel1.querySelectorAll("[data-recap-player-id]").length).toBeGreaterThanOrEqual(2);
+
+      // Click Play Again -> saved host session resets roundConstraints & roundResults to {}
+      root.querySelector<HTMLButtonElement>("#btn-play-again")!.click();
+      const saved = loadHostSession();
+      expect(saved?.room.roundConstraints).toEqual({});
+      expect(saved?.room.roundResults).toEqual({});
+
+      dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("renders a 2px amber has-[:focus-visible] ring on the solo nickname wrapper while keeping focus:outline-none on #inp-host-nick", () => {
     const room = createRoomState("SOL01");
     room.settings.hostPlays = true;

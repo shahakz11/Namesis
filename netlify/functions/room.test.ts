@@ -9,6 +9,8 @@ import handler, {
   listMemoryStoreKeysForTests,
   MAX_CLIENT_REGISTER_PER_IP,
   MAX_CLIENT_REGISTER_PER_ROOM_IP,
+  MAX_INBOX_SIZE,
+  MAX_OUTBOX_PER_SENDER,
   MAX_REQUEST_BODY_BYTES,
   MAX_SENDERS_PER_ROOM,
   resetMemoryStoreForTests,
@@ -1430,6 +1432,158 @@ describe("netlify/functions/room relay authentication & sender-bound snapshots",
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("deduplicates and bounds ackIds in host_poll and client_poll to prevent blob delete amplification", async () => {
+    const backing = new Map<string, { value: string; etag: string }>();
+    let etagSeq = 0;
+    const deletedKeys: string[] = [];
+
+    const countingStore: BlobStoreLike = {
+      async get(key: string): Promise<string | null> {
+        return backing.get(key)?.value ?? null;
+      },
+      async getWithMetadata(key: string): Promise<BlobGetWithMetadataResult | null> {
+        const entry = backing.get(key);
+        return entry ? { data: entry.value, etag: entry.etag } : null;
+      },
+      async set(key: string, value: string, options?: BlobSetOptions): Promise<BlobWriteResult> {
+        const existing = backing.get(key);
+        if (options?.onlyIfNew && existing !== undefined) {
+          return { modified: false };
+        }
+        if (options?.onlyIfMatch !== undefined) {
+          if (!existing || existing.etag !== options.onlyIfMatch) {
+            return { modified: false };
+          }
+        }
+        etagSeq += 1;
+        backing.set(key, { value, etag: `"count-${etagSeq}"` });
+        return { modified: true };
+      },
+      async delete(key: string): Promise<void> {
+        deletedKeys.push(key);
+        backing.delete(key);
+      },
+      async list(options?: { prefix?: string }): Promise<BlobListResult> {
+        const prefix = options?.prefix ?? "";
+        const keys = [...backing.keys()].filter((k) => !prefix || k.startsWith(prefix)).sort();
+        return { blobs: keys.map((key) => ({ key })) };
+      },
+    };
+
+    setStoreForTests(countingStore);
+
+    const openRes = await post({
+      action: "host_open",
+      code: "ACK01",
+      hostToken: "host-token-ack",
+    });
+    expect(openRes.status).toBe(200);
+
+    const joinRes = await post({
+      action: "client_send",
+      code: "ACK01",
+      senderId: "sender-ack",
+      payload: { type: "JOIN", playerId: "p_ack", nickname: "AckPlayer" },
+    });
+    expect(joinRes.status).toBe(200);
+    const clientToken = joinRes.data["clientToken"] as string;
+    const joinMsgId = joinRes.data["id"] as string;
+
+    const outboxSendRes = await post({
+      action: "host_send",
+      code: "ACK01",
+      hostToken: "host-token-ack",
+      targetSenderId: "sender-ack",
+      payload: { type: "JOIN_ACK", accepted: true, playerId: "p_ack" },
+    });
+    expect(outboxSendRes.status).toBe(200);
+    const outboxMsgId = outboxSendRes.data["id"] as string;
+
+    // 1. 3,500 duplicate ackIds on client_poll deduplicate to a single store.delete() call
+    deletedKeys.length = 0;
+    const dupClientPoll = await post({
+      action: "client_poll",
+      code: "ACK01",
+      senderId: "sender-ack",
+      clientToken,
+      afterSeq: 0,
+      ackIds: Array.from({ length: 3500 }, () => "a"),
+    });
+    expect(dupClientPoll.status).toBe(200);
+    expect(deletedKeys).toHaveLength(1);
+    expect(deletedKeys.length).toBeLessThanOrEqual(MAX_OUTBOX_PER_SENDER);
+
+    // 2. 3,500 duplicate ackIds on host_poll deduplicate to a single store.delete() call
+    deletedKeys.length = 0;
+    const dupHostPoll = await post({
+      action: "host_poll",
+      code: "ACK01",
+      hostToken: "host-token-ack",
+      afterSeq: 0,
+      ackIds: Array.from({ length: 3500 }, () => "a"),
+    });
+    expect(dupHostPoll.status).toBe(200);
+    expect(deletedKeys).toHaveLength(1);
+    expect(deletedKeys.length).toBeLessThanOrEqual(MAX_INBOX_SIZE);
+
+    // 3. Oversized distinct ackIds on client_poll are capped at MAX_OUTBOX_PER_SENDER (50)
+    deletedKeys.length = 0;
+    const distinctClientAckIds = Array.from(
+      { length: MAX_OUTBOX_PER_SENDER + 100 },
+      (_, i) => `c${i}`,
+    );
+    const cappedClientPoll = await post({
+      action: "client_poll",
+      code: "ACK01",
+      senderId: "sender-ack",
+      clientToken,
+      afterSeq: 0,
+      ackIds: distinctClientAckIds,
+    });
+    expect(cappedClientPoll.status).toBe(200);
+    expect(deletedKeys).toHaveLength(MAX_OUTBOX_PER_SENDER);
+
+    // 4. Oversized distinct ackIds on host_poll are capped at MAX_INBOX_SIZE (200)
+    deletedKeys.length = 0;
+    const distinctHostAckIds = Array.from({ length: MAX_INBOX_SIZE + 100 }, (_, i) => `h${i}`);
+    const cappedHostPoll = await post({
+      action: "host_poll",
+      code: "ACK01",
+      hostToken: "host-token-ack",
+      afterSeq: 0,
+      ackIds: distinctHostAckIds,
+    });
+    expect(cappedHostPoll.status).toBe(200);
+    expect(deletedKeys).toHaveLength(MAX_INBOX_SIZE);
+
+    // 5. Duplicate IDs before a real ID do not consume unique-ID budget
+    deletedKeys.length = 0;
+    const dupThenRealClientPoll = await post({
+      action: "client_poll",
+      code: "ACK01",
+      senderId: "sender-ack",
+      clientToken,
+      afterSeq: 0,
+      ackIds: [...Array.from({ length: MAX_OUTBOX_PER_SENDER + 10 }, () => "dup"), outboxMsgId],
+    });
+    expect(dupThenRealClientPoll.status).toBe(200);
+    expect(deletedKeys).toHaveLength(2);
+    expect(dupThenRealClientPoll.data["messages"]).toEqual([]);
+
+    // 6. Empty/invalid ackIds still preserves afterSeq > 0 fallback deletion
+    deletedKeys.length = 0;
+    const fallbackHostPoll = await post({
+      action: "host_poll",
+      code: "ACK01",
+      hostToken: "host-token-ack",
+      afterSeq: Number.MAX_SAFE_INTEGER,
+      ackIds: ["bad:id", "bad/id", 123],
+    });
+    expect(fallbackHostPoll.status).toBe(200);
+    expect(fallbackHostPoll.data["messages"]).toEqual([]);
+    expect(deletedKeys.some((key) => key.endsWith(`:${joinMsgId}`))).toBe(true);
   });
 
   it("rejects unregistered LEAVE requests with 403 FORBIDDEN without enqueuing inbox messages or blocking legitimate players", async () => {
