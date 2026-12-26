@@ -5,8 +5,6 @@
  * additional safe URL, storage, and transport option helpers.
  */
 
-export const NETWORK_MODULE_READY = true;
-
 export {
   type ClientReconnectState,
   type ClientTransport,
