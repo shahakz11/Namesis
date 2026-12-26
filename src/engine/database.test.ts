@@ -1,16 +1,23 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { NAMES_DB, NAMES_DB_COUNT } from "@/data/namesDb";
-import { createNameDatabase, extractRecordCount, loadNameDatabase } from "./database";
+import {
+  __resetDefaultNameDatabaseForTests,
+  createNameDatabase,
+  extractRecordCount,
+  loadDefaultNameDatabase,
+  loadNameDatabase,
+} from "./database";
 import { normalizeHebrewName } from "./normalize";
 
 describe("database", () => {
   afterEach(() => {
+    __resetDefaultNameDatabaseForTests(null);
     vi.restoreAllMocks();
   });
 
   describe("local lookup resolution order", () => {
     it("resolves exact normalized names, nikud, maqaf, bidirectional space<->hyphen, and final-letter variants", () => {
-      const db = createNameDatabase();
+      const db = createNameDatabase(NAMES_DB);
 
       // Exact + nikud (official CBS 2025/391 count for דוד = 97,354)
       const exact = db.lookup("דָּוִד");
@@ -61,7 +68,7 @@ describe("database", () => {
         expect(Number.isInteger(count) && count > 0).toBe(true);
       }
 
-      const db = createNameDatabase();
+      const db = createNameDatabase(NAMES_DB, { preNormalized: true });
       expect(db.getCount()).toBe(NAMES_DB_COUNT);
       expect(Object.isFrozen(db.getAllKeys())).toBe(true);
       expect(db.getAllKeys().length).toBe(NAMES_DB_COUNT);
@@ -217,6 +224,46 @@ describe("database", () => {
       const offlineErr = await db.lookupWithFallback("אלמוני");
       expect(offlineErr.found).toBe(false);
       expect(offlineErr.source).toBe("none");
+    });
+  });
+
+  describe("lazy loadDefaultNameDatabase()", () => {
+    it("dynamically loads the bundled CBS dataset and caches the resulting instance", async () => {
+      const [db1, db2] = await Promise.all([loadDefaultNameDatabase(), loadDefaultNameDatabase()]);
+      expect(db1).toBe(db2);
+      expect(db1.getCount()).toBe(NAMES_DB_COUNT);
+      expect(db1.lookup("דוד")).toEqual({
+        found: true,
+        canonical: "דוד",
+        count: 97354,
+        source: "local_db",
+      });
+    });
+
+    it("clears the cached promise on failure so a subsequent retry succeeds", async () => {
+      const loader = vi
+        .fn<() => Promise<Readonly<Record<string, number>>>>()
+        .mockRejectedValueOnce(new Error("chunk network failure"))
+        .mockResolvedValueOnce({ דוד: 97354, עתליה: 885 });
+
+      __resetDefaultNameDatabaseForTests(loader);
+
+      await expect(loadDefaultNameDatabase()).rejects.toThrow("chunk network failure");
+      expect(loader).toHaveBeenCalledTimes(1);
+
+      const retriedDb = await loadDefaultNameDatabase();
+      expect(loader).toHaveBeenCalledTimes(2);
+      expect(retriedDb.lookup("עתליה")).toEqual({
+        found: true,
+        canonical: "עתליה",
+        count: 885,
+        source: "local_db",
+      });
+
+      // Subsequent calls reuse the cached database without invoking loader again
+      const cachedDb = await loadDefaultNameDatabase();
+      expect(cachedDb).toBe(retriedDb);
+      expect(loader).toHaveBeenCalledTimes(2);
     });
   });
 

@@ -20,8 +20,9 @@ import {
   saveSoloNickname,
 } from "@/network";
 import type { Player, RoomState, RoundResult } from "@/types";
+import relayHandler, { resetMemoryStoreForTests } from "../../netlify/functions/room";
 import type { NameInsights } from "../data/nameInsights";
-import { copyToClipboard } from "./dom";
+import { copyToClipboard, triggerConfetti } from "./dom";
 import {
   buildNameInsightsBody,
   createCountdownScreen,
@@ -46,9 +47,15 @@ vi.mock("qrcode", () => ({
   },
 }));
 
-vi.mock("canvas-confetti", () => ({
-  default: vi.fn(() => null),
-}));
+vi.mock("canvas-confetti", () => {
+  const confettiFn = vi.fn(() => null);
+  const confettiMock = Object.assign(confettiFn, {
+    create: vi.fn(() => confettiFn),
+  });
+  return {
+    default: confettiMock,
+  };
+});
 
 const MOCK_INSIGHTS_MAP: Record<string, NameInsights> = {
   עתליה: {
@@ -874,26 +881,127 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
     expect(document.activeElement).toBe(gameBtn);
   });
 
-  it("suppresses global M mute shortcut while a modal dialog is open", () => {
+  it("suppresses global Alt+M mute shortcut while a modal dialog is open", () => {
     const dispose = mountNamesisApp(root);
     const muteBtn = root.querySelector<HTMLButtonElement>("#btn-mute")!;
     const helpBtn = root.querySelector<HTMLButtonElement>("#btn-how-to-play")!;
 
     expect(muteBtn.getAttribute("aria-pressed")).toBe("false");
 
-    // Open How-to-Play modal and press M -> mute state must NOT change
+    // Open How-to-Play modal and press Alt+M -> mute state must NOT change
     helpBtn.click();
     expect(root.querySelector("dialog#modal-how-to-play")).not.toBeNull();
 
-    document.dispatchEvent(new KeyboardEvent("keydown", { key: "m", bubbles: true }));
+    const modalKeyEv = new KeyboardEvent("keydown", {
+      key: "m",
+      code: "KeyM",
+      altKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    document.dispatchEvent(modalKeyEv);
     expect(muteBtn.getAttribute("aria-pressed")).toBe("false");
+    expect(modalKeyEv.defaultPrevented).toBe(false);
 
-    // Close modal via Escape -> M shortcut works again
+    // Close modal via Escape -> Alt+M shortcut works again
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     expect(root.querySelector("dialog#modal-how-to-play")).toBeNull();
 
-    document.dispatchEvent(new KeyboardEvent("keydown", { key: "m", bubbles: true }));
+    const postCloseEv = new KeyboardEvent("keydown", {
+      key: "m",
+      code: "KeyM",
+      altKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    document.dispatchEvent(postCloseEv);
     expect(muteBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(postCloseEv.defaultPrevented).toBe(true);
+
+    dispose();
+  });
+
+  it("requires Alt+M for the global mute shortcut, exposes shortcut metadata, and ignores bare keys or editable fields", () => {
+    vi.useFakeTimers();
+    const dispose = mountNamesisApp(root);
+    const muteBtn = root.querySelector<HTMLButtonElement>("#btn-mute")!;
+    const soloBtn = root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")!;
+
+    // Metadata communicates Alt+M shortcut
+    expect(muteBtn.getAttribute("aria-keyshortcuts")).toBe("Alt+M");
+    expect(muteBtn.getAttribute("title")).toBe("השתק צלילים (Alt+M)");
+    expect(muteBtn.getAttribute("aria-pressed")).toBe("false");
+
+    // Bare single-character presses (m, M, Hebrew צ) on a focused non-editable control must NOT toggle mute
+    soloBtn.focus();
+    for (const init of [
+      { key: "m", code: "KeyM" },
+      { key: "M", code: "KeyM", shiftKey: true },
+      { key: "צ", code: "KeyM" },
+    ]) {
+      const ev = new KeyboardEvent("keydown", { ...init, bubbles: true, cancelable: true });
+      soloBtn.dispatchEvent(ev);
+      expect(muteBtn.getAttribute("aria-pressed")).toBe("false");
+      expect(ev.defaultPrevented).toBe(false);
+    }
+
+    // Extra modifiers alongside Alt (Ctrl, Meta, Shift) and held-key repeats must NOT toggle mute
+    for (const init of [
+      { key: "m", code: "KeyM", altKey: true, ctrlKey: true },
+      { key: "m", code: "KeyM", altKey: true, metaKey: true },
+      { key: "M", code: "KeyM", altKey: true, shiftKey: true },
+      { key: "m", code: "KeyM", altKey: true, repeat: true },
+    ]) {
+      const ev = new KeyboardEvent("keydown", { ...init, bubbles: true, cancelable: true });
+      soloBtn.dispatchEvent(ev);
+      expect(muteBtn.getAttribute("aria-pressed")).toBe("false");
+      expect(ev.defaultPrevented).toBe(false);
+    }
+
+    // Alt+M (including macOS Option+M producing 'µ' with code KeyM) toggles mute and calls preventDefault()
+    const macOptionMEv = new KeyboardEvent("keydown", {
+      key: "µ",
+      code: "KeyM",
+      altKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    soloBtn.dispatchEvent(macOptionMEv);
+    expect(muteBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(muteBtn.getAttribute("title")).toBe("הפעל צלילים (Alt+M)");
+    expect(macOptionMEv.defaultPrevented).toBe(true);
+
+    // Fallback key match (Hebrew צ without code) also toggles mute when Alt is held
+    const hebrewAltEv = new KeyboardEvent("keydown", {
+      key: "צ",
+      altKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    soloBtn.dispatchEvent(hebrewAltEv);
+    expect(muteBtn.getAttribute("aria-pressed")).toBe("false");
+    expect(muteBtn.getAttribute("title")).toBe("השתק צלילים (Alt+M)");
+    expect(hebrewAltEv.defaultPrevented).toBe(true);
+
+    // Start a Solo round and verify Alt+M does NOT toggle mute when dispatched inside #inp-guess
+    soloBtn.click();
+    root.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
+    vi.advanceTimersByTime(3200);
+
+    const guessInput = root.querySelector<HTMLInputElement>("#inp-guess")!;
+    expect(guessInput).not.toBeNull();
+    guessInput.focus();
+
+    const insideInputEv = new KeyboardEvent("keydown", {
+      key: "m",
+      code: "KeyM",
+      altKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    guessInput.dispatchEvent(insideInputEv);
+    expect(muteBtn.getAttribute("aria-pressed")).toBe("false");
+    expect(insideInputEv.defaultPrevented).toBe(false);
 
     dispose();
   });
@@ -1400,7 +1508,7 @@ describe("Winner Name Insights Card", () => {
     expect(root.textContent).toContain("בנים 62% (26,350)");
     expect(root.textContent).toContain("בנות 38% (16,150)");
 
-    // Non-zero sectors only (druze === 0 omitted)
+    // Non-zero sectors only (druze === 0 omitted) with accessible role="img" summary
     expect(root.querySelector('[data-sector-chip="jewish"]')).not.toBeNull();
     expect(root.querySelector('[data-sector-chip="muslim"]')).not.toBeNull();
     expect(root.querySelector('[data-sector-chip="christian"]')).not.toBeNull();
@@ -1410,7 +1518,13 @@ describe("Winner Name Insights Card", () => {
     expect(root.textContent).toContain("נוצרים ערבים");
     expect(root.textContent).not.toContain("דרוזים");
 
-    // Chronological LTR SVG chart with 8 decade points and peak label
+    const sectorBar = root.querySelector('[data-sector-segment="jewish"]')?.parentElement;
+    expect(sectorBar?.getAttribute("role")).toBe("img");
+    expect(sectorBar?.getAttribute("aria-label")).toBe(
+      "פיצול לפי אוכלוסייה: יהודים 96%, מוסלמים 3%, נוצרים ערבים <1%",
+    );
+
+    // Chronological LTR SVG chart with 8 decade points, peak label, and sr-only RTL summary
     const svg = root.querySelector("svg.insights-chart-svg");
     expect(svg).not.toBeNull();
     expect(svg?.closest('[dir="ltr"]')).not.toBeNull();
@@ -1419,6 +1533,25 @@ describe("Winner Name Insights Card", () => {
     expect(svg?.textContent).toContain("50׳");
     expect(svg?.textContent).not.toContain("50s");
     expect(svg?.textContent).toContain("2020+");
+
+    const summaryId = svg?.getAttribute("aria-describedby");
+    expect(summaryId).toBeTruthy();
+    const srSummary = summaryId ? root.querySelector(`#${summaryId}`) : null;
+    expect(srSummary).not.toBeNull();
+    expect(srSummary?.tagName).toBe("UL");
+    expect(srSummary?.classList.contains("sr-only")).toBe(true);
+    expect(srSummary?.getAttribute("dir")).toBe("rtl");
+    const srItems = Array.from(srSummary?.querySelectorAll("li") ?? []).map((li) => li.textContent);
+    expect(srItems).toEqual([
+      "שנות ה-50: 120",
+      "שנות ה-60: 380",
+      "שנות ה-70: 950",
+      "שנות ה-80: 2,400",
+      "שנות ה-90: 6,500",
+      "שנות ה-2000: 12,500",
+      "שנות ה-2010: 14,200",
+      "2020–2024: 5,450",
+    ]);
   });
 
   it("silently omits the trend chart section (and renders NO fallback text) when all decade counts are 0, while keeping gender & sector splits", async () => {
@@ -1444,8 +1577,9 @@ describe("Winner Name Insights Card", () => {
     const body = buildNameInsightsBody(rareSample);
     root.appendChild(body);
 
-    // No trend chart, no trend heading, and NO privacy-suppression fallback text
+    // No trend chart, no sr-only decade summary, no trend heading, and NO privacy-suppression fallback text
     expect(root.querySelector("svg.insights-chart-svg")).toBeNull();
+    expect(root.querySelector("[data-insights-trend-summary]")).toBeNull();
     expect(root.querySelector("[data-insights-trend-section]")).toBeNull();
     expect(root.querySelector("[data-insights-empty-trend]")).toBeNull();
     expect(root.querySelector("[data-insights-peak-year]")).toBeNull();
@@ -1459,6 +1593,9 @@ describe("Winner Name Insights Card", () => {
     expect(root.textContent).toContain("בנים 100% (9)");
     expect(root.querySelector('[data-sector-chip="jewish"]')).not.toBeNull();
     expect(root.textContent).toContain("יהודים 100% (9)");
+    const rareSectorBar = root.querySelector('[data-sector-segment="jewish"]')?.parentElement;
+    expect(rareSectorBar?.getAttribute("role")).toBe("img");
+    expect(rareSectorBar?.getAttribute("aria-label")).toBe("פיצול לפי אוכלוסייה: יהודים 100%");
 
     // Card stays hidden when insights is null or total <= 0
     const zeroHandle = createWinnerInsightsCard({
@@ -1470,6 +1607,42 @@ describe("Winner Name Insights Card", () => {
     await Promise.resolve();
     expect(zeroHandle.element.hidden).toBe(true);
     zeroHandle.dispose();
+  });
+
+  it("renders decorative confetti on a shared aria-hidden canvas and never leaves an unhidden canvas on error", async () => {
+    const confettiMod = await import("canvas-confetti");
+    const createMock = vi.mocked(confettiMod.default.create);
+
+    // Clear any existing confetti canvases from earlier tests
+    for (const canvas of Array.from(document.body.querySelectorAll("canvas"))) {
+      canvas.remove();
+    }
+    createMock.mockClear();
+
+    triggerConfetti("gem");
+    triggerConfetti("gem");
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const canvases = Array.from(document.body.querySelectorAll("canvas"));
+    expect(canvases.length).toBe(1);
+    expect(createMock).toHaveBeenCalledTimes(1);
+    expect(createMock).toHaveBeenCalledWith(canvases[0], { resize: true, useWorker: false });
+    expect(canvases[0]?.getAttribute("aria-hidden")).toBe("true");
+    expect(canvases[0]?.getAttribute("tabindex")).toBe("-1");
+    expect(canvases[0]?.className).toContain("pointer-events-none");
+    expect(canvases[0]?.className).toContain("fixed");
+
+    // If confetti.create throws (e.g. canvas context failure), no unhidden canvas is left behind
+    canvases[0]?.remove();
+    createMock.mockImplementationOnce(() => {
+      throw new Error("canvas 2d context unavailable");
+    });
+
+    expect(() => triggerConfetti("gem")).not.toThrow();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(document.body.querySelectorAll("canvas").length).toBe(0);
   });
 
   it("supports tied winners pill switching with >=44px touch targets and XSS-safe name display", async () => {
@@ -1523,6 +1696,121 @@ describe("Winner Name Insights Card", () => {
     expect(pill1.getAttribute("aria-pressed")).toBe("true");
     expect(root.textContent).toContain("מאחורי השם המנצח: עתליה");
     expect(root.textContent).toContain("885 אנשים בישראל");
+
+    handle.dispose();
+  });
+
+  it("renders Hebrew error and retry button when loader rejects for a single winner, and recovers on retry", async () => {
+    let attempts = 0;
+    const loader = vi.fn(async () => {
+      attempts += 1;
+      if (attempts === 1) {
+        throw new Error("Chunk load failed");
+      }
+      return MOCK_INSIGHTS_MAP["עתליה"]!;
+    });
+
+    const handle = createWinnerInsightsCard({
+      winners: [{ name: "עתליה", playerNames: ["יעל"] }],
+      loader,
+    });
+    root.appendChild(handle.element);
+
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(handle.element.hidden).toBe(false);
+    expect(handle.element.textContent).toContain("מאחורי השם המנצח: עתליה");
+
+    const alertBox = handle.element.querySelector<HTMLElement>('[role="alert"]');
+    expect(alertBox).not.toBeNull();
+    expect(alertBox?.textContent).toContain("לא הצלחנו לטעון את נתוני הלמ״ס כרגע.");
+    expect(alertBox?.textContent).toContain("בדקו את החיבור או נסו לטעון שוב.");
+
+    const retryBtn = handle.element.querySelector<HTMLButtonElement>("[data-insights-retry-btn]");
+    expect(retryBtn).not.toBeNull();
+    expect(retryBtn?.textContent).toContain("נסה שוב");
+    expect(retryBtn?.className).toContain("min-h-[44px]");
+    expect(retryBtn?.getAttribute("aria-label")).toContain("נסה שוב");
+
+    // Click retry -> recovers and renders demographic insights
+    retryBtn!.click();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(loader).toHaveBeenCalledTimes(2);
+    expect(handle.element.querySelector('[role="alert"]')).toBeNull();
+    expect(handle.element.querySelector('[data-insights-loaded="true"]')).not.toBeNull();
+    expect(handle.element.textContent).toContain("885 אנשים בישראל");
+
+    handle.dispose();
+  });
+
+  it("keeps tied-winner pills interactive on error, guards against stale rejections, and shows neutral no-data note for null", async () => {
+    let rejectFirst!: (err: Error) => void;
+    let firstAttemptCount = 0;
+
+    const loader = vi.fn((name: string) => {
+      if (name === "עתליה") {
+        firstAttemptCount += 1;
+        if (firstAttemptCount === 1) {
+          return new Promise<NameInsights | null>((_resolve, reject) => {
+            rejectFirst = reject;
+          });
+        }
+        return Promise.resolve(MOCK_INSIGHTS_MAP["עתליה"]!);
+      }
+      if (name === "שםחסר") {
+        return Promise.resolve(null);
+      }
+      return Promise.reject(new Error("Network error"));
+    });
+
+    const handle = createWinnerInsightsCard({
+      winners: [
+        { name: "עתליה", playerNames: ["יעל"] },
+        { name: "שםחסר", playerNames: ["דנה"] },
+        { name: "שגיאה", playerNames: ["תומר"] },
+      ],
+      loader,
+    });
+    root.appendChild(handle.element);
+
+    const pills = handle.element.querySelectorAll<HTMLButtonElement>("[data-winner-switch-index]");
+    expect(pills.length).toBe(3);
+
+    // Switch to null-data tied winner while first request is still pending
+    pills[1]!.click();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Now reject the stale first request; renderToken must ignore it
+    rejectFirst(new Error("Stale chunk error"));
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(handle.element.hidden).toBe(false);
+    expect(handle.element.querySelector('[role="alert"]')).toBeNull();
+    expect(handle.element.querySelector("[data-insights-retry-btn]")).toBeNull();
+    expect(handle.element.querySelector('[data-insights-no-data="true"]')).not.toBeNull();
+    expect(handle.element.textContent).toContain("אין נתוני למ״ס זמינים עבור השם הזה.");
+
+    // Switch to failing tied winner -> shows error box while keeping pills interactive
+    pills[2]!.click();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(handle.element.hidden).toBe(false);
+    expect(handle.element.querySelector('[role="alert"]')).not.toBeNull();
+    expect(handle.element.querySelector("[data-insights-retry-btn]")).not.toBeNull();
+
+    // Switch back to first winner -> loads cleanly on second attempt
+    pills[0]!.click();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(handle.element.querySelector('[role="alert"]')).toBeNull();
+    expect(handle.element.textContent).toContain("885 אנשים בישראל");
 
     handle.dispose();
   });
@@ -2970,7 +3258,7 @@ describe("Host Session Persistence & Resume", () => {
     disposeCorrupt();
   });
 
-  it("resumes host room in input phase, passes relayHostToken, marks remote humans disconnected until REJOIN, restarts timer & bots, and clears on exit", () => {
+  it("resumes host room in input phase, passes relayHostToken, marks remote humans disconnected until REJOIN, restarts timer & bots, and clears on exit", async () => {
     vi.useFakeTimers();
     const baseNow = 1_700_000_000_000;
     vi.setSystemTime(baseNow);
@@ -3068,10 +3356,10 @@ describe("Host Session Persistence & Resume", () => {
     expect(loadHostSession()?.room.players["p_remote"]?.score).toBe(95);
 
     // Timer ticks down and bot submits during the resumed input phase
-    vi.advanceTimersByTime(3200);
+    await vi.advanceTimersByTimeAsync(3200);
     expect(Number(root.querySelector("#timer-seconds")?.textContent)).toBeLessThan(15);
 
-    vi.advanceTimersByTime(11_000);
+    await vi.advanceTimersByTimeAsync(11_000);
     expect(loadHostSession()?.room.submittedPlayerIds).toContain("bot_1");
 
     // Confirming exit from header back button clears the saved host session
@@ -3961,6 +4249,275 @@ describe("Editable Submitted Guesses Until Round Locks", () => {
 
     dispose();
   });
+
+  it("rejects remote JOIN/REJOIN/SUBMIT_GUESS/LEAVE/disconnect on host and bot seats in mountNamesisApp and preserves host room-code rotation", () => {
+    vi.useFakeTimers();
+    const hostTransportMock = vi.mocked(createHostTransport);
+    hostTransportMock.mockClear();
+
+    const dispose = mountNamesisApp(root);
+    root.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
+
+    const callbacks = hostTransportMock.mock.calls.at(-1)![0];
+    const transportInstance = hostTransportMock.mock.results.at(-1)!.value as {
+      roomCode: string;
+      broadcast: ReturnType<typeof vi.fn>;
+    };
+    const roomCode = transportInstance.roomCode;
+    const hostId = `host_${roomCode}`;
+
+    // Enable hostPlays and add 2 bots
+    root.querySelector<HTMLButtonElement>("#btn-toggle-host-plays")!.click();
+    root.querySelector<HTMLButtonElement>("#btn-add-bot")!.click();
+    root.querySelector<HTMLButtonElement>("#btn-add-bot")!.click();
+
+    const latestRoom = (): RoomState =>
+      transportInstance.broadcast.mock.calls.at(-1)![0] as RoomState;
+
+    const botIds = Object.values(latestRoom().players)
+      .filter((p) => p.isBot)
+      .map((p) => p.id);
+    expect(botIds.length).toBeGreaterThanOrEqual(2);
+    const botId = botIds[0]!;
+    const originalHostNick = latestRoom().players[hostId]!.nickname;
+
+    // Verify host room-code rotation still moves host_<OLD> -> host_<NEW> locally
+    const rotatedCode = roomCode === "ROT99" ? "ROT88" : "ROT99";
+    callbacks.onRoomCodeChanged?.(rotatedCode);
+    const rotatedHostId = `host_${rotatedCode}`;
+    expect(latestRoom().players[hostId]).toBeUndefined();
+    expect(latestRoom().players[rotatedHostId]).toMatchObject({
+      id: rotatedHostId,
+      isHost: true,
+      nickname: originalHostNick,
+    });
+
+    // Start game -> advance past countdown into round 1 input -> host submits a secret guess
+    root.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
+    vi.advanceTimersByTime(3500);
+
+    const secretHostGuess = "עתליה";
+    const guessInput = root.querySelector<HTMLInputElement>("#inp-guess")!;
+    guessInput.value = secretHostGuess;
+    guessInput
+      .closest("form")!
+      .dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
+    expect(latestRoom().submissions[1]?.[rotatedHostId]?.rawName).toBe(secretHostGuess);
+
+    // 1. onClientJoin rejects plain JOIN and REJOIN for host and bot seats (including case variants) without leaking secret guess
+    for (const targetId of [rotatedHostId, `HOST_${rotatedCode}`, botId, botId.toUpperCase()]) {
+      for (const isRejoin of [false, true]) {
+        const res = callbacks.onClientJoin(targetId, "Hijacker", isRejoin);
+        expect(res.accepted).toBe(false);
+        expect(res.room).toBeUndefined();
+        expect(JSON.stringify(res)).not.toContain(secretHostGuess);
+      }
+    }
+
+    // 2. onClientSubmit ignores host and bot seats (host's secret guess is unchanged)
+    callbacks.onClientSubmit(rotatedHostId, 1, "דוד");
+    callbacks.onClientSubmit(botId, 1, "דוד");
+    expect(latestRoom().submissions[1]?.[rotatedHostId]?.rawName).toBe(secretHostGuess);
+
+    // 3. onClientLeave and onPeerDisconnected ignore host and bot seats
+    callbacks.onClientLeave(rotatedHostId);
+    callbacks.onClientLeave(botId);
+    callbacks.onPeerDisconnected(rotatedHostId);
+    callbacks.onPeerDisconnected(botId);
+
+    expect(latestRoom().players[rotatedHostId]).toMatchObject({
+      id: rotatedHostId,
+      nickname: originalHostNick,
+      isHost: true,
+      connected: true,
+    });
+    expect(latestRoom().players[botId]).toMatchObject({
+      id: botId,
+      isBot: true,
+      connected: true,
+    });
+
+    dispose();
+    vi.useRealTimers();
+  });
+
+  it("blocks relay JOIN/REJOIN/SUBMIT_GUESS/LEAVE against host_<CODE> and bot_* end-to-end with mountNamesisApp and netlify/functions/room.ts", async () => {
+    vi.useFakeTimers();
+    resetMemoryStoreForTests();
+
+    const actualNetwork = await vi.importActual<typeof import("@/network")>("@/network");
+    const relayFetch = async (input: string, init?: RequestInit): Promise<Response> => {
+      const req = new Request(`https://namesis.netlify.app${input}`, {
+        method: init?.method ?? "POST",
+        headers: init?.headers,
+        body: init?.body,
+      });
+      return relayHandler(req);
+    };
+    const postRelay = async (body: Record<string, unknown>) => {
+      const res = await relayFetch("/api/room", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      return (await res.json()) as Record<string, unknown>;
+    };
+    const flushAsync = async (turns = 25): Promise<void> => {
+      for (let i = 0; i < turns; i += 1) {
+        await Promise.resolve();
+      }
+    };
+
+    let lastBroadcastRoom: RoomState | null = null;
+    const hostTransportMock = vi.mocked(createHostTransport);
+    hostTransportMock.mockImplementationOnce((callbacks) => {
+      const real = actualNetwork.createHostTransport(callbacks, {
+        peerFactory: () => {
+          throw new Error("no-peer-in-relay-e2e");
+        },
+        broadcastChannelFactory: () => null,
+        relayFetch,
+        relayPollIntervalMs: 100,
+      });
+      const origBroadcast = real.broadcast.bind(real);
+      return {
+        get status() {
+          return real.status;
+        },
+        get roomCode() {
+          return real.roomCode;
+        },
+        get relayHostToken() {
+          return real.relayHostToken;
+        },
+        get relayPlayerSenders() {
+          return real.relayPlayerSenders;
+        },
+        get playerReconnectTokens() {
+          return real.playerReconnectTokens;
+        },
+        start: (code: string, persistedRelayHostToken?: string) =>
+          real.start(code, persistedRelayHostToken),
+        broadcast: (r, sanitize) => {
+          lastBroadcastRoom = structuredClone(r);
+          origBroadcast(r, sanitize);
+        },
+        kickPeer: (id, reason) => real.kickPeer(id, reason),
+        dispose: () => real.dispose(),
+      };
+    });
+
+    const dispose = mountNamesisApp(root);
+    root.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
+    await flushAsync();
+
+    // Enable hostPlays and add 3 bots
+    root.querySelector<HTMLButtonElement>("#btn-toggle-host-plays")!.click();
+    root.querySelector<HTMLButtonElement>("#btn-add-bot")!.click();
+    root.querySelector<HTMLButtonElement>("#btn-add-bot")!.click();
+    root.querySelector<HTMLButtonElement>("#btn-add-bot")!.click();
+    await flushAsync();
+
+    expect(lastBroadcastRoom).not.toBeNull();
+    const roomCode = lastBroadcastRoom!.code;
+    const hostId = `host_${roomCode}`;
+    const botId = Object.values(lastBroadcastRoom!.players).find((p) => p.isBot)!.id;
+
+    // Start round 1 and submit secretHostGuess as host
+    root.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
+    await vi.advanceTimersByTimeAsync(3500);
+    await flushAsync();
+
+    const secretHostGuess = "עתליה";
+    const guessInput = root.querySelector<HTMLInputElement>("#inp-guess")!;
+    guessInput.value = secretHostGuess;
+    guessInput
+      .closest("form")!
+      .dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
+    await flushAsync();
+
+    // 1. Attacker sends plain JOIN then LEAVE for host_<CODE> over HTTP relay
+    const hostJoin = await postRelay({
+      action: "client_send",
+      code: roomCode,
+      senderId: "attacker_sender_host_1",
+      payload: { type: "JOIN", playerId: hostId, nickname: "HijackHost" },
+    });
+    const hostAtkToken = hostJoin["clientToken"] as string;
+    await vi.advanceTimersByTimeAsync(150);
+    await flushAsync();
+
+    const hostPoll = await postRelay({
+      action: "client_poll",
+      code: roomCode,
+      senderId: "attacker_sender_host_1",
+      clientToken: hostAtkToken,
+      afterSeq: 0,
+    });
+    const hostMsgs = (hostPoll["messages"] as Array<{ payload: Record<string, unknown> }>) ?? [];
+    expect(hostMsgs.length).toBeGreaterThanOrEqual(1);
+    expect(
+      hostMsgs[0]!.payload["type"] === "ERROR" ||
+        (hostMsgs[0]!.payload["type"] === "JOIN_ACK" && hostMsgs[0]!.payload["accepted"] === false),
+    ).toBe(true);
+    expect(JSON.stringify(hostPoll)).not.toContain(secretHostGuess);
+
+    await postRelay({
+      action: "client_send",
+      code: roomCode,
+      senderId: "attacker_sender_host_1",
+      clientToken: hostAtkToken,
+      payload: { type: "LEAVE", playerId: hostId },
+    });
+    await vi.advanceTimersByTimeAsync(150);
+    await flushAsync();
+
+    // 2. Attacker sends plain JOIN then LEAVE for discovered bot_* over HTTP relay
+    const botJoin = await postRelay({
+      action: "client_send",
+      code: roomCode,
+      senderId: "attacker_sender_bot_1",
+      payload: { type: "JOIN", playerId: botId, nickname: "HijackBot" },
+    });
+    const botAtkToken = botJoin["clientToken"] as string;
+    await vi.advanceTimersByTimeAsync(150);
+    await flushAsync();
+
+    const botPoll = await postRelay({
+      action: "client_poll",
+      code: roomCode,
+      senderId: "attacker_sender_bot_1",
+      clientToken: botAtkToken,
+      afterSeq: 0,
+    });
+    const botMsgs = (botPoll["messages"] as Array<{ payload: Record<string, unknown> }>) ?? [];
+    expect(botMsgs.length).toBeGreaterThanOrEqual(1);
+    expect(
+      botMsgs[0]!.payload["type"] === "ERROR" ||
+        (botMsgs[0]!.payload["type"] === "JOIN_ACK" && botMsgs[0]!.payload["accepted"] === false),
+    ).toBe(true);
+    expect(JSON.stringify(botPoll)).not.toContain(secretHostGuess);
+
+    await postRelay({
+      action: "client_send",
+      code: roomCode,
+      senderId: "attacker_sender_bot_1",
+      clientToken: botAtkToken,
+      payload: { type: "LEAVE", playerId: botId },
+    });
+    await vi.advanceTimersByTimeAsync(150);
+    await flushAsync();
+
+    // Host and bot seats remain intact in room.players and host's nickname was not overwritten
+    expect(lastBroadcastRoom!.players[hostId]).toBeDefined();
+    expect(lastBroadcastRoom!.players[hostId]!.nickname).not.toBe("HijackHost");
+    expect(lastBroadcastRoom!.players[botId]).toBeDefined();
+    expect(lastBroadcastRoom!.players[botId]!.nickname).not.toBe("HijackBot");
+
+    dispose();
+    resetMemoryStoreForTests();
+    vi.useRealTimers();
+  });
 });
 
 describe("WCAG 2.2 AA & Hebrew ARIA Remediation", () => {
@@ -4281,7 +4838,7 @@ describe("WCAG 2.2 AA & Hebrew ARIA Remediation", () => {
     lobby.dispose();
   });
 
-  it("declares Hebrew lang/enterkeyhint on nickname inputs and Hebrew shortcut metadata on #btn-mute", () => {
+  it("declares Hebrew lang/enterkeyhint on nickname inputs and Alt+M shortcut metadata on #btn-mute", () => {
     const dispose = mountNamesisApp(root);
 
     const nickInput = root.querySelector<HTMLInputElement>("#inp-nick");
@@ -4289,10 +4846,10 @@ describe("WCAG 2.2 AA & Hebrew ARIA Remediation", () => {
     expect(nickInput?.getAttribute("enterkeyhint")).toBe("go");
 
     const muteBtn = root.querySelector<HTMLButtonElement>("#btn-mute")!;
-    expect(muteBtn.getAttribute("aria-keyshortcuts")).toBe("m צ");
-    expect(muteBtn.getAttribute("title")).toBe("השתק צלילים (M / צ)");
+    expect(muteBtn.getAttribute("aria-keyshortcuts")).toBe("Alt+M");
+    expect(muteBtn.getAttribute("title")).toBe("השתק צלילים (Alt+M)");
     muteBtn.click();
-    expect(muteBtn.getAttribute("title")).toBe("הפעל צלילים (M / צ)");
+    expect(muteBtn.getAttribute("title")).toBe("הפעל צלילים (Alt+M)");
 
     // Navigate to host lobby to verify #inp-host-nick attributes
     root.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
@@ -4301,6 +4858,128 @@ describe("WCAG 2.2 AA & Hebrew ARIA Remediation", () => {
     expect(hostNickInput?.getAttribute("enterkeyhint")).toBe("done");
 
     dispose();
+  });
+});
+
+describe("Podium Second-Card Highlight States", () => {
+  const makePodiumCallbacks = () => ({
+    onPlayAgain: vi.fn(),
+    onReturnHome: vi.fn(),
+    onNotify: vi.fn(),
+    onPlayCue: vi.fn(),
+  });
+
+  const makePodiumRoom = (): RoomState => {
+    const room = createRoomState("POD99", { hostPlays: false });
+    room.phase = "podium";
+    room.players["p1"] = makePlayer({ id: "p1", nickname: "יעל", score: 100, validRounds: 1 });
+    room.players["p2"] = makePlayer({ id: "p2", nickname: "תומר", score: 70, validRounds: 1 });
+    return room;
+  };
+
+  const getSecondHighlightCard = (podiumEl: HTMLElement): HTMLElement => {
+    const highlightsSection = podiumEl.querySelector('section[aria-label="שיאי המשחק"]');
+    const cards = highlightsSection?.querySelectorAll("article");
+    expect(cards?.length).toBe(3);
+    return cards![1] as HTMLElement;
+  };
+
+  it("renders big blunder (count >= 5000) with most-common header even when duplicate collisions exist", () => {
+    const room = makePodiumRoom();
+    room.mostCommonOverall = {
+      name: "דוד",
+      count: 94200,
+      playerId: "p2",
+      nickname: "תומר",
+      round: 2,
+    };
+    room.totalDuplicateCollisions = 3;
+
+    const podium = createPodiumScreen(
+      room,
+      "host",
+      null,
+      "https://namesis.app/?room=POD99",
+      makePodiumCallbacks(),
+    );
+    const secondCard = getSecondHighlightCard(podium.element);
+
+    expect(secondCard.textContent).toContain("השם הכי נפוץ 😅");
+    expect(secondCard.textContent).not.toContain("טלפתיה במשחק 💥");
+    expect(secondCard.textContent).toContain("דוד");
+    expect(secondCard.textContent).toContain("94,200 בישראל • תומר");
+  });
+
+  it("renders duplicate telepathy fallback when count < 5000 and collisions > 0", () => {
+    const room = makePodiumRoom();
+    room.mostCommonOverall = {
+      name: "נועה",
+      count: 4999,
+      playerId: "p1",
+      nickname: "יעל",
+      round: 1,
+    };
+    room.totalDuplicateCollisions = 2;
+
+    const podium = createPodiumScreen(
+      room,
+      "host",
+      null,
+      "https://namesis.app/?room=POD99",
+      makePodiumCallbacks(),
+    );
+    const secondCard = getSecondHighlightCard(podium.element);
+
+    expect(secondCard.textContent).toContain("טלפתיה במשחק 💥");
+    expect(secondCard.textContent).not.toContain("השם הכי נפוץ 😅");
+    expect(secondCard.textContent).toContain("2 התנגשויות");
+    expect(secondCard.textContent).toContain("בחרתם בדיוק את אותם שמות!");
+    expect(secondCard.textContent).not.toContain("נועה");
+  });
+
+  it("renders sub-5,000 most-common fallback when totalDuplicateCollisions is zero", () => {
+    const room = makePodiumRoom();
+    room.mostCommonOverall = {
+      name: "עתליה",
+      count: 885,
+      playerId: "p1",
+      nickname: "יעל",
+      round: 1,
+    };
+    room.totalDuplicateCollisions = 0;
+
+    const podium = createPodiumScreen(
+      room,
+      "host",
+      null,
+      "https://namesis.app/?room=POD99",
+      makePodiumCallbacks(),
+    );
+    const secondCard = getSecondHighlightCard(podium.element);
+
+    expect(secondCard.textContent).toContain("השם הכי נפוץ 😅");
+    expect(secondCard.textContent).not.toContain("טלפתיה במשחק 💥");
+    expect(secondCard.textContent).toContain("עתליה");
+    expect(secondCard.textContent).toContain("885 בישראל • יעל");
+  });
+
+  it("renders empty clean-game state when mostCommonOverall is null and collisions is zero", () => {
+    const room = makePodiumRoom();
+    room.mostCommonOverall = null;
+    room.totalDuplicateCollisions = 0;
+
+    const podium = createPodiumScreen(
+      room,
+      "host",
+      null,
+      "https://namesis.app/?room=POD99",
+      makePodiumCallbacks(),
+    );
+    const secondCard = getSecondHighlightCard(podium.element);
+
+    expect(secondCard.textContent).toContain("השם הכי נפוץ 😅");
+    expect(secondCard.textContent).not.toContain("טלפתיה במשחק 💥");
+    expect(secondCard.textContent).toContain("משחק נקי מפדיחות!");
   });
 });
 

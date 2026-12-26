@@ -11,7 +11,7 @@
 
 import { ArrowRight, HelpCircle, QrCode, Volume2, VolumeX } from "lucide";
 import { createSoundController } from "@/audio";
-import { getLoadedNamesDb, loadNamesDb, NAMES_DB_COUNT } from "@/data/namesMeta";
+import { getLoadedNamesDb, NAMES_DB_COUNT } from "@/data/namesMeta";
 import {
   areAllActiveSubmitted,
   computeBotDelayMs,
@@ -21,6 +21,7 @@ import {
   createRoomState,
   disambiguateNickname,
   generateRoomCode,
+  loadDefaultNameDatabase,
   type NameDatabase,
   normalizeHebrewName,
   pickBotGuess,
@@ -54,9 +55,11 @@ import {
   type AudioCue,
   type GameSettings,
   getOwnRecordValue,
+  isReservedLocalPlayerId,
   isSafeIdentifier,
   isValidRoomCode,
   MAX_PLAYERS_PER_ROOM,
+  type NameHighlightRecord,
   type PeerStatus,
   type Player,
   type RoomState,
@@ -134,39 +137,62 @@ function updateUrlRoomParam(roomCode: string | null): void {
   }
 }
 
+function createNameHighlightRecord(res: RoundResult, round: number): NameHighlightRecord {
+  return {
+    name: res.canonicalName || res.submittedName,
+    count: res.count,
+    playerId: res.playerId,
+    nickname: res.nickname,
+    round,
+  };
+}
+
+function updateMostCommonHighlight(
+  targetRoom: RoomState,
+  res: RoundResult,
+  targetRound: number,
+): void {
+  if (
+    res.count > 0 &&
+    (!targetRoom.mostCommonOverall || res.count > targetRoom.mostCommonOverall.count)
+  ) {
+    targetRoom.mostCommonOverall = createNameHighlightRecord(res, targetRound);
+  }
+}
+
 export function mountNamesisApp(root: HTMLElement): () => void {
   root.replaceChildren();
 
   let db: NameDatabase | null = null;
-  let dbPromise: Promise<NameDatabase> | null = null;
+  let dbLoadPromise: Promise<NameDatabase> | null = null;
   const getSyncDb = (): NameDatabase | null => {
     if (db) {
       return db;
     }
     const loadedRaw = getLoadedNamesDb();
     if (loadedRaw) {
-      db = createNameDatabase(loadedRaw);
+      db = createNameDatabase(loadedRaw, { preNormalized: true });
       return db;
     }
     return null;
   };
-  const ensureDb = async (): Promise<NameDatabase> => {
+  const ensureHostDb = (): Promise<NameDatabase> => {
     const syncDb = getSyncDb();
     if (syncDb) {
-      return syncDb;
+      return Promise.resolve(syncDb);
     }
-    if (!dbPromise) {
-      dbPromise = loadNamesDb()
-        .then((rawDb) => {
-          db = createNameDatabase(rawDb);
-          return db;
+    if (!dbLoadPromise) {
+      dbLoadPromise = loadDefaultNameDatabase()
+        .then((loaded) => {
+          db = loaded;
+          return loaded;
         })
         .catch((err) => {
-          dbPromise = null;
+          dbLoadPromise = null;
           throw err;
         });
     }
-    return dbPromise;
+    return dbLoadPromise;
   };
   const sound = createSoundController();
 
@@ -349,14 +375,14 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     id: "btn-mute",
     className:
       "min-h-[44px] min-w-[44px] rounded-xl glass-pill hover:bg-slate-800/90 text-slate-100 inline-flex items-center justify-center shrink-0 transition",
-    attrs: { type: "button", "aria-keyshortcuts": "m צ" },
+    attrs: { type: "button", "aria-keyshortcuts": "Alt+M" },
   });
 
   const syncMuteButton = (): void => {
     const muted = sound.isMuted();
     muteBtn.setAttribute("aria-pressed", String(muted));
     muteBtn.setAttribute("aria-label", muted ? "הפעלת צלילים" : "השתקת צלילים");
-    muteBtn.setAttribute("title", muted ? "הפעל צלילים (M / צ)" : "השתק צלילים (M / צ)");
+    muteBtn.setAttribute("title", muted ? "הפעל צלילים (Alt+M)" : "השתק צלילים (Alt+M)");
     muteBtn.replaceChildren(
       icon(muted ? VolumeX : Volume2, muted ? "w-5 h-5 text-rose-300" : "w-5 h-5 text-emerald-300"),
     );
@@ -421,7 +447,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     }
   };
 
-  // Global first-gesture Web Audio unlock & `M` mute shortcut
+  // Global first-gesture Web Audio unlock & `Alt+M` mute shortcut
   const onFirstGesture = (): void => {
     sound.unlock();
   };
@@ -429,7 +455,10 @@ export function mountNamesisApp(root: HTMLElement): () => void {
 
   const onGlobalKeyDown = (ev: KeyboardEvent): void => {
     sound.unlock();
-    if (ev.key === "m" || ev.key === "M" || ev.key === "צ") {
+    if (ev.repeat) return;
+    const isAltOnly = ev.altKey && !ev.ctrlKey && !ev.metaKey && !ev.shiftKey;
+    const isMuteKey = ev.code === "KeyM" || ev.key === "m" || ev.key === "M" || ev.key === "צ";
+    if (isAltOnly && isMuteKey) {
       if (activeModal || reconnectOverlay || modalRoot.querySelector("dialog[open]")) {
         return;
       }
@@ -438,7 +467,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       if (tag === "input" || tag === "textarea" || tag === "select" || target?.isContentEditable) {
         return;
       }
-      if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
+      ev.preventDefault();
       const nextMuted = sound.toggleMuted();
       syncMuteButton();
       showToast(nextMuted ? "הצלילים הושתקו" : "הצלילים הופעלו");
@@ -712,7 +741,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     broadcastHostRoom();
     syncScreenView();
     startSyncedPhaseTimer("countdown", countdownMs, countdownMs, token);
-    void ensureDb().catch(() => {
+    void ensureHostDb().catch(() => {
       // Retry lazily on bot selection or round scoring if preload fails
     });
   };
@@ -792,7 +821,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     if (bots.length === 0) return;
     const effectiveDurationSec = overrideDurationSec ?? room.settings.roundDurationSec;
 
-    const scheduleWithDb = (database: NameDatabase): void => {
+    const scheduleWithDb = (activeDb: NameDatabase): void => {
       if (
         disposed ||
         !room ||
@@ -815,7 +844,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         const guess = pickBotGuess(
           room.constraint,
           bot.botDifficulty ?? room.settings.botDifficulty,
-          database,
+          activeDb,
           alreadyPicked,
         );
         alreadyPicked.add(normalizeHebrewName(guess));
@@ -838,7 +867,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         }
       });
 
-      if (!room.isPaused && areAllActiveHumansSubmitted(room)) {
+      if (room && !room.isPaused && areAllActiveHumansSubmitted(room)) {
         fastForwardPendingBots();
       }
     };
@@ -849,12 +878,14 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       return;
     }
 
-    void ensureDb()
+    void ensureHostDb()
       .then((loadedDb) => {
         scheduleWithDb(loadedDb);
       })
       .catch(() => {
-        // Ignore if database chunk failed to load; round scoring will retry
+        if (!disposed && room && role === "host" && room.code === roomCode) {
+          showToast("שגיאה בטעינת מאגר השמות — נסו שוב");
+        }
       });
   };
 
@@ -914,11 +945,11 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   };
 
   const flushPendingBotGuesses = (
-    database?: NameDatabase | null,
-    allowFinalizing = false,
+    activeDb?: NameDatabase | null,
+    allowDuringFinalizing = false,
   ): void => {
     if (!room || role !== "host") return;
-    if (!allowFinalizing && (room.phase !== "input" || room.isFinalizingRound)) return;
+    if (!allowDuringFinalizing && (room.phase !== "input" || room.isFinalizingRound)) return;
 
     const targetRound = room.round;
     const roundSubs = room.submissions[targetRound] ?? {};
@@ -927,7 +958,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     );
     if (activePendingBots.length === 0) return;
 
-    const resolvedDb = database ?? getSyncDb();
+    const resolvedDb = activeDb ?? getSyncDb();
     const alreadyPicked = new Set<string>(Object.values(roundSubs).map((s) => s.normalizedName));
     const now = Date.now();
 
@@ -945,7 +976,8 @@ export function mountNamesisApp(root: HTMLElement): () => void {
               resolvedDb,
               alreadyPicked,
             )
-          : "");
+          : undefined);
+      if (!guess) continue;
       const trimmed = String(guess || "")
         .trim()
         .slice(0, 60);
@@ -1163,40 +1195,15 @@ export function mountNamesisApp(root: HTMLElement): () => void {
               : Math.min(player.bestRarityCount, res.count);
 
           if (!targetRoom.rarestOverall || res.count < targetRoom.rarestOverall.count) {
-            targetRoom.rarestOverall = {
-              name: res.canonicalName || res.submittedName,
-              count: res.count,
-              playerId: res.playerId,
-              nickname: res.nickname,
-              round: targetRound,
-            };
+            targetRoom.rarestOverall = createNameHighlightRecord(res, targetRound);
           }
-          if (!targetRoom.mostCommonOverall || res.count > targetRoom.mostCommonOverall.count) {
-            targetRoom.mostCommonOverall = {
-              name: res.canonicalName || res.submittedName,
-              count: res.count,
-              playerId: res.playerId,
-              nickname: res.nickname,
-              round: targetRound,
-            };
-          }
+          updateMostCommonHighlight(targetRoom, res, targetRound);
         }
       } else {
         player.streak = 0;
         if (res.status === "duplicate") {
           duplicateGroups.add(res.canonicalName || res.submittedName);
-          if (
-            res.count > 0 &&
-            (!targetRoom.mostCommonOverall || res.count > targetRoom.mostCommonOverall.count)
-          ) {
-            targetRoom.mostCommonOverall = {
-              name: res.canonicalName || res.submittedName,
-              count: res.count,
-              playerId: res.playerId,
-              nickname: res.nickname,
-              round: targetRound,
-            };
-          }
+          updateMostCommonHighlight(targetRoom, res, targetRound);
         }
       }
     }
@@ -1230,7 +1237,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
 
     let results: RoundResult[] = [];
     try {
-      const database = await ensureDb();
+      const activeDb = await ensureHostDb();
       if (
         disposed ||
         !room ||
@@ -1242,11 +1249,14 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         return;
       }
       if (options?.flushPendingBots) {
-        flushPendingBotGuesses(database, true);
+        flushPendingBotGuesses(activeDb, true);
       }
       const submissions = room.submissions[targetRound] ?? {};
-      results = await scoreRound(activePlayers, submissions, room.constraint, database);
+      results = await scoreRound(activePlayers, submissions, room.constraint, activeDb);
     } catch {
+      if (!disposed && room && role === "host" && room.code === roomCode && !db) {
+        showToast("שגיאה בטעינת מאגר השמות — נסו שוב");
+      }
       results = [];
     }
 
@@ -1453,9 +1463,15 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         if (!isSafeIdentifier(playerId, 2, 64)) {
           return { accepted: false, reason: "מזהה שחקן לא תקין" };
         }
+        if (isReservedLocalPlayerId(playerId)) {
+          return { accepted: false, reason: "מזהה השחקן שמור למארח או לבוט" };
+        }
         // 1. Returning player authenticated via REJOIN: restore connected without touching joinedMidRound/score/streak
         const existing = getOwnRecordValue(room.players, playerId);
         if (existing) {
+          if (existing.isHost || existing.isBot) {
+            return { accepted: false, reason: "לא ניתן להתחבר למושב של מארח או בוט" };
+          }
           if (!isRejoin) {
             return { accepted: false, reason: "שחקן עם מזהה זה כבר מחובר לחדר" };
           }
@@ -1505,12 +1521,17 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         };
       },
       onClientSubmit: (playerId, targetRound, guess) => {
+        if (!room || role !== "host") return;
+        if (isReservedLocalPlayerId(playerId)) return;
+        const sender = getOwnRecordValue(room.players, playerId);
+        if (!sender || sender.isHost || sender.isBot) return;
         recordHostSubmission(playerId, targetRound, guess);
       },
       onClientLeave: (playerId) => {
         if (!room || role !== "host") return;
+        if (isReservedLocalPlayerId(playerId)) return;
         const leaving = getOwnRecordValue(room.players, playerId);
-        if (!leaving) return;
+        if (!leaving || leaving.isHost || leaving.isBot) return;
         delete room.players[playerId];
         room.submittedPlayerIds = room.submittedPlayerIds.filter((id) => id !== playerId);
         broadcastHostRoom();
@@ -1525,8 +1546,9 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       },
       onPeerDisconnected: (playerId) => {
         if (!room || role !== "host") return;
+        if (isReservedLocalPlayerId(playerId)) return;
         const p = getOwnRecordValue(room.players, playerId);
-        if (!p || p.isBot) return;
+        if (!p || p.isHost || p.isBot) return;
         p.connected = false;
         broadcastHostRoom();
         patchActiveRoomView();
@@ -1543,6 +1565,13 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   const createHostSession = (options: { soloMode: boolean }): void => {
     sound.unlock();
     teardownTransports();
+
+    // Begin loading the full 19,734-name dataset in the background for host scoring & bots
+    void ensureHostDb().catch(() => {
+      if (!disposed && screen === "room" && role === "host") {
+        showToast("שגיאה בטעינת מאגר השמות — נסו שוב");
+      }
+    });
 
     const code = generateRoomCode();
     const newRoom = createRoomState(code, {
@@ -1587,6 +1616,13 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   const resumeHostSession = (saved: SavedHostSession): void => {
     sound.unlock();
     teardownTransports();
+
+    // Begin loading the full 19,734-name dataset in the background for host scoring & bots
+    void ensureHostDb().catch(() => {
+      if (!disposed && screen === "room" && role === "host") {
+        showToast("שגיאה בטעינת מאגר השמות — נסו שוב");
+      }
+    });
 
     const restoredRoom = JSON.parse(JSON.stringify(saved.room)) as RoomState;
     for (const player of Object.values(restoredRoom.players)) {

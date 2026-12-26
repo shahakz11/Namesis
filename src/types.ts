@@ -166,15 +166,7 @@ export interface RoundResult {
   source: LookupSource;
 }
 
-export interface RarestRecord {
-  name: string;
-  count: number;
-  playerId: string;
-  nickname: string;
-  round: number;
-}
-
-export interface MostCommonRecord {
+export interface NameHighlightRecord {
   name: string;
   count: number;
   playerId: string;
@@ -229,8 +221,8 @@ export interface RoomState {
   submittedPlayerIds: string[];
   /** Round number (1-indexed) -> sorted RoundResult[] */
   roundResults: Record<number, RoundResult[]>;
-  rarestOverall: RarestRecord | null;
-  mostCommonOverall: MostCommonRecord | null;
+  rarestOverall: NameHighlightRecord | null;
+  mostCommonOverall: NameHighlightRecord | null;
   mostConsistentPlayer: MostConsistentRecord | null;
   /** Total duplicate collisions across the game (fallback highlight if no blunder >= 5,000) */
   totalDuplicateCollisions: number;
@@ -346,6 +338,7 @@ const RESERVED_PROPERTY_KEYS: ReadonlySet<string> = new Set([
   "constructor",
   "prototype",
 ]);
+const RESERVED_LOCAL_PLAYER_ID_REGEX = /^(?:host|bot)_/i;
 
 /**
  * Returns true if `key` is a reserved prototype key or exists on `Object.prototype`.
@@ -375,6 +368,10 @@ export function getOwnRecordValue<T>(
 ): T | undefined {
   if (!record || !Object.hasOwn(record, key)) return undefined;
   return record[key];
+}
+
+export function isReservedLocalPlayerId(playerId: string): boolean {
+  return RESERVED_LOCAL_PLAYER_ID_REGEX.test(playerId.trim());
 }
 
 export function isValidReconnectToken(value: unknown): value is string {
@@ -461,6 +458,10 @@ export function isValidRoomState(value: unknown): value is SanitizedRoomState {
   return true;
 }
 
+function isValidClientPlayerId(value: unknown): value is string {
+  return isSafeIdentifier(value, 2, 64) && !isReservedLocalPlayerId(value);
+}
+
 /**
  * Validates an untrusted message sent from a player client to the host.
  */
@@ -469,27 +470,25 @@ export function isValidClientMessage(value: unknown): value is ClientToHostMessa
 
   switch (value["type"]) {
     case "JOIN":
-      return (
-        isSafeIdentifier(value["playerId"], 2, 64) && isNonEmptyString(value["nickname"], 2, 24)
-      );
+      return isValidClientPlayerId(value["playerId"]) && isNonEmptyString(value["nickname"], 2, 24);
     case "REJOIN":
       return (
-        isSafeIdentifier(value["playerId"], 2, 64) &&
+        isValidClientPlayerId(value["playerId"]) &&
         (value["nickname"] == null || isNonEmptyString(value["nickname"], 2, 24)) &&
         (value["reconnectToken"] == null || isValidReconnectToken(value["reconnectToken"]))
       );
     case "SUBMIT_GUESS":
       return (
-        isSafeIdentifier(value["playerId"], 2, 64) &&
+        isValidClientPlayerId(value["playerId"]) &&
         isFiniteNumber(value["round"]) &&
         Number.isInteger(value["round"]) &&
         value["round"] >= 1 &&
         isNonEmptyString(value["guess"], 1, 60)
       );
     case "LEAVE":
-      return isSafeIdentifier(value["playerId"], 2, 64);
+      return isValidClientPlayerId(value["playerId"]);
     case "PING":
-      return isSafeIdentifier(value["playerId"], 2, 64) && isFiniteNumber(value["ts"]);
+      return isValidClientPlayerId(value["playerId"]) && isFiniteNumber(value["ts"]);
     default:
       return false;
   }

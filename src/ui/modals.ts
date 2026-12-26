@@ -11,7 +11,7 @@
  */
 
 import { AlertTriangle, HelpCircle, Loader2, LogOut, QrCode, RefreshCw, Sparkles, X } from "lucide";
-import { NAMES_DB } from "@/data/namesDb";
+import { getLoadedNamesDb } from "@/data/namesMeta";
 import { createInvitePanel } from "./components/invitePanel";
 import { type DomChild, el, formatNumber, icon } from "./dom";
 
@@ -387,9 +387,10 @@ export function openHowToPlayModal(container: HTMLElement, onClose?: () => void)
     },
   ];
 
+  const loadedNamesDb = getLoadedNamesDb();
   const examples = exampleDefinitions.map((ex) => ({
     name: ex.name,
-    detail: `${formatNumber(NAMES_DB[ex.name] ?? ex.fallbackCount)} אנשים`,
+    detail: `${formatNumber(loadedNamesDb?.[ex.name] ?? ex.fallbackCount)} אנשים`,
     badge: ex.badge,
     tone: ex.tone,
   }));
