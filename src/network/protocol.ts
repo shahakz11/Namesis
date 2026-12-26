@@ -4,6 +4,7 @@
 
 import type { ClientToHostMessage, HostToClientMessage } from "@/types";
 import {
+  isSafeIdentifier,
   isValidClientMessage,
   isValidHostMessage,
   isValidRoomCode,
@@ -174,7 +175,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function isNonEmptyId(value: unknown): value is string {
-  return typeof value === "string" && value.trim().length >= 2 && value.length <= 128;
+  return isSafeIdentifier(value, 2, 128);
 }
 
 export function isValidBroadcastEnvelope(value: unknown): value is BroadcastEnvelope {

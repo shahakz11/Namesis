@@ -3,18 +3,19 @@
  * rarity tiers/meters, leaderboard & podium tie-breakers, and WhatsApp share summary.
  */
 
-import type {
-  ConstraintId,
-  LookupSource,
-  MostConsistentRecord,
-  Player,
-  PodiumEntry,
-  RankedLeaderboardEntry,
-  RarityTier,
-  RoomState,
-  RoundResult,
-  Submission,
-  SubmissionStatus,
+import {
+  type ConstraintId,
+  getOwnRecordValue,
+  type LookupSource,
+  type MostConsistentRecord,
+  type Player,
+  type PodiumEntry,
+  type RankedLeaderboardEntry,
+  type RarityTier,
+  type RoomState,
+  type RoundResult,
+  type Submission,
+  type SubmissionStatus,
 } from "@/types";
 import { matchesConstraint } from "./constraints";
 import type { NameDatabase } from "./database";
@@ -96,7 +97,7 @@ export async function scoreRound(
 
   const evaluated: EvaluatedSubmission[] = await Promise.all(
     activePlayers.map(async (player): Promise<EvaluatedSubmission> => {
-      const sub = submissions[player.id];
+      const sub = getOwnRecordValue(submissions, player.id);
       const rawName = (sub?.rawName ?? "").trim();
       const submittedAt = sub?.submittedAt ?? Number.MAX_SAFE_INTEGER;
 

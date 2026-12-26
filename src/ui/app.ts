@@ -54,7 +54,9 @@ import {
   type AppScreen,
   type AudioCue,
   type GameSettings,
+  getOwnRecordValue,
   isReservedLocalPlayerId,
+  isSafeIdentifier,
   isValidRoomCode,
   MAX_PLAYERS_PER_ROOM,
   type NameHighlightRecord,
@@ -799,7 +801,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     );
     if (activeHumans.length === 0) return false;
     const subs = targetRoom.submissions[targetRoom.round] ?? {};
-    return activeHumans.every((p) => Boolean(subs[p.id]));
+    return activeHumans.every((p) => getOwnRecordValue(subs, p.id) !== undefined);
   };
 
   const scheduleBotSubmissions = (expectedToken: number, overrideDurationSec?: number): void => {
@@ -815,7 +817,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
 
     const existingRoundSubs = room.submissions[targetRound] ?? {};
     const bots = Object.values(room.players).filter(
-      (p) => p.isBot && !p.joinedMidRound && !existingRoundSubs[p.id],
+      (p) => p.isBot && !p.joinedMidRound && !getOwnRecordValue(existingRoundSubs, p.id),
     );
     if (bots.length === 0) return;
     const effectiveDurationSec = overrideDurationSec ?? room.settings.roundDurationSec;
@@ -839,7 +841,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         Object.values(currentRoundSubs).map((s) => s.normalizedName),
       );
       bots.forEach((bot, idx) => {
-        if (!room || currentRoundSubs[bot.id]) return;
+        if (!room || getOwnRecordValue(currentRoundSubs, bot.id)) return;
         const guess = pickBotGuess(
           room.constraint,
           bot.botDifficulty ?? room.settings.botDifficulty,
@@ -910,7 +912,11 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     const expectedToken = room.roundToken;
     const roundSubs = room.submissions[targetRound] ?? {};
     const pendingBots = Object.values(room.players).filter(
-      (p) => p.isBot && !p.joinedMidRound && !roundSubs[p.id] && pendingBotGuesses.has(p.id),
+      (p) =>
+        p.isBot &&
+        !p.joinedMidRound &&
+        !getOwnRecordValue(roundSubs, p.id) &&
+        pendingBotGuesses.has(p.id),
     );
     if (pendingBots.length === 0) return;
 
@@ -949,7 +955,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     const targetRound = room.round;
     const roundSubs = room.submissions[targetRound] ?? {};
     const activePendingBots = Object.values(room.players).filter(
-      (p) => p.isBot && !p.joinedMidRound && !roundSubs[p.id],
+      (p) => p.isBot && !p.joinedMidRound && !getOwnRecordValue(roundSubs, p.id),
     );
     if (activePendingBots.length === 0) return;
 
@@ -1125,7 +1131,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       return;
     }
 
-    const player = room.players[playerId];
+    const player = getOwnRecordValue(room.players, playerId);
     if (!player || player.joinedMidRound) return;
 
     const roundSubs = room.submissions[targetRound] ?? {};
@@ -1170,7 +1176,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
 
     const duplicateGroups = new Set<string>();
     for (const res of results) {
-      const player = targetRoom.players[res.playerId];
+      const player = getOwnRecordValue(targetRoom.players, res.playerId);
       if (!player) continue;
 
       player.score += res.points;
@@ -1339,7 +1345,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     targetRoom.settings.hostPlays = enabled;
 
     if (enabled) {
-      const existing = targetRoom.players[hId];
+      const existing = getOwnRecordValue(targetRoom.players, hId);
       const desired = rawNick.trim().slice(0, 18) || "מארח";
       hostNickname = desired;
       const safeNick = disambiguateNickname(desired, targetRoom.players, hId);
@@ -1396,7 +1402,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
 
   const kickPlayerFromRoom = (playerId: string): void => {
     if (!room || role !== "host") return;
-    const target = room.players[playerId];
+    const target = getOwnRecordValue(room.players, playerId);
     if (!target || target.isHost) return;
 
     delete room.players[playerId];
@@ -1444,10 +1450,10 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         if (disposed || !room || role !== "host") return;
         const oldHostId = hostPlayerIdFor(room.code);
         const newHostId = hostPlayerIdFor(newCode);
-        if (room.players[oldHostId]) {
-          const existing = room.players[oldHostId];
+        const existingHost = getOwnRecordValue(room.players, oldHostId);
+        if (existingHost) {
           delete room.players[oldHostId];
-          room.players[newHostId] = { ...existing, id: newHostId };
+          room.players[newHostId] = { ...existingHost, id: newHostId };
           localPlayerId = newHostId;
         }
         room.code = newCode;
@@ -1459,11 +1465,14 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         if (!room || role !== "host") {
           return { accepted: false, reason: "החדר אינו פעיל" };
         }
+        if (!isSafeIdentifier(playerId, 2, 64)) {
+          return { accepted: false, reason: "מזהה שחקן לא תקין" };
+        }
         if (isReservedLocalPlayerId(playerId)) {
           return { accepted: false, reason: "מזהה השחקן שמור למארח או לבוט" };
         }
         // 1. Returning player authenticated via REJOIN: restore connected without touching joinedMidRound/score/streak
-        const existing = room.players[playerId];
+        const existing = getOwnRecordValue(room.players, playerId);
         if (existing) {
           if (existing.isHost || existing.isBot) {
             return { accepted: false, reason: "לא ניתן להתחבר למושב של מארח או בוט" };
@@ -1519,14 +1528,14 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       onClientSubmit: (playerId, targetRound, guess) => {
         if (!room || role !== "host") return;
         if (isReservedLocalPlayerId(playerId)) return;
-        const sender = room.players[playerId];
+        const sender = getOwnRecordValue(room.players, playerId);
         if (!sender || sender.isHost || sender.isBot) return;
         recordHostSubmission(playerId, targetRound, guess);
       },
       onClientLeave: (playerId) => {
         if (!room || role !== "host") return;
         if (isReservedLocalPlayerId(playerId)) return;
-        const leaving = room.players[playerId];
+        const leaving = getOwnRecordValue(room.players, playerId);
         if (!leaving || leaving.isHost || leaving.isBot) return;
         delete room.players[playerId];
         room.submittedPlayerIds = room.submittedPlayerIds.filter((id) => id !== playerId);
@@ -1543,7 +1552,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       onPeerDisconnected: (playerId) => {
         if (!room || role !== "host") return;
         if (isReservedLocalPlayerId(playerId)) return;
-        const p = room.players[playerId];
+        const p = getOwnRecordValue(room.players, playerId);
         if (!p || p.isHost || p.isBot) return;
         p.connected = false;
         broadcastHostRoom();
@@ -1664,9 +1673,9 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     hostNickname = saved.hostNickname || "מארח";
     if (restoredRoom.settings.hostPlays) {
       const defaultHostId = hostPlayerIdFor(restoredRoom.code);
-      if (saved.localPlayerId && restoredRoom.players[saved.localPlayerId]) {
+      if (saved.localPlayerId && getOwnRecordValue(restoredRoom.players, saved.localPlayerId)) {
         localPlayerId = saved.localPlayerId;
-      } else if (restoredRoom.players[defaultHostId]) {
+      } else if (getOwnRecordValue(restoredRoom.players, defaultHostId)) {
         localPlayerId = defaultHostId;
       } else {
         localPlayerId = saved.localPlayerId;
@@ -1987,7 +1996,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       localPlayerId &&
       pendingPlayerSubmitRound === incoming.round &&
       (incoming.submittedPlayerIds.includes(localPlayerId) ||
-        Boolean(incoming.submissions[incoming.round]?.[localPlayerId]))
+        Boolean(getOwnRecordValue(incoming.submissions[incoming.round], localPlayerId)))
     ) {
       pendingPlayerSubmitRound = null;
       if (submittedSoundRound !== incoming.round) {
@@ -2316,8 +2325,9 @@ export function mountNamesisApp(root: HTMLElement): () => void {
               hostNickname = trimmed || "מארח";
             }
             const hId = hostPlayerIdFor(room.code);
-            if (room.players[hId]) {
-              room.players[hId].nickname = disambiguateNickname(hostNickname, room.players, hId);
+            const hostPlayer = getOwnRecordValue(room.players, hId);
+            if (hostPlayer) {
+              hostPlayer.nickname = disambiguateNickname(hostNickname, room.players, hId);
               broadcastHostRoom();
               lobbyView.patch(room, peerStatus);
             }

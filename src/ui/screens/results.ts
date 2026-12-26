@@ -27,7 +27,14 @@ import {
   ULTRA_RARE_BONUS_POINTS,
   ULTRA_RARE_THRESHOLD,
 } from "@/engine";
-import type { AppRole, AudioCue, RarityTier, RoomState, RoundResult } from "@/types";
+import {
+  type AppRole,
+  type AudioCue,
+  getOwnRecordValue,
+  type RarityTier,
+  type RoomState,
+  type RoundResult,
+} from "@/types";
 import { preloadNameInsights } from "../../data/nameInsights";
 import { createWinnerInsightsCard, type WinnerNameCandidate } from "../components/nameInsightsCard";
 import { el, formatNumber, icon, isReducedMotion, triggerConfetti } from "../dom";
@@ -239,7 +246,7 @@ export function createResultsScreen(
   }
 
   for (const res of results) {
-    const player = room.players[res.playerId];
+    const player = getOwnRecordValue(room.players, res.playerId);
     const isMe = res.playerId === localPlayerId;
     const rankBadge = formatRankBadge(res);
     const tierMeta = res.rarityTier ? RARITY_TIER_META[res.rarityTier] : null;

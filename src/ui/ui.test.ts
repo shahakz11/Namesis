@@ -4702,7 +4702,19 @@ describe("Editable Submitted Guesses Until Round Locks", () => {
       payload: { type: "JOIN", playerId: hostId, nickname: "HijackHost" },
     });
     expect(hostJoin).toMatchObject({ ok: false, error: "INVALID_PAYLOAD" });
+    expect(hostJoin["clientToken"]).toBeUndefined();
     expect(JSON.stringify(hostJoin)).not.toContain(secretHostGuess);
+    await vi.advanceTimersByTimeAsync(150);
+    await flushAsync();
+
+    const hostPoll = await postRelay({
+      action: "client_poll",
+      code: roomCode,
+      senderId: "attacker_sender_host_1",
+      afterSeq: 0,
+    });
+    expect(hostPoll).toMatchObject({ ok: false, error: "FORBIDDEN" });
+    expect(JSON.stringify(hostPoll)).not.toContain(secretHostGuess);
 
     const hostLeave = await postRelay({
       action: "client_send",
@@ -4722,7 +4734,19 @@ describe("Editable Submitted Guesses Until Round Locks", () => {
       payload: { type: "JOIN", playerId: botId, nickname: "HijackBot" },
     });
     expect(botJoin).toMatchObject({ ok: false, error: "INVALID_PAYLOAD" });
+    expect(botJoin["clientToken"]).toBeUndefined();
     expect(JSON.stringify(botJoin)).not.toContain(secretHostGuess);
+    await vi.advanceTimersByTimeAsync(150);
+    await flushAsync();
+
+    const botPoll = await postRelay({
+      action: "client_poll",
+      code: roomCode,
+      senderId: "attacker_sender_bot_1",
+      afterSeq: 0,
+    });
+    expect(botPoll).toMatchObject({ ok: false, error: "FORBIDDEN" });
+    expect(JSON.stringify(botPoll)).not.toContain(secretHostGuess);
 
     const botLeave = await postRelay({
       action: "client_send",

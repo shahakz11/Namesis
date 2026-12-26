@@ -24,7 +24,13 @@ import {
   X,
 } from "lucide";
 import { getConstraintById, validateLiveInput } from "@/engine";
-import type { AppRole, LiveInputValidation, Player, RoomState } from "@/types";
+import {
+  type AppRole,
+  getOwnRecordValue,
+  type LiveInputValidation,
+  type Player,
+  type RoomState,
+} from "@/types";
 import { el, icon, setFieldError } from "../dom";
 
 const LIVE_FEEDBACK_BASE_CLASS = "text-xs sm:text-sm font-bold text-center";
@@ -70,18 +76,20 @@ export function createInputScreen(
 ): InputView {
   const isHost = role === "host";
   const constraint = getConstraintById(initialRoom.constraint);
-  const localPlayer = localPlayerId ? initialRoom.players[localPlayerId] : undefined;
+  const localPlayer = localPlayerId
+    ? getOwnRecordValue(initialRoom.players, localPlayerId)
+    : undefined;
   const localCanPlay = Boolean(localPlayer && !localPlayer.joinedMidRound);
   const localJoinedMidRound = Boolean(localPlayer && localPlayer.joinedMidRound);
 
-  let hasSubmittedLocally = Boolean(
-    localPlayerId && initialRoom.submissions[initialRoom.round]?.[localPlayerId],
-  );
+  const initialSubmission = localPlayerId
+    ? getOwnRecordValue(initialRoom.submissions[initialRoom.round], localPlayerId)
+    : undefined;
+  let hasSubmittedLocally = Boolean(initialSubmission);
   let submitState: "idle" | "sending" | "locked" = hasSubmittedLocally ? "locked" : "idle";
   let pendingSubmitToken = 0;
   let sendTimeoutHandle: ReturnType<typeof setTimeout> | null = null;
-  let submittedGuessText =
-    (localPlayerId && initialRoom.submissions[initialRoom.round]?.[localPlayerId]?.rawName) || "";
+  let submittedGuessText = initialSubmission?.rawName || "";
   let isEditingSubmitted = false;
   let currentPhase: RoomState["phase"] = initialRoom.phase;
   let latestRemainingMs = Math.max(0, initialRoom.roundRemainingMs);
@@ -938,15 +946,17 @@ export function createInputScreen(
 
     // If local player's submission came back via SYNC_ROOM (e.g., after reconnect), lock cleanly —
     // never tear down `#inp-guess` if the player is actively editing a submitted guess!
+    const currentSubmission = localPlayerId
+      ? getOwnRecordValue(room.submissions[room.round], localPlayerId)
+      : undefined;
     if (
       localPlayerId &&
       !hasSubmittedLocally &&
       !isEditingSubmitted &&
-      (submittedSet.has(localPlayerId) || Boolean(room.submissions[room.round]?.[localPlayerId]))
+      (submittedSet.has(localPlayerId) || Boolean(currentSubmission))
     ) {
       hasSubmittedLocally = true;
-      submittedGuessText =
-        room.submissions[room.round]?.[localPlayerId]?.rawName || submittedGuessText || "נשלח";
+      submittedGuessText = currentSubmission?.rawName || submittedGuessText || "נשלח";
       renderLockedSubmissionCard(submittedGuessText);
     }
 
