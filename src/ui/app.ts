@@ -938,6 +938,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       playerReconnectTokens: hostTransport?.playerReconnectTokens,
       hostNickname,
       localPlayerId,
+      isSolo: false,
       room,
       savedAt: room.updatedAt,
     });
@@ -971,8 +972,8 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     room.roundRemainingMs = computeCurrentRemainingMs();
     room.version += 1;
     room.updatedAt = Date.now();
-    hostTransport?.broadcast(room, sanitizeRoomForPeer);
     if (isSoloSession) return;
+    hostTransport?.broadcast(room, sanitizeRoomForPeer);
     if (options?.immediateStorage) {
       persistHostSessionNow();
     } else {
@@ -2653,8 +2654,12 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   };
 
   const exitRoomToHome = (): void => {
-    clearPlayerSession();
-    clearHostSessionAndCancel();
+    if (role === "player") {
+      clearPlayerSession();
+    }
+    if (role === "host" && !isSoloSession) {
+      clearHostSessionAndCancel();
+    }
     updateUrlRoomParam(null);
     isDeepLinked = false;
     initialRoomCode = "";
