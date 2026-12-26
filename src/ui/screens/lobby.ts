@@ -402,6 +402,33 @@ export function createLobbyScreen(
   };
 
   // Host Controls: Host-Also-Plays Toggle + Bot buttons
+  const HOST_NICK_DEBOUNCE_MS = 250;
+  let hostNickDebounceTimer: number | null = null;
+  let pendingHostNick: string | null = null;
+
+  const flushHostNickChange = (): void => {
+    if (hostNickDebounceTimer !== null) {
+      window.clearTimeout(hostNickDebounceTimer);
+      hostNickDebounceTimer = null;
+    }
+    if (pendingHostNick !== null) {
+      const nextNick = pendingHostNick;
+      pendingHostNick = null;
+      callbacks.onHostNicknameChange(nextNick);
+    }
+  };
+
+  const scheduleHostNickChange = (value: string): void => {
+    pendingHostNick = value;
+    if (hostNickDebounceTimer !== null) {
+      window.clearTimeout(hostNickDebounceTimer);
+    }
+    hostNickDebounceTimer = window.setTimeout(() => {
+      hostNickDebounceTimer = null;
+      flushHostNickChange();
+    }, HOST_NICK_DEBOUNCE_MS);
+  };
+
   let hostPlaysSwitch: HTMLButtonElement | null = null;
   let hostNickRow: HTMLElement | null = null;
   let hostNickInput: HTMLInputElement | null = null;
@@ -426,8 +453,11 @@ export function createLobbyScreen(
       on: {
         input: () => {
           if (hostNickInput) {
-            callbacks.onHostNicknameChange(hostNickInput.value);
+            scheduleHostNickChange(hostNickInput.value);
           }
+        },
+        blur: () => {
+          flushHostNickChange();
         },
       },
     });
@@ -534,8 +564,11 @@ export function createLobbyScreen(
       on: {
         input: () => {
           if (hostNickInput) {
-            callbacks.onHostNicknameChange(hostNickInput.value);
+            scheduleHostNickChange(hostNickInput.value);
           }
+        },
+        blur: () => {
+          flushHostNickChange();
         },
       },
     });
@@ -733,7 +766,12 @@ export function createLobbyScreen(
       className:
         "w-full min-h-[54px] rounded-2xl btn-primary-glow disabled:opacity-45 disabled:pointer-events-none text-white font-black text-lg px-6 inline-flex items-center justify-center gap-2.5",
       attrs: { type: "button" },
-      on: { click: () => callbacks.onStartGame() },
+      on: {
+        click: () => {
+          flushHostNickChange();
+          callbacks.onStartGame();
+        },
+      },
     },
     icon(Play, "w-5 h-5"),
     el("span", { text: "התחל משחק!" }),
@@ -819,7 +857,12 @@ export function createLobbyScreen(
             className:
               "w-full min-h-[56px] glass-card hover:bg-slate-800/80 border border-white/15 rounded-2xl px-4 py-3 flex items-center justify-between gap-3 text-right transition group",
             attrs: { type: "button" },
-            on: { click: () => callbacks.onSwitchToParty?.() },
+            on: {
+              click: () => {
+                flushHostNickChange();
+                callbacks.onSwitchToParty?.();
+              },
+            },
           },
           el(
             "div",
@@ -986,6 +1029,7 @@ export function createLobbyScreen(
     element: main,
     patch,
     dispose: () => {
+      flushHostNickChange();
       invitePanel?.dispose();
     },
   };
