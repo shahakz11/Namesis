@@ -625,7 +625,7 @@ export function createInputScreen(
           id: "btn-extend-timer",
           className:
             "min-h-[44px] px-4 rounded-xl bg-indigo-600/85 hover:bg-indigo-500 disabled:opacity-40 disabled:pointer-events-none border border-indigo-400/60 text-white text-sm font-bold inline-flex items-center justify-center gap-1.5 transition",
-          attrs: { type: "button", "aria-label": "הוספת 15 שניות לסיבוב" },
+          attrs: { type: "button", "aria-label": "15 שנ׳ נוספות לסיבוב" },
           on: { click: () => callbacks.onExtendTimer?.() },
         },
         icon(Plus, "w-4 h-4 text-amber-300"),

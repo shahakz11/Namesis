@@ -6,6 +6,7 @@ import handler, {
   type BlobStoreLike,
   type BlobWriteResult,
   CLIENT_REGISTER_RATE_WINDOW_MS,
+  HOST_OPEN_RATE_LIMIT_MAX,
   listMemoryStoreKeysForTests,
   MAX_CLIENT_REGISTER_PER_IP,
   MAX_CLIENT_REGISTER_PER_ROOM_IP,
@@ -1764,5 +1765,135 @@ describe("netlify/functions/room relay authentication & sender-bound snapshots",
     );
     expect(otherIpJoin.status).toBe(200);
     expect(typeof otherIpJoin.data["clientToken"]).toBe("string");
+  });
+
+  it("atomically enforces HOST_OPEN_RATE_LIMIT_MAX across concurrent host_open bursts via CAS", async () => {
+    const burstIp = "203.0.113.10";
+
+    const runBatch = async (prefix: string, count: number) => {
+      const requests = Array.from({ length: count }, (_, idx) => {
+        const code = `${prefix}${String(idx + 1).padStart(2, "0")}`;
+        return post(
+          {
+            action: "host_open",
+            code,
+            hostToken: `host-token-${code}`,
+          },
+          burstIp,
+        );
+      });
+      return Promise.all(requests);
+    };
+
+    const batch1 = await runBatch("RACEA", 20);
+    const batch2 = await runBatch("RACEB", 20);
+    const allResults = [...batch1, ...batch2];
+
+    const created = allResults.filter((res) => res.status === 200);
+    const rejected = allResults.filter((res) => res.status !== 200);
+
+    expect(created.length).toBeGreaterThanOrEqual(1);
+    expect(created.length).toBeLessThanOrEqual(HOST_OPEN_RATE_LIMIT_MAX);
+    expect(created.length + rejected.length).toBe(40);
+
+    for (const res of rejected) {
+      expect([409, 429]).toContain(res.status);
+      if (res.status === 429) {
+        expect(res.data).toEqual({ ok: false, error: "RATE_LIMITED" });
+        expect(Number(res.headers.get("Retry-After"))).toBeGreaterThanOrEqual(1);
+      } else {
+        expect(res.data).toEqual({ ok: false, error: "WRITE_CONFLICT" });
+      }
+    }
+
+    // Persisted room metadata keys must never exceed HOST_OPEN_RATE_LIMIT_MAX
+    const persistedRooms = listMemoryStoreKeysForTests("room:RACE");
+    expect(persistedRooms).toHaveLength(created.length);
+    expect(persistedRooms.length).toBeLessThanOrEqual(HOST_OPEN_RATE_LIMIT_MAX);
+
+    // Other IPs remain unaffected
+    const otherIpRes = await post(
+      {
+        action: "host_open",
+        code: "OTHR01",
+        hostToken: "host-token-other",
+      },
+      "198.51.100.77",
+    );
+    expect(otherIpRes.status).toBe(200);
+  });
+
+  it("overwrites malformed host_open rate-limit buckets via onlyIfMatch and fails closed with 409 when CAS retries exhaust", async () => {
+    const backing = new Map<string, { value: string; etag: string }>();
+    const deletedKeys: string[] = [];
+    const seenOnlyIfMatch: Array<string | undefined> = [];
+    let forceRateLimitConflict = false;
+    let etagSeq = 0;
+
+    // Seed a malformed bucket for the target IP
+    backing.set("ratelimit:host_open:203.0.113.77", {
+      value: "{not-valid-json",
+      etag: '"malformed-etag"',
+    });
+
+    const casStore: BlobStoreLike = {
+      async get(key: string): Promise<string | null> {
+        return backing.get(key)?.value ?? null;
+      },
+      async getWithMetadata(key: string): Promise<BlobGetWithMetadataResult | null> {
+        const entry = backing.get(key);
+        return entry ? { data: entry.value, etag: entry.etag } : null;
+      },
+      async set(key: string, value: string, options?: BlobSetOptions): Promise<BlobWriteResult> {
+        if (key.startsWith("ratelimit:host_open:")) {
+          seenOnlyIfMatch.push(options?.onlyIfMatch);
+          if (forceRateLimitConflict) {
+            return { modified: false };
+          }
+        }
+        const existing = backing.get(key);
+        if (options?.onlyIfNew && existing !== undefined) {
+          return { modified: false };
+        }
+        if (options?.onlyIfMatch !== undefined) {
+          if (!existing || existing.etag !== options.onlyIfMatch) {
+            return { modified: false };
+          }
+        }
+        etagSeq += 1;
+        backing.set(key, { value, etag: `"cas-${etagSeq}"` });
+        return { modified: true };
+      },
+      async delete(key: string): Promise<void> {
+        deletedKeys.push(key);
+        backing.delete(key);
+      },
+      async list(options?: { prefix?: string }): Promise<BlobListResult> {
+        const prefix = options?.prefix ?? "";
+        const keys = [...backing.keys()].filter((k) => !prefix || k.startsWith(prefix)).sort();
+        return { blobs: keys.map((key) => ({ key })) };
+      },
+    };
+
+    setStoreForTests(casStore);
+
+    // 1. Malformed bucket is overwritten in-place via onlyIfMatch without calling delete()
+    const recoveredRes = await post(
+      { action: "host_open", code: "MALF01", hostToken: "host-malf-1" },
+      "203.0.113.77",
+    );
+    expect(recoveredRes.status).toBe(200);
+    expect(deletedKeys).toEqual([]);
+    expect(seenOnlyIfMatch).toContain('"malformed-etag"');
+
+    // 2. Exhausting CAS retries on the rate-limit bucket fails closed with 409 without creating room
+    forceRateLimitConflict = true;
+    const conflictRes = await post(
+      { action: "host_open", code: "MALF02", hostToken: "host-malf-2" },
+      "203.0.113.77",
+    );
+    expect(conflictRes.status).toBe(409);
+    expect(conflictRes.data).toEqual({ ok: false, error: "WRITE_CONFLICT" });
+    expect(backing.has("room:MALF02:meta")).toBe(false);
   });
 });
