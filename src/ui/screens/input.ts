@@ -97,6 +97,10 @@ export interface InputCallbacks {
   onExtendTimer?: () => void;
 }
 
+export interface InputOptions {
+  soloMode?: boolean;
+}
+
 export interface InputView {
   element: HTMLElement;
   updateTimer: (remainingMs: number, totalMs: number) => void;
@@ -112,8 +116,11 @@ export function createInputScreen(
   role: AppRole,
   localPlayerId: string | null,
   callbacks: InputCallbacks,
+  options: InputOptions = {},
 ): InputView {
   const isHost = role === "host";
+  const isSoloMode = Boolean(options.soloMode);
+  const showEarlyFinishControls = isHost && !isSoloMode;
   const constraint = getConstraintById(initialRoom.constraint);
   const localPlayer = localPlayerId
     ? getOwnRecordValue(initialRoom.players, localPlayerId)
@@ -132,7 +139,7 @@ export function createInputScreen(
   let isEditingSubmitted = false;
   let currentPhase: RoomState["phase"] = initialRoom.phase;
   let latestRemainingMs = Math.max(0, initialRoom.roundRemainingMs);
-  let latestSubmittedCountHintText = "ממתינים לשאר השחקנים...";
+  let latestSubmittedCountHintText = isSoloMode ? "ממתינים לבוטים..." : "ממתינים לשאר השחקנים...";
   let lastRenderedHintText = "";
 
   const clearSendTimeout = (): void => {
@@ -693,14 +700,14 @@ export function createInputScreen(
       ? "אישור סיום: שחקן 1 יקבל 0 נק׳"
       : `אישור סיום: ${humansPending} שחקנים יקבלו 0 נק׳`;
 
-  const earlyFinishLabel = isHost
+  const earlyFinishLabel = showEarlyFinishControls
     ? el("span", {
         text: "סיים סיבוב עכשיו",
       })
     : null;
 
-  const earlyFinishConfirmWarningText = isHost ? el("span", { text: "" }) : null;
-  const earlyFinishConfirmBtn = isHost
+  const earlyFinishConfirmWarningText = showEarlyFinishControls ? el("span", { text: "" }) : null;
+  const earlyFinishConfirmBtn = showEarlyFinishControls
     ? el("button", {
         id: "btn-confirm-finish-round-early",
         className:
@@ -709,7 +716,7 @@ export function createInputScreen(
       })
     : null;
 
-  const earlyFinishCancelBtn = isHost
+  const earlyFinishCancelBtn = showEarlyFinishControls
     ? el("button", {
         id: "btn-cancel-finish-round-early",
         className:
@@ -720,7 +727,10 @@ export function createInputScreen(
     : null;
 
   const earlyFinishConfirmBar =
-    isHost && earlyFinishConfirmWarningText && earlyFinishConfirmBtn && earlyFinishCancelBtn
+    showEarlyFinishControls &&
+    earlyFinishConfirmWarningText &&
+    earlyFinishConfirmBtn &&
+    earlyFinishCancelBtn
       ? el(
           "div",
           {
@@ -797,7 +807,7 @@ export function createInputScreen(
     earlyFinishBtn.hidden = true;
   };
 
-  if (isHost && earlyFinishLabel) {
+  if (showEarlyFinishControls && earlyFinishLabel) {
     earlyFinishBtn = el(
       "button",
       {
@@ -882,9 +892,11 @@ export function createInputScreen(
     },
     icon(Pause, "w-4 h-4 text-amber-300 shrink-0"),
     el("span", {
-      text: isHost
-        ? "הסיבוב מושהה — לחצו על ״המשך סיבוב״ כדי להמשיך"
-        : "הסיבוב מושהה על ידי המארח — ממתינים להמשך...",
+      text: isSoloMode
+        ? "הסיבוב מושהה — לחץ/י על ״המשך סיבוב״ כדי להמשיך"
+        : isHost
+          ? "הסיבוב מושהה — לחצו על ״המשך סיבוב״ כדי להמשיך"
+          : "הסיבוב מושהה על ידי המארח — ממתינים להמשך...",
     }),
   );
 
@@ -1105,29 +1117,34 @@ export function createInputScreen(
       renderLockedSubmissionCard(submittedGuessText);
     }
 
-    const submittedCount = activePlayers.filter((p) => submittedSet.has(p.id)).length;
-    const nextCounterText = `הוגשו ${submittedCount} מתוך ${activePlayers.length}`;
+    const displayPlayers = isSoloMode ? activePlayers.filter((p) => p.isBot) : activePlayers;
+    const displaySubmittedCount = displayPlayers.filter((p) => submittedSet.has(p.id)).length;
+    const nextCounterText = isSoloMode
+      ? `הוגשו ${displaySubmittedCount} מתוך ${displayPlayers.length} בוטים`
+      : `הוגשו ${displaySubmittedCount} מתוך ${displayPlayers.length}`;
     if (nextCounterText !== lastSubmittedCounterText) {
       lastSubmittedCounterText = nextCounterText;
       submittedCounter.textContent = nextCounterText;
     }
 
-    latestSubmittedCountHintText = `${submittedCount} מתוך ${activePlayers.length} שחקנים כבר הגישו`;
+    latestSubmittedCountHintText = isSoloMode
+      ? `${displaySubmittedCount} מתוך ${displayPlayers.length} בוטים כבר הגישו`
+      : `${displaySubmittedCount} מתוך ${displayPlayers.length} שחקנים כבר הגישו`;
     if (submittedCountHint && latestSubmittedCountHintText !== lastRenderedHintText) {
       lastRenderedHintText = latestSubmittedCountHintText;
       submittedCountHint.textContent = latestSubmittedCountHintText;
     }
 
-    const nextChipsSignature = getPlayerChipSignature(activePlayers, submittedSet, isHost);
+    const nextChipsSignature = getPlayerChipSignature(displayPlayers, submittedSet, isHost);
     if (nextChipsSignature !== lastChipsSignature) {
       lastChipsSignature = nextChipsSignature;
 
       mutateContainerPreservingFocus(
         chipsGrid,
         () => {
-          if (chipEntries.size === 0 && activePlayers.length > 0) {
+          if (chipEntries.size === 0 && displayPlayers.length > 0) {
             const frag = document.createDocumentFragment();
-            for (const player of activePlayers) {
+            for (const player of displayPlayers) {
               const done = submittedSet.has(player.id);
               const itemSig = getPlayerChipItemSignature(player, done, isHost);
               const node = buildPlayerChip(player, done);
@@ -1136,16 +1153,16 @@ export function createInputScreen(
             }
             chipsGrid.appendChild(frag);
           } else {
-            const activeIds = new Set(activePlayers.map((p) => p.id));
+            const displayIds = new Set(displayPlayers.map((p) => p.id));
             for (const [id, entry] of chipEntries) {
-              if (!activeIds.has(id)) {
+              if (!displayIds.has(id)) {
                 entry.node.remove();
                 chipEntries.delete(id);
               }
             }
 
-            for (let i = 0; i < activePlayers.length; i += 1) {
-              const player = activePlayers[i]!;
+            for (let i = 0; i < displayPlayers.length; i += 1) {
+              const player = displayPlayers[i]!;
               const done = submittedSet.has(player.id);
               const itemSig = getPlayerChipItemSignature(player, done, isHost);
               const existing = chipEntries.get(player.id);
@@ -1222,7 +1239,9 @@ export function createInputScreen(
       const maxedOut = extensionsUsed >= MAX_ROUND_EXTENSIONS;
       extendTimerBtn.disabled = isFinalizing || maxedOut;
       extendTimerBtn.title = maxedOut
-        ? "הגעתם למקסימום ההארכות לסיבוב (+45 שנ׳)"
+        ? isSoloMode
+          ? "הגעת למקסימום ההארכות לסיבוב (+45 שנ׳)"
+          : "הגעתם למקסימום ההארכות לסיבוב (+45 שנ׳)"
         : "הוספת 15 שניות לסיבוב";
     }
 
