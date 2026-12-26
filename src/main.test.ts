@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vitest";
 import {
   initAppBootstrap,
   isBenignRuntimeError,
@@ -14,8 +14,8 @@ import {
 describe("src/main.ts startup & runtime error recovery", () => {
   let root: HTMLDivElement;
   let cleanup: (() => void) | null = null;
-  let markMountedSpy: ReturnType<typeof vi.fn>;
-  let showFailureSpy: ReturnType<typeof vi.fn>;
+  let markMountedSpy: Mock<() => void>;
+  let showFailureSpy: Mock<() => void>;
 
   beforeEach(() => {
     window.sessionStorage.clear();
@@ -25,8 +25,8 @@ describe("src/main.ts startup & runtime error recovery", () => {
     root.innerHTML = '<div id="namesis-boot-shell">טוען את המשחק...</div>';
     document.body.appendChild(root);
 
-    markMountedSpy = vi.fn();
-    showFailureSpy = vi.fn();
+    markMountedSpy = vi.fn<() => void>();
+    showFailureSpy = vi.fn<() => void>();
     const bootController: NamesisBootController = {
       mounted: false,
       timerId: 123,
