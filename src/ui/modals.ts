@@ -172,7 +172,19 @@ function createAccessibleDialog(container: HTMLElement, config: DialogConfig): M
 
   let closed = false;
   let unmountDialogAnnouncer: (() => void) | null = null;
+  let scrollWrapper: HTMLElement | null = null;
+  let scrollBody: HTMLElement | null = null;
+  let fadeRafId: number | null = null;
   const releaseBackgroundInert = applyBackgroundInert(container);
+
+  const updateScrollFade = (): void => {
+    if (closed || !scrollBody || !scrollWrapper) return;
+    const hasOverflow = scrollBody.scrollHeight > scrollBody.clientHeight;
+    const remainingScroll =
+      scrollBody.scrollHeight - scrollBody.scrollTop - scrollBody.clientHeight;
+    const showFade = hasOverflow && remainingScroll > 2;
+    scrollWrapper.dataset.scrollFade = showFade ? "true" : "false";
+  };
 
   const close = (): void => {
     if (closed) return;
@@ -181,6 +193,16 @@ function createAccessibleDialog(container: HTMLElement, config: DialogConfig): M
     dialog.removeEventListener("close", onNativeClose);
     dialog.removeEventListener("click", onDialogClick);
     document.removeEventListener("keydown", onDocumentKeyDown);
+    if (scrollBody) {
+      scrollBody.removeEventListener("scroll", updateScrollFade);
+      if (typeof window !== "undefined") {
+        window.removeEventListener("resize", updateScrollFade);
+        if (fadeRafId !== null && typeof window.cancelAnimationFrame === "function") {
+          window.cancelAnimationFrame(fadeRafId);
+          fadeRafId = null;
+        }
+      }
+    }
     if (dialog.open && typeof dialog.close === "function") {
       dialog.close();
     } else {
@@ -298,21 +320,38 @@ function createAccessibleDialog(container: HTMLElement, config: DialogConfig): M
       closeBtn,
     );
 
+    scrollBody = el(
+      "div",
+      {
+        className:
+          "flex-1 min-h-0 overflow-y-auto py-4 rounded-xl focus-visible:outline-2 focus-visible:outline-amber-400 focus-visible:-outline-offset-2",
+        attrs: {
+          tabindex: "0",
+          role: "region",
+          "aria-labelledby": config.titleId,
+        },
+      },
+      config.body,
+    );
+
+    const scrollFade = el("div", {
+      className: "namesis-dialog-scroll-fade",
+      attrs: { "aria-hidden": "true" },
+    });
+
+    scrollWrapper = el(
+      "div",
+      {
+        className: "relative flex-1 min-h-0 flex flex-col",
+        attrs: { "data-scroll-fade": "false" },
+      },
+      scrollBody,
+      scrollFade,
+    );
+
     dialogContent = [
       header,
-      el(
-        "div",
-        {
-          className:
-            "flex-1 min-h-0 overflow-y-auto py-4 rounded-xl focus-visible:outline-2 focus-visible:outline-amber-400 focus-visible:-outline-offset-2",
-          attrs: {
-            tabindex: "0",
-            role: "region",
-            "aria-labelledby": config.titleId,
-          },
-        },
-        config.body,
-      ),
+      scrollWrapper,
       ...(config.footer
         ? [el("div", { className: "shrink-0 pt-3 border-t border-slate-700/60" }, config.footer)]
         : []),
@@ -345,6 +384,20 @@ function createAccessibleDialog(container: HTMLElement, config: DialogConfig): M
     dialog.showModal();
   } else {
     dialog.setAttribute("open", "");
+  }
+
+  if (scrollBody) {
+    scrollBody.addEventListener("scroll", updateScrollFade, { passive: true });
+    if (typeof window !== "undefined") {
+      window.addEventListener("resize", updateScrollFade, { passive: true });
+    }
+    updateScrollFade();
+    if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
+      fadeRafId = window.requestAnimationFrame(() => {
+        fadeRafId = null;
+        updateScrollFade();
+      });
+    }
   }
 
   // Move focus cleanly to the intended initial control
@@ -385,13 +438,13 @@ export function openHowToPlayModal(container: HTMLElement, onClose?: () => void)
 
   const stepsList = el(
     "ol",
-    { className: "space-y-3" },
+    { className: "space-y-2" },
     ...steps.map((step) =>
       el(
         "li",
         {
           className:
-            "flex items-start gap-3 rounded-2xl bg-slate-900/60 border border-slate-700/50 p-3.5",
+            "flex items-start gap-3 rounded-2xl bg-slate-900/60 border border-slate-700/50 px-3 py-2.5",
         },
         el("span", {
           className:
@@ -402,7 +455,7 @@ export function openHowToPlayModal(container: HTMLElement, onClose?: () => void)
           "div",
           { className: "space-y-0.5 min-w-0" },
           el("div", { className: "font-bold text-white text-base", text: step.title }),
-          el("p", { className: "text-sm text-slate-300 leading-relaxed", text: step.desc }),
+          el("p", { className: "text-sm text-slate-300 leading-snug", text: step.desc }),
         ),
       ),
     ),
@@ -444,7 +497,7 @@ export function openHowToPlayModal(container: HTMLElement, onClose?: () => void)
 
   const exampleStrip = el(
     "div",
-    { className: "mt-4 rounded-2xl bg-slate-950/60 border border-slate-700/60 p-3.5 space-y-2.5" },
+    { className: "mt-2.5 rounded-2xl bg-slate-950/60 border border-slate-700/60 p-3 space-y-2" },
     el(
       "div",
       { className: "flex items-center gap-1.5 text-xs font-bold text-amber-300" },
@@ -457,7 +510,7 @@ export function openHowToPlayModal(container: HTMLElement, onClose?: () => void)
       ...examples.map((ex) =>
         el(
           "div",
-          { className: `rounded-xl border p-2.5 text-center space-y-0.5 ${ex.tone}` },
+          { className: `rounded-xl border p-2 text-center space-y-0.5 ${ex.tone}` },
           el("div", { className: "font-black text-base text-white", text: ex.name }),
           el("div", { className: "text-xs opacity-90", text: ex.detail }),
           el("div", { className: "text-xs font-bold", text: ex.badge }),
