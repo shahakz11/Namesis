@@ -537,7 +537,8 @@ export function createHomeScreen(
   const main = el(
     "div",
     {
-      className: "relative z-10 flex-1 w-full max-w-xl mx-auto px-4 pb-10 pt-2 flex flex-col gap-5",
+      className:
+        "relative z-10 flex-1 w-full max-w-xl mx-auto px-4 pt-2 safe-bottom-clearance flex flex-col gap-5",
     },
     hero,
     resumeHostBanner,

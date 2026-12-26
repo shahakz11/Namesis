@@ -395,7 +395,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
 
   const screenMount = el("main", {
     id: "main-content",
-    className: "relative z-10 flex-1 flex flex-col",
+    className: "relative z-10 flex-1 flex flex-col safe-area-bottom",
     attrs: { tabindex: "-1" },
   });
 
