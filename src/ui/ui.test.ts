@@ -9415,6 +9415,7 @@ describe("Solo Play Host Session Persistence Isolation", () => {
         startSpy(code, persistedToken);
         cbs.onPeerStatusChange("ready", code);
       },
+      reconnect: vi.fn(),
       broadcast: vi.fn(),
       kickPeer: vi.fn(),
       dispose: vi.fn(),
@@ -9459,6 +9460,7 @@ describe("Solo Play Host Session Persistence Isolation", () => {
           startSpy(code);
           cbs.onPeerStatusChange("ready", code);
         },
+        reconnect: vi.fn(),
         broadcast: broadcastSpy,
         kickPeer: vi.fn(),
         dispose: vi.fn(),
