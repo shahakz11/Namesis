@@ -9,7 +9,19 @@
  * - Host-Also-Plays toggle + editable host nickname (zero ghost player!)
  */
 
-import { Bot, ChevronLeft, Crown, Play, Plus, Settings, Users, Wifi, WifiOff, X } from "lucide";
+import {
+  Bot,
+  ChevronLeft,
+  Crown,
+  Play,
+  Plus,
+  RefreshCw,
+  Settings,
+  Users,
+  Wifi,
+  WifiOff,
+  X,
+} from "lucide";
 import {
   type AppRole,
   type BotDifficulty,
@@ -47,6 +59,7 @@ export interface LobbyCallbacks {
   onStartGame: () => void;
   onNotify: (message: string) => void;
   onSwitchToParty?: () => void;
+  onReconnect?: () => void;
 }
 
 export interface LobbyOptions {
@@ -128,12 +141,18 @@ function resolveEditableAvatar(player: Player): PlayerAvatar {
   };
 }
 
-function renderPeerBadgeContent(badge: HTMLElement, status: PeerStatus, isHost: boolean): void {
+function renderPeerBadgeContent(
+  badge: HTMLElement,
+  status: PeerStatus,
+  isHost: boolean,
+  onReconnect?: () => void,
+): void {
   badge.replaceChildren();
   let dotClass = "bg-amber-400 animate-pulse";
   let badgeTone = "border-amber-400/35 bg-amber-500/15 text-amber-200";
   let label = isHost ? "מאתחל חיבור חי לטלפונים..." : "מתחבר לחדר...";
   let IconNode = Wifi;
+  let iconExtraClass = "";
 
   switch (status) {
     case "ready":
@@ -146,7 +165,8 @@ function renderPeerBadgeContent(badge: HTMLElement, status: PeerStatus, isHost: 
       dotClass = "bg-amber-400 animate-pulse";
       badgeTone = "border-amber-400/40 bg-amber-500/15 text-amber-200";
       label = "מנסה להתחבר מחדש...";
-      IconNode = Wifi;
+      IconNode = isHost ? RefreshCw : Wifi;
+      iconExtraClass = isHost ? " animate-spin" : "";
       break;
     case "offline":
       dotClass = "bg-slate-400";
@@ -166,12 +186,37 @@ function renderPeerBadgeContent(badge: HTMLElement, status: PeerStatus, isHost: 
       break;
   }
 
-  badge.className = `inline-flex items-center gap-2 px-3 py-1.5 rounded-full border text-xs font-bold ${badgeTone}`;
+  const showReconnectBtn = Boolean(
+    isHost && onReconnect && (status === "offline" || status === "error"),
+  );
+
+  badge.className = `inline-flex flex-wrap items-center justify-center gap-2 px-3 py-1.5 rounded-full border text-xs font-bold ${badgeTone}`;
   badge.append(
     el("span", { className: `w-2 h-2 rounded-full shrink-0 ${dotClass}` }),
-    icon(IconNode, "w-3.5 h-3.5 shrink-0"),
+    icon(IconNode, `w-3.5 h-3.5 shrink-0${iconExtraClass}`),
     el("span", { text: label }),
   );
+
+  if (showReconnectBtn && onReconnect) {
+    badge.append(
+      el(
+        "button",
+        {
+          id: "btn-lobby-reconnect",
+          className:
+            "inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-rose-500 hover:bg-rose-600 active:bg-rose-700 text-white text-xs font-bold shadow-sm transition-colors",
+          attrs: { type: "button" },
+          on: {
+            click: () => {
+              onReconnect();
+            },
+          },
+        },
+        icon(RefreshCw, "w-3 h-3 shrink-0"),
+        el("span", { text: "התחבר מחדש" }),
+      ),
+    );
+  }
 }
 
 export function createLobbyScreen(
@@ -194,13 +239,16 @@ export function createLobbyScreen(
   let invitePanel: ReturnType<typeof createInvitePanel> | null = null;
   let inviteCard: HTMLElement | null = null;
 
+  let lastPeerStatus: PeerStatus | null = null;
+
   if (!soloMode) {
     // Live Peer Status Pill
     peerStatusBadge = el("div", {
       id: "peer-status-badge",
       attrs: { role: "status", "aria-live": "polite" },
     });
-    renderPeerBadgeContent(peerStatusBadge, initialPeerStatus, isHost);
+    renderPeerBadgeContent(peerStatusBadge, initialPeerStatus, isHost, callbacks.onReconnect);
+    lastPeerStatus = initialPeerStatus;
 
     invitePanel = createInvitePanel({
       roomCode: initialRoom.code,
@@ -558,7 +606,7 @@ export function createLobbyScreen(
     hostNickInput = el("input", {
       id: "inp-host-nick",
       className:
-        "w-full min-h-[44px] rounded-xl bg-slate-950/75 border border-slate-600/70 focus:border-amber-400 px-3.5 text-sm font-bold text-white placeholder:text-slate-400",
+        "namesis-input w-full min-h-[44px] rounded-xl bg-slate-950/75 focus:border-amber-400 px-3.5 text-sm font-bold text-white placeholder:text-slate-400",
       attrs: {
         type: "text",
         lang: "he",
@@ -623,8 +671,11 @@ export function createLobbyScreen(
         "span",
         {
           className:
-            "w-11 h-6 rounded-full p-0.5 inline-flex items-center justify-start transition-colors bg-slate-700",
-          dataset: { switchTrack: "true" },
+            "namesis-switch-track w-11 h-6 rounded-full inline-flex items-center justify-start transition-colors",
+          dataset: {
+            switchTrack: "true",
+            checked: String(initialRoom.settings.hostPlays),
+          },
         },
         switchKnob,
       ),
@@ -1029,7 +1080,7 @@ export function createLobbyScreen(
           "div",
           {
             className:
-              "flex-1 min-w-0 flex items-center gap-3 bg-slate-950/75 border border-slate-700/75 rounded-2xl px-3.5 min-h-[48px] focus-within:border-amber-400/70 has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-amber-400 transition-colors",
+              "namesis-input flex-1 min-w-0 flex items-center gap-3 bg-slate-950/75 rounded-2xl px-3.5 min-h-[48px] focus-within:border-amber-400/70 has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-amber-400 transition-colors",
           },
           el("label", {
             className: "text-xs font-bold text-slate-300 shrink-0",
@@ -1154,8 +1205,9 @@ export function createLobbyScreen(
 
     if (!soloMode) {
       invitePanel?.update(room.code, currentBaseUrl);
-      if (peerStatusBadge) {
-        renderPeerBadgeContent(peerStatusBadge, peerStatus, isHost);
+      if (peerStatusBadge && peerStatus !== lastPeerStatus) {
+        lastPeerStatus = peerStatus;
+        renderPeerBadgeContent(peerStatusBadge, peerStatus, isHost, callbacks.onReconnect);
       }
     }
 
@@ -1185,12 +1237,14 @@ export function createLobbyScreen(
         hostPlaysSwitch.setAttribute("aria-checked", String(active));
         hostPlaysSwitch.className = active
           ? "min-h-[44px] px-3.5 rounded-2xl border border-amber-400/50 bg-amber-400/15 flex items-center justify-between gap-3 w-full transition"
-          : "min-h-[44px] px-3.5 rounded-2xl border border-slate-700/80 bg-slate-900/65 flex items-center justify-between gap-3 w-full transition";
+          : "min-h-[44px] px-3.5 rounded-2xl border border-slate-400/80 bg-slate-900/65 flex items-center justify-between gap-3 w-full transition";
 
         const track = hostPlaysSwitch.querySelector<HTMLElement>("[data-switch-track]");
         const knob = track?.firstElementChild as HTMLElement | null;
         if (track && knob) {
-          track.className = `w-11 h-6 rounded-full p-0.5 inline-flex items-center justify-start transition-colors ${active ? "bg-amber-400" : "bg-slate-700"}`;
+          track.dataset["checked"] = String(active);
+          track.className =
+            "namesis-switch-track w-11 h-6 rounded-full inline-flex items-center justify-start transition-colors";
           knob.className = `inline-block w-5 h-5 rounded-full bg-white shadow transition-transform duration-200 ${active ? "rtl:-translate-x-5 ltr:translate-x-5" : "translate-x-0"}`;
         }
       }

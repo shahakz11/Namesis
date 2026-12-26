@@ -3800,4 +3800,188 @@ describe("Visibility-aware relay polling backoff", () => {
     );
     expect(removedAfterDispose).toHaveLength(addedBeforeDispose.length);
   });
+
+  it("HostTransport.reconnect() recovers after 5 consecutive relay errors, preserves roomCode/token, resets retry counters, and republishes latest room snapshot", async () => {
+    const baseFetch = makeRelayFetch();
+    let failPolls = false;
+    let broadcastCalls = 0;
+    let lastBroadcastToken = "";
+    let lastBroadcastCode = "";
+
+    const controlledFetch: FetchLike = async (input, init) => {
+      const body = JSON.parse(String(init?.body ?? "{}")) as {
+        action?: string;
+        code?: string;
+        hostToken?: string;
+      };
+      if (body.action === "host_poll" && failPolls) {
+        return new Response(JSON.stringify({ ok: false, error: "UPSTREAM_503" }), {
+          status: 503,
+        });
+      }
+      if (body.action === "host_broadcast") {
+        broadcastCalls += 1;
+        lastBroadcastToken = body.hostToken ?? "";
+        lastBroadcastCode = body.code ?? "";
+      }
+      return baseFetch(input, init);
+    };
+
+    const statuses: string[] = [];
+    const host = createHostTransport(
+      {
+        onPeerStatusChange: (status) => statuses.push(status),
+        onClientJoin: (_id, nick) => ({ accepted: true, assignedNickname: nick }),
+        onClientSubmit: vi.fn(),
+        onClientLeave: vi.fn(),
+        onPeerDisconnected: vi.fn(),
+      },
+      {
+        peerFactory: () => {
+          throw new Error("PeerJS disabled");
+        },
+        broadcastChannelFactory: () => null,
+        relayFetch: controlledFetch,
+        relayPollIntervalMs: 200,
+      },
+    );
+
+    const client = createClientTransport(
+      {
+        onStatusChange: vi.fn(),
+        onRoomSync: vi.fn(),
+        onJoinAck: vi.fn(),
+        onKicked: vi.fn(),
+        onError: vi.fn(),
+        onHostDisconnected: vi.fn(),
+      },
+      {
+        peerFactory: () => {
+          throw new Error("PeerJS disabled");
+        },
+        broadcastChannelFactory: () => null,
+        relayFetch: baseFetch,
+        relayPollIntervalMs: 200,
+      },
+    );
+
+    host.start("REC01");
+    await flushAsync();
+    expect(host.status).toBe("ready");
+    const originalToken = host.relayHostToken;
+    expect(originalToken.length).toBeGreaterThan(0);
+
+    // Connect a relay guest and broadcast the active room state
+    client.connect("REC01", "p_alice", "אליס");
+    await flushAsync();
+    await vi.advanceTimersByTimeAsync(200);
+    await flushAsync();
+
+    const room = makeRoom("REC01");
+    host.broadcast(room, sanitizeRoomForPeer);
+    await flushAsync();
+    const broadcastsBeforeDrop = broadcastCalls;
+    expect(broadcastsBeforeDrop).toBeGreaterThanOrEqual(1);
+
+    // Exhaust 5 consecutive relay poll errors -> offline
+    failPolls = true;
+    for (let i = 0; i < 5; i += 1) {
+      await vi.advanceTimersByTimeAsync(200);
+      await flushAsync();
+    }
+    expect(host.status).toBe("offline");
+
+    // Manual reconnect while relay is still down -> returns to offline cleanly (not stuck in reconnecting)
+    statuses.length = 0;
+    host.reconnect();
+    expect(statuses[0]).toBe("reconnecting");
+    await flushAsync();
+    expect(host.status).toBe("offline");
+
+    // Network comes back -> manual reconnect restores ready, preserves roomCode & relayHostToken, and republishes latest room
+    failPolls = false;
+    statuses.length = 0;
+    host.reconnect();
+    expect(statuses[0]).toBe("reconnecting");
+    await flushAsync();
+
+    expect(host.status).toBe("ready");
+    expect(statuses).toEqual(["reconnecting", "ready"]);
+    expect(host.roomCode).toBe("REC01");
+    expect(host.relayHostToken).toBe(originalToken);
+    expect(broadcastCalls).toBeGreaterThan(broadcastsBeforeDrop);
+    expect(lastBroadcastCode).toBe("REC01");
+    expect(lastBroadcastToken).toBe(originalToken);
+
+    // Confirm consecutive error counter was reset (a single 503 stays ready)
+    failPolls = true;
+    await vi.advanceTimersByTimeAsync(200);
+    await flushAsync();
+    expect(host.status).toBe("ready");
+
+    client.dispose();
+    host.dispose();
+  });
+
+  it("HostTransport.reconnect() re-opens an expired relay room after terminal 404 using the existing roomCode and relayHostToken", async () => {
+    const baseFetch = makeRelayFetch();
+    let force404 = false;
+    let hostOpenCalls = 0;
+
+    const controlledFetch: FetchLike = async (input, init) => {
+      const body = JSON.parse(String(init?.body ?? "{}")) as { action?: string };
+      if (body.action === "host_open") {
+        hostOpenCalls += 1;
+      }
+      if (body.action === "host_poll" && force404) {
+        return new Response(JSON.stringify({ ok: false, error: "ROOM_NOT_FOUND" }), {
+          status: 404,
+        });
+      }
+      return baseFetch(input, init);
+    };
+
+    const host = createHostTransport(
+      {
+        onPeerStatusChange: vi.fn(),
+        onClientJoin: (_id, nick) => ({ accepted: true, assignedNickname: nick }),
+        onClientSubmit: vi.fn(),
+        onClientLeave: vi.fn(),
+        onPeerDisconnected: vi.fn(),
+      },
+      {
+        peerFactory: () => {
+          throw new Error("PeerJS disabled");
+        },
+        broadcastChannelFactory: () => null,
+        relayFetch: controlledFetch,
+        relayPollIntervalMs: 200,
+      },
+    );
+
+    host.start("REC44");
+    await flushAsync();
+    expect(host.status).toBe("ready");
+    const originalToken = host.relayHostToken;
+    expect(hostOpenCalls).toBe(1);
+
+    // Terminal 404 stops relay polling and sets offline
+    force404 = true;
+    await vi.advanceTimersByTimeAsync(200);
+    await flushAsync();
+    expect(host.status).toBe("offline");
+
+    // Clear store so host_poll returns 404 and reconnect falls back to host_open with same code & token
+    resetMemoryStoreForTests();
+    force404 = false;
+    host.reconnect();
+    await flushAsync(80);
+
+    expect(host.status).toBe("ready");
+    expect(host.roomCode).toBe("REC44");
+    expect(host.relayHostToken).toBe(originalToken);
+    expect(hostOpenCalls).toBe(2);
+
+    host.dispose();
+  });
 });
