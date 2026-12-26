@@ -78,6 +78,7 @@ import {
   type RoomState,
   type RoundPhase,
   type RoundResult,
+  type ScoringErrorKind,
   sanitizeRoomCode,
 } from "@/types";
 import { createHostStatusBanner, isHostBannerAlertStatus } from "./components/hostStatusBanner";
@@ -286,6 +287,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   let lastTickWholeSec = -1;
   let scheduledBotSubmissions: ScheduledBotSubmission[] = [];
   let roundExtensionsUsed = 0;
+  let pendingFlushBotsOnRetry = false;
   const pendingBotGuesses = new Map<string, string>();
   let pendingBotGuessesRound = -1;
   let pendingBotGuessesToken = -1;
@@ -1075,8 +1077,10 @@ export function mountNamesisApp(root: HTMLElement): () => void {
 
     room.roundToken += 1;
     room.isFinalizingRound = false;
+    room.scoringError = null;
     room.isPaused = false;
     roundExtensionsUsed = 0;
+    pendingFlushBotsOnRetry = false;
     const token = room.roundToken;
 
     const nextConstraint = selectNextConstraint(room, room.round);
@@ -1573,12 +1577,22 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     targetRoom.mostConsistentPlayer = computeMostConsistent(targetRoom);
   };
 
-  const finalizeRound = async (options?: { flushPendingBots?: boolean }): Promise<void> => {
+  const finalizeRound = async (options?: {
+    flushPendingBots?: boolean;
+    allowRetry?: boolean;
+  }): Promise<void> => {
     if (!room || role !== "host") return;
-    if (room.phase !== "input" || room.isFinalizingRound) return;
+    if (room.isFinalizingRound) return;
+    const canRetryFinalizing =
+      room.phase === "finalizing" && (Boolean(room.scoringError) || Boolean(options?.allowRetry));
+    if (room.phase !== "input" && !canRetryFinalizing) return;
+
+    const shouldFlushBots = Boolean(options?.flushPendingBots) || pendingFlushBotsOnRetry;
+    pendingFlushBotsOnRetry = shouldFlushBots;
 
     // Immediate mutex lock & phase transition BEFORE any await (fixes #6 P0-4!)
     room.isFinalizingRound = true;
+    room.scoringError = null;
     room.isPaused = false;
     room.phase = "finalizing";
     room.roundRemainingMs = 0;
@@ -1597,6 +1611,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     const activePlayers = Object.values(room.players).filter((p) => !p.joinedMidRound);
 
     let results: RoundResult[] = [];
+    let failureStage: ScoringErrorKind = "db_load_failed";
     try {
       const activeDb = await ensureHostDb();
       if (
@@ -1609,16 +1624,37 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       ) {
         return;
       }
-      if (options?.flushPendingBots) {
+      failureStage = "scoring_failed";
+      if (shouldFlushBots) {
         flushPendingBotGuesses(activeDb, true);
       }
       const submissions = room.submissions[targetRound] ?? {};
       results = await scoreRound(activePlayers, submissions, room.constraint, activeDb);
     } catch {
-      if (!disposed && room && role === "host" && room.code === roomCode && !db) {
-        showToast("שגיאה בטעינת מאגר השמות — נסו שוב");
+      if (
+        disposed ||
+        !room ||
+        role !== "host" ||
+        room.code !== roomCode ||
+        room.roundToken !== token ||
+        room.round !== targetRound
+      ) {
+        return;
       }
-      results = [];
+      // Hold in `finalizing` with preserved submissions and broadcast synced error state for recovery
+      room.phase = "finalizing";
+      room.isFinalizingRound = false;
+      room.scoringError = {
+        kind: failureStage,
+        message:
+          failureStage === "db_load_failed"
+            ? "שגיאה בטעינת מאגר השמות"
+            : "שגיאה בחישוב תוצאות הסיבוב",
+        occurredAt: Date.now(),
+      };
+      broadcastHostRoom({ immediateStorage: true });
+      mountedView?.input?.patchRoom(room);
+      return;
     }
 
     // Post-await guard: ensure host did not exit, reset, or start another round mid-await
@@ -1633,7 +1669,33 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       return;
     }
 
+    pendingFlushBotsOnRetry = false;
+    room.scoringError = null;
     applyRoundResultsToRoom(room, targetRound, results);
+    room.isFinalizingRound = false;
+    room.phase = "results";
+    broadcastHostRoom({ immediateStorage: true });
+    syncScreenView();
+  };
+
+  const retryFinalizeRound = (): void => {
+    if (!room || role !== "host") return;
+    if (room.phase !== "finalizing" || room.isFinalizingRound || !room.scoringError) return;
+    void finalizeRound({ allowRetry: true, flushPendingBots: pendingFlushBotsOnRetry });
+  };
+
+  const skipFailedRound = (): void => {
+    if (!room || role !== "host") return;
+    if (room.phase !== "finalizing" || room.isFinalizingRound || !room.scoringError) return;
+
+    const targetRound = room.round;
+    pendingFlushBotsOnRetry = false;
+    room.scoringError = null;
+    const existingSkipped = room.skippedRounds ?? [];
+    if (!existingSkipped.includes(targetRound)) {
+      room.skippedRounds = [...existingSkipped, targetRound];
+    }
+    applyRoundResultsToRoom(room, targetRound, []);
     room.isFinalizingRound = false;
     room.phase = "results";
     broadcastHostRoom({ immediateStorage: true });
@@ -1677,8 +1739,11 @@ export function mountNamesisApp(root: HTMLElement): () => void {
 
     room.roundToken += 1;
     room.isFinalizingRound = false;
+    room.scoringError = null;
+    room.skippedRounds = [];
     room.isPaused = false;
     roundExtensionsUsed = 0;
+    pendingFlushBotsOnRetry = false;
     room.phase = "lobby";
     room.round = 1;
     room.constraint = "none";
@@ -2163,14 +2228,14 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     );
 
     if (restoredRoom.phase === "finalizing") {
-      restoredRoom.phase = "input";
       restoredRoom.isFinalizingRound = false;
+      restoredRoom.scoringError = null;
       restoredRoom.isPaused = false;
       restoredRoom.roundRemainingMs = 0;
       roundExtensionsUsed = 0;
-      broadcastHostRoom({ immediateStorage: true });
+      pendingFlushBotsOnRetry = false;
       syncScreenView();
-      void finalizeRound();
+      void finalizeRound({ allowRetry: true });
       return;
     }
 
@@ -3008,6 +3073,12 @@ export function mountNamesisApp(root: HTMLElement): () => void {
           },
           onExtendTimer: () => {
             extendRoundTimer();
+          },
+          onRetryScoring: () => {
+            retryFinalizeRound();
+          },
+          onSkipRound: () => {
+            skipFailedRound();
           },
           onKickPlayer: (pid) => kickPlayerFromRoom(pid),
         },
