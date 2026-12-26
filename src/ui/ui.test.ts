@@ -4701,32 +4701,17 @@ describe("Editable Submitted Guesses Until Round Locks", () => {
       senderId: "attacker_sender_host_1",
       payload: { type: "JOIN", playerId: hostId, nickname: "HijackHost" },
     });
-    const hostAtkToken = hostJoin["clientToken"] as string;
-    await vi.advanceTimersByTimeAsync(150);
-    await flushAsync();
+    expect(hostJoin).toMatchObject({ ok: false, error: "INVALID_PAYLOAD" });
+    expect(hostJoin["clientToken"]).toBeUndefined();
+    expect(JSON.stringify(hostJoin)).not.toContain(secretHostGuess);
 
-    const hostPoll = await postRelay({
-      action: "client_poll",
-      code: roomCode,
-      senderId: "attacker_sender_host_1",
-      clientToken: hostAtkToken,
-      afterSeq: 0,
-    });
-    const hostMsgs = (hostPoll["messages"] as Array<{ payload: Record<string, unknown> }>) ?? [];
-    expect(hostMsgs.length).toBeGreaterThanOrEqual(1);
-    expect(
-      hostMsgs[0]!.payload["type"] === "ERROR" ||
-        (hostMsgs[0]!.payload["type"] === "JOIN_ACK" && hostMsgs[0]!.payload["accepted"] === false),
-    ).toBe(true);
-    expect(JSON.stringify(hostPoll)).not.toContain(secretHostGuess);
-
-    await postRelay({
+    const hostLeave = await postRelay({
       action: "client_send",
       code: roomCode,
       senderId: "attacker_sender_host_1",
-      clientToken: hostAtkToken,
       payload: { type: "LEAVE", playerId: hostId },
     });
+    expect(hostLeave).toMatchObject({ ok: false, error: "INVALID_PAYLOAD" });
     await vi.advanceTimersByTimeAsync(150);
     await flushAsync();
 
@@ -4737,32 +4722,17 @@ describe("Editable Submitted Guesses Until Round Locks", () => {
       senderId: "attacker_sender_bot_1",
       payload: { type: "JOIN", playerId: botId, nickname: "HijackBot" },
     });
-    const botAtkToken = botJoin["clientToken"] as string;
-    await vi.advanceTimersByTimeAsync(150);
-    await flushAsync();
+    expect(botJoin).toMatchObject({ ok: false, error: "INVALID_PAYLOAD" });
+    expect(botJoin["clientToken"]).toBeUndefined();
+    expect(JSON.stringify(botJoin)).not.toContain(secretHostGuess);
 
-    const botPoll = await postRelay({
-      action: "client_poll",
-      code: roomCode,
-      senderId: "attacker_sender_bot_1",
-      clientToken: botAtkToken,
-      afterSeq: 0,
-    });
-    const botMsgs = (botPoll["messages"] as Array<{ payload: Record<string, unknown> }>) ?? [];
-    expect(botMsgs.length).toBeGreaterThanOrEqual(1);
-    expect(
-      botMsgs[0]!.payload["type"] === "ERROR" ||
-        (botMsgs[0]!.payload["type"] === "JOIN_ACK" && botMsgs[0]!.payload["accepted"] === false),
-    ).toBe(true);
-    expect(JSON.stringify(botPoll)).not.toContain(secretHostGuess);
-
-    await postRelay({
+    const botLeave = await postRelay({
       action: "client_send",
       code: roomCode,
       senderId: "attacker_sender_bot_1",
-      clientToken: botAtkToken,
       payload: { type: "LEAVE", playerId: botId },
     });
+    expect(botLeave).toMatchObject({ ok: false, error: "INVALID_PAYLOAD" });
     await vi.advanceTimersByTimeAsync(150);
     await flushAsync();
 
@@ -5446,14 +5416,8 @@ describe("Context-aware Solo exit, Party upgrade, and host copy", () => {
     // 3. Active Solo match (countdown, input, results) -> opens Solo-specific confirm modal
     root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")!.click();
     // Choose 3 rounds & 20s timer
-    const roundsButtons = Array.from(
-      root.querySelectorAll<HTMLButtonElement>('[aria-labelledby="lobby-rounds-label"] button'),
-    );
-    roundsButtons.find((b) => b.textContent?.includes("3"))?.click();
-    const timerButtons = Array.from(
-      root.querySelectorAll<HTMLButtonElement>('[aria-labelledby="lobby-timer-label"] button'),
-    );
-    timerButtons.find((b) => b.textContent?.includes("20"))?.click();
+    root.querySelector<HTMLInputElement>('input[name="lobby-rounds"][value="3"]')!.click();
+    root.querySelector<HTMLInputElement>('input[name="lobby-timer"][value="20"]')!.click();
 
     // Start game -> countdown phase
     root.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
@@ -5517,14 +5481,8 @@ describe("Context-aware Solo exit, Party upgrade, and host copy", () => {
     const dispose = mountNamesisApp(root);
 
     root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")!.click();
-    const roundsButtons = Array.from(
-      root.querySelectorAll<HTMLButtonElement>('[aria-labelledby="lobby-rounds-label"] button'),
-    );
-    roundsButtons.find((b) => b.textContent?.includes("3"))?.click();
-    const timerButtons = Array.from(
-      root.querySelectorAll<HTMLButtonElement>('[aria-labelledby="lobby-timer-label"] button'),
-    );
-    timerButtons.find((b) => b.textContent?.includes("20"))?.click();
+    root.querySelector<HTMLInputElement>('input[name="lobby-rounds"][value="3"]')!.click();
+    root.querySelector<HTMLInputElement>('input[name="lobby-timer"][value="20"]')!.click();
 
     root.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
     for (let round = 1; round <= 3; round += 1) {
@@ -5555,15 +5513,8 @@ describe("Context-aware Solo exit, Party upgrade, and host copy", () => {
 
     root.querySelector<HTMLButtonElement>("#btn-mode-spicy")!.click();
 
-    const soloRoundsBtns = Array.from(
-      root.querySelectorAll<HTMLButtonElement>('[aria-labelledby="lobby-rounds-label"] button'),
-    );
-    soloRoundsBtns.find((b) => b.textContent?.includes("3"))!.click();
-
-    const soloTimerBtns = Array.from(
-      root.querySelectorAll<HTMLButtonElement>('[aria-labelledby="lobby-timer-label"] button'),
-    );
-    soloTimerBtns.find((b) => b.textContent?.includes("20"))!.click();
+    root.querySelector<HTMLInputElement>('input[name="lobby-rounds"][value="3"]')!.click();
+    root.querySelector<HTMLInputElement>('input[name="lobby-timer"][value="20"]')!.click();
 
     // Verify approved Solo Party upgrade bar copy
     const switchBtn = root.querySelector<HTMLButtonElement>("#btn-switch-to-party")!;
@@ -5589,18 +5540,12 @@ describe("Context-aware Solo exit, Party upgrade, and host copy", () => {
 
     // Spicy mode, 3 rounds, and 20s timer are all preserved
     expect(root.querySelector("#btn-mode-spicy")?.getAttribute("aria-pressed")).toBe("true");
-    const partyRoundsBtns = Array.from(
-      root.querySelectorAll<HTMLButtonElement>('[aria-labelledby="lobby-rounds-label"] button'),
-    );
     expect(
-      partyRoundsBtns.find((b) => b.textContent?.includes("3"))?.getAttribute("aria-pressed"),
-    ).toBe("true");
-    const partyTimerBtns = Array.from(
-      root.querySelectorAll<HTMLButtonElement>('[aria-labelledby="lobby-timer-label"] button'),
-    );
+      root.querySelector<HTMLInputElement>('input[name="lobby-rounds"][value="3"]')?.checked,
+    ).toBe(true);
     expect(
-      partyTimerBtns.find((b) => b.textContent?.includes("20"))?.getAttribute("aria-pressed"),
-    ).toBe("true");
+      root.querySelector<HTMLInputElement>('input[name="lobby-timer"][value="20"]')?.checked,
+    ).toBe(true);
 
     // Confirmation toast indicates settings carried over
     expect(root.querySelector("#toast-banner")?.textContent).toContain("ההגדרות");
@@ -6274,10 +6219,10 @@ describe("Accessibility: Skip Link, Semantic h1 Headings & Route-Change Focus", 
     expect(lobbyH1.getAttribute("tabindex")).toBe("-1");
     expect(document.activeElement).toBe(lobbyH1);
 
-    // M mute shortcut still works when h1 is focused
+    // Alt+M mute shortcut still works when h1 is focused
     const muteBtn = root.querySelector<HTMLButtonElement>("#btn-mute")!;
     const initialPressed = muteBtn.getAttribute("aria-pressed");
-    document.dispatchEvent(new KeyboardEvent("keydown", { key: "m", bubbles: true }));
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "m", altKey: true, bubbles: true }));
     expect(muteBtn.getAttribute("aria-pressed")).not.toBe(initialPressed);
 
     // In-place Lobby patch preserves user's focus on a button
