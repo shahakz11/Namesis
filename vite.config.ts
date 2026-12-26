@@ -179,6 +179,9 @@ export default defineConfig({
           if (id.includes("src/ui/components/avatarPicker")) {
             return "avatar-picker";
           }
+          if (id.includes("src/ui/components/nameInsightsCard")) {
+            return "name-insights-card";
+          }
           return undefined;
         },
       },
