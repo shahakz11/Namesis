@@ -10,6 +10,7 @@ import {
   type BroadcastEnvelope,
   createDefaultBroadcastChannel,
   createDefaultFetch,
+  DEFAULT_RELAY_HIDDEN_POLL_INTERVAL_MS,
   DEFAULT_RELAY_POLL_INTERVAL_MS,
   type FetchLike,
   type PeerFactory,
@@ -22,6 +23,7 @@ export interface BaseTransportOptions {
   relayFetch?: FetchLike | null;
   relayEndpoint?: string;
   relayPollIntervalMs?: number;
+  relayHiddenPollIntervalMs?: number;
 }
 
 export interface ResolvedTransportOptions {
@@ -30,6 +32,7 @@ export interface ResolvedTransportOptions {
   relayFetch: FetchLike | null;
   relayEndpoint: string;
   relayPollIntervalMs: number;
+  relayHiddenPollIntervalMs: number;
 }
 
 export function resolveTransportOptions(
@@ -41,6 +44,8 @@ export function resolveTransportOptions(
     relayFetch: options.relayFetch !== undefined ? options.relayFetch : createDefaultFetch(),
     relayEndpoint: options.relayEndpoint ?? RELAY_API_ENDPOINT,
     relayPollIntervalMs: options.relayPollIntervalMs ?? DEFAULT_RELAY_POLL_INTERVAL_MS,
+    relayHiddenPollIntervalMs:
+      options.relayHiddenPollIntervalMs ?? DEFAULT_RELAY_HIDDEN_POLL_INTERVAL_MS,
   };
 }
 
@@ -68,40 +73,116 @@ export function teardownBroadcastChannel(
 
 export interface RelayPollController {
   readonly isInFlight: boolean;
-  start(pollFn: () => Promise<void>, intervalMs: number, immediate?: boolean): void;
+  start(
+    pollFn: () => Promise<void>,
+    intervalMs: number,
+    immediate?: boolean,
+    hiddenIntervalMs?: number,
+  ): void;
   stop(): void;
   run(task: () => Promise<void>): Promise<void>;
+}
+
+function isDocumentHidden(): boolean {
+  return typeof document !== "undefined" && document.visibilityState === "hidden";
 }
 
 export function createRelayPollController(): RelayPollController {
   let timer: ReturnType<typeof setInterval> | null = null;
   let inFlight = false;
+  let activePollFn: (() => Promise<void>) | null = null;
+  let activeIntervalMs = 0;
+  let activeHiddenIntervalMs = 0;
+  let currentScheduledIntervalMs: number | null = null;
+  let wasHidden = false;
+  let visibilityListener: (() => void) | null = null;
+
+  function clearPollTimer(): void {
+    if (timer !== null) {
+      clearInterval(timer);
+      timer = null;
+    }
+    currentScheduledIntervalMs = null;
+  }
+
+  function detachVisibilityListener(): void {
+    if (visibilityListener && typeof document !== "undefined") {
+      document.removeEventListener("visibilitychange", visibilityListener);
+    }
+    visibilityListener = null;
+  }
+
+  function getEffectiveIntervalMs(): number {
+    if (activeIntervalMs <= 0) return 0;
+    if (isDocumentHidden() && activeHiddenIntervalMs > 0) {
+      return Math.max(activeIntervalMs, activeHiddenIntervalMs);
+    }
+    return activeIntervalMs;
+  }
+
+  function schedulePollTimer(): void {
+    const effectiveMs = getEffectiveIntervalMs();
+    if (effectiveMs <= 0 || !activePollFn) {
+      clearPollTimer();
+      return;
+    }
+    if (timer !== null && currentScheduledIntervalMs === effectiveMs) {
+      return;
+    }
+    clearPollTimer();
+    const pollFn = activePollFn;
+    currentScheduledIntervalMs = effectiveMs;
+    timer = setInterval(() => {
+      void pollFn();
+    }, effectiveMs);
+  }
 
   return {
     get isInFlight(): boolean {
       return inFlight;
     },
 
-    start(pollFn: () => Promise<void>, intervalMs: number, immediate = true): void {
-      if (timer !== null) {
-        clearInterval(timer);
-        timer = null;
-      }
+    start(
+      pollFn: () => Promise<void>,
+      intervalMs: number,
+      immediate = true,
+      hiddenIntervalMs?: number,
+    ): void {
+      clearPollTimer();
+      detachVisibilityListener();
+
+      activePollFn = pollFn;
+      activeIntervalMs = intervalMs;
+      activeHiddenIntervalMs = hiddenIntervalMs ?? 0;
+      wasHidden = isDocumentHidden();
+
       if (intervalMs > 0) {
-        timer = setInterval(() => {
-          void pollFn();
-        }, intervalMs);
+        schedulePollTimer();
+        if (typeof document !== "undefined") {
+          visibilityListener = () => {
+            const hiddenNow = isDocumentHidden();
+            schedulePollTimer();
+            if (wasHidden && !hiddenNow && activePollFn) {
+              void activePollFn();
+            }
+            wasHidden = hiddenNow;
+          };
+          document.addEventListener("visibilitychange", visibilityListener);
+        }
       }
+
       if (immediate) {
         void pollFn();
       }
     },
 
     stop(): void {
-      if (timer !== null) {
-        clearInterval(timer);
-        timer = null;
-      }
+      clearPollTimer();
+      detachVisibilityListener();
+      activePollFn = null;
+      activeIntervalMs = 0;
+      activeHiddenIntervalMs = 0;
+      wasHidden = false;
       inFlight = false;
     },
 

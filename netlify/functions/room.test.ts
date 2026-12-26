@@ -1431,4 +1431,184 @@ describe("netlify/functions/room relay authentication & sender-bound snapshots",
       vi.useRealTimers();
     }
   });
+
+  it("rejects unregistered LEAVE requests with 403 FORBIDDEN without enqueuing inbox messages or blocking legitimate players", async () => {
+    await post({
+      action: "host_open",
+      code: "LV001",
+      hostToken: "host-token-lv1",
+    });
+
+    // Register a legitimate player first
+    const legitJoin = await post(
+      {
+        action: "client_send",
+        code: "LV001",
+        senderId: "legit_sender",
+        payload: { type: "JOIN", playerId: "p_legit", nickname: "Legit" },
+      },
+      "198.51.100.10",
+    );
+    expect(legitJoin.status).toBe(200);
+    const legitToken = legitJoin.data["clientToken"] as string;
+    expect(typeof legitToken).toBe("string");
+
+    const inboxBefore = listMemoryStoreKeysForTests("room:LV001:inbox:");
+    expect(inboxBefore).toHaveLength(1);
+
+    // Flood 200 unauthenticated ephemeral LEAVE requests for unregistered senderIds
+    for (let i = 1; i <= 200; i += 1) {
+      const res = await post(
+        {
+          action: "client_send",
+          code: "LV001",
+          senderId: `leave_${String(i).padStart(3, "0")}`,
+          payload: { type: "LEAVE", playerId: "p_probe" },
+        },
+        "203.0.113.50",
+      );
+      expect(res.status).toBe(403);
+      expect(res.data).toEqual({ ok: false, error: "FORBIDDEN" });
+    }
+
+    // No inbox entries or client tokens were created for the unregistered LEAVE probes
+    expect(listMemoryStoreKeysForTests("room:LV001:inbox:")).toHaveLength(1);
+    expect(listMemoryStoreKeysForTests("room:LV001:client:")).toEqual([
+      "room:LV001:client:legit_sender",
+    ]);
+
+    // Legitimate player's SUBMIT_GUESS and a new player's JOIN still succeed (no 429 INBOX_FULL)
+    const guessRes = await post(
+      {
+        action: "client_send",
+        code: "LV001",
+        senderId: "legit_sender",
+        clientToken: legitToken,
+        payload: { type: "SUBMIT_GUESS", playerId: "p_legit", round: 1, guess: "נועה" },
+      },
+      "198.51.100.10",
+    );
+    expect(guessRes.status).toBe(200);
+
+    // Authenticated LEAVE from the registered sender still succeeds and frees its slot
+    const authLeave = await post(
+      {
+        action: "client_send",
+        code: "LV001",
+        senderId: "legit_sender",
+        clientToken: legitToken,
+        payload: { type: "LEAVE", playerId: "p_legit" },
+      },
+      "198.51.100.10",
+    );
+    expect(authLeave.status).toBe(200);
+    expect(listMemoryStoreKeysForTests("room:LV001:client:")).toEqual([]);
+
+    // Retrying LEAVE after the slot was removed returns 403 FORBIDDEN without adding to inbox
+    const inboxAfterLeave = listMemoryStoreKeysForTests("room:LV001:inbox:");
+    const retryLeave = await post(
+      {
+        action: "client_send",
+        code: "LV001",
+        senderId: "legit_sender",
+        clientToken: legitToken,
+        payload: { type: "LEAVE", playerId: "p_legit" },
+      },
+      "198.51.100.10",
+    );
+    expect(retryLeave.status).toBe(403);
+    expect(retryLeave.data).toEqual({ ok: false, error: "FORBIDDEN" });
+    expect(listMemoryStoreKeysForTests("room:LV001:inbox:")).toHaveLength(inboxAfterLeave.length);
+  });
+
+  it("rate-limits rapid new-sender JOIN/LEAVE churn per IP before INBOX_FULL blocks legitimate players", async () => {
+    await post({
+      action: "host_open",
+      code: "CHRN1",
+      hostToken: "host-token-chrn1",
+    });
+
+    const legitIp = "198.51.100.20";
+    const attackerIp = "203.0.113.99";
+
+    // Register a legitimate player on a separate IP
+    const legitJoin = await post(
+      {
+        action: "client_send",
+        code: "CHRN1",
+        senderId: "legit_player",
+        payload: { type: "JOIN", playerId: "p_legit", nickname: "Legit" },
+      },
+      legitIp,
+    );
+    expect(legitJoin.status).toBe(200);
+    const legitToken = legitJoin.data["clientToken"] as string;
+
+    // Attacker churns JOIN + authenticated LEAVE from a single IP
+    for (let i = 1; i <= MAX_CLIENT_REGISTER_PER_ROOM_IP; i += 1) {
+      const senderId = `churn_${i}`;
+      const joinRes = await post(
+        {
+          action: "client_send",
+          code: "CHRN1",
+          senderId,
+          payload: { type: "JOIN", playerId: `p_${i}`, nickname: `Churn ${i}` },
+        },
+        attackerIp,
+      );
+      expect(joinRes.status).toBe(200);
+      const token = joinRes.data["clientToken"] as string;
+      expect(typeof token).toBe("string");
+
+      const leaveRes = await post(
+        {
+          action: "client_send",
+          code: "CHRN1",
+          senderId,
+          clientToken: token,
+          payload: { type: "LEAVE", playerId: `p_${i}` },
+        },
+        attackerIp,
+      );
+      expect(leaveRes.status).toBe(200);
+    }
+
+    // Next new-sender registration from the same IP is rate-limited before inbox fills
+    const throttledJoin = await post(
+      {
+        action: "client_send",
+        code: "CHRN1",
+        senderId: "churn_throttled",
+        payload: { type: "JOIN", playerId: "p_throttled", nickname: "Throttled" },
+      },
+      attackerIp,
+    );
+    expect(throttledJoin.status).toBe(429);
+    expect(throttledJoin.data).toEqual({ ok: false, error: "RATE_LIMITED" });
+
+    // Legitimate player's SUBMIT_GUESS and a new player from another IP still succeed
+    const legitGuess = await post(
+      {
+        action: "client_send",
+        code: "CHRN1",
+        senderId: "legit_player",
+        clientToken: legitToken,
+        payload: { type: "SUBMIT_GUESS", playerId: "p_legit", round: 1, guess: "אורי" },
+      },
+      legitIp,
+    );
+    expect(legitGuess.status).toBe(200);
+
+    const otherIpJoin = await post(
+      {
+        action: "client_send",
+        code: "CHRN1",
+        senderId: "other_legit_player",
+        payload: { type: "JOIN", playerId: "p_other", nickname: "Other" },
+      },
+      "198.51.100.21",
+    );
+    expect(otherIpJoin.status).toBe(200);
+    expect(typeof otherIpJoin.data["clientToken"]).toBe("string");
+  });
 });
