@@ -31,7 +31,6 @@ import {
   selectNextConstraint,
 } from "@/engine";
 import {
-  buildInviteUrl,
   type ClientReconnectState,
   type ClientTransport,
   clearHostSession,
@@ -2836,9 +2835,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         results: resultsView,
       };
     } else if (effectivePhase === "podium") {
-      const shareUrl = isSoloSession
-        ? sanitizeBaseUrl(publicBaseUrl) || "https://namesis.app/"
-        : buildInviteUrl(publicBaseUrl, room.code) || publicBaseUrl || "https://namesis.app";
+      const shareUrl = sanitizeBaseUrl(publicBaseUrl) || "https://namesis.app";
       const soloCareerStats = isSoloSession
         ? (lastSoloPodiumRecord?.stats ?? loadSoloCareerStats())
         : null;

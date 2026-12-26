@@ -9827,3 +9827,173 @@ describe("WCAG 2.2 SC 2.5.3 Label in Name Guard", () => {
     assertButtonAriaLabelsMatchVisibleText(root, "podium");
   });
 });
+
+describe("Podium clean base URL sharing", () => {
+  beforeEach(() => {
+    window.history.replaceState({}, "", "/");
+    localStorage.clear();
+    sessionStorage.clear();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    window.history.replaceState({}, "", "/");
+    localStorage.clear();
+    sessionStorage.clear();
+  });
+
+  it("sanitizes ?room= and #hash from shareUrl in createPodiumScreen for both party and solo modes while preserving subpaths and fallback", async () => {
+    const root = document.createElement("div");
+    const origShare = navigator.share;
+    const sharedTexts: string[] = [];
+    Object.defineProperty(navigator, "share", {
+      value: vi.fn(async (data: { text?: string }) => {
+        sharedTexts.push(data.text ?? "");
+      }),
+      configurable: true,
+      writable: true,
+    });
+
+    try {
+      const room = createRoomState("SHR99", { hostPlays: true });
+      room.phase = "podium";
+      room.players["p1"] = makePlayer({ id: "p1", nickname: "יעל", isHost: true, score: 340 });
+
+      const flushAsync = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+      // 1. Party podium with subpath + ?room= + #hash
+      const partyPodium = createPodiumScreen(
+        room,
+        "host",
+        "p1",
+        "https://example.com/namesis/?room=SHR99#podium",
+        {
+          onPlayAgain: vi.fn(),
+          onReturnHome: vi.fn(),
+          onNotify: vi.fn(),
+          onPlayCue: vi.fn(),
+        },
+      );
+      root.replaceChildren(partyPodium.element);
+      root.querySelector<HTMLButtonElement>("#btn-share-summary")!.click();
+      await flushAsync();
+
+      expect(sharedTexts[0]).toContain("🏆 Namesis — סיכום משחק!");
+      expect(sharedTexts[0]).not.toContain("?room=");
+      expect(sharedTexts[0]!.trim().split("\n").pop()).toBe("https://example.com/namesis");
+
+      // 2. Solo podium with ?room=
+      const soloPodium = createPodiumScreen(
+        room,
+        "host",
+        "p1",
+        "https://namesis.app/?room=SHR99",
+        {
+          onPlayAgain: vi.fn(),
+          onReturnHome: vi.fn(),
+          onNotify: vi.fn(),
+          onPlayCue: vi.fn(),
+        },
+        { soloMode: true },
+      );
+      root.replaceChildren(soloPodium.element);
+      root.querySelector<HTMLButtonElement>("#btn-share-summary")!.click();
+      await flushAsync();
+
+      expect(sharedTexts[1]).toContain("🏆 Namesis — אתגר סולו!");
+      expect(sharedTexts[1]).not.toContain("?room=");
+      expect(sharedTexts[1]!.trim().split("\n").pop()).toBe("https://namesis.app/");
+
+      // 3. Invalid / non-http(s) shareUrl falls back cleanly
+      const fallbackPodium = createPodiumScreen(room, "host", "p1", "file:///index.html", {
+        onPlayAgain: vi.fn(),
+        onReturnHome: vi.fn(),
+        onNotify: vi.fn(),
+        onPlayCue: vi.fn(),
+      });
+      root.replaceChildren(fallbackPodium.element);
+      root.querySelector<HTMLButtonElement>("#btn-share-summary")!.click();
+      await flushAsync();
+
+      expect(sharedTexts[2]).not.toContain("file://");
+      expect(sharedTexts[2]).not.toContain("?room=");
+      expect(sharedTexts[2]!.trim().split("\n").pop()).toBe("https://namesis.app/");
+    } finally {
+      Object.defineProperty(navigator, "share", {
+        value: origShare,
+        configurable: true,
+        writable: true,
+      });
+    }
+  });
+
+  it("preserves ?room= on lobby invites while sharing clean base URL from party podium in mountNamesisApp", async () => {
+    vi.useFakeTimers();
+    const root = document.createElement("div");
+    document.body.appendChild(root);
+    const origShare = navigator.share;
+    const shareSpy = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, "share", {
+      value: shareSpy,
+      configurable: true,
+      writable: true,
+    });
+
+    const dispose = mountNamesisApp(root);
+    try {
+      // Create a party room
+      root.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
+      expect(root.querySelector("#btn-share-invite")).not.toBeNull();
+
+      // Active lobby invite must still contain ?room=<CODE>
+      root.querySelector<HTMLButtonElement>("#btn-share-invite")!.click();
+      await vi.advanceTimersByTimeAsync(10);
+      expect(shareSpy).toHaveBeenCalledTimes(1);
+      const lobbyShare = (shareSpy.mock.calls[0] as unknown[] | undefined)?.[0] as
+        | { url?: string; text?: string }
+        | undefined;
+      expect(lobbyShare?.url).toBeTruthy();
+      expect(lobbyShare?.url).toContain("?room=");
+      expect(extractRoomCodeFromUrl(lobbyShare?.url ?? "")).not.toBeNull();
+
+      // Configure 3 rounds (20s timer) with bots and play through to Party Podium
+      root.querySelector<HTMLButtonElement>("#btn-add-3-bots")!.click();
+      root.querySelector<HTMLInputElement>('input[name="lobby-rounds"][value="3"]')!.click();
+      root.querySelector<HTMLInputElement>('input[name="lobby-timer"][value="20"]')!.click();
+      root.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
+
+      await vi.advanceTimersByTimeAsync(3_500);
+      for (let round = 1; round <= 3; round += 1) {
+        await vi.advanceTimersByTimeAsync(21_000);
+        root.querySelector<HTMLButtonElement>("#btn-skip-reveal")?.click();
+        root.querySelector<HTMLButtonElement>("#btn-next-round")!.click();
+        if (round < 3) {
+          await vi.advanceTimersByTimeAsync(3_500);
+        }
+      }
+
+      expect(root.querySelector("#podium-grid")).not.toBeNull();
+
+      // Party podium share must omit ?room= and share clean base URL
+      root.querySelector<HTMLButtonElement>("#btn-share-summary")!.click();
+      await vi.advanceTimersByTimeAsync(10);
+      expect(shareSpy).toHaveBeenCalledTimes(2);
+      const podiumShare = (shareSpy.mock.calls[1] as unknown[] | undefined)?.[0] as
+        | { title?: string; text?: string }
+        | undefined;
+      expect(podiumShare?.text).toContain("🏆 Namesis — סיכום משחק!");
+      expect(podiumShare?.text).not.toContain("?room=");
+      const lastLine = (podiumShare?.text ?? "").trim().split("\n").pop() ?? "";
+      expect(lastLine).toMatch(/^https?:\/\//);
+      expect(extractRoomCodeFromUrl(lastLine)).toBeNull();
+    } finally {
+      dispose();
+      root.remove();
+      Object.defineProperty(navigator, "share", {
+        value: origShare,
+        configurable: true,
+        writable: true,
+      });
+    }
+  });
+});

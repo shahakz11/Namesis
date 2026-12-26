@@ -437,8 +437,32 @@ export interface FormatShareSummaryOptions {
   isNewBestScore?: boolean;
 }
 
+const DEFAULT_SHARE_URL = "https://namesis.app";
+
+function normalizeShareUrl(rawUrl: string): string {
+  const trimmed = String(rawUrl || "").trim();
+  if (!trimmed) return DEFAULT_SHARE_URL;
+
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return DEFAULT_SHARE_URL;
+  }
+
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return DEFAULT_SHARE_URL;
+  }
+
+  parsed.search = "";
+  parsed.hash = "";
+  const cleanPath = parsed.pathname.replace(/\/+$/, "") || "/";
+  return `${parsed.origin}${cleanPath}`;
+}
+
 /**
  * Formats a WhatsApp/Telegram-ready Hebrew post-game summary per docs/GAME_SPEC.md §7.5.
+ * Always emits a clean base app URL (stripping `?query` and `#hash`).
  * When `options.soloMode` is true, formats a solo-challenge recap with the clean base URL.
  */
 export function formatShareSummary(
@@ -446,6 +470,8 @@ export function formatShareSummary(
   shareUrl: string,
   options?: FormatShareSummaryOptions,
 ): string {
+  const cleanShareUrl = normalizeShareUrl(shareUrl);
+
   if (options?.soloMode) {
     const standings = rankLeaderboard(Object.values(room.players));
     const soloEntry =
@@ -479,7 +505,7 @@ export function formatShareSummary(
 
     lines.push("");
     lines.push("חושבים שתצליחו לעקוף את השיא שלי? שחקו עכשיו:");
-    lines.push(shareUrl);
+    lines.push(cleanShareUrl);
 
     return lines.join("\n");
   }
@@ -502,7 +528,7 @@ export function formatShareSummary(
 
   lines.push("");
   lines.push("חושבים שאתם מכירים שמות יותר נדירים? שחקו עכשיו:");
-  lines.push(shareUrl);
+  lines.push(cleanShareUrl);
 
   return lines.join("\n");
 }
