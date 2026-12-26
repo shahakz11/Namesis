@@ -14,6 +14,7 @@ import {
   createHostTransport,
   extractRoomCodeFromUrl,
   HOST_SESSION_STORAGE_KEY,
+  INVALID_REJOIN_REASON,
   isLocalhostUrl,
   loadHostSession,
   loadPlayerAvatar,
@@ -4235,10 +4236,13 @@ describe("ARIA Field Error Association & Focus Management", () => {
     expect(roomInput.getAttribute("aria-describedby")).toBeNull();
     expect(document.activeElement).toBe(nickInput);
 
-    // Generic form error (timeout / host rejection) announces via banner without marking inputs invalid
+    // Generic form error (timeout / host rejection) announces via banner with inline recovery actions without marking inputs invalid
     homeView.updateJoinStatus(false, "ההצטרפות לחדר נדחתה", "form");
     expect(banner.hidden).toBe(false);
-    expect(banner.textContent).toBe("ההצטרפות לחדר נדחתה");
+    expect(banner.querySelector<HTMLElement>("#home-error-text")?.textContent).toBe(
+      "ההצטרפות לחדר נדחתה",
+    );
+    expect(banner.querySelector<HTMLElement>("#home-error-recovery-actions")).not.toBeNull();
     expect(roomInput.getAttribute("aria-invalid")).toBeNull();
     expect(roomInput.getAttribute("aria-describedby")).toBeNull();
     expect(nickInput.getAttribute("aria-invalid")).toBeNull();
@@ -9215,6 +9219,388 @@ describe("Curated Emoji & Color-Ring Avatar Picker", () => {
   });
 });
 
+describe("Host Moderation: Room Lock, Universal Kick, Rejoin Blocklist & Rematch Pruning", () => {
+  let root: HTMLElement;
+
+  beforeEach(() => {
+    localStorage.clear();
+    sessionStorage.clear();
+    root = document.createElement("div");
+    document.body.replaceChildren(root);
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    root.remove();
+  });
+
+  it("toggles room lock from lobby, mid-game invite modal, and header pill, blocking new joins while allowing REJOIN", () => {
+    const hostTransportMock = vi.mocked(createHostTransport);
+    hostTransportMock.mockClear();
+
+    const dispose = mountNamesisApp(root);
+    root.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
+
+    const hostCallbacks = hostTransportMock.mock.calls[0]![0];
+    const hostInstance = hostTransportMock.mock.results[0]!.value;
+
+    // Guest joins while room is unlocked
+    const join1 = hostCallbacks.onClientJoin("p_alice", "אליס", false);
+    expect(join1.accepted).toBe(true);
+
+    // Lock room from lobby invite panel
+    const lobbyLockBtn = root.querySelector<HTMLButtonElement>("#btn-lobby-room-lock")!;
+    expect(lobbyLockBtn).not.toBeNull();
+    expect(lobbyLockBtn.getAttribute("aria-checked")).toBe("false");
+    lobbyLockBtn.click();
+
+    expect(lobbyLockBtn.getAttribute("aria-checked")).toBe("true");
+    expect(
+      root.querySelector<HTMLButtonElement>("#btn-header-room-lock")?.getAttribute("aria-pressed"),
+    ).toBe("true");
+    // Broadcast carried isLocked === true
+    const lastBroadcastRoom = hostInstance.broadcast.mock.calls.at(-1)?.[0] as RoomState;
+    expect(lastBroadcastRoom.isLocked).toBe(true);
+
+    // New joiner is rejected with localized Hebrew message while locked
+    const rejectedNew = hostCallbacks.onClientJoin("p_bob", "בוב", false);
+    expect(rejectedNew.accepted).toBe(false);
+    expect(rejectedNew.reason).toContain("נעול");
+
+    // Existing player disconnects and reconnects with isRejoin === true -> still accepted!
+    hostCallbacks.onPeerDisconnected("p_alice");
+    const rejoinExisting = hostCallbacks.onClientJoin("p_alice", "אליס", true);
+    expect(rejoinExisting.accepted).toBe(true);
+
+    // Open mid-game invite modal and unlock from inside the modal
+    root.querySelector<HTMLButtonElement>("#btn-room-invite")!.click();
+    const modalLockBtn = root.querySelector<HTMLButtonElement>("#btn-modal-room-lock")!;
+    expect(modalLockBtn).not.toBeNull();
+    expect(modalLockBtn.getAttribute("aria-checked")).toBe("true");
+    modalLockBtn.click();
+
+    expect(modalLockBtn.getAttribute("aria-checked")).toBe("false");
+    expect(lobbyLockBtn.getAttribute("aria-checked")).toBe("false");
+
+    // Now new joiner is accepted
+    const acceptedNew = hostCallbacks.onClientJoin("p_bob", "בוב", false);
+    expect(acceptedNew.accepted).toBe(true);
+
+    dispose();
+  });
+
+  it("renders universal mid-round kick buttons on input screen with 2-tap confirm for connected players, preserves #inp-guess, and excludes disconnected players from pendingHumanCount", () => {
+    const onKickPlayer = vi.fn();
+    const onFinishRoundEarly = vi.fn();
+    const room = createRoomState("MOD01", { hostPlays: true, roundDurationSec: 30 });
+    room.phase = "input";
+    room.round = 1;
+    room.roundRemainingMs = 20_000;
+    room.players["host_MOD01"] = makePlayer({
+      id: "host_MOD01",
+      nickname: "תמר",
+      isHost: true,
+      connected: true,
+    });
+    room.players["p_idle"] = makePlayer({
+      id: "p_idle",
+      nickname: "דנה",
+      connected: true,
+    });
+    room.players["p_disc"] = makePlayer({
+      id: "p_disc",
+      nickname: "איתי",
+      connected: false,
+    });
+    room.submittedPlayerIds = ["host_MOD01"];
+
+    const view = createInputScreen(room, "host", "host_MOD01", {
+      onSubmitGuess: vi.fn(),
+      onFinishRoundEarly,
+      onKickPlayer,
+    });
+    root.replaceChildren(view.element);
+
+    // Host's own chip never has a kick button
+    const hostChip = root.querySelector('[data-player-chip-id="host_MOD01"]')!;
+    expect(hostChip.querySelector("button")).toBeNull();
+
+    // Disconnected player chip has immediate kick button
+    const discKickBtn = root.querySelector<HTMLButtonElement>(
+      '[data-player-chip-id="p_disc"] [data-kick-player-id="p_disc"]',
+    )!;
+    expect(discKickBtn).not.toBeNull();
+    expect(discKickBtn.className).toContain("min-h-[44px]");
+
+    // Connected player chip has kick button requiring lightweight 2-tap confirmation
+    const idleKickBtn = root.querySelector<HTMLButtonElement>(
+      '[data-player-chip-id="p_idle"] [data-kick-player-id="p_idle"]',
+    )!;
+    expect(idleKickBtn).not.toBeNull();
+    expect(idleKickBtn.className).toContain("min-h-[44px]");
+
+    // First tap enters confirm state without kicking yet
+    idleKickBtn.click();
+    expect(onKickPlayer).not.toHaveBeenCalled();
+
+    const confirmBtn = root.querySelector<HTMLButtonElement>(
+      '[data-confirm-kick-player-id="p_idle"]',
+    )!;
+    expect(confirmBtn).not.toBeNull();
+    expect(confirmBtn.textContent).toContain("אשר הסרה");
+
+    // Second tap executes kick
+    confirmBtn.click();
+    expect(onKickPlayer).toHaveBeenCalledTimes(1);
+    expect(onKickPlayer).toHaveBeenCalledWith("p_idle");
+
+    // Now simulate p_idle removed; only host (submitted) + p_disc (disconnected) remain.
+    // pendingHumanCount must exclude disconnected p_disc so early finish triggers directly without confirm bar!
+    delete room.players["p_idle"];
+    view.patchRoom(room);
+    view.updateTimer(20_000, 30_000);
+
+    const earlyBtn = root.querySelector<HTMLButtonElement>("#btn-finish-round-early")!;
+    expect(earlyBtn.disabled).toBe(false);
+    earlyBtn.click();
+    expect(onFinishRoundEarly).toHaveBeenCalledTimes(1);
+
+    // Also verify #inp-guess is never recreated when patching chips after a kick
+    const roomWithUnsubs = createRoomState("MOD02", { hostPlays: true, roundDurationSec: 30 });
+    roomWithUnsubs.phase = "input";
+    roomWithUnsubs.round = 1;
+    roomWithUnsubs.roundRemainingMs = 20_000;
+    roomWithUnsubs.players["host_MOD02"] = makePlayer({
+      id: "host_MOD02",
+      nickname: "תמר",
+      isHost: true,
+      connected: true,
+    });
+    roomWithUnsubs.players["p_other"] = makePlayer({
+      id: "p_other",
+      nickname: "נועה",
+      connected: true,
+    });
+    const view2 = createInputScreen(roomWithUnsubs, "host", "host_MOD02", {
+      onSubmitGuess: vi.fn(),
+      onFinishRoundEarly: vi.fn(),
+      onKickPlayer: vi.fn(),
+    });
+    root.replaceChildren(view2.element);
+    const inputBefore = root.querySelector<HTMLInputElement>("#inp-guess")!;
+    inputBefore.value = "אחיתופל";
+    root.querySelector<HTMLButtonElement>('[data-kick-player-id="p_other"]')!.click();
+    delete roomWithUnsubs.players["p_other"];
+    view2.patchRoom(roomWithUnsubs);
+    const inputAfter = root.querySelector<HTMLInputElement>("#inp-guess")!;
+    expect(inputAfter).toBe(inputBefore);
+    expect(inputAfter.value).toBe("אחיתופל");
+
+    view.dispose();
+    view2.dispose();
+  });
+
+  it("renders host-only kick buttons on results and podium screens (never on host) and patches in-place", () => {
+    const onKickResults = vi.fn();
+    const room = createRoomState("MOD03", { hostPlays: true, roundsCount: 3 });
+    room.phase = "results";
+    room.round = 1;
+    room.players["host_MOD03"] = makePlayer({
+      id: "host_MOD03",
+      nickname: "תמר",
+      isHost: true,
+      score: 100,
+    });
+    room.players["p_guest"] = makePlayer({
+      id: "p_guest",
+      nickname: "עומר",
+      score: 70,
+    });
+    room.roundResults[1] = [];
+
+    const resultsView = createResultsScreen(room, "host", "host_MOD03", new Map(), {
+      onNextRound: vi.fn(),
+      onPlayCue: vi.fn(),
+      onKickPlayer: onKickResults,
+    });
+    root.replaceChildren(resultsView.element);
+
+    // Host row has no kick button; guest row has 44px kick button
+    expect(
+      root.querySelector('[data-leaderboard-player-id="host_MOD03"] [data-kick-player-id]'),
+    ).toBeNull();
+    const resKickBtn = root.querySelector<HTMLButtonElement>(
+      '[data-leaderboard-player-id="p_guest"] [data-kick-player-id="p_guest"]',
+    )!;
+    expect(resKickBtn).not.toBeNull();
+    expect(resKickBtn.className).toContain("min-h-[44px]");
+    resKickBtn.click();
+    expect(onKickResults).toHaveBeenCalledWith("p_guest");
+
+    // Patching removes kicked player from leaderboard in-place
+    delete room.players["p_guest"];
+    resultsView.patch(room);
+    expect(root.querySelector('[data-leaderboard-player-id="p_guest"]')).toBeNull();
+    resultsView.dispose();
+
+    // Podium screen with 2 players (<= 3): host still sees standings card with kick button for guest, never host
+    const onKickPodium = vi.fn();
+    room.phase = "podium";
+    room.players["p_guest"] = makePlayer({
+      id: "p_guest",
+      nickname: "עומר",
+      score: 70,
+    });
+    const podiumView = createPodiumScreen(
+      room,
+      "host",
+      "host_MOD03",
+      "https://namesis.app/?room=MOD03",
+      {
+        onPlayAgain: vi.fn(),
+        onReturnHome: vi.fn(),
+        onNotify: vi.fn(),
+        onPlayCue: vi.fn(),
+        onKickPlayer: onKickPodium,
+      },
+    );
+    root.replaceChildren(podiumView.element);
+
+    expect(
+      root.querySelector('[data-podium-standing-player-id="host_MOD03"] [data-kick-player-id]'),
+    ).toBeNull();
+    const podKickBtn = root.querySelector<HTMLButtonElement>(
+      '[data-podium-standing-player-id="p_guest"] [data-kick-player-id="p_guest"]',
+    )!;
+    expect(podKickBtn).not.toBeNull();
+    expect(podKickBtn.className).toContain("min-h-[44px]");
+    podKickBtn.click();
+    expect(onKickPodium).toHaveBeenCalledWith("p_guest");
+
+    delete room.players["p_guest"];
+    podiumView.patch(room);
+    expect(root.querySelector('[data-podium-standing-player-id="p_guest"]')).toBeNull();
+  });
+
+  it("blocks a kicked player from immediately rejoining with a fresh player ID until TTL expires or host unlocks", () => {
+    const hostTransportMock = vi.mocked(createHostTransport);
+    hostTransportMock.mockClear();
+
+    const dispose = mountNamesisApp(root);
+    root.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
+
+    const hostCallbacks = hostTransportMock.mock.calls[0]![0];
+
+    expect(hostCallbacks.onClientJoin("p_troll_1", "יוסי", false).accepted).toBe(true);
+
+    // Host kicks "יוסי" from the lobby
+    const kickBtn = root.querySelector<HTMLButtonElement>(
+      '#player-list button[aria-label*="יוסי"]',
+    )!;
+    kickBtn.click();
+    expect(root.querySelector("#toast-banner")?.textContent).toContain("נחסם/ה מהצטרפות חוזרת");
+
+    // Kicked client clears session and tries to rejoin immediately with a brand-new player ID
+    const blockedRejoin = hostCallbacks.onClientJoin("p_troll_fresh_id", "יוסי", false);
+    expect(blockedRejoin.accepted).toBe(false);
+    expect(blockedRejoin.reason).toContain("הוסרת מהחדר");
+
+    // After short-lived blocklist TTL (5 minutes) expires, the entry automatically clears
+    vi.advanceTimersByTime(5 * 60 * 1000 + 1000);
+    const allowedAfterExpiry = hostCallbacks.onClientJoin("p_troll_after_ttl", "יוסי", false);
+    expect(allowedAfterExpiry.accepted).toBe(true);
+
+    dispose();
+  });
+
+  it("prunes disconnected non-host human players in restartSameRoom and finalizes input round when kicking last unsubmitted player", async () => {
+    const hostTransportMock = vi.mocked(createHostTransport);
+    hostTransportMock.mockClear();
+
+    const dispose = mountNamesisApp(root);
+    root.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
+
+    const hostCallbacks = hostTransportMock.mock.calls[0]![0];
+    const hostInstance = hostTransportMock.mock.results[0]!.value;
+
+    // Enable host-plays and join 2 guests
+    root.querySelector<HTMLButtonElement>("#btn-toggle-host-plays")!.click();
+    expect(hostCallbacks.onClientJoin("p_active", "נועה", false).accepted).toBe(true);
+    expect(hostCallbacks.onClientJoin("p_afk", "דנה", false).accepted).toBe(true);
+
+    // Start 3-round game (3 rounds -> set rounds to 3, start game)
+    root.querySelector<HTMLInputElement>('input[name="lobby-rounds"][value="3"]')!.click();
+    root.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
+
+    // Advance past 3s countdown into input phase
+    vi.advanceTimersByTime(3200);
+
+    // Host submits guess
+    const guessInput = root.querySelector<HTMLInputElement>("#inp-guess")!;
+    guessInput.value = "עתליה";
+    guessInput.dispatchEvent(new Event("input", { bubbles: true }));
+    guessInput
+      .closest("form")!
+      .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+
+    // p_active submits guess; p_afk stays connected and idle
+    hostCallbacks.onClientSubmit("p_active", 1, "אחיתופל");
+
+    // Host kicks connected idle p_afk via 2-tap confirm -> all remaining active players submitted -> finalizes round!
+    root.querySelector<HTMLButtonElement>('[data-kick-player-id="p_afk"]')!.click();
+    root.querySelector<HTMLButtonElement>('[data-confirm-kick-player-id="p_afk"]')!.click();
+
+    // Flush async finalizeRound
+    await vi.runAllTimersAsync();
+
+    // Room should now be on results screen
+    expect(root.querySelector("#leaderboard-card")).not.toBeNull();
+
+    // Advance through remaining rounds to reach podium (skip reveal if needed)
+    root.querySelector<HTMLButtonElement>("#btn-skip-reveal")?.click();
+    root.querySelector<HTMLButtonElement>("#btn-next-round")!.click();
+    vi.advanceTimersByTime(3200);
+    // Round 2: host and p_active submit
+    const r2Input = root.querySelector<HTMLInputElement>("#inp-guess")!;
+    r2Input.value = "דוד";
+    r2Input.dispatchEvent(new Event("input", { bubbles: true }));
+    r2Input
+      .closest("form")!
+      .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    hostCallbacks.onClientSubmit("p_active", 2, "תמר");
+    await vi.runAllTimersAsync();
+
+    root.querySelector<HTMLButtonElement>("#btn-skip-reveal")?.click();
+    root.querySelector<HTMLButtonElement>("#btn-next-round")!.click();
+    vi.advanceTimersByTime(3200);
+    // Round 3: host and p_active submit
+    const r3Input = root.querySelector<HTMLInputElement>("#inp-guess")!;
+    r3Input.value = "יעל";
+    r3Input.dispatchEvent(new Event("input", { bubbles: true }));
+    r3Input
+      .closest("form")!
+      .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    hostCallbacks.onClientSubmit("p_active", 3, "נועה");
+    await vi.runAllTimersAsync();
+
+    root.querySelector<HTMLButtonElement>("#btn-skip-reveal")?.click();
+    root.querySelector<HTMLButtonElement>("#btn-next-round")!.click();
+
+    // On podium: p_active disconnects before rematch, then host clicks Play Again (restartSameRoom)
+    hostCallbacks.onPeerDisconnected("p_active");
+    root.querySelector<HTMLButtonElement>("#btn-play-again")!.click();
+
+    // Disconnected p_active must be pruned from room.players, while host remains
+    const latestRoom = hostInstance.broadcast.mock.calls.at(-1)?.[0] as RoomState;
+    expect(latestRoom.phase).toBe("lobby");
+    expect(latestRoom.players["p_active"]).toBeUndefined();
+    expect(Object.values(latestRoom.players).some((p) => p.isHost)).toBe(true);
+
+    dispose();
+  });
+});
+
 describe("Accessibility: Dynamic Focus Restoration & No Early-Finish Timeout", () => {
   let root: HTMLElement;
 
@@ -9688,6 +10074,281 @@ describe("Accessibility: Dynamic Focus Restoration & No Early-Finish Timeout", (
     chipKickBtns2[0]!.click();
     expect(document.activeElement).toBe(root.querySelector("#btn-toggle-pause"));
     midView.dispose();
+  });
+});
+
+describe("Inline Join Recovery Bar & Friendly Rejoin Fallback", () => {
+  let root: HTMLElement;
+
+  beforeEach(() => {
+    document.body.innerHTML = "";
+    root = document.createElement("div");
+    document.body.appendChild(root);
+    localStorage.clear();
+    sessionStorage.clear();
+    window.history.replaceState({}, "", "/");
+    vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    localStorage.clear();
+    sessionStorage.clear();
+    window.history.replaceState({}, "", "/");
+    document.body.innerHTML = "";
+  });
+
+  it("shows inline recovery actions only for form errors, disables retry while joining, keeps room code on retry, and reveals/clears #inp-room on deep-link failure", () => {
+    const onJoinRoom = vi.fn();
+    const onCreateHostRoom = vi.fn();
+    const onClearDeepLink = vi.fn();
+
+    const homeView = createHomeScreen(
+      {
+        initialRoomCode: "K7P2M",
+        initialNickname: "אליס",
+        isDeepLinked: true,
+        isJoining: false,
+        errorMessage: "",
+      },
+      {
+        onSoloQuickPlay: vi.fn(),
+        onCreateHostRoom,
+        onJoinRoom,
+        onClearDeepLink,
+      },
+    );
+    root.appendChild(homeView.element);
+
+    const roomInput = root.querySelector<HTMLInputElement>("#inp-room")!;
+    const nickInput = root.querySelector<HTMLInputElement>("#inp-nick")!;
+    const roomWrapper = roomInput.parentElement!;
+    const banner = root.querySelector<HTMLElement>("#home-error-banner")!;
+
+    // Initially deep-linked: room input is hidden
+    expect(roomWrapper.classList.contains("hidden")).toBe(true);
+    expect(banner.hidden).toBe(true);
+
+    // Validation errors ("room" / "nick") do NOT show recovery actions and preserve aria-describedby
+    homeView.updateJoinStatus(false, "הכינוי חייב להיות באורך 2 עד 18 תווים", "nick");
+    expect(banner.hidden).toBe(false);
+    expect(banner.querySelector("#home-error-recovery-actions")).toBeNull();
+    expect(nickInput.getAttribute("aria-describedby")).toBe("home-error-banner");
+    expect(nickInput.getAttribute("aria-invalid")).toBe("true");
+    expect(roomWrapper.classList.contains("hidden")).toBe(true);
+
+    // Form/network error reveals #inp-room with K7P2M intact and renders all 3 recovery buttons
+    homeView.updateJoinStatus(false, "לא הצלחנו להתחבר לחדר K7P2M.", "form");
+    expect(banner.hidden).toBe(false);
+    expect(roomWrapper.classList.contains("hidden")).toBe(false);
+    expect(roomInput.value).toBe("K7P2M");
+    expect(nickInput.getAttribute("aria-describedby")).toBeNull();
+
+    const retryBtn = banner.querySelector<HTMLButtonElement>("#btn-home-retry-join")!;
+    const changeCodeBtn = banner.querySelector<HTMLButtonElement>("#btn-home-change-code")!;
+    const createRoomBtn = banner.querySelector<HTMLButtonElement>("#btn-home-create-from-error")!;
+    expect(retryBtn.textContent).toContain("נסה שוב");
+    expect(changeCodeBtn.textContent).toContain("הזן קוד אחר");
+    expect(createRoomBtn.textContent).toContain("פתח חדר חדש");
+    expect(retryBtn.disabled).toBe(false);
+
+    // Clicking Retry Join preserves roomInput value and calls onJoinRoom
+    retryBtn.click();
+    expect(roomInput.value).toBe("K7P2M");
+    expect(onJoinRoom).toHaveBeenCalledTimes(1);
+    expect(onJoinRoom).toHaveBeenCalledWith("K7P2M", "אליס", expect.any(Object));
+
+    // Retry Join button is disabled while isJoining is true
+    homeView.updateJoinStatus(true, "לא הצלחנו להתחבר לחדר K7P2M.", "form");
+    expect(retryBtn.disabled).toBe(true);
+    homeView.updateJoinStatus(false, "לא הצלחנו להתחבר לחדר K7P2M.", "form");
+    expect(retryBtn.disabled).toBe(false);
+
+    // Clicking Create New Room invokes onCreateHostRoom
+    createRoomBtn.click();
+    expect(onCreateHostRoom).toHaveBeenCalledTimes(1);
+
+    // Clicking Enter Another Code clears roomInput, exits deep-link mode, clears banner, and focuses #inp-room
+    changeCodeBtn.click();
+    expect(roomInput.value).toBe("");
+    expect(roomWrapper.classList.contains("hidden")).toBe(false);
+    expect(banner.hidden).toBe(true);
+    expect(onClearDeepLink).toHaveBeenCalledTimes(1);
+    expect(document.activeElement).toBe(roomInput);
+    expect(root.querySelector("h2")?.textContent).toContain("הצטרפות לחדר קיים");
+  });
+
+  it("retries once as a fresh JOIN when REJOIN is rejected for an invalid reconnect token and succeeds on fallback", () => {
+    savePlayerSession({
+      playerId: "p_stale_1",
+      roomCode: "K7P2M",
+      nickname: "אליס",
+      reconnectToken: "a".repeat(64),
+      savedAt: Date.now(),
+    });
+
+    type ClientCbs = Parameters<typeof createClientTransport>[0];
+    const attempts: Array<{
+      cbs: ClientCbs;
+      connect: ReturnType<typeof vi.fn>;
+    }> = [];
+
+    vi.mocked(createClientTransport).mockImplementation((cbs) => {
+      const connect = vi.fn();
+      attempts.push({ cbs, connect });
+      return {
+        get status() {
+          return "ready" as const;
+        },
+        get isLocalTab() {
+          return false;
+        },
+        get reconnectState() {
+          return { state: "idle" as const, attempt: 0, maxAttempts: 3, reason: null };
+        },
+        connect,
+        reconnect: vi.fn(() => true),
+        submitGuess: vi.fn(() => Promise.resolve(true)),
+        leave: vi.fn(),
+        dispose: vi.fn(),
+      };
+    });
+
+    const dispose = mountNamesisApp(root);
+    const roomInput = root.querySelector<HTMLInputElement>("#inp-room")!;
+    const nickInput = root.querySelector<HTMLInputElement>("#inp-nick")!;
+    const form = roomInput.closest("form")!;
+
+    roomInput.value = "K7P2M";
+    nickInput.value = "אליס";
+    form.dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
+
+    // 1st attempt: REJOIN with saved playerId & reconnectToken
+    expect(attempts).toHaveLength(1);
+    expect(attempts[0]!.connect).toHaveBeenCalledWith(
+      "K7P2M",
+      "p_stale_1",
+      "אליס",
+      true,
+      "a".repeat(64),
+      expect.any(Object),
+    );
+
+    // Host rejects REJOIN with invalid reconnect token
+    attempts[0]!.cbs.onJoinAck({
+      type: "JOIN_ACK",
+      playerId: "p_stale_1",
+      accepted: false,
+      reason: INVALID_REJOIN_REASON,
+    });
+
+    // 2nd attempt: automatic fresh JOIN with brand-new playerId and isRejoin=false
+    expect(attempts).toHaveLength(2);
+    const [retryCode, retryPlayerId, retryNick, retryIsRejoin, retryToken] =
+      attempts[1]!.connect.mock.calls[0]!;
+    expect(retryCode).toBe("K7P2M");
+    expect(retryPlayerId).not.toBe("p_stale_1");
+    expect(retryNick).toBe("אליס");
+    expect(retryIsRejoin).toBe(false);
+    expect(retryToken).toBeUndefined();
+
+    // Fresh JOIN accepted -> enters room lobby
+    const syncedRoom = createRoomState("K7P2M");
+    syncedRoom.players[retryPlayerId as string] = makePlayer({
+      id: retryPlayerId as string,
+      nickname: "אליס",
+    });
+    attempts[1]!.cbs.onJoinAck({
+      type: "JOIN_ACK",
+      playerId: retryPlayerId as string,
+      accepted: true,
+      assignedNickname: "אליס",
+      reconnectToken: "b".repeat(64),
+      room: syncedRoom,
+    });
+
+    expect(root.querySelector("#home-error-banner")).toBeNull();
+    expect(loadPlayerSession()?.playerId).toBe(retryPlayerId);
+    expect(loadPlayerSession()?.reconnectToken).toBe("b".repeat(64));
+
+    dispose();
+  });
+
+  it("caps fresh JOIN fallback at one retry and shows friendly Hebrew copy without raw token jargon if fallback also fails", () => {
+    savePlayerSession({
+      playerId: "p_stale_2",
+      roomCode: "K7P2M",
+      nickname: "אליס",
+      reconnectToken: "c".repeat(64),
+      savedAt: Date.now(),
+    });
+
+    type ClientCbs = Parameters<typeof createClientTransport>[0];
+    const attempts: Array<{
+      cbs: ClientCbs;
+      connect: ReturnType<typeof vi.fn>;
+    }> = [];
+
+    vi.mocked(createClientTransport).mockImplementation((cbs) => {
+      const connect = vi.fn();
+      attempts.push({ cbs, connect });
+      return {
+        get status() {
+          return "ready" as const;
+        },
+        get isLocalTab() {
+          return false;
+        },
+        get reconnectState() {
+          return { state: "idle" as const, attempt: 0, maxAttempts: 3, reason: null };
+        },
+        connect,
+        reconnect: vi.fn(() => true),
+        submitGuess: vi.fn(() => Promise.resolve(true)),
+        leave: vi.fn(),
+        dispose: vi.fn(),
+      };
+    });
+
+    const dispose = mountNamesisApp(root);
+    const roomInput = root.querySelector<HTMLInputElement>("#inp-room")!;
+    const nickInput = root.querySelector<HTMLInputElement>("#inp-nick")!;
+    const form = roomInput.closest("form")!;
+
+    roomInput.value = "K7P2M";
+    nickInput.value = "אליס";
+    form.dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
+
+    // 1st attempt rejected with legacy raw token jargon
+    expect(attempts).toHaveLength(1);
+    attempts[0]!.cbs.onJoinAck({
+      type: "JOIN_ACK",
+      playerId: "p_stale_2",
+      accepted: false,
+      reason: "אסימון החיבור מחדש אינו תקף",
+    });
+
+    // Triggers exactly one fresh JOIN fallback
+    expect(attempts).toHaveLength(2);
+    const fallbackPlayerId = attempts[1]!.connect.mock.calls[0]![1] as string;
+
+    // Fallback also rejected (e.g., raw token message or closed/full room) -> stops retrying, no loop!
+    attempts[1]!.cbs.onJoinAck({
+      type: "JOIN_ACK",
+      playerId: fallbackPlayerId,
+      accepted: false,
+      reason: "אסימון החיבור מחדש אינו תקף",
+    });
+
+    expect(attempts).toHaveLength(2);
+    const banner = root.querySelector<HTMLElement>("#home-error-banner")!;
+    expect(banner.hidden).toBe(false);
+    const errorText = banner.querySelector<HTMLElement>("#home-error-text")?.textContent ?? "";
+    expect(errorText).toBe(INVALID_REJOIN_REASON);
+    expect(errorText).not.toContain("אסימון");
+    expect(banner.querySelector("#home-error-recovery-actions")).not.toBeNull();
+
+    dispose();
   });
 });
 
