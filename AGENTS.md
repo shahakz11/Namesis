@@ -38,7 +38,7 @@ Command details:
 - `npm run build:deploy` — runs `npm test && npm run build` (the test-gated deployment command configured in `netlify.toml` and `vercel.json`).
 - `npx lint-staged` — runs the configured pre-commit checks against currently staged files (`lint-staged.config.mjs`).
 
-Both `npm run typecheck` and `npm run build` typecheck `src`, `netlify`, and `vite.config.ts` with `tsc --noEmit`. All blocking commands (`npm run audit:prod`, `npm run audit`, `npm run typecheck`, `npm run lint`, `npm run format:check`, `npm test`, `npm run build`, and `npm run build:deploy`) must exit with status `0`.
+Both `npm run typecheck` and `npm run build` typecheck `src`, `netlify`, `tests`, and `vite.config.ts` with `tsc --noEmit`. All blocking commands (`npm run audit:prod`, `npm run audit`, `npm run typecheck`, `npm run lint`, `npm run format:check`, `npm test`, `npm run build`, and `npm run build:deploy`) must exit with status `0`.
 
 ## Pre-Commit Hooks
 
