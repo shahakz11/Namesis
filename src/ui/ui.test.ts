@@ -4879,6 +4879,8 @@ describe("WCAG 2.2 AA & Hebrew ARIA Remediation", () => {
 
     const progressBar = root.querySelector<HTMLElement>('[role="progressbar"]')!;
     expect(progressBar).not.toBeNull();
+    expect(progressBar.getAttribute("aria-label")).toBe("זמן שנותר לסיבוב");
+    expect(progressBar.getAttribute("aria-live")).toBeNull();
     expect(progressBar.getAttribute("aria-valuemin")).toBe("0");
     expect(progressBar.getAttribute("aria-valuemax")).toBe("30");
     expect(progressBar.getAttribute("aria-valuenow")).toBe("30");
@@ -4896,18 +4898,25 @@ describe("WCAG 2.2 AA & Hebrew ARIA Remediation", () => {
     expect(progressBar.getAttribute("aria-valuetext")).toBe("29 שניות");
     expect(setAttrSpy).toHaveBeenCalledWith("aria-valuenow", "29");
     expect(setAttrSpy).toHaveBeenCalledWith("aria-valuetext", "29 שניות");
+    expect(setAttrSpy).not.toHaveBeenCalledWith("aria-valuemax", expect.anything());
 
     setAttrSpy.mockClear();
     inputView.updateTimer(28_100, 30_000);
     expect(setAttrSpy).not.toHaveBeenCalled();
 
+    // Total duration change updates aria-valuemax without disturbing aria-valuemin
+    inputView.updateTimer(28_100, 45_000);
+    expect(progressBar.getAttribute("aria-valuemax")).toBe("45");
+    expect(setAttrSpy).toHaveBeenCalledWith("aria-valuemax", "45");
+
     // Zero seconds at end of round
-    inputView.updateTimer(0, 30_000);
+    inputView.updateTimer(0, 45_000);
     expect(progressBar.getAttribute("aria-valuenow")).toBe("0");
     expect(progressBar.getAttribute("aria-valuetext")).toBe("0 שניות");
   });
 
-  it("exposes aria-pressed on all 9 lobby setting pills and role='group' with aria-labelledby", () => {
+  it("renders native <fieldset>/<legend> radio pill groups for all 9 lobby settings and syncs checked state in-place", () => {
+    const onUpdateSettings = vi.fn();
     const room = createRoomState("LBY41", {
       hostPlays: true,
       roundsCount: 5,
@@ -4916,7 +4925,7 @@ describe("WCAG 2.2 AA & Hebrew ARIA Remediation", () => {
     });
 
     const lobby = createLobbyScreen(room, "host", null, "ready", "https://namesis.app/", "מארח", {
-      onUpdateSettings: vi.fn(),
+      onUpdateSettings,
       onToggleHostPlays: vi.fn(),
       onHostNicknameChange: vi.fn(),
       onAddBot: vi.fn(),
@@ -4926,52 +4935,72 @@ describe("WCAG 2.2 AA & Hebrew ARIA Remediation", () => {
     });
     root.replaceChildren(lobby.element);
 
-    const groups = Array.from(
-      root.querySelectorAll<HTMLElement>('[role="group"][aria-labelledby]'),
-    );
-    expect(groups.length).toBe(3);
+    const fieldsets = Array.from(root.querySelectorAll<HTMLFieldSetElement>("fieldset"));
+    expect(fieldsets.length).toBe(3);
 
-    const expectedLabels = ["מספר סיבובים", "זמן לסיבוב", "רמת בוטים"];
-    groups.forEach((group, idx) => {
-      const labelId = group.getAttribute("aria-labelledby");
-      expect(labelId).toBeTruthy();
-      expect(root.querySelector(`#${labelId}`)?.textContent).toBe(expectedLabels[idx]);
+    const expectedLegends = ["מספר סיבובים", "זמן לסיבוב", "רמת בוטים"];
+    const expectedNames = ["lobby-rounds", "lobby-timer", "lobby-bot-difficulty"];
+    fieldsets.forEach((fieldset, idx) => {
+      const legend = fieldset.querySelector("legend");
+      expect(legend?.textContent).toBe(expectedLegends[idx]);
+      const radios = Array.from(fieldset.querySelectorAll<HTMLInputElement>('input[type="radio"]'));
+      expect(radios.length).toBe(3);
+      for (const radio of radios) {
+        expect(radio.name).toBe(expectedNames[idx]);
+        expect(radio.className).toContain("sr-only");
+        expect(radio.className).toContain("peer");
+        const wrappingLabel = radio.closest("label");
+        expect(wrappingLabel).not.toBeNull();
+        expect(wrappingLabel?.textContent?.trim().length).toBeGreaterThan(0);
+      }
     });
 
-    const allPills = groups.flatMap((g) =>
-      Array.from(g.querySelectorAll<HTMLButtonElement>("button")),
+    const allRadios = fieldsets.flatMap((fs) =>
+      Array.from(fs.querySelectorAll<HTMLInputElement>('input[type="radio"]')),
     );
-    expect(allPills.length).toBe(9);
-    expect(allPills.filter((b) => b.getAttribute("aria-pressed") === "true").length).toBe(3);
-    expect(allPills.filter((b) => b.getAttribute("aria-pressed") === "false").length).toBe(6);
+    expect(allRadios.length).toBe(9);
+    expect(allRadios.filter((r) => r.checked).length).toBe(3);
+    expect(allRadios.filter((r) => !r.checked).length).toBe(6);
 
-    // Patch settings and verify aria-pressed updates across all 3 groups
+    const [roundsFieldset, timerFieldset, diffFieldset] = fieldsets;
+    const roundsRadios = Array.from(
+      roundsFieldset!.querySelectorAll<HTMLInputElement>('input[type="radio"]'),
+    );
+    const timerRadios = Array.from(
+      timerFieldset!.querySelectorAll<HTMLInputElement>('input[type="radio"]'),
+    );
+    const diffRadios = Array.from(
+      diffFieldset!.querySelectorAll<HTMLInputElement>('input[type="radio"]'),
+    );
+
+    expect(roundsRadios.map((r) => r.checked)).toEqual([false, true, false]);
+    expect(timerRadios.map((r) => r.checked)).toEqual([false, true, false]);
+    expect(diffRadios.map((r) => r.checked)).toEqual([false, true, false]);
+
+    // Selecting a radio option triggers callbacks.onUpdateSettings
+    roundsRadios[2]!.click();
+    expect(onUpdateSettings).toHaveBeenCalledWith({ roundsCount: 7 });
+    timerRadios[0]!.click();
+    expect(onUpdateSettings).toHaveBeenCalledWith({ roundDurationSec: 20 });
+    diffRadios[2]!.click();
+    expect(onUpdateSettings).toHaveBeenCalledWith({ botDifficulty: "hard" });
+
+    // Focus a radio input and verify patch() updates checked state in-place without replacing nodes or losing focus
+    roundsRadios[2]!.focus();
+    expect(document.activeElement).toBe(roundsRadios[2]);
+
     room.settings.roundsCount = 7;
     room.settings.roundDurationSec = 45;
     room.settings.botDifficulty = "hard";
     lobby.patch(room, "ready");
 
-    const [roundsGroup, timerGroup, diffGroup] = groups;
-    expect(roundsGroup).toBeDefined();
-    expect(timerGroup).toBeDefined();
-    expect(diffGroup).toBeDefined();
-
-    const roundsBtns = Array.from(roundsGroup!.querySelectorAll<HTMLButtonElement>("button"));
-    expect(roundsBtns.map((b) => b.getAttribute("aria-pressed"))).toEqual([
-      "false",
-      "false",
-      "true",
-    ]);
-
-    const timerBtns = Array.from(timerGroup!.querySelectorAll<HTMLButtonElement>("button"));
-    expect(timerBtns.map((b) => b.getAttribute("aria-pressed"))).toEqual([
-      "false",
-      "false",
-      "true",
-    ]);
-
-    const diffBtns = Array.from(diffGroup!.querySelectorAll<HTMLButtonElement>("button"));
-    expect(diffBtns.map((b) => b.getAttribute("aria-pressed"))).toEqual(["false", "false", "true"]);
+    expect(
+      Array.from(roundsFieldset!.querySelectorAll<HTMLInputElement>('input[type="radio"]')),
+    ).toEqual(roundsRadios);
+    expect(document.activeElement).toBe(roundsRadios[2]);
+    expect(roundsRadios.map((r) => r.checked)).toEqual([false, false, true]);
+    expect(timerRadios.map((r) => r.checked)).toEqual([false, false, true]);
+    expect(diffRadios.map((r) => r.checked)).toEqual([false, false, true]);
 
     lobby.dispose();
   });
