@@ -2153,6 +2153,15 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   /* View Mounting & Targeted Patching                                        */
   /* ------------------------------------------------------------------------ */
 
+  const resetWindowScroll = (): void => {
+    if (typeof window === "undefined" || typeof window.scrollTo !== "function") return;
+    try {
+      window.scrollTo(0, 0);
+    } catch {
+      // Ignore in non-scrolling environments (e.g. jsdom)
+    }
+  };
+
   const patchActiveRoomView = (): void => {
     if (!room || !mountedView || mountedView.screen !== "room") return;
     if (room.phase === "lobby" && mountedView.lobby) {
@@ -2252,6 +2261,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       );
       screenMount.replaceChildren(homeView.element);
       mountedView = { key: targetKey, screen: "home", phase: null, round: 0, home: homeView };
+      resetWindowScroll();
       focusMountedScreen(hadMountedView);
       homeView.focusPrimaryInput();
       return;
@@ -2442,6 +2452,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       };
     }
 
+    resetWindowScroll();
     focusMountedScreen(hadMountedView);
   };
 

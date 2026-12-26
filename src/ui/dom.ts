@@ -178,6 +178,18 @@ export function formatNumber(value: number): string {
 }
 
 /**
+ * Returns true when an error thrown by `navigator.share()` represents user cancellation (`AbortError`).
+ */
+export function isShareAbortError(err: unknown): boolean {
+  return (
+    typeof err === "object" &&
+    err !== null &&
+    "name" in err &&
+    (err as { name?: unknown }).name === "AbortError"
+  );
+}
+
+/**
  * Copies text to clipboard using the Navigator Clipboard API.
  */
 export async function copyToClipboard(text: string): Promise<boolean> {

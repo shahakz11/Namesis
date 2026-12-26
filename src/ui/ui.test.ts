@@ -197,6 +197,9 @@ const onTestEscape = (ev: KeyboardEvent): void => {
 };
 
 beforeEach(() => {
+  if (typeof window !== "undefined") {
+    window.scrollTo = vi.fn();
+  }
   const dialogProto = HTMLDialogElement.prototype as HTMLDialogElement & {
     showModal?: () => void;
     close?: () => void;
@@ -412,7 +415,8 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
     expect(root.textContent).not.toContain("+0");
     resultsView.dispose();
 
-    // Podium check (also verifies mobile-first 1st place ordering!)
+    // Podium check (also verifies mobile-first 1st place ordering on 3-player podium!)
+    room.players["p3"] = makePlayer({ id: "p3", nickname: "תומר", score: 40, validRounds: 1 });
     const podium = createPodiumScreen(room, "host", null, "https://namesis.app/?room=ABCDE", {
       onPlayAgain: vi.fn(),
       onReturnHome: vi.fn(),
@@ -6280,5 +6284,282 @@ describe("State-driven Reconnect Overlay & Confirmed Guess Delivery", () => {
     expect(dialog.querySelector(".animate-spin")).not.toBeNull();
 
     cleanup();
+  });
+});
+
+describe("Rank-Driven Podium, Scroll Reset & Guarded Native Share", () => {
+  let root: HTMLElement;
+  let originalShare: PropertyDescriptor | undefined;
+  let originalClipboard: PropertyDescriptor | undefined;
+
+  beforeEach(() => {
+    root = document.createElement("div");
+    document.body.appendChild(root);
+    window.history.replaceState({}, "", "/");
+    localStorage.clear();
+    sessionStorage.clear();
+    originalShare = Object.getOwnPropertyDescriptor(navigator, "share");
+    originalClipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+  });
+
+  afterEach(() => {
+    root.remove();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    window.history.replaceState({}, "", "/");
+    localStorage.clear();
+    sessionStorage.clear();
+    if (originalShare) {
+      Object.defineProperty(navigator, "share", originalShare);
+    } else {
+      delete (navigator as unknown as Record<string, unknown>).share;
+    }
+    if (originalClipboard) {
+      Object.defineProperty(navigator, "clipboard", originalClipboard);
+    } else {
+      delete (navigator as unknown as Record<string, unknown>).clipboard;
+    }
+  });
+
+  it("styles tied rank-1 co-winners equally with podium-first, Crown, gold medal, and rank order", () => {
+    const room = createRoomState("TIE01", { hostPlays: true });
+    room.phase = "podium";
+    room.players["p1"] = makePlayer({
+      id: "p1",
+      nickname: "נועה",
+      score: 420,
+      firstPlaceCount: 2,
+      validRounds: 5,
+      bestRarityCount: 142,
+    });
+    room.players["p2"] = makePlayer({
+      id: "p2",
+      nickname: "דניאל",
+      score: 420,
+      firstPlaceCount: 2,
+      validRounds: 5,
+      bestRarityCount: 142,
+    });
+    room.players["p3"] = makePlayer({
+      id: "p3",
+      nickname: "תומר",
+      score: 310,
+      firstPlaceCount: 0,
+      validRounds: 4,
+      bestRarityCount: 500,
+    });
+
+    const podium = createPodiumScreen(room, "player", "p1", "https://namesis.app/?room=TIE01", {
+      onPlayAgain: vi.fn(),
+      onReturnHome: vi.fn(),
+      onNotify: vi.fn(),
+      onPlayCue: vi.fn(),
+    });
+    root.replaceChildren(podium.element);
+
+    const grid = root.querySelector<HTMLElement>("#podium-grid");
+    expect(grid?.className).toContain("sm:grid-cols-3");
+
+    const cards = Array.from(root.querySelectorAll<HTMLElement>("#podium-grid > article"));
+    expect(cards.length).toBe(3);
+
+    // Both rank-1 co-winners get podium-first, Crown SVG, gold medal, equal height, and rank order
+    for (const idx of [0, 1]) {
+      const card = cards[idx]!;
+      expect(card.dataset.podiumRank).toBe("1");
+      expect(card.className).toContain("podium-first");
+      expect(card.className).toContain("sm:min-h-[235px]");
+      expect(card.className).toContain("sm:-mt-4");
+      expect(card.className).not.toContain("podium-second");
+      expect(card.className).not.toContain("sm:order-2");
+      expect(card.className).not.toContain("sm:order-1");
+      expect(card.querySelector("svg")).not.toBeNull();
+      expect(card.textContent).toContain("🥇");
+      expect(card.textContent).toContain("מקום 1");
+    }
+
+    // Third player gets rank 3 bronze styling without Crown
+    const thirdCard = cards[2]!;
+    expect(thirdCard.dataset.podiumRank).toBe("3");
+    expect(thirdCard.className).toContain("podium-third");
+    expect(thirdCard.className).toContain("sm:min-h-[175px]");
+    expect(thirdCard.querySelector("svg")).toBeNull();
+    expect(thirdCard.textContent).toContain("🥉");
+    expect(thirdCard.textContent).toContain("מקום 3");
+  });
+
+  it("adapts #podium-grid to centered 2-column for 2 players and centered 1-column for 1 player", () => {
+    // 2-player tied co-winners
+    const twoPlayerRoom = createRoomState("TWO01", { hostPlays: true });
+    twoPlayerRoom.phase = "podium";
+    twoPlayerRoom.players["p1"] = makePlayer({ id: "p1", nickname: "נועה", score: 200 });
+    twoPlayerRoom.players["p2"] = makePlayer({ id: "p2", nickname: "דניאל", score: 200 });
+
+    const twoPodium = createPodiumScreen(
+      twoPlayerRoom,
+      "host",
+      "p1",
+      "https://namesis.app/?room=TWO01",
+      {
+        onPlayAgain: vi.fn(),
+        onReturnHome: vi.fn(),
+        onNotify: vi.fn(),
+        onPlayCue: vi.fn(),
+      },
+    );
+    root.replaceChildren(twoPodium.element);
+
+    const twoGrid = root.querySelector<HTMLElement>("#podium-grid");
+    expect(twoGrid?.className).toContain("sm:grid-cols-2");
+    expect(twoGrid?.className).toContain("mx-auto");
+    expect(twoGrid?.className).not.toContain("sm:grid-cols-3");
+
+    const twoCards = Array.from(root.querySelectorAll<HTMLElement>("#podium-grid > article"));
+    expect(twoCards.length).toBe(2);
+    expect(twoCards[0]?.className).toContain("podium-first");
+    expect(twoCards[1]?.className).toContain("podium-first");
+    expect(twoCards[0]?.className).not.toContain("sm:order-2");
+    expect(twoCards[1]?.className).not.toContain("sm:order-1");
+
+    // 1-player solo room
+    const onePlayerRoom = createRoomState("ONE01", { hostPlays: true });
+    onePlayerRoom.phase = "podium";
+    onePlayerRoom.players["p1"] = makePlayer({ id: "p1", nickname: "שחקן", score: 150 });
+
+    const onePodium = createPodiumScreen(
+      onePlayerRoom,
+      "host",
+      "p1",
+      "https://namesis.app/?room=ONE01",
+      {
+        onPlayAgain: vi.fn(),
+        onReturnHome: vi.fn(),
+        onNotify: vi.fn(),
+        onPlayCue: vi.fn(),
+      },
+    );
+    root.replaceChildren(onePodium.element);
+
+    const oneGrid = root.querySelector<HTMLElement>("#podium-grid");
+    expect(oneGrid?.className).toContain("grid-cols-1");
+    expect(oneGrid?.className).toContain("mx-auto");
+    expect(oneGrid?.className).not.toContain("sm:grid-cols-2");
+    expect(oneGrid?.className).not.toContain("sm:grid-cols-3");
+    expect(oneGrid?.querySelector("article")?.className).toContain("podium-first");
+    expect(oneGrid?.querySelector("article")?.className).not.toContain("sm:order-2");
+  });
+
+  it("ignores navigator.share AbortError without overwriting clipboard or firing toast on Podium and Invite panels, while falling back on non-abort errors", async () => {
+    const writeText = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    const abortShare = vi.fn(async () => {
+      throw new DOMException("Aborted", "AbortError");
+    });
+    Object.defineProperty(navigator, "share", {
+      value: abortShare,
+      configurable: true,
+    });
+
+    // 1. Podium share AbortError -> no clipboard write, no toast
+    const room = createRoomState("SHR01", { hostPlays: true });
+    room.phase = "podium";
+    room.players["p1"] = makePlayer({ id: "p1", nickname: "נועה", score: 300 });
+
+    const onPodiumNotify = vi.fn();
+    const podium = createPodiumScreen(room, "host", "p1", "https://namesis.app/?room=SHR01", {
+      onPlayAgain: vi.fn(),
+      onReturnHome: vi.fn(),
+      onNotify: onPodiumNotify,
+      onPlayCue: vi.fn(),
+    });
+    root.replaceChildren(podium.element);
+
+    const flushAsync = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+    root.querySelector<HTMLButtonElement>("#btn-share-summary")!.click();
+    await flushAsync();
+
+    expect(abortShare).toHaveBeenCalledTimes(1);
+    expect(writeText).not.toHaveBeenCalled();
+    expect(onPodiumNotify).not.toHaveBeenCalled();
+
+    // 2. Invite panel share AbortError -> no clipboard write, no toast
+    const onInviteNotify = vi.fn();
+    const lobby = createLobbyScreen(room, "host", "p1", "ready", "https://namesis.app/", "נועה", {
+      onUpdateSettings: vi.fn(),
+      onToggleHostPlays: vi.fn(),
+      onHostNicknameChange: vi.fn(),
+      onAddBot: vi.fn(),
+      onKickPlayer: vi.fn(),
+      onStartGame: vi.fn(),
+      onNotify: onInviteNotify,
+    });
+    root.replaceChildren(lobby.element);
+
+    root.querySelector<HTMLButtonElement>("#btn-share-invite")!.click();
+    await flushAsync();
+
+    expect(abortShare).toHaveBeenCalledTimes(2);
+    expect(writeText).not.toHaveBeenCalled();
+    expect(onInviteNotify).not.toHaveBeenCalled();
+
+    // 3. Non-abort error -> falls back to clipboard + toast on both Podium and Invite panel
+    const failShare = vi.fn(async () => {
+      throw new Error("Share sheet unavailable");
+    });
+    Object.defineProperty(navigator, "share", {
+      value: failShare,
+      configurable: true,
+    });
+
+    root.querySelector<HTMLButtonElement>("#btn-share-invite")!.click();
+    await flushAsync();
+
+    expect(failShare).toHaveBeenCalledTimes(1);
+    expect(writeText).toHaveBeenCalledTimes(1);
+    expect(onInviteNotify).toHaveBeenCalledTimes(1);
+
+    root.replaceChildren(podium.element);
+    root.querySelector<HTMLButtonElement>("#btn-share-summary")!.click();
+    await flushAsync();
+
+    expect(failShare).toHaveBeenCalledTimes(2);
+    expect(writeText).toHaveBeenCalledTimes(2);
+    expect(onPodiumNotify).toHaveBeenCalledTimes(1);
+
+    lobby.dispose();
+  });
+
+  it("resets window scroll on syncScreenView transitions while preserving scroll on in-place lobby patches", () => {
+    const scrollToSpy = vi.spyOn(window, "scrollTo").mockImplementation(() => undefined);
+
+    const dispose = mountNamesisApp(root);
+    // Initial mount to Home resets scroll
+    expect(scrollToSpy).toHaveBeenCalledTimes(1);
+    expect(scrollToSpy).toHaveBeenLastCalledWith(0, 0);
+
+    // Transition Home -> Solo Lobby resets scroll
+    root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")!.click();
+    expect(scrollToSpy).toHaveBeenCalledTimes(2);
+    expect(scrollToSpy).toHaveBeenLastCalledWith(0, 0);
+
+    // In-place lobby patch (adding a bot) must NOT reset scroll
+    const addBotBtn = root.querySelector<HTMLButtonElement>("#btn-add-bot");
+    expect(addBotBtn).not.toBeNull();
+    addBotBtn!.click();
+    expect(scrollToSpy).toHaveBeenCalledTimes(2);
+
+    // Transition Lobby -> Countdown resets scroll
+    const startBtn = root.querySelector<HTMLButtonElement>("#btn-start-game");
+    expect(startBtn).not.toBeNull();
+    startBtn!.click();
+    expect(scrollToSpy).toHaveBeenCalledTimes(3);
+    expect(scrollToSpy).toHaveBeenLastCalledWith(0, 0);
+
+    dispose();
   });
 });
