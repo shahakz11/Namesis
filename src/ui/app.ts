@@ -55,6 +55,7 @@ import {
   type GameSettings,
   isValidRoomCode,
   MAX_PLAYERS_PER_ROOM,
+  type NameHighlightRecord,
   type PeerStatus,
   type Player,
   type RoomState,
@@ -129,6 +130,29 @@ function updateUrlRoomParam(roomCode: string | null): void {
     window.history.replaceState({}, "", nextUrl);
   } catch {
     // Ignore history API restrictions
+  }
+}
+
+function createNameHighlightRecord(res: RoundResult, round: number): NameHighlightRecord {
+  return {
+    name: res.canonicalName || res.submittedName,
+    count: res.count,
+    playerId: res.playerId,
+    nickname: res.nickname,
+    round,
+  };
+}
+
+function updateMostCommonHighlight(
+  targetRoom: RoomState,
+  res: RoundResult,
+  targetRound: number,
+): void {
+  if (
+    res.count > 0 &&
+    (!targetRoom.mostCommonOverall || res.count > targetRoom.mostCommonOverall.count)
+  ) {
+    targetRoom.mostCommonOverall = createNameHighlightRecord(res, targetRound);
   }
 }
 
@@ -1157,40 +1181,15 @@ export function mountNamesisApp(root: HTMLElement): () => void {
               : Math.min(player.bestRarityCount, res.count);
 
           if (!targetRoom.rarestOverall || res.count < targetRoom.rarestOverall.count) {
-            targetRoom.rarestOverall = {
-              name: res.canonicalName || res.submittedName,
-              count: res.count,
-              playerId: res.playerId,
-              nickname: res.nickname,
-              round: targetRound,
-            };
+            targetRoom.rarestOverall = createNameHighlightRecord(res, targetRound);
           }
-          if (!targetRoom.mostCommonOverall || res.count > targetRoom.mostCommonOverall.count) {
-            targetRoom.mostCommonOverall = {
-              name: res.canonicalName || res.submittedName,
-              count: res.count,
-              playerId: res.playerId,
-              nickname: res.nickname,
-              round: targetRound,
-            };
-          }
+          updateMostCommonHighlight(targetRoom, res, targetRound);
         }
       } else {
         player.streak = 0;
         if (res.status === "duplicate") {
           duplicateGroups.add(res.canonicalName || res.submittedName);
-          if (
-            res.count > 0 &&
-            (!targetRoom.mostCommonOverall || res.count > targetRoom.mostCommonOverall.count)
-          ) {
-            targetRoom.mostCommonOverall = {
-              name: res.canonicalName || res.submittedName,
-              count: res.count,
-              playerId: res.playerId,
-              nickname: res.nickname,
-              round: targetRound,
-            };
-          }
+          updateMostCommonHighlight(targetRoom, res, targetRound);
         }
       }
     }
