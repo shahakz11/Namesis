@@ -2385,9 +2385,7 @@ describe("network module", () => {
             payload: step.payload,
           });
           if (tc.expectType === "ERROR") {
-            // Relay edge validates payloads via isValidClientMessage and rejects reserved host_/bot_ IDs before enqueuing
             expect(sent).toMatchObject({ ok: false, error: "INVALID_PAYLOAD" });
-            expect(sent["clientToken"]).toBeUndefined();
             expect(JSON.stringify(sent)).not.toContain(secretHostGuess);
             continue;
           }

@@ -9,7 +9,7 @@
  * - Solo Quick Play, Host-Also-Plays toggle, Smart Bots, PeerJS/local transports
  */
 
-import { ArrowRight, HelpCircle, QrCode, Volume2, VolumeX } from "lucide";
+import { ArrowRight, CircleHelp, QrCode, Volume2, VolumeX } from "lucide";
 import { createSoundController } from "@/audio";
 import { getLoadedNamesDb, NAMES_DB_COUNT } from "@/data/namesMeta";
 import {
@@ -452,7 +452,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         },
       },
     },
-    icon(HelpCircle, "w-4 h-4 text-amber-300 shrink-0"),
+    icon(CircleHelp, "w-4 h-4 text-amber-300 shrink-0"),
     helpBtnLabel,
   );
 

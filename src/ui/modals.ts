@@ -10,7 +10,16 @@
  * and focus restoration on close.
  */
 
-import { AlertTriangle, HelpCircle, Loader2, LogOut, QrCode, RefreshCw, Sparkles, X } from "lucide";
+import {
+  CircleHelp,
+  LoaderCircle,
+  LogOut,
+  QrCode,
+  RefreshCw,
+  Sparkles,
+  TriangleAlert,
+  X,
+} from "lucide";
 import { getLoadedNamesDb } from "@/data/namesMeta";
 import { createInvitePanel } from "./components/invitePanel";
 import { type DomChild, el, formatNumber, icon } from "./dom";
@@ -246,7 +255,7 @@ function createAccessibleDialog(container: HTMLElement, config: DialogConfig): M
     dialogContent = [
       el(
         "div",
-        { className: "text-center space-y-4" },
+        { className: "text-center space-y-4 overflow-y-auto min-h-0" },
         config.titleIcon,
         createTitleHeading("text-xl font-black text-white leading-tight break-words"),
         config.body,
@@ -272,7 +281,10 @@ function createAccessibleDialog(container: HTMLElement, config: DialogConfig): M
 
     const header = el(
       "div",
-      { className: "flex items-center justify-between gap-3 pb-4 border-b border-slate-700/60" },
+      {
+        className:
+          "shrink-0 flex items-center justify-between gap-3 pb-4 border-b border-slate-700/60",
+      },
       el(
         "div",
         { className: "flex items-center gap-2.5 min-w-0" },
@@ -284,8 +296,10 @@ function createAccessibleDialog(container: HTMLElement, config: DialogConfig): M
 
     dialogContent = [
       header,
-      el("div", { className: "py-4" }, config.body),
-      ...(config.footer ? [config.footer] : []),
+      el("div", { className: "flex-1 min-h-0 overflow-y-auto py-4" }, config.body),
+      ...(config.footer
+        ? [el("div", { className: "shrink-0 pt-3 border-t border-slate-700/60" }, config.footer)]
+        : []),
     ];
   }
 
@@ -293,7 +307,7 @@ function createAccessibleDialog(container: HTMLElement, config: DialogConfig): M
     "dialog",
     {
       id: config.id,
-      className: `namesis-dialog namesis-dialog-max-h glass-card-highlight w-[calc(100%-2rem)] ${config.maxWidthClass ?? "max-w-lg"} rounded-3xl ${config.centered ? "p-6" : "p-5 sm:p-6"} shadow-2xl overflow-y-auto text-slate-50`,
+      className: `namesis-dialog namesis-dialog-max-h glass-card-highlight w-[calc(100%-2rem)] ${config.maxWidthClass ?? "max-w-lg"} rounded-3xl ${config.centered ? "p-6" : "p-5 sm:p-6"} shadow-2xl flex flex-col overflow-hidden text-slate-50`,
       attrs: {
         role,
         "aria-modal": "true",
@@ -456,10 +470,10 @@ export function openHowToPlayModal(container: HTMLElement, onClose?: () => void)
         className:
           "w-9 h-9 rounded-xl bg-amber-400/20 text-amber-300 flex items-center justify-center shrink-0",
       },
-      icon(HelpCircle, "w-5 h-5"),
+      icon(CircleHelp, "w-5 h-5"),
     ),
     body,
-    footer: el("div", { className: "pt-2" }, okBtn),
+    footer: okBtn,
     closeLabel: "סגירת חלון ההסבר",
     maxWidthClass: "max-w-xl",
     onClose,
@@ -529,15 +543,10 @@ export function openExitConfirmModal(
         className:
           "w-9 h-9 rounded-xl bg-rose-500/20 text-rose-300 flex items-center justify-center shrink-0",
       },
-      icon(AlertTriangle, "w-5 h-5"),
+      icon(TriangleAlert, "w-5 h-5"),
     ),
     body,
-    footer: el(
-      "div",
-      { className: "flex flex-col sm:flex-row gap-2.5 pt-2" },
-      cancelBtn,
-      confirmBtn,
-    ),
+    footer: el("div", { className: "flex flex-col sm:flex-row gap-2.5" }, cancelBtn, confirmBtn),
     closeLabel: "ביטול וסגירת חלון",
     maxWidthClass: "max-w-md",
     onClose: options.onCancel,
@@ -721,7 +730,7 @@ export function createHostReconnectingOverlay(
     if (isOffline) {
       titleIcon.className =
         "w-14 h-14 mx-auto rounded-2xl bg-gradient-to-br from-rose-500/20 to-amber-500/15 border border-rose-400/30 text-rose-400 flex items-center justify-center shadow-inner";
-      titleIcon.replaceChildren(icon(AlertTriangle, "w-7 h-7"));
+      titleIcon.replaceChildren(icon(TriangleAlert, "w-7 h-7"));
 
       if (titleEl) {
         titleEl.textContent = isRoomClosed ? "החדר נסגר" : "החיבור למארח אבד";
@@ -749,7 +758,7 @@ export function createHostReconnectingOverlay(
     // Active retrying state
     titleIcon.className =
       "w-14 h-14 mx-auto rounded-2xl bg-amber-400/20 border border-amber-400/40 text-amber-300 flex items-center justify-center";
-    titleIcon.replaceChildren(icon(Loader2, "w-7 h-7 animate-spin"));
+    titleIcon.replaceChildren(icon(LoaderCircle, "w-7 h-7 animate-spin"));
 
     if (titleEl) {
       titleEl.textContent = "מנסה להתחבר מחדש...";
