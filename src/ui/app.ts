@@ -68,6 +68,7 @@ import {
   isSafeIdentifier,
   isValidAvatarColor,
   isValidAvatarEmoji,
+  isValidReconnectToken,
   isValidRoomCode,
   MAX_PLAYERS_PER_ROOM,
   type NameHighlightRecord,
@@ -2130,7 +2131,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     const isRejoin = Boolean(
       latestSession &&
         sanitizeRoomCode(latestSession.roomCode) === code &&
-        latestSession.reconnectToken,
+        isValidReconnectToken(latestSession.reconnectToken),
     );
     const playerId = isRejoin && latestSession ? latestSession.playerId : generatePlayerId();
     const savedReconnectToken =
@@ -2138,18 +2139,6 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     localPlayerId = playerId;
     role = "player";
     peerStatus = "connecting";
-
-    // Persist session & keep ?room=CODE in URL immediately so accidental refresh/reopen can auto-rejoin
-    savePlayerSession({
-      playerId,
-      roomCode: code,
-      nickname,
-      avatarEmoji: activeAvatar.emoji,
-      avatarColor: activeAvatar.color,
-      reconnectToken: savedReconnectToken,
-      savedAt: Date.now(),
-    });
-    updateUrlRoomParam(code);
 
     clearJoinTimeout();
     joinTimeoutHandle = window.setTimeout(() => {
@@ -2195,6 +2184,11 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         if (!ack.accepted) {
           if (isRejoin) {
             clearPlayerSession();
+            updateUrlRoomParam(null);
+            isDeepLinked = false;
+            initialRoomCode = "";
+            mountedView?.home?.clearResumeSession();
+            mountedView?.home?.clearDeepLink();
           }
           teardownTransports();
           homeError = ack.reason || "ההצטרפות לחדר נדחתה";
@@ -2878,8 +2872,13 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   // Initial mount
   syncScreenView();
 
-  // Auto-rejoin seamlessly when URL ?room=CODE matches an active saved player session
-  if (savedSession && urlRoomCode && sanitizeRoomCode(savedSession.roomCode) === urlRoomCode) {
+  // Auto-rejoin seamlessly when URL ?room=CODE matches a confirmed saved player session
+  if (
+    savedSession &&
+    isValidReconnectToken(savedSession.reconnectToken) &&
+    urlRoomCode &&
+    sanitizeRoomCode(savedSession.roomCode) === urlRoomCode
+  ) {
     joinExistingRoom(savedSession.roomCode, savedSession.nickname);
   }
 

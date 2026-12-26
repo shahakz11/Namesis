@@ -9827,3 +9827,291 @@ describe("WCAG 2.2 SC 2.5.3 Label in Name Guard", () => {
     assertButtonAriaLabelsMatchVisibleText(root, "podium");
   });
 });
+
+describe("Deferred session and URL persistence until JOIN_ACK", () => {
+  let root: HTMLElement;
+
+  beforeEach(() => {
+    root = document.createElement("div");
+    document.body.replaceChildren(root);
+    localStorage.clear();
+    sessionStorage.clear();
+    window.history.replaceState({}, "", "/");
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    localStorage.clear();
+    sessionStorage.clear();
+    window.history.replaceState({}, "", "/");
+  });
+
+  const makeMockClientTransport = () => ({
+    get status() {
+      return "connecting" as const;
+    },
+    get isLocalTab() {
+      return false;
+    },
+    get reconnectState() {
+      return { state: "idle" as const, attempt: 0, maxAttempts: 3, reason: null };
+    },
+    connect: vi.fn(),
+    reconnect: vi.fn(() => true),
+    submitGuess: vi.fn(() => Promise.resolve(true)),
+    leave: vi.fn(),
+    dispose: vi.fn(),
+  });
+
+  it("defers player session and URL persistence until JOIN_ACK accepted, keeping localStorage and URL clean on timeout", () => {
+    vi.useFakeTimers();
+    const clientMock = vi.mocked(createClientTransport);
+    clientMock.mockClear();
+    clientMock.mockImplementationOnce(() => makeMockClientTransport());
+
+    const dispose = mountNamesisApp(root);
+
+    const codeInput = root.querySelector<HTMLInputElement>("#inp-room")!;
+    const nickInput = root.querySelector<HTMLInputElement>("#inp-nick")!;
+    const joinForm = codeInput.closest("form")!;
+    codeInput.value = "NOPE1";
+    nickInput.value = "דני";
+    joinForm.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+
+    // Before JOIN_ACK, neither session nor ?room= URL is persisted
+    expect(clientMock).toHaveBeenCalledTimes(1);
+    expect(loadPlayerSession()).toBeNull();
+    expect(window.location.search).toBe("");
+
+    // After JOIN_TIMEOUT_MS (18,000 ms), error is shown and storage/URL remain untouched
+    vi.advanceTimersByTime(18_000);
+    expect(loadPlayerSession()).toBeNull();
+    expect(window.location.search).toBe("");
+    const errorBanner = root.querySelector<HTMLElement>("#home-error-banner");
+    expect(errorBanner?.hidden).toBe(false);
+    expect(errorBanner?.textContent).toContain("לא הצלחנו להתחבר לחדר");
+    dispose();
+
+    // Reloading on `/` neither auto-rejoins nor shows a phantom #resume-session-banner
+    clientMock.mockClear();
+    const disposeReload = mountNamesisApp(root);
+    expect(clientMock).not.toHaveBeenCalled();
+    expect(root.querySelector("#resume-session-banner")).toBeNull();
+    disposeReload();
+  });
+
+  it("preserves an existing active SavedPlayerSession and URL when a new join fails via transport error or host rejection", () => {
+    const clientMock = vi.mocked(createClientTransport);
+    clientMock.mockClear();
+
+    const activeToken = "b".repeat(64);
+    const savedAt = Date.now();
+    savePlayerSession({
+      roomCode: "LIVE1",
+      playerId: "p_live_1",
+      nickname: "נועה",
+      reconnectToken: activeToken,
+      savedAt,
+    });
+
+    type ClientCbs = Parameters<typeof createClientTransport>[0];
+    let capturedCbs: ClientCbs | null = null;
+    const captureOnce = () => {
+      clientMock.mockImplementationOnce((cbs) => {
+        capturedCbs = cbs;
+        return makeMockClientTransport();
+      });
+    };
+
+    const dispose = mountNamesisApp(root);
+    expect(root.querySelector("#resume-session-banner")).not.toBeNull();
+
+    const codeInput = root.querySelector<HTMLInputElement>("#inp-room")!;
+    const nickInput = root.querySelector<HTMLInputElement>("#inp-nick")!;
+    const joinForm = codeInput.closest("form")!;
+
+    // 1. Mistype another room code and fail via transport onError
+    captureOnce();
+    codeInput.value = "TYPO1";
+    nickInput.value = "נועה";
+    joinForm.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+
+    expect(loadPlayerSession()?.roomCode).toBe("LIVE1");
+    expect(loadPlayerSession()?.reconnectToken).toBe(activeToken);
+    expect(window.location.search).toBe("");
+
+    capturedCbs!.onError("PEER_UNAVAILABLE", "החדר לא זמין");
+    expect(loadPlayerSession()?.roomCode).toBe("LIVE1");
+    expect(loadPlayerSession()?.playerId).toBe("p_live_1");
+    expect(loadPlayerSession()?.reconnectToken).toBe(activeToken);
+    expect(window.location.search).toBe("");
+    expect(root.querySelector("#resume-session-banner")).not.toBeNull();
+
+    // 2. Mistype another room code and fail via host JOIN_ACK rejection
+    captureOnce();
+    codeInput.value = "TYPO2";
+    joinForm.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    capturedCbs!.onJoinAck({
+      type: "JOIN_ACK",
+      accepted: false,
+      playerId: "p_temp",
+      reason: "החדר מלא",
+    });
+
+    expect(loadPlayerSession()?.roomCode).toBe("LIVE1");
+    expect(loadPlayerSession()?.playerId).toBe("p_live_1");
+    expect(loadPlayerSession()?.reconnectToken).toBe(activeToken);
+    expect(window.location.search).toBe("");
+    expect(root.querySelector("#resume-session-banner")).not.toBeNull();
+
+    dispose();
+  });
+
+  it("clears stale session, URL, deep-link state, and #resume-session-banner on rejected rejoin and does not auto-rejoin without a valid reconnectToken", () => {
+    const clientMock = vi.mocked(createClientTransport);
+    clientMock.mockClear();
+
+    type ClientCbs = Parameters<typeof createClientTransport>[0];
+    let capturedCbs: ClientCbs | null = null;
+    const captureOnce = () => {
+      clientMock.mockImplementationOnce((cbs) => {
+        capturedCbs = cbs;
+        return makeMockClientTransport();
+      });
+    };
+
+    // 1. Rejected rejoin from #resume-session-banner clears storage and hides the banner immediately
+    const expiredToken = "c".repeat(64);
+    savePlayerSession({
+      roomCode: "OLD01",
+      playerId: "p_old_1",
+      nickname: "איתמר",
+      reconnectToken: expiredToken,
+      savedAt: Date.now(),
+    });
+    const dispose1 = mountNamesisApp(root);
+    const resumeBtn = root.querySelector<HTMLButtonElement>("#btn-resume-session")!;
+    expect(resumeBtn).not.toBeNull();
+    captureOnce();
+    resumeBtn.focus();
+    resumeBtn.click();
+
+    capturedCbs!.onJoinAck({
+      type: "JOIN_ACK",
+      accepted: false,
+      playerId: "p_old_1",
+      reason: "החדר כבר נסגר",
+    });
+
+    expect(loadPlayerSession()).toBeNull();
+    expect(window.location.search).toBe("");
+    expect(root.querySelector("#resume-session-banner")).toBeNull();
+    expect(root.querySelector<HTMLElement>("#home-error-banner")?.textContent).toContain(
+      "החדר כבר נסגר",
+    );
+    dispose1();
+
+    // 2. Rejected auto-rejoin from ?room=OLD02 clears storage, URL, and stale deep-link UI
+    savePlayerSession({
+      roomCode: "OLD02",
+      playerId: "p_old_2",
+      nickname: "שירה",
+      reconnectToken: expiredToken,
+      savedAt: Date.now(),
+    });
+    window.history.replaceState({}, "", "/?room=OLD02");
+
+    captureOnce();
+    const dispose2 = mountNamesisApp(root);
+    expect(clientMock).toHaveBeenCalledTimes(2);
+    capturedCbs!.onJoinAck({
+      type: "JOIN_ACK",
+      accepted: false,
+      playerId: "p_old_2",
+      reason: "פג תוקף החיבור לחדר",
+    });
+
+    expect(loadPlayerSession()).toBeNull();
+    expect(window.location.search).toBe("");
+    expect(root.querySelector<HTMLInputElement>("#inp-room")?.closest(".hidden")).toBeNull();
+    dispose2();
+
+    // Reloading after rejected auto-rejoin opens Home cleanly without retrying
+    clientMock.mockClear();
+    const disposeAfterReject = mountNamesisApp(root);
+    expect(clientMock).not.toHaveBeenCalled();
+    expect(root.querySelector("#resume-session-banner")).toBeNull();
+    disposeAfterReject();
+
+    // 3. Unconfirmed saved session without reconnectToken must NOT trigger auto-rejoin on mount
+    savePlayerSession({
+      roomCode: "UNCF1",
+      playerId: "p_uncf_1",
+      nickname: "תמר",
+      savedAt: Date.now(),
+    });
+    window.history.replaceState({}, "", "/?room=UNCF1");
+
+    const dispose3 = mountNamesisApp(root);
+    expect(clientMock).not.toHaveBeenCalled();
+    dispose3();
+
+    // 4. Successful JOIN_ACK persists confirmed session + ?room=CODE and auto-rejoins on reload
+    clearPlayerSession();
+    window.history.replaceState({}, "", "/");
+    const confirmedToken = "d".repeat(64);
+
+    const dispose4 = mountNamesisApp(root);
+    const codeInput = root.querySelector<HTMLInputElement>("#inp-room")!;
+    const nickInput = root.querySelector<HTMLInputElement>("#inp-nick")!;
+    const joinForm = codeInput.closest("form")!;
+    captureOnce();
+    codeInput.value = "GOOD1";
+    nickInput.value = "אור";
+    joinForm.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+
+    expect(loadPlayerSession()).toBeNull();
+    expect(window.location.search).toBe("");
+
+    const lobbyRoom = createRoomState("GOOD1", { hostPlays: false });
+    lobbyRoom.players["p_good_1"] = makePlayer({ id: "p_good_1", nickname: "אור 2" });
+    capturedCbs!.onJoinAck({
+      type: "JOIN_ACK",
+      accepted: true,
+      playerId: "p_good_1",
+      assignedNickname: "אור 2",
+      reconnectToken: confirmedToken,
+      room: lobbyRoom,
+    });
+
+    const persisted = loadPlayerSession();
+    expect(persisted?.roomCode).toBe("GOOD1");
+    expect(persisted?.playerId).toBe("p_good_1");
+    expect(persisted?.nickname).toBe("אור 2");
+    expect(persisted?.reconnectToken).toBe(confirmedToken);
+    expect(window.location.search).toBe("?room=GOOD1");
+    dispose4();
+
+    // Refreshing the tab auto-rejoins using the confirmed reconnectToken
+    clientMock.mockClear();
+    captureOnce();
+    const dispose5 = mountNamesisApp(root);
+    expect(clientMock).toHaveBeenCalledTimes(1);
+    const transportInstance = clientMock.mock.results[0]?.value as {
+      connect: ReturnType<typeof vi.fn>;
+    };
+    expect(transportInstance.connect).toHaveBeenCalledWith(
+      "GOOD1",
+      "p_good_1",
+      "אור 2",
+      true,
+      confirmedToken,
+      expect.objectContaining({
+        emoji: expect.any(String),
+        color: expect.any(String),
+      }),
+    );
+
+    dispose5();
+  });
+});
