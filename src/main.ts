@@ -19,6 +19,9 @@ export interface BootstrapOptions {
   reload?: () => void;
 }
 
+export const PRELOAD_RELOAD_STORAGE_KEY = "namesis_vite_preload_reload_at";
+export const PRELOAD_RELOAD_COOLDOWN_MS = 15_000;
+
 const SVG_NS = "http://www.w3.org/2000/svg";
 
 const BENIGN_ERROR_PATTERNS: readonly RegExp[] = [
@@ -82,6 +85,36 @@ function createRefreshIcon(size = 20): SVGSVGElement {
 
 function defaultReload(): void {
   window.location.reload();
+}
+
+function readPreloadReloadTimestamp(): number | null {
+  try {
+    const raw = window.sessionStorage.getItem(PRELOAD_RELOAD_STORAGE_KEY);
+    if (!raw) {
+      return null;
+    }
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function writePreloadReloadTimestamp(timestamp: number): boolean {
+  try {
+    window.sessionStorage.setItem(PRELOAD_RELOAD_STORAGE_KEY, String(timestamp));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function clearPreloadReloadTimestamp(): void {
+  try {
+    window.sessionStorage.removeItem(PRELOAD_RELOAD_STORAGE_KEY);
+  } catch {
+    // Ignore restricted sessionStorage environments
+  }
 }
 
 function markBootWatchdogDone(): void {
@@ -252,6 +285,32 @@ export function initAppBootstrap(options: BootstrapOptions = {}): () => void {
 
   let isMounted = false;
   let unmountApp: (() => void) | null = null;
+  let preloadGuardClearTimer: number | null = null;
+
+  const clearGuardTimer = (): void => {
+    if (preloadGuardClearTimer !== null) {
+      window.clearTimeout(preloadGuardClearTimer);
+      preloadGuardClearTimer = null;
+    }
+  };
+
+  const schedulePreloadGuardCleanup = (): void => {
+    const lastReloadAt = readPreloadReloadTimestamp();
+    if (lastReloadAt === null) {
+      clearPreloadReloadTimestamp();
+      return;
+    }
+    const elapsed = Date.now() - lastReloadAt;
+    if (elapsed < 0 || elapsed >= PRELOAD_RELOAD_COOLDOWN_MS) {
+      clearPreloadReloadTimestamp();
+      return;
+    }
+    clearGuardTimer();
+    preloadGuardClearTimer = window.setTimeout(() => {
+      preloadGuardClearTimer = null;
+      clearPreloadReloadTimestamp();
+    }, PRELOAD_RELOAD_COOLDOWN_MS - elapsed);
+  };
 
   const handleFailure = (info: { message?: string; filename?: string; error?: unknown }): void => {
     if (!isMounted) {
@@ -282,8 +341,26 @@ export function initAppBootstrap(options: BootstrapOptions = {}): () => void {
     });
   };
 
+  const onVitePreloadError = (event: Event): void => {
+    const now = Date.now();
+    const lastReloadAt = readPreloadReloadTimestamp();
+    if (
+      lastReloadAt !== null &&
+      now - lastReloadAt >= 0 &&
+      now - lastReloadAt < PRELOAD_RELOAD_COOLDOWN_MS
+    ) {
+      return;
+    }
+    if (!writePreloadReloadTimestamp(now)) {
+      return;
+    }
+    event.preventDefault();
+    reload();
+  };
+
   window.addEventListener("error", onWindowError);
   window.addEventListener("unhandledrejection", onUnhandledRejection);
+  window.addEventListener("vite:preloadError", onVitePreloadError);
 
   const bootstrap = (): void => {
     const root = document.getElementById("app");
@@ -294,6 +371,7 @@ export function initAppBootstrap(options: BootstrapOptions = {}): () => void {
       unmountApp = mount(root);
       isMounted = true;
       markBootWatchdogDone();
+      schedulePreloadGuardCleanup();
     } catch {
       markBootWatchdogDone();
       renderStartupRecoveryCard(root, reload);
@@ -309,7 +387,9 @@ export function initAppBootstrap(options: BootstrapOptions = {}): () => void {
   return () => {
     window.removeEventListener("error", onWindowError);
     window.removeEventListener("unhandledrejection", onUnhandledRejection);
+    window.removeEventListener("vite:preloadError", onVitePreloadError);
     document.removeEventListener("DOMContentLoaded", bootstrap);
+    clearGuardTimer();
     unmountApp?.();
     unmountApp = null;
     document.getElementById("namesis-runtime-error-banner")?.remove();

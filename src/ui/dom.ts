@@ -6,6 +6,32 @@
 import type confettiType from "canvas-confetti";
 import { createElement as createLucideElement } from "lucide";
 
+type ConfettiFn = typeof confettiType;
+
+let cachedConfetti: ConfettiFn | null = null;
+let confettiLoaderPromise: Promise<ConfettiFn> | null = null;
+let confettiCanvas: HTMLCanvasElement | null = null;
+let confettiLauncher: confettiType.CreateTypes | null = null;
+
+function loadConfetti(): Promise<ConfettiFn> {
+  if (cachedConfetti) {
+    return Promise.resolve(cachedConfetti);
+  }
+  if (!confettiLoaderPromise) {
+    confettiLoaderPromise = import("canvas-confetti")
+      .then((mod) => {
+        const fn = ((mod as { default?: ConfettiFn }).default ?? mod) as ConfettiFn;
+        cachedConfetti = fn;
+        return fn;
+      })
+      .catch((err) => {
+        confettiLoaderPromise = null;
+        throw err;
+      });
+  }
+  return confettiLoaderPromise;
+}
+
 export type DomChild = Node | string | number | null | undefined | false;
 
 export interface ElementOptions {
@@ -152,6 +178,18 @@ export function formatNumber(value: number): string {
 }
 
 /**
+ * Returns true when an error thrown by `navigator.share()` represents user cancellation (`AbortError`).
+ */
+export function isShareAbortError(err: unknown): boolean {
+  return (
+    typeof err === "object" &&
+    err !== null &&
+    "name" in err &&
+    (err as { name?: unknown }).name === "AbortError"
+  );
+}
+
+/**
  * Copies text to clipboard using the Navigator Clipboard API.
  */
 export async function copyToClipboard(text: string): Promise<boolean> {
@@ -171,20 +209,32 @@ export async function copyToClipboard(text: string): Promise<boolean> {
   }
 }
 
-type ConfettiFn = typeof confettiType;
-
-let confettiPromise: Promise<ConfettiFn | null> | null = null;
-
-function loadConfetti(): Promise<ConfettiFn | null> {
-  if (!confettiPromise) {
-    confettiPromise = import("canvas-confetti")
-      .then((mod) => (typeof mod.default === "function" ? mod.default : null))
-      .catch(() => {
-        confettiPromise = null;
-        return null;
-      });
+function getConfettiLauncher(confettiMod: ConfettiFn): confettiType.CreateTypes | null {
+  if (typeof window === "undefined" || typeof document === "undefined" || !document.body) {
+    return null;
   }
-  return confettiPromise;
+
+  if (confettiCanvas && confettiLauncher && confettiCanvas.isConnected) {
+    return confettiLauncher;
+  }
+
+  const canvas = document.createElement("canvas");
+  canvas.className = "fixed inset-0 w-full h-full pointer-events-none z-[100]";
+  canvas.setAttribute("aria-hidden", "true");
+  canvas.setAttribute("tabindex", "-1");
+  canvas.dataset.confettiCanvas = "true";
+
+  let launcher: confettiType.CreateTypes;
+  try {
+    launcher = confettiMod.create(canvas, { resize: true, useWorker: false });
+  } catch {
+    return null;
+  }
+
+  document.body.appendChild(canvas);
+  confettiCanvas = canvas;
+  confettiLauncher = launcher;
+  return launcher;
 }
 
 /**
@@ -194,18 +244,21 @@ function loadConfetti(): Promise<ConfettiFn | null> {
 export function triggerConfetti(kind: "gem" | "podium"): void {
   if (isReducedMotion()) return;
   if (typeof window === "undefined" || typeof document === "undefined") return;
-  void loadConfetti().then((confetti) => {
-    if (!confetti || isReducedMotion()) return;
+
+  const launch = (confettiMod: ConfettiFn): void => {
+    if (isReducedMotion()) return;
     try {
+      const fire = getConfettiLauncher(confettiMod);
+      if (!fire) return;
       if (kind === "gem") {
-        void confetti({
+        void fire({
           particleCount: 45,
           spread: 65,
           origin: { y: 0.62 },
           colors: ["#fbbf24", "#a78bfa", "#38bdf8", "#f472b6"],
         });
       } else {
-        void confetti({
+        void fire({
           particleCount: 95,
           spread: 85,
           origin: { y: 0.58 },
@@ -214,13 +267,15 @@ export function triggerConfetti(kind: "gem" | "podium"): void {
         window.setTimeout(() => {
           if (isReducedMotion()) return;
           try {
-            void confetti({
+            const delayedFire = getConfettiLauncher(confettiMod);
+            if (!delayedFire) return;
+            void delayedFire({
               particleCount: 55,
               angle: 60,
               spread: 55,
               origin: { x: 0.1, y: 0.68 },
             });
-            void confetti({
+            void delayedFire({
               particleCount: 55,
               angle: 120,
               spread: 55,
@@ -234,5 +289,18 @@ export function triggerConfetti(kind: "gem" | "podium"): void {
     } catch {
       // Ignore canvas errors in jsdom
     }
-  });
+  };
+
+  if (cachedConfetti) {
+    launch(cachedConfetti);
+    return;
+  }
+
+  void loadConfetti()
+    .then((confettiMod) => {
+      launch(confettiMod);
+    })
+    .catch(() => {
+      // Gracefully no-op if canvas-confetti fails to load on a flaky network
+    });
 }
