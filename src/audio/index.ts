@@ -50,11 +50,7 @@ type AudioContextCtor = new () => AudioContext;
 
 function resolveAudioContextCtor(): AudioContextCtor | null {
   if (typeof globalThis === "undefined") return null;
-  const scope = globalThis as unknown as {
-    AudioContext?: AudioContextCtor;
-    webkitAudioContext?: AudioContextCtor;
-  };
-  return scope.AudioContext ?? scope.webkitAudioContext ?? null;
+  return globalThis.AudioContext ?? null;
 }
 
 function readPersistedMute(): boolean {

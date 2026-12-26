@@ -396,7 +396,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
 
   const screenMount = el("main", {
     id: "main-content",
-    className: "relative z-10 flex-1 flex flex-col",
+    className: "relative z-10 flex-1 flex flex-col safe-area-bottom",
     attrs: { tabindex: "-1" },
   });
 
@@ -445,13 +445,10 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   };
   document.addEventListener("keydown", onGlobalKeyDown);
 
-  const onBeforeUnload = (ev: BeforeUnloadEvent): string | undefined => {
+  const onBeforeUnload = (ev: BeforeUnloadEvent): void => {
     if (screen === "room" && room !== null && room.phase !== "lobby" && room.phase !== "podium") {
       ev.preventDefault();
-      ev.returnValue = "";
-      return "";
     }
-    return undefined;
   };
   window.addEventListener("beforeunload", onBeforeUnload);
 

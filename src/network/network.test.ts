@@ -343,7 +343,6 @@ function makeTestRoom(overrides: Partial<RoomState> = {}): RoomState {
     mostCommonOverall: null,
     mostConsistentPlayer: null,
     totalDuplicateCollisions: 0,
-    customDbCount: 0,
     version: 3,
     updatedAt: now,
     ...overrides,
@@ -2392,7 +2391,6 @@ describe("network module", () => {
         mostCommonOverall: null,
         mostConsistentPlayer: null,
         totalDuplicateCollisions: 0,
-        customDbCount: 0,
         version: 4,
         updatedAt: now,
       };

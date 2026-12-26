@@ -20,7 +20,7 @@ export {
   selectNextConstraint,
   validateLiveInput,
 } from "./constraints";
-export type { CreateNameDatabaseOptions, CustomDbParseResult, NameDatabase } from "./database";
+export type { CreateNameDatabaseOptions, NameDatabase } from "./database";
 export {
   createNameDatabase,
   DATA_GOV_ENDPOINT,
@@ -29,10 +29,6 @@ export {
   extractRecordCount,
   loadDefaultNameDatabase,
   loadNameDatabase,
-  MAX_CUSTOM_DB_BYTES,
-  MAX_CUSTOM_DB_ROWS,
-  parseCsvLine,
-  parseCustomDbFile,
 } from "./database";
 export {
   hasInvalidHebrewChars,
