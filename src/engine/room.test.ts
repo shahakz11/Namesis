@@ -72,10 +72,14 @@ describe("room", () => {
     expect(isValidRoomState({ ...valid, roundConstraints: { 1: 42 } })).toBe(false);
   });
 
-  it("validates isPaused and roundTotalDurationMs in isValidRoomState", () => {
+  it("validates isPaused, isLocked, and roundTotalDurationMs in isValidRoomState", () => {
     const valid = createRoomState("K7P2M", { roundDurationSec: 45 });
     expect(valid.roundTotalDurationMs).toBe(45_000);
+    expect(valid.isLocked).toBe(false);
     expect(isValidRoomState(valid)).toBe(true);
+    expect(isValidRoomState({ ...valid, isLocked: true })).toBe(true);
+    expect(isValidRoomState({ ...valid, isLocked: undefined })).toBe(true);
+    expect(isValidRoomState({ ...valid, isLocked: "yes" })).toBe(false);
 
     expect(isValidRoomState({ ...valid, isPaused: "yes" })).toBe(false);
     expect(isValidRoomState({ ...valid, isPaused: undefined })).toBe(false);
