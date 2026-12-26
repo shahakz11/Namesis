@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import QRCode from "qrcode";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createSoundController } from "@/audio";
@@ -7021,5 +7023,56 @@ describe("Mobile Modal, Desktop Home Layout & Control Polish", () => {
     const guessInput = inputView.element.querySelector<HTMLInputElement>("#inp-guess")!;
     expect(guessInput).not.toBeNull();
     expect(guessInput.classList.contains("focus:border-amber-400")).toBe(false);
+  });
+
+  it("renders a 2px amber has-[:focus-visible] ring on the solo nickname wrapper while keeping focus:outline-none on #inp-host-nick", () => {
+    const room = createRoomState("SOL01");
+    room.settings.hostPlays = true;
+    const lobby = createLobbyScreen(
+      room,
+      "host",
+      null,
+      "ready",
+      "https://namesis.app/",
+      "שחקן",
+      {
+        onUpdateSettings: vi.fn(),
+        onToggleHostPlays: vi.fn(),
+        onHostNicknameChange: vi.fn(),
+        onAddBot: vi.fn(),
+        onKickPlayer: vi.fn(),
+        onStartGame: vi.fn(),
+        onNotify: vi.fn(),
+      },
+      { soloMode: true },
+    );
+    root.appendChild(lobby.element);
+
+    const nickInput = lobby.element.querySelector<HTMLInputElement>("#inp-host-nick");
+    expect(nickInput).not.toBeNull();
+    expect(nickInput?.classList.contains("focus:outline-none")).toBe(true);
+
+    const wrapper = nickInput?.parentElement;
+    expect(wrapper).not.toBeNull();
+    expect(wrapper?.classList.contains("has-[:focus-visible]:outline-2")).toBe(true);
+    expect(wrapper?.classList.contains("has-[:focus-visible]:outline-offset-2")).toBe(true);
+    expect(wrapper?.classList.contains("has-[:focus-visible]:outline-amber-400")).toBe(true);
+    expect(wrapper?.classList.contains("focus-within:border-amber-400/70")).toBe(true);
+
+    const label = wrapper?.querySelector<HTMLLabelElement>('label[for="inp-host-nick"]');
+    expect(label).not.toBeNull();
+
+    lobby.dispose();
+  });
+
+  it("defines 2px #fcd34d :focus-visible rules for runtime error banner buttons in #namesis-boot-styles", () => {
+    const html = readFileSync(resolve(process.cwd(), "index.html"), "utf8");
+    const bootStyleMatch = html.match(/<style id="namesis-boot-styles">([\s\S]*?)<\/style>/);
+    expect(bootStyleMatch).not.toBeNull();
+    const bootCss = bootStyleMatch?.[1] ?? "";
+
+    expect(bootCss).toMatch(
+      /\.namesis-boot-btn:focus-visible,\s*\.namesis-error-banner-reload:focus-visible,\s*\.namesis-error-banner-dismiss:focus-visible\s*\{[^}]*outline:\s*2px solid #fcd34d;[^}]*outline-offset:\s*2px;[^}]*\}/,
+    );
   });
 });
