@@ -20,6 +20,7 @@ import {
   Sparkles,
   Trophy,
   Users,
+  X,
 } from "lucide";
 import {
   getConstraintById,
@@ -43,10 +44,12 @@ import { el, formatNumber, icon, isReducedMotion, triggerConfetti } from "../dom
 export interface ResultsCallbacks {
   onNextRound: () => void;
   onPlayCue: (cue: AudioCue, stepIndex?: number) => void;
+  onKickPlayer?: (playerId: string) => void;
 }
 
 export interface ResultsView {
   element: HTMLElement;
+  patch: (room: RoomState) => void;
   dispose: () => void;
 }
 
@@ -406,73 +409,83 @@ export function createResultsScreen(
   }
 
   // Cumulative Leaderboard
-  const standings = rankLeaderboard(Object.values(room.players), previousRanks);
-  const leaderboardCard = el(
-    "section",
-    {
-      id: "leaderboard-card",
-      className: "reveal-card glass-card rounded-3xl p-5 space-y-3",
-      attrs: { "aria-hidden": "true", tabindex: "-1" },
-    },
-    el(
-      "div",
-      { className: "flex items-center gap-2" },
-      icon(Trophy, "w-5 h-5 text-amber-300"),
-      el("h2", { className: "text-lg font-black text-white", text: "טבלת ניקוד מצטברת" }),
-    ),
-    el(
-      "ol",
-      { className: "space-y-2" },
-      ...standings.map((entry) => {
-        const isMe = entry.player.id === localPlayerId;
-        const absRankDelta = Math.abs(entry.rankDelta);
-        const deltaNode =
-          entry.rankDelta > 0
+  const leaderboardList = el("ol", { className: "space-y-2" });
+
+  const renderLeaderboard = (targetRoom: RoomState): void => {
+    const standings = rankLeaderboard(Object.values(targetRoom.players), previousRanks);
+    const fragment = document.createDocumentFragment();
+
+    for (const entry of standings) {
+      const isMe = entry.player.id === localPlayerId;
+      const absRankDelta = Math.abs(entry.rankDelta);
+      const deltaNode =
+        entry.rankDelta > 0
+          ? el(
+              "span",
+              { className: "inline-flex items-center text-emerald-300 text-xs font-bold" },
+              icon(ArrowUp, "w-3.5 h-3.5"),
+              el("span", {
+                attrs: { "aria-hidden": "true" },
+                text: String(entry.rankDelta),
+              }),
+              el("span", {
+                className: "sr-only",
+                text:
+                  entry.rankDelta === 1
+                    ? "עלייה של מקום אחד"
+                    : `עלייה של ${entry.rankDelta} מקומות`,
+              }),
+            )
+          : entry.rankDelta < 0
             ? el(
                 "span",
-                { className: "inline-flex items-center text-emerald-300 text-xs font-bold" },
-                icon(ArrowUp, "w-3.5 h-3.5"),
+                { className: "inline-flex items-center text-rose-300 text-xs font-bold" },
+                icon(ArrowDown, "w-3.5 h-3.5"),
                 el("span", {
                   attrs: { "aria-hidden": "true" },
-                  text: String(entry.rankDelta),
+                  text: String(absRankDelta),
                 }),
                 el("span", {
                   className: "sr-only",
                   text:
-                    entry.rankDelta === 1
-                      ? "עלייה של מקום אחד"
-                      : `עלייה של ${entry.rankDelta} מקומות`,
+                    absRankDelta === 1 ? "ירידה של מקום אחד" : `ירידה של ${absRankDelta} מקומות`,
                 }),
               )
-            : entry.rankDelta < 0
-              ? el(
-                  "span",
-                  { className: "inline-flex items-center text-rose-300 text-xs font-bold" },
-                  icon(ArrowDown, "w-3.5 h-3.5"),
-                  el("span", {
-                    attrs: { "aria-hidden": "true" },
-                    text: String(absRankDelta),
-                  }),
-                  el("span", {
-                    className: "sr-only",
-                    text:
-                      absRankDelta === 1 ? "ירידה של מקום אחד" : `ירידה של ${absRankDelta} מקומות`,
-                  }),
-                )
-              : el(
-                  "span",
-                  { className: "inline-flex items-center text-slate-500 text-xs" },
-                  icon(Minus, "w-3.5 h-3.5"),
-                  el("span", {
-                    className: "sr-only",
-                    text: "ללא שינוי בדירוג",
-                  }),
-                );
+            : el(
+                "span",
+                { className: "inline-flex items-center text-slate-500 text-xs" },
+                icon(Minus, "w-3.5 h-3.5"),
+                el("span", {
+                  className: "sr-only",
+                  text: "ללא שינוי בדירוג",
+                }),
+              );
 
-        return el(
+      const kickBtn =
+        isHost && !entry.player.isHost && callbacks.onKickPlayer
+          ? el(
+              "button",
+              {
+                className:
+                  "min-h-[44px] min-w-[44px] -my-1.5 -me-1.5 shrink-0 rounded-xl text-slate-300 hover:text-rose-200 hover:bg-rose-500/20 inline-flex items-center justify-center transition",
+                attrs: {
+                  type: "button",
+                  "aria-label": `הסרת שחקן ${entry.player.nickname}`,
+                  title: "הסרת שחקן מהחדר",
+                },
+                dataset: { kickPlayerId: entry.player.id },
+                on: { click: () => callbacks.onKickPlayer?.(entry.player.id) },
+              },
+              icon(X, "w-4 h-4"),
+            )
+          : null;
+
+      fragment.appendChild(
+        el(
           "li",
           {
             className: `flex items-center justify-between gap-3 rounded-2xl px-3.5 py-2.5 border ${isMe ? "border-indigo-400/50 bg-indigo-500/15" : "border-slate-700/60 bg-slate-900/60"}`,
+            dataset: { leaderboardPlayerId: entry.player.id },
           },
           el(
             "div",
@@ -490,13 +503,38 @@ export function createResultsScreen(
             }),
             deltaNode,
           ),
-          el("span", {
-            className: "font-black text-base text-amber-200 shrink-0",
-            text: `${formatNumber(entry.player.score)} נק׳`,
-          }),
-        );
-      }),
+          el(
+            "div",
+            { className: "flex items-center gap-1.5 shrink-0" },
+            el("span", {
+              className: "font-black text-base text-amber-200 shrink-0",
+              text: `${formatNumber(entry.player.score)} נק׳`,
+            }),
+            kickBtn,
+          ),
+        ),
+      );
+    }
+
+    leaderboardList.replaceChildren(fragment);
+  };
+
+  renderLeaderboard(room);
+
+  const leaderboardCard = el(
+    "section",
+    {
+      id: "leaderboard-card",
+      className: "reveal-card glass-card rounded-3xl p-5 space-y-3",
+      attrs: { "aria-hidden": "true", tabindex: "-1" },
+    },
+    el(
+      "div",
+      { className: "flex items-center gap-2" },
+      icon(Trophy, "w-5 h-5 text-amber-300"),
+      el("h2", { className: "text-lg font-black text-white", text: "טבלת ניקוד מצטברת" }),
     ),
+    leaderboardList,
   );
 
   // Advance CTA (gated inside postRevealSection so it cannot be tapped or shift during reveal)
@@ -713,6 +751,9 @@ export function createResultsScreen(
 
   return {
     element: main,
+    patch: (nextRoom: RoomState) => {
+      renderLeaderboard(nextRoom);
+    },
     dispose: () => {
       winnerInsights?.dispose();
       for (const t of timers) {
