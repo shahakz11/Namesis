@@ -1527,6 +1527,121 @@ describe("Winner Name Insights Card", () => {
     handle.dispose();
   });
 
+  it("renders Hebrew error and retry button when loader rejects for a single winner, and recovers on retry", async () => {
+    let attempts = 0;
+    const loader = vi.fn(async () => {
+      attempts += 1;
+      if (attempts === 1) {
+        throw new Error("Chunk load failed");
+      }
+      return MOCK_INSIGHTS_MAP["עתליה"]!;
+    });
+
+    const handle = createWinnerInsightsCard({
+      winners: [{ name: "עתליה", playerNames: ["יעל"] }],
+      loader,
+    });
+    root.appendChild(handle.element);
+
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(handle.element.hidden).toBe(false);
+    expect(handle.element.textContent).toContain("מאחורי השם המנצח: עתליה");
+
+    const alertBox = handle.element.querySelector<HTMLElement>('[role="alert"]');
+    expect(alertBox).not.toBeNull();
+    expect(alertBox?.textContent).toContain("לא הצלחנו לטעון את נתוני הלמ״ס כרגע.");
+    expect(alertBox?.textContent).toContain("בדקו את החיבור או נסו לטעון שוב.");
+
+    const retryBtn = handle.element.querySelector<HTMLButtonElement>("[data-insights-retry-btn]");
+    expect(retryBtn).not.toBeNull();
+    expect(retryBtn?.textContent).toContain("נסה שוב");
+    expect(retryBtn?.className).toContain("min-h-[44px]");
+    expect(retryBtn?.getAttribute("aria-label")).toContain("נסה שוב");
+
+    // Click retry -> recovers and renders demographic insights
+    retryBtn!.click();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(loader).toHaveBeenCalledTimes(2);
+    expect(handle.element.querySelector('[role="alert"]')).toBeNull();
+    expect(handle.element.querySelector('[data-insights-loaded="true"]')).not.toBeNull();
+    expect(handle.element.textContent).toContain("885 אנשים בישראל");
+
+    handle.dispose();
+  });
+
+  it("keeps tied-winner pills interactive on error, guards against stale rejections, and shows neutral no-data note for null", async () => {
+    let rejectFirst!: (err: Error) => void;
+    let firstAttemptCount = 0;
+
+    const loader = vi.fn((name: string) => {
+      if (name === "עתליה") {
+        firstAttemptCount += 1;
+        if (firstAttemptCount === 1) {
+          return new Promise<NameInsights | null>((_resolve, reject) => {
+            rejectFirst = reject;
+          });
+        }
+        return Promise.resolve(MOCK_INSIGHTS_MAP["עתליה"]!);
+      }
+      if (name === "שםחסר") {
+        return Promise.resolve(null);
+      }
+      return Promise.reject(new Error("Network error"));
+    });
+
+    const handle = createWinnerInsightsCard({
+      winners: [
+        { name: "עתליה", playerNames: ["יעל"] },
+        { name: "שםחסר", playerNames: ["דנה"] },
+        { name: "שגיאה", playerNames: ["תומר"] },
+      ],
+      loader,
+    });
+    root.appendChild(handle.element);
+
+    const pills = handle.element.querySelectorAll<HTMLButtonElement>("[data-winner-switch-index]");
+    expect(pills.length).toBe(3);
+
+    // Switch to null-data tied winner while first request is still pending
+    pills[1]!.click();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Now reject the stale first request; renderToken must ignore it
+    rejectFirst(new Error("Stale chunk error"));
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(handle.element.hidden).toBe(false);
+    expect(handle.element.querySelector('[role="alert"]')).toBeNull();
+    expect(handle.element.querySelector("[data-insights-retry-btn]")).toBeNull();
+    expect(handle.element.querySelector('[data-insights-no-data="true"]')).not.toBeNull();
+    expect(handle.element.textContent).toContain("אין נתוני למ״ס זמינים עבור השם הזה.");
+
+    // Switch to failing tied winner -> shows error box while keeping pills interactive
+    pills[2]!.click();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(handle.element.hidden).toBe(false);
+    expect(handle.element.querySelector('[role="alert"]')).not.toBeNull();
+    expect(handle.element.querySelector("[data-insights-retry-btn]")).not.toBeNull();
+
+    // Switch back to first winner -> loads cleanly on second attempt
+    pills[0]!.click();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(handle.element.querySelector('[role="alert"]')).toBeNull();
+    expect(handle.element.textContent).toContain("885 אנשים בישראל");
+
+    handle.dispose();
+  });
+
   it("mounts #winner-insights-card inside Results screen for the round winner", async () => {
     const room = createRoomState("INSG1", { hostPlays: false });
     room.players["p1"] = makePlayer({ id: "p1", nickname: "יעל", score: 100 });
@@ -4301,6 +4416,128 @@ describe("WCAG 2.2 AA & Hebrew ARIA Remediation", () => {
     expect(hostNickInput?.getAttribute("enterkeyhint")).toBe("done");
 
     dispose();
+  });
+});
+
+describe("Podium Second-Card Highlight States", () => {
+  const makePodiumCallbacks = () => ({
+    onPlayAgain: vi.fn(),
+    onReturnHome: vi.fn(),
+    onNotify: vi.fn(),
+    onPlayCue: vi.fn(),
+  });
+
+  const makePodiumRoom = (): RoomState => {
+    const room = createRoomState("POD99", { hostPlays: false });
+    room.phase = "podium";
+    room.players["p1"] = makePlayer({ id: "p1", nickname: "יעל", score: 100, validRounds: 1 });
+    room.players["p2"] = makePlayer({ id: "p2", nickname: "תומר", score: 70, validRounds: 1 });
+    return room;
+  };
+
+  const getSecondHighlightCard = (podiumEl: HTMLElement): HTMLElement => {
+    const highlightsSection = podiumEl.querySelector('section[aria-label="שיאי המשחק"]');
+    const cards = highlightsSection?.querySelectorAll("article");
+    expect(cards?.length).toBe(3);
+    return cards![1] as HTMLElement;
+  };
+
+  it("renders big blunder (count >= 5000) with most-common header even when duplicate collisions exist", () => {
+    const room = makePodiumRoom();
+    room.mostCommonOverall = {
+      name: "דוד",
+      count: 94200,
+      playerId: "p2",
+      nickname: "תומר",
+      round: 2,
+    };
+    room.totalDuplicateCollisions = 3;
+
+    const podium = createPodiumScreen(
+      room,
+      "host",
+      null,
+      "https://namesis.app/?room=POD99",
+      makePodiumCallbacks(),
+    );
+    const secondCard = getSecondHighlightCard(podium.element);
+
+    expect(secondCard.textContent).toContain("השם הכי נפוץ 😅");
+    expect(secondCard.textContent).not.toContain("טלפתיה במשחק 💥");
+    expect(secondCard.textContent).toContain("דוד");
+    expect(secondCard.textContent).toContain("94,200 בישראל • תומר");
+  });
+
+  it("renders duplicate telepathy fallback when count < 5000 and collisions > 0", () => {
+    const room = makePodiumRoom();
+    room.mostCommonOverall = {
+      name: "נועה",
+      count: 4999,
+      playerId: "p1",
+      nickname: "יעל",
+      round: 1,
+    };
+    room.totalDuplicateCollisions = 2;
+
+    const podium = createPodiumScreen(
+      room,
+      "host",
+      null,
+      "https://namesis.app/?room=POD99",
+      makePodiumCallbacks(),
+    );
+    const secondCard = getSecondHighlightCard(podium.element);
+
+    expect(secondCard.textContent).toContain("טלפתיה במשחק 💥");
+    expect(secondCard.textContent).not.toContain("השם הכי נפוץ 😅");
+    expect(secondCard.textContent).toContain("2 התנגשויות");
+    expect(secondCard.textContent).toContain("בחרתם בדיוק את אותם שמות!");
+    expect(secondCard.textContent).not.toContain("נועה");
+  });
+
+  it("renders sub-5,000 most-common fallback when totalDuplicateCollisions is zero", () => {
+    const room = makePodiumRoom();
+    room.mostCommonOverall = {
+      name: "עתליה",
+      count: 885,
+      playerId: "p1",
+      nickname: "יעל",
+      round: 1,
+    };
+    room.totalDuplicateCollisions = 0;
+
+    const podium = createPodiumScreen(
+      room,
+      "host",
+      null,
+      "https://namesis.app/?room=POD99",
+      makePodiumCallbacks(),
+    );
+    const secondCard = getSecondHighlightCard(podium.element);
+
+    expect(secondCard.textContent).toContain("השם הכי נפוץ 😅");
+    expect(secondCard.textContent).not.toContain("טלפתיה במשחק 💥");
+    expect(secondCard.textContent).toContain("עתליה");
+    expect(secondCard.textContent).toContain("885 בישראל • יעל");
+  });
+
+  it("renders empty clean-game state when mostCommonOverall is null and collisions is zero", () => {
+    const room = makePodiumRoom();
+    room.mostCommonOverall = null;
+    room.totalDuplicateCollisions = 0;
+
+    const podium = createPodiumScreen(
+      room,
+      "host",
+      null,
+      "https://namesis.app/?room=POD99",
+      makePodiumCallbacks(),
+    );
+    const secondCard = getSecondHighlightCard(podium.element);
+
+    expect(secondCard.textContent).toContain("השם הכי נפוץ 😅");
+    expect(secondCard.textContent).not.toContain("טלפתיה במשחק 💥");
+    expect(secondCard.textContent).toContain("משחק נקי מפדיחות!");
   });
 });
 
