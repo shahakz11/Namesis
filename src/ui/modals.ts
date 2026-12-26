@@ -11,8 +11,9 @@
  */
 
 import { AlertTriangle, HelpCircle, Loader2, LogOut, QrCode, RefreshCw, Sparkles, X } from "lucide";
+import { NAMES_DB } from "@/data/namesDb";
 import { createInvitePanel } from "./components/invitePanel";
-import { type DomChild, el, icon } from "./dom";
+import { type DomChild, el, formatNumber, icon } from "./dom";
 
 export interface ModalHandle {
   element: HTMLDialogElement;
@@ -25,8 +26,8 @@ interface DialogConfig {
   id: string;
   role?: DialogRole;
   titleId: string;
-  titleText: string;
-  titleContent?: DomChild[];
+  titleText?: string;
+  titleContent?: readonly DomChild[];
   titleIcon: HTMLElement;
   descriptionId?: string;
   body: HTMLElement;
@@ -216,24 +217,22 @@ function createAccessibleDialog(container: HTMLElement, config: DialogConfig): M
   let closeBtn: HTMLButtonElement | null = null;
   let dialogContent: HTMLElement[];
 
-  if (config.centered) {
-    const titleEl = config.titleContent
-      ? el(
-          "h2",
-          { id: config.titleId, className: "text-xl font-black text-white" },
-          ...config.titleContent,
-        )
+  const createTitleHeading = (className: string): HTMLHeadingElement =>
+    config.titleContent
+      ? el("h2", { id: config.titleId, className }, ...config.titleContent)
       : el("h2", {
           id: config.titleId,
-          className: "text-xl font-black text-white",
-          text: config.titleText,
+          className,
+          text: config.titleText ?? "",
         });
+
+  if (config.centered) {
     dialogContent = [
       el(
         "div",
         { className: "text-center space-y-4 overflow-y-auto min-h-0" },
         config.titleIcon,
-        titleEl,
+        createTitleHeading("text-xl font-black text-white leading-tight break-words"),
         config.body,
         config.footer ?? null,
       ),
@@ -255,28 +254,18 @@ function createAccessibleDialog(container: HTMLElement, config: DialogConfig): M
       );
     }
 
-    const titleEl = config.titleContent
-      ? el(
-          "h2",
-          {
-            id: config.titleId,
-            className: "text-xl sm:text-2xl font-black text-white leading-snug",
-          },
-          ...config.titleContent,
-        )
-      : el("h2", {
-          id: config.titleId,
-          className: "text-xl sm:text-2xl font-black text-white leading-snug",
-          text: config.titleText,
-        });
-
     const header = el(
       "div",
       {
         className:
           "shrink-0 flex items-center justify-between gap-3 pb-4 border-b border-slate-700/60",
       },
-      el("div", { className: "flex items-center gap-2.5 min-w-0" }, config.titleIcon, titleEl),
+      el(
+        "div",
+        { className: "flex items-center gap-2.5 min-w-0" },
+        config.titleIcon,
+        createTitleHeading("text-xl sm:text-2xl font-black text-white leading-tight break-words"),
+      ),
       closeBtn,
     );
 
@@ -293,7 +282,7 @@ function createAccessibleDialog(container: HTMLElement, config: DialogConfig): M
     "dialog",
     {
       id: config.id,
-      className: `namesis-dialog glass-card-highlight w-[calc(100%-2rem)] ${config.maxWidthClass ?? "max-w-lg"} rounded-3xl ${config.centered ? "p-6" : "p-5 sm:p-6"} shadow-2xl flex flex-col max-h-[90dvh] overflow-hidden text-slate-50`,
+      className: `namesis-dialog namesis-dialog-max-h glass-card-highlight w-[calc(100%-2rem)] ${config.maxWidthClass ?? "max-w-lg"} rounded-3xl ${config.centered ? "p-6" : "p-5 sm:p-6"} shadow-2xl flex flex-col overflow-hidden text-slate-50`,
       attrs: {
         role,
         "aria-modal": "true",
@@ -377,31 +366,38 @@ export function openHowToPlayModal(container: HTMLElement, onClose?: () => void)
     ),
   );
 
-  const examples: ReadonlyArray<{
+  const exampleDefinitions: ReadonlyArray<{
     name: string;
-    detail: string;
+    fallbackCount: number;
     badge: string;
     tone: string;
   }> = [
     {
       name: "דוד",
-      detail: "94,200 אנשים",
+      fallbackCount: 97354,
       badge: "נפוץ מדי 😅",
       tone: "border-rose-400/30 bg-rose-500/10 text-rose-200",
     },
     {
       name: "עתליה",
-      detail: "885 אנשים",
+      fallbackCount: 615,
       badge: "בחירה מעולה ✨",
       tone: "border-amber-400/35 bg-amber-500/10 text-amber-200",
     },
     {
-      name: "אחיתופל",
-      detail: "9 אנשים",
+      name: "מתושלח",
+      fallbackCount: 5,
       badge: "בונוס ייחודיות 💎 +20",
       tone: "border-violet-400/45 bg-violet-500/15 text-violet-200",
     },
   ];
+
+  const examples = exampleDefinitions.map((ex) => ({
+    name: ex.name,
+    detail: `${formatNumber(NAMES_DB[ex.name] ?? ex.fallbackCount)} אנשים`,
+    badge: ex.badge,
+    tone: ex.tone,
+  }));
 
   const exampleStrip = el(
     "div",
@@ -441,7 +437,6 @@ export function openHowToPlayModal(container: HTMLElement, onClose?: () => void)
   handle = createAccessibleDialog(container, {
     id: "modal-how-to-play",
     titleId: "modal-how-to-play-title",
-    titleText: "איך משחקים ב-Namesis?",
     titleContent: ["איך משחקים ב-", el("bdi", { attrs: { dir: "ltr" }, text: "Namesis" }), "?"],
     titleIcon: el(
       "span",
