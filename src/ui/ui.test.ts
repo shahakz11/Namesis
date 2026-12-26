@@ -12075,6 +12075,326 @@ describe("Deferred session and URL persistence until JOIN_ACK", () => {
   });
 });
 
+describe("Cancel edit action & confirmed guess state", () => {
+  let root: HTMLElement;
+
+  beforeEach(() => {
+    window.history.replaceState({}, "", "/");
+    localStorage.clear();
+    sessionStorage.clear();
+    soundPlaySpy.mockClear();
+    root = document.createElement("div");
+    document.body.appendChild(root);
+  });
+
+  afterEach(() => {
+    root.remove();
+    vi.useRealTimers();
+    window.history.replaceState({}, "", "/");
+    localStorage.clear();
+    sessionStorage.clear();
+  });
+
+  it("shows locked-guess indicator and cancels edit back to the locked card via #btn-cancel-edit and Escape", () => {
+    const onSubmitGuess = vi.fn(() => true);
+    const room = createRoomState("CNCL1", { hostPlays: true, roundDurationSec: 30 });
+    room.phase = "input";
+    room.roundRemainingMs = 25000;
+    room.players["p1"] = makePlayer({ id: "p1", nickname: "אני", isHost: true });
+    room.players["p2"] = makePlayer({ id: "p2", nickname: "יעל" });
+
+    const inputView = createInputScreen(room, "host", "p1", {
+      onSubmitGuess,
+      onFinishRoundEarly: vi.fn(),
+      onKickPlayer: vi.fn(),
+    });
+    root.appendChild(inputView.element);
+
+    // Initial first-time submission form has no cancel button or locked-guess indicator
+    expect(root.querySelector("#btn-cancel-edit")).toBeNull();
+    expect(root.querySelector("#locked-guess-indicator")).toBeNull();
+
+    const firstInput = root.querySelector<HTMLInputElement>("#inp-guess")!;
+    firstInput.value = "דוד";
+    firstInput
+      .closest("form")!
+      .dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
+    expect(onSubmitGuess).toHaveBeenCalledTimes(1);
+
+    // Open edit mode -> locked-guess indicator and #btn-cancel-edit appear
+    root.querySelector<HTMLButtonElement>("#btn-edit-guess")!.click();
+    const editInput = root.querySelector<HTMLInputElement>("#inp-guess")!;
+    const lockedIndicator = root.querySelector<HTMLElement>("#locked-guess-indicator");
+    const cancelBtn = root.querySelector<HTMLButtonElement>("#btn-cancel-edit");
+
+    expect(lockedIndicator?.textContent).toContain("הניחוש השמור כרגע: דוד");
+    expect(cancelBtn).not.toBeNull();
+    expect(cancelBtn?.disabled).toBe(false);
+
+    // Type an unsubmitted draft, then click #btn-cancel-edit -> returns to locked card with "דוד"
+    editInput.value = "עתליה";
+    editInput.dispatchEvent(new Event("input", { bubbles: true }));
+    cancelBtn!.click();
+
+    expect(onSubmitGuess).toHaveBeenCalledTimes(1);
+    expect(root.querySelector("#inp-guess")).toBeNull();
+    expect(root.textContent).toContain("דוד");
+    expect(root.textContent).not.toContain("עתליה");
+
+    // Reopen edit mode -> Escape returns to locked card with "דוד"
+    root.querySelector<HTMLButtonElement>("#btn-edit-guess")!.click();
+    const editInput2 = root.querySelector<HTMLInputElement>("#inp-guess")!;
+    editInput2.value = "נועם";
+    editInput2.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+    );
+
+    expect(onSubmitGuess).toHaveBeenCalledTimes(1);
+    expect(root.querySelector("#inp-guess")).toBeNull();
+    expect(root.textContent).toContain("דוד");
+    expect(root.textContent).not.toContain("נועם");
+  });
+
+  it("preserves confirmedGuessText after failed and timed-out remote edit deliveries", async () => {
+    vi.useFakeTimers();
+
+    let resolveFail!: (ok: boolean) => void;
+    const onSubmitGuess = vi
+      .fn<(guess: string) => Promise<boolean>>()
+      .mockResolvedValueOnce(true)
+      .mockImplementationOnce(
+        () =>
+          new Promise<boolean>((resolve) => {
+            resolveFail = resolve;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise<boolean>(() => {
+            // Never resolves -> triggers send timeout
+          }),
+      );
+
+    const room = createRoomState("CNCL2", { hostPlays: false, roundDurationSec: 30 });
+    room.phase = "input";
+    room.round = 1;
+    room.roundRemainingMs = 25000;
+    room.players["p_guest"] = makePlayer({ id: "p_guest", nickname: "יעל" });
+
+    const inputView = createInputScreen(room, "player", "p_guest", {
+      onSubmitGuess,
+      onFinishRoundEarly: vi.fn(),
+      onKickPlayer: vi.fn(),
+    });
+    root.appendChild(inputView.element);
+
+    // 1. Initial confirmed submission: "דוד"
+    const initialInput = root.querySelector<HTMLInputElement>("#inp-guess")!;
+    initialInput.value = "דוד";
+    initialInput
+      .closest("form")!
+      .dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(root.querySelector("#inp-guess")).toBeNull();
+    expect(root.textContent).toContain("דוד");
+
+    // 2. Open edit mode, submit "עתליה", delivery fails -> confirmed guess remains "דוד"
+    root.querySelector<HTMLButtonElement>("#btn-edit-guess")!.click();
+    const editInput = root.querySelector<HTMLInputElement>("#inp-guess")!;
+    const cancelBtn = root.querySelector<HTMLButtonElement>("#btn-cancel-edit")!;
+    const form = editInput.closest("form")!;
+
+    editInput.value = "עתליה";
+    form.dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
+
+    // While sending, cancel button is disabled
+    expect(cancelBtn.disabled).toBe(true);
+
+    resolveFail(false);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(cancelBtn.disabled).toBe(false);
+    expect(root.querySelector("#locked-guess-indicator")?.textContent).toContain("דוד");
+    expect(root.querySelector<HTMLElement>("#submit-error-msg")?.hidden).toBe(false);
+
+    // 3. Submit "נועם", delivery times out -> confirmed guess still remains "דוד"
+    editInput.value = "נועם";
+    form.dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
+    expect(cancelBtn.disabled).toBe(true);
+
+    await vi.advanceTimersByTimeAsync(8_100);
+    expect(cancelBtn.disabled).toBe(false);
+    expect(root.querySelector("#locked-guess-indicator")?.textContent).toContain("דוד");
+    expect(root.querySelector<HTMLElement>("#submit-error-msg")?.hidden).toBe(false);
+
+    // 4. Cancel edit -> restores locked card showing confirmed "דוד" (not "נועם")
+    cancelBtn.click();
+    expect(root.querySelector("#inp-guess")).toBeNull();
+    expect(root.textContent).toContain("דוד");
+    expect(root.textContent).not.toContain("נועם");
+
+    inputView.dispose();
+  });
+
+  it("shows locked-guess indicator and keeps #btn-cancel-edit enabled during host pause, but disables it on finalizing", () => {
+    const onSubmitGuess = vi.fn(() => true);
+    const room = createRoomState("CNCL3", { hostPlays: false, roundDurationSec: 30 });
+    room.phase = "input";
+    room.round = 1;
+    room.roundRemainingMs = 20000;
+    room.players["p1"] = makePlayer({ id: "p1", nickname: "יעל" });
+    room.submittedPlayerIds = ["p1"];
+    room.submissions[1] = {
+      p1: { playerId: "p1", rawName: "דוד", normalizedName: "דוד", submittedAt: Date.now() },
+    };
+
+    const inputView = createInputScreen(room, "player", "p1", {
+      onSubmitGuess,
+      onFinishRoundEarly: vi.fn(),
+      onKickPlayer: vi.fn(),
+    });
+    root.appendChild(inputView.element);
+
+    // Enter edit mode
+    root.querySelector<HTMLButtonElement>("#btn-edit-guess")!.click();
+    const editInput = root.querySelector<HTMLInputElement>("#inp-guess")!;
+    const submitBtn = root.querySelector<HTMLButtonElement>("#btn-submit-guess")!;
+    const cancelBtn = root.querySelector<HTMLButtonElement>("#btn-cancel-edit")!;
+    editInput.value = "עתליה";
+
+    // Host pauses round mid-edit
+    room.isPaused = true;
+    inputView.patchRoom(room);
+
+    expect(root.querySelector("#inp-guess")).toBe(editInput);
+    expect(editInput.disabled).toBe(true);
+    expect(submitBtn.disabled).toBe(true);
+    expect(root.querySelector("#locked-guess-indicator")?.textContent).toContain(
+      "הניחוש השמור כרגע: דוד",
+    );
+    expect(cancelBtn.disabled).toBe(false);
+
+    // Clicking cancel while paused returns to the locked card showing "דוד" with edit disabled
+    cancelBtn.click();
+    expect(root.querySelector("#inp-guess")).toBeNull();
+    expect(root.textContent).toContain("דוד");
+    expect(root.querySelector<HTMLButtonElement>("#btn-edit-guess")?.disabled).toBe(true);
+
+    // Unpause, reopen edit mode, then enter finalizing -> #btn-cancel-edit is disabled
+    room.isPaused = false;
+    inputView.patchRoom(room);
+    root.querySelector<HTMLButtonElement>("#btn-edit-guess")!.click();
+    const cancelBtnBeforeFinalize = root.querySelector<HTMLButtonElement>("#btn-cancel-edit")!;
+    expect(cancelBtnBeforeFinalize.disabled).toBe(false);
+
+    room.phase = "finalizing";
+    room.roundRemainingMs = 0;
+    inputView.patchRoom(room);
+    expect(cancelBtnBeforeFinalize.disabled).toBe(true);
+    cancelBtnBeforeFinalize.click();
+    expect(root.querySelector("#inp-guess")).not.toBeNull();
+  });
+
+  it("app integration: plays submit audio cue on each confirmed remote guess edit in the same round", async () => {
+    type ClientCbs = Parameters<typeof createClientTransport>[0];
+    let capturedCallbacks: ClientCbs | null = null;
+
+    const submitGuessMock = vi
+      .fn<(round: number, guess: string) => Promise<boolean>>()
+      .mockResolvedValueOnce(true)
+      .mockResolvedValueOnce(false)
+      .mockResolvedValueOnce(true);
+
+    vi.mocked(createClientTransport).mockImplementationOnce((cbs) => {
+      capturedCallbacks = cbs;
+      return {
+        get status() {
+          return "ready" as const;
+        },
+        get isLocalTab() {
+          return false;
+        },
+        get reconnectState() {
+          return { state: "idle" as const, attempt: 0, maxAttempts: 3, reason: null };
+        },
+        connect: vi.fn(),
+        reconnect: vi.fn(() => true),
+        submitGuess: submitGuessMock,
+        leave: vi.fn(),
+        dispose: vi.fn(),
+      };
+    });
+
+    const cleanup = mountNamesisApp(root);
+
+    const codeInput = root.querySelector<HTMLInputElement>("#inp-room")!;
+    const nickInput = root.querySelector<HTMLInputElement>("#inp-nick")!;
+    codeInput.value = "AUD11";
+    nickInput.value = "יעל";
+    codeInput
+      .closest("form")!
+      .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+
+    const inputRoom = createRoomState("AUD11", { hostPlays: false, roundDurationSec: 30 });
+    inputRoom.phase = "input";
+    inputRoom.round = 1;
+    inputRoom.roundRemainingMs = 30000;
+    inputRoom.players["p_yael"] = makePlayer({ id: "p_yael", nickname: "יעל" });
+
+    capturedCallbacks!.onJoinAck({
+      type: "JOIN_ACK",
+      playerId: "p_yael",
+      accepted: true,
+      assignedNickname: "יעל",
+      room: inputRoom,
+    });
+    soundPlaySpy.mockClear();
+
+    // 1. First confirmed submission -> plays submit audio once
+    const firstInput = root.querySelector<HTMLInputElement>("#inp-guess")!;
+    firstInput.value = "דוד";
+    firstInput
+      .closest("form")!
+      .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(soundPlaySpy.mock.calls.filter(([cue]) => cue === "submit")).toHaveLength(1);
+
+    // 2. Edit and submit -> delivery fails -> does NOT play submit audio
+    root.querySelector<HTMLButtonElement>("#btn-edit-guess")!.click();
+    const editInput = root.querySelector<HTMLInputElement>("#inp-guess")!;
+    editInput.value = "עתליה";
+    editInput
+      .closest("form")!
+      .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(soundPlaySpy.mock.calls.filter(([cue]) => cue === "submit")).toHaveLength(1);
+    expect(root.querySelector("#locked-guess-indicator")?.textContent).toContain("דוד");
+
+    // 3. Retry edit -> delivery succeeds -> plays submit audio a second time
+    editInput
+      .closest("form")!
+      .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(submitGuessMock).toHaveBeenCalledTimes(3);
+    expect(root.querySelector("#inp-guess")).toBeNull();
+    expect(root.textContent).toContain("עתליה");
+    expect(soundPlaySpy.mock.calls.filter(([cue]) => cue === "submit")).toHaveLength(2);
+
+    cleanup();
+  });
+});
+
 describe("Scoring Error Recovery in Finalizing Phase", () => {
   let root: HTMLDivElement;
 

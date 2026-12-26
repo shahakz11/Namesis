@@ -3033,8 +3033,13 @@ export function mountNamesisApp(root: HTMLElement): () => void {
               return true;
             }
             if (role === "player" && clientTransport) {
-              pendingPlayerSubmitRound = targetRound;
+              const wasAlreadySoundedThisRound = submittedSoundRound === targetRound;
+              if (!wasAlreadySoundedThisRound) {
+                pendingPlayerSubmitRound = targetRound;
+              }
               return clientTransport.submitGuess(targetRound, guess).then((delivered) => {
+                const playedDuringSync =
+                  !wasAlreadySoundedThisRound && submittedSoundRound === targetRound;
                 if (pendingPlayerSubmitRound === targetRound) {
                   pendingPlayerSubmitRound = null;
                 }
@@ -3043,7 +3048,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
                   !disposed &&
                   room &&
                   room.round === targetRound &&
-                  submittedSoundRound !== targetRound
+                  !playedDuringSync
                 ) {
                   submittedSoundRound = targetRound;
                   playCue("submit");
