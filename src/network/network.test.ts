@@ -1297,6 +1297,250 @@ describe("network module", () => {
 
       host.dispose();
     });
+
+    it("closes idle unauthenticated PeerJS connections after handshake timeout so 48 idle peers cannot exhaust slots", async () => {
+      const peerNet = new MockPeerNetwork();
+      const onPeerDisconnected = vi.fn();
+      const host = createHostTransport(
+        {
+          onPeerStatusChange: vi.fn(),
+          onClientJoin: (_playerId, nickname) => ({
+            accepted: true,
+            assignedNickname: nickname,
+          }),
+          onClientSubmit: vi.fn(),
+          onClientLeave: vi.fn(),
+          onPeerDisconnected,
+        },
+        {
+          peerFactory: peerNet.createPeer,
+          broadcastChannelFactory: () => null,
+        },
+      );
+
+      host.start("SLOT1");
+      await flushMicrotasks();
+      const hostPeer = peerNet.getPeer(peerIdForRoom("SLOT1"))!;
+
+      const slotCap = MAX_PLAYERS_PER_ROOM * 2;
+      const idleConns: MockDataConnection[] = [];
+      for (let i = 0; i < slotCap; i += 1) {
+        const conn = new MockDataConnection(`idle-peer-${i}`);
+        hostPeer.emit("connection", conn);
+        idleConns.push(conn);
+      }
+
+      // While all 48 slots are occupied, an extra incoming connection is rejected immediately
+      const blockedConn = new MockDataConnection("blocked-while-full");
+      hostPeer.emit("connection", blockedConn);
+      expect(blockedConn.closed).toBe(true);
+
+      // Before the default 10s handshake timeout elapses, idle sockets remain open
+      vi.advanceTimersByTime(9_999);
+      expect(idleConns.every((c) => !c.closed)).toBe(true);
+
+      // Once the handshake timeout elapses, all 48 idle sockets are closed without disconnect callbacks
+      vi.advanceTimersByTime(1);
+      expect(idleConns.every((c) => c.closed)).toBe(true);
+      expect(onPeerDisconnected).not.toHaveBeenCalled();
+
+      // A 49th legitimate PeerJS player can now connect and JOIN successfully
+      const legitConn = new MockDataConnection("legit-player-peer");
+      hostPeer.emit("connection", legitConn);
+      expect(legitConn.closed).toBe(false);
+      legitConn.simulateOpen();
+      legitConn.simulateData({ type: "JOIN", playerId: "p_legit", nickname: "שחקן" });
+      expect(legitConn.sent[0]).toMatchObject({
+        type: "JOIN_ACK",
+        playerId: "p_legit",
+        accepted: true,
+        assignedNickname: "שחקן",
+      });
+
+      host.dispose();
+    });
+
+    it("cancels handshake timeout on authenticated PeerJS JOIN/REJOIN and keeps connection open past timeout", async () => {
+      const peerNet = new MockPeerNetwork();
+      const onClientSubmit = vi.fn();
+      const host = createHostTransport(
+        {
+          onPeerStatusChange: vi.fn(),
+          onClientJoin: (_playerId, nickname) => ({
+            accepted: true,
+            assignedNickname: nickname || "אליס",
+          }),
+          onClientSubmit,
+          onClientLeave: vi.fn(),
+          onPeerDisconnected: vi.fn(),
+        },
+        {
+          peerFactory: peerNet.createPeer,
+          broadcastChannelFactory: () => null,
+          peerHandshakeTimeoutMs: 5_000,
+        },
+      );
+
+      host.start("AUTH1");
+      await flushMicrotasks();
+      const hostPeer = peerNet.getPeer(peerIdForRoom("AUTH1"))!;
+
+      const conn = new MockDataConnection("auth-peer");
+      hostPeer.emit("connection", conn);
+      conn.simulateOpen();
+      conn.simulateData({ type: "JOIN", playerId: "p_alice", nickname: "אליס" });
+
+      const ack = conn.sent[0] as Extract<HostToClientMessage, { type: "JOIN_ACK" }>;
+      expect(ack.accepted).toBe(true);
+      expect(typeof ack.reconnectToken).toBe("string");
+
+      // Advance well past peerHandshakeTimeoutMs -> authenticated connection stays open
+      vi.advanceTimersByTime(60_000);
+      expect(conn.closed).toBe(false);
+
+      conn.simulateData({
+        type: "SUBMIT_GUESS",
+        playerId: "p_alice",
+        round: 1,
+        guess: "אחיתופל",
+      });
+      expect(onClientSubmit).toHaveBeenCalledWith("p_alice", 1, "אחיתופל");
+
+      // REJOIN on a fresh connection also cancels its handshake timer
+      const rejoinConn = new MockDataConnection("rejoin-peer");
+      hostPeer.emit("connection", rejoinConn);
+      rejoinConn.simulateOpen();
+      rejoinConn.simulateData({
+        type: "REJOIN",
+        playerId: "p_alice",
+        reconnectToken: ack.reconnectToken,
+      });
+      expect(rejoinConn.sent[0]).toMatchObject({
+        type: "JOIN_ACK",
+        playerId: "p_alice",
+        accepted: true,
+      });
+
+      vi.advanceTimersByTime(60_000);
+      expect(rejoinConn.closed).toBe(false);
+
+      host.dispose();
+    });
+
+    it("closes unauthenticated PeerJS sockets promptly after rejected JOIN or REJOIN", async () => {
+      const peerNet = new MockPeerNetwork();
+      const host = createHostTransport(
+        {
+          onPeerStatusChange: vi.fn(),
+          onClientJoin: () => ({
+            accepted: false,
+            reason: "המשחק כבר התחיל",
+          }),
+          onClientSubmit: vi.fn(),
+          onClientLeave: vi.fn(),
+          onPeerDisconnected: vi.fn(),
+        },
+        {
+          peerFactory: peerNet.createPeer,
+          broadcastChannelFactory: () => null,
+          kickCloseDelayMs: 50,
+          peerHandshakeTimeoutMs: 10_000,
+        },
+      );
+
+      host.start("REJ02");
+      await flushMicrotasks();
+      const hostPeer = peerNet.getPeer(peerIdForRoom("REJ02"))!;
+
+      const rejectedJoinConn = new MockDataConnection("rejected-join");
+      hostPeer.emit("connection", rejectedJoinConn);
+      rejectedJoinConn.simulateOpen();
+      rejectedJoinConn.simulateData({ type: "JOIN", playerId: "p_denied", nickname: "חסום" });
+
+      expect(rejectedJoinConn.sent[0]).toMatchObject({
+        type: "JOIN_ACK",
+        playerId: "p_denied",
+        accepted: false,
+      });
+      expect(rejectedJoinConn.closed).toBe(false);
+
+      const rejectedRejoinConn = new MockDataConnection("rejected-rejoin");
+      hostPeer.emit("connection", rejectedRejoinConn);
+      rejectedRejoinConn.simulateOpen();
+      rejectedRejoinConn.simulateData({
+        type: "REJOIN",
+        playerId: "p_unknown",
+        reconnectToken: "a".repeat(64),
+      });
+      expect(rejectedRejoinConn.sent[0]).toMatchObject({
+        type: "JOIN_ACK",
+        playerId: "p_unknown",
+        accepted: false,
+      });
+      expect(rejectedRejoinConn.closed).toBe(false);
+
+      // After the brief flush delay (much shorter than 10s handshake timeout), both sockets close
+      vi.advanceTimersByTime(60);
+      expect(rejectedJoinConn.closed).toBe(true);
+      expect(rejectedRejoinConn.closed).toBe(true);
+
+      host.dispose();
+    });
+
+    it("clears pending handshake timers on dispose() and room-code rotation", async () => {
+      const peerNet = new MockPeerNetwork();
+      const host = createHostTransport(
+        {
+          onPeerStatusChange: vi.fn(),
+          onClientJoin: (_id, nick) => ({ accepted: true, assignedNickname: nick }),
+          onClientSubmit: vi.fn(),
+          onClientLeave: vi.fn(),
+          onPeerDisconnected: vi.fn(),
+        },
+        {
+          peerFactory: peerNet.createPeer,
+          broadcastChannelFactory: () => null,
+          peerHandshakeTimeoutMs: 5_000,
+          generateRoomCode: () => "NEXT1",
+        },
+      );
+
+      host.start("INIT1");
+      await flushMicrotasks();
+      const firstPeer = peerNet.getPeer(peerIdForRoom("INIT1"))!;
+
+      const staleConn = new MockDataConnection("stale-before-rotation");
+      const closeSpy = vi.spyOn(staleConn, "close");
+      hostPeerEmit(firstPeer, staleConn);
+
+      // Trigger room-code regeneration via unavailable-id on the active peer
+      firstPeer.emit("error", { type: "unavailable-id", message: "ID collision" });
+      await flushMicrotasks();
+      expect(host.roomCode).toBe("NEXT1");
+      expect(staleConn.closed).toBe(true);
+      const closesAfterRotation = closeSpy.mock.calls.length;
+
+      // Advancing timers must not trigger any stale handshake close callback
+      vi.advanceTimersByTime(10_000);
+      expect(closeSpy).toHaveBeenCalledTimes(closesAfterRotation);
+
+      // Open an unauthenticated connection on the new peer, then dispose()
+      const nextPeer = peerNet.getPeer(peerIdForRoom("NEXT1"))!;
+      const connBeforeDispose = new MockDataConnection("before-dispose");
+      const disposeCloseSpy = vi.spyOn(connBeforeDispose, "close");
+      hostPeerEmit(nextPeer, connBeforeDispose);
+
+      host.dispose();
+      expect(connBeforeDispose.closed).toBe(true);
+      const closesAfterDispose = disposeCloseSpy.mock.calls.length;
+
+      vi.advanceTimersByTime(10_000);
+      expect(disposeCloseSpy).toHaveBeenCalledTimes(closesAfterDispose);
+
+      function hostPeerEmit(peer: MockPeer, conn: MockDataConnection): void {
+        peer.emit("connection", conn);
+      }
+    });
   });
 
   describe("ClientTransport PeerJS handshake, reconnect backoff & heartbeat", () => {
