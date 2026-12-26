@@ -26,6 +26,7 @@ import {
   type NameInsights,
   type NameInsightsDecade,
 } from "../../data/nameInsights";
+import { announceAssertive, announcePolite } from "../announcer";
 import { el, formatNumber, icon } from "../dom";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -671,7 +672,6 @@ export function createWinnerInsightsCard(
       id: "winner-insights-card",
       className:
         "insights-card glass-card-highlight rounded-3xl p-4 sm:p-5 space-y-4 overflow-hidden",
-      attrs: { "aria-live": "polite" },
     },
     headerRow,
     switcherRow,
@@ -740,18 +740,18 @@ export function createWinnerInsightsCard(
       ),
     );
 
-  const renderLoading = (): void => {
+  const renderLoading = (candidateName: string): void => {
     bodySlot.replaceChildren(
       el(
         "div",
         {
           className: "min-h-[420px]",
-          attrs: { role: "status", "aria-label": "טוען נתוני למ״ס על השם המנצח..." },
+          attrs: { "aria-label": `טוען נתוני למ״ס עבור ${candidateName}...` },
           dataset: { insightsSkeleton: "true" },
         },
         el("span", {
           className: "sr-only",
-          text: "טוען נתוני למ״ס על השם המנצח...",
+          text: `טוען נתוני למ״ס עבור ${candidateName}...`,
         }),
         buildSkeletonOutlines(true),
       ),
@@ -793,7 +793,6 @@ export function createWinnerInsightsCard(
           {
             className:
               "relative z-10 w-full rounded-2xl bg-slate-950/92 border border-slate-700/60 shadow-[0_12px_32px_rgba(0,0,0,0.55)] p-5 flex flex-col items-center text-center",
-            attrs: { role: "alert" },
           },
           el(
             "div",
@@ -833,7 +832,6 @@ export function createWinnerInsightsCard(
           {
             className:
               "relative z-10 w-full rounded-2xl bg-slate-950/92 border border-slate-700/60 shadow-[0_12px_32px_rgba(0,0,0,0.55)] p-5 flex flex-col items-center text-center",
-            attrs: { role: "status" },
           },
           el(
             "div",
@@ -868,7 +866,8 @@ export function createWinnerInsightsCard(
     const myToken = renderToken;
     headingTitle.textContent = `מאחורי השם המנצח: ${candidate.name}`;
     card.hidden = false;
-    renderLoading();
+    renderLoading(candidate.name);
+    announcePolite(`טוען נתוני למ״ס עבור ${candidate.name}...`);
 
     let insights: NameInsights | null = null;
     let loadFailed = false;
@@ -883,6 +882,7 @@ export function createWinnerInsightsCard(
     if (loadFailed) {
       card.hidden = false;
       renderError(idx, candidate.name);
+      announceAssertive(`לא הצלחנו לטעון את נתוני הלמ״ס עבור ${candidate.name}`);
       return;
     }
 
@@ -892,12 +892,15 @@ export function createWinnerInsightsCard(
         bodySlot.replaceChildren();
       } else {
         renderEmpty(candidate.name);
+        announcePolite(`אין נתוני למ״ס זמינים עבור ${candidate.name}`);
       }
       return;
     }
 
-    headingTitle.textContent = `מאחורי השם המנצח: ${insights.name || candidate.name}`;
+    const displayName = insights.name || candidate.name;
+    headingTitle.textContent = `מאחורי השם המנצח: ${displayName}`;
     bodySlot.replaceChildren(buildNameInsightsBody(insights));
+    announcePolite(`נטענו נתוני למ״ס עבור ${displayName}`);
   };
 
   if (winners.length === 0) {

@@ -39,6 +39,7 @@ import {
   type RoundDurationSec,
   type RoundsCount,
 } from "@/types";
+import { announcePolite } from "../announcer";
 import {
   createAvatarBadge,
   createPlayerAvatarBadge,
@@ -284,7 +285,6 @@ export function createLobbyScreen(
   const playerList = el("ul", {
     id: "player-list",
     className: soloMode ? "contents" : "space-y-2",
-    attrs: { "aria-live": "polite" },
   });
 
   const soloBotsCountHint = soloMode
@@ -1199,6 +1199,69 @@ export function createLobbyScreen(
   }
 
   let lastPlayerListSignature: string | null = null;
+  let prevMembership = new Map<string, { nickname: string; isBot: boolean }>(
+    Object.values(initialRoom.players).map((p) => [p.id, { nickname: p.nickname, isBot: p.isBot }]),
+  );
+
+  const announceMembershipDelta = (room: RoomState): void => {
+    const nextPlayers = Object.values(room.players);
+    const nextMembership = new Map<string, { nickname: string; isBot: boolean }>(
+      nextPlayers.map((p) => [p.id, { nickname: p.nickname, isBot: p.isBot }]),
+    );
+
+    const joined: Array<{ nickname: string; isBot: boolean }> = [];
+    const left: Array<{ nickname: string; isBot: boolean }> = [];
+
+    for (const [id, info] of nextMembership) {
+      if (!prevMembership.has(id)) {
+        joined.push(info);
+      }
+    }
+    for (const [id, info] of prevMembership) {
+      if (!nextMembership.has(id)) {
+        left.push(info);
+      }
+    }
+
+    prevMembership = nextMembership;
+
+    if (joined.length === 0 && left.length === 0) return;
+
+    if (soloMode) {
+      const botCount = nextPlayers.filter((p) => p.isBot).length;
+      if (joined.length > 0 && left.length === 0) {
+        announcePolite(
+          joined.length === 1
+            ? `נוסף בוט (${botCount} בוטים)`
+            : `נוספו ${joined.length} בוטים (${botCount} בוטים)`,
+        );
+      } else if (left.length > 0 && joined.length === 0) {
+        announcePolite(
+          left.length === 1
+            ? `בוט הוסר (${botCount} בוטים)`
+            : `הוסרו ${left.length} בוטים (${botCount} בוטים)`,
+        );
+      } else {
+        announcePolite(`רשימת הבוטים עודכנה (${botCount} בוטים)`);
+      }
+      return;
+    }
+
+    const totalCount = nextPlayers.length;
+    const singleJoined = joined.length === 1 ? joined[0] : undefined;
+    const singleLeft = left.length === 1 ? left[0] : undefined;
+    if (singleJoined && left.length === 0) {
+      announcePolite(`${singleJoined.nickname} הצטרף/ה לחדר (${totalCount} שחקנים)`);
+    } else if (joined.length > 1 && left.length === 0) {
+      announcePolite(`נוספו ${joined.length} שחקנים לחדר (${totalCount} שחקנים)`);
+    } else if (singleLeft && joined.length === 0) {
+      announcePolite(`${singleLeft.nickname} עזב/ה את החדר (${totalCount} שחקנים)`);
+    } else if (left.length > 1 && joined.length === 0) {
+      announcePolite(`${left.length} שחקנים עזבו את החדר (${totalCount} שחקנים)`);
+    } else {
+      announcePolite(`רשימת השחקנים עודכנה (${totalCount} שחקנים)`);
+    }
+  };
 
   const patch = (room: RoomState, peerStatus: PeerStatus): void => {
     currentRoom = room;
@@ -1216,6 +1279,7 @@ export function createLobbyScreen(
       lastPlayerListSignature = nextPlayerListSignature;
       renderPlayerList(room);
     }
+    announceMembershipDelta(room);
 
     if (soloMode && soloAvatarBadge) {
       const soloPlayer = Object.values(room.players).find((p) => p.isHost);
