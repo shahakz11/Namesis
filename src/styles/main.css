@@ -166,6 +166,15 @@
   -webkit-backdrop-filter: blur(12px);
 }
 
+/* Compact solo career summary strip (Home start card & Solo Podium) */
+.solo-stats-strip {
+  background: linear-gradient(135deg, rgba(22, 26, 48, 0.86) 0%, rgba(15, 18, 34, 0.92) 100%);
+  border: 1px solid rgba(167, 139, 250, 0.26);
+  box-shadow:
+    inset 0 0 0 1px rgba(251, 191, 36, 0.08),
+    0 10px 24px -10px rgba(2, 6, 23, 0.55);
+}
+
 /* Brand gradient text */
 .brand-wordmark {
   background: linear-gradient(95deg, #fde047 0%, #fb7185 52%, #a78bfa 100%);

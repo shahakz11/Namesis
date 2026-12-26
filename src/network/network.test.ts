@@ -17,6 +17,7 @@ import {
   buildInviteUrl,
   clearHostSession,
   clearPlayerSession,
+  clearSoloCareerStats,
   createClientTransport,
   createHostTransport,
   type DataConnectionLike,
@@ -27,13 +28,17 @@ import {
   isLocalhostUrl,
   loadHostSession,
   loadPlayerSession,
+  loadSoloCareerStats,
   type PeerErrorLike,
   type PeerLike,
   PLAYER_SESSION_STORAGE_KEY,
   peerIdForRoom,
+  recordSoloGameResult,
+  SOLO_CAREER_STATS_STORAGE_KEY,
   sanitizeBaseUrl,
   saveHostSession,
   savePlayerSession,
+  saveSoloCareerStats,
 } from "./index";
 
 /* -------------------------------------------------------------------------- */
@@ -2815,6 +2820,183 @@ describe("network module", () => {
       expect(localStorage.getItem(HOST_SESSION_STORAGE_KEY)).not.toBeNull();
       clearHostSession();
       expect(localStorage.getItem(HOST_SESSION_STORAGE_KEY)).toBeNull();
+    });
+
+    it("persists, updates, validates, and guards solo career stats in localStorage", () => {
+      clearSoloCareerStats();
+      expect(loadSoloCareerStats()).toBeNull();
+
+      // 1. First game win with score 320 and rarest name "אביגילון" (14)
+      const first = recordSoloGameResult(
+        { won: true, score: 320, rarestName: { name: "אביגילון", count: 14 } },
+        1_700_000_000_000,
+      );
+      expect(first.isNewBestScore).toBe(true);
+      expect(first.isNewRarestName).toBe(true);
+      expect(first.stats).toEqual({
+        version: 1,
+        gamesPlayed: 1,
+        wins: 1,
+        currentStreak: 1,
+        bestStreak: 1,
+        bestScore: 320,
+        rarestName: { name: "אביגילון", count: 14 },
+        updatedAt: 1_700_000_000_000,
+      });
+      expect(loadSoloCareerStats()).toEqual(first.stats);
+
+      // 2. Second win beats best score and rarest name, extends streak to 2
+      const second = recordSoloGameResult(
+        { won: true, score: 450, rarestName: { name: "אחיתופל", count: 9 } },
+        1_700_000_001_000,
+      );
+      expect(second.isNewBestScore).toBe(true);
+      expect(second.isNewRarestName).toBe(true);
+      expect(second.stats.gamesPlayed).toBe(2);
+      expect(second.stats.wins).toBe(2);
+      expect(second.stats.currentStreak).toBe(2);
+      expect(second.stats.bestStreak).toBe(2);
+      expect(second.stats.bestScore).toBe(450);
+      expect(second.stats.rarestName).toEqual({ name: "אחיתופל", count: 9 });
+
+      // 3. Third game loss with tied score (450) and more common name resets currentStreak only
+      const third = recordSoloGameResult(
+        { won: false, score: 450, rarestName: { name: "נועה", count: 5000 } },
+        1_700_000_002_000,
+      );
+      expect(third.isNewBestScore).toBe(false);
+      expect(third.isNewRarestName).toBe(false);
+      expect(third.stats.gamesPlayed).toBe(3);
+      expect(third.stats.wins).toBe(2);
+      expect(third.stats.currentStreak).toBe(0);
+      expect(third.stats.bestStreak).toBe(2);
+      expect(third.stats.bestScore).toBe(450);
+      expect(third.stats.rarestName).toEqual({ name: "אחיתופל", count: 9 });
+
+      // 4. Zero-point first game does not flag isNewBestScore
+      clearSoloCareerStats();
+      const zeroGame = recordSoloGameResult({ won: false, score: 0, rarestName: null });
+      expect(zeroGame.isNewBestScore).toBe(false);
+      expect(zeroGame.isNewRarestName).toBe(false);
+      expect(zeroGame.stats.gamesPlayed).toBe(1);
+      expect(zeroGame.stats.bestScore).toBe(0);
+
+      // 5. Malformed, wrong-version, negative, or inconsistent JSON is safely discarded
+      const invalidPayloads = [
+        "{not-json",
+        "[]",
+        JSON.stringify({
+          version: 2,
+          gamesPlayed: 1,
+          wins: 1,
+          currentStreak: 1,
+          bestStreak: 1,
+          bestScore: 100,
+          rarestName: null,
+          updatedAt: 1,
+        }),
+        JSON.stringify({
+          version: 1,
+          gamesPlayed: -1,
+          wins: 0,
+          currentStreak: 0,
+          bestStreak: 0,
+          bestScore: 0,
+          rarestName: null,
+          updatedAt: 1,
+        }),
+        JSON.stringify({
+          version: 1,
+          gamesPlayed: 1,
+          wins: 2,
+          currentStreak: 0,
+          bestStreak: 0,
+          bestScore: 100,
+          rarestName: null,
+          updatedAt: 1,
+        }),
+        JSON.stringify({
+          version: 1,
+          gamesPlayed: 2,
+          wins: 1,
+          currentStreak: 2,
+          bestStreak: 1,
+          bestScore: 100,
+          rarestName: null,
+          updatedAt: 1,
+        }),
+        JSON.stringify({
+          version: 1,
+          gamesPlayed: 1.5,
+          wins: 1,
+          currentStreak: 1,
+          bestStreak: 1,
+          bestScore: 100,
+          rarestName: null,
+          updatedAt: 1,
+        }),
+      ];
+      for (const payload of invalidPayloads) {
+        localStorage.setItem(SOLO_CAREER_STATS_STORAGE_KEY, payload);
+        expect(() => loadSoloCareerStats()).not.toThrow();
+        expect(loadSoloCareerStats()).toBeNull();
+      }
+
+      // 6. Malformed rarestName inside otherwise valid payload is safely nulled
+      localStorage.setItem(
+        SOLO_CAREER_STATS_STORAGE_KEY,
+        JSON.stringify({
+          version: 1,
+          gamesPlayed: 2,
+          wins: 1,
+          currentStreak: 1,
+          bestStreak: 1,
+          bestScore: 210,
+          rarestName: { name: "בדוי", count: -5 },
+          updatedAt: 100,
+        }),
+      );
+      const sanitized = loadSoloCareerStats();
+      expect(sanitized).not.toBeNull();
+      expect(sanitized?.bestScore).toBe(210);
+      expect(sanitized?.rarestName).toBeNull();
+
+      // 7. Private browsing storage errors never throw
+      const setItemSpy = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+        throw new Error("SecurityError");
+      });
+      const getItemSpy = vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+        throw new Error("SecurityError");
+      });
+      expect(() => loadSoloCareerStats()).not.toThrow();
+      expect(loadSoloCareerStats()).toBeNull();
+      expect(() =>
+        saveSoloCareerStats({
+          version: 1,
+          gamesPlayed: 1,
+          wins: 1,
+          currentStreak: 1,
+          bestStreak: 1,
+          bestScore: 100,
+          rarestName: null,
+          updatedAt: 1,
+        }),
+      ).not.toThrow();
+      expect(
+        saveSoloCareerStats({
+          version: 1,
+          gamesPlayed: 1,
+          wins: 1,
+          currentStreak: 1,
+          bestStreak: 1,
+          bestScore: 100,
+          rarestName: null,
+          updatedAt: 1,
+        }),
+      ).toBe(false);
+      setItemSpy.mockRestore();
+      getItemSpy.mockRestore();
+      clearSoloCareerStats();
     });
   });
 });

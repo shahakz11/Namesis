@@ -551,5 +551,73 @@ describe("scoring", () => {
         localeSpy.mockRestore();
       }
     });
+
+    it("formats a solo-challenge summary with clean URL, personal best callout, and solo rarest name", () => {
+      const room = createRoomState("SOLO1");
+      room.players = {
+        host_SOLO1: makePlayer({
+          id: "host_SOLO1",
+          nickname: "שחקן",
+          score: 1250,
+          isHost: true,
+          isBot: false,
+        }),
+        bot_1: makePlayer({
+          id: "bot_1",
+          nickname: "בוט אלון",
+          score: 900,
+          isBot: true,
+        }),
+      };
+      room.rarestOverall = {
+        name: "שםבוט",
+        count: 3,
+        playerId: "bot_1",
+        nickname: "בוט אלון",
+        round: 1,
+      };
+
+      const text = formatShareSummary(room, "https://namesis.app/", {
+        soloMode: true,
+        soloPlayerId: "host_SOLO1",
+        soloRarestName: { name: "אביגילון", count: 14 },
+        isNewBestScore: true,
+      });
+
+      expect(text).toContain("🏆 Namesis — אתגר סולו!");
+      expect(text).toContain("🥇 סיימתי במקום 1 מול הבוטים");
+      expect(text).toContain((1250).toLocaleString("he-IL"));
+      expect(text).toContain("(שיא אישי חדש!)");
+      expect(text).toContain('💎 השם הכי נדיר שלי: "אביגילון" (רק 14 בישראל)');
+      expect(text).not.toContain("שםבוט");
+      expect(text).toContain("https://namesis.app/");
+      expect(text).not.toContain("?room=");
+    });
+
+    it("omits rarest line in solo-challenge summary when player had no valid names", () => {
+      const room = createRoomState("SOLO2");
+      room.players = {
+        host_SOLO2: makePlayer({
+          id: "host_SOLO2",
+          nickname: "שחקן",
+          score: 0,
+          isHost: true,
+          isBot: false,
+        }),
+      };
+
+      const text = formatShareSummary(room, "https://namesis.app/", {
+        soloMode: true,
+        soloPlayerId: "host_SOLO2",
+        soloRarestName: null,
+        isNewBestScore: false,
+      });
+
+      expect(text).toContain("🏆 Namesis — אתגר סולו!");
+      expect(text).not.toContain("(שיא אישי חדש!)");
+      expect(text).not.toContain("💎");
+      expect(text).toContain("https://namesis.app/");
+      expect(text).not.toContain("?room=");
+    });
   });
 });

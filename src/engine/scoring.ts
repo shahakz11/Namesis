@@ -430,10 +430,60 @@ function medalForRank(rank: number): string {
   return "🏅";
 }
 
+export interface FormatShareSummaryOptions {
+  soloMode?: boolean;
+  soloPlayerId?: string | null;
+  soloRarestName?: { name: string; count: number } | null;
+  isNewBestScore?: boolean;
+}
+
 /**
  * Formats a WhatsApp/Telegram-ready Hebrew post-game summary per docs/GAME_SPEC.md §7.5.
+ * When `options.soloMode` is true, formats a solo-challenge recap with the clean base URL.
  */
-export function formatShareSummary(room: RoomState, shareUrl: string): string {
+export function formatShareSummary(
+  room: RoomState,
+  shareUrl: string,
+  options?: FormatShareSummaryOptions,
+): string {
+  if (options?.soloMode) {
+    const standings = rankLeaderboard(Object.values(room.players));
+    const soloEntry =
+      (options.soloPlayerId
+        ? standings.find((entry) => entry.player.id === options.soloPlayerId)
+        : null) ??
+      standings.find((entry) => !entry.player.isBot) ??
+      standings[0];
+
+    const lines: string[] = ["🏆 Namesis — אתגר סולו!"];
+
+    if (soloEntry) {
+      const formattedScore = soloEntry.player.score.toLocaleString("he-IL");
+      const personalBestSuffix = options.isNewBestScore ? " (שיא אישי חדש!)" : "";
+      lines.push(
+        `${medalForRank(soloEntry.rank)} סיימתי במקום ${soloEntry.rank} מול הבוטים עם ${formattedScore} נק׳${personalBestSuffix}`,
+      );
+    }
+
+    const rarest =
+      options.soloRarestName !== undefined
+        ? options.soloRarestName
+        : room.rarestOverall && (!soloEntry || room.rarestOverall.playerId === soloEntry.player.id)
+          ? { name: room.rarestOverall.name, count: room.rarestOverall.count }
+          : null;
+
+    if (rarest?.name && rarest.count > 0) {
+      const formattedCount = rarest.count.toLocaleString("he-IL");
+      lines.push(`💎 השם הכי נדיר שלי: "${rarest.name}" (רק ${formattedCount} בישראל)`);
+    }
+
+    lines.push("");
+    lines.push("חושבים שתצליחו לעקוף את השיא שלי? שחקו עכשיו:");
+    lines.push(shareUrl);
+
+    return lines.join("\n");
+  }
+
   const podium = computePodium(Object.values(room.players));
   const lines: string[] = ["🏆 Namesis — סיכום משחק!"];
 
