@@ -99,6 +99,7 @@ interface MountedView {
 const JOIN_TIMEOUT_MS = 18_000;
 const ROUND_EXTENSION_MS = 15_000;
 const MAX_ROUND_EXTENSIONS = 3;
+const HOST_STORAGE_DEBOUNCE_MS = 250;
 
 interface ScheduledBotSubmission {
   botId: string;
@@ -235,6 +236,8 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   let pendingBotGuessesToken = -1;
   let botsFastForwarding = false;
   let joinTimeoutHandle: number | null = null;
+  let hostStorageDebounceTimer: number | null = null;
+  let pendingHostStorageSave = false;
   let toastTimeoutHandle: number | null = null;
   let toastHideTimeoutHandle: number | null = null;
   let isToastPopoverOpen = false;
@@ -564,11 +567,16 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   document.addEventListener("keydown", onGlobalKeyDown);
 
   const onBeforeUnload = (ev: BeforeUnloadEvent): void => {
+    flushPendingHostStorageSave();
     if (screen === "room" && room !== null && room.phase !== "lobby" && room.phase !== "podium") {
       ev.preventDefault();
     }
   };
+  const onPageHide = (): void => {
+    flushPendingHostStorageSave();
+  };
   window.addEventListener("beforeunload", onBeforeUnload);
+  window.addEventListener("pagehide", onPageHide);
 
   /* ------------------------------------------------------------------------ */
   /* Timers & Cleanup                                                         */
@@ -695,12 +703,17 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     return Math.max(0, room.roundRemainingMs);
   };
 
-  const broadcastHostRoom = (): void => {
-    if (!room || role !== "host") return;
-    room.roundRemainingMs = computeCurrentRemainingMs();
-    room.version += 1;
-    room.updatedAt = Date.now();
-    hostTransport?.broadcast(room, sanitizeRoomForPeer);
+  const cancelPendingHostStorageSave = (): void => {
+    if (hostStorageDebounceTimer !== null) {
+      window.clearTimeout(hostStorageDebounceTimer);
+      hostStorageDebounceTimer = null;
+    }
+    pendingHostStorageSave = false;
+  };
+
+  const persistHostSessionNow = (): void => {
+    cancelPendingHostStorageSave();
+    if (disposed || !room || role !== "host" || isSoloSession) return;
     saveHostSession({
       roomCode: room.code,
       relayHostToken: hostTransport?.relayHostToken ?? "",
@@ -711,6 +724,43 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       room,
       savedAt: room.updatedAt,
     });
+  };
+
+  const scheduleHostStorageSave = (): void => {
+    if (disposed || !room || role !== "host" || isSoloSession) return;
+    pendingHostStorageSave = true;
+    if (hostStorageDebounceTimer !== null) {
+      window.clearTimeout(hostStorageDebounceTimer);
+    }
+    hostStorageDebounceTimer = window.setTimeout(() => {
+      hostStorageDebounceTimer = null;
+      if (!pendingHostStorageSave) return;
+      persistHostSessionNow();
+    }, HOST_STORAGE_DEBOUNCE_MS);
+  };
+
+  const flushPendingHostStorageSave = (): void => {
+    if (!pendingHostStorageSave) return;
+    persistHostSessionNow();
+  };
+
+  const clearHostSessionAndCancel = (): void => {
+    cancelPendingHostStorageSave();
+    clearHostSession();
+  };
+
+  const broadcastHostRoom = (options?: { immediateStorage?: boolean }): void => {
+    if (!room || role !== "host") return;
+    room.roundRemainingMs = computeCurrentRemainingMs();
+    room.version += 1;
+    room.updatedAt = Date.now();
+    hostTransport?.broadcast(room, sanitizeRoomForPeer);
+    if (isSoloSession) return;
+    if (options?.immediateStorage) {
+      persistHostSessionNow();
+    } else {
+      scheduleHostStorageSave();
+    }
   };
 
   const startSyncedPhaseTimer = (
@@ -830,7 +880,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     room.roundTotalDurationMs = countdownMs;
     room.roundEndsAt = room.phaseStartedAt + countdownMs;
 
-    broadcastHostRoom();
+    broadcastHostRoom({ immediateStorage: true });
     syncScreenView();
     startSyncedPhaseTimer("countdown", countdownMs, countdownMs, token);
     void ensureHostDb().catch(() => {
@@ -1106,7 +1156,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     room.roundEndsAt = room.phaseStartedAt + durationMs;
 
     playCue("round_start");
-    broadcastHostRoom();
+    broadcastHostRoom({ immediateStorage: true });
     syncScreenView();
     mountedView?.input?.focusInput();
 
@@ -1322,7 +1372,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     clearBotTimeouts();
     clearPendingBotGuesses();
     stopPhaseTimer();
-    broadcastHostRoom();
+    broadcastHostRoom({ immediateStorage: true });
     mountedView?.input?.patchRoom(room);
 
     const activePlayers = Object.values(room.players).filter((p) => !p.joinedMidRound);
@@ -1367,7 +1417,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     applyRoundResultsToRoom(room, targetRound, results);
     room.isFinalizingRound = false;
     room.phase = "results";
-    broadcastHostRoom();
+    broadcastHostRoom({ immediateStorage: true });
     syncScreenView();
   };
 
@@ -1376,7 +1426,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     if (room.round >= room.settings.roundsCount) {
       room.phase = "podium";
       room.roundRemainingMs = 0;
-      broadcastHostRoom();
+      broadcastHostRoom({ immediateStorage: true });
       syncScreenView();
       return;
     }
@@ -1421,7 +1471,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       p.joinedMidRound = false;
     }
 
-    broadcastHostRoom();
+    broadcastHostRoom({ immediateStorage: true });
     syncScreenView();
     showToast(isSoloSession ? "מוכנים למשחק חדש!" : "חדר מוכן למשחק חדש!");
   };
@@ -1550,7 +1600,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         }
         room.code = newCode;
         syncHeaderChrome();
-        broadcastHostRoom();
+        broadcastHostRoom({ immediateStorage: true });
         mountedView?.lobby?.patch(room, peerStatus);
       },
       onClientJoin: (playerId, nickname, isRejoin) => {
@@ -1573,7 +1623,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
             return { accepted: false, reason: "שחקן עם מזהה זה כבר מחובר לחדר" };
           }
           existing.connected = true;
-          broadcastHostRoom();
+          broadcastHostRoom({ immediateStorage: true });
           patchActiveRoomView();
           return {
             accepted: true,
@@ -1608,7 +1658,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         };
         room.players[playerId] = player;
         playCue("join");
-        broadcastHostRoom();
+        broadcastHostRoom({ immediateStorage: true });
         patchActiveRoomView();
 
         return {
@@ -1727,7 +1777,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
 
     hostTransport = createAppHostTransport();
     hostTransport.start(newRoom.code);
-    broadcastHostRoom();
+    broadcastHostRoom({ immediateStorage: true });
     syncScreenView();
     if (preserved) {
       showToast("חדר מסיבה נפתח עם ההגדרות והכינוי שלך!");
@@ -1794,7 +1844,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       restoredRoom.isPaused = false;
       restoredRoom.roundRemainingMs = 0;
       roundExtensionsUsed = 0;
-      broadcastHostRoom();
+      broadcastHostRoom({ immediateStorage: true });
       syncScreenView();
       void finalizeRound();
       return;
@@ -1808,7 +1858,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       restoredRoom.roundTotalDurationMs = totalMs;
       restoredRoom.roundEndsAt = Date.now() + remainingMs;
       roundExtensionsUsed = 0;
-      broadcastHostRoom();
+      broadcastHostRoom({ immediateStorage: true });
       syncScreenView();
       if (remainingMs <= 0) {
         beginInputPhase(restoredRoom.roundToken);
@@ -1834,7 +1884,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         const remainingMs = Math.max(0, Math.min(totalMs, restoredRoom.roundRemainingMs));
         restoredRoom.roundRemainingMs = remainingMs;
         restoredRoom.roundEndsAt = null;
-        broadcastHostRoom();
+        broadcastHostRoom({ immediateStorage: true });
         syncScreenView();
         mountedView?.input?.updateTimer(remainingMs, totalMs);
         const botWindowSec = Math.max(2, Math.ceil(remainingMs / 1000));
@@ -1844,7 +1894,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       const remainingMs = Math.min(totalMs, computeSyncedRemainingMs(restoredRoom));
       restoredRoom.roundRemainingMs = remainingMs;
       restoredRoom.roundEndsAt = Date.now() + remainingMs;
-      broadcastHostRoom();
+      broadcastHostRoom({ immediateStorage: true });
       syncScreenView();
       mountedView?.input?.focusInput();
       if (remainingMs <= 0) {
@@ -1861,7 +1911,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     }
 
     roundExtensionsUsed = 0;
-    broadcastHostRoom();
+    broadcastHostRoom({ immediateStorage: true });
     syncScreenView();
   };
 
@@ -2181,6 +2231,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     clearPendingBotGuesses();
     stopPhaseTimer();
     clearJoinTimeout();
+    cancelPendingHostStorageSave();
     setReconnectOverlayVisible(false);
 
     if (hostTransport) {
@@ -2217,7 +2268,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
 
   const exitRoomToHome = (): void => {
     clearPlayerSession();
-    clearHostSession();
+    clearHostSessionAndCancel();
     updateUrlRoomParam(null);
     isDeepLinked = false;
     initialRoomCode = "";
@@ -2356,7 +2407,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
             }
           },
           onDismissResumeHostSession: () => {
-            clearHostSession();
+            clearHostSessionAndCancel();
           },
         },
       );
@@ -2574,6 +2625,8 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     document.removeEventListener("pointerdown", onFirstGesture);
     document.removeEventListener("keydown", onGlobalKeyDown);
     window.removeEventListener("beforeunload", onBeforeUnload);
+    window.removeEventListener("pagehide", onPageHide);
+    cancelPendingHostStorageSave();
     if (toastTimeoutHandle !== null) {
       window.clearTimeout(toastTimeoutHandle);
       toastTimeoutHandle = null;
