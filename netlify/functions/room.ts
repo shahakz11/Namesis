@@ -12,9 +12,9 @@ const ROOM_TTL_MS = 2 * 60 * 60 * 1000; // 2 hours
 const IDLE_ROOM_TTL_MS = 15 * 60 * 1000; // 15 minutes for rooms with zero joined clients
 const META_TTL_REFRESH_MS = 60_000; // 1 minute
 const PRESENCE_WRITE_THROTTLE_MS = 3_000; // 3 seconds
-const MAX_INBOX_SIZE = 200;
+export const MAX_INBOX_SIZE = 200;
 const MAX_INBOX_PER_SENDER = 10;
-const MAX_OUTBOX_PER_SENDER = 50;
+export const MAX_OUTBOX_PER_SENDER = 50;
 const MAX_STANDARD_REQUEST_BYTES = 16 * 1024; // 16 KB
 const MAX_BROADCAST_REQUEST_BYTES = 256 * 1024; // 256 KB
 const MAX_CLIENT_PAYLOAD_BYTES = 1024; // 1 KB
@@ -850,15 +850,18 @@ function isValidMessageId(raw: unknown): raw is string {
   );
 }
 
-function extractAckIds(raw: unknown): string[] {
-  if (!Array.isArray(raw)) return [];
-  const ids: string[] = [];
+function extractAckIds(raw: unknown, maxCount: number): string[] {
+  if (!Array.isArray(raw) || maxCount <= 0) return [];
+  const seen = new Set<string>();
   for (const entry of raw) {
     if (isValidMessageId(entry)) {
-      ids.push(entry);
+      seen.add(entry);
+      if (seen.size >= maxCount) {
+        break;
+      }
     }
   }
-  return ids;
+  return [...seen];
 }
 
 function parseJson<T>(raw: string | null): T | null {
@@ -1113,7 +1116,7 @@ export default async function handler(req: Request, context?: Context): Promise<
         typeof body["afterSeq"] === "number" && Number.isFinite(body["afterSeq"])
           ? body["afterSeq"]
           : 0;
-      const ackIds = extractAckIds(body["ackIds"]);
+      const ackIds = extractAckIds(body["ackIds"], MAX_INBOX_SIZE);
 
       const auth = await loadAuthorizedHostRoom(store, code, hostToken);
       if (!auth.ok) return auth.response;
@@ -1501,7 +1504,7 @@ export default async function handler(req: Request, context?: Context): Promise<
         typeof body["afterSeq"] === "number" && Number.isFinite(body["afterSeq"])
           ? body["afterSeq"]
           : 0;
-      const ackIds = extractAckIds(body["ackIds"]);
+      const ackIds = extractAckIds(body["ackIds"], MAX_OUTBOX_PER_SENDER);
       const sinceVersion =
         typeof body["sinceVersion"] === "number" && Number.isFinite(body["sinceVersion"])
           ? body["sinceVersion"]
