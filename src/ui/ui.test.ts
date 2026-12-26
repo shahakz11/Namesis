@@ -14,6 +14,7 @@ import {
   createHostTransport,
   extractRoomCodeFromUrl,
   HOST_SESSION_STORAGE_KEY,
+  INVALID_REJOIN_REASON,
   isLocalhostUrl,
   loadHostSession,
   loadPlayerAvatar,
@@ -4233,10 +4234,13 @@ describe("ARIA Field Error Association & Focus Management", () => {
     expect(roomInput.getAttribute("aria-describedby")).toBeNull();
     expect(document.activeElement).toBe(nickInput);
 
-    // Generic form error (timeout / host rejection) announces via banner without marking inputs invalid
+    // Generic form error (timeout / host rejection) announces via banner with inline recovery actions without marking inputs invalid
     homeView.updateJoinStatus(false, "ההצטרפות לחדר נדחתה", "form");
     expect(banner.hidden).toBe(false);
-    expect(banner.textContent).toBe("ההצטרפות לחדר נדחתה");
+    expect(banner.querySelector<HTMLElement>("#home-error-text")?.textContent).toBe(
+      "ההצטרפות לחדר נדחתה",
+    );
+    expect(banner.querySelector<HTMLElement>("#home-error-recovery-actions")).not.toBeNull();
     expect(roomInput.getAttribute("aria-invalid")).toBeNull();
     expect(roomInput.getAttribute("aria-describedby")).toBeNull();
     expect(nickInput.getAttribute("aria-invalid")).toBeNull();
@@ -9199,6 +9203,281 @@ describe("Curated Emoji & Color-Ring Avatar Picker", () => {
     expect(guestBannerWrap.hidden).toBe(true);
     expect(root.querySelector("#btn-lobby-reconnect")).toBeNull();
     disposeGuest();
+  });
+});
+
+describe("Inline Join Recovery Bar & Friendly Rejoin Fallback", () => {
+  let root: HTMLElement;
+
+  beforeEach(() => {
+    document.body.innerHTML = "";
+    root = document.createElement("div");
+    document.body.appendChild(root);
+    localStorage.clear();
+    sessionStorage.clear();
+    window.history.replaceState({}, "", "/");
+    vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    localStorage.clear();
+    sessionStorage.clear();
+    window.history.replaceState({}, "", "/");
+    document.body.innerHTML = "";
+  });
+
+  it("shows inline recovery actions only for form errors, disables retry while joining, keeps room code on retry, and reveals/clears #inp-room on deep-link failure", () => {
+    const onJoinRoom = vi.fn();
+    const onCreateHostRoom = vi.fn();
+    const onClearDeepLink = vi.fn();
+
+    const homeView = createHomeScreen(
+      {
+        initialRoomCode: "K7P2M",
+        initialNickname: "אליס",
+        isDeepLinked: true,
+        isJoining: false,
+        errorMessage: "",
+      },
+      {
+        onSoloQuickPlay: vi.fn(),
+        onCreateHostRoom,
+        onJoinRoom,
+        onClearDeepLink,
+      },
+    );
+    root.appendChild(homeView.element);
+
+    const roomInput = root.querySelector<HTMLInputElement>("#inp-room")!;
+    const nickInput = root.querySelector<HTMLInputElement>("#inp-nick")!;
+    const roomWrapper = roomInput.parentElement!;
+    const banner = root.querySelector<HTMLElement>("#home-error-banner")!;
+
+    // Initially deep-linked: room input is hidden
+    expect(roomWrapper.classList.contains("hidden")).toBe(true);
+    expect(banner.hidden).toBe(true);
+
+    // Validation errors ("room" / "nick") do NOT show recovery actions and preserve aria-describedby
+    homeView.updateJoinStatus(false, "הכינוי חייב להיות באורך 2 עד 18 תווים", "nick");
+    expect(banner.hidden).toBe(false);
+    expect(banner.querySelector("#home-error-recovery-actions")).toBeNull();
+    expect(nickInput.getAttribute("aria-describedby")).toBe("home-error-banner");
+    expect(nickInput.getAttribute("aria-invalid")).toBe("true");
+    expect(roomWrapper.classList.contains("hidden")).toBe(true);
+
+    // Form/network error reveals #inp-room with K7P2M intact and renders all 3 recovery buttons
+    homeView.updateJoinStatus(false, "לא הצלחנו להתחבר לחדר K7P2M.", "form");
+    expect(banner.hidden).toBe(false);
+    expect(roomWrapper.classList.contains("hidden")).toBe(false);
+    expect(roomInput.value).toBe("K7P2M");
+    expect(nickInput.getAttribute("aria-describedby")).toBeNull();
+
+    const retryBtn = banner.querySelector<HTMLButtonElement>("#btn-home-retry-join")!;
+    const changeCodeBtn = banner.querySelector<HTMLButtonElement>("#btn-home-change-code")!;
+    const createRoomBtn = banner.querySelector<HTMLButtonElement>("#btn-home-create-from-error")!;
+    expect(retryBtn.textContent).toContain("נסה שוב");
+    expect(changeCodeBtn.textContent).toContain("הזן קוד אחר");
+    expect(createRoomBtn.textContent).toContain("פתח חדר חדש");
+    expect(retryBtn.disabled).toBe(false);
+
+    // Clicking Retry Join preserves roomInput value and calls onJoinRoom
+    retryBtn.click();
+    expect(roomInput.value).toBe("K7P2M");
+    expect(onJoinRoom).toHaveBeenCalledTimes(1);
+    expect(onJoinRoom).toHaveBeenCalledWith("K7P2M", "אליס", expect.any(Object));
+
+    // Retry Join button is disabled while isJoining is true
+    homeView.updateJoinStatus(true, "לא הצלחנו להתחבר לחדר K7P2M.", "form");
+    expect(retryBtn.disabled).toBe(true);
+    homeView.updateJoinStatus(false, "לא הצלחנו להתחבר לחדר K7P2M.", "form");
+    expect(retryBtn.disabled).toBe(false);
+
+    // Clicking Create New Room invokes onCreateHostRoom
+    createRoomBtn.click();
+    expect(onCreateHostRoom).toHaveBeenCalledTimes(1);
+
+    // Clicking Enter Another Code clears roomInput, exits deep-link mode, clears banner, and focuses #inp-room
+    changeCodeBtn.click();
+    expect(roomInput.value).toBe("");
+    expect(roomWrapper.classList.contains("hidden")).toBe(false);
+    expect(banner.hidden).toBe(true);
+    expect(onClearDeepLink).toHaveBeenCalledTimes(1);
+    expect(document.activeElement).toBe(roomInput);
+    expect(root.querySelector("h2")?.textContent).toContain("הצטרפות לחדר קיים");
+  });
+
+  it("retries once as a fresh JOIN when REJOIN is rejected for an invalid reconnect token and succeeds on fallback", () => {
+    savePlayerSession({
+      playerId: "p_stale_1",
+      roomCode: "K7P2M",
+      nickname: "אליס",
+      reconnectToken: "a".repeat(64),
+      savedAt: Date.now(),
+    });
+
+    type ClientCbs = Parameters<typeof createClientTransport>[0];
+    const attempts: Array<{
+      cbs: ClientCbs;
+      connect: ReturnType<typeof vi.fn>;
+    }> = [];
+
+    vi.mocked(createClientTransport).mockImplementation((cbs) => {
+      const connect = vi.fn();
+      attempts.push({ cbs, connect });
+      return {
+        get status() {
+          return "ready" as const;
+        },
+        get isLocalTab() {
+          return false;
+        },
+        get reconnectState() {
+          return { state: "idle" as const, attempt: 0, maxAttempts: 3, reason: null };
+        },
+        connect,
+        reconnect: vi.fn(() => true),
+        submitGuess: vi.fn(() => Promise.resolve(true)),
+        leave: vi.fn(),
+        dispose: vi.fn(),
+      };
+    });
+
+    const dispose = mountNamesisApp(root);
+    const roomInput = root.querySelector<HTMLInputElement>("#inp-room")!;
+    const nickInput = root.querySelector<HTMLInputElement>("#inp-nick")!;
+    const form = roomInput.closest("form")!;
+
+    roomInput.value = "K7P2M";
+    nickInput.value = "אליס";
+    form.dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
+
+    // 1st attempt: REJOIN with saved playerId & reconnectToken
+    expect(attempts).toHaveLength(1);
+    expect(attempts[0]!.connect).toHaveBeenCalledWith(
+      "K7P2M",
+      "p_stale_1",
+      "אליס",
+      true,
+      "a".repeat(64),
+      expect.any(Object),
+    );
+
+    // Host rejects REJOIN with invalid reconnect token
+    attempts[0]!.cbs.onJoinAck({
+      type: "JOIN_ACK",
+      playerId: "p_stale_1",
+      accepted: false,
+      reason: INVALID_REJOIN_REASON,
+    });
+
+    // 2nd attempt: automatic fresh JOIN with brand-new playerId and isRejoin=false
+    expect(attempts).toHaveLength(2);
+    const [retryCode, retryPlayerId, retryNick, retryIsRejoin, retryToken] =
+      attempts[1]!.connect.mock.calls[0]!;
+    expect(retryCode).toBe("K7P2M");
+    expect(retryPlayerId).not.toBe("p_stale_1");
+    expect(retryNick).toBe("אליס");
+    expect(retryIsRejoin).toBe(false);
+    expect(retryToken).toBeUndefined();
+
+    // Fresh JOIN accepted -> enters room lobby
+    const syncedRoom = createRoomState("K7P2M");
+    syncedRoom.players[retryPlayerId as string] = makePlayer({
+      id: retryPlayerId as string,
+      nickname: "אליס",
+    });
+    attempts[1]!.cbs.onJoinAck({
+      type: "JOIN_ACK",
+      playerId: retryPlayerId as string,
+      accepted: true,
+      assignedNickname: "אליס",
+      reconnectToken: "b".repeat(64),
+      room: syncedRoom,
+    });
+
+    expect(root.querySelector("#home-error-banner")).toBeNull();
+    expect(loadPlayerSession()?.playerId).toBe(retryPlayerId);
+    expect(loadPlayerSession()?.reconnectToken).toBe("b".repeat(64));
+
+    dispose();
+  });
+
+  it("caps fresh JOIN fallback at one retry and shows friendly Hebrew copy without raw token jargon if fallback also fails", () => {
+    savePlayerSession({
+      playerId: "p_stale_2",
+      roomCode: "K7P2M",
+      nickname: "אליס",
+      reconnectToken: "c".repeat(64),
+      savedAt: Date.now(),
+    });
+
+    type ClientCbs = Parameters<typeof createClientTransport>[0];
+    const attempts: Array<{
+      cbs: ClientCbs;
+      connect: ReturnType<typeof vi.fn>;
+    }> = [];
+
+    vi.mocked(createClientTransport).mockImplementation((cbs) => {
+      const connect = vi.fn();
+      attempts.push({ cbs, connect });
+      return {
+        get status() {
+          return "ready" as const;
+        },
+        get isLocalTab() {
+          return false;
+        },
+        get reconnectState() {
+          return { state: "idle" as const, attempt: 0, maxAttempts: 3, reason: null };
+        },
+        connect,
+        reconnect: vi.fn(() => true),
+        submitGuess: vi.fn(() => Promise.resolve(true)),
+        leave: vi.fn(),
+        dispose: vi.fn(),
+      };
+    });
+
+    const dispose = mountNamesisApp(root);
+    const roomInput = root.querySelector<HTMLInputElement>("#inp-room")!;
+    const nickInput = root.querySelector<HTMLInputElement>("#inp-nick")!;
+    const form = roomInput.closest("form")!;
+
+    roomInput.value = "K7P2M";
+    nickInput.value = "אליס";
+    form.dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
+
+    // 1st attempt rejected with legacy raw token jargon
+    expect(attempts).toHaveLength(1);
+    attempts[0]!.cbs.onJoinAck({
+      type: "JOIN_ACK",
+      playerId: "p_stale_2",
+      accepted: false,
+      reason: "אסימון החיבור מחדש אינו תקף",
+    });
+
+    // Triggers exactly one fresh JOIN fallback
+    expect(attempts).toHaveLength(2);
+    const fallbackPlayerId = attempts[1]!.connect.mock.calls[0]![1] as string;
+
+    // Fallback also rejected (e.g., raw token message or closed/full room) -> stops retrying, no loop!
+    attempts[1]!.cbs.onJoinAck({
+      type: "JOIN_ACK",
+      playerId: fallbackPlayerId,
+      accepted: false,
+      reason: "אסימון החיבור מחדש אינו תקף",
+    });
+
+    expect(attempts).toHaveLength(2);
+    const banner = root.querySelector<HTMLElement>("#home-error-banner")!;
+    expect(banner.hidden).toBe(false);
+    const errorText = banner.querySelector<HTMLElement>("#home-error-text")?.textContent ?? "";
+    expect(errorText).toBe(INVALID_REJOIN_REASON);
+    expect(errorText).not.toContain("אסימון");
+    expect(banner.querySelector("#home-error-recovery-actions")).not.toBeNull();
+
+    dispose();
   });
 });
 
