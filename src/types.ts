@@ -77,7 +77,6 @@ export interface GameSettings {
   customConstraintPool?: ConstraintId[];
   botDifficulty: BotDifficulty;
   hostPlays: boolean;
-  allowCustomDb: boolean;
   countdownSec: number;
 }
 
@@ -90,7 +89,6 @@ export const DEFAULT_GAME_SETTINGS: Readonly<GameSettings> = Object.freeze({
   customConstraintId: "none",
   botDifficulty: "medium",
   hostPlays: false,
-  allowCustomDb: true,
   countdownSec: 3,
 });
 
@@ -133,7 +131,7 @@ export type SubmissionStatus =
 
 export type RarityTier = "legendary" | "very_rare" | "rare" | "familiar" | "mainstream";
 
-export type LookupSource = "local_db" | "custom_db" | "data_gov_il" | "none";
+export type LookupSource = "local_db" | "data_gov_il" | "none";
 
 export interface NameLookupResult {
   found: boolean;
@@ -168,15 +166,7 @@ export interface RoundResult {
   source: LookupSource;
 }
 
-export interface RarestRecord {
-  name: string;
-  count: number;
-  playerId: string;
-  nickname: string;
-  round: number;
-}
-
-export interface MostCommonRecord {
+export interface NameHighlightRecord {
   name: string;
   count: number;
   playerId: string;
@@ -205,14 +195,6 @@ export interface PodiumEntry {
   rank: number;
 }
 
-export interface CsvUploadResult {
-  added: number;
-  skipped: number;
-  totalDbSize: number;
-  fileName: string;
-  error?: string;
-}
-
 export interface RoomState {
   code: string;
   phase: RoundPhase;
@@ -239,12 +221,11 @@ export interface RoomState {
   submittedPlayerIds: string[];
   /** Round number (1-indexed) -> sorted RoundResult[] */
   roundResults: Record<number, RoundResult[]>;
-  rarestOverall: RarestRecord | null;
-  mostCommonOverall: MostCommonRecord | null;
+  rarestOverall: NameHighlightRecord | null;
+  mostCommonOverall: NameHighlightRecord | null;
   mostConsistentPlayer: MostConsistentRecord | null;
   /** Total duplicate collisions across the game (fallback highlight if no blunder >= 5,000) */
   totalDuplicateCollisions: number;
-  customDbCount: number;
   /** Monotonic state revision for ordered sync & stale-packet rejection */
   version: number;
   /** Epoch ms of last mutation (used for 6-hour localStorage TTL cleanup) */
@@ -351,6 +332,11 @@ const VALID_PHASES: ReadonlySet<string> = new Set<RoundPhase>([
 
 const ROOM_CODE_REGEX = /^[A-Z0-9]{4,6}$/;
 const RECONNECT_TOKEN_REGEX = /^[A-Za-z0-9_-]{32,128}$/;
+const RESERVED_LOCAL_PLAYER_ID_REGEX = /^(?:host|bot)_/i;
+
+export function isReservedLocalPlayerId(playerId: string): boolean {
+  return RESERVED_LOCAL_PLAYER_ID_REGEX.test(playerId.trim());
+}
 
 export function isValidReconnectToken(value: unknown): value is string {
   return typeof value === "string" && RECONNECT_TOKEN_REGEX.test(value);
@@ -436,6 +422,10 @@ export function isValidRoomState(value: unknown): value is SanitizedRoomState {
   return true;
 }
 
+function isValidClientPlayerId(value: unknown): value is string {
+  return isNonEmptyString(value, 2, 64) && !isReservedLocalPlayerId(value);
+}
+
 /**
  * Validates an untrusted message sent from a player client to the host.
  */
@@ -444,27 +434,25 @@ export function isValidClientMessage(value: unknown): value is ClientToHostMessa
 
   switch (value["type"]) {
     case "JOIN":
-      return (
-        isNonEmptyString(value["playerId"], 2, 64) && isNonEmptyString(value["nickname"], 2, 24)
-      );
+      return isValidClientPlayerId(value["playerId"]) && isNonEmptyString(value["nickname"], 2, 24);
     case "REJOIN":
       return (
-        isNonEmptyString(value["playerId"], 2, 64) &&
+        isValidClientPlayerId(value["playerId"]) &&
         (value["nickname"] == null || isNonEmptyString(value["nickname"], 2, 24)) &&
         (value["reconnectToken"] == null || isValidReconnectToken(value["reconnectToken"]))
       );
     case "SUBMIT_GUESS":
       return (
-        isNonEmptyString(value["playerId"], 2, 64) &&
+        isValidClientPlayerId(value["playerId"]) &&
         isFiniteNumber(value["round"]) &&
         Number.isInteger(value["round"]) &&
         value["round"] >= 1 &&
         isNonEmptyString(value["guess"], 1, 60)
       );
     case "LEAVE":
-      return isNonEmptyString(value["playerId"], 2, 64);
+      return isValidClientPlayerId(value["playerId"]);
     case "PING":
-      return isNonEmptyString(value["playerId"], 2, 64) && isFiniteNumber(value["ts"]);
+      return isValidClientPlayerId(value["playerId"]) && isFiniteNumber(value["ts"]);
     default:
       return false;
   }

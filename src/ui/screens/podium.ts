@@ -11,8 +11,15 @@
 
 import { Crown, Gem, Home, RotateCcw, Share2, Sparkles, Target, Trophy, Users } from "lucide";
 import { computePodium, formatShareSummary, rankLeaderboard } from "@/engine";
-import type { AppRole, AudioCue, PodiumEntry, RoomState } from "@/types";
-import { copyToClipboard, el, formatNumber, icon, triggerConfetti } from "../dom";
+import type { AppRole, AudioCue, NameHighlightRecord, PodiumEntry, RoomState } from "@/types";
+import {
+  copyToClipboard,
+  el,
+  formatNumber,
+  icon,
+  isShareAbortError,
+  triggerConfetti,
+} from "../dom";
 
 export interface PodiumCallbacks {
   onPlayAgain: () => void;
@@ -21,27 +28,63 @@ export interface PodiumCallbacks {
   onPlayCue: (cue: AudioCue) => void;
 }
 
+export interface PodiumOptions {
+  soloMode?: boolean;
+}
+
 export interface PodiumView {
   element: HTMLElement;
 }
 
-function buildPodiumColumn(entry: PodiumEntry, slot: 1 | 2 | 3, isMe: boolean): HTMLElement {
+function buildNameHighlightBody(record: NameHighlightRecord, subtitle: string): HTMLElement {
+  return el(
+    "div",
+    { className: "space-y-0.5" },
+    el("div", {
+      className: "text-xl font-black text-white",
+      text: record.name,
+    }),
+    el("div", {
+      className: "text-xs text-slate-300",
+      text: subtitle,
+    }),
+  );
+}
+
+function buildPodiumColumn(
+  entry: PodiumEntry,
+  slot: 1 | 2 | 3,
+  isMe: boolean,
+  useCenterFirstOrder: boolean,
+): HTMLElement {
   const medal = entry.rank === 1 ? "🥇" : entry.rank === 2 ? "🥈" : "🥉";
-  // CRITICAL mobile-first order: 1st is ALWAYS order-1 on mobile, centered (sm:order-2) on desktop!
-  const slotClasses =
-    slot === 1
-      ? "order-1 sm:order-2 podium-first sm:min-h-[235px] sm:-mt-4"
+  const rankClasses =
+    entry.rank === 1
+      ? "podium-first sm:min-h-[235px] sm:-mt-4"
+      : entry.rank === 2
+        ? "podium-second sm:min-h-[195px]"
+        : "podium-third sm:min-h-[175px]";
+  // Apply desktop center-first ordering only for 3 entries with a sole rank-1 winner;
+  // otherwise keep natural rank order so tied co-winners sit side by side at equal height.
+  const orderClasses = useCenterFirstOrder
+    ? slot === 1
+      ? "order-1 sm:order-2"
       : slot === 2
-        ? "order-2 sm:order-1 podium-second sm:min-h-[195px]"
-        : "order-3 podium-third sm:min-h-[175px]";
+        ? "order-2 sm:order-1"
+        : "order-3"
+    : slot === 1
+      ? "order-1"
+      : slot === 2
+        ? "order-2"
+        : "order-3";
 
   return el(
     "article",
     {
-      className: `rounded-3xl p-5 flex flex-col items-center justify-end text-center gap-2 ${slotClasses} ${isMe ? "ring-2 ring-indigo-400/70" : ""}`,
+      className: `rounded-3xl p-5 flex flex-col items-center justify-end text-center gap-2 ${orderClasses} ${rankClasses} ${isMe ? "ring-2 ring-indigo-400/70" : ""}`,
       dataset: { podiumSlot: String(slot), podiumRank: String(entry.rank) },
     },
-    slot === 1 ? el("span", { className: "text-amber-300" }, icon(Crown, "w-7 h-7")) : null,
+    entry.rank === 1 ? el("span", { className: "text-amber-300" }, icon(Crown, "w-7 h-7")) : null,
     el("div", {
       className: "text-3xl leading-none",
       text: medal,
@@ -69,8 +112,10 @@ export function createPodiumScreen(
   localPlayerId: string | null,
   shareUrl: string,
   callbacks: PodiumCallbacks,
+  options: PodiumOptions = {},
 ): PodiumView {
   const isHost = role === "host";
+  const soloMode = Boolean(options.soloMode);
   const players = Object.values(room.players);
   const podiumEntries = computePodium(players);
   const fullStandings = rankLeaderboard(players);
@@ -97,16 +142,30 @@ export function createPodiumScreen(
     }),
   );
 
-  // Responsive 3-column podium
+  // Adaptive podium grid: centered 1-col, centered 2-col, or 3-col
+  const firstPlaceCount = podiumEntries.filter((entry) => entry.rank === 1).length;
+  const useCenterFirstOrder = podiumEntries.length === 3 && firstPlaceCount === 1;
+  const podiumGridClass =
+    podiumEntries.length <= 1
+      ? "grid grid-cols-1 max-w-sm mx-auto w-full gap-4 items-end pt-3"
+      : podiumEntries.length === 2
+        ? "grid grid-cols-1 sm:grid-cols-2 max-w-2xl mx-auto w-full gap-4 items-end pt-3"
+        : "grid grid-cols-1 sm:grid-cols-3 gap-4 items-end pt-3";
+
   const podiumGrid = el(
     "section",
     {
       id: "podium-grid",
-      className: "grid grid-cols-1 sm:grid-cols-3 gap-4 items-end pt-3",
+      className: podiumGridClass,
       attrs: { "aria-label": "שלושת המקומות הראשונים" },
     },
     ...podiumEntries.map((entry, idx) =>
-      buildPodiumColumn(entry, (idx + 1) as 1 | 2 | 3, entry.player.id === localPlayerId),
+      buildPodiumColumn(
+        entry,
+        (idx + 1) as 1 | 2 | 3,
+        entry.player.id === localPlayerId,
+        useCenterFirstOrder,
+      ),
     ),
   );
 
@@ -127,17 +186,9 @@ export function createPodiumScreen(
         el("span", { text: "השם הכי נדיר 💎" }),
       ),
       room.rarestOverall
-        ? el(
-            "div",
-            { className: "space-y-0.5" },
-            el("div", {
-              className: "text-xl font-black text-white",
-              text: room.rarestOverall.name,
-            }),
-            el("div", {
-              className: "text-xs text-slate-300",
-              text: `רק ${formatNumber(room.rarestOverall.count)} בישראל • ${room.rarestOverall.nickname}`,
-            }),
+        ? buildNameHighlightBody(
+            room.rarestOverall,
+            `רק ${formatNumber(room.rarestOverall.count)} בישראל • ${room.rarestOverall.nickname}`,
           )
         : el("div", {
             className: "text-sm text-slate-400",
@@ -147,7 +198,8 @@ export function createPodiumScreen(
   );
 
   // 2. Most Common Blunder (or Duplicate Telepathy fallback if none >= 5,000)
-  const hasBigBlunder = room.mostCommonOverall && room.mostCommonOverall.count >= 5000;
+  const hasBigBlunder = Boolean(room.mostCommonOverall && room.mostCommonOverall.count >= 5000);
+  const showDuplicateTelepathy = !hasBigBlunder && room.totalDuplicateCollisions > 0;
   highlightCards.push(
     el(
       "article",
@@ -159,55 +211,31 @@ export function createPodiumScreen(
         { className: "flex items-center gap-1.5 text-xs font-bold text-rose-300" },
         icon(Sparkles, "w-4 h-4"),
         el("span", {
-          text:
-            !hasBigBlunder && room.totalDuplicateCollisions > 0
-              ? "טלפתיה במשחק 💥"
-              : "השם הכי נפוץ 😅",
+          text: showDuplicateTelepathy ? "טלפתיה במשחק 💥" : "השם הכי נפוץ 😅",
         }),
       ),
-      hasBigBlunder && room.mostCommonOverall
+      showDuplicateTelepathy
         ? el(
             "div",
             { className: "space-y-0.5" },
             el("div", {
               className: "text-xl font-black text-white",
-              text: room.mostCommonOverall.name,
+              text: `${formatNumber(room.totalDuplicateCollisions)} התנגשויות`,
             }),
             el("div", {
               className: "text-xs text-slate-300",
-              text: `${formatNumber(room.mostCommonOverall.count)} בישראל • ${room.mostCommonOverall.nickname}`,
+              text: "בחרתם בדיוק את אותם שמות!",
             }),
           )
-        : room.totalDuplicateCollisions > 0
-          ? el(
-              "div",
-              { className: "space-y-0.5" },
-              el("div", {
-                className: "text-xl font-black text-white",
-                text: `${formatNumber(room.totalDuplicateCollisions)} התנגשויות`,
-              }),
-              el("div", {
-                className: "text-xs text-slate-300",
-                text: "בחרתם בדיוק את אותם שמות!",
-              }),
+        : room.mostCommonOverall
+          ? buildNameHighlightBody(
+              room.mostCommonOverall,
+              `${formatNumber(room.mostCommonOverall.count)} בישראל • ${room.mostCommonOverall.nickname}`,
             )
-          : room.mostCommonOverall
-            ? el(
-                "div",
-                { className: "space-y-0.5" },
-                el("div", {
-                  className: "text-xl font-black text-white",
-                  text: room.mostCommonOverall.name,
-                }),
-                el("div", {
-                  className: "text-xs text-slate-300",
-                  text: `${formatNumber(room.mostCommonOverall.count)} בישראל • ${room.mostCommonOverall.nickname}`,
-                }),
-              )
-            : el("div", {
-                className: "text-sm text-slate-400",
-                text: "משחק נקי מפדיחות!",
-              }),
+          : el("div", {
+              className: "text-sm text-slate-400",
+              text: "משחק נקי מפדיחות!",
+            }),
     ),
   );
 
@@ -308,7 +336,10 @@ export function createPodiumScreen(
                 text: summary,
               });
               return;
-            } catch {
+            } catch (err) {
+              if (isShareAbortError(err)) {
+                return;
+              }
               // Fall back to clipboard
             }
           }
@@ -334,7 +365,7 @@ export function createPodiumScreen(
           on: { click: () => callbacks.onPlayAgain() },
         },
         icon(RotateCcw, "w-5 h-5"),
-        el("span", { text: "משחק חדש באותו חדר" }),
+        el("span", { text: soloMode ? "משחק חדש" : "משחק חדש באותו חדר" }),
       )
     : el(
         "div",

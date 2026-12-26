@@ -10,7 +10,6 @@ import {
   type BroadcastEnvelope,
   createDefaultBroadcastChannel,
   createDefaultFetch,
-  createDefaultPeer,
   DEFAULT_RELAY_POLL_INTERVAL_MS,
   type FetchLike,
   type PeerFactory,
@@ -26,7 +25,7 @@ export interface BaseTransportOptions {
 }
 
 export interface ResolvedTransportOptions {
-  peerFactory: PeerFactory;
+  peerFactory?: PeerFactory;
   broadcastChannelFactory: BroadcastChannelFactory;
   relayFetch: FetchLike | null;
   relayEndpoint: string;
@@ -37,7 +36,7 @@ export function resolveTransportOptions(
   options: BaseTransportOptions = {},
 ): ResolvedTransportOptions {
   return {
-    peerFactory: options.peerFactory ?? createDefaultPeer,
+    peerFactory: options.peerFactory,
     broadcastChannelFactory: options.broadcastChannelFactory ?? createDefaultBroadcastChannel,
     relayFetch: options.relayFetch !== undefined ? options.relayFetch : createDefaultFetch(),
     relayEndpoint: options.relayEndpoint ?? RELAY_API_ENDPOINT,
