@@ -11,7 +11,7 @@
 
 import { ArrowRight, HelpCircle, QrCode, Volume2, VolumeX } from "lucide";
 import { createSoundController } from "@/audio";
-import { getLoadedNamesDb, loadNamesDb, NAMES_DB_COUNT } from "@/data/namesMeta";
+import { getLoadedNamesDb, NAMES_DB_COUNT } from "@/data/namesMeta";
 import {
   areAllActiveSubmitted,
   computeBotDelayMs,
@@ -21,6 +21,7 @@ import {
   createRoomState,
   disambiguateNickname,
   generateRoomCode,
+  loadDefaultNameDatabase,
   type NameDatabase,
   normalizeHebrewName,
   pickBotGuess,
@@ -160,35 +161,35 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   root.replaceChildren();
 
   let db: NameDatabase | null = null;
-  let dbPromise: Promise<NameDatabase> | null = null;
+  let dbLoadPromise: Promise<NameDatabase> | null = null;
   const getSyncDb = (): NameDatabase | null => {
     if (db) {
       return db;
     }
     const loadedRaw = getLoadedNamesDb();
     if (loadedRaw) {
-      db = createNameDatabase(loadedRaw);
+      db = createNameDatabase(loadedRaw, { preNormalized: true });
       return db;
     }
     return null;
   };
-  const ensureDb = async (): Promise<NameDatabase> => {
+  const ensureHostDb = (): Promise<NameDatabase> => {
     const syncDb = getSyncDb();
     if (syncDb) {
-      return syncDb;
+      return Promise.resolve(syncDb);
     }
-    if (!dbPromise) {
-      dbPromise = loadNamesDb()
-        .then((rawDb) => {
-          db = createNameDatabase(rawDb);
-          return db;
+    if (!dbLoadPromise) {
+      dbLoadPromise = loadDefaultNameDatabase()
+        .then((loaded) => {
+          db = loaded;
+          return loaded;
         })
         .catch((err) => {
-          dbPromise = null;
+          dbLoadPromise = null;
           throw err;
         });
     }
-    return dbPromise;
+    return dbLoadPromise;
   };
   const sound = createSoundController();
 
@@ -734,7 +735,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     broadcastHostRoom();
     syncScreenView();
     startSyncedPhaseTimer("countdown", countdownMs, countdownMs, token);
-    void ensureDb().catch(() => {
+    void ensureHostDb().catch(() => {
       // Retry lazily on bot selection or round scoring if preload fails
     });
   };
@@ -814,7 +815,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     if (bots.length === 0) return;
     const effectiveDurationSec = overrideDurationSec ?? room.settings.roundDurationSec;
 
-    const scheduleWithDb = (database: NameDatabase): void => {
+    const scheduleWithDb = (activeDb: NameDatabase): void => {
       if (
         disposed ||
         !room ||
@@ -837,7 +838,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         const guess = pickBotGuess(
           room.constraint,
           bot.botDifficulty ?? room.settings.botDifficulty,
-          database,
+          activeDb,
           alreadyPicked,
         );
         alreadyPicked.add(normalizeHebrewName(guess));
@@ -860,7 +861,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         }
       });
 
-      if (!room.isPaused && areAllActiveHumansSubmitted(room)) {
+      if (room && !room.isPaused && areAllActiveHumansSubmitted(room)) {
         fastForwardPendingBots();
       }
     };
@@ -871,12 +872,14 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       return;
     }
 
-    void ensureDb()
+    void ensureHostDb()
       .then((loadedDb) => {
         scheduleWithDb(loadedDb);
       })
       .catch(() => {
-        // Ignore if database chunk failed to load; round scoring will retry
+        if (!disposed && room && role === "host" && room.code === roomCode) {
+          showToast("שגיאה בטעינת מאגר השמות — נסו שוב");
+        }
       });
   };
 
@@ -932,11 +935,11 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   };
 
   const flushPendingBotGuesses = (
-    database?: NameDatabase | null,
-    allowFinalizing = false,
+    activeDb?: NameDatabase | null,
+    allowDuringFinalizing = false,
   ): void => {
     if (!room || role !== "host") return;
-    if (!allowFinalizing && (room.phase !== "input" || room.isFinalizingRound)) return;
+    if (!allowDuringFinalizing && (room.phase !== "input" || room.isFinalizingRound)) return;
 
     const targetRound = room.round;
     const roundSubs = room.submissions[targetRound] ?? {};
@@ -945,7 +948,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     );
     if (activePendingBots.length === 0) return;
 
-    const resolvedDb = database ?? getSyncDb();
+    const resolvedDb = activeDb ?? getSyncDb();
     const alreadyPicked = new Set<string>(Object.values(roundSubs).map((s) => s.normalizedName));
     const now = Date.now();
 
@@ -963,7 +966,8 @@ export function mountNamesisApp(root: HTMLElement): () => void {
               resolvedDb,
               alreadyPicked,
             )
-          : "");
+          : undefined);
+      if (!guess) continue;
       const trimmed = String(guess || "")
         .trim()
         .slice(0, 60);
@@ -1223,7 +1227,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
 
     let results: RoundResult[] = [];
     try {
-      const database = await ensureDb();
+      const activeDb = await ensureHostDb();
       if (
         disposed ||
         !room ||
@@ -1235,11 +1239,14 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         return;
       }
       if (options?.flushPendingBots) {
-        flushPendingBotGuesses(database, true);
+        flushPendingBotGuesses(activeDb, true);
       }
       const submissions = room.submissions[targetRound] ?? {};
-      results = await scoreRound(activePlayers, submissions, room.constraint, database);
+      results = await scoreRound(activePlayers, submissions, room.constraint, activeDb);
     } catch {
+      if (!disposed && room && role === "host" && room.code === roomCode && !db) {
+        showToast("שגיאה בטעינת מאגר השמות — נסו שוב");
+      }
       results = [];
     }
 
@@ -1534,6 +1541,13 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     sound.unlock();
     teardownTransports();
 
+    // Begin loading the full 19,734-name dataset in the background for host scoring & bots
+    void ensureHostDb().catch(() => {
+      if (!disposed && screen === "room" && role === "host") {
+        showToast("שגיאה בטעינת מאגר השמות — נסו שוב");
+      }
+    });
+
     const code = generateRoomCode();
     const newRoom = createRoomState(code, {
       hostPlays: options.soloMode,
@@ -1577,6 +1591,13 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   const resumeHostSession = (saved: SavedHostSession): void => {
     sound.unlock();
     teardownTransports();
+
+    // Begin loading the full 19,734-name dataset in the background for host scoring & bots
+    void ensureHostDb().catch(() => {
+      if (!disposed && screen === "room" && role === "host") {
+        showToast("שגיאה בטעינת מאגר השמות — נסו שוב");
+      }
+    });
 
     const restoredRoom = JSON.parse(JSON.stringify(saved.room)) as RoomState;
     for (const player of Object.values(restoredRoom.players)) {

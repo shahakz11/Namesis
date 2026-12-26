@@ -161,8 +161,14 @@ export default defineConfig({
           if (id.includes("node_modules/peerjs")) {
             return "peerjs";
           }
-          if (id.includes("node_modules/qrcode") || id.includes("node_modules/canvas-confetti")) {
-            return "party-fx";
+          if (id.includes("node_modules/qrcode")) {
+            return "qrcode";
+          }
+          if (id.includes("node_modules/canvas-confetti")) {
+            return "canvas-confetti";
+          }
+          if (id.includes("commonjsHelpers")) {
+            return "cjs-helpers";
           }
           return undefined;
         },

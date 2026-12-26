@@ -210,15 +210,28 @@ interface IndexedEntry {
   source: LookupSource;
 }
 
+export interface CreateNameDatabaseOptions {
+  /**
+   * Internal optimization when `baseDb` keys are pre-audited canonical Hebrew names
+   * with positive integer counts (e.g. bundled `namesDbData.json`).
+   */
+  preNormalized?: boolean;
+}
+
 /**
- * Creates a NameDatabase backed by `baseDb` (defaults to the loaded bundled CBS dataset),
- * supporting live `data.gov.il` fallback with session caching.
+ * Creates a NameDatabase backed by `baseDb` (defaults to the loaded bundled CBS dataset
+ * when available, otherwise `{}`), supporting live `data.gov.il` fallback with session caching.
  */
-export function createNameDatabase(baseDb?: Readonly<Record<string, number>>): NameDatabase {
+export function createNameDatabase(
+  baseDb?: Readonly<Record<string, number>>,
+  options?: CreateNameDatabaseOptions,
+): NameDatabase {
   const loadedBundledDb = getLoadedNamesDb();
   const effectiveBase = baseDb ?? loadedBundledDb ?? {};
-  const isBundledBase = loadedBundledDb !== null && effectiveBase === loadedBundledDb;
-  const baseEntries = isBundledBase ? null : new Map<string, IndexedEntry>();
+  const isPreNormalizedBase =
+    Boolean(options?.preNormalized) ||
+    (loadedBundledDb !== null && effectiveBase === loadedBundledDb);
+  const baseEntries = isPreNormalizedBase ? null : new Map<string, IndexedEntry>();
   const remoteEntries = new Map<string, IndexedEntry>();
   const remoteMissCache = new Set<string>();
 
@@ -248,14 +261,14 @@ export function createNameDatabase(baseDb?: Readonly<Record<string, number>>): N
     };
 
     // Precedence: local_db -> data_gov_il (session)
-    if (isBundledBase && loadedBundledDb) {
-      // Bundled NAMES_DB is frozen with pre-audited canonical keys and positive integer counts.
-      const bundledKeys = Object.keys(loadedBundledDb);
+    if (isPreNormalizedBase) {
+      // Pre-audited bundled dataset with canonical keys and positive integer counts.
+      const bundledKeys = Object.keys(effectiveBase);
       for (let i = 0; i < bundledKeys.length; i += 1) {
         const key = bundledKeys[i]!;
         exactIndex.set(key, {
           canonical: key,
-          count: loadedBundledDb[key]!,
+          count: effectiveBase[key]!,
           source: "local_db",
         });
       }
@@ -487,10 +500,46 @@ export function createNameDatabase(baseDb?: Readonly<Record<string, number>>): N
   };
 }
 
+type DefaultNamesDbLoader = () => Promise<Readonly<Record<string, number>>>;
+
+let defaultDbPromise: Promise<NameDatabase> | null = null;
+let customDefaultDbLoader: DefaultNamesDbLoader | null = null;
+
 /**
- * Lazily loads the bundled CBS names dataset and creates a NameDatabase instance.
+ * Lazily loads the bundled 19,734-name CBS dataset via dynamic `import()` and caches
+ * the resulting `NameDatabase` instance across host sessions.
+ *
+ * If loading fails (e.g., transient network chunk error), the cached promise is cleared
+ * so a subsequent call can retry cleanly.
+ */
+export function loadDefaultNameDatabase(): Promise<NameDatabase> {
+  if (!defaultDbPromise) {
+    const loader = customDefaultDbLoader ?? loadNamesDb;
+    defaultDbPromise = loader()
+      .then((raw) => createNameDatabase(raw, { preNormalized: true }))
+      .catch((err) => {
+        defaultDbPromise = null;
+        throw err;
+      });
+  }
+  return defaultDbPromise;
+}
+
+/**
+ * Lazily loads the bundled CBS names dataset and creates a fresh NameDatabase instance.
  */
 export async function loadNameDatabase(): Promise<NameDatabase> {
   const baseDb = await loadNamesDb();
-  return createNameDatabase(baseDb);
+  return createNameDatabase(baseDb, { preNormalized: true });
+}
+
+/**
+ * Test-only helper to reset the cached default `NameDatabase` loader and optionally
+ * inject a custom loader to test retry recovery after failure.
+ */
+export function __resetDefaultNameDatabaseForTests(loader?: DefaultNamesDbLoader | null): void {
+  defaultDbPromise = null;
+  if (loader !== undefined) {
+    customDefaultDbLoader = loader;
+  }
 }
