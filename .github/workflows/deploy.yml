@@ -75,20 +75,9 @@ jobs:
           print(f"Verified static build output in {dist}/ and {len(function_files)} Netlify Function(s)")
           PY
 
-  ci:
-    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
-    uses: ./.github/workflows/ci.yml
-
-  lint:
-    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
-    uses: ./.github/workflows/lint.yml
-
   deploy-production:
     name: Deploy Production (Netlify)
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
-    needs:
-      - ci
-      - lint
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -121,8 +110,11 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Build production bundle
-        run: npm run build
+      - name: Run Biome check
+        run: npm run check
+
+      - name: Test, typecheck, and build production bundle
+        run: npm run build:deploy
 
       - name: Deploy to Netlify production
         env:
