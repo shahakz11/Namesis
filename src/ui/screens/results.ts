@@ -179,10 +179,9 @@ export function createResultsScreen(
     }
   }
 
-  // Softly preload only the active rank-1 winner's shard when a winner exists
-  const activeWinnerName = winnerCandidates[0]?.name;
-  if (activeWinnerName) {
-    preloadNameInsights(activeWinnerName);
+  // Softly preload shards for all unique rank-1 winning names so tied-winner switches resolve from cache
+  for (const candidate of winnerCandidates) {
+    preloadNameInsights(candidate.name);
   }
 
   const winnerInsights =
