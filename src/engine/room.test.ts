@@ -49,7 +49,27 @@ describe("room", () => {
     expect(room.settings.constraintMode).toBe("classic");
     expect(room.isPaused).toBe(false);
     expect(room.roundTotalDurationMs).toBe(30_000);
+    expect(room.roundConstraints).toEqual({});
     expect(isValidRoomState(room)).toBe(true);
+  });
+
+  it("validates optional roundConstraints map in isValidRoomState", () => {
+    const valid = createRoomState("K7P2M");
+    expect(isValidRoomState({ ...valid, roundConstraints: undefined })).toBe(true);
+    expect(
+      isValidRoomState({
+        ...valid,
+        roundConstraints: { 1: "none", 2: "starts_alef", 3: "no_repeated_letters" },
+      }),
+    ).toBe(true);
+
+    expect(isValidRoomState({ ...valid, roundConstraints: ["none"] })).toBe(false);
+    expect(isValidRoomState({ ...valid, roundConstraints: "none" })).toBe(false);
+    expect(isValidRoomState({ ...valid, roundConstraints: { 0: "none" } })).toBe(false);
+    expect(isValidRoomState({ ...valid, roundConstraints: { "-1": "none" } })).toBe(false);
+    expect(isValidRoomState({ ...valid, roundConstraints: { abc: "none" } })).toBe(false);
+    expect(isValidRoomState({ ...valid, roundConstraints: { 1: "" } })).toBe(false);
+    expect(isValidRoomState({ ...valid, roundConstraints: { 1: 42 } })).toBe(false);
   });
 
   it("validates isPaused and roundTotalDurationMs in isValidRoomState", () => {
@@ -117,8 +137,8 @@ describe("room", () => {
       }
     });
 
-    it("exposes full submissions during reveal, results, and podium phases", () => {
-      for (const phase of ["reveal", "results", "podium"] as const) {
+    it("exposes current-round submissions during reveal and results, and omits raw submissions on podium", () => {
+      for (const phase of ["reveal", "results"] as const) {
         const room = createRoomState("K7P2M");
         room.phase = phase;
         room.round = 1;
@@ -130,9 +150,20 @@ describe("room", () => {
         const sanitized = sanitizeRoomForPeer(room, "p1");
         expect(Object.keys(sanitized.submissions[1]!)).toEqual(["p1", "p2"]);
       }
+
+      const podiumRoom = createRoomState("K7P2M");
+      podiumRoom.phase = "podium";
+      podiumRoom.round = 1;
+      podiumRoom.submissions[1] = {
+        p1: { playerId: "p1", rawName: "דוד", normalizedName: "דוד", submittedAt: 10 },
+        p2: { playerId: "p2", rawName: "תמר", normalizedName: "תמר", submittedAt: 20 },
+      };
+      const podiumSanitized = sanitizeRoomForPeer(podiumRoom, "p1");
+      expect(podiumSanitized.submissions).toEqual({});
+      expect(Object.keys(podiumRoom.submissions[1]!)).toEqual(["p1", "p2"]);
     });
 
-    it("prunes prior rounds from submissions and roundResults while preserving host history", () => {
+    it("prunes prior rounds during active phases and syncs full roundResults and roundConstraints on podium", () => {
       const room = createRoomState("K7P2M");
       room.round = 3;
       room.submissions[1] = {
@@ -144,6 +175,11 @@ describe("room", () => {
       room.submissions[3] = {
         p1: { playerId: "p1", rawName: "אחיתופל", normalizedName: "אחיתופל", submittedAt: 30 },
         p2: { playerId: "p2", rawName: "עתליה", normalizedName: "עתליה", submittedAt: 40 },
+      };
+      room.roundConstraints = {
+        1: "none",
+        2: "starts_alef",
+        3: "no_repeated_letters",
       };
       const sampleResult = (round: number) => [
         {
@@ -172,6 +208,7 @@ describe("room", () => {
       expect(Object.keys(secretSanitized.submissions)).toEqual(["3"]);
       expect(Object.keys(secretSanitized.submissions[3] ?? {})).toEqual(["p1"]);
       expect(Object.keys(secretSanitized.roundResults)).toEqual(["3"]);
+      expect(secretSanitized.roundConstraints).toEqual({ 3: "no_repeated_letters" });
 
       // Public phase: only active round submissions and roundResults, no prior rounds
       room.phase = "results";
@@ -179,6 +216,19 @@ describe("room", () => {
       expect(Object.keys(publicSanitized.submissions)).toEqual(["3"]);
       expect(Object.keys(publicSanitized.submissions[3] ?? {})).toEqual(["p1", "p2"]);
       expect(Object.keys(publicSanitized.roundResults)).toEqual(["3"]);
+      expect(publicSanitized.roundConstraints).toEqual({ 3: "no_repeated_letters" });
+
+      // Podium phase: full roundResults & roundConstraints for all rounds, no raw submissions
+      room.phase = "podium";
+      const podiumSanitized = sanitizeRoomForPeer(room, "p1");
+      expect(podiumSanitized.submissions).toEqual({});
+      expect(Object.keys(podiumSanitized.roundResults)).toEqual(["1", "2", "3"]);
+      expect(podiumSanitized.roundConstraints).toEqual({
+        1: "none",
+        2: "starts_alef",
+        3: "no_repeated_letters",
+      });
+      expect(isValidRoomState(podiumSanitized)).toBe(true);
 
       // Host authoritative state retains full history across all rounds
       expect(Object.keys(room.submissions)).toEqual(["1", "2", "3"]);
