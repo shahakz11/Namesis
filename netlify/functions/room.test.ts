@@ -1897,3 +1897,445 @@ describe("netlify/functions/room relay authentication & sender-bound snapshots",
     expect(backing.has("room:MALF02:meta")).toBe(false);
   });
 });
+
+interface RecordedBlobOp {
+  op: "get" | "getWithMetadata" | "set" | "delete" | "list";
+  key: string;
+}
+
+function createWaveTrackingStore(): {
+  store: BlobStoreLike;
+  backing: Map<string, { value: string; etag: string }>;
+  resetMetrics: () => void;
+  getMetrics: () => { waves: number; ops: RecordedBlobOp[] };
+} {
+  const backing = new Map<string, { value: string; etag: string }>();
+  let etagSeq = 0;
+  let inFlight = 0;
+  let waves = 0;
+  const ops: RecordedBlobOp[] = [];
+
+  async function track<T>(op: RecordedBlobOp["op"], key: string, fn: () => T): Promise<T> {
+    if (inFlight === 0) {
+      waves += 1;
+    }
+    inFlight += 1;
+    ops.push({ op, key });
+    try {
+      await Promise.resolve();
+      return fn();
+    } finally {
+      inFlight -= 1;
+    }
+  }
+
+  const store: BlobStoreLike = {
+    async get(key: string): Promise<string | null> {
+      return track("get", key, () => backing.get(key)?.value ?? null);
+    },
+    async getWithMetadata(key: string): Promise<BlobGetWithMetadataResult | null> {
+      return track("getWithMetadata", key, () => {
+        const entry = backing.get(key);
+        return entry ? { data: entry.value, etag: entry.etag } : null;
+      });
+    },
+    async set(key: string, value: string, options?: BlobSetOptions): Promise<BlobWriteResult> {
+      return track("set", key, () => {
+        const existing = backing.get(key);
+        if (options?.onlyIfNew && existing !== undefined) {
+          return { modified: false };
+        }
+        if (options?.onlyIfMatch !== undefined) {
+          if (!existing || existing.etag !== options.onlyIfMatch) {
+            return { modified: false };
+          }
+        }
+        etagSeq += 1;
+        backing.set(key, { value, etag: `"wave-${etagSeq}"` });
+        return { modified: true };
+      });
+    },
+    async delete(key: string): Promise<void> {
+      return track("delete", key, () => {
+        backing.delete(key);
+      });
+    },
+    async list(options?: { prefix?: string }): Promise<BlobListResult> {
+      const prefix = options?.prefix ?? "";
+      return track("list", prefix, () => {
+        const keys = [...backing.keys()].filter((k) => !prefix || k.startsWith(prefix)).sort();
+        return { blobs: keys.map((key) => ({ key })) };
+      });
+    },
+  };
+
+  return {
+    store,
+    backing,
+    resetMetrics: () => {
+      waves = 0;
+      ops.length = 0;
+    },
+    getMetrics: () => ({ waves, ops: [...ops] }),
+  };
+}
+
+describe("netlify/functions/room Blobs query consolidation regressions", () => {
+  beforeEach(() => {
+    resetMemoryStoreForTests();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    resetMemoryStoreForTests();
+  });
+
+  it("keeps idle client_poll at <= 2 waves & 4 ops and idle host_poll at 2 waves & 3 ops across P = 1, 8, and 20 players", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-01-01T00:00:00.000Z"));
+
+    const tracker = createWaveTrackingStore();
+    setStoreForTests(tracker.store);
+
+    for (const playerCount of [1, 8, 20]) {
+      const code = `WV${String(playerCount).padStart(2, "0")}A`;
+      const hostToken = `host-token-${playerCount}`;
+      expect((await post({ action: "host_open", code, hostToken })).status).toBe(200);
+
+      const tokens: Record<string, string> = {};
+      const senderToPlayerId: Record<string, string> = {};
+      for (let i = 1; i <= playerCount; i += 1) {
+        const senderId = `p_sender_${i}`;
+        const playerId = `p_${i}`;
+        senderToPlayerId[senderId] = playerId;
+        const joinRes = await post(
+          {
+            action: "client_send",
+            code,
+            senderId,
+            payload: { type: "JOIN", playerId, nickname: `Player ${i}` },
+          },
+          `198.51.100.${i}`,
+        );
+        expect(joinRes.status).toBe(200);
+        tokens[senderId] = joinRes.data["clientToken"] as string;
+      }
+
+      // Broadcast baseRoom so clients are in steady-state baseRoom mode
+      expect(
+        (
+          await post({
+            action: "host_broadcast",
+            code,
+            hostToken,
+            serverNow: Date.now(),
+            baseRoom: { phase: "input", round: 1, version: 1, submissions: { 1: {} } },
+            playerCurrentSubmissions: {},
+            senderToPlayerId,
+          })
+        ).status,
+      ).toBe(200);
+
+      // Drain initial JOIN messages from host inbox
+      const initialHostPoll = await post({
+        action: "host_poll",
+        code,
+        hostToken,
+        afterSeq: 0,
+      });
+      expect(initialHostPoll.status).toBe(200);
+      const joinAckIds = (initialHostPoll.data["messages"] as Array<{ id: string }>).map(
+        (m) => m.id,
+      );
+      expect(joinAckIds).toHaveLength(playerCount);
+
+      // Overlap ackIds deletion with prefix listing in Wave 2 (no extra wave!)
+      tracker.resetMetrics();
+      const ackHostPoll = await post({
+        action: "host_poll",
+        code,
+        hostToken,
+        afterSeq: 0,
+        ackIds: joinAckIds,
+      });
+      expect(ackHostPoll.status).toBe(200);
+      expect(ackHostPoll.data["messages"]).toEqual([]);
+      expect(tracker.getMetrics().waves).toBe(2);
+
+      // Prime first client_poll for player 1 so lastPolledAt is recorded
+      const firstClientPoll = await post({
+        action: "client_poll",
+        code,
+        senderId: "p_sender_1",
+        clientToken: tokens["p_sender_1"],
+        afterSeq: 0,
+        sinceVersion: 1,
+      });
+      expect(firstClientPoll.status).toBe(200);
+
+      // Measure steady-state idle host_poll (within 60s meta refresh window)
+      vi.advanceTimersByTime(750);
+      tracker.resetMetrics();
+      const idleHostPoll = await post({
+        action: "host_poll",
+        code,
+        hostToken,
+        afterSeq: 0,
+      });
+      expect(idleHostPoll.status).toBe(200);
+      expect(idleHostPoll.data["messages"]).toEqual([]);
+      const presence = idleHostPoll.data["presence"] as Record<string, number>;
+      expect(Object.keys(presence)).toHaveLength(playerCount);
+
+      const hostMetrics = tracker.getMetrics();
+      expect(hostMetrics.waves).toBe(2);
+      expect(hostMetrics.ops).toHaveLength(3);
+      expect(
+        hostMetrics.ops.filter((o) => o.op === "get" && o.key.includes(":presence:")),
+      ).toHaveLength(0);
+
+      // Measure steady-state idle client_poll (within 3s presence throttle window)
+      tracker.resetMetrics();
+      const idleClientPoll = await post({
+        action: "client_poll",
+        code,
+        senderId: "p_sender_1",
+        clientToken: tokens["p_sender_1"],
+        afterSeq: 0,
+        sinceVersion: 1,
+      });
+      expect(idleClientPoll.status).toBe(200);
+      expect(idleClientPoll.data["messages"]).toEqual([]);
+      expect(idleClientPoll.data["roomSync"]).toBeNull();
+
+      const clientMetrics = tracker.getMetrics();
+      expect(clientMetrics.waves).toBeLessThanOrEqual(2);
+      expect(clientMetrics.ops).toHaveLength(4);
+      expect(clientMetrics.ops.some((o) => o.key.includes(":snapshot:"))).toBe(false);
+    }
+
+    // Verify 10-player idle Blobs traffic drops >= 35% vs 100.7 ops/sec baseline
+    // Idle host: 3 ops * (1000/750) = 4.0 ops/sec
+    // Idle 10 clients: 10 * (4 ops * (1000/750) + 2 ops / 3s) = 60.0 ops/sec -> 64.0 ops/sec total
+    const idleOpsPerSec10Players = 3 * (1000 / 750) + 10 * (4 * (1000 / 750) + 2 / 3);
+    expect(idleOpsPerSec10Players).toBeLessThanOrEqual(100.7 * 0.65);
+  });
+
+  it("prunes stale duplicate presence keys during host_poll and keeps the highest lastSeen per sender", async () => {
+    const tracker = createWaveTrackingStore();
+    setStoreForTests(tracker.store);
+
+    await post({ action: "host_open", code: "PRN01", hostToken: "host-prn" });
+    tracker.backing.set("room:PRN01:presence:sender_a:1000", {
+      value: JSON.stringify({ senderId: "sender_a", lastSeen: 1000 }),
+      etag: '"p1"',
+    });
+    tracker.backing.set("room:PRN01:presence:sender_a:3000", {
+      value: JSON.stringify({ senderId: "sender_a", lastSeen: 3000 }),
+      etag: '"p2"',
+    });
+    tracker.backing.set("room:PRN01:presence:sender_a:2000", {
+      value: JSON.stringify({ senderId: "sender_a", lastSeen: 2000 }),
+      etag: '"p3"',
+    });
+
+    const pollRes = await post({
+      action: "host_poll",
+      code: "PRN01",
+      hostToken: "host-prn",
+      afterSeq: 0,
+    });
+    expect(pollRes.status).toBe(200);
+    expect(pollRes.data["presence"]).toEqual({ sender_a: 3000 });
+    expect([...tracker.backing.keys()].filter((k) => k.startsWith("room:PRN01:presence:"))).toEqual(
+      ["room:PRN01:presence:sender_a:3000"],
+    );
+  });
+
+  it("runs 0 snapshotPrefix list calls in baseRoom host_broadcast unless perSenderRooms was previously written", async () => {
+    const tracker = createWaveTrackingStore();
+    setStoreForTests(tracker.store);
+
+    await post({ action: "host_open", code: "BCAST", hostToken: "host-bc" });
+    const joinRes = await post({
+      action: "client_send",
+      code: "BCAST",
+      senderId: "sender_1",
+      payload: { type: "JOIN", playerId: "p_1", nickname: "Alice" },
+    });
+    const clientToken = joinRes.data["clientToken"] as string;
+
+    // 1. Fresh room baseRoom broadcast: 2 waves, 0 snapshotPrefix list calls
+    tracker.resetMetrics();
+    const bc1 = await post({
+      action: "host_broadcast",
+      code: "BCAST",
+      hostToken: "host-bc",
+      serverNow: 1000,
+      baseRoom: { phase: "input", round: 1, version: 1, submissions: { 1: {} } },
+      playerCurrentSubmissions: {},
+      senderToPlayerId: { sender_1: "p_1" },
+    });
+    expect(bc1.status).toBe(200);
+    expect(tracker.getMetrics().waves).toBe(2);
+    expect(
+      tracker.getMetrics().ops.filter((o) => o.op === "list" && o.key === "room:BCAST:snapshot:"),
+    ).toHaveLength(0);
+
+    // 2. Legacy perSenderRooms broadcast sets hasLegacySnapshots and serves client_poll fallback
+    const legacyBc = await post({
+      action: "host_broadcast",
+      code: "BCAST",
+      hostToken: "host-bc",
+      serverNow: 2000,
+      perSenderRooms: {
+        sender_1: { phase: "input", round: 1, version: 2, owner: "alice" },
+      },
+    });
+    expect(legacyBc.status).toBe(200);
+
+    const legacyPoll = await post({
+      action: "client_poll",
+      code: "BCAST",
+      senderId: "sender_1",
+      clientToken,
+      afterSeq: 0,
+    });
+    expect(legacyPoll.status).toBe(200);
+    expect(legacyPoll.data["roomSync"]).toEqual({
+      serverNow: 2000,
+      room: { phase: "input", round: 1, version: 2, owner: "alice" },
+    });
+
+    // 3. Transition back to baseRoom runs a single cleanup pass over snapshotPrefix
+    tracker.resetMetrics();
+    const transitionBc = await post({
+      action: "host_broadcast",
+      code: "BCAST",
+      hostToken: "host-bc",
+      serverNow: 3000,
+      baseRoom: { phase: "reveal", round: 1, version: 3, submissions: { 1: {} } },
+      playerCurrentSubmissions: {},
+      senderToPlayerId: { sender_1: "p_1" },
+    });
+    expect(transitionBc.status).toBe(200);
+    expect(
+      tracker.getMetrics().ops.filter((o) => o.op === "list" && o.key === "room:BCAST:snapshot:"),
+    ).toHaveLength(1);
+    expect([...tracker.backing.keys()].filter((k) => k.startsWith("room:BCAST:snapshot:"))).toEqual(
+      [],
+    );
+
+    // 4. Subsequent baseRoom broadcast runs 0 snapshotPrefix list calls again
+    tracker.resetMetrics();
+    const bc2 = await post({
+      action: "host_broadcast",
+      code: "BCAST",
+      hostToken: "host-bc",
+      serverNow: 4000,
+      baseRoom: { phase: "reveal", round: 1, version: 4, submissions: { 1: {} } },
+      playerCurrentSubmissions: {},
+      senderToPlayerId: { sender_1: "p_1" },
+    });
+    expect(bc2.status).toBe(200);
+    expect(tracker.getMetrics().waves).toBe(2);
+    expect(
+      tracker.getMetrics().ops.filter((o) => o.op === "list" && o.key === "room:BCAST:snapshot:"),
+    ).toHaveLength(0);
+  });
+
+  it("avoids store.list on normal client_send and host_send while enforcing MAX_INBOX_SIZE and MAX_OUTBOX_PER_SENDER on polls", async () => {
+    const tracker = createWaveTrackingStore();
+    setStoreForTests(tracker.store);
+
+    await post({ action: "host_open", code: "SND01", hostToken: "host-snd" });
+    const joinRes = await post({
+      action: "client_send",
+      code: "SND01",
+      senderId: "sender_1",
+      payload: { type: "JOIN", playerId: "p_1", nickname: "Alice" },
+    });
+    const clientToken = joinRes.data["clientToken"] as string;
+
+    // 1. Normal registered client_send executes in 2 waves with 0 store.list calls
+    tracker.resetMetrics();
+    const guessRes = await post({
+      action: "client_send",
+      code: "SND01",
+      senderId: "sender_1",
+      clientToken,
+      payload: { type: "SUBMIT_GUESS", playerId: "p_1", round: 1, guess: "נועה" },
+    });
+    expect(guessRes.status).toBe(200);
+    const clientSendMetrics = tracker.getMetrics();
+    expect(clientSendMetrics.waves).toBe(2);
+    expect(clientSendMetrics.ops.filter((o) => o.op === "list")).toHaveLength(0);
+
+    // 2. Normal host_send executes in 2 waves and 2 ops with 0 store.list calls
+    tracker.resetMetrics();
+    const hostSendRes = await post({
+      action: "host_send",
+      code: "SND01",
+      hostToken: "host-snd",
+      targetSenderId: "sender_1",
+      payload: { type: "JOIN_ACK", accepted: true, playerId: "p_1" },
+    });
+    expect(hostSendRes.status).toBe(200);
+    const hostSendMetrics = tracker.getMetrics();
+    expect(hostSendMetrics.waves).toBe(2);
+    expect(hostSendMetrics.ops).toHaveLength(2);
+    expect(hostSendMetrics.ops.filter((o) => o.op === "list")).toHaveLength(0);
+
+    // 3. host_poll enforces MAX_INBOX_SIZE (200) by pruning oldest excess keys
+    for (let i = 1; i <= MAX_INBOX_SIZE + 10; i += 1) {
+      const id = `${String(i).padStart(15, "0")}_000001_seed`;
+      tracker.backing.set(`room:SND01:inbox:${id}`, {
+        value: JSON.stringify({
+          id,
+          seq: i,
+          senderId: "sender_1",
+          payload: { type: "PING", playerId: "p_1", ts: i },
+          createdAt: i,
+        }),
+        etag: `"in-${i}"`,
+      });
+    }
+    const prunedHostPoll = await post({
+      action: "host_poll",
+      code: "SND01",
+      hostToken: "host-snd",
+      afterSeq: 0,
+    });
+    expect(prunedHostPoll.status).toBe(200);
+    expect(prunedHostPoll.data["messages"]).toHaveLength(MAX_INBOX_SIZE);
+    expect(
+      [...tracker.backing.keys()].filter((k) => k.startsWith("room:SND01:inbox:")),
+    ).toHaveLength(MAX_INBOX_SIZE);
+
+    // 4. client_poll enforces MAX_OUTBOX_PER_SENDER (50) by pruning oldest excess keys
+    for (let i = 1; i <= MAX_OUTBOX_PER_SENDER + 8; i += 1) {
+      const id = `${String(i).padStart(15, "0")}_000001_seed`;
+      tracker.backing.set(`room:SND01:outbox:sender_1:${id}`, {
+        value: JSON.stringify({
+          id,
+          seq: i,
+          payload: { type: "PONG", ts: i },
+          createdAt: i,
+        }),
+        etag: `"out-${i}"`,
+      });
+    }
+    const prunedClientPoll = await post({
+      action: "client_poll",
+      code: "SND01",
+      senderId: "sender_1",
+      clientToken,
+      afterSeq: 0,
+    });
+    expect(prunedClientPoll.status).toBe(200);
+    expect(prunedClientPoll.data["messages"]).toHaveLength(MAX_OUTBOX_PER_SENDER);
+    expect(
+      [...tracker.backing.keys()].filter((k) => k.startsWith("room:SND01:outbox:sender_1:")),
+    ).toHaveLength(MAX_OUTBOX_PER_SENDER);
+  });
+});

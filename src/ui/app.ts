@@ -79,6 +79,7 @@ import {
   type RoundResult,
   sanitizeRoomCode,
 } from "@/types";
+import { createHostStatusBanner, isHostBannerAlertStatus } from "./components/hostStatusBanner";
 import { el, icon } from "./dom";
 import {
   createHostReconnectingOverlay,
@@ -246,6 +247,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   let homeError = "";
   let homeErrorField: HomeJoinErrorField = null;
   let hostDisconnected = false;
+  let hostHadConnectionDrop = false;
   let previousRanks = new Map<string, number>();
 
   // Deep-link & saved session hints
@@ -585,13 +587,42 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     el("div", { className: "flex items-center gap-2" }, helpBtn, muteBtn),
   );
 
+  const handleHostReconnect = (): void => {
+    if (disposed || !room || role !== "host" || isSoloSession || !hostTransport) return;
+    sound.unlock();
+    hostHadConnectionDrop = true;
+    hostTransport.reconnect();
+  };
+
+  const hostStatusBanner = createHostStatusBanner({
+    onReconnect: handleHostReconnect,
+  });
+
+  const syncHostStatusBanner = (): void => {
+    const showBanner =
+      screen === "room" &&
+      room !== null &&
+      role === "host" &&
+      !isSoloSession &&
+      isHostBannerAlertStatus(peerStatus);
+    hostStatusBanner.update(showBanner && isHostBannerAlertStatus(peerStatus) ? peerStatus : null);
+  };
+
   const screenMount = el("main", {
     id: "main-content",
     className: "relative z-10 flex-1 flex flex-col safe-area-bottom",
     attrs: { tabindex: "-1" },
   });
 
-  root.append(auroraLayer, skipLink, topNav, screenMount, toastEl, modalRoot);
+  root.append(
+    auroraLayer,
+    skipLink,
+    topNav,
+    hostStatusBanner.element,
+    screenMount,
+    toastEl,
+    modalRoot,
+  );
 
   const syncHeaderChrome = (): void => {
     const inRoom = screen === "room" && room !== null;
@@ -610,6 +641,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     } else {
       headerRoomCodeLabel.textContent = "";
     }
+    syncHostStatusBanner();
   };
 
   // Global first-gesture Web Audio unlock & `Alt+M` mute shortcut
@@ -1681,10 +1713,21 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     createHostTransport({
       onPeerStatusChange: (status, activeCode) => {
         if (disposed || !room || role !== "host") return;
+        const wasDropped = hostHadConnectionDrop;
         peerStatus = status;
+        if (isHostBannerAlertStatus(status)) {
+          hostHadConnectionDrop = true;
+        } else if (status === "ready" && wasDropped) {
+          hostHadConnectionDrop = false;
+          if (!isSoloSession) {
+            showToast("החיבור לחדר חזר!");
+          }
+        }
         if (activeCode && room.code !== activeCode) {
           room.code = activeCode;
           syncHeaderChrome();
+        } else {
+          syncHostStatusBanner();
         }
         mountedView?.lobby?.patch(room, peerStatus);
       },
@@ -1869,6 +1912,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     lastSoloMatchRarest = null;
     peerStatus = options.soloMode ? "offline" : "connecting";
     hostDisconnected = false;
+    hostHadConnectionDrop = false;
     pendingPlayerSubmitRound = null;
     submittedSoundRound = -1;
     previousRanks = new Map();
@@ -1933,6 +1977,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     lastSoloMatchRarest = null;
     peerStatus = "connecting";
     hostDisconnected = false;
+    hostHadConnectionDrop = false;
     pendingPlayerSubmitRound = null;
     submittedSoundRound = -1;
     hostNickname = saved.hostNickname || "מארח";
@@ -2422,6 +2467,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     lastSoloPodiumRecord = null;
     lastSoloMatchRarest = null;
     peerStatus = "idle";
+    hostHadConnectionDrop = false;
     isJoining = false;
     homeError = "";
     homeErrorField = null;
@@ -2693,6 +2739,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
           onKickPlayer: (pid) => kickPlayerFromRoom(pid),
           onStartGame: () => startRound(),
           onNotify: showToast,
+          onReconnect: handleHostReconnect,
           onSwitchToParty: () => {
             if (!room) {
               createHostSession({ soloMode: false });
