@@ -40,6 +40,8 @@ function makeRoom(code = "RLY01"): RoomState {
     phaseStartedAt: now,
     roundEndsAt: now + 30_000,
     roundRemainingMs: 30_000,
+    roundTotalDurationMs: 30_000,
+    isPaused: false,
     roundToken: 1,
     isFinalizingRound: false,
     players: {
@@ -92,7 +94,6 @@ function makeRoom(code = "RLY01"): RoomState {
     mostCommonOverall: null,
     mostConsistentPlayer: null,
     totalDuplicateCollisions: 0,
-    customDbCount: 0,
     version: 5,
     updatedAt: now,
   };
@@ -3223,5 +3224,271 @@ describe("Netlify HTTPS Relay (/api/room)", () => {
     expect(room.players["probe_p_replacement"]).toBeDefined();
 
     host.dispose();
+  });
+
+  it("rejects oversized client_send bodies with 413 and non-protocol payloads with 400", async () => {
+    const postRaw = async (
+      body: Record<string, unknown>,
+      extraHeaders?: Record<string, string>,
+    ) => {
+      const req = new Request("https://namesis.netlify.app/api/room", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...extraHeaders },
+        body: JSON.stringify(body),
+      });
+      const res = await handler(req);
+      return { status: res.status, data: (await res.json()) as Record<string, unknown> };
+    };
+
+    expect(
+      (await postRaw({ action: "host_open", code: "LIM01", hostToken: "host-tok-lim" })).status,
+    ).toBe(200);
+
+    // 1. Oversized non-protocol client_send (100 KB) -> 413 PAYLOAD_TOO_LARGE
+    const oversizedRes = await postRaw({
+      action: "client_send",
+      code: "LIM01",
+      senderId: "oversized-marker",
+      payload: { junk: "A".repeat(100_000) },
+    });
+    expect(oversizedRes.status).toBe(413);
+    expect(oversizedRes.data).toEqual({ ok: false, error: "PAYLOAD_TOO_LARGE" });
+
+    // 2. Request exceeding global 256 KB ceiling is rejected before JSON.parse (even if not valid JSON)
+    const hugeRawReq = new Request("https://namesis.netlify.app/api/room", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "not-json-".repeat(35_000),
+    });
+    const hugeRawRes = await handler(hugeRawReq);
+    expect(hugeRawRes.status).toBe(413);
+    expect(await hugeRawRes.json()).toEqual({ ok: false, error: "PAYLOAD_TOO_LARGE" });
+
+    // 3. Declared Content-Length exceeding ceiling is fast-rejected with 413
+    const badHeaderRes = await postRaw(
+      {
+        action: "client_send",
+        code: "LIM01",
+        senderId: "hdr-sender",
+        payload: { type: "LEAVE", playerId: "p1" },
+      },
+      { "Content-Length": String(300_000) },
+    );
+    expect(badHeaderRes.status).toBe(413);
+    expect(badHeaderRes.data).toEqual({ ok: false, error: "PAYLOAD_TOO_LARGE" });
+
+    // 4. Arbitrary non-protocol payload -> 400 INVALID_PAYLOAD (no clientToken minted, no inbox entry)
+    const invalidPayloadRes = await postRaw({
+      action: "client_send",
+      code: "LIM01",
+      senderId: "bad-schema-sender",
+      payload: { junk: "not-a-protocol-message" },
+    });
+    expect(invalidPayloadRes.status).toBe(400);
+    expect(invalidPayloadRes.data).toEqual({ ok: false, error: "INVALID_PAYLOAD" });
+    expect(listMemoryStoreKeysForTests("room:LIM01:client:bad-schema-sender")).toEqual([]);
+    expect(listMemoryStoreKeysForTests("room:LIM01:inbox:")).toEqual([]);
+
+    // 5. Valid protocol message type bloated with > 1 KB extra fields -> 413 PAYLOAD_TOO_LARGE
+    const bloatedValidTypeRes = await postRaw({
+      action: "client_send",
+      code: "LIM01",
+      senderId: "bloated-sender",
+      payload: { type: "PING", playerId: "p_bloat", ts: 123, extra: "X".repeat(2_000) },
+    });
+    expect(bloatedValidTypeRes.status).toBe(413);
+    expect(bloatedValidTypeRes.data).toEqual({ ok: false, error: "PAYLOAD_TOO_LARGE" });
+  });
+
+  it("preserves legitimate unpolled SUBMIT_GUESS under 200-request single-sender and multi-sender floods", async () => {
+    const relayFetch = makeRelayFetch();
+    const post = async (body: Record<string, unknown>) => {
+      const res = await relayFetch("/api/room", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      return { status: res.status, data: (await res.json()) as Record<string, unknown> };
+    };
+
+    expect(
+      (await post({ action: "host_open", code: "TEST4", hostToken: "host-tok-flood" })).status,
+    ).toBe(200);
+
+    // Legitimate player sends SUBMIT_GUESS (remains unpolled in inbox)
+    const legitRes = await post({
+      action: "client_send",
+      code: "TEST4",
+      senderId: "legit-player",
+      payload: { type: "SUBMIT_GUESS", playerId: "p_legit", round: 1, guess: "אחיתופל" },
+    });
+    expect(legitRes.status).toBe(200);
+    const legitSeq = legitRes.data["seq"] as number;
+
+    // 1. 200 junk non-protocol requests from "flood-marker" are all rejected (400)
+    let junkAccepted = 0;
+    for (let i = 0; i < 200; i += 1) {
+      const res = await post({
+        action: "client_send",
+        code: "TEST4",
+        senderId: "flood-marker",
+        payload: { junk: `spam-${i}` },
+      });
+      if (res.status === 200) {
+        junkAccepted += 1;
+      } else {
+        expect(res.status).toBe(400);
+      }
+    }
+    expect(junkAccepted).toBe(0);
+
+    // 2. 200 valid protocol PING requests from "flood-marker" are capped at 10 pending messages (429)
+    let floodToken: string | undefined;
+    let validFloodAccepted = 0;
+    let validFloodQuotaRejected = 0;
+    for (let i = 0; i < 200; i += 1) {
+      const res = await post({
+        action: "client_send",
+        code: "TEST4",
+        senderId: "flood-marker",
+        ...(floodToken ? { clientToken: floodToken } : {}),
+        payload: { type: "PING", playerId: "p_flood", ts: i },
+      });
+      if (res.status === 200) {
+        validFloodAccepted += 1;
+        if (typeof res.data["clientToken"] === "string") {
+          floodToken = res.data["clientToken"];
+        }
+      } else {
+        expect(res.status).toBe(429);
+        validFloodQuotaRejected += 1;
+      }
+    }
+    expect(validFloodAccepted).toBe(10);
+    expect(validFloodQuotaRejected).toBe(190);
+
+    // 3. Multi-sender Sybil flood across 80 distinct senderIds is capped by MAX_SENDERS_PER_ROOM (40)
+    let sybilRejected = 0;
+    for (let i = 0; i < 80; i += 1) {
+      const res = await post({
+        action: "client_send",
+        code: "TEST4",
+        senderId: `sybil-${i}`,
+        payload: { type: "PING", playerId: `p_syb_${i}`, ts: i },
+      });
+      if (res.status === 429) {
+        sybilRejected += 1;
+      } else {
+        expect(res.status).toBe(200);
+      }
+    }
+    expect(sybilRejected).toBeGreaterThan(0);
+
+    // 4. host_poll still returns the legitimate player's unpolled SUBMIT_GUESS intact
+    const pollRes = await post({
+      action: "host_poll",
+      code: "TEST4",
+      hostToken: "host-tok-flood",
+      afterSeq: 0,
+    });
+    expect(pollRes.status).toBe(200);
+    const messages = pollRes.data["messages"] as Array<{
+      seq: number;
+      senderId: string;
+      payload: { type: string; guess?: string };
+    }>;
+    const legitMsg = messages.find((m) => m.senderId === "legit-player" && m.seq === legitSeq);
+    expect(legitMsg).toBeDefined();
+    expect(legitMsg?.payload).toEqual({
+      type: "SUBMIT_GUESS",
+      playerId: "p_legit",
+      round: 1,
+      guess: "אחיתופל",
+    });
+  });
+
+  it("rate-limits host_open per client IP and enforces host_broadcast size ceiling", async () => {
+    const postFromIp = async (ip: string, body: Record<string, unknown>) => {
+      const req = new Request("https://namesis.netlify.app/api/room", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-nf-client-connection-ip": ip,
+        },
+        body: JSON.stringify(body),
+      });
+      const res = await handler(req);
+      return { status: res.status, data: (await res.json()) as Record<string, unknown> };
+    };
+
+    // 10 host_open calls from IP A succeed; the 11th is rate-limited with 429
+    for (let i = 0; i < 10; i += 1) {
+      const res = await postFromIp("203.0.113.10", {
+        action: "host_open",
+        code: `IP10${i}`,
+        hostToken: `tok-${i}`,
+      });
+      expect(res.status).toBe(200);
+    }
+
+    const throttled = await postFromIp("203.0.113.10", {
+      action: "host_open",
+      code: "IP10X",
+      hostToken: "tok-overflow",
+    });
+    expect(throttled.status).toBe(429);
+    expect(throttled.data).toEqual({ ok: false, error: "RATE_LIMITED" });
+
+    // A different IP is unaffected
+    const otherIp = await postFromIp("203.0.113.20", {
+      action: "host_open",
+      code: "IP20A",
+      hostToken: "tok-other",
+    });
+    expect(otherIp.status).toBe(200);
+
+    // After the 10-minute rate-limit window expires, IP A can open rooms again
+    vi.advanceTimersByTime(10 * 60 * 1000 + 1);
+    const recovered = await postFromIp("203.0.113.10", {
+      action: "host_open",
+      code: "IP10Z",
+      hostToken: "tok-recovered",
+    });
+    expect(recovered.status).toBe(200);
+
+    // host_broadcast > 16 KB and < 256 KB succeeds (200)
+    const mediumBroadcast = await postFromIp("203.0.113.20", {
+      action: "host_broadcast",
+      code: "IP20A",
+      hostToken: "tok-other",
+      serverNow: Date.now(),
+      baseRoom: {
+        phase: "results",
+        round: 5,
+        version: 20,
+        padding: "P".repeat(32_000),
+      },
+      playerCurrentSubmissions: {},
+      senderToPlayerId: {},
+    });
+    expect(mediumBroadcast.status).toBe(200);
+
+    // host_broadcast > 256 KB is rejected with 413 PAYLOAD_TOO_LARGE
+    const hugeBroadcast = await postFromIp("203.0.113.20", {
+      action: "host_broadcast",
+      code: "IP20A",
+      hostToken: "tok-other",
+      serverNow: Date.now(),
+      baseRoom: {
+        phase: "results",
+        round: 5,
+        version: 21,
+        padding: "P".repeat(270_000),
+      },
+      playerCurrentSubmissions: {},
+      senderToPlayerId: {},
+    });
+    expect(hugeBroadcast.status).toBe(413);
+    expect(hugeBroadcast.data).toEqual({ ok: false, error: "PAYLOAD_TOO_LARGE" });
   });
 });

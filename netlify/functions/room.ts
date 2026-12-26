@@ -1,6 +1,7 @@
-import { randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { getStore } from "@netlify/blobs";
 import type { Config, Context } from "@netlify/functions";
+import { isValidClientMessage } from "../../src/types";
 
 export const config: Config = {
   path: "/api/room",
@@ -12,7 +13,16 @@ const IDLE_ROOM_TTL_MS = 15 * 60 * 1000; // 15 minutes for rooms with zero joine
 const META_TTL_REFRESH_MS = 60_000; // 1 minute
 const PRESENCE_WRITE_THROTTLE_MS = 3_000; // 3 seconds
 const MAX_INBOX_SIZE = 200;
+const MAX_INBOX_PER_SENDER = 10;
 const MAX_OUTBOX_PER_SENDER = 50;
+const MAX_STANDARD_REQUEST_BYTES = 16 * 1024; // 16 KB
+const MAX_BROADCAST_REQUEST_BYTES = 256 * 1024; // 256 KB
+const MAX_CLIENT_PAYLOAD_BYTES = 1024; // 1 KB
+const MAX_HOST_SEND_PAYLOAD_BYTES = 16 * 1024; // 16 KB
+const MAX_BROADCAST_STATE_BYTES = 256 * 1024; // 256 KB
+const CLIENT_SEND_RATE_WINDOW_MS = 10_000; // 10 seconds
+const MAX_CLIENT_SEND_PER_WINDOW = 20;
+const MAX_RATE_LIMIT_BUCKETS = 1_000;
 const MAX_CAS_RETRIES = 5;
 const CAS_RETRY_MIN_JITTER_MS = 5;
 const CAS_RETRY_MAX_JITTER_MS = 20;
@@ -23,7 +33,7 @@ const MAX_MEMORY_RATE_LIMIT_KEYS = 2000;
 const ROOM_KEY_PREFIX = "room:";
 const RATE_LIMIT_KEY_PREFIX = "ratelimit:host_open:";
 export const MAX_SENDERS_PER_ROOM = 40;
-export const MAX_REQUEST_BODY_BYTES = 512 * 1024; // 512 KiB
+export const MAX_REQUEST_BODY_BYTES = MAX_BROADCAST_REQUEST_BYTES; // 256 KiB
 
 interface RoomMeta {
   hostToken: string;
@@ -118,6 +128,8 @@ let storeOverrideForTests: BlobStoreLike | null = null;
 
 let sortableCounter = 0;
 let lastGeneratedSeq = 0;
+
+const clientSendRateBuckets = new Map<string, number[]>();
 
 function nextMemoryEtag(): string {
   memoryEtagCounter += 1;
@@ -311,6 +323,7 @@ export function resetMemoryStoreForTests(): void {
   storeOverrideForTests = null;
   sortableCounter = 0;
   lastGeneratedSeq = 0;
+  clientSendRateBuckets.clear();
 }
 
 export function setStoreForTests(store: BlobStoreLike | null): void {
@@ -661,14 +674,155 @@ function createUniqueSuffix(): string {
   return Math.random().toString(36).slice(2, 14).padEnd(12, "0");
 }
 
-function createSortableMessageMeta(now: number): { id: string; seq: number } {
+function senderInboxTag(senderId: string): string {
+  return createHash("sha256").update(senderId).digest("hex").slice(0, 16);
+}
+
+function createSortableMessageMeta(now: number, senderTag?: string): { id: string; seq: number } {
   sortableCounter = (sortableCounter + 1) % 1_000_000;
   const seqBase = now * 1000;
   lastGeneratedSeq = lastGeneratedSeq >= seqBase ? lastGeneratedSeq + 1 : seqBase;
   const tsPart = String(now).padStart(15, "0");
   const counterPart = String(sortableCounter).padStart(6, "0");
-  const id = `${tsPart}_${counterPart}_${createUniqueSuffix()}`;
+  const id = senderTag
+    ? `${tsPart}_${counterPart}_${senderTag}_${createUniqueSuffix()}`
+    : `${tsPart}_${counterPart}_${createUniqueSuffix()}`;
   return { id, seq: lastGeneratedSeq };
+}
+
+function serializedByteLength(raw: string): number {
+  return Buffer.byteLength(raw, "utf8");
+}
+
+function consumeRateLimit(
+  buckets: Map<string, number[]>,
+  key: string,
+  maxRequests: number,
+  windowMs: number,
+  now: number,
+): boolean {
+  const cutoff = now - windowMs;
+  const existing = buckets.get(key);
+  const recent = existing ? existing.filter((ts) => ts > cutoff) : [];
+
+  if (recent.length >= maxRequests) {
+    buckets.set(key, recent);
+    return false;
+  }
+
+  recent.push(now);
+  buckets.set(key, recent);
+
+  if (buckets.size > MAX_RATE_LIMIT_BUCKETS) {
+    for (const [bucketKey, timestamps] of buckets) {
+      const active = timestamps.filter((ts) => ts > cutoff);
+      if (active.length === 0) {
+        buckets.delete(bucketKey);
+      } else {
+        buckets.set(bucketKey, active);
+      }
+      if (buckets.size <= MAX_RATE_LIMIT_BUCKETS) {
+        break;
+      }
+    }
+    while (buckets.size > MAX_RATE_LIMIT_BUCKETS) {
+      const oldestKey = buckets.keys().next().value;
+      if (oldestKey === undefined) break;
+      buckets.delete(oldestKey);
+    }
+  }
+
+  return true;
+}
+
+type BoundedBodyResult =
+  | { ok: true; body: Record<string, unknown>; byteLength: number; declaredLength: number | null }
+  | { ok: false; response: Response };
+
+async function readBoundedJsonBody(req: Request, maxBytes: number): Promise<BoundedBodyResult> {
+  const contentLengthHeader = req.headers.get("content-length");
+  let declaredLength: number | null = null;
+  if (contentLengthHeader !== null) {
+    const trimmed = contentLengthHeader.trim();
+    if (/^\d+$/.test(trimmed)) {
+      const parsedLength = Number(trimmed);
+      if (Number.isFinite(parsedLength)) {
+        declaredLength = parsedLength;
+        if (parsedLength > maxBytes) {
+          return {
+            ok: false,
+            response: jsonResponse({ ok: false, error: "PAYLOAD_TOO_LARGE" }, 413),
+          };
+        }
+      }
+    }
+  }
+
+  let rawText: string;
+  let byteLength: number;
+
+  try {
+    if (req.body && typeof req.body.getReader === "function") {
+      const reader = req.body.getReader();
+      const chunks: Uint8Array[] = [];
+      let total = 0;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) {
+          total += value.byteLength;
+          if (total > maxBytes) {
+            await reader.cancel().catch(() => {});
+            return {
+              ok: false,
+              response: jsonResponse({ ok: false, error: "PAYLOAD_TOO_LARGE" }, 413),
+            };
+          }
+          chunks.push(value);
+        }
+      }
+      byteLength = total;
+      rawText = Buffer.concat(chunks).toString("utf8");
+    } else {
+      rawText = await req.text();
+      byteLength = serializedByteLength(rawText);
+      if (byteLength > maxBytes) {
+        return {
+          ok: false,
+          response: jsonResponse({ ok: false, error: "PAYLOAD_TOO_LARGE" }, 413),
+        };
+      }
+    }
+  } catch {
+    return {
+      ok: false,
+      response: jsonResponse({ ok: false, error: "INVALID_JSON" }, 400),
+    };
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch {
+    return {
+      ok: false,
+      response: jsonResponse({ ok: false, error: "INVALID_JSON" }, 400),
+    };
+  }
+
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return {
+      ok: false,
+      response: jsonResponse({ ok: false, error: "INVALID_JSON" }, 400),
+    };
+  }
+
+  return {
+    ok: true,
+    body: parsed as Record<string, unknown>,
+    byteLength,
+    declaredLength,
+  };
 }
 
 function isValidMessageId(raw: unknown): raw is string {
@@ -836,22 +990,19 @@ export default async function handler(req: Request, context?: Context): Promise<
     return jsonResponse({ ok: false, error: "METHOD_NOT_ALLOWED" }, 405);
   }
 
-  let body: Record<string, unknown>;
-  try {
-    const rawText = await req.text();
-    if (Buffer.byteLength(rawText, "utf8") > MAX_REQUEST_BODY_BYTES) {
-      return jsonResponse({ ok: false, error: "PAYLOAD_TOO_LARGE" }, 413);
-    }
-    const parsed: unknown = JSON.parse(rawText);
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      return jsonResponse({ ok: false, error: "INVALID_JSON" }, 400);
-    }
-    body = parsed as Record<string, unknown>;
-  } catch {
-    return jsonResponse({ ok: false, error: "INVALID_JSON" }, 400);
+  const bodyResult = await readBoundedJsonBody(req, MAX_BROADCAST_REQUEST_BYTES);
+  if (!bodyResult.ok) {
+    return bodyResult.response;
   }
+  const { body, byteLength, declaredLength } = bodyResult;
 
   const action = body["action"];
+  const actionMaxBytes =
+    action === "host_broadcast" ? MAX_BROADCAST_REQUEST_BYTES : MAX_STANDARD_REQUEST_BYTES;
+  if (byteLength > actionMaxBytes || (declaredLength !== null && declaredLength > actionMaxBytes)) {
+    return jsonResponse({ ok: false, error: "PAYLOAD_TOO_LARGE" }, 413);
+  }
+
   const code = normalizeCode(body["code"]);
   if (!code) {
     return jsonResponse({ ok: false, error: "INVALID_ROOM_CODE" }, 400);
@@ -1042,7 +1193,11 @@ export default async function handler(req: Request, context?: Context): Promise<
         payload,
         createdAt: now,
       };
-      await store.set(outboxItemKey(code, targetSenderId, id), JSON.stringify(entry));
+      const serializedEntry = JSON.stringify(entry);
+      if (serializedByteLength(serializedEntry) > MAX_HOST_SEND_PAYLOAD_BYTES) {
+        return jsonResponse({ ok: false, error: "PAYLOAD_TOO_LARGE" }, 413);
+      }
+      await store.set(outboxItemKey(code, targetSenderId, id), serializedEntry);
       await pruneExcessKeys(store, outboxPrefix(code, targetSenderId), MAX_OUTBOX_PER_SENDER);
 
       return jsonResponse({ ok: true, id, seq });
@@ -1094,6 +1249,10 @@ export default async function handler(req: Request, context?: Context): Promise<
           senderToPlayer: cleanSenderMap,
           roomVersion: incomingVersion,
         };
+        const serializedBroadcast = JSON.stringify(broadcastState);
+        if (serializedByteLength(serializedBroadcast) > MAX_BROADCAST_STATE_BYTES) {
+          return jsonResponse({ ok: false, error: "PAYLOAD_TOO_LARGE" }, 413);
+        }
 
         return runWithCasRetry(async () => {
           const existingEntry = await store.getWithMetadata(broadcastKey(code));
@@ -1115,7 +1274,7 @@ export default async function handler(req: Request, context?: Context): Promise<
 
           const writeResult = await store.set(
             broadcastKey(code),
-            JSON.stringify(broadcastState),
+            serializedBroadcast,
             writeOptions,
           );
           if (!writeResult.modified) {
@@ -1153,17 +1312,27 @@ export default async function handler(req: Request, context?: Context): Promise<
 
         const writes: Array<Promise<BlobWriteResult>> = [];
         const activeSnapshotKeys = new Set<string>();
-        let senderCount = 0;
+        const serializedEntries: Array<{ key: string; serialized: string }> = [];
+        let totalSnapshotBytes = 0;
+
         for (const [senderId, sanitized] of Object.entries(perSenderRooms)) {
           if (!isNonEmptyString(senderId) || isUnsafeKey(senderId)) {
             continue;
           }
-          if (senderCount >= MAX_SENDERS_PER_ROOM) break;
-          senderCount += 1;
+          if (serializedEntries.length >= MAX_SENDERS_PER_ROOM) break;
           const key = snapshotKey(code, senderId);
           activeSnapshotKeys.add(key);
           const entry: RoomSnapshotEntry = { room: sanitized, serverNow };
-          writes.push(store.set(key, JSON.stringify(entry)));
+          const serialized = JSON.stringify(entry);
+          totalSnapshotBytes += serializedByteLength(serialized);
+          if (totalSnapshotBytes > MAX_BROADCAST_STATE_BYTES) {
+            return jsonResponse({ ok: false, error: "PAYLOAD_TOO_LARGE" }, 413);
+          }
+          serializedEntries.push({ key, serialized });
+        }
+
+        for (const { key, serialized } of serializedEntries) {
+          writes.push(store.set(key, serialized));
         }
 
         const existingSnapshots = await store.list({ prefix: snapshotPrefix(code) });
@@ -1192,8 +1361,13 @@ export default async function handler(req: Request, context?: Context): Promise<
       const clientToken = body["clientToken"];
       const payload = body["payload"];
 
-      if (!isNonEmptyString(senderId) || isUnsafeKey(senderId) || payload === undefined) {
+      if (!isNonEmptyString(senderId) || isUnsafeKey(senderId) || !isValidClientMessage(payload)) {
         return jsonResponse({ ok: false, error: "INVALID_PAYLOAD" }, 400);
+      }
+
+      const serializedPayload = JSON.stringify(payload);
+      if (serializedByteLength(serializedPayload) > MAX_CLIENT_PAYLOAD_BYTES) {
+        return jsonResponse({ ok: false, error: "PAYLOAD_TOO_LARGE" }, 413);
       }
 
       const meta = await loadRoomMeta(store, code);
@@ -1203,21 +1377,62 @@ export default async function handler(req: Request, context?: Context): Promise<
 
       const tokenKey = clientTokenKey(code, senderId);
       const existingTokenEntry = parseJson<ClientTokenEntry>(await store.get(tokenKey));
-      let issuedToken: string | undefined;
-      if (!existingTokenEntry || !isNonEmptyString(existingTokenEntry.token)) {
-        const existingClients = await store.list({ prefix: clientTokenPrefix(code) });
-        let activeSenderCount = existingClients.blobs.length;
+      const isNewSender = !existingTokenEntry || !isNonEmptyString(existingTokenEntry.token);
+
+      if (!isNewSender && !tokensMatch(clientToken, existingTokenEntry.token)) {
+        return jsonResponse({ ok: false, error: "FORBIDDEN" }, 403);
+      }
+
+      const now = Date.now();
+      if (
+        !consumeRateLimit(
+          clientSendRateBuckets,
+          `${code}:${senderId}`,
+          MAX_CLIENT_SEND_PER_WINDOW,
+          CLIENT_SEND_RATE_WINDOW_MS,
+          now,
+        )
+      ) {
+        return jsonResponse({ ok: false, error: "RATE_LIMITED" }, 429);
+      }
+
+      const senderTag = senderInboxTag(senderId);
+      const [inboxList, clientList] = await Promise.all([
+        store.list({ prefix: inboxPrefix(code) }),
+        isNewSender ? store.list({ prefix: clientTokenPrefix(code) }) : Promise.resolve(null),
+      ]);
+
+      if (clientList) {
+        let activeSenderCount = clientList.blobs.length;
         if (activeSenderCount >= MAX_SENDERS_PER_ROOM) {
           activeSenderCount = await reclaimKickedSenderSlots(
             store,
             code,
-            existingClients.blobs.map((blob) => blob.key),
+            clientList.blobs.map((blob) => blob.key),
           );
         }
         if (activeSenderCount >= MAX_SENDERS_PER_ROOM) {
           return jsonResponse({ ok: false, error: "ROOM_FULL" }, 429);
         }
+      }
 
+      if (inboxList.blobs.length >= MAX_INBOX_SIZE) {
+        return jsonResponse({ ok: false, error: "INBOX_FULL" }, 429);
+      }
+
+      const senderTagSegment = `_${senderTag}_`;
+      let senderPendingCount = 0;
+      for (const blob of inboxList.blobs) {
+        if (blob.key.includes(senderTagSegment)) {
+          senderPendingCount += 1;
+        }
+      }
+      if (senderPendingCount >= MAX_INBOX_PER_SENDER) {
+        return jsonResponse({ ok: false, error: "INBOX_QUOTA_EXCEEDED" }, 429);
+      }
+
+      let issuedToken: string | undefined;
+      if (isNewSender) {
         const candidateToken = randomBytes(32).toString("hex");
         const tokenWrite = await store.set(
           tokenKey,
@@ -1232,12 +1447,9 @@ export default async function handler(req: Request, context?: Context): Promise<
             return jsonResponse({ ok: false, error: "FORBIDDEN" }, 403);
           }
         }
-      } else if (!tokensMatch(clientToken, existingTokenEntry.token)) {
-        return jsonResponse({ ok: false, error: "FORBIDDEN" }, 403);
       }
 
-      const now = Date.now();
-      const { id, seq } = createSortableMessageMeta(now);
+      const { id, seq } = createSortableMessageMeta(now, senderTag);
       const entry: InboxMessage = {
         id,
         seq,
@@ -1245,7 +1457,7 @@ export default async function handler(req: Request, context?: Context): Promise<
         payload,
         createdAt: now,
       };
-      if (isPlainObject(payload) && payload["type"] === "LEAVE") {
+      if (payload.type === "LEAVE") {
         await Promise.all([
           store.set(inboxItemKey(code, id), JSON.stringify(entry)),
           removeSenderSlot(store, code, senderId),
@@ -1256,7 +1468,6 @@ export default async function handler(req: Request, context?: Context): Promise<
           touchPresence(store, code, senderId, now, 0),
         ]);
       }
-      await pruneExcessKeys(store, inboxPrefix(code), MAX_INBOX_SIZE);
 
       return jsonResponse(
         issuedToken !== undefined
