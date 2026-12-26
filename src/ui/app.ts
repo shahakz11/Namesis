@@ -898,6 +898,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     mountedView?.lobby?.dispose();
     mountedView?.input?.dispose();
     mountedView?.results?.dispose();
+    mountedView?.podium?.dispose?.();
     mountedView = null;
   };
 
@@ -939,6 +940,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       playerReconnectTokens: hostTransport?.playerReconnectTokens,
       hostNickname,
       localPlayerId,
+      isSolo: false,
       room,
       savedAt: room.updatedAt,
     });
@@ -972,8 +974,8 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     room.roundRemainingMs = computeCurrentRemainingMs();
     room.version += 1;
     room.updatedAt = Date.now();
-    hostTransport?.broadcast(room, sanitizeRoomForPeer);
     if (isSoloSession) return;
+    hostTransport?.broadcast(room, sanitizeRoomForPeer);
     if (options?.immediateStorage) {
       persistHostSessionNow();
     } else {
@@ -2647,8 +2649,12 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   };
 
   const exitRoomToHome = (): void => {
-    clearPlayerSession();
-    clearHostSessionAndCancel();
+    if (role === "player") {
+      clearPlayerSession();
+    }
+    if (role === "host" && !isSoloSession) {
+      clearHostSessionAndCancel();
+    }
     updateUrlRoomParam(null);
     isDeepLinked = false;
     initialRoomCode = "";
@@ -2949,47 +2955,53 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         countdown: countdownView,
       };
     } else if (effectivePhase === "input") {
-      const inputView = createInputScreen(room, role, localPlayerId, {
-        onSubmitGuess: (guess) => {
-          if (!room) return false;
-          const targetRound = room.round;
-          if (role === "host" && localPlayerId) {
-            recordHostSubmission(localPlayerId, targetRound, guess);
-            return true;
-          }
-          if (role === "player" && clientTransport) {
-            pendingPlayerSubmitRound = targetRound;
-            return clientTransport.submitGuess(targetRound, guess).then((delivered) => {
-              if (pendingPlayerSubmitRound === targetRound) {
-                pendingPlayerSubmitRound = null;
-              }
-              if (
-                delivered &&
-                !disposed &&
-                room &&
-                room.round === targetRound &&
-                submittedSoundRound !== targetRound
-              ) {
-                submittedSoundRound = targetRound;
-                playCue("submit");
-              }
-              return delivered;
-            });
-          }
-          return false;
+      const inputView = createInputScreen(
+        room,
+        role,
+        localPlayerId,
+        {
+          onSubmitGuess: (guess) => {
+            if (!room) return false;
+            const targetRound = room.round;
+            if (role === "host" && localPlayerId) {
+              recordHostSubmission(localPlayerId, targetRound, guess);
+              return true;
+            }
+            if (role === "player" && clientTransport) {
+              pendingPlayerSubmitRound = targetRound;
+              return clientTransport.submitGuess(targetRound, guess).then((delivered) => {
+                if (pendingPlayerSubmitRound === targetRound) {
+                  pendingPlayerSubmitRound = null;
+                }
+                if (
+                  delivered &&
+                  !disposed &&
+                  room &&
+                  room.round === targetRound &&
+                  submittedSoundRound !== targetRound
+                ) {
+                  submittedSoundRound = targetRound;
+                  playCue("submit");
+                }
+                return delivered;
+              });
+            }
+            return false;
+          },
+          onFinishRoundEarly: () => {
+            flushPendingBotGuesses();
+            void finalizeRound({ flushPendingBots: true });
+          },
+          onTogglePause: () => {
+            togglePauseRound();
+          },
+          onExtendTimer: () => {
+            extendRoundTimer();
+          },
+          onKickPlayer: (pid) => kickPlayerFromRoom(pid),
         },
-        onFinishRoundEarly: () => {
-          flushPendingBotGuesses();
-          void finalizeRound({ flushPendingBots: true });
-        },
-        onTogglePause: () => {
-          togglePauseRound();
-        },
-        onExtendTimer: () => {
-          extendRoundTimer();
-        },
-        onKickPlayer: (pid) => kickPlayerFromRoom(pid),
-      });
+        { soloMode: isSoloSession },
+      );
       screenMount.replaceChildren(inputView.element);
       mountedView = {
         key: viewKey,
