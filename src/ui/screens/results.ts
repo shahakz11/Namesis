@@ -179,10 +179,9 @@ export function createResultsScreen(
     }
   }
 
-  // Softly preload only the active rank-1 winner's shard when a winner exists
-  const activeWinnerName = winnerCandidates[0]?.name;
-  if (activeWinnerName) {
-    preloadNameInsights(activeWinnerName);
+  // Softly preload shards for all unique rank-1 winning names so tied-winner switches resolve from cache
+  for (const candidate of winnerCandidates) {
+    preloadNameInsights(candidate.name);
   }
 
   const winnerInsights =
@@ -404,7 +403,7 @@ export function createResultsScreen(
     {
       id: "leaderboard-card",
       className: "reveal-card glass-card rounded-3xl p-5 space-y-3",
-      attrs: { "aria-hidden": "true" },
+      attrs: { "aria-hidden": "true", tabindex: "-1" },
     },
     el(
       "div",
@@ -467,6 +466,44 @@ export function createResultsScreen(
     ),
   );
 
+  // Advance CTA (gated inside postRevealSection so it cannot be tapped or shift during reveal)
+  const advanceSection = isHost
+    ? el(
+        "button",
+        {
+          id: "btn-next-round",
+          className:
+            "reveal-card w-full min-h-[56px] rounded-2xl btn-primary-glow text-white font-black text-lg px-6 inline-flex items-center justify-center gap-2.5",
+          attrs: { type: "button", "aria-hidden": "true" },
+          on: {
+            click: () => {
+              if (!revealComplete) return;
+              callbacks.onNextRound();
+            },
+          },
+        },
+        icon(isFinalRound ? Trophy : Sparkles, "w-5 h-5"),
+        el("span", {
+          text: isFinalRound
+            ? "לפודיום המנצחים! 🏆"
+            : `לסיבוב הבא (סיבוב ${room.round + 1} מתוך ${room.settings.roundsCount})`,
+        }),
+      )
+    : el(
+        "div",
+        {
+          className:
+            "reveal-card glass-card rounded-2xl px-4 py-3.5 text-center text-sm font-bold text-slate-200 flex items-center justify-center gap-2",
+          attrs: { "aria-hidden": "true" },
+        },
+        icon(Users, "w-4 h-4 text-indigo-300"),
+        el("span", {
+          text: isFinalRound
+            ? "ממתינים למארח לפתיחת הפודיום..."
+            : "ממתינים למארח שיעבור לסיבוב הבא...",
+        }),
+      );
+
   const postRevealSection = el(
     "div",
     {
@@ -477,6 +514,7 @@ export function createResultsScreen(
     gemBanner,
     winnerInsights?.element ?? null,
     leaderboardCard,
+    advanceSection,
   );
 
   const revealPendingHint = el(
@@ -486,7 +524,9 @@ export function createResultsScreen(
       className:
         "rounded-2xl border border-slate-700/45 bg-slate-900/55 px-4 py-2.5 text-center text-xs font-semibold text-slate-400",
     },
-    "טבלת הניקוד ונתוני השם המנצח ייחשפו בסיום החשיפה",
+    isHost
+      ? "טבלת הניקוד, נתוני השם המנצח וכפתור ההמשך ייחשפו בסיום החשיפה"
+      : "טבלת הניקוד ונתוני השם המנצח ייחשפו בסיום החשיפה",
   );
 
   const unlockPostReveal = (animate: boolean): void => {
@@ -496,10 +536,29 @@ export function createResultsScreen(
     if (animate) {
       postRevealSection.classList.add("post-reveal-enter");
     }
-    for (const section of [gemBanner, winnerInsights?.element ?? null, leaderboardCard]) {
+    for (const section of [
+      gemBanner,
+      winnerInsights?.element ?? null,
+      leaderboardCard,
+      advanceSection,
+    ]) {
       if (!section) continue;
       section.classList.add("reveal-card-visible");
       section.removeAttribute("aria-hidden");
+    }
+  };
+
+  const finishReveal = (animate: boolean): void => {
+    const skipHadFocus = document.activeElement === skipBtn;
+    revealComplete = true;
+    skipBtn.hidden = true;
+    unlockPostReveal(animate);
+    if (skipHadFocus) {
+      if (isHost) {
+        advanceSection.focus();
+      } else {
+        leaderboardCard.focus();
+      }
     }
   };
 
@@ -509,8 +568,6 @@ export function createResultsScreen(
       window.clearTimeout(t);
     }
     timers.length = 0;
-    revealComplete = true;
-    skipBtn.hidden = true;
     duplicateBanner?.classList.add("reveal-card-visible");
     for (const { card, result } of cardByPlayerId.values()) {
       card.classList.add("reveal-card-visible");
@@ -518,7 +575,7 @@ export function createResultsScreen(
         card.classList.add("winner-card-glow");
       }
     }
-    unlockPostReveal(false);
+    finishReveal(false);
   };
 
   skipBtn.addEventListener("click", revealAllNow);
@@ -570,9 +627,7 @@ export function createResultsScreen(
           }
 
           if (idx === validCommonToRare.length - 1) {
-            revealComplete = true;
-            skipBtn.hidden = true;
-            unlockPostReveal(true);
+            finishReveal(true);
           }
         }, delay),
       );
@@ -582,45 +637,11 @@ export function createResultsScreen(
     if (validCommonToRare.length === 0) {
       timers.push(
         window.setTimeout(() => {
-          revealComplete = true;
-          skipBtn.hidden = true;
-          unlockPostReveal(true);
+          finishReveal(true);
         }, delay),
       );
     }
   }
-
-  // Advance CTA
-  const advanceSection = isHost
-    ? el(
-        "button",
-        {
-          id: "btn-next-round",
-          className:
-            "w-full min-h-[56px] rounded-2xl btn-primary-glow text-white font-black text-lg px-6 inline-flex items-center justify-center gap-2.5",
-          attrs: { type: "button" },
-          on: { click: () => callbacks.onNextRound() },
-        },
-        icon(isFinalRound ? Trophy : Sparkles, "w-5 h-5"),
-        el("span", {
-          text: isFinalRound
-            ? "לפודיום המנצחים! 🏆"
-            : `לסיבוב הבא (סיבוב ${room.round + 1} מתוך ${room.settings.roundsCount})`,
-        }),
-      )
-    : el(
-        "div",
-        {
-          className:
-            "glass-card rounded-2xl px-4 py-3.5 text-center text-sm font-bold text-slate-200 flex items-center justify-center gap-2",
-        },
-        icon(Users, "w-4 h-4 text-indigo-300"),
-        el("span", {
-          text: isFinalRound
-            ? "ממתינים למארח לפתיחת הפודיום..."
-            : "ממתינים למארח שיעבור לסיבוב הבא...",
-        }),
-      );
 
   const headerRow = el(
     "div",
@@ -655,7 +676,6 @@ export function createResultsScreen(
     cardsList,
     revealPendingHint,
     postRevealSection,
-    advanceSection,
   );
 
   return {

@@ -5,7 +5,13 @@
 
 import { getLoadedNamesDb, loadNamesDb } from "@/data/namesMeta";
 import type { LookupSource, NameLookupResult } from "@/types";
-import { isValidHebrewName, normalizeHebrewName, unifyFinalLetters } from "./normalize";
+import {
+  getFuzzyHebrewNameVariants,
+  isValidHebrewName,
+  normalizeHebrewName,
+  resolveHebrewName,
+  unifyFinalLetters,
+} from "./normalize";
 
 export const DATA_GOV_RESOURCE_ID = "c4fb2685-381f-4e99-a88e-b9b7ed703117";
 export const DATA_GOV_ENDPOINT = "https://data.gov.il/api/3/action/datastore_search";
@@ -164,13 +170,7 @@ function findMatchingCkanRecord(
     const preferredName = findRecordNameField(rec);
     if (preferredName) {
       const normPreferred = normalizeHebrewName(preferredName);
-      if (
-        unifyFinalLetters(normPreferred) === targetFuzzy ||
-        (normPreferred.includes(" ") &&
-          unifyFinalLetters(normPreferred.replace(/ /g, "-")) === targetFuzzy) ||
-        (normPreferred.includes("-") &&
-          unifyFinalLetters(normPreferred.replace(/-/g, " ")) === targetFuzzy)
-      ) {
+      if (getFuzzyHebrewNameVariants(normPreferred).includes(targetFuzzy)) {
         matchedName = normPreferred;
       }
     }
@@ -182,12 +182,7 @@ function findMatchingCkanRecord(
         const val = rec[key];
         if (typeof val !== "string") continue;
         const normVal = normalizeHebrewName(val);
-        if (
-          unifyFinalLetters(normVal) === targetFuzzy ||
-          (normVal.includes(" ") &&
-            unifyFinalLetters(normVal.replace(/ /g, "-")) === targetFuzzy) ||
-          (normVal.includes("-") && unifyFinalLetters(normVal.replace(/-/g, " ")) === targetFuzzy)
-        ) {
+        if (getFuzzyHebrewNameVariants(normVal).includes(targetFuzzy)) {
           matchedName = normVal;
           break;
         }
@@ -210,15 +205,28 @@ interface IndexedEntry {
   source: LookupSource;
 }
 
+export interface CreateNameDatabaseOptions {
+  /**
+   * Internal optimization when `baseDb` keys are pre-audited canonical Hebrew names
+   * with positive integer counts (e.g. bundled `namesDbData.json`).
+   */
+  preNormalized?: boolean;
+}
+
 /**
- * Creates a NameDatabase backed by `baseDb` (defaults to the loaded bundled CBS dataset),
- * supporting live `data.gov.il` fallback with session caching.
+ * Creates a NameDatabase backed by `baseDb` (defaults to the loaded bundled CBS dataset
+ * when available, otherwise `{}`), supporting live `data.gov.il` fallback with session caching.
  */
-export function createNameDatabase(baseDb?: Readonly<Record<string, number>>): NameDatabase {
+export function createNameDatabase(
+  baseDb?: Readonly<Record<string, number>>,
+  options?: CreateNameDatabaseOptions,
+): NameDatabase {
   const loadedBundledDb = getLoadedNamesDb();
   const effectiveBase = baseDb ?? loadedBundledDb ?? {};
-  const isBundledBase = loadedBundledDb !== null && effectiveBase === loadedBundledDb;
-  const baseEntries = isBundledBase ? null : new Map<string, IndexedEntry>();
+  const isPreNormalizedBase =
+    Boolean(options?.preNormalized) ||
+    (loadedBundledDb !== null && effectiveBase === loadedBundledDb);
+  const baseEntries = isPreNormalizedBase ? null : new Map<string, IndexedEntry>();
   const remoteEntries = new Map<string, IndexedEntry>();
   const remoteMissCache = new Set<string>();
 
@@ -248,14 +256,14 @@ export function createNameDatabase(baseDb?: Readonly<Record<string, number>>): N
     };
 
     // Precedence: local_db -> data_gov_il (session)
-    if (isBundledBase && loadedBundledDb) {
-      // Bundled NAMES_DB is frozen with pre-audited canonical keys and positive integer counts.
-      const bundledKeys = Object.keys(loadedBundledDb);
+    if (isPreNormalizedBase) {
+      // Pre-audited bundled dataset with canonical keys and positive integer counts.
+      const bundledKeys = Object.keys(effectiveBase);
       for (let i = 0; i < bundledKeys.length; i += 1) {
         const key = bundledKeys[i]!;
         exactIndex.set(key, {
           canonical: key,
-          count: loadedBundledDb[key]!,
+          count: effectiveBase[key]!,
           source: "local_db",
         });
       }
@@ -297,75 +305,18 @@ export function createNameDatabase(baseDb?: Readonly<Record<string, number>>): N
       return { found: false, canonical: "", count: 0, source: "none" };
     }
 
-    // 1. Exact normalized match
-    const exactHit = exactIndex.get(norm);
-    if (exactHit) {
+    const hit = resolveHebrewName(
+      norm,
+      (variant) => exactIndex.get(variant),
+      (variant) => ensureFuzzyIndex().get(variant),
+    );
+    if (hit) {
       return {
         found: true,
-        canonical: exactHit.canonical,
-        count: exactHit.count,
-        source: exactHit.source,
+        canonical: hit.canonical,
+        count: hit.count,
+        source: hit.source,
       };
-    }
-
-    // 2. Bidirectional space <-> hyphen fallback (e.g. "טל יה" -> "טל-יה", "בת-שבע" -> "בת שבע")
-    if (norm.includes(" ")) {
-      const hyphenExact = exactIndex.get(norm.replace(/ /g, "-"));
-      if (hyphenExact) {
-        return {
-          found: true,
-          canonical: hyphenExact.canonical,
-          count: hyphenExact.count,
-          source: hyphenExact.source,
-        };
-      }
-    }
-    if (norm.includes("-")) {
-      const spacedExact = exactIndex.get(norm.replace(/-/g, " "));
-      if (spacedExact) {
-        return {
-          found: true,
-          canonical: spacedExact.canonical,
-          count: spacedExact.count,
-          source: spacedExact.source,
-        };
-      }
-    }
-
-    // 3. Final-letter unified lookup (e.g. "אברהמ" -> "אברהם")
-    const fuzzy = ensureFuzzyIndex();
-    const fuzzyHit = fuzzy.get(unifyFinalLetters(norm));
-    if (fuzzyHit) {
-      return {
-        found: true,
-        canonical: fuzzyHit.canonical,
-        count: fuzzyHit.count,
-        source: fuzzyHit.source,
-      };
-    }
-
-    // 4. Bidirectional space <-> hyphen + final-letter unified lookup
-    if (norm.includes(" ")) {
-      const hyphenFuzzy = fuzzy.get(unifyFinalLetters(norm.replace(/ /g, "-")));
-      if (hyphenFuzzy) {
-        return {
-          found: true,
-          canonical: hyphenFuzzy.canonical,
-          count: hyphenFuzzy.count,
-          source: hyphenFuzzy.source,
-        };
-      }
-    }
-    if (norm.includes("-")) {
-      const spacedFuzzy = fuzzy.get(unifyFinalLetters(norm.replace(/-/g, " ")));
-      if (spacedFuzzy) {
-        return {
-          found: true,
-          canonical: spacedFuzzy.canonical,
-          count: spacedFuzzy.count,
-          source: spacedFuzzy.source,
-        };
-      }
     }
 
     return { found: false, canonical: norm, count: 0, source: "none" };
@@ -487,10 +438,46 @@ export function createNameDatabase(baseDb?: Readonly<Record<string, number>>): N
   };
 }
 
+type DefaultNamesDbLoader = () => Promise<Readonly<Record<string, number>>>;
+
+let defaultDbPromise: Promise<NameDatabase> | null = null;
+let customDefaultDbLoader: DefaultNamesDbLoader | null = null;
+
 /**
- * Lazily loads the bundled CBS names dataset and creates a NameDatabase instance.
+ * Lazily loads the bundled 19,734-name CBS dataset via dynamic `import()` and caches
+ * the resulting `NameDatabase` instance across host sessions.
+ *
+ * If loading fails (e.g., transient network chunk error), the cached promise is cleared
+ * so a subsequent call can retry cleanly.
+ */
+export function loadDefaultNameDatabase(): Promise<NameDatabase> {
+  if (!defaultDbPromise) {
+    const loader = customDefaultDbLoader ?? loadNamesDb;
+    defaultDbPromise = loader()
+      .then((raw) => createNameDatabase(raw, { preNormalized: true }))
+      .catch((err) => {
+        defaultDbPromise = null;
+        throw err;
+      });
+  }
+  return defaultDbPromise;
+}
+
+/**
+ * Lazily loads the bundled CBS names dataset and creates a fresh NameDatabase instance.
  */
 export async function loadNameDatabase(): Promise<NameDatabase> {
   const baseDb = await loadNamesDb();
-  return createNameDatabase(baseDb);
+  return createNameDatabase(baseDb, { preNormalized: true });
+}
+
+/**
+ * Test-only helper to reset the cached default `NameDatabase` loader and optionally
+ * inject a custom loader to test retry recovery after failure.
+ */
+export function __resetDefaultNameDatabaseForTests(loader?: DefaultNamesDbLoader | null): void {
+  defaultDbPromise = null;
+  if (loader !== undefined) {
+    customDefaultDbLoader = loader;
+  }
 }
