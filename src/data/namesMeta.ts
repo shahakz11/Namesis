@@ -1,6 +1,7 @@
 /**
  * Lightweight CBS (למ"ס) metadata, verified unisex reference set, and lazy loader
- * for `namesDbData.json` so entry modules never pull the 281 kB dataset upfront.
+ * for `namesDbData.json` so Home screen and live constraint checks never pull the
+ * 19,734-entry dataset into the initial bundle.
  */
 
 export const UNISEX_NAMES: ReadonlySet<string> = new Set<string>([
@@ -349,7 +350,6 @@ export const NAMES_DB_META = Object.freeze({
   minCount: 5,
   maxCount: 130529,
 });
-
 let cachedNamesDb: Readonly<Record<string, number>> | null = null;
 let pendingNamesDb: Promise<Readonly<Record<string, number>>> | null = null;
 

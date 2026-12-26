@@ -1,13 +1,19 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import tailwindcss from "@tailwindcss/vite";
-import type { Plugin } from "vite";
-import { defineConfig } from "vitest/config";
+import { defineConfig, type Plugin } from "vite";
+import type { ViteUserConfig } from "vitest/config";
 import {
   formatShardId,
   NAME_INSIGHTS_SHARD_COUNT,
   partitionNameInsightsData,
 } from "./src/data/nameInsightsShard";
+
+declare module "vite" {
+  interface UserConfig {
+    test?: ViteUserConfig["test"];
+  }
+}
 
 const VIRTUAL_SHARDS_ID = "virtual:name-insights-shards";
 const RESOLVED_VIRTUAL_SHARDS_ID = `\0${VIRTUAL_SHARDS_ID}`;
@@ -161,8 +167,14 @@ export default defineConfig({
           if (id.includes("node_modules/peerjs")) {
             return "peerjs";
           }
-          if (id.includes("node_modules/qrcode") || id.includes("node_modules/canvas-confetti")) {
-            return "party-fx";
+          if (id.includes("node_modules/qrcode")) {
+            return "qrcode";
+          }
+          if (id.includes("node_modules/canvas-confetti")) {
+            return "canvas-confetti";
+          }
+          if (id.includes("commonjsHelpers")) {
+            return "cjs-helpers";
           }
           return undefined;
         },
