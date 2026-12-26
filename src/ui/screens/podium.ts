@@ -24,7 +24,7 @@ import {
   X,
 } from "lucide";
 import { computePodium, formatShareSummary, getConstraintById, rankLeaderboard } from "@/engine";
-import type { SoloCareerStats, SoloRarestNameRecord } from "@/network";
+import { type SoloCareerStats, type SoloRarestNameRecord, sanitizeBaseUrl } from "@/network";
 import {
   type AppRole,
   type AudioCue,
@@ -913,14 +913,15 @@ export function createPodiumScreen(
       attrs: { type: "button" },
       on: {
         click: async () => {
+          const cleanShareUrl = sanitizeBaseUrl(shareUrl) ?? "https://namesis.app";
           const summary = soloMode
-            ? formatShareSummary(room, shareUrl, {
+            ? formatShareSummary(room, cleanShareUrl, {
                 soloMode: true,
                 soloPlayerId: localPlayerId,
                 soloRarestName: options.soloMatchRarestName,
                 isNewBestScore: options.isNewBestScore,
               })
-            : formatShareSummary(room, shareUrl);
+            : formatShareSummary(room, cleanShareUrl);
           if (typeof navigator !== "undefined" && typeof navigator.share === "function") {
             try {
               await navigator.share({
