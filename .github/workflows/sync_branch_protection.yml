@@ -46,13 +46,23 @@ jobs:
           fi
 
           if [ -z "$ADMIN_RULESET_TOKEN" ]; then
+            mode_label="sync"
             if [ "$is_dry_run" = "true" ]; then
-              echo "::warning::ADMIN_RULESET_TOKEN secret is not configured. Skipping read-only branch protection drift audit."
-              exit 0
-            else
-              echo "::error::ADMIN_RULESET_TOKEN secret is required to sync branch protection rulesets (fine-grained PAT with Administration: Read and write)."
-              exit 1
+              mode_label="read-only drift audit"
             fi
+            echo "::error::ADMIN_RULESET_TOKEN secret is required to run branch protection ${mode_label} (fine-grained PAT with Administration: Read and write)."
+            if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+              printf '%s\n' \
+                '### Branch Protection Sync Failed (Missing Secret)' \
+                '' \
+                "\`ADMIN_RULESET_TOKEN\` is not configured, so the branch protection ${mode_label} cannot run." \
+                '' \
+                "**Required secret:** \`ADMIN_RULESET_TOKEN\` — fine-grained PAT scoped to \`${GITHUB_REPOSITORY}\` with **Administration: Read and write** permission." \
+                '' \
+                "Add \`ADMIN_RULESET_TOKEN\` under **Settings -> Secrets and variables -> Actions** and trigger **Sync Branch Protection** (\`dry_run: false\`) to synchronize live branch protection with \`${RULESET_FILE}\`." \
+                >> "$GITHUB_STEP_SUMMARY"
+            fi
+            exit 1
           fi
 
           DRY_RUN="$is_dry_run" node --input-type=module - <<'NODE'

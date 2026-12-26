@@ -51,6 +51,26 @@ Running `npm install` (or `npm ci`) automatically runs `"prepare": "husky"` and 
 - When no `.ts` or `.tsx` files are staged (e.g., docs or static assets only), typecheck and Vitest are skipped so the commit completes immediately.
 - Any non-zero exit code aborts the commit. Do not bypass hooks or suppress check errors.
 
+## Branch Protection & PR Automation Secrets
+
+Declarative branch protection for `main` is defined in `.github/rulesets/main-branch-protection.json` (corresponding to live GitHub ruleset `30523556`). It enforces `strict_required_status_checks_policy: true` alongside all three required status checks (`CI Gate (All Tests & Builds)`, `Lint Gate (All Checks)`, and `Deploy PR Verification Gate`).
+
+Both governance workflows keep least-privilege `GITHUB_TOKEN` permissions (`permissions: contents: read`) and fail closed (exit `1` with an `::error::` annotation and `GITHUB_STEP_SUMMARY` note) whenever their required Actions secret is unset. Never commit tokens or credentials to the repository; store them only under **Settings -> Secrets and variables -> Actions**.
+
+| Secret | Workflow | Fine-Grained PAT Repository Permissions (`shahakz11/Namesis`) | Purpose |
+| --- | --- | --- | --- |
+| `ADMIN_RULESET_TOKEN` | `.github/workflows/sync_branch_protection.yml` | **Administration: Read and write** | Audits live ruleset `30523556` daily (`schedule`, read-only) and applies `.github/rulesets/main-branch-protection.json` on `push` or `workflow_dispatch` (`dry_run: false`). |
+| `PR_AUTO_UPDATE_TOKEN` | `.github/workflows/auto-update-prs.yml` | **Contents: Read and write**, **Pull requests: Read and write** | Updates eligible open non-draft PRs (auto-merge enabled or `auto-update` label) after pushes to `main` (or `workflow_dispatch`) so all three required status check workflows re-run. |
+
+Note: `PR_AUTO_UPDATE_TOKEN` intentionally omits `Workflows: Read and write` to preserve least privilege; PRs that modify `.github/workflows/*` are logged with a warning and skipped for manual update.
+
+### Provisioning Tokens & Manual Drift Remediation
+
+1. Create or rotate the fine-grained PATs scoped only to `shahakz11/Namesis` with the permissions listed above and save them as repository Actions secrets (`ADMIN_RULESET_TOKEN` and `PR_AUTO_UPDATE_TOKEN`).
+2. Open **Actions -> Sync Branch Protection -> Run workflow**, set `dry_run` to `false`, and run it to synchronize live ruleset `30523556` with `.github/rulesets/main-branch-protection.json` (ensuring `strict_required_status_checks_policy: true`).
+3. Confirm zero drift by running **Sync Branch Protection** with `dry_run: true` (or verifying the next scheduled `06:00 UTC` audit passes).
+4. Confirm automatic PR updates by pushing to `main` (or running **Actions -> Auto-Update PRs -> Run workflow**) and verifying eligible open non-draft PRs update and re-run `CI Gate (All Tests & Builds)`, `Lint Gate (All Checks)`, and `Deploy PR Verification Gate`.
+
 ## Guardrails
 
 - Keep strict TypeScript compiler options in `tsconfig.json` intact.
