@@ -2489,14 +2489,15 @@ describe("Results Screen Post-Reveal Gating & Polish", () => {
     return room;
   }
 
-  it("gates gemBanner, #winner-insights-card, and leaderboardCard until Beat 3 finishes", async () => {
+  it("gates gemBanner, #winner-insights-card, leaderboardCard, and #btn-next-round until Beat 3 finishes", async () => {
     vi.useFakeTimers();
     const { preloadNameInsights } = await import("../data/nameInsights");
     vi.mocked(preloadNameInsights).mockClear();
 
+    const onNextRound = vi.fn();
     const room = makeStandardResultsRoom();
     const resultsView = createResultsScreen(room, "host", "p1", new Map(), {
-      onNextRound: vi.fn(),
+      onNextRound,
       onPlayCue: vi.fn(),
     });
     root.replaceChildren(resultsView.element);
@@ -2508,26 +2509,39 @@ describe("Results Screen Post-Reveal Gating & Polish", () => {
     const gemBanner = root.querySelector<HTMLElement>("#gem-bonus-banner")!;
     const insightsCard = root.querySelector<HTMLElement>("#winner-insights-card")!;
     const leaderboardCard = root.querySelector<HTMLElement>("#leaderboard-card")!;
+    const nextRoundBtn = root.querySelector<HTMLButtonElement>("#btn-next-round")!;
     const pendingHint = root.querySelector<HTMLElement>("#reveal-pending-hint")!;
     const skipBtn = root.querySelector<HTMLButtonElement>("#btn-skip-reveal")!;
 
-    // At t=0, post-reveal sections are hidden and aria-hidden, skip button has corrected Hebrew label
+    // At t=0, post-reveal sections (including #btn-next-round) are hidden and aria-hidden
     expect(skipBtn.textContent).toContain("דלג על האנימציה");
     expect(skipBtn.hidden).toBe(false);
     expect(pendingHint.hidden).toBe(false);
     expect(postReveal.hidden).toBe(true);
     expect(postReveal.getAttribute("aria-hidden")).toBe("true");
+    expect(postReveal.contains(nextRoundBtn)).toBe(true);
+    expect(postReveal.lastElementChild).toBe(nextRoundBtn);
     expect(gemBanner.getAttribute("aria-hidden")).toBe("true");
     expect(insightsCard.getAttribute("aria-hidden")).toBe("true");
     expect(leaderboardCard.getAttribute("aria-hidden")).toBe("true");
+    expect(leaderboardCard.getAttribute("tabindex")).toBe("-1");
     expect(leaderboardCard.classList.contains("reveal-card-visible")).toBe(false);
+    expect(nextRoundBtn.classList.contains("reveal-card")).toBe(true);
+    expect(nextRoundBtn.classList.contains("reveal-card-visible")).toBe(false);
+    expect(nextRoundBtn.getAttribute("aria-hidden")).toBe("true");
+
+    // Early programmatic click while reveal is in progress is ignored
+    nextRoundBtn.click();
+    expect(onNextRound).not.toHaveBeenCalled();
 
     // After Beat 1 (120ms) and Beat 2 non-winner (600ms), post-reveal is STILL hidden
     vi.advanceTimersByTime(650);
     expect(postReveal.hidden).toBe(true);
     expect(pendingHint.hidden).toBe(false);
+    nextRoundBtn.click();
+    expect(onNextRound).not.toHaveBeenCalled();
 
-    // After Beat 3 winner reveals (600ms + 340ms = 940ms), post-reveal sections unlock
+    // After Beat 3 winner reveals (600ms + 340ms = 940ms), post-reveal sections & #btn-next-round unlock
     vi.advanceTimersByTime(350);
     expect(postReveal.hidden).toBe(false);
     expect(postReveal.hasAttribute("aria-hidden")).toBe(false);
@@ -2537,28 +2551,43 @@ describe("Results Screen Post-Reveal Gating & Polish", () => {
     expect(insightsCard.classList.contains("reveal-card-visible")).toBe(true);
     expect(leaderboardCard.classList.contains("reveal-card-visible")).toBe(true);
     expect(leaderboardCard.hasAttribute("aria-hidden")).toBe(false);
+    expect(nextRoundBtn.classList.contains("reveal-card-visible")).toBe(true);
+    expect(nextRoundBtn.hasAttribute("aria-hidden")).toBe(false);
+
+    nextRoundBtn.click();
+    expect(onNextRound).toHaveBeenCalledTimes(1);
 
     resultsView.dispose();
   });
 
-  it("reveals all cards and post-reveal sections immediately on skip click, cardsList dblclick, or reduced-motion", () => {
-    // 1. Skip button click
+  it("reveals all cards and post-reveal sections immediately on skip click, cardsList dblclick, reduced-motion, or empty results", () => {
+    // 1. Skip button click unlocks #btn-next-round and transfers focus from #btn-skip-reveal
+    const onNextRound1 = vi.fn();
     const room1 = makeStandardResultsRoom();
     const view1 = createResultsScreen(room1, "host", "p1", new Map(), {
-      onNextRound: vi.fn(),
+      onNextRound: onNextRound1,
       onPlayCue: vi.fn(),
     });
     root.replaceChildren(view1.element);
     expect(root.querySelector<HTMLElement>("#post-reveal-sections")?.hidden).toBe(true);
-    root.querySelector<HTMLButtonElement>("#btn-skip-reveal")!.click();
+    const skipBtn1 = root.querySelector<HTMLButtonElement>("#btn-skip-reveal")!;
+    const nextBtn1 = root.querySelector<HTMLButtonElement>("#btn-next-round")!;
+    skipBtn1.focus();
+    skipBtn1.click();
     expect(root.querySelector<HTMLElement>("#post-reveal-sections")?.hidden).toBe(false);
     expect(root.querySelector<HTMLElement>("#reveal-pending-hint")?.hidden).toBe(true);
+    expect(nextBtn1.classList.contains("reveal-card-visible")).toBe(true);
+    expect(nextBtn1.hasAttribute("aria-hidden")).toBe(false);
+    expect(document.activeElement).toBe(nextBtn1);
+    nextBtn1.click();
+    expect(onNextRound1).toHaveBeenCalledTimes(1);
     view1.dispose();
 
     // 2. Double-clicking cardsList
+    const onNextRound2 = vi.fn();
     const room2 = makeStandardResultsRoom();
     const view2 = createResultsScreen(room2, "host", "p1", new Map(), {
-      onNextRound: vi.fn(),
+      onNextRound: onNextRound2,
       onPlayCue: vi.fn(),
     });
     root.replaceChildren(view2.element);
@@ -2567,6 +2596,8 @@ describe("Results Screen Post-Reveal Gating & Polish", () => {
     firstCard.parentElement!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
     expect(root.querySelector<HTMLElement>("#post-reveal-sections")?.hidden).toBe(false);
     expect(root.querySelector<HTMLButtonElement>("#btn-skip-reveal")?.hidden).toBe(true);
+    root.querySelector<HTMLButtonElement>("#btn-next-round")!.click();
+    expect(onNextRound2).toHaveBeenCalledTimes(1);
     view2.dispose();
 
     // 3. prefers-reduced-motion: reduce
@@ -2586,15 +2617,21 @@ describe("Results Screen Post-Reveal Gating & Polish", () => {
     });
 
     try {
+      const onNextRound3 = vi.fn();
       const room3 = makeStandardResultsRoom();
       const view3 = createResultsScreen(room3, "host", "p1", new Map(), {
-        onNextRound: vi.fn(),
+        onNextRound: onNextRound3,
         onPlayCue: vi.fn(),
       });
       root.replaceChildren(view3.element);
       expect(root.querySelector("#btn-skip-reveal")).toBeNull();
       expect(root.querySelector<HTMLElement>("#post-reveal-sections")?.hidden).toBe(false);
       expect(root.querySelector<HTMLElement>("#reveal-pending-hint")?.hidden).toBe(true);
+      const nextBtn3 = root.querySelector<HTMLButtonElement>("#btn-next-round")!;
+      expect(nextBtn3.classList.contains("reveal-card-visible")).toBe(true);
+      expect(nextBtn3.hasAttribute("aria-hidden")).toBe(false);
+      nextBtn3.click();
+      expect(onNextRound3).toHaveBeenCalledTimes(1);
       expect(
         root
           .querySelector<HTMLElement>('[data-result-player-id="p1"]')
@@ -2607,6 +2644,103 @@ describe("Results Screen Post-Reveal Gating & Polish", () => {
         value: originalMatchMedia,
       });
     }
+
+    // 4. Empty results (results.length === 0) opens immediately without delay
+    const onNextRound4 = vi.fn();
+    const room4 = makeStandardResultsRoom();
+    room4.roundResults[1] = [];
+    const view4 = createResultsScreen(room4, "host", "p1", new Map(), {
+      onNextRound: onNextRound4,
+      onPlayCue: vi.fn(),
+    });
+    root.replaceChildren(view4.element);
+    expect(root.querySelector("#btn-skip-reveal")).toBeNull();
+    expect(root.querySelector<HTMLElement>("#post-reveal-sections")?.hidden).toBe(false);
+    expect(root.querySelector<HTMLElement>("#reveal-pending-hint")?.hidden).toBe(true);
+    const nextBtn4 = root.querySelector<HTMLButtonElement>("#btn-next-round")!;
+    expect(nextBtn4.classList.contains("reveal-card-visible")).toBe(true);
+    nextBtn4.click();
+    expect(onNextRound4).toHaveBeenCalledTimes(1);
+    view4.dispose();
+  });
+
+  it("transfers keyboard focus from #btn-skip-reveal to #btn-next-round (host) or #leaderboard-card (guest) on timer completion and fallback", () => {
+    vi.useFakeTimers();
+
+    // 1. Host natural timer completion while skipBtn is focused
+    const hostRoom = makeStandardResultsRoom();
+    const hostView = createResultsScreen(hostRoom, "host", "p1", new Map(), {
+      onNextRound: vi.fn(),
+      onPlayCue: vi.fn(),
+    });
+    root.replaceChildren(hostView.element);
+    const hostSkip = root.querySelector<HTMLButtonElement>("#btn-skip-reveal")!;
+    const hostNext = root.querySelector<HTMLButtonElement>("#btn-next-round")!;
+    hostSkip.focus();
+    expect(document.activeElement).toBe(hostSkip);
+    vi.advanceTimersByTime(1000);
+    expect(hostSkip.hidden).toBe(true);
+    expect(document.activeElement).toBe(hostNext);
+    hostView.dispose();
+
+    // 2. Guest skip click transfers focus to #leaderboard-card and gates waiting banner
+    const guestRoom = makeStandardResultsRoom();
+    const guestView = createResultsScreen(guestRoom, "player", "p2", new Map(), {
+      onNextRound: vi.fn(),
+      onPlayCue: vi.fn(),
+    });
+    root.replaceChildren(guestView.element);
+    const guestPostReveal = root.querySelector<HTMLElement>("#post-reveal-sections")!;
+    const guestSkip = root.querySelector<HTMLButtonElement>("#btn-skip-reveal")!;
+    const guestLeaderboard = root.querySelector<HTMLElement>("#leaderboard-card")!;
+    expect(guestPostReveal.hidden).toBe(true);
+    expect(guestPostReveal.lastElementChild?.textContent).toContain("ממתינים למארח");
+    expect(guestPostReveal.lastElementChild?.getAttribute("aria-hidden")).toBe("true");
+    guestSkip.focus();
+    guestSkip.click();
+    expect(guestPostReveal.hidden).toBe(false);
+    expect(guestPostReveal.lastElementChild?.hasAttribute("aria-hidden")).toBe(false);
+    expect(guestPostReveal.lastElementChild?.classList.contains("reveal-card-visible")).toBe(true);
+    expect(document.activeElement).toBe(guestLeaderboard);
+    guestView.dispose();
+
+    // 3. All players failed to submit (validResults.length === 0) fallback timer unlocks & transfers focus
+    const onNextRoundFallback = vi.fn();
+    const fallbackRoom = makeStandardResultsRoom();
+    fallbackRoom.roundResults[1] = [
+      {
+        playerId: "p1",
+        nickname: "נועה",
+        submittedName: "",
+        canonicalName: "",
+        count: 0,
+        status: "no_submission",
+        rank: null,
+        basePoints: 0,
+        rarityBonus: 0,
+        points: 0,
+        rarityTier: null,
+        rarityPct: 0,
+        source: "local_db",
+      },
+    ];
+    const fallbackView = createResultsScreen(fallbackRoom, "host", "p1", new Map(), {
+      onNextRound: onNextRoundFallback,
+      onPlayCue: vi.fn(),
+    });
+    root.replaceChildren(fallbackView.element);
+    const fallbackSkip = root.querySelector<HTMLButtonElement>("#btn-skip-reveal")!;
+    const fallbackNext = root.querySelector<HTMLButtonElement>("#btn-next-round")!;
+    fallbackNext.click();
+    expect(onNextRoundFallback).not.toHaveBeenCalled();
+    fallbackSkip.focus();
+    vi.advanceTimersByTime(700);
+    expect(root.querySelector<HTMLElement>("#post-reveal-sections")?.hidden).toBe(false);
+    expect(fallbackNext.classList.contains("reveal-card-visible")).toBe(true);
+    expect(document.activeElement).toBe(fallbackNext);
+    fallbackNext.click();
+    expect(onNextRoundFallback).toHaveBeenCalledTimes(1);
+    fallbackView.dispose();
   });
 
   it("shows zero red rank-drop arrows after Round 1 for both host and guest clients", async () => {
