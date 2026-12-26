@@ -28,6 +28,9 @@ export const MAX_CLIENT_REGISTER_PER_IP = 24;
 export const STALE_SENDER_IDLE_TTL_MS = 75_000; // 75 seconds
 export const UNPOLLED_SENDER_GRACE_MS = 15_000; // 15 seconds
 const MAX_RATE_LIMIT_BUCKETS = 1_000;
+const MAX_PRESENCE_CACHE_ENTRIES = 2_000;
+const MAX_INBOX_COUNT_ENTRIES = 2_000;
+const SEND_PRUNE_FALLBACK_INTERVAL = 50;
 const MAX_CAS_RETRIES = 5;
 const CAS_RETRY_MIN_JITTER_MS = 5;
 const CAS_RETRY_MAX_JITTER_MS = 20;
@@ -44,6 +47,7 @@ interface RoomMeta {
   hostToken: string;
   createdAt: number;
   updatedAt: number;
+  hasLegacySnapshots?: boolean;
 }
 
 interface InboxMessage {
@@ -82,6 +86,12 @@ interface BroadcastState {
 interface ClientTokenEntry {
   token: string;
   createdAt?: number;
+  lastPresenceAt?: number;
+}
+
+interface CachedPresenceState {
+  lastSeen: number;
+  lastPolledAt?: number;
 }
 
 export interface BlobGetWithMetadataResult {
@@ -139,6 +149,11 @@ let lastGeneratedSeq = 0;
 const clientSendRateBuckets = new Map<string, number[]>();
 const clientRegisterRoomIpRateBuckets = new Map<string, number[]>();
 const clientRegisterIpRateBuckets = new Map<string, number[]>();
+const senderPresenceCache = new Map<string, CachedPresenceState>();
+const roomInboxPendingCounts = new Map<string, number>();
+const senderInboxPendingCounts = new Map<string, number>();
+let hostSendPruneCounter = 0;
+let clientSendPruneCounter = 0;
 
 function nextMemoryEtag(): string {
   memoryEtagCounter += 1;
@@ -335,10 +350,20 @@ export function resetMemoryStoreForTests(): void {
   clientSendRateBuckets.clear();
   clientRegisterRoomIpRateBuckets.clear();
   clientRegisterIpRateBuckets.clear();
+  senderPresenceCache.clear();
+  roomInboxPendingCounts.clear();
+  senderInboxPendingCounts.clear();
+  hostSendPruneCounter = 0;
+  clientSendPruneCounter = 0;
 }
 
 export function setStoreForTests(store: BlobStoreLike | null): void {
   storeOverrideForTests = store;
+  senderPresenceCache.clear();
+  roomInboxPendingCounts.clear();
+  senderInboxPendingCounts.clear();
+  hostSendPruneCounter = 0;
+  clientSendPruneCounter = 0;
 }
 
 export function setMaxMemoryRoomsForTests(limit: number): void {
@@ -663,16 +688,44 @@ function extractSenderIdFromClientTokenKey(code: string, key: string): string | 
   }
 }
 
+function setBoundedMapEntry<T>(map: Map<string, T>, key: string, value: T, maxSize: number): void {
+  map.set(key, value);
+  while (map.size > maxSize) {
+    const oldestKey = map.keys().next().value;
+    if (oldestKey === undefined) break;
+    map.delete(oldestKey);
+  }
+}
+
+function clearRoomCaches(code: string): void {
+  const roomKeyPrefix = `${code}:`;
+  roomInboxPendingCounts.delete(code);
+  for (const key of senderPresenceCache.keys()) {
+    if (key.startsWith(roomKeyPrefix)) {
+      senderPresenceCache.delete(key);
+    }
+  }
+  for (const key of senderInboxPendingCounts.keys()) {
+    if (key.startsWith(roomKeyPrefix)) {
+      senderInboxPendingCounts.delete(key);
+    }
+  }
+}
+
 async function removeSenderSlot(
   store: BlobStoreLike,
   code: string,
   senderId: string,
 ): Promise<void> {
-  const outboxList = await store.list({ prefix: outboxPrefix(code, senderId) });
+  senderPresenceCache.delete(`${code}:${senderId}`);
+  const [outboxList, presenceList] = await Promise.all([
+    store.list({ prefix: outboxPrefix(code, senderId) }),
+    store.list({ prefix: presenceSenderPrefix(code, senderId) }),
+  ]);
   await Promise.all([
     store.delete(clientTokenKey(code, senderId)),
     store.delete(snapshotKey(code, senderId)),
-    store.delete(presenceKey(code, senderId)),
+    ...presenceList.blobs.map((blob) => store.delete(blob.key)),
     ...outboxList.blobs.map((blob) => store.delete(blob.key)),
   ]);
 }
@@ -683,11 +736,24 @@ async function isSenderSlotReclaimable(
   senderId: string,
   now: number,
 ): Promise<boolean> {
-  const [rawPresence, outboxList] = await Promise.all([
-    store.get(presenceKey(code, senderId)),
+  const [presenceList, outboxList] = await Promise.all([
+    store.list({ prefix: presenceSenderPrefix(code, senderId) }),
     store.list({ prefix: outboxPrefix(code, senderId) }),
   ]);
 
+  let latestPresenceKey: string | null = null;
+  let latestTimestamp = -1;
+  for (const blob of presenceList.blobs) {
+    const parsedKey = parsePresenceKey(code, blob.key);
+    if (parsedKey && parsedKey.lastSeen >= latestTimestamp) {
+      latestTimestamp = parsedKey.lastSeen;
+      latestPresenceKey = blob.key;
+    } else if (latestPresenceKey === null) {
+      latestPresenceKey = blob.key;
+    }
+  }
+
+  const rawPresence = latestPresenceKey ? await store.get(latestPresenceKey) : null;
   const presence = parseJson<PresenceEntry>(rawPresence);
   if (!presence || typeof presence.lastSeen !== "number" || !Number.isFinite(presence.lastSeen)) {
     const tokenEntry = parseJson<ClientTokenEntry>(await store.get(clientTokenKey(code, senderId)));
@@ -745,8 +811,36 @@ function presencePrefix(code: string): string {
   return `room:${code}:presence:`;
 }
 
-function presenceKey(code: string, senderId: string): string {
-  return `room:${code}:presence:${encodeSegment(senderId)}`;
+function presenceSenderPrefix(code: string, senderId: string): string {
+  return `room:${code}:presence:${encodeSegment(senderId)}:`;
+}
+
+function presenceKey(code: string, senderId: string, lastSeen: number): string {
+  return `room:${code}:presence:${encodeSegment(senderId)}:${lastSeen}`;
+}
+
+function parsePresenceKey(
+  code: string,
+  key: string,
+): { senderId: string; lastSeen: number } | null {
+  const prefix = presencePrefix(code);
+  if (!key.startsWith(prefix)) return null;
+  const rest = key.slice(prefix.length);
+  const lastColon = rest.lastIndexOf(":");
+  if (lastColon <= 0) return null;
+  const encodedSenderId = rest.slice(0, lastColon);
+  const tsStr = rest.slice(lastColon + 1);
+  if (!/^\d+$/.test(tsStr)) return null;
+  const lastSeen = Number(tsStr);
+  if (!Number.isSafeInteger(lastSeen)) return null;
+  let senderId: string;
+  try {
+    senderId = decodeURIComponent(encodedSenderId);
+  } catch {
+    return null;
+  }
+  if (!isSafeIdentifier(senderId)) return null;
+  return { senderId, lastSeen };
 }
 
 function createUniqueSuffix(): string {
@@ -981,6 +1075,7 @@ function parseJson<T>(raw: string | null): T | null {
 }
 
 async function deleteRoomKeys(store: BlobStoreLike, code: string): Promise<void> {
+  clearRoomCaches(code);
   const { blobs } = await store.list({ prefix: roomPrefix(code) });
   if (blobs.length === 0) return;
   await Promise.all(blobs.map((blob) => store.delete(blob.key)));
@@ -1034,40 +1129,80 @@ async function pruneExcessKeys(
   await Promise.all(excess.map((key) => store.delete(key)));
 }
 
-async function touchPresence(
+function buildPresenceWriteOps(
   store: BlobStoreLike,
   code: string,
   senderId: string,
   now: number,
   throttleMs: number,
+  tokenEntry: ClientTokenEntry | null,
   options?: { isPoll?: boolean; preserveLastPolled?: boolean },
-): Promise<void> {
-  const key = presenceKey(code, senderId);
+): Array<Promise<unknown>> {
   const isPoll = options?.isPoll === true;
   const preserveLastPolled = options?.preserveLastPolled === true;
-  let existing: PresenceEntry | null = null;
-  if (throttleMs > 0 || preserveLastPolled) {
-    existing = parseJson<PresenceEntry>(await store.get(key));
-    if (
-      throttleMs > 0 &&
-      existing &&
-      typeof existing.lastSeen === "number" &&
-      now - existing.lastSeen < throttleMs &&
-      (!isPoll || typeof existing.lastPolledAt === "number")
-    ) {
-      return;
-    }
+  const cacheKey = `${code}:${senderId}`;
+  const cached = senderPresenceCache.get(cacheKey);
+  const prevLastSeen = cached?.lastSeen ?? tokenEntry?.lastPresenceAt;
+  const prevLastPolledAt = cached?.lastPolledAt;
+
+  if (
+    throttleMs > 0 &&
+    prevLastSeen !== undefined &&
+    now - prevLastSeen < throttleMs &&
+    (!isPoll || prevLastPolledAt !== undefined)
+  ) {
+    return [];
   }
+
+  // If this is the first poll within the throttle window, update lastPolledAt in place
+  // on the existing timestamped key so no duplicate presence key or extra delete is created.
+  if (
+    isPoll &&
+    throttleMs > 0 &&
+    prevLastSeen !== undefined &&
+    now - prevLastSeen < throttleMs &&
+    prevLastPolledAt === undefined
+  ) {
+    const entry: PresenceEntry = {
+      senderId,
+      lastSeen: prevLastSeen,
+      lastPolledAt: now,
+    };
+    setBoundedMapEntry(
+      senderPresenceCache,
+      cacheKey,
+      { lastSeen: prevLastSeen, lastPolledAt: now },
+      MAX_PRESENCE_CACHE_ENTRIES,
+    );
+    return [store.set(presenceKey(code, senderId, prevLastSeen), JSON.stringify(entry))];
+  }
+
+  const nextLastPolledAt = isPoll
+    ? now
+    : preserveLastPolled && prevLastPolledAt !== undefined
+      ? prevLastPolledAt
+      : undefined;
+
   const entry: PresenceEntry = {
     senderId,
     lastSeen: now,
-    ...(isPoll
-      ? { lastPolledAt: now }
-      : typeof existing?.lastPolledAt === "number"
-        ? { lastPolledAt: existing.lastPolledAt }
-        : {}),
+    ...(nextLastPolledAt !== undefined ? { lastPolledAt: nextLastPolledAt } : {}),
   };
-  await store.set(key, JSON.stringify(entry));
+
+  setBoundedMapEntry(
+    senderPresenceCache,
+    cacheKey,
+    { lastSeen: now, lastPolledAt: nextLastPolledAt },
+    MAX_PRESENCE_CACHE_ENTRIES,
+  );
+
+  const ops: Array<Promise<unknown>> = [
+    store.set(presenceKey(code, senderId, now), JSON.stringify(entry)),
+  ];
+  if (prevLastSeen !== undefined && prevLastSeen !== now) {
+    ops.push(store.delete(presenceKey(code, senderId, prevLastSeen)));
+  }
+  return ops;
 }
 
 function sleep(ms: number): Promise<void> {
@@ -1247,23 +1382,46 @@ export default async function handler(req: Request, context?: Context): Promise<
       if (!auth.ok) return auth.response;
       const { meta, etag: metaEtag } = auth;
 
-      if (ackIds.length > 0) {
-        await Promise.all(ackIds.map((id) => store.delete(inboxItemKey(code, id))));
-      }
+      const ackKeySet = new Set(ackIds.map((id) => inboxItemKey(code, id)));
+      const now = Date.now();
+      const shouldRefreshMeta = now - meta.updatedAt > META_TTL_REFRESH_MS;
 
       const [inboxList, presenceList] = await Promise.all([
         store.list({ prefix: inboxPrefix(code) }),
         store.list({ prefix: presencePrefix(code) }),
+        ...ackIds.map((id) => store.delete(inboxItemKey(code, id))),
+        ...(shouldRefreshMeta
+          ? [
+              store.set(
+                metaKey(code),
+                JSON.stringify({ ...meta, updatedAt: now } satisfies RoomMeta),
+                metaEtag !== undefined ? { onlyIfMatch: metaEtag } : undefined,
+              ),
+            ]
+          : []),
       ]);
 
-      const sortedInboxKeys = inboxList.blobs.map((b) => b.key).sort();
-      const rawInboxValues = await Promise.all(sortedInboxKeys.map((key) => store.get(key)));
+      const remainingInboxKeys = inboxList.blobs
+        .map((b) => b.key)
+        .filter((key) => !ackKeySet.has(key))
+        .sort();
+
+      const keysToDelete: string[] = [];
+      let inboxKeysToFetch = remainingInboxKeys;
+      if (remainingInboxKeys.length > MAX_INBOX_SIZE) {
+        const excessCount = remainingInboxKeys.length - MAX_INBOX_SIZE;
+        keysToDelete.push(...remainingInboxKeys.slice(0, excessCount));
+        inboxKeysToFetch = remainingInboxKeys.slice(excessCount);
+      }
+
+      const rawInboxValues =
+        inboxKeysToFetch.length > 0
+          ? await Promise.all(inboxKeysToFetch.map((key) => store.get(key)))
+          : [];
 
       const messages: Array<{ id: string; seq: number; senderId: string; payload: unknown }> = [];
-      const keysToDelete: string[] = [];
-
-      for (let i = 0; i < sortedInboxKeys.length; i += 1) {
-        const key = sortedInboxKeys[i]!;
+      for (let i = 0; i < inboxKeysToFetch.length; i += 1) {
+        const key = inboxKeysToFetch[i]!;
         const parsed = parseJson<InboxMessage>(rawInboxValues[i] ?? null);
         if (!parsed || typeof parsed.senderId !== "string" || typeof parsed.seq !== "number") {
           keysToDelete.push(key);
@@ -1281,36 +1439,67 @@ export default async function handler(req: Request, context?: Context): Promise<
         });
       }
 
-      if (keysToDelete.length > 0) {
-        await Promise.all(keysToDelete.map((key) => store.delete(key)));
-      }
-
-      const presence: Record<string, number> = Object.create(null) as Record<string, number>;
-      if (presenceList.blobs.length > 0) {
-        const rawPresenceValues = await Promise.all(
-          presenceList.blobs.map((blob) => store.get(blob.key)),
-        );
-        for (const raw of rawPresenceValues) {
-          const entry = parseJson<PresenceEntry>(raw);
-          if (
-            entry &&
-            isSafeIdentifier(entry.senderId) &&
-            typeof entry.lastSeen === "number" &&
-            Number.isFinite(entry.lastSeen)
-          ) {
-            presence[entry.senderId] = entry.lastSeen;
+      // Sync in-memory pending inbox counters with the post-poll inbox state
+      if (messages.length === 0) {
+        roomInboxPendingCounts.delete(code);
+        const roomKeyPrefix = `${code}:`;
+        for (const key of senderInboxPendingCounts.keys()) {
+          if (key.startsWith(roomKeyPrefix)) {
+            senderInboxPendingCounts.delete(key);
           }
+        }
+      } else {
+        setBoundedMapEntry(roomInboxPendingCounts, code, messages.length, MAX_INBOX_COUNT_ENTRIES);
+        const senderCounts = new Map<string, number>();
+        for (const msg of messages) {
+          senderCounts.set(msg.senderId, (senderCounts.get(msg.senderId) ?? 0) + 1);
+        }
+        const roomKeyPrefix = `${code}:`;
+        for (const key of senderInboxPendingCounts.keys()) {
+          if (key.startsWith(roomKeyPrefix)) {
+            senderInboxPendingCounts.delete(key);
+          }
+        }
+        for (const [sid, count] of senderCounts) {
+          setBoundedMapEntry(
+            senderInboxPendingCounts,
+            `${code}:${sid}`,
+            count,
+            MAX_INBOX_COUNT_ENTRIES,
+          );
         }
       }
 
-      const now = Date.now();
-      if (now - meta.updatedAt > META_TTL_REFRESH_MS) {
-        const refreshed: RoomMeta = { ...meta, updatedAt: now };
-        await store.set(
-          metaKey(code),
-          JSON.stringify(refreshed),
-          metaEtag !== undefined ? { onlyIfMatch: metaEtag } : undefined,
-        );
+      const presence: Record<string, number> = Object.create(null) as Record<string, number>;
+      const bestPresenceBySender = new Map<string, { lastSeen: number; key: string }>();
+      for (const blob of presenceList.blobs) {
+        const parsedKey = parsePresenceKey(code, blob.key);
+        if (!parsedKey) {
+          keysToDelete.push(blob.key);
+          continue;
+        }
+        const existingBest = bestPresenceBySender.get(parsedKey.senderId);
+        if (!existingBest) {
+          bestPresenceBySender.set(parsedKey.senderId, {
+            lastSeen: parsedKey.lastSeen,
+            key: blob.key,
+          });
+        } else if (parsedKey.lastSeen > existingBest.lastSeen) {
+          keysToDelete.push(existingBest.key);
+          bestPresenceBySender.set(parsedKey.senderId, {
+            lastSeen: parsedKey.lastSeen,
+            key: blob.key,
+          });
+        } else {
+          keysToDelete.push(blob.key);
+        }
+      }
+      for (const [sid, best] of bestPresenceBySender) {
+        presence[sid] = best.lastSeen;
+      }
+
+      if (keysToDelete.length > 0) {
+        await Promise.all(keysToDelete.map((key) => store.delete(key)));
       }
 
       return jsonResponse({ ok: true, messages, presence });
@@ -1341,7 +1530,10 @@ export default async function handler(req: Request, context?: Context): Promise<
         return jsonResponse({ ok: false, error: "PAYLOAD_TOO_LARGE" }, 413);
       }
       await store.set(outboxItemKey(code, targetSenderId, id), serializedEntry);
-      await pruneExcessKeys(store, outboxPrefix(code, targetSenderId), MAX_OUTBOX_PER_SENDER);
+      hostSendPruneCounter += 1;
+      if (hostSendPruneCounter % SEND_PRUNE_FALLBACK_INTERVAL === 0) {
+        await pruneExcessKeys(store, outboxPrefix(code, targetSenderId), MAX_OUTBOX_PER_SENDER);
+      }
 
       return jsonResponse({ ok: true, id, seq });
     }
@@ -1356,9 +1548,6 @@ export default async function handler(req: Request, context?: Context): Promise<
       const playerCurrentSubmissions = body["playerCurrentSubmissions"];
       const senderToPlayerId = body["senderToPlayerId"];
       const perSenderRooms = body["perSenderRooms"];
-
-      const auth = await loadAuthorizedHostRoom(store, code, hostToken);
-      if (!auth.ok) return auth.response;
 
       if (isPlainObject(baseRoom)) {
         const incomingVersion = extractRoomVersion(baseRoom);
@@ -1400,8 +1589,22 @@ export default async function handler(req: Request, context?: Context): Promise<
           return jsonResponse({ ok: false, error: "PAYLOAD_TOO_LARGE" }, 413);
         }
 
+        const [auth, initialBroadcastEntry] = await Promise.all([
+          loadAuthorizedHostRoom(store, code, hostToken),
+          store.getWithMetadata(broadcastKey(code)),
+        ]);
+        if (!auth.ok) return auth.response;
+
+        let prefetchedBroadcastEntry: BlobGetWithMetadataResult | null | undefined =
+          initialBroadcastEntry;
+
         return runWithCasRetry(async () => {
-          const existingEntry = await store.getWithMetadata(broadcastKey(code));
+          const existingEntry =
+            prefetchedBroadcastEntry !== undefined
+              ? prefetchedBroadcastEntry
+              : await store.getWithMetadata(broadcastKey(code));
+          prefetchedBroadcastEntry = undefined;
+
           const existingBroadcast = parseJson<BroadcastState>(existingEntry?.data ?? null);
           if (
             existingBroadcast?.roomVersion !== undefined &&
@@ -1427,13 +1630,29 @@ export default async function handler(req: Request, context?: Context): Promise<
             return { committed: false };
           }
 
-          const existingSnapshots = await store.list({ prefix: snapshotPrefix(code) });
-          if (existingSnapshots.blobs.length > 0) {
-            await Promise.all(existingSnapshots.blobs.map((blob) => store.delete(blob.key)));
+          if (auth.meta.hasLegacySnapshots) {
+            const existingSnapshots = await store.list({ prefix: snapshotPrefix(code) });
+            const clearedMeta: RoomMeta = {
+              hostToken: auth.meta.hostToken,
+              createdAt: auth.meta.createdAt,
+              updatedAt: auth.meta.updatedAt,
+            };
+            const cleanupOps: Array<Promise<unknown>> = [
+              ...existingSnapshots.blobs.map((blob) => store.delete(blob.key)),
+              store.set(
+                metaKey(code),
+                JSON.stringify(clearedMeta),
+                auth.etag !== undefined ? { onlyIfMatch: auth.etag } : undefined,
+              ),
+            ];
+            await Promise.all(cleanupOps);
           }
           return { committed: true, response: jsonResponse({ ok: true }) };
         });
       }
+
+      const auth = await loadAuthorizedHostRoom(store, code, hostToken);
+      if (!auth.ok) return auth.response;
 
       if (isPlainObject(perSenderRooms)) {
         let legacyVersion: number | undefined;
@@ -1456,7 +1675,7 @@ export default async function handler(req: Request, context?: Context): Promise<
           }
         }
 
-        const writes: Array<Promise<BlobWriteResult>> = [];
+        const writes: Array<Promise<unknown>> = [];
         const activeSnapshotKeys = new Set<string>();
         const serializedEntries: Array<{ key: string; serialized: string }> = [];
         let totalSnapshotBytes = 0;
@@ -1479,6 +1698,11 @@ export default async function handler(req: Request, context?: Context): Promise<
 
         for (const { key, serialized } of serializedEntries) {
           writes.push(store.set(key, serialized));
+        }
+
+        if (!auth.meta.hasLegacySnapshots) {
+          const updatedMeta: RoomMeta = { ...auth.meta, hasLegacySnapshots: true };
+          writes.push(store.set(metaKey(code), JSON.stringify(updatedMeta)));
         }
 
         const existingSnapshots = await store.list({ prefix: snapshotPrefix(code) });
@@ -1516,13 +1740,16 @@ export default async function handler(req: Request, context?: Context): Promise<
         return jsonResponse({ ok: false, error: "PAYLOAD_TOO_LARGE" }, 413);
       }
 
-      const meta = await loadRoomMeta(store, code);
+      const tokenKey = clientTokenKey(code, senderId);
+      const [meta, rawTokenEntry] = await Promise.all([
+        loadRoomMeta(store, code),
+        store.get(tokenKey),
+      ]);
       if (!meta) {
         return jsonResponse({ ok: false, error: "ROOM_NOT_FOUND" }, 404);
       }
 
-      const tokenKey = clientTokenKey(code, senderId);
-      const existingTokenEntry = parseJson<ClientTokenEntry>(await store.get(tokenKey));
+      const existingTokenEntry = parseJson<ClientTokenEntry>(rawTokenEntry);
       const isNewSender = !existingTokenEntry || !isNonEmptyString(existingTokenEntry.token);
 
       if (isNewSender) {
@@ -1573,39 +1800,61 @@ export default async function handler(req: Request, context?: Context): Promise<
       }
 
       const senderTag = senderInboxTag(senderId);
-      const [inboxList, clientList] = await Promise.all([
-        store.list({ prefix: inboxPrefix(code) }),
-        isNewSender ? store.list({ prefix: clientTokenPrefix(code) }) : Promise.resolve(null),
-      ]);
+      const senderCountKey = `${code}:${senderId}`;
+      const cachedRoomPending = roomInboxPendingCounts.get(code) ?? 0;
+      const cachedSenderPending = senderInboxPendingCounts.get(senderCountKey) ?? 0;
+      const needsInboxQuotaCheck =
+        cachedRoomPending >= MAX_INBOX_SIZE || cachedSenderPending >= MAX_INBOX_PER_SENDER;
 
-      if (clientList) {
-        let activeSenderCount = clientList.blobs.length;
-        if (activeSenderCount >= MAX_SENDERS_PER_ROOM) {
-          activeSenderCount = await reclaimSenderSlots(
-            store,
+      if (needsInboxQuotaCheck || isNewSender) {
+        const [inboxList, clientList] = await Promise.all([
+          needsInboxQuotaCheck ? store.list({ prefix: inboxPrefix(code) }) : Promise.resolve(null),
+          isNewSender ? store.list({ prefix: clientTokenPrefix(code) }) : Promise.resolve(null),
+        ]);
+
+        if (clientList) {
+          let activeSenderCount = clientList.blobs.length;
+          if (activeSenderCount >= MAX_SENDERS_PER_ROOM) {
+            activeSenderCount = await reclaimSenderSlots(
+              store,
+              code,
+              clientList.blobs.map((blob) => blob.key),
+              now,
+            );
+          }
+          if (activeSenderCount >= MAX_SENDERS_PER_ROOM) {
+            return jsonResponse({ ok: false, error: "ROOM_FULL" }, 429);
+          }
+        }
+
+        if (inboxList) {
+          setBoundedMapEntry(
+            roomInboxPendingCounts,
             code,
-            clientList.blobs.map((blob) => blob.key),
-            now,
+            inboxList.blobs.length,
+            MAX_INBOX_COUNT_ENTRIES,
           );
-        }
-        if (activeSenderCount >= MAX_SENDERS_PER_ROOM) {
-          return jsonResponse({ ok: false, error: "ROOM_FULL" }, 429);
-        }
-      }
+          if (inboxList.blobs.length >= MAX_INBOX_SIZE) {
+            return jsonResponse({ ok: false, error: "INBOX_FULL" }, 429);
+          }
 
-      if (inboxList.blobs.length >= MAX_INBOX_SIZE) {
-        return jsonResponse({ ok: false, error: "INBOX_FULL" }, 429);
-      }
-
-      const senderTagSegment = `_${senderTag}_`;
-      let senderPendingCount = 0;
-      for (const blob of inboxList.blobs) {
-        if (blob.key.includes(senderTagSegment)) {
-          senderPendingCount += 1;
+          const senderTagSegment = `_${senderTag}_`;
+          let senderPendingCount = 0;
+          for (const blob of inboxList.blobs) {
+            if (blob.key.includes(senderTagSegment)) {
+              senderPendingCount += 1;
+            }
+          }
+          setBoundedMapEntry(
+            senderInboxPendingCounts,
+            senderCountKey,
+            senderPendingCount,
+            MAX_INBOX_COUNT_ENTRIES,
+          );
+          if (senderPendingCount >= MAX_INBOX_PER_SENDER) {
+            return jsonResponse({ ok: false, error: "INBOX_QUOTA_EXCEEDED" }, 429);
+          }
         }
-      }
-      if (senderPendingCount >= MAX_INBOX_PER_SENDER) {
-        return jsonResponse({ ok: false, error: "INBOX_QUOTA_EXCEEDED" }, 429);
       }
 
       let issuedToken: string | undefined;
@@ -1613,7 +1862,11 @@ export default async function handler(req: Request, context?: Context): Promise<
         const candidateToken = randomBytes(32).toString("hex");
         const tokenWrite = await store.set(
           tokenKey,
-          JSON.stringify({ token: candidateToken, createdAt: now } satisfies ClientTokenEntry),
+          JSON.stringify({
+            token: candidateToken,
+            createdAt: now,
+            lastPresenceAt: now,
+          } satisfies ClientTokenEntry),
           { onlyIfNew: true },
         );
         if (tokenWrite.modified) {
@@ -1640,10 +1893,37 @@ export default async function handler(req: Request, context?: Context): Promise<
           removeSenderSlot(store, code, senderId),
         ]);
       } else {
+        const presenceOps = buildPresenceWriteOps(
+          store,
+          code,
+          senderId,
+          now,
+          0,
+          isNewSender ? null : existingTokenEntry,
+          { preserveLastPolled: !isNewSender },
+        );
         await Promise.all([
           store.set(inboxItemKey(code, id), JSON.stringify(entry)),
-          touchPresence(store, code, senderId, now, 0, { preserveLastPolled: !isNewSender }),
+          ...presenceOps,
         ]);
+      }
+
+      setBoundedMapEntry(
+        roomInboxPendingCounts,
+        code,
+        (roomInboxPendingCounts.get(code) ?? 0) + 1,
+        MAX_INBOX_COUNT_ENTRIES,
+      );
+      setBoundedMapEntry(
+        senderInboxPendingCounts,
+        senderCountKey,
+        (senderInboxPendingCounts.get(senderCountKey) ?? 0) + 1,
+        MAX_INBOX_COUNT_ENTRIES,
+      );
+
+      clientSendPruneCounter += 1;
+      if (clientSendPruneCounter % SEND_PRUNE_FALLBACK_INTERVAL === 0) {
+        await pruneExcessKeys(store, inboxPrefix(code), MAX_INBOX_SIZE);
       }
 
       return jsonResponse(
@@ -1670,14 +1950,15 @@ export default async function handler(req: Request, context?: Context): Promise<
         return jsonResponse({ ok: false, error: "INVALID_SENDER" }, 400);
       }
 
-      const meta = await loadRoomMeta(store, code);
+      const [meta, rawTokenEntry] = await Promise.all([
+        loadRoomMeta(store, code),
+        store.get(clientTokenKey(code, senderId)),
+      ]);
       if (!meta) {
         return jsonResponse({ ok: false, error: "ROOM_NOT_FOUND" }, 404);
       }
 
-      const expectedTokenEntry = parseJson<ClientTokenEntry>(
-        await store.get(clientTokenKey(code, senderId)),
-      );
+      const expectedTokenEntry = parseJson<ClientTokenEntry>(rawTokenEntry);
       if (
         !expectedTokenEntry ||
         !isNonEmptyString(expectedTokenEntry.token) ||
@@ -1686,26 +1967,59 @@ export default async function handler(req: Request, context?: Context): Promise<
         return jsonResponse({ ok: false, error: "FORBIDDEN" }, 403);
       }
 
-      if (ackIds.length > 0) {
-        await Promise.all(ackIds.map((id) => store.delete(outboxItemKey(code, senderId, id))));
-      }
-
+      const ackKeySet = new Set(ackIds.map((id) => outboxItemKey(code, senderId, id)));
       const now = Date.now();
-      const [outboxList, rawBroadcast, rawSnapshot] = await Promise.all([
+      const presenceOps = buildPresenceWriteOps(
+        store,
+        code,
+        senderId,
+        now,
+        PRESENCE_WRITE_THROTTLE_MS,
+        expectedTokenEntry,
+        { isPoll: true },
+      );
+
+      const [outboxList, rawBroadcast] = await Promise.all([
         store.list({ prefix: outboxPrefix(code, senderId) }),
         store.get(broadcastKey(code)),
-        store.get(snapshotKey(code, senderId)),
-        touchPresence(store, code, senderId, now, PRESENCE_WRITE_THROTTLE_MS, { isPoll: true }),
+        ...ackIds.map((id) => store.delete(outboxItemKey(code, senderId, id))),
+        ...presenceOps,
       ]);
 
-      const sortedOutboxKeys = outboxList.blobs.map((b) => b.key).sort();
-      const rawOutboxValues = await Promise.all(sortedOutboxKeys.map((key) => store.get(key)));
+      const remainingOutboxKeys = outboxList.blobs
+        .map((b) => b.key)
+        .filter((key) => !ackKeySet.has(key))
+        .sort();
+
+      const keysToDelete: string[] = [];
+      let outboxKeysToFetch = remainingOutboxKeys;
+      if (remainingOutboxKeys.length > MAX_OUTBOX_PER_SENDER) {
+        const excessCount = remainingOutboxKeys.length - MAX_OUTBOX_PER_SENDER;
+        keysToDelete.push(...remainingOutboxKeys.slice(0, excessCount));
+        outboxKeysToFetch = remainingOutboxKeys.slice(excessCount);
+      }
+
+      const broadcastState = parseJson<BroadcastState>(rawBroadcast);
+      const needsLegacySnapshot = !broadcastState?.baseRoom && meta.hasLegacySnapshots === true;
+
+      let rawOutboxValues: Array<string | null> = [];
+      let rawSnapshot: string | null = null;
+      if (outboxKeysToFetch.length > 0 && needsLegacySnapshot) {
+        const [fetchedOutbox, fetchedSnapshot] = await Promise.all([
+          Promise.all(outboxKeysToFetch.map((key) => store.get(key))),
+          store.get(snapshotKey(code, senderId)),
+        ]);
+        rawOutboxValues = fetchedOutbox;
+        rawSnapshot = fetchedSnapshot;
+      } else if (outboxKeysToFetch.length > 0) {
+        rawOutboxValues = await Promise.all(outboxKeysToFetch.map((key) => store.get(key)));
+      } else if (needsLegacySnapshot) {
+        rawSnapshot = await store.get(snapshotKey(code, senderId));
+      }
 
       const messages: Array<{ id: string; seq: number; payload: unknown }> = [];
-      const keysToDelete: string[] = [];
-
-      for (let i = 0; i < sortedOutboxKeys.length; i += 1) {
-        const key = sortedOutboxKeys[i]!;
+      for (let i = 0; i < outboxKeysToFetch.length; i += 1) {
+        const key = outboxKeysToFetch[i]!;
         const parsed = parseJson<OutboxMessage>(rawOutboxValues[i] ?? null);
         if (!parsed || typeof parsed.seq !== "number") {
           keysToDelete.push(key);
@@ -1729,7 +2043,6 @@ export default async function handler(req: Request, context?: Context): Promise<
       }
 
       let roomSync: RoomSnapshotEntry | null = null;
-      const broadcastState = parseJson<BroadcastState>(rawBroadcast);
       if (broadcastState?.baseRoom) {
         const boundPlayerId = broadcastState.senderToPlayer
           ? getOwn(broadcastState.senderToPlayer, senderId)
@@ -1757,7 +2070,7 @@ export default async function handler(req: Request, context?: Context): Promise<
             }
           }
         }
-      } else {
+      } else if (rawSnapshot !== null) {
         const senderEntry = parseJson<RoomSnapshotEntry>(rawSnapshot);
         if (senderEntry) {
           const storedVersion = extractRoomVersion(senderEntry.room);
