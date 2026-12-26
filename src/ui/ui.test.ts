@@ -7022,4 +7022,171 @@ describe("Mobile Modal, Desktop Home Layout & Control Polish", () => {
     expect(guessInput).not.toBeNull();
     expect(guessInput.classList.contains("focus:border-amber-400")).toBe(false);
   });
+
+  it("exposes Hebrew sr-only rank-delta labels without duplicating numbers in createResultsScreen", () => {
+    const room = createRoomState("RES88", { hostPlays: false });
+    room.round = 2;
+    room.players["p_gain2"] = makePlayer({ id: "p_gain2", nickname: "נועה", score: 500 });
+    room.players["p_gain1"] = makePlayer({ id: "p_gain1", nickname: "איתן", score: 400 });
+    room.players["p_same"] = makePlayer({ id: "p_same", nickname: "מאיה", score: 300 });
+    room.players["p_loss1"] = makePlayer({ id: "p_loss1", nickname: "יואב", score: 200 });
+    room.players["p_loss2"] = makePlayer({ id: "p_loss2", nickname: "שירה", score: 100 });
+    room.roundResults[2] = [];
+
+    // Current ranks: p_gain2=1, p_gain1=2, p_same=3, p_loss1=4, p_loss2=5
+    // Previous ranks produce deltas: +2, +1, 0, -1, -2
+    const previousRanks = new Map<string, number>([
+      ["p_gain2", 3],
+      ["p_gain1", 3],
+      ["p_same", 3],
+      ["p_loss1", 3],
+      ["p_loss2", 3],
+    ]);
+
+    const resultsView = createResultsScreen(room, "host", "p_gain2", previousRanks, {
+      onNextRound: vi.fn(),
+      onPlayCue: vi.fn(),
+    });
+    root.appendChild(resultsView.element);
+
+    const rows = Array.from(resultsView.element.querySelectorAll("#leaderboard-card ol li"));
+    expect(rows.length).toBe(5);
+
+    const expected = [
+      { nickname: "נועה", visualDelta: "2", srText: "עלייה של 2 מקומות" },
+      { nickname: "איתן", visualDelta: "1", srText: "עלייה של מקום אחד" },
+      { nickname: "מאיה", visualDelta: null, srText: "ללא שינוי בדירוג" },
+      { nickname: "יואב", visualDelta: "1", srText: "ירידה של מקום אחד" },
+      { nickname: "שירה", visualDelta: "2", srText: "ירידה של 2 מקומות" },
+    ];
+
+    for (let i = 0; i < expected.length; i += 1) {
+      const row = rows[i]!;
+      const exp = expected[i]!;
+      expect(row.textContent).toContain(exp.nickname);
+
+      const srLabel = row.querySelector("span.sr-only");
+      expect(srLabel?.textContent).toBe(exp.srText);
+
+      const hiddenCount = row.querySelector('span[aria-hidden="true"]');
+      if (exp.visualDelta !== null) {
+        expect(hiddenCount?.textContent).toBe(exp.visualDelta);
+      } else {
+        expect(hiddenCount).toBeNull();
+      }
+    }
+
+    resultsView.dispose();
+  });
+
+  it("exposes Hebrew sr-only connected status in createLobbyScreen without duplicating disconnected badges", () => {
+    const room = createRoomState("LBY88", { hostPlays: false });
+    room.players["p_conn"] = makePlayer({
+      id: "p_conn",
+      nickname: "דניאל",
+      connected: true,
+      isBot: false,
+    });
+    room.players["p_bot"] = makePlayer({
+      id: "p_bot",
+      nickname: "בוט-אלפא",
+      connected: false,
+      isBot: true,
+    });
+    room.players["p_disc"] = makePlayer({
+      id: "p_disc",
+      nickname: "תמר",
+      connected: false,
+      isBot: false,
+    });
+
+    const lobby = createLobbyScreen(room, "host", null, "ready", "https://namesis.app/", "מארח", {
+      onUpdateSettings: vi.fn(),
+      onToggleHostPlays: vi.fn(),
+      onHostNicknameChange: vi.fn(),
+      onAddBot: vi.fn(),
+      onKickPlayer: vi.fn(),
+      onStartGame: vi.fn(),
+      onNotify: vi.fn(),
+    });
+    root.appendChild(lobby.element);
+
+    const rows = Array.from(lobby.element.querySelectorAll("#player-list li"));
+    expect(rows.length).toBe(3);
+
+    const rowFor = (name: string) => rows.find((li) => li.textContent?.includes(name))!;
+
+    const connRow = rowFor("דניאל");
+    const connDot = connRow.querySelector('span[title="מחובר"]');
+    expect(connDot?.getAttribute("aria-hidden")).toBe("true");
+    expect(connRow.querySelector("span.sr-only")?.textContent).toBe("מחובר");
+
+    const botRow = rowFor("בוט-אלפא");
+    const botDot = botRow.querySelector('span[title="מחובר"]');
+    expect(botDot?.getAttribute("aria-hidden")).toBe("true");
+    expect(botRow.querySelector("span.sr-only")?.textContent).toBe("מחובר");
+
+    const discRow = rowFor("תמר");
+    const discDot = discRow.querySelector('span[title="מנותק"]');
+    expect(discDot?.getAttribute("aria-hidden")).toBe("true");
+    expect(discRow.querySelector("span.sr-only")).toBeNull();
+    // Visible badge "מנותק" appears exactly once
+    const disconnectedMatches = discRow.textContent?.match(/מנותק/g) ?? [];
+    expect(disconnectedMatches.length).toBe(1);
+
+    lobby.dispose();
+  });
+
+  it("exposes Hebrew sr-only pending status in createInputScreen while keeping submitted and disconnected labels unchanged", () => {
+    const room = createRoomState("INP88", { hostPlays: false });
+    room.phase = "input";
+    room.round = 1;
+    room.players["p_pending"] = makePlayer({
+      id: "p_pending",
+      nickname: "עומר",
+      connected: true,
+    });
+    room.players["p_done"] = makePlayer({
+      id: "p_done",
+      nickname: "רוני",
+      connected: true,
+    });
+    room.players["p_disc"] = makePlayer({
+      id: "p_disc",
+      nickname: "גיא",
+      connected: false,
+    });
+    room.submittedPlayerIds = ["p_done"];
+
+    const inputView = createInputScreen(room, "player", "p_pending", {
+      onSubmitGuess: vi.fn(),
+      onFinishRoundEarly: vi.fn(),
+      onKickPlayer: vi.fn(),
+    });
+    root.appendChild(inputView.element);
+
+    const chips = Array.from(inputView.element.querySelectorAll("#submission-status-chips > div"));
+    expect(chips.length).toBe(3);
+
+    const chipFor = (name: string) => chips.find((chip) => chip.textContent?.includes(name))!;
+
+    const pendingChip = chipFor("עומר");
+    const pendingDot = pendingChip.querySelector("span.bg-amber-400");
+    expect(pendingDot?.getAttribute("aria-hidden")).toBe("true");
+    const hiddenEllipsis = Array.from(
+      pendingChip.querySelectorAll('span[aria-hidden="true"]'),
+    ).find((s) => s.textContent === "...");
+    expect(hiddenEllipsis).not.toBeUndefined();
+    expect(pendingChip.querySelector("span.sr-only")?.textContent).toBe("ממתין להגשה");
+
+    const doneChip = chipFor("רוני");
+    expect(doneChip.textContent).toContain("הוגש");
+    expect(doneChip.querySelector("span.sr-only")).toBeNull();
+
+    const discChip = chipFor("גיא");
+    const discDot = discChip.querySelector("span.bg-rose-400");
+    expect(discDot?.getAttribute("aria-hidden")).toBe("true");
+    expect(discChip.textContent).toContain("מנותק");
+    expect(discChip.querySelector("span.sr-only")).toBeNull();
+  });
 });
