@@ -3156,7 +3156,7 @@ describe("Host Session Persistence & Resume", () => {
     disposeCorrupt();
   });
 
-  it("resumes host room in input phase, passes relayHostToken, marks remote humans disconnected until REJOIN, restarts timer & bots, and clears on exit", () => {
+  it("resumes host room in input phase, passes relayHostToken, marks remote humans disconnected until REJOIN, restarts timer & bots, and clears on exit", async () => {
     vi.useFakeTimers();
     const baseNow = 1_700_000_000_000;
     vi.setSystemTime(baseNow);
@@ -3254,10 +3254,10 @@ describe("Host Session Persistence & Resume", () => {
     expect(loadHostSession()?.room.players["p_remote"]?.score).toBe(95);
 
     // Timer ticks down and bot submits during the resumed input phase
-    vi.advanceTimersByTime(3200);
+    await vi.advanceTimersByTimeAsync(3200);
     expect(Number(root.querySelector("#timer-seconds")?.textContent)).toBeLessThan(15);
 
-    vi.advanceTimersByTime(11_000);
+    await vi.advanceTimersByTimeAsync(11_000);
     expect(loadHostSession()?.room.submittedPlayerIds).toContain("bot_1");
 
     // Confirming exit from header back button clears the saved host session

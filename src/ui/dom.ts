@@ -6,6 +6,32 @@
 import type confettiType from "canvas-confetti";
 import { createElement as createLucideElement } from "lucide";
 
+type ConfettiFn = typeof confettiType;
+
+let cachedConfetti: ConfettiFn | null = null;
+let confettiLoaderPromise: Promise<ConfettiFn> | null = null;
+let confettiCanvas: HTMLCanvasElement | null = null;
+let confettiLauncher: confettiType.CreateTypes | null = null;
+
+function loadConfetti(): Promise<ConfettiFn> {
+  if (cachedConfetti) {
+    return Promise.resolve(cachedConfetti);
+  }
+  if (!confettiLoaderPromise) {
+    confettiLoaderPromise = import("canvas-confetti")
+      .then((mod) => {
+        const fn = ((mod as { default?: ConfettiFn }).default ?? mod) as ConfettiFn;
+        cachedConfetti = fn;
+        return fn;
+      })
+      .catch((err) => {
+        confettiLoaderPromise = null;
+        throw err;
+      });
+  }
+  return confettiLoaderPromise;
+}
+
 export type DomChild = Node | string | number | null | undefined | false;
 
 export interface ElementOptions {
@@ -171,24 +197,6 @@ export async function copyToClipboard(text: string): Promise<boolean> {
   }
 }
 
-type ConfettiFn = typeof confettiType;
-
-let confettiPromise: Promise<ConfettiFn | null> | null = null;
-let confettiCanvas: HTMLCanvasElement | null = null;
-let confettiLauncher: confettiType.CreateTypes | null = null;
-
-function loadConfetti(): Promise<ConfettiFn | null> {
-  if (!confettiPromise) {
-    confettiPromise = import("canvas-confetti")
-      .then((mod) => (typeof mod.default === "function" ? mod.default : null))
-      .catch(() => {
-        confettiPromise = null;
-        return null;
-      });
-  }
-  return confettiPromise;
-}
-
 function getConfettiLauncher(confettiMod: ConfettiFn): confettiType.CreateTypes | null {
   if (typeof window === "undefined" || typeof document === "undefined" || !document.body) {
     return null;
@@ -224,8 +232,9 @@ function getConfettiLauncher(confettiMod: ConfettiFn): confettiType.CreateTypes 
 export function triggerConfetti(kind: "gem" | "podium"): void {
   if (isReducedMotion()) return;
   if (typeof window === "undefined" || typeof document === "undefined") return;
-  void loadConfetti().then((confettiMod) => {
-    if (!confettiMod || isReducedMotion()) return;
+
+  const launch = (confettiMod: ConfettiFn): void => {
+    if (isReducedMotion()) return;
     try {
       const fire = getConfettiLauncher(confettiMod);
       if (!fire) return;
@@ -268,5 +277,18 @@ export function triggerConfetti(kind: "gem" | "podium"): void {
     } catch {
       // Ignore canvas errors in jsdom
     }
-  });
+  };
+
+  if (cachedConfetti) {
+    launch(cachedConfetti);
+    return;
+  }
+
+  void loadConfetti()
+    .then((confettiMod) => {
+      launch(confettiMod);
+    })
+    .catch(() => {
+      // Gracefully no-op if canvas-confetti fails to load on a flaky network
+    });
 }
