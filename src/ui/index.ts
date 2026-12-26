@@ -12,7 +12,14 @@ export {
 } from "./components/hostStatusBanner";
 export {
   buildNameInsightsBody,
+  createNameInsightsCard,
   createWinnerInsightsCard,
+  type NameInsightCandidate,
+  type NameInsightsCardHandle,
+  type NameInsightsCardOptions,
+  type WinnerInsightsCardHandle,
+  type WinnerInsightsCardOptions,
+  type WinnerNameCandidate,
 } from "./components/nameInsightsCard";
 export {
   createRadioPillGroup,

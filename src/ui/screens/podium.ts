@@ -10,6 +10,7 @@
  */
 
 import {
+  ChartColumn,
   ChevronDown,
   Crown,
   Gem,
@@ -36,12 +37,18 @@ import {
   type RoundResult,
 } from "@/types";
 import { createPlayerAvatarBadge } from "../components/avatarBadge";
+import {
+  createNameInsightsCard,
+  type NameInsightCandidate,
+  type NameInsightsCardHandle,
+} from "../components/nameInsightsCard";
 import { createSoloCareerStrip } from "../components/soloCareerStrip";
 import {
   copyToClipboard,
   el,
   formatNumber,
   icon,
+  isReducedMotion,
   isShareAbortError,
   triggerConfetti,
 } from "../dom";
@@ -65,6 +72,7 @@ export interface PodiumOptions {
 export interface PodiumView {
   element: HTMLElement;
   patch: (room: RoomState) => void;
+  dispose?: () => void;
 }
 
 const RECAP_RARITY_META: Readonly<Record<RarityTier, { label: string; badgeClass: string }>> = {
@@ -560,73 +568,207 @@ export function createPodiumScreen(
 
   // 3 Highlight Cards
   const highlightCards: HTMLElement[] = [];
+  const hasBigBlunder = Boolean(room.mostCommonOverall && room.mostCommonOverall.count >= 5000);
+  const showDuplicateTelepathy = !hasBigBlunder && room.totalDuplicateCollisions > 0;
+
+  // Build lazy podium highlight insight candidates (zero shard fetches until first click)
+  const podiumInsightCandidates: NameInsightCandidate[] = [];
+  const seenHighlightNames = new Set<string>();
+  const rarestName =
+    room.rarestOverall && room.rarestOverall.count > 0 ? room.rarestOverall.name.trim() : "";
+  if (rarestName && room.rarestOverall) {
+    seenHighlightNames.add(rarestName);
+    podiumInsightCandidates.push({
+      name: rarestName,
+      playerNames: [room.rarestOverall.nickname],
+      chipLabel: `💎 ${rarestName}`,
+      subtitleDetail: `השם הכי נדיר במשחק • הוגש ע״י ${room.rarestOverall.nickname}`,
+    });
+  }
+  const mostCommonName =
+    !showDuplicateTelepathy && room.mostCommonOverall && room.mostCommonOverall.count > 0
+      ? room.mostCommonOverall.name.trim()
+      : "";
+  if (mostCommonName && room.mostCommonOverall && !seenHighlightNames.has(mostCommonName)) {
+    seenHighlightNames.add(mostCommonName);
+    podiumInsightCandidates.push({
+      name: mostCommonName,
+      playerNames: [room.mostCommonOverall.nickname],
+      chipLabel: `😅 ${mostCommonName}`,
+      subtitleDetail: `השם הכי נפוץ במשחק • הוגש ע״י ${room.mostCommonOverall.nickname}`,
+    });
+  }
+
+  let podiumInsightsHandle: NameInsightsCardHandle | null = null;
+  let activeHighlightName: string | null = null;
+  const highlightInspectButtons: Array<{ name: string; button: HTMLButtonElement }> = [];
+
+  const podiumInsightsSlot = el("div", {
+    id: "podium-insights-slot",
+    className: "space-y-2",
+    attrs: { hidden: true },
+  });
+
+  const syncHighlightInspectButtons = (): void => {
+    const isPanelOpen = !podiumInsightsSlot.hidden;
+    for (const { name, button } of highlightInspectButtons) {
+      const active = isPanelOpen && activeHighlightName === name;
+      button.setAttribute("aria-pressed", String(active));
+      button.setAttribute("aria-expanded", String(active));
+      button.className = active
+        ? "mt-2 min-h-[44px] px-3 rounded-full bg-amber-400/20 border border-amber-400 text-amber-200 font-bold text-xs shadow-[0_0_12px_rgba(251,191,36,0.25)] inline-flex items-center gap-1.5 transition active:scale-[0.98]"
+        : "mt-2 min-h-[44px] px-3 rounded-full bg-slate-800/80 hover:bg-slate-700/90 border border-slate-600/75 hover:border-amber-400/45 text-slate-200 hover:text-white font-bold text-xs inline-flex items-center gap-1.5 transition active:scale-[0.98]";
+    }
+  };
+
+  const inspectHighlightName = (name: string): void => {
+    if (!podiumInsightsSlot.hidden && activeHighlightName === name) {
+      podiumInsightsSlot.hidden = true;
+      activeHighlightName = null;
+      syncHighlightInspectButtons();
+      return;
+    }
+
+    if (!podiumInsightsHandle) {
+      podiumInsightsHandle = createNameInsightsCard({
+        candidates: podiumInsightCandidates,
+        id: "podium-insights-card",
+        initialSelectedName: name,
+        switcherAriaLabel: "בחירת שם משיאי המשחק להצגת נתוני למ״ס",
+        onSelectName: (selectedName) => {
+          activeHighlightName = selectedName;
+          syncHighlightInspectButtons();
+        },
+      });
+      podiumInsightsSlot.replaceChildren(podiumInsightsHandle.element);
+    } else {
+      podiumInsightsHandle.selectName(name);
+    }
+
+    activeHighlightName = podiumInsightsHandle.getSelectedName() ?? name;
+    podiumInsightsSlot.hidden = false;
+    syncHighlightInspectButtons();
+
+    if (typeof podiumInsightsSlot.scrollIntoView === "function") {
+      podiumInsightsSlot.scrollIntoView({
+        behavior: isReducedMotion() ? "auto" : "smooth",
+        block: "nearest",
+      });
+    }
+  };
+
+  const buildHighlightInspectButton = (
+    name: string,
+    kind: "rarest" | "most_common",
+  ): HTMLButtonElement => {
+    const btn = el(
+      "button",
+      {
+        className: "",
+        attrs: {
+          type: "button",
+          "aria-pressed": "false",
+          "aria-expanded": "false",
+          "aria-controls": "podium-insights-slot",
+          "aria-label": `הצגת נתוני למ״ס עבור ${name}`,
+        },
+        dataset: {
+          podiumInspectName: name,
+          podiumHighlightInspect: kind,
+        },
+        on: {
+          click: () => {
+            inspectHighlightName(name);
+          },
+        },
+      },
+      icon(ChartColumn, "w-3.5 h-3.5 shrink-0"),
+      el("span", { text: "נתוני למ״ס" }),
+    );
+    highlightInspectButtons.push({ name, button: btn });
+    return btn;
+  };
 
   // 1. Rarest Overall
   highlightCards.push(
     el(
       "article",
       {
-        className: "glass-card rounded-2xl p-4 space-y-1.5 border border-violet-400/35",
+        className:
+          "glass-card rounded-2xl p-4 flex flex-col justify-between gap-2 border border-violet-400/35",
       },
       el(
         "div",
-        { className: "flex items-center gap-1.5 text-xs font-bold text-violet-300" },
-        icon(Gem, "w-4 h-4"),
-        el("span", { text: "השם הכי נדיר 💎" }),
+        { className: "space-y-1.5" },
+        el(
+          "div",
+          { className: "flex items-center gap-1.5 text-xs font-bold text-violet-300" },
+          icon(Gem, "w-4 h-4"),
+          el("span", { text: "השם הכי נדיר 💎" }),
+        ),
+        room.rarestOverall
+          ? buildNameHighlightBody(
+              room.rarestOverall,
+              `רק ${formatNumber(room.rarestOverall.count)} בישראל • ${room.rarestOverall.nickname}`,
+            )
+          : el("div", {
+              className: "text-sm text-slate-400",
+              text: "לא נמצא שם תקף במשחק זה",
+            }),
       ),
-      room.rarestOverall
-        ? buildNameHighlightBody(
-            room.rarestOverall,
-            `רק ${formatNumber(room.rarestOverall.count)} בישראל • ${room.rarestOverall.nickname}`,
-          )
-        : el("div", {
-            className: "text-sm text-slate-400",
-            text: "לא נמצא שם תקף במשחק זה",
-          }),
+      rarestName ? el("div", {}, buildHighlightInspectButton(rarestName, "rarest")) : null,
     ),
   );
 
   // 2. Most Common Blunder (or Duplicate Telepathy fallback if none >= 5,000)
-  const hasBigBlunder = Boolean(room.mostCommonOverall && room.mostCommonOverall.count >= 5000);
-  const showDuplicateTelepathy = !hasBigBlunder && room.totalDuplicateCollisions > 0;
   highlightCards.push(
     el(
       "article",
       {
-        className: "glass-card rounded-2xl p-4 space-y-1.5 border border-rose-400/30",
+        className:
+          "glass-card rounded-2xl p-4 flex flex-col justify-between gap-2 border border-rose-400/30",
       },
       el(
         "div",
-        { className: "flex items-center gap-1.5 text-xs font-bold text-rose-300" },
-        icon(Sparkles, "w-4 h-4"),
-        el("span", {
-          text: showDuplicateTelepathy ? "טלפתיה במשחק 💥" : "השם הכי נפוץ 😅",
-        }),
-      ),
-      showDuplicateTelepathy
-        ? el(
-            "div",
-            { className: "space-y-0.5" },
-            el("div", {
-              className: "text-xl font-black text-white",
-              text: `${formatNumber(room.totalDuplicateCollisions)} התנגשויות`,
-            }),
-            el("div", {
-              className: "text-xs text-slate-300",
-              text: "בחרתם בדיוק את אותם שמות!",
-            }),
-          )
-        : room.mostCommonOverall
-          ? buildNameHighlightBody(
-              room.mostCommonOverall,
-              `${formatNumber(room.mostCommonOverall.count)} בישראל • ${room.mostCommonOverall.nickname}`,
+        { className: "space-y-1.5" },
+        el(
+          "div",
+          { className: "flex items-center gap-1.5 text-xs font-bold text-rose-300" },
+          icon(Sparkles, "w-4 h-4"),
+          el("span", {
+            text: showDuplicateTelepathy ? "טלפתיה במשחק 💥" : "השם הכי נפוץ 😅",
+          }),
+        ),
+        showDuplicateTelepathy
+          ? el(
+              "div",
+              { className: "space-y-0.5" },
+              el("div", {
+                className: "text-xl font-black text-white",
+                text: `${formatNumber(room.totalDuplicateCollisions)} התנגשויות`,
+              }),
+              el("div", {
+                className: "text-xs text-slate-300",
+                text: "בחרתם בדיוק את אותם שמות!",
+              }),
             )
-          : el("div", {
-              className: "text-sm text-slate-400",
-              text: "משחק נקי מפדיחות!",
-            }),
+          : room.mostCommonOverall
+            ? buildNameHighlightBody(
+                room.mostCommonOverall,
+                `${formatNumber(room.mostCommonOverall.count)} בישראל • ${room.mostCommonOverall.nickname}`,
+              )
+            : el("div", {
+                className: "text-sm text-slate-400",
+                text: "משחק נקי מפדיחות!",
+              }),
+      ),
+      mostCommonName
+        ? el("div", {}, buildHighlightInspectButton(mostCommonName, "most_common"))
+        : null,
     ),
   );
+
+  syncHighlightInspectButtons();
 
   // 3. Most Consistent Player
   highlightCards.push(
@@ -868,6 +1010,7 @@ export function createPodiumScreen(
     header,
     podiumGrid,
     highlightsGrid,
+    podiumInsightsSlot,
     soloCareerStrip,
     extraStandings,
     roundRecapAccordion,
@@ -878,6 +1021,10 @@ export function createPodiumScreen(
     element: main,
     patch: (nextRoom: RoomState) => {
       renderStandings(nextRoom);
+    },
+    dispose: () => {
+      podiumInsightsHandle?.dispose();
+      podiumInsightsHandle = null;
     },
   };
 }
