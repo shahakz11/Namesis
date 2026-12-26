@@ -38,17 +38,18 @@ Command details:
 - `npm run build:deploy` — runs `npm test && npm run build` (the test-gated deployment command configured in `netlify.toml` and `vercel.json`).
 - `npx lint-staged` — runs the configured pre-commit checks against currently staged files (`lint-staged.config.mjs`).
 
-Both `npm run typecheck` and `npm run build` typecheck `src`, `netlify`, and `vite.config.ts` with `tsc --noEmit`. All blocking commands (`npm run audit:prod`, `npm run audit`, `npm run typecheck`, `npm run lint`, `npm run format:check`, `npm test`, `npm run build`, and `npm run build:deploy`) must exit with status `0`.
+Both `npm run typecheck` and `npm run build` typecheck `src`, `netlify`, `tests`, and `vite.config.ts` with `tsc --noEmit`. All blocking commands (`npm run audit:prod`, `npm run audit`, `npm run typecheck`, `npm run lint`, `npm run format:check`, `npm test`, `npm run build`, and `npm run build:deploy`) must exit with status `0`.
 
 ## Pre-Commit Hooks
 
 Running `npm install` (or `npm ci`) automatically runs `"prepare": "husky"` and activates `.husky/pre-commit`.
 
 - On `git commit`, `.husky/pre-commit` executes `npx lint-staged` using `lint-staged.config.mjs`.
-- When `.ts` or `.tsx` files are staged, `lint-staged` runs:
+- When Biome-supported files (`*.{js,jsx,mjs,cjs,ts,tsx,mts,cts,json,jsonc,css,html}`) are staged, `lint-staged` runs `biome check --no-errors-on-unmatched` (non-mutating lint, formatting, and import-order verification; files excluded by `biome.json` pass cleanly). If formatting checks fail, run `npm run format` to auto-format before committing.
+- When `.ts` or `.tsx` files are staged, `lint-staged` also runs:
   1. `npm run typecheck` (full strict `tsc --noEmit` using `tsconfig.json`).
   2. `vitest related --run --passWithNoTests` on the staged files (runs only affected unit tests to keep commit latency low).
-- When no `.ts` or `.tsx` files are staged (e.g., docs or static assets only), typecheck and Vitest are skipped so the commit completes immediately.
+- When commits touch only non-Biome files (e.g., Markdown docs, YAML, or static binary assets), Biome, typecheck, and Vitest are skipped so the commit completes immediately.
 - Any non-zero exit code aborts the commit. Do not bypass hooks or suppress check errors.
 
 ## Branch Protection & PR Automation Secrets

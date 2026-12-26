@@ -324,7 +324,7 @@ export function createInvitePanel(options: InvitePanelOptions): InvitePanelHandl
       lockToggleBtn.setAttribute("aria-checked", String(currentLocked));
       lockToggleBtn.setAttribute(
         "aria-label",
-        currentLocked ? "פתיחת החדר להצטרפויות חדשות" : "נעילת החדר להצטרפויות חדשות",
+        currentLocked ? "החדר נעול — לחצו לפתיחת החדר" : "החדר פתוח — לחצו לנעילת החדר",
       );
       lockToggleBtn.dataset.roomLocked = String(currentLocked);
       lockToggleBtn.className = currentLocked
