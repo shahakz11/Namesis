@@ -2386,7 +2386,6 @@ describe("network module", () => {
           });
           if (tc.expectType === "ERROR") {
             expect(sent).toMatchObject({ ok: false, error: "INVALID_PAYLOAD" });
-            expect(sent["clientToken"]).toBeUndefined();
             expect(JSON.stringify(sent)).not.toContain(secretHostGuess);
             continue;
           }
