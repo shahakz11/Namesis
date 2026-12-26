@@ -425,25 +425,48 @@ export function createResultsScreen(
       { className: "space-y-2" },
       ...standings.map((entry) => {
         const isMe = entry.player.id === localPlayerId;
+        const absRankDelta = Math.abs(entry.rankDelta);
         const deltaNode =
           entry.rankDelta > 0
             ? el(
                 "span",
                 { className: "inline-flex items-center text-emerald-300 text-xs font-bold" },
                 icon(ArrowUp, "w-3.5 h-3.5"),
-                String(entry.rankDelta),
+                el("span", {
+                  attrs: { "aria-hidden": "true" },
+                  text: String(entry.rankDelta),
+                }),
+                el("span", {
+                  className: "sr-only",
+                  text:
+                    entry.rankDelta === 1
+                      ? "עלייה של מקום אחד"
+                      : `עלייה של ${entry.rankDelta} מקומות`,
+                }),
               )
             : entry.rankDelta < 0
               ? el(
                   "span",
                   { className: "inline-flex items-center text-rose-300 text-xs font-bold" },
                   icon(ArrowDown, "w-3.5 h-3.5"),
-                  String(Math.abs(entry.rankDelta)),
+                  el("span", {
+                    attrs: { "aria-hidden": "true" },
+                    text: String(absRankDelta),
+                  }),
+                  el("span", {
+                    className: "sr-only",
+                    text:
+                      absRankDelta === 1 ? "ירידה של מקום אחד" : `ירידה של ${absRankDelta} מקומות`,
+                  }),
                 )
               : el(
                   "span",
                   { className: "inline-flex items-center text-slate-500 text-xs" },
                   icon(Minus, "w-3.5 h-3.5"),
+                  el("span", {
+                    className: "sr-only",
+                    text: "ללא שינוי בדירוג",
+                  }),
                 );
 
         return el(

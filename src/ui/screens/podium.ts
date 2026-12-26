@@ -9,9 +9,30 @@
  * - Play Again (same room) & Back to Home
  */
 
-import { Crown, Gem, House, RotateCcw, Share2, Sparkles, Target, Trophy, Users } from "lucide";
-import { computePodium, formatShareSummary, rankLeaderboard } from "@/engine";
-import type { AppRole, AudioCue, NameHighlightRecord, PodiumEntry, RoomState } from "@/types";
+import {
+  ChevronDown,
+  Crown,
+  Gem,
+  House,
+  RotateCcw,
+  Share2,
+  Sparkles,
+  Target,
+  Trophy,
+  Users,
+} from "lucide";
+import { computePodium, formatShareSummary, getConstraintById, rankLeaderboard } from "@/engine";
+import {
+  type AppRole,
+  type AudioCue,
+  type ConstraintId,
+  getOwnRecordValue,
+  type NameHighlightRecord,
+  type PodiumEntry,
+  type RarityTier,
+  type RoomState,
+  type RoundResult,
+} from "@/types";
 import { createPlayerAvatarBadge } from "../components/avatarBadge";
 import {
   copyToClipboard,
@@ -35,6 +56,347 @@ export interface PodiumOptions {
 
 export interface PodiumView {
   element: HTMLElement;
+}
+
+const RECAP_RARITY_META: Readonly<Record<RarityTier, { label: string; badgeClass: string }>> = {
+  legendary: {
+    label: "אגדי 💎",
+    badgeClass: "border-violet-400/50 bg-violet-500/20 text-violet-200",
+  },
+  very_rare: {
+    label: "נדיר מאוד ✨",
+    badgeClass: "border-amber-400/50 bg-amber-500/20 text-amber-200",
+  },
+  rare: {
+    label: "נדיר 🌟",
+    badgeClass: "border-emerald-400/45 bg-emerald-500/15 text-emerald-200",
+  },
+  familiar: {
+    label: "מוכר 👍",
+    badgeClass: "border-sky-400/45 bg-sky-500/15 text-sky-200",
+  },
+  mainstream: {
+    label: "נפוץ 😅",
+    badgeClass: "border-slate-500/50 bg-slate-800/80 text-slate-300",
+  },
+};
+
+function getRecapStatusBadge(result: RoundResult): { text: string; className: string } | null {
+  if (result.status === "valid") {
+    if (!result.rarityTier) return null;
+    const tier = RECAP_RARITY_META[result.rarityTier];
+    return { text: tier.label, className: tier.badgeClass };
+  }
+
+  switch (result.status) {
+    case "duplicate":
+      return {
+        text: "כפילות 💥",
+        className: "border-rose-400/45 bg-rose-500/20 text-rose-200",
+      };
+    case "invalid_constraint":
+      return {
+        text: "לא עמד באילוץ",
+        className: "border-amber-400/40 bg-amber-500/15 text-amber-200",
+      };
+    case "not_found":
+      return {
+        text: "לא נמצא במאגר",
+        className: "border-rose-400/40 bg-rose-500/15 text-rose-200",
+      };
+    case "no_submission":
+    default:
+      return {
+        text: "לא הוגש שם",
+        className: "border-slate-600/60 bg-slate-800/80 text-slate-300",
+      };
+  }
+}
+
+function formatRecapPopulation(count: number): string {
+  if (count <= 0) return "";
+  if (count < 100) {
+    return `רק ${formatNumber(count)} בישראל`;
+  }
+  return `${formatNumber(count)} בישראל`;
+}
+
+function buildRecapPlayerRow(result: RoundResult, isMe: boolean): HTMLElement {
+  const statusBadge = getRecapStatusBadge(result);
+  const nameDisplay =
+    result.status === "no_submission"
+      ? "—"
+      : result.canonicalName && result.canonicalName !== result.submittedName
+        ? `${result.submittedName} ← ${result.canonicalName}`
+        : result.submittedName || result.canonicalName || "—";
+  const populationText = formatRecapPopulation(result.count);
+  const pointsText = result.points > 0 ? `+${formatNumber(result.points)} נק׳` : "0 נק׳";
+  const pointsClass =
+    result.points > 0
+      ? result.rank === 1
+        ? "text-amber-300"
+        : "text-indigo-300"
+      : "text-slate-400";
+
+  return el(
+    "li",
+    {
+      className: `flex flex-wrap sm:flex-nowrap items-center justify-between gap-2.5 rounded-xl bg-slate-900/75 border px-3.5 py-2.5 ${
+        isMe ? "border-indigo-400/50" : "border-slate-800/80"
+      }`,
+      dataset: { recapPlayerId: result.playerId, recapStatus: result.status },
+    },
+    el(
+      "div",
+      { className: "flex flex-wrap items-center gap-x-3 gap-y-1 min-w-0 flex-1" },
+      el(
+        "span",
+        { className: "font-bold text-sm text-white inline-flex items-center gap-1.5 shrink-0" },
+        el("bdi", { text: result.nickname }),
+        isMe
+          ? el("span", {
+              className:
+                "px-1.5 py-0.5 rounded-full bg-indigo-500/25 text-indigo-200 text-[10px] font-bold",
+              text: "את/ה",
+            })
+          : null,
+      ),
+      el("span", {
+        className: "text-sm font-semibold text-amber-200 break-words",
+        text: nameDisplay,
+      }),
+      populationText
+        ? el("span", {
+            className: "text-xs text-slate-400",
+            text: populationText,
+          })
+        : null,
+    ),
+    el(
+      "div",
+      { className: "flex items-center gap-2 shrink-0 ms-auto" },
+      statusBadge
+        ? el("span", {
+            className: `px-2.5 py-0.5 rounded-full border text-xs font-bold whitespace-nowrap ${statusBadge.className}`,
+            text: statusBadge.text,
+          })
+        : null,
+      el("span", {
+        className: `text-sm font-black tabular-nums whitespace-nowrap ${pointsClass}`,
+        text: pointsText,
+      }),
+    ),
+  );
+}
+
+function buildRoundRecapAccordion(
+  room: RoomState,
+  localPlayerId: string | null,
+): HTMLElement | null {
+  const roundNumbers = Object.keys(room.roundResults)
+    .map((key) => Number(key))
+    .filter(
+      (num) =>
+        Number.isInteger(num) &&
+        num >= 1 &&
+        Array.isArray(
+          getOwnRecordValue(room.roundResults as Record<string, RoundResult[]>, String(num)),
+        ),
+    )
+    .sort((a, b) => a - b);
+
+  if (roundNumbers.length === 0) {
+    return null;
+  }
+
+  const itemsContainer = el("div", {
+    id: "podium-recap-list",
+    className: "space-y-2.5",
+  });
+
+  for (const roundNum of roundNumbers) {
+    const results =
+      getOwnRecordValue(room.roundResults as Record<string, RoundResult[]>, String(roundNum)) ?? [];
+    const constraintId = room.roundConstraints
+      ? getOwnRecordValue(room.roundConstraints as Record<string, ConstraintId>, String(roundNum))
+      : undefined;
+    const constraintLabel = constraintId ? getConstraintById(constraintId).label : "סיבוב רגיל";
+
+    const validResults = results.filter((r) => r.status === "valid");
+    const winners = validResults.filter((r) => r.rank === 1);
+    const rarestValid = validResults
+      .filter((r) => r.count > 0)
+      .reduce<RoundResult | null>((best, curr) => {
+        if (!best || curr.count < best.count) return curr;
+        return best;
+      }, null);
+
+    const duplicateGroups = new Set<string>();
+    for (const res of results) {
+      if (res.status === "duplicate") {
+        duplicateGroups.add(res.canonicalName || res.submittedName || res.playerId);
+      }
+    }
+    const collisionCount = duplicateGroups.size;
+
+    const triggerId = `recap-round-trigger-${roundNum}`;
+    const panelId = `recap-round-panel-${roundNum}`;
+
+    const roundBadge = el("span", {
+      className:
+        "px-2.5 py-1 rounded-full bg-slate-800 border border-slate-700/80 text-slate-100 text-xs font-black shrink-0",
+      text: `סיבוב ${roundNum}`,
+    });
+
+    const constraintBadge = el("span", {
+      className:
+        "px-2.5 py-1 rounded-full bg-indigo-500/15 border border-indigo-400/30 text-indigo-200 text-xs font-bold",
+      text: constraintLabel,
+    });
+
+    const winnerSummary =
+      winners.length > 0
+        ? el(
+            "span",
+            { className: "text-xs sm:text-sm text-slate-200" },
+            winners.length === 1 ? "מנצח/ת: " : "מנצחים: ",
+            el("strong", {
+              className: "font-black text-white",
+              text: winners.map((w) => w.nickname).join(", "),
+            }),
+          )
+        : el("span", {
+            className: "text-xs sm:text-sm text-slate-400",
+            text: "ללא מנצח",
+          });
+
+    const rarestName = rarestValid ? rarestValid.canonicalName || rarestValid.submittedName : "";
+    const rarestChip = rarestName
+      ? el("span", {
+          className: "text-xs sm:text-sm font-bold text-violet-300",
+          text: `💎 ${rarestName}`,
+        })
+      : null;
+
+    const collisionBadge =
+      collisionCount > 0
+        ? el("span", {
+            className:
+              "px-2.5 py-0.5 rounded-full bg-rose-500/20 border border-rose-400/40 text-rose-200 text-xs font-bold whitespace-nowrap",
+            text:
+              collisionCount === 1 ? "💥 טלפתיה" : `💥 ${formatNumber(collisionCount)} התנגשויות`,
+            dataset: { recapCollision: String(collisionCount) },
+          })
+        : null;
+
+    const chevron = el(
+      "span",
+      {
+        className: "text-slate-400 transition-transform duration-200 shrink-0",
+        attrs: { "aria-hidden": "true" },
+      },
+      icon(ChevronDown, "w-5 h-5"),
+    );
+
+    const panel = el(
+      "div",
+      {
+        id: panelId,
+        className: "px-3.5 pb-3.5 pt-2.5 border-t border-slate-700/60",
+        attrs: {
+          role: "region",
+          "aria-labelledby": triggerId,
+          hidden: true,
+        },
+      },
+      results.length > 0
+        ? el(
+            "ul",
+            { className: "space-y-2" },
+            ...results.map((res) => buildRecapPlayerRow(res, res.playerId === localPlayerId)),
+          )
+        : el("p", {
+            className: "text-xs text-slate-400 text-center py-2",
+            text: "לא נרשמו הגשות בסיבוב זה",
+          }),
+    );
+
+    const itemWrapper = el("div", {
+      className:
+        "rounded-2xl bg-slate-900/60 border border-slate-700/65 overflow-hidden transition-colors",
+      dataset: { recapRound: String(roundNum) },
+    });
+
+    const trigger = el(
+      "button",
+      {
+        id: triggerId,
+        className:
+          "w-full min-h-[44px] flex items-center justify-between gap-3 px-3.5 py-3 text-right hover:bg-slate-800/60 transition-colors",
+        attrs: {
+          type: "button",
+          "aria-expanded": "false",
+          "aria-controls": panelId,
+        },
+        on: {
+          click: () => {
+            const willExpand = trigger.getAttribute("aria-expanded") !== "true";
+            trigger.setAttribute("aria-expanded", willExpand ? "true" : "false");
+            panel.hidden = !willExpand;
+            chevron.classList.toggle("rotate-180", willExpand);
+            chevron.classList.toggle("text-indigo-300", willExpand);
+            chevron.classList.toggle("text-slate-400", !willExpand);
+            itemWrapper.classList.toggle("border-indigo-400/55", willExpand);
+            itemWrapper.classList.toggle("bg-slate-800/65", willExpand);
+            itemWrapper.classList.toggle("border-slate-700/65", !willExpand);
+            itemWrapper.classList.toggle("bg-slate-900/60", !willExpand);
+            roundBadge.classList.toggle("bg-indigo-500/30", willExpand);
+            roundBadge.classList.toggle("border-indigo-400/50", willExpand);
+            roundBadge.classList.toggle("text-indigo-100", willExpand);
+            roundBadge.classList.toggle("bg-slate-800", !willExpand);
+            roundBadge.classList.toggle("border-slate-700/80", !willExpand);
+            roundBadge.classList.toggle("text-slate-100", !willExpand);
+          },
+        },
+      },
+      el(
+        "div",
+        { className: "flex items-center gap-2 flex-wrap min-w-0 flex-1" },
+        roundBadge,
+        constraintBadge,
+        winnerSummary,
+        rarestChip,
+        collisionBadge,
+      ),
+      chevron,
+    );
+
+    itemWrapper.appendChild(trigger);
+    itemWrapper.appendChild(panel);
+    itemsContainer.appendChild(itemWrapper);
+  }
+
+  return el(
+    "section",
+    {
+      id: "podium-round-recap",
+      className: "glass-card rounded-3xl p-4 sm:p-5 space-y-3",
+      attrs: { "aria-label": "היסטוריית סיבובים" },
+    },
+    el(
+      "div",
+      { className: "flex items-center justify-between gap-2 flex-wrap" },
+      el("h2", {
+        className: "text-base sm:text-lg font-black text-white",
+        text: "היסטוריית סיבובים",
+      }),
+      el("span", {
+        className: "text-xs text-slate-400",
+        text: "לחצו על סיבוב לפירוט מלא",
+      }),
+    ),
+    itemsContainer,
+  );
 }
 
 function buildNameHighlightBody(record: NameHighlightRecord, subtitle: string): HTMLElement {
@@ -320,6 +682,8 @@ export function createPodiumScreen(
         )
       : null;
 
+  const roundRecapAccordion = buildRoundRecapAccordion(room, localPlayerId);
+
   // Share WhatsApp Summary + Play Again + Home Actions
   const shareBtn = el(
     "button",
@@ -421,6 +785,7 @@ export function createPodiumScreen(
     podiumGrid,
     highlightsGrid,
     extraStandings,
+    roundRecapAccordion,
     actionsCard,
   );
 

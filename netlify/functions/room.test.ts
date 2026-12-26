@@ -6,19 +6,25 @@ import handler, {
   type BlobStoreLike,
   type BlobWriteResult,
   listMemoryStoreKeysForTests,
+  MAX_INBOX_SIZE,
+  MAX_NEW_SENDERS_PER_IP_WINDOW,
+  MAX_OUTBOX_PER_SENDER,
   MAX_REQUEST_BODY_BYTES,
   MAX_SENDERS_PER_ROOM,
   resetMemoryStoreForTests,
   setStoreForTests,
 } from "./room";
 
-async function post(body: Record<string, unknown>): Promise<{
+async function post(
+  body: Record<string, unknown>,
+  extraHeaders?: Record<string, string>,
+): Promise<{
   status: number;
   data: Record<string, unknown>;
 }> {
   const req = new Request("https://namesis.netlify.app/api/room", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ...extraHeaders },
     body: JSON.stringify(body),
   });
   const res = await handler(req);
@@ -1044,5 +1050,337 @@ describe("netlify/functions/room relay authentication & sender-bound snapshots",
     });
     expect(hugeRes.status).toBe(413);
     expect(hugeRes.data).toEqual({ ok: false, error: "PAYLOAD_TOO_LARGE" });
+  });
+
+  it("deduplicates and bounds ackIds in host_poll and client_poll to prevent blob delete amplification", async () => {
+    const backing = new Map<string, { value: string; etag: string }>();
+    let etagSeq = 0;
+    const deletedKeys: string[] = [];
+
+    const countingStore: BlobStoreLike = {
+      async get(key: string): Promise<string | null> {
+        return backing.get(key)?.value ?? null;
+      },
+      async getWithMetadata(key: string): Promise<BlobGetWithMetadataResult | null> {
+        const entry = backing.get(key);
+        return entry ? { data: entry.value, etag: entry.etag } : null;
+      },
+      async set(key: string, value: string, options?: BlobSetOptions): Promise<BlobWriteResult> {
+        const existing = backing.get(key);
+        if (options?.onlyIfNew && existing !== undefined) {
+          return { modified: false };
+        }
+        if (options?.onlyIfMatch !== undefined) {
+          if (!existing || existing.etag !== options.onlyIfMatch) {
+            return { modified: false };
+          }
+        }
+        etagSeq += 1;
+        backing.set(key, { value, etag: `"count-${etagSeq}"` });
+        return { modified: true };
+      },
+      async delete(key: string): Promise<void> {
+        deletedKeys.push(key);
+        backing.delete(key);
+      },
+      async list(options?: { prefix?: string }): Promise<BlobListResult> {
+        const prefix = options?.prefix ?? "";
+        const keys = [...backing.keys()].filter((k) => !prefix || k.startsWith(prefix)).sort();
+        return { blobs: keys.map((key) => ({ key })) };
+      },
+    };
+
+    setStoreForTests(countingStore);
+
+    const openRes = await post({
+      action: "host_open",
+      code: "ACK01",
+      hostToken: "host-token-ack",
+    });
+    expect(openRes.status).toBe(200);
+
+    const joinRes = await post({
+      action: "client_send",
+      code: "ACK01",
+      senderId: "sender-ack",
+      payload: { type: "JOIN", playerId: "p_ack", nickname: "AckPlayer" },
+    });
+    expect(joinRes.status).toBe(200);
+    const clientToken = joinRes.data["clientToken"] as string;
+    const joinMsgId = joinRes.data["id"] as string;
+
+    const outboxSendRes = await post({
+      action: "host_send",
+      code: "ACK01",
+      hostToken: "host-token-ack",
+      targetSenderId: "sender-ack",
+      payload: { type: "JOIN_ACK", accepted: true, playerId: "p_ack" },
+    });
+    expect(outboxSendRes.status).toBe(200);
+    const outboxMsgId = outboxSendRes.data["id"] as string;
+
+    // 1. 3,500 duplicate ackIds on client_poll deduplicate to a single store.delete() call
+    deletedKeys.length = 0;
+    const dupClientPoll = await post({
+      action: "client_poll",
+      code: "ACK01",
+      senderId: "sender-ack",
+      clientToken,
+      afterSeq: 0,
+      ackIds: Array.from({ length: 3500 }, () => "a"),
+    });
+    expect(dupClientPoll.status).toBe(200);
+    expect(deletedKeys).toHaveLength(1);
+    expect(deletedKeys.length).toBeLessThanOrEqual(MAX_OUTBOX_PER_SENDER);
+
+    // 2. 3,500 duplicate ackIds on host_poll deduplicate to a single store.delete() call
+    deletedKeys.length = 0;
+    const dupHostPoll = await post({
+      action: "host_poll",
+      code: "ACK01",
+      hostToken: "host-token-ack",
+      afterSeq: 0,
+      ackIds: Array.from({ length: 3500 }, () => "a"),
+    });
+    expect(dupHostPoll.status).toBe(200);
+    expect(deletedKeys).toHaveLength(1);
+    expect(deletedKeys.length).toBeLessThanOrEqual(MAX_INBOX_SIZE);
+
+    // 3. Oversized distinct ackIds on client_poll are capped at MAX_OUTBOX_PER_SENDER (50)
+    deletedKeys.length = 0;
+    const distinctClientAckIds = Array.from(
+      { length: MAX_OUTBOX_PER_SENDER + 100 },
+      (_, i) => `c${i}`,
+    );
+    const cappedClientPoll = await post({
+      action: "client_poll",
+      code: "ACK01",
+      senderId: "sender-ack",
+      clientToken,
+      afterSeq: 0,
+      ackIds: distinctClientAckIds,
+    });
+    expect(cappedClientPoll.status).toBe(200);
+    expect(deletedKeys).toHaveLength(MAX_OUTBOX_PER_SENDER);
+
+    // 4. Oversized distinct ackIds on host_poll are capped at MAX_INBOX_SIZE (200)
+    deletedKeys.length = 0;
+    const distinctHostAckIds = Array.from({ length: MAX_INBOX_SIZE + 100 }, (_, i) => `h${i}`);
+    const cappedHostPoll = await post({
+      action: "host_poll",
+      code: "ACK01",
+      hostToken: "host-token-ack",
+      afterSeq: 0,
+      ackIds: distinctHostAckIds,
+    });
+    expect(cappedHostPoll.status).toBe(200);
+    expect(deletedKeys).toHaveLength(MAX_INBOX_SIZE);
+
+    // 5. Duplicate IDs before a real ID do not consume unique-ID budget
+    deletedKeys.length = 0;
+    const dupThenRealClientPoll = await post({
+      action: "client_poll",
+      code: "ACK01",
+      senderId: "sender-ack",
+      clientToken,
+      afterSeq: 0,
+      ackIds: [...Array.from({ length: MAX_OUTBOX_PER_SENDER + 10 }, () => "dup"), outboxMsgId],
+    });
+    expect(dupThenRealClientPoll.status).toBe(200);
+    expect(deletedKeys).toHaveLength(2);
+    expect(dupThenRealClientPoll.data["messages"]).toEqual([]);
+
+    // 6. Empty/invalid ackIds still preserves afterSeq > 0 fallback deletion
+    deletedKeys.length = 0;
+    const fallbackHostPoll = await post({
+      action: "host_poll",
+      code: "ACK01",
+      hostToken: "host-token-ack",
+      afterSeq: Number.MAX_SAFE_INTEGER,
+      ackIds: ["bad:id", "bad/id", 123],
+    });
+    expect(fallbackHostPoll.status).toBe(200);
+    expect(fallbackHostPoll.data["messages"]).toEqual([]);
+    expect(deletedKeys.some((key) => key.endsWith(`:${joinMsgId}`))).toBe(true);
+  });
+
+  it("rejects unregistered LEAVE requests with 403 FORBIDDEN without enqueuing inbox messages or blocking legitimate players", async () => {
+    await post({
+      action: "host_open",
+      code: "LV001",
+      hostToken: "host-token-lv1",
+    });
+
+    // Register a legitimate player first
+    const legitJoin = await post(
+      {
+        action: "client_send",
+        code: "LV001",
+        senderId: "legit_sender",
+        payload: { type: "JOIN", playerId: "p_legit", nickname: "Legit" },
+      },
+      { "x-nf-client-connection-ip": "198.51.100.10" },
+    );
+    expect(legitJoin.status).toBe(200);
+    const legitToken = legitJoin.data["clientToken"] as string;
+    expect(typeof legitToken).toBe("string");
+
+    const inboxBefore = listMemoryStoreKeysForTests("room:LV001:inbox:");
+    expect(inboxBefore).toHaveLength(1);
+
+    // Flood 200 unauthenticated ephemeral LEAVE requests for unregistered senderIds
+    for (let i = 1; i <= 200; i += 1) {
+      const res = await post(
+        {
+          action: "client_send",
+          code: "LV001",
+          senderId: `leave_${String(i).padStart(3, "0")}`,
+          payload: { type: "LEAVE", playerId: "p_probe" },
+        },
+        { "x-nf-client-connection-ip": "203.0.113.50" },
+      );
+      expect(res.status).toBe(403);
+      expect(res.data).toEqual({ ok: false, error: "FORBIDDEN" });
+    }
+
+    // No inbox entries or client tokens were created for the unregistered LEAVE probes
+    expect(listMemoryStoreKeysForTests("room:LV001:inbox:")).toHaveLength(1);
+    expect(listMemoryStoreKeysForTests("room:LV001:client:")).toEqual([
+      "room:LV001:client:legit_sender",
+    ]);
+
+    // Legitimate player's SUBMIT_GUESS and a new player's JOIN still succeed (no 429 INBOX_FULL)
+    const guessRes = await post(
+      {
+        action: "client_send",
+        code: "LV001",
+        senderId: "legit_sender",
+        clientToken: legitToken,
+        payload: { type: "SUBMIT_GUESS", playerId: "p_legit", round: 1, guess: "נועה" },
+      },
+      { "x-nf-client-connection-ip": "198.51.100.10" },
+    );
+    expect(guessRes.status).toBe(200);
+
+    // Authenticated LEAVE from the registered sender still succeeds and frees its slot
+    const authLeave = await post(
+      {
+        action: "client_send",
+        code: "LV001",
+        senderId: "legit_sender",
+        clientToken: legitToken,
+        payload: { type: "LEAVE", playerId: "p_legit" },
+      },
+      { "x-nf-client-connection-ip": "198.51.100.10" },
+    );
+    expect(authLeave.status).toBe(200);
+    expect(listMemoryStoreKeysForTests("room:LV001:client:")).toEqual([]);
+
+    // Retrying LEAVE after the slot was removed returns 403 FORBIDDEN without adding to inbox
+    const inboxAfterLeave = listMemoryStoreKeysForTests("room:LV001:inbox:");
+    const retryLeave = await post(
+      {
+        action: "client_send",
+        code: "LV001",
+        senderId: "legit_sender",
+        clientToken: legitToken,
+        payload: { type: "LEAVE", playerId: "p_legit" },
+      },
+      { "x-nf-client-connection-ip": "198.51.100.10" },
+    );
+    expect(retryLeave.status).toBe(403);
+    expect(retryLeave.data).toEqual({ ok: false, error: "FORBIDDEN" });
+    expect(listMemoryStoreKeysForTests("room:LV001:inbox:")).toHaveLength(inboxAfterLeave.length);
+  });
+
+  it("rate-limits rapid new-sender JOIN/LEAVE churn per IP before INBOX_FULL blocks legitimate players", async () => {
+    await post({
+      action: "host_open",
+      code: "CHRN1",
+      hostToken: "host-token-chrn1",
+    });
+
+    const legitIp = { "x-nf-client-connection-ip": "198.51.100.20" };
+    const attackerIp = { "x-nf-client-connection-ip": "203.0.113.99" };
+
+    // Register a legitimate player on a separate IP
+    const legitJoin = await post(
+      {
+        action: "client_send",
+        code: "CHRN1",
+        senderId: "legit_player",
+        payload: { type: "JOIN", playerId: "p_legit", nickname: "Legit" },
+      },
+      legitIp,
+    );
+    expect(legitJoin.status).toBe(200);
+    const legitToken = legitJoin.data["clientToken"] as string;
+
+    // Attacker churns JOIN + authenticated LEAVE from a single IP
+    for (let i = 1; i <= MAX_NEW_SENDERS_PER_IP_WINDOW; i += 1) {
+      const senderId = `churn_${i}`;
+      const joinRes = await post(
+        {
+          action: "client_send",
+          code: "CHRN1",
+          senderId,
+          payload: { type: "JOIN", playerId: `p_${i}`, nickname: `Churn ${i}` },
+        },
+        attackerIp,
+      );
+      expect(joinRes.status).toBe(200);
+      const token = joinRes.data["clientToken"] as string;
+      expect(typeof token).toBe("string");
+
+      const leaveRes = await post(
+        {
+          action: "client_send",
+          code: "CHRN1",
+          senderId,
+          clientToken: token,
+          payload: { type: "LEAVE", playerId: `p_${i}` },
+        },
+        attackerIp,
+      );
+      expect(leaveRes.status).toBe(200);
+    }
+
+    // Next new-sender registration from the same IP is rate-limited before inbox fills
+    const throttledJoin = await post(
+      {
+        action: "client_send",
+        code: "CHRN1",
+        senderId: "churn_throttled",
+        payload: { type: "JOIN", playerId: "p_throttled", nickname: "Throttled" },
+      },
+      attackerIp,
+    );
+    expect(throttledJoin.status).toBe(429);
+    expect(throttledJoin.data).toEqual({ ok: false, error: "RATE_LIMITED" });
+
+    // Legitimate player's SUBMIT_GUESS and a new player from another IP still succeed
+    const legitGuess = await post(
+      {
+        action: "client_send",
+        code: "CHRN1",
+        senderId: "legit_player",
+        clientToken: legitToken,
+        payload: { type: "SUBMIT_GUESS", playerId: "p_legit", round: 1, guess: "אורי" },
+      },
+      legitIp,
+    );
+    expect(legitGuess.status).toBe(200);
+
+    const otherIpJoin = await post(
+      {
+        action: "client_send",
+        code: "CHRN1",
+        senderId: "other_legit_player",
+        payload: { type: "JOIN", playerId: "p_other", nickname: "Other" },
+      },
+      { "x-nf-client-connection-ip": "198.51.100.21" },
+    );
+    expect(otherIpJoin.status).toBe(200);
+    expect(typeof otherIpJoin.data["clientToken"]).toBe("string");
   });
 });

@@ -115,6 +115,7 @@ export interface HostTransportOptions {
   relayEndpoint?: string;
   relayPollIntervalMs?: number;
   relayIdlePollIntervalMs?: number;
+  relayHiddenPollIntervalMs?: number;
   relayClientTimeoutMs?: number;
   relayLivenessSweepIntervalMs?: number;
   relayReconnectingErrors?: number;
@@ -175,6 +176,7 @@ export function createHostTransport(
     relayFetch,
     relayEndpoint,
     relayPollIntervalMs,
+    relayHiddenPollIntervalMs,
   } = resolveTransportOptions(options);
   const relayIdlePollIntervalMs =
     options.relayIdlePollIntervalMs ??
@@ -475,7 +477,7 @@ export function createHostTransport(
       return;
     }
     relayPollIntervalActiveMs = desired;
-    relayPoll.start(pollRelayInbox, desired, false);
+    relayPoll.start(pollRelayInbox, desired, false, relayHiddenPollIntervalMs);
   }
 
   function enqueueRelayBroadcast(room: RoomState, sanitize: RoomSanitizer): void {

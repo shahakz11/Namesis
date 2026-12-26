@@ -104,6 +104,7 @@ export interface ClientTransportOptions {
   relayFetch?: FetchLike | null;
   relayEndpoint?: string;
   relayPollIntervalMs?: number;
+  relayHiddenPollIntervalMs?: number;
   maxReconnectAttempts?: number;
   reconnectBaseDelayMs?: number;
   maxPeerUnavailableRetries?: number;
@@ -124,6 +125,7 @@ export function createClientTransport(
     relayFetch,
     relayEndpoint,
     relayPollIntervalMs,
+    relayHiddenPollIntervalMs,
   } = resolveTransportOptions(options);
   const maxReconnectAttempts = options.maxReconnectAttempts ?? MAX_CLIENT_RECONNECT_ATTEMPTS;
   const reconnectBaseDelayMs = options.reconnectBaseDelayMs ?? DEFAULT_RECONNECT_BASE_DELAY_MS;
@@ -902,7 +904,7 @@ export function createClientTransport(
             relayConsecutiveErrors = 0;
             relayPendingAckIds = [];
             relaySeenMessageIds.clear();
-            relayPoll.start(pollRelayOutbox, relayPollIntervalMs);
+            relayPoll.start(pollRelayOutbox, relayPollIntervalMs, true, relayHiddenPollIntervalMs);
             return;
           }
         } catch {

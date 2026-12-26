@@ -296,7 +296,19 @@ function createAccessibleDialog(container: HTMLElement, config: DialogConfig): M
 
     dialogContent = [
       header,
-      el("div", { className: "flex-1 min-h-0 overflow-y-auto py-4" }, config.body),
+      el(
+        "div",
+        {
+          className:
+            "flex-1 min-h-0 overflow-y-auto py-4 rounded-xl focus-visible:outline-2 focus-visible:outline-amber-400 focus-visible:-outline-offset-2",
+          attrs: {
+            tabindex: "0",
+            role: "region",
+            "aria-labelledby": config.titleId,
+          },
+        },
+        config.body,
+      ),
       ...(config.footer
         ? [el("div", { className: "shrink-0 pt-3 border-t border-slate-700/60" }, config.footer)]
         : []),

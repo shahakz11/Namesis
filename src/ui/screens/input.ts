@@ -1009,15 +1009,29 @@ export function createInputScreen(
             ? icon(Check, "w-4 h-4 text-emerald-300 shrink-0")
             : el("span", {
                 className: `w-2 h-2 rounded-full shrink-0 ${disconnected ? "bg-rose-400" : "bg-amber-400 animate-pulse"}`,
+                attrs: { "aria-hidden": "true" },
               }),
           el("span", {
             className: "truncate max-w-[140px]",
             text: player.nickname,
           }),
-          el("span", {
-            className: "text-xs opacity-80",
-            text: done ? "הוגש" : disconnected ? "מנותק" : "...",
-          }),
+          done || disconnected
+            ? el("span", {
+                className: "text-xs opacity-80",
+                text: done ? "הוגש" : "מנותק",
+              })
+            : el(
+                "span",
+                { className: "text-xs opacity-80" },
+                el("span", {
+                  attrs: { "aria-hidden": "true" },
+                  text: "...",
+                }),
+                el("span", {
+                  className: "sr-only",
+                  text: "ממתין להגשה",
+                }),
+              ),
           kickMidRoundBtn,
         ),
       );
