@@ -3549,6 +3549,15 @@ describe("Host Session Persistence & Resume", () => {
       const banner = root.querySelector("#resume-host-session-banner");
       expect(banner).not.toBeNull();
       expect(banner?.textContent).toContain("HST12");
+      const dismissHostBtn = root.querySelector<HTMLButtonElement>("#btn-dismiss-resume-host");
+      expect(dismissHostBtn).not.toBeNull();
+      expect(dismissHostBtn?.textContent?.trim()).toBe("התעלם");
+      expect(dismissHostBtn?.getAttribute("aria-label")).toBe("התעלם מהמשך אירוח החדר");
+      expect(
+        dismissHostBtn
+          ?.getAttribute("aria-label")
+          ?.startsWith(dismissHostBtn.textContent?.trim() ?? ""),
+      ).toBe(true);
       dispose();
     }
 
@@ -4105,6 +4114,11 @@ describe("Host Pause, Resume, and +15s Timer Extension", () => {
     expect(extendBtn).not.toBeNull();
     expect(extendBtn.className).toContain("min-h-[44px]");
     expect(extendBtn.disabled).toBe(false);
+    expect(extendBtn.textContent?.trim()).toBe("15 שנ׳");
+    expect(extendBtn.getAttribute("aria-label")).toBe("15 שנ׳ נוספות לסיבוב");
+    expect(
+      extendBtn.getAttribute("aria-label")?.startsWith(extendBtn.textContent?.trim() ?? ""),
+    ).toBe(true);
 
     guessInput.value = "תמרה";
 
@@ -8383,5 +8397,146 @@ describe("Curated Emoji & Color-Ring Avatar Picker", () => {
     const podiumBadges = root.querySelectorAll('[data-avatar-badge="true"]');
     expect(podiumBadges.length).toBe(4);
     expect(localStorage.getItem(PLAYER_AVATAR_STORAGE_KEY)).toBeNull();
+  });
+});
+
+/**
+ * Shared WCAG 2.2 SC 2.5.3 (Label in Name) guard:
+ * Inspects every visible `button[aria-label]` with non-icon text inside `container`
+ * and asserts that its accessible name contains its exact visible text.
+ */
+function getVisibleButtonText(button: HTMLButtonElement): string {
+  const collect = (node: Node): string => {
+    if (node.nodeType === Node.TEXT_NODE) {
+      return node.textContent ?? "";
+    }
+    if (node.nodeType === Node.ELEMENT_NODE) {
+      const elem = node as Element;
+      if (
+        elem.getAttribute("aria-hidden") === "true" ||
+        elem.hasAttribute("hidden") ||
+        elem.tagName.toLowerCase() === "svg"
+      ) {
+        return "";
+      }
+      let out = "";
+      for (const child of elem.childNodes) {
+        out += collect(child);
+      }
+      return out;
+    }
+    return "";
+  };
+  return collect(button).replace(/\s+/g, " ").trim();
+}
+
+function assertButtonAriaLabelsMatchVisibleText(container: ParentNode, screenLabel: string): void {
+  const buttons = Array.from(container.querySelectorAll<HTMLButtonElement>("button[aria-label]"));
+  for (const btn of buttons) {
+    if (btn.hidden || btn.closest("[hidden]") !== null) continue;
+    const visibleText = getVisibleButtonText(btn);
+    // Skip icon-only or emoji-only buttons without visible alphanumeric/Hebrew text
+    if (!/[\p{L}\p{N}]/u.test(visibleText)) continue;
+    const ariaLabel = (btn.getAttribute("aria-label") ?? "").replace(/\s+/g, " ").trim();
+    expect(
+      ariaLabel,
+      `[${screenLabel}] button#${btn.id || "(no-id)"} aria-label "${ariaLabel}" must contain visible text "${visibleText}" (WCAG 2.2 SC 2.5.3)`,
+    ).toContain(visibleText);
+  }
+}
+
+describe("WCAG 2.2 SC 2.5.3 Label in Name Guard", () => {
+  let root: HTMLDivElement;
+
+  beforeEach(() => {
+    root = document.createElement("div");
+    document.body.appendChild(root);
+    window.history.replaceState({}, "", "/");
+    localStorage.clear();
+    sessionStorage.clear();
+  });
+
+  afterEach(() => {
+    root.remove();
+    vi.useRealTimers();
+    window.history.replaceState({}, "", "/");
+    localStorage.clear();
+    sessionStorage.clear();
+  });
+
+  it("ensures every visible button[aria-label] with text across mounted screens satisfies WCAG 2.2 SC 2.5.3 Label in Name", async () => {
+    vi.useFakeTimers();
+    const now = Date.now();
+    const savedRoom = createRoomState("LBL99", { hostPlays: true });
+    savedRoom.phase = "input";
+    savedRoom.round = 1;
+    savedRoom.players["host_LBL99"] = makePlayer({
+      id: "host_LBL99",
+      nickname: "דני",
+      isHost: true,
+      score: 100,
+    });
+    saveHostSession({
+      roomCode: "LBL99",
+      relayHostToken: "tok_lbl_guard",
+      hostNickname: "דני",
+      localPlayerId: "host_LBL99",
+      room: savedRoom,
+      savedAt: now,
+    });
+    savePlayerSession({
+      roomCode: "LBL88",
+      playerId: "p_lbl_1",
+      nickname: "נועה",
+      savedAt: now,
+    });
+
+    // 1. Home screen (including both host-resume and player-resume banners)
+    const dispose = mountNamesisApp(root);
+    expect(root.querySelector("#btn-dismiss-resume-host")).not.toBeNull();
+    expect(root.querySelector("#btn-dismiss-resume")).not.toBeNull();
+    assertButtonAriaLabelsMatchVisibleText(root, "home");
+
+    // 2. Host Lobby screen
+    root.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
+    assertButtonAriaLabelsMatchVisibleText(root, "lobby");
+
+    // 3. Active Round Input screen (host controls including #btn-extend-timer)
+    root.querySelector<HTMLButtonElement>("#btn-add-3-bots")!.click();
+    root.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
+    vi.advanceTimersByTime(3100);
+    expect(root.querySelector("#btn-extend-timer")).not.toBeNull();
+    assertButtonAriaLabelsMatchVisibleText(root, "input");
+
+    // 4. Results screen
+    root.querySelector<HTMLButtonElement>("#btn-finish-round-early")!.click();
+    await vi.advanceTimersByTimeAsync(100);
+    assertButtonAriaLabelsMatchVisibleText(root, "results");
+
+    dispose();
+
+    // 5. Podium screen
+    const podiumRoom = createRoomState("POD99", { hostPlays: true });
+    podiumRoom.phase = "podium";
+    podiumRoom.players["p1"] = makePlayer({
+      id: "p1",
+      nickname: "יעל",
+      isHost: true,
+      score: 150,
+    });
+    const podiumView = createPodiumScreen(
+      podiumRoom,
+      "host",
+      "p1",
+      "https://namesis.app/?room=POD99",
+      {
+        onPlayAgain: vi.fn(),
+        onReturnHome: vi.fn(),
+        onNotify: vi.fn(),
+        onPlayCue: vi.fn(),
+      },
+    );
+    root.replaceChildren(podiumView.element);
+    assertButtonAriaLabelsMatchVisibleText(root, "podium");
   });
 });

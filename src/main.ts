@@ -318,7 +318,7 @@ export function showRuntimeRecoveryBanner(reload: () => void = defaultReload): H
   dismissBtn.id = "namesis-banner-dismiss-btn";
   dismissBtn.type = "button";
   dismissBtn.className = "namesis-error-banner-dismiss";
-  dismissBtn.setAttribute("aria-label", "סגירת הודעת התקלה");
+  dismissBtn.setAttribute("aria-label", "סגור הודעת תקלה");
   dismissBtn.textContent = "סגור";
   dismissBtn.addEventListener("click", () => {
     safeHideRuntimeBannerPopover(banner);
