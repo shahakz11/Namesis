@@ -65,6 +65,8 @@ import {
 
 export type RoomSanitizer = (room: RoomState, peerPlayerId: string | null) => SanitizedRoomState;
 
+export const INVALID_REJOIN_REASON = "לא הצלחנו לשחזר את החיבור הקודם לחדר. נסו להצטרף מחדש.";
+
 export interface JoinDecision {
   accepted: boolean;
   assignedNickname?: string;
@@ -976,7 +978,7 @@ export function createHostTransport(
               type: "JOIN_ACK",
               playerId: effectivePlayerId,
               accepted: false,
-              reason: "אסימון החיבור מחדש אינו תקף",
+              reason: INVALID_REJOIN_REASON,
             });
             return;
           }

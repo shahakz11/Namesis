@@ -8,7 +8,7 @@
  * - Patchable joining/error state without ever wiping `#inp-room` or `#inp-nick`!
  */
 
-import { Bot, Crown, LoaderCircle, LogIn, RotateCcw, Sparkles, Users, X } from "lucide";
+import { Bot, Crown, LoaderCircle, LogIn, RotateCcw, Sparkles, SquarePen, Users, X } from "lucide";
 import { NAMES_DB_COUNT } from "@/data/namesMeta";
 import type { SoloCareerStats } from "@/network";
 import {
@@ -128,10 +128,26 @@ export function createHomeScreen(
   const isRoomFieldVisible = (): boolean =>
     !deepLinked && !roomFieldWrapper.hidden && !roomFieldWrapper.classList.contains("hidden");
 
+  const clearErrorBanner = (): void => {
+    activeErrorField = null;
+    errorMessageEl.textContent = "";
+    recoveryActionsBar.hidden = true;
+    if (recoveryActionsBar.parentElement === errorBanner) {
+      recoveryActionsBar.remove();
+    }
+    errorBanner.hidden = true;
+    setFieldError(roomInput, "home-error-banner", false);
+    setFieldError(nickInput, "home-error-banner", false);
+  };
+
   const clearFieldErrorOnEdit = (field: "room" | "nick"): void => {
     if (activeErrorField !== field) return;
     activeErrorField = null;
-    errorBanner.textContent = "";
+    errorMessageEl.textContent = "";
+    recoveryActionsBar.hidden = true;
+    if (recoveryActionsBar.parentElement === errorBanner) {
+      recoveryActionsBar.remove();
+    }
     errorBanner.hidden = true;
     setFieldError(field === "room" ? roomInput : nickInput, "home-error-banner", false);
   };
@@ -156,16 +172,19 @@ export function createHomeScreen(
     roomInput,
   );
 
-  clearRoomBtn.addEventListener("click", () => {
+  const clearDeepLinkAndEditRoom = (): void => {
     deepLinked = false;
     roomInput.value = "";
     syncRoomInputDir();
     joinHeading.textContent = "הצטרפות לחדר קיים";
     clearRoomBtn.hidden = true;
     roomFieldWrapper.className = "space-y-1.5";
+    clearErrorBanner();
     callbacks.onClearDeepLink();
     roomInput.focus();
-  });
+  };
+
+  clearRoomBtn.addEventListener("click", clearDeepLinkAndEditRoom);
 
   const nickInput = el("input", {
     id: "inp-nick",
@@ -265,16 +284,93 @@ export function createHomeScreen(
   });
   avatarPicker.element.hidden = true;
 
-  const errorBanner = el("div", {
-    id: "home-error-banner",
-    className:
-      "rounded-2xl border border-rose-400/45 bg-rose-500/15 px-3.5 py-2.5 text-sm font-semibold text-rose-200",
-    attrs: {
-      role: "alert",
-      "aria-live": "assertive",
-      hidden: true,
-    },
+  const submitJoin = (): void => {
+    const cleanCode = sanitizeRoomCode(roomInput.value);
+    roomInput.value = cleanCode;
+    syncRoomInputDir();
+    callbacks.onJoinRoom(cleanCode, nickInput.value.trim(), { ...selectedAvatar });
+  };
+
+  const errorMessageEl = el("p", {
+    id: "home-error-text",
+    className: "leading-relaxed",
   });
+
+  const retryJoinBtn = el(
+    "button",
+    {
+      id: "btn-home-retry-join",
+      className:
+        "inline-flex items-center gap-1.5 min-h-[36px] px-3 py-1.5 rounded-full bg-rose-500/20 border border-rose-400/40 text-rose-100 hover:bg-rose-500/30 disabled:opacity-50 disabled:cursor-not-allowed transition text-xs font-bold",
+      attrs: { type: "button" },
+      on: {
+        click: () => {
+          submitJoin();
+        },
+      },
+    },
+    icon(RotateCcw, "w-3.5 h-3.5 shrink-0"),
+    el("span", { text: "נסה שוב" }),
+  );
+
+  const changeCodeBtn = el(
+    "button",
+    {
+      id: "btn-home-change-code",
+      className:
+        "inline-flex items-center gap-1.5 min-h-[36px] px-3 py-1.5 rounded-full bg-slate-900/75 border border-slate-600/80 text-slate-200 hover:bg-slate-800 transition text-xs font-bold",
+      attrs: { type: "button" },
+      on: {
+        click: clearDeepLinkAndEditRoom,
+      },
+    },
+    icon(SquarePen, "w-3.5 h-3.5 shrink-0"),
+    el("span", { text: "הזן קוד אחר" }),
+  );
+
+  const createRoomFromErrorBtn = el(
+    "button",
+    {
+      id: "btn-home-create-from-error",
+      className:
+        "inline-flex items-center gap-1.5 min-h-[36px] px-3 py-1.5 rounded-full bg-amber-500/15 border border-amber-400/35 text-amber-200 hover:bg-amber-500/25 transition text-xs font-bold",
+      attrs: { type: "button" },
+      on: {
+        click: () => {
+          callbacks.onCreateHostRoom();
+        },
+      },
+    },
+    icon(Crown, "w-3.5 h-3.5 shrink-0"),
+    el("span", { text: "פתח חדר חדש" }),
+  );
+
+  const recoveryActionsBar = el(
+    "div",
+    {
+      id: "home-error-recovery-actions",
+      className: "flex flex-wrap items-center gap-2",
+      attrs: { hidden: true },
+    },
+    retryJoinBtn,
+    changeCodeBtn,
+    createRoomFromErrorBtn,
+  );
+
+  const errorBanner = el(
+    "div",
+    {
+      id: "home-error-banner",
+      className:
+        "rounded-2xl border border-rose-400/45 bg-rose-500/15 px-3.5 py-3 text-sm font-semibold text-rose-200 space-y-2.5",
+      attrs: {
+        role: "alert",
+        "aria-live": "assertive",
+        hidden: true,
+      },
+    },
+    errorMessageEl,
+  );
 
   const joinBtnLabel = el("span", { text: "הצטרפות למשחק" });
   const joinBtnIcon = el(
@@ -309,10 +405,7 @@ export function createHomeScreen(
       on: {
         submit: (ev) => {
           ev.preventDefault();
-          const cleanCode = sanitizeRoomCode(roomInput.value);
-          roomInput.value = cleanCode;
-          syncRoomInputDir();
-          callbacks.onJoinRoom(cleanCode, nickInput.value.trim(), { ...selectedAvatar });
+          submitJoin();
         },
       },
     },
@@ -670,6 +763,7 @@ export function createHomeScreen(
     errorField: HomeJoinErrorField = null,
   ): void => {
     joinBtn.disabled = isJoining;
+    retryJoinBtn.disabled = isJoining;
     joinBtnIcon.hidden = isJoining;
     joinBtnSpinner.hidden = !isJoining;
     joinBtnLabel.textContent = isJoining ? "מתחבר למארח..." : "הצטרפות למשחק";
@@ -681,11 +775,25 @@ export function createHomeScreen(
       resumeHostBtn.disabled = isJoining;
     }
 
-    errorBanner.textContent = errorMessage;
+    errorMessageEl.textContent = errorMessage;
     errorBanner.hidden = !errorMessage;
+
+    const showRecoveryActions = Boolean(errorMessage) && errorField === "form";
+    recoveryActionsBar.hidden = !showRecoveryActions;
+    if (showRecoveryActions) {
+      if (recoveryActionsBar.parentElement !== errorBanner) {
+        errorBanner.appendChild(recoveryActionsBar);
+      }
+    } else if (recoveryActionsBar.parentElement === errorBanner) {
+      recoveryActionsBar.remove();
+    }
 
     const nextField: HomeJoinErrorField = !isJoining && errorMessage ? errorField : null;
     activeErrorField = nextField;
+
+    if (nextField === "form" && deepLinked) {
+      roomFieldWrapper.className = "space-y-1.5";
+    }
 
     setFieldError(roomInput, "home-error-banner", nextField === "room");
     setFieldError(nickInput, "home-error-banner", nextField === "nick");

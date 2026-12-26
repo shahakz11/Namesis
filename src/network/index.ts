@@ -18,6 +18,7 @@ export {
   type HostTransport,
   type HostTransportCallbacks,
   type HostTransportOptions,
+  INVALID_REJOIN_REASON,
   type JoinDecision,
   type RoomSanitizer,
 } from "./hostTransport";
