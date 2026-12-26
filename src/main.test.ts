@@ -210,7 +210,15 @@ describe("src/main.ts startup & runtime error recovery", () => {
     document.getElementById("namesis-banner-reload-btn")?.click();
     expect(reloadSpy).toHaveBeenCalledTimes(1);
 
-    document.getElementById("namesis-banner-dismiss-btn")?.click();
+    const dismissBtn = document.getElementById("namesis-banner-dismiss-btn");
+    expect(dismissBtn).not.toBeNull();
+    expect(dismissBtn?.textContent?.trim()).toBe("סגור");
+    expect(dismissBtn?.getAttribute("aria-label")).toBe("סגור הודעת תקלה");
+    expect(
+      dismissBtn?.getAttribute("aria-label")?.startsWith(dismissBtn.textContent?.trim() ?? ""),
+    ).toBe(true);
+
+    dismissBtn?.click();
     expect(document.getElementById("namesis-runtime-error-banner")).toBeNull();
   });
 
