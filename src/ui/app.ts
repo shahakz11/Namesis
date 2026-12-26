@@ -444,13 +444,10 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   };
   document.addEventListener("keydown", onGlobalKeyDown);
 
-  const onBeforeUnload = (ev: BeforeUnloadEvent): string | undefined => {
+  const onBeforeUnload = (ev: BeforeUnloadEvent): void => {
     if (screen === "room" && room !== null && room.phase !== "lobby" && room.phase !== "podium") {
       ev.preventDefault();
-      ev.returnValue = "";
-      return "";
     }
-    return undefined;
   };
   window.addEventListener("beforeunload", onBeforeUnload);
 
