@@ -464,7 +464,7 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
     expect(root.querySelector("#submitted-counter")?.textContent).toContain("1 מתוך 2");
   });
 
-  it("validates live input spoiler-free, blocks deterministic constraint mismatches, keeps unisex deferred, and preserves focus", () => {
+  it("validates live input spoiler-free across all levels, reserves feedback slot, reflects canSubmit on submit button, keeps unisex deferred, and preserves focus", () => {
     const dbFactoryMock = vi.mocked(createNameDatabase);
     dbFactoryMock.mockClear();
 
@@ -483,64 +483,101 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
     root.appendChild(inputView.element);
 
     const inputEl = root.querySelector<HTMLInputElement>("#inp-guess")!;
+    const feedbackSlot = root.querySelector<HTMLElement>("#guess-feedback-slot")!;
     const liveFeedbackEl = root.querySelector<HTMLElement>("#live-constraint-feedback")!;
     const submitErrorEl = root.querySelector<HTMLElement>("#submit-error-msg")!;
     const submitBtn = root.querySelector<HTMLButtonElement>("#btn-submit-guess")!;
     const form = submitBtn.closest("form")!;
 
-    expect(liveFeedbackEl).not.toBeNull();
+    expect(feedbackSlot).not.toBeNull();
+    expect(feedbackSlot.hidden).toBe(false);
+    expect(feedbackSlot.className).toContain("min-h-[2.25rem]");
+    expect(feedbackSlot.contains(liveFeedbackEl)).toBe(true);
+    expect(feedbackSlot.contains(submitErrorEl)).toBe(true);
     expect(liveFeedbackEl.getAttribute("aria-live")).toBe("polite");
     expect(liveFeedbackEl.hidden).toBe(true);
+    expect(inputEl.getAttribute("aria-describedby")).toBe("live-constraint-feedback");
+
+    // Initial empty state: submit button shows aria-disabled muted styling but remains clickable
+    expect(submitBtn.disabled).toBe(false);
+    expect(submitBtn.getAttribute("aria-disabled")).toBe("true");
+    expect(submitBtn.className).not.toContain("btn-primary-glow");
 
     // Focus input and verify focus + element identity survive all live feedback transitions
     inputEl.focus();
     expect(document.activeElement).toBe(inputEl);
 
-    // 1a. Empty & single-letter input keep live feedback hidden (no aggressive error mid-typing)
-    for (const quietSample of ["", "   ", "א"]) {
+    // 1a. Empty & whitespace-only input stay silent in the reserved slot
+    for (const quietSample of ["", "   "]) {
       inputEl.value = quietSample;
       inputEl.dispatchEvent(new Event("input", { bubbles: true }));
       expect(liveFeedbackEl.hidden).toBe(true);
+      expect(liveFeedbackEl.textContent).toBe("");
+      expect(feedbackSlot.hidden).toBe(false);
+      expect(submitBtn.getAttribute("aria-disabled")).toBe("true");
+      expect(submitBtn.className).not.toContain("btn-primary-glow");
       expect(root.querySelector("#inp-guess")).toBe(inputEl);
       expect(document.activeElement).toBe(inputEl);
     }
 
-    // 1b. Non-Hebrew characters show live error feedback without losing focus
+    // 1b. Single-letter Hebrew input shows neutral minimum-letter hint in slate tone
+    inputEl.value = "א";
+    inputEl.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(liveFeedbackEl.hidden).toBe(false);
+    expect(liveFeedbackEl.textContent).toContain("הקלידו לפחות");
+    expect(liveFeedbackEl.className).toContain("text-slate-300");
+    expect(submitBtn.getAttribute("aria-disabled")).toBe("true");
+    expect(submitBtn.className).not.toContain("btn-primary-glow");
+    expect(document.activeElement).toBe(inputEl);
+
+    // 1c. Non-Hebrew characters show live error feedback in rose tone without losing focus
     inputEl.value = "David123";
     inputEl.dispatchEvent(new Event("input", { bubbles: true }));
     expect(liveFeedbackEl.hidden).toBe(false);
     expect(liveFeedbackEl.textContent).toContain("אותיות בעברית בלבד");
+    expect(liveFeedbackEl.className).toContain("text-rose-300");
+    expect(submitBtn.getAttribute("aria-disabled")).toBe("true");
+    expect(submitBtn.className).not.toContain("btn-primary-glow");
     expect(document.activeElement).toBe(inputEl);
 
-    // 1c. Deterministic constraint mismatch shows Hebrew warning live, blocks submit, and keeps #inp-guess active
+    // 1d. Deterministic constraint mismatch shows amber warning live, blocks submit, and keeps #inp-guess active
     inputEl.value = "דוד";
     inputEl.dispatchEvent(new Event("input", { bubbles: true }));
     expect(liveFeedbackEl.hidden).toBe(false);
     expect(liveFeedbackEl.textContent).toContain("השם חייב להתחיל באות א");
+    expect(liveFeedbackEl.className).toContain("text-amber-300");
+    expect(submitBtn.getAttribute("aria-disabled")).toBe("true");
+    expect(submitBtn.disabled).toBe(false);
     expect(document.activeElement).toBe(inputEl);
 
+    // Clicking or submitting while blocked still triggers showSubmitError and focuses #inp-guess
     form.dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
     expect(onSubmitGuess).not.toHaveBeenCalled();
     expect(submitErrorEl.hidden).toBe(false);
     expect(submitErrorEl.textContent).toContain("השם חייב להתחיל באות א");
     expect(liveFeedbackEl.hidden).toBe(true);
+    expect(liveFeedbackEl.textContent).toBe("");
+    expect(feedbackSlot.hidden).toBe(false);
     expect(root.querySelector<HTMLInputElement>("#inp-guess")).toBe(inputEl);
     expect(inputEl.disabled).toBe(false);
+    expect(document.activeElement).toBe(inputEl);
 
-    // 2. Valid deterministic input clears warnings, shows NO valid/exists spoiler message, and submits cleanly
+    // 2. Valid deterministic input shows emerald positive feedback, enables glow CTA, and submits cleanly
     inputEl.value = "אבגדהוז";
     inputEl.dispatchEvent(new Event("input", { bubbles: true }));
     expect(submitErrorEl.hidden).toBe(true);
-    expect(liveFeedbackEl.hidden).toBe(true);
-    expect(root.textContent).not.toContain("עומד באילוץ");
-    expect(root.textContent).not.toContain("שם תקין");
+    expect(liveFeedbackEl.hidden).toBe(false);
+    expect(liveFeedbackEl.textContent).toContain("✓ עומד באילוץ הסיבוב");
+    expect(liveFeedbackEl.className).toContain("text-emerald-300");
+    expect(submitBtn.getAttribute("aria-disabled")).toBeNull();
+    expect(submitBtn.className).toContain("btn-primary-glow");
     expect(document.activeElement).toBe(inputEl);
 
     form.dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
     expect(onSubmitGuess).toHaveBeenCalledWith("אבגדהוז");
     expect(root.querySelector("#inp-guess")).toBeNull();
 
-    // 3. Unisex constraint stays deferred: no live warning/spoiler, submits cleanly without touching NAMES_DB
+    // 3. Unisex constraint shows deferred sky guidance, enables CTA, submits cleanly without touching NAMES_DB
     const onSubmitUnisex = vi.fn();
     const unisexRoom = createRoomState("UNISX", { hostPlays: true, roundDurationSec: 30 });
     unisexRoom.phase = "input";
@@ -558,17 +595,54 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
 
     const unisexInput = root.querySelector<HTMLInputElement>("#inp-guess")!;
     const unisexFeedback = root.querySelector<HTMLElement>("#live-constraint-feedback")!;
-    const unisexForm = root.querySelector<HTMLButtonElement>("#btn-submit-guess")!.closest("form")!;
+    const unisexSubmitBtn = root.querySelector<HTMLButtonElement>("#btn-submit-guess")!;
+    const unisexForm = unisexSubmitBtn.closest("form")!;
 
     unisexInput.focus();
     unisexInput.value = "דוד";
     unisexInput.dispatchEvent(new Event("input", { bubbles: true }));
-    expect(unisexFeedback.hidden).toBe(true);
-    expect(unisexFeedback.textContent).toBe("");
+    expect(unisexFeedback.hidden).toBe(false);
+    expect(unisexFeedback.textContent).toContain("שם יוניסקס — נבדק בסיום הסיבוב");
+    expect(unisexFeedback.className).toContain("text-sky-300");
+    expect(unisexSubmitBtn.getAttribute("aria-disabled")).toBeNull();
+    expect(unisexSubmitBtn.className).toContain("btn-primary-glow");
     expect(document.activeElement).toBe(unisexInput);
 
     unisexForm.dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
     expect(onSubmitUnisex).toHaveBeenCalledWith("דוד");
+
+    // 4. Open round ("none") shows emerald valid feedback and finalizing disables both input and submit button
+    const openRoom = createRoomState("OPEN1", { hostPlays: true, roundDurationSec: 30 });
+    openRoom.phase = "input";
+    openRoom.constraint = "none";
+    openRoom.roundRemainingMs = 30000;
+    openRoom.players["p1"] = makePlayer({ id: "p1", nickname: "אני", isHost: true });
+
+    root.replaceChildren();
+    const openView = createInputScreen(openRoom, "host", "p1", {
+      onSubmitGuess: vi.fn(),
+      onFinishRoundEarly: vi.fn(),
+      onKickPlayer: vi.fn(),
+    });
+    root.appendChild(openView.element);
+
+    const openInput = root.querySelector<HTMLInputElement>("#inp-guess")!;
+    const openFeedback = root.querySelector<HTMLElement>("#live-constraint-feedback")!;
+    const openSubmitBtn = root.querySelector<HTMLButtonElement>("#btn-submit-guess")!;
+
+    openInput.value = "מתן";
+    openInput.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(openFeedback.hidden).toBe(false);
+    expect(openFeedback.textContent).toContain("✓ שם תקין בעברית — אפשר לשלוח");
+    expect(openFeedback.className).toContain("text-emerald-300");
+    expect(openSubmitBtn.getAttribute("aria-disabled")).toBeNull();
+    expect(openSubmitBtn.className).toContain("btn-primary-glow");
+
+    openRoom.phase = "finalizing";
+    openView.patchRoom(openRoom);
+    expect(openInput.disabled).toBe(true);
+    expect(openSubmitBtn.disabled).toBe(true);
+
     expect(dbFactoryMock).not.toHaveBeenCalled();
   });
 
@@ -1453,6 +1527,121 @@ describe("Winner Name Insights Card", () => {
     expect(pill1.getAttribute("aria-pressed")).toBe("true");
     expect(root.textContent).toContain("מאחורי השם המנצח: עתליה");
     expect(root.textContent).toContain("885 אנשים בישראל");
+
+    handle.dispose();
+  });
+
+  it("renders Hebrew error and retry button when loader rejects for a single winner, and recovers on retry", async () => {
+    let attempts = 0;
+    const loader = vi.fn(async () => {
+      attempts += 1;
+      if (attempts === 1) {
+        throw new Error("Chunk load failed");
+      }
+      return MOCK_INSIGHTS_MAP["עתליה"]!;
+    });
+
+    const handle = createWinnerInsightsCard({
+      winners: [{ name: "עתליה", playerNames: ["יעל"] }],
+      loader,
+    });
+    root.appendChild(handle.element);
+
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(handle.element.hidden).toBe(false);
+    expect(handle.element.textContent).toContain("מאחורי השם המנצח: עתליה");
+
+    const alertBox = handle.element.querySelector<HTMLElement>('[role="alert"]');
+    expect(alertBox).not.toBeNull();
+    expect(alertBox?.textContent).toContain("לא הצלחנו לטעון את נתוני הלמ״ס כרגע.");
+    expect(alertBox?.textContent).toContain("בדקו את החיבור או נסו לטעון שוב.");
+
+    const retryBtn = handle.element.querySelector<HTMLButtonElement>("[data-insights-retry-btn]");
+    expect(retryBtn).not.toBeNull();
+    expect(retryBtn?.textContent).toContain("נסה שוב");
+    expect(retryBtn?.className).toContain("min-h-[44px]");
+    expect(retryBtn?.getAttribute("aria-label")).toContain("נסה שוב");
+
+    // Click retry -> recovers and renders demographic insights
+    retryBtn!.click();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(loader).toHaveBeenCalledTimes(2);
+    expect(handle.element.querySelector('[role="alert"]')).toBeNull();
+    expect(handle.element.querySelector('[data-insights-loaded="true"]')).not.toBeNull();
+    expect(handle.element.textContent).toContain("885 אנשים בישראל");
+
+    handle.dispose();
+  });
+
+  it("keeps tied-winner pills interactive on error, guards against stale rejections, and shows neutral no-data note for null", async () => {
+    let rejectFirst!: (err: Error) => void;
+    let firstAttemptCount = 0;
+
+    const loader = vi.fn((name: string) => {
+      if (name === "עתליה") {
+        firstAttemptCount += 1;
+        if (firstAttemptCount === 1) {
+          return new Promise<NameInsights | null>((_resolve, reject) => {
+            rejectFirst = reject;
+          });
+        }
+        return Promise.resolve(MOCK_INSIGHTS_MAP["עתליה"]!);
+      }
+      if (name === "שםחסר") {
+        return Promise.resolve(null);
+      }
+      return Promise.reject(new Error("Network error"));
+    });
+
+    const handle = createWinnerInsightsCard({
+      winners: [
+        { name: "עתליה", playerNames: ["יעל"] },
+        { name: "שםחסר", playerNames: ["דנה"] },
+        { name: "שגיאה", playerNames: ["תומר"] },
+      ],
+      loader,
+    });
+    root.appendChild(handle.element);
+
+    const pills = handle.element.querySelectorAll<HTMLButtonElement>("[data-winner-switch-index]");
+    expect(pills.length).toBe(3);
+
+    // Switch to null-data tied winner while first request is still pending
+    pills[1]!.click();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Now reject the stale first request; renderToken must ignore it
+    rejectFirst(new Error("Stale chunk error"));
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(handle.element.hidden).toBe(false);
+    expect(handle.element.querySelector('[role="alert"]')).toBeNull();
+    expect(handle.element.querySelector("[data-insights-retry-btn]")).toBeNull();
+    expect(handle.element.querySelector('[data-insights-no-data="true"]')).not.toBeNull();
+    expect(handle.element.textContent).toContain("אין נתוני למ״ס זמינים עבור השם הזה.");
+
+    // Switch to failing tied winner -> shows error box while keeping pills interactive
+    pills[2]!.click();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(handle.element.hidden).toBe(false);
+    expect(handle.element.querySelector('[role="alert"]')).not.toBeNull();
+    expect(handle.element.querySelector("[data-insights-retry-btn]")).not.toBeNull();
+
+    // Switch back to first winner -> loads cleanly on second attempt
+    pills[0]!.click();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(handle.element.querySelector('[role="alert"]')).toBeNull();
+    expect(handle.element.textContent).toContain("885 אנשים בישראל");
 
     handle.dispose();
   });
@@ -3215,7 +3404,7 @@ describe("ARIA Field Error Association & Focus Management", () => {
     expect(nickInput.getAttribute("aria-describedby")).toBeNull();
   });
 
-  it("links #submit-error-msg to #inp-guess on validation errors, preserves unrelated tokens, returns focus, and clears on edit or valid submit", () => {
+  it("links #live-constraint-feedback and #submit-error-msg to #inp-guess, preserves unrelated tokens, returns focus, and clears error on edit or valid submit", () => {
     const onSubmitGuess = vi.fn();
     const room = createRoomState("ARIA1", { hostPlays: true, roundDurationSec: 30 });
     room.phase = "input";
@@ -3234,8 +3423,11 @@ describe("ARIA Field Error Association & Focus Management", () => {
     const errorMsg = root.querySelector<HTMLElement>("#submit-error-msg")!;
     const form = submitBtn.closest("form")!;
 
-    // Attach an unrelated describedby token to verify token preservation
-    guessInput.setAttribute("aria-describedby", "custom-helper");
+    // #inp-guess starts wired to #live-constraint-feedback
+    expect(guessInput.getAttribute("aria-describedby")).toBe("live-constraint-feedback");
+
+    // Attach an unrelated describedby token alongside live-constraint-feedback to verify preservation
+    guessInput.setAttribute("aria-describedby", "live-constraint-feedback custom-helper");
 
     // Submit invalid empty guess while focus is on submit button
     submitBtn.focus();
@@ -3245,31 +3437,37 @@ describe("ARIA Field Error Association & Focus Management", () => {
     expect(onSubmitGuess).not.toHaveBeenCalled();
     expect(errorMsg.hidden).toBe(false);
     expect(guessInput.getAttribute("aria-invalid")).toBe("true");
-    expect(guessInput.getAttribute("aria-describedby")).toBe("custom-helper submit-error-msg");
+    expect(guessInput.getAttribute("aria-describedby")).toBe(
+      "live-constraint-feedback custom-helper submit-error-msg",
+    );
     expect(document.activeElement).toBe(guessInput);
 
-    // Editing #inp-guess clears error and removes only submit-error-msg without showing live hints
+    // Editing #inp-guess clears error and removes only submit-error-msg while preserving live-constraint-feedback and custom-helper
     guessInput.value = "עת";
     guessInput.dispatchEvent(new Event("input", { bubbles: true }));
     expect(errorMsg.hidden).toBe(true);
     expect(errorMsg.textContent).toBe("");
     expect(guessInput.getAttribute("aria-invalid")).toBeNull();
-    expect(guessInput.getAttribute("aria-describedby")).toBe("custom-helper");
+    expect(guessInput.getAttribute("aria-describedby")).toBe(
+      "live-constraint-feedback custom-helper",
+    );
     expect(root.querySelector("#live-validation-pill")).toBeNull();
 
-    // Remove custom token and test full attribute removal on valid submit
-    guessInput.removeAttribute("aria-describedby");
+    // Reset to default live-constraint-feedback token and verify merge + cleanup on valid submit
+    guessInput.setAttribute("aria-describedby", "live-constraint-feedback");
     guessInput.value = "David123";
     form.dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
     expect(guessInput.getAttribute("aria-invalid")).toBe("true");
-    expect(guessInput.getAttribute("aria-describedby")).toBe("submit-error-msg");
+    expect(guessInput.getAttribute("aria-describedby")).toBe(
+      "live-constraint-feedback submit-error-msg",
+    );
 
-    // Valid submit without intermediate input event also clears ARIA attributes cleanly
+    // Valid submit without intermediate input event clears aria-invalid and submit-error-msg while keeping live-constraint-feedback
     guessInput.value = "עתליה";
     form.dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
     expect(onSubmitGuess).toHaveBeenCalledWith("עתליה");
     expect(guessInput.getAttribute("aria-invalid")).toBeNull();
-    expect(guessInput.getAttribute("aria-describedby")).toBeNull();
+    expect(guessInput.getAttribute("aria-describedby")).toBe("live-constraint-feedback");
   });
 });
 
@@ -4222,6 +4420,128 @@ describe("WCAG 2.2 AA & Hebrew ARIA Remediation", () => {
     expect(hostNickInput?.getAttribute("enterkeyhint")).toBe("done");
 
     dispose();
+  });
+});
+
+describe("Podium Second-Card Highlight States", () => {
+  const makePodiumCallbacks = () => ({
+    onPlayAgain: vi.fn(),
+    onReturnHome: vi.fn(),
+    onNotify: vi.fn(),
+    onPlayCue: vi.fn(),
+  });
+
+  const makePodiumRoom = (): RoomState => {
+    const room = createRoomState("POD99", { hostPlays: false });
+    room.phase = "podium";
+    room.players["p1"] = makePlayer({ id: "p1", nickname: "יעל", score: 100, validRounds: 1 });
+    room.players["p2"] = makePlayer({ id: "p2", nickname: "תומר", score: 70, validRounds: 1 });
+    return room;
+  };
+
+  const getSecondHighlightCard = (podiumEl: HTMLElement): HTMLElement => {
+    const highlightsSection = podiumEl.querySelector('section[aria-label="שיאי המשחק"]');
+    const cards = highlightsSection?.querySelectorAll("article");
+    expect(cards?.length).toBe(3);
+    return cards![1] as HTMLElement;
+  };
+
+  it("renders big blunder (count >= 5000) with most-common header even when duplicate collisions exist", () => {
+    const room = makePodiumRoom();
+    room.mostCommonOverall = {
+      name: "דוד",
+      count: 94200,
+      playerId: "p2",
+      nickname: "תומר",
+      round: 2,
+    };
+    room.totalDuplicateCollisions = 3;
+
+    const podium = createPodiumScreen(
+      room,
+      "host",
+      null,
+      "https://namesis.app/?room=POD99",
+      makePodiumCallbacks(),
+    );
+    const secondCard = getSecondHighlightCard(podium.element);
+
+    expect(secondCard.textContent).toContain("השם הכי נפוץ 😅");
+    expect(secondCard.textContent).not.toContain("טלפתיה במשחק 💥");
+    expect(secondCard.textContent).toContain("דוד");
+    expect(secondCard.textContent).toContain("94,200 בישראל • תומר");
+  });
+
+  it("renders duplicate telepathy fallback when count < 5000 and collisions > 0", () => {
+    const room = makePodiumRoom();
+    room.mostCommonOverall = {
+      name: "נועה",
+      count: 4999,
+      playerId: "p1",
+      nickname: "יעל",
+      round: 1,
+    };
+    room.totalDuplicateCollisions = 2;
+
+    const podium = createPodiumScreen(
+      room,
+      "host",
+      null,
+      "https://namesis.app/?room=POD99",
+      makePodiumCallbacks(),
+    );
+    const secondCard = getSecondHighlightCard(podium.element);
+
+    expect(secondCard.textContent).toContain("טלפתיה במשחק 💥");
+    expect(secondCard.textContent).not.toContain("השם הכי נפוץ 😅");
+    expect(secondCard.textContent).toContain("2 התנגשויות");
+    expect(secondCard.textContent).toContain("בחרתם בדיוק את אותם שמות!");
+    expect(secondCard.textContent).not.toContain("נועה");
+  });
+
+  it("renders sub-5,000 most-common fallback when totalDuplicateCollisions is zero", () => {
+    const room = makePodiumRoom();
+    room.mostCommonOverall = {
+      name: "עתליה",
+      count: 885,
+      playerId: "p1",
+      nickname: "יעל",
+      round: 1,
+    };
+    room.totalDuplicateCollisions = 0;
+
+    const podium = createPodiumScreen(
+      room,
+      "host",
+      null,
+      "https://namesis.app/?room=POD99",
+      makePodiumCallbacks(),
+    );
+    const secondCard = getSecondHighlightCard(podium.element);
+
+    expect(secondCard.textContent).toContain("השם הכי נפוץ 😅");
+    expect(secondCard.textContent).not.toContain("טלפתיה במשחק 💥");
+    expect(secondCard.textContent).toContain("עתליה");
+    expect(secondCard.textContent).toContain("885 בישראל • יעל");
+  });
+
+  it("renders empty clean-game state when mostCommonOverall is null and collisions is zero", () => {
+    const room = makePodiumRoom();
+    room.mostCommonOverall = null;
+    room.totalDuplicateCollisions = 0;
+
+    const podium = createPodiumScreen(
+      room,
+      "host",
+      null,
+      "https://namesis.app/?room=POD99",
+      makePodiumCallbacks(),
+    );
+    const secondCard = getSecondHighlightCard(podium.element);
+
+    expect(secondCard.textContent).toContain("השם הכי נפוץ 😅");
+    expect(secondCard.textContent).not.toContain("טלפתיה במשחק 💥");
+    expect(secondCard.textContent).toContain("משחק נקי מפדיחות!");
   });
 });
 

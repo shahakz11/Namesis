@@ -11,7 +11,7 @@
 
 import { Crown, Gem, Home, RotateCcw, Share2, Sparkles, Target, Trophy, Users } from "lucide";
 import { computePodium, formatShareSummary, rankLeaderboard } from "@/engine";
-import type { AppRole, AudioCue, PodiumEntry, RoomState } from "@/types";
+import type { AppRole, AudioCue, NameHighlightRecord, PodiumEntry, RoomState } from "@/types";
 import {
   copyToClipboard,
   el,
@@ -30,6 +30,21 @@ export interface PodiumCallbacks {
 
 export interface PodiumView {
   element: HTMLElement;
+}
+
+function buildNameHighlightBody(record: NameHighlightRecord, subtitle: string): HTMLElement {
+  return el(
+    "div",
+    { className: "space-y-0.5" },
+    el("div", {
+      className: "text-xl font-black text-white",
+      text: record.name,
+    }),
+    el("div", {
+      className: "text-xs text-slate-300",
+      text: subtitle,
+    }),
+  );
 }
 
 function buildPodiumColumn(
@@ -165,17 +180,9 @@ export function createPodiumScreen(
         el("span", { text: "השם הכי נדיר 💎" }),
       ),
       room.rarestOverall
-        ? el(
-            "div",
-            { className: "space-y-0.5" },
-            el("div", {
-              className: "text-xl font-black text-white",
-              text: room.rarestOverall.name,
-            }),
-            el("div", {
-              className: "text-xs text-slate-300",
-              text: `רק ${formatNumber(room.rarestOverall.count)} בישראל • ${room.rarestOverall.nickname}`,
-            }),
+        ? buildNameHighlightBody(
+            room.rarestOverall,
+            `רק ${formatNumber(room.rarestOverall.count)} בישראל • ${room.rarestOverall.nickname}`,
           )
         : el("div", {
             className: "text-sm text-slate-400",
@@ -185,7 +192,8 @@ export function createPodiumScreen(
   );
 
   // 2. Most Common Blunder (or Duplicate Telepathy fallback if none >= 5,000)
-  const hasBigBlunder = room.mostCommonOverall && room.mostCommonOverall.count >= 5000;
+  const hasBigBlunder = Boolean(room.mostCommonOverall && room.mostCommonOverall.count >= 5000);
+  const showDuplicateTelepathy = !hasBigBlunder && room.totalDuplicateCollisions > 0;
   highlightCards.push(
     el(
       "article",
@@ -197,55 +205,31 @@ export function createPodiumScreen(
         { className: "flex items-center gap-1.5 text-xs font-bold text-rose-300" },
         icon(Sparkles, "w-4 h-4"),
         el("span", {
-          text:
-            !hasBigBlunder && room.totalDuplicateCollisions > 0
-              ? "טלפתיה במשחק 💥"
-              : "השם הכי נפוץ 😅",
+          text: showDuplicateTelepathy ? "טלפתיה במשחק 💥" : "השם הכי נפוץ 😅",
         }),
       ),
-      hasBigBlunder && room.mostCommonOverall
+      showDuplicateTelepathy
         ? el(
             "div",
             { className: "space-y-0.5" },
             el("div", {
               className: "text-xl font-black text-white",
-              text: room.mostCommonOverall.name,
+              text: `${formatNumber(room.totalDuplicateCollisions)} התנגשויות`,
             }),
             el("div", {
               className: "text-xs text-slate-300",
-              text: `${formatNumber(room.mostCommonOverall.count)} בישראל • ${room.mostCommonOverall.nickname}`,
+              text: "בחרתם בדיוק את אותם שמות!",
             }),
           )
-        : room.totalDuplicateCollisions > 0
-          ? el(
-              "div",
-              { className: "space-y-0.5" },
-              el("div", {
-                className: "text-xl font-black text-white",
-                text: `${formatNumber(room.totalDuplicateCollisions)} התנגשויות`,
-              }),
-              el("div", {
-                className: "text-xs text-slate-300",
-                text: "בחרתם בדיוק את אותם שמות!",
-              }),
+        : room.mostCommonOverall
+          ? buildNameHighlightBody(
+              room.mostCommonOverall,
+              `${formatNumber(room.mostCommonOverall.count)} בישראל • ${room.mostCommonOverall.nickname}`,
             )
-          : room.mostCommonOverall
-            ? el(
-                "div",
-                { className: "space-y-0.5" },
-                el("div", {
-                  className: "text-xl font-black text-white",
-                  text: room.mostCommonOverall.name,
-                }),
-                el("div", {
-                  className: "text-xs text-slate-300",
-                  text: `${formatNumber(room.mostCommonOverall.count)} בישראל • ${room.mostCommonOverall.nickname}`,
-                }),
-              )
-            : el("div", {
-                className: "text-sm text-slate-400",
-                text: "משחק נקי מפדיחות!",
-              }),
+          : el("div", {
+              className: "text-sm text-slate-400",
+              text: "משחק נקי מפדיחות!",
+            }),
     ),
   );
 
