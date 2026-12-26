@@ -59,6 +59,15 @@
     />
   </noscript>
   <style id="namesis-boot-styles">
+    :root {
+      --namesis-primary-stop-start: #9a3412;
+      --namesis-primary-stop-mid: #be185d;
+      --namesis-primary-stop-end: #6d28d9;
+      --namesis-primary-hover-stop-start: #b45309;
+      --namesis-primary-hover-stop-mid: #be185d;
+      --namesis-primary-hover-stop-end: #7c3aed;
+    }
+
     :where(html) {
       color-scheme: dark;
       overflow-x: clip;
@@ -214,9 +223,23 @@
       color: #ffffff;
       text-decoration: none;
       cursor: pointer;
-      background: linear-gradient(90deg, #f59e0b 0%, #ec4899 52%, #9333ea 100%);
+      background: linear-gradient(
+        90deg,
+        var(--namesis-primary-stop-start) 0%,
+        var(--namesis-primary-stop-mid) 52%,
+        var(--namesis-primary-stop-end) 100%
+      );
       box-shadow: 0 8px 24px -6px rgba(236, 72, 153, 0.45);
       transition: transform 0.15s ease, filter 0.15s ease;
+    }
+
+    .namesis-boot-btn:hover:not(:disabled) {
+      background: linear-gradient(
+        90deg,
+        var(--namesis-primary-hover-stop-start) 0%,
+        var(--namesis-primary-hover-stop-mid) 52%,
+        var(--namesis-primary-hover-stop-end) 100%
+      );
     }
 
     .namesis-boot-btn:active {
@@ -302,13 +325,27 @@
       padding: 0 0.875rem;
       border: 0;
       border-radius: 12px;
-      background: linear-gradient(90deg, #f59e0b 0%, #ec4899 52%, #9333ea 100%);
+      background: linear-gradient(
+        90deg,
+        var(--namesis-primary-stop-start) 0%,
+        var(--namesis-primary-stop-mid) 52%,
+        var(--namesis-primary-stop-end) 100%
+      );
       color: #ffffff;
       font-family: inherit;
       font-size: 13px;
       font-weight: 700;
       cursor: pointer;
       white-space: nowrap;
+    }
+
+    .namesis-error-banner-reload:hover:not(:disabled) {
+      background: linear-gradient(
+        90deg,
+        var(--namesis-primary-hover-stop-start) 0%,
+        var(--namesis-primary-hover-stop-mid) 52%,
+        var(--namesis-primary-hover-stop-end) 100%
+      );
     }
 
     .namesis-error-banner-dismiss {

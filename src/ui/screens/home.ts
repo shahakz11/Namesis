@@ -104,7 +104,7 @@ export function createHomeScreen(
   const roomInput = el("input", {
     id: "inp-room",
     className:
-      "namesis-input w-full min-h-[48px] rounded-2xl bg-slate-950/75 focus:border-amber-400 px-4 text-center text-xl font-black tracking-[0.22em] text-white placeholder:text-slate-500 placeholder:tracking-normal placeholder:font-medium transition",
+      "namesis-input w-full min-h-[48px] rounded-2xl bg-slate-950/75 focus:border-amber-400 px-4 text-center text-xl font-black tracking-[0.22em] text-white placeholder:tracking-normal placeholder:font-medium transition",
     attrs: {
       type: "text",
       name: "roomCode",
@@ -293,7 +293,7 @@ export function createHomeScreen(
     {
       id: "btn-join-room",
       className:
-        "mt-auto w-full min-h-[52px] rounded-2xl bg-indigo-500 hover:bg-indigo-400 disabled:opacity-60 text-white font-black text-base px-5 inline-flex items-center justify-center gap-2 shadow-lg shadow-indigo-950/50 transition",
+        "mt-auto w-full min-h-[52px] rounded-2xl btn-action-indigo disabled:opacity-60 text-white font-black text-base px-5 inline-flex items-center justify-center gap-2 shadow-lg shadow-indigo-950/50 transition",
       attrs: { type: "submit" },
     },
     joinBtnIcon,

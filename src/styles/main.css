@@ -57,6 +57,12 @@
     margin: auto;
     color: #f8fafc;
   }
+
+  input::placeholder,
+  textarea::placeholder {
+    color: var(--color-slate-400);
+    opacity: 1;
+  }
 }
 
 @layer components {
@@ -74,6 +80,33 @@
   .namesis-switch-track.namesis-switch-track-on {
     background-color: var(--color-amber-400);
     border-color: var(--color-amber-300);
+  }
+
+  .btn-action-indigo {
+    background-color: var(--color-indigo-600);
+    color: #ffffff;
+  }
+
+  .btn-action-indigo:hover:not(:disabled) {
+    background-color: var(--color-indigo-700);
+  }
+
+  .btn-action-emerald {
+    background-color: var(--color-emerald-700);
+    color: #ffffff;
+  }
+
+  .btn-action-emerald:hover:not(:disabled) {
+    background-color: var(--color-emerald-800);
+  }
+
+  .btn-action-danger {
+    background-color: var(--color-rose-700);
+    color: #ffffff;
+  }
+
+  .btn-action-danger:hover:not(:disabled) {
+    background-color: var(--color-rose-800);
   }
 }
 

@@ -345,7 +345,7 @@ export function createInputScreen(
     guessInput = el("input", {
       id: "inp-guess",
       className:
-        "namesis-input w-full min-h-[60px] rounded-2xl bg-slate-950/85 border-2 px-4 text-center text-2xl sm:text-3xl font-black text-white placeholder:text-slate-500 placeholder:text-lg placeholder:font-medium transition",
+        "namesis-input w-full min-h-[60px] rounded-2xl bg-slate-950/85 border-2 px-4 text-center text-2xl sm:text-3xl font-black text-white placeholder:text-lg placeholder:font-medium transition",
       attrs: {
         type: "text",
         dir: "rtl",
@@ -655,7 +655,7 @@ export function createInputScreen(
         {
           id: "btn-extend-timer",
           className:
-            "min-h-[44px] px-4 rounded-xl bg-indigo-600/85 hover:bg-indigo-500 disabled:opacity-40 disabled:pointer-events-none border border-indigo-400/60 text-white text-sm font-bold inline-flex items-center justify-center gap-1.5 transition",
+            "min-h-[44px] px-4 rounded-xl btn-action-indigo disabled:opacity-40 disabled:pointer-events-none border border-indigo-400/60 text-white text-sm font-bold inline-flex items-center justify-center gap-1.5 transition",
           attrs: { type: "button", "aria-label": "15 שנ׳ נוספות לסיבוב" },
           on: { click: () => callbacks.onExtendTimer?.() },
         },
@@ -704,7 +704,7 @@ export function createInputScreen(
     ? el("button", {
         id: "btn-confirm-finish-round-early",
         className:
-          "flex-1 min-h-[44px] py-2.5 px-4 rounded-2xl bg-rose-600 hover:bg-rose-500 active:scale-[0.98] disabled:opacity-40 disabled:pointer-events-none text-white text-sm font-bold shadow-lg shadow-rose-900/30 transition",
+          "flex-1 min-h-[44px] py-2.5 px-4 rounded-2xl btn-action-danger active:scale-[0.98] disabled:opacity-40 disabled:pointer-events-none text-white text-sm font-bold shadow-lg shadow-rose-900/30 transition",
         attrs: { type: "button" },
       })
     : null;
@@ -1197,7 +1197,7 @@ export function createInputScreen(
       pauseToggleBtn.setAttribute("aria-pressed", String(isPaused));
       if (isPaused) {
         pauseToggleBtn.className =
-          "min-h-[44px] px-4 rounded-xl bg-emerald-600/90 hover:bg-emerald-500 disabled:opacity-40 disabled:pointer-events-none border border-emerald-400/70 text-white text-sm font-bold inline-flex items-center justify-center gap-2 transition";
+          "min-h-[44px] px-4 rounded-xl btn-action-emerald disabled:opacity-40 disabled:pointer-events-none border border-emerald-400/70 text-white text-sm font-bold inline-flex items-center justify-center gap-2 transition";
         pauseToggleBtn.replaceChildren(
           icon(Play, "w-4 h-4 text-white"),
           el("span", { text: "המשך סיבוב" }),

@@ -532,7 +532,7 @@ export function openExitConfirmModal(
     "button",
     {
       className:
-        "flex-1 min-h-[48px] rounded-2xl bg-rose-600 hover:bg-rose-500 text-white font-bold px-4 inline-flex items-center justify-center gap-2 transition",
+        "flex-1 min-h-[48px] rounded-2xl btn-action-danger text-white font-bold px-4 inline-flex items-center justify-center gap-2 transition",
       attrs: { type: "button", id: "btn-confirm-exit" },
       on: {
         click: () => {
