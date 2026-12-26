@@ -819,6 +819,19 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
     expect(buttons.length).toBe(2);
     const [closeBtn, okBtn] = buttons;
 
+    const bodyWrapper = dialog.querySelector<HTMLElement>('[role="region"]');
+    expect(bodyWrapper).not.toBeNull();
+    expect(bodyWrapper?.getAttribute("tabindex")).toBe("0");
+    expect(bodyWrapper?.getAttribute("aria-labelledby")).toBe("modal-how-to-play-title");
+
+    // Full Tab order includes closeBtn -> scrollable bodyWrapper -> okBtn
+    const focusables = Array.from(
+      dialog.querySelectorAll<HTMLElement>(
+        'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+      ),
+    );
+    expect(focusables).toEqual([closeBtn, bodyWrapper, okBtn]);
+
     // Initial focus is on closeBtn; Shift+Tab wraps to okBtn
     expect(document.activeElement).toBe(closeBtn);
     const shiftTab = new KeyboardEvent("keydown", {
@@ -840,6 +853,35 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
     dialog.dispatchEvent(forwardTab);
     expect(forwardTab.defaultPrevented).toBe(true);
     expect(document.activeElement).toBe(closeBtn);
+
+    // Tab from closeBtn and Tab/Shift+Tab from bodyWrapper defer to native Tab order
+    const tabFromClose = new KeyboardEvent("keydown", {
+      key: "Tab",
+      bubbles: true,
+      cancelable: true,
+    });
+    dialog.dispatchEvent(tabFromClose);
+    expect(tabFromClose.defaultPrevented).toBe(false);
+
+    bodyWrapper!.focus();
+    expect(document.activeElement).toBe(bodyWrapper);
+
+    const tabFromBody = new KeyboardEvent("keydown", {
+      key: "Tab",
+      bubbles: true,
+      cancelable: true,
+    });
+    dialog.dispatchEvent(tabFromBody);
+    expect(tabFromBody.defaultPrevented).toBe(false);
+
+    const shiftTabFromBody = new KeyboardEvent("keydown", {
+      key: "Tab",
+      shiftKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    dialog.dispatchEvent(shiftTabFromBody);
+    expect(shiftTabFromBody.defaultPrevented).toBe(false);
 
     modal.close();
   });
@@ -6861,6 +6903,13 @@ describe("Mobile Modal, Desktop Home Layout & Control Polish", () => {
     expect(bodyWrapper?.classList.contains("flex-1")).toBe(true);
     expect(bodyWrapper?.classList.contains("min-h-0")).toBe(true);
     expect(bodyWrapper?.classList.contains("overflow-y-auto")).toBe(true);
+    expect(bodyWrapper?.classList.contains("rounded-xl")).toBe(true);
+    expect(bodyWrapper?.classList.contains("focus-visible:outline-2")).toBe(true);
+    expect(bodyWrapper?.classList.contains("focus-visible:outline-amber-400")).toBe(true);
+    expect(bodyWrapper?.classList.contains("focus-visible:-outline-offset-2")).toBe(true);
+    expect(bodyWrapper?.getAttribute("tabindex")).toBe("0");
+    expect(bodyWrapper?.getAttribute("role")).toBe("region");
+    expect(bodyWrapper?.getAttribute("aria-labelledby")).toBe("modal-how-to-play-title");
     expect(footerWrapper?.classList.contains("shrink-0")).toBe(true);
 
     const heading = dialog.querySelector<HTMLHeadingElement>("#modal-how-to-play-title");
@@ -6879,6 +6928,10 @@ describe("Mobile Modal, Desktop Home Layout & Control Polish", () => {
     const exitModal = openExitConfirmModal(root, { isHost: true, onConfirm: vi.fn() });
     expect(exitModal.element.classList.contains("flex-col")).toBe(true);
     expect(exitModal.element.classList.contains("overflow-hidden")).toBe(true);
+    const exitBodyWrapper = Array.from(exitModal.element.children)[1] as HTMLElement | undefined;
+    expect(exitBodyWrapper?.getAttribute("tabindex")).toBe("0");
+    expect(exitBodyWrapper?.getAttribute("role")).toBe("region");
+    expect(exitBodyWrapper?.getAttribute("aria-labelledby")).toBe("modal-exit-confirm-title");
     const exitHeading = exitModal.element.querySelector<HTMLHeadingElement>(
       "#modal-exit-confirm-title",
     );
