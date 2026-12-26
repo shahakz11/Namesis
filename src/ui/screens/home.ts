@@ -21,7 +21,7 @@ import {
 import { createAvatarBadge, updateAvatarBadge } from "../components/avatarBadge";
 import { createAvatarPicker } from "../components/avatarPicker";
 import { createSoloCareerStrip } from "../components/soloCareerStrip";
-import { el, formatNumber, icon, setFieldError } from "../dom";
+import { el, formatNumber, icon, setFieldError, transferFocusIfContained } from "../dom";
 
 export interface ResumeSessionInfo {
   roomCode: string;
@@ -594,6 +594,7 @@ export function createHomeScreen(
         attrs: { type: "button", "aria-label": "התעלם מהמשך אירוח החדר" },
         on: {
           click: () => {
+            transferFocusIfContained(resumeHostBanner, resumeBtn, soloBtn, roomInput, nickInput);
             resumeHostBanner?.remove();
             resumeHostBanner = null;
             resumeHostBtn = null;
@@ -684,6 +685,7 @@ export function createHomeScreen(
         attrs: { type: "button", "aria-label": "התעלם מחזרה למשחק" },
         on: {
           click: () => {
+            transferFocusIfContained(resumeBanner, resumeHostBtn, soloBtn, roomInput, nickInput);
             resumeBanner?.remove();
             resumeBanner = null;
             resumeBtn = null;
