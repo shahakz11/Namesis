@@ -880,26 +880,127 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
     expect(document.activeElement).toBe(gameBtn);
   });
 
-  it("suppresses global M mute shortcut while a modal dialog is open", () => {
+  it("suppresses global Alt+M mute shortcut while a modal dialog is open", () => {
     const dispose = mountNamesisApp(root);
     const muteBtn = root.querySelector<HTMLButtonElement>("#btn-mute")!;
     const helpBtn = root.querySelector<HTMLButtonElement>("#btn-how-to-play")!;
 
     expect(muteBtn.getAttribute("aria-pressed")).toBe("false");
 
-    // Open How-to-Play modal and press M -> mute state must NOT change
+    // Open How-to-Play modal and press Alt+M -> mute state must NOT change
     helpBtn.click();
     expect(root.querySelector("dialog#modal-how-to-play")).not.toBeNull();
 
-    document.dispatchEvent(new KeyboardEvent("keydown", { key: "m", bubbles: true }));
+    const modalKeyEv = new KeyboardEvent("keydown", {
+      key: "m",
+      code: "KeyM",
+      altKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    document.dispatchEvent(modalKeyEv);
     expect(muteBtn.getAttribute("aria-pressed")).toBe("false");
+    expect(modalKeyEv.defaultPrevented).toBe(false);
 
-    // Close modal via Escape -> M shortcut works again
+    // Close modal via Escape -> Alt+M shortcut works again
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     expect(root.querySelector("dialog#modal-how-to-play")).toBeNull();
 
-    document.dispatchEvent(new KeyboardEvent("keydown", { key: "m", bubbles: true }));
+    const postCloseEv = new KeyboardEvent("keydown", {
+      key: "m",
+      code: "KeyM",
+      altKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    document.dispatchEvent(postCloseEv);
     expect(muteBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(postCloseEv.defaultPrevented).toBe(true);
+
+    dispose();
+  });
+
+  it("requires Alt+M for the global mute shortcut, exposes shortcut metadata, and ignores bare keys or editable fields", () => {
+    vi.useFakeTimers();
+    const dispose = mountNamesisApp(root);
+    const muteBtn = root.querySelector<HTMLButtonElement>("#btn-mute")!;
+    const soloBtn = root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")!;
+
+    // Metadata communicates Alt+M shortcut
+    expect(muteBtn.getAttribute("aria-keyshortcuts")).toBe("Alt+M");
+    expect(muteBtn.getAttribute("title")).toBe("השתק צלילים (Alt+M)");
+    expect(muteBtn.getAttribute("aria-pressed")).toBe("false");
+
+    // Bare single-character presses (m, M, Hebrew צ) on a focused non-editable control must NOT toggle mute
+    soloBtn.focus();
+    for (const init of [
+      { key: "m", code: "KeyM" },
+      { key: "M", code: "KeyM", shiftKey: true },
+      { key: "צ", code: "KeyM" },
+    ]) {
+      const ev = new KeyboardEvent("keydown", { ...init, bubbles: true, cancelable: true });
+      soloBtn.dispatchEvent(ev);
+      expect(muteBtn.getAttribute("aria-pressed")).toBe("false");
+      expect(ev.defaultPrevented).toBe(false);
+    }
+
+    // Extra modifiers alongside Alt (Ctrl, Meta, Shift) and held-key repeats must NOT toggle mute
+    for (const init of [
+      { key: "m", code: "KeyM", altKey: true, ctrlKey: true },
+      { key: "m", code: "KeyM", altKey: true, metaKey: true },
+      { key: "M", code: "KeyM", altKey: true, shiftKey: true },
+      { key: "m", code: "KeyM", altKey: true, repeat: true },
+    ]) {
+      const ev = new KeyboardEvent("keydown", { ...init, bubbles: true, cancelable: true });
+      soloBtn.dispatchEvent(ev);
+      expect(muteBtn.getAttribute("aria-pressed")).toBe("false");
+      expect(ev.defaultPrevented).toBe(false);
+    }
+
+    // Alt+M (including macOS Option+M producing 'µ' with code KeyM) toggles mute and calls preventDefault()
+    const macOptionMEv = new KeyboardEvent("keydown", {
+      key: "µ",
+      code: "KeyM",
+      altKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    soloBtn.dispatchEvent(macOptionMEv);
+    expect(muteBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(muteBtn.getAttribute("title")).toBe("הפעל צלילים (Alt+M)");
+    expect(macOptionMEv.defaultPrevented).toBe(true);
+
+    // Fallback key match (Hebrew צ without code) also toggles mute when Alt is held
+    const hebrewAltEv = new KeyboardEvent("keydown", {
+      key: "צ",
+      altKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    soloBtn.dispatchEvent(hebrewAltEv);
+    expect(muteBtn.getAttribute("aria-pressed")).toBe("false");
+    expect(muteBtn.getAttribute("title")).toBe("השתק צלילים (Alt+M)");
+    expect(hebrewAltEv.defaultPrevented).toBe(true);
+
+    // Start a Solo round and verify Alt+M does NOT toggle mute when dispatched inside #inp-guess
+    soloBtn.click();
+    root.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
+    vi.advanceTimersByTime(3200);
+
+    const guessInput = root.querySelector<HTMLInputElement>("#inp-guess")!;
+    expect(guessInput).not.toBeNull();
+    guessInput.focus();
+
+    const insideInputEv = new KeyboardEvent("keydown", {
+      key: "m",
+      code: "KeyM",
+      altKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    guessInput.dispatchEvent(insideInputEv);
+    expect(muteBtn.getAttribute("aria-pressed")).toBe("false");
+    expect(insideInputEv.defaultPrevented).toBe(false);
 
     dispose();
   });
@@ -4467,7 +4568,7 @@ describe("WCAG 2.2 AA & Hebrew ARIA Remediation", () => {
     lobby.dispose();
   });
 
-  it("declares Hebrew lang/enterkeyhint on nickname inputs and Hebrew shortcut metadata on #btn-mute", () => {
+  it("declares Hebrew lang/enterkeyhint on nickname inputs and Alt+M shortcut metadata on #btn-mute", () => {
     const dispose = mountNamesisApp(root);
 
     const nickInput = root.querySelector<HTMLInputElement>("#inp-nick");
@@ -4475,10 +4576,10 @@ describe("WCAG 2.2 AA & Hebrew ARIA Remediation", () => {
     expect(nickInput?.getAttribute("enterkeyhint")).toBe("go");
 
     const muteBtn = root.querySelector<HTMLButtonElement>("#btn-mute")!;
-    expect(muteBtn.getAttribute("aria-keyshortcuts")).toBe("m צ");
-    expect(muteBtn.getAttribute("title")).toBe("השתק צלילים (M / צ)");
+    expect(muteBtn.getAttribute("aria-keyshortcuts")).toBe("Alt+M");
+    expect(muteBtn.getAttribute("title")).toBe("השתק צלילים (Alt+M)");
     muteBtn.click();
-    expect(muteBtn.getAttribute("title")).toBe("הפעל צלילים (M / צ)");
+    expect(muteBtn.getAttribute("title")).toBe("הפעל צלילים (Alt+M)");
 
     // Navigate to host lobby to verify #inp-host-nick attributes
     root.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
