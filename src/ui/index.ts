@@ -2,16 +2,17 @@
  * UI & Presentation module barrel exports.
  */
 
-export const UI_MODULE_READY = true;
-
 export { mountNamesisApp } from "./app";
 export {
   buildNameInsightsBody,
   createWinnerInsightsCard,
 } from "./components/nameInsightsCard";
-export { escapeHtml, setFieldError } from "./dom";
+export { setFieldError } from "./dom";
 export {
   createHostReconnectingOverlay,
+  type HostReconnectOverlayHandle,
+  type HostReconnectOverlayOptions,
+  type HostReconnectOverlayState,
   openExitConfirmModal,
   openHowToPlayModal,
   openRoomInviteModal,

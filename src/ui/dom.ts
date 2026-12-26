@@ -1,26 +1,10 @@
 /**
- * Safe DOM creation helpers, XSS escaping, bundled Lucide icons,
+ * Safe DOM creation helpers, bundled Lucide icons,
  * and reduced-motion-aware confetti utilities.
  */
 
-import confetti from "canvas-confetti";
+import type confettiType from "canvas-confetti";
 import { createElement as createLucideElement } from "lucide";
-
-const HTML_ESCAPE_MAP: Readonly<Record<string, string>> = {
-  "&": "&amp;",
-  "<": "&lt;",
-  ">": "&gt;",
-  '"': "&quot;",
-  "'": "&#39;",
-};
-
-/**
- * Escapes HTML special characters (`&`, `<`, `>`, `"`, `'`) for safe interpolation
- * in both HTML text and attribute contexts.
- */
-export function escapeHtml(value: string): string {
-  return String(value ?? "").replace(/[&<>"']/g, (ch) => HTML_ESCAPE_MAP[ch] ?? ch);
-}
 
 export type DomChild = Node | string | number | null | undefined | false;
 
@@ -168,34 +152,39 @@ export function formatNumber(value: number): string {
 }
 
 /**
- * Copies text to clipboard using Navigator Clipboard API with safe fallback.
+ * Copies text to clipboard using the Navigator Clipboard API.
  */
 export async function copyToClipboard(text: string): Promise<boolean> {
   if (!text) return false;
-  try {
-    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
-      await navigator.clipboard.writeText(text);
-      return true;
-    }
-  } catch {
-    // Fall through to execCommand fallback
+  if (
+    typeof navigator === "undefined" ||
+    !navigator.clipboard ||
+    typeof navigator.clipboard.writeText !== "function"
+  ) {
+    return false;
   }
-
   try {
-    const textarea = document.createElement("textarea");
-    textarea.value = text;
-    textarea.setAttribute("readonly", "");
-    textarea.style.position = "fixed";
-    textarea.style.opacity = "0";
-    textarea.style.pointerEvents = "none";
-    document.body.appendChild(textarea);
-    textarea.select();
-    const ok = document.execCommand("copy");
-    textarea.remove();
-    return ok;
+    await navigator.clipboard.writeText(text);
+    return true;
   } catch {
     return false;
   }
+}
+
+type ConfettiFn = typeof confettiType;
+
+let confettiPromise: Promise<ConfettiFn | null> | null = null;
+
+function loadConfetti(): Promise<ConfettiFn | null> {
+  if (!confettiPromise) {
+    confettiPromise = import("canvas-confetti")
+      .then((mod) => (typeof mod.default === "function" ? mod.default : null))
+      .catch(() => {
+        confettiPromise = null;
+        return null;
+      });
+  }
+  return confettiPromise;
 }
 
 /**
@@ -205,42 +194,45 @@ export async function copyToClipboard(text: string): Promise<boolean> {
 export function triggerConfetti(kind: "gem" | "podium"): void {
   if (isReducedMotion()) return;
   if (typeof window === "undefined" || typeof document === "undefined") return;
-  try {
-    if (kind === "gem") {
-      void confetti({
-        particleCount: 45,
-        spread: 65,
-        origin: { y: 0.62 },
-        colors: ["#fbbf24", "#a78bfa", "#38bdf8", "#f472b6"],
-      });
-    } else {
-      void confetti({
-        particleCount: 95,
-        spread: 85,
-        origin: { y: 0.58 },
-        colors: ["#fbbf24", "#ec4899", "#8b5cf6", "#34d399", "#38bdf8"],
-      });
-      window.setTimeout(() => {
-        if (isReducedMotion()) return;
-        try {
-          void confetti({
-            particleCount: 55,
-            angle: 60,
-            spread: 55,
-            origin: { x: 0.1, y: 0.68 },
-          });
-          void confetti({
-            particleCount: 55,
-            angle: 120,
-            spread: 55,
-            origin: { x: 0.9, y: 0.68 },
-          });
-        } catch {
-          // Ignore canvas errors in headless browsers
-        }
-      }, 260);
+  void loadConfetti().then((confetti) => {
+    if (!confetti || isReducedMotion()) return;
+    try {
+      if (kind === "gem") {
+        void confetti({
+          particleCount: 45,
+          spread: 65,
+          origin: { y: 0.62 },
+          colors: ["#fbbf24", "#a78bfa", "#38bdf8", "#f472b6"],
+        });
+      } else {
+        void confetti({
+          particleCount: 95,
+          spread: 85,
+          origin: { y: 0.58 },
+          colors: ["#fbbf24", "#ec4899", "#8b5cf6", "#34d399", "#38bdf8"],
+        });
+        window.setTimeout(() => {
+          if (isReducedMotion()) return;
+          try {
+            void confetti({
+              particleCount: 55,
+              angle: 60,
+              spread: 55,
+              origin: { x: 0.1, y: 0.68 },
+            });
+            void confetti({
+              particleCount: 55,
+              angle: 120,
+              spread: 55,
+              origin: { x: 0.9, y: 0.68 },
+            });
+          } catch {
+            // Ignore canvas errors in headless browsers
+          }
+        }, 260);
+      }
+    } catch {
+      // Ignore canvas errors in jsdom
     }
-  } catch {
-    // Ignore canvas errors in jsdom
-  }
+  });
 }

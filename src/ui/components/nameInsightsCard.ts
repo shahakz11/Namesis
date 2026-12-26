@@ -720,14 +720,17 @@ export function createWinnerInsightsCard(
     );
   };
 
-  const renderError = (idx: number): void => {
+  const renderError = (idx: number, candidateName: string): void => {
     const retryBtn = el(
       "button",
       {
         className:
           "mt-5 min-h-[44px] px-7 rounded-full bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-sm shadow-[0_4px_16px_rgba(251,191,36,0.25)] inline-flex items-center justify-center gap-2 transition active:scale-[0.98]",
-        attrs: { type: "button" },
-        dataset: { insightsRetry: "true" },
+        attrs: {
+          type: "button",
+          "aria-label": `נסה שוב לטעון את נתוני הלמ״ס עבור ${candidateName}`,
+        },
+        dataset: { insightsRetry: "true", insightsRetryBtn: "true" },
         on: {
           click: () => {
             void loadCandidate(idx);
@@ -784,7 +787,7 @@ export function createWinnerInsightsCard(
         {
           className:
             "relative min-h-[420px] rounded-2xl overflow-hidden flex items-center justify-center",
-          dataset: { insightsEmpty: "true" },
+          dataset: { insightsEmpty: "true", insightsNoData: "true" },
         },
         buildSkeletonOutlines(false),
         el(
@@ -840,7 +843,8 @@ export function createWinnerInsightsCard(
     if (disposed || myToken !== renderToken) return;
 
     if (loadFailed) {
-      renderError(idx);
+      card.hidden = false;
+      renderError(idx, candidate.name);
       return;
     }
 
