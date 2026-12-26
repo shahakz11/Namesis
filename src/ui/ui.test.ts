@@ -1,8 +1,8 @@
 import QRCode from "qrcode";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createSoundController } from "@/audio";
-import { NAMES_DB_COUNT } from "@/data/namesDb";
-import { createNameDatabase, createRoomState } from "@/engine";
+import { NAMES_DB, NAMES_DB_COUNT } from "@/data/namesDb";
+import { createNameDatabase, createRoomState, ULTRA_RARE_THRESHOLD } from "@/engine";
 import {
   buildInviteUrl,
   clearHostSession,
@@ -639,6 +639,58 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
     confirmBtn?.click();
     expect(onConfirm).toHaveBeenCalledTimes(1);
     expect(root.querySelector('[role="dialog"]')).toBeNull();
+  });
+
+  it("renders How-to-Play modal with unwrapped <bdi> title, 90vh fallback class, and verified CBS examples", () => {
+    const modal = openHowToPlayModal(root);
+    const dialog = root.querySelector<HTMLDialogElement>("dialog#modal-how-to-play");
+    expect(dialog).not.toBeNull();
+    expect(dialog?.classList.contains("namesis-dialog-max-h")).toBe(true);
+    expect(dialog?.className).not.toContain("max-h-[90dvh]");
+
+    const heading = dialog?.querySelector<HTMLHeadingElement>("#modal-how-to-play-title");
+    expect(heading).not.toBeNull();
+    expect(heading?.classList.contains("truncate")).toBe(false);
+    expect(heading?.classList.contains("leading-tight")).toBe(true);
+    expect(heading?.classList.contains("break-words")).toBe(true);
+    expect(heading?.textContent).toBe("איך משחקים ב-Namesis?");
+
+    const bdi = heading?.querySelector("bdi");
+    expect(bdi).not.toBeNull();
+    expect(bdi?.getAttribute("dir")).toBe("ltr");
+    expect(bdi?.textContent).toBe("Namesis");
+
+    // Verified CBS examples from NAMES_DB (מתושלח replaces missing אחיתופל)
+    expect(NAMES_DB["דוד"]).toBe(97354);
+    expect(NAMES_DB["עתליה"]).toBe(615);
+    expect(NAMES_DB["מתושלח"]).toBe(5);
+    expect(NAMES_DB["מתושלח"]!).toBeLessThan(ULTRA_RARE_THRESHOLD);
+    expect(NAMES_DB["אחיתופל"]).toBeUndefined();
+
+    expect(dialog?.textContent).toContain("דוד");
+    expect(dialog?.textContent).toContain("97,354 אנשים");
+    expect(dialog?.textContent).toContain("עתליה");
+    expect(dialog?.textContent).toContain("615 אנשים");
+    expect(dialog?.textContent).toContain("מתושלח");
+    expect(dialog?.textContent).toContain("5 אנשים");
+    expect(dialog?.textContent).not.toContain("אחיתופל");
+
+    modal.close();
+  });
+
+  it("applies bottom safe-area clearance classes to #main-content and Home container", () => {
+    const dispose = mountNamesisApp(root);
+    const screenMount = root.querySelector<HTMLElement>("main#main-content");
+    const homeContainer = screenMount?.firstElementChild as HTMLElement | null;
+
+    expect(screenMount).not.toBeNull();
+    expect(screenMount?.classList.contains("safe-area-bottom")).toBe(true);
+
+    expect(homeContainer).not.toBeNull();
+    expect(homeContainer?.classList.contains("safe-bottom-clearance")).toBe(true);
+    expect(homeContainer?.classList.contains("pb-10")).toBe(false);
+
+    dispose();
   });
 
   it("dismisses native <dialog> on outside backdrop click but stays open on inside card click", () => {
