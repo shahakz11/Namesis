@@ -22,6 +22,7 @@ const MAX_HOST_SEND_PAYLOAD_BYTES = 16 * 1024; // 16 KB
 const MAX_BROADCAST_STATE_BYTES = 256 * 1024; // 256 KB
 const CLIENT_SEND_RATE_WINDOW_MS = 10_000; // 10 seconds
 const MAX_CLIENT_SEND_PER_WINDOW = 20;
+const NEW_SENDER_RATE_WINDOW_MS = 60_000; // 1 minute
 const MAX_RATE_LIMIT_BUCKETS = 1_000;
 const MAX_CAS_RETRIES = 5;
 const CAS_RETRY_MIN_JITTER_MS = 5;
@@ -33,6 +34,7 @@ const MAX_MEMORY_RATE_LIMIT_KEYS = 2000;
 const ROOM_KEY_PREFIX = "room:";
 const RATE_LIMIT_KEY_PREFIX = "ratelimit:host_open:";
 export const MAX_SENDERS_PER_ROOM = 40;
+export const MAX_NEW_SENDERS_PER_IP_WINDOW = 50;
 export const MAX_REQUEST_BODY_BYTES = MAX_BROADCAST_REQUEST_BYTES; // 256 KiB
 
 interface RoomMeta {
@@ -130,6 +132,7 @@ let sortableCounter = 0;
 let lastGeneratedSeq = 0;
 
 const clientSendRateBuckets = new Map<string, number[]>();
+const newSenderIpRateBuckets = new Map<string, number[]>();
 
 function nextMemoryEtag(): string {
   memoryEtagCounter += 1;
@@ -324,6 +327,7 @@ export function resetMemoryStoreForTests(): void {
   sortableCounter = 0;
   lastGeneratedSeq = 0;
   clientSendRateBuckets.clear();
+  newSenderIpRateBuckets.clear();
 }
 
 export function setStoreForTests(store: BlobStoreLike | null): void {
@@ -1400,6 +1404,10 @@ export default async function handler(req: Request, context?: Context): Promise<
       const existingTokenEntry = parseJson<ClientTokenEntry>(await store.get(tokenKey));
       const isNewSender = !existingTokenEntry || !isNonEmptyString(existingTokenEntry.token);
 
+      if (isNewSender && payload.type === "LEAVE") {
+        return jsonResponse({ ok: false, error: "FORBIDDEN" }, 403);
+      }
+
       if (!isNewSender && !tokensMatch(clientToken, existingTokenEntry.token)) {
         return jsonResponse({ ok: false, error: "FORBIDDEN" }, 403);
       }
@@ -1434,6 +1442,21 @@ export default async function handler(req: Request, context?: Context): Promise<
         }
         if (activeSenderCount >= MAX_SENDERS_PER_ROOM) {
           return jsonResponse({ ok: false, error: "ROOM_FULL" }, 429);
+        }
+      }
+
+      if (isNewSender) {
+        const clientIp = extractClientIp(req, context);
+        if (
+          !consumeRateLimit(
+            newSenderIpRateBuckets,
+            `${code}:${clientIp}`,
+            MAX_NEW_SENDERS_PER_IP_WINDOW,
+            NEW_SENDER_RATE_WINDOW_MS,
+            now,
+          )
+        ) {
+          return jsonResponse({ ok: false, error: "RATE_LIMITED" }, 429);
         }
       }
 

@@ -16,6 +16,12 @@ import handler, {
   setMaxMemoryRoomsForTests,
 } from "../../netlify/functions/room";
 import { createClientTransport, createHostTransport, type FetchLike, type PeerLike } from "./index";
+import {
+  DEFAULT_RELAY_CLIENT_TIMEOUT_MS,
+  DEFAULT_RELAY_HIDDEN_POLL_INTERVAL_MS,
+  DEFAULT_RELAY_POLL_INTERVAL_MS,
+} from "./protocol";
+import { createRelayPollController } from "./transportHelpers";
 
 function makeRelayFetch(): FetchLike {
   return async (input: string, init?: RequestInit): Promise<Response> => {
@@ -3490,5 +3496,286 @@ describe("Netlify HTTPS Relay (/api/room)", () => {
     });
     expect(hugeBroadcast.status).toBe(413);
     expect(hugeBroadcast.data).toEqual({ ok: false, error: "PAYLOAD_TOO_LARGE" });
+  });
+});
+
+describe("Visibility-aware relay polling backoff", () => {
+  function setDocumentVisibility(state: DocumentVisibilityState, dispatch = true): void {
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      value: state,
+    });
+    if (dispatch) {
+      document.dispatchEvent(new Event("visibilitychange"));
+    }
+  }
+
+  function resetDocumentVisibility(): void {
+    Reflect.deleteProperty(document, "visibilityState");
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    resetMemoryStoreForTests();
+    resetDocumentVisibility();
+  });
+
+  afterEach(() => {
+    resetDocumentVisibility();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    resetMemoryStoreForTests();
+  });
+
+  it("throttles client_poll and host_poll to 4,000ms when hidden (80 -> 15 req/min per tab) without false client disconnects", async () => {
+    const baseFetch = makeRelayFetch();
+    let clientPollCount = 0;
+    let hostPollCount = 0;
+
+    const countingFetch: FetchLike = async (input, init) => {
+      if (typeof init?.body === "string") {
+        const parsed = JSON.parse(init.body) as { action?: string };
+        if (parsed.action === "client_poll") clientPollCount += 1;
+        if (parsed.action === "host_poll") hostPollCount += 1;
+      }
+      return baseFetch(input, init);
+    };
+
+    const room = makeRoom("VIS01");
+    const onPeerDisconnected = vi.fn();
+
+    const host = createHostTransport(
+      {
+        onPeerStatusChange: vi.fn(),
+        onClientJoin: (playerId, nickname) => {
+          room.players[playerId] = {
+            id: playerId,
+            nickname,
+            score: 0,
+            isBot: false,
+            isHost: false,
+            connected: true,
+            joinedMidRound: false,
+            streak: 0,
+            validRounds: 0,
+            firstPlaceCount: 0,
+            bestRarityCount: null,
+          };
+          return {
+            accepted: true,
+            assignedNickname: nickname,
+            room: sanitizeRoomForPeer(room, playerId),
+          };
+        },
+        onClientSubmit: vi.fn(),
+        onClientLeave: vi.fn(),
+        onPeerDisconnected,
+      },
+      {
+        peerFactory: () => {
+          throw new Error("PeerJS disabled");
+        },
+        broadcastChannelFactory: () => null,
+        relayFetch: countingFetch,
+        relayPollIntervalMs: DEFAULT_RELAY_POLL_INTERVAL_MS,
+        relayHiddenPollIntervalMs: DEFAULT_RELAY_HIDDEN_POLL_INTERVAL_MS,
+        relayClientTimeoutMs: DEFAULT_RELAY_CLIENT_TIMEOUT_MS,
+      },
+    );
+
+    const onJoinAck = vi.fn();
+    const client = createClientTransport(
+      {
+        onStatusChange: vi.fn(),
+        onRoomSync: vi.fn(),
+        onJoinAck,
+        onKicked: vi.fn(),
+        onError: vi.fn(),
+        onHostDisconnected: vi.fn(),
+      },
+      {
+        peerFactory: () => {
+          throw new Error("PeerJS disabled");
+        },
+        broadcastChannelFactory: () => null,
+        relayFetch: countingFetch,
+        relayPollIntervalMs: DEFAULT_RELAY_POLL_INTERVAL_MS,
+        relayHiddenPollIntervalMs: DEFAULT_RELAY_HIDDEN_POLL_INTERVAL_MS,
+      },
+    );
+
+    host.start("VIS01");
+    await flushAsync();
+    client.connect("VIS01", "p_vis", "נראות");
+    await flushAsync();
+
+    // Let the initial visible join handshake complete
+    await vi.advanceTimersByTimeAsync(DEFAULT_RELAY_POLL_INTERVAL_MS * 2);
+    await flushAsync();
+    expect(onJoinAck).toHaveBeenCalledWith(expect.objectContaining({ accepted: true }));
+
+    // 1. Measure 60-second visible baseline (750ms cadence -> 80 polls/min per tab)
+    clientPollCount = 0;
+    hostPollCount = 0;
+    await vi.advanceTimersByTimeAsync(60_000);
+    await flushAsync();
+    const visibleClientPolls = clientPollCount;
+    const visibleHostPolls = hostPollCount;
+    expect(visibleClientPolls).toBe(80);
+    expect(visibleHostPolls).toBe(80);
+
+    // 2. Switch to hidden and measure 60-second hidden window (4,000ms cadence -> 15 polls/min per tab)
+    setDocumentVisibility("hidden");
+    clientPollCount = 0;
+    hostPollCount = 0;
+    await vi.advanceTimersByTimeAsync(60_000);
+    await flushAsync();
+    const hiddenClientPolls = clientPollCount;
+    const hiddenHostPolls = hostPollCount;
+
+    expect(hiddenClientPolls).toBe(15);
+    expect(hiddenHostPolls).toBe(15);
+    expect((visibleClientPolls - hiddenClientPolls) / visibleClientPolls).toBeCloseTo(0.8125, 4);
+    // 4,000ms exceeds PRESENCE_WRITE_THROTTLE_MS (3,000ms) and stays well under 12,000ms timeout
+    expect(onPeerDisconnected).not.toHaveBeenCalled();
+
+    client.dispose();
+    host.dispose();
+  });
+
+  it("triggers an immediate catch-up poll on return to visible and deduplicates in-flight polls", async () => {
+    const controller = createRelayPollController();
+    let pollCalls = 0;
+    let releaseInFlight: (() => void) | null = null;
+
+    const pollFn = async () => {
+      await controller.run(async () => {
+        pollCalls += 1;
+        await new Promise<void>((resolve) => {
+          releaseInFlight = resolve;
+        });
+      });
+    };
+
+    setDocumentVisibility("hidden", false);
+    controller.start(
+      pollFn,
+      DEFAULT_RELAY_POLL_INTERVAL_MS,
+      false,
+      DEFAULT_RELAY_HIDDEN_POLL_INTERVAL_MS,
+    );
+
+    // No poll at 750ms while hidden; first poll fires at 4,000ms
+    await vi.advanceTimersByTimeAsync(DEFAULT_RELAY_POLL_INTERVAL_MS);
+    expect(pollCalls).toBe(0);
+
+    await vi.advanceTimersByTimeAsync(
+      DEFAULT_RELAY_HIDDEN_POLL_INTERVAL_MS - DEFAULT_RELAY_POLL_INTERVAL_MS,
+    );
+    expect(pollCalls).toBe(1);
+    expect(controller.isInFlight).toBe(true);
+
+    // Transition to visible while a poll is already in flight -> deduplicated, no overlapping call
+    setDocumentVisibility("visible");
+    expect(pollCalls).toBe(1);
+
+    // Finish the in-flight poll
+    const finishFirst = releaseInFlight as (() => void) | null;
+    if (finishFirst) finishFirst();
+    releaseInFlight = null;
+    await flushAsync();
+    expect(controller.isInFlight).toBe(false);
+
+    // Transition hidden -> visible when idle -> immediate catch-up poll fires synchronously
+    setDocumentVisibility("hidden");
+    expect(pollCalls).toBe(1);
+
+    setDocumentVisibility("visible");
+    expect(pollCalls).toBe(2);
+
+    const finishSecond = releaseInFlight as (() => void) | null;
+    if (finishSecond) finishSecond();
+    releaseInFlight = null;
+    await flushAsync();
+
+    // Subsequent polls resume at the 750ms active cadence
+    await vi.advanceTimersByTimeAsync(DEFAULT_RELAY_POLL_INTERVAL_MS);
+    expect(pollCalls).toBe(3);
+
+    const finishThird = releaseInFlight as (() => void) | null;
+    if (finishThird) finishThird();
+    controller.stop();
+  });
+
+  it("removes visibilitychange listeners on dispose and registers none when relayPollIntervalMs is 0", async () => {
+    const addSpy = vi.spyOn(document, "addEventListener");
+    const removeSpy = vi.spyOn(document, "removeEventListener");
+
+    // 1. relayPollIntervalMs: 0 must not register any visibilitychange listener
+    const controller = createRelayPollController();
+    controller.start(async () => {}, 0, false, DEFAULT_RELAY_HIDDEN_POLL_INTERVAL_MS);
+    expect(addSpy.mock.calls.filter(([type]) => type === "visibilitychange")).toHaveLength(0);
+    controller.stop();
+
+    // 2. Host + client transports attach and cleanly detach visibilitychange listeners on dispose()
+    const relayFetch = makeRelayFetch();
+    const room = makeRoom("VIS02");
+
+    const host = createHostTransport(
+      {
+        onPeerStatusChange: vi.fn(),
+        onClientJoin: (playerId, nickname) => ({
+          accepted: true,
+          assignedNickname: nickname,
+          room: sanitizeRoomForPeer(room, playerId),
+        }),
+        onClientSubmit: vi.fn(),
+        onClientLeave: vi.fn(),
+        onPeerDisconnected: vi.fn(),
+      },
+      {
+        peerFactory: () => {
+          throw new Error("PeerJS disabled");
+        },
+        broadcastChannelFactory: () => null,
+        relayFetch,
+        relayPollIntervalMs: DEFAULT_RELAY_POLL_INTERVAL_MS,
+      },
+    );
+
+    const client = createClientTransport(
+      {
+        onStatusChange: vi.fn(),
+        onRoomSync: vi.fn(),
+        onJoinAck: vi.fn(),
+        onKicked: vi.fn(),
+        onError: vi.fn(),
+        onHostDisconnected: vi.fn(),
+      },
+      {
+        peerFactory: () => {
+          throw new Error("PeerJS disabled");
+        },
+        broadcastChannelFactory: () => null,
+        relayFetch,
+        relayPollIntervalMs: DEFAULT_RELAY_POLL_INTERVAL_MS,
+      },
+    );
+
+    host.start("VIS02");
+    await flushAsync();
+    client.connect("VIS02", "p_clean", "ניקוי");
+    await flushAsync();
+
+    const addedBeforeDispose = addSpy.mock.calls.filter(([type]) => type === "visibilitychange");
+    expect(addedBeforeDispose.length).toBeGreaterThanOrEqual(2);
+
+    client.dispose();
+    host.dispose();
+
+    const removedAfterDispose = removeSpy.mock.calls.filter(
+      ([type]) => type === "visibilitychange",
+    );
+    expect(removedAfterDispose).toHaveLength(addedBeforeDispose.length);
   });
 });

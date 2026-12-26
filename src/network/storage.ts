@@ -292,8 +292,24 @@ function parseStoredHostSession(raw: string, maxAgeMs: number): SavedHostSession
   }
 }
 
+function pruneRoomForHostStorage(room: RoomState): RoomState {
+  const currentRoundSubmissions = Object.prototype.hasOwnProperty.call(room.submissions, room.round)
+    ? room.submissions[room.round]
+    : undefined;
+  const currentRoundResults = Object.prototype.hasOwnProperty.call(room.roundResults, room.round)
+    ? room.roundResults[room.round]
+    : undefined;
+
+  return {
+    ...room,
+    submissions:
+      currentRoundSubmissions !== undefined ? { [room.round]: currentRoundSubmissions } : {},
+    roundResults: currentRoundResults !== undefined ? { [room.round]: currentRoundResults } : {},
+  };
+}
+
 /**
- * Persists the active host session (credentials + full authoritative RoomState)
+ * Persists the active host session (credentials + active-round authoritative RoomState)
  * in `localStorage` so an accidental host tab reload can resume the live room.
  */
 export function saveHostSession(session: SavedHostSession): void {
@@ -325,7 +341,7 @@ export function saveHostSession(session: SavedHostSession): void {
     ...(playerReconnectTokens ? { playerReconnectTokens } : {}),
     hostNickname,
     localPlayerId,
-    room: session.room,
+    room: pruneRoomForHostStorage(session.room),
     savedAt: Number.isFinite(session.savedAt) ? session.savedAt : Date.now(),
   };
 

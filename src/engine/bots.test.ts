@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { NAMES_DB } from "@/data/namesDb";
 import type { Player } from "@/types";
 import {
@@ -13,6 +13,9 @@ import { createNameDatabase } from "./database";
 import { normalizeHebrewName, unifyFinalLetters } from "./normalize";
 
 describe("bots", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
   it("creates up to 6 distinct Hebrew bot personas and returns null beyond capacity", () => {
     const players: Record<string, Player> = {};
     const names = new Set<string>();
@@ -123,5 +126,47 @@ describe("bots", () => {
     }
     const elapsedMs = performance.now() - start;
     expect(elapsedMs).toBeLessThan(500);
+  });
+
+  it("keeps db.getAllKeys() stable and botPoolCache warm after remote lookupWithFallback hits", async () => {
+    const fetchMock = vi.fn().mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        result: {
+          records: [{ שם: "זבולוני", 'סה"כ': "1234" }],
+        },
+      }),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const db = createNameDatabase(NAMES_DB, { preNormalized: true });
+    const keysBefore = db.getAllKeys();
+    const countSpy = vi.spyOn(db, "getCountForKey");
+    const constraints = ["none", "starts_alef", "len_4", "contains_shin", "ends_he"] as const;
+
+    // Warm botPoolCache across 5 constraints
+    for (const constraintId of constraints) {
+      const guess = pickBotGuess(constraintId, "medium", db, new Set());
+      expect(matchesConstraint(guess, constraintId)).toBe(true);
+    }
+    expect(countSpy.mock.calls.length).toBeGreaterThan(0);
+    countSpy.mockClear();
+
+    // Remote hit must not replace getAllKeys() or invalidate botPoolCache
+    const remoteHit = await db.lookupWithFallback("זבולוני");
+    expect(remoteHit).toEqual({
+      found: true,
+      canonical: "זבולוני",
+      count: 1234,
+      source: "data_gov_il",
+    });
+    expect(db.getAllKeys()).toBe(keysBefore);
+
+    // Subsequent pickBotGuess calls must hit warm cache without rescanning keys
+    for (const constraintId of constraints) {
+      const guess = pickBotGuess(constraintId, "medium", db, new Set());
+      expect(matchesConstraint(guess, constraintId)).toBe(true);
+    }
+    expect(countSpy).not.toHaveBeenCalled();
   });
 });
