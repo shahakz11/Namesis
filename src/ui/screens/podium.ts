@@ -20,6 +20,7 @@ import {
   Target,
   Trophy,
   Users,
+  X,
 } from "lucide";
 import { computePodium, formatShareSummary, getConstraintById, rankLeaderboard } from "@/engine";
 import type { SoloCareerStats, SoloRarestNameRecord } from "@/network";
@@ -50,6 +51,7 @@ export interface PodiumCallbacks {
   onReturnHome: () => void;
   onNotify: (message: string) => void;
   onPlayCue: (cue: AudioCue) => void;
+  onKickPlayer?: (playerId: string) => void;
 }
 
 export interface PodiumOptions {
@@ -62,6 +64,7 @@ export interface PodiumOptions {
 
 export interface PodiumView {
   element: HTMLElement;
+  patch: (room: RoomState) => void;
 }
 
 const RECAP_RARITY_META: Readonly<Record<RarityTier, { label: string; badgeClass: string }>> = {
@@ -503,7 +506,6 @@ export function createPodiumScreen(
   const soloMode = Boolean(options.soloMode);
   const players = Object.values(room.players);
   const podiumEntries = computePodium(players);
-  const fullStandings = rankLeaderboard(players);
 
   // Trigger podium celebration audio + reduced-motion-safe confetti
   callbacks.onPlayCue("podium_fanfare");
@@ -677,48 +679,85 @@ export function createPodiumScreen(
         })
       : null;
 
-  // Full Standings for 4+ players
-  const extraStandings =
-    fullStandings.length > 3
-      ? el(
-          "section",
-          { className: "glass-card rounded-3xl p-4 space-y-2" },
-          el("h2", {
-            className: "text-sm font-black text-slate-200",
-            text: "דירוג מלא",
-          }),
-          el(
-            "ol",
-            { className: "space-y-1.5" },
-            ...fullStandings.slice(3).map((entry) => {
-              const showExtraNewBest =
-                soloMode && entry.player.id === localPlayerId && Boolean(options.isNewBestScore);
-              return el(
-                "li",
-                {
-                  className:
-                    "flex items-center justify-between gap-2 rounded-xl bg-slate-900/60 border border-slate-700/60 px-3.5 py-2 text-sm",
+  // Full Standings (always shown for 4+ players, or for host moderation when kickable players exist)
+  const extraStandingsList = el("ol", { className: "space-y-1.5" });
+  const extraStandings = el(
+    "section",
+    {
+      id: "podium-standings-card",
+      className: "glass-card rounded-3xl p-4 space-y-2",
+    },
+    el("h2", {
+      className: "text-sm font-black text-slate-200",
+      text: "דירוג מלא",
+    }),
+    extraStandingsList,
+  );
+
+  const renderStandings = (targetRoom: RoomState): void => {
+    const standings = rankLeaderboard(Object.values(targetRoom.players));
+    const canHostKick = isHost && !soloMode && Boolean(callbacks.onKickPlayer);
+    const hasKickable = canHostKick && standings.some((entry) => !entry.player.isHost);
+    const rows = hasKickable ? standings : standings.length > 3 ? standings.slice(3) : [];
+
+    extraStandings.hidden = rows.length === 0;
+    const fragment = document.createDocumentFragment();
+    for (const entry of rows) {
+      const showExtraNewBest =
+        soloMode && entry.player.id === localPlayerId && Boolean(options.isNewBestScore);
+      const kickBtn =
+        canHostKick && !entry.player.isHost
+          ? el(
+              "button",
+              {
+                className:
+                  "min-h-[44px] min-w-[44px] -my-1.5 -me-1.5 shrink-0 rounded-xl text-slate-300 hover:text-rose-200 hover:bg-rose-500/20 inline-flex items-center justify-center transition",
+                attrs: {
+                  type: "button",
+                  "aria-label": `הסרת שחקן ${entry.player.nickname}`,
+                  title: "הסרת שחקן מהחדר",
                 },
-                el(
-                  "span",
-                  {
-                    className:
-                      "inline-flex items-center gap-2 font-bold text-white min-w-0 flex-wrap",
-                  },
-                  el("bdi", { attrs: { dir: "ltr" }, text: `#${entry.rank}` }),
-                  createPlayerAvatarBadge(entry.player, { size: "xs" }),
-                  el("bdi", { className: "truncate", text: entry.player.nickname }),
-                  showExtraNewBest ? buildNewPersonalBestBadge() : null,
-                ),
-                el("span", {
-                  className: "font-black text-amber-300",
-                  text: `${formatNumber(entry.player.score)} נק׳`,
-                }),
-              );
-            }),
+                dataset: { kickPlayerId: entry.player.id },
+                on: { click: () => callbacks.onKickPlayer?.(entry.player.id) },
+              },
+              icon(X, "w-4 h-4"),
+            )
+          : null;
+
+      fragment.appendChild(
+        el(
+          "li",
+          {
+            className:
+              "flex items-center justify-between gap-2 rounded-xl bg-slate-900/60 border border-slate-700/60 px-3.5 py-2 text-sm",
+            dataset: { podiumStandingPlayerId: entry.player.id },
+          },
+          el(
+            "span",
+            {
+              className: "inline-flex items-center gap-2 font-bold text-white min-w-0 flex-wrap",
+            },
+            el("bdi", { attrs: { dir: "ltr" }, text: `#${entry.rank}` }),
+            createPlayerAvatarBadge(entry.player, { size: "xs" }),
+            el("bdi", { className: "truncate", text: entry.player.nickname }),
+            showExtraNewBest ? buildNewPersonalBestBadge() : null,
           ),
-        )
-      : null;
+          el(
+            "div",
+            { className: "flex items-center gap-1.5 shrink-0" },
+            el("span", {
+              className: "font-black text-amber-300",
+              text: `${formatNumber(entry.player.score)} נק׳`,
+            }),
+            kickBtn,
+          ),
+        ),
+      );
+    }
+    extraStandingsList.replaceChildren(fragment);
+  };
+
+  renderStandings(room);
 
   const roundRecapAccordion = buildRoundRecapAccordion(room, localPlayerId);
 
@@ -835,5 +874,10 @@ export function createPodiumScreen(
     actionsCard,
   );
 
-  return { element: main };
+  return {
+    element: main,
+    patch: (nextRoom: RoomState) => {
+      renderStandings(nextRoom);
+    },
+  };
 }

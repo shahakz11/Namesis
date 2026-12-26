@@ -567,9 +567,13 @@ export function openExitConfirmModal(
   return handle;
 }
 
+export interface RoomInviteModalHandle extends ModalHandle {
+  updateLockState: (isLocked: boolean) => void;
+}
+
 /**
  * Opens an accessible mid-game room invite dialog with room code, QR code,
- * localhost warning, copy link, and share actions.
+ * localhost warning, copy link, share actions, and host-only room lock toggle.
  */
 export function openRoomInviteModal(
   container: HTMLElement,
@@ -577,13 +581,19 @@ export function openRoomInviteModal(
     roomCode: string;
     baseUrl: string;
     onNotify: (message: string) => void;
+    canToggleLock?: boolean;
+    isLocked?: boolean;
+    onToggleLock?: () => void;
     onClose?: () => void;
   },
-): ModalHandle {
+): RoomInviteModalHandle {
   const invitePanel = createInvitePanel({
     roomCode: options.roomCode,
     baseUrl: options.baseUrl,
     onNotify: options.onNotify,
+    canToggleLock: options.canToggleLock,
+    isLocked: options.isLocked,
+    onToggleLock: options.onToggleLock,
     ids: {
       roomCode: "modal-invite-room-code",
       copyCodeBtn: "btn-modal-copy-code",
@@ -592,12 +602,15 @@ export function openRoomInviteModal(
       localWarning: "modal-invite-local-warning",
       copyLinkBtn: "btn-modal-copy-invite",
       shareLinkBtn: "btn-modal-share-invite",
+      lockToggleBtn: "btn-modal-room-lock",
     },
   });
 
   const subtitle = el("p", {
     className: "text-xs sm:text-sm text-slate-300 text-center leading-relaxed",
-    text: "שחקנים חדשים יכולים לסרוק או לפתוח את הקישור ולהצטרף גם באמצע המשחק.",
+    text: options.isLocked
+      ? "החדר נעול להצטרפויות חדשות — שחקנים קיימים עדיין יכולים להתחבר מחדש."
+      : "שחקנים חדשים יכולים לסרוק או לפתוח את הקישור ולהצטרף גם באמצע המשחק.",
   });
 
   const body = el(
@@ -607,7 +620,7 @@ export function openRoomInviteModal(
     invitePanel.element,
   );
 
-  return createAccessibleDialog(container, {
+  const dialog = createAccessibleDialog(container, {
     id: "modal-room-invite",
     titleId: "modal-room-invite-title",
     titleText: "הזמנת שחקנים לחדר",
@@ -627,6 +640,16 @@ export function openRoomInviteModal(
       options.onClose?.();
     },
   });
+
+  return {
+    ...dialog,
+    updateLockState: (isLocked: boolean) => {
+      invitePanel.update(options.roomCode, options.baseUrl, isLocked);
+      subtitle.textContent = isLocked
+        ? "החדר נעול להצטרפויות חדשות — שחקנים קיימים עדיין יכולים להתחבר מחדש."
+        : "שחקנים חדשים יכולים לסרוק או לפתוח את הקישור ולהצטרף גם באמצע המשחק.";
+    },
+  };
 }
 
 export interface HostReconnectOverlayState {

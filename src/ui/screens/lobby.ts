@@ -56,6 +56,7 @@ export interface LobbyCallbacks {
   onUpdateAvatar?: (avatar: PlayerAvatar) => void;
   onAddBot: (count: number) => void;
   onKickPlayer: (playerId: string) => void;
+  onToggleRoomLock?: () => void;
   onStartGame: () => void;
   onNotify: (message: string) => void;
   onSwitchToParty?: () => void;
@@ -254,12 +255,16 @@ export function createLobbyScreen(
       roomCode: initialRoom.code,
       baseUrl: currentBaseUrl,
       onNotify: callbacks.onNotify,
+      canToggleLock: isHost && !soloMode,
+      isLocked: Boolean(initialRoom.isLocked),
+      onToggleLock: callbacks.onToggleRoomLock,
       ids: {
         roomCode: "lobby-room-code",
         qrImg: "lobby-qr-img",
         localWarning: "qr-local-warning",
         copyLinkBtn: "btn-copy-invite",
         shareLinkBtn: "btn-share-invite",
+        lockToggleBtn: "btn-lobby-room-lock",
       },
     });
 
@@ -1204,7 +1209,7 @@ export function createLobbyScreen(
     currentRoom = room;
 
     if (!soloMode) {
-      invitePanel?.update(room.code, currentBaseUrl);
+      invitePanel?.update(room.code, currentBaseUrl, Boolean(room.isLocked));
       if (peerStatusBadge && peerStatus !== lastPeerStatus) {
         lastPeerStatus = peerStatus;
         renderPeerBadgeContent(peerStatusBadge, peerStatus, isHost, callbacks.onReconnect);
