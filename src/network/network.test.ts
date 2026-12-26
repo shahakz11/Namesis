@@ -3658,5 +3658,79 @@ describe("network module", () => {
 
       host.dispose();
     });
+
+    it("recovers via reconnect() after 5 PeerJS signaling reconnect failures without changing roomCode", () => {
+      vi.useFakeTimers();
+      const net = new MockPeerNetwork();
+      net.autoOpen = false;
+      const createdPeers: Array<{ id: string; peer: MockPeer; reconnectCalls: number }> = [];
+      const statuses: Array<[PeerStatus, string]> = [];
+
+      const host = createHostTransport(
+        {
+          onPeerStatusChange: (status, code) => statuses.push([status, code]),
+          onClientJoin: (_id, nick) => ({ accepted: true, assignedNickname: nick }),
+          onClientSubmit: vi.fn(),
+          onClientLeave: vi.fn(),
+          onPeerDisconnected: vi.fn(),
+        },
+        {
+          peerFactory: (id) => {
+            const peer = net.createPeer(id);
+            const entry = { id: peer.id, peer, reconnectCalls: 0 };
+            peer.reconnect = () => {
+              entry.reconnectCalls += 1;
+            };
+            createdPeers.push(entry);
+            return peer;
+          },
+          broadcastChannelFactory: () => null,
+          relayFetch: null,
+          maxHostReconnectAttempts: 5,
+          hostReconnectBaseDelayMs: 100,
+        },
+      );
+
+      host.start("PEER5");
+      expect(createdPeers).toHaveLength(1);
+      const firstPeer = createdPeers[0]!.peer;
+      firstPeer.emit("open", firstPeer.id);
+      expect(host.status).toBe("ready");
+
+      // Exhaust all 5 PeerJS signaling reconnect attempts -> 6th disconnect enters offline
+      for (let attempt = 1; attempt <= 5; attempt += 1) {
+        firstPeer.emit("disconnected");
+        expect(host.status).toBe("reconnecting");
+        vi.advanceTimersByTime(10_000);
+      }
+      expect(createdPeers[0]!.reconnectCalls).toBe(5);
+
+      firstPeer.emit("disconnected");
+      expect(host.status).toBe("offline");
+
+      // Manual reconnect resets hostReconnectAttempts, re-initializes PeerJS with the same room code, and restores ready
+      statuses.length = 0;
+      host.reconnect();
+      expect(host.status).toBe("reconnecting");
+      expect(createdPeers).toHaveLength(2);
+      expect(createdPeers[1]!.id).toBe(peerIdForRoom("PEER5"));
+      expect(firstPeer.destroyed).toBe(true);
+
+      const secondPeer = createdPeers[1]!.peer;
+      secondPeer.emit("open", secondPeer.id);
+      expect(host.status).toBe("ready");
+      expect(host.roomCode).toBe("PEER5");
+      expect(statuses).toEqual([
+        ["reconnecting", "PEER5"],
+        ["ready", "PEER5"],
+      ]);
+
+      // Confirm hostReconnectAttempts was reset: a subsequent disconnect enters reconnecting instead of offline
+      secondPeer.emit("disconnected");
+      expect(host.status).toBe("reconnecting");
+      expect(createdPeers[1]!.reconnectCalls).toBe(1);
+
+      host.dispose();
+    });
   });
 });

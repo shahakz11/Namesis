@@ -144,6 +144,7 @@ vi.mock("@/network", async (importOriginal) => {
           }
           callbacks.onPeerStatusChange("ready", code);
         },
+        reconnect: vi.fn(),
         broadcast: vi.fn(),
         kickPeer: vi.fn(),
         dispose: vi.fn(),
@@ -3957,6 +3958,7 @@ describe("Host Session Persistence & Resume", () => {
           startSpy(code, persistedToken);
           cbs.onPeerStatusChange("ready", code);
         },
+        reconnect: vi.fn(),
         broadcast: vi.fn(),
         kickPeer: vi.fn(),
         dispose: vi.fn(),
@@ -4354,6 +4356,7 @@ describe("Host Pause, Resume, and +15s Timer Extension", () => {
           return {};
         },
         start: vi.fn(),
+        reconnect: vi.fn(),
         broadcast: vi.fn((roomSnapshot: RoomState) => {
           broadcasts.push(structuredClone(roomSnapshot));
         }),
@@ -5071,6 +5074,7 @@ describe("Editable Submitted Guesses Until Round Locks", () => {
         },
         start: (code: string, persistedRelayHostToken?: string) =>
           real.start(code, persistedRelayHostToken),
+        reconnect: () => real.reconnect(),
         broadcast: (r, sanitize) => {
           lastBroadcastRoom = structuredClone(r);
           origBroadcast(r, sanitize);
@@ -6540,6 +6544,7 @@ describe("Auto-Flush Bots & Inline Two-Tap Early Finish Confirmation", () => {
           currentCode = code;
           callbacks.onPeerStatusChange("ready", code);
         },
+        reconnect: vi.fn(),
         broadcast: vi.fn(),
         kickPeer: vi.fn(),
         dispose: vi.fn(),
@@ -8427,6 +8432,7 @@ describe("Debounced Host Nickname & Coalesced Host Storage", () => {
           currentCode = code;
           callbacks.onPeerStatusChange("ready", code);
         },
+        reconnect: vi.fn(),
         broadcast: broadcastSpy,
         kickPeer: vi.fn(),
         dispose: vi.fn(),
@@ -8546,6 +8552,7 @@ describe("Debounced Host Nickname & Coalesced Host Storage", () => {
           currentCode = code;
           callbacks.onPeerStatusChange("ready", code);
         },
+        reconnect: vi.fn(),
         broadcast: vi.fn(),
         kickPeer: vi.fn(),
         dispose: vi.fn(),
@@ -8951,6 +8958,247 @@ describe("Curated Emoji & Color-Ring Avatar Picker", () => {
     const podiumBadges = root.querySelectorAll('[data-avatar-badge="true"]');
     expect(podiumBadges.length).toBe(4);
     expect(localStorage.getItem(PLAYER_AVATAR_STORAGE_KEY)).toBeNull();
+  });
+
+  it("shows persistent host disconnect banner across lobby, countdown, input, results, and podium, preserves #inp-guess focus/value, and reconnects live with recovery toast", async () => {
+    vi.useFakeTimers();
+    type HostCallbacksArg = Parameters<typeof createHostTransport>[0];
+    let capturedHostCbs: HostCallbacksArg | null = null;
+    let activeCode = "";
+    let currentStatus: "idle" | "connecting" | "ready" | "reconnecting" | "offline" | "error" =
+      "ready";
+    const reconnectSpy = vi.fn(() => {
+      currentStatus = "reconnecting";
+      capturedHostCbs?.onPeerStatusChange("reconnecting", activeCode);
+    });
+
+    vi.mocked(createHostTransport).mockImplementationOnce((callbacks) => {
+      capturedHostCbs = callbacks;
+      return {
+        get status() {
+          return currentStatus;
+        },
+        get roomCode() {
+          return activeCode;
+        },
+        get relayHostToken() {
+          return "tok_banner_test";
+        },
+        get relayPlayerSenders() {
+          return {};
+        },
+        get playerReconnectTokens() {
+          return {};
+        },
+        start(code: string) {
+          activeCode = code;
+          currentStatus = "ready";
+          callbacks.onPeerStatusChange("ready", code);
+        },
+        reconnect: reconnectSpy,
+        broadcast: vi.fn(),
+        kickPeer: vi.fn(),
+        dispose: vi.fn(),
+      };
+    });
+
+    const dispose = mountNamesisApp(root);
+
+    // Create multiplayer party room, enable hostPlays, add 1 bot, set 1 round for full lifecycle traversal
+    root.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
+    expect(capturedHostCbs).not.toBeNull();
+
+    const bannerWrap = root.querySelector<HTMLElement>("#host-status-banner-wrap")!;
+    const bannerEl = root.querySelector<HTMLElement>("#host-disconnect-banner")!;
+    const retryBtn = root.querySelector<HTMLButtonElement>("#btn-host-banner-reconnect")!;
+    expect(bannerWrap).not.toBeNull();
+    expect(bannerWrap.hidden).toBe(true);
+    expect(bannerEl.getAttribute("role")).toBe("status");
+    expect(bannerEl.getAttribute("aria-live")).toBe("polite");
+
+    // Verify banner is directly below topNav and before #main-content
+    const navEl = root.querySelector("nav")!;
+    const mainEl = root.querySelector("#main-content")!;
+    expect(navEl.nextElementSibling).toBe(bannerWrap);
+    expect(bannerWrap.nextElementSibling).toBe(mainEl);
+
+    // 1. LOBBY phase: offline -> shows banner AND lobby #btn-lobby-reconnect
+    capturedHostCbs!.onPeerStatusChange("offline", activeCode);
+    expect(bannerWrap.hidden).toBe(false);
+    expect(bannerEl.textContent).toContain("החיבור לרשת נותק");
+    expect(retryBtn.disabled).toBe(false);
+
+    const lobbyReconnectBtn = root.querySelector<HTMLButtonElement>("#btn-lobby-reconnect")!;
+    expect(lobbyReconnectBtn).not.toBeNull();
+    lobbyReconnectBtn.click();
+    expect(reconnectSpy).toHaveBeenCalledTimes(1);
+    expect(bannerWrap.hidden).toBe(false);
+    expect(bannerEl.textContent).toContain("מנסה להתחבר מחדש");
+    expect(retryBtn.disabled).toBe(true);
+
+    // Recovery back to ready hides banner and shows Hebrew recovery toast
+    capturedHostCbs!.onPeerStatusChange("ready", activeCode);
+    expect(bannerWrap.hidden).toBe(true);
+    expect(root.querySelector("#toast-banner")?.textContent).toContain("החיבור לחדר חזר");
+
+    // Prepare 3-round game (hostPlays + 1 bot) to traverse countdown -> input -> results -> podium
+    root.querySelector<HTMLButtonElement>("#btn-toggle-host-plays")!.click();
+    root.querySelector<HTMLButtonElement>("#btn-add-bot")!.click();
+    const threeRoundsRadio = root.querySelector<HTMLInputElement>('input[type="radio"][value="3"]');
+    expect(threeRoundsRadio).not.toBeNull();
+    threeRoundsRadio!.checked = true;
+    threeRoundsRadio!.dispatchEvent(new Event("change", { bubbles: true }));
+
+    // Start game -> COUNTDOWN phase
+    root.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
+    expect(root.querySelector("#countdown-number")).not.toBeNull();
+
+    // 2. COUNTDOWN phase: error state displays banner
+    capturedHostCbs!.onPeerStatusChange("error", activeCode);
+    expect(bannerWrap.hidden).toBe(false);
+    expect(bannerEl.textContent).toContain("שגיאה בחיבור לחדר");
+    expect(retryBtn.disabled).toBe(false);
+    capturedHostCbs!.onPeerStatusChange("ready", activeCode);
+    expect(bannerWrap.hidden).toBe(true);
+
+    // Advance past countdown -> INPUT phase
+    await vi.advanceTimersByTimeAsync(4_000);
+    const inpGuess = root.querySelector<HTMLInputElement>("#inp-guess")!;
+    expect(inpGuess).not.toBeNull();
+    const roomCodeBeforeDrop = root.querySelector("#btn-room-invite")?.textContent?.trim();
+    expect(roomCodeBeforeDrop).toBe(activeCode);
+
+    // Focus #inp-guess and type a partial Hebrew name
+    inpGuess.focus();
+    inpGuess.value = "אביג";
+    inpGuess.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(document.activeElement).toBe(inpGuess);
+
+    // 3. INPUT phase: toggle reconnecting -> offline -> click banner Retry -> ready
+    capturedHostCbs!.onPeerStatusChange("reconnecting", activeCode);
+    expect(bannerWrap.hidden).toBe(false);
+    expect(retryBtn.disabled).toBe(true);
+    expect(root.querySelector("#inp-guess")).toBe(inpGuess);
+    expect(inpGuess.value).toBe("אביג");
+    expect(document.activeElement).toBe(inpGuess);
+
+    capturedHostCbs!.onPeerStatusChange("offline", activeCode);
+    expect(bannerWrap.hidden).toBe(false);
+    expect(retryBtn.disabled).toBe(false);
+    expect(root.querySelector("#inp-guess")).toBe(inpGuess);
+    expect(inpGuess.value).toBe("אביג");
+    expect(document.activeElement).toBe(inpGuess);
+
+    // Click Retry button on banner -> triggers reconnect(), disables button, then ready hides banner
+    retryBtn.click();
+    expect(reconnectSpy).toHaveBeenCalledTimes(2);
+    expect(retryBtn.disabled).toBe(true);
+
+    capturedHostCbs!.onPeerStatusChange("ready", activeCode);
+    expect(bannerWrap.hidden).toBe(true);
+    expect(root.querySelector("#inp-guess")).toBe(inpGuess);
+    expect(inpGuess.value).toBe("אביג");
+    expect(root.querySelector("#btn-room-invite")?.textContent?.trim()).toBe(roomCodeBeforeDrop);
+
+    // Submit guess and finish rounds to reach RESULTS and PODIUM
+    inpGuess.value = "עתליה";
+    inpGuess.dispatchEvent(new Event("input", { bubbles: true }));
+    root.querySelector<HTMLButtonElement>("#btn-submit-guess")!.click();
+    await vi.advanceTimersByTimeAsync(35_000);
+
+    // 4. RESULTS phase: offline shows banner, ready hides it
+    expect(root.querySelector("#btn-next-round")).not.toBeNull();
+    capturedHostCbs!.onPeerStatusChange("offline", activeCode);
+    expect(bannerWrap.hidden).toBe(false);
+    capturedHostCbs!.onPeerStatusChange("ready", activeCode);
+    expect(bannerWrap.hidden).toBe(true);
+
+    // Finish remaining rounds to reach PODIUM
+    for (let r = 2; r <= 3; r += 1) {
+      root.querySelector<HTMLButtonElement>("#btn-next-round")!.click();
+      await vi.advanceTimersByTimeAsync(4_000);
+      const roundInp = root.querySelector<HTMLInputElement>("#inp-guess");
+      if (roundInp) {
+        roundInp.value = "דוד";
+        roundInp.dispatchEvent(new Event("input", { bubbles: true }));
+        root.querySelector<HTMLButtonElement>("#btn-submit-guess")?.click();
+      }
+      await vi.advanceTimersByTimeAsync(35_000);
+    }
+    root.querySelector<HTMLButtonElement>("#btn-next-round")!.click();
+
+    // 5. PODIUM phase: offline shows banner, leaving room hides it
+    expect(root.querySelector("#btn-play-again")).not.toBeNull();
+    capturedHostCbs!.onPeerStatusChange("offline", activeCode);
+    expect(bannerWrap.hidden).toBe(false);
+
+    // Leaving room hides the banner
+    root.querySelector<HTMLButtonElement>("#btn-exit-room")!.click();
+    root.querySelector<HTMLButtonElement>("#btn-confirm-exit")!.click();
+    expect(bannerWrap.hidden).toBe(true);
+
+    dispose();
+  });
+
+  it("never shows the host disconnect banner in solo host sessions or guest sessions", () => {
+    // 1. Solo host session starts with peerStatus="offline" -> banner must stay hidden
+    const disposeSolo = mountNamesisApp(root);
+    root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")!.click();
+    const soloBannerWrap = root.querySelector<HTMLElement>("#host-status-banner-wrap")!;
+    expect(soloBannerWrap.hidden).toBe(true);
+    disposeSolo();
+
+    // 2. Guest session receiving offline/reconnecting status -> banner must stay hidden
+    let capturedClientCbs: Parameters<typeof createClientTransport>[0] | null = null;
+    vi.mocked(createClientTransport).mockImplementationOnce((cbs) => {
+      capturedClientCbs = cbs;
+      return {
+        get status() {
+          return "offline" as const;
+        },
+        get isLocalTab() {
+          return false;
+        },
+        get reconnectState() {
+          return {
+            state: "offline" as const,
+            attempt: 3,
+            maxAttempts: 3,
+            reason: "connection_lost" as const,
+          };
+        },
+        connect: vi.fn(),
+        reconnect: vi.fn(() => true),
+        submitGuess: vi.fn(() => Promise.resolve(true)),
+        leave: vi.fn(),
+        dispose: vi.fn(),
+      };
+    });
+
+    const disposeGuest = mountNamesisApp(root);
+    const codeInput = root.querySelector<HTMLInputElement>("#inp-room")!;
+    const nickInput = root.querySelector<HTMLInputElement>("#inp-nick")!;
+    codeInput.value = "GST12";
+    codeInput.dispatchEvent(new Event("input", { bubbles: true }));
+    nickInput.value = "אורח";
+    nickInput.dispatchEvent(new Event("input", { bubbles: true }));
+    root.querySelector<HTMLButtonElement>("#btn-join-room")!.click();
+
+    const guestRoom = createRoomState("GST12");
+    guestRoom.players["p_guest"] = makePlayer({ id: "p_guest", nickname: "אורח" });
+    capturedClientCbs!.onJoinAck({
+      type: "JOIN_ACK",
+      accepted: true,
+      playerId: "p_guest",
+      assignedNickname: "אורח",
+      room: guestRoom,
+    });
+    capturedClientCbs!.onStatusChange("offline");
+
+    const guestBannerWrap = root.querySelector<HTMLElement>("#host-status-banner-wrap")!;
+    expect(guestBannerWrap.hidden).toBe(true);
+    expect(root.querySelector("#btn-lobby-reconnect")).toBeNull();
+    disposeGuest();
   });
 });
 
