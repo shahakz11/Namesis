@@ -9,7 +9,7 @@
  * - Solo Quick Play, Host-Also-Plays toggle, Smart Bots, PeerJS/local transports
  */
 
-import { ArrowRight, CircleHelp, QrCode, Volume2, VolumeX } from "lucide";
+import { ArrowRight, CircleHelp, Lock, LockOpen, QrCode, Volume2, VolumeX } from "lucide";
 import { createSoundController } from "@/audio";
 import { getLoadedNamesDb, NAMES_DB_COUNT } from "@/data/namesMeta";
 import {
@@ -87,6 +87,7 @@ import {
   openExitConfirmModal,
   openHowToPlayModal,
   openRoomInviteModal,
+  type RoomInviteModalHandle,
 } from "./modals";
 import { type CountdownView, createCountdownScreen } from "./screens/countdown";
 import { createHomeScreen, type HomeJoinErrorField, type HomeScreenView } from "./screens/home";
@@ -112,6 +113,14 @@ const JOIN_TIMEOUT_MS = 18_000;
 const ROUND_EXTENSION_MS = 15_000;
 const MAX_ROUND_EXTENSIONS = 3;
 const HOST_STORAGE_DEBOUNCE_MS = 250;
+const KICK_BLOCKLIST_TTL_MS = 5 * 60 * 1000;
+
+function normalizeBlockedNickname(nickname: string): string {
+  return String(nickname || "")
+    .trim()
+    .replace(/\s+/g, " ")
+    .toLowerCase();
+}
 
 interface ScheduledBotSubmission {
   botId: string;
@@ -285,7 +294,57 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   let toastHideTimeoutHandle: number | null = null;
   let isToastPopoverOpen = false;
   let activeModal: ModalHandle | null = null;
+  let activeInviteModal: RoomInviteModalHandle | null = null;
   let reconnectOverlay: HostReconnectOverlayHandle | null = null;
+  const blockedPlayerIds = new Map<string, number>();
+  const blockedNicknames = new Map<string, number>();
+
+  const clearKickBlocklist = (): void => {
+    blockedPlayerIds.clear();
+    blockedNicknames.clear();
+  };
+
+  const pruneKickBlocklist = (now = Date.now()): void => {
+    for (const [id, expiresAt] of blockedPlayerIds.entries()) {
+      if (expiresAt <= now) {
+        blockedPlayerIds.delete(id);
+      }
+    }
+    for (const [nick, expiresAt] of blockedNicknames.entries()) {
+      if (expiresAt <= now) {
+        blockedNicknames.delete(nick);
+      }
+    }
+  };
+
+  const blockKickedPlayer = (player: Player, now = Date.now()): void => {
+    const expiresAt = now + KICK_BLOCKLIST_TTL_MS;
+    blockedPlayerIds.set(player.id, expiresAt);
+    const normalizedNick = normalizeBlockedNickname(player.nickname);
+    if (normalizedNick) {
+      blockedNicknames.set(normalizedNick, expiresAt);
+    }
+  };
+
+  const isPlayerBlockedFromRoom = (
+    playerId: string,
+    nickname: string,
+    now = Date.now(),
+  ): boolean => {
+    pruneKickBlocklist(now);
+    const idExpiry = blockedPlayerIds.get(playerId);
+    if (idExpiry !== undefined && idExpiry > now) {
+      return true;
+    }
+    const normalizedNick = normalizeBlockedNickname(nickname);
+    if (normalizedNick) {
+      const nickExpiry = blockedNicknames.get(normalizedNick);
+      if (nickExpiry !== undefined && nickExpiry > now) {
+        return true;
+      }
+    }
+    return false;
+  };
   let pendingPlayerSubmitRound: number | null = null;
   let submittedSoundRound = -1;
   let mountedView: MountedView | null = null;
@@ -461,20 +520,46 @@ export function mountNamesisApp(root: HTMLElement): () => void {
           if (activeModal) {
             activeModal.close();
           }
-          activeModal = openRoomInviteModal(modalRoot, {
+          const inviteModal = openRoomInviteModal(modalRoot, {
             roomCode: room.code,
             baseUrl: publicBaseUrl,
             onNotify: showToast,
+            canToggleLock: role === "host" && !isSoloSession,
+            isLocked: Boolean(room.isLocked),
+            onToggleLock: () => toggleRoomLock(),
             onClose: () => {
+              if (activeInviteModal === inviteModal) {
+                activeInviteModal = null;
+              }
               activeModal = null;
             },
           });
+          activeInviteModal = inviteModal;
+          activeModal = inviteModal;
         },
       },
     },
     icon(QrCode, "w-4 h-4 shrink-0"),
     headerRoomCodeLabel,
   );
+
+  const headerLockBtn = el("button", {
+    id: "btn-header-room-lock",
+    className:
+      "min-h-[44px] min-w-[44px] px-2.5 sm:px-3.5 rounded-xl glass-pill hover:bg-slate-800/90 text-slate-100 text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition",
+    attrs: {
+      type: "button",
+      "aria-pressed": "false",
+      "aria-label": "נעילת החדר להצטרפויות חדשות",
+      hidden: true,
+    },
+    on: {
+      click: () => {
+        sound.unlock();
+        toggleRoomLock();
+      },
+    },
+  });
 
   const helpBtnLabel = el("span", {
     className: "whitespace-nowrap",
@@ -551,7 +636,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       attrs: { "aria-label": "סרגל ניווט עליון" },
     },
     el("div", { className: "flex items-center gap-2" }, backBtn, headerBrand, headerRoomPill),
-    el("div", { className: "flex items-center gap-2" }, helpBtn, muteBtn),
+    el("div", { className: "flex items-center gap-2" }, headerLockBtn, helpBtn, muteBtn),
   );
 
   const screenMount = el("main", {
@@ -568,6 +653,31 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     backBtn.setAttribute("aria-label", isSoloSession ? "יציאה מהמשחק" : "יציאה מהחדר");
     headerBrand.hidden = !inRoom;
     headerRoomPill.hidden = !inRoom || isSoloSession;
+    const showHeaderLock = inRoom && role === "host" && !isSoloSession && room !== null;
+    headerLockBtn.hidden = !showHeaderLock;
+    if (showHeaderLock && room) {
+      const locked = Boolean(room.isLocked);
+      headerLockBtn.setAttribute("aria-pressed", String(locked));
+      headerLockBtn.setAttribute(
+        "aria-label",
+        locked ? "החדר נעול — לחצו לפתיחת החדר" : "החדר פתוח — לחצו לנעילת החדר",
+      );
+      headerLockBtn.setAttribute("title", locked ? "החדר נעול" : "החדר פתוח");
+      headerLockBtn.dataset.roomLocked = String(locked);
+      headerLockBtn.className = locked
+        ? "min-h-[44px] min-w-[44px] px-2.5 sm:px-3.5 rounded-xl bg-amber-400/20 hover:bg-amber-400/30 border border-amber-400/55 text-amber-200 text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition"
+        : "min-h-[44px] min-w-[44px] px-2.5 sm:px-3.5 rounded-xl glass-pill hover:bg-slate-800/90 text-slate-200 text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition";
+      headerLockBtn.replaceChildren(
+        icon(
+          locked ? Lock : LockOpen,
+          locked ? "w-4 h-4 text-amber-300 shrink-0" : "w-4 h-4 text-slate-300 shrink-0",
+        ),
+        el("span", {
+          className: "hidden sm:inline whitespace-nowrap",
+          text: locked ? "החדר נעול" : "החדר פתוח",
+        }),
+      );
+    }
     // Keep "איך משחקים?" label visible on Home (plenty of space) and icon-only on <sm inside a room so 390px mobile never clips #btn-mute
     helpBtnLabel.className = inRoom ? "hidden sm:inline whitespace-nowrap" : "whitespace-nowrap";
     helpBtn.className = inRoom
@@ -1521,7 +1631,11 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     room.phaseStartedAt = null;
     previousRanks = new Map();
 
-    for (const p of Object.values(room.players)) {
+    for (const [id, p] of Object.entries(room.players)) {
+      if (!p.isHost && !p.isBot && !p.connected) {
+        delete room.players[id];
+        continue;
+      }
       p.score = 0;
       p.streak = 0;
       p.validRounds = 0;
@@ -1610,6 +1724,20 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     }
   };
 
+  const toggleRoomLock = (): void => {
+    if (!room || role !== "host" || isSoloSession) return;
+    const nextLocked = !room.isLocked;
+    room.isLocked = nextLocked;
+    if (!nextLocked) {
+      clearKickBlocklist();
+    }
+    broadcastHostRoom({ immediateStorage: true });
+    syncHeaderChrome();
+    patchActiveRoomView();
+    activeInviteModal?.updateLockState(nextLocked);
+    showToast(nextLocked ? "החדר ננעל להצטרפויות חדשות" : "החדר נפתח להצטרפויות חדשות");
+  };
+
   const kickPlayerFromRoom = (playerId: string): void => {
     if (!room || role !== "host") return;
     const target = getOwnRecordValue(room.players, playerId);
@@ -1624,6 +1752,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     room.submittedPlayerIds = room.submittedPlayerIds.filter((id) => id !== playerId);
 
     if (!target.isBot) {
+      blockKickedPlayer(target);
       hostTransport?.kickPeer(playerId, "המארח הסיר אותך מהחדר");
     }
 
@@ -1639,9 +1768,17 @@ export function mountNamesisApp(root: HTMLElement): () => void {
           fastForwardPendingBots();
         }
       }
+    } else if (room.phase === "results" || room.phase === "reveal") {
+      mountedView?.results?.patch(room);
+    } else if (room.phase === "podium") {
+      mountedView?.podium?.patch(room);
     }
     showToast(
-      isSoloSession ? `${target.nickname} הוסר/ה מהמשחק` : `${target.nickname} הוסר/ה מהחדר`,
+      isSoloSession
+        ? `${target.nickname} הוסר/ה מהמשחק`
+        : target.isBot
+          ? `${target.nickname} הוסר/ה מהחדר`
+          : `${target.nickname} הוסר/ה מהחדר ונחסם/ה מהצטרפות חוזרת`,
     );
   };
 
@@ -1701,6 +1838,20 @@ export function mountNamesisApp(root: HTMLElement): () => void {
             accepted: true,
             assignedNickname: existing.nickname,
             room: sanitizeRoomForPeer(room, playerId),
+          };
+        }
+
+        if (room.isLocked) {
+          return {
+            accepted: false,
+            reason: "החדר נעול על ידי המארח ולא ניתן להצטרף כרגע",
+          };
+        }
+
+        if (isPlayerBlockedFromRoom(playerId, nickname)) {
+          return {
+            accepted: false,
+            reason: "הוסרת מהחדר על ידי המארח ולא ניתן להצטרף מחדש כרגע",
           };
         }
 
@@ -1805,6 +1956,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   }): void => {
     sound.unlock();
     teardownTransports();
+    clearKickBlocklist();
 
     // Begin loading the full 19,734-name dataset in the background for host scoring & bots
     void ensureHostDb().catch(() => {
@@ -1885,6 +2037,8 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     });
 
     const restoredRoom = JSON.parse(JSON.stringify(saved.room)) as RoomState;
+    restoredRoom.isLocked = Boolean(restoredRoom.isLocked);
+    clearKickBlocklist();
     for (const player of Object.values(restoredRoom.players)) {
       if (!player.isBot && !player.isHost) {
         player.connected = false;
@@ -2379,6 +2533,8 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       activeModal.close();
       activeModal = null;
     }
+    activeInviteModal = null;
+    clearKickBlocklist();
     if (role === "player" && clientTransport) {
       clientTransport.leave();
     }
@@ -2452,6 +2608,10 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       mountedView.lobby.patch(room, peerStatus);
     } else if ((room.phase === "input" || room.phase === "finalizing") && mountedView.input) {
       mountedView.input.patchRoom(room);
+    } else if ((room.phase === "results" || room.phase === "reveal") && mountedView.results) {
+      mountedView.results.patch(room);
+    } else if (room.phase === "podium" && mountedView.podium) {
+      mountedView.podium.patch(room);
     }
   };
 
@@ -2654,6 +2814,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
           },
           onAddBot: (count) => addBotsToRoom(count),
           onKickPlayer: (pid) => kickPlayerFromRoom(pid),
+          onToggleRoomLock: () => toggleRoomLock(),
           onStartGame: () => startRound(),
           onNotify: showToast,
           onSwitchToParty: () => {
@@ -2747,6 +2908,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       const resultsView = createResultsScreen(room, role, localPlayerId, previousRanks, {
         onNextRound: () => advanceFromResults(),
         onPlayCue: playCue,
+        onKickPlayer: (pid) => kickPlayerFromRoom(pid),
       });
       screenMount.replaceChildren(resultsView.element);
       mountedView = {
@@ -2773,6 +2935,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
           onReturnHome: () => exitRoomToHome(),
           onNotify: showToast,
           onPlayCue: (cue) => playCue(cue),
+          onKickPlayer: (pid) => kickPlayerFromRoom(pid),
         },
         {
           soloMode: isSoloSession,

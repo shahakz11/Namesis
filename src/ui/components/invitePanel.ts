@@ -6,7 +6,7 @@
  * native Web Share / clipboard fallback behave identically everywhere.
  */
 
-import { Check, Copy, QrCode, Share2, TriangleAlert } from "lucide";
+import { Check, Copy, Lock, LockOpen, QrCode, Share2, TriangleAlert } from "lucide";
 import { buildInviteUrl, isLocalhostUrl } from "@/network";
 import { copyToClipboard, el, icon, isShareAbortError, type LucideIconNode } from "../dom";
 
@@ -44,18 +44,22 @@ export interface InvitePanelIds {
   localWarning?: string;
   copyLinkBtn?: string;
   shareLinkBtn?: string;
+  lockToggleBtn?: string;
 }
 
 export interface InvitePanelOptions {
   roomCode: string;
   baseUrl: string;
   onNotify: (message: string) => void;
+  canToggleLock?: boolean;
+  isLocked?: boolean;
+  onToggleLock?: () => void;
   ids?: InvitePanelIds;
 }
 
 export interface InvitePanelHandle {
   element: HTMLElement;
-  update: (roomCode: string, baseUrl: string) => void;
+  update: (roomCode: string, baseUrl: string, isLocked?: boolean) => void;
   dispose: () => void;
 }
 
@@ -63,6 +67,7 @@ export function createInvitePanel(options: InvitePanelOptions): InvitePanelHandl
   const ids = options.ids ?? {};
   let currentRoomCode = options.roomCode;
   let currentBaseUrl = options.baseUrl;
+  let currentLocked = Boolean(options.isLocked);
   let lastQrInviteUrl = "";
   let qrRequestSeq = 0;
   let disposed = false;
@@ -310,6 +315,73 @@ export function createInvitePanel(options: InvitePanelOptions): InvitePanelHandl
     shareLinkLabel,
   );
 
+  const showLockToggle = Boolean(options.canToggleLock && options.onToggleLock);
+  let lockToggleBtn: HTMLButtonElement | null = null;
+  let lockStatusHint: HTMLElement | null = null;
+
+  const syncLockToggleUi = (): void => {
+    if (lockToggleBtn) {
+      lockToggleBtn.setAttribute("aria-checked", String(currentLocked));
+      lockToggleBtn.setAttribute(
+        "aria-label",
+        currentLocked ? "פתיחת החדר להצטרפויות חדשות" : "נעילת החדר להצטרפויות חדשות",
+      );
+      lockToggleBtn.dataset.roomLocked = String(currentLocked);
+      lockToggleBtn.className = currentLocked
+        ? "w-full min-h-[44px] px-3.5 py-2 rounded-2xl border border-amber-400/55 bg-amber-400/15 hover:bg-amber-400/20 text-amber-100 flex items-center justify-between gap-3 transition"
+        : "w-full min-h-[44px] px-3.5 py-2 rounded-2xl border border-slate-700/80 bg-slate-900/65 hover:bg-slate-800/80 text-slate-200 flex items-center justify-between gap-3 transition";
+
+      const labelWrap = el(
+        "span",
+        { className: "flex items-center gap-2 text-sm font-bold" },
+        icon(
+          currentLocked ? Lock : LockOpen,
+          currentLocked ? "w-4 h-4 text-amber-300 shrink-0" : "w-4 h-4 text-slate-300 shrink-0",
+        ),
+        el("span", { text: currentLocked ? "החדר נעול" : "החדר פתוח" }),
+      );
+      const track = el(
+        "span",
+        {
+          className: `w-11 h-6 rounded-full p-0.5 inline-flex items-center justify-start transition-colors shrink-0 ${currentLocked ? "bg-amber-400" : "bg-slate-700"}`,
+          dataset: { switchTrack: "true" },
+        },
+        el("span", {
+          className: `inline-block w-5 h-5 rounded-full bg-white shadow transition-transform duration-200 ${currentLocked ? "rtl:-translate-x-5 ltr:translate-x-5" : "translate-x-0"}`,
+        }),
+      );
+      lockToggleBtn.replaceChildren(labelWrap, track);
+    }
+
+    if (lockStatusHint) {
+      lockStatusHint.hidden = !currentLocked;
+    }
+  };
+
+  if (showLockToggle) {
+    lockToggleBtn = el("button", {
+      id: ids.lockToggleBtn,
+      attrs: {
+        type: "button",
+        role: "switch",
+        "aria-checked": String(currentLocked),
+      },
+      on: {
+        click: () => {
+          options.onToggleLock?.();
+        },
+      },
+    });
+
+    lockStatusHint = el("p", {
+      className: "text-[11px] font-semibold text-amber-200/90 leading-relaxed",
+      text: "מצטרפים חדשים חסומים — שחקנים קיימים עדיין יכולים להתחבר מחדש.",
+      attrs: { hidden: !currentLocked },
+    });
+
+    syncLockToggleUi();
+  }
+
   const element = el(
     "div",
     { className: "w-full flex flex-col items-center text-center gap-4" },
@@ -325,12 +397,19 @@ export function createInvitePanel(options: InvitePanelOptions): InvitePanelHandl
     el("div", { className: "flex items-center justify-center" }, qrImg, qrPlaceholder),
     localOriginWarning,
     el("div", { className: "w-full flex items-center gap-2.5" }, copyLinkBtn, shareLinkBtn),
+    lockToggleBtn
+      ? el("div", { className: "w-full space-y-1.5" }, lockToggleBtn, lockStatusHint)
+      : null,
   );
 
-  const update = (roomCode: string, baseUrl: string): void => {
+  const update = (roomCode: string, baseUrl: string, isLocked?: boolean): void => {
     if (disposed) return;
     currentRoomCode = roomCode;
     currentBaseUrl = baseUrl;
+    if (isLocked !== undefined && currentLocked !== isLocked) {
+      currentLocked = isLocked;
+      syncLockToggleUi();
+    }
     if (codeText.textContent !== roomCode) {
       codeText.textContent = roomCode;
     }

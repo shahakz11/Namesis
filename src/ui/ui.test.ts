@@ -8385,3 +8385,385 @@ describe("Curated Emoji & Color-Ring Avatar Picker", () => {
     expect(localStorage.getItem(PLAYER_AVATAR_STORAGE_KEY)).toBeNull();
   });
 });
+
+describe("Host Moderation: Room Lock, Universal Kick, Rejoin Blocklist & Rematch Pruning", () => {
+  let root: HTMLElement;
+
+  beforeEach(() => {
+    localStorage.clear();
+    sessionStorage.clear();
+    root = document.createElement("div");
+    document.body.replaceChildren(root);
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    root.remove();
+  });
+
+  it("toggles room lock from lobby, mid-game invite modal, and header pill, blocking new joins while allowing REJOIN", () => {
+    const hostTransportMock = vi.mocked(createHostTransport);
+    hostTransportMock.mockClear();
+
+    const dispose = mountNamesisApp(root);
+    root.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
+
+    const hostCallbacks = hostTransportMock.mock.calls[0]![0];
+    const hostInstance = hostTransportMock.mock.results[0]!.value;
+
+    // Guest joins while room is unlocked
+    const join1 = hostCallbacks.onClientJoin("p_alice", "אליס", false);
+    expect(join1.accepted).toBe(true);
+
+    // Lock room from lobby invite panel
+    const lobbyLockBtn = root.querySelector<HTMLButtonElement>("#btn-lobby-room-lock")!;
+    expect(lobbyLockBtn).not.toBeNull();
+    expect(lobbyLockBtn.getAttribute("aria-checked")).toBe("false");
+    lobbyLockBtn.click();
+
+    expect(lobbyLockBtn.getAttribute("aria-checked")).toBe("true");
+    expect(
+      root.querySelector<HTMLButtonElement>("#btn-header-room-lock")?.getAttribute("aria-pressed"),
+    ).toBe("true");
+    // Broadcast carried isLocked === true
+    const lastBroadcastRoom = hostInstance.broadcast.mock.calls.at(-1)?.[0] as RoomState;
+    expect(lastBroadcastRoom.isLocked).toBe(true);
+
+    // New joiner is rejected with localized Hebrew message while locked
+    const rejectedNew = hostCallbacks.onClientJoin("p_bob", "בוב", false);
+    expect(rejectedNew.accepted).toBe(false);
+    expect(rejectedNew.reason).toContain("נעול");
+
+    // Existing player disconnects and reconnects with isRejoin === true -> still accepted!
+    hostCallbacks.onPeerDisconnected("p_alice");
+    const rejoinExisting = hostCallbacks.onClientJoin("p_alice", "אליס", true);
+    expect(rejoinExisting.accepted).toBe(true);
+
+    // Open mid-game invite modal and unlock from inside the modal
+    root.querySelector<HTMLButtonElement>("#btn-room-invite")!.click();
+    const modalLockBtn = root.querySelector<HTMLButtonElement>("#btn-modal-room-lock")!;
+    expect(modalLockBtn).not.toBeNull();
+    expect(modalLockBtn.getAttribute("aria-checked")).toBe("true");
+    modalLockBtn.click();
+
+    expect(modalLockBtn.getAttribute("aria-checked")).toBe("false");
+    expect(lobbyLockBtn.getAttribute("aria-checked")).toBe("false");
+
+    // Now new joiner is accepted
+    const acceptedNew = hostCallbacks.onClientJoin("p_bob", "בוב", false);
+    expect(acceptedNew.accepted).toBe(true);
+
+    dispose();
+  });
+
+  it("renders universal mid-round kick buttons on input screen with 2-tap confirm for connected players, preserves #inp-guess, and excludes disconnected players from pendingHumanCount", () => {
+    const onKickPlayer = vi.fn();
+    const onFinishRoundEarly = vi.fn();
+    const room = createRoomState("MOD01", { hostPlays: true, roundDurationSec: 30 });
+    room.phase = "input";
+    room.round = 1;
+    room.roundRemainingMs = 20_000;
+    room.players["host_MOD01"] = makePlayer({
+      id: "host_MOD01",
+      nickname: "תמר",
+      isHost: true,
+      connected: true,
+    });
+    room.players["p_idle"] = makePlayer({
+      id: "p_idle",
+      nickname: "דנה",
+      connected: true,
+    });
+    room.players["p_disc"] = makePlayer({
+      id: "p_disc",
+      nickname: "איתי",
+      connected: false,
+    });
+    room.submittedPlayerIds = ["host_MOD01"];
+
+    const view = createInputScreen(room, "host", "host_MOD01", {
+      onSubmitGuess: vi.fn(),
+      onFinishRoundEarly,
+      onKickPlayer,
+    });
+    root.replaceChildren(view.element);
+
+    // Host's own chip never has a kick button
+    const hostChip = root.querySelector('[data-player-chip-id="host_MOD01"]')!;
+    expect(hostChip.querySelector("button")).toBeNull();
+
+    // Disconnected player chip has immediate kick button
+    const discKickBtn = root.querySelector<HTMLButtonElement>(
+      '[data-player-chip-id="p_disc"] [data-kick-player-id="p_disc"]',
+    )!;
+    expect(discKickBtn).not.toBeNull();
+    expect(discKickBtn.className).toContain("min-h-[44px]");
+
+    // Connected player chip has kick button requiring lightweight 2-tap confirmation
+    const idleKickBtn = root.querySelector<HTMLButtonElement>(
+      '[data-player-chip-id="p_idle"] [data-kick-player-id="p_idle"]',
+    )!;
+    expect(idleKickBtn).not.toBeNull();
+    expect(idleKickBtn.className).toContain("min-h-[44px]");
+
+    // First tap enters confirm state without kicking yet
+    idleKickBtn.click();
+    expect(onKickPlayer).not.toHaveBeenCalled();
+
+    const confirmBtn = root.querySelector<HTMLButtonElement>(
+      '[data-confirm-kick-player-id="p_idle"]',
+    )!;
+    expect(confirmBtn).not.toBeNull();
+    expect(confirmBtn.textContent).toContain("אשר הסרה");
+
+    // Second tap executes kick
+    confirmBtn.click();
+    expect(onKickPlayer).toHaveBeenCalledTimes(1);
+    expect(onKickPlayer).toHaveBeenCalledWith("p_idle");
+
+    // Now simulate p_idle removed; only host (submitted) + p_disc (disconnected) remain.
+    // pendingHumanCount must exclude disconnected p_disc so early finish triggers directly without confirm bar!
+    delete room.players["p_idle"];
+    view.patchRoom(room);
+    view.updateTimer(20_000, 30_000);
+
+    const earlyBtn = root.querySelector<HTMLButtonElement>("#btn-finish-round-early")!;
+    expect(earlyBtn.disabled).toBe(false);
+    earlyBtn.click();
+    expect(onFinishRoundEarly).toHaveBeenCalledTimes(1);
+
+    // Also verify #inp-guess is never recreated when patching chips after a kick
+    const roomWithUnsubs = createRoomState("MOD02", { hostPlays: true, roundDurationSec: 30 });
+    roomWithUnsubs.phase = "input";
+    roomWithUnsubs.round = 1;
+    roomWithUnsubs.roundRemainingMs = 20_000;
+    roomWithUnsubs.players["host_MOD02"] = makePlayer({
+      id: "host_MOD02",
+      nickname: "תמר",
+      isHost: true,
+      connected: true,
+    });
+    roomWithUnsubs.players["p_other"] = makePlayer({
+      id: "p_other",
+      nickname: "נועה",
+      connected: true,
+    });
+    const view2 = createInputScreen(roomWithUnsubs, "host", "host_MOD02", {
+      onSubmitGuess: vi.fn(),
+      onFinishRoundEarly: vi.fn(),
+      onKickPlayer: vi.fn(),
+    });
+    root.replaceChildren(view2.element);
+    const inputBefore = root.querySelector<HTMLInputElement>("#inp-guess")!;
+    inputBefore.value = "אחיתופל";
+    root.querySelector<HTMLButtonElement>('[data-kick-player-id="p_other"]')!.click();
+    delete roomWithUnsubs.players["p_other"];
+    view2.patchRoom(roomWithUnsubs);
+    const inputAfter = root.querySelector<HTMLInputElement>("#inp-guess")!;
+    expect(inputAfter).toBe(inputBefore);
+    expect(inputAfter.value).toBe("אחיתופל");
+
+    view.dispose();
+    view2.dispose();
+  });
+
+  it("renders host-only kick buttons on results and podium screens (never on host) and patches in-place", () => {
+    const onKickResults = vi.fn();
+    const room = createRoomState("MOD03", { hostPlays: true, roundsCount: 3 });
+    room.phase = "results";
+    room.round = 1;
+    room.players["host_MOD03"] = makePlayer({
+      id: "host_MOD03",
+      nickname: "תמר",
+      isHost: true,
+      score: 100,
+    });
+    room.players["p_guest"] = makePlayer({
+      id: "p_guest",
+      nickname: "עומר",
+      score: 70,
+    });
+    room.roundResults[1] = [];
+
+    const resultsView = createResultsScreen(room, "host", "host_MOD03", new Map(), {
+      onNextRound: vi.fn(),
+      onPlayCue: vi.fn(),
+      onKickPlayer: onKickResults,
+    });
+    root.replaceChildren(resultsView.element);
+
+    // Host row has no kick button; guest row has 44px kick button
+    expect(
+      root.querySelector('[data-leaderboard-player-id="host_MOD03"] [data-kick-player-id]'),
+    ).toBeNull();
+    const resKickBtn = root.querySelector<HTMLButtonElement>(
+      '[data-leaderboard-player-id="p_guest"] [data-kick-player-id="p_guest"]',
+    )!;
+    expect(resKickBtn).not.toBeNull();
+    expect(resKickBtn.className).toContain("min-h-[44px]");
+    resKickBtn.click();
+    expect(onKickResults).toHaveBeenCalledWith("p_guest");
+
+    // Patching removes kicked player from leaderboard in-place
+    delete room.players["p_guest"];
+    resultsView.patch(room);
+    expect(root.querySelector('[data-leaderboard-player-id="p_guest"]')).toBeNull();
+    resultsView.dispose();
+
+    // Podium screen with 2 players (<= 3): host still sees standings card with kick button for guest, never host
+    const onKickPodium = vi.fn();
+    room.phase = "podium";
+    room.players["p_guest"] = makePlayer({
+      id: "p_guest",
+      nickname: "עומר",
+      score: 70,
+    });
+    const podiumView = createPodiumScreen(
+      room,
+      "host",
+      "host_MOD03",
+      "https://namesis.app/?room=MOD03",
+      {
+        onPlayAgain: vi.fn(),
+        onReturnHome: vi.fn(),
+        onNotify: vi.fn(),
+        onPlayCue: vi.fn(),
+        onKickPlayer: onKickPodium,
+      },
+    );
+    root.replaceChildren(podiumView.element);
+
+    expect(
+      root.querySelector('[data-podium-standing-player-id="host_MOD03"] [data-kick-player-id]'),
+    ).toBeNull();
+    const podKickBtn = root.querySelector<HTMLButtonElement>(
+      '[data-podium-standing-player-id="p_guest"] [data-kick-player-id="p_guest"]',
+    )!;
+    expect(podKickBtn).not.toBeNull();
+    expect(podKickBtn.className).toContain("min-h-[44px]");
+    podKickBtn.click();
+    expect(onKickPodium).toHaveBeenCalledWith("p_guest");
+
+    delete room.players["p_guest"];
+    podiumView.patch(room);
+    expect(root.querySelector('[data-podium-standing-player-id="p_guest"]')).toBeNull();
+  });
+
+  it("blocks a kicked player from immediately rejoining with a fresh player ID until TTL expires or host unlocks", () => {
+    const hostTransportMock = vi.mocked(createHostTransport);
+    hostTransportMock.mockClear();
+
+    const dispose = mountNamesisApp(root);
+    root.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
+
+    const hostCallbacks = hostTransportMock.mock.calls[0]![0];
+
+    expect(hostCallbacks.onClientJoin("p_troll_1", "יוסי", false).accepted).toBe(true);
+
+    // Host kicks "יוסי" from the lobby
+    const kickBtn = root.querySelector<HTMLButtonElement>(
+      '#player-list button[aria-label*="יוסי"]',
+    )!;
+    kickBtn.click();
+    expect(root.querySelector("#toast-banner")?.textContent).toContain("נחסם/ה מהצטרפות חוזרת");
+
+    // Kicked client clears session and tries to rejoin immediately with a brand-new player ID
+    const blockedRejoin = hostCallbacks.onClientJoin("p_troll_fresh_id", "יוסי", false);
+    expect(blockedRejoin.accepted).toBe(false);
+    expect(blockedRejoin.reason).toContain("הוסרת מהחדר");
+
+    // After short-lived blocklist TTL (5 minutes) expires, the entry automatically clears
+    vi.advanceTimersByTime(5 * 60 * 1000 + 1000);
+    const allowedAfterExpiry = hostCallbacks.onClientJoin("p_troll_after_ttl", "יוסי", false);
+    expect(allowedAfterExpiry.accepted).toBe(true);
+
+    dispose();
+  });
+
+  it("prunes disconnected non-host human players in restartSameRoom and finalizes input round when kicking last unsubmitted player", async () => {
+    const hostTransportMock = vi.mocked(createHostTransport);
+    hostTransportMock.mockClear();
+
+    const dispose = mountNamesisApp(root);
+    root.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
+
+    const hostCallbacks = hostTransportMock.mock.calls[0]![0];
+    const hostInstance = hostTransportMock.mock.results[0]!.value;
+
+    // Enable host-plays and join 2 guests
+    root.querySelector<HTMLButtonElement>("#btn-toggle-host-plays")!.click();
+    expect(hostCallbacks.onClientJoin("p_active", "נועה", false).accepted).toBe(true);
+    expect(hostCallbacks.onClientJoin("p_afk", "דנה", false).accepted).toBe(true);
+
+    // Start 3-round game (3 rounds -> set rounds to 3, start game)
+    root.querySelector<HTMLInputElement>('input[name="lobby-rounds"][value="3"]')!.click();
+    root.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
+
+    // Advance past 3s countdown into input phase
+    vi.advanceTimersByTime(3200);
+
+    // Host submits guess
+    const guessInput = root.querySelector<HTMLInputElement>("#inp-guess")!;
+    guessInput.value = "עתליה";
+    guessInput.dispatchEvent(new Event("input", { bubbles: true }));
+    guessInput
+      .closest("form")!
+      .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+
+    // p_active submits guess; p_afk stays connected and idle
+    hostCallbacks.onClientSubmit("p_active", 1, "אחיתופל");
+
+    // Host kicks connected idle p_afk via 2-tap confirm -> all remaining active players submitted -> finalizes round!
+    root.querySelector<HTMLButtonElement>('[data-kick-player-id="p_afk"]')!.click();
+    root.querySelector<HTMLButtonElement>('[data-confirm-kick-player-id="p_afk"]')!.click();
+
+    // Flush async finalizeRound
+    await vi.runAllTimersAsync();
+
+    // Room should now be on results screen
+    expect(root.querySelector("#leaderboard-card")).not.toBeNull();
+
+    // Advance through remaining rounds to reach podium (skip reveal if needed)
+    root.querySelector<HTMLButtonElement>("#btn-skip-reveal")?.click();
+    root.querySelector<HTMLButtonElement>("#btn-next-round")!.click();
+    vi.advanceTimersByTime(3200);
+    // Round 2: host and p_active submit
+    const r2Input = root.querySelector<HTMLInputElement>("#inp-guess")!;
+    r2Input.value = "דוד";
+    r2Input.dispatchEvent(new Event("input", { bubbles: true }));
+    r2Input
+      .closest("form")!
+      .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    hostCallbacks.onClientSubmit("p_active", 2, "תמר");
+    await vi.runAllTimersAsync();
+
+    root.querySelector<HTMLButtonElement>("#btn-skip-reveal")?.click();
+    root.querySelector<HTMLButtonElement>("#btn-next-round")!.click();
+    vi.advanceTimersByTime(3200);
+    // Round 3: host and p_active submit
+    const r3Input = root.querySelector<HTMLInputElement>("#inp-guess")!;
+    r3Input.value = "יעל";
+    r3Input.dispatchEvent(new Event("input", { bubbles: true }));
+    r3Input
+      .closest("form")!
+      .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    hostCallbacks.onClientSubmit("p_active", 3, "נועה");
+    await vi.runAllTimersAsync();
+
+    root.querySelector<HTMLButtonElement>("#btn-skip-reveal")?.click();
+    root.querySelector<HTMLButtonElement>("#btn-next-round")!.click();
+
+    // On podium: p_active disconnects before rematch, then host clicks Play Again (restartSameRoom)
+    hostCallbacks.onPeerDisconnected("p_active");
+    root.querySelector<HTMLButtonElement>("#btn-play-again")!.click();
+
+    // Disconnected p_active must be pruned from room.players, while host remains
+    const latestRoom = hostInstance.broadcast.mock.calls.at(-1)?.[0] as RoomState;
+    expect(latestRoom.phase).toBe("lobby");
+    expect(latestRoom.players["p_active"]).toBeUndefined();
+    expect(Object.values(latestRoom.players).some((p) => p.isHost)).toBe(true);
+
+    dispose();
+  });
+});

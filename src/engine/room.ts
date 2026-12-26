@@ -37,6 +37,7 @@ export function createRoomState(code: string, settings: Partial<GameSettings> = 
     roundRemainingMs: 0,
     roundTotalDurationMs: mergedSettings.roundDurationSec * 1000,
     isPaused: false,
+    isLocked: false,
     roundToken: 0,
     isFinalizingRound: false,
     players: {},

@@ -68,6 +68,7 @@ export interface InputView {
 }
 
 const GUESS_SEND_TIMEOUT_MS = 8_000;
+const KICK_CONFIRM_RESET_MS = 5_000;
 
 export function createInputScreen(
   initialRoom: RoomState,
@@ -93,8 +94,23 @@ export function createInputScreen(
   let submittedGuessText = initialSubmission?.rawName || "";
   let isEditingSubmitted = false;
   let currentPhase: RoomState["phase"] = initialRoom.phase;
+  let latestRoom: RoomState = initialRoom;
   let latestRemainingMs = Math.max(0, initialRoom.roundRemainingMs);
   let latestSubmittedCountHintText = "ממתינים לשאר השחקנים...";
+  let confirmingKickPlayerId: string | null = null;
+  let kickConfirmResetTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const clearKickConfirmResetTimer = (): void => {
+    if (kickConfirmResetTimer !== null) {
+      clearTimeout(kickConfirmResetTimer);
+      kickConfirmResetTimer = null;
+    }
+  };
+
+  const resetKickConfirm = (): void => {
+    confirmingKickPlayerId = null;
+    clearKickConfirmResetTimer();
+  };
 
   const clearSendTimeout = (): void => {
     if (sendTimeoutHandle !== null) {
@@ -934,68 +950,102 @@ export function createInputScreen(
     syncEarlyFinishAvailability();
   };
 
-  const patchRoom = (room: RoomState): void => {
-    currentPhase = room.phase;
-    if (room.phase === "finalizing" || room.roundRemainingMs <= 0) {
-      latestRemainingMs = 0;
-    } else if (room.isPaused || latestRemainingMs === 0) {
-      latestRemainingMs = room.roundRemainingMs;
-    }
-
+  const renderPlayerChips = (room: RoomState, focusConfirmForId?: string): void => {
     const activePlayers: Player[] = Object.values(room.players).filter((p) => !p.joinedMidRound);
     const submittedSet = new Set(room.submittedPlayerIds);
 
-    // If local player's submission came back via SYNC_ROOM (e.g., after reconnect), lock cleanly —
-    // never tear down `#inp-guess` if the player is actively editing a submitted guess!
-    const currentSubmission = localPlayerId
-      ? getOwnRecordValue(room.submissions[room.round], localPlayerId)
-      : undefined;
-    if (
-      localPlayerId &&
-      !hasSubmittedLocally &&
-      !isEditingSubmitted &&
-      (submittedSet.has(localPlayerId) || Boolean(currentSubmission))
-    ) {
-      hasSubmittedLocally = true;
-      submittedGuessText = currentSubmission?.rawName || submittedGuessText || "נשלח";
-      renderLockedSubmissionCard(submittedGuessText);
-    }
-
-    const submittedCount = activePlayers.filter((p) => submittedSet.has(p.id)).length;
-    submittedCounter.textContent = `הוגשו ${submittedCount} מתוך ${activePlayers.length}`;
-
-    latestSubmittedCountHintText = `${submittedCount} מתוך ${activePlayers.length} שחקנים כבר הגישו`;
-    if (submittedCountHint) {
-      submittedCountHint.textContent = latestSubmittedCountHintText;
+    if (confirmingKickPlayerId !== null) {
+      const target = activePlayers.find((p) => p.id === confirmingKickPlayerId);
+      const targetDisconnected = Boolean(target && !target.connected && !target.isBot);
+      if (!target || target.isHost || targetDisconnected) {
+        resetKickConfirm();
+      }
     }
 
     const frag = document.createDocumentFragment();
     for (const player of activePlayers) {
       const done = submittedSet.has(player.id);
       const disconnected = !player.connected && !player.isBot;
+      const isConfirmingKick =
+        isHost && !player.isHost && !disconnected && confirmingKickPlayerId === player.id;
 
-      const chipTone = done
-        ? "border-emerald-400/45 bg-emerald-500/15 text-emerald-100"
-        : disconnected
-          ? "border-rose-400/40 bg-rose-500/10 text-rose-200"
-          : "border-slate-700/80 bg-slate-900/70 text-slate-200";
+      const chipTone = isConfirmingKick
+        ? "border-rose-400/70 bg-rose-500/15 text-rose-100"
+        : done
+          ? "border-emerald-400/45 bg-emerald-500/15 text-emerald-100"
+          : disconnected
+            ? "border-rose-400/40 bg-rose-500/10 text-rose-200"
+            : "border-slate-700/80 bg-slate-900/70 text-slate-200";
 
       const kickMidRoundBtn =
-        isHost && disconnected && !player.isHost
-          ? el(
-              "button",
-              {
-                className:
-                  "min-h-[44px] min-w-[44px] -my-2 -me-2 rounded-xl hover:bg-rose-500/25 text-rose-200 inline-flex items-center justify-center transition",
-                attrs: {
-                  type: "button",
-                  "aria-label": `הסרת שחקן מנותק ${player.nickname}`,
-                  title: "הסרת שחקן מנותק",
+        isHost && !player.isHost
+          ? disconnected
+            ? el(
+                "button",
+                {
+                  className:
+                    "min-h-[44px] min-w-[44px] -my-2 -me-2 rounded-xl hover:bg-rose-500/25 text-rose-200 inline-flex items-center justify-center transition",
+                  attrs: {
+                    type: "button",
+                    "aria-label": `הסרת שחקן מנותק ${player.nickname}`,
+                    title: "הסרת שחקן מנותק",
+                  },
+                  dataset: { kickPlayerId: player.id },
+                  on: {
+                    click: () => {
+                      resetKickConfirm();
+                      callbacks.onKickPlayer(player.id);
+                    },
+                  },
                 },
-                on: { click: () => callbacks.onKickPlayer(player.id) },
-              },
-              icon(X, "w-4 h-4"),
-            )
+                icon(X, "w-4 h-4"),
+              )
+            : isConfirmingKick
+              ? el(
+                  "button",
+                  {
+                    className:
+                      "min-h-[44px] px-3 -my-2 -me-1 rounded-xl bg-rose-600 hover:bg-rose-500 border border-rose-400/60 text-white text-xs font-black inline-flex items-center justify-center whitespace-nowrap transition",
+                    attrs: {
+                      type: "button",
+                      "aria-label": `אישור הסרת ${player.nickname}`,
+                    },
+                    dataset: { confirmKickPlayerId: player.id },
+                    on: {
+                      click: () => {
+                        resetKickConfirm();
+                        callbacks.onKickPlayer(player.id);
+                      },
+                    },
+                  },
+                  "אשר הסרה",
+                )
+              : el(
+                  "button",
+                  {
+                    className:
+                      "min-h-[44px] min-w-[44px] -my-2 -me-2 rounded-xl text-slate-300 hover:text-rose-200 hover:bg-rose-500/25 inline-flex items-center justify-center transition",
+                    attrs: {
+                      type: "button",
+                      "aria-label": `הסרת שחקן ${player.nickname}`,
+                      title: "הסרת שחקן",
+                    },
+                    dataset: { kickPlayerId: player.id },
+                    on: {
+                      click: () => {
+                        confirmingKickPlayerId = player.id;
+                        clearKickConfirmResetTimer();
+                        kickConfirmResetTimer = setTimeout(() => {
+                          confirmingKickPlayerId = null;
+                          kickConfirmResetTimer = null;
+                          renderPlayerChips(latestRoom);
+                        }, KICK_CONFIRM_RESET_MS);
+                        renderPlayerChips(latestRoom, player.id);
+                      },
+                    },
+                  },
+                  icon(X, "w-4 h-4"),
+                )
           : null;
 
       frag.appendChild(
@@ -1003,6 +1053,7 @@ export function createInputScreen(
           "div",
           {
             className: `inline-flex items-center gap-2 px-3 py-1.5 rounded-2xl border text-sm font-bold ${chipTone}`,
+            dataset: { playerChipId: player.id },
           },
           createPlayerAvatarBadge(player, { size: "xs" }),
           done
@@ -1038,11 +1089,58 @@ export function createInputScreen(
     }
     chipsGrid.replaceChildren(frag);
 
+    if (focusConfirmForId) {
+      chipsGrid
+        .querySelector<HTMLButtonElement>(`[data-confirm-kick-player-id="${focusConfirmForId}"]`)
+        ?.focus();
+    }
+  };
+
+  const patchRoom = (room: RoomState): void => {
+    latestRoom = room;
+    currentPhase = room.phase;
+    if (room.phase === "finalizing" || room.roundRemainingMs <= 0) {
+      latestRemainingMs = 0;
+    } else if (room.isPaused || latestRemainingMs === 0) {
+      latestRemainingMs = room.roundRemainingMs;
+    }
+
+    const activePlayers: Player[] = Object.values(room.players).filter((p) => !p.joinedMidRound);
+    const submittedSet = new Set(room.submittedPlayerIds);
+
+    // If local player's submission came back via SYNC_ROOM (e.g., after reconnect), lock cleanly —
+    // never tear down `#inp-guess` if the player is actively editing a submitted guess!
+    const currentSubmission = localPlayerId
+      ? getOwnRecordValue(room.submissions[room.round], localPlayerId)
+      : undefined;
+    if (
+      localPlayerId &&
+      !hasSubmittedLocally &&
+      !isEditingSubmitted &&
+      (submittedSet.has(localPlayerId) || Boolean(currentSubmission))
+    ) {
+      hasSubmittedLocally = true;
+      submittedGuessText = currentSubmission?.rawName || submittedGuessText || "נשלח";
+      renderLockedSubmissionCard(submittedGuessText);
+    }
+
+    const submittedCount = activePlayers.filter((p) => submittedSet.has(p.id)).length;
+    submittedCounter.textContent = `הוגשו ${submittedCount} מתוך ${activePlayers.length}`;
+
+    latestSubmittedCountHintText = `${submittedCount} מתוך ${activePlayers.length} שחקנים כבר הגישו`;
+    if (submittedCountHint) {
+      submittedCountHint.textContent = latestSubmittedCountHintText;
+    }
+
+    renderPlayerChips(room);
+
     const isFinalizing = room.phase === "finalizing" || room.isFinalizingRound;
     const isPaused = Boolean(room.isPaused) && !isFinalizing;
     isRoomFinalizing = isFinalizing;
     isRoomPaused = isPaused;
-    pendingHumanCount = activePlayers.filter((p) => !p.isBot && !submittedSet.has(p.id)).length;
+    pendingHumanCount = activePlayers.filter(
+      (p) => !p.isBot && p.connected && !submittedSet.has(p.id),
+    ).length;
     pendingBotCount = activePlayers.filter((p) => p.isBot && !submittedSet.has(p.id)).length;
 
     if (isConfirmingEarlyFinish && (pendingHumanCount === 0 || isFinalizing)) {
@@ -1116,6 +1214,7 @@ export function createInputScreen(
     },
     dispose: () => {
       clearConfirmResetTimeout();
+      clearKickConfirmResetTimer();
       clearSendTimeout();
       pendingSubmitToken += 1;
     },
