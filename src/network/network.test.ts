@@ -2384,6 +2384,12 @@ describe("network module", () => {
             ...(clientToken ? { clientToken } : {}),
             payload: step.payload,
           });
+          if (tc.expectType === "ERROR") {
+            // Relay rejects reserved host_/bot_ playerIds at ingress via isValidClientMessage
+            expect(sent).toMatchObject({ ok: false, error: "INVALID_PAYLOAD" });
+            expect(JSON.stringify(sent)).not.toContain(secretHostGuess);
+            continue;
+          }
           if (!clientToken) {
             clientToken = sent["clientToken"] as string;
           }
@@ -2409,9 +2415,7 @@ describe("network module", () => {
             (polled["messages"] as Array<{ seq: number; payload: HostToClientMessage }>) ?? [];
           expect(msgs.length).toBeGreaterThanOrEqual(1);
           lastSeq = msgs[msgs.length - 1]!.seq;
-          if (step.expectKind === "ERROR") {
-            expect(msgs[0]!.payload).toMatchObject({ type: "ERROR", code: "INVALID_MESSAGE" });
-          } else if (step.expectKind === "UNAUTHORIZED") {
+          if (step.expectKind === "UNAUTHORIZED") {
             expect(msgs[0]!.payload).toMatchObject({ type: "ERROR", code: "UNAUTHORIZED" });
           } else {
             expect(msgs[0]!.payload).toMatchObject({
