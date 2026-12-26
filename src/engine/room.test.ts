@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Player } from "@/types";
-import { isValidRoomCode } from "@/types";
+import { isValidRoomCode, isValidRoomState } from "@/types";
 import {
   areAllActiveSubmitted,
   createRoomState,
@@ -42,6 +42,37 @@ describe("room", () => {
     expect(room.settings.hostPlays).toBe(true);
     expect(room.settings.roundDurationSec).toBe(30);
     expect(room.settings.constraintMode).toBe("classic");
+    expect(room.isPaused).toBe(false);
+    expect(room.roundTotalDurationMs).toBe(30_000);
+    expect(isValidRoomState(room)).toBe(true);
+  });
+
+  it("validates isPaused and roundTotalDurationMs in isValidRoomState", () => {
+    const valid = createRoomState("K7P2M", { roundDurationSec: 45 });
+    expect(valid.roundTotalDurationMs).toBe(45_000);
+    expect(isValidRoomState(valid)).toBe(true);
+
+    expect(isValidRoomState({ ...valid, isPaused: "yes" })).toBe(false);
+    expect(isValidRoomState({ ...valid, isPaused: undefined })).toBe(false);
+    expect(isValidRoomState({ ...valid, roundTotalDurationMs: -1 })).toBe(false);
+    expect(isValidRoomState({ ...valid, roundTotalDurationMs: Number.NaN })).toBe(false);
+    expect(isValidRoomState({ ...valid, roundTotalDurationMs: undefined })).toBe(false);
+  });
+
+  it("preserves isPaused, roundRemainingMs, and roundTotalDurationMs in sanitizeRoomForPeer", () => {
+    const room = createRoomState("K7P2M", { roundDurationSec: 30 });
+    room.phase = "input";
+    room.isPaused = true;
+    room.roundRemainingMs = 17_450;
+    room.roundTotalDurationMs = 45_000;
+    room.roundEndsAt = null;
+
+    const sanitized = sanitizeRoomForPeer(room, "p_rejoin");
+    expect(sanitized.isPaused).toBe(true);
+    expect(sanitized.roundRemainingMs).toBe(17_450);
+    expect(sanitized.roundTotalDurationMs).toBe(45_000);
+    expect(sanitized.roundEndsAt).toBeNull();
+    expect(isValidRoomState(sanitized)).toBe(true);
   });
 
   describe("sanitizeRoomForPeer (anti-cheat secret guess stripping)", () => {
