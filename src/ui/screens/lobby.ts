@@ -35,7 +35,7 @@ import {
 import { type AvatarPickerView, createAvatarPicker } from "../components/avatarPicker";
 import { createInvitePanel } from "../components/invitePanel";
 import { createRadioPillGroup, type RadioPillGroupView } from "../components/radioPillGroup";
-import { el, icon } from "../dom";
+import { el, icon, replaceChildrenPreservingFocus } from "../dom";
 
 export interface LobbyCallbacks {
   onUpdateSettings: (patch: Partial<GameSettings>) => void;
@@ -230,6 +230,7 @@ export function createLobbyScreen(
   const playerCountHeading = el("h2", {
     className: "text-lg font-black text-white",
     text: `שחקנים בחדר (${Object.keys(initialRoom.players).length})`,
+    attrs: { tabindex: "-1" },
   });
 
   const playerList = el("ul", {
@@ -269,6 +270,7 @@ export function createLobbyScreen(
               type: "button",
               "aria-label": `הסרת בוט ${bot.nickname}`,
             },
+            dataset: { kickBtn: "true" },
             on: { click: () => callbacks.onKickPlayer(bot.id) },
           },
           icon(X, "w-3.5 h-3.5"),
@@ -290,14 +292,12 @@ export function createLobbyScreen(
           ),
         );
       }
-      playerList.replaceChildren(fragment);
+      replaceChildrenPreservingFocus(playerList, fragment, {
+        itemSelector: 'button[data-kick-btn="true"]',
+        fallbacks: [addOneBotBtn, hostNickInput, startBtn],
+      });
       return;
     }
-
-    const activeEl = document.activeElement as HTMLElement | null;
-    const focusedInsidePicker = Boolean(
-      lobbyAvatarPicker && activeEl && lobbyAvatarPicker.element.contains(activeEl),
-    );
 
     playerCountHeading.textContent = `שחקנים בחדר (${players.length})`;
 
@@ -415,6 +415,7 @@ export function createLobbyScreen(
                     type: "button",
                     "aria-label": `הסרת שחקן ${player.nickname}`,
                   },
+                  dataset: { kickBtn: "true" },
                   on: { click: () => callbacks.onKickPlayer(player.id) },
                 },
                 icon(X, "w-4 h-4"),
@@ -511,11 +512,10 @@ export function createLobbyScreen(
       }
     }
 
-    playerList.replaceChildren(fragment);
-
-    if (focusedInsidePicker && activeEl && playerList.contains(activeEl)) {
-      activeEl.focus();
-    }
+    replaceChildrenPreservingFocus(playerList, fragment, {
+      itemSelector: 'button[data-kick-btn="true"]',
+      fallbacks: [addOneBotBtn, hostPlaysSwitch, playerCountHeading],
+    });
   };
 
   // Host Controls: Host-Also-Plays Toggle + Bot buttons

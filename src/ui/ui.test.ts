@@ -45,7 +45,9 @@ import {
   openExitConfirmModal,
   openHowToPlayModal,
   openRoomInviteModal,
+  replaceChildrenPreservingFocus,
   setFieldError,
+  transferFocusIfContained,
 } from "./index";
 
 // Mock qrcode & canvas-confetti for fast hermetic jsdom tests
@@ -5907,14 +5909,21 @@ describe("Auto-Flush Bots & Inline Two-Tap Early Finish Confirmation", () => {
     expect(earlyBtn.hidden).toBe(false);
     expect(confirmBar.hidden).toBe(true);
 
-    // Re-open confirmation and verify 5-second auto-reset
+    // Re-open confirmation and verify it does NOT auto-dismiss after >5 seconds (WCAG 2.2 SC 2.2.1)
+    earlyBtn.focus();
     earlyBtn.click();
     expect(confirmBar.hidden).toBe(false);
-    vi.advanceTimersByTime(4999);
+    expect(document.activeElement).toBe(cancelBtn);
+    vi.advanceTimersByTime(10000);
     expect(confirmBar.hidden).toBe(false);
-    vi.advanceTimersByTime(1);
+    expect(earlyBtn.hidden).toBe(true);
+    expect(onFinishRoundEarly).not.toHaveBeenCalled();
+
+    // Pressing Escape inside the confirmation bar dismisses it and returns focus to #btn-finish-round-early
+    confirmBar.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     expect(confirmBar.hidden).toBe(true);
     expect(earlyBtn.hidden).toBe(false);
+    expect(document.activeElement).toBe(earlyBtn);
     expect(onFinishRoundEarly).not.toHaveBeenCalled();
 
     // Open confirmation, then one human submits -> live count updates to 1
@@ -8383,5 +8392,481 @@ describe("Curated Emoji & Color-Ring Avatar Picker", () => {
     const podiumBadges = root.querySelectorAll('[data-avatar-badge="true"]');
     expect(podiumBadges.length).toBe(4);
     expect(localStorage.getItem(PLAYER_AVATAR_STORAGE_KEY)).toBeNull();
+  });
+});
+
+describe("Accessibility: Dynamic Focus Restoration & No Early-Finish Timeout", () => {
+  let root: HTMLElement;
+
+  beforeEach(() => {
+    window.history.replaceState({}, "", "/");
+    localStorage.clear();
+    sessionStorage.clear();
+    root = document.createElement("div");
+    document.body.appendChild(root);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    root.remove();
+    window.history.replaceState({}, "", "/");
+    localStorage.clear();
+    sessionStorage.clear();
+  });
+
+  it("shared focus helpers transfer focus only when contained and preserve list button index across replaceChildren", () => {
+    const outsideBtn = document.createElement("button");
+    outsideBtn.textContent = "Outside";
+    const container = document.createElement("div");
+    const insideBtn = document.createElement("button");
+    insideBtn.textContent = "Inside";
+    const disabledFallback = document.createElement("button");
+    disabledFallback.disabled = true;
+    const validFallback = document.createElement("button");
+    validFallback.textContent = "Fallback";
+
+    container.appendChild(insideBtn);
+    root.append(outsideBtn, container, disabledFallback, validFallback);
+
+    // Does NOT steal focus when focused outside container
+    outsideBtn.focus();
+    expect(transferFocusIfContained(container, disabledFallback, validFallback)).toBeNull();
+    expect(document.activeElement).toBe(outsideBtn);
+
+    // Transfers focus to first focusable fallback when focused inside container
+    insideBtn.focus();
+    expect(transferFocusIfContained(container, disabledFallback, validFallback)).toBe(
+      validFallback,
+    );
+    expect(document.activeElement).toBe(validFallback);
+
+    // replaceChildrenPreservingFocus preserves index and skips focus move when outside
+    const list = document.createElement("ul");
+    const makeListNodes = (ids: string[]) =>
+      ids.map((id) => {
+        const li = document.createElement("li");
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.dataset.itemBtn = "true";
+        btn.dataset.id = id;
+        li.appendChild(btn);
+        return li;
+      });
+    list.replaceChildren(...makeListNodes(["a", "b", "c"]));
+    root.appendChild(list);
+
+    // Focused outside -> remote rebuild must not steal focus
+    outsideBtn.focus();
+    replaceChildrenPreservingFocus(list, makeListNodes(["a", "c"]), {
+      itemSelector: 'button[data-item-btn="true"]',
+      fallbacks: [validFallback],
+    });
+    expect(document.activeElement).toBe(outsideBtn);
+
+    // Focused on index 1 ("c") -> remove "c", focus moves to previous surviving item ("a")
+    list.querySelectorAll<HTMLButtonElement>('button[data-item-btn="true"]')[1]!.focus();
+    replaceChildrenPreservingFocus(list, makeListNodes(["a"]), {
+      itemSelector: 'button[data-item-btn="true"]',
+      fallbacks: [validFallback],
+    });
+    expect((document.activeElement as HTMLElement)?.dataset.id).toBe("a");
+
+    // Remove last item -> focus moves to fallback
+    replaceChildrenPreservingFocus(list, makeListNodes([]), {
+      itemSelector: 'button[data-item-btn="true"]',
+      fallbacks: [disabledFallback, validFallback],
+    });
+    expect(document.activeElement).toBe(validFallback);
+  });
+
+  it("early-finish confirmation moves focus on open/cancel/Escape, never auto-dismisses, and restores focus on remote completion only when focused inside", () => {
+    vi.useFakeTimers();
+    const room = createRoomState("FOCE1", { hostPlays: true, roundDurationSec: 30 });
+    room.phase = "input";
+    room.roundRemainingMs = 24000;
+    room.players["host"] = makePlayer({ id: "host", nickname: "מארח", isHost: true });
+    room.players["h1"] = makePlayer({ id: "h1", nickname: "נועה" });
+    room.players["h2"] = makePlayer({ id: "h2", nickname: "דניאל" });
+    room.submittedPlayerIds = ["host"];
+
+    const inputView = createInputScreen(room, "host", "host", {
+      onSubmitGuess: vi.fn(),
+      onFinishRoundEarly: vi.fn(),
+      onKickPlayer: vi.fn(),
+    });
+    root.appendChild(inputView.element);
+    inputView.updateTimer(24000, 30000);
+
+    const earlyBtn = root.querySelector<HTMLButtonElement>("#btn-finish-round-early")!;
+    const confirmBar = root.querySelector<HTMLElement>("#early-finish-confirm-bar")!;
+    const cancelBtn = root.querySelector<HTMLButtonElement>("#btn-cancel-finish-round-early")!;
+    const pauseBtn = root.querySelector<HTMLButtonElement>("#btn-toggle-pause")!;
+
+    // Activating #btn-finish-round-early moves focus into #early-finish-confirm-bar (#btn-cancel-finish-round-early)
+    earlyBtn.focus();
+    earlyBtn.click();
+    expect(confirmBar.hidden).toBe(false);
+    expect(document.activeElement).toBe(cancelBtn);
+
+    // Waiting > 5 seconds does NOT auto-dismiss
+    vi.advanceTimersByTime(15000);
+    expect(confirmBar.hidden).toBe(false);
+    expect(document.activeElement).toBe(cancelBtn);
+
+    // Activating Cancel returns focus to #btn-finish-round-early
+    cancelBtn.click();
+    expect(confirmBar.hidden).toBe(true);
+    expect(document.activeElement).toBe(earlyBtn);
+
+    // Re-open and press Escape -> returns focus to #btn-finish-round-early
+    earlyBtn.click();
+    expect(document.activeElement).toBe(cancelBtn);
+    cancelBtn.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(confirmBar.hidden).toBe(true);
+    expect(document.activeElement).toBe(earlyBtn);
+
+    // Re-open, move focus OUTSIDE confirm bar, then remote players finish -> must NOT steal focus
+    earlyBtn.click();
+    pauseBtn.focus();
+    room.submittedPlayerIds = ["host", "h1", "h2"];
+    inputView.patchRoom(room);
+    expect(confirmBar.hidden).toBe(true);
+    expect(document.activeElement).toBe(pauseBtn);
+
+    // Re-open with pending humans, keep focus inside bar, then phase=finalizing -> moves focus to progress heading (not body)
+    room.submittedPlayerIds = ["host"];
+    inputView.patchRoom(room);
+    earlyBtn.focus();
+    earlyBtn.click();
+    expect(document.activeElement).toBe(cancelBtn);
+    room.phase = "finalizing";
+    inputView.patchRoom(room);
+    expect(confirmBar.hidden).toBe(true);
+    expect(document.activeElement).not.toBe(document.body);
+    expect((document.activeElement as HTMLElement)?.tagName).toBe("H2");
+
+    inputView.dispose();
+  });
+
+  it("renderLockedSubmissionCard moves focus to #btn-edit-guess when enabled, to h2[tabindex=-1] when disabled, and never steals focus on remote sync", () => {
+    // 1. Enabled edit button case
+    const room = createRoomState("FOCS1", { hostPlays: true, roundDurationSec: 30 });
+    room.phase = "input";
+    room.roundRemainingMs = 25000;
+    room.players["p1"] = makePlayer({ id: "p1", nickname: "יעל", isHost: true });
+    room.players["p2"] = makePlayer({ id: "p2", nickname: "תומר" });
+
+    const view1 = createInputScreen(room, "host", "p1", {
+      onSubmitGuess: () => true,
+      onFinishRoundEarly: vi.fn(),
+      onKickPlayer: vi.fn(),
+    });
+    root.appendChild(view1.element);
+
+    const guessInput = root.querySelector<HTMLInputElement>("#inp-guess")!;
+    guessInput.focus();
+    guessInput.value = "עתליה";
+    guessInput.closest("form")!.dispatchEvent(new Event("submit", { cancelable: true }));
+
+    const editBtn = root.querySelector<HTMLButtonElement>("#btn-edit-guess")!;
+    expect(editBtn).not.toBeNull();
+    expect(editBtn.disabled).toBe(false);
+    expect(document.activeElement).toBe(editBtn);
+    view1.dispose();
+
+    // 2. Disabled edit button case (e.g. async delivery resolves after timer reaches 0)
+    root.replaceChildren();
+    let resolveSubmit!: (ok: boolean) => void;
+    const room2 = createRoomState("FOCS2", { hostPlays: true, roundDurationSec: 30 });
+    room2.phase = "input";
+    room2.roundRemainingMs = 20000;
+    room2.players["p1"] = makePlayer({ id: "p1", nickname: "יעל", isHost: true });
+    room2.players["p2"] = makePlayer({ id: "p2", nickname: "תומר" });
+
+    const view2 = createInputScreen(room2, "host", "p1", {
+      onSubmitGuess: () =>
+        new Promise<boolean>((resolve) => {
+          resolveSubmit = resolve;
+        }),
+      onFinishRoundEarly: vi.fn(),
+      onKickPlayer: vi.fn(),
+    });
+    root.appendChild(view2.element);
+
+    const guessInput2 = root.querySelector<HTMLInputElement>("#inp-guess")!;
+    guessInput2.focus();
+    guessInput2.value = "עתליה";
+    guessInput2.closest("form")!.dispatchEvent(new Event("submit", { cancelable: true }));
+
+    // Simulate timer hitting 0 before async ack arrives
+    view2.updateTimer(0, 30000);
+    resolveSubmit(true);
+
+    return Promise.resolve().then(() => {
+      const editBtn2 = root.querySelector<HTMLButtonElement>("#btn-edit-guess")!;
+      const lockedHeading = root.querySelector<HTMLHeadingElement>("#guess-card-slot h2")!;
+      expect(editBtn2.disabled).toBe(true);
+      expect(lockedHeading.getAttribute("tabindex")).toBe("-1");
+      expect(document.activeElement).toBe(lockedHeading);
+      view2.dispose();
+
+      // 3. Remote SYNC_ROOM locking guessCardSlot when user is focused outside does NOT steal focus
+      root.replaceChildren();
+      const room3 = createRoomState("FOCS3", { hostPlays: true, roundDurationSec: 30 });
+      room3.phase = "input";
+      room3.roundRemainingMs = 20000;
+      room3.players["p1"] = makePlayer({ id: "p1", nickname: "יעל", isHost: true });
+      room3.players["p2"] = makePlayer({ id: "p2", nickname: "תומר" });
+
+      const view3 = createInputScreen(room3, "host", "p1", {
+        onSubmitGuess: vi.fn(),
+        onFinishRoundEarly: vi.fn(),
+        onKickPlayer: vi.fn(),
+      });
+      root.appendChild(view3.element);
+
+      const pauseBtn = root.querySelector<HTMLButtonElement>("#btn-toggle-pause")!;
+      pauseBtn.focus();
+      room3.submittedPlayerIds = ["p1"];
+      view3.patchRoom(room3);
+      expect(root.querySelector("#btn-edit-guess")).not.toBeNull();
+      expect(document.activeElement).toBe(pauseBtn);
+      view3.dispose();
+    });
+  });
+
+  it("dismissing home resume banners transfers focus to remaining banner or primary start button instead of document.body", () => {
+    const homeView = createHomeScreen(
+      {
+        initialRoomCode: "",
+        initialNickname: "",
+        isDeepLinked: false,
+        isJoining: false,
+        errorMessage: "",
+        resumeHostSession: {
+          roomCode: "HOST1",
+          phase: "lobby",
+          round: 1,
+          roundsCount: 5,
+          playerCount: 3,
+        },
+        resumeSession: {
+          roomCode: "PLAY1",
+          nickname: "נועה",
+        },
+      },
+      {
+        onSoloQuickPlay: vi.fn(),
+        onCreateHostRoom: vi.fn(),
+        onJoinRoom: vi.fn(),
+        onClearDeepLink: vi.fn(),
+      },
+    );
+    root.appendChild(homeView.element);
+
+    const dismissHostBtn = root.querySelector<HTMLButtonElement>("#btn-dismiss-resume-host")!;
+    const resumeSessionBtn = root.querySelector<HTMLButtonElement>("#btn-resume-session")!;
+    const dismissSessionBtn = root.querySelector<HTMLButtonElement>("#btn-dismiss-resume")!;
+    const soloBtn = root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")!;
+
+    // Dismissing host banner while focused moves focus to the remaining player resume banner action
+    dismissHostBtn.focus();
+    dismissHostBtn.click();
+    expect(root.querySelector("#resume-host-session-banner")).toBeNull();
+    expect(document.activeElement).toBe(resumeSessionBtn);
+
+    // Dismissing the remaining banner moves focus to the primary start button in the cards grid
+    dismissSessionBtn.focus();
+    dismissSessionBtn.click();
+    expect(root.querySelector("#resume-session-banner")).toBeNull();
+    expect(document.activeElement).toBe(soloBtn);
+
+    // Dismissing when focus is outside the banner must NOT steal focus
+    root.replaceChildren();
+    const homeView2 = createHomeScreen(
+      {
+        initialRoomCode: "",
+        initialNickname: "",
+        isDeepLinked: false,
+        isJoining: false,
+        errorMessage: "",
+        resumeSession: {
+          roomCode: "PLAY2",
+          nickname: "דני",
+        },
+      },
+      {
+        onSoloQuickPlay: vi.fn(),
+        onCreateHostRoom: vi.fn(),
+        onJoinRoom: vi.fn(),
+        onClearDeepLink: vi.fn(),
+      },
+    );
+    root.appendChild(homeView2.element);
+    const nickInput = root.querySelector<HTMLInputElement>("#inp-nick")!;
+    nickInput.focus();
+    root.querySelector<HTMLButtonElement>("#btn-dismiss-resume")!.click();
+    expect(document.activeElement).toBe(nickInput);
+  });
+
+  it("kicking bots/players in solo lobby, party lobby, and mid-round chips preserves focus by index or falls back without stealing focus on remote updates", () => {
+    // 1. Solo lobby bot removal
+    const soloRoom = createRoomState("SOLF1", { hostPlays: true, roundDurationSec: 30 });
+    soloRoom.players["host"] = makePlayer({ id: "host", nickname: "אתה", isHost: true });
+    soloRoom.players["b1"] = makePlayer({ id: "b1", nickname: "בוט 1", isBot: true });
+    soloRoom.players["b2"] = makePlayer({ id: "b2", nickname: "בוט 2", isBot: true });
+    soloRoom.players["b3"] = makePlayer({ id: "b3", nickname: "בוט 3", isBot: true });
+
+    const soloView = createLobbyScreen(
+      soloRoom,
+      "host",
+      "host",
+      "offline",
+      "https://namesis.app/",
+      "אתה",
+      {
+        onUpdateSettings: vi.fn(),
+        onToggleHostPlays: vi.fn(),
+        onHostNicknameChange: vi.fn(),
+        onAddBot: vi.fn(),
+        onKickPlayer: (id) => {
+          delete soloRoom.players[id];
+          soloView.patch(soloRoom, "offline");
+        },
+        onStartGame: vi.fn(),
+        onNotify: vi.fn(),
+      },
+      { soloMode: true },
+    );
+    root.appendChild(soloView.element);
+
+    // Focus 2nd bot remove button (index 1) and remove -> focus moves to surviving index 1 (bot 3)
+    const soloBtns1 = root.querySelectorAll<HTMLButtonElement>(
+      '#player-list button[data-kick-btn="true"]',
+    );
+    expect(soloBtns1.length).toBe(3);
+    soloBtns1[1]!.focus();
+    soloBtns1[1]!.click();
+    const soloBtns2 = root.querySelectorAll<HTMLButtonElement>(
+      '#player-list button[data-kick-btn="true"]',
+    );
+    expect(soloBtns2.length).toBe(2);
+    expect(document.activeElement).toBe(soloBtns2[1]);
+
+    // Remove last bot (index 1) -> focus moves to previous surviving button (index 0)
+    soloBtns2[1]!.click();
+    const soloBtns3 = root.querySelectorAll<HTMLButtonElement>(
+      '#player-list button[data-kick-btn="true"]',
+    );
+    expect(soloBtns3.length).toBe(1);
+    expect(document.activeElement).toBe(soloBtns3[0]);
+
+    // Remove final remaining bot -> focus moves to #btn-add-bot
+    soloBtns3[0]!.click();
+    expect(document.activeElement).toBe(root.querySelector("#btn-add-bot"));
+    soloView.dispose();
+
+    // 2. Party lobby player kick + remote update non-stealing
+    root.replaceChildren();
+    const partyRoom = createRoomState("PRTF1", { hostPlays: true, roundDurationSec: 30 });
+    partyRoom.players["host"] = makePlayer({ id: "host", nickname: "מארח", isHost: true });
+    partyRoom.players["p1"] = makePlayer({ id: "p1", nickname: "נועה" });
+    partyRoom.players["p2"] = makePlayer({ id: "p2", nickname: "דניאל" });
+
+    const partyView = createLobbyScreen(
+      partyRoom,
+      "host",
+      "host",
+      "ready",
+      "https://namesis.app/",
+      "מארח",
+      {
+        onUpdateSettings: vi.fn(),
+        onToggleHostPlays: vi.fn(),
+        onHostNicknameChange: vi.fn(),
+        onAddBot: vi.fn(),
+        onKickPlayer: (id) => {
+          delete partyRoom.players[id];
+          partyView.patch(partyRoom, "ready");
+        },
+        onStartGame: vi.fn(),
+        onNotify: vi.fn(),
+      },
+    );
+    root.appendChild(partyView.element);
+
+    // Remote player joins while host is focused on #inp-host-nick -> must NOT steal focus
+    const hostNick = root.querySelector<HTMLInputElement>("#inp-host-nick")!;
+    hostNick.focus();
+    partyRoom.players["p3"] = makePlayer({ id: "p3", nickname: "יעל" });
+    partyView.patch(partyRoom, "ready");
+    expect(document.activeElement).toBe(hostNick);
+
+    // Kick all 3 guests in sequence via keyboard focus
+    const pBtns1 = root.querySelectorAll<HTMLButtonElement>(
+      '#player-list button[data-kick-btn="true"]',
+    );
+    expect(pBtns1.length).toBe(3);
+    pBtns1[0]!.focus();
+    pBtns1[0]!.click();
+    const pBtns2 = root.querySelectorAll<HTMLButtonElement>(
+      '#player-list button[data-kick-btn="true"]',
+    );
+    expect(document.activeElement).toBe(pBtns2[0]);
+
+    pBtns2[1]!.focus();
+    pBtns2[1]!.click();
+    const pBtns3 = root.querySelectorAll<HTMLButtonElement>(
+      '#player-list button[data-kick-btn="true"]',
+    );
+    expect(document.activeElement).toBe(pBtns3[0]);
+
+    pBtns3[0]!.click();
+    expect(document.activeElement).toBe(root.querySelector("#btn-add-bot"));
+    partyView.dispose();
+
+    // 3. Mid-round disconnected player kick + remote update non-stealing
+    root.replaceChildren();
+    const midRoom = createRoomState("MIDF1", { hostPlays: true, roundDurationSec: 30 });
+    midRoom.phase = "input";
+    midRoom.roundRemainingMs = 25000;
+    midRoom.players["host"] = makePlayer({ id: "host", nickname: "מארח", isHost: true });
+    midRoom.players["d1"] = makePlayer({ id: "d1", nickname: "מנותק 1", connected: false });
+    midRoom.players["d2"] = makePlayer({ id: "d2", nickname: "מנותק 2", connected: false });
+
+    const midView = createInputScreen(midRoom, "host", "host", {
+      onSubmitGuess: vi.fn(),
+      onFinishRoundEarly: vi.fn(),
+      onKickPlayer: (id) => {
+        delete midRoom.players[id];
+        midView.patchRoom(midRoom);
+      },
+    });
+    root.appendChild(midView.element);
+
+    // Remote submission update while focused on #inp-guess -> must NOT steal focus
+    const guessInput = root.querySelector<HTMLInputElement>("#inp-guess")!;
+    guessInput.focus();
+    midRoom.submittedPlayerIds = ["d1"];
+    midView.patchRoom(midRoom);
+    expect(document.activeElement).toBe(guessInput);
+
+    // Kick first disconnected player -> focus moves to surviving kick button
+    const chipKickBtns1 = root.querySelectorAll<HTMLButtonElement>(
+      '#submission-status-chips button[data-kick-btn="true"]',
+    );
+    expect(chipKickBtns1.length).toBe(2);
+    chipKickBtns1[0]!.focus();
+    chipKickBtns1[0]!.click();
+    const chipKickBtns2 = root.querySelectorAll<HTMLButtonElement>(
+      '#submission-status-chips button[data-kick-btn="true"]',
+    );
+    expect(chipKickBtns2.length).toBe(1);
+    expect(document.activeElement).toBe(chipKickBtns2[0]);
+
+    // Kick last disconnected player -> focus moves to host control bar (#btn-toggle-pause)
+    chipKickBtns2[0]!.click();
+    expect(document.activeElement).toBe(root.querySelector("#btn-toggle-pause"));
+    midView.dispose();
   });
 });
