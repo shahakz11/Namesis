@@ -44,8 +44,13 @@ import {
   loadHostSession,
   loadPlayerAvatar,
   loadPlayerSession,
+  loadSoloCareerStats,
   loadSoloNickname,
+  recordSoloGameResult,
   type SavedHostSession,
+  type SoloMatchRecordResult,
+  type SoloRarestNameRecord,
+  sanitizeBaseUrl,
   saveHostSession,
   savePlayerAvatar,
   savePlayerSession,
@@ -168,6 +173,27 @@ function updateMostCommonHighlight(
   }
 }
 
+function findPlayerRarestValidName(
+  targetRoom: RoomState,
+  playerId: string | null,
+): SoloRarestNameRecord | null {
+  if (!playerId) return null;
+  let best: SoloRarestNameRecord | null = null;
+  for (const roundEntries of Object.values(targetRoom.roundResults)) {
+    for (const res of roundEntries) {
+      if (res.playerId !== playerId || res.status !== "valid" || res.count <= 0) {
+        continue;
+      }
+      const name = (res.canonicalName || res.submittedName).trim();
+      if (!name) continue;
+      if (!best || res.count < best.count) {
+        best = { name, count: res.count };
+      }
+    }
+  }
+  return best;
+}
+
 export function mountNamesisApp(root: HTMLElement): () => void {
   root.replaceChildren();
 
@@ -212,6 +238,8 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   let hostNickname = "מארח";
   let isSoloSession = false;
   let soloNicknameInputValue = "";
+  let lastSoloPodiumRecord: SoloMatchRecordResult | null = null;
+  let lastSoloMatchRarest: SoloRarestNameRecord | null = null;
   let peerStatus: PeerStatus = "idle";
   const publicBaseUrl = detectSafeBaseUrl() ?? "";
   let isJoining = false;
@@ -246,7 +274,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   let lastTickWholeSec = -1;
   let scheduledBotSubmissions: ScheduledBotSubmission[] = [];
   let roundExtensionsUsed = 0;
-  let pendingBotGuesses = new Map<string, string>();
+  const pendingBotGuesses = new Map<string, string>();
   let pendingBotGuessesRound = -1;
   let pendingBotGuessesToken = -1;
   let botsFastForwarding = false;
@@ -937,7 +965,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         entry.targetRound !== room.round ||
         entry.expectedToken !== room.roundToken ||
         !room.players[entry.botId] ||
-        Boolean(room.submissions[entry.targetRound]?.[entry.botId])
+        room.submissions[entry.targetRound]?.[entry.botId]
       ) {
         continue;
       }
@@ -1439,6 +1467,20 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   const advanceFromResults = (): void => {
     if (!room || role !== "host" || room.phase !== "results") return;
     if (room.round >= room.settings.roundsCount) {
+      if (isSoloSession && localPlayerId) {
+        const soloPlayer = getOwnRecordValue(room.players, localPlayerId);
+        if (soloPlayer) {
+          const standings = rankLeaderboard(Object.values(room.players));
+          const soloEntry = standings.find((entry) => entry.player.id === localPlayerId);
+          const matchRarest = findPlayerRarestValidName(room, localPlayerId);
+          lastSoloMatchRarest = matchRarest;
+          lastSoloPodiumRecord = recordSoloGameResult({
+            won: soloEntry?.rank === 1,
+            score: soloPlayer.score,
+            rarestName: matchRarest,
+          });
+        }
+      }
       room.phase = "podium";
       room.roundRemainingMs = 0;
       broadcastHostRoom({ immediateStorage: true });
@@ -1454,6 +1496,8 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     clearBotTimeouts();
     clearPendingBotGuesses();
     stopPhaseTimer();
+    lastSoloPodiumRecord = null;
+    lastSoloMatchRarest = null;
 
     room.roundToken += 1;
     room.isFinalizingRound = false;
@@ -1789,6 +1833,8 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     room = newRoom;
     screen = "room";
     isSoloSession = options.soloMode;
+    lastSoloPodiumRecord = null;
+    lastSoloMatchRarest = null;
     peerStatus = options.soloMode ? "offline" : "connecting";
     hostDisconnected = false;
     pendingPlayerSubmitRound = null;
@@ -1851,6 +1897,8 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     room = restoredRoom;
     screen = "room";
     isSoloSession = false;
+    lastSoloPodiumRecord = null;
+    lastSoloMatchRarest = null;
     peerStatus = "connecting";
     hostDisconnected = false;
     pendingPlayerSubmitRound = null;
@@ -2339,6 +2387,8 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     roundExtensionsUsed = 0;
     screen = "home";
     isSoloSession = false;
+    lastSoloPodiumRecord = null;
+    lastSoloMatchRarest = null;
     peerStatus = "idle";
     isJoining = false;
     homeError = "";
@@ -2465,6 +2515,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
           errorField: homeErrorField,
           resumeSession,
           resumeHostSession: resumeHostSessionInfo,
+          soloCareerStats: loadSoloCareerStats(),
           dbCount: db ? db.getCount() : NAMES_DB_COUNT,
         },
         {
@@ -2706,8 +2757,12 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         results: resultsView,
       };
     } else if (effectivePhase === "podium") {
-      const shareUrl =
-        buildInviteUrl(publicBaseUrl, room.code) || publicBaseUrl || "https://namesis.app";
+      const shareUrl = isSoloSession
+        ? sanitizeBaseUrl(publicBaseUrl) || "https://namesis.app/"
+        : buildInviteUrl(publicBaseUrl, room.code) || publicBaseUrl || "https://namesis.app";
+      const soloCareerStats = isSoloSession
+        ? (lastSoloPodiumRecord?.stats ?? loadSoloCareerStats())
+        : null;
       const podiumView = createPodiumScreen(
         room,
         role,
@@ -2719,7 +2774,13 @@ export function mountNamesisApp(root: HTMLElement): () => void {
           onNotify: showToast,
           onPlayCue: (cue) => playCue(cue),
         },
-        { soloMode: isSoloSession },
+        {
+          soloMode: isSoloSession,
+          soloCareerStats,
+          isNewBestScore: isSoloSession ? Boolean(lastSoloPodiumRecord?.isNewBestScore) : false,
+          isNewRarestName: isSoloSession ? Boolean(lastSoloPodiumRecord?.isNewRarestName) : false,
+          soloMatchRarestName: isSoloSession ? lastSoloMatchRarest : undefined,
+        },
       );
       screenMount.replaceChildren(podiumView.element);
       mountedView = {

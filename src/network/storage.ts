@@ -19,6 +19,7 @@ import {
   HOST_SESSION_STORAGE_KEY,
   PLAYER_AVATAR_STORAGE_KEY,
   PLAYER_SESSION_STORAGE_KEY,
+  SOLO_CAREER_STATS_STORAGE_KEY,
   SOLO_NICKNAME_STORAGE_KEY,
 } from "./protocol";
 
@@ -492,4 +493,218 @@ export function loadPlayerAvatar(): PlayerAvatar | null {
   } catch {
     return null;
   }
+}
+
+export interface SoloRarestNameRecord {
+  name: string;
+  count: number;
+}
+
+export interface SoloCareerStats {
+  version: 1;
+  gamesPlayed: number;
+  wins: number;
+  currentStreak: number;
+  bestStreak: number;
+  bestScore: number;
+  rarestName: SoloRarestNameRecord | null;
+  updatedAt: number;
+}
+
+export interface SoloMatchRecordInput {
+  won: boolean;
+  score: number;
+  rarestName: SoloRarestNameRecord | null;
+}
+
+export interface SoloMatchRecordResult {
+  stats: SoloCareerStats;
+  isNewBestScore: boolean;
+  isNewRarestName: boolean;
+}
+
+function isNonNegativeSafeInt(value: unknown): value is number {
+  return (
+    typeof value === "number" && Number.isFinite(value) && Number.isInteger(value) && value >= 0
+  );
+}
+
+function sanitizeSoloRarestName(raw: unknown): SoloRarestNameRecord | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return null;
+  }
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj["name"] !== "string") return null;
+  const trimmedName = obj["name"].trim().slice(0, 40);
+  const count = obj["count"];
+  if (!trimmedName || !isNonNegativeSafeInt(count) || count < 1) {
+    return null;
+  }
+  return { name: trimmedName, count };
+}
+
+function createEmptySoloCareerStats(now: number = Date.now()): SoloCareerStats {
+  return {
+    version: 1,
+    gamesPlayed: 0,
+    wins: 0,
+    currentStreak: 0,
+    bestStreak: 0,
+    bestScore: 0,
+    rarestName: null,
+    updatedAt: now,
+  };
+}
+
+function parseSoloCareerStats(raw: string): SoloCareerStats | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return null;
+  }
+  const obj = parsed as Record<string, unknown>;
+  if (obj["version"] !== 1) return null;
+
+  const gamesPlayed = obj["gamesPlayed"];
+  const wins = obj["wins"];
+  const currentStreak = obj["currentStreak"];
+  const bestStreak = obj["bestStreak"];
+  const bestScore = obj["bestScore"];
+
+  if (
+    !isNonNegativeSafeInt(gamesPlayed) ||
+    !isNonNegativeSafeInt(wins) ||
+    !isNonNegativeSafeInt(currentStreak) ||
+    !isNonNegativeSafeInt(bestStreak) ||
+    !isNonNegativeSafeInt(bestScore)
+  ) {
+    return null;
+  }
+
+  if (wins > gamesPlayed || currentStreak > bestStreak || bestStreak > wins) {
+    return null;
+  }
+
+  const rarestName =
+    obj["rarestName"] === null || obj["rarestName"] === undefined
+      ? null
+      : sanitizeSoloRarestName(obj["rarestName"]);
+
+  const rawUpdatedAt = obj["updatedAt"];
+  const updatedAt = isNonNegativeSafeInt(rawUpdatedAt) ? rawUpdatedAt : 0;
+
+  return {
+    version: 1,
+    gamesPlayed,
+    wins,
+    currentStreak,
+    bestStreak,
+    bestScore,
+    rarestName,
+    updatedAt,
+  };
+}
+
+/**
+ * Loads validated solo career statistics from `localStorage`, returning `null` if
+ * absent, malformed, or unavailable (e.g. private browsing).
+ */
+export function loadSoloCareerStats(): SoloCareerStats | null {
+  const local = getBrowserStorage("localStorage");
+  if (!local) return null;
+
+  let raw: string | null = null;
+  try {
+    raw = local.getItem(SOLO_CAREER_STATS_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+  if (raw === null) return null;
+
+  return parseSoloCareerStats(raw);
+}
+
+/**
+ * Persists validated solo career statistics to `localStorage` with private-mode guards.
+ */
+export function saveSoloCareerStats(stats: SoloCareerStats): boolean {
+  const local = getBrowserStorage("localStorage");
+  if (!local) return false;
+
+  const validated = parseSoloCareerStats(JSON.stringify(stats));
+  if (!validated) return false;
+
+  try {
+    local.setItem(SOLO_CAREER_STATS_STORAGE_KEY, JSON.stringify(validated));
+    return true;
+  } catch {
+    // Ignore storage errors (private browsing / QuotaExceededError)
+    return false;
+  }
+}
+
+/**
+ * Clears persisted solo career statistics from `localStorage`.
+ */
+export function clearSoloCareerStats(): void {
+  const local = getBrowserStorage("localStorage");
+  if (!local) return;
+  try {
+    local.removeItem(SOLO_CAREER_STATS_STORAGE_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+/**
+ * Records a completed solo match into persisted career stats, returning the updated
+ * totals alongside whether the match achieved a new personal best score or rarest name.
+ */
+export function recordSoloGameResult(
+  input: SoloMatchRecordInput,
+  now: number = Date.now(),
+): SoloMatchRecordResult {
+  const prev = loadSoloCareerStats() ?? createEmptySoloCareerStats(now);
+  const won = Boolean(input.won);
+  const safeScore =
+    typeof input.score === "number" && Number.isFinite(input.score) && input.score > 0
+      ? Math.floor(input.score)
+      : 0;
+  const safeRarest = sanitizeSoloRarestName(input.rarestName);
+
+  const gamesPlayed = prev.gamesPlayed + 1;
+  const wins = prev.wins + (won ? 1 : 0);
+  const currentStreak = won ? prev.currentStreak + 1 : 0;
+  const bestStreak = Math.max(prev.bestStreak, currentStreak);
+
+  const isNewBestScore = safeScore > prev.bestScore;
+  const bestScore = isNewBestScore ? safeScore : prev.bestScore;
+
+  const isNewRarestName = Boolean(
+    safeRarest && (!prev.rarestName || safeRarest.count < prev.rarestName.count),
+  );
+  const rarestName = isNewRarestName ? safeRarest : prev.rarestName;
+
+  const nextStats: SoloCareerStats = {
+    version: 1,
+    gamesPlayed,
+    wins,
+    currentStreak,
+    bestStreak,
+    bestScore,
+    rarestName,
+    updatedAt: Number.isFinite(now) && now >= 0 ? Math.floor(now) : Date.now(),
+  };
+
+  saveSoloCareerStats(nextStats);
+
+  return {
+    stats: nextStats,
+    isNewBestScore,
+    isNewRarestName,
+  };
 }

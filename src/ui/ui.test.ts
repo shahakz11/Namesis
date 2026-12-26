@@ -9,13 +9,16 @@ import {
   buildInviteUrl,
   clearHostSession,
   clearPlayerSession,
+  clearSoloCareerStats,
   createClientTransport,
   createHostTransport,
+  extractRoomCodeFromUrl,
   HOST_SESSION_STORAGE_KEY,
   isLocalhostUrl,
   loadHostSession,
   loadPlayerAvatar,
   loadPlayerSession,
+  loadSoloCareerStats,
   loadSoloNickname,
   PLAYER_AVATAR_STORAGE_KEY,
   sanitizeBaseUrl,
@@ -7081,6 +7084,233 @@ describe("Mobile Modal, Desktop Home Layout & Control Polish", () => {
     const guessInput = inputView.element.querySelector<HTMLInputElement>("#inp-guess")!;
     expect(guessInput).not.toBeNull();
     expect(guessInput.classList.contains("focus:border-amber-400")).toBe(false);
+  });
+
+  it("renders solo career stats strip on Home only when gamesPlayed >= 1", () => {
+    const emptyHome = createHomeScreen(
+      {
+        initialRoomCode: "",
+        initialNickname: "",
+        isDeepLinked: false,
+        isJoining: false,
+        errorMessage: "",
+        soloCareerStats: null,
+      },
+      {
+        onSoloQuickPlay: vi.fn(),
+        onCreateHostRoom: vi.fn(),
+        onJoinRoom: vi.fn(),
+        onClearDeepLink: vi.fn(),
+      },
+    );
+    expect(emptyHome.element.querySelector("#home-solo-stats-strip")).toBeNull();
+
+    const returningHome = createHomeScreen(
+      {
+        initialRoomCode: "",
+        initialNickname: "",
+        isDeepLinked: false,
+        isJoining: false,
+        errorMessage: "",
+        soloCareerStats: {
+          version: 1,
+          gamesPlayed: 12,
+          wins: 9,
+          currentStreak: 4,
+          bestStreak: 5,
+          bestScore: 4250,
+          rarestName: { name: "אביגילון", count: 14 },
+          updatedAt: 1_700_000_000_000,
+        },
+      },
+      {
+        onSoloQuickPlay: vi.fn(),
+        onCreateHostRoom: vi.fn(),
+        onJoinRoom: vi.fn(),
+        onClearDeepLink: vi.fn(),
+      },
+    );
+
+    const strip = returningHome.element.querySelector<HTMLElement>("#home-solo-stats-strip");
+    expect(strip).not.toBeNull();
+    expect(strip?.textContent).toContain("הסטטיסטיקה שלך בסולו");
+    expect(strip?.textContent).toContain("רצף 4 🔥");
+    expect(strip?.querySelector('[data-stat="best-score"]')?.textContent).toContain("4,250");
+    expect(strip?.querySelector('[data-stat="games-played"]')?.textContent).toBe("12");
+    expect(strip?.querySelector('[data-stat="win-rate"]')?.textContent).toBe("75%");
+    expect(strip?.querySelector('[data-stat="rarest-name"]')?.textContent).toContain(
+      "אביגילון (14)",
+    );
+  });
+
+  it("renders New Personal Best badge and solo career strip only on Solo Podium, leaving multiplayer podium unchanged", () => {
+    const room = createRoomState("POD99");
+    room.phase = "podium";
+    room.players = {
+      p1: makePlayer({ id: "p1", nickname: "שחקן", score: 500, isHost: true }),
+      p2: makePlayer({ id: "p2", nickname: "בוט", score: 200, isBot: true }),
+    };
+
+    const stats = {
+      version: 1 as const,
+      gamesPlayed: 3,
+      wins: 2,
+      currentStreak: 2,
+      bestStreak: 2,
+      bestScore: 500,
+      rarestName: { name: "אחיתופל", count: 9 },
+      updatedAt: 1_700_000_000_000,
+    };
+
+    const soloPodium = createPodiumScreen(
+      room,
+      "host",
+      "p1",
+      "https://namesis.app/",
+      {
+        onPlayAgain: vi.fn(),
+        onReturnHome: vi.fn(),
+        onNotify: vi.fn(),
+        onPlayCue: vi.fn(),
+      },
+      {
+        soloMode: true,
+        soloCareerStats: stats,
+        isNewBestScore: true,
+        isNewRarestName: true,
+        soloMatchRarestName: { name: "אחיתופל", count: 9 },
+      },
+    );
+
+    expect(soloPodium.element.querySelector("#podium-new-best-badge")?.textContent).toContain(
+      "שיא אישי חדש!",
+    );
+    const soloStrip = soloPodium.element.querySelector("#podium-solo-stats-strip");
+    expect(soloStrip).not.toBeNull();
+    expect(soloStrip?.textContent).toContain("אחיתופל (9)");
+
+    const partyPodium = createPodiumScreen(
+      room,
+      "host",
+      "p1",
+      "https://namesis.app/?room=POD99",
+      {
+        onPlayAgain: vi.fn(),
+        onReturnHome: vi.fn(),
+        onNotify: vi.fn(),
+        onPlayCue: vi.fn(),
+      },
+      {
+        soloMode: false,
+        soloCareerStats: stats,
+        isNewBestScore: true,
+      },
+    );
+
+    expect(partyPodium.element.querySelector("#podium-new-best-badge")).toBeNull();
+    expect(partyPodium.element.querySelector("#podium-solo-stats-strip")).toBeNull();
+  });
+
+  it("persists solo career stats across rematch and Home return, and shares clean base URL without ?room=", async () => {
+    vi.useFakeTimers();
+    window.history.replaceState({}, "", "/");
+    localStorage.clear();
+    sessionStorage.clear();
+    clearSoloCareerStats();
+
+    const shareSpy = vi.fn(async () => {});
+    const origShare = navigator.share;
+    Object.defineProperty(navigator, "share", {
+      value: shareSpy,
+      configurable: true,
+      writable: true,
+    });
+
+    const dispose = mountNamesisApp(root);
+    try {
+      // First-time player sees no solo stats strip on Home
+      expect(root.querySelector("#home-solo-stats-strip")).toBeNull();
+
+      // Start Solo Quick Play
+      root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")!.click();
+
+      // Switch to 3 rounds, 20s timer, and no constraints so any valid Hebrew name scores
+      root.querySelector<HTMLInputElement>('input[name="lobby-rounds"][value="3"]')!.click();
+      root.querySelector<HTMLInputElement>('input[name="lobby-timer"][value="20"]')!.click();
+      root.querySelector<HTMLButtonElement>("#btn-mode-none")!.click();
+
+      // Start game
+      root.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
+
+      // Play 3 rounds to reach Podium
+      const guesses = ["אחיתופל", "עתליה", "אביגיל"];
+      for (let i = 0; i < 3; i += 1) {
+        // Advance past 3s countdown into input phase
+        await vi.advanceTimersByTimeAsync(4_000);
+        const inp = root.querySelector<HTMLInputElement>("#inp-guess");
+        expect(inp).not.toBeNull();
+        inp!.value = guesses[i]!;
+        inp!.dispatchEvent(new Event("input", { bubbles: true }));
+        root
+          .querySelector<HTMLFormElement>("form")
+          ?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+        // Advance past bot fast-forward or round timer to results
+        await vi.advanceTimersByTimeAsync(21_000);
+
+        // Skip reveal if needed and advance to next round / podium
+        root.querySelector<HTMLButtonElement>("#btn-skip-reveal")?.click();
+        const nextBtn = root.querySelector<HTMLButtonElement>("#btn-next-round");
+        expect(nextBtn).not.toBeNull();
+        nextBtn!.click();
+      }
+
+      // Now on Solo Podium: stats recorded exactly once
+      expect(root.querySelector("#podium-grid")).not.toBeNull();
+      const savedAfterMatch = loadSoloCareerStats();
+      expect(savedAfterMatch).not.toBeNull();
+      expect(savedAfterMatch?.gamesPlayed).toBe(1);
+      expect(savedAfterMatch!.bestScore).toBeGreaterThan(0);
+
+      // New Personal Best badge & career stats strip rendered on Solo Podium
+      expect(root.querySelector("#podium-new-best-badge")).not.toBeNull();
+      expect(root.querySelector("#podium-solo-stats-strip")).not.toBeNull();
+
+      // Share button produces solo-challenge summary with clean base URL (no ?room=)
+      root.querySelector<HTMLButtonElement>("#btn-share-summary")!.click();
+      await vi.advanceTimersByTimeAsync(10);
+      expect(shareSpy).toHaveBeenCalledTimes(1);
+      const sharedPayload = (shareSpy.mock.calls[0] as unknown[] | undefined)?.[0] as
+        | { title?: string; text?: string }
+        | undefined;
+      expect(sharedPayload?.text).toContain("Namesis — אתגר סולו!");
+      expect(sharedPayload?.text).not.toContain("?room=");
+      const lastLine = (sharedPayload?.text ?? "").trim().split("\n").pop() ?? "";
+      expect(lastLine).toMatch(/^https?:\/\//);
+      expect(extractRoomCodeFromUrl(lastLine)).toBeNull();
+
+      // Play Again (restartSameRoom) preserves saved career stats
+      root.querySelector<HTMLButtonElement>("#btn-play-again")!.click();
+      expect(loadSoloCareerStats()?.gamesPlayed).toBe(1);
+
+      // Exit to Home preserves saved career stats and renders #home-solo-stats-strip
+      root.querySelector<HTMLButtonElement>("#btn-exit-room")!.click();
+      expect(loadSoloCareerStats()?.gamesPlayed).toBe(1);
+      const homeStrip = root.querySelector("#home-solo-stats-strip");
+      expect(homeStrip).not.toBeNull();
+      expect(homeStrip?.querySelector('[data-stat="games-played"]')?.textContent).toBe("1");
+    } finally {
+      dispose();
+      Object.defineProperty(navigator, "share", {
+        value: origShare,
+        configurable: true,
+        writable: true,
+      });
+      clearSoloCareerStats();
+      localStorage.clear();
+      sessionStorage.clear();
+      window.history.replaceState({}, "", "/");
+      vi.useRealTimers();
+    }
   });
 
   it("exposes Hebrew sr-only rank-delta labels without duplicating numbers in createResultsScreen", () => {

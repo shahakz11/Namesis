@@ -22,7 +22,11 @@ const MAX_HOST_SEND_PAYLOAD_BYTES = 16 * 1024; // 16 KB
 const MAX_BROADCAST_STATE_BYTES = 256 * 1024; // 256 KB
 const CLIENT_SEND_RATE_WINDOW_MS = 10_000; // 10 seconds
 const MAX_CLIENT_SEND_PER_WINDOW = 20;
-const NEW_SENDER_RATE_WINDOW_MS = 60_000; // 1 minute
+export const CLIENT_REGISTER_RATE_WINDOW_MS = 60_000; // 1 minute
+export const MAX_CLIENT_REGISTER_PER_ROOM_IP = 12;
+export const MAX_CLIENT_REGISTER_PER_IP = 24;
+export const STALE_SENDER_IDLE_TTL_MS = 75_000; // 75 seconds
+export const UNPOLLED_SENDER_GRACE_MS = 15_000; // 15 seconds
 const MAX_RATE_LIMIT_BUCKETS = 1_000;
 const MAX_CAS_RETRIES = 5;
 const CAS_RETRY_MIN_JITTER_MS = 5;
@@ -34,7 +38,6 @@ const MAX_MEMORY_RATE_LIMIT_KEYS = 2000;
 const ROOM_KEY_PREFIX = "room:";
 const RATE_LIMIT_KEY_PREFIX = "ratelimit:host_open:";
 export const MAX_SENDERS_PER_ROOM = 40;
-export const MAX_NEW_SENDERS_PER_IP_WINDOW = 50;
 export const MAX_REQUEST_BODY_BYTES = MAX_BROADCAST_REQUEST_BYTES; // 256 KiB
 
 interface RoomMeta {
@@ -66,6 +69,7 @@ interface RoomSnapshotEntry {
 interface PresenceEntry {
   senderId: string;
   lastSeen: number;
+  lastPolledAt?: number;
 }
 
 interface BroadcastState {
@@ -77,6 +81,7 @@ interface BroadcastState {
 
 interface ClientTokenEntry {
   token: string;
+  createdAt?: number;
 }
 
 export interface BlobGetWithMetadataResult {
@@ -132,7 +137,8 @@ let sortableCounter = 0;
 let lastGeneratedSeq = 0;
 
 const clientSendRateBuckets = new Map<string, number[]>();
-const newSenderIpRateBuckets = new Map<string, number[]>();
+const clientRegisterRoomIpRateBuckets = new Map<string, number[]>();
+const clientRegisterIpRateBuckets = new Map<string, number[]>();
 
 function nextMemoryEtag(): string {
   memoryEtagCounter += 1;
@@ -327,7 +333,8 @@ export function resetMemoryStoreForTests(): void {
   sortableCounter = 0;
   lastGeneratedSeq = 0;
   clientSendRateBuckets.clear();
-  newSenderIpRateBuckets.clear();
+  clientRegisterRoomIpRateBuckets.clear();
+  clientRegisterIpRateBuckets.clear();
 }
 
 export function setStoreForTests(store: BlobStoreLike | null): void {
@@ -453,6 +460,21 @@ function hasKickedMessage(messages: Array<{ payload: unknown }> | undefined): bo
   return messages.some(
     (entry) => isPlainObject(entry.payload) && entry.payload["type"] === "KICKED",
   );
+}
+
+function hasUnauthorizedWithoutJoinAck(messages: Array<{ payload: unknown }> | undefined): boolean {
+  if (!messages || messages.length === 0) return false;
+  let sawUnauthorized = false;
+  let sawAcceptedJoinAck = false;
+  for (const entry of messages) {
+    if (!isPlainObject(entry.payload)) continue;
+    if (entry.payload["type"] === "ERROR" && entry.payload["code"] === "UNAUTHORIZED") {
+      sawUnauthorized = true;
+    } else if (entry.payload["type"] === "JOIN_ACK" && entry.payload["accepted"] !== false) {
+      sawAcceptedJoinAck = true;
+    }
+  }
+  return sawUnauthorized && !sawAcceptedJoinAck;
 }
 
 function tokensMatch(provided: unknown, expected: string): boolean {
@@ -655,22 +677,63 @@ async function removeSenderSlot(
   ]);
 }
 
-async function reclaimKickedSenderSlots(
+async function isSenderSlotReclaimable(
+  store: BlobStoreLike,
+  code: string,
+  senderId: string,
+  now: number,
+): Promise<boolean> {
+  const [rawPresence, outboxList] = await Promise.all([
+    store.get(presenceKey(code, senderId)),
+    store.list({ prefix: outboxPrefix(code, senderId) }),
+  ]);
+
+  const presence = parseJson<PresenceEntry>(rawPresence);
+  if (!presence || typeof presence.lastSeen !== "number" || !Number.isFinite(presence.lastSeen)) {
+    const tokenEntry = parseJson<ClientTokenEntry>(await store.get(clientTokenKey(code, senderId)));
+    const createdAt = tokenEntry?.createdAt;
+    if (
+      typeof createdAt !== "number" ||
+      !Number.isFinite(createdAt) ||
+      now - createdAt >= UNPOLLED_SENDER_GRACE_MS
+    ) {
+      return true;
+    }
+  } else {
+    if (now - presence.lastSeen >= STALE_SENDER_IDLE_TTL_MS) {
+      return true;
+    }
+    if (
+      presence.lastPolledAt === undefined &&
+      now - presence.lastSeen >= UNPOLLED_SENDER_GRACE_MS
+    ) {
+      return true;
+    }
+  }
+
+  if (outboxList.blobs.length === 0) {
+    return false;
+  }
+
+  const rawValues = await Promise.all(outboxList.blobs.map((blob) => store.get(blob.key)));
+  const parsedEntries = rawValues
+    .map((raw) => parseJson<OutboxMessage>(raw))
+    .filter((entry): entry is OutboxMessage => entry !== null);
+
+  return hasKickedMessage(parsedEntries) || hasUnauthorizedWithoutJoinAck(parsedEntries);
+}
+
+async function reclaimSenderSlots(
   store: BlobStoreLike,
   code: string,
   clientKeys: string[],
+  now: number,
 ): Promise<number> {
   let remaining = clientKeys.length;
   for (const key of clientKeys) {
     const registeredSenderId = extractSenderIdFromClientTokenKey(code, key);
     if (!registeredSenderId) continue;
-    const outboxList = await store.list({ prefix: outboxPrefix(code, registeredSenderId) });
-    if (outboxList.blobs.length === 0) continue;
-    const rawValues = await Promise.all(outboxList.blobs.map((blob) => store.get(blob.key)));
-    const parsedEntries = rawValues
-      .map((raw) => parseJson<OutboxMessage>(raw))
-      .filter((entry): entry is OutboxMessage => entry !== null);
-    if (hasKickedMessage(parsedEntries)) {
+    if (await isSenderSlotReclaimable(store, code, registeredSenderId, now)) {
       await removeSenderSlot(store, code, registeredSenderId);
       remaining -= 1;
     }
@@ -713,6 +776,26 @@ function serializedByteLength(raw: string): number {
   return Buffer.byteLength(raw, "utf8");
 }
 
+function pruneRateLimitMap(buckets: Map<string, number[]>, cutoff: number): void {
+  if (buckets.size <= MAX_RATE_LIMIT_BUCKETS) return;
+  for (const [bucketKey, timestamps] of buckets) {
+    const active = timestamps.filter((ts) => ts > cutoff);
+    if (active.length === 0) {
+      buckets.delete(bucketKey);
+    } else {
+      buckets.set(bucketKey, active);
+    }
+    if (buckets.size <= MAX_RATE_LIMIT_BUCKETS) {
+      break;
+    }
+  }
+  while (buckets.size > MAX_RATE_LIMIT_BUCKETS) {
+    const oldestKey = buckets.keys().next().value;
+    if (oldestKey === undefined) break;
+    buckets.delete(oldestKey);
+  }
+}
+
 function consumeRateLimit(
   buckets: Map<string, number[]>,
   key: string,
@@ -731,27 +814,47 @@ function consumeRateLimit(
 
   recent.push(now);
   buckets.set(key, recent);
-
-  if (buckets.size > MAX_RATE_LIMIT_BUCKETS) {
-    for (const [bucketKey, timestamps] of buckets) {
-      const active = timestamps.filter((ts) => ts > cutoff);
-      if (active.length === 0) {
-        buckets.delete(bucketKey);
-      } else {
-        buckets.set(bucketKey, active);
-      }
-      if (buckets.size <= MAX_RATE_LIMIT_BUCKETS) {
-        break;
-      }
-    }
-    while (buckets.size > MAX_RATE_LIMIT_BUCKETS) {
-      const oldestKey = buckets.keys().next().value;
-      if (oldestKey === undefined) break;
-      buckets.delete(oldestKey);
-    }
-  }
+  pruneRateLimitMap(buckets, cutoff);
 
   return true;
+}
+
+function checkAndConsumeRateLimits(
+  checks: Array<{
+    buckets: Map<string, number[]>;
+    key: string;
+    maxRequests: number;
+    windowMs: number;
+  }>,
+  now: number,
+): { allowed: true } | { allowed: false; retryAfterSeconds: number } {
+  const prepared: Array<{
+    buckets: Map<string, number[]>;
+    key: string;
+    recent: number[];
+    cutoff: number;
+  }> = [];
+
+  for (const check of checks) {
+    const cutoff = now - check.windowMs;
+    const existing = check.buckets.get(check.key);
+    const recent = existing ? existing.filter((ts) => ts > cutoff) : [];
+    if (recent.length >= check.maxRequests) {
+      check.buckets.set(check.key, recent);
+      const oldest = recent[0] ?? now;
+      const retryAfterSeconds = Math.max(1, Math.ceil((oldest + check.windowMs - now) / 1000));
+      return { allowed: false, retryAfterSeconds };
+    }
+    prepared.push({ buckets: check.buckets, key: check.key, recent, cutoff });
+  }
+
+  for (const item of prepared) {
+    item.recent.push(now);
+    item.buckets.set(item.key, item.recent);
+    pruneRateLimitMap(item.buckets, item.cutoff);
+  }
+
+  return { allowed: true };
 }
 
 type BoundedBodyResult =
@@ -937,15 +1040,33 @@ async function touchPresence(
   senderId: string,
   now: number,
   throttleMs: number,
+  options?: { isPoll?: boolean; preserveLastPolled?: boolean },
 ): Promise<void> {
   const key = presenceKey(code, senderId);
-  if (throttleMs > 0) {
-    const existing = parseJson<PresenceEntry>(await store.get(key));
-    if (existing && typeof existing.lastSeen === "number" && now - existing.lastSeen < throttleMs) {
+  const isPoll = options?.isPoll === true;
+  const preserveLastPolled = options?.preserveLastPolled === true;
+  let existing: PresenceEntry | null = null;
+  if (throttleMs > 0 || preserveLastPolled) {
+    existing = parseJson<PresenceEntry>(await store.get(key));
+    if (
+      throttleMs > 0 &&
+      existing &&
+      typeof existing.lastSeen === "number" &&
+      now - existing.lastSeen < throttleMs &&
+      (!isPoll || typeof existing.lastPolledAt === "number")
+    ) {
       return;
     }
   }
-  const entry: PresenceEntry = { senderId, lastSeen: now };
+  const entry: PresenceEntry = {
+    senderId,
+    lastSeen: now,
+    ...(isPoll
+      ? { lastPolledAt: now }
+      : typeof existing?.lastPolledAt === "number"
+        ? { lastPolledAt: existing.lastPolledAt }
+        : {}),
+  };
   await store.set(key, JSON.stringify(entry));
 }
 
@@ -1404,15 +1525,41 @@ export default async function handler(req: Request, context?: Context): Promise<
       const existingTokenEntry = parseJson<ClientTokenEntry>(await store.get(tokenKey));
       const isNewSender = !existingTokenEntry || !isNonEmptyString(existingTokenEntry.token);
 
-      if (isNewSender && payload.type === "LEAVE") {
-        return jsonResponse({ ok: false, error: "FORBIDDEN" }, 403);
-      }
-
-      if (!isNewSender && !tokensMatch(clientToken, existingTokenEntry.token)) {
+      if (isNewSender) {
+        if (payload.type !== "JOIN" && payload.type !== "REJOIN") {
+          return jsonResponse({ ok: false, error: "FORBIDDEN" }, 403);
+        }
+      } else if (!tokensMatch(clientToken, existingTokenEntry.token)) {
         return jsonResponse({ ok: false, error: "FORBIDDEN" }, 403);
       }
 
       const now = Date.now();
+      if (isNewSender) {
+        const clientIp = extractClientIp(req, context);
+        const registerRateLimit = checkAndConsumeRateLimits(
+          [
+            {
+              buckets: clientRegisterRoomIpRateBuckets,
+              key: `${code}:${clientIp}`,
+              maxRequests: MAX_CLIENT_REGISTER_PER_ROOM_IP,
+              windowMs: CLIENT_REGISTER_RATE_WINDOW_MS,
+            },
+            {
+              buckets: clientRegisterIpRateBuckets,
+              key: clientIp,
+              maxRequests: MAX_CLIENT_REGISTER_PER_IP,
+              windowMs: CLIENT_REGISTER_RATE_WINDOW_MS,
+            },
+          ],
+          now,
+        );
+        if (!registerRateLimit.allowed) {
+          return jsonResponse({ ok: false, error: "RATE_LIMITED" }, 429, {
+            "Retry-After": String(registerRateLimit.retryAfterSeconds),
+          });
+        }
+      }
+
       if (
         !consumeRateLimit(
           clientSendRateBuckets,
@@ -1434,29 +1581,15 @@ export default async function handler(req: Request, context?: Context): Promise<
       if (clientList) {
         let activeSenderCount = clientList.blobs.length;
         if (activeSenderCount >= MAX_SENDERS_PER_ROOM) {
-          activeSenderCount = await reclaimKickedSenderSlots(
+          activeSenderCount = await reclaimSenderSlots(
             store,
             code,
             clientList.blobs.map((blob) => blob.key),
+            now,
           );
         }
         if (activeSenderCount >= MAX_SENDERS_PER_ROOM) {
           return jsonResponse({ ok: false, error: "ROOM_FULL" }, 429);
-        }
-      }
-
-      if (isNewSender) {
-        const clientIp = extractClientIp(req, context);
-        if (
-          !consumeRateLimit(
-            newSenderIpRateBuckets,
-            `${code}:${clientIp}`,
-            MAX_NEW_SENDERS_PER_IP_WINDOW,
-            NEW_SENDER_RATE_WINDOW_MS,
-            now,
-          )
-        ) {
-          return jsonResponse({ ok: false, error: "RATE_LIMITED" }, 429);
         }
       }
 
@@ -1480,7 +1613,7 @@ export default async function handler(req: Request, context?: Context): Promise<
         const candidateToken = randomBytes(32).toString("hex");
         const tokenWrite = await store.set(
           tokenKey,
-          JSON.stringify({ token: candidateToken } satisfies ClientTokenEntry),
+          JSON.stringify({ token: candidateToken, createdAt: now } satisfies ClientTokenEntry),
           { onlyIfNew: true },
         );
         if (tokenWrite.modified) {
@@ -1509,7 +1642,7 @@ export default async function handler(req: Request, context?: Context): Promise<
       } else {
         await Promise.all([
           store.set(inboxItemKey(code, id), JSON.stringify(entry)),
-          touchPresence(store, code, senderId, now, 0),
+          touchPresence(store, code, senderId, now, 0, { preserveLastPolled: !isNewSender }),
         ]);
       }
 
@@ -1562,7 +1695,7 @@ export default async function handler(req: Request, context?: Context): Promise<
         store.list({ prefix: outboxPrefix(code, senderId) }),
         store.get(broadcastKey(code)),
         store.get(snapshotKey(code, senderId)),
-        touchPresence(store, code, senderId, now, PRESENCE_WRITE_THROTTLE_MS),
+        touchPresence(store, code, senderId, now, PRESENCE_WRITE_THROTTLE_MS, { isPoll: true }),
       ]);
 
       const sortedOutboxKeys = outboxList.blobs.map((b) => b.key).sort();

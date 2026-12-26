@@ -50,6 +50,7 @@ export {
   computeMostConsistent,
   computePodium,
   computeRarityPct,
+  type FormatShareSummaryOptions,
   formatShareSummary,
   getRarityTier,
   rankLeaderboard,

@@ -10,6 +10,7 @@
 
 import { Bot, Crown, LoaderCircle, LogIn, RotateCcw, Sparkles, Users, X } from "lucide";
 import { NAMES_DB_COUNT } from "@/data/namesMeta";
+import type { SoloCareerStats } from "@/network";
 import {
   DEFAULT_PLAYER_AVATAR,
   getRandomAvatar,
@@ -19,6 +20,7 @@ import {
 } from "@/types";
 import { createAvatarBadge, updateAvatarBadge } from "../components/avatarBadge";
 import { createAvatarPicker } from "../components/avatarPicker";
+import { createSoloCareerStrip } from "../components/soloCareerStrip";
 import { el, formatNumber, icon, setFieldError } from "../dom";
 
 export interface ResumeSessionInfo {
@@ -58,6 +60,7 @@ export interface HomeScreenState {
   errorField?: HomeJoinErrorField;
   resumeSession?: ResumeSessionInfo | null;
   resumeHostSession?: ResumeHostSessionInfo | null;
+  soloCareerStats?: SoloCareerStats | null;
   dbCount?: number;
 }
 
@@ -390,6 +393,13 @@ export function createHomeScreen(
     el("span", { text: "יצירת משחק חדש (מארח לחברים)" }),
   );
 
+  const soloStatsStrip =
+    initial.soloCareerStats && initial.soloCareerStats.gamesPlayed >= 1
+      ? createSoloCareerStrip(initial.soloCareerStats, {
+          id: "home-solo-stats-strip",
+        })
+      : null;
+
   const startCard = el(
     "section",
     {
@@ -397,15 +407,20 @@ export function createHomeScreen(
     },
     el(
       "div",
-      { className: "space-y-1 text-start" },
-      el("h2", {
-        className: "text-lg sm:text-xl font-black text-white",
-        text: "מתחילים לשחק תוך שניות",
-      }),
-      el("p", {
-        className: "text-sm text-slate-300",
-        text: "רוצים סיבוב מהיר עכשיו מול 3 בוטים חכמים, או לארח מסיבה על המסך הגדול?",
-      }),
+      { className: "space-y-3" },
+      el(
+        "div",
+        { className: "space-y-1 text-start" },
+        el("h2", {
+          className: "text-lg sm:text-xl font-black text-white",
+          text: "מתחילים לשחק תוך שניות",
+        }),
+        el("p", {
+          className: "text-sm text-slate-300",
+          text: "רוצים סיבוב מהיר עכשיו מול 3 בוטים חכמים, או לארח מסיבה על המסך הגדול?",
+        }),
+      ),
+      soloStatsStrip,
     ),
     el("div", { className: "flex flex-col gap-3.5 mt-auto" }, soloBtn, createHostBtn),
   );

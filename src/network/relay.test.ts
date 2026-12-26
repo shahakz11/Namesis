@@ -3104,10 +3104,14 @@ describe("Netlify HTTPS Relay (/api/room)", () => {
       },
     );
 
-    const postRaw = async (body: Record<string, unknown>) => {
+    const postRaw = async (body: Record<string, unknown>, clientIp?: string) => {
+      const headers: Record<string, string> = { "Content-Type": "application/json" };
+      if (clientIp) {
+        headers["x-nf-client-connection-ip"] = clientIp;
+      }
       const res = await relayFetch("/api/room", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers,
         body: JSON.stringify(body),
       });
       return { status: res.status, data: (await res.json()) as Record<string, unknown> };
@@ -3117,18 +3121,21 @@ describe("Netlify HTTPS Relay (/api/room)", () => {
     await flushAsync();
     expect(host.status).toBe("ready");
 
-    // Send 60 distinct synthetic JOIN requests via relay
+    // Send 60 distinct synthetic JOIN requests from distinct IPs via relay
     const senderTokens = new Map<string, string>();
     let rejectedByRelay429 = 0;
 
     for (let i = 1; i <= 60; i += 1) {
       const senderId = `probe_s_${i}`;
-      const res = await postRaw({
-        action: "client_send",
-        code: "CAP99",
-        senderId,
-        payload: { type: "JOIN", playerId: `probe_p_${i}`, nickname: `Probe ${i}` },
-      });
+      const res = await postRaw(
+        {
+          action: "client_send",
+          code: "CAP99",
+          senderId,
+          payload: { type: "JOIN", playerId: `probe_p_${i}`, nickname: `Probe ${i}` },
+        },
+        `198.51.100.${i}`,
+      );
       if (res.status === 429) {
         rejectedByRelay429 += 1;
       } else {
@@ -3201,12 +3208,15 @@ describe("Netlify HTTPS Relay (/api/room)", () => {
     host.kickPeer("probe_p_2", "removed");
     await flushAsync(40);
 
-    const newJoinSend = await postRaw({
-      action: "client_send",
-      code: "CAP99",
-      senderId: "probe_s_replacement",
-      payload: { type: "JOIN", playerId: "probe_p_replacement", nickname: "Replacement" },
-    });
+    const newJoinSend = await postRaw(
+      {
+        action: "client_send",
+        code: "CAP99",
+        senderId: "probe_s_replacement",
+        payload: { type: "JOIN", playerId: "probe_p_replacement", nickname: "Replacement" },
+      },
+      "198.51.100.200",
+    );
     expect(newJoinSend.status).toBe(200);
     const replacementToken = newJoinSend.data["clientToken"] as string;
     await vi.advanceTimersByTimeAsync(150);
@@ -3321,11 +3331,21 @@ describe("Netlify HTTPS Relay (/api/room)", () => {
       (await post({ action: "host_open", code: "TEST4", hostToken: "host-tok-flood" })).status,
     ).toBe(200);
 
-    // Legitimate player sends SUBMIT_GUESS (remains unpolled in inbox)
+    // Legitimate player joins and sends SUBMIT_GUESS (remains unpolled in inbox)
+    const legitJoin = await post({
+      action: "client_send",
+      code: "TEST4",
+      senderId: "legit-player",
+      payload: { type: "JOIN", playerId: "p_legit", nickname: "Legit" },
+    });
+    expect(legitJoin.status).toBe(200);
+    const legitToken = legitJoin.data["clientToken"] as string;
+
     const legitRes = await post({
       action: "client_send",
       code: "TEST4",
       senderId: "legit-player",
+      clientToken: legitToken,
       payload: { type: "SUBMIT_GUESS", playerId: "p_legit", round: 1, guess: "אחיתופל" },
     });
     expect(legitRes.status).toBe(200);
@@ -3348,23 +3368,28 @@ describe("Netlify HTTPS Relay (/api/room)", () => {
     }
     expect(junkAccepted).toBe(0);
 
-    // 2. 200 valid protocol PING requests from "flood-marker" are capped at 10 pending messages (429)
-    let floodToken: string | undefined;
-    let validFloodAccepted = 0;
+    // 2. Registered "flood-marker" sending 200 valid protocol PING requests is capped at 10 pending messages (JOIN + 9 PINGs = 10)
+    const floodJoin = await post({
+      action: "client_send",
+      code: "TEST4",
+      senderId: "flood-marker",
+      payload: { type: "JOIN", playerId: "p_flood", nickname: "Flood" },
+    });
+    expect(floodJoin.status).toBe(200);
+    const floodToken = floodJoin.data["clientToken"] as string;
+
+    let validFloodAccepted = 1;
     let validFloodQuotaRejected = 0;
-    for (let i = 0; i < 200; i += 1) {
+    for (let i = 0; i < 199; i += 1) {
       const res = await post({
         action: "client_send",
         code: "TEST4",
         senderId: "flood-marker",
-        ...(floodToken ? { clientToken: floodToken } : {}),
+        clientToken: floodToken,
         payload: { type: "PING", playerId: "p_flood", ts: i },
       });
       if (res.status === 200) {
         validFloodAccepted += 1;
-        if (typeof res.data["clientToken"] === "string") {
-          floodToken = res.data["clientToken"];
-        }
       } else {
         expect(res.status).toBe(429);
         validFloodQuotaRejected += 1;
@@ -3373,7 +3398,7 @@ describe("Netlify HTTPS Relay (/api/room)", () => {
     expect(validFloodAccepted).toBe(10);
     expect(validFloodQuotaRejected).toBe(190);
 
-    // 3. Multi-sender Sybil flood across 80 distinct senderIds is capped by MAX_SENDERS_PER_ROOM (40)
+    // 3. Multi-sender Sybil PING flood across 80 distinct unregistered senderIds is rejected with 403 FORBIDDEN
     let sybilRejected = 0;
     for (let i = 0; i < 80; i += 1) {
       const res = await post({
@@ -3382,13 +3407,10 @@ describe("Netlify HTTPS Relay (/api/room)", () => {
         senderId: `sybil-${i}`,
         payload: { type: "PING", playerId: `p_syb_${i}`, ts: i },
       });
-      if (res.status === 429) {
-        sybilRejected += 1;
-      } else {
-        expect(res.status).toBe(200);
-      }
+      expect(res.status).toBe(403);
+      sybilRejected += 1;
     }
-    expect(sybilRejected).toBeGreaterThan(0);
+    expect(sybilRejected).toBe(80);
 
     // 4. host_poll still returns the legitimate player's unpolled SUBMIT_GUESS intact
     const pollRes = await post({
