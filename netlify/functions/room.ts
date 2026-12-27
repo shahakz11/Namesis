@@ -22,6 +22,10 @@ const MAX_HOST_SEND_PAYLOAD_BYTES = 16 * 1024; // 16 KB
 const MAX_BROADCAST_STATE_BYTES = 256 * 1024; // 256 KB
 const CLIENT_SEND_RATE_WINDOW_MS = 10_000; // 10 seconds
 const MAX_CLIENT_SEND_PER_WINDOW = 20;
+export const CLIENT_POLL_RATE_WINDOW_MS = 10_000; // 10 seconds
+export const MAX_CLIENT_POLL_PER_WINDOW = 30;
+export const IP_LOOKUP_FAILURE_RATE_WINDOW_MS = 60_000; // 1 minute
+export const MAX_IP_LOOKUP_FAILURES_PER_WINDOW = 30;
 export const CLIENT_REGISTER_RATE_WINDOW_MS = 60_000; // 1 minute
 export const MAX_CLIENT_REGISTER_PER_ROOM_IP = 12;
 export const MAX_CLIENT_REGISTER_PER_IP = 24;
@@ -150,6 +154,8 @@ let sortableCounter = 0;
 let lastGeneratedSeq = 0;
 
 const clientSendRateBuckets = new Map<string, number[]>();
+const clientPollRateBuckets = new Map<string, number[]>();
+const ipLookupFailureRateBuckets = new Map<string, number[]>();
 const clientRegisterRoomIpRateBuckets = new Map<string, number[]>();
 const clientRegisterIpRateBuckets = new Map<string, number[]>();
 const senderPresenceCache = new Map<string, CachedPresenceState>();
@@ -351,6 +357,8 @@ export function resetMemoryStoreForTests(): void {
   sortableCounter = 0;
   lastGeneratedSeq = 0;
   clientSendRateBuckets.clear();
+  clientPollRateBuckets.clear();
+  ipLookupFailureRateBuckets.clear();
   clientRegisterRoomIpRateBuckets.clear();
   clientRegisterIpRateBuckets.clear();
   senderPresenceCache.clear();
@@ -1058,6 +1066,42 @@ function checkAndConsumeRateLimits(
   return { allowed: true };
 }
 
+function checkIpLookupFailureRateLimit(clientIp: string, now: number): Response | null {
+  const existing = ipLookupFailureRateBuckets.get(clientIp);
+  if (!existing) return null;
+  const cutoff = now - IP_LOOKUP_FAILURE_RATE_WINDOW_MS;
+  const recent = existing.filter((ts) => ts > cutoff);
+  if (recent.length === 0) {
+    ipLookupFailureRateBuckets.delete(clientIp);
+    return null;
+  }
+  if (recent.length >= MAX_IP_LOOKUP_FAILURES_PER_WINDOW) {
+    ipLookupFailureRateBuckets.set(clientIp, recent);
+    const oldest = recent[0] ?? now;
+    const retryAfterSeconds = Math.max(
+      1,
+      Math.ceil((oldest + IP_LOOKUP_FAILURE_RATE_WINDOW_MS - now) / 1000),
+    );
+    return jsonResponse({ ok: false, error: "RATE_LIMITED" }, 429, {
+      "Retry-After": String(retryAfterSeconds),
+    });
+  }
+  if (recent.length !== existing.length) {
+    ipLookupFailureRateBuckets.set(clientIp, recent);
+  }
+  return null;
+}
+
+function recordIpLookupFailure(clientIp: string, now: number): void {
+  consumeRateLimit(
+    ipLookupFailureRateBuckets,
+    clientIp,
+    MAX_IP_LOOKUP_FAILURES_PER_WINDOW,
+    IP_LOOKUP_FAILURE_RATE_WINDOW_MS,
+    now,
+  );
+}
+
 type BoundedBodyResult =
   | { ok: true; body: Record<string, unknown>; byteLength: number; declaredLength: number | null }
   | { ok: false; response: Response };
@@ -1428,12 +1472,17 @@ async function pollMessageQueue<TRaw extends { seq: number }, TProjected>({
   parseAndProject,
   extraFetchKey,
 }: PollQueueOptions<TRaw, TProjected>): Promise<PollQueueResult<TProjected>> {
-  const remainingKeys = blobs
-    .map((b) => b.key)
-    .filter((key) => !ackKeySet.has(key))
-    .sort();
-
   const keysToDelete: string[] = [];
+  const remainingKeys: string[] = [];
+  for (const blob of blobs) {
+    if (ackKeySet.has(blob.key)) {
+      keysToDelete.push(blob.key);
+    } else {
+      remainingKeys.push(blob.key);
+    }
+  }
+  remainingKeys.sort();
+
   let keysToFetch = remainingKeys;
   if (remainingKeys.length > maxQueueSize) {
     const excessCount = remainingKeys.length - maxQueueSize;
@@ -1487,18 +1536,25 @@ async function loadAuthorizedHostRoom(
   store: BlobStoreLike,
   code: string,
   hostToken: unknown,
+  clientIp: string,
   missingResponse?: () => Response,
 ): Promise<HostRoomAuthResult> {
   const loaded = await loadRoomMetaWithEtag(store, code);
   if (!loaded) {
+    if (missingResponse) {
+      return {
+        ok: false,
+        response: missingResponse(),
+      };
+    }
+    recordIpLookupFailure(clientIp, Date.now());
     return {
       ok: false,
-      response: missingResponse
-        ? missingResponse()
-        : jsonResponse({ ok: false, error: "ROOM_NOT_FOUND" }, 404),
+      response: jsonResponse({ ok: false, error: "ROOM_NOT_FOUND" }, 404),
     };
   }
   if (!tokensMatch(hostToken, loaded.meta.hostToken)) {
+    recordIpLookupFailure(clientIp, Date.now());
     return {
       ok: false,
       response: jsonResponse({ ok: false, error: "FORBIDDEN" }, 403),
@@ -1540,6 +1596,7 @@ export default async function handler(req: Request, context?: Context): Promise<
   }
 
   const store = resolveStore();
+  const clientIp = extractClientIp(req, context);
 
   switch (action) {
     case "host_open": {
@@ -1548,13 +1605,16 @@ export default async function handler(req: Request, context?: Context): Promise<
         return jsonResponse({ ok: false, error: "INVALID_HOST_TOKEN" }, 400);
       }
 
-      const clientIp = extractClientIp(req, context);
+      const ipLimitResponse = checkIpLookupFailureRateLimit(clientIp, Date.now());
+      if (ipLimitResponse) return ipLimitResponse;
+
       let rateLimitSlotReserved = false;
 
       return runWithCasRetry(async () => {
         const existing = await loadRoomMetaWithEtag(store, code);
         if (existing) {
           if (!tokensMatch(hostToken, existing.meta.hostToken)) {
+            recordIpLookupFailure(clientIp, Date.now());
             return {
               committed: true,
               response: jsonResponse({ ok: false, error: "ROOM_ALREADY_EXISTS" }, 409),
@@ -1623,6 +1683,7 @@ export default async function handler(req: Request, context?: Context): Promise<
             if (!refreshResult.modified) return { committed: false };
             return { committed: true, response: jsonResponse({ ok: true }) };
           }
+          recordIpLookupFailure(clientIp, Date.now());
           return {
             committed: true,
             response: jsonResponse({ ok: false, error: "ROOM_ALREADY_EXISTS" }, 409),
@@ -1641,7 +1702,10 @@ export default async function handler(req: Request, context?: Context): Promise<
           : 0;
       const ackIds = extractAckIds(body["ackIds"], MAX_INBOX_SIZE);
 
-      const auth = await loadAuthorizedHostRoom(store, code, hostToken);
+      const ipLimitResponse = checkIpLookupFailureRateLimit(clientIp, Date.now());
+      if (ipLimitResponse) return ipLimitResponse;
+
+      const auth = await loadAuthorizedHostRoom(store, code, hostToken, clientIp);
       if (!auth.ok) return auth.response;
       const { meta, etag: metaEtag } = auth;
 
@@ -1652,7 +1716,6 @@ export default async function handler(req: Request, context?: Context): Promise<
       const [inboxList, presenceList] = await Promise.all([
         store.list({ prefix: inboxPrefix(code) }),
         store.list({ prefix: presencePrefix(code) }),
-        ...ackIds.map((id) => store.delete(inboxItemKey(code, id))),
         ...(shouldRefreshMeta
           ? [
               store.set(
@@ -1760,7 +1823,10 @@ export default async function handler(req: Request, context?: Context): Promise<
         return jsonResponse({ ok: false, error: "INVALID_PAYLOAD" }, 400);
       }
 
-      const auth = await loadAuthorizedHostRoom(store, code, hostToken);
+      const ipLimitResponse = checkIpLookupFailureRateLimit(clientIp, Date.now());
+      if (ipLimitResponse) return ipLimitResponse;
+
+      const auth = await loadAuthorizedHostRoom(store, code, hostToken, clientIp);
       if (!auth.ok) return auth.response;
 
       const now = Date.now();
@@ -1794,6 +1860,9 @@ export default async function handler(req: Request, context?: Context): Promise<
       const playerCurrentSubmissions = body["playerCurrentSubmissions"];
       const senderToPlayerId = body["senderToPlayerId"];
       const perSenderRooms = body["perSenderRooms"];
+
+      const ipLimitResponse = checkIpLookupFailureRateLimit(clientIp, Date.now());
+      if (ipLimitResponse) return ipLimitResponse;
 
       if (isPlainObject(baseRoom)) {
         const incomingVersion = extractRoomVersion(baseRoom);
@@ -1836,7 +1905,7 @@ export default async function handler(req: Request, context?: Context): Promise<
         }
 
         const [auth, initialBroadcastEntry] = await Promise.all([
-          loadAuthorizedHostRoom(store, code, hostToken),
+          loadAuthorizedHostRoom(store, code, hostToken, clientIp),
           store.getWithMetadata(broadcastKey(code)),
         ]);
         if (!auth.ok) return auth.response;
@@ -1891,12 +1960,14 @@ export default async function handler(req: Request, context?: Context): Promise<
             } else {
               const reloaded = await loadRoomMetaWithEtag(store, code);
               if (!reloaded) {
+                recordIpLookupFailure(clientIp, Date.now());
                 return {
                   committed: true,
                   response: jsonResponse({ ok: false, error: "ROOM_NOT_FOUND" }, 404),
                 };
               }
               if (!tokensMatch(hostToken, reloaded.meta.hostToken)) {
+                recordIpLookupFailure(clientIp, Date.now());
                 return {
                   committed: true,
                   response: jsonResponse({ ok: false, error: "FORBIDDEN" }, 403),
@@ -1954,7 +2025,7 @@ export default async function handler(req: Request, context?: Context): Promise<
         });
       }
 
-      const auth = await loadAuthorizedHostRoom(store, code, hostToken);
+      const auth = await loadAuthorizedHostRoom(store, code, hostToken, clientIp);
       if (!auth.ok) return auth.response;
 
       if (isPlainObject(perSenderRooms)) {
@@ -2026,7 +2097,10 @@ export default async function handler(req: Request, context?: Context): Promise<
 
     case "host_close": {
       const hostToken = body["hostToken"];
-      const auth = await loadAuthorizedHostRoom(store, code, hostToken, () =>
+      const ipLimitResponse = checkIpLookupFailureRateLimit(clientIp, Date.now());
+      if (ipLimitResponse) return ipLimitResponse;
+
+      const auth = await loadAuthorizedHostRoom(store, code, hostToken, clientIp, () =>
         jsonResponse({ ok: true }),
       );
       if (!auth.ok) return auth.response;
@@ -2048,12 +2122,16 @@ export default async function handler(req: Request, context?: Context): Promise<
         return jsonResponse({ ok: false, error: "PAYLOAD_TOO_LARGE" }, 413);
       }
 
+      const ipLimitResponse = checkIpLookupFailureRateLimit(clientIp, Date.now());
+      if (ipLimitResponse) return ipLimitResponse;
+
       const tokenKey = clientTokenKey(code, senderId);
       const [meta, rawTokenEntry] = await Promise.all([
         loadRoomMeta(store, code),
         store.get(tokenKey),
       ]);
       if (!meta) {
+        recordIpLookupFailure(clientIp, Date.now());
         return jsonResponse({ ok: false, error: "ROOM_NOT_FOUND" }, 404);
       }
 
@@ -2062,15 +2140,16 @@ export default async function handler(req: Request, context?: Context): Promise<
 
       if (isNewSender) {
         if (payload.type !== "JOIN" && payload.type !== "REJOIN") {
+          recordIpLookupFailure(clientIp, Date.now());
           return jsonResponse({ ok: false, error: "FORBIDDEN" }, 403);
         }
       } else if (!tokensMatch(clientToken, existingTokenEntry.token)) {
+        recordIpLookupFailure(clientIp, Date.now());
         return jsonResponse({ ok: false, error: "FORBIDDEN" }, 403);
       }
 
       const now = Date.now();
       if (isNewSender) {
-        const clientIp = extractClientIp(req, context);
         const registerRateLimit = checkAndConsumeRateLimits(
           [
             {
@@ -2183,6 +2262,7 @@ export default async function handler(req: Request, context?: Context): Promise<
         } else {
           const racedEntry = parseJson<ClientTokenEntry>(await store.get(tokenKey));
           if (!racedEntry || !tokensMatch(clientToken, racedEntry.token)) {
+            recordIpLookupFailure(clientIp, Date.now());
             return jsonResponse({ ok: false, error: "FORBIDDEN" }, 403);
           }
           tokenEntryForPresence = racedEntry;
@@ -2260,11 +2340,15 @@ export default async function handler(req: Request, context?: Context): Promise<
         return jsonResponse({ ok: false, error: "INVALID_SENDER" }, 400);
       }
 
+      const ipLimitResponse = checkIpLookupFailureRateLimit(clientIp, Date.now());
+      if (ipLimitResponse) return ipLimitResponse;
+
       const [meta, rawTokenEntry] = await Promise.all([
         loadRoomMeta(store, code),
         store.get(clientTokenKey(code, senderId)),
       ]);
       if (!meta) {
+        recordIpLookupFailure(clientIp, Date.now());
         return jsonResponse({ ok: false, error: "ROOM_NOT_FOUND" }, 404);
       }
 
@@ -2274,11 +2358,32 @@ export default async function handler(req: Request, context?: Context): Promise<
         !isNonEmptyString(expectedTokenEntry.token) ||
         !tokensMatch(clientToken, expectedTokenEntry.token)
       ) {
+        recordIpLookupFailure(clientIp, Date.now());
         return jsonResponse({ ok: false, error: "FORBIDDEN" }, 403);
       }
 
-      const ackKeySet = new Set(ackIds.map((id) => outboxItemKey(code, senderId, id)));
       const now = Date.now();
+      const pollRateKey = `${code}:${senderId}`;
+      if (
+        !consumeRateLimit(
+          clientPollRateBuckets,
+          pollRateKey,
+          MAX_CLIENT_POLL_PER_WINDOW,
+          CLIENT_POLL_RATE_WINDOW_MS,
+          now,
+        )
+      ) {
+        const oldest = clientPollRateBuckets.get(pollRateKey)?.[0] ?? now;
+        const retryAfterSeconds = Math.max(
+          1,
+          Math.ceil((oldest + CLIENT_POLL_RATE_WINDOW_MS - now) / 1000),
+        );
+        return jsonResponse({ ok: false, error: "RATE_LIMITED" }, 429, {
+          "Retry-After": String(retryAfterSeconds),
+        });
+      }
+
+      const ackKeySet = new Set(ackIds.map((id) => outboxItemKey(code, senderId, id)));
       const presenceOps = buildPresenceWriteOps(
         store,
         code,
@@ -2301,14 +2406,12 @@ export default async function handler(req: Request, context?: Context): Promise<
       if (skipBroadcastRead) {
         [outboxList] = await Promise.all([
           store.list({ prefix: outboxPrefix(code, senderId) }),
-          ...ackIds.map((id) => store.delete(outboxItemKey(code, senderId, id))),
           ...presenceOps,
         ]);
       } else {
         [outboxList, rawBroadcast] = await Promise.all([
           store.list({ prefix: outboxPrefix(code, senderId) }),
           store.get(broadcastKey(code)),
-          ...ackIds.map((id) => store.delete(outboxItemKey(code, senderId, id))),
           ...presenceOps,
         ]);
       }
