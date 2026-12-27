@@ -6,10 +6,13 @@ import handler, {
   type BlobStoreLike,
   type BlobWriteResult,
   CLIENT_REGISTER_RATE_WINDOW_MS,
+  CLIENT_SEND_RATE_WINDOW_MS,
   HOST_OPEN_RATE_LIMIT_MAX,
   listMemoryStoreKeysForTests,
   MAX_CLIENT_REGISTER_PER_IP,
   MAX_CLIENT_REGISTER_PER_ROOM_IP,
+  MAX_CLIENT_SEND_PER_WINDOW,
+  MAX_INBOX_PER_SENDER,
   MAX_INBOX_SIZE,
   MAX_OUTBOX_PER_SENDER,
   MAX_REQUEST_BODY_BYTES,
@@ -2348,5 +2351,481 @@ describe("netlify/functions/room Blobs query consolidation regressions", () => {
     expect(
       [...tracker.backing.keys()].filter((k) => k.startsWith("room:SND01:outbox:sender_1:")),
     ).toHaveLength(MAX_OUTBOX_PER_SENDER);
+  });
+});
+
+type RoomModule = typeof import("./room");
+
+function createSharedBlobStore(): {
+  store: BlobStoreLike;
+  backing: Map<string, { value: string; etag: string }>;
+} {
+  const backing = new Map<string, { value: string; etag: string }>();
+  let etagSeq = 0;
+
+  const store: BlobStoreLike = {
+    async get(key: string): Promise<string | null> {
+      return backing.get(key)?.value ?? null;
+    },
+    async getWithMetadata(key: string): Promise<BlobGetWithMetadataResult | null> {
+      const entry = backing.get(key);
+      return entry ? { data: entry.value, etag: entry.etag } : null;
+    },
+    async set(key: string, value: string, options?: BlobSetOptions): Promise<BlobWriteResult> {
+      const existing = backing.get(key);
+      if (options?.onlyIfNew && existing !== undefined) {
+        return { modified: false };
+      }
+      if (options?.onlyIfMatch !== undefined) {
+        if (!existing || existing.etag !== options.onlyIfMatch) {
+          return { modified: false };
+        }
+      }
+      etagSeq += 1;
+      backing.set(key, { value, etag: `"shared-${etagSeq}"` });
+      return { modified: true };
+    },
+    async delete(key: string): Promise<void> {
+      backing.delete(key);
+    },
+    async list(options?: { prefix?: string }): Promise<BlobListResult> {
+      const prefix = options?.prefix ?? "";
+      const keys = [...backing.keys()].filter((k) => !prefix || k.startsWith(prefix)).sort();
+      return { blobs: keys.map((key) => ({ key })) };
+    },
+  };
+
+  return { store, backing };
+}
+
+async function postToInstance(
+  mod: RoomModule,
+  body: Record<string, unknown>,
+  clientIp?: string,
+): Promise<{
+  status: number;
+  headers: Headers;
+  data: Record<string, unknown>;
+}> {
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (clientIp) {
+    headers["x-nf-client-connection-ip"] = clientIp;
+  }
+  const req = new Request("https://namesis.netlify.app/api/room", {
+    method: "POST",
+    headers,
+    body: JSON.stringify(body),
+  });
+  const res = await mod.default(req);
+  return {
+    status: res.status,
+    headers: res.headers,
+    data: (await res.json()) as Record<string, unknown>,
+  };
+}
+
+describe("netlify/functions/room Blob-backed client quotas and multi-instance rate limits", () => {
+  beforeEach(() => {
+    resetMemoryStoreForTests();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    resetMemoryStoreForTests();
+  });
+
+  it("caps a concurrent burst of 15 client_send requests from one sender at MAX_INBOX_PER_SENDER (10) and rejects excess with 429 INBOX_QUOTA_EXCEEDED", async () => {
+    await post({ action: "host_open", code: "RACE1", hostToken: "host-race1" });
+    const joinRes = await post(
+      {
+        action: "client_send",
+        code: "RACE1",
+        senderId: "sender1",
+        payload: { type: "JOIN", playerId: "p1", nickname: "Alice" },
+      },
+      "198.51.100.10",
+    );
+    expect(joinRes.status).toBe(200);
+    const token = joinRes.data["clientToken"] as string;
+
+    // Rejected auth probes must roll back in-memory reservations and not block legitimate sends
+    const badAuthResults = await Promise.all(
+      Array.from({ length: 12 }, (_, i) =>
+        post(
+          {
+            action: "client_send",
+            code: "RACE1",
+            senderId: "sender1",
+            clientToken: "0".repeat(64),
+            payload: { type: "PING", playerId: "p1", ts: 100 + i },
+          },
+          "198.51.100.10",
+        ),
+      ),
+    );
+    expect(badAuthResults.every((r) => r.status === 403)).toBe(true);
+
+    // 15 parallel client_send PINGs after 1 pending JOIN -> at most 10 total inbox blobs
+    const results = await Promise.all(
+      Array.from({ length: 15 }, (_, i) =>
+        post(
+          {
+            action: "client_send",
+            code: "RACE1",
+            senderId: "sender1",
+            clientToken: token,
+            payload: { type: "PING", playerId: "p1", ts: 1000 + i },
+          },
+          "198.51.100.10",
+        ),
+      ),
+    );
+
+    const accepted = results.filter((r) => r.status === 200);
+    const rejected = results.filter((r) => r.status !== 200);
+    expect(accepted).toHaveLength(MAX_INBOX_PER_SENDER - 1);
+    expect(rejected).toHaveLength(15 - (MAX_INBOX_PER_SENDER - 1));
+    for (const res of rejected) {
+      expect(res.status).toBe(429);
+      expect(res.data).toEqual({ ok: false, error: "INBOX_QUOTA_EXCEEDED" });
+    }
+
+    const pendingInboxKeys = listMemoryStoreKeysForTests("room:RACE1:inbox:");
+    expect(pendingInboxKeys).toHaveLength(MAX_INBOX_PER_SENDER);
+  });
+
+  it("enforces MAX_INBOX_PER_SENDER, MAX_INBOX_SIZE, MAX_CLIENT_SEND_PER_WINDOW, and IP registration caps across two independent module instances sharing one BlobStoreLike", async () => {
+    const shared = createSharedBlobStore();
+    vi.resetModules();
+    const instanceA = (await import("./room")) as RoomModule;
+    vi.resetModules();
+    const instanceB = (await import("./room")) as RoomModule;
+    expect(instanceA).not.toBe(instanceB);
+
+    instanceA.resetMemoryStoreForTests();
+    instanceB.resetMemoryStoreForTests();
+    instanceA.setStoreForTests(shared.store);
+    instanceB.setStoreForTests(shared.store);
+
+    try {
+      // 1. Cross-instance MAX_INBOX_PER_SENDER (10)
+      expect(
+        (await postToInstance(instanceA, { action: "host_open", code: "MLT01", hostToken: "h1" }))
+          .status,
+      ).toBe(200);
+
+      const joinA = await postToInstance(
+        instanceA,
+        {
+          action: "client_send",
+          code: "MLT01",
+          senderId: "sender_shared",
+          payload: { type: "JOIN", playerId: "p1", nickname: "Shared" },
+        },
+        "198.51.100.1",
+      );
+      expect(joinA.status).toBe(200);
+      const sharedToken = joinA.data["clientToken"] as string;
+
+      // Send 8 more messages via instanceA (total 9)
+      for (let i = 0; i < MAX_INBOX_PER_SENDER - 2; i += 1) {
+        const res = await postToInstance(
+          instanceA,
+          {
+            action: "client_send",
+            code: "MLT01",
+            senderId: "sender_shared",
+            clientToken: sharedToken,
+            payload: { type: "PING", playerId: "p1", ts: 2000 + i },
+          },
+          "198.51.100.1",
+        );
+        expect(res.status).toBe(200);
+      }
+
+      // Concurrent 10th/11th send across instanceA and instanceB simultaneously -> at most 10 blobs
+      const [raceA, raceB] = await Promise.all([
+        postToInstance(
+          instanceA,
+          {
+            action: "client_send",
+            code: "MLT01",
+            senderId: "sender_shared",
+            clientToken: sharedToken,
+            payload: { type: "PING", playerId: "p1", ts: 3001 },
+          },
+          "198.51.100.1",
+        ),
+        postToInstance(
+          instanceB,
+          {
+            action: "client_send",
+            code: "MLT01",
+            senderId: "sender_shared",
+            clientToken: sharedToken,
+            payload: { type: "PING", playerId: "p1", ts: 3002 },
+          },
+          "198.51.100.1",
+        ),
+      ]);
+      const raceStatuses = [raceA.status, raceB.status].sort((a, b) => a - b);
+      expect(raceStatuses).toEqual([200, 429]);
+      const raceRejected = raceA.status === 429 ? raceA : raceB;
+      expect(raceRejected.data).toEqual({ ok: false, error: "INBOX_QUOTA_EXCEEDED" });
+
+      // Subsequent send on instanceB is also rejected with 429 INBOX_QUOTA_EXCEEDED
+      const overflowB = await postToInstance(
+        instanceB,
+        {
+          action: "client_send",
+          code: "MLT01",
+          senderId: "sender_shared",
+          clientToken: sharedToken,
+          payload: { type: "PING", playerId: "p1", ts: 3003 },
+        },
+        "198.51.100.1",
+      );
+      expect(overflowB.status).toBe(429);
+      expect(overflowB.data).toEqual({ ok: false, error: "INBOX_QUOTA_EXCEEDED" });
+
+      const inboxBlobsAfterPerSender = [...shared.backing.keys()].filter((k) =>
+        k.startsWith("room:MLT01:inbox:"),
+      );
+      expect(inboxBlobsAfterPerSender).toHaveLength(MAX_INBOX_PER_SENDER);
+
+      // 2. Cross-instance MAX_CLIENT_SEND_PER_WINDOW (20) with Retry-After
+      // Drain inbox via host_poll on instanceB, then send 10 more on instanceB (total 20 in window)
+      const poll1 = await postToInstance(instanceB, {
+        action: "host_poll",
+        code: "MLT01",
+        hostToken: "h1",
+        afterSeq: 0,
+      });
+      const ackIds1 = (poll1.data["messages"] as Array<{ id: string }>).map((m) => m.id);
+      await postToInstance(instanceB, {
+        action: "host_poll",
+        code: "MLT01",
+        hostToken: "h1",
+        afterSeq: 0,
+        ackIds: ackIds1,
+      });
+
+      for (let i = 0; i < MAX_CLIENT_SEND_PER_WINDOW - MAX_INBOX_PER_SENDER; i += 1) {
+        const res = await postToInstance(
+          instanceB,
+          {
+            action: "client_send",
+            code: "MLT01",
+            senderId: "sender_shared",
+            clientToken: sharedToken,
+            payload: { type: "PING", playerId: "p1", ts: 4000 + i },
+          },
+          "198.51.100.1",
+        );
+        expect(res.status).toBe(200);
+      }
+
+      // Drain again so inbox quota is 0, then 21st send on instanceA hits durable RATE_LIMITED
+      const poll2 = await postToInstance(instanceA, {
+        action: "host_poll",
+        code: "MLT01",
+        hostToken: "h1",
+        afterSeq: 0,
+      });
+      const ackIds2 = (poll2.data["messages"] as Array<{ id: string }>).map((m) => m.id);
+      await postToInstance(instanceA, {
+        action: "host_poll",
+        code: "MLT01",
+        hostToken: "h1",
+        afterSeq: 0,
+        ackIds: ackIds2,
+      });
+
+      const rateLimitedSend = await postToInstance(
+        instanceA,
+        {
+          action: "client_send",
+          code: "MLT01",
+          senderId: "sender_shared",
+          clientToken: sharedToken,
+          payload: { type: "PING", playerId: "p1", ts: 5000 },
+        },
+        "198.51.100.1",
+      );
+      expect(rateLimitedSend.status).toBe(429);
+      expect(rateLimitedSend.data).toEqual({ ok: false, error: "RATE_LIMITED" });
+      expect(Number(rateLimitedSend.headers.get("Retry-After"))).toBeGreaterThanOrEqual(1);
+      expect(Number(rateLimitedSend.headers.get("Retry-After"))).toBeLessThanOrEqual(
+        Math.ceil(CLIENT_SEND_RATE_WINDOW_MS / 1000),
+      );
+
+      // 3. Cross-instance IP registration caps (12/room, 24/IP)
+      expect(
+        (await postToInstance(instanceA, { action: "host_open", code: "MLT02", hostToken: "h2" }))
+          .status,
+      ).toBe(200);
+      expect(
+        (await postToInstance(instanceB, { action: "host_open", code: "MLT03", hostToken: "h3" }))
+          .status,
+      ).toBe(200);
+      expect(
+        (await postToInstance(instanceA, { action: "host_open", code: "MLT04", hostToken: "h4" }))
+          .status,
+      ).toBe(200);
+
+      const sharedIp = "203.0.113.88";
+      // Register 6 via instanceA and 6 via instanceB in MLT02 (total 12 = MAX_CLIENT_REGISTER_PER_ROOM_IP)
+      for (let i = 1; i <= MAX_CLIENT_REGISTER_PER_ROOM_IP; i += 1) {
+        const target = i % 2 === 0 ? instanceB : instanceA;
+        const res = await postToInstance(
+          target,
+          {
+            action: "client_send",
+            code: "MLT02",
+            senderId: `ip_r2_s_${i}`,
+            payload: { type: "JOIN", playerId: `p_${i}`, nickname: `P${i}` },
+          },
+          sharedIp,
+        );
+        expect(res.status).toBe(200);
+      }
+
+      // 13th registration in MLT02 on instanceB -> 429 RATE_LIMITED with Retry-After
+      const roomIpBlocked = await postToInstance(
+        instanceB,
+        {
+          action: "client_send",
+          code: "MLT02",
+          senderId: "ip_r2_overflow",
+          payload: { type: "JOIN", playerId: "p_over", nickname: "Over" },
+        },
+        sharedIp,
+      );
+      expect(roomIpBlocked.status).toBe(429);
+      expect(roomIpBlocked.data).toEqual({ ok: false, error: "RATE_LIMITED" });
+      expect(Number(roomIpBlocked.headers.get("Retry-After"))).toBeGreaterThanOrEqual(1);
+
+      // Register remaining 12 in MLT03 across instances (reaching 24 = MAX_CLIENT_REGISTER_PER_IP)
+      const remainingGlobal = MAX_CLIENT_REGISTER_PER_IP - MAX_CLIENT_REGISTER_PER_ROOM_IP;
+      for (let i = 1; i <= remainingGlobal; i += 1) {
+        const target = i % 2 === 0 ? instanceA : instanceB;
+        const res = await postToInstance(
+          target,
+          {
+            action: "client_send",
+            code: "MLT03",
+            senderId: `ip_r3_s_${i}`,
+            payload: { type: "JOIN", playerId: `p3_${i}`, nickname: `P3_${i}` },
+          },
+          sharedIp,
+        );
+        expect(res.status).toBe(200);
+      }
+
+      // 25th registration in MLT04 on instanceA -> 429 RATE_LIMITED with Retry-After
+      const globalIpBlocked = await postToInstance(
+        instanceA,
+        {
+          action: "client_send",
+          code: "MLT04",
+          senderId: "ip_r4_overflow",
+          payload: { type: "JOIN", playerId: "p4_over", nickname: "Over4" },
+        },
+        sharedIp,
+      );
+      expect(globalIpBlocked.status).toBe(429);
+      expect(globalIpBlocked.data).toEqual({ ok: false, error: "RATE_LIMITED" });
+      expect(Number(globalIpBlocked.headers.get("Retry-After"))).toBeGreaterThanOrEqual(1);
+
+      // 4. Cross-instance MAX_INBOX_SIZE (200)
+      expect(
+        (await postToInstance(instanceA, { action: "host_open", code: "MLT05", hostToken: "h5" }))
+          .status,
+      ).toBe(200);
+
+      // 20 distinct senders x 10 messages each = 200 messages, alternating across instanceA & instanceB
+      const senderCount = MAX_INBOX_SIZE / MAX_INBOX_PER_SENDER;
+      const senderTokens: string[] = [];
+      for (let s = 1; s <= senderCount; s += 1) {
+        const senderId = `bulk_s_${s}`;
+        const ip = `198.51.101.${s}`;
+        const joinRes = await postToInstance(
+          s % 2 === 0 ? instanceB : instanceA,
+          {
+            action: "client_send",
+            code: "MLT05",
+            senderId,
+            payload: { type: "JOIN", playerId: `bp_${s}`, nickname: `Bulk ${s}` },
+          },
+          ip,
+        );
+        expect(joinRes.status).toBe(200);
+        const tok = joinRes.data["clientToken"] as string;
+        senderTokens.push(tok);
+
+        for (let m = 1; m < MAX_INBOX_PER_SENDER; m += 1) {
+          const pingRes = await postToInstance(
+            m % 2 === 0 ? instanceA : instanceB,
+            {
+              action: "client_send",
+              code: "MLT05",
+              senderId,
+              clientToken: tok,
+              payload: { type: "PING", playerId: `bp_${s}`, ts: s * 100 + m },
+            },
+            ip,
+          );
+          expect(pingRes.status).toBe(200);
+        }
+      }
+
+      // 201st message from a brand-new sender on instanceB -> 429 INBOX_FULL
+      const inboxFullRes = await postToInstance(
+        instanceB,
+        {
+          action: "client_send",
+          code: "MLT05",
+          senderId: "bulk_overflow_sender",
+          payload: { type: "JOIN", playerId: "bp_over", nickname: "Over" },
+        },
+        "198.51.101.200",
+      );
+      expect(inboxFullRes.status).toBe(429);
+      expect(inboxFullRes.data).toEqual({ ok: false, error: "INBOX_FULL" });
+      expect(
+        [...shared.backing.keys()].filter((k) => k.startsWith("room:MLT05:inbox:")),
+      ).toHaveLength(MAX_INBOX_SIZE);
+    } finally {
+      instanceA.resetMemoryStoreForTests();
+      instanceB.resetMemoryStoreForTests();
+    }
+  });
+
+  it("cleans up room-scoped rate-limit and inbox quota keys in deleteRoomKeys on host_close", async () => {
+    await post({ action: "host_open", code: "CLN01", hostToken: "host-cln1" }, "192.0.2.1");
+    const joinRes = await post(
+      {
+        action: "client_send",
+        code: "CLN01",
+        senderId: "sender_clean",
+        payload: { type: "JOIN", playerId: "p_clean", nickname: "Clean" },
+      },
+      "203.0.113.44",
+    );
+    expect(joinRes.status).toBe(200);
+
+    const keysBeforeClose = listMemoryStoreKeysForTests("room:CLN01:");
+    expect(keysBeforeClose).toContain("room:CLN01:inbox_quota");
+    expect(keysBeforeClose).toContain("room:CLN01:ratelimit:send:sender_clean");
+    expect(keysBeforeClose).toContain("room:CLN01:ratelimit:reg_ip:203.0.113.44");
+
+    const closeRes = await post({
+      action: "host_close",
+      code: "CLN01",
+      hostToken: "host-cln1",
+    });
+    expect(closeRes.status).toBe(200);
+
+    expect(listMemoryStoreKeysForTests("room:CLN01:")).toEqual([]);
   });
 });
