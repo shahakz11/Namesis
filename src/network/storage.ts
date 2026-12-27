@@ -14,6 +14,7 @@ import {
   isValidRoomState,
   type PlayerAvatar,
   type RoomState,
+  type RoundResult,
   sanitizeRoomCode,
 } from "@/types";
 import {
@@ -334,25 +335,49 @@ function parseStoredHostSession(raw: string, maxAgeMs: number): SavedHostSession
   }
 }
 
-function pruneRoomForHostStorage(room: RoomState): RoomState {
+function pruneRoomForHostStorage(room: RoomState, keepPriorRoundResults = true): RoomState {
   const currentRoundSubmissions = Object.hasOwn(room.submissions, room.round)
     ? room.submissions[room.round]
     : undefined;
-  const currentRoundResults = Object.hasOwn(room.roundResults, room.round)
-    ? room.roundResults[room.round]
-    : undefined;
+
+  const preservedRoundResults: Record<number, RoundResult[]> = {};
+  if (keepPriorRoundResults) {
+    for (const [key, value] of Object.entries(room.roundResults)) {
+      const roundNum = Number(key);
+      if (
+        Number.isInteger(roundNum) &&
+        roundNum >= 1 &&
+        roundNum <= room.round &&
+        String(roundNum) === key &&
+        Array.isArray(value)
+      ) {
+        preservedRoundResults[roundNum] = value;
+      }
+    }
+  } else if (
+    Number.isInteger(room.round) &&
+    room.round >= 1 &&
+    Object.hasOwn(room.roundResults, room.round)
+  ) {
+    const currentRoundResults = room.roundResults[room.round];
+    if (Array.isArray(currentRoundResults)) {
+      preservedRoundResults[room.round] = currentRoundResults;
+    }
+  }
 
   return {
     ...room,
     submissions:
       currentRoundSubmissions !== undefined ? { [room.round]: currentRoundSubmissions } : {},
-    roundResults: currentRoundResults !== undefined ? { [room.round]: currentRoundResults } : {},
+    roundResults: preservedRoundResults,
   };
 }
 
 /**
- * Persists the active host session (credentials + active-round authoritative RoomState)
- * in `localStorage` so an accidental host tab reload can resume the live room.
+ * Persists the active host session (credentials + authoritative RoomState with active-round
+ * submissions and completed round results) in `localStorage` so an accidental host tab reload
+ * can resume the live room without losing podium recap history. Falls back to storing only the
+ * active round's results if the full write fails (e.g. `QuotaExceededError`).
  */
 export function saveHostSession(session: SavedHostSession): void {
   if (session.isSolo === true) {
@@ -387,15 +412,24 @@ export function saveHostSession(session: SavedHostSession): void {
     hostNickname,
     localPlayerId,
     isSolo: false,
-    room: pruneRoomForHostStorage(session.room),
+    room: pruneRoomForHostStorage(session.room, true),
     savedAt: Number.isFinite(session.savedAt) ? session.savedAt : Date.now(),
   };
 
-  writeStorageItem(
-    getBrowserStorage("localStorage"),
-    HOST_SESSION_STORAGE_KEY,
-    JSON.stringify(record),
-  );
+  const storage = getBrowserStorage("localStorage");
+  const fullWritten = writeStorageItem(storage, HOST_SESSION_STORAGE_KEY, JSON.stringify(record));
+  if (!fullWritten && storage) {
+    const fallbackRoom = pruneRoomForHostStorage(session.room, false);
+    if (
+      Object.keys(fallbackRoom.roundResults).length < Object.keys(record.room.roundResults).length
+    ) {
+      writeStorageItem(
+        storage,
+        HOST_SESSION_STORAGE_KEY,
+        JSON.stringify({ ...record, room: fallbackRoom }),
+      );
+    }
+  }
 }
 
 /**
