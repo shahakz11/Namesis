@@ -2624,7 +2624,7 @@ describe("network module", () => {
         let lastSeq = 0;
         const payloads: Array<{
           payload: Record<string, unknown>;
-          expectKind: "RELAY_EDGE_REJECT" | "JOIN_ACK" | "UNAUTHORIZED" | "SLOT_RECLAIMED";
+          expectKind: "RELAY_EDGE_REJECT" | "JOIN_ACK" | "SLOT_RECLAIMED";
         }> = [
           {
             payload: { type: "JOIN", playerId: tc.targetId, nickname: "Hijack" },
@@ -2637,7 +2637,7 @@ describe("network module", () => {
           {
             payload: { type: "SUBMIT_GUESS", playerId: tc.targetId, round: 1, guess: "דוד" },
             expectKind:
-              tc.expectType === "RELAY_EDGE_REJECT" ? "RELAY_EDGE_REJECT" : "UNAUTHORIZED",
+              tc.expectType === "RELAY_EDGE_REJECT" ? "RELAY_EDGE_REJECT" : "SLOT_RECLAIMED",
           },
           {
             payload: { type: "LEAVE", playerId: tc.targetId },
@@ -2671,8 +2671,24 @@ describe("network module", () => {
             expect(JSON.stringify(polled)).not.toContain(secretHostGuess);
             continue;
           }
-          if (!clientToken) {
-            clientToken = sent["clientToken"] as string;
+          if (step.expectKind === "SLOT_RECLAIMED") {
+            // Prior rejected JOIN_ACK revoked the sender slot on delivery
+            expect(sent).toMatchObject({ ok: false, error: "FORBIDDEN" });
+            expect(JSON.stringify(sent)).not.toContain(secretHostGuess);
+
+            const polled = await postRelay({
+              action: "client_poll",
+              code: roomCode,
+              senderId: tc.senderId,
+              clientToken,
+              afterSeq: lastSeq,
+            });
+            expect(polled).toMatchObject({ ok: false, error: "FORBIDDEN" });
+            expect(JSON.stringify(polled)).not.toContain(secretHostGuess);
+            continue;
+          }
+          if (typeof sent["clientToken"] === "string") {
+            clientToken = sent["clientToken"];
           }
 
           await vi.advanceTimersByTimeAsync(150);
@@ -2687,24 +2703,15 @@ describe("network module", () => {
             clientToken,
             afterSeq: lastSeq,
           });
-          if (step.expectKind === "SLOT_RECLAIMED") {
-            expect(polled).toMatchObject({ ok: false, error: "FORBIDDEN" });
-            expect(JSON.stringify(polled)).not.toContain(secretHostGuess);
-            continue;
-          }
           const msgs =
             (polled["messages"] as Array<{ seq: number; payload: HostToClientMessage }>) ?? [];
           expect(msgs.length).toBeGreaterThanOrEqual(1);
           lastSeq = msgs[msgs.length - 1]!.seq;
-          if (step.expectKind === "UNAUTHORIZED") {
-            expect(msgs[0]!.payload).toMatchObject({ type: "ERROR", code: "UNAUTHORIZED" });
-          } else {
-            expect(msgs[0]!.payload).toMatchObject({
-              type: "JOIN_ACK",
-              playerId: tc.targetId,
-              accepted: false,
-            });
-          }
+          expect(msgs[0]!.payload).toMatchObject({
+            type: "JOIN_ACK",
+            playerId: tc.targetId,
+            accepted: false,
+          });
           expect(JSON.stringify(polled)).not.toContain(secretHostGuess);
         }
       }
