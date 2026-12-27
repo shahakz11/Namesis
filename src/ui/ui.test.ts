@@ -8288,18 +8288,32 @@ describe("Mobile Modal, Desktop Home Layout & Control Polish", () => {
 
     const cardsGrid = home.element.querySelector<HTMLElement>(".grid.grid-cols-1.md\\:grid-cols-2");
     expect(cardsGrid).not.toBeNull();
-    expect(cardsGrid?.classList.contains("items-stretch")).toBe(true);
+    expect(cardsGrid?.classList.contains("items-start")).toBe(true);
+    expect(cardsGrid?.classList.contains("items-stretch")).toBe(false);
 
     // Resume banner sits full-width as a direct child of <main> above the two-column grid
     const resumeBanner = home.element.querySelector<HTMLElement>("#resume-session-banner");
     expect(resumeBanner?.parentElement).toBe(home.element);
     expect(cardsGrid?.contains(resumeBanner)).toBe(false);
 
-    // Default order: startCard first, joinCard second
+    // Default order: startCard first, joinCard second, both hugging their content
     const gridCards = Array.from(cardsGrid!.children) as HTMLElement[];
     expect(gridCards.length).toBe(2);
-    expect(gridCards[0]?.querySelector("#btn-solo-quick-play")).not.toBeNull();
-    expect(gridCards[1]?.querySelector("#btn-join-room")).not.toBeNull();
+    const startCardEl = gridCards[0]!;
+    const joinCardEl = gridCards[1]!;
+    expect(startCardEl.querySelector("#btn-solo-quick-play")).not.toBeNull();
+    expect(joinCardEl.querySelector("#btn-join-room")).not.toBeNull();
+    expect(startCardEl.classList.contains("justify-between")).toBe(false);
+    expect(
+      startCardEl
+        .querySelector("#btn-solo-quick-play")
+        ?.parentElement?.classList.contains("mt-auto"),
+    ).toBe(false);
+    const joinFormEl = joinCardEl.querySelector("form");
+    expect(joinFormEl?.classList.contains("flex-1")).toBe(false);
+    const joinBtnEl = joinCardEl.querySelector("#btn-join-room");
+    expect(joinBtnEl?.classList.contains("mt-auto")).toBe(false);
+    expect(joinBtnEl?.parentElement?.classList.contains("mt-auto")).toBe(false);
 
     // startCard header uses text-start on all widths (no text-center)
     const startHeadingWrapper = gridCards[0]?.querySelector("h2")?.parentElement;
