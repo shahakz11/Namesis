@@ -34,6 +34,18 @@ export type ConstraintTier = "classic" | "spicy";
 
 export type BotDifficulty = "easy" | "medium" | "hard";
 
+export const GAME_COUNTRIES = ["IL", "US"] as const;
+
+export type GameCountry = (typeof GAME_COUNTRIES)[number];
+
+export function isValidGameCountry(value: unknown): value is GameCountry {
+  return value === "IL" || value === "US";
+}
+
+export function resolveGameCountry(value: unknown): GameCountry {
+  return isValidGameCountry(value) ? value : "IL";
+}
+
 /**
  * All 18 verified constraints from docs/GAME_SPEC.md §4.1:
  * `none` + 10 Classic + 7 Spicy (every constraint verified >= 97 matches in NAMES_DB).
@@ -74,6 +86,7 @@ export interface ConstraintDefinition {
 }
 
 export interface GameSettings {
+  country: GameCountry;
   roundsCount: RoundsCount;
   roundDurationSec: RoundDurationSec;
   constraintMode: ConstraintMode;
@@ -83,7 +96,6 @@ export interface GameSettings {
   hostPlays: boolean;
   allowSpectators?: boolean;
   countdownSec: number;
-  country?: CountryCode;
 }
 
 export const MAX_PLAYERS_PER_ROOM = 24;
@@ -240,6 +252,7 @@ export function getRandomAvatar(
 }
 
 export const DEFAULT_GAME_SETTINGS: Readonly<GameSettings> = Object.freeze({
+  country: "IL",
   roundsCount: 5,
   roundDurationSec: 30,
   constraintMode: "classic",
@@ -711,6 +724,14 @@ export function isValidRoomState(value: unknown): value is SanitizedRoomState {
     }
   }
   if (!isRecord(value["settings"])) return false;
+  const rawCountry = value["settings"]["country"];
+  if (rawCountry === undefined) {
+    if (!Object.isFrozen(value["settings"]) && Object.isExtensible(value["settings"])) {
+      value["settings"]["country"] = DEFAULT_GAME_SETTINGS.country;
+    }
+  } else if (!isValidGameCountry(rawCountry)) {
+    return false;
+  }
   if (
     value["settings"]["allowSpectators"] !== undefined &&
     typeof value["settings"]["allowSpectators"] !== "boolean"

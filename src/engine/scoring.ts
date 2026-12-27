@@ -3,6 +3,7 @@
  * rarity tiers/meters, leaderboard & podium tie-breakers, and WhatsApp share summary.
  */
 
+import { getCountryMeta } from "@/data/countryMeta";
 import {
   type ConstraintId,
   type CountryCode,
@@ -626,7 +627,10 @@ export function formatShareSummary(
 
     if (rarest?.name && rarest.count > 0) {
       const formattedCount = rarest.count.toLocaleString("he-IL");
-      lines.push(`💎 השם הכי נדיר שלי: "${rarest.name}" (רק ${formattedCount} בישראל)`);
+      const countryMeta = getCountryMeta(room.settings.country);
+      lines.push(
+        `💎 השם הכי נדיר שלי: "${rarest.name}" (${countryMeta.formatOnlyInCountry(formattedCount)})`,
+      );
     }
 
     lines.push("");
@@ -647,8 +651,9 @@ export function formatShareSummary(
 
   if (room.rarestOverall) {
     const formattedCount = room.rarestOverall.count.toLocaleString("he-IL");
+    const countryMeta = getCountryMeta(room.settings.country);
     lines.push(
-      `💎 השם הכי נדיר: "${room.rarestOverall.name}" (רק ${formattedCount} בישראל — ${room.rarestOverall.nickname})`,
+      `💎 השם הכי נדיר: "${room.rarestOverall.name}" (${countryMeta.formatOnlyInCountry(formattedCount)} — ${room.rarestOverall.nickname})`,
     );
   }
 

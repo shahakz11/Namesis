@@ -43,8 +43,6 @@ export interface NameInsightCandidate {
   isWinner?: boolean;
   /** Optional subtitle detail appended after "נתוני הלמ״ס הרשמיים" (e.g. "הוגש ע״י שחק (את/ה)"). */
   subtitleDetail?: string;
-  /** Optional custom heading prefix before `: ${name}` (defaults to winner vs generic heading). */
-  headingPrefix?: string;
 }
 
 export interface NameInsightsCardOptions {
@@ -68,18 +66,6 @@ export interface NameInsightsCardHandle {
   getSelectedName: () => string | null;
   dispose: () => void;
 }
-
-export interface WinnerNameCandidate {
-  name: string;
-  playerNames: readonly string[];
-}
-
-export interface WinnerInsightsCardOptions {
-  winners: readonly WinnerNameCandidate[];
-  loader?: (rawName: string) => Promise<NameInsights | null>;
-}
-
-export type WinnerInsightsCardHandle = NameInsightsCardHandle;
 
 interface SectorMeta {
   key: keyof NameInsights["sectors"];
@@ -398,7 +384,7 @@ function buildTrendChart(decades: readonly NameInsightsDecade[], name: string): 
 
 /**
  * Renders the full demographic & historical insights body for a single `NameInsights` record.
- * Exported for direct unit testing as well as internal use by `createWinnerInsightsCard`.
+ * Exported for direct unit testing as well as internal use by `createNameInsightsCard`.
  */
 export function buildNameInsightsBody(insights: NameInsights): HTMLElement {
   const genderTotal = insights.gender.male + insights.gender.female;
@@ -616,8 +602,7 @@ function formatCandidateHeading(
     return "מאחורי השם";
   }
   const name = displayName || candidate.name;
-  const prefix =
-    candidate.headingPrefix ?? (candidate.isWinner ? "מאחורי השם המנצח" : "מאחורי השם");
+  const prefix = candidate.isWinner ? "מאחורי השם המנצח" : "מאחורי השם";
   return `${prefix}: ${name}`;
 }
 
@@ -1039,21 +1024,4 @@ export function createNameInsightsCard(options: NameInsightsCardOptions): NameIn
       renderToken += 1;
     },
   };
-}
-
-/**
- * Compatible wrapper around `createNameInsightsCard` for Rank 1 winning name(s).
- */
-export function createWinnerInsightsCard(
-  options: WinnerInsightsCardOptions,
-): WinnerInsightsCardHandle {
-  return createNameInsightsCard({
-    candidates: options.winners.map((winner) => ({
-      name: winner.name,
-      playerNames: winner.playerNames,
-      isWinner: true,
-    })),
-    loader: options.loader,
-    id: "winner-insights-card",
-  });
 }
