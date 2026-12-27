@@ -198,17 +198,21 @@ const CONSTRAINT_BY_ID: ReadonlyMap<ConstraintId, ConstraintDefinition> = new Ma
   ROUND_CONSTRAINTS.map((c) => [c.id, c]),
 );
 
-const CLASSIC_ACTIVE_IDS: readonly ConstraintId[] = ROUND_CONSTRAINTS.filter(
-  (c) => c.tier === "classic" && c.id !== "none",
-).map((c) => c.id);
+export const CLASSIC_ACTIVE_CONSTRAINT_IDS: readonly ConstraintId[] = Object.freeze(
+  ROUND_CONSTRAINTS.filter((c) => c.tier === "classic" && c.id !== "none").map((c) => c.id),
+);
 
-const SPICY_ACTIVE_IDS: readonly ConstraintId[] = ROUND_CONSTRAINTS.filter(
-  (c) => c.tier === "spicy",
-).map((c) => c.id);
+export const SPICY_ACTIVE_CONSTRAINT_IDS: readonly ConstraintId[] = Object.freeze(
+  ROUND_CONSTRAINTS.filter((c) => c.tier === "spicy").map((c) => c.id),
+);
 
-const ALL_ACTIVE_IDS: readonly ConstraintId[] = ROUND_CONSTRAINTS.filter(
-  (c) => c.id !== "none",
-).map((c) => c.id);
+export const ALL_ACTIVE_CONSTRAINT_IDS: readonly ConstraintId[] = Object.freeze(
+  ROUND_CONSTRAINTS.filter((c) => c.id !== "none").map((c) => c.id),
+);
+
+const CLASSIC_ACTIVE_IDS = CLASSIC_ACTIVE_CONSTRAINT_IDS;
+const SPICY_ACTIVE_IDS = SPICY_ACTIVE_CONSTRAINT_IDS;
+const ALL_ACTIVE_IDS = ALL_ACTIVE_CONSTRAINT_IDS;
 
 export function getConstraintById(id: ConstraintId): ConstraintDefinition {
   return CONSTRAINT_BY_ID.get(id) ?? ROUND_CONSTRAINTS[0]!;
@@ -375,16 +379,22 @@ export function selectNextConstraint(
   }
 
   // mode === "custom"
-  const customId = room.settings.customConstraintId;
-  if (roundNum <= 1 && CONSTRAINT_BY_ID.has(customId)) {
-    return customId;
+  const rawPool = room.settings.customConstraintPool;
+  const validPool: ConstraintId[] = [];
+  if (Array.isArray(rawPool) && rawPool.length > 0) {
+    const seen = new Set<ConstraintId>();
+    for (const id of rawPool) {
+      if (id !== "none" && CONSTRAINT_BY_ID.has(id) && !seen.has(id)) {
+        seen.add(id);
+        validPool.push(id);
+      }
+    }
   }
 
-  const rawPool = room.settings.customConstraintPool;
-  const validPool =
-    Array.isArray(rawPool) && rawPool.length > 0
-      ? rawPool.filter((id) => CONSTRAINT_BY_ID.has(id))
-      : [];
+  const customId = room.settings.customConstraintId;
+  if (roundNum <= 1 && customId !== "none" && CONSTRAINT_BY_ID.has(customId)) {
+    return customId;
+  }
 
   if (validPool.length > 0) {
     return (

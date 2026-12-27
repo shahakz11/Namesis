@@ -98,6 +98,7 @@ export interface ClientTransport {
   reconnect(): boolean;
   updateAvatar?(avatarEmoji: AvatarEmoji, avatarColor: AvatarColor): boolean;
   sendReaction?(emoji: ReactionEmoji): boolean;
+  updateNickname?(nickname: string): boolean;
   submitGuess(round: number, guess: string): Promise<boolean>;
   leave(): void;
   dispose(): void;
@@ -553,6 +554,9 @@ export function createClientTransport(
         lastSyncVersion = raw.room.version;
         lastSyncUpdatedAt = raw.room.updatedAt;
         const selfPlayer = getOwnRecordValue(raw.room.players, playerId);
+        if (selfPlayer?.nickname) {
+          nickname = selfPlayer.nickname;
+        }
         const selfSpectator = getOwnRecordValue(raw.room.spectators, playerId);
         const isSelfDisconnected =
           (selfPlayer && !selfPlayer.connected) || (selfSpectator && !selfSpectator.connected);
@@ -1181,6 +1185,26 @@ export function createClientTransport(
         playerId,
         emoji,
       });
+    },
+
+    updateNickname(nextNickname: string): boolean {
+      if (disposed || kicked || leftIntentionally || currentStatus !== "ready") {
+        return false;
+      }
+      const trimmed = nextNickname.trim().slice(0, 18);
+      if (trimmed.length < 2) {
+        return false;
+      }
+      const msg: ClientToHostMessage = {
+        type: "UPDATE_NICKNAME",
+        playerId,
+        nickname: trimmed,
+      };
+      if (!isValidClientMessage(msg)) {
+        return false;
+      }
+      nickname = trimmed;
+      return sendClientMessage(msg);
     },
 
     async submitGuess(round: number, guess: string): Promise<boolean> {

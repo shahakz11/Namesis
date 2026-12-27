@@ -15,10 +15,11 @@ import {
   getRandomAvatar,
   type PlayerAvatar,
 } from "@/types";
+import { announcePolite } from "../announcer";
 import { el } from "../dom";
 import { AVATAR_COLOR_STYLES } from "./avatarBadge";
 
-const AVATAR_EMOJI_LABELS: Readonly<Record<AvatarEmoji, string>> = Object.freeze({
+export const AVATAR_EMOJI_LABELS: Readonly<Record<AvatarEmoji, string>> = Object.freeze({
   "🦁": "אריה",
   "🐼": "פנדה",
   "🦄": "חד-קרן",
@@ -36,6 +37,12 @@ const AVATAR_EMOJI_LABELS: Readonly<Record<AvatarEmoji, string>> = Object.freeze
   "🌈": "קשת",
   "🎯": "מטרה",
 });
+
+export function describeAvatar(avatar: PlayerAvatar): string {
+  const emojiLabel = AVATAR_EMOJI_LABELS[avatar.emoji] ?? avatar.emoji;
+  const colorLabel = (AVATAR_COLOR_STYLES[avatar.color] ?? AVATAR_COLOR_STYLES.amber).label;
+  return `${emojiLabel}, צבע מסגרת ${colorLabel}`;
+}
 
 export interface AvatarPickerOptions {
   id?: string;
@@ -144,7 +151,9 @@ export function createAvatarPicker(options: AvatarPickerOptions): AvatarPickerVi
       dataset: { avatarRandomize: "true" },
       on: {
         click: () => {
-          commitChange(getRandomAvatar(current));
+          const next = getRandomAvatar(current);
+          commitChange(next);
+          announcePolite(`אווטאר אקראי: ${describeAvatar(next)}`);
         },
       },
     },
