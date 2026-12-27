@@ -52,7 +52,6 @@ import type { NameInsights } from "../data/nameInsights";
 import { getActiveAnnouncerElement, mountAnnouncerScope } from "./announcer";
 import { AVATAR_COLOR_STYLES } from "./components/avatarBadge";
 import { AVATAR_EMOJI_LABELS, createAvatarPicker, describeAvatar } from "./components/avatarPicker";
-import { registerLoadedAvatarPicker } from "./components/avatarPickerLoader";
 import { createKickPlayerButton } from "./components/kickPlayerButton";
 import { createReactionOverlay, MAX_CONCURRENT_REACTION_NODES } from "./components/reactions";
 import { createRecoveryActionButton, createRecoveryBanner } from "./components/recoveryBanner";
@@ -83,16 +82,6 @@ import {
   transferFocusIfContained,
 } from "./index";
 import { normalizeCustomConstraintPool, resolveLobbyMode } from "./screens/lobby";
-import { registerLoadedRoomScreens } from "./screens/roomScreensLoader";
-
-registerLoadedAvatarPicker(createAvatarPicker);
-registerLoadedRoomScreens({
-  createCountdownScreen,
-  createInputScreen,
-  createLobbyScreen,
-  createPodiumScreen,
-  createResultsScreen,
-});
 
 // Mock qrcode & canvas-confetti for fast hermetic jsdom tests
 vi.mock("qrcode", () => ({

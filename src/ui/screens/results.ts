@@ -36,11 +36,10 @@ import {
   type RoomState,
   type RoundResult,
 } from "@/types";
-import { preloadNameInsights } from "../../data/nameInsights";
 import { announcePolite } from "../announcer";
 import { createPlayerAvatarBadge } from "../components/avatarBadge";
 import { createKickPlayerButton } from "../components/kickPlayerButton";
-import { createNameInsightsCard, type NameInsightCandidate } from "../components/nameInsightsCard";
+import type { NameInsightCandidate, NameInsightsCardHandle } from "../components/nameInsightsCard";
 import { createReactionTray } from "../components/reactions";
 import { getNonValidStatusBadge, RARITY_TIER_META } from "../components/roundBadges";
 import {
@@ -51,6 +50,7 @@ import {
   replaceChildrenPreservingFocus,
   triggerConfetti,
 } from "../dom";
+import { nameInsightsCardLoader, nameInsightsDataLoader } from "../lazyModules";
 
 export interface ResultsCallbacks {
   onNextRound: () => void;
@@ -196,10 +196,31 @@ export function createResultsScreen(
       entry.playerNames.length > 0 ? `הוגש ע״י ${formatHebrewList(entry.playerNames)}` : undefined,
   }));
 
+  let resultsDisposed = false;
+  let pendingInspectName: string | null = null;
+
   // Softly preload shards only for Rank 1 winners and the local player name to limit initial requests
-  for (const entry of insightEntries) {
-    if (entry.isWinner || entry.isLocalPlayer) {
-      preloadNameInsights(entry.name);
+  const preloadTargets = insightEntries
+    .filter((entry) => entry.isWinner || entry.isLocalPlayer)
+    .map((entry) => entry.name);
+  if (preloadTargets.length > 0) {
+    const loadedInsights = nameInsightsDataLoader.get();
+    if (loadedInsights) {
+      for (const name of preloadTargets) {
+        loadedInsights.preloadNameInsights(name);
+      }
+    } else {
+      void nameInsightsDataLoader
+        .load()
+        .then((mod) => {
+          if (resultsDisposed) return;
+          for (const name of preloadTargets) {
+            mod.preloadNameInsights(name);
+          }
+        })
+        .catch(() => {
+          // Best-effort shard preload
+        });
     }
   }
 
@@ -214,17 +235,56 @@ export function createResultsScreen(
     }
   };
 
-  const winnerInsights =
-    roundCandidates.length > 0
-      ? createNameInsightsCard({
-          candidates: roundCandidates,
-          id: "winner-insights-card",
-          switcherAriaLabel: "בחירת שם מהסיבוב להצגת נתוני למ״ס",
-          onSelectName: (selectedName) => {
-            syncInspectButtonStyles(selectedName);
-          },
+  let winnerInsights: NameInsightsCardHandle | null = null;
+  let winnerInsightsNode: HTMLElement | null = null;
+
+  if (roundCandidates.length > 0) {
+    const loadedCard = nameInsightsCardLoader.get();
+    if (loadedCard) {
+      winnerInsights = loadedCard.createNameInsightsCard({
+        candidates: roundCandidates,
+        id: "winner-insights-card",
+        switcherAriaLabel: "בחירת שם מהסיבוב להצגת נתוני למ״ס",
+        onSelectName: (selectedName) => {
+          syncInspectButtonStyles(selectedName);
+        },
+      });
+      winnerInsightsNode = winnerInsights.element;
+    } else {
+      const placeholder = el("div", {
+        className: "reveal-card",
+        attrs: { "aria-hidden": "true" },
+      });
+      winnerInsightsNode = placeholder;
+      void nameInsightsCardLoader
+        .load()
+        .then((mod) => {
+          if (resultsDisposed) return;
+          winnerInsights = mod.createNameInsightsCard({
+            candidates: roundCandidates,
+            id: "winner-insights-card",
+            initialSelectedName: pendingInspectName ?? undefined,
+            switcherAriaLabel: "בחירת שם מהסיבוב להצגת נתוני למ״ס",
+            onSelectName: (selectedName) => {
+              syncInspectButtonStyles(selectedName);
+            },
+          });
+          winnerInsights.element.classList.add("reveal-card");
+          if (revealComplete) {
+            winnerInsights.element.classList.add("reveal-card-visible");
+            winnerInsights.element.removeAttribute("aria-hidden");
+          } else {
+            winnerInsights.element.setAttribute("aria-hidden", "true");
+          }
+          placeholder.replaceWith(winnerInsights.element);
+          winnerInsightsNode = winnerInsights.element;
+          syncInspectButtonStyles(winnerInsights.getSelectedName());
         })
-      : null;
+        .catch(() => {
+          // Non-fatal: results remain fully playable without insights card
+        });
+    }
+  }
 
   const timers: number[] = [];
   let revealComplete = false;
@@ -346,7 +406,7 @@ export function createResultsScreen(
 
     const inspectName = res.count > 0 ? (res.canonicalName || res.submittedName).trim() : "";
     const inspectBtn =
-      inspectName && winnerInsights
+      inspectName && roundCandidates.length > 0
         ? el(
             "button",
             {
@@ -367,6 +427,11 @@ export function createResultsScreen(
               on: {
                 click: () => {
                   if (!revealComplete) return;
+                  if (!winnerInsights) {
+                    pendingInspectName = inspectName;
+                    syncInspectButtonStyles(inspectName);
+                    return;
+                  }
                   winnerInsights.selectName(inspectName);
                   syncInspectButtonStyles(winnerInsights.getSelectedName());
                   if (typeof winnerInsights.element.scrollIntoView === "function") {
@@ -512,9 +577,9 @@ export function createResultsScreen(
         )
       : null;
 
-  if (winnerInsights) {
-    winnerInsights.element.classList.add("reveal-card");
-    winnerInsights.element.setAttribute("aria-hidden", "true");
+  if (winnerInsightsNode) {
+    winnerInsightsNode.classList.add("reveal-card");
+    winnerInsightsNode.setAttribute("aria-hidden", "true");
   }
 
   // Cumulative Leaderboard
@@ -695,7 +760,7 @@ export function createResultsScreen(
       attrs: { hidden: true, "aria-hidden": "true" },
     },
     gemBanner,
-    winnerInsights?.element ?? null,
+    winnerInsightsNode,
     leaderboardCard,
     reactionTray?.element ?? null,
     advanceSection,
@@ -727,7 +792,7 @@ export function createResultsScreen(
     }
     for (const section of [
       gemBanner,
-      winnerInsights?.element ?? null,
+      winnerInsightsNode,
       leaderboardCard,
       reactionTray?.element ?? null,
       advanceSection,
@@ -874,6 +939,7 @@ export function createResultsScreen(
       renderLeaderboard(nextRoom);
     },
     dispose: () => {
+      resultsDisposed = true;
       winnerInsights?.dispose();
       reactionTray?.dispose();
       for (const t of timers) {

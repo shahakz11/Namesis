@@ -27,6 +27,7 @@ export const DEFAULT_RELAY_CLIENT_TIMEOUT_MS = 12_000;
 export const DEFAULT_RELAY_LIVENESS_SWEEP_INTERVAL_MS = 2_000;
 export const DEFAULT_RELAY_RECONNECTING_ERRORS = 2;
 export const DEFAULT_RELAY_MAX_CONSECUTIVE_ERRORS = 5;
+export const INVALID_REJOIN_REASON = "לא הצלחנו לשחזר את החיבור הקודם לחדר. נסו להצטרף מחדש.";
 
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 

@@ -7,7 +7,7 @@
  */
 
 import { Check, Copy, Eye, EyeOff, Lock, LockOpen, QrCode, Share2, TriangleAlert } from "lucide";
-import { buildInviteUrl, isLocalhostUrl } from "@/network";
+import { buildInviteUrl, isLocalhostUrl } from "@/network/url";
 import { copyToClipboard, el, icon, isShareAbortError, type LucideIconNode } from "../dom";
 
 const COPY_FEEDBACK_MS = 2000;

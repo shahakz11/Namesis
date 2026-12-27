@@ -44,11 +44,6 @@ import {
 import { announcePolite } from "../announcer";
 import { createAvatarBadge, describeAvatar, updateAvatarBadge } from "../components/avatarBadge";
 import type { AvatarPickerView } from "../components/avatarPicker";
-import {
-  type CreateAvatarPickerFn,
-  getLoadedAvatarPicker,
-  loadAvatarPicker,
-} from "../components/avatarPickerLoader";
 import { createRecoveryActionButton, createRecoveryBanner } from "../components/recoveryBanner";
 import { createSoloCareerStrip } from "../components/soloCareerStrip";
 import {
@@ -59,6 +54,7 @@ import {
   setFieldError,
   transferFocusIfContained,
 } from "../dom";
+import { avatarPickerLoader } from "../lazyModules";
 
 export interface ResumeSessionInfo {
   roomCode: string;
@@ -310,8 +306,7 @@ export function createHomeScreen(
     ? { ...initial.initialAvatar }
     : { ...DEFAULT_PLAYER_AVATAR };
   let isAvatarPickerOpen = false;
-  let isAvatarPickerLoading = false;
-  let isDisposed = false;
+  let homeDisposed = false;
   let avatarPicker: AvatarPickerView | null = null;
 
   const avatarPreviewBadge = createAvatarBadge({
@@ -333,75 +328,58 @@ export function createHomeScreen(
     callbacks.onAvatarChange?.({ ...selectedAvatar });
   };
 
+  const mountAvatarPicker = (
+    createPicker: typeof import("../components/avatarPicker").createAvatarPicker,
+  ): void => {
+    if (!avatarPicker) {
+      avatarPicker = createPicker({
+        value: selectedAvatar,
+        compact: true,
+        onChange: (next) => {
+          syncAvatarUI(next);
+        },
+        onClose: () => {
+          setAvatarPickerOpen(false);
+          avatarToggleBtn.focus();
+        },
+      });
+      avatarPickerSlot.replaceChildren(avatarPicker.element);
+    } else {
+      avatarPicker.setValue(selectedAvatar);
+    }
+    avatarPicker.element.hidden = false;
+    avatarPickerSlot.hidden = false;
+  };
+
   const setAvatarPickerOpen = (open: boolean): void => {
     isAvatarPickerOpen = open;
-    avatarPickerSlot.hidden = !open;
     avatarToggleBtn.setAttribute("aria-expanded", String(open));
-  };
-
-  const mountAvatarPicker = (createPickerFn: CreateAvatarPickerFn): AvatarPickerView => {
-    if (avatarPicker) {
-      return avatarPicker;
-    }
-    const picker = createPickerFn({
-      value: selectedAvatar,
-      compact: true,
-      onChange: (next) => {
-        syncAvatarUI(next);
-      },
-      onClose: () => {
-        setAvatarPickerOpen(false);
-        avatarToggleBtn.focus();
-      },
-    });
-    avatarPicker = picker;
-    avatarPickerSlot.replaceChildren(picker.element);
-    return picker;
-  };
-
-  const handleAvatarToggleClick = (): void => {
-    if (isAvatarPickerOpen) {
-      setAvatarPickerOpen(false);
+    if (!open) {
+      avatarPickerSlot.hidden = true;
+      if (avatarPicker) {
+        avatarPicker.element.hidden = true;
+      }
       return;
     }
 
-    const loadedCreatePicker = getLoadedAvatarPicker();
-    if (loadedCreatePicker) {
-      const picker = mountAvatarPicker(loadedCreatePicker);
-      picker.setValue(selectedAvatar);
-      setAvatarPickerOpen(true);
+    const loaded = avatarPickerLoader.get();
+    if (loaded) {
+      mountAvatarPicker(loaded.createAvatarPicker);
       return;
     }
 
-    isAvatarPickerOpen = true;
-    avatarToggleBtn.setAttribute("aria-expanded", "true");
-    if (isAvatarPickerLoading) {
-      return;
-    }
-
-    isAvatarPickerLoading = true;
-    void loadAvatarPicker()
-      .then((createPickerFn) => {
-        isAvatarPickerLoading = false;
-        if (isDisposed) {
-          return;
-        }
-        const picker = mountAvatarPicker(createPickerFn);
-        picker.setValue(selectedAvatar);
-        if (isAvatarPickerOpen) {
-          avatarPickerSlot.hidden = false;
-          avatarToggleBtn.setAttribute("aria-expanded", "true");
-        } else {
+    void avatarPickerLoader
+      .load()
+      .then((mod) => {
+        if (homeDisposed || !isAvatarPickerOpen) return;
+        mountAvatarPicker(mod.createAvatarPicker);
+      })
+      .catch(() => {
+        if (!homeDisposed && isAvatarPickerOpen) {
+          isAvatarPickerOpen = false;
           avatarPickerSlot.hidden = true;
           avatarToggleBtn.setAttribute("aria-expanded", "false");
         }
-      })
-      .catch(() => {
-        isAvatarPickerLoading = false;
-        if (isDisposed) {
-          return;
-        }
-        setAvatarPickerOpen(false);
       });
   };
 
@@ -420,7 +398,7 @@ export function createHomeScreen(
       },
       on: {
         click: () => {
-          handleAvatarToggleClick();
+          setAvatarPickerOpen(!isAvatarPickerOpen);
         },
       },
     },
@@ -1257,7 +1235,7 @@ export function createHomeScreen(
       }
     },
     dispose: () => {
-      isDisposed = true;
+      homeDisposed = true;
       if (dailyCountdownInterval !== null && typeof window !== "undefined") {
         window.clearInterval(dailyCountdownInterval);
         dailyCountdownInterval = null;

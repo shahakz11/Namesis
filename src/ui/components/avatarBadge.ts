@@ -12,15 +12,6 @@ import {
 } from "@/types";
 import { el } from "../dom";
 
-export type AvatarBadgeSize = "xs" | "sm" | "md" | "lg";
-
-export interface AvatarColorStyle {
-  label: string;
-  ringClass: string;
-  glowClass: string;
-  swatchBgClass: string;
-}
-
 export const AVATAR_EMOJI_LABELS: Readonly<Record<AvatarEmoji, string>> = Object.freeze({
   "🦁": "אריה",
   "🐼": "פנדה",
@@ -39,6 +30,15 @@ export const AVATAR_EMOJI_LABELS: Readonly<Record<AvatarEmoji, string>> = Object
   "🌈": "קשת",
   "🎯": "מטרה",
 });
+
+export type AvatarBadgeSize = "xs" | "sm" | "md" | "lg";
+
+export interface AvatarColorStyle {
+  label: string;
+  ringClass: string;
+  glowClass: string;
+  swatchBgClass: string;
+}
 
 export const AVATAR_COLOR_STYLES: Readonly<Record<AvatarColor, AvatarColorStyle>> = Object.freeze({
   amber: {
