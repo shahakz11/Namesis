@@ -5,12 +5,16 @@ import handler, {
   type BlobSetOptions,
   type BlobStoreLike,
   type BlobWriteResult,
+  CLIENT_POLL_RATE_WINDOW_MS,
   CLIENT_REGISTER_RATE_WINDOW_MS,
   HOST_OPEN_RATE_LIMIT_MAX,
+  IP_LOOKUP_FAILURE_RATE_WINDOW_MS,
   listMemoryStoreKeysForTests,
+  MAX_CLIENT_POLL_PER_WINDOW,
   MAX_CLIENT_REGISTER_PER_IP,
   MAX_CLIENT_REGISTER_PER_ROOM_IP,
   MAX_INBOX_SIZE,
+  MAX_IP_LOOKUP_FAILURES_PER_WINDOW,
   MAX_OUTBOX_PER_SENDER,
   MAX_REQUEST_BODY_BYTES,
   MAX_SENDERS_PER_ROOM,
@@ -1097,6 +1101,7 @@ describe("netlify/functions/room relay authentication & sender-bound snapshots",
     expect(openRes.status).toBe(200);
 
     // 40 unauthenticated PING probes from one IP with distinct senderIds must all be rejected
+    // (403 FORBIDDEN up to MAX_IP_LOOKUP_FAILURES_PER_WINDOW, then 429 RATE_LIMITED)
     for (let i = 1; i <= MAX_SENDERS_PER_ROOM; i += 1) {
       const probeRes = await post(
         {
@@ -1107,11 +1112,17 @@ describe("netlify/functions/room relay authentication & sender-bound snapshots",
         },
         "203.0.113.10",
       );
-      expect(probeRes.status).toBe(403);
-      expect(probeRes.data).toEqual({ ok: false, error: "FORBIDDEN" });
+      if (i <= MAX_IP_LOOKUP_FAILURES_PER_WINDOW) {
+        expect(probeRes.status).toBe(403);
+        expect(probeRes.data).toEqual({ ok: false, error: "FORBIDDEN" });
+      } else {
+        expect(probeRes.status).toBe(429);
+        expect(probeRes.data).toEqual({ ok: false, error: "RATE_LIMITED" });
+        expect(Number(probeRes.headers.get("Retry-After"))).toBeGreaterThanOrEqual(1);
+      }
     }
 
-    // Unauthenticated SUBMIT_GUESS and LEAVE from unregistered senderIds are also rejected
+    // Unauthenticated SUBMIT_GUESS and LEAVE from unregistered senderIds (fresh IP) are also rejected with 403
     const unauthGuess = await post(
       {
         action: "client_send",
@@ -1119,7 +1130,7 @@ describe("netlify/functions/room relay authentication & sender-bound snapshots",
         senderId: "s_guess_probe",
         payload: { type: "SUBMIT_GUESS", playerId: "p_probe", round: 1, guess: "נועה" },
       },
-      "203.0.113.10",
+      "203.0.113.11",
     );
     expect(unauthGuess.status).toBe(403);
     expect(unauthGuess.data).toEqual({ ok: false, error: "FORBIDDEN" });
@@ -1131,7 +1142,7 @@ describe("netlify/functions/room relay authentication & sender-bound snapshots",
         senderId: "s_leave_probe",
         payload: { type: "LEAVE", playerId: "p_probe" },
       },
-      "203.0.113.10",
+      "203.0.113.11",
     );
     expect(unauthLeave.status).toBe(403);
     expect(unauthLeave.data).toEqual({ ok: false, error: "FORBIDDEN" });
@@ -1512,7 +1523,7 @@ describe("netlify/functions/room relay authentication & sender-bound snapshots",
     expect(outboxSendRes.status).toBe(200);
     const outboxMsgId = outboxSendRes.data["id"] as string;
 
-    // 1. 3,500 duplicate ackIds on client_poll deduplicate to a single store.delete() call
+    // 1. 3,500 duplicate non-existent ackIds on client_poll trigger zero store.delete() calls
     deletedKeys.length = 0;
     const dupClientPoll = await post({
       action: "client_poll",
@@ -1523,10 +1534,9 @@ describe("netlify/functions/room relay authentication & sender-bound snapshots",
       ackIds: Array.from({ length: 3500 }, () => "a"),
     });
     expect(dupClientPoll.status).toBe(200);
-    expect(deletedKeys).toHaveLength(1);
-    expect(deletedKeys.length).toBeLessThanOrEqual(MAX_OUTBOX_PER_SENDER);
+    expect(deletedKeys).toHaveLength(0);
 
-    // 2. 3,500 duplicate ackIds on host_poll deduplicate to a single store.delete() call
+    // 2. 3,500 duplicate non-existent ackIds on host_poll trigger zero store.delete() calls
     deletedKeys.length = 0;
     const dupHostPoll = await post({
       action: "host_poll",
@@ -1536,10 +1546,9 @@ describe("netlify/functions/room relay authentication & sender-bound snapshots",
       ackIds: Array.from({ length: 3500 }, () => "a"),
     });
     expect(dupHostPoll.status).toBe(200);
-    expect(deletedKeys).toHaveLength(1);
-    expect(deletedKeys.length).toBeLessThanOrEqual(MAX_INBOX_SIZE);
+    expect(deletedKeys).toHaveLength(0);
 
-    // 3. Oversized distinct ackIds on client_poll are capped at MAX_OUTBOX_PER_SENDER (50)
+    // 3. Oversized distinct fabricated ackIds on client_poll trigger zero store.delete() calls
     deletedKeys.length = 0;
     const distinctClientAckIds = Array.from(
       { length: MAX_OUTBOX_PER_SENDER + 100 },
@@ -1554,9 +1563,9 @@ describe("netlify/functions/room relay authentication & sender-bound snapshots",
       ackIds: distinctClientAckIds,
     });
     expect(cappedClientPoll.status).toBe(200);
-    expect(deletedKeys).toHaveLength(MAX_OUTBOX_PER_SENDER);
+    expect(deletedKeys).toHaveLength(0);
 
-    // 4. Oversized distinct ackIds on host_poll are capped at MAX_INBOX_SIZE (200)
+    // 4. Oversized distinct fabricated ackIds on host_poll trigger zero store.delete() calls
     deletedKeys.length = 0;
     const distinctHostAckIds = Array.from({ length: MAX_INBOX_SIZE + 100 }, (_, i) => `h${i}`);
     const cappedHostPoll = await post({
@@ -1567,9 +1576,9 @@ describe("netlify/functions/room relay authentication & sender-bound snapshots",
       ackIds: distinctHostAckIds,
     });
     expect(cappedHostPoll.status).toBe(200);
-    expect(deletedKeys).toHaveLength(MAX_INBOX_SIZE);
+    expect(deletedKeys).toHaveLength(0);
 
-    // 5. Duplicate IDs before a real ID do not consume unique-ID budget
+    // 5. Duplicate non-existent IDs before a real ID do not consume unique-ID budget and only delete the existing key
     deletedKeys.length = 0;
     const dupThenRealClientPoll = await post({
       action: "client_poll",
@@ -1580,7 +1589,8 @@ describe("netlify/functions/room relay authentication & sender-bound snapshots",
       ackIds: [...Array.from({ length: MAX_OUTBOX_PER_SENDER + 10 }, () => "dup"), outboxMsgId],
     });
     expect(dupThenRealClientPoll.status).toBe(200);
-    expect(deletedKeys).toHaveLength(2);
+    expect(deletedKeys).toHaveLength(1);
+    expect(deletedKeys[0]).toBe(`room:ACK01:outbox:sender-ack:${outboxMsgId}`);
     expect(dupThenRealClientPoll.data["messages"]).toEqual([]);
 
     // 6. Empty/invalid ackIds still preserves afterSeq > 0 fallback deletion
@@ -1622,6 +1632,7 @@ describe("netlify/functions/room relay authentication & sender-bound snapshots",
     expect(inboxBefore).toHaveLength(1);
 
     // Flood 200 unauthenticated ephemeral LEAVE requests for unregistered senderIds
+    // (403 FORBIDDEN up to MAX_IP_LOOKUP_FAILURES_PER_WINDOW, then 429 RATE_LIMITED)
     for (let i = 1; i <= 200; i += 1) {
       const res = await post(
         {
@@ -1632,8 +1643,13 @@ describe("netlify/functions/room relay authentication & sender-bound snapshots",
         },
         "203.0.113.50",
       );
-      expect(res.status).toBe(403);
-      expect(res.data).toEqual({ ok: false, error: "FORBIDDEN" });
+      if (i <= MAX_IP_LOOKUP_FAILURES_PER_WINDOW) {
+        expect(res.status).toBe(403);
+        expect(res.data).toEqual({ ok: false, error: "FORBIDDEN" });
+      } else {
+        expect(res.status).toBe(429);
+        expect(res.data).toEqual({ ok: false, error: "RATE_LIMITED" });
+      }
     }
 
     // No inbox entries or client tokens were created for the unregistered LEAVE probes
@@ -2059,7 +2075,7 @@ describe("netlify/functions/room Blobs query consolidation regressions", () => {
       );
       expect(joinAckIds).toHaveLength(playerCount);
 
-      // Overlap ackIds deletion with prefix listing in Wave 2 (no extra wave!)
+      // List inbox prefix first (Wave 2) and delete only existing matched ackIds (Wave 3)
       tracker.resetMetrics();
       const ackHostPoll = await post({
         action: "host_poll",
@@ -2070,7 +2086,7 @@ describe("netlify/functions/room Blobs query consolidation regressions", () => {
       });
       expect(ackHostPoll.status).toBe(200);
       expect(ackHostPoll.data["messages"]).toEqual([]);
-      expect(tracker.getMetrics().waves).toBe(2);
+      expect(tracker.getMetrics().waves).toBe(3);
 
       // Prime first client_poll for player 1 so lastPolledAt is recorded
       const firstClientPoll = await post({
@@ -2742,5 +2758,259 @@ describe("netlify/functions/room Blobs query consolidation regressions", () => {
     const registeredKeys = listMemoryStoreKeysForTests("room:RACE1:client:");
     expect(registeredKeys.length).toBeLessThanOrEqual(MAX_SENDERS_PER_ROOM);
     expect(registeredKeys).toHaveLength(MAX_SENDERS_PER_ROOM);
+  });
+});
+
+describe("netlify/functions/room per-IP lookup failure limits & bounded client polling", () => {
+  beforeEach(() => {
+    resetMemoryStoreForTests();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    resetMemoryStoreForTests();
+  });
+
+  it("rate-limits repeated unauthenticated client_poll, client_send (PING), host_poll, and host_open probes per IP with 429 and zero blob ops once throttled", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-01-01T00:00:00.000Z"));
+
+    const tracker = createWaveTrackingStore();
+    setStoreForTests(tracker.store);
+
+    const openRes = await post(
+      { action: "host_open", code: "ABCDE", hostToken: "host-tok-probe" },
+      "192.0.2.1",
+    );
+    expect(openRes.status).toBe(200);
+
+    const probeCases: Array<{
+      label: string;
+      ip: string;
+      buildBody: (i: number) => Record<string, unknown>;
+      expectedStatus: (i: number) => number;
+    }> = [
+      {
+        label: "client_poll",
+        ip: "198.51.100.11",
+        buildBody: (i) => ({
+          action: "client_poll",
+          code: i % 2 === 0 ? "ABCDE" : `ZZ${String(i).padStart(3, "0")}`,
+          senderId: "probe-sender",
+          clientToken: "invalid-token",
+        }),
+        expectedStatus: (i) => (i % 2 === 0 ? 403 : 404),
+      },
+      {
+        label: "client_send (PING)",
+        ip: "198.51.100.12",
+        buildBody: (i) => ({
+          action: "client_send",
+          code: i % 2 === 0 ? "ABCDE" : `YY${String(i).padStart(3, "0")}`,
+          senderId: `probe_${i}`,
+          payload: { type: "PING", playerId: "p_probe", ts: i },
+        }),
+        expectedStatus: (i) => (i % 2 === 0 ? 403 : 404),
+      },
+      {
+        label: "host_poll",
+        ip: "198.51.100.13",
+        buildBody: (i) => ({
+          action: "host_poll",
+          code: i % 2 === 0 ? "ABCDE" : `XX${String(i).padStart(3, "0")}`,
+          hostToken: "wrong-host-token",
+        }),
+        expectedStatus: (i) => (i % 2 === 0 ? 403 : 404),
+      },
+      {
+        label: "host_open",
+        ip: "198.51.100.14",
+        buildBody: () => ({
+          action: "host_open",
+          code: "ABCDE",
+          hostToken: "attacker-host-token",
+        }),
+        expectedStatus: () => 409,
+      },
+    ];
+
+    for (const testCase of probeCases) {
+      for (let i = 0; i < MAX_IP_LOOKUP_FAILURES_PER_WINDOW; i += 1) {
+        const res = await post(testCase.buildBody(i), testCase.ip);
+        expect(res.status, `${testCase.label} probe #${i}`).toBe(testCase.expectedStatus(i));
+      }
+
+      // Next request from the same IP is rejected with 429 RATE_LIMITED + Retry-After before any blob ops
+      tracker.resetMetrics();
+      const throttled = await post(testCase.buildBody(999), testCase.ip);
+      expect(throttled.status, `${testCase.label} throttled`).toBe(429);
+      expect(throttled.data).toEqual({ ok: false, error: "RATE_LIMITED" });
+      expect(Number(throttled.headers.get("Retry-After"))).toBeGreaterThanOrEqual(1);
+      expect(tracker.getMetrics().ops).toHaveLength(0);
+    }
+
+    // Other actions (host_send, host_broadcast, host_close) are also blocked for a throttled IP with zero blob ops
+    const throttledIp = "198.51.100.11";
+    tracker.resetMetrics();
+    const blockedHostSend = await post(
+      {
+        action: "host_send",
+        code: "ABCDE",
+        hostToken: "host-tok-probe",
+        targetSenderId: "s_1",
+        payload: { type: "PONG", ts: 1 },
+      },
+      throttledIp,
+    );
+    expect(blockedHostSend.status).toBe(429);
+    const blockedHostBroadcast = await post(
+      {
+        action: "host_broadcast",
+        code: "ABCDE",
+        hostToken: "host-tok-probe",
+        baseRoom: { phase: "lobby", version: 1 },
+      },
+      throttledIp,
+    );
+    expect(blockedHostBroadcast.status).toBe(429);
+    const blockedHostClose = await post(
+      { action: "host_close", code: "ABCDE", hostToken: "host-tok-probe" },
+      throttledIp,
+    );
+    expect(blockedHostClose.status).toBe(429);
+    expect(tracker.getMetrics().ops).toHaveLength(0);
+
+    // Legitimate caller from a different IP is unaffected
+    const legitJoin = await post(
+      {
+        action: "client_send",
+        code: "ABCDE",
+        senderId: "legit-player",
+        payload: { type: "JOIN", playerId: "p_legit", nickname: "Legit" },
+      },
+      "198.51.100.99",
+    );
+    expect(legitJoin.status).toBe(200);
+
+    // Throttled IP recovers once the failure window elapses
+    vi.advanceTimersByTime(IP_LOOKUP_FAILURE_RATE_WINDOW_MS + 1);
+    const recovered = await post(
+      { action: "host_open", code: "ABCDE", hostToken: "attacker-host-token" },
+      "198.51.100.14",
+    );
+    expect(recovered.status).toBe(409);
+  });
+
+  it("caps authenticated client_poll per sender and skips non-existent ackIds deletes (proof-script regression)", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-01-01T00:00:00.000Z"));
+
+    const tracker = createWaveTrackingStore();
+    setStoreForTests(tracker.store);
+
+    expect(
+      (await post({ action: "host_open", code: "ABCDE", hostToken: "host-tok-proof" }, "192.0.2.1"))
+        .status,
+    ).toBe(200);
+
+    // 1. 120 unauthenticated client_poll probes from one IP must throttle with 429
+    let probe403 = 0;
+    let probe404 = 0;
+    let probe429 = 0;
+    for (let i = 0; i < 120; i += 1) {
+      const code = i % 2 === 0 ? "ABCDE" : `ZZ${String(i).padStart(3, "0")}`;
+      const res = await post(
+        {
+          action: "client_poll",
+          code,
+          senderId: "probe-sender",
+          clientToken: "invalid-token",
+        },
+        "203.0.113.200",
+      );
+      if (res.status === 403) probe403 += 1;
+      else if (res.status === 404) probe404 += 1;
+      else if (res.status === 429) {
+        probe429 += 1;
+        expect(Number(res.headers.get("Retry-After"))).toBeGreaterThanOrEqual(1);
+      }
+    }
+    expect(probe403 + probe404).toBe(MAX_IP_LOOKUP_FAILURES_PER_WINDOW);
+    expect(probe429).toBe(120 - MAX_IP_LOOKUP_FAILURES_PER_WINDOW);
+
+    // 2. 100 rapid authenticated client_poll requests with 50 fabricated ackIds
+    const joinRes = await post(
+      {
+        action: "client_send",
+        code: "ABCDE",
+        senderId: "flood-client",
+        payload: { type: "JOIN", playerId: "p_flood", nickname: "Flood" },
+      },
+      "203.0.113.201",
+    );
+    expect(joinRes.status).toBe(200);
+    const clientToken = joinRes.data["clientToken"] as string;
+
+    const fakeAckIds = Array.from({ length: 50 }, (_, idx) => `ack_${idx}`);
+    tracker.resetMetrics();
+
+    let poll200 = 0;
+    let poll429 = 0;
+    for (let i = 0; i < 100; i += 1) {
+      const res = await post(
+        {
+          action: "client_poll",
+          code: "ABCDE",
+          senderId: "flood-client",
+          clientToken,
+          ackIds: fakeAckIds,
+        },
+        "203.0.113.201",
+      );
+      if (res.status === 200) {
+        poll200 += 1;
+      } else if (res.status === 429) {
+        poll429 += 1;
+        expect(res.data).toEqual({ ok: false, error: "RATE_LIMITED" });
+        expect(Number(res.headers.get("Retry-After"))).toBeGreaterThanOrEqual(1);
+      }
+    }
+    expect(poll200).toBe(MAX_CLIENT_POLL_PER_WINDOW);
+    expect(poll429).toBe(100 - MAX_CLIENT_POLL_PER_WINDOW);
+
+    // Fabricated ackIds triggered zero store.delete calls
+    const deleteOps = tracker.getMetrics().ops.filter((op) => op.op === "delete");
+    expect(deleteOps).toHaveLength(0);
+
+    // Throttled client_poll performs no list/get(broadcast) ops
+    tracker.resetMetrics();
+    const stillThrottled = await post(
+      {
+        action: "client_poll",
+        code: "ABCDE",
+        senderId: "flood-client",
+        clientToken,
+        ackIds: fakeAckIds,
+      },
+      "203.0.113.201",
+    );
+    expect(stillThrottled.status).toBe(429);
+    expect(tracker.getMetrics().ops.filter((op) => op.op === "list")).toHaveLength(0);
+    expect(
+      tracker.getMetrics().ops.filter((op) => op.op === "get" && op.key.endsWith(":broadcast")),
+    ).toHaveLength(0);
+
+    // Sender recovers after CLIENT_POLL_RATE_WINDOW_MS
+    vi.advanceTimersByTime(CLIENT_POLL_RATE_WINDOW_MS + 1);
+    const recoveredPoll = await post(
+      {
+        action: "client_poll",
+        code: "ABCDE",
+        senderId: "flood-client",
+        clientToken,
+      },
+      "203.0.113.201",
+    );
+    expect(recoveredPoll.status).toBe(200);
   });
 });
