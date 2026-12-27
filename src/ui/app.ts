@@ -1571,9 +1571,11 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     pendingFlushBotsOnRetry = false;
     const token = room.roundToken;
 
+    const roomCountry = room.settings.country ?? DEFAULT_COUNTRY_CODE;
     const nextConstraint = activeDailyChallenge
-      ? (activeDailyChallenge.constraints[room.round - 1] ?? selectNextConstraint(room, room.round))
-      : selectNextConstraint(room, room.round);
+      ? (activeDailyChallenge.constraints[room.round - 1] ??
+        selectNextConstraint(room, room.round, Math.random, roomCountry))
+      : selectNextConstraint(room, room.round, Math.random, roomCountry);
     room.constraint = nextConstraint;
     room.roundConstraints = {
       ...(room.roundConstraints ?? {}),
@@ -2897,11 +2899,12 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     room = newRoom;
     screen = "room";
     isSoloSession = options.soloMode;
+    const newRoomCountry = newRoom.settings.country ?? DEFAULT_COUNTRY_CODE;
     activeDailyChallenge = options.dailyChallenge
       ? {
           dateKey: options.dailyChallenge.dateKey,
           puzzleNumber: options.dailyChallenge.puzzleNumber,
-          constraints: generateDailyConstraints(options.dailyChallenge.dateKey),
+          constraints: generateDailyConstraints(options.dailyChallenge.dateKey, newRoomCountry),
         }
       : null;
     lastDailyPodiumInfo = null;

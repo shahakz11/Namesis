@@ -29,6 +29,7 @@ import { getCountryMeta } from "@/data/countryMeta";
 import { getConstraintById, validateLiveInput } from "@/engine";
 import {
   type AppRole,
+  DEFAULT_COUNTRY_CODE,
   getOwnRecordValue,
   type LiveInputValidation,
   type Player,
@@ -146,7 +147,8 @@ export function createInputScreen(
   const isSoloMode = Boolean(options.soloMode);
   const canHostKick = isHost && !isSoloMode;
   const showEarlyFinishControls = isHost && !isSoloMode;
-  const constraint = getConstraintById(initialRoom.constraint);
+  const country = initialRoom.settings.country ?? DEFAULT_COUNTRY_CODE;
+  const constraint = getConstraintById(initialRoom.constraint, country);
   const localPlayer =
     !isSpectator && localPlayerId
       ? getOwnRecordValue(initialRoom.players, localPlayerId)
