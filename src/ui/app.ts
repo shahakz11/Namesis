@@ -486,6 +486,19 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   });
   toastEl.appendChild(toastInner);
 
+  const toastRegion = el(
+    "div",
+    {
+      id: "toast-region",
+      attrs: {
+        role: "region",
+        "aria-label": "התראות מערכת",
+        hidden: true,
+      },
+    },
+    toastEl,
+  );
+
   const isToastOpenInTopLayer = (): boolean => {
     if (isToastPopoverOpen) return true;
     try {
@@ -535,23 +548,16 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     toastEl.style.setProperty("--namesis-toast-bottom-offset", `${bottomOffsetPx}px`);
   };
 
-  const syncToastMountTarget = (): void => {
+  const syncToastMountTarget = (): boolean => {
     const openDialog = modalRoot.querySelector<HTMLDialogElement>("dialog[open]");
     const mountedInModal = openDialog !== null;
-    const targetParent: HTMLElement = openDialog ?? root;
+    const targetParent: HTMLElement = openDialog ?? toastRegion;
     if (toastEl.parentElement !== targetParent) {
       safeHideToastPopover();
-      if (targetParent === root) {
-        if (modalRoot.parentElement === root) {
-          root.insertBefore(toastEl, modalRoot);
-        } else {
-          root.appendChild(toastEl);
-        }
-      } else {
-        targetParent.appendChild(toastEl);
-      }
+      targetParent.appendChild(toastEl);
     }
     syncToastBottomOffset(mountedInModal);
+    return mountedInModal;
   };
 
   const showToast = (message: string): void => {
@@ -566,7 +572,8 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       toastHideTimeoutHandle = null;
     }
 
-    syncToastMountTarget();
+    const mountedInModal = syncToastMountTarget();
+    toastRegion.hidden = mountedInModal;
     toastInner.textContent = message;
     announcePolite(message);
 
@@ -601,12 +608,13 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       toastInner.classList.add("pointer-events-none");
       toastTimeoutHandle = null;
 
-      if (hasPopoverApi) {
-        toastHideTimeoutHandle = window.setTimeout(() => {
+      toastHideTimeoutHandle = window.setTimeout(() => {
+        if (hasPopoverApi) {
           safeHideToastPopover();
-          toastHideTimeoutHandle = null;
-        }, 200);
-      }
+        }
+        toastRegion.hidden = true;
+        toastHideTimeoutHandle = null;
+      }, 200);
     }, 3200);
   };
 
@@ -847,7 +855,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     hostStatusBanner.element,
     screenMount,
     reactionOverlay.element,
-    toastEl,
+    toastRegion,
     modalRoot,
   );
   const unmountRootAnnouncer = mountAnnouncerScope(root, "root");
