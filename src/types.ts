@@ -442,6 +442,11 @@ export type ClientToHostMessage =
       avatarColor: AvatarColor;
     }
   | {
+      type: "UPDATE_NICKNAME";
+      playerId: string;
+      nickname: string;
+    }
+  | {
       type: "SUBMIT_GUESS";
       playerId: string;
       round: number;
@@ -714,6 +719,8 @@ export function isValidClientMessage(value: unknown): value is ClientToHostMessa
         isValidAvatarEmoji(value["avatarEmoji"]) &&
         isValidAvatarColor(value["avatarColor"])
       );
+    case "UPDATE_NICKNAME":
+      return isValidClientPlayerId(value["playerId"]) && isNonEmptyString(value["nickname"], 2, 24);
     case "SUBMIT_GUESS":
       return (
         isValidClientPlayerId(value["playerId"]) &&
