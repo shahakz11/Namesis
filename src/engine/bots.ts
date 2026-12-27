@@ -43,7 +43,7 @@ function sampleBucket(difficulty: BotDifficulty, rng: () => number): RarityBucke
   const roll = rng();
   let cumulative = 0;
   for (let i = 0; i < weights.length; i++) {
-    cumulative += weights[i]!;
+    cumulative += weights[i] ?? 0;
     if (roll < cumulative) return i as RarityBucket;
   }
   return 3;
@@ -77,7 +77,10 @@ export function createBotPlayer(
 
   const persona =
     BOT_PERSONAS.find((p) => !takenNames.has(p.name.trim().toLowerCase())) ??
-    BOT_PERSONAS[existingBots.length % BOT_PERSONAS.length]!;
+    BOT_PERSONAS[existingBots.length % BOT_PERSONAS.length];
+  if (!persona) {
+    return null;
+  }
 
   const nickname = disambiguateNickname(persona.name, existingPlayers);
 
@@ -151,15 +154,15 @@ function pickUniqueFromList(
   if (list.length === 0) return null;
   if (pickedUnified.size === 0) {
     const idx = Math.floor(rng() * list.length);
-    return list[Math.min(idx, list.length - 1)] ?? list[0]!;
+    return list[Math.min(idx, list.length - 1)] ?? list[0] ?? null;
   }
 
   // O(1) rejection sampling for fast picks even on 50,000+ name databases
   const maxAttempts = Math.min(24, list.length * 2);
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
     const idx = Math.floor(rng() * list.length);
-    const candidate = list[Math.min(idx, list.length - 1)]!;
-    if (!pickedUnified.has(unifyFinalLetters(candidate))) {
+    const candidate = list[Math.min(idx, list.length - 1)];
+    if (candidate !== undefined && !pickedUnified.has(unifyFinalLetters(candidate))) {
       return candidate;
     }
   }
@@ -168,7 +171,7 @@ function pickUniqueFromList(
   const available = list.filter((k) => !pickedUnified.has(unifyFinalLetters(k)));
   if (available.length === 0) return null;
   const idx = Math.floor(rng() * available.length);
-  return available[Math.min(idx, available.length - 1)] ?? available[0]!;
+  return available[Math.min(idx, available.length - 1)] ?? available[0] ?? null;
 }
 
 /**
@@ -215,7 +218,7 @@ export function pickBotGuess(
 
   // All matching names already picked — pick any matching name
   const fallbackIdx = Math.floor(rng() * all.length);
-  return all[Math.min(fallbackIdx, all.length - 1)] ?? all[0]!;
+  return all[Math.min(fallbackIdx, all.length - 1)] ?? all[0] ?? "דוד";
 }
 
 /**

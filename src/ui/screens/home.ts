@@ -747,7 +747,7 @@ export function createHomeScreen(
         }
       : null;
 
-  if (activeHostResume && activeHostResume.roomCode) {
+  if (activeHostResume?.roomCode) {
     const phaseLabel =
       activeHostResume.phase === "lobby"
         ? "בלובי"
@@ -855,7 +855,7 @@ export function createHomeScreen(
         }
       : null;
 
-  if (activeResume && activeResume.roomCode && activeResume.nickname) {
+  if (activeResume?.roomCode && activeResume.nickname) {
     resumeBtn = el(
       "button",
       {

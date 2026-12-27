@@ -283,7 +283,7 @@ export function createReactionOverlay(): ReactionOverlayHandle {
       return;
     }
 
-    const lane = EDGE_LANES[laneCursor % EDGE_LANES.length]!;
+    const lane = EDGE_LANES[laneCursor % EDGE_LANES.length] ?? EDGE_LANES[0];
     laneCursor += 1;
 
     const bubble = el(

@@ -189,9 +189,11 @@ export function createAvatarPicker(options: AvatarPickerOptions): AvatarPickerVi
 
           if (nextIdx !== null) {
             ev.preventDefault();
-            const nextEmoji = AVATAR_EMOJIS[nextIdx]!;
-            commitChange({ ...current, emoji: nextEmoji });
-            emojiButtons.get(nextEmoji)?.focus();
+            const nextEmoji = AVATAR_EMOJIS[nextIdx];
+            if (nextEmoji) {
+              commitChange({ ...current, emoji: nextEmoji });
+              emojiButtons.get(nextEmoji)?.focus();
+            }
           }
         },
       },
@@ -259,9 +261,11 @@ export function createAvatarPicker(options: AvatarPickerOptions): AvatarPickerVi
 
             if (nextIdx !== null) {
               ev.preventDefault();
-              const nextColor = AVATAR_COLORS[nextIdx]!;
-              commitChange({ ...current, color: nextColor });
-              colorButtons.get(nextColor)?.focus();
+              const nextColor = AVATAR_COLORS[nextIdx];
+              if (nextColor) {
+                commitChange({ ...current, color: nextColor });
+                colorButtons.get(nextColor)?.focus();
+              }
             }
           },
         },
