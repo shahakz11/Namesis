@@ -597,6 +597,45 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (!isRecord(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === null || proto === Object.prototype || Object.getPrototypeOf(proto) === null;
+}
+
+const CLIENT_MESSAGE_ALLOWED_KEYS: Readonly<
+  Record<ClientToHostMessage["type"], ReadonlySet<string>>
+> = {
+  JOIN: new Set(["type", "playerId", "nickname", "avatarEmoji", "avatarColor", "asSpectator"]),
+  REJOIN: new Set([
+    "type",
+    "playerId",
+    "nickname",
+    "reconnectToken",
+    "avatarEmoji",
+    "avatarColor",
+    "asSpectator",
+  ]),
+  UPDATE_AVATAR: new Set(["type", "playerId", "avatarEmoji", "avatarColor"]),
+  UPDATE_NICKNAME: new Set(["type", "playerId", "nickname"]),
+  SUBMIT_GUESS: new Set(["type", "playerId", "round", "guess"]),
+  SEND_REACTION: new Set(["type", "playerId", "emoji"]),
+  LEAVE: new Set(["type", "playerId"]),
+  PING: new Set(["type", "playerId", "ts"]),
+};
+
+function hasOnlyAllowedKeys(
+  value: Record<string, unknown>,
+  allowedKeys: ReadonlySet<string>,
+): boolean {
+  const keys = Object.keys(value);
+  if (keys.length > allowedKeys.size) return false;
+  for (const key of keys) {
+    if (!allowedKeys.has(key)) return false;
+  }
+  return true;
+}
+
 function isNonEmptyString(value: unknown, minLen = 1, maxLen = 128): value is string {
   if (typeof value !== "string") return false;
   const trimmed = value.trim();
@@ -730,9 +769,13 @@ function isValidClientPlayerId(value: unknown): value is string {
  * Validates an untrusted message sent from a player client to the host.
  */
 export function isValidClientMessage(value: unknown): value is ClientToHostMessage {
-  if (!isRecord(value) || typeof value["type"] !== "string") return false;
+  if (!isPlainObject(value) || typeof value["type"] !== "string") return false;
+  const type = value["type"];
+  if (!Object.hasOwn(CLIENT_MESSAGE_ALLOWED_KEYS, type)) return false;
+  const allowedKeys = CLIENT_MESSAGE_ALLOWED_KEYS[type as ClientToHostMessage["type"]];
+  if (!hasOnlyAllowedKeys(value, allowedKeys)) return false;
 
-  switch (value["type"]) {
+  switch (type) {
     case "JOIN":
       return (
         isValidClientPlayerId(value["playerId"]) &&

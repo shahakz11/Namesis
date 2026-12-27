@@ -2538,13 +2538,20 @@ export default async function handler(req: Request, context?: Context): Promise<
       const clientToken = body["clientToken"];
       const payload = body["payload"];
 
-      if (!isSafeIdentifier(senderId) || !isValidClientMessage(payload)) {
+      if (!isSafeIdentifier(senderId)) {
         return jsonResponse({ ok: false, error: "INVALID_PAYLOAD" }, 400);
       }
 
       const serializedPayload = JSON.stringify(payload);
-      if (serializedByteLength(serializedPayload) > MAX_CLIENT_PAYLOAD_BYTES) {
+      if (
+        typeof serializedPayload === "string" &&
+        serializedByteLength(serializedPayload) > MAX_CLIENT_PAYLOAD_BYTES
+      ) {
         return jsonResponse({ ok: false, error: "PAYLOAD_TOO_LARGE" }, 413);
+      }
+
+      if (!isValidClientMessage(payload)) {
+        return jsonResponse({ ok: false, error: "INVALID_PAYLOAD" }, 400);
       }
 
       const ipLimitResponse = checkIpLookupFailureRateLimit(clientIp, Date.now());
