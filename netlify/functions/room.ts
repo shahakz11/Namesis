@@ -41,6 +41,7 @@ const MAX_MEMORY_RATE_LIMIT_KEYS = 2000;
 const ROOM_KEY_PREFIX = "room:";
 const RATE_LIMIT_KEY_PREFIX = "ratelimit:host_open:";
 export const MAX_SENDERS_PER_ROOM = 40;
+const RECLAIM_BATCH_SIZE = 10;
 export const MAX_REQUEST_BODY_BYTES = MAX_BROADCAST_REQUEST_BYTES; // 256 KiB
 
 interface RoomMeta {
@@ -654,6 +655,10 @@ function inboxItemKey(code: string, id: string): string {
   return `room:${code}:inbox:${id}`;
 }
 
+function roomOutboxPrefix(code: string): string {
+  return `room:${code}:outbox:`;
+}
+
 function outboxPrefix(code: string, senderId: string): string {
   return `room:${code}:outbox:${encodeSegment(senderId)}:`;
 }
@@ -712,21 +717,63 @@ function clearRoomCaches(code: string): void {
   }
 }
 
+interface PrelistedSenderKeys {
+  presenceKeys: string[];
+  outboxKeys: string[];
+}
+
+function extractSenderIdFromRoomScopedKey(prefix: string, key: string): string | null {
+  if (!key.startsWith(prefix)) return null;
+  const rest = key.slice(prefix.length);
+  const nextColon = rest.indexOf(":");
+  if (nextColon <= 0) return null;
+  try {
+    return decodeURIComponent(rest.slice(0, nextColon));
+  } catch {
+    return null;
+  }
+}
+
+function groupKeysBySender(prefix: string, blobs: Array<{ key: string }>): Map<string, string[]> {
+  const grouped = new Map<string, string[]>();
+  for (const blob of blobs) {
+    const senderId = extractSenderIdFromRoomScopedKey(prefix, blob.key);
+    if (!senderId) continue;
+    const existing = grouped.get(senderId);
+    if (existing) {
+      existing.push(blob.key);
+    } else {
+      grouped.set(senderId, [blob.key]);
+    }
+  }
+  return grouped;
+}
+
 async function removeSenderSlot(
   store: BlobStoreLike,
   code: string,
   senderId: string,
+  prelisted?: PrelistedSenderKeys,
 ): Promise<void> {
   senderPresenceCache.delete(`${code}:${senderId}`);
-  const [outboxList, presenceList] = await Promise.all([
-    store.list({ prefix: outboxPrefix(code, senderId) }),
-    store.list({ prefix: presenceSenderPrefix(code, senderId) }),
-  ]);
+  let presenceKeys: string[];
+  let outboxKeys: string[];
+  if (prelisted) {
+    presenceKeys = prelisted.presenceKeys;
+    outboxKeys = prelisted.outboxKeys;
+  } else {
+    const [outboxList, presenceList] = await Promise.all([
+      store.list({ prefix: outboxPrefix(code, senderId) }),
+      store.list({ prefix: presenceSenderPrefix(code, senderId) }),
+    ]);
+    presenceKeys = presenceList.blobs.map((blob) => blob.key);
+    outboxKeys = outboxList.blobs.map((blob) => blob.key);
+  }
   await Promise.all([
     store.delete(clientTokenKey(code, senderId)),
     store.delete(snapshotKey(code, senderId)),
-    ...presenceList.blobs.map((blob) => store.delete(blob.key)),
-    ...outboxList.blobs.map((blob) => store.delete(blob.key)),
+    ...presenceKeys.map((key) => store.delete(key)),
+    ...outboxKeys.map((key) => store.delete(key)),
   ]);
 }
 
@@ -735,21 +782,17 @@ async function isSenderSlotReclaimable(
   code: string,
   senderId: string,
   now: number,
+  prelisted: PrelistedSenderKeys,
 ): Promise<boolean> {
-  const [presenceList, outboxList] = await Promise.all([
-    store.list({ prefix: presenceSenderPrefix(code, senderId) }),
-    store.list({ prefix: outboxPrefix(code, senderId) }),
-  ]);
-
   let latestPresenceKey: string | null = null;
   let latestTimestamp = -1;
-  for (const blob of presenceList.blobs) {
-    const parsedKey = parsePresenceKey(code, blob.key);
+  for (const key of prelisted.presenceKeys) {
+    const parsedKey = parsePresenceKey(code, key);
     if (parsedKey && parsedKey.lastSeen >= latestTimestamp) {
       latestTimestamp = parsedKey.lastSeen;
-      latestPresenceKey = blob.key;
+      latestPresenceKey = key;
     } else if (latestPresenceKey === null) {
-      latestPresenceKey = blob.key;
+      latestPresenceKey = key;
     }
   }
 
@@ -777,11 +820,11 @@ async function isSenderSlotReclaimable(
     }
   }
 
-  if (outboxList.blobs.length === 0) {
+  if (prelisted.outboxKeys.length === 0) {
     return false;
   }
 
-  const rawValues = await Promise.all(outboxList.blobs.map((blob) => store.get(blob.key)));
+  const rawValues = await Promise.all(prelisted.outboxKeys.map((key) => store.get(key)));
   const parsedEntries = rawValues
     .map((raw) => parseJson<OutboxMessage>(raw))
     .filter((entry): entry is OutboxMessage => entry !== null);
@@ -795,13 +838,74 @@ async function reclaimSenderSlots(
   clientKeys: string[],
   now: number,
 ): Promise<number> {
-  let remaining = clientKeys.length;
+  const roomPresencePrefix = presencePrefix(code);
+  const roomOutboxKeyPrefix = roomOutboxPrefix(code);
+  const [presenceList, outboxList] = await Promise.all([
+    store.list({ prefix: roomPresencePrefix }),
+    store.list({ prefix: roomOutboxKeyPrefix }),
+  ]);
+
+  const presenceKeysBySender = groupKeysBySender(roomPresencePrefix, presenceList.blobs);
+  const outboxKeysBySender = groupKeysBySender(roomOutboxKeyPrefix, outboxList.blobs);
+
+  const candidates: Array<{
+    senderId: string;
+    prelisted: PrelistedSenderKeys;
+    latestTimestamp: number;
+    priority: number;
+  }> = [];
+
   for (const key of clientKeys) {
     const registeredSenderId = extractSenderIdFromClientTokenKey(code, key);
     if (!registeredSenderId) continue;
-    if (await isSenderSlotReclaimable(store, code, registeredSenderId, now)) {
-      await removeSenderSlot(store, code, registeredSenderId);
-      remaining -= 1;
+    const presenceKeys = presenceKeysBySender.get(registeredSenderId) ?? [];
+    const outboxKeys = outboxKeysBySender.get(registeredSenderId) ?? [];
+    let latestTimestamp = -1;
+    for (const pKey of presenceKeys) {
+      const parsed = parsePresenceKey(code, pKey);
+      if (parsed && parsed.lastSeen >= latestTimestamp) {
+        latestTimestamp = parsed.lastSeen;
+      }
+    }
+    let priority: number;
+    if (latestTimestamp < 0) {
+      priority = 0;
+    } else if (now - latestTimestamp >= STALE_SENDER_IDLE_TTL_MS) {
+      priority = 1;
+    } else if (outboxKeys.length > 0) {
+      priority = 2;
+    } else {
+      priority = 3;
+    }
+    candidates.push({
+      senderId: registeredSenderId,
+      prelisted: { presenceKeys, outboxKeys },
+      latestTimestamp,
+      priority,
+    });
+  }
+
+  candidates.sort((a, b) => a.priority - b.priority || a.latestTimestamp - b.latestTimestamp);
+
+  let remaining = clientKeys.length;
+  for (let i = 0; i < candidates.length; i += RECLAIM_BATCH_SIZE) {
+    const batch = candidates.slice(i, i + RECLAIM_BATCH_SIZE);
+    const reclaimableFlags = await Promise.all(
+      batch.map((candidate) =>
+        isSenderSlotReclaimable(store, code, candidate.senderId, now, candidate.prelisted),
+      ),
+    );
+    const toRemove = batch.filter((_, idx) => reclaimableFlags[idx]);
+    if (toRemove.length > 0) {
+      await Promise.all(
+        toRemove.map((candidate) =>
+          removeSenderSlot(store, code, candidate.senderId, candidate.prelisted),
+        ),
+      );
+      remaining -= toRemove.length;
+      if (remaining < MAX_SENDERS_PER_ROOM) {
+        return remaining;
+      }
     }
   }
   return remaining;
