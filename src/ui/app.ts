@@ -563,9 +563,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     return mountedInModal;
   };
 
-  const showToast = (message: string): void => {
-    if (disposed || !message) return;
-
+  const clearToastTimeouts = (): void => {
     if (toastTimeoutHandle !== null) {
       window.clearTimeout(toastTimeoutHandle);
       toastTimeoutHandle = null;
@@ -574,6 +572,12 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       window.clearTimeout(toastHideTimeoutHandle);
       toastHideTimeoutHandle = null;
     }
+  };
+
+  const showToast = (message: string): void => {
+    if (disposed || !message) return;
+
+    clearToastTimeouts();
 
     const mountedInModal = syncToastMountTarget();
     toastRegion.hidden = mountedInModal;
@@ -1466,6 +1470,30 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     );
   };
 
+  const enqueueBotSubmission = (
+    botId: string,
+    guess: string,
+    targetRound: number,
+    expectedToken: number,
+    roomCode: string,
+    remainingDelayMs: number,
+  ): void => {
+    const entry: ScheduledBotSubmission = {
+      botId,
+      guess,
+      targetRound,
+      expectedToken,
+      roomCode,
+      remainingDelayMs,
+      scheduledAtPerfMs: performance.now(),
+      handle: null,
+    };
+    scheduledBotSubmissions.push(entry);
+    if (room && !room.isPaused) {
+      scheduleBotEntry(entry);
+    }
+  };
+
   const resumeBotTimeouts = (): void => {
     if (!room || role !== "host" || room.phase !== "input" || room.isPaused) return;
     const remainingEntries: ScheduledBotSubmission[] = [];
@@ -1546,20 +1574,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         pendingBotGuesses.set(bot.id, guess);
 
         const delayMs = computeBotDelayMs(effectiveDurationSec, idx, bots.length);
-        const entry: ScheduledBotSubmission = {
-          botId: bot.id,
-          guess,
-          targetRound,
-          expectedToken,
-          roomCode,
-          remainingDelayMs: delayMs,
-          scheduledAtPerfMs: performance.now(),
-          handle: null,
-        };
-        scheduledBotSubmissions.push(entry);
-        if (!room.isPaused) {
-          scheduleBotEntry(entry);
-        }
+        enqueueBotSubmission(bot.id, guess, targetRound, expectedToken, roomCode, delayMs);
       });
 
       if (room && !room.isPaused && areAllActiveHumansSubmitted(room)) {
@@ -1624,18 +1639,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       const guess = pendingBotGuesses.get(bot.id);
       if (!guess) return;
       const delayMs = 80 + idx * stepMs;
-      const entry: ScheduledBotSubmission = {
-        botId: bot.id,
-        guess,
-        targetRound,
-        expectedToken,
-        roomCode,
-        remainingDelayMs: delayMs,
-        scheduledAtPerfMs: performance.now(),
-        handle: null,
-      };
-      scheduledBotSubmissions.push(entry);
-      scheduleBotEntry(entry);
+      enqueueBotSubmission(bot.id, guess, targetRound, expectedToken, roomCode, delayMs);
     });
   };
 
@@ -1813,6 +1817,23 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     mountedView?.input?.updateTimer(nextRemainingMs, nextTotalMs);
   };
 
+  const maybeAdvanceInputRound = (): void => {
+    if (!room) return;
+    if (areAllActiveSubmitted(room)) {
+      void finalizeRound();
+    } else if (areAllActiveHumansSubmitted(room)) {
+      fastForwardPendingBots();
+    }
+  };
+
+  const syncHostAfterPlayerDeparture = (): void => {
+    broadcastHostRoom();
+    patchActiveRoomView();
+    if (room && room.phase === "input" && !room.isPaused) {
+      maybeAdvanceInputRound();
+    }
+  };
+
   const recordHostSubmission = (playerId: string, targetRound: number, rawGuess: string): void => {
     if (!room || role !== "host") return;
     if (
@@ -1854,11 +1875,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     broadcastHostRoom();
     mountedView?.input?.patchRoom(room);
 
-    if (areAllActiveSubmitted(room)) {
-      void finalizeRound();
-    } else if (areAllActiveHumansSubmitted(room)) {
-      fastForwardPendingBots();
-    }
+    maybeAdvanceInputRound();
   };
 
   const applyRoundResultsToRoom = (
@@ -1931,6 +1948,13 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     const token = room.roundToken;
     const targetRound = room.round;
     const roomCode = room.code;
+    const isStaleFinalizingRound = (): boolean =>
+      disposed ||
+      !room ||
+      role !== "host" ||
+      room.code !== roomCode ||
+      room.roundToken !== token ||
+      room.round !== targetRound;
 
     clearBotTimeouts();
     clearPendingBotGuesses();
@@ -1944,14 +1968,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     let failureStage: ScoringErrorKind = "db_load_failed";
     try {
       const activeDb = await ensureHostDb();
-      if (
-        disposed ||
-        !room ||
-        role !== "host" ||
-        room.code !== roomCode ||
-        room.roundToken !== token ||
-        room.round !== targetRound
-      ) {
+      if (isStaleFinalizingRound()) {
         return;
       }
       failureStage = "scoring_failed";
@@ -1961,14 +1978,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       const submissions = room.submissions[targetRound] ?? {};
       results = await scoreRound(activePlayers, submissions, room.constraint, activeDb);
     } catch {
-      if (
-        disposed ||
-        !room ||
-        role !== "host" ||
-        room.code !== roomCode ||
-        room.roundToken !== token ||
-        room.round !== targetRound
-      ) {
+      if (isStaleFinalizingRound()) {
         return;
       }
       // Hold in `finalizing` with preserved submissions and broadcast synced error state for recovery
@@ -1988,14 +1998,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     }
 
     // Post-await guard: ensure host did not exit, reset, or start another round mid-await
-    if (
-      disposed ||
-      !room ||
-      role !== "host" ||
-      room.code !== roomCode ||
-      room.roundToken !== token ||
-      room.round !== targetRound
-    ) {
+    if (isStaleFinalizingRound()) {
       return;
     }
 
@@ -2265,11 +2268,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     } else if (room.phase === "input") {
       mountedView?.input?.patchRoom(room);
       if (!room.isPaused) {
-        if (areAllActiveSubmitted(room)) {
-          void finalizeRound();
-        } else if (areAllActiveHumansSubmitted(room)) {
-          fastForwardPendingBots();
-        }
+        maybeAdvanceInputRound();
       }
     } else if (room.phase === "results" || room.phase === "reveal") {
       mountedView?.results?.patch(room);
@@ -2549,15 +2548,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         if (!leaving || leaving.isHost || leaving.isBot) return;
         delete room.players[playerId];
         room.submittedPlayerIds = room.submittedPlayerIds.filter((id) => id !== playerId);
-        broadcastHostRoom();
-        patchActiveRoomView();
-        if (room.phase === "input" && !room.isPaused) {
-          if (areAllActiveSubmitted(room)) {
-            void finalizeRound();
-          } else if (areAllActiveHumansSubmitted(room)) {
-            fastForwardPendingBots();
-          }
-        }
+        syncHostAfterPlayerDeparture();
       },
       onPeerDisconnected: (playerId) => {
         if (!room || role !== "host") return;
@@ -2573,15 +2564,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         const p = getOwnRecordValue(room.players, playerId);
         if (!p || p.isHost || p.isBot) return;
         p.connected = false;
-        broadcastHostRoom();
-        patchActiveRoomView();
-        if (room.phase === "input" && !room.isPaused) {
-          if (areAllActiveSubmitted(room)) {
-            void finalizeRound();
-          } else if (areAllActiveHumansSubmitted(room)) {
-            fastForwardPendingBots();
-          }
-        }
+        syncHostAfterPlayerDeparture();
       },
     });
 
@@ -3230,6 +3213,13 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     return Math.max(0, incoming.roundRemainingMs);
   };
 
+  const freezePausedInputTimer = (incoming: RoomState, totalMs: number): void => {
+    stopPhaseTimer();
+    const frozenRemainingMs = Math.min(totalMs, Math.max(0, incoming.roundRemainingMs));
+    timerTotalDurationMs = Math.max(1000, totalMs);
+    mountedView?.input?.updateTimer(frozenRemainingMs, totalMs);
+  };
+
   const applyIncomingRoomSync = (incoming: RoomState, serverNow?: number): void => {
     if (room && room.code === incoming.code) {
       // Reject out-of-order stale versions for the same room
@@ -3306,10 +3296,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       } else if (incoming.phase === "input") {
         const totalMs = getInputTotalDurationMs(incoming);
         if (incoming.isPaused) {
-          stopPhaseTimer();
-          const frozenRemainingMs = Math.min(totalMs, Math.max(0, incoming.roundRemainingMs));
-          timerTotalDurationMs = Math.max(1000, totalMs);
-          mountedView?.input?.updateTimer(frozenRemainingMs, totalMs);
+          freezePausedInputTimer(incoming, totalMs);
         } else {
           playCue("round_start");
           const remainingMs = Math.min(totalMs, computeSyncedRemainingMs(incoming, serverNow));
@@ -3338,10 +3325,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       } else if (incoming.phase === "input") {
         const totalMs = getInputTotalDurationMs(incoming);
         if (incoming.isPaused) {
-          stopPhaseTimer();
-          const frozenRemainingMs = Math.min(totalMs, Math.max(0, incoming.roundRemainingMs));
-          timerTotalDurationMs = Math.max(1000, totalMs);
-          mountedView?.input?.updateTimer(frozenRemainingMs, totalMs);
+          freezePausedInputTimer(incoming, totalMs);
         } else {
           const syncedRemainingMs = Math.min(
             totalMs,
@@ -4163,14 +4147,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     window.removeEventListener("pagehide", onPageHide);
     window.removeEventListener("popstate", onPopState);
     cancelPendingHostStorageSave();
-    if (toastTimeoutHandle !== null) {
-      window.clearTimeout(toastTimeoutHandle);
-      toastTimeoutHandle = null;
-    }
-    if (toastHideTimeoutHandle !== null) {
-      window.clearTimeout(toastHideTimeoutHandle);
-      toastHideTimeoutHandle = null;
-    }
+    clearToastTimeouts();
     safeHideToastPopover();
     activeModal?.close();
     activeModal = null;
