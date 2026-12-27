@@ -4265,6 +4265,11 @@ describe("Host Session Persistence & Resume", () => {
     expect(returnHomeBtn).not.toBeNull();
     returnHomeBtn!.click();
 
+    // Party host podium exit now requires confirmation before clearing the saved session
+    expect(root.querySelector("#modal-exit-confirm")).not.toBeNull();
+    expect(loadHostSession()).not.toBeNull();
+    root.querySelector<HTMLButtonElement>("#btn-confirm-exit")!.click();
+
     expect(loadHostSession()).toBeNull();
     expect(root.querySelector("#resume-host-session-banner")).toBeNull();
     dispose();
@@ -6213,6 +6218,234 @@ describe("Context-aware Solo exit, Party upgrade, and host copy", () => {
     expect(root.querySelector("#btn-solo-quick-play")).not.toBeNull();
 
     dispose();
+  });
+
+  it("exits Solo Podium directly on #btn-podium-home click without opening confirmation modal", async () => {
+    vi.useFakeTimers();
+    const dispose = mountNamesisApp(root);
+
+    root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")!.click();
+    root.querySelector<HTMLInputElement>('input[name="lobby-rounds"][value="3"]')!.click();
+    root.querySelector<HTMLInputElement>('input[name="lobby-timer"][value="20"]')!.click();
+
+    root.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
+    for (let round = 1; round <= 3; round += 1) {
+      await vi.advanceTimersByTimeAsync(3_500);
+      await vi.advanceTimersByTimeAsync(21_000);
+      root.querySelector<HTMLButtonElement>("#btn-skip-reveal")?.click();
+      root.querySelector<HTMLButtonElement>("#btn-next-round")!.click();
+    }
+
+    expect(root.querySelector("#podium-grid")).not.toBeNull();
+    root.querySelector<HTMLButtonElement>("#btn-podium-home")!.click();
+    expect(root.querySelector("#modal-exit-confirm")).toBeNull();
+    expect(root.querySelector("#btn-solo-quick-play")).not.toBeNull();
+
+    dispose();
+  });
+
+  it("confirms Party host #btn-podium-home exit before closing the room", async () => {
+    vi.useFakeTimers();
+    const dispose = mountNamesisApp(root);
+
+    root.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
+    root.querySelector<HTMLInputElement>('input[name="lobby-rounds"][value="3"]')!.click();
+    root.querySelector<HTMLInputElement>('input[name="lobby-timer"][value="20"]')!.click();
+    root.querySelector<HTMLButtonElement>("#btn-add-bot")!.click();
+    root.querySelector<HTMLButtonElement>("#btn-add-bot")!.click();
+
+    root.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
+    for (let round = 1; round <= 3; round += 1) {
+      await vi.advanceTimersByTimeAsync(3_500);
+      await vi.advanceTimersByTimeAsync(21_000);
+      root.querySelector<HTMLButtonElement>("#btn-skip-reveal")?.click();
+      root.querySelector<HTMLButtonElement>("#btn-next-round")!.click();
+    }
+
+    expect(root.querySelector("#podium-grid")).not.toBeNull();
+    root.querySelector<HTMLButtonElement>("#btn-podium-home")!.click();
+
+    const modal = root.querySelector("#modal-exit-confirm");
+    expect(modal).not.toBeNull();
+    expect(modal?.querySelector("#modal-exit-confirm-title")?.textContent).toBe("סגירת החדר?");
+    expect(root.querySelector("#podium-grid")).not.toBeNull();
+
+    // Cancel keeps host on the Party podium
+    modal?.querySelector<HTMLButtonElement>("button:not(#btn-confirm-exit)")?.click();
+    expect(root.querySelector("#modal-exit-confirm")).toBeNull();
+    expect(root.querySelector("#podium-grid")).not.toBeNull();
+
+    // Confirm closes the room and returns to Home
+    root.querySelector<HTMLButtonElement>("#btn-podium-home")!.click();
+    root.querySelector<HTMLButtonElement>("#btn-confirm-exit")!.click();
+    expect(root.querySelector("#modal-exit-confirm")).toBeNull();
+    expect(root.querySelector("#btn-create-room")).not.toBeNull();
+
+    dispose();
+  });
+
+  it("confirms Party guest #btn-podium-home exit before leaving the room", () => {
+    type ClientCbs = Parameters<typeof createClientTransport>[0];
+    let capturedCallbacks: ClientCbs | null = null;
+    const leaveMock = vi.fn();
+    vi.mocked(createClientTransport).mockImplementationOnce((cbs) => {
+      capturedCallbacks = cbs;
+      return {
+        get status() {
+          return "ready" as const;
+        },
+        get isLocalTab() {
+          return false;
+        },
+        get reconnectState() {
+          return {
+            state: "idle" as const,
+            attempt: 0,
+            maxAttempts: 3,
+            reason: null,
+          };
+        },
+        connect: vi.fn(),
+        reconnect: vi.fn(() => true),
+        submitGuess: vi.fn(() => Promise.resolve(true)),
+        leave: leaveMock,
+        dispose: vi.fn(),
+      };
+    });
+
+    const dispose = mountNamesisApp(root);
+    const codeInput = root.querySelector<HTMLInputElement>("#inp-room")!;
+    const nickInput = root.querySelector<HTMLInputElement>("#inp-nick")!;
+    codeInput.value = "PODM1";
+    nickInput.value = "נועה";
+    codeInput
+      .closest("form")!
+      .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+
+    const podiumRoom = createRoomState("PODM1", { hostPlays: false, roundsCount: 3 });
+    podiumRoom.phase = "podium";
+    podiumRoom.round = 3;
+    podiumRoom.players["p_noa"] = makePlayer({ id: "p_noa", nickname: "נועה", score: 250 });
+    podiumRoom.players["p_other"] = makePlayer({ id: "p_other", nickname: "איתי", score: 180 });
+
+    capturedCallbacks!.onJoinAck({
+      type: "JOIN_ACK",
+      accepted: true,
+      playerId: "p_noa",
+      assignedNickname: "נועה",
+      room: podiumRoom,
+    });
+
+    expect(root.querySelector("#podium-grid")).not.toBeNull();
+    root.querySelector<HTMLButtonElement>("#btn-podium-home")!.click();
+
+    const modal = root.querySelector("#modal-exit-confirm");
+    expect(modal).not.toBeNull();
+    expect(modal?.querySelector("#modal-exit-confirm-title")?.textContent).toBe("עזיבת המשחק?");
+    expect(leaveMock).not.toHaveBeenCalled();
+
+    // Cancel keeps guest on podium
+    modal?.querySelector<HTMLButtonElement>("button:not(#btn-confirm-exit)")?.click();
+    expect(root.querySelector("#modal-exit-confirm")).toBeNull();
+    expect(root.querySelector("#podium-grid")).not.toBeNull();
+
+    // Confirm leaves room and returns to Home
+    root.querySelector<HTMLButtonElement>("#btn-podium-home")!.click();
+    root.querySelector<HTMLButtonElement>("#btn-confirm-exit")!.click();
+    expect(leaveMock).toHaveBeenCalledTimes(1);
+    expect(root.querySelector("#btn-create-room")).not.toBeNull();
+
+    dispose();
+  });
+
+  it("guards browser Back via popstate in Party rooms and active Solo matches while keeping Home and Solo lobby/podium unblocked", async () => {
+    vi.useFakeTimers();
+    const pushStateSpy = vi.spyOn(window.history, "pushState");
+    const replaceStateSpy = vi.spyOn(window.history, "replaceState");
+
+    const dispose = mountNamesisApp(root);
+
+    // 1. On Home screen, popstate is unblocked and does not push state or open modal
+    const initialPushCount = pushStateSpy.mock.calls.length;
+    window.dispatchEvent(new PopStateEvent("popstate"));
+    expect(pushStateSpy.mock.calls.length).toBe(initialPushCount);
+    expect(root.querySelector("#modal-exit-confirm")).toBeNull();
+
+    // 2. Entering Party lobby pushes one sentinel history entry; popstate opens confirm modal and does not stack duplicates
+    root.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
+    expect(pushStateSpy.mock.calls.length).toBe(initialPushCount + 1);
+    expect(pushStateSpy.mock.calls[initialPushCount]?.[0]).toMatchObject({
+      __namesisRoomGuard: true,
+    });
+
+    window.dispatchEvent(new PopStateEvent("popstate"));
+    expect(pushStateSpy.mock.calls.length).toBe(initialPushCount + 2);
+    expect(root.querySelectorAll("#modal-exit-confirm").length).toBe(1);
+    expect(root.querySelector("#modal-exit-confirm-title")?.textContent).toBe("סגירת החדר?");
+
+    // Repeated popstate while modal is open re-pushes sentinel without stacking duplicate modals
+    window.dispatchEvent(new PopStateEvent("popstate"));
+    expect(pushStateSpy.mock.calls.length).toBe(initialPushCount + 3);
+    expect(root.querySelectorAll("#modal-exit-confirm").length).toBe(1);
+
+    // Confirming exit returns to Home and preserves history.state on replaceState
+    root.querySelector<HTMLButtonElement>("#btn-confirm-exit")!.click();
+    expect(root.querySelector("#btn-create-room")).not.toBeNull();
+    expect(replaceStateSpy).toHaveBeenCalled();
+
+    // Back on Home, popstate does not open modal or push sentinel
+    const afterHomePushCount = pushStateSpy.mock.calls.length;
+    window.dispatchEvent(new PopStateEvent("popstate"));
+    expect(pushStateSpy.mock.calls.length).toBe(afterHomePushCount);
+    expect(root.querySelector("#modal-exit-confirm")).toBeNull();
+
+    // 3. Solo lobby -> popstate exits directly to Home without modal
+    root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")!.click();
+    const afterSoloLobbyPushCount = pushStateSpy.mock.calls.length;
+    expect(afterSoloLobbyPushCount).toBe(afterHomePushCount + 1);
+
+    window.dispatchEvent(new PopStateEvent("popstate"));
+    expect(pushStateSpy.mock.calls.length).toBe(afterSoloLobbyPushCount);
+    expect(root.querySelector("#modal-exit-confirm")).toBeNull();
+    expect(root.querySelector("#btn-solo-quick-play")).not.toBeNull();
+
+    // 4. Active Solo match -> popstate opens Solo confirmation modal; Solo podium -> popstate exits directly
+    root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")!.click();
+    root.querySelector<HTMLInputElement>('input[name="lobby-rounds"][value="3"]')!.click();
+    root.querySelector<HTMLInputElement>('input[name="lobby-timer"][value="20"]')!.click();
+    root.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
+
+    const activeSoloPushCount = pushStateSpy.mock.calls.length;
+    window.dispatchEvent(new PopStateEvent("popstate"));
+    expect(pushStateSpy.mock.calls.length).toBe(activeSoloPushCount + 1);
+    expect(root.querySelector("#modal-exit-confirm-title")?.textContent).toBe("יציאה מהמשחק?");
+    root
+      .querySelector<HTMLButtonElement>("#modal-exit-confirm button:not(#btn-confirm-exit)")!
+      .click();
+
+    for (let round = 1; round <= 3; round += 1) {
+      await vi.advanceTimersByTimeAsync(3_500);
+      await vi.advanceTimersByTimeAsync(21_000);
+      root.querySelector<HTMLButtonElement>("#btn-skip-reveal")?.click();
+      root.querySelector<HTMLButtonElement>("#btn-next-round")!.click();
+    }
+
+    expect(root.querySelector("#podium-grid")).not.toBeNull();
+    const soloPodiumPushCount = pushStateSpy.mock.calls.length;
+    window.dispatchEvent(new PopStateEvent("popstate"));
+    expect(pushStateSpy.mock.calls.length).toBe(soloPodiumPushCount);
+    expect(root.querySelector("#modal-exit-confirm")).toBeNull();
+    expect(root.querySelector("#btn-solo-quick-play")).not.toBeNull();
+
+    // 5. Dispose cleans up popstate listener
+    root.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
+    const beforeDisposePushCount = pushStateSpy.mock.calls.length;
+    dispose();
+    window.dispatchEvent(new PopStateEvent("popstate"));
+    expect(pushStateSpy.mock.calls.length).toBe(beforeDisposePushCount);
+
+    pushStateSpy.mockRestore();
+    replaceStateSpy.mockRestore();
   });
 
   it("preserves nickname, Spicy mode, 3 rounds, 20s timer, and host-plays when upgrading Solo Lobby to Party mode", () => {
@@ -12927,10 +13160,12 @@ describe("WCAG 2.2 SC 2.4.2 Document Title Sync", () => {
     root.querySelector<HTMLButtonElement>("#btn-next-round")?.click();
     expect(document.title).toBe("פודיום המנצחים — Namesis");
 
-    // Podium -> Home
+    // Podium -> Home (Party host confirms exit modal)
     const podiumHomeBtn = root.querySelector<HTMLButtonElement>("#btn-podium-home");
     expect(podiumHomeBtn).not.toBeNull();
     podiumHomeBtn?.click();
+    expect(root.querySelector("#modal-exit-confirm")).not.toBeNull();
+    root.querySelector<HTMLButtonElement>("#btn-confirm-exit")?.click();
     expect(document.title).toBe("Namesis — משחק השמות הנדירים | משחק מסיבות בזמן אמת");
 
     dispose();
