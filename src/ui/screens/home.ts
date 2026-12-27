@@ -540,7 +540,7 @@ export function createHomeScreen(
     {
       id: "btn-join-room",
       className:
-        "mt-auto w-full min-h-[52px] rounded-2xl btn-action-indigo disabled:opacity-45 disabled:cursor-not-allowed text-white font-black text-base px-5 inline-flex items-center justify-center gap-2 shadow-lg shadow-indigo-950/50 transition",
+        "w-full min-h-[52px] rounded-2xl btn-action-indigo disabled:opacity-45 disabled:cursor-not-allowed text-white font-black text-base px-5 inline-flex items-center justify-center gap-2 shadow-lg shadow-indigo-950/50 transition",
       attrs: { type: "submit" },
     },
     joinBtnIcon,
@@ -568,7 +568,7 @@ export function createHomeScreen(
   const joinForm = el(
     "form",
     {
-      className: "flex-1 flex flex-col gap-3.5",
+      className: "flex flex-col gap-3.5",
       attrs: { novalidate: true },
       on: {
         submit: (ev) => {
@@ -603,7 +603,7 @@ export function createHomeScreen(
       avatarControls.picker,
     ),
     errorBanner,
-    el("div", { className: "mt-auto flex flex-col gap-2" }, joinBtn, spectateSecondaryBtn),
+    el("div", { className: "flex flex-col gap-2" }, joinBtn, spectateSecondaryBtn),
   );
 
   const joinCard = el(
@@ -676,7 +676,7 @@ export function createHomeScreen(
   const startCard = el(
     "section",
     {
-      className: "glass-card-highlight rounded-3xl p-5 sm:p-6 flex flex-col justify-between gap-4",
+      className: "glass-card-highlight rounded-3xl p-5 sm:p-6 flex flex-col gap-4",
     },
     el(
       "div",
@@ -695,7 +695,7 @@ export function createHomeScreen(
       ),
       soloStatsStrip,
     ),
-    el("div", { className: "flex flex-col gap-3.5 mt-auto" }, soloBtn, createHostBtn),
+    el("div", { className: "flex flex-col gap-3.5" }, soloBtn, createHostBtn),
   );
 
   // Hero Header & Country Selector
@@ -1067,7 +1067,7 @@ export function createHomeScreen(
 
   const cardsGrid = el(
     "div",
-    { className: "grid grid-cols-1 md:grid-cols-2 gap-5 items-stretch" },
+    { className: "grid grid-cols-1 md:grid-cols-2 gap-5 items-start" },
     deepLinked ? joinCard : startCard,
     deepLinked ? startCard : joinCard,
   );
