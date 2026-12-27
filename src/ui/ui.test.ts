@@ -15389,6 +15389,288 @@ describe("Status overlay landmarks and heading hierarchy (WCAG 2.2 SC 1.3.1)", (
   });
 });
 
+describe("Guest Inline Nickname Editing in Lobby", () => {
+  let root: HTMLDivElement;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    localStorage.clear();
+    sessionStorage.clear();
+    window.history.replaceState({}, "", "/");
+    document.body.innerHTML = "";
+    root = document.createElement("div");
+    document.body.appendChild(root);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    localStorage.clear();
+    sessionStorage.clear();
+    window.history.replaceState({}, "", "/");
+    document.body.innerHTML = "";
+  });
+
+  it("toggles inline #inp-guest-nick edit UI, handles Enter/Escape/validation, and preserves focus & draft across SYNC_ROOM patches", () => {
+    const room = createRoomState("EDIT1", { hostPlays: true });
+    room.players = {
+      host_EDIT1: makePlayer({ id: "host_EDIT1", nickname: "מארח", isHost: true }),
+      p_guest: makePlayer({ id: "p_guest", nickname: "נועה 2" }),
+    };
+
+    const onUpdateNickname = vi.fn();
+    const lobby = createLobbyScreen(room, "player", "p_guest", "ready", "https://example.com", "", {
+      onUpdateSettings: vi.fn(),
+      onToggleHostPlays: vi.fn(),
+      onHostNicknameChange: vi.fn(),
+      onUpdateAvatar: vi.fn(),
+      onUpdateNickname,
+      onAddBot: vi.fn(),
+      onKickPlayer: vi.fn(),
+      onStartGame: vi.fn(),
+      onNotify: vi.fn(),
+    });
+    root.appendChild(lobby.element);
+
+    // Non-host guest sees #btn-edit-guest-nickname beside #btn-toggle-avatar-picker
+    const editBtn = root.querySelector<HTMLButtonElement>("#btn-edit-guest-nickname");
+    const avatarBtn = root.querySelector<HTMLButtonElement>("#btn-toggle-avatar-picker");
+    expect(editBtn).not.toBeNull();
+    expect(avatarBtn).not.toBeNull();
+    expect(editBtn?.textContent).toContain("שנה כינוי");
+    expect(root.querySelector("#inp-guest-nick")).toBeNull();
+
+    // Open inline edit mode
+    editBtn!.click();
+    const input = root.querySelector<HTMLInputElement>("#inp-guest-nick");
+    const saveBtn = root.querySelector<HTMLButtonElement>("#btn-save-guest-nickname");
+    const cancelBtn = root.querySelector<HTMLButtonElement>("#btn-cancel-guest-nickname");
+    expect(input).not.toBeNull();
+    expect(input?.getAttribute("lang")).toBe("he");
+    expect(input?.getAttribute("maxlength")).toBe("18");
+    expect(input?.value).toBe("נועה 2");
+    expect(document.activeElement).toBe(input);
+    expect(saveBtn?.textContent).toBe("שמור");
+    expect(cancelBtn?.textContent).toBe("ביטול");
+    expect(saveBtn?.className).toContain("min-h-[44px]");
+    expect(cancelBtn?.className).toContain("min-h-[44px]");
+
+    // Type a draft, set cursor position, then simulate another player joining (SYNC_ROOM patch)
+    input!.value = "נועה החדשה";
+    input!.dispatchEvent(new Event("input", { bubbles: true }));
+    input!.setSelectionRange(4, 4);
+
+    const updatedRoom: RoomState = {
+      ...room,
+      version: room.version + 1,
+      updatedAt: room.updatedAt + 100,
+      players: {
+        ...room.players,
+        p_other: makePlayer({ id: "p_other", nickname: "איתי" }),
+      },
+    };
+    lobby.patch(updatedRoom, "ready");
+
+    const preservedInput = root.querySelector<HTMLInputElement>("#inp-guest-nick");
+    expect(preservedInput).not.toBeNull();
+    expect(preservedInput?.value).toBe("נועה החדשה");
+    expect(document.activeElement).toBe(preservedInput);
+    expect(preservedInput?.selectionStart).toBe(4);
+    expect(preservedInput?.selectionEnd).toBe(4);
+
+    // Reject < 2 trimmed characters
+    preservedInput!.value = " א ";
+    preservedInput!.dispatchEvent(new Event("input", { bubbles: true }));
+    root.querySelector<HTMLButtonElement>("#btn-save-guest-nickname")!.click();
+    expect(onUpdateNickname).not.toHaveBeenCalled();
+    const errorEl = root.querySelector<HTMLElement>("#guest-nick-error");
+    expect(errorEl?.hidden).toBe(false);
+    expect(document.activeElement?.id).toBe("inp-guest-nick");
+
+    // Escape cancels without calling onUpdateNickname
+    root
+      .querySelector<HTMLInputElement>("#inp-guest-nick")!
+      .dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(onUpdateNickname).not.toHaveBeenCalled();
+    expect(root.querySelector("#inp-guest-nick")).toBeNull();
+    expect(root.querySelector("#btn-edit-guest-nickname")).not.toBeNull();
+
+    // Reopen and press Enter to save trimmed nickname
+    root.querySelector<HTMLButtonElement>("#btn-edit-guest-nickname")!.click();
+    const input2 = root.querySelector<HTMLInputElement>("#inp-guest-nick")!;
+    input2.value = "  דנה  ";
+    input2.dispatchEvent(new Event("input", { bubbles: true }));
+    input2.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+
+    expect(onUpdateNickname).toHaveBeenCalledTimes(1);
+    expect(onUpdateNickname).toHaveBeenCalledWith("דנה");
+    expect(root.querySelector("#inp-guest-nick")).toBeNull();
+
+    lobby.dispose();
+  });
+
+  it("does not render #btn-edit-guest-nickname for host or spectator rows", () => {
+    const room = createRoomState("HOST1", { hostPlays: true });
+    room.players = {
+      host_HOST1: makePlayer({ id: "host_HOST1", nickname: "מארח", isHost: true }),
+    };
+
+    const hostLobby = createLobbyScreen(
+      room,
+      "host",
+      "host_HOST1",
+      "ready",
+      "https://example.com",
+      "מארח",
+      {
+        onUpdateSettings: vi.fn(),
+        onToggleHostPlays: vi.fn(),
+        onHostNicknameChange: vi.fn(),
+        onUpdateAvatar: vi.fn(),
+        onUpdateNickname: vi.fn(),
+        onAddBot: vi.fn(),
+        onKickPlayer: vi.fn(),
+        onStartGame: vi.fn(),
+        onNotify: vi.fn(),
+      },
+    );
+    root.appendChild(hostLobby.element);
+    expect(root.querySelector("#btn-edit-guest-nickname")).toBeNull();
+    expect(root.querySelector("#inp-host-nick")).not.toBeNull();
+    hostLobby.dispose();
+  });
+
+  it("disambiguates colliding guest nicknames on host and syncs disambiguated nickname into guest player session", async () => {
+    type HostCbs = Parameters<typeof createHostTransport>[0];
+    let capturedHostCallbacks: HostCbs | null = null;
+    const hostBroadcast = vi.fn();
+
+    vi.mocked(createHostTransport).mockImplementationOnce((callbacks) => {
+      capturedHostCallbacks = callbacks;
+      return {
+        roomCode: "NCK88",
+        status: "ready" as const,
+        relayHostToken: "mock_relay_token",
+        relayPlayerSenders: {},
+        playerReconnectTokens: {},
+        start: vi.fn(() => {
+          callbacks.onPeerStatusChange("ready", "NCK88");
+        }),
+        broadcast: hostBroadcast,
+        kickPeer: vi.fn(),
+        reconnect: vi.fn(),
+        dispose: vi.fn(),
+      };
+    });
+
+    const hostRoot = document.createElement("div");
+    root.appendChild(hostRoot);
+    const disposeHost = mountNamesisApp(hostRoot);
+    try {
+      hostRoot.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
+      expect(capturedHostCallbacks).not.toBeNull();
+
+      capturedHostCallbacks!.onClientJoin("p_1", "נועה", false);
+      capturedHostCallbacks!.onClientJoin("p_2", "דנה", false);
+
+      // Guest p_2 tries to rename to "נועה" (taken by p_1) -> host disambiguates to "נועה 2"
+      hostBroadcast.mockClear();
+      capturedHostCallbacks!.onClientUpdateNickname?.("p_2", "  נועה  ");
+
+      expect(hostBroadcast).toHaveBeenCalledTimes(1);
+      const broadcastedRoom = hostBroadcast.mock.calls[0]![0] as RoomState;
+      expect(broadcastedRoom.players["p_2"]?.nickname).toBe("נועה 2");
+      expect(hostRoot.querySelector("#player-list")?.textContent).toContain("נועה 2");
+    } finally {
+      disposeHost();
+    }
+
+    // Now verify guest-side inline edit + session persistence + SYNC_ROOM disambiguation sync
+    type ClientCbs = Parameters<typeof createClientTransport>[0];
+    let capturedClientCallbacks: ClientCbs | null = null;
+    const mockUpdateNickname = vi.fn(() => true);
+
+    vi.mocked(createClientTransport).mockImplementationOnce((callbacks) => {
+      capturedClientCallbacks = callbacks;
+      return {
+        status: "ready" as const,
+        isLocalTab: false,
+        reconnectState: { state: "idle", attempt: 0, maxAttempts: 3, reason: null },
+        connect: vi.fn((code, playerId, nickname) => {
+          const initialRoom = createRoomState(code, { hostPlays: true });
+          initialRoom.players = {
+            [`host_${code}`]: makePlayer({ id: `host_${code}`, nickname: "מארח", isHost: true }),
+            p_other: makePlayer({ id: "p_other", nickname: "נועה" }),
+            [playerId]: makePlayer({ id: playerId, nickname }),
+          };
+          callbacks.onStatusChange("ready");
+          callbacks.onJoinAck({
+            type: "JOIN_ACK",
+            playerId,
+            accepted: true,
+            role: "player",
+            assignedNickname: nickname,
+            reconnectToken: "a".repeat(64),
+            room: initialRoom,
+          });
+        }),
+        reconnect: vi.fn(() => true),
+        updateAvatar: vi.fn(() => true),
+        updateNickname: mockUpdateNickname,
+        submitGuess: vi.fn(async () => true),
+        leave: vi.fn(),
+        dispose: vi.fn(),
+      };
+    });
+
+    const guestRoot = document.createElement("div");
+    root.appendChild(guestRoot);
+    const disposeGuest = mountNamesisApp(guestRoot);
+    try {
+      const roomInput = guestRoot.querySelector<HTMLInputElement>("#inp-room")!;
+      const nickInput = guestRoot.querySelector<HTMLInputElement>("#inp-nick")!;
+      roomInput.value = "NCK88";
+      roomInput.dispatchEvent(new Event("input", { bubbles: true }));
+      nickInput.value = "דנה";
+      nickInput.dispatchEvent(new Event("input", { bubbles: true }));
+      guestRoot.querySelector<HTMLButtonElement>("#btn-join-room")!.click();
+
+      expect(capturedClientCallbacks).not.toBeNull();
+      const editBtn = guestRoot.querySelector<HTMLButtonElement>("#btn-edit-guest-nickname");
+      expect(editBtn).not.toBeNull();
+      editBtn!.click();
+
+      const inlineInput = guestRoot.querySelector<HTMLInputElement>("#inp-guest-nick")!;
+      inlineInput.value = "נועה";
+      inlineInput.dispatchEvent(new Event("input", { bubbles: true }));
+      guestRoot.querySelector<HTMLButtonElement>("#btn-save-guest-nickname")!.click();
+
+      expect(mockUpdateNickname).toHaveBeenCalledTimes(1);
+      expect(mockUpdateNickname).toHaveBeenCalledWith("נועה");
+
+      const sessionAfterLocalSave = loadPlayerSession();
+      expect(sessionAfterLocalSave?.nickname).toBe("נועה");
+      const guestId = sessionAfterLocalSave!.playerId;
+
+      // Host broadcasts SYNC_ROOM with disambiguated nickname "נועה 2"
+      const syncedRoom = createRoomState("NCK88", { hostPlays: true });
+      syncedRoom.version = 10;
+      syncedRoom.updatedAt = Date.now() + 500;
+      syncedRoom.players = {
+        host_NCK88: makePlayer({ id: "host_NCK88", nickname: "מארח", isHost: true }),
+        p_other: makePlayer({ id: "p_other", nickname: "נועה" }),
+        [guestId]: makePlayer({ id: guestId, nickname: "נועה 2" }),
+      };
+      capturedClientCallbacks!.onRoomSync(syncedRoom, Date.now());
+
+      expect(guestRoot.querySelector("#player-list")?.textContent).toContain("נועה 2");
+      expect(loadPlayerSession()?.nickname).toBe("נועה 2");
+    } finally {
+      disposeGuest();
+    }
+  });
+});
+
 describe("Shared kickPlayerButton & roundBadges helpers", () => {
   it("createKickPlayerButton builds a 44px X button with base classes, dataset, aria-label, and click handler", () => {
     const onClick = vi.fn();

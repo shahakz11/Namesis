@@ -14,6 +14,7 @@ import {
   ChevronLeft,
   Crown,
   Eye,
+  Pencil,
   Play,
   Plus,
   RefreshCw,
@@ -60,13 +61,14 @@ import { createInvitePanel } from "../components/invitePanel";
 import { createKickPlayerButton } from "../components/kickPlayerButton";
 import { createRadioPillGroup, type RadioPillGroupView } from "../components/radioPillGroup";
 import { createRecoveryActionButton } from "../components/recoveryBanner";
-import { el, formatHebrewCount, icon, replaceChildrenPreservingFocus } from "../dom";
+import { el, formatHebrewCount, icon, replaceChildrenPreservingFocus, setFieldError } from "../dom";
 
 export interface LobbyCallbacks {
   onUpdateSettings: (patch: Partial<GameSettings>) => void;
   onToggleHostPlays: (enabled: boolean, nickname: string) => void;
   onHostNicknameChange: (nickname: string) => void;
   onUpdateAvatar?: (avatar: PlayerAvatar) => void;
+  onUpdateNickname?: (nickname: string) => void;
   onAddBot: (count: number) => void;
   onKickPlayer: (playerId: string) => void;
   onToggleRoomLock?: () => void;
@@ -376,6 +378,9 @@ export function createLobbyScreen(
 
   let isLobbyPickerOpen = false;
   let lobbyAvatarPicker: AvatarPickerView | null = null;
+  let isEditingGuestNick = false;
+  let guestNickDraft = "";
+  let guestNickError: string | null = null;
 
   const isEditableSelf = (player: Player): boolean =>
     !isSpectator && (player.id === localPlayerId || (isHost && player.isHost));
@@ -430,10 +435,27 @@ export function createLobbyScreen(
 
     playerCountHeading.textContent = `שחקנים בחדר (${players.length})`;
 
+    const activeGuestNickInput =
+      typeof document !== "undefined" &&
+      document.activeElement instanceof HTMLInputElement &&
+      document.activeElement.id === "inp-guest-nick"
+        ? document.activeElement
+        : null;
+    const savedGuestNickSelection = activeGuestNickInput
+      ? {
+          start: activeGuestNickInput.selectionStart,
+          end: activeGuestNickInput.selectionEnd,
+          direction: activeGuestNickInput.selectionDirection ?? undefined,
+        }
+      : null;
+
     const fragment = document.createDocumentFragment();
 
     if (players.length === 0) {
       isLobbyPickerOpen = false;
+      isEditingGuestNick = false;
+      guestNickDraft = "";
+      guestNickError = null;
       fragment.appendChild(
         el("li", {
           className:
@@ -514,13 +536,69 @@ export function createLobbyScreen(
             )
           : avatarBadge;
 
+        const canEditGuestNickname = isMe && !player.isHost;
+        const isEditingThisRow = canEditGuestNickname && isEditingGuestNick;
+
+        const startGuestNickEdit = (): void => {
+          isEditingGuestNick = true;
+          guestNickDraft = player.nickname;
+          guestNickError = null;
+          renderPlayerList(currentRoom);
+          const nextInput = playerList.querySelector<HTMLInputElement>("#inp-guest-nick");
+          if (nextInput) {
+            nextInput.focus();
+            nextInput.setSelectionRange(nextInput.value.length, nextInput.value.length);
+          }
+        };
+
+        const cancelGuestNickEdit = (): void => {
+          isEditingGuestNick = false;
+          guestNickDraft = "";
+          guestNickError = null;
+          renderPlayerList(currentRoom);
+          playerList.querySelector<HTMLButtonElement>("#btn-edit-guest-nickname")?.focus();
+        };
+
+        const commitGuestNickEdit = (): void => {
+          const trimmed = guestNickDraft.trim().slice(0, 18);
+          if (trimmed.length < 2) {
+            guestNickError = "הכינוי חייב להכיל לפחות 2 תווים";
+            renderPlayerList(currentRoom);
+            playerList.querySelector<HTMLInputElement>("#inp-guest-nick")?.focus();
+            return;
+          }
+          isEditingGuestNick = false;
+          guestNickDraft = "";
+          guestNickError = null;
+          callbacks.onUpdateNickname?.(trimmed);
+          renderPlayerList(currentRoom);
+          playerList.querySelector<HTMLButtonElement>("#btn-edit-guest-nickname")?.focus();
+        };
+
+        const editNicknameBtn =
+          canEditGuestNickname && !isEditingThisRow
+            ? el(
+                "button",
+                {
+                  id: "btn-edit-guest-nickname",
+                  className:
+                    "min-h-[44px] inline-flex items-center gap-1.5 bg-white/5 hover:bg-white/10 border border-white/15 text-slate-200 hover:text-white text-xs font-bold px-3 rounded-xl transition-colors",
+                  attrs: {
+                    type: "button",
+                  },
+                  on: { click: startGuestNickEdit },
+                },
+                icon(Pencil, "w-3.5 h-3.5"),
+                el("span", { text: "שנה כינוי" }),
+              )
+            : null;
+
         const editAvatarBtn = isMe
           ? el(
               "button",
               {
                 id: "btn-toggle-avatar-picker",
-                className:
-                  "min-h-[44px] inline-flex items-center gap-1.5 bg-white/5 hover:bg-white/10 border border-white/15 text-slate-200 hover:text-white text-xs font-bold px-3 rounded-xl transition-colors",
+                className: `${isEditingThisRow ? "self-start " : ""}min-h-[44px] inline-flex items-center gap-1.5 bg-white/5 hover:bg-white/10 border border-white/15 text-slate-200 hover:text-white text-xs font-bold px-3 rounded-xl transition-colors`,
                 attrs: {
                   type: "button",
                   "aria-expanded": String(isLobbyPickerOpen),
@@ -532,6 +610,89 @@ export function createLobbyScreen(
               el("span", { text: "שנה אווטאר" }),
             )
           : null;
+
+        let guestEditContent: HTMLElement | null = null;
+        if (isEditingThisRow) {
+          const guestNickErrorEl = el("p", {
+            id: "guest-nick-error",
+            className: "text-xs font-semibold text-rose-300",
+            text: guestNickError ?? "",
+            attrs: {
+              role: "alert",
+              hidden: !guestNickError,
+            },
+          });
+
+          const guestNickInput = el("input", {
+            id: "inp-guest-nick",
+            className:
+              "namesis-input min-h-[44px] w-36 sm:w-44 max-w-full rounded-xl bg-slate-950/85 border border-amber-400/90 focus:border-amber-400 focus:ring-2 focus:ring-amber-400/30 px-3 text-sm font-bold text-white text-right placeholder:text-slate-400",
+            attrs: {
+              type: "text",
+              lang: "he",
+              dir: "rtl",
+              enterkeyhint: "done",
+              maxlength: "18",
+              "aria-label": "עריכת כינוי",
+              placeholder: "הכינוי שלך",
+            },
+            on: {
+              input: (ev) => {
+                const target = ev.currentTarget as HTMLInputElement;
+                guestNickDraft = target.value;
+                if (guestNickError && guestNickDraft.trim().length >= 2) {
+                  guestNickError = null;
+                  guestNickErrorEl.hidden = true;
+                  guestNickErrorEl.textContent = "";
+                  setFieldError(target, "guest-nick-error", false);
+                }
+              },
+              keydown: (ev) => {
+                if (ev.key === "Enter") {
+                  ev.preventDefault();
+                  commitGuestNickEdit();
+                } else if (ev.key === "Escape") {
+                  ev.preventDefault();
+                  cancelGuestNickEdit();
+                }
+              },
+            },
+          });
+          guestNickInput.value = guestNickDraft;
+          setFieldError(guestNickInput, "guest-nick-error", Boolean(guestNickError));
+
+          const saveNickBtn = el("button", {
+            id: "btn-save-guest-nickname",
+            className:
+              "min-h-[44px] px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold inline-flex items-center justify-center transition-colors",
+            text: "שמור",
+            attrs: { type: "button" },
+            on: { click: commitGuestNickEdit },
+          });
+
+          const cancelNickBtn = el("button", {
+            id: "btn-cancel-guest-nickname",
+            className:
+              "min-h-[44px] px-4 rounded-xl bg-white/5 hover:bg-white/10 border border-white/15 text-slate-200 hover:text-white text-xs font-bold inline-flex items-center justify-center transition-colors",
+            text: "ביטול",
+            attrs: { type: "button" },
+            on: { click: cancelGuestNickEdit },
+          });
+
+          guestEditContent = el(
+            "div",
+            { className: "flex flex-col gap-2 min-w-0 flex-1" },
+            el(
+              "div",
+              { className: "flex items-center gap-2 flex-wrap" },
+              guestNickInput,
+              ...badges,
+            ),
+            guestNickErrorEl,
+            el("div", { className: "flex items-center gap-2" }, saveNickBtn, cancelNickBtn),
+            editAvatarBtn,
+          );
+        }
 
         const kickBtn =
           isHost && !player.isHost
@@ -551,28 +712,32 @@ export function createLobbyScreen(
             },
             el(
               "div",
-              { className: "flex items-center gap-3 min-w-0" },
+              {
+                className: `flex ${isEditingThisRow ? "items-start" : "items-center"} gap-3 min-w-0 flex-1`,
+              },
               avatarNode,
-              el(
-                "div",
-                { className: "min-w-0" },
+              guestEditContent ??
                 el(
                   "div",
-                  { className: "flex items-center gap-1.5 flex-wrap" },
-                  el("span", {
-                    className: "font-bold text-white truncate max-w-[160px] sm:max-w-[220px]",
-                    text: player.nickname,
-                  }),
-                  ...badges,
-                  editAvatarBtn,
+                  { className: "min-w-0" },
+                  el(
+                    "div",
+                    { className: "flex items-center gap-1.5 flex-wrap" },
+                    el("span", {
+                      className: "font-bold text-white truncate max-w-[160px] sm:max-w-[220px]",
+                      text: player.nickname,
+                    }),
+                    ...badges,
+                    editNicknameBtn,
+                    editAvatarBtn,
+                  ),
+                  player.isBot && player.botTag
+                    ? el("div", {
+                        className: "text-xs text-slate-400 truncate",
+                        text: player.botTag,
+                      })
+                    : null,
                 ),
-                player.isBot && player.botTag
-                  ? el("div", {
-                      className: "text-xs text-slate-400 truncate",
-                      text: player.botTag,
-                    })
-                  : null,
-              ),
             ),
             el(
               "div",
@@ -629,6 +794,9 @@ export function createLobbyScreen(
 
       if (!hasEditableSelf) {
         isLobbyPickerOpen = false;
+        isEditingGuestNick = false;
+        guestNickDraft = "";
+        guestNickError = null;
       }
     }
 
@@ -636,6 +804,21 @@ export function createLobbyScreen(
       itemSelector: 'button[data-kick-btn="true"]',
       fallbacks: [addOneBotBtn, hostPlaysSwitch, playerCountHeading],
     });
+
+    if (savedGuestNickSelection) {
+      const restoredInput = playerList.querySelector<HTMLInputElement>("#inp-guest-nick");
+      if (restoredInput && document.activeElement === restoredInput) {
+        try {
+          restoredInput.setSelectionRange(
+            savedGuestNickSelection.start,
+            savedGuestNickSelection.end,
+            savedGuestNickSelection.direction,
+          );
+        } catch {
+          // Ignore selection restoration errors on unsupported input types
+        }
+      }
+    }
   };
 
   // Host Controls: Host-Also-Plays Toggle + Bot buttons
