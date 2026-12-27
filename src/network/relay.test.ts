@@ -9,14 +9,20 @@ import {
 } from "@/types";
 import { createInputScreen } from "@/ui/screens/input";
 import handler, {
+  type BlobGetWithMetadataResult,
+  type BlobListResult,
+  type BlobSetOptions,
   type BlobStoreLike,
+  type BlobWriteResult,
   clearPresenceCacheForTests,
   getMemoryStoreSetCountForTests,
   listMemoryStoreKeysForTests,
   MAX_SENDERS_PER_ROOM,
   resetMemoryStoreForTests,
+  STALE_SENDER_IDLE_TTL_MS,
   setMaxMemoryRoomsForTests,
   setStoreForTests,
+  UNPOLLED_SENDER_GRACE_MS,
 } from "../../netlify/functions/room";
 import { createClientTransport, createHostTransport, type FetchLike, type PeerLike } from "./index";
 import {
@@ -4353,5 +4359,568 @@ describe("Visibility-aware relay polling backoff", () => {
     expect(hostOpenCalls).toBe(2);
 
     host.dispose();
+  });
+});
+
+describe("batched room-wide slot reclamation RTT and edge cases", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    resetMemoryStoreForTests();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    resetMemoryStoreForTests();
+  });
+
+  function createInstrumentedBlobStore() {
+    const data = new Map<string, { value: string; etag: string }>();
+    let etagCounter = 0;
+
+    let waveScheduled = false;
+    let totalDepth = 0;
+    let reclaimDepth = 0;
+    let inReclaim = false;
+    let reclaimRoomPrefix = "";
+    const counts = {
+      get: 0,
+      getWithMetadata: 0,
+      set: 0,
+      delete: 0,
+      list: 0,
+    };
+
+    const resetMetrics = (roomCode = "") => {
+      waveScheduled = false;
+      totalDepth = 0;
+      reclaimDepth = 0;
+      inReclaim = false;
+      reclaimRoomPrefix = roomCode ? `room:${roomCode}:` : "";
+      counts.get = 0;
+      counts.getWithMetadata = 0;
+      counts.set = 0;
+      counts.delete = 0;
+      counts.list = 0;
+    };
+
+    const trackOp = (op: keyof typeof counts, keyOrPrefix = ""): Promise<void> => {
+      counts[op] += 1;
+      if (
+        reclaimRoomPrefix &&
+        op === "list" &&
+        (keyOrPrefix.startsWith(`${reclaimRoomPrefix}presence:`) ||
+          keyOrPrefix.startsWith(`${reclaimRoomPrefix}outbox:`))
+      ) {
+        inReclaim = true;
+      } else if (inReclaim && op === "set") {
+        inReclaim = false;
+      }
+
+      if (!waveScheduled) {
+        waveScheduled = true;
+        totalDepth += 1;
+        if (inReclaim) {
+          reclaimDepth += 1;
+        }
+        queueMicrotask(() => {
+          waveScheduled = false;
+        });
+      }
+
+      return new Promise<void>((resolve) => {
+        queueMicrotask(resolve);
+      });
+    };
+
+    const store: BlobStoreLike = {
+      async get(key: string): Promise<string | null> {
+        await trackOp("get", key);
+        return data.get(key)?.value ?? null;
+      },
+      async getWithMetadata(key: string): Promise<BlobGetWithMetadataResult | null> {
+        await trackOp("getWithMetadata", key);
+        const entry = data.get(key);
+        if (!entry) return null;
+        return { data: entry.value, etag: entry.etag };
+      },
+      async set(key: string, value: string, options?: BlobSetOptions): Promise<BlobWriteResult> {
+        await trackOp("set", key);
+        const existing = data.get(key);
+        if (options?.onlyIfNew && existing !== undefined) {
+          return { modified: false };
+        }
+        if (options?.onlyIfMatch !== undefined && existing?.etag !== options.onlyIfMatch) {
+          return { modified: false };
+        }
+        etagCounter += 1;
+        data.set(key, { value, etag: `"inst-${etagCounter}"` });
+        return { modified: true };
+      },
+      async delete(key: string): Promise<void> {
+        await trackOp("delete", key);
+        data.delete(key);
+      },
+      async list(options?: { prefix?: string }): Promise<BlobListResult> {
+        const prefix = options?.prefix ?? "";
+        await trackOp("list", prefix);
+        const keys: string[] = [];
+        for (const key of data.keys()) {
+          if (!prefix || key.startsWith(prefix)) {
+            keys.push(key);
+          }
+        }
+        keys.sort();
+        return { blobs: keys.map((key) => ({ key })) };
+      },
+    };
+
+    const seedRaw = (key: string, value: string) => {
+      etagCounter += 1;
+      data.set(key, { value, etag: `"seed-${etagCounter}"` });
+    };
+
+    const listKeys = (prefix = "") => {
+      const keys: string[] = [];
+      for (const key of data.keys()) {
+        if (!prefix || key.startsWith(prefix)) {
+          keys.push(key);
+        }
+      }
+      keys.sort();
+      return keys;
+    };
+
+    return {
+      store,
+      data,
+      seedRaw,
+      listKeys,
+      resetMetrics,
+      getMetrics: () => ({
+        counts: { ...counts },
+        totalDepth,
+        reclaimDepth,
+      }),
+    };
+  }
+
+  async function postJson(body: Record<string, unknown>, clientIp = "203.0.113.99") {
+    const req = new Request("https://namesis.netlify.app/api/room", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-nf-client-connection-ip": clientIp,
+      },
+      body: JSON.stringify(body),
+    });
+    const res = await handler(req);
+    return { status: res.status, data: (await res.json()) as Record<string, unknown> };
+  }
+
+  function seedRoomWithSenders(
+    inst: ReturnType<typeof createInstrumentedBlobStore>,
+    code: string,
+    now: number,
+    senderConfigs: Array<{
+      senderId: string;
+      createdAt?: number;
+      presence?:
+        | { keySuffix: string; raw: string }
+        | { lastSeen: number; lastPolledAt?: number }
+        | null;
+      outbox?: Array<{ id: string; seq: number; payload: unknown }>;
+    }>,
+  ) {
+    inst.seedRaw(
+      `room:${code}:meta`,
+      JSON.stringify({ hostToken: "host-tok-reclaim", createdAt: now, updatedAt: now }),
+    );
+    for (const cfg of senderConfigs) {
+      const createdAt = cfg.createdAt ?? now;
+      inst.seedRaw(
+        `room:${code}:client:${encodeURIComponent(cfg.senderId)}`,
+        JSON.stringify({
+          token: `tok-${cfg.senderId}`,
+          createdAt,
+          lastPresenceAt: createdAt,
+        }),
+      );
+      if (cfg.presence && "keySuffix" in cfg.presence) {
+        inst.seedRaw(
+          `room:${code}:presence:${encodeURIComponent(cfg.senderId)}:${cfg.presence.keySuffix}`,
+          cfg.presence.raw,
+        );
+      } else if (cfg.presence) {
+        inst.seedRaw(
+          `room:${code}:presence:${encodeURIComponent(cfg.senderId)}:${cfg.presence.lastSeen}`,
+          JSON.stringify({
+            senderId: cfg.senderId,
+            lastSeen: cfg.presence.lastSeen,
+            ...(cfg.presence.lastPolledAt !== undefined
+              ? { lastPolledAt: cfg.presence.lastPolledAt }
+              : {}),
+          }),
+        );
+      }
+      for (const msg of cfg.outbox ?? []) {
+        inst.seedRaw(
+          `room:${code}:outbox:${encodeURIComponent(cfg.senderId)}:${msg.id}`,
+          JSON.stringify({
+            id: msg.id,
+            seq: msg.seq,
+            payload: msg.payload,
+            createdAt: now,
+          }),
+        );
+      }
+    }
+  }
+
+  it("bounds RTT depth when all 40 senders stay active (returns 429 ROOM_FULL with depth <= 9)", async () => {
+    const inst = createInstrumentedBlobStore();
+    setStoreForTests(inst.store);
+    const now = Date.now();
+    const code = "RCL01";
+
+    seedRoomWithSenders(
+      inst,
+      code,
+      now,
+      Array.from({ length: MAX_SENDERS_PER_ROOM }, (_, idx) => ({
+        senderId: `active_${idx}`,
+        createdAt: now - 5_000,
+        presence: { lastSeen: now - 1_000 - idx * 10, lastPolledAt: now - 1_000 },
+      })),
+    );
+
+    inst.resetMetrics(code);
+    const res = await postJson({
+      action: "client_send",
+      code,
+      senderId: "newcomer_1",
+      payload: { type: "JOIN", playerId: "p_new_1", nickname: "Newcomer" },
+    });
+
+    const metrics = inst.getMetrics();
+    expect(res.status).toBe(429);
+    expect(res.data).toMatchObject({ ok: false, error: "ROOM_FULL" });
+    expect(metrics.reclaimDepth).toBeLessThanOrEqual(9);
+    expect(metrics.counts.list).toBe(3); // 1 client list + 1 room presence list + 1 room outbox list
+    expect(metrics.counts.delete).toBe(0);
+  });
+
+  it("exits early with depth <= 4 when 39 senders are active and 1 sender is stale", async () => {
+    const inst = createInstrumentedBlobStore();
+    setStoreForTests(inst.store);
+    const now = Date.now();
+    const code = "RCL02";
+
+    seedRoomWithSenders(
+      inst,
+      code,
+      now,
+      Array.from({ length: MAX_SENDERS_PER_ROOM }, (_, idx) =>
+        idx === 35
+          ? {
+              senderId: `stale_${idx}`,
+              createdAt: now - STALE_SENDER_IDLE_TTL_MS - 10_000,
+              presence: {
+                lastSeen: now - STALE_SENDER_IDLE_TTL_MS - 1_000,
+                lastPolledAt: now - STALE_SENDER_IDLE_TTL_MS - 1_000,
+              },
+            }
+          : {
+              senderId: `active_${idx}`,
+              createdAt: now - 5_000,
+              presence: { lastSeen: now - 1_000 - idx * 10, lastPolledAt: now - 1_000 },
+            },
+      ),
+    );
+
+    inst.resetMetrics(code);
+    const res = await postJson({
+      action: "client_send",
+      code,
+      senderId: "newcomer_2",
+      payload: { type: "JOIN", playerId: "p_new_2", nickname: "Newcomer 2" },
+    });
+
+    const metrics = inst.getMetrics();
+    expect(res.status).toBe(200);
+    expect(res.data).toMatchObject({ ok: true });
+    expect(metrics.reclaimDepth).toBe(3);
+    expect(metrics.reclaimDepth).toBeLessThanOrEqual(4);
+    expect(metrics.counts.list).toBe(3);
+    expect(inst.data.has(`room:${code}:client:stale_35`)).toBe(false);
+    expect(inst.data.has(`room:${code}:client:newcomer_2`)).toBe(true);
+  });
+
+  it("exits early with depth <= 4 when 39 senders are active and 1 sender was kicked", async () => {
+    const inst = createInstrumentedBlobStore();
+    setStoreForTests(inst.store);
+    const now = Date.now();
+    const code = "RCL03";
+
+    seedRoomWithSenders(
+      inst,
+      code,
+      now,
+      Array.from({ length: MAX_SENDERS_PER_ROOM }, (_, idx) =>
+        idx === 38
+          ? {
+              senderId: `kicked_${idx}`,
+              createdAt: now - 2_000,
+              presence: { lastSeen: now - 500, lastPolledAt: now - 500 },
+              outbox: [
+                {
+                  id: "000001_kick",
+                  seq: 1,
+                  payload: { type: "KICKED", reason: "removed by host" },
+                },
+              ],
+            }
+          : {
+              senderId: `active_${idx}`,
+              createdAt: now - 5_000,
+              presence: { lastSeen: now - 1_000 - idx * 10, lastPolledAt: now - 1_000 },
+            },
+      ),
+    );
+
+    inst.resetMetrics(code);
+    const res = await postJson({
+      action: "client_send",
+      code,
+      senderId: "newcomer_3",
+      payload: { type: "JOIN", playerId: "p_new_3", nickname: "Newcomer 3" },
+    });
+
+    const metrics = inst.getMetrics();
+    expect(res.status).toBe(200);
+    expect(res.data).toMatchObject({ ok: true });
+    expect(metrics.reclaimDepth).toBe(4);
+    expect(metrics.reclaimDepth).toBeLessThanOrEqual(4);
+    expect(metrics.counts.list).toBe(3);
+    expect(inst.data.has(`room:${code}:client:kicked_38`)).toBe(false);
+    expect(inst.data.has(`room:${code}:outbox:kicked_38:000001_kick`)).toBe(false);
+    expect(inst.data.has(`room:${code}:client:newcomer_3`)).toBe(true);
+  });
+
+  it("reclaims a bounded batch and exits early with depth <= 4 when all 40 senders are stale", async () => {
+    const inst = createInstrumentedBlobStore();
+    setStoreForTests(inst.store);
+    const now = Date.now();
+    const code = "RCL04";
+
+    seedRoomWithSenders(
+      inst,
+      code,
+      now,
+      Array.from({ length: MAX_SENDERS_PER_ROOM }, (_, idx) => ({
+        senderId: `stale_${idx}`,
+        createdAt: now - STALE_SENDER_IDLE_TTL_MS - 10_000,
+        presence: {
+          lastSeen: now - STALE_SENDER_IDLE_TTL_MS - 1_000 - idx * 100,
+          lastPolledAt: now - STALE_SENDER_IDLE_TTL_MS - 1_000 - idx * 100,
+        },
+      })),
+    );
+
+    inst.resetMetrics(code);
+    const res = await postJson({
+      action: "client_send",
+      code,
+      senderId: "newcomer_4",
+      payload: { type: "JOIN", playerId: "p_new_4", nickname: "Newcomer 4" },
+    });
+
+    const metrics = inst.getMetrics();
+    expect(res.status).toBe(200);
+    expect(res.data).toMatchObject({ ok: true });
+    expect(metrics.reclaimDepth).toBe(3);
+    expect(metrics.reclaimDepth).toBeLessThanOrEqual(4);
+    expect(metrics.counts.list).toBe(3);
+    // Bounded reclamation: only 1 batch (10 stale senders) removed before early exit + 1 newcomer added = 31 client keys
+    const remainingClientKeys = inst.listKeys(`room:${code}:client:`);
+    expect(remainingClientKeys.length).toBe(MAX_SENDERS_PER_ROOM - 10 + 1);
+  });
+
+  it("preserves corrupt presence key handling and deletes corrupt keys on reclamation", async () => {
+    const inst = createInstrumentedBlobStore();
+    setStoreForTests(inst.store);
+    const now = Date.now();
+    const code = "RCL05";
+
+    const senders = Array.from({ length: MAX_SENDERS_PER_ROOM - 1 }, (_, idx) => ({
+      senderId: `active_${idx}`,
+      createdAt: now - 5_000,
+      presence: { lastSeen: now - 1_000, lastPolledAt: now - 1_000 },
+    }));
+
+    // Sender with corrupt unparseable presence key but createdAt INSIDE UNPOLLED_SENDER_GRACE_MS -> preserved
+    seedRoomWithSenders(inst, code, now, [
+      ...senders,
+      {
+        senderId: "corrupt_sender",
+        createdAt: now - 2_000,
+        presence: { keySuffix: "not-a-timestamp", raw: "{broken-json" },
+      },
+    ]);
+
+    const blocked = await postJson(
+      {
+        action: "client_send",
+        code,
+        senderId: "newcomer_5a",
+        payload: { type: "JOIN", playerId: "p_new_5a", nickname: "Newcomer 5A" },
+      },
+      "203.0.113.95",
+    );
+    expect(blocked.status).toBe(429);
+    expect(inst.data.has(`room:${code}:client:corrupt_sender`)).toBe(true);
+    expect(inst.data.has(`room:${code}:presence:corrupt_sender:not-a-timestamp`)).toBe(true);
+
+    // Update corrupt sender's createdAt past UNPOLLED_SENDER_GRACE_MS -> reclaimed and corrupt presence key deleted
+    inst.seedRaw(
+      `room:${code}:client:corrupt_sender`,
+      JSON.stringify({
+        token: "tok-corrupt_sender",
+        createdAt: now - UNPOLLED_SENDER_GRACE_MS - 1_000,
+        lastPresenceAt: now - UNPOLLED_SENDER_GRACE_MS - 1_000,
+      }),
+    );
+
+    const res = await postJson(
+      {
+        action: "client_send",
+        code,
+        senderId: "newcomer_5b",
+        payload: { type: "JOIN", playerId: "p_new_5b", nickname: "Newcomer 5B" },
+      },
+      "203.0.113.96",
+    );
+
+    expect(res.status).toBe(200);
+    expect(inst.data.has(`room:${code}:client:corrupt_sender`)).toBe(false);
+    expect(inst.data.has(`room:${code}:presence:corrupt_sender:not-a-timestamp`)).toBe(false);
+  });
+
+  it("enforces UNPOLLED_SENDER_GRACE_MS for unpolled senders inside vs past grace window", async () => {
+    const inst = createInstrumentedBlobStore();
+    setStoreForTests(inst.store);
+    const now = Date.now();
+    const code = "RCL06";
+
+    const activeSenders = Array.from({ length: MAX_SENDERS_PER_ROOM - 1 }, (_, idx) => ({
+      senderId: `active_${idx}`,
+      createdAt: now - 5_000,
+      presence: { lastSeen: now - 1_000, lastPolledAt: now - 1_000 },
+    }));
+
+    // Unpolled sender still INSIDE UNPOLLED_SENDER_GRACE_MS -> must NOT be reclaimed
+    seedRoomWithSenders(inst, code, now, [
+      ...activeSenders,
+      {
+        senderId: "unpolled_fresh",
+        createdAt: now - 5_000,
+        presence: { lastSeen: now - 5_000 }, // lastPolledAt undefined
+      },
+    ]);
+
+    const blocked = await postJson(
+      {
+        action: "client_send",
+        code,
+        senderId: "newcomer_6a",
+        payload: { type: "JOIN", playerId: "p_new_6a", nickname: "Newcomer 6A" },
+      },
+      "203.0.113.101",
+    );
+    expect(blocked.status).toBe(429);
+    expect(inst.data.has(`room:${code}:client:unpolled_fresh`)).toBe(true);
+
+    // Advance time past UNPOLLED_SENDER_GRACE_MS (while keeping active senders fresh)
+    vi.advanceTimersByTime(UNPOLLED_SENDER_GRACE_MS);
+    const laterNow = Date.now();
+    for (const s of activeSenders) {
+      inst.seedRaw(
+        `room:${code}:presence:${s.senderId}:${laterNow - 1_000}`,
+        JSON.stringify({
+          senderId: s.senderId,
+          lastSeen: laterNow - 1_000,
+          lastPolledAt: laterNow - 1_000,
+        }),
+      );
+    }
+
+    const admitted = await postJson(
+      {
+        action: "client_send",
+        code,
+        senderId: "newcomer_6b",
+        payload: { type: "JOIN", playerId: "p_new_6b", nickname: "Newcomer 6B" },
+      },
+      "203.0.113.102",
+    );
+    expect(admitted.status).toBe(200);
+    expect(inst.data.has(`room:${code}:client:unpolled_fresh`)).toBe(false);
+  });
+
+  it("reclaims UNAUTHORIZED outbox senders only when they lack an accepted JOIN_ACK", async () => {
+    const inst = createInstrumentedBlobStore();
+    setStoreForTests(inst.store);
+    const now = Date.now();
+    const code = "RCL07";
+
+    const activeSenders = Array.from({ length: MAX_SENDERS_PER_ROOM - 1 }, (_, idx) => ({
+      senderId: `active_${idx}`,
+      createdAt: now - 5_000,
+      presence: { lastSeen: now - 1_000, lastPolledAt: now - 1_000 },
+    }));
+
+    // Sender with UNAUTHORIZED AND accepted JOIN_ACK -> must NOT be reclaimed
+    seedRoomWithSenders(inst, code, now, [
+      ...activeSenders,
+      {
+        senderId: "unauth_with_ack",
+        createdAt: now - 2_000,
+        presence: { lastSeen: now - 1_000, lastPolledAt: now - 1_000 },
+        outbox: [
+          { id: "000001_err", seq: 1, payload: { type: "ERROR", code: "UNAUTHORIZED" } },
+          {
+            id: "000002_ack",
+            seq: 2,
+            payload: { type: "JOIN_ACK", playerId: "p_u", accepted: true },
+          },
+        ],
+      },
+    ]);
+
+    const blocked = await postJson(
+      {
+        action: "client_send",
+        code,
+        senderId: "newcomer_7a",
+        payload: { type: "JOIN", playerId: "p_new_7a", nickname: "Newcomer 7A" },
+      },
+      "203.0.113.103",
+    );
+    expect(blocked.status).toBe(429);
+    expect(inst.data.has(`room:${code}:client:unauth_with_ack`)).toBe(true);
+
+    // Remove JOIN_ACK so only UNAUTHORIZED remains -> MUST be reclaimed
+    inst.data.delete(`room:${code}:outbox:unauth_with_ack:000002_ack`);
+    const admitted = await postJson(
+      {
+        action: "client_send",
+        code,
+        senderId: "newcomer_7b",
+        payload: { type: "JOIN", playerId: "p_new_7b", nickname: "Newcomer 7B" },
+      },
+      "203.0.113.104",
+    );
+    expect(admitted.status).toBe(200);
+    expect(inst.data.has(`room:${code}:client:unauth_with_ack`)).toBe(false);
   });
 });

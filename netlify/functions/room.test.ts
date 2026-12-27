@@ -1416,7 +1416,9 @@ describe("netlify/functions/room relay authentication & sender-bound snapshots",
       expect(afterIdleReclaim.status).toBe(200);
       const keysAfterIdle = listMemoryStoreKeysForTests("room:RCLM1:client:");
       expect(keysAfterIdle).toContain("room:RCLM1:client:s_4");
-      expect(keysAfterIdle).not.toContain("room:RCLM1:client:s_5");
+      expect(keysAfterIdle).toContain("room:RCLM1:client:s_reclaim_idle");
+      // Bounded batch reclamation frees a batch of idle slots and exits early once below capacity
+      expect(keysAfterIdle.length).toBeLessThan(MAX_SENDERS_PER_ROOM);
 
       // Active polling player s_4 can still poll cleanly
       const s4StillAlive = await post(
