@@ -29,13 +29,17 @@ import {
   isLocalhostUrl,
   loadHostSession,
   loadPlayerAvatar,
+  loadPlayerProfile,
   loadPlayerSession,
   loadSoloCareerStats,
   loadSoloNickname,
   PLAYER_AVATAR_STORAGE_KEY,
+  PLAYER_PROFILE_STORAGE_KEY,
+  SOLO_NICKNAME_STORAGE_KEY,
   sanitizeBaseUrl,
   saveHostSession,
   savePlayerAvatar,
+  savePlayerProfile,
   savePlayerSession,
   saveSoloNickname,
 } from "@/network";
@@ -1239,11 +1243,10 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
 
     const dispose = mountNamesisApp(root);
 
-    // Typing into the separate Join card nickname input MUST NOT leak into Solo Quick Play
+    // 1-click Solo Quick Play from Home with empty #inp-nick uses "שחקן" fallback
     const joinNickInput = root.querySelector<HTMLInputElement>("#inp-nick")!;
-    joinNickInput.value = "אורח מהצטרפות";
+    expect(joinNickInput.value).toBe("");
 
-    // 1-click Solo Quick Play from Home
     const exitBtn = root.querySelector<HTMLButtonElement>("#btn-exit-room");
     expect(exitBtn?.hidden).toBe(true);
     const soloBtn = root.querySelector<HTMLButtonElement>("#btn-solo-quick-play");
@@ -1268,12 +1271,11 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
     expect(headerRoomPill?.hidden).toBe(true);
     expect(headerRoomPill?.textContent).toBe("");
 
-    // First-time solo player does NOT see "שחקן/ית" or the Join card nickname
+    // First-time solo player with empty Home nickname starts with empty #inp-host-nick (placeholder "שחקן")
     const soloNickInput = root.querySelector<HTMLInputElement>("#inp-host-nick");
     expect(soloNickInput).not.toBeNull();
     expect(soloNickInput?.value).toBe("");
     expect(root.textContent).not.toContain("שחקן/ית");
-    expect(root.textContent).not.toContain("אורח מהצטרפות");
 
     // Editing inline nickname persists it for future solo matches after 250ms debounce
     soloNickInput!.value = "רוני";
@@ -1346,6 +1348,109 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
     expect(root.querySelector("#btn-toggle-host-plays")).not.toBeNull();
 
     dispose2();
+  });
+
+  it("carries Home nickname and avatar into Solo Quick Play, preserves saved nickname on empty input, and syncs across Home, Solo, Join, and legacy storage", async () => {
+    vi.useFakeTimers();
+
+    // 1. First-run: typing "נועה" in #inp-nick and picking frog avatar carries both into Solo Lobby
+    const dispose = mountNamesisApp(root);
+    const homeNickInput = root.querySelector<HTMLInputElement>("#inp-nick")!;
+    homeNickInput.value = "  נועה  ";
+    homeNickInput.dispatchEvent(new Event("input", { bubbles: true }));
+
+    // Open Home avatar picker and choose frog emoji
+    root.querySelector<HTMLButtonElement>("#btn-home-avatar-toggle")!.click();
+    const frogBtn = root.querySelector<HTMLButtonElement>(
+      '#home-avatar-picker button[data-avatar-emoji-option="🐸"]',
+    )!;
+    expect(frogBtn).not.toBeNull();
+    frogBtn.click();
+
+    root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")!.click();
+    const soloNickInput = root.querySelector<HTMLInputElement>("#inp-host-nick")!;
+    expect(soloNickInput.value).toBe("נועה");
+    expect(root.querySelector("#solo-avatar-preview")?.textContent).toContain("🐸");
+    expect(loadPlayerProfile().nickname).toBe("נועה");
+    expect(loadPlayerProfile().avatar?.emoji).toBe("🐸");
+    expect(loadSoloNickname()).toBe("נועה");
+
+    // Verify host player record in Solo receives "נועה" by playing through a round
+    root.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
+    vi.advanceTimersByTime(3200);
+    const guessInput = root.querySelector<HTMLInputElement>("#inp-guess")!;
+    guessInput.value = "עתליה";
+    guessInput.dispatchEvent(new Event("input", { bubbles: true }));
+    root
+      .querySelector<HTMLButtonElement>("#btn-submit-guess")!
+      .closest("form")!
+      .dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
+    await vi.advanceTimersByTimeAsync(31_000);
+    expect(root.textContent).toContain("נועה");
+
+    // Return to Home (confirm exit during active Solo results), re-enter Solo Lobby, and edit #inp-host-nick
+    root.querySelector<HTMLButtonElement>("#btn-exit-room")!.click();
+    root.querySelector<HTMLButtonElement>("#btn-confirm-exit")!.click();
+    expect(root.querySelector<HTMLInputElement>("#inp-nick")?.value).toBe("נועה");
+
+    root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")!.click();
+    const soloNickInput2 = root.querySelector<HTMLInputElement>("#inp-host-nick")!;
+    soloNickInput2.value = "דנה";
+    soloNickInput2.dispatchEvent(new Event("input", { bubbles: true }));
+    vi.advanceTimersByTime(250);
+    expect(loadPlayerProfile().nickname).toBe("דנה");
+
+    // Exit Solo back to Home -> #inp-nick reflects "דנה"
+    root.querySelector<HTMLButtonElement>("#btn-exit-room")!.click();
+    const homeNickAfterExit = root.querySelector<HTMLInputElement>("#inp-nick")!;
+    expect(homeNickAfterExit.value).toBe("דנה");
+
+    // 3. Clearing #inp-nick (or whitespace-only) and clicking Solo Quick Play loads saved nickname without clearing it
+    homeNickAfterExit.value = "   ";
+    homeNickAfterExit.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(loadPlayerProfile().nickname).toBe("דנה");
+    root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")!.click();
+    expect(root.querySelector<HTMLInputElement>("#inp-host-nick")?.value).toBe("דנה");
+
+    dispose();
+
+    // 4. Legacy SOLO_NICKNAME_STORAGE_KEY migration on first visit after upgrade
+    localStorage.clear();
+    localStorage.setItem(SOLO_NICKNAME_STORAGE_KEY, "יובל");
+    expect(localStorage.getItem(PLAYER_PROFILE_STORAGE_KEY)).toBeNull();
+
+    const disposeLegacy = mountNamesisApp(root);
+    expect(root.querySelector<HTMLInputElement>("#inp-nick")?.value).toBe("יובל");
+    root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")!.click();
+    expect(root.querySelector<HTMLInputElement>("#inp-host-nick")?.value).toBe("יובל");
+    disposeLegacy();
+
+    // 5. Active SavedPlayerSession overrides unified profile on Home, while Join persists nickname
+    localStorage.clear();
+    savePlayerProfile({ nickname: "רוני" });
+    savePlayerSession({
+      roomCode: "ABCDE",
+      playerId: "p_active_1",
+      nickname: "שחקן-פעיל",
+      savedAt: Date.now(),
+    });
+    const disposeWithSession = mountNamesisApp(root);
+    expect(root.querySelector<HTMLInputElement>("#inp-nick")?.value).toBe("שחקן-פעיל");
+    disposeWithSession();
+
+    // 6. Submitting Join form persists nickname into unified profile for subsequent Solo sessions
+    localStorage.clear();
+    const disposeJoin = mountNamesisApp(root);
+    const joinRoomInput = root.querySelector<HTMLInputElement>("#inp-room")!;
+    const joinNick = root.querySelector<HTMLInputElement>("#inp-nick")!;
+    joinRoomInput.value = "ROOM1";
+    joinNick.value = "מיכל";
+    root
+      .querySelector<HTMLButtonElement>("#btn-join-room")!
+      .closest("form")!
+      .dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
+    expect(loadPlayerProfile().nickname).toBe("מיכל");
+    disposeJoin();
   });
 
   it("emits 0 /api/room requests and 0 hostTransport/PeerJS connections over a 5-minute solo session", async () => {

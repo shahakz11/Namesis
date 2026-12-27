@@ -36,21 +36,27 @@ import {
   isLocalhostUrl,
   loadHostSession,
   loadPlayerAvatar,
+  loadPlayerProfile,
   loadPlayerSession,
   loadSoloCareerStats,
+  loadSoloNickname,
   type PeerErrorLike,
   type PeerLike,
   PLAYER_AVATAR_STORAGE_KEY,
+  PLAYER_PROFILE_STORAGE_KEY,
   PLAYER_SESSION_STORAGE_KEY,
   peerIdForRoom,
   recordSoloGameResult,
   SOLO_CAREER_STATS_STORAGE_KEY,
+  SOLO_NICKNAME_STORAGE_KEY,
   type SoloCareerStats,
   sanitizeBaseUrl,
   saveHostSession,
   savePlayerAvatar,
+  savePlayerProfile,
   savePlayerSession,
   saveSoloCareerStats,
+  saveSoloNickname,
 } from "./index";
 
 /* -------------------------------------------------------------------------- */
@@ -3891,6 +3897,82 @@ describe("network module", () => {
 
       localStorage.setItem(PLAYER_AVATAR_STORAGE_KEY, "{bad-json");
       expect(loadPlayerAvatar()).toBeNull();
+    });
+
+    it("persists unified player profile with trimming, 18-char cap, and legacy key migration", () => {
+      localStorage.removeItem(PLAYER_PROFILE_STORAGE_KEY);
+      localStorage.removeItem(SOLO_NICKNAME_STORAGE_KEY);
+      localStorage.removeItem(PLAYER_AVATAR_STORAGE_KEY);
+
+      expect(loadPlayerProfile()).toEqual({ nickname: null, avatar: null });
+
+      // Legacy fallback when unified key is absent
+      localStorage.setItem(SOLO_NICKNAME_STORAGE_KEY, "  נועה  ");
+      localStorage.setItem(
+        PLAYER_AVATAR_STORAGE_KEY,
+        JSON.stringify({ emoji: "🐸", color: "emerald" }),
+      );
+      expect(loadPlayerProfile()).toEqual({
+        nickname: "נועה",
+        avatar: { emoji: "🐸", color: "emerald" },
+      });
+      expect(loadSoloNickname()).toBe("נועה");
+      expect(loadPlayerAvatar()).toEqual({ emoji: "🐸", color: "emerald" });
+
+      // Partial save migrates legacy fields into unified profile without data loss
+      savePlayerProfile({ nickname: "   אביגיל12345678901234567890   " });
+      expect(loadPlayerProfile()).toEqual({
+        nickname: "אביגיל123456789012",
+        avatar: { emoji: "🐸", color: "emerald" },
+      });
+      expect(loadSoloNickname()).toBe("אביגיל123456789012");
+      expect(localStorage.getItem(PLAYER_PROFILE_STORAGE_KEY)).not.toBeNull();
+
+      // saveSoloNickname and savePlayerAvatar keep unified profile synchronized
+      saveSoloNickname("רוני");
+      expect(loadPlayerProfile().nickname).toBe("רוני");
+      expect(localStorage.getItem(SOLO_NICKNAME_STORAGE_KEY)).toBe("רוני");
+
+      savePlayerAvatar({ emoji: "🦊", color: "amber" });
+      expect(loadPlayerProfile()).toEqual({
+        nickname: "רוני",
+        avatar: { emoji: "🦊", color: "amber" },
+      });
+
+      // Clearing nickname removes SOLO_NICKNAME_STORAGE_KEY but keeps avatar intact
+      saveSoloNickname("   ");
+      expect(loadPlayerProfile()).toEqual({
+        nickname: null,
+        avatar: { emoji: "🦊", color: "amber" },
+      });
+      expect(loadSoloNickname()).toBeNull();
+      expect(localStorage.getItem(SOLO_NICKNAME_STORAGE_KEY)).toBeNull();
+
+      // Corrupted unified JSON falls back to legacy keys safely
+      localStorage.setItem(PLAYER_PROFILE_STORAGE_KEY, "{broken-json");
+      localStorage.setItem(SOLO_NICKNAME_STORAGE_KEY, "דנה");
+      expect(loadPlayerProfile()).toEqual({
+        nickname: "דנה",
+        avatar: { emoji: "🦊", color: "amber" },
+      });
+
+      // Private-browsing SecurityError / QuotaExceededError fail silently
+      const setItemSpy = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+        throw new DOMException("QuotaExceededError");
+      });
+      expect(() => savePlayerProfile({ nickname: "איתן" })).not.toThrow();
+      setItemSpy.mockRestore();
+
+      const getItemSpy = vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+        throw new DOMException("SecurityError");
+      });
+      expect(() => loadPlayerProfile()).not.toThrow();
+      expect(loadPlayerProfile()).toEqual({ nickname: null, avatar: null });
+      getItemSpy.mockRestore();
+
+      localStorage.removeItem(PLAYER_PROFILE_STORAGE_KEY);
+      localStorage.removeItem(SOLO_NICKNAME_STORAGE_KEY);
+      localStorage.removeItem(PLAYER_AVATAR_STORAGE_KEY);
     });
 
     it("resolves deterministic fallback avatars for players without avatar fields and preserves botEmoji", () => {

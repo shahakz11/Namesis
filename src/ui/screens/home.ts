@@ -83,7 +83,7 @@ export interface HomeDailyChallengeState {
 }
 
 export interface HomeScreenCallbacks {
-  onSoloQuickPlay: () => void;
+  onSoloQuickPlay: (nickname?: string) => void;
   onStartDailyChallenge?: () => void;
   onViewDailySummary?: () => void;
   onDailyRollover?: () => void;
@@ -94,6 +94,7 @@ export interface HomeScreenCallbacks {
     avatar?: PlayerAvatar,
     options?: HomeJoinOptions,
   ) => void;
+  onNicknameChange?: (nickname: string) => void;
   onAvatarChange?: (avatar: PlayerAvatar) => void;
   onClearDeepLink: () => void;
   onResumeSession?: (roomCode: string, nickname: string) => void;
@@ -394,6 +395,10 @@ export function createHomeScreen(
 
   nickInput.addEventListener("input", () => {
     clearFieldErrorOnEdit("nick");
+    const trimmed = nickInput.value.trim().slice(0, 18);
+    if (trimmed.length > 0) {
+      callbacks.onNicknameChange?.(trimmed);
+    }
   });
 
   const avatarControls = createAvatarControlGroup({
@@ -638,7 +643,8 @@ export function createHomeScreen(
       attrs: { type: "button" },
       on: {
         click: () => {
-          callbacks.onSoloQuickPlay();
+          const trimmedNick = nickInput.value.trim().slice(0, 18);
+          callbacks.onSoloQuickPlay(trimmedNick || undefined);
         },
       },
     },
