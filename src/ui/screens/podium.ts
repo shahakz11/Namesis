@@ -62,6 +62,7 @@ import {
   icon,
   isReducedMotion,
   isShareAbortError,
+  mutateContainerPreservingFocus,
   triggerConfetti,
 } from "../dom";
 
@@ -791,7 +792,6 @@ export function createPodiumScreen(
     const isPanelOpen = !podiumInsightsSlot.hidden;
     for (const { name, button } of highlightInspectButtons) {
       const active = isPanelOpen && activeHighlightName === name;
-      button.setAttribute("aria-pressed", String(active));
       button.setAttribute("aria-expanded", String(active));
       button.className = active
         ? "mt-2 min-h-[44px] px-3 rounded-full bg-amber-400/20 border border-amber-400 text-amber-200 font-bold text-xs shadow-[0_0_12px_rgba(251,191,36,0.25)] inline-flex items-center gap-1.5 transition active:scale-[0.98]"
@@ -845,7 +845,6 @@ export function createPodiumScreen(
         className: "",
         attrs: {
           type: "button",
-          "aria-pressed": "false",
           "aria-expanded": "false",
           "aria-controls": "podium-insights-slot",
           "aria-label": `הצגת נתוני למ״ס עבור ${name}`,
@@ -1020,7 +1019,6 @@ export function createPodiumScreen(
     const hasKickable = canHostKick && standings.some((entry) => !entry.player.isHost);
     const rows = hasKickable ? standings : standings.length > 3 ? standings.slice(3) : [];
 
-    extraStandings.hidden = rows.length === 0;
     const fragment = document.createDocumentFragment();
     for (const entry of rows) {
       const showExtraNewBest =
@@ -1074,10 +1072,18 @@ export function createPodiumScreen(
         ),
       );
     }
-    extraStandingsList.replaceChildren(fragment);
+    mutateContainerPreservingFocus(
+      extraStandings,
+      () => {
+        extraStandings.hidden = rows.length === 0;
+        extraStandingsList.replaceChildren(fragment);
+      },
+      {
+        itemSelector: "button[data-kick-player-id]",
+        fallbacks: [playAgainOrWaiting, shareBtn, homeBtn],
+      },
+    );
   };
-
-  renderStandings(room);
 
   const roundRecapAccordion = buildRoundRecapAccordion(room, localPlayerId);
 
@@ -1141,6 +1147,8 @@ export function createPodiumScreen(
     icon(House, isHost ? "w-5 h-5" : "w-4 h-4"),
     el("span", { text: isHost ? "חזרה למסך הבית" : "יציאה למסך הבית" }),
   );
+
+  renderStandings(room);
 
   const actionsCard = isHost
     ? el(

@@ -8,6 +8,7 @@
   html {
     color-scheme: dark;
     overflow-x: clip;
+    scroll-padding-bottom: var(--namesis-scroll-padding-bottom, 0px);
   }
 
   body {

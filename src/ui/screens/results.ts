@@ -40,7 +40,14 @@ import {
 import { preloadNameInsights } from "../../data/nameInsights";
 import { createPlayerAvatarBadge } from "../components/avatarBadge";
 import { createNameInsightsCard, type NameInsightCandidate } from "../components/nameInsightsCard";
-import { el, formatNumber, icon, isReducedMotion, triggerConfetti } from "../dom";
+import {
+  el,
+  formatNumber,
+  icon,
+  isReducedMotion,
+  replaceChildrenPreservingFocus,
+  triggerConfetti,
+} from "../dom";
 
 export interface ResultsCallbacks {
   onNextRound: () => void;
@@ -661,10 +668,11 @@ export function createResultsScreen(
       );
     }
 
-    leaderboardList.replaceChildren(fragment);
+    replaceChildrenPreservingFocus(leaderboardList, fragment, {
+      itemSelector: "button[data-kick-player-id]",
+      fallbacks: [advanceSection, leaderboardCard],
+    });
   };
-
-  renderLeaderboard(room);
 
   const leaderboardCard = el(
     "section",
@@ -719,6 +727,8 @@ export function createResultsScreen(
             : "ממתינים למארח שיעבור לסיבוב הבא...",
         }),
       );
+
+  renderLeaderboard(room);
 
   const postRevealSection = el(
     "div",

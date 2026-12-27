@@ -32,7 +32,6 @@ import {
 } from "@/types";
 import {
   BROADCAST_CHANNEL_NAME,
-  type BroadcastChannelFactory,
   type BroadcastChannelLike,
   type BroadcastEnvelope,
   createDefaultPeer,
@@ -44,18 +43,18 @@ import {
   DEFAULT_LOCAL_PROBE_TIMEOUT_MS,
   DEFAULT_PEER_UNAVAILABLE_RETRY_DELAY_MS,
   DEFAULT_RECONNECT_BASE_DELAY_MS,
-  type FetchLike,
   isValidBroadcastEnvelope,
   MAX_CLIENT_RECONNECT_ATTEMPTS,
   MAX_PEER_UNAVAILABLE_RETRIES,
   type PeerErrorLike,
-  type PeerFactory,
   type PeerLike,
   peerIdForRoom,
   postRelayJson,
 } from "./protocol";
 import {
+  type BaseTransportOptions,
   createRelayPollController,
+  rememberBoundedId,
   resolveTransportOptions,
   teardownBroadcastChannel,
 } from "./transportHelpers";
@@ -98,13 +97,7 @@ export interface ClientTransport {
   dispose(): void;
 }
 
-export interface ClientTransportOptions {
-  peerFactory?: PeerFactory;
-  broadcastChannelFactory?: BroadcastChannelFactory;
-  relayFetch?: FetchLike | null;
-  relayEndpoint?: string;
-  relayPollIntervalMs?: number;
-  relayHiddenPollIntervalMs?: number;
+export interface ClientTransportOptions extends BaseTransportOptions {
   maxReconnectAttempts?: number;
   reconnectBaseDelayMs?: number;
   maxPeerUnavailableRetries?: number;
@@ -199,22 +192,49 @@ export function createClientTransport(
     }
   }
 
+  function resetConnectionState(opts: {
+    preserveLastTransportMode: boolean;
+    reconnectState: ClientReconnectState["state"];
+    attempt: number;
+    reason: ReconnectTerminalReason | null;
+    status: PeerStatus;
+    notify: boolean;
+  }): void {
+    localTabMode = false;
+    relayMode = false;
+    if (!opts.preserveLastTransportMode) {
+      lastTransportMode = null;
+    }
+    relayClientToken = null;
+    lastSyncVersion = -1;
+    lastSyncUpdatedAt = -1;
+    const nextReconnectState: ClientReconnectState = {
+      state: opts.reconnectState,
+      attempt: opts.attempt,
+      maxAttempts: maxReconnectAttempts,
+      reason: opts.reason,
+    };
+    if (opts.notify) {
+      setReconnectState(nextReconnectState);
+      setStatus(opts.status);
+    } else {
+      currentReconnectState = nextReconnectState;
+      currentStatus = opts.status;
+    }
+  }
+
   function enterTerminalOffline(reason: ReconnectTerminalReason): void {
     clearAllTimers();
     closePeerResources();
     closeBroadcastChannel(false);
-    localTabMode = false;
-    relayMode = false;
-    relayClientToken = null;
-    lastSyncVersion = -1;
-    lastSyncUpdatedAt = -1;
-    setReconnectState({
-      state: "offline",
+    resetConnectionState({
+      preserveLastTransportMode: true,
+      reconnectState: "offline",
       attempt: reconnectAttempts,
-      maxAttempts: maxReconnectAttempts,
       reason,
+      status: "offline",
+      notify: true,
     });
-    setStatus("offline");
     if (!disposed) {
       callbacks.onHostDisconnected();
     }
@@ -240,18 +260,6 @@ export function createClientTransport(
     relayConsecutiveErrors = 0;
     relayPendingAckIds = [];
     relaySeenMessageIds.clear();
-  }
-
-  function rememberRelaySeenMessageId(id: string): boolean {
-    if (relaySeenMessageIds.has(id)) return false;
-    relaySeenMessageIds.add(id);
-    if (relaySeenMessageIds.size > 500) {
-      const oldest = relaySeenMessageIds.values().next().value;
-      if (oldest !== undefined) {
-        relaySeenMessageIds.delete(oldest);
-      }
-    }
-    return true;
   }
 
   function clearAllTimers(): void {
@@ -827,7 +835,7 @@ export function createClientTransport(
           for (const item of data.messages) {
             if (typeof item.id === "string" && item.id.length > 0) {
               relayPendingAckIds.push(item.id);
-              if (!rememberRelaySeenMessageId(item.id)) {
+              if (!rememberBoundedId(relaySeenMessageIds, item.id)) {
                 continue;
               }
             }
@@ -1063,26 +1071,21 @@ export function createClientTransport(
           ? { emoji: targetAvatar.emoji, color: targetAvatar.color }
           : undefined;
       reconnectToken = isRejoin ? targetReconnectToken?.trim() || undefined : undefined;
-      localTabMode = false;
-      relayMode = false;
-      lastTransportMode = null;
-      relayClientToken = null;
       relayLastOutboxSeq = 0;
       hasJoinedOnce = false;
       kicked = false;
       leftIntentionally = false;
       reconnectAttempts = 0;
       peerUnavailableAttempts = 0;
-      lastSyncVersion = -1;
-      lastSyncUpdatedAt = -1;
 
-      setReconnectState({
-        state: "idle",
+      resetConnectionState({
+        preserveLastTransportMode: false,
+        reconnectState: "idle",
         attempt: 0,
-        maxAttempts: maxReconnectAttempts,
         reason: null,
+        status: "connecting",
+        notify: true,
       });
-      setStatus("connecting");
       probeLocalHostOrFallback(isRejoin);
     },
 
@@ -1096,24 +1099,20 @@ export function createClientTransport(
       closeBroadcastChannel(false);
 
       tabSenderId = createUniqueSenderId();
-      localTabMode = false;
-      relayMode = false;
-      relayClientToken = null;
       relayLastOutboxSeq = 0;
       relayConsecutiveErrors = 0;
       peerUnavailableAttempts = 0;
-      lastSyncVersion = -1;
-      lastSyncUpdatedAt = -1;
       hasJoinedOnce = true;
       reconnectAttempts = 1;
 
-      setReconnectState({
-        state: "reconnecting",
+      resetConnectionState({
+        preserveLastTransportMode: true,
+        reconnectState: "reconnecting",
         attempt: reconnectAttempts,
-        maxAttempts: maxReconnectAttempts,
         reason: null,
+        status: "reconnecting",
+        notify: true,
       });
-      setStatus("reconnecting");
 
       if (lastTransportMode === "relay" && relayFetch) {
         tryRelayOrFallbackToPeer(true, true);
@@ -1182,30 +1181,7 @@ export function createClientTransport(
         return Boolean(res.ok);
       }
 
-      if (localTabMode) {
-        if (!broadcastChannel || !roomCode) return false;
-        const env: BroadcastEnvelope = {
-          channel: BROADCAST_CHANNEL_NAME,
-          roomCode,
-          direction: "c2h",
-          senderId: tabSenderId,
-          payload: msg,
-        };
-        try {
-          broadcastChannel.postMessage(env);
-          return true;
-        } catch {
-          return false;
-        }
-      }
-
-      if (!activeConn || !activeConn.open) return false;
-      try {
-        activeConn.send(msg);
-        return true;
-      } catch {
-        return false;
-      }
+      return sendClientMessage(msg);
     },
 
     leave(): void {
@@ -1216,22 +1192,17 @@ export function createClientTransport(
       clearAllTimers();
       closePeerResources();
       closeBroadcastChannel(false);
-      localTabMode = false;
-      relayMode = false;
-      lastTransportMode = null;
-      relayClientToken = null;
       hasJoinedOnce = false;
       reconnectToken = undefined;
       reconnectAttempts = 0;
-      lastSyncVersion = -1;
-      lastSyncUpdatedAt = -1;
-      setReconnectState({
-        state: "idle",
+      resetConnectionState({
+        preserveLastTransportMode: false,
+        reconnectState: "idle",
         attempt: 0,
-        maxAttempts: maxReconnectAttempts,
         reason: null,
+        status: "idle",
+        notify: true,
       });
-      setStatus("idle");
     },
 
     dispose(): void {
@@ -1240,17 +1211,14 @@ export function createClientTransport(
       clearAllTimers();
       closeBroadcastChannel(!kicked && !leftIntentionally);
       closePeerResources();
-      localTabMode = false;
-      relayMode = false;
-      lastTransportMode = null;
-      relayClientToken = null;
-      currentReconnectState = {
-        state: "idle",
+      resetConnectionState({
+        preserveLastTransportMode: false,
+        reconnectState: "idle",
         attempt: 0,
-        maxAttempts: maxReconnectAttempts,
         reason: null,
-      };
-      currentStatus = "idle";
+        status: "idle",
+        notify: false,
+      });
     },
   };
 }

@@ -34,7 +34,6 @@ import {
 } from "@/types";
 import {
   BROADCAST_CHANNEL_NAME,
-  type BroadcastChannelFactory,
   type BroadcastChannelLike,
   type BroadcastEnvelope,
   createDefaultPeer,
@@ -47,18 +46,18 @@ import {
   DEFAULT_RELAY_LIVENESS_SWEEP_INTERVAL_MS,
   DEFAULT_RELAY_MAX_CONSECUTIVE_ERRORS,
   DEFAULT_RELAY_RECONNECTING_ERRORS,
-  type FetchLike,
   isValidBroadcastEnvelope,
   MAX_HOST_RECONNECT_ATTEMPTS,
   MAX_UNAVAILABLE_ID_RETRIES,
   type PeerErrorLike,
-  type PeerFactory,
   type PeerLike,
   peerIdForRoom,
   postRelayJson,
 } from "./protocol";
 import {
+  type BaseTransportOptions,
   createRelayPollController,
+  rememberBoundedId,
   resolveTransportOptions,
   teardownBroadcastChannel,
 } from "./transportHelpers";
@@ -111,14 +110,8 @@ export interface HostTransport {
   dispose(): void;
 }
 
-export interface HostTransportOptions {
-  peerFactory?: PeerFactory;
-  broadcastChannelFactory?: BroadcastChannelFactory;
-  relayFetch?: FetchLike | null;
-  relayEndpoint?: string;
-  relayPollIntervalMs?: number;
+export interface HostTransportOptions extends BaseTransportOptions {
   relayIdlePollIntervalMs?: number;
-  relayHiddenPollIntervalMs?: number;
   relayClientTimeoutMs?: number;
   relayLivenessSweepIntervalMs?: number;
   relayReconnectingErrors?: number;
@@ -422,18 +415,6 @@ export function createHostTransport(
     relaySenderLastServerPresence.delete(senderId);
   }
 
-  function rememberRelaySeenMessageId(id: string): boolean {
-    if (relaySeenMessageIds.has(id)) return false;
-    relaySeenMessageIds.add(id);
-    if (relaySeenMessageIds.size > 500) {
-      const oldest = relaySeenMessageIds.values().next().value;
-      if (oldest !== undefined) {
-        relaySeenMessageIds.delete(oldest);
-      }
-    }
-    return true;
-  }
-
   function touchRelaySenderActivity(senderId: string, now = Date.now()): void {
     relaySenderLastSeen.set(senderId, now);
   }
@@ -619,7 +600,7 @@ export function createHostTransport(
     for (const item of messages) {
       if (typeof item.id === "string" && item.id.length > 0) {
         relayPendingAckIds.push(item.id);
-        if (!rememberRelaySeenMessageId(item.id)) {
+        if (!rememberBoundedId(relaySeenMessageIds, item.id)) {
           continue;
         }
       }
@@ -773,10 +754,9 @@ export function createHostTransport(
     return true;
   }
 
-  function openRelayRoom(persistedToken?: string, options: { reportFailure?: boolean } = {}): void {
+  function resetRelaySessionState(clearResumeState: boolean): number {
     stopRelayPolling();
     relaySessionId += 1;
-    const sessionId = relaySessionId;
     relayActive = false;
     relayBroadcastInFlight = false;
     pendingRelayBroadcast = null;
@@ -789,6 +769,15 @@ export function createHostTransport(
     relayPlayerToSender.clear();
     relaySenderLastSeen.clear();
     relaySenderLastServerPresence.clear();
+    if (clearResumeState) {
+      relayHostToken = "";
+      pendingResumeRelaySenders.clear();
+    }
+    return relaySessionId;
+  }
+
+  function openRelayRoom(persistedToken?: string, options: { reportFailure?: boolean } = {}): void {
+    const sessionId = resetRelaySessionState(false);
     if (!relayFetch || !currentCode) return;
 
     const targetCode = currentCode;
@@ -931,22 +920,7 @@ export function createHostTransport(
     const wasActive = relayActive;
     const oldCode = currentCode;
     const oldToken = relayHostToken;
-    stopRelayPolling();
-    relaySessionId += 1;
-    relayActive = false;
-    relayBroadcastInFlight = false;
-    pendingRelayBroadcast = null;
-    relayOpening = false;
-    relayHostToken = "";
-    relayLastInboxSeq = 0;
-    relayConsecutiveErrors = 0;
-    relayPendingAckIds = [];
-    relaySeenMessageIds.clear();
-    relaySenderToPlayer.clear();
-    relayPlayerToSender.clear();
-    pendingResumeRelaySenders.clear();
-    relaySenderLastSeen.clear();
-    relaySenderLastServerPresence.clear();
+    resetRelaySessionState(true);
 
     if (notifyServer && wasActive && oldCode && oldToken) {
       void postRelayJson(relayFetch, relayEndpoint, {
