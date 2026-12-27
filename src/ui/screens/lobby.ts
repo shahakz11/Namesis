@@ -26,6 +26,7 @@ import {
   X,
 } from "lucide";
 import { COUNTRY_META, getCountryMeta } from "@/data/countryMeta";
+import { getCountryCalibration } from "@/engine/calibration";
 import {
   getAllActiveConstraintIds,
   getClassicActiveConstraintIds,
@@ -662,6 +663,7 @@ export function createLobbyScreen(
     kickConfirmController.reconcile(players);
 
     if (soloMode) {
+      const calibration = getCountryCalibration(room.settings.country);
       const bots = players.filter((p) => p.isBot);
       if (soloBotsCountHint) {
         soloBotsCountHint.textContent = `${bots.length} / 6 בוטים`;
@@ -693,7 +695,7 @@ export function createLobbyScreen(
             createPlayerAvatarBadge(bot, { size: "xs", className: "rounded-full" }),
             el("span", {
               className: "text-xs font-bold text-slate-100 max-w-[110px] truncate",
-              text: bot.nickname.replace(/\s*\(בוט\)$/, ""),
+              text: bot.nickname.replace(calibration.botSuffixPattern, ""),
             }),
             removeBtn,
           ),

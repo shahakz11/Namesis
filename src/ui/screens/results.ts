@@ -23,12 +23,7 @@ import {
   Users,
 } from "lucide";
 import { getCountryMeta } from "@/data/countryMeta";
-import {
-  getConstraintById,
-  rankLeaderboard,
-  ULTRA_RARE_BONUS_POINTS,
-  ULTRA_RARE_THRESHOLD,
-} from "@/engine";
+import { getConstraintById, getCountryCalibration, rankLeaderboard } from "@/engine";
 import {
   type AppRole,
   type AudioCue,
@@ -144,6 +139,7 @@ export function createResultsScreen(
   const isFinalRound = room.round >= room.settings.roundsCount;
   const countryMeta = getCountryMeta(room.settings.country);
   const country = countryMeta.code;
+  const calibration = getCountryCalibration(country);
   const constraint = getConstraintById(room.constraint, country);
   const results = room.roundResults[room.round] ?? [];
   const validResults = results.filter((r) => r.status === "valid");
@@ -603,8 +599,8 @@ export function createResultsScreen(
           icon(Gem, "w-4 h-4 text-violet-300 shrink-0"),
           el("span", {
             text: countryMeta.formatUltraRareBonus(
-              ULTRA_RARE_BONUS_POINTS,
-              ULTRA_RARE_THRESHOLD,
+              calibration.ultraRareBonusPoints,
+              calibration.ultraRareThreshold,
               formatHebrewList(roundGems.map((g) => g.nickname)),
             ),
           }),
@@ -656,7 +652,11 @@ export function createResultsScreen(
     if (nextSignature === lastLeaderboardSignature && !focusConfirmForId && !focusKickForId) return;
     lastLeaderboardSignature = nextSignature;
 
-    const standings = rankLeaderboard(players, previousRanks);
+    const standings = rankLeaderboard(
+      players,
+      previousRanks,
+      getCountryCalibration(targetRoom.settings.country),
+    );
     const fragment = document.createDocumentFragment();
 
     for (const entry of standings) {
@@ -994,7 +994,7 @@ export function createResultsScreen(
             if (!winnerFanfarePlayed) {
               winnerFanfarePlayed = true;
               callbacks.onPlayCue("rare_hit");
-              if (item.count > 0 && item.count < ULTRA_RARE_THRESHOLD) {
+              if (item.count > 0 && item.count < calibration.ultraRareThreshold) {
                 triggerConfetti("gem");
               }
             }

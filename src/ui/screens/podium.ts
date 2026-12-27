@@ -33,6 +33,7 @@ import {
   formatDailyRarityGrid,
   formatShareSummary,
   getConstraintById,
+  getCountryCalibration,
   getDailyTimezoneLabel,
   getMsUntilNextDailyReset,
   rankLeaderboard,
@@ -572,8 +573,9 @@ export function createPodiumScreen(
 ): PodiumView {
   const isHost = role === "host";
   const soloMode = Boolean(options.soloMode);
+  const calibration = getCountryCalibration(room.settings.country);
   const players = Object.values(room.players);
-  const podiumEntries = computePodium(players);
+  const podiumEntries = computePodium(players, calibration);
 
   // Trigger podium celebration audio + reduced-motion-safe confetti
   callbacks.onPlayCue("podium_fanfare");
@@ -611,24 +613,34 @@ export function createPodiumScreen(
   const shareSummaryAction = async (): Promise<void> => {
     const cleanShareUrl = sanitizeBaseUrl(shareUrl) ?? "https://namesis.app";
     const summary = dailyChallenge
-      ? formatShareSummary(room, cleanShareUrl, {
-          soloMode: true,
-          soloPlayerId: localPlayerId,
-          dailyChallenge: {
-            puzzleNumber: dailyChallenge.puzzleNumber,
-            streak: dailyChallenge.streak,
-            rounds: dailyChallenge.rounds,
-            score: dailyChallenge.score,
-          },
-        })
-      : soloMode
-        ? formatShareSummary(room, cleanShareUrl, {
+      ? formatShareSummary(
+          room,
+          cleanShareUrl,
+          {
             soloMode: true,
             soloPlayerId: localPlayerId,
-            soloRarestName: options.soloMatchRarestName,
-            isNewBestScore: options.isNewBestScore,
-          })
-        : formatShareSummary(room, cleanShareUrl);
+            dailyChallenge: {
+              puzzleNumber: dailyChallenge.puzzleNumber,
+              streak: dailyChallenge.streak,
+              rounds: dailyChallenge.rounds,
+              score: dailyChallenge.score,
+            },
+          },
+          calibration,
+        )
+      : soloMode
+        ? formatShareSummary(
+            room,
+            cleanShareUrl,
+            {
+              soloMode: true,
+              soloPlayerId: localPlayerId,
+              soloRarestName: options.soloMatchRarestName,
+              isNewBestScore: options.isNewBestScore,
+            },
+            calibration,
+          )
+        : formatShareSummary(room, cleanShareUrl, undefined, calibration);
 
     if (typeof navigator !== "undefined" && typeof navigator.share === "function") {
       try {
@@ -791,7 +803,9 @@ export function createPodiumScreen(
   // 3 Highlight Cards
   const countryMeta = getCountryMeta(room.settings.country);
   const highlightCards: HTMLElement[] = [];
-  const hasBigBlunder = Boolean(room.mostCommonOverall && room.mostCommonOverall.count >= 5000);
+  const hasBigBlunder = Boolean(
+    room.mostCommonOverall && room.mostCommonOverall.count >= calibration.bigBlunderThreshold,
+  );
   const showDuplicateTelepathy = !hasBigBlunder && room.totalDuplicateCollisions > 0;
 
   // Build lazy podium highlight insight candidates (zero shard fetches until first click)
@@ -1138,7 +1152,11 @@ export function createPodiumScreen(
     if (nextSignature === lastStandingsSignature && !focusConfirmForId && !focusKickForId) return;
     lastStandingsSignature = nextSignature;
 
-    const standings = rankLeaderboard(players);
+    const standings = rankLeaderboard(
+      players,
+      undefined,
+      getCountryCalibration(targetRoom.settings.country),
+    );
     const canHostKick = isHost && !soloMode && Boolean(callbacks.onKickPlayer);
     const hasKickable = canHostKick && standings.some((entry) => !entry.player.isHost);
     const rows = hasKickable ? standings : standings.length > 3 ? standings.slice(3) : [];

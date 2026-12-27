@@ -28,14 +28,16 @@ import {
 import { getCountryMeta } from "@/data/countryMeta";
 import { getLoadedNamesDb } from "@/data/namesMeta";
 import {
+  type CountryCalibrationInput,
   formatDailyCountdown,
   formatDailyRarityGrid,
   formatDailyShareSummary,
+  getCountryCalibration,
   getDailyTimezoneLabel,
   getMsUntilNextDailyReset,
 } from "@/engine";
 import type { DailyChallengeResult } from "@/network";
-import { type CountryCode, DEFAULT_COUNTRY_CODE, type GameCountry } from "@/types";
+import { type CountryCode, DEFAULT_COUNTRY_CODE } from "@/types";
 import { announceAssertive, announcePolite, mountAnnouncerScope } from "./announcer";
 import { createInvitePanel } from "./components/invitePanel";
 import { copyToClipboard, type DomChild, el, formatNumber, icon, isShareAbortError } from "./dom";
@@ -444,9 +446,10 @@ function createAccessibleDialog(container: HTMLElement, config: DialogConfig): M
 export function openHowToPlayModal(
   container: HTMLElement,
   onClose?: () => void,
-  country: GameCountry = "IL",
+  calibration?: CountryCalibrationInput,
 ): ModalHandle {
-  const countryMeta = getCountryMeta(country);
+  const cal = getCountryCalibration(calibration);
+  const countryMeta = getCountryMeta(cal.country);
   const steps: ReadonlyArray<{ num: string; title: string; desc: string }> = [
     {
       num: "1",
@@ -466,7 +469,7 @@ export function openHowToPlayModal(
     {
       num: "4",
       title: "אוספים נקודות ויהלומים 💎",
-      desc: countryMeta.howToPlay.step4Desc,
+      desc: `מקום 1 מקבל 100 נק׳, מקום 2 מקבל 70, מקום 3 מקבל 50 וכל שם תקף 25. שם עם פחות מ-${cal.ultraRareThreshold} אנשים ${countryMeta.inCountryPhrase} מזכה בבונוס ייחודיות +${cal.ultraRareBonusPoints} 💎!`,
     },
   ];
 

@@ -7,41 +7,40 @@ import {
   type BotDifficulty,
   type BotPersona,
   type ConstraintId,
-  type CountryCode,
   DEFAULT_COUNTRY_CODE,
   type Player,
 } from "@/types";
+import {
+  type CountryCalibration,
+  type CountryCalibrationInput,
+  getCountryCalibration,
+  IL_CALIBRATION,
+} from "./calibration";
 import { getConstraintById, UNISEX_CANDIDATE_KEYS } from "./constraints";
 import type { NameDatabase } from "./database";
 import { type CountryNormalizer, getCountryNormalizer } from "./normalize";
 import { disambiguateNickname } from "./room";
 
-export const BOT_PERSONAS: readonly BotPersona[] = Object.freeze([
-  { name: "יעל (בוט)", emoji: "🦊", tag: "חובבת שמות מהטבע", color: "orange" },
-  { name: "תומר (בוט)", emoji: "🦉", tag: "חוקר תנ״ך", color: "sky" },
-  { name: "דנה (בוט)", emoji: "✨", tag: "מחפשת פנינים", color: "violet" },
-  { name: "איתי (בוט)", emoji: "🦁", tag: "שחקן אמיץ", color: "amber" },
-  { name: "רוני (בוט)", emoji: "🐙", tag: "מפתיע/ה תמיד", color: "pink" },
-  { name: "עומר (בוט)", emoji: "🐢", tag: "לוקח/ת את הזמן", color: "emerald" },
-]);
+export const BOT_PERSONAS: readonly BotPersona[] = IL_CALIBRATION.botPersonas;
 
 export const MAX_BOTS_PER_ROOM = BOT_PERSONAS.length;
 
-type RarityBucket = 0 | 1 | 2 | 3; // 0=common, 1=medium, 2=uncommon, 3=rare
+export type RarityBucket = 0 | 1 | 2 | 3; // 0=common, 1=medium, 2=uncommon, 3=rare
 
 const DIFFICULTY_WEIGHTS: Readonly<
   Record<BotDifficulty, readonly [number, number, number, number]>
 > = Object.freeze({
-  // [common >= 12000, medium 3000..11999, uncommon 500..2999, rare < 500]
+  // [common, medium, uncommon, rare]
   easy: [0.55, 0.35, 0.1, 0.0],
   medium: [0.15, 0.3, 0.4, 0.15],
   hard: [0.0, 0.1, 0.35, 0.55],
 });
 
-function classifyBucket(count: number): RarityBucket {
-  if (count >= 12000) return 0;
-  if (count >= 3000) return 1;
-  if (count >= 500) return 2;
+export function classifyBucket(count: number, calibration?: CountryCalibrationInput): RarityBucket {
+  const { botBucketThresholds } = getCountryCalibration(calibration);
+  if (count >= botBucketThresholds.commonMinInclusive) return 0;
+  if (count >= botBucketThresholds.mediumMinInclusive) return 1;
+  if (count >= botBucketThresholds.uncommonMinInclusive) return 2;
   return 3;
 }
 
@@ -73,18 +72,21 @@ export function createBotPlayer(
   existingPlayers: Readonly<Record<string, Player>>,
   difficulty: BotDifficulty,
   joinedMidRound = false,
+  calibration?: CountryCalibrationInput,
 ): Player | null {
+  const cal = getCountryCalibration(calibration);
+  const personas = cal.botPersonas;
   const currentPlayers = Object.values(existingPlayers);
   const existingBots = currentPlayers.filter((p) => p.isBot);
-  if (existingBots.length >= MAX_BOTS_PER_ROOM) {
+  if (existingBots.length >= personas.length) {
     return null;
   }
 
   const takenNames = new Set(currentPlayers.map((p) => p.nickname.trim().toLowerCase()));
 
   const persona =
-    BOT_PERSONAS.find((p) => !takenNames.has(p.name.trim().toLowerCase())) ??
-    BOT_PERSONAS[existingBots.length % BOT_PERSONAS.length];
+    personas.find((p) => !takenNames.has(p.name.trim().toLowerCase())) ??
+    personas[existingBots.length % personas.length];
   if (!persona) {
     return null;
   }
@@ -119,40 +121,51 @@ type BucketedPool = readonly [
 
 interface BotPoolCache {
   keysRef: readonly string[];
-  byConstraint: Map<string, { buckets: BucketedPool; all: readonly string[] }>;
+  byProfile: Map<string, Map<ConstraintId, { buckets: BucketedPool; all: readonly string[] }>>;
 }
 
 const botPoolCache = new WeakMap<NameDatabase, BotPoolCache>();
 
+function getCalibrationCacheKey(calibration: CountryCalibration): string {
+  const { commonMinInclusive, mediumMinInclusive, uncommonMinInclusive } =
+    calibration.botBucketThresholds;
+  return `${calibration.country}|${commonMinInclusive}|${mediumMinInclusive}|${uncommonMinInclusive}|${calibration.bigBlunderThreshold}`;
+}
+
 function getBucketedPool(
   db: NameDatabase,
   constraintId: ConstraintId,
-  country: CountryCode = DEFAULT_COUNTRY_CODE,
+  calibration: CountryCalibration,
 ): { buckets: BucketedPool; all: readonly string[] } {
   const allKeys = db.getAllKeys();
   let cache = botPoolCache.get(db);
   if (!cache || cache.keysRef !== allKeys) {
-    cache = { keysRef: allKeys, byConstraint: new Map() };
+    cache = { keysRef: allKeys, byProfile: new Map() };
     botPoolCache.set(db, cache);
   }
 
-  const cacheKey = `${country}:${constraintId}`;
-  const cached = cache.byConstraint.get(cacheKey);
+  const profileKey = getCalibrationCacheKey(calibration);
+  let byConstraint = cache.byProfile.get(profileKey);
+  if (!byConstraint) {
+    byConstraint = new Map();
+    cache.byProfile.set(profileKey, byConstraint);
+  }
+
+  const cached = byConstraint.get(constraintId);
   if (cached) return cached;
 
-  const constraint = getConstraintById(constraintId, country);
+  const constraint = getConstraintById(constraintId, calibration.country);
   const buckets: [string[], string[], string[], string[]] = [[], [], [], []];
-
   if (constraint.id === "none") {
     for (let i = 0; i < allKeys.length; i += 1) {
       const key = allKeys[i];
       if (key === undefined) continue;
-      const count = db.getCountForKey(key) ?? 5000;
-      buckets[classifyBucket(count)].push(key);
+      const count = db.getCountForKey(key) ?? calibration.bigBlunderThreshold;
+      buckets[classifyBucket(count, calibration)].push(key);
     }
 
     const entry = { buckets: buckets as BucketedPool, all: allKeys };
-    cache.byConstraint.set(cacheKey, entry);
+    byConstraint.set(constraintId, entry);
     return entry;
   }
 
@@ -160,7 +173,7 @@ function getBucketedPool(
 
   if (
     constraint.id === "unisex" &&
-    country === "IL" &&
+    calibration.country === "IL" &&
     allKeys.length > UNISEX_CANDIDATE_KEYS.length
   ) {
     for (let i = 0; i < UNISEX_CANDIDATE_KEYS.length; i += 1) {
@@ -169,7 +182,7 @@ function getBucketedPool(
       const count = db.getCountForKey(key);
       if (count !== undefined) {
         matching.push(key);
-        buckets[classifyBucket(count)].push(key);
+        buckets[classifyBucket(count, calibration)].push(key);
       }
     }
   } else {
@@ -179,14 +192,14 @@ function getBucketedPool(
       if (key === undefined) continue;
       if (matcher(key)) {
         matching.push(key);
-        const count = db.getCountForKey(key) ?? 5000;
-        buckets[classifyBucket(count)].push(key);
+        const count = db.getCountForKey(key) ?? calibration.bigBlunderThreshold;
+        buckets[classifyBucket(count, calibration)].push(key);
       }
     }
   }
 
   const entry = { buckets: buckets as BucketedPool, all: matching };
-  cache.byConstraint.set(cacheKey, entry);
+  byConstraint.set(constraintId, entry);
   return entry;
 }
 
@@ -196,9 +209,10 @@ function getBucketedPool(
 export function __getBucketedPoolForTests(
   db: NameDatabase,
   constraintId: ConstraintId,
-  country: CountryCode = DEFAULT_COUNTRY_CODE,
+  calibration?: CountryCalibrationInput,
 ): { buckets: BucketedPool; all: readonly string[] } {
-  return getBucketedPool(db, constraintId, country);
+  const cal = getCountryCalibration(calibration ?? db.country ?? DEFAULT_COUNTRY_CODE);
+  return getBucketedPool(db, constraintId, cal);
 }
 
 function pickUniqueFromList(
@@ -243,14 +257,13 @@ export function pickBotGuess(
   db: NameDatabase,
   alreadyPicked: ReadonlySet<string>,
   rng: () => number = Math.random,
-  country?: CountryCode,
+  calibration?: CountryCalibrationInput,
 ): string {
-  const activeCountry: CountryCode = country ?? db.country ?? DEFAULT_COUNTRY_CODE;
-  const normalizer = getCountryNormalizer(activeCountry);
-  const fallbackName = activeCountry === "US" ? "Liam" : "דוד";
-  const { buckets, all } = getBucketedPool(db, constraintId, activeCountry);
+  const cal = getCountryCalibration(calibration ?? db.country ?? DEFAULT_COUNTRY_CODE);
+  const normalizer = getCountryNormalizer(cal.country);
+  const { buckets, all } = getBucketedPool(db, constraintId, cal);
   if (all.length === 0) {
-    return db.getAllKeys()[0] ?? fallbackName;
+    return db.getAllKeys()[0] ?? cal.fallbackGuess;
   }
 
   const pickedUnified = new Set<string>(
@@ -278,7 +291,7 @@ export function pickBotGuess(
 
   // All matching names already picked — pick any matching name
   const fallbackIdx = Math.floor(rng() * all.length);
-  return all[Math.min(fallbackIdx, all.length - 1)] ?? all[0] ?? fallbackName;
+  return all[Math.min(fallbackIdx, all.length - 1)] ?? all[0] ?? cal.fallbackGuess;
 }
 
 /**
