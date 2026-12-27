@@ -3,8 +3,33 @@
  * Home, Lobby, Solo setup, Input submission chips, Results, and Podium.
  */
 
-import { type AvatarColor, type Player, resolvePlayerAvatar } from "@/types";
+import {
+  type AvatarColor,
+  type AvatarEmoji,
+  type Player,
+  type PlayerAvatar,
+  resolvePlayerAvatar,
+} from "@/types";
 import { el } from "../dom";
+
+export const AVATAR_EMOJI_LABELS: Readonly<Record<AvatarEmoji, string>> = Object.freeze({
+  "🦁": "אריה",
+  "🐼": "פנדה",
+  "🦄": "חד-קרן",
+  "🐸": "צפרדע",
+  "🐙": "תמנון",
+  "🚀": "רקטה",
+  "⚡": "ברק",
+  "🌵": "קקטוס",
+  "🍕": "פיצה",
+  "🎸": "גיטרה",
+  "🦊": "שועל",
+  "🦉": "ינשוף",
+  "🦋": "פרפר",
+  "🦖": "דינוזאור",
+  "🌈": "קשת",
+  "🎯": "מטרה",
+});
 
 export type AvatarBadgeSize = "xs" | "sm" | "md" | "lg";
 
@@ -65,6 +90,12 @@ export const AVATAR_COLOR_STYLES: Readonly<Record<AvatarColor, AvatarColorStyle>
     swatchBgClass: "bg-teal-400",
   },
 });
+
+export function describeAvatar(avatar: PlayerAvatar): string {
+  const emojiLabel = AVATAR_EMOJI_LABELS[avatar.emoji] ?? avatar.emoji;
+  const colorLabel = (AVATAR_COLOR_STYLES[avatar.color] ?? AVATAR_COLOR_STYLES.amber).label;
+  return `${emojiLabel}, צבע מסגרת ${colorLabel}`;
+}
 
 const SIZE_CLASSES: Readonly<Record<AvatarBadgeSize, string>> = Object.freeze({
   xs: "w-7 h-7 rounded-lg text-sm ring-2",

@@ -41,7 +41,8 @@ import {
   type RoundPhase,
   sanitizeRoomCode,
 } from "@/types";
-import { createAvatarBadge, updateAvatarBadge } from "../components/avatarBadge";
+import { announcePolite } from "../announcer";
+import { createAvatarBadge, describeAvatar, updateAvatarBadge } from "../components/avatarBadge";
 import type { AvatarPickerView } from "../components/avatarPicker";
 import { createRecoveryActionButton, createRecoveryBanner } from "../components/recoveryBanner";
 import { createSoloCareerStrip } from "../components/soloCareerStrip";
@@ -416,7 +417,9 @@ export function createHomeScreen(
     },
     on: {
       click: () => {
-        syncAvatarUI(getRandomAvatar(selectedAvatar));
+        const next = getRandomAvatar(selectedAvatar);
+        syncAvatarUI(next);
+        announcePolite(`אווטאר אקראי: ${describeAvatar(next)}`);
       },
     },
   });

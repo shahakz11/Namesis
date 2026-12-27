@@ -54,6 +54,7 @@ import { announcePolite } from "../announcer";
 import {
   createAvatarBadge,
   createPlayerAvatarBadge,
+  describeAvatar,
   updateAvatarBadge,
 } from "../components/avatarBadge";
 import type { AvatarPickerView } from "../components/avatarPicker";
@@ -1759,7 +1760,9 @@ export function createLobbyScreen(
       },
       on: {
         click: () => {
-          syncSoloAvatar(getRandomAvatar(soloAvatar));
+          const next = getRandomAvatar(soloAvatar);
+          syncSoloAvatar(next);
+          announcePolite(`אווטאר אקראי: ${describeAvatar(next)}`);
         },
       },
     });
