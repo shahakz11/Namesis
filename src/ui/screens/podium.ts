@@ -43,13 +43,18 @@ import {
   type ConstraintId,
   getOwnRecordValue,
   type NameHighlightRecord,
+  type Player,
   type PodiumEntry,
   type ReactionEmoji,
   type RoomState,
   type RoundResult,
 } from "@/types";
 import { createPlayerAvatarBadge } from "../components/avatarBadge";
-import { createKickPlayerButton } from "../components/kickPlayerButton";
+import {
+  createKickConfirmationController,
+  createKickPlayerControls,
+  KICK_ARMED_ROW_CLASS,
+} from "../components/kickPlayerButton";
 import type { NameInsightCandidate, NameInsightsCardHandle } from "../components/nameInsightsCard";
 import { createReactionTray } from "../components/reactions";
 import { getNonValidStatusBadge, getRarityTierBadge } from "../components/roundBadges";
@@ -1025,6 +1030,7 @@ export function createPodiumScreen(
 
   // Full Standings (always shown for 4+ players, or for host moderation when kickable players exist)
   const extraStandingsList = el("ol", { className: "space-y-1.5" });
+  let latestRoom = room;
   const extraStandings = el(
     "section",
     {
@@ -1038,23 +1044,40 @@ export function createPodiumScreen(
     extraStandingsList,
   );
 
+  const kickConfirmController = createKickConfirmationController({
+    enabled: isHost && !soloMode && Boolean(callbacks.onKickPlayer),
+    container: extraStandingsList,
+    getArmedRow: (playerId) =>
+      extraStandingsList.querySelector(`[data-podium-standing-player-id="${playerId}"]`),
+    onStateChange: (change) => {
+      renderStandings(latestRoom, change.focusConfirmForId, change.focusKickForId);
+    },
+  });
+
   let lastStandingsSignature: string | null = null;
 
-  const getStandingsSignature = (targetRoom: RoomState): string =>
-    Object.values(targetRoom.players)
+  const getStandingsSignature = (players: Player[], armedPlayerId: string | null): string =>
+    `${armedPlayerId ?? ""}\n${[...players]
       .sort((a, b) => a.id.localeCompare(b.id))
       .map(
         (p) =>
-          `${p.id}|${p.nickname}|${p.score}|${p.bestRarityCount ?? ""}|${p.firstPlaceCount}|${p.isHost ? 1 : 0}|${p.isBot ? 1 : 0}|${p.avatarEmoji ?? ""}|${p.avatarColor ?? ""}|${p.botEmoji ?? ""}`,
+          `${p.id}|${p.nickname}|${p.score}|${p.bestRarityCount ?? ""}|${p.firstPlaceCount}|${p.isHost ? 1 : 0}|${p.isBot ? 1 : 0}|${p.connected ? 1 : 0}|${p.avatarEmoji ?? ""}|${p.avatarColor ?? ""}|${p.botEmoji ?? ""}`,
       )
-      .join("\n");
+      .join("\n")}`;
 
-  const renderStandings = (targetRoom: RoomState): void => {
-    const nextSignature = getStandingsSignature(targetRoom);
-    if (nextSignature === lastStandingsSignature) return;
+  const renderStandings = (
+    targetRoom: RoomState,
+    focusConfirmForId?: string,
+    focusKickForId?: string,
+  ): void => {
+    latestRoom = targetRoom;
+    const players = Object.values(targetRoom.players);
+    kickConfirmController.reconcile(players);
+    const nextSignature = getStandingsSignature(players, kickConfirmController.getArmedPlayerId());
+    if (nextSignature === lastStandingsSignature && !focusConfirmForId && !focusKickForId) return;
     lastStandingsSignature = nextSignature;
 
-    const standings = rankLeaderboard(Object.values(targetRoom.players));
+    const standings = rankLeaderboard(players);
     const canHostKick = isHost && !soloMode && Boolean(callbacks.onKickPlayer);
     const hasKickable = canHostKick && standings.some((entry) => !entry.player.isHost);
     const rows = hasKickable ? standings : standings.length > 3 ? standings.slice(3) : [];
@@ -1063,14 +1086,17 @@ export function createPodiumScreen(
     for (const entry of rows) {
       const showExtraNewBest =
         soloMode && entry.player.id === localPlayerId && Boolean(options.isNewBestScore);
-      const kickBtn =
+      const isArmed =
+        canHostKick && !entry.player.isHost && kickConfirmController.isArmed(entry.player.id);
+      const kickControls =
         canHostKick && !entry.player.isHost
-          ? createKickPlayerButton({
-              nickname: entry.player.nickname,
-              dataset: { kickPlayerId: entry.player.id },
-              extraClassName: "-my-1.5 -me-1.5",
+          ? createKickPlayerControls({
+              player: entry.player,
+              controller: kickConfirmController,
+              onKick: (id) => callbacks.onKickPlayer?.(id),
+              buttonExtraClassName: "-my-1.5 -me-1.5",
+              armedGroupExtraClassName: "-my-1.5 -me-1",
               title: "הסרת שחקן מהחדר",
-              onClick: () => callbacks.onKickPlayer?.(entry.player.id),
             })
           : null;
 
@@ -1078,9 +1104,13 @@ export function createPodiumScreen(
         el(
           "li",
           {
-            className:
-              "flex items-center justify-between gap-2 rounded-xl bg-slate-900/60 border border-slate-700/60 px-3.5 py-2 text-sm",
-            dataset: { podiumStandingPlayerId: entry.player.id },
+            className: `flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2 text-sm transition ${
+              isArmed ? KICK_ARMED_ROW_CLASS : "bg-slate-900/60 border-slate-700/60"
+            }`,
+            dataset: {
+              podiumStandingPlayerId: entry.player.id,
+              ...(isArmed ? { kickArmed: "true" } : {}),
+            },
           },
           el(
             "span",
@@ -1094,12 +1124,12 @@ export function createPodiumScreen(
           ),
           el(
             "div",
-            { className: "flex items-center gap-1.5 shrink-0" },
+            { className: "flex items-center gap-1.5 shrink-0 ms-auto" },
             el("span", {
-              className: "font-black text-amber-300",
+              className: "font-black text-amber-300 tabular-nums",
               text: `${formatNumber(entry.player.score)} נק׳`,
             }),
-            kickBtn,
+            kickControls,
           ),
         ),
       );
@@ -1111,10 +1141,11 @@ export function createPodiumScreen(
         extraStandingsList.replaceChildren(fragment);
       },
       {
-        itemSelector: "button[data-kick-player-id]",
+        itemSelector: 'button[data-kick-btn="true"]',
         fallbacks: [playAgainOrWaiting, shareBtn, homeBtn],
       },
     );
+    kickConfirmController.applyFocus(extraStandingsList, focusConfirmForId, focusKickForId);
   };
 
   const roundRecapAccordion = buildRoundRecapAccordion(room, localPlayerId);
@@ -1228,6 +1259,7 @@ export function createPodiumScreen(
     },
     dispose: () => {
       podiumDisposed = true;
+      kickConfirmController.dispose();
       if (dailyCountdownInterval !== null && typeof window !== "undefined") {
         window.clearInterval(dailyCountdownInterval);
         dailyCountdownInterval = null;
