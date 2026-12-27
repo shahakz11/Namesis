@@ -52,6 +52,48 @@ export interface AvatarPickerView {
   focusSelected: () => void;
 }
 
+const DESKTOP_GRID_MEDIA_QUERY = "(min-width: 640px)";
+
+function resolveGridColumnCount(gridEl: HTMLElement, compact: boolean): number {
+  if (compact) {
+    return 4;
+  }
+
+  if (typeof window !== "undefined" && typeof window.getComputedStyle === "function") {
+    try {
+      const template = window.getComputedStyle(gridEl).gridTemplateColumns.trim();
+      if (template && template !== "none" && template !== "auto") {
+        const repeatMatch = /^repeat\(\s*(\d+)\s*,/i.exec(template);
+        if (repeatMatch) {
+          const repeatCount = Number(repeatMatch[1]);
+          if (Number.isFinite(repeatCount) && repeatCount > 0) {
+            return repeatCount;
+          }
+        }
+        const tracks = template
+          .replace(/\([^)]*\)/g, "()")
+          .split(/\s+/)
+          .filter(Boolean);
+        if (tracks.length > 1) {
+          return tracks.length;
+        }
+      }
+    } catch {
+      // Fall through to matchMedia / default fallback
+    }
+  }
+
+  if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
+    try {
+      return window.matchMedia(DESKTOP_GRID_MEDIA_QUERY).matches ? 8 : 4;
+    } catch {
+      return 4;
+    }
+  }
+
+  return 4;
+}
+
 export function createAvatarPicker(options: AvatarPickerOptions): AvatarPickerView {
   let current: PlayerAvatar = { ...options.value };
 
@@ -139,19 +181,20 @@ export function createAvatarPicker(options: AvatarPickerOptions): AvatarPickerVi
         keydown: (ev) => {
           let nextIdx: number | null = null;
           // In RTL: ArrowLeft advances forward (+1), ArrowRight moves backward (-1)
-          const stepCols = 4;
+          const stepCols = resolveGridColumnCount(emojiGrid, Boolean(options.compact));
+          const len = AVATAR_EMOJIS.length;
           if (ev.key === "ArrowLeft") {
-            nextIdx = (idx + 1) % AVATAR_EMOJIS.length;
+            nextIdx = (idx + 1) % len;
           } else if (ev.key === "ArrowRight") {
-            nextIdx = (idx - 1 + AVATAR_EMOJIS.length) % AVATAR_EMOJIS.length;
+            nextIdx = (idx - 1 + len) % len;
           } else if (ev.key === "ArrowDown") {
-            nextIdx = (idx + stepCols) % AVATAR_EMOJIS.length;
+            nextIdx = (idx + stepCols) % len;
           } else if (ev.key === "ArrowUp") {
-            nextIdx = (idx - stepCols + AVATAR_EMOJIS.length) % AVATAR_EMOJIS.length;
+            nextIdx = (((idx - stepCols) % len) + len) % len;
           } else if (ev.key === "Home") {
             nextIdx = 0;
           } else if (ev.key === "End") {
-            nextIdx = AVATAR_EMOJIS.length - 1;
+            nextIdx = len - 1;
           } else if (ev.key === "Escape") {
             ev.preventDefault();
             options.onClose?.();
@@ -207,14 +250,21 @@ export function createAvatarPicker(options: AvatarPickerOptions): AvatarPickerVi
           },
           keydown: (ev) => {
             let nextIdx: number | null = null;
-            if (ev.key === "ArrowLeft" || ev.key === "ArrowDown") {
-              nextIdx = (idx + 1) % AVATAR_COLORS.length;
-            } else if (ev.key === "ArrowRight" || ev.key === "ArrowUp") {
-              nextIdx = (idx - 1 + AVATAR_COLORS.length) % AVATAR_COLORS.length;
+            const len = AVATAR_COLORS.length;
+            const stepCols = resolveGridColumnCount(colorSwatches, Boolean(options.compact));
+            const verticalStep = stepCols < len ? stepCols : 1;
+            if (ev.key === "ArrowLeft") {
+              nextIdx = (idx + 1) % len;
+            } else if (ev.key === "ArrowRight") {
+              nextIdx = (idx - 1 + len) % len;
+            } else if (ev.key === "ArrowDown") {
+              nextIdx = (idx + verticalStep) % len;
+            } else if (ev.key === "ArrowUp") {
+              nextIdx = (((idx - verticalStep) % len) + len) % len;
             } else if (ev.key === "Home") {
               nextIdx = 0;
             } else if (ev.key === "End") {
-              nextIdx = AVATAR_COLORS.length - 1;
+              nextIdx = len - 1;
             } else if (ev.key === "Escape") {
               ev.preventDefault();
               options.onClose?.();

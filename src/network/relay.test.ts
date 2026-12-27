@@ -14,6 +14,7 @@ import handler, {
   type BlobSetOptions,
   type BlobStoreLike,
   type BlobWriteResult,
+  clearPresenceCacheForTests,
   getMemoryStoreSetCountForTests,
   listMemoryStoreKeysForTests,
   MAX_SENDERS_PER_ROOM,
@@ -902,7 +903,7 @@ describe("Netlify HTTPS Relay (/api/room)", () => {
     vi.advanceTimersByTime(3_000);
     const setsBeforePoll = getMemoryStoreSetCountForTests();
 
-    // First client_poll writes presence once
+    // First client_poll writes presence + persisted client token timestamps
     const firstPoll = await post({
       action: "client_poll",
       code: "PRSN1",
@@ -911,7 +912,7 @@ describe("Netlify HTTPS Relay (/api/room)", () => {
       afterSeq: 0,
     });
     expect(firstPoll.status).toBe(200);
-    expect(getMemoryStoreSetCountForTests()).toBe(setsBeforePoll + 1);
+    expect(getMemoryStoreSetCountForTests()).toBe(setsBeforePoll + 2);
 
     // Next 3 polls within 3s (750ms, 1500ms, 2250ms) do NOT write presence again
     for (let i = 0; i < 3; i += 1) {
@@ -924,9 +925,9 @@ describe("Netlify HTTPS Relay (/api/room)", () => {
         afterSeq: 0,
       });
     }
-    expect(getMemoryStoreSetCountForTests()).toBe(setsBeforePoll + 1);
+    expect(getMemoryStoreSetCountForTests()).toBe(setsBeforePoll + 2);
 
-    // After 3s total elapsed, next client_poll writes updated presence
+    // After 3s total elapsed, next client_poll writes updated presence + token timestamps
     vi.advanceTimersByTime(750);
     await post({
       action: "client_poll",
@@ -935,7 +936,374 @@ describe("Netlify HTTPS Relay (/api/room)", () => {
       clientToken,
       afterSeq: 0,
     });
-    expect(getMemoryStoreSetCountForTests()).toBe(setsBeforePoll + 2);
+    expect(getMemoryStoreSetCountForTests()).toBe(setsBeforePoll + 4);
+  });
+
+  it("enforces 3s presence throttling and clean key replacement across cross-instance cache misses", async () => {
+    const backing = new Map<string, { value: string; etag: string }>();
+    let etagCounter = 0;
+    const ops: Array<{ op: "get" | "getWithMetadata" | "set" | "delete" | "list"; key: string }> =
+      [];
+
+    const trackedStore: BlobStoreLike = {
+      async get(key) {
+        ops.push({ op: "get", key });
+        return backing.get(key)?.value ?? null;
+      },
+      async getWithMetadata(key) {
+        ops.push({ op: "getWithMetadata", key });
+        const entry = backing.get(key);
+        return entry ? { data: entry.value, etag: entry.etag } : null;
+      },
+      async set(key, value, options) {
+        ops.push({ op: "set", key });
+        const existing = backing.get(key);
+        if (options?.onlyIfNew && existing) {
+          return { modified: false };
+        }
+        if (options?.onlyIfMatch !== undefined && existing?.etag !== options.onlyIfMatch) {
+          return { modified: false };
+        }
+        etagCounter += 1;
+        backing.set(key, { value, etag: `"t-${etagCounter}"` });
+        return { modified: true };
+      },
+      async delete(key) {
+        ops.push({ op: "delete", key });
+        backing.delete(key);
+      },
+      async list(options) {
+        const prefix = options?.prefix ?? "";
+        ops.push({ op: "list", key: prefix });
+        const blobs: Array<{ key: string }> = [];
+        for (const key of backing.keys()) {
+          if (!prefix || key.startsWith(prefix)) {
+            blobs.push({ key });
+          }
+        }
+        blobs.sort((a, b) => a.key.localeCompare(b.key));
+        return { blobs };
+      },
+    };
+
+    setStoreForTests(trackedStore);
+    const relayFetch = makeRelayFetch();
+    const post = async (body: Record<string, unknown>) => {
+      const res = await relayFetch("/api/room", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      return { status: res.status, data: (await res.json()) as Record<string, unknown> };
+    };
+
+    await post({ action: "host_open", code: "XINST", hostToken: "host-tok" });
+
+    // Initial join writes ClientTokenEntry once (no redundant token write during registration)
+    ops.length = 0;
+    const joinTs = Date.now();
+    const reg = await post({
+      action: "client_send",
+      code: "XINST",
+      senderId: "s_1",
+      payload: { type: "JOIN", playerId: "p_1", nickname: "אליס" },
+    });
+    expect(reg.status).toBe(200);
+    const clientToken = reg.data["clientToken"] as string;
+    const tokenKey = "room:XINST:client:s_1";
+    expect(ops.filter((o) => o.op === "set" && o.key === tokenKey)).toHaveLength(1);
+    const initialTokenEntry = JSON.parse(backing.get(tokenKey)!.value) as {
+      token: string;
+      createdAt: number;
+      lastPresenceAt: number;
+      lastPolledAt?: number;
+    };
+    expect(initialTokenEntry.token).toBe(clientToken);
+    expect(initialTokenEntry.createdAt).toBe(joinTs);
+    expect(initialTokenEntry.lastPresenceAt).toBe(joinTs);
+    expect(initialTokenEntry.lastPolledAt).toBeUndefined();
+
+    // First client_poll within 3s on a cold instance records lastPolledAt in place on both presence and token
+    clearPresenceCacheForTests();
+    vi.advanceTimersByTime(750);
+    const firstPollTs = Date.now();
+    ops.length = 0;
+    const firstPoll = await post({
+      action: "client_poll",
+      code: "XINST",
+      senderId: "s_1",
+      clientToken,
+      afterSeq: 0,
+    });
+    expect(firstPoll.status).toBe(200);
+    expect(
+      ops
+        .filter((o) => o.op === "set")
+        .map((o) => o.key)
+        .sort(),
+    ).toEqual([tokenKey, `room:XINST:presence:s_1:${joinTs}`]);
+    expect(ops.filter((o) => o.op === "delete")).toHaveLength(0);
+    const afterFirstPollToken = JSON.parse(backing.get(tokenKey)!.value) as {
+      token: string;
+      createdAt: number;
+      lastPresenceAt: number;
+      lastPolledAt?: number;
+    };
+    expect(afterFirstPollToken).toEqual({
+      token: clientToken,
+      createdAt: joinTs,
+      lastPresenceAt: joinTs,
+      lastPolledAt: firstPollTs,
+    });
+
+    // Next two cold-instance polls within 3s of joinTs produce zero sets and zero deletes
+    for (let i = 0; i < 2; i += 1) {
+      clearPresenceCacheForTests();
+      vi.advanceTimersByTime(750);
+      ops.length = 0;
+      const throttled = await post({
+        action: "client_poll",
+        code: "XINST",
+        senderId: "s_1",
+        clientToken,
+        afterSeq: 0,
+      });
+      expect(throttled.status).toBe(200);
+      expect(ops.filter((o) => o.op === "set")).toHaveLength(0);
+      expect(ops.filter((o) => o.op === "delete")).toHaveLength(0);
+    }
+
+    // After 3s from joinTs, a cold-instance poll writes a new presence key, updates token, and deletes joinTs key
+    clearPresenceCacheForTests();
+    vi.advanceTimersByTime(750);
+    const poll1Ts = Date.now();
+    expect(poll1Ts - joinTs).toBe(3_000);
+    ops.length = 0;
+    const poll1 = await post({
+      action: "client_poll",
+      code: "XINST",
+      senderId: "s_1",
+      clientToken,
+      afterSeq: 0,
+    });
+    expect(poll1.status).toBe(200);
+    expect(
+      ops
+        .filter((o) => o.op === "set")
+        .map((o) => o.key)
+        .sort(),
+    ).toEqual([tokenKey, `room:XINST:presence:s_1:${poll1Ts}`]);
+    expect(ops.filter((o) => o.op === "delete").map((o) => o.key)).toEqual([
+      `room:XINST:presence:s_1:${joinTs}`,
+    ]);
+    expect(JSON.parse(backing.get(tokenKey)!.value)).toEqual({
+      token: clientToken,
+      createdAt: joinTs,
+      lastPresenceAt: poll1Ts,
+      lastPolledAt: poll1Ts,
+    });
+
+    // Two consecutive cold-instance polls within 3s of poll1Ts produce zero sets and zero deletes
+    for (let i = 0; i < 2; i += 1) {
+      clearPresenceCacheForTests();
+      vi.advanceTimersByTime(750);
+      ops.length = 0;
+      const throttled = await post({
+        action: "client_poll",
+        code: "XINST",
+        senderId: "s_1",
+        clientToken,
+        afterSeq: 0,
+      });
+      expect(throttled.status).toBe(200);
+      expect(ops.filter((o) => o.op === "set")).toHaveLength(0);
+      expect(ops.filter((o) => o.op === "delete")).toHaveLength(0);
+    }
+
+    // After 3s from poll1Ts, a cold-instance poll deletes poll1Ts (NOT stale joinTs) and writes poll2Ts
+    clearPresenceCacheForTests();
+    vi.advanceTimersByTime(1_500);
+    const poll2Ts = Date.now();
+    expect(poll2Ts - poll1Ts).toBe(3_000);
+    ops.length = 0;
+    const poll2 = await post({
+      action: "client_poll",
+      code: "XINST",
+      senderId: "s_1",
+      clientToken,
+      afterSeq: 0,
+    });
+    expect(poll2.status).toBe(200);
+    expect(
+      ops
+        .filter((o) => o.op === "set")
+        .map((o) => o.key)
+        .sort(),
+    ).toEqual([tokenKey, `room:XINST:presence:s_1:${poll2Ts}`]);
+    expect(ops.filter((o) => o.op === "delete").map((o) => o.key)).toEqual([
+      `room:XINST:presence:s_1:${poll1Ts}`,
+    ]);
+
+    // host_poll sees exactly one presence key and performs zero presence gets or orphan deletes
+    ops.length = 0;
+    const hostPoll = await post({
+      action: "host_poll",
+      code: "XINST",
+      hostToken: "host-tok",
+      afterSeq: 0,
+    });
+    expect(hostPoll.status).toBe(200);
+    expect(hostPoll.data["presence"]).toEqual({ s_1: poll2Ts });
+    expect([...backing.keys()].filter((k) => k.startsWith("room:XINST:presence:"))).toEqual([
+      `room:XINST:presence:s_1:${poll2Ts}`,
+    ]);
+    expect(ops.filter((o) => o.op === "get" && o.key.includes(":presence:"))).toHaveLength(0);
+    expect(ops.filter((o) => o.op === "delete" && o.key.includes(":presence:"))).toHaveLength(0);
+  });
+
+  it("prefers newer ClientTokenEntry timestamps over stale warm-instance senderPresenceCache entries", async () => {
+    const backing = new Map<string, { value: string; etag: string }>();
+    let etagCounter = 0;
+    const ops: Array<{ op: "get" | "getWithMetadata" | "set" | "delete" | "list"; key: string }> =
+      [];
+
+    const trackedStore: BlobStoreLike = {
+      async get(key) {
+        ops.push({ op: "get", key });
+        return backing.get(key)?.value ?? null;
+      },
+      async getWithMetadata(key) {
+        ops.push({ op: "getWithMetadata", key });
+        const entry = backing.get(key);
+        return entry ? { data: entry.value, etag: entry.etag } : null;
+      },
+      async set(key, value, options) {
+        ops.push({ op: "set", key });
+        const existing = backing.get(key);
+        if (options?.onlyIfNew && existing) {
+          return { modified: false };
+        }
+        if (options?.onlyIfMatch !== undefined && existing?.etag !== options.onlyIfMatch) {
+          return { modified: false };
+        }
+        etagCounter += 1;
+        backing.set(key, { value, etag: `"w-${etagCounter}"` });
+        return { modified: true };
+      },
+      async delete(key) {
+        ops.push({ op: "delete", key });
+        backing.delete(key);
+      },
+      async list(options) {
+        const prefix = options?.prefix ?? "";
+        ops.push({ op: "list", key: prefix });
+        const blobs: Array<{ key: string }> = [];
+        for (const key of backing.keys()) {
+          if (!prefix || key.startsWith(prefix)) {
+            blobs.push({ key });
+          }
+        }
+        blobs.sort((a, b) => a.key.localeCompare(b.key));
+        return { blobs };
+      },
+    };
+
+    setStoreForTests(trackedStore);
+    const relayFetch = makeRelayFetch();
+    const post = async (body: Record<string, unknown>) => {
+      const res = await relayFetch("/api/room", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      return { status: res.status, data: (await res.json()) as Record<string, unknown> };
+    };
+
+    await post({ action: "host_open", code: "WARM1", hostToken: "host-tok" });
+    const joinTs = Date.now();
+    const reg = await post({
+      action: "client_send",
+      code: "WARM1",
+      senderId: "s_1",
+      payload: { type: "JOIN", playerId: "p_1", nickname: "אליס" },
+    });
+    const clientToken = reg.data["clientToken"] as string;
+    const tokenKey = "room:WARM1:client:s_1";
+
+    // Instance A handles a poll at T1 = joinTs + 3000, warming its local senderPresenceCache
+    vi.advanceTimersByTime(3_000);
+    const t1 = Date.now();
+    await post({
+      action: "client_poll",
+      code: "WARM1",
+      senderId: "s_1",
+      clientToken,
+      afterSeq: 0,
+    });
+
+    // Simulate Instance B handling a poll at T2 = T1 + 3000 without updating Instance A's cache
+    vi.advanceTimersByTime(3_000);
+    const t2 = Date.now();
+    backing.delete(`room:WARM1:presence:s_1:${t1}`);
+    backing.set(`room:WARM1:presence:s_1:${t2}`, {
+      value: JSON.stringify({ senderId: "s_1", lastSeen: t2, lastPolledAt: t2 }),
+      etag: '"inst-b-presence"',
+    });
+    backing.set(tokenKey, {
+      value: JSON.stringify({
+        token: clientToken,
+        createdAt: joinTs,
+        lastPresenceAt: t2,
+        lastPolledAt: t2,
+      }),
+      etag: '"inst-b-token"',
+    });
+
+    // Client returns to warm Instance A 750ms later (cache still has T1, which is 3750ms old)
+    vi.advanceTimersByTime(750);
+    ops.length = 0;
+    const warmPoll = await post({
+      action: "client_poll",
+      code: "WARM1",
+      senderId: "s_1",
+      clientToken,
+      afterSeq: 0,
+    });
+    expect(warmPoll.status).toBe(200);
+    expect(ops.filter((o) => o.op === "set")).toHaveLength(0);
+    expect(ops.filter((o) => o.op === "delete")).toHaveLength(0);
+
+    // After 3s from T2, Instance A writes T3 and deletes T2 (NOT stale cached T1)
+    vi.advanceTimersByTime(2_250);
+    const t3 = Date.now();
+    expect(t3 - t2).toBe(3_000);
+    ops.length = 0;
+    const afterWindowPoll = await post({
+      action: "client_poll",
+      code: "WARM1",
+      senderId: "s_1",
+      clientToken,
+      afterSeq: 0,
+    });
+    expect(afterWindowPoll.status).toBe(200);
+    expect(
+      ops
+        .filter((o) => o.op === "set")
+        .map((o) => o.key)
+        .sort(),
+    ).toEqual([tokenKey, `room:WARM1:presence:s_1:${t3}`]);
+    expect(ops.filter((o) => o.op === "delete").map((o) => o.key)).toEqual([
+      `room:WARM1:presence:s_1:${t2}`,
+    ]);
+    expect(JSON.parse(backing.get(tokenKey)!.value)).toEqual({
+      token: clientToken,
+      createdAt: joinTs,
+      lastPresenceAt: t3,
+      lastPolledAt: t3,
+    });
+    expect([...backing.keys()].filter((k) => k.startsWith("room:WARM1:presence:"))).toEqual([
+      `room:WARM1:presence:s_1:${t3}`,
+    ]);
   });
 
   it("disconnects silent relay clients after liveness timeout, unblocks round completion, renders mid-round kick button, and preserves REJOIN recovery", async () => {

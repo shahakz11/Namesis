@@ -88,6 +88,7 @@ interface ClientTokenEntry {
   token: string;
   createdAt?: number;
   lastPresenceAt?: number;
+  lastPolledAt?: number;
 }
 
 interface CachedPresenceState {
@@ -384,6 +385,10 @@ export function listMemoryStoreKeysForTests(prefix = ""): string[] {
 
 export function getMemoryStoreSetCountForTests(): number {
   return memoryStoreSetCount;
+}
+
+export function clearPresenceCacheForTests(): void {
+  senderPresenceCache.clear();
 }
 
 function resolveStore(): BlobStoreLike {
@@ -1130,6 +1135,27 @@ async function pruneExcessKeys(
   await Promise.all(excess.map((key) => store.delete(key)));
 }
 
+function maxOptionalTimestamp(a: number | undefined, b: number | undefined): number | undefined {
+  const validA = typeof a === "number" && Number.isFinite(a) ? a : undefined;
+  const validB = typeof b === "number" && Number.isFinite(b) ? b : undefined;
+  if (validA === undefined) return validB;
+  if (validB === undefined) return validA;
+  return Math.max(validA, validB);
+}
+
+function buildUpdatedClientTokenEntry(
+  tokenEntry: ClientTokenEntry,
+  lastPresenceAt: number,
+  lastPolledAt: number | undefined,
+): ClientTokenEntry {
+  return {
+    token: tokenEntry.token,
+    ...(tokenEntry.createdAt !== undefined ? { createdAt: tokenEntry.createdAt } : {}),
+    lastPresenceAt,
+    ...(lastPolledAt !== undefined ? { lastPolledAt } : {}),
+  };
+}
+
 function buildPresenceWriteOps(
   store: BlobStoreLike,
   code: string,
@@ -1143,8 +1169,8 @@ function buildPresenceWriteOps(
   const preserveLastPolled = options?.preserveLastPolled === true;
   const cacheKey = `${code}:${senderId}`;
   const cached = senderPresenceCache.get(cacheKey);
-  const prevLastSeen = cached?.lastSeen ?? tokenEntry?.lastPresenceAt;
-  const prevLastPolledAt = cached?.lastPolledAt;
+  const prevLastSeen = maxOptionalTimestamp(cached?.lastSeen, tokenEntry?.lastPresenceAt);
+  const prevLastPolledAt = maxOptionalTimestamp(cached?.lastPolledAt, tokenEntry?.lastPolledAt);
 
   if (
     throttleMs > 0 &&
@@ -1152,6 +1178,14 @@ function buildPresenceWriteOps(
     now - prevLastSeen < throttleMs &&
     (!isPoll || prevLastPolledAt !== undefined)
   ) {
+    if (!cached || cached.lastSeen < prevLastSeen || cached.lastPolledAt !== prevLastPolledAt) {
+      setBoundedMapEntry(
+        senderPresenceCache,
+        cacheKey,
+        { lastSeen: prevLastSeen, lastPolledAt: prevLastPolledAt },
+        MAX_PRESENCE_CACHE_ENTRIES,
+      );
+    }
     return [];
   }
 
@@ -1175,7 +1209,18 @@ function buildPresenceWriteOps(
       { lastSeen: prevLastSeen, lastPolledAt: now },
       MAX_PRESENCE_CACHE_ENTRIES,
     );
-    return [store.set(presenceKey(code, senderId, prevLastSeen), JSON.stringify(entry))];
+    const ops: Array<Promise<unknown>> = [
+      store.set(presenceKey(code, senderId, prevLastSeen), JSON.stringify(entry)),
+    ];
+    if (tokenEntry) {
+      ops.push(
+        store.set(
+          clientTokenKey(code, senderId),
+          JSON.stringify(buildUpdatedClientTokenEntry(tokenEntry, prevLastSeen, now)),
+        ),
+      );
+    }
+    return ops;
   }
 
   const nextLastPolledAt = isPoll
@@ -1200,6 +1245,14 @@ function buildPresenceWriteOps(
   const ops: Array<Promise<unknown>> = [
     store.set(presenceKey(code, senderId, now), JSON.stringify(entry)),
   ];
+  if (tokenEntry) {
+    ops.push(
+      store.set(
+        clientTokenKey(code, senderId),
+        JSON.stringify(buildUpdatedClientTokenEntry(tokenEntry, now, nextLastPolledAt)),
+      ),
+    );
+  }
   if (prevLastSeen !== undefined && prevLastSeen !== now) {
     ops.push(store.delete(presenceKey(code, senderId, prevLastSeen)));
   }
@@ -1935,6 +1988,7 @@ export default async function handler(req: Request, context?: Context): Promise<
       }
 
       let issuedToken: string | undefined;
+      let tokenEntryForPresence: ClientTokenEntry | null = isNewSender ? null : existingTokenEntry;
       if (isNewSender) {
         const candidateToken = randomBytes(32).toString("hex");
         const tokenWrite = await store.set(
@@ -1953,6 +2007,7 @@ export default async function handler(req: Request, context?: Context): Promise<
           if (!racedEntry || !tokensMatch(clientToken, racedEntry.token)) {
             return jsonResponse({ ok: false, error: "FORBIDDEN" }, 403);
           }
+          tokenEntryForPresence = racedEntry;
         }
       }
 
@@ -1976,8 +2031,8 @@ export default async function handler(req: Request, context?: Context): Promise<
           senderId,
           now,
           0,
-          isNewSender ? null : existingTokenEntry,
-          { preserveLastPolled: !isNewSender },
+          tokenEntryForPresence,
+          { preserveLastPolled: tokenEntryForPresence !== null },
         );
         await Promise.all([
           store.set(inboxItemKey(code, id), JSON.stringify(entry)),
