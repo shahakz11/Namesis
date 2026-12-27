@@ -3622,7 +3622,7 @@ describe("network module", () => {
       clearSoloCareerStats();
     });
 
-    it("saveHostSession prunes prior rounds from localStorage while keeping room.round and in-memory history intact", () => {
+    it("saveHostSession prunes prior submissions while preserving roundResults up to room.round and falls back on QuotaExceededError", () => {
       const now = Date.now();
       const room: RoomState = {
         code: "PRN03",
@@ -3757,6 +3757,23 @@ describe("network module", () => {
               rank: 2,
             },
           ],
+          4: [
+            {
+              playerId: "p_alice",
+              nickname: "אליס",
+              submittedName: "דוד",
+              canonicalName: "דוד",
+              status: "valid",
+              count: 85000,
+              basePoints: 50,
+              rarityBonus: 0,
+              points: 50,
+              rarityTier: "mainstream",
+              rarityPct: 0.5,
+              source: "local_db",
+              rank: 1,
+            },
+          ],
         },
         rarestOverall: {
           name: "מתושלח",
@@ -3789,16 +3806,57 @@ describe("network module", () => {
       expect(loaded!.room.submissions[3]?.["host_PRN03"]?.rawName).toBe("עמרי");
       expect(loaded!.room.submissions[3]?.["p_alice"]?.rawName).toBe("יואב");
 
-      expect(Object.keys(loaded!.room.roundResults)).toEqual(["3"]);
-      expect(loaded!.room.roundResults[1]).toBeUndefined();
-      expect(loaded!.room.roundResults[2]).toBeUndefined();
+      // Completed roundResults up to room.round are preserved; out-of-range rounds are dropped
+      expect(Object.keys(loaded!.room.roundResults)).toEqual(["1", "2", "3"]);
+      expect(loaded!.room.roundResults[1]?.[0]?.submittedName).toBe("עתליה");
+      expect(loaded!.room.roundResults[2]?.[0]?.submittedName).toBe("מתושלח");
       expect(loaded!.room.roundResults[3]?.[0]?.submittedName).toBe("יואב");
+      expect(loaded!.room.roundResults[4]).toBeUndefined();
 
       // Caller's in-memory RoomState history remains completely unmutated
       expect(Object.keys(room.submissions)).toEqual(["1", "2", "3"]);
-      expect(Object.keys(room.roundResults)).toEqual(["1", "2", "3"]);
+      expect(Object.keys(room.roundResults)).toEqual(["1", "2", "3", "4"]);
       expect(room.submissions[1]?.["host_PRN03"]?.rawName).toBe("עתליה");
       expect(room.roundResults[2]?.[0]?.submittedName).toBe("מתושלח");
+
+      // QuotaExceededError fallback retries with only active room.round in roundResults
+      clearHostSession();
+      const originalSetItem = Storage.prototype.setItem;
+      let attempts = 0;
+      const setItemSpy = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (
+        this: Storage,
+        key: string,
+        value: string,
+      ) {
+        attempts += 1;
+        if (attempts === 1) {
+          throw new DOMException("Storage quota exceeded", "QuotaExceededError");
+        }
+        return originalSetItem.call(this, key, value);
+      });
+
+      try {
+        saveHostSession({
+          roomCode: "PRN03",
+          relayHostToken: "host_tok_prn",
+          hostNickname: "מארח",
+          localPlayerId: "host_PRN03",
+          room,
+          savedAt: now,
+        });
+      } finally {
+        setItemSpy.mockRestore();
+      }
+
+      expect(attempts).toBe(2);
+      const loadedFallback = loadHostSession();
+      expect(loadedFallback).not.toBeNull();
+      expect(Object.keys(loadedFallback!.room.roundResults)).toEqual(["3"]);
+      expect(loadedFallback!.room.roundResults[1]).toBeUndefined();
+      expect(loadedFallback!.room.roundResults[2]).toBeUndefined();
+      expect(loadedFallback!.room.roundResults[3]?.[0]?.submittedName).toBe("יואב");
+      expect(Object.keys(room.roundResults)).toEqual(["1", "2", "3", "4"]);
+      clearHostSession();
     });
   });
 
