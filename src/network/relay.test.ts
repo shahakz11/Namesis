@@ -5452,3 +5452,584 @@ describe("batched room-wide slot reclamation RTT and edge cases", () => {
     expect(inst.data.has(`room:${code}:client:unauth_with_ack`)).toBe(false);
   });
 });
+
+describe("HostTransport per-sender relay send queues", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    resetMemoryStoreForTests();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    resetMemoryStoreForTests();
+  });
+
+  function createDeferred<T = void>(): {
+    promise: Promise<T>;
+    resolve: (value: T) => void;
+    reject: (reason?: unknown) => void;
+  } {
+    let resolve!: (value: T) => void;
+    let reject!: (reason?: unknown) => void;
+    const promise = new Promise<T>((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    return { promise, resolve, reject };
+  }
+
+  function okJsonResponse(body: Record<string, unknown> = { ok: true }): Response {
+    return new Response(JSON.stringify(body), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+
+  it("does not let a stalled host_send for sender A block JOIN_ACK or PONG for sender B", async () => {
+    const senderADeferred = createDeferred<Response>();
+    const completedForB: HostToClientMessage[] = [];
+    let pollCount = 0;
+
+    const customFetch: FetchLike = async (_input, init) => {
+      const body = JSON.parse(String(init?.body ?? "{}")) as {
+        action: string;
+        targetSenderId?: string;
+        payload?: HostToClientMessage;
+      };
+      if (body.action === "host_open") {
+        return okJsonResponse({ ok: true });
+      }
+      if (body.action === "host_poll") {
+        pollCount += 1;
+        if (pollCount === 1) {
+          return okJsonResponse({
+            ok: true,
+            messages: [
+              {
+                id: "m1",
+                seq: 1,
+                senderId: "sender_a",
+                payload: { type: "JOIN", playerId: "p_a", nickname: "אליס" },
+              },
+              {
+                id: "m2",
+                seq: 2,
+                senderId: "sender_b",
+                payload: { type: "JOIN", playerId: "p_b", nickname: "בוב" },
+              },
+              {
+                id: "m3",
+                seq: 3,
+                senderId: "sender_b",
+                payload: { type: "PING", playerId: "p_b", ts: 42 },
+              },
+            ],
+            presence: {},
+          });
+        }
+        return okJsonResponse({ ok: true, messages: [], presence: {} });
+      }
+      if (body.action === "host_send") {
+        if (body.targetSenderId === "sender_a") {
+          return senderADeferred.promise;
+        }
+        if (body.targetSenderId === "sender_b" && body.payload) {
+          completedForB.push(body.payload);
+          return okJsonResponse({ ok: true });
+        }
+      }
+      return okJsonResponse({ ok: true });
+    };
+
+    const host = createHostTransport(
+      {
+        onPeerStatusChange: vi.fn(),
+        onClientJoin: (_id, nick) => ({ accepted: true, assignedNickname: nick }),
+        onClientSubmit: vi.fn(),
+        onClientLeave: vi.fn(),
+        onPeerDisconnected: vi.fn(),
+      },
+      {
+        peerFactory: () => {
+          throw new Error("PeerJS blocked");
+        },
+        broadcastChannelFactory: () => null,
+        relayFetch: customFetch,
+        relayPollIntervalMs: 0,
+      },
+    );
+
+    host.start("HOL01");
+    await flushAsync(60);
+
+    // Sender B receives both JOIN_ACK and PONG even while sender A's host_send is still stalled
+    expect(completedForB.map((m) => m.type)).toEqual(["JOIN_ACK", "PONG"]);
+    expect(host.relayPendingSendQueueCount).toBe(1);
+
+    // Once sender A settles, no queue entries remain
+    senderADeferred.resolve(okJsonResponse({ ok: true }));
+    await flushAsync();
+    expect(host.relayPendingSendQueueCount).toBe(0);
+
+    host.dispose();
+  });
+
+  it("preserves strict per-sender FIFO order for multiple replies to the same sender", async () => {
+    const startedOrder: string[] = [];
+    const inFlightDeferreds: Array<ReturnType<typeof createDeferred<Response>>> = [];
+    let senderAInFlight = 0;
+    let senderAPeakInFlight = 0;
+    let pollCount = 0;
+
+    const customFetch: FetchLike = async (_input, init) => {
+      const body = JSON.parse(String(init?.body ?? "{}")) as {
+        action: string;
+        targetSenderId?: string;
+        payload?: HostToClientMessage;
+      };
+      if (body.action === "host_open") {
+        return okJsonResponse({ ok: true });
+      }
+      if (body.action === "host_poll") {
+        pollCount += 1;
+        if (pollCount === 1) {
+          return okJsonResponse({
+            ok: true,
+            messages: [
+              {
+                id: "f1",
+                seq: 1,
+                senderId: "sender_fifo",
+                payload: { type: "JOIN", playerId: "p_fifo", nickname: "פיפו" },
+              },
+              {
+                id: "f2",
+                seq: 2,
+                senderId: "sender_fifo",
+                payload: { type: "PING", playerId: "p_fifo", ts: 101 },
+              },
+              {
+                id: "f3",
+                seq: 3,
+                senderId: "sender_fifo",
+                payload: { type: "PING", playerId: "p_fifo", ts: 102 },
+              },
+              {
+                id: "f4",
+                seq: 4,
+                senderId: "sender_fifo",
+                payload: { type: "PING", playerId: "p_fifo", ts: 103 },
+              },
+            ],
+            presence: {},
+          });
+        }
+        return okJsonResponse({ ok: true, messages: [], presence: {} });
+      }
+      if (body.action === "host_send" && body.targetSenderId === "sender_fifo" && body.payload) {
+        senderAInFlight += 1;
+        senderAPeakInFlight = Math.max(senderAPeakInFlight, senderAInFlight);
+        const label = body.payload.type === "PONG" ? `PONG:${body.payload.ts}` : body.payload.type;
+        startedOrder.push(label);
+        const d = createDeferred<Response>();
+        inFlightDeferreds.push(d);
+        try {
+          return await d.promise;
+        } finally {
+          senderAInFlight -= 1;
+        }
+      }
+      return okJsonResponse({ ok: true });
+    };
+
+    const host = createHostTransport(
+      {
+        onPeerStatusChange: vi.fn(),
+        onClientJoin: (_id, nick) => ({ accepted: true, assignedNickname: nick }),
+        onClientSubmit: vi.fn(),
+        onClientLeave: vi.fn(),
+        onPeerDisconnected: vi.fn(),
+      },
+      {
+        peerFactory: () => {
+          throw new Error("PeerJS blocked");
+        },
+        broadcastChannelFactory: () => null,
+        relayFetch: customFetch,
+        relayPollIntervalMs: 0,
+      },
+    );
+
+    host.start("FIFO1");
+    await flushAsync();
+
+    // Only the first message (JOIN_ACK) should have started
+    expect(startedOrder).toEqual(["JOIN_ACK"]);
+    expect(inFlightDeferreds).toHaveLength(1);
+
+    // Resolve each in turn and verify strict FIFO progression with zero overlap
+    for (let i = 0; i < 4; i += 1) {
+      inFlightDeferreds[i]!.resolve(okJsonResponse({ ok: true }));
+      await flushAsync();
+    }
+
+    expect(startedOrder).toEqual(["JOIN_ACK", "PONG:101", "PONG:102", "PONG:103"]);
+    expect(senderAPeakInFlight).toBe(1);
+    expect(host.relayPendingSendQueueCount).toBe(0);
+
+    host.dispose();
+  });
+
+  it("caps peak in-flight host_send concurrency at 6 by default, clamps relayMaxConcurrentSends >= 1, and releases slots on error", async () => {
+    const runBurst = async (
+      relayMaxConcurrentSends?: number,
+      failSenders = new Set<string>(),
+    ): Promise<{ peakInFlight: number; completedSenders: string[] }> => {
+      let inFlight = 0;
+      let peakInFlight = 0;
+      const completedSenders: string[] = [];
+      let pollCount = 0;
+
+      const customFetch: FetchLike = async (_input, init) => {
+        const body = JSON.parse(String(init?.body ?? "{}")) as {
+          action: string;
+          targetSenderId?: string;
+        };
+        if (body.action === "host_open") {
+          return okJsonResponse({ ok: true });
+        }
+        if (body.action === "host_poll") {
+          pollCount += 1;
+          if (pollCount === 1) {
+            return okJsonResponse({
+              ok: true,
+              messages: Array.from({ length: 14 }, (_, idx) => ({
+                id: `b_${idx}`,
+                seq: idx + 1,
+                senderId: `sender_${idx}`,
+                payload: { type: "JOIN", playerId: `p_${idx}`, nickname: `שחקן_${idx}` },
+              })),
+              presence: {},
+            });
+          }
+          return okJsonResponse({ ok: true, messages: [], presence: {} });
+        }
+        if (body.action === "host_send" && body.targetSenderId) {
+          inFlight += 1;
+          peakInFlight = Math.max(peakInFlight, inFlight);
+          try {
+            await new Promise<void>((resolve) => {
+              setTimeout(resolve, 50);
+            });
+            if (failSenders.has(body.targetSenderId)) {
+              throw new Error("Transient relay failure");
+            }
+            completedSenders.push(body.targetSenderId);
+            return okJsonResponse({ ok: true });
+          } finally {
+            inFlight -= 1;
+          }
+        }
+        return okJsonResponse({ ok: true });
+      };
+
+      const host = createHostTransport(
+        {
+          onPeerStatusChange: vi.fn(),
+          onClientJoin: (_id, nick) => ({ accepted: true, assignedNickname: nick }),
+          onClientSubmit: vi.fn(),
+          onClientLeave: vi.fn(),
+          onPeerDisconnected: vi.fn(),
+        },
+        {
+          peerFactory: () => {
+            throw new Error("PeerJS blocked");
+          },
+          broadcastChannelFactory: () => null,
+          relayFetch: customFetch,
+          relayPollIntervalMs: 0,
+          relayMaxConcurrentSends,
+        },
+      );
+
+      host.start("CAP01");
+      await flushAsync();
+      await vi.advanceTimersByTimeAsync(1_000);
+      await flushAsync();
+      expect(host.relayPendingSendQueueCount).toBe(0);
+      host.dispose();
+      return { peakInFlight, completedSenders };
+    };
+
+    // Default cap = 6, even when 3 requests throw transient errors
+    const defaultResult = await runBurst(undefined, new Set(["sender_0", "sender_2", "sender_5"]));
+    expect(defaultResult.peakInFlight).toBe(6);
+    expect(defaultResult.completedSenders).toHaveLength(11);
+
+    // Values < 1 clamp to 1
+    const clampedResult = await runBurst(0);
+    expect(clampedResult.peakInFlight).toBe(1);
+    expect(clampedResult.completedSenders).toHaveLength(14);
+  });
+
+  it("cleans up queue entries after kickPeer and cancels pending semaphore waiters on dispose", async () => {
+    const deferredsBySender = new Map<string, ReturnType<typeof createDeferred<Response>>>();
+    const sentPayloads: Array<{ targetSenderId: string; type: string }> = [];
+    let pollCount = 0;
+
+    const customFetch: FetchLike = async (_input, init) => {
+      const body = JSON.parse(String(init?.body ?? "{}")) as {
+        action: string;
+        targetSenderId?: string;
+        payload?: HostToClientMessage;
+      };
+      if (body.action === "host_open") {
+        return okJsonResponse({ ok: true });
+      }
+      if (body.action === "host_poll") {
+        pollCount += 1;
+        if (pollCount === 1) {
+          return okJsonResponse({
+            ok: true,
+            messages: [
+              {
+                id: "k1",
+                seq: 1,
+                senderId: "sender_kick",
+                payload: { type: "JOIN", playerId: "p_kick", nickname: "בועט" },
+              },
+            ],
+            presence: {},
+          });
+        }
+        return okJsonResponse({ ok: true, messages: [], presence: {} });
+      }
+      if (body.action === "host_send" && body.targetSenderId && body.payload) {
+        sentPayloads.push({ targetSenderId: body.targetSenderId, type: body.payload.type });
+        const d = deferredsBySender.get(body.targetSenderId);
+        if (d) {
+          return d.promise;
+        }
+        return okJsonResponse({ ok: true });
+      }
+      return okJsonResponse({ ok: true });
+    };
+
+    const host1 = createHostTransport(
+      {
+        onPeerStatusChange: vi.fn(),
+        onClientJoin: (_id, nick) => ({ accepted: true, assignedNickname: nick }),
+        onClientSubmit: vi.fn(),
+        onClientLeave: vi.fn(),
+        onPeerDisconnected: vi.fn(),
+      },
+      {
+        peerFactory: () => {
+          throw new Error("PeerJS blocked");
+        },
+        broadcastChannelFactory: () => null,
+        relayFetch: customFetch,
+        relayPollIntervalMs: 0,
+      },
+    );
+
+    host1.start("KCK01");
+    await flushAsync();
+    expect(host1.relayPendingSendQueueCount).toBe(0);
+
+    // Kick peer -> KICKED is sent and queue entry is removed once settled
+    const kickDeferred = createDeferred<Response>();
+    deferredsBySender.set("sender_kick", kickDeferred);
+    host1.kickPeer("p_kick", "הוסרת");
+    await flushAsync();
+    expect(host1.relayPendingSendQueueCount).toBe(1);
+    expect(sentPayloads).toContainEqual({ targetSenderId: "sender_kick", type: "KICKED" });
+
+    kickDeferred.resolve(okJsonResponse({ ok: true }));
+    await flushAsync();
+    expect(host1.relayPendingSendQueueCount).toBe(0);
+    host1.dispose();
+
+    // Now test dispose() cancelling queued sends waiting behind the semaphore
+    const inFlightDeferreds: Array<ReturnType<typeof createDeferred<Response>>> = [];
+    const dispatchedSenders: string[] = [];
+    let pollCount2 = 0;
+
+    const disposeFetch: FetchLike = async (_input, init) => {
+      const body = JSON.parse(String(init?.body ?? "{}")) as {
+        action: string;
+        targetSenderId?: string;
+      };
+      if (body.action === "host_open") {
+        return okJsonResponse({ ok: true });
+      }
+      if (body.action === "host_poll") {
+        pollCount2 += 1;
+        if (pollCount2 === 1) {
+          return okJsonResponse({
+            ok: true,
+            messages: Array.from({ length: 12 }, (_, idx) => ({
+              id: `d_${idx}`,
+              seq: idx + 1,
+              senderId: `disp_sender_${idx}`,
+              payload: { type: "JOIN", playerId: `p_disp_${idx}`, nickname: `שחקן_${idx}` },
+            })),
+            presence: {},
+          });
+        }
+        return okJsonResponse({ ok: true, messages: [], presence: {} });
+      }
+      if (body.action === "host_send" && body.targetSenderId) {
+        dispatchedSenders.push(body.targetSenderId);
+        const d = createDeferred<Response>();
+        inFlightDeferreds.push(d);
+        return d.promise;
+      }
+      return okJsonResponse({ ok: true });
+    };
+
+    const host2 = createHostTransport(
+      {
+        onPeerStatusChange: vi.fn(),
+        onClientJoin: (_id, nick) => ({ accepted: true, assignedNickname: nick }),
+        onClientSubmit: vi.fn(),
+        onClientLeave: vi.fn(),
+        onPeerDisconnected: vi.fn(),
+      },
+      {
+        peerFactory: () => {
+          throw new Error("PeerJS blocked");
+        },
+        broadcastChannelFactory: () => null,
+        relayFetch: disposeFetch,
+        relayPollIntervalMs: 0,
+      },
+    );
+
+    host2.start("DSP01");
+    await flushAsync();
+
+    // First 6 are in-flight, remaining 6 are queued behind the semaphore
+    expect(dispatchedSenders).toHaveLength(6);
+    expect(host2.relayPendingSendQueueCount).toBe(12);
+
+    // Dispose clears queue immediately and wakes pending waiters so they exit without sending
+    host2.dispose();
+    expect(host2.relayPendingSendQueueCount).toBe(0);
+
+    for (const d of inFlightDeferreds) {
+      d.resolve(okJsonResponse({ ok: true }));
+    }
+    await flushAsync();
+
+    // None of the 6 queued sends should have executed postRelayJson
+    expect(dispatchedSenders).toHaveLength(6);
+    expect(host2.relayPendingSendQueueCount).toBe(0);
+  });
+
+  it("reduces 20-player join burst dispatch latency at 150 ms RTT from ~3,000 ms (serialized) to ~600 ms (6 concurrent)", async () => {
+    const PLAYER_COUNT = 20;
+    const MOCK_RTT_MS = 150;
+
+    const measureJoinBurst = async (
+      relayMaxConcurrentSends?: number,
+    ): Promise<{ elapsedMs: number; peakInFlight: number; completed: number }> => {
+      let inFlight = 0;
+      let peakInFlight = 0;
+      let completed = 0;
+      let burstStartTime = 0;
+      let burstEndTime = 0;
+      let pollCount = 0;
+
+      const customFetch: FetchLike = async (_input, init) => {
+        const body = JSON.parse(String(init?.body ?? "{}")) as {
+          action: string;
+          targetSenderId?: string;
+        };
+        if (body.action === "host_open") {
+          return okJsonResponse({ ok: true });
+        }
+        if (body.action === "host_poll") {
+          pollCount += 1;
+          if (pollCount === 1) {
+            burstStartTime = Date.now();
+            return okJsonResponse({
+              ok: true,
+              messages: Array.from({ length: PLAYER_COUNT }, (_, idx) => ({
+                id: `j_${idx}`,
+                seq: idx + 1,
+                senderId: `burst_sender_${idx}`,
+                payload: {
+                  type: "JOIN",
+                  playerId: `p_burst_${idx}`,
+                  nickname: `שחקן_${idx}`,
+                },
+              })),
+              presence: {},
+            });
+          }
+          return okJsonResponse({ ok: true, messages: [], presence: {} });
+        }
+        if (body.action === "host_send") {
+          inFlight += 1;
+          peakInFlight = Math.max(peakInFlight, inFlight);
+          try {
+            await new Promise<void>((resolve) => {
+              setTimeout(resolve, MOCK_RTT_MS);
+            });
+            completed += 1;
+            burstEndTime = Date.now();
+            return okJsonResponse({ ok: true });
+          } finally {
+            inFlight -= 1;
+          }
+        }
+        return okJsonResponse({ ok: true });
+      };
+
+      const host = createHostTransport(
+        {
+          onPeerStatusChange: vi.fn(),
+          onClientJoin: (_id, nick) => ({ accepted: true, assignedNickname: nick }),
+          onClientSubmit: vi.fn(),
+          onClientLeave: vi.fn(),
+          onPeerDisconnected: vi.fn(),
+        },
+        {
+          peerFactory: () => {
+            throw new Error("PeerJS blocked");
+          },
+          broadcastChannelFactory: () => null,
+          relayFetch: customFetch,
+          relayPollIntervalMs: 0,
+          relayMaxConcurrentSends,
+        },
+      );
+
+      host.start("BST20");
+      await flushAsync();
+      await vi.advanceTimersByTimeAsync(PLAYER_COUNT * MOCK_RTT_MS + 500);
+      await flushAsync();
+      expect(host.relayPendingSendQueueCount).toBe(0);
+      host.dispose();
+
+      return {
+        elapsedMs: burstEndTime - burstStartTime,
+        peakInFlight,
+        completed,
+      };
+    };
+
+    const serialized = await measureJoinBurst(1);
+    const concurrent = await measureJoinBurst();
+
+    expect(serialized.completed).toBe(PLAYER_COUNT);
+    expect(serialized.peakInFlight).toBe(1);
+    expect(serialized.elapsedMs).toBe(PLAYER_COUNT * MOCK_RTT_MS); // 3,000 ms
+
+    expect(concurrent.completed).toBe(PLAYER_COUNT);
+    expect(concurrent.peakInFlight).toBe(6);
+    expect(concurrent.elapsedMs).toBe(Math.ceil(PLAYER_COUNT / 6) * MOCK_RTT_MS); // 600 ms
+  });
+});

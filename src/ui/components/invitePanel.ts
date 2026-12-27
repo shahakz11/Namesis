@@ -339,7 +339,7 @@ export function createInvitePanel(options: InvitePanelOptions): InvitePanelHandl
       lockToggleBtn.dataset.roomLocked = String(currentLocked);
       lockToggleBtn.className = currentLocked
         ? "w-full min-h-[44px] px-3.5 py-2 rounded-2xl border border-amber-400/55 bg-amber-400/15 hover:bg-amber-400/20 text-amber-100 flex items-center justify-between gap-3 transition"
-        : "w-full min-h-[44px] px-3.5 py-2 rounded-2xl border border-slate-700/80 bg-slate-900/65 hover:bg-slate-800/80 text-slate-200 flex items-center justify-between gap-3 transition";
+        : "w-full min-h-[44px] px-3.5 py-2 rounded-2xl border border-slate-400/80 bg-slate-900/65 hover:bg-slate-800/80 text-slate-200 flex items-center justify-between gap-3 transition";
 
       const labelWrap = el(
         "span",
@@ -353,8 +353,9 @@ export function createInvitePanel(options: InvitePanelOptions): InvitePanelHandl
       const track = el(
         "span",
         {
-          className: `w-11 h-6 rounded-full p-0.5 inline-flex items-center justify-start transition-colors shrink-0 ${currentLocked ? "bg-amber-400" : "bg-slate-700"}`,
-          dataset: { switchTrack: "true" },
+          className:
+            "namesis-switch-track w-11 h-6 rounded-full inline-flex items-center justify-start transition-colors shrink-0",
+          dataset: { switchTrack: "true", checked: String(currentLocked) },
         },
         el("span", {
           className: `inline-block w-5 h-5 rounded-full bg-white shadow transition-transform duration-200 ${currentLocked ? "rtl:-translate-x-5 ltr:translate-x-5" : "translate-x-0"}`,
@@ -407,7 +408,7 @@ export function createInvitePanel(options: InvitePanelOptions): InvitePanelHandl
     spectatorsToggleBtn.className = `w-full min-h-[44px] px-3.5 py-2 rounded-2xl border flex items-center justify-between gap-3 transition ${
       on
         ? "border-cyan-400/50 bg-cyan-500/15 hover:bg-cyan-500/20 text-cyan-100"
-        : "border-slate-700/80 bg-slate-900/65 hover:bg-slate-800/80 text-slate-200"
+        : "border-slate-400/80 bg-slate-900/65 hover:bg-slate-800/80 text-slate-200"
     }`;
 
     const labelWrap = el(
@@ -419,8 +420,9 @@ export function createInvitePanel(options: InvitePanelOptions): InvitePanelHandl
     const track = el(
       "span",
       {
-        className: `w-11 h-6 rounded-full p-0.5 inline-flex items-center justify-start transition-colors shrink-0 ${on ? "bg-cyan-400" : "bg-slate-700"}`,
-        dataset: { switchTrack: "true" },
+        className:
+          "namesis-switch-track w-11 h-6 rounded-full inline-flex items-center justify-start transition-colors shrink-0",
+        dataset: { switchTrack: "true", checked: String(on) },
       },
       el("span", {
         className: `inline-block w-5 h-5 rounded-full bg-white shadow transition-transform duration-200 ${on ? "rtl:-translate-x-5 ltr:translate-x-5" : "translate-x-0"}`,
