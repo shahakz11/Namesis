@@ -50,14 +50,14 @@ Running `npm install` (or `npm ci`) automatically runs `"prepare": "husky"` and 
 
 ## Branch Protection & PR Automation Secrets
 
-Declarative branch protection for `main` is defined in `.github/rulesets/main-branch-protection.json` (corresponding to live GitHub ruleset `30523556`). It enforces `strict_required_status_checks_policy: true` alongside all three required status checks (`CI Gate (All Tests & Builds)`, `Lint Gate (All Checks)`, and `Deploy PR Verification Gate`).
+Declarative branch protection for `main` is defined in `.github/rulesets/main-branch-protection.json` (corresponding to live GitHub ruleset `30523556`). It enforces `strict_required_status_checks_policy: true` alongside all four required status checks (`CI Gate (All Tests & Builds)`, `Lint Gate (All Checks)`, `Deploy PR Verification Gate`, and `npm Audit`).
 
 Both governance workflows keep least-privilege `GITHUB_TOKEN` permissions (`permissions: contents: read`) and fail closed (exit `1` with an `::error::` annotation and `GITHUB_STEP_SUMMARY` note) whenever their required Actions secret is unset. Never commit tokens or credentials to the repository; store them only under **Settings -> Secrets and variables -> Actions**.
 
 | Secret | Workflow | Fine-Grained PAT Repository Permissions (`shahakz11/Namesis`) | Purpose |
 | --- | --- | --- | --- |
 | `ADMIN_RULESET_TOKEN` | `.github/workflows/sync_branch_protection.yml` | **Administration: Read and write** | Audits live ruleset `30523556` daily (`schedule`, read-only) and applies `.github/rulesets/main-branch-protection.json` on `push` or `workflow_dispatch` (`dry_run: false`). |
-| `PR_AUTO_UPDATE_TOKEN` | `.github/workflows/auto-update-prs.yml` | **Contents: Read and write**, **Pull requests: Read and write** | Updates eligible open non-draft PRs (auto-merge enabled or `auto-update` label) after pushes to `main` (or `workflow_dispatch`) so all three required status check workflows re-run. |
+| `PR_AUTO_UPDATE_TOKEN` | `.github/workflows/auto-update-prs.yml` | **Contents: Read and write**, **Pull requests: Read and write** | Updates eligible open non-draft PRs (auto-merge enabled or `auto-update` label) after pushes to `main` (or `workflow_dispatch`) so all four required status check workflows re-run. |
 
 Note: `PR_AUTO_UPDATE_TOKEN` intentionally omits `Workflows: Read and write` to preserve least privilege; PRs that modify `.github/workflows/*` are logged with a warning and skipped for manual update.
 
@@ -66,7 +66,7 @@ Note: `PR_AUTO_UPDATE_TOKEN` intentionally omits `Workflows: Read and write` to 
 1. Create or rotate the fine-grained PATs scoped only to `shahakz11/Namesis` with the permissions listed above and save them as repository Actions secrets (`ADMIN_RULESET_TOKEN` and `PR_AUTO_UPDATE_TOKEN`).
 2. Open **Actions -> Sync Branch Protection -> Run workflow**, set `dry_run` to `false`, and run it to synchronize live ruleset `30523556` with `.github/rulesets/main-branch-protection.json` (ensuring `strict_required_status_checks_policy: true`).
 3. Confirm zero drift by running **Sync Branch Protection** with `dry_run: true` (or verifying the next scheduled `06:00 UTC` audit passes).
-4. Confirm automatic PR updates by pushing to `main` (or running **Actions -> Auto-Update PRs -> Run workflow**) and verifying eligible open non-draft PRs update and re-run `CI Gate (All Tests & Builds)`, `Lint Gate (All Checks)`, and `Deploy PR Verification Gate`.
+4. Confirm automatic PR updates by pushing to `main` (or running **Actions -> Auto-Update PRs -> Run workflow**) and verifying eligible open non-draft PRs update and re-run `CI Gate (All Tests & Builds)`, `Lint Gate (All Checks)`, `Deploy PR Verification Gate`, and `npm Audit`.
 
 ### Netlify Production Deployment Secrets
 
@@ -89,4 +89,4 @@ Production deployments in `.github/workflows/deploy.yml` (`deploy-production`) a
 - Keep strict TypeScript compiler options in `tsconfig.json` intact.
 - Do not remove, skip, or weaken existing Vitest unit tests or Biome lint rules to mask failures.
 - Keep all GitHub Actions workflows least-privilege (`permissions: contents: read`) and passing `actionlint`.
-- Keep required branch-protection check names in `.github/rulesets/main-branch-protection.json` aligned with the workflow aggregator jobs (`CI Gate (All Tests & Builds)`, `Lint Gate (All Checks)`, `Deploy PR Verification Gate`).
+- Keep required branch-protection check names in `.github/rulesets/main-branch-protection.json` aligned with the workflow check jobs (`CI Gate (All Tests & Builds)`, `Lint Gate (All Checks)`, `Deploy PR Verification Gate`, and `npm Audit`).
