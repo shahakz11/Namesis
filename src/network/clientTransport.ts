@@ -90,6 +90,7 @@ export interface ClientTransport {
     isRejoin?: boolean,
     reconnectToken?: string,
     avatar?: PlayerAvatar,
+    asSpectator?: boolean,
   ): void;
   reconnect(): boolean;
   updateAvatar?(avatarEmoji: AvatarEmoji, avatarColor: AvatarColor): boolean;
@@ -156,6 +157,7 @@ export function createClientTransport(
   let playerId = "";
   let nickname = "";
   let avatar: PlayerAvatar | undefined;
+  let asSpectatorMode = false;
   let reconnectToken: string | undefined;
   let hasJoinedOnce = false;
   let kicked = false;
@@ -316,6 +318,9 @@ export function createClientTransport(
       if (avatar && isValidAvatarColor(avatar.color)) {
         msg.avatarColor = avatar.color;
       }
+      if (asSpectatorMode) {
+        msg.asSpectator = true;
+      }
       return msg;
     }
     const msg: Extract<ClientToHostMessage, { type: "REJOIN" }> = {
@@ -333,6 +338,9 @@ export function createClientTransport(
     }
     if (avatar && isValidAvatarColor(avatar.color)) {
       msg.avatarColor = avatar.color;
+    }
+    if (asSpectatorMode) {
+      msg.asSpectator = true;
     }
     return msg;
   }
@@ -532,11 +540,13 @@ export function createClientTransport(
         lastSyncVersion = raw.room.version;
         lastSyncUpdatedAt = raw.room.updatedAt;
         const selfPlayer = getOwnRecordValue(raw.room.players, playerId);
+        const selfSpectator = getOwnRecordValue(raw.room.spectators, playerId);
+        const isSelfDisconnected =
+          (selfPlayer && !selfPlayer.connected) || (selfSpectator && !selfSpectator.connected);
         if (
           relayMode &&
           hasJoinedOnce &&
-          selfPlayer &&
-          !selfPlayer.connected &&
+          isSelfDisconnected &&
           Date.now() - lastAutoRejoinAt > 2000
         ) {
           lastAutoRejoinAt = Date.now();
@@ -1039,6 +1049,7 @@ export function createClientTransport(
       isRejoin = false,
       targetReconnectToken?: string,
       targetAvatar?: PlayerAvatar,
+      asSpectator = false,
     ): void {
       disposed = false;
       clearAllTimers();
@@ -1062,6 +1073,7 @@ export function createClientTransport(
         isValidAvatarColor(targetAvatar.color)
           ? { emoji: targetAvatar.emoji, color: targetAvatar.color }
           : undefined;
+      asSpectatorMode = Boolean(asSpectator);
       reconnectToken = isRejoin ? targetReconnectToken?.trim() || undefined : undefined;
       localTabMode = false;
       relayMode = false;

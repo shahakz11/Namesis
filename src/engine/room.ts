@@ -43,6 +43,7 @@ export function createRoomState(code: string, settings: Partial<GameSettings> = 
     scoringError: null,
     skippedRounds: [],
     players: {},
+    spectators: {},
     submissions: {},
     submittedPlayerIds: [],
     roundResults: {},
@@ -108,8 +109,13 @@ export function sanitizeRoomForPeer(
     };
   }
 
+  const isSpectatorPeer = Boolean(
+    peerPlayerId &&
+      !isUnsafePropertyKey(peerPlayerId) &&
+      getOwnRecordValue(room.spectators, peerPlayerId) !== undefined,
+  );
   const ownSub =
-    peerPlayerId && !isUnsafePropertyKey(peerPlayerId)
+    !isSpectatorPeer && peerPlayerId && !isUnsafePropertyKey(peerPlayerId)
       ? getOwnRecordValue(currentRoundSubs, peerPlayerId)
       : undefined;
   const filteredRoundSubs: Record<string, Submission> = Object.create(null) as Record<
@@ -170,6 +176,20 @@ export function disambiguateNickname(
   }
 
   return `${base.slice(0, MAX_NICKNAME_LENGTH - 5)} ${Date.now() % 1000}`;
+}
+
+/**
+ * Returns the number of currently connected read-only spectators in the room.
+ */
+export function getConnectedSpectatorCount(room: Pick<RoomState, "spectators">): number {
+  if (!room.spectators) return 0;
+  let count = 0;
+  for (const spectator of Object.values(room.spectators)) {
+    if (spectator.connected) {
+      count += 1;
+    }
+  }
+  return count;
 }
 
 /**

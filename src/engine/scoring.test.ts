@@ -660,4 +660,36 @@ describe("scoring", () => {
       expect(text).not.toContain("?room=");
     });
   });
+
+  describe("spectator exclusion from scoring", () => {
+    it("only scores active room.players and ignores spectators even if a stray submission exists", async () => {
+      const room = createRoomState("SPEC4");
+      room.players = {
+        p1: makePlayer({ id: "p1", nickname: "יעל" }),
+      };
+      room.spectators = {
+        spec_1: { id: "spec_1", nickname: "צופה", connected: true, joinedAt: 100 },
+      };
+
+      const db = createNameDatabase({
+        דוד: 1200,
+        אחיתופל: 5,
+      });
+
+      const results = await scoreRound(
+        Object.values(room.players),
+        {
+          p1: makeSub("p1", "דוד"),
+          spec_1: makeSub("spec_1", "אחיתופל"),
+        },
+        "none",
+        db,
+      );
+
+      expect(results).toHaveLength(1);
+      expect(results[0]!.playerId).toBe("p1");
+      expect(results[0]!.status).toBe("valid");
+      expect(results.some((r) => r.playerId === "spec_1")).toBe(false);
+    });
+  });
 });

@@ -13,6 +13,7 @@
  */
 
 import type {
+  AppRole,
   AvatarColor,
   AvatarEmoji,
   ClientToHostMessage,
@@ -30,6 +31,7 @@ import {
   isValidReconnectToken,
   isValidRoomCode,
   MAX_PLAYERS_PER_ROOM,
+  MAX_SPECTATORS_PER_ROOM,
   sanitizeRoomCode,
 } from "@/types";
 import {
@@ -69,6 +71,9 @@ export const INVALID_REJOIN_REASON = "לא הצלחנו לשחזר את החיב
 
 export interface JoinDecision {
   accepted: boolean;
+  role?: Exclude<AppRole, "host">;
+  canSpectate?: boolean;
+  spectatorCount?: number;
   assignedNickname?: string;
   reason?: string;
   room?: SanitizedRoomState;
@@ -81,6 +86,7 @@ export interface HostTransportCallbacks {
     nickname: string,
     isRejoin: boolean,
     avatar?: Partial<PlayerAvatar>,
+    asSpectator?: boolean,
   ) => JoinDecision;
   onClientUpdateAvatar?: (
     playerId: string,
@@ -133,6 +139,7 @@ export interface HostTransportOptions {
 }
 
 const MAX_CONCURRENT_PEER_CONNECTIONS = MAX_PLAYERS_PER_ROOM * 2;
+const MAX_TOTAL_BOUND_PEERS = MAX_PLAYERS_PER_ROOM + MAX_SPECTATORS_PER_ROOM;
 const DEFAULT_AVATAR_UPDATE_THROTTLE_MS = 250;
 const DEFAULT_PEER_HANDSHAKE_TIMEOUT_MS = 10_000;
 
@@ -259,7 +266,26 @@ export function createHostTransport(
 
   // Host-only secret per-player seat tokens (never serialized into RoomState / SanitizedRoomState)
   const playerReconnectTokens = new Map<string, string>();
+  const boundRoles = new Map<string, Exclude<AppRole, "host">>();
   const lastAvatarUpdateAt = new Map<string, number>();
+
+  function getBoundCounts(): { players: number; spectators: number; total: number } {
+    const activeIds = new Set<string>([
+      ...playerIdToConn.keys(),
+      ...localPlayerToSenderId.keys(),
+      ...relayPlayerToSender.keys(),
+    ]);
+    let players = 0;
+    let spectators = 0;
+    for (const id of activeIds) {
+      if (boundRoles.get(id) === "spectator") {
+        spectators += 1;
+      } else {
+        players += 1;
+      }
+    }
+    return { players, spectators, total: activeIds.size };
+  }
 
   const pendingTimers = new Set<ReturnType<typeof setTimeout>>();
 
@@ -577,7 +603,8 @@ export function createHostTransport(
         for (const [playerId, senderId] of pendingResumeRelaySenders.entries()) {
           if (relayPlayerToSender.has(playerId)) continue;
           const player = getOwnRecordValue(next.room.players, playerId);
-          if (player && !player.isBot && !player.isHost) {
+          const spectator = getOwnRecordValue(next.room.spectators, playerId);
+          if ((player && !player.isBot && !player.isHost) || spectator) {
             senderToPlayerId[senderId] = playerId;
           }
         }
@@ -1031,13 +1058,24 @@ export function createHostTransport(
         const isRejoin = msg.type === "REJOIN";
         const existingLocalSeat = latestRoom?.players[effectivePlayerId];
 
-        const rejectJoin = (reason?: string): void => {
-          sendReply({
+        const rejectJoin = (
+          reason?: string,
+          canSpectate?: boolean,
+          spectatorCount?: number,
+        ): void => {
+          const ackMsg: Extract<HostToClientMessage, { type: "JOIN_ACK" }> = {
             type: "JOIN_ACK",
             playerId: effectivePlayerId,
             accepted: false,
             reason,
-          });
+          };
+          if (canSpectate !== undefined) {
+            ackMsg.canSpectate = canSpectate;
+          }
+          if (spectatorCount !== undefined) {
+            ackMsg.spectatorCount = spectatorCount;
+          }
+          sendReply(ackMsg);
           if (transport.kind === "peer" && !connToPlayerId.has(transport.conn)) {
             scheduleUnauthenticatedClose(transport.conn, kickCloseDelayMs);
           }
@@ -1083,17 +1121,41 @@ export function createHostTransport(
           const reclaimingExistingSeat =
             existingBound !== effectivePlayerId &&
             (playerReconnectTokens.has(effectivePlayerId) ||
-              Boolean(getOwnRecordValue(latestRoom?.players, effectivePlayerId)));
+              Boolean(getOwnRecordValue(latestRoom?.players, effectivePlayerId)) ||
+              Boolean(getOwnRecordValue(latestRoom?.spectators, effectivePlayerId)));
 
           if (hijackingPeer || hijackingLocal || hijackingRelay || reclaimingExistingSeat) {
             rejectJoin("שחקן עם מזהה זה כבר מחובר לחדר");
             return;
           }
 
-          const totalBoundPeers =
-            playerIdToConn.size + localPlayerToSenderId.size + relayPlayerToSender.size;
-          if (existingBound !== effectivePlayerId && totalBoundPeers >= MAX_PLAYERS_PER_ROOM) {
-            rejectJoin(`החדר מלא (מקסימום ${MAX_PLAYERS_PER_ROOM} שחקנים)`);
+          const boundCounts = getBoundCounts();
+          if (existingBound !== effectivePlayerId && boundCounts.total >= MAX_TOTAL_BOUND_PEERS) {
+            rejectJoin(`החדר מלא (מקסימום ${MAX_PLAYERS_PER_ROOM} שחקנים)`, false);
+            return;
+          }
+          if (
+            msg.asSpectator === true &&
+            existingBound !== effectivePlayerId &&
+            boundCounts.spectators >= MAX_SPECTATORS_PER_ROOM
+          ) {
+            rejectJoin("מכסת הצופים בחדר מלאה כרגע", false, boundCounts.spectators);
+            return;
+          }
+          if (
+            msg.asSpectator !== true &&
+            existingBound !== effectivePlayerId &&
+            boundCounts.players >= MAX_PLAYERS_PER_ROOM
+          ) {
+            const canSpectate =
+              (latestRoom?.settings.allowSpectators ?? true) &&
+              boundCounts.spectators < MAX_SPECTATORS_PER_ROOM &&
+              boundCounts.total < MAX_TOTAL_BOUND_PEERS;
+            rejectJoin(
+              `החדר מלא (מקסימום ${MAX_PLAYERS_PER_ROOM} שחקנים)`,
+              canSpectate,
+              boundCounts.spectators,
+            );
             return;
           }
         }
@@ -1102,14 +1164,42 @@ export function createHostTransport(
           msg.avatarEmoji !== undefined || msg.avatarColor !== undefined
             ? { emoji: msg.avatarEmoji, color: msg.avatarColor }
             : undefined;
-        const decision = avatarPayload
-          ? callbacks.onClientJoin(effectivePlayerId, msg.nickname ?? "", isRejoin, avatarPayload)
-          : callbacks.onClientJoin(effectivePlayerId, msg.nickname ?? "", isRejoin);
+        const asSpectator = msg.asSpectator === true;
+        const decision = asSpectator
+          ? callbacks.onClientJoin(
+              effectivePlayerId,
+              msg.nickname ?? "",
+              isRejoin,
+              avatarPayload,
+              true,
+            )
+          : avatarPayload
+            ? callbacks.onClientJoin(effectivePlayerId, msg.nickname ?? "", isRejoin, avatarPayload)
+            : callbacks.onClientJoin(effectivePlayerId, msg.nickname ?? "", isRejoin);
 
         if (!decision.accepted) {
-          rejectJoin(decision.reason);
+          rejectJoin(decision.reason, decision.canSpectate, decision.spectatorCount);
           return;
         }
+
+        const resolvedRole: Exclude<AppRole, "host"> =
+          decision.role ?? (asSpectator ? "spectator" : "player");
+        if (!isRejoin && existingBound !== effectivePlayerId) {
+          const boundCounts = getBoundCounts();
+          if (resolvedRole === "spectator") {
+            if (
+              boundCounts.spectators >= MAX_SPECTATORS_PER_ROOM ||
+              boundCounts.total >= MAX_TOTAL_BOUND_PEERS
+            ) {
+              rejectJoin("מכסת הצופים בחדר מלאה כרגע", false, boundCounts.spectators);
+              return;
+            }
+          } else if (boundCounts.players >= MAX_PLAYERS_PER_ROOM) {
+            rejectJoin(`החדר מלא (מקסימום ${MAX_PLAYERS_PER_ROOM} שחקנים)`);
+            return;
+          }
+        }
+        boundRoles.set(effectivePlayerId, resolvedRole);
 
         // Issue or reuse the host-only secret reconnect token for this authenticated seat
         let reconnectToken = playerReconnectTokens.get(effectivePlayerId);
@@ -1179,6 +1269,7 @@ export function createHostTransport(
           type: "JOIN_ACK",
           playerId: effectivePlayerId,
           accepted: true,
+          role: resolvedRole,
           assignedNickname: decision.assignedNickname,
           reconnectToken,
           room: decision.room,
@@ -1193,6 +1284,7 @@ export function createHostTransport(
       case "UPDATE_AVATAR": {
         const boundId = requireBoundPlayer(msg.playerId, "יש להצטרף לחדר לפני שינוי אווטאר");
         if (!boundId) return;
+        if (boundRoles.get(boundId) === "spectator") return;
         if (latestRoom && latestRoom.phase !== "lobby") {
           sendReply({
             type: "ERROR",
@@ -1214,6 +1306,7 @@ export function createHostTransport(
       case "SUBMIT_GUESS": {
         const boundId = requireBoundPlayer(msg.playerId, "יש להצטרף לחדר לפני שליחת ניחוש");
         if (!boundId) return;
+        if (boundRoles.get(boundId) === "spectator") return;
         callbacks.onClientSubmit(boundId, msg.round, msg.guess);
         return;
       }
@@ -1223,6 +1316,7 @@ export function createHostTransport(
         if (!boundId) return;
 
         playerReconnectTokens.delete(boundId);
+        boundRoles.delete(boundId);
         lastAvatarUpdateAt.delete(boundId);
         if (transport.kind === "peer") {
           connToPlayerId.delete(transport.conn);
@@ -1614,6 +1708,7 @@ export function createHostTransport(
       latestRoom = null;
       latestSanitizer = null;
       playerReconnectTokens.clear();
+      boundRoles.clear();
       lastAvatarUpdateAt.clear();
       clearAllTimers();
       closeAllConnections();
@@ -1718,6 +1813,7 @@ export function createHostTransport(
 
     kickPeer(playerId: string, reason?: string): void {
       playerReconnectTokens.delete(playerId);
+      boundRoles.delete(playerId);
       const peerConn = playerIdToConn.get(playerId);
       if (peerConn) {
         // Unbind immediately so subsequent packets are rejected and close doesn't emit disconnect
@@ -1768,6 +1864,7 @@ export function createHostTransport(
       latestSanitizer = null;
       isResumeMode = false;
       playerReconnectTokens.clear();
+      boundRoles.clear();
       clearAllTimers();
       closeRelayRoom(true);
       closeBroadcastChannel(true);

@@ -11,6 +11,7 @@ import {
   createRoomState,
   disambiguateNickname,
   generateRoomCode,
+  getConnectedSpectatorCount,
   sanitizeRoomForPeer,
 } from "./room";
 
@@ -416,6 +417,146 @@ describe("room", () => {
       expect(
         isValidClientMessage({ type: "JOIN", playerId: "p_alice-1", nickname: "MarkerUser" }),
       ).toBe(true);
+    });
+  });
+
+  describe("spectator mode state, sanitization & validation", () => {
+    it("sanitizes all active guesses away for spectator peers during countdown, input, and finalizing", () => {
+      const room = createRoomState("SPEC1");
+      room.round = 1;
+      room.players = {
+        p1: makePlayer({ id: "p1", nickname: "יעל" }),
+        p2: makePlayer({ id: "p2", nickname: "דני" }),
+      };
+      room.spectators = {
+        spec_1: { id: "spec_1", nickname: "צופה 1", connected: true, joinedAt: 100 },
+      };
+      room.submittedPlayerIds = ["p1", "p2"];
+      room.submissions[1] = {
+        p1: { playerId: "p1", rawName: "אחיתופל", normalizedName: "אחיתופל", submittedAt: 10 },
+        p2: { playerId: "p2", rawName: "עתליה", normalizedName: "עתליה", submittedAt: 12 },
+      };
+
+      for (const phase of ["countdown", "input", "finalizing"] as const) {
+        room.phase = phase;
+        const sanitized = sanitizeRoomForPeer(room, "spec_1");
+        expect(sanitized.submissions[1]).toEqual({});
+        expect(sanitized.submittedPlayerIds).toEqual(["p1", "p2"]);
+        expect(sanitized.spectators?.spec_1?.nickname).toBe("צופה 1");
+      }
+
+      // On reveal, spectators receive the full round submissions
+      room.phase = "reveal";
+      const revealSanitized = sanitizeRoomForPeer(room, "spec_1");
+      expect(Object.keys(revealSanitized.submissions[1] ?? {})).toEqual(["p1", "p2"]);
+    });
+
+    it("excludes spectators from areAllActiveSubmitted and counts only connected spectators", () => {
+      const room = createRoomState("SPEC2");
+      room.round = 1;
+      room.players = {
+        p1: makePlayer({ id: "p1", nickname: "יעל" }),
+      };
+      room.spectators = {
+        spec_1: { id: "spec_1", nickname: "צופה 1", connected: true, joinedAt: 100 },
+        spec_2: { id: "spec_2", nickname: "צופה 2", connected: false, joinedAt: 120 },
+      };
+      room.submissions[1] = {
+        p1: { playerId: "p1", rawName: "דוד", normalizedName: "דוד", submittedAt: 10 },
+      };
+
+      expect(areAllActiveSubmitted(room)).toBe(true);
+      expect(getConnectedSpectatorCount(room)).toBe(1);
+      expect(getConnectedSpectatorCount({ ...room, spectators: undefined })).toBe(0);
+    });
+
+    it("validates spectator fields in RoomState, ClientToHostMessage, and HostToClientMessage", () => {
+      const room = createRoomState("SPEC3");
+      room.spectators = {
+        spec_1: { id: "spec_1", nickname: "צופה 1", connected: true, joinedAt: 100 },
+      };
+      expect(isValidRoomState(room)).toBe(true);
+      expect(
+        isValidRoomState({
+          ...room,
+          settings: { ...room.settings, allowSpectators: "yes" as unknown as boolean },
+        }),
+      ).toBe(false);
+      expect(
+        isValidRoomState({
+          ...room,
+          spectators: {
+            bad: { id: "other", nickname: "x", connected: true, joinedAt: 1 },
+          },
+        }),
+      ).toBe(false);
+
+      expect(
+        isValidClientMessage({
+          type: "JOIN",
+          playerId: "spec_1",
+          nickname: "צופה",
+          asSpectator: true,
+        }),
+      ).toBe(true);
+      expect(
+        isValidClientMessage({
+          type: "JOIN",
+          playerId: "spec_1",
+          nickname: "צופה",
+          asSpectator: "true",
+        }),
+      ).toBe(false);
+      expect(
+        isValidClientMessage({
+          type: "REJOIN",
+          playerId: "spec_1",
+          asSpectator: true,
+        }),
+      ).toBe(true);
+
+      expect(
+        isValidHostMessage({
+          type: "JOIN_ACK",
+          playerId: "spec_1",
+          accepted: true,
+          role: "spectator",
+          spectatorCount: 4,
+        }),
+      ).toBe(true);
+      expect(
+        isValidHostMessage({
+          type: "JOIN_ACK",
+          playerId: "p_25",
+          accepted: false,
+          canSpectate: true,
+          spectatorCount: 2,
+        }),
+      ).toBe(true);
+      expect(
+        isValidHostMessage({
+          type: "JOIN_ACK",
+          playerId: "spec_1",
+          accepted: true,
+          role: "host",
+        }),
+      ).toBe(false);
+      expect(
+        isValidHostMessage({
+          type: "JOIN_ACK",
+          playerId: "p_25",
+          accepted: false,
+          canSpectate: "yes",
+        }),
+      ).toBe(false);
+      expect(
+        isValidHostMessage({
+          type: "JOIN_ACK",
+          playerId: "p_25",
+          accepted: false,
+          spectatorCount: -1,
+        }),
+      ).toBe(false);
     });
   });
 });

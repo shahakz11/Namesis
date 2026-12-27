@@ -27,6 +27,7 @@ export interface SavedPlayerSession {
   playerId: string;
   roomCode: string;
   nickname: string;
+  role?: "player" | "spectator";
   avatarEmoji?: AvatarEmoji;
   avatarColor?: AvatarColor;
   reconnectToken?: string;
@@ -120,6 +121,9 @@ function parseStoredPlayerSession(raw: string, maxAgeMs: number): SavedPlayerSes
     }
 
     const session: SavedPlayerSession = { playerId, roomCode, nickname, savedAt };
+    if (obj["role"] === "player" || obj["role"] === "spectator") {
+      session.role = obj["role"];
+    }
     if (isValidReconnectToken(obj["reconnectToken"])) {
       session.reconnectToken = obj["reconnectToken"];
     }
@@ -155,6 +159,9 @@ export function savePlayerSession(session: SavedPlayerSession): void {
     nickname: nickname.slice(0, 24),
     savedAt: Number.isFinite(session.savedAt) ? session.savedAt : Date.now(),
   };
+  if (session.role === "player" || session.role === "spectator") {
+    record.role = session.role;
+  }
   if (isValidReconnectToken(session.reconnectToken)) {
     record.reconnectToken = session.reconnectToken;
   }

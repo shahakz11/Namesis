@@ -44,6 +44,7 @@ export {
   createRoomState,
   disambiguateNickname,
   generateRoomCode,
+  getConnectedSpectatorCount,
   sanitizeRoomForPeer,
 } from "./room";
 export {

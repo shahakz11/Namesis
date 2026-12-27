@@ -11,6 +11,7 @@ import {
   isValidHostMessage,
   isValidRoomCode,
   MAX_PLAYERS_PER_ROOM,
+  MAX_SPECTATORS_PER_ROOM,
   resolvePlayerAvatar,
 } from "@/types";
 import relayHandler, { resetMemoryStoreForTests } from "../../netlify/functions/room";
@@ -3849,6 +3850,153 @@ describe("network module", () => {
       secondPeer.emit("disconnected");
       expect(host.status).toBe("reconnecting");
       expect(createdPeers[1]!.reconnectCalls).toBe(1);
+
+      host.dispose();
+    });
+  });
+
+  describe("spectator mode transport capacity & write blocking", () => {
+    it("allows up to MAX_SPECTATORS_PER_ROOM spectators alongside MAX_PLAYERS_PER_ROOM players and ignores spectator writes", async () => {
+      const peerNet = new MockPeerNetwork();
+      const onClientSubmit = vi.fn();
+      const onClientUpdateAvatar = vi.fn();
+      const onClientJoin = vi.fn(
+        (
+          _id: string,
+          nick: string,
+          _isRejoin: boolean,
+          _avatar?: unknown,
+          asSpectator?: boolean,
+        ) => ({
+          accepted: true,
+          assignedNickname: nick,
+          role: (asSpectator ? "spectator" : "player") as "player" | "spectator",
+        }),
+      );
+
+      const host = createHostTransport(
+        {
+          onPeerStatusChange: vi.fn(),
+          onClientJoin,
+          onClientSubmit,
+          onClientUpdateAvatar,
+          onClientLeave: vi.fn(),
+          onPeerDisconnected: vi.fn(),
+        },
+        {
+          peerFactory: peerNet.createPeer,
+          broadcastChannelFactory: () => null,
+          relayFetch: null,
+        },
+      );
+
+      host.start("SPC40");
+      await Promise.resolve();
+      const hostPeer = peerNet.getPeer(peerIdForRoom("SPC40"))!;
+      expect(hostPeer).toBeDefined();
+
+      // 1. Bind MAX_PLAYERS_PER_ROOM (24) players
+      for (let i = 1; i <= MAX_PLAYERS_PER_ROOM; i += 1) {
+        const conn = new MockDataConnection(`peer-p-${i}`);
+        hostPeer.emit("connection", conn);
+        conn.simulateOpen();
+        conn.simulateData({ type: "JOIN", playerId: `p_${i}`, nickname: `Player ${i}` });
+        const ack = conn.sent.at(-1) as Extract<HostToClientMessage, { type: "JOIN_ACK" }>;
+        expect(ack.accepted).toBe(true);
+        expect(ack.role).toBe("player");
+      }
+
+      // 2. 25th player JOIN is rejected with canSpectate: true
+      const overflowPlayerConn = new MockDataConnection("peer-p-25");
+      hostPeer.emit("connection", overflowPlayerConn);
+      overflowPlayerConn.simulateOpen();
+      overflowPlayerConn.simulateData({
+        type: "JOIN",
+        playerId: "p_25",
+        nickname: "Overflow",
+      });
+      expect(overflowPlayerConn.sent.at(-1)).toMatchObject({
+        type: "JOIN_ACK",
+        playerId: "p_25",
+        accepted: false,
+        canSpectate: true,
+        spectatorCount: 0,
+      });
+      overflowPlayerConn.close();
+
+      // 3. Bind MAX_SPECTATORS_PER_ROOM (16) spectators (total 40 bound peers)
+      let firstSpecToken = "";
+      let firstSpecConn: MockDataConnection | null = null;
+      for (let s = 1; s <= MAX_SPECTATORS_PER_ROOM; s += 1) {
+        const conn = new MockDataConnection(`peer-s-${s}`);
+        hostPeer.emit("connection", conn);
+        conn.simulateOpen();
+        conn.simulateData({
+          type: "JOIN",
+          playerId: `spec_${s}`,
+          nickname: `Spectator ${s}`,
+          asSpectator: true,
+        });
+        const ack = conn.sent.at(-1) as Extract<HostToClientMessage, { type: "JOIN_ACK" }>;
+        expect(ack.accepted).toBe(true);
+        expect(ack.role).toBe("spectator");
+        if (s === 1) {
+          firstSpecToken = ack.reconnectToken!;
+          firstSpecConn = conn;
+        }
+      }
+
+      // 4. Spectator SUBMIT_GUESS and UPDATE_AVATAR messages are silently ignored
+      firstSpecConn!.simulateData({
+        type: "SUBMIT_GUESS",
+        playerId: "spec_1",
+        round: 1,
+        guess: "דוד",
+      });
+      firstSpecConn!.simulateData({
+        type: "UPDATE_AVATAR",
+        playerId: "spec_1",
+        avatarEmoji: "🚀",
+        avatarColor: "cyan",
+      });
+      expect(onClientSubmit).not.toHaveBeenCalled();
+      expect(onClientUpdateAvatar).not.toHaveBeenCalled();
+
+      // 5. 17th spectator (41st total peer) is rejected with canSpectate: false
+      const overflowSpecConn = new MockDataConnection("peer-s-17");
+      hostPeer.emit("connection", overflowSpecConn);
+      overflowSpecConn.simulateOpen();
+      overflowSpecConn.simulateData({
+        type: "JOIN",
+        playerId: "spec_17",
+        nickname: "Overflow Spec",
+        asSpectator: true,
+      });
+      expect(overflowSpecConn.sent.at(-1)).toMatchObject({
+        type: "JOIN_ACK",
+        playerId: "spec_17",
+        accepted: false,
+        canSpectate: false,
+      });
+      overflowSpecConn.close();
+
+      // 6. Existing spectator can still REJOIN with valid reconnectToken even when full
+      const rejoinSpecConn = new MockDataConnection("peer-s-1-rejoin");
+      hostPeer.emit("connection", rejoinSpecConn);
+      rejoinSpecConn.simulateOpen();
+      rejoinSpecConn.simulateData({
+        type: "REJOIN",
+        playerId: "spec_1",
+        nickname: "Spectator 1",
+        reconnectToken: firstSpecToken,
+        asSpectator: true,
+      });
+      expect(rejoinSpecConn.sent.at(-1)).toMatchObject({
+        type: "JOIN_ACK",
+        playerId: "spec_1",
+        accepted: true,
+        role: "spectator",
+      });
 
       host.dispose();
     });
