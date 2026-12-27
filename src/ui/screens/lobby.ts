@@ -56,7 +56,11 @@ import {
   createPlayerAvatarBadge,
   updateAvatarBadge,
 } from "../components/avatarBadge";
-import { type AvatarPickerView, createAvatarPicker } from "../components/avatarPicker";
+import {
+  type AvatarPickerView,
+  createAvatarPicker,
+  describeAvatar,
+} from "../components/avatarPicker";
 import { createInvitePanel } from "../components/invitePanel";
 import { createKickPlayerButton } from "../components/kickPlayerButton";
 import { createRadioPillGroup, type RadioPillGroupView } from "../components/radioPillGroup";
@@ -1688,7 +1692,9 @@ export function createLobbyScreen(
       },
       on: {
         click: () => {
-          syncSoloAvatar(getRandomAvatar(soloAvatar));
+          const next = getRandomAvatar(soloAvatar);
+          syncSoloAvatar(next);
+          announcePolite(`אווטאר אקראי: ${describeAvatar(next)}`);
         },
       },
     });
