@@ -20,6 +20,22 @@ export {
   selectNextConstraint,
   validateLiveInput,
 } from "./constraints";
+export {
+  createDailyRng,
+  createMulberry32,
+  DAILY_LAUNCH_DATE_KEY,
+  DAILY_ROUNDS_COUNT,
+  DAILY_TIMEZONE,
+  formatDailyCountdown,
+  generateDailyConstraints,
+  getDailyDateKey,
+  getDailyPuzzleNumber,
+  getMsUntilNextDailyReset,
+  getNextDateKey,
+  getPreviousDateKey,
+  hashDailySeed,
+  isValidDailyDateKey,
+} from "./daily";
 export type { CreateNameDatabaseOptions, NameDatabase } from "./database";
 export {
   createNameDatabase,
@@ -51,9 +67,15 @@ export {
   computeMostConsistent,
   computePodium,
   computeRarityPct,
+  type DailyRoundOutcome,
+  type DailyShareSummaryInput,
+  extractDailyRoundOutcomes,
   type FormatShareSummaryOptions,
+  formatDailyRarityGrid,
+  formatDailyShareSummary,
   formatShareSummary,
   getRarityTier,
+  RARITY_TIER_EMOJI,
   rankLeaderboard,
   scoreRound,
   ULTRA_RARE_BONUS_POINTS,

@@ -2,9 +2,11 @@
  * Safe sessionStorage & localStorage persistence with TTL pruning and private-mode guards.
  */
 
+import { type DailyRoundOutcome, getPreviousDateKey, isValidDailyDateKey } from "@/engine";
 import {
   type AvatarColor,
   type AvatarEmoji,
+  getOwnRecordValue,
   isValidAvatarColor,
   isValidAvatarEmoji,
   isValidReconnectToken,
@@ -15,6 +17,7 @@ import {
   sanitizeRoomCode,
 } from "@/types";
 import {
+  DAILY_CHALLENGE_STORAGE_KEY,
   DEFAULT_SESSION_TTL_MS,
   HOST_SESSION_STORAGE_KEY,
   PLAYER_AVATAR_STORAGE_KEY,
@@ -727,5 +730,296 @@ export function recordSoloGameResult(
     stats: nextStats,
     isNewBestScore,
     isNewRarestName,
+  };
+}
+
+/* -------------------------------------------------------------------------- */
+/* Daily Challenge Persistence (isolated from SoloCareerStats v1)             */
+/* -------------------------------------------------------------------------- */
+
+const VALID_DAILY_OUTCOMES: ReadonlySet<string> = new Set<DailyRoundOutcome>([
+  "legendary",
+  "very_rare",
+  "rare",
+  "familiar",
+  "mainstream",
+  "miss",
+]);
+
+const MAX_DAILY_HISTORY_ENTRIES = 90;
+
+export interface DailyChallengeResult {
+  dateKey: string;
+  puzzleNumber: number;
+  score: number;
+  rank: number;
+  rounds: DailyRoundOutcome[];
+  completedAt: number;
+}
+
+export interface DailyChallengeStorage {
+  version: 1;
+  currentStreak: number;
+  bestStreak: number;
+  lastCompletedDateKey: string | null;
+  history: Record<string, DailyChallengeResult>;
+  updatedAt: number;
+}
+
+export interface DailyChallengeRecordInput {
+  dateKey: string;
+  puzzleNumber: number;
+  score: number;
+  rank: number;
+  rounds: readonly DailyRoundOutcome[];
+}
+
+export interface DailyChallengeRecordOutput {
+  state: DailyChallengeStorage;
+  result: DailyChallengeResult;
+  alreadyCompleted: boolean;
+}
+
+function createEmptyDailyChallengeStorage(now: number = Date.now()): DailyChallengeStorage {
+  return {
+    version: 1,
+    currentStreak: 0,
+    bestStreak: 0,
+    lastCompletedDateKey: null,
+    history: {},
+    updatedAt: Number.isFinite(now) && now >= 0 ? Math.floor(now) : Date.now(),
+  };
+}
+
+function sanitizeDailyRoundOutcome(value: unknown): DailyRoundOutcome {
+  if (typeof value === "string" && VALID_DAILY_OUTCOMES.has(value)) {
+    return value as DailyRoundOutcome;
+  }
+  return "miss";
+}
+
+function sanitizeDailyChallengeResult(raw: unknown): DailyChallengeResult | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  const dateKey = obj["dateKey"];
+  const puzzleNumber = obj["puzzleNumber"];
+  const score = obj["score"];
+  const rank = obj["rank"];
+  const roundsRaw = obj["rounds"];
+  const completedAt = obj["completedAt"];
+
+  if (!isValidDailyDateKey(dateKey)) return null;
+  if (!isNonNegativeSafeInt(puzzleNumber) || puzzleNumber < 1) return null;
+  if (!isNonNegativeSafeInt(score)) return null;
+  if (!isNonNegativeSafeInt(rank) || rank < 1) return null;
+  if (!Array.isArray(roundsRaw) || roundsRaw.length === 0 || roundsRaw.length > 10) return null;
+  if (!isNonNegativeSafeInt(completedAt)) return null;
+
+  return {
+    dateKey,
+    puzzleNumber,
+    score,
+    rank,
+    rounds: roundsRaw.map(sanitizeDailyRoundOutcome),
+    completedAt,
+  };
+}
+
+function pruneDailyHistory(
+  history: Record<string, DailyChallengeResult>,
+): Record<string, DailyChallengeResult> {
+  const keys = Object.keys(history).sort();
+  if (keys.length <= MAX_DAILY_HISTORY_ENTRIES) {
+    return history;
+  }
+  const keepKeys = keys.slice(keys.length - MAX_DAILY_HISTORY_ENTRIES);
+  const pruned: Record<string, DailyChallengeResult> = {};
+  for (const key of keepKeys) {
+    const entry = getOwnRecordValue(history, key);
+    if (entry) {
+      pruned[key] = entry;
+    }
+  }
+  return pruned;
+}
+
+function parseDailyChallengeStorage(raw: string): DailyChallengeStorage | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+  const obj = parsed as Record<string, unknown>;
+  if (obj["version"] !== 1) return null;
+
+  const currentStreak = obj["currentStreak"];
+  const bestStreak = obj["bestStreak"];
+  const lastCompletedDateKey = obj["lastCompletedDateKey"];
+  const updatedAt = obj["updatedAt"];
+  const rawHistory = obj["history"];
+
+  if (!isNonNegativeSafeInt(currentStreak)) return null;
+  if (!isNonNegativeSafeInt(bestStreak)) return null;
+  if (lastCompletedDateKey !== null && !isValidDailyDateKey(lastCompletedDateKey)) return null;
+  if (!isNonNegativeSafeInt(updatedAt)) return null;
+  if (!rawHistory || typeof rawHistory !== "object" || Array.isArray(rawHistory)) return null;
+
+  const history: Record<string, DailyChallengeResult> = {};
+  for (const [key, value] of Object.entries(rawHistory as Record<string, unknown>)) {
+    if (!isValidDailyDateKey(key)) continue;
+    const sanitized = sanitizeDailyChallengeResult(value);
+    if (sanitized && sanitized.dateKey === key) {
+      history[key] = sanitized;
+    }
+  }
+
+  return {
+    version: 1,
+    currentStreak,
+    bestStreak: Math.max(bestStreak, currentStreak),
+    lastCompletedDateKey,
+    history: pruneDailyHistory(history),
+    updatedAt,
+  };
+}
+
+/**
+ * Loads the persisted Daily Challenge state from `localStorage`, returning a fresh
+ * empty record when absent or corrupt.
+ */
+export function loadDailyChallengeState(now: number = Date.now()): DailyChallengeStorage {
+  const local = getBrowserStorage("localStorage");
+  if (!local) return createEmptyDailyChallengeStorage(now);
+  try {
+    const raw = local.getItem(DAILY_CHALLENGE_STORAGE_KEY);
+    if (!raw) return createEmptyDailyChallengeStorage(now);
+    return parseDailyChallengeStorage(raw) ?? createEmptyDailyChallengeStorage(now);
+  } catch {
+    return createEmptyDailyChallengeStorage(now);
+  }
+}
+
+/**
+ * Persists the Daily Challenge state into `localStorage`.
+ */
+export function saveDailyChallengeState(state: DailyChallengeStorage): void {
+  const local = getBrowserStorage("localStorage");
+  if (!local) return;
+  try {
+    local.setItem(DAILY_CHALLENGE_STORAGE_KEY, JSON.stringify(state));
+  } catch {
+    // Ignore storage quota / private browsing errors
+  }
+}
+
+/**
+ * Removes persisted Daily Challenge state from `localStorage`.
+ */
+export function clearDailyChallengeState(): void {
+  const local = getBrowserStorage("localStorage");
+  if (!local) return;
+  try {
+    local.removeItem(DAILY_CHALLENGE_STORAGE_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+/**
+ * Returns the persisted completion result for `dateKey`, or `null` if not yet played.
+ */
+export function getDailyResultForDate(
+  state: DailyChallengeStorage,
+  dateKey: string,
+): DailyChallengeResult | null {
+  if (!isValidDailyDateKey(dateKey)) return null;
+  return getOwnRecordValue(state.history, dateKey) ?? null;
+}
+
+/**
+ * Computes the active daily streak as of `todayDateKey`:
+ * - Keeps `currentStreak` if the user completed today OR yesterday (`getPreviousDateKey(todayDateKey)`).
+ * - Resets to `0` if one or more calendar days were missed.
+ */
+export function getEffectiveDailyStreak(
+  state: DailyChallengeStorage,
+  todayDateKey: string,
+): number {
+  if (!state.lastCompletedDateKey || !isValidDailyDateKey(todayDateKey)) {
+    return 0;
+  }
+  if (
+    state.lastCompletedDateKey === todayDateKey ||
+    state.lastCompletedDateKey === getPreviousDateKey(todayDateKey)
+  ) {
+    return state.currentStreak;
+  }
+  return 0;
+}
+
+/**
+ * Records a completed Daily Challenge for `input.dateKey`.
+ * Enforces one-play-per-day locking: if `input.dateKey` is already recorded, returns the
+ * existing result without modifying storage or double-counting the streak.
+ */
+export function recordDailyChallengeResult(
+  input: DailyChallengeRecordInput,
+  now: number = Date.now(),
+): DailyChallengeRecordOutput {
+  const safeNow = Number.isFinite(now) && now >= 0 ? Math.floor(now) : Date.now();
+  const prev = loadDailyChallengeState(safeNow);
+
+  const existing = getDailyResultForDate(prev, input.dateKey);
+  if (existing) {
+    return {
+      state: prev,
+      result: existing,
+      alreadyCompleted: true,
+    };
+  }
+
+  const result: DailyChallengeResult = {
+    dateKey: input.dateKey,
+    puzzleNumber: Math.max(1, Math.floor(input.puzzleNumber)),
+    score:
+      typeof input.score === "number" && Number.isFinite(input.score) && input.score > 0
+        ? Math.floor(input.score)
+        : 0,
+    rank:
+      typeof input.rank === "number" && Number.isFinite(input.rank) && input.rank >= 1
+        ? Math.floor(input.rank)
+        : 1,
+    rounds: input.rounds.map(sanitizeDailyRoundOutcome),
+    completedAt: safeNow,
+  };
+
+  const isConsecutive =
+    prev.lastCompletedDateKey !== null &&
+    prev.lastCompletedDateKey === getPreviousDateKey(input.dateKey);
+  const currentStreak = isConsecutive ? prev.currentStreak + 1 : 1;
+  const bestStreak = Math.max(prev.bestStreak, currentStreak);
+
+  const nextHistory = pruneDailyHistory({
+    ...prev.history,
+    [input.dateKey]: result,
+  });
+
+  const nextState: DailyChallengeStorage = {
+    version: 1,
+    currentStreak,
+    bestStreak,
+    lastCompletedDateKey: input.dateKey,
+    history: nextHistory,
+    updatedAt: safeNow,
+  };
+
+  saveDailyChallengeState(nextState);
+
+  return {
+    state: nextState,
+    result,
+    alreadyCompleted: false,
   };
 }

@@ -802,6 +802,10 @@ export function createLobbyScreen(
   let modePreviewTier: HTMLElement | null = null;
   let modePreviewText: HTMLElement | null = null;
   let allowSpectatorsSwitch: HTMLButtonElement | null = null;
+  const spectatorSwitchBase =
+    "min-h-[44px] px-3.5 rounded-2xl border flex items-center justify-between gap-3 w-full transition";
+  const spectatorKnobBase =
+    "inline-block w-5 h-5 rounded-full bg-white shadow transition-transform duration-200";
   let playerSettingsSummary: HTMLElement | null = null;
 
   const pillClass = (active: boolean): string =>
@@ -920,15 +924,13 @@ export function createLobbyScreen(
     if (!soloMode) {
       const initialAllowSpectators = initialRoom.settings.allowSpectators !== false;
       const specKnob = el("span", {
-        className:
-          "inline-block w-5 h-5 rounded-full bg-white shadow transition-transform duration-200 translate-x-0",
+        className: `${spectatorKnobBase} translate-x-0`,
       });
       allowSpectatorsSwitch = el(
         "button",
         {
           id: "btn-toggle-allow-spectators",
-          className:
-            "min-h-[44px] px-3.5 rounded-2xl border flex items-center justify-between gap-3 w-full transition",
+          className: spectatorSwitchBase,
           attrs: {
             type: "button",
             role: "switch",
@@ -1476,16 +1478,16 @@ export function createLobbyScreen(
       if (allowSpectatorsSwitch) {
         const allowSpectators = room.settings.allowSpectators !== false;
         allowSpectatorsSwitch.setAttribute("aria-checked", String(allowSpectators));
-        allowSpectatorsSwitch.className = allowSpectators
-          ? "min-h-[44px] px-3.5 rounded-2xl border border-cyan-400/50 bg-cyan-500/15 flex items-center justify-between gap-3 w-full transition"
-          : "min-h-[44px] px-3.5 rounded-2xl border border-slate-500/70 bg-slate-900/65 flex items-center justify-between gap-3 w-full transition";
+        allowSpectatorsSwitch.className = `${spectatorSwitchBase} ${
+          allowSpectators
+            ? "border-cyan-400/50 bg-cyan-500/15"
+            : "border-slate-500/70 bg-slate-900/65"
+        }`;
         const track = allowSpectatorsSwitch.querySelector<HTMLElement>("[data-switch-track]");
         const knob = track?.firstElementChild as HTMLElement | null;
         if (track && knob) {
           track.dataset["checked"] = String(allowSpectators);
-          track.className =
-            "namesis-switch-track w-11 h-6 rounded-full inline-flex items-center justify-start transition-colors";
-          knob.className = `inline-block w-5 h-5 rounded-full bg-white shadow transition-transform duration-200 ${allowSpectators ? "rtl:-translate-x-5 ltr:translate-x-5" : "translate-x-0"}`;
+          knob.className = `${spectatorKnobBase} ${allowSpectators ? "rtl:-translate-x-5 ltr:translate-x-5" : "translate-x-0"}`;
         }
       }
 

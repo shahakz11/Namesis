@@ -11,19 +11,31 @@
  */
 
 import {
+  Calendar,
   CircleHelp,
+  Clock,
+  Flame,
   LoaderCircle,
   LogOut,
   QrCode,
   RefreshCw,
+  Share2,
   Sparkles,
   TriangleAlert,
+  Trophy,
   X,
 } from "lucide";
 import { getLoadedNamesDb } from "@/data/namesMeta";
+import {
+  formatDailyCountdown,
+  formatDailyRarityGrid,
+  formatDailyShareSummary,
+  getMsUntilNextDailyReset,
+} from "@/engine";
+import type { DailyChallengeResult } from "@/network";
 import { announceAssertive, announcePolite, mountAnnouncerScope } from "./announcer";
 import { createInvitePanel } from "./components/invitePanel";
-import { type DomChild, el, formatNumber, icon } from "./dom";
+import { copyToClipboard, type DomChild, el, formatNumber, icon, isShareAbortError } from "./dom";
 
 export interface ModalHandle {
   element: HTMLDialogElement;
@@ -926,6 +938,203 @@ export function createHostReconnectingOverlay(
       const isNowOffline = nextState.status === "offline";
       const focusInside = handle.element.contains(document.activeElement);
       applyState(nextState, focusInside && wasOffline !== isNowOffline, true);
+    },
+  };
+}
+
+export interface DailySummaryModalOptions {
+  result: DailyChallengeResult;
+  currentStreak: number;
+  bestStreak: number;
+  shareUrl: string;
+  onNotify: (message: string) => void;
+  onClose?: () => void;
+}
+
+/**
+ * Opens an accessible modal displaying today's completed Daily Challenge result,
+ * spoiler-free 5-tile rarity emoji grid, streak, countdown to next Israel-time midnight,
+ * and a one-tap share/copy button.
+ */
+export function openDailySummaryModal(
+  container: HTMLElement,
+  options: DailySummaryModalOptions,
+): ModalHandle {
+  const { result, currentStreak, bestStreak, shareUrl, onNotify } = options;
+  const gridText = formatDailyRarityGrid(result.rounds);
+  const streakLabel = currentStreak === 1 ? "רצף יום 1" : `רצף ${formatNumber(currentStreak)} ימים`;
+
+  const countdownTextEl = el("bdi", {
+    id: "daily-modal-countdown",
+    className: "font-black text-amber-200 tabular-nums",
+    attrs: { dir: "ltr" },
+    text: formatDailyCountdown(getMsUntilNextDailyReset()),
+  });
+
+  const countdownTimer =
+    typeof window !== "undefined"
+      ? window.setInterval(() => {
+          countdownTextEl.textContent = formatDailyCountdown(getMsUntilNextDailyReset());
+        }, 1_000)
+      : null;
+
+  const stopTimer = (): void => {
+    if (countdownTimer !== null && typeof window !== "undefined") {
+      window.clearInterval(countdownTimer);
+    }
+  };
+
+  const shareBtn = el(
+    "button",
+    {
+      id: "btn-daily-modal-share",
+      className:
+        "w-full min-h-[48px] rounded-2xl bg-emerald-700 hover:bg-emerald-800 border border-emerald-300/40 text-white font-black text-base px-5 inline-flex items-center justify-center gap-2 transition",
+      attrs: { type: "button" },
+      on: {
+        click: async () => {
+          const summary = formatDailyShareSummary({
+            puzzleNumber: result.puzzleNumber,
+            score: result.score,
+            streak: currentStreak,
+            rounds: result.rounds,
+            shareUrl,
+          });
+          if (typeof navigator !== "undefined" && typeof navigator.share === "function") {
+            try {
+              await navigator.share({
+                title: `Namesis #${result.puzzleNumber}`,
+                text: summary,
+              });
+              return;
+            } catch (err) {
+              if (isShareAbortError(err)) return;
+            }
+          }
+          const ok = await copyToClipboard(summary);
+          onNotify(
+            ok ? "תוצאת האתגר היומי הועתקה! אפשר להדביק בוואטסאפ" : "לא ניתן להעתיק אוטומטית",
+          );
+        },
+      },
+    },
+    icon(Share2, "w-5 h-5"),
+    el("span", { text: "שתף תוצאה ללא ספוילרים" }),
+  );
+
+  const body = el(
+    "div",
+    { className: "space-y-4 text-center" },
+    el(
+      "div",
+      { className: "flex items-center justify-center gap-2 flex-wrap" },
+      el(
+        "span",
+        {
+          className:
+            "inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-500/15 border border-emerald-400/40 text-emerald-300 text-xs font-bold",
+        },
+        el("span", { text: "האתגר של היום הושלם ✓" }),
+      ),
+      currentStreak > 0
+        ? el(
+            "span",
+            {
+              className:
+                "inline-flex items-center gap-1 px-3 py-1 rounded-full bg-amber-500/15 border border-amber-400/40 text-amber-300 text-xs font-bold",
+            },
+            icon(Flame, "w-3.5 h-3.5 text-amber-400"),
+            el("span", { text: streakLabel }),
+          )
+        : null,
+    ),
+    el(
+      "div",
+      {
+        className: "rounded-2xl bg-slate-900/75 border border-amber-400/30 p-4 space-y-2.5",
+      },
+      el("div", {
+        className: "text-xs font-bold text-slate-300",
+        text: "טבלת הנדירות שלך (ללא ספוילרים)",
+      }),
+      el("div", {
+        id: "daily-modal-rarity-grid",
+        className: "text-3xl tracking-[0.2em] select-all leading-none py-1",
+        attrs: { dir: "ltr", "aria-label": `טבלת נדירות: ${gridText}` },
+        text: gridText,
+      }),
+      el(
+        "div",
+        { className: "flex items-center justify-center flex-wrap gap-x-3 gap-y-1 pt-1 text-sm" },
+        el(
+          "div",
+          {
+            className:
+              "inline-flex items-center gap-1.5 font-black text-amber-300 whitespace-nowrap",
+          },
+          icon(Trophy, "w-4 h-4 shrink-0"),
+          el("span", { text: `${formatNumber(result.score)} נק׳` }),
+        ),
+        el("span", { className: "text-slate-600", text: "•" }),
+        el("span", {
+          className: "text-xs font-bold text-slate-300 whitespace-nowrap",
+          text: `מקום ${result.rank} מול הבוטים`,
+        }),
+        bestStreak > 1 ? el("span", { className: "text-slate-600", text: "•" }) : null,
+        bestStreak > 1
+          ? el("span", {
+              className: "text-xs font-semibold text-slate-300 whitespace-nowrap",
+              text: `שיא רצף: ${formatNumber(bestStreak)}`,
+            })
+          : null,
+      ),
+    ),
+    el(
+      "div",
+      {
+        className:
+          "inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-xl bg-slate-900/70 border border-slate-700/70 text-xs text-slate-300",
+      },
+      icon(Clock, "w-3.5 h-3.5 text-amber-300 shrink-0"),
+      el("span", { text: "האתגר הבא בעוד " }),
+      countdownTextEl,
+      el("span", { className: "text-slate-400", text: "(שעון ישראל)" }),
+    ),
+  );
+
+  const footer = el("div", { className: "flex flex-col gap-2" }, shareBtn);
+
+  const handle = createAccessibleDialog(container, {
+    id: "daily-summary-modal",
+    titleId: "daily-summary-modal-title",
+    titleContent: [
+      "אתגר יומי ",
+      el("bdi", { attrs: { dir: "ltr" }, text: `#${result.puzzleNumber}` }),
+    ],
+    titleIcon: el(
+      "span",
+      {
+        className:
+          "w-9 h-9 rounded-xl bg-amber-500/15 border border-amber-400/40 text-amber-300 flex items-center justify-center shrink-0",
+      },
+      icon(Calendar, "w-5 h-5"),
+    ),
+    body,
+    footer,
+    closeLabel: "סגירת סיכום האתגר היומי",
+    maxWidthClass: "max-w-md",
+    initialFocus: shareBtn,
+    onClose: () => {
+      stopTimer();
+      options.onClose?.();
+    },
+  });
+
+  return {
+    element: handle.element,
+    close: () => {
+      stopTimer();
+      handle.close();
     },
   };
 }

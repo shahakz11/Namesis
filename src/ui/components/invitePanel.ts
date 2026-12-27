@@ -397,37 +397,33 @@ export function createInvitePanel(options: InvitePanelOptions): InvitePanelHandl
 
   const syncSpectatorsToggleUi = (): void => {
     if (!spectatorsToggleBtn) return;
-    spectatorsToggleBtn.setAttribute("aria-checked", String(currentAllowSpectators));
+    const on = currentAllowSpectators;
+    spectatorsToggleBtn.setAttribute("aria-checked", String(on));
     spectatorsToggleBtn.setAttribute(
       "aria-label",
-      currentAllowSpectators
-        ? "אפשר צופים פעיל — לחצו לכיבוי צפייה בחדר"
-        : "אפשר צופים כבוי — לחצו להפעלת צפייה בחדר",
+      on ? "אפשר צופים פעיל — לחצו לכיבוי צפייה בחדר" : "אפשר צופים כבוי — לחצו להפעלת צפייה בחדר",
     );
-    spectatorsToggleBtn.dataset.allowSpectators = String(currentAllowSpectators);
-    spectatorsToggleBtn.className = currentAllowSpectators
-      ? "w-full min-h-[44px] px-3.5 py-2 rounded-2xl border border-cyan-400/50 bg-cyan-500/15 hover:bg-cyan-500/20 text-cyan-100 flex items-center justify-between gap-3 transition"
-      : "w-full min-h-[44px] px-3.5 py-2 rounded-2xl border border-slate-700/80 bg-slate-900/65 hover:bg-slate-800/80 text-slate-200 flex items-center justify-between gap-3 transition";
+    spectatorsToggleBtn.dataset.allowSpectators = String(on);
+    spectatorsToggleBtn.className = `w-full min-h-[44px] px-3.5 py-2 rounded-2xl border flex items-center justify-between gap-3 transition ${
+      on
+        ? "border-cyan-400/50 bg-cyan-500/15 hover:bg-cyan-500/20 text-cyan-100"
+        : "border-slate-700/80 bg-slate-900/65 hover:bg-slate-800/80 text-slate-200"
+    }`;
 
     const labelWrap = el(
       "span",
       { className: "flex items-center gap-2 text-sm font-bold" },
-      icon(
-        currentAllowSpectators ? Eye : EyeOff,
-        currentAllowSpectators
-          ? "w-4 h-4 text-cyan-300 shrink-0"
-          : "w-4 h-4 text-slate-400 shrink-0",
-      ),
+      icon(on ? Eye : EyeOff, `w-4 h-4 shrink-0 ${on ? "text-cyan-300" : "text-slate-400"}`),
       el("span", { text: "אפשר צופים" }),
     );
     const track = el(
       "span",
       {
-        className: `w-11 h-6 rounded-full p-0.5 inline-flex items-center justify-start transition-colors shrink-0 ${currentAllowSpectators ? "bg-cyan-400" : "bg-slate-700"}`,
+        className: `w-11 h-6 rounded-full p-0.5 inline-flex items-center justify-start transition-colors shrink-0 ${on ? "bg-cyan-400" : "bg-slate-700"}`,
         dataset: { switchTrack: "true" },
       },
       el("span", {
-        className: `inline-block w-5 h-5 rounded-full bg-white shadow transition-transform duration-200 ${currentAllowSpectators ? "rtl:-translate-x-5 ltr:translate-x-5" : "translate-x-0"}`,
+        className: `inline-block w-5 h-5 rounded-full bg-white shadow transition-transform duration-200 ${on ? "rtl:-translate-x-5 ltr:translate-x-5" : "translate-x-0"}`,
       }),
     );
     spectatorsToggleBtn.replaceChildren(labelWrap, track);

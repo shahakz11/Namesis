@@ -430,11 +430,104 @@ function medalForRank(rank: number): string {
   return "🏅";
 }
 
+export type DailyRoundOutcome = RarityTier | "miss";
+
+/**
+ * Spoiler-free 5-tier rarity emoji mapping aligned with `getRarityTier` thresholds
+ * and `RECAP_RARITY_META` colors (`violet`, `amber`, `emerald`, `sky`, `slate`),
+ * plus `⬛` for invalid/duplicate/missed rounds.
+ */
+export const RARITY_TIER_EMOJI: Readonly<Record<DailyRoundOutcome, string>> = Object.freeze({
+  legendary: "🟪",
+  very_rare: "🟨",
+  rare: "🟩",
+  familiar: "🟦",
+  mainstream: "⬜",
+  miss: "⬛",
+});
+
+/**
+ * Formats a sequence of daily round outcomes into a compact spoiler-free emoji strip.
+ */
+export function formatDailyRarityGrid(rounds: readonly DailyRoundOutcome[]): string {
+  return rounds.map((outcome) => RARITY_TIER_EMOJI[outcome] ?? RARITY_TIER_EMOJI.miss).join("");
+}
+
+/**
+ * Extracts a player's round-by-round rarity outcomes (`RarityTier | "miss"`) from `room.roundResults`
+ * using `getRarityTier(count)` for valid rounds.
+ */
+export function extractDailyRoundOutcomes(
+  room: RoomState,
+  playerId: string,
+  totalRounds: number = room.settings.roundsCount,
+): DailyRoundOutcome[] {
+  const outcomes: DailyRoundOutcome[] = [];
+  for (let roundNum = 1; roundNum <= totalRounds; roundNum += 1) {
+    const results = getOwnRecordValue(
+      room.roundResults as Record<string, RoundResult[]>,
+      String(roundNum),
+    );
+    const mine = results?.find((entry) => entry.playerId === playerId);
+    if (mine && mine.status === "valid" && mine.count > 0) {
+      outcomes.push(getRarityTier(mine.count));
+    } else {
+      outcomes.push("miss");
+    }
+  }
+  return outcomes;
+}
+
+export interface DailyShareSummaryInput {
+  puzzleNumber: number;
+  score: number;
+  streak: number;
+  rounds: readonly DailyRoundOutcome[];
+  shareUrl: string;
+}
+
+function formatHebrewStreakLabel(streak: number): string {
+  const safeStreak = Math.max(0, Math.floor(streak));
+  if (safeStreak === 1) return "רצף יום 1";
+  return `רצף ${safeStreak.toLocaleString("he-IL")} ימים`;
+}
+
+/**
+ * Formats a spoiler-free Daily Challenge share card (`Namesis #N`, 5-tile rarity grid,
+ * total score, streak count, and clean base URL) with zero literal player answers.
+ */
+export function formatDailyShareSummary(input: DailyShareSummaryInput): string {
+  const cleanShareUrl = normalizeShareUrl(input.shareUrl);
+  const puzzleNum = Math.max(1, Math.floor(input.puzzleNumber));
+  const formattedScore = Math.max(0, Math.floor(input.score)).toLocaleString("he-IL");
+  const grid = formatDailyRarityGrid(input.rounds);
+
+  const statsParts = [`🏆 ${formattedScore} נק׳`];
+  if (input.streak > 0) {
+    statsParts.push(`🔥 ${formatHebrewStreakLabel(input.streak)}`);
+  }
+
+  return [
+    `Namesis #${puzzleNum} 📅`,
+    grid,
+    statsParts.join(" • "),
+    "",
+    "נסו לנצח את האתגר היומי:",
+    cleanShareUrl,
+  ].join("\n");
+}
+
 export interface FormatShareSummaryOptions {
   soloMode?: boolean;
   soloPlayerId?: string | null;
   soloRarestName?: { name: string; count: number } | null;
   isNewBestScore?: boolean;
+  dailyChallenge?: {
+    puzzleNumber: number;
+    streak: number;
+    rounds?: readonly DailyRoundOutcome[];
+    score?: number;
+  } | null;
 }
 
 const DEFAULT_SHARE_URL = "https://namesis.app";
@@ -463,6 +556,7 @@ function normalizeShareUrl(rawUrl: string): string {
 /**
  * Formats a WhatsApp/Telegram-ready Hebrew post-game summary per docs/GAME_SPEC.md §7.5.
  * Always emits a clean base app URL (stripping `?query` and `#hash`).
+ * When `options.dailyChallenge` is set, outputs a spoiler-free `Namesis #N` rarity emoji grid.
  * When `options.soloMode` is true, formats a solo-challenge recap with the clean base URL.
  */
 export function formatShareSummary(
@@ -471,6 +565,30 @@ export function formatShareSummary(
   options?: FormatShareSummaryOptions,
 ): string {
   const cleanShareUrl = normalizeShareUrl(shareUrl);
+
+  if (options?.dailyChallenge) {
+    const standings = rankLeaderboard(Object.values(room.players));
+    const soloEntry =
+      (options.soloPlayerId
+        ? standings.find((entry) => entry.player.id === options.soloPlayerId)
+        : null) ??
+      standings.find((entry) => !entry.player.isBot) ??
+      standings[0];
+
+    const resolvedPlayerId = options.soloPlayerId ?? soloEntry?.player.id ?? "";
+    const rounds =
+      options.dailyChallenge.rounds ??
+      (resolvedPlayerId ? extractDailyRoundOutcomes(room, resolvedPlayerId) : []);
+    const score = options.dailyChallenge.score ?? soloEntry?.player.score ?? 0;
+
+    return formatDailyShareSummary({
+      puzzleNumber: options.dailyChallenge.puzzleNumber,
+      score,
+      streak: options.dailyChallenge.streak,
+      rounds,
+      shareUrl: cleanShareUrl,
+    });
+  }
 
   if (options?.soloMode) {
     const standings = rankLeaderboard(Object.values(room.players));
