@@ -12502,6 +12502,187 @@ describe("Solo Input Screen: Simplified Progress Card & Personal Time Controls",
     expect(root.querySelector("#btn-next-round")).not.toBeNull();
     expect(root.textContent).not.toContain("לא הוגש שם");
 
+    // Solo Results leaderboard must not render bot kick buttons
+    expect(root.querySelectorAll("[data-kick-player-id]").length).toBe(0);
+
+    dispose();
+  });
+
+  it("hides [data-kick-player-id] in createResultsScreen when soloMode is true and keeps kick buttons for Party hosts", () => {
+    const room = createRoomState("SRES1", { hostPlays: true, roundsCount: 5 });
+    room.phase = "results";
+    room.round = 1;
+    room.players["host_SRES1"] = makePlayer({
+      id: "host_SRES1",
+      nickname: "שחקן",
+      isHost: true,
+      score: 25,
+    });
+    room.players["bot_1"] = makePlayer({
+      id: "bot_1",
+      nickname: "תומר (בוט)",
+      isBot: true,
+      score: 120,
+    });
+    room.players["bot_2"] = makePlayer({
+      id: "bot_2",
+      nickname: "יעל (בוט)",
+      isBot: true,
+      score: 70,
+    });
+    room.roundResults[1] = [
+      {
+        playerId: "bot_1",
+        nickname: "תומר (בוט)",
+        submittedName: "זוהר",
+        canonicalName: "זוהר",
+        status: "valid",
+        count: 10,
+        rank: 1,
+        basePoints: 100,
+        rarityBonus: 20,
+        points: 120,
+        rarityTier: "legendary",
+        rarityPct: 99,
+        source: "local_db",
+      },
+      {
+        playerId: "bot_2",
+        nickname: "יעל (בוט)",
+        submittedName: "נועם",
+        canonicalName: "נועם",
+        status: "valid",
+        count: 100,
+        rank: 2,
+        basePoints: 70,
+        rarityBonus: 0,
+        points: 70,
+        rarityTier: "rare",
+        rarityPct: 80,
+        source: "local_db",
+      },
+      {
+        playerId: "host_SRES1",
+        nickname: "שחקן",
+        submittedName: "דוד",
+        canonicalName: "דוד",
+        status: "valid",
+        count: 5000,
+        rank: 3,
+        basePoints: 25,
+        rarityBonus: 0,
+        points: 25,
+        rarityTier: "mainstream",
+        rarityPct: 20,
+        source: "local_db",
+      },
+    ];
+
+    const onKickSolo = vi.fn();
+    const soloView = createResultsScreen(
+      room,
+      "host",
+      "host_SRES1",
+      new Map(),
+      {
+        onNextRound: vi.fn(),
+        onPlayCue: vi.fn(),
+        onKickPlayer: onKickSolo,
+      },
+      { soloMode: true },
+    );
+    root.replaceChildren(soloView.element);
+
+    expect(root.querySelectorAll("[data-kick-player-id]").length).toBe(0);
+    expect(root.textContent).toContain("תומר (בוט)");
+    expect(root.textContent).toContain("יעל (בוט)");
+    soloView.dispose();
+
+    const onKickParty = vi.fn();
+    const partyView = createResultsScreen(room, "host", "host_SRES1", new Map(), {
+      onNextRound: vi.fn(),
+      onPlayCue: vi.fn(),
+      onKickPlayer: onKickParty,
+    });
+    root.replaceChildren(partyView.element);
+
+    const partyKickButtons = root.querySelectorAll<HTMLButtonElement>("[data-kick-player-id]");
+    expect(partyKickButtons.length).toBe(2);
+    partyKickButtons[0]!.click();
+    expect(onKickParty).toHaveBeenCalledTimes(1);
+    partyView.dispose();
+  });
+
+  it("omits #btn-edit-guess and mid-round chip kick buttons in Solo createInputScreen and moves focus to locked heading", () => {
+    const onSubmitGuess = vi.fn();
+    const room = createRoomState("SEDIT", { hostPlays: true, roundDurationSec: 30 });
+    room.phase = "input";
+    room.round = 1;
+    room.roundRemainingMs = 25_000;
+    room.roundTotalDurationMs = 30_000;
+    room.players["host_SEDIT"] = makePlayer({
+      id: "host_SEDIT",
+      nickname: "שחקן",
+      isHost: true,
+    });
+    room.players["bot_1"] = makePlayer({
+      id: "bot_1",
+      nickname: "תומר (בוט)",
+      isBot: true,
+    });
+
+    const inputView = createInputScreen(
+      room,
+      "host",
+      "host_SEDIT",
+      {
+        onSubmitGuess,
+        onFinishRoundEarly: vi.fn(),
+        onKickPlayer: vi.fn(),
+      },
+      { soloMode: true },
+    );
+    root.replaceChildren(inputView.element);
+
+    // Mid-round bot chips in Solo mode must not expose kick buttons
+    expect(root.querySelectorAll("#submission-status-chips [data-kick-player-id]").length).toBe(0);
+
+    // Submitting a guess in Solo mode still succeeds and renders locked card without #btn-edit-guess
+    const input = root.querySelector<HTMLInputElement>("#inp-guess")!;
+    expect(input.disabled).toBe(false);
+    input.focus();
+    input.value = "עתליה";
+    input.closest("form")!.dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
+
+    expect(onSubmitGuess).toHaveBeenCalledTimes(1);
+    expect(onSubmitGuess).toHaveBeenLastCalledWith("עתליה");
+    expect(root.querySelector("#btn-edit-guess")).toBeNull();
+    expect(root.querySelector("#guess-card-slot button")).toBeNull();
+
+    const lockedHeading = root.querySelector<HTMLElement>('#guess-card-slot h2[tabindex="-1"]');
+    expect(lockedHeading).not.toBeNull();
+    expect(document.activeElement).toBe(lockedHeading);
+
+    inputView.dispose();
+  });
+
+  it("allows removing bots in Solo Lobby before match start while hiding kick controls during Solo input and results", () => {
+    const dispose = mountNamesisApp(root);
+
+    root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")!.click();
+
+    const lobbyKickButtonsBefore = root.querySelectorAll<HTMLButtonElement>(
+      '#player-list button[data-kick-btn="true"]',
+    );
+    expect(lobbyKickButtonsBefore.length).toBeGreaterThan(0);
+
+    lobbyKickButtonsBefore[0]!.click();
+
+    const lobbyKickButtonsAfter = root.querySelectorAll<HTMLButtonElement>(
+      '#player-list button[data-kick-btn="true"]',
+    );
+    expect(lobbyKickButtonsAfter.length).toBe(lobbyKickButtonsBefore.length - 1);
+
     dispose();
   });
 
