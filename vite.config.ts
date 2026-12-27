@@ -158,31 +158,35 @@ export default defineConfig({
     outDir: "dist",
     assetsDir: "assets",
     sourcemap: false,
-    rollupOptions: {
+    rolldownOptions: {
       output: {
-        manualChunks(id) {
-          if (id.includes("src/data/namesDbData") || id.endsWith("/src/data/namesDb.ts")) {
-            return "names-db";
-          }
-          if (id.includes("node_modules/peerjs")) {
-            return "peerjs";
-          }
-          if (id.includes("node_modules/qrcode")) {
-            return "qrcode";
-          }
-          if (id.includes("node_modules/canvas-confetti")) {
-            return "canvas-confetti";
-          }
-          if (id.includes("commonjsHelpers")) {
-            return "cjs-helpers";
-          }
-          if (id.includes("src/ui/components/avatarPicker")) {
-            return "avatar-picker";
-          }
-          if (id.includes("src/ui/components/nameInsightsCard")) {
-            return "name-insights-card";
-          }
-          return undefined;
+        codeSplitting: {
+          groups: [
+            {
+              name: "names-db",
+              test: /src[\\/]data[\\/](?:namesDbData|namesDb\.ts$)/,
+            },
+            {
+              name: "peerjs",
+              test: /node_modules[\\/]peerjs[\\/]/,
+            },
+            {
+              name: "qrcode",
+              test: /node_modules[\\/]qrcode[\\/]/,
+            },
+            {
+              name: "canvas-confetti",
+              test: /node_modules[\\/]canvas-confetti[\\/]/,
+            },
+            {
+              name: "avatar-picker",
+              test: /src[\\/]ui[\\/]components[\\/]avatarPicker/,
+            },
+            {
+              name: "name-insights-card",
+              test: /src[\\/]ui[\\/]components[\\/]nameInsightsCard/,
+            },
+          ],
         },
       },
     },
