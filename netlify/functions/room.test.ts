@@ -2349,4 +2349,398 @@ describe("netlify/functions/room Blobs query consolidation regressions", () => {
       [...tracker.backing.keys()].filter((k) => k.startsWith("room:SND01:outbox:sender_1:")),
     ).toHaveLength(MAX_OUTBOX_PER_SENDER);
   });
+
+  it("revokes rejected JOIN_ACK and UNAUTHORIZED senders on client_poll delivery while preserving payload delivery and allowing legitimate JOIN/REJOIN", async () => {
+    const openRes = await post(
+      { action: "host_open", code: "REJ01", hostToken: "host-rej01" },
+      "192.0.2.10",
+    );
+    expect(openRes.status).toBe(200);
+
+    const registered: Array<{ senderId: string; clientToken: string; ip: string; ackId: string }> =
+      [];
+    for (let i = 1; i <= MAX_SENDERS_PER_ROOM; i += 1) {
+      const senderId = `rejected_${i}`;
+      const ip = `198.51.100.${i}`;
+      const joinRes = await post(
+        {
+          action: "client_send",
+          code: "REJ01",
+          senderId,
+          payload: { type: "JOIN", playerId: `p_rej_${i}`, nickname: `Rejected ${i}` },
+        },
+        ip,
+      );
+      expect(joinRes.status).toBe(200);
+      const clientToken = joinRes.data["clientToken"] as string;
+      const hostReject = await post(
+        {
+          action: "host_send",
+          code: "REJ01",
+          hostToken: "host-rej01",
+          targetSenderId: senderId,
+          payload: {
+            type: "JOIN_ACK",
+            playerId: `p_rej_${i}`,
+            accepted: false,
+            reason: "locked",
+          },
+        },
+        "192.0.2.10",
+      );
+      expect(hostReject.status).toBe(200);
+      registered.push({ senderId, clientToken, ip, ackId: hostReject.data["id"] as string });
+    }
+
+    // First half polls normally: receives JOIN_ACK { accepted: false, reason: "locked" } and slot is revoked
+    for (const entry of registered.slice(0, 20)) {
+      const pollRes = await post(
+        {
+          action: "client_poll",
+          code: "REJ01",
+          senderId: entry.senderId,
+          clientToken: entry.clientToken,
+          afterSeq: 0,
+        },
+        entry.ip,
+      );
+      expect(pollRes.status).toBe(200);
+      const messages = pollRes.data["messages"] as Array<{ payload: Record<string, unknown> }>;
+      expect(messages).toHaveLength(1);
+      expect(messages[0]?.payload).toMatchObject({
+        type: "JOIN_ACK",
+        accepted: false,
+        reason: "locked",
+      });
+
+      const followUpPoll = await post(
+        {
+          action: "client_poll",
+          code: "REJ01",
+          senderId: entry.senderId,
+          clientToken: entry.clientToken,
+          afterSeq: 0,
+        },
+        entry.ip,
+      );
+      expect(followUpPoll.status).toBe(403);
+    }
+
+    // Second half attempts to ack/clear outbox on client_poll: slot is still revoked via rejectedAt metadata
+    for (const entry of registered.slice(20)) {
+      const pollWithAck = await post(
+        {
+          action: "client_poll",
+          code: "REJ01",
+          senderId: entry.senderId,
+          clientToken: entry.clientToken,
+          ackIds: [entry.ackId],
+        },
+        entry.ip,
+      );
+      expect(pollWithAck.status).toBe(200);
+
+      const followUpPoll = await post(
+        {
+          action: "client_poll",
+          code: "REJ01",
+          senderId: entry.senderId,
+          clientToken: entry.clientToken,
+          afterSeq: 0,
+        },
+        entry.ip,
+      );
+      expect(followUpPoll.status).toBe(403);
+    }
+
+    expect(listMemoryStoreKeysForTests("room:REJ01:client:")).toEqual([]);
+
+    // Legitimate REJOIN and JOIN succeed with 200
+    const legitRejoin = await post(
+      {
+        action: "client_send",
+        code: "REJ01",
+        senderId: "legit_sender",
+        payload: {
+          type: "REJOIN",
+          playerId: "legit_returning",
+          nickname: "Returning",
+          reconnectToken: "a".repeat(32),
+        },
+      },
+      "198.51.100.98",
+    );
+    expect(legitRejoin.status).toBe(200);
+
+    const legitJoin = await post(
+      {
+        action: "client_send",
+        code: "REJ01",
+        senderId: "legit_newcomer",
+        payload: { type: "JOIN", playerId: "p_legit_new", nickname: "Newcomer" },
+      },
+      "198.51.100.99",
+    );
+    expect(legitJoin.status).toBe(200);
+
+    // ERROR: UNAUTHORIZED without accepted JOIN_ACK is delivered and revokes the slot
+    const unauthJoin = await post(
+      {
+        action: "client_send",
+        code: "REJ01",
+        senderId: "unauth_sender",
+        payload: { type: "JOIN", playerId: "p_unauth", nickname: "Unauth" },
+      },
+      "198.51.100.101",
+    );
+    expect(unauthJoin.status).toBe(200);
+    const unauthToken = unauthJoin.data["clientToken"] as string;
+    await post(
+      {
+        action: "host_send",
+        code: "REJ01",
+        hostToken: "host-rej01",
+        targetSenderId: "unauth_sender",
+        payload: { type: "ERROR", code: "UNAUTHORIZED", message: "Not bound" },
+      },
+      "192.0.2.10",
+    );
+    const unauthPoll = await post(
+      {
+        action: "client_poll",
+        code: "REJ01",
+        senderId: "unauth_sender",
+        clientToken: unauthToken,
+        afterSeq: 0,
+      },
+      "198.51.100.101",
+    );
+    expect(unauthPoll.status).toBe(200);
+    expect(
+      (unauthPoll.data["messages"] as Array<{ payload: Record<string, unknown> }>)[0]?.payload,
+    ).toMatchObject({ type: "ERROR", code: "UNAUTHORIZED" });
+    const unauthFollowUp = await post(
+      {
+        action: "client_poll",
+        code: "REJ01",
+        senderId: "unauth_sender",
+        clientToken: unauthToken,
+        afterSeq: 0,
+      },
+      "198.51.100.101",
+    );
+    expect(unauthFollowUp.status).toBe(403);
+  });
+
+  it("reclaims rejected JOIN_ACK { accepted: false } slots at capacity even before rejected senders poll", async () => {
+    await post({ action: "host_open", code: "REJ02", hostToken: "host-rej02" }, "192.0.2.11");
+
+    for (let i = 1; i <= MAX_SENDERS_PER_ROOM; i += 1) {
+      const senderId = `rej_unpolled_${i}`;
+      const ip = `198.51.100.${i}`;
+      const joinRes = await post(
+        {
+          action: "client_send",
+          code: "REJ02",
+          senderId,
+          payload: { type: "JOIN", playerId: `p_${i}`, nickname: `Player ${i}` },
+        },
+        ip,
+      );
+      expect(joinRes.status).toBe(200);
+      const token = joinRes.data["clientToken"] as string;
+      // Poll once BEFORE host rejects so presence has fresh lastPolledAt
+      const preRejectPoll = await post(
+        { action: "client_poll", code: "REJ02", senderId, clientToken: token, afterSeq: 0 },
+        ip,
+      );
+      expect(preRejectPoll.status).toBe(200);
+
+      const hostReject = await post(
+        {
+          action: "host_send",
+          code: "REJ02",
+          hostToken: "host-rej02",
+          targetSenderId: senderId,
+          payload: { type: "JOIN_ACK", playerId: `p_${i}`, accepted: false, reason: "full" },
+        },
+        "192.0.2.11",
+      );
+      expect(hostReject.status).toBe(200);
+    }
+
+    const legitRejoin = await post(
+      {
+        action: "client_send",
+        code: "REJ02",
+        senderId: "legit_rejoin",
+        payload: {
+          type: "REJOIN",
+          playerId: "p_returning",
+          nickname: "Returning",
+          reconnectToken: "b".repeat(32),
+        },
+      },
+      "198.51.100.200",
+    );
+    expect(legitRejoin.status).toBe(200);
+    expect(listMemoryStoreKeysForTests("room:REJ02:client:")).toContain(
+      "room:REJ02:client:legit_rejoin",
+    );
+  });
+
+  it("reclaims unbound polling senders past join grace period when broadcastState exists while protecting bound players and fresh joiners", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2026-01-01T00:00:00.000Z"));
+      await post({ action: "host_open", code: "UNBD1", hostToken: "host-unbd1" }, "192.0.2.12");
+
+      const tokens: Record<string, string> = {};
+      for (let i = 1; i <= MAX_SENDERS_PER_ROOM; i += 1) {
+        const senderId = `u_${i}`;
+        const joinRes = await post(
+          {
+            action: "client_send",
+            code: "UNBD1",
+            senderId,
+            payload: { type: "JOIN", playerId: `p_${i}`, nickname: `Player ${i}` },
+          },
+          `198.51.100.${i}`,
+        );
+        expect(joinRes.status).toBe(200);
+        tokens[senderId] = joinRes.data["clientToken"] as string;
+        const pollRes = await post(
+          {
+            action: "client_poll",
+            code: "UNBD1",
+            senderId,
+            clientToken: tokens[senderId],
+            afterSeq: 0,
+          },
+          `198.51.100.${i}`,
+        );
+        expect(pollRes.status).toBe(200);
+      }
+
+      // Host broadcasts state with only u_1 bound to an accepted player
+      const bcRes = await post(
+        {
+          action: "host_broadcast",
+          code: "UNBD1",
+          hostToken: "host-unbd1",
+          serverNow: Date.now(),
+          baseRoom: { version: 1, phase: "lobby", round: 1, submissions: {} },
+          playerCurrentSubmissions: {},
+          senderToPlayerId: { u_1: "p_1" },
+        },
+        "192.0.2.12",
+      );
+      expect(bcRes.status).toBe(200);
+
+      // Within UNPOLLED_SENDER_GRACE_MS, fresh unbound senders are not yet reclaimed
+      vi.advanceTimersByTime(5_000);
+      const tooEarly = await post(
+        {
+          action: "client_send",
+          code: "UNBD1",
+          senderId: "too_early",
+          payload: { type: "JOIN", playerId: "p_early", nickname: "Early" },
+        },
+        "198.51.100.220",
+      );
+      expect(tooEarly.status).toBe(429);
+      expect(tooEarly.data).toEqual({ ok: false, error: "ROOM_FULL" });
+
+      // Advance past UNPOLLED_SENDER_GRACE_MS while all senders keep polling actively
+      vi.advanceTimersByTime(UNPOLLED_SENDER_GRACE_MS);
+      for (let i = 1; i <= MAX_SENDERS_PER_ROOM; i += 1) {
+        const senderId = `u_${i}`;
+        const keepAlive = await post(
+          {
+            action: "client_poll",
+            code: "UNBD1",
+            senderId,
+            clientToken: tokens[senderId],
+            afterSeq: 0,
+          },
+          `198.51.100.${i}`,
+        );
+        expect(keepAlive.status).toBe(200);
+      }
+
+      // Now unbound polling senders are reclaimed at capacity, while bound player u_1 stays protected
+      const legitJoin = await post(
+        {
+          action: "client_send",
+          code: "UNBD1",
+          senderId: "legit_after_grace",
+          payload: { type: "JOIN", playerId: "p_legit", nickname: "Legit" },
+        },
+        "198.51.100.221",
+      );
+      expect(legitJoin.status).toBe(200);
+      const clientKeys = listMemoryStoreKeysForTests("room:UNBD1:client:");
+      expect(clientKeys).toContain("room:UNBD1:client:u_1");
+      expect(clientKeys).toContain("room:UNBD1:client:legit_after_grace");
+      expect(clientKeys.length).toBeLessThanOrEqual(MAX_SENDERS_PER_ROOM);
+
+      const boundPoll = await post(
+        {
+          action: "client_poll",
+          code: "UNBD1",
+          senderId: "u_1",
+          clientToken: tokens["u_1"],
+          afterSeq: 0,
+        },
+        "198.51.100.1",
+      );
+      expect(boundPoll.status).toBe(200);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("enforces MAX_SENDERS_PER_ROOM atomically under concurrent Promise.all JOIN requests", async () => {
+    await post({ action: "host_open", code: "RACE1", hostToken: "host-race1" }, "192.0.2.13");
+
+    // Fill 39 of 40 slots
+    for (let i = 1; i <= MAX_SENDERS_PER_ROOM - 1; i += 1) {
+      const res = await post(
+        {
+          action: "client_send",
+          code: "RACE1",
+          senderId: `sender_${String(i).padStart(2, "0")}`,
+          payload: { type: "JOIN", playerId: `p_${i}`, nickname: `Player ${i}` },
+        },
+        `198.51.100.${i}`,
+      );
+      expect(res.status).toBe(200);
+    }
+
+    // Fire 5 concurrent JOINs (lexicographically before existing senders) for the single remaining slot
+    const racingResults = await Promise.all(
+      Array.from({ length: 5 }, (_, idx) =>
+        post(
+          {
+            action: "client_send",
+            code: "RACE1",
+            senderId: `aaa_race_${idx + 1}`,
+            payload: { type: "JOIN", playerId: `p_race_${idx + 1}`, nickname: `Race ${idx + 1}` },
+          },
+          `203.0.113.${idx + 1}`,
+        ),
+      ),
+    );
+
+    const succeeded = racingResults.filter((r) => r.status === 200);
+    const roomFull = racingResults.filter(
+      (r) => r.status === 429 && r.data["error"] === "ROOM_FULL",
+    );
+    expect(succeeded).toHaveLength(1);
+    expect(roomFull).toHaveLength(4);
+
+    const registeredKeys = listMemoryStoreKeysForTests("room:RACE1:client:");
+    expect(registeredKeys.length).toBeLessThanOrEqual(MAX_SENDERS_PER_ROOM);
+    expect(registeredKeys).toHaveLength(MAX_SENDERS_PER_ROOM);
+  });
 });
