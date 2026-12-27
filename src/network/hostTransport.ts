@@ -92,6 +92,7 @@ export interface HostTransportCallbacks {
     avatarEmoji: AvatarEmoji,
     avatarColor: AvatarColor,
   ) => void;
+  onClientUpdateNickname?: (playerId: string, nickname: string) => void;
   onClientSubmit: (playerId: string, round: number, guess: string) => void;
   onClientLeave: (playerId: string) => void;
   onPeerDisconnected: (playerId: string) => void;
@@ -130,12 +131,14 @@ export interface HostTransportOptions extends BaseTransportOptions {
   hostReconnectBaseDelayMs?: number;
   kickCloseDelayMs?: number;
   avatarUpdateThrottleMs?: number;
+  nicknameUpdateThrottleMs?: number;
   peerHandshakeTimeoutMs?: number;
 }
 
 const MAX_CONCURRENT_PEER_CONNECTIONS = MAX_PLAYERS_PER_ROOM * 2;
 const MAX_TOTAL_BOUND_PEERS = MAX_PLAYERS_PER_ROOM + MAX_SPECTATORS_PER_ROOM;
 const DEFAULT_AVATAR_UPDATE_THROTTLE_MS = 250;
+const DEFAULT_NICKNAME_UPDATE_THROTTLE_MS = 250;
 const DEFAULT_PEER_HANDSHAKE_TIMEOUT_MS = 10_000;
 const DEFAULT_RELAY_MAX_CONCURRENT_SENDS = 6;
 
@@ -215,6 +218,8 @@ export function createHostTransport(
   const kickCloseDelayMs = options.kickCloseDelayMs ?? DEFAULT_KICK_CLOSE_DELAY_MS;
   const avatarUpdateThrottleMs =
     options.avatarUpdateThrottleMs ?? DEFAULT_AVATAR_UPDATE_THROTTLE_MS;
+  const nicknameUpdateThrottleMs =
+    options.nicknameUpdateThrottleMs ?? DEFAULT_NICKNAME_UPDATE_THROTTLE_MS;
   const peerHandshakeTimeoutMs =
     options.peerHandshakeTimeoutMs ?? DEFAULT_PEER_HANDSHAKE_TIMEOUT_MS;
 
@@ -269,6 +274,7 @@ export function createHostTransport(
   const playerReconnectTokens = new Map<string, string>();
   const boundRoles = new Map<string, Exclude<AppRole, "host">>();
   const lastAvatarUpdateAt = new Map<string, number>();
+  const lastNicknameUpdateAt = new Map<string, number>();
 
   function getBoundCounts(): { players: number; spectators: number; total: number } {
     const activeIds = new Set<string>([
@@ -1342,6 +1348,28 @@ export function createHostTransport(
         return;
       }
 
+      case "UPDATE_NICKNAME": {
+        const boundId = requireBoundPlayer(msg.playerId, "יש להצטרף לחדר לפני שינוי כינוי");
+        if (!boundId) return;
+        if (boundRoles.get(boundId) === "spectator") return;
+        if (latestRoom && latestRoom.phase !== "lobby") {
+          sendReply({
+            type: "ERROR",
+            code: "INVALID_PHASE",
+            message: "ניתן לשנות כינוי רק בלובי",
+          });
+          return;
+        }
+        const now = Date.now();
+        const lastAt = lastNicknameUpdateAt.get(boundId) ?? 0;
+        if (nicknameUpdateThrottleMs > 0 && now - lastAt < nicknameUpdateThrottleMs) {
+          return;
+        }
+        lastNicknameUpdateAt.set(boundId, now);
+        callbacks.onClientUpdateNickname?.(boundId, msg.nickname);
+        return;
+      }
+
       case "SUBMIT_GUESS": {
         const boundId = requireBoundPlayer(msg.playerId, "יש להצטרף לחדר לפני שליחת ניחוש");
         if (!boundId) return;
@@ -1357,6 +1385,7 @@ export function createHostTransport(
         playerReconnectTokens.delete(boundId);
         boundRoles.delete(boundId);
         lastAvatarUpdateAt.delete(boundId);
+        lastNicknameUpdateAt.delete(boundId);
         if (transport.kind === "peer") {
           connToPlayerId.delete(transport.conn);
           if (playerIdToConn.get(boundId) === transport.conn) {
@@ -1753,6 +1782,7 @@ export function createHostTransport(
       playerReconnectTokens.clear();
       boundRoles.clear();
       lastAvatarUpdateAt.clear();
+      lastNicknameUpdateAt.clear();
       clearAllTimers();
       closeAllConnections();
       destroyActivePeer();
