@@ -9,9 +9,12 @@ import {
   isValidAvatarEmoji,
   isValidClientMessage,
   isValidHostMessage,
+  isValidReactionEmoji,
   isValidRoomCode,
   MAX_PLAYERS_PER_ROOM,
   MAX_SPECTATORS_PER_ROOM,
+  REACTION_EMOJIS,
+  type ReactionBurst,
   resolvePlayerAvatar,
 } from "@/types";
 import relayHandler, { resetMemoryStoreForTests } from "../../netlify/functions/room";
@@ -2624,7 +2627,7 @@ describe("network module", () => {
         let lastSeq = 0;
         const payloads: Array<{
           payload: Record<string, unknown>;
-          expectKind: "RELAY_EDGE_REJECT" | "JOIN_ACK" | "UNAUTHORIZED" | "SLOT_RECLAIMED";
+          expectKind: "RELAY_EDGE_REJECT" | "JOIN_ACK" | "SLOT_RECLAIMED";
         }> = [
           {
             payload: { type: "JOIN", playerId: tc.targetId, nickname: "Hijack" },
@@ -2637,7 +2640,7 @@ describe("network module", () => {
           {
             payload: { type: "SUBMIT_GUESS", playerId: tc.targetId, round: 1, guess: "דוד" },
             expectKind:
-              tc.expectType === "RELAY_EDGE_REJECT" ? "RELAY_EDGE_REJECT" : "UNAUTHORIZED",
+              tc.expectType === "RELAY_EDGE_REJECT" ? "RELAY_EDGE_REJECT" : "SLOT_RECLAIMED",
           },
           {
             payload: { type: "LEAVE", playerId: tc.targetId },
@@ -2671,8 +2674,24 @@ describe("network module", () => {
             expect(JSON.stringify(polled)).not.toContain(secretHostGuess);
             continue;
           }
-          if (!clientToken) {
-            clientToken = sent["clientToken"] as string;
+          if (step.expectKind === "SLOT_RECLAIMED") {
+            // Prior rejected JOIN_ACK revoked the sender slot on delivery
+            expect(sent).toMatchObject({ ok: false, error: "FORBIDDEN" });
+            expect(JSON.stringify(sent)).not.toContain(secretHostGuess);
+
+            const polled = await postRelay({
+              action: "client_poll",
+              code: roomCode,
+              senderId: tc.senderId,
+              clientToken,
+              afterSeq: lastSeq,
+            });
+            expect(polled).toMatchObject({ ok: false, error: "FORBIDDEN" });
+            expect(JSON.stringify(polled)).not.toContain(secretHostGuess);
+            continue;
+          }
+          if (typeof sent["clientToken"] === "string") {
+            clientToken = sent["clientToken"];
           }
 
           await vi.advanceTimersByTimeAsync(150);
@@ -2687,24 +2706,15 @@ describe("network module", () => {
             clientToken,
             afterSeq: lastSeq,
           });
-          if (step.expectKind === "SLOT_RECLAIMED") {
-            expect(polled).toMatchObject({ ok: false, error: "FORBIDDEN" });
-            expect(JSON.stringify(polled)).not.toContain(secretHostGuess);
-            continue;
-          }
           const msgs =
             (polled["messages"] as Array<{ seq: number; payload: HostToClientMessage }>) ?? [];
           expect(msgs.length).toBeGreaterThanOrEqual(1);
           lastSeq = msgs[msgs.length - 1]!.seq;
-          if (step.expectKind === "UNAUTHORIZED") {
-            expect(msgs[0]!.payload).toMatchObject({ type: "ERROR", code: "UNAUTHORIZED" });
-          } else {
-            expect(msgs[0]!.payload).toMatchObject({
-              type: "JOIN_ACK",
-              playerId: tc.targetId,
-              accepted: false,
-            });
-          }
+          expect(msgs[0]!.payload).toMatchObject({
+            type: "JOIN_ACK",
+            playerId: tc.targetId,
+            accepted: false,
+          });
           expect(JSON.stringify(polled)).not.toContain(secretHostGuess);
         }
       }
@@ -4234,6 +4244,337 @@ describe("network module", () => {
         role: "spectator",
       });
 
+      host.dispose();
+    });
+  });
+
+  describe("Ephemeral Emoji Reactions Protocol, Rate Limiting & Phase Gating", () => {
+    it("validates SEND_REACTION and REACTION_BURST against the fixed emoji allowlist", () => {
+      for (const emoji of REACTION_EMOJIS) {
+        expect(isValidReactionEmoji(emoji)).toBe(true);
+        expect(
+          isValidClientMessage({
+            type: "SEND_REACTION",
+            playerId: "p_valid_1",
+            emoji,
+          }),
+        ).toBe(true);
+        expect(
+          isValidHostMessage({
+            type: "REACTION_BURST",
+            playerId: "host_ABC12",
+            nickname: "מארח",
+            avatarEmoji: "🦁",
+            avatarColor: "amber",
+            emoji,
+            sentAt: 1_700_000_000_000,
+          }),
+        ).toBe(true);
+      }
+
+      // Reject unknown/arbitrary emojis and malformed payloads
+      expect(isValidReactionEmoji("🚀")).toBe(false);
+      expect(isValidReactionEmoji("hello")).toBe(false);
+      expect(
+        isValidClientMessage({
+          type: "SEND_REACTION",
+          playerId: "p_valid_1",
+          emoji: "❤️",
+        }),
+      ).toBe(false);
+      expect(
+        isValidClientMessage({
+          type: "SEND_REACTION",
+          playerId: "host_spoof",
+          emoji: "🔥",
+        }),
+      ).toBe(false);
+      expect(
+        isValidHostMessage({
+          type: "REACTION_BURST",
+          playerId: "p_valid_1",
+          nickname: "יעל",
+          avatarEmoji: "🦊",
+          avatarColor: "orange",
+          emoji: "❤️",
+          sentAt: 1_700_000_000_000,
+        }),
+      ).toBe(false);
+      expect(
+        isValidHostMessage({
+          type: "REACTION_BURST",
+          playerId: "p_valid_1",
+          nickname: "יעל",
+          avatarEmoji: "NOT_VALID",
+          avatarColor: "orange",
+          emoji: "🔥",
+          sentAt: 1_700_000_000_000,
+        }),
+      ).toBe(false);
+      expect(
+        isValidHostMessage({
+          type: "REACTION_BURST",
+          playerId: "p_valid_1",
+          nickname: "יעל",
+          avatarEmoji: "🦊",
+          avatarColor: "orange",
+          emoji: "🔥",
+          sentAt: -5,
+        }),
+      ).toBe(false);
+    });
+
+    it("enforces phase gating, auth/spoof rejection, and per-player rate limiting (700ms & 6/10s) silently", () => {
+      vi.useFakeTimers();
+      try {
+        const net = new MockPeerNetwork();
+        const hostPeer = new MockPeer("namesis-room-RCT01", net);
+        const onClientReaction = vi.fn();
+        const makePhaseRoom = (phase: RoomState["phase"]): RoomState =>
+          makeTestRoom({ code: "RCT01", phase });
+        const host = createHostTransport(
+          {
+            onPeerStatusChange: vi.fn(),
+            onClientJoin: (_playerId, nickname) => ({
+              accepted: true,
+              assignedNickname: nickname,
+              room: sanitizeRoomForPeer(makePhaseRoom("results"), null),
+            }),
+            onClientSubmit: vi.fn(),
+            onClientReaction,
+            onClientLeave: vi.fn(),
+            onPeerDisconnected: vi.fn(),
+          },
+          {
+            peerFactory: () => hostPeer,
+            relayFetch: null,
+          },
+        );
+        host.start("RCT01");
+        hostPeer.emit("open", "namesis-room-RCT01");
+
+        // 1. Unauthenticated peer reaction is silently ignored (no ERROR emitted)
+        const unauthConn = new MockDataConnection("peer-unauth");
+        hostPeer.emit("connection", unauthConn);
+        unauthConn.simulateOpen();
+        unauthConn.simulateData({ type: "SEND_REACTION", playerId: "p_unauth", emoji: "🔥" });
+        expect(onClientReaction).not.toHaveBeenCalled();
+        expect(unauthConn.sent).toHaveLength(0);
+        unauthConn.close();
+
+        // 2. Authenticated guest joins while room is in "input" phase
+        const guestConn = new MockDataConnection("peer-guest-1");
+        hostPeer.emit("connection", guestConn);
+        guestConn.simulateOpen();
+        guestConn.simulateData({ type: "JOIN", playerId: "p_guest_1", nickname: "יעל" });
+        const inputRoom = makePhaseRoom("input");
+        host.broadcast(inputRoom, (r) => sanitizeRoomForPeer(r, null));
+        const sentCountBefore = guestConn.sent.length;
+
+        // Reaction during "input" phase is silently dropped
+        guestConn.simulateData({ type: "SEND_REACTION", playerId: "p_guest_1", emoji: "🔥" });
+        expect(onClientReaction).not.toHaveBeenCalled();
+        expect(guestConn.sent.length).toBe(sentCountBefore);
+        expect(guestConn.open).toBe(true);
+
+        // 3. Transition to "results" phase -> spoofing another playerId is silently dropped
+        const resultsRoom = makePhaseRoom("results");
+        host.broadcast(resultsRoom, (r) => sanitizeRoomForPeer(r, null));
+        const sentCountAfterResults = guestConn.sent.length;
+
+        guestConn.simulateData({ type: "SEND_REACTION", playerId: "p_other", emoji: "🔥" });
+        expect(onClientReaction).not.toHaveBeenCalled();
+        expect(guestConn.sent.length).toBe(sentCountAfterResults);
+
+        // 4. Valid reaction succeeds, rapid tap within 700ms is dropped silently
+        guestConn.simulateData({ type: "SEND_REACTION", playerId: "p_guest_1", emoji: "🔥" });
+        expect(onClientReaction).toHaveBeenCalledTimes(1);
+        expect(onClientReaction).toHaveBeenLastCalledWith("p_guest_1", "🔥");
+
+        vi.advanceTimersByTime(300);
+        guestConn.simulateData({ type: "SEND_REACTION", playerId: "p_guest_1", emoji: "😂" });
+        expect(onClientReaction).toHaveBeenCalledTimes(1);
+        expect(guestConn.sent.length).toBe(sentCountAfterResults);
+        expect(guestConn.open).toBe(true);
+
+        // 5. Send 5 more reactions spaced 800ms apart (total 6 in 10s window) -> all accepted
+        for (let i = 0; i < 5; i += 1) {
+          vi.advanceTimersByTime(800);
+          guestConn.simulateData({ type: "SEND_REACTION", playerId: "p_guest_1", emoji: "👏" });
+        }
+        expect(onClientReaction).toHaveBeenCalledTimes(6);
+
+        // 7th reaction within 10s window (even after 800ms) is dropped silently
+        vi.advanceTimersByTime(800);
+        guestConn.simulateData({ type: "SEND_REACTION", playerId: "p_guest_1", emoji: "💎" });
+        expect(onClientReaction).toHaveBeenCalledTimes(6);
+        expect(guestConn.sent.length).toBe(sentCountAfterResults);
+        expect(guestConn.open).toBe(true);
+
+        // After 10s window expires from first reaction, next reaction succeeds on podium phase too
+        const podiumRoom = makePhaseRoom("podium");
+        host.broadcast(podiumRoom, (r) => sanitizeRoomForPeer(r, null));
+        vi.advanceTimersByTime(6_000);
+        guestConn.simulateData({ type: "SEND_REACTION", playerId: "p_guest_1", emoji: "🤯" });
+        expect(onClientReaction).toHaveBeenCalledTimes(7);
+        expect(onClientReaction).toHaveBeenLastCalledWith("p_guest_1", "🤯");
+
+        host.dispose();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("relays REACTION_BURST across PeerJS, BroadcastChannel, and Netlify relay outbox with zero RoomState version increments or snapshot writes", async () => {
+      resetMemoryStoreForTests();
+      const net = new MockPeerNetwork();
+      const channelBus = new MockBroadcastChannelHub();
+      const hostPeer = new MockPeer("namesis-room-RLY01", net);
+      const room: RoomState = makeTestRoom({ code: "RLY01", phase: "results" });
+      const initialVersion = room.version;
+
+      let hostBroadcastActionCount = 0;
+      const relayFetch = vi.fn(async (_url: string, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body ?? "{}")) as { action?: string };
+        if (body.action === "host_broadcast") {
+          hostBroadcastActionCount += 1;
+        }
+        const req = new Request("https://namesis.test/api/room", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: String(init?.body ?? "{}"),
+        });
+        return relayHandler(req, {} as never);
+      });
+
+      const receivedBurstsPeer: ReactionBurst[] = [];
+      const receivedBurstsLocal: ReactionBurst[] = [];
+      const receivedBurstsRelay: ReactionBurst[] = [];
+
+      const host = createHostTransport(
+        {
+          onPeerStatusChange: vi.fn(),
+          onClientJoin: (_pid, nickname) => ({
+            accepted: true,
+            assignedNickname: nickname,
+            room: sanitizeRoomForPeer(room, null),
+          }),
+          onClientSubmit: vi.fn(),
+          onClientReaction: (playerId, emoji) => {
+            host.broadcastReaction?.({
+              playerId,
+              nickname: "יעל",
+              avatarEmoji: "🦊",
+              avatarColor: "orange",
+              emoji,
+              sentAt: Date.now(),
+            });
+          },
+          onClientLeave: vi.fn(),
+          onPeerDisconnected: vi.fn(),
+        },
+        {
+          peerFactory: () => hostPeer,
+          broadcastChannelFactory: (name) => channelBus.create(name),
+          relayFetch,
+          relayPollIntervalMs: 25,
+        },
+      );
+
+      host.start("RLY01");
+      hostPeer.emit("open", "namesis-room-RLY01");
+      // Allow relay host_open to settle
+      await vi.advanceTimersByTimeAsync(40);
+
+      // 1. PeerJS guest
+      const peerGuestConn = new MockDataConnection("peer-guest-rly");
+      hostPeer.emit("connection", peerGuestConn);
+      peerGuestConn.simulateOpen();
+      peerGuestConn.simulateData({ type: "JOIN", playerId: "p_peer_1", nickname: "פיר" });
+
+      // 2. BroadcastChannel guest
+      const localClient = createClientTransport(
+        {
+          onStatusChange: vi.fn(),
+          onRoomSync: vi.fn(),
+          onJoinAck: vi.fn(),
+          onKicked: vi.fn(),
+          onReactionBurst: (burst) => receivedBurstsLocal.push(burst),
+          onError: vi.fn(),
+          onHostDisconnected: vi.fn(),
+        },
+        {
+          peerFactory: () => new MockPeer("unused-local", net),
+          broadcastChannelFactory: (name) => channelBus.create(name),
+          relayFetch: null,
+        },
+      );
+      localClient.connect("RLY01", "p_local_1", "לוקאל");
+
+      // 3. Relay guest
+      const relayClient = createClientTransport(
+        {
+          onStatusChange: vi.fn(),
+          onRoomSync: vi.fn(),
+          onJoinAck: vi.fn(),
+          onKicked: vi.fn(),
+          onReactionBurst: (burst) => receivedBurstsRelay.push(burst),
+          onError: vi.fn(),
+          onHostDisconnected: vi.fn(),
+        },
+        {
+          peerFactory: () => new MockPeer("unused-relay", net),
+          relayFetch,
+          relayPollIntervalMs: 25,
+          localProbeTimeoutMs: 10,
+        },
+      );
+      relayClient.connect("RLY01", "p_relay_1", "ריליי");
+
+      // Allow relay JOIN handshake to settle through host_poll + client_poll
+      await vi.advanceTimersByTimeAsync(200);
+      // Trigger one host broadcast so host knows phase is "results" and baseline snapshot count is recorded
+      host.broadcast(room, (r) => sanitizeRoomForPeer(r, null));
+      await vi.advanceTimersByTimeAsync(60);
+
+      const broadcastCountBeforeReaction = hostBroadcastActionCount;
+
+      // Local guest sends a reaction -> host relays via broadcastReaction
+      expect(localClient.sendReaction?.("🔥")).toBe(true);
+      await vi.advanceTimersByTimeAsync(150);
+
+      // Verify PeerJS guest received REACTION_BURST
+      for (const msg of peerGuestConn.sent) {
+        if ((msg as HostToClientMessage).type === "REACTION_BURST") {
+          receivedBurstsPeer.push(msg as unknown as ReactionBurst);
+        }
+      }
+      expect(receivedBurstsPeer).toHaveLength(1);
+      expect(receivedBurstsPeer[0]).toMatchObject({
+        playerId: "p_local_1",
+        emoji: "🔥",
+        avatarEmoji: "🦊",
+        avatarColor: "orange",
+      });
+
+      // Verify BroadcastChannel guest received REACTION_BURST
+      expect(receivedBurstsLocal).toHaveLength(1);
+      expect(receivedBurstsLocal[0]?.emoji).toBe("🔥");
+
+      // Verify Relay guest received REACTION_BURST via outbox
+      expect(relayClient.status).toBe("ready");
+      expect(receivedBurstsRelay.length).toBeGreaterThanOrEqual(1);
+      expect(receivedBurstsRelay[0]).toMatchObject({
+        playerId: "p_local_1",
+        emoji: "🔥",
+      });
+
+      // Verify zero RoomState version increments and zero host_broadcast snapshot writes
+      expect(room.version).toBe(initialVersion);
+      expect(hostBroadcastActionCount).toBe(broadcastCountBeforeReaction);
+
+      relayClient.dispose();
+      localClient.dispose();
       host.dispose();
     });
   });

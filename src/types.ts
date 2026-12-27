@@ -146,6 +146,29 @@ export function isValidAvatarColor(value: unknown): value is AvatarColor {
   return typeof value === "string" && VALID_AVATAR_COLORS.has(value);
 }
 
+/**
+ * Curated allowlist of 6 ephemeral reaction emojis for the results & podium tray.
+ * Strictly validated on the wire to prevent arbitrary string/emoji injection.
+ */
+export const REACTION_EMOJIS = ["🔥", "😂", "🤯", "👏", "💎", "💀"] as const;
+
+export type ReactionEmoji = (typeof REACTION_EMOJIS)[number];
+
+export interface ReactionBurst {
+  playerId: string;
+  nickname: string;
+  avatarEmoji: AvatarEmoji;
+  avatarColor: AvatarColor;
+  emoji: ReactionEmoji;
+  sentAt: number;
+}
+
+const VALID_REACTION_EMOJIS: ReadonlySet<string> = new Set<string>(REACTION_EMOJIS);
+
+export function isValidReactionEmoji(value: unknown): value is ReactionEmoji {
+  return typeof value === "string" && VALID_REACTION_EMOJIS.has(value);
+}
+
 function hashPlayerId(playerId: string): number {
   let hash = 2166136261;
   for (let i = 0; i < playerId.length; i += 1) {
@@ -453,6 +476,11 @@ export type ClientToHostMessage =
       guess: string;
     }
   | {
+      type: "SEND_REACTION";
+      playerId: string;
+      emoji: ReactionEmoji;
+    }
+  | {
       type: "LEAVE";
       playerId: string;
     }
@@ -484,6 +512,15 @@ export type HostToClientMessage =
       type: "KICKED";
       playerId: string;
       reason?: string;
+    }
+  | {
+      type: "REACTION_BURST";
+      playerId: string;
+      nickname: string;
+      avatarEmoji: AvatarEmoji;
+      avatarColor: AvatarColor;
+      emoji: ReactionEmoji;
+      sentAt: number;
     }
   | {
       type: "PONG";
@@ -729,6 +766,8 @@ export function isValidClientMessage(value: unknown): value is ClientToHostMessa
         value["round"] >= 1 &&
         isNonEmptyString(value["guess"], 1, 60)
       );
+    case "SEND_REACTION":
+      return isValidClientPlayerId(value["playerId"]) && isValidReactionEmoji(value["emoji"]);
     case "LEAVE":
       return isValidClientPlayerId(value["playerId"]);
     case "PING":
@@ -767,6 +806,16 @@ export function isValidHostMessage(value: unknown): value is HostToClientMessage
       return (
         isSafeIdentifier(value["playerId"], 2, 64) &&
         (value["reason"] == null || typeof value["reason"] === "string")
+      );
+    case "REACTION_BURST":
+      return (
+        isSafeIdentifier(value["playerId"], 2, 64) &&
+        isNonEmptyString(value["nickname"], 1, 32) &&
+        isValidAvatarEmoji(value["avatarEmoji"]) &&
+        isValidAvatarColor(value["avatarColor"]) &&
+        isValidReactionEmoji(value["emoji"]) &&
+        isFiniteNumber(value["sentAt"]) &&
+        value["sentAt"] >= 0
       );
     case "PONG":
       return isFiniteNumber(value["ts"]) && isFiniteNumber(value["serverNow"]);

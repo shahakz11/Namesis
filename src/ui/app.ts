@@ -74,6 +74,7 @@ import {
   isSafeIdentifier,
   isValidAvatarColor,
   isValidAvatarEmoji,
+  isValidReactionEmoji,
   isValidReconnectToken,
   isValidRoomCode,
   MAX_PLAYERS_PER_ROOM,
@@ -82,6 +83,8 @@ import {
   type PeerStatus,
   type Player,
   type PlayerAvatar,
+  type ReactionBurst,
+  type ReactionEmoji,
   type RoomState,
   type RoundPhase,
   type RoundResult,
@@ -91,6 +94,7 @@ import {
 } from "@/types";
 import { announcePolite, mountAnnouncerScope } from "./announcer";
 import { createHostStatusBanner, isHostBannerAlertStatus } from "./components/hostStatusBanner";
+import { createReactionOverlay } from "./components/reactions";
 import { el, icon } from "./dom";
 import {
   clientTransportLoader,
@@ -314,6 +318,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     }
     return dbLoadPromise;
   };
+
   const sound = createSoundController();
 
   // Application State
@@ -874,12 +879,19 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     attrs: { tabindex: "-1" },
   });
 
+  const reactionOverlay = createReactionOverlay();
+  const localHostReactionTimestamps: number[] = [];
+  const LOCAL_HOST_REACTION_MIN_INTERVAL_MS = 700;
+  const LOCAL_HOST_REACTION_WINDOW_MS = 10_000;
+  const LOCAL_HOST_REACTION_MAX_PER_WINDOW = 6;
+
   root.append(
     auroraLayer,
     skipLink,
     topNav,
     hostStatusBanner.element,
     screenMount,
+    reactionOverlay.element,
     toastRegion,
     modalRoot,
   );
@@ -1132,6 +1144,81 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     mountedView?.results?.dispose();
     mountedView?.podium?.dispose?.();
     mountedView = null;
+    reactionOverlay.clear();
+  };
+
+  const isReactionPhase = (phase: RoundPhase | null | undefined): boolean =>
+    phase === "results" || phase === "podium";
+
+  const dispatchHostReactionBurst = (senderId: string, emoji: ReactionEmoji): void => {
+    if (!room || role !== "host" || isSoloSession) return;
+    if (!isReactionPhase(room.phase) || !isValidReactionEmoji(emoji)) return;
+
+    const player = getOwnRecordValue(room.players, senderId);
+    const spectator = getOwnRecordValue(room.spectators, senderId);
+    let senderNickname = "";
+    let avatarEmoji = preferredAvatar.emoji;
+    let avatarColor = preferredAvatar.color;
+
+    if (player && !player.isBot) {
+      senderNickname = player.nickname;
+      const fallback = getFallbackAvatar(player.id);
+      avatarEmoji = isValidAvatarEmoji(player.avatarEmoji) ? player.avatarEmoji : fallback.emoji;
+      avatarColor = isValidAvatarColor(player.avatarColor) ? player.avatarColor : fallback.color;
+    } else if (spectator) {
+      senderNickname = spectator.nickname;
+      const fallback = getFallbackAvatar(spectator.id);
+      avatarEmoji = fallback.emoji;
+      avatarColor = fallback.color;
+    } else if (senderId === localPlayerId) {
+      senderNickname = hostNickname.trim() || "מארח";
+      const fallback = getFallbackAvatar(senderId);
+      avatarEmoji = isValidAvatarEmoji(preferredAvatar.emoji)
+        ? preferredAvatar.emoji
+        : fallback.emoji;
+      avatarColor = isValidAvatarColor(preferredAvatar.color)
+        ? preferredAvatar.color
+        : fallback.color;
+    } else {
+      return;
+    }
+
+    const burst: ReactionBurst = {
+      playerId: senderId,
+      nickname: senderNickname,
+      avatarEmoji,
+      avatarColor,
+      emoji,
+      sentAt: Date.now(),
+    };
+    reactionOverlay.pushBurst(burst);
+    hostTransport?.broadcastReaction?.(burst);
+  };
+
+  const sendLocalReaction = (emoji: ReactionEmoji): void => {
+    if (!room || isSoloSession || !isReactionPhase(room.phase)) return;
+    if (!isValidReactionEmoji(emoji)) return;
+
+    if (role === "host") {
+      const now = Date.now();
+      const cutoff = now - LOCAL_HOST_REACTION_WINDOW_MS;
+      while (localHostReactionTimestamps.length > 0 && localHostReactionTimestamps[0]! <= cutoff) {
+        localHostReactionTimestamps.shift();
+      }
+      const lastAt = localHostReactionTimestamps[localHostReactionTimestamps.length - 1];
+      if (lastAt !== undefined && now - lastAt < LOCAL_HOST_REACTION_MIN_INTERVAL_MS) {
+        return;
+      }
+      if (localHostReactionTimestamps.length >= LOCAL_HOST_REACTION_MAX_PER_WINDOW) {
+        return;
+      }
+      localHostReactionTimestamps.push(now);
+      const hostSenderId = localPlayerId ?? `host_${room.code}`;
+      dispatchHostReactionBurst(hostSenderId, emoji);
+      return;
+    }
+
+    clientTransport?.sendReaction?.(emoji);
   };
 
   const playCue = (cue: AudioCue, stepIndex?: number): void => {
@@ -2443,6 +2530,11 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         if (!sender || sender.isHost || sender.isBot) return;
         recordHostSubmission(playerId, targetRound, guess);
       },
+      onClientReaction: (playerId, emoji) => {
+        if (!room || role !== "host") return;
+        if (isReservedLocalPlayerId(playerId)) return;
+        dispatchHostReactionBurst(playerId, emoji);
+      },
       onClientLeave: (playerId) => {
         if (!room || role !== "host") return;
         if (isReservedLocalPlayerId(playerId)) return;
@@ -2508,7 +2600,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     teardownTransports();
     clearKickBlocklist();
 
-    // Begin loading the full 19,734-name dataset in the background for host scoring & bots
+    // Begin loading the full 19,734-name dataset in parallel
     void ensureHostDb().catch(() => {
       if (!disposed && screen === "room" && role === "host") {
         showToast("שגיאה בטעינת מאגר השמות — נסו שוב");
@@ -2644,7 +2736,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     sound.unlock();
     teardownTransports();
 
-    // Begin loading the full 19,734-name dataset in the background for host scoring & bots
+    // Begin loading the full 19,734-name dataset in parallel
     void ensureHostDb().catch(() => {
       if (!disposed && screen === "room" && role === "host") {
         showToast("שגיאה בטעינת מאגר השמות — נסו שוב");
@@ -3036,6 +3128,10 @@ export function mountNamesisApp(root: HTMLElement): () => void {
           initialRoomCode = "";
           leaveToHome();
           showToast(reason || "הוסרת מהחדר על ידי המארח");
+        },
+        onReactionBurst: (burst) => {
+          if (disposed || !room || !isReactionPhase(room.phase)) return;
+          reactionOverlay.pushBurst(burst);
         },
         onError: (errCode, message) => {
           if (disposed) return;
@@ -3944,6 +4040,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
           onNextRound: () => advanceFromResults(),
           onPlayCue: playCue,
           onKickPlayer: (pid) => kickPlayerFromRoom(pid),
+          onSendReaction: isSoloSession ? undefined : (emoji) => sendLocalReaction(emoji),
         });
         finishRoomMount(
           {
@@ -3996,6 +4093,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
             onNotify: showToast,
             onPlayCue: (cue) => playCue(cue),
             onKickPlayer: (pid) => kickPlayerFromRoom(pid),
+            onSendReaction: isSoloSession ? undefined : (emoji) => sendLocalReaction(emoji),
           },
           {
             soloMode: isSoloSession,
@@ -4077,6 +4175,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     activeModal?.close();
     activeModal = null;
     unmountCurrentView();
+    reactionOverlay.dispose();
     unmountRootAnnouncer();
     teardownTransports();
     sound.dispose();

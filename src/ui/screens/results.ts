@@ -32,6 +32,7 @@ import {
   type AppRole,
   type AudioCue,
   getOwnRecordValue,
+  type ReactionEmoji,
   type RoomState,
   type RoundResult,
 } from "@/types";
@@ -39,6 +40,7 @@ import { announcePolite } from "../announcer";
 import { createPlayerAvatarBadge } from "../components/avatarBadge";
 import { createKickPlayerButton } from "../components/kickPlayerButton";
 import type { NameInsightCandidate, NameInsightsCardHandle } from "../components/nameInsightsCard";
+import { createReactionTray } from "../components/reactions";
 import { getNonValidStatusBadge, RARITY_TIER_META } from "../components/roundBadges";
 import {
   el,
@@ -54,6 +56,7 @@ export interface ResultsCallbacks {
   onNextRound: () => void;
   onPlayCue: (cue: AudioCue, stepIndex?: number) => void;
   onKickPlayer?: (playerId: string) => void;
+  onSendReaction?: (emoji: ReactionEmoji) => void;
 }
 
 export interface ResultsView {
@@ -741,6 +744,14 @@ export function createResultsScreen(
 
   renderLeaderboard(room);
 
+  const reactionTray = callbacks.onSendReaction
+    ? createReactionTray(callbacks.onSendReaction, {
+        id: "results-reaction-tray",
+        className: "reveal-card",
+        hiddenUntilReveal: true,
+      })
+    : null;
+
   const postRevealSection = el(
     "div",
     {
@@ -751,6 +762,7 @@ export function createResultsScreen(
     gemBanner,
     winnerInsightsNode,
     leaderboardCard,
+    reactionTray?.element ?? null,
     advanceSection,
   );
 
@@ -778,7 +790,13 @@ export function createResultsScreen(
       button.disabled = false;
       button.removeAttribute("aria-hidden");
     }
-    for (const section of [gemBanner, winnerInsightsNode, leaderboardCard, advanceSection]) {
+    for (const section of [
+      gemBanner,
+      winnerInsightsNode,
+      leaderboardCard,
+      reactionTray?.element ?? null,
+      advanceSection,
+    ]) {
       if (!section) continue;
       section.classList.add("reveal-card-visible");
       section.removeAttribute("aria-hidden");
@@ -923,6 +941,7 @@ export function createResultsScreen(
     dispose: () => {
       resultsDisposed = true;
       winnerInsights?.dispose();
+      reactionTray?.dispose();
       for (const t of timers) {
         window.clearTimeout(t);
       }

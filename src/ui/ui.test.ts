@@ -43,6 +43,7 @@ import {
   AVATAR_COLORS,
   AVATAR_EMOJIS,
   type Player,
+  REACTION_EMOJIS,
   type RoomState,
   type RoundResult,
 } from "@/types";
@@ -52,6 +53,7 @@ import { getActiveAnnouncerElement, mountAnnouncerScope } from "./announcer";
 import { AVATAR_COLOR_STYLES } from "./components/avatarBadge";
 import { AVATAR_EMOJI_LABELS, createAvatarPicker, describeAvatar } from "./components/avatarPicker";
 import { createKickPlayerButton } from "./components/kickPlayerButton";
+import { createReactionOverlay, MAX_CONCURRENT_REACTION_NODES } from "./components/reactions";
 import { createRecoveryActionButton, createRecoveryBanner } from "./components/recoveryBanner";
 import {
   getNonValidStatusBadge,
@@ -15206,6 +15208,195 @@ describe("Read-Only Spectator Mode", () => {
       expect(headerPill.textContent).toContain("צופים: 1");
     } finally {
       dispose();
+    }
+  });
+});
+
+describe("Ephemeral Emoji Reaction Tray & Overlay", () => {
+  let container: HTMLDivElement;
+
+  beforeEach(() => {
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    window.history.replaceState({}, "", "/");
+    localStorage.clear();
+    sessionStorage.clear();
+  });
+
+  afterEach(() => {
+    container.remove();
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+    window.history.replaceState({}, "", "/");
+    localStorage.clear();
+    sessionStorage.clear();
+  });
+
+  it("renders a 6-emoji RTL reaction tray with >= 44px touch targets on both results and podium screens", () => {
+    const room = createRoomState("RCTUI", { hostPlays: true });
+    room.phase = "results";
+    room.round = 1;
+    room.players["p1"] = makePlayer({ id: "p1", nickname: "יעל", score: 100 });
+    room.roundResults[1] = [
+      {
+        playerId: "p1",
+        nickname: "יעל",
+        submittedName: "אגם",
+        canonicalName: "אגם",
+        status: "valid",
+        count: 420,
+        rank: 1,
+        basePoints: 100,
+        rarityBonus: 0,
+        points: 100,
+        rarityTier: "rare",
+        rarityPct: 80,
+        source: "local_db",
+      },
+    ];
+
+    const onResultsReact = vi.fn();
+    const resultsView = createResultsScreen(room, "player", "p1", new Map(), {
+      onNextRound: vi.fn(),
+      onPlayCue: vi.fn(),
+      onSendReaction: onResultsReact,
+    });
+    container.appendChild(resultsView.element);
+
+    // Skip reveal so post-reveal section with reaction tray is visible
+    resultsView.element.querySelector<HTMLButtonElement>("#btn-skip-reveal")?.click();
+    const resultsTray = resultsView.element.querySelector<HTMLElement>("#results-reaction-tray");
+    expect(resultsTray).not.toBeNull();
+    const resultsButtons = Array.from(resultsTray!.querySelectorAll<HTMLButtonElement>("button"));
+    expect(resultsButtons).toHaveLength(REACTION_EMOJIS.length);
+    for (const [idx, btn] of resultsButtons.entries()) {
+      expect(btn.textContent?.trim()).toBe(REACTION_EMOJIS[idx]);
+      expect(btn.className).toContain("min-w-[44px]");
+      expect(btn.className).toContain("min-h-[44px]");
+      expect(btn.getAttribute("aria-label")).toBeTruthy();
+    }
+    assertButtonAriaLabelsMatchVisibleText(resultsView.element, "results-reactions");
+
+    resultsButtons[0]!.click();
+    expect(onResultsReact).toHaveBeenCalledWith("🔥");
+    expect(resultsButtons[0]!.getAttribute("aria-pressed")).toBe("true");
+    resultsView.dispose();
+    container.replaceChildren();
+
+    // Podium screen
+    room.phase = "podium";
+    const onPodiumReact = vi.fn();
+    const podiumView = createPodiumScreen(room, "player", "p1", "https://namesis.app", {
+      onPlayAgain: vi.fn(),
+      onReturnHome: vi.fn(),
+      onNotify: vi.fn(),
+      onPlayCue: vi.fn(),
+      onSendReaction: onPodiumReact,
+    });
+    container.appendChild(podiumView.element);
+
+    const podiumTray = podiumView.element.querySelector<HTMLElement>("#podium-reaction-tray");
+    expect(podiumTray).not.toBeNull();
+    const podiumButtons = Array.from(podiumTray!.querySelectorAll<HTMLButtonElement>("button"));
+    expect(podiumButtons).toHaveLength(REACTION_EMOJIS.length);
+    assertButtonAriaLabelsMatchVisibleText(podiumView.element, "podium-reactions");
+    podiumButtons[4]!.click();
+    expect(onPodiumReact).toHaveBeenCalledWith("💎");
+    podiumView.dispose?.();
+  });
+
+  it("caps floating reaction overlay DOM nodes at 12 and uses pointer-events-none", () => {
+    vi.useFakeTimers();
+    const origMatchMedia = window.matchMedia;
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: false,
+      media: query,
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    }));
+
+    try {
+      const overlay = createReactionOverlay();
+      container.appendChild(overlay.element);
+      expect(overlay.element.className).toContain("pointer-events-none");
+
+      for (let i = 0; i < 20; i += 1) {
+        overlay.pushBurst({
+          playerId: `p_${i}`,
+          nickname: `שחקן ${i}`,
+          avatarEmoji: "🦊",
+          avatarColor: "orange",
+          emoji: REACTION_EMOJIS[i % REACTION_EMOJIS.length]!,
+          sentAt: Date.now() + i,
+        });
+      }
+
+      const nodes = overlay.element.querySelectorAll('[data-reaction-node="true"]');
+      expect(nodes.length).toBe(MAX_CONCURRENT_REACTION_NODES);
+      expect(nodes.length).toBe(12);
+      // Oldest 8 were evicted; newest burst (p_19) is present
+      expect(overlay.element.querySelector('[data-reaction-player-id="p_0"]')).toBeNull();
+      expect(overlay.element.querySelector('[data-reaction-player-id="p_19"]')).not.toBeNull();
+
+      // Auto-cleans after lifetime expires
+      vi.advanceTimersByTime(3_000);
+      expect(overlay.element.querySelectorAll('[data-reaction-node="true"]').length).toBe(0);
+
+      overlay.dispose();
+    } finally {
+      window.matchMedia = origMatchMedia;
+    }
+  });
+
+  it("switches to a static live chip strip under prefers-reduced-motion: reduce", () => {
+    vi.useFakeTimers();
+    const origMatchMedia = window.matchMedia;
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: query.includes("prefers-reduced-motion"),
+      media: query,
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    }));
+
+    try {
+      const overlay = createReactionOverlay();
+      container.appendChild(overlay.element);
+
+      overlay.pushBurst({
+        playerId: "p_rm_1",
+        nickname: "דנה",
+        avatarEmoji: "🦉",
+        avatarColor: "sky",
+        emoji: "🤯",
+        sentAt: Date.now(),
+      });
+
+      const floatingLayer = overlay.element.querySelector('[data-reaction-layer="floating"]');
+      const reducedStrip = overlay.element.querySelector<HTMLElement>(
+        '[data-reaction-mode="reduced-motion"]',
+      );
+      expect(floatingLayer?.childElementCount).toBe(0);
+      expect(reducedStrip).not.toBeNull();
+      expect(reducedStrip!.hidden).toBe(false);
+      expect(reducedStrip!.className).toContain("pointer-events-none");
+      expect(reducedStrip!.textContent).toContain("🤯");
+      expect(reducedStrip!.textContent).toContain("דנה");
+
+      vi.advanceTimersByTime(3_000);
+      expect(reducedStrip!.childElementCount).toBe(0);
+      expect(reducedStrip!.hidden).toBe(true);
+
+      overlay.dispose();
+    } finally {
+      window.matchMedia = origMatchMedia;
     }
   });
 });
