@@ -694,6 +694,48 @@ describe("scoring", () => {
   });
 
   describe("US country scoring", () => {
+    it("scores US English names case-insensitively, detects duplicates, and evaluates US constraints", async () => {
+      const players = [
+        makePlayer({ id: "p1", nickname: "Alex" }),
+        makePlayer({ id: "p2", nickname: "Sam" }),
+        makePlayer({ id: "p3", nickname: "Taylor" }),
+        makePlayer({ id: "p4", nickname: "Morgan" }),
+        makePlayer({ id: "p5", nickname: "Jamie" }),
+      ];
+
+      const usDb = createNameDatabase(
+        {
+          Jordan: 500_000,
+          Quinn: 95_000,
+          Mary: 4_100_000,
+        },
+        { preNormalized: true, country: "US" },
+      );
+
+      const results = await scoreRound(
+        players,
+        {
+          p1: makeSub("p1", "jordan"),
+          p2: makeSub("p2", "JORDAN"),
+          p3: makeSub("p3", "quinn"),
+          p4: makeSub("p4", "Mary"),
+          p5: makeSub("p5", "נועם"),
+        },
+        "unisex",
+        usDb,
+        "US",
+      );
+
+      const byId = new Map(results.map((r) => [r.playerId, r]));
+      expect(byId.get("p1")?.status).toBe("duplicate");
+      expect(byId.get("p2")?.status).toBe("duplicate");
+      expect(byId.get("p3")?.status).toBe("valid");
+      expect(byId.get("p3")?.canonicalName).toBe("Quinn");
+      expect(byId.get("p3")?.rank).toBe(1);
+      expect(byId.get("p4")?.status).toBe("invalid_constraint");
+      expect(byId.get("p5")?.status).toBe("not_found");
+    });
+
     it("resolves accented/punctuated US names and flags Mary-Ann vs maryann as duplicates", async () => {
       const usDb = createNameDatabase(
         {

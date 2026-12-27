@@ -7,7 +7,7 @@
 
 import { Sparkles } from "lucide";
 import { getConstraintById } from "@/engine";
-import type { RoomState } from "@/types";
+import { DEFAULT_COUNTRY_CODE, type RoomState } from "@/types";
 import { el, icon } from "../dom";
 
 export interface CountdownView {
@@ -16,7 +16,8 @@ export interface CountdownView {
 }
 
 export function createCountdownScreen(room: RoomState, initialSeconds: number): CountdownView {
-  const constraint = getConstraintById(room.constraint);
+  const country = room.settings.country ?? DEFAULT_COUNTRY_CODE;
+  const constraint = getConstraintById(room.constraint, country);
   let lastDisplayedSec = Math.max(1, initialSeconds);
 
   const numberEl = el("div", {
