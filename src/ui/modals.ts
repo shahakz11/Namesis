@@ -639,11 +639,12 @@ export function openExitConfirmModal(
 
 export interface RoomInviteModalHandle extends ModalHandle {
   updateLockState: (isLocked: boolean) => void;
+  updateSpectatorsAllowed: (allowSpectators: boolean) => void;
 }
 
 /**
  * Opens an accessible mid-game room invite dialog with room code, QR code,
- * localhost warning, copy link, share actions, and host-only room lock toggle.
+ * localhost warning, copy link, share actions, and host-only room lock & spectator toggles.
  */
 export function openRoomInviteModal(
   container: HTMLElement,
@@ -654,6 +655,9 @@ export function openRoomInviteModal(
     canToggleLock?: boolean;
     isLocked?: boolean;
     onToggleLock?: () => void;
+    canToggleSpectators?: boolean;
+    allowSpectators?: boolean;
+    onToggleSpectators?: () => void;
     onClose?: () => void;
   },
 ): RoomInviteModalHandle {
@@ -664,6 +668,9 @@ export function openRoomInviteModal(
     canToggleLock: options.canToggleLock,
     isLocked: options.isLocked,
     onToggleLock: options.onToggleLock,
+    canToggleSpectators: options.canToggleSpectators,
+    allowSpectators: options.allowSpectators,
+    onToggleSpectators: options.onToggleSpectators,
     ids: {
       roomCode: "modal-invite-room-code",
       copyCodeBtn: "btn-modal-copy-code",
@@ -673,6 +680,7 @@ export function openRoomInviteModal(
       copyLinkBtn: "btn-modal-copy-invite",
       shareLinkBtn: "btn-modal-share-invite",
       lockToggleBtn: "btn-modal-room-lock",
+      spectatorsToggleBtn: "btn-modal-allow-spectators",
     },
   });
 
@@ -718,6 +726,9 @@ export function openRoomInviteModal(
       subtitle.textContent = isLocked
         ? "החדר נעול להצטרפויות חדשות — שחקנים קיימים עדיין יכולים להתחבר מחדש."
         : "שחקנים חדשים יכולים לסרוק או לפתוח את הקישור ולהצטרף גם באמצע המשחק.";
+    },
+    updateSpectatorsAllowed: (allowSpectators: boolean) => {
+      invitePanel.update(options.roomCode, options.baseUrl, undefined, allowSpectators);
     },
   };
 }

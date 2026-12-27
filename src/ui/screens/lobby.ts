@@ -13,6 +13,7 @@ import {
   Bot,
   ChevronLeft,
   Crown,
+  Eye,
   Play,
   Plus,
   RefreshCw,
@@ -238,6 +239,7 @@ export function createLobbyScreen(
   options?: LobbyOptions,
 ): LobbyView {
   const isHost = role === "host";
+  const isSpectator = role === "spectator";
   const soloMode = Boolean(options?.soloMode && isHost);
   let currentRoom = initialRoom;
   const currentBaseUrl = initialBaseUrl;
@@ -327,7 +329,7 @@ export function createLobbyScreen(
   let lobbyAvatarPicker: AvatarPickerView | null = null;
 
   const isEditableSelf = (player: Player): boolean =>
-    player.id === localPlayerId || (isHost && player.isHost);
+    !isSpectator && (player.id === localPlayerId || (isHost && player.isHost));
 
   const renderPlayerList = (room: RoomState): void => {
     const players: Player[] = Object.values(room.players);
@@ -799,6 +801,11 @@ export function createLobbyScreen(
   let diffGroup: RadioPillGroupView<BotDifficulty> | null = null;
   let modePreviewTier: HTMLElement | null = null;
   let modePreviewText: HTMLElement | null = null;
+  let allowSpectatorsSwitch: HTMLButtonElement | null = null;
+  const spectatorSwitchBase =
+    "min-h-[44px] px-3.5 rounded-2xl border flex items-center justify-between gap-3 w-full transition";
+  const spectatorKnobBase =
+    "inline-block w-5 h-5 rounded-full bg-white shadow transition-transform duration-200";
   let playerSettingsSummary: HTMLElement | null = null;
 
   const pillClass = (active: boolean): string =>
@@ -914,6 +921,49 @@ export function createLobbyScreen(
       onChange: (botDifficulty) => callbacks.onUpdateSettings({ botDifficulty }),
     });
 
+    if (!soloMode) {
+      const initialAllowSpectators = initialRoom.settings.allowSpectators !== false;
+      const specKnob = el("span", {
+        className: `${spectatorKnobBase} translate-x-0`,
+      });
+      allowSpectatorsSwitch = el(
+        "button",
+        {
+          id: "btn-toggle-allow-spectators",
+          className: spectatorSwitchBase,
+          attrs: {
+            type: "button",
+            role: "switch",
+            "aria-checked": String(initialAllowSpectators),
+          },
+          on: {
+            click: () => {
+              const next = currentRoom.settings.allowSpectators === false;
+              callbacks.onUpdateSettings({ allowSpectators: next });
+            },
+          },
+        },
+        el(
+          "span",
+          { className: "flex items-center gap-2 text-sm font-bold text-white" },
+          icon(Eye, "w-4 h-4 text-cyan-300"),
+          el("span", { text: "אפשר צופים" }),
+        ),
+        el(
+          "span",
+          {
+            className:
+              "namesis-switch-track w-11 h-6 rounded-full inline-flex items-center justify-start transition-colors",
+            dataset: {
+              switchTrack: "true",
+              checked: String(initialAllowSpectators),
+            },
+          },
+          specKnob,
+        ),
+      );
+    }
+
     settingsCard.append(
       el(
         "div",
@@ -936,16 +986,37 @@ export function createLobbyScreen(
       roundsGroup.element,
       timerGroup.element,
       diffGroup.element,
+      ...(allowSpectatorsSwitch ? [allowSpectatorsSwitch] : []),
     );
   } else {
     playerSettingsSummary = el("div", {
       className: "flex flex-wrap items-center justify-center gap-2",
     });
 
+    if (isSpectator) {
+      settingsCard.append(
+        el(
+          "div",
+          { className: "flex justify-center" },
+          el(
+            "span",
+            {
+              className:
+                "inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-cyan-500/15 border border-cyan-400/35 text-cyan-200 text-xs font-bold",
+            },
+            icon(Eye, "w-3.5 h-3.5 text-cyan-300"),
+            el("span", { text: "מצב צפייה" }),
+          ),
+        ),
+      );
+    }
+
     settingsCard.append(
       el("h2", {
         className: "text-base font-black text-white text-center",
-        text: "מחובר לחדר! ממתינים למארח שיתחיל...",
+        text: isSpectator
+          ? "מחובר לחדר כצופה! ממתינים למארח שיתחיל..."
+          : "מחובר לחדר! ממתינים למארח שיתחיל...",
       }),
       playerSettingsSummary,
     );
@@ -1405,6 +1476,22 @@ export function createLobbyScreen(
       roundsGroup?.setValue(room.settings.roundsCount);
       timerGroup?.setValue(room.settings.roundDurationSec);
       diffGroup?.setValue(room.settings.botDifficulty);
+
+      if (allowSpectatorsSwitch) {
+        const allowSpectators = room.settings.allowSpectators !== false;
+        allowSpectatorsSwitch.setAttribute("aria-checked", String(allowSpectators));
+        allowSpectatorsSwitch.className = `${spectatorSwitchBase} ${
+          allowSpectators
+            ? "border-cyan-400/50 bg-cyan-500/15"
+            : "border-slate-500/70 bg-slate-900/65"
+        }`;
+        const track = allowSpectatorsSwitch.querySelector<HTMLElement>("[data-switch-track]");
+        const knob = track?.firstElementChild as HTMLElement | null;
+        if (track && knob) {
+          track.dataset["checked"] = String(allowSpectators);
+          knob.className = `${spectatorKnobBase} ${allowSpectators ? "rtl:-translate-x-5 ltr:translate-x-5" : "translate-x-0"}`;
+        }
+      }
 
       const canStart = connectedCount >= 2;
       startBtn.disabled = !canStart;

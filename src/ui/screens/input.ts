@@ -11,6 +11,7 @@
 import {
   Check,
   Clock,
+  Eye,
   LoaderCircle,
   Lock,
   Pause,
@@ -133,14 +134,16 @@ export function createInputScreen(
   options: InputOptions = {},
 ): InputView {
   const isHost = role === "host";
+  const isSpectator = role === "spectator";
   const isSoloMode = Boolean(options.soloMode);
   const showEarlyFinishControls = isHost && !isSoloMode;
   const constraint = getConstraintById(initialRoom.constraint);
-  const localPlayer = localPlayerId
-    ? getOwnRecordValue(initialRoom.players, localPlayerId)
-    : undefined;
-  const localCanPlay = Boolean(localPlayer && !localPlayer.joinedMidRound);
-  const localJoinedMidRound = Boolean(localPlayer && localPlayer.joinedMidRound);
+  const localPlayer =
+    !isSpectator && localPlayerId
+      ? getOwnRecordValue(initialRoom.players, localPlayerId)
+      : undefined;
+  const localCanPlay = Boolean(!isSpectator && localPlayer && !localPlayer.joinedMidRound);
+  const localJoinedMidRound = Boolean(!isSpectator && localPlayer && localPlayer.joinedMidRound);
 
   const initialSubmission = localPlayerId
     ? getOwnRecordValue(initialRoom.submissions[initialRoom.round], localPlayerId)
@@ -717,7 +720,43 @@ export function createInputScreen(
     }
   };
 
-  if (localJoinedMidRound) {
+  if (isSpectator) {
+    guessCardSlot.appendChild(
+      el(
+        "section",
+        {
+          id: "spectator-watch-card",
+          className:
+            "glass-card rounded-3xl p-6 text-center space-y-3 border border-cyan-400/35 bg-gradient-to-b from-indigo-500/10 to-cyan-500/5",
+          attrs: { role: "status", "aria-live": "polite" },
+        },
+        el(
+          "div",
+          {
+            className:
+              "w-12 h-12 mx-auto rounded-2xl bg-cyan-500/15 border border-cyan-400/35 text-cyan-300 flex items-center justify-center",
+          },
+          icon(Eye, "w-6 h-6"),
+        ),
+        el(
+          "div",
+          {
+            className:
+              "inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-cyan-500/15 border border-cyan-400/35 text-cyan-200 text-xs font-bold",
+          },
+          el("span", { text: "מצב צפייה" }),
+        ),
+        el("h2", {
+          className: "text-xl font-black text-white",
+          text: "צופים בסיבוב בזמן אמת",
+        }),
+        el("p", {
+          className: "text-sm text-slate-200 leading-relaxed max-w-md mx-auto",
+          text: "אפשר לעקוב אחרי השעון, האילוץ והתקדמות ההגשות בלי להשתתף בניחוש או בניקוד.",
+        }),
+      ),
+    );
+  } else if (localJoinedMidRound) {
     guessCardSlot.appendChild(
       el(
         "section",
@@ -1228,7 +1267,7 @@ export function createInputScreen(
     pausedBanner,
     finalizingBanner,
     scoringErrorBanner,
-    localCanPlay || localJoinedMidRound ? guessCardSlot : null,
+    isSpectator || localCanPlay || localJoinedMidRound ? guessCardSlot : null,
     progressCard,
   );
 
@@ -1595,9 +1634,10 @@ export function createInputScreen(
 
     // If local player's submission came back via SYNC_ROOM (e.g., after reconnect), lock cleanly —
     // never tear down `#inp-guess` if the player is actively editing a submitted guess!
-    const currentSubmission = localPlayerId
-      ? getOwnRecordValue(room.submissions[room.round], localPlayerId)
-      : undefined;
+    const currentSubmission =
+      !isSpectator && localPlayerId
+        ? getOwnRecordValue(room.submissions[room.round], localPlayerId)
+        : undefined;
     if (currentSubmission?.rawName) {
       confirmedGuessText = currentSubmission.rawName;
       if (lockedGuessIndicatorText && isEditingSubmitted) {
@@ -1605,6 +1645,7 @@ export function createInputScreen(
       }
     }
     if (
+      !isSpectator &&
       localPlayerId &&
       !hasSubmittedLocally &&
       !isEditingSubmitted &&

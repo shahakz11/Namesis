@@ -14702,3 +14702,211 @@ describe("WCAG 2.2 SC 2.4.11 Dynamic scroll-padding-bottom for #lobby-start-bar"
     }
   });
 });
+
+describe("Read-Only Spectator Mode", () => {
+  let root: HTMLDivElement;
+
+  beforeEach(() => {
+    localStorage.clear();
+    sessionStorage.clear();
+    window.history.replaceState({}, "", "/");
+    root = document.createElement("div");
+    document.body.appendChild(root);
+  });
+
+  afterEach(() => {
+    root.remove();
+    vi.restoreAllMocks();
+  });
+
+  it("renders full-room spectator recovery banner, spectator pill, dimmed join button, and secondary spectate CTA on Home", () => {
+    const onJoinRoom = vi.fn();
+    const home = createHomeScreen(
+      {
+        initialRoomCode: "K7P2M",
+        initialNickname: "אליס",
+        isDeepLinked: true,
+        isJoining: false,
+        errorMessage: "",
+      },
+      {
+        onCreateHostRoom: vi.fn(),
+        onSoloQuickPlay: vi.fn(),
+        onJoinRoom,
+        onClearDeepLink: vi.fn(),
+      },
+    );
+    root.appendChild(home.element);
+
+    // Secondary watch-only button is available before errors and submits with asSpectator: true
+    const secondarySpectateBtn = root.querySelector<HTMLButtonElement>("#btn-join-spectator")!;
+    expect(secondarySpectateBtn).not.toBeNull();
+    secondarySpectateBtn.click();
+    expect(onJoinRoom).toHaveBeenLastCalledWith("K7P2M", "אליס", expect.any(Object), {
+      asSpectator: true,
+    });
+
+    // Simulate full-room rejection with canSpectate: true & spectatorCount: 4
+    home.updateJoinStatus(false, "החדר מלא (מקסימום 24 שחקנים)", "form", {
+      canSpectate: true,
+      spectatorCount: 4,
+    });
+
+    const bannerSpectateBtn = root.querySelector<HTMLButtonElement>("#btn-home-join-spectator")!;
+    const retryBtn = root.querySelector<HTMLButtonElement>("#btn-home-retry-join")!;
+    const joinBtn = root.querySelector<HTMLButtonElement>("#btn-join-room")!;
+    const specPill = root.querySelector<HTMLElement>("#home-spectator-pill")!;
+
+    expect(bannerSpectateBtn.hidden).toBe(false);
+    expect(retryBtn.hidden).toBe(true);
+    expect(joinBtn.disabled).toBe(true);
+    expect(specPill.hidden).toBe(false);
+    expect(specPill.textContent).toContain("צופים: 4");
+
+    bannerSpectateBtn.click();
+    expect(onJoinRoom).toHaveBeenCalledTimes(2);
+    expect(onJoinRoom).toHaveBeenLastCalledWith("K7P2M", "אליס", expect.any(Object), {
+      asSpectator: true,
+    });
+  });
+
+  it("renders watch-only Input screen for spectators with no guess input or submit button", () => {
+    const room = createRoomState("WATCH", { hostPlays: true, roundDurationSec: 30 });
+    room.phase = "input";
+    room.round = 1;
+    room.roundRemainingMs = 24000;
+    room.players = {
+      host_WATCH: makePlayer({ id: "host_WATCH", nickname: "מארח", isHost: true }),
+      p_1: makePlayer({ id: "p_1", nickname: "יעל" }),
+    };
+    room.spectators = {
+      spec_1: { id: "spec_1", nickname: "צופה", connected: true, joinedAt: 100 },
+    };
+    room.submittedPlayerIds = ["p_1"];
+
+    const inputView = createInputScreen(room, "spectator", "spec_1", {
+      onSubmitGuess: vi.fn(() => false),
+      onFinishRoundEarly: vi.fn(),
+      onKickPlayer: vi.fn(),
+    });
+    root.appendChild(inputView.element);
+
+    const watchCard = root.querySelector<HTMLElement>("#spectator-watch-card");
+    expect(watchCard).not.toBeNull();
+    expect(watchCard?.textContent).toContain("מצב צפייה");
+    expect(root.querySelector("#inp-guess")).toBeNull();
+    expect(root.querySelector("#btn-submit-guess")).toBeNull();
+    expect(root.querySelector("#timer-seconds")).not.toBeNull();
+
+    inputView.dispose();
+  });
+
+  it("enforces allowSpectators toggle, kick blocklist, locked-room spectating, and updates persistent header spectator badge", async () => {
+    type HostCbs = Parameters<typeof createHostTransport>[0];
+    let capturedHostCallbacks: HostCbs | null = null;
+    vi.mocked(createHostTransport).mockImplementationOnce((callbacks) => {
+      capturedHostCallbacks = callbacks;
+      return {
+        roomCode: "SPEC9",
+        status: "ready" as const,
+        relayHostToken: "mock_relay_token",
+        relayPlayerSenders: {},
+        playerReconnectTokens: {},
+        start: vi.fn(() => {
+          callbacks.onPeerStatusChange("ready", "SPEC9");
+        }),
+        broadcast: vi.fn(),
+        kickPeer: vi.fn(),
+        reconnect: vi.fn(),
+        dispose: vi.fn(),
+      };
+    });
+
+    const dispose = mountNamesisApp(root);
+    try {
+      // Host creates a room
+      root.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
+      expect(capturedHostCallbacks).not.toBeNull();
+
+      const toggleBtn = root.querySelector<HTMLButtonElement>("#btn-toggle-allow-spectators")!;
+      expect(toggleBtn).not.toBeNull();
+      expect(toggleBtn.getAttribute("aria-checked")).toBe("true");
+
+      // Persistent header spectator pill is hidden when count is 0
+      const headerPill = root.querySelector<HTMLElement>("#header-spectator-pill")!;
+      expect(headerPill.hidden).toBe(true);
+
+      // Spectator joins -> accepted with role: "spectator", header pill shows "צופים: 1"
+      const specJoin = capturedHostCallbacks!.onClientJoin(
+        "spec_1",
+        "צופה א",
+        false,
+        undefined,
+        true,
+      );
+      expect(specJoin).toMatchObject({ accepted: true, role: "spectator" });
+      expect(headerPill.hidden).toBe(false);
+      expect(headerPill.textContent).toContain("צופים: 1");
+
+      // Host disables spectators -> new spectator join is rejected with canSpectate: false
+      toggleBtn.click();
+      expect(toggleBtn.getAttribute("aria-checked")).toBe("false");
+      const blockedByToggle = capturedHostCallbacks!.onClientJoin(
+        "spec_2",
+        "צופה ב",
+        false,
+        undefined,
+        true,
+      );
+      expect(blockedByToggle).toMatchObject({ accepted: false, canSpectate: false });
+
+      // Re-enable spectators
+      toggleBtn.click();
+      expect(toggleBtn.getAttribute("aria-checked")).toBe("true");
+
+      // Join a regular player, then kick them -> kicked player cannot rejoin even as spectator
+      const playerJoin = capturedHostCallbacks!.onClientJoin("p_kick", "שחקן", false);
+      expect(playerJoin).toMatchObject({ accepted: true, role: "player" });
+
+      const kickBtn = Array.from(
+        root.querySelectorAll<HTMLButtonElement>('[data-kick-btn="true"]'),
+      ).find((btn) => (btn.getAttribute("aria-label") ?? "").includes("שחקן"));
+      expect(kickBtn).toBeDefined();
+      kickBtn!.click();
+      const confirmKickBtn = document.querySelector<HTMLButtonElement>("#btn-modal-confirm");
+      confirmKickBtn?.click();
+
+      const kickedSpecAttempt = capturedHostCallbacks!.onClientJoin(
+        "p_kick",
+        "שחקן",
+        false,
+        undefined,
+        true,
+      );
+      expect(kickedSpecAttempt).toMatchObject({ accepted: false, canSpectate: false });
+
+      // Spectator leaves -> header pill hides again
+      capturedHostCallbacks!.onClientLeave("spec_1");
+      expect(headerPill.hidden).toBe(true);
+
+      // Lock the room -> regular join gets canSpectate: true, spectator join succeeds
+      root.querySelector<HTMLButtonElement>("#btn-lobby-room-lock")!.click();
+
+      const lockedPlayerAttempt = capturedHostCallbacks!.onClientJoin("p_late", "מאחר", false);
+      expect(lockedPlayerAttempt).toMatchObject({ accepted: false, canSpectate: true });
+
+      const lockedSpecAttempt = capturedHostCallbacks!.onClientJoin(
+        "p_late",
+        "מאחר",
+        false,
+        undefined,
+        true,
+      );
+      expect(lockedSpecAttempt).toMatchObject({ accepted: true, role: "spectator" });
+      expect(headerPill.hidden).toBe(false);
+      expect(headerPill.textContent).toContain("צופים: 1");
+    } finally {
+      dispose();
+    }
+  });
+});

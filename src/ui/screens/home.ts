@@ -14,6 +14,7 @@ import {
   Check,
   Clock,
   Crown,
+  Eye,
   Flame,
   LoaderCircle,
   LogIn,
@@ -66,6 +67,15 @@ export interface ResumeHostSessionInfo {
   playerCount: number;
 }
 
+export interface HomeJoinOptions {
+  asSpectator?: boolean;
+}
+
+export interface HomeJoinStatusOptions {
+  canSpectate?: boolean;
+  spectatorCount?: number;
+}
+
 export interface HomeDailyChallengeState {
   dateKey: string;
   puzzleNumber: number;
@@ -80,7 +90,12 @@ export interface HomeScreenCallbacks {
   onViewDailySummary?: () => void;
   onDailyRollover?: () => void;
   onCreateHostRoom: () => void;
-  onJoinRoom: (roomCode: string, nickname: string, avatar?: PlayerAvatar) => void;
+  onJoinRoom: (
+    roomCode: string,
+    nickname: string,
+    avatar?: PlayerAvatar,
+    options?: HomeJoinOptions,
+  ) => void;
   onAvatarChange?: (avatar: PlayerAvatar) => void;
   onClearDeepLink: () => void;
   onResumeSession?: (roomCode: string, nickname: string) => void;
@@ -99,6 +114,8 @@ export interface HomeScreenState {
   isJoining: boolean;
   errorMessage: string;
   errorField?: HomeJoinErrorField;
+  canSpectate?: boolean;
+  spectatorCount?: number;
   resumeSession?: ResumeSessionInfo | null;
   resumeHostSession?: ResumeHostSessionInfo | null;
   soloCareerStats?: SoloCareerStats | null;
@@ -112,6 +129,7 @@ export interface HomeScreenView {
     isJoining: boolean,
     errorMessage: string,
     errorField?: HomeJoinErrorField,
+    options?: HomeJoinStatusOptions,
   ) => void;
   clearResumeSession: () => void;
   clearDeepLink: () => void;
@@ -138,6 +156,19 @@ export function createHomeScreen(
         className: "text-lg sm:text-xl font-black text-white",
         text: "הצטרפות לחדר קיים",
       });
+
+  const homeSpectatorCountText = el("span", { text: "" });
+  const homeSpectatorPill = el(
+    "span",
+    {
+      id: "home-spectator-pill",
+      className:
+        "inline-flex items-center gap-1 rounded-full border border-cyan-400/35 bg-gradient-to-r from-indigo-500/25 to-cyan-500/20 px-2.5 py-0.5 text-[11px] font-bold text-cyan-200",
+      attrs: { hidden: true },
+    },
+    icon(Eye, "w-3 h-3 text-cyan-300 shrink-0"),
+    homeSpectatorCountText,
+  );
 
   const clearRoomBtn = el("button", {
     className:
@@ -169,31 +200,39 @@ export function createHomeScreen(
   };
 
   let activeErrorField: HomeJoinErrorField = null;
+  let activeCanSpectate = false;
 
   const isRoomFieldVisible = (): boolean =>
     !deepLinked && !roomFieldWrapper.hidden && !roomFieldWrapper.classList.contains("hidden");
 
-  const clearErrorBanner = (): void => {
+  const resetErrorBannerUi = (): void => {
     activeErrorField = null;
+    activeCanSpectate = false;
     errorMessageEl.textContent = "";
     recoveryActionsBar.hidden = true;
     if (recoveryActionsBar.parentElement === errorBanner) {
       recoveryActionsBar.remove();
     }
-    errorBanner.hidden = true;
+    errorBannerView.setVisible(false);
+    homeSpectatorPill.hidden = true;
+    joinBtn.disabled = false;
+    joinBtn.removeAttribute("aria-disabled");
+    spectateSecondaryBtn.hidden = false;
+  };
+
+  const clearErrorBanner = (): void => {
+    resetErrorBannerUi();
     setFieldError(roomInput, "home-error-banner", false);
     setFieldError(nickInput, "home-error-banner", false);
   };
 
   const clearFieldErrorOnEdit = (field: "room" | "nick"): void => {
-    if (activeErrorField !== field) return;
-    activeErrorField = null;
-    errorMessageEl.textContent = "";
-    recoveryActionsBar.hidden = true;
-    if (recoveryActionsBar.parentElement === errorBanner) {
-      recoveryActionsBar.remove();
+    if (field === "room" && activeCanSpectate) {
+      clearErrorBanner();
+      return;
     }
-    errorBanner.hidden = true;
+    if (activeErrorField !== field) return;
+    resetErrorBannerUi();
     setFieldError(field === "room" ? roomInput : nickInput, "home-error-banner", false);
   };
 
@@ -339,17 +378,45 @@ export function createHomeScreen(
   });
   avatarPicker.element.hidden = true;
 
-  const submitJoin = (): void => {
+  const submitJoin = (asSpectator = false): void => {
     const cleanCode = sanitizeRoomCode(roomInput.value);
     roomInput.value = cleanCode;
     syncRoomInputDir();
-    callbacks.onJoinRoom(cleanCode, nickInput.value.trim(), { ...selectedAvatar });
+    if (asSpectator) {
+      callbacks.onJoinRoom(
+        cleanCode,
+        nickInput.value.trim(),
+        { ...selectedAvatar },
+        {
+          asSpectator: true,
+        },
+      );
+    } else {
+      callbacks.onJoinRoom(cleanCode, nickInput.value.trim(), { ...selectedAvatar });
+    }
   };
 
   const errorMessageEl = el("p", {
     id: "home-error-text",
     className: "leading-relaxed",
   });
+
+  const joinSpectatorBannerBtn = el(
+    "button",
+    {
+      id: "btn-home-join-spectator",
+      className:
+        "w-full min-h-[44px] rounded-xl bg-gradient-to-r from-indigo-500 to-cyan-500 hover:brightness-110 disabled:opacity-50 disabled:cursor-not-allowed text-white font-black text-sm px-4 inline-flex items-center justify-center gap-2 shadow-lg shadow-cyan-950/40 transition",
+      attrs: { type: "button", hidden: true },
+      on: {
+        click: () => {
+          submitJoin(true);
+        },
+      },
+    },
+    icon(Eye, "w-4 h-4 shrink-0"),
+    el("span", { text: "הצטרף כצופה" }),
+  );
 
   const retryJoinBtn = createRecoveryActionButton({
     id: "btn-home-retry-join",
@@ -360,7 +427,7 @@ export function createHomeScreen(
     iconNode: RotateCcw,
     iconClassName: "w-3.5 h-3.5 shrink-0",
     onClick: () => {
-      submitJoin();
+      submitJoin(false);
     },
   });
 
@@ -388,16 +455,26 @@ export function createHomeScreen(
     },
   });
 
+  const defaultChangeCodeClass = changeCodeBtn.className;
+  const defaultCreateRoomClass = createRoomFromErrorBtn.className;
+
+  const recoverySecondaryRow = el(
+    "div",
+    { className: "flex flex-wrap items-center gap-2 w-full" },
+    retryJoinBtn,
+    changeCodeBtn,
+    createRoomFromErrorBtn,
+  );
+
   const recoveryActionsBar = el(
     "div",
     {
       id: "home-error-recovery-actions",
-      className: "flex flex-wrap items-center gap-2",
+      className: "flex flex-col gap-2.5",
       attrs: { hidden: true },
     },
-    retryJoinBtn,
-    changeCodeBtn,
-    createRoomFromErrorBtn,
+    joinSpectatorBannerBtn,
+    recoverySecondaryRow,
   );
 
   const errorBannerView = createRecoveryBanner({
@@ -428,12 +505,29 @@ export function createHomeScreen(
     {
       id: "btn-join-room",
       className:
-        "mt-auto w-full min-h-[52px] rounded-2xl btn-action-indigo disabled:opacity-60 text-white font-black text-base px-5 inline-flex items-center justify-center gap-2 shadow-lg shadow-indigo-950/50 transition",
+        "mt-auto w-full min-h-[52px] rounded-2xl btn-action-indigo disabled:opacity-45 disabled:cursor-not-allowed text-white font-black text-base px-5 inline-flex items-center justify-center gap-2 shadow-lg shadow-indigo-950/50 transition",
       attrs: { type: "submit" },
     },
     joinBtnIcon,
     joinBtnSpinner,
     joinBtnLabel,
+  );
+
+  const spectateSecondaryBtn = el(
+    "button",
+    {
+      id: "btn-join-spectator",
+      className:
+        "w-full min-h-[44px] rounded-2xl bg-cyan-500/10 hover:bg-cyan-500/20 disabled:opacity-45 disabled:cursor-not-allowed border border-cyan-400/35 text-cyan-200 font-bold text-sm px-4 inline-flex items-center justify-center gap-2 transition",
+      attrs: { type: "button" },
+      on: {
+        click: () => {
+          submitJoin(true);
+        },
+      },
+    },
+    icon(Eye, "w-4 h-4 text-cyan-300 shrink-0"),
+    el("span", { text: "הצטרף כצופה" }),
   );
 
   const joinForm = el(
@@ -444,7 +538,7 @@ export function createHomeScreen(
       on: {
         submit: (ev) => {
           ev.preventDefault();
-          submitJoin();
+          submitJoin(false);
         },
       },
     },
@@ -474,7 +568,7 @@ export function createHomeScreen(
       avatarPicker.element,
     ),
     errorBanner,
-    joinBtn,
+    el("div", { className: "mt-auto flex flex-col gap-2" }, joinBtn, spectateSecondaryBtn),
   );
 
   const joinCard = el(
@@ -485,7 +579,7 @@ export function createHomeScreen(
       { className: "flex items-center justify-between gap-2" },
       el(
         "div",
-        { className: "flex items-center gap-2.5" },
+        { className: "flex items-center gap-2.5 min-w-0" },
         el(
           "span",
           {
@@ -494,7 +588,12 @@ export function createHomeScreen(
           },
           icon(Users, "w-5 h-5"),
         ),
-        joinHeading,
+        el(
+          "div",
+          { className: "flex flex-wrap items-center gap-2 min-w-0" },
+          joinHeading,
+          homeSpectatorPill,
+        ),
       ),
       clearRoomBtn,
     ),
@@ -984,12 +1083,35 @@ export function createHomeScreen(
     isJoining: boolean,
     errorMessage: string,
     errorField: HomeJoinErrorField = null,
+    statusOptions: HomeJoinStatusOptions = {},
   ): void => {
-    joinBtn.disabled = isJoining;
+    const canSpectate = Boolean(!isJoining && errorMessage && statusOptions.canSpectate);
+    const spectatorCount =
+      typeof statusOptions.spectatorCount === "number" && statusOptions.spectatorCount > 0
+        ? statusOptions.spectatorCount
+        : 0;
+    activeCanSpectate = canSpectate;
+
+    joinBtn.disabled = isJoining || canSpectate;
+    if (canSpectate) {
+      joinBtn.setAttribute("aria-disabled", "true");
+    } else {
+      joinBtn.removeAttribute("aria-disabled");
+    }
+    spectateSecondaryBtn.disabled = isJoining;
+    spectateSecondaryBtn.hidden = canSpectate;
+    joinSpectatorBannerBtn.disabled = isJoining;
     retryJoinBtn.disabled = isJoining;
     joinBtnIcon.hidden = isJoining;
     joinBtnSpinner.hidden = !isJoining;
     joinBtnLabel.textContent = isJoining ? "מתחבר למארח..." : "הצטרפות למשחק";
+
+    if (spectatorCount > 0 && Boolean(errorMessage)) {
+      homeSpectatorCountText.textContent = `צופים: ${spectatorCount}`;
+      homeSpectatorPill.hidden = false;
+    } else {
+      homeSpectatorPill.hidden = true;
+    }
 
     if (resumeBtn) {
       resumeBtn.disabled = isJoining;
@@ -999,12 +1121,24 @@ export function createHomeScreen(
     }
 
     errorMessageEl.textContent = errorMessage;
+    errorMessageEl.className = canSpectate
+      ? "leading-relaxed text-center text-xs sm:text-sm"
+      : "leading-relaxed";
     errorBannerView.setVisible(Boolean(errorMessage));
     if (errorMessage) {
       errorBannerView.announce(errorMessage, "assertive");
     }
 
     const showRecoveryActions = Boolean(errorMessage) && errorField === "form";
+    joinSpectatorBannerBtn.hidden = !canSpectate;
+    retryJoinBtn.hidden = canSpectate;
+    const spectatorSecondaryClass =
+      "flex-1 inline-flex items-center justify-center gap-1.5 min-h-[44px] px-3.5 py-2 rounded-full bg-white/5 border border-white/15 text-slate-200 hover:bg-white/10 transition-colors text-xs font-bold";
+    changeCodeBtn.className = canSpectate ? spectatorSecondaryClass : defaultChangeCodeClass;
+    createRoomFromErrorBtn.className = canSpectate
+      ? spectatorSecondaryClass
+      : defaultCreateRoomClass;
+
     recoveryActionsBar.hidden = !showRecoveryActions;
     if (showRecoveryActions) {
       if (recoveryActionsBar.parentElement !== errorBanner) {
@@ -1017,7 +1151,7 @@ export function createHomeScreen(
     const nextField: HomeJoinErrorField = !isJoining && errorMessage ? errorField : null;
     activeErrorField = nextField;
 
-    if (nextField === "form" && deepLinked) {
+    if (nextField === "form" && deepLinked && !canSpectate) {
       roomFieldWrapper.className = "space-y-1.5";
     }
 
@@ -1039,7 +1173,10 @@ export function createHomeScreen(
     resumeBtn = null;
   };
 
-  updateJoinStatus(initial.isJoining, initial.errorMessage, initial.errorField ?? null);
+  updateJoinStatus(initial.isJoining, initial.errorMessage, initial.errorField ?? null, {
+    canSpectate: initial.canSpectate,
+    spectatorCount: initial.spectatorCount,
+  });
 
   return {
     element: main,

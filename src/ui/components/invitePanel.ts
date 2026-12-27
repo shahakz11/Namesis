@@ -6,7 +6,7 @@
  * native Web Share / clipboard fallback behave identically everywhere.
  */
 
-import { Check, Copy, Lock, LockOpen, QrCode, Share2, TriangleAlert } from "lucide";
+import { Check, Copy, Eye, EyeOff, Lock, LockOpen, QrCode, Share2, TriangleAlert } from "lucide";
 import { buildInviteUrl, isLocalhostUrl } from "@/network";
 import { copyToClipboard, el, icon, isShareAbortError, type LucideIconNode } from "../dom";
 
@@ -45,6 +45,7 @@ export interface InvitePanelIds {
   copyLinkBtn?: string;
   shareLinkBtn?: string;
   lockToggleBtn?: string;
+  spectatorsToggleBtn?: string;
 }
 
 export interface InvitePanelOptions {
@@ -54,12 +55,20 @@ export interface InvitePanelOptions {
   canToggleLock?: boolean;
   isLocked?: boolean;
   onToggleLock?: () => void;
+  canToggleSpectators?: boolean;
+  allowSpectators?: boolean;
+  onToggleSpectators?: () => void;
   ids?: InvitePanelIds;
 }
 
 export interface InvitePanelHandle {
   element: HTMLElement;
-  update: (roomCode: string, baseUrl: string, isLocked?: boolean) => void;
+  update: (
+    roomCode: string,
+    baseUrl: string,
+    isLocked?: boolean,
+    allowSpectators?: boolean,
+  ) => void;
   dispose: () => void;
 }
 
@@ -68,6 +77,7 @@ export function createInvitePanel(options: InvitePanelOptions): InvitePanelHandl
   let currentRoomCode = options.roomCode;
   let currentBaseUrl = options.baseUrl;
   let currentLocked = Boolean(options.isLocked);
+  let currentAllowSpectators = options.allowSpectators !== false;
   let lastQrInviteUrl = "";
   let qrRequestSeq = 0;
   let disposed = false;
@@ -382,6 +392,60 @@ export function createInvitePanel(options: InvitePanelOptions): InvitePanelHandl
     syncLockToggleUi();
   }
 
+  const showSpectatorsToggle = Boolean(options.canToggleSpectators && options.onToggleSpectators);
+  let spectatorsToggleBtn: HTMLButtonElement | null = null;
+
+  const syncSpectatorsToggleUi = (): void => {
+    if (!spectatorsToggleBtn) return;
+    const on = currentAllowSpectators;
+    spectatorsToggleBtn.setAttribute("aria-checked", String(on));
+    spectatorsToggleBtn.setAttribute(
+      "aria-label",
+      on ? "אפשר צופים פעיל — לחצו לכיבוי צפייה בחדר" : "אפשר צופים כבוי — לחצו להפעלת צפייה בחדר",
+    );
+    spectatorsToggleBtn.dataset.allowSpectators = String(on);
+    spectatorsToggleBtn.className = `w-full min-h-[44px] px-3.5 py-2 rounded-2xl border flex items-center justify-between gap-3 transition ${
+      on
+        ? "border-cyan-400/50 bg-cyan-500/15 hover:bg-cyan-500/20 text-cyan-100"
+        : "border-slate-700/80 bg-slate-900/65 hover:bg-slate-800/80 text-slate-200"
+    }`;
+
+    const labelWrap = el(
+      "span",
+      { className: "flex items-center gap-2 text-sm font-bold" },
+      icon(on ? Eye : EyeOff, `w-4 h-4 shrink-0 ${on ? "text-cyan-300" : "text-slate-400"}`),
+      el("span", { text: "אפשר צופים" }),
+    );
+    const track = el(
+      "span",
+      {
+        className: `w-11 h-6 rounded-full p-0.5 inline-flex items-center justify-start transition-colors shrink-0 ${on ? "bg-cyan-400" : "bg-slate-700"}`,
+        dataset: { switchTrack: "true" },
+      },
+      el("span", {
+        className: `inline-block w-5 h-5 rounded-full bg-white shadow transition-transform duration-200 ${on ? "rtl:-translate-x-5 ltr:translate-x-5" : "translate-x-0"}`,
+      }),
+    );
+    spectatorsToggleBtn.replaceChildren(labelWrap, track);
+  };
+
+  if (showSpectatorsToggle) {
+    spectatorsToggleBtn = el("button", {
+      id: ids.spectatorsToggleBtn,
+      attrs: {
+        type: "button",
+        role: "switch",
+        "aria-checked": String(currentAllowSpectators),
+      },
+      on: {
+        click: () => {
+          options.onToggleSpectators?.();
+        },
+      },
+    });
+    syncSpectatorsToggleUi();
+  }
+
   const element = el(
     "div",
     { className: "w-full flex flex-col items-center text-center gap-4" },
@@ -400,15 +464,25 @@ export function createInvitePanel(options: InvitePanelOptions): InvitePanelHandl
     lockToggleBtn
       ? el("div", { className: "w-full space-y-1.5" }, lockToggleBtn, lockStatusHint)
       : null,
+    spectatorsToggleBtn,
   );
 
-  const update = (roomCode: string, baseUrl: string, isLocked?: boolean): void => {
+  const update = (
+    roomCode: string,
+    baseUrl: string,
+    isLocked?: boolean,
+    allowSpectators?: boolean,
+  ): void => {
     if (disposed) return;
     currentRoomCode = roomCode;
     currentBaseUrl = baseUrl;
     if (isLocked !== undefined && currentLocked !== isLocked) {
       currentLocked = isLocked;
       syncLockToggleUi();
+    }
+    if (allowSpectators !== undefined && currentAllowSpectators !== allowSpectators) {
+      currentAllowSpectators = allowSpectators;
+      syncSpectatorsToggleUi();
     }
     if (codeText.textContent !== roomCode) {
       codeText.textContent = roomCode;

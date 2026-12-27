@@ -16,7 +16,7 @@ export type RoundPhase =
 
 export type AppScreen = "home" | "room";
 
-export type AppRole = "host" | "player";
+export type AppRole = "host" | "player" | "spectator";
 
 export type PeerStatus = "idle" | "connecting" | "ready" | "reconnecting" | "offline" | "error";
 
@@ -77,10 +77,12 @@ export interface GameSettings {
   customConstraintPool?: ConstraintId[];
   botDifficulty: BotDifficulty;
   hostPlays: boolean;
+  allowSpectators?: boolean;
   countdownSec: number;
 }
 
 export const MAX_PLAYERS_PER_ROOM = 24;
+export const MAX_SPECTATORS_PER_ROOM = 16;
 
 /**
  * Curated allowlist of 16 playful emojis for human player avatars.
@@ -216,6 +218,7 @@ export const DEFAULT_GAME_SETTINGS: Readonly<GameSettings> = Object.freeze({
   customConstraintId: "none",
   botDifficulty: "medium",
   hostPlays: false,
+  allowSpectators: true,
   countdownSec: 3,
 });
 
@@ -247,6 +250,13 @@ export interface Player {
   firstPlaceCount: number;
   /** Lowest valid population count achieved by this player (podium tie-breaker #1) */
   bestRarityCount: number | null;
+}
+
+export interface Spectator {
+  id: string;
+  nickname: string;
+  connected: boolean;
+  joinedAt: number;
 }
 
 export interface Submission {
@@ -361,6 +371,8 @@ export interface RoomState {
   /** Round numbers (1-indexed) explicitly skipped by the host after a scoring failure */
   skippedRounds?: number[];
   players: Record<string, Player>;
+  /** Read-only spectators watching the room (never scored or counted as active players) */
+  spectators?: Record<string, Spectator>;
   /** Round number (1-indexed) -> playerId -> Submission (host keeps full map) */
   submissions: Record<number, Record<string, Submission>>;
   /** Safe list of player IDs who have submitted in the current round (no secret guess leak) */
@@ -412,6 +424,7 @@ export type ClientToHostMessage =
       nickname: string;
       avatarEmoji?: AvatarEmoji;
       avatarColor?: AvatarColor;
+      asSpectator?: boolean;
     }
   | {
       type: "REJOIN";
@@ -420,6 +433,7 @@ export type ClientToHostMessage =
       reconnectToken?: string;
       avatarEmoji?: AvatarEmoji;
       avatarColor?: AvatarColor;
+      asSpectator?: boolean;
     }
   | {
       type: "UPDATE_AVATAR";
@@ -453,6 +467,9 @@ export type HostToClientMessage =
       type: "JOIN_ACK";
       playerId: string;
       accepted: boolean;
+      role?: Exclude<AppRole, "host">;
+      canSpectate?: boolean;
+      spectatorCount?: number;
       assignedNickname?: string;
       reconnectToken?: string;
       reason?: string;
@@ -609,6 +626,12 @@ export function isValidRoomState(value: unknown): value is SanitizedRoomState {
     }
   }
   if (!isRecord(value["settings"])) return false;
+  if (
+    value["settings"]["allowSpectators"] !== undefined &&
+    typeof value["settings"]["allowSpectators"] !== "boolean"
+  ) {
+    return false;
+  }
   if (!isFiniteNumber(value["roundRemainingMs"]) || value["roundRemainingMs"] < 0) return false;
   if (!isFiniteNumber(value["roundTotalDurationMs"]) || value["roundTotalDurationMs"] < 0) {
     return false;
@@ -638,6 +661,17 @@ export function isValidRoomState(value: unknown): value is SanitizedRoomState {
     }
   }
   if (!isRecord(value["players"])) return false;
+  if (value["spectators"] !== undefined) {
+    if (!isRecord(value["spectators"])) return false;
+    for (const [specKey, specVal] of Object.entries(value["spectators"])) {
+      if (!isSafeIdentifier(specKey, 2, 64)) return false;
+      if (!isRecord(specVal)) return false;
+      if (typeof specVal["id"] !== "string" || specVal["id"] !== specKey) return false;
+      if (!isNonEmptyString(specVal["nickname"], 1, 32)) return false;
+      if (typeof specVal["connected"] !== "boolean") return false;
+      if (!isFiniteNumber(specVal["joinedAt"]) || specVal["joinedAt"] < 0) return false;
+    }
+  }
   if (!isRecord(value["submissions"])) return false;
   if (!Array.isArray(value["submittedPlayerIds"])) return false;
   if (!isRecord(value["roundResults"])) return false;
@@ -662,7 +696,8 @@ export function isValidClientMessage(value: unknown): value is ClientToHostMessa
         isValidClientPlayerId(value["playerId"]) &&
         isNonEmptyString(value["nickname"], 2, 24) &&
         (value["avatarEmoji"] == null || isValidAvatarEmoji(value["avatarEmoji"])) &&
-        (value["avatarColor"] == null || isValidAvatarColor(value["avatarColor"]))
+        (value["avatarColor"] == null || isValidAvatarColor(value["avatarColor"])) &&
+        (value["asSpectator"] == null || typeof value["asSpectator"] === "boolean")
       );
     case "REJOIN":
       return (
@@ -670,7 +705,8 @@ export function isValidClientMessage(value: unknown): value is ClientToHostMessa
         (value["nickname"] == null || isNonEmptyString(value["nickname"], 2, 24)) &&
         (value["reconnectToken"] == null || isValidReconnectToken(value["reconnectToken"])) &&
         (value["avatarEmoji"] == null || isValidAvatarEmoji(value["avatarEmoji"])) &&
-        (value["avatarColor"] == null || isValidAvatarColor(value["avatarColor"]))
+        (value["avatarColor"] == null || isValidAvatarColor(value["avatarColor"])) &&
+        (value["asSpectator"] == null || typeof value["asSpectator"] === "boolean")
       );
     case "UPDATE_AVATAR":
       return (
@@ -708,6 +744,13 @@ export function isValidHostMessage(value: unknown): value is HostToClientMessage
       return (
         isSafeIdentifier(value["playerId"], 2, 64) &&
         typeof value["accepted"] === "boolean" &&
+        (value["role"] == null || value["role"] === "player" || value["role"] === "spectator") &&
+        (value["canSpectate"] == null || typeof value["canSpectate"] === "boolean") &&
+        (value["spectatorCount"] == null ||
+          (isFiniteNumber(value["spectatorCount"]) &&
+            Number.isInteger(value["spectatorCount"]) &&
+            value["spectatorCount"] >= 0 &&
+            value["spectatorCount"] <= MAX_SPECTATORS_PER_ROOM)) &&
         (value["assignedNickname"] == null || isNonEmptyString(value["assignedNickname"], 1, 32)) &&
         (value["reconnectToken"] == null || isValidReconnectToken(value["reconnectToken"])) &&
         (value["reason"] == null || typeof value["reason"] === "string") &&
