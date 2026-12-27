@@ -25,6 +25,7 @@ import {
   TriangleAlert,
   X,
 } from "lucide";
+import { getCountryMeta } from "@/data/countryMeta";
 import { getConstraintById, validateLiveInput } from "@/engine";
 import {
   type AppRole,
@@ -32,6 +33,7 @@ import {
   type LiveInputValidation,
   type Player,
   type RoomState,
+  resolveGameCountry,
 } from "@/types";
 import { announceAssertive, announcePolite } from "../announcer";
 import { createPlayerAvatarBadge } from "../components/avatarBadge";
@@ -263,7 +265,10 @@ export function createInputScreen(
     }),
     el("p", {
       className: "text-sm text-slate-200",
-      text: constraint.description,
+      text:
+        initialRoom.constraint === "none"
+          ? getCountryMeta(initialRoom.settings.country).openConstraintDescription
+          : constraint.description,
     }),
   );
 
@@ -481,21 +486,22 @@ export function createInputScreen(
       }
     };
 
+    const initialCountryMeta = getCountryMeta(initialRoom.settings.country);
     guessInput = el("input", {
       id: "inp-guess",
       className:
         "namesis-input w-full min-h-[60px] rounded-2xl bg-slate-950/85 border-2 px-4 text-center text-2xl sm:text-3xl font-black text-white placeholder:text-lg placeholder:font-medium transition",
       attrs: {
         type: "text",
-        dir: "rtl",
-        lang: "he",
+        dir: initialCountryMeta.inputDir,
+        lang: initialCountryMeta.inputLang,
         autocomplete: "off",
         autocorrect: "off",
         autocapitalize: "off",
         spellcheck: "false",
         enterkeyhint: "send",
         maxlength: "30",
-        placeholder: "הקלידו שם פרטי בעברית...",
+        placeholder: initialCountryMeta.inputPlaceholder,
         "aria-describedby": "live-constraint-feedback",
       },
     });
@@ -516,7 +522,11 @@ export function createInputScreen(
         syncSubmitButtonState(false);
         return;
       }
-      const result = validateLiveInput(rawValue, initialRoom.constraint);
+      const result = validateLiveInput(
+        rawValue,
+        initialRoom.constraint,
+        resolveGameCountry(latestRoom.settings.country),
+      );
       syncSubmitButtonState(result.canSubmit);
       liveFeedbackMsg.textContent = result.message;
       liveFeedbackMsg.className = `${LIVE_FEEDBACK_BASE_CLASS} ${getLiveFeedbackToneClass(result)}`;
@@ -592,7 +602,11 @@ export function createInputScreen(
             }
             if (hasSubmittedLocally && !isEditingSubmitted) return;
             const raw = guessInput.value.trim();
-            const result = validateLiveInput(raw, initialRoom.constraint);
+            const result = validateLiveInput(
+              raw,
+              initialRoom.constraint,
+              resolveGameCountry(latestRoom.settings.country),
+            );
 
             if (!result.canSubmit) {
               syncSubmitButtonState(false);
@@ -1109,6 +1123,9 @@ export function createInputScreen(
   );
 
   // Finalizing Banner (shown in-place when `phase === "finalizing"` and no active scoring error)
+  const finalizingBannerTextEl = el("span", {
+    text: getCountryMeta(initialRoom.settings.country).finalizingBannerText,
+  });
   const finalizingBanner = el(
     "div",
     {
@@ -1118,7 +1135,7 @@ export function createInputScreen(
       attrs: { hidden: true },
     },
     icon(LoaderCircle, "w-4 h-4 animate-spin text-amber-300"),
-    el("span", { text: "בודק שמות במאגר הלמ״ס ומחשב נקודות..." }),
+    finalizingBannerTextEl,
   );
 
   // Scoring Error Recovery Banner (shown in-place when `phase === "finalizing"` and `room.scoringError` is active)
@@ -1811,11 +1828,27 @@ export function createInputScreen(
     }
     syncEarlyFinishCopy();
 
+    const activeCountryMeta = getCountryMeta(room.settings.country);
+    if (guessInput) {
+      if (guessInput.getAttribute("dir") !== activeCountryMeta.inputDir) {
+        guessInput.setAttribute("dir", activeCountryMeta.inputDir);
+      }
+      if (guessInput.getAttribute("lang") !== activeCountryMeta.inputLang) {
+        guessInput.setAttribute("lang", activeCountryMeta.inputLang);
+      }
+      if (guessInput.getAttribute("placeholder") !== activeCountryMeta.inputPlaceholder) {
+        guessInput.setAttribute("placeholder", activeCountryMeta.inputPlaceholder);
+      }
+    }
+    if (finalizingBannerTextEl.textContent !== activeCountryMeta.finalizingBannerText) {
+      finalizingBannerTextEl.textContent = activeCountryMeta.finalizingBannerText;
+    }
+
     if (isFinalizing && !prevFinalizingForSr) {
       prevFinalizingForSr = true;
       prevPausedForSr = isPaused;
       prevSubmittedCount = submittedCount;
-      announcePolite("בודק שמות במאגר הלמ״ס ומחשב נקודות...");
+      announcePolite(activeCountryMeta.finalizingBannerText);
     } else {
       prevFinalizingForSr = isFinalizing;
       if (isPaused !== prevPausedForSr) {

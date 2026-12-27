@@ -3,8 +3,10 @@
  * rarity tiers/meters, leaderboard & podium tie-breakers, and WhatsApp share summary.
  */
 
+import { getCountryMeta } from "@/data/countryMeta";
 import {
   type ConstraintId,
+  type GameCountry,
   getOwnRecordValue,
   type LookupSource,
   type MostConsistentRecord,
@@ -14,6 +16,7 @@ import {
   type RarityTier,
   type RoomState,
   type RoundResult,
+  resolveGameCountry,
   type Submission,
   type SubmissionStatus,
 } from "@/types";
@@ -92,7 +95,9 @@ export async function scoreRound(
   submissions: Readonly<Record<string, Submission>>,
   constraintId: ConstraintId,
   db: NameDatabase,
+  country: GameCountry = "IL",
 ): Promise<RoundResult[]> {
+  const resolvedCountry = resolveGameCountry(country);
   const activePlayers = players.filter((p) => !p.joinedMidRound);
 
   const evaluated: EvaluatedSubmission[] = await Promise.all(
@@ -109,6 +114,45 @@ export async function scoreRound(
           count: 0,
           status: "no_submission",
           source: "none",
+          submittedAt,
+        };
+      }
+
+      if (resolvedCountry === "US") {
+        const cleaned = rawName.replace(/\s+/g, " ");
+        const latinLetters = cleaned.replace(/[^A-Za-z]/g, "");
+        if (!/^[A-Za-z][A-Za-z\s'-]{0,29}$/.test(cleaned) || latinLetters.length < 2) {
+          return {
+            player,
+            rawName,
+            canonicalName: cleaned,
+            count: 0,
+            status: "not_found",
+            source: "none",
+            submittedAt,
+          };
+        }
+
+        const localLookup = db.lookup(cleaned);
+        if (!localLookup.found || localLookup.count < 1) {
+          return {
+            player,
+            rawName,
+            canonicalName: localLookup.canonical || cleaned,
+            count: 0,
+            status: "not_found",
+            source: "none",
+            submittedAt,
+          };
+        }
+
+        return {
+          player,
+          rawName,
+          canonicalName: localLookup.canonical,
+          count: localLookup.count,
+          status: "valid",
+          source: localLookup.source,
           submittedAt,
         };
       }
@@ -183,11 +227,14 @@ export async function scoreRound(
     }),
   );
 
-  // Duplicate detection across all tentatively valid submissions using canonical final-letter-unified key
+  // Duplicate detection across all tentatively valid submissions
   const dedupeGroups = new Map<string, EvaluatedSubmission[]>();
   for (const item of evaluated) {
     if (item.status !== "valid") continue;
-    const dedupeKey = unifyFinalLetters(normalizeHebrewName(item.canonicalName));
+    const dedupeKey =
+      resolvedCountry === "US"
+        ? item.canonicalName.trim().toLowerCase()
+        : unifyFinalLetters(normalizeHebrewName(item.canonicalName));
     const bucket = dedupeGroups.get(dedupeKey);
     if (bucket) {
       bucket.push(item);
@@ -618,7 +665,10 @@ export function formatShareSummary(
 
     if (rarest?.name && rarest.count > 0) {
       const formattedCount = rarest.count.toLocaleString("he-IL");
-      lines.push(`💎 השם הכי נדיר שלי: "${rarest.name}" (רק ${formattedCount} בישראל)`);
+      const countryMeta = getCountryMeta(room.settings.country);
+      lines.push(
+        `💎 השם הכי נדיר שלי: "${rarest.name}" (${countryMeta.formatOnlyInCountry(formattedCount)})`,
+      );
     }
 
     lines.push("");
@@ -639,8 +689,9 @@ export function formatShareSummary(
 
   if (room.rarestOverall) {
     const formattedCount = room.rarestOverall.count.toLocaleString("he-IL");
+    const countryMeta = getCountryMeta(room.settings.country);
     lines.push(
-      `💎 השם הכי נדיר: "${room.rarestOverall.name}" (רק ${formattedCount} בישראל — ${room.rarestOverall.nickname})`,
+      `💎 השם הכי נדיר: "${room.rarestOverall.name}" (${countryMeta.formatOnlyInCountry(formattedCount)} — ${room.rarestOverall.nickname})`,
     );
   }
 

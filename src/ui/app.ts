@@ -28,6 +28,7 @@ import {
   getDailyDateKey,
   getDailyPuzzleNumber,
   loadDefaultNameDatabase,
+  loadNameDatabaseForCountry,
   type NameDatabase,
   normalizeHebrewName,
   pickBotGuess,
@@ -67,6 +68,7 @@ import {
   type AudioCue,
   type ConstraintId,
   DEFAULT_PLAYER_AVATAR,
+  type GameCountry,
   type GameSettings,
   getFallbackAvatar,
   getOwnRecordValue,
@@ -88,6 +90,7 @@ import {
   type RoomState,
   type RoundPhase,
   type RoundResult,
+  resolveGameCountry,
   type ScoringErrorKind,
   type Spectator,
   sanitizeRoomCode,
@@ -287,36 +290,44 @@ function findPlayerRarestValidName(
 export function mountNamesisApp(root: HTMLElement): () => void {
   root.replaceChildren();
 
-  let db: NameDatabase | null = null;
-  let dbLoadPromise: Promise<NameDatabase> | null = null;
-  const getSyncDb = (): NameDatabase | null => {
-    if (db) {
-      return db;
+  const dbByCountry = new Map<GameCountry, NameDatabase>();
+  const dbLoadPromises = new Map<GameCountry, Promise<NameDatabase>>();
+  const getSyncDb = (country: GameCountry = "IL"): NameDatabase | null => {
+    const cached = dbByCountry.get(country);
+    if (cached) {
+      return cached;
     }
-    const loadedRaw = getLoadedNamesDb();
-    if (loadedRaw) {
-      db = createNameDatabase(loadedRaw, { preNormalized: true });
-      return db;
+    if (country === "IL") {
+      const loadedRaw = getLoadedNamesDb();
+      if (loadedRaw) {
+        const created = createNameDatabase(loadedRaw, { preNormalized: true });
+        dbByCountry.set("IL", created);
+        return created;
+      }
     }
     return null;
   };
-  const ensureHostDb = (): Promise<NameDatabase> => {
-    const syncDb = getSyncDb();
+  const ensureHostDb = (country: GameCountry = "IL"): Promise<NameDatabase> => {
+    const syncDb = getSyncDb(country);
     if (syncDb) {
       return Promise.resolve(syncDb);
     }
-    if (!dbLoadPromise) {
-      dbLoadPromise = loadDefaultNameDatabase()
+    let pending = dbLoadPromises.get(country);
+    if (!pending) {
+      const loaderPromise =
+        country === "IL" ? loadDefaultNameDatabase() : loadNameDatabaseForCountry(country);
+      pending = loaderPromise
         .then((loaded) => {
-          db = loaded;
+          dbByCountry.set(country, loaded);
           return loaded;
         })
         .catch((err) => {
-          dbLoadPromise = null;
+          dbLoadPromises.delete(country);
           throw err;
         });
+      dbLoadPromises.set(country, pending);
     }
-    return dbLoadPromise;
+    return pending;
   };
 
   const sound = createSoundController();
@@ -325,6 +336,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   let screen: AppScreen = "home";
   let role: AppRole = "host";
   let room: RoomState | null = null;
+  let selectedHomeCountry: GameCountry = "IL";
   let localPlayerId: string | null = null;
   let hostNickname = "מארח";
   let isSoloSession = false;
@@ -770,10 +782,14 @@ export function mountNamesisApp(root: HTMLElement): () => void {
             if (activeModal) {
               activeModal.close();
             }
-            activeModal = mod.openHowToPlayModal(modalRoot, () => {
-              activeModal = null;
-              syncToastBottomOffset(false);
-            });
+            activeModal = mod.openHowToPlayModal(
+              modalRoot,
+              () => {
+                activeModal = null;
+                syncToastBottomOffset(false);
+              },
+              room ? resolveGameCountry(room.settings.country) : selectedHomeCountry,
+            );
           };
           const loaded = modalsLoader.get();
           if (loaded) {
@@ -1436,7 +1452,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     broadcastHostRoom({ immediateStorage: true });
     syncScreenView();
     startSyncedPhaseTimer("countdown", countdownMs, countdownMs, token);
-    void ensureHostDb().catch(() => {
+    void ensureHostDb(resolveGameCountry(room.settings.country)).catch(() => {
       // Retry lazily on bot selection or round scoring if preload fails
     });
   };
@@ -1567,13 +1583,14 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       }
     };
 
-    const syncDb = getSyncDb();
+    const activeCountry = resolveGameCountry(room.settings.country);
+    const syncDb = getSyncDb(activeCountry);
     if (syncDb) {
       scheduleWithDb(syncDb);
       return;
     }
 
-    void ensureHostDb()
+    void ensureHostDb(activeCountry)
       .then((loadedDb) => {
         scheduleWithDb(loadedDb);
       })
@@ -1943,7 +1960,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     let results: RoundResult[] = [];
     let failureStage: ScoringErrorKind = "db_load_failed";
     try {
-      const activeDb = await ensureHostDb();
+      const activeDb = await ensureHostDb(resolveGameCountry(room.settings.country));
       if (
         disposed ||
         !room ||
@@ -1959,7 +1976,13 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         flushPendingBotGuesses(activeDb, true);
       }
       const submissions = room.submissions[targetRound] ?? {};
-      results = await scoreRound(activePlayers, submissions, room.constraint, activeDb);
+      results = await scoreRound(
+        activePlayers,
+        submissions,
+        room.constraint,
+        activeDb,
+        resolveGameCountry(room.settings.country),
+      );
     } catch {
       if (
         disposed ||
@@ -2600,17 +2623,22 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     teardownTransports();
     clearKickBlocklist();
 
-    // Begin loading the full 19,734-name dataset in parallel
-    void ensureHostDb().catch(() => {
+    const code = generateRoomCode();
+    const preserved = !options.soloMode ? options.preserveFromSolo : undefined;
+    const sessionCountry: GameCountry = preserved
+      ? resolveGameCountry(preserved.settings.country)
+      : selectedHomeCountry;
+
+    // Begin loading the active country's names dataset in parallel
+    void ensureHostDb(sessionCountry).catch(() => {
       if (!disposed && screen === "room" && role === "host") {
         showToast("שגיאה בטעינת מאגר השמות — נסו שוב");
       }
     });
 
-    const code = generateRoomCode();
-    const preserved = !options.soloMode ? options.preserveFromSolo : undefined;
     const initialSettings: Partial<GameSettings> = options.dailyChallenge
       ? {
+          country: sessionCountry,
           hostPlays: true,
           roundsCount: DAILY_ROUNDS_COUNT,
           roundDurationSec: 30,
@@ -2620,12 +2648,14 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       : preserved
         ? {
             ...preserved.settings,
+            country: sessionCountry,
             customConstraintPool: preserved.settings.customConstraintPool
               ? [...preserved.settings.customConstraintPool]
               : undefined,
             hostPlays: true,
           }
         : {
+            country: sessionCountry,
             hostPlays: options.soloMode,
             botDifficulty: "medium",
           };
@@ -2736,14 +2766,17 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     sound.unlock();
     teardownTransports();
 
-    // Begin loading the full 19,734-name dataset in parallel
-    void ensureHostDb().catch(() => {
+    const restoredRoom = JSON.parse(JSON.stringify(saved.room)) as RoomState;
+    restoredRoom.settings = {
+      ...restoredRoom.settings,
+      country: resolveGameCountry(restoredRoom.settings?.country),
+    };
+    // Begin loading the restored room's country dataset in parallel
+    void ensureHostDb(restoredRoom.settings.country).catch(() => {
       if (!disposed && screen === "room" && role === "host") {
         showToast("שגיאה בטעינת מאגר השמות — נסו שוב");
       }
     });
-
-    const restoredRoom = JSON.parse(JSON.stringify(saved.room)) as RoomState;
     restoredRoom.isLocked = Boolean(restoredRoom.isLocked);
     restoredRoom.spectators = restoredRoom.spectators ?? {};
     clearKickBlocklist();
@@ -3665,7 +3698,8 @@ export function mountNamesisApp(root: HTMLElement): () => void {
           resumeHostSession: resumeHostSessionInfo,
           soloCareerStats: loadSoloCareerStats(),
           dailyChallenge: homeDailyState,
-          dbCount: db ? db.getCount() : NAMES_DB_COUNT,
+          dbCount: dbByCountry.get("IL")?.getCount() ?? NAMES_DB_COUNT,
+          selectedCountry: selectedHomeCountry,
         },
         {
           onSoloQuickPlay: () => createHostSession({ soloMode: true }),
@@ -3678,6 +3712,9 @@ export function mountNamesisApp(root: HTMLElement): () => void {
             }
           },
           onCreateHostRoom: () => createHostSession({ soloMode: false }),
+          onCountryChange: (country) => {
+            selectedHomeCountry = resolveGameCountry(country);
+          },
           onJoinRoom: (code, nick, avatar, opts) =>
             joinExistingRoom(code, nick, avatar, { asSpectator: opts?.asSpectator }),
           onAvatarChange: (avatar) => {
@@ -3767,7 +3804,20 @@ export function mountNamesisApp(root: HTMLElement): () => void {
           {
             onUpdateSettings: (patch: Partial<GameSettings>) => {
               if (!room || role !== "host") return;
-              room.settings = { ...room.settings, ...patch };
+              const prevCountry = resolveGameCountry(room.settings.country);
+              room.settings = {
+                ...room.settings,
+                ...patch,
+                country: resolveGameCountry(patch.country ?? room.settings.country),
+              };
+              if (patch.country && room.settings.country !== prevCountry) {
+                selectedHomeCountry = room.settings.country;
+                void ensureHostDb(room.settings.country).catch(() => {
+                  if (!disposed && screen === "room" && role === "host") {
+                    showToast("שגיאה בטעינת מאגר השמות — נסו שוב");
+                  }
+                });
+              }
               if (patch.botDifficulty) {
                 for (const p of Object.values(room.players)) {
                   if (p.isBot) p.botDifficulty = patch.botDifficulty;

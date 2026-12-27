@@ -12,7 +12,12 @@ import type {
   SanitizedRoomState,
   Submission,
 } from "@/types";
-import { DEFAULT_GAME_SETTINGS, getOwnRecordValue, isUnsafePropertyKey } from "@/types";
+import {
+  DEFAULT_GAME_SETTINGS,
+  getOwnRecordValue,
+  isUnsafePropertyKey,
+  resolveGameCountry,
+} from "@/types";
 
 export { generateRoomCode } from "@/types";
 
@@ -23,7 +28,11 @@ const MAX_NICKNAME_LENGTH = 24;
  */
 export function createRoomState(code: string, settings: Partial<GameSettings> = {}): RoomState {
   const now = Date.now();
-  const mergedSettings: GameSettings = { ...DEFAULT_GAME_SETTINGS, ...settings };
+  const mergedSettings: GameSettings = {
+    ...DEFAULT_GAME_SETTINGS,
+    ...settings,
+    country: resolveGameCountry(settings.country),
+  };
   return {
     code,
     phase: "lobby",

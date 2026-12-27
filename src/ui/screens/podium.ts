@@ -25,6 +25,7 @@ import {
   Trophy,
   Users,
 } from "lucide";
+import { getCountryMeta } from "@/data/countryMeta";
 import {
   computePodium,
   type DailyRoundOutcome,
@@ -41,6 +42,7 @@ import {
   type AppRole,
   type AudioCue,
   type ConstraintId,
+  type GameCountry,
   getOwnRecordValue,
   type NameHighlightRecord,
   type PodiumEntry,
@@ -116,15 +118,20 @@ function getRecapStatusBadge(result: RoundResult): { text: string; className: st
   });
 }
 
-function formatRecapPopulation(count: number): string {
+function formatRecapPopulation(count: number, country?: GameCountry): string {
   if (count <= 0) return "";
+  const countryMeta = getCountryMeta(country);
   if (count < 100) {
-    return `רק ${formatNumber(count)} בישראל`;
+    return countryMeta.formatOnlyInCountry(formatNumber(count));
   }
-  return `${formatNumber(count)} בישראל`;
+  return countryMeta.formatCountInCountry(formatNumber(count));
 }
 
-function buildRecapPlayerRow(result: RoundResult, isMe: boolean): HTMLElement {
+function buildRecapPlayerRow(
+  result: RoundResult,
+  isMe: boolean,
+  country?: GameCountry,
+): HTMLElement {
   const statusBadge = getRecapStatusBadge(result);
   const nameDisplay =
     result.status === "no_submission"
@@ -132,7 +139,7 @@ function buildRecapPlayerRow(result: RoundResult, isMe: boolean): HTMLElement {
       : result.canonicalName && result.canonicalName !== result.submittedName
         ? `${result.submittedName} ← ${result.canonicalName}`
         : result.submittedName || result.canonicalName || "—";
-  const populationText = formatRecapPopulation(result.count);
+  const populationText = formatRecapPopulation(result.count, country);
   const pointsClass =
     result.points > 0
       ? result.rank === 1
@@ -334,7 +341,9 @@ function buildRoundRecapAccordion(
         ? el(
             "ul",
             { className: "space-y-2" },
-            ...results.map((res) => buildRecapPlayerRow(res, res.playerId === localPlayerId)),
+            ...results.map((res) =>
+              buildRecapPlayerRow(res, res.playerId === localPlayerId, room.settings.country),
+            ),
           )
         : el("p", {
             className: "text-xs text-slate-400 text-center py-2",
@@ -727,6 +736,7 @@ export function createPodiumScreen(
   );
 
   // 3 Highlight Cards
+  const countryMeta = getCountryMeta(room.settings.country);
   const highlightCards: HTMLElement[] = [];
   const hasBigBlunder = Boolean(room.mostCommonOverall && room.mostCommonOverall.count >= 5000);
   const showDuplicateTelepathy = !hasBigBlunder && room.totalDuplicateCollisions > 0;
@@ -791,7 +801,7 @@ export function createPodiumScreen(
         candidates: podiumInsightCandidates,
         id: "podium-insights-card",
         initialSelectedName: name,
-        switcherAriaLabel: "בחירת שם משיאי המשחק להצגת נתוני למ״ס",
+        switcherAriaLabel: countryMeta.podiumInsightsSwitcherAriaLabel,
         onSelectName: (selectedName) => {
           activeHighlightName = selectedName;
           syncHighlightInspectButtons();
@@ -864,7 +874,7 @@ export function createPodiumScreen(
           type: "button",
           "aria-expanded": "false",
           "aria-controls": "podium-insights-slot",
-          "aria-label": `הצגת נתוני למ״ס עבור ${name}`,
+          "aria-label": countryMeta.formatInsightsButtonAriaLabel(name),
         },
         dataset: {
           podiumInspectName: name,
@@ -877,7 +887,7 @@ export function createPodiumScreen(
         },
       },
       icon(ChartColumn, "w-3.5 h-3.5 shrink-0"),
-      el("span", { text: "נתוני למ״ס" }),
+      el("span", { text: countryMeta.insightsButtonLabel }),
     );
     highlightInspectButtons.push({ name, button: btn });
     return btn;
@@ -903,14 +913,16 @@ export function createPodiumScreen(
         room.rarestOverall
           ? buildNameHighlightBody(
               room.rarestOverall,
-              `רק ${formatNumber(room.rarestOverall.count)} בישראל • ${room.rarestOverall.nickname}`,
+              `${countryMeta.formatOnlyInCountry(formatNumber(room.rarestOverall.count))} • ${room.rarestOverall.nickname}`,
             )
           : el("div", {
               className: "text-sm text-slate-400",
               text: "לא נמצא שם תקף במשחק זה",
             }),
       ),
-      rarestName ? el("div", {}, buildHighlightInspectButton(rarestName, "rarest")) : null,
+      countryMeta.hasInsightsData && rarestName
+        ? el("div", {}, buildHighlightInspectButton(rarestName, "rarest"))
+        : null,
     ),
   );
 
@@ -949,14 +961,14 @@ export function createPodiumScreen(
           : room.mostCommonOverall
             ? buildNameHighlightBody(
                 room.mostCommonOverall,
-                `${formatNumber(room.mostCommonOverall.count)} בישראל • ${room.mostCommonOverall.nickname}`,
+                `${countryMeta.formatCountInCountry(formatNumber(room.mostCommonOverall.count))} • ${room.mostCommonOverall.nickname}`,
               )
             : el("div", {
                 className: "text-sm text-slate-400",
                 text: "משחק נקי מפדיחות!",
               }),
       ),
-      mostCommonName
+      countryMeta.hasInsightsData && mostCommonName
         ? el("div", {}, buildHighlightInspectButton(mostCommonName, "most_common"))
         : null,
     ),

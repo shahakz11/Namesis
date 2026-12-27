@@ -48,6 +48,7 @@ export {
   extractRecordCount,
   loadDefaultNameDatabase,
   loadNameDatabase,
+  loadNameDatabaseForCountry,
 } from "./database";
 export {
   hasInvalidHebrewChars,

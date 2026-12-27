@@ -4,7 +4,13 @@
  */
 
 import { UNISEX_NAMES } from "@/data/namesMeta";
-import type { ConstraintDefinition, ConstraintId, LiveInputValidation, RoomState } from "@/types";
+import type {
+  ConstraintDefinition,
+  ConstraintId,
+  GameCountry,
+  LiveInputValidation,
+  RoomState,
+} from "@/types";
 import {
   getFuzzyHebrewNameVariants,
   hasInvalidHebrewChars,
@@ -223,19 +229,84 @@ export function matchesConstraint(name: string, constraintId: ConstraintId): boo
   return getConstraintById(constraintId).matcher(norm);
 }
 
+const VALID_ENGLISH_NAME_REGEX = /^[A-Za-z]+(?:[\s\-'][A-Za-z]+)*$/;
+const NON_ENGLISH_CHAR_REGEX = /[^A-Za-z\s\-']/;
+
 /**
  * Validates live user typing during the `input` phase.
  *
- * Strictly checks Hebrew syntax and deterministic constraint rules only:
+ * Strictly checks syntax and deterministic constraint rules only:
  * NEVER touches NAMES_DB and NEVER evaluates dictionary-backed constraints
  * (`liveClientCheck === false`, such as `unisex`) so zero spoilers leak.
  */
 export function validateLiveInput(
   rawInput: string,
   constraintId: ConstraintId,
+  country: GameCountry = "IL",
 ): LiveInputValidation {
   const constraint = getConstraintById(constraintId);
   const norm = normalizeHebrewName(rawInput);
+
+  if (country === "US") {
+    if (!norm) {
+      return {
+        validSyntax: false,
+        matchesConstraint: "deferred",
+        level: "neutral",
+        message: "Type an English first name",
+        canSubmit: false,
+      };
+    }
+
+    if (norm.length > MAX_NAME_LENGTH) {
+      return {
+        validSyntax: false,
+        matchesConstraint: false,
+        level: "error",
+        message: `השם ארוך מדי (עד ${MAX_NAME_LENGTH} תווים)`,
+        canSubmit: false,
+      };
+    }
+
+    if (NON_ENGLISH_CHAR_REGEX.test(norm)) {
+      return {
+        validSyntax: false,
+        matchesConstraint: false,
+        level: "error",
+        message: "אותיות באנגלית בלבד (A-Z)",
+        canSubmit: false,
+      };
+    }
+
+    const englishLetters = norm.replace(/[^A-Za-z]/g, "");
+    if (englishLetters.length < MIN_NAME_LETTERS) {
+      return {
+        validSyntax: false,
+        matchesConstraint: false,
+        level: "neutral",
+        message: `הקלידו לפחות ${MIN_NAME_LETTERS} אותיות באנגלית`,
+        canSubmit: false,
+      };
+    }
+
+    if (!VALID_ENGLISH_NAME_REGEX.test(norm)) {
+      return {
+        validSyntax: false,
+        matchesConstraint: false,
+        level: "error",
+        message: "פורמט שם לא תקין — בדקו רווחים, מקפים וגרשיים",
+        canSubmit: false,
+      };
+    }
+
+    return {
+      validSyntax: true,
+      matchesConstraint: constraint.id === "none" ? true : "deferred",
+      level: "valid",
+      message: "✓ שם תקין באנגלית — אפשר לשלוח",
+      canSubmit: true,
+    };
+  }
 
   if (!norm) {
     return {

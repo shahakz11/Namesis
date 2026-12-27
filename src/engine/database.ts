@@ -4,7 +4,7 @@
  */
 
 import { getLoadedNamesDb, loadNamesDb } from "@/data/namesMeta";
-import type { LookupSource, NameLookupResult } from "@/types";
+import type { GameCountry, LookupSource, NameLookupResult } from "@/types";
 import {
   getFuzzyHebrewNameVariants,
   isValidHebrewName,
@@ -244,11 +244,13 @@ export function createNameDatabase(
 
   let exactIndex = new Map<string, IndexedEntry>();
   let fuzzyIndex: Map<string, IndexedEntry> | null = null;
+  let latinLowerIndex: Map<string, IndexedEntry> | null = null;
   let cachedKeys: readonly string[] = [];
 
   function rebuildIndexes(): void {
     exactIndex = new Map<string, IndexedEntry>();
     fuzzyIndex = null;
+    latinLowerIndex = null;
 
     const applyLayer = (layer: Map<string, IndexedEntry>): void => {
       for (const [key, entry] of layer.entries()) {
@@ -298,6 +300,18 @@ export function createNameDatabase(
     return next;
   }
 
+  function ensureLatinLowerIndex(): Map<string, IndexedEntry> {
+    if (latinLowerIndex) return latinLowerIndex;
+    const next = new Map<string, IndexedEntry>();
+    for (const [key, entry] of exactIndex.entries()) {
+      if (/[A-Za-z]/.test(key)) {
+        next.set(key.toLowerCase(), entry);
+      }
+    }
+    latinLowerIndex = next;
+    return next;
+  }
+
   rebuildIndexes();
 
   function lookup(rawName: string): NameLookupResult {
@@ -318,6 +332,18 @@ export function createNameDatabase(
         count: hit.count,
         source: hit.source,
       };
+    }
+
+    if (/[A-Za-z]/.test(norm)) {
+      const latinHit = ensureLatinLowerIndex().get(norm.toLowerCase());
+      if (latinHit) {
+        return {
+          found: true,
+          canonical: latinHit.canonical,
+          count: latinHit.count,
+          source: latinHit.source,
+        };
+      }
     }
 
     return { found: false, canonical: norm, count: 0, source: "none" };
@@ -460,6 +486,8 @@ type DefaultNamesDbLoader = () => Promise<Readonly<Record<string, number>>>;
 
 let defaultDbPromise: Promise<NameDatabase> | null = null;
 let customDefaultDbLoader: DefaultNamesDbLoader | null = null;
+let usDbPromise: Promise<NameDatabase> | null = null;
+let customUsDbLoader: DefaultNamesDbLoader | null = null;
 
 /**
  * Lazily loads the bundled 19,734-name CBS dataset via dynamic `import()` and caches
@@ -481,6 +509,31 @@ export function loadDefaultNameDatabase(): Promise<NameDatabase> {
   return defaultDbPromise;
 }
 
+async function loadUsNamesRaw(): Promise<Readonly<Record<string, number>>> {
+  const mod = await import("@/data/usNamesDb");
+  return mod.US_NAMES_DB;
+}
+
+/**
+ * Lazily loads and caches the `NameDatabase` for the requested country (`"IL"` or `"US"`).
+ * Loading `"US"` never loads the Israeli CBS dataset unnecessarily.
+ */
+export function loadNameDatabaseForCountry(country: GameCountry = "IL"): Promise<NameDatabase> {
+  if (country === "IL") {
+    return loadDefaultNameDatabase();
+  }
+  if (!usDbPromise) {
+    const loader = customUsDbLoader ?? loadUsNamesRaw;
+    usDbPromise = loader()
+      .then((raw) => createNameDatabase(raw, { preNormalized: true }))
+      .catch((err) => {
+        usDbPromise = null;
+        throw err;
+      });
+  }
+  return usDbPromise;
+}
+
 /**
  * Lazily loads the bundled CBS names dataset and creates a fresh NameDatabase instance.
  */
@@ -495,7 +548,19 @@ export async function loadNameDatabase(): Promise<NameDatabase> {
  */
 export function __resetDefaultNameDatabaseForTests(loader?: DefaultNamesDbLoader | null): void {
   defaultDbPromise = null;
+  usDbPromise = null;
   if (loader !== undefined) {
     customDefaultDbLoader = loader;
+  }
+}
+
+/**
+ * Test-only helper to reset the cached US `NameDatabase` loader and optionally
+ * inject a custom loader.
+ */
+export function __resetUsNameDatabaseForTests(loader?: DefaultNamesDbLoader | null): void {
+  usDbPromise = null;
+  if (loader !== undefined) {
+    customUsDbLoader = loader;
   }
 }

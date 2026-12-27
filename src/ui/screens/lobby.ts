@@ -24,6 +24,7 @@ import {
   WifiOff,
   X,
 } from "lucide";
+import { COUNTRY_META, getCountryMeta } from "@/data/countryMeta";
 import {
   ALL_ACTIVE_CONSTRAINT_IDS,
   CLASSIC_ACTIVE_CONSTRAINT_IDS,
@@ -38,6 +39,8 @@ import {
   type ConstraintId,
   type ConstraintMode,
   DEFAULT_PLAYER_AVATAR,
+  GAME_COUNTRIES,
+  type GameCountry,
   type GameSettings,
   getFallbackAvatar,
   getRandomAvatar,
@@ -49,6 +52,7 @@ import {
   type RoomState,
   type RoundDurationSec,
   type RoundsCount,
+  resolveGameCountry,
 } from "@/types";
 import { announcePolite } from "../announcer";
 import {
@@ -1040,6 +1044,7 @@ export function createLobbyScreen(
 
   // Track pill button and radio groups for targeted active-state updates
   const modeBtns = new Map<LobbyConstraintMode, HTMLButtonElement>();
+  const countryBtns = new Map<GameCountry, HTMLButtonElement>();
   let roundsGroup: RadioPillGroupView<RoundsCount> | null = null;
   let timerGroup: RadioPillGroupView<RoundDurationSec> | null = null;
   let diffGroup: RadioPillGroupView<BotDifficulty> | null = null;
@@ -1418,6 +1423,36 @@ export function createLobbyScreen(
     );
     syncCustomDrawer(initialMode, initialRoom.settings.customConstraintPool);
 
+    const initialCountry = resolveGameCountry(initialRoom.settings.country);
+    const countryGroup = el("div", {
+      id: "lobby-country-selector",
+      className: soloMode
+        ? "grid grid-cols-2 gap-1 bg-slate-950/75 p-1 rounded-2xl border border-white/10"
+        : "grid grid-cols-2 gap-2",
+      attrs: { role: "group", "aria-label": "מדינה (מאגר שמות)" },
+    });
+    for (const code of GAME_COUNTRIES) {
+      const active = initialCountry === code;
+      const btn = el("button", {
+        id: `btn-lobby-country-${code}`,
+        className: pillClass(active),
+        text: COUNTRY_META[code].selectorLabel,
+        attrs: {
+          type: "button",
+          "aria-pressed": String(active),
+        },
+        dataset: { lobbyCountry: code },
+        on: {
+          click: () => {
+            if (resolveGameCountry(currentRoom.settings.country) === code) return;
+            callbacks.onUpdateSettings({ country: code });
+          },
+        },
+      });
+      countryBtns.set(code, btn);
+      countryGroup.appendChild(btn);
+    }
+
     roundsGroup = createRadioPillGroup<RoundsCount>({
       legend: "מספר סיבובים",
       name: "lobby-rounds",
@@ -1519,6 +1554,12 @@ export function createLobbyScreen(
         modeGroup,
         modePreviewBox,
         customRuleDrawer,
+      ),
+      el(
+        "div",
+        { className: "space-y-2" },
+        el("div", { className: "text-xs font-bold text-slate-300", text: "מדינה (מאגר שמות)" }),
+        countryGroup,
       ),
       roundsGroup.element,
       timerGroup.element,
@@ -2051,6 +2092,12 @@ export function createLobbyScreen(
       updateModePreview(activeMode);
       syncCustomDrawer(activeMode, room.settings.customConstraintPool);
 
+      const activeCountry = resolveGameCountry(room.settings.country);
+      for (const [code, btn] of countryBtns) {
+        const isActive = activeCountry === code;
+        btn.className = pillClass(isActive);
+        btn.setAttribute("aria-pressed", String(isActive));
+      }
       roundsGroup?.setValue(room.settings.roundsCount);
       timerGroup?.setValue(room.settings.roundDurationSec);
       diffGroup?.setValue(room.settings.botDifficulty);
@@ -2087,6 +2134,8 @@ export function createLobbyScreen(
       startHelper.hidden = canStart;
       syncScrollPaddingBottom();
     } else if (playerSettingsSummary) {
+      const activeCountry = resolveGameCountry(room.settings.country);
+      const countryMeta = getCountryMeta(activeCountry);
       const modePreset = LOBBY_MODE_PRESETS[activeMode];
       const customPool =
         activeMode === "custom"
@@ -2115,6 +2164,16 @@ export function createLobbyScreen(
           : null;
 
       playerSettingsSummary.replaceChildren(
+        el("span", {
+          id: "guest-country-badge",
+          className:
+            "px-3 py-1 rounded-full border border-sky-400/40 bg-sky-500/15 text-sky-200 text-xs font-bold",
+          text: countryMeta.guestBadge,
+          dataset: {
+            guestCountryBadge: "true",
+            country: activeCountry,
+          },
+        }),
         el("span", {
           id: "guest-mode-badge",
           className: `px-3 py-1 rounded-full border text-xs font-bold ${modePreset.guestBadgeClass}`,
