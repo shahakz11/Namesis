@@ -20,6 +20,8 @@ import type {
   HostToClientMessage,
   PeerStatus,
   PlayerAvatar,
+  ReactionBurst,
+  ReactionEmoji,
   RoomState,
   SanitizedRoomState,
 } from "@/types";
@@ -28,6 +30,7 @@ import {
   getOwnRecordValue,
   isReservedLocalPlayerId,
   isValidClientMessage,
+  isValidHostMessage,
   isValidReconnectToken,
   isValidRoomCode,
   MAX_PLAYERS_PER_ROOM,
@@ -94,6 +97,7 @@ export interface HostTransportCallbacks {
   ) => void;
   onClientUpdateNickname?: (playerId: string, nickname: string) => void;
   onClientSubmit: (playerId: string, round: number, guess: string) => void;
+  onClientReaction?: (playerId: string, emoji: ReactionEmoji) => void;
   onClientLeave: (playerId: string) => void;
   onPeerDisconnected: (playerId: string) => void;
   onRoomCodeChanged?: (newCode: string) => void;
@@ -114,6 +118,7 @@ export interface HostTransport {
   ): void;
   reconnect(): void;
   broadcast(room: RoomState, sanitize: RoomSanitizer): void;
+  broadcastReaction?(burst: ReactionBurst): void;
   kickPeer(playerId: string, reason?: string): void;
   dispose(): void;
 }
@@ -133,6 +138,9 @@ export interface HostTransportOptions extends BaseTransportOptions {
   avatarUpdateThrottleMs?: number;
   nicknameUpdateThrottleMs?: number;
   peerHandshakeTimeoutMs?: number;
+  reactionMinIntervalMs?: number;
+  reactionWindowMs?: number;
+  reactionMaxPerWindow?: number;
 }
 
 const MAX_CONCURRENT_PEER_CONNECTIONS = MAX_PLAYERS_PER_ROOM * 2;
@@ -140,6 +148,9 @@ const MAX_TOTAL_BOUND_PEERS = MAX_PLAYERS_PER_ROOM + MAX_SPECTATORS_PER_ROOM;
 const DEFAULT_AVATAR_UPDATE_THROTTLE_MS = 250;
 const DEFAULT_NICKNAME_UPDATE_THROTTLE_MS = 250;
 const DEFAULT_PEER_HANDSHAKE_TIMEOUT_MS = 10_000;
+const DEFAULT_REACTION_MIN_INTERVAL_MS = 700;
+const DEFAULT_REACTION_WINDOW_MS = 10_000;
+const DEFAULT_REACTION_MAX_PER_WINDOW = 6;
 const DEFAULT_RELAY_MAX_CONCURRENT_SENDS = 6;
 
 const OFFLINE_PEER_ERRORS = new Set([
@@ -222,6 +233,9 @@ export function createHostTransport(
     options.nicknameUpdateThrottleMs ?? DEFAULT_NICKNAME_UPDATE_THROTTLE_MS;
   const peerHandshakeTimeoutMs =
     options.peerHandshakeTimeoutMs ?? DEFAULT_PEER_HANDSHAKE_TIMEOUT_MS;
+  const reactionMinIntervalMs = options.reactionMinIntervalMs ?? DEFAULT_REACTION_MIN_INTERVAL_MS;
+  const reactionWindowMs = options.reactionWindowMs ?? DEFAULT_REACTION_WINDOW_MS;
+  const reactionMaxPerWindow = options.reactionMaxPerWindow ?? DEFAULT_REACTION_MAX_PER_WINDOW;
 
   let currentStatus: PeerStatus = "idle";
   let currentCode = "";
@@ -274,6 +288,7 @@ export function createHostTransport(
   const playerReconnectTokens = new Map<string, string>();
   const boundRoles = new Map<string, Exclude<AppRole, "host">>();
   const lastAvatarUpdateAt = new Map<string, number>();
+  const reactionTimestampsByPlayer = new Map<string, number[]>();
   const lastNicknameUpdateAt = new Map<string, number>();
 
   function getBoundCounts(): { players: number; spectators: number; total: number } {
@@ -1378,6 +1393,39 @@ export function createHostTransport(
         return;
       }
 
+      case "SEND_REACTION": {
+        const boundId = getBoundPlayerId();
+        if (!boundId || msg.playerId !== boundId) return;
+        const boundPlayer = latestRoom?.players[boundId];
+        if (isReservedLocalPlayerId(boundId) || boundPlayer?.isHost || boundPlayer?.isBot) {
+          return;
+        }
+        if (latestRoom && latestRoom.phase !== "results" && latestRoom.phase !== "podium") {
+          return;
+        }
+        const now = Date.now();
+        const existing = reactionTimestampsByPlayer.get(boundId) ?? [];
+        const cutoff = now - reactionWindowMs;
+        const recent = existing.filter((ts) => ts > cutoff);
+        const lastAt = recent[recent.length - 1];
+        if (
+          reactionMinIntervalMs > 0 &&
+          lastAt !== undefined &&
+          now - lastAt < reactionMinIntervalMs
+        ) {
+          reactionTimestampsByPlayer.set(boundId, recent);
+          return;
+        }
+        if (reactionMaxPerWindow > 0 && recent.length >= reactionMaxPerWindow) {
+          reactionTimestampsByPlayer.set(boundId, recent);
+          return;
+        }
+        recent.push(now);
+        reactionTimestampsByPlayer.set(boundId, recent);
+        callbacks.onClientReaction?.(boundId, msg.emoji);
+        return;
+      }
+
       case "LEAVE": {
         const boundId = requireBoundPlayer(msg.playerId);
         if (!boundId) return;
@@ -1385,6 +1433,7 @@ export function createHostTransport(
         playerReconnectTokens.delete(boundId);
         boundRoles.delete(boundId);
         lastAvatarUpdateAt.delete(boundId);
+        reactionTimestampsByPlayer.delete(boundId);
         lastNicknameUpdateAt.delete(boundId);
         if (transport.kind === "peer") {
           connToPlayerId.delete(transport.conn);
@@ -1884,9 +1933,40 @@ export function createHostTransport(
       enqueueRelayBroadcast(room, sanitize);
     },
 
+    broadcastReaction(burst: ReactionBurst): void {
+      if (disposed) return;
+      const msg: Extract<HostToClientMessage, { type: "REACTION_BURST" }> = {
+        type: "REACTION_BURST",
+        playerId: burst.playerId,
+        nickname: burst.nickname,
+        avatarEmoji: burst.avatarEmoji,
+        avatarColor: burst.avatarColor,
+        emoji: burst.emoji,
+        sentAt: burst.sentAt,
+      };
+      if (!isValidHostMessage(msg)) return;
+
+      for (const conn of playerIdToConn.values()) {
+        safeSend(conn, msg);
+      }
+
+      if (broadcastChannel && localPlayerToSenderId.size > 0) {
+        for (const senderId of localPlayerToSenderId.values()) {
+          postToLocalTab(senderId, msg);
+        }
+      }
+
+      if (relayActive && relayPlayerToSender.size > 0) {
+        for (const senderId of relayPlayerToSender.values()) {
+          sendToRelaySender(senderId, msg);
+        }
+      }
+    },
+
     kickPeer(playerId: string, reason?: string): void {
       playerReconnectTokens.delete(playerId);
       boundRoles.delete(playerId);
+      reactionTimestampsByPlayer.delete(playerId);
       const peerConn = playerIdToConn.get(playerId);
       if (peerConn) {
         // Unbind immediately so subsequent packets are rejected and close doesn't emit disconnect
@@ -1938,6 +2018,7 @@ export function createHostTransport(
       isResumeMode = false;
       playerReconnectTokens.clear();
       boundRoles.clear();
+      reactionTimestampsByPlayer.clear();
       clearAllTimers();
       closeRelayRoom(true);
       closeBroadcastChannel(true);

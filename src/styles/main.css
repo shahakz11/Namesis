@@ -467,11 +467,48 @@ dialog::backdrop {
   filter: drop-shadow(0 0 6px rgba(251, 191, 36, 0.45));
 }
 
+/* Ephemeral Emoji Reaction Tray & Floating Bursts */
+.reaction-tray-btn-active {
+  background: linear-gradient(135deg, rgba(245, 158, 11, 0.28), rgba(139, 92, 246, 0.28));
+  box-shadow:
+    0 0 0 2px rgba(251, 191, 36, 0.72),
+    0 0 14px rgba(245, 158, 11, 0.35);
+}
+
+@keyframes reaction-float-up {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 14px, 0) scale(0.86);
+  }
+  14% {
+    opacity: 1;
+    transform: translate3d(0, -18px, 0) scale(1.04);
+  }
+  80% {
+    opacity: 0.94;
+    transform: translate3d(0, -170px, 0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(0, -230px, 0) scale(0.95);
+  }
+}
+
+.reaction-bubble {
+  will-change: transform, opacity;
+  animation: reaction-float-up 2.6s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.reaction-reduced-chip {
+  transition: opacity 200ms ease-out;
+}
+
 /* Accessible reduced-motion safeguard */
 @media (prefers-reduced-motion: reduce) {
   .namesis-aurora::before,
   .namesis-aurora::after,
-  .insights-skeleton {
+  .insights-skeleton,
+  .reaction-bubble {
     animation: none !important;
   }
 

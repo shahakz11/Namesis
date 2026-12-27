@@ -43,6 +43,7 @@ import {
   getOwnRecordValue,
   type NameHighlightRecord,
   type PodiumEntry,
+  type ReactionEmoji,
   type RoomState,
   type RoundResult,
 } from "@/types";
@@ -53,6 +54,7 @@ import {
   type NameInsightCandidate,
   type NameInsightsCardHandle,
 } from "../components/nameInsightsCard";
+import { createReactionTray } from "../components/reactions";
 import { getNonValidStatusBadge, getRarityTierBadge } from "../components/roundBadges";
 import { createSoloCareerStrip } from "../components/soloCareerStrip";
 import {
@@ -73,6 +75,7 @@ export interface PodiumCallbacks {
   onNotify: (message: string) => void;
   onPlayCue: (cue: AudioCue) => void;
   onKickPlayer?: (playerId: string) => void;
+  onSendReaction?: (emoji: ReactionEmoji) => void;
 }
 
 export interface PodiumDailyChallengeInfo {
@@ -1130,10 +1133,17 @@ export function createPodiumScreen(
 
   renderStandings(room);
 
+  const reactionTray = callbacks.onSendReaction
+    ? createReactionTray(callbacks.onSendReaction, {
+        id: "podium-reaction-tray",
+      })
+    : null;
+
   const actionsCard = isHost
     ? el(
         "section",
         { className: "space-y-3 pt-1" },
+        reactionTray?.element ?? null,
         shareBtn,
         el("div", { className: "flex flex-col sm:flex-row gap-3" }, playAgainOrWaiting, homeBtn),
       )
@@ -1141,6 +1151,7 @@ export function createPodiumScreen(
         "section",
         { className: "space-y-3 pt-1" },
         shareBtn,
+        reactionTray?.element ?? null,
         playAgainOrWaiting,
         el("div", { className: "flex justify-center pt-1" }, homeBtn),
       );
@@ -1173,6 +1184,7 @@ export function createPodiumScreen(
       }
       podiumInsightsHandle?.dispose();
       podiumInsightsHandle = null;
+      reactionTray?.dispose();
     },
   };
 }
