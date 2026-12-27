@@ -25,6 +25,7 @@ import {
   WifiOff,
   X,
 } from "lucide";
+import { COUNTRY_META, getCountryMeta } from "@/data/countryMeta";
 import {
   ALL_ACTIVE_CONSTRAINT_IDS,
   CLASSIC_ACTIVE_CONSTRAINT_IDS,
@@ -39,8 +40,11 @@ import {
   type ConstraintId,
   type ConstraintMode,
   DEFAULT_PLAYER_AVATAR,
+  GAME_COUNTRIES,
+  type GameCountry,
   type GameSettings,
   getFallbackAvatar,
+  getRandomAvatar,
   isValidAvatarColor,
   isValidAvatarEmoji,
   type PeerStatus,
@@ -49,9 +53,14 @@ import {
   type RoomState,
   type RoundDurationSec,
   type RoundsCount,
+  resolveGameCountry,
 } from "@/types";
 import { announcePolite } from "../announcer";
-import { createPlayerAvatarBadge, formatAvatarTriggerLabel } from "../components/avatarBadge";
+import {
+  createPlayerAvatarBadge,
+  describeAvatar,
+  formatAvatarTriggerLabel,
+} from "../components/avatarBadge";
 import {
   type AvatarControlGroupView,
   createAvatarControlGroup,
@@ -433,12 +442,9 @@ export function createLobbyScreen(
       })
     : null;
 
-  type LobbyAvatarTriggerId = "btn-lobby-avatar-badge" | "btn-toggle-avatar-picker";
   const LOBBY_AVATAR_BADGE_BASE_LABEL = "שינוי אווטאר";
-  const LOBBY_AVATAR_TOGGLE_BASE_LABEL = "שנה אווטאר";
 
   let isLobbyPickerOpen = false;
-  let lobbyPickerTriggerId: LobbyAvatarTriggerId = "btn-toggle-avatar-picker";
   let lobbyAvatarPicker: AvatarPickerView | null = null;
   let isEditingGuestNick = false;
   let guestNickDraft = "";
@@ -729,22 +735,14 @@ export function createLobbyScreen(
           );
         }
 
-        const closeLobbyPicker = (
-          focusTriggerId: LobbyAvatarTriggerId = lobbyPickerTriggerId,
-        ): void => {
+        const closeLobbyPicker = (): void => {
           if (!isLobbyPickerOpen) return;
           isLobbyPickerOpen = false;
           renderPlayerList(currentRoom);
-          const target =
-            playerList.querySelector<HTMLButtonElement>(`#${focusTriggerId}`) ??
-            playerList.querySelector<HTMLButtonElement>("#btn-toggle-avatar-picker");
-          target?.focus();
+          playerList.querySelector<HTMLButtonElement>("#btn-lobby-avatar-badge")?.focus();
         };
 
-        const toggleLobbyPicker = (triggerId: LobbyAvatarTriggerId): void => {
-          if (!isLobbyPickerOpen) {
-            lobbyPickerTriggerId = triggerId;
-          }
+        const toggleLobbyPicker = (): void => {
           isLobbyPickerOpen = !isLobbyPickerOpen;
           renderPlayerList(currentRoom);
           if (isLobbyPickerOpen) {
@@ -789,11 +787,11 @@ export function createLobbyScreen(
                     title: "שינוי אווטאר",
                   },
                   on: {
-                    click: () => toggleLobbyPicker("btn-lobby-avatar-badge"),
+                    click: () => toggleLobbyPicker(),
                     keydown: (ev) => {
                       if (ev.key === "Escape" && isLobbyPickerOpen) {
                         ev.preventDefault();
-                        closeLobbyPicker("btn-lobby-avatar-badge");
+                        closeLobbyPicker();
                       }
                     },
                   },
@@ -859,35 +857,26 @@ export function createLobbyScreen(
               )
             : null;
 
-        const editAvatarBtn =
+        const randomAvatarBtn =
           isMe && editableAvatar
-            ? el(
-                "button",
-                {
-                  id: "btn-toggle-avatar-picker",
-                  className: `${isEditingThisRow ? "self-start " : ""}min-h-[44px] inline-flex items-center gap-1.5 bg-white/5 hover:bg-white/10 border border-white/15 text-slate-200 hover:text-white text-xs font-bold px-3 rounded-xl transition-colors`,
-                  attrs: {
-                    type: "button",
-                    "aria-label": formatAvatarTriggerLabel(
-                      editableAvatar,
-                      LOBBY_AVATAR_TOGGLE_BASE_LABEL,
-                    ),
-                    "aria-expanded": String(isLobbyPickerOpen),
-                    "aria-controls": "lobby-avatar-picker",
-                  },
-                  on: {
-                    click: () => toggleLobbyPicker("btn-toggle-avatar-picker"),
-                    keydown: (ev) => {
-                      if (ev.key === "Escape" && isLobbyPickerOpen) {
-                        ev.preventDefault();
-                        closeLobbyPicker("btn-toggle-avatar-picker");
-                      }
-                    },
+            ? el("button", {
+                id: "btn-lobby-avatar-random",
+                className: `${isEditingThisRow ? "self-start " : ""}min-h-[44px] min-w-[44px] rounded-xl bg-indigo-500/20 hover:bg-indigo-500/30 border border-indigo-400/35 text-lg inline-flex items-center justify-center shrink-0 active:scale-95 transition`,
+                text: "🎲",
+                attrs: {
+                  type: "button",
+                  "aria-label": "אווטאר אקראי",
+                  title: "אווטאר אקראי",
+                },
+                on: {
+                  click: () => {
+                    const next = getRandomAvatar(resolveEditableAvatar(player));
+                    callbacks.onUpdateAvatar?.(next);
+                    lobbyAvatarPicker?.setValue(next);
+                    announcePolite(`אווטאר אקראי: ${describeAvatar(next)}`);
                   },
                 },
-                el("span", { text: "🎲", attrs: { "aria-hidden": "true" } }),
-                el("span", { text: "שנה אווטאר" }),
-              )
+              })
             : null;
 
         let guestEditContent: HTMLElement | null = null;
@@ -969,7 +958,7 @@ export function createLobbyScreen(
             ),
             guestNickErrorEl,
             el("div", { className: "flex items-center gap-2" }, saveNickBtn, cancelNickBtn),
-            editAvatarBtn,
+            randomAvatarBtn,
           );
         }
 
@@ -1014,7 +1003,7 @@ export function createLobbyScreen(
                     }),
                     ...badges,
                     editNicknameBtn,
-                    editAvatarBtn,
+                    randomAvatarBtn,
                   ),
                   isArmed
                     ? el("div", {
@@ -1285,6 +1274,7 @@ export function createLobbyScreen(
 
   // Track pill button and radio groups for targeted active-state updates
   const modeBtns = new Map<LobbyConstraintMode, HTMLButtonElement>();
+  const countryBtns = new Map<GameCountry, HTMLButtonElement>();
   let roundsGroup: RadioPillGroupView<RoundsCount> | null = null;
   let timerGroup: RadioPillGroupView<RoundDurationSec> | null = null;
   let diffGroup: RadioPillGroupView<BotDifficulty> | null = null;
@@ -1663,6 +1653,36 @@ export function createLobbyScreen(
     );
     syncCustomDrawer(initialMode, initialRoom.settings.customConstraintPool);
 
+    const initialCountry = resolveGameCountry(initialRoom.settings.country);
+    const countryGroup = el("div", {
+      id: "lobby-country-selector",
+      className: soloMode
+        ? "grid grid-cols-2 gap-1 bg-slate-950/75 p-1 rounded-2xl border border-white/10"
+        : "grid grid-cols-2 gap-2",
+      attrs: { role: "group", "aria-label": "מדינה (מאגר שמות)" },
+    });
+    for (const code of GAME_COUNTRIES) {
+      const active = initialCountry === code;
+      const btn = el("button", {
+        id: `btn-lobby-country-${code}`,
+        className: pillClass(active),
+        text: COUNTRY_META[code].selectorLabel,
+        attrs: {
+          type: "button",
+          "aria-pressed": String(active),
+        },
+        dataset: { lobbyCountry: code },
+        on: {
+          click: () => {
+            if (resolveGameCountry(currentRoom.settings.country) === code) return;
+            callbacks.onUpdateSettings({ country: code });
+          },
+        },
+      });
+      countryBtns.set(code, btn);
+      countryGroup.appendChild(btn);
+    }
+
     roundsGroup = createRadioPillGroup<RoundsCount>({
       legend: "מספר סיבובים",
       name: "lobby-rounds",
@@ -1764,6 +1784,12 @@ export function createLobbyScreen(
         modeGroup,
         modePreviewBox,
         customRuleDrawer,
+      ),
+      el(
+        "div",
+        { className: "space-y-2" },
+        el("div", { className: "text-xs font-bold text-slate-300", text: "מדינה (מאגר שמות)" }),
+        countryGroup,
       ),
       roundsGroup.element,
       timerGroup.element,
@@ -2197,6 +2223,12 @@ export function createLobbyScreen(
       updateModePreview(activeMode);
       syncCustomDrawer(activeMode, room.settings.customConstraintPool);
 
+      const activeCountry = resolveGameCountry(room.settings.country);
+      for (const [code, btn] of countryBtns) {
+        const isActive = activeCountry === code;
+        btn.className = pillClass(isActive);
+        btn.setAttribute("aria-pressed", String(isActive));
+      }
       roundsGroup?.setValue(room.settings.roundsCount);
       timerGroup?.setValue(room.settings.roundDurationSec);
       diffGroup?.setValue(room.settings.botDifficulty);
@@ -2237,13 +2269,15 @@ export function createLobbyScreen(
         syncScrollPaddingBottom();
       }
     } else if (playerSettingsSummary) {
+      const activeCountry = resolveGameCountry(room.settings.country);
       const customPool =
         activeMode === "custom"
           ? normalizeCustomConstraintPool(room.settings.customConstraintPool)
           : [];
-      const nextSettingsSummarySignature = `${activeMode}|${room.settings.roundsCount}|${room.settings.roundDurationSec}|${customPool.join(",")}`;
+      const nextSettingsSummarySignature = `${activeCountry}|${activeMode}|${room.settings.roundsCount}|${room.settings.roundDurationSec}|${customPool.join(",")}`;
       if (nextSettingsSummarySignature !== lastSettingsSummarySignature) {
         lastSettingsSummarySignature = nextSettingsSummarySignature;
+        const countryMeta = getCountryMeta(activeCountry);
         const modePreset = LOBBY_MODE_PRESETS[activeMode];
         const customRuleLabels = customPool.map((id) => getConstraintById(id).label);
         const guestBadgeText =
@@ -2268,6 +2302,16 @@ export function createLobbyScreen(
             : null;
 
         playerSettingsSummary.replaceChildren(
+          el("span", {
+            id: "guest-country-badge",
+            className:
+              "px-3 py-1 rounded-full border border-sky-400/40 bg-sky-500/15 text-sky-200 text-xs font-bold",
+            text: countryMeta.guestBadge,
+            dataset: {
+              guestCountryBadge: "true",
+              country: activeCountry,
+            },
+          }),
           el("span", {
             id: "guest-mode-badge",
             className: `px-3 py-1 rounded-full border text-xs font-bold ${modePreset.guestBadgeClass}`,
