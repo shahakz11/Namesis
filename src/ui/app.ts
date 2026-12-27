@@ -1589,14 +1589,13 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   /* Host Round State Machine (Mutex + Token Guarded)                         */
   /* ------------------------------------------------------------------------ */
 
-  const startRound = (): void => {
-    if (!room || role !== "host") return;
-    clearBotTimeouts();
-    clearPendingBotGuesses();
-    stopPhaseTimer();
+  const countActivePlayers = (targetRoom: RoomState): number =>
+    Object.values(targetRoom.players).filter((p) => p.connected || p.isBot).length;
 
-    const connectedPlayers = Object.values(room.players).filter((p) => p.connected || p.isBot);
-    if (connectedPlayers.length < 2) {
+  const startRound = (targetRound?: number): void => {
+    if (!room || role !== "host") return;
+
+    if (countActivePlayers(room) < 2) {
       showToast("נדרשים לפחות 2 שחקנים כדי להתחיל");
       return;
     }
@@ -1609,6 +1608,14 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         showToast("יש לבחור לפחות חוק אחד במצב מותאם אישית");
         return;
       }
+    }
+
+    clearBotTimeouts();
+    clearPendingBotGuesses();
+    stopPhaseTimer();
+
+    if (typeof targetRound === "number") {
+      room.round = targetRound;
     }
 
     // Snapshot ranks before this round for leaderboard arrows (skip Round 1 where all players start tied at 0)
@@ -2313,8 +2320,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       syncScreenView();
       return;
     }
-    room.round += 1;
-    startRound();
+    startRound(room.round + 1);
   };
 
   const restartSameRoom = (): void => {
