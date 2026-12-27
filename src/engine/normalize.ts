@@ -21,15 +21,6 @@ const US_SEPARATOR_REGEX = /[\s\-']/g;
 const VALID_ENGLISH_NAME_REGEX = /^[A-Za-z]{2,15}$/;
 const NON_ENGLISH_CHAR_REGEX = /[^A-Za-z\s\-']/;
 
-const FINAL_LETTER_MAP: Readonly<Record<string, string>> = Object.freeze({
-  ך: "כ",
-  ם: "מ",
-  ן: "נ",
-  ף: "פ",
-  ץ: "צ",
-});
-
-const FINAL_LETTER_REGEX = /[ךםןףץ]/g;
 const VALID_HEBREW_NAME_REGEX = /^[\u05D0-\u05EA]+(?:[\s\-"'][\u05D0-\u05EA]+)*$/;
 const NON_HEBREW_CHAR_REGEX = /[^\u05D0-\u05EA\s\-"']/;
 
@@ -72,9 +63,48 @@ export function normalizeHebrewName(input: string): string {
 /**
  * Maps Hebrew final letters (ךםןףץ) to their standard medial forms (כמנפצ)
  * for fuzzy database lookups, repeated-letter checks, and duplicate detection.
+ *
+ * Returns the input string unchanged without allocation when no final letter exists.
  */
 export function unifyFinalLetters(input: string): string {
-  return String(input ?? "").replace(FINAL_LETTER_REGEX, (ch) => FINAL_LETTER_MAP[ch] ?? ch);
+  const str = String(input ?? "");
+  let out = "";
+  let last = 0;
+  for (let i = 0; i < str.length; i += 1) {
+    const code = str.charCodeAt(i);
+    if (
+      code === 0x05da ||
+      code === 0x05dd ||
+      code === 0x05df ||
+      code === 0x05e3 ||
+      code === 0x05e5
+    ) {
+      out += str.slice(last, i) + String.fromCharCode(code + 1);
+      last = i + 1;
+    }
+  }
+  if (last === 0) return str;
+  return last < str.length ? out + str.slice(last) : out;
+}
+
+/**
+ * Returns true if the input contains any Hebrew letter with a distinct final/medial
+ * form (`[כמנפצךםןףץ]`), indicating a final-letter fuzzy mismatch is possible.
+ */
+export function hasFinalEligibleLetter(input: string): boolean {
+  const str = String(input ?? "");
+  for (let i = 0; i < str.length; i += 1) {
+    const code = str.charCodeAt(i);
+    if (
+      code === 0x05da ||
+      code === 0x05db ||
+      (code >= 0x05dd && code <= 0x05e0) ||
+      (code >= 0x05e3 && code <= 0x05e6)
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /**

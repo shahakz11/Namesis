@@ -1,0 +1,396 @@
+#!/usr/bin/env node
+/**
+ * Reproducible SSA U.S. baby names dataset builder for Namesis.
+ *
+ * Ingests official U.S. Social Security Administration `names.zip`
+ * (or a directory containing `yob1880.txt`–`yob2025.txt`), aggregates
+ * male + female counts per canonical ASCII name, excludes the 9 unedited
+ * SSA placeholder tokens, and emits:
+ *   - `src/data/usa/namesDbData.json`: front-coded `{ n, c }` lookup payload
+ *   - `src/data/usa/namesMeta.ts`: counts, attribution, and derived unisex set
+ *
+ * Source: U.S. Social Security Administration (https://www.ssa.gov/oact/babynames/limits.html)
+ * License: Public Domain (17 U.S.C. 105)
+ *
+ * Usage:
+ *   node scripts/build-usa-names.mjs --input /path/to/names.zip
+ *   node scripts/build-usa-names.mjs --input /path/to/yob-dir
+ */
+
+import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { gzipSync, inflateRawSync } from "node:zlib";
+
+export const SSA_PLACEHOLDER_LIST = Object.freeze([
+  "Baby",
+  "Babyboy",
+  "Babygirl",
+  "Female",
+  "Infant",
+  "Male",
+  "Notnamed",
+  "Unknown",
+  "Unnamed",
+]);
+
+const SSA_PLACEHOLDER_SET = new Set(SSA_PLACEHOLDER_LIST.map((name) => name.toLowerCase()));
+const YOB_FILE_REGEX = /^yob(\d{4})\.txt$/;
+const ASCII_NAME_REGEX = /^[A-Za-z]+$/;
+
+// Unisex derivation criteria: widely attested across both sexes in SSA records
+const UNISEX_MIN_TOTAL = 10_000;
+const UNISEX_MIN_MINORITY_RATIO = 0.1;
+
+/**
+ * Normalizes a raw SSA ASCII name to canonical TitleCase (e.g. "MARY" -> "Mary").
+ */
+export function canonicalizeSsaName(rawName) {
+  const trimmed = String(rawName ?? "").trim();
+  if (!ASCII_NAME_REGEX.test(trimmed)) {
+    return "";
+  }
+  return trimmed[0].toUpperCase() + trimmed.slice(1).toLowerCase();
+}
+
+/**
+ * Reads `yobYYYY.txt` entries from a standard ZIP buffer using Node built-in zlib.
+ */
+export function readYobFilesFromZipBuffer(zipBuffer) {
+  // Locate End of Central Directory (EOCD) signature 0x06054b50 from the tail
+  const minEocdOffset = Math.max(0, zipBuffer.length - 65557);
+  let eocdOffset = -1;
+  for (let i = zipBuffer.length - 22; i >= minEocdOffset; i -= 1) {
+    if (zipBuffer.readUInt32LE(i) === 0x06054b50) {
+      eocdOffset = i;
+      break;
+    }
+  }
+  if (eocdOffset === -1) {
+    throw new Error("Invalid ZIP archive: End of Central Directory record not found");
+  }
+
+  const totalEntries = zipBuffer.readUInt16LE(eocdOffset + 10);
+  const centralDirOffset = zipBuffer.readUInt32LE(eocdOffset + 16);
+
+  const entries = [];
+  let cursor = centralDirOffset;
+  for (let i = 0; i < totalEntries; i += 1) {
+    if (zipBuffer.readUInt32LE(cursor) !== 0x02014b50) {
+      throw new Error(`Invalid ZIP central directory entry at offset ${cursor}`);
+    }
+    const compressionMethod = zipBuffer.readUInt16LE(cursor + 10);
+    const compressedSize = zipBuffer.readUInt32LE(cursor + 20);
+    const fileNameLength = zipBuffer.readUInt16LE(cursor + 28);
+    const extraLength = zipBuffer.readUInt16LE(cursor + 30);
+    const commentLength = zipBuffer.readUInt16LE(cursor + 32);
+    const localHeaderOffset = zipBuffer.readUInt32LE(cursor + 42);
+
+    const fileName = zipBuffer.subarray(cursor + 46, cursor + 46 + fileNameLength).toString("utf8");
+    cursor += 46 + fileNameLength + extraLength + commentLength;
+
+    const baseName = fileName.split("/").pop() ?? "";
+    const match = YOB_FILE_REGEX.exec(baseName);
+    if (!match) {
+      continue;
+    }
+
+    if (zipBuffer.readUInt32LE(localHeaderOffset) !== 0x04034b50) {
+      throw new Error(`Invalid ZIP local file header for "${fileName}"`);
+    }
+    const localNameLength = zipBuffer.readUInt16LE(localHeaderOffset + 26);
+    const localExtraLength = zipBuffer.readUInt16LE(localHeaderOffset + 28);
+    const dataStart = localHeaderOffset + 30 + localNameLength + localExtraLength;
+    const compressedData = zipBuffer.subarray(dataStart, dataStart + compressedSize);
+
+    let contentBuffer;
+    if (compressionMethod === 0) {
+      contentBuffer = compressedData;
+    } else if (compressionMethod === 8) {
+      contentBuffer = inflateRawSync(compressedData);
+    } else {
+      throw new Error(`Unsupported ZIP compression method ${compressionMethod} for "${fileName}"`);
+    }
+
+    entries.push({
+      year: Number.parseInt(match[1], 10),
+      fileName: baseName,
+      content: contentBuffer.toString("utf8"),
+    });
+  }
+
+  entries.sort((a, b) => a.year - b.year);
+  return entries;
+}
+
+/**
+ * Reads `yobYYYY.txt` entries from either a `.zip` file or an extracted directory.
+ */
+export function readYobEntriesFromPath(inputPath) {
+  const stats = statSync(inputPath);
+  if (stats.isDirectory()) {
+    const files = readdirSync(inputPath)
+      .map((fileName) => {
+        const match = YOB_FILE_REGEX.exec(fileName);
+        if (!match) return null;
+        return {
+          year: Number.parseInt(match[1], 10),
+          fileName,
+          content: readFileSync(join(inputPath, fileName), "utf8"),
+        };
+      })
+      .filter((entry) => entry !== null)
+      .sort((a, b) => a.year - b.year);
+    return files;
+  }
+
+  return readYobFilesFromZipBuffer(readFileSync(inputPath));
+}
+
+/**
+ * Aggregates SSA `yobYYYY.txt` records across all years and sexes, excluding the
+ * 9 placeholder tokens while preserving all rare names (down to count 5).
+ */
+export function aggregateSsaRecords(yobEntries) {
+  if (!Array.isArray(yobEntries) || yobEntries.length === 0) {
+    throw new Error("No yobYYYY.txt files found in SSA input");
+  }
+
+  const rawTotals = new Map();
+  const maleCounts = new Map();
+  const femaleCounts = new Map();
+  let minYear = Infinity;
+  let maxYear = -Infinity;
+  let totalRawBirths = 0;
+
+  for (const entry of yobEntries) {
+    if (entry.year < minYear) minYear = entry.year;
+    if (entry.year > maxYear) maxYear = entry.year;
+
+    const lines = entry.content.split(/\r?\n/);
+    for (let i = 0; i < lines.length; i += 1) {
+      const line = lines[i].trim();
+      if (!line) continue;
+
+      const parts = line.split(",");
+      if (parts.length !== 3) {
+        throw new Error(`Malformed SSA record in ${entry.fileName}:${i + 1}: "${line}"`);
+      }
+
+      const canonical = canonicalizeSsaName(parts[0]);
+      const sex = parts[1].trim().toUpperCase();
+      const count = Number.parseInt(parts[2].trim(), 10);
+
+      if (!canonical || (sex !== "M" && sex !== "F") || !Number.isInteger(count) || count < 1) {
+        throw new Error(`Invalid SSA record in ${entry.fileName}:${i + 1}: "${line}"`);
+      }
+
+      totalRawBirths += count;
+      rawTotals.set(canonical, (rawTotals.get(canonical) ?? 0) + count);
+      if (sex === "M") {
+        maleCounts.set(canonical, (maleCounts.get(canonical) ?? 0) + count);
+      } else {
+        femaleCounts.set(canonical, (femaleCounts.get(canonical) ?? 0) + count);
+      }
+    }
+  }
+
+  const filteredCounts = new Map();
+  const excludedPlaceholders = [];
+  let minCount = Infinity;
+  let maxCount = 0;
+  let totalBirths = 0;
+
+  for (const [name, count] of rawTotals.entries()) {
+    if (SSA_PLACEHOLDER_SET.has(name.toLowerCase())) {
+      excludedPlaceholders.push(name);
+      continue;
+    }
+    filteredCounts.set(name, count);
+    totalBirths += count;
+    if (count < minCount) minCount = count;
+    if (count > maxCount) maxCount = count;
+  }
+
+  excludedPlaceholders.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+
+  const sortedNames = Array.from(filteredCounts.keys()).sort((a, b) =>
+    a < b ? -1 : a > b ? 1 : 0,
+  );
+
+  const unisexNames = sortedNames
+    .filter((name) => {
+      const total = filteredCounts.get(name) ?? 0;
+      if (total < UNISEX_MIN_TOTAL) return false;
+      const m = maleCounts.get(name) ?? 0;
+      const f = femaleCounts.get(name) ?? 0;
+      if (m <= 0 || f <= 0) return false;
+      return Math.min(m, f) / total >= UNISEX_MIN_MINORITY_RATIO;
+    })
+    .sort((a, b) => {
+      const diff = (filteredCounts.get(b) ?? 0) - (filteredCounts.get(a) ?? 0);
+      if (diff !== 0) return diff;
+      return a < b ? -1 : a > b ? 1 : 0;
+    });
+
+  return {
+    sortedNames,
+    filteredCounts,
+    unisexNames,
+    excludedPlaceholders,
+    stats: {
+      rawNameCount: rawTotals.size,
+      count: sortedNames.length,
+      unisexCount: unisexNames.length,
+      minCount: sortedNames.length > 0 ? minCount : 0,
+      maxCount: sortedNames.length > 0 ? maxCount : 0,
+      totalBirths,
+      totalRawBirths,
+      minYear,
+      maxYear,
+      fileCount: yobEntries.length,
+    },
+  };
+}
+
+/**
+ * Encodes sorted names + counts into a compact front-coded `{ n, c }` payload.
+ * Each line in `n` is `<commonPrefixLen><suffix>` joined by `\n`.
+ */
+export function encodeFrontCoded(sortedNames, countsMap) {
+  const lines = new Array(sortedNames.length);
+  const counts = new Array(sortedNames.length);
+  let prev = "";
+
+  for (let i = 0; i < sortedNames.length; i += 1) {
+    const name = sortedNames[i];
+    const maxPrefix = Math.min(prev.length, name.length);
+    let prefixLen = 0;
+    while (prefixLen < maxPrefix && prev.charCodeAt(prefixLen) === name.charCodeAt(prefixLen)) {
+      prefixLen += 1;
+    }
+    lines[i] = `${prefixLen}${name.slice(prefixLen)}`;
+    counts[i] = countsMap.get(name);
+    prev = name;
+  }
+
+  return {
+    n: lines.join("\n"),
+    c: counts,
+  };
+}
+
+/**
+ * Generates deterministic TypeScript source for `src/data/usa/namesMeta.ts`.
+ */
+export function renderUsaNamesMetaTs(stats, unisexNames) {
+  const yearRange = `${stats.minYear}-${stats.maxYear}`;
+  const unisexLiteral = unisexNames.map((name) => `  ${JSON.stringify(name)},`).join("\n");
+  const placeholderLiteral = SSA_PLACEHOLDER_LIST.map((name) => `  ${JSON.stringify(name)},`).join(
+    "\n",
+  );
+
+  return `/**
+ * Auto-generated by \`scripts/build-usa-names.mjs\` — do not edit manually.
+ *
+ * Official U.S. Social Security Administration (SSA) baby first-names metadata
+ * (${yearRange}) and deterministically derived unisex reference set.
+ *
+ * Source: U.S. Social Security Administration — National Data
+ * (\`https://www.ssa.gov/oact/babynames/limits.html\`), cumulative ${yearRange}
+ * births across male and female records.
+ * License: Public Domain (17 U.S.C. 105).
+ */
+
+export const SSA_PLACEHOLDER_NAMES: ReadonlySet<string> = new Set<string>([
+${placeholderLiteral}
+]);
+
+export const USA_UNISEX_NAMES: ReadonlySet<string> = new Set<string>([
+${unisexLiteral}
+]);
+
+export const USA_NAMES_DB_COUNT = ${stats.count} as const;
+
+export const USA_UNISEX_NAMES_COUNT = ${stats.unisexCount} as const;
+
+export const USA_NAMES_DB_META = Object.freeze({
+  count: ${stats.count},
+  unisexCount: ${stats.unisexCount},
+  minCount: ${stats.minCount},
+  maxCount: ${stats.maxCount},
+  totalBirths: ${stats.totalBirths},
+  yearRange: ${JSON.stringify(yearRange)},
+  source: "U.S. Social Security Administration (SSA)",
+  sourceUrl: "https://www.ssa.gov/oact/babynames/limits.html",
+  license: "Public Domain (17 U.S.C. 105)",
+});
+`;
+}
+
+function parseCliArgs(argv) {
+  let inputPath = "";
+  let outDir = "";
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === "--input" || arg === "-i") {
+      inputPath = argv[i + 1] ?? "";
+      i += 1;
+    } else if (arg === "--out-dir" || arg === "-o") {
+      outDir = argv[i + 1] ?? "";
+      i += 1;
+    } else if (!arg.startsWith("-") && !inputPath) {
+      inputPath = arg;
+    }
+  }
+
+  return { inputPath, outDir };
+}
+
+function runCli() {
+  const { inputPath, outDir } = parseCliArgs(process.argv.slice(2));
+  if (!inputPath) {
+    console.error("Usage: node scripts/build-usa-names.mjs --input <path/to/names.zip|yob-dir>");
+    process.exit(1);
+  }
+
+  const scriptDir = dirname(fileURLToPath(import.meta.url));
+  const repoRoot = resolve(scriptDir, "..");
+  const targetDir = outDir ? resolve(outDir) : resolve(repoRoot, "src/data/usa");
+
+  const yobEntries = readYobEntriesFromPath(resolve(inputPath));
+  const { sortedNames, filteredCounts, unisexNames, excludedPlaceholders, stats } =
+    aggregateSsaRecords(yobEntries);
+  const payload = encodeFrontCoded(sortedNames, filteredCounts);
+  const jsonText = JSON.stringify(payload);
+  const metaTs = renderUsaNamesMetaTs(stats, unisexNames);
+
+  mkdirSync(targetDir, { recursive: true });
+  const dataPath = join(targetDir, "namesDbData.json");
+  const metaPath = join(targetDir, "namesMeta.ts");
+  writeFileSync(dataPath, jsonText, "utf8");
+  writeFileSync(metaPath, metaTs, "utf8");
+
+  const rawBytes = Buffer.byteLength(jsonText, "utf8");
+  const gzipBytes = gzipSync(Buffer.from(jsonText, "utf8"), { level: 9 }).byteLength;
+
+  console.log(
+    [
+      `SSA ${stats.minYear}-${stats.maxYear} (${stats.fileCount} files):`,
+      `  Raw unique names:      ${stats.rawNameCount.toLocaleString()}`,
+      `  Excluded placeholders: ${excludedPlaceholders.length} (${excludedPlaceholders.join(", ")})`,
+      `  Valid unique names:    ${stats.count.toLocaleString()}`,
+      `  Derived unisex names:  ${stats.unisexCount.toLocaleString()}`,
+      `  Count range:           ${stats.minCount} – ${stats.maxCount.toLocaleString()}`,
+      `  Front-coded JSON:      ${(rawBytes / 1024).toFixed(1)} KB raw / ${(gzipBytes / 1024).toFixed(1)} KB gzip`,
+      `  Wrote: ${dataPath}`,
+      `  Wrote: ${metaPath}`,
+    ].join("\n"),
+  );
+}
+
+const isMain = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isMain) {
+  runCli();
+}
