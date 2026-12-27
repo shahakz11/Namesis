@@ -44,7 +44,9 @@ import {
 } from "@/types";
 import relayHandler, { resetMemoryStoreForTests } from "../../netlify/functions/room";
 import type { NameInsights } from "../data/nameInsights";
+import { getActiveAnnouncerElement, mountAnnouncerScope } from "./announcer";
 import { createAvatarPicker } from "./components/avatarPicker";
+import { createRecoveryActionButton, createRecoveryBanner } from "./components/recoveryBanner";
 import { copyToClipboard, formatHebrewCount, triggerConfetti } from "./dom";
 import {
   buildNameInsightsBody,
@@ -9468,8 +9470,21 @@ describe("Curated Emoji & Color-Ring Avatar Picker", () => {
     const retryBtn = root.querySelector<HTMLButtonElement>("#btn-host-banner-reconnect")!;
     expect(bannerWrap).not.toBeNull();
     expect(bannerWrap.hidden).toBe(true);
-    expect(bannerEl.getAttribute("role")).toBe("status");
-    expect(bannerEl.getAttribute("aria-live")).toBe("polite");
+    expect(bannerEl.getAttribute("role")).toBeNull();
+    expect(bannerEl.getAttribute("aria-live")).toBeNull();
+    expect(retryBtn.className).toContain("btn-action-danger");
+    expect(retryBtn.className).toContain("min-h-[44px]");
+    expect(retryBtn.className).not.toMatch(/(?:^|\s)(?:hover:)?bg-rose-500(?:\s|$)/);
+
+    const getAnnouncerText = (politeness: "polite" | "assertive"): string => {
+      const announcer = getActiveAnnouncerElement();
+      if (!announcer) return "";
+      return Array.from(
+        announcer.querySelectorAll<HTMLElement>(`[data-namesis-live-region="${politeness}"]`),
+      )
+        .map((n) => n.textContent ?? "")
+        .join("");
+    };
 
     // Verify banner is directly below topNav and before #main-content
     const navEl = root.querySelector("nav")!;
@@ -9478,18 +9493,30 @@ describe("Curated Emoji & Color-Ring Avatar Picker", () => {
     expect(bannerWrap.nextElementSibling).toBe(mainEl);
 
     // 1. LOBBY phase: offline -> shows banner AND lobby #btn-lobby-reconnect
+    const focusAnchor = root.querySelector<HTMLButtonElement>("#btn-add-bot")!;
+    focusAnchor.focus();
     capturedHostCbs!.onPeerStatusChange("offline", activeCode);
     expect(bannerWrap.hidden).toBe(false);
     expect(bannerEl.textContent).toContain("החיבור לרשת נותק");
     expect(retryBtn.disabled).toBe(false);
+    expect(getAnnouncerText("assertive")).toContain("החיבור לרשת נותק");
+    expect(document.activeElement).toBe(focusAnchor);
 
+    const peerBadge = root.querySelector<HTMLElement>("#peer-status-badge")!;
     const lobbyReconnectBtn = root.querySelector<HTMLButtonElement>("#btn-lobby-reconnect")!;
+    expect(peerBadge.getAttribute("role")).toBeNull();
+    expect(peerBadge.getAttribute("aria-live")).toBeNull();
     expect(lobbyReconnectBtn).not.toBeNull();
+    expect(peerBadge.contains(lobbyReconnectBtn)).toBe(false);
+    expect(lobbyReconnectBtn.className).toContain("btn-action-danger");
+    expect(lobbyReconnectBtn.className).toContain("min-h-[44px]");
+    expect(lobbyReconnectBtn.className).not.toMatch(/(?:^|\s)(?:hover:)?bg-rose-500(?:\s|$)/);
     lobbyReconnectBtn.click();
     expect(reconnectSpy).toHaveBeenCalledTimes(1);
     expect(bannerWrap.hidden).toBe(false);
     expect(bannerEl.textContent).toContain("מנסה להתחבר מחדש");
     expect(retryBtn.disabled).toBe(true);
+    expect(getAnnouncerText("polite")).toContain("מנסה להתחבר מחדש");
 
     // Recovery back to ready hides banner and shows Hebrew recovery toast
     capturedHostCbs!.onPeerStatusChange("ready", activeCode);
@@ -13379,13 +13406,24 @@ describe("Semantic High-Contrast Button & Placeholder Tokens (WCAG 2.2 SC 1.4.3)
     expect(bootCss).not.toContain("#ec4899");
   });
 
-  it("forbids low-contrast placeholder and hover utility regressions in UI source files", () => {
+  it("forbids low-contrast placeholder, resting, and hover utility regressions in UI source files", () => {
     const uiFiles = [
-      "src/ui/screens/home.ts",
-      "src/ui/components/invitePanel.ts",
+      "src/ui/app.ts",
       "src/ui/modals.ts",
+      "src/ui/components/avatarBadge.ts",
+      "src/ui/components/avatarPicker.ts",
+      "src/ui/components/hostStatusBanner.ts",
+      "src/ui/components/invitePanel.ts",
+      "src/ui/components/nameInsightsCard.ts",
+      "src/ui/components/radioPillGroup.ts",
+      "src/ui/components/recoveryBanner.ts",
+      "src/ui/components/soloCareerStrip.ts",
+      "src/ui/screens/countdown.ts",
+      "src/ui/screens/home.ts",
       "src/ui/screens/input.ts",
       "src/ui/screens/lobby.ts",
+      "src/ui/screens/podium.ts",
+      "src/ui/screens/results.ts",
     ];
     const forbiddenTokenPatterns = [
       {
@@ -13393,6 +13431,7 @@ describe("Semantic High-Contrast Button & Placeholder Tokens (WCAG 2.2 SC 1.4.3)
         regex: /(?:^|[\s"'`])placeholder:text-slate-500(?:$|[\s"'`])/,
       },
       { token: "hover:bg-indigo-400", regex: /(?:^|[\s"'`])hover:bg-indigo-400(?:$|[\s"'`])/ },
+      { token: "bg-rose-500", regex: /(?:^|[\s"'`])bg-rose-500(?:$|[\s"'`])/ },
       { token: "hover:bg-rose-500", regex: /(?:^|[\s"'`])hover:bg-rose-500(?:$|[\s"'`])/ },
       { token: "hover:bg-emerald-500", regex: /(?:^|[\s"'`])hover:bg-emerald-500(?:$|[\s"'`])/ },
     ];
@@ -13468,22 +13507,40 @@ describe("Scoring Error Recovery in Finalizing Phase", () => {
 
     expect(spinner.hidden).toBe(true);
     expect(errorBanner.hidden).toBe(false);
-    expect(errorBanner.getAttribute("role")).toBe("alert");
+    expect(errorBanner.getAttribute("role")).toBeNull();
+    expect(errorBanner.getAttribute("aria-live")).toBeNull();
+    expect(confirmBar.getAttribute("role")).toBeNull();
+    expect(confirmBar.getAttribute("aria-live")).toBeNull();
     expect(errorBanner.textContent).toContain("לא הצלחנו לחשב את תוצאות הסיבוב");
     expect(errorBanner.textContent).toContain("כל 2 הניחושים שמורים ולא אבדו");
     expect(retryBtn.textContent).toContain("נסה לחשב שוב");
     expect(skipBtn.textContent).toContain("דלג על הסיבוב (0 נק׳)");
     expect(confirmBar.hidden).toBe(true);
 
+    const activeAnnouncer = getActiveAnnouncerElement();
+    expect(activeAnnouncer).not.toBeNull();
+    const assertiveText = Array.from(
+      activeAnnouncer!.querySelectorAll<HTMLElement>('[data-namesis-live-region="assertive"]'),
+    )
+      .map((n) => n.textContent ?? "")
+      .join("");
+    expect(assertiveText).toContain("לא הצלחנו לחשב את תוצאות הסיבוב");
+
     // Locked submission card stays intact and edit button stays disabled
     expect(root.querySelector<HTMLButtonElement>("#btn-edit-guess")?.disabled).toBe(true);
 
-    // Clicking skip opens inline confirmation; Escape cancels it
+    // Clicking skip opens inline confirmation and announces prompt politely; Escape cancels it
     skipBtn.focus();
     skipBtn.click();
     expect(confirmBar.hidden).toBe(false);
     expect(skipBtn.hidden).toBe(true);
     expect(onSkipRound).not.toHaveBeenCalled();
+    const politeText = Array.from(
+      activeAnnouncer!.querySelectorAll<HTMLElement>('[data-namesis-live-region="polite"]'),
+    )
+      .map((n) => n.textContent ?? "")
+      .join("");
+    expect(politeText).toContain("דילוג על הסיבוב יעביר את כולם למסך התוצאות");
 
     confirmBar.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     expect(confirmBar.hidden).toBe(true);
@@ -13541,9 +13598,19 @@ describe("Scoring Error Recovery in Finalizing Phase", () => {
 
     expect(spinner.hidden).toBe(true);
     expect(errorBanner.hidden).toBe(false);
-    expect(errorBanner.getAttribute("role")).toBe("status");
-    expect(errorBanner.getAttribute("aria-live")).toBe("polite");
+    expect(errorBanner.getAttribute("role")).toBeNull();
+    expect(errorBanner.getAttribute("aria-live")).toBeNull();
     expect(errorBanner.textContent).toContain(
+      "שגיאה בחישוב התוצאות. המארח מנסה שוב, והניחושים שלכם שמורים.",
+    );
+    const guestAnnouncer = getActiveAnnouncerElement();
+    expect(guestAnnouncer).not.toBeNull();
+    const guestPoliteText = Array.from(
+      guestAnnouncer!.querySelectorAll<HTMLElement>('[data-namesis-live-region="polite"]'),
+    )
+      .map((n) => n.textContent ?? "")
+      .join("");
+    expect(guestPoliteText).toContain(
       "שגיאה בחישוב התוצאות. המארח מנסה שוב, והניחושים שלכם שמורים.",
     );
     expect(root.querySelector("#btn-retry-scoring")).toBeNull();
@@ -14225,6 +14292,185 @@ describe("RTL bidi isolation, Hebrew singular counts, and mobile nickname placeh
 
     lobby.dispose();
     dispose();
+  });
+});
+
+describe("Accessible Recovery Banner & Action Button Primitives", () => {
+  let root: HTMLDivElement;
+
+  beforeEach(() => {
+    document.body.innerHTML = "";
+    root = document.createElement("div");
+    document.body.appendChild(root);
+  });
+
+  afterEach(() => {
+    document.body.innerHTML = "";
+  });
+
+  const readAnnouncerChannel = (politeness: "polite" | "assertive"): string => {
+    const announcer = getActiveAnnouncerElement();
+    if (!announcer) return "";
+    return Array.from(
+      announcer.querySelectorAll<HTMLElement>(`[data-namesis-live-region="${politeness}"]`),
+    )
+      .map((n) => n.textContent ?? "")
+      .join("");
+  };
+
+  it("enforces .btn-action-danger, min-h-[44px], and announcer routing in recoveryBanner.ts primitives", () => {
+    const cleanupAnnouncer = mountAnnouncerScope(root, "root");
+    const focusTarget = document.createElement("button");
+    focusTarget.textContent = "עוגן";
+    root.appendChild(focusTarget);
+    focusTarget.focus();
+
+    const dangerBtn = createRecoveryActionButton({
+      id: "btn-test-danger",
+      label: "התחבר מחדש",
+      variant: "danger",
+    });
+    const neutralBtn = createRecoveryActionButton({
+      id: "btn-test-neutral",
+      label: "הזן קוד אחר",
+      variant: "neutral",
+      size: "sm",
+    });
+    const amberBtn = createRecoveryActionButton({
+      id: "btn-test-amber",
+      label: "פתח חדר חדש",
+      variant: "amber",
+      size: "sm",
+    });
+
+    for (const btn of [dangerBtn, neutralBtn, amberBtn]) {
+      expect(btn.className).toContain("min-h-[44px]");
+      expect(btn.className).not.toMatch(/(?:^|\s)(?:hover:)?bg-rose-500(?:\s|$)/);
+    }
+    expect(dangerBtn.className).toContain("btn-action-danger");
+
+    const banner = createRecoveryBanner({
+      id: "test-recovery-banner",
+      politeness: "assertive",
+      children: [dangerBtn, neutralBtn, amberBtn],
+    });
+    root.appendChild(banner.element);
+
+    expect(banner.element.hidden).toBe(true);
+    expect(banner.element.getAttribute("role")).toBeNull();
+    expect(banner.element.getAttribute("aria-live")).toBeNull();
+    expect(banner.element.getAttribute("aria-atomic")).toBeNull();
+
+    banner.setVisible(true);
+    banner.announce("החיבור לרשת נותק");
+    expect(readAnnouncerChannel("assertive")).toBe("החיבור לרשת נותק");
+    expect(document.activeElement).toBe(focusTarget);
+
+    banner.setVisible(false);
+    banner.setVisible(true);
+    banner.announce("החיבור לרשת נותק");
+    expect(readAnnouncerChannel("assertive")).toBe("החיבור לרשת נותק");
+
+    cleanupAnnouncer();
+  });
+
+  it("renders 44px home join-error recovery pills and routes errors assertively without container role/aria-live", () => {
+    const cleanupAnnouncer = mountAnnouncerScope(root, "root");
+    const home = createHomeScreen(
+      {
+        initialRoomCode: "CK6S6",
+        initialNickname: "נועה",
+        isDeepLinked: false,
+        isJoining: false,
+        errorMessage: "",
+      },
+      {
+        onSoloQuickPlay: vi.fn(),
+        onCreateHostRoom: vi.fn(),
+        onJoinRoom: vi.fn(),
+        onClearDeepLink: vi.fn(),
+      },
+    );
+    root.appendChild(home.element);
+
+    const joinBtn = root.querySelector<HTMLButtonElement>("#btn-join-room")!;
+    joinBtn.focus();
+
+    const banner = root.querySelector<HTMLElement>("#home-error-banner")!;
+    expect(banner.getAttribute("role")).toBeNull();
+    expect(banner.getAttribute("aria-live")).toBeNull();
+    expect(banner.hidden).toBe(true);
+
+    home.updateJoinStatus(false, "לא הצלחנו למצוא את החדר CK6S6.", "form");
+
+    expect(banner.hidden).toBe(false);
+    expect(readAnnouncerChannel("assertive")).toBe("לא הצלחנו למצוא את החדר CK6S6.");
+    expect(document.activeElement).toBe(joinBtn);
+
+    const retryBtn = root.querySelector<HTMLButtonElement>("#btn-home-retry-join")!;
+    const changeCodeBtn = root.querySelector<HTMLButtonElement>("#btn-home-change-code")!;
+    const createRoomBtn = root.querySelector<HTMLButtonElement>("#btn-home-create-from-error")!;
+
+    expect(retryBtn.className).toContain("btn-action-danger");
+    for (const btn of [retryBtn, changeCodeBtn, createRoomBtn]) {
+      expect(btn.className).toContain("min-h-[44px]");
+      expect(btn.className).not.toMatch(/(?:^|\s)(?:hover:)?bg-rose-500(?:\s|$)/);
+    }
+
+    cleanupAnnouncer();
+  });
+
+  it("separates #btn-lobby-reconnect from #peer-status-badge and announces peer status transitions politely", () => {
+    const cleanupAnnouncer = mountAnnouncerScope(root, "root");
+    const onReconnect = vi.fn();
+    const room = createRoomState("LOB99", { hostPlays: false });
+    const lobby = createLobbyScreen(
+      room,
+      "host",
+      "host_LOB99",
+      "ready",
+      "https://namesis.app",
+      "דני",
+      {
+        onUpdateSettings: vi.fn(),
+        onToggleHostPlays: vi.fn(),
+        onHostNicknameChange: vi.fn(),
+        onUpdateAvatar: vi.fn(),
+        onAddBot: vi.fn(),
+        onKickPlayer: vi.fn(),
+        onStartGame: vi.fn(),
+        onNotify: vi.fn(),
+        onReconnect,
+      },
+    );
+    root.appendChild(lobby.element);
+
+    const badge = root.querySelector<HTMLElement>("#peer-status-badge")!;
+    expect(badge.getAttribute("role")).toBeNull();
+    expect(badge.getAttribute("aria-live")).toBeNull();
+    expect(root.querySelector("#btn-lobby-reconnect")).toBeNull();
+
+    const copyBtn = root.querySelector<HTMLButtonElement>("#btn-copy-invite")!;
+    copyBtn.focus();
+
+    lobby.patch(room, "error");
+    const reconnectBtn = root.querySelector<HTMLButtonElement>("#btn-lobby-reconnect")!;
+    expect(reconnectBtn).not.toBeNull();
+    expect(badge.contains(reconnectBtn)).toBe(false);
+    expect(reconnectBtn.className).toContain("btn-action-danger");
+    expect(reconnectBtn.className).toContain("min-h-[44px]");
+    expect(readAnnouncerChannel("polite")).toContain("חיבור רשת לא זמין");
+    expect(document.activeElement).toBe(copyBtn);
+
+    reconnectBtn.click();
+    expect(onReconnect).toHaveBeenCalledTimes(1);
+
+    lobby.patch(room, "reconnecting");
+    expect(root.querySelector("#btn-lobby-reconnect")).toBeNull();
+    expect(readAnnouncerChannel("polite")).toContain("מנסה להתחבר מחדש");
+
+    lobby.dispose();
+    cleanupAnnouncer();
   });
 });
 
