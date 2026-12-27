@@ -1,5 +1,5 @@
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { readdirSync, readFileSync } from "node:fs";
+import { relative, resolve } from "node:path";
 import QRCode from "qrcode";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createSoundController } from "@/audio";
@@ -5865,6 +5865,7 @@ describe("WCAG 2.2 AA & Hebrew ARIA Remediation", () => {
     });
 
     const dispose = mountNamesisApp(root);
+    const toastRegion = root.querySelector<HTMLElement>("#toast-region")!;
     const toastBanner = root.querySelector<HTMLElement>("#toast-banner")!;
 
     // Initial hidden state uses positive translate-y-2 so it slides up from below
@@ -5904,7 +5905,7 @@ describe("WCAG 2.2 AA & Hebrew ARIA Remediation", () => {
 
     // Triggering toast on host lobby clears #lobby-start-bar by at least 12px (ceil(88.4) + 12 = 101px)
     muteBtn.click();
-    expect(toastBanner.parentElement).toBe(root);
+    expect(toastBanner.parentElement).toBe(toastRegion);
     expect(toastBanner.style.getPropertyValue("--namesis-toast-bottom-offset")).toBe("101px");
 
     // Opening invite modal and triggering toast mounts inside <dialog> and resets sticky-bar offset
@@ -5921,7 +5922,7 @@ describe("WCAG 2.2 AA & Hebrew ARIA Remediation", () => {
     // Closing modal while on host lobby restores clearance above #lobby-start-bar
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     expect(root.querySelector("#modal-room-invite")).toBeNull();
-    expect(toastBanner.parentElement).toBe(root);
+    expect(toastBanner.parentElement).toBe(toastRegion);
     expect(toastBanner.style.getPropertyValue("--namesis-toast-bottom-offset")).toBe("101px");
 
     // Exiting back to Home removes #lobby-start-bar and clears offset on next toast
@@ -9724,9 +9725,17 @@ describe("Host Moderation: Room Lock, Universal Kick, Rejoin Blocklist & Rematch
     const lobbyLockBtn = root.querySelector<HTMLButtonElement>("#btn-lobby-room-lock")!;
     expect(lobbyLockBtn).not.toBeNull();
     expect(lobbyLockBtn.getAttribute("aria-checked")).toBe("false");
+    expect(lobbyLockBtn.classList.contains("border-slate-400/80")).toBe(true);
+    expect(lobbyLockBtn.classList.contains("border-slate-700/80")).toBe(false);
+    const unlockedLobbyTrack = lobbyLockBtn.querySelector<HTMLElement>("[data-switch-track]")!;
+    expect(unlockedLobbyTrack.classList.contains("namesis-switch-track")).toBe(true);
+    expect(unlockedLobbyTrack.dataset["checked"]).toBe("false");
     lobbyLockBtn.click();
 
     expect(lobbyLockBtn.getAttribute("aria-checked")).toBe("true");
+    const lockedLobbyTrack = lobbyLockBtn.querySelector<HTMLElement>("[data-switch-track]")!;
+    expect(lockedLobbyTrack.classList.contains("namesis-switch-track")).toBe(true);
+    expect(lockedLobbyTrack.dataset["checked"]).toBe("true");
     expect(
       root.querySelector<HTMLButtonElement>("#btn-header-room-lock")?.getAttribute("aria-pressed"),
     ).toBe("true");
@@ -9749,10 +9758,22 @@ describe("Host Moderation: Room Lock, Universal Kick, Rejoin Blocklist & Rematch
     const modalLockBtn = root.querySelector<HTMLButtonElement>("#btn-modal-room-lock")!;
     expect(modalLockBtn).not.toBeNull();
     expect(modalLockBtn.getAttribute("aria-checked")).toBe("true");
+    const lockedModalTrack = modalLockBtn.querySelector<HTMLElement>("[data-switch-track]")!;
+    expect(lockedModalTrack.classList.contains("namesis-switch-track")).toBe(true);
+    expect(lockedModalTrack.dataset["checked"]).toBe("true");
     modalLockBtn.click();
 
     expect(modalLockBtn.getAttribute("aria-checked")).toBe("false");
+    expect(modalLockBtn.classList.contains("border-slate-400/80")).toBe(true);
+    expect(modalLockBtn.classList.contains("border-slate-700/80")).toBe(false);
+    const unlockedModalTrack = modalLockBtn.querySelector<HTMLElement>("[data-switch-track]")!;
+    expect(unlockedModalTrack.classList.contains("namesis-switch-track")).toBe(true);
+    expect(unlockedModalTrack.dataset["checked"]).toBe("false");
     expect(lobbyLockBtn.getAttribute("aria-checked")).toBe("false");
+    expect(lobbyLockBtn.classList.contains("border-slate-400/80")).toBe(true);
+    const relockedLobbyTrack = lobbyLockBtn.querySelector<HTMLElement>("[data-switch-track]")!;
+    expect(relockedLobbyTrack.classList.contains("namesis-switch-track")).toBe(true);
+    expect(relockedLobbyTrack.dataset["checked"]).toBe("false");
 
     // Now new joiner is accepted
     const acceptedNew = hostCallbacks.onClientJoin("p_bob", "בוב", false);
@@ -13412,25 +13433,29 @@ describe("Semantic High-Contrast Button & Placeholder Tokens (WCAG 2.2 SC 1.4.3)
     expect(bootCss).not.toContain("#ec4899");
   });
 
-  it("forbids low-contrast placeholder, resting, and hover utility regressions in UI source files", () => {
-    const uiFiles = [
-      "src/ui/app.ts",
-      "src/ui/modals.ts",
-      "src/ui/components/avatarBadge.ts",
-      "src/ui/components/avatarPicker.ts",
-      "src/ui/components/hostStatusBanner.ts",
-      "src/ui/components/invitePanel.ts",
-      "src/ui/components/nameInsightsCard.ts",
-      "src/ui/components/radioPillGroup.ts",
-      "src/ui/components/recoveryBanner.ts",
-      "src/ui/components/soloCareerStrip.ts",
-      "src/ui/screens/countdown.ts",
-      "src/ui/screens/home.ts",
-      "src/ui/screens/input.ts",
-      "src/ui/screens/lobby.ts",
-      "src/ui/screens/podium.ts",
-      "src/ui/screens/results.ts",
-    ];
+  it("forbids low-contrast placeholder, resting, hover, and switch-track regressions across all src/ui source files", () => {
+    const collectUiSourceFiles = (dir: string): string[] => {
+      const files: string[] = [];
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const fullPath = resolve(dir, entry.name);
+        if (entry.isDirectory()) {
+          files.push(...collectUiSourceFiles(fullPath));
+        } else if (
+          entry.isFile() &&
+          entry.name.endsWith(".ts") &&
+          !entry.name.endsWith(".test.ts")
+        ) {
+          files.push(relative(process.cwd(), fullPath).replace(/\\/g, "/"));
+        }
+      }
+      return files.sort();
+    };
+
+    const uiFiles = collectUiSourceFiles(resolve(process.cwd(), "src/ui"));
+    expect(uiFiles).toContain("src/ui/components/hostStatusBanner.ts");
+    expect(uiFiles).toContain("src/ui/components/invitePanel.ts");
+    expect(uiFiles).toContain("src/ui/screens/lobby.ts");
+
     const forbiddenTokenPatterns = [
       {
         token: "placeholder:text-slate-500",
@@ -13446,6 +13471,22 @@ describe("Semantic High-Contrast Button & Placeholder Tokens (WCAG 2.2 SC 1.4.3)
       const source = readFileSync(resolve(process.cwd(), relPath), "utf8");
       for (const { token, regex } of forbiddenTokenPatterns) {
         expect(source, `${relPath} should not contain ${token}`).not.toMatch(regex);
+      }
+
+      const switchRoleCount = (source.match(/role:\s*"switch"/g) ?? []).length;
+      const switchTrackCount = (source.match(/switchTrack:\s*"true"/g) ?? []).length;
+      if (switchRoleCount > 0 || switchTrackCount > 0) {
+        expect(source, `${relPath} switches must use .namesis-switch-track`).toContain(
+          "namesis-switch-track",
+        );
+        const compliantSwitchTracks =
+          source.match(
+            /namesis-switch-track[\s\S]{0,220}?switchTrack:\s*"true"[\s\S]{0,80}?checked:/g,
+          )?.length ?? 0;
+        expect(
+          compliantSwitchTracks,
+          `${relPath} must pair every switchTrack with .namesis-switch-track and data-checked`,
+        ).toBe(switchTrackCount);
       }
     }
   });
@@ -14913,6 +14954,198 @@ describe("Read-Only Spectator Mode", () => {
       expect(headerPill.textContent).toContain("צופים: 1");
     } finally {
       dispose();
+    }
+  });
+});
+
+describe("Status overlay landmarks and heading hierarchy (WCAG 2.2 SC 1.3.1)", () => {
+  let root: HTMLDivElement;
+
+  beforeEach(() => {
+    window.history.replaceState({}, "", "/");
+    localStorage.clear();
+    sessionStorage.clear();
+    root = document.createElement("div");
+    document.body.innerHTML = "";
+    document.body.appendChild(root);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+    localStorage.clear();
+    sessionStorage.clear();
+    window.history.replaceState({}, "", "/");
+    document.body.innerHTML = "";
+  });
+
+  it("wraps #host-disconnect-banner in a labeled region landmark with <p> title and no <h2> before screen <h1>", () => {
+    type HostCallbacksArg = Parameters<typeof createHostTransport>[0];
+    let capturedHostCbs: HostCallbacksArg | null = null;
+    let activeCode = "";
+    vi.mocked(createHostTransport).mockImplementationOnce((callbacks) => {
+      capturedHostCbs = callbacks;
+      return {
+        get status() {
+          return "ready" as const;
+        },
+        get roomCode() {
+          return activeCode;
+        },
+        get relayHostToken() {
+          return "tok_landmark_test";
+        },
+        get relayPlayerSenders() {
+          return {};
+        },
+        get playerReconnectTokens() {
+          return {};
+        },
+        start(code: string) {
+          activeCode = code;
+          callbacks.onPeerStatusChange("ready", code);
+        },
+        reconnect: vi.fn(),
+        broadcast: vi.fn(),
+        kickPeer: vi.fn(),
+        dispose: vi.fn(),
+      };
+    });
+
+    const dispose = mountNamesisApp(root);
+    try {
+      root.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
+      expect(capturedHostCbs).not.toBeNull();
+
+      const bannerWrap = root.querySelector<HTMLElement>("#host-status-banner-wrap")!;
+      const bannerEl = root.querySelector<HTMLElement>("#host-disconnect-banner")!;
+      const titleEl = root.querySelector<HTMLElement>("#host-disconnect-banner-title")!;
+
+      expect(bannerWrap.getAttribute("role")).toBe("region");
+      expect(bannerWrap.getAttribute("aria-label")).toBe("סטטוס חיבור המארח");
+      expect(bannerWrap.hidden).toBe(true);
+
+      expect(bannerEl.tagName).toBe("DIV");
+      expect(bannerEl.getAttribute("role")).toBeNull();
+      expect(bannerEl.getAttribute("aria-live")).toBeNull();
+      expect(bannerEl.getAttribute("aria-atomic")).toBeNull();
+      expect(titleEl.tagName).toBe("P");
+
+      // Show banner on host disconnect and verify heading order has no <h2> before screen <h1>
+      capturedHostCbs!.onPeerStatusChange("offline", activeCode);
+      expect(bannerWrap.hidden).toBe(false);
+      expect(bannerWrap.contains(titleEl)).toBe(true);
+
+      const headings = Array.from(root.querySelectorAll("h1, h2, h3, h4, h5, h6"));
+      expect(headings.length).toBeGreaterThan(0);
+      expect(headings[0]?.tagName).toBe("H1");
+      expect(bannerWrap.querySelector("h1, h2, h3, h4, h5, h6")).toBeNull();
+    } finally {
+      dispose();
+    }
+  });
+
+  it("mounts #toast-banner inside labeled #toast-region, unhides before showPopover, re-hides when idle, and stays non-inert in modals", async () => {
+    vi.useFakeTimers();
+
+    const writeTextMock = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: writeTextMock },
+    });
+
+    const dispose = mountNamesisApp(root);
+    try {
+      const toastRegion = root.querySelector<HTMLElement>("#toast-region")!;
+      const toastBanner = root.querySelector<HTMLElement>("#toast-banner")!;
+      const modalRoot = root.querySelector<HTMLElement>("#modal-root")!;
+
+      expect(toastRegion).not.toBeNull();
+      expect(toastRegion.getAttribute("role")).toBe("region");
+      expect(toastRegion.getAttribute("aria-label")).toBe("התראות מערכת");
+      expect(toastRegion.hidden).toBe(true);
+      expect(toastRegion.nextElementSibling).toBe(modalRoot);
+      expect(toastBanner.parentElement).toBe(toastRegion);
+      expect(toastBanner.getAttribute("role")).toBeNull();
+      expect(toastBanner.getAttribute("aria-live")).toBeNull();
+      expect(toastBanner.getAttribute("aria-atomic")).toBeNull();
+
+      let hiddenDuringShowPopover: boolean | null = null;
+      const showPopoverSpy = vi.fn(() => {
+        hiddenDuringShowPopover = Boolean(toastRegion.hidden);
+      });
+      const hidePopoverSpy = vi.fn();
+      Object.defineProperty(toastBanner, "showPopover", {
+        configurable: true,
+        value: showPopoverSpy,
+      });
+      Object.defineProperty(toastBanner, "hidePopover", {
+        configurable: true,
+        value: hidePopoverSpy,
+      });
+
+      const muteBtn = root.querySelector<HTMLButtonElement>("#btn-mute")!;
+      muteBtn.click();
+      expect(showPopoverSpy).toHaveBeenCalledTimes(1);
+      expect(hiddenDuringShowPopover).toBe(false);
+      expect(toastRegion.hidden).toBe(false);
+
+      // Re-triggering during 200ms fade-out cancels hide timer and keeps #toast-region visible
+      vi.advanceTimersByTime(3200);
+      expect(toastBanner.classList.contains("opacity-0")).toBe(true);
+      expect(toastRegion.hidden).toBe(false);
+      vi.advanceTimersByTime(100);
+      muteBtn.click();
+      vi.advanceTimersByTime(150);
+      expect(toastRegion.hidden).toBe(false);
+
+      // Letting the second toast complete fade-out re-hides #toast-region
+      vi.advanceTimersByTime(3050);
+      expect(toastBanner.classList.contains("opacity-0")).toBe(true);
+      vi.advanceTimersByTime(200);
+      expect(toastRegion.hidden).toBe(true);
+
+      // Modals keep #toast-region and #toast-banner non-inert, mount toast in dialog, and restore to #toast-region on close
+      root.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
+      root.querySelector<HTMLButtonElement>("#btn-room-invite")!.click();
+      const dialog = root.querySelector<HTMLDialogElement>("#modal-room-invite")!;
+      expect(toastRegion.hasAttribute("inert")).toBe(false);
+      expect(toastBanner.hasAttribute("inert")).toBe(false);
+
+      dialog.querySelector<HTMLButtonElement>("#btn-modal-copy-code")!.click();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(toastBanner.parentElement).toBe(dialog);
+      expect(toastRegion.hidden).toBe(true);
+
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      expect(toastBanner.parentElement).toBe(toastRegion);
+      expect(toastRegion.hidden).toBe(false);
+
+      vi.advanceTimersByTime(3400);
+      expect(toastRegion.hidden).toBe(true);
+    } finally {
+      dispose();
+    }
+
+    // Fallback path without Popover API toggles #toast-region.hidden cleanly
+    const disposeFallback = mountNamesisApp(root);
+    try {
+      const fallbackRegion = root.querySelector<HTMLElement>("#toast-region")!;
+      const fallbackToast = root.querySelector<HTMLElement>("#toast-banner")!;
+      expect(typeof fallbackToast.showPopover).not.toBe("function");
+      expect(fallbackRegion.hidden).toBe(true);
+
+      root.querySelector<HTMLButtonElement>("#btn-mute")!.click();
+      expect(fallbackRegion.hidden).toBe(false);
+      expect(fallbackToast.classList.contains("opacity-100")).toBe(true);
+
+      vi.advanceTimersByTime(3200);
+      expect(fallbackToast.classList.contains("opacity-0")).toBe(true);
+      vi.advanceTimersByTime(200);
+      expect(fallbackRegion.hidden).toBe(true);
+    } finally {
+      disposeFallback();
     }
   });
 });

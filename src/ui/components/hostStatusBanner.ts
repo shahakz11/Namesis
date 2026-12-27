@@ -39,7 +39,7 @@ export function createHostStatusBanner(callbacks: HostStatusBannerCallbacks): Ho
       "shrink-0 w-10 h-10 rounded-xl bg-rose-500/20 border border-rose-400/30 flex items-center justify-center text-rose-300",
   });
 
-  const titleEl = el("h2", {
+  const titleEl = el("p", {
     id: "host-disconnect-banner-title",
     className: "text-sm sm:text-base font-bold text-rose-100 leading-tight",
   });
@@ -65,7 +65,7 @@ export function createHostStatusBanner(callbacks: HostStatusBannerCallbacks): Ho
 
   const banner = createRecoveryBanner({
     id: "host-disconnect-banner",
-    tag: "section",
+    tag: "div",
     hidden: false,
     politeness: "assertive",
     children: [
@@ -85,7 +85,11 @@ export function createHostStatusBanner(callbacks: HostStatusBannerCallbacks): Ho
     {
       id: "host-status-banner-wrap",
       className: "relative z-20 w-full max-w-[660px] mx-auto px-4 pt-2",
-      attrs: { hidden: true },
+      attrs: {
+        role: "region",
+        "aria-label": "סטטוס חיבור המארח",
+        hidden: true,
+      },
     },
     bannerSection,
   );
