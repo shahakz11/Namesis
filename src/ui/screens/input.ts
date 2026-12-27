@@ -123,7 +123,6 @@ export interface InputView {
 }
 
 const GUESS_SEND_TIMEOUT_MS = 8_000;
-const KICK_CONFIRM_RESET_MS = 5_000;
 
 export function createInputScreen(
   initialRoom: RoomState,
@@ -157,19 +156,10 @@ export function createInputScreen(
   let latestRemainingMs = Math.max(0, initialRoom.roundRemainingMs);
   let latestSubmittedCountHintText = isSoloMode ? "ממתינים לבוטים..." : "ממתינים לשאר השחקנים...";
   let confirmingKickPlayerId: string | null = null;
-  let kickConfirmResetTimer: ReturnType<typeof setTimeout> | null = null;
   let lastRenderedHintText = "";
-
-  const clearKickConfirmResetTimer = (): void => {
-    if (kickConfirmResetTimer !== null) {
-      clearTimeout(kickConfirmResetTimer);
-      kickConfirmResetTimer = null;
-    }
-  };
 
   const resetKickConfirm = (): void => {
     confirmingKickPlayerId = null;
-    clearKickConfirmResetTimer();
   };
 
   const clearSendTimeout = (): void => {
@@ -762,6 +752,18 @@ export function createInputScreen(
     className: "flex flex-wrap items-center justify-center gap-2",
   });
 
+  if (isHost) {
+    chipsGrid.addEventListener("keydown", (ev) => {
+      if (ev.key === "Escape" && confirmingKickPlayerId !== null) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        const cancelledPlayerId = confirmingKickPlayerId;
+        resetKickConfirm();
+        renderPlayerChips(latestRoom, undefined, cancelledPlayerId);
+      }
+    });
+  }
+
   // Host Round Controls: Pause/Resume, +15s Extension, Early-Finish CTA & Inline Two-Tap Confirmation Strip
   const pauseToggleBtn = isHost
     ? el(
@@ -1271,23 +1273,46 @@ export function createInputScreen(
             )
           : isConfirmingKick
             ? el(
-                "button",
-                {
-                  className:
-                    "min-h-[44px] px-3 -my-2 -me-1 rounded-xl btn-action-danger border border-rose-400/60 text-white text-xs font-black inline-flex items-center justify-center whitespace-nowrap transition",
-                  attrs: {
-                    type: "button",
-                    "aria-label": `אשר הסרה של ${player.nickname}`,
-                  },
-                  dataset: { kickBtn: "true", confirmKickPlayerId: player.id },
-                  on: {
-                    click: () => {
-                      resetKickConfirm();
-                      callbacks.onKickPlayer(player.id);
+                "div",
+                { className: "inline-flex items-center gap-1.5 -my-2 -me-1" },
+                el(
+                  "button",
+                  {
+                    className:
+                      "min-h-[44px] px-3 rounded-xl btn-action-danger border border-rose-400/60 text-white text-xs font-black inline-flex items-center justify-center whitespace-nowrap transition",
+                    attrs: {
+                      type: "button",
+                      "aria-label": `אשר הסרה של ${player.nickname}`,
+                    },
+                    dataset: { kickBtn: "true", confirmKickPlayerId: player.id },
+                    on: {
+                      click: () => {
+                        resetKickConfirm();
+                        callbacks.onKickPlayer(player.id);
+                      },
                     },
                   },
-                },
-                "אשר הסרה",
+                  "אשר הסרה",
+                ),
+                el(
+                  "button",
+                  {
+                    className:
+                      "min-h-[44px] px-3 rounded-xl bg-slate-800/90 hover:bg-slate-700 border border-white/15 text-slate-100 text-xs font-semibold inline-flex items-center justify-center whitespace-nowrap transition",
+                    attrs: {
+                      type: "button",
+                      "aria-label": `ביטול הסרת ${player.nickname}`,
+                    },
+                    dataset: { cancelKickPlayerId: player.id },
+                    on: {
+                      click: () => {
+                        resetKickConfirm();
+                        renderPlayerChips(latestRoom, undefined, player.id);
+                      },
+                    },
+                  },
+                  "ביטול",
+                ),
               )
             : el(
                 "button",
@@ -1303,12 +1328,6 @@ export function createInputScreen(
                   on: {
                     click: () => {
                       confirmingKickPlayerId = player.id;
-                      clearKickConfirmResetTimer();
-                      kickConfirmResetTimer = setTimeout(() => {
-                        confirmingKickPlayerId = null;
-                        kickConfirmResetTimer = null;
-                        renderPlayerChips(latestRoom);
-                      }, KICK_CONFIRM_RESET_MS);
                       renderPlayerChips(latestRoom, player.id);
                     },
                   },
@@ -1434,7 +1453,11 @@ export function createInputScreen(
     syncEarlyFinishAvailability();
   };
 
-  const renderPlayerChips = (room: RoomState, focusConfirmForId?: string): void => {
+  const renderPlayerChips = (
+    room: RoomState,
+    focusConfirmForId?: string,
+    focusKickForId?: string,
+  ): void => {
     const activePlayers: Player[] = Object.values(room.players).filter((p) => !p.joinedMidRound);
     const displayPlayers = isSoloMode ? activePlayers.filter((p) => p.isBot) : activePlayers;
     const submittedSet = new Set(room.submittedPlayerIds);
@@ -1529,8 +1552,26 @@ export function createInputScreen(
       chipsGrid
         .querySelector<HTMLButtonElement>(`[data-confirm-kick-player-id="${focusConfirmForId}"]`)
         ?.focus();
+    } else if (focusKickForId) {
+      chipsGrid
+        .querySelector<HTMLButtonElement>(`[data-kick-player-id="${focusKickForId}"]`)
+        ?.focus();
     }
   };
+
+  const handleDocumentPointerDown = (ev: Event): void => {
+    if (confirmingKickPlayerId === null) return;
+    const confirmingChip = chipEntries.get(confirmingKickPlayerId)?.node;
+    if (confirmingChip && ev.target instanceof Node && confirmingChip.contains(ev.target)) {
+      return;
+    }
+    resetKickConfirm();
+    renderPlayerChips(latestRoom);
+  };
+
+  if (isHost && typeof document !== "undefined") {
+    document.addEventListener("pointerdown", handleDocumentPointerDown);
+  }
 
   const patchRoom = (room: RoomState): void => {
     latestRoom = room;
@@ -1706,7 +1747,9 @@ export function createInputScreen(
       }
     },
     dispose: () => {
-      clearKickConfirmResetTimer();
+      if (isHost && typeof document !== "undefined") {
+        document.removeEventListener("pointerdown", handleDocumentPointerDown);
+      }
       clearSendTimeout();
       pendingSubmitToken += 1;
     },
