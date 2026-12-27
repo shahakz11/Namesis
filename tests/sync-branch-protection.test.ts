@@ -45,6 +45,7 @@ function buildLiveGitHubRuleset(overrides?: {
     { context: "Deploy PR Verification Gate", integration_id: 15368 },
     { context: "CI Gate (All Tests & Builds)", integration_id: 15368 },
     { context: "Lint Gate (All Checks)", integration_id: 15368 },
+    { context: "npm Audit", integration_id: 15368 },
   ];
 
   const rules = [
