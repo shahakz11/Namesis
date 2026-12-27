@@ -782,10 +782,14 @@ export function mountNamesisApp(root: HTMLElement): () => void {
             if (activeModal) {
               activeModal.close();
             }
-            activeModal = mod.openHowToPlayModal(modalRoot, () => {
-              activeModal = null;
-              syncToastBottomOffset(false);
-            });
+            activeModal = mod.openHowToPlayModal(
+              modalRoot,
+              () => {
+                activeModal = null;
+                syncToastBottomOffset(false);
+              },
+              room?.settings.country,
+            );
           };
           const loaded = modalsLoader.get();
           if (loaded) {
@@ -1435,7 +1439,11 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     previousRanks =
       room.round <= 1
         ? new Map()
-        : new Map(rankLeaderboard(Object.values(room.players)).map((e) => [e.player.id, e.rank]));
+        : new Map(
+            rankLeaderboard(Object.values(room.players), undefined, room.settings.country).map(
+              (e) => [e.player.id, e.rank],
+            ),
+          );
 
     // Admit any mid-round joiners cleanly for the upcoming round
     for (const p of Object.values(room.players)) {
@@ -1604,6 +1612,8 @@ export function mountNamesisApp(root: HTMLElement): () => void {
           bot.botDifficulty ?? room.settings.botDifficulty,
           activeDb,
           alreadyPicked,
+          Math.random,
+          room.settings.country,
         );
         alreadyPicked.add(normalizeHebrewName(guess));
         pendingBotGuesses.set(bot.id, guess);
@@ -1709,6 +1719,8 @@ export function mountNamesisApp(root: HTMLElement): () => void {
               bot.botDifficulty ?? room.settings.botDifficulty,
               resolvedDb,
               alreadyPicked,
+              Math.random,
+              room.settings.country,
             )
           : undefined);
       if (!guess) continue;
@@ -2011,7 +2023,13 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         flushPendingBotGuesses(activeDb, true);
       }
       const submissions = room.submissions[targetRound] ?? {};
-      results = await scoreRound(activePlayers, submissions, room.constraint, activeDb);
+      results = await scoreRound(
+        activePlayers,
+        submissions,
+        room.constraint,
+        activeDb,
+        room.settings.country,
+      );
     } catch {
       if (isStaleFinalizingRound()) {
         return;
@@ -2076,7 +2094,11 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       if (activeDailyChallenge && localPlayerId) {
         const soloPlayer = getOwnRecordValue(room.players, localPlayerId);
         if (soloPlayer) {
-          const standings = rankLeaderboard(Object.values(room.players));
+          const standings = rankLeaderboard(
+            Object.values(room.players),
+            undefined,
+            room.settings.country,
+          );
           const soloEntry = standings.find((entry) => entry.player.id === localPlayerId);
           const rounds = extractDailyRoundOutcomes(room, localPlayerId, DAILY_ROUNDS_COUNT);
           const recorded = recordDailyChallengeResult({
@@ -2098,7 +2120,11 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       } else if (isSoloSession && localPlayerId) {
         const soloPlayer = getOwnRecordValue(room.players, localPlayerId);
         if (soloPlayer) {
-          const standings = rankLeaderboard(Object.values(room.players));
+          const standings = rankLeaderboard(
+            Object.values(room.players),
+            undefined,
+            room.settings.country,
+          );
           const soloEntry = standings.find((entry) => entry.player.id === localPlayerId);
           const matchRarest = findPlayerRarestValidName(room, localPlayerId);
           lastSoloMatchRarest = matchRarest;
@@ -2237,7 +2263,12 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         hitRoomCap = true;
         break;
       }
-      const bot = createBotPlayer(room.players, room.settings.botDifficulty, false);
+      const bot = createBotPlayer(
+        room.players,
+        room.settings.botDifficulty,
+        false,
+        room.settings.country,
+      );
       if (!bot) break;
       room.players[bot.id] = bot;
       added += 1;
@@ -2712,7 +2743,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       const nick = savedSoloNick || "שחקן";
       ensureHostPlayer(newRoom, true, nick);
       for (let i = 0; i < 3; i += 1) {
-        const bot = createBotPlayer(newRoom.players, "medium", false);
+        const bot = createBotPlayer(newRoom.players, "medium", false, newRoom.settings.country);
         if (bot) {
           newRoom.players[bot.id] = bot;
         }
@@ -2842,7 +2873,11 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     }
 
     previousRanks = new Map(
-      rankLeaderboard(Object.values(restoredRoom.players)).map((e) => [e.player.id, e.rank]),
+      rankLeaderboard(
+        Object.values(restoredRoom.players),
+        undefined,
+        restoredRoom.settings.country,
+      ).map((e) => [e.player.id, e.rank]),
     );
 
     const transportGen = ++transportGeneration;
@@ -3318,7 +3353,11 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       previousRanks =
         incoming.round <= 1
           ? new Map()
-          : new Map(rankLeaderboard(Object.values(room.players)).map((e) => [e.player.id, e.rank]));
+          : new Map(
+              rankLeaderboard(Object.values(room.players), undefined, room.settings.country).map(
+                (e) => [e.player.id, e.rank],
+              ),
+            );
     }
 
     room = incoming;

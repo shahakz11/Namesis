@@ -24,6 +24,7 @@ import {
   WifiOff,
   X,
 } from "lucide";
+import { getCountryCalibration } from "@/engine/calibration";
 import {
   ALL_ACTIVE_CONSTRAINT_IDS,
   CLASSIC_ACTIVE_CONSTRAINT_IDS,
@@ -426,6 +427,7 @@ export function createLobbyScreen(
     const players: Player[] = Object.values(room.players);
 
     if (soloMode) {
+      const calibration = getCountryCalibration(room.settings.country);
       const bots = players.filter((p) => p.isBot);
       if (soloBotsCountHint) {
         soloBotsCountHint.textContent = `${bots.length} / 6 בוטים`;
@@ -457,7 +459,7 @@ export function createLobbyScreen(
             createPlayerAvatarBadge(bot, { size: "xs", className: "rounded-full" }),
             el("span", {
               className: "text-xs font-bold text-slate-100 max-w-[110px] truncate",
-              text: bot.nickname.replace(/\s*\(בוט\)$/, ""),
+              text: bot.nickname.replace(calibration.botSuffixPattern, ""),
             }),
             removeBtn,
           ),

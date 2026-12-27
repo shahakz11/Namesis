@@ -7,11 +7,22 @@
 
 export {
   BOT_PERSONAS,
+  classifyBucket,
   computeBotDelayMs,
   createBotPlayer,
   MAX_BOTS_PER_ROOM,
   pickBotGuess,
 } from "./bots";
+export {
+  type BotBucketThresholds,
+  COUNTRY_CALIBRATIONS,
+  type CountryCalibration,
+  type CountryCalibrationInput,
+  getCountryCalibration,
+  IL_CALIBRATION,
+  type RarityTierThresholds,
+  US_CALIBRATION,
+} from "./calibration";
 
 export {
   ALL_ACTIVE_CONSTRAINT_IDS,

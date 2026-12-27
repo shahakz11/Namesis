@@ -3,11 +3,13 @@ import { NAMES_DB } from "@/data/namesDb";
 import type { Player } from "@/types";
 import {
   BOT_PERSONAS,
+  classifyBucket,
   computeBotDelayMs,
   createBotPlayer,
   MAX_BOTS_PER_ROOM,
   pickBotGuess,
 } from "./bots";
+import { US_CALIBRATION } from "./calibration";
 import { matchesConstraint, ROUND_CONSTRAINTS } from "./constraints";
 import { createNameDatabase } from "./database";
 import { normalizeHebrewName, unifyFinalLetters } from "./normalize";
@@ -168,5 +170,119 @@ describe("bots", () => {
       expect(matchesConstraint(guess, constraintId)).toBe(true);
     }
     expect(countSpy).not.toHaveBeenCalled();
+  });
+
+  describe("per-country calibration profiles (US & IL)", () => {
+    it("creates up to 6 distinct English US bot personas with no Hebrew labels and returns null beyond capacity", () => {
+      const players: Record<string, Player> = {};
+      const names = new Set<string>();
+      const emojis = new Set<string>();
+      const tags = new Set<string>();
+      const colors = new Set<string>();
+
+      for (let i = 0; i < US_CALIBRATION.botPersonas.length; i++) {
+        const bot = createBotPlayer(players, "medium", false, "US");
+        expect(bot).not.toBeNull();
+        expect(bot!.isBot).toBe(true);
+        expect(bot!.nickname).toMatch(/\(Bot\)$/);
+        expect(bot!.nickname).not.toMatch(/[\u0590-\u05FF]/);
+        expect(bot!.botTag).toBeTruthy();
+        expect(bot!.botTag).not.toMatch(/[\u0590-\u05FF]/);
+        expect(names.has(bot!.nickname)).toBe(false);
+        expect(emojis.has(bot!.botEmoji!)).toBe(false);
+        expect(tags.has(bot!.botTag!)).toBe(false);
+        expect(colors.has(bot!.avatarColor!)).toBe(false);
+
+        names.add(bot!.nickname);
+        emojis.add(bot!.botEmoji!);
+        tags.add(bot!.botTag!);
+        colors.add(bot!.avatarColor!);
+        players[bot!.id] = bot!;
+      }
+
+      expect(names.size).toBe(6);
+      expect(createBotPlayer(players, "medium", false, "US")).toBeNull();
+    });
+
+    it('falls back to "James" for US and "דוד" for IL when the database is empty', () => {
+      const emptyDb = createNameDatabase({});
+      expect(pickBotGuess("none", "medium", emptyDb, new Set(), Math.random, "US")).toBe("James");
+      expect(pickBotGuess("none", "medium", emptyDb, new Set(), Math.random, "IL")).toBe("דוד");
+      expect(pickBotGuess("none", "medium", emptyDb, new Set())).toBe("דוד");
+    });
+
+    it("classifies US SSA counts across all 4 bot buckets and samples rarer names on hard vs easy", () => {
+      expect(classifyBucket(5_274_520, "US")).toBe(0);
+      expect(classifyBucket(100_000, "US")).toBe(0);
+      expect(classifyBucket(99_999, "US")).toBe(1);
+      expect(classifyBucket(15_000, "US")).toBe(1);
+      expect(classifyBucket(14_999, "US")).toBe(2);
+      expect(classifyBucket(2_000, "US")).toBe(2);
+      expect(classifyBucket(1_999, "US")).toBe(3);
+      expect(classifyBucket(5, "US")).toBe(3);
+
+      const usEntries: Record<string, number> = {
+        James: 5_274_520,
+        Mary: 4_140_000,
+        Olivia: 500_000,
+        Caleb: 60_000,
+        Maren: 25_000,
+        Soren: 8_000,
+        Elowen: 3_500,
+        Zephyrine: 120,
+        Aureliax: 15,
+      };
+      const usDb = createNameDatabase(usEntries, { preNormalized: true });
+
+      let seed = 1337;
+      const rng = (): number => {
+        seed = (seed * 1664525 + 1013904223) % 4294967296;
+        return seed / 4294967296;
+      };
+
+      let easyTotal = 0;
+      let hardTotal = 0;
+      const samples = 100;
+      for (let i = 0; i < samples; i++) {
+        const easyPick = pickBotGuess("none", "easy", usDb, new Set(), rng, "US");
+        const hardPick = pickBotGuess("none", "hard", usDb, new Set(), rng, "US");
+        easyTotal += usDb.getCountForKey(easyPick) ?? 0;
+        hardTotal += usDb.getCountForKey(hardPick) ?? 0;
+      }
+
+      expect(hardTotal / samples).toBeLessThan(easyTotal / samples / 5);
+    });
+
+    it("keys the bot pool cache by both database instance and calibration profile", () => {
+      // Name at count 20_000 is bucket 0 (common) in IL (>= 12,000)
+      // but bucket 1 (medium) in US (15,000..99,999).
+      // Name at count 1_000 is bucket 2 (uncommon) in IL (500..2,999)
+      // but bucket 3 (rare) in US (< 2,000).
+      const sharedDb = createNameDatabase(
+        {
+          Alpha: 20_000,
+          Beta: 1_000,
+        },
+        { preNormalized: true },
+      );
+
+      // Force roll = 0.0 -> easy picks bucket 0; roll = 0.99 -> hard picks bucket 3
+      const pickCommonRng = () => 0.0;
+      const pickRareRng = () => 0.99;
+
+      // Warm cache with IL first
+      expect(pickBotGuess("none", "easy", sharedDb, new Set(), pickCommonRng, "IL")).toBe("Alpha");
+      expect(pickBotGuess("none", "hard", sharedDb, new Set(), pickRareRng, "IL")).toBe("Beta");
+
+      // Switching to US on the SAME db must re-bucket with US thresholds instead of reusing IL buckets
+      const countSpy = vi.spyOn(sharedDb, "getCountForKey");
+      expect(pickBotGuess("none", "hard", sharedDb, new Set(), pickRareRng, "US")).toBe("Beta");
+      expect(countSpy).toHaveBeenCalled();
+
+      // Subsequent US call hits warm US cache
+      countSpy.mockClear();
+      expect(pickBotGuess("none", "easy", sharedDb, new Set(), pickCommonRng, "US")).toBe("Alpha");
+      expect(countSpy).not.toHaveBeenCalled();
+    });
   });
 });

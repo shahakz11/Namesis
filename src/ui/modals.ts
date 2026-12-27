@@ -27,9 +27,11 @@ import {
 } from "lucide";
 import { getLoadedNamesDb } from "@/data/namesMeta";
 import {
+  type CountryCalibrationInput,
   formatDailyCountdown,
   formatDailyRarityGrid,
   formatDailyShareSummary,
+  getCountryCalibration,
   getMsUntilNextDailyReset,
 } from "@/engine";
 import type { DailyChallengeResult } from "@/network";
@@ -433,7 +435,12 @@ function createAccessibleDialog(container: HTMLElement, config: DialogConfig): M
 /**
  * Opens the "איך משחקים ב-Namesis?" rules modal per docs/GAME_SPEC.md §7.2.
  */
-export function openHowToPlayModal(container: HTMLElement, onClose?: () => void): ModalHandle {
+export function openHowToPlayModal(
+  container: HTMLElement,
+  onClose?: () => void,
+  calibration?: CountryCalibrationInput,
+): ModalHandle {
+  const cal = getCountryCalibration(calibration);
   const steps: ReadonlyArray<{ num: string; title: string; desc: string }> = [
     {
       num: "1",
@@ -453,7 +460,7 @@ export function openHowToPlayModal(container: HTMLElement, onClose?: () => void)
     {
       num: "4",
       title: "אוספים נקודות ויהלומים 💎",
-      desc: "מקום 1 מקבל 100 נק׳, מקום 2 מקבל 70, מקום 3 מקבל 50 וכל שם תקף 25. שם עם פחות מ-15 אנשים בישראל מזכה בבונוס ייחודיות +20 💎!",
+      desc: `מקום 1 מקבל 100 נק׳, מקום 2 מקבל 70, מקום 3 מקבל 50 וכל שם תקף 25. שם עם פחות מ-${cal.ultraRareThreshold} אנשים בישראל מזכה בבונוס ייחודיות +${cal.ultraRareBonusPoints} 💎!`,
     },
   ];
 

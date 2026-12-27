@@ -17,12 +17,13 @@ import {
   type Submission,
   type SubmissionStatus,
 } from "@/types";
+import { type CountryCalibrationInput, getCountryCalibration, IL_CALIBRATION } from "./calibration";
 import { matchesConstraint } from "./constraints";
 import type { NameDatabase } from "./database";
 import { isValidHebrewName, normalizeHebrewName, unifyFinalLetters } from "./normalize";
 
-export const ULTRA_RARE_THRESHOLD = 15;
-export const ULTRA_RARE_BONUS_POINTS = 20;
+export const ULTRA_RARE_THRESHOLD = IL_CALIBRATION.ultraRareThreshold;
+export const ULTRA_RARE_BONUS_POINTS = IL_CALIBRATION.ultraRareBonusPoints;
 
 const RANK_BASE_POINTS: readonly [number, number, number, number] = [100, 70, 50, 25];
 
@@ -38,23 +39,20 @@ function basePointsForRank(rank: number): number {
  * Rarity tiers are determined 100% by these absolute thresholds — never by round rank,
  * relative count among players, or within-round percentile.
  */
-export const RARITY_TIER_THRESHOLDS = {
-  legendaryMaxExclusive: 100,
-  veryRareMaxExclusive: 500,
-  rareMaxExclusive: 2_500,
-  familiarMaxExclusive: 15_000,
-} as const;
+export const RARITY_TIER_THRESHOLDS = IL_CALIBRATION.rarityTierThresholds;
 
-export function getRarityTier(count: number): RarityTier {
-  if (count < RARITY_TIER_THRESHOLDS.legendaryMaxExclusive) return "legendary";
-  if (count < RARITY_TIER_THRESHOLDS.veryRareMaxExclusive) return "very_rare";
-  if (count < RARITY_TIER_THRESHOLDS.rareMaxExclusive) return "rare";
-  if (count < RARITY_TIER_THRESHOLDS.familiarMaxExclusive) return "familiar";
+export function getRarityTier(count: number, calibration?: CountryCalibrationInput): RarityTier {
+  const { rarityTierThresholds } = getCountryCalibration(calibration);
+  if (count < rarityTierThresholds.legendaryMaxExclusive) return "legendary";
+  if (count < rarityTierThresholds.veryRareMaxExclusive) return "very_rare";
+  if (count < rarityTierThresholds.rareMaxExclusive) return "rare";
+  if (count < rarityTierThresholds.familiarMaxExclusive) return "familiar";
   return "mainstream";
 }
 
-export function computeRarityPct(count: number): number {
-  const maxLog = Math.log10(100000);
+export function computeRarityPct(count: number, calibration?: CountryCalibrationInput): number {
+  const { rarityPctMaxCount } = getCountryCalibration(calibration);
+  const maxLog = Math.log10(rarityPctMaxCount);
   return Math.round(
     Math.max(8, Math.min(100, (1 - Math.log10(Math.max(1, count)) / maxLog) * 100)),
   );
@@ -92,7 +90,9 @@ export async function scoreRound(
   submissions: Readonly<Record<string, Submission>>,
   constraintId: ConstraintId,
   db: NameDatabase,
+  calibration?: CountryCalibrationInput,
 ): Promise<RoundResult[]> {
+  const cal = getCountryCalibration(calibration);
   const activePlayers = players.filter((p) => !p.joinedMidRound);
 
   const evaluated: EvaluatedSubmission[] = await Promise.all(
@@ -233,7 +233,7 @@ export async function scoreRound(
       const rank = rankByPlayerId.get(item.player.id) ?? validItems.length;
       const basePoints = basePointsForRank(rank);
       const rarityBonus =
-        item.count > 0 && item.count < ULTRA_RARE_THRESHOLD ? ULTRA_RARE_BONUS_POINTS : 0;
+        item.count > 0 && item.count < cal.ultraRareThreshold ? cal.ultraRareBonusPoints : 0;
       return {
         playerId: item.player.id,
         nickname: item.player.nickname,
@@ -245,8 +245,8 @@ export async function scoreRound(
         basePoints,
         rarityBonus,
         points: basePoints + rarityBonus,
-        rarityTier: getRarityTier(item.count),
-        rarityPct: computeRarityPct(item.count),
+        rarityTier: getRarityTier(item.count, cal),
+        rarityPct: computeRarityPct(item.count, cal),
         source: item.source,
       };
     }
@@ -262,8 +262,8 @@ export async function scoreRound(
       basePoints: 0,
       rarityBonus: 0,
       points: 0,
-      rarityTier: hasCount ? getRarityTier(item.count) : null,
-      rarityPct: hasCount ? computeRarityPct(item.count) : 0,
+      rarityTier: hasCount ? getRarityTier(item.count, cal) : null,
+      rarityPct: hasCount ? computeRarityPct(item.count, cal) : 0,
       source: item.source,
     };
   });
@@ -277,7 +277,7 @@ export async function scoreRound(
       if (rankDiff !== 0) return rankDiff;
       if (a.count !== b.count) return a.count - b.count;
     }
-    return a.nickname.localeCompare(b.nickname, "he");
+    return a.nickname.localeCompare(b.nickname, cal.collationLocale);
   });
 
   return results;
@@ -308,11 +308,13 @@ function comparePlayersForStandings(a: Player, b: Player): number {
 export function rankLeaderboard(
   players: readonly Player[],
   previousRanks?: ReadonlyMap<string, number>,
+  calibration?: CountryCalibrationInput,
 ): RankedLeaderboardEntry[] {
+  const cal = getCountryCalibration(calibration);
   const sorted = [...players].sort((a, b) => {
     const cmp = comparePlayersForStandings(a, b);
     if (cmp !== 0) return cmp;
-    const nameCmp = a.nickname.localeCompare(b.nickname, "he");
+    const nameCmp = a.nickname.localeCompare(b.nickname, cal.collationLocale);
     if (nameCmp !== 0) return nameCmp;
     return a.id.localeCompare(b.id);
   });
@@ -342,8 +344,11 @@ export function rankLeaderboard(
 /**
  * Computes top-3 podium entries respecting tie-breakers and shared ranks.
  */
-export function computePodium(players: readonly Player[]): PodiumEntry[] {
-  return rankLeaderboard(players)
+export function computePodium(
+  players: readonly Player[],
+  calibration?: CountryCalibrationInput,
+): PodiumEntry[] {
+  return rankLeaderboard(players, undefined, calibration)
     .slice(0, 3)
     .map(({ player, rank }) => ({ player, rank }));
 }
@@ -353,7 +358,11 @@ export function computePodium(players: readonly Player[]): PodiumEntry[] {
  * highest `validRounds`, tie-broken by `firstPlaceCount` desc, then `bestRarityCount` asc.
  * Falls back to deriving stats from `room.roundResults` if player counters are zero.
  */
-export function computeMostConsistent(room: RoomState): MostConsistentRecord | null {
+export function computeMostConsistent(
+  room: RoomState,
+  calibration?: CountryCalibrationInput,
+): MostConsistentRecord | null {
+  const cal = getCountryCalibration(calibration ?? room.settings.country);
   const players = Object.values(room.players);
   if (players.length === 0) return null;
 
@@ -411,7 +420,7 @@ export function computeMostConsistent(room: RoomState): MostConsistentRecord | n
     const bRarity = b.bestRarityCount ?? Number.POSITIVE_INFINITY;
     if (aRarity !== bRarity) return aRarity - bRarity;
     if (b.score !== a.score) return b.score - a.score;
-    return a.nickname.localeCompare(b.nickname, "he");
+    return a.nickname.localeCompare(b.nickname, cal.collationLocale);
   });
 
   const best = candidates[0];
@@ -463,7 +472,9 @@ export function extractDailyRoundOutcomes(
   room: RoomState,
   playerId: string,
   totalRounds: number = room.settings.roundsCount,
+  calibration?: CountryCalibrationInput,
 ): DailyRoundOutcome[] {
+  const cal = getCountryCalibration(calibration ?? room.settings.country);
   const outcomes: DailyRoundOutcome[] = [];
   for (let roundNum = 1; roundNum <= totalRounds; roundNum += 1) {
     const results = getOwnRecordValue(
@@ -472,7 +483,7 @@ export function extractDailyRoundOutcomes(
     );
     const mine = results?.find((entry) => entry.playerId === playerId);
     if (mine && mine.status === "valid" && mine.count > 0) {
-      outcomes.push(getRarityTier(mine.count));
+      outcomes.push(getRarityTier(mine.count, cal));
     } else {
       outcomes.push("miss");
     }
@@ -488,25 +499,29 @@ export interface DailyShareSummaryInput {
   shareUrl: string;
 }
 
-function formatHebrewStreakLabel(streak: number): string {
+function formatHebrewStreakLabel(streak: number, locale: string): string {
   const safeStreak = Math.max(0, Math.floor(streak));
   if (safeStreak === 1) return "רצף יום 1";
-  return `רצף ${safeStreak.toLocaleString("he-IL")} ימים`;
+  return `רצף ${safeStreak.toLocaleString(locale)} ימים`;
 }
 
 /**
  * Formats a spoiler-free Daily Challenge share card (`Namesis #N`, 5-tile rarity grid,
  * total score, streak count, and clean base URL) with zero literal player answers.
  */
-export function formatDailyShareSummary(input: DailyShareSummaryInput): string {
+export function formatDailyShareSummary(
+  input: DailyShareSummaryInput,
+  calibration?: CountryCalibrationInput,
+): string {
+  const cal = getCountryCalibration(calibration);
   const cleanShareUrl = normalizeShareUrl(input.shareUrl);
   const puzzleNum = Math.max(1, Math.floor(input.puzzleNumber));
-  const formattedScore = Math.max(0, Math.floor(input.score)).toLocaleString("he-IL");
+  const formattedScore = Math.max(0, Math.floor(input.score)).toLocaleString(cal.locale);
   const grid = formatDailyRarityGrid(input.rounds);
 
   const statsParts = [`🏆 ${formattedScore} נק׳`];
   if (input.streak > 0) {
-    statsParts.push(`🔥 ${formatHebrewStreakLabel(input.streak)}`);
+    statsParts.push(`🔥 ${formatHebrewStreakLabel(input.streak, cal.locale)}`);
   }
 
   return [
@@ -565,11 +580,13 @@ export function formatShareSummary(
   room: RoomState,
   shareUrl: string,
   options?: FormatShareSummaryOptions,
+  calibration?: CountryCalibrationInput,
 ): string {
+  const cal = getCountryCalibration(calibration ?? room.settings.country);
   const cleanShareUrl = normalizeShareUrl(shareUrl);
 
   if (options?.dailyChallenge) {
-    const standings = rankLeaderboard(Object.values(room.players));
+    const standings = rankLeaderboard(Object.values(room.players), undefined, cal);
     const soloEntry =
       (options.soloPlayerId
         ? standings.find((entry) => entry.player.id === options.soloPlayerId)
@@ -580,20 +597,25 @@ export function formatShareSummary(
     const resolvedPlayerId = options.soloPlayerId ?? soloEntry?.player.id ?? "";
     const rounds =
       options.dailyChallenge.rounds ??
-      (resolvedPlayerId ? extractDailyRoundOutcomes(room, resolvedPlayerId) : []);
+      (resolvedPlayerId
+        ? extractDailyRoundOutcomes(room, resolvedPlayerId, room.settings.roundsCount, cal)
+        : []);
     const score = options.dailyChallenge.score ?? soloEntry?.player.score ?? 0;
 
-    return formatDailyShareSummary({
-      puzzleNumber: options.dailyChallenge.puzzleNumber,
-      score,
-      streak: options.dailyChallenge.streak,
-      rounds,
-      shareUrl: cleanShareUrl,
-    });
+    return formatDailyShareSummary(
+      {
+        puzzleNumber: options.dailyChallenge.puzzleNumber,
+        score,
+        streak: options.dailyChallenge.streak,
+        rounds,
+        shareUrl: cleanShareUrl,
+      },
+      cal,
+    );
   }
 
   if (options?.soloMode) {
-    const standings = rankLeaderboard(Object.values(room.players));
+    const standings = rankLeaderboard(Object.values(room.players), undefined, cal);
     const soloEntry =
       (options.soloPlayerId
         ? standings.find((entry) => entry.player.id === options.soloPlayerId)
@@ -604,7 +626,7 @@ export function formatShareSummary(
     const lines: string[] = ["🏆 Namesis — אתגר סולו!"];
 
     if (soloEntry) {
-      const formattedScore = soloEntry.player.score.toLocaleString("he-IL");
+      const formattedScore = soloEntry.player.score.toLocaleString(cal.locale);
       const personalBestSuffix = options.isNewBestScore ? " (שיא אישי חדש!)" : "";
       lines.push(
         `${medalForRank(soloEntry.rank)} סיימתי במקום ${soloEntry.rank} מול הבוטים עם ${formattedScore} נק׳${personalBestSuffix}`,
@@ -619,7 +641,7 @@ export function formatShareSummary(
           : null;
 
     if (rarest?.name && rarest.count > 0) {
-      const formattedCount = rarest.count.toLocaleString("he-IL");
+      const formattedCount = rarest.count.toLocaleString(cal.locale);
       lines.push(`💎 השם הכי נדיר שלי: "${rarest.name}" (רק ${formattedCount} בישראל)`);
     }
 
@@ -630,7 +652,7 @@ export function formatShareSummary(
     return lines.join("\n");
   }
 
-  const podium = computePodium(Object.values(room.players));
+  const podium = computePodium(Object.values(room.players), cal);
   const lines: string[] = ["🏆 Namesis — סיכום משחק!"];
 
   for (const entry of podium) {
@@ -640,7 +662,7 @@ export function formatShareSummary(
   }
 
   if (room.rarestOverall) {
-    const formattedCount = room.rarestOverall.count.toLocaleString("he-IL");
+    const formattedCount = room.rarestOverall.count.toLocaleString(cal.locale);
     lines.push(
       `💎 השם הכי נדיר: "${room.rarestOverall.name}" (רק ${formattedCount} בישראל — ${room.rarestOverall.nickname})`,
     );

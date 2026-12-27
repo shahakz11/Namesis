@@ -1,11 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Player, Submission } from "@/types";
+import {
+  COUNTRY_CALIBRATIONS,
+  getCountryCalibration,
+  IL_CALIBRATION,
+  US_CALIBRATION,
+} from "./calibration";
 import { createNameDatabase } from "./database";
 import { createRoomState } from "./room";
 import {
   computeMostConsistent,
   computePodium,
   computeRarityPct,
+  formatDailyShareSummary,
   formatShareSummary,
   getRarityTier,
   rankLeaderboard,
@@ -690,6 +697,175 @@ describe("scoring", () => {
       expect(results[0]!.playerId).toBe("p1");
       expect(results[0]!.status).toBe("valid");
       expect(results.some((r) => r.playerId === "spec_1")).toBe(false);
+    });
+  });
+
+  describe("per-country calibration profiles (IL & US)", () => {
+    it("defaults omitted calibration to IL and matches explicit IL profile identically", () => {
+      expect(getCountryCalibration()).toBe(IL_CALIBRATION);
+      expect(getCountryCalibration("IL")).toBe(COUNTRY_CALIBRATIONS.IL);
+      expect(getCountryCalibration("US")).toBe(US_CALIBRATION);
+
+      for (const count of [1, 5, 14, 15, 99, 100, 499, 500, 2499, 2500, 14999, 15000, 100000]) {
+        expect(getRarityTier(count)).toBe(getRarityTier(count, "IL"));
+        expect(computeRarityPct(count)).toBe(computeRarityPct(count, "IL"));
+      }
+    });
+
+    it("maps US SSA counts across all five rarity tiers", () => {
+      expect(getRarityTier(5, "US")).toBe("legendary");
+      expect(getRarityTier(499, "US")).toBe("legendary");
+      expect(getRarityTier(500, "US")).toBe("very_rare");
+      expect(getRarityTier(2_499, "US")).toBe("very_rare");
+      expect(getRarityTier(2_500, "US")).toBe("rare");
+      expect(getRarityTier(14_999, "US")).toBe("rare");
+      expect(getRarityTier(15_000, "US")).toBe("familiar");
+      expect(getRarityTier(99_999, "US")).toBe("familiar");
+      expect(getRarityTier(100_000, "US")).toBe("mainstream");
+      expect(getRarityTier(5_274_520, "US")).toBe("mainstream");
+    });
+
+    it("computes distinct non-clamped rarity percentages for US counts from 100,000 to 5,000,000", () => {
+      const pct100k = computeRarityPct(100_000, "US");
+      const pct250k = computeRarityPct(250_000, "US");
+      const pct500k = computeRarityPct(500_000, "US");
+      const pct1m = computeRarityPct(1_000_000, "US");
+      const pct5m = computeRarityPct(5_000_000, "US");
+
+      expect(pct100k).toBeGreaterThan(pct250k);
+      expect(pct250k).toBeGreaterThan(pct500k);
+      expect(pct500k).toBeGreaterThan(pct1m);
+      expect(pct1m).toBeGreaterThan(pct5m);
+      expect(pct100k).toBeGreaterThan(8);
+      expect(pct500k).toBeGreaterThan(8);
+      expect(pct1m).toBeGreaterThan(8);
+      expect(pct5m).toBe(8);
+    });
+
+    it("applies US ultraRareThreshold, rarity tiers, rarityPct, and en collation in scoreRound", async () => {
+      const db = createNameDatabase({
+        אחיתופל: 49, // < 50 (US ultraRareThreshold) -> +20 bonus
+        אלישבע: 50, // === 50 -> no bonus
+        אברהם: 250_000, // US mainstream, non-clamped rarityPct
+      });
+      const players = [
+        makePlayer({ id: "p1", nickname: "Zoe" }),
+        makePlayer({ id: "p2", nickname: "Alice" }),
+        makePlayer({ id: "p3", nickname: "Bob" }),
+      ];
+      const subs: Record<string, Submission> = {
+        p1: makeSub("p1", "אחיתופל", 100),
+        p2: makeSub("p2", "אלישבע", 200),
+        p3: makeSub("p3", "אברהם", 300),
+      };
+
+      const usResults = await scoreRound(players, subs, "none", db, "US");
+      const byId = new Map(usResults.map((r) => [r.playerId, r]));
+
+      expect(byId.get("p1")).toMatchObject({
+        status: "valid",
+        rank: 1,
+        basePoints: 100,
+        rarityBonus: US_CALIBRATION.ultraRareBonusPoints,
+        points: 120,
+        rarityTier: "legendary",
+      });
+      expect(byId.get("p2")).toMatchObject({
+        status: "valid",
+        rank: 2,
+        basePoints: 70,
+        rarityBonus: 0,
+        points: 70,
+        rarityTier: "legendary",
+      });
+      expect(byId.get("p3")).toMatchObject({
+        status: "valid",
+        rank: 3,
+        basePoints: 50,
+        rarityBonus: 0,
+        points: 50,
+        rarityTier: "mainstream",
+      });
+      expect(byId.get("p3")!.rarityPct).toBeGreaterThan(8);
+      expect(byId.get("p3")!.rarityPct).toBe(computeRarityPct(250_000, "US"));
+    });
+
+    it("uses he collation for IL and en collation for US in rankLeaderboard and computeMostConsistent", () => {
+      const localeCompareSpy = vi.spyOn(String.prototype, "localeCompare");
+      const tiedPlayers = [
+        makePlayer({ id: "p1", nickname: "Beta", score: 100, validRounds: 2, firstPlaceCount: 1 }),
+        makePlayer({ id: "p2", nickname: "Alpha", score: 100, validRounds: 2, firstPlaceCount: 1 }),
+      ];
+
+      try {
+        rankLeaderboard(tiedPlayers, undefined, "IL");
+        expect(localeCompareSpy).toHaveBeenCalledWith(expect.any(String), "he");
+
+        localeCompareSpy.mockClear();
+        const usRanked = rankLeaderboard(tiedPlayers, undefined, "US");
+        expect(localeCompareSpy).toHaveBeenCalledWith(expect.any(String), "en");
+        expect(usRanked[0]!.player.nickname).toBe("Alpha");
+
+        const usRoom = createRoomState("US01", { country: "US" });
+        usRoom.players = { p1: tiedPlayers[0]!, p2: tiedPlayers[1]! };
+        localeCompareSpy.mockClear();
+        const consistent = computeMostConsistent(usRoom);
+        expect(localeCompareSpy).toHaveBeenCalledWith(expect.any(String), "en");
+        expect(consistent?.nickname).toBe("Alpha");
+      } finally {
+        localeCompareSpy.mockRestore();
+      }
+    });
+
+    it("formats share summaries with he-IL for IL and en-US for US", () => {
+      const toLocaleSpy = vi.spyOn(Number.prototype, "toLocaleString");
+
+      try {
+        const usRoom = createRoomState("US99", { country: "US" });
+        usRoom.players = {
+          p1: makePlayer({ id: "p1", nickname: "Alex", score: 1250 }),
+        };
+        usRoom.rarestOverall = {
+          name: "Zephyr",
+          count: 12_345,
+          playerId: "p1",
+          nickname: "Alex",
+          round: 1,
+        };
+
+        const partyText = formatShareSummary(usRoom, "https://namesis.app/");
+        expect(toLocaleSpy).toHaveBeenCalledWith("en-US");
+        expect(partyText).toContain((12_345).toLocaleString("en-US"));
+
+        toLocaleSpy.mockClear();
+        const dailyText = formatDailyShareSummary(
+          {
+            puzzleNumber: 12,
+            score: 1250,
+            streak: 1000,
+            rounds: ["legendary", "rare", "mainstream"],
+            shareUrl: "https://namesis.app/",
+          },
+          "US",
+        );
+        expect(toLocaleSpy).toHaveBeenCalledWith("en-US");
+        expect(dailyText).toContain((1250).toLocaleString("en-US"));
+
+        toLocaleSpy.mockClear();
+        formatDailyShareSummary(
+          {
+            puzzleNumber: 12,
+            score: 1250,
+            streak: 1000,
+            rounds: ["legendary"],
+            shareUrl: "https://namesis.app/",
+          },
+          "IL",
+        );
+        expect(toLocaleSpy).toHaveBeenCalledWith("he-IL");
+      } finally {
+        toLocaleSpy.mockRestore();
+      }
     });
   });
 });

@@ -73,6 +73,7 @@ export interface ConstraintDefinition {
 }
 
 export interface GameSettings {
+  country?: CountryCode;
   roundsCount: RoundsCount;
   roundDurationSec: RoundDurationSec;
   constraintMode: ConstraintMode;
@@ -709,6 +710,13 @@ export function isValidRoomState(value: unknown): value is SanitizedRoomState {
     }
   }
   if (!isRecord(value["settings"])) return false;
+  if (
+    value["settings"]["country"] !== undefined &&
+    value["settings"]["country"] !== "IL" &&
+    value["settings"]["country"] !== "US"
+  ) {
+    return false;
+  }
   if (
     value["settings"]["allowSpectators"] !== undefined &&
     typeof value["settings"]["allowSpectators"] !== "boolean"

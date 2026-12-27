@@ -1,0 +1,133 @@
+/**
+ * Per-country calibration profiles for scoring, rarity curves, bots, and locale formatting.
+ */
+
+import { type BotPersona, type CountryCode, DEFAULT_COUNTRY_CODE } from "@/types";
+
+export interface RarityTierThresholds {
+  readonly legendaryMaxExclusive: number;
+  readonly veryRareMaxExclusive: number;
+  readonly rareMaxExclusive: number;
+  readonly familiarMaxExclusive: number;
+}
+
+export interface BotBucketThresholds {
+  readonly commonMinInclusive: number;
+  readonly mediumMinInclusive: number;
+  readonly uncommonMinInclusive: number;
+}
+
+export interface CountryCalibration {
+  readonly country: CountryCode;
+  readonly ultraRareThreshold: number;
+  readonly ultraRareBonusPoints: number;
+  readonly rarityTierThresholds: Readonly<RarityTierThresholds>;
+  readonly rarityPctMaxCount: number;
+  readonly botBucketThresholds: Readonly<BotBucketThresholds>;
+  readonly bigBlunderThreshold: number;
+  readonly botPersonas: readonly BotPersona[];
+  readonly botSuffixPattern: RegExp;
+  readonly fallbackGuess: string;
+  readonly locale: string;
+  readonly collationLocale: string;
+}
+
+export type CountryCalibrationInput = CountryCode | CountryCalibration;
+
+const IL_BOT_PERSONAS: readonly BotPersona[] = Object.freeze([
+  Object.freeze({ name: "יעל (בוט)", emoji: "🦊", tag: "חובבת שמות מהטבע", color: "orange" }),
+  Object.freeze({ name: "תומר (בוט)", emoji: "🦉", tag: "חוקר תנ״ך", color: "sky" }),
+  Object.freeze({ name: "דנה (בוט)", emoji: "✨", tag: "מחפשת פנינים", color: "violet" }),
+  Object.freeze({ name: "איתי (בוט)", emoji: "🦁", tag: "שחקן אמיץ", color: "amber" }),
+  Object.freeze({ name: "רוני (בוט)", emoji: "🐙", tag: "מפתיע/ה תמיד", color: "pink" }),
+  Object.freeze({ name: "עומר (בוט)", emoji: "🐢", tag: "לוקח/ת את הזמן", color: "emerald" }),
+]);
+
+const US_BOT_PERSONAS: readonly BotPersona[] = Object.freeze([
+  Object.freeze({ name: "Maya (Bot)", emoji: "🦊", tag: "Nature name fan", color: "orange" }),
+  Object.freeze({ name: "Noah (Bot)", emoji: "🦉", tag: "History buff", color: "sky" }),
+  Object.freeze({ name: "Chloe (Bot)", emoji: "✨", tag: "Rare gem hunter", color: "violet" }),
+  Object.freeze({ name: "Liam (Bot)", emoji: "🦁", tag: "Bold guesser", color: "amber" }),
+  Object.freeze({ name: "Zoe (Bot)", emoji: "🐙", tag: "Wildcard pick", color: "pink" }),
+  Object.freeze({ name: "Ethan (Bot)", emoji: "🐢", tag: "Slow and steady", color: "emerald" }),
+]);
+
+/**
+ * Israel CBS calibration profile (19,734 names, counts 5–130,529).
+ * Preserves exact thresholds and Hebrew bot personas from v1.0.
+ */
+export const IL_CALIBRATION: Readonly<CountryCalibration> = Object.freeze({
+  country: "IL",
+  ultraRareThreshold: 15,
+  ultraRareBonusPoints: 20,
+  rarityTierThresholds: Object.freeze({
+    legendaryMaxExclusive: 100,
+    veryRareMaxExclusive: 500,
+    rareMaxExclusive: 2_500,
+    familiarMaxExclusive: 15_000,
+  }),
+  rarityPctMaxCount: 100_000,
+  botBucketThresholds: Object.freeze({
+    commonMinInclusive: 12_000,
+    mediumMinInclusive: 3_000,
+    uncommonMinInclusive: 500,
+  }),
+  bigBlunderThreshold: 5_000,
+  botPersonas: IL_BOT_PERSONAS,
+  botSuffixPattern: /\s*\(בוט\)$/,
+  fallbackGuess: "דוד",
+  locale: "he-IL",
+  collationLocale: "he",
+});
+
+/**
+ * USA SSA calibration profile (1880–2025 cumulative totals, 105,957+ names, counts 5–5,274,520).
+ */
+export const US_CALIBRATION: Readonly<CountryCalibration> = Object.freeze({
+  country: "US",
+  ultraRareThreshold: 50,
+  ultraRareBonusPoints: 20,
+  rarityTierThresholds: Object.freeze({
+    legendaryMaxExclusive: 500,
+    veryRareMaxExclusive: 2_500,
+    rareMaxExclusive: 15_000,
+    familiarMaxExclusive: 100_000,
+  }),
+  rarityPctMaxCount: 5_000_000,
+  botBucketThresholds: Object.freeze({
+    commonMinInclusive: 100_000,
+    mediumMinInclusive: 15_000,
+    uncommonMinInclusive: 2_000,
+  }),
+  bigBlunderThreshold: 50_000,
+  botPersonas: US_BOT_PERSONAS,
+  botSuffixPattern: /\s*\(Bot\)$/i,
+  fallbackGuess: "James",
+  locale: "en-US",
+  collationLocale: "en",
+});
+
+/**
+ * Static registry of per-country calibration profiles keyed by `CountryCode`.
+ */
+export const COUNTRY_CALIBRATIONS: Readonly<Record<CountryCode, CountryCalibration>> =
+  Object.freeze({
+    IL: IL_CALIBRATION,
+    US: US_CALIBRATION,
+  });
+
+/**
+ * Resolves a `CountryCode`, an explicit `CountryCalibration`, or `undefined`
+ * (defaulting to `"IL"` for 100% backward compatibility).
+ */
+export function getCountryCalibration(
+  countryOrCalibration?: CountryCalibrationInput,
+): CountryCalibration {
+  if (!countryOrCalibration) {
+    return COUNTRY_CALIBRATIONS[DEFAULT_COUNTRY_CODE];
+  }
+  if (typeof countryOrCalibration === "string") {
+    return COUNTRY_CALIBRATIONS[countryOrCalibration] ?? COUNTRY_CALIBRATIONS[DEFAULT_COUNTRY_CODE];
+  }
+  return countryOrCalibration;
+}

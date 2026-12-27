@@ -17514,3 +17514,171 @@ describe("room sync DOM memoization & layout read guards", () => {
     }
   });
 });
+
+describe("Per-country calibration UI integration (IL & US)", () => {
+  it("podium triggers hasBigBlunder at 5,000 for IL and at 50,000 for US", () => {
+    const makeCalibratedPodiumRoom = (country: "IL" | "US", mostCommonCount: number): RoomState => {
+      const room = createRoomState("CAL01", { country });
+      room.phase = "podium";
+      room.players = {
+        p1: makePlayer({ id: "p1", nickname: "Alex", score: 200 }),
+        p2: makePlayer({ id: "p2", nickname: "Sam", score: 150 }),
+      };
+      room.mostCommonOverall = {
+        name: "Noah",
+        count: mostCommonCount,
+        playerId: "p2",
+        nickname: "Sam",
+        round: 1,
+      };
+      room.totalDuplicateCollisions = 2;
+      return room;
+    };
+
+    const noopCallbacks = {
+      onPlayAgain: vi.fn(),
+      onReturnHome: vi.fn(),
+      onNotify: vi.fn(),
+      onPlayCue: vi.fn(),
+    };
+
+    // IL at 5,000 -> triggers big blunder
+    const ilAt5k = createPodiumScreen(
+      makeCalibratedPodiumRoom("IL", 5_000),
+      "host",
+      null,
+      "https://namesis.app/",
+      noopCallbacks,
+    );
+    expect(ilAt5k.element.textContent).toContain("השם הכי נפוץ 😅");
+    expect(ilAt5k.element.textContent).not.toContain("טלפתיה במשחק 💥");
+
+    // US at 5,000 (and 49,999) -> below US threshold (50,000), falls back to duplicate telepathy
+    const usAt5k = createPodiumScreen(
+      makeCalibratedPodiumRoom("US", 5_000),
+      "host",
+      null,
+      "https://namesis.app/",
+      noopCallbacks,
+    );
+    expect(usAt5k.element.textContent).toContain("טלפתיה במשחק 💥");
+    expect(usAt5k.element.textContent).not.toContain("השם הכי נפוץ 😅");
+
+    const usAt49999 = createPodiumScreen(
+      makeCalibratedPodiumRoom("US", 49_999),
+      "host",
+      null,
+      "https://namesis.app/",
+      noopCallbacks,
+    );
+    expect(usAt49999.element.textContent).toContain("טלפתיה במשחק 💥");
+
+    // US at 50,000 -> triggers big blunder
+    const usAt50k = createPodiumScreen(
+      makeCalibratedPodiumRoom("US", 50_000),
+      "host",
+      null,
+      "https://namesis.app/",
+      noopCallbacks,
+    );
+    expect(usAt50k.element.textContent).toContain("השם הכי נפוץ 😅");
+    expect(usAt50k.element.textContent).not.toContain("טלפתיה במשחק 💥");
+  });
+
+  it("displays calibration.ultraRareThreshold in results banner and How-To-Play modal", () => {
+    const usRoom = createRoomState("USRES", { country: "US" });
+    usRoom.phase = "results";
+    usRoom.round = 1;
+    usRoom.players = {
+      p1: makePlayer({ id: "p1", nickname: "Alex", score: 120 }),
+    };
+    usRoom.roundResults[1] = [
+      {
+        playerId: "p1",
+        nickname: "Alex",
+        submittedName: "Zephyr",
+        canonicalName: "Zephyr",
+        count: 40,
+        status: "valid",
+        rank: 1,
+        basePoints: 100,
+        rarityBonus: 20,
+        points: 120,
+        rarityTier: "legendary",
+        rarityPct: 76,
+        source: "local_db",
+      },
+    ];
+
+    const resultsView = createResultsScreen(usRoom, "host", null, new Map(), {
+      onNextRound: vi.fn(),
+      onPlayCue: vi.fn(),
+    });
+    const gemBanner = resultsView.element.querySelector("#gem-bonus-banner");
+    expect(gemBanner?.textContent).toContain("פחות מ-50");
+    resultsView.dispose();
+
+    const modalRoot = document.createElement("div");
+    document.body.appendChild(modalRoot);
+    const ilModal = openHowToPlayModal(modalRoot);
+    expect(ilModal.element.textContent).toContain("פחות מ-15");
+    ilModal.close();
+
+    const usModal = openHowToPlayModal(modalRoot, undefined, "US");
+    expect(usModal.element.textContent).toContain("פחות מ-50");
+    usModal.close();
+    modalRoot.remove();
+  });
+
+  it("strips English (Bot) suffix in US solo lobby chips and Hebrew (בוט) suffix in IL", () => {
+    const lobbyCallbacks = {
+      onUpdateSettings: vi.fn(),
+      onToggleHostPlays: vi.fn(),
+      onHostNicknameChange: vi.fn(),
+      onAddBot: vi.fn(),
+      onKickPlayer: vi.fn(),
+      onStartGame: vi.fn(),
+      onNotify: vi.fn(),
+    };
+
+    const usRoom = createRoomState("USLOB", { country: "US", hostPlays: true });
+    usRoom.players = {
+      host_1: makePlayer({ id: "host_1", nickname: "Host", isHost: true }),
+      bot_1: makePlayer({ id: "bot_1", nickname: "Maya (Bot)", isBot: true }),
+    };
+
+    const usLobby = createLobbyScreen(
+      usRoom,
+      "host",
+      "host_1",
+      "offline",
+      "https://namesis.app/",
+      "Host",
+      lobbyCallbacks,
+      { soloMode: true },
+    );
+    const usChipsText = usLobby.element.querySelector("#player-list")?.textContent ?? "";
+    expect(usChipsText).toContain("Maya");
+    expect(usChipsText).not.toContain("(Bot)");
+
+    const ilRoom = createRoomState("ILLOB", { country: "IL", hostPlays: true });
+    ilRoom.players = {
+      host_1: makePlayer({ id: "host_1", nickname: "מארח", isHost: true }),
+      bot_1: makePlayer({ id: "bot_1", nickname: "יעל (בוט)", isBot: true }),
+    };
+
+    const ilLobby = createLobbyScreen(
+      ilRoom,
+      "host",
+      "host_1",
+      "offline",
+      "https://namesis.app/",
+      "מארח",
+      lobbyCallbacks,
+      { soloMode: true },
+    );
+    const ilChipsText = ilLobby.element.querySelector("#player-list")?.textContent ?? "";
+    expect(ilChipsText).toContain("יעל");
+    expect(ilChipsText).not.toContain("(בוט)");
+  });
+});
