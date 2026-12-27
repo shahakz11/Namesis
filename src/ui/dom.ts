@@ -12,6 +12,8 @@ let cachedConfetti: ConfettiFn | null = null;
 let confettiLoaderPromise: Promise<ConfettiFn> | null = null;
 let confettiCanvas: HTMLCanvasElement | null = null;
 let confettiLauncher: confettiType.CreateTypes | null = null;
+let confettiGeneration = 0;
+const pendingConfettiTimers = new Set<number>();
 
 function loadConfetti(): Promise<ConfettiFn> {
   if (cachedConfetti) {
@@ -401,6 +403,27 @@ function getConfettiLauncher(confettiMod: ConfettiFn): confettiType.CreateTypes 
 }
 
 /**
+ * Stops any active confetti animation, cancels pending delayed bursts,
+ * and invalidates any in-flight `canvas-confetti` dynamic imports.
+ */
+export function stopConfetti(): void {
+  confettiGeneration += 1;
+  if (typeof window !== "undefined") {
+    for (const timerId of pendingConfettiTimers) {
+      window.clearTimeout(timerId);
+    }
+  }
+  pendingConfettiTimers.clear();
+  if (confettiLauncher && typeof confettiLauncher.reset === "function") {
+    try {
+      confettiLauncher.reset();
+    } catch {
+      // Ignore canvas reset errors in headless/jsdom environments
+    }
+  }
+}
+
+/**
  * Fires celebratory confetti while respecting `prefers-reduced-motion` and
  * safely no-oping in headless/canvas-less environments (e.g., jsdom).
  */
@@ -408,8 +431,10 @@ export function triggerConfetti(kind: "gem" | "podium"): void {
   if (isReducedMotion()) return;
   if (typeof window === "undefined" || typeof document === "undefined") return;
 
+  const generation = confettiGeneration;
+
   const launch = (confettiMod: ConfettiFn): void => {
-    if (isReducedMotion()) return;
+    if (generation !== confettiGeneration || isReducedMotion()) return;
     try {
       const fire = getConfettiLauncher(confettiMod);
       if (!fire) return;
@@ -427,8 +452,9 @@ export function triggerConfetti(kind: "gem" | "podium"): void {
           origin: { y: 0.58 },
           colors: ["#fbbf24", "#ec4899", "#8b5cf6", "#34d399", "#38bdf8"],
         });
-        window.setTimeout(() => {
-          if (isReducedMotion()) return;
+        const timerId = window.setTimeout(() => {
+          pendingConfettiTimers.delete(timerId);
+          if (generation !== confettiGeneration || isReducedMotion()) return;
           try {
             const delayedFire = getConfettiLauncher(confettiMod);
             if (!delayedFire) return;
@@ -448,6 +474,7 @@ export function triggerConfetti(kind: "gem" | "podium"): void {
             // Ignore canvas errors in headless browsers
           }
         }, 260);
+        pendingConfettiTimers.add(timerId);
       }
     } catch {
       // Ignore canvas errors in jsdom

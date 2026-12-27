@@ -50,6 +50,7 @@ import {
 import relayHandler, { resetMemoryStoreForTests } from "../../netlify/functions/room";
 import type { NameInsights } from "../data/nameInsights";
 import { getActiveAnnouncerElement, mountAnnouncerScope } from "./announcer";
+import { createToastController } from "./app";
 import { AVATAR_COLOR_STYLES } from "./components/avatarBadge";
 import {
   AVATAR_EMOJI_LABELS,
@@ -65,7 +66,7 @@ import {
   getRarityTierBadge,
   RARITY_TIER_META,
 } from "./components/roundBadges";
-import { copyToClipboard, formatHebrewCount, triggerConfetti } from "./dom";
+import { copyToClipboard, formatHebrewCount, stopConfetti, triggerConfetti } from "./dom";
 import {
   buildNameInsightsBody,
   createCountdownScreen,
@@ -96,7 +97,10 @@ vi.mock("qrcode", () => ({
 }));
 
 vi.mock("canvas-confetti", () => {
-  const confettiFn = vi.fn(() => null);
+  const confettiFn = Object.assign(
+    vi.fn(() => null),
+    { reset: vi.fn() },
+  );
   const confettiMock = Object.assign(confettiFn, {
     create: vi.fn(() => confettiFn),
   });
@@ -17811,6 +17815,300 @@ describe("room sync DOM memoization & layout read guards", () => {
       expect(lockBtn.textContent).toContain("החדר פתוח");
     } finally {
       dispose();
+    }
+  });
+});
+
+describe("Confetti and toast unmount cleanup", () => {
+  beforeEach(() => {
+    document.body.replaceChildren();
+    window.history.replaceState({}, "", "/");
+    localStorage.clear();
+    sessionStorage.clear();
+    stopConfetti();
+  });
+
+  afterEach(() => {
+    stopConfetti();
+    vi.useRealTimers();
+    document.body.replaceChildren();
+    window.history.replaceState({}, "", "/");
+    localStorage.clear();
+    sessionStorage.clear();
+  });
+
+  it("stopConfetti() cancels pending 260ms podium bursts and calls confettiLauncher.reset()", async () => {
+    vi.useFakeTimers();
+    const confettiMod = await import("canvas-confetti");
+    const confettiMock = vi.mocked(confettiMod.default);
+    const resetMock = vi.mocked(confettiMod.default.reset);
+    confettiMock.mockClear();
+    resetMock.mockClear();
+
+    triggerConfetti("podium");
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Initial center burst fires immediately
+    expect(confettiMock).toHaveBeenCalledTimes(1);
+
+    // Stop confetti before the 260ms side bursts fire
+    stopConfetti();
+    expect(resetMock).toHaveBeenCalledTimes(1);
+
+    // Advancing past 260ms must NOT fire the canceled side bursts
+    vi.advanceTimersByTime(500);
+    expect(confettiMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("stopConfetti() invalidates in-flight loadConfetti() promises without blocking subsequent bursts", async () => {
+    vi.resetModules();
+
+    const freshDom = await import("./dom");
+    const confettiMod = await import("canvas-confetti");
+    const confettiMock = vi.mocked(confettiMod.default);
+    confettiMock.mockClear();
+
+    vi.useFakeTimers();
+
+    // Start async loadConfetti() and cancel synchronously before it resolves
+    freshDom.triggerConfetti("podium");
+    freshDom.stopConfetti();
+
+    await vi.advanceTimersByTimeAsync(500);
+
+    // Stale async callback must be a safe no-op
+    expect(confettiMock).toHaveBeenCalledTimes(0);
+
+    // A subsequent triggerConfetti() after cancellation works normally
+    freshDom.triggerConfetti("gem");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(confettiMock).toHaveBeenCalledTimes(1);
+    freshDom.stopConfetti();
+  });
+
+  it("createToastController dismissToast() clears active timers, resets classes, and hides popover", () => {
+    vi.useFakeTimers();
+    const root = document.createElement("div");
+    const modalRoot = document.createElement("div");
+    const controller = createToastController(root, modalRoot);
+    root.append(controller.element, modalRoot);
+    document.body.appendChild(root);
+
+    const toastEl = root.querySelector<HTMLDivElement>("#toast-banner")!;
+    const toastInner = toastEl.firstElementChild as HTMLDivElement;
+    const showPopoverSpy = vi.fn();
+    const hidePopoverSpy = vi.fn();
+    toastEl.showPopover = showPopoverSpy;
+    toastEl.hidePopover = hidePopoverSpy;
+
+    controller.showToast("התראה לבדיקה", { durationMs: 3200 });
+    expect(controller.element.hidden).toBe(false);
+    expect(toastEl.classList.contains("opacity-100")).toBe(true);
+    expect(toastInner.classList.contains("pointer-events-auto")).toBe(true);
+    expect(toastInner.textContent).toBe("התראה לבדיקה");
+    expect(showPopoverSpy).toHaveBeenCalledTimes(1);
+
+    controller.dismissToast();
+    expect(controller.element.hidden).toBe(true);
+    expect(toastEl.classList.contains("opacity-0")).toBe(true);
+    expect(toastEl.classList.contains("opacity-100")).toBe(false);
+    expect(toastEl.classList.contains("translate-y-2")).toBe(true);
+    expect(toastInner.classList.contains("pointer-events-none")).toBe(true);
+    expect(toastInner.classList.contains("pointer-events-auto")).toBe(false);
+    expect(toastInner.textContent).toBe("");
+    expect(hidePopoverSpy).toHaveBeenCalledTimes(1);
+
+    // Pending auto-dismiss timers were cleared
+    vi.advanceTimersByTime(4000);
+    expect(hidePopoverSpy).toHaveBeenCalledTimes(1);
+    controller.dispose();
+  });
+
+  it("createToastController persistAcrossNav survives a single unmount and auto-dismisses on timer", () => {
+    vi.useFakeTimers();
+    const root = document.createElement("div");
+    const modalRoot = document.createElement("div");
+    const controller = createToastController(root, modalRoot);
+    root.append(controller.element, modalRoot);
+    document.body.appendChild(root);
+
+    const toastEl = root.querySelector<HTMLDivElement>("#toast-banner")!;
+    const toastInner = toastEl.firstElementChild as HTMLDivElement;
+    const showPopoverSpy = vi.fn();
+    const hidePopoverSpy = vi.fn();
+    toastEl.showPopover = showPopoverSpy;
+    toastEl.hidePopover = hidePopoverSpy;
+
+    // Default (persistAcrossNav: false) is dismissed on first unmount
+    controller.showToast("הודעה רגילה");
+    controller.handleScreenUnmount();
+    expect(toastEl.classList.contains("opacity-0")).toBe(true);
+    expect(controller.element.hidden).toBe(true);
+    expect(hidePopoverSpy).toHaveBeenCalledTimes(1);
+
+    // persistAcrossNav: true survives one unmount and auto-dismisses on its normal timer
+    controller.showToast("הודעה חוצת ניווט", { persistAcrossNav: true, durationMs: 3000 });
+    controller.handleScreenUnmount();
+    expect(toastEl.classList.contains("opacity-100")).toBe(true);
+    expect(controller.element.hidden).toBe(false);
+    expect(toastInner.textContent).toBe("הודעה חוצת ניווט");
+    expect(hidePopoverSpy).toHaveBeenCalledTimes(1);
+
+    vi.advanceTimersByTime(3000);
+    expect(toastEl.classList.contains("opacity-0")).toBe(true);
+    vi.advanceTimersByTime(200);
+    expect(controller.element.hidden).toBe(true);
+    expect(hidePopoverSpy).toHaveBeenCalledTimes(2);
+
+    // A second unmount before timer expiry dismisses the persistent toast
+    controller.showToast("הודעה נוספת", { persistAcrossNav: true, durationMs: 3000 });
+    controller.handleScreenUnmount();
+    expect(toastEl.classList.contains("opacity-100")).toBe(true);
+    controller.handleScreenUnmount();
+    expect(toastEl.classList.contains("opacity-0")).toBe(true);
+    expect(controller.element.hidden).toBe(true);
+    controller.dispose();
+  });
+
+  it("App dismisses Podium share toast and stops confetti on Podium-to-Home while keeping Play Again post-nav toast", async () => {
+    const confettiMod = await import("canvas-confetti");
+    const resetMock = vi.mocked(confettiMod.default.reset);
+
+    const writeTextMock = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: writeTextMock },
+      configurable: true,
+    });
+
+    const seedPodiumHostSession = (): void => {
+      const room = createRoomState("POD99");
+      room.phase = "podium";
+      room.round = 3;
+      room.players["host_POD99"] = {
+        id: "host_POD99",
+        nickname: "מארח",
+        score: 2500,
+        streak: 2,
+        validRounds: 3,
+        firstPlaceCount: 2,
+        bestRarityCount: 12,
+        connected: true,
+        isBot: false,
+        isHost: true,
+        joinedMidRound: false,
+        avatarEmoji: "🦊",
+        avatarColor: "indigo",
+      };
+      room.players["bot_1"] = {
+        id: "bot_1",
+        nickname: "בוט 1",
+        score: 1800,
+        streak: 1,
+        validRounds: 3,
+        firstPlaceCount: 1,
+        bestRarityCount: 50,
+        connected: true,
+        isBot: true,
+        isHost: false,
+        joinedMidRound: false,
+        avatarEmoji: "🦉",
+        avatarColor: "emerald",
+      };
+      saveHostSession({
+        roomCode: "POD99",
+        relayHostToken: "host_token_test_12345678",
+        hostNickname: "מארח",
+        localPlayerId: "host_POD99",
+        isSolo: false,
+        room,
+        savedAt: Date.now(),
+      });
+    };
+
+    // 1) Podium -> Home dismisses share toast and stops confetti
+    seedPodiumHostSession();
+    const root = document.createElement("div");
+    document.body.appendChild(root);
+    const dispose = mountNamesisApp(root);
+    try {
+      await vi.waitFor(() => {
+        expect(root.querySelector("#btn-resume-host-session")).not.toBeNull();
+      });
+      root.querySelector<HTMLButtonElement>("#btn-resume-host-session")!.click();
+
+      await vi.waitFor(() => {
+        expect(root.querySelector("#podium-grid")).not.toBeNull();
+      });
+
+      root.querySelector<HTMLButtonElement>("#btn-share-summary")!.click();
+      await vi.waitFor(() => {
+        const toast = root.querySelector<HTMLDivElement>("#toast-banner");
+        expect(toast?.classList.contains("opacity-100")).toBe(true);
+        expect(toast?.textContent).toContain("הועתק");
+      });
+
+      resetMock.mockClear();
+      root.querySelector<HTMLButtonElement>("#btn-podium-home")!.click();
+
+      // Confirm exit modal if shown for party host
+      await vi.waitFor(() => {
+        const confirmBtn = root.querySelector<HTMLButtonElement>(
+          "dialog[open] #btn-confirm-exit, dialog[open] button.btn-danger",
+        );
+        const homeBtn = root.querySelector("#btn-create-room");
+        expect(confirmBtn !== null || homeBtn !== null).toBe(true);
+      });
+      const confirmBtn = root.querySelector<HTMLButtonElement>(
+        "dialog[open] #btn-confirm-exit, dialog[open] button.btn-danger",
+      );
+      if (confirmBtn) {
+        confirmBtn.click();
+      }
+
+      await vi.waitFor(() => {
+        expect(root.querySelector("#btn-create-room")).not.toBeNull();
+      });
+
+      const toast = root.querySelector<HTMLDivElement>("#toast-banner")!;
+      const toastRegion = root.querySelector<HTMLDivElement>("#toast-region")!;
+      expect(toast.classList.contains("opacity-0")).toBe(true);
+      expect(toast.classList.contains("opacity-100")).toBe(false);
+      expect(toastRegion.hidden).toBe(true);
+      expect(toast.textContent?.trim()).toBe("");
+      expect(resetMock).toHaveBeenCalled();
+    } finally {
+      dispose();
+    }
+
+    // 2) Podium -> Play Again clears confetti and still displays the post-navigation toast
+    seedPodiumHostSession();
+    const root2 = document.createElement("div");
+    document.body.appendChild(root2);
+    const dispose2 = mountNamesisApp(root2);
+    try {
+      await vi.waitFor(() => {
+        expect(root2.querySelector("#btn-resume-host-session")).not.toBeNull();
+      });
+      root2.querySelector<HTMLButtonElement>("#btn-resume-host-session")!.click();
+
+      await vi.waitFor(() => {
+        expect(root2.querySelector("#podium-grid")).not.toBeNull();
+      });
+
+      resetMock.mockClear();
+      root2.querySelector<HTMLButtonElement>("#btn-play-again")!.click();
+
+      await vi.waitFor(() => {
+        expect(root2.querySelector("#btn-start-game")).not.toBeNull();
+      });
+
+      const toast2 = root2.querySelector<HTMLDivElement>("#toast-banner")!;
+      expect(resetMock).toHaveBeenCalled();
+      expect(toast2.classList.contains("opacity-100")).toBe(true);
+      expect(toast2.textContent).toContain("חדר מוכן למשחק חדש!");
+    } finally {
+      dispose2();
     }
   });
 });
