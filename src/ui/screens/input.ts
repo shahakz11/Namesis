@@ -33,7 +33,7 @@ import {
   type Player,
   type RoomState,
 } from "@/types";
-import { announcePolite } from "../announcer";
+import { announceAssertive, announcePolite } from "../announcer";
 import { createPlayerAvatarBadge } from "../components/avatarBadge";
 import { createRecoveryActionButton, createRecoveryBanner } from "../components/recoveryBanner";
 import {
@@ -53,6 +53,7 @@ const SUBMIT_BTN_READY_CLASS = `${SUBMIT_BTN_BASE_CLASS} btn-primary-glow text-w
 const SUBMIT_BTN_BLOCKED_CLASS = `${SUBMIT_BTN_BASE_CLASS} bg-slate-800/80 border border-slate-700/80 text-slate-300 hover:bg-slate-800`;
 const ROUND_EXTENSION_MS = 15_000;
 const MAX_ROUND_EXTENSIONS = 3;
+const LIVE_FEEDBACK_ANNOUNCE_DEBOUNCE_MS = 250;
 
 const TIMER_PILL_BASE_CLASS =
   "inline-flex items-center gap-2 px-4 py-2 rounded-2xl border transition-colors";
@@ -309,7 +310,42 @@ export function createInputScreen(
     }
   };
 
+  let liveFeedbackAnnounceTimer: number | null = null;
+  let lastAnnouncedLiveFeedback = "";
+
+  const clearLiveFeedbackAnnounceTimer = (): void => {
+    if (liveFeedbackAnnounceTimer !== null && typeof window !== "undefined") {
+      window.clearTimeout(liveFeedbackAnnounceTimer);
+      liveFeedbackAnnounceTimer = null;
+    }
+  };
+
+  const scheduleLiveFeedbackAnnounce = (message: string): void => {
+    const normalized = message.trim();
+    if (!normalized) {
+      clearLiveFeedbackAnnounceTimer();
+      lastAnnouncedLiveFeedback = "";
+      return;
+    }
+    if (normalized === lastAnnouncedLiveFeedback) return;
+    clearLiveFeedbackAnnounceTimer();
+    if (typeof window === "undefined") {
+      lastAnnouncedLiveFeedback = normalized;
+      announcePolite(normalized);
+      return;
+    }
+    liveFeedbackAnnounceTimer = window.setTimeout(() => {
+      liveFeedbackAnnounceTimer = null;
+      if (normalized !== lastAnnouncedLiveFeedback) {
+        lastAnnouncedLiveFeedback = normalized;
+        announcePolite(normalized);
+      }
+    }, LIVE_FEEDBACK_ANNOUNCE_DEBOUNCE_MS);
+  };
+
   const renderGuessForm = (initialValue = ""): void => {
+    clearLiveFeedbackAnnounceTimer();
+    lastAnnouncedLiveFeedback = "";
     editGuessBtn = null;
     cancelEditBtn = null;
     lockedGuessIndicatorText = null;
@@ -319,13 +355,13 @@ export function createInputScreen(
     const liveFeedbackMsg = el("p", {
       id: "live-constraint-feedback",
       className: `${LIVE_FEEDBACK_BASE_CLASS} text-slate-300`,
-      attrs: { "aria-live": "polite", hidden: true },
+      attrs: { hidden: true },
     });
 
     const submitErrorMsg = el("p", {
       id: "submit-error-msg",
       className: `${LIVE_FEEDBACK_BASE_CLASS} text-rose-300`,
-      attrs: { role: "alert", "aria-live": "assertive", hidden: true },
+      attrs: { hidden: true },
     });
 
     const feedbackSlot = el(
@@ -355,6 +391,7 @@ export function createInputScreen(
     const cancelEdit = (): void => {
       if (submitState === "sending" || isRoomFinalizing || !confirmedGuessText) return;
       renderLockedSubmissionCard(confirmedGuessText);
+      announcePolite(`העריכה בוטלה. הניחוש השמור: ${confirmedGuessText}`);
     };
 
     const localCancelEditBtn = showEditControls
@@ -386,7 +423,6 @@ export function createInputScreen(
                 id: "locked-guess-indicator",
                 className:
                   "inline-flex items-center gap-2 bg-emerald-500/10 border border-emerald-500/35 text-emerald-300 text-xs font-bold px-3.5 py-1.5 rounded-full",
-                attrs: { role: "status", "aria-live": "polite" },
               },
               icon(Lock, "w-3.5 h-3.5 shrink-0"),
               textEl,
@@ -466,6 +502,8 @@ export function createInputScreen(
     guessInput.value = initialValue;
 
     const clearLiveFeedback = (): void => {
+      clearLiveFeedbackAnnounceTimer();
+      lastAnnouncedLiveFeedback = "";
       if (!liveFeedbackMsg.hidden || liveFeedbackMsg.textContent) {
         liveFeedbackMsg.hidden = true;
         liveFeedbackMsg.textContent = "";
@@ -483,6 +521,7 @@ export function createInputScreen(
       liveFeedbackMsg.textContent = result.message;
       liveFeedbackMsg.className = `${LIVE_FEEDBACK_BASE_CLASS} ${getLiveFeedbackToneClass(result)}`;
       liveFeedbackMsg.hidden = false;
+      scheduleLiveFeedbackAnnounce(result.message);
     };
 
     const clearSubmitError = (): void => {
@@ -509,6 +548,7 @@ export function createInputScreen(
       submitErrorMsg.textContent = msg;
       submitErrorMsg.hidden = false;
       setFieldError(guessInput, "submit-error-msg", true);
+      announceAssertive(msg);
       guessInput?.focus();
     };
 
@@ -639,6 +679,8 @@ export function createInputScreen(
         typeof document !== "undefined" &&
         document.activeElement === document.body);
     clearSendTimeout();
+    clearLiveFeedbackAnnounceTimer();
+    lastAnnouncedLiveFeedback = "";
     pendingSubmitToken += 1;
     if (guessText) {
       confirmedGuessText = guessText;
@@ -694,7 +736,6 @@ export function createInputScreen(
         {
           className:
             "glass-card rounded-3xl p-6 text-center space-y-3 border border-emerald-400/35",
-          attrs: { role: "status", "aria-live": "polite" },
         },
         el(
           "div",
@@ -900,7 +941,7 @@ export function createInputScreen(
           {
             id: "early-finish-confirm-bar",
             className: "w-full flex flex-col gap-2.5 pt-1",
-            attrs: { hidden: true, role: "alert", "aria-live": "polite" },
+            attrs: { hidden: true },
           },
           el(
             "div",
@@ -967,6 +1008,9 @@ export function createInputScreen(
     isConfirmingEarlyFinish = true;
     syncEarlyFinishCopy();
     earlyFinishConfirmBar.hidden = false;
+    if (earlyFinishConfirmWarningText?.textContent) {
+      announcePolite(earlyFinishConfirmWarningText.textContent);
+    }
     transferFocusIfContained(earlyFinishBtn, earlyFinishCancelBtn, earlyFinishConfirmBtn);
     earlyFinishBtn.hidden = true;
   };
@@ -1807,6 +1851,7 @@ export function createInputScreen(
         document.removeEventListener("pointerdown", handleDocumentPointerDown);
       }
       clearSendTimeout();
+      clearLiveFeedbackAnnounceTimer();
       pendingSubmitToken += 1;
     },
   };
