@@ -6,9 +6,13 @@ import { createSoundController } from "@/audio";
 import { NAMES_DB, NAMES_DB_COUNT } from "@/data/namesDb";
 import { getLoadedNamesDb } from "@/data/namesMeta";
 import {
+  ALL_ACTIVE_CONSTRAINT_IDS,
+  CLASSIC_ACTIVE_CONSTRAINT_IDS,
   createNameDatabase,
   createRoomState,
   loadDefaultNameDatabase,
+  ROUND_CONSTRAINTS,
+  SPICY_ACTIVE_CONSTRAINT_IDS,
   scoreRound,
   ULTRA_RARE_THRESHOLD,
 } from "@/engine";
@@ -74,6 +78,7 @@ import {
   setFieldError,
   transferFocusIfContained,
 } from "./index";
+import { normalizeCustomConstraintPool, resolveLobbyMode } from "./screens/lobby";
 
 // Mock qrcode & canvas-confetti for fast hermetic jsdom tests
 vi.mock("qrcode", () => ({
@@ -867,7 +872,7 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
     expect(scrollWrapper.dataset.scrollFade).toBe("false");
 
     // Simulate vertical overflow via configurable layout getters
-    let mockScrollHeight = 600;
+    const mockScrollHeight = 600;
     let mockClientHeight = 320;
     let mockScrollTop = 0;
     Object.defineProperties(scrollBody, {
@@ -3879,8 +3884,9 @@ describe("Lobby Mode Selector (Classic, Spicy & Open)", () => {
       "classic",
       "spicy",
       "none",
+      "custom",
     ]);
-    expect(root.querySelector('[data-constraint-mode="custom"]')).toBeNull();
+    expect(root.querySelector<HTMLElement>("#custom-rule-pool-drawer")?.hidden).toBe(true);
 
     for (const btn of modeButtons) {
       expect(btn.className).toContain("min-h-[44px]");
@@ -4037,6 +4043,239 @@ describe("Lobby Mode Selector (Classic, Spicy & Open)", () => {
     expect(noneStartRoom.settings.constraintMode).toBe("none");
     expect(noneStartRoom.constraint).toBe("none");
     disposeNone();
+  });
+
+  it("preserves custom mode in resolveLobbyMode and normalizes customConstraintPool", () => {
+    expect(resolveLobbyMode("classic")).toBe("classic");
+    expect(resolveLobbyMode("spicy")).toBe("spicy");
+    expect(resolveLobbyMode("none")).toBe("none");
+    expect(resolveLobbyMode("custom")).toBe("custom");
+
+    expect(
+      normalizeCustomConstraintPool([
+        "none",
+        "starts_alef",
+        "starts_alef",
+        "unknown_rule",
+        "no_yod_vav",
+      ]),
+    ).toEqual(["starts_alef", "no_yod_vav"]);
+    expect(normalizeCustomConstraintPool(undefined)).toEqual([]);
+  });
+
+  it("opens grouped 17-rule checklist drawer in custom mode, supports presets, toggles, and empty-pool guardrails", () => {
+    const room = createRoomState("CUSTL", { hostPlays: true });
+    room.players["p_host"] = makePlayer({ id: "p_host", nickname: "מארח", isHost: true });
+    room.players["p_bot"] = makePlayer({ id: "p_bot", nickname: "יעל (בוט)", isBot: true });
+
+    const onUpdateSettings = vi.fn((patch: Partial<RoomState["settings"]>) => {
+      room.settings = { ...room.settings, ...patch };
+      lobby.patch(room, "ready");
+    });
+
+    const lobby = createLobbyScreen(
+      room,
+      "host",
+      "p_host",
+      "ready",
+      "https://namesis.app/",
+      "מארח",
+      {
+        onUpdateSettings,
+        onToggleHostPlays: vi.fn(),
+        onHostNicknameChange: vi.fn(),
+        onAddBot: vi.fn(),
+        onKickPlayer: vi.fn(),
+        onStartGame: vi.fn(),
+        onNotify: vi.fn(),
+      },
+    );
+    root.replaceChildren(lobby.element);
+
+    const drawer = root.querySelector<HTMLElement>("#custom-rule-pool-drawer")!;
+    const previewBox = root.querySelector<HTMLElement>("#mode-preview-box")!;
+    const customBtn = root.querySelector<HTMLButtonElement>("#btn-mode-custom")!;
+    const classicBtn = root.querySelector<HTMLButtonElement>("#btn-mode-classic")!;
+    const countBadge = root.querySelector<HTMLElement>("#custom-pool-count-badge")!;
+    const guardrail = root.querySelector<HTMLElement>("#custom-pool-guardrail")!;
+    const startBtn = root.querySelector<HTMLButtonElement>("#btn-start-game")!;
+
+    expect(drawer.hidden).toBe(true);
+    expect(previewBox.hidden).toBe(false);
+
+    // Click Custom mode -> drawer expands with all 17 active rules (10 classic + 7 spicy)
+    customBtn.click();
+    expect(customBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(drawer.hidden).toBe(false);
+    expect(previewBox.hidden).toBe(true);
+    expect(countBadge.textContent).toBe("17 מתוך 17 נבחרו");
+
+    const classicCheckboxes = drawer.querySelectorAll<HTMLInputElement>(
+      'input[type="checkbox"][data-custom-rule-tier="classic"]',
+    );
+    const spicyCheckboxes = drawer.querySelectorAll<HTMLInputElement>(
+      'input[type="checkbox"][data-custom-rule-tier="spicy"]',
+    );
+    expect(classicCheckboxes).toHaveLength(10);
+    expect(spicyCheckboxes).toHaveLength(7);
+
+    // Every active rule's Hebrew label and description is rendered
+    for (const rule of ROUND_CONSTRAINTS.filter((c) => c.id !== "none")) {
+      expect(drawer.textContent).toContain(rule.label);
+      expect(drawer.textContent).toContain(rule.description);
+    }
+
+    // Quick-preset chips: Classic (10), Spicy (7), All (17)
+    root.querySelector<HTMLButtonElement>("#btn-custom-preset-classic")!.click();
+    expect(room.settings.customConstraintPool).toEqual([...CLASSIC_ACTIVE_CONSTRAINT_IDS]);
+    expect(room.settings.customConstraintId).toBe(CLASSIC_ACTIVE_CONSTRAINT_IDS[0]);
+    expect(countBadge.textContent).toBe("10 מתוך 17 נבחרו");
+
+    root.querySelector<HTMLButtonElement>("#btn-custom-preset-spicy")!.click();
+    expect(room.settings.customConstraintPool).toEqual([...SPICY_ACTIVE_CONSTRAINT_IDS]);
+    expect(room.settings.customConstraintId).toBe(SPICY_ACTIVE_CONSTRAINT_IDS[0]);
+    expect(countBadge.textContent).toBe("7 מתוך 17 נבחרו");
+
+    root.querySelector<HTMLButtonElement>("#btn-custom-preset-all")!.click();
+    expect(room.settings.customConstraintPool).toEqual([...ALL_ACTIVE_CONSTRAINT_IDS]);
+    expect(countBadge.textContent).toBe("17 מתוך 17 נבחרו");
+
+    // Individual toggle preserves focus and updates pool
+    const startsAlefCheckbox = root.querySelector<HTMLInputElement>("#custom-rule-starts_alef")!;
+    startsAlefCheckbox.focus();
+    startsAlefCheckbox.checked = false;
+    startsAlefCheckbox.dispatchEvent(new Event("change", { bubbles: true }));
+    expect(room.settings.customConstraintPool).toHaveLength(16);
+    expect(room.settings.customConstraintPool).not.toContain("starts_alef");
+    expect(document.activeElement).toBe(startsAlefCheckbox);
+
+    // Guardrail: unchecking the last remaining rule is blocked and shows inline notice
+    room.settings = {
+      ...room.settings,
+      constraintMode: "custom",
+      customConstraintPool: ["unisex"],
+      customConstraintId: "unisex",
+    };
+    lobby.patch(room, "ready");
+    expect(countBadge.textContent).toBe("1 מתוך 17 נבחרו");
+    expect(guardrail.hidden).toBe(true);
+
+    const unisexCheckbox = root.querySelector<HTMLInputElement>("#custom-rule-unisex")!;
+    onUpdateSettings.mockClear();
+    unisexCheckbox.checked = false;
+    unisexCheckbox.dispatchEvent(new Event("change", { bubbles: true }));
+    expect(unisexCheckbox.checked).toBe(true);
+    expect(onUpdateSettings).not.toHaveBeenCalled();
+    expect(guardrail.hidden).toBe(false);
+    expect(room.settings.customConstraintPool).toEqual(["unisex"]);
+
+    // Externally empty custom pool disables Start button and shows guardrail
+    room.settings = {
+      ...room.settings,
+      constraintMode: "custom",
+      customConstraintPool: [],
+      customConstraintId: "none",
+    };
+    lobby.patch(room, "ready");
+    expect(startBtn.disabled).toBe(true);
+    expect(guardrail.hidden).toBe(false);
+
+    // Switching back to Classic collapses the drawer
+    classicBtn.click();
+    expect(drawer.hidden).toBe(true);
+    expect(previewBox.hidden).toBe(false);
+
+    lobby.dispose();
+  });
+
+  it("renders custom mode badge with rule count and active rules summary in guest lobby", () => {
+    const room = createRoomState("CUSTG", {
+      constraintMode: "custom",
+      customConstraintId: "starts_alef",
+      customConstraintPool: [
+        "starts_alef",
+        "starts_yod",
+        "short_3",
+        "unisex",
+        "no_repeated_letters",
+        "no_yod_vav",
+      ],
+    });
+    room.players["p_guest"] = makePlayer({ id: "p_guest", nickname: "נועה" });
+
+    const lobby = createLobbyScreen(
+      room,
+      "player",
+      "p_guest",
+      "ready",
+      "https://namesis.app/",
+      "מארח",
+      {
+        onUpdateSettings: vi.fn(),
+        onToggleHostPlays: vi.fn(),
+        onHostNicknameChange: vi.fn(),
+        onAddBot: vi.fn(),
+        onKickPlayer: vi.fn(),
+        onStartGame: vi.fn(),
+        onNotify: vi.fn(),
+      },
+    );
+    root.replaceChildren(lobby.element);
+
+    const getBadge = () => root.querySelector<HTMLElement>('[data-guest-mode-badge="true"]');
+    expect(getBadge()?.dataset["constraintMode"]).toBe("custom");
+    expect(getBadge()?.dataset["customRuleCount"]).toBe("6");
+    expect(getBadge()?.textContent).toBe("מותאם אישית (6 חוקים)");
+    expect(root.querySelector("#guest-custom-rules-summary")?.textContent).toContain(
+      "מתחיל באות א׳",
+    );
+
+    // Live patch with single rule uses singular Hebrew count
+    room.settings = {
+      ...room.settings,
+      constraintMode: "custom",
+      customConstraintPool: ["unisex"],
+      customConstraintId: "unisex",
+    };
+    lobby.patch(room, "ready");
+    expect(getBadge()?.textContent).toBe("מותאם אישית (חוק אחד)");
+
+    lobby.dispose();
+  });
+
+  it("preserves custom mode and customConstraintPool across solo-to-multiplayer transition and starts round 1 from pool", async () => {
+    vi.useFakeTimers();
+    const { createHostTransport } = await import("@/network");
+    const hostTransportMock = vi.mocked(createHostTransport);
+    hostTransportMock.mockClear();
+
+    const disposeApp = mountNamesisApp(root);
+    root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")!.click();
+
+    // Select custom mode and choose Spicy preset (7 rules) in solo lobby
+    root.querySelector<HTMLButtonElement>("#btn-mode-custom")!.click();
+    root.querySelector<HTMLButtonElement>("#btn-custom-preset-spicy")!.click();
+    expect(root.querySelector("#custom-pool-count-badge")?.textContent).toBe("7 מתוך 17 נבחרו");
+
+    // Switch from solo lobby to multiplayer party lobby
+    root.querySelector<HTMLButtonElement>("#btn-switch-to-party")!.click();
+    expect(root.querySelector("#btn-mode-custom")?.getAttribute("aria-pressed")).toBe("true");
+    expect(root.querySelector<HTMLElement>("#custom-rule-pool-drawer")?.hidden).toBe(false);
+    expect(root.querySelector("#custom-pool-count-badge")?.textContent).toBe("7 מתוך 17 נבחרו");
+
+    // Add bots and start match -> round 1 constraint comes strictly from the 7 Spicy rules
+    root.querySelector<HTMLButtonElement>("#btn-add-3-bots")!.click();
+    root.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
+
+    const transport = hostTransportMock.mock.results.at(-1)?.value as {
+      broadcast: ReturnType<typeof vi.fn>;
+    };
+    const startedRoom = transport.broadcast.mock.calls.at(-1)?.[0] as RoomState;
+    expect(startedRoom.settings.constraintMode).toBe("custom");
+    expect(startedRoom.settings.customConstraintPool).toEqual([...SPICY_ACTIVE_CONSTRAINT_IDS]);
+    expect(SPICY_ACTIVE_CONSTRAINT_IDS).toContain(startedRoom.constraint);
+
+    disposeApp();
   });
 });
 

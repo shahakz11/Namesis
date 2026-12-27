@@ -1226,6 +1226,16 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       return;
     }
 
+    if (!activeDailyChallenge && room.settings.constraintMode === "custom") {
+      const activeCustomPool = (room.settings.customConstraintPool ?? []).filter(
+        (id) => id !== "none",
+      );
+      if (activeCustomPool.length === 0) {
+        showToast("יש לבחור לפחות חוק אחד במצב מותאם אישית");
+        return;
+      }
+    }
+
     // Snapshot ranks before this round for leaderboard arrows (skip Round 1 where all players start tied at 0)
     previousRanks =
       room.round <= 1

@@ -24,8 +24,17 @@ import {
   X,
 } from "lucide";
 import {
+  ALL_ACTIVE_CONSTRAINT_IDS,
+  CLASSIC_ACTIVE_CONSTRAINT_IDS,
+  getConstraintById,
+  ROUND_CONSTRAINTS,
+  SPICY_ACTIVE_CONSTRAINT_IDS,
+} from "@/engine/constraints";
+import {
   type AppRole,
   type BotDifficulty,
+  type ConstraintDefinition,
+  type ConstraintId,
   type ConstraintMode,
   DEFAULT_PLAYER_AVATAR,
   type GameSettings,
@@ -87,7 +96,7 @@ const DIFFICULTY_LABELS: Readonly<Record<BotDifficulty, string>> = {
   hard: "קשוח",
 };
 
-type LobbyConstraintMode = "classic" | "spicy" | "none";
+export type LobbyConstraintMode = "classic" | "spicy" | "none" | "custom";
 
 interface LobbyModePreset {
   label: string;
@@ -98,7 +107,7 @@ interface LobbyModePreset {
   preview: string;
 }
 
-const LOBBY_MODE_ORDER: readonly LobbyConstraintMode[] = ["classic", "spicy", "none"];
+const LOBBY_MODE_ORDER: readonly LobbyConstraintMode[] = ["classic", "spicy", "none", "custom"];
 
 const LOBBY_MODE_PRESETS: Readonly<Record<LobbyConstraintMode, LobbyModePreset>> = {
   classic: {
@@ -126,11 +135,50 @@ const LOBBY_MODE_PRESETS: Readonly<Record<LobbyConstraintMode, LobbyModePreset>>
     guestBadgeClass: "bg-emerald-500/20 border-emerald-400/40 text-emerald-200",
     preview: "משחק חופשי בלי הגבלות — כל שם פרטי תקין בעברית מתקבל בכל סיבוב.",
   },
+  custom: {
+    label: "מותאם אישית",
+    guestBadge: "מותאם אישית",
+    tierLabel: "מאגר מותאם אישית",
+    tierClass: "bg-amber-400/15 border-amber-400/35 text-amber-300",
+    guestBadgeClass: "bg-amber-400/15 border-amber-400/35 text-amber-300",
+    preview: "בחרו בדיוק אילו חוקים קלאסיים וחריפים ייכללו במאגר המשחק שלכם.",
+  },
 };
 
-function resolveLobbyMode(mode: ConstraintMode): LobbyConstraintMode {
-  if (mode === "spicy" || mode === "none") return mode;
+const ACTIVE_CONSTRAINT_ID_SET: ReadonlySet<ConstraintId> = new Set(ALL_ACTIVE_CONSTRAINT_IDS);
+
+const CLASSIC_ACTIVE_CONSTRAINTS: readonly ConstraintDefinition[] = ROUND_CONSTRAINTS.filter(
+  (c) => c.tier === "classic" && c.id !== "none",
+);
+
+const SPICY_ACTIVE_CONSTRAINTS: readonly ConstraintDefinition[] = ROUND_CONSTRAINTS.filter(
+  (c) => c.tier === "spicy",
+);
+
+const TOTAL_ACTIVE_CONSTRAINTS = ALL_ACTIVE_CONSTRAINT_IDS.length;
+
+export function resolveLobbyMode(mode: ConstraintMode): LobbyConstraintMode {
+  if (mode === "spicy" || mode === "none" || mode === "custom") return mode;
   return "classic";
+}
+
+export function normalizeCustomConstraintPool(pool?: readonly ConstraintId[]): ConstraintId[] {
+  if (!Array.isArray(pool) || pool.length === 0) return [];
+  const seen = new Set<ConstraintId>();
+  const normalized: ConstraintId[] = [];
+  for (const id of pool) {
+    if (ACTIVE_CONSTRAINT_ID_SET.has(id) && !seen.has(id)) {
+      seen.add(id);
+      normalized.push(id);
+    }
+  }
+  return normalized;
+}
+
+function formatCustomModeBadgeText(count: number): string {
+  if (count <= 0) return "מותאם אישית";
+  const countLabel = formatHebrewCount(count, "חוק אחד", "חוקים");
+  return `מותאם אישית (${countLabel})`;
 }
 
 function getPlayerListSignature(room: RoomState): string {
@@ -791,8 +839,24 @@ export function createLobbyScreen(
   let roundsGroup: RadioPillGroupView<RoundsCount> | null = null;
   let timerGroup: RadioPillGroupView<RoundDurationSec> | null = null;
   let diffGroup: RadioPillGroupView<BotDifficulty> | null = null;
+  let modePreviewBox: HTMLElement | null = null;
   let modePreviewTier: HTMLElement | null = null;
   let modePreviewText: HTMLElement | null = null;
+  let customRuleDrawer: HTMLElement | null = null;
+  let customPoolCountBadge: HTMLElement | null = null;
+  let customPoolGuardrail: HTMLElement | null = null;
+  let customPoolGuestPreviewBadge: HTMLElement | null = null;
+  const customRuleItems = new Map<
+    ConstraintId,
+    {
+      labelEl: HTMLLabelElement;
+      checkbox: HTMLInputElement;
+      titleEl: HTMLElement;
+      descEl: HTMLElement;
+      tier: "classic" | "spicy";
+    }
+  >();
+  let customGuardrailTriggered = false;
   let allowSpectatorsSwitch: HTMLButtonElement | null = null;
   const spectatorSwitchBase =
     "min-h-[44px] px-3.5 rounded-2xl border flex items-center justify-between gap-3 w-full transition";
@@ -806,11 +870,74 @@ export function createLobbyScreen(
         ? "min-h-[44px] px-2 rounded-xl font-bold text-xs sm:text-sm bg-amber-400 text-slate-950 shadow-sm transition"
         : "min-h-[44px] px-2 rounded-xl font-semibold text-xs sm:text-sm text-slate-300 hover:text-white hover:bg-white/5 transition"
       : active
-        ? "min-h-[44px] px-3 rounded-xl font-bold text-sm bg-amber-400 text-slate-950 border border-amber-300 shadow transition"
-        : "min-h-[44px] px-3 rounded-xl font-bold text-sm bg-slate-900/75 hover:bg-slate-800 text-slate-200 border border-slate-700/80 transition";
+        ? "min-h-[44px] px-2.5 rounded-xl font-bold text-sm bg-amber-400 text-slate-950 border border-amber-300 shadow transition"
+        : "min-h-[44px] px-2.5 rounded-xl font-bold text-sm bg-slate-900/75 hover:bg-slate-800 text-slate-200 border border-slate-700/80 transition";
+
+  const customRuleItemClass = (tier: "classic" | "spicy", checked: boolean): string => {
+    if (!checked) {
+      return "min-h-[44px] flex items-center justify-between gap-2.5 px-3 py-2 rounded-xl bg-slate-900/60 border border-slate-700/65 hover:border-slate-600 cursor-pointer select-none transition";
+    }
+    return tier === "classic"
+      ? "min-h-[44px] flex items-center justify-between gap-2.5 px-3 py-2 rounded-xl bg-indigo-950/55 border border-indigo-500/45 cursor-pointer select-none transition"
+      : "min-h-[44px] flex items-center justify-between gap-2.5 px-3 py-2 rounded-xl bg-rose-950/45 border border-rose-500/45 cursor-pointer select-none transition";
+  };
+
+  const applyCustomPoolUpdate = (nextPool: readonly ConstraintId[]): void => {
+    const normalized = normalizeCustomConstraintPool(nextPool);
+    customGuardrailTriggered = false;
+    callbacks.onUpdateSettings({
+      constraintMode: "custom",
+      customConstraintPool: normalized,
+      customConstraintId: normalized[0] ?? "none",
+    });
+  };
+
+  const syncCustomDrawer = (mode: LobbyConstraintMode, pool?: readonly ConstraintId[]): void => {
+    const isCustom = mode === "custom";
+    if (customRuleDrawer) {
+      customRuleDrawer.hidden = !isCustom;
+    }
+    if (!isCustom) {
+      customGuardrailTriggered = false;
+      return;
+    }
+
+    const normalized = normalizeCustomConstraintPool(pool);
+    const selectedSet = new Set<ConstraintId>(normalized);
+
+    if (customPoolCountBadge) {
+      customPoolCountBadge.textContent = `${normalized.length} מתוך ${TOTAL_ACTIVE_CONSTRAINTS} נבחרו`;
+    }
+    if (customPoolGuestPreviewBadge) {
+      customPoolGuestPreviewBadge.textContent = `"${formatCustomModeBadgeText(normalized.length)}"`;
+    }
+    if (customPoolGuardrail) {
+      const showGuardrail = customGuardrailTriggered || normalized.length === 0;
+      customPoolGuardrail.hidden = !showGuardrail;
+    }
+
+    for (const [id, item] of customRuleItems) {
+      const checked = selectedSet.has(id);
+      item.checkbox.checked = checked;
+      item.labelEl.className = customRuleItemClass(item.tier, checked);
+      item.titleEl.className = checked
+        ? item.tier === "classic"
+          ? "block text-xs font-bold text-indigo-100 leading-snug"
+          : "block text-xs font-bold text-rose-100 leading-snug"
+        : "block text-xs font-bold text-slate-300 leading-snug";
+      item.descEl.className = checked
+        ? item.tier === "classic"
+          ? "block text-[11px] text-indigo-200/75 leading-snug mt-0.5"
+          : "block text-[11px] text-rose-200/75 leading-snug mt-0.5"
+        : "block text-[11px] text-slate-400 leading-snug mt-0.5";
+    }
+  };
 
   const updateModePreview = (mode: LobbyConstraintMode): void => {
     const preset = LOBBY_MODE_PRESETS[mode];
+    if (modePreviewBox) {
+      modePreviewBox.hidden = mode === "custom";
+    }
     if (modePreviewTier) {
       modePreviewTier.textContent = preset.tierLabel;
       modePreviewTier.className = `inline-flex items-center px-2.5 py-0.5 rounded-full border text-[11px] font-bold shrink-0 ${preset.tierClass}`;
@@ -823,8 +950,8 @@ export function createLobbyScreen(
 
   if (isHost) {
     const groupClass = soloMode
-      ? "grid grid-cols-3 gap-1 bg-slate-950/75 p-1 rounded-2xl border border-white/10"
-      : "grid grid-cols-3 gap-2";
+      ? "grid grid-cols-2 sm:grid-cols-4 gap-1 bg-slate-950/75 p-1 rounded-2xl border border-white/10"
+      : "grid grid-cols-2 sm:grid-cols-4 gap-2";
 
     const initialMode = resolveLobbyMode(initialRoom.settings.constraintMode);
     const modeGroup = el("div", {
@@ -843,7 +970,21 @@ export function createLobbyScreen(
           "aria-pressed": String(active),
         },
         dataset: { constraintMode: mode },
-        on: { click: () => callbacks.onUpdateSettings({ constraintMode: mode }) },
+        on: {
+          click: () => {
+            if (mode === "custom") {
+              const existingPool = normalizeCustomConstraintPool(
+                currentRoom.settings.customConstraintPool,
+              );
+              const nextPool =
+                existingPool.length > 0 ? existingPool : [...ALL_ACTIVE_CONSTRAINT_IDS];
+              applyCustomPoolUpdate(nextPool);
+              return;
+            }
+            customGuardrailTriggered = false;
+            callbacks.onUpdateSettings({ constraintMode: mode });
+          },
+        },
       });
       modeBtns.set(mode, btn);
       modeGroup.appendChild(btn);
@@ -856,9 +997,8 @@ export function createLobbyScreen(
       id: "mode-preview-text",
       className: "text-xs leading-relaxed text-slate-300 break-words",
     });
-    updateModePreview(initialMode);
 
-    const modePreviewBox = el(
+    modePreviewBox = el(
       "div",
       {
         id: "mode-preview-box",
@@ -873,6 +1013,206 @@ export function createLobbyScreen(
       ),
       modePreviewText,
     );
+    updateModePreview(initialMode);
+
+    // Custom Rule-Pool Checklist Drawer (shown directly below mode selector when custom is active)
+    customPoolCountBadge = el("span", {
+      id: "custom-pool-count-badge",
+      className:
+        "px-2.5 py-0.5 rounded-full bg-amber-400/15 border border-amber-400/35 text-amber-300 text-xs font-semibold",
+    });
+
+    const presetAllBtn = el("button", {
+      id: "btn-custom-preset-all",
+      className:
+        "min-h-[36px] px-2.5 py-1 rounded-lg bg-slate-800/80 border border-slate-700/70 hover:bg-slate-700 text-slate-200 text-xs font-semibold transition",
+      text: `הכל (${ALL_ACTIVE_CONSTRAINT_IDS.length})`,
+      attrs: { type: "button" },
+      on: {
+        click: () => {
+          applyCustomPoolUpdate(ALL_ACTIVE_CONSTRAINT_IDS);
+          announcePolite(`נבחרו כל ${ALL_ACTIVE_CONSTRAINT_IDS.length} החוקים`);
+        },
+      },
+    });
+
+    const presetClassicBtn = el("button", {
+      id: "btn-custom-preset-classic",
+      className:
+        "min-h-[36px] px-2.5 py-1 rounded-lg bg-indigo-950/70 border border-indigo-500/35 hover:bg-indigo-900/70 text-indigo-200 text-xs font-semibold transition",
+      text: `קלאסי (${CLASSIC_ACTIVE_CONSTRAINT_IDS.length})`,
+      attrs: { type: "button" },
+      on: {
+        click: () => {
+          applyCustomPoolUpdate(CLASSIC_ACTIVE_CONSTRAINT_IDS);
+          announcePolite(`נבחרו ${CLASSIC_ACTIVE_CONSTRAINT_IDS.length} חוקים קלאסיים`);
+        },
+      },
+    });
+
+    const presetSpicyBtn = el("button", {
+      id: "btn-custom-preset-spicy",
+      className:
+        "min-h-[36px] px-2.5 py-1 rounded-lg bg-rose-950/60 border border-rose-500/35 hover:bg-rose-900/60 text-rose-200 text-xs font-semibold transition",
+      text: `חריף 🌶️ (${SPICY_ACTIVE_CONSTRAINT_IDS.length})`,
+      attrs: { type: "button" },
+      on: {
+        click: () => {
+          applyCustomPoolUpdate(SPICY_ACTIVE_CONSTRAINT_IDS);
+          announcePolite(`נבחרו ${SPICY_ACTIVE_CONSTRAINT_IDS.length} חוקים חריפים`);
+        },
+      },
+    });
+
+    customPoolGuardrail = el("p", {
+      id: "custom-pool-guardrail",
+      className:
+        "rounded-xl border border-amber-400/40 bg-amber-500/15 px-3 py-2 text-xs font-semibold text-amber-200",
+      text: "חובה להשאיר לפחות חוק אחד פעיל במצב מותאם אישית",
+      attrs: { role: "status", "aria-live": "polite", hidden: true },
+    });
+
+    const buildRuleSection = (
+      title: string,
+      tier: "classic" | "spicy",
+      rules: readonly ConstraintDefinition[],
+    ): HTMLElement => {
+      const dotClass = tier === "classic" ? "bg-indigo-400" : "bg-rose-400";
+      const headingClass = tier === "classic" ? "text-indigo-300" : "text-rose-300";
+      const checkboxAccent = tier === "classic" ? "accent-indigo-400" : "accent-rose-400";
+
+      const grid = el("div", {
+        className: "grid grid-cols-1 sm:grid-cols-2 gap-2",
+        dataset: { customRuleGroup: tier },
+      });
+
+      for (const rule of rules) {
+        const titleEl = el("span", {
+          className: "block text-xs font-bold text-slate-300 leading-snug",
+          text: rule.label,
+        });
+        const descEl = el("span", {
+          className: "block text-[11px] text-slate-400 leading-snug mt-0.5",
+          text: rule.description,
+        });
+        const checkbox = el("input", {
+          id: `custom-rule-${rule.id}`,
+          className: `w-4 h-4 shrink-0 rounded border-slate-600 bg-slate-900 ${checkboxAccent} focus:ring-amber-400 focus:ring-offset-0`,
+          attrs: { type: "checkbox" },
+          dataset: { customRuleId: rule.id, customRuleTier: tier },
+          on: {
+            change: () => {
+              const currentPool = normalizeCustomConstraintPool(
+                currentRoom.settings.customConstraintPool,
+              );
+              const nextSet = new Set<ConstraintId>(currentPool);
+              if (checkbox.checked) {
+                nextSet.add(rule.id);
+              } else {
+                if (nextSet.size <= 1 && nextSet.has(rule.id)) {
+                  checkbox.checked = true;
+                  customGuardrailTriggered = true;
+                  if (customPoolGuardrail) {
+                    customPoolGuardrail.hidden = false;
+                  }
+                  announcePolite("חובה להשאיר לפחות חוק אחד פעיל במצב מותאם אישית");
+                  return;
+                }
+                nextSet.delete(rule.id);
+              }
+              const orderedPool = ALL_ACTIVE_CONSTRAINT_IDS.filter((id) => nextSet.has(id));
+              applyCustomPoolUpdate(orderedPool);
+            },
+          },
+        });
+
+        const labelEl = el(
+          "label",
+          {
+            className: customRuleItemClass(tier, false),
+            attrs: { for: `custom-rule-${rule.id}` },
+          },
+          el("span", { className: "min-w-0 flex-1" }, titleEl, descEl),
+          checkbox,
+        );
+
+        customRuleItems.set(rule.id, {
+          labelEl,
+          checkbox,
+          titleEl,
+          descEl,
+          tier,
+        });
+        grid.appendChild(labelEl);
+      }
+
+      return el(
+        "div",
+        { className: "space-y-2" },
+        el(
+          "div",
+          { className: "flex items-center gap-1.5" },
+          el("span", {
+            className: `w-2 h-2 rounded-full ${dotClass}`,
+            attrs: { "aria-hidden": "true" },
+          }),
+          el("span", { className: `text-xs font-bold ${headingClass}`, text: title }),
+        ),
+        grid,
+      );
+    };
+
+    customPoolGuestPreviewBadge = el("span", {
+      id: "custom-pool-guest-preview-badge",
+      className: "text-amber-300 font-semibold",
+    });
+
+    customRuleDrawer = el(
+      "div",
+      {
+        id: "custom-rule-pool-drawer",
+        className:
+          "rounded-2xl bg-slate-950/75 border border-amber-400/25 p-3.5 sm:p-4 space-y-3.5 text-start",
+        attrs: { dir: "rtl", hidden: initialMode !== "custom" },
+      },
+      el(
+        "div",
+        {
+          className:
+            "flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-700/60",
+        },
+        el(
+          "div",
+          { className: "flex items-center gap-2 flex-wrap" },
+          el("span", { className: "text-sm font-bold text-white", text: "בחירת חוקים פעילים" }),
+          customPoolCountBadge,
+        ),
+        el(
+          "div",
+          { className: "flex flex-wrap items-center gap-1.5" },
+          presetAllBtn,
+          presetClassicBtn,
+          presetSpicyBtn,
+        ),
+      ),
+      customPoolGuardrail,
+      el(
+        "div",
+        { className: "space-y-4" },
+        buildRuleSection("קלאסי", "classic", CLASSIC_ACTIVE_CONSTRAINTS),
+        buildRuleSection("חריף 🌶️", "spicy", SPICY_ACTIVE_CONSTRAINTS),
+      ),
+      el(
+        "div",
+        {
+          id: "custom-pool-guest-preview",
+          className: "pt-2.5 border-t border-slate-700/60 text-xs text-slate-400",
+        },
+        "אורחים יראו בסיכום הלובי: ",
+        customPoolGuestPreviewBadge,
+      ),
+    );
+    syncCustomDrawer(initialMode, initialRoom.settings.customConstraintPool);
 
     roundsGroup = createRadioPillGroup<RoundsCount>({
       legend: "מספר סיבובים",
@@ -974,6 +1314,7 @@ export function createLobbyScreen(
         el("div", { className: "text-xs font-bold text-slate-300", text: "מצב משחק" }),
         modeGroup,
         modePreviewBox,
+        customRuleDrawer,
       ),
       roundsGroup.element,
       timerGroup.element,
@@ -1464,6 +1805,7 @@ export function createLobbyScreen(
         btn.setAttribute("aria-pressed", String(isActive));
       }
       updateModePreview(activeMode);
+      syncCustomDrawer(activeMode, room.settings.customConstraintPool);
 
       roundsGroup?.setValue(room.settings.roundsCount);
       timerGroup?.setValue(room.settings.roundDurationSec);
@@ -1485,22 +1827,63 @@ export function createLobbyScreen(
         }
       }
 
-      const canStart = connectedCount >= 2;
+      const customPoolCount = normalizeCustomConstraintPool(
+        room.settings.customConstraintPool,
+      ).length;
+      const hasValidCustomPool = activeMode !== "custom" || customPoolCount > 0;
+      const canStart = connectedCount >= 2 && hasValidCustomPool;
       startBtn.disabled = !canStart;
+      if (connectedCount < 2) {
+        startHelper.textContent = soloMode
+          ? "הוסיפו לפחות בוט אחד כדי להתחיל"
+          : "נדרשים לפחות 2 שחקנים כדי להתחיל";
+      } else if (!hasValidCustomPool) {
+        startHelper.textContent = "יש לבחור לפחות חוק אחד במצב מותאם אישית כדי להתחיל";
+      }
       startHelper.hidden = canStart;
       syncScrollPaddingBottom();
     } else if (playerSettingsSummary) {
       const modePreset = LOBBY_MODE_PRESETS[activeMode];
+      const customPool =
+        activeMode === "custom"
+          ? normalizeCustomConstraintPool(room.settings.customConstraintPool)
+          : [];
+      const customRuleLabels = customPool.map((id) => getConstraintById(id).label);
+      const guestBadgeText =
+        activeMode === "custom"
+          ? formatCustomModeBadgeText(customPool.length)
+          : modePreset.guestBadge;
       const pills = [
         `${room.settings.roundsCount} סיבובים`,
         `${room.settings.roundDurationSec} שניות לסיבוב`,
       ];
+      const customSummaryLine =
+        activeMode === "custom" && customRuleLabels.length > 0
+          ? el("p", {
+              id: "guest-custom-rules-summary",
+              className: "w-full text-center text-xs text-slate-300 mt-1 leading-relaxed",
+              text:
+                customRuleLabels.length <= 4
+                  ? `חוקים פעילים: ${customRuleLabels.join(" • ")}`
+                  : `חוקים פעילים: ${customRuleLabels.slice(0, 4).join(" • ")} ועוד ${customRuleLabels.length - 4}`,
+              attrs: { title: customRuleLabels.join(" • ") },
+            })
+          : null;
+
       playerSettingsSummary.replaceChildren(
         el("span", {
           id: "guest-mode-badge",
           className: `px-3 py-1 rounded-full border text-xs font-bold ${modePreset.guestBadgeClass}`,
-          text: modePreset.guestBadge,
-          dataset: { guestModeBadge: "true", constraintMode: activeMode },
+          text: guestBadgeText,
+          attrs:
+            activeMode === "custom" && customRuleLabels.length > 0
+              ? { title: customRuleLabels.join(" • ") }
+              : undefined,
+          dataset: {
+            guestModeBadge: "true",
+            constraintMode: activeMode,
+            ...(activeMode === "custom" ? { customRuleCount: String(customPool.length) } : {}),
+          },
         }),
         ...pills.map((label) =>
           el("span", {
@@ -1509,6 +1892,7 @@ export function createLobbyScreen(
             text: label,
           }),
         ),
+        ...(customSummaryLine ? [customSummaryLine] : []),
       );
     }
   };
