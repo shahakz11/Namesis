@@ -10,9 +10,12 @@
  */
 
 import {
+  Calendar,
   ChartColumn,
   ChevronDown,
+  Clock,
   Crown,
+  Flame,
   Gem,
   House,
   RotateCcw,
@@ -23,7 +26,16 @@ import {
   Users,
   X,
 } from "lucide";
-import { computePodium, formatShareSummary, getConstraintById, rankLeaderboard } from "@/engine";
+import {
+  computePodium,
+  type DailyRoundOutcome,
+  formatDailyCountdown,
+  formatDailyRarityGrid,
+  formatShareSummary,
+  getConstraintById,
+  getMsUntilNextDailyReset,
+  rankLeaderboard,
+} from "@/engine";
 import { type SoloCareerStats, type SoloRarestNameRecord, sanitizeBaseUrl } from "@/network";
 import {
   type AppRole,
@@ -61,12 +73,22 @@ export interface PodiumCallbacks {
   onKickPlayer?: (playerId: string) => void;
 }
 
+export interface PodiumDailyChallengeInfo {
+  dateKey: string;
+  puzzleNumber: number;
+  score: number;
+  streak: number;
+  bestStreak: number;
+  rounds: readonly DailyRoundOutcome[];
+}
+
 export interface PodiumOptions {
   soloMode?: boolean;
   soloCareerStats?: SoloCareerStats | null;
   isNewBestScore?: boolean;
   isNewRarestName?: boolean;
   soloMatchRarestName?: SoloRarestNameRecord | null;
+  dailyChallenge?: PodiumDailyChallengeInfo | null;
 }
 
 export interface PodiumView {
@@ -519,6 +541,9 @@ export function createPodiumScreen(
   callbacks.onPlayCue("podium_fanfare");
   triggerConfetti("podium");
 
+  const dailyChallenge = options.dailyChallenge ?? null;
+  let dailyCountdownInterval: number | null = null;
+
   const header = el(
     "header",
     { className: "text-center space-y-2 pt-2" },
@@ -528,14 +553,167 @@ export function createPodiumScreen(
         className:
           "inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-amber-400/15 border border-amber-400/40 text-amber-200 text-xs font-bold",
       },
-      icon(Trophy, "w-4 h-4 text-amber-300"),
-      el("span", { text: `סיום משחק • ${room.settings.roundsCount} סיבובים` }),
+      icon(dailyChallenge ? Calendar : Trophy, "w-4 h-4 text-amber-300"),
+      dailyChallenge
+        ? el(
+            "span",
+            {},
+            "אתגר יומי ",
+            el("bdi", { attrs: { dir: "ltr" }, text: `#${dailyChallenge.puzzleNumber}` }),
+            ` • ${room.settings.roundsCount} סיבובים`,
+          )
+        : el("span", { text: `סיום משחק • ${room.settings.roundsCount} סיבובים` }),
     ),
     el("h1", {
       className: "text-3xl sm:text-4xl font-black brand-wordmark",
-      text: "פודיום המנצחים!",
+      text: dailyChallenge ? "סיכום האתגר היומי!" : "פודיום המנצחים!",
     }),
   );
+
+  const shareSummaryAction = async (): Promise<void> => {
+    const cleanShareUrl = sanitizeBaseUrl(shareUrl) ?? "https://namesis.app";
+    const summary = dailyChallenge
+      ? formatShareSummary(room, cleanShareUrl, {
+          soloMode: true,
+          soloPlayerId: localPlayerId,
+          dailyChallenge: {
+            puzzleNumber: dailyChallenge.puzzleNumber,
+            streak: dailyChallenge.streak,
+            rounds: dailyChallenge.rounds,
+            score: dailyChallenge.score,
+          },
+        })
+      : soloMode
+        ? formatShareSummary(room, cleanShareUrl, {
+            soloMode: true,
+            soloPlayerId: localPlayerId,
+            soloRarestName: options.soloMatchRarestName,
+            isNewBestScore: options.isNewBestScore,
+          })
+        : formatShareSummary(room, cleanShareUrl);
+
+    if (typeof navigator !== "undefined" && typeof navigator.share === "function") {
+      try {
+        await navigator.share({
+          title: dailyChallenge
+            ? `Namesis #${dailyChallenge.puzzleNumber}`
+            : soloMode
+              ? "Namesis — אתגר סולו!"
+              : "Namesis — סיכום משחק!",
+          text: summary,
+        });
+        return;
+      } catch (err) {
+        if (isShareAbortError(err)) {
+          return;
+        }
+        // Fall back to clipboard
+      }
+    }
+    const ok = await copyToClipboard(summary);
+    callbacks.onNotify(
+      ok
+        ? dailyChallenge
+          ? "תוצאת האתגר היומי הועתקה! אפשר להדביק בוואטסאפ"
+          : "סיכום המשחק הועתק! אפשר להדביק בוואטסאפ"
+        : "לא ניתן להעתיק אוטומטית",
+    );
+  };
+
+  let dailySummaryCard: HTMLElement | null = null;
+  if (dailyChallenge) {
+    const gridText = formatDailyRarityGrid(dailyChallenge.rounds);
+    const streakText =
+      dailyChallenge.streak === 1 ? "רצף יום 1" : `רצף ${formatNumber(dailyChallenge.streak)} ימים`;
+    const countdownEl = el("bdi", {
+      id: "podium-daily-countdown",
+      className: "font-black text-amber-200 tabular-nums",
+      attrs: { dir: "ltr" },
+      text: formatDailyCountdown(getMsUntilNextDailyReset()),
+    });
+
+    if (typeof window !== "undefined") {
+      dailyCountdownInterval = window.setInterval(() => {
+        countdownEl.textContent = formatDailyCountdown(getMsUntilNextDailyReset());
+      }, 1_000);
+    }
+
+    dailySummaryCard = el(
+      "section",
+      {
+        id: "podium-daily-summary-card",
+        className: "glass-card-daily rounded-3xl p-4 sm:p-5 space-y-3.5 text-center",
+        attrs: { "aria-label": `סיכום אתגר יומי #${dailyChallenge.puzzleNumber}` },
+      },
+      el(
+        "div",
+        { className: "flex items-center justify-between gap-2 flex-wrap" },
+        el(
+          "div",
+          {
+            className: "inline-flex items-center gap-2 font-black text-white text-base sm:text-lg",
+          },
+          icon(Calendar, "w-4 h-4 text-amber-300 shrink-0"),
+          el(
+            "span",
+            {},
+            "Namesis ",
+            el("bdi", { attrs: { dir: "ltr" }, text: `#${dailyChallenge.puzzleNumber}` }),
+          ),
+        ),
+        dailyChallenge.streak > 0
+          ? el(
+              "span",
+              {
+                id: "podium-daily-streak-pill",
+                className:
+                  "inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-500/15 border border-amber-400/40 text-amber-300 text-xs font-bold",
+              },
+              icon(Flame, "w-3.5 h-3.5 text-amber-400 shrink-0"),
+              el("span", { text: streakText }),
+            )
+          : null,
+      ),
+      el(
+        "div",
+        { className: "rounded-2xl bg-slate-950/55 border border-amber-400/25 p-3.5 space-y-2" },
+        el("div", {
+          id: "podium-daily-rarity-grid",
+          className: "text-3xl tracking-[0.2em] select-all leading-none py-0.5",
+          attrs: { dir: "ltr", "aria-label": `טבלת נדירות ללא ספוילרים: ${gridText}` },
+          text: gridText,
+        }),
+        el(
+          "div",
+          { className: "flex items-center justify-center gap-3 flex-wrap text-xs sm:text-sm" },
+          el("span", {
+            className: "font-black text-amber-300 tabular-nums",
+            text: `🏆 ${formatNumber(dailyChallenge.score)} נק׳`,
+          }),
+          el("span", { className: "text-slate-600", text: "•" }),
+          el(
+            "span",
+            { className: "inline-flex items-center gap-1.5 text-slate-300" },
+            icon(Clock, "w-3.5 h-3.5 text-amber-300 shrink-0"),
+            el("span", { text: "האתגר הבא בעוד " }),
+            countdownEl,
+          ),
+        ),
+      ),
+      el(
+        "button",
+        {
+          id: "btn-daily-podium-share",
+          className:
+            "w-full min-h-[48px] rounded-2xl btn-daily-glow text-slate-950 font-black text-sm sm:text-base px-5 inline-flex items-center justify-center gap-2",
+          attrs: { type: "button" },
+          on: { click: () => void shareSummaryAction() },
+        },
+        icon(Share2, "w-4 h-4 shrink-0"),
+        el("span", { text: "שתף אתגר יומי ללא ספוילרים" }),
+      ),
+    );
+  }
 
   // Adaptive podium grid: centered 1-col, centered 2-col, or 3-col
   const firstPlaceCount = podiumEntries.filter((entry) => entry.rank === 1).length;
@@ -912,39 +1090,13 @@ export function createPodiumScreen(
         "w-full min-h-[52px] rounded-2xl bg-emerald-700 hover:bg-emerald-800 border border-emerald-300/40 text-white font-black text-base px-5 inline-flex items-center justify-center gap-2 transition",
       attrs: { type: "button" },
       on: {
-        click: async () => {
-          const cleanShareUrl = sanitizeBaseUrl(shareUrl) ?? "https://namesis.app";
-          const summary = soloMode
-            ? formatShareSummary(room, cleanShareUrl, {
-                soloMode: true,
-                soloPlayerId: localPlayerId,
-                soloRarestName: options.soloMatchRarestName,
-                isNewBestScore: options.isNewBestScore,
-              })
-            : formatShareSummary(room, cleanShareUrl);
-          if (typeof navigator !== "undefined" && typeof navigator.share === "function") {
-            try {
-              await navigator.share({
-                title: soloMode ? "Namesis — אתגר סולו!" : "Namesis — סיכום משחק!",
-                text: summary,
-              });
-              return;
-            } catch (err) {
-              if (isShareAbortError(err)) {
-                return;
-              }
-              // Fall back to clipboard
-            }
-          }
-          const ok = await copyToClipboard(summary);
-          callbacks.onNotify(
-            ok ? "סיכום המשחק הועתק! אפשר להדביק בוואטסאפ" : "לא ניתן להעתיק אוטומטית",
-          );
-        },
+        click: () => void shareSummaryAction(),
       },
     },
     icon(Share2, "w-5 h-5"),
-    el("span", { text: "שתף תוצאות לוואטסאפ" }),
+    el("span", {
+      text: dailyChallenge ? "שתף אתגר יומי לוואטסאפ" : "שתף תוצאות לוואטסאפ",
+    }),
   );
 
   const playAgainOrWaiting = isHost
@@ -958,7 +1110,9 @@ export function createPodiumScreen(
           on: { click: () => callbacks.onPlayAgain() },
         },
         icon(RotateCcw, "w-5 h-5"),
-        el("span", { text: soloMode ? "משחק חדש" : "משחק חדש באותו חדר" }),
+        el("span", {
+          text: dailyChallenge ? "משחק סולו חופשי" : soloMode ? "משחק חדש" : "משחק חדש באותו חדר",
+        }),
       )
     : el(
         "div",
@@ -1009,6 +1163,7 @@ export function createPodiumScreen(
       className: "relative z-10 flex-1 w-full max-w-4xl mx-auto px-4 pb-10 pt-2 space-y-6",
     },
     header,
+    dailySummaryCard,
     podiumGrid,
     highlightsGrid,
     podiumInsightsSlot,
@@ -1024,6 +1179,10 @@ export function createPodiumScreen(
       renderStandings(nextRoom);
     },
     dispose: () => {
+      if (dailyCountdownInterval !== null && typeof window !== "undefined") {
+        window.clearInterval(dailyCountdownInterval);
+        dailyCountdownInterval = null;
+      }
       podiumInsightsHandle?.dispose();
       podiumInsightsHandle = null;
     },
