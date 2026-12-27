@@ -3,7 +3,13 @@ import { gzipSync } from "node:zlib";
 import { build } from "vite";
 import { describe, expect, it } from "vitest";
 
-const DEFERRED_LEAF_CHUNKS = ["names-db", "peerjs", "qrcode", "canvas-confetti"] as const;
+const DEFERRED_LEAF_CHUNKS = [
+  "names-db",
+  "names-db-us",
+  "peerjs",
+  "qrcode",
+  "canvas-confetti",
+] as const;
 
 const FORBIDDEN_INITIAL_PRELOAD_SUBSTRINGS = [
   ...DEFERRED_LEAF_CHUNKS,
@@ -26,6 +32,7 @@ const FORBIDDEN_INITIAL_PRELOAD_SUBSTRINGS = [
 
 const FORBIDDEN_INITIAL_MODULE_SUBSTRINGS = [
   "namesDbData.json",
+  "src/data/usa/",
   "node_modules/peerjs",
   "node_modules/qrcode",
   "node_modules/canvas-confetti",
@@ -141,5 +148,25 @@ describe("production bundle split regression guard", () => {
     // qrcode chunk must remain decoupled from peerjs
     const qrcodeChunk = jsChunks.find((c) => c.name === "qrcode");
     expect(qrcodeChunk?.imports.some((imp) => imp.includes("peerjs"))).toBe(false);
+
+    // Israel names-db chunk must not import or inline any USA dataset files
+    const israelDbChunk = jsChunks.find((c) => !c.isEntry && c.name === "names-db");
+    expect(israelDbChunk).toBeDefined();
+    expect(israelDbChunk?.imports.some((imp) => imp.includes("names-db-us"))).toBe(false);
+    expect(
+      Object.keys(israelDbChunk?.modules ?? {}).some((id) =>
+        id.replace(/\\/g, "/").includes("src/data/usa/"),
+      ),
+    ).toBe(false);
+
+    // USA names-db-us chunk must stay isolated and near 294.8 KB gzip
+    const usaDbChunk = jsChunks.find((c) => !c.isEntry && c.name === "names-db-us");
+    expect(usaDbChunk).toBeDefined();
+    expect(
+      usaDbChunk?.imports.some((imp) => imp.includes("names-db") && !imp.includes("names-db-us")),
+    ).toBe(false);
+    const usaGzipBytes = gzipSync(usaDbChunk?.code ?? "", { level: 9 }).byteLength;
+    expect(usaGzipBytes).toBeGreaterThan(250 * 1024);
+    expect(usaGzipBytes).toBeLessThanOrEqual(320 * 1024);
   });
 });

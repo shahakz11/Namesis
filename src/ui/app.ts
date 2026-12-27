@@ -66,6 +66,8 @@ import {
   type AppScreen,
   type AudioCue,
   type ConstraintId,
+  type CountryCode,
+  DEFAULT_COUNTRY_CODE,
   DEFAULT_PLAYER_AVATAR,
   type GameSettings,
   getFallbackAvatar,
@@ -286,36 +288,43 @@ function findPlayerRarestValidName(
 export function mountNamesisApp(root: HTMLElement): () => void {
   root.replaceChildren();
 
-  let db: NameDatabase | null = null;
-  let dbLoadPromise: Promise<NameDatabase> | null = null;
-  const getSyncDb = (): NameDatabase | null => {
-    if (db) {
-      return db;
+  const dbByCountry = new Map<CountryCode, NameDatabase>();
+  const dbLoadPromises = new Map<CountryCode, Promise<NameDatabase>>();
+  const getSyncDb = (country: CountryCode = DEFAULT_COUNTRY_CODE): NameDatabase | null => {
+    const existing = dbByCountry.get(country);
+    if (existing) {
+      return existing;
     }
-    const loadedRaw = getLoadedNamesDb();
+    const loadedRaw = getLoadedNamesDb(country);
     if (loadedRaw) {
-      db = createNameDatabase(loadedRaw, { preNormalized: true });
-      return db;
+      const created = createNameDatabase(loadedRaw, { preNormalized: true, country });
+      dbByCountry.set(country, created);
+      return created;
     }
     return null;
   };
-  const ensureHostDb = (): Promise<NameDatabase> => {
-    const syncDb = getSyncDb();
+  const ensureHostDb = (country: CountryCode = DEFAULT_COUNTRY_CODE): Promise<NameDatabase> => {
+    const syncDb = getSyncDb(country);
     if (syncDb) {
       return Promise.resolve(syncDb);
     }
-    if (!dbLoadPromise) {
-      dbLoadPromise = loadDefaultNameDatabase()
-        .then((loaded) => {
-          db = loaded;
-          return loaded;
-        })
-        .catch((err) => {
-          dbLoadPromise = null;
-          throw err;
-        });
+    const existingPromise = dbLoadPromises.get(country);
+    if (existingPromise) {
+      return existingPromise;
     }
-    return dbLoadPromise;
+    const pending = loadDefaultNameDatabase(country)
+      .then((loaded) => {
+        dbByCountry.set(country, loaded);
+        return loaded;
+      })
+      .catch((err) => {
+        if (dbLoadPromises.get(country) === pending) {
+          dbLoadPromises.delete(country);
+        }
+        throw err;
+      });
+    dbLoadPromises.set(country, pending);
+    return pending;
   };
 
   const sound = createSoundController();
@@ -900,6 +909,8 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   );
   const unmountRootAnnouncer = mountAnnouncerScope(root, "root");
 
+  let lastHeaderLockState: boolean | null = null;
+
   const syncHeaderChrome = (): void => {
     const inRoom = screen === "room" && room !== null;
     backBtn.hidden = !inRoom;
@@ -910,26 +921,29 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     headerLockBtn.hidden = !showHeaderLock;
     if (showHeaderLock && room) {
       const locked = Boolean(room.isLocked);
-      headerLockBtn.setAttribute("aria-pressed", String(locked));
-      headerLockBtn.setAttribute(
-        "aria-label",
-        locked ? "החדר נעול — לחצו לפתיחת החדר" : "החדר פתוח — לחצו לנעילת החדר",
-      );
-      headerLockBtn.setAttribute("title", locked ? "החדר נעול" : "החדר פתוח");
-      headerLockBtn.dataset.roomLocked = String(locked);
-      headerLockBtn.className = locked
-        ? "min-h-[44px] min-w-[44px] px-2.5 sm:px-3.5 rounded-xl bg-amber-400/20 hover:bg-amber-400/30 border border-amber-400/55 text-amber-200 text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition"
-        : "min-h-[44px] min-w-[44px] px-2.5 sm:px-3.5 rounded-xl glass-pill hover:bg-slate-800/90 text-slate-200 text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition";
-      headerLockBtn.replaceChildren(
-        icon(
-          locked ? Lock : LockOpen,
-          locked ? "w-4 h-4 text-amber-300 shrink-0" : "w-4 h-4 text-slate-300 shrink-0",
-        ),
-        el("span", {
-          className: "hidden sm:inline whitespace-nowrap",
-          text: locked ? "החדר נעול" : "החדר פתוח",
-        }),
-      );
+      if (locked !== lastHeaderLockState) {
+        lastHeaderLockState = locked;
+        headerLockBtn.setAttribute("aria-pressed", String(locked));
+        headerLockBtn.setAttribute(
+          "aria-label",
+          locked ? "החדר נעול — לחצו לפתיחת החדר" : "החדר פתוח — לחצו לנעילת החדר",
+        );
+        headerLockBtn.setAttribute("title", locked ? "החדר נעול" : "החדר פתוח");
+        headerLockBtn.dataset.roomLocked = String(locked);
+        headerLockBtn.className = locked
+          ? "min-h-[44px] min-w-[44px] px-2.5 sm:px-3.5 rounded-xl bg-amber-400/20 hover:bg-amber-400/30 border border-amber-400/55 text-amber-200 text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition"
+          : "min-h-[44px] min-w-[44px] px-2.5 sm:px-3.5 rounded-xl glass-pill hover:bg-slate-800/90 text-slate-200 text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition";
+        headerLockBtn.replaceChildren(
+          icon(
+            locked ? Lock : LockOpen,
+            locked ? "w-4 h-4 text-amber-300 shrink-0" : "w-4 h-4 text-slate-300 shrink-0",
+          ),
+          el("span", {
+            className: "hidden sm:inline whitespace-nowrap",
+            text: locked ? "החדר נעול" : "החדר פתוח",
+          }),
+        );
+      }
     }
     // Keep "איך משחקים?" label visible on Home (plenty of space) and icon-only on <sm inside a room so 390px mobile never clips #btn-mute
     helpBtnLabel.className = inRoom ? "hidden sm:inline whitespace-nowrap" : "whitespace-nowrap";
@@ -1294,6 +1308,17 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     clearHostSession();
   };
 
+  let hostBatchDepth = 0;
+  let hostBatchPendingImmediateStorage = false;
+  let hostBatchPendingScheduledStorage = false;
+  let hostBatchPendingViewPatch = false;
+
+  const resetHostBatchPending = (): void => {
+    hostBatchPendingImmediateStorage = false;
+    hostBatchPendingScheduledStorage = false;
+    hostBatchPendingViewPatch = false;
+  };
+
   const broadcastHostRoom = (options?: { immediateStorage?: boolean }): void => {
     if (!room || role !== "host") return;
     room.roundRemainingMs = computeCurrentRemainingMs();
@@ -1301,6 +1326,14 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     room.updatedAt = Date.now();
     if (isSoloSession) return;
     hostTransport?.broadcast(room, sanitizeRoomForPeer);
+    if (hostBatchDepth > 0) {
+      if (options?.immediateStorage) {
+        hostBatchPendingImmediateStorage = true;
+      } else {
+        hostBatchPendingScheduledStorage = true;
+      }
+      return;
+    }
     if (options?.immediateStorage) {
       persistHostSessionNow();
     } else {
@@ -1875,7 +1908,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     }
 
     broadcastHostRoom();
-    mountedView?.input?.patchRoom(room);
+    patchInputRoomView();
 
     maybeAdvanceInputRound();
   };
@@ -1962,7 +1995,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     clearPendingBotGuesses();
     stopPhaseTimer();
     broadcastHostRoom({ immediateStorage: true });
-    mountedView?.input?.patchRoom(room);
+    patchInputRoomView();
 
     const activePlayers = Object.values(room.players).filter((p) => !p.joinedMidRound);
 
@@ -2291,6 +2324,33 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     createTransport: typeof import("@/network/hostTransport").createHostTransport,
   ): HostTransport =>
     createTransport({
+      onBatchStart: () => {
+        hostBatchDepth += 1;
+      },
+      onBatchEnd: () => {
+        if (hostBatchDepth <= 0) return;
+        hostBatchDepth -= 1;
+        if (hostBatchDepth > 0) return;
+
+        const shouldPersistImmediately = hostBatchPendingImmediateStorage;
+        const shouldScheduleStorage = hostBatchPendingScheduledStorage;
+        const shouldPatchView = hostBatchPendingViewPatch;
+        resetHostBatchPending();
+
+        if (disposed || !room || role !== "host") return;
+
+        if (!isSoloSession) {
+          if (shouldPersistImmediately) {
+            persistHostSessionNow();
+          } else if (shouldScheduleStorage) {
+            scheduleHostStorageSave();
+          }
+        }
+
+        if (shouldPatchView) {
+          applyActiveRoomViewPatch();
+        }
+      },
       onPeerStatusChange: (status, activeCode) => {
         if (disposed || !room || role !== "host") return;
         const wasDropped = hostHadConnectionDrop;
@@ -2381,7 +2441,9 @@ export function mountNamesisApp(root: HTMLElement): () => void {
           }
           existingSpectator.connected = true;
           broadcastHostRoom({ immediateStorage: true });
-          syncHeaderChrome();
+          if (hostBatchDepth === 0) {
+            syncHeaderChrome();
+          }
           patchActiveRoomView();
           return {
             accepted: true,
@@ -2432,7 +2494,9 @@ export function mountNamesisApp(root: HTMLElement): () => void {
           };
           room.spectators[playerId] = spectator;
           broadcastHostRoom({ immediateStorage: true });
-          syncHeaderChrome();
+          if (hostBatchDepth === 0) {
+            syncHeaderChrome();
+          }
           patchActiveRoomView();
           return {
             accepted: true,
@@ -2543,7 +2607,9 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         if (room.spectators && getOwnRecordValue(room.spectators, playerId)) {
           delete room.spectators[playerId];
           broadcastHostRoom();
-          syncHeaderChrome();
+          if (hostBatchDepth === 0) {
+            syncHeaderChrome();
+          }
           patchActiveRoomView();
           return;
         }
@@ -2560,7 +2626,9 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         if (spec) {
           spec.connected = false;
           broadcastHostRoom();
-          syncHeaderChrome();
+          if (hostBatchDepth === 0) {
+            syncHeaderChrome();
+          }
           patchActiveRoomView();
           return;
         }
@@ -3369,6 +3437,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     stopPhaseTimer();
     clearJoinTimeout();
     cancelPendingHostStorageSave();
+    resetHostBatchPending();
     setReconnectOverlayVisible(false);
 
     if (hostTransport) {
@@ -3506,7 +3575,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     }
   };
 
-  const patchActiveRoomView = (): void => {
+  const applyActiveRoomViewPatch = (): void => {
     if (!room || !mountedView || mountedView.screen !== "room") return;
     syncHeaderChrome();
     if (room.phase === "lobby" && mountedView.lobby) {
@@ -3518,6 +3587,23 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     } else if (room.phase === "podium" && mountedView.podium) {
       mountedView.podium.patch(room);
     }
+  };
+
+  const patchActiveRoomView = (): void => {
+    if (hostBatchDepth > 0) {
+      hostBatchPendingViewPatch = true;
+      return;
+    }
+    applyActiveRoomViewPatch();
+  };
+
+  const patchInputRoomView = (): void => {
+    if (!room) return;
+    if (hostBatchDepth > 0) {
+      hostBatchPendingViewPatch = true;
+      return;
+    }
+    mountedView?.input?.patchRoom(room);
   };
 
   const focusMountedScreen = (shouldFocus: boolean): void => {
@@ -3654,7 +3740,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
           resumeHostSession: resumeHostSessionInfo,
           soloCareerStats: loadSoloCareerStats(),
           dailyChallenge: homeDailyState,
-          dbCount: db ? db.getCount() : NAMES_DB_COUNT,
+          dbCount: dbByCountry.get(DEFAULT_COUNTRY_CODE)?.getCount() ?? NAMES_DB_COUNT,
         },
         {
           onSoloQuickPlay: () => createHostSession({ soloMode: true }),

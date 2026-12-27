@@ -702,5 +702,89 @@ describe("database", () => {
       expect(hit.found).toBe(true);
       expect(hit.count).toBeGreaterThan(80000);
     });
+
+    it("lazily loads the bundled USA SSA dataset and resolves names offline without calling data.gov.il", async () => {
+      const fetchMock = vi.fn();
+      vi.stubGlobal("fetch", fetchMock);
+
+      const usDb = await loadNameDatabase("US");
+      expect(usDb.getCount()).toBe(105957);
+      expect(Object.isFrozen(usDb.getAllKeys())).toBe(true);
+
+      const hit = usDb.lookup("Mary");
+      expect(hit.found).toBe(true);
+      expect(hit.canonical).toBe("Mary");
+      expect(hit.count).toBeGreaterThan(4_000_000);
+      expect(hit.source).toBe("local_db");
+
+      // Misspelled English name miss must never call data.gov.il
+      const englishMiss = await usDb.lookupWithFallback("Notarealname");
+      expect(englishMiss).toEqual({
+        found: false,
+        canonical: "Notarealname",
+        count: 0,
+        source: "none",
+      });
+
+      // Even a valid Hebrew name or explicit skipNetwork: false on a US database must never call data.gov.il
+      const hebrewMiss = await usDb.lookupWithFallback("זבולוני");
+      expect(hebrewMiss.found).toBe(false);
+      expect(hebrewMiss.source).toBe("none");
+
+      const forcedFallbackMiss = await usDb.lookupWithFallback("זבולוני", { skipNetwork: false });
+      expect(forcedFallbackMiss.found).toBe(false);
+      expect(forcedFallbackMiss.source).toBe("none");
+
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("country-keyed loadDefaultNameDatabase()", () => {
+    it("caches IL and US NameDatabase instances independently and retries per country on failure", async () => {
+      const loader = vi
+        .fn<(country: "IL" | "US") => Promise<Readonly<Record<string, number>>>>()
+        .mockImplementation(async (country): Promise<Readonly<Record<string, number>>> => {
+          if (country === "US") {
+            return { Mary: 4140000, James: 5274520 };
+          }
+          return { דוד: 97354 };
+        });
+
+      __resetDefaultNameDatabaseForTests(loader);
+
+      const [ilDb, usDb] = await Promise.all([
+        loadDefaultNameDatabase("IL"),
+        loadDefaultNameDatabase("US"),
+      ]);
+      expect(ilDb).not.toBe(usDb);
+      expect(ilDb.lookup("דוד").found).toBe(true);
+      expect(usDb.lookup("Mary").found).toBe(true);
+      expect(loader).toHaveBeenCalledTimes(2);
+
+      // Re-fetching either country hits its own cached promise
+      expect(await loadDefaultNameDatabase("IL")).toBe(ilDb);
+      expect(await loadDefaultNameDatabase("US")).toBe(usDb);
+      expect(loader).toHaveBeenCalledTimes(2);
+
+      // Failure on US clears only US cache while IL remains cached
+      let failUs = true;
+      const flakyLoader = vi
+        .fn<(country: "IL" | "US") => Promise<Readonly<Record<string, number>>>>()
+        .mockImplementation(async (country): Promise<Readonly<Record<string, number>>> => {
+          if (country === "US" && failUs) {
+            throw new Error("US chunk failed");
+          }
+          return country === "US" ? { Olivia: 500000 } : { דוד: 97354 };
+        });
+      __resetDefaultNameDatabaseForTests(flakyLoader);
+
+      const cachedIl = await loadDefaultNameDatabase("IL");
+      await expect(loadDefaultNameDatabase("US")).rejects.toThrow("US chunk failed");
+      expect(await loadDefaultNameDatabase("IL")).toBe(cachedIl);
+
+      failUs = false;
+      const recoveredUs = await loadDefaultNameDatabase("US");
+      expect(recoveredUs.lookup("Olivia").found).toBe(true);
+    });
   });
 });

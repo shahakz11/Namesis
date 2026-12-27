@@ -591,8 +591,22 @@ export function createResultsScreen(
 
   // Cumulative Leaderboard
   const leaderboardList = el("ol", { className: "space-y-2" });
+  let lastLeaderboardSignature: string | null = null;
+
+  const getLeaderboardSignature = (targetRoom: RoomState): string =>
+    Object.values(targetRoom.players)
+      .sort((a, b) => a.id.localeCompare(b.id))
+      .map(
+        (p) =>
+          `${p.id}|${p.nickname}|${p.score}|${p.bestRarityCount ?? ""}|${p.firstPlaceCount}|${p.isHost ? 1 : 0}|${p.isBot ? 1 : 0}|${p.avatarEmoji ?? ""}|${p.avatarColor ?? ""}|${p.botEmoji ?? ""}`,
+      )
+      .join("\n");
 
   const renderLeaderboard = (targetRoom: RoomState): void => {
+    const nextSignature = getLeaderboardSignature(targetRoom);
+    if (nextSignature === lastLeaderboardSignature) return;
+    lastLeaderboardSignature = nextSignature;
+
     const standings = rankLeaderboard(Object.values(targetRoom.players), previousRanks);
     const fragment = document.createDocumentFragment();
 
