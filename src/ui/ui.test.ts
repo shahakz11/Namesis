@@ -35,9 +35,16 @@ import {
   savePlayerSession,
   saveSoloNickname,
 } from "@/network";
-import type { Player, RoomState, RoundResult } from "@/types";
+import {
+  AVATAR_COLORS,
+  AVATAR_EMOJIS,
+  type Player,
+  type RoomState,
+  type RoundResult,
+} from "@/types";
 import relayHandler, { resetMemoryStoreForTests } from "../../netlify/functions/room";
 import type { NameInsights } from "../data/nameInsights";
+import { createAvatarPicker } from "./components/avatarPicker";
 import { copyToClipboard, triggerConfetti } from "./dom";
 import {
   buildNameInsightsBody,
@@ -9679,6 +9686,257 @@ describe("Host Moderation: Room Lock, Universal Kick, Rejoin Blocklist & Rematch
     delete room.players["p_guest"];
     podiumView.patch(room);
     expect(root.querySelector('[data-podium-standing-player-id="p_guest"]')).toBeNull();
+  });
+
+  it("preserves keyboard focus on kick buttons during live results and podium patches with fallback and non-stealing", () => {
+    // 1. Results screen: focus retention -> last-row fallback -> non-stealing
+    const resRoom = createRoomState("FOC01", { hostPlays: true, roundsCount: 3 });
+    resRoom.phase = "results";
+    resRoom.round = 1;
+    resRoom.players["host_FOC01"] = makePlayer({
+      id: "host_FOC01",
+      nickname: "תמר",
+      isHost: true,
+      score: 120,
+    });
+    resRoom.players["p_g1"] = makePlayer({ id: "p_g1", nickname: "עומר", score: 90 });
+    resRoom.players["p_g2"] = makePlayer({ id: "p_g2", nickname: "נועה", score: 70 });
+    resRoom.roundResults[1] = [];
+
+    const resultsView = createResultsScreen(resRoom, "host", "host_FOC01", new Map(), {
+      onNextRound: vi.fn(),
+      onPlayCue: vi.fn(),
+      onKickPlayer: vi.fn(),
+    });
+    root.replaceChildren(resultsView.element);
+
+    const resKick1 = root.querySelector<HTMLButtonElement>('button[data-kick-player-id="p_g1"]')!;
+    resKick1.focus();
+    expect(document.activeElement).toBe(resKick1);
+
+    // Removing focused first guest moves focus to surviving guest kick button at same index
+    delete resRoom.players["p_g1"];
+    resultsView.patch(resRoom);
+    const resKick2 = root.querySelector<HTMLButtonElement>('button[data-kick-player-id="p_g2"]')!;
+    expect(document.activeElement).toBe(resKick2);
+
+    // Removing the last remaining kickable guest falls back to advanceSection (#btn-next-round)
+    delete resRoom.players["p_g2"];
+    resultsView.patch(resRoom);
+    const nextRoundBtn = root.querySelector<HTMLButtonElement>("#btn-next-round")!;
+    expect(document.activeElement).toBe(nextRoundBtn);
+
+    // Non-stealing: focus outside leaderboardList stays untouched on live patch
+    resRoom.players["p_g3"] = makePlayer({ id: "p_g3", nickname: "דניאל", score: 60 });
+    resultsView.patch(resRoom);
+    nextRoundBtn.focus();
+    expect(document.activeElement).toBe(nextRoundBtn);
+    delete resRoom.players["p_g3"];
+    resultsView.patch(resRoom);
+    expect(document.activeElement).toBe(nextRoundBtn);
+    resultsView.dispose();
+
+    // 2. Podium screen: focus retention -> hidden-section fallback -> non-stealing
+    const podRoom = createRoomState("FOC02", { hostPlays: true, roundsCount: 3 });
+    podRoom.phase = "podium";
+    podRoom.players["host_FOC02"] = makePlayer({
+      id: "host_FOC02",
+      nickname: "תמר",
+      isHost: true,
+      score: 120,
+    });
+    podRoom.players["p_g1"] = makePlayer({ id: "p_g1", nickname: "עומר", score: 90 });
+    podRoom.players["p_g2"] = makePlayer({ id: "p_g2", nickname: "נועה", score: 70 });
+
+    const podiumView = createPodiumScreen(
+      podRoom,
+      "host",
+      "host_FOC02",
+      "https://namesis.app/?room=FOC02",
+      {
+        onPlayAgain: vi.fn(),
+        onReturnHome: vi.fn(),
+        onNotify: vi.fn(),
+        onPlayCue: vi.fn(),
+        onKickPlayer: vi.fn(),
+      },
+    );
+    root.replaceChildren(podiumView.element);
+
+    const standingsCard = root.querySelector<HTMLElement>("#podium-standings-card")!;
+    expect(standingsCard.hidden).toBe(false);
+
+    const podKick1 = root.querySelector<HTMLButtonElement>('button[data-kick-player-id="p_g1"]')!;
+    podKick1.focus();
+    expect(document.activeElement).toBe(podKick1);
+
+    // Removing focused guest moves focus to surviving guest kick button
+    delete podRoom.players["p_g1"];
+    podiumView.patch(podRoom);
+    const podKick2 = root.querySelector<HTMLButtonElement>('button[data-kick-player-id="p_g2"]')!;
+    expect(document.activeElement).toBe(podKick2);
+
+    // Removing the last guest hides #podium-standings-card and moves focus to #btn-play-again
+    delete podRoom.players["p_g2"];
+    podiumView.patch(podRoom);
+    expect(standingsCard.hidden).toBe(true);
+    const playAgainBtn = root.querySelector<HTMLButtonElement>("#btn-play-again")!;
+    expect(document.activeElement).toBe(playAgainBtn);
+
+    // Non-stealing: focus outside standings card stays untouched during live patch
+    podRoom.players["p_g3"] = makePlayer({ id: "p_g3", nickname: "דניאל", score: 60 });
+    podiumView.patch(podRoom);
+    const shareBtn = root.querySelector<HTMLButtonElement>("#btn-share-summary")!;
+    shareBtn.focus();
+    expect(document.activeElement).toBe(shareBtn);
+    delete podRoom.players["p_g3"];
+    podiumView.patch(podRoom);
+    expect(document.activeElement).toBe(shareBtn);
+    podiumView.dispose?.();
+  });
+
+  it("navigates createAvatarPicker emoji and color grids by active column count across compact, mobile, and desktop viewports", () => {
+    const origMatchMedia = window.matchMedia;
+    const mockViewport = (isDesktop: boolean) => {
+      Object.defineProperty(window, "matchMedia", {
+        configurable: true,
+        writable: true,
+        value: vi.fn((query: string) => ({
+          matches: query === "(min-width: 640px)" ? isDesktop : false,
+          media: query,
+          onchange: null,
+          addListener: vi.fn(),
+          removeListener: vi.fn(),
+          addEventListener: vi.fn(),
+          removeEventListener: vi.fn(),
+          dispatchEvent: vi.fn(),
+        })),
+      });
+    };
+
+    const dispatchKey = (target: HTMLElement, key: string) => {
+      target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+    };
+
+    try {
+      // 1. Compact mode always uses 4 columns even on desktop viewports (>= 640px)
+      mockViewport(true);
+      const compactChanges: Array<{ emoji: string; color: string }> = [];
+      const compactPicker = createAvatarPicker({
+        value: { emoji: AVATAR_EMOJIS[0]!, color: AVATAR_COLORS[0]! },
+        compact: true,
+        onChange: (next) => compactChanges.push(next),
+      });
+      root.replaceChildren(compactPicker.element);
+
+      const compactEmoji0 = root.querySelector<HTMLButtonElement>(
+        `[data-avatar-emoji-option="${AVATAR_EMOJIS[0]}"]`,
+      )!;
+      compactEmoji0.focus();
+      dispatchKey(compactEmoji0, "ArrowDown");
+      expect(document.activeElement).toBe(
+        root.querySelector(`[data-avatar-emoji-option="${AVATAR_EMOJIS[4]}"]`),
+      );
+      dispatchKey(document.activeElement as HTMLElement, "ArrowUp");
+      expect(document.activeElement).toBe(compactEmoji0);
+
+      const compactColor0 = root.querySelector<HTMLButtonElement>(
+        `[data-avatar-color-option="${AVATAR_COLORS[0]}"]`,
+      )!;
+      compactColor0.focus();
+      dispatchKey(compactColor0, "ArrowDown");
+      expect(document.activeElement).toBe(
+        root.querySelector(`[data-avatar-color-option="${AVATAR_COLORS[4]}"]`),
+      );
+      dispatchKey(document.activeElement as HTMLElement, "ArrowUp");
+      expect(document.activeElement).toBe(compactColor0);
+
+      // 2. Non-compact mobile viewport (< 640px): 4-column steps for both emojis and colors
+      mockViewport(false);
+      const responsivePicker = createAvatarPicker({
+        value: { emoji: AVATAR_EMOJIS[0]!, color: AVATAR_COLORS[0]! },
+        onChange: vi.fn(),
+      });
+      root.replaceChildren(responsivePicker.element);
+
+      const emoji0 = root.querySelector<HTMLButtonElement>(
+        `[data-avatar-emoji-option="${AVATAR_EMOJIS[0]}"]`,
+      )!;
+      emoji0.focus();
+      dispatchKey(emoji0, "ArrowDown");
+      expect(document.activeElement).toBe(
+        root.querySelector(`[data-avatar-emoji-option="${AVATAR_EMOJIS[4]}"]`),
+      );
+      dispatchKey(emoji0, "ArrowUp");
+      expect(document.activeElement).toBe(
+        root.querySelector(`[data-avatar-emoji-option="${AVATAR_EMOJIS[12]}"]`),
+      );
+
+      const color0 = root.querySelector<HTMLButtonElement>(
+        `[data-avatar-color-option="${AVATAR_COLORS[0]}"]`,
+      )!;
+      color0.focus();
+      dispatchKey(color0, "ArrowDown");
+      expect(document.activeElement).toBe(
+        root.querySelector(`[data-avatar-color-option="${AVATAR_COLORS[4]}"]`),
+      );
+      dispatchKey(document.activeElement as HTMLElement, "ArrowDown");
+      expect(document.activeElement).toBe(color0);
+
+      // 3. Non-compact desktop viewport (>= 640px): 8-column emoji steps, 1-step single-row colors
+      mockViewport(true);
+      emoji0.focus();
+      dispatchKey(emoji0, "ArrowDown");
+      expect(document.activeElement).toBe(
+        root.querySelector(`[data-avatar-emoji-option="${AVATAR_EMOJIS[8]}"]`),
+      );
+      dispatchKey(document.activeElement as HTMLElement, "ArrowDown");
+      expect(document.activeElement).toBe(emoji0);
+      dispatchKey(emoji0, "ArrowUp");
+      expect(document.activeElement).toBe(
+        root.querySelector(`[data-avatar-emoji-option="${AVATAR_EMOJIS[8]}"]`),
+      );
+
+      color0.focus();
+      dispatchKey(color0, "ArrowDown");
+      expect(document.activeElement).toBe(
+        root.querySelector(`[data-avatar-color-option="${AVATAR_COLORS[1]}"]`),
+      );
+      dispatchKey(color0, "ArrowUp");
+      expect(document.activeElement).toBe(
+        root.querySelector(`[data-avatar-color-option="${AVATAR_COLORS[7]}"]`),
+      );
+
+      // 4. Computed gridTemplateColumns takes precedence over matchMedia
+      mockViewport(false);
+      const emojiGrid = root.querySelector<HTMLElement>('[data-avatar-emoji-grid="true"]')!;
+      emojiGrid.style.gridTemplateColumns = "44px 44px 44px 44px 44px 44px 44px 44px";
+      emoji0.focus();
+      dispatchKey(emoji0, "ArrowDown");
+      expect(document.activeElement).toBe(
+        root.querySelector(`[data-avatar-emoji-option="${AVATAR_EMOJIS[8]}"]`),
+      );
+      emojiGrid.style.gridTemplateColumns = "";
+
+      // 5. Missing matchMedia falls back safely to 4 columns without throwing
+      Object.defineProperty(window, "matchMedia", {
+        configurable: true,
+        writable: true,
+        value: undefined,
+      });
+      emoji0.focus();
+      dispatchKey(emoji0, "ArrowDown");
+      expect(document.activeElement).toBe(
+        root.querySelector(`[data-avatar-emoji-option="${AVATAR_EMOJIS[4]}"]`),
+      );
+      expect(compactChanges.length).toBeGreaterThan(0);
+    } finally {
+      Object.defineProperty(window, "matchMedia", {
+        configurable: true,
+        writable: true,
+        value: origMatchMedia,
+      });
+    }
   });
 
   it("blocks a kicked player from immediately rejoining with a fresh player ID until TTL expires or host unlocks", () => {
