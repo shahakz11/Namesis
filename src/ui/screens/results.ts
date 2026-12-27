@@ -32,6 +32,7 @@ import {
   type AppRole,
   type AudioCue,
   getOwnRecordValue,
+  type Player,
   type ReactionEmoji,
   type RoomState,
   type RoundResult,
@@ -61,6 +62,10 @@ export interface ResultsCallbacks {
   onPlayCue: (cue: AudioCue, stepIndex?: number) => void;
   onKickPlayer?: (playerId: string) => void;
   onSendReaction?: (emoji: ReactionEmoji) => void;
+}
+
+export interface ResultsOptions {
+  soloMode?: boolean;
 }
 
 export interface ResultsView {
@@ -129,8 +134,11 @@ export function createResultsScreen(
   localPlayerId: string | null,
   previousRanks: ReadonlyMap<string, number>,
   callbacks: ResultsCallbacks,
+  options: ResultsOptions = {},
 ): ResultsView {
   const isHost = role === "host";
+  const isSoloMode = Boolean(options.soloMode);
+  const canHostKick = isHost && !isSoloMode && Boolean(callbacks.onKickPlayer);
   const isFinalRound = room.round >= room.settings.roundsCount;
   const constraint = getConstraintById(room.constraint);
   const results = room.roundResults[room.round] ?? [];
@@ -591,7 +599,7 @@ export function createResultsScreen(
   let latestRoom = room;
 
   const kickConfirmController = createKickConfirmationController({
-    enabled: isHost && Boolean(callbacks.onKickPlayer),
+    enabled: canHostKick,
     container: leaderboardList,
     getArmedRow: (playerId) =>
       leaderboardList.querySelector(`[data-leaderboard-player-id="${playerId}"]`),
@@ -599,6 +607,17 @@ export function createResultsScreen(
       renderLeaderboard(latestRoom, change.focusConfirmForId, change.focusKickForId);
     },
   });
+
+  let lastLeaderboardSignature: string | null = null;
+
+  const getLeaderboardSignature = (players: Player[], armedPlayerId: string | null): string =>
+    `${armedPlayerId ?? ""}\n${[...players]
+      .sort((a, b) => a.id.localeCompare(b.id))
+      .map(
+        (p) =>
+          `${p.id}|${p.nickname}|${p.score}|${p.bestRarityCount ?? ""}|${p.firstPlaceCount}|${p.isHost ? 1 : 0}|${p.isBot ? 1 : 0}|${p.connected ? 1 : 0}|${p.avatarEmoji ?? ""}|${p.avatarColor ?? ""}|${p.botEmoji ?? ""}`,
+      )
+      .join("\n")}`;
 
   const renderLeaderboard = (
     targetRoom: RoomState,
@@ -608,16 +627,20 @@ export function createResultsScreen(
     latestRoom = targetRoom;
     const players = Object.values(targetRoom.players);
     kickConfirmController.reconcile(players);
+    const nextSignature = getLeaderboardSignature(
+      players,
+      kickConfirmController.getArmedPlayerId(),
+    );
+    if (nextSignature === lastLeaderboardSignature && !focusConfirmForId && !focusKickForId) return;
+    lastLeaderboardSignature = nextSignature;
+
     const standings = rankLeaderboard(players, previousRanks);
     const fragment = document.createDocumentFragment();
 
     for (const entry of standings) {
       const isMe = entry.player.id === localPlayerId;
       const isArmed =
-        isHost &&
-        !entry.player.isHost &&
-        Boolean(callbacks.onKickPlayer) &&
-        kickConfirmController.isArmed(entry.player.id);
+        canHostKick && !entry.player.isHost && kickConfirmController.isArmed(entry.player.id);
       const absRankDelta = Math.abs(entry.rankDelta);
       const deltaNode =
         entry.rankDelta > 0
@@ -663,7 +686,7 @@ export function createResultsScreen(
               );
 
       const kickControls =
-        isHost && !entry.player.isHost && callbacks.onKickPlayer
+        canHostKick && !entry.player.isHost
           ? createKickPlayerControls({
               player: entry.player,
               controller: kickConfirmController,

@@ -43,6 +43,7 @@ import {
   type ConstraintId,
   getOwnRecordValue,
   type NameHighlightRecord,
+  type Player,
   type PodiumEntry,
   type ReactionEmoji,
   type RoomState,
@@ -1053,6 +1054,17 @@ export function createPodiumScreen(
     },
   });
 
+  let lastStandingsSignature: string | null = null;
+
+  const getStandingsSignature = (players: Player[], armedPlayerId: string | null): string =>
+    `${armedPlayerId ?? ""}\n${[...players]
+      .sort((a, b) => a.id.localeCompare(b.id))
+      .map(
+        (p) =>
+          `${p.id}|${p.nickname}|${p.score}|${p.bestRarityCount ?? ""}|${p.firstPlaceCount}|${p.isHost ? 1 : 0}|${p.isBot ? 1 : 0}|${p.connected ? 1 : 0}|${p.avatarEmoji ?? ""}|${p.avatarColor ?? ""}|${p.botEmoji ?? ""}`,
+      )
+      .join("\n")}`;
+
   const renderStandings = (
     targetRoom: RoomState,
     focusConfirmForId?: string,
@@ -1061,6 +1073,10 @@ export function createPodiumScreen(
     latestRoom = targetRoom;
     const players = Object.values(targetRoom.players);
     kickConfirmController.reconcile(players);
+    const nextSignature = getStandingsSignature(players, kickConfirmController.getArmedPlayerId());
+    if (nextSignature === lastStandingsSignature && !focusConfirmForId && !focusKickForId) return;
+    lastStandingsSignature = nextSignature;
+
     const standings = rankLeaderboard(players);
     const canHostKick = isHost && !soloMode && Boolean(callbacks.onKickPlayer);
     const hasKickable = canHostKick && standings.some((entry) => !entry.player.isHost);
