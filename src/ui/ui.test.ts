@@ -1,5 +1,5 @@
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { readdirSync, readFileSync } from "node:fs";
+import { relative, resolve } from "node:path";
 import QRCode from "qrcode";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createSoundController } from "@/audio";
@@ -9737,9 +9737,17 @@ describe("Host Moderation: Room Lock, Universal Kick, Rejoin Blocklist & Rematch
     const lobbyLockBtn = root.querySelector<HTMLButtonElement>("#btn-lobby-room-lock")!;
     expect(lobbyLockBtn).not.toBeNull();
     expect(lobbyLockBtn.getAttribute("aria-checked")).toBe("false");
+    expect(lobbyLockBtn.classList.contains("border-slate-400/80")).toBe(true);
+    expect(lobbyLockBtn.classList.contains("border-slate-700/80")).toBe(false);
+    const unlockedLobbyTrack = lobbyLockBtn.querySelector<HTMLElement>("[data-switch-track]")!;
+    expect(unlockedLobbyTrack.classList.contains("namesis-switch-track")).toBe(true);
+    expect(unlockedLobbyTrack.dataset["checked"]).toBe("false");
     lobbyLockBtn.click();
 
     expect(lobbyLockBtn.getAttribute("aria-checked")).toBe("true");
+    const lockedLobbyTrack = lobbyLockBtn.querySelector<HTMLElement>("[data-switch-track]")!;
+    expect(lockedLobbyTrack.classList.contains("namesis-switch-track")).toBe(true);
+    expect(lockedLobbyTrack.dataset["checked"]).toBe("true");
     expect(
       root.querySelector<HTMLButtonElement>("#btn-header-room-lock")?.getAttribute("aria-pressed"),
     ).toBe("true");
@@ -9762,10 +9770,22 @@ describe("Host Moderation: Room Lock, Universal Kick, Rejoin Blocklist & Rematch
     const modalLockBtn = root.querySelector<HTMLButtonElement>("#btn-modal-room-lock")!;
     expect(modalLockBtn).not.toBeNull();
     expect(modalLockBtn.getAttribute("aria-checked")).toBe("true");
+    const lockedModalTrack = modalLockBtn.querySelector<HTMLElement>("[data-switch-track]")!;
+    expect(lockedModalTrack.classList.contains("namesis-switch-track")).toBe(true);
+    expect(lockedModalTrack.dataset["checked"]).toBe("true");
     modalLockBtn.click();
 
     expect(modalLockBtn.getAttribute("aria-checked")).toBe("false");
+    expect(modalLockBtn.classList.contains("border-slate-400/80")).toBe(true);
+    expect(modalLockBtn.classList.contains("border-slate-700/80")).toBe(false);
+    const unlockedModalTrack = modalLockBtn.querySelector<HTMLElement>("[data-switch-track]")!;
+    expect(unlockedModalTrack.classList.contains("namesis-switch-track")).toBe(true);
+    expect(unlockedModalTrack.dataset["checked"]).toBe("false");
     expect(lobbyLockBtn.getAttribute("aria-checked")).toBe("false");
+    expect(lobbyLockBtn.classList.contains("border-slate-400/80")).toBe(true);
+    const relockedLobbyTrack = lobbyLockBtn.querySelector<HTMLElement>("[data-switch-track]")!;
+    expect(relockedLobbyTrack.classList.contains("namesis-switch-track")).toBe(true);
+    expect(relockedLobbyTrack.dataset["checked"]).toBe("false");
 
     // Now new joiner is accepted
     const acceptedNew = hostCallbacks.onClientJoin("p_bob", "בוב", false);
@@ -13425,25 +13445,29 @@ describe("Semantic High-Contrast Button & Placeholder Tokens (WCAG 2.2 SC 1.4.3)
     expect(bootCss).not.toContain("#ec4899");
   });
 
-  it("forbids low-contrast placeholder, resting, and hover utility regressions in UI source files", () => {
-    const uiFiles = [
-      "src/ui/app.ts",
-      "src/ui/modals.ts",
-      "src/ui/components/avatarBadge.ts",
-      "src/ui/components/avatarPicker.ts",
-      "src/ui/components/hostStatusBanner.ts",
-      "src/ui/components/invitePanel.ts",
-      "src/ui/components/nameInsightsCard.ts",
-      "src/ui/components/radioPillGroup.ts",
-      "src/ui/components/recoveryBanner.ts",
-      "src/ui/components/soloCareerStrip.ts",
-      "src/ui/screens/countdown.ts",
-      "src/ui/screens/home.ts",
-      "src/ui/screens/input.ts",
-      "src/ui/screens/lobby.ts",
-      "src/ui/screens/podium.ts",
-      "src/ui/screens/results.ts",
-    ];
+  it("forbids low-contrast placeholder, resting, hover, and switch-track regressions across all src/ui source files", () => {
+    const collectUiSourceFiles = (dir: string): string[] => {
+      const files: string[] = [];
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const fullPath = resolve(dir, entry.name);
+        if (entry.isDirectory()) {
+          files.push(...collectUiSourceFiles(fullPath));
+        } else if (
+          entry.isFile() &&
+          entry.name.endsWith(".ts") &&
+          !entry.name.endsWith(".test.ts")
+        ) {
+          files.push(relative(process.cwd(), fullPath).replace(/\\/g, "/"));
+        }
+      }
+      return files.sort();
+    };
+
+    const uiFiles = collectUiSourceFiles(resolve(process.cwd(), "src/ui"));
+    expect(uiFiles).toContain("src/ui/components/hostStatusBanner.ts");
+    expect(uiFiles).toContain("src/ui/components/invitePanel.ts");
+    expect(uiFiles).toContain("src/ui/screens/lobby.ts");
+
     const forbiddenTokenPatterns = [
       {
         token: "placeholder:text-slate-500",
@@ -13459,6 +13483,22 @@ describe("Semantic High-Contrast Button & Placeholder Tokens (WCAG 2.2 SC 1.4.3)
       const source = readFileSync(resolve(process.cwd(), relPath), "utf8");
       for (const { token, regex } of forbiddenTokenPatterns) {
         expect(source, `${relPath} should not contain ${token}`).not.toMatch(regex);
+      }
+
+      const switchRoleCount = (source.match(/role:\s*"switch"/g) ?? []).length;
+      const switchTrackCount = (source.match(/switchTrack:\s*"true"/g) ?? []).length;
+      if (switchRoleCount > 0 || switchTrackCount > 0) {
+        expect(source, `${relPath} switches must use .namesis-switch-track`).toContain(
+          "namesis-switch-track",
+        );
+        const compliantSwitchTracks =
+          source.match(
+            /namesis-switch-track[\s\S]{0,220}?switchTrack:\s*"true"[\s\S]{0,80}?checked:/g,
+          )?.length ?? 0;
+        expect(
+          compliantSwitchTracks,
+          `${relPath} must pair every switchTrack with .namesis-switch-track and data-checked`,
+        ).toBe(switchTrackCount);
       }
     }
   });
