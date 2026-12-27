@@ -50,6 +50,7 @@ import {
   icon,
   isReducedMotion,
   isShareAbortError,
+  mutateContainerPreservingFocus,
   triggerConfetti,
 } from "../dom";
 
@@ -842,7 +843,6 @@ export function createPodiumScreen(
     const hasKickable = canHostKick && standings.some((entry) => !entry.player.isHost);
     const rows = hasKickable ? standings : standings.length > 3 ? standings.slice(3) : [];
 
-    extraStandings.hidden = rows.length === 0;
     const fragment = document.createDocumentFragment();
     for (const entry of rows) {
       const showExtraNewBest =
@@ -896,10 +896,18 @@ export function createPodiumScreen(
         ),
       );
     }
-    extraStandingsList.replaceChildren(fragment);
+    mutateContainerPreservingFocus(
+      extraStandings,
+      () => {
+        extraStandings.hidden = rows.length === 0;
+        extraStandingsList.replaceChildren(fragment);
+      },
+      {
+        itemSelector: "button[data-kick-player-id]",
+        fallbacks: [playAgainOrWaiting, shareBtn, homeBtn],
+      },
+    );
   };
-
-  renderStandings(room);
 
   const roundRecapAccordion = buildRoundRecapAccordion(room, localPlayerId);
 
@@ -987,6 +995,8 @@ export function createPodiumScreen(
     icon(House, isHost ? "w-5 h-5" : "w-4 h-4"),
     el("span", { text: isHost ? "חזרה למסך הבית" : "יציאה למסך הבית" }),
   );
+
+  renderStandings(room);
 
   const actionsCard = isHost
     ? el(
