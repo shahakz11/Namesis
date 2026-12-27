@@ -613,7 +613,6 @@ export function createPodiumScreen(
     const isPanelOpen = !podiumInsightsSlot.hidden;
     for (const { name, button } of highlightInspectButtons) {
       const active = isPanelOpen && activeHighlightName === name;
-      button.setAttribute("aria-pressed", String(active));
       button.setAttribute("aria-expanded", String(active));
       button.className = active
         ? "mt-2 min-h-[44px] px-3 rounded-full bg-amber-400/20 border border-amber-400 text-amber-200 font-bold text-xs shadow-[0_0_12px_rgba(251,191,36,0.25)] inline-flex items-center gap-1.5 transition active:scale-[0.98]"
@@ -667,7 +666,6 @@ export function createPodiumScreen(
         className: "",
         attrs: {
           type: "button",
-          "aria-pressed": "false",
           "aria-expanded": "false",
           "aria-controls": "podium-insights-slot",
           "aria-label": `הצגת נתוני למ״ס עבור ${name}`,
