@@ -46,7 +46,13 @@ import relayHandler, { resetMemoryStoreForTests } from "../../netlify/functions/
 import type { NameInsights } from "../data/nameInsights";
 import { getActiveAnnouncerElement, mountAnnouncerScope } from "./announcer";
 import { createAvatarPicker } from "./components/avatarPicker";
+import { createKickPlayerButton } from "./components/kickPlayerButton";
 import { createRecoveryActionButton, createRecoveryBanner } from "./components/recoveryBanner";
+import {
+  getNonValidStatusBadge,
+  getRarityTierBadge,
+  RARITY_TIER_META,
+} from "./components/roundBadges";
 import { copyToClipboard, formatHebrewCount, triggerConfetti } from "./dom";
 import {
   buildNameInsightsBody,
@@ -15101,5 +15107,115 @@ describe("Status overlay landmarks and heading hierarchy (WCAG 2.2 SC 1.3.1)", (
     } finally {
       disposeFallback();
     }
+  });
+});
+
+describe("Shared kickPlayerButton & roundBadges helpers", () => {
+  it("createKickPlayerButton builds a 44px X button with base classes, dataset, aria-label, and click handler", () => {
+    const onClick = vi.fn();
+    const btn = createKickPlayerButton({
+      nickname: "נועה",
+      dataset: { kickBtn: "true" },
+      onClick,
+    });
+
+    expect(btn.tagName).toBe("BUTTON");
+    expect(btn.getAttribute("type")).toBe("button");
+    expect(btn.getAttribute("aria-label")).toBe("הסרת שחקן נועה");
+    expect(btn.hasAttribute("title")).toBe(false);
+    expect(btn.dataset.kickBtn).toBe("true");
+    expect(btn.className).toContain("min-h-[44px]");
+    expect(btn.className).toContain("min-w-[44px]");
+    expect(btn.className).not.toContain("-my-1.5");
+    expect(btn.querySelector("svg")).not.toBeNull();
+
+    btn.click();
+    expect(onClick).toHaveBeenCalledTimes(1);
+  });
+
+  it("createKickPlayerButton applies optional extraClassName, title, and kickPlayerId dataset", () => {
+    const onClick = vi.fn();
+    const btn = createKickPlayerButton({
+      nickname: "דניאל",
+      dataset: { kickPlayerId: "p_42" },
+      extraClassName: "-my-1.5 -me-1.5",
+      title: "הסרת שחקן מהחדר",
+      onClick,
+    });
+
+    expect(btn.getAttribute("aria-label")).toBe("הסרת שחקן דניאל");
+    expect(btn.getAttribute("title")).toBe("הסרת שחקן מהחדר");
+    expect(btn.dataset.kickPlayerId).toBe("p_42");
+    expect(btn.className).toContain("min-h-[44px]");
+    expect(btn.className).toContain("-my-1.5");
+    expect(btn.className).toContain("-me-1.5");
+
+    btn.click();
+    expect(onClick).toHaveBeenCalledTimes(1);
+  });
+
+  it("RARITY_TIER_META and getRarityTierBadge expose all 5 tiers and support legendary border override", () => {
+    expect(Object.keys(RARITY_TIER_META)).toEqual([
+      "legendary",
+      "very_rare",
+      "rare",
+      "familiar",
+      "mainstream",
+    ]);
+    expect(RARITY_TIER_META.legendary.label).toBe("אגדי 💎");
+    expect(RARITY_TIER_META.legendary.badgeClass).toContain("border-violet-400/55");
+    expect(RARITY_TIER_META.legendary.barClass).toContain("from-amber-300");
+
+    const defaultLegendary = getRarityTierBadge("legendary");
+    expect(defaultLegendary).toEqual({
+      text: "אגדי 💎",
+      className: "border-violet-400/55 bg-violet-500/20 text-violet-200",
+    });
+
+    const podiumLegendary = getRarityTierBadge("legendary", {
+      legendaryBorderClass: "border-violet-400/50",
+    });
+    expect(podiumLegendary).toEqual({
+      text: "אגדי 💎",
+      className: "border-violet-400/50 bg-violet-500/20 text-violet-200",
+    });
+
+    const nonLegendary = getRarityTierBadge("rare", {
+      legendaryBorderClass: "border-violet-400/50",
+    });
+    expect(nonLegendary).toEqual({
+      text: "נדיר 🌟",
+      className: RARITY_TIER_META.rare.badgeClass,
+    });
+  });
+
+  it("getNonValidStatusBadge returns exact labels/classes and supports duplicate customization", () => {
+    expect(getNonValidStatusBadge("invalid_constraint")).toEqual({
+      text: "לא עמד באילוץ",
+      className: "border-amber-400/40 bg-amber-500/15 text-amber-200",
+    });
+    expect(getNonValidStatusBadge("not_found")).toEqual({
+      text: "לא נמצא במאגר",
+      className: "border-rose-400/40 bg-rose-500/15 text-rose-200",
+    });
+    expect(getNonValidStatusBadge("no_submission")).toEqual({
+      text: "לא הוגש שם",
+      className: "border-slate-600/60 bg-slate-800/80 text-slate-300",
+    });
+    expect(getNonValidStatusBadge("duplicate")).toEqual({
+      text: "💥 כפילות",
+      className: "border-pink-400/45 bg-pink-500/15 text-pink-200",
+    });
+    expect(
+      getNonValidStatusBadge("duplicate", {
+        duplicate: {
+          text: "כפילות 💥",
+          className: "border-rose-400/45 bg-rose-500/20 text-rose-200",
+        },
+      }),
+    ).toEqual({
+      text: "כפילות 💥",
+      className: "border-rose-400/45 bg-rose-500/20 text-rose-200",
+    });
   });
 });
