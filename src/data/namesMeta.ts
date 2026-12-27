@@ -1,8 +1,12 @@
 /**
- * Lightweight CBS (למ"ס) metadata, verified unisex reference set, and lazy loader
- * for `namesDbData.json` so Home screen and live constraint checks never pull the
- * 19,734-entry dataset into the initial bundle.
+ * Lightweight CBS (למ"ס) metadata, verified unisex reference set, and country-keyed
+ * lazy dataset loader so Home screen and Israel sessions never pull bundled name
+ * datasets (or U.S. SSA assets) into the initial bundle.
  */
+
+import { type CountryCode, DEFAULT_COUNTRY_CODE } from "@/types";
+
+export { type CountryCode, DEFAULT_COUNTRY_CODE };
 
 export const UNISEX_NAMES: ReadonlySet<string> = new Set<string>([
   "דניאל",
@@ -350,43 +354,92 @@ export const NAMES_DB_META = Object.freeze({
   minCount: 5,
   maxCount: 130529,
 });
-let cachedNamesDb: Readonly<Record<string, number>> | null = null;
-let pendingNamesDb: Promise<Readonly<Record<string, number>>> | null = null;
+const loadedNamesDbByCountry = new Map<CountryCode, Readonly<Record<string, number>>>();
+const pendingNamesDbByCountry = new Map<CountryCode, Promise<Readonly<Record<string, number>>>>();
 
-/**
- * Registers an already-loaded bundled CBS names dataset (e.g. from `namesDb.ts`).
- */
-export function registerLoadedNamesDb(data: Readonly<Record<string, number>>): void {
-  cachedNamesDb = data;
-}
-
-/**
- * Returns the cached bundled CBS names dataset if it has already been loaded.
- */
-export function getLoadedNamesDb(): Readonly<Record<string, number>> | null {
-  return cachedNamesDb;
-}
-
-/**
- * Lazily loads `namesDbData.json` via dynamic `import()` so the 281 kB dataset
- * stays in a separate async chunk outside the initial entry bundle.
- */
-export async function loadNamesDb(): Promise<Readonly<Record<string, number>>> {
-  if (cachedNamesDb) {
-    return cachedNamesDb;
+async function fetchCountryNamesDb(
+  country: CountryCode,
+): Promise<Readonly<Record<string, number>>> {
+  if (country === "US") {
+    const mod = await import("./usa/loadUsaNamesDb");
+    return mod.loadUsaNamesDbData();
   }
-  if (!pendingNamesDb) {
-    pendingNamesDb = import("./namesDbData.json")
-      .then((mod) => {
-        const raw = (mod.default ?? mod) as Record<string, number>;
-        const frozen = Object.freeze(raw);
-        cachedNamesDb = frozen;
+  const mod = await import("./namesDbData.json");
+  const raw = (mod.default ?? mod) as Record<string, number>;
+  return Object.freeze(raw);
+}
+
+/**
+ * Registers an already-loaded bundled names dataset for a country
+ * (defaults to `"IL"` for backward compatibility, e.g. from `namesDb.ts`).
+ */
+export function registerLoadedNamesDb(data: Readonly<Record<string, number>>): void;
+export function registerLoadedNamesDb(
+  country: CountryCode,
+  data: Readonly<Record<string, number>>,
+): void;
+export function registerLoadedNamesDb(
+  countryOrData: CountryCode | Readonly<Record<string, number>>,
+  maybeData?: Readonly<Record<string, number>>,
+): void {
+  if (typeof countryOrData === "string") {
+    if (!maybeData) {
+      throw new Error(`Missing dataset for country "${countryOrData}"`);
+    }
+    loadedNamesDbByCountry.set(countryOrData, maybeData);
+    return;
+  }
+  loadedNamesDbByCountry.set(DEFAULT_COUNTRY_CODE, countryOrData);
+}
+
+/**
+ * Returns the cached bundled names dataset for `country` (defaults to `"IL"`)
+ * if it has already been loaded.
+ */
+export function getLoadedNamesDb(
+  country: CountryCode = DEFAULT_COUNTRY_CODE,
+): Readonly<Record<string, number>> | null {
+  return loadedNamesDbByCountry.get(country) ?? null;
+}
+
+/**
+ * Lazily loads the bundled names dataset for `country` (defaults to `"IL"`) via
+ * dynamic `import()` so each country's dataset stays in its own isolated async chunk.
+ */
+export async function loadNamesDb(
+  country: CountryCode = DEFAULT_COUNTRY_CODE,
+): Promise<Readonly<Record<string, number>>> {
+  const cached = loadedNamesDbByCountry.get(country);
+  if (cached) {
+    return cached;
+  }
+  let pending = pendingNamesDbByCountry.get(country);
+  if (!pending) {
+    pending = fetchCountryNamesDb(country)
+      .then((frozen) => {
+        loadedNamesDbByCountry.set(country, frozen);
         return frozen;
       })
       .catch((err) => {
-        pendingNamesDb = null;
+        if (pendingNamesDbByCountry.get(country) === pending) {
+          pendingNamesDbByCountry.delete(country);
+        }
         throw err;
       });
+    pendingNamesDbByCountry.set(country, pending);
   }
-  return pendingNamesDb;
+  return pending;
+}
+
+/**
+ * Test-only helper to clear cached country datasets and in-flight promises.
+ */
+export function __resetLoadedNamesDbForTests(country?: CountryCode): void {
+  if (country !== undefined) {
+    loadedNamesDbByCountry.delete(country);
+    pendingNamesDbByCountry.delete(country);
+    return;
+  }
+  loadedNamesDbByCountry.clear();
+  pendingNamesDbByCountry.clear();
 }

@@ -66,6 +66,8 @@ import {
   type AppScreen,
   type AudioCue,
   type ConstraintId,
+  type CountryCode,
+  DEFAULT_COUNTRY_CODE,
   DEFAULT_PLAYER_AVATAR,
   type GameSettings,
   getFallbackAvatar,
@@ -287,36 +289,43 @@ function findPlayerRarestValidName(
 export function mountNamesisApp(root: HTMLElement): () => void {
   root.replaceChildren();
 
-  let db: NameDatabase | null = null;
-  let dbLoadPromise: Promise<NameDatabase> | null = null;
-  const getSyncDb = (): NameDatabase | null => {
-    if (db) {
-      return db;
+  const dbByCountry = new Map<CountryCode, NameDatabase>();
+  const dbLoadPromises = new Map<CountryCode, Promise<NameDatabase>>();
+  const getSyncDb = (country: CountryCode = DEFAULT_COUNTRY_CODE): NameDatabase | null => {
+    const existing = dbByCountry.get(country);
+    if (existing) {
+      return existing;
     }
-    const loadedRaw = getLoadedNamesDb();
+    const loadedRaw = getLoadedNamesDb(country);
     if (loadedRaw) {
-      db = createNameDatabase(loadedRaw, { preNormalized: true });
-      return db;
+      const created = createNameDatabase(loadedRaw, { preNormalized: true, country });
+      dbByCountry.set(country, created);
+      return created;
     }
     return null;
   };
-  const ensureHostDb = (): Promise<NameDatabase> => {
-    const syncDb = getSyncDb();
+  const ensureHostDb = (country: CountryCode = DEFAULT_COUNTRY_CODE): Promise<NameDatabase> => {
+    const syncDb = getSyncDb(country);
     if (syncDb) {
       return Promise.resolve(syncDb);
     }
-    if (!dbLoadPromise) {
-      dbLoadPromise = loadDefaultNameDatabase()
-        .then((loaded) => {
-          db = loaded;
-          return loaded;
-        })
-        .catch((err) => {
-          dbLoadPromise = null;
-          throw err;
-        });
+    const existingPromise = dbLoadPromises.get(country);
+    if (existingPromise) {
+      return existingPromise;
     }
-    return dbLoadPromise;
+    const pending = loadDefaultNameDatabase(country)
+      .then((loaded) => {
+        dbByCountry.set(country, loaded);
+        return loaded;
+      })
+      .catch((err) => {
+        if (dbLoadPromises.get(country) === pending) {
+          dbLoadPromises.delete(country);
+        }
+        throw err;
+      });
+    dbLoadPromises.set(country, pending);
+    return pending;
   };
 
   const sound = createSoundController();
@@ -3665,7 +3674,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
           resumeHostSession: resumeHostSessionInfo,
           soloCareerStats: loadSoloCareerStats(),
           dailyChallenge: homeDailyState,
-          dbCount: db ? db.getCount() : NAMES_DB_COUNT,
+          dbCount: dbByCountry.get(DEFAULT_COUNTRY_CODE)?.getCount() ?? NAMES_DB_COUNT,
         },
         {
           onSoloQuickPlay: () => createHostSession({ soloMode: true }),

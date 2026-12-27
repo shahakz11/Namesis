@@ -4,7 +4,12 @@
  */
 
 import { getLoadedNamesDb, loadNamesDb } from "@/data/namesMeta";
-import type { LookupSource, NameLookupResult } from "@/types";
+import {
+  type CountryCode,
+  DEFAULT_COUNTRY_CODE,
+  type LookupSource,
+  type NameLookupResult,
+} from "@/types";
 import {
   getFuzzyHebrewNameVariants,
   isValidHebrewName,
@@ -207,21 +212,34 @@ interface IndexedEntry {
 
 export interface CreateNameDatabaseOptions {
   /**
-   * Internal optimization when `baseDb` keys are pre-audited canonical Hebrew names
-   * with positive integer counts (e.g. bundled `namesDbData.json`).
+   * Internal optimization when `baseDb` keys are pre-audited canonical names
+   * with positive integer counts (e.g. bundled CBS or SSA datasets).
    */
   preNormalized?: boolean;
+  /**
+   * Country dataset backing this database (defaults to `"IL"`).
+   * `"US"` databases are offline-only and never invoke `data.gov.il`.
+   */
+  country?: CountryCode;
+  /**
+   * Default `skipNetwork` behavior for `lookupWithFallback()`.
+   * Defaults to `true` for `"US"` and `false` for `"IL"`.
+   */
+  skipNetwork?: boolean;
 }
 
 /**
- * Creates a NameDatabase backed by `baseDb` (defaults to the loaded bundled CBS dataset
- * when available, otherwise `{}`), supporting live `data.gov.il` fallback with session caching.
+ * Creates a NameDatabase backed by `baseDb` (defaults to the loaded bundled dataset
+ * for `options.country` when available, otherwise `{}`), supporting live `data.gov.il`
+ * fallback with session caching for Israel (`"IL"`) and strict offline lookup for USA (`"US"`).
  */
 export function createNameDatabase(
   baseDb?: Readonly<Record<string, number>>,
   options?: CreateNameDatabaseOptions,
 ): NameDatabase {
-  const loadedBundledDb = getLoadedNamesDb();
+  const country: CountryCode = options?.country ?? DEFAULT_COUNTRY_CODE;
+  const defaultSkipNetwork = options?.skipNetwork ?? country === "US";
+  const loadedBundledDb = getLoadedNamesDb(country);
   const effectiveBase = baseDb ?? loadedBundledDb ?? {};
   const isPreNormalizedBase =
     Boolean(options?.preNormalized) ||
@@ -331,7 +349,8 @@ export function createNameDatabase(
     if (localResult.found) return localResult;
 
     const norm = localResult.canonical;
-    if (options?.skipNetwork || !isValidHebrewName(norm)) {
+    const shouldSkipNetwork = country === "US" || (options?.skipNetwork ?? defaultSkipNetwork);
+    if (shouldSkipNetwork || !isValidHebrewName(norm)) {
       return localResult;
     }
 
@@ -456,37 +475,47 @@ export function createNameDatabase(
   };
 }
 
-type DefaultNamesDbLoader = () => Promise<Readonly<Record<string, number>>>;
+type DefaultNamesDbLoader = (country: CountryCode) => Promise<Readonly<Record<string, number>>>;
 
-let defaultDbPromise: Promise<NameDatabase> | null = null;
+const defaultDbPromises = new Map<CountryCode, Promise<NameDatabase>>();
 let customDefaultDbLoader: DefaultNamesDbLoader | null = null;
 
 /**
- * Lazily loads the bundled 19,734-name CBS dataset via dynamic `import()` and caches
- * the resulting `NameDatabase` instance across host sessions.
+ * Lazily loads the bundled names dataset for `country` (defaults to `"IL"`) via
+ * dynamic `import()` and caches the resulting `NameDatabase` instance per country.
  *
- * If loading fails (e.g., transient network chunk error), the cached promise is cleared
- * so a subsequent call can retry cleanly.
+ * If loading fails (e.g., transient network chunk error), only that country's cached
+ * promise is cleared so a subsequent call can retry cleanly.
  */
-export function loadDefaultNameDatabase(): Promise<NameDatabase> {
-  if (!defaultDbPromise) {
-    const loader = customDefaultDbLoader ?? loadNamesDb;
-    defaultDbPromise = loader()
-      .then((raw) => createNameDatabase(raw, { preNormalized: true }))
-      .catch((err) => {
-        defaultDbPromise = null;
-        throw err;
-      });
+export function loadDefaultNameDatabase(
+  country: CountryCode = DEFAULT_COUNTRY_CODE,
+): Promise<NameDatabase> {
+  const existing = defaultDbPromises.get(country);
+  if (existing) {
+    return existing;
   }
-  return defaultDbPromise;
+  const loader = customDefaultDbLoader ?? loadNamesDb;
+  const pending = loader(country)
+    .then((raw) => createNameDatabase(raw, { preNormalized: true, country }))
+    .catch((err) => {
+      if (defaultDbPromises.get(country) === pending) {
+        defaultDbPromises.delete(country);
+      }
+      throw err;
+    });
+  defaultDbPromises.set(country, pending);
+  return pending;
 }
 
 /**
- * Lazily loads the bundled CBS names dataset and creates a fresh NameDatabase instance.
+ * Lazily loads the bundled names dataset for `country` (defaults to `"IL"`)
+ * and creates a fresh NameDatabase instance.
  */
-export async function loadNameDatabase(): Promise<NameDatabase> {
-  const baseDb = await loadNamesDb();
-  return createNameDatabase(baseDb, { preNormalized: true });
+export async function loadNameDatabase(
+  country: CountryCode = DEFAULT_COUNTRY_CODE,
+): Promise<NameDatabase> {
+  const baseDb = await loadNamesDb(country);
+  return createNameDatabase(baseDb, { preNormalized: true, country });
 }
 
 /**
@@ -494,7 +523,7 @@ export async function loadNameDatabase(): Promise<NameDatabase> {
  * inject a custom loader to test retry recovery after failure.
  */
 export function __resetDefaultNameDatabaseForTests(loader?: DefaultNamesDbLoader | null): void {
-  defaultDbPromise = null;
+  defaultDbPromises.clear();
   if (loader !== undefined) {
     customDefaultDbLoader = loader;
   }

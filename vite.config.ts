@@ -167,6 +167,10 @@ export default defineConfig({
               test: /src[\\/]data[\\/](?:namesDbData|namesDb\.ts$)/,
             },
             {
+              name: "names-db-us",
+              test: /src[\\/]data[\\/]usa[\\/]/,
+            },
+            {
               name: "peerjs",
               test: /node_modules[\\/]peerjs[\\/]/,
             },

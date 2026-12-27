@@ -13,7 +13,8 @@
       "!**/package-lock.json",
       "!**/*.md",
       "!src/data/nameInsightsData.json",
-      "!src/data/namesDbData.json"
+      "!src/data/namesDbData.json",
+      "!src/data/usa/namesDbData.json"
     ]
   },
   "formatter": {

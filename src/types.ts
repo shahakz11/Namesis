@@ -14,6 +14,10 @@
 export type RoundPhase =
   "lobby" | "countdown" | "input" | "finalizing" | "reveal" | "results" | "podium";
 
+export type CountryCode = "IL" | "US";
+
+export const DEFAULT_COUNTRY_CODE: CountryCode = "IL";
+
 export type AppScreen = "home" | "room";
 
 export type AppRole = "host" | "player" | "spectator";
