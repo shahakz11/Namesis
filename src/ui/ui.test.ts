@@ -18764,6 +18764,168 @@ describe("Phase-aware lobby header chrome (hide duplicate invite & lock controls
   });
 });
 
+describe("Card backdrop-filter removal & gameplay aurora pausing", () => {
+  it("removes backdrop-filter from card surfaces and blur(88px) from aurora while preserving floating chrome blur and reduced-motion rules", () => {
+    const mainCss = readFileSync(resolve(process.cwd(), "src/styles/main.css"), "utf8");
+
+    const glassCardRule = mainCss.match(/\.glass-card\s*\{[\s\S]*?\}/);
+    const glassCardHighlightRule = mainCss.match(/\.glass-card-highlight\s*\{[\s\S]*?\}/);
+    const glassCardDailyRule = mainCss.match(/\.glass-card-daily\s*\{[\s\S]*?\}/);
+    const glassPillRule = mainCss.match(/\.glass-pill\s*\{[\s\S]*?\}/);
+    const dialogBackdropRule = mainCss.match(/dialog::backdrop\s*\{[\s\S]*?\}/);
+    const toastPillRule = mainCss.match(/\.namesis-toast-pill\s*\{[\s\S]*?\}/);
+
+    expect(glassCardRule).not.toBeNull();
+    expect(glassCardHighlightRule).not.toBeNull();
+    expect(glassCardDailyRule).not.toBeNull();
+    expect(glassPillRule).not.toBeNull();
+    expect(dialogBackdropRule).not.toBeNull();
+    expect(toastPillRule).not.toBeNull();
+
+    // Repeating card classes must not use backdrop-filter
+    expect(glassCardRule![0]).not.toMatch(/backdrop-filter/);
+    expect(glassCardHighlightRule![0]).not.toMatch(/backdrop-filter/);
+    expect(glassCardDailyRule![0]).not.toMatch(/backdrop-filter/);
+
+    // Small floating chrome & overlay surfaces retain backdrop-filter
+    expect(glassPillRule![0]).toMatch(/backdrop-filter:\s*blur\(12px\)/);
+    expect(dialogBackdropRule![0]).toMatch(/backdrop-filter:\s*blur\(8px\)/);
+    expect(toastPillRule![0]).toMatch(/backdrop-filter:\s*blur\(16px\)/);
+
+    // Aurora pseudo-elements must not apply runtime filter: blur(88px)
+    const auroraSharedRule = mainCss.match(
+      /\.namesis-aurora::before,\s*\.namesis-aurora::after\s*\{[\s\S]*?\}/,
+    );
+    const auroraBeforeRule = mainCss.match(/\.namesis-aurora::before\s*\{[\s\S]*?\}/);
+    const auroraAfterRule = mainCss.match(/\.namesis-aurora::after\s*\{[\s\S]*?\}/);
+    expect(auroraSharedRule).not.toBeNull();
+    expect(auroraBeforeRule).not.toBeNull();
+    expect(auroraAfterRule).not.toBeNull();
+    expect(auroraSharedRule![0]).not.toMatch(/filter:\s*blur\(88px\)/);
+    expect(auroraBeforeRule![0]).not.toMatch(/filter:\s*blur\(88px\)/);
+    expect(auroraAfterRule![0]).not.toMatch(/filter:\s*blur\(88px\)/);
+
+    // Paused aurora state pauses animations and releases will-change
+    const auroraPausedRule = mainCss.match(
+      /\.namesis-aurora\[data-aurora-paused="true"\]::before,\s*\.namesis-aurora\[data-aurora-paused="true"\]::after\s*\{[\s\S]*?\}/,
+    );
+    expect(auroraPausedRule).not.toBeNull();
+    expect(auroraPausedRule![0]).toContain("animation-play-state: paused;");
+    expect(auroraPausedRule![0]).toContain("will-change: auto;");
+
+    // Reduced-motion safeguard remains intact for aurora pseudo-elements
+    const reducedMotionBlock = mainCss.match(
+      /@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{[\s\S]*$/,
+    );
+    expect(reducedMotionBlock).not.toBeNull();
+    expect(reducedMotionBlock![0]).toContain(".namesis-aurora::before,");
+    expect(reducedMotionBlock![0]).toContain(".namesis-aurora::after,");
+    expect(reducedMotionBlock![0]).toContain("animation: none !important;");
+  });
+
+  it("removes backdrop-blur-md from avatarPicker drawer and #scoring-error-banner while retaining it on floating overlays", () => {
+    const avatarSource = readFileSync(
+      resolve(process.cwd(), "src/ui/components/avatarPicker.ts"),
+      "utf8",
+    );
+    const inputSource = readFileSync(resolve(process.cwd(), "src/ui/screens/input.ts"), "utf8");
+    const lobbySource = readFileSync(resolve(process.cwd(), "src/ui/screens/lobby.ts"), "utf8");
+    const hostStatusSource = readFileSync(
+      resolve(process.cwd(), "src/ui/components/hostStatusBanner.ts"),
+      "utf8",
+    );
+
+    expect(avatarSource).not.toContain("backdrop-blur-md");
+    expect(inputSource).not.toContain("backdrop-blur-md");
+    expect(lobbySource).toContain("backdrop-blur-xl");
+    expect(hostStatusSource).toContain("backdrop-blur-md");
+  });
+
+  it("keeps auroraLayer active on home and lobby, and pauses it on countdown, input, results, and podium", async () => {
+    const activePhases = ["countdown", "input", "results", "podium"] as const;
+
+    for (const phase of activePhases) {
+      localStorage.clear();
+      sessionStorage.clear();
+      window.history.replaceState(null, "", "/");
+      document.body.innerHTML = "";
+      const root = document.createElement("div");
+      document.body.appendChild(root);
+
+      const savedRoom = createRoomState("AUR12", { hostPlays: true });
+      savedRoom.phase = phase;
+      savedRoom.round = phase === "podium" ? savedRoom.settings.roundsCount : 1;
+      savedRoom.players["host-AUR12"] = makePlayer({
+        id: "host-AUR12",
+        nickname: "מארח",
+        isHost: true,
+        score: 120,
+      });
+      savedRoom.players["bot-1"] = makePlayer({
+        id: "bot-1",
+        nickname: "בוט",
+        isBot: true,
+        score: 80,
+      });
+      if (phase === "countdown") {
+        savedRoom.phaseStartedAt = Date.now();
+      } else if (phase === "input") {
+        savedRoom.roundEndsAt = Date.now() + 25_000;
+        savedRoom.roundRemainingMs = 25_000;
+      }
+
+      saveHostSession({
+        roomCode: "AUR12",
+        relayHostToken: "tok_aurora_12",
+        hostNickname: "מארח",
+        localPlayerId: "host-AUR12",
+        room: savedRoom,
+        savedAt: Date.now(),
+      });
+
+      const dispose = mountNamesisApp(root);
+      try {
+        const auroraLayer = root.querySelector<HTMLElement>(".namesis-aurora");
+        expect(auroraLayer).not.toBeNull();
+        // Active on Home
+        expect(auroraLayer!.dataset.auroraPaused).toBe("false");
+
+        // Resume into target gameplay phase -> paused
+        const resumeBtn = root.querySelector<HTMLButtonElement>("#btn-resume-host-session");
+        expect(resumeBtn).not.toBeNull();
+        resumeBtn!.click();
+        expect(auroraLayer!.dataset.auroraPaused).toBe("true");
+      } finally {
+        dispose();
+      }
+    }
+
+    // Verify Home -> Lobby keeps aurora active, and returning Home stays active
+    localStorage.clear();
+    document.body.innerHTML = "";
+    const root = document.createElement("div");
+    document.body.appendChild(root);
+    const dispose = mountNamesisApp(root);
+    try {
+      const auroraLayer = root.querySelector<HTMLElement>(".namesis-aurora")!;
+      expect(auroraLayer.dataset.auroraPaused).toBe("false");
+
+      const hostBtn = Array.from(root.querySelectorAll<HTMLButtonElement>("button")).find((b) =>
+        b.textContent?.includes("יצירת משחק חדש"),
+      );
+      expect(hostBtn).toBeDefined();
+      hostBtn!.click();
+
+      await vi.waitFor(() => {
+        expect(root.querySelector("#btn-start-game")).not.toBeNull();
+      });
+      expect(auroraLayer.dataset.auroraPaused).toBe("false");
+    } finally {
+      dispose();
+    }
+  });
+});
+
 describe("Guard round increment and disable Next Round button", () => {
   let root: HTMLDivElement;
 
