@@ -71,6 +71,18 @@ export function teardownBroadcastChannel(
   }
 }
 
+export function rememberBoundedId(seenIds: Set<string>, id: string, maxEntries = 500): boolean {
+  if (seenIds.has(id)) return false;
+  seenIds.add(id);
+  if (seenIds.size > maxEntries) {
+    const oldest = seenIds.values().next().value;
+    if (oldest !== undefined) {
+      seenIds.delete(oldest);
+    }
+  }
+  return true;
+}
+
 export interface RelayPollController {
   readonly isInFlight: boolean;
   start(
