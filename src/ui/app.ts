@@ -1303,6 +1303,17 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     clearHostSession();
   };
 
+  let hostBatchDepth = 0;
+  let hostBatchPendingImmediateStorage = false;
+  let hostBatchPendingScheduledStorage = false;
+  let hostBatchPendingViewPatch = false;
+
+  const resetHostBatchPending = (): void => {
+    hostBatchPendingImmediateStorage = false;
+    hostBatchPendingScheduledStorage = false;
+    hostBatchPendingViewPatch = false;
+  };
+
   const broadcastHostRoom = (options?: { immediateStorage?: boolean }): void => {
     if (!room || role !== "host") return;
     room.roundRemainingMs = computeCurrentRemainingMs();
@@ -1310,6 +1321,14 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     room.updatedAt = Date.now();
     if (isSoloSession) return;
     hostTransport?.broadcast(room, sanitizeRoomForPeer);
+    if (hostBatchDepth > 0) {
+      if (options?.immediateStorage) {
+        hostBatchPendingImmediateStorage = true;
+      } else {
+        hostBatchPendingScheduledStorage = true;
+      }
+      return;
+    }
     if (options?.immediateStorage) {
       persistHostSessionNow();
     } else {
@@ -1884,7 +1903,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     }
 
     broadcastHostRoom();
-    mountedView?.input?.patchRoom(room);
+    patchInputRoomView();
 
     maybeAdvanceInputRound();
   };
@@ -1971,7 +1990,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     clearPendingBotGuesses();
     stopPhaseTimer();
     broadcastHostRoom({ immediateStorage: true });
-    mountedView?.input?.patchRoom(room);
+    patchInputRoomView();
 
     const activePlayers = Object.values(room.players).filter((p) => !p.joinedMidRound);
 
@@ -2300,6 +2319,33 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     createTransport: typeof import("@/network/hostTransport").createHostTransport,
   ): HostTransport =>
     createTransport({
+      onBatchStart: () => {
+        hostBatchDepth += 1;
+      },
+      onBatchEnd: () => {
+        if (hostBatchDepth <= 0) return;
+        hostBatchDepth -= 1;
+        if (hostBatchDepth > 0) return;
+
+        const shouldPersistImmediately = hostBatchPendingImmediateStorage;
+        const shouldScheduleStorage = hostBatchPendingScheduledStorage;
+        const shouldPatchView = hostBatchPendingViewPatch;
+        resetHostBatchPending();
+
+        if (disposed || !room || role !== "host") return;
+
+        if (!isSoloSession) {
+          if (shouldPersistImmediately) {
+            persistHostSessionNow();
+          } else if (shouldScheduleStorage) {
+            scheduleHostStorageSave();
+          }
+        }
+
+        if (shouldPatchView) {
+          applyActiveRoomViewPatch();
+        }
+      },
       onPeerStatusChange: (status, activeCode) => {
         if (disposed || !room || role !== "host") return;
         const wasDropped = hostHadConnectionDrop;
@@ -2390,7 +2436,9 @@ export function mountNamesisApp(root: HTMLElement): () => void {
           }
           existingSpectator.connected = true;
           broadcastHostRoom({ immediateStorage: true });
-          syncHeaderChrome();
+          if (hostBatchDepth === 0) {
+            syncHeaderChrome();
+          }
           patchActiveRoomView();
           return {
             accepted: true,
@@ -2441,7 +2489,9 @@ export function mountNamesisApp(root: HTMLElement): () => void {
           };
           room.spectators[playerId] = spectator;
           broadcastHostRoom({ immediateStorage: true });
-          syncHeaderChrome();
+          if (hostBatchDepth === 0) {
+            syncHeaderChrome();
+          }
           patchActiveRoomView();
           return {
             accepted: true,
@@ -2552,7 +2602,9 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         if (room.spectators && getOwnRecordValue(room.spectators, playerId)) {
           delete room.spectators[playerId];
           broadcastHostRoom();
-          syncHeaderChrome();
+          if (hostBatchDepth === 0) {
+            syncHeaderChrome();
+          }
           patchActiveRoomView();
           return;
         }
@@ -2569,7 +2621,9 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         if (spec) {
           spec.connected = false;
           broadcastHostRoom();
-          syncHeaderChrome();
+          if (hostBatchDepth === 0) {
+            syncHeaderChrome();
+          }
           patchActiveRoomView();
           return;
         }
@@ -3378,6 +3432,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     stopPhaseTimer();
     clearJoinTimeout();
     cancelPendingHostStorageSave();
+    resetHostBatchPending();
     setReconnectOverlayVisible(false);
 
     if (hostTransport) {
@@ -3515,7 +3570,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     }
   };
 
-  const patchActiveRoomView = (): void => {
+  const applyActiveRoomViewPatch = (): void => {
     if (!room || !mountedView || mountedView.screen !== "room") return;
     syncHeaderChrome();
     if (room.phase === "lobby" && mountedView.lobby) {
@@ -3527,6 +3582,23 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     } else if (room.phase === "podium" && mountedView.podium) {
       mountedView.podium.patch(room);
     }
+  };
+
+  const patchActiveRoomView = (): void => {
+    if (hostBatchDepth > 0) {
+      hostBatchPendingViewPatch = true;
+      return;
+    }
+    applyActiveRoomViewPatch();
+  };
+
+  const patchInputRoomView = (): void => {
+    if (!room) return;
+    if (hostBatchDepth > 0) {
+      hostBatchPendingViewPatch = true;
+      return;
+    }
+    mountedView?.input?.patchRoom(room);
   };
 
   const focusMountedScreen = (shouldFocus: boolean): void => {

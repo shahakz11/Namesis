@@ -5610,6 +5610,129 @@ describe("Editable Submitted Guesses Until Round Locks", () => {
     resetMemoryStoreForTests();
     vi.useRealTimers();
   });
+
+  it("coalesces host session persistence, lobby view patching, and host_broadcast across simultaneous relay JOINs", async () => {
+    vi.useFakeTimers();
+    resetMemoryStoreForTests();
+
+    const actualNetwork = await vi.importActual<typeof import("@/network")>("@/network");
+    let hostBroadcastCalls = 0;
+    let joinAckCalls = 0;
+    const relayFetch = async (input: string, init?: RequestInit): Promise<Response> => {
+      if (typeof init?.body === "string") {
+        const parsed = JSON.parse(init.body) as Record<string, unknown>;
+        if (parsed["action"] === "host_broadcast") {
+          hostBroadcastCalls += 1;
+        } else if (parsed["action"] === "host_send") {
+          const payload = parsed["payload"] as { type?: string } | undefined;
+          if (payload?.type === "JOIN_ACK") {
+            joinAckCalls += 1;
+          }
+        }
+      }
+      const req = new Request(`https://namesis.netlify.app${input}`, {
+        method: init?.method ?? "POST",
+        headers: init?.headers,
+        body: init?.body,
+      });
+      return relayHandler(req);
+    };
+    const flushAsync = async (turns = 30): Promise<void> => {
+      for (let i = 0; i < turns; i += 1) {
+        await Promise.resolve();
+      }
+    };
+
+    let roomCode = "";
+    const hostTransportMock = vi.mocked(createHostTransport);
+    hostTransportMock.mockImplementationOnce((callbacks) => {
+      const real = actualNetwork.createHostTransport(callbacks, {
+        peerFactory: () => {
+          throw new Error("no-peer-in-relay-e2e");
+        },
+        broadcastChannelFactory: () => null,
+        relayFetch,
+        relayPollIntervalMs: 100,
+      });
+      const origStart = real.start.bind(real);
+      return {
+        get status() {
+          return real.status;
+        },
+        get roomCode() {
+          return real.roomCode;
+        },
+        get relayHostToken() {
+          return real.relayHostToken;
+        },
+        get relayPlayerSenders() {
+          return real.relayPlayerSenders;
+        },
+        get playerReconnectTokens() {
+          return real.playerReconnectTokens;
+        },
+        start: (code: string, persistedRelayHostToken?: string) => {
+          origStart(code, persistedRelayHostToken);
+          roomCode = real.roomCode;
+        },
+        reconnect: () => real.reconnect(),
+        broadcast: (r, sanitize) => real.broadcast(r, sanitize),
+        kickPeer: (id, reason) => real.kickPeer(id, reason),
+        dispose: () => real.dispose(),
+      };
+    });
+
+    const dispose = mountNamesisApp(root);
+    root.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
+    await flushAsync();
+    expect(roomCode).not.toBe("");
+
+    // Reset counters before queueing 4 simultaneous relay JOINs
+    hostBroadcastCalls = 0;
+    joinAckCalls = 0;
+    const setItemSpy = vi.spyOn(Storage.prototype, "setItem");
+    const playersList = root.querySelector<HTMLElement>("#player-list");
+    expect(playersList).not.toBeNull();
+    const replaceChildrenSpy = vi.spyOn(playersList!, "replaceChildren");
+
+    for (let i = 1; i <= 4; i += 1) {
+      await relayFetch("/api/room", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "client_send",
+          code: roomCode,
+          senderId: `qr_sender_${i}`,
+          payload: { type: "JOIN", playerId: `qr_player_${i}`, nickname: `שחקן${i}` },
+        }),
+      });
+    }
+
+    // Trigger one host_poll batch carrying all 4 JOINs
+    await vi.advanceTimersByTimeAsync(150);
+    await flushAsync();
+
+    const hostSessionWrites = setItemSpy.mock.calls.filter(
+      ([key]) => key === HOST_SESSION_STORAGE_KEY,
+    );
+
+    expect(joinAckCalls).toBe(4);
+    expect(hostBroadcastCalls).toBe(1);
+    expect(hostSessionWrites).toHaveLength(1);
+    expect(replaceChildrenSpy).toHaveBeenCalledTimes(1);
+
+    const saved = loadHostSession();
+    expect(saved).not.toBeNull();
+    expect(Object.keys(saved!.room.players)).toEqual(
+      expect.arrayContaining(["qr_player_1", "qr_player_2", "qr_player_3", "qr_player_4"]),
+    );
+
+    setItemSpy.mockRestore();
+    replaceChildrenSpy.mockRestore();
+    dispose();
+    resetMemoryStoreForTests();
+    vi.useRealTimers();
+  });
 });
 
 describe("WCAG 2.2 AA & Hebrew ARIA Remediation", () => {
