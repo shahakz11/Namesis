@@ -2947,18 +2947,21 @@ describe("Winner Name Insights Card", () => {
     expect(roomInviteBtn?.className).toContain("min-h-[44px]");
     expect(roomInviteBtn?.hidden).toBe(true);
 
-    // Enter a multiplayer host room with host playing + bots and advance into active Input round
+    // Enter a multiplayer host room: header invite pill stays hidden during lobby (inline card handles invite)
     root.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
-    expect(roomInviteBtn?.hidden).toBe(false);
-    expect(roomInviteBtn?.querySelector("svg")).not.toBeNull();
+    expect(roomInviteBtn?.hidden).toBe(true);
 
-    const roomCode = roomInviteBtn!.textContent?.trim() ?? "";
+    const roomCode = root.querySelector<HTMLElement>("#lobby-room-code")?.textContent?.trim() ?? "";
     expect(roomCode.length).toBeGreaterThanOrEqual(4);
-    expect(roomInviteBtn?.getAttribute("aria-label")).toContain(roomCode);
 
+    // Enable host plays, add bots, and start match -> header invite pill reappears on non-lobby phases
     root.querySelector<HTMLButtonElement>("#btn-toggle-host-plays")!.click();
     root.querySelector<HTMLButtonElement>("#btn-add-3-bots")!.click();
     root.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
+    expect(roomInviteBtn?.hidden).toBe(false);
+    expect(roomInviteBtn?.querySelector("svg")).not.toBeNull();
+    expect(roomInviteBtn?.textContent?.trim()).toBe(roomCode);
+    expect(roomInviteBtn?.getAttribute("aria-label")).toContain(roomCode);
     await vi.advanceTimersByTimeAsync(3200);
 
     const guessInput = root.querySelector<HTMLInputElement>("#inp-guess");
@@ -5829,8 +5832,10 @@ describe("WCAG 2.2 AA & Hebrew ARIA Remediation", () => {
     expect(screenMount.hasAttribute("inert")).toBe(false);
     expect(document.activeElement).toBe(helpBtn);
 
-    // Enter a room to test Room Invite and Exit Confirm modals
+    // Enter an active multiplayer round to test Room Invite and Exit Confirm modals
     root.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
+    root.querySelector<HTMLButtonElement>("#btn-add-3-bots")!.click();
+    root.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
 
     // 2. Room Invite modal
     const inviteTrigger = root.querySelector<HTMLButtonElement>("#btn-room-invite")!;
@@ -6157,8 +6162,10 @@ describe("WCAG 2.2 AA & Hebrew ARIA Remediation", () => {
     expect(rootAnnouncer.closest("[inert], [hidden]")).toBeNull();
     expect(document.activeElement).toBe(muteBtn);
 
-    // Create room and open #modal-room-invite while toast is still open
+    // Create room, enter an active round, and open #modal-room-invite while toast is still open
     root.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
+    root.querySelector<HTMLButtonElement>("#btn-add-3-bots")!.click();
+    root.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
     const inviteTrigger = root.querySelector<HTMLButtonElement>("#btn-room-invite")!;
     inviteTrigger.click();
     const dialog = root.querySelector<HTMLDialogElement>("#modal-room-invite")!;
@@ -6281,20 +6288,18 @@ describe("WCAG 2.2 AA & Hebrew ARIA Remediation", () => {
     expect(toastBanner.parentElement).toBe(toastRegion);
     expect(toastBanner.style.getPropertyValue("--namesis-toast-bottom-offset")).toBe("101px");
 
-    // Opening invite modal and triggering toast mounts inside <dialog> and resets sticky-bar offset
-    root.querySelector<HTMLButtonElement>("#btn-room-invite")!.click();
-    const dialog = root.querySelector<HTMLDialogElement>("#modal-room-invite")!;
+    // Opening how-to-play modal on host lobby and triggering toast mounts inside <dialog> and resets sticky-bar offset
+    root.querySelector<HTMLButtonElement>("#btn-how-to-play")!.click();
+    const dialog = root.querySelector<HTMLDialogElement>("#modal-how-to-play")!;
     expect(dialog).not.toBeNull();
 
-    dialog.querySelector<HTMLButtonElement>("#btn-modal-copy-code")!.click();
-    await Promise.resolve();
-    await Promise.resolve();
+    muteBtn.click();
     expect(toastBanner.parentElement).toBe(dialog);
     expect(toastBanner.style.getPropertyValue("--namesis-toast-bottom-offset")).toBe("");
 
     // Closing modal while on host lobby restores clearance above #lobby-start-bar
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-    expect(root.querySelector("#modal-room-invite")).toBeNull();
+    expect(root.querySelector("#modal-how-to-play")).toBeNull();
     expect(toastBanner.parentElement).toBe(toastRegion);
     expect(toastBanner.style.getPropertyValue("--namesis-toast-bottom-offset")).toBe("101px");
 
@@ -10525,9 +10530,9 @@ describe("Host Moderation: Room Lock, Universal Kick, Rejoin Blocklist & Rematch
     const lockedLobbyTrack = lobbyLockBtn.querySelector<HTMLElement>("[data-switch-track]")!;
     expect(lockedLobbyTrack.classList.contains("namesis-switch-track")).toBe(true);
     expect(lockedLobbyTrack.dataset["checked"]).toBe("true");
-    expect(
-      root.querySelector<HTMLButtonElement>("#btn-header-room-lock")?.getAttribute("aria-pressed"),
-    ).toBe("true");
+    // Header lock & invite controls stay hidden during lobby while inline card is visible
+    expect(root.querySelector<HTMLButtonElement>("#btn-header-room-lock")?.hidden).toBe(true);
+    expect(root.querySelector<HTMLButtonElement>("#btn-room-invite")?.hidden).toBe(true);
     // Broadcast carried isLocked === true
     const lastBroadcastRoom = hostInstance.broadcast.mock.calls.at(-1)?.[0] as RoomState;
     expect(lastBroadcastRoom.isLocked).toBe(true);
@@ -10542,8 +10547,18 @@ describe("Host Moderation: Room Lock, Universal Kick, Rejoin Blocklist & Rematch
     const rejoinExisting = hostCallbacks.onClientJoin("p_alice", "אליס", true);
     expect(rejoinExisting.accepted).toBe(true);
 
+    // Start match -> header lock & invite buttons appear synced with room.isLocked === true
+    root.querySelector<HTMLButtonElement>("#btn-toggle-host-plays")!.click();
+    root.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
+    const headerLockBtn = root.querySelector<HTMLButtonElement>("#btn-header-room-lock")!;
+    const headerInviteBtn = root.querySelector<HTMLButtonElement>("#btn-room-invite")!;
+    expect(headerLockBtn.hidden).toBe(false);
+    expect(headerLockBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(headerLockBtn.dataset.roomLocked).toBe("true");
+    expect(headerInviteBtn.hidden).toBe(false);
+
     // Open mid-game invite modal and unlock from inside the modal
-    root.querySelector<HTMLButtonElement>("#btn-room-invite")!.click();
+    headerInviteBtn.click();
     const modalLockBtn = root.querySelector<HTMLButtonElement>("#btn-modal-room-lock")!;
     expect(modalLockBtn).not.toBeNull();
     expect(modalLockBtn.getAttribute("aria-checked")).toBe("true");
@@ -10558,11 +10573,8 @@ describe("Host Moderation: Room Lock, Universal Kick, Rejoin Blocklist & Rematch
     const unlockedModalTrack = modalLockBtn.querySelector<HTMLElement>("[data-switch-track]")!;
     expect(unlockedModalTrack.classList.contains("namesis-switch-track")).toBe(true);
     expect(unlockedModalTrack.dataset["checked"]).toBe("false");
-    expect(lobbyLockBtn.getAttribute("aria-checked")).toBe("false");
-    expect(lobbyLockBtn.classList.contains("border-slate-400/80")).toBe(true);
-    const relockedLobbyTrack = lobbyLockBtn.querySelector<HTMLElement>("[data-switch-track]")!;
-    expect(relockedLobbyTrack.classList.contains("namesis-switch-track")).toBe(true);
-    expect(relockedLobbyTrack.dataset["checked"]).toBe("false");
+    expect(headerLockBtn.getAttribute("aria-pressed")).toBe("false");
+    expect(headerLockBtn.dataset.roomLocked).toBe("false");
 
     // Now new joiner is accepted
     const acceptedNew = hostCallbacks.onClientJoin("p_bob", "בוב", false);
@@ -11471,7 +11483,8 @@ describe("Solo Play Host Session Persistence Isolation", () => {
 
     root.querySelector<HTMLButtonElement>("#btn-resume-host-session")!.click();
     expect(startSpy).toHaveBeenCalledWith("PRTY9", "tok_party_9");
-    expect(root.querySelector<HTMLButtonElement>("#btn-room-invite")?.hidden).toBe(false);
+    expect(root.querySelector<HTMLButtonElement>("#btn-room-invite")?.hidden).toBe(true);
+    expect(root.querySelector<HTMLElement>("#lobby-room-code")?.textContent?.trim()).toBe("PRTY9");
 
     // Exiting the real multiplayer host room clears HOST_SESSION_STORAGE_KEY while keeping guest session intact
     root.querySelector<HTMLButtonElement>("#btn-exit-room")!.click();
@@ -16765,6 +16778,8 @@ describe("Status overlay landmarks and heading hierarchy (WCAG 2.2 SC 1.3.1)", (
 
       // Modals keep #toast-region and #toast-banner non-inert, mount toast in dialog, and restore to #toast-region on close
       root.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
+      root.querySelector<HTMLButtonElement>("#btn-add-3-bots")!.click();
+      root.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
       root.querySelector<HTMLButtonElement>("#btn-room-invite")!.click();
       const dialog = root.querySelector<HTMLDialogElement>("#modal-room-invite")!;
       expect(toastRegion.hasAttribute("inert")).toBe(false);
@@ -17953,6 +17968,18 @@ describe("room sync DOM memoization & layout read guards", () => {
       });
 
       const lockBtn = root.querySelector<HTMLButtonElement>("#btn-header-room-lock")!;
+      // Hidden during lobby phase (inline #btn-lobby-room-lock is used instead)
+      expect(lockBtn.hidden).toBe(true);
+
+      // Add bots and start match -> headerLockBtn becomes visible and populates on first visible render
+      const addBotBtn = Array.from(root.querySelectorAll<HTMLButtonElement>("button")).find((b) =>
+        b.textContent?.includes("הוסף בוט"),
+      );
+      expect(addBotBtn).toBeDefined();
+      addBotBtn!.click();
+      addBotBtn!.click();
+      root.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
+
       expect(lockBtn.hidden).toBe(false);
       expect(lockBtn.children.length).toBe(2);
       expect(lockBtn.dataset.roomLocked).toBe("false");
@@ -17961,13 +17988,10 @@ describe("room sync DOM memoization & layout read guards", () => {
       const initialChildren = Array.from(lockBtn.children);
       const replaceSpy = vi.spyOn(lockBtn, "replaceChildren");
 
-      // Trigger unrelated room syncs (adding bots + changing mode) -> 0 headerLockBtn rebuilds
-      const addBotBtn = Array.from(root.querySelectorAll<HTMLButtonElement>("button")).find((b) =>
-        b.textContent?.includes("הוסף בוט"),
-      );
-      expect(addBotBtn).toBeDefined();
-      addBotBtn!.click();
-      root.querySelector<HTMLButtonElement>("#btn-mode-spicy")?.click();
+      // Trigger unrelated room syncs (e.g., toggling mute or opening/closing help modal) -> 0 headerLockBtn rebuilds
+      root.querySelector<HTMLButtonElement>("#btn-mute")?.click();
+      root.querySelector<HTMLButtonElement>("#btn-how-to-play")?.click();
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
 
       expect(replaceSpy).toHaveBeenCalledTimes(0);
       expect(Array.from(lockBtn.children)).toEqual(initialChildren);
@@ -17981,7 +18005,7 @@ describe("room sync DOM memoization & layout read guards", () => {
 
       // Another unrelated sync while locked -> still 0 extra rebuilds
       const lockedChildren = Array.from(lockBtn.children);
-      root.querySelector<HTMLButtonElement>("#btn-mode-classic")?.click();
+      root.querySelector<HTMLButtonElement>("#btn-mute")?.click();
       expect(replaceSpy).toHaveBeenCalledTimes(1);
       expect(Array.from(lockBtn.children)).toEqual(lockedChildren);
 
@@ -17991,6 +18015,178 @@ describe("room sync DOM memoization & layout read guards", () => {
       expect(lockBtn.dataset.roomLocked).toBe("false");
       expect(lockBtn.getAttribute("aria-pressed")).toBe("false");
       expect(lockBtn.textContent).toContain("החדר פתוח");
+    } finally {
+      dispose();
+    }
+  });
+});
+
+describe("Phase-aware lobby header chrome (hide duplicate invite & lock controls in lobby)", () => {
+  let root: HTMLDivElement;
+
+  beforeEach(() => {
+    root = document.createElement("div");
+    document.body.appendChild(root);
+    localStorage.clear();
+    sessionStorage.clear();
+  });
+
+  afterEach(() => {
+    root.remove();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it("hides #btn-room-invite and #btn-header-room-lock in multiplayer host lobby, restores them in active phases, and closes #modal-room-invite on returning to lobby", async () => {
+    vi.useFakeTimers();
+    const dispose = mountNamesisApp(root);
+    try {
+      // Create a multiplayer host room (enters lobby)
+      root.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
+
+      const headerInviteBtn = root.querySelector<HTMLButtonElement>("#btn-room-invite")!;
+      const headerLockBtn = root.querySelector<HTMLButtonElement>("#btn-header-room-lock")!;
+      const exitBtn = root.querySelector<HTMLButtonElement>("#btn-exit-room")!;
+      const helpBtn = root.querySelector<HTMLButtonElement>("#btn-how-to-play")!;
+      const muteBtn = root.querySelector<HTMLButtonElement>("#btn-mute")!;
+
+      // Only Exit, Help, and Mute are visible in the Host Lobby header
+      expect(exitBtn.hidden).toBe(false);
+      expect(helpBtn.hidden).toBe(false);
+      expect(muteBtn.hidden).toBe(false);
+      expect(headerInviteBtn.hidden).toBe(true);
+      expect(headerLockBtn.hidden).toBe(true);
+
+      // Inline invite panel remains visible and interactive in the Host Lobby
+      const lobbyCode = root.querySelector<HTMLElement>("#lobby-room-code")?.textContent?.trim();
+      expect(lobbyCode).toBeTruthy();
+      expect(root.querySelector("#lobby-qr-img")).not.toBeNull();
+      expect(root.querySelector("#btn-copy-invite")).not.toBeNull();
+      expect(root.querySelector("#btn-share-invite")).not.toBeNull();
+      const lobbyLockBtn = root.querySelector<HTMLButtonElement>("#btn-lobby-room-lock")!;
+      expect(lobbyLockBtn).not.toBeNull();
+
+      // Lock the room via the inline lobby switch before starting
+      lobbyLockBtn.click();
+      expect(lobbyLockBtn.getAttribute("aria-checked")).toBe("true");
+      expect(headerLockBtn.hidden).toBe(true);
+
+      // Configure 3 rounds / 20s timer, add bots, and start match -> countdown phase
+      root.querySelector<HTMLInputElement>('input[name="lobby-rounds"][value="3"]')!.click();
+      root.querySelector<HTMLInputElement>('input[name="lobby-timer"][value="20"]')!.click();
+      root.querySelector<HTMLButtonElement>("#btn-toggle-host-plays")!.click();
+      root.querySelector<HTMLButtonElement>("#btn-add-3-bots")!.click();
+      root.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
+
+      // Header invite and lock controls reappear immediately with synced room.code and room.isLocked
+      expect(headerInviteBtn.hidden).toBe(false);
+      expect(headerInviteBtn.textContent?.trim()).toBe(lobbyCode);
+      expect(headerLockBtn.hidden).toBe(false);
+      expect(headerLockBtn.getAttribute("aria-pressed")).toBe("true");
+      expect(headerLockBtn.dataset.roomLocked).toBe("true");
+
+      // Advance through all 3 rounds to reach podium, verifying controls stay visible
+      for (let r = 0; r < 3; r += 1) {
+        await vi.advanceTimersByTimeAsync(4_000);
+        expect(headerInviteBtn.hidden).toBe(false);
+        expect(headerLockBtn.hidden).toBe(false);
+        await vi.advanceTimersByTimeAsync(21_000);
+        root.querySelector<HTMLButtonElement>("#btn-skip-reveal")?.click();
+        expect(headerInviteBtn.hidden).toBe(false);
+        expect(headerLockBtn.hidden).toBe(false);
+        root.querySelector<HTMLButtonElement>("#btn-next-round")!.click();
+      }
+
+      // On podium: both header controls are visible; open #modal-room-invite
+      const playAgainBtn = root.querySelector<HTMLButtonElement>("#btn-play-again")!;
+      expect(playAgainBtn).not.toBeNull();
+      expect(headerInviteBtn.hidden).toBe(false);
+      expect(headerLockBtn.hidden).toBe(false);
+
+      headerInviteBtn.focus();
+      headerInviteBtn.click();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(root.querySelector("#modal-room-invite")).not.toBeNull();
+
+      // Return from podium to lobby while #modal-room-invite is open
+      playAgainBtn.click();
+
+      // Modal auto-closes, both header controls re-hide, and focus is NOT trapped on a hidden header button
+      expect(root.querySelector("#modal-room-invite")).toBeNull();
+      expect(headerInviteBtn.hidden).toBe(true);
+      expect(headerLockBtn.hidden).toBe(true);
+      expect(document.activeElement).not.toBe(headerInviteBtn);
+      expect(document.activeElement).not.toBe(headerLockBtn);
+    } finally {
+      dispose();
+    }
+  });
+
+  it("hides #btn-room-invite for non-host players in lobby, reveals it during active rounds, and moves focus safely on return to lobby", () => {
+    type ClientCbs = Parameters<typeof createClientTransport>[0];
+    let capturedCallbacks: ClientCbs | null = null;
+    vi.mocked(createClientTransport).mockImplementationOnce((cbs) => {
+      capturedCallbacks = cbs;
+      return {
+        get status() {
+          return "ready" as const;
+        },
+        get isLocalTab() {
+          return false;
+        },
+        get reconnectState() {
+          return { state: "idle" as const, attempt: 0, maxAttempts: 3, reason: null };
+        },
+        connect: vi.fn(),
+        reconnect: vi.fn(() => true),
+        submitGuess: vi.fn(() => Promise.resolve(true)),
+        leave: vi.fn(),
+        dispose: vi.fn(),
+      };
+    });
+
+    const dispose = mountNamesisApp(root);
+    try {
+      const codeInput = root.querySelector<HTMLInputElement>("#inp-room")!;
+      const nickInput = root.querySelector<HTMLInputElement>("#inp-nick")!;
+      codeInput.value = "LOBBY";
+      nickInput.value = "דני";
+      codeInput
+        .closest("form")!
+        .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+
+      const lobbyRoom = createRoomState("LOBBY", { hostPlays: false });
+      lobbyRoom.phase = "lobby";
+      lobbyRoom.players["p_dani"] = makePlayer({ id: "p_dani", nickname: "דני" });
+      capturedCallbacks!.onJoinAck({
+        type: "JOIN_ACK",
+        accepted: true,
+        playerId: "p_dani",
+        assignedNickname: "דני",
+        room: lobbyRoom,
+      });
+
+      const headerInviteBtn = root.querySelector<HTMLButtonElement>("#btn-room-invite")!;
+      const headerLockBtn = root.querySelector<HTMLButtonElement>("#btn-header-room-lock")!;
+      expect(headerInviteBtn.hidden).toBe(true);
+      expect(headerLockBtn.hidden).toBe(true);
+
+      // Host starts game -> non-host player sees #btn-room-invite but never #btn-header-room-lock
+      const inputRoom = createRoomState("LOBBY", { hostPlays: false });
+      inputRoom.phase = "input";
+      inputRoom.players["p_dani"] = makePlayer({ id: "p_dani", nickname: "דני" });
+      capturedCallbacks!.onRoomSync(inputRoom, Date.now());
+
+      expect(headerInviteBtn.hidden).toBe(false);
+      expect(headerLockBtn.hidden).toBe(true);
+
+      // Player focuses #btn-room-invite, then host returns room to lobby -> focus moves off hidden button
+      headerInviteBtn.focus();
+      expect(document.activeElement).toBe(headerInviteBtn);
+      capturedCallbacks!.onRoomSync(lobbyRoom, Date.now());
+
+      expect(headerInviteBtn.hidden).toBe(true);
+      expect(document.activeElement).not.toBe(headerInviteBtn);
     } finally {
       dispose();
     }
