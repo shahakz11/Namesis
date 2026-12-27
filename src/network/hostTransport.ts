@@ -127,6 +127,7 @@ export interface HostTransport {
 }
 
 export interface HostTransportOptions extends BaseTransportOptions {
+  eagerPeerFallback?: boolean;
   relayIdlePollIntervalMs?: number;
   relayClientTimeoutMs?: number;
   relayLivenessSweepIntervalMs?: number;
@@ -245,6 +246,7 @@ export function createHostTransport(
     relayPollIntervalMs,
     relayHiddenPollIntervalMs,
   } = resolveTransportOptions(options);
+  const eagerPeerFallback = options.eagerPeerFallback ?? false;
   const relayIdlePollIntervalMs =
     options.relayIdlePollIntervalMs ??
     (options.relayPollIntervalMs !== undefined
@@ -321,6 +323,7 @@ export function createHostTransport(
   let relayActive = false;
   let relaySessionId = 0;
   let relayOpening = false;
+  let peerFallbackActive = false;
   let isResumeMode = false;
   let relayHostToken = "";
   let relayLastInboxSeq = 0;
@@ -1067,8 +1070,19 @@ export function createHostTransport(
       currentCode !== targetCode ||
       relayHostToken !== token;
 
+    const canFallbackToPeer = (): boolean => !resumingExisting && !eagerPeerFallback && !activePeer;
+
+    const fallbackToPeer = (): void => {
+      if (isStaleSession()) return;
+      relayHostToken = "";
+      relayOpening = false;
+      peerFallbackActive = true;
+      initPeerForCurrentCode(options.reportFailure ? "reconnecting" : "connecting");
+    };
+
     const reportRelayOpenFailure = (status: "offline" | "error" = "offline"): void => {
-      if (!options.reportFailure || isStaleSession()) return;
+      if (isStaleSession()) return;
+      if (!options.reportFailure && (eagerPeerFallback || activePeer !== null)) return;
       if (!peerReady && !relayActive) {
         setStatus(status);
       }
@@ -1152,14 +1166,20 @@ export function createHostTransport(
           return;
         }
         if (!res) {
-          reportRelayOpenFailure("offline");
+          if (canFallbackToPeer()) {
+            fallbackToPeer();
+          } else {
+            reportRelayOpenFailure("offline");
+          }
           return;
         }
         if (res.status === 409) {
           if (rotateRoomCodeOnCollision()) {
             isResumeMode = false;
             openRelayRoom();
-            initPeerForCurrentCode();
+            if (eagerPeerFallback) {
+              initPeerForCurrentCode();
+            }
           } else if (!peerReady) {
             destroyActivePeer();
             setStatus("error");
@@ -1167,6 +1187,30 @@ export function createHostTransport(
           return;
         }
         if (!res.ok) {
+          let isStructuredJsonError = false;
+          try {
+            const errBody = (await res.json()) as { ok?: unknown; error?: unknown };
+            if (
+              errBody !== null &&
+              typeof errBody === "object" &&
+              !Array.isArray(errBody) &&
+              (errBody.ok === false || typeof errBody.error === "string")
+            ) {
+              isStructuredJsonError = true;
+            }
+          } catch {
+            // Non-JSON error response (e.g. static host 404 or proxy 5xx HTML)
+          }
+          if (isStaleSession()) return;
+
+          if (
+            !isStructuredJsonError &&
+            (res.status === 404 || res.status >= 500) &&
+            canFallbackToPeer()
+          ) {
+            fallbackToPeer();
+            return;
+          }
           reportRelayOpenFailure(res.status === 403 ? "error" : "offline");
           return;
         }
@@ -1177,7 +1221,11 @@ export function createHostTransport(
             return;
           }
         } catch {
-          reportRelayOpenFailure("offline");
+          if (canFallbackToPeer()) {
+            fallbackToPeer();
+          } else {
+            reportRelayOpenFailure("offline");
+          }
           return;
         }
         if (isStaleSession()) return;
@@ -1838,7 +1886,7 @@ export function createHostTransport(
     });
 
     const scheduleHostSignalingReconnect = (targetPeer: PeerLike): void => {
-      if (disposed || activePeer !== targetPeer) return;
+      if (disposed || activePeer !== targetPeer || relayActive) return;
       if (hostReconnectAttempts >= maxHostReconnectAttempts) {
         if (!relayActive) {
           setStatus("offline");
@@ -1851,7 +1899,7 @@ export function createHostTransport(
       }
 
       const attemptReconnect = (): void => {
-        if (disposed || activePeer !== targetPeer) return;
+        if (disposed || activePeer !== targetPeer || relayActive) return;
         if (targetPeer.destroyed) {
           initPeerForCurrentCode();
           return;
@@ -1903,7 +1951,9 @@ export function createHostTransport(
       if (errType === "unavailable-id") {
         if (relayActive || (isResumeMode && relayOpening)) return;
         if (rotateRoomCodeOnCollision()) {
-          openRelayRoom();
+          if (!peerFallbackActive) {
+            openRelayRoom();
+          }
           initPeerForCurrentCode();
           return;
         }
@@ -2077,9 +2127,19 @@ export function createHostTransport(
       }
       unavailableIdRetries = 0;
       hostReconnectAttempts = 0;
+      peerFallbackActive = false;
       openBroadcastChannel();
-      openRelayRoom(persistedRelayHostToken);
-      initPeerForCurrentCode();
+      if (relayFetch) {
+        if (currentStatus !== "connecting") {
+          setStatus("connecting");
+        }
+        openRelayRoom(persistedRelayHostToken);
+        if (eagerPeerFallback) {
+          initPeerForCurrentCode();
+        }
+      } else {
+        initPeerForCurrentCode();
+      }
     },
 
     reconnect(): void {
@@ -2103,8 +2163,20 @@ export function createHostTransport(
       }
 
       setStatus("reconnecting");
+      if (!relayFetch) {
+        initPeerForCurrentCode("reconnecting");
+        return;
+      }
+      if (eagerPeerFallback) {
+        openRelayRoom(existingRelayToken || undefined, { reportFailure: true });
+        initPeerForCurrentCode("reconnecting");
+        return;
+      }
+      if (peerFallbackActive) {
+        initPeerForCurrentCode("reconnecting");
+        return;
+      }
       openRelayRoom(existingRelayToken || undefined, { reportFailure: true });
-      initPeerForCurrentCode("reconnecting");
     },
 
     broadcast(room: RoomState, sanitize: RoomSanitizer): void {
@@ -2203,6 +2275,7 @@ export function createHostTransport(
       latestSanitizer = null;
       batchBroadcastPending = false;
       batchRelayBroadcastPending = false;
+      peerFallbackActive = false;
       isResumeMode = false;
       playerReconnectTokens.clear();
       boundRoles.clear();

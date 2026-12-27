@@ -2486,6 +2486,7 @@ describe("network module", () => {
         },
         {
           peerFactory: peerNet.createPeer,
+          eagerPeerFallback: true,
           broadcastChannelFactory: bcNet.create,
           relayFetch,
           relayPollIntervalMs: 100,
@@ -4479,6 +4480,7 @@ describe("network module", () => {
         },
         {
           peerFactory: () => hostPeer,
+          eagerPeerFallback: true,
           broadcastChannelFactory: (name) => channelBus.create(name),
           relayFetch,
           relayPollIntervalMs: 25,
