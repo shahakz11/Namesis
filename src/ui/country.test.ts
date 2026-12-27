@@ -26,6 +26,23 @@ import { createLobbyScreen } from "./screens/lobby";
 import { createPodiumScreen } from "./screens/podium";
 import { createResultsScreen } from "./screens/results";
 
+// Mock qrcode & canvas-confetti for fast hermetic jsdom tests
+vi.mock("qrcode", () => ({
+  default: {
+    toDataURL: vi.fn(async () => "data:image/png;base64,MOCK_QR"),
+  },
+}));
+
+vi.mock("canvas-confetti", () => {
+  const confettiFn = vi.fn(() => null);
+  const confettiMock = Object.assign(confettiFn, {
+    create: vi.fn(() => confettiFn),
+  });
+  return {
+    default: confettiMock,
+  };
+});
+
 const ISRAEL_CBS_FORBIDDEN_STRINGS = ["למ״ס", 'למ"ס', "בישראל", "19,734", "ישראלי"] as const;
 
 function assertNoIsraelCbsCopy(text: string | null | undefined, context: string): void {

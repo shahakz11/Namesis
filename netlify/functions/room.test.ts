@@ -713,7 +713,7 @@ describe("netlify/functions/room relay authentication & sender-bound snapshots",
         code: "CAS01",
         hostToken: "host-cas-token",
         serverNow: 5200,
-        baseRoom: { phase: "reveal", round: 1, version: 12, submissions: { 1: {} } },
+        baseRoom: { phase: "results", round: 1, version: 12, submissions: { 1: {} } },
         playerCurrentSubmissions: {},
         senderToPlayerId: { "sender-alice": "p_alice", "sender-bob": "p_bob" },
       }),
@@ -792,7 +792,7 @@ describe("netlify/functions/room relay authentication & sender-bound snapshots",
       code: "VER01",
       hostToken: "host-ver-token",
       serverNow: 11_000,
-      baseRoom: { phase: "reveal", round: 1, version: 11, submissions: { 1: {} } },
+      baseRoom: { phase: "results", round: 1, version: 11, submissions: { 1: {} } },
       playerCurrentSubmissions: {},
       senderToPlayerId: { "sender-alice": "p_alice" },
     });
@@ -812,7 +812,7 @@ describe("netlify/functions/room relay authentication & sender-bound snapshots",
     expect(bcV10.data["ok"]).toBe(true);
     expect(bcV10.data["ignored"]).toBe(true);
 
-    // Stored snapshot remains version 11 ("reveal")
+    // Stored snapshot remains version 11 ("results")
     const pollAfterStale = await post({
       action: "client_poll",
       code: "VER01",
@@ -824,7 +824,7 @@ describe("netlify/functions/room relay authentication & sender-bound snapshots",
     expect(pollAfterStale.data["roomSync"]).toEqual({
       serverNow: 11_000,
       room: {
-        phase: "reveal",
+        phase: "results",
         round: 1,
         version: 11,
         submissions: { 1: {} },
@@ -838,7 +838,7 @@ describe("netlify/functions/room relay authentication & sender-bound snapshots",
       code: "VER01",
       hostToken: "host-ver-token",
       serverNow: 11_500,
-      baseRoom: { phase: "reveal", round: 1, version: 11, submissions: { 1: {} } },
+      baseRoom: { phase: "results", round: 1, version: 11, submissions: { 1: {} } },
       playerCurrentSubmissions: {},
       senderToPlayerId: { "sender-alice": "p_alice" },
     });
@@ -2244,7 +2244,7 @@ describe("netlify/functions/room Blobs query consolidation regressions", () => {
       code: "BCAST",
       hostToken: "host-bc",
       serverNow: 3000,
-      baseRoom: { phase: "reveal", round: 1, version: 3, submissions: { 1: {} } },
+      baseRoom: { phase: "results", round: 1, version: 3, submissions: { 1: {} } },
       playerCurrentSubmissions: {},
       senderToPlayerId: { sender_1: "p_1" },
     });
@@ -2263,7 +2263,7 @@ describe("netlify/functions/room Blobs query consolidation regressions", () => {
       code: "BCAST",
       hostToken: "host-bc",
       serverNow: 4000,
-      baseRoom: { phase: "reveal", round: 1, version: 4, submissions: { 1: {} } },
+      baseRoom: { phase: "results", round: 1, version: 4, submissions: { 1: {} } },
       playerCurrentSubmissions: {},
       senderToPlayerId: { sender_1: "p_1" },
     });

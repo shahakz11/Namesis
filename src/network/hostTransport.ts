@@ -172,8 +172,8 @@ function generateReconnectToken(): string {
     throw new Error("Secure random generator unavailable");
   }
   let hex = "";
-  for (let i = 0; i < bytes.length; i += 1) {
-    hex += bytes[i]!.toString(16).padStart(2, "0");
+  for (const byte of bytes) {
+    hex += byte.toString(16).padStart(2, "0");
   }
   return hex;
 }
@@ -1170,8 +1170,7 @@ export function createHostTransport(
           const existingLocalSender = localPlayerToSenderId.get(effectivePlayerId);
           const existingRelaySender = relayPlayerToSender.get(effectivePlayerId);
           const hijackingPeer =
-            existingPeerConn &&
-            existingPeerConn.open &&
+            existingPeerConn?.open &&
             (transport.kind !== "peer" || existingPeerConn !== transport.conn);
           const hijackingLocal =
             existingLocalSender !== undefined &&

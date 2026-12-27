@@ -4,7 +4,7 @@ Instructions for coding agents and contributors working on **Namesis**.
 
 ## Runtime & Environment
 
-- **Node.js 22 LTS** (`>=22.13.0`), matching `.nvmrc`, `package.json` (`engines.node`), `netlify.toml` (`NODE_VERSION = "22"`), `.github/workflows/ci.yml`, and `@types/node` `^22.15.0` in `package.json`.
+- **Node.js 22 LTS** (`>=22.22.2`), matching `.nvmrc`, `package.json` (`engines.node`), `netlify.toml` (`NODE_VERSION = "22"`), `.github/workflows/ci.yml`, and `@types/node` `^22.20.8` in `package.json`.
 - Installed Netlify packages (`@netlify/functions` and `@netlify/blobs`) require Node.js `>=22.12.0`.
 
 ## Local Verification (CI Parity)
@@ -16,8 +16,6 @@ npm ci
 npm run audit:prod
 npm run audit
 npm run typecheck
-npm run lint
-npm run format:check
 npm run check
 npm test
 npm run build
@@ -30,22 +28,20 @@ Command details:
 - `npm run audit:prod` — runs `npm audit --omit=dev --audit-level=high` against production dependencies (blocking check in `.github/workflows/dependency-audit.yml`).
 - `npm run audit` — runs `npm audit --audit-level=high` across all dependencies, blocking on high or critical advisories in production or `devDependencies` (blocking check in `.github/workflows/dependency-audit.yml`).
 - `npm run typecheck` — runs `tsc --noEmit` against the root `tsconfig.json`.
-- `npm run lint` — runs Biome linting (`biome lint .`).
-- `npm run format:check` — verifies Biome formatting (`biome format .`). Use `npm run format` to auto-format.
-- `npm run check` — runs unified Biome linting, formatting, and import-order checks (`biome check .`).
+- `npm run check` — runs unified strict Biome linting, formatting, and import-order checks with warnings treated as errors (`biome check --error-on-warnings .`). Use `npm run lint` or `npm run format:check` for ad-hoc checks and `npm run format` to auto-format.
 - `npm test` — runs the Vitest unit test suite (`vitest run`).
 - `npm run build` — runs `tsc --noEmit && vite build` for fast local bundling and preview workflows.
 - `npm run build:deploy` — runs `npm test && npm run build` (the test-gated deployment command configured in `netlify.toml` and `vercel.json`).
 - `npx lint-staged` — runs the configured pre-commit checks against currently staged files (`lint-staged.config.mjs`).
 
-Both `npm run typecheck` and `npm run build` typecheck `src`, `netlify`, `tests`, and `vite.config.ts` with `tsc --noEmit`. All blocking commands (`npm run audit:prod`, `npm run audit`, `npm run typecheck`, `npm run lint`, `npm run format:check`, `npm test`, `npm run build`, and `npm run build:deploy`) must exit with status `0`.
+Both `npm run typecheck` and `npm run build` typecheck `src`, `netlify`, `tests`, and `vite.config.ts` with `tsc --noEmit`. All blocking commands (`npm run audit:prod`, `npm run audit`, `npm run typecheck`, `npm run check`, `npm test`, `npm run build`, and `npm run build:deploy`) must exit with status `0`.
 
 ## Pre-Commit Hooks
 
 Running `npm install` (or `npm ci`) automatically runs `"prepare": "husky"` and activates `.husky/pre-commit`.
 
 - On `git commit`, `.husky/pre-commit` executes `npx lint-staged` using `lint-staged.config.mjs`.
-- When Biome-supported files (`*.{js,jsx,mjs,cjs,ts,tsx,mts,cts,json,jsonc,css,html}`) are staged, `lint-staged` runs `biome check --no-errors-on-unmatched` (non-mutating lint, formatting, and import-order verification; files excluded by `biome.json` pass cleanly). If formatting checks fail, run `npm run format` to auto-format before committing.
+- When Biome-supported files (`*.{js,jsx,mjs,cjs,ts,tsx,mts,cts,json,jsonc,css,html}`) are staged, `lint-staged` runs `biome check --error-on-warnings --no-errors-on-unmatched` (non-mutating strict lint, formatting, and import-order verification matching CI; files excluded by `biome.json` pass cleanly). If formatting checks fail, run `npm run format` to auto-format before committing.
 - When `.ts` or `.tsx` files are staged, `lint-staged` also runs:
   1. `npm run typecheck` (full strict `tsc --noEmit` using `tsconfig.json`).
   2. `vitest related --run --passWithNoTests` on the staged files (runs only affected unit tests to keep commit latency low).
@@ -71,6 +67,22 @@ Note: `PR_AUTO_UPDATE_TOKEN` intentionally omits `Workflows: Read and write` to 
 2. Open **Actions -> Sync Branch Protection -> Run workflow**, set `dry_run` to `false`, and run it to synchronize live ruleset `30523556` with `.github/rulesets/main-branch-protection.json` (ensuring `strict_required_status_checks_policy: true`).
 3. Confirm zero drift by running **Sync Branch Protection** with `dry_run: true` (or verifying the next scheduled `06:00 UTC` audit passes).
 4. Confirm automatic PR updates by pushing to `main` (or running **Actions -> Auto-Update PRs -> Run workflow**) and verifying eligible open non-draft PRs update and re-run `CI Gate (All Tests & Builds)`, `Lint Gate (All Checks)`, and `Deploy PR Verification Gate`.
+
+### Netlify Production Deployment Secrets
+
+Production deployments in `.github/workflows/deploy.yml` (`deploy-production`) are bound to the GitHub `production` environment while keeping least-privilege `permissions: contents: read`. If either secret is unset, `Verify Netlify deployment secrets` fails closed (exit `1`) with an `::error::` annotation and a `GITHUB_STEP_SUMMARY` note.
+
+| Secret | Scope | Purpose |
+| --- | --- | --- |
+| `NETLIFY_AUTH_TOKEN` | `production` environment secret | Personal access token used by `netlify deploy --prod --dir=dist` to authenticate with Netlify. |
+| `NETLIFY_SITE_ID` | `production` environment secret | Target Netlify site API ID for production deployments of `shahakz11/Namesis`. |
+
+#### Provisioning & Manual Verification
+
+1. Under **Settings -> Environments**, create the `production` environment and configure **Deployment branches and tags** to **Selected branches and tags**, adding a branch rule for `main` only (so `workflow_dispatch` runs from non-`main` branches cannot access production secrets).
+2. Under **Settings -> Environments -> production -> Environment secrets**, add `NETLIFY_AUTH_TOKEN` and `NETLIFY_SITE_ID`. Never commit these values to the repository.
+3. Open **Actions -> Deploy -> Run workflow** (`workflow_dispatch`) targeting `main` and confirm `Deploy Production (Netlify)` completes `npm run check`, `npm run build:deploy`, and `netlify deploy --prod --dir=dist` with a green run.
+4. Confirm a deployment entry is recorded under the repository's **Deployments** view for the `production` environment.
 
 ## Guardrails
 

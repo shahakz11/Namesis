@@ -95,6 +95,7 @@ function nameInsightsShardsPlugin(): Plugin {
           "  }",
           "  const json = testShardStrings[shardIndex];",
           '  if (typeof json !== "string") {',
+          // biome-ignore lint/suspicious/noTemplateCurlyInString: emits a runtime template literal into generated virtual module code
           "    throw new Error(`Invalid name insights shard index: ${shardIndex}`);",
           "  }",
           "  return JSON.parse(json);",

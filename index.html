@@ -233,25 +233,9 @@
       transition: transform 0.15s ease, filter 0.15s ease;
     }
 
-    .namesis-boot-btn:hover:not(:disabled) {
-      background: linear-gradient(
-        90deg,
-        var(--namesis-primary-hover-stop-start) 0%,
-        var(--namesis-primary-hover-stop-mid) 52%,
-        var(--namesis-primary-hover-stop-end) 100%
-      );
-    }
-
     .namesis-boot-btn:active {
       transform: scale(0.98);
       filter: brightness(0.95);
-    }
-
-    .namesis-boot-btn:focus-visible,
-    .namesis-error-banner-reload:focus-visible,
-    .namesis-error-banner-dismiss:focus-visible {
-      outline: 2px solid #fcd34d;
-      outline-offset: 2px;
     }
 
     .namesis-error-banner {
@@ -339,15 +323,6 @@
       white-space: nowrap;
     }
 
-    .namesis-error-banner-reload:hover:not(:disabled) {
-      background: linear-gradient(
-        90deg,
-        var(--namesis-primary-hover-stop-start) 0%,
-        var(--namesis-primary-hover-stop-mid) 52%,
-        var(--namesis-primary-hover-stop-end) 100%
-      );
-    }
-
     .namesis-error-banner-dismiss {
       min-height: 36px;
       min-width: 36px;
@@ -360,6 +335,31 @@
       font-size: 13px;
       font-weight: 700;
       cursor: pointer;
+    }
+
+    .namesis-boot-btn:focus-visible,
+    .namesis-error-banner-reload:focus-visible,
+    .namesis-error-banner-dismiss:focus-visible {
+      outline: 2px solid #fcd34d;
+      outline-offset: 2px;
+    }
+
+    .namesis-boot-btn:hover:not(:disabled) {
+      background: linear-gradient(
+        90deg,
+        var(--namesis-primary-hover-stop-start) 0%,
+        var(--namesis-primary-hover-stop-mid) 52%,
+        var(--namesis-primary-hover-stop-end) 100%
+      );
+    }
+
+    .namesis-error-banner-reload:hover:not(:disabled) {
+      background: linear-gradient(
+        90deg,
+        var(--namesis-primary-hover-stop-start) 0%,
+        var(--namesis-primary-hover-stop-mid) 52%,
+        var(--namesis-primary-hover-stop-end) 100%
+      );
     }
 
     @media (prefers-reduced-motion: reduce) {
@@ -399,6 +399,7 @@
     </div>
   </div>
   <script>
+    // biome-ignore lint/complexity/useArrowFunction: legacy ES5 IIFE runs before <script nomodule> in pre-ES6 browsers
     (function () {
       function showBrowserBanner() {
         var banner = document.getElementById("namesis-browser-banner");

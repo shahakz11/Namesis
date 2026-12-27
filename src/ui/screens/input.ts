@@ -106,7 +106,7 @@ function getLiveFeedbackToneClass(result: LiveInputValidation): string {
 }
 
 export interface InputCallbacks {
-  onSubmitGuess: (guess: string) => boolean | Promise<boolean> | void;
+  onSubmitGuess: (guess: string) => boolean | Promise<boolean> | undefined;
   onFinishRoundEarly: () => void;
   onKickPlayer: (playerId: string) => void;
   onTogglePause?: () => void;
@@ -139,6 +139,7 @@ export function createInputScreen(
   const isHost = role === "host";
   const isSpectator = role === "spectator";
   const isSoloMode = Boolean(options.soloMode);
+  const canHostKick = isHost && !isSoloMode;
   const showEarlyFinishControls = isHost && !isSoloMode;
   const constraint = getConstraintById(initialRoom.constraint);
   const localPlayer =
@@ -294,15 +295,17 @@ export function createInputScreen(
   const initialSubmittedSet = new Set(initialRoom.submittedPlayerIds);
   let prevSubmittedCount = initialActivePlayers.filter((p) => initialSubmittedSet.has(p.id)).length;
 
-  const canEditSubmitted = (): boolean =>
+  const canAcceptInput = (): boolean =>
     currentPhase === "input" && !isRoomFinalizing && !isRoomPaused && latestRemainingMs > 0;
 
+  const canEditSubmitted = (): boolean => !isSoloMode && canAcceptInput();
+
   const syncInteractiveLockState = (): void => {
-    const locked = !canEditSubmitted();
-    if (editGuessBtn && editGuessBtn.disabled !== locked) {
-      editGuessBtn.disabled = locked;
+    const editLocked = !canEditSubmitted();
+    if (editGuessBtn && editGuessBtn.disabled !== editLocked) {
+      editGuessBtn.disabled = editLocked;
     }
-    const inputDisabled = locked || submitState === "sending";
+    const inputDisabled = !canAcceptInput() || submitState === "sending";
     if (guessInput && guessInput.disabled !== inputDisabled) {
       guessInput.disabled = inputDisabled;
     }
@@ -460,7 +463,7 @@ export function createInputScreen(
           cancelEditBtn.disabled = true;
         }
       } else {
-        const locked = !canEditSubmitted();
+        const locked = !canAcceptInput();
         localSubmitBtn.disabled = locked;
         localSubmitBtn.removeAttribute("aria-busy");
         localSubmitBtn.replaceChildren(
@@ -592,12 +595,7 @@ export function createInputScreen(
           },
           submit: (ev) => {
             ev.preventDefault();
-            if (
-              !guessInput ||
-              guessInput.disabled ||
-              !canEditSubmitted() ||
-              submitState !== "idle"
-            ) {
+            if (!guessInput || guessInput.disabled || !canAcceptInput() || submitState !== "idle") {
               return;
             }
             if (hasSubmittedLocally && !isEditingSubmitted) return;
@@ -618,7 +616,7 @@ export function createInputScreen(
             clearSubmitError();
             pendingGuessText = raw;
 
-            let submitOutcome: boolean | Promise<boolean> | void;
+            let submitOutcome: boolean | Promise<boolean> | undefined;
             try {
               submitOutcome = callbacks.onSubmitGuess(raw);
             } catch {
@@ -719,30 +717,36 @@ export function createInputScreen(
       attrs: { tabindex: "-1" },
     });
 
-    editGuessBtn = el(
-      "button",
-      {
-        id: "btn-edit-guess",
-        className:
-          "min-h-[44px] px-4 rounded-xl bg-slate-800/90 hover:bg-slate-700 disabled:opacity-40 disabled:pointer-events-none border border-slate-600/80 text-slate-100 text-sm font-bold inline-flex items-center justify-center gap-2 transition",
-        attrs: { type: "button", disabled: !canEditSubmitted() },
-        on: {
-          click: () => {
-            if (!canEditSubmitted()) return;
-            isEditingSubmitted = true;
-            submitState = "idle";
-            renderGuessForm(confirmedGuessText);
-            if (guessInput && !guessInput.disabled) {
-              guessInput.focus();
-              const len = guessInput.value.length;
-              guessInput.setSelectionRange(len, len);
-            }
+    editGuessBtn = isSoloMode
+      ? null
+      : el(
+          "button",
+          {
+            id: "btn-edit-guess",
+            className:
+              "min-h-[44px] px-4 rounded-xl bg-slate-800/90 hover:bg-slate-700 disabled:opacity-40 disabled:pointer-events-none border border-slate-600/80 text-slate-100 text-sm font-bold inline-flex items-center justify-center gap-2 transition",
+            attrs: { type: "button", disabled: !canEditSubmitted() },
+            on: {
+              click: () => {
+                if (!canEditSubmitted()) return;
+                isEditingSubmitted = true;
+                submitState = "idle";
+                renderGuessForm(confirmedGuessText);
+                if (guessInput && !guessInput.disabled) {
+                  guessInput.focus();
+                  const len = guessInput.value.length;
+                  guessInput.setSelectionRange(len, len);
+                }
+              },
+            },
           },
-        },
-      },
-      icon(Pencil, "w-4 h-4 text-amber-300"),
-      el("span", { text: "ערוך ניחוש" }),
-    );
+          icon(Pencil, "w-4 h-4 text-amber-300"),
+          el("span", { text: "ערוך ניחוש" }),
+        );
+
+    const editActionRow = editGuessBtn
+      ? el("div", { className: "pt-1 flex justify-center" }, editGuessBtn)
+      : null;
 
     guessCardSlot.replaceChildren(
       el(
@@ -766,7 +770,7 @@ export function createInputScreen(
           text: guessText,
         }),
         submittedCountHint,
-        el("div", { className: "pt-1 flex justify-center" }, editGuessBtn),
+        editActionRow,
       ),
     );
 
@@ -1357,7 +1361,7 @@ export function createInputScreen(
           : "border-slate-700/80 bg-slate-900/70 text-slate-200";
 
     const kickMidRoundBtn =
-      isHost && !player.isHost
+      canHostKick && !player.isHost
         ? disconnected
           ? el(
               "button",
@@ -1581,7 +1585,7 @@ export function createInputScreen(
     const nextChipsSignature = getPlayerChipSignature(
       displayPlayers,
       submittedSet,
-      isHost,
+      canHostKick,
       confirmingKickPlayerId,
     );
     if (nextChipsSignature !== lastChipsSignature) {
@@ -1597,7 +1601,7 @@ export function createInputScreen(
               const itemSig = getPlayerChipItemSignature(
                 player,
                 done,
-                isHost,
+                canHostKick,
                 confirmingKickPlayerId,
               );
               const node = buildPlayerChip(player, done);
@@ -1615,12 +1619,13 @@ export function createInputScreen(
             }
 
             for (let i = 0; i < displayPlayers.length; i += 1) {
-              const player = displayPlayers[i]!;
+              const player = displayPlayers[i];
+              if (!player) continue;
               const done = submittedSet.has(player.id);
               const itemSig = getPlayerChipItemSignature(
                 player,
                 done,
-                isHost,
+                canHostKick,
                 confirmingKickPlayerId,
               );
               const existing = chipEntries.get(player.id);
