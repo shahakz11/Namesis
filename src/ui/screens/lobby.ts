@@ -1607,25 +1607,23 @@ export function createLobbyScreen(
   let disposed = false;
   let startBarResizeObserver: ResizeObserver | null = null;
   let scrollPaddingRafId: number | null = null;
+  let lastScrollPaddingValue: string | null = null;
 
   const syncScrollPaddingBottom = (): void => {
     if (disposed || !stickyStartBar) return;
     const rectHeight = stickyStartBar.getBoundingClientRect().height;
     const barHeight = rectHeight > 0 ? rectHeight : stickyStartBar.offsetHeight;
-    if (barHeight > 0) {
-      document.documentElement.style.setProperty(
-        SCROLL_PADDING_BOTTOM_VAR,
-        `${Math.ceil(barHeight) + SCROLL_PADDING_BOTTOM_BUFFER_PX}px`,
-      );
-    } else {
-      document.documentElement.style.setProperty(
-        SCROLL_PADDING_BOTTOM_VAR,
-        SCROLL_PADDING_BOTTOM_FALLBACK,
-      );
-    }
+    const nextValue =
+      barHeight > 0
+        ? `${Math.ceil(barHeight) + SCROLL_PADDING_BOTTOM_BUFFER_PX}px`
+        : SCROLL_PADDING_BOTTOM_FALLBACK;
+    if (nextValue === lastScrollPaddingValue) return;
+    lastScrollPaddingValue = nextValue;
+    document.documentElement.style.setProperty(SCROLL_PADDING_BOTTOM_VAR, nextValue);
   };
 
   if (stickyStartBar) {
+    syncScrollPaddingBottom();
     if (typeof ResizeObserver === "function") {
       startBarResizeObserver = new ResizeObserver(() => {
         syncScrollPaddingBottom();
@@ -1913,6 +1911,8 @@ export function createLobbyScreen(
   }
 
   let lastPlayerListSignature: string | null = null;
+  let lastCanStart: boolean | null = null;
+  let lastSettingsSummarySignature: string | null = null;
   let prevMembership = new Map<string, { nickname: string; isBot: boolean }>(
     Object.values(initialRoom.players).map((p) => [p.id, { nickname: p.nickname, isBot: p.isBot }]),
   );
@@ -2085,59 +2085,67 @@ export function createLobbyScreen(
         startHelper.textContent = "יש לבחור לפחות חוק אחד במצב מותאם אישית כדי להתחיל";
       }
       startHelper.hidden = canStart;
-      syncScrollPaddingBottom();
+      const canStartChanged = lastCanStart !== null && canStart !== lastCanStart;
+      lastCanStart = canStart;
+      if (!startBarResizeObserver && canStartChanged) {
+        syncScrollPaddingBottom();
+      }
     } else if (playerSettingsSummary) {
-      const modePreset = LOBBY_MODE_PRESETS[activeMode];
       const customPool =
         activeMode === "custom"
           ? normalizeCustomConstraintPool(room.settings.customConstraintPool)
           : [];
-      const customRuleLabels = customPool.map((id) => getConstraintById(id).label);
-      const guestBadgeText =
-        activeMode === "custom"
-          ? formatCustomModeBadgeText(customPool.length)
-          : modePreset.guestBadge;
-      const pills = [
-        `${room.settings.roundsCount} סיבובים`,
-        `${room.settings.roundDurationSec} שניות לסיבוב`,
-      ];
-      const customSummaryLine =
-        activeMode === "custom" && customRuleLabels.length > 0
-          ? el("p", {
-              id: "guest-custom-rules-summary",
-              className: "w-full text-center text-xs text-slate-300 mt-1 leading-relaxed",
-              text:
-                customRuleLabels.length <= 4
-                  ? `חוקים פעילים: ${customRuleLabels.join(" • ")}`
-                  : `חוקים פעילים: ${customRuleLabels.slice(0, 4).join(" • ")} ועוד ${customRuleLabels.length - 4}`,
-              attrs: { title: customRuleLabels.join(" • ") },
-            })
-          : null;
+      const nextSettingsSummarySignature = `${activeMode}|${room.settings.roundsCount}|${room.settings.roundDurationSec}|${customPool.join(",")}`;
+      if (nextSettingsSummarySignature !== lastSettingsSummarySignature) {
+        lastSettingsSummarySignature = nextSettingsSummarySignature;
+        const modePreset = LOBBY_MODE_PRESETS[activeMode];
+        const customRuleLabels = customPool.map((id) => getConstraintById(id).label);
+        const guestBadgeText =
+          activeMode === "custom"
+            ? formatCustomModeBadgeText(customPool.length)
+            : modePreset.guestBadge;
+        const pills = [
+          `${room.settings.roundsCount} סיבובים`,
+          `${room.settings.roundDurationSec} שניות לסיבוב`,
+        ];
+        const customSummaryLine =
+          activeMode === "custom" && customRuleLabels.length > 0
+            ? el("p", {
+                id: "guest-custom-rules-summary",
+                className: "w-full text-center text-xs text-slate-300 mt-1 leading-relaxed",
+                text:
+                  customRuleLabels.length <= 4
+                    ? `חוקים פעילים: ${customRuleLabels.join(" • ")}`
+                    : `חוקים פעילים: ${customRuleLabels.slice(0, 4).join(" • ")} ועוד ${customRuleLabels.length - 4}`,
+                attrs: { title: customRuleLabels.join(" • ") },
+              })
+            : null;
 
-      playerSettingsSummary.replaceChildren(
-        el("span", {
-          id: "guest-mode-badge",
-          className: `px-3 py-1 rounded-full border text-xs font-bold ${modePreset.guestBadgeClass}`,
-          text: guestBadgeText,
-          attrs:
-            activeMode === "custom" && customRuleLabels.length > 0
-              ? { title: customRuleLabels.join(" • ") }
-              : undefined,
-          dataset: {
-            guestModeBadge: "true",
-            constraintMode: activeMode,
-            ...(activeMode === "custom" ? { customRuleCount: String(customPool.length) } : {}),
-          },
-        }),
-        ...pills.map((label) =>
+        playerSettingsSummary.replaceChildren(
           el("span", {
-            className:
-              "px-3 py-1 rounded-full bg-slate-800/80 border border-slate-700 text-xs font-bold text-slate-200",
-            text: label,
+            id: "guest-mode-badge",
+            className: `px-3 py-1 rounded-full border text-xs font-bold ${modePreset.guestBadgeClass}`,
+            text: guestBadgeText,
+            attrs:
+              activeMode === "custom" && customRuleLabels.length > 0
+                ? { title: customRuleLabels.join(" • ") }
+                : undefined,
+            dataset: {
+              guestModeBadge: "true",
+              constraintMode: activeMode,
+              ...(activeMode === "custom" ? { customRuleCount: String(customPool.length) } : {}),
+            },
           }),
-        ),
-        ...(customSummaryLine ? [customSummaryLine] : []),
-      );
+          ...pills.map((label) =>
+            el("span", {
+              className:
+                "px-3 py-1 rounded-full bg-slate-800/80 border border-slate-700 text-xs font-bold text-slate-200",
+              text: label,
+            }),
+          ),
+          ...(customSummaryLine ? [customSummaryLine] : []),
+        );
+      }
     }
   };
 
@@ -2154,6 +2162,7 @@ export function createLobbyScreen(
       }
       startBarResizeObserver?.disconnect();
       startBarResizeObserver = null;
+      lastScrollPaddingValue = null;
       if (stickyStartBar) {
         document.documentElement.style.removeProperty(SCROLL_PADDING_BOTTOM_VAR);
       }

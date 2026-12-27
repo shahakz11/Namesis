@@ -14887,7 +14887,7 @@ describe("WCAG 2.2 SC 2.4.11 Dynamic scroll-padding-bottom for #lobby-start-bar"
         document.documentElement.style.getPropertyValue("--namesis-scroll-padding-bottom"),
       ).toBe("121px");
 
-      // Adding a second player hides startHelper and shrinks #lobby-start-bar during patch()
+      // Adding a second player hides startHelper and shrinks #lobby-start-bar; ResizeObserver syncs the new height
       currentHeight = 82.6;
       const twoPlayerRoom: RoomState = {
         ...room,
@@ -14897,6 +14897,7 @@ describe("WCAG 2.2 SC 2.4.11 Dynamic scroll-padding-bottom for #lobby-start-bar"
         },
       };
       view.patch(twoPlayerRoom, "ready");
+      resizeCallback!([], {} as ResizeObserver);
       expect(
         document.documentElement.style.getPropertyValue("--namesis-scroll-padding-bottom"),
       ).toBe("99px");
@@ -14907,7 +14908,7 @@ describe("WCAG 2.2 SC 2.4.11 Dynamic scroll-padding-bottom for #lobby-start-bar"
         configurable: true,
         value: 92,
       });
-      view.patch(twoPlayerRoom, "ready");
+      resizeCallback!([], {} as ResizeObserver);
       expect(
         document.documentElement.style.getPropertyValue("--namesis-scroll-padding-bottom"),
       ).toBe("108px");
@@ -16293,5 +16294,540 @@ describe("Shared kickPlayerButton & roundBadges helpers", () => {
       text: "כפילות 💥",
       className: "border-rose-400/45 bg-rose-500/20 text-rose-200",
     });
+  });
+});
+
+describe("room sync DOM memoization & layout read guards", () => {
+  const buildPlayer = (index: number): Player => ({
+    id: `p_${String(index).padStart(2, "0")}`,
+    nickname: `שחקן ${index}`,
+    isHost: index === 1,
+    isBot: index > 1 && index % 2 === 0,
+    avatarEmoji: AVATAR_EMOJIS[index % AVATAR_EMOJIS.length],
+    avatarColor: AVATAR_COLORS[index % AVATAR_COLORS.length],
+    connected: true,
+    score: (25 - index) * 25,
+    streak: index % 3,
+    bestRarityCount: index * 10,
+    firstPlaceCount: index === 1 ? 2 : 0,
+    validRounds: 1,
+    joinedMidRound: false,
+  });
+
+  const buildManyPlayerRoom = (count: number, phase: RoomState["phase"]): RoomState => {
+    const room = createRoomState("MEMO1", {
+      roundsCount: 5,
+      roundDurationSec: 30,
+      constraintMode: "classic",
+      hostPlays: true,
+    });
+    room.phase = phase;
+    room.round = 1;
+    room.roundTotalDurationMs = 30_000;
+    room.players = {};
+    for (let i = 1; i <= count; i++) {
+      const player = buildPlayer(i);
+      room.players[player.id] = player;
+    }
+    if (phase === "results" || phase === "podium") {
+      room.roundResults[1] = Object.values(room.players).map(
+        (p, idx): RoundResult => ({
+          playerId: p.id,
+          nickname: p.nickname,
+          submittedName: "עתליה",
+          canonicalName: "עתליה",
+          status: "valid",
+          count: 100 + idx * 10,
+          rank: idx + 1,
+          basePoints: Math.max(25, 100 - idx * 10),
+          points: Math.max(25, 100 - idx * 10),
+          rarityBonus: 0,
+          rarityPct: Math.max(10, 95 - idx * 3),
+          rarityTier: "very_rare",
+          source: "local_db",
+        }),
+      );
+    }
+    return room;
+  };
+
+  afterEach(() => {
+    document.body.innerHTML = "";
+    document.documentElement.style.removeProperty("--namesis-scroll-padding-bottom");
+    vi.restoreAllMocks();
+  });
+
+  it("Host Lobby skips getBoundingClientRect and identical CSS writes on unchanged patches (without ResizeObserver) and updates on canStart changes", () => {
+    const origRO = globalThis.ResizeObserver;
+    // Ensure ResizeObserver is absent to test jsdom fallback path
+    Reflect.deleteProperty(globalThis, "ResizeObserver");
+
+    try {
+      const root = document.createElement("div");
+      document.body.appendChild(root);
+
+      const room = buildManyPlayerRoom(1, "lobby");
+      const lobby = createLobbyScreen(
+        room,
+        "host",
+        "p_01",
+        "ready",
+        "https://namesis.app/",
+        "מארח",
+        {
+          onUpdateSettings: vi.fn(),
+          onToggleHostPlays: vi.fn(),
+          onHostNicknameChange: vi.fn(),
+          onAddBot: vi.fn(),
+          onKickPlayer: vi.fn(),
+          onStartGame: vi.fn(),
+          onNotify: vi.fn(),
+        },
+      );
+      root.appendChild(lobby.element);
+
+      const stickyBar = root.querySelector<HTMLElement>("#lobby-start-bar");
+      expect(stickyBar).not.toBeNull();
+
+      let mockedHeight = 110;
+      const rectSpy = vi.spyOn(stickyBar!, "getBoundingClientRect").mockImplementation(
+        () =>
+          ({
+            height: mockedHeight,
+            width: 800,
+            top: 0,
+            left: 0,
+            right: 800,
+            bottom: mockedHeight,
+            x: 0,
+            y: 0,
+            toJSON: () => ({}),
+          }) as DOMRect,
+      );
+      const setPropertySpy = vi.spyOn(document.documentElement.style, "setProperty");
+
+      // 20 unchanged host lobby patches -> 0 layout reads and 0 CSS writes
+      for (let i = 0; i < 20; i++) {
+        lobby.patch(structuredClone(room), "ready");
+      }
+      expect(rectSpy).toHaveBeenCalledTimes(0);
+      expect(setPropertySpy).toHaveBeenCalledTimes(0);
+
+      // Toggling canStart from false -> true triggers exactly 1 layout read and 1 CSS write
+      const twoPlayerRoom = buildManyPlayerRoom(2, "lobby");
+      mockedHeight = 84;
+      lobby.patch(twoPlayerRoom, "ready");
+      expect(rectSpy).toHaveBeenCalledTimes(1);
+      expect(setPropertySpy).toHaveBeenCalledTimes(1);
+      expect(
+        document.documentElement.style.getPropertyValue("--namesis-scroll-padding-bottom"),
+      ).toBe("100px");
+
+      // Toggling canStart back to false with unchanged bar height reads once but skips redundant CSS write
+      lobby.patch(structuredClone(room), "ready");
+      expect(rectSpy).toHaveBeenCalledTimes(2);
+      expect(setPropertySpy).toHaveBeenCalledTimes(1);
+
+      lobby.dispose();
+    } finally {
+      if (origRO !== undefined) {
+        globalThis.ResizeObserver = origRO;
+      }
+    }
+  });
+
+  it("Host Lobby skips syncScrollPaddingBottom in patch() when ResizeObserver is active and deduplicates observer CSS writes", () => {
+    const origRO = globalThis.ResizeObserver;
+    const observerCallbacks: ResizeObserverCallback[] = [];
+    const observeSpy = vi.fn();
+    const disconnectSpy = vi.fn();
+
+    class MockResizeObserver implements ResizeObserver {
+      constructor(cb: ResizeObserverCallback) {
+        observerCallbacks.push(cb);
+      }
+      observe = observeSpy;
+      unobserve = vi.fn();
+      disconnect = disconnectSpy;
+    }
+
+    globalThis.ResizeObserver = MockResizeObserver as unknown as typeof ResizeObserver;
+
+    try {
+      const root = document.createElement("div");
+      document.body.appendChild(root);
+
+      const room = buildManyPlayerRoom(1, "lobby");
+      const lobby = createLobbyScreen(
+        room,
+        "host",
+        "p_01",
+        "ready",
+        "https://namesis.app/",
+        "מארח",
+        {
+          onUpdateSettings: vi.fn(),
+          onToggleHostPlays: vi.fn(),
+          onHostNicknameChange: vi.fn(),
+          onAddBot: vi.fn(),
+          onKickPlayer: vi.fn(),
+          onStartGame: vi.fn(),
+          onNotify: vi.fn(),
+        },
+      );
+      root.appendChild(lobby.element);
+
+      const stickyBar = root.querySelector<HTMLElement>("#lobby-start-bar")!;
+      expect(observeSpy).toHaveBeenCalledWith(stickyBar);
+
+      let mockedHeight = 96;
+      const rectSpy = vi.spyOn(stickyBar, "getBoundingClientRect").mockImplementation(
+        () =>
+          ({
+            height: mockedHeight,
+            width: 800,
+            top: 0,
+            left: 0,
+            right: 800,
+            bottom: mockedHeight,
+            x: 0,
+            y: 0,
+            toJSON: () => ({}),
+          }) as DOMRect,
+      );
+      const setPropertySpy = vi.spyOn(document.documentElement.style, "setProperty");
+
+      // Both unchanged and canStart-toggling patches skip synchronous layout reads when ResizeObserver is active
+      for (let i = 0; i < 10; i++) {
+        lobby.patch(structuredClone(room), "ready");
+      }
+      lobby.patch(buildManyPlayerRoom(2, "lobby"), "ready");
+      expect(rectSpy).toHaveBeenCalledTimes(0);
+      expect(setPropertySpy).toHaveBeenCalledTimes(0);
+
+      // ResizeObserver callback writes once and skips duplicate identical values
+      const triggerResize = (): void => {
+        for (const cb of observerCallbacks) {
+          cb([], {} as ResizeObserver);
+        }
+      };
+      triggerResize();
+      expect(setPropertySpy).toHaveBeenCalledTimes(1);
+      expect(
+        document.documentElement.style.getPropertyValue("--namesis-scroll-padding-bottom"),
+      ).toBe("112px");
+
+      triggerResize();
+      expect(setPropertySpy).toHaveBeenCalledTimes(1);
+
+      mockedHeight = 120;
+      triggerResize();
+      expect(setPropertySpy).toHaveBeenCalledTimes(2);
+      expect(
+        document.documentElement.style.getPropertyValue("--namesis-scroll-padding-bottom"),
+      ).toBe("136px");
+
+      lobby.dispose();
+      expect(disconnectSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      if (origRO !== undefined) {
+        globalThis.ResizeObserver = origRO;
+      } else {
+        Reflect.deleteProperty(globalThis, "ResizeObserver");
+      }
+    }
+  });
+
+  it("Guest Lobby preserves playerSettingsSummary DOM nodes on unchanged patches and updates immediately when settings change", () => {
+    const root = document.createElement("div");
+    document.body.appendChild(root);
+
+    const room = buildManyPlayerRoom(3, "lobby");
+    const lobby = createLobbyScreen(
+      room,
+      "player",
+      "p_02",
+      "ready",
+      "https://namesis.app/",
+      "שחקן",
+      {
+        onUpdateSettings: vi.fn(),
+        onToggleHostPlays: vi.fn(),
+        onHostNicknameChange: vi.fn(),
+        onAddBot: vi.fn(),
+        onKickPlayer: vi.fn(),
+        onStartGame: vi.fn(),
+        onNotify: vi.fn(),
+      },
+    );
+    root.appendChild(lobby.element);
+
+    const initialBadge = root.querySelector<HTMLElement>("#guest-mode-badge");
+    expect(initialBadge).not.toBeNull();
+    const summaryContainer = initialBadge!.parentElement!;
+    const initialChildren = Array.from(summaryContainer.children);
+
+    // Unchanged settings patches (even with player list mutations) preserve exact DOM nodes
+    for (let i = 0; i < 5; i++) {
+      const next = structuredClone(room);
+      next.players[`p_extra_${i}`] = buildPlayer(10 + i);
+      lobby.patch(next, "ready");
+    }
+    expect(Array.from(summaryContainer.children)).toEqual(initialChildren);
+    expect(root.querySelector("#guest-mode-badge")).toBe(initialBadge);
+
+    // Changing roundsCount updates immediately
+    const updatedRounds = structuredClone(room);
+    updatedRounds.settings.roundsCount = 7;
+    lobby.patch(updatedRounds, "ready");
+    expect(summaryContainer.textContent).toContain("7 סיבובים");
+    expect(root.querySelector("#guest-mode-badge")).not.toBe(initialBadge);
+
+    // Switching to custom mode and changing customConstraintPool updates immediately
+    const customRoom = structuredClone(updatedRounds);
+    customRoom.settings.constraintMode = "custom";
+    customRoom.settings.customConstraintPool = [...ALL_ACTIVE_CONSTRAINT_IDS.slice(0, 2)];
+    lobby.patch(customRoom, "ready");
+    const customBadge = root.querySelector<HTMLElement>("#guest-mode-badge");
+    expect(customBadge?.dataset.customRuleCount).toBe("2");
+
+    // Identical custom pool patch preserves node
+    lobby.patch(structuredClone(customRoom), "ready");
+    expect(root.querySelector("#guest-mode-badge")).toBe(customBadge);
+
+    // Adding a rule to custom pool updates immediately
+    const customRoom2 = structuredClone(customRoom);
+    customRoom2.settings.customConstraintPool = [...ALL_ACTIVE_CONSTRAINT_IDS.slice(0, 3)];
+    lobby.patch(customRoom2, "ready");
+    expect(root.querySelector<HTMLElement>("#guest-mode-badge")?.dataset.customRuleCount).toBe("3");
+
+    lobby.dispose();
+  });
+
+  it("Results renderLeaderboard preserves DOM nodes on unchanged patches and key-order shifts, and updates on player mutations", () => {
+    const root = document.createElement("div");
+    document.body.appendChild(root);
+
+    const room = buildManyPlayerRoom(24, "results");
+    const resultsView = createResultsScreen(room, "host", "p_01", new Map(), {
+      onNextRound: vi.fn(),
+      onPlayCue: vi.fn(),
+      onKickPlayer: vi.fn(),
+    });
+    root.appendChild(resultsView.element);
+
+    const leaderboardOl = root.querySelector<HTMLOListElement>("#leaderboard-card ol")!;
+    const initialRows = Array.from(leaderboardOl.children);
+    expect(initialRows.length).toBe(24);
+
+    // Unchanged patch + reversed JSON key order in room.players -> 0 torn-down DOM nodes
+    const reorderedRoom = structuredClone(room);
+    reorderedRoom.isLocked = true;
+    reorderedRoom.players = Object.fromEntries(Object.entries(room.players).reverse());
+
+    const replaceSpy = vi.spyOn(leaderboardOl, "replaceChildren");
+    resultsView.patch(structuredClone(room));
+    resultsView.patch(reorderedRoom);
+    expect(replaceSpy).toHaveBeenCalledTimes(0);
+    expect(Array.from(leaderboardOl.children)).toEqual(initialRows);
+
+    // Avatar update triggers immediate rebuild
+    const avatarUpdated = structuredClone(room);
+    const nextResultsEmoji = AVATAR_EMOJIS.find(
+      (emoji) => emoji !== avatarUpdated.players["p_03"]!.avatarEmoji,
+    )!;
+    avatarUpdated.players["p_03"]!.avatarEmoji = nextResultsEmoji;
+    resultsView.patch(avatarUpdated);
+    expect(replaceSpy).toHaveBeenCalledTimes(1);
+    expect(
+      leaderboardOl.querySelector('[data-leaderboard-player-id="p_03"]')?.textContent,
+    ).toContain(nextResultsEmoji);
+
+    // Player kick triggers immediate rebuild
+    const kickedRoom = structuredClone(avatarUpdated);
+    delete kickedRoom.players["p_03"];
+    resultsView.patch(kickedRoom);
+    expect(replaceSpy).toHaveBeenCalledTimes(2);
+    expect(leaderboardOl.children.length).toBe(23);
+    expect(leaderboardOl.querySelector('[data-leaderboard-player-id="p_03"]')).toBeNull();
+
+    resultsView.dispose();
+  });
+
+  it("Podium renderStandings preserves DOM nodes on unchanged patches and key-order shifts, and updates on player mutations", () => {
+    const root = document.createElement("div");
+    document.body.appendChild(root);
+
+    const room = buildManyPlayerRoom(24, "podium");
+    const podiumView = createPodiumScreen(room, "host", "p_01", "https://namesis.app/?room=MEMO1", {
+      onPlayAgain: vi.fn(),
+      onReturnHome: vi.fn(),
+      onNotify: vi.fn(),
+      onPlayCue: vi.fn(),
+      onKickPlayer: vi.fn(),
+    });
+    root.appendChild(podiumView.element);
+
+    const standingsOl = root.querySelector<HTMLOListElement>("#podium-standings-card ol")!;
+    const initialRows = Array.from(standingsOl.children);
+    expect(initialRows.length).toBe(24);
+
+    const reorderedRoom = structuredClone(room);
+    reorderedRoom.isLocked = true;
+    reorderedRoom.players = Object.fromEntries(Object.entries(room.players).reverse());
+
+    const replaceSpy = vi.spyOn(standingsOl, "replaceChildren");
+    podiumView.patch(structuredClone(room));
+    podiumView.patch(reorderedRoom);
+    expect(replaceSpy).toHaveBeenCalledTimes(0);
+    expect(Array.from(standingsOl.children)).toEqual(initialRows);
+
+    // Avatar update triggers immediate rebuild
+    const avatarUpdated = structuredClone(room);
+    const nextPodiumEmoji = AVATAR_EMOJIS.find(
+      (emoji) => emoji !== avatarUpdated.players["p_05"]!.avatarEmoji,
+    )!;
+    avatarUpdated.players["p_05"]!.avatarEmoji = nextPodiumEmoji;
+    podiumView.patch(avatarUpdated);
+    expect(replaceSpy).toHaveBeenCalledTimes(1);
+    expect(
+      standingsOl.querySelector('[data-podium-standing-player-id="p_05"]')?.textContent,
+    ).toContain(nextPodiumEmoji);
+
+    // Player kick triggers immediate rebuild
+    const kickedRoom = structuredClone(avatarUpdated);
+    delete kickedRoom.players["p_04"];
+    podiumView.patch(kickedRoom);
+    expect(replaceSpy).toHaveBeenCalledTimes(2);
+    expect(standingsOl.children.length).toBe(23);
+    expect(standingsOl.querySelector('[data-podium-standing-player-id="p_04"]')).toBeNull();
+
+    podiumView.dispose?.();
+  });
+
+  it("Input pauseToggleBtn preserves SVG/span children across 24 submissions and updates on pause/finalizing changes", () => {
+    const root = document.createElement("div");
+    document.body.appendChild(root);
+
+    const room = buildManyPlayerRoom(24, "input");
+    const inputView = createInputScreen(room, "host", "p_01", {
+      onSubmitGuess: vi.fn(),
+      onFinishRoundEarly: vi.fn(),
+      onKickPlayer: vi.fn(),
+      onTogglePause: vi.fn(),
+    });
+    root.appendChild(inputView.element);
+
+    const pauseBtn = root.querySelector<HTMLButtonElement>("#btn-toggle-pause")!;
+    const initialChildren = Array.from(pauseBtn.children);
+    expect(initialChildren.length).toBe(2);
+    const replaceSpy = vi.spyOn(pauseBtn, "replaceChildren");
+
+    // 24 incremental player submissions -> 0 pauseToggleBtn rebuilds
+    const workingRoom = structuredClone(room);
+    for (let i = 1; i <= 24; i++) {
+      workingRoom.submittedPlayerIds = [
+        ...workingRoom.submittedPlayerIds,
+        `p_${String(i).padStart(2, "0")}`,
+      ];
+      inputView.patchRoom(structuredClone(workingRoom));
+    }
+    expect(replaceSpy).toHaveBeenCalledTimes(0);
+    expect(Array.from(pauseBtn.children)).toEqual(initialChildren);
+    expect(pauseBtn.disabled).toBe(false);
+
+    // Finalizing disables the button without rebuilding its children
+    const finalizingRoom = structuredClone(workingRoom);
+    finalizingRoom.isFinalizingRound = true;
+    inputView.patchRoom(finalizingRoom);
+    expect(pauseBtn.disabled).toBe(true);
+    expect(replaceSpy).toHaveBeenCalledTimes(0);
+
+    // Toggling isPaused updates aria-pressed, label, and children immediately
+    const pausedRoom = structuredClone(workingRoom);
+    pausedRoom.isPaused = true;
+    inputView.patchRoom(pausedRoom);
+    expect(pauseBtn.disabled).toBe(false);
+    expect(pauseBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(pauseBtn.textContent).toContain("המשך סיבוב");
+    expect(replaceSpy).toHaveBeenCalledTimes(1);
+
+    // Unchanged paused patch preserves children
+    const pausedChildren = Array.from(pauseBtn.children);
+    inputView.patchRoom(structuredClone(pausedRoom));
+    expect(replaceSpy).toHaveBeenCalledTimes(1);
+    expect(Array.from(pauseBtn.children)).toEqual(pausedChildren);
+
+    // Resuming updates back to pause icon & label
+    const resumedRoom = structuredClone(workingRoom);
+    resumedRoom.isPaused = false;
+    inputView.patchRoom(resumedRoom);
+    expect(pauseBtn.getAttribute("aria-pressed")).toBe("false");
+    expect(pauseBtn.textContent).toContain("השהה סיבוב");
+    expect(replaceSpy).toHaveBeenCalledTimes(2);
+
+    inputView.dispose?.();
+  });
+
+  it("App headerLockBtn populates on first visible render, preserves children on unrelated syncs, and updates on lock toggle", async () => {
+    const root = document.createElement("div");
+    document.body.appendChild(root);
+
+    const dispose = mountNamesisApp(root);
+    try {
+      // Open a multiplayer host room from Home
+      const hostBtn = Array.from(root.querySelectorAll<HTMLButtonElement>("button")).find((b) =>
+        b.textContent?.includes("יצירת משחק חדש"),
+      );
+      expect(hostBtn).toBeDefined();
+      hostBtn!.click();
+
+      // Wait for async lobby screen chunk to mount
+      await vi.waitFor(() => {
+        expect(root.querySelector("#btn-start-game")).not.toBeNull();
+      });
+
+      const lockBtn = root.querySelector<HTMLButtonElement>("#btn-header-room-lock")!;
+      expect(lockBtn.hidden).toBe(false);
+      expect(lockBtn.children.length).toBe(2);
+      expect(lockBtn.dataset.roomLocked).toBe("false");
+      expect(lockBtn.textContent).toContain("החדר פתוח");
+
+      const initialChildren = Array.from(lockBtn.children);
+      const replaceSpy = vi.spyOn(lockBtn, "replaceChildren");
+
+      // Trigger unrelated room syncs (adding bots + changing mode) -> 0 headerLockBtn rebuilds
+      const addBotBtn = Array.from(root.querySelectorAll<HTMLButtonElement>("button")).find((b) =>
+        b.textContent?.includes("הוסף בוט"),
+      );
+      expect(addBotBtn).toBeDefined();
+      addBotBtn!.click();
+      root.querySelector<HTMLButtonElement>("#btn-mode-spicy")?.click();
+
+      expect(replaceSpy).toHaveBeenCalledTimes(0);
+      expect(Array.from(lockBtn.children)).toEqual(initialChildren);
+
+      // Toggling lock updates immediately
+      lockBtn.click();
+      expect(replaceSpy).toHaveBeenCalledTimes(1);
+      expect(lockBtn.dataset.roomLocked).toBe("true");
+      expect(lockBtn.getAttribute("aria-pressed")).toBe("true");
+      expect(lockBtn.textContent).toContain("החדר נעול");
+
+      // Another unrelated sync while locked -> still 0 extra rebuilds
+      const lockedChildren = Array.from(lockBtn.children);
+      root.querySelector<HTMLButtonElement>("#btn-mode-classic")?.click();
+      expect(replaceSpy).toHaveBeenCalledTimes(1);
+      expect(Array.from(lockBtn.children)).toEqual(lockedChildren);
+
+      // Unlocking updates immediately
+      lockBtn.click();
+      expect(replaceSpy).toHaveBeenCalledTimes(2);
+      expect(lockBtn.dataset.roomLocked).toBe("false");
+      expect(lockBtn.getAttribute("aria-pressed")).toBe("false");
+      expect(lockBtn.textContent).toContain("החדר פתוח");
+    } finally {
+      dispose();
+    }
   });
 });
