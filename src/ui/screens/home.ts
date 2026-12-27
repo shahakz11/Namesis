@@ -26,6 +26,7 @@ import {
   Users,
   X,
 } from "lucide";
+import { COUNTRY_META, getCountryMeta } from "@/data/countryMeta";
 import { NAMES_DB_COUNT } from "@/data/namesMeta";
 import {
   formatDailyCountdown,
@@ -38,10 +39,14 @@ import {
   type CountryCode,
   DEFAULT_COUNTRY_CODE,
   DEFAULT_PLAYER_AVATAR,
+  GAME_COUNTRIES,
+  type GameCountry,
   type PlayerAvatar,
   type RoundPhase,
+  resolveGameCountry,
   sanitizeRoomCode,
 } from "@/types";
+import { announcePolite } from "../announcer";
 import { createAvatarControlGroup } from "../components/avatarControlGroup";
 import { createRecoveryActionButton, createRecoveryBanner } from "../components/recoveryBanner";
 import { createSoloCareerStrip } from "../components/soloCareerStrip";
@@ -91,6 +96,7 @@ export interface HomeScreenCallbacks {
   onViewDailySummary?: () => void;
   onDailyRollover?: () => void;
   onCreateHostRoom: () => void;
+  onCountryChange?: (country: GameCountry) => void;
   onJoinRoom: (
     roomCode: string,
     nickname: string,
@@ -122,6 +128,7 @@ export interface HomeScreenState {
   soloCareerStats?: SoloCareerStats | null;
   dailyChallenge?: HomeDailyChallengeState | null;
   dbCount?: number;
+  selectedCountry?: GameCountry;
 }
 
 export interface HomeScreenView {
@@ -536,7 +543,7 @@ export function createHomeScreen(
     {
       id: "btn-join-room",
       className:
-        "mt-auto w-full min-h-[52px] rounded-2xl btn-action-indigo disabled:opacity-45 disabled:cursor-not-allowed text-white font-black text-base px-5 inline-flex items-center justify-center gap-2 shadow-lg shadow-indigo-950/50 transition",
+        "w-full min-h-[52px] rounded-2xl btn-action-indigo disabled:opacity-45 disabled:cursor-not-allowed text-white font-black text-base px-5 inline-flex items-center justify-center gap-2 shadow-lg shadow-indigo-950/50 transition",
       attrs: { type: "submit" },
     },
     joinBtnIcon,
@@ -564,7 +571,7 @@ export function createHomeScreen(
   const joinForm = el(
     "form",
     {
-      className: "flex-1 flex flex-col gap-3.5",
+      className: "flex flex-col gap-3.5",
       attrs: { novalidate: true },
       on: {
         submit: (ev) => {
@@ -599,7 +606,7 @@ export function createHomeScreen(
       avatarControls.picker,
     ),
     errorBanner,
-    el("div", { className: "mt-auto flex flex-col gap-2" }, joinBtn, spectateSecondaryBtn),
+    el("div", { className: "flex flex-col gap-2" }, joinBtn, spectateSecondaryBtn),
   );
 
   const joinCard = el(
@@ -672,7 +679,7 @@ export function createHomeScreen(
   const startCard = el(
     "section",
     {
-      className: "glass-card-highlight rounded-3xl p-5 sm:p-6 flex flex-col justify-between gap-4",
+      className: "glass-card-highlight rounded-3xl p-5 sm:p-6 flex flex-col gap-4",
     },
     el(
       "div",
@@ -691,34 +698,101 @@ export function createHomeScreen(
       ),
       soloStatsStrip,
     ),
-    el("div", { className: "flex flex-col gap-3.5 mt-auto" }, soloBtn, createHostBtn),
+    el("div", { className: "flex flex-col gap-3.5" }, soloBtn, createHostBtn),
   );
 
-  // Hero Header
-  const dbCount = initial.dbCount ?? NAMES_DB_COUNT;
+  // Hero Header & Country Selector
+  let activeCountry: GameCountry = resolveGameCountry(initial.selectedCountry);
+  const ilDbCount = initial.dbCount ?? NAMES_DB_COUNT;
+
+  const getBadgeText = (country: GameCountry): string => {
+    const meta = getCountryMeta(country);
+    return meta.formatHomeBadge(country === "IL" ? ilDbCount : undefined);
+  };
+
+  const heroBadgeText = el("span", {
+    id: "home-dataset-badge-text",
+    text: getBadgeText(activeCountry),
+  });
+
+  const heroTagline = el("p", {
+    id: "home-tagline",
+    className: "text-slate-200 text-base sm:text-lg max-w-md mx-auto leading-relaxed",
+    text: getCountryMeta(activeCountry).homeTagline,
+  });
+
+  const countryButtons = new Map<GameCountry, HTMLButtonElement>();
+  const homeCountryPillClass = (selected: boolean): string =>
+    selected
+      ? "min-h-[44px] px-4 rounded-xl bg-amber-400 text-slate-950 font-black text-sm shadow transition inline-flex items-center justify-center gap-1.5"
+      : "min-h-[44px] px-4 rounded-xl text-slate-200 hover:text-white hover:bg-white/5 font-bold text-sm transition inline-flex items-center justify-center gap-1.5";
+
+  const syncHomeCountryUi = (): void => {
+    const meta = getCountryMeta(activeCountry);
+    heroBadgeText.textContent = getBadgeText(activeCountry);
+    heroTagline.textContent = meta.homeTagline;
+    for (const [code, btn] of countryButtons) {
+      const selected = code === activeCountry;
+      btn.className = homeCountryPillClass(selected);
+      btn.setAttribute("aria-pressed", String(selected));
+    }
+  };
+
+  const countrySelector = el(
+    "div",
+    {
+      id: "home-country-selector",
+      className:
+        "inline-flex items-center gap-1 p-1 rounded-2xl bg-slate-950/75 border border-white/15 shadow-inner",
+      attrs: { role: "group", "aria-label": "בחירת מדינת מאגר השמות" },
+    },
+    ...GAME_COUNTRIES.map((code) => {
+      const meta = COUNTRY_META[code];
+      const selected = code === activeCountry;
+      const btn = el("button", {
+        id: `btn-home-country-${code}`,
+        className: homeCountryPillClass(selected),
+        text: meta.selectorLabel,
+        attrs: {
+          type: "button",
+          "aria-pressed": String(selected),
+        },
+        dataset: { homeCountry: code },
+        on: {
+          click: () => {
+            if (activeCountry === code) return;
+            activeCountry = code;
+            syncHomeCountryUi();
+            callbacks.onCountryChange?.(code);
+            announcePolite(`נבחר מאגר שמות: ${meta.shortLabel}`);
+          },
+        },
+      });
+      countryButtons.set(code, btn);
+      return btn;
+    }),
+  );
+
   const hero = el(
     "header",
     { className: "text-center space-y-3.5 pt-2 pb-1" },
     el(
       "div",
       {
+        id: "home-dataset-badge",
         className:
           "inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-amber-400/15 border border-amber-400/35 text-amber-200 text-xs sm:text-sm font-bold",
       },
       icon(Sparkles, "w-4 h-4 text-amber-300"),
-      el("span", {
-        text: `מאגר הלמ״ס המלא • ${formatNumber(dbCount)} שמות ישראליים`,
-      }),
+      heroBadgeText,
     ),
     el("h1", {
       className: "brand-wordmark text-5xl sm:text-6xl font-black tracking-tight leading-none",
       text: "Namesis",
       attrs: { dir: "ltr" },
     }),
-    el("p", {
-      className: "text-slate-200 text-base sm:text-lg max-w-md mx-auto leading-relaxed",
-      text: "בחרו שם פרטי ישראלי שקיים אצל כמה שפחות אנשים במדינה — אבל אצל לפחות אדם אחד!",
-    }),
+    heroTagline,
+    el("div", { className: "flex justify-center pt-0.5" }, countrySelector),
   );
 
   // Resume Hosted Room Banner (shown when a valid saved host session exists and no ?room= deep-link is active)
@@ -999,7 +1073,7 @@ export function createHomeScreen(
 
   const cardsGrid = el(
     "div",
-    { className: "grid grid-cols-1 md:grid-cols-2 gap-5 items-stretch" },
+    { className: "grid grid-cols-1 md:grid-cols-2 gap-5 items-start" },
     deepLinked ? joinCard : startCard,
     deepLinked ? startCard : joinCard,
   );

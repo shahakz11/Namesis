@@ -5,6 +5,7 @@ import {
   DEFAULT_GAME_SETTINGS,
   type HostToClientMessage,
   MAX_PLAYERS_PER_ROOM,
+  type PeerStatus,
   type RoomState,
 } from "@/types";
 import { createInputScreen } from "@/ui/screens/input";
@@ -1648,6 +1649,7 @@ describe("Netlify HTTPS Relay (/api/room)", () => {
       },
       {
         peerFactory: () => mockPeer,
+        eagerPeerFallback: true,
         broadcastChannelFactory: () => null,
         relayFetch: controlledFetch,
         relayPollIntervalMs: 200,
@@ -6544,6 +6546,7 @@ describe("Host poll/sweep batch broadcast coalescing", () => {
       },
       {
         peerFactory: () => mockPeer,
+        eagerPeerFallback: true,
         broadcastChannelFactory: () => mockBc,
         relayFetch: spyFetch,
         relayPollIntervalMs: 200,
@@ -6783,6 +6786,297 @@ describe("Host poll/sweep batch broadcast coalescing", () => {
     host.broadcast(room, sanitizeRoomForPeer);
     await flushAsync();
     expect(broadcastCalls).toBe(1);
+
+    host.dispose();
+  });
+});
+
+describe("Host relay-first startup with lazy PeerJS fallback", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    resetMemoryStoreForTests();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  function makeMockPeer(id = "namesis-TEST1"): {
+    peer: PeerLike;
+    emit: (event: string, ...args: unknown[]) => void;
+    destroySpy: ReturnType<typeof vi.fn>;
+    reconnectSpy: ReturnType<typeof vi.fn>;
+  } {
+    const listeners = new Map<string, Array<(...args: unknown[]) => void>>();
+    const destroySpy = vi.fn();
+    const reconnectSpy = vi.fn();
+    const peer = {
+      id,
+      destroyed: false,
+      connect: vi.fn(),
+      destroy: destroySpy,
+      reconnect: reconnectSpy,
+      on(event: string, cb: (...args: unknown[]) => void) {
+        const list = listeners.get(event) ?? [];
+        list.push(cb);
+        listeners.set(event, list);
+        return this;
+      },
+    } as unknown as PeerLike;
+    return {
+      peer,
+      emit(event: string, ...args: unknown[]) {
+        for (const cb of listeners.get(event) ?? []) {
+          cb(...args);
+        }
+      },
+      destroySpy,
+      reconnectSpy,
+    };
+  }
+
+  it("never calls peerFactory during relay start(), reconnect(), or 409 room-code rotation when /api/room succeeds", async () => {
+    const baseFetch = makeRelayFetch();
+    // Pre-occupy COLL1 with another host so host_open gets HTTP 409 and rotates to COLL2
+    const occupyRes = await baseFetch("/api/room", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "host_open",
+        code: "COLL1",
+        hostToken: "other_host_token",
+      }),
+    });
+    expect(occupyRes.status).toBe(200);
+
+    const peerFactory = vi.fn(() => makeMockPeer().peer);
+    const statuses: PeerStatus[] = [];
+    const rotatedCodes: string[] = [];
+
+    const host = createHostTransport(
+      {
+        onPeerStatusChange: (status) => statuses.push(status),
+        onClientJoin: (_id, nick) => ({ accepted: true, assignedNickname: nick }),
+        onClientSubmit: vi.fn(),
+        onClientLeave: vi.fn(),
+        onPeerDisconnected: vi.fn(),
+        onRoomCodeChanged: (code) => rotatedCodes.push(code),
+      },
+      {
+        peerFactory,
+        broadcastChannelFactory: () => null,
+        relayFetch: baseFetch,
+        relayPollIntervalMs: 200,
+        generateRoomCode: () => "COLL2",
+      },
+    );
+
+    // 1. start() hits 409 on COLL1, rotates to COLL2, and activates relay
+    host.start("COLL1");
+    expect(host.status).toBe("connecting");
+    await flushAsync();
+    await flushAsync();
+
+    expect(rotatedCodes).toEqual(["COLL2"]);
+    expect(host.roomCode).toBe("COLL2");
+    expect(host.status).toBe("ready");
+    expect(peerFactory).toHaveBeenCalledTimes(0);
+
+    // 2. reconnect() resumes COLL2 over relay without touching PeerJS
+    host.reconnect();
+    expect(host.status).toBe("reconnecting");
+    await flushAsync();
+
+    expect(host.status).toBe("ready");
+    expect(peerFactory).toHaveBeenCalledTimes(0);
+
+    // 3. Fresh start() on a clean code also never calls peerFactory
+    host.start("CLEAN");
+    expect(host.status).toBe("connecting");
+    await flushAsync();
+
+    expect(host.roomCode).toBe("CLEAN");
+    expect(host.status).toBe("ready");
+    expect(peerFactory).toHaveBeenCalledTimes(0);
+    expect(statuses).toContain("connecting");
+    expect(statuses).toContain("reconnecting");
+    expect(statuses).toContain("ready");
+
+    host.dispose();
+  });
+
+  it("lazily falls back to PeerJS on non-JSON 404 (static host), network error, or non-JSON 5xx and reaches ready", async () => {
+    const scenarios: Array<{ name: string; relayFetch: FetchLike }> = [
+      {
+        name: "non-JSON 404",
+        relayFetch: vi.fn(
+          async () =>
+            new Response("<html><body>404 Not Found</body></html>", {
+              status: 404,
+              headers: { "Content-Type": "text/html" },
+            }),
+        ),
+      },
+      {
+        name: "network error",
+        relayFetch: vi.fn(async () => {
+          throw new TypeError("Failed to fetch");
+        }),
+      },
+      {
+        name: "non-JSON 502",
+        relayFetch: vi.fn(
+          async () =>
+            new Response("<html><body>502 Bad Gateway</body></html>", {
+              status: 502,
+              headers: { "Content-Type": "text/html" },
+            }),
+        ),
+      },
+    ];
+
+    for (const scenario of scenarios) {
+      const mockPeer = makeMockPeer("namesis-STAT1");
+      const peerFactory = vi.fn(() => mockPeer.peer);
+
+      const host = createHostTransport(
+        {
+          onPeerStatusChange: vi.fn(),
+          onClientJoin: (_id, nick) => ({ accepted: true, assignedNickname: nick }),
+          onClientSubmit: vi.fn(),
+          onClientLeave: vi.fn(),
+          onPeerDisconnected: vi.fn(),
+        },
+        {
+          peerFactory,
+          broadcastChannelFactory: () => null,
+          relayFetch: scenario.relayFetch,
+          relayPollIntervalMs: 200,
+        },
+      );
+
+      host.start("STAT1");
+      expect(host.status).toBe("connecting");
+      // Before relay response settles, PeerJS has not been initialized yet
+      expect(peerFactory).toHaveBeenCalledTimes(0);
+
+      await flushAsync();
+      expect(peerFactory).toHaveBeenCalledTimes(1);
+      expect(peerFactory).toHaveBeenCalledWith("namesis-STAT1");
+
+      mockPeer.emit("open", "namesis-STAT1");
+      expect(host.status).toBe("ready");
+
+      // Reconnecting after static-host PeerJS fallback reconnects PeerJS directly without calling /api/room again
+      const fetchCallsBeforeReconnect = vi.mocked(scenario.relayFetch).mock.calls.length;
+      host.reconnect();
+      expect(host.status).toBe("reconnecting");
+      expect(peerFactory).toHaveBeenCalledTimes(2);
+      expect(vi.mocked(scenario.relayFetch).mock.calls.length).toBe(fetchCallsBeforeReconnect);
+
+      host.dispose();
+    }
+  });
+
+  it("does not fall back to PeerJS on structured JSON 403 or when resuming an existing relay room", async () => {
+    // 1. Structured JSON 403 from /api/room -> error status, 0 PeerJS calls
+    const peerFactory403 = vi.fn(() => makeMockPeer().peer);
+    const fetch403: FetchLike = vi.fn(
+      async () =>
+        new Response(JSON.stringify({ ok: false, error: "FORBIDDEN" }), {
+          status: 403,
+          headers: { "Content-Type": "application/json" },
+        }),
+    );
+
+    const host403 = createHostTransport(
+      {
+        onPeerStatusChange: vi.fn(),
+        onClientJoin: (_id, nick) => ({ accepted: true, assignedNickname: nick }),
+        onClientSubmit: vi.fn(),
+        onClientLeave: vi.fn(),
+        onPeerDisconnected: vi.fn(),
+      },
+      {
+        peerFactory: peerFactory403,
+        broadcastChannelFactory: () => null,
+        relayFetch: fetch403,
+        relayPollIntervalMs: 200,
+      },
+    );
+
+    host403.start("FORB1");
+    await flushAsync();
+    expect(host403.status).toBe("error");
+    expect(peerFactory403).toHaveBeenCalledTimes(0);
+    host403.dispose();
+
+    // 2. Resuming an existing relay room (resumingExisting = true) when relay fails -> offline, 0 PeerJS calls
+    const peerFactoryResume = vi.fn(() => makeMockPeer().peer);
+    const fetchNetworkDown: FetchLike = vi.fn(async () => {
+      throw new TypeError("Network offline");
+    });
+
+    const hostResume = createHostTransport(
+      {
+        onPeerStatusChange: vi.fn(),
+        onClientJoin: (_id, nick) => ({ accepted: true, assignedNickname: nick }),
+        onClientSubmit: vi.fn(),
+        onClientLeave: vi.fn(),
+        onPeerDisconnected: vi.fn(),
+      },
+      {
+        peerFactory: peerFactoryResume,
+        broadcastChannelFactory: () => null,
+        relayFetch: fetchNetworkDown,
+        relayPollIntervalMs: 200,
+      },
+    );
+
+    hostResume.start("RESM1", "host_persisted_token_123");
+    await flushAsync();
+    expect(hostResume.status).toBe("offline");
+    expect(peerFactoryResume).toHaveBeenCalledTimes(0);
+    hostResume.dispose();
+  });
+
+  it("stops scheduleHostSignalingReconnect from scheduling PeerJS retries once relayActive is true", async () => {
+    const baseFetch = makeRelayFetch();
+    const mockPeer = makeMockPeer("namesis-SIG01");
+    const peerFactory = vi.fn(() => mockPeer.peer);
+
+    const host = createHostTransport(
+      {
+        onPeerStatusChange: vi.fn(),
+        onClientJoin: (_id, nick) => ({ accepted: true, assignedNickname: nick }),
+        onClientSubmit: vi.fn(),
+        onClientLeave: vi.fn(),
+        onPeerDisconnected: vi.fn(),
+      },
+      {
+        peerFactory,
+        eagerPeerFallback: true,
+        broadcastChannelFactory: () => null,
+        relayFetch: baseFetch,
+        relayPollIntervalMs: 200,
+        hostReconnectBaseDelayMs: 100,
+      },
+    );
+
+    host.start("SIG01");
+    await flushAsync();
+    expect(host.status).toBe("ready");
+    expect(peerFactory).toHaveBeenCalledTimes(1);
+
+    // PeerJS signaling disconnects while relayActive is true -> must NOT schedule PeerJS reconnects
+    mockPeer.emit("disconnected");
+    await vi.advanceTimersByTimeAsync(5_000);
+    await flushAsync();
+
+    expect(mockPeer.reconnectSpy).toHaveBeenCalledTimes(0);
+    expect(peerFactory).toHaveBeenCalledTimes(1);
+    expect(host.status).toBe("ready");
 
     host.dispose();
   });

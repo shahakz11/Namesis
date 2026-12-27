@@ -22,6 +22,7 @@ import {
   Trophy,
   Users,
 } from "lucide";
+import { getCountryMeta } from "@/data/countryMeta";
 import {
   getConstraintById,
   rankLeaderboard,
@@ -141,6 +142,7 @@ export function createResultsScreen(
   const isSoloMode = Boolean(options.soloMode);
   const canHostKick = isHost && !isSoloMode && Boolean(callbacks.onKickPlayer);
   const isFinalRound = room.round >= room.settings.roundsCount;
+  const countryMeta = getCountryMeta(room.settings.country);
   const constraint = getConstraintById(room.constraint);
   const results = room.roundResults[room.round] ?? [];
   const validResults = results.filter((r) => r.status === "valid");
@@ -212,16 +214,14 @@ export function createResultsScreen(
   let resultsDisposed = false;
   let pendingInspectName: string | null = null;
 
-  const country = room.settings.country ?? DEFAULT_COUNTRY_CODE;
-  const switcherAriaLabel =
-    country === "US"
-      ? "Select a round name to view SSA insights"
-      : "בחירת שם מהסיבוב להצגת נתוני למ״ס";
+  const country = countryMeta.code;
 
-  // Softly preload shards only for Rank 1 winners and the local player name to limit initial requests
-  const preloadTargets = insightEntries
-    .filter((entry) => entry.isWinner || entry.isLocalPlayer)
-    .map((entry) => entry.name);
+  // Softly preload shards only for Rank 1 winners and the local player name when country has insights
+  const preloadTargets = countryMeta.hasInsightsData
+    ? insightEntries
+        .filter((entry) => entry.isWinner || entry.isLocalPlayer)
+        .map((entry) => entry.name)
+    : [];
   if (preloadTargets.length > 0) {
     const preloadForCountry = (
       mod: typeof import("../../data/nameInsights"),
@@ -267,14 +267,14 @@ export function createResultsScreen(
   let winnerInsights: NameInsightsCardHandle | null = null;
   let winnerInsightsNode: HTMLElement | null = null;
 
-  if (roundCandidates.length > 0) {
+  if (countryMeta.hasInsightsData && roundCandidates.length > 0) {
     const loadedCard = nameInsightsCardLoader.get();
     if (loadedCard) {
       winnerInsights = loadedCard.createNameInsightsCard({
         candidates: roundCandidates,
         country,
         id: "winner-insights-card",
-        switcherAriaLabel,
+        switcherAriaLabel: countryMeta.roundInsightsSwitcherAriaLabel,
         onSelectName: (selectedName) => {
           syncInspectButtonStyles(selectedName);
         },
@@ -295,7 +295,7 @@ export function createResultsScreen(
             country,
             id: "winner-insights-card",
             initialSelectedName: pendingInspectName ?? undefined,
-            switcherAriaLabel,
+            switcherAriaLabel: countryMeta.roundInsightsSwitcherAriaLabel,
             onSelectName: (selectedName) => {
               syncInspectButtonStyles(selectedName);
             },
@@ -437,7 +437,7 @@ export function createResultsScreen(
 
     const inspectName = res.count > 0 ? (res.canonicalName || res.submittedName).trim() : "";
     const inspectBtn =
-      inspectName && roundCandidates.length > 0
+      countryMeta.hasInsightsData && inspectName && roundCandidates.length > 0
         ? el(
             "button",
             {
@@ -449,7 +449,7 @@ export function createResultsScreen(
                 "aria-hidden": "true",
                 "aria-pressed": "false",
                 "aria-controls": "winner-insights-card",
-                "aria-label": `הצגת נתוני למ״ס עבור ${inspectName}`,
+                "aria-label": countryMeta.formatInsightsButtonAriaLabel(inspectName),
               },
               dataset: {
                 inspectName,
@@ -475,7 +475,7 @@ export function createResultsScreen(
               },
             },
             icon(ChartColumn, "w-3.5 h-3.5 shrink-0"),
-            el("span", { text: "נתוני למ״ס" }),
+            el("span", { text: countryMeta.insightsButtonLabel }),
           )
         : null;
 
@@ -499,7 +499,7 @@ export function createResultsScreen(
                 { className: "flex items-center justify-between gap-2 text-xs" },
                 el("span", {
                   className: "font-semibold text-slate-200",
-                  text: `${formatNumber(res.count)} אנשים בישראל`,
+                  text: countryMeta.formatPeopleInCountry(formatNumber(res.count)),
                 }),
                 tierMeta && res.rarityTier
                   ? el("span", {
@@ -603,7 +603,11 @@ export function createResultsScreen(
           },
           icon(Gem, "w-4 h-4 text-violet-300 shrink-0"),
           el("span", {
-            text: `בונוס ייחודיות +${ULTRA_RARE_BONUS_POINTS} (פחות מ-${ULTRA_RARE_THRESHOLD} אנשים בישראל) ל-${formatHebrewList(roundGems.map((g) => g.nickname))}`,
+            text: countryMeta.formatUltraRareBonus(
+              ULTRA_RARE_BONUS_POINTS,
+              ULTRA_RARE_THRESHOLD,
+              formatHebrewList(roundGems.map((g) => g.nickname)),
+            ),
           }),
         )
       : null;
