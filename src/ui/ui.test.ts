@@ -49,7 +49,8 @@ import {
 import relayHandler, { resetMemoryStoreForTests } from "../../netlify/functions/room";
 import type { NameInsights } from "../data/nameInsights";
 import { getActiveAnnouncerElement, mountAnnouncerScope } from "./announcer";
-import { createAvatarPicker } from "./components/avatarPicker";
+import { AVATAR_COLOR_STYLES } from "./components/avatarBadge";
+import { AVATAR_EMOJI_LABELS, createAvatarPicker, describeAvatar } from "./components/avatarPicker";
 import { registerLoadedAvatarPicker } from "./components/avatarPickerLoader";
 import { createKickPlayerButton } from "./components/kickPlayerButton";
 import { createRecoveryActionButton, createRecoveryBanner } from "./components/recoveryBanner";
@@ -563,7 +564,10 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
     expect(feedbackSlot.className).toContain("min-h-[2.25rem]");
     expect(feedbackSlot.contains(liveFeedbackEl)).toBe(true);
     expect(feedbackSlot.contains(submitErrorEl)).toBe(true);
-    expect(liveFeedbackEl.getAttribute("aria-live")).toBe("polite");
+    expect(liveFeedbackEl.getAttribute("aria-live")).toBeNull();
+    expect(liveFeedbackEl.getAttribute("role")).toBeNull();
+    expect(submitErrorEl.getAttribute("role")).toBeNull();
+    expect(submitErrorEl.getAttribute("aria-live")).toBeNull();
     expect(liveFeedbackEl.hidden).toBe(true);
     expect(inputEl.getAttribute("aria-describedby")).toBe("live-constraint-feedback");
 
@@ -7625,8 +7629,17 @@ describe("State-driven Reconnect Overlay & Confirmed Guess Delivery", () => {
     expect(submitBtn.disabled).toBe(false);
     expect(submitBtn.getAttribute("aria-busy")).toBeNull();
     expect(errorEl.hidden).toBe(false);
-    expect(errorEl.getAttribute("role")).toBe("alert");
+    expect(errorEl.getAttribute("role")).toBeNull();
+    expect(errorEl.getAttribute("aria-live")).toBeNull();
     expect(inputEl.getAttribute("aria-invalid")).toBe("true");
+    const activeAnnouncer = getActiveAnnouncerElement();
+    const assertiveText = Array.from(
+      activeAnnouncer?.querySelectorAll<HTMLElement>('[data-namesis-live-region="assertive"]') ??
+        [],
+    )
+      .map((n) => n.textContent ?? "")
+      .join("");
+    expect(assertiveText).toBe(errorEl.textContent);
 
     // 3. Retry submit -> SYNC_ROOM confirms player ID in submittedPlayerIds -> locks cleanly
     form.dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
@@ -15205,6 +15218,317 @@ describe("Read-Only Spectator Mode", () => {
     } finally {
       dispose();
     }
+  });
+});
+
+describe("WCAG 2.2 SC 4.1.3 Dynamic Banners & Avatar Randomizer Announcer Routing", () => {
+  let root: HTMLDivElement;
+  let unmountAnnouncer: () => void;
+
+  const getAnnouncerText = (politeness: "polite" | "assertive"): string => {
+    const announcer = getActiveAnnouncerElement();
+    if (!announcer) return "";
+    return Array.from(
+      announcer.querySelectorAll<HTMLElement>(`[data-namesis-live-region="${politeness}"]`),
+    )
+      .map((n) => n.textContent ?? "")
+      .join("");
+  };
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    document.body.innerHTML = "";
+    root = document.createElement("div");
+    document.body.appendChild(root);
+    unmountAnnouncer = mountAnnouncerScope(root, "root");
+  });
+
+  afterEach(() => {
+    unmountAnnouncer();
+    vi.useRealTimers();
+    document.body.innerHTML = "";
+  });
+
+  it("strips live-region attributes from #early-finish-confirm-bar and announces warning politely when opened", () => {
+    const room = createRoomState("EFAN1", { hostPlays: true, roundDurationSec: 30 });
+    room.phase = "input";
+    room.round = 1;
+    room.roundRemainingMs = 29000;
+    room.players["host_1"] = makePlayer({ id: "host_1", nickname: "מארח", isHost: true });
+    room.players["p_2"] = makePlayer({ id: "p_2", nickname: "יעל" });
+    room.submittedPlayerIds = ["host_1"];
+
+    const inputView = createInputScreen(room, "host", "host_1", {
+      onSubmitGuess: vi.fn(),
+      onFinishRoundEarly: vi.fn(),
+      onKickPlayer: vi.fn(),
+    });
+    root.appendChild(inputView.element);
+
+    const earlyBtn = root.querySelector<HTMLButtonElement>("#btn-finish-round-early")!;
+    const confirmBar = root.querySelector<HTMLElement>("#early-finish-confirm-bar")!;
+    expect(confirmBar.getAttribute("role")).toBeNull();
+    expect(confirmBar.getAttribute("aria-live")).toBeNull();
+
+    earlyBtn.click();
+    expect(confirmBar.hidden).toBe(false);
+    expect(getAnnouncerText("polite")).toContain("שחקן 1 טרם הגיש ויקבל 0 נק׳");
+    inputView.dispose();
+  });
+
+  it("debounces polite #live-constraint-feedback announcements and routes #submit-error-msg assertively", () => {
+    const room = createRoomState("LIVEA", { hostPlays: true, roundDurationSec: 30 });
+    room.phase = "input";
+    room.round = 1;
+    room.constraint = "starts_alef";
+    room.roundRemainingMs = 30000;
+    room.players["p1"] = makePlayer({ id: "p1", nickname: "אני", isHost: true });
+
+    const inputView = createInputScreen(room, "host", "p1", {
+      onSubmitGuess: vi.fn(() => true),
+      onFinishRoundEarly: vi.fn(),
+      onKickPlayer: vi.fn(),
+    });
+    root.appendChild(inputView.element);
+
+    const inputEl = root.querySelector<HTMLInputElement>("#inp-guess")!;
+    const liveFeedbackEl = root.querySelector<HTMLElement>("#live-constraint-feedback")!;
+    const submitErrorEl = root.querySelector<HTMLElement>("#submit-error-msg")!;
+    const form = inputEl.closest("form")!;
+
+    expect(liveFeedbackEl.getAttribute("aria-live")).toBeNull();
+    expect(liveFeedbackEl.getAttribute("role")).toBeNull();
+    expect(submitErrorEl.getAttribute("role")).toBeNull();
+    expect(submitErrorEl.getAttribute("aria-live")).toBeNull();
+    expect(inputEl.getAttribute("aria-describedby")).toBe("live-constraint-feedback");
+
+    // Rapid typing should debounce and not announce immediately
+    inputEl.value = "א";
+    inputEl.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(getAnnouncerText("polite")).toBe("");
+
+    // Switching to a valid name before debounce elapses only announces the final message
+    inputEl.value = "אדם";
+    inputEl.dispatchEvent(new Event("input", { bubbles: true }));
+    vi.advanceTimersByTime(260);
+    expect(getAnnouncerText("polite")).toBe(liveFeedbackEl.textContent);
+
+    // Clearing input cancels pending timer and resets deduplication
+    inputEl.value = "";
+    inputEl.dispatchEvent(new Event("input", { bubbles: true }));
+
+    // Submitting empty form triggers assertive error announcement without role/aria-live on #submit-error-msg
+    form.dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
+    expect(submitErrorEl.hidden).toBe(false);
+    expect(inputEl.getAttribute("aria-invalid")).toBe("true");
+    expect(inputEl.getAttribute("aria-describedby")).toContain("submit-error-msg");
+    expect(getAnnouncerText("assertive")).toBe(submitErrorEl.textContent);
+
+    inputView.dispose();
+  });
+
+  it("strips live-region attributes from locked submission card and #locked-guess-indicator, and announces cancelEdit politely", () => {
+    const room = createRoomState("LCKA1", { hostPlays: true, roundDurationSec: 30 });
+    room.phase = "input";
+    room.round = 1;
+    room.roundRemainingMs = 25000;
+    room.players["p1"] = makePlayer({ id: "p1", nickname: "אני", isHost: true });
+
+    const inputView = createInputScreen(room, "host", "p1", {
+      onSubmitGuess: vi.fn(() => true),
+      onFinishRoundEarly: vi.fn(),
+      onKickPlayer: vi.fn(),
+    });
+    root.appendChild(inputView.element);
+
+    const inputEl = root.querySelector<HTMLInputElement>("#inp-guess")!;
+    inputEl.value = "דוד";
+    inputEl
+      .closest("form")!
+      .dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
+
+    const lockedSection = root.querySelector<HTMLElement>("#guess-card-slot > section")!;
+    expect(lockedSection.getAttribute("role")).toBeNull();
+    expect(lockedSection.getAttribute("aria-live")).toBeNull();
+
+    // Enter edit mode -> #locked-guess-indicator carries no live attributes
+    root.querySelector<HTMLButtonElement>("#btn-edit-guess")!.click();
+    const lockedIndicator = root.querySelector<HTMLElement>("#locked-guess-indicator")!;
+    expect(lockedIndicator.getAttribute("role")).toBeNull();
+    expect(lockedIndicator.getAttribute("aria-live")).toBeNull();
+
+    // Cancel edit -> returns to locked card and announces politely
+    root.querySelector<HTMLButtonElement>("#btn-cancel-edit")!.click();
+    expect(getAnnouncerText("polite")).toContain("דוד");
+    inputView.dispose();
+  });
+
+  it("strips live-region attributes from #duplicate-callout-banner and #skipped-round-notice and announces politely on mount", () => {
+    // 1. Duplicate callout banner
+    const dupRoom = createRoomState("DUPA1", { hostPlays: true, roundsCount: 3 });
+    dupRoom.phase = "results";
+    dupRoom.round = 1;
+    dupRoom.players["p1"] = makePlayer({ id: "p1", nickname: "יעל", isHost: true });
+    dupRoom.players["p2"] = makePlayer({ id: "p2", nickname: "תומר" });
+    dupRoom.roundResults[1] = [
+      {
+        playerId: "p1",
+        nickname: "יעל",
+        submittedName: "נועה",
+        canonicalName: "נועה",
+        status: "duplicate",
+        count: 68000,
+        rank: null,
+        basePoints: 0,
+        rarityBonus: 0,
+        points: 0,
+        rarityTier: "mainstream",
+        rarityPct: 12,
+        source: "local_db",
+      },
+      {
+        playerId: "p2",
+        nickname: "תומר",
+        submittedName: "נועה",
+        canonicalName: "נועה",
+        status: "duplicate",
+        count: 68000,
+        rank: null,
+        basePoints: 0,
+        rarityBonus: 0,
+        points: 0,
+        rarityTier: "mainstream",
+        rarityPct: 12,
+        source: "local_db",
+      },
+    ];
+
+    const dupView = createResultsScreen(dupRoom, "host", "p1", new Map(), {
+      onNextRound: vi.fn(),
+      onPlayCue: vi.fn(),
+    });
+    root.appendChild(dupView.element);
+
+    const dupBanner = root.querySelector<HTMLElement>("#duplicate-callout-banner")!;
+    expect(dupBanner).not.toBeNull();
+    expect(dupBanner.getAttribute("role")).toBeNull();
+    expect(dupBanner.getAttribute("aria-live")).toBeNull();
+    expect(getAnnouncerText("polite")).toContain("נועה");
+    dupView.dispose();
+
+    // 2. Skipped-round notice
+    const skipRoom = createRoomState("SKPA1", { hostPlays: true, roundsCount: 3 });
+    skipRoom.phase = "results";
+    skipRoom.round = 1;
+    skipRoom.players["p1"] = makePlayer({ id: "p1", nickname: "יעל", isHost: true });
+    skipRoom.roundResults[1] = [];
+    skipRoom.skippedRounds = [1];
+
+    const skipView = createResultsScreen(skipRoom, "host", "p1", new Map(), {
+      onNextRound: vi.fn(),
+      onPlayCue: vi.fn(),
+    });
+    root.appendChild(skipView.element);
+
+    const skipNotice = root.querySelector<HTMLElement>("#skipped-round-notice")!;
+    expect(skipNotice).not.toBeNull();
+    expect(skipNotice.getAttribute("role")).toBeNull();
+    expect(skipNotice.getAttribute("aria-live")).toBeNull();
+    expect(getAnnouncerText("polite")).toContain("הסיבוב דולג על ידי המארח (0 נק׳)");
+    skipView.dispose();
+  });
+
+  it("announces randomized avatar emoji and ring color in Hebrew via announcePolite across AvatarPicker, Home, and Solo Lobby without moving focus", () => {
+    expect(describeAvatar({ emoji: "🦁", color: "amber" })).toBe("אריה, צבע מסגרת ענבר");
+
+    // 1. Standalone AvatarPicker randomize button
+    let pickerSelected = { emoji: "🦁" as const, color: "amber" as const };
+    const picker = createAvatarPicker({
+      id: "test-avatar-picker",
+      value: pickerSelected,
+      onChange: (next) => {
+        pickerSelected = next as typeof pickerSelected;
+      },
+    });
+    root.appendChild(picker.element);
+    const pickerRandomBtn = picker.element.querySelector<HTMLButtonElement>(
+      '[data-avatar-randomize="true"]',
+    )!;
+    pickerRandomBtn.focus();
+    pickerRandomBtn.click();
+    expect(document.activeElement).toBe(pickerRandomBtn);
+    expect(getAnnouncerText("polite")).toContain(AVATAR_EMOJI_LABELS[pickerSelected.emoji]);
+    expect(getAnnouncerText("polite")).toContain(AVATAR_COLOR_STYLES[pickerSelected.color].label);
+
+    // 2. Home screen #btn-home-avatar-random
+    let homeAvatar = { emoji: "🐼" as const, color: "sky" as const };
+    const home = createHomeScreen(
+      {
+        initialRoomCode: "",
+        initialNickname: "",
+        initialAvatar: homeAvatar,
+        isJoining: false,
+        errorMessage: "",
+        isDeepLinked: false,
+      },
+      {
+        onCreateHostRoom: vi.fn(),
+        onSoloQuickPlay: vi.fn(),
+        onJoinRoom: vi.fn(),
+        onAvatarChange: (next) => {
+          homeAvatar = next as typeof homeAvatar;
+        },
+        onClearDeepLink: vi.fn(),
+      },
+    );
+    root.appendChild(home.element);
+    const homeRandomBtn = root.querySelector<HTMLButtonElement>("#btn-home-avatar-random")!;
+    homeRandomBtn.focus();
+    homeRandomBtn.click();
+    expect(document.activeElement).toBe(homeRandomBtn);
+    expect(getAnnouncerText("polite")).toContain(AVATAR_EMOJI_LABELS[homeAvatar.emoji]);
+    expect(getAnnouncerText("polite")).toContain(AVATAR_COLOR_STYLES[homeAvatar.color].label);
+    home.dispose?.();
+
+    // 3. Solo lobby #btn-solo-avatar-random
+    const soloRoom = createRoomState("SOLA1", { hostPlays: true });
+    soloRoom.players["host_SOLA1"] = makePlayer({
+      id: "host_SOLA1",
+      nickname: "דני",
+      isHost: true,
+      avatarEmoji: "🦊",
+      avatarColor: "teal",
+    });
+    let soloAvatar = { emoji: "🦊" as const, color: "teal" as const };
+    const soloLobby = createLobbyScreen(
+      soloRoom,
+      "host",
+      "host_SOLA1",
+      "ready",
+      "https://namesis.app",
+      "דני",
+      {
+        onUpdateSettings: vi.fn(),
+        onToggleHostPlays: vi.fn(),
+        onHostNicknameChange: vi.fn(),
+        onUpdateAvatar: (next) => {
+          soloAvatar = next as typeof soloAvatar;
+        },
+        onAddBot: vi.fn(),
+        onKickPlayer: vi.fn(),
+        onStartGame: vi.fn(),
+        onNotify: vi.fn(),
+      },
+      { soloMode: true },
+    );
+    root.appendChild(soloLobby.element);
+    const soloRandomBtn = root.querySelector<HTMLButtonElement>("#btn-solo-avatar-random")!;
+    soloRandomBtn.focus();
+    soloRandomBtn.click();
+    expect(document.activeElement).toBe(soloRandomBtn);
+    expect(getAnnouncerText("polite")).toContain(AVATAR_EMOJI_LABELS[soloAvatar.emoji]);
+    expect(getAnnouncerText("polite")).toContain(AVATAR_COLOR_STYLES[soloAvatar.color].label);
+    soloLobby.dispose();
   });
 });
 
