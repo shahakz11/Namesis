@@ -72,6 +72,22 @@ Note: `PR_AUTO_UPDATE_TOKEN` intentionally omits `Workflows: Read and write` to 
 3. Confirm zero drift by running **Sync Branch Protection** with `dry_run: true` (or verifying the next scheduled `06:00 UTC` audit passes).
 4. Confirm automatic PR updates by pushing to `main` (or running **Actions -> Auto-Update PRs -> Run workflow**) and verifying eligible open non-draft PRs update and re-run `CI Gate (All Tests & Builds)`, `Lint Gate (All Checks)`, and `Deploy PR Verification Gate`.
 
+### Netlify Production Deployment Secrets
+
+Production deployments in `.github/workflows/deploy.yml` (`deploy-production`) are bound to the GitHub `production` environment while keeping least-privilege `permissions: contents: read`. If either secret is unset, `Verify Netlify deployment secrets` fails closed (exit `1`) with an `::error::` annotation and a `GITHUB_STEP_SUMMARY` note.
+
+| Secret | Scope | Purpose |
+| --- | --- | --- |
+| `NETLIFY_AUTH_TOKEN` | `production` environment secret | Personal access token used by `netlify deploy --prod --dir=dist` to authenticate with Netlify. |
+| `NETLIFY_SITE_ID` | `production` environment secret | Target Netlify site API ID for production deployments of `shahakz11/Namesis`. |
+
+#### Provisioning & Manual Verification
+
+1. Under **Settings -> Environments**, create the `production` environment and configure **Deployment branches and tags** to **Selected branches and tags**, adding a branch rule for `main` only (so `workflow_dispatch` runs from non-`main` branches cannot access production secrets).
+2. Under **Settings -> Environments -> production -> Environment secrets**, add `NETLIFY_AUTH_TOKEN` and `NETLIFY_SITE_ID`. Never commit these values to the repository.
+3. Open **Actions -> Deploy -> Run workflow** (`workflow_dispatch`) targeting `main` and confirm `Deploy Production (Netlify)` completes `npm run check`, `npm run build:deploy`, and `netlify deploy --prod --dir=dist` with a green run.
+4. Confirm a deployment entry is recorded under the repository's **Deployments** view for the `production` environment.
+
 ## Guardrails
 
 - Keep strict TypeScript compiler options in `tsconfig.json` intact.
