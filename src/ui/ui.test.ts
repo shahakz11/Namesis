@@ -11501,23 +11501,29 @@ describe("Inline Join Recovery Bar & Friendly Rejoin Fallback", () => {
     const nickInput = root.querySelector<HTMLInputElement>("#inp-nick")!;
     const roomWrapper = roomInput.parentElement!;
     const banner = root.querySelector<HTMLElement>("#home-error-banner")!;
+    const clearRoomBtn = Array.from(root.querySelectorAll<HTMLButtonElement>("button")).find(
+      (btn) => btn.textContent?.trim() === "החלף חדר",
+    )!;
 
-    // Initially deep-linked: room input is hidden
+    // Initially deep-linked: room input is hidden and header clearRoomBtn is visible
     expect(roomWrapper.classList.contains("hidden")).toBe(true);
     expect(banner.hidden).toBe(true);
+    expect(clearRoomBtn.hidden).toBe(false);
 
-    // Validation errors ("room" / "nick") do NOT show recovery actions and preserve aria-describedby
+    // Validation errors ("room" / "nick") do NOT show recovery actions, keep clearRoomBtn visible, and preserve aria-describedby
     homeView.updateJoinStatus(false, "הכינוי חייב להיות באורך 2 עד 18 תווים", "nick");
     expect(banner.hidden).toBe(false);
     expect(banner.querySelector("#home-error-recovery-actions")).toBeNull();
+    expect(clearRoomBtn.hidden).toBe(false);
     expect(nickInput.getAttribute("aria-describedby")).toBe("home-error-banner");
     expect(nickInput.getAttribute("aria-invalid")).toBe("true");
     expect(roomWrapper.classList.contains("hidden")).toBe(true);
 
-    // Form/network error reveals #inp-room with K7P2M intact and renders all 3 recovery buttons
+    // Form/network error reveals #inp-room with K7P2M intact, hides duplicate header clearRoomBtn, and renders all 3 recovery buttons
     homeView.updateJoinStatus(false, "לא הצלחנו להתחבר לחדר K7P2M.", "form");
     expect(banner.hidden).toBe(false);
     expect(roomWrapper.classList.contains("hidden")).toBe(false);
+    expect(clearRoomBtn.hidden).toBe(true);
     expect(roomInput.value).toBe("K7P2M");
     expect(nickInput.getAttribute("aria-describedby")).toBeNull();
 
@@ -11527,7 +11533,28 @@ describe("Inline Join Recovery Bar & Friendly Rejoin Fallback", () => {
     expect(retryBtn.textContent).toContain("נסה שוב");
     expect(changeCodeBtn.textContent).toContain("הזן קוד אחר");
     expect(createRoomBtn.textContent).toContain("פתח חדר חדש");
+    expect(retryBtn.hidden).toBe(false);
     expect(retryBtn.disabled).toBe(false);
+
+    // Clearing #inp-room hides #btn-home-retry-join while keeping the other recovery actions available; typing shows it again
+    roomInput.value = "";
+    roomInput.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(retryBtn.hidden).toBe(true);
+    expect(changeCodeBtn.hidden).toBe(false);
+    expect(createRoomBtn.hidden).toBe(false);
+
+    roomInput.value = "K7P2M";
+    roomInput.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(retryBtn.hidden).toBe(false);
+
+    // Switching back to a validation error restores header clearRoomBtn and focuses revealed deep-link #inp-room on "room" error
+    homeView.updateJoinStatus(false, "קוד חדר חייב להכיל 4 עד 6 אותיות או ספרות באנגלית", "room");
+    expect(clearRoomBtn.hidden).toBe(false);
+    expect(document.activeElement).toBe(roomInput);
+
+    // Restoring form error hides clearRoomBtn again
+    homeView.updateJoinStatus(false, "לא הצלחנו להתחבר לחדר K7P2M.", "form");
+    expect(clearRoomBtn.hidden).toBe(true);
 
     // Clicking Retry Join preserves roomInput value and calls onJoinRoom
     retryBtn.click();
@@ -11549,10 +11576,96 @@ describe("Inline Join Recovery Bar & Friendly Rejoin Fallback", () => {
     changeCodeBtn.click();
     expect(roomInput.value).toBe("");
     expect(roomWrapper.classList.contains("hidden")).toBe(false);
+    expect(clearRoomBtn.hidden).toBe(true);
     expect(banner.hidden).toBe(true);
     expect(onClearDeepLink).toHaveBeenCalledTimes(1);
     expect(document.activeElement).toBe(roomInput);
     expect(root.querySelector("h2")?.textContent).toContain("הצטרפות לחדר קיים");
+  });
+
+  it("preserves the failed room code on rejected deep-link rejoin so clicking Retry submits a fresh join", () => {
+    window.history.replaceState({}, "", "/?room=K7P2M");
+    savePlayerSession({
+      playerId: "p_stale_deep",
+      roomCode: "K7P2M",
+      nickname: "אליס",
+      reconnectToken: "d".repeat(64),
+      savedAt: Date.now(),
+    });
+
+    type ClientCbs = Parameters<typeof createClientTransport>[0];
+    const attempts: Array<{
+      cbs: ClientCbs;
+      connect: ReturnType<typeof vi.fn>;
+    }> = [];
+
+    vi.mocked(createClientTransport).mockImplementation((cbs) => {
+      const connect = vi.fn();
+      attempts.push({ cbs, connect });
+      return {
+        get status() {
+          return "ready" as const;
+        },
+        get isLocalTab() {
+          return false;
+        },
+        get reconnectState() {
+          return { state: "idle" as const, attempt: 0, maxAttempts: 3, reason: null };
+        },
+        connect,
+        reconnect: vi.fn(() => true),
+        submitGuess: vi.fn(() => Promise.resolve(true)),
+        leave: vi.fn(),
+        dispose: vi.fn(),
+      };
+    });
+
+    const dispose = mountNamesisApp(root);
+    try {
+      const roomInput = root.querySelector<HTMLInputElement>("#inp-room")!;
+
+      // 1st attempt: automatic REJOIN on deep-link mount using saved session for K7P2M
+      expect(attempts).toHaveLength(1);
+      expect(attempts[0]!.connect).toHaveBeenCalledWith(
+        "K7P2M",
+        "p_stale_deep",
+        "אליס",
+        true,
+        "d".repeat(64),
+      );
+
+      // Host rejects rejoin (e.g., room locked) -> deep-link exits, URL clears, but #inp-room keeps K7P2M
+      attempts[0]!.cbs.onJoinAck({
+        type: "JOIN_ACK",
+        playerId: "p_stale_deep",
+        accepted: false,
+        reason: "החדר נעול על ידי המארח ולא ניתן להצטרף כרגע",
+      });
+
+      expect(window.location.search).toBe("");
+      expect(roomInput.value).toBe("K7P2M");
+      expect(roomInput.parentElement!.classList.contains("hidden")).toBe(false);
+      const banner = root.querySelector<HTMLElement>("#home-error-banner")!;
+      expect(banner.hidden).toBe(false);
+      expect(banner.textContent).toContain("החדר נעול על ידי המארח");
+
+      const retryBtn = banner.querySelector<HTMLButtonElement>("#btn-home-retry-join")!;
+      expect(retryBtn.hidden).toBe(false);
+
+      // Clicking Retry submits a fresh join with K7P2M instead of failing room validation on an empty code
+      retryBtn.click();
+      expect(attempts).toHaveLength(2);
+      const [retryCode, retryPlayerId, retryNick, retryIsRejoin, retryToken] =
+        attempts[1]!.connect.mock.calls[0]!;
+      expect(retryCode).toBe("K7P2M");
+      expect(retryPlayerId).not.toBe("p_stale_deep");
+      expect(retryNick).toBe("אליס");
+      expect(retryIsRejoin).toBe(false);
+      expect(retryToken).toBeUndefined();
+    } finally {
+      dispose();
+      window.history.replaceState({}, "", "/");
+    }
   });
 
   it("retries once as a fresh JOIN when REJOIN is rejected for an invalid reconnect token and succeeds on fallback", () => {
