@@ -212,17 +212,27 @@ function buildRoundRecapAccordion(
   room: RoomState,
   localPlayerId: string | null,
 ): HTMLElement | null {
-  const roundNumbers = Object.keys(room.roundResults)
-    .map((key) => Number(key))
-    .filter(
-      (num) =>
-        Number.isInteger(num) &&
-        num >= 1 &&
-        Array.isArray(
-          getOwnRecordValue(room.roundResults as Record<string, RoundResult[]>, String(num)),
-        ),
-    )
-    .sort((a, b) => a - b);
+  const roundNumberSet = new Set<number>();
+  for (const key of Object.keys(room.roundResults)) {
+    const num = Number(key);
+    if (
+      Number.isInteger(num) &&
+      num >= 1 &&
+      Array.isArray(
+        getOwnRecordValue(room.roundResults as Record<string, RoundResult[]>, String(num)),
+      )
+    ) {
+      roundNumberSet.add(num);
+    }
+  }
+  if (Array.isArray(room.skippedRounds)) {
+    for (const num of room.skippedRounds) {
+      if (Number.isInteger(num) && num >= 1) {
+        roundNumberSet.add(num);
+      }
+    }
+  }
+  const roundNumbers = Array.from(roundNumberSet).sort((a, b) => a - b);
 
   if (roundNumbers.length === 0) {
     return null;
@@ -273,8 +283,16 @@ function buildRoundRecapAccordion(
       text: constraintLabel,
     });
 
-    const winnerSummary =
-      winners.length > 0
+    const isSkippedRound = Boolean(room.skippedRounds?.includes(roundNum));
+
+    const winnerSummary = isSkippedRound
+      ? el("span", {
+          className:
+            "px-2.5 py-0.5 rounded-full bg-amber-500/20 border border-amber-400/40 text-amber-200 text-xs font-bold whitespace-nowrap",
+          text: "סיבוב דולג (0 נק׳)",
+          dataset: { recapSkipped: "true" },
+        })
+      : winners.length > 0
         ? el(
             "span",
             { className: "text-xs sm:text-sm text-slate-200" },
@@ -296,7 +314,8 @@ function buildRoundRecapAccordion(
             text: "ללא מנצח",
           });
 
-    const rarestName = rarestValid ? rarestValid.canonicalName || rarestValid.submittedName : "";
+    const rarestName =
+      !isSkippedRound && rarestValid ? rarestValid.canonicalName || rarestValid.submittedName : "";
     const rarestChip = rarestName
       ? el("span", {
           className: "text-xs sm:text-sm font-bold text-violet-300",
@@ -305,7 +324,7 @@ function buildRoundRecapAccordion(
       : null;
 
     const collisionBadge =
-      collisionCount > 0
+      !isSkippedRound && collisionCount > 0
         ? el("span", {
             className:
               "px-2.5 py-0.5 rounded-full bg-rose-500/20 border border-rose-400/40 text-rose-200 text-xs font-bold whitespace-nowrap",
@@ -335,16 +354,33 @@ function buildRoundRecapAccordion(
           hidden: true,
         },
       },
-      results.length > 0
+      isSkippedRound
         ? el(
-            "ul",
-            { className: "space-y-2" },
-            ...results.map((res) => buildRecapPlayerRow(res, res.playerId === localPlayerId)),
+            "div",
+            {
+              className:
+                "rounded-xl border border-amber-400/45 bg-amber-500/15 px-4 py-3 text-center space-y-1",
+              dataset: { recapSkippedNotice: String(roundNum) },
+            },
+            el("p", {
+              className: "text-sm font-black text-amber-100",
+              text: "הסיבוב דולג על ידי המארח (0 נק׳)",
+            }),
+            el("p", {
+              className: "text-xs font-medium text-amber-200/85",
+              text: "לא חולקו נקודות בסיבוב זה עקב תקלת חישוב.",
+            }),
           )
-        : el("p", {
-            className: "text-xs text-slate-400 text-center py-2",
-            text: "לא נרשמו הגשות בסיבוב זה",
-          }),
+        : results.length > 0
+          ? el(
+              "ul",
+              { className: "space-y-2" },
+              ...results.map((res) => buildRecapPlayerRow(res, res.playerId === localPlayerId)),
+            )
+          : el("p", {
+              className: "text-xs text-slate-400 text-center py-2",
+              text: "לא נרשמו הגשות בסיבוב זה",
+            }),
     );
 
     const itemWrapper = el("div", {

@@ -13,6 +13,7 @@ import {
   loadDefaultNameDatabase,
   ROUND_CONSTRAINTS,
   SPICY_ACTIVE_CONSTRAINT_IDS,
+  sanitizeRoomForPeer,
   scoreRound,
   ULTRA_RARE_THRESHOLD,
 } from "@/engine";
@@ -9179,6 +9180,127 @@ describe("Mobile Modal, Desktop Home Layout & Control Polish", () => {
       dispose();
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  it("preserves full podium round recap across host reload and labels skipped rounds distinctly from empty rounds", () => {
+    const now = Date.now();
+    const room = createRoomState("SKP04", { roundsCount: 5 });
+    room.phase = "podium";
+    room.round = 4;
+    room.players = {
+      p1: makePlayer({ id: "p1", nickname: "נועה", score: 100, isHost: true }),
+      p2: makePlayer({ id: "p2", nickname: "עומר", score: 70 }),
+    };
+    room.roundConstraints = {
+      1: "none",
+      2: "starts_alef",
+      3: "ends_he",
+      4: "short_3",
+    };
+    room.skippedRounds = [2, 3];
+    room.roundResults = {
+      1: [
+        {
+          playerId: "p1",
+          nickname: "נועה",
+          submittedName: "אליעזר",
+          canonicalName: "אליעזר",
+          count: 420,
+          status: "valid",
+          rank: 1,
+          basePoints: 100,
+          rarityBonus: 0,
+          points: 100,
+          rarityTier: "rare",
+          rarityPct: 72,
+          source: "local_db",
+        },
+      ],
+      2: [],
+      // Round 3 intentionally omitted from roundResults to verify skippedRounds-only edge case
+      4: [],
+    };
+
+    try {
+      saveHostSession({
+        roomCode: "SKP04",
+        relayHostToken: "host_tok_skp04",
+        hostNickname: "נועה",
+        localPlayerId: "p1",
+        room,
+        savedAt: now,
+      });
+
+      const resumed = loadHostSession();
+      expect(resumed).not.toBeNull();
+      expect(Object.keys(resumed!.room.roundResults)).toEqual(["1", "2", "4"]);
+
+      const peerRoom = sanitizeRoomForPeer(resumed!.room, "p2");
+      const podium = createPodiumScreen(
+        peerRoom,
+        "player",
+        "p2",
+        "https://namesis.app/?room=SKP04",
+        {
+          onPlayAgain: vi.fn(),
+          onReturnHome: vi.fn(),
+          onNotify: vi.fn(),
+          onPlayCue: vi.fn(),
+        },
+      );
+      root.appendChild(podium.element);
+
+      const recapSection = podium.element.querySelector<HTMLElement>("#podium-round-recap")!;
+      expect(recapSection).not.toBeNull();
+
+      const roundWrappers = Array.from(
+        recapSection.querySelectorAll<HTMLElement>("[data-recap-round]"),
+      );
+      expect(roundWrappers.map((el) => el.dataset["recapRound"])).toEqual(["1", "2", "3", "4"]);
+
+      // Round 1 preserved after host reload
+      const trigger1 = podium.element.querySelector<HTMLButtonElement>("#recap-round-trigger-1")!;
+      expect(trigger1.textContent).toContain("נועה");
+      expect(trigger1.textContent).toContain("💎 אליעזר");
+      expect(trigger1.querySelector("[data-recap-skipped]")).toBeNull();
+
+      // Rounds 2 (empty array in roundResults) and 3 (absent from roundResults) show amber skipped label and notice
+      for (const skippedRound of [2, 3]) {
+        const trigger = podium.element.querySelector<HTMLButtonElement>(
+          `#recap-round-trigger-${skippedRound}`,
+        )!;
+        const skippedBadge = trigger.querySelector<HTMLElement>("[data-recap-skipped]");
+        expect(skippedBadge).not.toBeNull();
+        expect(skippedBadge?.textContent).toBe("סיבוב דולג (0 נק׳)");
+        expect(skippedBadge?.className).toContain("amber");
+        expect(trigger.textContent).not.toContain("ללא מנצח");
+
+        trigger.click();
+        const panel = podium.element.querySelector<HTMLElement>(
+          `#recap-round-panel-${skippedRound}`,
+        )!;
+        expect(panel.hidden).toBe(false);
+        const notice = panel.querySelector<HTMLElement>(
+          `[data-recap-skipped-notice="${skippedRound}"]`,
+        );
+        expect(notice).not.toBeNull();
+        expect(notice?.textContent).toContain("הסיבוב דולג על ידי המארח (0 נק׳)");
+        expect(notice?.textContent).toContain("לא חולקו נקודות בסיבוב זה עקב תקלת חישוב.");
+        expect(panel.textContent).not.toContain("לא נרשמו הגשות בסיבוב זה");
+      }
+
+      // Round 4 (normal empty-submission round without skippedRounds entry) preserves existing copy
+      const trigger4 = podium.element.querySelector<HTMLButtonElement>("#recap-round-trigger-4")!;
+      expect(trigger4.querySelector("[data-recap-skipped]")).toBeNull();
+      expect(trigger4.textContent).toContain("ללא מנצח");
+      trigger4.click();
+      const panel4 = podium.element.querySelector<HTMLElement>("#recap-round-panel-4")!;
+      expect(panel4.hidden).toBe(false);
+      expect(panel4.querySelector("[data-recap-skipped-notice]")).toBeNull();
+      expect(panel4.textContent).toContain("לא נרשמו הגשות בסיבוב זה");
+    } finally {
+      clearHostSession();
     }
   });
 
