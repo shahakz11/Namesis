@@ -218,7 +218,7 @@ function updateUrlRoomParam(roomCode: string | null): void {
       url.searchParams.delete("room");
     }
     const nextUrl = `${url.pathname}${url.search}${url.hash}`;
-    window.history.replaceState({}, "", nextUrl);
+    window.history.replaceState(window.history.state, "", nextUrl);
   } catch {
     // Ignore history API restrictions
   }
@@ -324,6 +324,24 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   let hostDisconnected = false;
   let hostHadConnectionDrop = false;
   let previousRanks = new Map<string, number>();
+  let hasRoomHistoryGuard = false;
+
+  const pushRoomHistoryGuard = (): void => {
+    try {
+      const currentState =
+        window.history.state && typeof window.history.state === "object"
+          ? (window.history.state as Record<string, unknown>)
+          : {};
+      window.history.pushState(
+        { ...currentState, __namesisRoomGuard: true },
+        "",
+        window.location.href,
+      );
+      hasRoomHistoryGuard = true;
+    } catch {
+      // Ignore history API restrictions
+    }
+  };
 
   // Deep-link & saved session hints
   const urlRoomCode = extractRoomCodeFromUrl(window.location.search) ?? "";
@@ -2975,6 +2993,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     room = null;
     roundExtensionsUsed = 0;
     screen = "home";
+    hasRoomHistoryGuard = false;
     isSoloSession = false;
     lastSoloPodiumRecord = null;
     lastSoloMatchRarest = null;
@@ -3003,14 +3022,12 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     leaveToHome();
   };
 
-  backBtn.addEventListener("click", () => {
-    sound.unlock();
-    if (!room) {
-      leaveToHome();
+  const requestRoomExit = (): void => {
+    if (!room || (isSoloSession && (room.phase === "lobby" || room.phase === "podium"))) {
+      exitRoomToHome();
       return;
     }
-    if (isSoloSession && (room.phase === "lobby" || room.phase === "podium")) {
-      exitRoomToHome();
+    if (modalRoot.querySelector("#modal-exit-confirm")) {
       return;
     }
     if (activeModal) {
@@ -3028,7 +3045,28 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         syncToastBottomOffset(false);
       },
     });
+  };
+
+  backBtn.addEventListener("click", () => {
+    sound.unlock();
+    requestRoomExit();
   });
+
+  const onPopState = (): void => {
+    if (disposed || screen !== "room" || !hasRoomHistoryGuard) {
+      return;
+    }
+    if (!room || (isSoloSession && (room.phase === "lobby" || room.phase === "podium"))) {
+      hasRoomHistoryGuard = false;
+      exitRoomToHome();
+      return;
+    }
+    pushRoomHistoryGuard();
+    if (!modalRoot.querySelector("#modal-exit-confirm")) {
+      requestRoomExit();
+    }
+  };
+  window.addEventListener("popstate", onPopState);
 
   /* ------------------------------------------------------------------------ */
   /* View Mounting & Targeted Patching                                        */
@@ -3164,6 +3202,10 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       focusMountedScreen(hadMountedView);
       homeView.focusPrimaryInput();
       return;
+    }
+
+    if (!hasRoomHistoryGuard) {
+      pushRoomHistoryGuard();
     }
 
     // Keep InputView mounted across `input` -> `finalizing` so DOM never flashes
@@ -3403,7 +3445,10 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         shareUrl,
         {
           onPlayAgain: () => restartSameRoom(),
-          onReturnHome: () => exitRoomToHome(),
+          onReturnHome: () => {
+            sound.unlock();
+            requestRoomExit();
+          },
           onNotify: showToast,
           onPlayCue: (cue) => playCue(cue),
           onKickPlayer: (pid) => kickPlayerFromRoom(pid),
@@ -3454,6 +3499,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     document.removeEventListener("keydown", onGlobalKeyDown);
     window.removeEventListener("beforeunload", onBeforeUnload);
     window.removeEventListener("pagehide", onPageHide);
+    window.removeEventListener("popstate", onPopState);
     cancelPendingHostStorageSave();
     if (toastTimeoutHandle !== null) {
       window.clearTimeout(toastTimeoutHandle);

@@ -31,6 +31,7 @@ import {
 } from "@/types";
 import { createAvatarBadge, updateAvatarBadge } from "../components/avatarBadge";
 import { createAvatarPicker } from "../components/avatarPicker";
+import { createRecoveryActionButton, createRecoveryBanner } from "../components/recoveryBanner";
 import { createSoloCareerStrip } from "../components/soloCareerStrip";
 import { el, formatNumber, icon, setFieldError, transferFocusIfContained } from "../dom";
 
@@ -180,7 +181,7 @@ export function createHomeScreen(
     if (recoveryActionsBar.parentElement === errorBanner) {
       recoveryActionsBar.remove();
     }
-    errorBanner.hidden = true;
+    errorBannerView.setVisible(false);
     homeSpectatorPill.hidden = true;
     joinBtn.disabled = false;
     joinBtn.removeAttribute("aria-disabled");
@@ -202,7 +203,7 @@ export function createHomeScreen(
     if (recoveryActionsBar.parentElement === errorBanner) {
       recoveryActionsBar.remove();
     }
-    errorBanner.hidden = true;
+    errorBannerView.setVisible(false);
     homeSpectatorPill.hidden = true;
     joinBtn.disabled = false;
     joinBtn.removeAttribute("aria-disabled");
@@ -392,54 +393,45 @@ export function createHomeScreen(
     el("span", { text: "הצטרף כצופה" }),
   );
 
-  const retryJoinBtn = el(
-    "button",
-    {
-      id: "btn-home-retry-join",
-      className:
-        "inline-flex items-center gap-1.5 min-h-[36px] px-3 py-1.5 rounded-full bg-rose-500/20 border border-rose-400/40 text-rose-100 hover:bg-rose-500/30 disabled:opacity-50 disabled:cursor-not-allowed transition text-xs font-bold",
-      attrs: { type: "button" },
-      on: {
-        click: () => {
-          submitJoin(false);
-        },
-      },
+  const retryJoinBtn = createRecoveryActionButton({
+    id: "btn-home-retry-join",
+    label: "נסה שוב",
+    variant: "danger",
+    shape: "pill",
+    size: "sm",
+    iconNode: RotateCcw,
+    iconClassName: "w-3.5 h-3.5 shrink-0",
+    onClick: () => {
+      submitJoin(false);
     },
-    icon(RotateCcw, "w-3.5 h-3.5 shrink-0"),
-    el("span", { text: "נסה שוב" }),
-  );
+  });
 
-  const changeCodeBtn = el(
-    "button",
-    {
-      id: "btn-home-change-code",
-      className:
-        "inline-flex items-center justify-center gap-1.5 min-h-[36px] px-3 py-1.5 rounded-full bg-slate-900/75 border border-slate-600/80 text-slate-200 hover:bg-slate-800 transition text-xs font-bold",
-      attrs: { type: "button" },
-      on: {
-        click: clearDeepLinkAndEditRoom,
-      },
-    },
-    icon(SquarePen, "w-3.5 h-3.5 shrink-0"),
-    el("span", { text: "הזן קוד אחר" }),
-  );
+  const changeCodeBtn = createRecoveryActionButton({
+    id: "btn-home-change-code",
+    label: "הזן קוד אחר",
+    variant: "neutral",
+    shape: "pill",
+    size: "sm",
+    iconNode: SquarePen,
+    iconClassName: "w-3.5 h-3.5 shrink-0",
+    onClick: clearDeepLinkAndEditRoom,
+  });
 
-  const createRoomFromErrorBtn = el(
-    "button",
-    {
-      id: "btn-home-create-from-error",
-      className:
-        "inline-flex items-center justify-center gap-1.5 min-h-[36px] px-3 py-1.5 rounded-full bg-amber-500/15 border border-amber-400/35 text-amber-200 hover:bg-amber-500/25 transition text-xs font-bold",
-      attrs: { type: "button" },
-      on: {
-        click: () => {
-          callbacks.onCreateHostRoom();
-        },
-      },
+  const createRoomFromErrorBtn = createRecoveryActionButton({
+    id: "btn-home-create-from-error",
+    label: "פתח חדר חדש",
+    variant: "amber",
+    shape: "pill",
+    size: "sm",
+    iconNode: Crown,
+    iconClassName: "w-3.5 h-3.5 shrink-0",
+    onClick: () => {
+      callbacks.onCreateHostRoom();
     },
-    icon(Crown, "w-3.5 h-3.5 shrink-0"),
-    el("span", { text: "פתח חדר חדש" }),
-  );
+  });
+
+  const defaultChangeCodeClass = changeCodeBtn.className;
+  const defaultCreateRoomClass = createRoomFromErrorBtn.className;
 
   const recoverySecondaryRow = el(
     "div",
@@ -460,20 +452,16 @@ export function createHomeScreen(
     recoverySecondaryRow,
   );
 
-  const errorBanner = el(
-    "div",
-    {
-      id: "home-error-banner",
-      className:
-        "rounded-2xl border border-rose-400/45 bg-rose-500/15 px-3.5 py-3 text-sm font-semibold text-rose-200 space-y-2.5",
-      attrs: {
-        role: "alert",
-        "aria-live": "assertive",
-        hidden: true,
-      },
-    },
-    errorMessageEl,
-  );
+  const errorBannerView = createRecoveryBanner({
+    id: "home-error-banner",
+    tag: "div",
+    className:
+      "rounded-2xl border border-rose-400/45 bg-rose-500/15 px-3.5 py-3 text-sm font-semibold text-rose-200 space-y-2.5",
+    hidden: true,
+    politeness: "assertive",
+    children: [errorMessageEl],
+  });
+  const errorBanner = errorBannerView.element;
 
   const joinBtnLabel = el("span", { text: "הצטרפות למשחק" });
   const joinBtnIcon = el(
@@ -929,17 +917,20 @@ export function createHomeScreen(
     errorMessageEl.className = canSpectate
       ? "leading-relaxed text-center text-xs sm:text-sm"
       : "leading-relaxed";
-    errorBanner.hidden = !errorMessage;
+    errorBannerView.setVisible(Boolean(errorMessage));
+    if (errorMessage) {
+      errorBannerView.announce(errorMessage, "assertive");
+    }
 
     const showRecoveryActions = Boolean(errorMessage) && errorField === "form";
     joinSpectatorBannerBtn.hidden = !canSpectate;
     retryJoinBtn.hidden = canSpectate;
     changeCodeBtn.className = canSpectate
-      ? "flex-1 inline-flex items-center justify-center gap-1.5 min-h-[36px] px-3 py-1.5 rounded-full bg-white/5 border border-white/15 text-slate-200 hover:bg-white/10 transition text-xs font-bold"
-      : "inline-flex items-center justify-center gap-1.5 min-h-[36px] px-3 py-1.5 rounded-full bg-slate-900/75 border border-slate-600/80 text-slate-200 hover:bg-slate-800 transition text-xs font-bold";
+      ? "flex-1 inline-flex items-center justify-center gap-1.5 min-h-[44px] px-3.5 py-2 rounded-full bg-white/5 border border-white/15 text-slate-200 hover:bg-white/10 transition-colors text-xs font-bold"
+      : defaultChangeCodeClass;
     createRoomFromErrorBtn.className = canSpectate
-      ? "flex-1 inline-flex items-center justify-center gap-1.5 min-h-[36px] px-3 py-1.5 rounded-full bg-white/5 border border-white/15 text-slate-200 hover:bg-white/10 transition text-xs font-bold"
-      : "inline-flex items-center justify-center gap-1.5 min-h-[36px] px-3 py-1.5 rounded-full bg-amber-500/15 border border-amber-400/35 text-amber-200 hover:bg-amber-500/25 transition text-xs font-bold";
+      ? "flex-1 inline-flex items-center justify-center gap-1.5 min-h-[44px] px-3.5 py-2 rounded-full bg-white/5 border border-white/15 text-slate-200 hover:bg-white/10 transition-colors text-xs font-bold"
+      : defaultCreateRoomClass;
 
     recoveryActionsBar.hidden = !showRecoveryActions;
     if (showRecoveryActions) {

@@ -35,9 +35,18 @@ import {
   savePlayerSession,
   saveSoloNickname,
 } from "@/network";
-import type { Player, RoomState, RoundResult } from "@/types";
+import {
+  AVATAR_COLORS,
+  AVATAR_EMOJIS,
+  type Player,
+  type RoomState,
+  type RoundResult,
+} from "@/types";
 import relayHandler, { resetMemoryStoreForTests } from "../../netlify/functions/room";
 import type { NameInsights } from "../data/nameInsights";
+import { getActiveAnnouncerElement, mountAnnouncerScope } from "./announcer";
+import { createAvatarPicker } from "./components/avatarPicker";
+import { createRecoveryActionButton, createRecoveryBanner } from "./components/recoveryBanner";
 import { copyToClipboard, triggerConfetti } from "./dom";
 import {
   buildNameInsightsBody,
@@ -4258,6 +4267,11 @@ describe("Host Session Persistence & Resume", () => {
     expect(returnHomeBtn).not.toBeNull();
     returnHomeBtn!.click();
 
+    // Party host podium exit now requires confirmation before clearing the saved session
+    expect(root.querySelector("#modal-exit-confirm")).not.toBeNull();
+    expect(loadHostSession()).not.toBeNull();
+    root.querySelector<HTMLButtonElement>("#btn-confirm-exit")!.click();
+
     expect(loadHostSession()).toBeNull();
     expect(root.querySelector("#resume-host-session-banner")).toBeNull();
     dispose();
@@ -6206,6 +6220,234 @@ describe("Context-aware Solo exit, Party upgrade, and host copy", () => {
     expect(root.querySelector("#btn-solo-quick-play")).not.toBeNull();
 
     dispose();
+  });
+
+  it("exits Solo Podium directly on #btn-podium-home click without opening confirmation modal", async () => {
+    vi.useFakeTimers();
+    const dispose = mountNamesisApp(root);
+
+    root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")!.click();
+    root.querySelector<HTMLInputElement>('input[name="lobby-rounds"][value="3"]')!.click();
+    root.querySelector<HTMLInputElement>('input[name="lobby-timer"][value="20"]')!.click();
+
+    root.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
+    for (let round = 1; round <= 3; round += 1) {
+      await vi.advanceTimersByTimeAsync(3_500);
+      await vi.advanceTimersByTimeAsync(21_000);
+      root.querySelector<HTMLButtonElement>("#btn-skip-reveal")?.click();
+      root.querySelector<HTMLButtonElement>("#btn-next-round")!.click();
+    }
+
+    expect(root.querySelector("#podium-grid")).not.toBeNull();
+    root.querySelector<HTMLButtonElement>("#btn-podium-home")!.click();
+    expect(root.querySelector("#modal-exit-confirm")).toBeNull();
+    expect(root.querySelector("#btn-solo-quick-play")).not.toBeNull();
+
+    dispose();
+  });
+
+  it("confirms Party host #btn-podium-home exit before closing the room", async () => {
+    vi.useFakeTimers();
+    const dispose = mountNamesisApp(root);
+
+    root.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
+    root.querySelector<HTMLInputElement>('input[name="lobby-rounds"][value="3"]')!.click();
+    root.querySelector<HTMLInputElement>('input[name="lobby-timer"][value="20"]')!.click();
+    root.querySelector<HTMLButtonElement>("#btn-add-bot")!.click();
+    root.querySelector<HTMLButtonElement>("#btn-add-bot")!.click();
+
+    root.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
+    for (let round = 1; round <= 3; round += 1) {
+      await vi.advanceTimersByTimeAsync(3_500);
+      await vi.advanceTimersByTimeAsync(21_000);
+      root.querySelector<HTMLButtonElement>("#btn-skip-reveal")?.click();
+      root.querySelector<HTMLButtonElement>("#btn-next-round")!.click();
+    }
+
+    expect(root.querySelector("#podium-grid")).not.toBeNull();
+    root.querySelector<HTMLButtonElement>("#btn-podium-home")!.click();
+
+    const modal = root.querySelector("#modal-exit-confirm");
+    expect(modal).not.toBeNull();
+    expect(modal?.querySelector("#modal-exit-confirm-title")?.textContent).toBe("סגירת החדר?");
+    expect(root.querySelector("#podium-grid")).not.toBeNull();
+
+    // Cancel keeps host on the Party podium
+    modal?.querySelector<HTMLButtonElement>("button:not(#btn-confirm-exit)")?.click();
+    expect(root.querySelector("#modal-exit-confirm")).toBeNull();
+    expect(root.querySelector("#podium-grid")).not.toBeNull();
+
+    // Confirm closes the room and returns to Home
+    root.querySelector<HTMLButtonElement>("#btn-podium-home")!.click();
+    root.querySelector<HTMLButtonElement>("#btn-confirm-exit")!.click();
+    expect(root.querySelector("#modal-exit-confirm")).toBeNull();
+    expect(root.querySelector("#btn-create-room")).not.toBeNull();
+
+    dispose();
+  });
+
+  it("confirms Party guest #btn-podium-home exit before leaving the room", () => {
+    type ClientCbs = Parameters<typeof createClientTransport>[0];
+    let capturedCallbacks: ClientCbs | null = null;
+    const leaveMock = vi.fn();
+    vi.mocked(createClientTransport).mockImplementationOnce((cbs) => {
+      capturedCallbacks = cbs;
+      return {
+        get status() {
+          return "ready" as const;
+        },
+        get isLocalTab() {
+          return false;
+        },
+        get reconnectState() {
+          return {
+            state: "idle" as const,
+            attempt: 0,
+            maxAttempts: 3,
+            reason: null,
+          };
+        },
+        connect: vi.fn(),
+        reconnect: vi.fn(() => true),
+        submitGuess: vi.fn(() => Promise.resolve(true)),
+        leave: leaveMock,
+        dispose: vi.fn(),
+      };
+    });
+
+    const dispose = mountNamesisApp(root);
+    const codeInput = root.querySelector<HTMLInputElement>("#inp-room")!;
+    const nickInput = root.querySelector<HTMLInputElement>("#inp-nick")!;
+    codeInput.value = "PODM1";
+    nickInput.value = "נועה";
+    codeInput
+      .closest("form")!
+      .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+
+    const podiumRoom = createRoomState("PODM1", { hostPlays: false, roundsCount: 3 });
+    podiumRoom.phase = "podium";
+    podiumRoom.round = 3;
+    podiumRoom.players["p_noa"] = makePlayer({ id: "p_noa", nickname: "נועה", score: 250 });
+    podiumRoom.players["p_other"] = makePlayer({ id: "p_other", nickname: "איתי", score: 180 });
+
+    capturedCallbacks!.onJoinAck({
+      type: "JOIN_ACK",
+      accepted: true,
+      playerId: "p_noa",
+      assignedNickname: "נועה",
+      room: podiumRoom,
+    });
+
+    expect(root.querySelector("#podium-grid")).not.toBeNull();
+    root.querySelector<HTMLButtonElement>("#btn-podium-home")!.click();
+
+    const modal = root.querySelector("#modal-exit-confirm");
+    expect(modal).not.toBeNull();
+    expect(modal?.querySelector("#modal-exit-confirm-title")?.textContent).toBe("עזיבת המשחק?");
+    expect(leaveMock).not.toHaveBeenCalled();
+
+    // Cancel keeps guest on podium
+    modal?.querySelector<HTMLButtonElement>("button:not(#btn-confirm-exit)")?.click();
+    expect(root.querySelector("#modal-exit-confirm")).toBeNull();
+    expect(root.querySelector("#podium-grid")).not.toBeNull();
+
+    // Confirm leaves room and returns to Home
+    root.querySelector<HTMLButtonElement>("#btn-podium-home")!.click();
+    root.querySelector<HTMLButtonElement>("#btn-confirm-exit")!.click();
+    expect(leaveMock).toHaveBeenCalledTimes(1);
+    expect(root.querySelector("#btn-create-room")).not.toBeNull();
+
+    dispose();
+  });
+
+  it("guards browser Back via popstate in Party rooms and active Solo matches while keeping Home and Solo lobby/podium unblocked", async () => {
+    vi.useFakeTimers();
+    const pushStateSpy = vi.spyOn(window.history, "pushState");
+    const replaceStateSpy = vi.spyOn(window.history, "replaceState");
+
+    const dispose = mountNamesisApp(root);
+
+    // 1. On Home screen, popstate is unblocked and does not push state or open modal
+    const initialPushCount = pushStateSpy.mock.calls.length;
+    window.dispatchEvent(new PopStateEvent("popstate"));
+    expect(pushStateSpy.mock.calls.length).toBe(initialPushCount);
+    expect(root.querySelector("#modal-exit-confirm")).toBeNull();
+
+    // 2. Entering Party lobby pushes one sentinel history entry; popstate opens confirm modal and does not stack duplicates
+    root.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
+    expect(pushStateSpy.mock.calls.length).toBe(initialPushCount + 1);
+    expect(pushStateSpy.mock.calls[initialPushCount]?.[0]).toMatchObject({
+      __namesisRoomGuard: true,
+    });
+
+    window.dispatchEvent(new PopStateEvent("popstate"));
+    expect(pushStateSpy.mock.calls.length).toBe(initialPushCount + 2);
+    expect(root.querySelectorAll("#modal-exit-confirm").length).toBe(1);
+    expect(root.querySelector("#modal-exit-confirm-title")?.textContent).toBe("סגירת החדר?");
+
+    // Repeated popstate while modal is open re-pushes sentinel without stacking duplicate modals
+    window.dispatchEvent(new PopStateEvent("popstate"));
+    expect(pushStateSpy.mock.calls.length).toBe(initialPushCount + 3);
+    expect(root.querySelectorAll("#modal-exit-confirm").length).toBe(1);
+
+    // Confirming exit returns to Home and preserves history.state on replaceState
+    root.querySelector<HTMLButtonElement>("#btn-confirm-exit")!.click();
+    expect(root.querySelector("#btn-create-room")).not.toBeNull();
+    expect(replaceStateSpy).toHaveBeenCalled();
+
+    // Back on Home, popstate does not open modal or push sentinel
+    const afterHomePushCount = pushStateSpy.mock.calls.length;
+    window.dispatchEvent(new PopStateEvent("popstate"));
+    expect(pushStateSpy.mock.calls.length).toBe(afterHomePushCount);
+    expect(root.querySelector("#modal-exit-confirm")).toBeNull();
+
+    // 3. Solo lobby -> popstate exits directly to Home without modal
+    root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")!.click();
+    const afterSoloLobbyPushCount = pushStateSpy.mock.calls.length;
+    expect(afterSoloLobbyPushCount).toBe(afterHomePushCount + 1);
+
+    window.dispatchEvent(new PopStateEvent("popstate"));
+    expect(pushStateSpy.mock.calls.length).toBe(afterSoloLobbyPushCount);
+    expect(root.querySelector("#modal-exit-confirm")).toBeNull();
+    expect(root.querySelector("#btn-solo-quick-play")).not.toBeNull();
+
+    // 4. Active Solo match -> popstate opens Solo confirmation modal; Solo podium -> popstate exits directly
+    root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")!.click();
+    root.querySelector<HTMLInputElement>('input[name="lobby-rounds"][value="3"]')!.click();
+    root.querySelector<HTMLInputElement>('input[name="lobby-timer"][value="20"]')!.click();
+    root.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
+
+    const activeSoloPushCount = pushStateSpy.mock.calls.length;
+    window.dispatchEvent(new PopStateEvent("popstate"));
+    expect(pushStateSpy.mock.calls.length).toBe(activeSoloPushCount + 1);
+    expect(root.querySelector("#modal-exit-confirm-title")?.textContent).toBe("יציאה מהמשחק?");
+    root
+      .querySelector<HTMLButtonElement>("#modal-exit-confirm button:not(#btn-confirm-exit)")!
+      .click();
+
+    for (let round = 1; round <= 3; round += 1) {
+      await vi.advanceTimersByTimeAsync(3_500);
+      await vi.advanceTimersByTimeAsync(21_000);
+      root.querySelector<HTMLButtonElement>("#btn-skip-reveal")?.click();
+      root.querySelector<HTMLButtonElement>("#btn-next-round")!.click();
+    }
+
+    expect(root.querySelector("#podium-grid")).not.toBeNull();
+    const soloPodiumPushCount = pushStateSpy.mock.calls.length;
+    window.dispatchEvent(new PopStateEvent("popstate"));
+    expect(pushStateSpy.mock.calls.length).toBe(soloPodiumPushCount);
+    expect(root.querySelector("#modal-exit-confirm")).toBeNull();
+    expect(root.querySelector("#btn-solo-quick-play")).not.toBeNull();
+
+    // 5. Dispose cleans up popstate listener
+    root.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
+    const beforeDisposePushCount = pushStateSpy.mock.calls.length;
+    dispose();
+    window.dispatchEvent(new PopStateEvent("popstate"));
+    expect(pushStateSpy.mock.calls.length).toBe(beforeDisposePushCount);
+
+    pushStateSpy.mockRestore();
+    replaceStateSpy.mockRestore();
   });
 
   it("preserves nickname, Spicy mode, 3 rounds, 20s timer, and host-plays when upgrading Solo Lobby to Party mode", () => {
@@ -9228,8 +9470,21 @@ describe("Curated Emoji & Color-Ring Avatar Picker", () => {
     const retryBtn = root.querySelector<HTMLButtonElement>("#btn-host-banner-reconnect")!;
     expect(bannerWrap).not.toBeNull();
     expect(bannerWrap.hidden).toBe(true);
-    expect(bannerEl.getAttribute("role")).toBe("status");
-    expect(bannerEl.getAttribute("aria-live")).toBe("polite");
+    expect(bannerEl.getAttribute("role")).toBeNull();
+    expect(bannerEl.getAttribute("aria-live")).toBeNull();
+    expect(retryBtn.className).toContain("btn-action-danger");
+    expect(retryBtn.className).toContain("min-h-[44px]");
+    expect(retryBtn.className).not.toMatch(/(?:^|\s)(?:hover:)?bg-rose-500(?:\s|$)/);
+
+    const getAnnouncerText = (politeness: "polite" | "assertive"): string => {
+      const announcer = getActiveAnnouncerElement();
+      if (!announcer) return "";
+      return Array.from(
+        announcer.querySelectorAll<HTMLElement>(`[data-namesis-live-region="${politeness}"]`),
+      )
+        .map((n) => n.textContent ?? "")
+        .join("");
+    };
 
     // Verify banner is directly below topNav and before #main-content
     const navEl = root.querySelector("nav")!;
@@ -9238,18 +9493,30 @@ describe("Curated Emoji & Color-Ring Avatar Picker", () => {
     expect(bannerWrap.nextElementSibling).toBe(mainEl);
 
     // 1. LOBBY phase: offline -> shows banner AND lobby #btn-lobby-reconnect
+    const focusAnchor = root.querySelector<HTMLButtonElement>("#btn-add-bot")!;
+    focusAnchor.focus();
     capturedHostCbs!.onPeerStatusChange("offline", activeCode);
     expect(bannerWrap.hidden).toBe(false);
     expect(bannerEl.textContent).toContain("החיבור לרשת נותק");
     expect(retryBtn.disabled).toBe(false);
+    expect(getAnnouncerText("assertive")).toContain("החיבור לרשת נותק");
+    expect(document.activeElement).toBe(focusAnchor);
 
+    const peerBadge = root.querySelector<HTMLElement>("#peer-status-badge")!;
     const lobbyReconnectBtn = root.querySelector<HTMLButtonElement>("#btn-lobby-reconnect")!;
+    expect(peerBadge.getAttribute("role")).toBeNull();
+    expect(peerBadge.getAttribute("aria-live")).toBeNull();
     expect(lobbyReconnectBtn).not.toBeNull();
+    expect(peerBadge.contains(lobbyReconnectBtn)).toBe(false);
+    expect(lobbyReconnectBtn.className).toContain("btn-action-danger");
+    expect(lobbyReconnectBtn.className).toContain("min-h-[44px]");
+    expect(lobbyReconnectBtn.className).not.toMatch(/(?:^|\s)(?:hover:)?bg-rose-500(?:\s|$)/);
     lobbyReconnectBtn.click();
     expect(reconnectSpy).toHaveBeenCalledTimes(1);
     expect(bannerWrap.hidden).toBe(false);
     expect(bannerEl.textContent).toContain("מנסה להתחבר מחדש");
     expect(retryBtn.disabled).toBe(true);
+    expect(getAnnouncerText("polite")).toContain("מנסה להתחבר מחדש");
 
     // Recovery back to ready hides banner and shows Hebrew recovery toast
     capturedHostCbs!.onPeerStatusChange("ready", activeCode);
@@ -9599,6 +9866,137 @@ describe("Host Moderation: Room Lock, Universal Kick, Rejoin Blocklist & Rematch
     view2.dispose();
   });
 
+  it("keeps mid-round kick confirmation open past 5s, supports Cancel button and Escape with focus restoration, and dismisses on outside pointerdown without stealing focus", () => {
+    vi.useFakeTimers();
+    try {
+      const onKickPlayer = vi.fn();
+      const room = createRoomState("MOD04", { hostPlays: true, roundDurationSec: 30 });
+      room.phase = "input";
+      room.round = 1;
+      room.roundRemainingMs = 20_000;
+      room.players["host_MOD04"] = makePlayer({
+        id: "host_MOD04",
+        nickname: "תמר",
+        isHost: true,
+        connected: true,
+      });
+      room.players["p_idle"] = makePlayer({
+        id: "p_idle",
+        nickname: "דנה",
+        connected: true,
+      });
+      room.players["p_other"] = makePlayer({
+        id: "p_other",
+        nickname: "נועה",
+        connected: true,
+      });
+
+      const view = createInputScreen(room, "host", "host_MOD04", {
+        onSubmitGuess: vi.fn(),
+        onFinishRoundEarly: vi.fn(),
+        onKickPlayer,
+      });
+      root.replaceChildren(view.element);
+
+      // Enter kick confirmation for p_idle
+      const idleKickBtn = root.querySelector<HTMLButtonElement>('[data-kick-player-id="p_idle"]')!;
+      idleKickBtn.focus();
+      idleKickBtn.click();
+
+      const confirmBtn = root.querySelector<HTMLButtonElement>(
+        '[data-confirm-kick-player-id="p_idle"]',
+      )!;
+      const cancelBtn = root.querySelector<HTMLButtonElement>(
+        '[data-cancel-kick-player-id="p_idle"]',
+      )!;
+      expect(confirmBtn).not.toBeNull();
+      expect(cancelBtn).not.toBeNull();
+      expect(document.activeElement).toBe(confirmBtn);
+      expect(cancelBtn.type).toBe("button");
+      expect(cancelBtn.className).toContain("min-h-[44px]");
+      expect(cancelBtn.textContent).toBe("ביטול");
+      expect(cancelBtn.getAttribute("aria-label")).toBe("ביטול הסרת דנה");
+      expect(cancelBtn.hasAttribute("data-kick-btn")).toBe(false);
+
+      // Confirmation persists past the old 5,000 ms timeout (WCAG 2.2 SC 2.2.1)
+      vi.advanceTimersByTime(15_000);
+      expect(root.querySelector('[data-confirm-kick-player-id="p_idle"]')).not.toBeNull();
+      expect(root.querySelector('[data-cancel-kick-player-id="p_idle"]')).not.toBeNull();
+      expect(onKickPlayer).not.toHaveBeenCalled();
+
+      // Pointerdown inside the confirming chip must NOT dismiss confirmation
+      confirmBtn.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+      expect(root.querySelector('[data-confirm-kick-player-id="p_idle"]')).not.toBeNull();
+
+      // Clicking "ביטול" dismisses confirmation and restores focus to [data-kick-player-id="p_idle"]
+      cancelBtn.focus();
+      cancelBtn.click();
+      expect(onKickPlayer).not.toHaveBeenCalled();
+      expect(root.querySelector('[data-confirm-kick-player-id="p_idle"]')).toBeNull();
+      expect(root.querySelector('[data-cancel-kick-player-id="p_idle"]')).toBeNull();
+      const restoredKickBtn1 = root.querySelector<HTMLButtonElement>(
+        '[data-kick-player-id="p_idle"]',
+      )!;
+      expect(restoredKickBtn1).not.toBeNull();
+      expect(document.activeElement).toBe(restoredKickBtn1);
+
+      // Re-enter confirmation and press Escape on "אשר הסרה" -> dismisses & restores focus
+      restoredKickBtn1.click();
+      const confirmBtn2 = root.querySelector<HTMLButtonElement>(
+        '[data-confirm-kick-player-id="p_idle"]',
+      )!;
+      expect(document.activeElement).toBe(confirmBtn2);
+      const escEvent = new KeyboardEvent("keydown", {
+        key: "Escape",
+        bubbles: true,
+        cancelable: true,
+      });
+      confirmBtn2.dispatchEvent(escEvent);
+      expect(escEvent.defaultPrevented).toBe(true);
+      expect(onKickPlayer).not.toHaveBeenCalled();
+      expect(root.querySelector('[data-confirm-kick-player-id="p_idle"]')).toBeNull();
+      const restoredKickBtn2 = root.querySelector<HTMLButtonElement>(
+        '[data-kick-player-id="p_idle"]',
+      )!;
+      expect(document.activeElement).toBe(restoredKickBtn2);
+
+      // Re-enter confirmation and press Escape on "ביטול" -> dismisses & restores focus
+      restoredKickBtn2.click();
+      const cancelBtn2 = root.querySelector<HTMLButtonElement>(
+        '[data-cancel-kick-player-id="p_idle"]',
+      )!;
+      cancelBtn2.focus();
+      cancelBtn2.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+      );
+      expect(root.querySelector('[data-confirm-kick-player-id="p_idle"]')).toBeNull();
+      expect(document.activeElement).toBe(
+        root.querySelector<HTMLButtonElement>('[data-kick-player-id="p_idle"]'),
+      );
+
+      // Switching confirmation to another connected player replaces confirmingKickPlayerId cleanly
+      root.querySelector<HTMLButtonElement>('[data-kick-player-id="p_idle"]')!.click();
+      expect(root.querySelector('[data-confirm-kick-player-id="p_idle"]')).not.toBeNull();
+      root.querySelector<HTMLButtonElement>('[data-kick-player-id="p_other"]')!.click();
+      expect(root.querySelector('[data-confirm-kick-player-id="p_idle"]')).toBeNull();
+      expect(root.querySelector('[data-confirm-kick-player-id="p_other"]')).not.toBeNull();
+
+      // Outside pointerdown on #inp-guess dismisses confirmation without stealing focus
+      const guessInput = root.querySelector<HTMLInputElement>("#inp-guess")!;
+      guessInput.focus();
+      expect(document.activeElement).toBe(guessInput);
+      guessInput.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+      expect(root.querySelector('[data-confirm-kick-player-id="p_other"]')).toBeNull();
+      expect(root.querySelector('[data-kick-player-id="p_other"]')).not.toBeNull();
+      expect(document.activeElement).toBe(guessInput);
+      expect(onKickPlayer).not.toHaveBeenCalled();
+
+      view.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("renders host-only kick buttons on results and podium screens (never on host) and patches in-place", () => {
     const onKickResults = vi.fn();
     const room = createRoomState("MOD03", { hostPlays: true, roundsCount: 3 });
@@ -9679,6 +10077,257 @@ describe("Host Moderation: Room Lock, Universal Kick, Rejoin Blocklist & Rematch
     delete room.players["p_guest"];
     podiumView.patch(room);
     expect(root.querySelector('[data-podium-standing-player-id="p_guest"]')).toBeNull();
+  });
+
+  it("preserves keyboard focus on kick buttons during live results and podium patches with fallback and non-stealing", () => {
+    // 1. Results screen: focus retention -> last-row fallback -> non-stealing
+    const resRoom = createRoomState("FOC01", { hostPlays: true, roundsCount: 3 });
+    resRoom.phase = "results";
+    resRoom.round = 1;
+    resRoom.players["host_FOC01"] = makePlayer({
+      id: "host_FOC01",
+      nickname: "תמר",
+      isHost: true,
+      score: 120,
+    });
+    resRoom.players["p_g1"] = makePlayer({ id: "p_g1", nickname: "עומר", score: 90 });
+    resRoom.players["p_g2"] = makePlayer({ id: "p_g2", nickname: "נועה", score: 70 });
+    resRoom.roundResults[1] = [];
+
+    const resultsView = createResultsScreen(resRoom, "host", "host_FOC01", new Map(), {
+      onNextRound: vi.fn(),
+      onPlayCue: vi.fn(),
+      onKickPlayer: vi.fn(),
+    });
+    root.replaceChildren(resultsView.element);
+
+    const resKick1 = root.querySelector<HTMLButtonElement>('button[data-kick-player-id="p_g1"]')!;
+    resKick1.focus();
+    expect(document.activeElement).toBe(resKick1);
+
+    // Removing focused first guest moves focus to surviving guest kick button at same index
+    delete resRoom.players["p_g1"];
+    resultsView.patch(resRoom);
+    const resKick2 = root.querySelector<HTMLButtonElement>('button[data-kick-player-id="p_g2"]')!;
+    expect(document.activeElement).toBe(resKick2);
+
+    // Removing the last remaining kickable guest falls back to advanceSection (#btn-next-round)
+    delete resRoom.players["p_g2"];
+    resultsView.patch(resRoom);
+    const nextRoundBtn = root.querySelector<HTMLButtonElement>("#btn-next-round")!;
+    expect(document.activeElement).toBe(nextRoundBtn);
+
+    // Non-stealing: focus outside leaderboardList stays untouched on live patch
+    resRoom.players["p_g3"] = makePlayer({ id: "p_g3", nickname: "דניאל", score: 60 });
+    resultsView.patch(resRoom);
+    nextRoundBtn.focus();
+    expect(document.activeElement).toBe(nextRoundBtn);
+    delete resRoom.players["p_g3"];
+    resultsView.patch(resRoom);
+    expect(document.activeElement).toBe(nextRoundBtn);
+    resultsView.dispose();
+
+    // 2. Podium screen: focus retention -> hidden-section fallback -> non-stealing
+    const podRoom = createRoomState("FOC02", { hostPlays: true, roundsCount: 3 });
+    podRoom.phase = "podium";
+    podRoom.players["host_FOC02"] = makePlayer({
+      id: "host_FOC02",
+      nickname: "תמר",
+      isHost: true,
+      score: 120,
+    });
+    podRoom.players["p_g1"] = makePlayer({ id: "p_g1", nickname: "עומר", score: 90 });
+    podRoom.players["p_g2"] = makePlayer({ id: "p_g2", nickname: "נועה", score: 70 });
+
+    const podiumView = createPodiumScreen(
+      podRoom,
+      "host",
+      "host_FOC02",
+      "https://namesis.app/?room=FOC02",
+      {
+        onPlayAgain: vi.fn(),
+        onReturnHome: vi.fn(),
+        onNotify: vi.fn(),
+        onPlayCue: vi.fn(),
+        onKickPlayer: vi.fn(),
+      },
+    );
+    root.replaceChildren(podiumView.element);
+
+    const standingsCard = root.querySelector<HTMLElement>("#podium-standings-card")!;
+    expect(standingsCard.hidden).toBe(false);
+
+    const podKick1 = root.querySelector<HTMLButtonElement>('button[data-kick-player-id="p_g1"]')!;
+    podKick1.focus();
+    expect(document.activeElement).toBe(podKick1);
+
+    // Removing focused guest moves focus to surviving guest kick button
+    delete podRoom.players["p_g1"];
+    podiumView.patch(podRoom);
+    const podKick2 = root.querySelector<HTMLButtonElement>('button[data-kick-player-id="p_g2"]')!;
+    expect(document.activeElement).toBe(podKick2);
+
+    // Removing the last guest hides #podium-standings-card and moves focus to #btn-play-again
+    delete podRoom.players["p_g2"];
+    podiumView.patch(podRoom);
+    expect(standingsCard.hidden).toBe(true);
+    const playAgainBtn = root.querySelector<HTMLButtonElement>("#btn-play-again")!;
+    expect(document.activeElement).toBe(playAgainBtn);
+
+    // Non-stealing: focus outside standings card stays untouched during live patch
+    podRoom.players["p_g3"] = makePlayer({ id: "p_g3", nickname: "דניאל", score: 60 });
+    podiumView.patch(podRoom);
+    const shareBtn = root.querySelector<HTMLButtonElement>("#btn-share-summary")!;
+    shareBtn.focus();
+    expect(document.activeElement).toBe(shareBtn);
+    delete podRoom.players["p_g3"];
+    podiumView.patch(podRoom);
+    expect(document.activeElement).toBe(shareBtn);
+    podiumView.dispose?.();
+  });
+
+  it("navigates createAvatarPicker emoji and color grids by active column count across compact, mobile, and desktop viewports", () => {
+    const origMatchMedia = window.matchMedia;
+    const mockViewport = (isDesktop: boolean) => {
+      Object.defineProperty(window, "matchMedia", {
+        configurable: true,
+        writable: true,
+        value: vi.fn((query: string) => ({
+          matches: query === "(min-width: 640px)" ? isDesktop : false,
+          media: query,
+          onchange: null,
+          addListener: vi.fn(),
+          removeListener: vi.fn(),
+          addEventListener: vi.fn(),
+          removeEventListener: vi.fn(),
+          dispatchEvent: vi.fn(),
+        })),
+      });
+    };
+
+    const dispatchKey = (target: HTMLElement, key: string) => {
+      target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+    };
+
+    try {
+      // 1. Compact mode always uses 4 columns even on desktop viewports (>= 640px)
+      mockViewport(true);
+      const compactChanges: Array<{ emoji: string; color: string }> = [];
+      const compactPicker = createAvatarPicker({
+        value: { emoji: AVATAR_EMOJIS[0]!, color: AVATAR_COLORS[0]! },
+        compact: true,
+        onChange: (next) => compactChanges.push(next),
+      });
+      root.replaceChildren(compactPicker.element);
+
+      const compactEmoji0 = root.querySelector<HTMLButtonElement>(
+        `[data-avatar-emoji-option="${AVATAR_EMOJIS[0]}"]`,
+      )!;
+      compactEmoji0.focus();
+      dispatchKey(compactEmoji0, "ArrowDown");
+      expect(document.activeElement).toBe(
+        root.querySelector(`[data-avatar-emoji-option="${AVATAR_EMOJIS[4]}"]`),
+      );
+      dispatchKey(document.activeElement as HTMLElement, "ArrowUp");
+      expect(document.activeElement).toBe(compactEmoji0);
+
+      const compactColor0 = root.querySelector<HTMLButtonElement>(
+        `[data-avatar-color-option="${AVATAR_COLORS[0]}"]`,
+      )!;
+      compactColor0.focus();
+      dispatchKey(compactColor0, "ArrowDown");
+      expect(document.activeElement).toBe(
+        root.querySelector(`[data-avatar-color-option="${AVATAR_COLORS[4]}"]`),
+      );
+      dispatchKey(document.activeElement as HTMLElement, "ArrowUp");
+      expect(document.activeElement).toBe(compactColor0);
+
+      // 2. Non-compact mobile viewport (< 640px): 4-column steps for both emojis and colors
+      mockViewport(false);
+      const responsivePicker = createAvatarPicker({
+        value: { emoji: AVATAR_EMOJIS[0]!, color: AVATAR_COLORS[0]! },
+        onChange: vi.fn(),
+      });
+      root.replaceChildren(responsivePicker.element);
+
+      const emoji0 = root.querySelector<HTMLButtonElement>(
+        `[data-avatar-emoji-option="${AVATAR_EMOJIS[0]}"]`,
+      )!;
+      emoji0.focus();
+      dispatchKey(emoji0, "ArrowDown");
+      expect(document.activeElement).toBe(
+        root.querySelector(`[data-avatar-emoji-option="${AVATAR_EMOJIS[4]}"]`),
+      );
+      dispatchKey(emoji0, "ArrowUp");
+      expect(document.activeElement).toBe(
+        root.querySelector(`[data-avatar-emoji-option="${AVATAR_EMOJIS[12]}"]`),
+      );
+
+      const color0 = root.querySelector<HTMLButtonElement>(
+        `[data-avatar-color-option="${AVATAR_COLORS[0]}"]`,
+      )!;
+      color0.focus();
+      dispatchKey(color0, "ArrowDown");
+      expect(document.activeElement).toBe(
+        root.querySelector(`[data-avatar-color-option="${AVATAR_COLORS[4]}"]`),
+      );
+      dispatchKey(document.activeElement as HTMLElement, "ArrowDown");
+      expect(document.activeElement).toBe(color0);
+
+      // 3. Non-compact desktop viewport (>= 640px): 8-column emoji steps, 1-step single-row colors
+      mockViewport(true);
+      emoji0.focus();
+      dispatchKey(emoji0, "ArrowDown");
+      expect(document.activeElement).toBe(
+        root.querySelector(`[data-avatar-emoji-option="${AVATAR_EMOJIS[8]}"]`),
+      );
+      dispatchKey(document.activeElement as HTMLElement, "ArrowDown");
+      expect(document.activeElement).toBe(emoji0);
+      dispatchKey(emoji0, "ArrowUp");
+      expect(document.activeElement).toBe(
+        root.querySelector(`[data-avatar-emoji-option="${AVATAR_EMOJIS[8]}"]`),
+      );
+
+      color0.focus();
+      dispatchKey(color0, "ArrowDown");
+      expect(document.activeElement).toBe(
+        root.querySelector(`[data-avatar-color-option="${AVATAR_COLORS[1]}"]`),
+      );
+      dispatchKey(color0, "ArrowUp");
+      expect(document.activeElement).toBe(
+        root.querySelector(`[data-avatar-color-option="${AVATAR_COLORS[7]}"]`),
+      );
+
+      // 4. Computed gridTemplateColumns takes precedence over matchMedia
+      mockViewport(false);
+      const emojiGrid = root.querySelector<HTMLElement>('[data-avatar-emoji-grid="true"]')!;
+      emojiGrid.style.gridTemplateColumns = "44px 44px 44px 44px 44px 44px 44px 44px";
+      emoji0.focus();
+      dispatchKey(emoji0, "ArrowDown");
+      expect(document.activeElement).toBe(
+        root.querySelector(`[data-avatar-emoji-option="${AVATAR_EMOJIS[8]}"]`),
+      );
+      emojiGrid.style.gridTemplateColumns = "";
+
+      // 5. Missing matchMedia falls back safely to 4 columns without throwing
+      Object.defineProperty(window, "matchMedia", {
+        configurable: true,
+        writable: true,
+        value: undefined,
+      });
+      emoji0.focus();
+      dispatchKey(emoji0, "ArrowDown");
+      expect(document.activeElement).toBe(
+        root.querySelector(`[data-avatar-emoji-option="${AVATAR_EMOJIS[4]}"]`),
+      );
+      expect(compactChanges.length).toBeGreaterThan(0);
+    } finally {
+      Object.defineProperty(window, "matchMedia", {
+        configurable: true,
+        writable: true,
+        value: origMatchMedia,
+      });
+    }
   });
 
   it("blocks a kicked player from immediately rejoining with a fresh player ID until TTL expires or host unlocks", () => {
@@ -11296,6 +11945,10 @@ describe("WCAG 2.2 SC 2.5.3 Label in Name Guard", () => {
     );
     expect(rarestBtn).not.toBeNull();
     expect(commonBtn).not.toBeNull();
+    expect(rarestBtn?.getAttribute("aria-expanded")).toBe("false");
+    expect(commonBtn?.getAttribute("aria-expanded")).toBe("false");
+    expect(rarestBtn?.getAttribute("aria-pressed")).toBeNull();
+    expect(commonBtn?.getAttribute("aria-pressed")).toBeNull();
     assertButtonAriaLabelsMatchVisibleText(root, "podium-highlights");
 
     // First click lazily mounts #podium-insights-card and loads only the clicked highlight
@@ -11307,8 +11960,10 @@ describe("WCAG 2.2 SC 2.5.3 Label in Name Guard", () => {
     expect(mockedLoad).toHaveBeenCalledWith("עתליה");
     expect(root.querySelector<HTMLElement>("#podium-insights-slot")?.hidden).toBe(false);
     expect(root.querySelector("#podium-insights-card")?.textContent).toContain("885 אנשים בישראל");
-    expect(rarestBtn?.getAttribute("aria-pressed")).toBe("true");
-    expect(commonBtn?.getAttribute("aria-pressed")).toBe("false");
+    expect(rarestBtn?.getAttribute("aria-expanded")).toBe("true");
+    expect(commonBtn?.getAttribute("aria-expanded")).toBe("false");
+    expect(rarestBtn?.getAttribute("aria-pressed")).toBeNull();
+    expect(commonBtn?.getAttribute("aria-pressed")).toBeNull();
 
     // Clicking the second highlight switches without remounting
     let resolveCommon!: (val: NameInsights | null) => void;
@@ -11321,7 +11976,18 @@ describe("WCAG 2.2 SC 2.5.3 Label in Name Guard", () => {
     commonBtn!.click();
     expect(mockedLoad).toHaveBeenCalledTimes(2);
     expect(mockedLoad).toHaveBeenLastCalledWith("דוד");
-    expect(commonBtn?.getAttribute("aria-pressed")).toBe("true");
+    expect(rarestBtn?.getAttribute("aria-expanded")).toBe("false");
+    expect(commonBtn?.getAttribute("aria-expanded")).toBe("true");
+    expect(rarestBtn?.getAttribute("aria-pressed")).toBeNull();
+    expect(commonBtn?.getAttribute("aria-pressed")).toBeNull();
+
+    // Clicking the active highlight again collapses #podium-insights-slot
+    commonBtn!.click();
+    expect(root.querySelector<HTMLElement>("#podium-insights-slot")?.hidden).toBe(true);
+    expect(rarestBtn?.getAttribute("aria-expanded")).toBe("false");
+    expect(commonBtn?.getAttribute("aria-expanded")).toBe("false");
+    expect(rarestBtn?.getAttribute("aria-pressed")).toBeNull();
+    expect(commonBtn?.getAttribute("aria-pressed")).toBeNull();
 
     // Disposing podium view cancels in-flight load so stale response does not mutate DOM
     podiumView.dispose?.();
@@ -12521,10 +13187,12 @@ describe("WCAG 2.2 SC 2.4.2 Document Title Sync", () => {
     root.querySelector<HTMLButtonElement>("#btn-next-round")?.click();
     expect(document.title).toBe("פודיום המנצחים — Namesis");
 
-    // Podium -> Home
+    // Podium -> Home (Party host confirms exit modal)
     const podiumHomeBtn = root.querySelector<HTMLButtonElement>("#btn-podium-home");
     expect(podiumHomeBtn).not.toBeNull();
     podiumHomeBtn?.click();
+    expect(root.querySelector("#modal-exit-confirm")).not.toBeNull();
+    root.querySelector<HTMLButtonElement>("#btn-confirm-exit")?.click();
     expect(document.title).toBe("Namesis — משחק השמות הנדירים | משחק מסיבות בזמן אמת");
 
     dispose();
@@ -12738,13 +13406,24 @@ describe("Semantic High-Contrast Button & Placeholder Tokens (WCAG 2.2 SC 1.4.3)
     expect(bootCss).not.toContain("#ec4899");
   });
 
-  it("forbids low-contrast placeholder and hover utility regressions in UI source files", () => {
+  it("forbids low-contrast placeholder, resting, and hover utility regressions in UI source files", () => {
     const uiFiles = [
-      "src/ui/screens/home.ts",
-      "src/ui/components/invitePanel.ts",
+      "src/ui/app.ts",
       "src/ui/modals.ts",
+      "src/ui/components/avatarBadge.ts",
+      "src/ui/components/avatarPicker.ts",
+      "src/ui/components/hostStatusBanner.ts",
+      "src/ui/components/invitePanel.ts",
+      "src/ui/components/nameInsightsCard.ts",
+      "src/ui/components/radioPillGroup.ts",
+      "src/ui/components/recoveryBanner.ts",
+      "src/ui/components/soloCareerStrip.ts",
+      "src/ui/screens/countdown.ts",
+      "src/ui/screens/home.ts",
       "src/ui/screens/input.ts",
       "src/ui/screens/lobby.ts",
+      "src/ui/screens/podium.ts",
+      "src/ui/screens/results.ts",
     ];
     const forbiddenTokenPatterns = [
       {
@@ -12752,6 +13431,7 @@ describe("Semantic High-Contrast Button & Placeholder Tokens (WCAG 2.2 SC 1.4.3)
         regex: /(?:^|[\s"'`])placeholder:text-slate-500(?:$|[\s"'`])/,
       },
       { token: "hover:bg-indigo-400", regex: /(?:^|[\s"'`])hover:bg-indigo-400(?:$|[\s"'`])/ },
+      { token: "bg-rose-500", regex: /(?:^|[\s"'`])bg-rose-500(?:$|[\s"'`])/ },
       { token: "hover:bg-rose-500", regex: /(?:^|[\s"'`])hover:bg-rose-500(?:$|[\s"'`])/ },
       { token: "hover:bg-emerald-500", regex: /(?:^|[\s"'`])hover:bg-emerald-500(?:$|[\s"'`])/ },
     ];
@@ -12827,22 +13507,40 @@ describe("Scoring Error Recovery in Finalizing Phase", () => {
 
     expect(spinner.hidden).toBe(true);
     expect(errorBanner.hidden).toBe(false);
-    expect(errorBanner.getAttribute("role")).toBe("alert");
+    expect(errorBanner.getAttribute("role")).toBeNull();
+    expect(errorBanner.getAttribute("aria-live")).toBeNull();
+    expect(confirmBar.getAttribute("role")).toBeNull();
+    expect(confirmBar.getAttribute("aria-live")).toBeNull();
     expect(errorBanner.textContent).toContain("לא הצלחנו לחשב את תוצאות הסיבוב");
     expect(errorBanner.textContent).toContain("כל 2 הניחושים שמורים ולא אבדו");
     expect(retryBtn.textContent).toContain("נסה לחשב שוב");
     expect(skipBtn.textContent).toContain("דלג על הסיבוב (0 נק׳)");
     expect(confirmBar.hidden).toBe(true);
 
+    const activeAnnouncer = getActiveAnnouncerElement();
+    expect(activeAnnouncer).not.toBeNull();
+    const assertiveText = Array.from(
+      activeAnnouncer!.querySelectorAll<HTMLElement>('[data-namesis-live-region="assertive"]'),
+    )
+      .map((n) => n.textContent ?? "")
+      .join("");
+    expect(assertiveText).toContain("לא הצלחנו לחשב את תוצאות הסיבוב");
+
     // Locked submission card stays intact and edit button stays disabled
     expect(root.querySelector<HTMLButtonElement>("#btn-edit-guess")?.disabled).toBe(true);
 
-    // Clicking skip opens inline confirmation; Escape cancels it
+    // Clicking skip opens inline confirmation and announces prompt politely; Escape cancels it
     skipBtn.focus();
     skipBtn.click();
     expect(confirmBar.hidden).toBe(false);
     expect(skipBtn.hidden).toBe(true);
     expect(onSkipRound).not.toHaveBeenCalled();
+    const politeText = Array.from(
+      activeAnnouncer!.querySelectorAll<HTMLElement>('[data-namesis-live-region="polite"]'),
+    )
+      .map((n) => n.textContent ?? "")
+      .join("");
+    expect(politeText).toContain("דילוג על הסיבוב יעביר את כולם למסך התוצאות");
 
     confirmBar.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     expect(confirmBar.hidden).toBe(true);
@@ -12900,9 +13598,19 @@ describe("Scoring Error Recovery in Finalizing Phase", () => {
 
     expect(spinner.hidden).toBe(true);
     expect(errorBanner.hidden).toBe(false);
-    expect(errorBanner.getAttribute("role")).toBe("status");
-    expect(errorBanner.getAttribute("aria-live")).toBe("polite");
+    expect(errorBanner.getAttribute("role")).toBeNull();
+    expect(errorBanner.getAttribute("aria-live")).toBeNull();
     expect(errorBanner.textContent).toContain(
+      "שגיאה בחישוב התוצאות. המארח מנסה שוב, והניחושים שלכם שמורים.",
+    );
+    const guestAnnouncer = getActiveAnnouncerElement();
+    expect(guestAnnouncer).not.toBeNull();
+    const guestPoliteText = Array.from(
+      guestAnnouncer!.querySelectorAll<HTMLElement>('[data-namesis-live-region="polite"]'),
+    )
+      .map((n) => n.textContent ?? "")
+      .join("");
+    expect(guestPoliteText).toContain(
       "שגיאה בחישוב התוצאות. המארח מנסה שוב, והניחושים שלכם שמורים.",
     );
     expect(root.querySelector("#btn-retry-scoring")).toBeNull();
@@ -13273,6 +13981,414 @@ describe("Podium clean base URL sharing", () => {
         configurable: true,
         writable: true,
       });
+    }
+  });
+});
+
+describe("Accessible Recovery Banner & Action Button Primitives", () => {
+  let root: HTMLDivElement;
+
+  beforeEach(() => {
+    document.body.innerHTML = "";
+    root = document.createElement("div");
+    document.body.appendChild(root);
+  });
+
+  afterEach(() => {
+    document.body.innerHTML = "";
+  });
+
+  const readAnnouncerChannel = (politeness: "polite" | "assertive"): string => {
+    const announcer = getActiveAnnouncerElement();
+    if (!announcer) return "";
+    return Array.from(
+      announcer.querySelectorAll<HTMLElement>(`[data-namesis-live-region="${politeness}"]`),
+    )
+      .map((n) => n.textContent ?? "")
+      .join("");
+  };
+
+  it("enforces .btn-action-danger, min-h-[44px], and announcer routing in recoveryBanner.ts primitives", () => {
+    const cleanupAnnouncer = mountAnnouncerScope(root, "root");
+    const focusTarget = document.createElement("button");
+    focusTarget.textContent = "עוגן";
+    root.appendChild(focusTarget);
+    focusTarget.focus();
+
+    const dangerBtn = createRecoveryActionButton({
+      id: "btn-test-danger",
+      label: "התחבר מחדש",
+      variant: "danger",
+    });
+    const neutralBtn = createRecoveryActionButton({
+      id: "btn-test-neutral",
+      label: "הזן קוד אחר",
+      variant: "neutral",
+      size: "sm",
+    });
+    const amberBtn = createRecoveryActionButton({
+      id: "btn-test-amber",
+      label: "פתח חדר חדש",
+      variant: "amber",
+      size: "sm",
+    });
+
+    for (const btn of [dangerBtn, neutralBtn, amberBtn]) {
+      expect(btn.className).toContain("min-h-[44px]");
+      expect(btn.className).not.toMatch(/(?:^|\s)(?:hover:)?bg-rose-500(?:\s|$)/);
+    }
+    expect(dangerBtn.className).toContain("btn-action-danger");
+
+    const banner = createRecoveryBanner({
+      id: "test-recovery-banner",
+      politeness: "assertive",
+      children: [dangerBtn, neutralBtn, amberBtn],
+    });
+    root.appendChild(banner.element);
+
+    expect(banner.element.hidden).toBe(true);
+    expect(banner.element.getAttribute("role")).toBeNull();
+    expect(banner.element.getAttribute("aria-live")).toBeNull();
+    expect(banner.element.getAttribute("aria-atomic")).toBeNull();
+
+    banner.setVisible(true);
+    banner.announce("החיבור לרשת נותק");
+    expect(readAnnouncerChannel("assertive")).toBe("החיבור לרשת נותק");
+    expect(document.activeElement).toBe(focusTarget);
+
+    banner.setVisible(false);
+    banner.setVisible(true);
+    banner.announce("החיבור לרשת נותק");
+    expect(readAnnouncerChannel("assertive")).toBe("החיבור לרשת נותק");
+
+    cleanupAnnouncer();
+  });
+
+  it("renders 44px home join-error recovery pills and routes errors assertively without container role/aria-live", () => {
+    const cleanupAnnouncer = mountAnnouncerScope(root, "root");
+    const home = createHomeScreen(
+      {
+        initialRoomCode: "CK6S6",
+        initialNickname: "נועה",
+        isDeepLinked: false,
+        isJoining: false,
+        errorMessage: "",
+      },
+      {
+        onSoloQuickPlay: vi.fn(),
+        onCreateHostRoom: vi.fn(),
+        onJoinRoom: vi.fn(),
+        onClearDeepLink: vi.fn(),
+      },
+    );
+    root.appendChild(home.element);
+
+    const joinBtn = root.querySelector<HTMLButtonElement>("#btn-join-room")!;
+    joinBtn.focus();
+
+    const banner = root.querySelector<HTMLElement>("#home-error-banner")!;
+    expect(banner.getAttribute("role")).toBeNull();
+    expect(banner.getAttribute("aria-live")).toBeNull();
+    expect(banner.hidden).toBe(true);
+
+    home.updateJoinStatus(false, "לא הצלחנו למצוא את החדר CK6S6.", "form");
+
+    expect(banner.hidden).toBe(false);
+    expect(readAnnouncerChannel("assertive")).toBe("לא הצלחנו למצוא את החדר CK6S6.");
+    expect(document.activeElement).toBe(joinBtn);
+
+    const retryBtn = root.querySelector<HTMLButtonElement>("#btn-home-retry-join")!;
+    const changeCodeBtn = root.querySelector<HTMLButtonElement>("#btn-home-change-code")!;
+    const createRoomBtn = root.querySelector<HTMLButtonElement>("#btn-home-create-from-error")!;
+
+    expect(retryBtn.className).toContain("btn-action-danger");
+    for (const btn of [retryBtn, changeCodeBtn, createRoomBtn]) {
+      expect(btn.className).toContain("min-h-[44px]");
+      expect(btn.className).not.toMatch(/(?:^|\s)(?:hover:)?bg-rose-500(?:\s|$)/);
+    }
+
+    cleanupAnnouncer();
+  });
+
+  it("separates #btn-lobby-reconnect from #peer-status-badge and announces peer status transitions politely", () => {
+    const cleanupAnnouncer = mountAnnouncerScope(root, "root");
+    const onReconnect = vi.fn();
+    const room = createRoomState("LOB99", { hostPlays: false });
+    const lobby = createLobbyScreen(
+      room,
+      "host",
+      "host_LOB99",
+      "ready",
+      "https://namesis.app",
+      "דני",
+      {
+        onUpdateSettings: vi.fn(),
+        onToggleHostPlays: vi.fn(),
+        onHostNicknameChange: vi.fn(),
+        onUpdateAvatar: vi.fn(),
+        onAddBot: vi.fn(),
+        onKickPlayer: vi.fn(),
+        onStartGame: vi.fn(),
+        onNotify: vi.fn(),
+        onReconnect,
+      },
+    );
+    root.appendChild(lobby.element);
+
+    const badge = root.querySelector<HTMLElement>("#peer-status-badge")!;
+    expect(badge.getAttribute("role")).toBeNull();
+    expect(badge.getAttribute("aria-live")).toBeNull();
+    expect(root.querySelector("#btn-lobby-reconnect")).toBeNull();
+
+    const copyBtn = root.querySelector<HTMLButtonElement>("#btn-copy-invite")!;
+    copyBtn.focus();
+
+    lobby.patch(room, "error");
+    const reconnectBtn = root.querySelector<HTMLButtonElement>("#btn-lobby-reconnect")!;
+    expect(reconnectBtn).not.toBeNull();
+    expect(badge.contains(reconnectBtn)).toBe(false);
+    expect(reconnectBtn.className).toContain("btn-action-danger");
+    expect(reconnectBtn.className).toContain("min-h-[44px]");
+    expect(readAnnouncerChannel("polite")).toContain("חיבור רשת לא זמין");
+    expect(document.activeElement).toBe(copyBtn);
+
+    reconnectBtn.click();
+    expect(onReconnect).toHaveBeenCalledTimes(1);
+
+    lobby.patch(room, "reconnecting");
+    expect(root.querySelector("#btn-lobby-reconnect")).toBeNull();
+    expect(readAnnouncerChannel("polite")).toContain("מנסה להתחבר מחדש");
+
+    lobby.dispose();
+    cleanupAnnouncer();
+  });
+});
+
+describe("WCAG 2.2 SC 2.4.11 Dynamic scroll-padding-bottom for #lobby-start-bar", () => {
+  const originalResizeObserver = globalThis.ResizeObserver;
+
+  beforeEach(() => {
+    window.history.replaceState({}, "", "/");
+    localStorage.clear();
+    sessionStorage.clear();
+    document.documentElement.style.removeProperty("--namesis-scroll-padding-bottom");
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    if (originalResizeObserver === undefined) {
+      delete (globalThis as { ResizeObserver?: typeof ResizeObserver }).ResizeObserver;
+    } else {
+      globalThis.ResizeObserver = originalResizeObserver;
+    }
+    document.documentElement.style.removeProperty("--namesis-scroll-padding-bottom");
+    window.history.replaceState({}, "", "/");
+    localStorage.clear();
+    sessionStorage.clear();
+  });
+
+  const makeLobbyCallbacks = () => ({
+    onUpdateSettings: vi.fn(),
+    onToggleHostPlays: vi.fn(),
+    onHostNicknameChange: vi.fn(),
+    onAddBot: vi.fn(),
+    onKickPlayer: vi.fn(),
+    onStartGame: vi.fn(),
+    onNotify: vi.fn(),
+  });
+
+  it("defines scroll-padding-bottom backed by --namesis-scroll-padding-bottom (default 0px) on html", () => {
+    const mainCss = readFileSync(resolve(process.cwd(), "src/styles/main.css"), "utf8");
+    const htmlRuleMatch = mainCss.match(/html\s*\{[\s\S]*?\}/);
+    expect(htmlRuleMatch).not.toBeNull();
+    expect(htmlRuleMatch![0]).toContain(
+      "scroll-padding-bottom: var(--namesis-scroll-padding-bottom, 0px);",
+    );
+  });
+
+  it("syncs --namesis-scroll-padding-bottom on host lobby mount, startHelper height changes, ResizeObserver updates, and clears on dispose", () => {
+    const observedElements: Element[] = [];
+    let resizeCallback: ResizeObserverCallback | null = null;
+    const disconnectSpy = vi.fn();
+
+    class MockResizeObserver {
+      constructor(cb: ResizeObserverCallback) {
+        resizeCallback = cb;
+      }
+      observe(target: Element): void {
+        observedElements.push(target);
+      }
+      unobserve(): void {}
+      disconnect(): void {
+        disconnectSpy();
+      }
+    }
+    globalThis.ResizeObserver = MockResizeObserver as unknown as typeof ResizeObserver;
+
+    const room = createRoomState("SCR43", { hostPlays: true });
+    room.players["host-1"] = makePlayer({ id: "host-1", nickname: "מארח", isHost: true });
+
+    const view = createLobbyScreen(
+      room,
+      "host",
+      "host-1",
+      "ready",
+      "https://namesis.app/",
+      "מארח",
+      makeLobbyCallbacks(),
+    );
+    document.body.appendChild(view.element);
+
+    try {
+      const startBar = view.element.querySelector<HTMLElement>("#lobby-start-bar")!;
+      expect(startBar).not.toBeNull();
+      expect(observedElements).toContain(startBar);
+
+      // Wrapper uses dynamic padding tied to --namesis-scroll-padding-bottom instead of static pb-28
+      expect(view.element.className).toContain(
+        "pb-[calc(var(--namesis-scroll-padding-bottom,7.5rem)_+_1rem)]",
+      );
+      expect(view.element.className).not.toContain("pb-28");
+
+      // In JSDOM / pre-paint (height 0), falls back to static safe-area calc
+      expect(
+        document.documentElement.style.getPropertyValue("--namesis-scroll-padding-bottom"),
+      ).toBe("calc(7.5rem + env(safe-area-inset-bottom, 0px))");
+
+      // Simulate measured bar height with startHelper visible (104.2px -> ceil + 16 = 121px)
+      let currentHeight = 104.2;
+      vi.spyOn(startBar, "getBoundingClientRect").mockImplementation(() => ({
+        x: 0,
+        y: 560,
+        width: 375,
+        height: currentHeight,
+        top: 560,
+        right: 375,
+        bottom: 560 + currentHeight,
+        left: 0,
+        toJSON: () => ({}),
+      }));
+
+      // Trigger ResizeObserver update
+      expect(resizeCallback).not.toBeNull();
+      resizeCallback!([], {} as ResizeObserver);
+      expect(
+        document.documentElement.style.getPropertyValue("--namesis-scroll-padding-bottom"),
+      ).toBe("121px");
+
+      // Adding a second player hides startHelper and shrinks #lobby-start-bar during patch()
+      currentHeight = 82.6;
+      const twoPlayerRoom: RoomState = {
+        ...room,
+        players: {
+          ...room.players,
+          "bot-1": makePlayer({ id: "bot-1", nickname: "בוט", isBot: true }),
+        },
+      };
+      view.patch(twoPlayerRoom, "ready");
+      expect(
+        document.documentElement.style.getPropertyValue("--namesis-scroll-padding-bottom"),
+      ).toBe("99px");
+
+      // Falls back to offsetHeight when getBoundingClientRect().height is 0
+      currentHeight = 0;
+      Object.defineProperty(startBar, "offsetHeight", {
+        configurable: true,
+        value: 92,
+      });
+      view.patch(twoPlayerRoom, "ready");
+      expect(
+        document.documentElement.style.getPropertyValue("--namesis-scroll-padding-bottom"),
+      ).toBe("108px");
+
+      // Dispose disconnects observer and removes the root custom property
+      view.dispose();
+      expect(disconnectSpy).toHaveBeenCalledTimes(1);
+      expect(
+        document.documentElement.style.getPropertyValue("--namesis-scroll-padding-bottom"),
+      ).toBe("");
+    } finally {
+      view.element.remove();
+    }
+  });
+
+  it("sets dynamic wrapper padding on solo host lobby and leaves --namesis-scroll-padding-bottom unset on guest lobbies", () => {
+    const room = createRoomState("GST43", { hostPlays: true });
+    room.players["host-1"] = makePlayer({ id: "host-1", nickname: "מארח", isHost: true });
+    room.players["guest-1"] = makePlayer({ id: "guest-1", nickname: "אורח", isHost: false });
+
+    // Guest lobby has no #lobby-start-bar and does not touch --namesis-scroll-padding-bottom
+    const guestView = createLobbyScreen(
+      room,
+      "player",
+      "guest-1",
+      "ready",
+      "https://namesis.app/",
+      "מארח",
+      makeLobbyCallbacks(),
+    );
+    expect(guestView.element.querySelector("#lobby-start-bar")).toBeNull();
+    expect(guestView.element.className).toContain("pb-10");
+    expect(document.documentElement.style.getPropertyValue("--namesis-scroll-padding-bottom")).toBe(
+      "",
+    );
+    guestView.dispose();
+    expect(document.documentElement.style.getPropertyValue("--namesis-scroll-padding-bottom")).toBe(
+      "",
+    );
+
+    // Solo host lobby renders #lobby-start-bar, replaces pb-28, and cleans up on dispose
+    const soloView = createLobbyScreen(
+      room,
+      "host",
+      "host-1",
+      "ready",
+      "https://namesis.app/",
+      "מארח",
+      makeLobbyCallbacks(),
+      { soloMode: true },
+    );
+    expect(soloView.element.querySelector("#lobby-start-bar")).not.toBeNull();
+    expect(soloView.element.className).toContain(
+      "pb-[calc(var(--namesis-scroll-padding-bottom,7.5rem)_+_1rem)]",
+    );
+    expect(soloView.element.className).not.toContain("pb-28");
+    expect(document.documentElement.style.getPropertyValue("--namesis-scroll-padding-bottom")).toBe(
+      "calc(7.5rem + env(safe-area-inset-bottom, 0px))",
+    );
+    soloView.dispose();
+    expect(document.documentElement.style.getPropertyValue("--namesis-scroll-padding-bottom")).toBe(
+      "",
+    );
+  });
+
+  it("clears --namesis-scroll-padding-bottom when leaving host lobby in mountNamesisApp", () => {
+    const root = document.createElement("div");
+    document.body.appendChild(root);
+    const dispose = mountNamesisApp(root);
+
+    try {
+      // Home screen leaves root scroll padding unset
+      expect(
+        document.documentElement.style.getPropertyValue("--namesis-scroll-padding-bottom"),
+      ).toBe("");
+
+      // Entering solo host lobby sets root scroll padding
+      root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")!.click();
+      expect(root.querySelector("#lobby-start-bar")).not.toBeNull();
+      expect(
+        document.documentElement.style.getPropertyValue("--namesis-scroll-padding-bottom"),
+      ).not.toBe("");
+
+      // Exiting back to Home disposes lobby and resets root scroll padding
+      root.querySelector<HTMLButtonElement>("#btn-exit-room")!.click();
+      expect(root.querySelector("#lobby-start-bar")).toBeNull();
+      expect(
+        document.documentElement.style.getPropertyValue("--namesis-scroll-padding-bottom"),
+      ).toBe("");
+    } finally {
+      dispose();
+      root.remove();
     }
   });
 });
