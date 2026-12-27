@@ -13276,3 +13276,232 @@ describe("Podium clean base URL sharing", () => {
     }
   });
 });
+
+describe("WCAG 2.2 SC 2.4.11 Dynamic scroll-padding-bottom for #lobby-start-bar", () => {
+  const originalResizeObserver = globalThis.ResizeObserver;
+
+  beforeEach(() => {
+    window.history.replaceState({}, "", "/");
+    localStorage.clear();
+    sessionStorage.clear();
+    document.documentElement.style.removeProperty("--namesis-scroll-padding-bottom");
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    if (originalResizeObserver === undefined) {
+      delete (globalThis as { ResizeObserver?: typeof ResizeObserver }).ResizeObserver;
+    } else {
+      globalThis.ResizeObserver = originalResizeObserver;
+    }
+    document.documentElement.style.removeProperty("--namesis-scroll-padding-bottom");
+    window.history.replaceState({}, "", "/");
+    localStorage.clear();
+    sessionStorage.clear();
+  });
+
+  const makeLobbyCallbacks = () => ({
+    onUpdateSettings: vi.fn(),
+    onToggleHostPlays: vi.fn(),
+    onHostNicknameChange: vi.fn(),
+    onAddBot: vi.fn(),
+    onKickPlayer: vi.fn(),
+    onStartGame: vi.fn(),
+    onNotify: vi.fn(),
+  });
+
+  it("defines scroll-padding-bottom backed by --namesis-scroll-padding-bottom (default 0px) on html", () => {
+    const mainCss = readFileSync(resolve(process.cwd(), "src/styles/main.css"), "utf8");
+    const htmlRuleMatch = mainCss.match(/html\s*\{[\s\S]*?\}/);
+    expect(htmlRuleMatch).not.toBeNull();
+    expect(htmlRuleMatch![0]).toContain(
+      "scroll-padding-bottom: var(--namesis-scroll-padding-bottom, 0px);",
+    );
+  });
+
+  it("syncs --namesis-scroll-padding-bottom on host lobby mount, startHelper height changes, ResizeObserver updates, and clears on dispose", () => {
+    const observedElements: Element[] = [];
+    let resizeCallback: ResizeObserverCallback | null = null;
+    const disconnectSpy = vi.fn();
+
+    class MockResizeObserver {
+      constructor(cb: ResizeObserverCallback) {
+        resizeCallback = cb;
+      }
+      observe(target: Element): void {
+        observedElements.push(target);
+      }
+      unobserve(): void {}
+      disconnect(): void {
+        disconnectSpy();
+      }
+    }
+    globalThis.ResizeObserver = MockResizeObserver as unknown as typeof ResizeObserver;
+
+    const room = createRoomState("SCR43", { hostPlays: true });
+    room.players["host-1"] = makePlayer({ id: "host-1", nickname: "מארח", isHost: true });
+
+    const view = createLobbyScreen(
+      room,
+      "host",
+      "host-1",
+      "ready",
+      "https://namesis.app/",
+      "מארח",
+      makeLobbyCallbacks(),
+    );
+    document.body.appendChild(view.element);
+
+    try {
+      const startBar = view.element.querySelector<HTMLElement>("#lobby-start-bar")!;
+      expect(startBar).not.toBeNull();
+      expect(observedElements).toContain(startBar);
+
+      // Wrapper uses dynamic padding tied to --namesis-scroll-padding-bottom instead of static pb-28
+      expect(view.element.className).toContain(
+        "pb-[calc(var(--namesis-scroll-padding-bottom,7.5rem)_+_1rem)]",
+      );
+      expect(view.element.className).not.toContain("pb-28");
+
+      // In JSDOM / pre-paint (height 0), falls back to static safe-area calc
+      expect(
+        document.documentElement.style.getPropertyValue("--namesis-scroll-padding-bottom"),
+      ).toBe("calc(7.5rem + env(safe-area-inset-bottom, 0px))");
+
+      // Simulate measured bar height with startHelper visible (104.2px -> ceil + 16 = 121px)
+      let currentHeight = 104.2;
+      vi.spyOn(startBar, "getBoundingClientRect").mockImplementation(() => ({
+        x: 0,
+        y: 560,
+        width: 375,
+        height: currentHeight,
+        top: 560,
+        right: 375,
+        bottom: 560 + currentHeight,
+        left: 0,
+        toJSON: () => ({}),
+      }));
+
+      // Trigger ResizeObserver update
+      expect(resizeCallback).not.toBeNull();
+      resizeCallback!([], {} as ResizeObserver);
+      expect(
+        document.documentElement.style.getPropertyValue("--namesis-scroll-padding-bottom"),
+      ).toBe("121px");
+
+      // Adding a second player hides startHelper and shrinks #lobby-start-bar during patch()
+      currentHeight = 82.6;
+      const twoPlayerRoom: RoomState = {
+        ...room,
+        players: {
+          ...room.players,
+          "bot-1": makePlayer({ id: "bot-1", nickname: "בוט", isBot: true }),
+        },
+      };
+      view.patch(twoPlayerRoom, "ready");
+      expect(
+        document.documentElement.style.getPropertyValue("--namesis-scroll-padding-bottom"),
+      ).toBe("99px");
+
+      // Falls back to offsetHeight when getBoundingClientRect().height is 0
+      currentHeight = 0;
+      Object.defineProperty(startBar, "offsetHeight", {
+        configurable: true,
+        value: 92,
+      });
+      view.patch(twoPlayerRoom, "ready");
+      expect(
+        document.documentElement.style.getPropertyValue("--namesis-scroll-padding-bottom"),
+      ).toBe("108px");
+
+      // Dispose disconnects observer and removes the root custom property
+      view.dispose();
+      expect(disconnectSpy).toHaveBeenCalledTimes(1);
+      expect(
+        document.documentElement.style.getPropertyValue("--namesis-scroll-padding-bottom"),
+      ).toBe("");
+    } finally {
+      view.element.remove();
+    }
+  });
+
+  it("sets dynamic wrapper padding on solo host lobby and leaves --namesis-scroll-padding-bottom unset on guest lobbies", () => {
+    const room = createRoomState("GST43", { hostPlays: true });
+    room.players["host-1"] = makePlayer({ id: "host-1", nickname: "מארח", isHost: true });
+    room.players["guest-1"] = makePlayer({ id: "guest-1", nickname: "אורח", isHost: false });
+
+    // Guest lobby has no #lobby-start-bar and does not touch --namesis-scroll-padding-bottom
+    const guestView = createLobbyScreen(
+      room,
+      "player",
+      "guest-1",
+      "ready",
+      "https://namesis.app/",
+      "מארח",
+      makeLobbyCallbacks(),
+    );
+    expect(guestView.element.querySelector("#lobby-start-bar")).toBeNull();
+    expect(guestView.element.className).toContain("pb-10");
+    expect(document.documentElement.style.getPropertyValue("--namesis-scroll-padding-bottom")).toBe(
+      "",
+    );
+    guestView.dispose();
+    expect(document.documentElement.style.getPropertyValue("--namesis-scroll-padding-bottom")).toBe(
+      "",
+    );
+
+    // Solo host lobby renders #lobby-start-bar, replaces pb-28, and cleans up on dispose
+    const soloView = createLobbyScreen(
+      room,
+      "host",
+      "host-1",
+      "ready",
+      "https://namesis.app/",
+      "מארח",
+      makeLobbyCallbacks(),
+      { soloMode: true },
+    );
+    expect(soloView.element.querySelector("#lobby-start-bar")).not.toBeNull();
+    expect(soloView.element.className).toContain(
+      "pb-[calc(var(--namesis-scroll-padding-bottom,7.5rem)_+_1rem)]",
+    );
+    expect(soloView.element.className).not.toContain("pb-28");
+    expect(document.documentElement.style.getPropertyValue("--namesis-scroll-padding-bottom")).toBe(
+      "calc(7.5rem + env(safe-area-inset-bottom, 0px))",
+    );
+    soloView.dispose();
+    expect(document.documentElement.style.getPropertyValue("--namesis-scroll-padding-bottom")).toBe(
+      "",
+    );
+  });
+
+  it("clears --namesis-scroll-padding-bottom when leaving host lobby in mountNamesisApp", () => {
+    const root = document.createElement("div");
+    document.body.appendChild(root);
+    const dispose = mountNamesisApp(root);
+
+    try {
+      // Home screen leaves root scroll padding unset
+      expect(
+        document.documentElement.style.getPropertyValue("--namesis-scroll-padding-bottom"),
+      ).toBe("");
+
+      // Entering solo host lobby sets root scroll padding
+      root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")!.click();
+      expect(root.querySelector("#lobby-start-bar")).not.toBeNull();
+      expect(
+        document.documentElement.style.getPropertyValue("--namesis-scroll-padding-bottom"),
+      ).not.toBe("");
+
+      // Exiting back to Home disposes lobby and resets root scroll padding
+      root.querySelector<HTMLButtonElement>("#btn-exit-room")!.click();
+      expect(root.querySelector("#lobby-start-bar")).toBeNull();
+      expect(
+        document.documentElement.style.getPropertyValue("--namesis-scroll-padding-bottom"),
+      ).toBe("");
+    } finally {
+      dispose();
+      root.remove();
+    }
+  });
+});
