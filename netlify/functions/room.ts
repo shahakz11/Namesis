@@ -13,15 +13,15 @@ const IDLE_ROOM_TTL_MS = 15 * 60 * 1000; // 15 minutes for rooms with zero joine
 const META_TTL_REFRESH_MS = 60_000; // 1 minute
 const PRESENCE_WRITE_THROTTLE_MS = 3_000; // 3 seconds
 export const MAX_INBOX_SIZE = 200;
-const MAX_INBOX_PER_SENDER = 10;
+export const MAX_INBOX_PER_SENDER = 10;
 export const MAX_OUTBOX_PER_SENDER = 50;
 const MAX_STANDARD_REQUEST_BYTES = 16 * 1024; // 16 KB
 const MAX_BROADCAST_REQUEST_BYTES = 256 * 1024; // 256 KB
 const MAX_CLIENT_PAYLOAD_BYTES = 1024; // 1 KB
 const MAX_HOST_SEND_PAYLOAD_BYTES = 16 * 1024; // 16 KB
 const MAX_BROADCAST_STATE_BYTES = 256 * 1024; // 256 KB
-const CLIENT_SEND_RATE_WINDOW_MS = 10_000; // 10 seconds
-const MAX_CLIENT_SEND_PER_WINDOW = 20;
+export const CLIENT_SEND_RATE_WINDOW_MS = 10_000; // 10 seconds
+export const MAX_CLIENT_SEND_PER_WINDOW = 20;
 export const CLIENT_POLL_RATE_WINDOW_MS = 10_000; // 10 seconds
 export const MAX_CLIENT_POLL_PER_WINDOW = 30;
 export const IP_LOOKUP_FAILURE_RATE_WINDOW_MS = 60_000; // 1 minute
@@ -43,7 +43,9 @@ export const HOST_OPEN_RATE_LIMIT_MAX = 10;
 const DEFAULT_MAX_MEMORY_ROOMS = 250;
 const MAX_MEMORY_RATE_LIMIT_KEYS = 2000;
 const ROOM_KEY_PREFIX = "room:";
+const RATE_LIMIT_GLOBAL_PREFIX = "ratelimit:";
 const RATE_LIMIT_KEY_PREFIX = "ratelimit:host_open:";
+const CLIENT_REGISTER_IP_RATE_LIMIT_KEY_PREFIX = "ratelimit:client_register:";
 export const MAX_SENDERS_PER_ROOM = 40;
 const RECLAIM_BATCH_SIZE = 10;
 export const MAX_REQUEST_BODY_BYTES = MAX_BROADCAST_REQUEST_BYTES; // 256 KiB
@@ -136,6 +138,13 @@ interface RateLimitBucket {
   timestamps: number[];
 }
 
+interface RoomInboxQuota {
+  total: number;
+  bySenderTag: Record<string, number>;
+}
+
+const INVALIDATED_INBOX_QUOTA_PAYLOAD = JSON.stringify({ invalidated: true });
+
 class CapacityExceededError extends Error {
   constructor() {
     super("CAPACITY_EXCEEDED");
@@ -153,14 +162,12 @@ let storeOverrideForTests: BlobStoreLike | null = null;
 let sortableCounter = 0;
 let lastGeneratedSeq = 0;
 
-const clientSendRateBuckets = new Map<string, number[]>();
 const clientPollRateBuckets = new Map<string, number[]>();
 const ipLookupFailureRateBuckets = new Map<string, number[]>();
-const clientRegisterRoomIpRateBuckets = new Map<string, number[]>();
-const clientRegisterIpRateBuckets = new Map<string, number[]>();
 const senderPresenceCache = new Map<string, CachedPresenceState>();
 const roomInboxPendingCounts = new Map<string, number>();
 const senderInboxPendingCounts = new Map<string, number>();
+const inProcessRoomLocks = new Map<string, Promise<void>>();
 let hostSendPruneCounter = 0;
 let clientSendPruneCounter = 0;
 
@@ -207,15 +214,17 @@ function deleteMemoryRoomKeys(code: string): void {
   }
 }
 
-function isRateLimitBucketExpired(raw: string, now: number): boolean {
+function isRateLimitBucketExpired(key: string, raw: string, now: number): boolean {
+  const windowMs = key.startsWith(CLIENT_REGISTER_IP_RATE_LIMIT_KEY_PREFIX)
+    ? CLIENT_REGISTER_RATE_WINDOW_MS
+    : HOST_OPEN_RATE_LIMIT_WINDOW_MS;
   try {
     const parsed = JSON.parse(raw) as Partial<RateLimitBucket>;
     if (!parsed || !Array.isArray(parsed.timestamps)) {
       return true;
     }
     return !parsed.timestamps.some(
-      (ts) =>
-        typeof ts === "number" && Number.isFinite(ts) && now - ts < HOST_OPEN_RATE_LIMIT_WINDOW_MS,
+      (ts) => typeof ts === "number" && Number.isFinite(ts) && now - ts < windowMs,
     );
   } catch {
     return true;
@@ -250,8 +259,8 @@ function pruneExpiredMemoryEntries(now: number): void {
       if (isMemoryRoomMetaExpired(roomCode, entry.value, now)) {
         expiredRoomCodes.push(roomCode);
       }
-    } else if (key.startsWith(RATE_LIMIT_KEY_PREFIX)) {
-      if (isRateLimitBucketExpired(entry.value, now)) {
+    } else if (key.startsWith(RATE_LIMIT_GLOBAL_PREFIX)) {
+      if (isRateLimitBucketExpired(key, entry.value, now)) {
         memoryStoreMap.delete(key);
       }
     }
@@ -314,14 +323,14 @@ const memoryStore: BlobStoreLike = {
     }
 
     if (
-      key.startsWith(RATE_LIMIT_KEY_PREFIX) &&
+      key.startsWith(RATE_LIMIT_GLOBAL_PREFIX) &&
       !memoryStoreMap.has(key) &&
-      countMemoryKeysWithPrefix(RATE_LIMIT_KEY_PREFIX) >= MAX_MEMORY_RATE_LIMIT_KEYS
+      countMemoryKeysWithPrefix(RATE_LIMIT_GLOBAL_PREFIX) >= MAX_MEMORY_RATE_LIMIT_KEYS
     ) {
       pruneExpiredMemoryEntries(now);
-      if (countMemoryKeysWithPrefix(RATE_LIMIT_KEY_PREFIX) >= MAX_MEMORY_RATE_LIMIT_KEYS) {
+      if (countMemoryKeysWithPrefix(RATE_LIMIT_GLOBAL_PREFIX) >= MAX_MEMORY_RATE_LIMIT_KEYS) {
         for (const existingKey of memoryStoreMap.keys()) {
-          if (existingKey.startsWith(RATE_LIMIT_KEY_PREFIX)) {
+          if (existingKey.startsWith(RATE_LIMIT_GLOBAL_PREFIX)) {
             memoryStoreMap.delete(existingKey);
             break;
           }
@@ -356,14 +365,12 @@ export function resetMemoryStoreForTests(): void {
   storeOverrideForTests = null;
   sortableCounter = 0;
   lastGeneratedSeq = 0;
-  clientSendRateBuckets.clear();
   clientPollRateBuckets.clear();
   ipLookupFailureRateBuckets.clear();
-  clientRegisterRoomIpRateBuckets.clear();
-  clientRegisterIpRateBuckets.clear();
   senderPresenceCache.clear();
   roomInboxPendingCounts.clear();
   senderInboxPendingCounts.clear();
+  inProcessRoomLocks.clear();
   hostSendPruneCounter = 0;
   clientSendPruneCounter = 0;
 }
@@ -373,6 +380,7 @@ export function setStoreForTests(store: BlobStoreLike | null): void {
   senderPresenceCache.clear();
   roomInboxPendingCounts.clear();
   senderInboxPendingCounts.clear();
+  inProcessRoomLocks.clear();
   hostSendPruneCounter = 0;
   clientSendPruneCounter = 0;
 }
@@ -570,6 +578,22 @@ function rateLimitKey(clientIp: string): string {
   return `${RATE_LIMIT_KEY_PREFIX}${clientIp}`;
 }
 
+function clientRegisterIpRateLimitKey(clientIp: string): string {
+  return `${CLIENT_REGISTER_IP_RATE_LIMIT_KEY_PREFIX}${clientIp}`;
+}
+
+function clientRegisterRoomIpRateLimitKey(code: string, clientIp: string): string {
+  return `room:${code}:ratelimit:reg_ip:${clientIp}`;
+}
+
+function clientSendRateLimitKey(code: string, senderId: string): string {
+  return `room:${code}:ratelimit:send:${encodeSegment(senderId)}`;
+}
+
+function inboxQuotaKey(code: string): string {
+  return `room:${code}:inbox_quota`;
+}
+
 function normalizeClientIp(raw: string | null | undefined): string | null {
   if (typeof raw !== "string") return null;
   const trimmed = raw.trim().toLowerCase();
@@ -586,12 +610,22 @@ function extractClientIp(req: Request, context?: Context): string {
   );
 }
 
-type HostOpenRateLimitReservation =
+type RateLimitReservation =
   | { status: "allowed" }
   | { status: "rate_limited"; retryAfterSeconds: number }
   | { status: "conflict" };
 
-function parseActiveRateLimitTimestamps(raw: string, now: number): number[] {
+interface RateLimitSlotSpec {
+  key: string;
+  maxRequests: number;
+  windowMs: number;
+}
+
+function parseActiveRateLimitTimestamps(
+  raw: string,
+  now: number,
+  windowMs: number = HOST_OPEN_RATE_LIMIT_WINDOW_MS,
+): number[] {
   try {
     const parsed = JSON.parse(raw) as Partial<RateLimitBucket>;
     if (!parsed || !Array.isArray(parsed.timestamps)) {
@@ -599,10 +633,7 @@ function parseActiveRateLimitTimestamps(raw: string, now: number): number[] {
     }
     return parsed.timestamps
       .filter(
-        (ts): ts is number =>
-          typeof ts === "number" &&
-          Number.isFinite(ts) &&
-          now - ts < HOST_OPEN_RATE_LIMIT_WINDOW_MS,
+        (ts): ts is number => typeof ts === "number" && Number.isFinite(ts) && now - ts < windowMs,
       )
       .sort((a, b) => a - b);
   } catch {
@@ -610,40 +641,202 @@ function parseActiveRateLimitTimestamps(raw: string, now: number): number[] {
   }
 }
 
-async function reserveHostOpenRateLimitSlot(
-  store: BlobStoreLike,
-  clientIp: string,
-  now: number,
-): Promise<HostOpenRateLimitReservation> {
-  const key = rateLimitKey(clientIp);
-  return retryCasOperation<HostOpenRateLimitReservation>(
-    async () => {
-      const existing = await store.getWithMetadata(key);
-      const active = existing ? parseActiveRateLimitTimestamps(existing.data, now) : [];
-      if (active.length >= HOST_OPEN_RATE_LIMIT_MAX) {
-        const oldest = active[0] ?? now;
-        const retryAfterSeconds = Math.max(
-          1,
-          Math.ceil((oldest + HOST_OPEN_RATE_LIMIT_WINDOW_MS - now) / 1000),
-        );
-        return { done: true, value: { status: "rate_limited", retryAfterSeconds } };
-      }
+function buildCasWriteOptions(
+  existing: BlobGetWithMetadataResult | null,
+): BlobSetOptions | undefined {
+  if (existing === null) {
+    return { onlyIfNew: true };
+  }
+  return existing.etag !== undefined ? { onlyIfMatch: existing.etag } : undefined;
+}
 
-      const payload = JSON.stringify({ timestamps: [...active, now] });
-      const writeOptions: BlobSetOptions | undefined =
-        existing === null
-          ? { onlyIfNew: true }
-          : existing.etag !== undefined
-            ? { onlyIfMatch: existing.etag }
-            : undefined;
-      const writeResult = await store.set(key, payload, writeOptions);
-      if (writeResult.modified) {
+async function reserveRateLimitSlots(
+  store: BlobStoreLike,
+  specs: RateLimitSlotSpec[],
+  now: number,
+  prefetchedEntries?: Array<BlobGetWithMetadataResult | null>,
+): Promise<RateLimitReservation> {
+  const committed = specs.map(() => false);
+  let attempt = 0;
+  return retryCasOperation<RateLimitReservation>(
+    async () => {
+      const currentAttempt = attempt;
+      attempt += 1;
+      const pending: Array<{ idx: number; spec: RateLimitSlotSpec }> = [];
+      for (let i = 0; i < specs.length; i += 1) {
+        const spec = specs[i];
+        if (spec && !committed[i]) {
+          pending.push({ idx: i, spec });
+        }
+      }
+      if (pending.length === 0) {
         return { done: true, value: { status: "allowed" } };
       }
+
+      const entries =
+        currentAttempt === 0 && prefetchedEntries && prefetchedEntries.length === specs.length
+          ? pending.map(({ idx }) => prefetchedEntries[idx] ?? null)
+          : await Promise.all(pending.map(({ spec }) => store.getWithMetadata(spec.key)));
+
+      const activeLists: number[][] = [];
+      for (let j = 0; j < pending.length; j += 1) {
+        const item = pending[j];
+        if (!item) continue;
+        const existing = entries[j] ?? null;
+        const active = existing
+          ? parseActiveRateLimitTimestamps(existing.data, now, item.spec.windowMs)
+          : [];
+        if (active.length >= item.spec.maxRequests) {
+          const oldest = active[0] ?? now;
+          const retryAfterSeconds = Math.max(
+            1,
+            Math.ceil((oldest + item.spec.windowMs - now) / 1000),
+          );
+          return { done: true, value: { status: "rate_limited", retryAfterSeconds } };
+        }
+        activeLists.push(active);
+      }
+
+      const writeResults = await Promise.all(
+        pending.map(({ spec }, j) => {
+          const existing = entries[j] ?? null;
+          const active = activeLists[j] ?? [];
+          const payload = JSON.stringify({ timestamps: [...active, now] });
+          return store.set(spec.key, payload, buildCasWriteOptions(existing));
+        }),
+      );
+
+      let allCommitted = true;
+      for (let j = 0; j < pending.length; j += 1) {
+        const item = pending[j];
+        if (item && writeResults[j]?.modified) {
+          committed[item.idx] = true;
+        } else {
+          allCommitted = false;
+        }
+      }
+      if (allCommitted) {
+        return { done: true, value: { status: "allowed" } };
+      }
+
       return { done: false };
     },
     () => ({ status: "conflict" }),
   );
+}
+
+async function reserveHostOpenRateLimitSlot(
+  store: BlobStoreLike,
+  clientIp: string,
+  now: number,
+): Promise<RateLimitReservation> {
+  return reserveRateLimitSlots(
+    store,
+    [
+      {
+        key: rateLimitKey(clientIp),
+        maxRequests: HOST_OPEN_RATE_LIMIT_MAX,
+        windowMs: HOST_OPEN_RATE_LIMIT_WINDOW_MS,
+      },
+    ],
+    now,
+  );
+}
+
+const SENDER_TAG_REGEX = /^[0-9a-f]{16}$/;
+
+function extractSenderTagFromInboxKey(prefix: string, key: string): string | null {
+  if (!key.startsWith(prefix)) return null;
+  const id = key.slice(prefix.length);
+  const parts = id.split("_");
+  if (parts.length < 4) return null;
+  const candidate = parts[2];
+  return candidate && SENDER_TAG_REGEX.test(candidate) ? candidate : null;
+}
+
+function buildInboxQuotaFromKeys(code: string, blobs: Array<{ key: string }>): RoomInboxQuota {
+  const prefix = inboxPrefix(code);
+  const bySenderTag: Record<string, number> = Object.create(null) as Record<string, number>;
+  for (const blob of blobs) {
+    const tag = extractSenderTagFromInboxKey(prefix, blob.key);
+    if (tag) {
+      bySenderTag[tag] = (bySenderTag[tag] ?? 0) + 1;
+    }
+  }
+  return { total: blobs.length, bySenderTag };
+}
+
+function parseInboxQuota(raw: string | null): RoomInboxQuota | null {
+  if (!raw) return null;
+  const parsed = parseJson<Record<string, unknown>>(raw);
+  if (!parsed || parsed["invalidated"] === true) return null;
+  const total = parsed["total"];
+  const rawBySender = parsed["bySenderTag"];
+  if (
+    typeof total !== "number" ||
+    !Number.isInteger(total) ||
+    total < 0 ||
+    !isPlainObject(rawBySender)
+  ) {
+    return null;
+  }
+  const bySenderTag: Record<string, number> = Object.create(null) as Record<string, number>;
+  for (const [tag, count] of Object.entries(rawBySender)) {
+    if (!SENDER_TAG_REGEX.test(tag)) continue;
+    if (typeof count !== "number" || !Number.isInteger(count) || count < 0) {
+      return null;
+    }
+    if (count > 0) {
+      bySenderTag[tag] = count;
+    }
+  }
+  return { total, bySenderTag };
+}
+
+function incrementInboxQuota(quota: RoomInboxQuota, senderTag: string): RoomInboxQuota {
+  const nextBySender: Record<string, number> = Object.create(null) as Record<string, number>;
+  for (const [tag, count] of Object.entries(quota.bySenderTag)) {
+    if (count > 0) {
+      nextBySender[tag] = count;
+    }
+  }
+  nextBySender[senderTag] = (nextBySender[senderTag] ?? 0) + 1;
+  return {
+    total: quota.total + 1,
+    bySenderTag: nextBySender,
+  };
+}
+
+function decrementPendingCount(map: Map<string, number>, key: string): void {
+  const current = map.get(key);
+  if (current === undefined) return;
+  if (current <= 1) {
+    map.delete(key);
+  } else {
+    map.set(key, current - 1);
+  }
+}
+
+async function withInProcessRoomLock<T>(code: string, fn: () => Promise<T>): Promise<T> {
+  const prev = inProcessRoomLocks.get(code);
+  let release!: () => void;
+  const current = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const tail = prev ? prev.then(() => current) : current;
+  inProcessRoomLocks.set(code, tail);
+
+  if (prev) {
+    await prev;
+  }
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (inProcessRoomLocks.get(code) === tail) {
+      inProcessRoomLocks.delete(code);
+    }
+  }
 }
 
 function roomPrefix(code: string): string {
@@ -1028,44 +1221,6 @@ function consumeRateLimit(
   return true;
 }
 
-function checkAndConsumeRateLimits(
-  checks: Array<{
-    buckets: Map<string, number[]>;
-    key: string;
-    maxRequests: number;
-    windowMs: number;
-  }>,
-  now: number,
-): { allowed: true } | { allowed: false; retryAfterSeconds: number } {
-  const prepared: Array<{
-    buckets: Map<string, number[]>;
-    key: string;
-    recent: number[];
-    cutoff: number;
-  }> = [];
-
-  for (const check of checks) {
-    const cutoff = now - check.windowMs;
-    const existing = check.buckets.get(check.key);
-    const recent = existing ? existing.filter((ts) => ts > cutoff) : [];
-    if (recent.length >= check.maxRequests) {
-      check.buckets.set(check.key, recent);
-      const oldest = recent[0] ?? now;
-      const retryAfterSeconds = Math.max(1, Math.ceil((oldest + check.windowMs - now) / 1000));
-      return { allowed: false, retryAfterSeconds };
-    }
-    prepared.push({ buckets: check.buckets, key: check.key, recent, cutoff });
-  }
-
-  for (const item of prepared) {
-    item.recent.push(now);
-    item.buckets.set(item.key, item.recent);
-    pruneRateLimitMap(item.buckets, item.cutoff);
-  }
-
-  return { allowed: true };
-}
-
 function checkIpLookupFailureRateLimit(clientIp: string, now: number): Response | null {
   const existing = ipLookupFailureRateBuckets.get(clientIp);
   if (!existing) return null;
@@ -1101,7 +1256,6 @@ function recordIpLookupFailure(clientIp: string, now: number): void {
     now,
   );
 }
-
 type BoundedBodyResult =
   | { ok: true; body: Record<string, unknown>; byteLength: number; declaredLength: number | null }
   | { ok: false; response: Response };
@@ -1272,12 +1426,13 @@ async function pruneExcessKeys(
   store: BlobStoreLike,
   prefix: string,
   maxSize: number,
-): Promise<void> {
+): Promise<boolean> {
   const { blobs } = await store.list({ prefix });
-  if (blobs.length <= maxSize) return;
+  if (blobs.length <= maxSize) return false;
   const sorted = blobs.map((b) => b.key).sort();
   const excess = sorted.slice(0, sorted.length - maxSize);
   await Promise.all(excess.map((key) => store.delete(key)));
+  return true;
 }
 
 function maxOptionalTimestamp(a: number | undefined, b: number | undefined): number | undefined {
@@ -1747,6 +1902,7 @@ export default async function handler(req: Request, context?: Context): Promise<
               }
             : null,
       });
+      const deletedInboxKeysInWave3 = keysToDelete.length > 0;
 
       // Sync in-memory pending inbox counters with the post-poll inbox state
       if (messages.length === 0) {
@@ -1808,7 +1964,12 @@ export default async function handler(req: Request, context?: Context): Promise<
       }
 
       if (keysToDelete.length > 0) {
-        await Promise.all(keysToDelete.map((key) => store.delete(key)));
+        await Promise.all([
+          ...keysToDelete.map((key) => store.delete(key)),
+          ...(deletedInboxKeysInWave3
+            ? [store.set(inboxQuotaKey(code), INVALIDATED_INBOX_QUOTA_PAYLOAD)]
+            : []),
+        ]);
       }
 
       return jsonResponse({ ok: true, messages, presence });
@@ -2125,179 +2286,11 @@ export default async function handler(req: Request, context?: Context): Promise<
       const ipLimitResponse = checkIpLookupFailureRateLimit(clientIp, Date.now());
       if (ipLimitResponse) return ipLimitResponse;
 
-      const tokenKey = clientTokenKey(code, senderId);
-      const [meta, rawTokenEntry] = await Promise.all([
-        loadRoomMeta(store, code),
-        store.get(tokenKey),
-      ]);
-      if (!meta) {
-        recordIpLookupFailure(clientIp, Date.now());
-        return jsonResponse({ ok: false, error: "ROOM_NOT_FOUND" }, 404);
-      }
-
-      const existingTokenEntry = parseJson<ClientTokenEntry>(rawTokenEntry);
-      const isNewSender = !existingTokenEntry || !isNonEmptyString(existingTokenEntry.token);
-
-      if (isNewSender) {
-        if (payload.type !== "JOIN" && payload.type !== "REJOIN") {
-          recordIpLookupFailure(clientIp, Date.now());
-          return jsonResponse({ ok: false, error: "FORBIDDEN" }, 403);
-        }
-      } else if (!tokensMatch(clientToken, existingTokenEntry.token)) {
-        recordIpLookupFailure(clientIp, Date.now());
-        return jsonResponse({ ok: false, error: "FORBIDDEN" }, 403);
-      }
-
-      const now = Date.now();
-      if (isNewSender) {
-        const registerRateLimit = checkAndConsumeRateLimits(
-          [
-            {
-              buckets: clientRegisterRoomIpRateBuckets,
-              key: `${code}:${clientIp}`,
-              maxRequests: MAX_CLIENT_REGISTER_PER_ROOM_IP,
-              windowMs: CLIENT_REGISTER_RATE_WINDOW_MS,
-            },
-            {
-              buckets: clientRegisterIpRateBuckets,
-              key: clientIp,
-              maxRequests: MAX_CLIENT_REGISTER_PER_IP,
-              windowMs: CLIENT_REGISTER_RATE_WINDOW_MS,
-            },
-          ],
-          now,
-        );
-        if (!registerRateLimit.allowed) {
-          return jsonResponse({ ok: false, error: "RATE_LIMITED" }, 429, {
-            "Retry-After": String(registerRateLimit.retryAfterSeconds),
-          });
-        }
-      }
-
-      if (
-        !consumeRateLimit(
-          clientSendRateBuckets,
-          `${code}:${senderId}`,
-          MAX_CLIENT_SEND_PER_WINDOW,
-          CLIENT_SEND_RATE_WINDOW_MS,
-          now,
-        )
-      ) {
-        return jsonResponse({ ok: false, error: "RATE_LIMITED" }, 429);
-      }
-
-      const senderTag = senderInboxTag(senderId);
       const senderCountKey = `${code}:${senderId}`;
-      const cachedRoomPending = roomInboxPendingCounts.get(code) ?? 0;
-      const cachedSenderPending = senderInboxPendingCounts.get(senderCountKey) ?? 0;
-      const needsInboxQuotaCheck =
-        cachedRoomPending >= MAX_INBOX_SIZE || cachedSenderPending >= MAX_INBOX_PER_SENDER;
+      let inboxSlotReserved = false;
+      let inboxSlotCommitted = false;
 
-      if (needsInboxQuotaCheck || isNewSender) {
-        const [inboxList, clientList] = await Promise.all([
-          needsInboxQuotaCheck ? store.list({ prefix: inboxPrefix(code) }) : Promise.resolve(null),
-          isNewSender ? store.list({ prefix: clientTokenPrefix(code) }) : Promise.resolve(null),
-        ]);
-
-        if (clientList) {
-          let activeSenderCount = clientList.blobs.length;
-          if (activeSenderCount >= MAX_SENDERS_PER_ROOM) {
-            activeSenderCount = await reclaimSenderSlots(
-              store,
-              code,
-              clientList.blobs.map((blob) => blob.key),
-              now,
-            );
-          }
-          if (activeSenderCount >= MAX_SENDERS_PER_ROOM) {
-            return jsonResponse({ ok: false, error: "ROOM_FULL" }, 429);
-          }
-        }
-
-        if (inboxList) {
-          setBoundedMapEntry(
-            roomInboxPendingCounts,
-            code,
-            inboxList.blobs.length,
-            MAX_INBOX_COUNT_ENTRIES,
-          );
-          if (inboxList.blobs.length >= MAX_INBOX_SIZE) {
-            return jsonResponse({ ok: false, error: "INBOX_FULL" }, 429);
-          }
-
-          const senderTagSegment = `_${senderTag}_`;
-          let senderPendingCount = 0;
-          for (const blob of inboxList.blobs) {
-            if (blob.key.includes(senderTagSegment)) {
-              senderPendingCount += 1;
-            }
-          }
-          setBoundedMapEntry(
-            senderInboxPendingCounts,
-            senderCountKey,
-            senderPendingCount,
-            MAX_INBOX_COUNT_ENTRIES,
-          );
-          if (senderPendingCount >= MAX_INBOX_PER_SENDER) {
-            return jsonResponse({ ok: false, error: "INBOX_QUOTA_EXCEEDED" }, 429);
-          }
-        }
-      }
-
-      let issuedToken: string | undefined;
-      let tokenEntryForPresence: ClientTokenEntry | null = isNewSender ? null : existingTokenEntry;
-      if (isNewSender) {
-        const candidateToken = randomBytes(32).toString("hex");
-        const tokenWrite = await store.set(
-          tokenKey,
-          JSON.stringify({
-            token: candidateToken,
-            createdAt: now,
-            lastPresenceAt: now,
-          } satisfies ClientTokenEntry),
-          { onlyIfNew: true },
-        );
-        if (tokenWrite.modified) {
-          issuedToken = candidateToken;
-        } else {
-          const racedEntry = parseJson<ClientTokenEntry>(await store.get(tokenKey));
-          if (!racedEntry || !tokensMatch(clientToken, racedEntry.token)) {
-            recordIpLookupFailure(clientIp, Date.now());
-            return jsonResponse({ ok: false, error: "FORBIDDEN" }, 403);
-          }
-          tokenEntryForPresence = racedEntry;
-        }
-      }
-
-      const { id, seq } = createSortableMessageMeta(now, senderTag);
-      const entry: InboxMessage = {
-        id,
-        seq,
-        senderId,
-        payload,
-        createdAt: now,
-      };
-      if (payload.type === "LEAVE") {
-        await Promise.all([
-          store.set(inboxItemKey(code, id), JSON.stringify(entry)),
-          removeSenderSlot(store, code, senderId),
-        ]);
-      } else {
-        const presenceOps = buildPresenceWriteOps(
-          store,
-          code,
-          senderId,
-          now,
-          0,
-          tokenEntryForPresence,
-          { preserveLastPolled: tokenEntryForPresence !== null },
-        );
-        await Promise.all([
-          store.set(inboxItemKey(code, id), JSON.stringify(entry)),
-          ...presenceOps,
-        ]);
-      }
-
+      // Synchronously reserve an in-memory slot before any await to prevent single-instance races
       setBoundedMapEntry(
         roomInboxPendingCounts,
         code,
@@ -2310,17 +2303,352 @@ export default async function handler(req: Request, context?: Context): Promise<
         (senderInboxPendingCounts.get(senderCountKey) ?? 0) + 1,
         MAX_INBOX_COUNT_ENTRIES,
       );
+      inboxSlotReserved = true;
 
-      clientSendPruneCounter += 1;
-      if (clientSendPruneCounter % SEND_PRUNE_FALLBACK_INTERVAL === 0) {
-        await pruneExcessKeys(store, inboxPrefix(code), MAX_INBOX_SIZE);
+      try {
+        return await withInProcessRoomLock(code, async () => {
+          const tokenKey = clientTokenKey(code, senderId);
+          const sendRateKey = clientSendRateLimitKey(code, senderId);
+          const quotaKey = inboxQuotaKey(code);
+          const likelyNewSender = !isNonEmptyString(clientToken);
+          const roomIpRateKey = likelyNewSender
+            ? clientRegisterRoomIpRateLimitKey(code, clientIp)
+            : null;
+          const globalIpRateKey = likelyNewSender ? clientRegisterIpRateLimitKey(clientIp) : null;
+
+          // Wave 1: Load room meta, client token, durable send rate-limit bucket, and room inbox quota
+          // (plus IP registration buckets in parallel when clientToken is absent)
+          const [
+            meta,
+            rawTokenEntry,
+            prefetchedSendRateEntry,
+            prefetchedQuotaEntry,
+            prefetchedRoomIpEntry,
+            prefetchedGlobalIpEntry,
+          ] = await Promise.all([
+            loadRoomMeta(store, code),
+            store.get(tokenKey),
+            store.getWithMetadata(sendRateKey),
+            store.getWithMetadata(quotaKey),
+            roomIpRateKey !== null ? store.getWithMetadata(roomIpRateKey) : Promise.resolve(null),
+            globalIpRateKey !== null
+              ? store.getWithMetadata(globalIpRateKey)
+              : Promise.resolve(null),
+          ]);
+          if (!meta) {
+            recordIpLookupFailure(clientIp, Date.now());
+            return jsonResponse({ ok: false, error: "ROOM_NOT_FOUND" }, 404);
+          }
+
+          const existingTokenEntry = parseJson<ClientTokenEntry>(rawTokenEntry);
+          const isNewSender = !existingTokenEntry || !isNonEmptyString(existingTokenEntry.token);
+
+          if (isNewSender) {
+            if (payload.type !== "JOIN" && payload.type !== "REJOIN") {
+              recordIpLookupFailure(clientIp, Date.now());
+              return jsonResponse({ ok: false, error: "FORBIDDEN" }, 403);
+            }
+          } else if (!tokensMatch(clientToken, existingTokenEntry.token)) {
+            recordIpLookupFailure(clientIp, Date.now());
+            return jsonResponse({ ok: false, error: "FORBIDDEN" }, 403);
+          }
+
+          const now = Date.now();
+          if (isNewSender) {
+            const registerReservation = await reserveRateLimitSlots(
+              store,
+              [
+                {
+                  key: clientRegisterRoomIpRateLimitKey(code, clientIp),
+                  maxRequests: MAX_CLIENT_REGISTER_PER_ROOM_IP,
+                  windowMs: CLIENT_REGISTER_RATE_WINDOW_MS,
+                },
+                {
+                  key: clientRegisterIpRateLimitKey(clientIp),
+                  maxRequests: MAX_CLIENT_REGISTER_PER_IP,
+                  windowMs: CLIENT_REGISTER_RATE_WINDOW_MS,
+                },
+              ],
+              now,
+              likelyNewSender ? [prefetchedRoomIpEntry, prefetchedGlobalIpEntry] : undefined,
+            );
+            if (registerReservation.status === "rate_limited") {
+              return jsonResponse({ ok: false, error: "RATE_LIMITED" }, 429, {
+                "Retry-After": String(registerReservation.retryAfterSeconds),
+              });
+            }
+            if (registerReservation.status === "conflict") {
+              return jsonResponse({ ok: false, error: "WRITE_CONFLICT" }, 409);
+            }
+
+            const clientList = await store.list({ prefix: clientTokenPrefix(code) });
+            let activeSenderCount = clientList.blobs.length;
+            if (activeSenderCount >= MAX_SENDERS_PER_ROOM) {
+              activeSenderCount = await reclaimSenderSlots(
+                store,
+                code,
+                clientList.blobs.map((blob) => blob.key),
+                now,
+              );
+            }
+            if (activeSenderCount >= MAX_SENDERS_PER_ROOM) {
+              return jsonResponse({ ok: false, error: "ROOM_FULL" }, 429);
+            }
+          }
+
+          const senderTag = senderInboxTag(senderId);
+          const { id, seq } = createSortableMessageMeta(now, senderTag);
+          const entry: InboxMessage = {
+            id,
+            seq,
+            senderId,
+            payload,
+            createdAt: now,
+          };
+          const serializedEntry = JSON.stringify(entry);
+          const canSpeculateWrite = !isNewSender && payload.type !== "LEAVE";
+
+          let sendRateCommitted = false;
+          let quotaCommitted = false;
+          let presenceWritten = false;
+          let committedQuota: RoomInboxQuota | null = null;
+          let currentSendRateEntry: BlobGetWithMetadataResult | null | undefined =
+            prefetchedSendRateEntry;
+          let currentQuotaEntry: BlobGetWithMetadataResult | null | undefined =
+            prefetchedQuotaEntry;
+
+          for (let attempt = 0; attempt < MAX_CAS_RETRIES; attempt += 1) {
+            if (attempt > 0) {
+              const [reloadedSendRate, reloadedQuota] = await Promise.all([
+                sendRateCommitted ? Promise.resolve(null) : store.getWithMetadata(sendRateKey),
+                quotaCommitted ? Promise.resolve(null) : store.getWithMetadata(quotaKey),
+              ]);
+              currentSendRateEntry = reloadedSendRate;
+              currentQuotaEntry = reloadedQuota;
+            }
+
+            let activeSendTimestamps: number[] = [];
+            if (!sendRateCommitted) {
+              activeSendTimestamps = currentSendRateEntry
+                ? parseActiveRateLimitTimestamps(
+                    currentSendRateEntry.data,
+                    now,
+                    CLIENT_SEND_RATE_WINDOW_MS,
+                  )
+                : [];
+              if (activeSendTimestamps.length >= MAX_CLIENT_SEND_PER_WINDOW) {
+                if (quotaCommitted) {
+                  await store.set(quotaKey, INVALIDATED_INBOX_QUOTA_PAYLOAD);
+                }
+                const oldest = activeSendTimestamps[0] ?? now;
+                const retryAfterSeconds = Math.max(
+                  1,
+                  Math.ceil((oldest + CLIENT_SEND_RATE_WINDOW_MS - now) / 1000),
+                );
+                return jsonResponse({ ok: false, error: "RATE_LIMITED" }, 429, {
+                  "Retry-After": String(retryAfterSeconds),
+                });
+              }
+            }
+
+            let nextQuota: RoomInboxQuota | null = null;
+            if (!quotaCommitted) {
+              let currentQuota: RoomInboxQuota;
+              if (currentQuotaEntry === null || currentQuotaEntry === undefined) {
+                // Brand-new room with no prior client_send yet; CAS with onlyIfNew will
+                // detect any concurrent first write from another instance.
+                currentQuota = {
+                  total: 0,
+                  bySenderTag: Object.create(null) as Record<string, number>,
+                };
+              } else {
+                const parsedQuota = parseInboxQuota(currentQuotaEntry.data);
+                if (parsedQuota !== null) {
+                  currentQuota = parsedQuota;
+                } else {
+                  const inboxList = await store.list({ prefix: inboxPrefix(code) });
+                  currentQuota = buildInboxQuotaFromKeys(code, inboxList.blobs);
+                }
+              }
+              if (currentQuota.total >= MAX_INBOX_SIZE) {
+                return jsonResponse({ ok: false, error: "INBOX_FULL" }, 429);
+              }
+              if ((currentQuota.bySenderTag[senderTag] ?? 0) >= MAX_INBOX_PER_SENDER) {
+                return jsonResponse({ ok: false, error: "INBOX_QUOTA_EXCEEDED" }, 429);
+              }
+              nextQuota = incrementInboxQuota(currentQuota, senderTag);
+            }
+
+            const sendRateWritePromise = sendRateCommitted
+              ? Promise.resolve<BlobWriteResult>({ modified: true })
+              : store.set(
+                  sendRateKey,
+                  JSON.stringify({ timestamps: [...activeSendTimestamps, now] }),
+                  buildCasWriteOptions(currentSendRateEntry ?? null),
+                );
+            const quotaWritePromise =
+              quotaCommitted || nextQuota === null
+                ? Promise.resolve<BlobWriteResult>({ modified: true })
+                : store.set(
+                    quotaKey,
+                    JSON.stringify(nextQuota),
+                    buildCasWriteOptions(currentQuotaEntry ?? null),
+                  );
+
+            if (canSpeculateWrite) {
+              const presenceOps = presenceWritten
+                ? []
+                : buildPresenceWriteOps(store, code, senderId, now, 0, existingTokenEntry, {
+                    preserveLastPolled: true,
+                  });
+              presenceWritten = true;
+
+              const [sendRateResult, quotaResult] = await Promise.all([
+                sendRateWritePromise,
+                quotaWritePromise,
+                store.set(inboxItemKey(code, id), serializedEntry),
+                ...presenceOps,
+              ]);
+
+              if (sendRateResult.modified) {
+                sendRateCommitted = true;
+              }
+              if (quotaResult.modified) {
+                quotaCommitted = true;
+                if (nextQuota !== null) {
+                  committedQuota = nextQuota;
+                }
+              }
+
+              if (sendRateCommitted && quotaCommitted) {
+                break;
+              }
+
+              // Roll back speculative inbox item before retrying CAS
+              await store.delete(inboxItemKey(code, id));
+            } else {
+              const [sendRateResult, quotaResult] = await Promise.all([
+                sendRateWritePromise,
+                quotaWritePromise,
+              ]);
+
+              if (sendRateResult.modified) {
+                sendRateCommitted = true;
+              }
+              if (quotaResult.modified) {
+                quotaCommitted = true;
+                if (nextQuota !== null) {
+                  committedQuota = nextQuota;
+                }
+              }
+
+              if (sendRateCommitted && quotaCommitted) {
+                break;
+              }
+            }
+
+            if (attempt < MAX_CAS_RETRIES - 1) {
+              const jitterMs =
+                CAS_RETRY_MIN_JITTER_MS +
+                Math.floor(Math.random() * (CAS_RETRY_MAX_JITTER_MS - CAS_RETRY_MIN_JITTER_MS + 1));
+              await sleep(jitterMs);
+            }
+          }
+
+          if (!sendRateCommitted || !quotaCommitted) {
+            if (quotaCommitted) {
+              await store.set(quotaKey, INVALIDATED_INBOX_QUOTA_PAYLOAD);
+            }
+            return jsonResponse({ ok: false, error: "WRITE_CONFLICT" }, 409);
+          }
+
+          let issuedToken: string | undefined;
+          let tokenEntryForPresence: ClientTokenEntry | null = isNewSender
+            ? null
+            : existingTokenEntry;
+          if (isNewSender) {
+            const candidateToken = randomBytes(32).toString("hex");
+            const tokenWrite = await store.set(
+              tokenKey,
+              JSON.stringify({
+                token: candidateToken,
+                createdAt: now,
+                lastPresenceAt: now,
+              } satisfies ClientTokenEntry),
+              { onlyIfNew: true },
+            );
+            if (tokenWrite.modified) {
+              issuedToken = candidateToken;
+            } else {
+              const racedEntry = parseJson<ClientTokenEntry>(await store.get(tokenKey));
+              if (!racedEntry || !tokensMatch(clientToken, racedEntry.token)) {
+                recordIpLookupFailure(clientIp, Date.now());
+                await store.set(quotaKey, INVALIDATED_INBOX_QUOTA_PAYLOAD);
+                return jsonResponse({ ok: false, error: "FORBIDDEN" }, 403);
+              }
+              tokenEntryForPresence = racedEntry;
+            }
+          }
+
+          if (!canSpeculateWrite) {
+            if (payload.type === "LEAVE") {
+              await Promise.all([
+                store.set(inboxItemKey(code, id), serializedEntry),
+                removeSenderSlot(store, code, senderId),
+              ]);
+            } else {
+              const presenceOps = buildPresenceWriteOps(
+                store,
+                code,
+                senderId,
+                now,
+                0,
+                tokenEntryForPresence,
+                { preserveLastPolled: tokenEntryForPresence !== null },
+              );
+              await Promise.all([
+                store.set(inboxItemKey(code, id), serializedEntry),
+                ...presenceOps,
+              ]);
+            }
+          }
+
+          inboxSlotCommitted = true;
+          if (committedQuota !== null) {
+            setBoundedMapEntry(
+              roomInboxPendingCounts,
+              code,
+              committedQuota.total,
+              MAX_INBOX_COUNT_ENTRIES,
+            );
+            setBoundedMapEntry(
+              senderInboxPendingCounts,
+              senderCountKey,
+              committedQuota.bySenderTag[senderTag] ?? 0,
+              MAX_INBOX_COUNT_ENTRIES,
+            );
+          }
+
+          clientSendPruneCounter += 1;
+          if (clientSendPruneCounter % SEND_PRUNE_FALLBACK_INTERVAL === 0) {
+            const pruned = await pruneExcessKeys(store, inboxPrefix(code), MAX_INBOX_SIZE);
+            if (pruned) {
+              await store.set(quotaKey, INVALIDATED_INBOX_QUOTA_PAYLOAD);
+            }
+          }
+
+          return jsonResponse(
+            issuedToken !== undefined
+              ? { ok: true, id, seq, clientToken: issuedToken }
+              : { ok: true, id, seq },
+          );
+        });
+      } finally {
+        if (inboxSlotReserved && !inboxSlotCommitted) {
+          decrementPendingCount(roomInboxPendingCounts, code);
+          decrementPendingCount(senderInboxPendingCounts, senderCountKey);
+        }
       }
-
-      return jsonResponse(
-        issuedToken !== undefined
-          ? { ok: true, id, seq, clientToken: issuedToken }
-          : { ok: true, id, seq },
-      );
     }
 
     case "client_poll": {
