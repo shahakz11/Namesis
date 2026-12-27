@@ -48,9 +48,9 @@ import {
   loadDailyChallengeState,
   loadHostSession,
   loadPlayerAvatar,
+  loadPlayerProfile,
   loadPlayerSession,
   loadSoloCareerStats,
-  loadSoloNickname,
   recordDailyChallengeResult,
   recordSoloGameResult,
   type SavedHostSession,
@@ -58,8 +58,8 @@ import {
   type SoloRarestNameRecord,
   saveHostSession,
   savePlayerAvatar,
+  savePlayerProfile,
   savePlayerSession,
-  saveSoloNickname,
 } from "@/network/storage";
 import { detectSafeBaseUrl, extractRoomCodeFromUrl, sanitizeBaseUrl } from "@/network/url";
 import {
@@ -646,17 +646,17 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   // Deep-link & saved session hints
   const urlRoomCode = extractRoomCodeFromUrl(window.location.search) ?? "";
   const savedSession = loadPlayerSession();
-  const savedAvatar = loadPlayerAvatar();
-  let preferredAvatar: PlayerAvatar = savedAvatar
-    ? { ...savedAvatar }
+  const savedProfile = loadPlayerProfile();
+  let preferredAvatar: PlayerAvatar = savedProfile.avatar
+    ? { ...savedProfile.avatar }
     : savedSession &&
         isValidAvatarEmoji(savedSession.avatarEmoji) &&
         isValidAvatarColor(savedSession.avatarColor)
       ? { emoji: savedSession.avatarEmoji, color: savedSession.avatarColor }
       : { ...DEFAULT_PLAYER_AVATAR };
+  let preferredNickname = savedProfile.nickname ?? "";
   let initialRoomCode =
     urlRoomCode || (savedSession ? sanitizeRoomCode(savedSession.roomCode) : "");
-  const initialNickname = savedSession?.nickname ?? "";
   let isDeepLinked = Boolean(urlRoomCode);
 
   // Transports & timers
@@ -1630,9 +1630,11 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     pendingFlushBotsOnRetry = false;
     const token = room.roundToken;
 
+    const roomCountry = room.settings.country ?? DEFAULT_COUNTRY_CODE;
     const nextConstraint = activeDailyChallenge
-      ? (activeDailyChallenge.constraints[room.round - 1] ?? selectNextConstraint(room, room.round))
-      : selectNextConstraint(room, room.round);
+      ? (activeDailyChallenge.constraints[room.round - 1] ??
+        selectNextConstraint(room, room.round, Math.random, roomCountry))
+      : selectNextConstraint(room, room.round, Math.random, roomCountry);
     room.constraint = nextConstraint;
     room.roundConstraints = {
       ...(room.roundConstraints ?? {}),
@@ -2900,6 +2902,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
 
   const createHostSession = (options: {
     soloMode: boolean;
+    initialNickname?: string;
     dailyChallenge?: {
       dateKey: string;
       puzzleNumber: number;
@@ -2955,11 +2958,12 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     room = newRoom;
     screen = "room";
     isSoloSession = options.soloMode;
+    const newRoomCountry = newRoom.settings.country ?? DEFAULT_COUNTRY_CODE;
     activeDailyChallenge = options.dailyChallenge
       ? {
           dateKey: options.dailyChallenge.dateKey,
           puzzleNumber: options.dailyChallenge.puzzleNumber,
-          constraints: generateDailyConstraints(options.dailyChallenge.dateKey),
+          constraints: generateDailyConstraints(options.dailyChallenge.dateKey, newRoomCountry),
         }
       : null;
     lastDailyPodiumInfo = null;
@@ -2973,9 +2977,18 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     previousRanks = new Map();
 
     if (options.soloMode) {
-      const savedSoloNick = loadSoloNickname();
-      soloNicknameInputValue = savedSoloNick ?? "";
-      const nick = savedSoloNick || "שחקן";
+      const providedNick =
+        typeof options.initialNickname === "string"
+          ? options.initialNickname.trim().slice(0, 18)
+          : "";
+      const savedProfileNick = loadPlayerProfile().nickname;
+      const effectiveSavedNick = providedNick || savedProfileNick || "";
+      if (providedNick) {
+        preferredNickname = providedNick;
+        savePlayerProfile({ nickname: providedNick });
+      }
+      soloNicknameInputValue = effectiveSavedNick;
+      const nick = effectiveSavedNick || "שחקן";
       ensureHostPlayer(newRoom, true, nick);
       for (let i = 0; i < 3; i += 1) {
         const bot = createBotPlayer(newRoom.players, "medium", false);
@@ -3296,6 +3309,13 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       homeSpectatorCount = 0;
       mountedView?.home?.updateJoinStatus(false, homeError, homeErrorField);
       return;
+    }
+
+    const persistableJoinNick =
+      !asSpectator || trimmedNickname.length >= 2 ? trimmedNickname.slice(0, 18) : "";
+    if (persistableJoinNick) {
+      preferredNickname = persistableJoinNick;
+      savePlayerProfile({ nickname: persistableJoinNick });
     }
 
     teardownTransports();
@@ -3996,12 +4016,14 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         bestStreak: dailyStorage.bestStreak,
         todayResult: getDailyResultForDate(dailyStorage, todayDateKey),
       };
+      const latestProfile = loadPlayerProfile();
       const homeView = createHomeScreen(
         {
           initialRoomCode:
             initialRoomCode ||
             (activeSavedSession ? sanitizeRoomCode(activeSavedSession.roomCode) : ""),
-          initialNickname: initialNickname || (activeSavedSession?.nickname ?? ""),
+          initialNickname:
+            activeSavedSession?.nickname || preferredNickname || latestProfile.nickname || "",
           initialAvatar: preferredAvatar,
           isDeepLinked,
           isJoining,
@@ -4017,7 +4039,8 @@ export function mountNamesisApp(root: HTMLElement): () => void {
           selectedCountry: selectedHomeCountry,
         },
         {
-          onSoloQuickPlay: () => createHostSession({ soloMode: true }),
+          onSoloQuickPlay: (nickname) =>
+            createHostSession({ soloMode: true, initialNickname: nickname }),
           onStartDailyChallenge: () => startDailyChallengeSession(),
           onViewDailySummary: () => openTodayDailySummaryModal(),
           onDailyRollover: () => {
@@ -4032,6 +4055,12 @@ export function mountNamesisApp(root: HTMLElement): () => void {
           },
           onJoinRoom: (code, nick, avatar, opts) =>
             joinExistingRoom(code, nick, avatar, { asSpectator: opts?.asSpectator }),
+          onNicknameChange: (nickname) => {
+            const trimmed = nickname.trim().slice(0, 18);
+            if (!trimmed) return;
+            preferredNickname = trimmed;
+            savePlayerProfile({ nickname: trimmed });
+          },
           onAvatarChange: (avatar) => {
             preferredAvatar = { ...avatar };
             savePlayerAvatar(preferredAvatar);
@@ -4158,7 +4187,8 @@ export function mountNamesisApp(root: HTMLElement): () => void {
               const trimmed = nick.trim().slice(0, 18);
               if (isSoloSession) {
                 soloNicknameInputValue = nick.slice(0, 18);
-                saveSoloNickname(trimmed);
+                preferredNickname = trimmed;
+                savePlayerProfile({ nickname: trimmed || null });
                 hostNickname = trimmed || "שחקן";
               } else {
                 hostNickname = trimmed || "מארח";
