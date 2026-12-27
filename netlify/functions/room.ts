@@ -49,6 +49,7 @@ interface RoomMeta {
   createdAt: number;
   updatedAt: number;
   hasLegacySnapshots?: boolean;
+  broadcastVersion?: number;
 }
 
 interface InboxMessage {
@@ -1801,24 +1802,81 @@ export default async function handler(req: Request, context?: Context): Promise<
             return { committed: false };
           }
 
-          if (auth.meta.hasLegacySnapshots) {
-            const existingSnapshots = await store.list({ prefix: snapshotPrefix(code) });
-            const clearedMeta: RoomMeta = {
-              hostToken: auth.meta.hostToken,
-              createdAt: auth.meta.createdAt,
-              updatedAt: auth.meta.updatedAt,
+          let prefetchedMeta: { meta: RoomMeta; etag?: string } | undefined = {
+            meta: auth.meta,
+            etag: auth.etag,
+          };
+
+          const metaResponse = await runWithCasRetry(async () => {
+            let currentMeta: RoomMeta;
+            let currentEtag: string | undefined;
+            if (prefetchedMeta !== undefined) {
+              currentMeta = prefetchedMeta.meta;
+              currentEtag = prefetchedMeta.etag;
+              prefetchedMeta = undefined;
+            } else {
+              const reloaded = await loadRoomMetaWithEtag(store, code);
+              if (!reloaded) {
+                return {
+                  committed: true,
+                  response: jsonResponse({ ok: false, error: "ROOM_NOT_FOUND" }, 404),
+                };
+              }
+              if (!tokensMatch(hostToken, reloaded.meta.hostToken)) {
+                return {
+                  committed: true,
+                  response: jsonResponse({ ok: false, error: "FORBIDDEN" }, 403),
+                };
+              }
+              currentMeta = reloaded.meta;
+              currentEtag = reloaded.etag;
+            }
+
+            const currentVersion =
+              typeof currentMeta.broadcastVersion === "number" &&
+              Number.isFinite(currentMeta.broadcastVersion)
+                ? currentMeta.broadcastVersion
+                : undefined;
+            const shouldAdvanceVersion =
+              typeof incomingVersion === "number" &&
+              (currentVersion === undefined || incomingVersion > currentVersion);
+            const shouldClearLegacy = currentMeta.hasLegacySnapshots === true;
+
+            if (!shouldAdvanceVersion && !shouldClearLegacy) {
+              return { committed: true, response: jsonResponse({ ok: true }) };
+            }
+
+            const nextMeta: RoomMeta = {
+              hostToken: currentMeta.hostToken,
+              createdAt: currentMeta.createdAt,
+              updatedAt: currentMeta.updatedAt,
             };
-            const cleanupOps: Array<Promise<unknown>> = [
-              ...existingSnapshots.blobs.map((blob) => store.delete(blob.key)),
-              store.set(
-                metaKey(code),
-                JSON.stringify(clearedMeta),
-                auth.etag !== undefined ? { onlyIfMatch: auth.etag } : undefined,
-              ),
-            ];
-            await Promise.all(cleanupOps);
-          }
-          return { committed: true, response: jsonResponse({ ok: true }) };
+            if (shouldAdvanceVersion) {
+              nextMeta.broadcastVersion = incomingVersion;
+            } else if (currentVersion !== undefined) {
+              nextMeta.broadcastVersion = currentVersion;
+            }
+
+            const metaWriteResult = await store.set(
+              metaKey(code),
+              JSON.stringify(nextMeta),
+              currentEtag !== undefined ? { onlyIfMatch: currentEtag } : undefined,
+            );
+            if (!metaWriteResult.modified) {
+              return { committed: false };
+            }
+
+            if (shouldClearLegacy) {
+              const existingSnapshots = await store.list({ prefix: snapshotPrefix(code) });
+              if (existingSnapshots.blobs.length > 0) {
+                await Promise.all(existingSnapshots.blobs.map((blob) => store.delete(blob.key)));
+              }
+            }
+
+            return { committed: true, response: jsonResponse({ ok: true }) };
+          });
+
+          return { committed: true, response: metaResponse };
         });
       }
 
@@ -1871,8 +1929,13 @@ export default async function handler(req: Request, context?: Context): Promise<
           writes.push(store.set(key, serialized));
         }
 
-        if (!auth.meta.hasLegacySnapshots) {
-          const updatedMeta: RoomMeta = { ...auth.meta, hasLegacySnapshots: true };
+        if (!auth.meta.hasLegacySnapshots || auth.meta.broadcastVersion !== undefined) {
+          const updatedMeta: RoomMeta = {
+            hostToken: auth.meta.hostToken,
+            createdAt: auth.meta.createdAt,
+            updatedAt: auth.meta.updatedAt,
+            hasLegacySnapshots: true,
+          };
           writes.push(store.set(metaKey(code), JSON.stringify(updatedMeta)));
         }
 
@@ -2152,12 +2215,29 @@ export default async function handler(req: Request, context?: Context): Promise<
         { isPoll: true },
       );
 
-      const [outboxList, rawBroadcast] = await Promise.all([
-        store.list({ prefix: outboxPrefix(code, senderId) }),
-        store.get(broadcastKey(code)),
-        ...ackIds.map((id) => store.delete(outboxItemKey(code, senderId, id))),
-        ...presenceOps,
-      ]);
+      const skipBroadcastRead =
+        sinceVersion !== null &&
+        typeof meta.broadcastVersion === "number" &&
+        Number.isFinite(meta.broadcastVersion) &&
+        sinceVersion >= meta.broadcastVersion &&
+        meta.hasLegacySnapshots !== true;
+
+      let outboxList: BlobListResult;
+      let rawBroadcast: string | null = null;
+      if (skipBroadcastRead) {
+        [outboxList] = await Promise.all([
+          store.list({ prefix: outboxPrefix(code, senderId) }),
+          ...ackIds.map((id) => store.delete(outboxItemKey(code, senderId, id))),
+          ...presenceOps,
+        ]);
+      } else {
+        [outboxList, rawBroadcast] = await Promise.all([
+          store.list({ prefix: outboxPrefix(code, senderId) }),
+          store.get(broadcastKey(code)),
+          ...ackIds.map((id) => store.delete(outboxItemKey(code, senderId, id))),
+          ...presenceOps,
+        ]);
+      }
 
       const remainingOutboxKeys = outboxList.blobs
         .map((b) => b.key)
@@ -2172,8 +2252,9 @@ export default async function handler(req: Request, context?: Context): Promise<
         outboxKeysToFetch = remainingOutboxKeys.slice(excessCount);
       }
 
-      const broadcastState = parseJson<BroadcastState>(rawBroadcast);
-      const needsLegacySnapshot = !broadcastState?.baseRoom && meta.hasLegacySnapshots === true;
+      const broadcastState = skipBroadcastRead ? null : parseJson<BroadcastState>(rawBroadcast);
+      const needsLegacySnapshot =
+        !skipBroadcastRead && !broadcastState?.baseRoom && meta.hasLegacySnapshots === true;
 
       let rawOutboxValues: Array<string | null> = [];
       let rawSnapshot: string | null = null;
