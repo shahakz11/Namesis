@@ -5,6 +5,8 @@
 
 import {
   type ConstraintId,
+  type CountryCode,
+  DEFAULT_COUNTRY_CODE,
   getOwnRecordValue,
   type LookupSource,
   type MostConsistentRecord,
@@ -19,7 +21,14 @@ import {
 } from "@/types";
 import { matchesConstraint } from "./constraints";
 import type { NameDatabase } from "./database";
-import { isValidHebrewName, normalizeHebrewName, unifyFinalLetters } from "./normalize";
+import {
+  foldLatinForMatching,
+  isValidHebrewName,
+  isValidLatinName,
+  normalizeHebrewName,
+  normalizeLatinName,
+  unifyFinalLetters,
+} from "./normalize";
 
 export const ULTRA_RARE_THRESHOLD = 15;
 export const ULTRA_RARE_BONUS_POINTS = 20;
@@ -92,6 +101,7 @@ export async function scoreRound(
   submissions: Readonly<Record<string, Submission>>,
   constraintId: ConstraintId,
   db: NameDatabase,
+  country: CountryCode = DEFAULT_COUNTRY_CODE,
 ): Promise<RoundResult[]> {
   const activePlayers = players.filter((p) => !p.joinedMidRound);
 
@@ -113,8 +123,9 @@ export async function scoreRound(
         };
       }
 
-      const norm = normalizeHebrewName(rawName);
-      if (!isValidHebrewName(norm)) {
+      const norm = country === "US" ? normalizeLatinName(rawName) : normalizeHebrewName(rawName);
+      const isSyntaxValid = country === "US" ? isValidLatinName(norm) : isValidHebrewName(norm);
+      if (!isSyntaxValid) {
         return {
           player,
           rawName,
@@ -131,7 +142,7 @@ export async function scoreRound(
       const candidateForConstraint = localLookup.found ? localLookup.canonical : norm;
 
       // 2. Check constraint BEFORE any network fallback (never hit data.gov.il on constraint failure!)
-      if (!matchesConstraint(candidateForConstraint, constraintId)) {
+      if (!matchesConstraint(candidateForConstraint, constraintId, country)) {
         return {
           player,
           rawName,
@@ -159,7 +170,7 @@ export async function scoreRound(
       }
 
       // Re-verify constraint against canonical form returned from remote API
-      if (!matchesConstraint(finalLookup.canonical, constraintId)) {
+      if (!matchesConstraint(finalLookup.canonical, constraintId, country)) {
         return {
           player,
           rawName,
@@ -183,11 +194,14 @@ export async function scoreRound(
     }),
   );
 
-  // Duplicate detection across all tentatively valid submissions using canonical final-letter-unified key
+  // Duplicate detection across all tentatively valid submissions using country-canonical key
   const dedupeGroups = new Map<string, EvaluatedSubmission[]>();
   for (const item of evaluated) {
     if (item.status !== "valid") continue;
-    const dedupeKey = unifyFinalLetters(normalizeHebrewName(item.canonicalName));
+    const dedupeKey =
+      country === "US"
+        ? foldLatinForMatching(normalizeLatinName(item.canonicalName))
+        : unifyFinalLetters(normalizeHebrewName(item.canonicalName));
     const bucket = dedupeGroups.get(dedupeKey);
     if (bucket) {
       bucket.push(item);

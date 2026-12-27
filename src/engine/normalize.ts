@@ -5,6 +5,8 @@
  * never spoils database existence or rarity.
  */
 
+import type { CountryCode } from "../types";
+
 const NIKUD_REGEX = /[\u0591-\u05BD\u05BF\u05C1-\u05C2\u05C4-\u05C7]/g;
 const GERSHAYIM_REGEX = /[״“”„‟]/g;
 const GERESH_REGEX = /[׳‘’‚‛]/g;
@@ -12,6 +14,11 @@ const DASH_REGEX = /[־–—‒―]/g;
 
 const VALID_HEBREW_NAME_REGEX = /^[\u05D0-\u05EA]+(?:[\s\-"'][\u05D0-\u05EA]+)*$/;
 const NON_HEBREW_CHAR_REGEX = /[^\u05D0-\u05EA\s\-"']/;
+
+const COMBINING_MARKS_REGEX = /[\u0300-\u036f]/g;
+const VALID_LATIN_NAME_REGEX =
+  /^(?:[\p{Script=Latin}][\u0300-\u036f]*)+(?:[\s\-'](?:[\p{Script=Latin}][\u0300-\u036f]*)+)*$/u;
+const NON_LATIN_CHAR_REGEX = /[^\p{Script=Latin}\s\-']/u;
 
 export const MAX_NAME_LENGTH = 30;
 export const MIN_NAME_LETTERS = 2;
@@ -166,4 +173,69 @@ export function isValidHebrewName(input: string): boolean {
   const letters = lettersOnly(norm);
   if (letters.length < MIN_NAME_LETTERS) return false;
   return VALID_HEBREW_NAME_REGEX.test(norm);
+}
+
+/**
+ * Normalizes a Latin/English first name: Unicode NFC, trims whitespace,
+ * normalizes dashes and curly apostrophes, collapses internal spaces,
+ * and tightens spacing around hyphens.
+ */
+export function normalizeLatinName(input: string): string {
+  return String(input ?? "")
+    .normalize("NFC")
+    .trim()
+    .replace(DASH_REGEX, "-")
+    .replace(GERESH_REGEX, "'")
+    .replace(/\s+/g, " ")
+    .replace(/\s*-\s*/g, "-");
+}
+
+/**
+ * Folds a Latin name to lowercase ASCII by stripping combining diacritical marks
+ * (e.g. "Zoë" -> "zoe", "José" -> "jose", "MARY" -> "mary").
+ */
+export function foldLatinForMatching(input: string): string {
+  return String(input ?? "")
+    .normalize("NFD")
+    .replace(COMBINING_MARKS_REGEX, "")
+    .toLowerCase();
+}
+
+/**
+ * Returns only folded lowercase ASCII letters (`a-z`) from a Latin name so
+ * length, boundary, and letter-frequency constraints ignore spaces, hyphens,
+ * apostrophes, and diacritics.
+ */
+export function latinLettersOnly(normalizedName: string): string {
+  return foldLatinForMatching(normalizedName).replace(/[^a-z]/g, "");
+}
+
+/**
+ * Returns true if the string contains characters outside Latin letters
+ * (including diacritics) and allowed name separators (space, hyphen, apostrophe).
+ */
+export function hasInvalidLatinChars(normalizedName: string): boolean {
+  const withoutCombining = normalizedName.normalize("NFD").replace(COMBINING_MARKS_REGEX, "");
+  return NON_LATIN_CHAR_REGEX.test(withoutCombining);
+}
+
+/**
+ * Validates that an input is a syntactically legal Latin/English first name:
+ * 2+ Latin letters, <= 30 chars total, only Latin letters (including diacritics)
+ * with optional single separators (space, hyphen, apostrophe) between segments.
+ */
+export function isValidLatinName(input: string): boolean {
+  const norm = normalizeLatinName(input);
+  if (!norm || norm.length > MAX_NAME_LENGTH) return false;
+  if (hasInvalidLatinChars(norm)) return false;
+  const letters = latinLettersOnly(norm);
+  if (letters.length < MIN_NAME_LETTERS) return false;
+  return VALID_LATIN_NAME_REGEX.test(norm);
+}
+
+/**
+ * Normalizes a raw name according to the active country pack (`IL` -> Hebrew, `US` -> Latin).
+ */
+export function normalizeNameForCountry(input: string, country: CountryCode = "IL"): string {
+  return country === "US" ? normalizeLatinName(input) : normalizeHebrewName(input);
 }

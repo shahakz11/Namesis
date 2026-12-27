@@ -1,35 +1,64 @@
 /**
- * Verified 18 round constraints, live client input hints (spoiler-free),
- * and non-repeating constraint selection across game modes.
+ * Country-partitioned round constraints (18 IL Hebrew + 18 US English),
+ * live client input hints (spoiler-free), and non-repeating constraint
+ * selection across game modes.
  */
 
-import { UNISEX_NAMES } from "@/data/namesMeta";
-import type { ConstraintDefinition, ConstraintId, LiveInputValidation, RoomState } from "@/types";
+import { UNISEX_NAMES, USA_UNISEX_NAMES } from "@/data/namesMeta";
 import {
+  type ConstraintDefinition,
+  type ConstraintId,
+  type CountryCode,
+  DEFAULT_COUNTRY_CODE,
+  type LiveInputValidation,
+  type RoomState,
+} from "@/types";
+import {
+  foldLatinForMatching,
   getFuzzyHebrewNameVariants,
   hasInvalidHebrewChars,
+  hasInvalidLatinChars,
   isValidHebrewName,
+  isValidLatinName,
+  latinLettersOnly,
   lettersOnly,
   MAX_NAME_LENGTH,
   MIN_NAME_LETTERS,
   normalizeHebrewName,
+  normalizeLatinName,
   unifyFinalLetters,
 } from "./normalize";
 
 /**
  * Final-letter-unified index of the 333 CBS-verified unisex Israeli names.
- * Used exclusively by the `unisex` matcher during server-side scoring
+ * Used exclusively by the IL `unisex` matcher during server-side scoring
  * and bot selection (never invoked by `validateLiveInput`).
  */
 const UNISEX_FUZZY_SET: ReadonlySet<string> = new Set<string>(
   Array.from(UNISEX_NAMES, (name) => unifyFinalLetters(normalizeHebrewName(name))),
 );
 
-function matchesUnisex(norm: string): boolean {
+/**
+ * Case-folded lowercase index of the SSA-derived US unisex names (1880-2025).
+ * Used exclusively by the US `unisex` matcher during server-side scoring
+ * and bot selection (never invoked by `validateLiveInput`).
+ */
+const US_UNISEX_LOWER_SET: ReadonlySet<string> = new Set<string>(
+  Array.from(USA_UNISEX_NAMES, (name) => foldLatinForMatching(normalizeLatinName(name))),
+);
+
+function matchesIlUnisex(norm: string): boolean {
   return getFuzzyHebrewNameVariants(norm).some((variant) => UNISEX_FUZZY_SET.has(variant));
 }
 
-const OPEN_CONSTRAINT: ConstraintDefinition = {
+function matchesUsUnisex(norm: string): boolean {
+  const folded = foldLatinForMatching(norm);
+  if (US_UNISEX_LOWER_SET.has(folded)) return true;
+  const compact = latinLettersOnly(norm);
+  return compact.length > 0 && US_UNISEX_LOWER_SET.has(compact);
+}
+
+const IL_OPEN_CONSTRAINT: ConstraintDefinition = {
   id: "none",
   tier: "classic",
   label: "ללא הגבלה",
@@ -38,13 +67,22 @@ const OPEN_CONSTRAINT: ConstraintDefinition = {
   matcher: () => true,
 };
 
+const US_OPEN_CONSTRAINT: ConstraintDefinition = {
+  id: "none",
+  tier: "classic",
+  label: "No Restriction",
+  description: "Any valid US first name",
+  liveClientCheck: true,
+  matcher: () => true,
+};
+
 /**
- * All 18 verified constraints per docs/GAME_SPEC.md §4.1:
+ * All 18 verified Israel constraints per docs/GAME_SPEC.md §4.1:
  * `none` + 10 Classic + 7 Spicy (every constraint matches >= 97 names in NAMES_DB).
  */
 export const ROUND_CONSTRAINTS: readonly ConstraintDefinition[] = Object.freeze([
   // 0. Open / Warm-up
-  OPEN_CONSTRAINT,
+  IL_OPEN_CONSTRAINT,
 
   // Classic (10)
   {
@@ -128,7 +166,7 @@ export const ROUND_CONSTRAINTS: readonly ConstraintDefinition[] = Object.freeze(
     label: "שם יוניסקס",
     description: "שם הנפוץ אצל בנים ובנות כאחד",
     liveClientCheck: false,
-    matcher: matchesUnisex,
+    matcher: matchesIlUnisex,
   },
 
   // Spicy (7)
@@ -196,47 +234,363 @@ export const ROUND_CONSTRAINTS: readonly ConstraintDefinition[] = Object.freeze(
   },
 ]);
 
-const CONSTRAINT_BY_ID: ReadonlyMap<ConstraintId, ConstraintDefinition> = new Map(
-  ROUND_CONSTRAINTS.map((c) => [c.id, c]),
-);
+/**
+ * All 18 verified US English constraints:
+ * `none` + 10 Classic + 7 Spicy (every constraint matches >= 100 names in the SSA dataset).
+ */
+export const US_ROUND_CONSTRAINTS: readonly ConstraintDefinition[] = Object.freeze([
+  // 0. Open / Warm-up
+  US_OPEN_CONSTRAINT,
 
-export const CLASSIC_ACTIVE_CONSTRAINT_IDS: readonly ConstraintId[] = Object.freeze(
-  ROUND_CONSTRAINTS.filter((c) => c.tier === "classic" && c.id !== "none").map((c) => c.id),
-);
+  // Classic (10)
+  {
+    id: "starts_a",
+    tier: "classic",
+    label: "Starts with A",
+    description: "Name must start with the letter A",
+    liveClientCheck: true,
+    matcher: (norm: string) => latinLettersOnly(norm).startsWith("a"),
+  },
+  {
+    id: "starts_j",
+    tier: "classic",
+    label: "Starts with J",
+    description: "Name must start with the letter J",
+    liveClientCheck: true,
+    matcher: (norm: string) => latinLettersOnly(norm).startsWith("j"),
+  },
+  {
+    id: "starts_m",
+    tier: "classic",
+    label: "Starts with M",
+    description: "Name must start with the letter M",
+    liveClientCheck: true,
+    matcher: (norm: string) => latinLettersOnly(norm).startsWith("m"),
+  },
+  {
+    id: "starts_s",
+    tier: "classic",
+    label: "Starts with S",
+    description: "Name must start with the letter S",
+    liveClientCheck: true,
+    matcher: (norm: string) => latinLettersOnly(norm).startsWith("s"),
+  },
+  {
+    id: "starts_c",
+    tier: "classic",
+    label: "Starts with C",
+    description: "Name must start with the letter C",
+    liveClientCheck: true,
+    matcher: (norm: string) => latinLettersOnly(norm).startsWith("c"),
+  },
+  {
+    id: "short_4",
+    tier: "classic",
+    label: "Short Name (2–4 letters)",
+    description: "First name with 2 to 4 letters",
+    liveClientCheck: true,
+    matcher: (norm: string) => {
+      const len = latinLettersOnly(norm).length;
+      return len >= 2 && len <= 4;
+    },
+  },
+  {
+    id: "long_7",
+    tier: "classic",
+    label: "Long Name (7+ letters)",
+    description: "First name with at least 7 letters",
+    liveClientCheck: true,
+    matcher: (norm: string) => latinLettersOnly(norm).length >= 7,
+  },
+  {
+    id: "ends_a",
+    tier: "classic",
+    label: "Ends with A",
+    description: "Name must end with the letter A",
+    liveClientCheck: true,
+    matcher: (norm: string) => latinLettersOnly(norm).endsWith("a"),
+  },
+  {
+    id: "ends_vowel",
+    tier: "classic",
+    label: "Ends with a Vowel",
+    description: "Name ends with A, E, I, O, or U",
+    liveClientCheck: true,
+    matcher: (norm: string) => /[aeiou]$/.test(latinLettersOnly(norm)),
+  },
+  {
+    id: "unisex",
+    tier: "classic",
+    label: "Unisex Name",
+    description: "Popular for both boys and girls in the US",
+    liveClientCheck: false,
+    matcher: matchesUsUnisex,
+  },
 
-export const SPICY_ACTIVE_CONSTRAINT_IDS: readonly ConstraintId[] = Object.freeze(
-  ROUND_CONSTRAINTS.filter((c) => c.tier === "spicy").map((c) => c.id),
-);
+  // Spicy (7)
+  {
+    id: "ends_consonant",
+    tier: "spicy",
+    label: "Ends with a Consonant",
+    description: "Name ends with a consonant (not A, E, I, O, or U)",
+    liveClientCheck: true,
+    matcher: (norm: string) => {
+      const s = latinLettersOnly(norm);
+      return s.length > 0 && /[^aeiou]$/.test(s);
+    },
+  },
+  {
+    id: "no_repeated_letters",
+    tier: "spicy",
+    label: "All Unique Letters",
+    description: "At least 5 letters with no repeated letters",
+    liveClientCheck: true,
+    matcher: (norm: string) => {
+      const s = latinLettersOnly(norm);
+      return s.length >= 5 && new Set(s).size === s.length;
+    },
+  },
+  {
+    id: "has_double_letter",
+    tier: "spicy",
+    label: "Double Letter",
+    description: "Contains two identical letters in a row (e.g. Emma, Aaron)",
+    liveClientCheck: true,
+    matcher: (norm: string) => /([a-z])\1/.test(latinLettersOnly(norm)),
+  },
+  {
+    id: "no_e_or_a",
+    tier: "spicy",
+    label: "No A or E",
+    description: "Name contains neither the letter A nor E",
+    liveClientCheck: true,
+    matcher: (norm: string) => {
+      const s = latinLettersOnly(norm);
+      return s.length > 0 && !/[ae]/.test(s);
+    },
+  },
+  {
+    id: "contains_rare_letter",
+    tier: "spicy",
+    label: "Contains Q, X, Z, or V",
+    description: "Name includes at least one Q, X, Z, or V",
+    liveClientCheck: true,
+    matcher: (norm: string) => /[qxzv]/.test(latinLettersOnly(norm)),
+  },
+  {
+    id: "ends_y",
+    tier: "spicy",
+    label: "Ends with Y",
+    description: "Name must end with the letter Y",
+    liveClientCheck: true,
+    matcher: (norm: string) => latinLettersOnly(norm).endsWith("y"),
+  },
+  {
+    id: "starts_rare_letter",
+    tier: "spicy",
+    label: "Rare Starting Letter",
+    description: "Name starts with Q, U, V, X, Y, or Z",
+    liveClientCheck: true,
+    matcher: (norm: string) => /^[quvxyz]/.test(latinLettersOnly(norm)),
+  },
+]);
 
-export const ALL_ACTIVE_CONSTRAINT_IDS: readonly ConstraintId[] = Object.freeze(
-  ROUND_CONSTRAINTS.filter((c) => c.id !== "none").map((c) => c.id),
-);
+export const CONSTRAINTS_BY_COUNTRY: Readonly<
+  Record<CountryCode, readonly ConstraintDefinition[]>
+> = Object.freeze({
+  IL: ROUND_CONSTRAINTS,
+  US: US_ROUND_CONSTRAINTS,
+});
 
-const CLASSIC_ACTIVE_IDS = CLASSIC_ACTIVE_CONSTRAINT_IDS;
-const SPICY_ACTIVE_IDS = SPICY_ACTIVE_CONSTRAINT_IDS;
-const ALL_ACTIVE_IDS = ALL_ACTIVE_CONSTRAINT_IDS;
-
-export function getConstraintById(id: ConstraintId): ConstraintDefinition {
-  return CONSTRAINT_BY_ID.get(id) ?? OPEN_CONSTRAINT;
+interface CountryConstraintPack {
+  openConstraint: ConstraintDefinition;
+  constraints: readonly ConstraintDefinition[];
+  byId: ReadonlyMap<ConstraintId, ConstraintDefinition>;
+  classicActiveIds: readonly ConstraintId[];
+  spicyActiveIds: readonly ConstraintId[];
+  allActiveIds: readonly ConstraintId[];
 }
 
-export function matchesConstraint(name: string, constraintId: ConstraintId): boolean {
-  const norm = normalizeHebrewName(name);
-  return getConstraintById(constraintId).matcher(norm);
+function buildCountryPack(
+  constraints: readonly ConstraintDefinition[],
+  openConstraint: ConstraintDefinition,
+): CountryConstraintPack {
+  return {
+    openConstraint,
+    constraints,
+    byId: new Map(constraints.map((c) => [c.id, c])),
+    classicActiveIds: Object.freeze(
+      constraints.filter((c) => c.tier === "classic" && c.id !== "none").map((c) => c.id),
+    ),
+    spicyActiveIds: Object.freeze(constraints.filter((c) => c.tier === "spicy").map((c) => c.id)),
+    allActiveIds: Object.freeze(constraints.filter((c) => c.id !== "none").map((c) => c.id)),
+  };
+}
+
+const COUNTRY_PACKS: Readonly<Record<CountryCode, CountryConstraintPack>> = Object.freeze({
+  IL: buildCountryPack(ROUND_CONSTRAINTS, IL_OPEN_CONSTRAINT),
+  US: buildCountryPack(US_ROUND_CONSTRAINTS, US_OPEN_CONSTRAINT),
+});
+
+function getCountryPack(country: CountryCode = DEFAULT_COUNTRY_CODE): CountryConstraintPack {
+  return COUNTRY_PACKS[country] ?? COUNTRY_PACKS[DEFAULT_COUNTRY_CODE];
+}
+
+export const CLASSIC_ACTIVE_CONSTRAINT_IDS: readonly ConstraintId[] =
+  COUNTRY_PACKS.IL.classicActiveIds;
+
+export const SPICY_ACTIVE_CONSTRAINT_IDS: readonly ConstraintId[] = COUNTRY_PACKS.IL.spicyActiveIds;
+
+export const ALL_ACTIVE_CONSTRAINT_IDS: readonly ConstraintId[] = COUNTRY_PACKS.IL.allActiveIds;
+
+export function getConstraintsForCountry(
+  country: CountryCode = DEFAULT_COUNTRY_CODE,
+): readonly ConstraintDefinition[] {
+  return getCountryPack(country).constraints;
+}
+
+export function getClassicActiveConstraintIds(
+  country: CountryCode = DEFAULT_COUNTRY_CODE,
+): readonly ConstraintId[] {
+  return getCountryPack(country).classicActiveIds;
+}
+
+export function getSpicyActiveConstraintIds(
+  country: CountryCode = DEFAULT_COUNTRY_CODE,
+): readonly ConstraintId[] {
+  return getCountryPack(country).spicyActiveIds;
+}
+
+export function getAllActiveConstraintIds(
+  country: CountryCode = DEFAULT_COUNTRY_CODE,
+): readonly ConstraintId[] {
+  return getCountryPack(country).allActiveIds;
+}
+
+export function getConstraintById(
+  id: ConstraintId,
+  country: CountryCode = DEFAULT_COUNTRY_CODE,
+): ConstraintDefinition {
+  const pack = getCountryPack(country);
+  return pack.byId.get(id) ?? pack.openConstraint;
+}
+
+export function matchesConstraint(
+  name: string,
+  constraintId: ConstraintId,
+  country: CountryCode = DEFAULT_COUNTRY_CODE,
+): boolean {
+  const norm = country === "US" ? normalizeLatinName(name) : normalizeHebrewName(name);
+  return getConstraintById(constraintId, country).matcher(norm);
 }
 
 /**
  * Validates live user typing during the `input` phase.
  *
- * Strictly checks Hebrew syntax and deterministic constraint rules only:
- * NEVER touches NAMES_DB and NEVER evaluates dictionary-backed constraints
- * (`liveClientCheck === false`, such as `unisex`) so zero spoilers leak.
+ * Strictly checks script syntax (Hebrew for `IL`, Latin for `US`) and deterministic
+ * constraint rules only: NEVER touches NAMES_DB and NEVER evaluates dictionary-backed
+ * constraints (`liveClientCheck === false`, such as `unisex`) so zero spoilers leak.
  */
 export function validateLiveInput(
   rawInput: string,
   constraintId: ConstraintId,
+  country: CountryCode = DEFAULT_COUNTRY_CODE,
 ): LiveInputValidation {
-  const constraint = getConstraintById(constraintId);
+  const constraint = getConstraintById(constraintId, country);
+
+  if (country === "US") {
+    const norm = normalizeLatinName(rawInput);
+
+    if (!norm) {
+      return {
+        validSyntax: false,
+        matchesConstraint: constraint.liveClientCheck ? true : "deferred",
+        level: "neutral",
+        message: "Type a first name in English",
+        canSubmit: false,
+      };
+    }
+
+    if (norm.length > MAX_NAME_LENGTH) {
+      return {
+        validSyntax: false,
+        matchesConstraint: false,
+        level: "error",
+        message: `Name is too long (max ${MAX_NAME_LENGTH} characters)`,
+        canSubmit: false,
+      };
+    }
+
+    if (hasInvalidLatinChars(norm)) {
+      return {
+        validSyntax: false,
+        matchesConstraint: false,
+        level: "error",
+        message: "English letters only (no numbers or Hebrew)",
+        canSubmit: false,
+      };
+    }
+
+    const letters = latinLettersOnly(norm);
+    if (letters.length < MIN_NAME_LETTERS) {
+      return {
+        validSyntax: false,
+        matchesConstraint: false,
+        level: "neutral",
+        message: `Type at least ${MIN_NAME_LETTERS} letters`,
+        canSubmit: false,
+      };
+    }
+
+    if (!isValidLatinName(norm)) {
+      return {
+        validSyntax: false,
+        matchesConstraint: false,
+        level: "error",
+        message: "Invalid name format — check spaces, hyphens, and apostrophes",
+        canSubmit: false,
+      };
+    }
+
+    if (!constraint.liveClientCheck) {
+      return {
+        validSyntax: true,
+        matchesConstraint: "deferred",
+        level: "valid",
+        message: `${constraint.label} — checked at round end`,
+        canSubmit: true,
+      };
+    }
+
+    if (constraint.id === "none") {
+      return {
+        validSyntax: true,
+        matchesConstraint: true,
+        level: "valid",
+        message: "✓ Valid English name — ready to submit",
+        canSubmit: true,
+      };
+    }
+
+    if (constraint.matcher(norm)) {
+      return {
+        validSyntax: true,
+        matchesConstraint: true,
+        level: "valid",
+        message: "✓ Matches round constraint",
+        canSubmit: true,
+      };
+    }
+
+    return {
+      validSyntax: true,
+      matchesConstraint: false,
+      level: "warning",
+      message: `⚠ ${constraint.description}`,
+      canSubmit: false,
+    };
+  }
+
   const norm = normalizeHebrewName(rawInput);
 
   if (!norm) {
@@ -342,13 +696,17 @@ function pickFromPool(
 
 /**
  * Selects the next constraint for `roundNum` (1-indexed) without repeating
- * constraints already present in `room.usedConstraints` whenever possible.
+ * constraints already present in `room.usedConstraints` whenever possible,
+ * drawing strictly from the active country's constraint pack.
  */
 export function selectNextConstraint(
   room: RoomState,
   roundNum: number,
   rng: () => number = Math.random,
+  country?: CountryCode,
 ): ConstraintId {
+  const effectiveCountry: CountryCode = country ?? room.settings.country ?? DEFAULT_COUNTRY_CODE;
+  const pack = getCountryPack(effectiveCountry);
   const mode = room.settings.constraintMode;
   const used = new Set<ConstraintId>(room.usedConstraints);
 
@@ -361,21 +719,21 @@ export function selectNextConstraint(
       return "none";
     }
     return (
-      pickFromPool(CLASSIC_ACTIVE_IDS, used, rng) ??
-      pickFromPool(CLASSIC_ACTIVE_IDS, new Set(), rng) ??
+      pickFromPool(pack.classicActiveIds, used, rng) ??
+      pickFromPool(pack.classicActiveIds, new Set(), rng) ??
       "none"
     );
   }
 
   if (mode === "spicy") {
     const preferSpicy = rng() < 0.7;
-    const primary = preferSpicy ? SPICY_ACTIVE_IDS : CLASSIC_ACTIVE_IDS;
-    const secondary = preferSpicy ? CLASSIC_ACTIVE_IDS : SPICY_ACTIVE_IDS;
+    const primary = preferSpicy ? pack.spicyActiveIds : pack.classicActiveIds;
+    const secondary = preferSpicy ? pack.classicActiveIds : pack.spicyActiveIds;
 
     return (
       pickFromPool(primary, used, rng) ??
       pickFromPool(secondary, used, rng) ??
-      pickFromPool(ALL_ACTIVE_IDS, new Set(), rng) ??
+      pickFromPool(pack.allActiveIds, new Set(), rng) ??
       "none"
     );
   }
@@ -386,7 +744,7 @@ export function selectNextConstraint(
   if (Array.isArray(rawPool) && rawPool.length > 0) {
     const seen = new Set<ConstraintId>();
     for (const id of rawPool) {
-      if (id !== "none" && CONSTRAINT_BY_ID.has(id) && !seen.has(id)) {
+      if (id !== "none" && pack.byId.has(id) && !seen.has(id)) {
         seen.add(id);
         validPool.push(id);
       }
@@ -394,7 +752,7 @@ export function selectNextConstraint(
   }
 
   const customId = room.settings.customConstraintId;
-  if (roundNum <= 1 && customId !== "none" && CONSTRAINT_BY_ID.has(customId)) {
+  if (roundNum <= 1 && customId !== "none" && pack.byId.has(customId)) {
     return customId;
   }
 
@@ -408,8 +766,8 @@ export function selectNextConstraint(
   }
 
   return (
-    pickFromPool(ALL_ACTIVE_IDS, used, rng) ??
-    pickFromPool(ALL_ACTIVE_IDS, new Set(), rng) ??
+    pickFromPool(pack.allActiveIds, used, rng) ??
+    pickFromPool(pack.allActiveIds, new Set(), rng) ??
     "none"
   );
 }

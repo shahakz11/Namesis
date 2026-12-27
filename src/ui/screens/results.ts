@@ -31,6 +31,7 @@ import {
 import {
   type AppRole,
   type AudioCue,
+  DEFAULT_COUNTRY_CODE,
   getOwnRecordValue,
   type ReactionEmoji,
   type RoomState,
@@ -135,7 +136,8 @@ export function createResultsScreen(
   const isSoloMode = Boolean(options.soloMode);
   const canHostKick = isHost && !isSoloMode && Boolean(callbacks.onKickPlayer);
   const isFinalRound = room.round >= room.settings.roundsCount;
-  const constraint = getConstraintById(room.constraint);
+  const country = room.settings.country ?? DEFAULT_COUNTRY_CODE;
+  const constraint = getConstraintById(room.constraint, country);
   const results = room.roundResults[room.round] ?? [];
   const validResults = results.filter((r) => r.status === "valid");
   const duplicateCallouts = buildDuplicateCallouts(results);

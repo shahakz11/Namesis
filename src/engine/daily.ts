@@ -7,7 +7,7 @@
  * - Zero network requests, zero backend dependencies.
  */
 
-import type { ConstraintId } from "@/types";
+import { type ConstraintId, type CountryCode, DEFAULT_COUNTRY_CODE } from "@/types";
 import { selectNextConstraint } from "./constraints";
 import { createRoomState } from "./room";
 
@@ -173,16 +173,20 @@ export function createDailyRng(dateKey: string): () => number {
  * Generates the exact 5 deterministic, non-repeating round constraints for a given `YYYY-MM-DD` date key.
  * Round 1 is the classic warm-up (`none`), followed by 4 unique constraints chosen via `selectNextConstraint`.
  */
-export function generateDailyConstraints(dateKey: string): readonly ConstraintId[] {
+export function generateDailyConstraints(
+  dateKey: string,
+  country: CountryCode = DEFAULT_COUNTRY_CODE,
+): readonly ConstraintId[] {
   const rng = createDailyRng(dateKey);
   const room = createRoomState("DAILY", {
+    country,
     roundsCount: DAILY_ROUNDS_COUNT,
     constraintMode: "classic",
   });
   const sequence: ConstraintId[] = [];
 
   for (let roundNum = 1; roundNum <= DAILY_ROUNDS_COUNT; roundNum += 1) {
-    const next = selectNextConstraint(room, roundNum, rng);
+    const next = selectNextConstraint(room, roundNum, rng, country);
     sequence.push(next);
     if (next !== "none" && !room.usedConstraints.includes(next)) {
       room.usedConstraints = [...room.usedConstraints, next];

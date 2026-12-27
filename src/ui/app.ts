@@ -1450,9 +1450,11 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     pendingFlushBotsOnRetry = false;
     const token = room.roundToken;
 
+    const roomCountry = room.settings.country ?? DEFAULT_COUNTRY_CODE;
     const nextConstraint = activeDailyChallenge
-      ? (activeDailyChallenge.constraints[room.round - 1] ?? selectNextConstraint(room, room.round))
-      : selectNextConstraint(room, room.round);
+      ? (activeDailyChallenge.constraints[room.round - 1] ??
+        selectNextConstraint(room, room.round, Math.random, roomCountry))
+      : selectNextConstraint(room, room.round, Math.random, roomCountry);
     room.constraint = nextConstraint;
     room.roundConstraints = {
       ...(room.roundConstraints ?? {}),
@@ -1593,6 +1595,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         return;
       }
 
+      const roomCountry = room.settings.country ?? DEFAULT_COUNTRY_CODE;
       const currentRoundSubs = room.submissions[targetRound] ?? {};
       const alreadyPicked = new Set<string>(
         Object.values(currentRoundSubs).map((s) => s.normalizedName),
@@ -1604,6 +1607,8 @@ export function mountNamesisApp(root: HTMLElement): () => void {
           bot.botDifficulty ?? room.settings.botDifficulty,
           activeDb,
           alreadyPicked,
+          Math.random,
+          roomCountry,
         );
         alreadyPicked.add(normalizeHebrewName(guess));
         pendingBotGuesses.set(bot.id, guess);
@@ -1617,13 +1622,14 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       }
     };
 
-    const syncDb = getSyncDb();
+    const activeCountry = room.settings.country ?? DEFAULT_COUNTRY_CODE;
+    const syncDb = getSyncDb(activeCountry);
     if (syncDb) {
       scheduleWithDb(syncDb);
       return;
     }
 
-    void ensureHostDb()
+    void ensureHostDb(activeCountry)
       .then((loadedDb) => {
         scheduleWithDb(loadedDb);
       })
@@ -1692,7 +1698,8 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     );
     if (activePendingBots.length === 0) return;
 
-    const resolvedDb = activeDb ?? getSyncDb();
+    const roomCountry = room.settings.country ?? DEFAULT_COUNTRY_CODE;
+    const resolvedDb = activeDb ?? getSyncDb(roomCountry);
     const alreadyPicked = new Set<string>(Object.values(roundSubs).map((s) => s.normalizedName));
     const now = Date.now();
 
@@ -1709,6 +1716,8 @@ export function mountNamesisApp(root: HTMLElement): () => void {
               bot.botDifficulty ?? room.settings.botDifficulty,
               resolvedDb,
               alreadyPicked,
+              Math.random,
+              roomCountry,
             )
           : undefined);
       if (!guess) continue;
@@ -2001,8 +2010,9 @@ export function mountNamesisApp(root: HTMLElement): () => void {
 
     let results: RoundResult[] = [];
     let failureStage: ScoringErrorKind = "db_load_failed";
+    const roomCountry = room.settings.country ?? DEFAULT_COUNTRY_CODE;
     try {
-      const activeDb = await ensureHostDb();
+      const activeDb = await ensureHostDb(roomCountry);
       if (isStaleFinalizingRound()) {
         return;
       }
@@ -2011,7 +2021,13 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         flushPendingBotGuesses(activeDb, true);
       }
       const submissions = room.submissions[targetRound] ?? {};
-      results = await scoreRound(activePlayers, submissions, room.constraint, activeDb);
+      results = await scoreRound(
+        activePlayers,
+        submissions,
+        room.constraint,
+        activeDb,
+        roomCountry,
+      );
     } catch {
       if (isStaleFinalizingRound()) {
         return;
@@ -2689,11 +2705,12 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     room = newRoom;
     screen = "room";
     isSoloSession = options.soloMode;
+    const newRoomCountry = newRoom.settings.country ?? DEFAULT_COUNTRY_CODE;
     activeDailyChallenge = options.dailyChallenge
       ? {
           dateKey: options.dailyChallenge.dateKey,
           puzzleNumber: options.dailyChallenge.puzzleNumber,
-          constraints: generateDailyConstraints(options.dailyChallenge.dateKey),
+          constraints: generateDailyConstraints(options.dailyChallenge.dateKey, newRoomCountry),
         }
       : null;
     lastDailyPodiumInfo = null;

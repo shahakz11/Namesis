@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { NAMES_DB } from "@/data/namesDb";
+import { loadNamesDb } from "@/data/namesMeta";
 import type { Player } from "@/types";
 import {
   BOT_PERSONAS,
@@ -8,9 +9,14 @@ import {
   MAX_BOTS_PER_ROOM,
   pickBotGuess,
 } from "./bots";
-import { matchesConstraint, ROUND_CONSTRAINTS } from "./constraints";
+import { matchesConstraint, ROUND_CONSTRAINTS, US_ROUND_CONSTRAINTS } from "./constraints";
 import { createNameDatabase } from "./database";
-import { normalizeHebrewName, unifyFinalLetters } from "./normalize";
+import {
+  foldLatinForMatching,
+  normalizeHebrewName,
+  normalizeLatinName,
+  unifyFinalLetters,
+} from "./normalize";
 
 describe("bots", () => {
   afterEach(() => {
@@ -168,5 +174,28 @@ describe("bots", () => {
       expect(matchesConstraint(guess, constraintId)).toBe(true);
     }
     expect(countSpy).not.toHaveBeenCalled();
+  });
+
+  it("picks constraint-valid, non-duplicate US English names across all 18 US constraints", async () => {
+    const usaRaw = await loadNamesDb("US");
+    const usaDb = createNameDatabase(usaRaw, { preNormalized: true, country: "US" });
+
+    for (const constraint of US_ROUND_CONSTRAINTS) {
+      const picked = new Set<string>();
+      const pickedFolded = new Set<string>();
+
+      for (let botIdx = 0; botIdx < 6; botIdx++) {
+        const guess = pickBotGuess(constraint.id, "medium", usaDb, picked, Math.random, "US");
+        expect(
+          matchesConstraint(guess, constraint.id, "US"),
+          `US bot pick "${guess}" failed constraint "${constraint.id}"`,
+        ).toBe(true);
+
+        const folded = foldLatinForMatching(normalizeLatinName(guess));
+        expect(pickedFolded.has(folded)).toBe(false);
+        picked.add(guess);
+        pickedFolded.add(folded);
+      }
+    }
   });
 });

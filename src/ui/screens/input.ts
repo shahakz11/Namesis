@@ -28,6 +28,7 @@ import {
 import { getConstraintById, validateLiveInput } from "@/engine";
 import {
   type AppRole,
+  DEFAULT_COUNTRY_CODE,
   getOwnRecordValue,
   type LiveInputValidation,
   type Player,
@@ -139,7 +140,8 @@ export function createInputScreen(
   const isSoloMode = Boolean(options.soloMode);
   const canHostKick = isHost && !isSoloMode;
   const showEarlyFinishControls = isHost && !isSoloMode;
-  const constraint = getConstraintById(initialRoom.constraint);
+  const country = initialRoom.settings.country ?? DEFAULT_COUNTRY_CODE;
+  const constraint = getConstraintById(initialRoom.constraint, country);
   const localPlayer =
     !isSpectator && localPlayerId
       ? getOwnRecordValue(initialRoom.players, localPlayerId)
@@ -490,15 +492,16 @@ export function createInputScreen(
         "namesis-input w-full min-h-[60px] rounded-2xl bg-slate-950/85 border-2 px-4 text-center text-2xl sm:text-3xl font-black text-white placeholder:text-lg placeholder:font-medium transition",
       attrs: {
         type: "text",
-        dir: "rtl",
-        lang: "he",
+        dir: country === "US" ? "ltr" : "rtl",
+        lang: country === "US" ? "en" : "he",
         autocomplete: "off",
         autocorrect: "off",
         autocapitalize: "off",
         spellcheck: "false",
         enterkeyhint: "send",
         maxlength: "30",
-        placeholder: "הקלידו שם פרטי בעברית...",
+        placeholder:
+          country === "US" ? "Type an English first name..." : "הקלידו שם פרטי בעברית...",
         "aria-describedby": "live-constraint-feedback",
       },
     });
@@ -519,7 +522,7 @@ export function createInputScreen(
         syncSubmitButtonState(false);
         return;
       }
-      const result = validateLiveInput(rawValue, initialRoom.constraint);
+      const result = validateLiveInput(rawValue, initialRoom.constraint, country);
       syncSubmitButtonState(result.canSubmit);
       liveFeedbackMsg.textContent = result.message;
       liveFeedbackMsg.className = `${LIVE_FEEDBACK_BASE_CLASS} ${getLiveFeedbackToneClass(result)}`;
@@ -590,7 +593,7 @@ export function createInputScreen(
             }
             if (hasSubmittedLocally && !isEditingSubmitted) return;
             const raw = guessInput.value.trim();
-            const result = validateLiveInput(raw, initialRoom.constraint);
+            const result = validateLiveInput(raw, initialRoom.constraint, country);
 
             if (!result.canSubmit) {
               syncSubmitButtonState(false);

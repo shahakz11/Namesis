@@ -14,7 +14,9 @@ import {
   getFuzzyHebrewNameVariants,
   hasFinalEligibleLetter,
   isValidHebrewName,
+  latinLettersOnly,
   normalizeHebrewName,
+  normalizeLatinName,
   resolveHebrewName,
   unifyFinalLetters,
 } from "./normalize";
@@ -358,6 +360,36 @@ export function createNameDatabase(
   }
 
   function lookup(rawName: string): NameLookupResult {
+    if (country === "US") {
+      const norm = normalizeLatinName(rawName);
+      if (!norm) {
+        return { found: false, canonical: "", count: 0, source: "none" };
+      }
+      const direct = lookupExact(norm);
+      if (direct) {
+        return {
+          found: true,
+          canonical: direct.canonical,
+          count: direct.count,
+          source: direct.source,
+        };
+      }
+      const compact = latinLettersOnly(norm);
+      if (compact.length > 0) {
+        const titleCase = compact.charAt(0).toUpperCase() + compact.slice(1);
+        const hit = lookupExact(titleCase);
+        if (hit) {
+          return {
+            found: true,
+            canonical: hit.canonical,
+            count: hit.count,
+            source: hit.source,
+          };
+        }
+      }
+      return { found: false, canonical: norm, count: 0, source: "none" };
+    }
+
     const norm = normalizeHebrewName(rawName);
     if (!norm) {
       return { found: false, canonical: "", count: 0, source: "none" };

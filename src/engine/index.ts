@@ -16,11 +16,17 @@ export {
 export {
   ALL_ACTIVE_CONSTRAINT_IDS,
   CLASSIC_ACTIVE_CONSTRAINT_IDS,
+  CONSTRAINTS_BY_COUNTRY,
+  getAllActiveConstraintIds,
+  getClassicActiveConstraintIds,
   getConstraintById,
+  getConstraintsForCountry,
+  getSpicyActiveConstraintIds,
   matchesConstraint,
   ROUND_CONSTRAINTS,
   SPICY_ACTIVE_CONSTRAINT_IDS,
   selectNextConstraint,
+  US_ROUND_CONSTRAINTS,
   validateLiveInput,
 } from "./constraints";
 export {
@@ -50,12 +56,18 @@ export {
   loadNameDatabase,
 } from "./database";
 export {
+  foldLatinForMatching,
   hasInvalidHebrewChars,
+  hasInvalidLatinChars,
   isValidHebrewName,
+  isValidLatinName,
+  latinLettersOnly,
   lettersOnly,
   MAX_NAME_LENGTH,
   MIN_NAME_LETTERS,
   normalizeHebrewName,
+  normalizeLatinName,
+  normalizeNameForCountry,
   unifyFinalLetters,
 } from "./normalize";
 export {
