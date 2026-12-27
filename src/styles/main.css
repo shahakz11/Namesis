@@ -363,6 +363,10 @@
   transform: translateY(0) scale(1);
 }
 
+.reveal-card-visible:disabled {
+  opacity: 0.45;
+}
+
 @keyframes postRevealFadeIn {
   from {
     opacity: 0;
@@ -532,6 +536,11 @@ dialog::backdrop {
     transform: none !important;
     /* biome-ignore lint/complexity/noImportantStyles: enforce reduced-motion accessibility safeguard */
     transition: none !important;
+  }
+
+  .reveal-card:disabled {
+    /* biome-ignore lint/complexity/noImportantStyles: preserve disabled button affordance under reduced-motion */
+    opacity: 0.45 !important;
   }
 
   *,
