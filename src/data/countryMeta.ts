@@ -51,7 +51,7 @@ export interface CountryMetadata {
   };
 }
 
-export const US_NAMES_DB_COUNT = 120 as const;
+export const US_NAMES_DB_COUNT = 105957 as const;
 
 export const COUNTRY_META: Readonly<Record<GameCountry, CountryMetadata>> = Object.freeze({
   IL: Object.freeze({

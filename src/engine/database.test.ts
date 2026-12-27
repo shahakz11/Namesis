@@ -8,7 +8,7 @@ import {
   loadDefaultNameDatabase,
   loadNameDatabase,
 } from "./database";
-import { normalizeHebrewName } from "./normalize";
+import { normalizeHebrewName, unifyFinalLetters } from "./normalize";
 import { scoreRound } from "./scoring";
 
 describe("database", () => {
@@ -119,6 +119,198 @@ describe("database", () => {
         count: 42,
         source: "data_gov_il",
       });
+    });
+
+    it("maintains exact parity across all 19,734 NAMES_DB entries and all 10 final-letter collision pairs", () => {
+      const preNormDb = createNameDatabase(NAMES_DB, { preNormalized: true });
+      const standardDb = createNameDatabase(NAMES_DB);
+      const keys = Object.keys(NAMES_DB);
+
+      // Build reference full-scan last-key-wins fuzzy map directly from NAMES_DB
+      const fullFuzzyRef = new Map<string, { canonical: string; count: number }>();
+      const buckets = new Map<string, string[]>();
+      for (const key of keys) {
+        const count = NAMES_DB[key] ?? 0;
+        const unified = unifyFinalLetters(key);
+        fullFuzzyRef.set(unified, { canonical: key, count });
+        const list = buckets.get(unified);
+        if (list) {
+          list.push(key);
+        } else {
+          buckets.set(unified, [key]);
+        }
+      }
+
+      const collisionPairs = Array.from(buckets.entries()).filter(([, list]) => list.length > 1);
+      expect(collisionPairs.length).toBe(10);
+
+      // Verify all 19,734 exact lookups and getCountForKey match in both modes
+      for (const key of keys) {
+        const expectedCount = NAMES_DB[key] ?? 0;
+        const expected = {
+          found: true,
+          canonical: key,
+          count: expectedCount,
+          source: "local_db" as const,
+        };
+        expect(preNormDb.lookup(key)).toEqual(expected);
+        expect(standardDb.lookup(key)).toEqual(expected);
+        expect(preNormDb.getCountForKey(key)).toBe(expectedCount);
+        expect(standardDb.getCountForKey(key)).toBe(expectedCount);
+      }
+
+      // Verify all 10 final-letter collision pairs preserve exact last-key-wins fuzzy precedence
+      for (const [unified, pairKeys] of collisionPairs) {
+        const expectedWinner = fullFuzzyRef.get(unified);
+        expect(expectedWinner).toBeDefined();
+        if (!expectedWinner) continue;
+        // Exact lookups for each spelling still return that spelling
+        for (const key of pairKeys) {
+          expect(preNormDb.lookup(key).canonical).toBe(key);
+          expect(standardDb.lookup(key).canonical).toBe(key);
+        }
+        const [firstKey, secondKey] = pairKeys as [string, string];
+        const pairObj: Record<string, number> = {
+          [firstKey]: NAMES_DB[firstKey] ?? 0,
+          [secondKey]: NAMES_DB[secondKey] ?? 0,
+        };
+        const pairPreNorm = createNameDatabase(pairObj, { preNormalized: true });
+        const pairStandard = createNameDatabase(pairObj);
+        // Query with a trailing space-hyphen variant won't match single words, so test
+        // direct fuzzy resolution using a 2-word wrapper with the same pair keys
+        const compoundObj: Record<string, number> = {
+          [`אב ${firstKey}`]: 111,
+          [`אב ${secondKey}`]: 222,
+        };
+        const compoundPreNorm = createNameDatabase(compoundObj, { preNormalized: true });
+        const compoundStandard = createNameDatabase(compoundObj);
+        // Query using hyphenated unified spelling (misses exact space/hyphen, hits fuzzy)
+        const fuzzyQuery = `אב-${unified}`;
+        // If unified === firstKey or secondKey, `אב ${unified}` would hit exact hyphen-to-space,
+        // so construct a query that contains a final letter at a position where neither key has it
+        // (e.g., prefix with medial vs final `בנ-` -> `בן `).
+        const wrappedObj: Record<string, number> = {
+          [`בן ${firstKey}`]: 111,
+          [`בן ${secondKey}`]: 222,
+        };
+        const wrappedPreNorm = createNameDatabase(wrappedObj, { preNormalized: true });
+        const wrappedStandard = createNameDatabase(wrappedObj);
+        const wrappedQuery = `בנ-${unified}`;
+        const expectedWrappedWinner = `בן ${expectedWinner.canonical}`;
+
+        expect(wrappedPreNorm.lookup(wrappedQuery)).toEqual({
+          found: true,
+          canonical: expectedWrappedWinner,
+          count: 222,
+          source: "local_db",
+        });
+        expect(wrappedStandard.lookup(wrappedQuery)).toEqual({
+          found: true,
+          canonical: expectedWrappedWinner,
+          count: 222,
+          source: "local_db",
+        });
+        // Keep references used
+        expect(pairPreNorm.getCount()).toBe(2);
+        expect(pairStandard.getCount()).toBe(2);
+        expect(compoundPreNorm.lookup(fuzzyQuery).found).toBe(true);
+        expect(compoundStandard.lookup(fuzzyQuery).found).toBe(true);
+      }
+
+      // Also verify medial-only base entry is still found when queried with final letter
+      const medialOnlyDb = createNameDatabase({ אברהמ: 77 }, { preNormalized: true });
+      expect(medialOnlyDb.lookup("אברהם")).toEqual({
+        found: true,
+        canonical: "אברהמ",
+        count: 77,
+        source: "local_db",
+      });
+    });
+
+    it("skips fuzzy indexing and key enumeration on misses without final-eligible Hebrew letters", () => {
+      const keysSpy = vi.spyOn(Object, "keys");
+      const db = createNameDatabase(NAMES_DB, { preNormalized: true });
+
+      // Init for pre-normalized base must not call Object.keys
+      expect(keysSpy).not.toHaveBeenCalled();
+
+      // Exact hit does not enumerate keys or build fuzzyIndex
+      expect(db.lookup("דוד").found).toBe(true);
+      expect(keysSpy).not.toHaveBeenCalled();
+
+      // Misses without [כמנפצךםןףץ] must skip ensureFuzzyIndex
+      for (const nonEligibleMiss of ["אבג", "דהוז", "חטילס", "עקרשת", "אב-גד", "אב גד"]) {
+        expect(db.lookup(nonEligibleMiss)).toEqual({
+          found: false,
+          canonical: nonEligibleMiss,
+          count: 0,
+          source: "none",
+        });
+      }
+      expect(keysSpy).not.toHaveBeenCalled();
+
+      // Miss WITH a final-eligible letter triggers lazy ensureFuzzyIndex once
+      expect(db.lookup("אבגך").found).toBe(false);
+      expect(keysSpy).toHaveBeenCalledTimes(1);
+
+      // Subsequent eligible misses reuse the cached sparse fuzzyIndex
+      expect(db.lookup("אבגמ").found).toBe(false);
+      expect(keysSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it("never matches Object.prototype keys in pre-normalized mode", () => {
+      const db = createNameDatabase(NAMES_DB, { preNormalized: true });
+      for (const protoKey of [
+        "__proto__",
+        "constructor",
+        "prototype",
+        "toString",
+        "valueOf",
+        "hasOwnProperty",
+      ]) {
+        expect(db.lookup(protoKey)).toEqual({
+          found: false,
+          canonical: protoKey,
+          count: 0,
+          source: "none",
+        });
+        expect(db.getCountForKey(protoKey)).toBeUndefined();
+      }
+    });
+
+    it("gives remote data_gov_il hits precedence over base entries in fuzzy lookups without mutating getAllKeys()", async () => {
+      const fetchMock = vi.fn().mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          result: {
+            records: [{ שם: "זבולונים", 'סה"כ': "77" }],
+          },
+        }),
+      });
+      vi.stubGlobal("fetch", fetchMock);
+
+      const db = createNameDatabase(NAMES_DB, { preNormalized: true });
+      const keysBefore = db.getAllKeys();
+      const countBefore = db.getCount();
+
+      // Trigger fuzzyIndex before remote hit
+      expect(db.lookup("אבגך").found).toBe(false);
+
+      const remoteHit = await db.lookupWithFallback("זבולונימ");
+      expect(remoteHit).toEqual({
+        found: true,
+        canonical: "זבולונים",
+        count: 77,
+        source: "data_gov_il",
+      });
+
+      // Exact & fuzzy lookups resolve the remote entry; frozen getAllKeys() stays identical
+      expect(db.lookup("זבולונים")).toEqual(remoteHit);
+      expect(db.lookup("זבולונימ")).toEqual(remoteHit);
+      expect(db.getAllKeys()).toBe(keysBefore);
+      expect(Object.isFrozen(db.getAllKeys())).toBe(true);
+      expect(db.getCount()).toBe(countBefore + 1);
+      expect(db.getCountForKey("זבולונים")).toBe(77);
     });
   });
 
@@ -509,6 +701,90 @@ describe("database", () => {
       const hit = db.lookup("דוד");
       expect(hit.found).toBe(true);
       expect(hit.count).toBeGreaterThan(80000);
+    });
+
+    it("lazily loads the bundled USA SSA dataset and resolves names offline without calling data.gov.il", async () => {
+      const fetchMock = vi.fn();
+      vi.stubGlobal("fetch", fetchMock);
+
+      const usDb = await loadNameDatabase("US");
+      expect(usDb.getCount()).toBe(105957);
+      expect(Object.isFrozen(usDb.getAllKeys())).toBe(true);
+
+      const hit = usDb.lookup("Mary");
+      expect(hit.found).toBe(true);
+      expect(hit.canonical).toBe("Mary");
+      expect(hit.count).toBeGreaterThan(4_000_000);
+      expect(hit.source).toBe("local_db");
+
+      // Misspelled English name miss must never call data.gov.il
+      const englishMiss = await usDb.lookupWithFallback("Notarealname");
+      expect(englishMiss).toEqual({
+        found: false,
+        canonical: "Notarealname",
+        count: 0,
+        source: "none",
+      });
+
+      // Even a valid Hebrew name or explicit skipNetwork: false on a US database must never call data.gov.il
+      const hebrewMiss = await usDb.lookupWithFallback("זבולוני");
+      expect(hebrewMiss.found).toBe(false);
+      expect(hebrewMiss.source).toBe("none");
+
+      const forcedFallbackMiss = await usDb.lookupWithFallback("זבולוני", { skipNetwork: false });
+      expect(forcedFallbackMiss.found).toBe(false);
+      expect(forcedFallbackMiss.source).toBe("none");
+
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("country-keyed loadDefaultNameDatabase()", () => {
+    it("caches IL and US NameDatabase instances independently and retries per country on failure", async () => {
+      const loader = vi
+        .fn<(country: "IL" | "US") => Promise<Readonly<Record<string, number>>>>()
+        .mockImplementation(async (country): Promise<Readonly<Record<string, number>>> => {
+          if (country === "US") {
+            return { Mary: 4140000, James: 5274520 };
+          }
+          return { דוד: 97354 };
+        });
+
+      __resetDefaultNameDatabaseForTests(loader);
+
+      const [ilDb, usDb] = await Promise.all([
+        loadDefaultNameDatabase("IL"),
+        loadDefaultNameDatabase("US"),
+      ]);
+      expect(ilDb).not.toBe(usDb);
+      expect(ilDb.lookup("דוד").found).toBe(true);
+      expect(usDb.lookup("Mary").found).toBe(true);
+      expect(loader).toHaveBeenCalledTimes(2);
+
+      // Re-fetching either country hits its own cached promise
+      expect(await loadDefaultNameDatabase("IL")).toBe(ilDb);
+      expect(await loadDefaultNameDatabase("US")).toBe(usDb);
+      expect(loader).toHaveBeenCalledTimes(2);
+
+      // Failure on US clears only US cache while IL remains cached
+      let failUs = true;
+      const flakyLoader = vi
+        .fn<(country: "IL" | "US") => Promise<Readonly<Record<string, number>>>>()
+        .mockImplementation(async (country): Promise<Readonly<Record<string, number>>> => {
+          if (country === "US" && failUs) {
+            throw new Error("US chunk failed");
+          }
+          return country === "US" ? { Olivia: 500000 } : { דוד: 97354 };
+        });
+      __resetDefaultNameDatabaseForTests(flakyLoader);
+
+      const cachedIl = await loadDefaultNameDatabase("IL");
+      await expect(loadDefaultNameDatabase("US")).rejects.toThrow("US chunk failed");
+      expect(await loadDefaultNameDatabase("IL")).toBe(cachedIl);
+
+      failUs = false;
+      const recoveredUs = await loadDefaultNameDatabase("US");
+      expect(recoveredUs.lookup("Olivia").found).toBe(true);
     });
   });
 });

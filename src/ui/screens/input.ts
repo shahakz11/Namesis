@@ -878,6 +878,7 @@ export function createInputScreen(
         el("span", { text: "השהה סיבוב" }),
       )
     : null;
+  let lastPauseButtonState = false;
 
   const extendTimerBtn = isHost
     ? el(
@@ -1788,21 +1789,24 @@ export function createInputScreen(
 
     if (pauseToggleBtn) {
       pauseToggleBtn.disabled = isFinalizing;
-      pauseToggleBtn.setAttribute("aria-pressed", String(isPaused));
-      if (isPaused) {
-        pauseToggleBtn.className =
-          "min-h-[44px] px-4 rounded-xl btn-action-emerald disabled:opacity-40 disabled:pointer-events-none border border-emerald-400/70 text-white text-sm font-bold inline-flex items-center justify-center gap-2 transition";
-        pauseToggleBtn.replaceChildren(
-          icon(Play, "w-4 h-4 text-white"),
-          el("span", { text: "המשך סיבוב" }),
-        );
-      } else {
-        pauseToggleBtn.className =
-          "min-h-[44px] px-4 rounded-xl bg-slate-800/90 hover:bg-slate-700 disabled:opacity-40 disabled:pointer-events-none border border-slate-600/80 text-slate-100 text-sm font-bold inline-flex items-center justify-center gap-2 transition";
-        pauseToggleBtn.replaceChildren(
-          icon(Pause, "w-4 h-4 text-amber-300"),
-          el("span", { text: "השהה סיבוב" }),
-        );
+      if (isPaused !== lastPauseButtonState) {
+        lastPauseButtonState = isPaused;
+        pauseToggleBtn.setAttribute("aria-pressed", String(isPaused));
+        if (isPaused) {
+          pauseToggleBtn.className =
+            "min-h-[44px] px-4 rounded-xl btn-action-emerald disabled:opacity-40 disabled:pointer-events-none border border-emerald-400/70 text-white text-sm font-bold inline-flex items-center justify-center gap-2 transition";
+          pauseToggleBtn.replaceChildren(
+            icon(Play, "w-4 h-4 text-white"),
+            el("span", { text: "המשך סיבוב" }),
+          );
+        } else {
+          pauseToggleBtn.className =
+            "min-h-[44px] px-4 rounded-xl bg-slate-800/90 hover:bg-slate-700 disabled:opacity-40 disabled:pointer-events-none border border-slate-600/80 text-slate-100 text-sm font-bold inline-flex items-center justify-center gap-2 transition";
+          pauseToggleBtn.replaceChildren(
+            icon(Pause, "w-4 h-4 text-amber-300"),
+            el("span", { text: "השהה סיבוב" }),
+          );
+        }
       }
     }
     const baseDurationMs = room.settings.roundDurationSec * 1000;

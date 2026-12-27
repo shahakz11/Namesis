@@ -39,20 +39,13 @@ import {
   DEFAULT_PLAYER_AVATAR,
   GAME_COUNTRIES,
   type GameCountry,
-  getRandomAvatar,
   type PlayerAvatar,
   type RoundPhase,
   resolveGameCountry,
   sanitizeRoomCode,
 } from "@/types";
 import { announcePolite } from "../announcer";
-import {
-  createAvatarBadge,
-  describeAvatar,
-  formatAvatarTriggerLabel,
-  updateAvatarBadge,
-} from "../components/avatarBadge";
-import type { AvatarPickerView } from "../components/avatarPicker";
+import { createAvatarControlGroup } from "../components/avatarControlGroup";
 import { createRecoveryActionButton, createRecoveryBanner } from "../components/recoveryBanner";
 import { createSoloCareerStrip } from "../components/soloCareerStrip";
 import {
@@ -63,7 +56,6 @@ import {
   setFieldError,
   transferFocusIfContained,
 } from "../dom";
-import { avatarPickerLoader } from "../lazyModules";
 
 export interface ResumeSessionInfo {
   roomCode: string;
@@ -148,6 +140,96 @@ export interface HomeScreenView {
   clearDeepLink: (options?: { preserveRoomCode?: boolean }) => void;
   focusPrimaryInput: () => void;
   dispose?: () => void;
+}
+
+interface ResumeBannerOptions {
+  bannerId: string;
+  heading: string;
+  body: ReadonlyArray<Node | string>;
+  cardAccentClass: string;
+  iconBadgeAccentClass: string;
+  headingAccentClass: string;
+  iconEl: SVGElement;
+  actionId: string;
+  actionLabel: string;
+  actionAccentClass: string;
+  onAction: () => void;
+  dismissId: string;
+  dismissAriaLabel: string;
+  onDismiss: () => void;
+}
+
+function createResumeBanner(options: ResumeBannerOptions): {
+  banner: HTMLElement;
+  actionBtn: HTMLButtonElement;
+} {
+  const actionBtn = el(
+    "button",
+    {
+      id: options.actionId,
+      className: `flex-1 min-h-[46px] rounded-2xl ${options.actionAccentClass} disabled:opacity-60 text-slate-950 font-black text-sm sm:text-base px-4 inline-flex items-center justify-center gap-2 shadow-lg transition`,
+      attrs: { type: "button" },
+      on: {
+        click: options.onAction,
+      },
+    },
+    icon(RotateCcw, "w-4 h-4 shrink-0"),
+    el("span", { text: options.actionLabel }),
+  );
+
+  const dismissBtn = el(
+    "button",
+    {
+      id: options.dismissId,
+      className:
+        "min-h-[46px] min-w-[46px] px-3 rounded-2xl bg-slate-900/75 hover:bg-slate-800 border border-slate-700/80 text-slate-300 hover:text-white text-xs font-bold inline-flex items-center justify-center gap-1 transition shrink-0",
+      attrs: { type: "button", "aria-label": options.dismissAriaLabel },
+      on: {
+        click: options.onDismiss,
+      },
+    },
+    icon(X, "w-4 h-4 shrink-0"),
+    el("span", { text: "התעלם" }),
+  );
+
+  const banner = el(
+    "section",
+    {
+      id: options.bannerId,
+      className: `glass-card-highlight rounded-3xl p-4 sm:p-5 border ${options.cardAccentClass} space-y-3`,
+      attrs: { "aria-label": options.heading },
+    },
+    el(
+      "div",
+      { className: "flex items-start gap-2.5" },
+      el(
+        "span",
+        {
+          className: `w-9 h-9 rounded-xl ${options.iconBadgeAccentClass} border flex items-center justify-center shrink-0 mt-0.5`,
+          attrs: { "aria-hidden": "true" },
+        },
+        options.iconEl,
+      ),
+      el(
+        "div",
+        { className: "min-w-0 flex-1 space-y-0.5" },
+        el("h2", {
+          className: `text-base font-black ${options.headingAccentClass}`,
+          text: options.heading,
+        }),
+        el(
+          "p",
+          {
+            className: "text-sm font-semibold text-slate-100 leading-relaxed break-words",
+          },
+          ...options.body,
+        ),
+      ),
+    ),
+    el("div", { className: "flex items-center gap-2" }, actionBtn, dismissBtn),
+  );
+
+  return { banner, actionBtn };
 }
 
 export function createHomeScreen(
@@ -321,138 +403,18 @@ export function createHomeScreen(
     clearFieldErrorOnEdit("nick");
   });
 
-  let selectedAvatar: PlayerAvatar = initial.initialAvatar
-    ? { ...initial.initialAvatar }
-    : { ...DEFAULT_PLAYER_AVATAR };
-  let isAvatarPickerOpen = false;
-  let homeDisposed = false;
-  let avatarPicker: AvatarPickerView | null = null;
-
-  const avatarPreviewBadge = createAvatarBadge({
-    id: "home-avatar-preview",
-    emoji: selectedAvatar.emoji,
-    color: selectedAvatar.color,
-    size: "md",
-  });
-
-  const avatarPickerSlot = el("div", {
-    id: "home-avatar-picker",
-    attrs: { hidden: true },
-  });
-
-  const HOME_AVATAR_TOGGLE_BASE_LABEL = "בחירת אווטאר וצבע מסגרת";
-
-  const syncAvatarUI = (next: PlayerAvatar): void => {
-    selectedAvatar = { ...next };
-    updateAvatarBadge(avatarPreviewBadge, selectedAvatar.emoji, selectedAvatar.color, "md");
-    avatarToggleBtn.setAttribute(
-      "aria-label",
-      formatAvatarTriggerLabel(selectedAvatar, HOME_AVATAR_TOGGLE_BASE_LABEL),
-    );
-    avatarPicker?.setValue(selectedAvatar);
-    callbacks.onAvatarChange?.({ ...selectedAvatar });
-  };
-
-  const mountAvatarPicker = (
-    createPicker: typeof import("../components/avatarPicker").createAvatarPicker,
-  ): void => {
-    if (!avatarPicker) {
-      avatarPicker = createPicker({
-        value: selectedAvatar,
-        compact: true,
-        onChange: (next) => {
-          syncAvatarUI(next);
-        },
-        onClose: () => {
-          setAvatarPickerOpen(false);
-          avatarToggleBtn.focus();
-        },
-      });
-      avatarPickerSlot.replaceChildren(avatarPicker.element);
-    } else {
-      avatarPicker.setValue(selectedAvatar);
-    }
-    avatarPicker.element.hidden = false;
-    avatarPickerSlot.hidden = false;
-    avatarPicker.focusSelected();
-  };
-
-  const setAvatarPickerOpen = (open: boolean): void => {
-    isAvatarPickerOpen = open;
-    avatarToggleBtn.setAttribute("aria-expanded", String(open));
-    if (!open) {
-      avatarPickerSlot.hidden = true;
-      if (avatarPicker) {
-        avatarPicker.element.hidden = true;
-      }
-      return;
-    }
-
-    const loaded = avatarPickerLoader.get();
-    if (loaded) {
-      mountAvatarPicker(loaded.createAvatarPicker);
-      return;
-    }
-
-    void avatarPickerLoader
-      .load()
-      .then((mod) => {
-        if (homeDisposed || !isAvatarPickerOpen) return;
-        mountAvatarPicker(mod.createAvatarPicker);
-      })
-      .catch(() => {
-        if (!homeDisposed && isAvatarPickerOpen) {
-          isAvatarPickerOpen = false;
-          avatarPickerSlot.hidden = true;
-          avatarToggleBtn.setAttribute("aria-expanded", "false");
-        }
-      });
-  };
-
-  const avatarToggleBtn = el(
-    "button",
-    {
-      id: "btn-home-avatar-toggle",
-      className:
-        "min-h-[48px] min-w-[48px] rounded-2xl bg-slate-950/75 hover:bg-slate-900 border border-slate-600/70 hover:border-indigo-400/60 inline-flex items-center justify-center shrink-0 transition",
-      attrs: {
-        type: "button",
-        "aria-label": formatAvatarTriggerLabel(selectedAvatar, HOME_AVATAR_TOGGLE_BASE_LABEL),
-        "aria-expanded": "false",
-        "aria-controls": "home-avatar-picker",
-        title: "שינוי אווטאר",
-      },
-      on: {
-        click: () => {
-          setAvatarPickerOpen(!isAvatarPickerOpen);
-        },
-        keydown: (ev) => {
-          if (ev.key === "Escape" && isAvatarPickerOpen) {
-            ev.preventDefault();
-            setAvatarPickerOpen(false);
-          }
-        },
-      },
-    },
-    avatarPreviewBadge,
-  );
-
-  const avatarRandomBtn = el("button", {
-    id: "btn-home-avatar-random",
-    className:
-      "min-h-[48px] min-w-[48px] rounded-2xl bg-indigo-500/20 hover:bg-indigo-500/30 border border-indigo-400/35 text-lg inline-flex items-center justify-center shrink-0 transition",
-    text: "🎲",
-    attrs: {
-      type: "button",
-      "aria-label": "אווטאר אקראי",
-      title: "אווטאר אקראי",
-    },
-    on: {
-      click: () => {
-        const next = getRandomAvatar(selectedAvatar);
-        syncAvatarUI(next);
-        announcePolite(`אווטאר אקראי: ${describeAvatar(next)}`);
-      },
+  const avatarControls = createAvatarControlGroup({
+    previewId: "home-avatar-preview",
+    toggleId: "btn-home-avatar-toggle",
+    randomId: "btn-home-avatar-random",
+    pickerId: "home-avatar-picker",
+    initialValue: initial.initialAvatar
+      ? { ...initial.initialAvatar }
+      : { ...DEFAULT_PLAYER_AVATAR },
+    compact: true,
+    toggleBorderClass: "border-slate-600/70",
+    onChange: (next) => {
+      callbacks.onAvatarChange?.(next);
     },
   });
 
@@ -461,16 +423,11 @@ export function createHomeScreen(
     roomInput.value = cleanCode;
     syncRoomInputDir();
     if (asSpectator) {
-      callbacks.onJoinRoom(
-        cleanCode,
-        nickInput.value.trim(),
-        { ...selectedAvatar },
-        {
-          asSpectator: true,
-        },
-      );
+      callbacks.onJoinRoom(cleanCode, nickInput.value.trim(), avatarControls.getValue(), {
+        asSpectator: true,
+      });
     } else {
-      callbacks.onJoinRoom(cleanCode, nickInput.value.trim(), { ...selectedAvatar });
+      callbacks.onJoinRoom(cleanCode, nickInput.value.trim(), avatarControls.getValue());
     }
   };
 
@@ -639,11 +596,11 @@ export function createHomeScreen(
       el(
         "div",
         { className: "flex items-center gap-2" },
-        avatarToggleBtn,
+        avatarControls.toggleBtn,
         nickInput,
-        avatarRandomBtn,
+        avatarControls.randomBtn,
       ),
-      avatarPickerSlot,
+      avatarControls.picker,
     ),
     errorBanner,
     el("div", { className: "mt-auto flex flex-col gap-2" }, joinBtn, spectateSecondaryBtn),
@@ -838,6 +795,9 @@ export function createHomeScreen(
   // Resume Hosted Room Banner (shown when a valid saved host session exists and no ?room= deep-link is active)
   let resumeHostBtn: HTMLButtonElement | null = null;
   let resumeHostBanner: HTMLElement | null = null;
+  let resumeBtn: HTMLButtonElement | null = null;
+  let resumeBanner: HTMLElement | null = null;
+
   const activeHostResume =
     !deepLinked && initial.resumeHostSession
       ? {
@@ -860,92 +820,42 @@ export function createHomeScreen(
         ? ` • ${formatHebrewCount(activeHostResume.playerCount, "שחקן אחד", "שחקנים")}`
         : "";
 
-    resumeHostBtn = el(
-      "button",
-      {
-        id: "btn-resume-host-session",
-        className:
-          "flex-1 min-h-[46px] rounded-2xl bg-emerald-400 hover:bg-emerald-300 disabled:opacity-60 text-slate-950 font-black text-sm sm:text-base px-4 inline-flex items-center justify-center gap-2 shadow-lg shadow-emerald-950/40 transition",
-        attrs: { type: "button" },
-        on: {
-          click: () => {
-            callbacks.onResumeHostSession?.();
-          },
-        },
+    const hostResume = createResumeBanner({
+      bannerId: "resume-host-session-banner",
+      heading: "המשך אירוח חדר פעיל",
+      body: [
+        "חדר ",
+        el("bdi", {
+          attrs: { dir: "ltr" },
+          text: activeHostResume.roomCode,
+        }),
+        ` (${phaseLabel}${playersSuffix}) נשמר לאחר הרענון — לחצו כדי להמשיך ולאחד את השחקנים.`,
+      ],
+      cardAccentClass: "border-emerald-400/50 bg-emerald-500/10",
+      iconBadgeAccentClass: "bg-emerald-400/20 border-emerald-400/45 text-emerald-300",
+      headingAccentClass: "text-emerald-200",
+      iconEl: icon(Crown, "w-4 h-4"),
+      actionId: "btn-resume-host-session",
+      actionLabel: "המשך אירוח החדר",
+      actionAccentClass: "bg-emerald-400 hover:bg-emerald-300 shadow-emerald-950/40",
+      onAction: () => {
+        callbacks.onResumeHostSession?.();
       },
-      icon(RotateCcw, "w-4 h-4 shrink-0"),
-      el("span", { text: "המשך אירוח החדר" }),
-    );
-
-    const dismissHostResumeBtn = el(
-      "button",
-      {
-        id: "btn-dismiss-resume-host",
-        className:
-          "min-h-[46px] min-w-[46px] px-3 rounded-2xl bg-slate-900/75 hover:bg-slate-800 border border-slate-700/80 text-slate-300 hover:text-white text-xs font-bold inline-flex items-center justify-center gap-1 transition shrink-0",
-        attrs: { type: "button", "aria-label": "התעלם מהמשך אירוח החדר" },
-        on: {
-          click: () => {
-            transferFocusIfContained(resumeHostBanner, resumeBtn, soloBtn, roomInput, nickInput);
-            resumeHostBanner?.remove();
-            resumeHostBanner = null;
-            resumeHostBtn = null;
-            callbacks.onDismissResumeHostSession?.();
-          },
-        },
+      dismissId: "btn-dismiss-resume-host",
+      dismissAriaLabel: "התעלם מהמשך אירוח החדר",
+      onDismiss: () => {
+        transferFocusIfContained(resumeHostBanner, resumeBtn, soloBtn, roomInput, nickInput);
+        resumeHostBanner?.remove();
+        resumeHostBanner = null;
+        resumeHostBtn = null;
+        callbacks.onDismissResumeHostSession?.();
       },
-      icon(X, "w-4 h-4 shrink-0"),
-      el("span", { text: "התעלם" }),
-    );
-
-    resumeHostBanner = el(
-      "section",
-      {
-        id: "resume-host-session-banner",
-        className:
-          "glass-card-highlight rounded-3xl p-4 sm:p-5 border border-emerald-400/50 bg-emerald-500/10 space-y-3",
-        attrs: { "aria-label": "המשך אירוח חדר פעיל" },
-      },
-      el(
-        "div",
-        { className: "flex items-start gap-2.5" },
-        el(
-          "span",
-          {
-            className:
-              "w-9 h-9 rounded-xl bg-emerald-400/20 border border-emerald-400/45 text-emerald-300 flex items-center justify-center shrink-0 mt-0.5",
-            attrs: { "aria-hidden": "true" },
-          },
-          icon(Crown, "w-4 h-4"),
-        ),
-        el(
-          "div",
-          { className: "min-w-0 flex-1 space-y-0.5" },
-          el("h2", {
-            className: "text-base font-black text-emerald-200",
-            text: "המשך אירוח חדר פעיל",
-          }),
-          el(
-            "p",
-            {
-              className: "text-sm font-semibold text-slate-100 leading-relaxed break-words",
-            },
-            "חדר ",
-            el("bdi", {
-              attrs: { dir: "ltr" },
-              text: activeHostResume.roomCode,
-            }),
-            ` (${phaseLabel}${playersSuffix}) נשמר לאחר הרענון — לחצו כדי להמשיך ולאחד את השחקנים.`,
-          ),
-        ),
-      ),
-      el("div", { className: "flex items-center gap-2" }, resumeHostBtn, dismissHostResumeBtn),
-    );
+    });
+    resumeHostBanner = hostResume.banner;
+    resumeHostBtn = hostResume.actionBtn;
   }
 
   // Resume Active Game Banner (shown when returning to Home with a saved session and no ?room= deep-link)
-  let resumeBtn: HTMLButtonElement | null = null;
-  let resumeBanner: HTMLElement | null = null;
   const activeResume =
     !deepLinked && initial.resumeSession
       ? {
@@ -955,89 +865,41 @@ export function createHomeScreen(
       : null;
 
   if (activeResume?.roomCode && activeResume.nickname) {
-    resumeBtn = el(
-      "button",
-      {
-        id: "btn-resume-session",
-        className:
-          "flex-1 min-h-[46px] rounded-2xl bg-amber-400 hover:bg-amber-300 disabled:opacity-60 text-slate-950 font-black text-sm sm:text-base px-4 inline-flex items-center justify-center gap-2 shadow-lg shadow-amber-950/40 transition",
-        attrs: { type: "button" },
-        on: {
-          click: () => {
-            if (callbacks.onResumeSession) {
-              callbacks.onResumeSession(activeResume.roomCode, activeResume.nickname);
-            } else {
-              callbacks.onJoinRoom(activeResume.roomCode, activeResume.nickname);
-            }
-          },
-        },
+    const playerResume = createResumeBanner({
+      bannerId: "resume-session-banner",
+      heading: "חזרה למשחק הפעיל",
+      body: [
+        "יצאת בטעות מחדר ",
+        el("bdi", { text: activeResume.roomCode }),
+        "? חזור למשחק כ-",
+        el("bdi", { text: activeResume.nickname }),
+      ],
+      cardAccentClass: "border-amber-400/50 bg-amber-500/10",
+      iconBadgeAccentClass: "bg-amber-400/20 border-amber-400/45 text-amber-300",
+      headingAccentClass: "text-amber-200",
+      iconEl: icon(RotateCcw, "w-4 h-4"),
+      actionId: "btn-resume-session",
+      actionLabel: "חזור למשחק",
+      actionAccentClass: "bg-amber-400 hover:bg-amber-300 shadow-amber-950/40",
+      onAction: () => {
+        if (callbacks.onResumeSession) {
+          callbacks.onResumeSession(activeResume.roomCode, activeResume.nickname);
+        } else {
+          callbacks.onJoinRoom(activeResume.roomCode, activeResume.nickname);
+        }
       },
-      icon(RotateCcw, "w-4 h-4 shrink-0"),
-      el("span", { text: "חזור למשחק" }),
-    );
-
-    const dismissResumeBtn = el(
-      "button",
-      {
-        id: "btn-dismiss-resume",
-        className:
-          "min-h-[46px] min-w-[46px] px-3 rounded-2xl bg-slate-900/75 hover:bg-slate-800 border border-slate-700/80 text-slate-300 hover:text-white text-xs font-bold inline-flex items-center justify-center gap-1 transition shrink-0",
-        attrs: { type: "button", "aria-label": "התעלם מחזרה למשחק" },
-        on: {
-          click: () => {
-            transferFocusIfContained(resumeBanner, resumeHostBtn, soloBtn, roomInput, nickInput);
-            resumeBanner?.remove();
-            resumeBanner = null;
-            resumeBtn = null;
-            callbacks.onDismissResumeSession?.();
-          },
-        },
+      dismissId: "btn-dismiss-resume",
+      dismissAriaLabel: "התעלם מחזרה למשחק",
+      onDismiss: () => {
+        transferFocusIfContained(resumeBanner, resumeHostBtn, soloBtn, roomInput, nickInput);
+        resumeBanner?.remove();
+        resumeBanner = null;
+        resumeBtn = null;
+        callbacks.onDismissResumeSession?.();
       },
-      icon(X, "w-4 h-4 shrink-0"),
-      el("span", { text: "התעלם" }),
-    );
-
-    resumeBanner = el(
-      "section",
-      {
-        id: "resume-session-banner",
-        className:
-          "glass-card-highlight rounded-3xl p-4 sm:p-5 border border-amber-400/50 bg-amber-500/10 space-y-3",
-        attrs: { "aria-label": "חזרה למשחק הפעיל" },
-      },
-      el(
-        "div",
-        { className: "flex items-start gap-2.5" },
-        el(
-          "span",
-          {
-            className:
-              "w-9 h-9 rounded-xl bg-amber-400/20 border border-amber-400/45 text-amber-300 flex items-center justify-center shrink-0 mt-0.5",
-            attrs: { "aria-hidden": "true" },
-          },
-          icon(RotateCcw, "w-4 h-4"),
-        ),
-        el(
-          "div",
-          { className: "min-w-0 flex-1 space-y-0.5" },
-          el("h2", {
-            className: "text-base font-black text-amber-200",
-            text: "חזרה למשחק הפעיל",
-          }),
-          el(
-            "p",
-            {
-              className: "text-sm font-semibold text-slate-100 leading-relaxed break-words",
-            },
-            "יצאת בטעות מחדר ",
-            el("bdi", { text: activeResume.roomCode }),
-            "? חזור למשחק כ-",
-            el("bdi", { text: activeResume.nickname }),
-          ),
-        ),
-      ),
-      el("div", { className: "flex items-center gap-2" }, resumeBtn, dismissResumeBtn),
-    );
+    });
+    resumeBanner = playerResume.banner;
+    resumeBtn = playerResume.actionBtn;
   }
 
   let dailyCountdownInterval: number | null = null;
@@ -1335,7 +1197,7 @@ export function createHomeScreen(
       }
     },
     dispose: () => {
-      homeDisposed = true;
+      avatarControls.dispose();
       if (dailyCountdownInterval !== null && typeof window !== "undefined") {
         window.clearInterval(dailyCountdownInterval);
         dailyCountdownInterval = null;

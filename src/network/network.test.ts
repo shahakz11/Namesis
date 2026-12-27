@@ -2500,12 +2500,12 @@ describe("network module", () => {
       const hostPeer = peerNet.getPeer(peerIdForRoom(roomCode))!;
 
       // 1. PeerJS: reserved prefixes rejected with INVALID_MESSAGE; isHost/isBot non-prefixed seats rejected with JOIN_ACK(accepted: false)
-      const peerAttacker = new MockDataConnection("peer-attacker");
-      hostPeer.emit("connection", peerAttacker);
-      peerAttacker.simulateOpen();
-
+      // Use a fresh unauthenticated connection per target so each 4-message probe stays below
+      // the per-connection invalid-message strike threshold.
       for (const targetId of [hostId, `HOST_${roomCode}`, botId, "Bot_99"]) {
-        peerAttacker.sent.length = 0;
+        const peerAttacker = new MockDataConnection(`peer-attacker-${targetId}`);
+        hostPeer.emit("connection", peerAttacker);
+        peerAttacker.simulateOpen();
         peerAttacker.simulateData({ type: "JOIN", playerId: targetId, nickname: "Hijack" });
         peerAttacker.simulateData({ type: "REJOIN", playerId: targetId, nickname: "Hijack" });
         peerAttacker.simulateData({
@@ -2521,10 +2521,13 @@ describe("network module", () => {
           expect(msg).toMatchObject({ type: "ERROR", code: "INVALID_MESSAGE" });
           expect(JSON.stringify(msg)).not.toContain(secretHostGuess);
         }
+        peerAttacker.close();
       }
 
       for (const localFlagId of [customHostId, customBotId]) {
-        peerAttacker.sent.length = 0;
+        const peerAttacker = new MockDataConnection(`peer-attacker-${localFlagId}`);
+        hostPeer.emit("connection", peerAttacker);
+        peerAttacker.simulateOpen();
         peerAttacker.simulateData({ type: "JOIN", playerId: localFlagId, nickname: "Hijack" });
         peerAttacker.simulateData({ type: "REJOIN", playerId: localFlagId, nickname: "Hijack" });
         peerAttacker.simulateData({
@@ -2548,6 +2551,7 @@ describe("network module", () => {
         expect(peerAttacker.sent[2]).toMatchObject({ type: "ERROR", code: "UNAUTHORIZED" });
         expect(peerAttacker.sent[3]).toMatchObject({ type: "ERROR", code: "UNAUTHORIZED" });
         expect(JSON.stringify(peerAttacker.sent)).not.toContain(secretHostGuess);
+        peerAttacker.close();
       }
 
       // 2. BroadcastChannel: reserved prefixes dropped at envelope validation; isHost/isBot seats rejected with JOIN_ACK(accepted: false)
@@ -4875,6 +4879,401 @@ describe("network module", () => {
       expect(seenRejoinNicks.at(-1)).toBe("נועה 2");
 
       client.dispose();
+      host.dispose();
+    });
+  });
+
+  describe("PeerJS per-connection rate limiting, strike disconnects & payload size/key checks", () => {
+    it("isValidClientMessage rejects unknown extra properties, prototype keys, and non-plain objects while preserving valid optional fields", () => {
+      // Valid messages with optional fields still pass
+      expect(
+        isValidClientMessage({
+          type: "JOIN",
+          playerId: "player_1",
+          nickname: "נועה",
+          avatarEmoji: "🦊",
+          avatarColor: "indigo",
+          asSpectator: false,
+        }),
+      ).toBe(true);
+      expect(
+        isValidClientMessage({
+          type: "REJOIN",
+          playerId: "player_1",
+          nickname: "נועה",
+          reconnectToken: "a".repeat(64),
+          avatarEmoji: "🦊",
+          avatarColor: "indigo",
+          asSpectator: true,
+        }),
+      ).toBe(true);
+      expect(
+        isValidClientMessage({
+          type: "PING",
+          playerId: "player_1",
+          ts: 12345,
+        }),
+      ).toBe(true);
+
+      // Extra properties on every message type are rejected
+      expect(
+        isValidClientMessage({
+          type: "PING",
+          playerId: "player_1",
+          ts: 999999,
+          extraPadding: "A".repeat(262_144),
+        }),
+      ).toBe(false);
+      expect(
+        isValidClientMessage({
+          type: "JOIN",
+          playerId: "player_1",
+          nickname: "נועה",
+          isAdmin: true,
+        }),
+      ).toBe(false);
+      expect(
+        isValidClientMessage({
+          type: "REJOIN",
+          playerId: "player_1",
+          extra: "bad",
+        }),
+      ).toBe(false);
+      expect(
+        isValidClientMessage({
+          type: "SUBMIT_GUESS",
+          playerId: "player_1",
+          round: 1,
+          guess: "נועם",
+          bonus: 1000,
+        }),
+      ).toBe(false);
+      expect(
+        isValidClientMessage({
+          type: "LEAVE",
+          playerId: "player_1",
+          reason: "extra",
+        }),
+      ).toBe(false);
+
+      // Prototype pollution own-key and non-plain objects are rejected
+      const protoPolluted = JSON.parse(
+        '{"type":"PING","playerId":"player_1","ts":1,"__proto__":{"polluted":true}}',
+      );
+      expect(isValidClientMessage(protoPolluted)).toBe(false);
+      expect(isValidClientMessage(new Date())).toBe(false);
+      expect(isValidClientMessage(new Map())).toBe(false);
+      expect(isValidClientMessage([])).toBe(false);
+      expect(isValidClientMessage(null)).toBe(false);
+    });
+
+    it("disconnects unauthenticated PeerJS connections after invalid-message burst with bounded replies", async () => {
+      const peerNet = new MockPeerNetwork();
+      const host = createHostTransport(
+        {
+          onPeerStatusChange: vi.fn(),
+          onClientJoin: () => ({ accepted: true }),
+          onClientSubmit: vi.fn(),
+          onClientLeave: vi.fn(),
+          onPeerDisconnected: vi.fn(),
+        },
+        {
+          peerFactory: peerNet.createPeer,
+          broadcastChannelFactory: () => null,
+        },
+      );
+
+      host.start("RLIM1");
+      await flushMicrotasks();
+
+      const hostPeer = peerNet.getPeer(peerIdForRoom("RLIM1"))!;
+      const unauthConn = new MockDataConnection("attacker-unauth");
+      hostPeer.emit("connection", unauthConn);
+      unauthConn.simulateOpen();
+
+      for (let i = 0; i < 250; i += 1) {
+        unauthConn.emit("data", { type: "NOT_A_VALID_TYPE", seq: i });
+      }
+
+      expect(unauthConn.closed).toBe(true);
+      expect(unauthConn.sent.length).toBe(5);
+      expect(
+        unauthConn.sent
+          .slice(0, 4)
+          .every((m) => (m as { code?: string }).code === "INVALID_MESSAGE"),
+      ).toBe(true);
+      expect(unauthConn.sent.at(-1)).toMatchObject({ type: "ERROR", code: "RATE_LIMITED" });
+
+      host.dispose();
+    });
+
+    it("disconnects unauthenticated PeerJS connections exceeding the unauth message rate window", async () => {
+      const peerNet = new MockPeerNetwork();
+      const host = createHostTransport(
+        {
+          onPeerStatusChange: vi.fn(),
+          onClientJoin: () => ({ accepted: true }),
+          onClientSubmit: vi.fn(),
+          onClientLeave: vi.fn(),
+          onPeerDisconnected: vi.fn(),
+        },
+        {
+          peerFactory: peerNet.createPeer,
+          broadcastChannelFactory: () => null,
+        },
+      );
+
+      host.start("RLIM2");
+      await flushMicrotasks();
+
+      const hostPeer = peerNet.getPeer(peerIdForRoom("RLIM2"))!;
+      const unauthConn = new MockDataConnection("attacker-unauth-valid");
+      hostPeer.emit("connection", unauthConn);
+      unauthConn.simulateOpen();
+
+      // Send valid-schema PINGs without authenticating -> hits 10/5s unauth rate limit on 11th
+      for (let i = 0; i < 50; i += 1) {
+        unauthConn.emit("data", { type: "PING", playerId: "player_1", ts: i });
+      }
+
+      expect(unauthConn.closed).toBe(true);
+      expect(unauthConn.sent.length).toBe(11);
+      expect(unauthConn.sent.at(-1)).toMatchObject({ type: "ERROR", code: "RATE_LIMITED" });
+
+      host.dispose();
+    });
+
+    it("disconnects authenticated PeerJS connections flooding PING or SUBMIT_GUESS well below 100 messages", async () => {
+      const peerNet = new MockPeerNetwork();
+      const onClientSubmit = vi.fn();
+      const onPeerDisconnected = vi.fn();
+
+      const host = createHostTransport(
+        {
+          onPeerStatusChange: vi.fn(),
+          onClientJoin: () => ({ accepted: true }),
+          onClientSubmit,
+          onClientLeave: vi.fn(),
+          onPeerDisconnected,
+        },
+        {
+          peerFactory: peerNet.createPeer,
+          broadcastChannelFactory: () => null,
+        },
+      );
+
+      host.start("RLIM3");
+      await flushMicrotasks();
+
+      const hostPeer = peerNet.getPeer(peerIdForRoom("RLIM3"))!;
+
+      // 1. Authenticated PING flood
+      const pingFloodConn = new MockDataConnection("peer-ping-flood");
+      hostPeer.emit("connection", pingFloodConn);
+      pingFloodConn.simulateOpen();
+      pingFloodConn.simulateData({ type: "JOIN", playerId: "player_1", nickname: "נועה" });
+      expect(pingFloodConn.sent[0]).toMatchObject({ type: "JOIN_ACK", accepted: true });
+      pingFloodConn.sent.length = 0;
+
+      for (let i = 0; i < 250; i += 1) {
+        pingFloodConn.emit("data", { type: "PING", playerId: "player_1", ts: i });
+      }
+
+      const pongCount = pingFloodConn.sent.filter(
+        (m) => (m as { type?: string }).type === "PONG",
+      ).length;
+      expect(pingFloodConn.closed).toBe(true);
+      expect(pongCount).toBeGreaterThan(0);
+      expect(pongCount).toBeLessThan(100);
+      expect(pingFloodConn.sent.at(-1)).toMatchObject({ type: "ERROR", code: "RATE_LIMITED" });
+      expect(onPeerDisconnected).toHaveBeenCalledWith("player_1");
+
+      // 2. Authenticated SUBMIT_GUESS flood
+      const guessFloodConn = new MockDataConnection("peer-guess-flood");
+      hostPeer.emit("connection", guessFloodConn);
+      guessFloodConn.simulateOpen();
+      guessFloodConn.simulateData({ type: "JOIN", playerId: "player_2", nickname: "דני" });
+      expect(guessFloodConn.sent[0]).toMatchObject({ type: "JOIN_ACK", accepted: true });
+      guessFloodConn.sent.length = 0;
+
+      for (let i = 0; i < 250; i += 1) {
+        guessFloodConn.emit("data", {
+          type: "SUBMIT_GUESS",
+          playerId: "player_2",
+          round: 1,
+          guess: "Noam",
+        });
+      }
+
+      expect(guessFloodConn.closed).toBe(true);
+      expect(onClientSubmit.mock.calls.length).toBeGreaterThan(0);
+      expect(onClientSubmit.mock.calls.length).toBeLessThan(100);
+      expect(guessFloodConn.sent.at(-1)).toMatchObject({ type: "ERROR", code: "RATE_LIMITED" });
+      expect(onPeerDisconnected).toHaveBeenCalledWith("player_2");
+
+      host.dispose();
+    });
+
+    it("rejects oversized (256 KiB), extra-property, >8-key, and circular payloads without PONG and closes after strike limit", async () => {
+      const peerNet = new MockPeerNetwork();
+      const host = createHostTransport(
+        {
+          onPeerStatusChange: vi.fn(),
+          onClientJoin: () => ({ accepted: true }),
+          onClientSubmit: vi.fn(),
+          onClientLeave: vi.fn(),
+          onPeerDisconnected: vi.fn(),
+        },
+        {
+          peerFactory: peerNet.createPeer,
+          broadcastChannelFactory: () => null,
+        },
+      );
+
+      host.start("RLIM4");
+      await flushMicrotasks();
+
+      const hostPeer = peerNet.getPeer(peerIdForRoom("RLIM4"))!;
+      const authConn = new MockDataConnection("peer-oversized");
+      hostPeer.emit("connection", authConn);
+      authConn.simulateOpen();
+      authConn.simulateData({ type: "JOIN", playerId: "player_1", nickname: "נועה" });
+      authConn.sent.length = 0;
+
+      // 1. 256 KiB extra-property PING
+      authConn.emit("data", {
+        type: "PING",
+        playerId: "player_1",
+        ts: 999999,
+        extraPadding: "A".repeat(262_144),
+      });
+      // 2. Small extra-property PING
+      authConn.emit("data", {
+        type: "PING",
+        playerId: "player_1",
+        ts: 1000000,
+        sneaky: true,
+      });
+      // 3. > 8 keys object
+      authConn.emit("data", {
+        type: "PING",
+        playerId: "player_1",
+        ts: 1,
+        k1: 1,
+        k2: 2,
+        k3: 3,
+        k4: 4,
+        k5: 5,
+        k6: 6,
+      });
+      // 4. Circular object
+      const circular: Record<string, unknown> = { type: "PING", playerId: "player_1", ts: 2 };
+      circular["self"] = circular;
+      authConn.emit("data", circular);
+
+      expect(authConn.closed).toBe(false);
+      expect(authConn.sent.filter((m) => (m as { type?: string }).type === "PONG")).toHaveLength(0);
+      expect(authConn.sent).toHaveLength(4);
+      expect(authConn.sent.every((m) => (m as { code?: string }).code === "INVALID_MESSAGE")).toBe(
+        true,
+      );
+
+      // 5th invalid message triggers strike disconnect
+      authConn.emit("data", { type: "PING", playerId: "player_1", ts: 3, extra: "strike5" });
+      expect(authConn.closed).toBe(true);
+      expect(authConn.sent.at(-1)).toMatchObject({ type: "ERROR", code: "RATE_LIMITED" });
+
+      host.dispose();
+    });
+
+    it("allows normal gameplay and reconnect bursts across sliding windows without throttling", async () => {
+      const peerNet = new MockPeerNetwork();
+      const onClientSubmit = vi.fn();
+      const onClientUpdateAvatar = vi.fn();
+      const onClientUpdateNickname = vi.fn();
+      const onClientReaction = vi.fn();
+
+      const host = createHostTransport(
+        {
+          onPeerStatusChange: vi.fn(),
+          onClientJoin: () => ({ accepted: true }),
+          onClientUpdateAvatar,
+          onClientUpdateNickname,
+          onClientSubmit,
+          onClientReaction,
+          onClientLeave: vi.fn(),
+          onPeerDisconnected: vi.fn(),
+        },
+        {
+          peerFactory: peerNet.createPeer,
+          broadcastChannelFactory: () => null,
+        },
+      );
+
+      host.start("RLIM5");
+      await flushMicrotasks();
+
+      const hostPeer = peerNet.getPeer(peerIdForRoom("RLIM5"))!;
+      const conn1 = new MockDataConnection("peer-legit-1");
+      hostPeer.emit("connection", conn1);
+      conn1.simulateOpen();
+      conn1.simulateData({
+        type: "JOIN",
+        playerId: "player_legit",
+        nickname: "נועה",
+        avatarEmoji: "🦊",
+        avatarColor: "indigo",
+      });
+      const joinAck = conn1.sent[0] as Extract<HostToClientMessage, { type: "JOIN_ACK" }>;
+      expect(joinAck.accepted).toBe(true);
+      const token = joinAck.reconnectToken!;
+
+      // Simulate reconnect burst: REJOIN + immediate PING + UPDATE_AVATAR + UPDATE_NICKNAME + SUBMIT_GUESS
+      const conn2 = new MockDataConnection("peer-legit-2");
+      hostPeer.emit("connection", conn2);
+      conn2.simulateOpen();
+      conn2.simulateData({
+        type: "REJOIN",
+        playerId: "player_legit",
+        nickname: "נועה",
+        reconnectToken: token,
+        avatarEmoji: "🦊",
+        avatarColor: "indigo",
+      });
+      conn2.simulateData({ type: "PING", playerId: "player_legit", ts: 100 });
+      conn2.simulateData({
+        type: "UPDATE_AVATAR",
+        playerId: "player_legit",
+        avatarEmoji: "🦉",
+        avatarColor: "sky",
+      });
+      conn2.simulateData({
+        type: "UPDATE_NICKNAME",
+        playerId: "player_legit",
+        nickname: "שירה",
+      });
+      conn2.simulateData({
+        type: "SUBMIT_GUESS",
+        playerId: "player_legit",
+        round: 1,
+        guess: "נועם",
+      });
+
+      expect(conn2.closed).toBe(false);
+      expect(onClientUpdateAvatar).toHaveBeenCalledTimes(1);
+      expect(onClientUpdateNickname).toHaveBeenCalledTimes(1);
+      expect(onClientSubmit).toHaveBeenCalledTimes(1);
+      expect(conn2.sent.some((m) => (m as { type?: string }).type === "PONG")).toBe(true);
+
+      // Steady PINGs every 5 seconds for 50 rounds (50 > 30 window cap, spread across windows)
+      for (let i = 0; i < 50; i += 1) {
+        vi.advanceTimersByTime(5_000);
+        conn2.simulateData({ type: "PING", playerId: "player_legit", ts: 1000 + i });
+      }
+      expect(conn2.closed).toBe(false);
+      const pongs = conn2.sent.filter((m) => (m as { type?: string }).type === "PONG");
+      expect(pongs.length).toBe(51);
+
       host.dispose();
     });
   });

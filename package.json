@@ -27,7 +27,7 @@
     "@netlify/blobs": "^11.1.15",
     "@netlify/functions": "^7.1.1",
     "canvas-confetti": "^1.9.3",
-    "lucide": "^1.95.0",
+    "lucide": "^1.96.0",
     "peerjs": "^1.5.4",
     "qrcode": "^1.5.4"
   },
@@ -43,7 +43,7 @@
     "netlify-cli": "^27.33.0",
     "tailwindcss": "^4.1.4",
     "typescript": "^7.1.2",
-    "vite": "^8.4.5",
+    "vite": "^8.4.6",
     "vitest": "^5.1.2"
   },
   "overrides": {

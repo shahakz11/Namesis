@@ -43,7 +43,6 @@ import {
   type GameCountry,
   type GameSettings,
   getFallbackAvatar,
-  getRandomAvatar,
   isValidAvatarColor,
   isValidAvatarEmoji,
   type PeerStatus,
@@ -55,13 +54,11 @@ import {
   resolveGameCountry,
 } from "@/types";
 import { announcePolite } from "../announcer";
+import { createPlayerAvatarBadge, formatAvatarTriggerLabel } from "../components/avatarBadge";
 import {
-  createAvatarBadge,
-  createPlayerAvatarBadge,
-  describeAvatar,
-  formatAvatarTriggerLabel,
-  updateAvatarBadge,
-} from "../components/avatarBadge";
+  type AvatarControlGroupView,
+  createAvatarControlGroup,
+} from "../components/avatarControlGroup";
 import type { AvatarPickerView } from "../components/avatarPicker";
 import { createInvitePanel } from "../components/invitePanel";
 import { createKickPlayerButton } from "../components/kickPlayerButton";
@@ -69,6 +66,40 @@ import { createRadioPillGroup, type RadioPillGroupView } from "../components/rad
 import { createRecoveryActionButton } from "../components/recoveryBanner";
 import { el, formatHebrewCount, icon, replaceChildrenPreservingFocus, setFieldError } from "../dom";
 import { avatarPickerLoader } from "../lazyModules";
+
+interface HostNickInputOptions {
+  className: string;
+  placeholder: string;
+  initialValue: string;
+  extraAttrs?: Record<string, string | number | boolean | null | undefined>;
+  onInput: (value: string) => void;
+  onBlur: () => void;
+}
+
+function createHostNickInput(options: HostNickInputOptions): HTMLInputElement {
+  const input = el("input", {
+    id: "inp-host-nick",
+    className: options.className,
+    attrs: {
+      type: "text",
+      lang: "he",
+      enterkeyhint: "done",
+      maxlength: "18",
+      ...options.extraAttrs,
+      placeholder: options.placeholder,
+      value: options.initialValue,
+    },
+    on: {
+      input: () => {
+        options.onInput(input.value);
+      },
+      blur: () => {
+        options.onBlur();
+      },
+    },
+  });
+  return input;
+}
 
 export interface LobbyCallbacks {
   onUpdateSettings: (patch: Partial<GameSettings>) => void;
@@ -384,7 +415,6 @@ export function createLobbyScreen(
   type LobbyAvatarTriggerId = "btn-lobby-avatar-badge" | "btn-toggle-avatar-picker";
   const LOBBY_AVATAR_BADGE_BASE_LABEL = "שינוי אווטאר";
   const LOBBY_AVATAR_TOGGLE_BASE_LABEL = "שנה אווטאר";
-  const SOLO_AVATAR_TOGGLE_BASE_LABEL = "בחירת אווטאר וצבע מסגרת";
 
   let isLobbyPickerOpen = false;
   let lobbyPickerTriggerId: LobbyAvatarTriggerId = "btn-toggle-avatar-picker";
@@ -927,28 +957,13 @@ export function createLobbyScreen(
   const hostPlayerTools = el("div", { className: "space-y-3 pt-1" });
 
   if (isHost && !soloMode) {
-    hostNickInput = el("input", {
-      id: "inp-host-nick",
+    hostNickInput = createHostNickInput({
       className:
         "namesis-input w-full min-h-[44px] rounded-xl bg-slate-950/75 focus:border-amber-400 px-3.5 text-sm font-bold text-white placeholder:text-slate-400",
-      attrs: {
-        type: "text",
-        lang: "he",
-        enterkeyhint: "done",
-        maxlength: "18",
-        placeholder: "הכינוי של המארח",
-        value: initialHostNickname,
-      },
-      on: {
-        input: () => {
-          if (hostNickInput) {
-            scheduleHostNickChange(hostNickInput.value);
-          }
-        },
-        blur: () => {
-          flushHostNickChange();
-        },
-      },
+      placeholder: "הכינוי של המארח",
+      initialValue: initialHostNickname,
+      onInput: scheduleHostNickChange,
+      onBlur: flushHostNickChange,
     });
 
     hostNickRow = el(
@@ -1039,30 +1054,17 @@ export function createLobbyScreen(
       el("div", { className: "flex items-center gap-2" }, addOneBotBtn, addThreeBotsBtn),
     );
   } else if (soloMode) {
-    hostNickInput = el("input", {
-      id: "inp-host-nick",
+    hostNickInput = createHostNickInput({
       className:
         "w-full min-h-[44px] bg-transparent border-0 p-0 text-sm font-bold text-white focus:outline-none text-end",
-      attrs: {
-        type: "text",
-        lang: "he",
-        enterkeyhint: "done",
+      placeholder: "שחקן",
+      initialValue: initialHostNickname,
+      extraAttrs: {
         name: "soloNickname",
         autocomplete: "nickname",
-        maxlength: "18",
-        placeholder: "שחקן",
-        value: initialHostNickname,
       },
-      on: {
-        input: () => {
-          if (hostNickInput) {
-            scheduleHostNickChange(hostNickInput.value);
-          }
-        },
-        blur: () => {
-          flushHostNickChange();
-        },
-      },
+      onInput: scheduleHostNickChange,
+      onBlur: flushHostNickChange,
     });
 
     addOneBotBtn = el(
@@ -1692,25 +1694,23 @@ export function createLobbyScreen(
   let disposed = false;
   let startBarResizeObserver: ResizeObserver | null = null;
   let scrollPaddingRafId: number | null = null;
+  let lastScrollPaddingValue: string | null = null;
 
   const syncScrollPaddingBottom = (): void => {
     if (disposed || !stickyStartBar) return;
     const rectHeight = stickyStartBar.getBoundingClientRect().height;
     const barHeight = rectHeight > 0 ? rectHeight : stickyStartBar.offsetHeight;
-    if (barHeight > 0) {
-      document.documentElement.style.setProperty(
-        SCROLL_PADDING_BOTTOM_VAR,
-        `${Math.ceil(barHeight) + SCROLL_PADDING_BOTTOM_BUFFER_PX}px`,
-      );
-    } else {
-      document.documentElement.style.setProperty(
-        SCROLL_PADDING_BOTTOM_VAR,
-        SCROLL_PADDING_BOTTOM_FALLBACK,
-      );
-    }
+    const nextValue =
+      barHeight > 0
+        ? `${Math.ceil(barHeight) + SCROLL_PADDING_BOTTOM_BUFFER_PX}px`
+        : SCROLL_PADDING_BOTTOM_FALLBACK;
+    if (nextValue === lastScrollPaddingValue) return;
+    lastScrollPaddingValue = nextValue;
+    document.documentElement.style.setProperty(SCROLL_PADDING_BOTTOM_VAR, nextValue);
   };
 
   if (stickyStartBar) {
+    syncScrollPaddingBottom();
     if (typeof ResizeObserver === "function") {
       startBarResizeObserver = new ResizeObserver(() => {
         syncScrollPaddingBottom();
@@ -1726,141 +1726,23 @@ export function createLobbyScreen(
   }
 
   let main: HTMLElement;
-  let soloAvatarBadge: HTMLElement | null = null;
-  let soloAvatarToggleBtn: HTMLButtonElement | null = null;
-  let soloAvatarPicker: AvatarPickerView | null = null;
+  let soloAvatarControls: AvatarControlGroupView | null = null;
 
   if (soloMode) {
     const initialSoloPlayer = Object.values(initialRoom.players).find((p) => p.isHost) ?? null;
-    let soloAvatar: PlayerAvatar = initialSoloPlayer
+    const initialSoloAvatar: PlayerAvatar = initialSoloPlayer
       ? resolveEditableAvatar(initialSoloPlayer)
       : { ...DEFAULT_PLAYER_AVATAR };
-    let isSoloPickerOpen = false;
 
-    soloAvatarBadge = createAvatarBadge({
-      id: "solo-avatar-preview",
-      emoji: soloAvatar.emoji,
-      color: soloAvatar.color,
-      size: "md",
-    });
-
-    const soloAvatarPickerSlot = el("div", {
-      id: "solo-avatar-picker",
-      attrs: { hidden: true },
-    });
-
-    const syncSoloAvatar = (next: PlayerAvatar): void => {
-      soloAvatar = { ...next };
-      if (soloAvatarBadge) {
-        updateAvatarBadge(soloAvatarBadge, soloAvatar.emoji, soloAvatar.color, "md");
-      }
-      soloAvatarToggleBtn?.setAttribute(
-        "aria-label",
-        formatAvatarTriggerLabel(soloAvatar, SOLO_AVATAR_TOGGLE_BASE_LABEL),
-      );
-      soloAvatarPicker?.setValue(soloAvatar);
-      callbacks.onUpdateAvatar?.({ ...soloAvatar });
-    };
-
-    const mountSoloAvatarPicker = (
-      createPicker: typeof import("../components/avatarPicker").createAvatarPicker,
-    ): void => {
-      if (!soloAvatarPicker) {
-        soloAvatarPicker = createPicker({
-          value: soloAvatar,
-          onChange: (next) => {
-            syncSoloAvatar(next);
-          },
-          onClose: () => {
-            setSoloPickerOpen(false);
-            soloAvatarToggleBtn?.focus();
-          },
-        });
-        soloAvatarPickerSlot.replaceChildren(soloAvatarPicker.element);
-      } else {
-        soloAvatarPicker.setValue(soloAvatar);
-      }
-      soloAvatarPicker.element.hidden = false;
-      soloAvatarPickerSlot.hidden = false;
-      soloAvatarPicker.focusSelected();
-    };
-
-    const setSoloPickerOpen = (open: boolean): void => {
-      isSoloPickerOpen = open;
-      soloAvatarToggleBtn?.setAttribute("aria-expanded", String(open));
-      if (!open) {
-        soloAvatarPickerSlot.hidden = true;
-        if (soloAvatarPicker) {
-          soloAvatarPicker.element.hidden = true;
-        }
-        return;
-      }
-
-      const loadedPicker = avatarPickerLoader.get();
-      if (loadedPicker) {
-        mountSoloAvatarPicker(loadedPicker.createAvatarPicker);
-        return;
-      }
-
-      void avatarPickerLoader
-        .load()
-        .then((mod) => {
-          if (disposed || !isSoloPickerOpen) return;
-          mountSoloAvatarPicker(mod.createAvatarPicker);
-        })
-        .catch(() => {
-          if (!disposed && isSoloPickerOpen) {
-            isSoloPickerOpen = false;
-            soloAvatarPickerSlot.hidden = true;
-            soloAvatarToggleBtn?.setAttribute("aria-expanded", "false");
-          }
-        });
-    };
-
-    soloAvatarToggleBtn = el(
-      "button",
-      {
-        id: "btn-solo-avatar-toggle",
-        className:
-          "min-h-[48px] min-w-[48px] rounded-2xl bg-slate-950/75 hover:bg-slate-900 border border-slate-700/75 hover:border-indigo-400/60 inline-flex items-center justify-center shrink-0 transition",
-        attrs: {
-          type: "button",
-          "aria-label": formatAvatarTriggerLabel(soloAvatar, SOLO_AVATAR_TOGGLE_BASE_LABEL),
-          "aria-expanded": "false",
-          "aria-controls": "solo-avatar-picker",
-          title: "שינוי אווטאר",
-        },
-        on: {
-          click: () => {
-            setSoloPickerOpen(!isSoloPickerOpen);
-          },
-          keydown: (ev) => {
-            if (ev.key === "Escape" && isSoloPickerOpen) {
-              ev.preventDefault();
-              setSoloPickerOpen(false);
-            }
-          },
-        },
-      },
-      soloAvatarBadge,
-    );
-
-    const soloAvatarRandomBtn = el("button", {
-      id: "btn-solo-avatar-random",
-      className:
-        "min-h-[48px] min-w-[48px] rounded-2xl bg-indigo-500/20 hover:bg-indigo-500/30 border border-indigo-400/35 text-lg inline-flex items-center justify-center shrink-0 transition",
-      text: "🎲",
-      attrs: {
-        type: "button",
-        "aria-label": "אווטאר אקראי",
-        title: "אווטאר אקראי",
-      },
-      on: {
-        click: () => {
-          const next = getRandomAvatar(soloAvatar);
-          syncSoloAvatar(next);
-          announcePolite(`אווטאר אקראי: ${describeAvatar(next)}`);
-        },
+    soloAvatarControls = createAvatarControlGroup({
+      previewId: "solo-avatar-preview",
+      toggleId: "btn-solo-avatar-toggle",
+      randomId: "btn-solo-avatar-random",
+      pickerId: "solo-avatar-picker",
+      initialValue: initialSoloAvatar,
+      toggleBorderClass: "border-slate-700/75",
+      onChange: (next) => {
+        callbacks.onUpdateAvatar?.(next);
       },
     });
 
@@ -1886,7 +1768,7 @@ export function createLobbyScreen(
       el(
         "div",
         { className: "flex items-center gap-2" },
-        soloAvatarToggleBtn,
+        soloAvatarControls.toggleBtn,
         el(
           "div",
           {
@@ -1900,9 +1782,9 @@ export function createLobbyScreen(
           }),
           hostNickInput,
         ),
-        soloAvatarRandomBtn,
+        soloAvatarControls.randomBtn,
       ),
-      soloAvatarPickerSlot,
+      soloAvatarControls.picker,
       el(
         "div",
         { className: "flex flex-col gap-2" },
@@ -2010,6 +1892,8 @@ export function createLobbyScreen(
   }
 
   let lastPlayerListSignature: string | null = null;
+  let lastCanStart: boolean | null = null;
+  let lastSettingsSummarySignature: string | null = null;
   let prevMembership = new Map<string, { nickname: string; isBot: boolean }>(
     Object.values(initialRoom.players).map((p) => [p.id, { nickname: p.nickname, isBot: p.isBot }]),
   );
@@ -2101,16 +1985,10 @@ export function createLobbyScreen(
     }
     announceMembershipDelta(room);
 
-    if (soloMode && soloAvatarBadge) {
+    if (soloMode && soloAvatarControls) {
       const soloPlayer = Object.values(room.players).find((p) => p.isHost);
       if (soloPlayer) {
-        const resolved = resolveEditableAvatar(soloPlayer);
-        updateAvatarBadge(soloAvatarBadge, resolved.emoji, resolved.color, "md");
-        soloAvatarToggleBtn?.setAttribute(
-          "aria-label",
-          formatAvatarTriggerLabel(resolved, SOLO_AVATAR_TOGGLE_BASE_LABEL),
-        );
-        soloAvatarPicker?.setValue(resolved);
+        soloAvatarControls.setValue(resolveEditableAvatar(soloPlayer));
       }
     }
 
@@ -2192,71 +2070,79 @@ export function createLobbyScreen(
         startHelper.textContent = "יש לבחור לפחות חוק אחד במצב מותאם אישית כדי להתחיל";
       }
       startHelper.hidden = canStart;
-      syncScrollPaddingBottom();
+      const canStartChanged = lastCanStart !== null && canStart !== lastCanStart;
+      lastCanStart = canStart;
+      if (!startBarResizeObserver && canStartChanged) {
+        syncScrollPaddingBottom();
+      }
     } else if (playerSettingsSummary) {
       const activeCountry = resolveGameCountry(room.settings.country);
-      const countryMeta = getCountryMeta(activeCountry);
-      const modePreset = LOBBY_MODE_PRESETS[activeMode];
       const customPool =
         activeMode === "custom"
           ? normalizeCustomConstraintPool(room.settings.customConstraintPool)
           : [];
-      const customRuleLabels = customPool.map((id) => getConstraintById(id).label);
-      const guestBadgeText =
-        activeMode === "custom"
-          ? formatCustomModeBadgeText(customPool.length)
-          : modePreset.guestBadge;
-      const pills = [
-        `${room.settings.roundsCount} סיבובים`,
-        `${room.settings.roundDurationSec} שניות לסיבוב`,
-      ];
-      const customSummaryLine =
-        activeMode === "custom" && customRuleLabels.length > 0
-          ? el("p", {
-              id: "guest-custom-rules-summary",
-              className: "w-full text-center text-xs text-slate-300 mt-1 leading-relaxed",
-              text:
-                customRuleLabels.length <= 4
-                  ? `חוקים פעילים: ${customRuleLabels.join(" • ")}`
-                  : `חוקים פעילים: ${customRuleLabels.slice(0, 4).join(" • ")} ועוד ${customRuleLabels.length - 4}`,
-              attrs: { title: customRuleLabels.join(" • ") },
-            })
-          : null;
+      const nextSettingsSummarySignature = `${activeCountry}|${activeMode}|${room.settings.roundsCount}|${room.settings.roundDurationSec}|${customPool.join(",")}`;
+      if (nextSettingsSummarySignature !== lastSettingsSummarySignature) {
+        lastSettingsSummarySignature = nextSettingsSummarySignature;
+        const countryMeta = getCountryMeta(activeCountry);
+        const modePreset = LOBBY_MODE_PRESETS[activeMode];
+        const customRuleLabels = customPool.map((id) => getConstraintById(id).label);
+        const guestBadgeText =
+          activeMode === "custom"
+            ? formatCustomModeBadgeText(customPool.length)
+            : modePreset.guestBadge;
+        const pills = [
+          `${room.settings.roundsCount} סיבובים`,
+          `${room.settings.roundDurationSec} שניות לסיבוב`,
+        ];
+        const customSummaryLine =
+          activeMode === "custom" && customRuleLabels.length > 0
+            ? el("p", {
+                id: "guest-custom-rules-summary",
+                className: "w-full text-center text-xs text-slate-300 mt-1 leading-relaxed",
+                text:
+                  customRuleLabels.length <= 4
+                    ? `חוקים פעילים: ${customRuleLabels.join(" • ")}`
+                    : `חוקים פעילים: ${customRuleLabels.slice(0, 4).join(" • ")} ועוד ${customRuleLabels.length - 4}`,
+                attrs: { title: customRuleLabels.join(" • ") },
+              })
+            : null;
 
-      playerSettingsSummary.replaceChildren(
-        el("span", {
-          id: "guest-country-badge",
-          className:
-            "px-3 py-1 rounded-full border border-sky-400/40 bg-sky-500/15 text-sky-200 text-xs font-bold",
-          text: countryMeta.guestBadge,
-          dataset: {
-            guestCountryBadge: "true",
-            country: activeCountry,
-          },
-        }),
-        el("span", {
-          id: "guest-mode-badge",
-          className: `px-3 py-1 rounded-full border text-xs font-bold ${modePreset.guestBadgeClass}`,
-          text: guestBadgeText,
-          attrs:
-            activeMode === "custom" && customRuleLabels.length > 0
-              ? { title: customRuleLabels.join(" • ") }
-              : undefined,
-          dataset: {
-            guestModeBadge: "true",
-            constraintMode: activeMode,
-            ...(activeMode === "custom" ? { customRuleCount: String(customPool.length) } : {}),
-          },
-        }),
-        ...pills.map((label) =>
+        playerSettingsSummary.replaceChildren(
           el("span", {
+            id: "guest-country-badge",
             className:
-              "px-3 py-1 rounded-full bg-slate-800/80 border border-slate-700 text-xs font-bold text-slate-200",
-            text: label,
+              "px-3 py-1 rounded-full border border-sky-400/40 bg-sky-500/15 text-sky-200 text-xs font-bold",
+            text: countryMeta.guestBadge,
+            dataset: {
+              guestCountryBadge: "true",
+              country: activeCountry,
+            },
           }),
-        ),
-        ...(customSummaryLine ? [customSummaryLine] : []),
-      );
+          el("span", {
+            id: "guest-mode-badge",
+            className: `px-3 py-1 rounded-full border text-xs font-bold ${modePreset.guestBadgeClass}`,
+            text: guestBadgeText,
+            attrs:
+              activeMode === "custom" && customRuleLabels.length > 0
+                ? { title: customRuleLabels.join(" • ") }
+                : undefined,
+            dataset: {
+              guestModeBadge: "true",
+              constraintMode: activeMode,
+              ...(activeMode === "custom" ? { customRuleCount: String(customPool.length) } : {}),
+            },
+          }),
+          ...pills.map((label) =>
+            el("span", {
+              className:
+                "px-3 py-1 rounded-full bg-slate-800/80 border border-slate-700 text-xs font-bold text-slate-200",
+              text: label,
+            }),
+          ),
+          ...(customSummaryLine ? [customSummaryLine] : []),
+        );
+      }
     }
   };
 
@@ -2267,12 +2153,14 @@ export function createLobbyScreen(
     patch,
     dispose: () => {
       disposed = true;
+      soloAvatarControls?.dispose();
       if (scrollPaddingRafId !== null && typeof cancelAnimationFrame === "function") {
         cancelAnimationFrame(scrollPaddingRafId);
         scrollPaddingRafId = null;
       }
       startBarResizeObserver?.disconnect();
       startBarResizeObserver = null;
+      lastScrollPaddingValue = null;
       if (stickyStartBar) {
         document.documentElement.style.removeProperty(SCROLL_PADDING_BOTTOM_VAR);
       }

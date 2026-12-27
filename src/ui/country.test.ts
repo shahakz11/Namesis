@@ -5,6 +5,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getCountryMeta } from "@/data/countryMeta";
+import { __resetLoadedNamesDbForTests } from "@/data/namesMeta";
 import * as engine from "@/engine";
 import {
   createRoomState,
@@ -73,6 +74,7 @@ describe("Country setting, validation, selectors, LTR input, and dynamic dataset
     vi.restoreAllMocks();
     __resetDefaultNameDatabaseForTests(null);
     __resetUsNameDatabaseForTests(null);
+    __resetLoadedNamesDbForTests("US");
   });
 
   describe("GameSettings & isValidRoomState() country validation", () => {

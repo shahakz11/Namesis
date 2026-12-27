@@ -1050,7 +1050,22 @@ export function createPodiumScreen(
     extraStandingsList,
   );
 
+  let lastStandingsSignature: string | null = null;
+
+  const getStandingsSignature = (targetRoom: RoomState): string =>
+    Object.values(targetRoom.players)
+      .sort((a, b) => a.id.localeCompare(b.id))
+      .map(
+        (p) =>
+          `${p.id}|${p.nickname}|${p.score}|${p.bestRarityCount ?? ""}|${p.firstPlaceCount}|${p.isHost ? 1 : 0}|${p.isBot ? 1 : 0}|${p.avatarEmoji ?? ""}|${p.avatarColor ?? ""}|${p.botEmoji ?? ""}`,
+      )
+      .join("\n");
+
   const renderStandings = (targetRoom: RoomState): void => {
+    const nextSignature = getStandingsSignature(targetRoom);
+    if (nextSignature === lastStandingsSignature) return;
+    lastStandingsSignature = nextSignature;
+
     const standings = rankLeaderboard(Object.values(targetRoom.players));
     const canHostKick = isHost && !soloMode && Boolean(callbacks.onKickPlayer);
     const hasKickable = canHostKick && standings.some((entry) => !entry.player.isHost);
