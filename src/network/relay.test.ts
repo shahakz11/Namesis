@@ -3694,10 +3694,14 @@ describe("Netlify HTTPS Relay (/api/room)", () => {
 
   it("preserves legitimate unpolled SUBMIT_GUESS under 200-request single-sender and multi-sender floods", async () => {
     const relayFetch = makeRelayFetch();
-    const post = async (body: Record<string, unknown>) => {
+    const post = async (body: Record<string, unknown>, clientIp?: string) => {
+      const headers: Record<string, string> = { "Content-Type": "application/json" };
+      if (clientIp) {
+        headers["x-nf-client-connection-ip"] = clientIp;
+      }
       const res = await relayFetch("/api/room", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers,
         body: JSON.stringify(body),
       });
       return { status: res.status, data: (await res.json()) as Record<string, unknown> };
@@ -3774,16 +3778,19 @@ describe("Netlify HTTPS Relay (/api/room)", () => {
     expect(validFloodAccepted).toBe(10);
     expect(validFloodQuotaRejected).toBe(190);
 
-    // 3. Multi-sender Sybil PING flood across 80 distinct unregistered senderIds is rejected with 403 FORBIDDEN
+    // 3. Multi-sender Sybil PING flood across 80 distinct unregistered senderIds is rejected with 403 FORBIDDEN / 429 RATE_LIMITED
     let sybilRejected = 0;
     for (let i = 0; i < 80; i += 1) {
-      const res = await post({
-        action: "client_send",
-        code: "TEST4",
-        senderId: `sybil-${i}`,
-        payload: { type: "PING", playerId: `p_syb_${i}`, ts: i },
-      });
-      expect(res.status).toBe(403);
+      const res = await post(
+        {
+          action: "client_send",
+          code: "TEST4",
+          senderId: `sybil-${i}`,
+          payload: { type: "PING", playerId: `p_syb_${i}`, ts: i },
+        },
+        "203.0.113.80",
+      );
+      expect([403, 429]).toContain(res.status);
       sybilRejected += 1;
     }
     expect(sybilRejected).toBe(80);

@@ -6,9 +6,13 @@ import { createSoundController } from "@/audio";
 import { NAMES_DB, NAMES_DB_COUNT } from "@/data/namesDb";
 import { getLoadedNamesDb } from "@/data/namesMeta";
 import {
+  ALL_ACTIVE_CONSTRAINT_IDS,
+  CLASSIC_ACTIVE_CONSTRAINT_IDS,
   createNameDatabase,
   createRoomState,
   loadDefaultNameDatabase,
+  ROUND_CONSTRAINTS,
+  SPICY_ACTIVE_CONSTRAINT_IDS,
   scoreRound,
   ULTRA_RARE_THRESHOLD,
 } from "@/engine";
@@ -74,6 +78,7 @@ import {
   setFieldError,
   transferFocusIfContained,
 } from "./index";
+import { normalizeCustomConstraintPool, resolveLobbyMode } from "./screens/lobby";
 
 // Mock qrcode & canvas-confetti for fast hermetic jsdom tests
 vi.mock("qrcode", () => ({
@@ -867,7 +872,7 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
     expect(scrollWrapper.dataset.scrollFade).toBe("false");
 
     // Simulate vertical overflow via configurable layout getters
-    let mockScrollHeight = 600;
+    const mockScrollHeight = 600;
     let mockClientHeight = 320;
     let mockScrollTop = 0;
     Object.defineProperties(scrollBody, {
@@ -3879,8 +3884,9 @@ describe("Lobby Mode Selector (Classic, Spicy & Open)", () => {
       "classic",
       "spicy",
       "none",
+      "custom",
     ]);
-    expect(root.querySelector('[data-constraint-mode="custom"]')).toBeNull();
+    expect(root.querySelector<HTMLElement>("#custom-rule-pool-drawer")?.hidden).toBe(true);
 
     for (const btn of modeButtons) {
       expect(btn.className).toContain("min-h-[44px]");
@@ -4037,6 +4043,239 @@ describe("Lobby Mode Selector (Classic, Spicy & Open)", () => {
     expect(noneStartRoom.settings.constraintMode).toBe("none");
     expect(noneStartRoom.constraint).toBe("none");
     disposeNone();
+  });
+
+  it("preserves custom mode in resolveLobbyMode and normalizes customConstraintPool", () => {
+    expect(resolveLobbyMode("classic")).toBe("classic");
+    expect(resolveLobbyMode("spicy")).toBe("spicy");
+    expect(resolveLobbyMode("none")).toBe("none");
+    expect(resolveLobbyMode("custom")).toBe("custom");
+
+    expect(
+      normalizeCustomConstraintPool([
+        "none",
+        "starts_alef",
+        "starts_alef",
+        "unknown_rule",
+        "no_yod_vav",
+      ]),
+    ).toEqual(["starts_alef", "no_yod_vav"]);
+    expect(normalizeCustomConstraintPool(undefined)).toEqual([]);
+  });
+
+  it("opens grouped 17-rule checklist drawer in custom mode, supports presets, toggles, and empty-pool guardrails", () => {
+    const room = createRoomState("CUSTL", { hostPlays: true });
+    room.players["p_host"] = makePlayer({ id: "p_host", nickname: "מארח", isHost: true });
+    room.players["p_bot"] = makePlayer({ id: "p_bot", nickname: "יעל (בוט)", isBot: true });
+
+    const onUpdateSettings = vi.fn((patch: Partial<RoomState["settings"]>) => {
+      room.settings = { ...room.settings, ...patch };
+      lobby.patch(room, "ready");
+    });
+
+    const lobby = createLobbyScreen(
+      room,
+      "host",
+      "p_host",
+      "ready",
+      "https://namesis.app/",
+      "מארח",
+      {
+        onUpdateSettings,
+        onToggleHostPlays: vi.fn(),
+        onHostNicknameChange: vi.fn(),
+        onAddBot: vi.fn(),
+        onKickPlayer: vi.fn(),
+        onStartGame: vi.fn(),
+        onNotify: vi.fn(),
+      },
+    );
+    root.replaceChildren(lobby.element);
+
+    const drawer = root.querySelector<HTMLElement>("#custom-rule-pool-drawer")!;
+    const previewBox = root.querySelector<HTMLElement>("#mode-preview-box")!;
+    const customBtn = root.querySelector<HTMLButtonElement>("#btn-mode-custom")!;
+    const classicBtn = root.querySelector<HTMLButtonElement>("#btn-mode-classic")!;
+    const countBadge = root.querySelector<HTMLElement>("#custom-pool-count-badge")!;
+    const guardrail = root.querySelector<HTMLElement>("#custom-pool-guardrail")!;
+    const startBtn = root.querySelector<HTMLButtonElement>("#btn-start-game")!;
+
+    expect(drawer.hidden).toBe(true);
+    expect(previewBox.hidden).toBe(false);
+
+    // Click Custom mode -> drawer expands with all 17 active rules (10 classic + 7 spicy)
+    customBtn.click();
+    expect(customBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(drawer.hidden).toBe(false);
+    expect(previewBox.hidden).toBe(true);
+    expect(countBadge.textContent).toBe("17 מתוך 17 נבחרו");
+
+    const classicCheckboxes = drawer.querySelectorAll<HTMLInputElement>(
+      'input[type="checkbox"][data-custom-rule-tier="classic"]',
+    );
+    const spicyCheckboxes = drawer.querySelectorAll<HTMLInputElement>(
+      'input[type="checkbox"][data-custom-rule-tier="spicy"]',
+    );
+    expect(classicCheckboxes).toHaveLength(10);
+    expect(spicyCheckboxes).toHaveLength(7);
+
+    // Every active rule's Hebrew label and description is rendered
+    for (const rule of ROUND_CONSTRAINTS.filter((c) => c.id !== "none")) {
+      expect(drawer.textContent).toContain(rule.label);
+      expect(drawer.textContent).toContain(rule.description);
+    }
+
+    // Quick-preset chips: Classic (10), Spicy (7), All (17)
+    root.querySelector<HTMLButtonElement>("#btn-custom-preset-classic")!.click();
+    expect(room.settings.customConstraintPool).toEqual([...CLASSIC_ACTIVE_CONSTRAINT_IDS]);
+    expect(room.settings.customConstraintId).toBe(CLASSIC_ACTIVE_CONSTRAINT_IDS[0]);
+    expect(countBadge.textContent).toBe("10 מתוך 17 נבחרו");
+
+    root.querySelector<HTMLButtonElement>("#btn-custom-preset-spicy")!.click();
+    expect(room.settings.customConstraintPool).toEqual([...SPICY_ACTIVE_CONSTRAINT_IDS]);
+    expect(room.settings.customConstraintId).toBe(SPICY_ACTIVE_CONSTRAINT_IDS[0]);
+    expect(countBadge.textContent).toBe("7 מתוך 17 נבחרו");
+
+    root.querySelector<HTMLButtonElement>("#btn-custom-preset-all")!.click();
+    expect(room.settings.customConstraintPool).toEqual([...ALL_ACTIVE_CONSTRAINT_IDS]);
+    expect(countBadge.textContent).toBe("17 מתוך 17 נבחרו");
+
+    // Individual toggle preserves focus and updates pool
+    const startsAlefCheckbox = root.querySelector<HTMLInputElement>("#custom-rule-starts_alef")!;
+    startsAlefCheckbox.focus();
+    startsAlefCheckbox.checked = false;
+    startsAlefCheckbox.dispatchEvent(new Event("change", { bubbles: true }));
+    expect(room.settings.customConstraintPool).toHaveLength(16);
+    expect(room.settings.customConstraintPool).not.toContain("starts_alef");
+    expect(document.activeElement).toBe(startsAlefCheckbox);
+
+    // Guardrail: unchecking the last remaining rule is blocked and shows inline notice
+    room.settings = {
+      ...room.settings,
+      constraintMode: "custom",
+      customConstraintPool: ["unisex"],
+      customConstraintId: "unisex",
+    };
+    lobby.patch(room, "ready");
+    expect(countBadge.textContent).toBe("1 מתוך 17 נבחרו");
+    expect(guardrail.hidden).toBe(true);
+
+    const unisexCheckbox = root.querySelector<HTMLInputElement>("#custom-rule-unisex")!;
+    onUpdateSettings.mockClear();
+    unisexCheckbox.checked = false;
+    unisexCheckbox.dispatchEvent(new Event("change", { bubbles: true }));
+    expect(unisexCheckbox.checked).toBe(true);
+    expect(onUpdateSettings).not.toHaveBeenCalled();
+    expect(guardrail.hidden).toBe(false);
+    expect(room.settings.customConstraintPool).toEqual(["unisex"]);
+
+    // Externally empty custom pool disables Start button and shows guardrail
+    room.settings = {
+      ...room.settings,
+      constraintMode: "custom",
+      customConstraintPool: [],
+      customConstraintId: "none",
+    };
+    lobby.patch(room, "ready");
+    expect(startBtn.disabled).toBe(true);
+    expect(guardrail.hidden).toBe(false);
+
+    // Switching back to Classic collapses the drawer
+    classicBtn.click();
+    expect(drawer.hidden).toBe(true);
+    expect(previewBox.hidden).toBe(false);
+
+    lobby.dispose();
+  });
+
+  it("renders custom mode badge with rule count and active rules summary in guest lobby", () => {
+    const room = createRoomState("CUSTG", {
+      constraintMode: "custom",
+      customConstraintId: "starts_alef",
+      customConstraintPool: [
+        "starts_alef",
+        "starts_yod",
+        "short_3",
+        "unisex",
+        "no_repeated_letters",
+        "no_yod_vav",
+      ],
+    });
+    room.players["p_guest"] = makePlayer({ id: "p_guest", nickname: "נועה" });
+
+    const lobby = createLobbyScreen(
+      room,
+      "player",
+      "p_guest",
+      "ready",
+      "https://namesis.app/",
+      "מארח",
+      {
+        onUpdateSettings: vi.fn(),
+        onToggleHostPlays: vi.fn(),
+        onHostNicknameChange: vi.fn(),
+        onAddBot: vi.fn(),
+        onKickPlayer: vi.fn(),
+        onStartGame: vi.fn(),
+        onNotify: vi.fn(),
+      },
+    );
+    root.replaceChildren(lobby.element);
+
+    const getBadge = () => root.querySelector<HTMLElement>('[data-guest-mode-badge="true"]');
+    expect(getBadge()?.dataset["constraintMode"]).toBe("custom");
+    expect(getBadge()?.dataset["customRuleCount"]).toBe("6");
+    expect(getBadge()?.textContent).toBe("מותאם אישית (6 חוקים)");
+    expect(root.querySelector("#guest-custom-rules-summary")?.textContent).toContain(
+      "מתחיל באות א׳",
+    );
+
+    // Live patch with single rule uses singular Hebrew count
+    room.settings = {
+      ...room.settings,
+      constraintMode: "custom",
+      customConstraintPool: ["unisex"],
+      customConstraintId: "unisex",
+    };
+    lobby.patch(room, "ready");
+    expect(getBadge()?.textContent).toBe("מותאם אישית (חוק אחד)");
+
+    lobby.dispose();
+  });
+
+  it("preserves custom mode and customConstraintPool across solo-to-multiplayer transition and starts round 1 from pool", async () => {
+    vi.useFakeTimers();
+    const { createHostTransport } = await import("@/network");
+    const hostTransportMock = vi.mocked(createHostTransport);
+    hostTransportMock.mockClear();
+
+    const disposeApp = mountNamesisApp(root);
+    root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")!.click();
+
+    // Select custom mode and choose Spicy preset (7 rules) in solo lobby
+    root.querySelector<HTMLButtonElement>("#btn-mode-custom")!.click();
+    root.querySelector<HTMLButtonElement>("#btn-custom-preset-spicy")!.click();
+    expect(root.querySelector("#custom-pool-count-badge")?.textContent).toBe("7 מתוך 17 נבחרו");
+
+    // Switch from solo lobby to multiplayer party lobby
+    root.querySelector<HTMLButtonElement>("#btn-switch-to-party")!.click();
+    expect(root.querySelector("#btn-mode-custom")?.getAttribute("aria-pressed")).toBe("true");
+    expect(root.querySelector<HTMLElement>("#custom-rule-pool-drawer")?.hidden).toBe(false);
+    expect(root.querySelector("#custom-pool-count-badge")?.textContent).toBe("7 מתוך 17 נבחרו");
+
+    // Add bots and start match -> round 1 constraint comes strictly from the 7 Spicy rules
+    root.querySelector<HTMLButtonElement>("#btn-add-3-bots")!.click();
+    root.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
+
+    const transport = hostTransportMock.mock.results.at(-1)?.value as {
+      broadcast: ReturnType<typeof vi.fn>;
+    };
+    const startedRoom = transport.broadcast.mock.calls.at(-1)?.[0] as RoomState;
+    expect(startedRoom.settings.constraintMode).toBe("custom");
+    expect(startedRoom.settings.customConstraintPool).toEqual([...SPICY_ACTIVE_CONSTRAINT_IDS]);
+    expect(SPICY_ACTIVE_CONSTRAINT_IDS).toContain(startedRoom.constraint);
+
+    disposeApp();
   });
 });
 
@@ -5865,6 +6104,7 @@ describe("WCAG 2.2 AA & Hebrew ARIA Remediation", () => {
     });
 
     const dispose = mountNamesisApp(root);
+    const toastRegion = root.querySelector<HTMLElement>("#toast-region")!;
     const toastBanner = root.querySelector<HTMLElement>("#toast-banner")!;
 
     // Initial hidden state uses positive translate-y-2 so it slides up from below
@@ -5904,7 +6144,7 @@ describe("WCAG 2.2 AA & Hebrew ARIA Remediation", () => {
 
     // Triggering toast on host lobby clears #lobby-start-bar by at least 12px (ceil(88.4) + 12 = 101px)
     muteBtn.click();
-    expect(toastBanner.parentElement).toBe(root);
+    expect(toastBanner.parentElement).toBe(toastRegion);
     expect(toastBanner.style.getPropertyValue("--namesis-toast-bottom-offset")).toBe("101px");
 
     // Opening invite modal and triggering toast mounts inside <dialog> and resets sticky-bar offset
@@ -5921,7 +6161,7 @@ describe("WCAG 2.2 AA & Hebrew ARIA Remediation", () => {
     // Closing modal while on host lobby restores clearance above #lobby-start-bar
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     expect(root.querySelector("#modal-room-invite")).toBeNull();
-    expect(toastBanner.parentElement).toBe(root);
+    expect(toastBanner.parentElement).toBe(toastRegion);
     expect(toastBanner.style.getPropertyValue("--namesis-toast-bottom-offset")).toBe("101px");
 
     // Exiting back to Home removes #lobby-start-bar and clears offset on next toast
@@ -14953,6 +15193,480 @@ describe("Read-Only Spectator Mode", () => {
       expect(headerPill.textContent).toContain("צופים: 1");
     } finally {
       dispose();
+    }
+  });
+});
+
+describe("Status overlay landmarks and heading hierarchy (WCAG 2.2 SC 1.3.1)", () => {
+  let root: HTMLDivElement;
+
+  beforeEach(() => {
+    window.history.replaceState({}, "", "/");
+    localStorage.clear();
+    sessionStorage.clear();
+    root = document.createElement("div");
+    document.body.innerHTML = "";
+    document.body.appendChild(root);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+    localStorage.clear();
+    sessionStorage.clear();
+    window.history.replaceState({}, "", "/");
+    document.body.innerHTML = "";
+  });
+
+  it("wraps #host-disconnect-banner in a labeled region landmark with <p> title and no <h2> before screen <h1>", () => {
+    type HostCallbacksArg = Parameters<typeof createHostTransport>[0];
+    let capturedHostCbs: HostCallbacksArg | null = null;
+    let activeCode = "";
+    vi.mocked(createHostTransport).mockImplementationOnce((callbacks) => {
+      capturedHostCbs = callbacks;
+      return {
+        get status() {
+          return "ready" as const;
+        },
+        get roomCode() {
+          return activeCode;
+        },
+        get relayHostToken() {
+          return "tok_landmark_test";
+        },
+        get relayPlayerSenders() {
+          return {};
+        },
+        get playerReconnectTokens() {
+          return {};
+        },
+        start(code: string) {
+          activeCode = code;
+          callbacks.onPeerStatusChange("ready", code);
+        },
+        reconnect: vi.fn(),
+        broadcast: vi.fn(),
+        kickPeer: vi.fn(),
+        dispose: vi.fn(),
+      };
+    });
+
+    const dispose = mountNamesisApp(root);
+    try {
+      root.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
+      expect(capturedHostCbs).not.toBeNull();
+
+      const bannerWrap = root.querySelector<HTMLElement>("#host-status-banner-wrap")!;
+      const bannerEl = root.querySelector<HTMLElement>("#host-disconnect-banner")!;
+      const titleEl = root.querySelector<HTMLElement>("#host-disconnect-banner-title")!;
+
+      expect(bannerWrap.getAttribute("role")).toBe("region");
+      expect(bannerWrap.getAttribute("aria-label")).toBe("סטטוס חיבור המארח");
+      expect(bannerWrap.hidden).toBe(true);
+
+      expect(bannerEl.tagName).toBe("DIV");
+      expect(bannerEl.getAttribute("role")).toBeNull();
+      expect(bannerEl.getAttribute("aria-live")).toBeNull();
+      expect(bannerEl.getAttribute("aria-atomic")).toBeNull();
+      expect(titleEl.tagName).toBe("P");
+
+      // Show banner on host disconnect and verify heading order has no <h2> before screen <h1>
+      capturedHostCbs!.onPeerStatusChange("offline", activeCode);
+      expect(bannerWrap.hidden).toBe(false);
+      expect(bannerWrap.contains(titleEl)).toBe(true);
+
+      const headings = Array.from(root.querySelectorAll("h1, h2, h3, h4, h5, h6"));
+      expect(headings.length).toBeGreaterThan(0);
+      expect(headings[0]?.tagName).toBe("H1");
+      expect(bannerWrap.querySelector("h1, h2, h3, h4, h5, h6")).toBeNull();
+    } finally {
+      dispose();
+    }
+  });
+
+  it("mounts #toast-banner inside labeled #toast-region, unhides before showPopover, re-hides when idle, and stays non-inert in modals", async () => {
+    vi.useFakeTimers();
+
+    const writeTextMock = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: writeTextMock },
+    });
+
+    const dispose = mountNamesisApp(root);
+    try {
+      const toastRegion = root.querySelector<HTMLElement>("#toast-region")!;
+      const toastBanner = root.querySelector<HTMLElement>("#toast-banner")!;
+      const modalRoot = root.querySelector<HTMLElement>("#modal-root")!;
+
+      expect(toastRegion).not.toBeNull();
+      expect(toastRegion.getAttribute("role")).toBe("region");
+      expect(toastRegion.getAttribute("aria-label")).toBe("התראות מערכת");
+      expect(toastRegion.hidden).toBe(true);
+      expect(toastRegion.nextElementSibling).toBe(modalRoot);
+      expect(toastBanner.parentElement).toBe(toastRegion);
+      expect(toastBanner.getAttribute("role")).toBeNull();
+      expect(toastBanner.getAttribute("aria-live")).toBeNull();
+      expect(toastBanner.getAttribute("aria-atomic")).toBeNull();
+
+      let hiddenDuringShowPopover: boolean | null = null;
+      const showPopoverSpy = vi.fn(() => {
+        hiddenDuringShowPopover = Boolean(toastRegion.hidden);
+      });
+      const hidePopoverSpy = vi.fn();
+      Object.defineProperty(toastBanner, "showPopover", {
+        configurable: true,
+        value: showPopoverSpy,
+      });
+      Object.defineProperty(toastBanner, "hidePopover", {
+        configurable: true,
+        value: hidePopoverSpy,
+      });
+
+      const muteBtn = root.querySelector<HTMLButtonElement>("#btn-mute")!;
+      muteBtn.click();
+      expect(showPopoverSpy).toHaveBeenCalledTimes(1);
+      expect(hiddenDuringShowPopover).toBe(false);
+      expect(toastRegion.hidden).toBe(false);
+
+      // Re-triggering during 200ms fade-out cancels hide timer and keeps #toast-region visible
+      vi.advanceTimersByTime(3200);
+      expect(toastBanner.classList.contains("opacity-0")).toBe(true);
+      expect(toastRegion.hidden).toBe(false);
+      vi.advanceTimersByTime(100);
+      muteBtn.click();
+      vi.advanceTimersByTime(150);
+      expect(toastRegion.hidden).toBe(false);
+
+      // Letting the second toast complete fade-out re-hides #toast-region
+      vi.advanceTimersByTime(3050);
+      expect(toastBanner.classList.contains("opacity-0")).toBe(true);
+      vi.advanceTimersByTime(200);
+      expect(toastRegion.hidden).toBe(true);
+
+      // Modals keep #toast-region and #toast-banner non-inert, mount toast in dialog, and restore to #toast-region on close
+      root.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
+      root.querySelector<HTMLButtonElement>("#btn-room-invite")!.click();
+      const dialog = root.querySelector<HTMLDialogElement>("#modal-room-invite")!;
+      expect(toastRegion.hasAttribute("inert")).toBe(false);
+      expect(toastBanner.hasAttribute("inert")).toBe(false);
+
+      dialog.querySelector<HTMLButtonElement>("#btn-modal-copy-code")!.click();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(toastBanner.parentElement).toBe(dialog);
+      expect(toastRegion.hidden).toBe(true);
+
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      expect(toastBanner.parentElement).toBe(toastRegion);
+      expect(toastRegion.hidden).toBe(false);
+
+      vi.advanceTimersByTime(3400);
+      expect(toastRegion.hidden).toBe(true);
+    } finally {
+      dispose();
+    }
+
+    // Fallback path without Popover API toggles #toast-region.hidden cleanly
+    const disposeFallback = mountNamesisApp(root);
+    try {
+      const fallbackRegion = root.querySelector<HTMLElement>("#toast-region")!;
+      const fallbackToast = root.querySelector<HTMLElement>("#toast-banner")!;
+      expect(typeof fallbackToast.showPopover).not.toBe("function");
+      expect(fallbackRegion.hidden).toBe(true);
+
+      root.querySelector<HTMLButtonElement>("#btn-mute")!.click();
+      expect(fallbackRegion.hidden).toBe(false);
+      expect(fallbackToast.classList.contains("opacity-100")).toBe(true);
+
+      vi.advanceTimersByTime(3200);
+      expect(fallbackToast.classList.contains("opacity-0")).toBe(true);
+      vi.advanceTimersByTime(200);
+      expect(fallbackRegion.hidden).toBe(true);
+    } finally {
+      disposeFallback();
+    }
+  });
+});
+
+describe("Guest Inline Nickname Editing in Lobby", () => {
+  let root: HTMLDivElement;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    localStorage.clear();
+    sessionStorage.clear();
+    window.history.replaceState({}, "", "/");
+    document.body.innerHTML = "";
+    root = document.createElement("div");
+    document.body.appendChild(root);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    localStorage.clear();
+    sessionStorage.clear();
+    window.history.replaceState({}, "", "/");
+    document.body.innerHTML = "";
+  });
+
+  it("toggles inline #inp-guest-nick edit UI, handles Enter/Escape/validation, and preserves focus & draft across SYNC_ROOM patches", () => {
+    const room = createRoomState("EDIT1", { hostPlays: true });
+    room.players = {
+      host_EDIT1: makePlayer({ id: "host_EDIT1", nickname: "מארח", isHost: true }),
+      p_guest: makePlayer({ id: "p_guest", nickname: "נועה 2" }),
+    };
+
+    const onUpdateNickname = vi.fn();
+    const lobby = createLobbyScreen(room, "player", "p_guest", "ready", "https://example.com", "", {
+      onUpdateSettings: vi.fn(),
+      onToggleHostPlays: vi.fn(),
+      onHostNicknameChange: vi.fn(),
+      onUpdateAvatar: vi.fn(),
+      onUpdateNickname,
+      onAddBot: vi.fn(),
+      onKickPlayer: vi.fn(),
+      onStartGame: vi.fn(),
+      onNotify: vi.fn(),
+    });
+    root.appendChild(lobby.element);
+
+    // Non-host guest sees #btn-edit-guest-nickname beside #btn-toggle-avatar-picker
+    const editBtn = root.querySelector<HTMLButtonElement>("#btn-edit-guest-nickname");
+    const avatarBtn = root.querySelector<HTMLButtonElement>("#btn-toggle-avatar-picker");
+    expect(editBtn).not.toBeNull();
+    expect(avatarBtn).not.toBeNull();
+    expect(editBtn?.textContent).toContain("שנה כינוי");
+    expect(root.querySelector("#inp-guest-nick")).toBeNull();
+
+    // Open inline edit mode
+    editBtn!.click();
+    const input = root.querySelector<HTMLInputElement>("#inp-guest-nick");
+    const saveBtn = root.querySelector<HTMLButtonElement>("#btn-save-guest-nickname");
+    const cancelBtn = root.querySelector<HTMLButtonElement>("#btn-cancel-guest-nickname");
+    expect(input).not.toBeNull();
+    expect(input?.getAttribute("lang")).toBe("he");
+    expect(input?.getAttribute("maxlength")).toBe("18");
+    expect(input?.value).toBe("נועה 2");
+    expect(document.activeElement).toBe(input);
+    expect(saveBtn?.textContent).toBe("שמור");
+    expect(cancelBtn?.textContent).toBe("ביטול");
+    expect(saveBtn?.className).toContain("min-h-[44px]");
+    expect(cancelBtn?.className).toContain("min-h-[44px]");
+
+    // Type a draft, set cursor position, then simulate another player joining (SYNC_ROOM patch)
+    input!.value = "נועה החדשה";
+    input!.dispatchEvent(new Event("input", { bubbles: true }));
+    input!.setSelectionRange(4, 4);
+
+    const updatedRoom: RoomState = {
+      ...room,
+      version: room.version + 1,
+      updatedAt: room.updatedAt + 100,
+      players: {
+        ...room.players,
+        p_other: makePlayer({ id: "p_other", nickname: "איתי" }),
+      },
+    };
+    lobby.patch(updatedRoom, "ready");
+
+    const preservedInput = root.querySelector<HTMLInputElement>("#inp-guest-nick");
+    expect(preservedInput).not.toBeNull();
+    expect(preservedInput?.value).toBe("נועה החדשה");
+    expect(document.activeElement).toBe(preservedInput);
+    expect(preservedInput?.selectionStart).toBe(4);
+    expect(preservedInput?.selectionEnd).toBe(4);
+
+    // Reject < 2 trimmed characters
+    preservedInput!.value = " א ";
+    preservedInput!.dispatchEvent(new Event("input", { bubbles: true }));
+    root.querySelector<HTMLButtonElement>("#btn-save-guest-nickname")!.click();
+    expect(onUpdateNickname).not.toHaveBeenCalled();
+    const errorEl = root.querySelector<HTMLElement>("#guest-nick-error");
+    expect(errorEl?.hidden).toBe(false);
+    expect(document.activeElement?.id).toBe("inp-guest-nick");
+
+    // Escape cancels without calling onUpdateNickname
+    root
+      .querySelector<HTMLInputElement>("#inp-guest-nick")!
+      .dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(onUpdateNickname).not.toHaveBeenCalled();
+    expect(root.querySelector("#inp-guest-nick")).toBeNull();
+    expect(root.querySelector("#btn-edit-guest-nickname")).not.toBeNull();
+
+    // Reopen and press Enter to save trimmed nickname
+    root.querySelector<HTMLButtonElement>("#btn-edit-guest-nickname")!.click();
+    const input2 = root.querySelector<HTMLInputElement>("#inp-guest-nick")!;
+    input2.value = "  דנה  ";
+    input2.dispatchEvent(new Event("input", { bubbles: true }));
+    input2.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+
+    expect(onUpdateNickname).toHaveBeenCalledTimes(1);
+    expect(onUpdateNickname).toHaveBeenCalledWith("דנה");
+    expect(root.querySelector("#inp-guest-nick")).toBeNull();
+
+    lobby.dispose();
+  });
+
+  it("does not render #btn-edit-guest-nickname for host or spectator rows", () => {
+    const room = createRoomState("HOST1", { hostPlays: true });
+    room.players = {
+      host_HOST1: makePlayer({ id: "host_HOST1", nickname: "מארח", isHost: true }),
+    };
+
+    const hostLobby = createLobbyScreen(
+      room,
+      "host",
+      "host_HOST1",
+      "ready",
+      "https://example.com",
+      "מארח",
+      {
+        onUpdateSettings: vi.fn(),
+        onToggleHostPlays: vi.fn(),
+        onHostNicknameChange: vi.fn(),
+        onUpdateAvatar: vi.fn(),
+        onUpdateNickname: vi.fn(),
+        onAddBot: vi.fn(),
+        onKickPlayer: vi.fn(),
+        onStartGame: vi.fn(),
+        onNotify: vi.fn(),
+      },
+    );
+    root.appendChild(hostLobby.element);
+    expect(root.querySelector("#btn-edit-guest-nickname")).toBeNull();
+    expect(root.querySelector("#inp-host-nick")).not.toBeNull();
+    hostLobby.dispose();
+  });
+
+  it("disambiguates colliding guest nicknames on host and syncs disambiguated nickname into guest player session", async () => {
+    type HostCbs = Parameters<typeof createHostTransport>[0];
+    let capturedHostCallbacks: HostCbs | null = null;
+    const hostBroadcast = vi.fn();
+
+    vi.mocked(createHostTransport).mockImplementationOnce((callbacks) => {
+      capturedHostCallbacks = callbacks;
+      return {
+        roomCode: "NCK88",
+        status: "ready" as const,
+        relayHostToken: "mock_relay_token",
+        relayPlayerSenders: {},
+        playerReconnectTokens: {},
+        start: vi.fn(() => {
+          callbacks.onPeerStatusChange("ready", "NCK88");
+        }),
+        broadcast: hostBroadcast,
+        kickPeer: vi.fn(),
+        reconnect: vi.fn(),
+        dispose: vi.fn(),
+      };
+    });
+
+    const hostRoot = document.createElement("div");
+    root.appendChild(hostRoot);
+    const disposeHost = mountNamesisApp(hostRoot);
+    try {
+      hostRoot.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
+      expect(capturedHostCallbacks).not.toBeNull();
+
+      capturedHostCallbacks!.onClientJoin("p_1", "נועה", false);
+      capturedHostCallbacks!.onClientJoin("p_2", "דנה", false);
+
+      // Guest p_2 tries to rename to "נועה" (taken by p_1) -> host disambiguates to "נועה 2"
+      hostBroadcast.mockClear();
+      capturedHostCallbacks!.onClientUpdateNickname?.("p_2", "  נועה  ");
+
+      expect(hostBroadcast).toHaveBeenCalledTimes(1);
+      const broadcastedRoom = hostBroadcast.mock.calls[0]![0] as RoomState;
+      expect(broadcastedRoom.players["p_2"]?.nickname).toBe("נועה 2");
+      expect(hostRoot.querySelector("#player-list")?.textContent).toContain("נועה 2");
+    } finally {
+      disposeHost();
+    }
+
+    // Now verify guest-side inline edit + session persistence + SYNC_ROOM disambiguation sync
+    type ClientCbs = Parameters<typeof createClientTransport>[0];
+    let capturedClientCallbacks: ClientCbs | null = null;
+    const mockUpdateNickname = vi.fn(() => true);
+
+    vi.mocked(createClientTransport).mockImplementationOnce((callbacks) => {
+      capturedClientCallbacks = callbacks;
+      return {
+        status: "ready" as const,
+        isLocalTab: false,
+        reconnectState: { state: "idle", attempt: 0, maxAttempts: 3, reason: null },
+        connect: vi.fn((code, playerId, nickname) => {
+          const initialRoom = createRoomState(code, { hostPlays: true });
+          initialRoom.players = {
+            [`host_${code}`]: makePlayer({ id: `host_${code}`, nickname: "מארח", isHost: true }),
+            p_other: makePlayer({ id: "p_other", nickname: "נועה" }),
+            [playerId]: makePlayer({ id: playerId, nickname }),
+          };
+          callbacks.onStatusChange("ready");
+          callbacks.onJoinAck({
+            type: "JOIN_ACK",
+            playerId,
+            accepted: true,
+            role: "player",
+            assignedNickname: nickname,
+            reconnectToken: "a".repeat(64),
+            room: initialRoom,
+          });
+        }),
+        reconnect: vi.fn(() => true),
+        updateAvatar: vi.fn(() => true),
+        updateNickname: mockUpdateNickname,
+        submitGuess: vi.fn(async () => true),
+        leave: vi.fn(),
+        dispose: vi.fn(),
+      };
+    });
+
+    const guestRoot = document.createElement("div");
+    root.appendChild(guestRoot);
+    const disposeGuest = mountNamesisApp(guestRoot);
+    try {
+      const roomInput = guestRoot.querySelector<HTMLInputElement>("#inp-room")!;
+      const nickInput = guestRoot.querySelector<HTMLInputElement>("#inp-nick")!;
+      roomInput.value = "NCK88";
+      roomInput.dispatchEvent(new Event("input", { bubbles: true }));
+      nickInput.value = "דנה";
+      nickInput.dispatchEvent(new Event("input", { bubbles: true }));
+      guestRoot.querySelector<HTMLButtonElement>("#btn-join-room")!.click();
+
+      expect(capturedClientCallbacks).not.toBeNull();
+      const editBtn = guestRoot.querySelector<HTMLButtonElement>("#btn-edit-guest-nickname");
+      expect(editBtn).not.toBeNull();
+      editBtn!.click();
+
+      const inlineInput = guestRoot.querySelector<HTMLInputElement>("#inp-guest-nick")!;
+      inlineInput.value = "נועה";
+      inlineInput.dispatchEvent(new Event("input", { bubbles: true }));
+      guestRoot.querySelector<HTMLButtonElement>("#btn-save-guest-nickname")!.click();
+
+      expect(mockUpdateNickname).toHaveBeenCalledTimes(1);
+      expect(mockUpdateNickname).toHaveBeenCalledWith("נועה");
+
+      const sessionAfterLocalSave = loadPlayerSession();
+      expect(sessionAfterLocalSave?.nickname).toBe("נועה");
+      const guestId = sessionAfterLocalSave!.playerId;
+
+      // Host broadcasts SYNC_ROOM with disambiguated nickname "נועה 2"
+      const syncedRoom = createRoomState("NCK88", { hostPlays: true });
+      syncedRoom.version = 10;
+      syncedRoom.updatedAt = Date.now() + 500;
+      syncedRoom.players = {
+        host_NCK88: makePlayer({ id: "host_NCK88", nickname: "מארח", isHost: true }),
+        p_other: makePlayer({ id: "p_other", nickname: "נועה" }),
+        [guestId]: makePlayer({ id: guestId, nickname: "נועה 2" }),
+      };
+      capturedClientCallbacks!.onRoomSync(syncedRoom, Date.now());
+
+      expect(guestRoot.querySelector("#player-list")?.textContent).toContain("נועה 2");
+      expect(loadPlayerSession()?.nickname).toBe("נועה 2");
+    } finally {
+      disposeGuest();
     }
   });
 });
