@@ -141,8 +141,8 @@ export function setFieldError(
 }
 
 function isElementFocusable(node: HTMLElement | null | undefined): node is HTMLElement {
-  if (!node || !node.isConnected) return false;
-  if ("disabled" in node && Boolean((node as HTMLButtonElement).disabled)) return false;
+  if (!node?.isConnected) return false;
+  if ("disabled" in node && (node as HTMLButtonElement).disabled) return false;
   if (node.tabIndex < 0 && !node.hasAttribute("tabindex")) return false;
 
   let current: HTMLElement | null = node;

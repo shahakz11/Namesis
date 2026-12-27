@@ -16,8 +16,7 @@ import type { CountryCode } from "./engine/normalize";
 export { DEFAULT_COUNTRY_CODE } from "./engine/normalize";
 export type { CountryCode };
 
-export type RoundPhase =
-  "lobby" | "countdown" | "input" | "finalizing" | "reveal" | "results" | "podium";
+export type RoundPhase = "lobby" | "countdown" | "input" | "finalizing" | "results" | "podium";
 
 export type AppScreen = "home" | "room";
 
@@ -190,8 +189,8 @@ function hashPlayerId(playerId: string): number {
  */
 export function getFallbackAvatar(playerId: string): PlayerAvatar {
   const hash = hashPlayerId(playerId || "player");
-  const emoji = AVATAR_EMOJIS[hash % AVATAR_EMOJIS.length]!;
-  const color = AVATAR_COLORS[(hash >>> 4) % AVATAR_COLORS.length]!;
+  const emoji = AVATAR_EMOJIS[hash % AVATAR_EMOJIS.length] ?? AVATAR_EMOJIS[0];
+  const color = AVATAR_COLORS[(hash >>> 4) % AVATAR_COLORS.length] ?? AVATAR_COLORS[0];
   return { emoji, color };
 }
 
@@ -224,8 +223,8 @@ export function getRandomAvatar(
   const pickIndex = (len: number): number =>
     Math.min(len - 1, Math.max(0, Math.floor(rng() * len)));
   for (let attempt = 0; attempt < 6; attempt += 1) {
-    const emoji = AVATAR_EMOJIS[pickIndex(AVATAR_EMOJIS.length)]!;
-    const color = AVATAR_COLORS[pickIndex(AVATAR_COLORS.length)]!;
+    const emoji = AVATAR_EMOJIS[pickIndex(AVATAR_EMOJIS.length)] ?? AVATAR_EMOJIS[0];
+    const color = AVATAR_COLORS[pickIndex(AVATAR_COLORS.length)] ?? AVATAR_COLORS[0];
     if (!exclude || emoji !== exclude.emoji || color !== exclude.color) {
       return { emoji, color };
     }
@@ -235,8 +234,8 @@ export function getRandomAvatar(
   const nextColorIdx =
     (AVATAR_COLORS.indexOf(exclude?.color ?? AVATAR_COLORS[0]) + 1) % AVATAR_COLORS.length;
   return {
-    emoji: AVATAR_EMOJIS[nextEmojiIdx]!,
-    color: AVATAR_COLORS[nextColorIdx]!,
+    emoji: AVATAR_EMOJIS[nextEmojiIdx] ?? AVATAR_EMOJIS[0],
+    color: AVATAR_COLORS[nextColorIdx] ?? AVATAR_COLORS[0],
   };
 }
 
@@ -546,7 +545,6 @@ const VALID_PHASES: ReadonlySet<string> = new Set<RoundPhase>([
   "countdown",
   "input",
   "finalizing",
-  "reveal",
   "results",
   "podium",
 ]);
@@ -626,12 +624,12 @@ export function generateRoomCode(): string {
     const bytes = new Uint8Array(ROOM_CODE_LENGTH);
     crypto.getRandomValues(bytes);
     for (let i = 0; i < ROOM_CODE_LENGTH; i++) {
-      chars.push(ROOM_CODE_ALPHABET[bytes[i]! % ROOM_CODE_ALPHABET.length]!);
+      chars.push(ROOM_CODE_ALPHABET.charAt((bytes[i] ?? 0) % ROOM_CODE_ALPHABET.length));
     }
     return chars.join("");
   }
   for (let i = 0; i < ROOM_CODE_LENGTH; i++) {
-    chars.push(ROOM_CODE_ALPHABET[Math.floor(Math.random() * ROOM_CODE_ALPHABET.length)]!);
+    chars.push(ROOM_CODE_ALPHABET.charAt(Math.floor(Math.random() * ROOM_CODE_ALPHABET.length)));
   }
   return chars.join("");
 }

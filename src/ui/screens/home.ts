@@ -42,7 +42,12 @@ import {
   sanitizeRoomCode,
 } from "@/types";
 import { announcePolite } from "../announcer";
-import { createAvatarBadge, describeAvatar, updateAvatarBadge } from "../components/avatarBadge";
+import {
+  createAvatarBadge,
+  describeAvatar,
+  formatAvatarTriggerLabel,
+  updateAvatarBadge,
+} from "../components/avatarBadge";
 import type { AvatarPickerView } from "../components/avatarPicker";
 import { createRecoveryActionButton, createRecoveryBanner } from "../components/recoveryBanner";
 import { createSoloCareerStrip } from "../components/soloCareerStrip";
@@ -134,7 +139,7 @@ export interface HomeScreenView {
     options?: HomeJoinStatusOptions,
   ) => void;
   clearResumeSession: () => void;
-  clearDeepLink: () => void;
+  clearDeepLink: (options?: { preserveRoomCode?: boolean }) => void;
   focusPrimaryInput: () => void;
   dispose?: () => void;
 }
@@ -205,7 +210,11 @@ export function createHomeScreen(
   let activeCanSpectate = false;
 
   const isRoomFieldVisible = (): boolean =>
-    !deepLinked && !roomFieldWrapper.hidden && !roomFieldWrapper.classList.contains("hidden");
+    !roomFieldWrapper.hidden && !roomFieldWrapper.classList.contains("hidden");
+
+  const syncRetryJoinBtnVisibility = (): void => {
+    retryJoinBtn.hidden = activeCanSpectate || sanitizeRoomCode(roomInput.value).length === 0;
+  };
 
   const resetErrorBannerUi = (): void => {
     activeErrorField = null;
@@ -215,6 +224,7 @@ export function createHomeScreen(
     if (recoveryActionsBar.parentElement === errorBanner) {
       recoveryActionsBar.remove();
     }
+    clearRoomBtn.hidden = !deepLinked;
     errorBannerView.setVisible(false);
     homeSpectatorPill.hidden = true;
     joinBtn.disabled = false;
@@ -245,6 +255,7 @@ export function createHomeScreen(
     }
     syncRoomInputDir();
     clearFieldErrorOnEdit("room");
+    syncRetryJoinBtnVisibility();
   });
 
   const roomFieldWrapper = el(
@@ -258,10 +269,12 @@ export function createHomeScreen(
     roomInput,
   );
 
-  const clearDeepLink = (): void => {
+  const clearDeepLink = (options?: { preserveRoomCode?: boolean }): void => {
     if (!deepLinked) return;
     deepLinked = false;
-    roomInput.value = "";
+    if (!options?.preserveRoomCode) {
+      roomInput.value = "";
+    }
     syncRoomInputDir();
     joinHeading.textContent = "הצטרפות לחדר קיים";
     clearRoomBtn.hidden = true;
@@ -321,9 +334,15 @@ export function createHomeScreen(
     attrs: { hidden: true },
   });
 
+  const HOME_AVATAR_TOGGLE_BASE_LABEL = "בחירת אווטאר וצבע מסגרת";
+
   const syncAvatarUI = (next: PlayerAvatar): void => {
     selectedAvatar = { ...next };
     updateAvatarBadge(avatarPreviewBadge, selectedAvatar.emoji, selectedAvatar.color, "md");
+    avatarToggleBtn.setAttribute(
+      "aria-label",
+      formatAvatarTriggerLabel(selectedAvatar, HOME_AVATAR_TOGGLE_BASE_LABEL),
+    );
     avatarPicker?.setValue(selectedAvatar);
     callbacks.onAvatarChange?.({ ...selectedAvatar });
   };
@@ -349,6 +368,7 @@ export function createHomeScreen(
     }
     avatarPicker.element.hidden = false;
     avatarPickerSlot.hidden = false;
+    avatarPicker.focusSelected();
   };
 
   const setAvatarPickerOpen = (open: boolean): void => {
@@ -391,7 +411,7 @@ export function createHomeScreen(
         "min-h-[48px] min-w-[48px] rounded-2xl bg-slate-950/75 hover:bg-slate-900 border border-slate-600/70 hover:border-indigo-400/60 inline-flex items-center justify-center shrink-0 transition",
       attrs: {
         type: "button",
-        "aria-label": "בחירת אווטאר וצבע מסגרת",
+        "aria-label": formatAvatarTriggerLabel(selectedAvatar, HOME_AVATAR_TOGGLE_BASE_LABEL),
         "aria-expanded": "false",
         "aria-controls": "home-avatar-picker",
         title: "שינוי אווטאר",
@@ -399,6 +419,12 @@ export function createHomeScreen(
       on: {
         click: () => {
           setAvatarPickerOpen(!isAvatarPickerOpen);
+        },
+        keydown: (ev) => {
+          if (ev.key === "Escape" && isAvatarPickerOpen) {
+            ev.preventDefault();
+            setAvatarPickerOpen(false);
+          }
         },
       },
     },
@@ -747,11 +773,11 @@ export function createHomeScreen(
         }
       : null;
 
-  if (activeHostResume && activeHostResume.roomCode) {
+  if (activeHostResume?.roomCode) {
     const phaseLabel =
       activeHostResume.phase === "lobby"
         ? "בלובי"
-        : activeHostResume.phase === "results" || activeHostResume.phase === "reveal"
+        : activeHostResume.phase === "results"
           ? `תוצאות סיבוב ${activeHostResume.round} מתוך ${activeHostResume.roundsCount}`
           : activeHostResume.phase === "podium"
             ? "מסך הסיום"
@@ -855,7 +881,7 @@ export function createHomeScreen(
         }
       : null;
 
-  if (activeResume && activeResume.roomCode && activeResume.nickname) {
+  if (activeResume?.roomCode && activeResume.nickname) {
     resumeBtn = el(
       "button",
       {
@@ -1177,7 +1203,8 @@ export function createHomeScreen(
 
     const showRecoveryActions = Boolean(errorMessage) && errorField === "form";
     joinSpectatorBannerBtn.hidden = !canSpectate;
-    retryJoinBtn.hidden = canSpectate;
+    syncRetryJoinBtnVisibility();
+    clearRoomBtn.hidden = !deepLinked || showRecoveryActions;
     const spectatorSecondaryClass =
       "flex-1 inline-flex items-center justify-center gap-1.5 min-h-[44px] px-3.5 py-2 rounded-full bg-white/5 border border-white/15 text-slate-200 hover:bg-white/10 transition-colors text-xs font-bold";
     changeCodeBtn.className = canSpectate ? spectatorSecondaryClass : defaultChangeCodeClass;

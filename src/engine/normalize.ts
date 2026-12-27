@@ -187,7 +187,7 @@ function foldEnglishDiacriticsAndPunctuation(input: string): string {
 export function normalizeEnglishName(input: string): string {
   const stripped = foldEnglishDiacriticsAndPunctuation(input).replace(US_SEPARATOR_REGEX, "");
   if (!stripped) return "";
-  return stripped[0]!.toUpperCase() + stripped.slice(1).toLowerCase();
+  return stripped.charAt(0).toUpperCase() + stripped.slice(1).toLowerCase();
 }
 
 /**

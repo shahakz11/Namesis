@@ -268,10 +268,13 @@ export function createNameDatabase(
       // Pre-audited bundled dataset with canonical keys and positive integer counts.
       const bundledKeys = Object.keys(effectiveBase);
       for (let i = 0; i < bundledKeys.length; i += 1) {
-        const key = bundledKeys[i]!;
+        const key = bundledKeys[i];
+        if (key === undefined) continue;
+        const count = effectiveBase[key];
+        if (count === undefined) continue;
         exactIndex.set(key, {
           canonical: key,
-          count: effectiveBase[key]!,
+          count,
           source: "local_db",
         });
       }

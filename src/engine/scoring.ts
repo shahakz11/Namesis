@@ -224,7 +224,8 @@ export async function scoreRound(
   let prevCount: number | null = null;
   let prevRank = 0;
   for (let i = 0; i < validItems.length; i++) {
-    const item = validItems[i]!;
+    const item = validItems[i];
+    if (!item) continue;
     const rank = prevCount !== null && item.count === prevCount ? prevRank : i + 1;
     rankByPlayerId.set(item.player.id, rank);
     prevCount = item.count;
@@ -419,7 +420,8 @@ export function computeMostConsistent(room: RoomState): MostConsistentRecord | n
     return a.nickname.localeCompare(b.nickname, "he");
   });
 
-  const best = candidates[0]!;
+  const best = candidates[0];
+  if (!best) return null;
   return {
     playerId: best.playerId,
     nickname: best.nickname,
