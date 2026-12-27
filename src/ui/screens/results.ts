@@ -21,7 +21,6 @@ import {
   Sparkles,
   Trophy,
   Users,
-  X,
 } from "lucide";
 import {
   getConstraintById,
@@ -33,15 +32,16 @@ import {
   type AppRole,
   type AudioCue,
   getOwnRecordValue,
-  type RarityTier,
   type ReactionEmoji,
   type RoomState,
   type RoundResult,
 } from "@/types";
 import { preloadNameInsights } from "../../data/nameInsights";
 import { createPlayerAvatarBadge } from "../components/avatarBadge";
+import { createKickPlayerButton } from "../components/kickPlayerButton";
 import { createNameInsightsCard, type NameInsightCandidate } from "../components/nameInsightsCard";
 import { createReactionTray } from "../components/reactions";
+import { getNonValidStatusBadge, RARITY_TIER_META } from "../components/roundBadges";
 import {
   el,
   formatNumber,
@@ -63,36 +63,6 @@ export interface ResultsView {
   patch: (room: RoomState) => void;
   dispose: () => void;
 }
-
-const RARITY_TIER_META: Readonly<
-  Record<RarityTier, { label: string; badgeClass: string; barClass: string }>
-> = {
-  legendary: {
-    label: "אגדי 💎",
-    badgeClass: "border-violet-400/55 bg-violet-500/20 text-violet-200",
-    barClass: "bg-gradient-to-l from-amber-300 via-pink-400 to-violet-400",
-  },
-  very_rare: {
-    label: "נדיר מאוד ✨",
-    badgeClass: "border-amber-400/50 bg-amber-500/20 text-amber-200",
-    barClass: "bg-gradient-to-l from-amber-400 to-yellow-300",
-  },
-  rare: {
-    label: "נדיר 🌟",
-    badgeClass: "border-emerald-400/45 bg-emerald-500/15 text-emerald-200",
-    barClass: "bg-gradient-to-l from-emerald-400 to-teal-300",
-  },
-  familiar: {
-    label: "מוכר 👍",
-    badgeClass: "border-sky-400/45 bg-sky-500/15 text-sky-200",
-    barClass: "bg-gradient-to-l from-sky-400 to-indigo-400",
-  },
-  mainstream: {
-    label: "נפוץ 😅",
-    badgeClass: "border-slate-500/50 bg-slate-800/80 text-slate-300",
-    barClass: "bg-gradient-to-l from-slate-400 to-slate-500",
-  },
-};
 
 function formatRankBadge(result: RoundResult): { text: string; className: string } {
   if (result.status === "valid" && result.rank !== null) {
@@ -120,29 +90,7 @@ function formatRankBadge(result: RoundResult): { text: string; className: string
     };
   }
 
-  switch (result.status) {
-    case "duplicate":
-      return {
-        text: "💥 כפילות",
-        className: "border-pink-400/45 bg-pink-500/15 text-pink-200",
-      };
-    case "invalid_constraint":
-      return {
-        text: "לא עמד באילוץ",
-        className: "border-amber-400/40 bg-amber-500/15 text-amber-200",
-      };
-    case "not_found":
-      return {
-        text: "לא נמצא במאגר",
-        className: "border-rose-400/40 bg-rose-500/15 text-rose-200",
-      };
-    case "no_submission":
-    default:
-      return {
-        text: "לא הוגש שם",
-        className: "border-slate-600/60 bg-slate-800/80 text-slate-300",
-      };
-  }
+  return getNonValidStatusBadge(result.status);
 }
 
 function formatHebrewList(items: readonly string[]): string {
@@ -618,21 +566,13 @@ export function createResultsScreen(
 
       const kickBtn =
         isHost && !entry.player.isHost && callbacks.onKickPlayer
-          ? el(
-              "button",
-              {
-                className:
-                  "min-h-[44px] min-w-[44px] -my-1.5 -me-1.5 shrink-0 rounded-xl text-slate-300 hover:text-rose-200 hover:bg-rose-500/20 inline-flex items-center justify-center transition",
-                attrs: {
-                  type: "button",
-                  "aria-label": `הסרת שחקן ${entry.player.nickname}`,
-                  title: "הסרת שחקן מהחדר",
-                },
-                dataset: { kickPlayerId: entry.player.id },
-                on: { click: () => callbacks.onKickPlayer?.(entry.player.id) },
-              },
-              icon(X, "w-4 h-4"),
-            )
+          ? createKickPlayerButton({
+              nickname: entry.player.nickname,
+              dataset: { kickPlayerId: entry.player.id },
+              extraClassName: "-my-1.5 -me-1.5",
+              title: "הסרת שחקן מהחדר",
+              onClick: () => callbacks.onKickPlayer?.(entry.player.id),
+            })
           : null;
 
       fragment.appendChild(

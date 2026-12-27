@@ -108,6 +108,7 @@ export interface HostTransport {
   readonly relayHostToken: string;
   readonly relayPlayerSenders: Record<string, string>;
   readonly playerReconnectTokens: Record<string, string>;
+  readonly relayPendingSendQueueCount?: number;
   start(
     initialCode: string,
     persistedRelayHostToken?: string,
@@ -127,6 +128,7 @@ export interface HostTransportOptions extends BaseTransportOptions {
   relayLivenessSweepIntervalMs?: number;
   relayReconnectingErrors?: number;
   relayMaxConsecutiveErrors?: number;
+  relayMaxConcurrentSends?: number;
   generateRoomCode?: () => string;
   maxUnavailableIdRetries?: number;
   maxHostReconnectAttempts?: number;
@@ -146,6 +148,7 @@ const DEFAULT_PEER_HANDSHAKE_TIMEOUT_MS = 10_000;
 const DEFAULT_REACTION_MIN_INTERVAL_MS = 700;
 const DEFAULT_REACTION_WINDOW_MS = 10_000;
 const DEFAULT_REACTION_MAX_PER_WINDOW = 6;
+const DEFAULT_RELAY_MAX_CONCURRENT_SENDS = 6;
 
 const OFFLINE_PEER_ERRORS = new Set([
   "network",
@@ -210,6 +213,11 @@ export function createHostTransport(
     options.relayReconnectingErrors ?? DEFAULT_RELAY_RECONNECTING_ERRORS;
   const relayMaxConsecutiveErrors =
     options.relayMaxConsecutiveErrors ?? DEFAULT_RELAY_MAX_CONSECUTIVE_ERRORS;
+  const relayMaxConcurrentSends =
+    typeof options.relayMaxConcurrentSends === "number" &&
+    Number.isFinite(options.relayMaxConcurrentSends)
+      ? Math.max(1, Math.floor(options.relayMaxConcurrentSends))
+      : DEFAULT_RELAY_MAX_CONCURRENT_SENDS;
   const generateCode = options.generateRoomCode ?? generateRoomCode;
   const maxUnavailableIdRetries = options.maxUnavailableIdRetries ?? MAX_UNAVAILABLE_ID_RETRIES;
   const maxHostReconnectAttempts = options.maxHostReconnectAttempts ?? MAX_HOST_RECONNECT_ATTEMPTS;
@@ -449,7 +457,50 @@ export function createHostTransport(
     onRemoved?.(existing);
   }
 
-  let relaySendChain: Promise<unknown> = Promise.resolve();
+  const relaySendChains = new Map<string, Promise<void>>();
+  let relaySendInFlight = 0;
+  const relaySendWaiters: Array<() => void> = [];
+
+  function wakeNextRelaySendWaiter(): void {
+    if (relaySendInFlight < relayMaxConcurrentSends) {
+      const nextWaiter = relaySendWaiters.shift();
+      if (nextWaiter) {
+        nextWaiter();
+      }
+    }
+  }
+
+  async function acquireRelaySendSlot(sessionId: number): Promise<boolean> {
+    if (disposed || sessionId !== relaySessionId) {
+      return false;
+    }
+    while (relaySendInFlight >= relayMaxConcurrentSends) {
+      await new Promise<void>((resolve) => {
+        relaySendWaiters.push(resolve);
+      });
+      if (disposed || sessionId !== relaySessionId) {
+        wakeNextRelaySendWaiter();
+        return false;
+      }
+    }
+    relaySendInFlight += 1;
+    return true;
+  }
+
+  function releaseRelaySendSlot(): void {
+    relaySendInFlight = Math.max(0, relaySendInFlight - 1);
+    wakeNextRelaySendWaiter();
+  }
+
+  function clearRelaySendQueue(): void {
+    relaySendChains.clear();
+    if (relaySendWaiters.length > 0) {
+      const waiters = relaySendWaiters.splice(0);
+      for (const wake of waiters) {
+        wake();
+      }
+    }
+  }
 
   function clearRelaySenderLiveness(senderId: string): void {
     relaySenderLastSeen.delete(senderId);
@@ -503,22 +554,35 @@ export function createHostTransport(
   }
 
   function sendToRelaySender(targetSenderId: string, payload: HostToClientMessage): void {
-    if (!relayActive || !currentCode || !relayHostToken) return;
+    if (disposed || !relayActive || !currentCode || !relayHostToken) return;
     const code = currentCode;
     const hostToken = relayHostToken;
-    relaySendChain = relaySendChain
-      .then(() =>
-        postRelayJson(relayFetch, relayEndpoint, {
-          action: "host_send",
-          code,
-          hostToken,
-          targetSenderId,
-          payload,
-        }),
-      )
-      .catch(() => {
-        // Ignore transient relay send errors
+    const sessionId = relaySessionId;
+    const prev = relaySendChains.get(targetSenderId) ?? Promise.resolve();
+    const next: Promise<void> = prev
+      .then(async () => {
+        const acquired = await acquireRelaySendSlot(sessionId);
+        if (!acquired) return;
+        try {
+          await postRelayJson(relayFetch, relayEndpoint, {
+            action: "host_send",
+            code,
+            hostToken,
+            targetSenderId,
+            payload,
+          });
+        } catch {
+          // Ignore transient relay send errors
+        } finally {
+          releaseRelaySendSlot();
+        }
+      })
+      .finally(() => {
+        if (relaySendChains.get(targetSenderId) === next) {
+          relaySendChains.delete(targetSenderId);
+        }
       });
+    relaySendChains.set(targetSenderId, next);
   }
 
   function stopRelayPolling(): void {
@@ -799,6 +863,7 @@ export function createHostTransport(
   function resetRelaySessionState(clearResumeState: boolean): number {
     stopRelayPolling();
     relaySessionId += 1;
+    clearRelaySendQueue();
     relayActive = false;
     relayBroadcastInFlight = false;
     pendingRelayBroadcast = null;
@@ -1719,6 +1784,10 @@ export function createHostTransport(
         snapshot[playerId] = token;
       }
       return snapshot;
+    },
+
+    get relayPendingSendQueueCount(): number {
+      return relaySendChains.size;
     },
 
     start(
