@@ -44,6 +44,7 @@ export {
   createNameDatabase,
   extractRecordCount,
   loadDefaultNameDatabase,
+  loadNameDatabaseForCountry,
 } from "./database";
 export type { CountryCode, CountryNormalizer } from "./normalize";
 export {
