@@ -74,6 +74,10 @@ export interface LobbyView {
   dispose: () => void;
 }
 
+const SCROLL_PADDING_BOTTOM_VAR = "--namesis-scroll-padding-bottom";
+const SCROLL_PADDING_BOTTOM_BUFFER_PX = 16;
+const SCROLL_PADDING_BOTTOM_FALLBACK = "calc(7.5rem + env(safe-area-inset-bottom, 0px))";
+
 const DIFFICULTY_LABELS: Readonly<Record<BotDifficulty, string>> = {
   easy: "קל",
   medium: "בינוני",
@@ -971,6 +975,42 @@ export function createLobbyScreen(
       )
     : null;
 
+  let disposed = false;
+  let startBarResizeObserver: ResizeObserver | null = null;
+  let scrollPaddingRafId: number | null = null;
+
+  const syncScrollPaddingBottom = (): void => {
+    if (disposed || !stickyStartBar) return;
+    const rectHeight = stickyStartBar.getBoundingClientRect().height;
+    const barHeight = rectHeight > 0 ? rectHeight : stickyStartBar.offsetHeight;
+    if (barHeight > 0) {
+      document.documentElement.style.setProperty(
+        SCROLL_PADDING_BOTTOM_VAR,
+        `${Math.ceil(barHeight) + SCROLL_PADDING_BOTTOM_BUFFER_PX}px`,
+      );
+    } else {
+      document.documentElement.style.setProperty(
+        SCROLL_PADDING_BOTTOM_VAR,
+        SCROLL_PADDING_BOTTOM_FALLBACK,
+      );
+    }
+  };
+
+  if (stickyStartBar) {
+    if (typeof ResizeObserver === "function") {
+      startBarResizeObserver = new ResizeObserver(() => {
+        syncScrollPaddingBottom();
+      });
+      startBarResizeObserver.observe(stickyStartBar);
+    }
+    if (typeof requestAnimationFrame === "function") {
+      scrollPaddingRafId = requestAnimationFrame(() => {
+        scrollPaddingRafId = null;
+        syncScrollPaddingBottom();
+      });
+    }
+  }
+
   let main: HTMLElement;
   let soloAvatarBadge: HTMLElement | null = null;
   let soloAvatarPicker: AvatarPickerView | null = null;
@@ -1163,7 +1203,7 @@ export function createLobbyScreen(
       "div",
       {
         className:
-          "relative z-10 flex-1 w-full max-w-lg mx-auto px-4 pt-1 pb-28 flex flex-col gap-2.5",
+          "relative z-10 flex-1 w-full max-w-lg mx-auto px-4 pt-1 pb-[calc(var(--namesis-scroll-padding-bottom,7.5rem)_+_1rem)] flex flex-col gap-2.5",
       },
       soloSetupCard,
       settingsCard,
@@ -1194,7 +1234,7 @@ export function createLobbyScreen(
     main = el(
       "div",
       {
-        className: `relative z-10 flex-1 w-full max-w-5xl mx-auto px-4 pt-2 ${isHost ? "pb-28" : "pb-10"} grid grid-cols-1 lg:grid-cols-12 gap-5 items-start`,
+        className: `relative z-10 flex-1 w-full max-w-5xl mx-auto px-4 pt-2 ${isHost ? "pb-[calc(var(--namesis-scroll-padding-bottom,7.5rem)_+_1rem)]" : "pb-10"} grid grid-cols-1 lg:grid-cols-12 gap-5 items-start`,
       },
       lobbyHeading,
       el("div", { className: "lg:col-span-5" }, inviteCard),
@@ -1341,6 +1381,7 @@ export function createLobbyScreen(
       const canStart = connectedCount >= 2;
       startBtn.disabled = !canStart;
       startHelper.hidden = canStart;
+      syncScrollPaddingBottom();
     } else if (playerSettingsSummary) {
       const modePreset = LOBBY_MODE_PRESETS[activeMode];
       const pills = [
@@ -1371,6 +1412,16 @@ export function createLobbyScreen(
     element: main,
     patch,
     dispose: () => {
+      disposed = true;
+      if (scrollPaddingRafId !== null && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(scrollPaddingRafId);
+        scrollPaddingRafId = null;
+      }
+      startBarResizeObserver?.disconnect();
+      startBarResizeObserver = null;
+      if (stickyStartBar) {
+        document.documentElement.style.removeProperty(SCROLL_PADDING_BOTTOM_VAR);
+      }
       flushHostNickChange();
       invitePanel?.dispose();
     },
