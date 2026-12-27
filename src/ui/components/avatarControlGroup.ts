@@ -10,8 +10,15 @@ import { getRandomAvatar, type PlayerAvatar } from "@/types";
 import { announcePolite } from "../announcer";
 import { el } from "../dom";
 import { avatarPickerLoader } from "../lazyModules";
-import { createAvatarBadge, describeAvatar, updateAvatarBadge } from "./avatarBadge";
+import {
+  createAvatarBadge,
+  describeAvatar,
+  formatAvatarTriggerLabel,
+  updateAvatarBadge,
+} from "./avatarBadge";
 import type { AvatarPickerView } from "./avatarPicker";
+
+const AVATAR_TOGGLE_BASE_LABEL = "בחירת אווטאר וצבע מסגרת";
 
 export interface AvatarControlGroupOptions {
   previewId: string;
@@ -56,6 +63,10 @@ export function createAvatarControlGroup(
   const applyValue = (next: PlayerAvatar): void => {
     current = { ...next };
     updateAvatarBadge(previewBadge, current.emoji, current.color, "md");
+    toggleBtn.setAttribute(
+      "aria-label",
+      formatAvatarTriggerLabel(current, AVATAR_TOGGLE_BASE_LABEL),
+    );
     pickerView?.setValue(current);
   };
 
@@ -83,6 +94,7 @@ export function createAvatarControlGroup(
     }
     pickerView.element.hidden = false;
     pickerSlot.hidden = false;
+    pickerView.focusSelected();
   };
 
   const setPickerOpen = (open: boolean): void => {
@@ -126,7 +138,7 @@ export function createAvatarControlGroup(
       className: `min-h-[48px] min-w-[48px] rounded-2xl bg-slate-950/75 hover:bg-slate-900 border ${toggleBorderClass} hover:border-indigo-400/60 inline-flex items-center justify-center shrink-0 transition`,
       attrs: {
         type: "button",
-        "aria-label": "בחירת אווטאר וצבע מסגרת",
+        "aria-label": formatAvatarTriggerLabel(current, AVATAR_TOGGLE_BASE_LABEL),
         "aria-expanded": "false",
         "aria-controls": options.pickerId,
         title: "שינוי אווטאר",
@@ -134,6 +146,12 @@ export function createAvatarControlGroup(
       on: {
         click: () => {
           setPickerOpen(!isPickerOpen);
+        },
+        keydown: (ev) => {
+          if (ev.key === "Escape" && isPickerOpen) {
+            ev.preventDefault();
+            setPickerOpen(false);
+          }
         },
       },
     },

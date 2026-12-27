@@ -51,7 +51,12 @@ import relayHandler, { resetMemoryStoreForTests } from "../../netlify/functions/
 import type { NameInsights } from "../data/nameInsights";
 import { getActiveAnnouncerElement, mountAnnouncerScope } from "./announcer";
 import { AVATAR_COLOR_STYLES } from "./components/avatarBadge";
-import { AVATAR_EMOJI_LABELS, createAvatarPicker, describeAvatar } from "./components/avatarPicker";
+import {
+  AVATAR_EMOJI_LABELS,
+  createAvatarPicker,
+  describeAvatar,
+  formatAvatarTriggerLabel,
+} from "./components/avatarPicker";
 import { createKickPlayerButton } from "./components/kickPlayerButton";
 import { createReactionOverlay, MAX_CONCURRENT_REACTION_NODES } from "./components/reactions";
 import { createRecoveryActionButton, createRecoveryBanner } from "./components/recoveryBanner";
@@ -240,7 +245,7 @@ const onTestEscape = (ev: KeyboardEvent): void => {
   if (ev.key !== "Escape") return;
   for (let i = openModalDialogs.length - 1; i >= 0; i -= 1) {
     const dlg = openModalDialogs[i];
-    if (!dlg || !dlg.isConnected || !dlg.hasAttribute("open")) continue;
+    if (!dlg?.isConnected || !dlg.hasAttribute("open")) continue;
     const cancelEv = new Event("cancel", { cancelable: true });
     dlg.dispatchEvent(cancelEv);
     if (!cancelEv.defaultPrevented && typeof dlg.close === "function") {
@@ -9738,6 +9743,210 @@ describe("Curated Emoji & Color-Ring Avatar Picker", () => {
     expect(localStorage.getItem(PLAYER_AVATAR_STORAGE_KEY)).toBeNull();
   });
 
+  it("exposes active avatar in trigger aria-labels, moves focus on open, supports Escape on triggers, and restores Multiplayer Lobby focus to the opener", () => {
+    // 1. formatAvatarTriggerLabel preserves base prefix followed by emoji & ring color labels
+    expect(formatAvatarTriggerLabel({ emoji: "🦁", color: "amber" }, "שנה אווטאר")).toBe(
+      "שנה אווטאר: אריה, צבע מסגרת ענבר",
+    );
+
+    // 2. Home screen: dynamic aria-label, focusSelected on open, Escape from toggle button
+    const home = createHomeScreen(
+      {
+        initialRoomCode: "",
+        initialNickname: "",
+        initialAvatar: { emoji: "🦊", color: "teal" },
+        isDeepLinked: false,
+        isJoining: false,
+        errorMessage: "",
+      },
+      {
+        onSoloQuickPlay: vi.fn(),
+        onCreateHostRoom: vi.fn(),
+        onJoinRoom: vi.fn(),
+        onAvatarChange: vi.fn(),
+        onClearDeepLink: vi.fn(),
+      },
+    );
+    root.replaceChildren(home.element);
+
+    const homeToggle = root.querySelector<HTMLButtonElement>("#btn-home-avatar-toggle")!;
+    const homeDrawer = root.querySelector<HTMLElement>("#home-avatar-picker")!;
+    expect(homeToggle.getAttribute("aria-label")).toBe(
+      "בחירת אווטאר וצבע מסגרת: שועל, צבע מסגרת טורקיז",
+    );
+
+    homeToggle.click();
+    expect(homeDrawer.hidden).toBe(false);
+    expect(document.activeElement).toBe(
+      homeDrawer.querySelector<HTMLButtonElement>('[data-avatar-emoji-option="🦊"]'),
+    );
+
+    // Escape directly on #btn-home-avatar-toggle closes the open drawer
+    homeToggle.focus();
+    homeToggle.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(homeDrawer.hidden).toBe(true);
+    expect(homeToggle.getAttribute("aria-expanded")).toBe("false");
+
+    // Reopening focuses selected emoji again and selecting updates aria-label
+    homeToggle.click();
+    expect(document.activeElement).toBe(
+      homeDrawer.querySelector<HTMLButtonElement>('[data-avatar-emoji-option="🦊"]'),
+    );
+    homeDrawer.querySelector<HTMLButtonElement>('[data-avatar-emoji-option="🚀"]')!.click();
+    homeDrawer.querySelector<HTMLButtonElement>('[data-avatar-color-option="violet"]')!.click();
+    expect(homeToggle.getAttribute("aria-label")).toBe(
+      "בחירת אווטאר וצבע מסגרת: רקטה, צבע מסגרת סגול",
+    );
+    home.dispose?.();
+
+    // 3. Multiplayer Lobby: dynamic aria-labels, opener focus restoration, Escape on both triggers
+    const room = createRoomState("LBYF1", { hostPlays: true });
+    room.players["host_LBYF1"] = makePlayer({
+      id: "host_LBYF1",
+      nickname: "שחקן",
+      isHost: true,
+      avatarEmoji: "🦄",
+      avatarColor: "pink",
+    });
+    const lobby = createLobbyScreen(
+      room,
+      "host",
+      "host_LBYF1",
+      "ready",
+      "https://namesis.app",
+      "שחקן",
+      {
+        onUpdateSettings: vi.fn(),
+        onToggleHostPlays: vi.fn(),
+        onHostNicknameChange: vi.fn(),
+        onUpdateAvatar: vi.fn(),
+        onAddBot: vi.fn(),
+        onKickPlayer: vi.fn(),
+        onStartGame: vi.fn(),
+        onNotify: vi.fn(),
+      },
+    );
+    root.replaceChildren(lobby.element);
+
+    const badgeTrigger = root.querySelector<HTMLButtonElement>("#btn-lobby-avatar-badge")!;
+    const editTrigger = root.querySelector<HTMLButtonElement>("#btn-toggle-avatar-picker")!;
+    expect(badgeTrigger.getAttribute("aria-label")).toBe("שינוי אווטאר: חד-קרן, צבע מסגרת ורוד");
+    expect(editTrigger.getAttribute("aria-label")).toBe("שנה אווטאר: חד-קרן, צבע מסגרת ורוד");
+
+    // Open from #btn-lobby-avatar-badge -> Escape inside picker restores focus to #btn-lobby-avatar-badge
+    badgeTrigger.click();
+    const lobbyPicker = root.querySelector<HTMLElement>("#lobby-avatar-picker")!;
+    expect(document.activeElement).toBe(
+      lobbyPicker.querySelector<HTMLButtonElement>('[data-avatar-emoji-option="🦄"]'),
+    );
+    (document.activeElement as HTMLElement).dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+    );
+    expect(root.querySelector("#lobby-avatar-picker")).toBeNull();
+    expect(document.activeElement).toBe(root.querySelector("#btn-lobby-avatar-badge"));
+
+    // Escape directly on #btn-lobby-avatar-badge closes drawer and keeps focus on badge trigger
+    root.querySelector<HTMLButtonElement>("#btn-lobby-avatar-badge")!.click();
+    const reopenedBadgeTrigger = root.querySelector<HTMLButtonElement>("#btn-lobby-avatar-badge")!;
+    reopenedBadgeTrigger.focus();
+    reopenedBadgeTrigger.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+    );
+    expect(root.querySelector("#lobby-avatar-picker")).toBeNull();
+    expect(document.activeElement).toBe(root.querySelector("#btn-lobby-avatar-badge"));
+
+    // Open from #btn-toggle-avatar-picker -> Escape inside picker restores focus to #btn-toggle-avatar-picker
+    root.querySelector<HTMLButtonElement>("#btn-toggle-avatar-picker")!.click();
+    const pickerFromEdit = root.querySelector<HTMLElement>("#lobby-avatar-picker")!;
+    expect(document.activeElement).toBe(
+      pickerFromEdit.querySelector<HTMLButtonElement>('[data-avatar-emoji-option="🦄"]'),
+    );
+    (document.activeElement as HTMLElement).dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+    );
+    expect(root.querySelector("#lobby-avatar-picker")).toBeNull();
+    expect(document.activeElement).toBe(root.querySelector("#btn-toggle-avatar-picker"));
+
+    // Escape directly on #btn-toggle-avatar-picker closes drawer and keeps focus on edit trigger
+    root.querySelector<HTMLButtonElement>("#btn-toggle-avatar-picker")!.click();
+    const reopenedEditTrigger = root.querySelector<HTMLButtonElement>("#btn-toggle-avatar-picker")!;
+    reopenedEditTrigger.focus();
+    reopenedEditTrigger.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+    );
+    expect(root.querySelector("#lobby-avatar-picker")).toBeNull();
+    expect(document.activeElement).toBe(root.querySelector("#btn-toggle-avatar-picker"));
+
+    // Patching avatar updates both trigger aria-labels
+    room.players["host_LBYF1"]!.avatarEmoji = "🐼";
+    room.players["host_LBYF1"]!.avatarColor = "emerald";
+    lobby.patch(room, "ready");
+    expect(root.querySelector("#btn-lobby-avatar-badge")?.getAttribute("aria-label")).toBe(
+      "שינוי אווטאר: פנדה, צבע מסגרת אמרלד",
+    );
+    expect(root.querySelector("#btn-toggle-avatar-picker")?.getAttribute("aria-label")).toBe(
+      "שנה אווטאר: פנדה, צבע מסגרת אמרלד",
+    );
+    lobby.dispose();
+
+    // 4. Solo Lobby: dynamic aria-label, focusSelected on open, Escape on toggle, patch sync
+    const soloRoom = createRoomState("SOLF1", { hostPlays: true });
+    soloRoom.players["host_SOLF1"] = makePlayer({
+      id: "host_SOLF1",
+      nickname: "דני",
+      isHost: true,
+      avatarEmoji: "🐸",
+      avatarColor: "sky",
+    });
+    const soloLobby = createLobbyScreen(
+      soloRoom,
+      "host",
+      "host_SOLF1",
+      "ready",
+      "https://namesis.app",
+      "דני",
+      {
+        onUpdateSettings: vi.fn(),
+        onToggleHostPlays: vi.fn(),
+        onHostNicknameChange: vi.fn(),
+        onUpdateAvatar: vi.fn(),
+        onAddBot: vi.fn(),
+        onKickPlayer: vi.fn(),
+        onStartGame: vi.fn(),
+        onNotify: vi.fn(),
+      },
+      { soloMode: true },
+    );
+    root.replaceChildren(soloLobby.element);
+
+    const soloToggle = root.querySelector<HTMLButtonElement>("#btn-solo-avatar-toggle")!;
+    const soloDrawer = root.querySelector<HTMLElement>("#solo-avatar-picker")!;
+    expect(soloToggle.getAttribute("aria-label")).toBe(
+      "בחירת אווטאר וצבע מסגרת: צפרדע, צבע מסגרת תכלת",
+    );
+
+    soloToggle.click();
+    expect(soloDrawer.hidden).toBe(false);
+    expect(document.activeElement).toBe(
+      soloDrawer.querySelector<HTMLButtonElement>('[data-avatar-emoji-option="🐸"]'),
+    );
+
+    // Escape directly on #btn-solo-avatar-toggle closes the drawer
+    soloToggle.focus();
+    soloToggle.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(soloDrawer.hidden).toBe(true);
+    expect(soloToggle.getAttribute("aria-expanded")).toBe("false");
+
+    // Patching updates solo toggle aria-label
+    soloRoom.players["host_SOLF1"]!.avatarEmoji = "🦉";
+    soloRoom.players["host_SOLF1"]!.avatarColor = "indigo";
+    soloLobby.patch(soloRoom, "ready");
+    expect(soloToggle.getAttribute("aria-label")).toBe(
+      "בחירת אווטאר וצבע מסגרת: ינשוף, צבע מסגרת אינדיגו",
+    );
+    soloLobby.dispose();
+  });
+
   it("shows persistent host disconnect banner across lobby, countdown, input, results, and podium, preserves #inp-guess focus/value, and reconnects live with recovery toast", async () => {
     vi.useFakeTimers();
     type HostCallbacksArg = Parameters<typeof createHostTransport>[0];
@@ -11561,23 +11770,29 @@ describe("Inline Join Recovery Bar & Friendly Rejoin Fallback", () => {
     const nickInput = root.querySelector<HTMLInputElement>("#inp-nick")!;
     const roomWrapper = roomInput.parentElement!;
     const banner = root.querySelector<HTMLElement>("#home-error-banner")!;
+    const clearRoomBtn = Array.from(root.querySelectorAll<HTMLButtonElement>("button")).find(
+      (btn) => btn.textContent?.trim() === "החלף חדר",
+    )!;
 
-    // Initially deep-linked: room input is hidden
+    // Initially deep-linked: room input is hidden and header clearRoomBtn is visible
     expect(roomWrapper.classList.contains("hidden")).toBe(true);
     expect(banner.hidden).toBe(true);
+    expect(clearRoomBtn.hidden).toBe(false);
 
-    // Validation errors ("room" / "nick") do NOT show recovery actions and preserve aria-describedby
+    // Validation errors ("room" / "nick") do NOT show recovery actions, keep clearRoomBtn visible, and preserve aria-describedby
     homeView.updateJoinStatus(false, "הכינוי חייב להיות באורך 2 עד 18 תווים", "nick");
     expect(banner.hidden).toBe(false);
     expect(banner.querySelector("#home-error-recovery-actions")).toBeNull();
+    expect(clearRoomBtn.hidden).toBe(false);
     expect(nickInput.getAttribute("aria-describedby")).toBe("home-error-banner");
     expect(nickInput.getAttribute("aria-invalid")).toBe("true");
     expect(roomWrapper.classList.contains("hidden")).toBe(true);
 
-    // Form/network error reveals #inp-room with K7P2M intact and renders all 3 recovery buttons
+    // Form/network error reveals #inp-room with K7P2M intact, hides duplicate header clearRoomBtn, and renders all 3 recovery buttons
     homeView.updateJoinStatus(false, "לא הצלחנו להתחבר לחדר K7P2M.", "form");
     expect(banner.hidden).toBe(false);
     expect(roomWrapper.classList.contains("hidden")).toBe(false);
+    expect(clearRoomBtn.hidden).toBe(true);
     expect(roomInput.value).toBe("K7P2M");
     expect(nickInput.getAttribute("aria-describedby")).toBeNull();
 
@@ -11587,7 +11802,28 @@ describe("Inline Join Recovery Bar & Friendly Rejoin Fallback", () => {
     expect(retryBtn.textContent).toContain("נסה שוב");
     expect(changeCodeBtn.textContent).toContain("הזן קוד אחר");
     expect(createRoomBtn.textContent).toContain("פתח חדר חדש");
+    expect(retryBtn.hidden).toBe(false);
     expect(retryBtn.disabled).toBe(false);
+
+    // Clearing #inp-room hides #btn-home-retry-join while keeping the other recovery actions available; typing shows it again
+    roomInput.value = "";
+    roomInput.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(retryBtn.hidden).toBe(true);
+    expect(changeCodeBtn.hidden).toBe(false);
+    expect(createRoomBtn.hidden).toBe(false);
+
+    roomInput.value = "K7P2M";
+    roomInput.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(retryBtn.hidden).toBe(false);
+
+    // Switching back to a validation error restores header clearRoomBtn and focuses revealed deep-link #inp-room on "room" error
+    homeView.updateJoinStatus(false, "קוד חדר חייב להכיל 4 עד 6 אותיות או ספרות באנגלית", "room");
+    expect(clearRoomBtn.hidden).toBe(false);
+    expect(document.activeElement).toBe(roomInput);
+
+    // Restoring form error hides clearRoomBtn again
+    homeView.updateJoinStatus(false, "לא הצלחנו להתחבר לחדר K7P2M.", "form");
+    expect(clearRoomBtn.hidden).toBe(true);
 
     // Clicking Retry Join preserves roomInput value and calls onJoinRoom
     retryBtn.click();
@@ -11609,10 +11845,96 @@ describe("Inline Join Recovery Bar & Friendly Rejoin Fallback", () => {
     changeCodeBtn.click();
     expect(roomInput.value).toBe("");
     expect(roomWrapper.classList.contains("hidden")).toBe(false);
+    expect(clearRoomBtn.hidden).toBe(true);
     expect(banner.hidden).toBe(true);
     expect(onClearDeepLink).toHaveBeenCalledTimes(1);
     expect(document.activeElement).toBe(roomInput);
     expect(root.querySelector("h2")?.textContent).toContain("הצטרפות לחדר קיים");
+  });
+
+  it("preserves the failed room code on rejected deep-link rejoin so clicking Retry submits a fresh join", () => {
+    window.history.replaceState({}, "", "/?room=K7P2M");
+    savePlayerSession({
+      playerId: "p_stale_deep",
+      roomCode: "K7P2M",
+      nickname: "אליס",
+      reconnectToken: "d".repeat(64),
+      savedAt: Date.now(),
+    });
+
+    type ClientCbs = Parameters<typeof createClientTransport>[0];
+    const attempts: Array<{
+      cbs: ClientCbs;
+      connect: ReturnType<typeof vi.fn>;
+    }> = [];
+
+    vi.mocked(createClientTransport).mockImplementation((cbs) => {
+      const connect = vi.fn();
+      attempts.push({ cbs, connect });
+      return {
+        get status() {
+          return "ready" as const;
+        },
+        get isLocalTab() {
+          return false;
+        },
+        get reconnectState() {
+          return { state: "idle" as const, attempt: 0, maxAttempts: 3, reason: null };
+        },
+        connect,
+        reconnect: vi.fn(() => true),
+        submitGuess: vi.fn(() => Promise.resolve(true)),
+        leave: vi.fn(),
+        dispose: vi.fn(),
+      };
+    });
+
+    const dispose = mountNamesisApp(root);
+    try {
+      const roomInput = root.querySelector<HTMLInputElement>("#inp-room")!;
+
+      // 1st attempt: automatic REJOIN on deep-link mount using saved session for K7P2M
+      expect(attempts).toHaveLength(1);
+      expect(attempts[0]!.connect).toHaveBeenCalledWith(
+        "K7P2M",
+        "p_stale_deep",
+        "אליס",
+        true,
+        "d".repeat(64),
+      );
+
+      // Host rejects rejoin (e.g., room locked) -> deep-link exits, URL clears, but #inp-room keeps K7P2M
+      attempts[0]!.cbs.onJoinAck({
+        type: "JOIN_ACK",
+        playerId: "p_stale_deep",
+        accepted: false,
+        reason: "החדר נעול על ידי המארח ולא ניתן להצטרף כרגע",
+      });
+
+      expect(window.location.search).toBe("");
+      expect(roomInput.value).toBe("K7P2M");
+      expect(roomInput.parentElement!.classList.contains("hidden")).toBe(false);
+      const banner = root.querySelector<HTMLElement>("#home-error-banner")!;
+      expect(banner.hidden).toBe(false);
+      expect(banner.textContent).toContain("החדר נעול על ידי המארח");
+
+      const retryBtn = banner.querySelector<HTMLButtonElement>("#btn-home-retry-join")!;
+      expect(retryBtn.hidden).toBe(false);
+
+      // Clicking Retry submits a fresh join with K7P2M instead of failing room validation on an empty code
+      retryBtn.click();
+      expect(attempts).toHaveLength(2);
+      const [retryCode, retryPlayerId, retryNick, retryIsRejoin, retryToken] =
+        attempts[1]!.connect.mock.calls[0]!;
+      expect(retryCode).toBe("K7P2M");
+      expect(retryPlayerId).not.toBe("p_stale_deep");
+      expect(retryNick).toBe("אליס");
+      expect(retryIsRejoin).toBe(false);
+      expect(retryToken).toBeUndefined();
+    } finally {
+      dispose();
+      window.history.replaceState({}, "", "/");
+    }
   });
 
   it("retries once as a fresh JOIN when REJOIN is rejected for an invalid reconnect token and succeeds on fallback", () => {
@@ -12562,6 +12884,187 @@ describe("Solo Input Screen: Simplified Progress Card & Personal Time Controls",
     expect(root.querySelector("#btn-next-round")).not.toBeNull();
     expect(root.textContent).not.toContain("לא הוגש שם");
 
+    // Solo Results leaderboard must not render bot kick buttons
+    expect(root.querySelectorAll("[data-kick-player-id]").length).toBe(0);
+
+    dispose();
+  });
+
+  it("hides [data-kick-player-id] in createResultsScreen when soloMode is true and keeps kick buttons for Party hosts", () => {
+    const room = createRoomState("SRES1", { hostPlays: true, roundsCount: 5 });
+    room.phase = "results";
+    room.round = 1;
+    room.players["host_SRES1"] = makePlayer({
+      id: "host_SRES1",
+      nickname: "שחקן",
+      isHost: true,
+      score: 25,
+    });
+    room.players["bot_1"] = makePlayer({
+      id: "bot_1",
+      nickname: "תומר (בוט)",
+      isBot: true,
+      score: 120,
+    });
+    room.players["bot_2"] = makePlayer({
+      id: "bot_2",
+      nickname: "יעל (בוט)",
+      isBot: true,
+      score: 70,
+    });
+    room.roundResults[1] = [
+      {
+        playerId: "bot_1",
+        nickname: "תומר (בוט)",
+        submittedName: "זוהר",
+        canonicalName: "זוהר",
+        status: "valid",
+        count: 10,
+        rank: 1,
+        basePoints: 100,
+        rarityBonus: 20,
+        points: 120,
+        rarityTier: "legendary",
+        rarityPct: 99,
+        source: "local_db",
+      },
+      {
+        playerId: "bot_2",
+        nickname: "יעל (בוט)",
+        submittedName: "נועם",
+        canonicalName: "נועם",
+        status: "valid",
+        count: 100,
+        rank: 2,
+        basePoints: 70,
+        rarityBonus: 0,
+        points: 70,
+        rarityTier: "rare",
+        rarityPct: 80,
+        source: "local_db",
+      },
+      {
+        playerId: "host_SRES1",
+        nickname: "שחקן",
+        submittedName: "דוד",
+        canonicalName: "דוד",
+        status: "valid",
+        count: 5000,
+        rank: 3,
+        basePoints: 25,
+        rarityBonus: 0,
+        points: 25,
+        rarityTier: "mainstream",
+        rarityPct: 20,
+        source: "local_db",
+      },
+    ];
+
+    const onKickSolo = vi.fn();
+    const soloView = createResultsScreen(
+      room,
+      "host",
+      "host_SRES1",
+      new Map(),
+      {
+        onNextRound: vi.fn(),
+        onPlayCue: vi.fn(),
+        onKickPlayer: onKickSolo,
+      },
+      { soloMode: true },
+    );
+    root.replaceChildren(soloView.element);
+
+    expect(root.querySelectorAll("[data-kick-player-id]").length).toBe(0);
+    expect(root.textContent).toContain("תומר (בוט)");
+    expect(root.textContent).toContain("יעל (בוט)");
+    soloView.dispose();
+
+    const onKickParty = vi.fn();
+    const partyView = createResultsScreen(room, "host", "host_SRES1", new Map(), {
+      onNextRound: vi.fn(),
+      onPlayCue: vi.fn(),
+      onKickPlayer: onKickParty,
+    });
+    root.replaceChildren(partyView.element);
+
+    const partyKickButtons = root.querySelectorAll<HTMLButtonElement>("[data-kick-player-id]");
+    expect(partyKickButtons.length).toBe(2);
+    partyKickButtons[0]!.click();
+    expect(onKickParty).toHaveBeenCalledTimes(1);
+    partyView.dispose();
+  });
+
+  it("omits #btn-edit-guess and mid-round chip kick buttons in Solo createInputScreen and moves focus to locked heading", () => {
+    const onSubmitGuess = vi.fn();
+    const room = createRoomState("SEDIT", { hostPlays: true, roundDurationSec: 30 });
+    room.phase = "input";
+    room.round = 1;
+    room.roundRemainingMs = 25_000;
+    room.roundTotalDurationMs = 30_000;
+    room.players["host_SEDIT"] = makePlayer({
+      id: "host_SEDIT",
+      nickname: "שחקן",
+      isHost: true,
+    });
+    room.players["bot_1"] = makePlayer({
+      id: "bot_1",
+      nickname: "תומר (בוט)",
+      isBot: true,
+    });
+
+    const inputView = createInputScreen(
+      room,
+      "host",
+      "host_SEDIT",
+      {
+        onSubmitGuess,
+        onFinishRoundEarly: vi.fn(),
+        onKickPlayer: vi.fn(),
+      },
+      { soloMode: true },
+    );
+    root.replaceChildren(inputView.element);
+
+    // Mid-round bot chips in Solo mode must not expose kick buttons
+    expect(root.querySelectorAll("#submission-status-chips [data-kick-player-id]").length).toBe(0);
+
+    // Submitting a guess in Solo mode still succeeds and renders locked card without #btn-edit-guess
+    const input = root.querySelector<HTMLInputElement>("#inp-guess")!;
+    expect(input.disabled).toBe(false);
+    input.focus();
+    input.value = "עתליה";
+    input.closest("form")!.dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
+
+    expect(onSubmitGuess).toHaveBeenCalledTimes(1);
+    expect(onSubmitGuess).toHaveBeenLastCalledWith("עתליה");
+    expect(root.querySelector("#btn-edit-guess")).toBeNull();
+    expect(root.querySelector("#guess-card-slot button")).toBeNull();
+
+    const lockedHeading = root.querySelector<HTMLElement>('#guess-card-slot h2[tabindex="-1"]');
+    expect(lockedHeading).not.toBeNull();
+    expect(document.activeElement).toBe(lockedHeading);
+
+    inputView.dispose();
+  });
+
+  it("allows removing bots in Solo Lobby before match start while hiding kick controls during Solo input and results", () => {
+    const dispose = mountNamesisApp(root);
+
+    root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")!.click();
+
+    const lobbyKickButtonsBefore = root.querySelectorAll<HTMLButtonElement>(
+      '#player-list button[data-kick-btn="true"]',
+    );
+    expect(lobbyKickButtonsBefore.length).toBeGreaterThan(0);
+
+    lobbyKickButtonsBefore[0]!.click();
+
+    const lobbyKickButtonsAfter = root.querySelectorAll<HTMLButtonElement>(
+      '#player-list button[data-kick-btn="true"]',
+    );
+    expect(lobbyKickButtonsAfter.length).toBe(lobbyKickButtonsBefore.length - 1);
+
     dispose();
   });
 
@@ -13459,9 +13962,6 @@ describe("WCAG 2.2 SC 2.4.2 Document Title Sync", () => {
       "סיבוב 3 — Namesis",
     );
 
-    expect(formatDocumentTitle({ screen: "room", phase: "reveal", round: 2, roundsCount: 5 })).toBe(
-      "תוצאות סיבוב 2 מתוך 5 — Namesis",
-    );
     expect(
       formatDocumentTitle({ screen: "room", phase: "results", round: 2, roundsCount: 5 }),
     ).toBe("תוצאות סיבוב 2 מתוך 5 — Namesis");

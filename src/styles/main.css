@@ -51,6 +51,7 @@
   }
 
   [hidden] {
+    /* biome-ignore lint/complexity/noImportantStyles: enforce hidden-state accessibility override */
     display: none !important;
   }
 
@@ -375,6 +376,7 @@
 }
 
 .winner-card-glow {
+  /* biome-ignore lint/complexity/noImportantStyles: override card border color when winner glow activates */
   border-color: rgba(251, 191, 36, 0.65) !important;
   box-shadow:
     0 0 0 1px rgba(251, 191, 36, 0.32),
@@ -509,26 +511,36 @@ dialog::backdrop {
   .namesis-aurora::after,
   .insights-skeleton,
   .reaction-bubble {
+    /* biome-ignore lint/complexity/noImportantStyles: enforce reduced-motion accessibility safeguard */
     animation: none !important;
   }
 
   .namesis-toast-popover {
+    /* biome-ignore lint/complexity/noImportantStyles: enforce reduced-motion accessibility safeguard */
     transform: none !important;
+    /* biome-ignore lint/complexity/noImportantStyles: enforce reduced-motion accessibility safeguard */
     transition: none !important;
   }
 
   .reveal-card {
+    /* biome-ignore lint/complexity/noImportantStyles: enforce reduced-motion accessibility safeguard */
     opacity: 1 !important;
+    /* biome-ignore lint/complexity/noImportantStyles: enforce reduced-motion accessibility safeguard */
     transform: none !important;
+    /* biome-ignore lint/complexity/noImportantStyles: enforce reduced-motion accessibility safeguard */
     transition: none !important;
   }
 
   *,
   *::before,
   *::after {
+    /* biome-ignore lint/complexity/noImportantStyles: enforce reduced-motion accessibility safeguard */
     animation-duration: 0.01ms !important;
+    /* biome-ignore lint/complexity/noImportantStyles: enforce reduced-motion accessibility safeguard */
     animation-iteration-count: 1 !important;
+    /* biome-ignore lint/complexity/noImportantStyles: enforce reduced-motion accessibility safeguard */
     transition-duration: 0.01ms !important;
+    /* biome-ignore lint/complexity/noImportantStyles: enforce reduced-motion accessibility safeguard */
     scroll-behavior: auto !important;
   }
 }

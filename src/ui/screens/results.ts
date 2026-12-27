@@ -59,6 +59,10 @@ export interface ResultsCallbacks {
   onSendReaction?: (emoji: ReactionEmoji) => void;
 }
 
+export interface ResultsOptions {
+  soloMode?: boolean;
+}
+
 export interface ResultsView {
   element: HTMLElement;
   patch: (room: RoomState) => void;
@@ -96,7 +100,7 @@ function formatRankBadge(result: RoundResult): { text: string; className: string
 
 function formatHebrewList(items: readonly string[]): string {
   if (items.length === 0) return "";
-  if (items.length === 1) return items[0]!;
+  if (items.length === 1) return items[0] ?? "";
   if (items.length === 2) return `${items[0]} ו-${items[1]}`;
   return `${items.slice(0, -1).join(", ")} ו-${items[items.length - 1]}`;
 }
@@ -125,8 +129,11 @@ export function createResultsScreen(
   localPlayerId: string | null,
   previousRanks: ReadonlyMap<string, number>,
   callbacks: ResultsCallbacks,
+  options: ResultsOptions = {},
 ): ResultsView {
   const isHost = role === "host";
+  const isSoloMode = Boolean(options.soloMode);
+  const canHostKick = isHost && !isSoloMode && Boolean(callbacks.onKickPlayer);
   const isFinalRound = room.round >= room.settings.roundsCount;
   const constraint = getConstraintById(room.constraint);
   const results = room.roundResults[room.round] ?? [];
@@ -636,7 +643,7 @@ export function createResultsScreen(
               );
 
       const kickBtn =
-        isHost && !entry.player.isHost && callbacks.onKickPlayer
+        canHostKick && !entry.player.isHost
           ? createKickPlayerButton({
               nickname: entry.player.nickname,
               dataset: { kickPlayerId: entry.player.id },

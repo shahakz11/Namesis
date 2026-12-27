@@ -13,7 +13,8 @@
       "!**/package-lock.json",
       "!**/*.md",
       "!src/data/nameInsightsData.json",
-      "!src/data/namesDbData.json"
+      "!src/data/namesDbData.json",
+      "!src/data/usa/namesDbData.json"
     ]
   },
   "formatter": {
@@ -37,7 +38,22 @@
   "linter": {
     "enabled": true,
     "rules": {
-      "preset": "recommended"
+      "preset": "recommended",
+      "complexity": {
+        "useLiteralKeys": "off"
+      }
     }
-  }
+  },
+  "overrides": [
+    {
+      "includes": ["**/*.test.ts"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noNonNullAssertion": "off"
+          }
+        }
+      }
+    }
+  ]
 }

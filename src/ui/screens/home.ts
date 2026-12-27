@@ -130,7 +130,7 @@ export interface HomeScreenView {
     options?: HomeJoinStatusOptions,
   ) => void;
   clearResumeSession: () => void;
-  clearDeepLink: () => void;
+  clearDeepLink: (options?: { preserveRoomCode?: boolean }) => void;
   focusPrimaryInput: () => void;
   dispose?: () => void;
 }
@@ -291,7 +291,11 @@ export function createHomeScreen(
   let activeCanSpectate = false;
 
   const isRoomFieldVisible = (): boolean =>
-    !deepLinked && !roomFieldWrapper.hidden && !roomFieldWrapper.classList.contains("hidden");
+    !roomFieldWrapper.hidden && !roomFieldWrapper.classList.contains("hidden");
+
+  const syncRetryJoinBtnVisibility = (): void => {
+    retryJoinBtn.hidden = activeCanSpectate || sanitizeRoomCode(roomInput.value).length === 0;
+  };
 
   const resetErrorBannerUi = (): void => {
     activeErrorField = null;
@@ -301,6 +305,7 @@ export function createHomeScreen(
     if (recoveryActionsBar.parentElement === errorBanner) {
       recoveryActionsBar.remove();
     }
+    clearRoomBtn.hidden = !deepLinked;
     errorBannerView.setVisible(false);
     homeSpectatorPill.hidden = true;
     joinBtn.disabled = false;
@@ -331,6 +336,7 @@ export function createHomeScreen(
     }
     syncRoomInputDir();
     clearFieldErrorOnEdit("room");
+    syncRetryJoinBtnVisibility();
   });
 
   const roomFieldWrapper = el(
@@ -344,10 +350,12 @@ export function createHomeScreen(
     roomInput,
   );
 
-  const clearDeepLink = (): void => {
+  const clearDeepLink = (options?: { preserveRoomCode?: boolean }): void => {
     if (!deepLinked) return;
     deepLinked = false;
-    roomInput.value = "";
+    if (!options?.preserveRoomCode) {
+      roomInput.value = "";
+    }
     syncRoomInputDir();
     joinHeading.textContent = "הצטרפות לחדר קיים";
     clearRoomBtn.hidden = true;
@@ -724,11 +732,11 @@ export function createHomeScreen(
         }
       : null;
 
-  if (activeHostResume && activeHostResume.roomCode) {
+  if (activeHostResume?.roomCode) {
     const phaseLabel =
       activeHostResume.phase === "lobby"
         ? "בלובי"
-        : activeHostResume.phase === "results" || activeHostResume.phase === "reveal"
+        : activeHostResume.phase === "results"
           ? `תוצאות סיבוב ${activeHostResume.round} מתוך ${activeHostResume.roundsCount}`
           : activeHostResume.phase === "podium"
             ? "מסך הסיום"
@@ -782,7 +790,7 @@ export function createHomeScreen(
         }
       : null;
 
-  if (activeResume && activeResume.roomCode && activeResume.nickname) {
+  if (activeResume?.roomCode && activeResume.nickname) {
     const playerResume = createResumeBanner({
       bannerId: "resume-session-banner",
       heading: "חזרה למשחק הפעיל",
@@ -1056,7 +1064,8 @@ export function createHomeScreen(
 
     const showRecoveryActions = Boolean(errorMessage) && errorField === "form";
     joinSpectatorBannerBtn.hidden = !canSpectate;
-    retryJoinBtn.hidden = canSpectate;
+    syncRetryJoinBtnVisibility();
+    clearRoomBtn.hidden = !deepLinked || showRecoveryActions;
     const spectatorSecondaryClass =
       "flex-1 inline-flex items-center justify-center gap-1.5 min-h-[44px] px-3.5 py-2 rounded-full bg-white/5 border border-white/15 text-slate-200 hover:bg-white/10 transition-colors text-xs font-bold";
     changeCodeBtn.className = canSpectate ? spectatorSecondaryClass : defaultChangeCodeClass;

@@ -94,7 +94,7 @@ class MockDataConnection extends MiniEmitter implements DataConnectionLike {
       throw new Error("Connection is not open");
     }
     this.sent.push(data);
-    if (this.remote && this.remote.open && !this.remote.closed) {
+    if (this.remote?.open && !this.remote.closed) {
       this.remote.emit("data", data);
     }
   }

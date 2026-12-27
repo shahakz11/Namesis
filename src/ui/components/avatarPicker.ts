@@ -17,9 +17,14 @@ import {
 } from "@/types";
 import { announcePolite } from "../announcer";
 import { el } from "../dom";
-import { AVATAR_COLOR_STYLES, AVATAR_EMOJI_LABELS, describeAvatar } from "./avatarBadge";
+import {
+  AVATAR_COLOR_STYLES,
+  AVATAR_EMOJI_LABELS,
+  describeAvatar,
+  formatAvatarTriggerLabel,
+} from "./avatarBadge";
 
-export { AVATAR_EMOJI_LABELS, describeAvatar };
+export { AVATAR_EMOJI_LABELS, describeAvatar, formatAvatarTriggerLabel };
 
 export interface AvatarPickerOptions {
   id?: string;
@@ -189,9 +194,11 @@ export function createAvatarPicker(options: AvatarPickerOptions): AvatarPickerVi
 
           if (nextIdx !== null) {
             ev.preventDefault();
-            const nextEmoji = AVATAR_EMOJIS[nextIdx]!;
-            commitChange({ ...current, emoji: nextEmoji });
-            emojiButtons.get(nextEmoji)?.focus();
+            const nextEmoji = AVATAR_EMOJIS[nextIdx];
+            if (nextEmoji) {
+              commitChange({ ...current, emoji: nextEmoji });
+              emojiButtons.get(nextEmoji)?.focus();
+            }
           }
         },
       },
@@ -259,9 +266,11 @@ export function createAvatarPicker(options: AvatarPickerOptions): AvatarPickerVi
 
             if (nextIdx !== null) {
               ev.preventDefault();
-              const nextColor = AVATAR_COLORS[nextIdx]!;
-              commitChange({ ...current, color: nextColor });
-              colorButtons.get(nextColor)?.focus();
+              const nextColor = AVATAR_COLORS[nextIdx];
+              if (nextColor) {
+                commitChange({ ...current, color: nextColor });
+                colorButtons.get(nextColor)?.focus();
+              }
             }
           },
         },

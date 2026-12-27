@@ -29,20 +29,22 @@ function matchesUnisex(norm: string): boolean {
   return getFuzzyHebrewNameVariants(norm).some((variant) => UNISEX_FUZZY_SET.has(variant));
 }
 
+const OPEN_CONSTRAINT: ConstraintDefinition = {
+  id: "none",
+  tier: "classic",
+  label: "ללא הגבלה",
+  description: "כל שם פרטי ישראלי תקף",
+  liveClientCheck: true,
+  matcher: () => true,
+};
+
 /**
  * All 18 verified constraints per docs/GAME_SPEC.md §4.1:
  * `none` + 10 Classic + 7 Spicy (every constraint matches >= 97 names in NAMES_DB).
  */
 export const ROUND_CONSTRAINTS: readonly ConstraintDefinition[] = Object.freeze([
   // 0. Open / Warm-up
-  {
-    id: "none",
-    tier: "classic",
-    label: "ללא הגבלה",
-    description: "כל שם פרטי ישראלי תקף",
-    liveClientCheck: true,
-    matcher: () => true,
-  },
+  OPEN_CONSTRAINT,
 
   // Classic (10)
   {
@@ -215,7 +217,7 @@ const SPICY_ACTIVE_IDS = SPICY_ACTIVE_CONSTRAINT_IDS;
 const ALL_ACTIVE_IDS = ALL_ACTIVE_CONSTRAINT_IDS;
 
 export function getConstraintById(id: ConstraintId): ConstraintDefinition {
-  return CONSTRAINT_BY_ID.get(id) ?? ROUND_CONSTRAINTS[0]!;
+  return CONSTRAINT_BY_ID.get(id) ?? OPEN_CONSTRAINT;
 }
 
 export function matchesConstraint(name: string, constraintId: ConstraintId): boolean {
@@ -398,7 +400,10 @@ export function selectNextConstraint(
 
   if (validPool.length > 0) {
     return (
-      pickFromPool(validPool, used, rng) ?? pickFromPool(validPool, new Set(), rng) ?? validPool[0]!
+      pickFromPool(validPool, used, rng) ??
+      pickFromPool(validPool, new Set(), rng) ??
+      validPool[0] ??
+      "none"
     );
   }
 
