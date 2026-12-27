@@ -103,9 +103,9 @@ jobs:
                 '' \
                 "Missing required Netlify deployment secret(s): \`${missing[*]}\`." \
                 '' \
-                '**Required `production` environment secrets:** `NETLIFY_AUTH_TOKEN` and `NETLIFY_SITE_ID`.' \
+                "**Required \`production\` environment secrets:** \`NETLIFY_AUTH_TOKEN\` and \`NETLIFY_SITE_ID\`." \
                 '' \
-                'Configure them under **Settings -> Environments -> production -> Environment secrets** (restricted to the `main` branch), then re-run **Deploy** via `workflow_dispatch`.' \
+                "Configure them under **Settings -> Environments -> production -> Environment secrets** (restricted to the \`main\` branch), then re-run **Deploy** via \`workflow_dispatch\`." \
                 >> "$GITHUB_STEP_SUMMARY"
             fi
             exit 1
