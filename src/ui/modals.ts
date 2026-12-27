@@ -25,6 +25,7 @@ import {
   Trophy,
   X,
 } from "lucide";
+import { getCountryMeta } from "@/data/countryMeta";
 import { getLoadedNamesDb } from "@/data/namesMeta";
 import {
   formatDailyCountdown,
@@ -33,6 +34,7 @@ import {
   getMsUntilNextDailyReset,
 } from "@/engine";
 import type { DailyChallengeResult } from "@/network";
+import type { GameCountry } from "@/types";
 import { announceAssertive, announcePolite, mountAnnouncerScope } from "./announcer";
 import { createInvitePanel } from "./components/invitePanel";
 import { copyToClipboard, type DomChild, el, formatNumber, icon, isShareAbortError } from "./dom";
@@ -433,7 +435,12 @@ function createAccessibleDialog(container: HTMLElement, config: DialogConfig): M
 /**
  * Opens the "איך משחקים ב-Namesis?" rules modal per docs/GAME_SPEC.md §7.2.
  */
-export function openHowToPlayModal(container: HTMLElement, onClose?: () => void): ModalHandle {
+export function openHowToPlayModal(
+  container: HTMLElement,
+  onClose?: () => void,
+  country: GameCountry = "IL",
+): ModalHandle {
+  const countryMeta = getCountryMeta(country);
   const steps: ReadonlyArray<{ num: string; title: string; desc: string }> = [
     {
       num: "1",
@@ -443,7 +450,7 @@ export function openHowToPlayModal(container: HTMLElement, onClose?: () => void)
     {
       num: "2",
       title: "חושבים על שם נדיר",
-      desc: "בכל סיבוב מקבלים אילוץ ובוחרים שם פרטי ישראלי אמיתי שיש לכמה שפחות אנשים בארץ.",
+      desc: countryMeta.howToPlay.step2Desc,
     },
     {
       num: "3",
@@ -453,7 +460,7 @@ export function openHowToPlayModal(container: HTMLElement, onClose?: () => void)
     {
       num: "4",
       title: "אוספים נקודות ויהלומים 💎",
-      desc: "מקום 1 מקבל 100 נק׳, מקום 2 מקבל 70, מקום 3 מקבל 50 וכל שם תקף 25. שם עם פחות מ-15 אנשים בישראל מזכה בבונוס ייחודיות +20 💎!",
+      desc: countryMeta.howToPlay.step4Desc,
     },
   ];
 
@@ -482,38 +489,13 @@ export function openHowToPlayModal(container: HTMLElement, onClose?: () => void)
     ),
   );
 
-  const exampleDefinitions: ReadonlyArray<{
-    name: string;
-    fallbackCount: number;
-    badge: string;
-    tone: string;
-  }> = [
-    {
-      name: "דוד",
-      fallbackCount: 97354,
-      badge: "נפוץ מדי 😅",
-      tone: "border-rose-400/30 bg-rose-500/10 text-rose-200",
-    },
-    {
-      name: "עתליה",
-      fallbackCount: 615,
-      badge: "בחירה מעולה ✨",
-      tone: "border-amber-400/35 bg-amber-500/10 text-amber-200",
-    },
-    {
-      name: "מתושלח",
-      fallbackCount: 5,
-      badge: "בונוס ייחודיות 💎 +20",
-      tone: "border-violet-400/45 bg-violet-500/15 text-violet-200",
-    },
-  ];
-
-  const loadedNamesDb = getLoadedNamesDb();
-  const examples = exampleDefinitions.map((ex) => ({
+  const loadedNamesDb = countryMeta.code === "IL" ? getLoadedNamesDb() : null;
+  const examples = countryMeta.howToPlay.examples.map((ex) => ({
     name: ex.name,
     detail: `${formatNumber(loadedNamesDb?.[ex.name] ?? ex.fallbackCount)} אנשים`,
     badge: ex.badge,
     tone: ex.tone,
+    dir: ex.dir,
   }));
 
   const exampleStrip = el(
@@ -523,7 +505,7 @@ export function openHowToPlayModal(container: HTMLElement, onClose?: () => void)
       "div",
       { className: "flex items-center gap-1.5 text-xs font-bold text-amber-300" },
       icon(Sparkles, "w-4 h-4"),
-      el("span", { text: "דוגמה מהמאגר הישראלי (למ״ס)" }),
+      el("span", { text: countryMeta.howToPlay.exampleHeading }),
     ),
     el(
       "div",
@@ -532,7 +514,11 @@ export function openHowToPlayModal(container: HTMLElement, onClose?: () => void)
         el(
           "div",
           { className: `rounded-xl border p-2 text-center space-y-0.5 ${ex.tone}` },
-          el("div", { className: "font-black text-base text-white", text: ex.name }),
+          el("div", {
+            className: "font-black text-base text-white",
+            text: ex.name,
+            attrs: { dir: ex.dir },
+          }),
           el("div", { className: "text-xs opacity-90", text: ex.detail }),
           el("div", { className: "text-xs font-bold", text: ex.badge }),
         ),
