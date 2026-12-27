@@ -858,8 +858,16 @@ describe("netlify/functions/room relay authentication & sender-bound snapshots",
           return { modified: true };
         }
         if (options?.onlyIfMatch !== undefined) {
-          casAttempts += 1;
-          return { modified: false };
+          if (key.endsWith(":broadcast")) {
+            casAttempts += 1;
+            return { modified: false };
+          }
+          const existing = backing.get(key);
+          if (!existing || existing.etag !== options.onlyIfMatch) {
+            return { modified: false };
+          }
+          backing.set(key, { value, etag: '"updated-meta-etag"' });
+          return { modified: true };
         }
         backing.set(key, { value, etag: '"unconditional"' });
         return { modified: true };
@@ -1416,7 +1424,9 @@ describe("netlify/functions/room relay authentication & sender-bound snapshots",
       expect(afterIdleReclaim.status).toBe(200);
       const keysAfterIdle = listMemoryStoreKeysForTests("room:RCLM1:client:");
       expect(keysAfterIdle).toContain("room:RCLM1:client:s_4");
-      expect(keysAfterIdle).not.toContain("room:RCLM1:client:s_5");
+      expect(keysAfterIdle).toContain("room:RCLM1:client:s_reclaim_idle");
+      // Bounded batch reclamation frees a batch of idle slots and exits early once below capacity
+      expect(keysAfterIdle.length).toBeLessThan(MAX_SENDERS_PER_ROOM);
 
       // Active polling player s_4 can still poll cleanly
       const s4StillAlive = await post(
@@ -2110,14 +2120,15 @@ describe("netlify/functions/room Blobs query consolidation regressions", () => {
 
       const clientMetrics = tracker.getMetrics();
       expect(clientMetrics.waves).toBeLessThanOrEqual(2);
-      expect(clientMetrics.ops).toHaveLength(4);
+      expect(clientMetrics.ops).toHaveLength(3);
+      expect(clientMetrics.ops.some((o) => o.key.endsWith(":broadcast"))).toBe(false);
       expect(clientMetrics.ops.some((o) => o.key.includes(":snapshot:"))).toBe(false);
     }
 
     // Verify 10-player idle Blobs traffic drops >= 35% vs 100.7 ops/sec baseline
     // Idle host: 3 ops * (1000/750) = 4.0 ops/sec
-    // Idle 10 clients: 10 * (4 ops * (1000/750) + 2 ops / 3s) = 60.0 ops/sec -> 64.0 ops/sec total
-    const idleOpsPerSec10Players = 3 * (1000 / 750) + 10 * (4 * (1000 / 750) + 2 / 3);
+    // Idle 10 clients: 10 * (3 ops * (1000/750) + 2 ops / 3s) = 46.67 ops/sec -> 50.67 ops/sec total
+    const idleOpsPerSec10Players = 3 * (1000 / 750) + 10 * (3 * (1000 / 750) + 2 / 3);
     expect(idleOpsPerSec10Players).toBeLessThanOrEqual(100.7 * 0.65);
   });
 
@@ -2165,7 +2176,7 @@ describe("netlify/functions/room Blobs query consolidation regressions", () => {
     });
     const clientToken = joinRes.data["clientToken"] as string;
 
-    // 1. Fresh room baseRoom broadcast: 2 waves, 0 snapshotPrefix list calls
+    // 1. Fresh room baseRoom broadcast: 3 waves (read meta+broadcast, write broadcast, update meta.broadcastVersion), 0 snapshotPrefix list calls
     tracker.resetMetrics();
     const bc1 = await post({
       action: "host_broadcast",
@@ -2177,7 +2188,7 @@ describe("netlify/functions/room Blobs query consolidation regressions", () => {
       senderToPlayerId: { sender_1: "p_1" },
     });
     expect(bc1.status).toBe(200);
-    expect(tracker.getMetrics().waves).toBe(2);
+    expect(tracker.getMetrics().waves).toBe(3);
     expect(
       tracker.getMetrics().ops.filter((o) => o.op === "list" && o.key === "room:BCAST:snapshot:"),
     ).toHaveLength(0);
@@ -2238,7 +2249,7 @@ describe("netlify/functions/room Blobs query consolidation regressions", () => {
       senderToPlayerId: { sender_1: "p_1" },
     });
     expect(bc2.status).toBe(200);
-    expect(tracker.getMetrics().waves).toBe(2);
+    expect(tracker.getMetrics().waves).toBe(3);
     expect(
       tracker.getMetrics().ops.filter((o) => o.op === "list" && o.key === "room:BCAST:snapshot:"),
     ).toHaveLength(0);
