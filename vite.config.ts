@@ -186,6 +186,10 @@ export default defineConfig({
               name: "name-insights-card",
               test: /src[\\/]ui[\\/]components[\\/]nameInsightsCard/,
             },
+            {
+              name: "invite-panel",
+              test: /src[\\/]ui[\\/]components[\\/]invitePanel/,
+            },
           ],
         },
       },
