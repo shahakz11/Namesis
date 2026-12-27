@@ -11,8 +11,7 @@
  * - src/ui/       : XSS-safe DOM rendering, responsive RTL screens, modals, QR, confetti, live input hints
  */
 
-export type RoundPhase =
-  "lobby" | "countdown" | "input" | "finalizing" | "reveal" | "results" | "podium";
+export type RoundPhase = "lobby" | "countdown" | "input" | "finalizing" | "results" | "podium";
 
 export type AppScreen = "home" | "room";
 
@@ -540,7 +539,6 @@ const VALID_PHASES: ReadonlySet<string> = new Set<RoundPhase>([
   "countdown",
   "input",
   "finalizing",
-  "reveal",
   "results",
   "podium",
 ]);

@@ -193,7 +193,6 @@ export function formatDocumentTitle(options: DocumentTitleOptions): string {
       return roundLabel
         ? `${roundLabel} — ${DOCUMENT_TITLE_SUFFIX}`
         : `בחירת שם — ${DOCUMENT_TITLE_SUFFIX}`;
-    case "reveal":
     case "results":
       return roundLabel
         ? `תוצאות ${roundLabel} — ${DOCUMENT_TITLE_SUFFIX}`
@@ -2270,7 +2269,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       if (!room.isPaused) {
         maybeAdvanceInputRound();
       }
-    } else if (room.phase === "results" || room.phase === "reveal") {
+    } else if (room.phase === "results") {
       mountedView?.results?.patch(room);
     } else if (room.phase === "podium") {
       mountedView?.podium?.patch(room);
@@ -3508,7 +3507,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       mountedView.lobby.patch(room, peerStatus);
     } else if ((room.phase === "input" || room.phase === "finalizing") && mountedView.input) {
       mountedView.input.patchRoom(room);
-    } else if ((room.phase === "results" || room.phase === "reveal") && mountedView.results) {
+    } else if (room.phase === "results" && mountedView.results) {
       mountedView.results.patch(room);
     } else if (room.phase === "podium" && mountedView.podium) {
       mountedView.podium.patch(room);
@@ -4017,7 +4016,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       return;
     }
 
-    if (effectivePhase === "results" || effectivePhase === "reveal") {
+    if (effectivePhase === "results") {
       const mountResults = (mod: typeof import("./screens/results")): void => {
         if (!isMountCurrent() || !room) return;
         const resultsView = mod.createResultsScreen(room, role, localPlayerId, previousRanks, {
