@@ -3,6 +3,7 @@ import { NAMES_DB, NAMES_DB_COUNT } from "@/data/namesDb";
 import {
   getFuzzyHebrewNameVariants,
   getHebrewNameVariants,
+  hasFinalEligibleLetter,
   isValidHebrewName,
   lettersOnly,
   normalizeHebrewName,
@@ -52,6 +53,38 @@ describe("normalize", () => {
       expect(unifyFinalLetters("מלך")).toBe("מלכ");
       expect(unifyFinalLetters("יוסף")).toBe("יוספ");
       expect(unifyFinalLetters("עץ")).toBe("עצ");
+      expect(unifyFinalLetters("בן-ציון")).toBe("בנ-ציונ");
+    });
+
+    it("returns strings without final letters unchanged", () => {
+      expect(unifyFinalLetters("")).toBe("");
+      expect(unifyFinalLetters("דוד")).toBe("דוד");
+      expect(unifyFinalLetters("כמנפצ")).toBe("כמנפצ");
+      expect(unifyFinalLetters("אבגדהוזחטי")).toBe("אבגדהוזחטי");
+      expect(unifyFinalLetters("בת-שבע")).toBe("בת-שבע");
+    });
+  });
+
+  describe("hasFinalEligibleLetter", () => {
+    it("returns true for all five final letters and all five medial equivalents", () => {
+      for (const ch of ["ך", "ם", "ן", "ף", "ץ", "כ", "מ", "נ", "פ", "צ"]) {
+        expect(hasFinalEligibleLetter(ch)).toBe(true);
+        expect(hasFinalEligibleLetter(`אב${ch}גד`)).toBe(true);
+      }
+      expect(hasFinalEligibleLetter("אברהם")).toBe(true);
+      expect(hasFinalEligibleLetter("מיכל")).toBe(true);
+      expect(hasFinalEligibleLetter("נועה")).toBe(true);
+      expect(hasFinalEligibleLetter("ריף")).toBe(true);
+      expect(hasFinalEligibleLetter("ציון")).toBe(true);
+    });
+
+    it("returns false for Hebrew strings without final-eligible letters and non-Hebrew inputs", () => {
+      expect(hasFinalEligibleLetter("")).toBe(false);
+      expect(hasFinalEligibleLetter("אבג")).toBe(false);
+      expect(hasFinalEligibleLetter("דוד")).toBe(false);
+      expect(hasFinalEligibleLetter("אבגדהוזחטילסעקרשת")).toBe(false);
+      expect(hasFinalEligibleLetter("בת-שבע")).toBe(false);
+      expect(hasFinalEligibleLetter("David-123")).toBe(false);
     });
   });
 

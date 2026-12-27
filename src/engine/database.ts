@@ -12,6 +12,7 @@ import {
 } from "@/types";
 import {
   getFuzzyHebrewNameVariants,
+  hasFinalEligibleLetter,
   isValidHebrewName,
   normalizeHebrewName,
   resolveHebrewName,
@@ -260,66 +261,101 @@ export function createNameDatabase(
     }
   }
 
-  let exactIndex = new Map<string, IndexedEntry>();
   let fuzzyIndex: Map<string, IndexedEntry> | null = null;
-  let cachedKeys: readonly string[] = [];
+  let cachedKeys: readonly string[] | null = null;
+  let baseCount = baseEntries ? baseEntries.size : -1;
+  let remoteNewCount = 0;
 
-  function rebuildIndexes(): void {
-    exactIndex = new Map<string, IndexedEntry>();
-    fuzzyIndex = null;
+  function hasBaseKey(key: string): boolean {
+    if (baseEntries) {
+      return baseEntries.has(key);
+    }
+    return Object.hasOwn(effectiveBase, key);
+  }
 
-    const applyLayer = (layer: Map<string, IndexedEntry>): void => {
-      for (const [key, entry] of layer.entries()) {
-        exactIndex.set(key, entry);
+  function ensureCachedKeys(): readonly string[] {
+    if (cachedKeys === null) {
+      if (baseEntries) {
+        cachedKeys = Object.freeze(Array.from(baseEntries.keys()));
+      } else {
+        const keys = Object.keys(effectiveBase);
+        baseCount = keys.length;
+        cachedKeys = Object.freeze(keys);
       }
-    };
+    }
+    return cachedKeys;
+  }
 
-    // Precedence: local_db -> data_gov_il (session)
-    if (isPreNormalizedBase) {
-      // Pre-audited bundled dataset with canonical keys and positive integer counts.
-      const bundledKeys = Object.keys(effectiveBase);
-      for (let i = 0; i < bundledKeys.length; i += 1) {
-        const key = bundledKeys[i];
-        if (key === undefined) continue;
-        const count = effectiveBase[key];
-        if (count === undefined) continue;
-        exactIndex.set(key, {
-          canonical: key,
+  function lookupExact(variant: string): IndexedEntry | undefined {
+    const remote = remoteEntries.get(variant);
+    if (remote) return remote;
+    if (baseEntries) {
+      return baseEntries.get(variant);
+    }
+    if (Object.hasOwn(effectiveBase, variant)) {
+      const count = effectiveBase[variant];
+      if (count !== undefined) {
+        return {
+          canonical: variant,
           count,
           source: "local_db",
-        });
+        };
       }
-      if (remoteEntries.size === 0) {
-        cachedKeys = Object.freeze(bundledKeys);
-        return;
-      }
-    } else if (baseEntries) {
-      applyLayer(baseEntries);
     }
+    return undefined;
+  }
 
-    applyLayer(remoteEntries);
-
-    cachedKeys = Object.freeze(Array.from(exactIndex.keys()));
+  function lookupCountExact(key: string): number | undefined {
+    const remote = remoteEntries.get(key);
+    if (remote) return remote.count;
+    if (baseEntries) {
+      return baseEntries.get(key)?.count;
+    }
+    return Object.hasOwn(effectiveBase, key) ? effectiveBase[key] : undefined;
   }
 
   function ensureFuzzyIndex(): Map<string, IndexedEntry> {
     if (fuzzyIndex) return fuzzyIndex;
     const next = new Map<string, IndexedEntry>();
-    for (const [key, entry] of exactIndex.entries()) {
-      next.set(unifyFinalLetters(key), entry);
+
+    // Sparse base pass: only index keys containing a final letter (`unified !== key`)
+    // or medial keys that overwrite an earlier final-letter collision (`next.has(key)`),
+    // preserving exact last-key-wins semantics of a full scan.
+    if (baseEntries) {
+      for (const [key, entry] of baseEntries.entries()) {
+        const unified = unifyFinalLetters(key);
+        if (unified !== key || next.has(key)) {
+          next.set(unified, entry);
+        }
+      }
+    } else {
+      const keys = ensureCachedKeys();
+      for (const key of keys) {
+        const unified = unifyFinalLetters(key);
+        if (unified !== key || next.has(key)) {
+          const count = effectiveBase[key];
+          if (count !== undefined) {
+            next.set(unified, {
+              canonical: key,
+              count,
+              source: "local_db",
+            });
+          }
+        }
+      }
     }
-    // Re-apply overlays in precedence order so a higher-priority layer always wins
-    // on final-letter collisions even when exactIndex key insertion order differs.
+
+    // Always apply remote entries after base keys so `data_gov_il` hits keep precedence
+    // on final-letter collisions.
     if (remoteEntries.size > 0) {
       for (const [key, entry] of remoteEntries.entries()) {
         next.set(unifyFinalLetters(key), entry);
       }
     }
+
     fuzzyIndex = next;
     return next;
   }
-
-  rebuildIndexes();
 
   function lookup(rawName: string): NameLookupResult {
     const norm = normalizeHebrewName(rawName);
@@ -327,10 +363,9 @@ export function createNameDatabase(
       return { found: false, canonical: "", count: 0, source: "none" };
     }
 
-    const hit = resolveHebrewName(
-      norm,
-      (variant) => exactIndex.get(variant),
-      (variant) => ensureFuzzyIndex().get(variant),
+    const canMatchFuzzy = hasFinalEligibleLetter(norm);
+    const hit = resolveHebrewName(norm, lookupExact, (variant) =>
+      canMatchFuzzy ? (ensureFuzzyIndex().get(variant) ?? lookupExact(variant)) : undefined,
     );
     if (hit) {
       return {
@@ -421,8 +456,10 @@ export function createNameDatabase(
           count: matched.count,
           source: "data_gov_il",
         };
+        if (!remoteEntries.has(entry.canonical) && !hasBaseKey(entry.canonical)) {
+          remoteNewCount += 1;
+        }
         remoteEntries.set(entry.canonical, entry);
-        exactIndex.set(entry.canonical, entry);
         if (fuzzyIndex) {
           fuzzyIndex.set(unifyFinalLetters(entry.canonical), entry);
         }
@@ -455,18 +492,21 @@ export function createNameDatabase(
   }
 
   function getCount(): number {
-    return exactIndex.size;
+    if (baseCount < 0) {
+      ensureCachedKeys();
+    }
+    return baseCount + remoteNewCount;
   }
 
   function getAllKeys(): readonly string[] {
-    return cachedKeys;
+    return ensureCachedKeys();
   }
 
   function getCountForKey(key: string): number | undefined {
-    const direct = exactIndex.get(key);
-    if (direct) return direct.count;
+    const direct = lookupCountExact(key);
+    if (direct !== undefined) return direct;
     const norm = normalizeHebrewName(key);
-    return exactIndex.get(norm)?.count;
+    return norm === key ? undefined : lookupCountExact(norm);
   }
 
   return {
