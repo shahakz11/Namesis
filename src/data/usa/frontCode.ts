@@ -24,10 +24,10 @@ export function encodeFrontCodedNames(
   const counts = new Array<number>(names.length);
   let prev = "";
 
-  for (let i = 0; i < names.length; i += 1) {
-    const name = names[i]!;
-    const count = entries[name]!;
-    if (!Number.isInteger(count) || count < 1) {
+  let i = 0;
+  for (const name of names) {
+    const count = entries[name];
+    if (count === undefined || !Number.isInteger(count) || count < 1) {
       throw new Error(`Invalid count for name "${name}": ${String(count)}`);
     }
     const maxPrefix = Math.min(prev.length, name.length);
@@ -38,6 +38,7 @@ export function encodeFrontCodedNames(
     lines[i] = `${prefixLen}${name.slice(prefixLen)}`;
     counts[i] = count;
     prev = name;
+    i += 1;
   }
 
   return {
