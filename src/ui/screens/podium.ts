@@ -43,6 +43,7 @@ import {
   type AppRole,
   type AudioCue,
   type ConstraintId,
+  DEFAULT_COUNTRY_CODE,
   type GameCountry,
   getOwnRecordValue,
   type NameHighlightRecord,
@@ -251,13 +252,17 @@ function buildRoundRecapAccordion(
     className: "space-y-2.5",
   });
 
+  const country = room.settings.country ?? DEFAULT_COUNTRY_CODE;
+
   for (const roundNum of roundNumbers) {
     const results =
       getOwnRecordValue(room.roundResults as Record<string, RoundResult[]>, String(roundNum)) ?? [];
     const constraintId = room.roundConstraints
       ? getOwnRecordValue(room.roundConstraints as Record<string, ConstraintId>, String(roundNum))
       : undefined;
-    const constraintLabel = constraintId ? getConstraintById(constraintId).label : "סיבוב רגיל";
+    const constraintLabel = constraintId
+      ? getConstraintById(constraintId, country).label
+      : "סיבוב רגיל";
 
     const validResults = results.filter((r) => r.status === "valid");
     const winners = validResults.filter((r) => r.rank === 1);

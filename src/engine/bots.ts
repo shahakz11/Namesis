@@ -154,7 +154,7 @@ function getBucketedPool(
   const cached = byConstraint.get(constraintId);
   if (cached) return cached;
 
-  const constraint = getConstraintById(constraintId);
+  const constraint = getConstraintById(constraintId, calibration.country);
   const buckets: [string[], string[], string[], string[]] = [[], [], [], []];
   if (constraint.id === "none") {
     for (let i = 0; i < allKeys.length; i += 1) {
@@ -171,7 +171,11 @@ function getBucketedPool(
 
   const matching: string[] = [];
 
-  if (constraint.id === "unisex" && allKeys.length > UNISEX_CANDIDATE_KEYS.length) {
+  if (
+    constraint.id === "unisex" &&
+    calibration.country === "IL" &&
+    allKeys.length > UNISEX_CANDIDATE_KEYS.length
+  ) {
     for (let i = 0; i < UNISEX_CANDIDATE_KEYS.length; i += 1) {
       const key = UNISEX_CANDIDATE_KEYS[i];
       if (key === undefined) continue;
@@ -245,7 +249,7 @@ function pickUniqueFromList(
  * rarity tiers while avoiding guesses already chosen by other bots this round.
  *
  * Uses cached per-constraint rarity buckets + O(1) rejection sampling so bot
- * selection remains instant even on full datasets (15,000–105,000+ names).
+ * selection remains instant even on full CBS or SSA datasets (15,000–105,000+ names).
  */
 export function pickBotGuess(
   constraintId: ConstraintId,

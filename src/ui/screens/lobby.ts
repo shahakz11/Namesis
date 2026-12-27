@@ -28,11 +28,11 @@ import {
 import { COUNTRY_META, getCountryMeta } from "@/data/countryMeta";
 import { getCountryCalibration } from "@/engine/calibration";
 import {
-  ALL_ACTIVE_CONSTRAINT_IDS,
-  CLASSIC_ACTIVE_CONSTRAINT_IDS,
+  getAllActiveConstraintIds,
+  getClassicActiveConstraintIds,
   getConstraintById,
-  ROUND_CONSTRAINTS,
-  SPICY_ACTIVE_CONSTRAINT_IDS,
+  getConstraintsForCountry,
+  getSpicyActiveConstraintIds,
 } from "@/engine/constraints";
 import {
   type AppRole,
@@ -40,6 +40,8 @@ import {
   type ConstraintDefinition,
   type ConstraintId,
   type ConstraintMode,
+  type CountryCode,
+  DEFAULT_COUNTRY_CODE,
   DEFAULT_PLAYER_AVATAR,
   GAME_COUNTRIES,
   type GameCountry,
@@ -216,29 +218,72 @@ const LOBBY_MODE_PRESETS: Readonly<Record<LobbyConstraintMode, LobbyModePreset>>
   },
 };
 
-const ACTIVE_CONSTRAINT_ID_SET: ReadonlySet<ConstraintId> = new Set(ALL_ACTIVE_CONSTRAINT_IDS);
+const US_LOBBY_MODE_PRESETS: Readonly<Record<LobbyConstraintMode, LobbyModePreset>> = {
+  classic: {
+    label: "קלאסי",
+    guestBadge: "מצב קלאסי",
+    tierLabel: "Classic US Pack",
+    tierClass: "bg-indigo-500/20 border-indigo-400/40 text-indigo-200",
+    guestBadgeClass: "bg-indigo-500/20 border-indigo-400/40 text-indigo-200",
+    preview:
+      "Round 1 is open for warm-up, then classic English rules like starting letter (A, J, M), name length, vowel ending, and US unisex names.",
+  },
+  spicy: {
+    label: "חריף 🌶️",
+    guestBadge: "מצב חריף 🌶️",
+    tierLabel: "Spicy US Pack 🌶️",
+    tierClass: "bg-rose-500/20 border-rose-400/45 text-rose-200",
+    guestBadgeClass: "bg-rose-500/20 border-rose-400/45 text-rose-200",
+    preview:
+      "Advanced English challenges from Round 1 — all unique letters, double letters, no A/E, rare starting letters (Q/X/Z), and more.",
+  },
+  none: {
+    label: "פתוח",
+    guestBadge: "מצב פתוח",
+    tierLabel: "No Restrictions",
+    tierClass: "bg-emerald-500/20 border-emerald-400/40 text-emerald-200",
+    guestBadgeClass: "bg-emerald-500/20 border-emerald-400/40 text-emerald-200",
+    preview:
+      "Open game with no restrictions — any valid US English first name is accepted every round.",
+  },
+  custom: {
+    label: "מותאם אישית",
+    guestBadge: "מותאם אישית",
+    tierLabel: "Custom US Pool",
+    tierClass: "bg-amber-400/15 border-amber-400/35 text-amber-300",
+    guestBadgeClass: "bg-amber-400/15 border-amber-400/35 text-amber-300",
+    preview: "Choose exactly which classic and spicy English rules to include in your game pool.",
+  },
+};
 
-const CLASSIC_ACTIVE_CONSTRAINTS: readonly ConstraintDefinition[] = ROUND_CONSTRAINTS.filter(
-  (c) => c.tier === "classic" && c.id !== "none",
-);
+export const LOBBY_MODE_PRESETS_BY_COUNTRY: Readonly<
+  Record<CountryCode, Readonly<Record<LobbyConstraintMode, LobbyModePreset>>>
+> = Object.freeze({
+  IL: LOBBY_MODE_PRESETS,
+  US: US_LOBBY_MODE_PRESETS,
+});
 
-const SPICY_ACTIVE_CONSTRAINTS: readonly ConstraintDefinition[] = ROUND_CONSTRAINTS.filter(
-  (c) => c.tier === "spicy",
-);
-
-const TOTAL_ACTIVE_CONSTRAINTS = ALL_ACTIVE_CONSTRAINT_IDS.length;
+function getLobbyModePresets(
+  country: CountryCode = DEFAULT_COUNTRY_CODE,
+): Readonly<Record<LobbyConstraintMode, LobbyModePreset>> {
+  return LOBBY_MODE_PRESETS_BY_COUNTRY[country] ?? LOBBY_MODE_PRESETS;
+}
 
 export function resolveLobbyMode(mode: ConstraintMode): LobbyConstraintMode {
   if (mode === "spicy" || mode === "none" || mode === "custom") return mode;
   return "classic";
 }
 
-export function normalizeCustomConstraintPool(pool?: readonly ConstraintId[]): ConstraintId[] {
+export function normalizeCustomConstraintPool(
+  pool?: readonly ConstraintId[],
+  country: CountryCode = DEFAULT_COUNTRY_CODE,
+): ConstraintId[] {
   if (!Array.isArray(pool) || pool.length === 0) return [];
+  const activeSet = new Set<ConstraintId>(getAllActiveConstraintIds(country));
   const seen = new Set<ConstraintId>();
   const normalized: ConstraintId[] = [];
   for (const id of pool) {
-    if (ACTIVE_CONSTRAINT_ID_SET.has(id) && !seen.has(id)) {
+    if (activeSet.has(id) && !seen.has(id)) {
       seen.add(id);
       normalized.push(id);
     }
@@ -1323,8 +1368,11 @@ export function createLobbyScreen(
       : "min-h-[44px] flex items-center justify-between gap-2.5 px-3 py-2 rounded-xl bg-rose-950/45 border border-rose-500/45 cursor-pointer select-none transition";
   };
 
+  const getRoomCountry = (room: RoomState = currentRoom): CountryCode =>
+    room.settings.country ?? DEFAULT_COUNTRY_CODE;
+
   const applyCustomPoolUpdate = (nextPool: readonly ConstraintId[]): void => {
-    const normalized = normalizeCustomConstraintPool(nextPool);
+    const normalized = normalizeCustomConstraintPool(nextPool, getRoomCountry());
     customGuardrailTriggered = false;
     callbacks.onUpdateSettings({
       constraintMode: "custom",
@@ -1343,11 +1391,13 @@ export function createLobbyScreen(
       return;
     }
 
-    const normalized = normalizeCustomConstraintPool(pool);
+    const country = getRoomCountry();
+    const totalActiveConstraints = getAllActiveConstraintIds(country).length;
+    const normalized = normalizeCustomConstraintPool(pool, country);
     const selectedSet = new Set<ConstraintId>(normalized);
 
     if (customPoolCountBadge) {
-      customPoolCountBadge.textContent = `${normalized.length} מתוך ${TOTAL_ACTIVE_CONSTRAINTS} נבחרו`;
+      customPoolCountBadge.textContent = `${normalized.length} מתוך ${totalActiveConstraints} נבחרו`;
     }
     if (customPoolGuestPreviewBadge) {
       customPoolGuestPreviewBadge.textContent = `"${formatCustomModeBadgeText(normalized.length)}"`;
@@ -1375,9 +1425,11 @@ export function createLobbyScreen(
   };
 
   const updateModePreview = (mode: LobbyConstraintMode): void => {
-    const preset = LOBBY_MODE_PRESETS[mode];
+    const country = getRoomCountry();
+    const preset = getLobbyModePresets(country)[mode];
     if (modePreviewBox) {
       modePreviewBox.hidden = mode === "custom";
+      modePreviewBox.setAttribute("dir", country === "US" ? "ltr" : "rtl");
     }
     if (modePreviewTier) {
       modePreviewTier.textContent = preset.tierLabel;
@@ -1390,6 +1442,17 @@ export function createLobbyScreen(
   };
 
   if (isHost) {
+    const initialCountry = getRoomCountry(initialRoom);
+    const countryConstraints = getConstraintsForCountry(initialCountry);
+    const countryAllActiveIds = getAllActiveConstraintIds(initialCountry);
+    const countryClassicActiveIds = getClassicActiveConstraintIds(initialCountry);
+    const countrySpicyActiveIds = getSpicyActiveConstraintIds(initialCountry);
+    const countryClassicConstraints = countryConstraints.filter(
+      (c) => c.tier === "classic" && c.id !== "none",
+    );
+    const countrySpicyConstraints = countryConstraints.filter((c) => c.tier === "spicy");
+    const initialPresets = getLobbyModePresets(initialCountry);
+
     const groupClass = soloMode
       ? "grid grid-cols-2 sm:grid-cols-4 gap-1 bg-slate-950/75 p-1 rounded-2xl border border-white/10"
       : "grid grid-cols-2 sm:grid-cols-4 gap-2";
@@ -1405,7 +1468,7 @@ export function createLobbyScreen(
       const btn = el("button", {
         id: `btn-mode-${mode}`,
         className: pillClass(active),
-        text: LOBBY_MODE_PRESETS[mode].label,
+        text: initialPresets[mode].label,
         attrs: {
           type: "button",
           "aria-pressed": String(active),
@@ -1414,11 +1477,15 @@ export function createLobbyScreen(
         on: {
           click: () => {
             if (mode === "custom") {
+              const roomCountry = getRoomCountry();
               const existingPool = normalizeCustomConstraintPool(
                 currentRoom.settings.customConstraintPool,
+                roomCountry,
               );
               const nextPool =
-                existingPool.length > 0 ? existingPool : [...ALL_ACTIVE_CONSTRAINT_IDS];
+                existingPool.length > 0
+                  ? existingPool
+                  : [...getAllActiveConstraintIds(roomCountry)];
               applyCustomPoolUpdate(nextPool);
               return;
             }
@@ -1445,7 +1512,7 @@ export function createLobbyScreen(
         id: "mode-preview-box",
         className:
           "rounded-2xl border border-slate-700/75 bg-slate-900/65 px-3.5 py-2.5 space-y-1.5 text-start",
-        attrs: { dir: "rtl" },
+        attrs: { dir: initialCountry === "US" ? "ltr" : "rtl" },
       },
       el(
         "div",
@@ -1467,12 +1534,13 @@ export function createLobbyScreen(
       id: "btn-custom-preset-all",
       className:
         "min-h-[36px] px-2.5 py-1 rounded-lg bg-slate-800/80 border border-slate-700/70 hover:bg-slate-700 text-slate-200 text-xs font-semibold transition",
-      text: `הכל (${ALL_ACTIVE_CONSTRAINT_IDS.length})`,
+      text: `הכל (${countryAllActiveIds.length})`,
       attrs: { type: "button" },
       on: {
         click: () => {
-          applyCustomPoolUpdate(ALL_ACTIVE_CONSTRAINT_IDS);
-          announcePolite(`נבחרו כל ${ALL_ACTIVE_CONSTRAINT_IDS.length} החוקים`);
+          const ids = getAllActiveConstraintIds(getRoomCountry());
+          applyCustomPoolUpdate(ids);
+          announcePolite(`נבחרו כל ${ids.length} החוקים`);
         },
       },
     });
@@ -1481,12 +1549,13 @@ export function createLobbyScreen(
       id: "btn-custom-preset-classic",
       className:
         "min-h-[36px] px-2.5 py-1 rounded-lg bg-indigo-950/70 border border-indigo-500/35 hover:bg-indigo-900/70 text-indigo-200 text-xs font-semibold transition",
-      text: `קלאסי (${CLASSIC_ACTIVE_CONSTRAINT_IDS.length})`,
+      text: `קלאסי (${countryClassicActiveIds.length})`,
       attrs: { type: "button" },
       on: {
         click: () => {
-          applyCustomPoolUpdate(CLASSIC_ACTIVE_CONSTRAINT_IDS);
-          announcePolite(`נבחרו ${CLASSIC_ACTIVE_CONSTRAINT_IDS.length} חוקים קלאסיים`);
+          const ids = getClassicActiveConstraintIds(getRoomCountry());
+          applyCustomPoolUpdate(ids);
+          announcePolite(`נבחרו ${ids.length} חוקים קלאסיים`);
         },
       },
     });
@@ -1495,12 +1564,13 @@ export function createLobbyScreen(
       id: "btn-custom-preset-spicy",
       className:
         "min-h-[36px] px-2.5 py-1 rounded-lg bg-rose-950/60 border border-rose-500/35 hover:bg-rose-900/60 text-rose-200 text-xs font-semibold transition",
-      text: `חריף 🌶️ (${SPICY_ACTIVE_CONSTRAINT_IDS.length})`,
+      text: `חריף 🌶️ (${countrySpicyActiveIds.length})`,
       attrs: { type: "button" },
       on: {
         click: () => {
-          applyCustomPoolUpdate(SPICY_ACTIVE_CONSTRAINT_IDS);
-          announcePolite(`נבחרו ${SPICY_ACTIVE_CONSTRAINT_IDS.length} חוקים חריפים`);
+          const ids = getSpicyActiveConstraintIds(getRoomCountry());
+          applyCustomPoolUpdate(ids);
+          announcePolite(`נבחרו ${ids.length} חוקים חריפים`);
         },
       },
     });
@@ -1543,8 +1613,10 @@ export function createLobbyScreen(
           dataset: { customRuleId: rule.id, customRuleTier: tier },
           on: {
             change: () => {
+              const roomCountry = getRoomCountry();
               const currentPool = normalizeCustomConstraintPool(
                 currentRoom.settings.customConstraintPool,
+                roomCountry,
               );
               const nextSet = new Set<ConstraintId>(currentPool);
               if (checkbox.checked) {
@@ -1561,7 +1633,9 @@ export function createLobbyScreen(
                 }
                 nextSet.delete(rule.id);
               }
-              const orderedPool = ALL_ACTIVE_CONSTRAINT_IDS.filter((id) => nextSet.has(id));
+              const orderedPool = getAllActiveConstraintIds(roomCountry).filter((id) =>
+                nextSet.has(id),
+              );
               applyCustomPoolUpdate(orderedPool);
             },
           },
@@ -1614,7 +1688,7 @@ export function createLobbyScreen(
         id: "custom-rule-pool-drawer",
         className:
           "rounded-2xl bg-slate-950/75 border border-amber-400/25 p-3.5 sm:p-4 space-y-3.5 text-start",
-        attrs: { dir: "rtl", hidden: initialMode !== "custom" },
+        attrs: { dir: initialCountry === "US" ? "ltr" : "rtl", hidden: initialMode !== "custom" },
       },
       el(
         "div",
@@ -1640,8 +1714,8 @@ export function createLobbyScreen(
       el(
         "div",
         { className: "space-y-4" },
-        buildRuleSection("קלאסי", "classic", CLASSIC_ACTIVE_CONSTRAINTS),
-        buildRuleSection("חריף 🌶️", "spicy", SPICY_ACTIVE_CONSTRAINTS),
+        buildRuleSection("קלאסי", "classic", countryClassicConstraints),
+        buildRuleSection("חריף 🌶️", "spicy", countrySpicyConstraints),
       ),
       el(
         "div",
@@ -1655,7 +1729,6 @@ export function createLobbyScreen(
     );
     syncCustomDrawer(initialMode, initialRoom.settings.customConstraintPool);
 
-    const initialCountry = resolveGameCountry(initialRoom.settings.country);
     const countryGroup = el("div", {
       id: "lobby-country-selector",
       className: soloMode
@@ -2251,8 +2324,10 @@ export function createLobbyScreen(
         }
       }
 
+      const roomCountry = getRoomCountry(room);
       const customPoolCount = normalizeCustomConstraintPool(
         room.settings.customConstraintPool,
+        roomCountry,
       ).length;
       const hasValidCustomPool = activeMode !== "custom" || customPoolCount > 0;
       const canStart = connectedCount >= 2 && hasValidCustomPool;
@@ -2274,14 +2349,14 @@ export function createLobbyScreen(
       const activeCountry = resolveGameCountry(room.settings.country);
       const customPool =
         activeMode === "custom"
-          ? normalizeCustomConstraintPool(room.settings.customConstraintPool)
+          ? normalizeCustomConstraintPool(room.settings.customConstraintPool, activeCountry)
           : [];
       const nextSettingsSummarySignature = `${activeCountry}|${activeMode}|${room.settings.roundsCount}|${room.settings.roundDurationSec}|${customPool.join(",")}`;
       if (nextSettingsSummarySignature !== lastSettingsSummarySignature) {
         lastSettingsSummarySignature = nextSettingsSummarySignature;
         const countryMeta = getCountryMeta(activeCountry);
-        const modePreset = LOBBY_MODE_PRESETS[activeMode];
-        const customRuleLabels = customPool.map((id) => getConstraintById(id).label);
+        const modePreset = getLobbyModePresets(activeCountry)[activeMode];
+        const customRuleLabels = customPool.map((id) => getConstraintById(id, activeCountry).label);
         const guestBadgeText =
           activeMode === "custom"
             ? formatCustomModeBadgeText(customPool.length)

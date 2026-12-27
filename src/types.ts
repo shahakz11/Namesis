@@ -72,7 +72,29 @@ export type BuiltInConstraintId =
   | "contains_el_or_yah"
   | "starts_rare_letter";
 
-export type ConstraintId = BuiltInConstraintId | (string & {});
+export type UsBuiltInConstraintId =
+  | "none"
+  // Classic (10)
+  | "starts_a"
+  | "starts_j"
+  | "starts_m"
+  | "starts_s"
+  | "starts_c"
+  | "short_4"
+  | "long_7"
+  | "ends_a"
+  | "ends_vowel"
+  | "unisex"
+  // Spicy (7)
+  | "ends_consonant"
+  | "no_repeated_letters"
+  | "has_double_letter"
+  | "no_e_or_a"
+  | "contains_rare_letter"
+  | "ends_y"
+  | "starts_rare_letter";
+
+export type ConstraintId = BuiltInConstraintId | UsBuiltInConstraintId | (string & {});
 
 export interface ConstraintDefinition {
   id: ConstraintId;
@@ -81,7 +103,7 @@ export interface ConstraintDefinition {
   description: string;
   /** False for dictionary-backed constraints (e.g. `unisex`) so live input hints never leak DB membership. */
   liveClientCheck: boolean;
-  /** Receives a canonical normalized Hebrew name (nikud-stripped, trimmed). */
+  /** Receives a canonical normalized name for the active country. */
   matcher: (normalizedName: string) => boolean;
 }
 

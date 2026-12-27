@@ -48,9 +48,9 @@ import {
   loadDailyChallengeState,
   loadHostSession,
   loadPlayerAvatar,
+  loadPlayerProfile,
   loadPlayerSession,
   loadSoloCareerStats,
-  loadSoloNickname,
   recordDailyChallengeResult,
   recordSoloGameResult,
   type SavedHostSession,
@@ -58,8 +58,8 @@ import {
   type SoloRarestNameRecord,
   saveHostSession,
   savePlayerAvatar,
+  savePlayerProfile,
   savePlayerSession,
-  saveSoloNickname,
 } from "@/network/storage";
 import { detectSafeBaseUrl, extractRoomCodeFromUrl, sanitizeBaseUrl } from "@/network/url";
 import {
@@ -99,7 +99,7 @@ import {
 import { announcePolite, mountAnnouncerScope } from "./announcer";
 import { createHostStatusBanner, isHostBannerAlertStatus } from "./components/hostStatusBanner";
 import { createReactionOverlay } from "./components/reactions";
-import { el, icon } from "./dom";
+import { el, icon, stopConfetti } from "./dom";
 import {
   clientTransportLoader,
   countdownScreenLoader,
@@ -122,6 +122,264 @@ import type { InputView } from "./screens/input";
 import type { BlockedPlayerInfo, LobbyView } from "./screens/lobby";
 import type { PodiumDailyChallengeInfo, PodiumView } from "./screens/podium";
 import type { ResultsView } from "./screens/results";
+
+export interface ToastAction {
+  label: string;
+  ariaLabel?: string;
+  onClick: () => void;
+}
+
+export interface ToastOptions {
+  action?: ToastAction;
+  durationMs?: number;
+  persistAcrossNav?: boolean;
+}
+
+export interface ToastController {
+  element: HTMLDivElement;
+  showToast: (message: string, options?: ToastOptions) => void;
+  dismissToast: () => void;
+  handleScreenUnmount: () => void;
+  syncBottomOffset: (mountedInModal: boolean) => void;
+  dispose: () => void;
+}
+
+const TOAST_STICKY_FOOTER_GAP_PX = 12;
+
+export function createToastController(root: HTMLElement, modalRoot: HTMLElement): ToastController {
+  let toastTimeoutHandle: number | null = null;
+  let toastHideTimeoutHandle: number | null = null;
+  let isToastPopoverOpen = false;
+  let activeToastPersistAcrossNav = false;
+  let disposed = false;
+
+  // Visual toast overlay (`popover="manual"` in Top Layer anchored at bottom; screen-reader announcements go through the shared persistent announcer)
+  const toastEl = el("div", {
+    id: "toast-banner",
+    className:
+      "namesis-toast-popover transition-[opacity,transform] duration-200 opacity-0 translate-y-2",
+    attrs: {
+      popover: "manual",
+    },
+  });
+  const toastInner = el("div", {
+    className:
+      "pointer-events-none namesis-toast-pill rounded-full px-5 py-2 text-sm font-bold text-white max-w-md text-center",
+  });
+  toastEl.appendChild(toastInner);
+
+  const toastRegion = el(
+    "div",
+    {
+      id: "toast-region",
+      attrs: {
+        role: "region",
+        "aria-label": "התראות מערכת",
+        hidden: true,
+      },
+    },
+    toastEl,
+  );
+
+  const isToastOpenInTopLayer = (): boolean => {
+    if (isToastPopoverOpen) return true;
+    try {
+      return toastEl.matches(":popover-open");
+    } catch {
+      return false;
+    }
+  };
+
+  const safeHideToastPopover = (): void => {
+    if (typeof toastEl.hidePopover !== "function") {
+      isToastPopoverOpen = false;
+      return;
+    }
+    if (isToastOpenInTopLayer()) {
+      try {
+        toastEl.hidePopover();
+      } catch {
+        // Ignore when popover is already closed or unsupported
+      }
+    }
+    isToastPopoverOpen = false;
+  };
+
+  const syncBottomOffset = (mountedInModal: boolean): void => {
+    if (mountedInModal) {
+      toastEl.style.removeProperty("--namesis-toast-bottom-offset");
+      return;
+    }
+    const startBar = root.querySelector<HTMLElement>("#lobby-start-bar");
+    if (!startBar || startBar.hidden) {
+      toastEl.style.removeProperty("--namesis-toast-bottom-offset");
+      return;
+    }
+    const computed = window.getComputedStyle(startBar);
+    if (computed.display === "none" || computed.visibility === "hidden") {
+      toastEl.style.removeProperty("--namesis-toast-bottom-offset");
+      return;
+    }
+    const rectHeight = startBar.getBoundingClientRect().height;
+    const barHeight = rectHeight > 0 ? rectHeight : startBar.offsetHeight;
+    if (barHeight <= 0) {
+      toastEl.style.removeProperty("--namesis-toast-bottom-offset");
+      return;
+    }
+    const bottomOffsetPx = Math.ceil(barHeight) + TOAST_STICKY_FOOTER_GAP_PX;
+    toastEl.style.setProperty("--namesis-toast-bottom-offset", `${bottomOffsetPx}px`);
+  };
+
+  const syncToastMountTarget = (): boolean => {
+    const openDialog = modalRoot.querySelector<HTMLDialogElement>("dialog[open]");
+    const mountedInModal = openDialog !== null;
+    const targetParent: HTMLElement = openDialog ?? toastRegion;
+    if (toastEl.parentElement !== targetParent) {
+      safeHideToastPopover();
+      targetParent.appendChild(toastEl);
+    }
+    syncBottomOffset(mountedInModal);
+    return mountedInModal;
+  };
+
+  const clearToastTimeouts = (): void => {
+    if (toastTimeoutHandle !== null) {
+      window.clearTimeout(toastTimeoutHandle);
+      toastTimeoutHandle = null;
+    }
+    if (toastHideTimeoutHandle !== null) {
+      window.clearTimeout(toastHideTimeoutHandle);
+      toastHideTimeoutHandle = null;
+    }
+  };
+
+  const dismissToast = (): void => {
+    clearToastTimeouts();
+    activeToastPersistAcrossNav = false;
+    toastEl.classList.remove("opacity-100", "translate-y-0");
+    toastEl.classList.add("opacity-0", "translate-y-2");
+    toastInner.classList.remove("pointer-events-auto");
+    toastInner.classList.add("pointer-events-none");
+    safeHideToastPopover();
+    toastRegion.hidden = true;
+    toastInner.replaceChildren();
+  };
+
+  const handleScreenUnmount = (): void => {
+    if (activeToastPersistAcrossNav) {
+      activeToastPersistAcrossNav = false;
+      return;
+    }
+    dismissToast();
+  };
+
+  const showToast = (message: string, options?: ToastOptions): void => {
+    if (disposed || !message) return;
+
+    clearToastTimeouts();
+    activeToastPersistAcrossNav = Boolean(options?.persistAcrossNav);
+
+    const mountedInModal = syncToastMountTarget();
+    toastRegion.hidden = mountedInModal;
+    const action = options?.action;
+    if (action) {
+      toastInner.className =
+        "pointer-events-auto namesis-toast-pill w-full max-w-[min(28rem,calc(100vw-2rem))] rounded-2xl sm:rounded-full py-1.5 ps-3.5 pe-1.5 text-xs sm:text-sm font-bold text-white flex items-center justify-between gap-2.5";
+      const actionBtn = el(
+        "button",
+        {
+          className:
+            "min-h-[44px] px-3.5 rounded-full bg-amber-400/20 hover:bg-amber-400/30 border border-amber-400/40 text-amber-200 font-bold text-xs shrink-0 active:scale-95 transition inline-flex items-center justify-center whitespace-nowrap",
+          attrs: {
+            type: "button",
+            ...(action.ariaLabel ? { "aria-label": action.ariaLabel } : {}),
+          },
+          dataset: { toastAction: "true" },
+          on: {
+            click: () => {
+              action.onClick();
+            },
+          },
+        },
+        action.label,
+      );
+      toastInner.replaceChildren(
+        el(
+          "span",
+          { className: "flex items-center gap-2 min-w-0 text-start leading-snug" },
+          el("span", {
+            className: "w-2 h-2 rounded-full bg-rose-400 shrink-0",
+            attrs: { "aria-hidden": "true" },
+          }),
+          el("span", { className: "min-w-0 break-words", text: message }),
+        ),
+        actionBtn,
+      );
+    } else {
+      toastInner.className =
+        "pointer-events-auto namesis-toast-pill rounded-full px-5 py-2 text-sm font-bold text-white max-w-[min(28rem,calc(100vw-2rem))] text-center";
+      toastInner.textContent = message;
+    }
+    announcePolite(message);
+
+    const hasPopoverApi =
+      typeof toastEl.showPopover === "function" && typeof toastEl.hidePopover === "function";
+    if (hasPopoverApi) {
+      if (isToastOpenInTopLayer()) {
+        try {
+          toastEl.hidePopover();
+        } catch {
+          // Ignore if already closed
+        }
+        isToastPopoverOpen = false;
+      }
+      try {
+        toastEl.showPopover();
+        isToastPopoverOpen = true;
+      } catch {
+        isToastPopoverOpen = false;
+      }
+    }
+
+    toastEl.classList.remove("opacity-0", "translate-y-2");
+    toastEl.classList.add("opacity-100", "translate-y-0");
+    toastInner.classList.remove("pointer-events-none");
+    toastInner.classList.add("pointer-events-auto");
+
+    const durationMs = options?.durationMs ?? (action ? 5500 : 3200);
+    toastTimeoutHandle = window.setTimeout(() => {
+      activeToastPersistAcrossNav = false;
+      toastEl.classList.remove("opacity-100", "translate-y-0");
+      toastEl.classList.add("opacity-0", "translate-y-2");
+      toastInner.classList.remove("pointer-events-auto");
+      toastInner.classList.add("pointer-events-none");
+      toastTimeoutHandle = null;
+
+      toastHideTimeoutHandle = window.setTimeout(() => {
+        if (hasPopoverApi) {
+          safeHideToastPopover();
+        }
+        toastRegion.hidden = true;
+        toastInner.replaceChildren();
+        toastHideTimeoutHandle = null;
+      }, 200);
+    }, durationMs);
+  };
+
+  const dispose = (): void => {
+    disposed = true;
+    dismissToast();
+  };
+
+  return {
+    element: toastRegion,
+    showToast,
+    dismissToast,
+    handleScreenUnmount,
+    syncBottomOffset,
+    dispose,
+  };
+}
 
 interface MountedView {
   key: string;
@@ -388,17 +646,17 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   // Deep-link & saved session hints
   const urlRoomCode = extractRoomCodeFromUrl(window.location.search) ?? "";
   const savedSession = loadPlayerSession();
-  const savedAvatar = loadPlayerAvatar();
-  let preferredAvatar: PlayerAvatar = savedAvatar
-    ? { ...savedAvatar }
+  const savedProfile = loadPlayerProfile();
+  let preferredAvatar: PlayerAvatar = savedProfile.avatar
+    ? { ...savedProfile.avatar }
     : savedSession &&
         isValidAvatarEmoji(savedSession.avatarEmoji) &&
         isValidAvatarColor(savedSession.avatarColor)
       ? { emoji: savedSession.avatarEmoji, color: savedSession.avatarColor }
       : { ...DEFAULT_PLAYER_AVATAR };
+  let preferredNickname = savedProfile.nickname ?? "";
   let initialRoomCode =
     urlRoomCode || (savedSession ? sanitizeRoomCode(savedSession.roomCode) : "");
-  const initialNickname = savedSession?.nickname ?? "";
   let isDeepLinked = Boolean(urlRoomCode);
 
   // Transports & timers
@@ -419,9 +677,6 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   let joinTimeoutHandle: number | null = null;
   let hostStorageDebounceTimer: number | null = null;
   let pendingHostStorageSave = false;
-  let toastTimeoutHandle: number | null = null;
-  let toastHideTimeoutHandle: number | null = null;
-  let isToastPopoverOpen = false;
   let activeModal: ModalHandle | null = null;
   let activeInviteModal: RoomInviteModalHandle | null = null;
   let reconnectOverlay: HostReconnectOverlayHandle | null = null;
@@ -515,208 +770,10 @@ export function mountNamesisApp(root: HTMLElement): () => void {
 
   const modalRoot = el("div", { id: "modal-root" });
 
-  // Visual toast overlay (`popover="manual"` in Top Layer anchored at bottom; screen-reader announcements go through the shared persistent announcer)
-  const TOAST_STICKY_FOOTER_GAP_PX = 12;
-  const toastEl = el("div", {
-    id: "toast-banner",
-    className:
-      "namesis-toast-popover transition-[opacity,transform] duration-200 opacity-0 translate-y-2",
-    attrs: {
-      popover: "manual",
-    },
-  });
-  const toastInner = el("div", {
-    className:
-      "pointer-events-none namesis-toast-pill rounded-full px-5 py-2 text-sm font-bold text-white max-w-md text-center",
-  });
-  toastEl.appendChild(toastInner);
-
-  const toastRegion = el(
-    "div",
-    {
-      id: "toast-region",
-      attrs: {
-        role: "region",
-        "aria-label": "התראות מערכת",
-        hidden: true,
-      },
-    },
-    toastEl,
-  );
-
-  const isToastOpenInTopLayer = (): boolean => {
-    if (isToastPopoverOpen) return true;
-    try {
-      return toastEl.matches(":popover-open");
-    } catch {
-      return false;
-    }
-  };
-
-  const safeHideToastPopover = (): void => {
-    if (typeof toastEl.hidePopover !== "function") {
-      isToastPopoverOpen = false;
-      return;
-    }
-    if (isToastOpenInTopLayer()) {
-      try {
-        toastEl.hidePopover();
-      } catch {
-        // Ignore when popover is already closed or unsupported
-      }
-    }
-    isToastPopoverOpen = false;
-  };
-
-  const syncToastBottomOffset = (mountedInModal: boolean): void => {
-    if (mountedInModal) {
-      toastEl.style.removeProperty("--namesis-toast-bottom-offset");
-      return;
-    }
-    const startBar = root.querySelector<HTMLElement>("#lobby-start-bar");
-    if (!startBar || startBar.hidden) {
-      toastEl.style.removeProperty("--namesis-toast-bottom-offset");
-      return;
-    }
-    const computed = window.getComputedStyle(startBar);
-    if (computed.display === "none" || computed.visibility === "hidden") {
-      toastEl.style.removeProperty("--namesis-toast-bottom-offset");
-      return;
-    }
-    const rectHeight = startBar.getBoundingClientRect().height;
-    const barHeight = rectHeight > 0 ? rectHeight : startBar.offsetHeight;
-    if (barHeight <= 0) {
-      toastEl.style.removeProperty("--namesis-toast-bottom-offset");
-      return;
-    }
-    const bottomOffsetPx = Math.ceil(barHeight) + TOAST_STICKY_FOOTER_GAP_PX;
-    toastEl.style.setProperty("--namesis-toast-bottom-offset", `${bottomOffsetPx}px`);
-  };
-
-  const syncToastMountTarget = (): boolean => {
-    const openDialog = modalRoot.querySelector<HTMLDialogElement>("dialog[open]");
-    const mountedInModal = openDialog !== null;
-    const targetParent: HTMLElement = openDialog ?? toastRegion;
-    if (toastEl.parentElement !== targetParent) {
-      safeHideToastPopover();
-      targetParent.appendChild(toastEl);
-    }
-    syncToastBottomOffset(mountedInModal);
-    return mountedInModal;
-  };
-
-  interface ToastAction {
-    label: string;
-    ariaLabel?: string;
-    onClick: () => void;
-  }
-
-  interface ToastOptions {
-    action?: ToastAction;
-    durationMs?: number;
-  }
-
-  const clearToastTimeouts = (): void => {
-    if (toastTimeoutHandle !== null) {
-      window.clearTimeout(toastTimeoutHandle);
-      toastTimeoutHandle = null;
-    }
-    if (toastHideTimeoutHandle !== null) {
-      window.clearTimeout(toastHideTimeoutHandle);
-      toastHideTimeoutHandle = null;
-    }
-  };
-
-  const showToast = (message: string, options?: ToastOptions): void => {
-    if (disposed || !message) return;
-
-    clearToastTimeouts();
-
-    const mountedInModal = syncToastMountTarget();
-    toastRegion.hidden = mountedInModal;
-    const action = options?.action;
-    if (action) {
-      toastInner.className =
-        "pointer-events-auto namesis-toast-pill w-full max-w-[min(28rem,calc(100vw-2rem))] rounded-2xl sm:rounded-full py-1.5 ps-3.5 pe-1.5 text-xs sm:text-sm font-bold text-white flex items-center justify-between gap-2.5";
-      const actionBtn = el(
-        "button",
-        {
-          className:
-            "min-h-[44px] px-3.5 rounded-full bg-amber-400/20 hover:bg-amber-400/30 border border-amber-400/40 text-amber-200 font-bold text-xs shrink-0 active:scale-95 transition inline-flex items-center justify-center whitespace-nowrap",
-          attrs: {
-            type: "button",
-            ...(action.ariaLabel ? { "aria-label": action.ariaLabel } : {}),
-          },
-          dataset: { toastAction: "true" },
-          on: {
-            click: () => {
-              action.onClick();
-            },
-          },
-        },
-        action.label,
-      );
-      toastInner.replaceChildren(
-        el(
-          "span",
-          { className: "flex items-center gap-2 min-w-0 text-start leading-snug" },
-          el("span", {
-            className: "w-2 h-2 rounded-full bg-rose-400 shrink-0",
-            attrs: { "aria-hidden": "true" },
-          }),
-          el("span", { className: "min-w-0 break-words", text: message }),
-        ),
-        actionBtn,
-      );
-    } else {
-      toastInner.className =
-        "pointer-events-auto namesis-toast-pill rounded-full px-5 py-2 text-sm font-bold text-white max-w-[min(28rem,calc(100vw-2rem))] text-center";
-      toastInner.textContent = message;
-    }
-    announcePolite(message);
-
-    const hasPopoverApi =
-      typeof toastEl.showPopover === "function" && typeof toastEl.hidePopover === "function";
-    if (hasPopoverApi) {
-      if (isToastOpenInTopLayer()) {
-        try {
-          toastEl.hidePopover();
-        } catch {
-          // Ignore if already closed
-        }
-        isToastPopoverOpen = false;
-      }
-      try {
-        toastEl.showPopover();
-        isToastPopoverOpen = true;
-      } catch {
-        isToastPopoverOpen = false;
-      }
-    }
-
-    toastEl.classList.remove("opacity-0", "translate-y-2");
-    toastEl.classList.add("opacity-100", "translate-y-0");
-    toastInner.classList.remove("pointer-events-none");
-    toastInner.classList.add("pointer-events-auto");
-
-    const durationMs = options?.durationMs ?? (action ? 5500 : 3200);
-    toastTimeoutHandle = window.setTimeout(() => {
-      toastEl.classList.remove("opacity-100", "translate-y-0");
-      toastEl.classList.add("opacity-0", "translate-y-2");
-      toastInner.classList.remove("pointer-events-auto");
-      toastInner.classList.add("pointer-events-none");
-      toastTimeoutHandle = null;
-
-      toastHideTimeoutHandle = window.setTimeout(() => {
-        if (hasPopoverApi) {
-          safeHideToastPopover();
-        }
-        toastRegion.hidden = true;
-        toastInner.replaceChildren();
-        toastHideTimeoutHandle = null;
-      }, 200);
-    }, durationMs);
-  };
+  const toastController = createToastController(root, modalRoot);
+  const toastRegion = toastController.element;
+  const showToast = toastController.showToast;
+  const syncToastBottomOffset = toastController.syncBottomOffset;
 
   // Persistent Header Chrome (Mute toggle NEVER re-renders `#screen-mount`!)
   const backBtn = el(
@@ -1283,6 +1340,8 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     mountedView?.podium?.dispose?.();
     mountedView = null;
     reactionOverlay.clear();
+    stopConfetti();
+    toastController.handleScreenUnmount();
   };
 
   const isReactionPhase = (phase: RoundPhase | null | undefined): boolean =>
@@ -1530,14 +1589,13 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   /* Host Round State Machine (Mutex + Token Guarded)                         */
   /* ------------------------------------------------------------------------ */
 
-  const startRound = (): void => {
-    if (!room || role !== "host") return;
-    clearBotTimeouts();
-    clearPendingBotGuesses();
-    stopPhaseTimer();
+  const countActivePlayers = (targetRoom: RoomState): number =>
+    Object.values(targetRoom.players).filter((p) => p.connected || p.isBot).length;
 
-    const connectedPlayers = Object.values(room.players).filter((p) => p.connected || p.isBot);
-    if (connectedPlayers.length < 2) {
+  const startRound = (targetRound?: number): void => {
+    if (!room || role !== "host") return;
+
+    if (countActivePlayers(room) < 2) {
       showToast("נדרשים לפחות 2 שחקנים כדי להתחיל");
       return;
     }
@@ -1550,6 +1608,14 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         showToast("יש לבחור לפחות חוק אחד במצב מותאם אישית");
         return;
       }
+    }
+
+    clearBotTimeouts();
+    clearPendingBotGuesses();
+    stopPhaseTimer();
+
+    if (typeof targetRound === "number") {
+      room.round = targetRound;
     }
 
     // Snapshot ranks before this round for leaderboard arrows (skip Round 1 where all players start tied at 0)
@@ -1575,9 +1641,11 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     pendingFlushBotsOnRetry = false;
     const token = room.roundToken;
 
+    const roomCountry = room.settings.country ?? DEFAULT_COUNTRY_CODE;
     const nextConstraint = activeDailyChallenge
-      ? (activeDailyChallenge.constraints[room.round - 1] ?? selectNextConstraint(room, room.round))
-      : selectNextConstraint(room, room.round);
+      ? (activeDailyChallenge.constraints[room.round - 1] ??
+        selectNextConstraint(room, room.round, Math.random, roomCountry))
+      : selectNextConstraint(room, room.round, Math.random, roomCountry);
     room.constraint = nextConstraint;
     room.roundConstraints = {
       ...(room.roundConstraints ?? {}),
@@ -2264,8 +2332,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       syncScreenView();
       return;
     }
-    room.round += 1;
-    startRound();
+    startRound(room.round + 1);
   };
 
   const restartSameRoom = (): void => {
@@ -2858,6 +2925,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
 
   const createHostSession = (options: {
     soloMode: boolean;
+    initialNickname?: string;
     dailyChallenge?: {
       dateKey: string;
       puzzleNumber: number;
@@ -2913,11 +2981,12 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     room = newRoom;
     screen = "room";
     isSoloSession = options.soloMode;
+    const newRoomCountry = newRoom.settings.country ?? DEFAULT_COUNTRY_CODE;
     activeDailyChallenge = options.dailyChallenge
       ? {
           dateKey: options.dailyChallenge.dateKey,
           puzzleNumber: options.dailyChallenge.puzzleNumber,
-          constraints: generateDailyConstraints(options.dailyChallenge.dateKey),
+          constraints: generateDailyConstraints(options.dailyChallenge.dateKey, newRoomCountry),
         }
       : null;
     lastDailyPodiumInfo = null;
@@ -2931,9 +3000,18 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     previousRanks = new Map();
 
     if (options.soloMode) {
-      const savedSoloNick = loadSoloNickname();
-      soloNicknameInputValue = savedSoloNick ?? "";
-      const nick = savedSoloNick || "שחקן";
+      const providedNick =
+        typeof options.initialNickname === "string"
+          ? options.initialNickname.trim().slice(0, 18)
+          : "";
+      const savedProfileNick = loadPlayerProfile().nickname;
+      const effectiveSavedNick = providedNick || savedProfileNick || "";
+      if (providedNick) {
+        preferredNickname = providedNick;
+        savePlayerProfile({ nickname: providedNick });
+      }
+      soloNicknameInputValue = effectiveSavedNick;
+      const nick = effectiveSavedNick || "שחקן";
       ensureHostPlayer(newRoom, true, nick);
       for (let i = 0; i < 3; i += 1) {
         const bot = createBotPlayer(newRoom.players, "medium", false, newRoom.settings.country);
@@ -3258,6 +3336,13 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       homeSpectatorCount = 0;
       mountedView?.home?.updateJoinStatus(false, homeError, homeErrorField);
       return;
+    }
+
+    const persistableJoinNick =
+      !asSpectator || trimmedNickname.length >= 2 ? trimmedNickname.slice(0, 18) : "";
+    if (persistableJoinNick) {
+      preferredNickname = persistableJoinNick;
+      savePlayerProfile({ nickname: persistableJoinNick });
     }
 
     teardownTransports();
@@ -3962,12 +4047,14 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         bestStreak: dailyStorage.bestStreak,
         todayResult: getDailyResultForDate(dailyStorage, todayDateKey),
       };
+      const latestProfile = loadPlayerProfile();
       const homeView = createHomeScreen(
         {
           initialRoomCode:
             initialRoomCode ||
             (activeSavedSession ? sanitizeRoomCode(activeSavedSession.roomCode) : ""),
-          initialNickname: initialNickname || (activeSavedSession?.nickname ?? ""),
+          initialNickname:
+            activeSavedSession?.nickname || preferredNickname || latestProfile.nickname || "",
           initialAvatar: preferredAvatar,
           isDeepLinked,
           isJoining,
@@ -3983,7 +4070,8 @@ export function mountNamesisApp(root: HTMLElement): () => void {
           selectedCountry: selectedHomeCountry,
         },
         {
-          onSoloQuickPlay: () => createHostSession({ soloMode: true }),
+          onSoloQuickPlay: (nickname) =>
+            createHostSession({ soloMode: true, initialNickname: nickname }),
           onStartDailyChallenge: () => startDailyChallengeSession(),
           onViewDailySummary: () => openTodayDailySummaryModal(),
           onDailyRollover: () => {
@@ -3998,6 +4086,12 @@ export function mountNamesisApp(root: HTMLElement): () => void {
           },
           onJoinRoom: (code, nick, avatar, opts) =>
             joinExistingRoom(code, nick, avatar, { asSpectator: opts?.asSpectator }),
+          onNicknameChange: (nickname) => {
+            const trimmed = nickname.trim().slice(0, 18);
+            if (!trimmed) return;
+            preferredNickname = trimmed;
+            savePlayerProfile({ nickname: trimmed });
+          },
           onAvatarChange: (avatar) => {
             preferredAvatar = { ...avatar };
             savePlayerAvatar(preferredAvatar);
@@ -4124,7 +4218,8 @@ export function mountNamesisApp(root: HTMLElement): () => void {
               const trimmed = nick.trim().slice(0, 18);
               if (isSoloSession) {
                 soloNicknameInputValue = nick.slice(0, 18);
-                saveSoloNickname(trimmed);
+                preferredNickname = trimmed;
+                savePlayerProfile({ nickname: trimmed || null });
                 hostNickname = trimmed || "שחקן";
               } else {
                 hostNickname = trimmed || "מארח";
@@ -4510,8 +4605,8 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     window.removeEventListener("pagehide", onPageHide);
     window.removeEventListener("popstate", onPopState);
     cancelPendingHostStorageSave();
-    clearToastTimeouts();
-    safeHideToastPopover();
+    toastController.dispose();
+    stopConfetti();
     activeModal?.close();
     activeModal = null;
     unmountCurrentView();

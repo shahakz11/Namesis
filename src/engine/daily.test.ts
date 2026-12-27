@@ -83,6 +83,19 @@ describe("daily challenge engine", () => {
     expect(seq2).not.toEqual(seq3);
     expect(seq1).not.toEqual(seq3);
   });
+
+  it("generates deterministic 5-round non-repeating US daily constraints", () => {
+    const first = generateDailyConstraints("2026-06-15", "US");
+    const second = generateDailyConstraints("2026-06-15", "US");
+
+    expect(first).toEqual(second);
+    expect(first).toHaveLength(DAILY_ROUNDS_COUNT);
+    expect(new Set(first).size).toBe(DAILY_ROUNDS_COUNT);
+    expect(first[0]).toBe("none");
+    for (const id of first.slice(1)) {
+      expect(id).not.toBe("starts_alef");
+    }
+  });
 });
 
 describe("daily challenge spoiler-free share summary", () => {

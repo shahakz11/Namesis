@@ -27,11 +27,17 @@ export {
 export {
   ALL_ACTIVE_CONSTRAINT_IDS,
   CLASSIC_ACTIVE_CONSTRAINT_IDS,
+  CONSTRAINTS_BY_COUNTRY,
+  getAllActiveConstraintIds,
+  getClassicActiveConstraintIds,
   getConstraintById,
+  getConstraintsForCountry,
+  getSpicyActiveConstraintIds,
   matchesConstraint,
   ROUND_CONSTRAINTS,
   SPICY_ACTIVE_CONSTRAINT_IDS,
   selectNextConstraint,
+  US_ROUND_CONSTRAINTS,
   validateLiveInput,
 } from "./constraints";
 export {
@@ -60,16 +66,22 @@ export {
 export type { CountryCode, CountryNormalizer } from "./normalize";
 export {
   DEFAULT_COUNTRY_CODE,
+  foldLatinForMatching,
   getCountryNormalizer,
   hasInvalidEnglishChars,
   hasInvalidHebrewChars,
+  hasInvalidLatinChars,
   isValidEnglishName,
   isValidHebrewName,
+  isValidLatinName,
+  latinLettersOnly,
   lettersOnly,
   MAX_NAME_LENGTH,
   MIN_NAME_LETTERS,
   normalizeEnglishName,
   normalizeHebrewName,
+  normalizeLatinName,
+  normalizeNameForCountry,
   US_MAX_NAME_LETTERS,
   unifyFinalLetters,
 } from "./normalize";
