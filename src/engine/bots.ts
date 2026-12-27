@@ -16,7 +16,7 @@ import {
   getCountryCalibration,
   IL_CALIBRATION,
 } from "./calibration";
-import { getConstraintById } from "./constraints";
+import { getConstraintById, UNISEX_CANDIDATE_KEYS } from "./constraints";
 import type { NameDatabase } from "./database";
 import { type CountryNormalizer, getCountryNormalizer } from "./normalize";
 import { disambiguateNickname } from "./room";
@@ -155,18 +155,60 @@ function getBucketedPool(
   if (cached) return cached;
 
   const constraint = getConstraintById(constraintId);
-  const matching =
-    constraint.id === "none" ? allKeys : allKeys.filter((key) => constraint.matcher(key));
-
   const buckets: [string[], string[], string[], string[]] = [[], [], [], []];
-  for (const key of matching) {
-    const count = db.getCountForKey(key) ?? calibration.bigBlunderThreshold;
-    buckets[classifyBucket(count, calibration)].push(key);
+  if (constraint.id === "none") {
+    for (let i = 0; i < allKeys.length; i += 1) {
+      const key = allKeys[i];
+      if (key === undefined) continue;
+      const count = db.getCountForKey(key) ?? calibration.bigBlunderThreshold;
+      buckets[classifyBucket(count, calibration)].push(key);
+    }
+
+    const entry = { buckets: buckets as BucketedPool, all: allKeys };
+    byConstraint.set(constraintId, entry);
+    return entry;
+  }
+
+  const matching: string[] = [];
+
+  if (constraint.id === "unisex" && allKeys.length > UNISEX_CANDIDATE_KEYS.length) {
+    for (let i = 0; i < UNISEX_CANDIDATE_KEYS.length; i += 1) {
+      const key = UNISEX_CANDIDATE_KEYS[i];
+      if (key === undefined) continue;
+      const count = db.getCountForKey(key);
+      if (count !== undefined) {
+        matching.push(key);
+        buckets[classifyBucket(count, calibration)].push(key);
+      }
+    }
+  } else {
+    const { matcher } = constraint;
+    for (let i = 0; i < allKeys.length; i += 1) {
+      const key = allKeys[i];
+      if (key === undefined) continue;
+      if (matcher(key)) {
+        matching.push(key);
+        const count = db.getCountForKey(key) ?? calibration.bigBlunderThreshold;
+        buckets[classifyBucket(count, calibration)].push(key);
+      }
+    }
   }
 
   const entry = { buckets: buckets as BucketedPool, all: matching };
   byConstraint.set(constraintId, entry);
   return entry;
+}
+
+/**
+ * Test-only accessor for inspecting cached per-constraint rarity pools.
+ */
+export function __getBucketedPoolForTests(
+  db: NameDatabase,
+  constraintId: ConstraintId,
+  calibration?: CountryCalibrationInput,
+): { buckets: BucketedPool; all: readonly string[] } {
+  const cal = getCountryCalibration(calibration ?? db.country ?? DEFAULT_COUNTRY_CODE);
+  return getBucketedPool(db, constraintId, cal);
 }
 
 function pickUniqueFromList(

@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { NAMES_DB } from "@/data/namesDb";
 import type { Player } from "@/types";
 import {
+  __getBucketedPoolForTests,
   BOT_PERSONAS,
   classifyBucket,
   computeBotDelayMs,
@@ -302,5 +303,69 @@ describe("bots", () => {
     const alreadyPickedLower = new Set(["maryann"]);
     const pick2 = pickBotGuess("none", "medium", usDb, alreadyPickedLower, () => 0);
     expect(pick2).toBe("Liam");
+  });
+
+  it("builds identical matching keys and rarity buckets as a full scan across all 18 constraints and small DBs", () => {
+    const classifyRef = (count: number): 0 | 1 | 2 | 3 => {
+      if (count >= 12000) return 0;
+      if (count >= 3000) return 1;
+      if (count >= 500) return 2;
+      return 3;
+    };
+
+    const assertPoolMatchesFullScan = (
+      db: ReturnType<typeof createNameDatabase>,
+      label: string,
+    ): void => {
+      const allKeys = db.getAllKeys();
+      for (const constraint of ROUND_CONSTRAINTS) {
+        const expectedAll =
+          constraint.id === "none" ? [...allKeys] : allKeys.filter((k) => constraint.matcher(k));
+        const expectedBuckets: [string[], string[], string[], string[]] = [[], [], [], []];
+        for (const key of expectedAll) {
+          const count = db.getCountForKey(key) ?? 5000;
+          expectedBuckets[classifyRef(count)].push(key);
+        }
+
+        const actual = __getBucketedPoolForTests(db, constraint.id);
+        expect(
+          [...actual.all].sort(),
+          `${label} "${constraint.id}" matching keys mismatch`,
+        ).toEqual([...expectedAll].sort());
+
+        for (let b = 0; b < 4; b += 1) {
+          expect(
+            actual.buckets[b as 0 | 1 | 2 | 3].length,
+            `${label} "${constraint.id}" bucket ${b} count mismatch`,
+          ).toBe(expectedBuckets[b as 0 | 1 | 2 | 3].length);
+          expect(
+            [...actual.buckets[b as 0 | 1 | 2 | 3]].sort(),
+            `${label} "${constraint.id}" bucket ${b} keys mismatch`,
+          ).toEqual([...expectedBuckets[b as 0 | 1 | 2 | 3]].sort());
+        }
+      }
+    };
+
+    const fullDb = createNameDatabase(NAMES_DB, { preNormalized: true });
+    assertPoolMatchesFullScan(fullDb, "NAMES_DB");
+
+    // Explicitly verify unisex pool includes medial variant "ריפ" alongside "ריף" (334 total)
+    const unisexPool = __getBucketedPoolForTests(fullDb, "unisex");
+    expect(unisexPool.all).toHaveLength(334);
+    expect(unisexPool.all).toContain("ריף");
+    expect(unisexPool.all).toContain("ריפ");
+
+    // Small custom NameDatabase (allKeys.length <= UNISEX_CANDIDATE_KEYS.length)
+    const smallDb = createNameDatabase({
+      נועם: 15000,
+      נועמ: 4000,
+      "לי אור": 800,
+      ריפ: 200,
+      דוד: 25000,
+      תומר: 6000,
+    });
+    assertPoolMatchesFullScan(smallDb, "smallDb");
+    const smallUnisex = __getBucketedPoolForTests(smallDb, "unisex");
+    expect([...smallUnisex.all].sort()).toEqual(["לי אור", "נועמ", "נועם", "ריפ"].sort());
   });
 });
