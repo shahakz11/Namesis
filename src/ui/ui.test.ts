@@ -76,7 +76,6 @@ import {
   createNameInsightsCard,
   createPodiumScreen,
   createResultsScreen,
-  createWinnerInsightsCard,
   formatDocumentTitle,
   mountNamesisApp,
   openExitConfirmModal,
@@ -1862,8 +1861,8 @@ describe("Winner Name Insights Card", () => {
     expect(rareSectorBar?.getAttribute("aria-label")).toBe("פיצול לפי אוכלוסייה: יהודים 100%");
 
     // Card stays hidden when insights is null or total <= 0
-    const zeroHandle = createWinnerInsightsCard({
-      winners: [{ name: "לאקיים", playerNames: ["יעל"] }],
+    const zeroHandle = createNameInsightsCard({
+      candidates: [{ name: "לאקיים", playerNames: ["יעל"], isWinner: true }],
       loader: async () => ({ ...rareSample, total: 0 }),
     });
     root.appendChild(zeroHandle.element);
@@ -1926,10 +1925,10 @@ describe("Winner Name Insights Card", () => {
       עתליה: MOCK_INSIGHTS_MAP["עתליה"]!,
     };
 
-    const handle = createWinnerInsightsCard({
-      winners: [
-        { name: xssName, playerNames: ["יעל"] },
-        { name: "עתליה", playerNames: ["תומר"] },
+    const handle = createNameInsightsCard({
+      candidates: [
+        { name: xssName, playerNames: ["יעל"], isWinner: true },
+        { name: "עתליה", playerNames: ["תומר"], isWinner: true },
       ],
       loader: async (n) => dataByName[n] ?? null,
     });
@@ -1974,8 +1973,8 @@ describe("Winner Name Insights Card", () => {
       return MOCK_INSIGHTS_MAP["עתליה"]!;
     });
 
-    const handle = createWinnerInsightsCard({
-      winners: [{ name: "עתליה", playerNames: ["יעל"] }],
+    const handle = createNameInsightsCard({
+      candidates: [{ name: "עתליה", playerNames: ["יעל"], isWinner: true }],
       loader,
     });
     root.appendChild(handle.element);
@@ -2030,11 +2029,11 @@ describe("Winner Name Insights Card", () => {
       return Promise.reject(new Error("Network error"));
     });
 
-    const handle = createWinnerInsightsCard({
-      winners: [
-        { name: "עתליה", playerNames: ["יעל"] },
-        { name: "שםחסר", playerNames: ["דנה"] },
-        { name: "שגיאה", playerNames: ["תומר"] },
+    const handle = createNameInsightsCard({
+      candidates: [
+        { name: "עתליה", playerNames: ["יעל"], isWinner: true },
+        { name: "שםחסר", playerNames: ["דנה"], isWinner: true },
+        { name: "שגיאה", playerNames: ["תומר"], isWinner: true },
       ],
       loader,
     });
@@ -2247,8 +2246,8 @@ describe("Winner Name Insights Card", () => {
       });
     });
 
-    const handle = createWinnerInsightsCard({
-      winners: [{ name: "עתליה", playerNames: ["יעל"] }],
+    const handle = createNameInsightsCard({
+      candidates: [{ name: "עתליה", playerNames: ["יעל"], isWinner: true }],
       loader,
     });
     root.appendChild(handle.element);
@@ -2297,10 +2296,10 @@ describe("Winner Name Insights Card", () => {
 
   it("renders an XSS-safe inline Hebrew empty-state notice for tied winners missing CBS data", async () => {
     const xssMissingName = "<img src=x onerror=alert(1)>";
-    const handle = createWinnerInsightsCard({
-      winners: [
-        { name: "עתליה", playerNames: ["יעל"] },
-        { name: xssMissingName, playerNames: ["דני"] },
+    const handle = createNameInsightsCard({
+      candidates: [
+        { name: "עתליה", playerNames: ["יעל"], isWinner: true },
+        { name: xssMissingName, playerNames: ["דני"], isWinner: true },
       ],
       loader: async (n) => MOCK_INSIGHTS_MAP[n] ?? null,
     });
@@ -2347,8 +2346,8 @@ describe("Winner Name Insights Card", () => {
       peakYearCount: 0,
     };
 
-    const handle = createWinnerInsightsCard({
-      winners: [{ name: "עוודאללה", playerNames: ["דנה"] }],
+    const handle = createNameInsightsCard({
+      candidates: [{ name: "עוודאללה", playerNames: ["דנה"], isWinner: true }],
       loader: () =>
         new Promise<NameInsights | null>((resolve) => {
           resolveRare = resolve;
@@ -9638,18 +9637,64 @@ describe("Curated Emoji & Color-Ring Avatar Picker", () => {
     );
     root.appendChild(lobby.element);
 
-    // Host row has avatar badge + edit button; bot row has bot avatar badge
+    // Host row has avatar badge toggle + compact instant randomizer; bot row has bot avatar badge
     expect(root.querySelectorAll('[data-avatar-badge="true"]').length).toBeGreaterThanOrEqual(2);
-    const editBtn = root.querySelector<HTMLButtonElement>("#btn-toggle-avatar-picker")!;
-    expect(editBtn).not.toBeNull();
-    expect(editBtn.className).toContain("min-h-[44px]");
+    expect(root.querySelector("#btn-toggle-avatar-picker")).toBeNull();
 
-    editBtn.click();
+    const badgeBtn = root.querySelector<HTMLButtonElement>("#btn-lobby-avatar-badge")!;
+    expect(badgeBtn).not.toBeNull();
+    expect(badgeBtn.className).toContain("min-h-[44px]");
+    expect(badgeBtn.className).toContain("min-w-[44px]");
+    expect(badgeBtn.getAttribute("aria-expanded")).toBe("false");
+    expect(badgeBtn.getAttribute("aria-controls")).toBe("lobby-avatar-picker");
+
+    const randomBtn = root.querySelector<HTMLButtonElement>("#btn-lobby-avatar-random")!;
+    expect(randomBtn).not.toBeNull();
+    expect(randomBtn.className).toContain("min-h-[44px]");
+    expect(randomBtn.className).toContain("min-w-[44px]");
+    expect(randomBtn.textContent).toBe("🎲");
+    expect(randomBtn.getAttribute("aria-label")).toBe("אווטאר אקראי");
+    expect(randomBtn.getAttribute("title")).toBe("אווטאר אקראי");
+
+    // Clicking #btn-lobby-avatar-random randomizes immediately without opening the drawer
+    randomBtn.click();
+    expect(onUpdateAvatar).toHaveBeenCalledTimes(1);
+    const randomizedWhileClosed = onUpdateAvatar.mock.calls[0]?.[0];
+    expect(randomizedWhileClosed).toBeDefined();
+    expect(randomizedWhileClosed.emoji !== "🦊" || randomizedWhileClosed.color !== "amber").toBe(
+      true,
+    );
+    expect(root.querySelector("#lobby-avatar-picker")).toBeNull();
+
+    // Clicking #btn-lobby-avatar-badge opens #lobby-avatar-picker
+    badgeBtn.click();
     const picker = root.querySelector<HTMLElement>("#lobby-avatar-picker")!;
+    expect(picker).not.toBeNull();
     expect(picker.hidden).toBe(false);
+    expect(
+      root
+        .querySelector<HTMLButtonElement>("#btn-lobby-avatar-badge")
+        ?.getAttribute("aria-expanded"),
+    ).toBe("true");
+
+    // Clicking #btn-lobby-avatar-random while picker is open syncs the open picker selection
+    root.querySelector<HTMLButtonElement>("#btn-lobby-avatar-random")!.click();
+    expect(onUpdateAvatar).toHaveBeenCalledTimes(2);
+    const randomizedWhileOpen = onUpdateAvatar.mock.calls[1]?.[0];
+    expect(randomizedWhileOpen).toBeDefined();
+    expect(
+      picker
+        .querySelector<HTMLButtonElement>(
+          `[data-avatar-emoji-option="${randomizedWhileOpen.emoji}"]`,
+        )
+        ?.getAttribute("aria-checked"),
+    ).toBe("true");
 
     picker.querySelector<HTMLButtonElement>('[data-avatar-emoji-option="🐼"]')!.click();
-    expect(onUpdateAvatar).toHaveBeenCalledWith({ emoji: "🐼", color: "amber" });
+    expect(onUpdateAvatar).toHaveBeenLastCalledWith({
+      emoji: "🐼",
+      color: randomizedWhileOpen.color,
+    });
 
     // Patching player list must preserve focus on #inp-host-nick
     const hostNickInput = root.querySelector<HTMLInputElement>("#inp-host-nick")!;
@@ -9952,9 +9997,10 @@ describe("Curated Emoji & Color-Ring Avatar Picker", () => {
     root.replaceChildren(lobby.element);
 
     const badgeTrigger = root.querySelector<HTMLButtonElement>("#btn-lobby-avatar-badge")!;
-    const editTrigger = root.querySelector<HTMLButtonElement>("#btn-toggle-avatar-picker")!;
+    const randomTrigger = root.querySelector<HTMLButtonElement>("#btn-lobby-avatar-random")!;
+    expect(root.querySelector("#btn-toggle-avatar-picker")).toBeNull();
     expect(badgeTrigger.getAttribute("aria-label")).toBe("שינוי אווטאר: חד-קרן, צבע מסגרת ורוד");
-    expect(editTrigger.getAttribute("aria-label")).toBe("שנה אווטאר: חד-קרן, צבע מסגרת ורוד");
+    expect(randomTrigger.getAttribute("aria-label")).toBe("אווטאר אקראי");
 
     // Open from #btn-lobby-avatar-badge -> Escape inside picker restores focus to #btn-lobby-avatar-badge
     badgeTrigger.click();
@@ -9978,37 +10024,12 @@ describe("Curated Emoji & Color-Ring Avatar Picker", () => {
     expect(root.querySelector("#lobby-avatar-picker")).toBeNull();
     expect(document.activeElement).toBe(root.querySelector("#btn-lobby-avatar-badge"));
 
-    // Open from #btn-toggle-avatar-picker -> Escape inside picker restores focus to #btn-toggle-avatar-picker
-    root.querySelector<HTMLButtonElement>("#btn-toggle-avatar-picker")!.click();
-    const pickerFromEdit = root.querySelector<HTMLElement>("#lobby-avatar-picker")!;
-    expect(document.activeElement).toBe(
-      pickerFromEdit.querySelector<HTMLButtonElement>('[data-avatar-emoji-option="🦄"]'),
-    );
-    (document.activeElement as HTMLElement).dispatchEvent(
-      new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
-    );
-    expect(root.querySelector("#lobby-avatar-picker")).toBeNull();
-    expect(document.activeElement).toBe(root.querySelector("#btn-toggle-avatar-picker"));
-
-    // Escape directly on #btn-toggle-avatar-picker closes drawer and keeps focus on edit trigger
-    root.querySelector<HTMLButtonElement>("#btn-toggle-avatar-picker")!.click();
-    const reopenedEditTrigger = root.querySelector<HTMLButtonElement>("#btn-toggle-avatar-picker")!;
-    reopenedEditTrigger.focus();
-    reopenedEditTrigger.dispatchEvent(
-      new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
-    );
-    expect(root.querySelector("#lobby-avatar-picker")).toBeNull();
-    expect(document.activeElement).toBe(root.querySelector("#btn-toggle-avatar-picker"));
-
-    // Patching avatar updates both trigger aria-labels
+    // Patching avatar updates badge trigger aria-label
     room.players["host_LBYF1"]!.avatarEmoji = "🐼";
     room.players["host_LBYF1"]!.avatarColor = "emerald";
     lobby.patch(room, "ready");
     expect(root.querySelector("#btn-lobby-avatar-badge")?.getAttribute("aria-label")).toBe(
       "שינוי אווטאר: פנדה, צבע מסגרת אמרלד",
-    );
-    expect(root.querySelector("#btn-toggle-avatar-picker")?.getAttribute("aria-label")).toBe(
-      "שנה אווטאר: פנדה, צבע מסגרת אמרלד",
     );
     lobby.dispose();
 
@@ -10704,7 +10725,15 @@ describe("Host Moderation: Room Lock, Universal Kick, Rejoin Blocklist & Rematch
     )!;
     expect(resKickBtn).not.toBeNull();
     expect(resKickBtn.className).toContain("min-h-[44px]");
+    // First tap arms inline confirmation without kicking; second tap on "אשר הסרה" kicks
     resKickBtn.click();
+    expect(onKickResults).not.toHaveBeenCalled();
+    const resConfirmBtn = root.querySelector<HTMLButtonElement>(
+      '[data-leaderboard-player-id="p_guest"] [data-confirm-kick-player-id="p_guest"]',
+    )!;
+    expect(resConfirmBtn).not.toBeNull();
+    expect(resConfirmBtn.className).toContain("min-h-[44px]");
+    resConfirmBtn.click();
     expect(onKickResults).toHaveBeenCalledWith("p_guest");
 
     // Patching removes kicked player from leaderboard in-place
@@ -10744,7 +10773,15 @@ describe("Host Moderation: Room Lock, Universal Kick, Rejoin Blocklist & Rematch
     )!;
     expect(podKickBtn).not.toBeNull();
     expect(podKickBtn.className).toContain("min-h-[44px]");
+    // First tap arms inline confirmation without kicking; second tap on "אשר הסרה" kicks
     podKickBtn.click();
+    expect(onKickPodium).not.toHaveBeenCalled();
+    const podConfirmBtn = root.querySelector<HTMLButtonElement>(
+      '[data-podium-standing-player-id="p_guest"] [data-confirm-kick-player-id="p_guest"]',
+    )!;
+    expect(podConfirmBtn).not.toBeNull();
+    expect(podConfirmBtn.className).toContain("min-h-[44px]");
+    podConfirmBtn.click();
     expect(onKickPodium).toHaveBeenCalledWith("p_guest");
 
     delete room.players["p_guest"];
@@ -11014,11 +11051,16 @@ describe("Host Moderation: Room Lock, Universal Kick, Rejoin Blocklist & Rematch
 
     expect(hostCallbacks.onClientJoin("p_troll_1", "יוסי", false).accepted).toBe(true);
 
-    // Host kicks "יוסי" from the lobby
+    // Host kicks "יוסי" from the lobby via two-tap confirmation
     const kickBtn = root.querySelector<HTMLButtonElement>(
       '#player-list button[aria-label*="יוסי"]',
     )!;
     kickBtn.click();
+    const confirmKickBtn = root.querySelector<HTMLButtonElement>(
+      '#player-list button[data-confirm-kick-player-id="p_troll_1"]',
+    )!;
+    expect(confirmKickBtn).not.toBeNull();
+    confirmKickBtn.click();
     expect(root.querySelector("#toast-banner")?.textContent).toContain("נחסם/ה מהצטרפות חוזרת");
 
     // Kicked client clears session and tries to rejoin immediately with a brand-new player ID
@@ -11777,13 +11819,18 @@ describe("Accessibility: Dynamic Focus Restoration & No Early-Finish Timeout", (
     partyView.patch(partyRoom, "ready");
     expect(document.activeElement).toBe(hostNick);
 
-    // Kick all 3 guests in sequence via keyboard focus
+    // Kick all 3 guests in sequence via keyboard focus (two-tap confirm per connected human)
     const pBtns1 = root.querySelectorAll<HTMLButtonElement>(
       '#player-list button[data-kick-btn="true"]',
     );
     expect(pBtns1.length).toBe(3);
     pBtns1[0]!.focus();
     pBtns1[0]!.click();
+    const confirmP1 = root.querySelector<HTMLButtonElement>(
+      '#player-list button[data-confirm-kick-player-id="p1"]',
+    )!;
+    expect(document.activeElement).toBe(confirmP1);
+    confirmP1.click();
     const pBtns2 = root.querySelectorAll<HTMLButtonElement>(
       '#player-list button[data-kick-btn="true"]',
     );
@@ -11791,12 +11838,21 @@ describe("Accessibility: Dynamic Focus Restoration & No Early-Finish Timeout", (
 
     pBtns2[1]!.focus();
     pBtns2[1]!.click();
+    const confirmP3 = root.querySelector<HTMLButtonElement>(
+      '#player-list button[data-confirm-kick-player-id="p3"]',
+    )!;
+    expect(document.activeElement).toBe(confirmP3);
+    confirmP3.click();
     const pBtns3 = root.querySelectorAll<HTMLButtonElement>(
       '#player-list button[data-kick-btn="true"]',
     );
     expect(document.activeElement).toBe(pBtns3[0]);
 
     pBtns3[0]!.click();
+    const confirmP2 = root.querySelector<HTMLButtonElement>(
+      '#player-list button[data-confirm-kick-player-id="p2"]',
+    )!;
+    confirmP2.click();
     expect(document.activeElement).toBe(root.querySelector("#btn-add-bot"));
     partyView.dispose();
 
@@ -13329,11 +13385,11 @@ describe("Solo Input Screen: Simplified Progress Card & Personal Time Controls",
       });
     });
 
-    const card = createWinnerInsightsCard({
-      winners: [
-        { name: "תמר", playerNames: ["נועה"] },
-        { name: "זוהר", playerNames: ["אדם"] },
-        { name: "ירדן", playerNames: ["דנה"] },
+    const card = createNameInsightsCard({
+      candidates: [
+        { name: "תמר", playerNames: ["נועה"], isWinner: true },
+        { name: "זוהר", playerNames: ["אדם"], isWinner: true },
+        { name: "ירדן", playerNames: ["דנה"], isWinner: true },
       ],
       loader,
     });
@@ -15858,7 +15914,10 @@ describe("Read-Only Spectator Mode", () => {
       ).find((btn) => (btn.getAttribute("aria-label") ?? "").includes("שחקן"));
       expect(kickBtn).toBeDefined();
       kickBtn!.click();
-      const confirmKickBtn = document.querySelector<HTMLButtonElement>("#btn-modal-confirm");
+      const confirmKickBtn = root.querySelector<HTMLButtonElement>(
+        '[data-confirm-kick-player-id="p_kick"]',
+      );
+      expect(confirmKickBtn).not.toBeNull();
       confirmKickBtn?.click();
 
       const kickedSpecAttempt = capturedHostCallbacks!.onClientJoin(
@@ -16393,6 +16452,45 @@ describe("WCAG 2.2 SC 4.1.3 Dynamic Banners & Avatar Randomizer Announcer Routin
     expect(getAnnouncerText("polite")).toContain(AVATAR_EMOJI_LABELS[soloAvatar.emoji]);
     expect(getAnnouncerText("polite")).toContain(AVATAR_COLOR_STYLES[soloAvatar.color].label);
     soloLobby.dispose();
+
+    // 4. Multiplayer lobby #btn-lobby-avatar-random
+    const mpRoom = createRoomState("MPA11", { hostPlays: true });
+    mpRoom.players["host_MPA11"] = makePlayer({
+      id: "host_MPA11",
+      nickname: "דני",
+      isHost: true,
+      avatarEmoji: "🐸",
+      avatarColor: "emerald",
+    });
+    let mpAvatar = { emoji: "🐸" as const, color: "emerald" as const };
+    const mpLobby = createLobbyScreen(
+      mpRoom,
+      "host",
+      "host_MPA11",
+      "ready",
+      "https://namesis.app",
+      "דני",
+      {
+        onUpdateSettings: vi.fn(),
+        onToggleHostPlays: vi.fn(),
+        onHostNicknameChange: vi.fn(),
+        onUpdateAvatar: (next) => {
+          mpAvatar = next as typeof mpAvatar;
+        },
+        onAddBot: vi.fn(),
+        onKickPlayer: vi.fn(),
+        onStartGame: vi.fn(),
+        onNotify: vi.fn(),
+      },
+    );
+    root.replaceChildren(mpLobby.element);
+    const mpRandomBtn = root.querySelector<HTMLButtonElement>("#btn-lobby-avatar-random")!;
+    mpRandomBtn.focus();
+    mpRandomBtn.click();
+    expect(document.activeElement).toBe(mpRandomBtn);
+    expect(getAnnouncerText("polite")).toContain(AVATAR_EMOJI_LABELS[mpAvatar.emoji]);
+    expect(getAnnouncerText("polite")).toContain(AVATAR_COLOR_STYLES[mpAvatar.color].label);
+    mpLobby.dispose();
   });
 });
 
@@ -16631,9 +16729,9 @@ describe("Guest Inline Nickname Editing in Lobby", () => {
     });
     root.appendChild(lobby.element);
 
-    // Non-host guest sees #btn-edit-guest-nickname beside #btn-toggle-avatar-picker
+    // Non-host guest sees #btn-edit-guest-nickname beside #btn-lobby-avatar-random
     const editBtn = root.querySelector<HTMLButtonElement>("#btn-edit-guest-nickname");
-    const avatarBtn = root.querySelector<HTMLButtonElement>("#btn-toggle-avatar-picker");
+    const avatarBtn = root.querySelector<HTMLButtonElement>("#btn-lobby-avatar-random");
     expect(editBtn).not.toBeNull();
     expect(avatarBtn).not.toBeNull();
     expect(editBtn?.textContent).toContain("שנה כינוי");
@@ -16912,6 +17010,268 @@ describe("Shared kickPlayerButton & roundBadges helpers", () => {
 
     btn.click();
     expect(onClick).toHaveBeenCalledTimes(1);
+  });
+
+  it("requires two-tap confirmation across Lobby, Results, and Podium with Cancel, Escape, outside-tap, and timeout disarmament", () => {
+    vi.useFakeTimers();
+    const root = document.createElement("div");
+    document.body.appendChild(root);
+    try {
+      // 1. Lobby: connected human requires 2 taps, bot kicks in 1 tap, Cancel/Escape/timeout disarm cleanly
+      const onKickLobby = vi.fn();
+      const lobbyRoom = createRoomState("TWO01", { hostPlays: true });
+      lobbyRoom.players["host_TWO01"] = makePlayer({
+        id: "host_TWO01",
+        nickname: "מארח",
+        isHost: true,
+      });
+      lobbyRoom.players["p_noa"] = makePlayer({ id: "p_noa", nickname: "נועה", connected: true });
+      lobbyRoom.players["bot_1"] = makePlayer({
+        id: "bot_1",
+        nickname: "בוט",
+        isBot: true,
+        connected: true,
+      });
+
+      const lobbyView = createLobbyScreen(
+        lobbyRoom,
+        "host",
+        "host_TWO01",
+        "ready",
+        "https://namesis.app/",
+        "מארח",
+        {
+          onUpdateSettings: vi.fn(),
+          onToggleHostPlays: vi.fn(),
+          onHostNicknameChange: vi.fn(),
+          onAddBot: vi.fn(),
+          onKickPlayer: onKickLobby,
+          onStartGame: vi.fn(),
+          onNotify: vi.fn(),
+        },
+      );
+      root.replaceChildren(lobbyView.element);
+
+      // Bot kicks in a single tap
+      root.querySelector<HTMLButtonElement>('[data-kick-player-id="bot_1"]')!.click();
+      expect(onKickLobby).toHaveBeenCalledTimes(1);
+      expect(onKickLobby).toHaveBeenCalledWith("bot_1");
+      onKickLobby.mockClear();
+
+      // Connected human arms on first tap
+      const lobbyKickNoa = root.querySelector<HTMLButtonElement>('[data-kick-player-id="p_noa"]')!;
+      lobbyKickNoa.click();
+      expect(onKickLobby).not.toHaveBeenCalled();
+      const lobbyConfirmNoa = root.querySelector<HTMLButtonElement>(
+        '[data-confirm-kick-player-id="p_noa"]',
+      )!;
+      const lobbyCancelNoa = root.querySelector<HTMLButtonElement>(
+        '[data-cancel-kick-player-id="p_noa"]',
+      )!;
+      expect(lobbyConfirmNoa.textContent).toBe("אשר הסרה");
+      expect(lobbyCancelNoa.textContent).toBe("ביטול");
+      expect(lobbyConfirmNoa.className).toContain("min-h-[44px]");
+      expect(lobbyCancelNoa.className).toContain("min-h-[44px]");
+      expect(document.activeElement).toBe(lobbyConfirmNoa);
+
+      // Cancel button disarms and restores focus
+      lobbyCancelNoa.click();
+      expect(onKickLobby).not.toHaveBeenCalled();
+      expect(root.querySelector('[data-confirm-kick-player-id="p_noa"]')).toBeNull();
+      expect(document.activeElement).toBe(
+        root.querySelector<HTMLButtonElement>('[data-kick-player-id="p_noa"]'),
+      );
+
+      // Escape key disarms and restores focus
+      root.querySelector<HTMLButtonElement>('[data-kick-player-id="p_noa"]')!.click();
+      const armedConfirm = root.querySelector<HTMLButtonElement>(
+        '[data-confirm-kick-player-id="p_noa"]',
+      )!;
+      armedConfirm.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+      );
+      expect(onKickLobby).not.toHaveBeenCalled();
+      expect(root.querySelector('[data-confirm-kick-player-id="p_noa"]')).toBeNull();
+      expect(document.activeElement).toBe(
+        root.querySelector<HTMLButtonElement>('[data-kick-player-id="p_noa"]'),
+      );
+
+      // Timeout automatically disarms without kicking
+      root.querySelector<HTMLButtonElement>('[data-kick-player-id="p_noa"]')!.click();
+      expect(root.querySelector('[data-confirm-kick-player-id="p_noa"]')).not.toBeNull();
+      vi.advanceTimersByTime(6_500);
+      expect(onKickLobby).not.toHaveBeenCalled();
+      expect(root.querySelector('[data-confirm-kick-player-id="p_noa"]')).toBeNull();
+
+      lobbyView.dispose();
+
+      // 2. Results: Escape and timeout disarm cleanly
+      const onKickResults = vi.fn();
+      const resRoom = createRoomState("TWO02", { hostPlays: true, roundsCount: 3 });
+      resRoom.phase = "results";
+      resRoom.round = 1;
+      resRoom.roundResults[1] = [];
+      resRoom.players["host_TWO02"] = makePlayer({
+        id: "host_TWO02",
+        nickname: "מארח",
+        isHost: true,
+        score: 100,
+      });
+      resRoom.players["p_dan"] = makePlayer({ id: "p_dan", nickname: "דניאל", score: 70 });
+
+      const resView = createResultsScreen(resRoom, "host", "host_TWO02", new Map(), {
+        onNextRound: vi.fn(),
+        onPlayCue: vi.fn(),
+        onKickPlayer: onKickResults,
+      });
+      root.replaceChildren(resView.element);
+
+      root.querySelector<HTMLButtonElement>('[data-kick-player-id="p_dan"]')!.click();
+      expect(onKickResults).not.toHaveBeenCalled();
+      expect(root.querySelector('[data-confirm-kick-player-id="p_dan"]')).not.toBeNull();
+      root
+        .querySelector<HTMLButtonElement>('[data-confirm-kick-player-id="p_dan"]')!
+        .dispatchEvent(
+          new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+        );
+      expect(root.querySelector('[data-confirm-kick-player-id="p_dan"]')).toBeNull();
+      expect(onKickResults).not.toHaveBeenCalled();
+      resView.dispose();
+
+      // 3. Podium: outside pointerdown disarms without kicking
+      const onKickPodium = vi.fn();
+      resRoom.phase = "podium";
+      const podView = createPodiumScreen(
+        resRoom,
+        "host",
+        "host_TWO02",
+        "https://namesis.app/?room=TWO02",
+        {
+          onPlayAgain: vi.fn(),
+          onReturnHome: vi.fn(),
+          onNotify: vi.fn(),
+          onPlayCue: vi.fn(),
+          onKickPlayer: onKickPodium,
+        },
+      );
+      root.replaceChildren(podView.element);
+
+      root.querySelector<HTMLButtonElement>('[data-kick-player-id="p_dan"]')!.click();
+      expect(onKickPodium).not.toHaveBeenCalled();
+      expect(root.querySelector('[data-confirm-kick-player-id="p_dan"]')).not.toBeNull();
+      document.body.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+      expect(root.querySelector('[data-confirm-kick-player-id="p_dan"]')).toBeNull();
+      expect(onKickPodium).not.toHaveBeenCalled();
+      podView.dispose?.();
+    } finally {
+      root.remove();
+      vi.useRealTimers();
+    }
+  });
+
+  it("supports instant toast unblock, Lobby blocked-players banner unblock/clear-all/expiry, and Room Lock unlock toast notice", () => {
+    vi.useFakeTimers();
+    const root = document.createElement("div");
+    document.body.appendChild(root);
+    try {
+      window.history.replaceState({}, "", "/");
+      localStorage.clear();
+      sessionStorage.clear();
+      const hostTransportMock = vi.mocked(createHostTransport);
+      hostTransportMock.mockClear();
+
+      const dispose = mountNamesisApp(root);
+      root.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
+      const hostCallbacks = hostTransportMock.mock.calls[0]![0];
+
+      // Join 3 human players
+      expect(hostCallbacks.onClientJoin("p_tomer", "תומר", false).accepted).toBe(true);
+      expect(hostCallbacks.onClientJoin("p_maya", "מאיה", false).accepted).toBe(true);
+      expect(hostCallbacks.onClientJoin("p_amit", "עמית", false).accepted).toBe(true);
+
+      // 1. Kick "תומר" (2-tap) -> toast shows "בטל חסימה" & Lobby banner lists "תומר"
+      root.querySelector<HTMLButtonElement>('[data-kick-player-id="p_tomer"]')!.click();
+      root.querySelector<HTMLButtonElement>('[data-confirm-kick-player-id="p_tomer"]')!.click();
+
+      const toastActionBtn = root.querySelector<HTMLButtonElement>(
+        '#toast-banner button[data-toast-action="true"]',
+      )!;
+      expect(toastActionBtn).not.toBeNull();
+      expect(toastActionBtn.textContent).toBe("בטל חסימה");
+      expect(toastActionBtn.className).toContain("min-h-[44px]");
+
+      const banner = root.querySelector<HTMLElement>("#lobby-blocked-players-banner")!;
+      expect(banner.hidden).toBe(false);
+      expect(banner.textContent).toContain("תומר");
+
+      // While blocked, neither original playerId nor same nickname can rejoin
+      expect(hostCallbacks.onClientJoin("p_tomer", "אחר", false).accepted).toBe(false);
+      expect(hostCallbacks.onClientJoin("p_tomer_new", "תומר", false).accepted).toBe(false);
+
+      // Tap toast "בטל חסימה" -> removes both playerId and nickname blocks and hides banner
+      toastActionBtn.click();
+      expect(banner.hidden).toBe(true);
+      expect(root.querySelector("#toast-banner")?.textContent).toContain("שוחרר/ה מחסימה");
+      expect(hostCallbacks.onClientJoin("p_tomer_new", "תומר", false).accepted).toBe(true);
+
+      // 2. Kick "מאיה" and "עמית" -> banner shows both with per-player unblock & "בטל הכל"
+      root.querySelector<HTMLButtonElement>('[data-kick-player-id="p_maya"]')!.click();
+      root.querySelector<HTMLButtonElement>('[data-confirm-kick-player-id="p_maya"]')!.click();
+      root.querySelector<HTMLButtonElement>('[data-kick-player-id="p_amit"]')!.click();
+      root.querySelector<HTMLButtonElement>('[data-confirm-kick-player-id="p_amit"]')!.click();
+
+      expect(banner.hidden).toBe(false);
+      expect(banner.textContent).toContain("שחקנים חסומים זמנית (2)");
+      const clearAllBtn = banner.querySelector<HTMLButtonElement>("#btn-unblock-all-players")!;
+      expect(clearAllBtn).not.toBeNull();
+      expect(clearAllBtn.className).toContain("min-h-[44px]");
+
+      // Per-player unblock on "מאיה" leaves "עמית" blocked
+      banner.querySelector<HTMLButtonElement>('[data-unblock-player-id="p_maya"]')!.click();
+      expect(banner.hidden).toBe(false);
+      expect(banner.textContent).not.toContain("מאיה");
+      expect(banner.textContent).toContain("עמית");
+      expect(hostCallbacks.onClientJoin("p_maya_new", "מאיה", false).accepted).toBe(true);
+      expect(hostCallbacks.onClientJoin("p_amit_new", "עמית", false).accepted).toBe(false);
+
+      // Re-kick "מאיה" and tap clear-all "בטל הכל" -> unblocks both at once
+      root.querySelector<HTMLButtonElement>('[data-kick-player-id="p_maya_new"]')!.click();
+      root.querySelector<HTMLButtonElement>('[data-confirm-kick-player-id="p_maya_new"]')!.click();
+      expect(banner.textContent).toContain("שחקנים חסומים זמנית (2)");
+      banner.querySelector<HTMLButtonElement>("#btn-unblock-all-players")!.click();
+      expect(banner.hidden).toBe(true);
+      expect(hostCallbacks.onClientJoin("p_maya_new", "מאיה", false).accepted).toBe(true);
+      expect(hostCallbacks.onClientJoin("p_amit_new", "עמית", false).accepted).toBe(true);
+
+      // 3. Locking and unlocking room clears active block and notes it in the toast
+      root.querySelector<HTMLButtonElement>('[data-kick-player-id="p_amit_new"]')!.click();
+      root.querySelector<HTMLButtonElement>('[data-confirm-kick-player-id="p_amit_new"]')!.click();
+      const lockBtn = root.querySelector<HTMLButtonElement>("#btn-lobby-room-lock")!;
+      lockBtn.click(); // Lock
+      lockBtn.click(); // Unlock -> clears "עמית" block
+      expect(root.querySelector("#toast-banner")?.textContent).toContain(
+        "וכל החסימות הזמניות בוטלו",
+      );
+      expect(banner.hidden).toBe(true);
+      expect(hostCallbacks.onClientJoin("p_amit_after_lock", "עמית", false).accepted).toBe(true);
+
+      // 4. Banner auto-hides when block TTL expires
+      root.querySelector<HTMLButtonElement>('[data-kick-player-id="p_amit_after_lock"]')!.click();
+      root
+        .querySelector<HTMLButtonElement>('[data-confirm-kick-player-id="p_amit_after_lock"]')!
+        .click();
+      expect(banner.hidden).toBe(false);
+      vi.advanceTimersByTime(5 * 60 * 1000 + 200);
+      expect(banner.hidden).toBe(true);
+
+      dispose();
+    } finally {
+      root.remove();
+      window.history.replaceState({}, "", "/");
+      localStorage.clear();
+      sessionStorage.clear();
+      vi.useRealTimers();
+    }
   });
 
   it("RARITY_TIER_META and getRarityTierBadge expose all 5 tiers and support legendary border override", () => {

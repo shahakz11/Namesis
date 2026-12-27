@@ -735,5 +735,66 @@ describe("scoring", () => {
       expect(byId.get("p4")?.status).toBe("invalid_constraint");
       expect(byId.get("p5")?.status).toBe("not_found");
     });
+
+    it("resolves accented/punctuated US names and flags Mary-Ann vs maryann as duplicates", async () => {
+      const usDb = createNameDatabase(
+        {
+          Jose: 580000,
+          Maryann: 42100,
+          Oconnor: 12,
+        },
+        { country: "US" },
+      );
+
+      const players = [
+        makePlayer({ id: "p1", nickname: "Alice" }),
+        makePlayer({ id: "p2", nickname: "Bob" }),
+        makePlayer({ id: "p3", nickname: "Cara" }),
+        makePlayer({ id: "p4", nickname: "Dan" }),
+      ];
+
+      const submissions: Record<string, Submission> = {
+        p1: makeSub("p1", "Mary-Ann", 100),
+        p2: makeSub("p2", "maryann", 110),
+        p3: makeSub("p3", "José", 120),
+        p4: makeSub("p4", "O'Connor", 130),
+      };
+
+      const results = await scoreRound(players, submissions, "none", usDb);
+      const byId = new Map(results.map((r) => [r.playerId, r]));
+
+      expect(byId.get("p1")?.status).toBe("duplicate");
+      expect(byId.get("p1")?.canonicalName).toBe("Maryann");
+      expect(byId.get("p1")?.points).toBe(0);
+
+      expect(byId.get("p2")?.status).toBe("duplicate");
+      expect(byId.get("p2")?.canonicalName).toBe("Maryann");
+      expect(byId.get("p2")?.points).toBe(0);
+
+      expect(byId.get("p4")?.status).toBe("valid");
+      expect(byId.get("p4")?.canonicalName).toBe("Oconnor");
+      expect(byId.get("p4")?.rank).toBe(1);
+      expect(byId.get("p4")?.points).toBe(120); // 100 base + 20 ultra-rare bonus
+
+      expect(byId.get("p3")?.status).toBe("valid");
+      expect(byId.get("p3")?.canonicalName).toBe("Jose");
+      expect(byId.get("p3")?.rank).toBe(2);
+      expect(byId.get("p3")?.points).toBe(70);
+    });
+
+    it("rejects raw US inputs over 30 characters and Hebrew inputs during scoring", async () => {
+      const usDb = createNameDatabase({ Maryann: 42100 }, { country: "US" });
+      const players = [
+        makePlayer({ id: "p1", nickname: "Alice" }),
+        makePlayer({ id: "p2", nickname: "Bob" }),
+      ];
+      const submissions: Record<string, Submission> = {
+        p1: makeSub("p1", `Mary${"-".repeat(25)}Ann`, 100),
+        p2: makeSub("p2", "דוד", 110),
+      };
+
+      const results = await scoreRound(players, submissions, "none", usDb);
+      expect(results.every((r) => r.status === "not_found" && r.points === 0)).toBe(true);
+    });
   });
 });

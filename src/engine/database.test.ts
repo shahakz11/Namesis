@@ -6,7 +6,6 @@ import {
   createNameDatabase,
   extractRecordCount,
   loadDefaultNameDatabase,
-  loadNameDatabase,
 } from "./database";
 import { normalizeHebrewName, unifyFinalLetters } from "./normalize";
 import { scoreRound } from "./scoring";
@@ -692,22 +691,12 @@ describe("database", () => {
       expect(cachedDb).toBe(retriedDb);
       expect(loader).toHaveBeenCalledTimes(2);
     });
-  });
-
-  describe("loadNameDatabase", () => {
-    it("lazily loads the bundled CBS dataset and returns a populated NameDatabase", async () => {
-      const db = await loadNameDatabase();
-      expect(db.getCount()).toBe(NAMES_DB_COUNT);
-      const hit = db.lookup("דוד");
-      expect(hit.found).toBe(true);
-      expect(hit.count).toBeGreaterThan(80000);
-    });
 
     it("lazily loads the bundled USA SSA dataset and resolves names offline without calling data.gov.il", async () => {
       const fetchMock = vi.fn();
       vi.stubGlobal("fetch", fetchMock);
 
-      const usDb = await loadNameDatabase("US");
+      const usDb = await loadDefaultNameDatabase("US");
       expect(usDb.getCount()).toBe(105957);
       expect(Object.isFrozen(usDb.getAllKeys())).toBe(true);
 
@@ -785,6 +774,77 @@ describe("database", () => {
       failUs = false;
       const recoveredUs = await loadDefaultNameDatabase("US");
       expect(recoveredUs.lookup("Olivia").found).toBe(true);
+    });
+  });
+
+  describe("US country mode", () => {
+    it("resolves accented, hyphenated, spaced, apostrophe, and uppercase queries locally", () => {
+      const usDb = createNameDatabase(
+        {
+          Jose: 580000,
+          Maryann: 42100,
+          Oconnor: 87,
+          Liam: 270000,
+        },
+        { country: "US" },
+      );
+
+      expect(usDb.country).toBe("US");
+      expect(usDb.lookup("José")).toEqual({
+        found: true,
+        canonical: "Jose",
+        count: 580000,
+        source: "local_db",
+      });
+      expect(usDb.lookup("Mary-Ann")).toEqual({
+        found: true,
+        canonical: "Maryann",
+        count: 42100,
+        source: "local_db",
+      });
+      expect(usDb.lookup("Mary Ann")).toEqual({
+        found: true,
+        canonical: "Maryann",
+        count: 42100,
+        source: "local_db",
+      });
+      expect(usDb.lookup("O'Connor")).toEqual({
+        found: true,
+        canonical: "Oconnor",
+        count: 87,
+        source: "local_db",
+      });
+      expect(usDb.lookup("LIAM")).toEqual({
+        found: true,
+        canonical: "Liam",
+        count: 270000,
+        source: "local_db",
+      });
+      expect(usDb.getCountForKey("mary-ann")).toBe(42100);
+    });
+
+    it("never calls fetch() to data.gov.il in lookupWithFallback when country is US", async () => {
+      const fetchMock = vi.fn();
+      vi.stubGlobal("fetch", fetchMock);
+
+      const usDb = createNameDatabase({ Liam: 270000 }, { country: "US" });
+
+      const hit = await usDb.lookupWithFallback("LIAM");
+      expect(hit).toEqual({
+        found: true,
+        canonical: "Liam",
+        count: 270000,
+        source: "local_db",
+      });
+
+      const miss = await usDb.lookupWithFallback("Zebulon");
+      expect(miss).toEqual({
+        found: false,
+        canonical: "Zebulon",
+        count: 0,
+        source: "none",
+      });
+      expect(fetchMock).not.toHaveBeenCalled();
     });
   });
 });

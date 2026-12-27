@@ -22,6 +22,7 @@ import {
   Trophy,
   Users,
 } from "lucide";
+import { getCountryMeta } from "@/data/countryMeta";
 import {
   getConstraintById,
   rankLeaderboard,
@@ -33,13 +34,18 @@ import {
   type AudioCue,
   DEFAULT_COUNTRY_CODE,
   getOwnRecordValue,
+  type Player,
   type ReactionEmoji,
   type RoomState,
   type RoundResult,
 } from "@/types";
 import { announcePolite } from "../announcer";
 import { createPlayerAvatarBadge } from "../components/avatarBadge";
-import { createKickPlayerButton } from "../components/kickPlayerButton";
+import {
+  createKickConfirmationController,
+  createKickPlayerControls,
+  KICK_ARMED_ROW_CLASS,
+} from "../components/kickPlayerButton";
 import type { NameInsightCandidate, NameInsightsCardHandle } from "../components/nameInsightsCard";
 import { createReactionTray } from "../components/reactions";
 import { getNonValidStatusBadge, RARITY_TIER_META } from "../components/roundBadges";
@@ -137,6 +143,7 @@ export function createResultsScreen(
   const canHostKick = isHost && !isSoloMode && Boolean(callbacks.onKickPlayer);
   const isFinalRound = room.round >= room.settings.roundsCount;
   const country = room.settings.country ?? DEFAULT_COUNTRY_CODE;
+  const countryMeta = getCountryMeta(country);
   const constraint = getConstraintById(room.constraint, country);
   const results = room.roundResults[room.round] ?? [];
   const validResults = results.filter((r) => r.status === "valid");
@@ -208,10 +215,12 @@ export function createResultsScreen(
   let resultsDisposed = false;
   let pendingInspectName: string | null = null;
 
-  // Softly preload shards only for Rank 1 winners and the local player name to limit initial requests
-  const preloadTargets = insightEntries
-    .filter((entry) => entry.isWinner || entry.isLocalPlayer)
-    .map((entry) => entry.name);
+  // Softly preload shards only for Rank 1 winners and the local player name when country has CBS insights
+  const preloadTargets = countryMeta.hasInsightsData
+    ? insightEntries
+        .filter((entry) => entry.isWinner || entry.isLocalPlayer)
+        .map((entry) => entry.name)
+    : [];
   if (preloadTargets.length > 0) {
     const loadedInsights = nameInsightsDataLoader.get();
     if (loadedInsights) {
@@ -247,13 +256,13 @@ export function createResultsScreen(
   let winnerInsights: NameInsightsCardHandle | null = null;
   let winnerInsightsNode: HTMLElement | null = null;
 
-  if (roundCandidates.length > 0) {
+  if (countryMeta.hasInsightsData && roundCandidates.length > 0) {
     const loadedCard = nameInsightsCardLoader.get();
     if (loadedCard) {
       winnerInsights = loadedCard.createNameInsightsCard({
         candidates: roundCandidates,
         id: "winner-insights-card",
-        switcherAriaLabel: "בחירת שם מהסיבוב להצגת נתוני למ״ס",
+        switcherAriaLabel: countryMeta.roundInsightsSwitcherAriaLabel,
         onSelectName: (selectedName) => {
           syncInspectButtonStyles(selectedName);
         },
@@ -273,7 +282,7 @@ export function createResultsScreen(
             candidates: roundCandidates,
             id: "winner-insights-card",
             initialSelectedName: pendingInspectName ?? undefined,
-            switcherAriaLabel: "בחירת שם מהסיבוב להצגת נתוני למ״ס",
+            switcherAriaLabel: countryMeta.roundInsightsSwitcherAriaLabel,
             onSelectName: (selectedName) => {
               syncInspectButtonStyles(selectedName);
             },
@@ -415,7 +424,7 @@ export function createResultsScreen(
 
     const inspectName = res.count > 0 ? (res.canonicalName || res.submittedName).trim() : "";
     const inspectBtn =
-      inspectName && roundCandidates.length > 0
+      countryMeta.hasInsightsData && inspectName && roundCandidates.length > 0
         ? el(
             "button",
             {
@@ -427,7 +436,7 @@ export function createResultsScreen(
                 "aria-hidden": "true",
                 "aria-pressed": "false",
                 "aria-controls": "winner-insights-card",
-                "aria-label": `הצגת נתוני למ״ס עבור ${inspectName}`,
+                "aria-label": countryMeta.formatInsightsButtonAriaLabel(inspectName),
               },
               dataset: {
                 inspectName,
@@ -453,7 +462,7 @@ export function createResultsScreen(
               },
             },
             icon(ChartColumn, "w-3.5 h-3.5 shrink-0"),
-            el("span", { text: "נתוני למ״ס" }),
+            el("span", { text: countryMeta.insightsButtonLabel }),
           )
         : null;
 
@@ -477,7 +486,7 @@ export function createResultsScreen(
                 { className: "flex items-center justify-between gap-2 text-xs" },
                 el("span", {
                   className: "font-semibold text-slate-200",
-                  text: `${formatNumber(res.count)} אנשים בישראל`,
+                  text: countryMeta.formatPeopleInCountry(formatNumber(res.count)),
                 }),
                 tierMeta && res.rarityTier
                   ? el("span", {
@@ -581,7 +590,11 @@ export function createResultsScreen(
           },
           icon(Gem, "w-4 h-4 text-violet-300 shrink-0"),
           el("span", {
-            text: `בונוס ייחודיות +${ULTRA_RARE_BONUS_POINTS} (פחות מ-${ULTRA_RARE_THRESHOLD} אנשים בישראל) ל-${formatHebrewList(roundGems.map((g) => g.nickname))}`,
+            text: countryMeta.formatUltraRareBonus(
+              ULTRA_RARE_BONUS_POINTS,
+              ULTRA_RARE_THRESHOLD,
+              formatHebrewList(roundGems.map((g) => g.nickname)),
+            ),
           }),
         )
       : null;
@@ -593,27 +606,51 @@ export function createResultsScreen(
 
   // Cumulative Leaderboard
   const leaderboardList = el("ol", { className: "space-y-2" });
+  let latestRoom = room;
+
+  const kickConfirmController = createKickConfirmationController({
+    enabled: canHostKick,
+    container: leaderboardList,
+    getArmedRow: (playerId) =>
+      leaderboardList.querySelector(`[data-leaderboard-player-id="${playerId}"]`),
+    onStateChange: (change) => {
+      renderLeaderboard(latestRoom, change.focusConfirmForId, change.focusKickForId);
+    },
+  });
+
   let lastLeaderboardSignature: string | null = null;
 
-  const getLeaderboardSignature = (targetRoom: RoomState): string =>
-    Object.values(targetRoom.players)
+  const getLeaderboardSignature = (players: Player[], armedPlayerId: string | null): string =>
+    `${armedPlayerId ?? ""}\n${[...players]
       .sort((a, b) => a.id.localeCompare(b.id))
       .map(
         (p) =>
-          `${p.id}|${p.nickname}|${p.score}|${p.bestRarityCount ?? ""}|${p.firstPlaceCount}|${p.isHost ? 1 : 0}|${p.isBot ? 1 : 0}|${p.avatarEmoji ?? ""}|${p.avatarColor ?? ""}|${p.botEmoji ?? ""}`,
+          `${p.id}|${p.nickname}|${p.score}|${p.bestRarityCount ?? ""}|${p.firstPlaceCount}|${p.isHost ? 1 : 0}|${p.isBot ? 1 : 0}|${p.connected ? 1 : 0}|${p.avatarEmoji ?? ""}|${p.avatarColor ?? ""}|${p.botEmoji ?? ""}`,
       )
-      .join("\n");
+      .join("\n")}`;
 
-  const renderLeaderboard = (targetRoom: RoomState): void => {
-    const nextSignature = getLeaderboardSignature(targetRoom);
-    if (nextSignature === lastLeaderboardSignature) return;
+  const renderLeaderboard = (
+    targetRoom: RoomState,
+    focusConfirmForId?: string,
+    focusKickForId?: string,
+  ): void => {
+    latestRoom = targetRoom;
+    const players = Object.values(targetRoom.players);
+    kickConfirmController.reconcile(players);
+    const nextSignature = getLeaderboardSignature(
+      players,
+      kickConfirmController.getArmedPlayerId(),
+    );
+    if (nextSignature === lastLeaderboardSignature && !focusConfirmForId && !focusKickForId) return;
     lastLeaderboardSignature = nextSignature;
 
-    const standings = rankLeaderboard(Object.values(targetRoom.players), previousRanks);
+    const standings = rankLeaderboard(players, previousRanks);
     const fragment = document.createDocumentFragment();
 
     for (const entry of standings) {
       const isMe = entry.player.id === localPlayerId;
+      const isArmed =
+        canHostKick && !entry.player.isHost && kickConfirmController.isArmed(entry.player.id);
       const absRankDelta = Math.abs(entry.rankDelta);
       const deltaNode =
         entry.rankDelta > 0
@@ -658,14 +695,15 @@ export function createResultsScreen(
                 }),
               );
 
-      const kickBtn =
+      const kickControls =
         canHostKick && !entry.player.isHost
-          ? createKickPlayerButton({
-              nickname: entry.player.nickname,
-              dataset: { kickPlayerId: entry.player.id },
-              extraClassName: "-my-1.5 -me-1.5",
+          ? createKickPlayerControls({
+              player: entry.player,
+              controller: kickConfirmController,
+              onKick: (id) => callbacks.onKickPlayer?.(id),
+              buttonExtraClassName: "-my-1.5 -me-1.5",
+              armedGroupExtraClassName: "-my-1.5 -me-1",
               title: "הסרת שחקן מהחדר",
-              onClick: () => callbacks.onKickPlayer?.(entry.player.id),
             })
           : null;
 
@@ -673,8 +711,17 @@ export function createResultsScreen(
         el(
           "li",
           {
-            className: `flex items-center justify-between gap-3 rounded-2xl px-3.5 py-2.5 border ${isMe ? "border-indigo-400/50 bg-indigo-500/15" : "border-slate-700/60 bg-slate-900/60"}`,
-            dataset: { leaderboardPlayerId: entry.player.id },
+            className: `flex flex-wrap items-center justify-between gap-2 rounded-2xl px-3.5 py-2.5 border transition ${
+              isArmed
+                ? KICK_ARMED_ROW_CLASS
+                : isMe
+                  ? "border-indigo-400/50 bg-indigo-500/15"
+                  : "border-slate-700/60 bg-slate-900/60"
+            }`,
+            dataset: {
+              leaderboardPlayerId: entry.player.id,
+              ...(isArmed ? { kickArmed: "true" } : {}),
+            },
           },
           el(
             "div",
@@ -694,21 +741,22 @@ export function createResultsScreen(
           ),
           el(
             "div",
-            { className: "flex items-center gap-1.5 shrink-0" },
+            { className: "flex items-center gap-1.5 shrink-0 ms-auto" },
             el("span", {
-              className: "font-black text-base text-amber-200 shrink-0",
+              className: "font-black text-base text-amber-200 shrink-0 tabular-nums",
               text: `${formatNumber(entry.player.score)} נק׳`,
             }),
-            kickBtn,
+            kickControls,
           ),
         ),
       );
     }
 
     replaceChildrenPreservingFocus(leaderboardList, fragment, {
-      itemSelector: "button[data-kick-player-id]",
+      itemSelector: 'button[data-kick-btn="true"]',
       fallbacks: [advanceSection, leaderboardCard],
     });
+    kickConfirmController.applyFocus(leaderboardList, focusConfirmForId, focusKickForId);
   };
 
   const leaderboardCard = el(
@@ -963,6 +1011,7 @@ export function createResultsScreen(
     },
     dispose: () => {
       resultsDisposed = true;
+      kickConfirmController.dispose();
       winnerInsights?.dispose();
       reactionTray?.dispose();
       for (const t of timers) {
