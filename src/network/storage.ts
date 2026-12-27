@@ -6,6 +6,8 @@ import { type DailyRoundOutcome, getPreviousDateKey, isValidDailyDateKey } from 
 import {
   type AvatarColor,
   type AvatarEmoji,
+  type CountryCode,
+  DEFAULT_COUNTRY_CODE,
   getOwnRecordValue,
   isValidAvatarColor,
   isValidAvatarEmoji,
@@ -20,6 +22,8 @@ import {
 import {
   DAILY_CHALLENGE_STORAGE_KEY,
   DEFAULT_SESSION_TTL_MS,
+  getDailyChallengeStorageKey,
+  getSoloCareerStatsStorageKey,
   HOST_SESSION_STORAGE_KEY,
   PLAYER_AVATAR_STORAGE_KEY,
   PLAYER_PROFILE_STORAGE_KEY,
@@ -760,45 +764,74 @@ function parseSoloCareerStats(raw: string): SoloCareerStats | null {
 }
 
 /**
- * Loads validated solo career statistics from `localStorage`, returning `null` if
+ * Loads validated solo career statistics from `localStorage` for `country`, returning `null` if
  * absent, malformed, or unavailable (e.g. private browsing).
+ * For `IL`, automatically migrates legacy unscoped `namesis_solo_career_stats_v1` into the
+ * `IL` namespace on first read.
  */
-export function loadSoloCareerStats(): SoloCareerStats | null {
-  const raw = readStorageItem(getBrowserStorage("localStorage"), SOLO_CAREER_STATS_STORAGE_KEY);
-  if (raw === null) return null;
+export function loadSoloCareerStats(
+  country: CountryCode = DEFAULT_COUNTRY_CODE,
+): SoloCareerStats | null {
+  const local = getBrowserStorage("localStorage");
+  const scopedKey = getSoloCareerStatsStorageKey(country);
+  const raw = readStorageItem(local, scopedKey);
+  if (raw !== null) {
+    return parseSoloCareerStats(raw);
+  }
 
-  return parseSoloCareerStats(raw);
+  if (country === DEFAULT_COUNTRY_CODE) {
+    const legacyRaw = readStorageItem(local, SOLO_CAREER_STATS_STORAGE_KEY);
+    if (legacyRaw !== null) {
+      const migrated = parseSoloCareerStats(legacyRaw);
+      if (migrated) {
+        writeStorageItem(local, scopedKey, JSON.stringify(migrated));
+        removeStorageItem(local, SOLO_CAREER_STATS_STORAGE_KEY);
+        return migrated;
+      }
+      return null;
+    }
+  }
+
+  return null;
 }
 
 /**
- * Persists validated solo career statistics to `localStorage` with private-mode guards.
+ * Persists validated solo career statistics to `localStorage` for `country` with private-mode guards.
  */
-export function saveSoloCareerStats(stats: SoloCareerStats): boolean {
+export function saveSoloCareerStats(
+  stats: SoloCareerStats,
+  country: CountryCode = DEFAULT_COUNTRY_CODE,
+): boolean {
   const local = getBrowserStorage("localStorage");
   if (!local) return false;
 
   const validated = parseSoloCareerStats(JSON.stringify(stats));
   if (!validated) return false;
 
-  return writeStorageItem(local, SOLO_CAREER_STATS_STORAGE_KEY, JSON.stringify(validated));
+  return writeStorageItem(local, getSoloCareerStatsStorageKey(country), JSON.stringify(validated));
 }
 
 /**
- * Clears persisted solo career statistics from `localStorage`.
+ * Clears persisted solo career statistics from `localStorage` for `country`.
  */
-export function clearSoloCareerStats(): void {
-  removeStorageItem(getBrowserStorage("localStorage"), SOLO_CAREER_STATS_STORAGE_KEY);
+export function clearSoloCareerStats(country: CountryCode = DEFAULT_COUNTRY_CODE): void {
+  const local = getBrowserStorage("localStorage");
+  removeStorageItem(local, getSoloCareerStatsStorageKey(country));
+  if (country === DEFAULT_COUNTRY_CODE) {
+    removeStorageItem(local, SOLO_CAREER_STATS_STORAGE_KEY);
+  }
 }
 
 /**
- * Records a completed solo match into persisted career stats, returning the updated
+ * Records a completed solo match into persisted career stats for `country`, returning the updated
  * totals alongside whether the match achieved a new personal best score or rarest name.
  */
 export function recordSoloGameResult(
   input: SoloMatchRecordInput,
   now: number = Date.now(),
+  country: CountryCode = DEFAULT_COUNTRY_CODE,
 ): SoloMatchRecordResult {
-  const prev = loadSoloCareerStats() ?? createEmptySoloCareerStats(now);
+  const prev = loadSoloCareerStats(country) ?? createEmptySoloCareerStats(now);
   const won = Boolean(input.won);
   const safeScore =
     typeof input.score === "number" && Number.isFinite(input.score) && input.score > 0
@@ -830,7 +863,7 @@ export function recordSoloGameResult(
     updatedAt: Number.isFinite(now) && now >= 0 ? Math.floor(now) : Date.now(),
   };
 
-  saveSoloCareerStats(nextStats);
+  saveSoloCareerStats(nextStats, country);
 
   return {
     stats: nextStats,
@@ -992,31 +1025,61 @@ function parseDailyChallengeStorage(raw: string): DailyChallengeStorage | null {
 }
 
 /**
- * Loads the persisted Daily Challenge state from `localStorage`, returning a fresh
+ * Loads the persisted Daily Challenge state from `localStorage` for `country`, returning a fresh
  * empty record when absent or corrupt.
+ * For `IL`, automatically migrates legacy unscoped `namesis_daily_challenge_v1` into the
+ * `IL` namespace on first read.
  */
-export function loadDailyChallengeState(now: number = Date.now()): DailyChallengeStorage {
-  const raw = readStorageItem(getBrowserStorage("localStorage"), DAILY_CHALLENGE_STORAGE_KEY);
-  if (!raw) return createEmptyDailyChallengeStorage(now);
-  return parseDailyChallengeStorage(raw) ?? createEmptyDailyChallengeStorage(now);
+export function loadDailyChallengeState(
+  now: number = Date.now(),
+  country: CountryCode = DEFAULT_COUNTRY_CODE,
+): DailyChallengeStorage {
+  const local = getBrowserStorage("localStorage");
+  const scopedKey = getDailyChallengeStorageKey(country);
+  const raw = readStorageItem(local, scopedKey);
+  if (raw !== null) {
+    return parseDailyChallengeStorage(raw) ?? createEmptyDailyChallengeStorage(now);
+  }
+
+  if (country === DEFAULT_COUNTRY_CODE) {
+    const legacyRaw = readStorageItem(local, DAILY_CHALLENGE_STORAGE_KEY);
+    if (legacyRaw !== null) {
+      const migrated = parseDailyChallengeStorage(legacyRaw);
+      if (migrated) {
+        writeStorageItem(local, scopedKey, JSON.stringify(migrated));
+        removeStorageItem(local, DAILY_CHALLENGE_STORAGE_KEY);
+        return migrated;
+      }
+      return createEmptyDailyChallengeStorage(now);
+    }
+  }
+
+  return createEmptyDailyChallengeStorage(now);
 }
 
 /**
- * Persists the Daily Challenge state into `localStorage`.
+ * Persists the Daily Challenge state into `localStorage` for `country`.
  */
-export function saveDailyChallengeState(state: DailyChallengeStorage): void {
+export function saveDailyChallengeState(
+  state: DailyChallengeStorage,
+  country: CountryCode = DEFAULT_COUNTRY_CODE,
+): void {
   writeStorageItem(
     getBrowserStorage("localStorage"),
-    DAILY_CHALLENGE_STORAGE_KEY,
+    getDailyChallengeStorageKey(country),
     JSON.stringify(state),
   );
 }
 
 /**
- * Removes persisted Daily Challenge state from `localStorage`.
+ * Removes persisted Daily Challenge state from `localStorage` for `country`.
  */
-export function clearDailyChallengeState(): void {
-  removeStorageItem(getBrowserStorage("localStorage"), DAILY_CHALLENGE_STORAGE_KEY);
+export function clearDailyChallengeState(country: CountryCode = DEFAULT_COUNTRY_CODE): void {
+  const local = getBrowserStorage("localStorage");
+  removeStorageItem(local, getDailyChallengeStorageKey(country));
+  if (country === DEFAULT_COUNTRY_CODE) {
+    removeStorageItem(local, DAILY_CHALLENGE_STORAGE_KEY);
+  }
 }
 
 /**
@@ -1052,16 +1115,17 @@ export function getEffectiveDailyStreak(
 }
 
 /**
- * Records a completed Daily Challenge for `input.dateKey`.
+ * Records a completed Daily Challenge for `input.dateKey` and `country`.
  * Enforces one-play-per-day locking: if `input.dateKey` is already recorded, returns the
  * existing result without modifying storage or double-counting the streak.
  */
 export function recordDailyChallengeResult(
   input: DailyChallengeRecordInput,
   now: number = Date.now(),
+  country: CountryCode = DEFAULT_COUNTRY_CODE,
 ): DailyChallengeRecordOutput {
   const safeNow = Number.isFinite(now) && now >= 0 ? Math.floor(now) : Date.now();
-  const prev = loadDailyChallengeState(safeNow);
+  const prev = loadDailyChallengeState(safeNow, country);
 
   const existing = getDailyResultForDate(prev, input.dateKey);
   if (existing) {
@@ -1107,7 +1171,7 @@ export function recordDailyChallengeResult(
     updatedAt: safeNow,
   };
 
-  saveDailyChallengeState(nextState);
+  saveDailyChallengeState(nextState, country);
 
   return {
     state: nextState,

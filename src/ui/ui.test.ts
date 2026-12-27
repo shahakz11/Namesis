@@ -91,6 +91,7 @@ import {
   setFieldError,
   transferFocusIfContained,
 } from "./index";
+import { openDailySummaryModal } from "./modals";
 import { normalizeCustomConstraintPool, resolveLobbyMode } from "./screens/lobby";
 
 // Mock qrcode & canvas-confetti for fast hermetic jsdom tests
@@ -2558,6 +2559,154 @@ describe("Winner Name Insights Card", () => {
       expect(x).toBeGreaterThanOrEqual(54);
       expect(x).toBeLessThanOrEqual(306);
     }
+  });
+
+  it("renders USA SSA insights in Results and Podium with gender split, peak year, 1880–2025 chart, SSA attribution, and zero sector or CBS/למ״ס copy", async () => {
+    const usDecades: NameInsights["decades"] = [
+      { label: "1880s", shortLabel: "1880s", startYear: 1880, endYear: 1889, count: 91668 },
+      { label: "1890s", shortLabel: "1890s", startYear: 1890, endYear: 1899, count: 131136 },
+      { label: "1900s", shortLabel: "1900s", startYear: 1900, endYear: 1909, count: 161500 },
+      { label: "1910s", shortLabel: "1910s", startYear: 1910, endYear: 1919, count: 478641 },
+      { label: "1920s", shortLabel: "1920s", startYear: 1920, endYear: 1929, count: 701742 },
+      { label: "1930s", shortLabel: "1930s", startYear: 1930, endYear: 1939, count: 572959 },
+      { label: "1940s", shortLabel: "1940s", startYear: 1940, endYear: 1949, count: 640044 },
+      { label: "1950s", shortLabel: "1950s", startYear: 1950, endYear: 1959, count: 625525 },
+      { label: "1960s", shortLabel: "1960s", startYear: 1960, endYear: 1969, count: 356013 },
+      { label: "1970s", shortLabel: "1970s", startYear: 1970, endYear: 1979, count: 127700 },
+      { label: "1980s", shortLabel: "1980s", startYear: 1980, endYear: 1989, count: 94156 },
+      { label: "1990s", shortLabel: "1990s", startYear: 1990, endYear: 1999, count: 72169 },
+      { label: "2000s", shortLabel: "2000s", startYear: 2000, endYear: 2009, count: 48673 },
+      { label: "2010s", shortLabel: "2010s", startYear: 2010, endYear: 2019, count: 25667 },
+      { label: "2020s", shortLabel: "2020s", startYear: 2020, endYear: 2025, count: 12961 },
+    ];
+    const maryInsights: NameInsights = {
+      name: "Mary",
+      country: "US",
+      total: 4140554,
+      gender: { male: 15165, female: 4125389 },
+      decades: usDecades,
+      peakYear: 1921,
+      peakYearCount: 73985,
+    };
+
+    const { loadNameInsights: mockedLoad, preloadNameInsights: mockedPreload } = await import(
+      "@/data/nameInsights"
+    );
+    vi.mocked(mockedLoad).mockClear();
+    vi.mocked(mockedPreload).mockClear();
+    vi.mocked(mockedLoad).mockImplementation(async (name, country) => {
+      if (name === "Mary" && country === "US") return maryInsights;
+      return MOCK_INSIGHTS_MAP[name] ?? null;
+    });
+
+    // Results screen for a US room
+    const usRoom = createRoomState("USINS", { hostPlays: false, country: "US" });
+    usRoom.players["p1"] = makePlayer({ id: "p1", nickname: "Alice", score: 100 });
+    usRoom.roundResults[1] = [
+      {
+        playerId: "p1",
+        nickname: "Alice",
+        submittedName: "Mary",
+        canonicalName: "Mary",
+        count: 4140554,
+        status: "valid",
+        rank: 1,
+        basePoints: 100,
+        rarityBonus: 0,
+        points: 100,
+        rarityTier: null,
+        rarityPct: 99,
+        source: "local_db",
+      },
+    ];
+
+    const resultsView = createResultsScreen(usRoom, "host", null, new Map(), {
+      onNextRound: vi.fn(),
+      onPlayCue: vi.fn(),
+    });
+    root.replaceChildren(resultsView.element);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(mockedPreload).toHaveBeenCalledWith("Mary", "US");
+    expect(mockedLoad).toHaveBeenCalledWith("Mary", "US");
+
+    const resultsCard = root.querySelector<HTMLElement>("#winner-insights-card");
+    expect(resultsCard).not.toBeNull();
+    expect(resultsCard?.querySelector("[data-insights-sector-section]")).toBeNull();
+    expect(resultsCard?.querySelector("[data-sector-chip]")).toBeNull();
+    expect(resultsCard?.querySelector("[data-insights-trend-section]")).not.toBeNull();
+    expect(resultsCard?.textContent).toContain("4,140,554");
+    expect(resultsCard?.textContent).toContain("1921");
+    expect(resultsCard?.textContent).toContain("1880");
+    expect(resultsCard?.textContent).toContain("2025");
+    expect(resultsCard?.textContent).toContain("Official U.S. SSA Data (1880–2025)");
+    expect(resultsCard?.textContent).toContain("Source: SSA (1880–2025)");
+    expect(resultsCard?.textContent).not.toContain("למ״ס");
+    expect(resultsCard?.textContent).not.toContain("CBS");
+    resultsView.dispose();
+
+    // Podium screen for a US room
+    vi.mocked(mockedLoad).mockClear();
+    vi.mocked(mockedPreload).mockClear();
+    usRoom.phase = "podium";
+    usRoom.rarestOverall = {
+      playerId: "p1",
+      name: "Mary",
+      count: 4140554,
+      nickname: "Alice",
+      round: 1,
+    };
+    const podiumView = createPodiumScreen(usRoom, "host", null, "https://namesis.app/?room=USINS", {
+      onPlayAgain: vi.fn(),
+      onReturnHome: vi.fn(),
+      onNotify: vi.fn(),
+      onPlayCue: vi.fn(),
+    });
+    root.replaceChildren(podiumView.element);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const inspectBtn = root.querySelector<HTMLButtonElement>('[data-podium-inspect-name="Mary"]');
+    expect(inspectBtn).not.toBeNull();
+    expect(inspectBtn?.textContent).toContain("נתוני SSA");
+    expect(inspectBtn?.textContent).not.toContain("למ״ס");
+    inspectBtn?.click();
+    await Promise.resolve();
+    await Promise.resolve();
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect(mockedLoad).toHaveBeenCalledWith("Mary", "US");
+    const podiumCard = root.querySelector<HTMLElement>("#podium-insights-card");
+    expect(podiumCard).not.toBeNull();
+    expect(podiumCard?.querySelector("[data-insights-sector-section]")).toBeNull();
+    expect(podiumCard?.querySelector("[data-sector-chip]")).toBeNull();
+    expect(podiumCard?.textContent).toContain("Official U.S. SSA Data (1880–2025)");
+    expect(podiumCard?.textContent).not.toContain("למ״ס");
+    expect(podiumCard?.textContent).not.toContain("CBS");
+    podiumView.dispose?.();
+  });
+
+  it("renders ET (US Eastern) timezone label in openDailySummaryModal for USA country", () => {
+    const modal = openDailySummaryModal(root, {
+      country: "US",
+      result: {
+        dateKey: "2026-04-01",
+        puzzleNumber: 42,
+        score: 240,
+        rank: 1,
+        rounds: ["legendary", "very_rare", "rare", "miss", "legendary"],
+        completedAt: Date.UTC(2026, 3, 1, 15, 0, 0),
+      },
+      currentStreak: 3,
+      bestStreak: 5,
+      shareUrl: "https://namesis.app/",
+      onNotify: vi.fn(),
+    });
+
+    expect(root.textContent).toContain("ET (US Eastern)");
+    expect(root.textContent).not.toContain("שעון ישראל");
+    modal.close();
   });
 
   it("ticks non-host client timer smoothly in BOTH countdown and input even with repeated stale SYNC_ROOM updates", () => {
@@ -18777,6 +18926,168 @@ describe("Phase-aware lobby header chrome (hide duplicate invite & lock controls
 
       expect(headerInviteBtn.hidden).toBe(true);
       expect(document.activeElement).not.toBe(headerInviteBtn);
+    } finally {
+      dispose();
+    }
+  });
+});
+
+describe("Card backdrop-filter removal & gameplay aurora pausing", () => {
+  it("removes backdrop-filter from card surfaces and blur(88px) from aurora while preserving floating chrome blur and reduced-motion rules", () => {
+    const mainCss = readFileSync(resolve(process.cwd(), "src/styles/main.css"), "utf8");
+
+    const glassCardRule = mainCss.match(/\.glass-card\s*\{[\s\S]*?\}/);
+    const glassCardHighlightRule = mainCss.match(/\.glass-card-highlight\s*\{[\s\S]*?\}/);
+    const glassCardDailyRule = mainCss.match(/\.glass-card-daily\s*\{[\s\S]*?\}/);
+    const glassPillRule = mainCss.match(/\.glass-pill\s*\{[\s\S]*?\}/);
+    const dialogBackdropRule = mainCss.match(/dialog::backdrop\s*\{[\s\S]*?\}/);
+    const toastPillRule = mainCss.match(/\.namesis-toast-pill\s*\{[\s\S]*?\}/);
+
+    expect(glassCardRule).not.toBeNull();
+    expect(glassCardHighlightRule).not.toBeNull();
+    expect(glassCardDailyRule).not.toBeNull();
+    expect(glassPillRule).not.toBeNull();
+    expect(dialogBackdropRule).not.toBeNull();
+    expect(toastPillRule).not.toBeNull();
+
+    // Repeating card classes must not use backdrop-filter
+    expect(glassCardRule![0]).not.toMatch(/backdrop-filter/);
+    expect(glassCardHighlightRule![0]).not.toMatch(/backdrop-filter/);
+    expect(glassCardDailyRule![0]).not.toMatch(/backdrop-filter/);
+
+    // Small floating chrome & overlay surfaces retain backdrop-filter
+    expect(glassPillRule![0]).toMatch(/backdrop-filter:\s*blur\(12px\)/);
+    expect(dialogBackdropRule![0]).toMatch(/backdrop-filter:\s*blur\(8px\)/);
+    expect(toastPillRule![0]).toMatch(/backdrop-filter:\s*blur\(16px\)/);
+
+    // Aurora pseudo-elements must not apply runtime filter: blur(88px)
+    const auroraSharedRule = mainCss.match(
+      /\.namesis-aurora::before,\s*\.namesis-aurora::after\s*\{[\s\S]*?\}/,
+    );
+    const auroraBeforeRule = mainCss.match(/\.namesis-aurora::before\s*\{[\s\S]*?\}/);
+    const auroraAfterRule = mainCss.match(/\.namesis-aurora::after\s*\{[\s\S]*?\}/);
+    expect(auroraSharedRule).not.toBeNull();
+    expect(auroraBeforeRule).not.toBeNull();
+    expect(auroraAfterRule).not.toBeNull();
+    expect(auroraSharedRule![0]).not.toMatch(/filter:\s*blur\(88px\)/);
+    expect(auroraBeforeRule![0]).not.toMatch(/filter:\s*blur\(88px\)/);
+    expect(auroraAfterRule![0]).not.toMatch(/filter:\s*blur\(88px\)/);
+
+    // Paused aurora state pauses animations and releases will-change
+    const auroraPausedRule = mainCss.match(
+      /\.namesis-aurora\[data-aurora-paused="true"\]::before,\s*\.namesis-aurora\[data-aurora-paused="true"\]::after\s*\{[\s\S]*?\}/,
+    );
+    expect(auroraPausedRule).not.toBeNull();
+    expect(auroraPausedRule![0]).toContain("animation-play-state: paused;");
+    expect(auroraPausedRule![0]).toContain("will-change: auto;");
+
+    // Reduced-motion safeguard remains intact for aurora pseudo-elements
+    const reducedMotionBlock = mainCss.match(
+      /@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{[\s\S]*$/,
+    );
+    expect(reducedMotionBlock).not.toBeNull();
+    expect(reducedMotionBlock![0]).toContain(".namesis-aurora::before,");
+    expect(reducedMotionBlock![0]).toContain(".namesis-aurora::after,");
+    expect(reducedMotionBlock![0]).toContain("animation: none !important;");
+  });
+
+  it("removes backdrop-blur-md from avatarPicker drawer and #scoring-error-banner while retaining it on floating overlays", () => {
+    const avatarSource = readFileSync(
+      resolve(process.cwd(), "src/ui/components/avatarPicker.ts"),
+      "utf8",
+    );
+    const inputSource = readFileSync(resolve(process.cwd(), "src/ui/screens/input.ts"), "utf8");
+    const lobbySource = readFileSync(resolve(process.cwd(), "src/ui/screens/lobby.ts"), "utf8");
+    const hostStatusSource = readFileSync(
+      resolve(process.cwd(), "src/ui/components/hostStatusBanner.ts"),
+      "utf8",
+    );
+
+    expect(avatarSource).not.toContain("backdrop-blur-md");
+    expect(inputSource).not.toContain("backdrop-blur-md");
+    expect(lobbySource).toContain("backdrop-blur-xl");
+    expect(hostStatusSource).toContain("backdrop-blur-md");
+  });
+
+  it("keeps auroraLayer active on home and lobby, and pauses it on countdown, input, results, and podium", async () => {
+    const activePhases = ["countdown", "input", "results", "podium"] as const;
+
+    for (const phase of activePhases) {
+      localStorage.clear();
+      sessionStorage.clear();
+      window.history.replaceState(null, "", "/");
+      document.body.innerHTML = "";
+      const root = document.createElement("div");
+      document.body.appendChild(root);
+
+      const savedRoom = createRoomState("AUR12", { hostPlays: true });
+      savedRoom.phase = phase;
+      savedRoom.round = phase === "podium" ? savedRoom.settings.roundsCount : 1;
+      savedRoom.players["host-AUR12"] = makePlayer({
+        id: "host-AUR12",
+        nickname: "מארח",
+        isHost: true,
+        score: 120,
+      });
+      savedRoom.players["bot-1"] = makePlayer({
+        id: "bot-1",
+        nickname: "בוט",
+        isBot: true,
+        score: 80,
+      });
+      if (phase === "countdown") {
+        savedRoom.phaseStartedAt = Date.now();
+      } else if (phase === "input") {
+        savedRoom.roundEndsAt = Date.now() + 25_000;
+        savedRoom.roundRemainingMs = 25_000;
+      }
+
+      saveHostSession({
+        roomCode: "AUR12",
+        relayHostToken: "tok_aurora_12",
+        hostNickname: "מארח",
+        localPlayerId: "host-AUR12",
+        room: savedRoom,
+        savedAt: Date.now(),
+      });
+
+      const dispose = mountNamesisApp(root);
+      try {
+        const auroraLayer = root.querySelector<HTMLElement>(".namesis-aurora");
+        expect(auroraLayer).not.toBeNull();
+        // Active on Home
+        expect(auroraLayer!.dataset.auroraPaused).toBe("false");
+
+        // Resume into target gameplay phase -> paused
+        const resumeBtn = root.querySelector<HTMLButtonElement>("#btn-resume-host-session");
+        expect(resumeBtn).not.toBeNull();
+        resumeBtn!.click();
+        expect(auroraLayer!.dataset.auroraPaused).toBe("true");
+      } finally {
+        dispose();
+      }
+    }
+
+    // Verify Home -> Lobby keeps aurora active, and returning Home stays active
+    localStorage.clear();
+    document.body.innerHTML = "";
+    const root = document.createElement("div");
+    document.body.appendChild(root);
+    const dispose = mountNamesisApp(root);
+    try {
+      const auroraLayer = root.querySelector<HTMLElement>(".namesis-aurora")!;
+      expect(auroraLayer.dataset.auroraPaused).toBe("false");
+
+      const hostBtn = Array.from(root.querySelectorAll<HTMLButtonElement>("button")).find((b) =>
+        b.textContent?.includes("יצירת משחק חדש"),
+      );
+      expect(hostBtn).toBeDefined();
+      hostBtn!.click();
+
+      await vi.waitFor(() => {
+        expect(root.querySelector("#btn-start-game")).not.toBeNull();
+      });
+      expect(auroraLayer.dataset.auroraPaused).toBe("false");
     } finally {
       dispose();
     }

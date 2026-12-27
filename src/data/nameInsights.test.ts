@@ -1,17 +1,25 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { brotliDecompressSync, gzipSync } from "node:zlib";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   __resetNameInsightsForTests,
+  IL_INSIGHTS_ATTRIBUTION,
   loadNameInsights,
   type NameInsights,
   preloadNameInsights,
+  US_INSIGHTS_ATTRIBUTION,
 } from "@/data/nameInsights";
 import rawInsights from "@/data/nameInsightsData.json";
 import {
+  formatShardId,
+  getNameInsightsShardCount,
   getNameInsightsShardIndex,
   NAME_INSIGHTS_SHARD_COUNT,
   partitionNameInsightsData,
 } from "@/data/nameInsightsShard";
 import { NAMES_DB } from "@/data/namesDb";
+import { loadUsaNamesDbData } from "@/data/usa/loadUsaNamesDb";
 import { normalizeHebrewName, unifyFinalLetters } from "@/engine/normalize";
 
 describe("CBS Name Insights (lazy-loaded 1949-2024 dataset)", () => {
@@ -24,7 +32,7 @@ describe("CBS Name Insights (lazy-loaded 1949-2024 dataset)", () => {
     expect(david!.total).toBe(NAMES_DB["דוד"]);
     expect(david!.gender.male).toBeGreaterThan(90000);
     expect(david!.gender.female).toBeLessThan(100);
-    expect(david!.sectors.jewish).toBeGreaterThan(90000);
+    expect(david!.sectors?.jewish).toBeGreaterThan(90000);
     expect(david!.decades).toHaveLength(8);
     expect(david!.decades.map((d) => d.shortLabel)).toEqual([
       "50׳",
@@ -57,7 +65,7 @@ describe("CBS Name Insights (lazy-loaded 1949-2024 dataset)", () => {
     expect(noa!.total).toBe(NAMES_DB["נועה"]);
     expect(noa!.gender.female).toBeGreaterThan(50000);
     expect(noa!.gender.male).toBeLessThan(100);
-    expect(noa!.sectors.jewish).toBeGreaterThan(50000);
+    expect(noa!.sectors?.jewish).toBeGreaterThan(50000);
     expect(noa!.peakYear).toBe(2009);
     expect(noa!.peakYearCount).toBeGreaterThan(2000);
 
@@ -65,7 +73,7 @@ describe("CBS Name Insights (lazy-loaded 1949-2024 dataset)", () => {
     expect(mohammad).not.toBeNull();
     expect(mohammad!.total).toBe(NAMES_DB["מוחמד"]);
     expect(mohammad!.gender.male).toBeGreaterThan(120000);
-    expect(mohammad!.sectors.muslim).toBeGreaterThan(120000);
+    expect(mohammad!.sectors?.muslim).toBeGreaterThan(120000);
     expect(mohammad!.peakYear).toBe(2001);
     expect(mohammad!.peakYearCount).toBeGreaterThan(3000);
 
@@ -238,6 +246,7 @@ describe("CBS Name Insights (lazy-loaded 1949-2024 dataset)", () => {
         const peakYearOr0 = row[6] ?? 0;
         return {
           name: hit.canonical,
+          country: "IL",
           total: male + female,
           gender: { male, female },
           sectors: {
@@ -306,6 +315,7 @@ describe("CBS Name Insights (lazy-loaded 1949-2024 dataset)", () => {
           ],
           peakYear: peakYearOr0 > 0 ? peakYearOr0 : null,
           peakYearCount: peakYearOr0 > 0 ? (row[7] ?? 0) : 0,
+          attribution: IL_INSIGHTS_ATTRIBUTION,
         };
       };
 
@@ -414,6 +424,129 @@ describe("CBS Name Insights (lazy-loaded 1949-2024 dataset)", () => {
       shouldFail = false;
       const noa = await loadNameInsights("נועה");
       expect(noa?.name).toBe("נועה");
+      expect(fetcher).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  describe("USA SSA Name Insights (lazy-loaded 1880-2025 dataset, 256 shards)", () => {
+    afterEach(() => {
+      __resetNameInsightsForTests(null);
+    });
+
+    it("formats 3-digit zero-padded shard IDs when shardCount > 99 and folds ASCII case/diacritics to identical US shards", () => {
+      expect(getNameInsightsShardCount("IL")).toBe(64);
+      expect(getNameInsightsShardCount("US")).toBe(256);
+      expect(formatShardId(5, 64)).toBe("05");
+      expect(formatShardId(5, 256)).toBe("005");
+      expect(formatShardId(255, 256)).toBe("255");
+
+      expect(getNameInsightsShardIndex("Mary", "US")).toBe(getNameInsightsShardIndex("MARY", "US"));
+      expect(getNameInsightsShardIndex("mary", "US")).toBe(getNameInsightsShardIndex("Mary", "US"));
+      expect(getNameInsightsShardIndex("José", "US")).toBe(getNameInsightsShardIndex("Jose", "US"));
+      expect(getNameInsightsShardIndex("Mary-Jane", "US")).toBe(
+        getNameInsightsShardIndex("Maryjane", "US"),
+      );
+    });
+
+    it("unpacks 19-integer USA tuples with 15 decades (1880s-2020s), sectors === undefined, and SSA attribution", async () => {
+      const usaDb = loadUsaNamesDbData();
+
+      const mary = await loadNameInsights("Mary", "US");
+      expect(mary).not.toBeNull();
+      expect(mary!.name).toBe("Mary");
+      expect(mary!.country).toBe("US");
+      expect(mary!.sectors).toBeUndefined();
+      expect(mary!.total).toBe(usaDb["Mary"]);
+      expect(mary!.gender.female).toBeGreaterThan(4_000_000);
+      expect(mary!.gender.male).toBeGreaterThan(10_000);
+      expect(mary!.peakYear).toBe(1921);
+      expect(mary!.peakYearCount).toBeGreaterThan(70_000);
+      expect(mary!.decades).toHaveLength(15);
+      expect(mary!.decades[0]).toMatchObject({
+        label: "1880s",
+        shortLabel: "1880s",
+        startYear: 1880,
+        endYear: 1889,
+      });
+      expect(mary!.decades[14]).toMatchObject({
+        label: "2020–2025",
+        shortLabel: "2020s",
+        startYear: 2020,
+        endYear: 2025,
+      });
+      const decadeSum = mary!.decades.reduce((acc, d) => acc + d.count, 0);
+      expect(decadeSum).toBe(mary!.total);
+      expect(mary!.attribution).toEqual(US_INSIGHTS_ATTRIBUTION);
+
+      // Case-insensitive and diacritic folding
+      expect(await loadNameInsights("  mArY  ", "US")).toEqual(mary);
+
+      // Unisex US name
+      const taylor = await loadNameInsights("Taylor", "US");
+      expect(taylor).not.toBeNull();
+      expect(taylor!.sectors).toBeUndefined();
+      expect(taylor!.gender.male).toBeGreaterThan(100_000);
+      expect(taylor!.gender.female).toBeGreaterThan(300_000);
+      expect(taylor!.total).toBe(usaDb["Taylor"]);
+
+      // Unknown US name returns null
+      expect(await loadNameInsights("XyzzyNotARealName", "US")).toBeNull();
+    });
+
+    it("partitions USA insights into 256 balanced shards averaging ~7.3 KB gzip", () => {
+      const brPath = resolve(import.meta.dirname, "usa/nameInsightsData.json.br");
+      const rawUs = JSON.parse(
+        brotliDecompressSync(readFileSync(brPath)).toString("utf8"),
+      ) as Record<string, readonly number[]>;
+      const shards = partitionNameInsightsData(rawUs, "US", 256);
+      expect(shards).toHaveLength(256);
+
+      let totalEntries = 0;
+      let totalGzipBytes = 0;
+      for (const shard of shards) {
+        const entries = Object.entries(shard);
+        expect(entries.length).toBeGreaterThan(300);
+        expect(entries.length).toBeLessThan(550);
+        totalEntries += entries.length;
+
+        const firstRow = entries[0]?.[1];
+        expect(firstRow).toHaveLength(19);
+
+        totalGzipBytes += gzipSync(JSON.stringify(shard), { level: 9 }).byteLength;
+      }
+
+      expect(totalEntries).toBe(Object.keys(rawUs).length);
+      const avgGzipKb = totalGzipBytes / 256 / 1024;
+      expect(avgGzipKb).toBeGreaterThan(5.5);
+      expect(avgGzipKb).toBeLessThan(9.0);
+    });
+
+    it("keys shardCache by country and shard index so IL and US shards never collide", async () => {
+      const fetcher = vi.fn(
+        async (
+          _shardIndex: number,
+          _url: string,
+          country?: string,
+        ): Promise<Record<string, readonly number[]>> => {
+          if (country === "US") {
+            return {
+              Mary: [10, 90, 1921, 50, 5, 5, 5, 5, 10, 10, 10, 10, 10, 10, 5, 5, 5, 3, 2],
+            };
+          }
+          return {
+            דוד: [90, 10, 95, 2, 2, 1, 1980, 15, 10, 10, 15, 15, 15, 15, 10, 10],
+          };
+        },
+      );
+      __resetNameInsightsForTests(fetcher);
+
+      const ilResult = await loadNameInsights("דוד", "IL");
+      const usResult = await loadNameInsights("Mary", "US");
+
+      expect(ilResult?.country).toBe("IL");
+      expect(ilResult?.sectors?.jewish).toBe(95);
+      expect(usResult?.country).toBe("US");
+      expect(usResult?.sectors).toBeUndefined();
       expect(fetcher).toHaveBeenCalledTimes(2);
     });
   });

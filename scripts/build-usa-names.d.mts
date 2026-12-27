@@ -43,3 +43,4 @@ export function renderUsaNamesMetaTs(
   stats: AggregatedSsaStats,
   unisexNames: readonly string[],
 ): string;
+export function buildUsaNameInsights(yobEntries: readonly YobEntry[]): Record<string, number[]>;

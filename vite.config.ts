@@ -1,13 +1,16 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { brotliDecompressSync } from "node:zlib";
 import tailwindcss from "@tailwindcss/vite";
 import { defineConfig, type Plugin } from "vite";
 import type { ViteUserConfig } from "vitest/config";
 import {
   formatShardId,
-  NAME_INSIGHTS_SHARD_COUNT,
+  getShardIdWidth,
+  NAME_INSIGHTS_SHARD_COUNTS,
   partitionNameInsightsData,
 } from "./src/data/nameInsightsShard.ts";
+import type { CountryCode } from "./src/engine/normalize.ts";
 
 declare module "vite" {
   interface UserConfig {
@@ -18,22 +21,62 @@ declare module "vite" {
 const VIRTUAL_SHARDS_ID = "virtual:name-insights-shards";
 const RESOLVED_VIRTUAL_SHARDS_ID = `\0${VIRTUAL_SHARDS_ID}`;
 const DEV_SHARD_PREFIX = "__name-insights-shards/";
-const INSIGHTS_DATA_PATH = resolve(import.meta.dirname, "src/data/nameInsightsData.json");
+
+interface CountryInsightsDatasetConfig {
+  readonly country: CountryCode;
+  readonly slug: string;
+  readonly shardCount: number;
+  readonly dataPath: string;
+  readonly compression: "none" | "br";
+}
+
+const INSIGHTS_DATASETS: readonly CountryInsightsDatasetConfig[] = [
+  {
+    country: "IL",
+    slug: "il",
+    shardCount: NAME_INSIGHTS_SHARD_COUNTS.IL,
+    dataPath: resolve(import.meta.dirname, "src/data/nameInsightsData.json"),
+    compression: "none",
+  },
+  {
+    country: "US",
+    slug: "us",
+    shardCount: NAME_INSIGHTS_SHARD_COUNTS.US,
+    dataPath: resolve(import.meta.dirname, "src/data/usa/nameInsightsData.json.br"),
+    compression: "br",
+  },
+];
+
+const DATASET_BY_SLUG = new Map(INSIGHTS_DATASETS.map((cfg) => [cfg.slug, cfg]));
+
+function readCountryInsightsRaw(
+  cfg: CountryInsightsDatasetConfig,
+): Record<string, readonly number[]> {
+  if (cfg.compression === "br") {
+    const rawBuffer = readFileSync(cfg.dataPath);
+    const jsonText = brotliDecompressSync(rawBuffer).toString("utf8");
+    return JSON.parse(jsonText) as Record<string, readonly number[]>;
+  }
+  const rawText = readFileSync(cfg.dataPath, "utf8");
+  return JSON.parse(rawText) as Record<string, readonly number[]>;
+}
 
 function nameInsightsShardsPlugin(): Plugin {
   let isBuild = false;
   let isTest = false;
   let normalizedBase = "/";
-  let cachedShardStrings: string[] | null = null;
+  const cachedShardStrings = new Map<CountryCode, string[]>();
 
-  const getShardStrings = (): string[] => {
-    if (!cachedShardStrings) {
-      const rawText = readFileSync(INSIGHTS_DATA_PATH, "utf8");
-      const rawData = JSON.parse(rawText) as Record<string, readonly number[]>;
-      const shards = partitionNameInsightsData(rawData);
-      cachedShardStrings = shards.map((shard) => JSON.stringify(shard));
+  const getShardStrings = (cfg: CountryInsightsDatasetConfig): string[] => {
+    const cached = cachedShardStrings.get(cfg.country);
+    if (cached) {
+      return cached;
     }
-    return cachedShardStrings;
+    const rawData = readCountryInsightsRaw(cfg);
+    const shards = partitionNameInsightsData(rawData, cfg.country, cfg.shardCount);
+    const serialized = shards.map((shard) => JSON.stringify(shard));
+    cachedShardStrings.set(cfg.country, serialized);
+    return serialized;
   };
 
   return {
@@ -58,45 +101,77 @@ function nameInsightsShardsPlugin(): Plugin {
       }
 
       if (isBuild) {
-        const shardStrings = getShardStrings();
-        const urlExpressions = shardStrings.map((source, index) => {
-          const refId = this.emitFile({
-            type: "asset",
-            name: `name-insights-shard-${formatShardId(index)}.json`,
-            source,
+        const countryEntries = INSIGHTS_DATASETS.map((cfg) => {
+          const shardStrings = getShardStrings(cfg);
+          const urlExpressions = shardStrings.map((source, index) => {
+            const refId = this.emitFile({
+              type: "asset",
+              name: `name-insights-${cfg.slug}-shard-${formatShardId(index, cfg.shardCount)}.json`,
+              source,
+            });
+            return `import.meta.ROLLUP_FILE_URL_${refId}`;
           });
-          return `import.meta.ROLLUP_FILE_URL_${refId}`;
+          return `  ${JSON.stringify(cfg.country)}: [${urlExpressions.join(", ")}]`;
         });
         return [
-          `export const SHARD_URLS = [${urlExpressions.join(", ")}];`,
+          `export const SHARD_URLS_BY_COUNTRY = {\n${countryEntries.join(",\n")}\n};`,
+          "export const SHARD_URLS = SHARD_URLS_BY_COUNTRY.IL;",
           "export const loadShardInTest = undefined;",
         ].join("\n");
       }
 
-      const urls = Array.from(
-        { length: NAME_INSIGHTS_SHARD_COUNT },
-        (_, index) => `${normalizedBase}${DEV_SHARD_PREFIX}${formatShardId(index)}.json`,
-      );
+      const urlsByCountry: Record<string, string[]> = {};
+      for (const cfg of INSIGHTS_DATASETS) {
+        urlsByCountry[cfg.country] = Array.from(
+          { length: cfg.shardCount },
+          (_, index) =>
+            `${normalizedBase}${DEV_SHARD_PREFIX}${cfg.slug}/${formatShardId(index, cfg.shardCount)}.json`,
+        );
+      }
 
       if (isTest) {
-        const dataPathLiteral = JSON.stringify(INSIGHTS_DATA_PATH);
+        const datasetMetaLiteral = JSON.stringify(
+          Object.fromEntries(
+            INSIGHTS_DATASETS.map((cfg) => [
+              cfg.country,
+              {
+                dataPath: cfg.dataPath,
+                shardCount: cfg.shardCount,
+                compression: cfg.compression,
+              },
+            ]),
+          ),
+        );
         const shardUtilLiteral = JSON.stringify(
           resolve(import.meta.dirname, "src/data/nameInsightsShard.ts"),
         );
         return [
           'import { readFileSync } from "node:fs";',
+          'import { brotliDecompressSync } from "node:zlib";',
           `import { partitionNameInsightsData } from ${shardUtilLiteral};`,
-          `export const SHARD_URLS = ${JSON.stringify(urls)};`,
-          "let testShardStrings = null;",
-          "export async function loadShardInTest(shardIndex) {",
+          `export const SHARD_URLS_BY_COUNTRY = ${JSON.stringify(urlsByCountry)};`,
+          "export const SHARD_URLS = SHARD_URLS_BY_COUNTRY.IL;",
+          `const TEST_DATASETS = ${datasetMetaLiteral};`,
+          "const testShardStringsByCountry = new Map();",
+          "export async function loadShardInTest(countryOrIndex, maybeShardIndex) {",
+          '  const country = typeof countryOrIndex === "string" ? countryOrIndex : "IL";',
+          '  const shardIndex = typeof countryOrIndex === "string" ? maybeShardIndex : countryOrIndex;',
+          "  const cfg = TEST_DATASETS[country];",
+          "  if (!cfg) {",
+          // biome-ignore lint/suspicious/noTemplateCurlyInString: emits a runtime template literal into generated virtual module code
+          "    throw new Error(`Invalid name insights country: ${country}`);",
+          "  }",
+          "  let testShardStrings = testShardStringsByCountry.get(country);",
           "  if (!testShardStrings) {",
-          `    const raw = JSON.parse(readFileSync(${dataPathLiteral}, "utf8"));`,
-          "    testShardStrings = partitionNameInsightsData(raw).map((s) => JSON.stringify(s));",
+          '    const rawText = cfg.compression === "br" ? brotliDecompressSync(readFileSync(cfg.dataPath)).toString("utf8") : readFileSync(cfg.dataPath, "utf8");',
+          "    const raw = JSON.parse(rawText);",
+          "    testShardStrings = partitionNameInsightsData(raw, country, cfg.shardCount).map((s) => JSON.stringify(s));",
+          "    testShardStringsByCountry.set(country, testShardStrings);",
           "  }",
           "  const json = testShardStrings[shardIndex];",
           '  if (typeof json !== "string") {',
           // biome-ignore lint/suspicious/noTemplateCurlyInString: emits a runtime template literal into generated virtual module code
-          "    throw new Error(`Invalid name insights shard index: ${shardIndex}`);",
+          "    throw new Error(`Invalid name insights shard index: ${country}:${shardIndex}`);",
           "  }",
           "  return JSON.parse(json);",
           "}",
@@ -104,7 +179,8 @@ function nameInsightsShardsPlugin(): Plugin {
       }
 
       return [
-        `export const SHARD_URLS = ${JSON.stringify(urls)};`,
+        `export const SHARD_URLS_BY_COUNTRY = ${JSON.stringify(urlsByCountry)};`,
+        "export const SHARD_URLS = SHARD_URLS_BY_COUNTRY.IL;",
         "export const loadShardInTest = undefined;",
       ].join("\n");
     },
@@ -117,14 +193,29 @@ function nameInsightsShardsPlugin(): Plugin {
           next();
           return;
         }
-        const idText = reqPath.slice(routePrefix.length, -".json".length);
-        if (!/^\d{2}$/.test(idText)) {
+        const remainder = reqPath.slice(routePrefix.length, -".json".length);
+        const slashIdx = remainder.indexOf("/");
+        if (slashIdx <= 0) {
+          res.statusCode = 404;
+          res.end("Not found");
+          return;
+        }
+        const slug = remainder.slice(0, slashIdx);
+        const idText = remainder.slice(slashIdx + 1);
+        const cfg = DATASET_BY_SLUG.get(slug);
+        if (!cfg) {
+          res.statusCode = 404;
+          res.end("Not found");
+          return;
+        }
+        const expectedWidth = getShardIdWidth(cfg.shardCount);
+        if (idText.length !== expectedWidth || !/^\d+$/.test(idText)) {
           res.statusCode = 404;
           res.end("Not found");
           return;
         }
         const shardIndex = Number.parseInt(idText, 10);
-        const shardStrings = getShardStrings();
+        const shardStrings = getShardStrings(cfg);
         const body = shardStrings[shardIndex];
         if (body === undefined) {
           res.statusCode = 404;
@@ -139,8 +230,11 @@ function nameInsightsShardsPlugin(): Plugin {
     },
 
     handleHotUpdate(ctx) {
-      if (resolve(ctx.file) === INSIGHTS_DATA_PATH) {
-        cachedShardStrings = null;
+      const resolvedFile = resolve(ctx.file);
+      for (const cfg of INSIGHTS_DATASETS) {
+        if (resolvedFile === cfg.dataPath) {
+          cachedShardStrings.delete(cfg.country);
+        }
       }
     },
   };

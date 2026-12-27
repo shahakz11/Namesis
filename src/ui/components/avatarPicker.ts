@@ -286,7 +286,7 @@ export function createAvatarPicker(options: AvatarPickerOptions): AvatarPickerVi
     {
       id: options.id,
       className: [
-        "bg-[#101423]/95 backdrop-blur-md border border-indigo-400/25 rounded-2xl p-3.5 shadow-inner space-y-3",
+        "bg-[#101423]/95 border border-indigo-400/25 rounded-2xl p-3.5 shadow-inner space-y-3",
         options.className ?? "",
       ]
         .filter(Boolean)

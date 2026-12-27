@@ -140,7 +140,7 @@ export const COUNTRY_META: Readonly<Record<GameCountry, CountryMetadata>> = Obje
     inputPlaceholder: "Type an English first name...",
     openConstraintDescription: "כל שם פרטי אמריקאי תקף",
     finalizingBannerText: "בודק שמות במאגר השמות של ארה״ב (SSA) ומחשב נקודות...",
-    hasInsightsData: false,
+    hasInsightsData: true,
     insightsButtonLabel: "נתוני SSA",
     formatInsightsButtonAriaLabel: (name: string) => `הצגת נתוני SSA עבור ${name}`,
     roundInsightsSwitcherAriaLabel: "בחירת שם מהסיבוב להצגת נתוני SSA",

@@ -34,6 +34,7 @@ import {
   formatShareSummary,
   getConstraintById,
   getCountryCalibration,
+  getDailyTimezoneLabel,
   getMsUntilNextDailyReset,
   rankLeaderboard,
 } from "@/engine";
@@ -669,6 +670,9 @@ export function createPodiumScreen(
     );
   };
 
+  const country = room.settings.country ?? DEFAULT_COUNTRY_CODE;
+  const timezoneLabel = getDailyTimezoneLabel(country);
+
   let dailySummaryCard: HTMLElement | null = null;
   if (dailyChallenge) {
     const gridText = formatDailyRarityGrid(dailyChallenge.rounds);
@@ -678,12 +682,14 @@ export function createPodiumScreen(
       id: "podium-daily-countdown",
       className: "font-black text-amber-200 tabular-nums",
       attrs: { dir: "ltr" },
-      text: formatDailyCountdown(getMsUntilNextDailyReset()),
+      text: formatDailyCountdown(getMsUntilNextDailyReset(undefined, country)),
     });
 
     if (typeof window !== "undefined") {
       dailyCountdownInterval = window.setInterval(() => {
-        countdownEl.textContent = formatDailyCountdown(getMsUntilNextDailyReset());
+        countdownEl.textContent = formatDailyCountdown(
+          getMsUntilNextDailyReset(undefined, country),
+        );
       }, 1_000);
     }
 
@@ -746,6 +752,7 @@ export function createPodiumScreen(
             icon(Clock, "w-3.5 h-3.5 text-amber-300 shrink-0"),
             el("span", { text: "האתגר הבא בעוד " }),
             countdownEl,
+            el("span", { className: "text-slate-400", text: `(${timezoneLabel})` }),
           ),
         ),
       ),
@@ -859,6 +866,7 @@ export function createPodiumScreen(
     if (!podiumInsightsHandle) {
       podiumInsightsHandle = createCard({
         candidates: podiumInsightCandidates,
+        country,
         id: "podium-insights-card",
         initialSelectedName: name,
         switcherAriaLabel: countryMeta.podiumInsightsSwitcherAriaLabel,

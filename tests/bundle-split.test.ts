@@ -168,5 +168,25 @@ describe("production bundle split regression guard", () => {
     const usaGzipBytes = gzipSync(usaDbChunk?.code ?? "", { level: 9 }).byteLength;
     expect(usaGzipBytes).toBeGreaterThan(250 * 1024);
     expect(usaGzipBytes).toBeLessThanOrEqual(320 * 1024);
+
+    // Per-country name insights shards: 64 IL shards + 256 US shards emitted as static JSON assets
+    const emittedAssets = outputs.filter((item) => item.type === "asset");
+    const ilInsightShards = emittedAssets.filter((asset) =>
+      /name-insights-il-shard-\d{2}(?:-[^./]+)?\.json$/.test(asset.fileName),
+    );
+    const usInsightShards = emittedAssets.filter((asset) =>
+      /name-insights-us-shard-\d{3}(?:-[^./]+)?\.json$/.test(asset.fileName),
+    );
+    expect(ilInsightShards).toHaveLength(64);
+    expect(usInsightShards).toHaveLength(256);
+
+    // Ensure monolithic insights JSONs are never inlined into any JS chunk
+    for (const chunk of jsChunks) {
+      const moduleIds = Object.keys(chunk.modules);
+      expect(
+        moduleIds.some((id) => id.replace(/\\/g, "/").includes("nameInsightsData.json")),
+        `JS chunk "${chunk.fileName}" must not inline monolithic nameInsightsData`,
+      ).toBe(false);
+    }
   });
 });
