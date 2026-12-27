@@ -76,7 +76,6 @@ import {
   createNameInsightsCard,
   createPodiumScreen,
   createResultsScreen,
-  createWinnerInsightsCard,
   formatDocumentTitle,
   mountNamesisApp,
   openExitConfirmModal,
@@ -1862,8 +1861,8 @@ describe("Winner Name Insights Card", () => {
     expect(rareSectorBar?.getAttribute("aria-label")).toBe("פיצול לפי אוכלוסייה: יהודים 100%");
 
     // Card stays hidden when insights is null or total <= 0
-    const zeroHandle = createWinnerInsightsCard({
-      winners: [{ name: "לאקיים", playerNames: ["יעל"] }],
+    const zeroHandle = createNameInsightsCard({
+      candidates: [{ name: "לאקיים", playerNames: ["יעל"], isWinner: true }],
       loader: async () => ({ ...rareSample, total: 0 }),
     });
     root.appendChild(zeroHandle.element);
@@ -1926,10 +1925,10 @@ describe("Winner Name Insights Card", () => {
       עתליה: MOCK_INSIGHTS_MAP["עתליה"]!,
     };
 
-    const handle = createWinnerInsightsCard({
-      winners: [
-        { name: xssName, playerNames: ["יעל"] },
-        { name: "עתליה", playerNames: ["תומר"] },
+    const handle = createNameInsightsCard({
+      candidates: [
+        { name: xssName, playerNames: ["יעל"], isWinner: true },
+        { name: "עתליה", playerNames: ["תומר"], isWinner: true },
       ],
       loader: async (n) => dataByName[n] ?? null,
     });
@@ -1974,8 +1973,8 @@ describe("Winner Name Insights Card", () => {
       return MOCK_INSIGHTS_MAP["עתליה"]!;
     });
 
-    const handle = createWinnerInsightsCard({
-      winners: [{ name: "עתליה", playerNames: ["יעל"] }],
+    const handle = createNameInsightsCard({
+      candidates: [{ name: "עתליה", playerNames: ["יעל"], isWinner: true }],
       loader,
     });
     root.appendChild(handle.element);
@@ -2030,11 +2029,11 @@ describe("Winner Name Insights Card", () => {
       return Promise.reject(new Error("Network error"));
     });
 
-    const handle = createWinnerInsightsCard({
-      winners: [
-        { name: "עתליה", playerNames: ["יעל"] },
-        { name: "שםחסר", playerNames: ["דנה"] },
-        { name: "שגיאה", playerNames: ["תומר"] },
+    const handle = createNameInsightsCard({
+      candidates: [
+        { name: "עתליה", playerNames: ["יעל"], isWinner: true },
+        { name: "שםחסר", playerNames: ["דנה"], isWinner: true },
+        { name: "שגיאה", playerNames: ["תומר"], isWinner: true },
       ],
       loader,
     });
@@ -2247,8 +2246,8 @@ describe("Winner Name Insights Card", () => {
       });
     });
 
-    const handle = createWinnerInsightsCard({
-      winners: [{ name: "עתליה", playerNames: ["יעל"] }],
+    const handle = createNameInsightsCard({
+      candidates: [{ name: "עתליה", playerNames: ["יעל"], isWinner: true }],
       loader,
     });
     root.appendChild(handle.element);
@@ -2297,10 +2296,10 @@ describe("Winner Name Insights Card", () => {
 
   it("renders an XSS-safe inline Hebrew empty-state notice for tied winners missing CBS data", async () => {
     const xssMissingName = "<img src=x onerror=alert(1)>";
-    const handle = createWinnerInsightsCard({
-      winners: [
-        { name: "עתליה", playerNames: ["יעל"] },
-        { name: xssMissingName, playerNames: ["דני"] },
+    const handle = createNameInsightsCard({
+      candidates: [
+        { name: "עתליה", playerNames: ["יעל"], isWinner: true },
+        { name: xssMissingName, playerNames: ["דני"], isWinner: true },
       ],
       loader: async (n) => MOCK_INSIGHTS_MAP[n] ?? null,
     });
@@ -2347,8 +2346,8 @@ describe("Winner Name Insights Card", () => {
       peakYearCount: 0,
     };
 
-    const handle = createWinnerInsightsCard({
-      winners: [{ name: "עוודאללה", playerNames: ["דנה"] }],
+    const handle = createNameInsightsCard({
+      candidates: [{ name: "עוודאללה", playerNames: ["דנה"], isWinner: true }],
       loader: () =>
         new Promise<NameInsights | null>((resolve) => {
           resolveRare = resolve;
@@ -13364,11 +13363,11 @@ describe("Solo Input Screen: Simplified Progress Card & Personal Time Controls",
       });
     });
 
-    const card = createWinnerInsightsCard({
-      winners: [
-        { name: "תמר", playerNames: ["נועה"] },
-        { name: "זוהר", playerNames: ["אדם"] },
-        { name: "ירדן", playerNames: ["דנה"] },
+    const card = createNameInsightsCard({
+      candidates: [
+        { name: "תמר", playerNames: ["נועה"], isWinner: true },
+        { name: "זוהר", playerNames: ["אדם"], isWinner: true },
+        { name: "ירדן", playerNames: ["דנה"], isWinner: true },
       ],
       loader,
     });
