@@ -6,7 +6,7 @@
  * loading does not depend on `@/` path aliases.
  */
 
-import { unifyFinalLetters } from "../engine/normalize";
+import { unifyFinalLetters } from "../engine/normalize.ts";
 
 export const NAME_INSIGHTS_SHARD_COUNT = 64;
 

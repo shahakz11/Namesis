@@ -7,7 +7,7 @@ import {
   formatShardId,
   NAME_INSIGHTS_SHARD_COUNT,
   partitionNameInsightsData,
-} from "./src/data/nameInsightsShard";
+} from "./src/data/nameInsightsShard.ts";
 
 declare module "vite" {
   interface UserConfig {
@@ -18,7 +18,7 @@ declare module "vite" {
 const VIRTUAL_SHARDS_ID = "virtual:name-insights-shards";
 const RESOLVED_VIRTUAL_SHARDS_ID = `\0${VIRTUAL_SHARDS_ID}`;
 const DEV_SHARD_PREFIX = "__name-insights-shards/";
-const INSIGHTS_DATA_PATH = resolve(__dirname, "src/data/nameInsightsData.json");
+const INSIGHTS_DATA_PATH = resolve(import.meta.dirname, "src/data/nameInsightsData.json");
 
 function nameInsightsShardsPlugin(): Plugin {
   let isBuild = false;
@@ -81,7 +81,7 @@ function nameInsightsShardsPlugin(): Plugin {
       if (isTest) {
         const dataPathLiteral = JSON.stringify(INSIGHTS_DATA_PATH);
         const shardUtilLiteral = JSON.stringify(
-          resolve(__dirname, "src/data/nameInsightsShard.ts"),
+          resolve(import.meta.dirname, "src/data/nameInsightsShard.ts"),
         );
         return [
           'import { readFileSync } from "node:fs";',
@@ -150,7 +150,7 @@ export default defineConfig({
   plugins: [tailwindcss(), nameInsightsShardsPlugin()],
   resolve: {
     alias: {
-      "@": resolve(__dirname, "src"),
+      "@": resolve(import.meta.dirname, "src"),
     },
   },
   build: {
