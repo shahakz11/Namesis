@@ -251,7 +251,12 @@ function createAccessibleDialog(container: HTMLElement, config: DialogConfig): M
     unmountDialogAnnouncer = null;
     dialog.remove();
     releaseBackgroundInert();
-    if (previouslyFocused && document.contains(previouslyFocused)) {
+    if (
+      previouslyFocused &&
+      document.contains(previouslyFocused) &&
+      !previouslyFocused.hidden &&
+      previouslyFocused.closest("[hidden], [inert]") === null
+    ) {
       previouslyFocused.focus();
     }
     config.onClose?.();
