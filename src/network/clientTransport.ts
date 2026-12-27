@@ -19,6 +19,8 @@ import type {
   HostToClientMessage,
   PeerStatus,
   PlayerAvatar,
+  ReactionBurst,
+  ReactionEmoji,
   SanitizedRoomState,
 } from "@/types";
 import {
@@ -27,6 +29,7 @@ import {
   isValidAvatarEmoji,
   isValidClientMessage,
   isValidHostMessage,
+  isValidReactionEmoji,
   isValidRoomCode,
   sanitizeRoomCode,
 } from "@/types";
@@ -74,6 +77,7 @@ export interface ClientTransportCallbacks {
   onRoomSync: (room: SanitizedRoomState, serverNow: number) => void;
   onJoinAck: (msg: Extract<HostToClientMessage, { type: "JOIN_ACK" }>) => void;
   onKicked: (reason?: string) => void;
+  onReactionBurst?: (burst: ReactionBurst) => void;
   onError: (code: string, message: string) => void;
   onHostDisconnected: () => void;
 }
@@ -93,6 +97,7 @@ export interface ClientTransport {
   ): void;
   reconnect(): boolean;
   updateAvatar?(avatarEmoji: AvatarEmoji, avatarColor: AvatarColor): boolean;
+  sendReaction?(emoji: ReactionEmoji): boolean;
   submitGuess(round: number, guess: string): Promise<boolean>;
   leave(): void;
   dispose(): void;
@@ -575,6 +580,18 @@ export function createClientTransport(
         relayClientToken = null;
         setStatus("offline");
         callbacks.onKicked(raw.reason);
+        return;
+      }
+
+      case "REACTION_BURST": {
+        callbacks.onReactionBurst?.({
+          playerId: raw.playerId,
+          nickname: raw.nickname,
+          avatarEmoji: raw.avatarEmoji,
+          avatarColor: raw.avatarColor,
+          emoji: raw.emoji,
+          sentAt: raw.sentAt,
+        });
         return;
       }
 
@@ -1149,6 +1166,20 @@ export function createClientTransport(
         playerId,
         avatarEmoji,
         avatarColor,
+      });
+    },
+
+    sendReaction(emoji: ReactionEmoji): boolean {
+      if (disposed || kicked || leftIntentionally || currentStatus !== "ready") {
+        return false;
+      }
+      if (!isValidReactionEmoji(emoji)) {
+        return false;
+      }
+      return sendClientMessage({
+        type: "SEND_REACTION",
+        playerId,
+        emoji,
       });
     },
 

@@ -34,12 +34,14 @@ import {
   type AudioCue,
   getOwnRecordValue,
   type RarityTier,
+  type ReactionEmoji,
   type RoomState,
   type RoundResult,
 } from "@/types";
 import { preloadNameInsights } from "../../data/nameInsights";
 import { createPlayerAvatarBadge } from "../components/avatarBadge";
 import { createNameInsightsCard, type NameInsightCandidate } from "../components/nameInsightsCard";
+import { createReactionTray } from "../components/reactions";
 import {
   el,
   formatNumber,
@@ -53,6 +55,7 @@ export interface ResultsCallbacks {
   onNextRound: () => void;
   onPlayCue: (cue: AudioCue, stepIndex?: number) => void;
   onKickPlayer?: (playerId: string) => void;
+  onSendReaction?: (emoji: ReactionEmoji) => void;
 }
 
 export interface ResultsView {
@@ -730,6 +733,14 @@ export function createResultsScreen(
 
   renderLeaderboard(room);
 
+  const reactionTray = callbacks.onSendReaction
+    ? createReactionTray(callbacks.onSendReaction, {
+        id: "results-reaction-tray",
+        className: "reveal-card",
+        hiddenUntilReveal: true,
+      })
+    : null;
+
   const postRevealSection = el(
     "div",
     {
@@ -740,6 +751,7 @@ export function createResultsScreen(
     gemBanner,
     winnerInsights?.element ?? null,
     leaderboardCard,
+    reactionTray?.element ?? null,
     advanceSection,
   );
 
@@ -771,6 +783,7 @@ export function createResultsScreen(
       gemBanner,
       winnerInsights?.element ?? null,
       leaderboardCard,
+      reactionTray?.element ?? null,
       advanceSection,
     ]) {
       if (!section) continue;
@@ -916,6 +929,7 @@ export function createResultsScreen(
     },
     dispose: () => {
       winnerInsights?.dispose();
+      reactionTray?.dispose();
       for (const t of timers) {
         window.clearTimeout(t);
       }
