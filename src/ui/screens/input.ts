@@ -34,6 +34,7 @@ import {
 } from "@/types";
 import { announcePolite } from "../announcer";
 import { createPlayerAvatarBadge } from "../components/avatarBadge";
+import { createRecoveryActionButton, createRecoveryBanner } from "../components/recoveryBanner";
 import {
   el,
   focusFirstAvailable,
@@ -1050,79 +1051,85 @@ export function createInputScreen(
   });
 
   const retryScoringBtn = isHost
-    ? el(
-        "button",
-        {
-          id: "btn-retry-scoring",
-          className:
-            "min-h-[44px] inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl btn-primary-glow text-white text-sm font-bold shadow-md shadow-purple-950/40 transition cursor-pointer",
-          attrs: { type: "button" },
-        },
-        icon(RefreshCw, "w-4 h-4 shrink-0"),
-        el("span", { text: "נסה לחשב שוב" }),
-      )
+    ? createRecoveryActionButton({
+        id: "btn-retry-scoring",
+        label: "נסה לחשב שוב",
+        variant: "primary",
+        shape: "rounded",
+        size: "md",
+        iconNode: RefreshCw,
+        className: "px-5 py-2.5 cursor-pointer",
+      })
     : null;
 
   const skipRoundBtn = isHost
-    ? el("button", {
+    ? createRecoveryActionButton({
         id: "btn-skip-round",
-        className:
-          "min-h-[44px] inline-flex items-center justify-center px-4 py-2.5 rounded-xl bg-slate-900/75 border border-slate-600/75 text-slate-200 hover:bg-slate-800 hover:border-slate-500 text-sm font-semibold transition cursor-pointer",
-        attrs: { type: "button" },
-        text: "דלג על הסיבוב (0 נק׳)",
+        label: "דלג על הסיבוב (0 נק׳)",
+        variant: "neutral",
+        shape: "rounded",
+        size: "md",
+        className: "py-2.5 cursor-pointer",
       })
     : null;
 
   const skipRoundConfirmBtn = isHost
-    ? el("button", {
+    ? createRecoveryActionButton({
         id: "btn-confirm-skip-round",
-        className:
-          "flex-1 min-h-[44px] py-2.5 px-4 rounded-xl btn-action-danger active:scale-[0.98] text-white text-sm font-bold shadow-lg shadow-rose-950/35 transition cursor-pointer",
-        attrs: { type: "button" },
-        text: "אישור דילוג (0 נק׳)",
+        label: "אישור דילוג (0 נק׳)",
+        variant: "danger",
+        shape: "rounded",
+        size: "md",
+        className: "flex-1 py-2.5 shadow-lg shadow-rose-950/35 cursor-pointer",
       })
     : null;
 
   const skipRoundCancelBtn = isHost
-    ? el("button", {
+    ? createRecoveryActionButton({
         id: "btn-cancel-skip-round",
-        className:
-          "min-h-[44px] py-2.5 px-4 rounded-xl bg-slate-900/80 hover:bg-slate-800 active:scale-[0.98] border border-slate-600/70 text-slate-200 text-sm font-semibold transition shrink-0 cursor-pointer",
-        attrs: { type: "button" },
-        text: "ביטול",
+        label: "ביטול",
+        variant: "neutral",
+        shape: "rounded",
+        size: "md",
+        className: "py-2.5 shrink-0 cursor-pointer",
       })
     : null;
 
-  const skipRoundConfirmBar =
+  const skipRoundConfirmPromptText =
+    "דילוג על הסיבוב יעביר את כולם למסך התוצאות עם 0 נק׳ לסיבוב זה. הניקוד הקודם יישמר.";
+
+  const skipRoundConfirmBanner =
     isHost && skipRoundConfirmBtn && skipRoundCancelBtn
-      ? el(
-          "div",
-          {
-            id: "skip-round-confirm-bar",
-            className: "w-full flex flex-col gap-2.5 mt-3 pt-3 border-t border-rose-500/25",
-            attrs: { hidden: true, role: "alert", "aria-live": "polite" },
-          },
-          el("p", {
-            className: "text-xs text-rose-100/90 leading-relaxed",
-            text: "דילוג על הסיבוב יעביר את כולם למסך התוצאות עם 0 נק׳ לסיבוב זה. הניקוד הקודם יישמר.",
-          }),
-          el(
-            "div",
-            { className: "flex flex-wrap items-center gap-2.5" },
-            skipRoundConfirmBtn,
-            skipRoundCancelBtn,
-          ),
-        )
+      ? createRecoveryBanner({
+          id: "skip-round-confirm-bar",
+          tag: "div",
+          className: "w-full flex flex-col gap-2.5 mt-3 pt-3 border-t border-rose-500/25",
+          hidden: true,
+          politeness: "polite",
+          children: [
+            el("p", {
+              className: "text-xs text-rose-100/90 leading-relaxed",
+              text: skipRoundConfirmPromptText,
+            }),
+            el(
+              "div",
+              { className: "flex flex-wrap items-center gap-2.5" },
+              skipRoundConfirmBtn,
+              skipRoundCancelBtn,
+            ),
+          ],
+        })
       : null;
+  const skipRoundConfirmBar = skipRoundConfirmBanner?.element ?? null;
 
   const resetSkipRoundConfirm = (): void => {
     isConfirmingSkipRound = false;
     if (skipRoundBtn) {
       skipRoundBtn.hidden = false;
     }
-    if (skipRoundConfirmBar) {
+    if (skipRoundConfirmBanner && skipRoundConfirmBar) {
       transferFocusIfContained(skipRoundConfirmBar, skipRoundBtn, retryScoringBtn, progressHeading);
-      skipRoundConfirmBar.hidden = true;
+      skipRoundConfirmBanner.setVisible(false);
     }
   };
 
@@ -1133,10 +1140,11 @@ export function createInputScreen(
     });
   }
 
-  if (skipRoundBtn && skipRoundConfirmBar) {
+  if (skipRoundBtn && skipRoundConfirmBanner && skipRoundConfirmBar) {
     skipRoundBtn.addEventListener("click", () => {
       isConfirmingSkipRound = true;
-      skipRoundConfirmBar.hidden = false;
+      skipRoundConfirmBanner.setVisible(true);
+      skipRoundConfirmBanner.announce(skipRoundConfirmPromptText, "polite");
       transferFocusIfContained(skipRoundBtn, skipRoundCancelBtn, skipRoundConfirmBtn);
       skipRoundBtn.hidden = true;
     });
@@ -1165,47 +1173,47 @@ export function createInputScreen(
     });
   }
 
-  const scoringErrorBanner = el(
-    "section",
-    {
-      id: "scoring-error-banner",
-      className:
-        "w-full rounded-2xl bg-rose-950/45 backdrop-blur-md border border-rose-500/40 px-5 py-4 sm:px-6 sm:py-5 shadow-lg shadow-rose-950/25",
-      attrs: isHost
-        ? { role: "alert", "aria-live": "assertive", "aria-atomic": "true", hidden: true }
-        : { role: "status", "aria-live": "polite", "aria-atomic": "true", hidden: true },
-    },
-    el(
-      "div",
-      { className: "flex items-start gap-3.5" },
+  const scoringErrorBannerView = createRecoveryBanner({
+    id: "scoring-error-banner",
+    tag: "section",
+    className:
+      "w-full rounded-2xl bg-rose-950/45 backdrop-blur-md border border-rose-500/40 px-5 py-4 sm:px-6 sm:py-5 shadow-lg shadow-rose-950/25",
+    hidden: true,
+    politeness: isHost ? "assertive" : "polite",
+    children: [
       el(
         "div",
-        {
-          className:
-            "shrink-0 w-10 h-10 rounded-xl bg-rose-500/20 border border-rose-400/30 flex items-center justify-center text-rose-400 mt-0.5",
-        },
-        icon(TriangleAlert, "w-5 h-5"),
-      ),
-      isHost
-        ? el(
-            "div",
-            { className: "flex-1 min-w-0" },
-            el("p", {
-              className: "text-base font-bold text-white",
-              text: "לא הצלחנו לחשב את תוצאות הסיבוב",
-            }),
-            scoringErrorDetail,
-            el(
+        { className: "flex items-start gap-3.5" },
+        el(
+          "div",
+          {
+            className:
+              "shrink-0 w-10 h-10 rounded-xl bg-rose-500/20 border border-rose-400/30 flex items-center justify-center text-rose-400 mt-0.5",
+          },
+          icon(TriangleAlert, "w-5 h-5"),
+        ),
+        isHost
+          ? el(
               "div",
-              { className: "flex flex-wrap items-center gap-3 mt-4" },
-              retryScoringBtn,
-              skipRoundBtn,
-            ),
-            skipRoundConfirmBar,
-          )
-        : el("div", { className: "flex-1 min-w-0 py-1" }, scoringErrorDetail),
-    ),
-  );
+              { className: "flex-1 min-w-0" },
+              el("p", {
+                className: "text-base font-bold text-white",
+                text: "לא הצלחנו לחשב את תוצאות הסיבוב",
+              }),
+              scoringErrorDetail,
+              el(
+                "div",
+                { className: "flex flex-wrap items-center gap-3 mt-4" },
+                retryScoringBtn,
+                skipRoundBtn,
+              ),
+              skipRoundConfirmBar,
+            )
+          : el("div", { className: "flex-1 min-w-0 py-1" }, scoringErrorDetail),
+      ),
+    ],
+  });
+  const scoringErrorBanner = scoringErrorBannerView.element;
 
   const main = el(
     "div",
@@ -1601,7 +1609,7 @@ export function createInputScreen(
     pendingBotCount = activePlayers.filter((p) => p.isBot && !submittedSet.has(p.id)).length;
 
     finalizingBanner.hidden = !isFinalizing || hasScoringError;
-    scoringErrorBanner.hidden = !hasScoringError;
+    scoringErrorBannerView.setVisible(hasScoringError);
     pausedBanner.hidden = !isPaused;
 
     if (hasScoringError && room.scoringError) {
@@ -1617,8 +1625,15 @@ export function createInputScreen(
         lastScoringErrorMessage = nextDetail;
         scoringErrorDetail.textContent = nextDetail;
       }
-    } else if (isConfirmingSkipRound) {
-      resetSkipRoundConfirm();
+      scoringErrorBannerView.announce(
+        isHost ? `לא הצלחנו לחשב את תוצאות הסיבוב. ${nextDetail}` : nextDetail,
+        isHost ? "assertive" : "polite",
+      );
+    } else {
+      lastScoringErrorMessage = "";
+      if (isConfirmingSkipRound) {
+        resetSkipRoundConfirm();
+      }
     }
 
     syncInteractiveLockState();

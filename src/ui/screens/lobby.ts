@@ -48,6 +48,7 @@ import {
 import { type AvatarPickerView, createAvatarPicker } from "../components/avatarPicker";
 import { createInvitePanel } from "../components/invitePanel";
 import { createRadioPillGroup, type RadioPillGroupView } from "../components/radioPillGroup";
+import { createRecoveryActionButton } from "../components/recoveryBanner";
 import { el, icon, replaceChildrenPreservingFocus } from "../dom";
 
 export interface LobbyCallbacks {
@@ -145,11 +146,13 @@ function resolveEditableAvatar(player: Player): PlayerAvatar {
 
 function renderPeerBadgeContent(
   badge: HTMLElement,
+  reconnectSlot: HTMLElement,
   status: PeerStatus,
   isHost: boolean,
   onReconnect?: () => void,
-): void {
+): string {
   badge.replaceChildren();
+  reconnectSlot.replaceChildren();
   let dotClass = "bg-amber-400 animate-pulse";
   let badgeTone = "border-amber-400/35 bg-amber-500/15 text-amber-200";
   let label = isHost ? "מאתחל חיבור חי לטלפונים..." : "מתחבר לחדר...";
@@ -192,33 +195,32 @@ function renderPeerBadgeContent(
     isHost && onReconnect && (status === "offline" || status === "error"),
   );
 
-  badge.className = `inline-flex flex-wrap items-center justify-center gap-2 px-3 py-1.5 rounded-full border text-xs font-bold ${badgeTone}`;
+  badge.className = `inline-flex flex-wrap items-center justify-center gap-2 px-3.5 py-1.5 rounded-full border text-xs font-bold ${badgeTone}`;
   badge.append(
     el("span", { className: `w-2 h-2 rounded-full shrink-0 ${dotClass}` }),
     icon(IconNode, `w-3.5 h-3.5 shrink-0${iconExtraClass}`),
     el("span", { text: label }),
   );
 
+  reconnectSlot.hidden = !showReconnectBtn;
   if (showReconnectBtn && onReconnect) {
-    badge.append(
-      el(
-        "button",
-        {
-          id: "btn-lobby-reconnect",
-          className:
-            "inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-rose-500 hover:bg-rose-600 active:bg-rose-700 text-white text-xs font-bold shadow-sm transition-colors",
-          attrs: { type: "button" },
-          on: {
-            click: () => {
-              onReconnect();
-            },
-          },
+    reconnectSlot.append(
+      createRecoveryActionButton({
+        id: "btn-lobby-reconnect",
+        label: "התחבר מחדש",
+        variant: "danger",
+        shape: "pill",
+        size: "md",
+        iconNode: RefreshCw,
+        className: "w-full max-w-[240px] sm:w-auto px-5",
+        onClick: () => {
+          onReconnect();
         },
-        icon(RefreshCw, "w-3 h-3 shrink-0"),
-        el("span", { text: "התחבר מחדש" }),
-      ),
+      }),
     );
   }
+
+  return label;
 }
 
 export function createLobbyScreen(
@@ -238,19 +240,38 @@ export function createLobbyScreen(
 
   // Multiplayer invite card & QR (omitted completely in solo mode)
   let peerStatusBadge: HTMLElement | null = null;
+  let peerReconnectSlot: HTMLElement | null = null;
   let invitePanel: ReturnType<typeof createInvitePanel> | null = null;
   let inviteCard: HTMLElement | null = null;
 
   let lastPeerStatus: PeerStatus | null = null;
 
   if (!soloMode) {
-    // Live Peer Status Pill
+    // Live Peer Status Pill (read-only) + dedicated sibling reconnect button slot
     peerStatusBadge = el("div", {
       id: "peer-status-badge",
-      attrs: { role: "status", "aria-live": "polite" },
     });
-    renderPeerBadgeContent(peerStatusBadge, initialPeerStatus, isHost, callbacks.onReconnect);
+    peerReconnectSlot = el("div", {
+      className: "w-full flex flex-wrap items-center justify-center",
+      attrs: { hidden: true },
+    });
+    renderPeerBadgeContent(
+      peerStatusBadge,
+      peerReconnectSlot,
+      initialPeerStatus,
+      isHost,
+      callbacks.onReconnect,
+    );
     lastPeerStatus = initialPeerStatus;
+
+    const peerStatusStack = el(
+      "div",
+      {
+        className: "w-full flex flex-col items-center gap-2.5",
+      },
+      peerStatusBadge,
+      peerReconnectSlot,
+    );
 
     invitePanel = createInvitePanel({
       roomCode: initialRoom.code,
@@ -275,7 +296,7 @@ export function createLobbyScreen(
         className:
           "glass-card-highlight rounded-3xl p-5 sm:p-6 flex flex-col items-center text-center gap-4",
       },
-      peerStatusBadge,
+      peerStatusStack,
       invitePanel.element,
     );
   }
@@ -1273,9 +1294,16 @@ export function createLobbyScreen(
 
     if (!soloMode) {
       invitePanel?.update(room.code, currentBaseUrl, Boolean(room.isLocked));
-      if (peerStatusBadge && peerStatus !== lastPeerStatus) {
+      if (peerStatusBadge && peerReconnectSlot && peerStatus !== lastPeerStatus) {
         lastPeerStatus = peerStatus;
-        renderPeerBadgeContent(peerStatusBadge, peerStatus, isHost, callbacks.onReconnect);
+        const statusLabel = renderPeerBadgeContent(
+          peerStatusBadge,
+          peerReconnectSlot,
+          peerStatus,
+          isHost,
+          callbacks.onReconnect,
+        );
+        announcePolite(statusLabel);
       }
     }
 
