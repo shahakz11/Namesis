@@ -475,7 +475,7 @@ describe("Country setting, validation, selectors, LTR input, and dynamic dataset
       root.replaceChildren(resultsView.element);
       expect(root.textContent).toContain("12 אנשים בארה״ב");
       expect(root.textContent).toContain("פחות מ-15 אנשים בארה״ב");
-      expect(root.querySelector("#winner-insights-card")).toBeNull();
+      expect(root.querySelector("#winner-insights-card")).not.toBeNull();
       assertNoIsraelCbsCopy(root.textContent, "Results screen in USA mode");
       resultsView.dispose();
 

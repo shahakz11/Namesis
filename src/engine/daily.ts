@@ -12,18 +12,52 @@ import { selectNextConstraint } from "./constraints";
 import { createRoomState } from "./room";
 
 export const DAILY_TIMEZONE = "Asia/Jerusalem";
+export const DAILY_TIMEZONES: Readonly<Record<CountryCode, string>> = Object.freeze({
+  IL: "Asia/Jerusalem",
+  US: "America/New_York",
+});
+export const DAILY_TIMEZONE_LABELS: Readonly<Record<CountryCode, string>> = Object.freeze({
+  IL: "שעון ישראל",
+  US: "ET (US Eastern)",
+});
 export const DAILY_LAUNCH_DATE_KEY = "2026-01-01";
 export const DAILY_ROUNDS_COUNT = 5 as const;
 
 const MS_PER_DAY = 86_400_000;
 const DATE_KEY_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
 
-const jerusalemDateFormatter = new Intl.DateTimeFormat("en-CA", {
-  timeZone: DAILY_TIMEZONE,
-  year: "numeric",
-  month: "2-digit",
-  day: "2-digit",
-});
+const dateFormattersByTimezone = new Map<string, Intl.DateTimeFormat>();
+
+function getDateFormatterForCountry(
+  country: CountryCode = DEFAULT_COUNTRY_CODE,
+): Intl.DateTimeFormat {
+  const timeZone = getDailyTimezone(country);
+  let formatter = dateFormattersByTimezone.get(timeZone);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat("en-CA", {
+      timeZone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    });
+    dateFormattersByTimezone.set(timeZone, formatter);
+  }
+  return formatter;
+}
+
+/**
+ * Returns the IANA timezone used for daily puzzle rollovers in the given country.
+ */
+export function getDailyTimezone(country: CountryCode = DEFAULT_COUNTRY_CODE): string {
+  return DAILY_TIMEZONES[country] ?? DAILY_TIMEZONE;
+}
+
+/**
+ * Returns the human-readable reset timezone label for the given country.
+ */
+export function getDailyTimezoneLabel(country: CountryCode = DEFAULT_COUNTRY_CODE): string {
+  return DAILY_TIMEZONE_LABELS[country] ?? DAILY_TIMEZONE_LABELS.IL;
+}
 
 /**
  * Validates that a string is a strict `YYYY-MM-DD` calendar date key.
@@ -61,11 +95,14 @@ function formatUtcMsToDateKey(utcMs: number): string {
 const LAUNCH_EPOCH_UTC_MS = parseDateKeyToUtcMs(DAILY_LAUNCH_DATE_KEY);
 
 /**
- * Computes the `YYYY-MM-DD` calendar date key in the `Asia/Jerusalem` timezone.
+ * Computes the `YYYY-MM-DD` calendar date key in the country's daily timezone.
  */
-export function getDailyDateKey(now: Date | number = new Date()): string {
+export function getDailyDateKey(
+  now: Date | number = new Date(),
+  country: CountryCode = DEFAULT_COUNTRY_CODE,
+): string {
   const date = typeof now === "number" ? new Date(now) : now;
-  const parts = jerusalemDateFormatter.formatToParts(date);
+  const parts = getDateFormatterForCountry(country).formatToParts(date);
   let year = "";
   let month = "";
   let day = "";
@@ -104,18 +141,21 @@ export function getNextDateKey(dateKey: string): string {
 }
 
 /**
- * Computes exact milliseconds remaining until the next `00:00:00` midnight in `Asia/Jerusalem`.
+ * Computes exact milliseconds remaining until the next `00:00:00` midnight in the country's timezone.
  * Uses binary search across a 26-hour window so DST spring-forward/fall-back days stay exact.
  */
-export function getMsUntilNextDailyReset(now: Date | number = new Date()): number {
+export function getMsUntilNextDailyReset(
+  now: Date | number = new Date(),
+  country: CountryCode = DEFAULT_COUNTRY_CODE,
+): number {
   const nowMs = typeof now === "number" ? now : now.getTime();
-  const todayKey = getDailyDateKey(nowMs);
+  const todayKey = getDailyDateKey(nowMs, country);
   let low = nowMs;
   let high = nowMs + 26 * 3_600_000;
 
   while (high - low > 1_000) {
     const mid = Math.floor((low + high) / 2);
-    if (getDailyDateKey(mid) === todayKey) {
+    if (getDailyDateKey(mid, country) === todayKey) {
       low = mid;
     } else {
       high = mid;
@@ -137,10 +177,18 @@ export function formatDailyCountdown(ms: number): string {
 }
 
 /**
- * Hashes a daily date key into an unsigned 32-bit integer seed (FNV-1a).
+ * Hashes a daily date key and country into an unsigned 32-bit integer seed (FNV-1a).
+ * Preserves the legacy Israel hash (`namesis-daily:${dateKey}`) while scoping other
+ * countries to `namesis-daily:${country}:${dateKey}`.
  */
-export function hashDailySeed(dateKey: string): number {
-  const input = `namesis-daily:${dateKey}`;
+export function hashDailySeed(
+  dateKey: string,
+  country: CountryCode = DEFAULT_COUNTRY_CODE,
+): number {
+  const input =
+    country === DEFAULT_COUNTRY_CODE
+      ? `namesis-daily:${dateKey}`
+      : `namesis-daily:${country}:${dateKey}`;
   let hash = 2166136261;
   for (let i = 0; i < input.length; i += 1) {
     hash ^= input.charCodeAt(i);
@@ -163,25 +211,28 @@ export function createMulberry32(seed: number): () => number {
 }
 
 /**
- * Creates a deterministic PRNG seeded from an `Asia/Jerusalem` `YYYY-MM-DD` date key.
+ * Creates a deterministic PRNG seeded from a `YYYY-MM-DD` date key and country.
  */
-export function createDailyRng(dateKey: string): () => number {
-  return createMulberry32(hashDailySeed(dateKey));
+export function createDailyRng(
+  dateKey: string,
+  country: CountryCode = DEFAULT_COUNTRY_CODE,
+): () => number {
+  return createMulberry32(hashDailySeed(dateKey, country));
 }
 
 /**
- * Generates the exact 5 deterministic, non-repeating round constraints for a given `YYYY-MM-DD` date key.
+ * Generates the exact 5 deterministic, non-repeating round constraints for a given `YYYY-MM-DD` date key and country.
  * Round 1 is the classic warm-up (`none`), followed by 4 unique constraints chosen via `selectNextConstraint`.
  */
 export function generateDailyConstraints(
   dateKey: string,
   country: CountryCode = DEFAULT_COUNTRY_CODE,
 ): readonly ConstraintId[] {
-  const rng = createDailyRng(dateKey);
+  const rng = createDailyRng(dateKey, country);
   const room = createRoomState("DAILY", {
-    country,
     roundsCount: DAILY_ROUNDS_COUNT,
     constraintMode: "classic",
+    country,
   });
   const sequence: ConstraintId[] = [];
 
