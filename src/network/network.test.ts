@@ -42,6 +42,7 @@ import {
   peerIdForRoom,
   recordSoloGameResult,
   SOLO_CAREER_STATS_STORAGE_KEY,
+  type SoloCareerStats,
   sanitizeBaseUrl,
   saveHostSession,
   savePlayerAvatar,
@@ -3368,6 +3369,241 @@ describe("network module", () => {
       ).toBe(false);
       setItemSpy.mockRestore();
       getItemSpy.mockRestore();
+      clearSoloCareerStats();
+    });
+
+    it("sanitizes host session relayPlayerSenders and playerReconnectTokens against prototype pollution, invalid entries, and 64-entry caps", () => {
+      const now = Date.now();
+      const makeToken = (index: number) =>
+        `tok_${String(index).padStart(2, "0")}_${"a".repeat(32)}`;
+      const room: RoomState = {
+        code: "SAN64",
+        phase: "lobby",
+        round: 1,
+        constraint: "none",
+        usedConstraints: [],
+        settings: { ...DEFAULT_GAME_SETTINGS, roundsCount: 5, hostPlays: true },
+        phaseStartedAt: now,
+        roundEndsAt: null,
+        roundRemainingMs: 0,
+        roundTotalDurationMs: 0,
+        isPaused: false,
+        roundToken: 0,
+        isFinalizingRound: false,
+        players: {
+          host_SAN64: {
+            id: "host_SAN64",
+            nickname: "מארח",
+            score: 0,
+            isBot: false,
+            isHost: true,
+            connected: true,
+            joinedMidRound: false,
+            streak: 0,
+            validRounds: 0,
+            firstPlaceCount: 0,
+            bestRarityCount: null,
+          },
+        },
+        submissions: {},
+        submittedPlayerIds: [],
+        roundResults: {},
+        rarestOverall: null,
+        mostCommonOverall: null,
+        mostConsistentPlayer: null,
+        totalDuplicateCollisions: 0,
+        version: 1,
+        updatedAt: now,
+      };
+
+      // 1. Prototype-pollution keys and out-of-bounds keys/values are stripped on loadHostSession
+      const validToken = makeToken(1);
+      const rawPollutedPayload = JSON.stringify({
+        roomCode: "SAN64",
+        relayHostToken: "host_tok_san",
+        hostNickname: "מארח",
+        localPlayerId: "host_SAN64",
+        isSolo: false,
+        room,
+        savedAt: now,
+        relayPlayerSenders: JSON.parse(
+          JSON.stringify({
+            constructor: "bad_ctor_sender",
+            prototype: "bad_proto_sender",
+            " __proto__ ": "bad_padded_proto",
+            x: "too_short_key",
+            ["k".repeat(65)]: "too_long_key",
+            p_short_val: "a",
+            p_long_val: "s".repeat(129),
+            " p_valid ": " sender_ok ",
+          }).replace("{", '{"__proto__":"bad_proto_direct",'),
+        ),
+        playerReconnectTokens: JSON.parse(
+          JSON.stringify({
+            constructor: makeToken(2),
+            prototype: makeToken(3),
+            " __proto__ ": makeToken(4),
+            x: makeToken(5),
+            ["k".repeat(65)]: makeToken(6),
+            p_bad_tok: "short",
+            " p_valid ": validToken,
+          }).replace("{", `{"__proto__":"${makeToken(7)}",`),
+        ),
+      });
+      localStorage.setItem(HOST_SESSION_STORAGE_KEY, rawPollutedPayload);
+
+      const loadedSanitized = loadHostSession();
+      expect(loadedSanitized).not.toBeNull();
+      const sanitizedSenders = loadedSanitized?.relayPlayerSenders ?? {};
+      const sanitizedTokens = loadedSanitized?.playerReconnectTokens ?? {};
+      expect(loadedSanitized?.relayPlayerSenders).toEqual({ p_valid: "sender_ok" });
+      expect(Object.hasOwn(sanitizedSenders, "__proto__")).toBe(false);
+      expect(Object.hasOwn(sanitizedSenders, "constructor")).toBe(false);
+      expect(Object.hasOwn(sanitizedSenders, "prototype")).toBe(false);
+      expect(loadedSanitized?.playerReconnectTokens).toEqual({ p_valid: validToken });
+      expect(Object.hasOwn(sanitizedTokens, "__proto__")).toBe(false);
+
+      // 2. When zero entries pass validation, sanitized records are omitted (undefined)
+      saveHostSession({
+        roomCode: "SAN64",
+        relayHostToken: "host_tok_san",
+        hostNickname: "מארח",
+        localPlayerId: "host_SAN64",
+        room,
+        savedAt: now,
+        relayPlayerSenders: {
+          constructor: "bad_sender",
+          prototype: "bad_sender",
+          a: "too_short_key",
+          p_empty: " ",
+        },
+        playerReconnectTokens: {
+          constructor: makeToken(9),
+          p_invalid: "not-a-valid-token",
+        },
+      });
+      const loadedEmptyRecords = loadHostSession();
+      expect(loadedEmptyRecords).not.toBeNull();
+      expect(loadedEmptyRecords?.relayPlayerSenders).toBeUndefined();
+      expect(loadedEmptyRecords?.playerReconnectTokens).toBeUndefined();
+
+      // 3. 64-entry cap is enforced on both saveHostSession and loadHostSession
+      const manySenders: Record<string, string> = {};
+      const manyTokens: Record<string, string> = {};
+      for (let i = 0; i < 70; i += 1) {
+        const key = `p_${String(i).padStart(2, "0")}`;
+        manySenders[key] = `sender_${String(i).padStart(2, "0")}`;
+        manyTokens[key] = makeToken(i);
+      }
+
+      saveHostSession({
+        roomCode: "SAN64",
+        relayHostToken: "host_tok_san",
+        hostNickname: "מארח",
+        localPlayerId: "host_SAN64",
+        room,
+        savedAt: now,
+        relayPlayerSenders: manySenders,
+        playerReconnectTokens: manyTokens,
+      });
+
+      const savedRaw = JSON.parse(localStorage.getItem(HOST_SESSION_STORAGE_KEY) || "{}") as {
+        relayPlayerSenders?: Record<string, string>;
+        playerReconnectTokens?: Record<string, string>;
+      };
+      expect(Object.keys(savedRaw.relayPlayerSenders ?? {})).toHaveLength(64);
+      expect(Object.keys(savedRaw.playerReconnectTokens ?? {})).toHaveLength(64);
+
+      // Also verify loadHostSession enforces the 64-entry cap on oversized stored payloads
+      localStorage.setItem(
+        HOST_SESSION_STORAGE_KEY,
+        JSON.stringify({
+          roomCode: "SAN64",
+          relayHostToken: "host_tok_san",
+          hostNickname: "מארח",
+          localPlayerId: "host_SAN64",
+          isSolo: false,
+          room,
+          savedAt: now,
+          relayPlayerSenders: manySenders,
+          playerReconnectTokens: manyTokens,
+        }),
+      );
+      const loadedCapped = loadHostSession();
+      expect(Object.keys(loadedCapped?.relayPlayerSenders ?? {})).toHaveLength(64);
+      expect(Object.keys(loadedCapped?.playerReconnectTokens ?? {})).toHaveLength(64);
+      clearHostSession();
+    });
+
+    it("returns null from loadPlayerAvatar on corrupted JSON and storage read failures", () => {
+      localStorage.setItem(PLAYER_AVATAR_STORAGE_KEY, "{corrupted-json");
+      expect(() => loadPlayerAvatar()).not.toThrow();
+      expect(loadPlayerAvatar()).toBeNull();
+
+      localStorage.setItem(PLAYER_AVATAR_STORAGE_KEY, JSON.stringify(["not", "an", "object"]));
+      expect(loadPlayerAvatar()).toBeNull();
+
+      const getItemSpy = vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+        throw new Error("SecurityError");
+      });
+      expect(() => loadPlayerAvatar()).not.toThrow();
+      expect(loadPlayerAvatar()).toBeNull();
+      getItemSpy.mockRestore();
+
+      localStorage.removeItem(PLAYER_AVATAR_STORAGE_KEY);
+    });
+
+    it("returns boolean write status from saveSoloCareerStats across valid, invalid, error, and null storage cases", () => {
+      clearSoloCareerStats();
+      const validStats: SoloCareerStats = {
+        version: 1,
+        gamesPlayed: 3,
+        wins: 2,
+        currentStreak: 1,
+        bestStreak: 2,
+        bestScore: 340,
+        rarestName: { name: "צפניה", count: 9 },
+        updatedAt: 1_700_000_000_000,
+      };
+
+      expect(saveSoloCareerStats(validStats)).toBe(true);
+      expect(loadSoloCareerStats()).toEqual(validStats);
+
+      // Invalid stats return false
+      expect(
+        saveSoloCareerStats({
+          ...validStats,
+          wins: 5,
+        }),
+      ).toBe(false);
+
+      // QuotaExceededError and SecurityError return false
+      const quotaSpy = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+        throw new Error("QuotaExceededError");
+      });
+      expect(saveSoloCareerStats(validStats)).toBe(false);
+      quotaSpy.mockRestore();
+
+      const securitySpy = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+        throw new Error("SecurityError");
+      });
+      expect(saveSoloCareerStats(validStats)).toBe(false);
+      securitySpy.mockRestore();
+
+      // Unavailable (null) localStorage returns false
+      const originalDescriptor = Object.getOwnPropertyDescriptor(window, "localStorage");
+      Object.defineProperty(window, "localStorage", {
+        configurable: true,
+        get: () => null,
+      });
+      try {
+        expect(saveSoloCareerStats(validStats)).toBe(false);
+      } finally {
+        if (originalDescriptor) {
+          Object.defineProperty(window, "localStorage", originalDescriptor);
+        }
+      }
+
       clearSoloCareerStats();
     });
 

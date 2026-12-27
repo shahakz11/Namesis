@@ -608,37 +608,34 @@ async function reserveHostOpenRateLimitSlot(
   now: number,
 ): Promise<HostOpenRateLimitReservation> {
   const key = rateLimitKey(clientIp);
-  for (let attempt = 0; attempt < MAX_CAS_RETRIES; attempt += 1) {
-    const existing = await store.getWithMetadata(key);
-    const active = existing ? parseActiveRateLimitTimestamps(existing.data, now) : [];
-    if (active.length >= HOST_OPEN_RATE_LIMIT_MAX) {
-      const oldest = active[0] ?? now;
-      const retryAfterSeconds = Math.max(
-        1,
-        Math.ceil((oldest + HOST_OPEN_RATE_LIMIT_WINDOW_MS - now) / 1000),
-      );
-      return { status: "rate_limited", retryAfterSeconds };
-    }
+  return retryCasOperation<HostOpenRateLimitReservation>(
+    async () => {
+      const existing = await store.getWithMetadata(key);
+      const active = existing ? parseActiveRateLimitTimestamps(existing.data, now) : [];
+      if (active.length >= HOST_OPEN_RATE_LIMIT_MAX) {
+        const oldest = active[0] ?? now;
+        const retryAfterSeconds = Math.max(
+          1,
+          Math.ceil((oldest + HOST_OPEN_RATE_LIMIT_WINDOW_MS - now) / 1000),
+        );
+        return { done: true, value: { status: "rate_limited", retryAfterSeconds } };
+      }
 
-    const payload = JSON.stringify({ timestamps: [...active, now] });
-    const writeOptions: BlobSetOptions | undefined =
-      existing === null
-        ? { onlyIfNew: true }
-        : existing.etag !== undefined
-          ? { onlyIfMatch: existing.etag }
-          : undefined;
-    const writeResult = await store.set(key, payload, writeOptions);
-    if (writeResult.modified) {
-      return { status: "allowed" };
-    }
-    if (attempt < MAX_CAS_RETRIES - 1) {
-      const jitterMs =
-        CAS_RETRY_MIN_JITTER_MS +
-        Math.floor(Math.random() * (CAS_RETRY_MAX_JITTER_MS - CAS_RETRY_MIN_JITTER_MS + 1));
-      await sleep(jitterMs);
-    }
-  }
-  return { status: "conflict" };
+      const payload = JSON.stringify({ timestamps: [...active, now] });
+      const writeOptions: BlobSetOptions | undefined =
+        existing === null
+          ? { onlyIfNew: true }
+          : existing.etag !== undefined
+            ? { onlyIfMatch: existing.etag }
+            : undefined;
+      const writeResult = await store.set(key, payload, writeOptions);
+      if (writeResult.modified) {
+        return { done: true, value: { status: "allowed" } };
+      }
+      return { done: false };
+    },
+    () => ({ status: "conflict" }),
+  );
 }
 
 function roomPrefix(code: string): string {
@@ -1371,13 +1368,16 @@ function sleep(ms: number): Promise<void> {
   });
 }
 
-async function runWithCasRetry(
-  operation: () => Promise<{ committed: true; response: Response } | { committed: false }>,
-): Promise<Response> {
+type CasAttemptResult<T> = { done: true; value: T } | { done: false };
+
+async function retryCasOperation<T>(
+  operation: () => Promise<CasAttemptResult<T>>,
+  onConflict: () => T,
+): Promise<T> {
   for (let attempt = 0; attempt < MAX_CAS_RETRIES; attempt += 1) {
     const result = await operation();
-    if (result.committed) {
-      return result.response;
+    if (result.done) {
+      return result.value;
     }
     if (attempt < MAX_CAS_RETRIES - 1) {
       const jitterMs =
@@ -1386,7 +1386,98 @@ async function runWithCasRetry(
       await sleep(jitterMs);
     }
   }
-  return jsonResponse({ ok: false, error: "WRITE_CONFLICT" }, 409);
+  return onConflict();
+}
+
+async function runWithCasRetry(
+  operation: () => Promise<{ committed: true; response: Response } | { committed: false }>,
+): Promise<Response> {
+  return retryCasOperation<Response>(
+    async () => {
+      const result = await operation();
+      return result.committed ? { done: true, value: result.response } : { done: false };
+    },
+    () => jsonResponse({ ok: false, error: "WRITE_CONFLICT" }, 409),
+  );
+}
+
+interface PollQueueOptions<TRaw extends { seq: number }, TProjected> {
+  store: BlobStoreLike;
+  blobs: BlobListResult["blobs"];
+  ackKeySet: ReadonlySet<string>;
+  maxQueueSize: number;
+  ackCount: number;
+  afterSeq: number;
+  parseAndProject: (parsed: TRaw) => TProjected | null;
+  extraFetchKey?: string;
+}
+
+interface PollQueueResult<TProjected> {
+  messages: TProjected[];
+  keysToDelete: string[];
+  extraValue: string | null;
+}
+
+async function pollMessageQueue<TRaw extends { seq: number }, TProjected>({
+  store,
+  blobs,
+  ackKeySet,
+  maxQueueSize,
+  ackCount,
+  afterSeq,
+  parseAndProject,
+  extraFetchKey,
+}: PollQueueOptions<TRaw, TProjected>): Promise<PollQueueResult<TProjected>> {
+  const remainingKeys = blobs
+    .map((b) => b.key)
+    .filter((key) => !ackKeySet.has(key))
+    .sort();
+
+  const keysToDelete: string[] = [];
+  let keysToFetch = remainingKeys;
+  if (remainingKeys.length > maxQueueSize) {
+    const excessCount = remainingKeys.length - maxQueueSize;
+    keysToDelete.push(...remainingKeys.slice(0, excessCount));
+    keysToFetch = remainingKeys.slice(excessCount);
+  }
+
+  let rawValues: Array<string | null> = [];
+  let extraValue: string | null = null;
+  if (keysToFetch.length > 0 && extraFetchKey !== undefined) {
+    const [fetchedValues, fetchedExtra] = await Promise.all([
+      Promise.all(keysToFetch.map((key) => store.get(key))),
+      store.get(extraFetchKey),
+    ]);
+    rawValues = fetchedValues;
+    extraValue = fetchedExtra;
+  } else if (keysToFetch.length > 0) {
+    rawValues = await Promise.all(keysToFetch.map((key) => store.get(key)));
+  } else if (extraFetchKey !== undefined) {
+    extraValue = await store.get(extraFetchKey);
+  }
+
+  const messages: TProjected[] = [];
+  for (let i = 0; i < keysToFetch.length; i += 1) {
+    const key = keysToFetch[i];
+    if (key === undefined) continue;
+    const parsed = parseJson<TRaw>(rawValues[i] ?? null);
+    if (!parsed || typeof parsed.seq !== "number") {
+      keysToDelete.push(key);
+      continue;
+    }
+    const projected = parseAndProject(parsed);
+    if (projected === null) {
+      keysToDelete.push(key);
+      continue;
+    }
+    if (ackCount === 0 && afterSeq > 0 && parsed.seq <= afterSeq) {
+      keysToDelete.push(key);
+      continue;
+    }
+    messages.push(projected);
+  }
+
+  return { messages, keysToDelete, extraValue };
 }
 
 type HostRoomAuthResult =
@@ -1573,43 +1664,26 @@ export default async function handler(req: Request, context?: Context): Promise<
           : []),
       ]);
 
-      const remainingInboxKeys = inboxList.blobs
-        .map((b) => b.key)
-        .filter((key) => !ackKeySet.has(key))
-        .sort();
-
-      const keysToDelete: string[] = [];
-      let inboxKeysToFetch = remainingInboxKeys;
-      if (remainingInboxKeys.length > MAX_INBOX_SIZE) {
-        const excessCount = remainingInboxKeys.length - MAX_INBOX_SIZE;
-        keysToDelete.push(...remainingInboxKeys.slice(0, excessCount));
-        inboxKeysToFetch = remainingInboxKeys.slice(excessCount);
-      }
-
-      const rawInboxValues =
-        inboxKeysToFetch.length > 0
-          ? await Promise.all(inboxKeysToFetch.map((key) => store.get(key)))
-          : [];
-
-      const messages: Array<{ id: string; seq: number; senderId: string; payload: unknown }> = [];
-      for (let i = 0; i < inboxKeysToFetch.length; i += 1) {
-        const key = inboxKeysToFetch[i]!;
-        const parsed = parseJson<InboxMessage>(rawInboxValues[i] ?? null);
-        if (!parsed || typeof parsed.senderId !== "string" || typeof parsed.seq !== "number") {
-          keysToDelete.push(key);
-          continue;
-        }
-        if (ackIds.length === 0 && afterSeq > 0 && parsed.seq <= afterSeq) {
-          keysToDelete.push(key);
-          continue;
-        }
-        messages.push({
-          id: parsed.id,
-          seq: parsed.seq,
-          senderId: parsed.senderId,
-          payload: parsed.payload,
-        });
-      }
+      const { messages, keysToDelete } = await pollMessageQueue<
+        InboxMessage,
+        { id: string; seq: number; senderId: string; payload: unknown }
+      >({
+        store,
+        blobs: inboxList.blobs,
+        ackKeySet,
+        maxQueueSize: MAX_INBOX_SIZE,
+        ackCount: ackIds.length,
+        afterSeq,
+        parseAndProject: (parsed) =>
+          typeof parsed.senderId === "string"
+            ? {
+                id: parsed.id,
+                seq: parsed.seq,
+                senderId: parsed.senderId,
+                payload: parsed.payload,
+              }
+            : null,
+      });
 
       // Sync in-memory pending inbox counters with the post-poll inbox state
       if (messages.length === 0) {
@@ -2239,56 +2313,28 @@ export default async function handler(req: Request, context?: Context): Promise<
         ]);
       }
 
-      const remainingOutboxKeys = outboxList.blobs
-        .map((b) => b.key)
-        .filter((key) => !ackKeySet.has(key))
-        .sort();
-
-      const keysToDelete: string[] = [];
-      let outboxKeysToFetch = remainingOutboxKeys;
-      if (remainingOutboxKeys.length > MAX_OUTBOX_PER_SENDER) {
-        const excessCount = remainingOutboxKeys.length - MAX_OUTBOX_PER_SENDER;
-        keysToDelete.push(...remainingOutboxKeys.slice(0, excessCount));
-        outboxKeysToFetch = remainingOutboxKeys.slice(excessCount);
-      }
-
       const broadcastState = skipBroadcastRead ? null : parseJson<BroadcastState>(rawBroadcast);
       const needsLegacySnapshot =
         !skipBroadcastRead && !broadcastState?.baseRoom && meta.hasLegacySnapshots === true;
 
-      let rawOutboxValues: Array<string | null> = [];
-      let rawSnapshot: string | null = null;
-      if (outboxKeysToFetch.length > 0 && needsLegacySnapshot) {
-        const [fetchedOutbox, fetchedSnapshot] = await Promise.all([
-          Promise.all(outboxKeysToFetch.map((key) => store.get(key))),
-          store.get(snapshotKey(code, senderId)),
-        ]);
-        rawOutboxValues = fetchedOutbox;
-        rawSnapshot = fetchedSnapshot;
-      } else if (outboxKeysToFetch.length > 0) {
-        rawOutboxValues = await Promise.all(outboxKeysToFetch.map((key) => store.get(key)));
-      } else if (needsLegacySnapshot) {
-        rawSnapshot = await store.get(snapshotKey(code, senderId));
-      }
-
-      const messages: Array<{ id: string; seq: number; payload: unknown }> = [];
-      for (let i = 0; i < outboxKeysToFetch.length; i += 1) {
-        const key = outboxKeysToFetch[i]!;
-        const parsed = parseJson<OutboxMessage>(rawOutboxValues[i] ?? null);
-        if (!parsed || typeof parsed.seq !== "number") {
-          keysToDelete.push(key);
-          continue;
-        }
-        if (ackIds.length === 0 && afterSeq > 0 && parsed.seq <= afterSeq) {
-          keysToDelete.push(key);
-          continue;
-        }
-        messages.push({
+      const {
+        messages,
+        keysToDelete,
+        extraValue: rawSnapshot,
+      } = await pollMessageQueue<OutboxMessage, { id: string; seq: number; payload: unknown }>({
+        store,
+        blobs: outboxList.blobs,
+        ackKeySet,
+        maxQueueSize: MAX_OUTBOX_PER_SENDER,
+        ackCount: ackIds.length,
+        afterSeq,
+        extraFetchKey: needsLegacySnapshot ? snapshotKey(code, senderId) : undefined,
+        parseAndProject: (parsed) => ({
           id: parsed.id,
           seq: parsed.seq,
           payload: parsed.payload,
-        });
-      }
+        }),
+      });
 
       if (hasKickedMessage(messages)) {
         await removeSenderSlot(store, code, senderId);

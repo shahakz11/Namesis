@@ -57,6 +57,7 @@ import {
 } from "../components/avatarBadge";
 import { type AvatarPickerView, createAvatarPicker } from "../components/avatarPicker";
 import { createInvitePanel } from "../components/invitePanel";
+import { createKickPlayerButton } from "../components/kickPlayerButton";
 import { createRadioPillGroup, type RadioPillGroupView } from "../components/radioPillGroup";
 import { createRecoveryActionButton } from "../components/recoveryBanner";
 import { el, formatHebrewCount, icon, replaceChildrenPreservingFocus } from "../dom";
@@ -534,20 +535,11 @@ export function createLobbyScreen(
 
         const kickBtn =
           isHost && !player.isHost
-            ? el(
-                "button",
-                {
-                  className:
-                    "min-h-[44px] min-w-[44px] shrink-0 rounded-xl text-slate-300 hover:text-rose-200 hover:bg-rose-500/20 inline-flex items-center justify-center transition",
-                  attrs: {
-                    type: "button",
-                    "aria-label": `הסרת שחקן ${player.nickname}`,
-                  },
-                  dataset: { kickBtn: "true" },
-                  on: { click: () => callbacks.onKickPlayer(player.id) },
-                },
-                icon(X, "w-4 h-4"),
-              )
+            ? createKickPlayerButton({
+                nickname: player.nickname,
+                dataset: { kickBtn: "true" },
+                onClick: () => callbacks.onKickPlayer(player.id),
+              })
             : null;
 
         fragment.appendChild(
