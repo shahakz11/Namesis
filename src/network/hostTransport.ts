@@ -141,6 +141,11 @@ export interface HostTransportOptions extends BaseTransportOptions {
   avatarUpdateThrottleMs?: number;
   nicknameUpdateThrottleMs?: number;
   peerHandshakeTimeoutMs?: number;
+  peerRateLimitWindowMs?: number;
+  peerUnauthMaxMessagesPerWindow?: number;
+  peerAuthMaxMessagesPerWindow?: number;
+  peerMaxInvalidMessages?: number;
+  peerMaxMessageBytes?: number;
   reactionMinIntervalMs?: number;
   reactionWindowMs?: number;
   reactionMaxPerWindow?: number;
@@ -151,10 +156,47 @@ const MAX_TOTAL_BOUND_PEERS = MAX_PLAYERS_PER_ROOM + MAX_SPECTATORS_PER_ROOM;
 const DEFAULT_AVATAR_UPDATE_THROTTLE_MS = 250;
 const DEFAULT_NICKNAME_UPDATE_THROTTLE_MS = 250;
 const DEFAULT_PEER_HANDSHAKE_TIMEOUT_MS = 10_000;
+const DEFAULT_PEER_RATE_LIMIT_WINDOW_MS = 5_000;
+const DEFAULT_PEER_UNAUTH_MAX_MESSAGES_PER_WINDOW = 10;
+const DEFAULT_PEER_AUTH_MAX_MESSAGES_PER_WINDOW = 30;
+const DEFAULT_PEER_MAX_INVALID_MESSAGES = 5;
+const DEFAULT_PEER_MAX_MESSAGE_BYTES = 4_096;
+const MAX_PEER_MESSAGE_KEYS = 8;
 const DEFAULT_REACTION_MIN_INTERVAL_MS = 700;
 const DEFAULT_REACTION_WINDOW_MS = 10_000;
 const DEFAULT_REACTION_MAX_PER_WINDOW = 6;
 const DEFAULT_RELAY_MAX_CONCURRENT_SENDS = 6;
+
+function isWithinPeerPayloadLimits(rawData: unknown, maxBytes: number): boolean {
+  if (typeof rawData !== "object" || rawData === null || Array.isArray(rawData)) {
+    return false;
+  }
+  const proto = Object.getPrototypeOf(rawData);
+  if (proto !== null && proto !== Object.prototype && Object.getPrototypeOf(proto) !== null) {
+    return false;
+  }
+  const record = rawData as Record<string, unknown>;
+  const keys = Object.keys(record);
+  if (keys.length === 0 || keys.length > MAX_PEER_MESSAGE_KEYS) {
+    return false;
+  }
+  if (maxBytes <= 0) {
+    return true;
+  }
+  for (const key of keys) {
+    if (key.length > maxBytes) return false;
+    const val = record[key];
+    if (typeof val === "string" && val.length > maxBytes) {
+      return false;
+    }
+  }
+  try {
+    const serialized = JSON.stringify(record);
+    return typeof serialized === "string" && serialized.length <= maxBytes;
+  } catch {
+    return false;
+  }
+}
 
 const OFFLINE_PEER_ERRORS = new Set([
   "network",
@@ -236,6 +278,14 @@ export function createHostTransport(
     options.nicknameUpdateThrottleMs ?? DEFAULT_NICKNAME_UPDATE_THROTTLE_MS;
   const peerHandshakeTimeoutMs =
     options.peerHandshakeTimeoutMs ?? DEFAULT_PEER_HANDSHAKE_TIMEOUT_MS;
+  const peerRateLimitWindowMs = options.peerRateLimitWindowMs ?? DEFAULT_PEER_RATE_LIMIT_WINDOW_MS;
+  const peerUnauthMaxMessagesPerWindow =
+    options.peerUnauthMaxMessagesPerWindow ?? DEFAULT_PEER_UNAUTH_MAX_MESSAGES_PER_WINDOW;
+  const peerAuthMaxMessagesPerWindow =
+    options.peerAuthMaxMessagesPerWindow ?? DEFAULT_PEER_AUTH_MAX_MESSAGES_PER_WINDOW;
+  const peerMaxInvalidMessages =
+    options.peerMaxInvalidMessages ?? DEFAULT_PEER_MAX_INVALID_MESSAGES;
+  const peerMaxMessageBytes = options.peerMaxMessageBytes ?? DEFAULT_PEER_MAX_MESSAGE_BYTES;
   const reactionMinIntervalMs = options.reactionMinIntervalMs ?? DEFAULT_REACTION_MIN_INTERVAL_MS;
   const reactionWindowMs = options.reactionWindowMs ?? DEFAULT_REACTION_WINDOW_MS;
   const reactionMaxPerWindow = options.reactionMaxPerWindow ?? DEFAULT_REACTION_MAX_PER_WINDOW;
@@ -256,6 +306,9 @@ export function createHostTransport(
   const playerIdToConn = new Map<string, DataConnectionLike>();
   const unauthenticatedConns = new Set<DataConnectionLike>();
   const unauthenticatedTimers = new Map<DataConnectionLike, ReturnType<typeof setTimeout>>();
+  // Per-connection sliding-window rate limit & invalid-message strike tracking
+  const peerMessageTimestamps = new Map<DataConnectionLike, number[]>();
+  const peerInvalidMessageStrikes = new Map<DataConnectionLike, number>();
   // Outgoing message buffer for PeerJS connections where `data` arrives before `conn.open === true`
   const pendingPeerMessages = new Map<DataConnectionLike, HostToClientMessage[]>();
 
@@ -347,6 +400,11 @@ export function createHostTransport(
     unauthenticatedTimers.clear();
   }
 
+  function clearPeerRateLimitState(conn: DataConnectionLike): void {
+    peerMessageTimestamps.delete(conn);
+    peerInvalidMessageStrikes.delete(conn);
+  }
+
   function scheduleUnauthenticatedClose(conn: DataConnectionLike, delayMs: number): void {
     clearHandshakeTimer(conn);
     const handle = setTimeout(() => {
@@ -354,6 +412,7 @@ export function createHostTransport(
       if (disposed || connToPlayerId.has(conn) || !unauthenticatedConns.has(conn)) return;
       unauthenticatedConns.delete(conn);
       pendingPeerMessages.delete(conn);
+      clearPeerRateLimitState(conn);
       safeClose(conn);
     }, delayMs);
     unauthenticatedTimers.set(conn, handle);
@@ -371,6 +430,7 @@ export function createHostTransport(
     unauthenticatedConns.clear();
     for (const conn of connsToClose) {
       pendingPeerMessages.delete(conn);
+      clearPeerRateLimitState(conn);
       safeClose(conn);
     }
   }
@@ -1379,6 +1439,7 @@ export function createHostTransport(
           if (oldConn && oldConn !== transport.conn) {
             connToPlayerId.delete(oldConn);
             playerIdToConn.delete(effectivePlayerId);
+            clearPeerRateLimitState(oldConn);
             safeClose(oldConn);
           }
           unbindPlayer(effectivePlayerId, localPlayerToSenderId, senderIdToLocalPlayer);
@@ -1539,6 +1600,7 @@ export function createHostTransport(
         lastNicknameUpdateAt.delete(boundId);
         if (transport.kind === "peer") {
           connToPlayerId.delete(transport.conn);
+          clearPeerRateLimitState(transport.conn);
           if (playerIdToConn.get(boundId) === transport.conn) {
             playerIdToConn.delete(boundId);
           }
@@ -1581,6 +1643,7 @@ export function createHostTransport(
     clearHandshakeTimer(conn);
     unauthenticatedConns.delete(conn);
     pendingPeerMessages.delete(conn);
+    clearPeerRateLimitState(conn);
     const boundId = connToPlayerId.get(conn);
     if (!boundId) return;
 
@@ -1591,6 +1654,18 @@ export function createHostTransport(
         callbacks.onPeerDisconnected(boundId);
       }
     }
+  }
+
+  function disconnectAbusivePeer(conn: DataConnectionLike, reasonMessage: string): void {
+    if (conn.open) {
+      safeSend(conn, {
+        type: "ERROR",
+        code: "RATE_LIMITED",
+        message: reasonMessage,
+      });
+    }
+    handlePeerConnectionDrop(conn);
+    safeClose(conn);
   }
 
   function handleIncomingPeerConnection(conn: DataConnectionLike): void {
@@ -1613,8 +1688,37 @@ export function createHostTransport(
     // IMPORTANT (Audit #6 P0-7 & P1-9):
     // Do NOT send SYNC_ROOM on `open` — wait for validated JOIN / REJOIN first.
     conn.on("data", (rawData: unknown) => {
-      if (disposed) return;
-      if (!isValidClientMessage(rawData)) {
+      if (disposed || (!unauthenticatedConns.has(conn) && !connToPlayerId.has(conn))) {
+        return;
+      }
+
+      const isAuthenticated = connToPlayerId.has(conn);
+      const maxMessagesPerWindow = isAuthenticated
+        ? peerAuthMaxMessagesPerWindow
+        : peerUnauthMaxMessagesPerWindow;
+      if (peerRateLimitWindowMs > 0 && maxMessagesPerWindow > 0) {
+        const now = Date.now();
+        const cutoff = now - peerRateLimitWindowMs;
+        const existing = peerMessageTimestamps.get(conn);
+        const recent = existing ? existing.filter((ts) => ts > cutoff) : [];
+        if (recent.length >= maxMessagesPerWindow) {
+          disconnectAbusivePeer(conn, "יותר מדי הודעות, החיבור נסגר");
+          return;
+        }
+        recent.push(now);
+        peerMessageTimestamps.set(conn, recent);
+      }
+
+      if (
+        !isWithinPeerPayloadLimits(rawData, peerMaxMessageBytes) ||
+        !isValidClientMessage(rawData)
+      ) {
+        const strikes = (peerInvalidMessageStrikes.get(conn) ?? 0) + 1;
+        if (peerMaxInvalidMessages > 0 && strikes >= peerMaxInvalidMessages) {
+          disconnectAbusivePeer(conn, "יותר מדי הודעות לא תקינות, החיבור נסגר");
+          return;
+        }
+        peerInvalidMessageStrikes.set(conn, strikes);
         safeSend(conn, {
           type: "ERROR",
           code: "INVALID_MESSAGE",
@@ -1875,6 +1979,8 @@ export function createHostTransport(
     ]);
     unauthenticatedConns.clear();
     pendingPeerMessages.clear();
+    peerMessageTimestamps.clear();
+    peerInvalidMessageStrikes.clear();
     connToPlayerId.clear();
     playerIdToConn.clear();
     senderIdToLocalPlayer.clear();
@@ -2051,6 +2157,7 @@ export function createHostTransport(
         // Unbind immediately so subsequent packets are rejected and close doesn't emit disconnect
         playerIdToConn.delete(playerId);
         connToPlayerId.delete(peerConn);
+        clearPeerRateLimitState(peerConn);
         safeSend(peerConn, {
           type: "KICKED",
           playerId,
