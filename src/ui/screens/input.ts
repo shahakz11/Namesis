@@ -519,7 +519,11 @@ export function createInputScreen(
         syncSubmitButtonState(false);
         return;
       }
-      const result = validateLiveInput(rawValue, initialRoom.constraint);
+      const result = validateLiveInput(
+        rawValue,
+        initialRoom.constraint,
+        initialRoom.settings.country,
+      );
       syncSubmitButtonState(result.canSubmit);
       liveFeedbackMsg.textContent = result.message;
       liveFeedbackMsg.className = `${LIVE_FEEDBACK_BASE_CLASS} ${getLiveFeedbackToneClass(result)}`;
@@ -590,7 +594,11 @@ export function createInputScreen(
             }
             if (hasSubmittedLocally && !isEditingSubmitted) return;
             const raw = guessInput.value.trim();
-            const result = validateLiveInput(raw, initialRoom.constraint);
+            const result = validateLiveInput(
+              raw,
+              initialRoom.constraint,
+              initialRoom.settings.country,
+            );
 
             if (!result.canSubmit) {
               syncSubmitButtonState(false);

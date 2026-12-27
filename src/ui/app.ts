@@ -25,11 +25,11 @@ import {
   generateDailyConstraints,
   generateRoomCode,
   getConnectedSpectatorCount,
+  getCountryNormalizer,
   getDailyDateKey,
   getDailyPuzzleNumber,
   loadDefaultNameDatabase,
   type NameDatabase,
-  normalizeHebrewName,
   pickBotGuess,
   rankLeaderboard,
   sanitizeRoomForPeer,
@@ -328,6 +328,12 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   };
 
   const sound = createSoundController();
+
+  const getActiveCountry = (activeDb?: NameDatabase | null) =>
+    room?.settings.country ?? activeDb?.country ?? DEFAULT_COUNTRY_CODE;
+
+  const getActiveNormalizer = (activeDb?: NameDatabase | null) =>
+    getCountryNormalizer(getActiveCountry(activeDb));
 
   // Application State
   let screen: AppScreen = "home";
@@ -1667,9 +1673,10 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         return;
       }
 
+      const normalizer = getActiveNormalizer(activeDb);
       const currentRoundSubs = room.submissions[targetRound] ?? {};
       const alreadyPicked = new Set<string>(
-        Object.values(currentRoundSubs).map((s) => s.normalizedName),
+        Object.values(currentRoundSubs).map((s) => normalizer.toDedupeKey(s.normalizedName)),
       );
       bots.forEach((bot, idx) => {
         if (!room || getOwnRecordValue(currentRoundSubs, bot.id)) return;
@@ -1678,8 +1685,10 @@ export function mountNamesisApp(root: HTMLElement): () => void {
           bot.botDifficulty ?? room.settings.botDifficulty,
           activeDb,
           alreadyPicked,
+          undefined,
+          normalizer.country,
         );
-        alreadyPicked.add(normalizeHebrewName(guess));
+        alreadyPicked.add(normalizer.toDedupeKey(guess));
         pendingBotGuesses.set(bot.id, guess);
 
         const delayMs = computeBotDelayMs(effectiveDurationSec, idx, bots.length);
@@ -1767,7 +1776,10 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     if (activePendingBots.length === 0) return;
 
     const resolvedDb = activeDb ?? getSyncDb();
-    const alreadyPicked = new Set<string>(Object.values(roundSubs).map((s) => s.normalizedName));
+    const normalizer = getActiveNormalizer(resolvedDb);
+    const alreadyPicked = new Set<string>(
+      Object.values(roundSubs).map((s) => normalizer.toDedupeKey(s.normalizedName)),
+    );
     const now = Date.now();
 
     for (const bot of activePendingBots) {
@@ -1783,6 +1795,8 @@ export function mountNamesisApp(root: HTMLElement): () => void {
               bot.botDifficulty ?? room.settings.botDifficulty,
               resolvedDb,
               alreadyPicked,
+              undefined,
+              normalizer.country,
             )
           : undefined);
       if (!guess) continue;
@@ -1791,8 +1805,8 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         .slice(0, 60);
       if (!trimmed) continue;
 
-      const normalized = normalizeHebrewName(trimmed);
-      alreadyPicked.add(normalized);
+      const normalized = normalizer.normalize(trimmed);
+      alreadyPicked.add(normalizer.toDedupeKey(normalized));
       roundSubs[bot.id] = {
         playerId: bot.id,
         rawName: trimmed,
@@ -1965,10 +1979,11 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       .slice(0, 60);
     if (!trimmed) return;
 
+    const normalizer = getActiveNormalizer();
     roundSubs[playerId] = {
       playerId,
       rawName: trimmed,
-      normalizedName: normalizeHebrewName(trimmed),
+      normalizedName: normalizer.normalize(trimmed),
       submittedAt: Date.now(),
     };
     room.submissions[targetRound] = roundSubs;
@@ -2085,7 +2100,13 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         flushPendingBotGuesses(activeDb, true);
       }
       const submissions = room.submissions[targetRound] ?? {};
-      results = await scoreRound(activePlayers, submissions, room.constraint, activeDb);
+      results = await scoreRound(
+        activePlayers,
+        submissions,
+        room.constraint,
+        activeDb,
+        getActiveCountry(activeDb),
+      );
     } catch {
       if (isStaleFinalizingRound()) {
         return;

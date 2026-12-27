@@ -1,20 +1,49 @@
 /**
- * Hebrew text normalization and syntax validation utilities for Namesis.
+ * Country-dispatched text normalization and syntax validation utilities for Namesis.
  *
  * Pure functions with zero DB coupling so client-side live validation
  * never spoils database existence or rarity.
  */
+
+export type CountryCode = "IL" | "US";
+
+export const DEFAULT_COUNTRY_CODE: CountryCode = "IL";
 
 const NIKUD_REGEX = /[\u0591-\u05BD\u05BF\u05C1-\u05C2\u05C4-\u05C7]/g;
 const GERSHAYIM_REGEX = /[״“”„‟]/g;
 const GERESH_REGEX = /[׳‘’‚‛]/g;
 const DASH_REGEX = /[־–—‒―]/g;
 
+const US_DIACRITIC_REGEX = /[\u0300-\u036f]/g;
+const US_APOSTROPHE_REGEX = /[׳‘’‚‛ʼ]/g;
+const US_DASH_REGEX = /[־‐‑‒–—―]/g;
+const US_SEPARATOR_REGEX = /[\s\-']/g;
+const VALID_ENGLISH_NAME_REGEX = /^[A-Za-z]{2,15}$/;
+const NON_ENGLISH_CHAR_REGEX = /[^A-Za-z\s\-']/;
+
 const VALID_HEBREW_NAME_REGEX = /^[\u05D0-\u05EA]+(?:[\s\-"'][\u05D0-\u05EA]+)*$/;
 const NON_HEBREW_CHAR_REGEX = /[^\u05D0-\u05EA\s\-"']/;
 
 export const MAX_NAME_LENGTH = 30;
 export const MIN_NAME_LETTERS = 2;
+export const US_MAX_NAME_LETTERS = 15;
+
+export interface CountryNormalizer {
+  readonly country: CountryCode;
+  readonly maxRawLength: number;
+  readonly minLetters: number;
+  readonly maxLetters: number;
+  normalize(input: string): string;
+  toDedupeKey(input: string): string;
+  lettersOnly(normalizedName: string): string;
+  hasInvalidChars(input: string): boolean;
+  isValid(input: string): boolean;
+  resolve<T>(
+    normalizedName: string,
+    exactLookup: (variant: string) => T | null | undefined,
+    fuzzyLookup?: (variant: string) => T | null | undefined,
+  ): T | null;
+}
 
 /**
  * Strips nikud/cantillation, normalizes punctuation (maqaf/dashes/gershayim/geresh),
@@ -166,4 +195,116 @@ export function isValidHebrewName(input: string): boolean {
   const letters = lettersOnly(norm);
   if (letters.length < MIN_NAME_LETTERS) return false;
   return VALID_HEBREW_NAME_REGEX.test(norm);
+}
+
+function foldEnglishDiacriticsAndPunctuation(input: string): string {
+  return String(input ?? "")
+    .trim()
+    .replace(/\s+/g, " ")
+    .normalize("NFD")
+    .replace(US_DIACRITIC_REGEX, "")
+    .replace(US_APOSTROPHE_REGEX, "'")
+    .replace(US_DASH_REGEX, "-");
+}
+
+/**
+ * Normalizes a US English first name to match official SSA merged keys (`^[A-Z][a-z]+$`):
+ * 1. Trim leading/trailing whitespace and collapse internal spaces.
+ * 2. Apply Unicode NFD decomposition and strip combining diacritical marks (`U+0300..U+036F`).
+ * 3. Normalize typographic apostrophes and dashes, then strip spaces, hyphens, and apostrophes.
+ * 4. Canonicalize to Title Case (first letter uppercase, remaining letters lowercase).
+ */
+export function normalizeEnglishName(input: string): string {
+  const stripped = foldEnglishDiacriticsAndPunctuation(input).replace(US_SEPARATOR_REGEX, "");
+  if (!stripped) return "";
+  return stripped.charAt(0).toUpperCase() + stripped.slice(1).toLowerCase();
+}
+
+/**
+ * Returns true if the input contains characters outside NFD-foldable ASCII letters
+ * and allowed US name separators (space, hyphen, apostrophe).
+ */
+export function hasInvalidEnglishChars(input: string): boolean {
+  return NON_ENGLISH_CHAR_REGEX.test(foldEnglishDiacriticsAndPunctuation(input));
+}
+
+/**
+ * Validates that an input is a syntactically legal US SSA first name:
+ * - Raw length <= 30 characters BEFORE stripping separators
+ * - Normalized token is 2 to 15 ASCII letters (`^[A-Za-z]{2,15}$`)
+ */
+export function isValidEnglishName(input: string): boolean {
+  const raw = String(input ?? "");
+  if (raw.length > MAX_NAME_LENGTH) return false;
+  const norm = normalizeEnglishName(raw);
+  if (!norm) return false;
+  return VALID_ENGLISH_NAME_REGEX.test(norm);
+}
+
+const IL_NORMALIZER: CountryNormalizer = Object.freeze({
+  country: "IL",
+  maxRawLength: MAX_NAME_LENGTH,
+  minLetters: MIN_NAME_LETTERS,
+  maxLetters: MAX_NAME_LENGTH,
+  normalize: normalizeHebrewName,
+  toDedupeKey: (input: string) => unifyFinalLetters(normalizeHebrewName(input)),
+  lettersOnly,
+  hasInvalidChars: hasInvalidHebrewChars,
+  isValid: isValidHebrewName,
+  resolve<T>(
+    normalizedName: string,
+    exactLookup: (variant: string) => T | null | undefined,
+    fuzzyLookup?: (variant: string) => T | null | undefined,
+  ): T | null {
+    return resolveHebrewName(normalizedName, exactLookup, fuzzyLookup ?? (() => null));
+  },
+});
+
+const US_NORMALIZER: CountryNormalizer = Object.freeze({
+  country: "US",
+  maxRawLength: MAX_NAME_LENGTH,
+  minLetters: MIN_NAME_LETTERS,
+  maxLetters: US_MAX_NAME_LETTERS,
+  normalize: normalizeEnglishName,
+  toDedupeKey: (input: string) => normalizeEnglishName(input).toLowerCase(),
+  lettersOnly: (normalizedName: string) =>
+    foldEnglishDiacriticsAndPunctuation(normalizedName).replace(US_SEPARATOR_REGEX, ""),
+  hasInvalidChars: hasInvalidEnglishChars,
+  isValid: isValidEnglishName,
+  resolve<T>(
+    normalizedName: string,
+    exactLookup: (variant: string) => T | null | undefined,
+    fuzzyLookup?: (variant: string) => T | null | undefined,
+  ): T | null {
+    if (!normalizedName) return null;
+
+    const exactHit = exactLookup(normalizedName);
+    if (exactHit !== null && exactHit !== undefined) {
+      return exactHit;
+    }
+
+    if (fuzzyLookup) {
+      const fuzzyHit = fuzzyLookup(normalizedName.toLowerCase());
+      if (fuzzyHit !== null && fuzzyHit !== undefined) {
+        return fuzzyHit;
+      }
+    }
+
+    return null;
+  },
+});
+
+const COUNTRY_NORMALIZERS: Readonly<Record<CountryCode, CountryNormalizer>> = Object.freeze({
+  IL: IL_NORMALIZER,
+  US: US_NORMALIZER,
+});
+
+/**
+ * Returns the pure `CountryNormalizer` strategy for the requested country.
+ * Defaults to `"IL"` when no country code is supplied.
+ */
+export function getCountryNormalizer(
+  country: CountryCode = DEFAULT_COUNTRY_CODE,
+): CountryNormalizer {
+  return COUNTRY_NORMALIZERS[country] ?? IL_NORMALIZER;
 }

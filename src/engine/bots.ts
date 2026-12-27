@@ -3,10 +3,17 @@
  * anti-collision selection, and bounded staggered submission delays.
  */
 
-import type { BotDifficulty, BotPersona, ConstraintId, Player } from "@/types";
+import {
+  type BotDifficulty,
+  type BotPersona,
+  type ConstraintId,
+  type CountryCode,
+  DEFAULT_COUNTRY_CODE,
+  type Player,
+} from "@/types";
 import { getConstraintById } from "./constraints";
 import type { NameDatabase } from "./database";
-import { normalizeHebrewName, unifyFinalLetters } from "./normalize";
+import { type CountryNormalizer, getCountryNormalizer } from "./normalize";
 import { disambiguateNickname } from "./room";
 
 export const BOT_PERSONAS: readonly BotPersona[] = Object.freeze([
@@ -150,6 +157,7 @@ function pickUniqueFromList(
   list: readonly string[],
   pickedUnified: ReadonlySet<string>,
   rng: () => number,
+  normalizer: CountryNormalizer,
 ): string | null {
   if (list.length === 0) return null;
   if (pickedUnified.size === 0) {
@@ -162,24 +170,24 @@ function pickUniqueFromList(
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
     const idx = Math.floor(rng() * list.length);
     const candidate = list[Math.min(idx, list.length - 1)];
-    if (candidate !== undefined && !pickedUnified.has(unifyFinalLetters(candidate))) {
+    if (candidate !== undefined && !pickedUnified.has(normalizer.toDedupeKey(candidate))) {
       return candidate;
     }
   }
 
   // Deterministic fallback when bucket is tiny and almost exhausted
-  const available = list.filter((k) => !pickedUnified.has(unifyFinalLetters(k)));
+  const available = list.filter((k) => !pickedUnified.has(normalizer.toDedupeKey(k)));
   if (available.length === 0) return null;
   const idx = Math.floor(rng() * available.length);
   return available[Math.min(idx, available.length - 1)] ?? available[0] ?? null;
 }
 
 /**
- * Picks a constraint-valid Israeli name for a bot using difficulty-weighted
+ * Picks a constraint-valid name for a bot using difficulty-weighted
  * rarity tiers while avoiding guesses already chosen by other bots this round.
  *
  * Uses cached per-constraint rarity buckets + O(1) rejection sampling so bot
- * selection remains instant even on full CBS datasets (15,000–50,000+ names).
+ * selection remains instant even on full datasets (15,000–105,000+ names).
  */
 export function pickBotGuess(
   constraintId: ConstraintId,
@@ -187,14 +195,17 @@ export function pickBotGuess(
   db: NameDatabase,
   alreadyPicked: ReadonlySet<string>,
   rng: () => number = Math.random,
+  country?: CountryCode,
 ): string {
+  const activeCountry: CountryCode = country ?? db.country ?? DEFAULT_COUNTRY_CODE;
+  const normalizer = getCountryNormalizer(activeCountry);
   const { buckets, all } = getBucketedPool(db, constraintId);
   if (all.length === 0) {
-    return db.getAllKeys()[0] ?? "דוד";
+    return db.getAllKeys()[0] ?? (activeCountry === "US" ? "Liam" : "דוד");
   }
 
   const pickedUnified = new Set<string>(
-    Array.from(alreadyPicked, (name) => unifyFinalLetters(normalizeHebrewName(name))),
+    Array.from(alreadyPicked, (name) => normalizer.toDedupeKey(name)),
   );
 
   const targetBucket = sampleBucket(difficulty, rng);
@@ -212,7 +223,7 @@ export function pickBotGuess(
   }
 
   for (const bucketIdx of bucketOrder) {
-    const pick = pickUniqueFromList(buckets[bucketIdx], pickedUnified, rng);
+    const pick = pickUniqueFromList(buckets[bucketIdx], pickedUnified, rng, normalizer);
     if (pick !== null) return pick;
   }
 
