@@ -1263,7 +1263,7 @@ export function createInputScreen(
     id: "scoring-error-banner",
     tag: "section",
     className:
-      "w-full rounded-2xl bg-rose-950/45 backdrop-blur-md border border-rose-500/40 px-5 py-4 sm:px-6 sm:py-5 shadow-lg shadow-rose-950/25",
+      "w-full rounded-2xl bg-rose-950/80 border border-rose-500/40 px-5 py-4 sm:px-6 sm:py-5 shadow-lg shadow-rose-950/25",
     hidden: true,
     politeness: isHost ? "assertive" : "polite",
     children: [

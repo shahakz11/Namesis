@@ -505,7 +505,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   // Persistent DOM Shell
   const auroraLayer = el("div", {
     className: "namesis-aurora",
-    attrs: { "aria-hidden": "true" },
+    attrs: { "aria-hidden": "true", "data-aurora-paused": "false" },
   });
 
   const modalRoot = el("div", { id: "modal-root" });
@@ -3839,6 +3839,8 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   };
 
   const syncScreenView = (): void => {
+    const shouldPauseAurora = screen !== "home" && room !== null && room.phase !== "lobby";
+    auroraLayer.dataset.auroraPaused = shouldPauseAurora ? "true" : "false";
     syncHeaderChrome();
     syncDocumentTitle();
 
