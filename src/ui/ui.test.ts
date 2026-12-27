@@ -51,7 +51,12 @@ import relayHandler, { resetMemoryStoreForTests } from "../../netlify/functions/
 import type { NameInsights } from "../data/nameInsights";
 import { getActiveAnnouncerElement, mountAnnouncerScope } from "./announcer";
 import { AVATAR_COLOR_STYLES } from "./components/avatarBadge";
-import { AVATAR_EMOJI_LABELS, createAvatarPicker, describeAvatar } from "./components/avatarPicker";
+import {
+  AVATAR_EMOJI_LABELS,
+  createAvatarPicker,
+  describeAvatar,
+  formatAvatarTriggerLabel,
+} from "./components/avatarPicker";
 import { createKickPlayerButton } from "./components/kickPlayerButton";
 import { createReactionOverlay, MAX_CONCURRENT_REACTION_NODES } from "./components/reactions";
 import { createRecoveryActionButton, createRecoveryBanner } from "./components/recoveryBanner";
@@ -9676,6 +9681,210 @@ describe("Curated Emoji & Color-Ring Avatar Picker", () => {
     const podiumBadges = root.querySelectorAll('[data-avatar-badge="true"]');
     expect(podiumBadges.length).toBe(4);
     expect(localStorage.getItem(PLAYER_AVATAR_STORAGE_KEY)).toBeNull();
+  });
+
+  it("exposes active avatar in trigger aria-labels, moves focus on open, supports Escape on triggers, and restores Multiplayer Lobby focus to the opener", () => {
+    // 1. formatAvatarTriggerLabel preserves base prefix followed by emoji & ring color labels
+    expect(formatAvatarTriggerLabel({ emoji: "🦁", color: "amber" }, "שנה אווטאר")).toBe(
+      "שנה אווטאר: אריה, צבע מסגרת ענבר",
+    );
+
+    // 2. Home screen: dynamic aria-label, focusSelected on open, Escape from toggle button
+    const home = createHomeScreen(
+      {
+        initialRoomCode: "",
+        initialNickname: "",
+        initialAvatar: { emoji: "🦊", color: "teal" },
+        isDeepLinked: false,
+        isJoining: false,
+        errorMessage: "",
+      },
+      {
+        onSoloQuickPlay: vi.fn(),
+        onCreateHostRoom: vi.fn(),
+        onJoinRoom: vi.fn(),
+        onAvatarChange: vi.fn(),
+        onClearDeepLink: vi.fn(),
+      },
+    );
+    root.replaceChildren(home.element);
+
+    const homeToggle = root.querySelector<HTMLButtonElement>("#btn-home-avatar-toggle")!;
+    const homeDrawer = root.querySelector<HTMLElement>("#home-avatar-picker")!;
+    expect(homeToggle.getAttribute("aria-label")).toBe(
+      "בחירת אווטאר וצבע מסגרת: שועל, צבע מסגרת טורקיז",
+    );
+
+    homeToggle.click();
+    expect(homeDrawer.hidden).toBe(false);
+    expect(document.activeElement).toBe(
+      homeDrawer.querySelector<HTMLButtonElement>('[data-avatar-emoji-option="🦊"]'),
+    );
+
+    // Escape directly on #btn-home-avatar-toggle closes the open drawer
+    homeToggle.focus();
+    homeToggle.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(homeDrawer.hidden).toBe(true);
+    expect(homeToggle.getAttribute("aria-expanded")).toBe("false");
+
+    // Reopening focuses selected emoji again and selecting updates aria-label
+    homeToggle.click();
+    expect(document.activeElement).toBe(
+      homeDrawer.querySelector<HTMLButtonElement>('[data-avatar-emoji-option="🦊"]'),
+    );
+    homeDrawer.querySelector<HTMLButtonElement>('[data-avatar-emoji-option="🚀"]')!.click();
+    homeDrawer.querySelector<HTMLButtonElement>('[data-avatar-color-option="violet"]')!.click();
+    expect(homeToggle.getAttribute("aria-label")).toBe(
+      "בחירת אווטאר וצבע מסגרת: רקטה, צבע מסגרת סגול",
+    );
+    home.dispose?.();
+
+    // 3. Multiplayer Lobby: dynamic aria-labels, opener focus restoration, Escape on both triggers
+    const room = createRoomState("LBYF1", { hostPlays: true });
+    room.players["host_LBYF1"] = makePlayer({
+      id: "host_LBYF1",
+      nickname: "שחקן",
+      isHost: true,
+      avatarEmoji: "🦄",
+      avatarColor: "pink",
+    });
+    const lobby = createLobbyScreen(
+      room,
+      "host",
+      "host_LBYF1",
+      "ready",
+      "https://namesis.app",
+      "שחקן",
+      {
+        onUpdateSettings: vi.fn(),
+        onToggleHostPlays: vi.fn(),
+        onHostNicknameChange: vi.fn(),
+        onUpdateAvatar: vi.fn(),
+        onAddBot: vi.fn(),
+        onKickPlayer: vi.fn(),
+        onStartGame: vi.fn(),
+        onNotify: vi.fn(),
+      },
+    );
+    root.replaceChildren(lobby.element);
+
+    const badgeTrigger = root.querySelector<HTMLButtonElement>("#btn-lobby-avatar-badge")!;
+    const editTrigger = root.querySelector<HTMLButtonElement>("#btn-toggle-avatar-picker")!;
+    expect(badgeTrigger.getAttribute("aria-label")).toBe("שינוי אווטאר: חד-קרן, צבע מסגרת ורוד");
+    expect(editTrigger.getAttribute("aria-label")).toBe("שנה אווטאר: חד-קרן, צבע מסגרת ורוד");
+
+    // Open from #btn-lobby-avatar-badge -> Escape inside picker restores focus to #btn-lobby-avatar-badge
+    badgeTrigger.click();
+    const lobbyPicker = root.querySelector<HTMLElement>("#lobby-avatar-picker")!;
+    expect(document.activeElement).toBe(
+      lobbyPicker.querySelector<HTMLButtonElement>('[data-avatar-emoji-option="🦄"]'),
+    );
+    (document.activeElement as HTMLElement).dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+    );
+    expect(root.querySelector("#lobby-avatar-picker")).toBeNull();
+    expect(document.activeElement).toBe(root.querySelector("#btn-lobby-avatar-badge"));
+
+    // Escape directly on #btn-lobby-avatar-badge closes drawer and keeps focus on badge trigger
+    root.querySelector<HTMLButtonElement>("#btn-lobby-avatar-badge")!.click();
+    const reopenedBadgeTrigger = root.querySelector<HTMLButtonElement>("#btn-lobby-avatar-badge")!;
+    reopenedBadgeTrigger.focus();
+    reopenedBadgeTrigger.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+    );
+    expect(root.querySelector("#lobby-avatar-picker")).toBeNull();
+    expect(document.activeElement).toBe(root.querySelector("#btn-lobby-avatar-badge"));
+
+    // Open from #btn-toggle-avatar-picker -> Escape inside picker restores focus to #btn-toggle-avatar-picker
+    root.querySelector<HTMLButtonElement>("#btn-toggle-avatar-picker")!.click();
+    const pickerFromEdit = root.querySelector<HTMLElement>("#lobby-avatar-picker")!;
+    expect(document.activeElement).toBe(
+      pickerFromEdit.querySelector<HTMLButtonElement>('[data-avatar-emoji-option="🦄"]'),
+    );
+    (document.activeElement as HTMLElement).dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+    );
+    expect(root.querySelector("#lobby-avatar-picker")).toBeNull();
+    expect(document.activeElement).toBe(root.querySelector("#btn-toggle-avatar-picker"));
+
+    // Escape directly on #btn-toggle-avatar-picker closes drawer and keeps focus on edit trigger
+    root.querySelector<HTMLButtonElement>("#btn-toggle-avatar-picker")!.click();
+    const reopenedEditTrigger = root.querySelector<HTMLButtonElement>("#btn-toggle-avatar-picker")!;
+    reopenedEditTrigger.focus();
+    reopenedEditTrigger.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+    );
+    expect(root.querySelector("#lobby-avatar-picker")).toBeNull();
+    expect(document.activeElement).toBe(root.querySelector("#btn-toggle-avatar-picker"));
+
+    // Patching avatar updates both trigger aria-labels
+    room.players["host_LBYF1"]!.avatarEmoji = "🐼";
+    room.players["host_LBYF1"]!.avatarColor = "emerald";
+    lobby.patch(room, "ready");
+    expect(root.querySelector("#btn-lobby-avatar-badge")?.getAttribute("aria-label")).toBe(
+      "שינוי אווטאר: פנדה, צבע מסגרת אמרלד",
+    );
+    expect(root.querySelector("#btn-toggle-avatar-picker")?.getAttribute("aria-label")).toBe(
+      "שנה אווטאר: פנדה, צבע מסגרת אמרלד",
+    );
+    lobby.dispose();
+
+    // 4. Solo Lobby: dynamic aria-label, focusSelected on open, Escape on toggle, patch sync
+    const soloRoom = createRoomState("SOLF1", { hostPlays: true });
+    soloRoom.players["host_SOLF1"] = makePlayer({
+      id: "host_SOLF1",
+      nickname: "דני",
+      isHost: true,
+      avatarEmoji: "🐸",
+      avatarColor: "sky",
+    });
+    const soloLobby = createLobbyScreen(
+      soloRoom,
+      "host",
+      "host_SOLF1",
+      "ready",
+      "https://namesis.app",
+      "דני",
+      {
+        onUpdateSettings: vi.fn(),
+        onToggleHostPlays: vi.fn(),
+        onHostNicknameChange: vi.fn(),
+        onUpdateAvatar: vi.fn(),
+        onAddBot: vi.fn(),
+        onKickPlayer: vi.fn(),
+        onStartGame: vi.fn(),
+        onNotify: vi.fn(),
+      },
+      { soloMode: true },
+    );
+    root.replaceChildren(soloLobby.element);
+
+    const soloToggle = root.querySelector<HTMLButtonElement>("#btn-solo-avatar-toggle")!;
+    const soloDrawer = root.querySelector<HTMLElement>("#solo-avatar-picker")!;
+    expect(soloToggle.getAttribute("aria-label")).toBe(
+      "בחירת אווטאר וצבע מסגרת: צפרדע, צבע מסגרת תכלת",
+    );
+
+    soloToggle.click();
+    expect(soloDrawer.hidden).toBe(false);
+    expect(document.activeElement).toBe(
+      soloDrawer.querySelector<HTMLButtonElement>('[data-avatar-emoji-option="🐸"]'),
+    );
+
+    // Escape directly on #btn-solo-avatar-toggle closes the drawer
+    soloToggle.focus();
+    soloToggle.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(soloDrawer.hidden).toBe(true);
+    expect(soloToggle.getAttribute("aria-expanded")).toBe("false");
+
+    // Patching updates solo toggle aria-label
+    soloRoom.players["host_SOLF1"]!.avatarEmoji = "🦉";
+    soloRoom.players["host_SOLF1"]!.avatarColor = "indigo";
+    soloLobby.patch(soloRoom, "ready");
+    expect(soloToggle.getAttribute("aria-label")).toBe(
+      "בחירת אווטאר וצבע מסגרת: ינשוף, צבע מסגרת אינדיגו",
+    );
+    soloLobby.dispose();
   });
 
   it("shows persistent host disconnect banner across lobby, countdown, input, results, and podium, preserves #inp-guess focus/value, and reconnects live with recovery toast", async () => {

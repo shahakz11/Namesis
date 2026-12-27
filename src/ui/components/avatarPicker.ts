@@ -17,9 +17,14 @@ import {
 } from "@/types";
 import { announcePolite } from "../announcer";
 import { el } from "../dom";
-import { AVATAR_COLOR_STYLES, AVATAR_EMOJI_LABELS, describeAvatar } from "./avatarBadge";
+import {
+  AVATAR_COLOR_STYLES,
+  AVATAR_EMOJI_LABELS,
+  describeAvatar,
+  formatAvatarTriggerLabel,
+} from "./avatarBadge";
 
-export { AVATAR_EMOJI_LABELS, describeAvatar };
+export { AVATAR_EMOJI_LABELS, describeAvatar, formatAvatarTriggerLabel };
 
 export interface AvatarPickerOptions {
   id?: string;

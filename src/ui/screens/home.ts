@@ -42,7 +42,12 @@ import {
   sanitizeRoomCode,
 } from "@/types";
 import { announcePolite } from "../announcer";
-import { createAvatarBadge, describeAvatar, updateAvatarBadge } from "../components/avatarBadge";
+import {
+  createAvatarBadge,
+  describeAvatar,
+  formatAvatarTriggerLabel,
+  updateAvatarBadge,
+} from "../components/avatarBadge";
 import type { AvatarPickerView } from "../components/avatarPicker";
 import { createRecoveryActionButton, createRecoveryBanner } from "../components/recoveryBanner";
 import { createSoloCareerStrip } from "../components/soloCareerStrip";
@@ -321,9 +326,15 @@ export function createHomeScreen(
     attrs: { hidden: true },
   });
 
+  const HOME_AVATAR_TOGGLE_BASE_LABEL = "בחירת אווטאר וצבע מסגרת";
+
   const syncAvatarUI = (next: PlayerAvatar): void => {
     selectedAvatar = { ...next };
     updateAvatarBadge(avatarPreviewBadge, selectedAvatar.emoji, selectedAvatar.color, "md");
+    avatarToggleBtn.setAttribute(
+      "aria-label",
+      formatAvatarTriggerLabel(selectedAvatar, HOME_AVATAR_TOGGLE_BASE_LABEL),
+    );
     avatarPicker?.setValue(selectedAvatar);
     callbacks.onAvatarChange?.({ ...selectedAvatar });
   };
@@ -349,6 +360,7 @@ export function createHomeScreen(
     }
     avatarPicker.element.hidden = false;
     avatarPickerSlot.hidden = false;
+    avatarPicker.focusSelected();
   };
 
   const setAvatarPickerOpen = (open: boolean): void => {
@@ -391,7 +403,7 @@ export function createHomeScreen(
         "min-h-[48px] min-w-[48px] rounded-2xl bg-slate-950/75 hover:bg-slate-900 border border-slate-600/70 hover:border-indigo-400/60 inline-flex items-center justify-center shrink-0 transition",
       attrs: {
         type: "button",
-        "aria-label": "בחירת אווטאר וצבע מסגרת",
+        "aria-label": formatAvatarTriggerLabel(selectedAvatar, HOME_AVATAR_TOGGLE_BASE_LABEL),
         "aria-expanded": "false",
         "aria-controls": "home-avatar-picker",
         title: "שינוי אווטאר",
@@ -399,6 +411,12 @@ export function createHomeScreen(
       on: {
         click: () => {
           setAvatarPickerOpen(!isAvatarPickerOpen);
+        },
+        keydown: (ev) => {
+          if (ev.key === "Escape" && isAvatarPickerOpen) {
+            ev.preventDefault();
+            setAvatarPickerOpen(false);
+          }
         },
       },
     },

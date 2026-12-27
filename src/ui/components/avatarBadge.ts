@@ -97,6 +97,10 @@ export function describeAvatar(avatar: PlayerAvatar): string {
   return `${emojiLabel}, צבע מסגרת ${colorLabel}`;
 }
 
+export function formatAvatarTriggerLabel(avatar: PlayerAvatar, baseLabel: string): string {
+  return `${baseLabel}: ${describeAvatar(avatar)}`;
+}
+
 const SIZE_CLASSES: Readonly<Record<AvatarBadgeSize, string>> = Object.freeze({
   xs: "w-7 h-7 rounded-lg text-sm ring-2",
   sm: "w-9 h-9 rounded-xl text-lg ring-2",
