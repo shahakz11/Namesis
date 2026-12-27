@@ -766,17 +766,26 @@ export function createResultsScreen(
   );
 
   // Advance CTA (gated inside postRevealSection so it cannot be tapped or shift during reveal)
-  const advanceSection = isHost
+  const nextRoundHelper = isHost
+    ? el("p", {
+        id: "next-round-helper",
+        className: "reveal-card text-xs text-center text-slate-300",
+        text: isSoloMode ? "הוסיפו לפחות בוט אחד כדי להתחיל" : "נדרשים לפחות 2 שחקנים כדי להתחיל",
+        attrs: { "aria-hidden": "true" },
+      })
+    : null;
+
+  const nextRoundBtn = isHost
     ? el(
         "button",
         {
           id: "btn-next-round",
           className:
-            "reveal-card w-full min-h-[56px] rounded-2xl btn-primary-glow text-white font-black text-lg px-6 inline-flex items-center justify-center gap-2.5",
+            "reveal-card w-full min-h-[56px] rounded-2xl btn-primary-glow disabled:opacity-45 disabled:pointer-events-none text-white font-black text-lg px-6 inline-flex items-center justify-center gap-2.5",
           attrs: { type: "button", "aria-hidden": "true" },
           on: {
             click: () => {
-              if (!revealComplete) return;
+              if (!revealComplete || nextRoundBtn?.disabled) return;
               callbacks.onNextRound();
             },
           },
@@ -788,21 +797,48 @@ export function createResultsScreen(
             : `לסיבוב הבא (סיבוב ${room.round + 1} מתוך ${room.settings.roundsCount})`,
         }),
       )
-    : el(
-        "div",
-        {
-          className:
-            "reveal-card glass-card rounded-2xl px-4 py-3.5 text-center text-sm font-bold text-slate-200 flex items-center justify-center gap-2",
-          attrs: { "aria-hidden": "true" },
-        },
-        icon(Users, "w-4 h-4 text-indigo-300"),
-        el("span", {
-          text: isFinalRound
-            ? "ממתינים למארח לפתיחת הפודיום..."
-            : "ממתינים למארח שיעבור לסיבוב הבא...",
-        }),
-      );
+    : null;
 
+  const advanceSection: HTMLElement =
+    nextRoundBtn ??
+    el(
+      "div",
+      {
+        className:
+          "reveal-card glass-card rounded-2xl px-4 py-3.5 text-center text-sm font-bold text-slate-200 flex items-center justify-center gap-2",
+        attrs: { "aria-hidden": "true" },
+      },
+      icon(Users, "w-4 h-4 text-indigo-300"),
+      el("span", {
+        text: isFinalRound
+          ? "ממתינים למארח לפתיחת הפודיום..."
+          : "ממתינים למארח שיעבור לסיבוב הבא...",
+      }),
+    );
+
+  const syncNextRoundAvailability = (targetRoom: RoomState): void => {
+    if (!nextRoundBtn || !nextRoundHelper) return;
+    const activeCount = Object.values(targetRoom.players).filter(
+      (p) => p.connected || p.isBot,
+    ).length;
+    const canAdvance = isFinalRound || activeCount >= 2;
+    const wasFocused = document.activeElement === nextRoundBtn;
+    nextRoundBtn.disabled = !canAdvance;
+    if (canAdvance) {
+      nextRoundBtn.removeAttribute("aria-describedby");
+    } else {
+      nextRoundBtn.setAttribute("aria-describedby", "next-round-helper");
+    }
+    nextRoundHelper.textContent = isSoloMode
+      ? "הוסיפו לפחות בוט אחד כדי להתחיל"
+      : "נדרשים לפחות 2 שחקנים כדי להתחיל";
+    nextRoundHelper.hidden = canAdvance;
+    if (!canAdvance && wasFocused) {
+      leaderboardCard.focus();
+    }
+  };
+
+  syncNextRoundAvailability(room);
   renderLeaderboard(room);
 
   const reactionTray = callbacks.onSendReaction
@@ -824,6 +860,7 @@ export function createResultsScreen(
     winnerInsightsNode,
     leaderboardCard,
     reactionTray?.element ?? null,
+    nextRoundHelper,
     advanceSection,
   );
 
@@ -856,6 +893,7 @@ export function createResultsScreen(
       winnerInsightsNode,
       leaderboardCard,
       reactionTray?.element ?? null,
+      nextRoundHelper,
       advanceSection,
     ]) {
       if (!section) continue;
@@ -870,8 +908,8 @@ export function createResultsScreen(
     skipBtn.hidden = true;
     unlockPostReveal(animate);
     if (skipHadFocus) {
-      if (isHost) {
-        advanceSection.focus();
+      if (isHost && nextRoundBtn && !nextRoundBtn.disabled) {
+        nextRoundBtn.focus();
       } else {
         leaderboardCard.focus();
       }
@@ -997,6 +1035,7 @@ export function createResultsScreen(
   return {
     element: main,
     patch: (nextRoom: RoomState) => {
+      syncNextRoundAvailability(nextRoom);
       renderLeaderboard(nextRoom);
     },
     dispose: () => {
