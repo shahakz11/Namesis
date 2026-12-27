@@ -40,7 +40,6 @@ import {
   DEFAULT_PLAYER_AVATAR,
   type GameSettings,
   getFallbackAvatar,
-  getRandomAvatar,
   isValidAvatarColor,
   isValidAvatarEmoji,
   type PeerStatus,
@@ -51,12 +50,11 @@ import {
   type RoundsCount,
 } from "@/types";
 import { announcePolite } from "../announcer";
+import { createPlayerAvatarBadge } from "../components/avatarBadge";
 import {
-  createAvatarBadge,
-  createPlayerAvatarBadge,
-  describeAvatar,
-  updateAvatarBadge,
-} from "../components/avatarBadge";
+  type AvatarControlGroupView,
+  createAvatarControlGroup,
+} from "../components/avatarControlGroup";
 import type { AvatarPickerView } from "../components/avatarPicker";
 import { createInvitePanel } from "../components/invitePanel";
 import { createKickPlayerButton } from "../components/kickPlayerButton";
@@ -64,6 +62,40 @@ import { createRadioPillGroup, type RadioPillGroupView } from "../components/rad
 import { createRecoveryActionButton } from "../components/recoveryBanner";
 import { el, formatHebrewCount, icon, replaceChildrenPreservingFocus, setFieldError } from "../dom";
 import { avatarPickerLoader } from "../lazyModules";
+
+interface HostNickInputOptions {
+  className: string;
+  placeholder: string;
+  initialValue: string;
+  extraAttrs?: Record<string, string | number | boolean | null | undefined>;
+  onInput: (value: string) => void;
+  onBlur: () => void;
+}
+
+function createHostNickInput(options: HostNickInputOptions): HTMLInputElement {
+  const input = el("input", {
+    id: "inp-host-nick",
+    className: options.className,
+    attrs: {
+      type: "text",
+      lang: "he",
+      enterkeyhint: "done",
+      maxlength: "18",
+      ...options.extraAttrs,
+      placeholder: options.placeholder,
+      value: options.initialValue,
+    },
+    on: {
+      input: () => {
+        options.onInput(input.value);
+      },
+      blur: () => {
+        options.onBlur();
+      },
+    },
+  });
+  return input;
+}
 
 export interface LobbyCallbacks {
   onUpdateSettings: (patch: Partial<GameSettings>) => void;
@@ -879,28 +911,13 @@ export function createLobbyScreen(
   const hostPlayerTools = el("div", { className: "space-y-3 pt-1" });
 
   if (isHost && !soloMode) {
-    hostNickInput = el("input", {
-      id: "inp-host-nick",
+    hostNickInput = createHostNickInput({
       className:
         "namesis-input w-full min-h-[44px] rounded-xl bg-slate-950/75 focus:border-amber-400 px-3.5 text-sm font-bold text-white placeholder:text-slate-400",
-      attrs: {
-        type: "text",
-        lang: "he",
-        enterkeyhint: "done",
-        maxlength: "18",
-        placeholder: "הכינוי של המארח",
-        value: initialHostNickname,
-      },
-      on: {
-        input: () => {
-          if (hostNickInput) {
-            scheduleHostNickChange(hostNickInput.value);
-          }
-        },
-        blur: () => {
-          flushHostNickChange();
-        },
-      },
+      placeholder: "הכינוי של המארח",
+      initialValue: initialHostNickname,
+      onInput: scheduleHostNickChange,
+      onBlur: flushHostNickChange,
     });
 
     hostNickRow = el(
@@ -991,30 +1008,17 @@ export function createLobbyScreen(
       el("div", { className: "flex items-center gap-2" }, addOneBotBtn, addThreeBotsBtn),
     );
   } else if (soloMode) {
-    hostNickInput = el("input", {
-      id: "inp-host-nick",
+    hostNickInput = createHostNickInput({
       className:
         "w-full min-h-[44px] bg-transparent border-0 p-0 text-sm font-bold text-white focus:outline-none text-end",
-      attrs: {
-        type: "text",
-        lang: "he",
-        enterkeyhint: "done",
+      placeholder: "שחקן",
+      initialValue: initialHostNickname,
+      extraAttrs: {
         name: "soloNickname",
         autocomplete: "nickname",
-        maxlength: "18",
-        placeholder: "שחקן",
-        value: initialHostNickname,
       },
-      on: {
-        input: () => {
-          if (hostNickInput) {
-            scheduleHostNickChange(hostNickInput.value);
-          }
-        },
-        blur: () => {
-          flushHostNickChange();
-        },
-      },
+      onInput: scheduleHostNickChange,
+      onBlur: flushHostNickChange,
     });
 
     addOneBotBtn = el(
@@ -1641,129 +1645,23 @@ export function createLobbyScreen(
   }
 
   let main: HTMLElement;
-  let soloAvatarBadge: HTMLElement | null = null;
-  let soloAvatarPicker: AvatarPickerView | null = null;
+  let soloAvatarControls: AvatarControlGroupView | null = null;
 
   if (soloMode) {
     const initialSoloPlayer = Object.values(initialRoom.players).find((p) => p.isHost) ?? null;
-    let soloAvatar: PlayerAvatar = initialSoloPlayer
+    const initialSoloAvatar: PlayerAvatar = initialSoloPlayer
       ? resolveEditableAvatar(initialSoloPlayer)
       : { ...DEFAULT_PLAYER_AVATAR };
-    let isSoloPickerOpen = false;
 
-    soloAvatarBadge = createAvatarBadge({
-      id: "solo-avatar-preview",
-      emoji: soloAvatar.emoji,
-      color: soloAvatar.color,
-      size: "md",
-    });
-
-    const soloAvatarPickerSlot = el("div", {
-      id: "solo-avatar-picker",
-      attrs: { hidden: true },
-    });
-
-    const syncSoloAvatar = (next: PlayerAvatar): void => {
-      soloAvatar = { ...next };
-      if (soloAvatarBadge) {
-        updateAvatarBadge(soloAvatarBadge, soloAvatar.emoji, soloAvatar.color, "md");
-      }
-      soloAvatarPicker?.setValue(soloAvatar);
-      callbacks.onUpdateAvatar?.({ ...soloAvatar });
-    };
-
-    const mountSoloAvatarPicker = (
-      createPicker: typeof import("../components/avatarPicker").createAvatarPicker,
-    ): void => {
-      if (!soloAvatarPicker) {
-        soloAvatarPicker = createPicker({
-          value: soloAvatar,
-          onChange: (next) => {
-            syncSoloAvatar(next);
-          },
-          onClose: () => {
-            setSoloPickerOpen(false);
-            soloAvatarToggleBtn.focus();
-          },
-        });
-        soloAvatarPickerSlot.replaceChildren(soloAvatarPicker.element);
-      } else {
-        soloAvatarPicker.setValue(soloAvatar);
-      }
-      soloAvatarPicker.element.hidden = false;
-      soloAvatarPickerSlot.hidden = false;
-    };
-
-    const setSoloPickerOpen = (open: boolean): void => {
-      isSoloPickerOpen = open;
-      soloAvatarToggleBtn.setAttribute("aria-expanded", String(open));
-      if (!open) {
-        soloAvatarPickerSlot.hidden = true;
-        if (soloAvatarPicker) {
-          soloAvatarPicker.element.hidden = true;
-        }
-        return;
-      }
-
-      const loadedPicker = avatarPickerLoader.get();
-      if (loadedPicker) {
-        mountSoloAvatarPicker(loadedPicker.createAvatarPicker);
-        return;
-      }
-
-      void avatarPickerLoader
-        .load()
-        .then((mod) => {
-          if (disposed || !isSoloPickerOpen) return;
-          mountSoloAvatarPicker(mod.createAvatarPicker);
-        })
-        .catch(() => {
-          if (!disposed && isSoloPickerOpen) {
-            isSoloPickerOpen = false;
-            soloAvatarPickerSlot.hidden = true;
-            soloAvatarToggleBtn.setAttribute("aria-expanded", "false");
-          }
-        });
-    };
-
-    const soloAvatarToggleBtn = el(
-      "button",
-      {
-        id: "btn-solo-avatar-toggle",
-        className:
-          "min-h-[48px] min-w-[48px] rounded-2xl bg-slate-950/75 hover:bg-slate-900 border border-slate-700/75 hover:border-indigo-400/60 inline-flex items-center justify-center shrink-0 transition",
-        attrs: {
-          type: "button",
-          "aria-label": "בחירת אווטאר וצבע מסגרת",
-          "aria-expanded": "false",
-          "aria-controls": "solo-avatar-picker",
-          title: "שינוי אווטאר",
-        },
-        on: {
-          click: () => {
-            setSoloPickerOpen(!isSoloPickerOpen);
-          },
-        },
-      },
-      soloAvatarBadge,
-    );
-
-    const soloAvatarRandomBtn = el("button", {
-      id: "btn-solo-avatar-random",
-      className:
-        "min-h-[48px] min-w-[48px] rounded-2xl bg-indigo-500/20 hover:bg-indigo-500/30 border border-indigo-400/35 text-lg inline-flex items-center justify-center shrink-0 transition",
-      text: "🎲",
-      attrs: {
-        type: "button",
-        "aria-label": "אווטאר אקראי",
-        title: "אווטאר אקראי",
-      },
-      on: {
-        click: () => {
-          const next = getRandomAvatar(soloAvatar);
-          syncSoloAvatar(next);
-          announcePolite(`אווטאר אקראי: ${describeAvatar(next)}`);
-        },
+    soloAvatarControls = createAvatarControlGroup({
+      previewId: "solo-avatar-preview",
+      toggleId: "btn-solo-avatar-toggle",
+      randomId: "btn-solo-avatar-random",
+      pickerId: "solo-avatar-picker",
+      initialValue: initialSoloAvatar,
+      toggleBorderClass: "border-slate-700/75",
+      onChange: (next) => {
+        callbacks.onUpdateAvatar?.(next);
       },
     });
 
@@ -1789,7 +1687,7 @@ export function createLobbyScreen(
       el(
         "div",
         { className: "flex items-center gap-2" },
-        soloAvatarToggleBtn,
+        soloAvatarControls.toggleBtn,
         el(
           "div",
           {
@@ -1803,9 +1701,9 @@ export function createLobbyScreen(
           }),
           hostNickInput,
         ),
-        soloAvatarRandomBtn,
+        soloAvatarControls.randomBtn,
       ),
-      soloAvatarPickerSlot,
+      soloAvatarControls.picker,
       el(
         "div",
         { className: "flex flex-col gap-2" },
@@ -2004,12 +1902,10 @@ export function createLobbyScreen(
     }
     announceMembershipDelta(room);
 
-    if (soloMode && soloAvatarBadge) {
+    if (soloMode && soloAvatarControls) {
       const soloPlayer = Object.values(room.players).find((p) => p.isHost);
       if (soloPlayer) {
-        const resolved = resolveEditableAvatar(soloPlayer);
-        updateAvatarBadge(soloAvatarBadge, resolved.emoji, resolved.color, "md");
-        soloAvatarPicker?.setValue(resolved);
+        soloAvatarControls.setValue(resolveEditableAvatar(soloPlayer));
       }
     }
 
@@ -2148,6 +2044,7 @@ export function createLobbyScreen(
     patch,
     dispose: () => {
       disposed = true;
+      soloAvatarControls?.dispose();
       if (scrollPaddingRafId !== null && typeof cancelAnimationFrame === "function") {
         cancelAnimationFrame(scrollPaddingRafId);
         scrollPaddingRafId = null;

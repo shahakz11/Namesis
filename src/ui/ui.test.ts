@@ -9575,6 +9575,66 @@ describe("Curated Emoji & Color-Ring Avatar Picker", () => {
     soloLobby.dispose();
   });
 
+  it("syncs solo avatar preview badge and picker on lobby.patch without firing onUpdateAvatar", () => {
+    const soloRoom = createRoomState("SOL88", { hostPlays: true });
+    soloRoom.players["host_SOL88"] = makePlayer({
+      id: "host_SOL88",
+      nickname: "דני",
+      isHost: true,
+      avatarEmoji: "🦁",
+      avatarColor: "amber",
+    });
+    const onSoloAvatar = vi.fn();
+    const soloLobby = createLobbyScreen(
+      soloRoom,
+      "host",
+      "host_SOL88",
+      "ready",
+      "https://namesis.app",
+      "דני",
+      {
+        onUpdateSettings: vi.fn(),
+        onToggleHostPlays: vi.fn(),
+        onHostNicknameChange: vi.fn(),
+        onUpdateAvatar: onSoloAvatar,
+        onAddBot: vi.fn(),
+        onKickPlayer: vi.fn(),
+        onStartGame: vi.fn(),
+        onNotify: vi.fn(),
+      },
+      { soloMode: true },
+    );
+    root.replaceChildren(soloLobby.element);
+
+    // Open the picker drawer so both preview badge and picker radios are mounted
+    root.querySelector<HTMLButtonElement>("#btn-solo-avatar-toggle")!.click();
+    expect(onSoloAvatar).not.toHaveBeenCalled();
+
+    // Patch room with a new host avatar -> must update badge + picker without firing onUpdateAvatar
+    soloRoom.players["host_SOL88"]!.avatarEmoji = "🦄";
+    soloRoom.players["host_SOL88"]!.avatarColor = "emerald";
+    soloLobby.patch(soloRoom, "ready");
+
+    const preview = root.querySelector<HTMLElement>("#solo-avatar-preview")!;
+    expect(preview.getAttribute("data-avatar-emoji")).toBe("🦄");
+    expect(preview.getAttribute("data-avatar-color")).toBe("emerald");
+    expect(
+      root
+        .querySelector<HTMLButtonElement>('#solo-avatar-picker [data-avatar-emoji-option="🦄"]')
+        ?.getAttribute("aria-checked"),
+    ).toBe("true");
+    expect(
+      root
+        .querySelector<HTMLButtonElement>(
+          '#solo-avatar-picker [data-avatar-color-option="emerald"]',
+        )
+        ?.getAttribute("aria-checked"),
+    ).toBe("true");
+    expect(onSoloAvatar).not.toHaveBeenCalled();
+
+    soloLobby.dispose();
+  });
+
   it("renders colored-ring avatar badges across Input chips, Results cards/leaderboard, and Podium", () => {
     const room = createRoomState("AVTR1", { hostPlays: true });
     room.players["p1"] = makePlayer({
