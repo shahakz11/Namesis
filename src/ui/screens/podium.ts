@@ -46,6 +46,7 @@ import { createSoloCareerStrip } from "../components/soloCareerStrip";
 import {
   copyToClipboard,
   el,
+  formatHebrewCount,
   formatNumber,
   icon,
   isReducedMotion,
@@ -147,7 +148,6 @@ function buildRecapPlayerRow(result: RoundResult, isMe: boolean): HTMLElement {
         ? `${result.submittedName} ← ${result.canonicalName}`
         : result.submittedName || result.canonicalName || "—";
   const populationText = formatRecapPopulation(result.count);
-  const pointsText = result.points > 0 ? `+${formatNumber(result.points)} נק׳` : "0 נק׳";
   const pointsClass =
     result.points > 0
       ? result.rank === 1
@@ -198,10 +198,22 @@ function buildRecapPlayerRow(result: RoundResult, isMe: boolean): HTMLElement {
             text: statusBadge.text,
           })
         : null,
-      el("span", {
-        className: `text-sm font-black tabular-nums whitespace-nowrap ${pointsClass}`,
-        text: pointsText,
-      }),
+      result.points > 0
+        ? el(
+            "span",
+            {
+              className: `text-sm font-black tabular-nums whitespace-nowrap ${pointsClass}`,
+            },
+            el("bdi", {
+              attrs: { dir: "ltr" },
+              text: `+${formatNumber(result.points)}`,
+            }),
+            " נק׳",
+          )
+        : el("span", {
+            className: `text-sm font-black tabular-nums whitespace-nowrap ${pointsClass}`,
+            text: "0 נק׳",
+          }),
     ),
   );
 }
@@ -277,10 +289,17 @@ function buildRoundRecapAccordion(
             "span",
             { className: "text-xs sm:text-sm text-slate-200" },
             winners.length === 1 ? "מנצח/ת: " : "מנצחים: ",
-            el("strong", {
-              className: "font-black text-white",
-              text: winners.map((w) => w.nickname).join(", "),
-            }),
+            el(
+              "strong",
+              {
+                className: "font-black text-white",
+              },
+              ...winners.flatMap((winner, index) =>
+                index > 0
+                  ? [", ", el("bdi", { text: winner.nickname })]
+                  : [el("bdi", { text: winner.nickname })],
+              ),
+            ),
           )
         : el("span", {
             className: "text-xs sm:text-sm text-slate-400",
@@ -349,7 +368,7 @@ function buildRoundRecapAccordion(
       {
         id: triggerId,
         className:
-          "w-full min-h-[44px] flex items-center justify-between gap-3 px-3.5 py-3 text-right hover:bg-slate-800/60 transition-colors",
+          "w-full min-h-[44px] flex items-center justify-between gap-3 px-3.5 py-3 text-start hover:bg-slate-800/60 transition-colors",
         attrs: {
           type: "button",
           "aria-expanded": "false",
@@ -745,7 +764,7 @@ export function createPodiumScreen(
               { className: "space-y-0.5" },
               el("div", {
                 className: "text-xl font-black text-white",
-                text: `${formatNumber(room.totalDuplicateCollisions)} התנגשויות`,
+                text: formatHebrewCount(room.totalDuplicateCollisions, "התנגשות אחת", "התנגשויות"),
               }),
               el("div", {
                 className: "text-xs text-slate-300",
@@ -793,7 +812,15 @@ export function createPodiumScreen(
             }),
             el("div", {
               className: "text-xs text-slate-300",
-              text: `${room.mostConsistentPlayer.validRounds} סיבובים תקפים • ${room.mostConsistentPlayer.firstPlaceCount} ניצחונות`,
+              text: `${formatHebrewCount(
+                room.mostConsistentPlayer.validRounds,
+                "סיבוב תקף אחד",
+                "סיבובים תקפים",
+              )} • ${formatHebrewCount(
+                room.mostConsistentPlayer.firstPlaceCount,
+                "ניצחון אחד",
+                "ניצחונות",
+              )}`,
             }),
           )
         : el("div", {

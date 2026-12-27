@@ -21,7 +21,14 @@ import {
 import { createAvatarBadge, updateAvatarBadge } from "../components/avatarBadge";
 import { createAvatarPicker } from "../components/avatarPicker";
 import { createSoloCareerStrip } from "../components/soloCareerStrip";
-import { el, formatNumber, icon, setFieldError, transferFocusIfContained } from "../dom";
+import {
+  el,
+  formatHebrewCount,
+  formatNumber,
+  icon,
+  setFieldError,
+  transferFocusIfContained,
+} from "../dom";
 
 export interface ResumeSessionInfo {
   roomCode: string;
@@ -209,7 +216,7 @@ export function createHomeScreen(
       autocomplete: "nickname",
       enterkeyhint: "go",
       maxlength: "18",
-      placeholder: "השם או הכינוי שלך (2–18 תווים)",
+      placeholder: "הכינוי שלך",
       value: initial.initialNickname,
     },
   });
@@ -425,11 +432,18 @@ export function createHomeScreen(
     el(
       "div",
       { className: "space-y-1.5" },
-      el("label", {
-        className: "block text-sm font-semibold text-slate-200",
-        text: "כינוי במשחק",
-        attrs: { for: "inp-nick" },
-      }),
+      el(
+        "label",
+        {
+          className: "block text-sm font-semibold text-slate-200",
+          attrs: { for: "inp-nick" },
+        },
+        "כינוי במשחק ",
+        el("span", {
+          className: "text-xs font-normal text-slate-400",
+          text: "(2–18 תווים)",
+        }),
+      ),
       el(
         "div",
         { className: "flex items-center gap-2" },
@@ -578,7 +592,9 @@ export function createHomeScreen(
             ? "מסך הסיום"
             : `סיבוב ${activeHostResume.round} מתוך ${activeHostResume.roundsCount}`;
     const playersSuffix =
-      activeHostResume.playerCount > 0 ? ` • ${activeHostResume.playerCount} שחקנים` : "";
+      activeHostResume.playerCount > 0
+        ? ` • ${formatHebrewCount(activeHostResume.playerCount, "שחקן אחד", "שחקנים")}`
+        : "";
 
     resumeHostBtn = el(
       "button",
@@ -645,10 +661,18 @@ export function createHomeScreen(
             className: "text-base font-black text-emerald-200",
             text: "המשך אירוח חדר פעיל",
           }),
-          el("p", {
-            className: "text-sm font-semibold text-slate-100 leading-relaxed break-words",
-            text: `חדר ${activeHostResume.roomCode} (${phaseLabel}${playersSuffix}) נשמר לאחר הרענון — לחצו כדי להמשיך ולאחד את השחקנים.`,
-          }),
+          el(
+            "p",
+            {
+              className: "text-sm font-semibold text-slate-100 leading-relaxed break-words",
+            },
+            "חדר ",
+            el("bdi", {
+              attrs: { dir: "ltr" },
+              text: activeHostResume.roomCode,
+            }),
+            ` (${phaseLabel}${playersSuffix}) נשמר לאחר הרענון — לחצו כדי להמשיך ולאחד את השחקנים.`,
+          ),
         ),
       ),
       el("div", { className: "flex items-center gap-2" }, resumeHostBtn, dismissHostResumeBtn),

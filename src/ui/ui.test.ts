@@ -38,7 +38,7 @@ import {
 import type { Player, RoomState, RoundResult } from "@/types";
 import relayHandler, { resetMemoryStoreForTests } from "../../netlify/functions/room";
 import type { NameInsights } from "../data/nameInsights";
-import { copyToClipboard, triggerConfetti } from "./dom";
+import { copyToClipboard, formatHebrewCount, triggerConfetti } from "./dom";
 import {
   buildNameInsightsBody,
   createCountdownScreen,
@@ -11781,7 +11781,7 @@ describe("Solo Input Screen: Simplified Progress Card & Personal Time Controls",
     // Player leaves
     delete room.players["p2"];
     lobby.patch(room, "ready");
-    expect(getPoliteText()).toBe("אורי עזב/ה את החדר (1 שחקנים)");
+    expect(getPoliteText()).toBe("אורי עזב/ה את החדר (שחקן אחד)");
 
     lobby.dispose();
     dispose();
@@ -13274,5 +13274,315 @@ describe("Podium clean base URL sharing", () => {
         writable: true,
       });
     }
+  });
+});
+
+describe("RTL bidi isolation, Hebrew singular counts, and mobile nickname placeholder", () => {
+  let root: HTMLElement;
+
+  beforeEach(() => {
+    root = document.createElement("div");
+    document.body.replaceChildren(root);
+    localStorage.clear();
+    sessionStorage.clear();
+    window.history.replaceState({}, "", "/");
+  });
+
+  afterEach(() => {
+    root.remove();
+    localStorage.clear();
+    sessionStorage.clear();
+  });
+
+  it("formats singular and plural Hebrew counts accurately via formatHebrewCount", () => {
+    expect(formatHebrewCount(1, "שחקן אחד", "שחקנים")).toBe("שחקן אחד");
+    expect(formatHebrewCount(0, "שחקן אחד", "שחקנים")).toBe("0 שחקנים");
+    expect(formatHebrewCount(2, "שחקן אחד", "שחקנים")).toBe("2 שחקנים");
+    expect(formatHebrewCount(1000, "שחקן אחד", "שחקנים")).toBe("1,000 שחקנים");
+    expect(formatHebrewCount(1, "התנגשות אחת", "התנגשויות")).toBe("התנגשות אחת");
+    expect(formatHebrewCount(0, "בוט אחד", "בוטים")).toBe("0 בוטים");
+    expect(formatHebrewCount(1, "בוט אחד", "בוטים")).toBe("בוט אחד");
+    expect(formatHebrewCount(Number.NaN, "ניצחון אחד", "ניצחונות")).toBe("0 ניצחונות");
+  });
+
+  it("isolates podium recap +N points and mixed-script winner nicknames, uses text-start, and formats singular highlight counts", () => {
+    const room = createRoomState("RTL01", { hostPlays: true, roundsCount: 3 });
+    room.phase = "podium";
+    room.round = 3;
+    room.players = {
+      p1: makePlayer({ id: "p1", nickname: "נועה", isHost: true, score: 100 }),
+      p2: makePlayer({ id: "p2", nickname: "Alex", score: 100 }),
+      p3: makePlayer({ id: "p3", nickname: "דניאל", score: 0 }),
+    };
+    room.roundConstraints = { 1: "none" };
+    room.roundResults = {
+      1: [
+        {
+          playerId: "p1",
+          nickname: "נועה",
+          submittedName: "אביגיל",
+          canonicalName: "אביגיל",
+          count: 85,
+          status: "valid",
+          rank: 1,
+          points: 100,
+          basePoints: 100,
+          rarityBonus: 0,
+          rarityTier: "very_rare",
+          rarityPct: 0.001,
+          source: "local_db",
+        },
+        {
+          playerId: "p2",
+          nickname: "Alex",
+          submittedName: "נועם",
+          canonicalName: "נועם",
+          count: 85,
+          status: "valid",
+          rank: 1,
+          points: 100,
+          basePoints: 100,
+          rarityBonus: 0,
+          rarityTier: "very_rare",
+          rarityPct: 0.001,
+          source: "local_db",
+        },
+        {
+          playerId: "p3",
+          nickname: "דניאל",
+          submittedName: "אופיר",
+          canonicalName: "אופיר",
+          count: 450,
+          status: "duplicate",
+          rank: null,
+          points: 0,
+          basePoints: 0,
+          rarityBonus: 0,
+          rarityTier: "rare",
+          rarityPct: 0.01,
+          source: "local_db",
+        },
+      ],
+    };
+    room.rarestOverall = {
+      name: "אביגיל",
+      count: 85,
+      playerId: "p1",
+      nickname: "נועה",
+      round: 1,
+    };
+    room.totalDuplicateCollisions = 1;
+    room.mostConsistentPlayer = {
+      playerId: "p1",
+      nickname: "נועה",
+      validRounds: 1,
+      firstPlaceCount: 1,
+      bestRarityCount: 85,
+    };
+
+    const podium = createPodiumScreen(room, "host", "p1", "https://namesis.app", {
+      onPlayAgain: vi.fn(),
+      onReturnHome: vi.fn(),
+      onNotify: vi.fn(),
+      onPlayCue: vi.fn(),
+    });
+    root.appendChild(podium.element);
+
+    // 1. Trigger uses logical text-start (no physical text-right) and wraps each winner in <bdi>
+    const trigger = podium.element.querySelector<HTMLButtonElement>("#recap-round-trigger-1")!;
+    expect(trigger.className).toContain("text-start");
+    expect(trigger.className).not.toContain("text-right");
+
+    const winnerBdis = Array.from(trigger.querySelectorAll("strong > bdi")).map(
+      (node) => node.textContent,
+    );
+    expect(winnerBdis).toEqual(["נועה", "Alex"]);
+    expect(trigger.querySelector("strong")?.textContent).toBe("נועה, Alex");
+
+    // 2. Expanded recap rows wrap positive +N points in <bdi dir="ltr"> and render 0 points without +
+    trigger.click();
+    const p1Row = podium.element.querySelector<HTMLElement>('[data-recap-player-id="p1"]')!;
+    const p1PointsBdi = p1Row.querySelector<HTMLElement>('bdi[dir="ltr"]');
+    expect(p1PointsBdi).not.toBeNull();
+    expect(p1PointsBdi?.textContent).toBe("+100");
+    expect(p1PointsBdi?.parentElement?.textContent).toBe("+100 נק׳");
+
+    const p3Row = podium.element.querySelector<HTMLElement>('[data-recap-player-id="p3"]')!;
+    expect(p3Row.querySelector('bdi[dir="ltr"]')).toBeNull();
+    expect(p3Row.textContent).toContain("0 נק׳");
+    expect(p3Row.textContent).not.toContain("+0");
+
+    // 3. Highlight cards format singular counts accurately
+    const highlightsText = podium.element.querySelector('[aria-label="שיאי המשחק"]')?.textContent;
+    expect(highlightsText).toContain("התנגשות אחת");
+    expect(highlightsText).not.toContain("1 התנגשויות");
+    expect(highlightsText).toContain("סיבוב תקף אחד • ניצחון אחד");
+    expect(highlightsText).not.toContain("1 סיבובים תקפים");
+    expect(highlightsText).not.toContain("1 ניצחונות");
+
+    // 4. Zero wins formats as "0 ניצחונות" (plural noun)
+    const zeroWinsRoom: RoomState = {
+      ...room,
+      totalDuplicateCollisions: 2,
+      mostConsistentPlayer: {
+        playerId: "p1",
+        nickname: "נועה",
+        validRounds: 2,
+        firstPlaceCount: 0,
+        bestRarityCount: 85,
+      },
+    };
+    const podiumPlural = createPodiumScreen(zeroWinsRoom, "host", "p1", "https://namesis.app", {
+      onPlayAgain: vi.fn(),
+      onReturnHome: vi.fn(),
+      onNotify: vi.fn(),
+      onPlayCue: vi.fn(),
+    });
+    const pluralHighlightsText = podiumPlural.element.querySelector(
+      '[aria-label="שיאי המשחק"]',
+    )?.textContent;
+    expect(pluralHighlightsText).toContain("2 התנגשויות");
+    expect(pluralHighlightsText).toContain("2 סיבובים תקפים • 0 ניצחונות");
+
+    podium.dispose?.();
+    podiumPlural.dispose?.();
+  });
+
+  it("uses concise #inp-nick placeholder with label length hint, isolates host resume room code, and formats singular player count", () => {
+    const home = createHomeScreen(
+      {
+        initialRoomCode: "",
+        initialNickname: "",
+        isDeepLinked: false,
+        isJoining: false,
+        errorMessage: "",
+        resumeHostSession: {
+          roomCode: "K7P2M",
+          phase: "lobby",
+          round: 1,
+          roundsCount: 5,
+          playerCount: 1,
+        },
+      },
+      {
+        onSoloQuickPlay: vi.fn(),
+        onCreateHostRoom: vi.fn(),
+        onJoinRoom: vi.fn(),
+        onClearDeepLink: vi.fn(),
+        onResumeHostSession: vi.fn(),
+      },
+    );
+    root.appendChild(home.element);
+
+    // 1. Concise placeholder + length hint moved into label
+    const nickInput = home.element.querySelector<HTMLInputElement>("#inp-nick")!;
+    const nickLabel = home.element.querySelector<HTMLLabelElement>('label[for="inp-nick"]')!;
+    expect(nickInput.placeholder).toBe("הכינוי שלך");
+    expect(nickLabel.textContent).toContain("כינוי במשחק");
+    expect(nickLabel.textContent).toContain("(2–18 תווים)");
+
+    // 2. Host resume banner wraps ASCII roomCode in <bdi dir="ltr"> and renders singular "שחקן אחד"
+    const hostBanner = home.element.querySelector<HTMLElement>("#resume-host-session-banner")!;
+    const roomCodeBdi = hostBanner.querySelector<HTMLElement>('p bdi[dir="ltr"]');
+    expect(roomCodeBdi).not.toBeNull();
+    expect(roomCodeBdi?.textContent).toBe("K7P2M");
+    expect(hostBanner.textContent).toContain("שחקן אחד");
+    expect(hostBanner.textContent).not.toContain("1 שחקנים");
+
+    // 3. Plural player count still renders "3 שחקנים"
+    const homePlural = createHomeScreen(
+      {
+        initialRoomCode: "",
+        initialNickname: "",
+        isDeepLinked: false,
+        isJoining: false,
+        errorMessage: "",
+        resumeHostSession: {
+          roomCode: "K7P2M",
+          phase: "lobby",
+          round: 1,
+          roundsCount: 5,
+          playerCount: 3,
+        },
+      },
+      {
+        onSoloQuickPlay: vi.fn(),
+        onCreateHostRoom: vi.fn(),
+        onJoinRoom: vi.fn(),
+        onClearDeepLink: vi.fn(),
+      },
+    );
+    expect(homePlural.element.querySelector("#resume-host-session-banner")?.textContent).toContain(
+      "3 שחקנים",
+    );
+  });
+
+  it("uses text-start in lobby and announces singular bot counts in solo mode", () => {
+    const dispose = mountNamesisApp(root);
+    const rootAnnouncer = root.querySelector<HTMLElement>('[data-namesis-announcer-scope="root"]')!;
+    const getPoliteText = (): string =>
+      Array.from(rootAnnouncer.querySelectorAll<HTMLElement>('[data-namesis-live-region="polite"]'))
+        .map((n) => n.textContent ?? "")
+        .join("");
+
+    const room = createRoomState("SOL01", { hostPlays: true });
+    room.players = {
+      p1: makePlayer({ id: "p1", nickname: "יעל", isHost: true }),
+    };
+
+    const lobby = createLobbyScreen(
+      room,
+      "host",
+      "p1",
+      "ready",
+      "https://namesis.app",
+      "יעל",
+      {
+        onUpdateSettings: vi.fn(),
+        onToggleHostPlays: vi.fn(),
+        onHostNicknameChange: vi.fn(),
+        onUpdateAvatar: vi.fn(),
+        onAddBot: vi.fn(),
+        onKickPlayer: vi.fn(),
+        onStartGame: vi.fn(),
+        onSwitchToParty: vi.fn(),
+        onNotify: vi.fn(),
+      },
+      { soloMode: true },
+    );
+    root.querySelector("#main-content")!.replaceChildren(lobby.element);
+
+    // 1. Logical text-start (no physical text-right) on mode preview box and switch-to-party CTA
+    const modePreviewBox = lobby.element.querySelector<HTMLElement>("#mode-preview-box")!;
+    expect(modePreviewBox.className).toContain("text-start");
+    expect(modePreviewBox.className).not.toContain("text-right");
+
+    const switchBtn = lobby.element.querySelector<HTMLButtonElement>("#btn-switch-to-party")!;
+    expect(switchBtn.className).toContain("text-start");
+    expect(switchBtn.className).not.toContain("text-right");
+    expect(switchBtn.querySelector(".text-right")).toBeNull();
+
+    // 2. Adding 1st bot announces singular "בוט אחד"
+    room.players["b1"] = makePlayer({ id: "b1", nickname: "בוט 1", isBot: true });
+    lobby.patch(room, "ready");
+    expect(getPoliteText()).toBe("נוסף בוט (בוט אחד)");
+
+    // 3. Adding 2nd bot announces plural "2 בוטים"
+    room.players["b2"] = makePlayer({ id: "b2", nickname: "בוט 2", isBot: true });
+    lobby.patch(room, "ready");
+    expect(getPoliteText()).toBe("נוסף בוט (2 בוטים)");
+
+    // 4. Removing 2nd bot returns to singular "בוט אחד"
+    delete room.players["b2"];
+    lobby.patch(room, "ready");
+    expect(getPoliteText()).toBe("בוט הוסר (בוט אחד)");
+
+    // 5. Removing last bot announces "0 בוטים"
+    delete room.players["b1"];
+    lobby.patch(room, "ready");
+    expect(getPoliteText()).toBe("בוט הוסר (0 בוטים)");
+
+    lobby.dispose();
+    dispose();
   });
 });

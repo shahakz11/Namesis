@@ -48,7 +48,7 @@ import {
 import { type AvatarPickerView, createAvatarPicker } from "../components/avatarPicker";
 import { createInvitePanel } from "../components/invitePanel";
 import { createRadioPillGroup, type RadioPillGroupView } from "../components/radioPillGroup";
-import { el, icon, replaceChildrenPreservingFocus } from "../dom";
+import { el, formatHebrewCount, icon, replaceChildrenPreservingFocus } from "../dom";
 
 export interface LobbyCallbacks {
   onUpdateSettings: (patch: Partial<GameSettings>) => void;
@@ -839,7 +839,7 @@ export function createLobbyScreen(
       {
         id: "mode-preview-box",
         className:
-          "rounded-2xl border border-slate-700/75 bg-slate-900/65 px-3.5 py-2.5 space-y-1.5 text-right",
+          "rounded-2xl border border-slate-700/75 bg-slate-900/65 px-3.5 py-2.5 space-y-1.5 text-start",
         attrs: { dir: "rtl" },
       },
       el(
@@ -1119,7 +1119,7 @@ export function createLobbyScreen(
           {
             id: "btn-switch-to-party",
             className:
-              "w-full min-h-[56px] glass-card hover:bg-slate-800/80 border border-white/15 rounded-2xl px-4 py-3 flex items-center justify-between gap-3 text-right transition group",
+              "w-full min-h-[56px] glass-card hover:bg-slate-800/80 border border-white/15 rounded-2xl px-4 py-3 flex items-center justify-between gap-3 text-start transition group",
             attrs: { type: "button" },
             on: {
               click: () => {
@@ -1130,7 +1130,7 @@ export function createLobbyScreen(
           },
           el(
             "div",
-            { className: "flex items-center gap-3 text-right min-w-0" },
+            { className: "flex items-center gap-3 text-start min-w-0" },
             el(
               "span",
               {
@@ -1234,37 +1234,39 @@ export function createLobbyScreen(
 
     if (soloMode) {
       const botCount = nextPlayers.filter((p) => p.isBot).length;
+      const botCountText = formatHebrewCount(botCount, "בוט אחד", "בוטים");
       if (joined.length > 0 && left.length === 0) {
         announcePolite(
           joined.length === 1
-            ? `נוסף בוט (${botCount} בוטים)`
-            : `נוספו ${joined.length} בוטים (${botCount} בוטים)`,
+            ? `נוסף בוט (${botCountText})`
+            : `נוספו ${joined.length} בוטים (${botCountText})`,
         );
       } else if (left.length > 0 && joined.length === 0) {
         announcePolite(
           left.length === 1
-            ? `בוט הוסר (${botCount} בוטים)`
-            : `הוסרו ${left.length} בוטים (${botCount} בוטים)`,
+            ? `בוט הוסר (${botCountText})`
+            : `הוסרו ${left.length} בוטים (${botCountText})`,
         );
       } else {
-        announcePolite(`רשימת הבוטים עודכנה (${botCount} בוטים)`);
+        announcePolite(`רשימת הבוטים עודכנה (${botCountText})`);
       }
       return;
     }
 
     const totalCount = nextPlayers.length;
+    const totalCountText = formatHebrewCount(totalCount, "שחקן אחד", "שחקנים");
     const singleJoined = joined.length === 1 ? joined[0] : undefined;
     const singleLeft = left.length === 1 ? left[0] : undefined;
     if (singleJoined && left.length === 0) {
-      announcePolite(`${singleJoined.nickname} הצטרף/ה לחדר (${totalCount} שחקנים)`);
+      announcePolite(`${singleJoined.nickname} הצטרף/ה לחדר (${totalCountText})`);
     } else if (joined.length > 1 && left.length === 0) {
-      announcePolite(`נוספו ${joined.length} שחקנים לחדר (${totalCount} שחקנים)`);
+      announcePolite(`נוספו ${joined.length} שחקנים לחדר (${totalCountText})`);
     } else if (singleLeft && joined.length === 0) {
-      announcePolite(`${singleLeft.nickname} עזב/ה את החדר (${totalCount} שחקנים)`);
+      announcePolite(`${singleLeft.nickname} עזב/ה את החדר (${totalCountText})`);
     } else if (left.length > 1 && joined.length === 0) {
-      announcePolite(`${left.length} שחקנים עזבו את החדר (${totalCount} שחקנים)`);
+      announcePolite(`${left.length} שחקנים עזבו את החדר (${totalCountText})`);
     } else {
-      announcePolite(`רשימת השחקנים עודכנה (${totalCount} שחקנים)`);
+      announcePolite(`רשימת השחקנים עודכנה (${totalCountText})`);
     }
   };
 
