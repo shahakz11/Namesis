@@ -36,6 +36,7 @@ import {
   type RoundResult,
 } from "@/types";
 import { preloadNameInsights } from "../../data/nameInsights";
+import { announcePolite } from "../announcer";
 import { createPlayerAvatarBadge } from "../components/avatarBadge";
 import { createKickPlayerButton } from "../components/kickPlayerButton";
 import { createNameInsightsCard, type NameInsightCandidate } from "../components/nameInsightsCard";
@@ -246,7 +247,6 @@ export function createResultsScreen(
             id: "duplicate-callout-banner",
             className:
               "reveal-card rounded-2xl border border-pink-400/50 bg-pink-500/15 px-4 py-3 text-center space-y-1",
-            attrs: { role: "status", "aria-live": "polite" },
           },
           ...duplicateCallouts.map((msg) =>
             el("p", { className: "text-sm sm:text-base font-black text-pink-100", text: msg }),
@@ -254,12 +254,20 @@ export function createResultsScreen(
         )
       : null;
 
+  if (duplicateCallouts.length > 0) {
+    announcePolite(duplicateCallouts.join(" "));
+  }
+
   // Build result cards in ranked display order, while animating in dramatic order (disqualified -> common -> rarest)
   const cardByPlayerId = new Map<string, { card: HTMLElement; result: RoundResult }>();
   const cardsList = el("div", { className: "space-y-3" });
 
   const isSkippedRound = Boolean(room.skippedRounds?.includes(room.round));
   if (isSkippedRound) {
+    const skippedTitle = "הסיבוב דולג על ידי המארח (0 נק׳)";
+    const skippedSubtitle = isFinalRound
+      ? "לא חולקו נקודות בסיבוב האחרון עקב תקלת חישוב. עוברים לפודיום המנצחים."
+      : "לא חולקו נקודות בסיבוב הזה עקב תקלת חישוב. ממשיכים לסיבוב הבא.";
     cardsList.appendChild(
       el(
         "div",
@@ -267,20 +275,18 @@ export function createResultsScreen(
           id: "skipped-round-notice",
           className:
             "rounded-2xl border border-amber-400/45 bg-amber-500/15 px-5 py-4 text-center space-y-1",
-          attrs: { role: "status", "aria-live": "polite" },
         },
         el("p", {
           className: "text-base font-black text-amber-100",
-          text: "הסיבוב דולג על ידי המארח (0 נק׳)",
+          text: skippedTitle,
         }),
         el("p", {
           className: "text-sm font-medium text-amber-200/85",
-          text: isFinalRound
-            ? "לא חולקו נקודות בסיבוב האחרון עקב תקלת חישוב. עוברים לפודיום המנצחים."
-            : "לא חולקו נקודות בסיבוב הזה עקב תקלת חישוב. ממשיכים לסיבוב הבא.",
+          text: skippedSubtitle,
         }),
       ),
     );
+    announcePolite(`${skippedTitle}. ${skippedSubtitle}`);
   } else if (results.length === 0 || validResults.length === 0) {
     cardsList.appendChild(
       el(

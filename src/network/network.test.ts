@@ -4244,4 +4244,304 @@ describe("network module", () => {
       host.dispose();
     });
   });
+
+  describe("UPDATE_NICKNAME validation, auth, lobby-only, throttling & reconnect sync", () => {
+    it("strictly validates UPDATE_NICKNAME payloads in isValidClientMessage", () => {
+      expect(
+        isValidClientMessage({
+          type: "UPDATE_NICKNAME",
+          playerId: "p_noa",
+          nickname: "נועה",
+        }),
+      ).toBe(true);
+      expect(
+        isValidClientMessage({
+          type: "UPDATE_NICKNAME",
+          playerId: "p_noa",
+          nickname: "AB",
+        }),
+      ).toBe(true);
+      expect(
+        isValidClientMessage({
+          type: "UPDATE_NICKNAME",
+          playerId: "p_noa",
+          nickname: "א".repeat(24),
+        }),
+      ).toBe(true);
+
+      // Invalid nicknames (< 2 trimmed chars, > 24 chars, non-string)
+      expect(
+        isValidClientMessage({
+          type: "UPDATE_NICKNAME",
+          playerId: "p_noa",
+          nickname: "א",
+        }),
+      ).toBe(false);
+      expect(
+        isValidClientMessage({
+          type: "UPDATE_NICKNAME",
+          playerId: "p_noa",
+          nickname: "   א  ",
+        }),
+      ).toBe(false);
+      expect(
+        isValidClientMessage({
+          type: "UPDATE_NICKNAME",
+          playerId: "p_noa",
+          nickname: "א".repeat(25),
+        }),
+      ).toBe(false);
+      expect(
+        isValidClientMessage({
+          type: "UPDATE_NICKNAME",
+          playerId: "p_noa",
+          nickname: 1234,
+        }),
+      ).toBe(false);
+
+      // Invalid playerIds (reserved host_/bot_, prototype keys)
+      expect(
+        isValidClientMessage({
+          type: "UPDATE_NICKNAME",
+          playerId: "host_ABC12",
+          nickname: "נועה",
+        }),
+      ).toBe(false);
+      expect(
+        isValidClientMessage({
+          type: "UPDATE_NICKNAME",
+          playerId: "bot_1",
+          nickname: "נועה",
+        }),
+      ).toBe(false);
+      expect(
+        isValidClientMessage({
+          type: "UPDATE_NICKNAME",
+          playerId: "__proto__",
+          nickname: "נועה",
+        }),
+      ).toBe(false);
+    });
+
+    it("enforces bound-player auth, spectator ignore, lobby-only phase, and per-player throttling on UPDATE_NICKNAME", async () => {
+      const peerNet = new MockPeerNetwork();
+      const onClientJoin = vi.fn<HostTransportCallbacks["onClientJoin"]>(
+        (_id, nick, _rejoin, _avatar, asSpectator) => ({
+          accepted: true,
+          role: asSpectator ? "spectator" : "player",
+          assignedNickname: nick,
+        }),
+      );
+      const onClientUpdateNickname = vi.fn();
+
+      const host = createHostTransport(
+        {
+          onPeerStatusChange: vi.fn(),
+          onClientJoin,
+          onClientUpdateNickname,
+          onClientSubmit: vi.fn(),
+          onClientLeave: vi.fn(),
+          onPeerDisconnected: vi.fn(),
+        },
+        {
+          peerFactory: peerNet.createPeer,
+          broadcastChannelFactory: () => null,
+          nicknameUpdateThrottleMs: 250,
+        },
+      );
+
+      host.start("NCK01");
+      await flushMicrotasks();
+      const hostPeer = peerNet.getPeer(peerIdForRoom("NCK01"))!;
+
+      // Unbound connection -> UNAUTHORIZED
+      const connUnbound = new MockDataConnection("peer-unbound");
+      hostPeer.emit("connection", connUnbound);
+      connUnbound.simulateOpen();
+      connUnbound.simulateData({
+        type: "UPDATE_NICKNAME",
+        playerId: "p_noa",
+        nickname: "דנה",
+      });
+      expect(connUnbound.sent[0]).toMatchObject({ type: "ERROR", code: "UNAUTHORIZED" });
+      expect(onClientUpdateNickname).not.toHaveBeenCalled();
+
+      // Guest joins
+      const connNoa = new MockDataConnection("peer-noa");
+      hostPeer.emit("connection", connNoa);
+      connNoa.simulateOpen();
+      connNoa.simulateData({
+        type: "JOIN",
+        playerId: "p_noa",
+        nickname: "נועה",
+      });
+
+      // Spectator joins
+      const connSpec = new MockDataConnection("peer-spec");
+      hostPeer.emit("connection", connSpec);
+      connSpec.simulateOpen();
+      connSpec.simulateData({
+        type: "JOIN",
+        playerId: "spec_1",
+        nickname: "צופה",
+        asSpectator: true,
+      });
+
+      // Spoofing another playerId -> FORBIDDEN
+      connNoa.simulateData({
+        type: "UPDATE_NICKNAME",
+        playerId: "p_other",
+        nickname: "דנה",
+      });
+      expect(connNoa.sent.at(-1)).toMatchObject({ type: "ERROR", code: "FORBIDDEN" });
+      expect(onClientUpdateNickname).not.toHaveBeenCalled();
+
+      // Spectator UPDATE_NICKNAME is silently ignored
+      connSpec.simulateData({
+        type: "UPDATE_NICKNAME",
+        playerId: "spec_1",
+        nickname: "צופה חדש",
+      });
+      expect(onClientUpdateNickname).not.toHaveBeenCalled();
+
+      // Valid UPDATE_NICKNAME in lobby succeeds
+      connNoa.simulateData({
+        type: "UPDATE_NICKNAME",
+        playerId: "p_noa",
+        nickname: "דנה",
+      });
+      expect(onClientUpdateNickname).toHaveBeenCalledTimes(1);
+      expect(onClientUpdateNickname).toHaveBeenLastCalledWith("p_noa", "דנה");
+
+      // Rapid second UPDATE_NICKNAME within 250ms throttle window is silently ignored
+      connNoa.simulateData({
+        type: "UPDATE_NICKNAME",
+        playerId: "p_noa",
+        nickname: "שירה",
+      });
+      expect(onClientUpdateNickname).toHaveBeenCalledTimes(1);
+
+      // After throttle window passes, UPDATE_NICKNAME succeeds again
+      vi.advanceTimersByTime(300);
+      connNoa.simulateData({
+        type: "UPDATE_NICKNAME",
+        playerId: "p_noa",
+        nickname: "שירה",
+      });
+      expect(onClientUpdateNickname).toHaveBeenCalledTimes(2);
+      expect(onClientUpdateNickname).toHaveBeenLastCalledWith("p_noa", "שירה");
+
+      // Outside lobby phase -> returns INVALID_PHASE error
+      host.broadcast(makeTestRoom({ code: "NCK01", phase: "input" }), sanitizeRoomForPeer);
+      vi.advanceTimersByTime(300);
+      connNoa.simulateData({
+        type: "UPDATE_NICKNAME",
+        playerId: "p_noa",
+        nickname: "יעל",
+      });
+      expect(connNoa.sent.at(-1)).toMatchObject({ type: "ERROR", code: "INVALID_PHASE" });
+      expect(onClientUpdateNickname).toHaveBeenCalledTimes(2);
+
+      host.dispose();
+    });
+
+    it("clientTransport.updateNickname sends UPDATE_NICKNAME, trims to 18 chars, rejects <2 chars, and updates reconnect nickname", async () => {
+      const peerNet = new MockPeerNetwork();
+      const seenRejoinNicks: string[] = [];
+      const onClientUpdateNickname = vi.fn();
+
+      const host = createHostTransport(
+        {
+          onPeerStatusChange: vi.fn(),
+          onClientJoin: (_id, nick, isRejoin) => {
+            if (isRejoin) seenRejoinNicks.push(nick);
+            return { accepted: true, assignedNickname: nick };
+          },
+          onClientUpdateNickname,
+          onClientSubmit: vi.fn(),
+          onClientLeave: vi.fn(),
+          onPeerDisconnected: vi.fn(),
+        },
+        {
+          peerFactory: peerNet.createPeer,
+          broadcastChannelFactory: () => null,
+          nicknameUpdateThrottleMs: 0,
+        },
+      );
+
+      host.start("NCK02");
+      await flushMicrotasks();
+
+      const client = createClientTransport(
+        {
+          onStatusChange: vi.fn(),
+          onRoomSync: vi.fn(),
+          onJoinAck: vi.fn(),
+          onKicked: vi.fn(),
+          onError: vi.fn(),
+          onHostDisconnected: vi.fn(),
+        },
+        {
+          peerFactory: peerNet.createPeer,
+          broadcastChannelFactory: () => null,
+        },
+      );
+
+      client.connect("NCK02", "p_guest", "נועה");
+      await flushMicrotasks();
+      vi.advanceTimersByTime(20);
+      await flushMicrotasks();
+
+      // Rejects < 2 trimmed characters
+      expect(client.updateNickname?.("א")).toBe(false);
+      expect(client.updateNickname?.("   ")).toBe(false);
+      expect(onClientUpdateNickname).not.toHaveBeenCalled();
+
+      // Trims to 18 characters and forwards to host
+      const longNick = "  שםארוךמאודיותרמשמונהעשרהתווים  ";
+      expect(client.updateNickname?.(longNick)).toBe(true);
+      await flushMicrotasks();
+      expect(onClientUpdateNickname).toHaveBeenCalledTimes(1);
+      expect(onClientUpdateNickname).toHaveBeenLastCalledWith(
+        "p_guest",
+        longNick.trim().slice(0, 18),
+      );
+
+      // Reconnecting carries the updated nickname
+      expect(client.reconnect()).toBe(true);
+      await flushMicrotasks();
+      vi.advanceTimersByTime(20);
+      await flushMicrotasks();
+      expect(seenRejoinNicks.at(-1)).toBe(longNick.trim().slice(0, 18));
+
+      // Host SYNC_ROOM with disambiguated nickname updates stored reconnect nickname too
+      const syncedRoom = makeTestRoom({ code: "NCK02", phase: "lobby" });
+      syncedRoom.version = 5;
+      syncedRoom.updatedAt = Date.now() + 100;
+      syncedRoom.players["p_guest"] = {
+        id: "p_guest",
+        nickname: "נועה 2",
+        score: 0,
+        isHost: false,
+        isBot: false,
+        connected: true,
+        joinedMidRound: false,
+        streak: 0,
+        validRounds: 0,
+        firstPlaceCount: 0,
+        bestRarityCount: null,
+      };
+      host.broadcast(syncedRoom, sanitizeRoomForPeer);
+      await flushMicrotasks();
+
+      expect(client.reconnect()).toBe(true);
+      await flushMicrotasks();
+      vi.advanceTimersByTime(20);
+      await flushMicrotasks();
+      expect(seenRejoinNicks.at(-1)).toBe("נועה 2");
+
+      client.dispose();
+      host.dispose();
+    });
+  });
 });
