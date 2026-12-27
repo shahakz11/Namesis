@@ -119,7 +119,7 @@ type BucketedPool = readonly [
 
 interface BotPoolCache {
   keysRef: readonly string[];
-  byConstraint: Map<ConstraintId, { buckets: BucketedPool; all: readonly string[] }>;
+  byConstraint: Map<string, { buckets: BucketedPool; all: readonly string[] }>;
 }
 
 const botPoolCache = new WeakMap<NameDatabase, BotPoolCache>();
@@ -127,6 +127,7 @@ const botPoolCache = new WeakMap<NameDatabase, BotPoolCache>();
 function getBucketedPool(
   db: NameDatabase,
   constraintId: ConstraintId,
+  country: CountryCode = DEFAULT_COUNTRY_CODE,
 ): { buckets: BucketedPool; all: readonly string[] } {
   const allKeys = db.getAllKeys();
   let cache = botPoolCache.get(db);
@@ -135,10 +136,11 @@ function getBucketedPool(
     botPoolCache.set(db, cache);
   }
 
-  const cached = cache.byConstraint.get(constraintId);
+  const cacheKey = `${country}:${constraintId}`;
+  const cached = cache.byConstraint.get(cacheKey);
   if (cached) return cached;
 
-  const constraint = getConstraintById(constraintId);
+  const constraint = getConstraintById(constraintId, country);
   const buckets: [string[], string[], string[], string[]] = [[], [], [], []];
 
   if (constraint.id === "none") {
@@ -150,13 +152,17 @@ function getBucketedPool(
     }
 
     const entry = { buckets: buckets as BucketedPool, all: allKeys };
-    cache.byConstraint.set(constraintId, entry);
+    cache.byConstraint.set(cacheKey, entry);
     return entry;
   }
 
   const matching: string[] = [];
 
-  if (constraint.id === "unisex" && allKeys.length > UNISEX_CANDIDATE_KEYS.length) {
+  if (
+    constraint.id === "unisex" &&
+    country === "IL" &&
+    allKeys.length > UNISEX_CANDIDATE_KEYS.length
+  ) {
     for (let i = 0; i < UNISEX_CANDIDATE_KEYS.length; i += 1) {
       const key = UNISEX_CANDIDATE_KEYS[i];
       if (key === undefined) continue;
@@ -180,7 +186,7 @@ function getBucketedPool(
   }
 
   const entry = { buckets: buckets as BucketedPool, all: matching };
-  cache.byConstraint.set(constraintId, entry);
+  cache.byConstraint.set(cacheKey, entry);
   return entry;
 }
 
@@ -190,8 +196,9 @@ function getBucketedPool(
 export function __getBucketedPoolForTests(
   db: NameDatabase,
   constraintId: ConstraintId,
+  country: CountryCode = DEFAULT_COUNTRY_CODE,
 ): { buckets: BucketedPool; all: readonly string[] } {
-  return getBucketedPool(db, constraintId);
+  return getBucketedPool(db, constraintId, country);
 }
 
 function pickUniqueFromList(
@@ -228,7 +235,7 @@ function pickUniqueFromList(
  * rarity tiers while avoiding guesses already chosen by other bots this round.
  *
  * Uses cached per-constraint rarity buckets + O(1) rejection sampling so bot
- * selection remains instant even on full datasets (15,000–105,000+ names).
+ * selection remains instant even on full CBS or SSA datasets (15,000–105,000+ names).
  */
 export function pickBotGuess(
   constraintId: ConstraintId,
@@ -240,9 +247,10 @@ export function pickBotGuess(
 ): string {
   const activeCountry: CountryCode = country ?? db.country ?? DEFAULT_COUNTRY_CODE;
   const normalizer = getCountryNormalizer(activeCountry);
-  const { buckets, all } = getBucketedPool(db, constraintId);
+  const fallbackName = activeCountry === "US" ? "Liam" : "דוד";
+  const { buckets, all } = getBucketedPool(db, constraintId, activeCountry);
   if (all.length === 0) {
-    return db.getAllKeys()[0] ?? (activeCountry === "US" ? "Liam" : "דוד");
+    return db.getAllKeys()[0] ?? fallbackName;
   }
 
   const pickedUnified = new Set<string>(
@@ -270,7 +278,7 @@ export function pickBotGuess(
 
   // All matching names already picked — pick any matching name
   const fallbackIdx = Math.floor(rng() * all.length);
-  return all[Math.min(fallbackIdx, all.length - 1)] ?? all[0] ?? "דוד";
+  return all[Math.min(fallbackIdx, all.length - 1)] ?? all[0] ?? fallbackName;
 }
 
 /**

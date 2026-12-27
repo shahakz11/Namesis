@@ -35,6 +35,10 @@ export function encodeFrontCoded(
   sortedNames: readonly string[],
   countsMap: ReadonlyMap<string, number>,
 ): { n: string; c: number[] };
+export function renderUsaUnisexNamesTs(
+  stats: AggregatedSsaStats,
+  unisexNames: readonly string[],
+): string;
 export function renderUsaNamesMetaTs(
   stats: AggregatedSsaStats,
   unisexNames: readonly string[],

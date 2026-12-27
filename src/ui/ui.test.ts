@@ -30,13 +30,17 @@ import {
   isLocalhostUrl,
   loadHostSession,
   loadPlayerAvatar,
+  loadPlayerProfile,
   loadPlayerSession,
   loadSoloCareerStats,
   loadSoloNickname,
   PLAYER_AVATAR_STORAGE_KEY,
+  PLAYER_PROFILE_STORAGE_KEY,
+  SOLO_NICKNAME_STORAGE_KEY,
   sanitizeBaseUrl,
   saveHostSession,
   savePlayerAvatar,
+  savePlayerProfile,
   savePlayerSession,
   saveSoloNickname,
 } from "@/network";
@@ -51,6 +55,7 @@ import {
 import relayHandler, { resetMemoryStoreForTests } from "../../netlify/functions/room";
 import type { NameInsights } from "../data/nameInsights";
 import { getActiveAnnouncerElement, mountAnnouncerScope } from "./announcer";
+import { createToastController } from "./app";
 import { AVATAR_COLOR_STYLES } from "./components/avatarBadge";
 import {
   AVATAR_EMOJI_LABELS,
@@ -66,7 +71,7 @@ import {
   getRarityTierBadge,
   RARITY_TIER_META,
 } from "./components/roundBadges";
-import { copyToClipboard, formatHebrewCount, triggerConfetti } from "./dom";
+import { copyToClipboard, formatHebrewCount, stopConfetti, triggerConfetti } from "./dom";
 import {
   buildNameInsightsBody,
   createCountdownScreen,
@@ -97,7 +102,10 @@ vi.mock("qrcode", () => ({
 }));
 
 vi.mock("canvas-confetti", () => {
-  const confettiFn = vi.fn(() => null);
+  const confettiFn = Object.assign(
+    vi.fn(() => null),
+    { reset: vi.fn() },
+  );
   const confettiMock = Object.assign(confettiFn, {
     create: vi.fn(() => confettiFn),
   });
@@ -1240,11 +1248,10 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
 
     const dispose = mountNamesisApp(root);
 
-    // Typing into the separate Join card nickname input MUST NOT leak into Solo Quick Play
+    // 1-click Solo Quick Play from Home with empty #inp-nick uses "שחקן" fallback
     const joinNickInput = root.querySelector<HTMLInputElement>("#inp-nick")!;
-    joinNickInput.value = "אורח מהצטרפות";
+    expect(joinNickInput.value).toBe("");
 
-    // 1-click Solo Quick Play from Home
     const exitBtn = root.querySelector<HTMLButtonElement>("#btn-exit-room");
     expect(exitBtn?.hidden).toBe(true);
     const soloBtn = root.querySelector<HTMLButtonElement>("#btn-solo-quick-play");
@@ -1269,12 +1276,11 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
     expect(headerRoomPill?.hidden).toBe(true);
     expect(headerRoomPill?.textContent).toBe("");
 
-    // First-time solo player does NOT see "שחקן/ית" or the Join card nickname
+    // First-time solo player with empty Home nickname starts with empty #inp-host-nick (placeholder "שחקן")
     const soloNickInput = root.querySelector<HTMLInputElement>("#inp-host-nick");
     expect(soloNickInput).not.toBeNull();
     expect(soloNickInput?.value).toBe("");
     expect(root.textContent).not.toContain("שחקן/ית");
-    expect(root.textContent).not.toContain("אורח מהצטרפות");
 
     // Editing inline nickname persists it for future solo matches after 250ms debounce
     soloNickInput!.value = "רוני";
@@ -1347,6 +1353,109 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
     expect(root.querySelector("#btn-toggle-host-plays")).not.toBeNull();
 
     dispose2();
+  });
+
+  it("carries Home nickname and avatar into Solo Quick Play, preserves saved nickname on empty input, and syncs across Home, Solo, Join, and legacy storage", async () => {
+    vi.useFakeTimers();
+
+    // 1. First-run: typing "נועה" in #inp-nick and picking frog avatar carries both into Solo Lobby
+    const dispose = mountNamesisApp(root);
+    const homeNickInput = root.querySelector<HTMLInputElement>("#inp-nick")!;
+    homeNickInput.value = "  נועה  ";
+    homeNickInput.dispatchEvent(new Event("input", { bubbles: true }));
+
+    // Open Home avatar picker and choose frog emoji
+    root.querySelector<HTMLButtonElement>("#btn-home-avatar-toggle")!.click();
+    const frogBtn = root.querySelector<HTMLButtonElement>(
+      '#home-avatar-picker button[data-avatar-emoji-option="🐸"]',
+    )!;
+    expect(frogBtn).not.toBeNull();
+    frogBtn.click();
+
+    root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")!.click();
+    const soloNickInput = root.querySelector<HTMLInputElement>("#inp-host-nick")!;
+    expect(soloNickInput.value).toBe("נועה");
+    expect(root.querySelector("#solo-avatar-preview")?.textContent).toContain("🐸");
+    expect(loadPlayerProfile().nickname).toBe("נועה");
+    expect(loadPlayerProfile().avatar?.emoji).toBe("🐸");
+    expect(loadSoloNickname()).toBe("נועה");
+
+    // Verify host player record in Solo receives "נועה" by playing through a round
+    root.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
+    vi.advanceTimersByTime(3200);
+    const guessInput = root.querySelector<HTMLInputElement>("#inp-guess")!;
+    guessInput.value = "עתליה";
+    guessInput.dispatchEvent(new Event("input", { bubbles: true }));
+    root
+      .querySelector<HTMLButtonElement>("#btn-submit-guess")!
+      .closest("form")!
+      .dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
+    await vi.advanceTimersByTimeAsync(31_000);
+    expect(root.textContent).toContain("נועה");
+
+    // Return to Home (confirm exit during active Solo results), re-enter Solo Lobby, and edit #inp-host-nick
+    root.querySelector<HTMLButtonElement>("#btn-exit-room")!.click();
+    root.querySelector<HTMLButtonElement>("#btn-confirm-exit")!.click();
+    expect(root.querySelector<HTMLInputElement>("#inp-nick")?.value).toBe("נועה");
+
+    root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")!.click();
+    const soloNickInput2 = root.querySelector<HTMLInputElement>("#inp-host-nick")!;
+    soloNickInput2.value = "דנה";
+    soloNickInput2.dispatchEvent(new Event("input", { bubbles: true }));
+    vi.advanceTimersByTime(250);
+    expect(loadPlayerProfile().nickname).toBe("דנה");
+
+    // Exit Solo back to Home -> #inp-nick reflects "דנה"
+    root.querySelector<HTMLButtonElement>("#btn-exit-room")!.click();
+    const homeNickAfterExit = root.querySelector<HTMLInputElement>("#inp-nick")!;
+    expect(homeNickAfterExit.value).toBe("דנה");
+
+    // 3. Clearing #inp-nick (or whitespace-only) and clicking Solo Quick Play loads saved nickname without clearing it
+    homeNickAfterExit.value = "   ";
+    homeNickAfterExit.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(loadPlayerProfile().nickname).toBe("דנה");
+    root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")!.click();
+    expect(root.querySelector<HTMLInputElement>("#inp-host-nick")?.value).toBe("דנה");
+
+    dispose();
+
+    // 4. Legacy SOLO_NICKNAME_STORAGE_KEY migration on first visit after upgrade
+    localStorage.clear();
+    localStorage.setItem(SOLO_NICKNAME_STORAGE_KEY, "יובל");
+    expect(localStorage.getItem(PLAYER_PROFILE_STORAGE_KEY)).toBeNull();
+
+    const disposeLegacy = mountNamesisApp(root);
+    expect(root.querySelector<HTMLInputElement>("#inp-nick")?.value).toBe("יובל");
+    root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")!.click();
+    expect(root.querySelector<HTMLInputElement>("#inp-host-nick")?.value).toBe("יובל");
+    disposeLegacy();
+
+    // 5. Active SavedPlayerSession overrides unified profile on Home, while Join persists nickname
+    localStorage.clear();
+    savePlayerProfile({ nickname: "רוני" });
+    savePlayerSession({
+      roomCode: "ABCDE",
+      playerId: "p_active_1",
+      nickname: "שחקן-פעיל",
+      savedAt: Date.now(),
+    });
+    const disposeWithSession = mountNamesisApp(root);
+    expect(root.querySelector<HTMLInputElement>("#inp-nick")?.value).toBe("שחקן-פעיל");
+    disposeWithSession();
+
+    // 6. Submitting Join form persists nickname into unified profile for subsequent Solo sessions
+    localStorage.clear();
+    const disposeJoin = mountNamesisApp(root);
+    const joinRoomInput = root.querySelector<HTMLInputElement>("#inp-room")!;
+    const joinNick = root.querySelector<HTMLInputElement>("#inp-nick")!;
+    joinRoomInput.value = "ROOM1";
+    joinNick.value = "מיכל";
+    root
+      .querySelector<HTMLButtonElement>("#btn-join-room")!
+      .closest("form")!
+      .dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
+    expect(loadPlayerProfile().nickname).toBe("מיכל");
+    disposeJoin();
   });
 
   it("emits 0 /api/room requests and 0 hostTransport/PeerJS connections over a 5-minute solo session", async () => {
@@ -11118,15 +11227,20 @@ describe("Host Moderation: Room Lock, Universal Kick, Rejoin Blocklist & Rematch
     const resKick2 = root.querySelector<HTMLButtonElement>('button[data-kick-player-id="p_g2"]')!;
     expect(document.activeElement).toBe(resKick2);
 
-    // Removing the last remaining kickable guest falls back to advanceSection (#btn-next-round)
+    // Removing the last remaining kickable guest disables #btn-next-round on non-final round,
+    // so focus falls back to #leaderboard-card instead of the disabled CTA
     delete resRoom.players["p_g2"];
     resultsView.patch(resRoom);
     const nextRoundBtn = root.querySelector<HTMLButtonElement>("#btn-next-round")!;
-    expect(document.activeElement).toBe(nextRoundBtn);
+    const leaderboardCard = root.querySelector<HTMLElement>("#leaderboard-card")!;
+    expect(nextRoundBtn.disabled).toBe(true);
+    expect(document.activeElement).toBe(leaderboardCard);
 
-    // Non-stealing: focus outside leaderboardList stays untouched on live patch
+    // Non-stealing: focus outside leaderboardList stays untouched on live patch while CTA stays enabled
     resRoom.players["p_g3"] = makePlayer({ id: "p_g3", nickname: "דניאל", score: 60 });
+    resRoom.players["p_g4"] = makePlayer({ id: "p_g4", nickname: "איתמר", score: 50 });
     resultsView.patch(resRoom);
+    expect(nextRoundBtn.disabled).toBe(false);
     nextRoundBtn.focus();
     expect(document.activeElement).toBe(nextRoundBtn);
     delete resRoom.players["p_g3"];
@@ -18184,6 +18298,300 @@ describe("room sync DOM memoization & layout read guards", () => {
   });
 });
 
+describe("Confetti and toast unmount cleanup", () => {
+  beforeEach(() => {
+    document.body.replaceChildren();
+    window.history.replaceState({}, "", "/");
+    localStorage.clear();
+    sessionStorage.clear();
+    stopConfetti();
+  });
+
+  afterEach(() => {
+    stopConfetti();
+    vi.useRealTimers();
+    document.body.replaceChildren();
+    window.history.replaceState({}, "", "/");
+    localStorage.clear();
+    sessionStorage.clear();
+  });
+
+  it("stopConfetti() cancels pending 260ms podium bursts and calls confettiLauncher.reset()", async () => {
+    vi.useFakeTimers();
+    const confettiMod = await import("canvas-confetti");
+    const confettiMock = vi.mocked(confettiMod.default);
+    const resetMock = vi.mocked(confettiMod.default.reset);
+    confettiMock.mockClear();
+    resetMock.mockClear();
+
+    triggerConfetti("podium");
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Initial center burst fires immediately
+    expect(confettiMock).toHaveBeenCalledTimes(1);
+
+    // Stop confetti before the 260ms side bursts fire
+    stopConfetti();
+    expect(resetMock).toHaveBeenCalledTimes(1);
+
+    // Advancing past 260ms must NOT fire the canceled side bursts
+    vi.advanceTimersByTime(500);
+    expect(confettiMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("stopConfetti() invalidates in-flight loadConfetti() promises without blocking subsequent bursts", async () => {
+    vi.resetModules();
+
+    const freshDom = await import("./dom");
+    const confettiMod = await import("canvas-confetti");
+    const confettiMock = vi.mocked(confettiMod.default);
+    confettiMock.mockClear();
+
+    vi.useFakeTimers();
+
+    // Start async loadConfetti() and cancel synchronously before it resolves
+    freshDom.triggerConfetti("podium");
+    freshDom.stopConfetti();
+
+    await vi.advanceTimersByTimeAsync(500);
+
+    // Stale async callback must be a safe no-op
+    expect(confettiMock).toHaveBeenCalledTimes(0);
+
+    // A subsequent triggerConfetti() after cancellation works normally
+    freshDom.triggerConfetti("gem");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(confettiMock).toHaveBeenCalledTimes(1);
+    freshDom.stopConfetti();
+  });
+
+  it("createToastController dismissToast() clears active timers, resets classes, and hides popover", () => {
+    vi.useFakeTimers();
+    const root = document.createElement("div");
+    const modalRoot = document.createElement("div");
+    const controller = createToastController(root, modalRoot);
+    root.append(controller.element, modalRoot);
+    document.body.appendChild(root);
+
+    const toastEl = root.querySelector<HTMLDivElement>("#toast-banner")!;
+    const toastInner = toastEl.firstElementChild as HTMLDivElement;
+    const showPopoverSpy = vi.fn();
+    const hidePopoverSpy = vi.fn();
+    toastEl.showPopover = showPopoverSpy;
+    toastEl.hidePopover = hidePopoverSpy;
+
+    controller.showToast("התראה לבדיקה", { durationMs: 3200 });
+    expect(controller.element.hidden).toBe(false);
+    expect(toastEl.classList.contains("opacity-100")).toBe(true);
+    expect(toastInner.classList.contains("pointer-events-auto")).toBe(true);
+    expect(toastInner.textContent).toBe("התראה לבדיקה");
+    expect(showPopoverSpy).toHaveBeenCalledTimes(1);
+
+    controller.dismissToast();
+    expect(controller.element.hidden).toBe(true);
+    expect(toastEl.classList.contains("opacity-0")).toBe(true);
+    expect(toastEl.classList.contains("opacity-100")).toBe(false);
+    expect(toastEl.classList.contains("translate-y-2")).toBe(true);
+    expect(toastInner.classList.contains("pointer-events-none")).toBe(true);
+    expect(toastInner.classList.contains("pointer-events-auto")).toBe(false);
+    expect(toastInner.textContent).toBe("");
+    expect(hidePopoverSpy).toHaveBeenCalledTimes(1);
+
+    // Pending auto-dismiss timers were cleared
+    vi.advanceTimersByTime(4000);
+    expect(hidePopoverSpy).toHaveBeenCalledTimes(1);
+    controller.dispose();
+  });
+
+  it("createToastController persistAcrossNav survives a single unmount and auto-dismisses on timer", () => {
+    vi.useFakeTimers();
+    const root = document.createElement("div");
+    const modalRoot = document.createElement("div");
+    const controller = createToastController(root, modalRoot);
+    root.append(controller.element, modalRoot);
+    document.body.appendChild(root);
+
+    const toastEl = root.querySelector<HTMLDivElement>("#toast-banner")!;
+    const toastInner = toastEl.firstElementChild as HTMLDivElement;
+    const showPopoverSpy = vi.fn();
+    const hidePopoverSpy = vi.fn();
+    toastEl.showPopover = showPopoverSpy;
+    toastEl.hidePopover = hidePopoverSpy;
+
+    // Default (persistAcrossNav: false) is dismissed on first unmount
+    controller.showToast("הודעה רגילה");
+    controller.handleScreenUnmount();
+    expect(toastEl.classList.contains("opacity-0")).toBe(true);
+    expect(controller.element.hidden).toBe(true);
+    expect(hidePopoverSpy).toHaveBeenCalledTimes(1);
+
+    // persistAcrossNav: true survives one unmount and auto-dismisses on its normal timer
+    controller.showToast("הודעה חוצת ניווט", { persistAcrossNav: true, durationMs: 3000 });
+    controller.handleScreenUnmount();
+    expect(toastEl.classList.contains("opacity-100")).toBe(true);
+    expect(controller.element.hidden).toBe(false);
+    expect(toastInner.textContent).toBe("הודעה חוצת ניווט");
+    expect(hidePopoverSpy).toHaveBeenCalledTimes(1);
+
+    vi.advanceTimersByTime(3000);
+    expect(toastEl.classList.contains("opacity-0")).toBe(true);
+    vi.advanceTimersByTime(200);
+    expect(controller.element.hidden).toBe(true);
+    expect(hidePopoverSpy).toHaveBeenCalledTimes(2);
+
+    // A second unmount before timer expiry dismisses the persistent toast
+    controller.showToast("הודעה נוספת", { persistAcrossNav: true, durationMs: 3000 });
+    controller.handleScreenUnmount();
+    expect(toastEl.classList.contains("opacity-100")).toBe(true);
+    controller.handleScreenUnmount();
+    expect(toastEl.classList.contains("opacity-0")).toBe(true);
+    expect(controller.element.hidden).toBe(true);
+    controller.dispose();
+  });
+
+  it("App dismisses Podium share toast and stops confetti on Podium-to-Home while keeping Play Again post-nav toast", async () => {
+    const confettiMod = await import("canvas-confetti");
+    const resetMock = vi.mocked(confettiMod.default.reset);
+
+    const writeTextMock = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: writeTextMock },
+      configurable: true,
+    });
+
+    const seedPodiumHostSession = (): void => {
+      const room = createRoomState("POD99");
+      room.phase = "podium";
+      room.round = 3;
+      room.players["host_POD99"] = {
+        id: "host_POD99",
+        nickname: "מארח",
+        score: 2500,
+        streak: 2,
+        validRounds: 3,
+        firstPlaceCount: 2,
+        bestRarityCount: 12,
+        connected: true,
+        isBot: false,
+        isHost: true,
+        joinedMidRound: false,
+        avatarEmoji: "🦊",
+        avatarColor: "indigo",
+      };
+      room.players["bot_1"] = {
+        id: "bot_1",
+        nickname: "בוט 1",
+        score: 1800,
+        streak: 1,
+        validRounds: 3,
+        firstPlaceCount: 1,
+        bestRarityCount: 50,
+        connected: true,
+        isBot: true,
+        isHost: false,
+        joinedMidRound: false,
+        avatarEmoji: "🦉",
+        avatarColor: "emerald",
+      };
+      saveHostSession({
+        roomCode: "POD99",
+        relayHostToken: "host_token_test_12345678",
+        hostNickname: "מארח",
+        localPlayerId: "host_POD99",
+        isSolo: false,
+        room,
+        savedAt: Date.now(),
+      });
+    };
+
+    // 1) Podium -> Home dismisses share toast and stops confetti
+    seedPodiumHostSession();
+    const root = document.createElement("div");
+    document.body.appendChild(root);
+    const dispose = mountNamesisApp(root);
+    try {
+      await vi.waitFor(() => {
+        expect(root.querySelector("#btn-resume-host-session")).not.toBeNull();
+      });
+      root.querySelector<HTMLButtonElement>("#btn-resume-host-session")!.click();
+
+      await vi.waitFor(() => {
+        expect(root.querySelector("#podium-grid")).not.toBeNull();
+      });
+
+      root.querySelector<HTMLButtonElement>("#btn-share-summary")!.click();
+      await vi.waitFor(() => {
+        const toast = root.querySelector<HTMLDivElement>("#toast-banner");
+        expect(toast?.classList.contains("opacity-100")).toBe(true);
+        expect(toast?.textContent).toContain("הועתק");
+      });
+
+      resetMock.mockClear();
+      root.querySelector<HTMLButtonElement>("#btn-podium-home")!.click();
+
+      // Confirm exit modal if shown for party host
+      await vi.waitFor(() => {
+        const confirmBtn = root.querySelector<HTMLButtonElement>(
+          "dialog[open] #btn-confirm-exit, dialog[open] button.btn-danger",
+        );
+        const homeBtn = root.querySelector("#btn-create-room");
+        expect(confirmBtn !== null || homeBtn !== null).toBe(true);
+      });
+      const confirmBtn = root.querySelector<HTMLButtonElement>(
+        "dialog[open] #btn-confirm-exit, dialog[open] button.btn-danger",
+      );
+      if (confirmBtn) {
+        confirmBtn.click();
+      }
+
+      await vi.waitFor(() => {
+        expect(root.querySelector("#btn-create-room")).not.toBeNull();
+      });
+
+      const toast = root.querySelector<HTMLDivElement>("#toast-banner")!;
+      const toastRegion = root.querySelector<HTMLDivElement>("#toast-region")!;
+      expect(toast.classList.contains("opacity-0")).toBe(true);
+      expect(toast.classList.contains("opacity-100")).toBe(false);
+      expect(toastRegion.hidden).toBe(true);
+      expect(toast.textContent?.trim()).toBe("");
+      expect(resetMock).toHaveBeenCalled();
+    } finally {
+      dispose();
+    }
+
+    // 2) Podium -> Play Again clears confetti and still displays the post-navigation toast
+    seedPodiumHostSession();
+    const root2 = document.createElement("div");
+    document.body.appendChild(root2);
+    const dispose2 = mountNamesisApp(root2);
+    try {
+      await vi.waitFor(() => {
+        expect(root2.querySelector("#btn-resume-host-session")).not.toBeNull();
+      });
+      root2.querySelector<HTMLButtonElement>("#btn-resume-host-session")!.click();
+
+      await vi.waitFor(() => {
+        expect(root2.querySelector("#podium-grid")).not.toBeNull();
+      });
+
+      resetMock.mockClear();
+      root2.querySelector<HTMLButtonElement>("#btn-play-again")!.click();
+
+      await vi.waitFor(() => {
+        expect(root2.querySelector("#btn-start-game")).not.toBeNull();
+      });
+
+      const toast2 = root2.querySelector<HTMLDivElement>("#toast-banner")!;
+      expect(resetMock).toHaveBeenCalled();
+      expect(toast2.classList.contains("opacity-100")).toBe(true);
+      expect(toast2.textContent).toContain("חדר מוכן למשחק חדש!");
+    } finally {
+      dispose2();
+    }
+  });
+});
+
 describe("Phase-aware lobby header chrome (hide duplicate invite & lock controls in lobby)", () => {
   let root: HTMLDivElement;
 
@@ -18350,6 +18758,345 @@ describe("Phase-aware lobby header chrome (hide duplicate invite & lock controls
 
       expect(headerInviteBtn.hidden).toBe(true);
       expect(document.activeElement).not.toBe(headerInviteBtn);
+    } finally {
+      dispose();
+    }
+  });
+});
+
+describe("Guard round increment and disable Next Round button", () => {
+  let root: HTMLDivElement;
+
+  const makeResultsRoom = (overrides?: Partial<RoomState>): RoomState => {
+    const base = createRoomState("GRD1", {
+      roundsCount: 3,
+      roundDurationSec: 20,
+      countdownSec: 3,
+      constraintMode: "classic",
+      hostPlays: true,
+    });
+    base.phase = "results";
+    base.round = 1;
+    base.constraint = "none";
+    base.players = {
+      p1: {
+        id: "p1",
+        nickname: "מארח",
+        isHost: true,
+        isBot: false,
+        avatarEmoji: "🦊",
+        avatarColor: "indigo",
+        connected: true,
+        score: 120,
+        streak: 1,
+        bestRarityCount: 15,
+        firstPlaceCount: 1,
+        validRounds: 1,
+        joinedMidRound: false,
+      },
+      p2: {
+        id: "p2",
+        nickname: "נועה",
+        isHost: false,
+        isBot: false,
+        avatarEmoji: "🦋",
+        avatarColor: "pink",
+        connected: true,
+        score: 80,
+        streak: 0,
+        bestRarityCount: 500,
+        firstPlaceCount: 0,
+        validRounds: 1,
+        joinedMidRound: false,
+      },
+    };
+    base.roundResults[1] = [
+      {
+        playerId: "p1",
+        nickname: "מארח",
+        submittedName: "עתליה",
+        canonicalName: "עתליה",
+        count: 15,
+        status: "valid",
+        rank: 1,
+        basePoints: 100,
+        rarityBonus: 20,
+        points: 120,
+        rarityTier: "legendary",
+        rarityPct: 0.01,
+        source: "local_db",
+      },
+      {
+        playerId: "p2",
+        nickname: "נועה",
+        submittedName: "דניאל",
+        canonicalName: "דניאל",
+        count: 500,
+        status: "valid",
+        rank: 2,
+        basePoints: 80,
+        rarityBonus: 0,
+        points: 80,
+        rarityTier: "mainstream",
+        rarityPct: 1.5,
+        source: "local_db",
+      },
+    ];
+    return { ...base, ...overrides };
+  };
+
+  beforeEach(() => {
+    document.body.innerHTML = "";
+    localStorage.clear();
+    sessionStorage.clear();
+    root = document.createElement("div");
+    document.body.appendChild(root);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    document.body.innerHTML = "";
+  });
+
+  it("toggles #btn-next-round and #next-round-helper live via patch on disconnect, reconnect, and kick", () => {
+    const onNextRound = vi.fn();
+    const room = makeResultsRoom();
+    const view = createResultsScreen(room, "host", "p1", new Map(), {
+      onNextRound,
+      onPlayCue: vi.fn(),
+    });
+    root.replaceChildren(view.element);
+
+    // Finish reveal so CTA is unlocked
+    root.querySelector<HTMLButtonElement>("#btn-skip-reveal")?.click();
+
+    const nextBtn = root.querySelector<HTMLButtonElement>("#btn-next-round")!;
+    const helper = root.querySelector<HTMLElement>("#next-round-helper")!;
+    const leaderboardCard = root.querySelector<HTMLElement>("#leaderboard-card")!;
+
+    expect(nextBtn.disabled).toBe(false);
+    expect(nextBtn.className).toContain("disabled:opacity-45");
+    expect(nextBtn.className).toContain("disabled:pointer-events-none");
+    expect(nextBtn.hasAttribute("aria-describedby")).toBe(false);
+    expect(helper.hidden).toBe(true);
+
+    // Guest disconnects -> button disables, helper shows, clicks are ignored
+    const disconnectedRoom = structuredClone(room);
+    disconnectedRoom.players.p2!.connected = false;
+    view.patch(disconnectedRoom);
+
+    expect(nextBtn.disabled).toBe(true);
+    expect(nextBtn.getAttribute("aria-describedby")).toBe("next-round-helper");
+    expect(helper.hidden).toBe(false);
+    expect(helper.textContent).toBe("נדרשים לפחות 2 שחקנים כדי להתחיל");
+    nextBtn.click();
+    expect(onNextRound).not.toHaveBeenCalled();
+
+    // Guest reconnects -> button re-enables, helper hides, click works
+    const reconnectedRoom = structuredClone(disconnectedRoom);
+    reconnectedRoom.players.p2!.connected = true;
+    view.patch(reconnectedRoom);
+
+    expect(nextBtn.disabled).toBe(false);
+    expect(nextBtn.hasAttribute("aria-describedby")).toBe(false);
+    expect(helper.hidden).toBe(true);
+    nextBtn.focus();
+    expect(document.activeElement).toBe(nextBtn);
+
+    // Host kicks guest while #btn-next-round has focus -> disables and moves focus to #leaderboard-card
+    const kickedRoom = structuredClone(reconnectedRoom);
+    delete kickedRoom.players.p2;
+    view.patch(kickedRoom);
+
+    expect(nextBtn.disabled).toBe(true);
+    expect(helper.hidden).toBe(false);
+    expect(document.activeElement).toBe(leaderboardCard);
+
+    view.dispose();
+  });
+
+  it("transfers finishReveal focus to #leaderboard-card when #btn-next-round is disabled", () => {
+    const room = makeResultsRoom();
+    room.players.p2!.connected = false;
+    const view = createResultsScreen(room, "host", "p1", new Map(), {
+      onNextRound: vi.fn(),
+      onPlayCue: vi.fn(),
+    });
+    root.replaceChildren(view.element);
+
+    const skipBtn = root.querySelector<HTMLButtonElement>("#btn-skip-reveal")!;
+    const nextBtn = root.querySelector<HTMLButtonElement>("#btn-next-round")!;
+    const helper = root.querySelector<HTMLElement>("#next-round-helper")!;
+    const leaderboardCard = root.querySelector<HTMLElement>("#leaderboard-card")!;
+
+    skipBtn.focus();
+    skipBtn.click();
+
+    expect(nextBtn.disabled).toBe(true);
+    expect(helper.hidden).toBe(false);
+    expect(helper.classList.contains("reveal-card-visible")).toBe(true);
+    expect(helper.hasAttribute("aria-hidden")).toBe(false);
+    expect(document.activeElement).toBe(leaderboardCard);
+
+    view.dispose();
+  });
+
+  it("keeps #btn-next-round enabled on final rounds with 1 active player and in solo sessions with a bot", () => {
+    // 1. Final round with only 1 connected player
+    const onFinalNext = vi.fn();
+    const finalRoom = makeResultsRoom({ round: 3 });
+    finalRoom.roundResults[3] = finalRoom.roundResults[1]!;
+    finalRoom.players.p2!.connected = false;
+    const finalView = createResultsScreen(finalRoom, "host", "p1", new Map(), {
+      onNextRound: onFinalNext,
+      onPlayCue: vi.fn(),
+    });
+    root.replaceChildren(finalView.element);
+    root.querySelector<HTMLButtonElement>("#btn-skip-reveal")?.click();
+
+    const finalBtn = root.querySelector<HTMLButtonElement>("#btn-next-round")!;
+    const finalHelper = root.querySelector<HTMLElement>("#next-round-helper")!;
+    expect(finalBtn.disabled).toBe(false);
+    expect(finalHelper.hidden).toBe(true);
+    finalBtn.click();
+    expect(onFinalNext).toHaveBeenCalledTimes(1);
+    finalView.dispose();
+
+    // 2. Non-final solo round with host + 1 bot
+    const onSoloNext = vi.fn();
+    const soloRoom = makeResultsRoom({ round: 1 });
+    soloRoom.players.p2!.isBot = true;
+    soloRoom.players.p2!.connected = false;
+    const soloView = createResultsScreen(
+      soloRoom,
+      "host",
+      "p1",
+      new Map(),
+      {
+        onNextRound: onSoloNext,
+        onPlayCue: vi.fn(),
+      },
+      { soloMode: true },
+    );
+    root.replaceChildren(soloView.element);
+    root.querySelector<HTMLButtonElement>("#btn-skip-reveal")?.click();
+
+    const soloBtn = root.querySelector<HTMLButtonElement>("#btn-next-round")!;
+    const soloHelper = root.querySelector<HTMLElement>("#next-round-helper")!;
+    expect(soloBtn.disabled).toBe(false);
+    expect(soloHelper.hidden).toBe(true);
+    soloBtn.click();
+    expect(onSoloNext).toHaveBeenCalledTimes(1);
+    soloView.dispose();
+  });
+
+  it("preserves room.round on repeated advanceFromResults attempts with 1 active player, recovers cleanly on reconnect, and still opens Podium on final round", async () => {
+    vi.useFakeTimers();
+    type HostCallbacksArg = Parameters<typeof createHostTransport>[0];
+    let capturedCallbacks: HostCallbacksArg | null = null;
+    vi.mocked(createHostTransport).mockImplementationOnce((callbacks) => {
+      capturedCallbacks = callbacks;
+      let currentCode = "";
+      return {
+        get status() {
+          return "ready" as const;
+        },
+        get roomCode() {
+          return currentCode;
+        },
+        get relayHostToken() {
+          return "mock_relay_token";
+        },
+        get relayPlayerSenders() {
+          return {};
+        },
+        get playerReconnectTokens() {
+          return {};
+        },
+        start(code: string) {
+          currentCode = code;
+          callbacks.onPeerStatusChange("ready", code);
+        },
+        reconnect: vi.fn(),
+        broadcast: vi.fn(),
+        kickPeer: vi.fn(),
+        dispose: vi.fn(),
+      };
+    });
+
+    const dispose = mountNamesisApp(root);
+    try {
+      // Create 3-round multiplayer room (host plays + 1 guest)
+      root.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
+      await vi.waitFor(() => {
+        expect(root.querySelector("#btn-start-game")).not.toBeNull();
+      });
+      root.querySelector<HTMLInputElement>('input[name="lobby-rounds"][value="3"]')!.click();
+      root.querySelector<HTMLInputElement>('input[name="lobby-timer"][value="20"]')!.click();
+      root.querySelector<HTMLButtonElement>("#btn-toggle-host-plays")!.click();
+
+      expect(capturedCallbacks).not.toBeNull();
+      capturedCallbacks!.onClientJoin("peer_noa", "נועה", false);
+
+      // Start Round 1 and reach Round 1 Results
+      root.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
+      await vi.advanceTimersByTimeAsync(3_500);
+      await vi.advanceTimersByTimeAsync(21_000);
+      expect(root.textContent).toContain("תוצאות סיבוב 1 מתוך 3");
+
+      root.querySelector<HTMLButtonElement>("#btn-skip-reveal")?.click();
+      const nextBtn = root.querySelector<HTMLButtonElement>("#btn-next-round")!;
+      const helper = root.querySelector<HTMLElement>("#next-round-helper")!;
+      expect(nextBtn.disabled).toBe(false);
+      expect(helper.hidden).toBe(true);
+
+      // Guest disconnects during Round 1 results
+      capturedCallbacks!.onPeerDisconnected("peer_noa");
+      expect(nextBtn.disabled).toBe(true);
+      expect(helper.hidden).toBe(false);
+      expect(helper.textContent).toBe("נדרשים לפחות 2 שחקנים כדי להתחיל");
+
+      // Even if advanceFromResults is triggered repeatedly (e.g., stale button state),
+      // room.round must NOT increment and must NOT jump to Podium
+      for (let i = 0; i < 4; i += 1) {
+        nextBtn.disabled = false;
+        nextBtn.click();
+      }
+      expect(root.querySelector("#toast-banner")?.textContent).toBe(
+        "נדרשים לפחות 2 שחקנים כדי להתחיל",
+      );
+      expect(root.querySelector("#podium-grid")).toBeNull();
+      expect(root.textContent).toContain("תוצאות סיבוב 1 מתוך 3");
+
+      // Guest reconnects -> CTA re-enables and advances to Round 2 (no skipped rounds)
+      capturedCallbacks!.onClientJoin("peer_noa", "נועה", true);
+      expect(nextBtn.disabled).toBe(false);
+      expect(helper.hidden).toBe(true);
+
+      nextBtn.click();
+      await vi.advanceTimersByTimeAsync(3_500);
+      await vi.advanceTimersByTimeAsync(21_000);
+      expect(root.textContent).toContain("תוצאות סיבוב 2 מתוך 3");
+
+      // Advance to Round 3 (final round)
+      root.querySelector<HTMLButtonElement>("#btn-skip-reveal")?.click();
+      root.querySelector<HTMLButtonElement>("#btn-next-round")!.click();
+      await vi.advanceTimersByTimeAsync(3_500);
+      await vi.advanceTimersByTimeAsync(21_000);
+      expect(root.textContent).toContain("תוצאות סיבוב 3 מתוך 3");
+
+      // Guest disconnects on final round results -> Podium CTA must stay enabled and open Podium
+      root.querySelector<HTMLButtonElement>("#btn-skip-reveal")?.click();
+      capturedCallbacks!.onPeerDisconnected("peer_noa");
+      const finalBtn = root.querySelector<HTMLButtonElement>("#btn-next-round")!;
+      const finalHelper = root.querySelector<HTMLElement>("#next-round-helper")!;
+      expect(finalBtn.disabled).toBe(false);
+      expect(finalHelper.hidden).toBe(true);
+
+      finalBtn.click();
+      await vi.waitFor(() => {
+        expect(root.querySelector("#podium-grid")).not.toBeNull();
+      });
     } finally {
       dispose();
     }

@@ -7,8 +7,7 @@
  * - Zero network requests, zero backend dependencies.
  */
 
-import type { ConstraintId, CountryCode } from "@/types";
-import { DEFAULT_COUNTRY_CODE } from "@/types";
+import { type ConstraintId, type CountryCode, DEFAULT_COUNTRY_CODE } from "@/types";
 import { selectNextConstraint } from "./constraints";
 import { createRoomState } from "./room";
 
@@ -238,7 +237,7 @@ export function generateDailyConstraints(
   const sequence: ConstraintId[] = [];
 
   for (let roundNum = 1; roundNum <= DAILY_ROUNDS_COUNT; roundNum += 1) {
-    const next = selectNextConstraint(room, roundNum, rng);
+    const next = selectNextConstraint(room, roundNum, rng, country);
     sequence.push(next);
     if (next !== "none" && !room.usedConstraints.includes(next)) {
       room.usedConstraints = [...room.usedConstraints, next];
