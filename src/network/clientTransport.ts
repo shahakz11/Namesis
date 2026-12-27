@@ -391,7 +391,7 @@ export function createClientTransport(
       return true;
     }
 
-    if (!activeConn || !activeConn.open) return false;
+    if (!activeConn?.open) return false;
     try {
       activeConn.send(msg);
       return true;
@@ -932,7 +932,7 @@ export function createClientTransport(
         return;
       }
 
-      if (res && res.ok) {
+      if (res?.ok) {
         try {
           const data = (await res.json()) as { ok?: boolean; clientToken?: unknown };
           if (data?.ok && typeof data.clientToken === "string" && data.clientToken.length > 0) {

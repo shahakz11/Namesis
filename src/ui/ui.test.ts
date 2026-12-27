@@ -240,7 +240,7 @@ const onTestEscape = (ev: KeyboardEvent): void => {
   if (ev.key !== "Escape") return;
   for (let i = openModalDialogs.length - 1; i >= 0; i -= 1) {
     const dlg = openModalDialogs[i];
-    if (!dlg || !dlg.isConnected || !dlg.hasAttribute("open")) continue;
+    if (!dlg?.isConnected || !dlg.hasAttribute("open")) continue;
     const cancelEv = new Event("cancel", { cancelable: true });
     dlg.dispatchEvent(cancelEv);
     if (!cancelEv.defaultPrevented && typeof dlg.close === "function") {

@@ -243,8 +243,6 @@ function renderPeerBadgeContent(
       label = "חיבור רשת לא זמין — עובד במצב מקומי";
       IconNode = WifiOff;
       break;
-    case "connecting":
-    case "idle":
     default:
       break;
   }

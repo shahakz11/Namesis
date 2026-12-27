@@ -16,8 +16,6 @@ npm ci
 npm run audit:prod
 npm run audit
 npm run typecheck
-npm run lint
-npm run format:check
 npm run check
 npm test
 npm run build
@@ -30,22 +28,20 @@ Command details:
 - `npm run audit:prod` — runs `npm audit --omit=dev --audit-level=high` against production dependencies (blocking check in `.github/workflows/dependency-audit.yml`).
 - `npm run audit` — runs `npm audit --audit-level=high` across all dependencies, blocking on high or critical advisories in production or `devDependencies` (blocking check in `.github/workflows/dependency-audit.yml`).
 - `npm run typecheck` — runs `tsc --noEmit` against the root `tsconfig.json`.
-- `npm run lint` — runs Biome linting (`biome lint .`).
-- `npm run format:check` — verifies Biome formatting (`biome format .`). Use `npm run format` to auto-format.
-- `npm run check` — runs unified Biome linting, formatting, and import-order checks (`biome check .`).
+- `npm run check` — runs unified strict Biome linting, formatting, and import-order checks with warnings treated as errors (`biome check --error-on-warnings .`). Use `npm run lint` or `npm run format:check` for ad-hoc checks and `npm run format` to auto-format.
 - `npm test` — runs the Vitest unit test suite (`vitest run`).
 - `npm run build` — runs `tsc --noEmit && vite build` for fast local bundling and preview workflows.
 - `npm run build:deploy` — runs `npm test && npm run build` (the test-gated deployment command configured in `netlify.toml` and `vercel.json`).
 - `npx lint-staged` — runs the configured pre-commit checks against currently staged files (`lint-staged.config.mjs`).
 
-Both `npm run typecheck` and `npm run build` typecheck `src`, `netlify`, `tests`, and `vite.config.ts` with `tsc --noEmit`. All blocking commands (`npm run audit:prod`, `npm run audit`, `npm run typecheck`, `npm run lint`, `npm run format:check`, `npm test`, `npm run build`, and `npm run build:deploy`) must exit with status `0`.
+Both `npm run typecheck` and `npm run build` typecheck `src`, `netlify`, `tests`, and `vite.config.ts` with `tsc --noEmit`. All blocking commands (`npm run audit:prod`, `npm run audit`, `npm run typecheck`, `npm run check`, `npm test`, `npm run build`, and `npm run build:deploy`) must exit with status `0`.
 
 ## Pre-Commit Hooks
 
 Running `npm install` (or `npm ci`) automatically runs `"prepare": "husky"` and activates `.husky/pre-commit`.
 
 - On `git commit`, `.husky/pre-commit` executes `npx lint-staged` using `lint-staged.config.mjs`.
-- When Biome-supported files (`*.{js,jsx,mjs,cjs,ts,tsx,mts,cts,json,jsonc,css,html}`) are staged, `lint-staged` runs `biome check --no-errors-on-unmatched` (non-mutating lint, formatting, and import-order verification; files excluded by `biome.json` pass cleanly). If formatting checks fail, run `npm run format` to auto-format before committing.
+- When Biome-supported files (`*.{js,jsx,mjs,cjs,ts,tsx,mts,cts,json,jsonc,css,html}`) are staged, `lint-staged` runs `biome check --error-on-warnings --no-errors-on-unmatched` (non-mutating strict lint, formatting, and import-order verification matching CI; files excluded by `biome.json` pass cleanly). If formatting checks fail, run `npm run format` to auto-format before committing.
 - When `.ts` or `.tsx` files are staged, `lint-staged` also runs:
   1. `npm run typecheck` (full strict `tsc --noEmit` using `tsconfig.json`).
   2. `vitest related --run --passWithNoTests` on the staged files (runs only affected unit tests to keep commit latency low).

@@ -1205,7 +1205,10 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     if (role === "host") {
       const now = Date.now();
       const cutoff = now - LOCAL_HOST_REACTION_WINDOW_MS;
-      while (localHostReactionTimestamps.length > 0 && localHostReactionTimestamps[0]! <= cutoff) {
+      while (
+        localHostReactionTimestamps.length > 0 &&
+        (localHostReactionTimestamps[0] ?? Number.POSITIVE_INFINITY) <= cutoff
+      ) {
         localHostReactionTimestamps.shift();
       }
       const lastAt = localHostReactionTimestamps[localHostReactionTimestamps.length - 1];
@@ -2702,7 +2705,9 @@ export function mountNamesisApp(root: HTMLElement): () => void {
           }
           peerStatus = "offline";
           syncHostStatusBanner();
-          mountedView?.lobby?.patch(room!, peerStatus);
+          if (room) {
+            mountedView?.lobby?.patch(room, peerStatus);
+          }
           showToast("שגיאה בטעינת רכיב התקשורת — בדקו את החיבור ונסו שוב");
         });
     }
@@ -2925,14 +2930,14 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     const code = sanitizeRoomCode(rawCode);
     const trimmedNickname = rawNickname.trim();
     const nickname = asSpectator && trimmedNickname.length < 2 ? "צופה" : trimmedNickname;
-    const hasExplicitAvatar = Boolean(
+    const validChosenAvatar: PlayerAvatar | null =
       chosenAvatar &&
-        isValidAvatarEmoji(chosenAvatar.emoji) &&
-        isValidAvatarColor(chosenAvatar.color),
-    );
-    const activeAvatar: PlayerAvatar = hasExplicitAvatar
-      ? { emoji: chosenAvatar!.emoji, color: chosenAvatar!.color }
-      : { ...preferredAvatar };
+      isValidAvatarEmoji(chosenAvatar.emoji) &&
+      isValidAvatarColor(chosenAvatar.color)
+        ? { emoji: chosenAvatar.emoji, color: chosenAvatar.color }
+        : null;
+    const hasExplicitAvatar = validChosenAvatar !== null;
+    const activeAvatar: PlayerAvatar = validChosenAvatar ?? { ...preferredAvatar };
     if (hasExplicitAvatar) {
       preferredAvatar = { ...activeAvatar };
       savePlayerAvatar(preferredAvatar);
@@ -3790,7 +3795,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
               }
             },
             onUpdateAvatar: (nextAvatar) => {
-              if (!room || room.phase !== "lobby") return;
+              if (room?.phase !== "lobby") return;
               if (!isValidAvatarEmoji(nextAvatar.emoji) || !isValidAvatarColor(nextAvatar.color)) {
                 return;
               }
@@ -3829,7 +3834,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
               }
             },
             onUpdateNickname: (nextNickname) => {
-              if (!room || room.phase !== "lobby") return;
+              if (room?.phase !== "lobby") return;
               if (role !== "player" || !localPlayerId || !clientTransport) return;
               const trimmed = nextNickname.trim().slice(0, 18);
               if (trimmed.length < 2) return;
