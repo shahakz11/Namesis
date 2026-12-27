@@ -11296,6 +11296,10 @@ describe("WCAG 2.2 SC 2.5.3 Label in Name Guard", () => {
     );
     expect(rarestBtn).not.toBeNull();
     expect(commonBtn).not.toBeNull();
+    expect(rarestBtn?.getAttribute("aria-expanded")).toBe("false");
+    expect(commonBtn?.getAttribute("aria-expanded")).toBe("false");
+    expect(rarestBtn?.getAttribute("aria-pressed")).toBeNull();
+    expect(commonBtn?.getAttribute("aria-pressed")).toBeNull();
     assertButtonAriaLabelsMatchVisibleText(root, "podium-highlights");
 
     // First click lazily mounts #podium-insights-card and loads only the clicked highlight
@@ -11307,8 +11311,10 @@ describe("WCAG 2.2 SC 2.5.3 Label in Name Guard", () => {
     expect(mockedLoad).toHaveBeenCalledWith("עתליה");
     expect(root.querySelector<HTMLElement>("#podium-insights-slot")?.hidden).toBe(false);
     expect(root.querySelector("#podium-insights-card")?.textContent).toContain("885 אנשים בישראל");
-    expect(rarestBtn?.getAttribute("aria-pressed")).toBe("true");
-    expect(commonBtn?.getAttribute("aria-pressed")).toBe("false");
+    expect(rarestBtn?.getAttribute("aria-expanded")).toBe("true");
+    expect(commonBtn?.getAttribute("aria-expanded")).toBe("false");
+    expect(rarestBtn?.getAttribute("aria-pressed")).toBeNull();
+    expect(commonBtn?.getAttribute("aria-pressed")).toBeNull();
 
     // Clicking the second highlight switches without remounting
     let resolveCommon!: (val: NameInsights | null) => void;
@@ -11321,7 +11327,18 @@ describe("WCAG 2.2 SC 2.5.3 Label in Name Guard", () => {
     commonBtn!.click();
     expect(mockedLoad).toHaveBeenCalledTimes(2);
     expect(mockedLoad).toHaveBeenLastCalledWith("דוד");
-    expect(commonBtn?.getAttribute("aria-pressed")).toBe("true");
+    expect(rarestBtn?.getAttribute("aria-expanded")).toBe("false");
+    expect(commonBtn?.getAttribute("aria-expanded")).toBe("true");
+    expect(rarestBtn?.getAttribute("aria-pressed")).toBeNull();
+    expect(commonBtn?.getAttribute("aria-pressed")).toBeNull();
+
+    // Clicking the active highlight again collapses #podium-insights-slot
+    commonBtn!.click();
+    expect(root.querySelector<HTMLElement>("#podium-insights-slot")?.hidden).toBe(true);
+    expect(rarestBtn?.getAttribute("aria-expanded")).toBe("false");
+    expect(commonBtn?.getAttribute("aria-expanded")).toBe("false");
+    expect(rarestBtn?.getAttribute("aria-pressed")).toBeNull();
+    expect(commonBtn?.getAttribute("aria-pressed")).toBeNull();
 
     // Disposing podium view cancels in-flight load so stale response does not mutate DOM
     podiumView.dispose?.();
