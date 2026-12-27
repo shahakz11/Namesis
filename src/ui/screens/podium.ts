@@ -36,7 +36,8 @@ import {
   getMsUntilNextDailyReset,
   rankLeaderboard,
 } from "@/engine";
-import { type SoloCareerStats, type SoloRarestNameRecord, sanitizeBaseUrl } from "@/network";
+import type { SoloCareerStats, SoloRarestNameRecord } from "@/network/storage";
+import { sanitizeBaseUrl } from "@/network/url";
 import {
   type AppRole,
   type AudioCue,
@@ -49,11 +50,7 @@ import {
   type RoundResult,
 } from "@/types";
 import { createPlayerAvatarBadge } from "../components/avatarBadge";
-import {
-  createNameInsightsCard,
-  type NameInsightCandidate,
-  type NameInsightsCardHandle,
-} from "../components/nameInsightsCard";
+import type { NameInsightCandidate, NameInsightsCardHandle } from "../components/nameInsightsCard";
 import { createSoloCareerStrip } from "../components/soloCareerStrip";
 import {
   copyToClipboard,
@@ -66,6 +63,7 @@ import {
   mutateContainerPreservingFocus,
   triggerConfetti,
 } from "../dom";
+import { nameInsightsCardLoader } from "../lazyModules";
 
 export interface PodiumCallbacks {
   onPlayAgain: () => void;
@@ -797,8 +795,10 @@ export function createPodiumScreen(
     });
   }
 
+  let podiumDisposed = false;
   let podiumInsightsHandle: NameInsightsCardHandle | null = null;
   let activeHighlightName: string | null = null;
+  let pendingHighlightName: string | null = null;
   const highlightInspectButtons: Array<{ name: string; button: HTMLButtonElement }> = [];
 
   const podiumInsightsSlot = el("div", {
@@ -818,16 +818,12 @@ export function createPodiumScreen(
     }
   };
 
-  const inspectHighlightName = (name: string): void => {
-    if (!podiumInsightsSlot.hidden && activeHighlightName === name) {
-      podiumInsightsSlot.hidden = true;
-      activeHighlightName = null;
-      syncHighlightInspectButtons();
-      return;
-    }
-
+  const mountOrSelectPodiumInsights = (
+    name: string,
+    createCard: typeof import("../components/nameInsightsCard").createNameInsightsCard,
+  ): void => {
     if (!podiumInsightsHandle) {
-      podiumInsightsHandle = createNameInsightsCard({
+      podiumInsightsHandle = createCard({
         candidates: podiumInsightCandidates,
         id: "podium-insights-card",
         initialSelectedName: name,
@@ -852,6 +848,44 @@ export function createPodiumScreen(
         block: "nearest",
       });
     }
+  };
+
+  const inspectHighlightName = (name: string): void => {
+    if (!podiumInsightsSlot.hidden && activeHighlightName === name) {
+      podiumInsightsSlot.hidden = true;
+      activeHighlightName = null;
+      pendingHighlightName = null;
+      syncHighlightInspectButtons();
+      return;
+    }
+
+    const loadedCard = nameInsightsCardLoader.get();
+    if (loadedCard) {
+      mountOrSelectPodiumInsights(name, loadedCard.createNameInsightsCard);
+      return;
+    }
+
+    pendingHighlightName = name;
+    activeHighlightName = name;
+    podiumInsightsSlot.hidden = false;
+    syncHighlightInspectButtons();
+
+    void nameInsightsCardLoader
+      .load()
+      .then((mod) => {
+        if (podiumDisposed || podiumInsightsSlot.hidden || !pendingHighlightName) return;
+        const targetName = pendingHighlightName;
+        pendingHighlightName = null;
+        mountOrSelectPodiumInsights(targetName, mod.createNameInsightsCard);
+      })
+      .catch(() => {
+        if (!podiumDisposed) {
+          podiumInsightsSlot.hidden = true;
+          activeHighlightName = null;
+          pendingHighlightName = null;
+          syncHighlightInspectButtons();
+        }
+      });
   };
 
   const buildHighlightInspectButton = (
@@ -1214,6 +1248,7 @@ export function createPodiumScreen(
       renderStandings(nextRoom);
     },
     dispose: () => {
+      podiumDisposed = true;
       if (dailyCountdownInterval !== null && typeof window !== "undefined") {
         window.clearInterval(dailyCountdownInterval);
         dailyCountdownInterval = null;

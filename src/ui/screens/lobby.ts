@@ -46,11 +46,12 @@ import {
   createPlayerAvatarBadge,
   updateAvatarBadge,
 } from "../components/avatarBadge";
-import { type AvatarPickerView, createAvatarPicker } from "../components/avatarPicker";
+import type { AvatarPickerView } from "../components/avatarPicker";
 import { createInvitePanel } from "../components/invitePanel";
 import { createRadioPillGroup, type RadioPillGroupView } from "../components/radioPillGroup";
 import { createRecoveryActionButton } from "../components/recoveryBanner";
 import { el, formatHebrewCount, icon, replaceChildrenPreservingFocus } from "../dom";
+import { avatarPickerLoader } from "../lazyModules";
 
 export interface LobbyCallbacks {
   onUpdateSettings: (patch: Partial<GameSettings>) => void;
@@ -440,7 +441,23 @@ export function createLobbyScreen(
           isLobbyPickerOpen = !isLobbyPickerOpen;
           renderPlayerList(currentRoom);
           if (isLobbyPickerOpen) {
-            lobbyAvatarPicker?.focusSelected();
+            if (lobbyAvatarPicker) {
+              lobbyAvatarPicker.focusSelected();
+            } else if (!avatarPickerLoader.get()) {
+              void avatarPickerLoader
+                .load()
+                .then(() => {
+                  if (disposed || !isLobbyPickerOpen) return;
+                  renderPlayerList(currentRoom);
+                  lobbyAvatarPicker?.focusSelected();
+                })
+                .catch(() => {
+                  if (!disposed && isLobbyPickerOpen) {
+                    isLobbyPickerOpen = false;
+                    renderPlayerList(currentRoom);
+                  }
+                });
+            }
           }
         };
 
@@ -557,8 +574,9 @@ export function createLobbyScreen(
 
         if (isMe && isLobbyPickerOpen) {
           const currentAvatar = resolveEditableAvatar(player);
-          if (!lobbyAvatarPicker) {
-            lobbyAvatarPicker = createAvatarPicker({
+          const loadedPicker = avatarPickerLoader.get();
+          if (!lobbyAvatarPicker && loadedPicker) {
+            lobbyAvatarPicker = loadedPicker.createAvatarPicker({
               id: "lobby-avatar-picker",
               value: currentAvatar,
               onChange: (next) => {
@@ -570,20 +588,22 @@ export function createLobbyScreen(
                 playerList.querySelector<HTMLButtonElement>("#btn-toggle-avatar-picker")?.focus();
               },
             });
-          } else {
+          } else if (lobbyAvatarPicker) {
             lobbyAvatarPicker.setValue(currentAvatar);
           }
 
-          fragment.appendChild(
-            el(
-              "li",
-              {
-                className: "list-none",
-                dataset: { lobbyAvatarDrawerRow: "true" },
-              },
-              lobbyAvatarPicker.element,
-            ),
-          );
+          if (lobbyAvatarPicker) {
+            fragment.appendChild(
+              el(
+                "li",
+                {
+                  className: "list-none",
+                  dataset: { lobbyAvatarDrawerRow: "true" },
+                },
+                lobbyAvatarPicker.element,
+              ),
+            );
+          }
         }
       }
 
@@ -1121,6 +1141,11 @@ export function createLobbyScreen(
       size: "md",
     });
 
+    const soloAvatarPickerSlot = el("div", {
+      id: "solo-avatar-picker",
+      attrs: { hidden: true },
+    });
+
     const syncSoloAvatar = (next: PlayerAvatar): void => {
       soloAvatar = { ...next };
       if (soloAvatarBadge) {
@@ -1130,12 +1155,58 @@ export function createLobbyScreen(
       callbacks.onUpdateAvatar?.({ ...soloAvatar });
     };
 
+    const mountSoloAvatarPicker = (
+      createPicker: typeof import("../components/avatarPicker").createAvatarPicker,
+    ): void => {
+      if (!soloAvatarPicker) {
+        soloAvatarPicker = createPicker({
+          value: soloAvatar,
+          onChange: (next) => {
+            syncSoloAvatar(next);
+          },
+          onClose: () => {
+            setSoloPickerOpen(false);
+            soloAvatarToggleBtn.focus();
+          },
+        });
+        soloAvatarPickerSlot.replaceChildren(soloAvatarPicker.element);
+      } else {
+        soloAvatarPicker.setValue(soloAvatar);
+      }
+      soloAvatarPicker.element.hidden = false;
+      soloAvatarPickerSlot.hidden = false;
+    };
+
     const setSoloPickerOpen = (open: boolean): void => {
       isSoloPickerOpen = open;
-      if (soloAvatarPicker) {
-        soloAvatarPicker.element.hidden = !open;
-      }
       soloAvatarToggleBtn.setAttribute("aria-expanded", String(open));
+      if (!open) {
+        soloAvatarPickerSlot.hidden = true;
+        if (soloAvatarPicker) {
+          soloAvatarPicker.element.hidden = true;
+        }
+        return;
+      }
+
+      const loadedPicker = avatarPickerLoader.get();
+      if (loadedPicker) {
+        mountSoloAvatarPicker(loadedPicker.createAvatarPicker);
+        return;
+      }
+
+      void avatarPickerLoader
+        .load()
+        .then((mod) => {
+          if (disposed || !isSoloPickerOpen) return;
+          mountSoloAvatarPicker(mod.createAvatarPicker);
+        })
+        .catch(() => {
+          if (!disposed && isSoloPickerOpen) {
+            isSoloPickerOpen = false;
+            soloAvatarPickerSlot.hidden = true;
+            soloAvatarToggleBtn.setAttribute("aria-expanded", "false");
+          }
+        });
     };
 
     const soloAvatarToggleBtn = el(
@@ -1177,19 +1248,6 @@ export function createLobbyScreen(
       },
     });
 
-    soloAvatarPicker = createAvatarPicker({
-      id: "solo-avatar-picker",
-      value: soloAvatar,
-      onChange: (next) => {
-        syncSoloAvatar(next);
-      },
-      onClose: () => {
-        setSoloPickerOpen(false);
-        soloAvatarToggleBtn.focus();
-      },
-    });
-    soloAvatarPicker.element.hidden = true;
-
     const soloSetupCard = el(
       "section",
       {
@@ -1228,7 +1286,7 @@ export function createLobbyScreen(
         ),
         soloAvatarRandomBtn,
       ),
-      soloAvatarPicker.element,
+      soloAvatarPickerSlot,
       el(
         "div",
         { className: "flex flex-col gap-2" },

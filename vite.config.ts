@@ -178,18 +178,6 @@ export default defineConfig({
               name: "canvas-confetti",
               test: /node_modules[\\/]canvas-confetti[\\/]/,
             },
-            {
-              name: "avatar-picker",
-              test: /src[\\/]ui[\\/]components[\\/]avatarPicker/,
-            },
-            {
-              name: "name-insights-card",
-              test: /src[\\/]ui[\\/]components[\\/]nameInsightsCard/,
-            },
-            {
-              name: "invite-panel",
-              test: /src[\\/]ui[\\/]components[\\/]invitePanel/,
-            },
           ],
         },
       },
@@ -199,7 +187,7 @@ export default defineConfig({
     environment: "jsdom",
     globals: true,
     testTimeout: 15000,
-    setupFiles: ["./src/data/namesDb.ts"],
+    setupFiles: ["./src/data/namesDb.ts", "./tests/setupDeferredModules.ts"],
     include: ["src/**/*.test.ts", "tests/**/*.test.ts", "netlify/**/*.test.ts"],
   },
 });

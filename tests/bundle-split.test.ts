@@ -3,10 +3,50 @@ import { gzipSync } from "node:zlib";
 import { build } from "vite";
 import { describe, expect, it } from "vitest";
 
-const DEFERRED_CHUNKS = ["names-db", "peerjs", "qrcode", "canvas-confetti"] as const;
+const DEFERRED_LEAF_CHUNKS = ["names-db", "peerjs", "qrcode", "canvas-confetti"] as const;
+
+const FORBIDDEN_INITIAL_PRELOAD_SUBSTRINGS = [
+  ...DEFERRED_LEAF_CHUNKS,
+  "avatar-picker",
+  "avatarPicker",
+  "name-insights-card",
+  "nameInsightsCard",
+  "nameInsights",
+  "invite-panel",
+  "invitePanel",
+  "modals",
+  "hostTransport",
+  "clientTransport",
+  "lobby",
+  "countdown",
+  "input",
+  "results",
+  "podium",
+] as const;
+
+const FORBIDDEN_INITIAL_MODULE_SUBSTRINGS = [
+  "namesDbData.json",
+  "node_modules/peerjs",
+  "node_modules/qrcode",
+  "node_modules/canvas-confetti",
+  "src/ui/components/avatarPicker",
+  "src/ui/components/nameInsightsCard",
+  "src/ui/components/invitePanel",
+  "src/ui/modals",
+  "src/network/hostTransport",
+  "src/network/clientTransport",
+  "src/ui/screens/lobby",
+  "src/ui/screens/countdown",
+  "src/ui/screens/input",
+  "src/ui/screens/results",
+  "src/ui/screens/podium",
+  "virtual:name-insights-shards",
+] as const;
+
+const MAX_INITIAL_JS_GZIP_BYTES = 70 * 1024;
 
 describe("production bundle split regression guard", () => {
-  it("keeps names-db, peerjs, qrcode, and canvas-confetti out of the initial entry graph", async () => {
+  it("keeps initial JS <= 70 KB gzip and excludes deferred screens, transports, modals, and heavy UI from the initial entry graph", async () => {
     const result = await build({
       logLevel: "silent",
       build: {
@@ -26,15 +66,29 @@ describe("production bundle split regression guard", () => {
     expect(htmlAsset).toBeDefined();
     const htmlSource = htmlAsset && htmlAsset.type === "asset" ? String(htmlAsset.source) : "";
 
+    const scriptSrcs = [
+      ...htmlSource.matchAll(/<script[^>]*type="module"[^>]*src="([^"]+)"[^>]*>/g),
+    ]
+      .map((match) => match[1] ?? "")
+      .filter((src) => src.length > 0);
     const modulePreloadTags = htmlSource.match(/<link[^>]*rel="modulepreload"[^>]*>/g) ?? [];
-    for (const chunkName of DEFERRED_CHUNKS) {
+    const modulePreloadHrefs = modulePreloadTags
+      .map((tag) => tag.match(/href="([^"]+)"/)?.[1] ?? "")
+      .filter((href) => href.length > 0);
+
+    expect(scriptSrcs.length).toBeGreaterThanOrEqual(1);
+
+    // No deferred screen, transport, modal, or leaf UI chunk may be modulepreloaded
+    for (const forbidden of FORBIDDEN_INITIAL_PRELOAD_SUBSTRINGS) {
       expect(
-        modulePreloadTags.some((tag) => tag.includes(chunkName)),
-        `dist/index.html must not modulepreload "${chunkName}"`,
+        modulePreloadTags.some((tag) => tag.includes(forbidden)),
+        `dist/index.html must not modulepreload "${forbidden}"`,
       ).toBe(false);
     }
 
     const jsChunks = outputs.filter((item) => item.type === "chunk");
+    const chunkByFileName = new Map(jsChunks.map((chunk) => [chunk.fileName, chunk]));
+
     const entryChunks = jsChunks.filter((chunk) => chunk.isEntry);
     expect(entryChunks).toHaveLength(1);
     const entry = entryChunks[0];
@@ -42,23 +96,44 @@ describe("production bundle split regression guard", () => {
       throw new Error("Expected exactly one entry chunk");
     }
 
-    // Entry chunk must not statically import any deferred chunk
-    for (const chunkName of DEFERRED_CHUNKS) {
-      expect(
-        entry.imports.some((imp) => imp.includes(chunkName)),
-        `Entry chunk must not statically import "${chunkName}"`,
-      ).toBe(false);
+    // Collect every initial JS chunk referenced by <script type="module"> and <link rel="modulepreload">
+    const initialAssetPaths = Array.from(new Set([...scriptSrcs, ...modulePreloadHrefs]));
+    let totalInitialRawBytes = 0;
+    let totalInitialGzipBytes = 0;
+
+    for (const rawHref of initialAssetPaths) {
+      const normalized = rawHref.replace(/^\//, "");
+      const chunk = chunkByFileName.get(normalized);
+      expect(chunk, `Expected JS chunk for initial asset "${rawHref}"`).toBeDefined();
+      if (!chunk) continue;
+
+      totalInitialRawBytes += Buffer.byteLength(chunk.code, "utf8");
+      totalInitialGzipBytes += gzipSync(chunk.code, { level: 9 }).byteLength;
+
+      // Neither the entry chunk nor any modulepreloaded chunk may statically import deferred chunks
+      for (const forbidden of FORBIDDEN_INITIAL_PRELOAD_SUBSTRINGS) {
+        expect(
+          chunk.imports.some((imp) => imp.includes(forbidden)),
+          `Initial chunk "${chunk.fileName}" must not statically import "${forbidden}"`,
+        ).toBe(false);
+      }
+
+      // Neither the entry chunk nor any modulepreloaded chunk may inline deferred modules
+      const moduleIds = Object.keys(chunk.modules);
+      for (const forbiddenModule of FORBIDDEN_INITIAL_MODULE_SUBSTRINGS) {
+        expect(
+          moduleIds.some((id) => id.replace(/\\/g, "/").includes(forbiddenModule)),
+          `Initial chunk "${chunk.fileName}" must not inline "${forbiddenModule}"`,
+        ).toBe(false);
+      }
     }
 
-    // Entry chunk must not inline any of the deferred leaf modules
-    const entryModuleIds = Object.keys(entry.modules);
-    expect(entryModuleIds.some((id) => id.includes("namesDbData.json"))).toBe(false);
-    expect(entryModuleIds.some((id) => id.includes("node_modules/peerjs"))).toBe(false);
-    expect(entryModuleIds.some((id) => id.includes("node_modules/qrcode"))).toBe(false);
-    expect(entryModuleIds.some((id) => id.includes("node_modules/canvas-confetti"))).toBe(false);
+    // Combined initial JS across all <script type="module"> and <link rel="modulepreload"> tags <= 70 KB gzip (zlib level 9)
+    expect(totalInitialRawBytes).toBeLessThan(200 * 1024);
+    expect(totalInitialGzipBytes).toBeLessThanOrEqual(MAX_INITIAL_JS_GZIP_BYTES);
 
     // Each deferred leaf library must be emitted as its own separate async chunk
-    for (const chunkName of DEFERRED_CHUNKS) {
+    for (const chunkName of DEFERRED_LEAF_CHUNKS) {
       const chunk = jsChunks.find((c) => !c.isEntry && c.name === chunkName);
       expect(chunk, `Expected separate async chunk "${chunkName}"`).toBeDefined();
     }
@@ -66,11 +141,5 @@ describe("production bundle split regression guard", () => {
     // qrcode chunk must remain decoupled from peerjs
     const qrcodeChunk = jsChunks.find((c) => c.name === "qrcode");
     expect(qrcodeChunk?.imports.some((imp) => imp.includes("peerjs"))).toBe(false);
-
-    // Sanity check: entry bundle remains lean (well below the pre-optimization 546 KB raw / 166 KB gzip)
-    const entryRawBytes = Buffer.byteLength(entry.code, "utf8");
-    const entryGzipBytes = gzipSync(entry.code).byteLength;
-    expect(entryRawBytes).toBeLessThan(270 * 1024);
-    expect(entryGzipBytes).toBeLessThan(80 * 1024);
   });
 });

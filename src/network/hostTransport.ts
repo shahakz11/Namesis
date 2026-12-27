@@ -48,6 +48,7 @@ import {
   DEFAULT_RELAY_LIVENESS_SWEEP_INTERVAL_MS,
   DEFAULT_RELAY_MAX_CONSECUTIVE_ERRORS,
   DEFAULT_RELAY_RECONNECTING_ERRORS,
+  INVALID_REJOIN_REASON,
   isValidBroadcastEnvelope,
   MAX_HOST_RECONNECT_ATTEMPTS,
   MAX_UNAVAILABLE_ID_RETRIES,
@@ -64,9 +65,9 @@ import {
   teardownBroadcastChannel,
 } from "./transportHelpers";
 
-export type RoomSanitizer = (room: RoomState, peerPlayerId: string | null) => SanitizedRoomState;
+export { INVALID_REJOIN_REASON };
 
-export const INVALID_REJOIN_REASON = "לא הצלחנו לשחזר את החיבור הקודם לחדר. נסו להצטרף מחדש.";
+export type RoomSanitizer = (room: RoomState, peerPlayerId: string | null) => SanitizedRoomState;
 
 export interface JoinDecision {
   accepted: boolean;

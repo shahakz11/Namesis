@@ -18,7 +18,6 @@ export {
   type HostTransport,
   type HostTransportCallbacks,
   type HostTransportOptions,
-  INVALID_REJOIN_REASON,
   type JoinDecision,
   type RoomSanitizer,
 } from "./hostTransport";
@@ -33,6 +32,7 @@ export {
   DEFAULT_SESSION_TTL_MS,
   type FetchLike,
   HOST_SESSION_STORAGE_KEY,
+  INVALID_REJOIN_REASON,
   PEER_ID_PREFIX,
   type PeerErrorLike,
   type PeerFactory,
