@@ -204,19 +204,17 @@ describe("room", () => {
       }
     });
 
-    it("exposes current-round submissions during reveal and results, and omits raw submissions on podium", () => {
-      for (const phase of ["reveal", "results"] as const) {
-        const room = createRoomState("K7P2M");
-        room.phase = phase;
-        room.round = 1;
-        room.submissions[1] = {
-          p1: { playerId: "p1", rawName: "דוד", normalizedName: "דוד", submittedAt: 10 },
-          p2: { playerId: "p2", rawName: "תמר", normalizedName: "תמר", submittedAt: 20 },
-        };
+    it("exposes current-round submissions during results, and omits raw submissions on podium", () => {
+      const room = createRoomState("K7P2M");
+      room.phase = "results";
+      room.round = 1;
+      room.submissions[1] = {
+        p1: { playerId: "p1", rawName: "דוד", normalizedName: "דוד", submittedAt: 10 },
+        p2: { playerId: "p2", rawName: "תמר", normalizedName: "תמר", submittedAt: 20 },
+      };
 
-        const sanitized = sanitizeRoomForPeer(room, "p1");
-        expect(Object.keys(sanitized.submissions[1]!)).toEqual(["p1", "p2"]);
-      }
+      const sanitized = sanitizeRoomForPeer(room, "p1");
+      expect(Object.keys(sanitized.submissions[1]!)).toEqual(["p1", "p2"]);
 
       const podiumRoom = createRoomState("K7P2M");
       podiumRoom.phase = "podium";
@@ -445,10 +443,10 @@ describe("room", () => {
         expect(sanitized.spectators?.spec_1?.nickname).toBe("צופה 1");
       }
 
-      // On reveal, spectators receive the full round submissions
-      room.phase = "reveal";
-      const revealSanitized = sanitizeRoomForPeer(room, "spec_1");
-      expect(Object.keys(revealSanitized.submissions[1] ?? {})).toEqual(["p1", "p2"]);
+      // On results, spectators receive the full round submissions
+      room.phase = "results";
+      const resultsSanitized = sanitizeRoomForPeer(room, "spec_1");
+      expect(Object.keys(resultsSanitized.submissions[1] ?? {})).toEqual(["p1", "p2"]);
     });
 
     it("excludes spectators from areAllActiveSubmitted and counts only connected spectators", () => {

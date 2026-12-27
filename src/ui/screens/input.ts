@@ -109,7 +109,7 @@ function getLiveFeedbackToneClass(result: LiveInputValidation): string {
 }
 
 export interface InputCallbacks {
-  onSubmitGuess: (guess: string) => boolean | Promise<boolean> | void;
+  onSubmitGuess: (guess: string) => boolean | Promise<boolean> | undefined;
   onFinishRoundEarly: () => void;
   onKickPlayer: (playerId: string) => void;
   onTogglePause?: () => void;
@@ -604,7 +604,7 @@ export function createInputScreen(
             clearSubmitError();
             pendingGuessText = raw;
 
-            let submitOutcome: boolean | Promise<boolean> | void;
+            let submitOutcome: boolean | Promise<boolean> | undefined;
             try {
               submitOutcome = callbacks.onSubmitGuess(raw);
             } catch {
@@ -1513,7 +1513,8 @@ export function createInputScreen(
             }
 
             for (let i = 0; i < displayPlayers.length; i += 1) {
-              const player = displayPlayers[i]!;
+              const player = displayPlayers[i];
+              if (!player) continue;
               const done = submittedSet.has(player.id);
               const itemSig = getPlayerChipItemSignature(player, done, isHost, armedKickPlayerId);
               const existing = chipEntries.get(player.id);

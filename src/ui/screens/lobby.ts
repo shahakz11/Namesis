@@ -56,6 +56,7 @@ import {
   createAvatarBadge,
   createPlayerAvatarBadge,
   describeAvatar,
+  formatAvatarTriggerLabel,
   updateAvatarBadge,
 } from "../components/avatarBadge";
 import type { AvatarPickerView } from "../components/avatarPicker";
@@ -268,8 +269,6 @@ function renderPeerBadgeContent(
       label = "חיבור רשת לא זמין — עובד במצב מקומי";
       IconNode = WifiOff;
       break;
-    case "connecting":
-    case "idle":
     default:
       break;
   }
@@ -403,7 +402,13 @@ export function createLobbyScreen(
       })
     : null;
 
+  type LobbyAvatarTriggerId = "btn-lobby-avatar-badge" | "btn-toggle-avatar-picker";
+  const LOBBY_AVATAR_BADGE_BASE_LABEL = "שינוי אווטאר";
+  const LOBBY_AVATAR_TOGGLE_BASE_LABEL = "שנה אווטאר";
+  const SOLO_AVATAR_TOGGLE_BASE_LABEL = "בחירת אווטאר וצבע מסגרת";
+
   let isLobbyPickerOpen = false;
+  let lobbyPickerTriggerId: LobbyAvatarTriggerId = "btn-toggle-avatar-picker";
   let lobbyAvatarPicker: AvatarPickerView | null = null;
   let isEditingGuestNick = false;
   let guestNickDraft = "";
@@ -694,7 +699,22 @@ export function createLobbyScreen(
           );
         }
 
-        const toggleLobbyPicker = (): void => {
+        const closeLobbyPicker = (
+          focusTriggerId: LobbyAvatarTriggerId = lobbyPickerTriggerId,
+        ): void => {
+          if (!isLobbyPickerOpen) return;
+          isLobbyPickerOpen = false;
+          renderPlayerList(currentRoom);
+          const target =
+            playerList.querySelector<HTMLButtonElement>(`#${focusTriggerId}`) ??
+            playerList.querySelector<HTMLButtonElement>("#btn-toggle-avatar-picker");
+          target?.focus();
+        };
+
+        const toggleLobbyPicker = (triggerId: LobbyAvatarTriggerId): void => {
+          if (!isLobbyPickerOpen) {
+            lobbyPickerTriggerId = triggerId;
+          }
           isLobbyPickerOpen = !isLobbyPickerOpen;
           renderPlayerList(currentRoom);
           if (isLobbyPickerOpen) {
@@ -718,26 +738,39 @@ export function createLobbyScreen(
           }
         };
 
+        const editableAvatar = isMe ? resolveEditableAvatar(player) : null;
         const avatarBadge = createPlayerAvatarBadge(player, { size: "md" });
-        const avatarNode = isMe
-          ? el(
-              "button",
-              {
-                id: "btn-lobby-avatar-badge",
-                className:
-                  "min-h-[44px] min-w-[44px] rounded-xl inline-flex items-center justify-center shrink-0 hover:scale-[1.04] transition",
-                attrs: {
-                  type: "button",
-                  "aria-label": "שינוי אווטאר",
-                  "aria-expanded": String(isLobbyPickerOpen),
-                  "aria-controls": "lobby-avatar-picker",
-                  title: "שינוי אווטאר",
+        const avatarNode =
+          isMe && editableAvatar
+            ? el(
+                "button",
+                {
+                  id: "btn-lobby-avatar-badge",
+                  className:
+                    "min-h-[44px] min-w-[44px] rounded-xl inline-flex items-center justify-center shrink-0 hover:scale-[1.04] transition",
+                  attrs: {
+                    type: "button",
+                    "aria-label": formatAvatarTriggerLabel(
+                      editableAvatar,
+                      LOBBY_AVATAR_BADGE_BASE_LABEL,
+                    ),
+                    "aria-expanded": String(isLobbyPickerOpen),
+                    "aria-controls": "lobby-avatar-picker",
+                    title: "שינוי אווטאר",
+                  },
+                  on: {
+                    click: () => toggleLobbyPicker("btn-lobby-avatar-badge"),
+                    keydown: (ev) => {
+                      if (ev.key === "Escape" && isLobbyPickerOpen) {
+                        ev.preventDefault();
+                        closeLobbyPicker("btn-lobby-avatar-badge");
+                      }
+                    },
+                  },
                 },
-                on: { click: toggleLobbyPicker },
-              },
-              avatarBadge,
-            )
-          : avatarBadge;
+                avatarBadge,
+              )
+            : avatarBadge;
 
         const canEditGuestNickname = isMe && !player.isHost;
         const isEditingThisRow = canEditGuestNickname && isEditingGuestNick;
@@ -796,23 +829,36 @@ export function createLobbyScreen(
               )
             : null;
 
-        const editAvatarBtn = isMe
-          ? el(
-              "button",
-              {
-                id: "btn-toggle-avatar-picker",
-                className: `${isEditingThisRow ? "self-start " : ""}min-h-[44px] inline-flex items-center gap-1.5 bg-white/5 hover:bg-white/10 border border-white/15 text-slate-200 hover:text-white text-xs font-bold px-3 rounded-xl transition-colors`,
-                attrs: {
-                  type: "button",
-                  "aria-expanded": String(isLobbyPickerOpen),
-                  "aria-controls": "lobby-avatar-picker",
+        const editAvatarBtn =
+          isMe && editableAvatar
+            ? el(
+                "button",
+                {
+                  id: "btn-toggle-avatar-picker",
+                  className: `${isEditingThisRow ? "self-start " : ""}min-h-[44px] inline-flex items-center gap-1.5 bg-white/5 hover:bg-white/10 border border-white/15 text-slate-200 hover:text-white text-xs font-bold px-3 rounded-xl transition-colors`,
+                  attrs: {
+                    type: "button",
+                    "aria-label": formatAvatarTriggerLabel(
+                      editableAvatar,
+                      LOBBY_AVATAR_TOGGLE_BASE_LABEL,
+                    ),
+                    "aria-expanded": String(isLobbyPickerOpen),
+                    "aria-controls": "lobby-avatar-picker",
+                  },
+                  on: {
+                    click: () => toggleLobbyPicker("btn-toggle-avatar-picker"),
+                    keydown: (ev) => {
+                      if (ev.key === "Escape" && isLobbyPickerOpen) {
+                        ev.preventDefault();
+                        closeLobbyPicker("btn-toggle-avatar-picker");
+                      }
+                    },
+                  },
                 },
-                on: { click: toggleLobbyPicker },
-              },
-              el("span", { text: "🎲", attrs: { "aria-hidden": "true" } }),
-              el("span", { text: "שנה אווטאר" }),
-            )
-          : null;
+                el("span", { text: "🎲", attrs: { "aria-hidden": "true" } }),
+                el("span", { text: "שנה אווטאר" }),
+              )
+            : null;
 
         let guestEditContent: HTMLElement | null = null;
         if (isEditingThisRow) {
@@ -987,9 +1033,7 @@ export function createLobbyScreen(
                 callbacks.onUpdateAvatar?.(next);
               },
               onClose: () => {
-                isLobbyPickerOpen = false;
-                renderPlayerList(currentRoom);
-                playerList.querySelector<HTMLButtonElement>("#btn-toggle-avatar-picker")?.focus();
+                closeLobbyPicker();
               },
             });
           } else if (lobbyAvatarPicker) {
@@ -1841,6 +1885,7 @@ export function createLobbyScreen(
 
   let main: HTMLElement;
   let soloAvatarBadge: HTMLElement | null = null;
+  let soloAvatarToggleBtn: HTMLButtonElement | null = null;
   let soloAvatarPicker: AvatarPickerView | null = null;
 
   if (soloMode) {
@@ -1867,6 +1912,10 @@ export function createLobbyScreen(
       if (soloAvatarBadge) {
         updateAvatarBadge(soloAvatarBadge, soloAvatar.emoji, soloAvatar.color, "md");
       }
+      soloAvatarToggleBtn?.setAttribute(
+        "aria-label",
+        formatAvatarTriggerLabel(soloAvatar, SOLO_AVATAR_TOGGLE_BASE_LABEL),
+      );
       soloAvatarPicker?.setValue(soloAvatar);
       callbacks.onUpdateAvatar?.({ ...soloAvatar });
     };
@@ -1882,7 +1931,7 @@ export function createLobbyScreen(
           },
           onClose: () => {
             setSoloPickerOpen(false);
-            soloAvatarToggleBtn.focus();
+            soloAvatarToggleBtn?.focus();
           },
         });
         soloAvatarPickerSlot.replaceChildren(soloAvatarPicker.element);
@@ -1891,11 +1940,12 @@ export function createLobbyScreen(
       }
       soloAvatarPicker.element.hidden = false;
       soloAvatarPickerSlot.hidden = false;
+      soloAvatarPicker.focusSelected();
     };
 
     const setSoloPickerOpen = (open: boolean): void => {
       isSoloPickerOpen = open;
-      soloAvatarToggleBtn.setAttribute("aria-expanded", String(open));
+      soloAvatarToggleBtn?.setAttribute("aria-expanded", String(open));
       if (!open) {
         soloAvatarPickerSlot.hidden = true;
         if (soloAvatarPicker) {
@@ -1920,12 +1970,12 @@ export function createLobbyScreen(
           if (!disposed && isSoloPickerOpen) {
             isSoloPickerOpen = false;
             soloAvatarPickerSlot.hidden = true;
-            soloAvatarToggleBtn.setAttribute("aria-expanded", "false");
+            soloAvatarToggleBtn?.setAttribute("aria-expanded", "false");
           }
         });
     };
 
-    const soloAvatarToggleBtn = el(
+    soloAvatarToggleBtn = el(
       "button",
       {
         id: "btn-solo-avatar-toggle",
@@ -1933,7 +1983,7 @@ export function createLobbyScreen(
           "min-h-[48px] min-w-[48px] rounded-2xl bg-slate-950/75 hover:bg-slate-900 border border-slate-700/75 hover:border-indigo-400/60 inline-flex items-center justify-center shrink-0 transition",
         attrs: {
           type: "button",
-          "aria-label": "בחירת אווטאר וצבע מסגרת",
+          "aria-label": formatAvatarTriggerLabel(soloAvatar, SOLO_AVATAR_TOGGLE_BASE_LABEL),
           "aria-expanded": "false",
           "aria-controls": "solo-avatar-picker",
           title: "שינוי אווטאר",
@@ -1941,6 +1991,12 @@ export function createLobbyScreen(
         on: {
           click: () => {
             setSoloPickerOpen(!isSoloPickerOpen);
+          },
+          keydown: (ev) => {
+            if (ev.key === "Escape" && isSoloPickerOpen) {
+              ev.preventDefault();
+              setSoloPickerOpen(false);
+            }
           },
         },
       },
@@ -2217,6 +2273,10 @@ export function createLobbyScreen(
       if (soloPlayer) {
         const resolved = resolveEditableAvatar(soloPlayer);
         updateAvatarBadge(soloAvatarBadge, resolved.emoji, resolved.color, "md");
+        soloAvatarToggleBtn?.setAttribute(
+          "aria-label",
+          formatAvatarTriggerLabel(resolved, SOLO_AVATAR_TOGGLE_BASE_LABEL),
+        );
         soloAvatarPicker?.setValue(resolved);
       }
     }
