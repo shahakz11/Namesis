@@ -751,7 +751,7 @@ export function createHomeScreen(
     const phaseLabel =
       activeHostResume.phase === "lobby"
         ? "בלובי"
-        : activeHostResume.phase === "results" || activeHostResume.phase === "reveal"
+        : activeHostResume.phase === "results"
           ? `תוצאות סיבוב ${activeHostResume.round} מתוך ${activeHostResume.roundsCount}`
           : activeHostResume.phase === "podium"
             ? "מסך הסיום"

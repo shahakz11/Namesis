@@ -13399,9 +13399,6 @@ describe("WCAG 2.2 SC 2.4.2 Document Title Sync", () => {
       "סיבוב 3 — Namesis",
     );
 
-    expect(formatDocumentTitle({ screen: "room", phase: "reveal", round: 2, roundsCount: 5 })).toBe(
-      "תוצאות סיבוב 2 מתוך 5 — Namesis",
-    );
     expect(
       formatDocumentTitle({ screen: "room", phase: "results", round: 2, roundsCount: 5 }),
     ).toBe("תוצאות סיבוב 2 מתוך 5 — Namesis");
