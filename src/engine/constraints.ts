@@ -4,20 +4,18 @@
  */
 
 import { UNISEX_NAMES } from "@/data/namesMeta";
-import type {
-  ConstraintDefinition,
-  ConstraintId,
-  GameCountry,
-  LiveInputValidation,
-  RoomState,
+import {
+  type ConstraintDefinition,
+  type ConstraintId,
+  type CountryCode,
+  DEFAULT_COUNTRY_CODE,
+  type LiveInputValidation,
+  type RoomState,
 } from "@/types";
 import {
+  getCountryNormalizer,
   getFuzzyHebrewNameVariants,
-  hasInvalidHebrewChars,
-  isValidHebrewName,
   lettersOnly,
-  MAX_NAME_LENGTH,
-  MIN_NAME_LETTERS,
   normalizeHebrewName,
   unifyFinalLetters,
 } from "./normalize";
@@ -226,89 +224,136 @@ export function getConstraintById(id: ConstraintId): ConstraintDefinition {
   return CONSTRAINT_BY_ID.get(id) ?? OPEN_CONSTRAINT;
 }
 
-export function matchesConstraint(name: string, constraintId: ConstraintId): boolean {
-  const norm = normalizeHebrewName(name);
+export function matchesConstraint(
+  name: string,
+  constraintId: ConstraintId,
+  country: CountryCode = DEFAULT_COUNTRY_CODE,
+): boolean {
+  const norm = getCountryNormalizer(country).normalize(name);
   return getConstraintById(constraintId).matcher(norm);
 }
-
-const VALID_ENGLISH_NAME_REGEX = /^[A-Za-z]+(?:[\s\-'][A-Za-z]+)*$/;
-const NON_ENGLISH_CHAR_REGEX = /[^A-Za-z\s\-']/;
 
 /**
  * Validates live user typing during the `input` phase.
  *
- * Strictly checks syntax and deterministic constraint rules only:
+ * Strictly checks country-specific syntax and deterministic constraint rules only:
  * NEVER touches NAMES_DB and NEVER evaluates dictionary-backed constraints
  * (`liveClientCheck === false`, such as `unisex`) so zero spoilers leak.
  */
 export function validateLiveInput(
   rawInput: string,
   constraintId: ConstraintId,
-  country: GameCountry = "IL",
+  country: CountryCode = DEFAULT_COUNTRY_CODE,
 ): LiveInputValidation {
   const constraint = getConstraintById(constraintId);
-  const norm = normalizeHebrewName(rawInput);
+  const normalizer = getCountryNormalizer(country);
+  const raw = String(rawInput ?? "");
+  const isUs = normalizer.country === "US";
 
-  if (country === "US") {
-    if (!norm) {
+  if (isUs) {
+    if (!raw.trim()) {
       return {
         validSyntax: false,
+        matchesConstraint: constraint.liveClientCheck ? true : "deferred",
+        level: "neutral",
+        message: "Enter an English first name",
+        canSubmit: false,
+      };
+    }
+
+    if (raw.length > normalizer.maxRawLength) {
+      return {
+        validSyntax: false,
+        matchesConstraint: false,
+        level: "error",
+        message: `Name is too long (max ${normalizer.maxRawLength} characters)`,
+        canSubmit: false,
+      };
+    }
+
+    if (normalizer.hasInvalidChars(raw)) {
+      return {
+        validSyntax: false,
+        matchesConstraint: false,
+        level: "error",
+        message: "Use English letters only (no numbers or symbols)",
+        canSubmit: false,
+      };
+    }
+
+    const norm = normalizer.normalize(raw);
+    const letters = normalizer.lettersOnly(norm);
+
+    if (letters.length < normalizer.minLetters) {
+      return {
+        validSyntax: false,
+        matchesConstraint: false,
+        level: "neutral",
+        message: `Enter at least ${normalizer.minLetters} English letters`,
+        canSubmit: false,
+      };
+    }
+
+    if (letters.length > normalizer.maxLetters) {
+      return {
+        validSyntax: false,
+        matchesConstraint: false,
+        level: "error",
+        message: `Name is too long (max ${normalizer.maxLetters} letters)`,
+        canSubmit: false,
+      };
+    }
+
+    if (!normalizer.isValid(raw)) {
+      return {
+        validSyntax: false,
+        matchesConstraint: false,
+        level: "error",
+        message: "Invalid name format — use English letters only",
+        canSubmit: false,
+      };
+    }
+
+    if (!constraint.liveClientCheck) {
+      return {
+        validSyntax: true,
         matchesConstraint: "deferred",
-        level: "neutral",
-        message: "Type an English first name",
-        canSubmit: false,
+        level: "valid",
+        message: `${constraint.label} — checked at end of round`,
+        canSubmit: true,
       };
     }
 
-    if (norm.length > MAX_NAME_LENGTH) {
+    if (constraint.id === "none") {
       return {
-        validSyntax: false,
-        matchesConstraint: false,
-        level: "error",
-        message: `השם ארוך מדי (עד ${MAX_NAME_LENGTH} תווים)`,
-        canSubmit: false,
+        validSyntax: true,
+        matchesConstraint: true,
+        level: "valid",
+        message: "✓ Valid English name — ready to submit",
+        canSubmit: true,
       };
     }
 
-    if (NON_ENGLISH_CHAR_REGEX.test(norm)) {
+    if (constraint.matcher(norm)) {
       return {
-        validSyntax: false,
-        matchesConstraint: false,
-        level: "error",
-        message: "אותיות באנגלית בלבד (A-Z)",
-        canSubmit: false,
-      };
-    }
-
-    const englishLetters = norm.replace(/[^A-Za-z]/g, "");
-    if (englishLetters.length < MIN_NAME_LETTERS) {
-      return {
-        validSyntax: false,
-        matchesConstraint: false,
-        level: "neutral",
-        message: `הקלידו לפחות ${MIN_NAME_LETTERS} אותיות באנגלית`,
-        canSubmit: false,
-      };
-    }
-
-    if (!VALID_ENGLISH_NAME_REGEX.test(norm)) {
-      return {
-        validSyntax: false,
-        matchesConstraint: false,
-        level: "error",
-        message: "פורמט שם לא תקין — בדקו רווחים, מקפים וגרשיים",
-        canSubmit: false,
+        validSyntax: true,
+        matchesConstraint: true,
+        level: "valid",
+        message: "✓ Matches round constraint",
+        canSubmit: true,
       };
     }
 
     return {
       validSyntax: true,
-      matchesConstraint: constraint.id === "none" ? true : "deferred",
-      level: "valid",
-      message: "✓ שם תקין באנגלית — אפשר לשלוח",
-      canSubmit: true,
+      matchesConstraint: false,
+      level: "warning",
+      message: `⚠ ${constraint.description}`,
+      canSubmit: false,
     };
   }
+
+  const norm = normalizer.normalize(raw);
 
   if (!norm) {
     return {
@@ -320,17 +365,17 @@ export function validateLiveInput(
     };
   }
 
-  if (norm.length > MAX_NAME_LENGTH) {
+  if (norm.length > normalizer.maxRawLength) {
     return {
       validSyntax: false,
       matchesConstraint: false,
       level: "error",
-      message: `השם ארוך מדי (עד ${MAX_NAME_LENGTH} תווים)`,
+      message: `השם ארוך מדי (עד ${normalizer.maxRawLength} תווים)`,
       canSubmit: false,
     };
   }
 
-  if (hasInvalidHebrewChars(norm)) {
+  if (normalizer.hasInvalidChars(norm)) {
     return {
       validSyntax: false,
       matchesConstraint: false,
@@ -340,18 +385,18 @@ export function validateLiveInput(
     };
   }
 
-  const letters = lettersOnly(norm);
-  if (letters.length < MIN_NAME_LETTERS) {
+  const letters = normalizer.lettersOnly(norm);
+  if (letters.length < normalizer.minLetters) {
     return {
       validSyntax: false,
       matchesConstraint: false,
       level: "neutral",
-      message: `הקלידו לפחות ${MIN_NAME_LETTERS} אותיות בעברית`,
+      message: `הקלידו לפחות ${normalizer.minLetters} אותיות בעברית`,
       canSubmit: false,
     };
   }
 
-  if (!isValidHebrewName(norm)) {
+  if (!normalizer.isValid(norm)) {
     return {
       validSyntax: false,
       matchesConstraint: false,

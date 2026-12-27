@@ -1,11 +1,16 @@
 import { describe, expect, it, vi } from "vitest";
 import { NAMES_DB, NAMES_DB_COUNT } from "@/data/namesDb";
 import {
+  getCountryNormalizer,
   getFuzzyHebrewNameVariants,
   getHebrewNameVariants,
   hasFinalEligibleLetter,
+  hasInvalidEnglishChars,
+  hasInvalidHebrewChars,
+  isValidEnglishName,
   isValidHebrewName,
   lettersOnly,
+  normalizeEnglishName,
   normalizeHebrewName,
   resolveHebrewName,
   unifyFinalLetters,
@@ -247,6 +252,126 @@ describe("normalize", () => {
       expect(keys.length).toBeGreaterThanOrEqual(19734);
       const invalid = keys.filter((k) => !isValidHebrewName(k));
       expect(invalid).toEqual([]);
+    });
+  });
+
+  describe("getCountryNormalizer", () => {
+    it("defaults to IL and matches existing Hebrew helpers identically", () => {
+      const defaultNorm = getCountryNormalizer();
+      const ilNorm = getCountryNormalizer("IL");
+
+      expect(defaultNorm).toBe(ilNorm);
+      expect(ilNorm.country).toBe("IL");
+
+      const samples = ["דָּוִד", "בת־שבע", "  בן   ציון ", "אברהם", "ג׳ון", 'רמב"ם', "David", ""];
+      for (const sample of samples) {
+        const normalized = normalizeHebrewName(sample);
+        expect(ilNorm.normalize(sample)).toBe(normalized);
+        expect(ilNorm.toDedupeKey(sample)).toBe(unifyFinalLetters(normalized));
+        expect(ilNorm.lettersOnly(normalized)).toBe(lettersOnly(normalized));
+        expect(ilNorm.hasInvalidChars(normalized)).toBe(hasInvalidHebrewChars(normalized));
+        expect(ilNorm.isValid(sample)).toBe(isValidHebrewName(sample));
+      }
+
+      const exact = new Map([["בת-שבע", 120]]);
+      const fuzzy = new Map([["אברהמ", 500]]);
+      expect(
+        ilNorm.resolve(
+          "בת שבע",
+          (v) => exact.get(v),
+          (v) => fuzzy.get(v),
+        ),
+      ).toBe(120);
+      expect(
+        ilNorm.resolve(
+          "אברהם",
+          (v) => exact.get(v),
+          (v) => fuzzy.get(v),
+        ),
+      ).toBe(500);
+    });
+
+    it("normalizes US SSA English names with NFD diacritic folding, separator stripping, and Title Case", () => {
+      const us = getCountryNormalizer("US");
+      expect(us.country).toBe("US");
+
+      expect(us.normalize("José")).toBe("Jose");
+      expect(us.normalize("  José  ")).toBe("Jose");
+      expect(us.normalize("Mary-Ann")).toBe("Maryann");
+      expect(us.normalize("Mary Ann")).toBe("Maryann");
+      expect(us.normalize("Mary   Ann")).toBe("Maryann");
+      expect(us.normalize("Mary—Ann")).toBe("Maryann");
+      expect(us.normalize("O'Connor")).toBe("Oconnor");
+      expect(us.normalize("O’Connor")).toBe("Oconnor");
+      expect(us.normalize("LIAM")).toBe("Liam");
+      expect(us.normalize("lIaM")).toBe("Liam");
+      expect(us.normalize("François")).toBe("Francois");
+      expect(us.normalize("Zoë")).toBe("Zoe");
+      expect(normalizeEnglishName("   ")).toBe("");
+    });
+
+    it("produces lowercase deduplication keys collapsing case, accents, and punctuation variants", () => {
+      const us = getCountryNormalizer("US");
+      expect(us.toDedupeKey("Mary-Ann")).toBe("maryann");
+      expect(us.toDedupeKey("Mary Ann")).toBe("maryann");
+      expect(us.toDedupeKey("maryann")).toBe("maryann");
+      expect(us.toDedupeKey("MARYANN")).toBe("maryann");
+      expect(us.toDedupeKey("José")).toBe("jose");
+      expect(us.toDedupeKey("O'Connor")).toBe("oconnor");
+    });
+
+    it("validates legal US SSA names (2-15 ASCII letters after folding) and rejects invalid inputs", () => {
+      const us = getCountryNormalizer("US");
+
+      // Valid US SSA inputs
+      expect(us.isValid("Jo")).toBe(true);
+      expect(us.isValid("José")).toBe(true);
+      expect(us.isValid("Mary-Ann")).toBe(true);
+      expect(us.isValid("Mary Ann")).toBe(true);
+      expect(us.isValid("O'Connor")).toBe(true);
+      expect(us.isValid("O’Connor")).toBe(true);
+      expect(us.isValid("LIAM")).toBe(true);
+      expect(us.isValid("A".repeat(15))).toBe(true);
+      expect(isValidEnglishName("Christopherjohn")).toBe(true);
+
+      // Invalid US SSA inputs: length bounds, digits, Hebrew, symbols, non-NFD ligatures, raw > 30
+      expect(us.isValid("")).toBe(false);
+      expect(us.isValid("   ")).toBe(false);
+      expect(us.isValid("---")).toBe(false);
+      expect(us.isValid("A")).toBe(false);
+      expect(us.isValid("A".repeat(16))).toBe(false);
+      expect(us.isValid("Liam2")).toBe(false);
+      expect(us.isValid("12345")).toBe(false);
+      expect(us.isValid("דוד")).toBe(false);
+      expect(us.isValid("Mary@Ann")).toBe(false);
+      expect(us.isValid("<script>")).toBe(false);
+      expect(us.isValid("Ægir")).toBe(false);
+      expect(us.isValid("Straße")).toBe(false);
+      // Raw length > 30 rejected before stripping separators
+      expect(us.isValid(`A${"-".repeat(29)}B`)).toBe(false);
+      expect(us.isValid(`${" ".repeat(31)}Jo`)).toBe(false);
+      expect(us.isValid(`Mary${" ".repeat(25)}Ann`)).toBe(false);
+
+      expect(hasInvalidEnglishChars("José")).toBe(false);
+      expect(hasInvalidEnglishChars("Mary-Ann")).toBe(false);
+      expect(hasInvalidEnglishChars("O’Connor")).toBe(false);
+      expect(hasInvalidEnglishChars("Liam2")).toBe(true);
+      expect(hasInvalidEnglishChars("דוד")).toBe(true);
+    });
+
+    it("resolves exact and fuzzy US lookup variants without invoking fuzzyLookup on exact hit", () => {
+      const us = getCountryNormalizer("US");
+      const exact = new Map([["Maryann", 4200]]);
+      const fuzzy = new Map([["oconnor", 85]]);
+      const fuzzySpy = vi.fn((v: string) => fuzzy.get(v));
+
+      expect(us.resolve("Maryann", (v) => exact.get(v), fuzzySpy)).toBe(4200);
+      expect(fuzzySpy).not.toHaveBeenCalled();
+
+      expect(us.resolve("Oconnor", (v) => exact.get(v), fuzzySpy)).toBe(85);
+      expect(fuzzySpy).toHaveBeenCalledWith("oconnor");
+
+      expect(us.resolve("", (v) => exact.get(v), fuzzySpy)).toBeNull();
     });
   });
 });

@@ -153,6 +153,47 @@ describe("constraints", () => {
       expect(unisexValid.message).toBe(nonUnisex.message);
       expect(nonUnisex.message).toBe(invented.message);
     });
+
+    it("validates US English inputs with SSA folding and returns English syntax errors", () => {
+      for (const valid of ["José", "Mary-Ann", "Mary Ann", "O'Connor", "LIAM"]) {
+        const res = validateLiveInput(valid, "none", "US");
+        expect(res.validSyntax).toBe(true);
+        expect(res.canSubmit).toBe(true);
+        expect(res.level).toBe("valid");
+      }
+
+      const empty = validateLiveInput("   ", "none", "US");
+      expect(empty.canSubmit).toBe(false);
+      expect(empty.level).toBe("neutral");
+
+      const tooShort = validateLiveInput("A", "none", "US");
+      expect(tooShort.canSubmit).toBe(false);
+      expect(tooShort.level).toBe("neutral");
+
+      const digits = validateLiveInput("Liam123", "none", "US");
+      expect(digits.validSyntax).toBe(false);
+      expect(digits.canSubmit).toBe(false);
+      expect(digits.level).toBe("error");
+      expect(digits.message).toMatch(/English letters/i);
+
+      const hebrew = validateLiveInput("דוד", "none", "US");
+      expect(hebrew.validSyntax).toBe(false);
+      expect(hebrew.canSubmit).toBe(false);
+      expect(hebrew.level).toBe("error");
+      expect(hebrew.message).toMatch(/English letters/i);
+
+      const tooManyLetters = validateLiveInput("A".repeat(16), "none", "US");
+      expect(tooManyLetters.validSyntax).toBe(false);
+      expect(tooManyLetters.canSubmit).toBe(false);
+      expect(tooManyLetters.level).toBe("error");
+      expect(tooManyLetters.message).toMatch(/15/);
+
+      const rawTooLong = validateLiveInput(`Mary${"-".repeat(25)}Ann`, "none", "US");
+      expect(rawTooLong.validSyntax).toBe(false);
+      expect(rawTooLong.canSubmit).toBe(false);
+      expect(rawTooLong.level).toBe("error");
+      expect(rawTooLong.message).toMatch(/30/);
+    });
   });
 
   describe("selectNextConstraint", () => {
