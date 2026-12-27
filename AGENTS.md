@@ -4,7 +4,7 @@ Instructions for coding agents and contributors working on **Namesis**.
 
 ## Runtime & Environment
 
-- **Node.js 22 LTS** (`>=22.13.0`), matching `.nvmrc`, `package.json` (`engines.node`), `netlify.toml` (`NODE_VERSION = "22"`), `.github/workflows/ci.yml`, and `@types/node` `^22.15.0` in `package.json`.
+- **Node.js 22 LTS** (`>=22.22.2`), matching `.nvmrc`, `package.json` (`engines.node`), `netlify.toml` (`NODE_VERSION = "22"`), `.github/workflows/ci.yml`, and `@types/node` `^22.20.8` in `package.json`.
 - Installed Netlify packages (`@netlify/functions` and `@netlify/blobs`) require Node.js `>=22.12.0`.
 
 ## Local Verification (CI Parity)

@@ -5,7 +5,7 @@
   "description": "Namesis — משחק מסיבות בזמן אמת לבחירת השם הפרטי הישראלי הנדיר ביותר",
   "type": "module",
   "engines": {
-    "node": ">=22.13.0"
+    "node": ">=22.22.2"
   },
   "scripts": {
     "dev": "vite",
@@ -35,7 +35,7 @@
     "@biomejs/biome": "2.6.12",
     "@tailwindcss/vite": "^4.1.4",
     "@types/canvas-confetti": "^1.9.0",
-    "@types/node": "^26.6.12",
+    "@types/node": "^22.20.8",
     "@types/qrcode": "^1.5.5",
     "husky": "^9.1.7",
     "jsdom": "^31.3.0",
