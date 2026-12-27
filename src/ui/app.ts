@@ -486,6 +486,19 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   });
   toastEl.appendChild(toastInner);
 
+  const toastRegion = el(
+    "div",
+    {
+      id: "toast-region",
+      attrs: {
+        role: "region",
+        "aria-label": "התראות מערכת",
+        hidden: true,
+      },
+    },
+    toastEl,
+  );
+
   const isToastOpenInTopLayer = (): boolean => {
     if (isToastPopoverOpen) return true;
     try {
@@ -535,23 +548,16 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     toastEl.style.setProperty("--namesis-toast-bottom-offset", `${bottomOffsetPx}px`);
   };
 
-  const syncToastMountTarget = (): void => {
+  const syncToastMountTarget = (): boolean => {
     const openDialog = modalRoot.querySelector<HTMLDialogElement>("dialog[open]");
     const mountedInModal = openDialog !== null;
-    const targetParent: HTMLElement = openDialog ?? root;
+    const targetParent: HTMLElement = openDialog ?? toastRegion;
     if (toastEl.parentElement !== targetParent) {
       safeHideToastPopover();
-      if (targetParent === root) {
-        if (modalRoot.parentElement === root) {
-          root.insertBefore(toastEl, modalRoot);
-        } else {
-          root.appendChild(toastEl);
-        }
-      } else {
-        targetParent.appendChild(toastEl);
-      }
+      targetParent.appendChild(toastEl);
     }
     syncToastBottomOffset(mountedInModal);
+    return mountedInModal;
   };
 
   const showToast = (message: string): void => {
@@ -566,7 +572,8 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       toastHideTimeoutHandle = null;
     }
 
-    syncToastMountTarget();
+    const mountedInModal = syncToastMountTarget();
+    toastRegion.hidden = mountedInModal;
     toastInner.textContent = message;
     announcePolite(message);
 
@@ -601,12 +608,13 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       toastInner.classList.add("pointer-events-none");
       toastTimeoutHandle = null;
 
-      if (hasPopoverApi) {
-        toastHideTimeoutHandle = window.setTimeout(() => {
+      toastHideTimeoutHandle = window.setTimeout(() => {
+        if (hasPopoverApi) {
           safeHideToastPopover();
-          toastHideTimeoutHandle = null;
-        }, 200);
-      }
+        }
+        toastRegion.hidden = true;
+        toastHideTimeoutHandle = null;
+      }, 200);
     }, 3200);
   };
 
@@ -840,7 +848,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     topNav,
     hostStatusBanner.element,
     screenMount,
-    toastEl,
+    toastRegion,
     modalRoot,
   );
   const unmountRootAnnouncer = mountAnnouncerScope(root, "root");
@@ -1220,6 +1228,16 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     if (connectedPlayers.length < 2) {
       showToast("נדרשים לפחות 2 שחקנים כדי להתחיל");
       return;
+    }
+
+    if (!activeDailyChallenge && room.settings.constraintMode === "custom") {
+      const activeCustomPool = (room.settings.customConstraintPool ?? []).filter(
+        (id) => id !== "none",
+      );
+      if (activeCustomPool.length === 0) {
+        showToast("יש לבחור לפחות חוק אחד במצב מותאם אישית");
+        return;
+      }
     }
 
     // Snapshot ranks before this round for leaderboard arrows (skip Round 1 where all players start tied at 0)
@@ -2336,6 +2354,20 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         broadcastHostRoom();
         patchActiveRoomView();
       },
+      onClientUpdateNickname: (playerId, nextNickname) => {
+        if (!room || role !== "host" || room.phase !== "lobby") return;
+        if (isReservedLocalPlayerId(playerId)) return;
+        if (getOwnRecordValue(room.spectators, playerId)) return;
+        const trimmed = nextNickname.trim().slice(0, 18);
+        if (trimmed.length < 2) return;
+        const target = getOwnRecordValue(room.players, playerId);
+        if (!target || target.isHost || target.isBot) return;
+        const resolved = disambiguateNickname(trimmed, room.players, playerId);
+        if (target.nickname === resolved && trimmed === resolved) return;
+        target.nickname = resolved;
+        broadcastHostRoom();
+        patchActiveRoomView();
+      },
       onClientSubmit: (playerId, targetRound, guess) => {
         if (!room || role !== "host") return;
         if (isReservedLocalPlayerId(playerId)) return;
@@ -2959,6 +2991,25 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     room = incoming;
     screen = "room";
 
+    if (role === "player" && localPlayerId) {
+      const syncedSelf = getOwnRecordValue(incoming.players, localPlayerId);
+      if (syncedSelf?.nickname) {
+        const currentSession = loadPlayerSession();
+        if (
+          currentSession &&
+          sanitizeRoomCode(currentSession.roomCode) === incoming.code &&
+          currentSession.playerId === localPlayerId &&
+          currentSession.nickname !== syncedSelf.nickname
+        ) {
+          savePlayerSession({
+            ...currentSession,
+            nickname: syncedSelf.nickname,
+            savedAt: Date.now(),
+          });
+        }
+      }
+    }
+
     if (
       role === "player" &&
       localPlayerId &&
@@ -3494,6 +3545,27 @@ export function mountNamesisApp(root: HTMLElement): () => void {
                   savedAt: Date.now(),
                 });
               }
+            }
+          },
+          onUpdateNickname: (nextNickname) => {
+            if (!room || room.phase !== "lobby") return;
+            if (role !== "player" || !localPlayerId || !clientTransport) return;
+            const trimmed = nextNickname.trim().slice(0, 18);
+            if (trimmed.length < 2) return;
+            const sent = clientTransport.updateNickname?.(trimmed);
+            if (sent === false) return;
+            const selfPlayer = getOwnRecordValue(room.players, localPlayerId);
+            if (selfPlayer) {
+              selfPlayer.nickname = trimmed;
+              lobbyView.patch(room, peerStatus);
+            }
+            const currentSession = loadPlayerSession();
+            if (currentSession && sanitizeRoomCode(currentSession.roomCode) === room.code) {
+              savePlayerSession({
+                ...currentSession,
+                nickname: trimmed,
+                savedAt: Date.now(),
+              });
             }
           },
           onAddBot: (count) => addBotsToRoom(count),

@@ -14,9 +14,12 @@ export {
 } from "./bots";
 
 export {
+  ALL_ACTIVE_CONSTRAINT_IDS,
+  CLASSIC_ACTIVE_CONSTRAINT_IDS,
   getConstraintById,
   matchesConstraint,
   ROUND_CONSTRAINTS,
+  SPICY_ACTIVE_CONSTRAINT_IDS,
   selectNextConstraint,
   validateLiveInput,
 } from "./constraints";

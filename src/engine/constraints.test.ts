@@ -211,5 +211,28 @@ describe("constraints", () => {
       expect(["starts_alef", "ends_he"]).toContain(r3);
       expect(r3).not.toBe(r2);
     });
+
+    it("draws round 1 and later rounds strictly from customConstraintPool without repeating until exhausted", () => {
+      const pool = ["starts_alef", "ends_he", "no_yod_vav"] as const;
+      const room = createRoomState("CUST1", {
+        constraintMode: "custom",
+        customConstraintId: "none",
+        customConstraintPool: [...pool, "none", "starts_alef"],
+      });
+
+      const seen = new Set<string>();
+      for (let round = 1; round <= pool.length; round++) {
+        const picked = selectNextConstraint(room, round);
+        expect(pool).toContain(picked);
+        expect(seen.has(picked)).toBe(false);
+        seen.add(picked);
+        room.usedConstraints.push(picked);
+      }
+      expect(seen.size).toBe(pool.length);
+
+      // Once exhausted, next round still draws strictly from the pool
+      const r4 = selectNextConstraint(room, 4);
+      expect(pool).toContain(r4);
+    });
   });
 });
