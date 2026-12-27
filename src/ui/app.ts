@@ -909,6 +909,8 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   );
   const unmountRootAnnouncer = mountAnnouncerScope(root, "root");
 
+  let lastHeaderLockState: boolean | null = null;
+
   const syncHeaderChrome = (): void => {
     const inRoom = screen === "room" && room !== null;
     backBtn.hidden = !inRoom;
@@ -919,26 +921,29 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     headerLockBtn.hidden = !showHeaderLock;
     if (showHeaderLock && room) {
       const locked = Boolean(room.isLocked);
-      headerLockBtn.setAttribute("aria-pressed", String(locked));
-      headerLockBtn.setAttribute(
-        "aria-label",
-        locked ? "החדר נעול — לחצו לפתיחת החדר" : "החדר פתוח — לחצו לנעילת החדר",
-      );
-      headerLockBtn.setAttribute("title", locked ? "החדר נעול" : "החדר פתוח");
-      headerLockBtn.dataset.roomLocked = String(locked);
-      headerLockBtn.className = locked
-        ? "min-h-[44px] min-w-[44px] px-2.5 sm:px-3.5 rounded-xl bg-amber-400/20 hover:bg-amber-400/30 border border-amber-400/55 text-amber-200 text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition"
-        : "min-h-[44px] min-w-[44px] px-2.5 sm:px-3.5 rounded-xl glass-pill hover:bg-slate-800/90 text-slate-200 text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition";
-      headerLockBtn.replaceChildren(
-        icon(
-          locked ? Lock : LockOpen,
-          locked ? "w-4 h-4 text-amber-300 shrink-0" : "w-4 h-4 text-slate-300 shrink-0",
-        ),
-        el("span", {
-          className: "hidden sm:inline whitespace-nowrap",
-          text: locked ? "החדר נעול" : "החדר פתוח",
-        }),
-      );
+      if (locked !== lastHeaderLockState) {
+        lastHeaderLockState = locked;
+        headerLockBtn.setAttribute("aria-pressed", String(locked));
+        headerLockBtn.setAttribute(
+          "aria-label",
+          locked ? "החדר נעול — לחצו לפתיחת החדר" : "החדר פתוח — לחצו לנעילת החדר",
+        );
+        headerLockBtn.setAttribute("title", locked ? "החדר נעול" : "החדר פתוח");
+        headerLockBtn.dataset.roomLocked = String(locked);
+        headerLockBtn.className = locked
+          ? "min-h-[44px] min-w-[44px] px-2.5 sm:px-3.5 rounded-xl bg-amber-400/20 hover:bg-amber-400/30 border border-amber-400/55 text-amber-200 text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition"
+          : "min-h-[44px] min-w-[44px] px-2.5 sm:px-3.5 rounded-xl glass-pill hover:bg-slate-800/90 text-slate-200 text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition";
+        headerLockBtn.replaceChildren(
+          icon(
+            locked ? Lock : LockOpen,
+            locked ? "w-4 h-4 text-amber-300 shrink-0" : "w-4 h-4 text-slate-300 shrink-0",
+          ),
+          el("span", {
+            className: "hidden sm:inline whitespace-nowrap",
+            text: locked ? "החדר נעול" : "החדר פתוח",
+          }),
+        );
+      }
     }
     // Keep "איך משחקים?" label visible on Home (plenty of space) and icon-only on <sm inside a room so 390px mobile never clips #btn-mute
     helpBtnLabel.className = inRoom ? "hidden sm:inline whitespace-nowrap" : "whitespace-nowrap";
