@@ -329,6 +329,18 @@ export function formatNumber(value: number): string {
 }
 
 /**
+ * Formats a Hebrew count with explicit singular and plural forms so masculine and
+ * feminine nouns remain grammatical (`"שחקן אחד"` vs `"2 שחקנים"`, `"0 שחקנים"`).
+ */
+export function formatHebrewCount(count: number, singularText: string, pluralNoun: string): string {
+  const normalized = Number.isFinite(count) ? Math.round(count) : 0;
+  if (normalized === 1) {
+    return singularText;
+  }
+  return `${formatNumber(normalized)} ${pluralNoun}`;
+}
+
+/**
  * Returns true when an error thrown by `navigator.share()` represents user cancellation (`AbortError`).
  */
 export function isShareAbortError(err: unknown): boolean {
