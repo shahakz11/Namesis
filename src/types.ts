@@ -11,6 +11,11 @@
  * - src/ui/       : XSS-safe DOM rendering, responsive RTL screens, modals, QR, confetti, live input hints
  */
 
+import type { CountryCode } from "./engine/normalize";
+
+export { DEFAULT_COUNTRY_CODE } from "./engine/normalize";
+export type { CountryCode };
+
 export type RoundPhase =
   "lobby" | "countdown" | "input" | "finalizing" | "reveal" | "results" | "podium";
 
@@ -79,6 +84,7 @@ export interface GameSettings {
   hostPlays: boolean;
   allowSpectators?: boolean;
   countdownSec: number;
+  country?: CountryCode;
 }
 
 export const MAX_PLAYERS_PER_ROOM = 24;

@@ -4,14 +4,13 @@
  */
 
 import { getLoadedNamesDb, loadNamesDb } from "@/data/namesMeta";
-import type { LookupSource, NameLookupResult } from "@/types";
 import {
-  getFuzzyHebrewNameVariants,
-  isValidHebrewName,
-  normalizeHebrewName,
-  resolveHebrewName,
-  unifyFinalLetters,
-} from "./normalize";
+  type CountryCode,
+  DEFAULT_COUNTRY_CODE,
+  type LookupSource,
+  type NameLookupResult,
+} from "@/types";
+import { getCountryNormalizer, getFuzzyHebrewNameVariants, normalizeHebrewName } from "./normalize";
 
 export const DATA_GOV_RESOURCE_ID = "c4fb2685-381f-4e99-a88e-b9b7ed703117";
 export const DATA_GOV_ENDPOINT = "https://data.gov.il/api/3/action/datastore_search";
@@ -75,6 +74,7 @@ const EXCLUDED_COUNT_COLUMNS: ReadonlySet<string> = new Set([
 const YEAR_COLUMN_REGEX = /^(?:19|20)\d{2}$/;
 
 export interface NameDatabase {
+  readonly country: CountryCode;
   lookup(rawName: string): NameLookupResult;
   lookupWithFallback(
     rawName: string,
@@ -207,25 +207,32 @@ interface IndexedEntry {
 
 export interface CreateNameDatabaseOptions {
   /**
-   * Internal optimization when `baseDb` keys are pre-audited canonical Hebrew names
+   * Internal optimization when `baseDb` keys are pre-audited canonical names
    * with positive integer counts (e.g. bundled `namesDbData.json`).
    */
   preNormalized?: boolean;
+  /**
+   * Active country code used to dispatch normalization, validation, and fallback behavior.
+   * Defaults to `"IL"`.
+   */
+  country?: CountryCode;
 }
 
 /**
  * Creates a NameDatabase backed by `baseDb` (defaults to the loaded bundled CBS dataset
- * when available, otherwise `{}`), supporting live `data.gov.il` fallback with session caching.
+ * when available, otherwise `{}`), supporting live `data.gov.il` fallback for `"IL"` with session caching.
  */
 export function createNameDatabase(
   baseDb?: Readonly<Record<string, number>>,
   options?: CreateNameDatabaseOptions,
 ): NameDatabase {
+  const country: CountryCode = options?.country ?? DEFAULT_COUNTRY_CODE;
+  const normalizer = getCountryNormalizer(country);
   const loadedBundledDb = getLoadedNamesDb();
   const effectiveBase = baseDb ?? loadedBundledDb ?? {};
   const isPreNormalizedBase =
     Boolean(options?.preNormalized) ||
-    (loadedBundledDb !== null && effectiveBase === loadedBundledDb);
+    (country === "IL" && loadedBundledDb !== null && effectiveBase === loadedBundledDb);
   const baseEntries = isPreNormalizedBase ? null : new Map<string, IndexedEntry>();
   const remoteEntries = new Map<string, IndexedEntry>();
   const remoteMissCache = new Set<string>();
@@ -236,7 +243,7 @@ export function createNameDatabase(
       if (!isSafeKey(rawKey)) continue;
       const count = parsePositiveCount(effectiveBase[rawKey]);
       if (count === null) continue;
-      const norm = normalizeHebrewName(rawKey);
+      const norm = normalizer.normalize(rawKey);
       if (!norm) continue;
       baseEntries.set(norm, { canonical: norm, count, source: "local_db" });
     }
@@ -285,13 +292,13 @@ export function createNameDatabase(
     if (fuzzyIndex) return fuzzyIndex;
     const next = new Map<string, IndexedEntry>();
     for (const [key, entry] of exactIndex.entries()) {
-      next.set(unifyFinalLetters(key), entry);
+      next.set(normalizer.toDedupeKey(key), entry);
     }
     // Re-apply overlays in precedence order so a higher-priority layer always wins
-    // on final-letter collisions even when exactIndex key insertion order differs.
+    // on dedupe-key collisions even when exactIndex key insertion order differs.
     if (remoteEntries.size > 0) {
       for (const [key, entry] of remoteEntries.entries()) {
-        next.set(unifyFinalLetters(key), entry);
+        next.set(normalizer.toDedupeKey(key), entry);
       }
     }
     fuzzyIndex = next;
@@ -301,12 +308,12 @@ export function createNameDatabase(
   rebuildIndexes();
 
   function lookup(rawName: string): NameLookupResult {
-    const norm = normalizeHebrewName(rawName);
+    const norm = normalizer.normalize(rawName);
     if (!norm) {
       return { found: false, canonical: "", count: 0, source: "none" };
     }
 
-    const hit = resolveHebrewName(
+    const hit = normalizer.resolve(
       norm,
       (variant) => exactIndex.get(variant),
       (variant) => ensureFuzzyIndex().get(variant),
@@ -325,17 +332,22 @@ export function createNameDatabase(
 
   async function lookupWithFallback(
     rawName: string,
-    options?: { timeoutMs?: number; skipNetwork?: boolean },
+    lookupOptions?: { timeoutMs?: number; skipNetwork?: boolean },
   ): Promise<NameLookupResult> {
     const localResult = lookup(rawName);
     if (localResult.found) return localResult;
 
-    const norm = localResult.canonical;
-    if (options?.skipNetwork || !isValidHebrewName(norm)) {
+    // Israel data.gov.il fallback is strictly IL-only; SSA has no public CORS lookup API.
+    if (country !== "IL") {
       return localResult;
     }
 
-    const cacheKey = unifyFinalLetters(norm);
+    const norm = localResult.canonical;
+    if (lookupOptions?.skipNetwork || !normalizer.isValid(norm)) {
+      return localResult;
+    }
+
+    const cacheKey = normalizer.toDedupeKey(norm);
     if (remoteMissCache.has(cacheKey)) {
       return localResult;
     }
@@ -355,7 +367,7 @@ export function createNameDatabase(
       return sharedResult ? { ...sharedResult } : localResult;
     }
 
-    const timeoutMs = Math.max(100, options?.timeoutMs ?? DEFAULT_LOOKUP_TIMEOUT_MS);
+    const timeoutMs = Math.max(100, lookupOptions?.timeoutMs ?? DEFAULT_LOOKUP_TIMEOUT_MS);
 
     const fetchRemote = async (): Promise<NameLookupResult | null> => {
       const controller = new AbortController();
@@ -402,7 +414,7 @@ export function createNameDatabase(
         remoteEntries.set(entry.canonical, entry);
         exactIndex.set(entry.canonical, entry);
         if (fuzzyIndex) {
-          fuzzyIndex.set(unifyFinalLetters(entry.canonical), entry);
+          fuzzyIndex.set(normalizer.toDedupeKey(entry.canonical), entry);
         }
 
         return {
@@ -443,11 +455,12 @@ export function createNameDatabase(
   function getCountForKey(key: string): number | undefined {
     const direct = exactIndex.get(key);
     if (direct) return direct.count;
-    const norm = normalizeHebrewName(key);
+    const norm = normalizer.normalize(key);
     return exactIndex.get(norm)?.count;
   }
 
   return {
+    country,
     lookup,
     lookupWithFallback,
     getCount,
