@@ -133,7 +133,7 @@ function applyBackgroundInert(container: HTMLElement): () => void {
     for (const child of Array.from(parent.children)) {
       if (!(child instanceof HTMLElement)) continue;
       if (child === container) continue;
-      if (child.id === "toast-banner") continue;
+      if (child.id === "toast-banner" || child.id === "toast-region") continue;
       if (child.getAttribute("aria-hidden") === "true") continue;
       targets.push(child);
     }
@@ -221,8 +221,17 @@ function createAccessibleDialog(container: HTMLElement, config: DialogConfig): M
       dialog.removeAttribute("open");
     }
     const hostedToast = dialog.querySelector<HTMLElement>("#toast-banner");
-    if (hostedToast && container.parentElement) {
-      container.parentElement.insertBefore(hostedToast, container);
+    if (hostedToast) {
+      const toastRegion =
+        container.parentElement?.querySelector<HTMLElement>("#toast-region") ?? null;
+      if (toastRegion) {
+        toastRegion.appendChild(hostedToast);
+        if (hostedToast.classList.contains("opacity-100")) {
+          toastRegion.hidden = false;
+        }
+      } else if (container.parentElement) {
+        container.parentElement.insertBefore(hostedToast, container);
+      }
     }
     const hostedErrorBanner = dialog.querySelector<HTMLElement>("#namesis-runtime-error-banner");
     if (hostedErrorBanner && document.body) {
