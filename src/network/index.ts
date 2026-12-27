@@ -31,6 +31,8 @@ export {
   DEFAULT_RELAY_POLL_INTERVAL_MS,
   DEFAULT_SESSION_TTL_MS,
   type FetchLike,
+  getDailyChallengeStorageKey,
+  getSoloCareerStatsStorageKey,
   HOST_SESSION_STORAGE_KEY,
   INVALID_REJOIN_REASON,
   PEER_ID_PREFIX,

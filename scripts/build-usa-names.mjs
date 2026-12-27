@@ -20,7 +20,12 @@
 import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { gzipSync, inflateRawSync } from "node:zlib";
+import {
+  brotliCompressSync,
+  gzipSync,
+  inflateRawSync,
+  constants as zlibConstants,
+} from "node:zlib";
 
 export const SSA_PLACEHOLDER_LIST = Object.freeze([
   "Baby",
@@ -328,6 +333,76 @@ export const USA_NAMES_DB_META = Object.freeze({
 `;
 }
 
+/**
+ * Builds packed 19-integer SSA insights tuples for every valid US name:
+ * [0] male, [1] female, [2] peakYear, [3] peakCount, [4..18] 15 decades (1880s..2020s).
+ */
+export function buildUsaNameInsights(yobEntries) {
+  if (!Array.isArray(yobEntries) || yobEntries.length === 0) {
+    throw new Error("No yobYYYY.txt files found in SSA input");
+  }
+
+  const byName = new Map();
+
+  for (const entry of yobEntries) {
+    const year = entry.year;
+    const decadeIdx = Math.min(14, Math.max(0, Math.floor((year - 1880) / 10)));
+    const yearTotals = new Map();
+    const lines = entry.content.split(/\r?\n/);
+
+    for (let i = 0; i < lines.length; i += 1) {
+      const line = lines[i].trim();
+      if (!line) continue;
+
+      const parts = line.split(",");
+      if (parts.length !== 3) {
+        throw new Error(`Malformed SSA record in ${entry.fileName}:${i + 1}: "${line}"`);
+      }
+
+      const canonical = canonicalizeSsaName(parts[0]);
+      const sex = parts[1].trim().toUpperCase();
+      const count = Number.parseInt(parts[2].trim(), 10);
+
+      if (!canonical || (sex !== "M" && sex !== "F") || !Number.isInteger(count) || count < 1) {
+        throw new Error(`Invalid SSA record in ${entry.fileName}:${i + 1}: "${line}"`);
+      }
+
+      if (SSA_PLACEHOLDER_SET.has(canonical.toLowerCase())) {
+        continue;
+      }
+
+      let tuple = byName.get(canonical);
+      if (!tuple) {
+        tuple = new Array(19).fill(0);
+        byName.set(canonical, tuple);
+      }
+
+      if (sex === "M") {
+        tuple[0] += count;
+      } else {
+        tuple[1] += count;
+      }
+      tuple[4 + decadeIdx] += count;
+      yearTotals.set(canonical, (yearTotals.get(canonical) ?? 0) + count);
+    }
+
+    for (const [canonical, yTotal] of yearTotals.entries()) {
+      const tuple = byName.get(canonical);
+      if (tuple && (yTotal > tuple[3] || (yTotal === tuple[3] && year > tuple[2]))) {
+        tuple[2] = year;
+        tuple[3] = yTotal;
+      }
+    }
+  }
+
+  const sortedNames = Array.from(byName.keys()).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  const packed = {};
+  for (const name of sortedNames) {
+    packed[name] = byName.get(name);
+  }
+  return packed;
+}
+
 function parseCliArgs(argv) {
   let inputPath = "";
   let outDir = "";
@@ -365,12 +440,19 @@ function runCli() {
   const payload = encodeFrontCoded(sortedNames, filteredCounts);
   const jsonText = JSON.stringify(payload);
   const metaTs = renderUsaNamesMetaTs(stats, unisexNames);
+  const insightsMap = buildUsaNameInsights(yobEntries);
+  const insightsJsonText = JSON.stringify(insightsMap);
+  const insightsBrotli = brotliCompressSync(Buffer.from(insightsJsonText, "utf8"), {
+    params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 11 },
+  });
 
   mkdirSync(targetDir, { recursive: true });
   const dataPath = join(targetDir, "namesDbData.json");
   const metaPath = join(targetDir, "namesMeta.ts");
+  const insightsPath = join(targetDir, "nameInsightsData.json.br");
   writeFileSync(dataPath, jsonText, "utf8");
   writeFileSync(metaPath, metaTs, "utf8");
+  writeFileSync(insightsPath, insightsBrotli);
 
   const rawBytes = Buffer.byteLength(jsonText, "utf8");
   const gzipBytes = gzipSync(Buffer.from(jsonText, "utf8"), { level: 9 }).byteLength;
@@ -384,8 +466,10 @@ function runCli() {
       `  Derived unisex names:  ${stats.unisexCount.toLocaleString()}`,
       `  Count range:           ${stats.minCount} – ${stats.maxCount.toLocaleString()}`,
       `  Front-coded JSON:      ${(rawBytes / 1024).toFixed(1)} KB raw / ${(gzipBytes / 1024).toFixed(1)} KB gzip`,
+      `  Insights Brotli:       ${(insightsBrotli.byteLength / 1024).toFixed(1)} KB (${Object.keys(insightsMap).length.toLocaleString()} names)`,
       `  Wrote: ${dataPath}`,
       `  Wrote: ${metaPath}`,
+      `  Wrote: ${insightsPath}`,
     ].join("\n"),
   );
 }

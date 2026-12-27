@@ -11,9 +11,12 @@ import {
   generateDailyConstraints,
   getDailyDateKey,
   getDailyPuzzleNumber,
+  getDailyTimezone,
+  getDailyTimezoneLabel,
   getMsUntilNextDailyReset,
   getNextDateKey,
   getPreviousDateKey,
+  hashDailySeed,
   isValidDailyDateKey,
   RARITY_TIER_EMOJI,
 } from "@/engine";
@@ -21,13 +24,14 @@ import {
   clearDailyChallengeState,
   clearSoloCareerStats,
   DAILY_CHALLENGE_STORAGE_KEY,
+  getDailyChallengeStorageKey,
   getDailyResultForDate,
   getEffectiveDailyStreak,
+  getSoloCareerStatsStorageKey,
   loadDailyChallengeState,
   loadSoloCareerStats,
   recordDailyChallengeResult,
   recordSoloGameResult,
-  SOLO_CAREER_STATS_STORAGE_KEY,
 } from "@/network";
 
 describe("daily challenge engine", () => {
@@ -82,6 +86,32 @@ describe("daily challenge engine", () => {
     expect(seq1).not.toEqual(seq2);
     expect(seq2).not.toEqual(seq3);
     expect(seq1).not.toEqual(seq3);
+  });
+
+  it("supports US Eastern timezone date keys, labels, and distinct deterministic constraints for IL vs US on the same date", () => {
+    expect(getDailyTimezone("IL")).toBe("Asia/Jerusalem");
+    expect(getDailyTimezone("US")).toBe("America/New_York");
+    expect(getDailyTimezoneLabel("IL")).toBe("שעון ישראל");
+    expect(getDailyTimezoneLabel("US")).toBe("ET (US Eastern)");
+
+    // Winter EST (UTC-5): 04:59:59Z is 23:59:59 previous day; 05:00:00Z is 00:00:00 next day
+    expect(getDailyDateKey(new Date("2026-01-16T04:59:59Z"), "US")).toBe("2026-01-15");
+    expect(getDailyDateKey(new Date("2026-01-16T05:00:00Z"), "US")).toBe("2026-01-16");
+
+    // Summer EDT (UTC-4): 03:59:59Z is 23:59:59 previous day; 04:00:00Z is 00:00:00 next day
+    expect(getDailyDateKey(new Date("2026-07-16T03:59:59Z"), "US")).toBe("2026-07-15");
+    expect(getDailyDateKey(new Date("2026-07-16T04:00:00Z"), "US")).toBe("2026-07-16");
+
+    // Distinct seeds and deterministic 5-round sequences for IL vs US on the same dateKey
+    expect(hashDailySeed("2026-06-15", "IL")).not.toBe(hashDailySeed("2026-06-15", "US"));
+    const ilSeq = generateDailyConstraints("2026-06-15", "IL");
+    const usSeq1 = generateDailyConstraints("2026-06-15", "US");
+    const usSeq2 = generateDailyConstraints("2026-06-15", "US");
+    expect(usSeq1).toEqual(usSeq2);
+    expect(usSeq1).toHaveLength(DAILY_ROUNDS_COUNT);
+    expect(new Set(usSeq1).size).toBe(DAILY_ROUNDS_COUNT);
+    expect(usSeq1[0]).toBe("none");
+    expect(ilSeq).not.toEqual(usSeq1);
   });
 });
 
@@ -236,14 +266,16 @@ describe("daily challenge persistence & calendar streaks", () => {
   });
 
   afterEach(() => {
-    clearDailyChallengeState();
-    clearSoloCareerStats();
+    clearDailyChallengeState("IL");
+    clearDailyChallengeState("US");
+    clearSoloCareerStats("IL");
+    clearSoloCareerStats("US");
   });
 
   it("locks one play per day, increments consecutive calendar streaks, resets after a missed day, and stays isolated from SoloCareerStats", () => {
     // Seed existing SoloCareerStats v1 to verify isolation
     recordSoloGameResult({ won: true, score: 350, rarestName: { name: "אחיתופל", count: 12 } });
-    const soloBefore = localStorage.getItem(SOLO_CAREER_STATS_STORAGE_KEY);
+    const soloBefore = localStorage.getItem(getSoloCareerStatsStorageKey("IL"));
 
     // Day 1: 2026-05-10
     const day1 = recordDailyChallengeResult({
@@ -256,7 +288,7 @@ describe("daily challenge persistence & calendar streaks", () => {
     expect(day1.alreadyCompleted).toBe(false);
     expect(day1.state.currentStreak).toBe(1);
     expect(day1.state.bestStreak).toBe(1);
-    expect(localStorage.getItem(DAILY_CHALLENGE_STORAGE_KEY)).toBeTruthy();
+    expect(localStorage.getItem(getDailyChallengeStorageKey("IL"))).toBeTruthy();
 
     // Duplicate attempt on same day is locked and does not mutate score or streak
     const dup = recordDailyChallengeResult({
@@ -303,8 +335,63 @@ describe("daily challenge persistence & calendar streaks", () => {
     expect(day4.state.bestStreak).toBe(2);
 
     // SoloCareerStats schema v1 remains completely untouched
-    expect(localStorage.getItem(SOLO_CAREER_STATS_STORAGE_KEY)).toBe(soloBefore);
+    expect(localStorage.getItem(getSoloCareerStatsStorageKey("IL"))).toBe(soloBefore);
     expect(loadSoloCareerStats()?.version).toBe(1);
     expect(loadSoloCareerStats()?.gamesPlayed).toBe(1);
+  });
+
+  it("isolates IL and US daily histories/streaks and automatically migrates legacy v1 Israel daily storage", () => {
+    // Seed legacy unscoped v1 daily payload
+    const legacyPayload = {
+      version: 1,
+      currentStreak: 3,
+      bestStreak: 5,
+      lastCompletedDateKey: "2026-05-10",
+      history: {
+        "2026-05-10": {
+          dateKey: "2026-05-10",
+          puzzleNumber: 130,
+          score: 410,
+          rank: 1,
+          rounds: ["legendary", "rare", "rare", "familiar", "mainstream"],
+          completedAt: 1_700_000_000_000,
+        },
+      },
+      updatedAt: 1_700_000_000_000,
+    };
+    localStorage.setItem(DAILY_CHALLENGE_STORAGE_KEY, JSON.stringify(legacyPayload));
+
+    // First read for IL migrates legacy payload into namespaced IL key
+    const ilState = loadDailyChallengeState(undefined, "IL");
+    expect(ilState.currentStreak).toBe(3);
+    expect(ilState.bestStreak).toBe(5);
+    expect(getDailyResultForDate(ilState, "2026-05-10")?.score).toBe(410);
+    expect(localStorage.getItem(getDailyChallengeStorageKey("IL"))).toBeTruthy();
+    expect(localStorage.getItem(DAILY_CHALLENGE_STORAGE_KEY)).toBeNull();
+
+    // US namespace starts completely empty and does not inherit IL data
+    const usInitial = loadDailyChallengeState(undefined, "US");
+    expect(usInitial.currentStreak).toBe(0);
+    expect(getDailyResultForDate(usInitial, "2026-05-10")).toBeNull();
+
+    // Completing a US daily on the same date does not touch IL state
+    const usRecorded = recordDailyChallengeResult(
+      {
+        dateKey: "2026-05-10",
+        puzzleNumber: 130,
+        score: 275,
+        rank: 2,
+        rounds: ["rare", "familiar", "mainstream", "miss", "rare"],
+      },
+      1_700_000_010_000,
+      "US",
+    );
+    expect(usRecorded.alreadyCompleted).toBe(false);
+    expect(usRecorded.state.currentStreak).toBe(1);
+
+    const ilAfter = loadDailyChallengeState(undefined, "IL");
+    expect(ilAfter.currentStreak).toBe(3);
+    expect(ilAfter.bestStreak).toBe(5);
+    expect(getDailyResultForDate(ilAfter, "2026-05-10")?.score).toBe(410);
   });
 });

@@ -31,6 +31,7 @@ import {
 import {
   type AppRole,
   type AudioCue,
+  DEFAULT_COUNTRY_CODE,
   getOwnRecordValue,
   type Player,
   type ReactionEmoji,
@@ -211,15 +212,31 @@ export function createResultsScreen(
   let resultsDisposed = false;
   let pendingInspectName: string | null = null;
 
+  const country = room.settings.country ?? DEFAULT_COUNTRY_CODE;
+  const switcherAriaLabel =
+    country === "US"
+      ? "Select a round name to view SSA insights"
+      : "בחירת שם מהסיבוב להצגת נתוני למ״ס";
+
   // Softly preload shards only for Rank 1 winners and the local player name to limit initial requests
   const preloadTargets = insightEntries
     .filter((entry) => entry.isWinner || entry.isLocalPlayer)
     .map((entry) => entry.name);
   if (preloadTargets.length > 0) {
+    const preloadForCountry = (
+      mod: typeof import("../../data/nameInsights"),
+      name: string,
+    ): void => {
+      if (country === DEFAULT_COUNTRY_CODE) {
+        mod.preloadNameInsights(name);
+      } else {
+        mod.preloadNameInsights(name, country);
+      }
+    };
     const loadedInsights = nameInsightsDataLoader.get();
     if (loadedInsights) {
       for (const name of preloadTargets) {
-        loadedInsights.preloadNameInsights(name);
+        preloadForCountry(loadedInsights, name);
       }
     } else {
       void nameInsightsDataLoader
@@ -227,7 +244,7 @@ export function createResultsScreen(
         .then((mod) => {
           if (resultsDisposed) return;
           for (const name of preloadTargets) {
-            mod.preloadNameInsights(name);
+            preloadForCountry(mod, name);
           }
         })
         .catch(() => {
@@ -255,8 +272,9 @@ export function createResultsScreen(
     if (loadedCard) {
       winnerInsights = loadedCard.createNameInsightsCard({
         candidates: roundCandidates,
+        country,
         id: "winner-insights-card",
-        switcherAriaLabel: "בחירת שם מהסיבוב להצגת נתוני למ״ס",
+        switcherAriaLabel,
         onSelectName: (selectedName) => {
           syncInspectButtonStyles(selectedName);
         },
@@ -274,9 +292,10 @@ export function createResultsScreen(
           if (resultsDisposed) return;
           winnerInsights = mod.createNameInsightsCard({
             candidates: roundCandidates,
+            country,
             id: "winner-insights-card",
             initialSelectedName: pendingInspectName ?? undefined,
-            switcherAriaLabel: "בחירת שם מהסיבוב להצגת נתוני למ״ס",
+            switcherAriaLabel,
             onSelectName: (selectedName) => {
               syncInspectButtonStyles(selectedName);
             },

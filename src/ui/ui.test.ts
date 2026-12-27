@@ -86,6 +86,7 @@ import {
   setFieldError,
   transferFocusIfContained,
 } from "./index";
+import { openDailySummaryModal } from "./modals";
 import { normalizeCustomConstraintPool, resolveLobbyMode } from "./screens/lobby";
 
 // Mock qrcode & canvas-confetti for fast hermetic jsdom tests
@@ -2449,6 +2450,154 @@ describe("Winner Name Insights Card", () => {
       expect(x).toBeGreaterThanOrEqual(54);
       expect(x).toBeLessThanOrEqual(306);
     }
+  });
+
+  it("renders USA SSA insights in Results and Podium with gender split, peak year, 1880–2025 chart, SSA attribution, and zero sector or CBS/למ״ס copy", async () => {
+    const usDecades: NameInsights["decades"] = [
+      { label: "1880s", shortLabel: "1880s", startYear: 1880, endYear: 1889, count: 91668 },
+      { label: "1890s", shortLabel: "1890s", startYear: 1890, endYear: 1899, count: 131136 },
+      { label: "1900s", shortLabel: "1900s", startYear: 1900, endYear: 1909, count: 161500 },
+      { label: "1910s", shortLabel: "1910s", startYear: 1910, endYear: 1919, count: 478641 },
+      { label: "1920s", shortLabel: "1920s", startYear: 1920, endYear: 1929, count: 701742 },
+      { label: "1930s", shortLabel: "1930s", startYear: 1930, endYear: 1939, count: 572959 },
+      { label: "1940s", shortLabel: "1940s", startYear: 1940, endYear: 1949, count: 640044 },
+      { label: "1950s", shortLabel: "1950s", startYear: 1950, endYear: 1959, count: 625525 },
+      { label: "1960s", shortLabel: "1960s", startYear: 1960, endYear: 1969, count: 356013 },
+      { label: "1970s", shortLabel: "1970s", startYear: 1970, endYear: 1979, count: 127700 },
+      { label: "1980s", shortLabel: "1980s", startYear: 1980, endYear: 1989, count: 94156 },
+      { label: "1990s", shortLabel: "1990s", startYear: 1990, endYear: 1999, count: 72169 },
+      { label: "2000s", shortLabel: "2000s", startYear: 2000, endYear: 2009, count: 48673 },
+      { label: "2010s", shortLabel: "2010s", startYear: 2010, endYear: 2019, count: 25667 },
+      { label: "2020s", shortLabel: "2020s", startYear: 2020, endYear: 2025, count: 12961 },
+    ];
+    const maryInsights: NameInsights = {
+      name: "Mary",
+      country: "US",
+      total: 4140554,
+      gender: { male: 15165, female: 4125389 },
+      decades: usDecades,
+      peakYear: 1921,
+      peakYearCount: 73985,
+    };
+
+    const { loadNameInsights: mockedLoad, preloadNameInsights: mockedPreload } = await import(
+      "@/data/nameInsights"
+    );
+    vi.mocked(mockedLoad).mockClear();
+    vi.mocked(mockedPreload).mockClear();
+    vi.mocked(mockedLoad).mockImplementation(async (name, country) => {
+      if (name === "Mary" && country === "US") return maryInsights;
+      return MOCK_INSIGHTS_MAP[name] ?? null;
+    });
+
+    // Results screen for a US room
+    const usRoom = createRoomState("USINS", { hostPlays: false, country: "US" });
+    usRoom.players["p1"] = makePlayer({ id: "p1", nickname: "Alice", score: 100 });
+    usRoom.roundResults[1] = [
+      {
+        playerId: "p1",
+        nickname: "Alice",
+        submittedName: "Mary",
+        canonicalName: "Mary",
+        count: 4140554,
+        status: "valid",
+        rank: 1,
+        basePoints: 100,
+        rarityBonus: 0,
+        points: 100,
+        rarityTier: null,
+        rarityPct: 99,
+        source: "local_db",
+      },
+    ];
+
+    const resultsView = createResultsScreen(usRoom, "host", null, new Map(), {
+      onNextRound: vi.fn(),
+      onPlayCue: vi.fn(),
+    });
+    root.replaceChildren(resultsView.element);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(mockedPreload).toHaveBeenCalledWith("Mary", "US");
+    expect(mockedLoad).toHaveBeenCalledWith("Mary", "US");
+
+    const resultsCard = root.querySelector<HTMLElement>("#winner-insights-card");
+    expect(resultsCard).not.toBeNull();
+    expect(resultsCard?.querySelector("[data-insights-sector-section]")).toBeNull();
+    expect(resultsCard?.querySelector("[data-sector-chip]")).toBeNull();
+    expect(resultsCard?.querySelector("[data-insights-trend-section]")).not.toBeNull();
+    expect(resultsCard?.textContent).toContain("4,140,554");
+    expect(resultsCard?.textContent).toContain("1921");
+    expect(resultsCard?.textContent).toContain("1880");
+    expect(resultsCard?.textContent).toContain("2025");
+    expect(resultsCard?.textContent).toContain("Official U.S. SSA Data (1880–2025)");
+    expect(resultsCard?.textContent).toContain("Source: SSA (1880–2025)");
+    expect(resultsCard?.textContent).not.toContain("למ״ס");
+    expect(resultsCard?.textContent).not.toContain("CBS");
+    resultsView.dispose();
+
+    // Podium screen for a US room
+    vi.mocked(mockedLoad).mockClear();
+    vi.mocked(mockedPreload).mockClear();
+    usRoom.phase = "podium";
+    usRoom.rarestOverall = {
+      playerId: "p1",
+      name: "Mary",
+      count: 4140554,
+      nickname: "Alice",
+      round: 1,
+    };
+    const podiumView = createPodiumScreen(usRoom, "host", null, "https://namesis.app/?room=USINS", {
+      onPlayAgain: vi.fn(),
+      onReturnHome: vi.fn(),
+      onNotify: vi.fn(),
+      onPlayCue: vi.fn(),
+    });
+    root.replaceChildren(podiumView.element);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const inspectBtn = root.querySelector<HTMLButtonElement>('[data-podium-inspect-name="Mary"]');
+    expect(inspectBtn).not.toBeNull();
+    expect(inspectBtn?.textContent).toContain("SSA Data");
+    expect(inspectBtn?.textContent).not.toContain("למ״ס");
+    inspectBtn?.click();
+    await Promise.resolve();
+    await Promise.resolve();
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect(mockedLoad).toHaveBeenCalledWith("Mary", "US");
+    const podiumCard = root.querySelector<HTMLElement>("#podium-insights-card");
+    expect(podiumCard).not.toBeNull();
+    expect(podiumCard?.querySelector("[data-insights-sector-section]")).toBeNull();
+    expect(podiumCard?.querySelector("[data-sector-chip]")).toBeNull();
+    expect(podiumCard?.textContent).toContain("Official U.S. SSA Data (1880–2025)");
+    expect(podiumCard?.textContent).not.toContain("למ״ס");
+    expect(podiumCard?.textContent).not.toContain("CBS");
+    podiumView.dispose?.();
+  });
+
+  it("renders ET (US Eastern) timezone label in openDailySummaryModal for USA country", () => {
+    const modal = openDailySummaryModal(root, {
+      country: "US",
+      result: {
+        dateKey: "2026-04-01",
+        puzzleNumber: 42,
+        score: 240,
+        rank: 1,
+        rounds: ["legendary", "very_rare", "rare", "miss", "legendary"],
+        completedAt: Date.UTC(2026, 3, 1, 15, 0, 0),
+      },
+      currentStreak: 3,
+      bestStreak: 5,
+      shareUrl: "https://namesis.app/",
+      onNotify: vi.fn(),
+    });
+
+    expect(root.textContent).toContain("ET (US Eastern)");
+    expect(root.textContent).not.toContain("שעון ישראל");
+    modal.close();
   });
 
   it("ticks non-host client timer smoothly in BOTH countdown and input even with repeated stale SYNC_ROOM updates", () => {

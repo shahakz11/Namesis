@@ -31,6 +31,7 @@ import {
   type DataConnectionLike,
   detectSafeBaseUrl,
   extractRoomCodeFromUrl,
+  getSoloCareerStatsStorageKey,
   HOST_SESSION_STORAGE_KEY,
   type HostTransportCallbacks,
   isLocalhostUrl,
@@ -3324,14 +3325,14 @@ describe("network module", () => {
         }),
       ];
       for (const payload of invalidPayloads) {
-        localStorage.setItem(SOLO_CAREER_STATS_STORAGE_KEY, payload);
+        localStorage.setItem(getSoloCareerStatsStorageKey("IL"), payload);
         expect(() => loadSoloCareerStats()).not.toThrow();
         expect(loadSoloCareerStats()).toBeNull();
       }
 
       // 6. Malformed rarestName inside otherwise valid payload is safely nulled
       localStorage.setItem(
-        SOLO_CAREER_STATS_STORAGE_KEY,
+        getSoloCareerStatsStorageKey("IL"),
         JSON.stringify({
           version: 1,
           gamesPlayed: 2,
@@ -3347,6 +3348,37 @@ describe("network module", () => {
       expect(sanitized).not.toBeNull();
       expect(sanitized?.bestScore).toBe(210);
       expect(sanitized?.rarestName).toBeNull();
+
+      // 6b. Country-scoped isolation & legacy v1 IL migration
+      clearSoloCareerStats("IL");
+      clearSoloCareerStats("US");
+      const legacyIlStats = {
+        version: 1,
+        gamesPlayed: 4,
+        wins: 3,
+        currentStreak: 2,
+        bestStreak: 3,
+        bestScore: 520,
+        rarestName: { name: "עתליה", count: 11 },
+        updatedAt: 1_700_000_050_000,
+      };
+      localStorage.setItem(SOLO_CAREER_STATS_STORAGE_KEY, JSON.stringify(legacyIlStats));
+
+      const migratedIl = loadSoloCareerStats("IL");
+      expect(migratedIl).toEqual(legacyIlStats);
+      expect(localStorage.getItem(getSoloCareerStatsStorageKey("IL"))).toBeTruthy();
+      expect(localStorage.getItem(SOLO_CAREER_STATS_STORAGE_KEY)).toBeNull();
+      expect(loadSoloCareerStats("US")).toBeNull();
+
+      const usMatch = recordSoloGameResult(
+        { won: true, score: 310, rarestName: { name: "Aurelia", count: 42 } },
+        1_700_000_060_000,
+        "US",
+      );
+      expect(usMatch.stats.gamesPlayed).toBe(1);
+      expect(usMatch.stats.rarestName).toEqual({ name: "Aurelia", count: 42 });
+      expect(loadSoloCareerStats("IL")).toEqual(legacyIlStats);
+      clearSoloCareerStats("US");
 
       // 7. Private browsing storage errors never throw
       const setItemSpy = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {

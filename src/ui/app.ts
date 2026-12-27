@@ -2168,19 +2168,24 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   const advanceFromResults = (): void => {
     if (!room || role !== "host" || room.phase !== "results") return;
     if (room.round >= room.settings.roundsCount) {
+      const activeCountry = room.settings.country ?? DEFAULT_COUNTRY_CODE;
       if (activeDailyChallenge && localPlayerId) {
         const soloPlayer = getOwnRecordValue(room.players, localPlayerId);
         if (soloPlayer) {
           const standings = rankLeaderboard(Object.values(room.players));
           const soloEntry = standings.find((entry) => entry.player.id === localPlayerId);
           const rounds = extractDailyRoundOutcomes(room, localPlayerId, DAILY_ROUNDS_COUNT);
-          const recorded = recordDailyChallengeResult({
-            dateKey: activeDailyChallenge.dateKey,
-            puzzleNumber: activeDailyChallenge.puzzleNumber,
-            score: soloPlayer.score,
-            rank: soloEntry?.rank ?? 1,
-            rounds,
-          });
+          const recorded = recordDailyChallengeResult(
+            {
+              dateKey: activeDailyChallenge.dateKey,
+              puzzleNumber: activeDailyChallenge.puzzleNumber,
+              score: soloPlayer.score,
+              rank: soloEntry?.rank ?? 1,
+              rounds,
+            },
+            undefined,
+            activeCountry,
+          );
           lastDailyPodiumInfo = {
             dateKey: activeDailyChallenge.dateKey,
             puzzleNumber: activeDailyChallenge.puzzleNumber,
@@ -2197,11 +2202,15 @@ export function mountNamesisApp(root: HTMLElement): () => void {
           const soloEntry = standings.find((entry) => entry.player.id === localPlayerId);
           const matchRarest = findPlayerRarestValidName(room, localPlayerId);
           lastSoloMatchRarest = matchRarest;
-          lastSoloPodiumRecord = recordSoloGameResult({
-            won: soloEntry?.rank === 1,
-            score: soloPlayer.score,
-            rarestName: matchRarest,
-          });
+          lastSoloPodiumRecord = recordSoloGameResult(
+            {
+              won: soloEntry?.rank === 1,
+              score: soloPlayer.score,
+              rarestName: matchRarest,
+            },
+            undefined,
+            activeCountry,
+          );
         }
       }
       room.phase = "podium";
@@ -2847,11 +2856,12 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     room = newRoom;
     screen = "room";
     isSoloSession = options.soloMode;
+    const sessionCountry = newRoom.settings.country ?? DEFAULT_COUNTRY_CODE;
     activeDailyChallenge = options.dailyChallenge
       ? {
           dateKey: options.dailyChallenge.dateKey,
           puzzleNumber: options.dailyChallenge.puzzleNumber,
-          constraints: generateDailyConstraints(options.dailyChallenge.dateKey),
+          constraints: generateDailyConstraints(options.dailyChallenge.dateKey, sessionCountry),
         }
       : null;
     lastDailyPodiumInfo = null;
@@ -3782,9 +3792,9 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     }
   };
 
-  const openTodayDailySummaryModal = (): void => {
-    const dateKey = getDailyDateKey();
-    const dailyStorage = loadDailyChallengeState();
+  const openTodayDailySummaryModal = (country: CountryCode = DEFAULT_COUNTRY_CODE): void => {
+    const dateKey = getDailyDateKey(undefined, country);
+    const dailyStorage = loadDailyChallengeState(undefined, country);
     const todayResult = getDailyResultForDate(dailyStorage, dateKey);
     if (!todayResult) return;
 
@@ -3801,6 +3811,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         currentStreak: getEffectiveDailyStreak(dailyStorage, dateKey),
         bestStreak: dailyStorage.bestStreak,
         shareUrl,
+        country,
         onNotify: showToast,
         onClose: () => {
           activeModal = null;
@@ -3822,11 +3833,11 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       });
   };
 
-  const startDailyChallengeSession = (): void => {
-    const dateKey = getDailyDateKey();
-    const dailyStorage = loadDailyChallengeState();
+  const startDailyChallengeSession = (country: CountryCode = DEFAULT_COUNTRY_CODE): void => {
+    const dateKey = getDailyDateKey(undefined, country);
+    const dailyStorage = loadDailyChallengeState(undefined, country);
     if (getDailyResultForDate(dailyStorage, dateKey)) {
-      openTodayDailySummaryModal();
+      openTodayDailySummaryModal(country);
       return;
     }
     createHostSession({
@@ -4323,8 +4334,9 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       const mountPodium = (mod: typeof import("./screens/podium")): void => {
         if (!isMountCurrent() || !room) return;
         const shareUrl = sanitizeBaseUrl(publicBaseUrl) || "https://namesis.app";
+        const podiumCountry = room.settings.country ?? DEFAULT_COUNTRY_CODE;
         const soloCareerStats = isSoloSession
-          ? (lastSoloPodiumRecord?.stats ?? loadSoloCareerStats())
+          ? (lastSoloPodiumRecord?.stats ?? loadSoloCareerStats(podiumCountry))
           : null;
         const podiumView = mod.createPodiumScreen(
           room,

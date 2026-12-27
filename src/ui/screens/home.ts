@@ -35,6 +35,8 @@ import {
 } from "@/engine";
 import type { DailyChallengeResult, SoloCareerStats } from "@/network";
 import {
+  type CountryCode,
+  DEFAULT_COUNTRY_CODE,
   DEFAULT_PLAYER_AVATAR,
   type PlayerAvatar,
   type RoundPhase,
@@ -75,6 +77,7 @@ export interface HomeJoinStatusOptions {
 }
 
 export interface HomeDailyChallengeState {
+  country?: CountryCode;
   dateKey: string;
   puzzleNumber: number;
   currentStreak: number;
@@ -870,16 +873,17 @@ export function createHomeScreen(
     let dailyMiddleContent: HTMLElement;
     if (todayResult) {
       const gridText = formatDailyRarityGrid(todayResult.rounds);
+      const dailyCountry = dailyState.country ?? DEFAULT_COUNTRY_CODE;
       const countdownEl = el("bdi", {
         id: "home-daily-countdown",
         className: "font-black text-amber-200 tabular-nums",
         attrs: { dir: "ltr" },
-        text: formatDailyCountdown(getMsUntilNextDailyReset()),
+        text: formatDailyCountdown(getMsUntilNextDailyReset(undefined, dailyCountry)),
       });
 
       if (typeof window !== "undefined") {
         dailyCountdownInterval = window.setInterval(() => {
-          const currentKey = getDailyDateKey();
+          const currentKey = getDailyDateKey(undefined, dailyCountry);
           if (currentKey !== dailyState.dateKey) {
             if (dailyCountdownInterval !== null) {
               window.clearInterval(dailyCountdownInterval);
@@ -888,7 +892,9 @@ export function createHomeScreen(
             callbacks.onDailyRollover?.();
             return;
           }
-          countdownEl.textContent = formatDailyCountdown(getMsUntilNextDailyReset());
+          countdownEl.textContent = formatDailyCountdown(
+            getMsUntilNextDailyReset(undefined, dailyCountry),
+          );
         }, 1_000);
       }
 

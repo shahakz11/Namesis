@@ -2,8 +2,9 @@
  * Wire protocol constants, PeerJS structural adapters, and BroadcastChannel envelope helpers.
  */
 
-import type { ClientToHostMessage, HostToClientMessage } from "@/types";
+import type { ClientToHostMessage, CountryCode, HostToClientMessage } from "@/types";
 import {
+  DEFAULT_COUNTRY_CODE,
   isSafeIdentifier,
   isValidClientMessage,
   isValidHostMessage,
@@ -19,6 +20,14 @@ export const SOLO_NICKNAME_STORAGE_KEY = "namesis_solo_nickname_v1";
 export const PLAYER_AVATAR_STORAGE_KEY = "namesis_player_avatar_v1";
 export const SOLO_CAREER_STATS_STORAGE_KEY = "namesis_solo_career_stats_v1";
 export const DAILY_CHALLENGE_STORAGE_KEY = "namesis_daily_challenge_v1";
+
+export function getSoloCareerStatsStorageKey(country: CountryCode = DEFAULT_COUNTRY_CODE): string {
+  return `${SOLO_CAREER_STATS_STORAGE_KEY}:${country}`;
+}
+
+export function getDailyChallengeStorageKey(country: CountryCode = DEFAULT_COUNTRY_CODE): string {
+  return `${DAILY_CHALLENGE_STORAGE_KEY}:${country}`;
+}
 export const RELAY_API_ENDPOINT = "/api/room";
 export const DEFAULT_RELAY_POLL_INTERVAL_MS = 750;
 export const DEFAULT_RELAY_IDLE_POLL_INTERVAL_MS = 3000;

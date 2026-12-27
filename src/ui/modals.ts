@@ -30,9 +30,12 @@ import {
   formatDailyCountdown,
   formatDailyRarityGrid,
   formatDailyShareSummary,
+  getDailyTimezoneLabel,
   getMsUntilNextDailyReset,
 } from "@/engine";
 import type { DailyChallengeResult } from "@/network";
+import type { CountryCode } from "@/types";
+import { DEFAULT_COUNTRY_CODE } from "@/types";
 import { announceAssertive, announcePolite, mountAnnouncerScope } from "./announcer";
 import { createInvitePanel } from "./components/invitePanel";
 import { copyToClipboard, type DomChild, el, formatNumber, icon, isShareAbortError } from "./dom";
@@ -956,34 +959,45 @@ export interface DailySummaryModalOptions {
   currentStreak: number;
   bestStreak: number;
   shareUrl: string;
+  country?: CountryCode;
   onNotify: (message: string) => void;
   onClose?: () => void;
 }
 
 /**
  * Opens an accessible modal displaying today's completed Daily Challenge result,
- * spoiler-free 5-tile rarity emoji grid, streak, countdown to next Israel-time midnight,
+ * spoiler-free 5-tile rarity emoji grid, streak, countdown to next midnight,
  * and a one-tap share/copy button.
  */
 export function openDailySummaryModal(
   container: HTMLElement,
   options: DailySummaryModalOptions,
 ): ModalHandle {
-  const { result, currentStreak, bestStreak, shareUrl, onNotify } = options;
+  const {
+    result,
+    currentStreak,
+    bestStreak,
+    shareUrl,
+    country = DEFAULT_COUNTRY_CODE,
+    onNotify,
+  } = options;
   const gridText = formatDailyRarityGrid(result.rounds);
   const streakLabel = currentStreak === 1 ? "רצף יום 1" : `רצף ${formatNumber(currentStreak)} ימים`;
+  const timezoneLabel = getDailyTimezoneLabel(country);
 
   const countdownTextEl = el("bdi", {
     id: "daily-modal-countdown",
     className: "font-black text-amber-200 tabular-nums",
     attrs: { dir: "ltr" },
-    text: formatDailyCountdown(getMsUntilNextDailyReset()),
+    text: formatDailyCountdown(getMsUntilNextDailyReset(undefined, country)),
   });
 
   const countdownTimer =
     typeof window !== "undefined"
       ? window.setInterval(() => {
-          countdownTextEl.textContent = formatDailyCountdown(getMsUntilNextDailyReset());
+          countdownTextEl.textContent = formatDailyCountdown(
+            getMsUntilNextDailyReset(undefined, country),
+          );
         }, 1_000)
       : null;
 
@@ -1107,7 +1121,7 @@ export function openDailySummaryModal(
       icon(Clock, "w-3.5 h-3.5 text-amber-300 shrink-0"),
       el("span", { text: "האתגר הבא בעוד " }),
       countdownTextEl,
-      el("span", { className: "text-slate-400", text: "(שעון ישראל)" }),
+      el("span", { className: "text-slate-400", text: `(${timezoneLabel})` }),
     ),
   );
 
