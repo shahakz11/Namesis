@@ -11,11 +11,12 @@
  * - src/ui/       : XSS-safe DOM rendering, responsive RTL screens, modals, QR, confetti, live input hints
  */
 
+import type { CountryCode } from "./engine/normalize";
+
+export { DEFAULT_COUNTRY_CODE } from "./engine/normalize";
+export type { CountryCode };
+
 export type RoundPhase = "lobby" | "countdown" | "input" | "finalizing" | "results" | "podium";
-
-export type CountryCode = "IL" | "US";
-
-export const DEFAULT_COUNTRY_CODE: CountryCode = "IL";
 
 export type AppScreen = "home" | "room";
 
@@ -32,6 +33,18 @@ export type ConstraintMode = "classic" | "spicy" | "none" | "custom";
 export type ConstraintTier = "classic" | "spicy";
 
 export type BotDifficulty = "easy" | "medium" | "hard";
+
+export const GAME_COUNTRIES = ["IL", "US"] as const;
+
+export type GameCountry = (typeof GAME_COUNTRIES)[number];
+
+export function isValidGameCountry(value: unknown): value is GameCountry {
+  return value === "IL" || value === "US";
+}
+
+export function resolveGameCountry(value: unknown): GameCountry {
+  return isValidGameCountry(value) ? value : "IL";
+}
 
 /**
  * All 18 verified constraints from docs/GAME_SPEC.md §4.1:
@@ -73,7 +86,7 @@ export interface ConstraintDefinition {
 }
 
 export interface GameSettings {
-  country?: CountryCode;
+  country: GameCountry;
   roundsCount: RoundsCount;
   roundDurationSec: RoundDurationSec;
   constraintMode: ConstraintMode;
@@ -239,6 +252,7 @@ export function getRandomAvatar(
 }
 
 export const DEFAULT_GAME_SETTINGS: Readonly<GameSettings> = Object.freeze({
+  country: "IL",
   roundsCount: 5,
   roundDurationSec: 30,
   constraintMode: "classic",
@@ -710,11 +724,12 @@ export function isValidRoomState(value: unknown): value is SanitizedRoomState {
     }
   }
   if (!isRecord(value["settings"])) return false;
-  if (
-    value["settings"]["country"] !== undefined &&
-    value["settings"]["country"] !== "IL" &&
-    value["settings"]["country"] !== "US"
-  ) {
+  const rawCountry = value["settings"]["country"];
+  if (rawCountry === undefined) {
+    if (!Object.isFrozen(value["settings"]) && Object.isExtensible(value["settings"])) {
+      value["settings"]["country"] = DEFAULT_GAME_SETTINGS.country;
+    }
+  } else if (!isValidGameCountry(rawCountry)) {
     return false;
   }
   if (

@@ -25,6 +25,7 @@ import {
   TriangleAlert,
   X,
 } from "lucide";
+import { getCountryMeta } from "@/data/countryMeta";
 import { getConstraintById, validateLiveInput } from "@/engine";
 import {
   type AppRole,
@@ -32,9 +33,15 @@ import {
   type LiveInputValidation,
   type Player,
   type RoomState,
+  resolveGameCountry,
 } from "@/types";
 import { announceAssertive, announcePolite } from "../announcer";
 import { createPlayerAvatarBadge } from "../components/avatarBadge";
+import {
+  createKickConfirmationController,
+  createKickPlayerControls,
+  requiresKickConfirmation,
+} from "../components/kickPlayerButton";
 import { createRecoveryActionButton, createRecoveryBanner } from "../components/recoveryBanner";
 import {
   el,
@@ -75,9 +82,9 @@ function getPlayerChipItemSignature(
   isHostView: boolean,
   confirmingKickPlayerId: string | null,
 ): string {
-  const disconnected = !player.connected && !player.isBot;
   const canKick = isHostView && !player.isHost;
-  const isConfirmingKick = canKick && !disconnected && confirmingKickPlayerId === player.id;
+  const isConfirmingKick =
+    canKick && requiresKickConfirmation(player) && confirmingKickPlayerId === player.id;
   return `${player.id}|${player.nickname}|${player.isHost ? 1 : 0}|${player.isBot ? 1 : 0}|${player.avatarEmoji ?? ""}|${player.avatarColor ?? ""}|${player.botEmoji ?? ""}|${player.connected ? 1 : 0}|${done ? 1 : 0}|${canKick ? 1 : 0}|${isConfirmingKick ? 1 : 0}`;
 }
 
@@ -161,12 +168,7 @@ export function createInputScreen(
   let latestRoom: RoomState = initialRoom;
   let latestRemainingMs = Math.max(0, initialRoom.roundRemainingMs);
   let latestSubmittedCountHintText = isSoloMode ? "ממתינים לבוטים..." : "ממתינים לשאר השחקנים...";
-  let confirmingKickPlayerId: string | null = null;
   let lastRenderedHintText = "";
-
-  const resetKickConfirm = (): void => {
-    confirmingKickPlayerId = null;
-  };
 
   const clearSendTimeout = (): void => {
     if (sendTimeoutHandle !== null) {
@@ -264,7 +266,10 @@ export function createInputScreen(
     }),
     el("p", {
       className: "text-sm text-slate-200",
-      text: constraint.description,
+      text:
+        initialRoom.constraint === "none"
+          ? getCountryMeta(initialRoom.settings.country).openConstraintDescription
+          : constraint.description,
     }),
   );
 
@@ -484,21 +489,22 @@ export function createInputScreen(
       }
     };
 
+    const initialCountryMeta = getCountryMeta(initialRoom.settings.country);
     guessInput = el("input", {
       id: "inp-guess",
       className:
         "namesis-input w-full min-h-[60px] rounded-2xl bg-slate-950/85 border-2 px-4 text-center text-2xl sm:text-3xl font-black text-white placeholder:text-lg placeholder:font-medium transition",
       attrs: {
         type: "text",
-        dir: "rtl",
-        lang: "he",
+        dir: initialCountryMeta.inputDir,
+        lang: initialCountryMeta.inputLang,
         autocomplete: "off",
         autocorrect: "off",
         autocapitalize: "off",
         spellcheck: "false",
         enterkeyhint: "send",
         maxlength: "30",
-        placeholder: "הקלידו שם פרטי בעברית...",
+        placeholder: initialCountryMeta.inputPlaceholder,
         "aria-describedby": "live-constraint-feedback",
       },
     });
@@ -519,7 +525,11 @@ export function createInputScreen(
         syncSubmitButtonState(false);
         return;
       }
-      const result = validateLiveInput(rawValue, initialRoom.constraint);
+      const result = validateLiveInput(
+        rawValue,
+        initialRoom.constraint,
+        resolveGameCountry(latestRoom.settings.country),
+      );
       syncSubmitButtonState(result.canSubmit);
       liveFeedbackMsg.textContent = result.message;
       liveFeedbackMsg.className = `${LIVE_FEEDBACK_BASE_CLASS} ${getLiveFeedbackToneClass(result)}`;
@@ -590,7 +600,11 @@ export function createInputScreen(
             }
             if (hasSubmittedLocally && !isEditingSubmitted) return;
             const raw = guessInput.value.trim();
-            const result = validateLiveInput(raw, initialRoom.constraint);
+            const result = validateLiveInput(
+              raw,
+              initialRoom.constraint,
+              resolveGameCountry(latestRoom.settings.country),
+            );
 
             if (!result.canSubmit) {
               syncSubmitButtonState(false);
@@ -836,18 +850,6 @@ export function createInputScreen(
     id: "submission-status-chips",
     className: "flex flex-wrap items-center justify-center gap-2",
   });
-
-  if (isHost) {
-    chipsGrid.addEventListener("keydown", (ev) => {
-      if (ev.key === "Escape" && confirmingKickPlayerId !== null) {
-        ev.preventDefault();
-        ev.stopPropagation();
-        const cancelledPlayerId = confirmingKickPlayerId;
-        resetKickConfirm();
-        renderPlayerChips(latestRoom, undefined, cancelledPlayerId);
-      }
-    });
-  }
 
   // Host Round Controls: Pause/Resume, +15s Extension, Early-Finish CTA & Inline Two-Tap Confirmation Strip
   const pauseToggleBtn = isHost
@@ -1114,6 +1116,9 @@ export function createInputScreen(
   );
 
   // Finalizing Banner (shown in-place when `phase === "finalizing"` and no active scoring error)
+  const finalizingBannerTextEl = el("span", {
+    text: getCountryMeta(initialRoom.settings.country).finalizingBannerText,
+  });
   const finalizingBanner = el(
     "div",
     {
@@ -1123,7 +1128,7 @@ export function createInputScreen(
       attrs: { hidden: true },
     },
     icon(LoaderCircle, "w-4 h-4 animate-spin text-amber-300"),
-    el("span", { text: "בודק שמות במאגר הלמ״ס ומחשב נקודות..." }),
+    finalizingBannerTextEl,
   );
 
   // Scoring Error Recovery Banner (shown in-place when `phase === "finalizing"` and `room.scoringError` is active)
@@ -1331,10 +1336,20 @@ export function createInputScreen(
   let lastChipsSignature = "";
   const chipEntries = new Map<string, { node: HTMLElement; signature: string }>();
 
+  const kickConfirmController = createKickConfirmationController({
+    enabled: canHostKick,
+    container: chipsGrid,
+    timeoutMs: 20_000,
+    getArmedRow: (playerId) => chipEntries.get(playerId)?.node ?? null,
+    onStateChange: (change) => {
+      renderPlayerChips(latestRoom, change.focusConfirmForId, change.focusKickForId);
+    },
+  });
+
   const buildPlayerChip = (player: Player, done: boolean): HTMLElement => {
     const disconnected = !player.connected && !player.isBot;
     const isConfirmingKick =
-      isHost && !player.isHost && !disconnected && confirmingKickPlayerId === player.id;
+      canHostKick && requiresKickConfirmation(player) && kickConfirmController.isArmed(player.id);
 
     const chipTone = isConfirmingKick
       ? "border-rose-400/70 bg-rose-500/15 text-rose-100"
@@ -1346,90 +1361,17 @@ export function createInputScreen(
 
     const kickMidRoundBtn =
       canHostKick && !player.isHost
-        ? disconnected
-          ? el(
-              "button",
-              {
-                className:
-                  "min-h-[44px] min-w-[44px] -my-2 -me-2 rounded-xl hover:bg-rose-500/25 text-rose-200 inline-flex items-center justify-center transition",
-                attrs: {
-                  type: "button",
-                  "aria-label": `הסרת שחקן מנותק ${player.nickname}`,
-                  title: "הסרת שחקן מנותק",
-                },
-                dataset: { kickBtn: "true", kickPlayerId: player.id },
-                on: {
-                  click: () => {
-                    resetKickConfirm();
-                    callbacks.onKickPlayer(player.id);
-                  },
-                },
-              },
-              icon(X, "w-4 h-4"),
-            )
-          : isConfirmingKick
-            ? el(
-                "div",
-                { className: "inline-flex items-center gap-1.5 -my-2 -me-1" },
-                el(
-                  "button",
-                  {
-                    className:
-                      "min-h-[44px] px-3 rounded-xl btn-action-danger border border-rose-400/60 text-white text-xs font-black inline-flex items-center justify-center whitespace-nowrap transition",
-                    attrs: {
-                      type: "button",
-                      "aria-label": `אשר הסרה של ${player.nickname}`,
-                    },
-                    dataset: { kickBtn: "true", confirmKickPlayerId: player.id },
-                    on: {
-                      click: () => {
-                        resetKickConfirm();
-                        callbacks.onKickPlayer(player.id);
-                      },
-                    },
-                  },
-                  "אשר הסרה",
-                ),
-                el(
-                  "button",
-                  {
-                    className:
-                      "min-h-[44px] px-3 rounded-xl bg-slate-800/90 hover:bg-slate-700 border border-white/15 text-slate-100 text-xs font-semibold inline-flex items-center justify-center whitespace-nowrap transition",
-                    attrs: {
-                      type: "button",
-                      "aria-label": `ביטול הסרת ${player.nickname}`,
-                    },
-                    dataset: { cancelKickPlayerId: player.id },
-                    on: {
-                      click: () => {
-                        resetKickConfirm();
-                        renderPlayerChips(latestRoom, undefined, player.id);
-                      },
-                    },
-                  },
-                  "ביטול",
-                ),
-              )
-            : el(
-                "button",
-                {
-                  className:
-                    "min-h-[44px] min-w-[44px] -my-2 -me-2 rounded-xl text-slate-300 hover:text-rose-200 hover:bg-rose-500/25 inline-flex items-center justify-center transition",
-                  attrs: {
-                    type: "button",
-                    "aria-label": `הסרת שחקן ${player.nickname}`,
-                    title: "הסרת שחקן",
-                  },
-                  dataset: { kickBtn: "true", kickPlayerId: player.id },
-                  on: {
-                    click: () => {
-                      confirmingKickPlayerId = player.id;
-                      renderPlayerChips(latestRoom, player.id);
-                    },
-                  },
-                },
-                icon(X, "w-4 h-4"),
-              )
+        ? createKickPlayerControls({
+            player,
+            controller: kickConfirmController,
+            onKick: (id) => callbacks.onKickPlayer(id),
+            buttonExtraClassName: "-my-2 -me-2",
+            armedGroupExtraClassName: "-my-2 -me-1",
+            title: "הסרת שחקן",
+            disconnectedAriaLabel: `הסרת שחקן מנותק ${player.nickname}`,
+            disconnectedTitle: "הסרת שחקן מנותק",
+            disconnectedExtraClassName: "-my-2 -me-2",
+          })
         : null;
 
     return el(
@@ -1558,19 +1500,14 @@ export function createInputScreen(
     const displayPlayers = isSoloMode ? activePlayers.filter((p) => p.isBot) : activePlayers;
     const submittedSet = new Set(room.submittedPlayerIds);
 
-    if (confirmingKickPlayerId !== null) {
-      const target = displayPlayers.find((p) => p.id === confirmingKickPlayerId);
-      const targetDisconnected = Boolean(target && !target.connected && !target.isBot);
-      if (!target || target.isHost || targetDisconnected) {
-        resetKickConfirm();
-      }
-    }
+    kickConfirmController.reconcile(displayPlayers);
+    const armedKickPlayerId = kickConfirmController.getArmedPlayerId();
 
     const nextChipsSignature = getPlayerChipSignature(
       displayPlayers,
       submittedSet,
       canHostKick,
-      confirmingKickPlayerId,
+      armedKickPlayerId,
     );
     if (nextChipsSignature !== lastChipsSignature) {
       lastChipsSignature = nextChipsSignature;
@@ -1586,7 +1523,7 @@ export function createInputScreen(
                 player,
                 done,
                 canHostKick,
-                confirmingKickPlayerId,
+                armedKickPlayerId,
               );
               const node = buildPlayerChip(player, done);
               chipEntries.set(player.id, { node, signature: itemSig });
@@ -1610,7 +1547,7 @@ export function createInputScreen(
                 player,
                 done,
                 canHostKick,
-                confirmingKickPlayerId,
+                armedKickPlayerId,
               );
               const existing = chipEntries.get(player.id);
 
@@ -1645,30 +1582,8 @@ export function createInputScreen(
       );
     }
 
-    if (focusConfirmForId) {
-      chipsGrid
-        .querySelector<HTMLButtonElement>(`[data-confirm-kick-player-id="${focusConfirmForId}"]`)
-        ?.focus();
-    } else if (focusKickForId) {
-      chipsGrid
-        .querySelector<HTMLButtonElement>(`[data-kick-player-id="${focusKickForId}"]`)
-        ?.focus();
-    }
+    kickConfirmController.applyFocus(chipsGrid, focusConfirmForId, focusKickForId);
   };
-
-  const handleDocumentPointerDown = (ev: Event): void => {
-    if (confirmingKickPlayerId === null) return;
-    const confirmingChip = chipEntries.get(confirmingKickPlayerId)?.node;
-    if (confirmingChip && ev.target instanceof Node && confirmingChip.contains(ev.target)) {
-      return;
-    }
-    resetKickConfirm();
-    renderPlayerChips(latestRoom);
-  };
-
-  if (isHost && typeof document !== "undefined") {
-    document.addEventListener("pointerdown", handleDocumentPointerDown);
-  }
 
   const patchRoom = (room: RoomState): void => {
     latestRoom = room;
@@ -1820,11 +1735,27 @@ export function createInputScreen(
     }
     syncEarlyFinishCopy();
 
+    const activeCountryMeta = getCountryMeta(room.settings.country);
+    if (guessInput) {
+      if (guessInput.getAttribute("dir") !== activeCountryMeta.inputDir) {
+        guessInput.setAttribute("dir", activeCountryMeta.inputDir);
+      }
+      if (guessInput.getAttribute("lang") !== activeCountryMeta.inputLang) {
+        guessInput.setAttribute("lang", activeCountryMeta.inputLang);
+      }
+      if (guessInput.getAttribute("placeholder") !== activeCountryMeta.inputPlaceholder) {
+        guessInput.setAttribute("placeholder", activeCountryMeta.inputPlaceholder);
+      }
+    }
+    if (finalizingBannerTextEl.textContent !== activeCountryMeta.finalizingBannerText) {
+      finalizingBannerTextEl.textContent = activeCountryMeta.finalizingBannerText;
+    }
+
     if (isFinalizing && !prevFinalizingForSr) {
       prevFinalizingForSr = true;
       prevPausedForSr = isPaused;
       prevSubmittedCount = submittedCount;
-      announcePolite("בודק שמות במאגר הלמ״ס ומחשב נקודות...");
+      announcePolite(activeCountryMeta.finalizingBannerText);
     } else {
       prevFinalizingForSr = isFinalizing;
       if (isPaused !== prevPausedForSr) {
@@ -1856,9 +1787,7 @@ export function createInputScreen(
       }
     },
     dispose: () => {
-      if (isHost && typeof document !== "undefined") {
-        document.removeEventListener("pointerdown", handleDocumentPointerDown);
-      }
+      kickConfirmController.dispose();
       clearSendTimeout();
       clearLiveFeedbackAnnounceTimer();
       pendingSubmitToken += 1;

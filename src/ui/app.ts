@@ -25,11 +25,12 @@ import {
   generateDailyConstraints,
   generateRoomCode,
   getConnectedSpectatorCount,
+  getCountryNormalizer,
   getDailyDateKey,
   getDailyPuzzleNumber,
   loadDefaultNameDatabase,
+  loadNameDatabaseForCountry,
   type NameDatabase,
-  normalizeHebrewName,
   pickBotGuess,
   rankLeaderboard,
   sanitizeRoomForPeer,
@@ -66,9 +67,9 @@ import {
   type AppScreen,
   type AudioCue,
   type ConstraintId,
-  type CountryCode,
   DEFAULT_COUNTRY_CODE,
   DEFAULT_PLAYER_AVATAR,
+  type GameCountry,
   type GameSettings,
   getFallbackAvatar,
   getOwnRecordValue,
@@ -90,6 +91,7 @@ import {
   type RoomState,
   type RoundPhase,
   type RoundResult,
+  resolveGameCountry,
   type ScoringErrorKind,
   type Spectator,
   sanitizeRoomCode,
@@ -117,7 +119,7 @@ import type {
 import type { CountdownView } from "./screens/countdown";
 import { createHomeScreen, type HomeJoinErrorField, type HomeScreenView } from "./screens/home";
 import type { InputView } from "./screens/input";
-import type { LobbyView } from "./screens/lobby";
+import type { BlockedPlayerInfo, LobbyView } from "./screens/lobby";
 import type { PodiumDailyChallengeInfo, PodiumView } from "./screens/podium";
 import type { ResultsView } from "./screens/results";
 
@@ -288,9 +290,9 @@ function findPlayerRarestValidName(
 export function mountNamesisApp(root: HTMLElement): () => void {
   root.replaceChildren();
 
-  const dbByCountry = new Map<CountryCode, NameDatabase>();
-  const dbLoadPromises = new Map<CountryCode, Promise<NameDatabase>>();
-  const getSyncDb = (country: CountryCode = DEFAULT_COUNTRY_CODE): NameDatabase | null => {
+  const dbByCountry = new Map<GameCountry, NameDatabase>();
+  const dbLoadPromises = new Map<GameCountry, Promise<NameDatabase>>();
+  const getSyncDb = (country: GameCountry = DEFAULT_COUNTRY_CODE): NameDatabase | null => {
     const existing = dbByCountry.get(country);
     if (existing) {
       return existing;
@@ -303,7 +305,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     }
     return null;
   };
-  const ensureHostDb = (country: CountryCode = DEFAULT_COUNTRY_CODE): Promise<NameDatabase> => {
+  const ensureHostDb = (country: GameCountry = DEFAULT_COUNTRY_CODE): Promise<NameDatabase> => {
     const syncDb = getSyncDb(country);
     if (syncDb) {
       return Promise.resolve(syncDb);
@@ -312,7 +314,9 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     if (existingPromise) {
       return existingPromise;
     }
-    const pending = loadDefaultNameDatabase(country)
+    const loaderPromise =
+      country === "IL" ? loadDefaultNameDatabase() : loadNameDatabaseForCountry(country);
+    const pending = loaderPromise
       .then((loaded) => {
         dbByCountry.set(country, loaded);
         return loaded;
@@ -329,10 +333,17 @@ export function mountNamesisApp(root: HTMLElement): () => void {
 
   const sound = createSoundController();
 
+  const getActiveCountry = (activeDb?: NameDatabase | null) =>
+    room?.settings.country ?? activeDb?.country ?? DEFAULT_COUNTRY_CODE;
+
+  const getActiveNormalizer = (activeDb?: NameDatabase | null) =>
+    getCountryNormalizer(getActiveCountry(activeDb));
+
   // Application State
   let screen: AppScreen = "home";
   let role: AppRole = "host";
   let room: RoomState | null = null;
+  let selectedHomeCountry: GameCountry = "IL";
   let localPlayerId: string | null = null;
   let hostNickname = "מארח";
   let isSoloSession = false;
@@ -421,10 +432,15 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   let latestReconnectOverlayState: HostReconnectOverlayState | null = null;
   const blockedPlayerIds = new Map<string, number>();
   const blockedNicknames = new Map<string, number>();
+  const blockedPlayers = new Map<
+    string,
+    { playerId: string; nickname: string; normalizedNickname: string; expiresAt: number }
+  >();
 
   const clearKickBlocklist = (): void => {
     blockedPlayerIds.clear();
     blockedNicknames.clear();
+    blockedPlayers.clear();
   };
 
   const pruneKickBlocklist = (now = Date.now()): void => {
@@ -438,6 +454,11 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         blockedNicknames.delete(nick);
       }
     }
+    for (const [id, entry] of blockedPlayers.entries()) {
+      if (entry.expiresAt <= now) {
+        blockedPlayers.delete(id);
+      }
+    }
   };
 
   const blockKickedPlayer = (player: Player, now = Date.now()): void => {
@@ -447,6 +468,19 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     if (normalizedNick) {
       blockedNicknames.set(normalizedNick, expiresAt);
     }
+    blockedPlayers.set(player.id, {
+      playerId: player.id,
+      nickname: player.nickname,
+      normalizedNickname: normalizedNick,
+      expiresAt,
+    });
+  };
+
+  const getActiveBlockedPlayers = (now = Date.now()): BlockedPlayerInfo[] => {
+    pruneKickBlocklist(now);
+    return Array.from(blockedPlayers.values())
+      .sort((a, b) => b.expiresAt - a.expiresAt)
+      .map(({ playerId, nickname, expiresAt }) => ({ playerId, nickname, expiresAt }));
   };
 
   const isPlayerBlockedFromRoom = (
@@ -571,6 +605,17 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     return mountedInModal;
   };
 
+  interface ToastAction {
+    label: string;
+    ariaLabel?: string;
+    onClick: () => void;
+  }
+
+  interface ToastOptions {
+    action?: ToastAction;
+    durationMs?: number;
+  }
+
   const clearToastTimeouts = (): void => {
     if (toastTimeoutHandle !== null) {
       window.clearTimeout(toastTimeoutHandle);
@@ -582,14 +627,52 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     }
   };
 
-  const showToast = (message: string): void => {
+  const showToast = (message: string, options?: ToastOptions): void => {
     if (disposed || !message) return;
 
     clearToastTimeouts();
 
     const mountedInModal = syncToastMountTarget();
     toastRegion.hidden = mountedInModal;
-    toastInner.textContent = message;
+    const action = options?.action;
+    if (action) {
+      toastInner.className =
+        "pointer-events-auto namesis-toast-pill w-full max-w-[min(28rem,calc(100vw-2rem))] rounded-2xl sm:rounded-full py-1.5 ps-3.5 pe-1.5 text-xs sm:text-sm font-bold text-white flex items-center justify-between gap-2.5";
+      const actionBtn = el(
+        "button",
+        {
+          className:
+            "min-h-[44px] px-3.5 rounded-full bg-amber-400/20 hover:bg-amber-400/30 border border-amber-400/40 text-amber-200 font-bold text-xs shrink-0 active:scale-95 transition inline-flex items-center justify-center whitespace-nowrap",
+          attrs: {
+            type: "button",
+            ...(action.ariaLabel ? { "aria-label": action.ariaLabel } : {}),
+          },
+          dataset: { toastAction: "true" },
+          on: {
+            click: () => {
+              action.onClick();
+            },
+          },
+        },
+        action.label,
+      );
+      toastInner.replaceChildren(
+        el(
+          "span",
+          { className: "flex items-center gap-2 min-w-0 text-start leading-snug" },
+          el("span", {
+            className: "w-2 h-2 rounded-full bg-rose-400 shrink-0",
+            attrs: { "aria-hidden": "true" },
+          }),
+          el("span", { className: "min-w-0 break-words", text: message }),
+        ),
+        actionBtn,
+      );
+    } else {
+      toastInner.className =
+        "pointer-events-auto namesis-toast-pill rounded-full px-5 py-2 text-sm font-bold text-white max-w-[min(28rem,calc(100vw-2rem))] text-center";
+      toastInner.textContent = message;
+    }
     announcePolite(message);
 
     const hasPopoverApi =
@@ -616,6 +699,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     toastInner.classList.remove("pointer-events-none");
     toastInner.classList.add("pointer-events-auto");
 
+    const durationMs = options?.durationMs ?? (action ? 5500 : 3200);
     toastTimeoutHandle = window.setTimeout(() => {
       toastEl.classList.remove("opacity-100", "translate-y-0");
       toastEl.classList.add("opacity-0", "translate-y-2");
@@ -628,9 +712,10 @@ export function mountNamesisApp(root: HTMLElement): () => void {
           safeHideToastPopover();
         }
         toastRegion.hidden = true;
+        toastInner.replaceChildren();
         toastHideTimeoutHandle = null;
       }, 200);
-    }, 3200);
+    }, durationMs);
   };
 
   // Persistent Header Chrome (Mute toggle NEVER re-renders `#screen-mount`!)
@@ -788,7 +873,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
                 activeModal = null;
                 syncToastBottomOffset(false);
               },
-              room?.settings.country,
+              room ? resolveGameCountry(room.settings.country) : selectedHomeCountry,
             );
           };
           const loaded = modalsLoader.get();
@@ -1483,7 +1568,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     broadcastHostRoom({ immediateStorage: true });
     syncScreenView();
     startSyncedPhaseTimer("countdown", countdownMs, countdownMs, token);
-    void ensureHostDb().catch(() => {
+    void ensureHostDb(resolveGameCountry(room.settings.country)).catch(() => {
       // Retry lazily on bot selection or round scoring if preload fails
     });
   };
@@ -1601,9 +1686,10 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         return;
       }
 
+      const normalizer = getActiveNormalizer(activeDb);
       const currentRoundSubs = room.submissions[targetRound] ?? {};
       const alreadyPicked = new Set<string>(
-        Object.values(currentRoundSubs).map((s) => s.normalizedName),
+        Object.values(currentRoundSubs).map((s) => normalizer.toDedupeKey(s.normalizedName)),
       );
       bots.forEach((bot, idx) => {
         if (!room || getOwnRecordValue(currentRoundSubs, bot.id)) return;
@@ -1612,10 +1698,10 @@ export function mountNamesisApp(root: HTMLElement): () => void {
           bot.botDifficulty ?? room.settings.botDifficulty,
           activeDb,
           alreadyPicked,
-          Math.random,
-          room.settings.country,
+          undefined,
+          normalizer.country,
         );
-        alreadyPicked.add(normalizeHebrewName(guess));
+        alreadyPicked.add(normalizer.toDedupeKey(guess));
         pendingBotGuesses.set(bot.id, guess);
 
         const delayMs = computeBotDelayMs(effectiveDurationSec, idx, bots.length);
@@ -1627,13 +1713,14 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       }
     };
 
-    const syncDb = getSyncDb();
+    const activeCountry = resolveGameCountry(room.settings.country);
+    const syncDb = getSyncDb(activeCountry);
     if (syncDb) {
       scheduleWithDb(syncDb);
       return;
     }
 
-    void ensureHostDb()
+    void ensureHostDb(activeCountry)
       .then((loadedDb) => {
         scheduleWithDb(loadedDb);
       })
@@ -1702,8 +1789,11 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     );
     if (activePendingBots.length === 0) return;
 
-    const resolvedDb = activeDb ?? getSyncDb();
-    const alreadyPicked = new Set<string>(Object.values(roundSubs).map((s) => s.normalizedName));
+    const resolvedDb = activeDb ?? getSyncDb(resolveGameCountry(room.settings.country));
+    const normalizer = getActiveNormalizer(resolvedDb);
+    const alreadyPicked = new Set<string>(
+      Object.values(roundSubs).map((s) => normalizer.toDedupeKey(s.normalizedName)),
+    );
     const now = Date.now();
 
     for (const bot of activePendingBots) {
@@ -1719,8 +1809,8 @@ export function mountNamesisApp(root: HTMLElement): () => void {
               bot.botDifficulty ?? room.settings.botDifficulty,
               resolvedDb,
               alreadyPicked,
-              Math.random,
-              room.settings.country,
+              undefined,
+              normalizer.country,
             )
           : undefined);
       if (!guess) continue;
@@ -1729,8 +1819,8 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         .slice(0, 60);
       if (!trimmed) continue;
 
-      const normalized = normalizeHebrewName(trimmed);
-      alreadyPicked.add(normalized);
+      const normalized = normalizer.normalize(trimmed);
+      alreadyPicked.add(normalizer.toDedupeKey(normalized));
       roundSubs[bot.id] = {
         playerId: bot.id,
         rawName: trimmed,
@@ -1903,10 +1993,11 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       .slice(0, 60);
     if (!trimmed) return;
 
+    const normalizer = getActiveNormalizer();
     roundSubs[playerId] = {
       playerId,
       rawName: trimmed,
-      normalizedName: normalizeHebrewName(trimmed),
+      normalizedName: normalizer.normalize(trimmed),
       submittedAt: Date.now(),
     };
     room.submissions[targetRound] = roundSubs;
@@ -2014,7 +2105,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     let results: RoundResult[] = [];
     let failureStage: ScoringErrorKind = "db_load_failed";
     try {
-      const activeDb = await ensureHostDb();
+      const activeDb = await ensureHostDb(resolveGameCountry(room.settings.country));
       if (isStaleFinalizingRound()) {
         return;
       }
@@ -2028,7 +2119,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         submissions,
         room.constraint,
         activeDb,
-        room.settings.country,
+        getActiveCountry(activeDb),
       );
     } catch {
       if (isStaleFinalizingRound()) {
@@ -2286,18 +2377,73 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     }
   };
 
+  const unblockPlayerFromRoom = (playerId: string): boolean => {
+    if (!room || role !== "host") return false;
+    pruneKickBlocklist();
+    const entry = blockedPlayers.get(playerId);
+    const hadId = blockedPlayerIds.delete(playerId);
+    blockedPlayers.delete(playerId);
+    if (entry?.normalizedNickname) {
+      const stillBlockedByOther = Array.from(blockedPlayers.values()).some(
+        (other) => other.normalizedNickname === entry.normalizedNickname,
+      );
+      if (!stillBlockedByOther) {
+        blockedNicknames.delete(entry.normalizedNickname);
+      }
+    }
+    if (!entry && !hadId) {
+      if (room.phase === "lobby") {
+        mountedView?.lobby?.patch(room, peerStatus, getActiveBlockedPlayers());
+      }
+      return false;
+    }
+    if (room.phase === "lobby") {
+      mountedView?.lobby?.patch(room, peerStatus, getActiveBlockedPlayers());
+    }
+    const label = entry?.nickname ?? "השחקן";
+    showToast(`${label} שוחרר/ה מחסימה ויכול/ה להצטרף מחדש`);
+    return true;
+  };
+
+  const unblockAllPlayersFromRoom = (): void => {
+    if (!room || role !== "host") return;
+    pruneKickBlocklist();
+    const count = blockedPlayers.size;
+    clearKickBlocklist();
+    if (room.phase === "lobby") {
+      mountedView?.lobby?.patch(room, peerStatus, getActiveBlockedPlayers());
+    }
+    if (count > 0) {
+      showToast(
+        count === 1
+          ? "החסימה הזמנית בוטלה — ניתן להצטרף מחדש"
+          : `כל ${count} החסימות הזמניות בוטלו — ניתן להצטרף מחדש`,
+      );
+    }
+  };
+
   const toggleRoomLock = (): void => {
     if (!room || role !== "host" || isSoloSession) return;
     const nextLocked = !room.isLocked;
     room.isLocked = nextLocked;
+    let clearedActiveBlocks = false;
     if (!nextLocked) {
+      pruneKickBlocklist();
+      clearedActiveBlocks =
+        blockedPlayers.size > 0 || blockedPlayerIds.size > 0 || blockedNicknames.size > 0;
       clearKickBlocklist();
     }
     broadcastHostRoom({ immediateStorage: true });
     syncHeaderChrome();
     patchActiveRoomView();
     activeInviteModal?.updateLockState(nextLocked);
-    showToast(nextLocked ? "החדר ננעל להצטרפויות חדשות" : "החדר נפתח להצטרפויות חדשות");
+    showToast(
+      nextLocked
+        ? "החדר ננעל להצטרפויות חדשות"
+        : clearedActiveBlocks
+          ? "החדר נפתח להצטרפויות חדשות וכל החסימות הזמניות בוטלו"
+          : "החדר נפתח להצטרפויות חדשות",
+    );
   };
 
   const toggleAllowSpectators = (): void => {
@@ -2331,7 +2477,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
 
     broadcastHostRoom();
     if (room.phase === "lobby") {
-      mountedView?.lobby?.patch(room, peerStatus);
+      mountedView?.lobby?.patch(room, peerStatus, getActiveBlockedPlayers());
     } else if (room.phase === "input") {
       mountedView?.input?.patchRoom(room);
       if (!room.isPaused) {
@@ -2342,13 +2488,21 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     } else if (room.phase === "podium") {
       mountedView?.podium?.patch(room);
     }
-    showToast(
-      isSoloSession
-        ? `${target.nickname} הוסר/ה מהמשחק`
-        : target.isBot
-          ? `${target.nickname} הוסר/ה מהחדר`
-          : `${target.nickname} הוסר/ה מהחדר ונחסם/ה מהצטרפות חוזרת`,
-    );
+    if (isSoloSession) {
+      showToast(`${target.nickname} הוסר/ה מהמשחק`);
+    } else if (target.isBot) {
+      showToast(`${target.nickname} הוסר/ה מהחדר`);
+    } else {
+      showToast(`${target.nickname} הוסר/ה מהחדר ונחסם/ה מהצטרפות חוזרת ל-5 דקות`, {
+        action: {
+          label: "בטל חסימה",
+          ariaLabel: `בטל חסימה ל-${target.nickname}`,
+          onClick: () => {
+            unblockPlayerFromRoom(target.id);
+          },
+        },
+      });
+    }
   };
 
   const createAppHostTransport = (
@@ -2685,17 +2839,22 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     teardownTransports();
     clearKickBlocklist();
 
-    // Begin loading the full 19,734-name dataset in parallel
-    void ensureHostDb().catch(() => {
+    const code = generateRoomCode();
+    const preserved = !options.soloMode ? options.preserveFromSolo : undefined;
+    const sessionCountry: GameCountry = preserved
+      ? resolveGameCountry(preserved.settings.country)
+      : selectedHomeCountry;
+
+    // Begin loading the active country's names dataset in parallel
+    void ensureHostDb(sessionCountry).catch(() => {
       if (!disposed && screen === "room" && role === "host") {
         showToast("שגיאה בטעינת מאגר השמות — נסו שוב");
       }
     });
 
-    const code = generateRoomCode();
-    const preserved = !options.soloMode ? options.preserveFromSolo : undefined;
     const initialSettings: Partial<GameSettings> = options.dailyChallenge
       ? {
+          country: sessionCountry,
           hostPlays: true,
           roundsCount: DAILY_ROUNDS_COUNT,
           roundDurationSec: 30,
@@ -2705,12 +2864,14 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       : preserved
         ? {
             ...preserved.settings,
+            country: sessionCountry,
             customConstraintPool: preserved.settings.customConstraintPool
               ? [...preserved.settings.customConstraintPool]
               : undefined,
             hostPlays: true,
           }
         : {
+            country: sessionCountry,
             hostPlays: options.soloMode,
             botDifficulty: "medium",
           };
@@ -2823,14 +2984,17 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     sound.unlock();
     teardownTransports();
 
-    // Begin loading the full 19,734-name dataset in parallel
-    void ensureHostDb().catch(() => {
+    const restoredRoom = JSON.parse(JSON.stringify(saved.room)) as RoomState;
+    restoredRoom.settings = {
+      ...restoredRoom.settings,
+      country: resolveGameCountry(restoredRoom.settings?.country),
+    };
+    // Begin loading the restored room's country dataset in parallel
+    void ensureHostDb(restoredRoom.settings.country).catch(() => {
       if (!disposed && screen === "room" && role === "host") {
         showToast("שגיאה בטעינת מאגר השמות — נסו שוב");
       }
     });
-
-    const restoredRoom = JSON.parse(JSON.stringify(saved.room)) as RoomState;
     restoredRoom.isLocked = Boolean(restoredRoom.isLocked);
     restoredRoom.spectators = restoredRoom.spectators ?? {};
     clearKickBlocklist();
@@ -3618,7 +3782,11 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     if (!room || !mountedView || mountedView.screen !== "room") return;
     syncHeaderChrome();
     if (room.phase === "lobby" && mountedView.lobby) {
-      mountedView.lobby.patch(room, peerStatus);
+      mountedView.lobby.patch(
+        room,
+        peerStatus,
+        role === "host" && !isSoloSession ? getActiveBlockedPlayers() : [],
+      );
     } else if ((room.phase === "input" || room.phase === "finalizing") && mountedView.input) {
       mountedView.input.patchRoom(room);
     } else if (room.phase === "results" && mountedView.results) {
@@ -3780,6 +3948,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
           soloCareerStats: loadSoloCareerStats(),
           dailyChallenge: homeDailyState,
           dbCount: dbByCountry.get(DEFAULT_COUNTRY_CODE)?.getCount() ?? NAMES_DB_COUNT,
+          selectedCountry: selectedHomeCountry,
         },
         {
           onSoloQuickPlay: () => createHostSession({ soloMode: true }),
@@ -3792,6 +3961,9 @@ export function mountNamesisApp(root: HTMLElement): () => void {
             }
           },
           onCreateHostRoom: () => createHostSession({ soloMode: false }),
+          onCountryChange: (country) => {
+            selectedHomeCountry = resolveGameCountry(country);
+          },
           onJoinRoom: (code, nick, avatar, opts) =>
             joinExistingRoom(code, nick, avatar, { asSpectator: opts?.asSpectator }),
           onAvatarChange: (avatar) => {
@@ -3881,7 +4053,20 @@ export function mountNamesisApp(root: HTMLElement): () => void {
           {
             onUpdateSettings: (patch: Partial<GameSettings>) => {
               if (!room || role !== "host") return;
-              room.settings = { ...room.settings, ...patch };
+              const prevCountry = resolveGameCountry(room.settings.country);
+              room.settings = {
+                ...room.settings,
+                ...patch,
+                country: resolveGameCountry(patch.country ?? room.settings.country),
+              };
+              if (patch.country && room.settings.country !== prevCountry) {
+                selectedHomeCountry = room.settings.country;
+                void ensureHostDb(room.settings.country).catch(() => {
+                  if (!disposed && screen === "room" && role === "host") {
+                    showToast("שגיאה בטעינת מאגר השמות — נסו שוב");
+                  }
+                });
+              }
               if (patch.botDifficulty) {
                 for (const p of Object.values(room.players)) {
                   if (p.isBot) p.botDifficulty = patch.botDifficulty;
@@ -3982,6 +4167,12 @@ export function mountNamesisApp(root: HTMLElement): () => void {
             },
             onAddBot: (count) => addBotsToRoom(count),
             onKickPlayer: (pid) => kickPlayerFromRoom(pid),
+            onUnblockPlayer: (pid) => {
+              unblockPlayerFromRoom(pid);
+            },
+            onUnblockAllPlayers: () => {
+              unblockAllPlayersFromRoom();
+            },
             onToggleRoomLock: () => toggleRoomLock(),
             onStartGame: () => startRound(),
             onNotify: showToast,
@@ -4000,7 +4191,10 @@ export function mountNamesisApp(root: HTMLElement): () => void {
               });
             },
           },
-          { soloMode: isSoloSession },
+          {
+            soloMode: isSoloSession,
+            blockedPlayers: role === "host" && !isSoloSession ? getActiveBlockedPlayers() : [],
+          },
         );
         finishRoomMount(
           {

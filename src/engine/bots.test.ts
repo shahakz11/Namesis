@@ -285,4 +285,22 @@ describe("bots", () => {
       expect(countSpy).not.toHaveBeenCalled();
     });
   });
+
+  it("deduplicates US variants like Mary-Ann and maryann in pickBotGuess", () => {
+    const usDb = createNameDatabase(
+      {
+        Maryann: 4200,
+        Liam: 4100,
+      },
+      { country: "US" },
+    );
+
+    const alreadyPicked = new Set(["Mary-Ann"]);
+    const pick = pickBotGuess("none", "medium", usDb, alreadyPicked, () => 0);
+    expect(pick).toBe("Liam");
+
+    const alreadyPickedLower = new Set(["maryann"]);
+    const pick2 = pickBotGuess("none", "medium", usDb, alreadyPickedLower, () => 0);
+    expect(pick2).toBe("Liam");
+  });
 });

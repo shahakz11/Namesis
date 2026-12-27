@@ -19,11 +19,13 @@ import {
   Plus,
   RefreshCw,
   Settings,
+  TriangleAlert,
   Users,
   Wifi,
   WifiOff,
   X,
 } from "lucide";
+import { COUNTRY_META, getCountryMeta } from "@/data/countryMeta";
 import { getCountryCalibration } from "@/engine/calibration";
 import {
   ALL_ACTIVE_CONSTRAINT_IDS,
@@ -39,8 +41,11 @@ import {
   type ConstraintId,
   type ConstraintMode,
   DEFAULT_PLAYER_AVATAR,
+  GAME_COUNTRIES,
+  type GameCountry,
   type GameSettings,
   getFallbackAvatar,
+  getRandomAvatar,
   isValidAvatarColor,
   isValidAvatarEmoji,
   type PeerStatus,
@@ -49,20 +54,42 @@ import {
   type RoomState,
   type RoundDurationSec,
   type RoundsCount,
+  resolveGameCountry,
 } from "@/types";
 import { announcePolite } from "../announcer";
-import { createPlayerAvatarBadge, formatAvatarTriggerLabel } from "../components/avatarBadge";
+import {
+  createPlayerAvatarBadge,
+  describeAvatar,
+  formatAvatarTriggerLabel,
+} from "../components/avatarBadge";
 import {
   type AvatarControlGroupView,
   createAvatarControlGroup,
 } from "../components/avatarControlGroup";
 import type { AvatarPickerView } from "../components/avatarPicker";
 import { createInvitePanel } from "../components/invitePanel";
-import { createKickPlayerButton } from "../components/kickPlayerButton";
+import {
+  createKickConfirmationController,
+  createKickPlayerControls,
+  KICK_ARMED_ROW_CLASS,
+} from "../components/kickPlayerButton";
 import { createRadioPillGroup, type RadioPillGroupView } from "../components/radioPillGroup";
 import { createRecoveryActionButton } from "../components/recoveryBanner";
-import { el, formatHebrewCount, icon, replaceChildrenPreservingFocus, setFieldError } from "../dom";
+import {
+  el,
+  formatHebrewCount,
+  icon,
+  replaceChildrenPreservingFocus,
+  setFieldError,
+  transferFocusIfContained,
+} from "../dom";
 import { avatarPickerLoader } from "../lazyModules";
+
+export interface BlockedPlayerInfo {
+  playerId: string;
+  nickname: string;
+  expiresAt: number;
+}
 
 interface HostNickInputOptions {
   className: string;
@@ -106,6 +133,8 @@ export interface LobbyCallbacks {
   onUpdateNickname?: (nickname: string) => void;
   onAddBot: (count: number) => void;
   onKickPlayer: (playerId: string) => void;
+  onUnblockPlayer?: (playerId: string) => void;
+  onUnblockAllPlayers?: () => void;
   onToggleRoomLock?: () => void;
   onStartGame: () => void;
   onNotify: (message: string) => void;
@@ -115,11 +144,16 @@ export interface LobbyCallbacks {
 
 export interface LobbyOptions {
   soloMode?: boolean;
+  blockedPlayers?: readonly BlockedPlayerInfo[];
 }
 
 export interface LobbyView {
   element: HTMLElement;
-  patch: (room: RoomState, peerStatus: PeerStatus) => void;
+  patch: (
+    room: RoomState,
+    peerStatus: PeerStatus,
+    blockedPlayers?: readonly BlockedPlayerInfo[],
+  ) => void;
   dispose: () => void;
 }
 
@@ -409,22 +443,179 @@ export function createLobbyScreen(
       })
     : null;
 
-  type LobbyAvatarTriggerId = "btn-lobby-avatar-badge" | "btn-toggle-avatar-picker";
   const LOBBY_AVATAR_BADGE_BASE_LABEL = "שינוי אווטאר";
-  const LOBBY_AVATAR_TOGGLE_BASE_LABEL = "שנה אווטאר";
 
   let isLobbyPickerOpen = false;
-  let lobbyPickerTriggerId: LobbyAvatarTriggerId = "btn-toggle-avatar-picker";
   let lobbyAvatarPicker: AvatarPickerView | null = null;
   let isEditingGuestNick = false;
   let guestNickDraft = "";
   let guestNickError: string | null = null;
+  let currentBlockedPlayers: BlockedPlayerInfo[] = [...(options?.blockedPlayers ?? [])];
+  let blockedRefreshTimer: number | null = null;
+
+  const clearBlockedRefreshTimer = (): void => {
+    if (blockedRefreshTimer !== null && typeof window !== "undefined") {
+      window.clearTimeout(blockedRefreshTimer);
+      blockedRefreshTimer = null;
+    }
+  };
+
+  const formatBlockedRemainingLabel = (expiresAt: number, now: number): string => {
+    const remainingMs = Math.max(0, expiresAt - now);
+    const remainingMin = Math.ceil(remainingMs / 60_000);
+    if (remainingMin <= 1) {
+      return remainingMs <= 45_000 ? "פחות מדקה" : "דקה אחת";
+    }
+    return `${remainingMin} דק׳`;
+  };
+
+  const blockedPlayersBanner = el("div", {
+    id: "lobby-blocked-players-banner",
+    className: "rounded-2xl bg-amber-500/10 border border-amber-400/30 p-3 space-y-2.5",
+    attrs: {
+      hidden: true,
+      role: "region",
+      "aria-label": "שחקנים חסומים זמנית",
+    },
+  });
+
+  const renderBlockedPlayersBanner = (): void => {
+    clearBlockedRefreshTimer();
+    if (!isHost || soloMode) {
+      blockedPlayersBanner.hidden = true;
+      blockedPlayersBanner.replaceChildren();
+      return;
+    }
+
+    const now = Date.now();
+    const active = currentBlockedPlayers.filter((entry) => entry.expiresAt > now);
+    currentBlockedPlayers = active;
+
+    if (active.length === 0) {
+      if (!blockedPlayersBanner.hidden) {
+        transferFocusIfContained(blockedPlayersBanner, playerCountHeading);
+      }
+      blockedPlayersBanner.hidden = true;
+      blockedPlayersBanner.replaceChildren();
+      return;
+    }
+
+    const headerActions =
+      active.length >= 2 && callbacks.onUnblockAllPlayers
+        ? el(
+            "button",
+            {
+              id: "btn-unblock-all-players",
+              className:
+                "min-h-[44px] px-3 rounded-full bg-amber-400/15 hover:bg-amber-400/25 border border-amber-400/35 text-amber-200 font-bold text-xs active:scale-95 transition shrink-0 inline-flex items-center justify-center whitespace-nowrap",
+              attrs: {
+                type: "button",
+                "aria-label": "בטל הכל — ניקוי כל החסימות הזמניות",
+              },
+              on: {
+                click: () => {
+                  callbacks.onUnblockAllPlayers?.();
+                },
+              },
+            },
+            "בטל הכל",
+          )
+        : null;
+
+    const headerRow = el(
+      "div",
+      { className: "flex items-center justify-between gap-2" },
+      el(
+        "div",
+        { className: "flex items-center gap-1.5 min-w-0" },
+        icon(TriangleAlert, "w-4 h-4 text-amber-400 shrink-0"),
+        el("span", {
+          className: "text-xs font-bold text-amber-300",
+          text: `שחקנים חסומים זמנית (${active.length})`,
+        }),
+      ),
+      headerActions,
+    );
+
+    const rowsList = el(
+      "ul",
+      { className: "space-y-1.5" },
+      ...active.map((entry) =>
+        el(
+          "li",
+          {
+            className: "flex items-center justify-between gap-2",
+            dataset: { blockedPlayerId: entry.playerId },
+          },
+          el("span", {
+            className: "text-xs font-medium text-amber-100/90 truncate ps-5",
+            text: `${entry.nickname} · ${formatBlockedRemainingLabel(entry.expiresAt, now)}`,
+          }),
+          el(
+            "button",
+            {
+              className:
+                "min-h-[44px] px-3.5 rounded-full bg-amber-400/20 hover:bg-amber-400/30 border border-amber-400/40 text-amber-200 font-bold text-xs active:scale-95 transition shrink-0 inline-flex items-center justify-center whitespace-nowrap",
+              attrs: {
+                type: "button",
+                "aria-label": `בטל חסימה ל-${entry.nickname}`,
+              },
+              dataset: { unblockPlayerId: entry.playerId },
+              on: {
+                click: () => {
+                  callbacks.onUnblockPlayer?.(entry.playerId);
+                },
+              },
+            },
+            "בטל חסימה",
+          ),
+        ),
+      ),
+    );
+
+    blockedPlayersBanner.hidden = false;
+    replaceChildrenPreservingFocus(
+      blockedPlayersBanner,
+      el("div", { className: "space-y-2" }, headerRow, rowsList),
+      {
+        itemSelector: "button[data-unblock-player-id]",
+        fallbacks: [playerCountHeading],
+      },
+    );
+
+    const soonestExpiryMs = Math.min(...active.map((entry) => Math.max(0, entry.expiresAt - now)));
+    if (typeof window !== "undefined") {
+      blockedRefreshTimer = window.setTimeout(
+        () => {
+          blockedRefreshTimer = null;
+          if (!disposed) {
+            renderBlockedPlayersBanner();
+          }
+        },
+        Math.min(soonestExpiryMs + 50, 15_000),
+      );
+    }
+  };
+
+  const kickConfirmController = createKickConfirmationController({
+    enabled: isHost && !soloMode,
+    container: playerList,
+    getArmedRow: (playerId) => playerList.querySelector(`[data-lobby-player-id="${playerId}"]`),
+    onStateChange: (change) => {
+      renderPlayerList(currentRoom, change.focusConfirmForId, change.focusKickForId);
+    },
+  });
 
   const isEditableSelf = (player: Player): boolean =>
     !isSpectator && (player.id === localPlayerId || (isHost && player.isHost));
 
-  const renderPlayerList = (room: RoomState): void => {
+  const renderPlayerList = (
+    room: RoomState,
+    focusConfirmForId?: string,
+    focusKickForId?: string,
+  ): void => {
     const players: Player[] = Object.values(room.players);
+    kickConfirmController.reconcile(players);
 
     if (soloMode) {
       const calibration = getCountryCalibration(room.settings.country);
@@ -546,22 +737,14 @@ export function createLobbyScreen(
           );
         }
 
-        const closeLobbyPicker = (
-          focusTriggerId: LobbyAvatarTriggerId = lobbyPickerTriggerId,
-        ): void => {
+        const closeLobbyPicker = (): void => {
           if (!isLobbyPickerOpen) return;
           isLobbyPickerOpen = false;
           renderPlayerList(currentRoom);
-          const target =
-            playerList.querySelector<HTMLButtonElement>(`#${focusTriggerId}`) ??
-            playerList.querySelector<HTMLButtonElement>("#btn-toggle-avatar-picker");
-          target?.focus();
+          playerList.querySelector<HTMLButtonElement>("#btn-lobby-avatar-badge")?.focus();
         };
 
-        const toggleLobbyPicker = (triggerId: LobbyAvatarTriggerId): void => {
-          if (!isLobbyPickerOpen) {
-            lobbyPickerTriggerId = triggerId;
-          }
+        const toggleLobbyPicker = (): void => {
           isLobbyPickerOpen = !isLobbyPickerOpen;
           renderPlayerList(currentRoom);
           if (isLobbyPickerOpen) {
@@ -606,11 +789,11 @@ export function createLobbyScreen(
                     title: "שינוי אווטאר",
                   },
                   on: {
-                    click: () => toggleLobbyPicker("btn-lobby-avatar-badge"),
+                    click: () => toggleLobbyPicker(),
                     keydown: (ev) => {
                       if (ev.key === "Escape" && isLobbyPickerOpen) {
                         ev.preventDefault();
-                        closeLobbyPicker("btn-lobby-avatar-badge");
+                        closeLobbyPicker();
                       }
                     },
                   },
@@ -676,35 +859,26 @@ export function createLobbyScreen(
               )
             : null;
 
-        const editAvatarBtn =
+        const randomAvatarBtn =
           isMe && editableAvatar
-            ? el(
-                "button",
-                {
-                  id: "btn-toggle-avatar-picker",
-                  className: `${isEditingThisRow ? "self-start " : ""}min-h-[44px] inline-flex items-center gap-1.5 bg-white/5 hover:bg-white/10 border border-white/15 text-slate-200 hover:text-white text-xs font-bold px-3 rounded-xl transition-colors`,
-                  attrs: {
-                    type: "button",
-                    "aria-label": formatAvatarTriggerLabel(
-                      editableAvatar,
-                      LOBBY_AVATAR_TOGGLE_BASE_LABEL,
-                    ),
-                    "aria-expanded": String(isLobbyPickerOpen),
-                    "aria-controls": "lobby-avatar-picker",
-                  },
-                  on: {
-                    click: () => toggleLobbyPicker("btn-toggle-avatar-picker"),
-                    keydown: (ev) => {
-                      if (ev.key === "Escape" && isLobbyPickerOpen) {
-                        ev.preventDefault();
-                        closeLobbyPicker("btn-toggle-avatar-picker");
-                      }
-                    },
+            ? el("button", {
+                id: "btn-lobby-avatar-random",
+                className: `${isEditingThisRow ? "self-start " : ""}min-h-[44px] min-w-[44px] rounded-xl bg-indigo-500/20 hover:bg-indigo-500/30 border border-indigo-400/35 text-lg inline-flex items-center justify-center shrink-0 active:scale-95 transition`,
+                text: "🎲",
+                attrs: {
+                  type: "button",
+                  "aria-label": "אווטאר אקראי",
+                  title: "אווטאר אקראי",
+                },
+                on: {
+                  click: () => {
+                    const next = getRandomAvatar(resolveEditableAvatar(player));
+                    callbacks.onUpdateAvatar?.(next);
+                    lobbyAvatarPicker?.setValue(next);
+                    announcePolite(`אווטאר אקראי: ${describeAvatar(next)}`);
                   },
                 },
-                el("span", { text: "🎲", attrs: { "aria-hidden": "true" } }),
-                el("span", { text: "שנה אווטאר" }),
-              )
+              })
             : null;
 
         let guestEditContent: HTMLElement | null = null;
@@ -786,16 +960,17 @@ export function createLobbyScreen(
             ),
             guestNickErrorEl,
             el("div", { className: "flex items-center gap-2" }, saveNickBtn, cancelNickBtn),
-            editAvatarBtn,
+            randomAvatarBtn,
           );
         }
 
-        const kickBtn =
+        const isArmed = isHost && !player.isHost && kickConfirmController.isArmed(player.id);
+        const kickControls =
           isHost && !player.isHost
-            ? createKickPlayerButton({
-                nickname: player.nickname,
-                dataset: { kickBtn: "true" },
-                onClick: () => callbacks.onKickPlayer(player.id),
+            ? createKickPlayerControls({
+                player,
+                controller: kickConfirmController,
+                onKick: (id) => callbacks.onKickPlayer(id),
               })
             : null;
 
@@ -803,8 +978,13 @@ export function createLobbyScreen(
           el(
             "li",
             {
-              className:
-                "flex items-center justify-between gap-3 rounded-2xl bg-slate-900/65 border border-slate-700/60 px-3.5 py-2",
+              className: isArmed
+                ? `flex items-center justify-between gap-2 rounded-2xl border px-3.5 py-2 transition ${KICK_ARMED_ROW_CLASS}`
+                : "flex items-center justify-between gap-3 rounded-2xl bg-slate-900/65 border border-slate-700/60 px-3.5 py-2 transition",
+              dataset: {
+                lobbyPlayerId: player.id,
+                ...(isArmed ? { kickArmed: "true" } : {}),
+              },
             },
             el(
               "div",
@@ -825,33 +1005,40 @@ export function createLobbyScreen(
                     }),
                     ...badges,
                     editNicknameBtn,
-                    editAvatarBtn,
+                    randomAvatarBtn,
                   ),
-                  player.isBot && player.botTag
+                  isArmed
                     ? el("div", {
-                        className: "text-xs text-slate-400 truncate",
-                        text: player.botTag,
+                        className: "text-[11px] font-medium text-rose-300/90",
+                        text: "להסיר מהחדר?",
                       })
-                    : null,
+                    : player.isBot && player.botTag
+                      ? el("div", {
+                          className: "text-xs text-slate-400 truncate",
+                          text: player.botTag,
+                        })
+                      : null,
                 ),
             ),
             el(
               "div",
               { className: "flex items-center gap-1 shrink-0" },
-              el("span", {
-                className: `w-2.5 h-2.5 rounded-full ${player.connected || player.isBot ? "bg-emerald-400" : "bg-rose-400"}`,
-                attrs: {
-                  title: player.connected || player.isBot ? "מחובר" : "מנותק",
-                  "aria-hidden": "true",
-                },
-              }),
-              player.connected || player.isBot
+              !isArmed
+                ? el("span", {
+                    className: `w-2.5 h-2.5 rounded-full ${player.connected || player.isBot ? "bg-emerald-400" : "bg-rose-400"}`,
+                    attrs: {
+                      title: player.connected || player.isBot ? "מחובר" : "מנותק",
+                      "aria-hidden": "true",
+                    },
+                  })
+                : null,
+              !isArmed && (player.connected || player.isBot)
                 ? el("span", {
                     className: "sr-only",
                     text: "מחובר",
                   })
                 : null,
-              kickBtn,
+              kickControls,
             ),
           ),
         );
@@ -901,6 +1088,7 @@ export function createLobbyScreen(
       itemSelector: 'button[data-kick-btn="true"]',
       fallbacks: [addOneBotBtn, hostPlaysSwitch, playerCountHeading],
     });
+    kickConfirmController.applyFocus(playerList, focusConfirmForId, focusKickForId);
 
     if (savedGuestNickSelection) {
       const restoredInput = playerList.querySelector<HTMLInputElement>("#inp-guest-nick");
@@ -1088,6 +1276,7 @@ export function createLobbyScreen(
 
   // Track pill button and radio groups for targeted active-state updates
   const modeBtns = new Map<LobbyConstraintMode, HTMLButtonElement>();
+  const countryBtns = new Map<GameCountry, HTMLButtonElement>();
   let roundsGroup: RadioPillGroupView<RoundsCount> | null = null;
   let timerGroup: RadioPillGroupView<RoundDurationSec> | null = null;
   let diffGroup: RadioPillGroupView<BotDifficulty> | null = null;
@@ -1466,6 +1655,36 @@ export function createLobbyScreen(
     );
     syncCustomDrawer(initialMode, initialRoom.settings.customConstraintPool);
 
+    const initialCountry = resolveGameCountry(initialRoom.settings.country);
+    const countryGroup = el("div", {
+      id: "lobby-country-selector",
+      className: soloMode
+        ? "grid grid-cols-2 gap-1 bg-slate-950/75 p-1 rounded-2xl border border-white/10"
+        : "grid grid-cols-2 gap-2",
+      attrs: { role: "group", "aria-label": "מדינה (מאגר שמות)" },
+    });
+    for (const code of GAME_COUNTRIES) {
+      const active = initialCountry === code;
+      const btn = el("button", {
+        id: `btn-lobby-country-${code}`,
+        className: pillClass(active),
+        text: COUNTRY_META[code].selectorLabel,
+        attrs: {
+          type: "button",
+          "aria-pressed": String(active),
+        },
+        dataset: { lobbyCountry: code },
+        on: {
+          click: () => {
+            if (resolveGameCountry(currentRoom.settings.country) === code) return;
+            callbacks.onUpdateSettings({ country: code });
+          },
+        },
+      });
+      countryBtns.set(code, btn);
+      countryGroup.appendChild(btn);
+    }
+
     roundsGroup = createRadioPillGroup<RoundsCount>({
       legend: "מספר סיבובים",
       name: "lobby-rounds",
@@ -1567,6 +1786,12 @@ export function createLobbyScreen(
         modeGroup,
         modePreviewBox,
         customRuleDrawer,
+      ),
+      el(
+        "div",
+        { className: "space-y-2" },
+        el("div", { className: "text-xs font-bold text-slate-300", text: "מדינה (מאגר שמות)" }),
+        countryGroup,
       ),
       roundsGroup.element,
       timerGroup.element,
@@ -1835,6 +2060,7 @@ export function createLobbyScreen(
         playerCountHeading,
       ),
       playerList,
+      isHost ? blockedPlayersBanner : null,
       isHost ? hostPlayerTools : null,
     );
 
@@ -1921,8 +2147,16 @@ export function createLobbyScreen(
     }
   };
 
-  const patch = (room: RoomState, peerStatus: PeerStatus): void => {
+  const patch = (
+    room: RoomState,
+    peerStatus: PeerStatus,
+    blockedPlayers?: readonly BlockedPlayerInfo[],
+  ): void => {
     currentRoom = room;
+    if (blockedPlayers !== undefined) {
+      currentBlockedPlayers = [...blockedPlayers];
+    }
+    renderBlockedPlayersBanner();
 
     if (!soloMode) {
       invitePanel?.update(room.code, currentBaseUrl, Boolean(room.isLocked));
@@ -1991,6 +2225,12 @@ export function createLobbyScreen(
       updateModePreview(activeMode);
       syncCustomDrawer(activeMode, room.settings.customConstraintPool);
 
+      const activeCountry = resolveGameCountry(room.settings.country);
+      for (const [code, btn] of countryBtns) {
+        const isActive = activeCountry === code;
+        btn.className = pillClass(isActive);
+        btn.setAttribute("aria-pressed", String(isActive));
+      }
       roundsGroup?.setValue(room.settings.roundsCount);
       timerGroup?.setValue(room.settings.roundDurationSec);
       diffGroup?.setValue(room.settings.botDifficulty);
@@ -2031,13 +2271,15 @@ export function createLobbyScreen(
         syncScrollPaddingBottom();
       }
     } else if (playerSettingsSummary) {
+      const activeCountry = resolveGameCountry(room.settings.country);
       const customPool =
         activeMode === "custom"
           ? normalizeCustomConstraintPool(room.settings.customConstraintPool)
           : [];
-      const nextSettingsSummarySignature = `${activeMode}|${room.settings.roundsCount}|${room.settings.roundDurationSec}|${customPool.join(",")}`;
+      const nextSettingsSummarySignature = `${activeCountry}|${activeMode}|${room.settings.roundsCount}|${room.settings.roundDurationSec}|${customPool.join(",")}`;
       if (nextSettingsSummarySignature !== lastSettingsSummarySignature) {
         lastSettingsSummarySignature = nextSettingsSummarySignature;
+        const countryMeta = getCountryMeta(activeCountry);
         const modePreset = LOBBY_MODE_PRESETS[activeMode];
         const customRuleLabels = customPool.map((id) => getConstraintById(id).label);
         const guestBadgeText =
@@ -2062,6 +2304,16 @@ export function createLobbyScreen(
             : null;
 
         playerSettingsSummary.replaceChildren(
+          el("span", {
+            id: "guest-country-badge",
+            className:
+              "px-3 py-1 rounded-full border border-sky-400/40 bg-sky-500/15 text-sky-200 text-xs font-bold",
+            text: countryMeta.guestBadge,
+            dataset: {
+              guestCountryBadge: "true",
+              country: activeCountry,
+            },
+          }),
           el("span", {
             id: "guest-mode-badge",
             className: `px-3 py-1 rounded-full border text-xs font-bold ${modePreset.guestBadgeClass}`,
@@ -2108,6 +2360,8 @@ export function createLobbyScreen(
         document.documentElement.style.removeProperty(SCROLL_PADDING_BOTTOM_VAR);
       }
       flushHostNickChange();
+      clearBlockedRefreshTimer();
+      kickConfirmController.dispose();
       invitePanel?.dispose();
     },
   };

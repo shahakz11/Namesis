@@ -3,8 +3,11 @@
  * rarity tiers/meters, leaderboard & podium tie-breakers, and WhatsApp share summary.
  */
 
+import { getCountryMeta } from "@/data/countryMeta";
 import {
   type ConstraintId,
+  type CountryCode,
+  DEFAULT_COUNTRY_CODE,
   getOwnRecordValue,
   type LookupSource,
   type MostConsistentRecord,
@@ -20,7 +23,7 @@ import {
 import { type CountryCalibrationInput, getCountryCalibration, IL_CALIBRATION } from "./calibration";
 import { matchesConstraint } from "./constraints";
 import type { NameDatabase } from "./database";
-import { isValidHebrewName, normalizeHebrewName, unifyFinalLetters } from "./normalize";
+import { getCountryNormalizer } from "./normalize";
 
 export const ULTRA_RARE_THRESHOLD = IL_CALIBRATION.ultraRareThreshold;
 export const ULTRA_RARE_BONUS_POINTS = IL_CALIBRATION.ultraRareBonusPoints;
@@ -92,13 +95,16 @@ export async function scoreRound(
   db: NameDatabase,
   calibration?: CountryCalibrationInput,
 ): Promise<RoundResult[]> {
-  const cal = getCountryCalibration(calibration);
+  const cal = getCountryCalibration(calibration ?? db.country ?? DEFAULT_COUNTRY_CODE);
+  const activeCountry: CountryCode = cal.country;
+  const normalizer = getCountryNormalizer(activeCountry);
   const activePlayers = players.filter((p) => !p.joinedMidRound);
 
   const evaluated: EvaluatedSubmission[] = await Promise.all(
     activePlayers.map(async (player): Promise<EvaluatedSubmission> => {
       const sub = getOwnRecordValue(submissions, player.id);
-      const rawName = (sub?.rawName ?? "").trim();
+      const rawInput = sub?.rawName ?? "";
+      const rawName = rawInput.trim();
       const submittedAt = sub?.submittedAt ?? Number.MAX_SAFE_INTEGER;
 
       if (!rawName) {
@@ -113,8 +119,8 @@ export async function scoreRound(
         };
       }
 
-      const norm = normalizeHebrewName(rawName);
-      if (!isValidHebrewName(norm)) {
+      const norm = normalizer.normalize(rawName);
+      if (!normalizer.isValid(rawInput)) {
         return {
           player,
           rawName,
@@ -131,7 +137,7 @@ export async function scoreRound(
       const candidateForConstraint = localLookup.found ? localLookup.canonical : norm;
 
       // 2. Check constraint BEFORE any network fallback (never hit data.gov.il on constraint failure!)
-      if (!matchesConstraint(candidateForConstraint, constraintId)) {
+      if (!matchesConstraint(candidateForConstraint, constraintId, activeCountry)) {
         return {
           player,
           rawName,
@@ -159,7 +165,7 @@ export async function scoreRound(
       }
 
       // Re-verify constraint against canonical form returned from remote API
-      if (!matchesConstraint(finalLookup.canonical, constraintId)) {
+      if (!matchesConstraint(finalLookup.canonical, constraintId, activeCountry)) {
         return {
           player,
           rawName,
@@ -183,11 +189,11 @@ export async function scoreRound(
     }),
   );
 
-  // Duplicate detection across all tentatively valid submissions using canonical final-letter-unified key
+  // Duplicate detection across all tentatively valid submissions using country-specific dedupe keys
   const dedupeGroups = new Map<string, EvaluatedSubmission[]>();
   for (const item of evaluated) {
     if (item.status !== "valid") continue;
-    const dedupeKey = unifyFinalLetters(normalizeHebrewName(item.canonicalName));
+    const dedupeKey = normalizer.toDedupeKey(item.canonicalName);
     const bucket = dedupeGroups.get(dedupeKey);
     if (bucket) {
       bucket.push(item);
@@ -642,7 +648,10 @@ export function formatShareSummary(
 
     if (rarest?.name && rarest.count > 0) {
       const formattedCount = rarest.count.toLocaleString(cal.locale);
-      lines.push(`💎 השם הכי נדיר שלי: "${rarest.name}" (רק ${formattedCount} בישראל)`);
+      const countryMeta = getCountryMeta(cal.country);
+      lines.push(
+        `💎 השם הכי נדיר שלי: "${rarest.name}" (${countryMeta.formatOnlyInCountry(formattedCount)})`,
+      );
     }
 
     lines.push("");
@@ -663,8 +672,9 @@ export function formatShareSummary(
 
   if (room.rarestOverall) {
     const formattedCount = room.rarestOverall.count.toLocaleString(cal.locale);
+    const countryMeta = getCountryMeta(cal.country);
     lines.push(
-      `💎 השם הכי נדיר: "${room.rarestOverall.name}" (רק ${formattedCount} בישראל — ${room.rarestOverall.nickname})`,
+      `💎 השם הכי נדיר: "${room.rarestOverall.name}" (${countryMeta.formatOnlyInCountry(formattedCount)} — ${room.rarestOverall.nickname})`,
     );
   }
 
