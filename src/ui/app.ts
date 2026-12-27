@@ -2248,6 +2248,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
 
   const kickPlayerFromRoom = (playerId: string): void => {
     if (!room || role !== "host") return;
+    if (isSoloSession && room.phase !== "lobby") return;
     const target = getOwnRecordValue(room.players, playerId);
     if (!target || target.isHost) return;
 
@@ -4024,12 +4025,19 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     if (effectivePhase === "results") {
       const mountResults = (mod: typeof import("./screens/results")): void => {
         if (!isMountCurrent() || !room) return;
-        const resultsView = mod.createResultsScreen(room, role, localPlayerId, previousRanks, {
-          onNextRound: () => advanceFromResults(),
-          onPlayCue: playCue,
-          onKickPlayer: (pid) => kickPlayerFromRoom(pid),
-          onSendReaction: isSoloSession ? undefined : (emoji) => sendLocalReaction(emoji),
-        });
+        const resultsView = mod.createResultsScreen(
+          room,
+          role,
+          localPlayerId,
+          previousRanks,
+          {
+            onNextRound: () => advanceFromResults(),
+            onPlayCue: playCue,
+            onKickPlayer: (pid) => kickPlayerFromRoom(pid),
+            onSendReaction: isSoloSession ? undefined : (emoji) => sendLocalReaction(emoji),
+          },
+          { soloMode: isSoloSession },
+        );
         finishRoomMount(
           {
             key: viewKey,
