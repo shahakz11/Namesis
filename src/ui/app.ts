@@ -107,16 +107,17 @@ import {
   openRoomInviteModal,
   type RoomInviteModalHandle,
 } from "./modals";
-import { type CountdownView, createCountdownScreen } from "./screens/countdown";
+import type { CountdownView } from "./screens/countdown";
 import { createHomeScreen, type HomeJoinErrorField, type HomeScreenView } from "./screens/home";
-import { createInputScreen, type InputView } from "./screens/input";
-import { createLobbyScreen, type LobbyView } from "./screens/lobby";
+import type { InputView } from "./screens/input";
+import type { LobbyView } from "./screens/lobby";
+import type { PodiumDailyChallengeInfo, PodiumView } from "./screens/podium";
+import type { ResultsView } from "./screens/results";
 import {
-  createPodiumScreen,
-  type PodiumDailyChallengeInfo,
-  type PodiumView,
-} from "./screens/podium";
-import { createResultsScreen, type ResultsView } from "./screens/results";
+  getLoadedRoomScreens,
+  loadRoomScreens,
+  type RoomScreensModule,
+} from "./screens/roomScreensLoader";
 
 interface MountedView {
   key: string;
@@ -317,6 +318,9 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     }
     return dbLoadPromise;
   };
+  let roomScreensWaitPending = false;
+  const ensureRoomScreens = (): Promise<RoomScreensModule> => loadRoomScreens();
+
   const sound = createSoundController();
 
   // Application State
@@ -2437,7 +2441,10 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     teardownTransports();
     clearKickBlocklist();
 
-    // Begin loading the full 19,734-name dataset in the background for host scoring & bots
+    // Begin loading the room screens bundle and full 19,734-name dataset in parallel
+    void ensureRoomScreens().catch(() => {
+      // Handled when syncScreenView awaits the in-flight promise
+    });
     void ensureHostDb().catch(() => {
       if (!disposed && screen === "room" && role === "host") {
         showToast("שגיאה בטעינת מאגר השמות — נסו שוב");
@@ -2529,7 +2536,10 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     sound.unlock();
     teardownTransports();
 
-    // Begin loading the full 19,734-name dataset in the background for host scoring & bots
+    // Begin loading the room screens bundle and full 19,734-name dataset in parallel
+    void ensureRoomScreens().catch(() => {
+      // Handled when syncScreenView awaits the in-flight promise
+    });
     void ensureHostDb().catch(() => {
       if (!disposed && screen === "room" && role === "host") {
         showToast("שגיאה בטעינת מאגר השמות — נסו שוב");
@@ -2724,6 +2734,10 @@ export function mountNamesisApp(root: HTMLElement): () => void {
 
     teardownTransports();
     isJoining = true;
+    // Preload the room screens bundle in parallel with the room connection handshake
+    void ensureRoomScreens().catch(() => {
+      // Handled if/when syncScreenView transitions into the room view
+    });
     homeError = "";
     homeErrorField = null;
     homeCanSpectate = false;
@@ -3403,6 +3417,43 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       patchActiveRoomView();
       return;
     }
+
+    const loadedRoomScreens = getLoadedRoomScreens();
+    if (!loadedRoomScreens) {
+      if (!roomScreensWaitPending) {
+        roomScreensWaitPending = true;
+        void ensureRoomScreens()
+          .then(() => {
+            roomScreensWaitPending = false;
+            if (disposed || screen !== "room" || !room) {
+              return;
+            }
+            syncScreenView();
+            if (room.phase === "input" && !room.isPaused) {
+              mountedView?.input?.focusInput();
+            }
+          })
+          .catch(() => {
+            roomScreensWaitPending = false;
+            if (disposed) {
+              return;
+            }
+            if (screen === "room") {
+              leaveToHome();
+              showToast("שגיאה בטעינת מסך המשחק — נסו שוב");
+            }
+          });
+      }
+      return;
+    }
+
+    const {
+      createLobbyScreen,
+      createCountdownScreen,
+      createInputScreen,
+      createResultsScreen,
+      createPodiumScreen,
+    } = loadedRoomScreens;
 
     const hadMountedView = mountedView !== null;
     unmountCurrentView();

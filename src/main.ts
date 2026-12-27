@@ -1,5 +1,5 @@
 import "@/styles/main.css";
-import { mountNamesisApp } from "@/ui";
+import { mountNamesisApp } from "@/ui/app";
 
 export interface NamesisBootController {
   mounted: boolean;

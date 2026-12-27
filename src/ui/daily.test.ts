@@ -4,6 +4,7 @@ import { clearDailyChallengeState, recordDailyChallengeResult } from "@/network"
 import { mountNamesisApp } from "./app";
 import { createHomeScreen } from "./screens/home";
 import { createPodiumScreen } from "./screens/podium";
+import "./screens/roomScreens";
 
 vi.mock("canvas-confetti", () => ({ default: vi.fn() }));
 

@@ -17,32 +17,9 @@ import {
 } from "@/types";
 import { announcePolite } from "../announcer";
 import { el } from "../dom";
-import { AVATAR_COLOR_STYLES } from "./avatarBadge";
+import { AVATAR_COLOR_STYLES, AVATAR_EMOJI_LABELS, describeAvatar } from "./avatarBadge";
 
-export const AVATAR_EMOJI_LABELS: Readonly<Record<AvatarEmoji, string>> = Object.freeze({
-  "🦁": "אריה",
-  "🐼": "פנדה",
-  "🦄": "חד-קרן",
-  "🐸": "צפרדע",
-  "🐙": "תמנון",
-  "🚀": "רקטה",
-  "⚡": "ברק",
-  "🌵": "קקטוס",
-  "🍕": "פיצה",
-  "🎸": "גיטרה",
-  "🦊": "שועל",
-  "🦉": "ינשוף",
-  "🦋": "פרפר",
-  "🦖": "דינוזאור",
-  "🌈": "קשת",
-  "🎯": "מטרה",
-});
-
-export function describeAvatar(avatar: PlayerAvatar): string {
-  const emojiLabel = AVATAR_EMOJI_LABELS[avatar.emoji] ?? avatar.emoji;
-  const colorLabel = (AVATAR_COLOR_STYLES[avatar.color] ?? AVATAR_COLOR_STYLES.amber).label;
-  return `${emojiLabel}, צבע מסגרת ${colorLabel}`;
-}
+export { AVATAR_EMOJI_LABELS, describeAvatar };
 
 export interface AvatarPickerOptions {
   id?: string;

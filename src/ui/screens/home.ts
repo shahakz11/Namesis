@@ -42,8 +42,13 @@ import {
   sanitizeRoomCode,
 } from "@/types";
 import { announcePolite } from "../announcer";
-import { createAvatarBadge, updateAvatarBadge } from "../components/avatarBadge";
-import { createAvatarPicker, describeAvatar } from "../components/avatarPicker";
+import { createAvatarBadge, describeAvatar, updateAvatarBadge } from "../components/avatarBadge";
+import type { AvatarPickerView } from "../components/avatarPicker";
+import {
+  type CreateAvatarPickerFn,
+  getLoadedAvatarPicker,
+  loadAvatarPicker,
+} from "../components/avatarPickerLoader";
 import { createRecoveryActionButton, createRecoveryBanner } from "../components/recoveryBanner";
 import { createSoloCareerStrip } from "../components/soloCareerStrip";
 import {
@@ -305,6 +310,9 @@ export function createHomeScreen(
     ? { ...initial.initialAvatar }
     : { ...DEFAULT_PLAYER_AVATAR };
   let isAvatarPickerOpen = false;
+  let isAvatarPickerLoading = false;
+  let isDisposed = false;
+  let avatarPicker: AvatarPickerView | null = null;
 
   const avatarPreviewBadge = createAvatarBadge({
     id: "home-avatar-preview",
@@ -313,17 +321,88 @@ export function createHomeScreen(
     size: "md",
   });
 
+  const avatarPickerSlot = el("div", {
+    id: "home-avatar-picker",
+    attrs: { hidden: true },
+  });
+
   const syncAvatarUI = (next: PlayerAvatar): void => {
     selectedAvatar = { ...next };
     updateAvatarBadge(avatarPreviewBadge, selectedAvatar.emoji, selectedAvatar.color, "md");
-    avatarPicker.setValue(selectedAvatar);
+    avatarPicker?.setValue(selectedAvatar);
     callbacks.onAvatarChange?.({ ...selectedAvatar });
   };
 
   const setAvatarPickerOpen = (open: boolean): void => {
     isAvatarPickerOpen = open;
-    avatarPicker.element.hidden = !open;
+    avatarPickerSlot.hidden = !open;
     avatarToggleBtn.setAttribute("aria-expanded", String(open));
+  };
+
+  const mountAvatarPicker = (createPickerFn: CreateAvatarPickerFn): AvatarPickerView => {
+    if (avatarPicker) {
+      return avatarPicker;
+    }
+    const picker = createPickerFn({
+      value: selectedAvatar,
+      compact: true,
+      onChange: (next) => {
+        syncAvatarUI(next);
+      },
+      onClose: () => {
+        setAvatarPickerOpen(false);
+        avatarToggleBtn.focus();
+      },
+    });
+    avatarPicker = picker;
+    avatarPickerSlot.replaceChildren(picker.element);
+    return picker;
+  };
+
+  const handleAvatarToggleClick = (): void => {
+    if (isAvatarPickerOpen) {
+      setAvatarPickerOpen(false);
+      return;
+    }
+
+    const loadedCreatePicker = getLoadedAvatarPicker();
+    if (loadedCreatePicker) {
+      const picker = mountAvatarPicker(loadedCreatePicker);
+      picker.setValue(selectedAvatar);
+      setAvatarPickerOpen(true);
+      return;
+    }
+
+    isAvatarPickerOpen = true;
+    avatarToggleBtn.setAttribute("aria-expanded", "true");
+    if (isAvatarPickerLoading) {
+      return;
+    }
+
+    isAvatarPickerLoading = true;
+    void loadAvatarPicker()
+      .then((createPickerFn) => {
+        isAvatarPickerLoading = false;
+        if (isDisposed) {
+          return;
+        }
+        const picker = mountAvatarPicker(createPickerFn);
+        picker.setValue(selectedAvatar);
+        if (isAvatarPickerOpen) {
+          avatarPickerSlot.hidden = false;
+          avatarToggleBtn.setAttribute("aria-expanded", "true");
+        } else {
+          avatarPickerSlot.hidden = true;
+          avatarToggleBtn.setAttribute("aria-expanded", "false");
+        }
+      })
+      .catch(() => {
+        isAvatarPickerLoading = false;
+        if (isDisposed) {
+          return;
+        }
+        setAvatarPickerOpen(false);
+      });
   };
 
   const avatarToggleBtn = el(
@@ -341,7 +420,7 @@ export function createHomeScreen(
       },
       on: {
         click: () => {
-          setAvatarPickerOpen(!isAvatarPickerOpen);
+          handleAvatarToggleClick();
         },
       },
     },
@@ -366,20 +445,6 @@ export function createHomeScreen(
       },
     },
   });
-
-  const avatarPicker = createAvatarPicker({
-    id: "home-avatar-picker",
-    value: selectedAvatar,
-    compact: true,
-    onChange: (next) => {
-      syncAvatarUI(next);
-    },
-    onClose: () => {
-      setAvatarPickerOpen(false);
-      avatarToggleBtn.focus();
-    },
-  });
-  avatarPicker.element.hidden = true;
 
   const submitJoin = (asSpectator = false): void => {
     const cleanCode = sanitizeRoomCode(roomInput.value);
@@ -568,7 +633,7 @@ export function createHomeScreen(
         nickInput,
         avatarRandomBtn,
       ),
-      avatarPicker.element,
+      avatarPickerSlot,
     ),
     errorBanner,
     el("div", { className: "mt-auto flex flex-col gap-2" }, joinBtn, spectateSecondaryBtn),
@@ -1109,7 +1174,7 @@ export function createHomeScreen(
     joinBtnSpinner.hidden = !isJoining;
     joinBtnLabel.textContent = isJoining ? "מתחבר למארח..." : "הצטרפות למשחק";
 
-    if (spectatorCount > 0 && Boolean(errorMessage)) {
+    if (spectatorCount > 0 && errorMessage) {
       homeSpectatorCountText.textContent = `צופים: ${spectatorCount}`;
       homeSpectatorPill.hidden = false;
     } else {
@@ -1192,6 +1257,7 @@ export function createHomeScreen(
       }
     },
     dispose: () => {
+      isDisposed = true;
       if (dailyCountdownInterval !== null && typeof window !== "undefined") {
         window.clearInterval(dailyCountdownInterval);
         dailyCountdownInterval = null;
