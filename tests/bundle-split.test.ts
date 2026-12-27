@@ -3,10 +3,42 @@ import { gzipSync } from "node:zlib";
 import { build } from "vite";
 import { describe, expect, it } from "vitest";
 
-const DEFERRED_CHUNKS = ["names-db", "peerjs", "qrcode", "canvas-confetti"] as const;
+const DEFERRED_CHUNKS = [
+  "names-db",
+  "peerjs",
+  "qrcode",
+  "canvas-confetti",
+  "avatar-picker",
+  "name-insights-card",
+  "room-screens",
+] as const;
+
+const UPFRONT_JS_GZIP_LIMIT_BYTES = 70 * 1024;
+
+function extractUpfrontJsFileNames(htmlSource: string): string[] {
+  const fileNames = new Set<string>();
+
+  const scriptTags = htmlSource.match(/<script\b[^>]*type="module"[^>]*>/g) ?? [];
+  for (const tag of scriptTags) {
+    const srcMatch = /\bsrc="([^"]+)"/.exec(tag);
+    if (srcMatch?.[1]) {
+      fileNames.add(srcMatch[1].replace(/^\/+/, ""));
+    }
+  }
+
+  const preloadTags = htmlSource.match(/<link\b[^>]*rel="modulepreload"[^>]*>/g) ?? [];
+  for (const tag of preloadTags) {
+    const hrefMatch = /\bhref="([^"]+)"/.exec(tag);
+    if (hrefMatch?.[1]) {
+      fileNames.add(hrefMatch[1].replace(/^\/+/, ""));
+    }
+  }
+
+  return [...fileNames];
+}
 
 describe("production bundle split regression guard", () => {
-  it("keeps names-db, peerjs, qrcode, and canvas-confetti out of the initial entry graph", async () => {
+  it("keeps deferred libraries, avatar-picker, name-insights-card, and room-screens out of initial upfront JS (< 70 kB gzip)", async () => {
     const result = await build({
       logLevel: "silent",
       build: {
@@ -26,7 +58,7 @@ describe("production bundle split regression guard", () => {
     expect(htmlAsset).toBeDefined();
     const htmlSource = htmlAsset && htmlAsset.type === "asset" ? String(htmlAsset.source) : "";
 
-    const modulePreloadTags = htmlSource.match(/<link[^>]*rel="modulepreload"[^>]*>/g) ?? [];
+    const modulePreloadTags = htmlSource.match(/<link\b[^>]*rel="modulepreload"[^>]*>/g) ?? [];
     for (const chunkName of DEFERRED_CHUNKS) {
       expect(
         modulePreloadTags.some((tag) => tag.includes(chunkName)),
@@ -50,14 +82,23 @@ describe("production bundle split regression guard", () => {
       ).toBe(false);
     }
 
-    // Entry chunk must not inline any of the deferred leaf modules
+    // Entry chunk must not inline any of the deferred leaf or post-home modules
     const entryModuleIds = Object.keys(entry.modules);
     expect(entryModuleIds.some((id) => id.includes("namesDbData.json"))).toBe(false);
     expect(entryModuleIds.some((id) => id.includes("node_modules/peerjs"))).toBe(false);
     expect(entryModuleIds.some((id) => id.includes("node_modules/qrcode"))).toBe(false);
     expect(entryModuleIds.some((id) => id.includes("node_modules/canvas-confetti"))).toBe(false);
+    expect(entryModuleIds.some((id) => /components[\\/]avatarPicker\.ts$/.test(id))).toBe(false);
+    expect(entryModuleIds.some((id) => /components[\\/]nameInsightsCard\.ts$/.test(id))).toBe(
+      false,
+    );
+    expect(
+      entryModuleIds.some((id) =>
+        /screens[\\/](?:roomScreens|lobby|countdown|input|results|podium)\.ts$/.test(id),
+      ),
+    ).toBe(false);
 
-    // Each deferred leaf library must be emitted as its own separate async chunk
+    // Each deferred leaf library and lazy UI bundle must be emitted as its own separate async chunk
     for (const chunkName of DEFERRED_CHUNKS) {
       const chunk = jsChunks.find((c) => !c.isEntry && c.name === chunkName);
       expect(chunk, `Expected separate async chunk "${chunkName}"`).toBeDefined();
@@ -67,10 +108,23 @@ describe("production bundle split regression guard", () => {
     const qrcodeChunk = jsChunks.find((c) => c.name === "qrcode");
     expect(qrcodeChunk?.imports.some((imp) => imp.includes("peerjs"))).toBe(false);
 
-    // Sanity check: entry bundle remains lean (well below the pre-optimization 546 KB raw / 166 KB gzip)
-    const entryRawBytes = Buffer.byteLength(entry.code, "utf8");
-    const entryGzipBytes = gzipSync(entry.code).byteLength;
-    expect(entryRawBytes).toBeLessThan(270 * 1024);
-    expect(entryGzipBytes).toBeLessThan(80 * 1024);
+    // Parse all upfront JS files referenced by dist/index.html (<script type="module"> + modulepreload)
+    const upfrontJsFiles = extractUpfrontJsFileNames(htmlSource);
+    expect(upfrontJsFiles.length).toBeGreaterThanOrEqual(1);
+    expect(upfrontJsFiles).toContain(entry.fileName);
+
+    let totalUpfrontRawBytes = 0;
+    let totalUpfrontGzipBytes = 0;
+    for (const fileName of upfrontJsFiles) {
+      const chunk = jsChunks.find((c) => c.fileName === fileName);
+      expect(chunk, `Expected upfront JS chunk "${fileName}" in build output`).toBeDefined();
+      if (chunk) {
+        totalUpfrontRawBytes += Buffer.byteLength(chunk.code, "utf8");
+        totalUpfrontGzipBytes += gzipSync(chunk.code).byteLength;
+      }
+    }
+
+    expect(totalUpfrontRawBytes).toBeLessThan(270 * 1024);
+    expect(totalUpfrontGzipBytes).toBeLessThan(UPFRONT_JS_GZIP_LIMIT_BYTES);
   });
 });

@@ -179,16 +179,19 @@ export default defineConfig({
               test: /node_modules[\\/]canvas-confetti[\\/]/,
             },
             {
+              name: "room-screens",
+              test: /src[\\/]ui[\\/]screens[\\/](?:roomScreens|lobby|countdown|input|results|podium)\.ts$/,
+              includeDependenciesRecursively: false,
+            },
+            {
               name: "avatar-picker",
-              test: /src[\\/]ui[\\/]components[\\/]avatarPicker/,
+              test: /src[\\/]ui[\\/]components[\\/]avatarPicker\.ts$/,
+              includeDependenciesRecursively: false,
             },
             {
               name: "name-insights-card",
               test: /src[\\/]ui[\\/]components[\\/]nameInsightsCard/,
-            },
-            {
-              name: "invite-panel",
-              test: /src[\\/]ui[\\/]components[\\/]invitePanel/,
+              includeDependenciesRecursively: false,
             },
           ],
         },

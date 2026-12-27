@@ -46,6 +46,7 @@ import relayHandler, { resetMemoryStoreForTests } from "../../netlify/functions/
 import type { NameInsights } from "../data/nameInsights";
 import { getActiveAnnouncerElement, mountAnnouncerScope } from "./announcer";
 import { createAvatarPicker } from "./components/avatarPicker";
+import { registerLoadedAvatarPicker } from "./components/avatarPickerLoader";
 import { createRecoveryActionButton, createRecoveryBanner } from "./components/recoveryBanner";
 import { copyToClipboard, formatHebrewCount, triggerConfetti } from "./dom";
 import {
@@ -68,6 +69,16 @@ import {
   setFieldError,
   transferFocusIfContained,
 } from "./index";
+import { registerLoadedRoomScreens } from "./screens/roomScreensLoader";
+
+registerLoadedAvatarPicker(createAvatarPicker);
+registerLoadedRoomScreens({
+  createCountdownScreen,
+  createInputScreen,
+  createLobbyScreen,
+  createPodiumScreen,
+  createResultsScreen,
+});
 
 // Mock qrcode & canvas-confetti for fast hermetic jsdom tests
 vi.mock("qrcode", () => ({
