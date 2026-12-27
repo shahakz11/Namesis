@@ -19,8 +19,13 @@ import {
   createBotPlayer,
   createNameDatabase,
   createRoomState,
+  DAILY_ROUNDS_COUNT,
   disambiguateNickname,
+  extractDailyRoundOutcomes,
+  generateDailyConstraints,
   generateRoomCode,
+  getDailyDateKey,
+  getDailyPuzzleNumber,
   loadDefaultNameDatabase,
   type NameDatabase,
   normalizeHebrewName,
@@ -39,13 +44,17 @@ import {
   createHostTransport,
   detectSafeBaseUrl,
   extractRoomCodeFromUrl,
+  getDailyResultForDate,
+  getEffectiveDailyStreak,
   type HostTransport,
   INVALID_REJOIN_REASON,
+  loadDailyChallengeState,
   loadHostSession,
   loadPlayerAvatar,
   loadPlayerSession,
   loadSoloCareerStats,
   loadSoloNickname,
+  recordDailyChallengeResult,
   recordSoloGameResult,
   type SavedHostSession,
   type SoloMatchRecordResult,
@@ -60,6 +69,7 @@ import {
   type AppRole,
   type AppScreen,
   type AudioCue,
+  type ConstraintId,
   DEFAULT_PLAYER_AVATAR,
   type GameSettings,
   getFallbackAvatar,
@@ -88,6 +98,7 @@ import {
   createHostReconnectingOverlay,
   type HostReconnectOverlayHandle,
   type ModalHandle,
+  openDailySummaryModal,
   openExitConfirmModal,
   openHowToPlayModal,
   openRoomInviteModal,
@@ -97,7 +108,11 @@ import { type CountdownView, createCountdownScreen } from "./screens/countdown";
 import { createHomeScreen, type HomeJoinErrorField, type HomeScreenView } from "./screens/home";
 import { createInputScreen, type InputView } from "./screens/input";
 import { createLobbyScreen, type LobbyView } from "./screens/lobby";
-import { createPodiumScreen, type PodiumView } from "./screens/podium";
+import {
+  createPodiumScreen,
+  type PodiumDailyChallengeInfo,
+  type PodiumView,
+} from "./screens/podium";
 import { createResultsScreen, type ResultsView } from "./screens/results";
 
 interface MountedView {
@@ -308,6 +323,12 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   let localPlayerId: string | null = null;
   let hostNickname = "מארח";
   let isSoloSession = false;
+  let activeDailyChallenge: {
+    dateKey: string;
+    puzzleNumber: number;
+    constraints: readonly ConstraintId[];
+  } | null = null;
+  let lastDailyPodiumInfo: PodiumDailyChallengeInfo | null = null;
   let soloNicknameInputValue = "";
   let lastSoloPodiumRecord: SoloMatchRecordResult | null = null;
   let lastSoloMatchRarest: SoloRarestNameRecord | null = null;
@@ -986,6 +1007,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   };
 
   const unmountCurrentView = (): void => {
+    mountedView?.home?.dispose?.();
     mountedView?.lobby?.dispose();
     mountedView?.input?.dispose();
     mountedView?.results?.dispose();
@@ -1173,7 +1195,9 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     pendingFlushBotsOnRetry = false;
     const token = room.roundToken;
 
-    const nextConstraint = selectNextConstraint(room, room.round);
+    const nextConstraint = activeDailyChallenge
+      ? (activeDailyChallenge.constraints[room.round - 1] ?? selectNextConstraint(room, room.round))
+      : selectNextConstraint(room, room.round);
     room.constraint = nextConstraint;
     room.roundConstraints = {
       ...(room.roundConstraints ?? {}),
@@ -1795,7 +1819,29 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   const advanceFromResults = (): void => {
     if (!room || role !== "host" || room.phase !== "results") return;
     if (room.round >= room.settings.roundsCount) {
-      if (isSoloSession && localPlayerId) {
+      if (activeDailyChallenge && localPlayerId) {
+        const soloPlayer = getOwnRecordValue(room.players, localPlayerId);
+        if (soloPlayer) {
+          const standings = rankLeaderboard(Object.values(room.players));
+          const soloEntry = standings.find((entry) => entry.player.id === localPlayerId);
+          const rounds = extractDailyRoundOutcomes(room, localPlayerId, DAILY_ROUNDS_COUNT);
+          const recorded = recordDailyChallengeResult({
+            dateKey: activeDailyChallenge.dateKey,
+            puzzleNumber: activeDailyChallenge.puzzleNumber,
+            score: soloPlayer.score,
+            rank: soloEntry?.rank ?? 1,
+            rounds,
+          });
+          lastDailyPodiumInfo = {
+            dateKey: activeDailyChallenge.dateKey,
+            puzzleNumber: activeDailyChallenge.puzzleNumber,
+            score: recorded.result.score,
+            streak: getEffectiveDailyStreak(recorded.state, activeDailyChallenge.dateKey),
+            bestStreak: recorded.state.bestStreak,
+            rounds: recorded.result.rounds,
+          };
+        }
+      } else if (isSoloSession && localPlayerId) {
         const soloPlayer = getOwnRecordValue(room.players, localPlayerId);
         if (soloPlayer) {
           const standings = rankLeaderboard(Object.values(room.players));
@@ -1824,6 +1870,8 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     clearBotTimeouts();
     clearPendingBotGuesses();
     stopPhaseTimer();
+    activeDailyChallenge = null;
+    lastDailyPodiumInfo = null;
     lastSoloPodiumRecord = null;
     lastSoloMatchRarest = null;
 
@@ -2181,6 +2229,10 @@ export function mountNamesisApp(root: HTMLElement): () => void {
 
   const createHostSession = (options: {
     soloMode: boolean;
+    dailyChallenge?: {
+      dateKey: string;
+      puzzleNumber: number;
+    };
     preserveFromSolo?: {
       settings: GameSettings;
       nickname: string;
@@ -2199,24 +2251,40 @@ export function mountNamesisApp(root: HTMLElement): () => void {
 
     const code = generateRoomCode();
     const preserved = !options.soloMode ? options.preserveFromSolo : undefined;
-    const initialSettings: Partial<GameSettings> = preserved
+    const initialSettings: Partial<GameSettings> = options.dailyChallenge
       ? {
-          ...preserved.settings,
-          customConstraintPool: preserved.settings.customConstraintPool
-            ? [...preserved.settings.customConstraintPool]
-            : undefined,
           hostPlays: true,
-        }
-      : {
-          hostPlays: options.soloMode,
+          roundsCount: DAILY_ROUNDS_COUNT,
+          roundDurationSec: 30,
+          constraintMode: "classic",
           botDifficulty: "medium",
-        };
+        }
+      : preserved
+        ? {
+            ...preserved.settings,
+            customConstraintPool: preserved.settings.customConstraintPool
+              ? [...preserved.settings.customConstraintPool]
+              : undefined,
+            hostPlays: true,
+          }
+        : {
+            hostPlays: options.soloMode,
+            botDifficulty: "medium",
+          };
     const newRoom = createRoomState(code, initialSettings);
 
     role = "host";
     room = newRoom;
     screen = "room";
     isSoloSession = options.soloMode;
+    activeDailyChallenge = options.dailyChallenge
+      ? {
+          dateKey: options.dailyChallenge.dateKey,
+          puzzleNumber: options.dailyChallenge.puzzleNumber,
+          constraints: generateDailyConstraints(options.dailyChallenge.dateKey),
+        }
+      : null;
+    lastDailyPodiumInfo = null;
     lastSoloPodiumRecord = null;
     lastSoloMatchRarest = null;
     peerStatus = options.soloMode ? "offline" : "connecting";
@@ -2237,7 +2305,11 @@ export function mountNamesisApp(root: HTMLElement): () => void {
           newRoom.players[bot.id] = bot;
         }
       }
-      syncScreenView();
+      if (activeDailyChallenge) {
+        startRound();
+      } else {
+        syncScreenView();
+      }
       return;
     }
 
@@ -2284,6 +2356,8 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     room = restoredRoom;
     screen = "room";
     isSoloSession = false;
+    activeDailyChallenge = null;
+    lastDailyPodiumInfo = null;
     lastSoloPodiumRecord = null;
     lastSoloMatchRarest = null;
     peerStatus = "connecting";
@@ -2791,6 +2865,8 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     screen = "home";
     hasRoomHistoryGuard = false;
     isSoloSession = false;
+    activeDailyChallenge = null;
+    lastDailyPodiumInfo = null;
     lastSoloPodiumRecord = null;
     lastSoloMatchRarest = null;
     peerStatus = "idle";
@@ -2902,6 +2978,45 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     }
   };
 
+  const openTodayDailySummaryModal = (): void => {
+    const dateKey = getDailyDateKey();
+    const dailyStorage = loadDailyChallengeState();
+    const todayResult = getDailyResultForDate(dailyStorage, dateKey);
+    if (!todayResult) return;
+
+    if (activeModal) {
+      activeModal.close();
+      activeModal = null;
+    }
+    const shareUrl = sanitizeBaseUrl(publicBaseUrl) || "https://namesis.app";
+    activeModal = openDailySummaryModal(modalRoot, {
+      result: todayResult,
+      currentStreak: getEffectiveDailyStreak(dailyStorage, dateKey),
+      bestStreak: dailyStorage.bestStreak,
+      shareUrl,
+      onNotify: showToast,
+      onClose: () => {
+        activeModal = null;
+      },
+    });
+  };
+
+  const startDailyChallengeSession = (): void => {
+    const dateKey = getDailyDateKey();
+    const dailyStorage = loadDailyChallengeState();
+    if (getDailyResultForDate(dailyStorage, dateKey)) {
+      openTodayDailySummaryModal();
+      return;
+    }
+    createHostSession({
+      soloMode: true,
+      dailyChallenge: {
+        dateKey,
+        puzzleNumber: getDailyPuzzleNumber(dateKey),
+      },
+    });
+  };
+
   const syncScreenView = (): void => {
     syncHeaderChrome();
     syncDocumentTitle();
@@ -2936,6 +3051,15 @@ export function mountNamesisApp(root: HTMLElement): () => void {
               nickname: activeSavedSession.nickname,
             }
           : null;
+      const todayDateKey = getDailyDateKey();
+      const dailyStorage = loadDailyChallengeState();
+      const homeDailyState = {
+        dateKey: todayDateKey,
+        puzzleNumber: getDailyPuzzleNumber(todayDateKey),
+        currentStreak: getEffectiveDailyStreak(dailyStorage, todayDateKey),
+        bestStreak: dailyStorage.bestStreak,
+        todayResult: getDailyResultForDate(dailyStorage, todayDateKey),
+      };
       const homeView = createHomeScreen(
         {
           initialRoomCode:
@@ -2950,10 +3074,19 @@ export function mountNamesisApp(root: HTMLElement): () => void {
           resumeSession,
           resumeHostSession: resumeHostSessionInfo,
           soloCareerStats: loadSoloCareerStats(),
+          dailyChallenge: homeDailyState,
           dbCount: db ? db.getCount() : NAMES_DB_COUNT,
         },
         {
           onSoloQuickPlay: () => createHostSession({ soloMode: true }),
+          onStartDailyChallenge: () => startDailyChallengeSession(),
+          onViewDailySummary: () => openTodayDailySummaryModal(),
+          onDailyRollover: () => {
+            if (screen === "home" && !room) {
+              unmountCurrentView();
+              syncScreenView();
+            }
+          },
           onCreateHostRoom: () => createHostSession({ soloMode: false }),
           onJoinRoom: (code, nick, avatar) => joinExistingRoom(code, nick, avatar),
           onAvatarChange: (avatar) => {
@@ -3225,7 +3358,13 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         localPlayerId,
         shareUrl,
         {
-          onPlayAgain: () => restartSameRoom(),
+          onPlayAgain: () => {
+            if (activeDailyChallenge) {
+              createHostSession({ soloMode: true });
+            } else {
+              restartSameRoom();
+            }
+          },
           onReturnHome: () => {
             sound.unlock();
             requestRoomExit();
@@ -3236,10 +3375,18 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         },
         {
           soloMode: isSoloSession,
-          soloCareerStats,
-          isNewBestScore: isSoloSession ? Boolean(lastSoloPodiumRecord?.isNewBestScore) : false,
-          isNewRarestName: isSoloSession ? Boolean(lastSoloPodiumRecord?.isNewRarestName) : false,
-          soloMatchRarestName: isSoloSession ? lastSoloMatchRarest : undefined,
+          soloCareerStats: activeDailyChallenge ? null : soloCareerStats,
+          isNewBestScore:
+            isSoloSession && !activeDailyChallenge
+              ? Boolean(lastSoloPodiumRecord?.isNewBestScore)
+              : false,
+          isNewRarestName:
+            isSoloSession && !activeDailyChallenge
+              ? Boolean(lastSoloPodiumRecord?.isNewRarestName)
+              : false,
+          soloMatchRarestName:
+            isSoloSession && !activeDailyChallenge ? lastSoloMatchRarest : undefined,
+          dailyChallenge: lastDailyPodiumInfo,
         },
       );
       screenMount.replaceChildren(podiumView.element);

@@ -1,0 +1,310 @@
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  createRoomState,
+  DAILY_LAUNCH_DATE_KEY,
+  DAILY_ROUNDS_COUNT,
+  extractDailyRoundOutcomes,
+  formatDailyCountdown,
+  formatDailyRarityGrid,
+  formatDailyShareSummary,
+  formatShareSummary,
+  generateDailyConstraints,
+  getDailyDateKey,
+  getDailyPuzzleNumber,
+  getMsUntilNextDailyReset,
+  getNextDateKey,
+  getPreviousDateKey,
+  isValidDailyDateKey,
+  RARITY_TIER_EMOJI,
+} from "@/engine";
+import {
+  clearDailyChallengeState,
+  clearSoloCareerStats,
+  DAILY_CHALLENGE_STORAGE_KEY,
+  getDailyResultForDate,
+  getEffectiveDailyStreak,
+  loadDailyChallengeState,
+  loadSoloCareerStats,
+  recordDailyChallengeResult,
+  recordSoloGameResult,
+  SOLO_CAREER_STATS_STORAGE_KEY,
+} from "@/network";
+
+describe("daily challenge engine", () => {
+  it("computes Asia/Jerusalem date keys across winter (UTC+2) and summer DST (UTC+3) midnight rollovers", () => {
+    // Winter (IST = UTC+2): 21:59:59Z is 23:59:59 in Jerusalem; 22:00:00Z is 00:00:00 next day
+    expect(getDailyDateKey(new Date("2026-01-15T21:59:59Z"))).toBe("2026-01-15");
+    expect(getDailyDateKey(new Date("2026-01-15T22:00:00Z"))).toBe("2026-01-16");
+
+    // Summer (IDT = UTC+3): 20:59:59Z is 23:59:59 in Jerusalem; 21:00:00Z is 00:00:00 next day
+    expect(getDailyDateKey(new Date("2026-07-15T20:59:59Z"))).toBe("2026-07-15");
+    expect(getDailyDateKey(new Date("2026-07-15T21:00:00Z"))).toBe("2026-07-16");
+  });
+
+  it("computes consecutive puzzle numbers from DAILY_LAUNCH_DATE_KEY and steps calendar dates cleanly", () => {
+    expect(getDailyPuzzleNumber(DAILY_LAUNCH_DATE_KEY)).toBe(1);
+    expect(getDailyPuzzleNumber("2026-01-02")).toBe(2);
+    expect(getDailyPuzzleNumber("2026-02-11")).toBe(42);
+    // Clamps to 1 before launch epoch
+    expect(getDailyPuzzleNumber("2025-12-31")).toBe(1);
+
+    expect(getPreviousDateKey("2026-03-01")).toBe("2026-02-28");
+    expect(getNextDateKey("2026-02-28")).toBe("2026-03-01");
+    expect(isValidDailyDateKey("2026-02-29")).toBe(false);
+    expect(isValidDailyDateKey("2028-02-29")).toBe(true);
+  });
+
+  it("computes milliseconds until next Asia/Jerusalem midnight and formats HH:MM:SS", () => {
+    // 2026-01-15T21:30:00Z = 23:30:00 IST -> 30 minutes until midnight
+    const msWinter = getMsUntilNextDailyReset(new Date("2026-01-15T21:30:00Z"));
+    expect(msWinter).toBeGreaterThanOrEqual(29 * 60_000 + 59_000);
+    expect(msWinter).toBeLessThanOrEqual(30 * 60_000 + 1_000);
+    expect(formatDailyCountdown(30 * 60_000 + 5_000)).toBe("00:30:05");
+    expect(formatDailyCountdown(0)).toBe("00:00:00");
+    expect(formatDailyCountdown(-5000)).toBe("00:00:00");
+  });
+
+  it("generates identical 5 non-repeating constraints for the same YYYY-MM-DD date", () => {
+    const first = generateDailyConstraints("2026-06-15");
+    const second = generateDailyConstraints("2026-06-15");
+
+    expect(first).toEqual(second);
+    expect(first).toHaveLength(DAILY_ROUNDS_COUNT);
+    expect(new Set(first).size).toBe(DAILY_ROUNDS_COUNT);
+    expect(first[0]).toBe("none");
+  });
+
+  it("generates different constraint sequences across consecutive dates", () => {
+    const seq1 = generateDailyConstraints("2026-06-15");
+    const seq2 = generateDailyConstraints("2026-06-16");
+    const seq3 = generateDailyConstraints("2026-06-17");
+
+    expect(seq1).not.toEqual(seq2);
+    expect(seq2).not.toEqual(seq3);
+    expect(seq1).not.toEqual(seq3);
+  });
+});
+
+describe("daily challenge spoiler-free share summary", () => {
+  it("formats Namesis #N with 5 rarity tier emojis, total score, streak, clean URL, and zero literal player answers", () => {
+    const room = createRoomState("DAILY", { roundsCount: 5 });
+    room.players["host_DAILY"] = {
+      id: "host_DAILY",
+      nickname: "שחקן",
+      score: 410,
+      isBot: false,
+      isHost: true,
+      connected: true,
+      joinedMidRound: false,
+      streak: 2,
+      validRounds: 4,
+      firstPlaceCount: 3,
+      bestRarityCount: 12,
+    };
+    room.roundResults = {
+      1: [
+        {
+          playerId: "host_DAILY",
+          nickname: "שחקן",
+          submittedName: "אחיתופל",
+          canonicalName: "אחיתופל",
+          count: 12,
+          status: "valid",
+          rank: 1,
+          basePoints: 100,
+          points: 120,
+          rarityBonus: 20,
+          rarityTier: "legendary",
+          rarityPct: 95,
+          source: "local_db",
+        },
+      ],
+      2: [
+        {
+          playerId: "host_DAILY",
+          nickname: "שחקן",
+          submittedName: "אלישבע",
+          canonicalName: "אלישבע",
+          count: 250,
+          status: "valid",
+          rank: 1,
+          basePoints: 100,
+          points: 100,
+          rarityBonus: 0,
+          rarityTier: "very_rare",
+          rarityPct: 75,
+          source: "local_db",
+        },
+      ],
+      3: [
+        {
+          playerId: "host_DAILY",
+          nickname: "שחקן",
+          submittedName: "איתן",
+          canonicalName: "איתן",
+          count: 1_200,
+          status: "valid",
+          rank: 2,
+          basePoints: 70,
+          points: 70,
+          rarityBonus: 0,
+          rarityTier: "rare",
+          rarityPct: 60,
+          source: "local_db",
+        },
+      ],
+      4: [
+        {
+          playerId: "host_DAILY",
+          nickname: "שחקן",
+          submittedName: "נועה",
+          canonicalName: "נועה",
+          count: 8_000,
+          status: "valid",
+          rank: 2,
+          basePoints: 70,
+          points: 70,
+          rarityBonus: 0,
+          rarityTier: "familiar",
+          rarityPct: 35,
+          source: "local_db",
+        },
+      ],
+      5: [
+        {
+          playerId: "host_DAILY",
+          nickname: "שחקן",
+          submittedName: "דוד",
+          canonicalName: "דוד",
+          count: 50_000,
+          status: "duplicate",
+          rank: null,
+          basePoints: 0,
+          points: 0,
+          rarityBonus: 0,
+          rarityTier: "mainstream",
+          rarityPct: 10,
+          source: "local_db",
+        },
+      ],
+    };
+
+    const outcomes = extractDailyRoundOutcomes(room, "host_DAILY", 5);
+    expect(outcomes).toEqual(["legendary", "very_rare", "rare", "familiar", "miss"]);
+    expect(formatDailyRarityGrid(outcomes)).toBe(
+      `${RARITY_TIER_EMOJI.legendary}${RARITY_TIER_EMOJI.very_rare}${RARITY_TIER_EMOJI.rare}${RARITY_TIER_EMOJI.familiar}${RARITY_TIER_EMOJI.miss}`,
+    );
+
+    const text = formatShareSummary(room, "https://namesis.app/?room=ABCDE#podium", {
+      soloMode: true,
+      soloPlayerId: "host_DAILY",
+      dailyChallenge: {
+        puzzleNumber: 42,
+        streak: 4,
+      },
+    });
+
+    expect(text).toContain("Namesis #42");
+    expect(text).toContain("🟪🟨🟩🟦⬛");
+    expect(text).toContain("410 נק׳");
+    expect(text).toContain("רצף 4 ימים");
+    expect(text).toContain("https://namesis.app/");
+    expect(text).not.toContain("?room=");
+    expect(text).not.toContain("#podium");
+
+    // Zero spoiler guarantee: none of the submitted Hebrew names appear in share text
+    for (const secretName of ["אחיתופל", "אלישבע", "איתן", "נועה", "דוד"]) {
+      expect(text).not.toContain(secretName);
+    }
+
+    const standalone = formatDailyShareSummary({
+      puzzleNumber: 1,
+      score: 300,
+      streak: 1,
+      rounds: ["legendary", "very_rare", "rare", "familiar", "mainstream"],
+      shareUrl: "https://namesis.app/",
+    });
+    expect(standalone).toContain("Namesis #1");
+    expect(standalone).toContain("🟪🟨🟩🟦⬜");
+    expect(standalone).toContain("רצף יום 1");
+  });
+});
+
+describe("daily challenge persistence & calendar streaks", () => {
+  beforeEach(() => {
+    localStorage.clear();
+  });
+
+  afterEach(() => {
+    clearDailyChallengeState();
+    clearSoloCareerStats();
+  });
+
+  it("locks one play per day, increments consecutive calendar streaks, resets after a missed day, and stays isolated from SoloCareerStats", () => {
+    // Seed existing SoloCareerStats v1 to verify isolation
+    recordSoloGameResult({ won: true, score: 350, rarestName: { name: "אחיתופל", count: 12 } });
+    const soloBefore = localStorage.getItem(SOLO_CAREER_STATS_STORAGE_KEY);
+
+    // Day 1: 2026-05-10
+    const day1 = recordDailyChallengeResult({
+      dateKey: "2026-05-10",
+      puzzleNumber: 130,
+      score: 380,
+      rank: 1,
+      rounds: ["legendary", "very_rare", "rare", "familiar", "mainstream"],
+    });
+    expect(day1.alreadyCompleted).toBe(false);
+    expect(day1.state.currentStreak).toBe(1);
+    expect(day1.state.bestStreak).toBe(1);
+    expect(localStorage.getItem(DAILY_CHALLENGE_STORAGE_KEY)).toBeTruthy();
+
+    // Duplicate attempt on same day is locked and does not mutate score or streak
+    const dup = recordDailyChallengeResult({
+      dateKey: "2026-05-10",
+      puzzleNumber: 130,
+      score: 500,
+      rank: 1,
+      rounds: ["legendary", "legendary", "legendary", "legendary", "legendary"],
+    });
+    expect(dup.alreadyCompleted).toBe(true);
+    expect(dup.result.score).toBe(380);
+    expect(dup.state.currentStreak).toBe(1);
+
+    // Day 2 (consecutive): 2026-05-11 -> streak increments to 2
+    const day2 = recordDailyChallengeResult({
+      dateKey: "2026-05-11",
+      puzzleNumber: 131,
+      score: 420,
+      rank: 1,
+      rounds: ["legendary", "legendary", "very_rare", "rare", "familiar"],
+    });
+    expect(day2.alreadyCompleted).toBe(false);
+    expect(day2.state.currentStreak).toBe(2);
+    expect(day2.state.bestStreak).toBe(2);
+
+    // Effective streak on 2026-05-12 (before playing today) is still 2
+    const loaded = loadDailyChallengeState();
+    expect(getEffectiveDailyStreak(loaded, "2026-05-12")).toBe(2);
+    expect(getDailyResultForDate(loaded, "2026-05-11")?.score).toBe(420);
+    expect(getDailyResultForDate(loaded, "2026-05-12")).toBeNull();
+
+    // Effective streak after missing 2026-05-12 (now on 2026-05-13) drops to 0
+    expect(getEffectiveDailyStreak(loaded, "2026-05-13")).toBe(0);
+
+    // Completing on 2026-05-13 after a missed day resets streak to 1 while preserving bestStreak = 2
+    const day4 = recordDailyChallengeResult({
+      dateKey: "2026-05-13",
+      puzzleNumber: 133,
+      score: 290,
+      rank: 2,
+      rounds: ["rare", "rare", "familiar", "mainstream", "miss"],
+    });
+    expect(day4.state.currentStreak).toBe(1);
+    expect(day4.state.bestStreak).toBe(2);
+
+    // SoloCareerStats schema v1 remains completely untouched
+    expect(localStorage.getItem(SOLO_CAREER_STATS_STORAGE_KEY)).toBe(soloBefore);
+    expect(loadSoloCareerStats()?.version).toBe(1);
+    expect(loadSoloCareerStats()?.gamesPlayed).toBe(1);
+  });
+});

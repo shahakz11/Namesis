@@ -8,9 +8,31 @@
  * - Patchable joining/error state without ever wiping `#inp-room` or `#inp-nick`!
  */
 
-import { Bot, Crown, LoaderCircle, LogIn, RotateCcw, Sparkles, SquarePen, Users, X } from "lucide";
+import {
+  Bot,
+  Calendar,
+  Check,
+  Clock,
+  Crown,
+  Flame,
+  LoaderCircle,
+  LogIn,
+  Play,
+  RotateCcw,
+  Share2,
+  Sparkles,
+  SquarePen,
+  Users,
+  X,
+} from "lucide";
 import { NAMES_DB_COUNT } from "@/data/namesMeta";
-import type { SoloCareerStats } from "@/network";
+import {
+  formatDailyCountdown,
+  formatDailyRarityGrid,
+  getDailyDateKey,
+  getMsUntilNextDailyReset,
+} from "@/engine";
+import type { DailyChallengeResult, SoloCareerStats } from "@/network";
 import {
   DEFAULT_PLAYER_AVATAR,
   getRandomAvatar,
@@ -37,8 +59,19 @@ export interface ResumeHostSessionInfo {
   playerCount: number;
 }
 
+export interface HomeDailyChallengeState {
+  dateKey: string;
+  puzzleNumber: number;
+  currentStreak: number;
+  bestStreak: number;
+  todayResult: DailyChallengeResult | null;
+}
+
 export interface HomeScreenCallbacks {
   onSoloQuickPlay: () => void;
+  onStartDailyChallenge?: () => void;
+  onViewDailySummary?: () => void;
+  onDailyRollover?: () => void;
   onCreateHostRoom: () => void;
   onJoinRoom: (roomCode: string, nickname: string, avatar?: PlayerAvatar) => void;
   onAvatarChange?: (avatar: PlayerAvatar) => void;
@@ -62,6 +95,7 @@ export interface HomeScreenState {
   resumeSession?: ResumeSessionInfo | null;
   resumeHostSession?: ResumeHostSessionInfo | null;
   soloCareerStats?: SoloCareerStats | null;
+  dailyChallenge?: HomeDailyChallengeState | null;
   dbCount?: number;
 }
 
@@ -75,6 +109,7 @@ export interface HomeScreenView {
   clearResumeSession: () => void;
   clearDeepLink: () => void;
   focusPrimaryInput: () => void;
+  dispose?: () => void;
 }
 
 export function createHomeScreen(
@@ -737,6 +772,169 @@ export function createHomeScreen(
     );
   }
 
+  let dailyCountdownInterval: number | null = null;
+  let dailyCard: HTMLElement | null = null;
+  const dailyState = initial.dailyChallenge ?? null;
+
+  if (dailyState) {
+    const todayResult = dailyState.todayResult;
+    const isCompleted = todayResult !== null;
+    const streakLabel =
+      dailyState.currentStreak === 1
+        ? "רצף יום 1"
+        : `רצף ${formatNumber(dailyState.currentStreak)} ימים`;
+
+    const streakPill =
+      dailyState.currentStreak > 0
+        ? el(
+            "div",
+            {
+              id: "home-daily-streak-pill",
+              className:
+                "inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-500/15 border border-amber-400/40 text-amber-300 text-xs font-bold shrink-0",
+            },
+            icon(Flame, "w-3.5 h-3.5 text-amber-400 shrink-0"),
+            el("span", { text: streakLabel }),
+          )
+        : null;
+
+    const completedBadge = isCompleted
+      ? el(
+          "span",
+          {
+            id: "home-daily-completed-badge",
+            className:
+              "inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-400/40 text-emerald-300 text-xs font-bold shrink-0",
+          },
+          icon(Check, "w-3.5 h-3.5 text-emerald-400 shrink-0"),
+          el("span", { text: "הושלם" }),
+        )
+      : null;
+
+    let dailyMiddleContent: HTMLElement;
+    if (todayResult) {
+      const gridText = formatDailyRarityGrid(todayResult.rounds);
+      const countdownEl = el("bdi", {
+        id: "home-daily-countdown",
+        className: "font-black text-amber-200 tabular-nums",
+        attrs: { dir: "ltr" },
+        text: formatDailyCountdown(getMsUntilNextDailyReset()),
+      });
+
+      if (typeof window !== "undefined") {
+        dailyCountdownInterval = window.setInterval(() => {
+          const currentKey = getDailyDateKey();
+          if (currentKey !== dailyState.dateKey) {
+            if (dailyCountdownInterval !== null) {
+              window.clearInterval(dailyCountdownInterval);
+              dailyCountdownInterval = null;
+            }
+            callbacks.onDailyRollover?.();
+            return;
+          }
+          countdownEl.textContent = formatDailyCountdown(getMsUntilNextDailyReset());
+        }, 1_000);
+      }
+
+      dailyMiddleContent = el(
+        "div",
+        {
+          className:
+            "flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-slate-950/45 border border-amber-400/20 px-3.5 py-2.5",
+        },
+        el(
+          "div",
+          { className: "flex items-center gap-2.5" },
+          el("span", {
+            id: "home-daily-grid-preview",
+            className: "text-base tracking-wider leading-none",
+            attrs: { dir: "ltr", "aria-label": `טבלת נדירות: ${gridText}` },
+            text: gridText,
+          }),
+          el("span", {
+            id: "home-daily-score",
+            className: "text-sm font-black text-amber-300 tabular-nums",
+            text: `${formatNumber(todayResult.score)} נק׳`,
+          }),
+        ),
+        el(
+          "div",
+          { className: "inline-flex items-center gap-1.5 text-xs text-slate-300" },
+          icon(Clock, "w-3.5 h-3.5 text-amber-300 shrink-0"),
+          el("span", { text: "האתגר הבא בעוד " }),
+          countdownEl,
+        ),
+      );
+    } else {
+      dailyMiddleContent = el("p", {
+        className: "text-xs sm:text-sm text-slate-300/90 leading-snug text-start",
+        text: "5 סיבובים זהים לכולם היום • תוצאה ללא ספוילרים",
+      });
+    }
+
+    const dailyCtaBtn = el(
+      "button",
+      {
+        id: "btn-daily-challenge",
+        className: isCompleted
+          ? "w-full min-h-[48px] rounded-2xl bg-emerald-700 hover:bg-emerald-800 border border-emerald-300/40 text-white font-black text-sm sm:text-base px-5 inline-flex items-center justify-center gap-2 transition"
+          : "w-full min-h-[48px] rounded-2xl btn-daily-glow text-slate-950 font-black text-sm sm:text-base px-5 inline-flex items-center justify-center gap-2",
+        attrs: { type: "button" },
+        dataset: { dailyState: isCompleted ? "completed" : "unplayed" },
+        on: {
+          click: () => {
+            if (isCompleted) {
+              callbacks.onViewDailySummary?.();
+            } else {
+              callbacks.onStartDailyChallenge?.();
+            }
+          },
+        },
+      },
+      icon(isCompleted ? Share2 : Play, "w-4 h-4 shrink-0"),
+      el("span", {
+        text: isCompleted ? "צפייה בסיכום ושיתוף תוצאה" : "שחק/י את האתגר היומי",
+      }),
+    );
+
+    dailyCard = el(
+      "section",
+      {
+        id: "home-daily-card",
+        className: "glass-card-daily rounded-3xl p-4 sm:p-5 flex flex-col gap-3",
+        attrs: { "aria-label": `אתגר יומי #${dailyState.puzzleNumber}` },
+        dataset: { dailyDateKey: dailyState.dateKey, dailyCompleted: String(isCompleted) },
+      },
+      el(
+        "div",
+        { className: "flex items-center justify-between gap-2 flex-wrap" },
+        el(
+          "div",
+          { className: "flex items-center gap-2.5 min-w-0" },
+          el(
+            "span",
+            {
+              className:
+                "w-8 h-8 rounded-xl bg-amber-500/15 border border-amber-400/35 text-amber-300 flex items-center justify-center shrink-0",
+              attrs: { "aria-hidden": "true" },
+            },
+            icon(Calendar, "w-4 h-4"),
+          ),
+          el(
+            "h2",
+            { className: "text-base sm:text-lg font-black text-white tracking-tight" },
+            "אתגר יומי ",
+            el("bdi", { attrs: { dir: "ltr" }, text: `#${dailyState.puzzleNumber}` }),
+          ),
+          completedBadge,
+        ),
+        streakPill,
+      ),
+      dailyMiddleContent,
+      dailyCtaBtn,
+    );
+  }
+
   const cardsGrid = el(
     "div",
     { className: "grid grid-cols-1 md:grid-cols-2 gap-5 items-stretch" },
@@ -748,12 +946,14 @@ export function createHomeScreen(
     "div",
     {
       className:
-        "relative z-10 flex-1 w-full max-w-4xl mx-auto px-4 pt-2 safe-bottom-clearance flex flex-col gap-5",
+        "relative z-10 flex-1 w-full max-w-4xl mx-auto px-4 pt-2 safe-bottom-clearance flex flex-col gap-4 sm:gap-5",
     },
     hero,
     resumeHostBanner,
     resumeBanner,
+    deepLinked ? null : dailyCard,
     cardsGrid,
+    deepLinked ? dailyCard : null,
   );
 
   const updateJoinStatus = (
@@ -825,6 +1025,12 @@ export function createHomeScreen(
     focusPrimaryInput: () => {
       if (deepLinked) {
         nickInput.focus();
+      }
+    },
+    dispose: () => {
+      if (dailyCountdownInterval !== null && typeof window !== "undefined") {
+        window.clearInterval(dailyCountdownInterval);
+        dailyCountdownInterval = null;
       }
     },
   };
