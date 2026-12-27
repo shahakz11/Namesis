@@ -3070,7 +3070,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
               updateUrlRoomParam(null);
               isDeepLinked = false;
               initialRoomCode = "";
-              mountedView?.home?.clearDeepLink();
+              mountedView?.home?.clearDeepLink({ preserveRoomCode: true });
             }
             teardownTransports();
             homeError = isInvalidReconnectTokenReason(ack.reason)
