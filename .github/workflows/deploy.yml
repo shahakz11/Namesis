@@ -80,6 +80,8 @@ jobs:
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    environment:
+      name: production
     steps:
       - name: Verify Netlify deployment secrets
         env:
@@ -94,7 +96,18 @@ jobs:
             missing+=("NETLIFY_SITE_ID")
           fi
           if [ "${#missing[@]}" -gt 0 ]; then
-            echo "::error::Missing required Netlify deployment secret(s): ${missing[*]}. Configure them in Settings -> Secrets and variables -> Actions."
+            echo "::error::Missing required Netlify deployment secret(s): ${missing[*]}. Configure them in Settings -> Environments -> production -> Environment secrets."
+            if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+              printf '%s\n' \
+                '### Production Deployment Failed (Missing Secrets)' \
+                '' \
+                "Missing required Netlify deployment secret(s): \`${missing[*]}\`." \
+                '' \
+                "**Required \`production\` environment secrets:** \`NETLIFY_AUTH_TOKEN\` and \`NETLIFY_SITE_ID\`." \
+                '' \
+                "Configure them under **Settings -> Environments -> production -> Environment secrets** (restricted to the \`main\` branch), then re-run **Deploy** via \`workflow_dispatch\`." \
+                >> "$GITHUB_STEP_SUMMARY"
+            fi
             exit 1
           fi
 
