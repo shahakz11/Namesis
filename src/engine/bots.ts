@@ -11,7 +11,7 @@ import {
   DEFAULT_COUNTRY_CODE,
   type Player,
 } from "@/types";
-import { getConstraintById } from "./constraints";
+import { getConstraintById, UNISEX_CANDIDATE_KEYS } from "./constraints";
 import type { NameDatabase } from "./database";
 import { type CountryNormalizer, getCountryNormalizer } from "./normalize";
 import { disambiguateNickname } from "./room";
@@ -141,18 +141,64 @@ function getBucketedPool(
   if (cached) return cached;
 
   const constraint = getConstraintById(constraintId, country);
-  const matching =
-    constraint.id === "none" ? allKeys : allKeys.filter((key) => constraint.matcher(key));
-
   const buckets: [string[], string[], string[], string[]] = [[], [], [], []];
-  for (const key of matching) {
-    const count = db.getCountForKey(key) ?? 5000;
-    buckets[classifyBucket(count)].push(key);
+
+  if (constraint.id === "none") {
+    for (let i = 0; i < allKeys.length; i += 1) {
+      const key = allKeys[i];
+      if (key === undefined) continue;
+      const count = db.getCountForKey(key) ?? 5000;
+      buckets[classifyBucket(count)].push(key);
+    }
+
+    const entry = { buckets: buckets as BucketedPool, all: allKeys };
+    cache.byConstraint.set(cacheKey, entry);
+    return entry;
+  }
+
+  const matching: string[] = [];
+
+  if (
+    constraint.id === "unisex" &&
+    country === "IL" &&
+    allKeys.length > UNISEX_CANDIDATE_KEYS.length
+  ) {
+    for (let i = 0; i < UNISEX_CANDIDATE_KEYS.length; i += 1) {
+      const key = UNISEX_CANDIDATE_KEYS[i];
+      if (key === undefined) continue;
+      const count = db.getCountForKey(key);
+      if (count !== undefined) {
+        matching.push(key);
+        buckets[classifyBucket(count)].push(key);
+      }
+    }
+  } else {
+    const { matcher } = constraint;
+    for (let i = 0; i < allKeys.length; i += 1) {
+      const key = allKeys[i];
+      if (key === undefined) continue;
+      if (matcher(key)) {
+        matching.push(key);
+        const count = db.getCountForKey(key) ?? 5000;
+        buckets[classifyBucket(count)].push(key);
+      }
+    }
   }
 
   const entry = { buckets: buckets as BucketedPool, all: matching };
   cache.byConstraint.set(cacheKey, entry);
   return entry;
+}
+
+/**
+ * Test-only accessor for inspecting cached per-constraint rarity pools.
+ */
+export function __getBucketedPoolForTests(
+  db: NameDatabase,
+  constraintId: ConstraintId,
+  country: CountryCode = DEFAULT_COUNTRY_CODE,
+): { buckets: BucketedPool; all: readonly string[] } {
+  return getBucketedPool(db, constraintId, country);
 }
 
 function pickUniqueFromList(

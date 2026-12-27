@@ -17,6 +17,7 @@ import {
   foldLatinForMatching,
   getCountryNormalizer,
   getFuzzyHebrewNameVariants,
+  getHebrewNameVariants,
   latinLettersOnly,
   lettersOnly,
   normalizeHebrewName,
@@ -42,6 +43,28 @@ const US_UNISEX_LOWER_SET: ReadonlySet<string> = new Set<string>(
   Array.from(USA_UNISEX_NAMES, (name) => foldLatinForMatching(normalizeLatinName(name))),
 );
 
+/**
+ * Precomputed, deduplicated candidate keys derived from `UNISEX_NAMES`
+ * (normalized exact forms, space/hyphen variants, and final-letter-unified
+ * medial forms) so bot pool construction can intersect against `NameDatabase`
+ * directly without scanning all 19,734 keys.
+ */
+export const UNISEX_CANDIDATE_KEYS: readonly string[] = Object.freeze(
+  Array.from(
+    (() => {
+      const candidates = new Set<string>();
+      for (const name of UNISEX_NAMES) {
+        const norm = normalizeHebrewName(name);
+        for (const variant of getHebrewNameVariants(norm)) {
+          candidates.add(variant);
+          candidates.add(unifyFinalLetters(variant));
+        }
+      }
+      return candidates;
+    })(),
+  ),
+);
+
 function matchesIlUnisex(norm: string): boolean {
   return getFuzzyHebrewNameVariants(norm).some((variant) => UNISEX_FUZZY_SET.has(variant));
 }
@@ -51,6 +74,89 @@ function matchesUsUnisex(norm: string): boolean {
   if (US_UNISEX_LOWER_SET.has(folded)) return true;
   const compact = latinLettersOnly(norm);
   return compact.length > 0 && US_UNISEX_LOWER_SET.has(compact);
+}
+
+function isSeparatorCode(code: number): boolean {
+  if (code >= 0x05d0 && code <= 0x05ea) return false;
+  return (
+    code === 0x20 ||
+    code === 0x2d ||
+    code === 0x22 ||
+    code === 0x27 ||
+    (code >= 0x09 && code <= 0x0d) ||
+    code === 0xa0 ||
+    code === 0xfeff ||
+    code === 0x1680 ||
+    (code >= 0x2000 && code <= 0x200a) ||
+    code === 0x2028 ||
+    code === 0x2029 ||
+    code === 0x202f ||
+    code === 0x205f ||
+    code === 0x3000
+  );
+}
+
+function countLetters(norm: string): number {
+  let count = 0;
+  for (let i = 0; i < norm.length; i += 1) {
+    const code = norm.charCodeAt(i);
+    if ((code >= 0x05d0 && code <= 0x05ea) || !isSeparatorCode(code)) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+function hasNoRepeatedLetters(norm: string): boolean {
+  let mask = 0;
+  let letterCount = 0;
+  for (let i = 0; i < norm.length; i += 1) {
+    let code = norm.charCodeAt(i);
+    if (code >= 0x05d0 && code <= 0x05ea) {
+      if (
+        code === 0x05da ||
+        code === 0x05dd ||
+        code === 0x05df ||
+        code === 0x05e3 ||
+        code === 0x05e5
+      ) {
+        code += 1;
+      }
+      const bit = 1 << (code - 0x05d0);
+      if ((mask & bit) !== 0) return false;
+      mask |= bit;
+      letterCount += 1;
+    } else if (!isSeparatorCode(code)) {
+      const s = unifyFinalLetters(lettersOnly(norm));
+      return s.length >= 4 && new Set(s).size === s.length;
+    }
+  }
+  return letterCount >= 4;
+}
+
+function hasRepeatedLetter(norm: string): boolean {
+  let mask = 0;
+  for (let i = 0; i < norm.length; i += 1) {
+    let code = norm.charCodeAt(i);
+    if (code >= 0x05d0 && code <= 0x05ea) {
+      if (
+        code === 0x05da ||
+        code === 0x05dd ||
+        code === 0x05df ||
+        code === 0x05e3 ||
+        code === 0x05e5
+      ) {
+        code += 1;
+      }
+      const bit = 1 << (code - 0x05d0);
+      if ((mask & bit) !== 0) return true;
+      mask |= bit;
+    } else if (!isSeparatorCode(code)) {
+      const s = unifyFinalLetters(lettersOnly(norm));
+      return s.length >= 2 && new Set(s).size < s.length;
+    }
+  }
+  return false;
 }
 
 const IL_OPEN_CONSTRAINT: ConstraintDefinition = {
@@ -127,7 +233,7 @@ export const ROUND_CONSTRAINTS: readonly ConstraintDefinition[] = Object.freeze(
     description: "שם פרטי באורך של 2 עד 3 אותיות",
     liveClientCheck: true,
     matcher: (norm: string) => {
-      const len = lettersOnly(norm).length;
+      const len = countLetters(norm);
       return len >= 2 && len <= 3;
     },
   },
@@ -137,7 +243,7 @@ export const ROUND_CONSTRAINTS: readonly ConstraintDefinition[] = Object.freeze(
     label: "שם ארוך (5 אותיות ומעלה)",
     description: "שם פרטי עם 5 אותיות עבריות לפחות",
     liveClientCheck: true,
-    matcher: (norm: string) => lettersOnly(norm).length >= 5,
+    matcher: (norm: string) => countLetters(norm) >= 5,
   },
   {
     id: "ends_he",
@@ -179,10 +285,7 @@ export const ROUND_CONSTRAINTS: readonly ConstraintDefinition[] = Object.freeze(
     label: "בלי אותיות חוזרות",
     description: "4 אותיות לפחות, וכל אות מופיעה פעם אחת בלבד",
     liveClientCheck: true,
-    matcher: (norm: string) => {
-      const s = unifyFinalLetters(lettersOnly(norm));
-      return s.length >= 4 && new Set(s).size === s.length;
-    },
+    matcher: hasNoRepeatedLetters,
   },
   {
     id: "has_repeated_letter",
@@ -190,10 +293,7 @@ export const ROUND_CONSTRAINTS: readonly ConstraintDefinition[] = Object.freeze(
     label: "אות שחוזרת פעמיים",
     description: "לפחות אות אחת בשם מופיעה פעמיים או יותר (למשל: דוד, מרים)",
     liveClientCheck: true,
-    matcher: (norm: string) => {
-      const s = unifyFinalLetters(lettersOnly(norm));
-      return s.length >= 2 && new Set(s).size < s.length;
-    },
+    matcher: hasRepeatedLetter,
   },
   {
     id: "no_yod_vav",

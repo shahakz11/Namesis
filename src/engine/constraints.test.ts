@@ -12,6 +12,7 @@ import {
   US_ROUND_CONSTRAINTS,
   validateLiveInput,
 } from "./constraints";
+import { lettersOnly, unifyFinalLetters } from "./normalize";
 import { createRoomState } from "./room";
 
 describe("constraints", () => {
@@ -105,6 +106,86 @@ describe("constraints", () => {
 
   it("falls back to none for unknown constraint IDs", () => {
     expect(getConstraintById("unknown_id").id).toBe("none");
+  });
+
+  it("matches reference lettersOnly/unifyFinalLetters/Set logic across all NAMES_DB keys and edge inputs", () => {
+    const short3 = getConstraintById("short_3").matcher;
+    const long5 = getConstraintById("long_5").matcher;
+    const noRepeated = getConstraintById("no_repeated_letters").matcher;
+    const hasRepeated = getConstraintById("has_repeated_letter").matcher;
+
+    const refShort3 = (norm: string): boolean => {
+      const len = lettersOnly(norm).length;
+      return len >= 2 && len <= 3;
+    };
+    const refLong5 = (norm: string): boolean => lettersOnly(norm).length >= 5;
+    const refNoRepeated = (norm: string): boolean => {
+      const s = unifyFinalLetters(lettersOnly(norm));
+      return s.length >= 4 && new Set(s).size === s.length;
+    };
+    const refHasRepeated = (norm: string): boolean => {
+      const s = unifyFinalLetters(lettersOnly(norm));
+      return s.length >= 2 && new Set(s).size < s.length;
+    };
+
+    const edgeInputs = [
+      "",
+      " ",
+      " - \" '",
+      "א",
+      "אב",
+      "אבג",
+      "אבגד",
+      "אבגדה",
+      "א-ב-ג",
+      'א"ב"ג"ד',
+      "א'ב'ג'ד'ה",
+      "א\tב\nג\u00a0ד\u2003ה",
+      "א\u3000ב\ufeffג",
+      "כך",
+      "מם",
+      "נן",
+      "פף",
+      "צץ",
+      "מרים",
+      "מרימ",
+      "ריף",
+      "ריפ",
+      "תומר",
+      "דוד",
+      "a",
+      "ab",
+      "aa",
+      "abc",
+      "abcd",
+      "abcde",
+      "Mary-Ann",
+      "Mary Ann",
+      "O'Connor",
+      "אבגA",
+      "אאA",
+      "אבגדה1",
+      "123",
+      "11234",
+      "😀",
+      "😀😀",
+      "אבג😀",
+      "😀😁😂😃",
+    ];
+
+    const allInputs = [...Object.keys(NAMES_DB), ...edgeInputs];
+    expect(Object.keys(NAMES_DB)).toHaveLength(19734);
+
+    for (const input of allInputs) {
+      expect(short3(input), `short_3 mismatch for "${input}"`).toBe(refShort3(input));
+      expect(long5(input), `long_5 mismatch for "${input}"`).toBe(refLong5(input));
+      expect(noRepeated(input), `no_repeated_letters mismatch for "${input}"`).toBe(
+        refNoRepeated(input),
+      );
+      expect(hasRepeated(input), `has_repeated_letter mismatch for "${input}"`).toBe(
+        refHasRepeated(input),
+      );
+    }
   });
 
   describe("validateLiveInput (spoiler-free)", () => {
