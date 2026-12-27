@@ -6,7 +6,6 @@ import {
   createNameDatabase,
   extractRecordCount,
   loadDefaultNameDatabase,
-  loadNameDatabase,
 } from "./database";
 import { normalizeHebrewName, unifyFinalLetters } from "./normalize";
 import { scoreRound } from "./scoring";
@@ -692,22 +691,12 @@ describe("database", () => {
       expect(cachedDb).toBe(retriedDb);
       expect(loader).toHaveBeenCalledTimes(2);
     });
-  });
-
-  describe("loadNameDatabase", () => {
-    it("lazily loads the bundled CBS dataset and returns a populated NameDatabase", async () => {
-      const db = await loadNameDatabase();
-      expect(db.getCount()).toBe(NAMES_DB_COUNT);
-      const hit = db.lookup("דוד");
-      expect(hit.found).toBe(true);
-      expect(hit.count).toBeGreaterThan(80000);
-    });
 
     it("lazily loads the bundled USA SSA dataset and resolves names offline without calling data.gov.il", async () => {
       const fetchMock = vi.fn();
       vi.stubGlobal("fetch", fetchMock);
 
-      const usDb = await loadNameDatabase("US");
+      const usDb = await loadDefaultNameDatabase("US");
       expect(usDb.getCount()).toBe(105957);
       expect(Object.isFrozen(usDb.getAllKeys())).toBe(true);
 

@@ -42,12 +42,9 @@ export {
 export type { CreateNameDatabaseOptions, NameDatabase } from "./database";
 export {
   createNameDatabase,
-  DATA_GOV_ENDPOINT,
-  DATA_GOV_RESOURCE_ID,
-  DEFAULT_LOOKUP_TIMEOUT_MS,
   extractRecordCount,
   loadDefaultNameDatabase,
-  loadNameDatabase,
+  loadNameDatabaseForCountry,
 } from "./database";
 export type { CountryCode, CountryNormalizer } from "./normalize";
 export {

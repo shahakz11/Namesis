@@ -25,6 +25,7 @@ import {
   Trophy,
   Users,
 } from "lucide";
+import { getCountryMeta } from "@/data/countryMeta";
 import {
   computePodium,
   type DailyRoundOutcome,
@@ -41,6 +42,7 @@ import {
   type AppRole,
   type AudioCue,
   type ConstraintId,
+  type GameCountry,
   getOwnRecordValue,
   type NameHighlightRecord,
   type Player,
@@ -121,15 +123,20 @@ function getRecapStatusBadge(result: RoundResult): { text: string; className: st
   });
 }
 
-function formatRecapPopulation(count: number): string {
+function formatRecapPopulation(count: number, country?: GameCountry): string {
   if (count <= 0) return "";
+  const countryMeta = getCountryMeta(country);
   if (count < 100) {
-    return `רק ${formatNumber(count)} בישראל`;
+    return countryMeta.formatOnlyInCountry(formatNumber(count));
   }
-  return `${formatNumber(count)} בישראל`;
+  return countryMeta.formatCountInCountry(formatNumber(count));
 }
 
-function buildRecapPlayerRow(result: RoundResult, isMe: boolean): HTMLElement {
+function buildRecapPlayerRow(
+  result: RoundResult,
+  isMe: boolean,
+  country?: GameCountry,
+): HTMLElement {
   const statusBadge = getRecapStatusBadge(result);
   const nameDisplay =
     result.status === "no_submission"
@@ -137,7 +144,7 @@ function buildRecapPlayerRow(result: RoundResult, isMe: boolean): HTMLElement {
       : result.canonicalName && result.canonicalName !== result.submittedName
         ? `${result.submittedName} ← ${result.canonicalName}`
         : result.submittedName || result.canonicalName || "—";
-  const populationText = formatRecapPopulation(result.count);
+  const populationText = formatRecapPopulation(result.count, country);
   const pointsClass =
     result.points > 0
       ? result.rank === 1
@@ -212,17 +219,27 @@ function buildRoundRecapAccordion(
   room: RoomState,
   localPlayerId: string | null,
 ): HTMLElement | null {
-  const roundNumbers = Object.keys(room.roundResults)
-    .map((key) => Number(key))
-    .filter(
-      (num) =>
-        Number.isInteger(num) &&
-        num >= 1 &&
-        Array.isArray(
-          getOwnRecordValue(room.roundResults as Record<string, RoundResult[]>, String(num)),
-        ),
-    )
-    .sort((a, b) => a - b);
+  const roundNumberSet = new Set<number>();
+  for (const key of Object.keys(room.roundResults)) {
+    const num = Number(key);
+    if (
+      Number.isInteger(num) &&
+      num >= 1 &&
+      Array.isArray(
+        getOwnRecordValue(room.roundResults as Record<string, RoundResult[]>, String(num)),
+      )
+    ) {
+      roundNumberSet.add(num);
+    }
+  }
+  if (Array.isArray(room.skippedRounds)) {
+    for (const num of room.skippedRounds) {
+      if (Number.isInteger(num) && num >= 1) {
+        roundNumberSet.add(num);
+      }
+    }
+  }
+  const roundNumbers = Array.from(roundNumberSet).sort((a, b) => a - b);
 
   if (roundNumbers.length === 0) {
     return null;
@@ -273,8 +290,16 @@ function buildRoundRecapAccordion(
       text: constraintLabel,
     });
 
-    const winnerSummary =
-      winners.length > 0
+    const isSkippedRound = Boolean(room.skippedRounds?.includes(roundNum));
+
+    const winnerSummary = isSkippedRound
+      ? el("span", {
+          className:
+            "px-2.5 py-0.5 rounded-full bg-amber-500/20 border border-amber-400/40 text-amber-200 text-xs font-bold whitespace-nowrap",
+          text: "סיבוב דולג (0 נק׳)",
+          dataset: { recapSkipped: "true" },
+        })
+      : winners.length > 0
         ? el(
             "span",
             { className: "text-xs sm:text-sm text-slate-200" },
@@ -296,7 +321,8 @@ function buildRoundRecapAccordion(
             text: "ללא מנצח",
           });
 
-    const rarestName = rarestValid ? rarestValid.canonicalName || rarestValid.submittedName : "";
+    const rarestName =
+      !isSkippedRound && rarestValid ? rarestValid.canonicalName || rarestValid.submittedName : "";
     const rarestChip = rarestName
       ? el("span", {
           className: "text-xs sm:text-sm font-bold text-violet-300",
@@ -305,7 +331,7 @@ function buildRoundRecapAccordion(
       : null;
 
     const collisionBadge =
-      collisionCount > 0
+      !isSkippedRound && collisionCount > 0
         ? el("span", {
             className:
               "px-2.5 py-0.5 rounded-full bg-rose-500/20 border border-rose-400/40 text-rose-200 text-xs font-bold whitespace-nowrap",
@@ -335,16 +361,35 @@ function buildRoundRecapAccordion(
           hidden: true,
         },
       },
-      results.length > 0
+      isSkippedRound
         ? el(
-            "ul",
-            { className: "space-y-2" },
-            ...results.map((res) => buildRecapPlayerRow(res, res.playerId === localPlayerId)),
+            "div",
+            {
+              className:
+                "rounded-xl border border-amber-400/45 bg-amber-500/15 px-4 py-3 text-center space-y-1",
+              dataset: { recapSkippedNotice: String(roundNum) },
+            },
+            el("p", {
+              className: "text-sm font-black text-amber-100",
+              text: "הסיבוב דולג על ידי המארח (0 נק׳)",
+            }),
+            el("p", {
+              className: "text-xs font-medium text-amber-200/85",
+              text: "לא חולקו נקודות בסיבוב זה עקב תקלת חישוב.",
+            }),
           )
-        : el("p", {
-            className: "text-xs text-slate-400 text-center py-2",
-            text: "לא נרשמו הגשות בסיבוב זה",
-          }),
+        : results.length > 0
+          ? el(
+              "ul",
+              { className: "space-y-2" },
+              ...results.map((res) =>
+                buildRecapPlayerRow(res, res.playerId === localPlayerId, room.settings.country),
+              ),
+            )
+          : el("p", {
+              className: "text-xs text-slate-400 text-center py-2",
+              text: "לא נרשמו הגשות בסיבוב זה",
+            }),
     );
 
     const itemWrapper = el("div", {
@@ -732,6 +777,7 @@ export function createPodiumScreen(
   );
 
   // 3 Highlight Cards
+  const countryMeta = getCountryMeta(room.settings.country);
   const highlightCards: HTMLElement[] = [];
   const hasBigBlunder = Boolean(room.mostCommonOverall && room.mostCommonOverall.count >= 5000);
   const showDuplicateTelepathy = !hasBigBlunder && room.totalDuplicateCollisions > 0;
@@ -796,7 +842,7 @@ export function createPodiumScreen(
         candidates: podiumInsightCandidates,
         id: "podium-insights-card",
         initialSelectedName: name,
-        switcherAriaLabel: "בחירת שם משיאי המשחק להצגת נתוני למ״ס",
+        switcherAriaLabel: countryMeta.podiumInsightsSwitcherAriaLabel,
         onSelectName: (selectedName) => {
           activeHighlightName = selectedName;
           syncHighlightInspectButtons();
@@ -869,7 +915,7 @@ export function createPodiumScreen(
           type: "button",
           "aria-expanded": "false",
           "aria-controls": "podium-insights-slot",
-          "aria-label": `הצגת נתוני למ״ס עבור ${name}`,
+          "aria-label": countryMeta.formatInsightsButtonAriaLabel(name),
         },
         dataset: {
           podiumInspectName: name,
@@ -882,7 +928,7 @@ export function createPodiumScreen(
         },
       },
       icon(ChartColumn, "w-3.5 h-3.5 shrink-0"),
-      el("span", { text: "נתוני למ״ס" }),
+      el("span", { text: countryMeta.insightsButtonLabel }),
     );
     highlightInspectButtons.push({ name, button: btn });
     return btn;
@@ -908,14 +954,16 @@ export function createPodiumScreen(
         room.rarestOverall
           ? buildNameHighlightBody(
               room.rarestOverall,
-              `רק ${formatNumber(room.rarestOverall.count)} בישראל • ${room.rarestOverall.nickname}`,
+              `${countryMeta.formatOnlyInCountry(formatNumber(room.rarestOverall.count))} • ${room.rarestOverall.nickname}`,
             )
           : el("div", {
               className: "text-sm text-slate-400",
               text: "לא נמצא שם תקף במשחק זה",
             }),
       ),
-      rarestName ? el("div", {}, buildHighlightInspectButton(rarestName, "rarest")) : null,
+      countryMeta.hasInsightsData && rarestName
+        ? el("div", {}, buildHighlightInspectButton(rarestName, "rarest"))
+        : null,
     ),
   );
 
@@ -954,14 +1002,14 @@ export function createPodiumScreen(
           : room.mostCommonOverall
             ? buildNameHighlightBody(
                 room.mostCommonOverall,
-                `${formatNumber(room.mostCommonOverall.count)} בישראל • ${room.mostCommonOverall.nickname}`,
+                `${countryMeta.formatCountInCountry(formatNumber(room.mostCommonOverall.count))} • ${room.mostCommonOverall.nickname}`,
               )
             : el("div", {
                 className: "text-sm text-slate-400",
                 text: "משחק נקי מפדיחות!",
               }),
       ),
-      mostCommonName
+      countryMeta.hasInsightsData && mostCommonName
         ? el("div", {}, buildHighlightInspectButton(mostCommonName, "most_common"))
         : null,
     ),
