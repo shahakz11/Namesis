@@ -142,8 +142,8 @@ export function createResultsScreen(
   const isSoloMode = Boolean(options.soloMode);
   const canHostKick = isHost && !isSoloMode && Boolean(callbacks.onKickPlayer);
   const isFinalRound = room.round >= room.settings.roundsCount;
-  const country = room.settings.country ?? DEFAULT_COUNTRY_CODE;
-  const countryMeta = getCountryMeta(country);
+  const countryMeta = getCountryMeta(room.settings.country);
+  const country = countryMeta.code;
   const constraint = getConstraintById(room.constraint, country);
   const results = room.roundResults[room.round] ?? [];
   const validResults = results.filter((r) => r.status === "valid");
@@ -215,17 +215,27 @@ export function createResultsScreen(
   let resultsDisposed = false;
   let pendingInspectName: string | null = null;
 
-  // Softly preload shards only for Rank 1 winners and the local player name when country has CBS insights
+  // Softly preload shards only for Rank 1 winners and the local player name when country has insights
   const preloadTargets = countryMeta.hasInsightsData
     ? insightEntries
         .filter((entry) => entry.isWinner || entry.isLocalPlayer)
         .map((entry) => entry.name)
     : [];
   if (preloadTargets.length > 0) {
+    const preloadForCountry = (
+      mod: typeof import("../../data/nameInsights"),
+      name: string,
+    ): void => {
+      if (country === DEFAULT_COUNTRY_CODE) {
+        mod.preloadNameInsights(name);
+      } else {
+        mod.preloadNameInsights(name, country);
+      }
+    };
     const loadedInsights = nameInsightsDataLoader.get();
     if (loadedInsights) {
       for (const name of preloadTargets) {
-        loadedInsights.preloadNameInsights(name);
+        preloadForCountry(loadedInsights, name);
       }
     } else {
       void nameInsightsDataLoader
@@ -233,7 +243,7 @@ export function createResultsScreen(
         .then((mod) => {
           if (resultsDisposed) return;
           for (const name of preloadTargets) {
-            mod.preloadNameInsights(name);
+            preloadForCountry(mod, name);
           }
         })
         .catch(() => {
@@ -261,6 +271,7 @@ export function createResultsScreen(
     if (loadedCard) {
       winnerInsights = loadedCard.createNameInsightsCard({
         candidates: roundCandidates,
+        country,
         id: "winner-insights-card",
         switcherAriaLabel: countryMeta.roundInsightsSwitcherAriaLabel,
         onSelectName: (selectedName) => {
@@ -280,6 +291,7 @@ export function createResultsScreen(
           if (resultsDisposed) return;
           winnerInsights = mod.createNameInsightsCard({
             candidates: roundCandidates,
+            country,
             id: "winner-insights-card",
             initialSelectedName: pendingInspectName ?? undefined,
             switcherAriaLabel: countryMeta.roundInsightsSwitcherAriaLabel,
