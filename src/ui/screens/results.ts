@@ -38,7 +38,11 @@ import {
 } from "@/types";
 import { announcePolite } from "../announcer";
 import { createPlayerAvatarBadge } from "../components/avatarBadge";
-import { createKickPlayerButton } from "../components/kickPlayerButton";
+import {
+  createKickConfirmationController,
+  createKickPlayerControls,
+  KICK_ARMED_ROW_CLASS,
+} from "../components/kickPlayerButton";
 import type { NameInsightCandidate, NameInsightsCardHandle } from "../components/nameInsightsCard";
 import { createReactionTray } from "../components/reactions";
 import { getNonValidStatusBadge, RARITY_TIER_META } from "../components/roundBadges";
@@ -584,13 +588,36 @@ export function createResultsScreen(
 
   // Cumulative Leaderboard
   const leaderboardList = el("ol", { className: "space-y-2" });
+  let latestRoom = room;
 
-  const renderLeaderboard = (targetRoom: RoomState): void => {
-    const standings = rankLeaderboard(Object.values(targetRoom.players), previousRanks);
+  const kickConfirmController = createKickConfirmationController({
+    enabled: isHost && Boolean(callbacks.onKickPlayer),
+    container: leaderboardList,
+    getArmedRow: (playerId) =>
+      leaderboardList.querySelector(`[data-leaderboard-player-id="${playerId}"]`),
+    onStateChange: (change) => {
+      renderLeaderboard(latestRoom, change.focusConfirmForId, change.focusKickForId);
+    },
+  });
+
+  const renderLeaderboard = (
+    targetRoom: RoomState,
+    focusConfirmForId?: string,
+    focusKickForId?: string,
+  ): void => {
+    latestRoom = targetRoom;
+    const players = Object.values(targetRoom.players);
+    kickConfirmController.reconcile(players);
+    const standings = rankLeaderboard(players, previousRanks);
     const fragment = document.createDocumentFragment();
 
     for (const entry of standings) {
       const isMe = entry.player.id === localPlayerId;
+      const isArmed =
+        isHost &&
+        !entry.player.isHost &&
+        Boolean(callbacks.onKickPlayer) &&
+        kickConfirmController.isArmed(entry.player.id);
       const absRankDelta = Math.abs(entry.rankDelta);
       const deltaNode =
         entry.rankDelta > 0
@@ -635,14 +662,15 @@ export function createResultsScreen(
                 }),
               );
 
-      const kickBtn =
+      const kickControls =
         isHost && !entry.player.isHost && callbacks.onKickPlayer
-          ? createKickPlayerButton({
-              nickname: entry.player.nickname,
-              dataset: { kickPlayerId: entry.player.id },
-              extraClassName: "-my-1.5 -me-1.5",
+          ? createKickPlayerControls({
+              player: entry.player,
+              controller: kickConfirmController,
+              onKick: (id) => callbacks.onKickPlayer?.(id),
+              buttonExtraClassName: "-my-1.5 -me-1.5",
+              armedGroupExtraClassName: "-my-1.5 -me-1",
               title: "הסרת שחקן מהחדר",
-              onClick: () => callbacks.onKickPlayer?.(entry.player.id),
             })
           : null;
 
@@ -650,8 +678,17 @@ export function createResultsScreen(
         el(
           "li",
           {
-            className: `flex items-center justify-between gap-3 rounded-2xl px-3.5 py-2.5 border ${isMe ? "border-indigo-400/50 bg-indigo-500/15" : "border-slate-700/60 bg-slate-900/60"}`,
-            dataset: { leaderboardPlayerId: entry.player.id },
+            className: `flex flex-wrap items-center justify-between gap-2 rounded-2xl px-3.5 py-2.5 border transition ${
+              isArmed
+                ? KICK_ARMED_ROW_CLASS
+                : isMe
+                  ? "border-indigo-400/50 bg-indigo-500/15"
+                  : "border-slate-700/60 bg-slate-900/60"
+            }`,
+            dataset: {
+              leaderboardPlayerId: entry.player.id,
+              ...(isArmed ? { kickArmed: "true" } : {}),
+            },
           },
           el(
             "div",
@@ -671,21 +708,22 @@ export function createResultsScreen(
           ),
           el(
             "div",
-            { className: "flex items-center gap-1.5 shrink-0" },
+            { className: "flex items-center gap-1.5 shrink-0 ms-auto" },
             el("span", {
-              className: "font-black text-base text-amber-200 shrink-0",
+              className: "font-black text-base text-amber-200 shrink-0 tabular-nums",
               text: `${formatNumber(entry.player.score)} נק׳`,
             }),
-            kickBtn,
+            kickControls,
           ),
         ),
       );
     }
 
     replaceChildrenPreservingFocus(leaderboardList, fragment, {
-      itemSelector: "button[data-kick-player-id]",
+      itemSelector: 'button[data-kick-btn="true"]',
       fallbacks: [advanceSection, leaderboardCard],
     });
+    kickConfirmController.applyFocus(leaderboardList, focusConfirmForId, focusKickForId);
   };
 
   const leaderboardCard = el(
@@ -940,6 +978,7 @@ export function createResultsScreen(
     },
     dispose: () => {
       resultsDisposed = true;
+      kickConfirmController.dispose();
       winnerInsights?.dispose();
       reactionTray?.dispose();
       for (const t of timers) {

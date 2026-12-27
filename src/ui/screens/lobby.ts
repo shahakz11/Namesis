@@ -19,6 +19,7 @@ import {
   Plus,
   RefreshCw,
   Settings,
+  TriangleAlert,
   Users,
   Wifi,
   WifiOff,
@@ -59,11 +60,28 @@ import {
 } from "../components/avatarBadge";
 import type { AvatarPickerView } from "../components/avatarPicker";
 import { createInvitePanel } from "../components/invitePanel";
-import { createKickPlayerButton } from "../components/kickPlayerButton";
+import {
+  createKickConfirmationController,
+  createKickPlayerControls,
+  KICK_ARMED_ROW_CLASS,
+} from "../components/kickPlayerButton";
 import { createRadioPillGroup, type RadioPillGroupView } from "../components/radioPillGroup";
 import { createRecoveryActionButton } from "../components/recoveryBanner";
-import { el, formatHebrewCount, icon, replaceChildrenPreservingFocus, setFieldError } from "../dom";
+import {
+  el,
+  formatHebrewCount,
+  icon,
+  replaceChildrenPreservingFocus,
+  setFieldError,
+  transferFocusIfContained,
+} from "../dom";
 import { avatarPickerLoader } from "../lazyModules";
+
+export interface BlockedPlayerInfo {
+  playerId: string;
+  nickname: string;
+  expiresAt: number;
+}
 
 export interface LobbyCallbacks {
   onUpdateSettings: (patch: Partial<GameSettings>) => void;
@@ -73,6 +91,8 @@ export interface LobbyCallbacks {
   onUpdateNickname?: (nickname: string) => void;
   onAddBot: (count: number) => void;
   onKickPlayer: (playerId: string) => void;
+  onUnblockPlayer?: (playerId: string) => void;
+  onUnblockAllPlayers?: () => void;
   onToggleRoomLock?: () => void;
   onStartGame: () => void;
   onNotify: (message: string) => void;
@@ -82,11 +102,16 @@ export interface LobbyCallbacks {
 
 export interface LobbyOptions {
   soloMode?: boolean;
+  blockedPlayers?: readonly BlockedPlayerInfo[];
 }
 
 export interface LobbyView {
   element: HTMLElement;
-  patch: (room: RoomState, peerStatus: PeerStatus) => void;
+  patch: (
+    room: RoomState,
+    peerStatus: PeerStatus,
+    blockedPlayers?: readonly BlockedPlayerInfo[],
+  ) => void;
   dispose: () => void;
 }
 
@@ -383,12 +408,172 @@ export function createLobbyScreen(
   let isEditingGuestNick = false;
   let guestNickDraft = "";
   let guestNickError: string | null = null;
+  let currentBlockedPlayers: BlockedPlayerInfo[] = [...(options?.blockedPlayers ?? [])];
+  let blockedRefreshTimer: number | null = null;
+
+  const clearBlockedRefreshTimer = (): void => {
+    if (blockedRefreshTimer !== null && typeof window !== "undefined") {
+      window.clearTimeout(blockedRefreshTimer);
+      blockedRefreshTimer = null;
+    }
+  };
+
+  const formatBlockedRemainingLabel = (expiresAt: number, now: number): string => {
+    const remainingMs = Math.max(0, expiresAt - now);
+    const remainingMin = Math.ceil(remainingMs / 60_000);
+    if (remainingMin <= 1) {
+      return remainingMs <= 45_000 ? "פחות מדקה" : "דקה אחת";
+    }
+    return `${remainingMin} דק׳`;
+  };
+
+  const blockedPlayersBanner = el("div", {
+    id: "lobby-blocked-players-banner",
+    className: "rounded-2xl bg-amber-500/10 border border-amber-400/30 p-3 space-y-2.5",
+    attrs: {
+      hidden: true,
+      role: "region",
+      "aria-label": "שחקנים חסומים זמנית",
+    },
+  });
+
+  const renderBlockedPlayersBanner = (): void => {
+    clearBlockedRefreshTimer();
+    if (!isHost || soloMode) {
+      blockedPlayersBanner.hidden = true;
+      blockedPlayersBanner.replaceChildren();
+      return;
+    }
+
+    const now = Date.now();
+    const active = currentBlockedPlayers.filter((entry) => entry.expiresAt > now);
+    currentBlockedPlayers = active;
+
+    if (active.length === 0) {
+      if (!blockedPlayersBanner.hidden) {
+        transferFocusIfContained(blockedPlayersBanner, playerCountHeading);
+      }
+      blockedPlayersBanner.hidden = true;
+      blockedPlayersBanner.replaceChildren();
+      return;
+    }
+
+    const headerActions =
+      active.length >= 2 && callbacks.onUnblockAllPlayers
+        ? el(
+            "button",
+            {
+              id: "btn-unblock-all-players",
+              className:
+                "min-h-[44px] px-3 rounded-full bg-amber-400/15 hover:bg-amber-400/25 border border-amber-400/35 text-amber-200 font-bold text-xs active:scale-95 transition shrink-0 inline-flex items-center justify-center whitespace-nowrap",
+              attrs: {
+                type: "button",
+                "aria-label": "בטל הכל — ניקוי כל החסימות הזמניות",
+              },
+              on: {
+                click: () => {
+                  callbacks.onUnblockAllPlayers?.();
+                },
+              },
+            },
+            "בטל הכל",
+          )
+        : null;
+
+    const headerRow = el(
+      "div",
+      { className: "flex items-center justify-between gap-2" },
+      el(
+        "div",
+        { className: "flex items-center gap-1.5 min-w-0" },
+        icon(TriangleAlert, "w-4 h-4 text-amber-400 shrink-0"),
+        el("span", {
+          className: "text-xs font-bold text-amber-300",
+          text: `שחקנים חסומים זמנית (${active.length})`,
+        }),
+      ),
+      headerActions,
+    );
+
+    const rowsList = el(
+      "ul",
+      { className: "space-y-1.5" },
+      ...active.map((entry) =>
+        el(
+          "li",
+          {
+            className: "flex items-center justify-between gap-2",
+            dataset: { blockedPlayerId: entry.playerId },
+          },
+          el("span", {
+            className: "text-xs font-medium text-amber-100/90 truncate ps-5",
+            text: `${entry.nickname} · ${formatBlockedRemainingLabel(entry.expiresAt, now)}`,
+          }),
+          el(
+            "button",
+            {
+              className:
+                "min-h-[44px] px-3.5 rounded-full bg-amber-400/20 hover:bg-amber-400/30 border border-amber-400/40 text-amber-200 font-bold text-xs active:scale-95 transition shrink-0 inline-flex items-center justify-center whitespace-nowrap",
+              attrs: {
+                type: "button",
+                "aria-label": `בטל חסימה ל-${entry.nickname}`,
+              },
+              dataset: { unblockPlayerId: entry.playerId },
+              on: {
+                click: () => {
+                  callbacks.onUnblockPlayer?.(entry.playerId);
+                },
+              },
+            },
+            "בטל חסימה",
+          ),
+        ),
+      ),
+    );
+
+    blockedPlayersBanner.hidden = false;
+    replaceChildrenPreservingFocus(
+      blockedPlayersBanner,
+      el("div", { className: "space-y-2" }, headerRow, rowsList),
+      {
+        itemSelector: "button[data-unblock-player-id]",
+        fallbacks: [playerCountHeading],
+      },
+    );
+
+    const soonestExpiryMs = Math.min(...active.map((entry) => Math.max(0, entry.expiresAt - now)));
+    if (typeof window !== "undefined") {
+      blockedRefreshTimer = window.setTimeout(
+        () => {
+          blockedRefreshTimer = null;
+          if (!disposed) {
+            renderBlockedPlayersBanner();
+          }
+        },
+        Math.min(soonestExpiryMs + 50, 15_000),
+      );
+    }
+  };
+
+  const kickConfirmController = createKickConfirmationController({
+    enabled: isHost && !soloMode,
+    container: playerList,
+    getArmedRow: (playerId) => playerList.querySelector(`[data-lobby-player-id="${playerId}"]`),
+    onStateChange: (change) => {
+      renderPlayerList(currentRoom, change.focusConfirmForId, change.focusKickForId);
+    },
+  });
 
   const isEditableSelf = (player: Player): boolean =>
     !isSpectator && (player.id === localPlayerId || (isHost && player.isHost));
 
-  const renderPlayerList = (room: RoomState): void => {
+  const renderPlayerList = (
+    room: RoomState,
+    focusConfirmForId?: string,
+    focusKickForId?: string,
+  ): void => {
     const players: Player[] = Object.values(room.players);
+    kickConfirmController.reconcile(players);
 
     if (soloMode) {
       const bots = players.filter((p) => p.isBot);
@@ -712,12 +897,13 @@ export function createLobbyScreen(
           );
         }
 
-        const kickBtn =
+        const isArmed = isHost && !player.isHost && kickConfirmController.isArmed(player.id);
+        const kickControls =
           isHost && !player.isHost
-            ? createKickPlayerButton({
-                nickname: player.nickname,
-                dataset: { kickBtn: "true" },
-                onClick: () => callbacks.onKickPlayer(player.id),
+            ? createKickPlayerControls({
+                player,
+                controller: kickConfirmController,
+                onKick: (id) => callbacks.onKickPlayer(id),
               })
             : null;
 
@@ -725,8 +911,13 @@ export function createLobbyScreen(
           el(
             "li",
             {
-              className:
-                "flex items-center justify-between gap-3 rounded-2xl bg-slate-900/65 border border-slate-700/60 px-3.5 py-2",
+              className: isArmed
+                ? `flex items-center justify-between gap-2 rounded-2xl border px-3.5 py-2 transition ${KICK_ARMED_ROW_CLASS}`
+                : "flex items-center justify-between gap-3 rounded-2xl bg-slate-900/65 border border-slate-700/60 px-3.5 py-2 transition",
+              dataset: {
+                lobbyPlayerId: player.id,
+                ...(isArmed ? { kickArmed: "true" } : {}),
+              },
             },
             el(
               "div",
@@ -749,31 +940,38 @@ export function createLobbyScreen(
                     editNicknameBtn,
                     editAvatarBtn,
                   ),
-                  player.isBot && player.botTag
+                  isArmed
                     ? el("div", {
-                        className: "text-xs text-slate-400 truncate",
-                        text: player.botTag,
+                        className: "text-[11px] font-medium text-rose-300/90",
+                        text: "להסיר מהחדר?",
                       })
-                    : null,
+                    : player.isBot && player.botTag
+                      ? el("div", {
+                          className: "text-xs text-slate-400 truncate",
+                          text: player.botTag,
+                        })
+                      : null,
                 ),
             ),
             el(
               "div",
               { className: "flex items-center gap-1 shrink-0" },
-              el("span", {
-                className: `w-2.5 h-2.5 rounded-full ${player.connected || player.isBot ? "bg-emerald-400" : "bg-rose-400"}`,
-                attrs: {
-                  title: player.connected || player.isBot ? "מחובר" : "מנותק",
-                  "aria-hidden": "true",
-                },
-              }),
-              player.connected || player.isBot
+              !isArmed
+                ? el("span", {
+                    className: `w-2.5 h-2.5 rounded-full ${player.connected || player.isBot ? "bg-emerald-400" : "bg-rose-400"}`,
+                    attrs: {
+                      title: player.connected || player.isBot ? "מחובר" : "מנותק",
+                      "aria-hidden": "true",
+                    },
+                  })
+                : null,
+              !isArmed && (player.connected || player.isBot)
                 ? el("span", {
                     className: "sr-only",
                     text: "מחובר",
                   })
                 : null,
-              kickBtn,
+              kickControls,
             ),
           ),
         );
@@ -825,6 +1023,7 @@ export function createLobbyScreen(
       itemSelector: 'button[data-kick-btn="true"]',
       fallbacks: [addOneBotBtn, hostPlaysSwitch, playerCountHeading],
     });
+    kickConfirmController.applyFocus(playerList, focusConfirmForId, focusKickForId);
 
     if (savedGuestNickSelection) {
       const restoredInput = playerList.querySelector<HTMLInputElement>("#inp-guest-nick");
@@ -1895,6 +2094,7 @@ export function createLobbyScreen(
         playerCountHeading,
       ),
       playerList,
+      isHost ? blockedPlayersBanner : null,
       isHost ? hostPlayerTools : null,
     );
 
@@ -1979,8 +2179,16 @@ export function createLobbyScreen(
     }
   };
 
-  const patch = (room: RoomState, peerStatus: PeerStatus): void => {
+  const patch = (
+    room: RoomState,
+    peerStatus: PeerStatus,
+    blockedPlayers?: readonly BlockedPlayerInfo[],
+  ): void => {
     currentRoom = room;
+    if (blockedPlayers !== undefined) {
+      currentBlockedPlayers = [...blockedPlayers];
+    }
+    renderBlockedPlayersBanner();
 
     if (!soloMode) {
       invitePanel?.update(room.code, currentBaseUrl, Boolean(room.isLocked));
@@ -2158,6 +2366,8 @@ export function createLobbyScreen(
         document.documentElement.style.removeProperty(SCROLL_PADDING_BOTTOM_VAR);
       }
       flushHostNickChange();
+      clearBlockedRefreshTimer();
+      kickConfirmController.dispose();
       invitePanel?.dispose();
     },
   };
