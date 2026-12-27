@@ -6,6 +6,7 @@
 
 import { type CountryCode, DEFAULT_COUNTRY_CODE } from "@/types";
 
+export { USA_UNISEX_NAMES, USA_UNISEX_NAMES_COUNT } from "./usaUnisexNames";
 export { type CountryCode, DEFAULT_COUNTRY_CODE };
 
 export const UNISEX_NAMES: ReadonlySet<string> = new Set<string>([
