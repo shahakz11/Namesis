@@ -758,10 +758,18 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       on: {
         click: () => {
           sound.unlock();
-          if (!room || isSoloSession) return;
+          if (!room || isSoloSession || room.phase === "lobby") return;
           const gen = ++modalGeneration;
           const openWithModule = (mod: typeof import("./modals")): void => {
-            if (disposed || gen !== modalGeneration || !room || isSoloSession) return;
+            if (
+              disposed ||
+              gen !== modalGeneration ||
+              !room ||
+              isSoloSession ||
+              room.phase === "lobby"
+            ) {
+              return;
+            }
             if (activeModal) {
               activeModal.close();
             }
@@ -993,12 +1001,36 @@ export function mountNamesisApp(root: HTMLElement): () => void {
 
   const syncHeaderChrome = (): void => {
     const inRoom = screen === "room" && room !== null;
+    const isLobbyPhase = inRoom && room !== null && room.phase === "lobby";
     backBtn.hidden = !inRoom;
     backBtn.setAttribute("aria-label", isSoloSession ? "יציאה מהמשחק" : "יציאה מהחדר");
     headerBrand.hidden = !inRoom;
-    headerRoomPill.hidden = !inRoom || isSoloSession;
-    const showHeaderLock = inRoom && role === "host" && !isSoloSession && room !== null;
+    const showHeaderRoomPill = inRoom && !isSoloSession && !isLobbyPhase;
+    headerRoomPill.hidden = !showHeaderRoomPill;
+    const showHeaderLock = inRoom && role === "host" && !isSoloSession && !isLobbyPhase;
     headerLockBtn.hidden = !showHeaderLock;
+    if (isLobbyPhase && activeInviteModal) {
+      const modalToClose = activeInviteModal;
+      activeInviteModal = null;
+      if (activeModal === modalToClose) {
+        activeModal = null;
+      }
+      modalToClose.close();
+    }
+    const activeEl = document.activeElement;
+    if (
+      activeEl instanceof HTMLElement &&
+      ((headerRoomPill.hidden && headerRoomPill.contains(activeEl)) ||
+        (headerLockBtn.hidden && headerLockBtn.contains(activeEl)))
+    ) {
+      const heading = screenMount.querySelector<HTMLElement>("h1");
+      if (heading) {
+        heading.tabIndex = -1;
+        heading.focus({ preventScroll: true });
+      } else {
+        screenMount.focus({ preventScroll: true });
+      }
+    }
     if (showHeaderLock && room) {
       const locked = Boolean(room.isLocked);
       if (locked !== lastHeaderLockState) {
