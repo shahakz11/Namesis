@@ -9599,6 +9599,137 @@ describe("Host Moderation: Room Lock, Universal Kick, Rejoin Blocklist & Rematch
     view2.dispose();
   });
 
+  it("keeps mid-round kick confirmation open past 5s, supports Cancel button and Escape with focus restoration, and dismisses on outside pointerdown without stealing focus", () => {
+    vi.useFakeTimers();
+    try {
+      const onKickPlayer = vi.fn();
+      const room = createRoomState("MOD04", { hostPlays: true, roundDurationSec: 30 });
+      room.phase = "input";
+      room.round = 1;
+      room.roundRemainingMs = 20_000;
+      room.players["host_MOD04"] = makePlayer({
+        id: "host_MOD04",
+        nickname: "תמר",
+        isHost: true,
+        connected: true,
+      });
+      room.players["p_idle"] = makePlayer({
+        id: "p_idle",
+        nickname: "דנה",
+        connected: true,
+      });
+      room.players["p_other"] = makePlayer({
+        id: "p_other",
+        nickname: "נועה",
+        connected: true,
+      });
+
+      const view = createInputScreen(room, "host", "host_MOD04", {
+        onSubmitGuess: vi.fn(),
+        onFinishRoundEarly: vi.fn(),
+        onKickPlayer,
+      });
+      root.replaceChildren(view.element);
+
+      // Enter kick confirmation for p_idle
+      const idleKickBtn = root.querySelector<HTMLButtonElement>('[data-kick-player-id="p_idle"]')!;
+      idleKickBtn.focus();
+      idleKickBtn.click();
+
+      const confirmBtn = root.querySelector<HTMLButtonElement>(
+        '[data-confirm-kick-player-id="p_idle"]',
+      )!;
+      const cancelBtn = root.querySelector<HTMLButtonElement>(
+        '[data-cancel-kick-player-id="p_idle"]',
+      )!;
+      expect(confirmBtn).not.toBeNull();
+      expect(cancelBtn).not.toBeNull();
+      expect(document.activeElement).toBe(confirmBtn);
+      expect(cancelBtn.type).toBe("button");
+      expect(cancelBtn.className).toContain("min-h-[44px]");
+      expect(cancelBtn.textContent).toBe("ביטול");
+      expect(cancelBtn.getAttribute("aria-label")).toBe("ביטול הסרת דנה");
+      expect(cancelBtn.hasAttribute("data-kick-btn")).toBe(false);
+
+      // Confirmation persists past the old 5,000 ms timeout (WCAG 2.2 SC 2.2.1)
+      vi.advanceTimersByTime(15_000);
+      expect(root.querySelector('[data-confirm-kick-player-id="p_idle"]')).not.toBeNull();
+      expect(root.querySelector('[data-cancel-kick-player-id="p_idle"]')).not.toBeNull();
+      expect(onKickPlayer).not.toHaveBeenCalled();
+
+      // Pointerdown inside the confirming chip must NOT dismiss confirmation
+      confirmBtn.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+      expect(root.querySelector('[data-confirm-kick-player-id="p_idle"]')).not.toBeNull();
+
+      // Clicking "ביטול" dismisses confirmation and restores focus to [data-kick-player-id="p_idle"]
+      cancelBtn.focus();
+      cancelBtn.click();
+      expect(onKickPlayer).not.toHaveBeenCalled();
+      expect(root.querySelector('[data-confirm-kick-player-id="p_idle"]')).toBeNull();
+      expect(root.querySelector('[data-cancel-kick-player-id="p_idle"]')).toBeNull();
+      const restoredKickBtn1 = root.querySelector<HTMLButtonElement>(
+        '[data-kick-player-id="p_idle"]',
+      )!;
+      expect(restoredKickBtn1).not.toBeNull();
+      expect(document.activeElement).toBe(restoredKickBtn1);
+
+      // Re-enter confirmation and press Escape on "אשר הסרה" -> dismisses & restores focus
+      restoredKickBtn1.click();
+      const confirmBtn2 = root.querySelector<HTMLButtonElement>(
+        '[data-confirm-kick-player-id="p_idle"]',
+      )!;
+      expect(document.activeElement).toBe(confirmBtn2);
+      const escEvent = new KeyboardEvent("keydown", {
+        key: "Escape",
+        bubbles: true,
+        cancelable: true,
+      });
+      confirmBtn2.dispatchEvent(escEvent);
+      expect(escEvent.defaultPrevented).toBe(true);
+      expect(onKickPlayer).not.toHaveBeenCalled();
+      expect(root.querySelector('[data-confirm-kick-player-id="p_idle"]')).toBeNull();
+      const restoredKickBtn2 = root.querySelector<HTMLButtonElement>(
+        '[data-kick-player-id="p_idle"]',
+      )!;
+      expect(document.activeElement).toBe(restoredKickBtn2);
+
+      // Re-enter confirmation and press Escape on "ביטול" -> dismisses & restores focus
+      restoredKickBtn2.click();
+      const cancelBtn2 = root.querySelector<HTMLButtonElement>(
+        '[data-cancel-kick-player-id="p_idle"]',
+      )!;
+      cancelBtn2.focus();
+      cancelBtn2.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+      );
+      expect(root.querySelector('[data-confirm-kick-player-id="p_idle"]')).toBeNull();
+      expect(document.activeElement).toBe(
+        root.querySelector<HTMLButtonElement>('[data-kick-player-id="p_idle"]'),
+      );
+
+      // Switching confirmation to another connected player replaces confirmingKickPlayerId cleanly
+      root.querySelector<HTMLButtonElement>('[data-kick-player-id="p_idle"]')!.click();
+      expect(root.querySelector('[data-confirm-kick-player-id="p_idle"]')).not.toBeNull();
+      root.querySelector<HTMLButtonElement>('[data-kick-player-id="p_other"]')!.click();
+      expect(root.querySelector('[data-confirm-kick-player-id="p_idle"]')).toBeNull();
+      expect(root.querySelector('[data-confirm-kick-player-id="p_other"]')).not.toBeNull();
+
+      // Outside pointerdown on #inp-guess dismisses confirmation without stealing focus
+      const guessInput = root.querySelector<HTMLInputElement>("#inp-guess")!;
+      guessInput.focus();
+      expect(document.activeElement).toBe(guessInput);
+      guessInput.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+      expect(root.querySelector('[data-confirm-kick-player-id="p_other"]')).toBeNull();
+      expect(root.querySelector('[data-kick-player-id="p_other"]')).not.toBeNull();
+      expect(document.activeElement).toBe(guessInput);
+      expect(onKickPlayer).not.toHaveBeenCalled();
+
+      view.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("renders host-only kick buttons on results and podium screens (never on host) and patches in-place", () => {
     const onKickResults = vi.fn();
     const room = createRoomState("MOD03", { hostPlays: true, roundsCount: 3 });
