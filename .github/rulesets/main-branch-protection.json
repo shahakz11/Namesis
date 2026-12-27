@@ -40,6 +40,9 @@
           },
           {
             "context": "Deploy PR Verification Gate"
+          },
+          {
+            "context": "npm Audit"
           }
         ]
       }
