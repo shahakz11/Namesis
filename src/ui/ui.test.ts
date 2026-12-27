@@ -11074,15 +11074,20 @@ describe("Host Moderation: Room Lock, Universal Kick, Rejoin Blocklist & Rematch
     const resKick2 = root.querySelector<HTMLButtonElement>('button[data-kick-player-id="p_g2"]')!;
     expect(document.activeElement).toBe(resKick2);
 
-    // Removing the last remaining kickable guest falls back to advanceSection (#btn-next-round)
+    // Removing the last remaining kickable guest disables #btn-next-round on non-final round,
+    // so focus falls back to #leaderboard-card instead of the disabled CTA
     delete resRoom.players["p_g2"];
     resultsView.patch(resRoom);
     const nextRoundBtn = root.querySelector<HTMLButtonElement>("#btn-next-round")!;
-    expect(document.activeElement).toBe(nextRoundBtn);
+    const leaderboardCard = root.querySelector<HTMLElement>("#leaderboard-card")!;
+    expect(nextRoundBtn.disabled).toBe(true);
+    expect(document.activeElement).toBe(leaderboardCard);
 
-    // Non-stealing: focus outside leaderboardList stays untouched on live patch
+    // Non-stealing: focus outside leaderboardList stays untouched on live patch while CTA stays enabled
     resRoom.players["p_g3"] = makePlayer({ id: "p_g3", nickname: "דניאל", score: 60 });
+    resRoom.players["p_g4"] = makePlayer({ id: "p_g4", nickname: "איתמר", score: 50 });
     resultsView.patch(resRoom);
+    expect(nextRoundBtn.disabled).toBe(false);
     nextRoundBtn.focus();
     expect(document.activeElement).toBe(nextRoundBtn);
     delete resRoom.players["p_g3"];
@@ -18306,6 +18311,345 @@ describe("Phase-aware lobby header chrome (hide duplicate invite & lock controls
 
       expect(headerInviteBtn.hidden).toBe(true);
       expect(document.activeElement).not.toBe(headerInviteBtn);
+    } finally {
+      dispose();
+    }
+  });
+});
+
+describe("Guard round increment and disable Next Round button", () => {
+  let root: HTMLDivElement;
+
+  const makeResultsRoom = (overrides?: Partial<RoomState>): RoomState => {
+    const base = createRoomState("GRD1", {
+      roundsCount: 3,
+      roundDurationSec: 20,
+      countdownSec: 3,
+      constraintMode: "classic",
+      hostPlays: true,
+    });
+    base.phase = "results";
+    base.round = 1;
+    base.constraint = "none";
+    base.players = {
+      p1: {
+        id: "p1",
+        nickname: "מארח",
+        isHost: true,
+        isBot: false,
+        avatarEmoji: "🦊",
+        avatarColor: "indigo",
+        connected: true,
+        score: 120,
+        streak: 1,
+        bestRarityCount: 15,
+        firstPlaceCount: 1,
+        validRounds: 1,
+        joinedMidRound: false,
+      },
+      p2: {
+        id: "p2",
+        nickname: "נועה",
+        isHost: false,
+        isBot: false,
+        avatarEmoji: "🦋",
+        avatarColor: "pink",
+        connected: true,
+        score: 80,
+        streak: 0,
+        bestRarityCount: 500,
+        firstPlaceCount: 0,
+        validRounds: 1,
+        joinedMidRound: false,
+      },
+    };
+    base.roundResults[1] = [
+      {
+        playerId: "p1",
+        nickname: "מארח",
+        submittedName: "עתליה",
+        canonicalName: "עתליה",
+        count: 15,
+        status: "valid",
+        rank: 1,
+        basePoints: 100,
+        rarityBonus: 20,
+        points: 120,
+        rarityTier: "legendary",
+        rarityPct: 0.01,
+        source: "local_db",
+      },
+      {
+        playerId: "p2",
+        nickname: "נועה",
+        submittedName: "דניאל",
+        canonicalName: "דניאל",
+        count: 500,
+        status: "valid",
+        rank: 2,
+        basePoints: 80,
+        rarityBonus: 0,
+        points: 80,
+        rarityTier: "mainstream",
+        rarityPct: 1.5,
+        source: "local_db",
+      },
+    ];
+    return { ...base, ...overrides };
+  };
+
+  beforeEach(() => {
+    document.body.innerHTML = "";
+    localStorage.clear();
+    sessionStorage.clear();
+    root = document.createElement("div");
+    document.body.appendChild(root);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    document.body.innerHTML = "";
+  });
+
+  it("toggles #btn-next-round and #next-round-helper live via patch on disconnect, reconnect, and kick", () => {
+    const onNextRound = vi.fn();
+    const room = makeResultsRoom();
+    const view = createResultsScreen(room, "host", "p1", new Map(), {
+      onNextRound,
+      onPlayCue: vi.fn(),
+    });
+    root.replaceChildren(view.element);
+
+    // Finish reveal so CTA is unlocked
+    root.querySelector<HTMLButtonElement>("#btn-skip-reveal")?.click();
+
+    const nextBtn = root.querySelector<HTMLButtonElement>("#btn-next-round")!;
+    const helper = root.querySelector<HTMLElement>("#next-round-helper")!;
+    const leaderboardCard = root.querySelector<HTMLElement>("#leaderboard-card")!;
+
+    expect(nextBtn.disabled).toBe(false);
+    expect(nextBtn.className).toContain("disabled:opacity-45");
+    expect(nextBtn.className).toContain("disabled:pointer-events-none");
+    expect(nextBtn.hasAttribute("aria-describedby")).toBe(false);
+    expect(helper.hidden).toBe(true);
+
+    // Guest disconnects -> button disables, helper shows, clicks are ignored
+    const disconnectedRoom = structuredClone(room);
+    disconnectedRoom.players.p2!.connected = false;
+    view.patch(disconnectedRoom);
+
+    expect(nextBtn.disabled).toBe(true);
+    expect(nextBtn.getAttribute("aria-describedby")).toBe("next-round-helper");
+    expect(helper.hidden).toBe(false);
+    expect(helper.textContent).toBe("נדרשים לפחות 2 שחקנים כדי להתחיל");
+    nextBtn.click();
+    expect(onNextRound).not.toHaveBeenCalled();
+
+    // Guest reconnects -> button re-enables, helper hides, click works
+    const reconnectedRoom = structuredClone(disconnectedRoom);
+    reconnectedRoom.players.p2!.connected = true;
+    view.patch(reconnectedRoom);
+
+    expect(nextBtn.disabled).toBe(false);
+    expect(nextBtn.hasAttribute("aria-describedby")).toBe(false);
+    expect(helper.hidden).toBe(true);
+    nextBtn.focus();
+    expect(document.activeElement).toBe(nextBtn);
+
+    // Host kicks guest while #btn-next-round has focus -> disables and moves focus to #leaderboard-card
+    const kickedRoom = structuredClone(reconnectedRoom);
+    delete kickedRoom.players.p2;
+    view.patch(kickedRoom);
+
+    expect(nextBtn.disabled).toBe(true);
+    expect(helper.hidden).toBe(false);
+    expect(document.activeElement).toBe(leaderboardCard);
+
+    view.dispose();
+  });
+
+  it("transfers finishReveal focus to #leaderboard-card when #btn-next-round is disabled", () => {
+    const room = makeResultsRoom();
+    room.players.p2!.connected = false;
+    const view = createResultsScreen(room, "host", "p1", new Map(), {
+      onNextRound: vi.fn(),
+      onPlayCue: vi.fn(),
+    });
+    root.replaceChildren(view.element);
+
+    const skipBtn = root.querySelector<HTMLButtonElement>("#btn-skip-reveal")!;
+    const nextBtn = root.querySelector<HTMLButtonElement>("#btn-next-round")!;
+    const helper = root.querySelector<HTMLElement>("#next-round-helper")!;
+    const leaderboardCard = root.querySelector<HTMLElement>("#leaderboard-card")!;
+
+    skipBtn.focus();
+    skipBtn.click();
+
+    expect(nextBtn.disabled).toBe(true);
+    expect(helper.hidden).toBe(false);
+    expect(helper.classList.contains("reveal-card-visible")).toBe(true);
+    expect(helper.hasAttribute("aria-hidden")).toBe(false);
+    expect(document.activeElement).toBe(leaderboardCard);
+
+    view.dispose();
+  });
+
+  it("keeps #btn-next-round enabled on final rounds with 1 active player and in solo sessions with a bot", () => {
+    // 1. Final round with only 1 connected player
+    const onFinalNext = vi.fn();
+    const finalRoom = makeResultsRoom({ round: 3 });
+    finalRoom.roundResults[3] = finalRoom.roundResults[1]!;
+    finalRoom.players.p2!.connected = false;
+    const finalView = createResultsScreen(finalRoom, "host", "p1", new Map(), {
+      onNextRound: onFinalNext,
+      onPlayCue: vi.fn(),
+    });
+    root.replaceChildren(finalView.element);
+    root.querySelector<HTMLButtonElement>("#btn-skip-reveal")?.click();
+
+    const finalBtn = root.querySelector<HTMLButtonElement>("#btn-next-round")!;
+    const finalHelper = root.querySelector<HTMLElement>("#next-round-helper")!;
+    expect(finalBtn.disabled).toBe(false);
+    expect(finalHelper.hidden).toBe(true);
+    finalBtn.click();
+    expect(onFinalNext).toHaveBeenCalledTimes(1);
+    finalView.dispose();
+
+    // 2. Non-final solo round with host + 1 bot
+    const onSoloNext = vi.fn();
+    const soloRoom = makeResultsRoom({ round: 1 });
+    soloRoom.players.p2!.isBot = true;
+    soloRoom.players.p2!.connected = false;
+    const soloView = createResultsScreen(
+      soloRoom,
+      "host",
+      "p1",
+      new Map(),
+      {
+        onNextRound: onSoloNext,
+        onPlayCue: vi.fn(),
+      },
+      { soloMode: true },
+    );
+    root.replaceChildren(soloView.element);
+    root.querySelector<HTMLButtonElement>("#btn-skip-reveal")?.click();
+
+    const soloBtn = root.querySelector<HTMLButtonElement>("#btn-next-round")!;
+    const soloHelper = root.querySelector<HTMLElement>("#next-round-helper")!;
+    expect(soloBtn.disabled).toBe(false);
+    expect(soloHelper.hidden).toBe(true);
+    soloBtn.click();
+    expect(onSoloNext).toHaveBeenCalledTimes(1);
+    soloView.dispose();
+  });
+
+  it("preserves room.round on repeated advanceFromResults attempts with 1 active player, recovers cleanly on reconnect, and still opens Podium on final round", async () => {
+    vi.useFakeTimers();
+    type HostCallbacksArg = Parameters<typeof createHostTransport>[0];
+    let capturedCallbacks: HostCallbacksArg | null = null;
+    vi.mocked(createHostTransport).mockImplementationOnce((callbacks) => {
+      capturedCallbacks = callbacks;
+      let currentCode = "";
+      return {
+        get status() {
+          return "ready" as const;
+        },
+        get roomCode() {
+          return currentCode;
+        },
+        get relayHostToken() {
+          return "mock_relay_token";
+        },
+        get relayPlayerSenders() {
+          return {};
+        },
+        get playerReconnectTokens() {
+          return {};
+        },
+        start(code: string) {
+          currentCode = code;
+          callbacks.onPeerStatusChange("ready", code);
+        },
+        reconnect: vi.fn(),
+        broadcast: vi.fn(),
+        kickPeer: vi.fn(),
+        dispose: vi.fn(),
+      };
+    });
+
+    const dispose = mountNamesisApp(root);
+    try {
+      // Create 3-round multiplayer room (host plays + 1 guest)
+      root.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
+      await vi.waitFor(() => {
+        expect(root.querySelector("#btn-start-game")).not.toBeNull();
+      });
+      root.querySelector<HTMLInputElement>('input[name="lobby-rounds"][value="3"]')!.click();
+      root.querySelector<HTMLInputElement>('input[name="lobby-timer"][value="20"]')!.click();
+      root.querySelector<HTMLButtonElement>("#btn-toggle-host-plays")!.click();
+
+      expect(capturedCallbacks).not.toBeNull();
+      capturedCallbacks!.onClientJoin("peer_noa", "נועה", false);
+
+      // Start Round 1 and reach Round 1 Results
+      root.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
+      await vi.advanceTimersByTimeAsync(3_500);
+      await vi.advanceTimersByTimeAsync(21_000);
+      expect(root.textContent).toContain("תוצאות סיבוב 1 מתוך 3");
+
+      root.querySelector<HTMLButtonElement>("#btn-skip-reveal")?.click();
+      const nextBtn = root.querySelector<HTMLButtonElement>("#btn-next-round")!;
+      const helper = root.querySelector<HTMLElement>("#next-round-helper")!;
+      expect(nextBtn.disabled).toBe(false);
+      expect(helper.hidden).toBe(true);
+
+      // Guest disconnects during Round 1 results
+      capturedCallbacks!.onPeerDisconnected("peer_noa");
+      expect(nextBtn.disabled).toBe(true);
+      expect(helper.hidden).toBe(false);
+      expect(helper.textContent).toBe("נדרשים לפחות 2 שחקנים כדי להתחיל");
+
+      // Even if advanceFromResults is triggered repeatedly (e.g., stale button state),
+      // room.round must NOT increment and must NOT jump to Podium
+      for (let i = 0; i < 4; i += 1) {
+        nextBtn.disabled = false;
+        nextBtn.click();
+      }
+      expect(root.querySelector("#toast-banner")?.textContent).toBe(
+        "נדרשים לפחות 2 שחקנים כדי להתחיל",
+      );
+      expect(root.querySelector("#podium-grid")).toBeNull();
+      expect(root.textContent).toContain("תוצאות סיבוב 1 מתוך 3");
+
+      // Guest reconnects -> CTA re-enables and advances to Round 2 (no skipped rounds)
+      capturedCallbacks!.onClientJoin("peer_noa", "נועה", true);
+      expect(nextBtn.disabled).toBe(false);
+      expect(helper.hidden).toBe(true);
+
+      nextBtn.click();
+      await vi.advanceTimersByTimeAsync(3_500);
+      await vi.advanceTimersByTimeAsync(21_000);
+      expect(root.textContent).toContain("תוצאות סיבוב 2 מתוך 3");
+
+      // Advance to Round 3 (final round)
+      root.querySelector<HTMLButtonElement>("#btn-skip-reveal")?.click();
+      root.querySelector<HTMLButtonElement>("#btn-next-round")!.click();
+      await vi.advanceTimersByTimeAsync(3_500);
+      await vi.advanceTimersByTimeAsync(21_000);
+      expect(root.textContent).toContain("תוצאות סיבוב 3 מתוך 3");
+
+      // Guest disconnects on final round results -> Podium CTA must stay enabled and open Podium
+      root.querySelector<HTMLButtonElement>("#btn-skip-reveal")?.click();
+      capturedCallbacks!.onPeerDisconnected("peer_noa");
+      const finalBtn = root.querySelector<HTMLButtonElement>("#btn-next-round")!;
+      const finalHelper = root.querySelector<HTMLElement>("#next-round-helper")!;
+      expect(finalBtn.disabled).toBe(false);
+      expect(finalHelper.hidden).toBe(true);
+
+      finalBtn.click();
+      await vi.waitFor(() => {
+        expect(root.querySelector("#podium-grid")).not.toBeNull();
+      });
     } finally {
       dispose();
     }
