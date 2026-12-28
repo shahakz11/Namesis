@@ -105,6 +105,7 @@ export interface HomeScreenCallbacks {
   ) => void;
   onNicknameChange?: (nickname: string) => void;
   onAvatarChange?: (avatar: PlayerAvatar) => void;
+  onNotify?: (message: string) => void;
   onClearDeepLink: () => void;
   onResumeSession?: (roomCode: string, nickname: string) => void;
   onDismissResumeSession?: () => void;
@@ -423,6 +424,9 @@ export function createHomeScreen(
     toggleBorderClass: "border-slate-600/70",
     onChange: (next) => {
       callbacks.onAvatarChange?.(next);
+    },
+    onError: (message) => {
+      callbacks.onNotify?.(message);
     },
   });
 

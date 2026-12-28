@@ -14,9 +14,14 @@ declare global {
   }
 }
 
+export type BootstrapMountCleanup = (() => void) & {
+  hasActiveUnpersistedSession?: () => boolean;
+};
+
 export interface BootstrapOptions {
-  mount?: (root: HTMLElement) => () => void;
+  mount?: (root: HTMLElement) => BootstrapMountCleanup;
   reload?: () => void;
+  hasActiveUnpersistedSession?: () => boolean;
 }
 
 export const PRELOAD_RELOAD_STORAGE_KEY = "namesis_vite_preload_reload_at";
@@ -334,11 +339,12 @@ export function showRuntimeRecoveryBanner(reload: () => void = defaultReload): H
 }
 
 export function initAppBootstrap(options: BootstrapOptions = {}): () => void {
-  const mount = options.mount ?? mountNamesisApp;
   const reload = options.reload ?? defaultReload;
+  const mount =
+    options.mount ?? ((rootEl: HTMLElement) => mountNamesisApp(rootEl, { reloadPage: reload }));
 
   let isMounted = false;
-  let unmountApp: (() => void) | null = null;
+  let unmountApp: BootstrapMountCleanup | null = null;
   let preloadGuardClearTimer: number | null = null;
 
   const clearGuardTimer = (): void => {
@@ -395,7 +401,18 @@ export function initAppBootstrap(options: BootstrapOptions = {}): () => void {
     });
   };
 
+  const shouldSuppressPreloadReload = (): boolean => {
+    if (options.hasActiveUnpersistedSession) {
+      return options.hasActiveUnpersistedSession();
+    }
+    return Boolean(unmountApp?.hasActiveUnpersistedSession?.());
+  };
+
   const onVitePreloadError = (event: Event): void => {
+    if (shouldSuppressPreloadReload()) {
+      event.preventDefault();
+      return;
+    }
     const now = Date.now();
     const lastReloadAt = readPreloadReloadTimestamp();
     if (

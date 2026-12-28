@@ -99,6 +99,10 @@ import {
 import { announcePolite, mountAnnouncerScope } from "./announcer";
 import { createHostStatusBanner, isHostBannerAlertStatus } from "./components/hostStatusBanner";
 import { createReactionOverlay } from "./components/reactions";
+import {
+  createScreenRecoveryCard,
+  type ScreenRecoveryCardView,
+} from "./components/screenRecoveryCard";
 import { el, icon, stopConfetti } from "./dom";
 import {
   clientTransportLoader,
@@ -392,6 +396,7 @@ interface MountedView {
   input?: InputView;
   results?: ResultsView;
   podium?: PodiumView;
+  recovery?: ScreenRecoveryCardView;
 }
 
 const JOIN_TIMEOUT_MS = 18_000;
@@ -545,7 +550,23 @@ function findPlayerRarestValidName(
   return best;
 }
 
-export function mountNamesisApp(root: HTMLElement): () => void {
+export interface MountNamesisAppOptions {
+  reloadPage?: () => void;
+}
+
+export type NamesisAppHandle = (() => void) & {
+  hasActiveUnpersistedSession: () => boolean;
+};
+
+export function mountNamesisApp(
+  root: HTMLElement,
+  options: MountNamesisAppOptions = {},
+): NamesisAppHandle {
+  const reloadPage =
+    options.reloadPage ??
+    (() => {
+      window.location.reload();
+    });
   root.replaceChildren();
 
   const dbByCountry = new Map<GameCountry, NameDatabase>();
@@ -4118,6 +4139,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
             preferredAvatar = { ...avatar };
             savePlayerAvatar(preferredAvatar);
           },
+          onNotify: showToast,
           onClearDeepLink: () => {
             isDeepLinked = false;
             initialRoomCode = "";
@@ -4164,14 +4186,14 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     }
 
     const mountGen = ++screenMountGeneration;
-    const hadMountedView = mountedView !== null;
-    unmountCurrentView();
 
     const finishRoomMount = (nextView: MountedView, element: HTMLElement): void => {
+      const hadPreviousView = mountedView !== null;
+      unmountCurrentView();
       screenMount.replaceChildren(element);
       mountedView = nextView;
       resetWindowScroll();
-      focusMountedScreen(hadMountedView);
+      focusMountedScreen(hadPreviousView);
     };
 
     const isMountCurrent = (): boolean => {
@@ -4182,10 +4204,43 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       return currentEffective === effectivePhase;
     };
 
+    const recoveryKey = `recovery:${viewKey}`;
+
     const handleScreenLoadError = (): void => {
-      if (!disposed && mountGen === screenMountGeneration) {
+      if (!isMountCurrent() || !room) return;
+      if (mountedView?.key === recoveryKey && mountedView.recovery) {
+        mountedView.recovery.setBusy(false);
+        mountedView.recovery.resetAnnouncement();
+        mountedView.recovery.announceError();
         showToast("שגיאה בטעינת המסך — בדקו את החיבור ונסו שוב");
+        return;
       }
+      const recoveryView = createScreenRecoveryCard({
+        onRetry: () => {
+          if (disposed || screen !== "room" || !room) return;
+          recoveryView.setBusy(true);
+          syncScreenView();
+        },
+        onReturnHome: () => {
+          sound.unlock();
+          requestRoomExit();
+        },
+        onReloadPage: () => {
+          reloadPage();
+        },
+      });
+      finishRoomMount(
+        {
+          key: recoveryKey,
+          screen: "room",
+          phase: effectivePhase,
+          round: room.round,
+          recovery: recoveryView,
+        },
+        recoveryView.element,
+      );
+      recoveryView.announceError();
+      showToast("שגיאה בטעינת המסך — בדקו את החיבור ונסו שוב");
     };
 
     if (effectivePhase === "lobby") {
@@ -4615,7 +4670,13 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   // Keep variable referenced for host disconnect state inspection
   void hostDisconnected;
 
-  return () => {
+  const hasActiveUnpersistedSession = (): boolean =>
+    !disposed &&
+    screen === "room" &&
+    room !== null &&
+    (isSoloSession || activeDailyChallenge !== null);
+
+  const dispose = (): void => {
     disposed = true;
     screenMountGeneration += 1;
     modalGeneration += 1;
@@ -4639,4 +4700,6 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     sound.dispose();
     root.replaceChildren();
   };
+
+  return Object.assign(dispose, { hasActiveUnpersistedSession });
 }
