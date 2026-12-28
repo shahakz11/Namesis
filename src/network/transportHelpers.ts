@@ -15,7 +15,92 @@ import {
   type FetchLike,
   type PeerFactory,
   RELAY_API_ENDPOINT,
+  type TransportDiagnosticEvent,
+  type TransportDiagnosticSink,
 } from "./protocol";
+
+export const DEFAULT_DIAGNOSTIC_BUFFER_SIZE = 100;
+
+const SAFE_DIAGNOSTIC_CODE_RE = /^[A-Za-z0-9_-]{1,48}$/;
+
+export function sanitizeDiagnosticCode(value: unknown, fallback = "unknown"): string {
+  if (typeof value !== "string") return fallback;
+  const trimmed = value.trim();
+  return SAFE_DIAGNOSTIC_CODE_RE.test(trimmed) ? trimmed : fallback;
+}
+
+export function hashRoomCodeForDiagnostics(roomCode: string): string {
+  const input = `namesis-room-v1:${roomCode.trim().toUpperCase()}`;
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193;
+  for (let i = 0; i < input.length; i += 1) {
+    const ch = input.charCodeAt(i);
+    h1 ^= ch;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= ch ^ ((i + 1) & 0xff);
+    h2 = Math.imul(h2, 0x85ebca6b);
+  }
+  const part1 = (h1 >>> 0).toString(16).padStart(8, "0");
+  const part2 = (h2 >>> 0).toString(16).padStart(8, "0");
+  return `r_${part1}${part2}`;
+}
+
+export interface TransportDiagnosticBus {
+  emit(event: TransportDiagnosticEvent): void;
+  snapshot(): readonly TransportDiagnosticEvent[];
+  clear(): void;
+}
+
+export function createTransportDiagnosticBus(
+  onDiagnostic?: TransportDiagnosticSink,
+  capacity = DEFAULT_DIAGNOSTIC_BUFFER_SIZE,
+): TransportDiagnosticBus {
+  const maxEntries = Number.isFinite(capacity)
+    ? Math.max(0, Math.floor(capacity))
+    : DEFAULT_DIAGNOSTIC_BUFFER_SIZE;
+  const buffer: Array<TransportDiagnosticEvent | undefined> = [];
+  let head = 0;
+  let size = 0;
+
+  return {
+    emit(event: TransportDiagnosticEvent): void {
+      const frozenEvent = Object.freeze({ ...event });
+      if (maxEntries > 0) {
+        if (size < maxEntries) {
+          buffer[(head + size) % maxEntries] = frozenEvent;
+          size += 1;
+        } else {
+          buffer[head] = frozenEvent;
+          head = (head + 1) % maxEntries;
+        }
+      }
+      if (onDiagnostic) {
+        try {
+          onDiagnostic(frozenEvent);
+        } catch {
+          // Never allow a failing telemetry sink to disrupt transport lifecycles
+        }
+      }
+    },
+
+    snapshot(): readonly TransportDiagnosticEvent[] {
+      const result: TransportDiagnosticEvent[] = [];
+      for (let i = 0; i < size; i += 1) {
+        const entry = buffer[(head + i) % maxEntries];
+        if (entry !== undefined) {
+          result.push(entry);
+        }
+      }
+      return Object.freeze(result);
+    },
+
+    clear(): void {
+      buffer.length = 0;
+      head = 0;
+      size = 0;
+    },
+  };
+}
 
 export interface BaseTransportOptions {
   peerFactory?: PeerFactory;
@@ -24,6 +109,8 @@ export interface BaseTransportOptions {
   relayEndpoint?: string;
   relayPollIntervalMs?: number;
   relayHiddenPollIntervalMs?: number;
+  onDiagnostic?: TransportDiagnosticSink;
+  diagnosticBufferSize?: number;
 }
 
 export interface ResolvedTransportOptions {
@@ -33,6 +120,8 @@ export interface ResolvedTransportOptions {
   relayEndpoint: string;
   relayPollIntervalMs: number;
   relayHiddenPollIntervalMs: number;
+  onDiagnostic?: TransportDiagnosticSink;
+  diagnosticBufferSize: number;
 }
 
 export function resolveTransportOptions(
@@ -46,6 +135,8 @@ export function resolveTransportOptions(
     relayPollIntervalMs: options.relayPollIntervalMs ?? DEFAULT_RELAY_POLL_INTERVAL_MS,
     relayHiddenPollIntervalMs:
       options.relayHiddenPollIntervalMs ?? DEFAULT_RELAY_HIDDEN_POLL_INTERVAL_MS,
+    onDiagnostic: options.onDiagnostic,
+    diagnosticBufferSize: options.diagnosticBufferSize ?? DEFAULT_DIAGNOSTIC_BUFFER_SIZE,
   };
 }
 

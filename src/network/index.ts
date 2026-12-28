@@ -49,8 +49,16 @@ export {
   PLAYER_SESSION_STORAGE_KEY,
   peerIdForRoom,
   RELAY_API_ENDPOINT,
+  type RelayActionKind,
   SOLO_CAREER_STATS_STORAGE_KEY,
   SOLO_NICKNAME_STORAGE_KEY,
+  type TransportDiagnosticBase,
+  type TransportDiagnosticEvent,
+  type TransportDiagnosticSink,
+  type TransportFallbackReason,
+  type TransportMode,
+  type TransportOfflineReason,
+  type TransportRole,
   UI_LANG_STORAGE_KEY,
 } from "./protocol";
 export {
