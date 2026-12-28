@@ -9,9 +9,10 @@
  */
 
 import { loadUiLanguage, saveUiLanguage } from "@/network/storage";
-import { heCatalog, type TranslationKey } from "./he";
+import type { DeferredTranslationKey } from "./deferredHe";
+import { type CoreTranslationKey, heCatalog } from "./he";
 
-export type { TranslationKey };
+export type TranslationKey = CoreTranslationKey | DeferredTranslationKey;
 
 export type UiLocale = "he" | "en";
 export type UiDir = "rtl" | "ltr";
@@ -19,12 +20,21 @@ export type NumberLocale = "he-IL" | "en-US";
 export type TranslationParams = Readonly<Record<string, string | number>>;
 export type LocaleListener = (locale: UiLocale) => void;
 
-type TranslationCatalog = Readonly<Record<TranslationKey, string>>;
+type TranslationCatalog = Readonly<Record<string, string>>;
 
 let activeLocale: UiLocale = "he";
 let enCatalogCache: TranslationCatalog | null = null;
 let enCatalogPromise: Promise<TranslationCatalog> | null = null;
+const extraHeCatalog: Record<string, string> = {};
 let localeRequestSeq = 0;
+
+/**
+ * Registers additional Hebrew catalog entries from lazy-loaded UI chunks
+ * (screens, modals) without adding them to the initial entry bundle.
+ */
+export function registerHeCatalog(entries: Readonly<Record<string, string>>): void {
+  Object.assign(extraHeCatalog, entries);
+}
 
 const listeners = new Set<LocaleListener>();
 
@@ -137,10 +147,10 @@ async function loadEnglishCatalog(): Promise<TranslationCatalog> {
     return enCatalogCache;
   }
   if (!enCatalogPromise) {
-    enCatalogPromise = import("./en")
-      .then((mod) => {
-        enCatalogCache = mod.enCatalog;
-        return mod.enCatalog;
+    enCatalogPromise = Promise.all([import("./en"), import("./deferredEn")])
+      .then(([coreMod, deferredMod]) => {
+        enCatalogCache = { ...coreMod.enCatalog, ...deferredMod.deferredEnCatalog };
+        return enCatalogCache;
       })
       .catch((err) => {
         enCatalogPromise = null;
@@ -231,14 +241,41 @@ function interpolate(template: string, params?: TranslationParams): string {
 }
 
 /**
+ * Looks up a compile-time checked translation key in a specific UI locale
+ * (falling back to Hebrew if the English catalog is not yet loaded) and
+ * interpolates `{param}` tokens.
+ */
+export function tLocale(locale: UiLocale, key: TranslationKey, params?: TranslationParams): string {
+  const heLookup = (heCatalog as TranslationCatalog)[key] ?? extraHeCatalog[key];
+  const template = locale === "en" && enCatalogCache ? (enCatalogCache[key] ?? heLookup) : heLookup;
+  return interpolate(template ?? key, params);
+}
+
+/**
  * Looks up a compile-time checked translation key in the active UI locale
  * (falling back to Hebrew if the English catalog is not loaded) and
  * interpolates `{param}` tokens.
  */
 export function t(key: TranslationKey, params?: TranslationParams): string {
-  const catalog = activeLocale === "en" && enCatalogCache ? enCatalogCache : heCatalog;
-  const template = catalog[key] ?? heCatalog[key];
-  return interpolate(template, params);
+  return tLocale(activeLocale, key, params);
+}
+
+/**
+ * Formats a list of strings with locale-appropriate conjunctions
+ * (`" ו-"` in Hebrew, `" and "` / `", and "` in English).
+ */
+export function formatLocalizedList(
+  items: readonly string[],
+  locale: UiLocale = activeLocale,
+): string {
+  if (items.length === 0) return "";
+  if (items.length === 1) return items[0] ?? "";
+  if (locale === "en") {
+    if (items.length === 2) return `${items[0]} and ${items[1]}`;
+    return `${items.slice(0, -1).join(", ")}, and ${items[items.length - 1]}`;
+  }
+  if (items.length === 2) return `${items[0]} ו-${items[1]}`;
+  return `${items.slice(0, -1).join(", ")} ו-${items[items.length - 1]}`;
 }
 
 /**

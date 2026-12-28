@@ -37,6 +37,8 @@ import {
   rankLeaderboard,
 } from "@/engine";
 import { formatShareSummary } from "@/engine/shareSummary";
+import { registerHeCatalog, t } from "@/i18n";
+import { deferredHeCatalog } from "@/i18n/deferredHe";
 import type { SoloCareerStats, SoloRarestNameRecord } from "@/network/storage";
 import { sanitizeBaseUrl } from "@/network/url";
 import {
@@ -69,7 +71,7 @@ import {
   copyToClipboard,
   decorativeSeparator,
   el,
-  formatHebrewCount,
+  formatCount,
   formatNumber,
   icon,
   isReducedMotion,
@@ -78,6 +80,8 @@ import {
   triggerConfetti,
 } from "../dom";
 import { nameInsightsCardLoader } from "../lazyModules";
+
+registerHeCatalog(deferredHeCatalog);
 
 export interface PodiumCallbacks {
   onPlayAgain: () => void;
@@ -104,6 +108,8 @@ export interface PodiumOptions {
   isNewRarestName?: boolean;
   soloMatchRarestName?: SoloRarestNameRecord | null;
   dailyChallenge?: PodiumDailyChallengeInfo | null;
+  /** Suppress mount-time fanfare audio and confetti (e.g. during live UI language switch). */
+  suppressCelebration?: boolean;
 }
 
 export interface PodiumView {
@@ -122,7 +128,7 @@ function getRecapStatusBadge(result: RoundResult): { text: string; className: st
 
   return getNonValidStatusBadge(result.status, {
     duplicate: {
-      text: "כפילות 💥",
+      text: t("podium.duplicate"),
       className: "border-rose-400/45 bg-rose-500/20 text-rose-200",
     },
   });
@@ -176,7 +182,7 @@ function buildRecapPlayerRow(
           ? el("span", {
               className:
                 "px-1.5 py-0.5 rounded-full bg-indigo-500/25 text-indigo-200 text-[10px] font-bold",
-              text: "את/ה",
+              text: t("results.you"),
             })
           : null,
       ),
@@ -216,11 +222,11 @@ function buildRecapPlayerRow(
               attrs: { dir: "ltr" },
               text: `+${formatNumber(result.points)}`,
             }),
-            " נק׳",
+            t("podium.pointsSuffix"),
           )
         : el("span", {
             className: `text-sm font-black tabular-nums whitespace-nowrap ${pointsClass}`,
-            text: "0 נק׳",
+            text: t("podium.zeroPoints"),
           }),
     ),
   );
@@ -271,7 +277,7 @@ function buildRoundRecapAccordion(
       : undefined;
     const constraintLabel = constraintId
       ? getConstraintById(constraintId, country).label
-      : "סיבוב רגיל";
+      : t("podium.normalRound");
 
     const validResults = results.filter((r) => r.status === "valid");
     const winners = validResults.filter((r) => r.rank === 1);
@@ -296,7 +302,7 @@ function buildRoundRecapAccordion(
     const roundBadge = el("span", {
       className:
         "px-2.5 py-1 rounded-full bg-slate-800 border border-slate-700/80 text-slate-100 text-xs font-black shrink-0",
-      text: `סיבוב ${roundNum}`,
+      text: t("podium.roundLabel", { round: roundNum }),
     });
 
     const constraintBadge = el("span", {
@@ -314,14 +320,14 @@ function buildRoundRecapAccordion(
       ? el("span", {
           className:
             "px-2.5 py-0.5 rounded-full bg-amber-500/20 border border-amber-400/40 text-amber-200 text-xs font-bold whitespace-nowrap",
-          text: "סיבוב דולג (0 נק׳)",
+          text: t("podium.roundSkippedShort"),
           dataset: { recapSkipped: "true" },
         })
       : winners.length > 0
         ? el(
             "span",
             { className: "text-xs sm:text-sm text-slate-200" },
-            winners.length === 1 ? "מנצח/ת: " : "מנצחים: ",
+            winners.length === 1 ? t("podium.winnerSinglePrefix") : t("podium.winnerPluralPrefix"),
             el(
               "strong",
               {
@@ -336,7 +342,7 @@ function buildRoundRecapAccordion(
           )
         : el("span", {
             className: "text-xs sm:text-sm text-slate-400",
-            text: "ללא מנצח",
+            text: t("podium.noWinner"),
           });
 
     const rarestName =
@@ -354,7 +360,9 @@ function buildRoundRecapAccordion(
             className:
               "px-2.5 py-0.5 rounded-full bg-rose-500/20 border border-rose-400/40 text-rose-200 text-xs font-bold whitespace-nowrap",
             text:
-              collisionCount === 1 ? "💥 טלפתיה" : `💥 ${formatNumber(collisionCount)} התנגשויות`,
+              collisionCount === 1
+                ? t("podium.telepathySingle")
+                : t("podium.telepathyMany", { count: formatNumber(collisionCount) }),
             dataset: { recapCollision: String(collisionCount) },
           })
         : null;
@@ -389,11 +397,11 @@ function buildRoundRecapAccordion(
             },
             el("p", {
               className: "text-sm font-black text-amber-100",
-              text: "הסיבוב דולג על ידי המארח (0 נק׳)",
+              text: t("results.skippedTitle"),
             }),
             el("p", {
               className: "text-xs font-medium text-amber-200/85",
-              text: "לא חולקו נקודות בסיבוב זה עקב תקלת חישוב.",
+              text: t("podium.roundSkippedDesc"),
             }),
           )
         : results.length > 0
@@ -406,7 +414,7 @@ function buildRoundRecapAccordion(
             )
           : el("p", {
               className: "text-xs text-slate-400 text-center py-2",
-              text: "לא נרשמו הגשות בסיבוב זה",
+              text: t("podium.noSubmissions"),
             }),
     );
 
@@ -470,18 +478,18 @@ function buildRoundRecapAccordion(
     {
       id: "podium-round-recap",
       className: "glass-card rounded-3xl p-4 sm:p-5 space-y-3",
-      attrs: { "aria-label": "היסטוריית סיבובים" },
+      attrs: { "aria-label": t("podium.roundHistoryAria") },
     },
     el(
       "div",
       { className: "flex items-center justify-between gap-2 flex-wrap" },
       el("h2", {
         className: "text-base sm:text-lg font-black text-white",
-        text: "היסטוריית סיבובים",
+        text: t("podium.roundHistoryTitle"),
       }),
       el("span", {
         className: "text-xs text-slate-400",
-        text: "לחצו על סיבוב לפירוט מלא",
+        text: t("podium.roundHistoryHint"),
       }),
     ),
     itemsContainer,
@@ -512,7 +520,7 @@ function buildNewPersonalBestBadge(): HTMLElement {
         "inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-400/20 border border-amber-300/60 text-amber-200 text-xs font-black shadow-sm",
     },
     icon(Sparkles, "w-3.5 h-3.5 text-amber-300 shrink-0"),
-    el("span", { text: "שיא אישי חדש!" }),
+    el("span", { text: t("podium.newPersonalBest") }),
   );
 }
 
@@ -558,7 +566,7 @@ function buildPodiumColumn(
     }),
     el("div", {
       className: "text-xs font-bold text-slate-300",
-      text: `מקום ${entry.rank}`,
+      text: t("podium.rankLabel", { rank: entry.rank }),
     }),
     createPlayerAvatarBadge(entry.player, { size: "lg", className: "my-1" }),
     el("h2", {
@@ -568,7 +576,7 @@ function buildPodiumColumn(
     el("div", {
       className:
         "px-3.5 py-1 rounded-full bg-slate-950/75 border border-slate-700/80 text-base font-black text-amber-300",
-      text: `${formatNumber(entry.player.score)} נק׳`,
+      text: t("count.points", { score: formatNumber(entry.player.score) }),
     }),
     showNewBestBadge ? buildNewPersonalBestBadge() : null,
   );
@@ -588,9 +596,11 @@ export function createPodiumScreen(
   const players = Object.values(room.players);
   const podiumEntries = computePodium(players, calibration);
 
-  // Trigger podium celebration audio + reduced-motion-safe confetti
-  callbacks.onPlayCue("podium_fanfare");
-  triggerConfetti("podium");
+  // Trigger podium celebration audio + reduced-motion-safe confetti (skipped on live locale re-render)
+  if (!options.suppressCelebration) {
+    callbacks.onPlayCue("podium_fanfare");
+    triggerConfetti("podium");
+  }
 
   const dailyChallenge = options.dailyChallenge ?? null;
   let dailyCountdownInterval: number | null = null;
@@ -609,15 +619,15 @@ export function createPodiumScreen(
         ? el(
             "span",
             {},
-            "אתגר יומי ",
+            t("podium.dailyPrefix"),
             el("bdi", { attrs: { dir: "ltr" }, text: `#${dailyChallenge.puzzleNumber}` }),
-            ` • ${room.settings.roundsCount} סיבובים`,
+            t("podium.roundsBullet", { count: room.settings.roundsCount }),
           )
-        : el("span", { text: `סיום משחק • ${room.settings.roundsCount} סיבובים` }),
+        : el("span", { text: t("podium.gameOverRounds", { count: room.settings.roundsCount }) }),
     ),
     el("h1", {
       className: "text-3xl sm:text-4xl font-black brand-wordmark",
-      text: dailyChallenge ? "סיכום האתגר היומי!" : "פודיום המנצחים!",
+      text: dailyChallenge ? t("podium.dailyHeading") : t("podium.heading"),
     }),
   );
 
@@ -659,8 +669,8 @@ export function createPodiumScreen(
           title: dailyChallenge
             ? `Namesis #${dailyChallenge.puzzleNumber}`
             : soloMode
-              ? "Namesis — אתגר סולו!"
-              : "Namesis — סיכום משחק!",
+              ? t("podium.shareTitleSolo")
+              : t("podium.shareTitleGame"),
           text: summary,
         });
         return;
@@ -675,9 +685,9 @@ export function createPodiumScreen(
     callbacks.onNotify(
       ok
         ? dailyChallenge
-          ? "תוצאת האתגר היומי הועתקה! אפשר להדביק בוואטסאפ"
-          : "סיכום המשחק הועתק! אפשר להדביק בוואטסאפ"
-        : "לא ניתן להעתיק אוטומטית",
+          ? t("podium.copiedDaily")
+          : t("podium.copiedGame")
+        : t("podium.copyFailed"),
     );
   };
 
@@ -687,7 +697,9 @@ export function createPodiumScreen(
   let dailySummaryCard: HTMLElement | null = null;
   if (dailyChallenge) {
     const streakText =
-      dailyChallenge.streak === 1 ? "רצף יום 1" : `רצף ${formatNumber(dailyChallenge.streak)} ימים`;
+      dailyChallenge.streak === 1
+        ? t("home.dailyStreakOne")
+        : t("home.dailyStreakMany", { count: formatNumber(dailyChallenge.streak) });
     const countdownEl = el("bdi", {
       id: "podium-daily-countdown",
       className: "font-black text-amber-200 tabular-nums",
@@ -708,7 +720,9 @@ export function createPodiumScreen(
       {
         id: "podium-daily-summary-card",
         className: "glass-card-daily rounded-3xl p-4 sm:p-5 space-y-3.5 text-center",
-        attrs: { "aria-label": `סיכום אתגר יומי #${dailyChallenge.puzzleNumber}` },
+        attrs: {
+          "aria-label": t("podium.dailySummaryAria", { number: dailyChallenge.puzzleNumber }),
+        },
       },
       el(
         "div",
@@ -747,21 +761,21 @@ export function createPodiumScreen(
           id: "podium-daily-rarity-grid",
           className: "text-3xl tracking-[0.2em] select-all leading-none py-0.5",
           rounds: dailyChallenge.rounds,
-          labelPrefix: "טבלת נדירות ללא ספוילרים",
+          labelPrefix: t("podium.spoilerFreeGrid"),
         }),
         el(
           "div",
           { className: "flex items-center justify-center gap-3 flex-wrap text-xs sm:text-sm" },
           el("span", {
             className: "font-black text-amber-300 tabular-nums",
-            text: `🏆 ${formatNumber(dailyChallenge.score)} נק׳`,
+            text: t("podium.trophyScore", { score: formatNumber(dailyChallenge.score) }),
           }),
           decorativeSeparator(),
           el(
             "span",
             { className: "inline-flex items-center gap-1.5 text-slate-300" },
             icon(Clock, "w-3.5 h-3.5 text-amber-300 shrink-0"),
-            el("span", { text: "האתגר הבא בעוד " }),
+            el("span", { text: t("home.dailyNextIn") }),
             countdownEl,
             el("span", {
               className: "text-slate-400",
@@ -781,7 +795,7 @@ export function createPodiumScreen(
           on: { click: () => void shareSummaryAction() },
         },
         icon(Share2, "w-4 h-4 shrink-0"),
-        el("span", { text: "שתף אתגר יומי ללא ספוילרים" }),
+        el("span", { text: t("podium.shareDailySpoilerFree") }),
       ),
     );
   }
@@ -801,7 +815,7 @@ export function createPodiumScreen(
     {
       id: "podium-grid",
       className: podiumGridClass,
-      attrs: { "aria-label": "שלושת המקומות הראשונים" },
+      attrs: { "aria-label": t("podium.topThreeAria") },
     },
     ...podiumEntries.map((entry, idx) => {
       const isMe = entry.player.id === localPlayerId;
@@ -834,7 +848,7 @@ export function createPodiumScreen(
       name: rarestName,
       playerNames: [room.rarestOverall.nickname],
       chipLabel: `💎 ${rarestName}`,
-      subtitleDetail: `השם הכי נדיר במשחק • הוגש ע״י ${room.rarestOverall.nickname}`,
+      subtitleDetail: t("podium.rarestOverallDetail", { nickname: room.rarestOverall.nickname }),
     });
   }
   const mostCommonName =
@@ -847,7 +861,9 @@ export function createPodiumScreen(
       name: mostCommonName,
       playerNames: [room.mostCommonOverall.nickname],
       chipLabel: `😅 ${mostCommonName}`,
-      subtitleDetail: `השם הכי נפוץ במשחק • הוגש ע״י ${room.mostCommonOverall.nickname}`,
+      subtitleDetail: t("podium.mostCommonOverallDetail", {
+        nickname: room.mostCommonOverall.nickname,
+      }),
     });
   }
 
@@ -991,7 +1007,7 @@ export function createPodiumScreen(
           "div",
           { className: "flex items-center gap-1.5 text-xs font-bold text-violet-300" },
           icon(Gem, "w-4 h-4"),
-          el("span", { text: "השם הכי נדיר 💎" }),
+          el("span", { text: t("podium.rarestTitle") }),
         ),
         room.rarestOverall
           ? buildNameHighlightBody(
@@ -1000,7 +1016,7 @@ export function createPodiumScreen(
             )
           : el("div", {
               className: "text-sm text-slate-400",
-              text: "לא נמצא שם תקף במשחק זה",
+              text: t("podium.noValidName"),
             }),
       ),
       countryMeta.hasInsightsData && rarestName
@@ -1025,7 +1041,7 @@ export function createPodiumScreen(
           { className: "flex items-center gap-1.5 text-xs font-bold text-rose-300" },
           icon(Sparkles, "w-4 h-4"),
           el("span", {
-            text: showDuplicateTelepathy ? "טלפתיה במשחק 💥" : "השם הכי נפוץ 😅",
+            text: showDuplicateTelepathy ? t("podium.telepathyTitle") : t("podium.mostCommonTitle"),
           }),
         ),
         showDuplicateTelepathy
@@ -1034,11 +1050,15 @@ export function createPodiumScreen(
               { className: "space-y-0.5" },
               el("div", {
                 className: "text-xl font-black text-white",
-                text: formatHebrewCount(room.totalDuplicateCollisions, "התנגשות אחת", "התנגשויות"),
+                text: formatCount(
+                  room.totalDuplicateCollisions,
+                  t("podium.collisionOne"),
+                  t("podium.collisionOther"),
+                ),
               }),
               el("div", {
                 className: "text-xs text-slate-300",
-                text: "בחרתם בדיוק את אותם שמות!",
+                text: t("podium.sameNamesNote"),
               }),
             )
           : room.mostCommonOverall
@@ -1048,7 +1068,7 @@ export function createPodiumScreen(
               )
             : el("div", {
                 className: "text-sm text-slate-400",
-                text: "משחק נקי מפדיחות!",
+                text: t("podium.cleanGame"),
               }),
       ),
       countryMeta.hasInsightsData && mostCommonName
@@ -1070,7 +1090,7 @@ export function createPodiumScreen(
         "div",
         { className: "flex items-center gap-1.5 text-xs font-bold text-emerald-300" },
         icon(Target, "w-4 h-4"),
-        el("span", { text: "הכי עקבי/ת 🎯" }),
+        el("span", { text: t("podium.mostConsistentTitle") }),
       ),
       room.mostConsistentPlayer
         ? el(
@@ -1082,20 +1102,20 @@ export function createPodiumScreen(
             }),
             el("div", {
               className: "text-xs text-slate-300",
-              text: `${formatHebrewCount(
+              text: `${formatCount(
                 room.mostConsistentPlayer.validRounds,
-                "סיבוב תקף אחד",
-                "סיבובים תקפים",
-              )} • ${formatHebrewCount(
+                t("podium.validRoundOne"),
+                t("podium.validRoundOther"),
+              )} • ${formatCount(
                 room.mostConsistentPlayer.firstPlaceCount,
-                "ניצחון אחד",
-                "ניצחונות",
+                t("podium.winOne"),
+                t("podium.winOther"),
               )}`,
             }),
           )
         : el("div", {
             className: "text-sm text-slate-400",
-            text: "עדיין אין נתונים",
+            text: t("podium.noDataYet"),
           }),
     ),
   );
@@ -1104,7 +1124,7 @@ export function createPodiumScreen(
     "section",
     {
       className: "grid grid-cols-1 sm:grid-cols-3 gap-3",
-      attrs: { "aria-label": "שיאי המשחק" },
+      attrs: { "aria-label": t("podium.highlightsAria") },
     },
     ...highlightCards,
   );
@@ -1129,7 +1149,7 @@ export function createPodiumScreen(
     },
     el("h2", {
       className: "text-sm font-black text-slate-200",
-      text: "דירוג מלא",
+      text: t("podium.fullStandings"),
     }),
     extraStandingsList,
   );
@@ -1190,7 +1210,7 @@ export function createPodiumScreen(
               onKick: (id) => callbacks.onKickPlayer?.(id),
               buttonExtraClassName: "-my-1.5 -me-1.5",
               armedGroupExtraClassName: "-my-1.5 -me-1",
-              title: "הסרת שחקן מהחדר",
+              title: t("results.kickPlayerTitle"),
             })
           : null;
 
@@ -1221,7 +1241,7 @@ export function createPodiumScreen(
             { className: "flex items-center gap-1.5 shrink-0 ms-auto" },
             el("span", {
               className: "font-black text-amber-300 tabular-nums",
-              text: `${formatNumber(entry.player.score)} נק׳`,
+              text: t("count.points", { score: formatNumber(entry.player.score) }),
             }),
             kickControls,
           ),
@@ -1258,7 +1278,7 @@ export function createPodiumScreen(
     },
     icon(Share2, "w-5 h-5"),
     el("span", {
-      text: dailyChallenge ? "שתף אתגר יומי לוואטסאפ" : "שתף תוצאות לוואטסאפ",
+      text: dailyChallenge ? t("podium.shareDailyWhatsapp") : t("podium.shareResultsWhatsapp"),
     }),
   );
 
@@ -1274,7 +1294,11 @@ export function createPodiumScreen(
         },
         icon(RotateCcw, "w-5 h-5"),
         el("span", {
-          text: dailyChallenge ? "משחק סולו חופשי" : soloMode ? "משחק חדש" : "משחק חדש באותו חדר",
+          text: dailyChallenge
+            ? t("podium.freeSoloGame")
+            : soloMode
+              ? t("podium.newGame")
+              : t("podium.newGameSameRoom"),
         }),
       )
     : el(
@@ -1287,7 +1311,7 @@ export function createPodiumScreen(
         },
         icon(Users, "w-4 h-4 text-indigo-300 shrink-0"),
         el("span", {
-          text: "ממתינים למארח למשחק חדש — הישארו בחדר למשחק חוזר",
+          text: t("podium.waitingHostRematch"),
         }),
       );
 
@@ -1302,7 +1326,7 @@ export function createPodiumScreen(
       on: { click: () => callbacks.onReturnHome() },
     },
     icon(House, isHost ? "w-5 h-5" : "w-4 h-4"),
-    el("span", { text: isHost ? "חזרה למסך הבית" : "יציאה למסך הבית" }),
+    el("span", { text: isHost ? t("podium.returnHome") : t("podium.exitHome") }),
   );
 
   renderStandings(room);

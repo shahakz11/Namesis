@@ -462,12 +462,12 @@ export function createHomeScreen(
       },
     },
     icon(Eye, "w-4 h-4 shrink-0"),
-    el("span", { text: "הצטרף כצופה" }),
+    el("span", { text: t("home.spectateBtn") }),
   );
 
   const retryJoinBtn = createRecoveryActionButton({
     id: "btn-home-retry-join",
-    label: "נסה שוב",
+    label: t("home.retryBtn"),
     variant: "danger",
     shape: "pill",
     size: "sm",
@@ -480,7 +480,7 @@ export function createHomeScreen(
 
   const changeCodeBtn = createRecoveryActionButton({
     id: "btn-home-change-code",
-    label: "הזן קוד אחר",
+    label: t("home.tryOtherCodeBtn"),
     variant: "neutral",
     shape: "pill",
     size: "sm",
@@ -491,7 +491,7 @@ export function createHomeScreen(
 
   const createRoomFromErrorBtn = createRecoveryActionButton({
     id: "btn-home-create-from-error",
-    label: "פתח חדר חדש",
+    label: t("home.openNewRoomBtn"),
     variant: "amber",
     shape: "pill",
     size: "sm",
@@ -535,7 +535,7 @@ export function createHomeScreen(
   });
   const errorBanner = errorBannerView.element;
 
-  const joinBtnLabel = el("span", { text: "הצטרפות למשחק" });
+  const joinBtnLabel = el("span", { text: t("home.joinBtn") });
   const joinBtnIcon = el(
     "span",
     { className: "inline-flex" },
@@ -854,27 +854,27 @@ export function createHomeScreen(
 
     const hostResume = createResumeBanner({
       bannerId: "resume-host-session-banner",
-      heading: "המשך אירוח חדר פעיל",
+      heading: t("home.resumeHostHeading"),
       body: [
-        "חדר ",
+        t("home.resumeHostRoomPrefix"),
         el("bdi", {
           attrs: { dir: "ltr" },
           text: activeHostResume.roomCode,
         }),
-        ` (${phaseLabel}${playersSuffix}) נשמר לאחר הרענון — לחצו כדי להמשיך ולאחד את השחקנים.`,
+        t("home.resumeHostBody", { phaseLabel, playersSuffix }),
       ],
       cardAccentClass: "border-emerald-400/50 bg-emerald-500/10",
       iconBadgeAccentClass: "bg-emerald-400/20 border-emerald-400/45 text-emerald-300",
       headingAccentClass: "text-emerald-200",
       iconEl: icon(Crown, "w-4 h-4"),
       actionId: "btn-resume-host-session",
-      actionLabel: "המשך אירוח החדר",
+      actionLabel: t("home.resumeHostAction"),
       actionAccentClass: "bg-emerald-400 hover:bg-emerald-300 shadow-emerald-950/40",
       onAction: () => {
         callbacks.onResumeHostSession?.();
       },
       dismissId: "btn-dismiss-resume-host",
-      dismissAriaLabel: "התעלם מהמשך אירוח החדר",
+      dismissAriaLabel: t("home.resumeHostDismissAria"),
       onDismiss: () => {
         transferFocusIfContained(resumeHostBanner, resumeBtn, soloBtn, roomInput, nickInput);
         resumeHostBanner?.remove();
@@ -899,11 +899,11 @@ export function createHomeScreen(
   if (activeResume?.roomCode && activeResume.nickname) {
     const playerResume = createResumeBanner({
       bannerId: "resume-session-banner",
-      heading: "חזרה למשחק הפעיל",
+      heading: t("home.resumePlayerHeading"),
       body: [
-        "יצאת בטעות מחדר ",
+        t("home.resumePlayerPrefix"),
         el("bdi", { text: activeResume.roomCode }),
-        "? חזור למשחק כ-",
+        t("home.resumePlayerMid"),
         el("bdi", { text: activeResume.nickname }),
       ],
       cardAccentClass: "border-amber-400/50 bg-amber-500/10",
@@ -911,7 +911,7 @@ export function createHomeScreen(
       headingAccentClass: "text-amber-200",
       iconEl: icon(RotateCcw, "w-4 h-4"),
       actionId: "btn-resume-session",
-      actionLabel: "חזור למשחק",
+      actionLabel: t("home.resumePlayerAction"),
       actionAccentClass: "bg-amber-400 hover:bg-amber-300 shadow-amber-950/40",
       onAction: () => {
         if (callbacks.onResumeSession) {
@@ -921,7 +921,7 @@ export function createHomeScreen(
         }
       },
       dismissId: "btn-dismiss-resume",
-      dismissAriaLabel: "התעלם מחזרה למשחק",
+      dismissAriaLabel: t("home.resumePlayerDismissAria"),
       onDismiss: () => {
         transferFocusIfContained(resumeBanner, resumeHostBtn, soloBtn, roomInput, nickInput);
         resumeBanner?.remove();
@@ -1075,7 +1075,7 @@ export function createHomeScreen(
         },
       },
       icon(ChartColumn, "w-4 h-4 text-amber-300 shrink-0"),
-      el("span", { text: "ארכיון וסטטיסטיקה" }),
+      el("span", { text: t("home.dailyArchiveBtn") }),
     );
 
     dailyCard = el(

@@ -197,7 +197,7 @@ export function createToastController(root: HTMLElement, modalRoot: HTMLElement)
       id: "toast-region",
       attrs: {
         role: "region",
-        "aria-label": "התראות מערכת",
+        "aria-label": t("nav.toastsAria"),
         hidden: true,
       },
     },
@@ -376,7 +376,7 @@ export function createToastController(root: HTMLElement, modalRoot: HTMLElement)
             "min-h-[44px] min-w-[44px] shrink-0 rounded-full text-slate-300 hover:text-white hover:bg-white/10 active:scale-95 transition inline-flex items-center justify-center",
           attrs: {
             type: "button",
-            "aria-label": "סגור התראה",
+            "aria-label": t("nav.dismissToastAria"),
           },
           dataset: { toastDismiss: "true" },
           on: {
@@ -754,7 +754,9 @@ export function mountNamesisApp(
   let room: RoomState | null = null;
   let selectedHomeCountry: GameCountry = "IL";
   let localPlayerId: string | null = null;
-  let hostNickname = "מארח";
+  let hostNickname = t("app.defaultHostNick");
+  let isLocaleRerender = false;
+  let reopenActiveModalForLocale: (() => void) | null = null;
   let isSoloSession = false;
   let activeDailyChallenge: {
     dateKey: string;
@@ -975,61 +977,61 @@ export function mountNamesisApp(
       on: {
         click: () => {
           sound.unlock();
-          if (!room || isSoloSession || room.phase === "lobby") return;
-          const gen = ++modalGeneration;
-          const openWithModule = (mod: typeof import("./modals")): void => {
-            if (
-              disposed ||
-              gen !== modalGeneration ||
-              !room ||
-              isSoloSession ||
-              room.phase === "lobby"
-            ) {
-              return;
-            }
-            if (activeModal) {
-              activeModal.close();
-            }
-            const inviteModal = mod.openRoomInviteModal(modalRoot, {
-              roomCode: room.code,
-              baseUrl: publicBaseUrl,
-              onNotify: showToast,
-              canToggleLock: role === "host" && !isSoloSession,
-              isLocked: Boolean(room.isLocked),
-              onToggleLock: () => toggleRoomLock(),
-              canToggleSpectators: role === "host" && !isSoloSession,
-              allowSpectators: room.settings.allowSpectators !== false,
-              onToggleSpectators: () => toggleAllowSpectators(),
-              onClose: () => {
-                if (activeInviteModal === inviteModal) {
-                  activeInviteModal = null;
-                }
-                activeModal = null;
-                syncToastBottomOffset(false);
-              },
-            });
-            activeInviteModal = inviteModal;
-            activeModal = inviteModal;
-          };
-          const loaded = modalsLoader.get();
-          if (loaded) {
-            openWithModule(loaded);
-            return;
-          }
-          void modalsLoader
-            .load()
-            .then(openWithModule)
-            .catch(() => {
-              if (!disposed && gen === modalGeneration) {
-                showToast("שגיאה בטעינת חלון ההזמנה — נסו שוב");
-              }
-            });
+          openInviteModalForCurrentRoom();
         },
       },
     },
     icon(QrCode, "w-4 h-4 shrink-0"),
     headerRoomCodeLabel,
   );
+
+  const openInviteModalForCurrentRoom = (): void => {
+    if (!room || isSoloSession || room.phase === "lobby") return;
+    const gen = ++modalGeneration;
+    const openWithModule = (mod: typeof import("./modals")): void => {
+      if (disposed || gen !== modalGeneration || !room || isSoloSession || room.phase === "lobby") {
+        return;
+      }
+      if (activeModal) {
+        activeModal.close();
+      }
+      const inviteModal = mod.openRoomInviteModal(modalRoot, {
+        roomCode: room.code,
+        baseUrl: publicBaseUrl,
+        onNotify: showToast,
+        canToggleLock: role === "host" && !isSoloSession,
+        isLocked: Boolean(room.isLocked),
+        onToggleLock: () => toggleRoomLock(),
+        canToggleSpectators: role === "host" && !isSoloSession,
+        allowSpectators: room.settings.allowSpectators !== false,
+        onToggleSpectators: () => toggleAllowSpectators(),
+        onClose: () => {
+          if (activeInviteModal === inviteModal) {
+            activeInviteModal = null;
+          }
+          activeModal = null;
+          reopenActiveModalForLocale = null;
+          syncToastBottomOffset(false);
+        },
+      });
+      activeInviteModal = inviteModal;
+      activeModal = inviteModal;
+      reopenActiveModalForLocale = openInviteModalForCurrentRoom;
+    };
+    const loaded = modalsLoader.get();
+    if (loaded) {
+      openWithModule(loaded);
+      return;
+    }
+    void modalsLoader
+      .load()
+      .then(openWithModule)
+      .catch(() => {
+        if (!disposed && gen === modalGeneration) {
+          showToast(t("app.inviteLoadErr"));
+        }
+      });
+  };
 
   const headerSpectatorCountLabel = el("span", { text: "" });
   const headerSpectatorPill = el(
@@ -1079,34 +1081,7 @@ export function mountNamesisApp(
       on: {
         click: () => {
           sound.unlock();
-          const gen = ++modalGeneration;
-          const openWithModule = (mod: typeof import("./modals")): void => {
-            if (disposed || gen !== modalGeneration) return;
-            if (activeModal) {
-              activeModal.close();
-            }
-            activeModal = mod.openHowToPlayModal(
-              modalRoot,
-              () => {
-                activeModal = null;
-                syncToastBottomOffset(false);
-              },
-              room ? resolveGameCountry(room.settings.country) : selectedHomeCountry,
-            );
-          };
-          const loaded = modalsLoader.get();
-          if (loaded) {
-            openWithModule(loaded);
-            return;
-          }
-          void modalsLoader
-            .load()
-            .then(openWithModule)
-            .catch(() => {
-              if (!disposed && gen === modalGeneration) {
-                showToast(t("nav.helpErr"));
-              }
-            });
+          openHowToPlayModalForCurrentContext();
         },
       },
     },
@@ -1114,7 +1089,40 @@ export function mountNamesisApp(
     helpBtnLabel,
   );
 
-  const langHeSegment = el("span", { text: "עב" });
+  const openHowToPlayModalForCurrentContext = (): void => {
+    const gen = ++modalGeneration;
+    const openWithModule = (mod: typeof import("./modals")): void => {
+      if (disposed || gen !== modalGeneration) return;
+      if (activeModal) {
+        activeModal.close();
+      }
+      activeModal = mod.openHowToPlayModal(
+        modalRoot,
+        () => {
+          activeModal = null;
+          reopenActiveModalForLocale = null;
+          syncToastBottomOffset(false);
+        },
+        room ? resolveGameCountry(room.settings.country) : selectedHomeCountry,
+      );
+      reopenActiveModalForLocale = openHowToPlayModalForCurrentContext;
+    };
+    const loaded = modalsLoader.get();
+    if (loaded) {
+      openWithModule(loaded);
+      return;
+    }
+    void modalsLoader
+      .load()
+      .then(openWithModule)
+      .catch(() => {
+        if (!disposed && gen === modalGeneration) {
+          showToast(t("nav.helpErr"));
+        }
+      });
+  };
+
+  const langHeSegment = el("span", { text: t("nav.langHeCode") });
   const langDivider = el("span", {
     className: "text-slate-500 font-normal",
     text: " | ",
@@ -1402,7 +1410,7 @@ export function mountNamesisApp(
         );
       }
     }
-    // Keep "איך משחקים?" / "How to play?" label visible on Home (plenty of space) and icon-only on <sm inside a room so 390px mobile never clips #btn-mute
+    // Keep "How to play?" label visible on Home (plenty of space) and icon-only on <sm inside a room so 390px mobile never clips #btn-mute
     helpBtnLabel.textContent = t("nav.help");
     helpBtn.setAttribute("aria-label", t("nav.help"));
     helpBtnLabel.className = inRoom ? "hidden sm:inline whitespace-nowrap" : "whitespace-nowrap";
@@ -1428,10 +1436,10 @@ export function mountNamesisApp(
         lastAnnouncedSpectatorCount = spectatorCount;
         announcePolite(
           spectatorCount === 0
-            ? "אין צופים מחוברים בחדר"
+            ? t("nav.specsNoneAria")
             : spectatorCount === 1
-              ? "צופה אחד מחובר בחדר"
-              : `${spectatorCount} צופים מחוברים בחדר`,
+              ? t("nav.specsOneAria")
+              : t("nav.specsAria", { count: spectatorCount }),
         );
       }
     } else {
@@ -1467,7 +1475,7 @@ export function mountNamesisApp(
     sound.unlock();
     if (ev.repeat) return;
     const isAltOnly = ev.altKey && !ev.ctrlKey && !ev.metaKey && !ev.shiftKey;
-    const isMuteKey = ev.code === "KeyM" || ev.key === "m" || ev.key === "M" || ev.key === "צ";
+    const isMuteKey = ev.code === "KeyM" || ev.key === "m" || ev.key === "M" || ev.key === "\u05E6";
     if (isAltOnly && isMuteKey) {
       if (activeModal || reconnectOverlay || modalRoot.querySelector("dialog[open]")) {
         return;
@@ -1600,7 +1608,7 @@ export function mountNamesisApp(
         .then(mountOverlay)
         .catch(() => {
           if (!disposed && reconnectOverlayWanted) {
-            showToast("החיבור למארח אבד — נסו להתחבר מחדש");
+            showToast(t("app.hostConnectionLost"));
           }
         });
     } else {
@@ -1664,7 +1672,7 @@ export function mountNamesisApp(
       avatarEmoji = fallback.emoji;
       avatarColor = fallback.color;
     } else if (senderId === localPlayerId) {
-      senderNickname = hostNickname.trim() || "מארח";
+      senderNickname = hostNickname.trim() || t("app.defaultHostNick");
       const fallback = getFallbackAvatar(senderId);
       avatarEmoji = isValidAvatarEmoji(preferredAvatar.emoji)
         ? preferredAvatar.emoji
@@ -1912,7 +1920,7 @@ export function mountNamesisApp(
     if (!room || role !== "host") return;
 
     if (countActivePlayers(room) < 2) {
-      showToast("נדרשים לפחות 2 שחקנים כדי להתחיל");
+      showToast(t("app.minPlayersToStart"));
       return;
     }
 
@@ -1923,7 +1931,7 @@ export function mountNamesisApp(
         roomCountry,
       );
       if (activeCustomPool.length === 0) {
-        showToast("יש לבחור לפחות חוק אחד במצב מותאם אישית");
+        showToast(t("app.customRuleRequired"));
         return;
       }
     }
@@ -2149,7 +2157,7 @@ export function mountNamesisApp(
       })
       .catch(() => {
         if (!disposed && room && role === "host" && room.code === roomCode) {
-          showToast("שגיאה בטעינת מאגר השמות — נסו שוב");
+          showToast(t("app.namesDbLoadErr"));
         }
       });
   };
@@ -2712,8 +2720,8 @@ export function mountNamesisApp(
         kind: failureStage,
         message:
           failureStage === "db_load_failed"
-            ? "שגיאה בטעינת מאגר השמות"
-            : "שגיאה בחישוב תוצאות הסיבוב",
+            ? t("app.namesDbLoadShortErr")
+            : t("app.roundScoringErr"),
         occurredAt: Date.now(),
       };
       broadcastHostRoom({ immediateStorage: true });
@@ -2909,7 +2917,7 @@ export function mountNamesisApp(
 
     broadcastHostRoom({ immediateStorage: true });
     syncScreenView();
-    showToast(isSoloSession ? "מוכנים למשחק חדש!" : "חדר מוכן למשחק חדש!");
+    showToast(isSoloSession ? t("app.readyNewGameSolo") : t("app.readyNewGameParty"));
   };
 
   /* ------------------------------------------------------------------------ */
@@ -2924,7 +2932,7 @@ export function mountNamesisApp(
 
     if (enabled) {
       const existing = getOwnRecordValue(targetRoom.players, hId);
-      const desired = rawNick.trim().slice(0, 18) || "מארח";
+      const desired = rawNick.trim().slice(0, 18) || t("app.defaultHostNick");
       hostNickname = desired;
       const safeNick = disambiguateNickname(desired, targetRoom.players, hId);
       targetRoom.players[hId] = existing
@@ -2984,11 +2992,9 @@ export function mountNamesisApp(
       broadcastHostRoom();
       mountedView?.lobby?.patch(room, peerStatus);
     } else if (hitRoomCap) {
-      showToast(`החדר מלא (מקסימום ${MAX_PLAYERS_PER_ROOM} שחקנים)`);
+      showToast(t("app.roomFullMax", { max: MAX_PLAYERS_PER_ROOM }));
     } else {
-      showToast(
-        isSoloSession ? "הגעת למקסימום הבוטים במשחק (6)" : "הגעתם למקסימום הבוטים בחדר (6)",
-      );
+      showToast(isSoloSession ? t("app.maxBotsSolo") : t("app.maxBotsParty"));
     }
   };
 
@@ -3015,8 +3021,8 @@ export function mountNamesisApp(
     if (room.phase === "lobby") {
       mountedView?.lobby?.patch(room, peerStatus, getActiveBlockedPlayers());
     }
-    const label = entry?.nickname ?? "השחקן";
-    showToast(`${label} שוחרר/ה מחסימה ויכול/ה להצטרף מחדש`);
+    const label = entry?.nickname ?? t("app.defaultKickedLabel");
+    showToast(t("app.playerUnblocked", { name: label }));
     return true;
   };
 
@@ -3029,11 +3035,7 @@ export function mountNamesisApp(
       mountedView?.lobby?.patch(room, peerStatus, getActiveBlockedPlayers());
     }
     if (count > 0) {
-      showToast(
-        count === 1
-          ? "החסימה הזמנית בוטלה — ניתן להצטרף מחדש"
-          : `כל ${count} החסימות הזמניות בוטלו — ניתן להצטרף מחדש`,
-      );
+      showToast(count === 1 ? t("app.singleBlockCleared") : t("app.allBlocksCleared", { count }));
     }
   };
 
@@ -3054,10 +3056,10 @@ export function mountNamesisApp(
     activeInviteModal?.updateLockState(nextLocked);
     showToast(
       nextLocked
-        ? "החדר ננעל להצטרפויות חדשות"
+        ? t("app.roomLockedToast")
         : clearedActiveBlocks
-          ? "החדר נפתח להצטרפויות חדשות וכל החסימות הזמניות בוטלו"
-          : "החדר נפתח להצטרפויות חדשות",
+          ? t("app.roomUnlockedWithBlocks")
+          : t("app.roomUnlockedToast"),
     );
   };
 
@@ -3068,7 +3070,7 @@ export function mountNamesisApp(
     broadcastHostRoom({ immediateStorage: true });
     patchActiveRoomView();
     activeInviteModal?.updateSpectatorsAllowed(nextAllowed);
-    showToast(nextAllowed ? "מצב צפייה הופעל לחדר" : "מצב צפייה כובה לחדר");
+    showToast(nextAllowed ? t("app.spectatorsEnabled") : t("app.spectatorsDisabled"));
   };
 
   const kickPlayerFromRoom = (playerId: string): void => {
@@ -3087,7 +3089,7 @@ export function mountNamesisApp(
 
     if (!target.isBot) {
       blockKickedPlayer(target);
-      hostTransport?.kickPeer(playerId, "המארח הסיר אותך מהחדר");
+      hostTransport?.kickPeer(playerId, t("app.kickedByHost"));
     }
 
     broadcastHostRoom();
@@ -3104,14 +3106,14 @@ export function mountNamesisApp(
       mountedView?.podium?.patch(room);
     }
     if (isSoloSession) {
-      showToast(`${target.nickname} הוסר/ה מהמשחק`);
+      showToast(t("app.playerRemovedGame", { name: target.nickname }));
     } else if (target.isBot) {
-      showToast(`${target.nickname} הוסר/ה מהחדר`);
+      showToast(t("app.playerRemovedRoom", { name: target.nickname }));
     } else {
-      showToast(`${target.nickname} הוסר/ה מהחדר ונחסם/ה מהצטרפות חוזרת ל-5 דקות`, {
+      showToast(t("app.playerRemovedBlocked", { name: target.nickname }), {
         action: {
-          label: "בטל חסימה",
-          ariaLabel: `בטל חסימה ל-${target.nickname}`,
+          label: t("app.unblock"),
+          ariaLabel: t("app.unblockAria", { name: target.nickname }),
           onClick: () => {
             unblockPlayerFromRoom(target.id);
           },
@@ -3160,7 +3162,7 @@ export function mountNamesisApp(
         } else if (status === "ready" && wasDropped) {
           hostHadConnectionDrop = false;
           if (!isSoloSession) {
-            showToast("החיבור לחדר חזר!");
+            showToast(t("app.reconnected"));
           }
         }
         if (activeCode && room.code !== activeCode) {
@@ -3188,13 +3190,13 @@ export function mountNamesisApp(
       },
       onClientJoin: (playerId, nickname, isRejoin, avatar, asSpectator) => {
         if (!room || role !== "host") {
-          return { accepted: false, reason: "החדר אינו פעיל" };
+          return { accepted: false, reason: t("app.errRoomInactive") };
         }
         if (!isSafeIdentifier(playerId, 2, 64)) {
-          return { accepted: false, reason: "מזהה שחקן לא תקין" };
+          return { accepted: false, reason: t("app.errInvalidPlayerId") };
         }
         if (isReservedLocalPlayerId(playerId)) {
-          return { accepted: false, reason: "מזהה השחקן שמור למארח או לבוט" };
+          return { accepted: false, reason: t("app.errReservedPlayerId") };
         }
         if (!room.spectators) {
           room.spectators = {};
@@ -3204,10 +3206,10 @@ export function mountNamesisApp(
         const existing = getOwnRecordValue(room.players, playerId);
         if (existing) {
           if (existing.isHost || existing.isBot) {
-            return { accepted: false, reason: "לא ניתן להתחבר למושב של מארח או בוט" };
+            return { accepted: false, reason: t("app.errReservedSeat") };
           }
           if (!isRejoin) {
-            return { accepted: false, reason: "שחקן עם מזהה זה כבר מחובר לחדר" };
+            return { accepted: false, reason: t("app.errPlayerAlreadyConnected") };
           }
           existing.connected = true;
           existing.ready = false;
@@ -3225,13 +3227,13 @@ export function mountNamesisApp(
           };
         }
 
-        const blockedReason = "הוסרת מהחדר על ידי המארח ולא ניתן להצטרף מחדש כרגע";
+        const blockedReason = t("app.errBlockedByHost");
 
         // 2. Returning spectator authenticated via REJOIN
         const existingSpectator = getOwnRecordValue(room.spectators, playerId);
         if (existingSpectator) {
           if (!isRejoin) {
-            return { accepted: false, reason: "צופה עם מזהה זה כבר מחובר לחדר" };
+            return { accepted: false, reason: t("app.errSpectatorAlreadyConnected") };
           }
           if (isPlayerBlockedFromRoom(playerId, existingSpectator.nickname)) {
             return {
@@ -3273,7 +3275,7 @@ export function mountNamesisApp(
           if (!allowSpectators) {
             return {
               accepted: false,
-              reason: "המארח כיבה כרגע את מצב הצפייה בחדר",
+              reason: t("app.errSpectatorsDisabled"),
               canSpectate: false,
               spectatorCount: connectedSpectators,
             };
@@ -3281,12 +3283,15 @@ export function mountNamesisApp(
           if (totalSpectators >= MAX_SPECTATORS_PER_ROOM) {
             return {
               accepted: false,
-              reason: `מכסת הצופים בחדר מלאה (מקסימום ${MAX_SPECTATORS_PER_ROOM} צופים)`,
+              reason: t("app.errSpectatorsFull", { max: MAX_SPECTATORS_PER_ROOM }),
               canSpectate: false,
               spectatorCount: connectedSpectators,
             };
           }
-          const assignedNickname = disambiguateNickname(nickname || "צופה", room.players);
+          const assignedNickname = disambiguateNickname(
+            nickname || t("app.defaultSpectatorNick"),
+            room.players,
+          );
           const spectator: Spectator = {
             id: playerId,
             nickname: assignedNickname,
@@ -3307,13 +3312,13 @@ export function mountNamesisApp(
           };
         }
 
-        const spectateLiveSuffix = " — אפשר לצפות במשחק בזמן אמת.";
+        const spectateLiveSuffix = t("app.spectateLiveSuffix");
         if (room.isLocked) {
           return {
             accepted: false,
             reason: canAcceptSpectator
-              ? `החדר נעול להצטרפות שחקנים${spectateLiveSuffix}`
-              : "החדר נעול על ידי המארח ולא ניתן להצטרף כרגע",
+              ? t("app.errRoomLockedSpectate", { suffix: spectateLiveSuffix })
+              : t("app.errRoomLocked"),
             canSpectate: canAcceptSpectator,
             spectatorCount: connectedSpectators,
           };
@@ -3323,8 +3328,11 @@ export function mountNamesisApp(
           return {
             accepted: false,
             reason: canAcceptSpectator
-              ? `החדר מלא (${MAX_PLAYERS_PER_ROOM}/${MAX_PLAYERS_PER_ROOM} שחקנים)${spectateLiveSuffix}`
-              : `החדר מלא (מקסימום ${MAX_PLAYERS_PER_ROOM} שחקנים)`,
+              ? t("app.errRoomFullSpectate", {
+                  max: MAX_PLAYERS_PER_ROOM,
+                  suffix: spectateLiveSuffix,
+                })
+              : t("app.roomFullMax", { max: MAX_PLAYERS_PER_ROOM }),
             canSpectate: canAcceptSpectator,
             spectatorCount: connectedSpectators,
           };
@@ -3403,31 +3411,31 @@ export function mountNamesisApp(
       },
       onClientClaimSeat: (playerId, requestedNickname, avatar) => {
         if (!room || role !== "host") {
-          return { accepted: false, reason: "החדר אינו פעיל" };
+          return { accepted: false, reason: t("app.errRoomInactive") };
         }
         if (!isSafeIdentifier(playerId, 2, 64)) {
-          return { accepted: false, reason: "מזהה שחקן לא תקין" };
+          return { accepted: false, reason: t("app.errInvalidPlayerId") };
         }
         if (isReservedLocalPlayerId(playerId)) {
-          return { accepted: false, reason: "מזהה השחקן שמור למארח או לבוט" };
+          return { accepted: false, reason: t("app.errReservedPlayerId") };
         }
         if (room.phase !== "lobby") {
-          return { accepted: false, reason: "ניתן לתפוס מושב רק בלובי" };
+          return { accepted: false, reason: t("app.errClaimOnlyLobby") };
         }
         if (room.isLocked) {
           return {
             accepted: false,
-            reason: "החדר נעול על ידי המארח ולא ניתן לתפוס מושב כרגע",
+            reason: t("app.errClaimLocked"),
           };
         }
         const existingSpectator = getOwnRecordValue(room.spectators, playerId);
         if (!existingSpectator) {
-          return { accepted: false, reason: "רק צופים מחוברים יכולים לתפוס מושב" };
+          return { accepted: false, reason: t("app.errClaimSpectatorsOnly") };
         }
         const trimmedRequested = requestedNickname?.trim().slice(0, 18) ?? "";
         const desiredNickname =
           trimmedRequested.length >= 2 ? trimmedRequested : existingSpectator.nickname;
-        const blockedReason = "הוסרת מהחדר על ידי המארח ולא ניתן להצטרף מחדש כרגע";
+        const blockedReason = t("app.errBlockedByHost");
         if (
           isPlayerBlockedFromRoom(playerId, desiredNickname) ||
           isPlayerBlockedFromRoom(playerId, existingSpectator.nickname)
@@ -3437,7 +3445,7 @@ export function mountNamesisApp(
         if (Object.keys(room.players).length >= MAX_PLAYERS_PER_ROOM) {
           return {
             accepted: false,
-            reason: `החדר מלא (מקסימום ${MAX_PLAYERS_PER_ROOM} שחקנים)`,
+            reason: t("app.roomFullMax", { max: MAX_PLAYERS_PER_ROOM }),
           };
         }
 
@@ -3553,7 +3561,7 @@ export function mountNamesisApp(
     // Begin loading the active country's names dataset in parallel
     void ensureHostDb(sessionCountry).catch(() => {
       if (!disposed && screen === "room" && role === "host") {
-        showToast("שגיאה בטעינת מאגר השמות — נסו שוב");
+        showToast(t("app.namesDbLoadErr"));
       }
     });
 
@@ -3621,7 +3629,7 @@ export function mountNamesisApp(
         savePlayerProfile({ nickname: providedNick });
       }
       soloNicknameInputValue = effectiveSavedNick;
-      const nick = effectiveSavedNick || "שחקן";
+      const nick = effectiveSavedNick || t("app.defaultPlayerNick");
       ensureHostPlayer(newRoom, true, nick);
       for (let i = 0; i < 3; i += 1) {
         const bot = createBotPlayer(newRoom.players, "medium", false, newRoom.settings.country);
@@ -3638,11 +3646,11 @@ export function mountNamesisApp(
     }
 
     if (preserved) {
-      const preservedNick = preserved.nickname.trim().slice(0, 18) || "מארח";
+      const preservedNick = preserved.nickname.trim().slice(0, 18) || t("app.defaultHostNick");
       ensureHostPlayer(newRoom, true, preservedNick);
     } else {
       localPlayerId = null;
-      hostNickname = "מארח";
+      hostNickname = t("app.defaultHostNick");
     }
 
     const transportGen = ++transportGeneration;
@@ -3689,14 +3697,14 @@ export function mountNamesisApp(
           if (room) {
             mountedView?.lobby?.patch(room, peerStatus);
           }
-          showToast("שגיאה בטעינת רכיב התקשורת — בדקו את החיבור ונסו שוב");
+          showToast(t("app.transportLoadErr"));
         });
     }
 
     broadcastHostRoom({ immediateStorage: true });
     syncScreenView();
     if (preserved) {
-      showToast("חדר מסיבה נפתח עם ההגדרות והכינוי שלך!");
+      showToast(t("app.partyOpened"));
     }
   };
 
@@ -3712,7 +3720,7 @@ export function mountNamesisApp(
     // Begin loading the restored room's country dataset in parallel
     void ensureHostDb(restoredRoom.settings.country).catch(() => {
       if (!disposed && screen === "room" && role === "host") {
-        showToast("שגיאה בטעינת מאגר השמות — נסו שוב");
+        showToast(t("app.namesDbLoadErr"));
       }
     });
     restoredRoom.isLocked = Boolean(restoredRoom.isLocked);
@@ -3742,7 +3750,7 @@ export function mountNamesisApp(
     hostHadConnectionDrop = false;
     pendingPlayerSubmitRound = null;
     submittedSoundRound = -1;
-    hostNickname = saved.hostNickname || "מארח";
+    hostNickname = saved.hostNickname || t("app.defaultHostNick");
     if (restoredRoom.settings.hostPlays) {
       const defaultHostId = hostPlayerIdFor(restoredRoom.code);
       if (saved.localPlayerId && getOwnRecordValue(restoredRoom.players, saved.localPlayerId)) {
@@ -3820,7 +3828,7 @@ export function mountNamesisApp(
           if (room) {
             mountedView?.lobby?.patch(room, peerStatus);
           }
-          showToast("שגיאה בטעינת רכיב התקשורת — בדקו את החיבור ונסו שוב");
+          showToast(t("app.transportLoadErr"));
         });
     }
 
@@ -3909,7 +3917,7 @@ export function mountNamesisApp(
     if (!reason) return false;
     return (
       reason === INVALID_REJOIN_REASON ||
-      reason.includes("אסימון") ||
+      reason.includes("\u05D0\u05E1\u05D9\u05DE\u05D5\u05DF") ||
       reason.toLowerCase().includes("reconnect token")
     );
   };
@@ -3925,7 +3933,8 @@ export function mountNamesisApp(
     sound.unlock();
     const code = sanitizeRoomCode(rawCode);
     const trimmedNickname = rawNickname.trim();
-    const nickname = asSpectator && trimmedNickname.length < 2 ? "צופה" : trimmedNickname;
+    const nickname =
+      asSpectator && trimmedNickname.length < 2 ? t("app.defaultSpectatorNick") : trimmedNickname;
     const validChosenAvatar: PlayerAvatar | null =
       chosenAvatar &&
       isValidAvatarEmoji(chosenAvatar.emoji) &&
@@ -3940,7 +3949,7 @@ export function mountNamesisApp(
     }
 
     if (!isValidRoomCode(code)) {
-      homeError = "קוד חדר חייב להכיל 4 עד 6 אותיות או ספרות באנגלית";
+      homeError = t("app.invalidRoomCode");
       homeErrorField = "room";
       homeCanSpectate = false;
       homeSpectatorCount = 0;
@@ -3948,7 +3957,7 @@ export function mountNamesisApp(
       return;
     }
     if (!asSpectator && (nickname.length < 2 || nickname.length > 18)) {
-      homeError = "הכינוי חייב להיות באורך 2 עד 18 תווים";
+      homeError = t("app.invalidNickname");
       homeErrorField = "nick";
       homeCanSpectate = false;
       homeSpectatorCount = 0;
@@ -3993,8 +4002,7 @@ export function mountNamesisApp(
       if (isJoining && screen === "home") {
         isJoining = false;
         teardownTransports();
-        homeError =
-          "לא הצלחנו להתחבר לחדר. ודאו שקוד החדר מדויק, שהמארח פתוח, או נסו מרשת Wi-Fi אחרת.";
+        homeError = t("app.joinFailedHelp");
         homeErrorField = "form";
         mountedView?.home?.updateJoinStatus(false, homeError, homeErrorField);
       }
@@ -4065,7 +4073,7 @@ export function mountNamesisApp(
             teardownTransports();
             homeError = isInvalidReconnectTokenReason(ack.reason)
               ? INVALID_REJOIN_REASON
-              : ack.reason || "ההצטרפות לחדר נדחתה";
+              : ack.reason || t("app.joinRejected");
             homeErrorField = "form";
             homeCanSpectate = Boolean(ack.canSpectate);
             homeSpectatorCount =
@@ -4117,7 +4125,7 @@ export function mountNamesisApp(
 
           if (promotedFromSpectator) {
             syncHeaderChrome();
-            showToast("תפסת מושב במשחק!");
+            showToast(t("app.seatClaimed"));
           }
 
           if (ack.room) {
@@ -4141,7 +4149,7 @@ export function mountNamesisApp(
           isDeepLinked = false;
           initialRoomCode = "";
           leaveToHome();
-          showToast(reason || "הוסרת מהחדר על ידי המארח");
+          showToast(reason || t("app.kickedDefault"));
         },
         onReactionBurst: (burst) => {
           if (disposed || !room || !isReactionPhase(room.phase)) return;
@@ -4155,14 +4163,14 @@ export function mountNamesisApp(
               return;
             }
             isJoining = false;
-            homeError = message || "שגיאת חיבור לחדר";
+            homeError = message || t("app.roomConnErr");
             homeErrorField = "form";
             homeCanSpectate = false;
             homeSpectatorCount = 0;
             mountedView?.home?.updateJoinStatus(false, homeError, homeErrorField);
           } else {
             mountedView?.lobby?.resetClaimPending?.();
-            showToast(message || "שגיאת תקשורת עם המארח");
+            showToast(message || t("app.hostCommErr"));
           }
         },
         onHostDisconnected: () => {
@@ -4218,7 +4226,7 @@ export function mountNamesisApp(
           if (disposed || transportGen !== transportGeneration) return;
           clearJoinTimeout();
           isJoining = false;
-          homeError = "שגיאה בטעינת רכיב ההתחברות — בדקו את החיבור ונסו שוב";
+          homeError = t("app.clientLoadErr");
           homeErrorField = "form";
           homeCanSpectate = false;
           homeSpectatorCount = 0;
@@ -4358,7 +4366,7 @@ export function mountNamesisApp(
           savedAt: Date.now(),
         });
         syncHeaderChrome();
-        showToast("תפסת מושב במשחק!");
+        showToast(t("app.seatClaimed"));
       }
     }
 
@@ -4417,7 +4425,7 @@ export function mountNamesisApp(
         !incoming.isLocked &&
         Object.keys(incoming.players).length < MAX_PLAYERS_PER_ROOM
       ) {
-        showToast("משחק חדש נפתח! יש מושבים פנויים בלובי — אפשר להצטרף עכשיו");
+        showToast(t("app.newGameSeatsAvailable"));
       }
 
       if (incoming.phase === "countdown") {
@@ -4519,6 +4527,7 @@ export function mountNamesisApp(
       activeModal = null;
     }
     activeInviteModal = null;
+    reopenActiveModalForLocale = null;
     clearKickBlocklist();
     if ((role === "player" || role === "spectator") && clientTransport) {
       clientTransport.leave();
@@ -4580,13 +4589,16 @@ export function mountNamesisApp(
         soloMode: isSoloSession,
         onConfirm: () => {
           activeModal = null;
+          reopenActiveModalForLocale = null;
           exitRoomToHome();
         },
         onCancel: () => {
           activeModal = null;
+          reopenActiveModalForLocale = null;
           syncToastBottomOffset(false);
         },
       });
+      reopenActiveModalForLocale = () => requestRoomExit();
     };
     const loaded = modalsLoader.get();
     if (loaded) {
@@ -4598,7 +4610,7 @@ export function mountNamesisApp(
       .then(openWithModule)
       .catch(() => {
         if (!disposed && gen === modalGeneration) {
-          showToast("שגיאה בטעינת חלון היציאה — נסו שוב");
+          showToast(t("app.exitModalLoadErr"));
         }
       });
   };
@@ -4716,8 +4728,10 @@ export function mountNamesisApp(
         onOpenDailyHub: (initialTab) => openDailyHubModalForCountry(country, initialTab),
         onClose: () => {
           activeModal = null;
+          reopenActiveModalForLocale = null;
         },
       });
+      reopenActiveModalForLocale = () => openTodayDailySummaryModal(country, dateKey);
     };
     const loaded = modalsLoader.get();
     if (loaded) {
@@ -4729,7 +4743,7 @@ export function mountNamesisApp(
       .then(openWithModule)
       .catch(() => {
         if (!disposed && gen === modalGeneration) {
-          showToast("שגיאה בטעינת סיכום האתגר היומי — נסו שוב");
+          showToast(t("app.dailySummaryLoadErr"));
         }
       });
   };
@@ -4756,8 +4770,10 @@ export function mountNamesisApp(
         onViewResult: (dateKey) => openTodayDailySummaryModal(country, dateKey),
         onClose: () => {
           activeModal = null;
+          reopenActiveModalForLocale = null;
         },
       });
+      reopenActiveModalForLocale = () => openDailyHubModalForCountry(country, initialTab);
     };
     const loaded = modalsLoader.get();
     if (loaded) {
@@ -4769,7 +4785,7 @@ export function mountNamesisApp(
       .then(openWithModule)
       .catch(() => {
         if (!disposed && gen === modalGeneration) {
-          showToast("שגיאה בטעינת הארכיון והסטטיסטיקה — נסו שוב");
+          showToast(t("app.dailyArchiveLoadErr"));
         }
       });
   };
@@ -4980,7 +4996,7 @@ export function mountNamesisApp(
         mountedView.recovery.setBusy(false);
         mountedView.recovery.resetAnnouncement();
         mountedView.recovery.announceError();
-        showToast("שגיאה בטעינת המסך — בדקו את החיבור ונסו שוב");
+        showToast(t("app.screenLoadErr"));
         return;
       }
       const recoveryView = createScreenRecoveryCard({
@@ -5008,7 +5024,7 @@ export function mountNamesisApp(
         recoveryView.element,
       );
       recoveryView.announceError();
-      showToast("שגיאה בטעינת המסך — בדקו את החיבור ונסו שוב");
+      showToast(t("app.screenLoadErr"));
     };
 
     if (effectivePhase === "lobby") {
@@ -5049,7 +5065,7 @@ export function mountNamesisApp(
                 selectedHomeCountry = nextCountry;
                 void ensureHostDb(nextCountry).catch(() => {
                   if (!disposed && screen === "room" && role === "host") {
-                    showToast("שגיאה בטעינת מאגר השמות — נסו שוב");
+                    showToast(t("app.namesDbLoadErr"));
                   }
                 });
               }
@@ -5061,7 +5077,9 @@ export function mountNamesisApp(
               if (patch.allowSpectators !== undefined) {
                 activeInviteModal?.updateSpectatorsAllowed(patch.allowSpectators !== false);
                 showToast(
-                  patch.allowSpectators !== false ? "מצב צפייה הופעל לחדר" : "מצב צפייה כובה לחדר",
+                  patch.allowSpectators !== false
+                    ? t("app.spectatorsEnabled")
+                    : t("app.spectatorsDisabled"),
                 );
               }
               broadcastHostRoom();
@@ -5080,9 +5098,9 @@ export function mountNamesisApp(
                 soloNicknameInputValue = nick.slice(0, 18);
                 preferredNickname = trimmed;
                 savePlayerProfile({ nickname: trimmed || null });
-                hostNickname = trimmed || "שחקן";
+                hostNickname = trimmed || t("app.defaultPlayerNick");
               } else {
-                hostNickname = trimmed || "מארח";
+                hostNickname = trimmed || t("app.defaultHostNick");
               }
               const hId = hostPlayerIdFor(room.code);
               const hostPlayer = getOwnRecordValue(room.players, hId);
@@ -5184,7 +5202,7 @@ export function mountNamesisApp(
               savePlayerAvatar(preferredAvatar);
               const sent = clientTransport.claimSeat(trimmed, chosenAvatar);
               if (!sent) {
-                showToast("לא ניתן לתפוס מושב כרגע — נסו שוב");
+                showToast(t("app.seatClaimRetry"));
                 return false;
               }
               return true;
@@ -5466,6 +5484,7 @@ export function mountNamesisApp(
             soloMatchRarestName:
               isSoloSession && !activeDailyChallenge ? lastSoloMatchRarest : undefined,
             dailyChallenge: lastDailyPodiumInfo,
+            suppressCelebration: isLocaleRerender,
           },
         );
         finishRoomMount(
@@ -5494,14 +5513,72 @@ export function mountNamesisApp(
   const unsubscribeLocale = subscribeLocale(() => {
     if (disposed) return;
     const switcherHadFocus = document.activeElement === langSwitcherBtn;
+    const draftRoom = root.querySelector<HTMLInputElement>("#inp-room")?.value ?? "";
+    const draftNick = root.querySelector<HTMLInputElement>("#inp-nick")?.value ?? "";
+    const draftGuess = root.querySelector<HTMLInputElement>("#inp-guess")?.value ?? "";
+
+    toastRegion.setAttribute("aria-label", t("nav.toastsAria"));
     skipLink.textContent = t("nav.skipToMain");
     topNav.setAttribute("aria-label", t("nav.topBarAria"));
+    langHeSegment.textContent = t("nav.langHeCode");
     lastHeaderLockState = null;
     syncLangSwitcherButton();
     syncMuteButton();
     unmountCurrentView();
-    syncScreenView();
-    if (switcherHadFocus) {
+
+    isLocaleRerender = true;
+    try {
+      syncScreenView();
+    } finally {
+      isLocaleRerender = false;
+    }
+
+    if (draftRoom) {
+      const nextRoomInput = root.querySelector<HTMLInputElement>("#inp-room");
+      if (nextRoomInput && nextRoomInput.value !== draftRoom) {
+        nextRoomInput.value = draftRoom;
+        nextRoomInput.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+    }
+    if (draftNick) {
+      const nextNickInput = root.querySelector<HTMLInputElement>("#inp-nick");
+      if (nextNickInput && nextNickInput.value !== draftNick) {
+        nextNickInput.value = draftNick;
+        nextNickInput.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+    }
+    if (draftGuess) {
+      const nextGuessInput = root.querySelector<HTMLInputElement>("#inp-guess");
+      if (nextGuessInput && nextGuessInput.value !== draftGuess) {
+        nextGuessInput.value = draftGuess;
+        nextGuessInput.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+    }
+
+    let reopenedModal = false;
+    if (activeModal && reopenActiveModalForLocale) {
+      const reopen = reopenActiveModalForLocale;
+      reopenActiveModalForLocale = null;
+      activeModal.close();
+      activeModal = null;
+      activeInviteModal = null;
+      reopen();
+      reopenedModal = true;
+    }
+
+    if (reconnectOverlay && latestReconnectOverlayState) {
+      const overlayState = latestReconnectOverlayState;
+      reconnectOverlay.close();
+      reconnectOverlay = null;
+      setReconnectOverlayVisible(true, {
+        state: overlayState.status === "offline" ? "offline" : overlayState.status,
+        attempt: overlayState.attempt ?? 0,
+        maxAttempts: overlayState.maxAttempts ?? 3,
+        reason: overlayState.reason ?? null,
+      });
+    }
+
+    if (switcherHadFocus && !reopenedModal) {
       langSwitcherBtn.focus({ preventScroll: true });
     }
   });
@@ -5548,6 +5625,7 @@ export function mountNamesisApp(
     stopConfetti();
     activeModal?.close();
     activeModal = null;
+    reopenActiveModalForLocale = null;
     unmountCurrentView();
     reactionOverlay?.dispose();
     reactionOverlay = null;

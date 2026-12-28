@@ -27,6 +27,11 @@ import {
 } from "lucide";
 import { getCountryMeta } from "@/data/countryMeta";
 import { getConstraintById, validateLiveInput } from "@/engine";
+import { registerHeCatalog, t } from "@/i18n";
+import { deferredHeCatalog } from "@/i18n/deferredHe";
+
+registerHeCatalog(deferredHeCatalog);
+
 import {
   type AppRole,
   DEFAULT_COUNTRY_CODE,
@@ -170,7 +175,9 @@ export function createInputScreen(
   let currentPhase: RoomState["phase"] = initialRoom.phase;
   let latestRoom: RoomState = initialRoom;
   let latestRemainingMs = Math.max(0, initialRoom.roundRemainingMs);
-  let latestSubmittedCountHintText = isSoloMode ? "ממתינים לבוטים..." : "ממתינים לשאר השחקנים...";
+  let latestSubmittedCountHintText = isSoloMode
+    ? t("input.waitingBots")
+    : t("input.waitingPlayers");
   let lastRenderedHintText = "";
 
   const clearSendTimeout = (): void => {
@@ -196,7 +203,7 @@ export function createInputScreen(
     },
     icon(Clock, "w-5 h-5 text-amber-300"),
     timerSecondsEl,
-    el("span", { className: "text-xs font-bold text-slate-300", text: "שנ׳" }),
+    el("span", { className: "text-xs font-bold text-slate-300", text: t("input.secShort") }),
   );
 
   // Separate polite/assertive sr-only announcement for 5s warning so screen readers don't spam every second
@@ -224,11 +231,11 @@ export function createInputScreen(
         "w-full h-2.5 rounded-full bg-slate-900/90 border border-slate-700/70 overflow-hidden",
       attrs: {
         role: "progressbar",
-        "aria-label": "זמן שנותר לסיבוב",
+        "aria-label": t("input.timerProgressAria"),
         "aria-valuemin": "0",
         "aria-valuemax": String(initialMaxSecs),
         "aria-valuenow": String(initialSecs),
-        "aria-valuetext": `${initialSecs} שניות`,
+        "aria-valuetext": t("input.timerValueText", { secs: initialSecs }),
       },
     },
     timerBarFill,
@@ -243,7 +250,10 @@ export function createInputScreen(
       el("div", {
         className:
           "px-3.5 py-1.5 rounded-full glass-pill text-xs sm:text-sm font-black text-indigo-200",
-        text: `סיבוב ${initialRoom.round} / ${initialRoom.settings.roundsCount}`,
+        text: t("input.roundCounter", {
+          round: initialRoom.round,
+          roundsCount: initialRoom.settings.roundsCount,
+        }),
       }),
       timerPill,
     ),
@@ -261,7 +271,7 @@ export function createInputScreen(
       "div",
       { className: "inline-flex items-center gap-1.5 text-xs font-bold text-amber-300" },
       icon(Sparkles, "w-3.5 h-3.5"),
-      el("span", { text: "אילוץ הסיבוב" }),
+      el("span", { text: t("input.constraintBadge") }),
     ),
     applyCountryTextAttributes(
       el("h1", {
@@ -408,7 +418,7 @@ export function createInputScreen(
         attrs: { type: "submit", "aria-disabled": "true" },
       },
       icon(Send, "w-5 h-5 rtl:scale-x-[-1]"),
-      el("span", { text: isEditingSubmitted ? "עדכן שם!" : "שלח שם!" }),
+      el("span", { text: isEditingSubmitted ? t("input.updateName") : t("input.submitName") }),
     );
     submitBtn = localSubmitBtn;
 
@@ -417,7 +427,7 @@ export function createInputScreen(
     const cancelEdit = (): void => {
       if (submitState === "sending" || isRoomFinalizing || !confirmedGuessText) return;
       renderLockedSubmissionCard(confirmedGuessText);
-      announcePolite(`העריכה בוטלה. הניחוש השמור: ${confirmedGuessText}`);
+      announcePolite(t("input.editCancelledSr", { guess: confirmedGuessText }));
     };
 
     const localCancelEditBtn = showEditControls
@@ -431,14 +441,16 @@ export function createInputScreen(
             on: { click: cancelEdit },
           },
           icon(X, "w-4 h-4 text-slate-400"),
-          el("span", { text: "ביטול עריכה" }),
+          el("span", { text: t("input.cancelEdit") }),
         )
       : null;
     cancelEditBtn = localCancelEditBtn;
 
     const lockedGuessIndicator = showEditControls
       ? (() => {
-          const textEl = el("span", { text: `הניחוש השמור כרגע: ${confirmedGuessText}` });
+          const textEl = el("span", {
+            text: t("input.lockedGuessIndicator", { guess: confirmedGuessText }),
+          });
           lockedGuessIndicatorText = textEl;
           return el(
             "div",
@@ -472,7 +484,7 @@ export function createInputScreen(
         localSubmitBtn.setAttribute("aria-busy", "true");
         localSubmitBtn.replaceChildren(
           icon(LoaderCircle, "w-5 h-5 animate-spin"),
-          el("span", { text: "שולח..." }),
+          el("span", { text: t("input.sending") }),
         );
         if (guessInput) {
           guessInput.disabled = true;
@@ -486,7 +498,7 @@ export function createInputScreen(
         localSubmitBtn.removeAttribute("aria-busy");
         localSubmitBtn.replaceChildren(
           icon(Send, "w-5 h-5 rtl:scale-x-[-1]"),
-          el("span", { text: isEditingSubmitted ? "עדכן שם!" : "שלח שם!" }),
+          el("span", { text: isEditingSubmitted ? t("input.updateName") : t("input.submitName") }),
         );
         if (guessInput) {
           guessInput.disabled = locked;
@@ -574,10 +586,12 @@ export function createInputScreen(
 
     const showSubmitError = (msg: string, isValidationMessage = false): void => {
       clearLiveFeedback();
-      applyCountryTextAttributes(
-        submitErrorMsg,
-        isValidationMessage ? resolveGameCountry(latestRoom.settings.country) : "IL",
-      );
+      if (isValidationMessage) {
+        applyCountryTextAttributes(submitErrorMsg, resolveGameCountry(latestRoom.settings.country));
+      } else {
+        submitErrorMsg.removeAttribute("dir");
+        submitErrorMsg.removeAttribute("lang");
+      }
       submitErrorMsg.textContent = msg;
       submitErrorMsg.hidden = false;
       setFieldError(guessInput, "submit-error-msg", true);
@@ -646,7 +660,7 @@ export function createInputScreen(
             try {
               submitOutcome = callbacks.onSubmitGuess(raw);
             } catch {
-              handleSendFailure("שליחת הניחוש נכשלה. בדקו את החיבור ונסו שוב.");
+              handleSendFailure(t("input.sendFailed"));
               return;
             }
 
@@ -656,7 +670,7 @@ export function createInputScreen(
             }
 
             if (submitOutcome === false) {
-              handleSendFailure("שליחת הניחוש נכשלה. בדקו את החיבור ונסו שוב.");
+              handleSendFailure(t("input.sendFailed"));
               return;
             }
 
@@ -671,7 +685,7 @@ export function createInputScreen(
             sendTimeoutHandle = setTimeout(() => {
               sendTimeoutHandle = null;
               if (token !== pendingSubmitToken || submitState !== "sending") return;
-              handleSendFailure("לא התקבל אישור מהמארח. נסו לשלוח שוב.");
+              handleSendFailure(t("input.sendTimeout"));
             }, GUESS_SEND_TIMEOUT_MS);
 
             void Promise.resolve(submitOutcome).then(
@@ -680,12 +694,12 @@ export function createInputScreen(
                 if (delivered) {
                   renderLockedSubmissionCard(raw, focusedBeforeSend);
                 } else {
-                  handleSendFailure("שליחת הניחוש נכשלה. בדקו את החיבור ונסו שוב.");
+                  handleSendFailure(t("input.sendFailed"));
                 }
               },
               () => {
                 if (token !== pendingSubmitToken || submitState !== "sending") return;
-                handleSendFailure("שליחת הניחוש נכשלה. בדקו את החיבור ונסו שוב.");
+                handleSendFailure(t("input.sendFailed"));
               },
             );
           },
@@ -737,7 +751,7 @@ export function createInputScreen(
 
     const lockedHeading = el("h2", {
       className: "text-xl font-black text-white",
-      text: "הניחוש נשלח! 🔒",
+      text: t("input.guessLockedHeading"),
       attrs: { tabindex: "-1" },
     });
 
@@ -765,7 +779,7 @@ export function createInputScreen(
             },
           },
           icon(Pencil, "w-4 h-4 text-amber-300"),
-          el("span", { text: "ערוך ניחוש" }),
+          el("span", { text: t("input.editGuess") }),
         );
 
     const editActionRow = editGuessBtn
@@ -827,15 +841,15 @@ export function createInputScreen(
             className:
               "inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-cyan-500/15 border border-cyan-400/35 text-cyan-200 text-xs font-bold",
           },
-          el("span", { text: "מצב צפייה" }),
+          el("span", { text: t("input.spectatorBadge") }),
         ),
         el("h2", {
           className: "text-xl font-black text-white",
-          text: "צופים בסיבוב בזמן אמת",
+          text: t("input.spectatorTitle"),
         }),
         el("p", {
           className: "text-sm text-slate-200 leading-relaxed max-w-md mx-auto",
-          text: "אפשר לעקוב אחרי השעון, האילוץ והתקדמות ההגשות בלי להשתתף בניחוש או בניקוד.",
+          text: t("input.spectatorDesc"),
         }),
       ),
     );
@@ -848,11 +862,11 @@ export function createInputScreen(
         },
         el("h2", {
           className: "text-xl font-black text-amber-300",
-          text: "הצטרפת באמצע הסיבוב!",
+          text: t("input.midRoundTitle"),
         }),
         el("p", {
           className: "text-sm text-slate-200 leading-relaxed",
-          text: "תצפו בסיבוב הנוכחי ותשתתפו אוטומטית בסיבוב הבא.",
+          text: t("input.midRoundDesc"),
         }),
       ),
     );
@@ -887,7 +901,7 @@ export function createInputScreen(
           on: { click: () => callbacks.onTogglePause?.() },
         },
         icon(Pause, "w-4 h-4 text-amber-300"),
-        el("span", { text: "השהה סיבוב" }),
+        el("span", { text: t("input.pauseRound") }),
       )
     : null;
   let lastPauseButtonState = false;
@@ -899,11 +913,11 @@ export function createInputScreen(
           id: "btn-extend-timer",
           className:
             "min-h-[44px] px-4 rounded-xl btn-action-indigo disabled:opacity-40 disabled:pointer-events-none border border-indigo-400/60 text-white text-sm font-bold inline-flex items-center justify-center gap-1.5 transition",
-          attrs: { type: "button", "aria-label": "15 שנ׳ נוספות לסיבוב" },
+          attrs: { type: "button", "aria-label": t("input.extend15sAria") },
           on: { click: () => callbacks.onExtendTimer?.() },
         },
         icon(Plus, "w-4 h-4 text-amber-300"),
-        el("span", { text: "15 שנ׳" }),
+        el("span", { text: t("input.extend15s") }),
       )
     : null;
 
@@ -914,31 +928,31 @@ export function createInputScreen(
   const formatEarlyFinishLabel = (humansPending: number, botsPending: number): string => {
     if (humansPending > 0) {
       return humansPending === 1
-        ? "סיים סיבוב מוקדם (נותר שחקן 1)"
-        : `סיים סיבוב מוקדם (נותרו ${humansPending} שחקנים)`;
+        ? t("input.earlyFinishOneHuman")
+        : t("input.earlyFinishManyHumans", { count: humansPending });
     }
     if (botsPending > 0) {
-      return "זרז בוטים וסיים עכשיו";
+      return t("input.earlyFinishRushBots");
     }
-    return "סיים סיבוב עכשיו";
+    return t("input.earlyFinishNow");
   };
 
   const formatConfirmWarningText = (humansPending: number, botsPending: number): string => {
     const humanPart =
       humansPending === 1
-        ? "שחקן 1 טרם הגיש ויקבל 0 נק׳"
-        : `${humansPending} שחקנים טרם הגישו ויקבלו 0 נק׳`;
-    return botsPending > 0 ? `${humanPart} (הבוטים יושלמו אוטומטית)` : humanPart;
+        ? t("input.confirmWarnOneHuman")
+        : t("input.confirmWarnManyHumans", { count: humansPending });
+    return botsPending > 0 ? t("input.confirmWarnBotsSuffix", { humanPart }) : humanPart;
   };
 
   const formatConfirmButtonLabel = (humansPending: number): string =>
     humansPending === 1
-      ? "אישור סיום: שחקן 1 יקבל 0 נק׳"
-      : `אישור סיום: ${humansPending} שחקנים יקבלו 0 נק׳`;
+      ? t("input.confirmBtnOneHuman")
+      : t("input.confirmBtnManyHumans", { count: humansPending });
 
   const earlyFinishLabel = showEarlyFinishControls
     ? el("span", {
-        text: "סיים סיבוב עכשיו",
+        text: t("input.earlyFinishNow"),
       })
     : null;
 
@@ -958,7 +972,7 @@ export function createInputScreen(
         className:
           "min-h-[44px] py-2.5 px-4 rounded-2xl bg-slate-800/90 hover:bg-slate-700 active:scale-[0.98] border border-white/10 text-slate-200 text-sm font-semibold transition shrink-0",
         attrs: { type: "button" },
-        text: "ביטול",
+        text: t("input.cancel"),
       })
     : null;
 
@@ -994,7 +1008,10 @@ export function createInputScreen(
 
   const progressHeading = el("h2", {
     className: "text-sm font-black text-white",
-    text: isHost && !initialRoom.settings.hostPlays ? "סטטוס שחקנים בזמן אמת" : "התקדמות הסיבוב",
+    text:
+      isHost && !initialRoom.settings.hostPlays
+        ? t("input.progressHostSpectating")
+        : t("input.progressDefault"),
     attrs: { tabindex: "-1" },
   });
 
@@ -1132,10 +1149,10 @@ export function createInputScreen(
     icon(Pause, "w-4 h-4 text-amber-300 shrink-0"),
     el("span", {
       text: isSoloMode
-        ? "הסיבוב מושהה — לחץ/י על ״המשך סיבוב״ כדי להמשיך"
+        ? t("input.pausedBannerSolo")
         : isHost
-          ? "הסיבוב מושהה — לחצו על ״המשך סיבוב״ כדי להמשיך"
-          : "הסיבוב מושהה על ידי המארח — ממתינים להמשך...",
+          ? t("input.pausedBannerHost")
+          : t("input.pausedBannerGuest"),
     }),
   );
 
@@ -1164,15 +1181,13 @@ export function createInputScreen(
     className: isHost
       ? "text-sm text-rose-100/85 mt-1 leading-relaxed"
       : "text-sm font-semibold text-rose-100/90 leading-relaxed",
-    text: isHost
-      ? "שגיאה בטעינת מאגר השמות. כל הניחושים שמורים ולא אבדו."
-      : "שגיאה בחישוב התוצאות. המארח מנסה שוב, והניחושים שלכם שמורים.",
+    text: isHost ? t("input.scoringErrorHostDefault") : t("input.scoringErrorGuest"),
   });
 
   const retryScoringBtn = isHost
     ? createRecoveryActionButton({
         id: "btn-retry-scoring",
-        label: "נסה לחשב שוב",
+        label: t("input.retryScoring"),
         variant: "primary",
         shape: "rounded",
         size: "md",
@@ -1184,7 +1199,7 @@ export function createInputScreen(
   const skipRoundBtn = isHost
     ? createRecoveryActionButton({
         id: "btn-skip-round",
-        label: "דלג על הסיבוב (0 נק׳)",
+        label: t("input.skipRound"),
         variant: "neutral",
         shape: "rounded",
         size: "md",
@@ -1195,7 +1210,7 @@ export function createInputScreen(
   const skipRoundConfirmBtn = isHost
     ? createRecoveryActionButton({
         id: "btn-confirm-skip-round",
-        label: "אישור דילוג (0 נק׳)",
+        label: t("input.confirmSkipRound"),
         variant: "danger",
         shape: "rounded",
         size: "md",
@@ -1206,7 +1221,7 @@ export function createInputScreen(
   const skipRoundCancelBtn = isHost
     ? createRecoveryActionButton({
         id: "btn-cancel-skip-round",
-        label: "ביטול",
+        label: t("input.cancel"),
         variant: "neutral",
         shape: "rounded",
         size: "md",
@@ -1214,8 +1229,7 @@ export function createInputScreen(
       })
     : null;
 
-  const skipRoundConfirmPromptText =
-    "דילוג על הסיבוב יעביר את כולם למסך התוצאות עם 0 נק׳ לסיבוב זה. הניקוד הקודם יישמר.";
+  const skipRoundConfirmPromptText = t("input.skipRoundConfirmPrompt");
 
   const skipRoundConfirmBanner =
     isHost && skipRoundConfirmBtn && skipRoundCancelBtn
@@ -1317,7 +1331,7 @@ export function createInputScreen(
               { className: "flex-1 min-w-0" },
               el("p", {
                 className: "text-base font-bold text-white",
-                text: "לא הצלחנו לחשב את תוצאות הסיבוב",
+                text: t("input.scoringErrorTitle"),
               }),
               scoringErrorDetail,
               el(
@@ -1390,9 +1404,9 @@ export function createInputScreen(
             onKick: (id) => callbacks.onKickPlayer(id),
             buttonExtraClassName: "-my-2 -me-2",
             armedGroupExtraClassName: "-my-2 -me-1",
-            title: "הסרת שחקן",
-            disconnectedAriaLabel: `הסרת שחקן מנותק ${player.nickname}`,
-            disconnectedTitle: "הסרת שחקן מנותק",
+            title: t("input.kickPlayerTitle"),
+            disconnectedAriaLabel: t("input.kickDisconnectedAria", { nickname: player.nickname }),
+            disconnectedTitle: t("input.kickDisconnectedTitle"),
             disconnectedExtraClassName: "-my-2 -me-2",
           })
         : null;
@@ -1417,7 +1431,7 @@ export function createInputScreen(
       done || disconnected
         ? el("span", {
             className: "text-xs opacity-80",
-            text: done ? "הוגש" : "מנותק",
+            text: done ? t("input.statusSubmitted") : t("input.statusDisconnected"),
           })
         : el(
             "span",
@@ -1428,7 +1442,7 @@ export function createInputScreen(
             }),
             el("span", {
               className: "sr-only",
-              text: "ממתין להגשה",
+              text: t("input.statusWaitingSr"),
             }),
           ),
       kickMidRoundBtn,
@@ -1471,7 +1485,7 @@ export function createInputScreen(
     if (secs !== lastAriaSecs) {
       lastAriaSecs = secs;
       timerProgressBar.setAttribute("aria-valuenow", String(secs));
-      timerProgressBar.setAttribute("aria-valuetext", `${secs} שניות`);
+      timerProgressBar.setAttribute("aria-valuetext", t("input.timerValueText", { secs }));
     }
 
     const rawScale = totalMs > 0 ? Math.max(0, Math.min(1, latestRemainingMs / totalMs)) : 0;
@@ -1506,7 +1520,7 @@ export function createInputScreen(
     }
     if (isUrgent && !alertedUrgent) {
       alertedUrgent = true;
-      timerSrAlert.textContent = "נותרו 5 שניות לסיום הסיבוב!";
+      timerSrAlert.textContent = t("input.fiveSecsLeftSr");
     }
 
     lastElapsedMs = Math.max(0, totalMs - latestRemainingMs);
@@ -1629,7 +1643,9 @@ export function createInputScreen(
     if (currentSubmission?.rawName) {
       confirmedGuessText = currentSubmission.rawName;
       if (lockedGuessIndicatorText && isEditingSubmitted) {
-        lockedGuessIndicatorText.textContent = `הניחוש השמור כרגע: ${confirmedGuessText}`;
+        lockedGuessIndicatorText.textContent = t("input.lockedGuessIndicator", {
+          guess: confirmedGuessText,
+        });
       }
     }
     if (
@@ -1641,7 +1657,10 @@ export function createInputScreen(
     ) {
       hasSubmittedLocally = true;
       const resolvedGuess =
-        currentSubmission?.rawName || pendingGuessText || confirmedGuessText || "נשלח";
+        currentSubmission?.rawName ||
+        pendingGuessText ||
+        confirmedGuessText ||
+        t("input.submittedFallback");
       renderLockedSubmissionCard(resolvedGuess);
     }
 
@@ -1651,16 +1670,28 @@ export function createInputScreen(
       ? displayPlayers.filter((p) => submittedSet.has(p.id)).length
       : submittedCount;
     const nextCounterText = isSoloMode
-      ? `הוגשו ${displaySubmittedCount} מתוך ${displayPlayers.length} בוטים`
-      : `הוגשו ${displaySubmittedCount} מתוך ${displayPlayers.length}`;
+      ? t("input.submittedCounterBots", {
+          submitted: displaySubmittedCount,
+          total: displayPlayers.length,
+        })
+      : t("input.submittedCounterPlayers", {
+          submitted: displaySubmittedCount,
+          total: displayPlayers.length,
+        });
     if (nextCounterText !== lastSubmittedCounterText) {
       lastSubmittedCounterText = nextCounterText;
       submittedCounter.textContent = nextCounterText;
     }
 
     latestSubmittedCountHintText = isSoloMode
-      ? `${displaySubmittedCount} מתוך ${displayPlayers.length} בוטים כבר הגישו`
-      : `${displaySubmittedCount} מתוך ${displayPlayers.length} שחקנים כבר הגישו`;
+      ? t("input.submittedHintBots", {
+          submitted: displaySubmittedCount,
+          total: displayPlayers.length,
+        })
+      : t("input.submittedHintPlayers", {
+          submitted: displaySubmittedCount,
+          total: displayPlayers.length,
+        });
     if (submittedCountHint && latestSubmittedCountHintText !== lastRenderedHintText) {
       lastRenderedHintText = latestSubmittedCountHintText;
       submittedCountHint.textContent = latestSubmittedCountHintText;
@@ -1686,17 +1717,20 @@ export function createInputScreen(
       const submittedCount = activePlayers.filter((p) => submittedSet.has(p.id)).length;
       const nextDetail = isHost
         ? submittedCount > 1
-          ? `${room.scoringError.message}. כל ${submittedCount} הניחושים שמורים ולא אבדו.`
+          ? t("input.scoringErrorDetailMany", {
+              message: room.scoringError.message,
+              count: submittedCount,
+            })
           : submittedCount === 1
-            ? `${room.scoringError.message}. הניחוש שהוגש שמור ולא אבד.`
-            : `${room.scoringError.message}. אפשר לנסות שוב או לדלג על הסיבוב.`
-        : "שגיאה בחישוב התוצאות. המארח מנסה שוב, והניחושים שלכם שמורים.";
+            ? t("input.scoringErrorDetailOne", { message: room.scoringError.message })
+            : t("input.scoringErrorDetailNone", { message: room.scoringError.message })
+        : t("input.scoringErrorGuest");
       if (nextDetail !== lastScoringErrorMessage) {
         lastScoringErrorMessage = nextDetail;
         scoringErrorDetail.textContent = nextDetail;
       }
       scoringErrorBannerView.announce(
-        isHost ? `לא הצלחנו לחשב את תוצאות הסיבוב. ${nextDetail}` : nextDetail,
+        isHost ? t("input.scoringErrorHostSr", { detail: nextDetail }) : nextDetail,
         isHost ? "assertive" : "polite",
       );
     } else {
@@ -1718,14 +1752,14 @@ export function createInputScreen(
             "min-h-[44px] px-4 rounded-xl btn-action-emerald disabled:opacity-40 disabled:pointer-events-none border border-emerald-400/70 text-white text-sm font-bold inline-flex items-center justify-center gap-2 transition";
           pauseToggleBtn.replaceChildren(
             icon(Play, "w-4 h-4 text-white"),
-            el("span", { text: "המשך סיבוב" }),
+            el("span", { text: t("input.resumeRound") }),
           );
         } else {
           pauseToggleBtn.className =
             "min-h-[44px] px-4 rounded-xl bg-slate-800/90 hover:bg-slate-700 disabled:opacity-40 disabled:pointer-events-none border border-slate-600/80 text-slate-100 text-sm font-bold inline-flex items-center justify-center gap-2 transition";
           pauseToggleBtn.replaceChildren(
             icon(Pause, "w-4 h-4 text-amber-300"),
-            el("span", { text: "השהה סיבוב" }),
+            el("span", { text: t("input.pauseRound") }),
           );
         }
       }
@@ -1742,9 +1776,9 @@ export function createInputScreen(
       extendTimerBtn.disabled = isFinalizing || maxedOut;
       extendTimerBtn.title = maxedOut
         ? isSoloMode
-          ? "הגעת למקסימום ההארכות לסיבוב (+45 שנ׳)"
-          : "הגעתם למקסימום ההארכות לסיבוב (+45 שנ׳)"
-        : "הוספת 15 שניות לסיבוב";
+          ? t("input.extendMaxedSolo")
+          : t("input.extendMaxedHost")
+        : t("input.extendTooltip");
     }
 
     if (earlyFinishConfirmBtn) {
@@ -1789,14 +1823,17 @@ export function createInputScreen(
       prevFinalizingForSr = isFinalizing;
       if (isPaused !== prevPausedForSr) {
         prevPausedForSr = isPaused;
-        announcePolite(isPaused ? "הסיבוב הושהה" : "הסיבוב חודש");
+        announcePolite(isPaused ? t("input.srPaused") : t("input.srResumed"));
       } else if (effectiveTotalMs > prevTotalDurationMs) {
-        announcePolite("נוספו 15 שניות לסיבוב");
+        announcePolite(t("input.srExtended15s"));
       } else if (submittedCount !== prevSubmittedCount && activePlayers.length > 0) {
         announcePolite(
           submittedCount === activePlayers.length
-            ? `כל ${activePlayers.length} השחקנים הגישו`
-            : `הוגשו ${submittedCount} מתוך ${activePlayers.length} שחקנים`,
+            ? t("input.srAllSubmitted", { total: activePlayers.length })
+            : t("input.srSomeSubmitted", {
+                submitted: submittedCount,
+                total: activePlayers.length,
+              }),
         );
       }
       prevSubmittedCount = submittedCount;
