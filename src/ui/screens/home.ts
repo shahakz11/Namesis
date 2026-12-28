@@ -449,7 +449,7 @@ export function createHomeScreen(
     {
       id: "btn-home-join-spectator",
       className:
-        "w-full min-h-[44px] rounded-xl bg-gradient-to-r from-indigo-500 to-cyan-500 hover:brightness-110 disabled:opacity-50 disabled:cursor-not-allowed text-white font-black text-sm px-4 inline-flex items-center justify-center gap-2 shadow-lg shadow-cyan-950/40 transition",
+        "w-full min-h-[44px] rounded-xl bg-gradient-to-r from-indigo-600 to-cyan-700 hover:from-indigo-700 hover:to-cyan-800 disabled:opacity-50 disabled:cursor-not-allowed text-white font-black text-sm px-4 inline-flex items-center justify-center gap-2 shadow-lg shadow-cyan-950/40 transition",
       attrs: { type: "button", hidden: true },
       on: {
         click: () => {
