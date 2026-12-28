@@ -601,6 +601,93 @@ describe("index.html async fonts, pre-paint localization, noscript, and PWA meta
     expect(bodyNoscript).toContain("JavaScript is required to play");
     expect(bodyNoscript).toContain("רענן עמוד");
     expect(bodyNoscript).toContain("Reload page");
+    // Enriched bilingual game guide: 5-round gameplay, CBS & SSA datasets, and 3 game modes
+    expect(bodyNoscript).toContain("5 סיבובים");
+    expect(bodyNoscript).toContain("למ״ס");
+    expect(bodyNoscript).toContain("U.S. SSA");
+    expect(bodyNoscript).toContain("אתגר יומי");
+    expect(bodyNoscript).toContain("Solo Quick Play");
+    expect(bodyNoscript).toContain("Daily Challenge");
+    expect(bodyNoscript).toContain("Multiplayer Party Rooms");
+    expect(bodyNoscript).toContain("Israeli Central Bureau of Statistics (CBS)");
+    expect(bodyNoscript).toContain("U.S. Social Security Administration (SSA)");
+  });
+
+  it("includes a visible bilingual #namesis-static-overview inside #app with >= 40 crawlable words", () => {
+    const parsed = new DOMParser().parseFromString(indexHtml, "text/html");
+    const appEl = parsed.getElementById("app");
+    const overviewEl = parsed.getElementById("namesis-static-overview");
+
+    expect(appEl).not.toBeNull();
+    expect(overviewEl).not.toBeNull();
+    expect(overviewEl?.parentElement).toBe(appEl);
+    expect(parsed.getElementById("namesis-boot-shell")?.contains(overviewEl)).toBe(false);
+    expect(parsed.getElementById("namesis-browser-banner")?.contains(overviewEl)).toBe(false);
+
+    // Must contain both Hebrew RTL and English LTR semantic sections
+    expect(overviewEl?.querySelector('[dir="rtl"][lang="he"]')).not.toBeNull();
+    expect(overviewEl?.querySelector('[dir="ltr"][lang="en"]')).not.toBeNull();
+
+    const overviewText = (overviewEl?.textContent ?? "").replace(/\s+/g, " ").trim();
+    const wordCount = overviewText.split(/\s+/).filter(Boolean).length;
+    expect(wordCount).toBeGreaterThanOrEqual(40);
+
+    // Core gameplay, official datasets (CBS & SSA), and all 3 modes
+    expect(overviewText).toContain("משחק השמות הנדירים");
+    expect(overviewText).toContain("5 סיבובים");
+    expect(overviewText).toContain("למ״ס");
+    expect(overviewText).toContain("משחק יחיד מהיר מול בוטים");
+    expect(overviewText).toContain("אתגר יומי");
+    expect(overviewText).toContain("מסיבה מרובת משתתפים בזמן אמת");
+    expect(overviewText).toContain("5 timed rounds");
+    expect(overviewText).toContain("Solo Quick Play");
+    expect(overviewText).toContain("Daily Challenge");
+    expect(overviewText).toContain("Multiplayer Party Rooms");
+    expect(overviewText).toContain("Israeli Central Bureau of Statistics (CBS)");
+    expect(overviewText).toContain("U.S. Social Security Administration (SSA)");
+
+    // Ensure static overview is visibly styled and never cloaked via hidden CSS
+    expect(overviewEl?.hasAttribute("hidden")).toBe(false);
+    const inlineStyle = overviewEl?.getAttribute("style") ?? "";
+    expect(inlineStyle).not.toMatch(/display\s*:\s*none|visibility\s*:\s*hidden/i);
+    const bootStylesText = parsed.getElementById("namesis-boot-styles")?.textContent ?? "";
+    const overviewRuleMatch = bootStylesText.match(
+      /(?:#namesis-static-overview|\.namesis-static-overview)\s*\{([^}]*)\}/,
+    );
+    expect(overviewRuleMatch).not.toBeNull();
+    const overviewCss = overviewRuleMatch?.[1] ?? "";
+    expect(overviewCss).not.toMatch(/display\s*:\s*none|visibility\s*:\s*hidden|left\s*:\s*-9999/i);
+  });
+
+  it("removes #namesis-static-overview cleanly from #app on initAppBootstrap mount and startup recovery", () => {
+    const parsed = new DOMParser().parseFromString(indexHtml, "text/html");
+    const staticApp = parsed.getElementById("app");
+    expect(staticApp?.querySelector("#namesis-static-overview")).not.toBeNull();
+
+    document.body.innerHTML = "";
+    const mountedRoot = document.createElement("div");
+    mountedRoot.id = "app";
+    mountedRoot.innerHTML = staticApp?.innerHTML ?? "";
+    document.body.appendChild(mountedRoot);
+
+    expect(document.getElementById("namesis-static-overview")).not.toBeNull();
+
+    const cleanup = initAppBootstrap({ reload: vi.fn() });
+    try {
+      expect(document.getElementById("namesis-static-overview")).toBeNull();
+      expect(document.getElementById("namesis-boot-shell")).toBeNull();
+      expect(mountedRoot.querySelector("#btn-solo-quick-play")).not.toBeNull();
+    } finally {
+      cleanup();
+    }
+
+    // Also verify renderStartupRecoveryCard removes #namesis-static-overview
+    mountedRoot.innerHTML = staticApp?.innerHTML ?? "";
+    expect(document.getElementById("namesis-static-overview")).not.toBeNull();
+    renderStartupRecoveryCard(mountedRoot, vi.fn());
+    expect(document.getElementById("namesis-static-overview")).toBeNull();
+    expect(document.getElementById("namesis-startup-recovery")).not.toBeNull();
+    document.body.innerHTML = "";
   });
 
   it("includes bilingual social metadata with og:locale:alternate en_US and bilingual PWA manifest preserving Hebrew defaults", () => {
