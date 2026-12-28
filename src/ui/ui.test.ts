@@ -68,7 +68,12 @@ import {
   createKickPlayerButton,
   KICK_CONFIRM_TIMEOUT_MS,
 } from "./components/kickPlayerButton";
-import { createReactionOverlay, MAX_CONCURRENT_REACTION_NODES } from "./components/reactions";
+import {
+  createReactionOverlay,
+  MAX_CONCURRENT_REACTION_NODES,
+  REACTION_ANNOUNCE_THROTTLE_MS,
+  REACTION_LABELS,
+} from "./components/reactions";
 import { createRecoveryActionButton, createRecoveryBanner } from "./components/recoveryBanner";
 import {
   getNonValidStatusBadge,
@@ -4417,10 +4422,28 @@ describe("Lobby Mode Selector (Classic, Spicy & Open)", () => {
     expect(drawer.getAttribute("aria-labelledby")).toBe("custom-rule-pool-title");
     expect(drawer.querySelector("#custom-rule-pool-title")?.textContent).toBe("בחירת חוקים פעילים");
     expect(previewBox.hidden).toBe(false);
+    expect(customBtn.getAttribute("aria-controls")).toBe("custom-rule-pool-drawer");
+    expect(customBtn.getAttribute("aria-expanded")).toBe("false");
+    expect(guardrail.getAttribute("role")).toBeNull();
+    expect(guardrail.getAttribute("aria-live")).toBeNull();
+    expect(guardrail.getAttribute("aria-atomic")).toBeNull();
+
+    // All three Custom Mode preset buttons meet the 44px minimum touch-target height
+    for (const presetId of [
+      "#btn-custom-preset-all",
+      "#btn-custom-preset-classic",
+      "#btn-custom-preset-spicy",
+    ]) {
+      const presetBtn = root.querySelector<HTMLButtonElement>(presetId);
+      expect(presetBtn).not.toBeNull();
+      expect(presetBtn?.className).toContain("min-h-[44px]");
+      expect(presetBtn?.className).not.toContain("min-h-[36px]");
+    }
 
     // Click Custom mode -> drawer expands with all 17 active rules (10 classic + 7 spicy)
     customBtn.click();
     expect(customBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(customBtn.getAttribute("aria-expanded")).toBe("true");
     expect(drawer.hidden).toBe(false);
     expect(previewBox.hidden).toBe(true);
     expect(countBadge.textContent).toBe("17 מתוך 17 נבחרו");
@@ -4489,6 +4512,7 @@ describe("Lobby Mode Selector (Classic, Spicy & Open)", () => {
     expect(countBadge.textContent).toBe("1 מתוך 17 נבחרו");
     expect(guardrail.hidden).toBe(true);
 
+    const unmountAnnouncer = mountAnnouncerScope(root, "root");
     const unisexCheckbox = root.querySelector<HTMLInputElement>("#custom-rule-unisex")!;
     onUpdateSettings.mockClear();
     unisexCheckbox.checked = false;
@@ -4497,6 +4521,13 @@ describe("Lobby Mode Selector (Classic, Spicy & Open)", () => {
     expect(onUpdateSettings).not.toHaveBeenCalled();
     expect(guardrail.hidden).toBe(false);
     expect(room.settings.customConstraintPool).toEqual(["unisex"]);
+    const guardrailPoliteText = Array.from(
+      root.querySelectorAll<HTMLElement>('[data-namesis-live-region="polite"]'),
+    )
+      .map((node) => node.textContent)
+      .join("");
+    expect(guardrailPoliteText).toContain("חובה להשאיר לפחות חוק אחד פעיל במצב מותאם אישית");
+    unmountAnnouncer();
 
     // Externally empty custom pool disables Start button and shows guardrail
     room.settings = {
@@ -4509,10 +4540,46 @@ describe("Lobby Mode Selector (Classic, Spicy & Open)", () => {
     expect(startBtn.disabled).toBe(true);
     expect(guardrail.hidden).toBe(false);
 
-    // Switching back to Classic collapses the drawer
+    // Switching back to Classic collapses the drawer and updates aria-expanded
     classicBtn.click();
     expect(drawer.hidden).toBe(true);
+    expect(customBtn.getAttribute("aria-expanded")).toBe("false");
     expect(previewBox.hidden).toBe(false);
+
+    lobby.dispose();
+  });
+
+  it("initializes #btn-mode-custom with aria-expanded='true' and aria-controls when loading in Custom Mode", () => {
+    const room = createRoomState("CUST0", {
+      constraintMode: "custom",
+      customConstraintId: "unisex",
+      customConstraintPool: ["unisex", "starts_alef"],
+    });
+    const lobby = createLobbyScreen(
+      room,
+      "host",
+      "p_host",
+      "ready",
+      "https://namesis.app/",
+      "מארח",
+      {
+        onUpdateSettings: vi.fn(),
+        onToggleHostPlays: vi.fn(),
+        onHostNicknameChange: vi.fn(),
+        onAddBot: vi.fn(),
+        onKickPlayer: vi.fn(),
+        onStartGame: vi.fn(),
+        onNotify: vi.fn(),
+      },
+    );
+    root.replaceChildren(lobby.element);
+
+    const customBtn = root.querySelector<HTMLButtonElement>("#btn-mode-custom")!;
+    const drawer = root.querySelector<HTMLElement>("#custom-rule-pool-drawer")!;
+    expect(customBtn.getAttribute("aria-controls")).toBe("custom-rule-pool-drawer");
+    expect(customBtn.getAttribute("aria-expanded")).toBe("true");
+    expect(customBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(drawer.hidden).toBe(false);
 
     lobby.dispose();
   });
@@ -16382,11 +16449,27 @@ describe("Read-Only Spectator Mode", () => {
       expect(toggleBtn).not.toBeNull();
       expect(toggleBtn.getAttribute("aria-checked")).toBe("true");
 
-      // Persistent header spectator pill is hidden when count is 0
+      // Persistent header spectator pill is hidden when count is 0 and has no live-region attributes
       const headerPill = root.querySelector<HTMLElement>("#header-spectator-pill")!;
       expect(headerPill.hidden).toBe(true);
+      expect(headerPill.getAttribute("role")).toBeNull();
+      expect(headerPill.getAttribute("aria-live")).toBeNull();
+      expect(headerPill.getAttribute("aria-atomic")).toBeNull();
 
-      // Spectator joins -> accepted with role: "spectator", header pill shows "צופים: 1"
+      const getPoliteAnnouncement = (): string =>
+        Array.from(root.querySelectorAll<HTMLElement>('[data-namesis-live-region="polite"]'))
+          .map((node) => node.textContent)
+          .join("");
+      const clearPoliteSlots = (): void => {
+        for (const node of root.querySelectorAll<HTMLElement>(
+          '[data-namesis-live-region="polite"]',
+        )) {
+          node.textContent = "";
+        }
+      };
+
+      // Spectator joins -> accepted with role: "spectator", header pill shows "צופים: 1" and announces once
+      clearPoliteSlots();
       const specJoin = capturedHostCallbacks!.onClientJoin(
         "spec_1",
         "צופה א",
@@ -16397,10 +16480,13 @@ describe("Read-Only Spectator Mode", () => {
       expect(specJoin).toMatchObject({ accepted: true, role: "spectator" });
       expect(headerPill.hidden).toBe(false);
       expect(headerPill.textContent).toContain("צופים: 1");
+      expect(getPoliteAnnouncement()).toContain("צופה אחד מחובר בחדר");
 
-      // Host disables spectators -> new spectator join is rejected with canSpectate: false
+      // Unrelated header/room updates with the same spectator count do not repeat the spectator announcement
+      clearPoliteSlots();
       toggleBtn.click();
       expect(toggleBtn.getAttribute("aria-checked")).toBe("false");
+      expect(getPoliteAnnouncement()).not.toContain("צופ");
       const blockedByToggle = capturedHostCallbacks!.onClientJoin(
         "spec_2",
         "צופה ב",
@@ -16409,6 +16495,7 @@ describe("Read-Only Spectator Mode", () => {
         true,
       );
       expect(blockedByToggle).toMatchObject({ accepted: false, canSpectate: false });
+      expect(getPoliteAnnouncement()).not.toContain("צופ");
 
       // Re-enable spectators
       toggleBtn.click();
@@ -16438,9 +16525,11 @@ describe("Read-Only Spectator Mode", () => {
       );
       expect(kickedSpecAttempt).toMatchObject({ accepted: false, canSpectate: false });
 
-      // Spectator leaves -> header pill hides again
+      // Spectator leaves -> header pill hides again and announces transition to 0
+      clearPoliteSlots();
       capturedHostCallbacks!.onClientLeave("spec_1");
       expect(headerPill.hidden).toBe(true);
+      expect(getPoliteAnnouncement()).toContain("אין צופים מחוברים בחדר");
 
       // Lock the room -> regular join gets canSpectate: true, spectator join succeeds
       root.querySelector<HTMLButtonElement>("#btn-lobby-room-lock")!.click();
@@ -16448,6 +16537,7 @@ describe("Read-Only Spectator Mode", () => {
       const lockedPlayerAttempt = capturedHostCallbacks!.onClientJoin("p_late", "מאחר", false);
       expect(lockedPlayerAttempt).toMatchObject({ accepted: false, canSpectate: true });
 
+      clearPoliteSlots();
       const lockedSpecAttempt = capturedHostCallbacks!.onClientJoin(
         "p_late",
         "מאחר",
@@ -16458,6 +16548,14 @@ describe("Read-Only Spectator Mode", () => {
       expect(lockedSpecAttempt).toMatchObject({ accepted: true, role: "spectator" });
       expect(headerPill.hidden).toBe(false);
       expect(headerPill.textContent).toContain("צופים: 1");
+      expect(getPoliteAnnouncement()).toContain("צופה אחד מחובר בחדר");
+
+      // Leaving the room resets spectator tracker without emitting a spectator count announcement
+      clearPoliteSlots();
+      root.querySelector<HTMLButtonElement>("#btn-exit-room")!.click();
+      root.querySelector<HTMLButtonElement>("#btn-confirm-exit")?.click();
+      expect(headerPill.hidden).toBe(true);
+      expect(getPoliteAnnouncement()).not.toContain("צופ");
     } finally {
       dispose();
     }
@@ -16637,10 +16735,15 @@ describe("Ephemeral Emoji Reaction Tray & Overlay", () => {
       );
       expect(floatingLayer?.childElementCount).toBe(0);
       expect(reducedStrip).not.toBeNull();
+      expect(reducedStrip!.getAttribute("role")).toBeNull();
+      expect(reducedStrip!.getAttribute("aria-live")).toBeNull();
+      expect(reducedStrip!.getAttribute("aria-atomic")).toBeNull();
       expect(reducedStrip!.hidden).toBe(false);
       expect(reducedStrip!.className).toContain("pointer-events-none");
       expect(reducedStrip!.textContent).toContain("🤯");
       expect(reducedStrip!.textContent).toContain("דנה");
+      const srLabel = reducedStrip!.querySelector<HTMLElement>(".sr-only");
+      expect(srLabel?.textContent).toBe(REACTION_LABELS["🤯"]);
 
       vi.advanceTimersByTime(3_000);
       expect(reducedStrip!.childElementCount).toBe(0);
@@ -16648,6 +16751,88 @@ describe("Ephemeral Emoji Reaction Tray & Overlay", () => {
 
       overlay.dispose();
     } finally {
+      window.matchMedia = origMatchMedia;
+    }
+  });
+
+  it("exposes sr-only REACTION_LABELS and throttles polite announcements under both default and reduced motion", () => {
+    vi.useFakeTimers();
+    const origMatchMedia = window.matchMedia;
+    let reducedMotion = false;
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: reducedMotion && query.includes("prefers-reduced-motion"),
+      media: query,
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    }));
+
+    const unmountAnnouncer = mountAnnouncerScope(container, "root");
+    const getPoliteText = (): string =>
+      Array.from(container.querySelectorAll<HTMLElement>('[data-namesis-live-region="polite"]'))
+        .map((node) => node.textContent)
+        .join("");
+
+    try {
+      const overlay = createReactionOverlay();
+      container.appendChild(overlay.element);
+
+      // Default motion: announces immediately and renders sr-only label alongside aria-hidden emoji
+      overlay.pushBurst({
+        playerId: "p_def_1",
+        nickname: "נועה",
+        avatarEmoji: "🦊",
+        avatarColor: "amber",
+        emoji: "🔥",
+        sentAt: Date.now(),
+      });
+      const bubble = overlay.element.querySelector<HTMLElement>('[data-reaction-node="true"]')!;
+      expect(bubble.querySelector('[aria-hidden="true"]')?.textContent).toBe("🔥");
+      expect(bubble.querySelector(".sr-only")?.textContent).toBe(REACTION_LABELS["🔥"]);
+      expect(getPoliteText()).toBe(`נועה: ${REACTION_LABELS["🔥"]}`);
+
+      // Rapid bursts within throttle window do not immediately overwrite the polite slot
+      overlay.pushBurst({
+        playerId: "p_def_2",
+        nickname: "דני",
+        avatarEmoji: "🦉",
+        avatarColor: "sky",
+        emoji: "😂",
+        sentAt: Date.now(),
+      });
+      overlay.pushBurst({
+        playerId: "p_def_3",
+        nickname: "מאיה",
+        avatarEmoji: "🐙",
+        avatarColor: "violet",
+        emoji: "💎",
+        sentAt: Date.now(),
+      });
+      expect(getPoliteText()).toBe(`נועה: ${REACTION_LABELS["🔥"]}`);
+
+      // Once throttle window elapses, queued bursts coalesce into one summary announcement
+      vi.advanceTimersByTime(REACTION_ANNOUNCE_THROTTLE_MS);
+      expect(getPoliteText()).toBe(`2 תגובות חדשות (מאיה: ${REACTION_LABELS["💎"]})`);
+
+      // Reduced motion also routes through announcePolite() after the throttle window
+      vi.advanceTimersByTime(REACTION_ANNOUNCE_THROTTLE_MS);
+      reducedMotion = true;
+      overlay.pushBurst({
+        playerId: "p_rm_2",
+        nickname: "אורי",
+        avatarEmoji: "🦁",
+        avatarColor: "emerald",
+        emoji: "👏",
+        sentAt: Date.now(),
+      });
+      expect(getPoliteText()).toBe(`אורי: ${REACTION_LABELS["👏"]}`);
+
+      overlay.dispose();
+    } finally {
+      unmountAnnouncer();
       window.matchMedia = origMatchMedia;
     }
   });
