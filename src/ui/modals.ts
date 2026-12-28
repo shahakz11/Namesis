@@ -35,7 +35,6 @@ import {
   DAILY_ARCHIVE_WINDOW_DAYS,
   type DailyRoundOutcome,
   formatDailyCountdown,
-  formatDailyRarityGrid,
   formatDailyShareSummary,
   getCountryCalibration,
   getDailyArchiveDateKeys,
@@ -51,6 +50,7 @@ import {
 } from "@/network/storage";
 import { type CountryCode, DEFAULT_COUNTRY_CODE } from "@/types";
 import { announceAssertive, announcePolite, mountAnnouncerScope } from "./announcer";
+import { createDailyRarityGrid } from "./components/dailyRarityGrid";
 import { createInvitePanel } from "./components/invitePanel";
 import { copyToClipboard, type DomChild, el, formatNumber, icon, isShareAbortError } from "./dom";
 
@@ -209,6 +209,16 @@ function createAccessibleDialog(container: HTMLElement, config: DialogConfig): M
   const updateScrollFade = (): void => {
     if (closed || !scrollBody || !scrollWrapper) return;
     const hasOverflow = scrollBody.scrollHeight > scrollBody.clientHeight;
+    if (hasOverflow) {
+      scrollBody.setAttribute("tabindex", "0");
+    } else {
+      const hadFocus = document.activeElement === scrollBody;
+      scrollBody.removeAttribute("tabindex");
+      if (hadFocus) {
+        const fallbackTarget = getFocusableElements(dialog)[0] ?? closeBtn ?? dialog;
+        fallbackTarget.focus();
+      }
+    }
     const remainingScroll =
       scrollBody.scrollHeight - scrollBody.scrollTop - scrollBody.clientHeight;
     const showFade = hasOverflow && remainingScroll > 2;
@@ -369,7 +379,6 @@ function createAccessibleDialog(container: HTMLElement, config: DialogConfig): M
         className:
           "flex-1 min-h-0 overflow-y-auto py-4 rounded-xl focus-visible:outline-2 focus-visible:outline-amber-400 focus-visible:-outline-offset-2",
         attrs: {
-          tabindex: "0",
           role: "region",
           "aria-labelledby": config.titleId,
         },
@@ -602,7 +611,11 @@ export function openExitConfirmModal(
   const confirmText = isSolo ? "יציאה למסך הבית" : options.isHost ? "סגירת החדר" : "עזיבת החדר";
   const titleText = isSolo ? "יציאה מהמשחק?" : options.isHost ? "סגירת החדר?" : "עזיבת המשחק?";
 
-  const body = el("p", { className: "text-slate-200 text-base leading-relaxed" }, message);
+  const body = el(
+    "p",
+    { id: "modal-exit-confirm-desc", className: "text-slate-200 text-base leading-relaxed" },
+    message,
+  );
 
   let handle!: ModalHandle;
 
@@ -633,6 +646,7 @@ export function openExitConfirmModal(
 
   handle = createAccessibleDialog(container, {
     id: "modal-exit-confirm",
+    role: "alertdialog",
     titleId: "modal-exit-confirm-title",
     titleText,
     titleIcon: el(
@@ -643,6 +657,7 @@ export function openExitConfirmModal(
       },
       icon(TriangleAlert, "w-5 h-5"),
     ),
+    descriptionId: "modal-exit-confirm-desc",
     body,
     footer: el("div", { className: "flex flex-col sm:flex-row gap-2.5" }, cancelBtn, confirmBtn),
     closeLabel: "ביטול וסגירת חלון",
@@ -991,7 +1006,6 @@ export function openDailySummaryModal(
     onNotify,
     onOpenDailyHub,
   } = options;
-  const gridText = formatDailyRarityGrid(result.rounds);
   const streakLabel = currentStreak === 1 ? "רצף יום 1" : `רצף ${formatNumber(currentStreak)} ימים`;
   const timezoneLabel = getDailyTimezoneLabel(country);
 
@@ -1111,11 +1125,11 @@ export function openDailySummaryModal(
         className: "text-xs font-bold text-slate-300",
         text: "טבלת הנדירות שלך (ללא ספוילרים)",
       }),
-      el("div", {
+      createDailyRarityGrid({
+        tag: "div",
         id: "daily-modal-rarity-grid",
         className: "text-3xl tracking-[0.2em] select-all leading-none py-1",
-        attrs: { dir: "ltr", "aria-label": `טבלת נדירות: ${gridText}` },
-        text: gridText,
+        rounds: result.rounds,
       }),
       el(
         "div",
@@ -1486,10 +1500,10 @@ export function openDailyHubModal(
       ? el(
           "div",
           { className: "flex items-center justify-between gap-1.5 w-full" },
-          el("span", {
+          createDailyRarityGrid({
+            tag: "span",
             className: "text-xs leading-none tracking-tight",
-            attrs: { dir: "ltr", "aria-hidden": "true" },
-            text: formatDailyRarityGrid(existingResult.rounds),
+            rounds: existingResult.rounds,
           }),
           el(
             "span",

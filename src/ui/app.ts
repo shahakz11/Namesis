@@ -9,7 +9,7 @@
  * - Solo Quick Play, Host-Also-Plays toggle, Smart Bots, PeerJS/local transports
  */
 
-import { ArrowRight, CircleHelp, Eye, Lock, LockOpen, QrCode, Volume2, VolumeX } from "lucide";
+import { ArrowRight, CircleHelp, Eye, Lock, LockOpen, QrCode, Volume2, VolumeX, X } from "lucide";
 import { createSoundController } from "@/audio";
 import { getLoadedNamesDb, NAMES_DB_COUNT } from "@/data/namesMeta";
 import {
@@ -25,6 +25,7 @@ import {
   extractDailyRoundOutcomes,
   generateDailyConstraints,
   generateRoomCode,
+  getAllActiveConstraintIds,
   getConnectedSpectatorCount,
   getCountryNormalizer,
   getDailyDateKey,
@@ -33,8 +34,10 @@ import {
   loadDefaultNameDatabase,
   loadNameDatabaseForCountry,
   type NameDatabase,
+  normalizeCustomConstraintPool,
   pickBotGuess,
   rankLeaderboard,
+  relocalizeBotsForCountry,
   sanitizeRoomForPeer,
   scoreRound,
   selectNextConstraint,
@@ -94,13 +97,17 @@ import {
   type RoundPhase,
   type RoundResult,
   resolveGameCountry,
+  resolveResultsAutoAdvanceSec,
   type ScoringErrorKind,
   type Spectator,
   sanitizeRoomCode,
 } from "@/types";
 import { announcePolite, mountAnnouncerScope } from "./announcer";
 import { createHostStatusBanner, isHostBannerAlertStatus } from "./components/hostStatusBanner";
-import { createReactionOverlay } from "./components/reactions";
+import {
+  createScreenRecoveryCard,
+  type ScreenRecoveryCardView,
+} from "./components/screenRecoveryCard";
 import { el, icon, stopConfetti } from "./dom";
 import {
   clientTransportLoader,
@@ -110,6 +117,7 @@ import {
   lobbyScreenLoader,
   modalsLoader,
   podiumScreenLoader,
+  reactionsLoader,
   resultsScreenLoader,
 } from "./lazyModules";
 import type {
@@ -123,7 +131,7 @@ import { createHomeScreen, type HomeJoinErrorField, type HomeScreenView } from "
 import type { InputView } from "./screens/input";
 import type { BlockedPlayerInfo, LobbyView } from "./screens/lobby";
 import type { PodiumDailyChallengeInfo, PodiumView } from "./screens/podium";
-import type { ResultsView } from "./screens/results";
+import type { ResultsAutoAdvancePauseReason, ResultsView } from "./screens/results";
 
 export interface ToastAction {
   label: string;
@@ -152,7 +160,9 @@ export function createToastController(root: HTMLElement, modalRoot: HTMLElement)
   let toastTimeoutHandle: number | null = null;
   let toastHideTimeoutHandle: number | null = null;
   let isToastPopoverOpen = false;
+  let isActionableToastOpen = false;
   let activeToastPersistAcrossNav = false;
+  let previouslyFocusedEl: HTMLElement | null = null;
   let disposed = false;
 
   // Visual toast overlay (`popover="manual"` in Top Layer anchored at bottom; screen-reader announcements go through the shared persistent announcer)
@@ -255,9 +265,40 @@ export function createToastController(root: HTMLElement, modalRoot: HTMLElement)
     }
   };
 
+  const isFocusInsideToast = (): boolean =>
+    typeof document !== "undefined" &&
+    document.activeElement instanceof Node &&
+    toastEl.contains(document.activeElement);
+
+  const restoreFocusAfterDismiss = (candidate: HTMLElement | null): void => {
+    if (typeof document === "undefined") return;
+    if (
+      candidate?.isConnected &&
+      !toastEl.contains(candidate) &&
+      !candidate.hasAttribute("disabled") &&
+      candidate.getAttribute("aria-disabled") !== "true"
+    ) {
+      candidate.focus();
+      return;
+    }
+    const fallbackCandidates = root.querySelectorAll<HTMLElement>(
+      'main button:not([disabled]), main a[href], main input:not([disabled]), main select:not([disabled]), main textarea:not([disabled]), main [tabindex]:not([tabindex="-1"]), button:not([disabled])',
+    );
+    for (const elCandidate of fallbackCandidates) {
+      if (toastRegion.contains(elCandidate) || toastEl.contains(elCandidate)) continue;
+      if (elCandidate.closest("[hidden]")) continue;
+      elCandidate.focus();
+      return;
+    }
+  };
+
   const dismissToast = (): void => {
+    const shouldRestoreFocus = isFocusInsideToast();
+    const focusTarget = previouslyFocusedEl;
     clearToastTimeouts();
+    isActionableToastOpen = false;
     activeToastPersistAcrossNav = false;
+    previouslyFocusedEl = null;
     toastEl.classList.remove("opacity-100", "translate-y-0");
     toastEl.classList.add("opacity-0", "translate-y-2");
     toastInner.classList.remove("pointer-events-auto");
@@ -265,6 +306,9 @@ export function createToastController(root: HTMLElement, modalRoot: HTMLElement)
     safeHideToastPopover();
     toastRegion.hidden = true;
     toastInner.replaceChildren();
+    if (shouldRestoreFocus) {
+      restoreFocusAfterDismiss(focusTarget);
+    }
   };
 
   const handleScreenUnmount = (): void => {
@@ -278,15 +322,24 @@ export function createToastController(root: HTMLElement, modalRoot: HTMLElement)
   const showToast = (message: string, options?: ToastOptions): void => {
     if (disposed || !message) return;
 
+    if (
+      typeof document !== "undefined" &&
+      document.activeElement instanceof HTMLElement &&
+      !toastEl.contains(document.activeElement)
+    ) {
+      previouslyFocusedEl = document.activeElement;
+    }
+
     clearToastTimeouts();
     activeToastPersistAcrossNav = Boolean(options?.persistAcrossNav);
 
     const mountedInModal = syncToastMountTarget();
     toastRegion.hidden = mountedInModal;
     const action = options?.action;
+    isActionableToastOpen = Boolean(action);
     if (action) {
       toastInner.className =
-        "pointer-events-auto namesis-toast-pill w-full max-w-[min(28rem,calc(100vw-2rem))] rounded-2xl sm:rounded-full py-1.5 ps-3.5 pe-1.5 text-xs sm:text-sm font-bold text-white flex items-center justify-between gap-2.5";
+        "pointer-events-auto namesis-toast-pill w-full max-w-[min(28rem,calc(100vw-2rem))] rounded-2xl sm:rounded-full py-1.5 ps-3.5 pe-1.5 text-xs sm:text-sm font-bold text-white flex flex-wrap items-center justify-between gap-x-2.5 gap-y-2";
       const actionBtn = el(
         "button",
         {
@@ -305,17 +358,40 @@ export function createToastController(root: HTMLElement, modalRoot: HTMLElement)
         },
         action.label,
       );
+      const closeBtn = el(
+        "button",
+        {
+          className:
+            "min-h-[44px] min-w-[44px] shrink-0 rounded-full text-slate-300 hover:text-white hover:bg-white/10 active:scale-95 transition inline-flex items-center justify-center",
+          attrs: {
+            type: "button",
+            "aria-label": "סגור התראה",
+          },
+          dataset: { toastDismiss: "true" },
+          on: {
+            click: () => {
+              dismissToast();
+            },
+          },
+        },
+        icon(X, "w-4 h-4"),
+      );
       toastInner.replaceChildren(
         el(
           "span",
-          { className: "flex items-center gap-2 min-w-0 text-start leading-snug" },
+          { className: "flex items-center gap-2 min-w-[10rem] flex-1 text-start leading-snug" },
           el("span", {
             className: "w-2 h-2 rounded-full bg-rose-400 shrink-0",
             attrs: { "aria-hidden": "true" },
           }),
           el("span", { className: "min-w-0 break-words", text: message }),
         ),
-        actionBtn,
+        el(
+          "span",
+          { className: "inline-flex items-center gap-1.5 shrink-0 ms-auto" },
+          actionBtn,
+          closeBtn,
+        ),
       );
     } else {
       toastInner.className =
@@ -348,28 +424,62 @@ export function createToastController(root: HTMLElement, modalRoot: HTMLElement)
     toastInner.classList.remove("pointer-events-none");
     toastInner.classList.add("pointer-events-auto");
 
-    const durationMs = options?.durationMs ?? (action ? 5500 : 3200);
-    toastTimeoutHandle = window.setTimeout(() => {
-      activeToastPersistAcrossNav = false;
-      toastEl.classList.remove("opacity-100", "translate-y-0");
-      toastEl.classList.add("opacity-0", "translate-y-2");
-      toastInner.classList.remove("pointer-events-auto");
-      toastInner.classList.add("pointer-events-none");
-      toastTimeoutHandle = null;
+    const durationMs = options?.durationMs ?? (action ? 0 : 3200);
+    if (durationMs > 0) {
+      toastTimeoutHandle = window.setTimeout(() => {
+        const shouldRestoreFocus = isFocusInsideToast();
+        const focusTarget = previouslyFocusedEl;
+        isActionableToastOpen = false;
+        activeToastPersistAcrossNav = false;
+        previouslyFocusedEl = null;
+        toastEl.classList.remove("opacity-100", "translate-y-0");
+        toastEl.classList.add("opacity-0", "translate-y-2");
+        toastInner.classList.remove("pointer-events-auto");
+        toastInner.classList.add("pointer-events-none");
+        toastTimeoutHandle = null;
 
-      toastHideTimeoutHandle = window.setTimeout(() => {
-        if (hasPopoverApi) {
-          safeHideToastPopover();
-        }
-        toastRegion.hidden = true;
-        toastInner.replaceChildren();
-        toastHideTimeoutHandle = null;
-      }, 200);
-    }, durationMs);
+        toastHideTimeoutHandle = window.setTimeout(() => {
+          if (hasPopoverApi) {
+            safeHideToastPopover();
+          }
+          toastRegion.hidden = true;
+          toastInner.replaceChildren();
+          toastHideTimeoutHandle = null;
+          if (shouldRestoreFocus) {
+            restoreFocusAfterDismiss(focusTarget);
+          }
+        }, 200);
+      }, durationMs);
+    }
   };
+
+  const handleDocumentKeyDown = (ev: KeyboardEvent): void => {
+    if (ev.key !== "Escape" || ev.defaultPrevented || !isActionableToastOpen) return;
+    if (typeof document !== "undefined" && document.querySelector("dialog[open]")) {
+      return;
+    }
+    const focusInsideToast = isFocusInsideToast();
+    if (
+      !focusInsideToast &&
+      typeof document !== "undefined" &&
+      document.querySelector("[data-kick-confirm-group]")
+    ) {
+      return;
+    }
+    ev.preventDefault();
+    ev.stopImmediatePropagation();
+    dismissToast();
+  };
+
+  if (typeof document !== "undefined") {
+    document.addEventListener("keydown", handleDocumentKeyDown);
+  }
 
   const dispose = (): void => {
     disposed = true;
+    if (typeof document !== "undefined") {
+      document.removeEventListener("keydown", handleDocumentKeyDown);
+    }
     dismissToast();
   };
 
@@ -394,6 +504,7 @@ interface MountedView {
   input?: InputView;
   results?: ResultsView;
   podium?: PodiumView;
+  recovery?: ScreenRecoveryCardView;
 }
 
 const JOIN_TIMEOUT_MS = 18_000;
@@ -547,7 +658,23 @@ function findPlayerRarestValidName(
   return best;
 }
 
-export function mountNamesisApp(root: HTMLElement): () => void {
+export interface MountNamesisAppOptions {
+  reloadPage?: () => void;
+}
+
+export type NamesisAppHandle = (() => void) & {
+  hasActiveUnpersistedSession: () => boolean;
+};
+
+export function mountNamesisApp(
+  root: HTMLElement,
+  options: MountNamesisAppOptions = {},
+): NamesisAppHandle {
+  const reloadPage =
+    options.reloadPage ??
+    (() => {
+      window.location.reload();
+    });
   root.replaceChildren();
 
   const dbByCountry = new Map<GameCountry, NameDatabase>();
@@ -671,6 +798,9 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   let lastTickWholeSec = -1;
   let scheduledBotSubmissions: ScheduledBotSubmission[] = [];
   let roundExtensionsUsed = 0;
+  const RESULTS_AUTO_ADVANCE_EXTENSION_MS = 10_000;
+  let resultsAutoAdvanceStartedToken = -1;
+  let resultsAutoAdvancePauseReason: ResultsAutoAdvancePauseReason | null = null;
   let pendingFlushBotsOnRetry = false;
   const pendingBotGuesses = new Map<string, string>();
   let pendingBotGuessesRound = -1;
@@ -1047,7 +1177,33 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     attrs: { tabindex: "-1" },
   });
 
-  const reactionOverlay = createReactionOverlay();
+  let reactionOverlay: import("./components/reactions").ReactionOverlayHandle | null = null;
+  const ensureReactionOverlay = (
+    mod: typeof import("./components/reactions"),
+  ): import("./components/reactions").ReactionOverlayHandle => {
+    if (!reactionOverlay) {
+      reactionOverlay = mod.createReactionOverlay();
+      toastRegion.before(reactionOverlay.element);
+    }
+    return reactionOverlay;
+  };
+  const pushReactionBurst = (burst: ReactionBurst): void => {
+    const loaded = reactionsLoader.get();
+    if (loaded) {
+      ensureReactionOverlay(loaded).pushBurst(burst);
+      return;
+    }
+    void reactionsLoader
+      .load()
+      .then((mod) => {
+        if (!disposed && screen === "room") {
+          ensureReactionOverlay(mod).pushBurst(burst);
+        }
+      })
+      .catch(() => {
+        // Best-effort visual reaction overlay
+      });
+  };
   const localHostReactionTimestamps: number[] = [];
   const LOCAL_HOST_REACTION_MIN_INTERVAL_MS = 700;
   const LOCAL_HOST_REACTION_WINDOW_MS = 10_000;
@@ -1059,7 +1215,6 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     topNav,
     hostStatusBanner.element,
     screenMount,
-    reactionOverlay.element,
     toastRegion,
     modalRoot,
   );
@@ -1341,7 +1496,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     mountedView?.results?.dispose();
     mountedView?.podium?.dispose?.();
     mountedView = null;
-    reactionOverlay.clear();
+    reactionOverlay?.clear();
     stopConfetti();
     toastController.handleScreenUnmount();
   };
@@ -1390,7 +1545,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       emoji,
       sentAt: Date.now(),
     };
-    reactionOverlay.pushBurst(burst);
+    pushReactionBurst(burst);
     hostTransport?.broadcastReaction?.(burst);
   };
 
@@ -1433,7 +1588,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
 
   const computeCurrentRemainingMs = (): number => {
     if (!room) return 0;
-    if (room.phase !== "countdown" && room.phase !== "input") return 0;
+    if (room.phase !== "countdown" && room.phase !== "input" && room.phase !== "results") return 0;
     if (phaseTimerInterval !== null) {
       return Math.max(
         0,
@@ -1524,7 +1679,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   };
 
   const startSyncedPhaseTimer = (
-    phase: "countdown" | "input",
+    phase: "countdown" | "input" | "results",
     remainingMs: number,
     totalMs: number,
     expectedToken: number,
@@ -1540,7 +1695,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         stopPhaseTimer();
         return;
       }
-      if (room.phase !== phase || (phase === "input" && room.isPaused)) {
+      if (room.phase !== phase || ((phase === "input" || phase === "results") && room.isPaused)) {
         stopPhaseTimer();
         return;
       }
@@ -1561,7 +1716,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
             beginInputPhase(expectedToken);
           }
         }
-      } else {
+      } else if (phase === "input") {
         mountedView?.input?.updateTimer(leftMs, timerTotalDurationMs);
         if (wholeSec < lastTickWholeSec && wholeSec <= 5 && wholeSec >= 1) {
           playCue("timer_urgent");
@@ -1573,6 +1728,24 @@ export function mountNamesisApp(root: HTMLElement): () => void {
             void finalizeRound();
           }
         }
+      } else {
+        if (role === "host" && !canAutoAdvanceFromResults(room)) {
+          stopResultsAutoAdvance();
+          return;
+        }
+        mountedView?.results?.updateAutoAdvanceTimer(leftMs, timerTotalDurationMs);
+        lastTickWholeSec = wholeSec;
+        if (leftMs <= 0) {
+          stopPhaseTimer();
+          if (
+            role === "host" &&
+            room.roundToken === expectedToken &&
+            room.phase === "results" &&
+            canAutoAdvanceFromResults(room)
+          ) {
+            advanceFromResults();
+          }
+        }
       }
     };
 
@@ -1580,8 +1753,10 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     if (phase === "countdown") {
       mountedView?.countdown?.updateSeconds(Math.max(1, lastTickWholeSec));
       playCue("countdown_tick");
-    } else {
+    } else if (phase === "input") {
       mountedView?.input?.updateTimer(timerAnchorRemainingMs, timerTotalDurationMs);
+    } else {
+      mountedView?.results?.updateAutoAdvanceTimer(timerAnchorRemainingMs, timerTotalDurationMs);
     }
 
     phaseTimerInterval = window.setInterval(tick, 100);
@@ -1603,8 +1778,10 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     }
 
     if (!activeDailyChallenge && room.settings.constraintMode === "custom") {
-      const activeCustomPool = (room.settings.customConstraintPool ?? []).filter(
-        (id) => id !== "none",
+      const roomCountry = resolveGameCountry(room.settings.country);
+      const activeCustomPool = normalizeCustomConstraintPool(
+        room.settings.customConstraintPool,
+        roomCountry,
       );
       if (activeCustomPool.length === 0) {
         showToast("יש לבחור לפחות חוק אחד במצב מותאם אישית");
@@ -1639,6 +1816,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     room.isFinalizingRound = false;
     room.scoringError = null;
     room.isPaused = false;
+    resultsAutoAdvancePauseReason = null;
     roundExtensionsUsed = 0;
     pendingFlushBotsOnRetry = false;
     const token = room.roundToken;
@@ -2056,6 +2234,147 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     mountedView?.input?.updateTimer(nextRemainingMs, nextTotalMs);
   };
 
+  const canAutoAdvanceFromResults = (targetRoom: RoomState): boolean => {
+    if (isSoloSession || activeDailyChallenge) return false;
+    if (targetRoom.phase !== "results" || targetRoom.scoringError) return false;
+    const autoAdvanceSec = resolveResultsAutoAdvanceSec(targetRoom.settings, {
+      soloMode: isSoloSession,
+      dailyChallenge: Boolean(activeDailyChallenge),
+    });
+    if (autoAdvanceSec <= 0) return false;
+    const isFinalRound = targetRoom.round >= targetRoom.settings.roundsCount;
+    return isFinalRound || countActivePlayers(targetRoom) >= 2;
+  };
+
+  const stopResultsAutoAdvance = (): void => {
+    stopPhaseTimer();
+    resultsAutoAdvancePauseReason = null;
+    if (!room || role !== "host") return;
+    room.isPaused = false;
+    room.roundRemainingMs = 0;
+    room.roundTotalDurationMs = 0;
+    room.roundEndsAt = null;
+    broadcastHostRoom();
+    mountedView?.results?.patch(room);
+    mountedView?.results?.updateAutoAdvanceTimer(0, 0);
+  };
+
+  const startResultsAutoAdvanceIfEligible = (): void => {
+    if (!room || role !== "host") return;
+    if (!canAutoAdvanceFromResults(room)) return;
+    if (resultsAutoAdvanceStartedToken === room.roundToken) return;
+
+    const autoAdvanceSec = resolveResultsAutoAdvanceSec(room.settings, {
+      soloMode: isSoloSession,
+      dailyChallenge: Boolean(activeDailyChallenge),
+    });
+    const durationMs = autoAdvanceSec * 1000;
+    if (durationMs <= 0) return;
+
+    resultsAutoAdvanceStartedToken = room.roundToken;
+    resultsAutoAdvancePauseReason = null;
+    room.isPaused = false;
+    room.roundRemainingMs = durationMs;
+    room.roundTotalDurationMs = durationMs;
+    room.roundEndsAt = Date.now() + durationMs;
+
+    startSyncedPhaseTimer("results", durationMs, durationMs, room.roundToken);
+    broadcastHostRoom();
+    mountedView?.results?.patch(room);
+    mountedView?.results?.updateAutoAdvanceTimer(durationMs, durationMs);
+  };
+
+  const pauseResultsAutoAdvance = (reason?: ResultsAutoAdvancePauseReason): void => {
+    if (!room || role !== "host" || room.phase !== "results" || room.isPaused) return;
+    if (!canAutoAdvanceFromResults(room)) return;
+    if (room.roundTotalDurationMs <= 0 && phaseTimerInterval === null) return;
+
+    const remainingMs = computeCurrentRemainingMs();
+    stopPhaseTimer();
+
+    room.isPaused = true;
+    room.roundRemainingMs = remainingMs;
+    room.roundEndsAt = null;
+    resultsAutoAdvancePauseReason = reason ?? null;
+
+    broadcastHostRoom();
+    mountedView?.results?.patch(room);
+    mountedView?.results?.updateAutoAdvanceTimer(remainingMs, room.roundTotalDurationMs);
+  };
+
+  const resumeResultsAutoAdvance = (): void => {
+    if (!room || role !== "host" || room.phase !== "results" || !room.isPaused) return;
+    if (!canAutoAdvanceFromResults(room)) return;
+
+    const remainingMs = Math.max(0, room.roundRemainingMs);
+    const autoAdvanceSec = resolveResultsAutoAdvanceSec(room.settings, {
+      soloMode: isSoloSession,
+      dailyChallenge: Boolean(activeDailyChallenge),
+    });
+    const totalMs = Math.max(1000, room.roundTotalDurationMs || autoAdvanceSec * 1000);
+
+    room.isPaused = false;
+    resultsAutoAdvancePauseReason = null;
+
+    if (remainingMs <= 0) {
+      advanceFromResults();
+      return;
+    }
+
+    room.roundEndsAt = Date.now() + remainingMs;
+    startSyncedPhaseTimer("results", remainingMs, totalMs, room.roundToken);
+    broadcastHostRoom();
+    mountedView?.results?.patch(room);
+    mountedView?.results?.updateAutoAdvanceTimer(remainingMs, totalMs);
+  };
+
+  const togglePauseResultsAutoAdvance = (): void => {
+    if (!room || role !== "host" || room.phase !== "results") return;
+    if (room.isPaused) {
+      resumeResultsAutoAdvance();
+    } else {
+      pauseResultsAutoAdvance();
+    }
+  };
+
+  const extendResultsAutoAdvance = (): void => {
+    if (!room || role !== "host" || room.phase !== "results") return;
+    if (!canAutoAdvanceFromResults(room)) return;
+    if (room.roundTotalDurationMs <= 0 && phaseTimerInterval === null) return;
+
+    const currentRemainingMs = computeCurrentRemainingMs();
+    const nextRemainingMs = currentRemainingMs + RESULTS_AUTO_ADVANCE_EXTENSION_MS;
+    const autoAdvanceSec = resolveResultsAutoAdvanceSec(room.settings, {
+      soloMode: isSoloSession,
+      dailyChallenge: Boolean(activeDailyChallenge),
+    });
+    const baseTotalMs =
+      room.roundTotalDurationMs > 0 ? room.roundTotalDurationMs : autoAdvanceSec * 1000;
+    const nextTotalMs = baseTotalMs + RESULTS_AUTO_ADVANCE_EXTENSION_MS;
+
+    room.roundRemainingMs = nextRemainingMs;
+    room.roundTotalDurationMs = nextTotalMs;
+
+    if (!room.isPaused) {
+      room.roundEndsAt = Date.now() + nextRemainingMs;
+      if (phaseTimerInterval !== null) {
+        timerAnchorPerfMs = performance.now();
+        timerAnchorRemainingMs = nextRemainingMs;
+        timerTotalDurationMs = Math.max(1000, nextTotalMs);
+        lastTickWholeSec = Math.ceil(nextRemainingMs / 1000);
+      } else {
+        startSyncedPhaseTimer("results", nextRemainingMs, nextTotalMs, room.roundToken);
+      }
+    } else {
+      room.roundEndsAt = null;
+      timerTotalDurationMs = Math.max(1000, nextTotalMs);
+    }
+
+    broadcastHostRoom();
+    mountedView?.results?.patch(room);
+    mountedView?.results?.updateAutoAdvanceTimer(nextRemainingMs, nextTotalMs);
+  };
+
   const maybeAdvanceInputRound = (): void => {
     if (!room) return;
     if (areAllActiveSubmitted(room)) {
@@ -2066,6 +2385,15 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   };
 
   const syncHostAfterPlayerDeparture = (): void => {
+    if (
+      room &&
+      room.phase === "results" &&
+      !canAutoAdvanceFromResults(room) &&
+      (phaseTimerInterval !== null || room.roundTotalDurationMs > 0 || room.isPaused)
+    ) {
+      stopResultsAutoAdvance();
+      return;
+    }
     broadcastHostRoom();
     patchActiveRoomView();
     if (room && room.phase === "input" && !room.isPaused) {
@@ -2252,6 +2580,11 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     room.scoringError = null;
     applyRoundResultsToRoom(room, targetRound, results);
     room.isFinalizingRound = false;
+    room.isPaused = false;
+    room.roundRemainingMs = 0;
+    room.roundTotalDurationMs = 0;
+    room.roundEndsAt = null;
+    resultsAutoAdvancePauseReason = null;
     room.phase = "results";
     broadcastHostRoom({ immediateStorage: true });
     syncScreenView();
@@ -2276,6 +2609,11 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     }
     applyRoundResultsToRoom(room, targetRound, []);
     room.isFinalizingRound = false;
+    room.isPaused = false;
+    room.roundRemainingMs = 0;
+    room.roundTotalDurationMs = 0;
+    room.roundEndsAt = null;
+    resultsAutoAdvancePauseReason = null;
     room.phase = "results";
     broadcastHostRoom({ immediateStorage: true });
     syncScreenView();
@@ -2283,6 +2621,12 @@ export function mountNamesisApp(root: HTMLElement): () => void {
 
   const advanceFromResults = (): void => {
     if (!room || role !== "host" || room.phase !== "results") return;
+    stopPhaseTimer();
+    room.isPaused = false;
+    room.roundEndsAt = null;
+    room.roundRemainingMs = 0;
+    room.roundTotalDurationMs = 0;
+    resultsAutoAdvancePauseReason = null;
     if (room.round >= room.settings.roundsCount) {
       const activeCountry = room.settings.country ?? DEFAULT_COUNTRY_CODE;
       if (activeDailyChallenge && localPlayerId) {
@@ -2352,6 +2696,8 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     clearBotTimeouts();
     clearPendingBotGuesses();
     stopPhaseTimer();
+    resultsAutoAdvanceStartedToken = -1;
+    resultsAutoAdvancePauseReason = null;
     activeDailyChallenge = null;
     lastDailyPodiumInfo = null;
     lastSoloPodiumRecord = null;
@@ -3515,7 +3861,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         },
         onReactionBurst: (burst) => {
           if (disposed || !room || !isReactionPhase(room.phase)) return;
-          reactionOverlay.pushBurst(burst);
+          pushReactionBurst(burst);
         },
         onError: (errCode, message) => {
           if (disposed) return;
@@ -3621,6 +3967,47 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     mountedView?.input?.updateTimer(frozenRemainingMs, totalMs);
   };
 
+  const syncIncomingResultsTimer = (incoming: RoomState, serverNow?: number): void => {
+    const autoAdvanceSec = resolveResultsAutoAdvanceSec(incoming.settings);
+    const hasSyncedTimer =
+      autoAdvanceSec > 0 &&
+      (incoming.roundRemainingMs > 0 ||
+        incoming.roundEndsAt !== null ||
+        (incoming.isPaused && incoming.roundTotalDurationMs > 0));
+
+    if (!hasSyncedTimer) {
+      stopPhaseTimer();
+      mountedView?.results?.updateAutoAdvanceTimer(0, 0);
+      return;
+    }
+
+    const totalMs = Math.max(1000, incoming.roundTotalDurationMs || autoAdvanceSec * 1000);
+    if (incoming.isPaused) {
+      stopPhaseTimer();
+      const frozenRemainingMs = Math.min(totalMs, Math.max(0, incoming.roundRemainingMs));
+      timerTotalDurationMs = totalMs;
+      mountedView?.results?.updateAutoAdvanceTimer(frozenRemainingMs, totalMs);
+      return;
+    }
+
+    const syncedRemainingMs = Math.min(totalMs, computeSyncedRemainingMs(incoming, serverNow));
+    if (phaseTimerInterval === null) {
+      startSyncedPhaseTimer("results", syncedRemainingMs, totalMs, incoming.roundToken);
+    } else {
+      const currentLocalRemainingMs = computeCurrentRemainingMs();
+      if (
+        totalMs !== timerTotalDurationMs ||
+        Math.abs(syncedRemainingMs - currentLocalRemainingMs) > 1500
+      ) {
+        timerAnchorPerfMs = performance.now();
+        timerAnchorRemainingMs = syncedRemainingMs;
+        timerTotalDurationMs = totalMs;
+        lastTickWholeSec = Math.ceil(syncedRemainingMs / 1000);
+        mountedView?.results?.updateAutoAdvanceTimer(syncedRemainingMs, timerTotalDurationMs);
+      }
+    }
+  };
+
   const applyIncomingRoomSync = (incoming: RoomState, serverNow?: number): void => {
     if (room && room.code === incoming.code) {
       // Reject out-of-order stale versions for the same room
@@ -3708,6 +4095,8 @@ export function mountNamesisApp(root: HTMLElement): () => void {
           startSyncedPhaseTimer("input", remainingMs, totalMs, incoming.roundToken);
           mountedView?.input?.focusInput();
         }
+      } else if (incoming.phase === "results") {
+        syncIncomingResultsTimer(incoming, serverNow);
       } else {
         stopPhaseTimer();
       }
@@ -3754,6 +4143,8 @@ export function mountNamesisApp(root: HTMLElement): () => void {
             }
           }
         }
+      } else if (incoming.phase === "results") {
+        syncIncomingResultsTimer(incoming, serverNow);
       }
     }
   };
@@ -4177,6 +4568,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
             preferredAvatar = { ...avatar };
             savePlayerAvatar(preferredAvatar);
           },
+          onNotify: showToast,
           onClearDeepLink: () => {
             isDeepLinked = false;
             initialRoomCode = "";
@@ -4223,14 +4615,14 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     }
 
     const mountGen = ++screenMountGeneration;
-    const hadMountedView = mountedView !== null;
-    unmountCurrentView();
 
     const finishRoomMount = (nextView: MountedView, element: HTMLElement): void => {
+      const hadPreviousView = mountedView !== null;
+      unmountCurrentView();
       screenMount.replaceChildren(element);
       mountedView = nextView;
       resetWindowScroll();
-      focusMountedScreen(hadMountedView);
+      focusMountedScreen(hadPreviousView);
     };
 
     const isMountCurrent = (): boolean => {
@@ -4241,10 +4633,43 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       return currentEffective === effectivePhase;
     };
 
+    const recoveryKey = `recovery:${viewKey}`;
+
     const handleScreenLoadError = (): void => {
-      if (!disposed && mountGen === screenMountGeneration) {
+      if (!isMountCurrent() || !room) return;
+      if (mountedView?.key === recoveryKey && mountedView.recovery) {
+        mountedView.recovery.setBusy(false);
+        mountedView.recovery.resetAnnouncement();
+        mountedView.recovery.announceError();
         showToast("שגיאה בטעינת המסך — בדקו את החיבור ונסו שוב");
+        return;
       }
+      const recoveryView = createScreenRecoveryCard({
+        onRetry: () => {
+          if (disposed || screen !== "room" || !room) return;
+          recoveryView.setBusy(true);
+          syncScreenView();
+        },
+        onReturnHome: () => {
+          sound.unlock();
+          requestRoomExit();
+        },
+        onReloadPage: () => {
+          reloadPage();
+        },
+      });
+      finishRoomMount(
+        {
+          key: recoveryKey,
+          screen: "room",
+          phase: effectivePhase,
+          round: room.round,
+          recovery: recoveryView,
+        },
+        recoveryView.element,
+      );
+      recoveryView.announceError();
+      showToast("שגיאה בטעינת המסך — בדקו את החיבור ונסו שוב");
     };
 
     if (effectivePhase === "lobby") {
@@ -4261,14 +4686,29 @@ export function mountNamesisApp(root: HTMLElement): () => void {
             onUpdateSettings: (patch: Partial<GameSettings>) => {
               if (!room || role !== "host") return;
               const prevCountry = resolveGameCountry(room.settings.country);
+              const nextCountry = resolveGameCountry(patch.country ?? room.settings.country);
               room.settings = {
                 ...room.settings,
                 ...patch,
-                country: resolveGameCountry(patch.country ?? room.settings.country),
+                country: nextCountry,
               };
-              if (patch.country && room.settings.country !== prevCountry) {
-                selectedHomeCountry = room.settings.country;
-                void ensureHostDb(room.settings.country).catch(() => {
+              if (nextCountry !== prevCountry) {
+                const remappedPool = normalizeCustomConstraintPool(
+                  room.settings.customConstraintPool,
+                  nextCountry,
+                );
+                const nextPool =
+                  remappedPool.length > 0
+                    ? remappedPool
+                    : [...getAllActiveConstraintIds(nextCountry)];
+                room.settings = {
+                  ...room.settings,
+                  customConstraintPool: nextPool,
+                  customConstraintId: nextPool[0] ?? "none",
+                };
+                room.players = relocalizeBotsForCountry(room.players, nextCountry);
+                selectedHomeCountry = nextCountry;
+                void ensureHostDb(nextCountry).catch(() => {
                   if (!disposed && screen === "room" && role === "host") {
                     showToast("שגיאה בטעינת מאגר השמות — נסו שוב");
                   }
@@ -4562,8 +5002,16 @@ export function mountNamesisApp(root: HTMLElement): () => void {
             onPlayCue: playCue,
             onKickPlayer: (pid) => kickPlayerFromRoom(pid),
             onSendReaction: isSoloSession ? undefined : (emoji) => sendLocalReaction(emoji),
+            onRevealComplete: () => startResultsAutoAdvanceIfEligible(),
+            onTogglePauseAutoAdvance: () => togglePauseResultsAutoAdvance(),
+            onExtendAutoAdvance: () => extendResultsAutoAdvance(),
+            onSmartPauseAutoAdvance: (reason) => pauseResultsAutoAdvance(reason),
           },
-          { soloMode: isSoloSession },
+          {
+            soloMode: isSoloSession,
+            dailyChallenge: Boolean(activeDailyChallenge),
+            getAutoAdvancePauseReason: () => resultsAutoAdvancePauseReason,
+          },
         );
         finishRoomMount(
           {
@@ -4575,6 +5023,14 @@ export function mountNamesisApp(root: HTMLElement): () => void {
           },
           resultsView.element,
         );
+        if (room.phase === "results") {
+          const totalMs = room.roundTotalDurationMs;
+          const remainingMs = computeCurrentRemainingMs();
+          if (totalMs > 0 || remainingMs > 0 || room.isPaused) {
+            resultsView.patch(room);
+            resultsView.updateAutoAdvanceTimer(remainingMs, totalMs);
+          }
+        }
         if (room.round >= room.settings.roundsCount) {
           podiumScreenLoader.prefetch();
         }
@@ -4674,7 +5130,13 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   // Keep variable referenced for host disconnect state inspection
   void hostDisconnected;
 
-  return () => {
+  const hasActiveUnpersistedSession = (): boolean =>
+    !disposed &&
+    screen === "room" &&
+    room !== null &&
+    (isSoloSession || activeDailyChallenge !== null);
+
+  const dispose = (): void => {
     disposed = true;
     screenMountGeneration += 1;
     modalGeneration += 1;
@@ -4692,10 +5154,12 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     activeModal?.close();
     activeModal = null;
     unmountCurrentView();
-    reactionOverlay.dispose();
+    reactionOverlay?.dispose();
     unmountRootAnnouncer();
     teardownTransports();
     sound.dispose();
     root.replaceChildren();
   };
+
+  return Object.assign(dispose, { hasActiveUnpersistedSession });
 }

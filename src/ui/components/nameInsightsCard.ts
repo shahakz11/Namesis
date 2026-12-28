@@ -892,7 +892,7 @@ export function createNameInsightsCard(options: NameInsightsCardOptions): NameIn
         "div",
         {
           className: "min-h-[420px]",
-          attrs: { "aria-label": loadingLabel },
+          attrs: { role: "status", "aria-busy": "true" },
           dataset: { insightsSkeleton: "true" },
         },
         el("span", {
