@@ -30,7 +30,6 @@ import { getLoadedNamesDb } from "@/data/namesMeta";
 import {
   type CountryCalibrationInput,
   formatDailyCountdown,
-  formatDailyRarityGrid,
   formatDailyShareSummary,
   getCountryCalibration,
   getDailyTimezoneLabel,
@@ -39,6 +38,7 @@ import {
 import type { DailyChallengeResult } from "@/network";
 import { type CountryCode, DEFAULT_COUNTRY_CODE } from "@/types";
 import { announceAssertive, announcePolite, mountAnnouncerScope } from "./announcer";
+import { createDailyRarityGrid } from "./components/dailyRarityGrid";
 import { createInvitePanel } from "./components/invitePanel";
 import { copyToClipboard, type DomChild, el, formatNumber, icon, isShareAbortError } from "./dom";
 
@@ -973,7 +973,6 @@ export function openDailySummaryModal(
     country = DEFAULT_COUNTRY_CODE,
     onNotify,
   } = options;
-  const gridText = formatDailyRarityGrid(result.rounds);
   const streakLabel = currentStreak === 1 ? "רצף יום 1" : `רצף ${formatNumber(currentStreak)} ימים`;
   const timezoneLabel = getDailyTimezoneLabel(country);
 
@@ -1072,11 +1071,11 @@ export function openDailySummaryModal(
         className: "text-xs font-bold text-slate-300",
         text: "טבלת הנדירות שלך (ללא ספוילרים)",
       }),
-      el("div", {
+      createDailyRarityGrid({
+        tag: "div",
         id: "daily-modal-rarity-grid",
         className: "text-3xl tracking-[0.2em] select-all leading-none py-1",
-        attrs: { dir: "ltr", "aria-label": `טבלת נדירות: ${gridText}` },
-        text: gridText,
+        rounds: result.rounds,
       }),
       el(
         "div",

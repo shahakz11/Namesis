@@ -2363,10 +2363,16 @@ describe("Winner Name Insights Card", () => {
     });
     root.appendChild(handle.element);
 
-    // Pending state: structured skeleton with reserved >=420px body height and reduced-motion safeguard
+    // Pending state: structured skeleton with reserved >=420px body height, role="status", aria-busy, and reduced-motion safeguard
     const skeleton = root.querySelector<HTMLElement>("[data-insights-skeleton]");
     expect(skeleton).not.toBeNull();
     expect(skeleton?.className).toContain("min-h-[420px]");
+    expect(skeleton?.getAttribute("role")).toBe("status");
+    expect(skeleton?.getAttribute("aria-busy")).toBe("true");
+    expect(skeleton?.hasAttribute("aria-label")).toBe(false);
+    const srOnlySpans = skeleton?.querySelectorAll(".sr-only");
+    expect(srOnlySpans?.length).toBe(1);
+    expect(srOnlySpans?.[0]?.textContent).toBe("טוען נתוני למ״ס על השם המנצח...");
     const pulseEl = skeleton?.querySelector<HTMLElement>(".insights-skeleton");
     expect(pulseEl).not.toBeNull();
     expect(pulseEl?.className).toContain("animate-pulse");
@@ -13807,9 +13813,13 @@ describe("Solo Input Screen: Simplified Progress Card & Personal Time Controls",
     });
     root.querySelector("#main-content")!.replaceChildren(card.element);
 
-    // No aria-live on the interactive section and no nested role="status"/role="alert"
+    // No aria-live on the interactive section; loading skeleton exposes role="status" and aria-busy="true" without redundant aria-label
     expect(card.element.getAttribute("aria-live")).toBeNull();
-    expect(card.element.querySelector('[role="status"], [role="alert"], [aria-live]')).toBeNull();
+    expect(card.element.querySelector('[role="alert"], [aria-live]')).toBeNull();
+    const loadingStatus = card.element.querySelector<HTMLElement>("[data-insights-skeleton]");
+    expect(loadingStatus?.getAttribute("role")).toBe("status");
+    expect(loadingStatus?.getAttribute("aria-busy")).toBe("true");
+    expect(loadingStatus?.hasAttribute("aria-label")).toBe(false);
     expect(getRegionText("polite")).toContain("טוען נתוני למ״ס עבור תמר");
 
     resolveFirst({

@@ -28,12 +28,7 @@ import {
 } from "lucide";
 import { COUNTRY_META, getCountryMeta } from "@/data/countryMeta";
 import { NAMES_DB_COUNT } from "@/data/namesMeta";
-import {
-  formatDailyCountdown,
-  formatDailyRarityGrid,
-  getDailyDateKey,
-  getMsUntilNextDailyReset,
-} from "@/engine";
+import { formatDailyCountdown, getDailyDateKey, getMsUntilNextDailyReset } from "@/engine";
 import type { DailyChallengeResult, SoloCareerStats } from "@/network";
 import {
   type CountryCode,
@@ -48,6 +43,7 @@ import {
 } from "@/types";
 import { announcePolite } from "../announcer";
 import { createAvatarControlGroup } from "../components/avatarControlGroup";
+import { createDailyRarityGrid } from "../components/dailyRarityGrid";
 import { createRecoveryActionButton, createRecoveryBanner } from "../components/recoveryBanner";
 import { createSoloCareerStrip } from "../components/soloCareerStrip";
 import {
@@ -952,7 +948,6 @@ export function createHomeScreen(
 
     let dailyMiddleContent: HTMLElement;
     if (todayResult) {
-      const gridText = formatDailyRarityGrid(todayResult.rounds);
       const dailyCountry = dailyState.country ?? DEFAULT_COUNTRY_CODE;
       const countdownEl = el("bdi", {
         id: "home-daily-countdown",
@@ -987,11 +982,11 @@ export function createHomeScreen(
         el(
           "div",
           { className: "flex items-center gap-2.5" },
-          el("span", {
+          createDailyRarityGrid({
+            tag: "span",
             id: "home-daily-grid-preview",
             className: "text-base tracking-wider leading-none",
-            attrs: { dir: "ltr", "aria-label": `טבלת נדירות: ${gridText}` },
-            text: gridText,
+            rounds: todayResult.rounds,
           }),
           el("span", {
             id: "home-daily-score",
