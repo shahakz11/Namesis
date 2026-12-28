@@ -9,7 +9,7 @@
  * - Solo Quick Play, Host-Also-Plays toggle, Smart Bots, PeerJS/local transports
  */
 
-import { ArrowRight, CircleHelp, Eye, Lock, LockOpen, QrCode, Volume2, VolumeX } from "lucide";
+import { ArrowRight, CircleHelp, Eye, Lock, LockOpen, QrCode, Volume2, VolumeX, X } from "lucide";
 import { createSoundController } from "@/audio";
 import { getLoadedNamesDb, NAMES_DB_COUNT } from "@/data/namesMeta";
 import {
@@ -157,7 +157,9 @@ export function createToastController(root: HTMLElement, modalRoot: HTMLElement)
   let toastTimeoutHandle: number | null = null;
   let toastHideTimeoutHandle: number | null = null;
   let isToastPopoverOpen = false;
+  let isActionableToastOpen = false;
   let activeToastPersistAcrossNav = false;
+  let previouslyFocusedEl: HTMLElement | null = null;
   let disposed = false;
 
   // Visual toast overlay (`popover="manual"` in Top Layer anchored at bottom; screen-reader announcements go through the shared persistent announcer)
@@ -260,9 +262,40 @@ export function createToastController(root: HTMLElement, modalRoot: HTMLElement)
     }
   };
 
+  const isFocusInsideToast = (): boolean =>
+    typeof document !== "undefined" &&
+    document.activeElement instanceof Node &&
+    toastEl.contains(document.activeElement);
+
+  const restoreFocusAfterDismiss = (candidate: HTMLElement | null): void => {
+    if (typeof document === "undefined") return;
+    if (
+      candidate?.isConnected &&
+      !toastEl.contains(candidate) &&
+      !candidate.hasAttribute("disabled") &&
+      candidate.getAttribute("aria-disabled") !== "true"
+    ) {
+      candidate.focus();
+      return;
+    }
+    const fallbackCandidates = root.querySelectorAll<HTMLElement>(
+      'main button:not([disabled]), main a[href], main input:not([disabled]), main select:not([disabled]), main textarea:not([disabled]), main [tabindex]:not([tabindex="-1"]), button:not([disabled])',
+    );
+    for (const elCandidate of fallbackCandidates) {
+      if (toastRegion.contains(elCandidate) || toastEl.contains(elCandidate)) continue;
+      if (elCandidate.closest("[hidden]")) continue;
+      elCandidate.focus();
+      return;
+    }
+  };
+
   const dismissToast = (): void => {
+    const shouldRestoreFocus = isFocusInsideToast();
+    const focusTarget = previouslyFocusedEl;
     clearToastTimeouts();
+    isActionableToastOpen = false;
     activeToastPersistAcrossNav = false;
+    previouslyFocusedEl = null;
     toastEl.classList.remove("opacity-100", "translate-y-0");
     toastEl.classList.add("opacity-0", "translate-y-2");
     toastInner.classList.remove("pointer-events-auto");
@@ -270,6 +303,9 @@ export function createToastController(root: HTMLElement, modalRoot: HTMLElement)
     safeHideToastPopover();
     toastRegion.hidden = true;
     toastInner.replaceChildren();
+    if (shouldRestoreFocus) {
+      restoreFocusAfterDismiss(focusTarget);
+    }
   };
 
   const handleScreenUnmount = (): void => {
@@ -283,15 +319,24 @@ export function createToastController(root: HTMLElement, modalRoot: HTMLElement)
   const showToast = (message: string, options?: ToastOptions): void => {
     if (disposed || !message) return;
 
+    if (
+      typeof document !== "undefined" &&
+      document.activeElement instanceof HTMLElement &&
+      !toastEl.contains(document.activeElement)
+    ) {
+      previouslyFocusedEl = document.activeElement;
+    }
+
     clearToastTimeouts();
     activeToastPersistAcrossNav = Boolean(options?.persistAcrossNav);
 
     const mountedInModal = syncToastMountTarget();
     toastRegion.hidden = mountedInModal;
     const action = options?.action;
+    isActionableToastOpen = Boolean(action);
     if (action) {
       toastInner.className =
-        "pointer-events-auto namesis-toast-pill w-full max-w-[min(28rem,calc(100vw-2rem))] rounded-2xl sm:rounded-full py-1.5 ps-3.5 pe-1.5 text-xs sm:text-sm font-bold text-white flex items-center justify-between gap-2.5";
+        "pointer-events-auto namesis-toast-pill w-full max-w-[min(28rem,calc(100vw-2rem))] rounded-2xl sm:rounded-full py-1.5 ps-3.5 pe-1.5 text-xs sm:text-sm font-bold text-white flex flex-wrap items-center justify-between gap-x-2.5 gap-y-2";
       const actionBtn = el(
         "button",
         {
@@ -310,17 +355,40 @@ export function createToastController(root: HTMLElement, modalRoot: HTMLElement)
         },
         action.label,
       );
+      const closeBtn = el(
+        "button",
+        {
+          className:
+            "min-h-[44px] min-w-[44px] shrink-0 rounded-full text-slate-300 hover:text-white hover:bg-white/10 active:scale-95 transition inline-flex items-center justify-center",
+          attrs: {
+            type: "button",
+            "aria-label": "סגור התראה",
+          },
+          dataset: { toastDismiss: "true" },
+          on: {
+            click: () => {
+              dismissToast();
+            },
+          },
+        },
+        icon(X, "w-4 h-4"),
+      );
       toastInner.replaceChildren(
         el(
           "span",
-          { className: "flex items-center gap-2 min-w-0 text-start leading-snug" },
+          { className: "flex items-center gap-2 min-w-[10rem] flex-1 text-start leading-snug" },
           el("span", {
             className: "w-2 h-2 rounded-full bg-rose-400 shrink-0",
             attrs: { "aria-hidden": "true" },
           }),
           el("span", { className: "min-w-0 break-words", text: message }),
         ),
-        actionBtn,
+        el(
+          "span",
+          { className: "inline-flex items-center gap-1.5 shrink-0 ms-auto" },
+          actionBtn,
+          closeBtn,
+        ),
       );
     } else {
       toastInner.className =
@@ -353,28 +421,62 @@ export function createToastController(root: HTMLElement, modalRoot: HTMLElement)
     toastInner.classList.remove("pointer-events-none");
     toastInner.classList.add("pointer-events-auto");
 
-    const durationMs = options?.durationMs ?? (action ? 5500 : 3200);
-    toastTimeoutHandle = window.setTimeout(() => {
-      activeToastPersistAcrossNav = false;
-      toastEl.classList.remove("opacity-100", "translate-y-0");
-      toastEl.classList.add("opacity-0", "translate-y-2");
-      toastInner.classList.remove("pointer-events-auto");
-      toastInner.classList.add("pointer-events-none");
-      toastTimeoutHandle = null;
+    const durationMs = options?.durationMs ?? (action ? 0 : 3200);
+    if (durationMs > 0) {
+      toastTimeoutHandle = window.setTimeout(() => {
+        const shouldRestoreFocus = isFocusInsideToast();
+        const focusTarget = previouslyFocusedEl;
+        isActionableToastOpen = false;
+        activeToastPersistAcrossNav = false;
+        previouslyFocusedEl = null;
+        toastEl.classList.remove("opacity-100", "translate-y-0");
+        toastEl.classList.add("opacity-0", "translate-y-2");
+        toastInner.classList.remove("pointer-events-auto");
+        toastInner.classList.add("pointer-events-none");
+        toastTimeoutHandle = null;
 
-      toastHideTimeoutHandle = window.setTimeout(() => {
-        if (hasPopoverApi) {
-          safeHideToastPopover();
-        }
-        toastRegion.hidden = true;
-        toastInner.replaceChildren();
-        toastHideTimeoutHandle = null;
-      }, 200);
-    }, durationMs);
+        toastHideTimeoutHandle = window.setTimeout(() => {
+          if (hasPopoverApi) {
+            safeHideToastPopover();
+          }
+          toastRegion.hidden = true;
+          toastInner.replaceChildren();
+          toastHideTimeoutHandle = null;
+          if (shouldRestoreFocus) {
+            restoreFocusAfterDismiss(focusTarget);
+          }
+        }, 200);
+      }, durationMs);
+    }
   };
+
+  const handleDocumentKeyDown = (ev: KeyboardEvent): void => {
+    if (ev.key !== "Escape" || ev.defaultPrevented || !isActionableToastOpen) return;
+    if (typeof document !== "undefined" && document.querySelector("dialog[open]")) {
+      return;
+    }
+    const focusInsideToast = isFocusInsideToast();
+    if (
+      !focusInsideToast &&
+      typeof document !== "undefined" &&
+      document.querySelector("[data-kick-confirm-group]")
+    ) {
+      return;
+    }
+    ev.preventDefault();
+    ev.stopImmediatePropagation();
+    dismissToast();
+  };
+
+  if (typeof document !== "undefined") {
+    document.addEventListener("keydown", handleDocumentKeyDown);
+  }
 
   const dispose = (): void => {
     disposed = true;
+    if (typeof document !== "undefined") {
+      document.removeEventListener("keydown", handleDocumentKeyDown);
+    }
     dismissToast();
   };
 
