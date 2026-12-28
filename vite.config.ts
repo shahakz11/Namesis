@@ -254,6 +254,18 @@ export default defineConfig({
     assetsDir: "assets",
     sourcemap: false,
     rolldownOptions: {
+      treeshake: {
+        moduleSideEffects: [
+          {
+            test: /src[\\/]engine[\\/](?:index|dailyArchive|shareSummary)\.ts$/,
+            sideEffects: false,
+          },
+          {
+            test: /src[\\/]network[\\/](?:index|dailyStats)\.ts$/,
+            sideEffects: false,
+          },
+        ],
+      },
       output: {
         codeSplitting: {
           groups: [

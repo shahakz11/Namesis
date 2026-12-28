@@ -13,6 +13,7 @@ export {
   createClientTransport,
   type ReconnectTerminalReason,
 } from "./clientTransport";
+export { computeDailyCareerStats, type DailyCareerStats } from "./dailyStats";
 export {
   createHostTransport,
   type HostTransport,

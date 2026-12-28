@@ -2,7 +2,7 @@
  * Safe sessionStorage & localStorage persistence with TTL pruning and private-mode guards.
  */
 
-import { getPreviousDateKey, isValidDailyDateKey } from "@/engine/daily";
+import { getDailyDateKey, getPreviousDateKey, isValidDailyDateKey } from "@/engine/daily";
 import type { DailyRoundOutcome } from "@/engine/dailyRarity";
 import {
   type AvatarColor,
@@ -932,7 +932,7 @@ function createEmptyDailyChallengeStorage(now: number = Date.now()): DailyChalle
   };
 }
 
-function sanitizeDailyRoundOutcome(value: unknown): DailyRoundOutcome {
+export function sanitizeDailyRoundOutcome(value: unknown): DailyRoundOutcome {
   if (typeof value === "string" && VALID_DAILY_OUTCOMES.has(value)) {
     return value as DailyRoundOutcome;
   }
@@ -1120,6 +1120,8 @@ export function getEffectiveDailyStreak(
  * Records a completed Daily Challenge for `input.dateKey` and `country`.
  * Enforces one-play-per-day locking: if `input.dateKey` is already recorded, returns the
  * existing result without modifying storage or double-counting the streak.
+ * Archive completions (`input.dateKey !== todayDateKey`) persist into `history` without
+ * mutating `currentStreak`, `bestStreak`, or `lastCompletedDateKey`.
  */
 export function recordDailyChallengeResult(
   input: DailyChallengeRecordInput,
@@ -1153,11 +1155,21 @@ export function recordDailyChallengeResult(
     completedAt: safeNow,
   };
 
-  const isConsecutive =
-    prev.lastCompletedDateKey !== null &&
-    prev.lastCompletedDateKey === getPreviousDateKey(input.dateKey);
-  const currentStreak = isConsecutive ? prev.currentStreak + 1 : 1;
-  const bestStreak = Math.max(prev.bestStreak, currentStreak);
+  const todayDateKey = getDailyDateKey(safeNow, country);
+  const isTodayCompletion = input.dateKey === todayDateKey;
+
+  let currentStreak = prev.currentStreak;
+  let bestStreak = prev.bestStreak;
+  let lastCompletedDateKey = prev.lastCompletedDateKey;
+
+  if (isTodayCompletion) {
+    const isConsecutive =
+      prev.lastCompletedDateKey !== null &&
+      prev.lastCompletedDateKey === getPreviousDateKey(input.dateKey);
+    currentStreak = isConsecutive ? prev.currentStreak + 1 : 1;
+    bestStreak = Math.max(prev.bestStreak, currentStreak);
+    lastCompletedDateKey = input.dateKey;
+  }
 
   const nextHistory = pruneDailyHistory({
     ...prev.history,
@@ -1168,7 +1180,7 @@ export function recordDailyChallengeResult(
     version: 1,
     currentStreak,
     bestStreak,
-    lastCompletedDateKey: input.dateKey,
+    lastCompletedDateKey,
     history: nextHistory,
     updatedAt: safeNow,
   };

@@ -11,6 +11,7 @@
 import {
   Bot,
   Calendar,
+  ChartColumn,
   Check,
   Clock,
   Crown,
@@ -92,6 +93,7 @@ export interface HomeScreenCallbacks {
   onSoloQuickPlay: (nickname?: string) => void;
   onStartDailyChallenge?: () => void;
   onViewDailySummary?: () => void;
+  onOpenDailyHub?: () => void;
   onDailyRollover?: () => void;
   onCreateHostRoom: () => void;
   onCountryChange?: (country: GameCountry) => void;
@@ -1059,6 +1061,23 @@ export function createHomeScreen(
       }),
     );
 
+    const dailyHubBtn = el(
+      "button",
+      {
+        id: "btn-daily-hub",
+        className:
+          "w-full min-h-[44px] rounded-2xl bg-slate-900/70 hover:bg-slate-800/85 border border-amber-400/25 hover:border-amber-400/45 text-slate-100 font-bold text-xs sm:text-sm px-4 inline-flex items-center justify-center gap-2 transition",
+        attrs: { type: "button" },
+        on: {
+          click: () => {
+            callbacks.onOpenDailyHub?.();
+          },
+        },
+      },
+      icon(ChartColumn, "w-4 h-4 text-amber-300 shrink-0"),
+      el("span", { text: "ארכיון וסטטיסטיקה" }),
+    );
+
     dailyCard = el(
       "section",
       {
@@ -1093,7 +1112,7 @@ export function createHomeScreen(
         streakPill,
       ),
       dailyMiddleContent,
-      dailyCtaBtn,
+      el("div", { className: "flex flex-col gap-2" }, dailyCtaBtn, dailyHubBtn),
     );
   }
 
