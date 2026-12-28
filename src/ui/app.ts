@@ -24,6 +24,7 @@ import {
   extractDailyRoundOutcomes,
   generateDailyConstraints,
   generateRoomCode,
+  getAllActiveConstraintIds,
   getConnectedSpectatorCount,
   getCountryNormalizer,
   getDailyDateKey,
@@ -31,8 +32,10 @@ import {
   loadDefaultNameDatabase,
   loadNameDatabaseForCountry,
   type NameDatabase,
+  normalizeCustomConstraintPool,
   pickBotGuess,
   rankLeaderboard,
+  relocalizeBotsForCountry,
   sanitizeRoomForPeer,
   scoreRound,
   selectNextConstraint,
@@ -1601,8 +1604,10 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     }
 
     if (!activeDailyChallenge && room.settings.constraintMode === "custom") {
-      const activeCustomPool = (room.settings.customConstraintPool ?? []).filter(
-        (id) => id !== "none",
+      const roomCountry = resolveGameCountry(room.settings.country);
+      const activeCustomPool = normalizeCustomConstraintPool(
+        room.settings.customConstraintPool,
+        roomCountry,
       );
       if (activeCustomPool.length === 0) {
         showToast("יש לבחור לפחות חוק אחד במצב מותאם אישית");
@@ -4202,14 +4207,29 @@ export function mountNamesisApp(root: HTMLElement): () => void {
             onUpdateSettings: (patch: Partial<GameSettings>) => {
               if (!room || role !== "host") return;
               const prevCountry = resolveGameCountry(room.settings.country);
+              const nextCountry = resolveGameCountry(patch.country ?? room.settings.country);
               room.settings = {
                 ...room.settings,
                 ...patch,
-                country: resolveGameCountry(patch.country ?? room.settings.country),
+                country: nextCountry,
               };
-              if (patch.country && room.settings.country !== prevCountry) {
-                selectedHomeCountry = room.settings.country;
-                void ensureHostDb(room.settings.country).catch(() => {
+              if (nextCountry !== prevCountry) {
+                const remappedPool = normalizeCustomConstraintPool(
+                  room.settings.customConstraintPool,
+                  nextCountry,
+                );
+                const nextPool =
+                  remappedPool.length > 0
+                    ? remappedPool
+                    : [...getAllActiveConstraintIds(nextCountry)];
+                room.settings = {
+                  ...room.settings,
+                  customConstraintPool: nextPool,
+                  customConstraintId: nextPool[0] ?? "none",
+                };
+                room.players = relocalizeBotsForCountry(room.players, nextCountry);
+                selectedHomeCountry = nextCountry;
+                void ensureHostDb(nextCountry).catch(() => {
                   if (!disposed && screen === "room" && role === "host") {
                     showToast("שגיאה בטעינת מאגר השמות — נסו שוב");
                   }
