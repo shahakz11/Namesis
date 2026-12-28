@@ -2,7 +2,13 @@
  * Per-country calibration profiles for scoring, rarity curves, bots, and locale formatting.
  */
 
-import { type BotPersona, type CountryCode, DEFAULT_COUNTRY_CODE } from "@/types";
+import {
+  type BotPersona,
+  type CountryCode,
+  DEFAULT_COUNTRY_CODE,
+  DEFAULT_UI_LOCALE,
+  type UiLocale,
+} from "@/types";
 
 export interface RarityTierThresholds {
   readonly legendaryMaxExclusive: number;
@@ -51,6 +57,56 @@ const US_BOT_PERSONAS: readonly BotPersona[] = Object.freeze([
   Object.freeze({ name: "Zoe (Bot)", emoji: "🐙", tag: "Wildcard pick", color: "pink" }),
   Object.freeze({ name: "Ethan (Bot)", emoji: "🐢", tag: "Slow and steady", color: "emerald" }),
 ]);
+
+/**
+ * UI-locale-keyed bot personas decoupled from dataset `CountryCode`.
+ */
+export const BOT_PERSONAS_BY_LOCALE: Readonly<Record<UiLocale, readonly BotPersona[]>> =
+  Object.freeze({
+    he: IL_BOT_PERSONAS,
+    en: US_BOT_PERSONAS,
+  });
+
+/**
+ * UI-locale-keyed bot nickname suffix patterns.
+ */
+export const BOT_SUFFIX_PATTERNS: Readonly<Record<UiLocale, RegExp>> = Object.freeze({
+  he: /\s*\(בוט\)$/,
+  en: /\s*\(Bot\)$/i,
+});
+
+const ANY_BOT_SUFFIX_PATTERN = /\s*\((?:בוט|Bot)\)$/i;
+
+/**
+ * Returns the localized bot persona list for a given UI locale.
+ */
+export function getBotPersonasForLocale(
+  locale: UiLocale = DEFAULT_UI_LOCALE,
+): readonly BotPersona[] {
+  return BOT_PERSONAS_BY_LOCALE[locale] ?? BOT_PERSONAS_BY_LOCALE[DEFAULT_UI_LOCALE];
+}
+
+/**
+ * Returns the bot suffix pattern for a given UI locale.
+ */
+export function getBotSuffixPattern(locale: UiLocale = DEFAULT_UI_LOCALE): RegExp {
+  return BOT_SUFFIX_PATTERNS[locale] ?? BOT_SUFFIX_PATTERNS[DEFAULT_UI_LOCALE];
+}
+
+/**
+ * Strips the localized `(בוט)` or `(Bot)` suffix from a bot nickname.
+ */
+export function stripBotSuffix(nickname: string, locale?: UiLocale): string {
+  const pattern = locale ? getBotSuffixPattern(locale) : ANY_BOT_SUFFIX_PATTERN;
+  return nickname.replace(pattern, "");
+}
+
+/**
+ * Returns the BCP-47 number formatting locale tag (`"he-IL"` | `"en-US"`) for a UI locale.
+ */
+export function getNumberLocale(locale: UiLocale = DEFAULT_UI_LOCALE): string {
+  return locale === "en" ? "en-US" : "he-IL";
+}
 
 /**
  * Israel CBS calibration profile (19,734 names, counts 5–130,529).

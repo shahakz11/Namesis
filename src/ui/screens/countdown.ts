@@ -7,18 +7,26 @@
 
 import { Sparkles } from "lucide";
 import { getConstraintById } from "@/engine";
-import { DEFAULT_COUNTRY_CODE, type RoomState } from "@/types";
+import { DEFAULT_COUNTRY_CODE, type RoomState, type UiLocale } from "@/types";
 import { applyCountryTextAttributes } from "../bidi";
 import { el, icon } from "../dom";
+
+export interface CountdownOptions {
+  locale?: UiLocale;
+}
 
 export interface CountdownView {
   element: HTMLElement;
   updateSeconds: (seconds: number) => void;
 }
 
-export function createCountdownScreen(room: RoomState, initialSeconds: number): CountdownView {
+export function createCountdownScreen(
+  room: RoomState,
+  initialSeconds: number,
+  options: CountdownOptions = {},
+): CountdownView {
   const country = room.settings.country ?? DEFAULT_COUNTRY_CODE;
-  const constraint = getConstraintById(room.constraint, country);
+  const constraint = getConstraintById(room.constraint, country, options.locale);
   let lastDisplayedSec = Math.max(1, initialSeconds);
 
   const numberEl = el("div", {

@@ -48,7 +48,7 @@ import {
   getDailyResultForDate,
 } from "@/network/storage";
 import type { DailyChallengeDeepLink } from "@/network/url";
-import { type CountryCode, DEFAULT_COUNTRY_CODE } from "@/types";
+import { type CountryCode, DEFAULT_COUNTRY_CODE, type UiLocale } from "@/types";
 import { announceAssertive, announcePolite, mountAnnouncerScope } from "./announcer";
 import { createDailyChallengeComparisonCard } from "./components/dailyChallengeComparison";
 import { createDailyRarityGrid } from "./components/dailyRarityGrid";
@@ -991,6 +991,7 @@ export interface DailySummaryModalOptions {
   shareUrl: string;
   country?: CountryCode;
   challenger?: DailyChallengeDeepLink | null;
+  locale?: UiLocale;
   isArchive?: boolean;
   onNotify: (message: string) => void;
   onOpenDailyHub?: (initialTab?: DailyHubTab) => void;
@@ -1013,12 +1014,13 @@ export function openDailySummaryModal(
     shareUrl,
     country = DEFAULT_COUNTRY_CODE,
     challenger = null,
+    locale,
     isArchive = false,
     onNotify,
     onOpenDailyHub,
   } = options;
   const streakLabel = currentStreak === 1 ? "רצף יום 1" : `רצף ${formatNumber(currentStreak)} ימים`;
-  const timezoneLabel = getDailyTimezoneLabel(country);
+  const timezoneLabel = getDailyTimezoneLabel(country, locale);
 
   const countdownTextEl = el("bdi", {
     id: "daily-modal-countdown",
@@ -1060,6 +1062,7 @@ export function openDailySummaryModal(
               shareUrl,
             },
             country,
+            locale,
           );
           if (typeof navigator !== "undefined" && typeof navigator.share === "function") {
             try {

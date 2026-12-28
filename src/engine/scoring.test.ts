@@ -16,7 +16,7 @@ import {
   rankLeaderboard,
   scoreRound,
 } from "./scoring";
-import { formatDailyShareSummary, formatShareSummary } from "./shareSummary";
+import { formatDailyShareSummary, formatShareSummary, formatStreakLabel } from "./shareSummary";
 
 function makePlayer(overrides: Partial<Player> & { id: string; nickname: string }): Player {
   return {
@@ -1027,5 +1027,184 @@ describe("scoring", () => {
       const results = await scoreRound(players, submissions, "none", usDb);
       expect(results.every((r) => r.status === "not_found" && r.points === 0)).toBe(true);
     });
+  });
+
+  describe("locale-decoupled share summaries ((IL | US) x (he | en))", () => {
+    const HEBREW_CHAR_RE = /[\u0590-\u05FF]/;
+
+    it("formats streak labels in Hebrew and English", () => {
+      expect(formatStreakLabel(1)).toBe("רצף יום 1");
+      expect(formatStreakLabel(5, "he")).toBe("רצף 5 ימים");
+      expect(formatStreakLabel(0, "he")).toBe("רצף 0 ימים");
+
+      expect(formatStreakLabel(1, "en")).toBe("1-day streak");
+      expect(formatStreakLabel(5, "en")).toBe("5-day streak");
+      expect(formatStreakLabel(0, "en")).toBe("0-day streak");
+      expect(HEBREW_CHAR_RE.test(formatStreakLabel(12, "en"))).toBe(false);
+    });
+
+    it.each(["IL", "US"] as const)(
+      "formats daily share summaries for %s in English with zero Hebrew characters and en-US numbers",
+      (country) => {
+        const spy = vi.spyOn(Number.prototype, "toLocaleString");
+        try {
+          const text = formatDailyShareSummary(
+            {
+              puzzleNumber: 42,
+              score: 1250,
+              streak: 7,
+              rounds: ["legendary", "very_rare", "rare", "familiar", "miss"],
+              shareUrl: "https://namesis.app/?room=ABC123",
+            },
+            country,
+            "en",
+          );
+
+          expect(HEBREW_CHAR_RE.test(text)).toBe(false);
+          expect(text).toContain("Namesis #42 📅");
+          expect(text).toContain("🟪🟨🟩🟦⬛");
+          expect(text).toContain("1,250 pts");
+          expect(text).toContain("7-day streak");
+          expect(text).toContain("Try to beat today's Daily Challenge:");
+          expect(text).toContain("https://namesis.app/");
+          expect(spy).toHaveBeenCalledWith("en-US");
+        } finally {
+          spy.mockRestore();
+        }
+      },
+    );
+
+    it.each(["IL", "US"] as const)(
+      "formats daily share summaries for %s in Hebrew when locale is 'he'",
+      (country) => {
+        const spy = vi.spyOn(Number.prototype, "toLocaleString");
+        try {
+          const text = formatDailyShareSummary(
+            {
+              puzzleNumber: 42,
+              score: 1250,
+              streak: 1,
+              rounds: ["legendary", "rare", "miss", "mainstream", "very_rare"],
+              shareUrl: "https://namesis.app/",
+            },
+            country,
+            "he",
+          );
+
+          expect(text).toContain("נק׳");
+          expect(text).toContain("רצף יום 1");
+          expect(text).toContain("נסו לנצח את האתגר היומי:");
+          expect(spy).toHaveBeenCalledWith("he-IL");
+        } finally {
+          spy.mockRestore();
+        }
+      },
+    );
+
+    it.each([
+      { country: "IL" as const, expectedOnlyIn: "only 9 in Israel" },
+      { country: "US" as const, expectedOnlyIn: "only 9 in the US" },
+    ])(
+      "formats solo share summary for $country in English with zero Hebrew characters",
+      ({ country, expectedOnlyIn }) => {
+        const room = createRoomState("ROOM01", { country });
+        room.players = {
+          p1: makePlayer({ id: "p1", nickname: "Alice", score: 1350 }),
+        };
+
+        const spy = vi.spyOn(Number.prototype, "toLocaleString");
+        try {
+          const text = formatShareSummary(
+            room,
+            "https://namesis.app/",
+            {
+              soloMode: true,
+              soloPlayerId: "p1",
+              soloRarestName: { name: "Noga", count: 9 },
+              isNewBestScore: true,
+            },
+            country,
+            "en",
+          );
+
+          expect(HEBREW_CHAR_RE.test(text)).toBe(false);
+          expect(text).toContain("🏆 Namesis — Solo Challenge!");
+          expect(text).toContain("1,350 pts");
+          expect(text).toContain("New personal best!");
+          expect(text).toContain(`💎 My rarest name: "Noga" (${expectedOnlyIn})`);
+          expect(text).toContain("Think you can beat my score? Play now:");
+          expect(spy).toHaveBeenCalledWith("en-US");
+        } finally {
+          spy.mockRestore();
+        }
+      },
+    );
+
+    it.each([
+      { country: "IL" as const, expectedOnlyIn: "רק 9 בישראל" },
+      { country: "US" as const, expectedOnlyIn: "רק 9 בארה״ב" },
+    ])(
+      "formats solo share summary for $country in Hebrew when locale is 'he'",
+      ({ country, expectedOnlyIn }) => {
+        const room = createRoomState("ROOM01", { country });
+        room.players = {
+          p1: makePlayer({ id: "p1", nickname: "אליס", score: 1350 }),
+        };
+
+        const text = formatShareSummary(
+          room,
+          "https://namesis.app/",
+          {
+            soloMode: true,
+            soloPlayerId: "p1",
+            soloRarestName: { name: "נוגה", count: 9 },
+            isNewBestScore: true,
+          },
+          country,
+          "he",
+        );
+
+        expect(text).toContain("שיא אישי חדש!");
+        expect(text).toContain(expectedOnlyIn);
+        expect(text).toContain("חושבים שתצליחו לעקוף את השיא שלי? שחקו עכשיו:");
+      },
+    );
+
+    it.each(["IL", "US"] as const)(
+      "formats multiplayer and daily-via-formatShareSummary for %s in English with zero Hebrew characters",
+      (country) => {
+        const room = createRoomState("ROOM02", { country });
+        room.players = {
+          p1: makePlayer({ id: "p1", nickname: "Alice", score: 1420 }),
+          p2: makePlayer({ id: "p2", nickname: "Bob", score: 1180 }),
+        };
+
+        const mpText = formatShareSummary(room, "https://namesis.app/", undefined, country, "en");
+        expect(HEBREW_CHAR_RE.test(mpText)).toBe(false);
+        expect(mpText).toContain("🏆 Namesis — Game Summary!");
+        expect(mpText).toContain("🥇 #1: Alice (1,420 pts)");
+        expect(mpText).toContain("🥈 #2: Bob (1,180 pts)");
+        expect(mpText).toContain("Think you know rarer names? Play now:");
+
+        const dailyViaOptions = formatShareSummary(
+          room,
+          "https://namesis.app/",
+          {
+            locale: "en",
+            dailyChallenge: {
+              puzzleNumber: 15,
+              streak: 3,
+              rounds: ["legendary", "rare", "rare", "familiar", "mainstream"],
+              score: 1420,
+            },
+          },
+          country,
+        );
+        expect(HEBREW_CHAR_RE.test(dailyViaOptions)).toBe(false);
+        expect(dailyViaOptions).toContain("Namesis #15 📅");
+        expect(dailyViaOptions).toContain("1,420 pts");
+        expect(dailyViaOptions).toContain("3-day streak");
+      },
+    );
   });
 });

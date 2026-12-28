@@ -21,6 +21,7 @@ type NameInsightsDataModule = typeof import("@/data/nameInsights");
 type ScoringModule = typeof import("@/engine/scoring");
 type DatabaseModule = typeof import("@/engine/database");
 type ReactionsModule = typeof import("./components/reactions");
+type AudioModule = typeof import("@/audio");
 type HostStatusBannerModule = typeof import("./components/hostStatusBanner");
 type DailyChallengeBannerModule = typeof import("./components/dailyChallengeBanner");
 type SoloCareerStripModule = typeof import("./components/soloCareerStrip");
@@ -40,6 +41,7 @@ export interface DeferredModulesRegistry {
   scoring?: ScoringModule;
   database?: DatabaseModule;
   reactions?: ReactionsModule;
+  audio?: AudioModule;
   hostStatusBanner?: HostStatusBannerModule;
   dailyChallengeBanner?: DailyChallengeBannerModule;
   soloCareerStrip?: SoloCareerStripModule;
@@ -138,6 +140,7 @@ export const databaseLoader = createLazyModuleLoader<DatabaseModule>(
 export const reactionsLoader = createLazyModuleLoader<ReactionsModule>(
   () => import("./components/reactions"),
 );
+export const audioLoader = createLazyModuleLoader<AudioModule>(() => import("@/audio"));
 export const hostStatusBannerLoader = createLazyModuleLoader<HostStatusBannerModule>(
   () => import("./components/hostStatusBanner"),
 );
@@ -163,6 +166,7 @@ export function registerLoadedDeferredModules(registry: DeferredModulesRegistry)
   if (registry.scoring) scoringLoader.register(registry.scoring);
   if (registry.database) databaseLoader.register(registry.database);
   if (registry.reactions) reactionsLoader.register(registry.reactions);
+  if (registry.audio) audioLoader.register(registry.audio);
   if (registry.hostStatusBanner) hostStatusBannerLoader.register(registry.hostStatusBanner);
   if (registry.dailyChallengeBanner) {
     dailyChallengeBannerLoader.register(registry.dailyChallengeBanner);
@@ -187,6 +191,7 @@ export function resetLoadedDeferredModules(): void {
   scoringLoader.reset();
   databaseLoader.reset();
   reactionsLoader.reset();
+  audioLoader.reset();
   hostStatusBannerLoader.reset();
   dailyChallengeBannerLoader.reset();
   soloCareerStripLoader.reset();
