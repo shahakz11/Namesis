@@ -28,6 +28,27 @@ export type RoundsCount = 3 | 5 | 7;
 
 export type RoundDurationSec = 20 | 30 | 45;
 
+export const RESULTS_AUTO_ADVANCE_OPTIONS = [0, 10, 15, 20] as const;
+
+export type ResultsAutoAdvanceSec = (typeof RESULTS_AUTO_ADVANCE_OPTIONS)[number];
+
+export function isValidResultsAutoAdvanceSec(value: unknown): value is ResultsAutoAdvanceSec {
+  return value === 0 || value === 10 || value === 15 || value === 20;
+}
+
+export function resolveResultsAutoAdvanceSec(
+  settings: Pick<GameSettings, "hostPlays" | "resultsAutoAdvanceSec">,
+  options?: { soloMode?: boolean; dailyChallenge?: boolean },
+): ResultsAutoAdvanceSec {
+  if (options?.soloMode || options?.dailyChallenge) {
+    return 0;
+  }
+  if (isValidResultsAutoAdvanceSec(settings.resultsAutoAdvanceSec)) {
+    return settings.resultsAutoAdvanceSec;
+  }
+  return !settings.hostPlays ? 15 : 0;
+}
+
 export type ConstraintMode = "classic" | "spicy" | "none" | "custom";
 
 export type ConstraintTier = "classic" | "spicy";
@@ -116,6 +137,7 @@ export interface GameSettings {
   customConstraintPool?: ConstraintId[];
   botDifficulty: BotDifficulty;
   hostPlays: boolean;
+  resultsAutoAdvanceSec?: ResultsAutoAdvanceSec;
   allowSpectators?: boolean;
   countdownSec: number;
 }
@@ -752,6 +774,12 @@ export function isValidRoomState(value: unknown): value is SanitizedRoomState {
       value["settings"]["country"] = DEFAULT_GAME_SETTINGS.country;
     }
   } else if (!isValidGameCountry(rawCountry)) {
+    return false;
+  }
+  if (
+    value["settings"]["resultsAutoAdvanceSec"] !== undefined &&
+    !isValidResultsAutoAdvanceSec(value["settings"]["resultsAutoAdvanceSec"])
+  ) {
     return false;
   }
   if (

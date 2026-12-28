@@ -3554,7 +3554,7 @@ describe("Results Screen Post-Reveal Gating & Polish", () => {
     expect(postReveal.hidden).toBe(true);
     expect(postReveal.getAttribute("aria-hidden")).toBe("true");
     expect(postReveal.contains(nextRoundBtn)).toBe(true);
-    expect(postReveal.lastElementChild).toBe(nextRoundBtn);
+    expect(postReveal.lastElementChild?.contains(nextRoundBtn)).toBe(true);
     expect(gemBanner.getAttribute("aria-hidden")).toBe("true");
     expect(insightsCard.getAttribute("aria-hidden")).toBe("true");
     expect(leaderboardCard.getAttribute("aria-hidden")).toBe("true");
@@ -6316,15 +6316,21 @@ describe("WCAG 2.2 AA & Hebrew ARIA Remediation", () => {
     root.replaceChildren(lobby.element);
 
     const fieldsets = Array.from(root.querySelectorAll<HTMLFieldSetElement>("fieldset"));
-    expect(fieldsets.length).toBe(3);
+    expect(fieldsets.length).toBe(4);
 
-    const expectedLegends = ["מספר סיבובים", "זמן לסיבוב", "רמת בוטים"];
-    const expectedNames = ["lobby-rounds", "lobby-timer", "lobby-bot-difficulty"];
+    const expectedLegends = ["מספר סיבובים", "זמן לסיבוב", "מעבר אוטומטי בתוצאות", "רמת בוטים"];
+    const expectedNames = [
+      "lobby-rounds",
+      "lobby-timer",
+      "lobby-results-auto-advance",
+      "lobby-bot-difficulty",
+    ];
+    const expectedCounts = [3, 3, 4, 3];
     fieldsets.forEach((fieldset, idx) => {
       const legend = fieldset.querySelector("legend");
       expect(legend?.textContent).toBe(expectedLegends[idx]);
       const radios = Array.from(fieldset.querySelectorAll<HTMLInputElement>('input[type="radio"]'));
-      expect(radios.length).toBe(3);
+      expect(radios.length).toBe(expectedCounts[idx]);
       for (const radio of radios) {
         expect(radio.name).toBe(expectedNames[idx]);
         expect(radio.className).toContain("sr-only");
@@ -6338,16 +6344,19 @@ describe("WCAG 2.2 AA & Hebrew ARIA Remediation", () => {
     const allRadios = fieldsets.flatMap((fs) =>
       Array.from(fs.querySelectorAll<HTMLInputElement>('input[type="radio"]')),
     );
-    expect(allRadios.length).toBe(9);
-    expect(allRadios.filter((r) => r.checked).length).toBe(3);
-    expect(allRadios.filter((r) => !r.checked).length).toBe(6);
+    expect(allRadios.length).toBe(13);
+    expect(allRadios.filter((r) => r.checked).length).toBe(4);
+    expect(allRadios.filter((r) => !r.checked).length).toBe(9);
 
-    const [roundsFieldset, timerFieldset, diffFieldset] = fieldsets;
+    const [roundsFieldset, timerFieldset, autoAdvanceFieldset, diffFieldset] = fieldsets;
     const roundsRadios = Array.from(
       roundsFieldset!.querySelectorAll<HTMLInputElement>('input[type="radio"]'),
     );
     const timerRadios = Array.from(
       timerFieldset!.querySelectorAll<HTMLInputElement>('input[type="radio"]'),
+    );
+    const autoAdvanceRadios = Array.from(
+      autoAdvanceFieldset!.querySelectorAll<HTMLInputElement>('input[type="radio"]'),
     );
     const diffRadios = Array.from(
       diffFieldset!.querySelectorAll<HTMLInputElement>('input[type="radio"]'),
@@ -6355,6 +6364,7 @@ describe("WCAG 2.2 AA & Hebrew ARIA Remediation", () => {
 
     expect(roundsRadios.map((r) => r.checked)).toEqual([false, true, false]);
     expect(timerRadios.map((r) => r.checked)).toEqual([false, true, false]);
+    expect(autoAdvanceRadios.map((r) => r.checked)).toEqual([true, false, false, false]);
     expect(diffRadios.map((r) => r.checked)).toEqual([false, true, false]);
 
     // Selecting a radio option triggers callbacks.onUpdateSettings
@@ -7897,8 +7907,14 @@ describe("Accessibility: Skip Link, Semantic h1 Headings & Route-Change Focus", 
     expect(document.activeElement).toBe(inputH1);
     expect(document.activeElement).not.toBe(document.body);
 
-    // 4. Input -> Results (advance through round timer + finalizing delay)
-    await vi.advanceTimersByTimeAsync(35_000);
+    // 4. Input -> Results (advance through round timer + finalizing delay without overshooting 15s TV auto-advance)
+    for (
+      let step = 0;
+      step < 350 && root.querySelector("#main-content h1")?.textContent !== "חשיפת הנדירות";
+      step += 1
+    ) {
+      await vi.advanceTimersByTimeAsync(100);
+    }
     const resultsH1 = root.querySelector<HTMLElement>("#main-content h1")!;
     expect(resultsH1).not.toBeNull();
     expect(resultsH1.textContent).toBe("חשיפת הנדירות");
