@@ -19798,3 +19798,339 @@ describe("Guard round increment and disable Next Round button", () => {
     }
   });
 });
+
+describe("Spectator Lobby Direct Seat Claim & Rematch Prompt", () => {
+  let root: HTMLDivElement;
+
+  beforeEach(() => {
+    root = document.createElement("div");
+    document.body.appendChild(root);
+    window.history.replaceState({}, "", "/");
+    localStorage.clear();
+    sessionStorage.clear();
+  });
+
+  afterEach(() => {
+    root.remove();
+    vi.restoreAllMocks();
+  });
+
+  it("renders interactive spectator seat-claim card with open capacity, inline validation, and disabled locked/full states", () => {
+    const room = createRoomState("SEAT1");
+    room.players = {
+      p1: makePlayer({ id: "p1", nickname: "עומר", isHost: true }),
+      p2: makePlayer({ id: "p2", nickname: "נועה" }),
+    };
+    room.spectators = {
+      spec_dana: {
+        id: "spec_dana",
+        nickname: "דנה",
+        connected: true,
+        joinedAt: Date.now(),
+      },
+    };
+    const onClaimSeat = vi.fn(() => true);
+
+    const lobby = createLobbyScreen(
+      room,
+      "spectator",
+      "spec_dana",
+      "ready",
+      "https://example.com",
+      "",
+      {
+        onUpdateSettings: vi.fn(),
+        onToggleHostPlays: vi.fn(),
+        onHostNicknameChange: vi.fn(),
+        onAddBot: vi.fn(),
+        onKickPlayer: vi.fn(),
+        onStartGame: vi.fn(),
+        onNotify: vi.fn(),
+        onClaimSeat,
+      },
+      { spectatorAvatar: { emoji: "🦊", color: "amber" } },
+    );
+    root.appendChild(lobby.element);
+
+    const claimBtn = root.querySelector<HTMLButtonElement>("#btn-claim-seat")!;
+    const nickInput = root.querySelector<HTMLInputElement>("#inp-spectator-claim-nick")!;
+    const capacityEl = root.querySelector<HTMLElement>("#spectator-seat-capacity")!;
+    const headingEl = root.querySelector<HTMLElement>("#spectator-claim-heading")!;
+
+    expect(claimBtn).not.toBeNull();
+    expect(claimBtn.disabled).toBe(false);
+    expect(nickInput.value).toBe("דנה");
+    expect(headingEl.textContent).toContain("מושב פנוי");
+    expect(capacityEl.textContent).toContain("2/24");
+    expect(capacityEl.textContent).toContain("22 מושבים פנויים");
+
+    // Too-short nickname shows inline error without calling onClaimSeat
+    nickInput.value = "א";
+    claimBtn.click();
+    expect(onClaimSeat).not.toHaveBeenCalled();
+    expect(root.querySelector<HTMLElement>("#spectator-claim-nick-error")?.hidden).toBe(false);
+
+    // Valid nickname triggers onClaimSeat and enters pending state
+    nickInput.value = "דנה";
+    claimBtn.click();
+    expect(onClaimSeat).toHaveBeenCalledTimes(1);
+    expect(onClaimSeat).toHaveBeenCalledWith("דנה", { emoji: "🦊", color: "amber" });
+    expect(claimBtn.disabled).toBe(true);
+
+    // Resetting pending re-enables button
+    lobby.resetClaimPending?.();
+    expect(claimBtn.disabled).toBe(false);
+
+    // Locked room disables claim button with explanation
+    room.isLocked = true;
+    lobby.patch(room, "ready");
+    expect(claimBtn.disabled).toBe(true);
+    expect(headingEl.textContent).toContain("החדר נעול");
+    expect(claimBtn.textContent).toContain("החדר נעול");
+
+    // Unlocked but full (24 players) disables claim button with explanation
+    room.isLocked = false;
+    for (let i = 3; i <= 24; i += 1) {
+      room.players[`p${i}`] = makePlayer({ id: `p${i}`, nickname: `שחקן ${i}` });
+    }
+    lobby.patch(room, "ready");
+    expect(claimBtn.disabled).toBe(true);
+    expect(headingEl.textContent).toContain("כל המושבים תפוסים");
+    expect(capacityEl.textContent).toContain("24/24");
+
+    lobby.dispose();
+  });
+
+  it("host promotes spectator in unlocked open lobby and rejects locked, full, non-lobby, and kick-blocked claims", () => {
+    type HostCbs = Parameters<typeof createHostTransport>[0];
+    let capturedHostCallbacks: HostCbs | null = null;
+    vi.mocked(createHostTransport).mockImplementationOnce((callbacks) => {
+      capturedHostCallbacks = callbacks;
+      return {
+        roomCode: "PROM1",
+        status: "ready" as const,
+        relayHostToken: "mock_relay_token",
+        relayPlayerSenders: {},
+        playerReconnectTokens: {},
+        start: vi.fn(() => {
+          callbacks.onPeerStatusChange("ready", "PROM1");
+        }),
+        broadcast: vi.fn(),
+        kickPeer: vi.fn(),
+        reconnect: vi.fn(),
+        dispose: vi.fn(),
+      };
+    });
+
+    const dispose = mountNamesisApp(root);
+    try {
+      root.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
+      expect(capturedHostCallbacks).not.toBeNull();
+
+      // Existing player "דנה" + spectator "דנה"
+      expect(capturedHostCallbacks!.onClientJoin("p_dana", "דנה", false)).toMatchObject({
+        accepted: true,
+        role: "player",
+      });
+      expect(
+        capturedHostCallbacks!.onClientJoin("spec_1", "דנה", false, undefined, true),
+      ).toMatchObject({
+        accepted: true,
+        role: "spectator",
+      });
+
+      // Lock room -> claim rejected
+      root.querySelector<HTMLButtonElement>("#btn-lobby-room-lock")!.click();
+      const lockedRes = capturedHostCallbacks!.onClientClaimSeat?.("spec_1", "דנה", {
+        emoji: "🦊",
+        color: "amber",
+      });
+      expect(lockedRes).toMatchObject({ accepted: false });
+      expect(lockedRes?.reason).toContain("נעול");
+
+      // Unlock room -> claim succeeds with disambiguated nickname
+      root.querySelector<HTMLButtonElement>("#btn-lobby-room-lock")!.click();
+      const okRes = capturedHostCallbacks!.onClientClaimSeat?.("spec_1", "דנה", {
+        emoji: "🦊",
+        color: "amber",
+      });
+      expect(okRes).toMatchObject({
+        accepted: true,
+        role: "player",
+        assignedNickname: "דנה 2",
+      });
+      expect(okRes?.room?.players["spec_1"]).toBeDefined();
+      expect(okRes?.room?.spectators?.["spec_1"]).toBeUndefined();
+
+      // Kick-blocked nickname cannot be claimed by a spectator
+      expect(capturedHostCallbacks!.onClientJoin("p_bad", "מפריע", false)).toMatchObject({
+        accepted: true,
+        role: "player",
+      });
+      const kickBtn = Array.from(
+        root.querySelectorAll<HTMLButtonElement>('[data-kick-btn="true"]'),
+      ).find((btn) => (btn.getAttribute("aria-label") ?? "").includes("מפריע"));
+      kickBtn!.click();
+      root.querySelector<HTMLButtonElement>('[data-confirm-kick-player-id="p_bad"]')!.click();
+
+      expect(
+        capturedHostCallbacks!.onClientJoin(
+          "spec_blocked_nick",
+          "צופה תמים",
+          false,
+          undefined,
+          true,
+        ),
+      ).toMatchObject({ accepted: true, role: "spectator" });
+      const blockedClaim = capturedHostCallbacks!.onClientClaimSeat?.("spec_blocked_nick", "מפריע");
+      expect(blockedClaim).toMatchObject({ accepted: false });
+      expect(blockedClaim?.reason).toContain("הוסרת");
+
+      // Fill room to 24 players and add another spectator -> claim rejected as full
+      for (let i = 3; i <= 24; i += 1) {
+        expect(capturedHostCallbacks!.onClientJoin(`p_fill_${i}`, `שחקן${i}`, false)).toMatchObject(
+          { accepted: true },
+        );
+      }
+      expect(
+        capturedHostCallbacks!.onClientJoin("spec_full", "צופה מלא", false, undefined, true),
+      ).toMatchObject({ accepted: true, role: "spectator" });
+      const fullRes = capturedHostCallbacks!.onClientClaimSeat?.("spec_full", "צופה מלא");
+      expect(fullRes).toMatchObject({ accepted: false });
+      expect(fullRes?.reason).toContain("מלא");
+
+      // Non-lobby phase rejects claim
+      root.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
+      const nonLobbyRes = capturedHostCallbacks!.onClientClaimSeat?.("spec_full", "צופה מלא");
+      expect(nonLobbyRes).toMatchObject({ accepted: false });
+      expect(nonLobbyRes?.reason).toContain("לובי");
+    } finally {
+      dispose();
+    }
+  });
+
+  it("switches spectator client to player role on seat claim, preserves reconnectToken, and shows rematch toast on podium->lobby", async () => {
+    type ClientCbs = Parameters<typeof createClientTransport>[0];
+    let capturedClientCallbacks: ClientCbs | null = null;
+    const claimSeatSpy = vi.fn(() => true);
+
+    vi.mocked(createClientTransport).mockImplementationOnce((callbacks) => {
+      capturedClientCallbacks = callbacks;
+      return {
+        status: "ready" as const,
+        isLocalTab: true,
+        reconnectState: { state: "idle", attempt: 0, maxAttempts: 3, reason: null },
+        connect: vi.fn(),
+        reconnect: vi.fn(() => true),
+        claimSeat: claimSeatSpy,
+        updateAvatar: vi.fn(() => true),
+        updateNickname: vi.fn(() => true),
+        submitGuess: vi.fn(async () => true),
+        leave: vi.fn(),
+        dispose: vi.fn(),
+      };
+    });
+
+    const dispose = mountNamesisApp(root);
+    try {
+      // Join as spectator
+      const codeInput = root.querySelector<HTMLInputElement>("#inp-room")!;
+      const nickInput = root.querySelector<HTMLInputElement>("#inp-nick")!;
+      codeInput.value = "REM99";
+      codeInput.dispatchEvent(new Event("input", { bubbles: true }));
+      nickInput.value = "דנה";
+      nickInput.dispatchEvent(new Event("input", { bubbles: true }));
+      root.querySelector<HTMLButtonElement>("#btn-join-spectator")!.click();
+
+      expect(capturedClientCallbacks).not.toBeNull();
+      const podiumRoom = createRoomState("REM99");
+      podiumRoom.phase = "podium";
+      podiumRoom.version = 1;
+      podiumRoom.players = {
+        p_host: makePlayer({ id: "p_host", nickname: "עומר", isHost: true }),
+      };
+      podiumRoom.spectators = {
+        spec_client: {
+          id: "spec_client",
+          nickname: "דנה",
+          connected: true,
+          joinedAt: Date.now(),
+        },
+      };
+
+      const token = "a".repeat(40);
+      capturedClientCallbacks!.onStatusChange("ready");
+      capturedClientCallbacks!.onJoinAck({
+        type: "JOIN_ACK",
+        playerId: "spec_client",
+        accepted: true,
+        role: "spectator",
+        assignedNickname: "דנה",
+        reconnectToken: token,
+        room: podiumRoom,
+      });
+
+      // Host triggers restartSameRoom -> podium -> lobby with open seats
+      const rematchLobby = createRoomState("REM99");
+      rematchLobby.phase = "lobby";
+      rematchLobby.version = 2;
+      rematchLobby.updatedAt = podiumRoom.updatedAt + 100;
+      rematchLobby.players = { ...podiumRoom.players };
+      rematchLobby.spectators = { ...podiumRoom.spectators };
+      capturedClientCallbacks!.onRoomSync(rematchLobby, Date.now());
+
+      // Spectator sees rematch toast and interactive claim-seat card
+      expect(root.querySelector("#toast-banner")?.textContent).toContain("משחק חדש נפתח");
+      const claimBtn = root.querySelector<HTMLButtonElement>("#btn-claim-seat")!;
+      expect(claimBtn).not.toBeNull();
+      expect(claimBtn.disabled).toBe(false);
+
+      // Click claim seat -> calls transport.claimSeat
+      claimBtn.click();
+      expect(claimSeatSpy).toHaveBeenCalledTimes(1);
+
+      // Host replies with JOIN_ACK role: "player" and promoted room state
+      const promotedRoom = createRoomState("REM99");
+      promotedRoom.phase = "lobby";
+      promotedRoom.version = 3;
+      promotedRoom.updatedAt = rematchLobby.updatedAt + 100;
+      promotedRoom.players = {
+        ...rematchLobby.players,
+        spec_client: makePlayer({
+          id: "spec_client",
+          nickname: "דנה",
+          avatarEmoji: "🦊",
+          avatarColor: "amber",
+        }),
+      };
+      promotedRoom.spectators = {};
+
+      capturedClientCallbacks!.onJoinAck({
+        type: "JOIN_ACK",
+        playerId: "spec_client",
+        accepted: true,
+        role: "player",
+        assignedNickname: "דנה",
+        reconnectToken: token,
+        room: promotedRoom,
+      });
+
+      // Session updated to player role with preserved reconnectToken
+      const savedSession = loadPlayerSession();
+      expect(savedSession).toMatchObject({
+        playerId: "spec_client",
+        roomCode: "REM99",
+        nickname: "דנה",
+        role: "player",
+        reconnectToken: token,
+      });
+
+      // Lobby re-rendered as player: claim card gone, player avatar/nickname controls present
+      expect(root.querySelector("#btn-claim-seat")).toBeNull();
+      expect(root.querySelector("#btn-edit-guest-nickname")).not.toBeNull();
+      expect(root.querySelector("#btn-lobby-avatar-badge")).not.toBeNull();
+    } finally {
+      dispose();
+    }
+  });
+});
