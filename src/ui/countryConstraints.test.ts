@@ -73,15 +73,13 @@ describe("country-aware UI constraint packs (IL vs US)", () => {
     );
 
     const usPreview = usLobby.element.querySelector("#mode-preview-text");
-    expect(usPreview?.textContent).toContain("English");
     expect(usPreview?.textContent).toContain("A, J, M");
-    expect(usPreview?.textContent).not.toMatch(/[\u05D0-\u05EA]/);
+    expect(usPreview?.textContent).toContain("באנגלית");
 
-    // Switching to spicy updates preview to English spicy examples
+    // Switching to spicy updates preview to US spicy examples
     usRoom.settings = { ...usRoom.settings, constraintMode: "spicy" };
     usLobby.patch(usRoom, "ready");
     expect(usPreview?.textContent).toContain("Q/X/Z");
-    expect(usPreview?.textContent).not.toMatch(/[\u05D0-\u05EA]/);
 
     // Custom rule drawer exposes all 17 active US English constraints
     const usRuleCheckboxes = usLobby.element.querySelectorAll<HTMLInputElement>(

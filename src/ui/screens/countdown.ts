@@ -7,9 +7,13 @@
 
 import { Sparkles } from "lucide";
 import { getConstraintById } from "@/engine";
+import { registerHeCatalog, t } from "@/i18n";
+import { deferredHeCatalog } from "@/i18n/deferredHe";
 import { DEFAULT_COUNTRY_CODE, type RoomState, type UiLocale } from "@/types";
 import { applyCountryTextAttributes } from "../bidi";
 import { el, icon } from "../dom";
+
+registerHeCatalog(deferredHeCatalog);
 
 export interface CountdownOptions {
   locale?: UiLocale;
@@ -52,7 +56,7 @@ export function createCountdownScreen(
           "inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-400/15 border border-amber-400/35 text-amber-300 text-xs font-bold",
       },
       icon(Sparkles, "w-3.5 h-3.5"),
-      el("span", { text: "אילוץ הסיבוב הקרוב" }),
+      el("span", { text: t("countdown.upcomingConstraint") }),
     ),
     applyCountryTextAttributes(
       el("h1", {
@@ -78,14 +82,14 @@ export function createCountdownScreen(
     },
     el("div", {
       className: "px-4 py-1.5 rounded-full glass-pill text-sm font-black text-indigo-200",
-      text: `סיבוב ${room.round} מתוך ${room.settings.roundsCount}`,
+      text: t("countdown.roundOf", { round: room.round, roundsCount: room.settings.roundsCount }),
     }),
     el(
       "div",
       { className: "space-y-2" },
       el("p", {
         className: "text-sm font-bold text-slate-300",
-        text: "היכונו להקליד...",
+        text: t("countdown.getReady"),
       }),
       numberEl,
     ),

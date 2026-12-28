@@ -6,18 +6,9 @@
  */
 
 export const heCatalog = {
-  // Document titles
+  // Document titles (Home)
   "title.home": "Namesis — משחק השמות הנדירים | משחק מסיבות בזמן אמת",
   "title.suffix": "Namesis",
-  "title.roundOf": "סיבוב {round} מתוך {roundsCount}",
-  "title.round": "סיבוב {round}",
-  "title.soloLobby": "משחק יחיד",
-  "title.lobby": "לובי המשחק",
-  "title.countdown": "ספירה לאחור",
-  "title.chooseName": "בחירת שם",
-  "title.resultsWithRound": "תוצאות {roundLabel}",
-  "title.results": "תוצאות הסיבוב",
-  "title.podium": "פודיום המנצחים",
 
   // Persistent navigation & chrome
   "nav.skipToMain": "דלג לתוכן הראשי",
@@ -44,29 +35,48 @@ export const heCatalog = {
   "nav.unmutedToast": "הצלילים הופעלו",
   "nav.langEnAria": "עב | EN — החלפת שפה לאנגלית",
   "nav.langHeAria": "עב | EN — החלפת שפה לעברית",
+  "nav.langHeCode": "עב",
   "nav.langTitle": "החלפת שפה: עברית / English",
   "nav.langSwitched": "שפת הממשק הוחלפה לעברית",
+  "nav.specsNoneAria": "אין צופים מחוברים בחדר",
+  "nav.specsOneAria": "צופה אחד מחובר בחדר",
+  "nav.toastsAria": "התראות מערכת",
+  "nav.dismissToastAria": "סגור התראה",
 
-  // Recovery banners & startup errors
-  "rec.head": "המשחק לא נטען",
-  "rec.desc": "נראה שיש בעיית חיבור או תקלה זמנית בטעינת העמוד. נסו לרענן כדי לחזור למשחק.",
-  "rec.reload": "רענן עמוד",
-  "rec.runtime": "אירעה תקלה זמנית במשחק. אם המסך לא מגיב, נסו לרענן את העמוד.",
-  "rec.dismissAria": "סגור הודעת תקלה",
-  "rec.dismiss": "סגור",
+  // App controller defaults and Home/loader errors
+  "app.defaultPlayerNick": "שחקן",
+  "app.inviteLoadErr": "שגיאה בטעינת חלון ההזמנה — נסו שוב",
+  "app.hostConnectionLost": "החיבור למארח אבד — נסו להתחבר מחדש",
+  "app.namesDbLoadErr": "שגיאה בטעינת מאגר השמות — נסו שוב",
+  "app.transportLoadErr": "שגיאה בטעינת רכיב התקשורת — בדקו את החיבור ונסו שוב",
+  "app.invalidRoomCode": "קוד חדר חייב להכיל 4 עד 6 אותיות או ספרות באנגלית",
+  "app.invalidNickname": "הכינוי חייב להיות באורך 2 עד 18 תווים",
+  "app.joinFailedHelp":
+    "לא הצלחנו להתחבר לחדר. ודאו שקוד החדר מדויק, שהמארח פתוח, או נסו מרשת Wi-Fi אחרת.",
+  "app.clientLoadErr": "שגיאה בטעינת רכיב ההתחברות — בדקו את החיבור ונסו שוב",
+  "app.exitModalLoadErr": "שגיאה בטעינת חלון היציאה — נסו שוב",
+  "app.dailySummaryLoadErr": "שגיאה בטעינת סיכום האתגר היומי — נסו שוב",
+  "app.dailyArchiveLoadErr": "שגיאה בטעינת הארכיון והסטטיסטיקה — נסו שוב",
+  "app.screenLoadErr": "שגיאה בטעינת המסך — בדקו את החיבור ונסו שוב",
 
-  // Country dataset labels & Home hero copy
+  // Country dataset labels & Home metadata
   "country.selectorAria": "בחירת מדינת מאגר השמות",
   "country.il.short": "ישראל",
   "country.il.selector": "🇮🇱 ישראל",
+  "country.il.sourceShort": "למ״ס",
+  "country.il.datasetName": "מאגר הלמ״ס המלא",
   "country.il.homeBadge": "מאגר הלמ״ס המלא • {count} שמות ישראליים",
   "country.il.homeTagline":
     "בחרו שם פרטי ישראלי שקיים אצל כמה שפחות אנשים במדינה — אבל אצל לפחות אדם אחד!",
+  "country.il.inCountry": "בישראל",
   "country.us.short": "ארה״ב",
   "country.us.selector": "🇺🇸 ארה״ב",
+  "country.us.sourceShort": "SSA",
+  "country.us.datasetName": "מאגר השמות האמריקאי (SSA)",
   "country.us.homeBadge": "מאגר השמות האמריקאי (SSA) • {count} שמות בארה״ב",
   "country.us.homeTagline":
     "בחרו שם פרטי אמריקאי באנגלית שקיים אצל כמה שפחות אנשים בארה״ב — אבל אצל לפחות אדם אחד!",
+  "country.us.inCountry": "בארה״ב",
   "country.selectedAnnouncement": "נבחר מאגר שמות: {country}",
 
   // Count nouns
@@ -87,6 +97,9 @@ export const heCatalog = {
   "home.joinBtn": "הצטרפות למשחק",
   "home.joiningBtn": "מתחבר למארח...",
   "home.spectateBtn": "הצטרף כצופה",
+  "home.retryBtn": "נסה שוב",
+  "home.tryOtherCodeBtn": "הזן קוד אחר",
+  "home.openNewRoomBtn": "פתח חדר חדש",
   "home.quickPlayHeading": "מתחילים לשחק תוך שניות",
   "home.quickPlayDesc": "רוצים סיבוב מהיר עכשיו מול 3 בוטים חכמים, או לארח מסיבה על המסך הגדול?",
   "home.soloQuickPlayBtn": "שחק/י לבד מול בוטים",
@@ -96,10 +109,22 @@ export const heCatalog = {
   "home.dailySubtitle": "5 סיבובים זהים לכולם היום • תוצאה ללא ספוילרים",
   "home.dailyPlayBtn": "שחק/י את האתגר היומי",
   "home.dailySummaryBtn": "צפייה בסיכום ושיתוף תוצאה",
+  "home.dailyArchiveBtn": "ארכיון וסטטיסטיקה",
   "home.dailyCompleted": "הושלם",
   "home.dailyStreakOne": "רצף יום 1",
   "home.dailyStreakMany": "רצף {count} ימים",
   "home.dailyNextIn": "האתגר הבא בעוד ",
+  "home.resumeHostHeading": "המשך אירוח חדר פעיל",
+  "home.resumeHostRoomPrefix": "חדר ",
+  "home.resumeHostBody":
+    " ({phaseLabel}{playersSuffix}) נשמר לאחר הרענון — לחצו כדי להמשיך ולאחד את השחקנים.",
+  "home.resumeHostAction": "המשך אירוח החדר",
+  "home.resumeHostDismissAria": "התעלם מהמשך אירוח החדר",
+  "home.resumePlayerHeading": "חזרה למשחק הפעיל",
+  "home.resumePlayerPrefix": "יצאת בטעות מחדר ",
+  "home.resumePlayerMid": "? חזור למשחק כ-",
+  "home.resumePlayerAction": "חזור למשחק",
+  "home.resumePlayerDismissAria": "התעלם מחזרה למשחק",
   "home.phaseLobby": "בלובי",
   "home.phaseResults": "תוצאות סיבוב {round} מתוך {roundsCount}",
   "home.phasePodium": "מסך הסיום",
@@ -299,22 +324,7 @@ export const heCatalog = {
   "we.TOO_MANY_INVALID_MESSAGES": "יותר מדי הודעות לא תקינות, החיבור נסגר",
   "we.homeDef": "שגיאת חיבור לחדר",
   "we.roomDef": "שגיאת תקשורת עם המארח",
-
-  // Scoring error recovery banner
-  "se.head": "לא הצלחנו לחשב את תוצאות הסיבוב",
-  "se.db": "שגיאה בטעינת מאגר השמות",
-  "se.calc": "שגיאה בחישוב תוצאות הסיבוב",
-  "se.many": "{reason}. כל {count} הניחושים שמורים ולא אבדו.",
-  "se.one": "{reason}. הניחוש שהוגש שמור ולא אבד.",
-  "se.zero": "{reason}. אפשר לנסות שוב או לדלג על הסיבוב.",
-  "se.gDb": "שגיאה בטעינת מאגר השמות. המארח מנסה שוב, והניחושים שלכם שמורים.",
-  "se.gCalc": "שגיאה בחישוב התוצאות. המארח מנסה שוב, והניחושים שלכם שמורים.",
-  "se.retry": "נסה לחשב שוב",
-  "se.skip": "דלג על הסיבוב (0 נק׳)",
-  "se.skipOk": "אישור דילוג (0 נק׳)",
-  "se.cancel": "ביטול",
-  "se.skipMsg":
-    "דילוג על הסיבוב יעביר את כולם למסך התוצאות עם 0 נק׳ לסיבוב זה. הניקוד הקודם יישמר.",
 } as const;
 
-export type TranslationKey = keyof typeof heCatalog;
+export type CoreTranslationKey = keyof typeof heCatalog;
+export type TranslationKey = CoreTranslationKey;

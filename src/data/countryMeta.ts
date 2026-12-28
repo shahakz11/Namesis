@@ -4,15 +4,22 @@
  * Single source of truth for country-specific dataset attribution, population
  * phrasing, `#inp-guess` direction/language/placeholder, finalizing copy, and
  * How to Play examples so screens cannot drift out of sync.
+ *
+ * UI copy resolves against the active or requested UI locale (`"he"` | `"en"`),
+ * while `#inp-guess` direction (`inputDir`) and script (`inputLang`) stay
+ * strictly bound to the game country dataset (`"IL"` -> RTL/he, `"US"` -> LTR/en).
  */
 
 import {
-  DEFAULT_UI_LOCALE,
-  type GameCountry,
-  resolveGameCountry,
-  resolveUiLocale,
+  getLocale,
+  getNumberLocale,
+  isEnglishCatalogLoaded,
+  type TranslationKey,
+  type TranslationParams,
+  tLocale,
   type UiLocale,
-} from "@/types";
+} from "@/i18n";
+import { type GameCountry, resolveGameCountry, resolveUiLocale } from "@/types";
 import { NAMES_DB_COUNT } from "./namesMeta";
 
 export interface CountryHowToPlayExample {
@@ -62,204 +69,166 @@ export interface CountryMetadata {
 
 export const US_NAMES_DB_COUNT = 105957 as const;
 
-export const COUNTRY_META: Readonly<Record<GameCountry, CountryMetadata>> = Object.freeze({
-  IL: Object.freeze({
+function buildCountryMeta(code: GameCountry, lang: UiLocale): CountryMetadata {
+  const numLocale = getNumberLocale(lang);
+  const tr = (key: TranslationKey, params?: TranslationParams) => tLocale(lang, key, params);
+
+  if (code === "US") {
+    const selector = tr("country.us.selector");
+    return Object.freeze({
+      code: "US",
+      flag: "🇺🇸",
+      shortLabel: tr("country.us.short"),
+      selectorLabel: selector,
+      guestBadge: selector,
+      datasetSourceShort: tr("country.us.sourceShort"),
+      datasetName: tr("country.us.datasetName"),
+      defaultNameCount: US_NAMES_DB_COUNT,
+      formatHomeBadge: (count?: number) => {
+        const n = (count ?? US_NAMES_DB_COUNT).toLocaleString(numLocale);
+        return tr("country.us.homeBadge", { count: n });
+      },
+      homeTagline: tr("country.us.homeTagline"),
+      inCountryPhrase: tr("country.us.inCountry"),
+      formatPeopleInCountry: (formattedCount: string) =>
+        tr("country.us.peopleInCountry", { count: formattedCount }),
+      formatOnlyInCountry: (formattedCount: string, locale?: UiLocale) => {
+        const effectiveLocale = locale ? resolveUiLocale(locale) : lang;
+        if (effectiveLocale === "en" && !isEnglishCatalogLoaded()) {
+          return `only ${formattedCount} in the US`;
+        }
+        return tLocale(effectiveLocale, "country.us.onlyInCountry", {
+          count: formattedCount,
+        });
+      },
+      formatCountInCountry: (formattedCount: string) =>
+        tr("country.us.countInCountry", { count: formattedCount }),
+      formatUltraRareBonus: (bonusPoints: number, threshold: number, namesList: string) =>
+        tr("country.us.ultraRareBonus", { bonusPoints, threshold, namesList }),
+      inputDir: "ltr",
+      inputLang: "en",
+      inputLabel: "Type an English first name",
+      inputPlaceholder: "Type an English first name...",
+      openConstraintDescription: "Any valid US first name",
+      finalizingBannerText: tr("country.us.finalizingBanner"),
+      hasInsightsData: true,
+      insightsButtonLabel: tr("country.us.insightsBtn"),
+      formatInsightsButtonAriaLabel: (name: string) => tr("country.us.insightsBtnAria", { name }),
+      roundInsightsSwitcherAriaLabel: tr("country.us.roundInsightsAria"),
+      podiumInsightsSwitcherAriaLabel: tr("country.us.podiumInsightsAria"),
+      howToPlay: Object.freeze({
+        step2Desc: tr("country.us.howToPlayStep2"),
+        step4Desc: tr("country.us.howToPlayStep4"),
+        exampleHeading: tr("country.us.howToPlayHeading"),
+        examples: Object.freeze<CountryHowToPlayExample[]>([
+          {
+            name: "James",
+            fallbackCount: 5250000,
+            badge: tr("country.example.tooCommon"),
+            tone: "border-rose-400/30 bg-rose-500/10 text-rose-200",
+            dir: "ltr",
+          },
+          {
+            name: "Calliope",
+            fallbackCount: 2450,
+            badge: tr("country.example.greatPick"),
+            tone: "border-amber-400/35 bg-amber-500/10 text-amber-200",
+            dir: "ltr",
+          },
+          {
+            name: "Zephaniah",
+            fallbackCount: 12,
+            badge: tr("country.example.ultraRare"),
+            tone: "border-violet-400/45 bg-violet-500/15 text-violet-200",
+            dir: "ltr",
+          },
+        ]),
+      }),
+    });
+  }
+
+  const selector = tr("country.il.selector");
+  return Object.freeze({
     code: "IL",
     flag: "🇮🇱",
-    shortLabel: "ישראל",
-    selectorLabel: "🇮🇱 ישראל",
-    guestBadge: "🇮🇱 ישראל",
-    datasetSourceShort: "למ״ס",
-    datasetName: "מאגר הלמ״ס המלא",
+    shortLabel: tr("country.il.short"),
+    selectorLabel: selector,
+    guestBadge: selector,
+    datasetSourceShort: tr("country.il.sourceShort"),
+    datasetName: tr("country.il.datasetName"),
     defaultNameCount: NAMES_DB_COUNT,
     formatHomeBadge: (count?: number) => {
-      const n = (count ?? NAMES_DB_COUNT).toLocaleString("he-IL");
-      return `מאגר הלמ״ס המלא • ${n} שמות ישראליים`;
+      const n = (count ?? NAMES_DB_COUNT).toLocaleString(numLocale);
+      return tr("country.il.homeBadge", { count: n });
     },
-    homeTagline: "בחרו שם פרטי ישראלי שקיים אצל כמה שפחות אנשים במדינה — אבל אצל לפחות אדם אחד!",
-    inCountryPhrase: "בישראל",
-    formatPeopleInCountry: (formattedCount: string) => `${formattedCount} אנשים בישראל`,
-    formatOnlyInCountry: (formattedCount: string, locale: UiLocale = DEFAULT_UI_LOCALE) =>
-      locale === "en" ? `only ${formattedCount} in Israel` : `רק ${formattedCount} בישראל`,
-    formatCountInCountry: (formattedCount: string) => `${formattedCount} בישראל`,
+    homeTagline: tr("country.il.homeTagline"),
+    inCountryPhrase: tr("country.il.inCountry"),
+    formatPeopleInCountry: (formattedCount: string) =>
+      tr("country.il.peopleInCountry", { count: formattedCount }),
+    formatOnlyInCountry: (formattedCount: string, locale?: UiLocale) => {
+      const effectiveLocale = locale ? resolveUiLocale(locale) : lang;
+      if (effectiveLocale === "en" && !isEnglishCatalogLoaded()) {
+        return `only ${formattedCount} in Israel`;
+      }
+      return tLocale(effectiveLocale, "country.il.onlyInCountry", {
+        count: formattedCount,
+      });
+    },
+    formatCountInCountry: (formattedCount: string) =>
+      tr("country.il.countInCountry", { count: formattedCount }),
     formatUltraRareBonus: (bonusPoints: number, threshold: number, namesList: string) =>
-      `בונוס ייחודיות +${bonusPoints} (פחות מ-${threshold} אנשים בישראל) ל-${namesList}`,
+      tr("country.il.ultraRareBonus", { bonusPoints, threshold, namesList }),
     inputDir: "rtl",
     inputLang: "he",
-    inputLabel: "הקלידו שם פרטי בעברית",
-    inputPlaceholder: "הקלידו שם פרטי בעברית...",
-    openConstraintDescription: "כל שם פרטי ישראלי תקף",
-    finalizingBannerText: "בודק שמות במאגר הלמ״ס ומחשב נקודות...",
+    inputLabel: tr("country.il.inputLabel"),
+    inputPlaceholder: tr("country.il.inputPlaceholder"),
+    openConstraintDescription: tr("country.il.openConstraint"),
+    finalizingBannerText: tr("country.il.finalizingBanner"),
     hasInsightsData: true,
-    insightsButtonLabel: "נתוני למ״ס",
-    formatInsightsButtonAriaLabel: (name: string) => `הצגת נתוני למ״ס עבור ${name}`,
-    roundInsightsSwitcherAriaLabel: "בחירת שם מהסיבוב להצגת נתוני למ״ס",
-    podiumInsightsSwitcherAriaLabel: "בחירת שם משיאי המשחק להצגת נתוני למ״ס",
+    insightsButtonLabel: tr("country.il.insightsBtn"),
+    formatInsightsButtonAriaLabel: (name: string) => tr("country.il.insightsBtnAria", { name }),
+    roundInsightsSwitcherAriaLabel: tr("country.il.roundInsightsAria"),
+    podiumInsightsSwitcherAriaLabel: tr("country.il.podiumInsightsAria"),
     howToPlay: Object.freeze({
-      step2Desc: "בכל סיבוב מקבלים אילוץ ובוחרים שם פרטי ישראלי אמיתי שיש לכמה שפחות אנשים בארץ.",
-      step4Desc:
-        "מקום 1 מקבל 100 נק׳, מקום 2 מקבל 70, מקום 3 מקבל 50 וכל שם תקף 25. שם עם פחות מ-15 אנשים בישראל מזכה בבונוס ייחודיות +20 💎!",
-      exampleHeading: "דוגמה מהמאגר הישראלי (למ״ס)",
+      step2Desc: tr("country.il.howToPlayStep2"),
+      step4Desc: tr("country.il.howToPlayStep4"),
+      exampleHeading: tr("country.il.howToPlayHeading"),
       examples: Object.freeze<CountryHowToPlayExample[]>([
         {
           name: "דוד",
           fallbackCount: 97354,
-          badge: "נפוץ מדי 😅",
+          badge: tr("country.example.tooCommon"),
           tone: "border-rose-400/30 bg-rose-500/10 text-rose-200",
           dir: "rtl",
         },
         {
           name: "עתליה",
           fallbackCount: 615,
-          badge: "בחירה מעולה ✨",
+          badge: tr("country.example.greatPick"),
           tone: "border-amber-400/35 bg-amber-500/10 text-amber-200",
           dir: "rtl",
         },
         {
           name: "מתושלח",
           fallbackCount: 5,
-          badge: "בונוס ייחודיות 💎 +20",
+          badge: tr("country.example.ultraRare"),
           tone: "border-violet-400/45 bg-violet-500/15 text-violet-200",
           dir: "rtl",
         },
       ]),
     }),
-  }),
-  US: Object.freeze({
-    code: "US",
-    flag: "🇺🇸",
-    shortLabel: "ארה״ב",
-    selectorLabel: "🇺🇸 ארה״ב",
-    guestBadge: "🇺🇸 ארה״ב",
-    datasetSourceShort: "SSA",
-    datasetName: "מאגר השמות האמריקאי (SSA)",
-    defaultNameCount: US_NAMES_DB_COUNT,
-    formatHomeBadge: (count?: number) => {
-      const n = (count ?? US_NAMES_DB_COUNT).toLocaleString("en-US");
-      return `מאגר השמות האמריקאי (SSA) • ${n} שמות בארה״ב`;
-    },
-    homeTagline:
-      "בחרו שם פרטי אמריקאי באנגלית שקיים אצל כמה שפחות אנשים בארה״ב — אבל אצל לפחות אדם אחד!",
-    inCountryPhrase: "בארה״ב",
-    formatPeopleInCountry: (formattedCount: string) => `${formattedCount} אנשים בארה״ב`,
-    formatOnlyInCountry: (formattedCount: string, locale: UiLocale = DEFAULT_UI_LOCALE) =>
-      locale === "en" ? `only ${formattedCount} in the US` : `רק ${formattedCount} בארה״ב`,
-    formatCountInCountry: (formattedCount: string) => `${formattedCount} בארה״ב`,
-    formatUltraRareBonus: (bonusPoints: number, threshold: number, namesList: string) =>
-      `בונוס ייחודיות +${bonusPoints} (פחות מ-${threshold} אנשים בארה״ב) ל-${namesList}`,
-    inputDir: "ltr",
-    inputLang: "en",
-    inputLabel: "Type an English first name",
-    inputPlaceholder: "Type an English first name...",
-    openConstraintDescription: "Any valid US first name",
-    finalizingBannerText: "בודק שמות במאגר השמות של ארה״ב (SSA) ומחשב נקודות...",
-    hasInsightsData: true,
-    insightsButtonLabel: "נתוני SSA",
-    formatInsightsButtonAriaLabel: (name: string) => `הצגת נתוני SSA עבור ${name}`,
-    roundInsightsSwitcherAriaLabel: "בחירת שם מהסיבוב להצגת נתוני SSA",
-    podiumInsightsSwitcherAriaLabel: "בחירת שם משיאי המשחק להצגת נתוני SSA",
-    howToPlay: Object.freeze({
-      step2Desc:
-        "בכל סיבוב מקבלים אילוץ ובוחרים שם פרטי אמריקאי אמיתי באנגלית שיש לכמה שפחות אנשים בארה״ב.",
-      step4Desc:
-        "מקום 1 מקבל 100 נק׳, מקום 2 מקבל 70, מקום 3 מקבל 50 וכל שם תקף 25. שם עם פחות מ-50 אנשים בארה״ב מזכה בבונוס ייחודיות +20 💎!",
-      exampleHeading: "דוגמה מהמאגר האמריקאי (SSA)",
-      examples: Object.freeze<CountryHowToPlayExample[]>([
-        {
-          name: "James",
-          fallbackCount: 5250000,
-          badge: "נפוץ מדי 😅",
-          tone: "border-rose-400/30 bg-rose-500/10 text-rose-200",
-          dir: "ltr",
-        },
-        {
-          name: "Calliope",
-          fallbackCount: 2450,
-          badge: "בחירה מעולה ✨",
-          tone: "border-amber-400/35 bg-amber-500/10 text-amber-200",
-          dir: "ltr",
-        },
-        {
-          name: "Zephaniah",
-          fallbackCount: 12,
-          badge: "בונוס ייחודיות 💎 +20",
-          tone: "border-violet-400/45 bg-violet-500/15 text-violet-200",
-          dir: "ltr",
-        },
-      ]),
-    }),
-  }),
-});
-
-function buildEnCountryMeta(
-  base: CountryMetadata,
-  shortLabel: string,
-  datasetSourceShort: string,
-  datasetName: string,
-  badgePrefix: string,
-  nameKind: string,
-  inCountry: string,
-  heInCountry: string,
-  registryLabel: string,
-): CountryMetadata {
-  const labeled = `${base.flag} ${shortLabel}`;
-  return Object.freeze({
-    ...base,
-    shortLabel,
-    selectorLabel: labeled,
-    guestBadge: labeled,
-    datasetSourceShort,
-    datasetName,
-    formatHomeBadge: (count?: number) =>
-      `${badgePrefix} • ${(count ?? base.defaultNameCount).toLocaleString("en-US")} ${nameKind} names`,
-    homeTagline: `Pick a real ${nameKind === "US" ? "US English" : nameKind} first name shared by as few people as possible — but at least one!`,
-    inCountryPhrase: inCountry,
-    formatPeopleInCountry: (formattedCount: string) => `${formattedCount} people ${inCountry}`,
-    formatOnlyInCountry: (formattedCount: string, locale: UiLocale = "en") =>
-      locale === "he"
-        ? `רק ${formattedCount} ${heInCountry}`
-        : `only ${formattedCount} ${inCountry}`,
-    formatCountInCountry: (formattedCount: string) => `${formattedCount} ${inCountry}`,
-    formatUltraRareBonus: (bonusPoints: number, threshold: number, namesList: string) =>
-      `Uniqueness bonus +${bonusPoints} (fewer than ${threshold} people ${inCountry}) for ${namesList}`,
-    openConstraintDescription: `Any valid ${nameKind} first name`,
-    finalizingBannerText: `Checking names in the ${registryLabel} and calculating scores...`,
-    insightsButtonLabel: `${datasetSourceShort} Stats`,
-    formatInsightsButtonAriaLabel: (name: string) => `View ${datasetSourceShort} stats for ${name}`,
-    roundInsightsSwitcherAriaLabel: `Select a name from this round to view ${datasetSourceShort} stats`,
-    podiumInsightsSwitcherAriaLabel: `Select a highlight name to view ${datasetSourceShort} stats`,
   });
 }
 
-const EN_COUNTRY_META: Readonly<Record<GameCountry, CountryMetadata>> = Object.freeze({
-  IL: buildEnCountryMeta(
-    COUNTRY_META.IL,
-    "Israel",
-    "CBS",
-    "Israel CBS Name Registry",
-    "Israel CBS Registry",
-    "Israeli",
-    "in Israel",
-    "בישראל",
-    "Israel CBS registry",
-  ),
-  US: buildEnCountryMeta(
-    COUNTRY_META.US,
-    "US",
-    "SSA",
-    "US Social Security (SSA) Name Registry",
-    "US SSA Registry",
-    "US",
-    "in the US",
-    "בארה״ב",
-    "US SSA registry",
-  ),
+export const COUNTRY_META: Readonly<Record<GameCountry, CountryMetadata>> = Object.freeze({
+  get IL(): CountryMetadata {
+    return buildCountryMeta("IL", "he");
+  },
+  get US(): CountryMetadata {
+    return buildCountryMeta("US", "he");
+  },
 });
 
-export function getCountryMeta(country?: GameCountry | null, locale?: UiLocale): CountryMetadata {
-  const resolvedCountry = resolveGameCountry(country);
-  if (resolveUiLocale(locale) === "en") {
-    return EN_COUNTRY_META[resolvedCountry];
-  }
-  return COUNTRY_META[resolvedCountry];
+export function getCountryMeta(country?: GameCountry | null, lang?: UiLocale): CountryMetadata {
+  return buildCountryMeta(resolveGameCountry(country), lang ? resolveUiLocale(lang) : getLocale());
 }

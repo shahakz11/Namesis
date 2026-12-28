@@ -41,6 +41,11 @@ import {
 } from "@/engine";
 import { DAILY_ARCHIVE_WINDOW_DAYS, getDailyArchiveDateKeys } from "@/engine/dailyArchive";
 import { formatDailyShareSummary } from "@/engine/shareSummary";
+import { registerHeCatalog, type TranslationKey, t } from "@/i18n";
+import { deferredHeCatalog } from "@/i18n/deferredHe";
+
+registerHeCatalog(deferredHeCatalog);
+
 import { computeDailyCareerStats } from "@/network/dailyStats";
 import {
   type DailyChallengeResult,
@@ -359,7 +364,7 @@ function createAccessibleDialog(container: HTMLElement, config: DialogConfig): M
             "shrink-0 min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl text-slate-300 hover:text-white hover:bg-slate-800/80 transition",
           attrs: {
             type: "button",
-            "aria-label": config.closeLabel ?? "סגירה",
+            "aria-label": config.closeLabel ?? t("modals.close"),
           },
           on: { click: close },
         },
@@ -483,23 +488,27 @@ export function openHowToPlayModal(
   const steps: ReadonlyArray<{ num: string; title: string; desc: string }> = [
     {
       num: "1",
-      title: "פותחים חדר ומצטרפים",
-      desc: "המארח פותח חדר ומציג קוד QR לטלפונים — או שמשחקים לבד מול בוטים חכמים בלחיצה אחת.",
+      title: t("modals.htp.step1Title"),
+      desc: t("modals.htp.step1Desc"),
     },
     {
       num: "2",
-      title: "חושבים על שם נדיר",
+      title: t("modals.htp.step2Title"),
       desc: countryMeta.howToPlay.step2Desc,
     },
     {
       num: "3",
-      title: "נזהרים מכפילויות 💥",
-      desc: "בחרתם אותו שם כמו שחקן אחר? טלפתיה! שניכם נפסלים ומקבלים 0 נקודות בסיבוב הזה.",
+      title: t("modals.htp.step3Title"),
+      desc: t("modals.htp.step3Desc"),
     },
     {
       num: "4",
-      title: "אוספים נקודות ויהלומים 💎",
-      desc: `מקום 1 מקבל 100 נק׳, מקום 2 מקבל 70, מקום 3 מקבל 50 וכל שם תקף 25. שם עם פחות מ-${cal.ultraRareThreshold} אנשים ${countryMeta.inCountryPhrase} מזכה בבונוס ייחודיות +${cal.ultraRareBonusPoints} 💎!`,
+      title: t("modals.htp.step4Title"),
+      desc: t("modals.htp.step4Desc", {
+        threshold: cal.ultraRareThreshold,
+        inCountryPhrase: countryMeta.inCountryPhrase,
+        bonusPoints: cal.ultraRareBonusPoints,
+      }),
     },
   ];
 
@@ -531,7 +540,9 @@ export function openHowToPlayModal(
   const loadedNamesDb = countryMeta.code === "IL" ? getLoadedNamesDb() : null;
   const examples = countryMeta.howToPlay.examples.map((ex) => ({
     name: ex.name,
-    detail: `${formatNumber(loadedNamesDb?.[ex.name] ?? ex.fallbackCount)} אנשים`,
+    detail: t("modals.htp.examplePeople", {
+      count: formatNumber(loadedNamesDb?.[ex.name] ?? ex.fallbackCount),
+    }),
     badge: ex.badge,
     tone: ex.tone,
     dir: ex.dir,
@@ -571,7 +582,7 @@ export function openHowToPlayModal(
   const okBtn = el("button", {
     className:
       "w-full min-h-[48px] rounded-2xl btn-primary-glow text-white font-bold text-base px-5",
-    text: "הבנתי, בואו נשחק!",
+    text: t("modals.htp.cta"),
     attrs: { type: "button" },
     on: { click: () => handle.close() },
   });
@@ -579,7 +590,11 @@ export function openHowToPlayModal(
   handle = createAccessibleDialog(container, {
     id: "modal-how-to-play",
     titleId: "modal-how-to-play-title",
-    titleContent: ["איך משחקים ב-", el("bdi", { attrs: { dir: "ltr" }, text: "Namesis" }), "?"],
+    titleContent: [
+      t("modals.htp.titlePrefix"),
+      el("bdi", { attrs: { dir: "ltr" }, text: "Namesis" }),
+      "?",
+    ],
     titleIcon: el(
       "span",
       {
@@ -590,7 +605,7 @@ export function openHowToPlayModal(
     ),
     body,
     footer: okBtn,
-    closeLabel: "סגירת חלון ההסבר",
+    closeLabel: t("modals.htp.closeAria"),
     maxWidthClass: "max-w-xl",
     onClose,
   });
@@ -612,13 +627,21 @@ export function openExitConfirmModal(
 ): ModalHandle {
   const isSolo = Boolean(options.soloMode);
   const message = isSolo
-    ? "יציאה עכשיו תסיים את המשחק הנוכחי ותחזיר אותך למסך הבית. ההתקדמות במשחק תאבד."
+    ? t("modals.exit.soloDesc")
     : options.isHost
-      ? "יציאה תסגור את החדר ותנתק את כל השחקנים המחוברים. בטוחים שתרצו לצאת?"
-      : "בטוחים שתרצו לעזוב את החדר ולחזור למסך הבית?";
+      ? t("modals.exit.hostDesc")
+      : t("modals.exit.guestDesc");
 
-  const confirmText = isSolo ? "יציאה למסך הבית" : options.isHost ? "סגירת החדר" : "עזיבת החדר";
-  const titleText = isSolo ? "יציאה מהמשחק?" : options.isHost ? "סגירת החדר?" : "עזיבת המשחק?";
+  const confirmText = isSolo
+    ? t("modals.exit.confirmSolo")
+    : options.isHost
+      ? t("modals.exit.confirmHost")
+      : t("modals.exit.confirmGuest");
+  const titleText = isSolo
+    ? t("modals.exit.titleSolo")
+    : options.isHost
+      ? t("modals.exit.titleHost")
+      : t("modals.exit.titleGuest");
 
   const body = el(
     "p",
@@ -631,7 +654,7 @@ export function openExitConfirmModal(
   const cancelBtn = el("button", {
     className:
       "flex-1 min-h-[48px] rounded-2xl bg-slate-800 hover:bg-slate-700 border border-slate-600/70 text-slate-100 font-bold px-4 transition",
-    text: "הישאר במשחק",
+    text: t("modals.exit.stay"),
     attrs: { type: "button" },
     on: { click: () => handle.close() },
   });
@@ -669,7 +692,7 @@ export function openExitConfirmModal(
     descriptionId: "modal-exit-confirm-desc",
     body,
     footer: el("div", { className: "flex flex-col sm:flex-row gap-2.5" }, cancelBtn, confirmBtn),
-    closeLabel: "ביטול וסגירת חלון",
+    closeLabel: t("modals.exit.closeAria"),
     maxWidthClass: "max-w-md",
     onClose: options.onCancel,
   });
@@ -726,9 +749,7 @@ export function openRoomInviteModal(
 
   const subtitle = el("p", {
     className: "text-xs sm:text-sm text-slate-300 text-center leading-relaxed",
-    text: options.isLocked
-      ? "החדר נעול להצטרפויות חדשות — שחקנים קיימים עדיין יכולים להתחבר מחדש."
-      : "שחקנים חדשים יכולים לסרוק או לפתוח את הקישור ולהצטרף גם באמצע המשחק.",
+    text: options.isLocked ? t("modals.invite.lockedSubtitle") : t("modals.invite.openSubtitle"),
   });
 
   const body = el(
@@ -741,7 +762,7 @@ export function openRoomInviteModal(
   const dialog = createAccessibleDialog(container, {
     id: "modal-room-invite",
     titleId: "modal-room-invite-title",
-    titleText: "הזמנת שחקנים לחדר",
+    titleText: t("modals.invite.title"),
     titleIcon: el(
       "span",
       {
@@ -751,7 +772,7 @@ export function openRoomInviteModal(
       icon(QrCode, "w-5 h-5"),
     ),
     body,
-    closeLabel: "סגירת חלון ההזמנה",
+    closeLabel: t("modals.invite.closeAria"),
     maxWidthClass: "max-w-md",
     onClose: () => {
       invitePanel.dispose();
@@ -764,8 +785,8 @@ export function openRoomInviteModal(
     updateLockState: (isLocked: boolean) => {
       invitePanel.update(options.roomCode, options.baseUrl, isLocked);
       subtitle.textContent = isLocked
-        ? "החדר נעול להצטרפויות חדשות — שחקנים קיימים עדיין יכולים להתחבר מחדש."
-        : "שחקנים חדשים יכולים לסרוק או לפתוח את הקישור ולהצטרף גם באמצע המשחק.";
+        ? t("modals.invite.lockedSubtitle")
+        : t("modals.invite.openSubtitle");
     },
     updateSpectatorsAllowed: (allowSpectators: boolean) => {
       invitePanel.update(options.roomCode, options.baseUrl, undefined, allowSpectators);
@@ -844,14 +865,14 @@ export function createHostReconnectingOverlay(
       },
     },
     icon(RefreshCw, "w-4 h-4 shrink-0"),
-    el("span", { text: "נסו להתחבר מחדש" }),
+    el("span", { text: t("modals.reconnect.retry") }),
   );
 
   const returnHomeBtn = el("button", {
     id: "btn-reconnect-return-home",
     className:
       "w-full min-h-[48px] rounded-xl bg-slate-800/80 hover:bg-slate-800 border border-white/10 text-white font-bold text-sm px-4 py-3 inline-flex items-center justify-center transition",
-    text: "חזרה למסך הבית",
+    text: t("podium.returnHome"),
     attrs: { type: "button" },
     on: { click: options.onReturnHome },
   });
@@ -862,7 +883,7 @@ export function createHostReconnectingOverlay(
     id: "overlay-host-reconnecting",
     role: "alertdialog",
     titleId: "overlay-reconnecting-title",
-    titleText: "מנסה להתחבר מחדש...",
+    titleText: t("modals.reconnect.title"),
     titleIcon,
     descriptionId: "overlay-reconnecting-desc",
     body,
@@ -899,10 +920,12 @@ export function createHostReconnectingOverlay(
         "w-14 h-14 mx-auto rounded-2xl bg-gradient-to-br from-rose-500/20 to-amber-500/15 border border-rose-400/30 text-rose-400 flex items-center justify-center shadow-inner";
       titleIcon.replaceChildren(icon(TriangleAlert, "w-7 h-7"));
 
-      const offlineTitle = isRoomClosed ? "החדר נסגר" : "החיבור למארח אבד";
+      const offlineTitle = isRoomClosed
+        ? t("modals.reconnect.closedTitle")
+        : t("modals.reconnect.lostTitle");
       const offlineDesc = isRoomClosed
-        ? "המארח סגר את החדר או שהחדר כבר לא פעיל. אפשר לנסות שוב או לחזור למסך הבית."
-        : "הניסיונות האוטומטיים הסתיימו. בדקו את החיבור ונסו שוב, או חזרו למסך הבית.";
+        ? t("modals.reconnect.closedDesc")
+        : t("modals.reconnect.lostDesc");
 
       if (titleEl) {
         titleEl.textContent = offlineTitle;
@@ -935,7 +958,7 @@ export function createHostReconnectingOverlay(
     titleIcon.replaceChildren(icon(LoaderCircle, "w-7 h-7 animate-spin"));
 
     if (titleEl) {
-      titleEl.textContent = "מנסה להתחבר מחדש...";
+      titleEl.textContent = t("modals.reconnect.title");
     }
 
     const hasAttemptProgress =
@@ -945,22 +968,27 @@ export function createHostReconnectingOverlay(
       state.maxAttempts > 0;
 
     if (hasAttemptProgress) {
-      progressBadge.textContent = `ניסיון ${state.attempt} מתוך ${state.maxAttempts}`;
+      progressBadge.textContent = t("modals.reconnect.attempt", {
+        attempt: state.attempt ?? 0,
+        maxAttempts: state.maxAttempts ?? 0,
+      });
       progressBadge.hidden = false;
     } else {
       progressBadge.textContent = "";
       progressBadge.hidden = true;
     }
 
-    description.textContent =
-      "מנסה להתחבר מחדש למארח אוטומטית... אם החדר נסגר, אפשר לחזור למסך הבית.";
+    description.textContent = t("modals.reconnect.autoDesc");
     footer.replaceChildren(returnHomeBtn);
 
     if (shouldAnnounce && announcementChanged) {
       announcePolite(
         hasAttemptProgress
-          ? `מנסה להתחבר מחדש. ניסיון ${state.attempt} מתוך ${state.maxAttempts}`
-          : "מנסה להתחבר מחדש למארח...",
+          ? t("modals.reconnect.srAttempt", {
+              attempt: state.attempt ?? 0,
+              maxAttempts: state.maxAttempts ?? 0,
+            })
+          : t("modals.reconnect.srDefault"),
       );
     }
 
@@ -1019,7 +1047,10 @@ export function openDailySummaryModal(
     onNotify,
     onOpenDailyHub,
   } = options;
-  const streakLabel = currentStreak === 1 ? "רצף יום 1" : `רצף ${formatNumber(currentStreak)} ימים`;
+  const streakLabel =
+    currentStreak === 1
+      ? t("home.dailyStreakOne")
+      : t("home.dailyStreakMany", { count: formatNumber(currentStreak) });
   const timezoneLabel = getDailyTimezoneLabel(country, locale);
 
   const countdownTextEl = el("bdi", {
@@ -1076,14 +1107,12 @@ export function openDailySummaryModal(
             }
           }
           const ok = await copyToClipboard(summary);
-          onNotify(
-            ok ? "תוצאת האתגר היומי הועתקה! אפשר להדביק בוואטסאפ" : "לא ניתן להעתיק אוטומטית",
-          );
+          onNotify(ok ? t("podium.copiedDaily") : t("podium.copyFailed"));
         },
       },
     },
     icon(Share2, "w-5 h-5"),
-    el("span", { text: "שתף תוצאה ללא ספוילרים" }),
+    el("span", { text: t("modals.daily.shareSpoilerFree") }),
   );
 
   let handle: ModalHandle | null = null;
@@ -1103,7 +1132,7 @@ export function openDailySummaryModal(
           },
         },
         icon(ChartColumn, "w-4 h-4 text-amber-300 shrink-0"),
-        el("span", { text: "ארכיון וסטטיסטיקה" }),
+        el("span", { text: t("home.dailyArchiveBtn") }),
       )
     : null;
 
@@ -1119,7 +1148,9 @@ export function openDailySummaryModal(
           className:
             "inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-500/15 border border-emerald-400/40 text-emerald-300 text-xs font-bold",
         },
-        el("span", { text: isArchive ? "אתגר ארכיון הושלם ✓" : "האתגר של היום הושלם ✓" }),
+        el("span", {
+          text: isArchive ? t("modals.daily.archiveCompleted") : t("modals.daily.todayCompleted"),
+        }),
       ),
       currentStreak > 0
         ? el(
@@ -1140,7 +1171,7 @@ export function openDailySummaryModal(
       },
       el("div", {
         className: "text-xs font-bold text-slate-300",
-        text: "טבלת הנדירות שלך (ללא ספוילרים)",
+        text: t("modals.daily.rarityGridTitle"),
       }),
       createDailyRarityGrid({
         tag: "div",
@@ -1158,18 +1189,18 @@ export function openDailySummaryModal(
               "inline-flex items-center gap-1.5 font-black text-amber-300 whitespace-nowrap",
           },
           icon(Trophy, "w-4 h-4 shrink-0"),
-          el("span", { text: `${formatNumber(result.score)} נק׳` }),
+          el("span", { text: t("count.points", { score: formatNumber(result.score) }) }),
         ),
         decorativeSeparator(),
         el("span", {
           className: "text-xs font-bold text-slate-300 whitespace-nowrap",
-          text: `מקום ${result.rank} מול הבוטים`,
+          text: t("modals.daily.rankVsBots", { rank: result.rank }),
         }),
         bestStreak > 1 ? decorativeSeparator() : null,
         bestStreak > 1
           ? el("span", {
               className: "text-xs font-semibold text-slate-300 whitespace-nowrap",
-              text: `שיא רצף: ${formatNumber(bestStreak)}`,
+              text: t("modals.daily.bestStreak", { count: formatNumber(bestStreak) }),
             })
           : null,
       ),
@@ -1189,7 +1220,7 @@ export function openDailySummaryModal(
           "inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-xl bg-slate-900/70 border border-slate-700/70 text-xs text-slate-300",
       },
       icon(Clock, "w-3.5 h-3.5 text-amber-300 shrink-0"),
-      el("span", { text: "האתגר הבא בעוד " }),
+      el("span", { text: t("home.dailyNextIn") }),
       countdownTextEl,
       el("span", { className: "text-slate-400", text: `(${timezoneLabel})` }),
     ),
@@ -1201,7 +1232,7 @@ export function openDailySummaryModal(
     id: "daily-summary-modal",
     titleId: "daily-summary-modal-title",
     titleContent: [
-      "אתגר יומי ",
+      t("home.dailyHeadingPrefix"),
       el("bdi", { attrs: { dir: "ltr" }, text: `#${result.puzzleNumber}` }),
     ],
     titleIcon: el(
@@ -1214,7 +1245,7 @@ export function openDailySummaryModal(
     ),
     body,
     footer,
-    closeLabel: "סגירת סיכום האתגר היומי",
+    closeLabel: t("modals.daily.closeSummaryAria"),
     maxWidthClass: "max-w-md",
     initialFocus: shareBtn,
     onClose: () => {
@@ -1244,43 +1275,43 @@ export interface DailyHubModalOptions {
 
 const DAILY_RARITY_ROWS: ReadonlyArray<{
   key: DailyRoundOutcome;
-  label: string;
+  labelKey: TranslationKey;
   labelClass: string;
   barClass: string;
 }> = [
   {
     key: "legendary",
-    label: "אגדי",
+    labelKey: "modals.daily.tierLegendary",
     labelClass: "text-amber-300",
     barClass: "bg-gradient-to-l from-amber-400 to-yellow-500",
   },
   {
     key: "very_rare",
-    label: "נדיר מאוד",
+    labelKey: "modals.daily.tierVeryRare",
     labelClass: "text-purple-300",
     barClass: "bg-gradient-to-l from-purple-400 to-fuchsia-500",
   },
   {
     key: "rare",
-    label: "נדיר",
+    labelKey: "modals.daily.tierRare",
     labelClass: "text-sky-300",
     barClass: "bg-gradient-to-l from-sky-400 to-blue-500",
   },
   {
     key: "familiar",
-    label: "מוכר",
+    labelKey: "modals.daily.tierFamiliar",
     labelClass: "text-emerald-300",
     barClass: "bg-gradient-to-l from-emerald-400 to-teal-500",
   },
   {
     key: "mainstream",
-    label: "נפוץ",
+    labelKey: "modals.daily.tierCommon",
     labelClass: "text-slate-300",
     barClass: "bg-slate-400",
   },
   {
     key: "miss",
-    label: "החמצה",
+    labelKey: "modals.daily.tierMiss",
     labelClass: "text-rose-300",
     barClass: "bg-rose-400/90",
   },
@@ -1359,7 +1390,7 @@ export function openDailyHubModal(
           click: () => setActiveTab("archive", true),
         },
       },
-      el("span", { text: "לפתיחת הארכיון (30 ימים)" }),
+      el("span", { text: t("modals.daily.openArchiveBtn") }),
     );
 
     statsPanelContent = el(
@@ -1380,11 +1411,11 @@ export function openDailyHubModal(
       ),
       el("p", {
         className: "text-sm font-bold text-white",
-        text: "עדיין לא נרשמו משחקים באתגר היומי",
+        text: t("modals.daily.emptyTitle"),
       }),
       el("p", {
         className: "text-xs text-slate-300 leading-relaxed max-w-xs",
-        text: "שחקו את האתגר של היום או בחרו יום שפספסתם מהארכיון כדי לראות סטטיסטיקה אישית והתפלגות נדירות.",
+        text: t("modals.daily.emptyDesc"),
       }),
       emptyArchiveCtaBtn,
     );
@@ -1410,7 +1441,7 @@ export function openDailyHubModal(
         },
         el("span", {
           className: `w-16 text-start font-semibold shrink-0 ${row.labelClass}`,
-          text: row.label,
+          text: t(row.labelKey),
         }),
         el(
           "div",
@@ -1433,10 +1464,27 @@ export function openDailyHubModal(
       el(
         "div",
         { className: "grid grid-cols-2 gap-2.5", dataset: { purpose: "stat-grid" } },
-        createStatCard(formatNumber(stats.played), "משחקים", "daily-stat-played"),
-        createStatCard(`${stats.winRate}%`, "ניצחונות", "daily-stat-winrate", "text-amber-400"),
-        createStatCard(formatNumber(stats.currentStreak), "רצף נוכחי", "daily-stat-current-streak"),
-        createStatCard(formatNumber(stats.bestStreak), "שיא רצף", "daily-stat-best-streak"),
+        createStatCard(
+          formatNumber(stats.played),
+          t("modals.daily.statPlayed"),
+          "daily-stat-played",
+        ),
+        createStatCard(
+          `${stats.winRate}%`,
+          t("modals.daily.statWins"),
+          "daily-stat-winrate",
+          "text-amber-400",
+        ),
+        createStatCard(
+          formatNumber(stats.currentStreak),
+          t("modals.daily.statCurrentStreak"),
+          "daily-stat-current-streak",
+        ),
+        createStatCard(
+          formatNumber(stats.bestStreak),
+          t("modals.daily.statBestStreak"),
+          "daily-stat-best-streak",
+        ),
       ),
       el(
         "div",
@@ -1448,7 +1496,7 @@ export function openDailyHubModal(
             className:
               "rounded-xl bg-slate-900/65 border border-white/10 px-3 py-2 flex items-center justify-between gap-2 text-xs",
           },
-          el("span", { className: "text-slate-300 font-medium", text: "ממוצע נק׳" }),
+          el("span", { className: "text-slate-300 font-medium", text: t("modals.daily.avgScore") }),
           el("span", {
             className: "font-extrabold text-white tabular-nums",
             text: formatNumber(stats.averageScore),
@@ -1461,7 +1509,10 @@ export function openDailyHubModal(
             className:
               "rounded-xl bg-slate-900/65 border border-white/10 px-3 py-2 flex items-center justify-between gap-2 text-xs",
           },
-          el("span", { className: "text-slate-300 font-medium", text: "שיא נק׳" }),
+          el("span", {
+            className: "text-slate-300 font-medium",
+            text: t("modals.daily.bestScore"),
+          }),
           el("span", {
             className: "font-extrabold text-amber-300 tabular-nums",
             text: formatNumber(stats.bestScore),
@@ -1473,7 +1524,7 @@ export function openDailyHubModal(
         { className: "flex flex-col gap-2", dataset: { purpose: "rarity-distribution" } },
         el("h3", {
           className: "text-xs font-bold text-slate-300 tracking-wide",
-          text: "התפלגות נדירות",
+          text: t("modals.daily.rarityDistTitle"),
         }),
         el("div", { className: "flex flex-col gap-2" }, ...rarityRows),
       ),
@@ -1510,7 +1561,7 @@ export function openDailyHubModal(
           ? el("span", {
               className:
                 "px-1.5 py-0.5 rounded-md bg-amber-400/20 border border-amber-400/40 text-amber-200 text-[10px] font-bold leading-none",
-              text: "היום",
+              text: t("modals.daily.today"),
             })
           : null,
       ),
@@ -1537,7 +1588,7 @@ export function openDailyHubModal(
                 "inline-flex items-center gap-1 text-[11px] font-bold text-emerald-300 tabular-nums shrink-0",
             },
             icon(Check, "w-3 h-3 shrink-0"),
-            el("span", { text: `${formatNumber(existingResult.score)} נק׳` }),
+            el("span", { text: t("count.points", { score: formatNumber(existingResult.score) }) }),
           ),
         )
       : el(
@@ -1545,7 +1596,7 @@ export function openDailyHubModal(
           { className: "flex items-center justify-between gap-1.5 w-full" },
           el("span", {
             className: "text-[11px] text-slate-400",
-            text: isToday ? "טרם שוחק" : "פספסת",
+            text: isToday ? t("modals.daily.notPlayed") : t("modals.daily.missed"),
           }),
           el(
             "span",
@@ -1554,7 +1605,7 @@ export function openDailyHubModal(
                 "inline-flex items-center gap-1 text-[11px] font-bold text-amber-300 shrink-0",
             },
             icon(Play, "w-3 h-3 shrink-0"),
-            el("span", { text: "שחק/י" }),
+            el("span", { text: t("modals.daily.play") }),
           ),
         );
 
@@ -1602,10 +1653,18 @@ export function openDailyHubModal(
         className:
           "flex items-center justify-between gap-2 text-[11px] text-slate-300 px-1 flex-wrap",
       },
-      el("span", { text: `${countryMeta.flag} ${countryMeta.shortLabel} • 30 ימים אחרונים` }),
+      el("span", {
+        text: t("modals.daily.last30Days", {
+          flag: countryMeta.flag,
+          shortLabel: countryMeta.shortLabel,
+        }),
+      }),
       el("span", {
         className: "font-bold text-amber-300 tabular-nums",
-        text: `הושלמו ${formatNumber(completedInArchive)}/${formatNumber(archiveDateKeys.length)}`,
+        text: t("modals.daily.archiveCompletedCount", {
+          completed: formatNumber(completedInArchive),
+          total: formatNumber(archiveDateKeys.length),
+        }),
       }),
     ),
     archiveButtons.length > 0
@@ -1619,7 +1678,7 @@ export function openDailyHubModal(
         )
       : el("p", {
           className: "text-xs text-slate-400 text-center py-6",
-          text: "אין אתגרים זמינים בארכיון לתאריך זה.",
+          text: t("modals.daily.noArchiveAvailable"),
         }),
   );
 
@@ -1639,7 +1698,7 @@ export function openDailyHubModal(
         click: () => setActiveTab("stats", false),
       },
     },
-    el("span", { text: "סטטיסטיקה" }),
+    el("span", { text: t("modals.daily.tabStats") }),
   );
 
   const archiveTabBtn = el(
@@ -1657,7 +1716,7 @@ export function openDailyHubModal(
         click: () => setActiveTab("archive", false),
       },
     },
-    el("span", { text: "ארכיון" }),
+    el("span", { text: t("modals.daily.tabArchive") }),
   );
 
   const tabList = el(
@@ -1668,7 +1727,7 @@ export function openDailyHubModal(
         "grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-slate-900/80 border border-white/10 mb-4",
       attrs: {
         role: "tablist",
-        "aria-label": "תצוגת נתונים",
+        "aria-label": t("modals.daily.tabListAria"),
       },
       on: {
         keydown: (ev) => {
@@ -1697,7 +1756,7 @@ export function openDailyHubModal(
   // --- Footer Strip ---
   const footerHintEl = el("p", {
     className: "text-[11px] leading-snug text-slate-300",
-    text: "30 ימים אחרונים בארכיון • משחק בארכיון לא משנה את הרצף",
+    text: t("modals.daily.footerStatsHint"),
   });
 
   const footerSwitchBtn = el(
@@ -1711,7 +1770,7 @@ export function openDailyHubModal(
         click: () => setActiveTab(activeTab === "stats" ? "archive" : "stats", true),
       },
     },
-    el("span", { text: "מעבר לארכיון" }),
+    el("span", { text: t("modals.daily.goToArchive") }),
   );
 
   const footer = el(
@@ -1750,11 +1809,11 @@ export function openDailyHubModal(
     archivePanel.hidden = isStats;
 
     if (isStats) {
-      footerHintEl.textContent = "30 ימים אחרונים בארכיון • משחק בארכיון לא משנה את הרצף";
-      footerSwitchBtn.textContent = "מעבר לארכיון";
+      footerHintEl.textContent = t("modals.daily.footerStatsHint");
+      footerSwitchBtn.textContent = t("modals.daily.goToArchive");
     } else {
-      footerHintEl.textContent = "משחק בארכיון מעדכן סטטיסטיקה • לא משנה את הרצף";
-      footerSwitchBtn.textContent = "חזרה לסטטיסטיקה";
+      footerHintEl.textContent = t("modals.daily.footerArchiveHint");
+      footerSwitchBtn.textContent = t("modals.daily.backToStats");
     }
 
     if (moveFocus) {
@@ -1770,7 +1829,7 @@ export function openDailyHubModal(
     id: "daily-hub-modal",
     titleId: "daily-hub-modal-title",
     titleContent: [
-      "ארכיון וסטטיסטיקה ",
+      t("modals.daily.hubTitlePrefix"),
       el("span", {
         className:
           "inline-flex items-center px-2 py-0.5 rounded-lg bg-white/5 border border-white/10 text-xs font-bold text-slate-200 align-middle",
@@ -1787,7 +1846,7 @@ export function openDailyHubModal(
     ),
     body,
     footer,
-    closeLabel: "סגירת חלון ארכיון וסטטיסטיקה",
+    closeLabel: t("modals.daily.closeHubAria"),
     maxWidthClass: "max-w-md",
     initialFocus: initialTab === "archive" ? archiveTabBtn : statsTabBtn,
     onClose,

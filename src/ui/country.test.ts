@@ -726,8 +726,8 @@ describe("Country setting, validation, selectors, LTR input, and dynamic dataset
       root.replaceChildren(hostLobby.element);
 
       const previewBox = root.querySelector<HTMLElement>("#mode-preview-box");
-      expect(previewBox?.getAttribute("dir")).toBe("ltr");
-      expect(previewBox?.getAttribute("lang")).toBe("en");
+      expect(previewBox?.getAttribute("dir")).toBe("rtl");
+      expect(previewBox?.getAttribute("lang")).toBe("he");
 
       const drawer = root.querySelector<HTMLElement>("#custom-rule-pool-drawer");
       expect(drawer?.getAttribute("dir")).toBe("rtl");

@@ -38,7 +38,11 @@ import {
   getSpicyActiveConstraintIds,
   normalizeCustomConstraintPool,
 } from "@/engine/constraints";
-import { getLocale, getLocaleDir, t } from "@/i18n";
+import { getLocale, getLocaleDir, registerHeCatalog, t, tLocale, type UiLocale } from "@/i18n";
+import { deferredHeCatalog } from "@/i18n/deferredHe";
+
+registerHeCatalog(deferredHeCatalog);
+
 import {
   type AppRole,
   type BotDifficulty,
@@ -66,7 +70,6 @@ import {
   type RoundsCount,
   resolveGameCountry,
   resolveResultsAutoAdvanceSec,
-  type UiLocale,
 } from "@/types";
 import { announcePolite } from "../announcer";
 import { applyCountryTextAttributes, createCountryTextSpan } from "../bidi";
@@ -91,7 +94,7 @@ import { createRadioPillGroup, type RadioPillGroupView } from "../components/rad
 import { createRecoveryActionButton } from "../components/recoveryBanner";
 import {
   el,
-  formatHebrewCount,
+  formatCount,
   icon,
   renderCountryLabel,
   replaceChildrenPreservingFocus,
@@ -100,52 +103,10 @@ import {
 } from "../dom";
 import { avatarPickerLoader } from "../lazyModules";
 
-const LOBBY_COPY = {
-  he: {
-    heading: "לובי המשחק",
-    playersHeading: (count: number, maxPlayers?: number) =>
-      maxPlayers != null ? `שחקנים בחדר (${count}/${maxPlayers})` : `שחקנים בחדר (${count})`,
-    emptyPlayers: 'עדיין אין שחקנים בחדר. סרקו את ה-QR, הפעילו "המארח גם משחק" או הוסיפו בוטים!',
-    hostAlsoPlays: "המארח גם משחק",
-    addBot: "הוסף בוט",
-    addThreeBots: "3 בוטים",
-    settingsHeading: "הגדרות המשחק",
-    gameModeLabel: "מצב משחק",
-    countryLabel: "מדינה (מאגר שמות)",
-    startGame: "התחל משחק!",
-    needTwoPlayers: "נדרשים לפחות 2 שחקנים כדי להתחיל",
-    needOneBot: "הוסיפו לפחות בוט אחד כדי להתחיל",
-    needCustomRule: "יש לבחור לפחות חוק אחד במצב מותאם אישית כדי להתחיל",
-    guestNickAria: "עריכת כינוי",
-    guestNickPlaceholder: "הכינוי שלך",
-    switchToPartyTitle: "פתח חדר מסיבה עם ההגדרות שלך",
-    switchToPartyDesc: "הכינוי, מצב המשחק וההגדרות יישמרו בחדר החדש",
-  },
-  en: {
-    heading: "Game Lobby",
-    playersHeading: (count: number, maxPlayers?: number) =>
-      maxPlayers != null ? `Players (${count}/${maxPlayers})` : `Players (${count})`,
-    emptyPlayers:
-      'No players in the room yet. Scan the QR code, enable "Host also plays", or add bots!',
-    hostAlsoPlays: "Host also plays",
-    addBot: "Add Bot",
-    addThreeBots: "3 Bots",
-    settingsHeading: "Game Settings",
-    gameModeLabel: "Game Mode",
-    countryLabel: "Country (Name Dataset)",
-    startGame: "Start Game!",
-    needTwoPlayers: "At least 2 players are required to start",
-    needOneBot: "Add at least 1 bot to start",
-    needCustomRule: "Select at least 1 rule in Custom mode to start",
-    guestNickAria: "Edit nickname",
-    guestNickPlaceholder: "Your nickname",
-    switchToPartyTitle: "Open a Party Room with your settings",
-    switchToPartyDesc: "Your nickname, game mode, and settings will carry over",
-  },
-} as const;
-
-function lobbyCopy() {
-  return LOBBY_COPY[getLocale()];
+function formatPlayersHeading(count: number, maxPlayers?: number): string {
+  return maxPlayers != null
+    ? t("lobby.playersHeadingWithMax", { count, max: maxPlayers })
+    : t("lobby.playersHeading", { count });
 }
 
 export interface BlockedPlayerInfo {
@@ -229,15 +190,15 @@ const SCROLL_PADDING_BOTTOM_VAR = "--namesis-scroll-padding-bottom";
 const SCROLL_PADDING_BOTTOM_BUFFER_PX = 16;
 const SCROLL_PADDING_BOTTOM_FALLBACK = "calc(7.5rem + env(safe-area-inset-bottom, 0px))";
 
-const DIFFICULTY_LABELS: Readonly<Record<BotDifficulty, string>> = {
-  easy: "קל",
-  medium: "בינוני",
-  hard: "קשוח",
-};
+function getDifficultyLabel(difficulty: BotDifficulty): string {
+  if (difficulty === "easy") return t("lobby.diffEasy");
+  if (difficulty === "hard") return t("lobby.diffHard");
+  return t("lobby.diffMedium");
+}
 
 export type LobbyConstraintMode = "classic" | "spicy" | "none" | "custom";
 
-interface LobbyModePreset {
+export interface LobbyModePreset {
   label: string;
   guestBadge: string;
   tierLabel: string;
@@ -248,91 +209,46 @@ interface LobbyModePreset {
 
 const LOBBY_MODE_ORDER: readonly LobbyConstraintMode[] = ["classic", "spicy", "none", "custom"];
 
-const LOBBY_MODE_PRESETS: Readonly<Record<LobbyConstraintMode, LobbyModePreset>> = {
-  classic: {
-    label: "קלאסי",
-    guestBadge: "מצב קלאסי",
-    tierLabel: "מאגר קלאסי",
-    tierClass: "bg-indigo-500/20 border-indigo-400/40 text-indigo-200",
-    guestBadgeClass: "bg-indigo-500/20 border-indigo-400/40 text-indigo-200",
-    preview: "סיבוב 1 פתוח לחימום, ומהסיבוב השני חוקים קלאסיים כמו אות פתיחה, אורך שם ויוניסקס.",
-  },
-  spicy: {
-    label: "חריף 🌶️",
-    guestBadge: "מצב חריף 🌶️",
-    tierLabel: "מאגר חריף 🌶️",
-    tierClass: "bg-rose-500/20 border-rose-400/45 text-rose-200",
-    guestBadgeClass: "bg-rose-500/20 border-rose-400/45 text-rose-200",
-    preview:
-      "אתגרים מתקדמים כבר מהסיבוב הראשון — בלי אותיות חוזרות, בלי י׳/ו׳, אותיות נדירות ועוד.",
-  },
-  none: {
-    label: "פתוח",
-    guestBadge: "מצב פתוח",
-    tierLabel: "ללא אילוצים",
-    tierClass: "bg-emerald-500/20 border-emerald-400/40 text-emerald-200",
-    guestBadgeClass: "bg-emerald-500/20 border-emerald-400/40 text-emerald-200",
-    preview: "משחק חופשי בלי הגבלות — כל שם פרטי תקין בעברית מתקבל בכל סיבוב.",
-  },
-  custom: {
-    label: "מותאם אישית",
-    guestBadge: "מותאם אישית",
-    tierLabel: "מאגר מותאם אישית",
-    tierClass: "bg-amber-400/15 border-amber-400/35 text-amber-300",
-    guestBadgeClass: "bg-amber-400/15 border-amber-400/35 text-amber-300",
-    preview: "בחרו בדיוק אילו חוקים קלאסיים וחריפים ייכללו במאגר המשחק שלכם.",
-  },
-};
-
-const US_LOBBY_MODE_PRESETS: Readonly<Record<LobbyConstraintMode, LobbyModePreset>> = {
-  classic: {
-    label: "קלאסי",
-    guestBadge: "מצב קלאסי",
-    tierLabel: "Classic US Pack",
-    tierClass: "bg-indigo-500/20 border-indigo-400/40 text-indigo-200",
-    guestBadgeClass: "bg-indigo-500/20 border-indigo-400/40 text-indigo-200",
-    preview:
-      "Round 1 is open for warm-up, then classic English rules like starting letter (A, J, M), name length, vowel ending, and US unisex names.",
-  },
-  spicy: {
-    label: "חריף 🌶️",
-    guestBadge: "מצב חריף 🌶️",
-    tierLabel: "Spicy US Pack 🌶️",
-    tierClass: "bg-rose-500/20 border-rose-400/45 text-rose-200",
-    guestBadgeClass: "bg-rose-500/20 border-rose-400/45 text-rose-200",
-    preview:
-      "Advanced English challenges from Round 1 — all unique letters, double letters, no A/E, rare starting letters (Q/X/Z), and more.",
-  },
-  none: {
-    label: "פתוח",
-    guestBadge: "מצב פתוח",
-    tierLabel: "No Restrictions",
-    tierClass: "bg-emerald-500/20 border-emerald-400/40 text-emerald-200",
-    guestBadgeClass: "bg-emerald-500/20 border-emerald-400/40 text-emerald-200",
-    preview:
-      "Open game with no restrictions — any valid US English first name is accepted every round.",
-  },
-  custom: {
-    label: "מותאם אישית",
-    guestBadge: "מותאם אישית",
-    tierLabel: "Custom US Pool",
-    tierClass: "bg-amber-400/15 border-amber-400/35 text-amber-300",
-    guestBadgeClass: "bg-amber-400/15 border-amber-400/35 text-amber-300",
-    preview: "Choose exactly which classic and spicy English rules to include in your game pool.",
-  },
-};
-
-export const LOBBY_MODE_PRESETS_BY_COUNTRY: Readonly<
-  Record<CountryCode, Readonly<Record<LobbyConstraintMode, LobbyModePreset>>>
-> = Object.freeze({
-  IL: LOBBY_MODE_PRESETS,
-  US: US_LOBBY_MODE_PRESETS,
-});
-
-function getLobbyModePresets(
+export function getLobbyModePresets(
   country: CountryCode = DEFAULT_COUNTRY_CODE,
+  lang: UiLocale = getLocale(),
 ): Readonly<Record<LobbyConstraintMode, LobbyModePreset>> {
-  return LOBBY_MODE_PRESETS_BY_COUNTRY[country] ?? LOBBY_MODE_PRESETS;
+  const isUS = country === "US";
+  const tr = (key: Parameters<typeof tLocale>[1]) => tLocale(lang, key);
+  return {
+    classic: {
+      label: tr("lobby.mode.classic.label"),
+      guestBadge: tr("lobby.mode.classic.guestBadge"),
+      tierLabel: tr(isUS ? "lobby.mode.classic.usTier" : "lobby.mode.classic.ilTier"),
+      tierClass: "bg-indigo-500/20 border-indigo-400/40 text-indigo-200",
+      guestBadgeClass: "bg-indigo-500/20 border-indigo-400/40 text-indigo-200",
+      preview: tr(isUS ? "lobby.mode.classic.usPreview" : "lobby.mode.classic.ilPreview"),
+    },
+    spicy: {
+      label: tr("lobby.mode.spicy.label"),
+      guestBadge: tr("lobby.mode.spicy.guestBadge"),
+      tierLabel: tr(isUS ? "lobby.mode.spicy.usTier" : "lobby.mode.spicy.ilTier"),
+      tierClass: "bg-rose-500/20 border-rose-400/45 text-rose-200",
+      guestBadgeClass: "bg-rose-500/20 border-rose-400/45 text-rose-200",
+      preview: tr(isUS ? "lobby.mode.spicy.usPreview" : "lobby.mode.spicy.ilPreview"),
+    },
+    none: {
+      label: tr("lobby.mode.none.label"),
+      guestBadge: tr("lobby.mode.none.guestBadge"),
+      tierLabel: tr("lobby.mode.none.tier"),
+      tierClass: "bg-emerald-500/20 border-emerald-400/40 text-emerald-200",
+      guestBadgeClass: "bg-emerald-500/20 border-emerald-400/40 text-emerald-200",
+      preview: tr(isUS ? "lobby.mode.none.usPreview" : "lobby.mode.none.ilPreview"),
+    },
+    custom: {
+      label: tr("lobby.mode.custom.label"),
+      guestBadge: tr("lobby.mode.custom.guestBadge"),
+      tierLabel: tr(isUS ? "lobby.mode.custom.usTier" : "lobby.mode.custom.ilTier"),
+      tierClass: "bg-amber-400/15 border-amber-400/35 text-amber-300",
+      guestBadgeClass: "bg-amber-400/15 border-amber-400/35 text-amber-300",
+      preview: tr(isUS ? "lobby.mode.custom.usPreview" : "lobby.mode.custom.ilPreview"),
+    },
+  };
 }
 
 export function resolveLobbyMode(mode: ConstraintMode): LobbyConstraintMode {
@@ -343,9 +259,9 @@ export function resolveLobbyMode(mode: ConstraintMode): LobbyConstraintMode {
 export { normalizeCustomConstraintPool } from "@/engine/constraints";
 
 function formatCustomModeBadgeText(count: number): string {
-  if (count <= 0) return "מותאם אישית";
-  const countLabel = formatHebrewCount(count, "חוק אחד", "חוקים");
-  return `מותאם אישית (${countLabel})`;
+  if (count <= 0) return t("lobby.mode.custom.label");
+  const countLabel = formatCount(count, t("lobby.customRuleOne"), t("lobby.customRuleOther"));
+  return t("lobby.customBadgeWithCount", { countLabel });
 }
 
 function getPlayerListSignature(room: RoomState): string {
@@ -376,7 +292,7 @@ function renderPeerBadgeContent(
   reconnectSlot.replaceChildren();
   let dotClass = "bg-amber-400 animate-pulse";
   let badgeTone = "border-amber-400/35 bg-amber-500/15 text-amber-200";
-  let label = isHost ? "מאתחל חיבור חי לטלפונים..." : "מתחבר לחדר...";
+  let label = isHost ? t("lobby.peer.initHost") : t("lobby.peer.initGuest");
   let IconNode = Wifi;
   let iconExtraClass = "";
 
@@ -384,26 +300,26 @@ function renderPeerBadgeContent(
     case "ready":
       dotClass = "bg-emerald-400";
       badgeTone = "border-emerald-400/35 bg-emerald-500/15 text-emerald-200";
-      label = isHost ? "חיבור חי לטלפונים פעיל" : "מחובר לחדר בזמן אמת";
+      label = isHost ? t("lobby.peer.readyHost") : t("lobby.peer.readyGuest");
       IconNode = Wifi;
       break;
     case "reconnecting":
       dotClass = "bg-amber-400 animate-pulse";
       badgeTone = "border-amber-400/40 bg-amber-500/15 text-amber-200";
-      label = "מנסה להתחבר מחדש...";
+      label = t("lobby.peer.reconnecting");
       IconNode = isHost ? RefreshCw : Wifi;
       iconExtraClass = isHost ? " animate-spin" : "";
       break;
     case "offline":
       dotClass = "bg-slate-400";
       badgeTone = "border-slate-500/45 bg-slate-800/70 text-slate-200";
-      label = "מצב מקומי (אותו מכשיר / בוטים)";
+      label = t("lobby.peer.offline");
       IconNode = WifiOff;
       break;
     case "error":
       dotClass = "bg-rose-400";
       badgeTone = "border-rose-400/45 bg-rose-500/15 text-rose-200";
-      label = "חיבור רשת לא זמין — עובד במצב מקומי";
+      label = t("lobby.peer.error");
       IconNode = WifiOff;
       break;
     default:
@@ -426,7 +342,7 @@ function renderPeerBadgeContent(
     reconnectSlot.append(
       createRecoveryActionButton({
         id: "btn-lobby-reconnect",
-        label: "התחבר מחדש",
+        label: t("lobby.peer.reconnectBtn"),
         variant: "danger",
         shape: "pill",
         size: "md",
@@ -525,7 +441,7 @@ export function createLobbyScreen(
   // Players Roster (patched in-place via `#player-list`)
   const playerCountHeading = el("h2", {
     className: "text-lg font-black text-white",
-    text: `שחקנים בחדר (${Object.keys(initialRoom.players).length})`,
+    text: formatPlayersHeading(Object.keys(initialRoom.players).length),
     attrs: { tabindex: "-1" },
   });
 
@@ -540,7 +456,7 @@ export function createLobbyScreen(
       })
     : null;
 
-  const LOBBY_AVATAR_BADGE_BASE_LABEL = "שינוי אווטאר";
+  const LOBBY_AVATAR_BADGE_BASE_LABEL = t("lobby.avatarChange");
 
   let isLobbyPickerOpen = false;
   let lobbyAvatarPicker: AvatarPickerView | null = null;
@@ -561,9 +477,9 @@ export function createLobbyScreen(
     const remainingMs = Math.max(0, expiresAt - now);
     const remainingMin = Math.ceil(remainingMs / 60_000);
     if (remainingMin <= 1) {
-      return remainingMs <= 45_000 ? "פחות מדקה" : "דקה אחת";
+      return remainingMs <= 45_000 ? t("lobby.blocked.lessThanMin") : t("lobby.blocked.oneMin");
     }
-    return `${remainingMin} דק׳`;
+    return t("lobby.blocked.manyMins", { mins: remainingMin });
   };
 
   const blockedPlayersBanner = el("div", {
@@ -572,7 +488,7 @@ export function createLobbyScreen(
     attrs: {
       hidden: true,
       role: "region",
-      "aria-label": "שחקנים חסומים זמנית",
+      "aria-label": t("lobby.blocked.regionAria"),
     },
   });
 
@@ -607,7 +523,7 @@ export function createLobbyScreen(
                 "min-h-[44px] px-3 rounded-full bg-amber-400/15 hover:bg-amber-400/25 border border-amber-400/35 text-amber-200 font-bold text-xs active:scale-95 transition shrink-0 inline-flex items-center justify-center whitespace-nowrap",
               attrs: {
                 type: "button",
-                "aria-label": "בטל הכל — ניקוי כל החסימות הזמניות",
+                "aria-label": t("lobby.blocked.unblockAllAria"),
               },
               on: {
                 click: () => {
@@ -615,7 +531,7 @@ export function createLobbyScreen(
                 },
               },
             },
-            "בטל הכל",
+            t("lobby.blocked.unblockAll"),
           )
         : null;
 
@@ -628,7 +544,7 @@ export function createLobbyScreen(
         icon(TriangleAlert, "w-4 h-4 text-amber-400 shrink-0"),
         el("span", {
           className: "text-xs font-bold text-amber-300",
-          text: `שחקנים חסומים זמנית (${active.length})`,
+          text: t("lobby.blocked.heading", { count: active.length }),
         }),
       ),
       headerActions,
@@ -655,7 +571,7 @@ export function createLobbyScreen(
                 "min-h-[44px] px-3.5 rounded-full bg-amber-400/20 hover:bg-amber-400/30 border border-amber-400/40 text-amber-200 font-bold text-xs active:scale-95 transition shrink-0 inline-flex items-center justify-center whitespace-nowrap",
               attrs: {
                 type: "button",
-                "aria-label": `בטל חסימה ל-${entry.nickname}`,
+                "aria-label": t("lobby.blocked.unblockAria", { nickname: entry.nickname }),
               },
               dataset: { unblockPlayerId: entry.playerId },
               on: {
@@ -664,7 +580,7 @@ export function createLobbyScreen(
                 },
               },
             },
-            "בטל חסימה",
+            t("lobby.blocked.unblock"),
           ),
         ),
       ),
@@ -718,7 +634,7 @@ export function createLobbyScreen(
       const calibration = getCountryCalibration(room.settings.country);
       const bots = players.filter((p) => p.isBot);
       if (soloBotsCountHint) {
-        soloBotsCountHint.textContent = `${bots.length} / 6 בוטים`;
+        soloBotsCountHint.textContent = t("lobby.solo.botsCount", { count: bots.length });
       }
       const fragment = document.createDocumentFragment();
       for (const bot of bots) {
@@ -729,7 +645,7 @@ export function createLobbyScreen(
               "min-h-[44px] min-w-[44px] -me-1 rounded-full text-slate-400 hover:text-rose-200 hover:bg-rose-500/20 inline-flex items-center justify-center transition",
             attrs: {
               type: "button",
-              "aria-label": `הסרת בוט ${bot.nickname}`,
+              "aria-label": t("lobby.solo.removeBotAria", { nickname: bot.nickname }),
             },
             dataset: { kickBtn: "true" },
             on: { click: () => callbacks.onKickPlayer(bot.id) },
@@ -762,7 +678,7 @@ export function createLobbyScreen(
       return;
     }
 
-    playerCountHeading.textContent = lobbyCopy().playersHeading(
+    playerCountHeading.textContent = formatPlayersHeading(
       players.length,
       isSpectator ? MAX_PLAYERS_PER_ROOM : undefined,
     );
@@ -792,7 +708,7 @@ export function createLobbyScreen(
         el("li", {
           className:
             "rounded-2xl border border-dashed border-slate-700/80 bg-slate-900/40 px-4 py-5 text-center text-sm text-slate-300",
-          text: lobbyCopy().emptyPlayers,
+          text: t("lobby.emptyPlayers"),
         }),
       );
     } else {
@@ -807,7 +723,7 @@ export function createLobbyScreen(
             el("span", {
               className:
                 "px-2 py-0.5 rounded-full bg-indigo-500/25 border border-indigo-400/40 text-indigo-200 text-[11px] font-bold",
-              text: "את/ה",
+              text: t("lobby.badge.you"),
             }),
           );
         }
@@ -816,7 +732,7 @@ export function createLobbyScreen(
             el("span", {
               className:
                 "px-2 py-0.5 rounded-full bg-amber-400/20 border border-amber-400/40 text-amber-200 text-[11px] font-bold",
-              text: "מארח",
+              text: t("lobby.badge.host"),
             }),
           );
         }
@@ -825,7 +741,7 @@ export function createLobbyScreen(
             el("span", {
               className:
                 "px-2 py-0.5 rounded-full bg-violet-500/20 border border-violet-400/40 text-violet-200 text-[11px] font-bold",
-              text: "בוט",
+              text: t("lobby.badge.bot"),
             }),
           );
         }
@@ -834,7 +750,7 @@ export function createLobbyScreen(
             el("span", {
               className:
                 "px-2 py-0.5 rounded-full bg-rose-500/20 border border-rose-400/40 text-rose-200 text-[11px] font-bold",
-              text: "מנותק",
+              text: t("lobby.badge.disconnected"),
             }),
           );
         }
@@ -843,7 +759,7 @@ export function createLobbyScreen(
             el("span", {
               className:
                 "inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-500/35 text-emerald-300 text-[11px] font-bold",
-              text: "✓ מוכן",
+              text: t("lobby.badge.ready"),
               dataset: { readyBadge: "true" },
             }),
           );
@@ -904,7 +820,7 @@ export function createLobbyScreen(
                     ),
                     "aria-expanded": String(isLobbyPickerOpen),
                     "aria-controls": "lobby-avatar-picker",
-                    title: "שינוי אווטאר",
+                    title: t("lobby.avatarChange"),
                   },
                   on: {
                     click: () => toggleLobbyPicker(),
@@ -946,7 +862,7 @@ export function createLobbyScreen(
         const commitGuestNickEdit = (): void => {
           const trimmed = guestNickDraft.trim().slice(0, 18);
           if (trimmed.length < 2) {
-            guestNickError = "הכינוי חייב להכיל לפחות 2 תווים";
+            guestNickError = t("lobby.guestNickMinError");
             renderPlayerList(currentRoom);
             playerList.querySelector<HTMLInputElement>("#inp-guest-nick")?.focus();
             return;
@@ -973,7 +889,7 @@ export function createLobbyScreen(
                   on: { click: startGuestNickEdit },
                 },
                 icon(Pencil, "w-3.5 h-3.5"),
-                el("span", { text: "שנה כינוי" }),
+                el("span", { text: t("lobby.editNickname") }),
               )
             : null;
 
@@ -985,15 +901,15 @@ export function createLobbyScreen(
                 text: "🎲",
                 attrs: {
                   type: "button",
-                  "aria-label": "אווטאר אקראי",
-                  title: "אווטאר אקראי",
+                  "aria-label": t("lobby.randomAvatar"),
+                  title: t("lobby.randomAvatar"),
                 },
                 on: {
                   click: () => {
                     const next = getRandomAvatar(resolveEditableAvatar(player));
                     callbacks.onUpdateAvatar?.(next);
                     lobbyAvatarPicker?.setValue(next);
-                    announcePolite(`אווטאר אקראי: ${describeAvatar(next)}`);
+                    announcePolite(t("lobby.randomAvatarSr", { desc: describeAvatar(next) }));
                   },
                 },
               })
@@ -1021,8 +937,8 @@ export function createLobbyScreen(
               dir: getLocaleDir(),
               enterkeyhint: "done",
               maxlength: "18",
-              "aria-label": lobbyCopy().guestNickAria,
-              placeholder: lobbyCopy().guestNickPlaceholder,
+              "aria-label": t("lobby.guestNickAria"),
+              placeholder: t("lobby.guestNickPlaceholder"),
             },
             on: {
               input: (ev) => {
@@ -1053,7 +969,7 @@ export function createLobbyScreen(
             id: "btn-save-guest-nickname",
             className:
               "min-h-[44px] px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold inline-flex items-center justify-center transition-colors",
-            text: "שמור",
+            text: t("lobby.save"),
             attrs: { type: "button" },
             on: { click: commitGuestNickEdit },
           });
@@ -1062,7 +978,7 @@ export function createLobbyScreen(
             id: "btn-cancel-guest-nickname",
             className:
               "min-h-[44px] px-4 rounded-xl bg-white/5 hover:bg-white/10 border border-white/15 text-slate-200 hover:text-white text-xs font-bold inline-flex items-center justify-center transition-colors",
-            text: "ביטול",
+            text: t("lobby.cancel"),
             attrs: { type: "button" },
             on: { click: cancelGuestNickEdit },
           });
@@ -1128,7 +1044,7 @@ export function createLobbyScreen(
                   isArmed
                     ? el("div", {
                         className: "text-[11px] font-medium text-rose-300/90",
-                        text: "להסיר מהחדר?",
+                        text: t("lobby.kickConfirmPrompt"),
                       })
                     : player.isBot && player.botTag
                       ? el("div", {
@@ -1145,7 +1061,10 @@ export function createLobbyScreen(
                 ? el("span", {
                     className: `w-2.5 h-2.5 rounded-full ${player.connected || player.isBot ? "bg-emerald-400" : "bg-rose-400"}`,
                     attrs: {
-                      title: player.connected || player.isBot ? "מחובר" : "מנותק",
+                      title:
+                        player.connected || player.isBot
+                          ? t("lobby.statusConnected")
+                          : t("lobby.badge.disconnected"),
                       "aria-hidden": "true",
                     },
                   })
@@ -1153,7 +1072,7 @@ export function createLobbyScreen(
               !isArmed && (player.connected || player.isBot)
                 ? el("span", {
                     className: "sr-only",
-                    text: "מחובר",
+                    text: t("lobby.statusConnected"),
                   })
                 : null,
               kickControls,
@@ -1264,7 +1183,7 @@ export function createLobbyScreen(
     hostNickInput = createHostNickInput({
       className:
         "namesis-input w-full min-h-[44px] rounded-xl bg-slate-950/75 focus:border-amber-400 px-3.5 text-sm font-bold text-white placeholder:text-slate-400",
-      placeholder: "הכינוי של המארח",
+      placeholder: t("lobby.hostNickPlaceholder"),
       initialValue: initialHostNickname,
       onInput: scheduleHostNickChange,
       onBlur: flushHostNickChange,
@@ -1275,7 +1194,7 @@ export function createLobbyScreen(
       { className: initialRoom.settings.hostPlays ? "space-y-1.5" : "hidden space-y-1.5" },
       el("label", {
         className: "block text-xs font-bold text-slate-300",
-        text: "כינוי המארח במשחק",
+        text: t("lobby.hostNickLabel"),
         attrs: { for: "inp-host-nick" },
       }),
       hostNickInput,
@@ -1300,7 +1219,10 @@ export function createLobbyScreen(
         on: {
           click: () => {
             const next = !currentRoom.settings.hostPlays;
-            callbacks.onToggleHostPlays(next, hostNickInput?.value.trim() || "מארח");
+            callbacks.onToggleHostPlays(
+              next,
+              hostNickInput?.value.trim() || t("lobby.defaultHostNick"),
+            );
           },
         },
       },
@@ -1308,7 +1230,7 @@ export function createLobbyScreen(
         "span",
         { className: "flex items-center gap-2 text-sm font-bold text-white" },
         icon(Crown, "w-4 h-4 text-amber-300"),
-        el("span", { text: lobbyCopy().hostAlsoPlays }),
+        el("span", { text: t("lobby.hostAlsoPlays") }),
       ),
       el(
         "span",
@@ -1335,7 +1257,7 @@ export function createLobbyScreen(
       },
       icon(Plus, "w-4 h-4"),
       icon(Bot, "w-4 h-4"),
-      el("span", { text: lobbyCopy().addBot }),
+      el("span", { text: t("lobby.addBot") }),
     );
 
     addThreeBotsBtn = el(
@@ -1349,7 +1271,7 @@ export function createLobbyScreen(
       },
       icon(Plus, "w-4 h-4"),
       icon(Bot, "w-4 h-4 text-violet-300"),
-      el("span", { text: lobbyCopy().addThreeBots }),
+      el("span", { text: t("lobby.addThreeBots") }),
     );
 
     hostPlayerTools.append(
@@ -1361,7 +1283,7 @@ export function createLobbyScreen(
     hostNickInput = createHostNickInput({
       className:
         "w-full min-h-[44px] bg-transparent border-0 p-0 text-sm font-bold text-white focus:outline-none text-end",
-      placeholder: "שחקן",
+      placeholder: t("lobby.defaultPlayerNick"),
       initialValue: initialHostNickname,
       extraAttrs: {
         name: "soloNickname",
@@ -1381,7 +1303,7 @@ export function createLobbyScreen(
         on: { click: () => callbacks.onAddBot(1) },
       },
       icon(Plus, "w-3.5 h-3.5"),
-      el("span", { text: "הוסף בוט" }),
+      el("span", { text: t("lobby.addBot") }),
     );
   }
 
@@ -1467,15 +1389,26 @@ export function createLobbyScreen(
     }
 
     if (isLocked) {
-      spectatorClaimHeading.textContent = "החדר נעול כרגע";
-      spectatorSeatCapacity.textContent = "המארח נעל את ההצטרפות — תוכלו לתפוס מושב כשהחדר ייפתח";
+      spectatorClaimHeading.textContent = t("lobby.spectator.lockedHeading");
+      spectatorSeatCapacity.textContent = t("lobby.spectator.lockedDesc");
     } else if (isFull) {
-      spectatorClaimHeading.textContent = "כל המושבים תפוסים כרגע";
-      spectatorSeatCapacity.textContent = `${playerCount}/${MAX_PLAYERS_PER_ROOM} שחקנים בחדר · ממתינים שמושב יתפנה`;
+      spectatorClaimHeading.textContent = t("lobby.spectator.fullHeading");
+      spectatorSeatCapacity.textContent = t("lobby.spectator.fullDesc", {
+        count: playerCount,
+        max: MAX_PLAYERS_PER_ROOM,
+      });
     } else {
-      spectatorClaimHeading.textContent = "מושב פנוי! רוצה להצטרף למשחק?";
-      const openText = formatHebrewCount(openSeats, "מושב אחד פנוי", "מושבים פנויים");
-      spectatorSeatCapacity.textContent = `${playerCount}/${MAX_PLAYERS_PER_ROOM} שחקנים בחדר · ${openText}`;
+      spectatorClaimHeading.textContent = t("lobby.spectator.openHeading");
+      const openText = formatCount(
+        openSeats,
+        t("lobby.spectator.openSeatOne"),
+        t("lobby.spectator.openSeatOther"),
+      );
+      spectatorSeatCapacity.textContent = t("lobby.spectator.openDesc", {
+        count: playerCount,
+        max: MAX_PLAYERS_PER_ROOM,
+        openText,
+      });
     }
 
     const canClaim = !isLocked && !isFull && isReady && !isClaimingSeat;
@@ -1485,14 +1418,14 @@ export function createLobbyScreen(
     }
     if (spectatorClaimBtnLabel) {
       spectatorClaimBtnLabel.textContent = isClaimingSeat
-        ? "מצטרף למשחק..."
+        ? t("lobby.spectator.claiming")
         : isLocked
-          ? "החדר נעול"
+          ? t("lobby.spectator.roomLocked")
           : isFull
-            ? "החדר מלא"
+            ? t("lobby.spectator.roomFull")
             : !isReady
-              ? "מתחבר לחדר..."
-              : "תפוס מושב פנוי";
+              ? t("lobby.peer.initGuest")
+              : t("lobby.spectator.claimSeat");
     }
   };
 
@@ -1551,7 +1484,10 @@ export function createLobbyScreen(
     const selectedSet = new Set<ConstraintId>(normalized);
 
     if (customPoolCountBadge) {
-      customPoolCountBadge.textContent = `${normalized.length} מתוך ${totalActiveConstraints} נבחרו`;
+      customPoolCountBadge.textContent = t("lobby.custom.selectedCount", {
+        selected: normalized.length,
+        total: totalActiveConstraints,
+      });
     }
     if (customPoolGuestPreviewBadge) {
       customPoolGuestPreviewBadge.textContent = `"${formatCustomModeBadgeText(normalized.length)}"`;
@@ -1583,7 +1519,8 @@ export function createLobbyScreen(
     const preset = getLobbyModePresets(country)[mode];
     if (modePreviewBox) {
       modePreviewBox.hidden = mode === "custom";
-      applyCountryTextAttributes(modePreviewBox, country);
+      modePreviewBox.setAttribute("dir", getLocaleDir());
+      modePreviewBox.setAttribute("lang", getLocale());
     }
     if (modePreviewTier) {
       modePreviewTier.textContent = preset.tierLabel;
@@ -1607,7 +1544,7 @@ export function createLobbyScreen(
     const modeGroup = el("div", {
       id: "mode-selector-group",
       className: groupClass,
-      attrs: { role: "group", "aria-label": "מצב משחק" },
+      attrs: { role: "group", "aria-label": t("lobby.gameModeLabel") },
     });
     for (const mode of LOBBY_MODE_ORDER) {
       const active = initialMode === mode;
@@ -1658,22 +1595,20 @@ export function createLobbyScreen(
       className: "text-xs leading-relaxed text-slate-300 break-words",
     });
 
-    modePreviewBox = applyCountryTextAttributes(
+    modePreviewBox = el(
+      "div",
+      {
+        id: "mode-preview-box",
+        className:
+          "rounded-2xl border border-slate-700/75 bg-slate-900/65 px-3.5 py-2.5 space-y-1.5 text-start",
+        attrs: { dir: getLocaleDir(), lang: getLocale() },
+      },
       el(
         "div",
-        {
-          id: "mode-preview-box",
-          className:
-            "rounded-2xl border border-slate-700/75 bg-slate-900/65 px-3.5 py-2.5 space-y-1.5 text-start",
-        },
-        el(
-          "div",
-          { className: "flex items-center justify-between gap-2 flex-wrap" },
-          modePreviewTier,
-        ),
-        modePreviewText,
+        { className: "flex items-center justify-between gap-2 flex-wrap" },
+        modePreviewTier,
       ),
-      initialCountry,
+      modePreviewText,
     );
     updateModePreview(initialMode);
 
@@ -1694,7 +1629,7 @@ export function createLobbyScreen(
         click: () => {
           const ids = getAllActiveConstraintIds(getRoomCountry());
           applyCustomPoolUpdate(ids);
-          announcePolite(`נבחרו כל ${ids.length} החוקים`);
+          announcePolite(t("lobby.custom.srAll", { count: ids.length }));
         },
       },
     });
@@ -1709,7 +1644,7 @@ export function createLobbyScreen(
         click: () => {
           const ids = getClassicActiveConstraintIds(getRoomCountry());
           applyCustomPoolUpdate(ids);
-          announcePolite(`נבחרו ${ids.length} חוקים קלאסיים`);
+          announcePolite(t("lobby.custom.srClassic", { count: ids.length }));
         },
       },
     });
@@ -1724,7 +1659,7 @@ export function createLobbyScreen(
         click: () => {
           const ids = getSpicyActiveConstraintIds(getRoomCountry());
           applyCustomPoolUpdate(ids);
-          announcePolite(`נבחרו ${ids.length} חוקים חריפים`);
+          announcePolite(t("lobby.custom.srSpicy", { count: ids.length }));
         },
       },
     });
@@ -1733,7 +1668,7 @@ export function createLobbyScreen(
       id: "custom-pool-guardrail",
       className:
         "rounded-xl border border-amber-400/40 bg-amber-500/15 px-3 py-2 text-xs font-semibold text-amber-200",
-      text: "חובה להשאיר לפחות חוק אחד פעיל במצב מותאם אישית",
+      text: t("lobby.custom.guardrail"),
       attrs: { hidden: true },
     });
 
@@ -1783,7 +1718,7 @@ export function createLobbyScreen(
                   if (customPoolGuardrail) {
                     customPoolGuardrail.hidden = false;
                   }
-                  announcePolite("חובה להשאיר לפחות חוק אחד פעיל במצב מותאם אישית");
+                  announcePolite(t("lobby.custom.guardrail"));
                   return;
                 }
                 nextSet.delete(rule.id);
@@ -1824,7 +1759,7 @@ export function createLobbyScreen(
         { className: "border-0 p-0 m-0 min-w-0" },
         el(
           "legend",
-          { className: "w-full p-0 mb-2 text-start", attrs: { dir: "rtl" } },
+          { className: "w-full p-0 mb-2 text-start", attrs: { dir: getLocaleDir() } },
           el(
             "span",
             { className: "inline-flex items-center gap-1.5" },
@@ -1863,20 +1798,31 @@ export function createLobbyScreen(
       const countrySpicyConstraints = countryConstraints.filter((c) => c.tier === "spicy");
 
       if (customPresetAllBtn) {
-        customPresetAllBtn.textContent = `הכל (${countryAllActiveIds.length})`;
+        customPresetAllBtn.textContent = t("lobby.custom.presetAll", {
+          count: countryAllActiveIds.length,
+        });
       }
       if (customPresetClassicBtn) {
-        customPresetClassicBtn.textContent = `קלאסי (${countryClassicActiveIds.length})`;
+        customPresetClassicBtn.textContent = t("lobby.custom.presetClassic", {
+          count: countryClassicActiveIds.length,
+        });
       }
       if (customPresetSpicyBtn) {
-        customPresetSpicyBtn.textContent = `חריף 🌶️ (${countrySpicyActiveIds.length})`;
+        customPresetSpicyBtn.textContent = t("lobby.custom.presetSpicy", {
+          count: countrySpicyActiveIds.length,
+        });
       }
 
       if (customRuleListContainer) {
         customRuleListContainer.setAttribute("dir", country === "US" ? "ltr" : "rtl");
         customRuleListContainer.replaceChildren(
-          buildRuleSection("קלאסי", "classic", countryClassicConstraints, country),
-          buildRuleSection("חריף 🌶️", "spicy", countrySpicyConstraints, country),
+          buildRuleSection(
+            t("lobby.mode.classic.label"),
+            "classic",
+            countryClassicConstraints,
+            country,
+          ),
+          buildRuleSection(t("lobby.mode.spicy.label"), "spicy", countrySpicyConstraints, country),
         );
       }
 
@@ -1890,7 +1836,7 @@ export function createLobbyScreen(
         className:
           "rounded-2xl bg-slate-950/75 border border-amber-400/25 p-3.5 sm:p-4 space-y-3.5 text-start",
         attrs: {
-          dir: "rtl",
+          dir: getLocaleDir(),
           role: "group",
           "aria-labelledby": "custom-rule-pool-title",
           hidden: initialMode !== "custom",
@@ -1908,7 +1854,7 @@ export function createLobbyScreen(
           el("span", {
             id: "custom-rule-pool-title",
             className: "text-sm font-bold text-white",
-            text: "בחירת חוקים פעילים",
+            text: t("lobby.custom.drawerTitle"),
           }),
           customPoolCountBadge,
         ),
@@ -1928,7 +1874,7 @@ export function createLobbyScreen(
           id: "custom-pool-guest-preview",
           className: "pt-2.5 border-t border-slate-700/60 text-xs text-slate-400",
         },
-        "אורחים יראו בסיכום הלובי: ",
+        t("lobby.custom.guestPreviewPrefix"),
         customPoolGuestPreviewBadge,
       ),
     );
@@ -1939,7 +1885,7 @@ export function createLobbyScreen(
       className: soloMode
         ? "grid grid-cols-2 gap-1 bg-slate-950/75 p-1 rounded-2xl border border-white/10"
         : "grid grid-cols-2 gap-2",
-      attrs: { role: "group", "aria-label": lobbyCopy().countryLabel },
+      attrs: { role: "group", "aria-label": t("lobby.countryLabel") },
     });
     for (const code of GAME_COUNTRIES) {
       const active = initialCountry === code;
@@ -1971,56 +1917,56 @@ export function createLobbyScreen(
     }
 
     roundsGroup = createRadioPillGroup<RoundsCount>({
-      legend: "מספר סיבובים",
+      legend: t("lobby.rounds.legend"),
       name: "lobby-rounds",
       value: initialRoom.settings.roundsCount,
       compact: soloMode,
       options: [
-        { value: 3, label: "3 (מהיר)" },
-        { value: 5, label: "5 (קלאסי)" },
-        { value: 7, label: "7 (מרתון)" },
+        { value: 3, label: t("lobby.rounds.3") },
+        { value: 5, label: t("lobby.rounds.5") },
+        { value: 7, label: t("lobby.rounds.7") },
       ],
       onChange: (roundsCount) => callbacks.onUpdateSettings({ roundsCount }),
     });
 
     timerGroup = createRadioPillGroup<RoundDurationSec>({
-      legend: "זמן לסיבוב",
+      legend: t("lobby.timer.legend"),
       name: "lobby-timer",
       value: initialRoom.settings.roundDurationSec,
       compact: soloMode,
       options: [
-        { value: 20, label: "20 שנ׳" },
-        { value: 30, label: "30 שנ׳" },
-        { value: 45, label: "45 שנ׳" },
+        { value: 20, label: t("lobby.timer.sec", { sec: 20 }) },
+        { value: 30, label: t("lobby.timer.sec", { sec: 30 }) },
+        { value: 45, label: t("lobby.timer.sec", { sec: 45 }) },
       ],
       onChange: (roundDurationSec) => callbacks.onUpdateSettings({ roundDurationSec }),
     });
 
     if (!soloMode) {
       resultsAutoAdvanceGroup = createRadioPillGroup<ResultsAutoAdvanceSec>({
-        legend: "מעבר אוטומטי בתוצאות",
+        legend: t("lobby.autoAdvance.legend"),
         name: "lobby-results-auto-advance",
         value: resolveResultsAutoAdvanceSec(initialRoom.settings, { soloMode }),
         columns: 4,
         options: [
-          { value: 0, label: "ידני" },
-          { value: 10, label: "10 שנ׳" },
-          { value: 15, label: "15 שנ׳" },
-          { value: 20, label: "20 שנ׳" },
+          { value: 0, label: t("lobby.autoAdvance.manual") },
+          { value: 10, label: t("lobby.timer.sec", { sec: 10 }) },
+          { value: 15, label: t("lobby.timer.sec", { sec: 15 }) },
+          { value: 20, label: t("lobby.timer.sec", { sec: 20 }) },
         ],
         onChange: (resultsAutoAdvanceSec) => callbacks.onUpdateSettings({ resultsAutoAdvanceSec }),
       });
     }
 
     diffGroup = createRadioPillGroup<BotDifficulty>({
-      legend: "רמת בוטים",
+      legend: t("lobby.botDiff.legend"),
       name: "lobby-bot-difficulty",
       value: initialRoom.settings.botDifficulty,
       compact: soloMode,
       options: [
-        { value: "easy", label: DIFFICULTY_LABELS.easy },
-        { value: "medium", label: DIFFICULTY_LABELS.medium },
-        { value: "hard", label: DIFFICULTY_LABELS.hard },
+        { value: "easy", label: getDifficultyLabel("easy") },
+        { value: "medium", label: getDifficultyLabel("medium") },
+        { value: "hard", label: getDifficultyLabel("hard") },
       ],
       onChange: (botDifficulty) => callbacks.onUpdateSettings({ botDifficulty }),
     });
@@ -2051,7 +1997,7 @@ export function createLobbyScreen(
           "span",
           { className: "flex items-center gap-2 text-sm font-bold text-white" },
           icon(Eye, "w-4 h-4 text-cyan-300"),
-          el("span", { text: "אפשר צופים" }),
+          el("span", { text: t("lobby.allowSpectators") }),
         ),
         el(
           "span",
@@ -2077,7 +2023,7 @@ export function createLobbyScreen(
           className: soloMode
             ? "text-base sm:text-lg font-black text-white"
             : "text-lg font-black text-white",
-          text: lobbyCopy().settingsHeading,
+          text: t("lobby.settingsHeading"),
         }),
       ),
       el(
@@ -2085,7 +2031,7 @@ export function createLobbyScreen(
         { className: "space-y-2" },
         el("div", {
           className: "text-xs font-bold text-slate-300",
-          text: lobbyCopy().gameModeLabel,
+          text: t("lobby.gameModeLabel"),
         }),
         modeGroup,
         modePreviewBox,
@@ -2096,7 +2042,7 @@ export function createLobbyScreen(
         { className: "space-y-2" },
         el("div", {
           className: "text-xs font-bold text-slate-300",
-          text: lobbyCopy().countryLabel,
+          text: t("lobby.countryLabel"),
         }),
         countryGroup,
       ),
@@ -2119,7 +2065,7 @@ export function createLobbyScreen(
       spectatorClaimHeading = el("h2", {
         id: "spectator-claim-heading",
         className: "text-lg sm:text-xl font-black text-white text-center leading-snug",
-        text: "מושב פנוי! רוצה להצטרף למשחק?",
+        text: t("lobby.spectator.openHeading"),
       });
 
       spectatorSeatCapacity = el("p", {
@@ -2155,8 +2101,11 @@ export function createLobbyScreen(
             "w-12 h-12 shrink-0 rounded-full inline-flex items-center justify-center hover:scale-[1.05] active:scale-95 transition",
           attrs: {
             type: "button",
-            "aria-label": formatAvatarTriggerLabel(spectatorClaimAvatar, "החלפת אווטאר"),
-            title: "לחצו להחלפת אווטאר",
+            "aria-label": formatAvatarTriggerLabel(
+              spectatorClaimAvatar,
+              t("lobby.spectator.swapAvatar"),
+            ),
+            title: t("lobby.spectator.swapAvatarTitle"),
           },
           on: {
             click: () => {
@@ -2174,9 +2123,13 @@ export function createLobbyScreen(
               );
               spectatorAvatarBtn.setAttribute(
                 "aria-label",
-                formatAvatarTriggerLabel(spectatorClaimAvatar, "החלפת אווטאר"),
+                formatAvatarTriggerLabel(spectatorClaimAvatar, t("lobby.spectator.swapAvatar")),
               );
-              announcePolite(`אווטאר נבחר: ${describeAvatar(spectatorClaimAvatar)}`);
+              announcePolite(
+                t("lobby.spectator.avatarSelectedSr", {
+                  desc: describeAvatar(spectatorClaimAvatar),
+                }),
+              );
             },
           },
         },
@@ -2187,7 +2140,7 @@ export function createLobbyScreen(
         if (!spectatorClaimNickInput || !spectatorClaimNickError) return;
         const trimmed = spectatorClaimNickInput.value.trim().slice(0, 18);
         if (trimmed.length < 2) {
-          spectatorClaimNickError.textContent = "הכינוי חייב להכיל לפחות 2 תווים";
+          spectatorClaimNickError.textContent = t("lobby.guestNickMinError");
           spectatorClaimNickError.hidden = false;
           setFieldError(spectatorClaimNickInput, "spectator-claim-nick-error", true);
           spectatorClaimNickInput.focus();
@@ -2209,12 +2162,12 @@ export function createLobbyScreen(
           "namesis-input flex-1 min-w-0 h-12 rounded-full bg-slate-950/75 border border-slate-700/80 focus:border-amber-400 focus:ring-2 focus:ring-amber-400/30 px-4 text-base font-bold text-white placeholder:text-slate-400 transition",
         attrs: {
           type: "text",
-          lang: "he",
-          dir: "rtl",
+          lang: getLocale(),
+          dir: getLocaleDir(),
           enterkeyhint: "done",
           maxlength: "18",
-          "aria-label": "כינוי שחקן",
-          placeholder: "הכינוי שלך למשחק",
+          "aria-label": t("lobby.spectator.nickAria"),
+          placeholder: t("lobby.spectator.nickPlaceholder"),
           value: initialSpecNick,
         },
         on: {
@@ -2246,7 +2199,7 @@ export function createLobbyScreen(
         { className: "inline-flex items-center justify-center" },
         icon(UserPlus, "w-5 h-5"),
       );
-      spectatorClaimBtnLabel = el("span", { text: "תפוס מושב פנוי" });
+      spectatorClaimBtnLabel = el("span", { text: t("lobby.spectator.claimSeat") });
 
       spectatorClaimBtn = el(
         "button",
@@ -2272,7 +2225,7 @@ export function createLobbyScreen(
                 "inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-cyan-500/15 border border-cyan-400/40 text-cyan-200 text-xs font-bold",
             },
             icon(Eye, "w-4 h-4 text-cyan-300"),
-            el("span", { text: "מצב צפייה" }),
+            el("span", { text: t("lobby.spectator.badge") }),
           ),
         ),
         el("div", { className: "space-y-1" }, spectatorClaimHeading, spectatorSeatCapacity),
@@ -2291,7 +2244,7 @@ export function createLobbyScreen(
         id: "btn-toggle-ready",
         className:
           "w-full min-h-[48px] rounded-2xl border font-black text-base px-5 inline-flex items-center justify-center gap-2 transition active:scale-[0.99]",
-        text: "מוכן!",
+        text: t("lobby.guest.ready"),
         attrs: {
           type: "button",
           "aria-pressed": "false",
@@ -2307,7 +2260,7 @@ export function createLobbyScreen(
       settingsCard.append(
         el("h2", {
           className: "text-base font-black text-white text-center",
-          text: "מחובר לחדר! ממתינים למארח שיתחיל...",
+          text: t("lobby.guest.waitingHost"),
         }),
         guestReadyBtn,
         playerSettingsSummary,
@@ -2318,7 +2271,7 @@ export function createLobbyScreen(
   // Start CTA (Host only, pinned in sticky bottom bar for both solo and multiplayer hosts)
   const startHelper = el("p", {
     className: "text-xs text-center text-slate-300",
-    text: soloMode ? lobbyCopy().needOneBot : lobbyCopy().needTwoPlayers,
+    text: soloMode ? t("lobby.needOneBot") : t("lobby.needTwoPlayers"),
   });
 
   const startBtn = el(
@@ -2336,11 +2289,11 @@ export function createLobbyScreen(
       },
     },
     icon(Play, "w-5 h-5"),
-    el("span", { text: lobbyCopy().startGame }),
+    el("span", { text: t("lobby.startGame") }),
   );
 
   const readyCounterText = el("span", {
-    text: "0/0 מוכנים",
+    text: t("lobby.readyCounter", { ready: 0, total: 0 }),
     dataset: { readyCounterText: "true" },
   });
 
@@ -2448,12 +2401,12 @@ export function createLobbyScreen(
         { className: "flex items-center justify-between gap-2" },
         el("h1", {
           className: "text-base sm:text-lg font-black text-white tracking-tight",
-          text: "משחק יחיד מול בוטים",
+          text: t("lobby.solo.heading"),
         }),
         el("span", {
           className:
             "text-xs font-bold text-indigo-200 bg-indigo-500/15 border border-indigo-400/30 px-2.5 py-0.5 rounded-full shrink-0",
-          text: "מצב סולו",
+          text: t("lobby.solo.badge"),
         }),
       ),
       el(
@@ -2468,7 +2421,7 @@ export function createLobbyScreen(
           },
           el("label", {
             className: "text-xs font-bold text-slate-300 shrink-0",
-            text: "הכינוי שלך",
+            text: t("lobby.solo.nickLabel"),
             attrs: { for: "inp-host-nick" },
           }),
           hostNickInput,
@@ -2484,7 +2437,7 @@ export function createLobbyScreen(
           { className: "flex items-center justify-between gap-2" },
           el("span", {
             className: "text-xs font-bold text-slate-300",
-            text: "יריבים במשחק",
+            text: t("lobby.solo.opponents"),
           }),
           soloBotsCountHint,
         ),
@@ -2523,11 +2476,11 @@ export function createLobbyScreen(
               { className: "min-w-0" },
               el("div", {
                 className: "text-sm font-bold text-white leading-snug",
-                text: lobbyCopy().switchToPartyTitle,
+                text: t("lobby.switchToPartyTitle"),
               }),
               el("div", {
                 className: "text-xs text-slate-300 mt-0.5 leading-snug",
-                text: lobbyCopy().switchToPartyDesc,
+                text: t("lobby.switchToPartyDesc"),
               }),
             ),
           ),
@@ -2552,7 +2505,7 @@ export function createLobbyScreen(
   } else {
     const lobbyHeading = el("h1", {
       className: "lg:col-span-12 text-xl sm:text-2xl font-black text-white tracking-tight",
-      text: lobbyCopy().heading,
+      text: t("lobby.heading"),
     });
 
     const playersCard = el(
@@ -2626,39 +2579,49 @@ export function createLobbyScreen(
 
     if (soloMode) {
       const botCount = nextPlayers.filter((p) => p.isBot).length;
-      const botCountText = formatHebrewCount(botCount, "בוט אחד", "בוטים");
+      const botCountText = formatCount(botCount, t("lobby.sr.botOne"), t("lobby.sr.botOther"));
       if (joined.length > 0 && left.length === 0) {
         announcePolite(
           joined.length === 1
-            ? `נוסף בוט (${botCountText})`
-            : `נוספו ${joined.length} בוטים (${botCountText})`,
+            ? t("lobby.sr.botAddedOne", { countText: botCountText })
+            : t("lobby.sr.botAddedMany", { added: joined.length, countText: botCountText }),
         );
       } else if (left.length > 0 && joined.length === 0) {
         announcePolite(
           left.length === 1
-            ? `בוט הוסר (${botCountText})`
-            : `הוסרו ${left.length} בוטים (${botCountText})`,
+            ? t("lobby.sr.botRemovedOne", { countText: botCountText })
+            : t("lobby.sr.botRemovedMany", { removed: left.length, countText: botCountText }),
         );
       } else {
-        announcePolite(`רשימת הבוטים עודכנה (${botCountText})`);
+        announcePolite(t("lobby.sr.botsUpdated", { countText: botCountText }));
       }
       return;
     }
 
     const totalCount = nextPlayers.length;
-    const totalCountText = formatHebrewCount(totalCount, "שחקן אחד", "שחקנים");
+    const totalCountText = formatCount(
+      totalCount,
+      t("lobby.sr.playerOne"),
+      t("lobby.sr.playerOther"),
+    );
     const singleJoined = joined.length === 1 ? joined[0] : undefined;
     const singleLeft = left.length === 1 ? left[0] : undefined;
     if (singleJoined && left.length === 0) {
-      announcePolite(`${singleJoined.nickname} הצטרף/ה לחדר (${totalCountText})`);
+      announcePolite(
+        t("lobby.sr.playerJoined", { nickname: singleJoined.nickname, countText: totalCountText }),
+      );
     } else if (joined.length > 1 && left.length === 0) {
-      announcePolite(`נוספו ${joined.length} שחקנים לחדר (${totalCountText})`);
+      announcePolite(
+        t("lobby.sr.playersJoined", { joined: joined.length, countText: totalCountText }),
+      );
     } else if (singleLeft && joined.length === 0) {
-      announcePolite(`${singleLeft.nickname} עזב/ה את החדר (${totalCountText})`);
+      announcePolite(
+        t("lobby.sr.playerLeft", { nickname: singleLeft.nickname, countText: totalCountText }),
+      );
     } else if (left.length > 1 && joined.length === 0) {
-      announcePolite(`${left.length} שחקנים עזבו את החדר (${totalCountText})`);
+      announcePolite(t("lobby.sr.playersLeft", { left: left.length, countText: totalCountText }));
     } else {
-      announcePolite(`רשימת השחקנים עודכנה (${totalCountText})`);
+      announcePolite(t("lobby.sr.playersUpdated", { countText: totalCountText }));
     }
   };
 
@@ -2782,15 +2745,18 @@ export function createLobbyScreen(
       readyCounterPill.hidden = !showReadyCounter;
       readyCounterPill.classList.toggle("hidden", !showReadyCounter);
       if (showReadyCounter) {
-        readyCounterText.textContent = `${readyGuestsCount}/${humanGuests.length} מוכנים`;
+        readyCounterText.textContent = t("lobby.readyCounter", {
+          ready: readyGuestsCount,
+          total: humanGuests.length,
+        });
       }
 
       const canStart = connectedCount >= 2 && hasValidCustomPool;
       startBtn.disabled = !canStart;
       if (connectedCount < 2) {
-        startHelper.textContent = soloMode ? lobbyCopy().needOneBot : lobbyCopy().needTwoPlayers;
+        startHelper.textContent = soloMode ? t("lobby.needOneBot") : t("lobby.needTwoPlayers");
       } else if (!hasValidCustomPool) {
-        startHelper.textContent = lobbyCopy().needCustomRule;
+        startHelper.textContent = t("lobby.needCustomRule");
       }
       startHelper.hidden = canStart;
       const canStartChanged = lastCanStart !== null && canStart !== lastCanStart;
@@ -2803,7 +2769,9 @@ export function createLobbyScreen(
         const selfPlayer = localPlayerId ? room.players[localPlayerId] : undefined;
         const isReady = Boolean(selfPlayer?.ready);
         guestReadyBtn.setAttribute("aria-pressed", String(isReady));
-        guestReadyBtn.textContent = isReady ? "מוכן ✓" : "מוכן!";
+        guestReadyBtn.textContent = isReady
+          ? t("lobby.guest.readyChecked")
+          : t("lobby.guest.ready");
         guestReadyBtn.className = isReady
           ? "w-full min-h-[48px] rounded-2xl border border-emerald-400/50 bg-emerald-500/20 hover:bg-emerald-500/25 text-emerald-200 font-black text-base px-5 inline-flex items-center justify-center gap-2 transition active:scale-[0.99] shadow-[0_0_20px_rgba(16,185,129,0.2)]"
           : "w-full min-h-[48px] rounded-2xl border border-emerald-500/35 bg-emerald-950/50 hover:bg-emerald-900/60 text-emerald-100 font-black text-base px-5 inline-flex items-center justify-center gap-2 transition active:scale-[0.99]";
@@ -2830,9 +2798,9 @@ export function createLobbyScreen(
             ? formatCustomModeBadgeText(customPool.length)
             : modePreset.guestBadge;
         const pills = [
-          `${room.settings.roundsCount} סיבובים`,
-          `${room.settings.roundDurationSec} שניות לסיבוב`,
-          ...(autoAdvanceSec > 0 ? [`מעבר אוטומטי ${autoAdvanceSec} שנ׳`] : []),
+          t("lobby.summary.rounds", { count: room.settings.roundsCount }),
+          t("lobby.summary.secPerRound", { sec: room.settings.roundDurationSec }),
+          ...(autoAdvanceSec > 0 ? [t("lobby.summary.autoAdvance", { sec: autoAdvanceSec })] : []),
         ];
         const shownRuleLabels =
           customRuleLabels.length <= 4 ? customRuleLabels : customRuleLabels.slice(0, 4);
@@ -2845,11 +2813,13 @@ export function createLobbyScreen(
                   className: "w-full text-center text-xs text-slate-300 mt-1 leading-relaxed",
                   attrs: { title: customRuleLabels.join(" • ") },
                 },
-                "חוקים פעילים: ",
+                t("lobby.summary.activeRulesPrefix"),
                 createCountryTextSpan(shownRuleLabels.join(" • "), activeCountry, {
                   isolate: true,
                 }),
-                customRuleLabels.length > 4 ? ` ועוד ${customRuleLabels.length - 4}` : null,
+                customRuleLabels.length > 4
+                  ? t("lobby.summary.andMore", { count: customRuleLabels.length - 4 })
+                  : null,
               )
             : null;
 

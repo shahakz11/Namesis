@@ -9,18 +9,9 @@
 import type { TranslationKey } from "./he";
 
 export const enCatalog: Record<TranslationKey, string> = {
-  // Document titles
+  // Document titles (Home)
   "title.home": "Namesis — The Rare Names Party Game | Real-Time Multiplayer",
   "title.suffix": "Namesis",
-  "title.roundOf": "Round {round} of {roundsCount}",
-  "title.round": "Round {round}",
-  "title.soloLobby": "Solo Game",
-  "title.lobby": "Game Lobby",
-  "title.countdown": "Countdown",
-  "title.chooseName": "Choose a Name",
-  "title.resultsWithRound": "{roundLabel} Results",
-  "title.results": "Round Results",
-  "title.podium": "Winners Podium",
 
   // Persistent navigation & chrome
   "nav.skipToMain": "Skip to main content",
@@ -47,31 +38,48 @@ export const enCatalog: Record<TranslationKey, string> = {
   "nav.unmutedToast": "Sounds enabled",
   "nav.langEnAria": "עב | EN — Switch language to English",
   "nav.langHeAria": "עב | EN — Switch language to Hebrew",
+  "nav.langHeCode": "עב",
   "nav.langTitle": "Switch language: עברית / English",
   "nav.langSwitched": "Interface language switched to English",
+  "nav.specsNoneAria": "No spectators connected in room",
+  "nav.specsOneAria": "1 spectator connected in room",
+  "nav.toastsAria": "System notifications",
+  "nav.dismissToastAria": "Dismiss notification",
 
-  // Recovery banners & startup errors
-  "rec.head": "Game failed to load",
-  "rec.desc":
-    "There seems to be a connection issue or temporary error loading the page. Try reloading to get back into the game.",
-  "rec.reload": "Reload page",
-  "rec.runtime":
-    "A temporary error occurred in the game. If the screen is unresponsive, try reloading the page.",
-  "rec.dismissAria": "Dismiss error message",
-  "rec.dismiss": "Dismiss",
+  // App controller defaults and Home/loader errors
+  "app.defaultPlayerNick": "Player",
+  "app.inviteLoadErr": "Failed to load invite dialog — please try again",
+  "app.hostConnectionLost": "Lost connection to host — try reconnecting",
+  "app.namesDbLoadErr": "Failed to load names dataset — please try again",
+  "app.transportLoadErr": "Failed to load networking module — check your connection and try again",
+  "app.invalidRoomCode": "Room code must be 4 to 6 English letters or digits",
+  "app.invalidNickname": "Nickname must be 2 to 18 characters long",
+  "app.joinFailedHelp":
+    "Could not connect to the room. Check the room code, make sure the host is open, or try another Wi-Fi network.",
+  "app.clientLoadErr": "Failed to load connection module — check your connection and try again",
+  "app.exitModalLoadErr": "Failed to load exit dialog — please try again",
+  "app.dailySummaryLoadErr": "Failed to load daily challenge summary — please try again",
+  "app.dailyArchiveLoadErr": "Failed to load archive and stats — please try again",
+  "app.screenLoadErr": "Failed to load screen — check your connection and try again",
 
-  // Country dataset labels & Home hero copy
+  // Country dataset labels & Home metadata
   "country.selectorAria": "Choose name dataset country",
   "country.il.short": "Israel",
   "country.il.selector": "🇮🇱 Israel",
+  "country.il.sourceShort": "CBS",
+  "country.il.datasetName": "Israeli CBS Names Dataset",
   "country.il.homeBadge": "Full Israeli CBS Dataset • {count} Israeli names",
   "country.il.homeTagline":
     "Pick a real Israeli first name held by as few people as possible — but at least one!",
+  "country.il.inCountry": "in Israel",
   "country.us.short": "USA",
   "country.us.selector": "🇺🇸 USA",
+  "country.us.sourceShort": "SSA",
+  "country.us.datasetName": "US SSA Names Dataset",
   "country.us.homeBadge": "US SSA Names Dataset • {count} US names",
   "country.us.homeTagline":
     "Pick a real US first name held by as few people as possible — but at least one!",
+  "country.us.inCountry": "in the US",
   "country.selectedAnnouncement": "Selected name dataset: {country}",
 
   // Count nouns
@@ -92,6 +100,9 @@ export const enCatalog: Record<TranslationKey, string> = {
   "home.joinBtn": "Join Game",
   "home.joiningBtn": "Connecting to host...",
   "home.spectateBtn": "Join as Spectator",
+  "home.retryBtn": "Try Again",
+  "home.tryOtherCodeBtn": "Enter Another Code",
+  "home.openNewRoomBtn": "Create New Room",
   "home.quickPlayHeading": "Start Playing in Seconds",
   "home.quickPlayDesc":
     "Want a quick round right now against 3 smart bots, or host a party on the big screen?",
@@ -102,10 +113,22 @@ export const enCatalog: Record<TranslationKey, string> = {
   "home.dailySubtitle": "5 identical rounds for everyone today • Spoiler-free results",
   "home.dailyPlayBtn": "Play Daily Challenge",
   "home.dailySummaryBtn": "View Summary & Share Result",
+  "home.dailyArchiveBtn": "Archive & Stats",
   "home.dailyCompleted": "Completed",
   "home.dailyStreakOne": "1 day streak",
   "home.dailyStreakMany": "{count} day streak",
   "home.dailyNextIn": "Next challenge in ",
+  "home.resumeHostHeading": "Resume Hosting Active Room",
+  "home.resumeHostRoomPrefix": "Room ",
+  "home.resumeHostBody":
+    " ({phaseLabel}{playersSuffix}) was saved after refresh — click to resume and reconnect players.",
+  "home.resumeHostAction": "Resume Hosting Room",
+  "home.resumeHostDismissAria": "Dismiss resume hosting banner",
+  "home.resumePlayerHeading": "Return to Active Game",
+  "home.resumePlayerPrefix": "Accidentally left room ",
+  "home.resumePlayerMid": "? Rejoin as ",
+  "home.resumePlayerAction": "Return to Game",
+  "home.resumePlayerDismissAria": "Dismiss return to game banner",
   "home.phaseLobby": "in lobby",
   "home.phaseResults": "Round {round} of {roundsCount} results",
   "home.phasePodium": "podium screen",
@@ -307,22 +330,4 @@ export const enCatalog: Record<TranslationKey, string> = {
   "we.TOO_MANY_INVALID_MESSAGES": "Too many invalid messages — connection closed",
   "we.homeDef": "Room connection error",
   "we.roomDef": "Communication error with host",
-
-  // Scoring error recovery banner
-  "se.head": "Couldn't score this round",
-  "se.db": "Failed to load the names database",
-  "se.calc": "Failed to calculate round results",
-  "se.many": "{reason}. All {count} submissions are safely preserved.",
-  "se.one": "{reason}. The submitted guess is safely preserved.",
-  "se.zero": "{reason}. You can retry scoring or skip this round.",
-  "se.gDb":
-    "Failed to load the names database. The host is retrying, and your guesses are safely saved.",
-  "se.gCalc":
-    "Error calculating round results. The host is retrying, and your guesses are safely saved.",
-  "se.retry": "Retry Scoring",
-  "se.skip": "Skip Round (0 pts)",
-  "se.skipOk": "Confirm Skip (0 pts)",
-  "se.cancel": "Cancel",
-  "se.skipMsg":
-    "Skipping this round will advance everyone to results with 0 pts for this round. Previous scores are preserved.",
 };
