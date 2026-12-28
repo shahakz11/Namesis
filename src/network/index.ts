@@ -13,6 +13,7 @@ export {
   createClientTransport,
   type ReconnectTerminalReason,
 } from "./clientTransport";
+export { computeDailyCareerStats, type DailyCareerStats } from "./dailyStats";
 export {
   createHostTransport,
   type HostTransport,
@@ -52,8 +53,6 @@ export {
   clearHostSession,
   clearPlayerSession,
   clearSoloCareerStats,
-  computeDailyCareerStats,
-  type DailyCareerStats,
   type DailyChallengeRecordInput,
   type DailyChallengeRecordOutput,
   type DailyChallengeResult,

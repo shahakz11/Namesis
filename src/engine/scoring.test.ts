@@ -12,12 +12,11 @@ import {
   computeMostConsistent,
   computePodium,
   computeRarityPct,
-  formatDailyShareSummary,
-  formatShareSummary,
   getRarityTier,
   rankLeaderboard,
   scoreRound,
 } from "./scoring";
+import { formatDailyShareSummary, formatShareSummary } from "./shareSummary";
 
 function makePlayer(overrides: Partial<Player> & { id: string; nickname: string }): Player {
   return {

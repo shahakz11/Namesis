@@ -32,18 +32,17 @@ import { getCountryMeta } from "@/data/countryMeta";
 import { getLoadedNamesDb } from "@/data/namesMeta";
 import {
   type CountryCalibrationInput,
-  DAILY_ARCHIVE_WINDOW_DAYS,
   type DailyRoundOutcome,
   formatDailyCountdown,
-  formatDailyShareSummary,
   getCountryCalibration,
-  getDailyArchiveDateKeys,
   getDailyPuzzleNumber,
   getDailyTimezoneLabel,
   getMsUntilNextDailyReset,
 } from "@/engine";
+import { DAILY_ARCHIVE_WINDOW_DAYS, getDailyArchiveDateKeys } from "@/engine/dailyArchive";
+import { formatDailyShareSummary } from "@/engine/shareSummary";
+import { computeDailyCareerStats } from "@/network/dailyStats";
 import {
-  computeDailyCareerStats,
   type DailyChallengeResult,
   type DailyChallengeStorage,
   getDailyResultForDate,
