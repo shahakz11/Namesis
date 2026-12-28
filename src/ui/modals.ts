@@ -197,6 +197,16 @@ function createAccessibleDialog(container: HTMLElement, config: DialogConfig): M
   const updateScrollFade = (): void => {
     if (closed || !scrollBody || !scrollWrapper) return;
     const hasOverflow = scrollBody.scrollHeight > scrollBody.clientHeight;
+    if (hasOverflow) {
+      scrollBody.setAttribute("tabindex", "0");
+    } else {
+      const hadFocus = document.activeElement === scrollBody;
+      scrollBody.removeAttribute("tabindex");
+      if (hadFocus) {
+        const fallbackTarget = getFocusableElements(dialog)[0] ?? closeBtn ?? dialog;
+        fallbackTarget.focus();
+      }
+    }
     const remainingScroll =
       scrollBody.scrollHeight - scrollBody.scrollTop - scrollBody.clientHeight;
     const showFade = hasOverflow && remainingScroll > 2;
@@ -357,7 +367,6 @@ function createAccessibleDialog(container: HTMLElement, config: DialogConfig): M
         className:
           "flex-1 min-h-0 overflow-y-auto py-4 rounded-xl focus-visible:outline-2 focus-visible:outline-amber-400 focus-visible:-outline-offset-2",
         attrs: {
-          tabindex: "0",
           role: "region",
           "aria-labelledby": config.titleId,
         },
@@ -590,7 +599,11 @@ export function openExitConfirmModal(
   const confirmText = isSolo ? "יציאה למסך הבית" : options.isHost ? "סגירת החדר" : "עזיבת החדר";
   const titleText = isSolo ? "יציאה מהמשחק?" : options.isHost ? "סגירת החדר?" : "עזיבת המשחק?";
 
-  const body = el("p", { className: "text-slate-200 text-base leading-relaxed" }, message);
+  const body = el(
+    "p",
+    { id: "modal-exit-confirm-desc", className: "text-slate-200 text-base leading-relaxed" },
+    message,
+  );
 
   let handle!: ModalHandle;
 
@@ -621,6 +634,7 @@ export function openExitConfirmModal(
 
   handle = createAccessibleDialog(container, {
     id: "modal-exit-confirm",
+    role: "alertdialog",
     titleId: "modal-exit-confirm-title",
     titleText,
     titleIcon: el(
@@ -631,6 +645,7 @@ export function openExitConfirmModal(
       },
       icon(TriangleAlert, "w-5 h-5"),
     ),
+    descriptionId: "modal-exit-confirm-desc",
     body,
     footer: el("div", { className: "flex flex-col sm:flex-row gap-2.5" }, cancelBtn, confirmBtn),
     closeLabel: "ביטול וסגירת חלון",
