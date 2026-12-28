@@ -38,6 +38,7 @@ import {
   resolveResultsAutoAdvanceSec,
 } from "@/types";
 import { announcePolite } from "../announcer";
+import { applyCountryTextAttributes, isolateCountryText, renderCanonicalizedName } from "../bidi";
 import { createPlayerAvatarBadge } from "../components/avatarBadge";
 import {
   createKickConfirmationController,
@@ -417,12 +418,12 @@ export function createResultsScreen(
     const tierMeta = res.rarityTier ? RARITY_TIER_META[res.rarityTier] : null;
     const isWinner = res.status === "valid" && res.rank === 1;
 
-    const nameDisplay =
-      res.status === "no_submission"
-        ? "—"
-        : res.canonicalName && res.canonicalName !== res.submittedName
-          ? `${res.submittedName} ← ${res.canonicalName}`
-          : res.submittedName || res.canonicalName;
+    const nameDisplay = renderCanonicalizedName(
+      res.submittedName,
+      res.canonicalName,
+      res.status,
+      country,
+    );
 
     // Points display: positive gets emerald/amber `+N`, zero gets neutral slate `0` (NEVER red `+0`!)
     const pointsBlock =
@@ -588,10 +589,20 @@ export function createResultsScreen(
                 )
               : null,
           ),
-          el("div", {
-            className: "text-lg sm:text-xl font-black text-amber-200 break-words",
-            text: nameDisplay,
-          }),
+          res.status === "no_submission"
+            ? el(
+                "div",
+                { className: "text-lg sm:text-xl font-black text-amber-200 break-words" },
+                nameDisplay,
+              )
+            : applyCountryTextAttributes(
+                el(
+                  "div",
+                  { className: "text-lg sm:text-xl font-black text-amber-200 break-words" },
+                  nameDisplay,
+                ),
+                country,
+              ),
         ),
         pointsBlock,
       ),
@@ -1267,10 +1278,12 @@ export function createResultsScreen(
     el(
       "div",
       { className: "space-y-0.5" },
-      el("div", {
-        className: "text-xs font-bold text-amber-300",
-        text: `תוצאות סיבוב ${room.round} מתוך ${room.settings.roundsCount} • ${constraint.label}`,
-      }),
+      el(
+        "div",
+        { className: "text-xs font-bold text-amber-300" },
+        `תוצאות סיבוב ${room.round} מתוך ${room.settings.roundsCount} • `,
+        isolateCountryText(constraint.label, country),
+      ),
       el("h1", {
         className: "text-2xl sm:text-3xl font-black text-white flex items-center gap-2",
         text: "חשיפת הנדירות",

@@ -37,6 +37,7 @@ import {
   resolveGameCountry,
 } from "@/types";
 import { announceAssertive, announcePolite } from "../announcer";
+import { applyCountryTextAttributes } from "../bidi";
 import { createPlayerAvatarBadge } from "../components/avatarBadge";
 import {
   createKickConfirmationController,
@@ -262,22 +263,30 @@ export function createInputScreen(
       icon(Sparkles, "w-3.5 h-3.5"),
       el("span", { text: "אילוץ הסיבוב" }),
     ),
-    el("h1", {
-      className: "text-xl sm:text-2xl font-black text-white",
-      text: constraint.label,
-    }),
-    el("p", {
-      className: "text-sm text-slate-200",
-      text:
-        initialRoom.constraint === "none"
-          ? getCountryMeta(initialRoom.settings.country).openConstraintDescription
-          : constraint.description,
-    }),
+    applyCountryTextAttributes(
+      el("h1", {
+        className: "text-xl sm:text-2xl font-black text-white",
+        text: constraint.label,
+      }),
+      initialRoom.settings.country,
+    ),
+    applyCountryTextAttributes(
+      el("p", {
+        className: "text-sm text-slate-200",
+        text:
+          initialRoom.constraint === "none"
+            ? getCountryMeta(initialRoom.settings.country).openConstraintDescription
+            : constraint.description,
+      }),
+      initialRoom.settings.country,
+    ),
   );
 
   // Guess Card Slot (only swaps on explicit confirmed submit / edit toggle; NEVER touched on sync/timer ticks!)
   const guessCardSlot = el("div", { id: "guess-card-slot", className: "w-full" });
   let guessInput: HTMLInputElement | null = null;
+  let guessLabel: HTMLLabelElement | null = null;
+  let liveFeedbackMsgEl: HTMLElement | null = null;
   let submitBtn: HTMLButtonElement | null = null;
   let cancelEditBtn: HTMLButtonElement | null = null;
   let lockedGuessIndicatorText: HTMLElement | null = null;
@@ -362,11 +371,18 @@ export function createInputScreen(
     submittedCountHint = null;
     lastRenderedHintText = "";
 
-    const liveFeedbackMsg = el("p", {
-      id: "live-constraint-feedback",
-      className: `${LIVE_FEEDBACK_BASE_CLASS} text-slate-300`,
-      attrs: { hidden: true },
-    });
+    const activeCountry = resolveGameCountry(latestRoom.settings.country);
+    const activeCountryMeta = getCountryMeta(activeCountry);
+
+    const liveFeedbackMsg = applyCountryTextAttributes(
+      el("p", {
+        id: "live-constraint-feedback",
+        className: `${LIVE_FEEDBACK_BASE_CLASS} text-slate-300`,
+        attrs: { hidden: true },
+      }),
+      activeCountry,
+    );
+    liveFeedbackMsgEl = liveFeedbackMsg;
 
     const submitErrorMsg = el("p", {
       id: "submit-error-msg",
@@ -491,25 +507,25 @@ export function createInputScreen(
       }
     };
 
-    const initialCountryMeta = getCountryMeta(initialRoom.settings.country);
-    guessInput = el("input", {
-      id: "inp-guess",
-      className:
-        "namesis-input w-full min-h-[60px] rounded-2xl bg-slate-950/85 border-2 px-4 text-center text-2xl sm:text-3xl font-black text-white placeholder:text-lg placeholder:font-medium transition",
-      attrs: {
-        type: "text",
-        dir: initialCountryMeta.inputDir,
-        lang: initialCountryMeta.inputLang,
-        autocomplete: "off",
-        autocorrect: "off",
-        autocapitalize: "off",
-        spellcheck: "false",
-        enterkeyhint: "send",
-        maxlength: "30",
-        placeholder: initialCountryMeta.inputPlaceholder,
-        "aria-describedby": "live-constraint-feedback",
-      },
-    });
+    guessInput = applyCountryTextAttributes(
+      el("input", {
+        id: "inp-guess",
+        className:
+          "namesis-input w-full min-h-[60px] rounded-2xl bg-slate-950/85 border-2 px-4 text-center text-2xl sm:text-3xl font-black text-white placeholder:text-lg placeholder:font-medium transition",
+        attrs: {
+          type: "text",
+          autocomplete: "off",
+          autocorrect: "off",
+          autocapitalize: "off",
+          spellcheck: "false",
+          enterkeyhint: "send",
+          maxlength: "30",
+          placeholder: activeCountryMeta.inputPlaceholder,
+          "aria-describedby": "live-constraint-feedback",
+        },
+      }),
+      activeCountry,
+    );
     guessInput.value = initialValue;
 
     const clearLiveFeedback = (): void => {
@@ -527,12 +543,10 @@ export function createInputScreen(
         syncSubmitButtonState(false);
         return;
       }
-      const result = validateLiveInput(
-        rawValue,
-        initialRoom.constraint,
-        resolveGameCountry(latestRoom.settings.country),
-      );
+      const currentCountry = resolveGameCountry(latestRoom.settings.country);
+      const result = validateLiveInput(rawValue, initialRoom.constraint, currentCountry);
       syncSubmitButtonState(result.canSubmit);
+      applyCountryTextAttributes(liveFeedbackMsg, currentCountry);
       liveFeedbackMsg.textContent = result.message;
       liveFeedbackMsg.className = `${LIVE_FEEDBACK_BASE_CLASS} ${getLiveFeedbackToneClass(result)}`;
       liveFeedbackMsg.hidden = false;
@@ -558,8 +572,12 @@ export function createInputScreen(
       }
     });
 
-    const showSubmitError = (msg: string): void => {
+    const showSubmitError = (msg: string, isValidationMessage = false): void => {
       clearLiveFeedback();
+      applyCountryTextAttributes(
+        submitErrorMsg,
+        isValidationMessage ? resolveGameCountry(latestRoom.settings.country) : "IL",
+      );
       submitErrorMsg.textContent = msg;
       submitErrorMsg.hidden = false;
       setFieldError(guessInput, "submit-error-msg", true);
@@ -575,6 +593,12 @@ export function createInputScreen(
       setSendingVisualState(false);
       showSubmitError(msg);
     };
+
+    guessLabel = el("label", {
+      className: "sr-only",
+      text: activeCountryMeta.inputLabel,
+      attrs: { for: "inp-guess", lang: activeCountryMeta.inputLang },
+    });
 
     const form = el(
       "form",
@@ -610,7 +634,7 @@ export function createInputScreen(
 
             if (!result.canSubmit) {
               syncSubmitButtonState(false);
-              showSubmitError(result.message);
+              showSubmitError(result.message, true);
               return;
             }
 
@@ -668,11 +692,7 @@ export function createInputScreen(
         },
       },
       lockedGuessIndicator,
-      el("label", {
-        className: "sr-only",
-        text: "הקלידו שם פרטי בעברית",
-        attrs: { for: "inp-guess" },
-      }),
+      guessLabel,
       guessInput,
       feedbackSlot,
       actionRow,
@@ -704,6 +724,8 @@ export function createInputScreen(
     submitState = "locked";
     isEditingSubmitted = false;
     guessInput = null;
+    guessLabel = null;
+    liveFeedbackMsgEl = null;
     submitBtn = null;
     cancelEditBtn = null;
     lockedGuessIndicatorText = null;
@@ -1738,15 +1760,21 @@ export function createInputScreen(
 
     const activeCountryMeta = getCountryMeta(room.settings.country);
     if (guessInput) {
-      if (guessInput.getAttribute("dir") !== activeCountryMeta.inputDir) {
-        guessInput.setAttribute("dir", activeCountryMeta.inputDir);
-      }
-      if (guessInput.getAttribute("lang") !== activeCountryMeta.inputLang) {
-        guessInput.setAttribute("lang", activeCountryMeta.inputLang);
-      }
+      applyCountryTextAttributes(guessInput, room.settings.country);
       if (guessInput.getAttribute("placeholder") !== activeCountryMeta.inputPlaceholder) {
         guessInput.setAttribute("placeholder", activeCountryMeta.inputPlaceholder);
       }
+    }
+    if (guessLabel) {
+      if (guessLabel.textContent !== activeCountryMeta.inputLabel) {
+        guessLabel.textContent = activeCountryMeta.inputLabel;
+      }
+      if (guessLabel.getAttribute("lang") !== activeCountryMeta.inputLang) {
+        guessLabel.setAttribute("lang", activeCountryMeta.inputLang);
+      }
+    }
+    if (liveFeedbackMsgEl) {
+      applyCountryTextAttributes(liveFeedbackMsgEl, room.settings.country);
     }
     if (finalizingBannerTextEl.textContent !== activeCountryMeta.finalizingBannerText) {
       finalizingBannerTextEl.textContent = activeCountryMeta.finalizingBannerText;
