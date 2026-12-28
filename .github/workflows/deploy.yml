@@ -16,6 +16,11 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+env:
+  GCP_PROJECT_ID: famous-continuum-5c43l
+  GCP_REGION: europe-west3
+  CLOUD_RUN_SERVICE: namesis
+
 jobs:
   deploy-pr-verification:
     name: Deploy PR Verification Gate
@@ -35,30 +40,30 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Build production bundle
+      - name: Build production bundle & server
         run: npm run build
 
-      - name: Verify Netlify configuration, functions, and static assets
+      - name: Verify Cloud Run configuration, server build, and static assets
         run: |
           python3 - <<'PY'
+          import json
           import pathlib
           import sys
-          import tomllib
 
-          config_path = pathlib.Path("netlify.toml")
-          if not config_path.is_file():
-            sys.exit("netlify.toml not found")
+          for required_file in [
+            pathlib.Path("tsconfig.server.json"),
+            pathlib.Path(".firebaserc"),
+            pathlib.Path(".gcloudignore"),
+          ]:
+            if not required_file.is_file():
+              sys.exit(f"Missing required Cloud Run config file: {required_file}")
 
-          config = tomllib.loads(config_path.read_text(encoding="utf-8"))
-          build = config.get("build", {})
-          publish_dir = build.get("publish")
-          build_cmd = build.get("command")
-          if publish_dir != "dist":
-            sys.exit(f"Expected netlify.toml [build].publish == 'dist', got {publish_dir!r}")
-          if build_cmd != "npm run build:deploy":
-            sys.exit(f"Expected netlify.toml [build].command == 'npm run build:deploy', got {build_cmd!r}")
+          pkg = json.loads(pathlib.Path("package.json").read_text(encoding="utf-8"))
+          scripts = pkg.get("scripts", {})
+          if scripts.get("start") != "node dist-server/index.js":
+            sys.exit(f"Expected package.json scripts.start == 'node dist-server/index.js', got {scripts.get('start')!r}")
 
-          dist = pathlib.Path(publish_dir)
+          dist = pathlib.Path("dist")
           for required in [dist / "index.html", dist / "manifest.webmanifest", dist / "assets"]:
             if not required.exists():
               sys.exit(f"Missing required build output: {required}")
@@ -66,51 +71,29 @@ jobs:
           if not any((dist / "assets").iterdir()):
             sys.exit("Expected compiled assets in dist/assets/")
 
-          functions_dir = pathlib.Path("netlify/functions")
-          function_files = list(functions_dir.glob("*.ts"))
-          if not function_files:
-            sys.exit("No Netlify Function TypeScript files found in netlify/functions/")
+          dist_server = pathlib.Path("dist-server")
+          for required in [dist_server / "index.js", dist_server / "room.js"]:
+            if not required.is_file():
+              sys.exit(f"Missing required compiled server output: {required}")
 
-          print(f"Verified netlify.toml (publish={publish_dir}, command={build_cmd})")
-          print(f"Verified static build output in {dist}/ and {len(function_files)} Netlify Function(s)")
+          server_files = [p for p in pathlib.Path("server").glob("*.ts") if not p.name.endswith(".test.ts")]
+          if not server_files:
+            sys.exit("No server TypeScript files found in server/")
+
+          print(f"Verified Cloud Run server build in {dist_server}/ and static build output in {dist}/")
           PY
 
   deploy-production:
-    name: Deploy Production (Netlify)
+    name: Build & Deploy to Cloud Run
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
     environment:
       name: production
     steps:
-      - name: Verify Netlify deployment secrets
-        env:
-          NETLIFY_AUTH_TOKEN: ${{ secrets.NETLIFY_AUTH_TOKEN }}
-          NETLIFY_SITE_ID: ${{ secrets.NETLIFY_SITE_ID }}
-        run: |
-          missing=()
-          if [ -z "$NETLIFY_AUTH_TOKEN" ]; then
-            missing+=("NETLIFY_AUTH_TOKEN")
-          fi
-          if [ -z "$NETLIFY_SITE_ID" ]; then
-            missing+=("NETLIFY_SITE_ID")
-          fi
-          if [ "${#missing[@]}" -gt 0 ]; then
-            echo "::error::Missing required Netlify deployment secret(s): ${missing[*]}. Configure them in Settings -> Environments -> production -> Environment secrets."
-            if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
-              printf '%s\n' \
-                '### Production Deployment Failed (Missing Secrets)' \
-                '' \
-                "Missing required Netlify deployment secret(s): \`${missing[*]}\`." \
-                '' \
-                "**Required \`production\` environment secrets:** \`NETLIFY_AUTH_TOKEN\` and \`NETLIFY_SITE_ID\`." \
-                '' \
-                "Configure them under **Settings -> Environments -> production -> Environment secrets** (restricted to the \`main\` branch), then re-run **Deploy** via \`workflow_dispatch\`." \
-                >> "$GITHUB_STEP_SUMMARY"
-            fi
-            exit 1
-          fi
-
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -126,11 +109,36 @@ jobs:
       - name: Run Biome check
         run: npm run check
 
-      - name: Test, typecheck, and build production bundle
+      - name: Test, typecheck, and build production bundle & server
         run: npm run build:deploy
 
-      - name: Deploy to Netlify production
+      - name: Prune devDependencies
+        run: npm prune --omit=dev
+
+      - name: Authenticate to Google Cloud
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+
+      - name: Set up Cloud SDK
+        uses: google-github-actions/setup-gcloud@v2
+        with:
+          install_components: alpha
+
+      - name: Deploy to Cloud Run
         env:
-          NETLIFY_AUTH_TOKEN: ${{ secrets.NETLIFY_AUTH_TOKEN }}
-          NETLIFY_SITE_ID: ${{ secrets.NETLIFY_SITE_ID }}
-        run: npm exec --no -- netlify deploy --prod --dir=dist
+          CLOUDSDK_CORE_INTERACTIVE_UX_STYLE: OFF
+        run: |
+          gcloud alpha run deploy "${CLOUD_RUN_SERVICE}" \
+            --project="${GCP_PROJECT_ID}" \
+            --source . \
+            --no-build \
+            --base-image=nodejs22 \
+            --run-upload \
+            --region="${GCP_REGION}" \
+            --allow-unauthenticated \
+            --max=1 \
+            --no-cpu-boost \
+            --labels=managed-by=antigravity \
+            --quiet

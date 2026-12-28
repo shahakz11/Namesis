@@ -61,7 +61,7 @@ npm run dev
 ### Linting, Formatting, Typecheck, Testing & Production Build
 
 ```bash
-# Run Biome linter across src/, netlify/, vite.config.ts, and CSS
+# Run Biome linter across src/, server/, vite.config.ts, and CSS
 npm run lint
 
 # Auto-format files with Biome
@@ -88,7 +88,7 @@ npx lint-staged
 # Build optimized production bundle to dist/
 npm run build
 
-# Run unit tests and build production bundle (used by Netlify & Vercel)
+# Run unit tests and build production bundle & server (used by Cloud Run & Vercel)
 npm run build:deploy
 
 # Preview the production build locally
@@ -99,7 +99,7 @@ npm run preview
 
 ## Deployment
 
-Namesis builds to a static Vite bundle (`dist/`) and includes ready-to-use security headers, immutable asset caching, and SPA fallback routing. Both Netlify and Vercel run `npm run build:deploy` (`npm test && npm run build`) so the full Vitest unit test suite must pass before `dist/` is built and published.
+Namesis builds to a static Vite bundle (`dist/`) plus a standalone Node.js server (`dist-server/`) with ready-to-use security headers, immutable asset caching, `/api/room` relay, and SPA fallback routing. Both Cloud Run and Vercel run `npm run build:deploy` (`npm test && npm run build`) so the full Vitest unit test suite must pass before production builds are deployed.
 
 ### Deploy to Vercel
 
@@ -113,16 +113,20 @@ Or via CLI:
 npx vercel --prod
 ```
 
-### Deploy to Netlify
+### Deploy to Google Cloud Run (Antigravity App)
 
-1. Push this repository to your Git provider.
-2. Import the repository in [Netlify](https://app.netlify.com/start) — `netlify.toml` configures `npm run build:deploy` (running `npm test` before `npm run build`), the `dist` publish directory (alongside `netlify/functions/room.ts`), security headers, and SPA redirects automatically.
-3. Click **Deploy site**.
+1. Push to `main` — [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml) runs `npm ci`, `npm run check`, `npm run build:deploy` (`npm test && npm run build`), and deploys to Google Cloud Run (`namesis` in `europe-west3`).
+2. Configure `GCP_WORKLOAD_IDENTITY_PROVIDER` and `GCP_SERVICE_ACCOUNT` in GitHub repository secrets for automated CI/CD deploys.
 
-Or via CLI:
+Or deploy directly via `gcloud`:
 
 ```bash
-npx netlify deploy --prod
+npm ci && npm run build && npm prune --omit=dev
+CLOUDSDK_CORE_INTERACTIVE_UX_STYLE=OFF gcloud alpha run deploy namesis \
+  --project=famous-continuum-5c43l \
+  --source . --no-build --base-image=nodejs22 --run-upload \
+  --region=europe-west3 --allow-unauthenticated \
+  --max=1 --no-cpu-boost --labels=managed-by=antigravity --quiet
 ```
 
 ### Any Static Host
@@ -143,4 +147,5 @@ Run `npm run build:deploy` (to verify unit tests before bundling) or `npm run bu
 | `public/manifest.webmanifest` | Hebrew RTL PWA manifest |
 | `public/robots.txt` | Crawler allow-all directive |
 | `vercel.json` | Vercel build, security headers, asset caching & SPA rewrite |
-| `netlify.toml` | Netlify build, security headers, asset caching & SPA redirect |
+| `.github/workflows/deploy.yml` | GitHub Actions workflow for Google Cloud Run deployment |
+| `server/index.ts` / `server/room.ts` | Node.js static + `/api/room` relay server for Cloud Run |

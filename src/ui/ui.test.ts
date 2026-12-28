@@ -52,7 +52,7 @@ import {
   type RoomState,
   type RoundResult,
 } from "@/types";
-import relayHandler, { resetMemoryStoreForTests } from "../../netlify/functions/room";
+import relayHandler, { resetMemoryStoreForTests } from "../../server/room";
 import type { NameInsights } from "../data/nameInsights";
 import { getActiveAnnouncerElement, mountAnnouncerScope } from "./announcer";
 import { createToastController } from "./app";

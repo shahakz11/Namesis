@@ -17,7 +17,7 @@ import {
   type ReactionBurst,
   resolvePlayerAvatar,
 } from "@/types";
-import relayHandler, { resetMemoryStoreForTests } from "../../netlify/functions/room";
+import relayHandler, { resetMemoryStoreForTests } from "../../server/room";
 import {
   BROADCAST_CHANNEL_NAME,
   type BroadcastChannelLike,
