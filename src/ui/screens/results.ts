@@ -38,6 +38,7 @@ import {
   type RoomState,
   type RoundResult,
   resolveResultsAutoAdvanceSec,
+  type UiLocale,
 } from "@/types";
 import { announcePolite } from "../announcer";
 import { applyCountryTextAttributes, isolateCountryText, renderCanonicalizedName } from "../bidi";
@@ -79,6 +80,7 @@ export interface ResultsOptions {
   soloMode?: boolean;
   dailyChallenge?: boolean;
   getAutoAdvancePauseReason?: () => ResultsAutoAdvancePauseReason | null;
+  locale?: UiLocale;
 }
 
 export interface ResultsView {
@@ -155,7 +157,7 @@ export function createResultsScreen(
   const countryMeta = getCountryMeta(room.settings.country);
   const country = countryMeta.code;
   const calibration = getCountryCalibration(country);
-  const constraint = getConstraintById(room.constraint, country);
+  const constraint = getConstraintById(room.constraint, country, options.locale);
   const results = room.roundResults[room.round] ?? [];
   const validResults = results.filter((r) => r.status === "valid");
   const duplicateCallouts = buildDuplicateCallouts(results);

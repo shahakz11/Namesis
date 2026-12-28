@@ -13,12 +13,13 @@
 import {
   getLocale,
   getNumberLocale,
+  isEnglishCatalogLoaded,
   type TranslationKey,
   type TranslationParams,
   tLocale,
   type UiLocale,
 } from "@/i18n";
-import { type GameCountry, resolveGameCountry } from "@/types";
+import { type GameCountry, resolveGameCountry, resolveUiLocale } from "@/types";
 import { NAMES_DB_COUNT } from "./namesMeta";
 
 export interface CountryHowToPlayExample {
@@ -44,7 +45,7 @@ export interface CountryMetadata {
   homeTagline: string;
   inCountryPhrase: string;
   formatPeopleInCountry: (formattedCount: string) => string;
-  formatOnlyInCountry: (formattedCount: string) => string;
+  formatOnlyInCountry: (formattedCount: string, locale?: UiLocale) => string;
   formatCountInCountry: (formattedCount: string) => string;
   formatUltraRareBonus: (bonusPoints: number, threshold: number, namesList: string) => string;
   inputDir: "rtl" | "ltr";
@@ -91,8 +92,15 @@ function buildCountryMeta(code: GameCountry, lang: UiLocale): CountryMetadata {
       inCountryPhrase: tr("country.us.inCountry"),
       formatPeopleInCountry: (formattedCount: string) =>
         tr("country.us.peopleInCountry", { count: formattedCount }),
-      formatOnlyInCountry: (formattedCount: string) =>
-        tr("country.us.onlyInCountry", { count: formattedCount }),
+      formatOnlyInCountry: (formattedCount: string, locale?: UiLocale) => {
+        const effectiveLocale = locale ? resolveUiLocale(locale) : lang;
+        if (effectiveLocale === "en" && !isEnglishCatalogLoaded()) {
+          return `only ${formattedCount} in the US`;
+        }
+        return tLocale(effectiveLocale, "country.us.onlyInCountry", {
+          count: formattedCount,
+        });
+      },
       formatCountInCountry: (formattedCount: string) =>
         tr("country.us.countInCountry", { count: formattedCount }),
       formatUltraRareBonus: (bonusPoints: number, threshold: number, namesList: string) =>
@@ -157,8 +165,15 @@ function buildCountryMeta(code: GameCountry, lang: UiLocale): CountryMetadata {
     inCountryPhrase: tr("country.il.inCountry"),
     formatPeopleInCountry: (formattedCount: string) =>
       tr("country.il.peopleInCountry", { count: formattedCount }),
-    formatOnlyInCountry: (formattedCount: string) =>
-      tr("country.il.onlyInCountry", { count: formattedCount }),
+    formatOnlyInCountry: (formattedCount: string, locale?: UiLocale) => {
+      const effectiveLocale = locale ? resolveUiLocale(locale) : lang;
+      if (effectiveLocale === "en" && !isEnglishCatalogLoaded()) {
+        return `only ${formattedCount} in Israel`;
+      }
+      return tLocale(effectiveLocale, "country.il.onlyInCountry", {
+        count: formattedCount,
+      });
+    },
     formatCountInCountry: (formattedCount: string) =>
       tr("country.il.countInCountry", { count: formattedCount }),
     formatUltraRareBonus: (bonusPoints: number, threshold: number, namesList: string) =>
@@ -214,9 +229,6 @@ export const COUNTRY_META: Readonly<Record<GameCountry, CountryMetadata>> = Obje
   },
 });
 
-export function getCountryMeta(
-  country?: GameCountry | null,
-  lang: UiLocale = getLocale(),
-): CountryMetadata {
-  return buildCountryMeta(resolveGameCountry(country), lang);
+export function getCountryMeta(country?: GameCountry | null, lang?: UiLocale): CountryMetadata {
+  return buildCountryMeta(resolveGameCountry(country), lang ? resolveUiLocale(lang) : getLocale());
 }

@@ -40,6 +40,7 @@ import {
   type Player,
   type RoomState,
   resolveGameCountry,
+  type UiLocale,
 } from "@/types";
 import { announceAssertive, announcePolite } from "../announcer";
 import { applyCountryTextAttributes } from "../bidi";
@@ -129,6 +130,7 @@ export interface InputCallbacks {
 
 export interface InputOptions {
   soloMode?: boolean;
+  locale?: UiLocale;
 }
 
 export interface InputView {
@@ -154,7 +156,8 @@ export function createInputScreen(
   const canHostKick = isHost && !isSoloMode;
   const showEarlyFinishControls = isHost && !isSoloMode;
   const country = initialRoom.settings.country ?? DEFAULT_COUNTRY_CODE;
-  const constraint = getConstraintById(initialRoom.constraint, country);
+  const uiLocale = options.locale;
+  const constraint = getConstraintById(initialRoom.constraint, country, uiLocale);
   const localPlayer =
     !isSpectator && localPlayerId
       ? getOwnRecordValue(initialRoom.players, localPlayerId)
@@ -556,7 +559,7 @@ export function createInputScreen(
         return;
       }
       const currentCountry = resolveGameCountry(latestRoom.settings.country);
-      const result = validateLiveInput(rawValue, initialRoom.constraint, currentCountry);
+      const result = validateLiveInput(rawValue, initialRoom.constraint, currentCountry, uiLocale);
       syncSubmitButtonState(result.canSubmit);
       applyCountryTextAttributes(liveFeedbackMsg, currentCountry);
       liveFeedbackMsg.textContent = result.message;
@@ -644,6 +647,7 @@ export function createInputScreen(
               raw,
               initialRoom.constraint,
               resolveGameCountry(latestRoom.settings.country),
+              uiLocale,
             );
 
             if (!result.canSubmit) {

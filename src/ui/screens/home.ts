@@ -31,7 +31,7 @@ import { getCountryMeta } from "@/data/countryMeta";
 import { NAMES_DB_COUNT } from "@/data/namesMeta";
 import { formatDailyCountdown, getDailyDateKey, getMsUntilNextDailyReset } from "@/engine/daily";
 import { getLocale, getLocaleDir, t } from "@/i18n";
-import type { DailyChallengeResult, SoloCareerStats } from "@/network";
+import type { DailyChallengeDeepLink, DailyChallengeResult, SoloCareerStats } from "@/network";
 import {
   type CountryCode,
   DEFAULT_COUNTRY_CODE,
@@ -47,7 +47,6 @@ import { announcePolite } from "../announcer";
 import { createAvatarControlGroup } from "../components/avatarControlGroup";
 import { createDailyRarityGrid } from "../components/dailyRarityGrid";
 import { createRecoveryActionButton, createRecoveryBanner } from "../components/recoveryBanner";
-import { createSoloCareerStrip } from "../components/soloCareerStrip";
 import {
   el,
   formatCount,
@@ -57,6 +56,7 @@ import {
   setFieldError,
   transferFocusIfContained,
 } from "../dom";
+import { dailyChallengeBannerLoader, soloCareerStripLoader } from "../lazyModules";
 
 export interface ResumeSessionInfo {
   roomCode: string;
@@ -92,6 +92,8 @@ export interface HomeDailyChallengeState {
 export interface HomeScreenCallbacks {
   onSoloQuickPlay: (nickname?: string) => void;
   onStartDailyChallenge?: () => void;
+  onAcceptDailyChallenge?: (challenge: DailyChallengeDeepLink) => void;
+  onDismissDailyChallenge?: () => void;
   onViewDailySummary?: () => void;
   onOpenDailyHub?: () => void;
   onDailyRollover?: () => void;
@@ -129,6 +131,8 @@ export interface HomeScreenState {
   resumeHostSession?: ResumeHostSessionInfo | null;
   soloCareerStats?: SoloCareerStats | null;
   dailyChallenge?: HomeDailyChallengeState | null;
+  pendingDailyChallenge?: DailyChallengeDeepLink | null;
+  pendingDailyChallengeCompleted?: boolean;
   dbCount?: number;
   selectedCountry?: GameCountry;
 }
@@ -679,12 +683,35 @@ export function createHomeScreen(
     el("span", { text: t("home.createRoomBtn") }),
   );
 
-  const soloStatsStrip =
-    initial.soloCareerStats && initial.soloCareerStats.gamesPlayed >= 1
-      ? createSoloCareerStrip(initial.soloCareerStats, {
-          id: "home-solo-stats-strip",
+  let soloStatsStrip: HTMLElement | null = null;
+  if (initial.soloCareerStats && initial.soloCareerStats.gamesPlayed >= 1) {
+    const careerStats = initial.soloCareerStats;
+    const cachedStripMod = soloCareerStripLoader.get();
+    if (cachedStripMod) {
+      soloStatsStrip = cachedStripMod.createSoloCareerStrip(careerStats, {
+        id: "home-solo-stats-strip",
+      });
+    } else {
+      const stripPlaceholder = el("div", {
+        id: "home-solo-stats-strip-slot",
+        attrs: { hidden: true },
+      });
+      soloStatsStrip = stripPlaceholder;
+      void soloCareerStripLoader
+        .load()
+        .then((mod) => {
+          if (!stripPlaceholder.isConnected) return;
+          stripPlaceholder.replaceWith(
+            mod.createSoloCareerStrip(careerStats, {
+              id: "home-solo-stats-strip",
+            }),
+          );
         })
-      : null;
+        .catch(() => {
+          // Non-critical career strip chunk; ignore transient load failures.
+        });
+    }
+  }
 
   const startCard = el(
     "section",
@@ -937,8 +964,44 @@ export function createHomeScreen(
   let dailyCountdownInterval: number | null = null;
   let dailyCard: HTMLElement | null = null;
   const dailyState = initial.dailyChallenge ?? null;
+  const pendingChallenge = !deepLinked ? (initial.pendingDailyChallenge ?? null) : null;
 
-  if (dailyState) {
+  if (pendingChallenge) {
+    const isChallengeCompleted = Boolean(initial.pendingDailyChallengeCompleted);
+    const bannerOptions = {
+      challenge: pendingChallenge,
+      isCompleted: isChallengeCompleted,
+      onAccept: (challenge: DailyChallengeDeepLink) => {
+        callbacks.onAcceptDailyChallenge?.(challenge);
+      },
+      onDismiss: (bannerEl: HTMLElement) => {
+        transferFocusIfContained(bannerEl, soloBtn, roomInput, nickInput);
+        callbacks.onDismissDailyChallenge?.();
+      },
+    };
+    const cachedBannerMod = dailyChallengeBannerLoader.get();
+    if (cachedBannerMod) {
+      dailyCard = cachedBannerMod.createDailyChallengeBanner(bannerOptions);
+    } else {
+      const placeholder = el("section", {
+        id: "home-daily-challenge-banner-slot",
+        className:
+          "glass-card-daily rounded-3xl p-4 sm:p-5 min-h-[168px] border-amber-400/60 shadow-[0_0_25px_rgba(245,158,11,0.14)]",
+      });
+      dailyCard = placeholder;
+      void dailyChallengeBannerLoader
+        .load()
+        .then((mod) => {
+          if (!placeholder.isConnected) return;
+          const rendered = mod.createDailyChallengeBanner(bannerOptions);
+          dailyCard = rendered;
+          placeholder.replaceWith(rendered);
+        })
+        .catch(() => {
+          // Non-critical banner chunk failure; keep Home interactive.
+        });
+    }
+  } else if (dailyState) {
     const todayResult = dailyState.todayResult;
     const isCompleted = todayResult !== null;
     const streakLabel =

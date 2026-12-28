@@ -5,9 +5,24 @@
  * `javascript:` URL blocking, and localhost LAN warning detection).
  */
 
-import { isValidRoomCode, sanitizeRoomCode } from "@/types";
+import { isValidDailyDateKey } from "@/engine/daily";
+import { type GameCountry, isValidGameCountry, isValidRoomCode, sanitizeRoomCode } from "@/types";
 
 const LOCALHOST_HOSTNAMES = new Set(["localhost", "127.0.0.1", "0.0.0.0", "::1", "[::1]"]);
+const URL_SCHEME_PATTERN = /^[a-zA-Z][a-zA-Z\d+\-.]*:/;
+const STRICT_NON_NEGATIVE_INT_PATTERN = /^\d{1,6}$/;
+// biome-ignore lint/suspicious/noControlCharactersInRegex: intentional check to block ASCII control characters in untrusted URL params
+const UNSAFE_CHALLENGER_NAME_PATTERN = /[<>"'`\\\u0000-\u001F\u007F]/;
+
+export const MAX_DAILY_CHALLENGE_TARGET_SCORE = 100_000;
+export const MAX_CHALLENGER_NAME_LENGTH = 18;
+
+export interface DailyChallengeDeepLink {
+  dateKey: string;
+  country: GameCountry;
+  targetScore: number;
+  challengerName?: string;
+}
 
 /**
  * Validates and normalizes an http(s) base URL, stripping `#hash` fragments and `?query` params.
@@ -121,4 +136,130 @@ export function extractRoomCodeFromUrl(urlOrSearch: string): string | null {
   }
   const clean = sanitizeRoomCode(trimmedRoom);
   return isValidRoomCode(clean) ? clean : null;
+}
+
+/**
+ * Sanitizes an optional challenger nickname for Daily Challenge deep links.
+ * Returns `null` when unsafe HTML/script/control characters are present,
+ * `undefined` when empty/omitted, or a trimmed safe string up to 18 characters.
+ */
+export function sanitizeChallengerName(raw: unknown): string | null | undefined {
+  if (raw === null || raw === undefined) return undefined;
+  if (typeof raw !== "string") return null;
+  if (UNSAFE_CHALLENGER_NAME_PATTERN.test(raw)) {
+    return null;
+  }
+  const collapsed = raw.replace(/\s+/g, " ").trim();
+  if (!collapsed) return undefined;
+  return collapsed.slice(0, MAX_CHALLENGER_NAME_LENGTH);
+}
+
+/**
+ * Builds a clean, XSS-safe stateless Daily Challenge deep link:
+ * `https://example.com/?daily=YYYY-MM-DD&c=IL|US&target=SCORE[&by=NAME]`
+ * Returns `null` if `baseUrl`, `dateKey`, `country`, or `targetScore` is invalid.
+ */
+export function buildDailyChallengeUrl(
+  baseUrl: string,
+  params: DailyChallengeDeepLink,
+): string | null {
+  const cleanBase = sanitizeBaseUrl(baseUrl);
+  if (!cleanBase) return null;
+
+  const dateKey = String(params.dateKey || "").trim();
+  if (!isValidDailyDateKey(dateKey)) return null;
+
+  const country = String(params.country || "")
+    .trim()
+    .toUpperCase();
+  if (!isValidGameCountry(country)) return null;
+
+  if (
+    typeof params.targetScore !== "number" ||
+    !Number.isSafeInteger(params.targetScore) ||
+    params.targetScore < 0 ||
+    params.targetScore > MAX_DAILY_CHALLENGE_TARGET_SCORE
+  ) {
+    return null;
+  }
+
+  const search = new URLSearchParams();
+  search.set("daily", dateKey);
+  search.set("c", country);
+  search.set("target", String(params.targetScore));
+
+  if (params.challengerName !== undefined) {
+    const safeName = sanitizeChallengerName(params.challengerName);
+    if (safeName) {
+      search.set("by", safeName);
+    }
+  }
+
+  return `${cleanBase}?${search.toString()}`;
+}
+
+/**
+ * Safely extracts and strictly validates stateless Daily Challenge query params
+ * (`?daily=YYYY-MM-DD&c=IL|US&target=SCORE[&by=NAME]`) from a full URL or query string.
+ * Rejects non-http(s) protocols, invalid dates, unsupported countries, negative/out-of-range
+ * scores, and unsafe characters in challenger names.
+ */
+export function extractDailyChallengeFromUrl(urlOrSearch: string): DailyChallengeDeepLink | null {
+  const input = String(urlOrSearch || "").trim();
+  if (!input) return null;
+
+  let searchParams: URLSearchParams;
+  try {
+    if (input.startsWith("?")) {
+      const hashIdx = input.indexOf("#");
+      const cleanSearch = hashIdx >= 0 ? input.slice(0, hashIdx) : input;
+      searchParams = new URLSearchParams(cleanSearch);
+    } else if (/^https?:\/\//i.test(input)) {
+      searchParams = new URL(input).searchParams;
+    } else if (URL_SCHEME_PATTERN.test(input)) {
+      // Reject non-http(s) protocols (e.g. javascript:, file:, data:)
+      return null;
+    } else {
+      const qIdx = input.indexOf("?");
+      const searchPart = qIdx >= 0 ? input.slice(qIdx) : input;
+      const hashIdx = searchPart.indexOf("#");
+      const cleanSearch = hashIdx >= 0 ? searchPart.slice(0, hashIdx) : searchPart;
+      searchParams = new URLSearchParams(cleanSearch);
+    }
+  } catch {
+    return null;
+  }
+
+  const rawDate = (searchParams.get("daily") ?? "").trim();
+  if (!isValidDailyDateKey(rawDate)) {
+    return null;
+  }
+
+  const rawCountry = (searchParams.get("c") ?? "").trim().toUpperCase();
+  if (!isValidGameCountry(rawCountry)) {
+    return null;
+  }
+
+  const rawTarget = (searchParams.get("target") ?? "").trim();
+  if (!STRICT_NON_NEGATIVE_INT_PATTERN.test(rawTarget)) {
+    return null;
+  }
+  const targetScore = Number(rawTarget);
+  if (
+    !Number.isSafeInteger(targetScore) ||
+    targetScore < 0 ||
+    targetScore > MAX_DAILY_CHALLENGE_TARGET_SCORE
+  ) {
+    return null;
+  }
+
+  const rawBy = searchParams.get("by");
+  const safeBy = sanitizeChallengerName(rawBy);
+  if (safeBy === null) {
+    return null;
+  }
+
+  return safeBy
+    ? { dateKey: rawDate, country: rawCountry, targetScore, challengerName: safeBy }
+    : { dateKey: rawDate, country: rawCountry, targetScore };
 }

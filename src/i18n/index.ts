@@ -9,12 +9,13 @@
  */
 
 import { loadUiLanguage, saveUiLanguage } from "@/network/storage";
+import { isValidUiLocale, type UiLocale } from "@/types";
 import type { DeferredTranslationKey } from "./deferredHe";
 import { type CoreTranslationKey, heCatalog } from "./he";
 
 export type TranslationKey = CoreTranslationKey | DeferredTranslationKey;
+export { isValidUiLocale, type UiLocale };
 
-export type UiLocale = "he" | "en";
 export type UiDir = "rtl" | "ltr";
 export type NumberLocale = "he-IL" | "en-US";
 export type TranslationParams = Readonly<Record<string, string | number>>;
@@ -37,10 +38,6 @@ export function registerHeCatalog(entries: Readonly<Record<string, string>>): vo
 }
 
 const listeners = new Set<LocaleListener>();
-
-export function isValidUiLocale(value: unknown): value is UiLocale {
-  return value === "he" || value === "en";
-}
 
 export function getLocale(): UiLocale {
   return activeLocale;

@@ -52,8 +52,10 @@ import {
   type DailyChallengeStorage,
   getDailyResultForDate,
 } from "@/network/storage";
-import { type CountryCode, DEFAULT_COUNTRY_CODE } from "@/types";
+import type { DailyChallengeDeepLink } from "@/network/url";
+import { type CountryCode, DEFAULT_COUNTRY_CODE, type UiLocale } from "@/types";
 import { announceAssertive, announcePolite, mountAnnouncerScope } from "./announcer";
+import { createDailyChallengeComparisonCard } from "./components/dailyChallengeComparison";
 import { createDailyRarityGrid } from "./components/dailyRarityGrid";
 import { createInvitePanel } from "./components/invitePanel";
 import {
@@ -1016,6 +1018,8 @@ export interface DailySummaryModalOptions {
   bestStreak: number;
   shareUrl: string;
   country?: CountryCode;
+  challenger?: DailyChallengeDeepLink | null;
+  locale?: UiLocale;
   isArchive?: boolean;
   onNotify: (message: string) => void;
   onOpenDailyHub?: (initialTab?: DailyHubTab) => void;
@@ -1037,6 +1041,8 @@ export function openDailySummaryModal(
     bestStreak,
     shareUrl,
     country = DEFAULT_COUNTRY_CODE,
+    challenger = null,
+    locale,
     isArchive = false,
     onNotify,
     onOpenDailyHub,
@@ -1045,7 +1051,7 @@ export function openDailySummaryModal(
     currentStreak === 1
       ? t("home.dailyStreakOne")
       : t("home.dailyStreakMany", { count: formatNumber(currentStreak) });
-  const timezoneLabel = getDailyTimezoneLabel(country);
+  const timezoneLabel = getDailyTimezoneLabel(country, locale);
 
   const countdownTextEl = el("bdi", {
     id: "daily-modal-countdown",
@@ -1078,13 +1084,17 @@ export function openDailySummaryModal(
       attrs: { type: "button" },
       on: {
         click: async () => {
-          const summary = formatDailyShareSummary({
-            puzzleNumber: result.puzzleNumber,
-            score: result.score,
-            streak: currentStreak,
-            rounds: result.rounds,
-            shareUrl,
-          });
+          const summary = formatDailyShareSummary(
+            {
+              puzzleNumber: result.puzzleNumber,
+              score: result.score,
+              streak: currentStreak,
+              rounds: result.rounds,
+              shareUrl,
+            },
+            country,
+            locale,
+          );
           if (typeof navigator !== "undefined" && typeof navigator.share === "function") {
             try {
               await navigator.share({
@@ -1195,6 +1205,14 @@ export function openDailySummaryModal(
           : null,
       ),
     ),
+    challenger
+      ? createDailyChallengeComparisonCard({
+          id: "daily-modal-challenge-comparison",
+          playerScore: result.score,
+          targetScore: challenger.targetScore,
+          challengerName: challenger.challengerName,
+        })
+      : null,
     el(
       "div",
       {
