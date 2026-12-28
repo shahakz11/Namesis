@@ -8,6 +8,14 @@ import { createElement as createLucideElement } from "lucide";
 import type { CountryMetadata } from "@/data/countryMeta";
 import { getLocale, getNumberLocale, type UiLocale } from "@/i18n";
 
+export {
+  applyCountryTextAttributes,
+  type CountryTextSpanOptions,
+  createCountryTextSpan,
+  isolateCountryText,
+  renderCanonicalizedName,
+} from "./bidi";
+
 type ConfettiFn = typeof confettiType;
 
 let cachedConfetti: ConfettiFn | null = null;
