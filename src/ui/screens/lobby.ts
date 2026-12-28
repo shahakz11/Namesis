@@ -28,7 +28,7 @@ import {
   WifiOff,
   X,
 } from "lucide";
-import { COUNTRY_META, getCountryMeta } from "@/data/countryMeta";
+import { getCountryMeta } from "@/data/countryMeta";
 import { getCountryCalibration } from "@/engine/calibration";
 import {
   getAllActiveConstraintIds,
@@ -38,6 +38,7 @@ import {
   getSpicyActiveConstraintIds,
   normalizeCustomConstraintPool,
 } from "@/engine/constraints";
+import { getLocale, getLocaleDir, t } from "@/i18n";
 import {
   type AppRole,
   type BotDifficulty,
@@ -98,6 +99,54 @@ import {
 } from "../dom";
 import { avatarPickerLoader } from "../lazyModules";
 
+const LOBBY_COPY = {
+  he: {
+    heading: "לובי המשחק",
+    playersHeading: (count: number, maxPlayers?: number) =>
+      maxPlayers != null ? `שחקנים בחדר (${count}/${maxPlayers})` : `שחקנים בחדר (${count})`,
+    emptyPlayers: 'עדיין אין שחקנים בחדר. סרקו את ה-QR, הפעילו "המארח גם משחק" או הוסיפו בוטים!',
+    hostAlsoPlays: "המארח גם משחק",
+    addBot: "הוסף בוט",
+    addThreeBots: "3 בוטים",
+    settingsHeading: "הגדרות המשחק",
+    gameModeLabel: "מצב משחק",
+    countryLabel: "מדינה (מאגר שמות)",
+    startGame: "התחל משחק!",
+    needTwoPlayers: "נדרשים לפחות 2 שחקנים כדי להתחיל",
+    needOneBot: "הוסיפו לפחות בוט אחד כדי להתחיל",
+    needCustomRule: "יש לבחור לפחות חוק אחד במצב מותאם אישית כדי להתחיל",
+    guestNickAria: "עריכת כינוי",
+    guestNickPlaceholder: "הכינוי שלך",
+    switchToPartyTitle: "פתח חדר מסיבה עם ההגדרות שלך",
+    switchToPartyDesc: "הכינוי, מצב המשחק וההגדרות יישמרו בחדר החדש",
+  },
+  en: {
+    heading: "Game Lobby",
+    playersHeading: (count: number, maxPlayers?: number) =>
+      maxPlayers != null ? `Players (${count}/${maxPlayers})` : `Players (${count})`,
+    emptyPlayers:
+      'No players in the room yet. Scan the QR code, enable "Host also plays", or add bots!',
+    hostAlsoPlays: "Host also plays",
+    addBot: "Add Bot",
+    addThreeBots: "3 Bots",
+    settingsHeading: "Game Settings",
+    gameModeLabel: "Game Mode",
+    countryLabel: "Country (Name Dataset)",
+    startGame: "Start Game!",
+    needTwoPlayers: "At least 2 players are required to start",
+    needOneBot: "Add at least 1 bot to start",
+    needCustomRule: "Select at least 1 rule in Custom mode to start",
+    guestNickAria: "Edit nickname",
+    guestNickPlaceholder: "Your nickname",
+    switchToPartyTitle: "Open a Party Room with your settings",
+    switchToPartyDesc: "Your nickname, game mode, and settings will carry over",
+  },
+} as const;
+
+function lobbyCopy() {
+  return LOBBY_COPY[getLocale()];
+}
+
 export interface BlockedPlayerInfo {
   playerId: string;
   nickname: string;
@@ -119,7 +168,7 @@ function createHostNickInput(options: HostNickInputOptions): HTMLInputElement {
     className: options.className,
     attrs: {
       type: "text",
-      lang: "he",
+      lang: getLocale(),
       enterkeyhint: "done",
       maxlength: "18",
       ...options.extraAttrs,
@@ -708,9 +757,10 @@ export function createLobbyScreen(
       return;
     }
 
-    playerCountHeading.textContent = isSpectator
-      ? `שחקנים בחדר (${players.length}/${MAX_PLAYERS_PER_ROOM})`
-      : `שחקנים בחדר (${players.length})`;
+    playerCountHeading.textContent = lobbyCopy().playersHeading(
+      players.length,
+      isSpectator ? MAX_PLAYERS_PER_ROOM : undefined,
+    );
 
     const activeGuestNickInput =
       typeof document !== "undefined" &&
@@ -737,7 +787,7 @@ export function createLobbyScreen(
         el("li", {
           className:
             "rounded-2xl border border-dashed border-slate-700/80 bg-slate-900/40 px-4 py-5 text-center text-sm text-slate-300",
-          text: "עדיין אין שחקנים בחדר. סרקו את ה-QR, הפעילו ״המארח גם משחק״ או הוסיפו בוטים!",
+          text: lobbyCopy().emptyPlayers,
         }),
       );
     } else {
@@ -958,15 +1008,15 @@ export function createLobbyScreen(
           const guestNickInput = el("input", {
             id: "inp-guest-nick",
             className:
-              "namesis-input min-h-[44px] w-36 sm:w-44 max-w-full rounded-xl bg-slate-950/85 border border-amber-400/90 focus:border-amber-400 focus:ring-2 focus:ring-amber-400/30 px-3 text-sm font-bold text-white text-right placeholder:text-slate-400",
+              "namesis-input min-h-[44px] w-36 sm:w-44 max-w-full rounded-xl bg-slate-950/85 border border-amber-400/90 focus:border-amber-400 focus:ring-2 focus:ring-amber-400/30 px-3 text-sm font-bold text-white text-start placeholder:text-slate-400",
             attrs: {
               type: "text",
-              lang: "he",
-              dir: "rtl",
+              lang: getLocale(),
+              dir: getLocaleDir(),
               enterkeyhint: "done",
               maxlength: "18",
-              "aria-label": "עריכת כינוי",
-              placeholder: "הכינוי שלך",
+              "aria-label": lobbyCopy().guestNickAria,
+              placeholder: lobbyCopy().guestNickPlaceholder,
             },
             on: {
               input: (ev) => {
@@ -1252,7 +1302,7 @@ export function createLobbyScreen(
         "span",
         { className: "flex items-center gap-2 text-sm font-bold text-white" },
         icon(Crown, "w-4 h-4 text-amber-300"),
-        el("span", { text: "המארח גם משחק" }),
+        el("span", { text: lobbyCopy().hostAlsoPlays }),
       ),
       el(
         "span",
@@ -1279,7 +1329,7 @@ export function createLobbyScreen(
       },
       icon(Plus, "w-4 h-4"),
       icon(Bot, "w-4 h-4"),
-      el("span", { text: "הוסף בוט" }),
+      el("span", { text: lobbyCopy().addBot }),
     );
 
     addThreeBotsBtn = el(
@@ -1293,7 +1343,7 @@ export function createLobbyScreen(
       },
       icon(Plus, "w-4 h-4"),
       icon(Bot, "w-4 h-4 text-violet-300"),
-      el("span", { text: "3 בוטים" }),
+      el("span", { text: lobbyCopy().addThreeBots }),
     );
 
     hostPlayerTools.append(
@@ -1883,10 +1933,11 @@ export function createLobbyScreen(
       className: soloMode
         ? "grid grid-cols-2 gap-1 bg-slate-950/75 p-1 rounded-2xl border border-white/10"
         : "grid grid-cols-2 gap-2",
-      attrs: { role: "group", "aria-label": "מדינה (מאגר שמות)" },
+      attrs: { role: "group", "aria-label": lobbyCopy().countryLabel },
     });
     for (const code of GAME_COUNTRIES) {
       const active = initialCountry === code;
+      const meta = getCountryMeta(code);
       const btn = el(
         "button",
         {
@@ -1904,7 +1955,10 @@ export function createLobbyScreen(
             },
           },
         },
-        renderCountryLabel(COUNTRY_META[code]),
+        renderCountryLabel({
+          flag: meta.flag,
+          shortLabel: code === "US" ? t("country.us.short") : t("country.il.short"),
+        }),
       );
       countryBtns.set(code, btn);
       countryGroup.appendChild(btn);
@@ -2017,13 +2071,16 @@ export function createLobbyScreen(
           className: soloMode
             ? "text-base sm:text-lg font-black text-white"
             : "text-lg font-black text-white",
-          text: "הגדרות המשחק",
+          text: lobbyCopy().settingsHeading,
         }),
       ),
       el(
         "div",
         { className: "space-y-2" },
-        el("div", { className: "text-xs font-bold text-slate-300", text: "מצב משחק" }),
+        el("div", {
+          className: "text-xs font-bold text-slate-300",
+          text: lobbyCopy().gameModeLabel,
+        }),
         modeGroup,
         modePreviewBox,
         customRuleDrawer,
@@ -2031,7 +2088,10 @@ export function createLobbyScreen(
       el(
         "div",
         { className: "space-y-2" },
-        el("div", { className: "text-xs font-bold text-slate-300", text: "מדינה (מאגר שמות)" }),
+        el("div", {
+          className: "text-xs font-bold text-slate-300",
+          text: lobbyCopy().countryLabel,
+        }),
         countryGroup,
       ),
       roundsGroup.element,
@@ -2252,7 +2312,7 @@ export function createLobbyScreen(
   // Start CTA (Host only, pinned in sticky bottom bar for both solo and multiplayer hosts)
   const startHelper = el("p", {
     className: "text-xs text-center text-slate-300",
-    text: soloMode ? "הוסיפו לפחות בוט אחד כדי להתחיל" : "נדרשים לפחות 2 שחקנים כדי להתחיל",
+    text: soloMode ? lobbyCopy().needOneBot : lobbyCopy().needTwoPlayers,
   });
 
   const startBtn = el(
@@ -2270,7 +2330,7 @@ export function createLobbyScreen(
       },
     },
     icon(Play, "w-5 h-5"),
-    el("span", { text: "התחל משחק!" }),
+    el("span", { text: lobbyCopy().startGame }),
   );
 
   const readyCounterText = el("span", {
@@ -2457,17 +2517,17 @@ export function createLobbyScreen(
               { className: "min-w-0" },
               el("div", {
                 className: "text-sm font-bold text-white leading-snug",
-                text: "פתח חדר מסיבה עם ההגדרות שלך",
+                text: lobbyCopy().switchToPartyTitle,
               }),
               el("div", {
                 className: "text-xs text-slate-300 mt-0.5 leading-snug",
-                text: "הכינוי, מצב המשחק וההגדרות יישמרו בחדר החדש",
+                text: lobbyCopy().switchToPartyDesc,
               }),
             ),
           ),
           icon(
             ChevronLeft,
-            "w-5 h-5 text-slate-400 group-hover:text-white transition-colors shrink-0",
+            "w-5 h-5 text-slate-400 group-hover:text-white transition-colors shrink-0 ltr:scale-x-[-1]",
           ),
         )
       : null;
@@ -2486,7 +2546,7 @@ export function createLobbyScreen(
   } else {
     const lobbyHeading = el("h1", {
       className: "lg:col-span-12 text-xl sm:text-2xl font-black text-white tracking-tight",
-      text: "לובי המשחק",
+      text: lobbyCopy().heading,
     });
 
     const playersCard = el(
@@ -2722,11 +2782,9 @@ export function createLobbyScreen(
       const canStart = connectedCount >= 2 && hasValidCustomPool;
       startBtn.disabled = !canStart;
       if (connectedCount < 2) {
-        startHelper.textContent = soloMode
-          ? "הוסיפו לפחות בוט אחד כדי להתחיל"
-          : "נדרשים לפחות 2 שחקנים כדי להתחיל";
+        startHelper.textContent = soloMode ? lobbyCopy().needOneBot : lobbyCopy().needTwoPlayers;
       } else if (!hasValidCustomPool) {
-        startHelper.textContent = "יש לבחור לפחות חוק אחד במצב מותאם אישית כדי להתחיל";
+        startHelper.textContent = lobbyCopy().needCustomRule;
       }
       startHelper.hidden = canStart;
       const canStartChanged = lastCanStart !== null && canStart !== lastCanStart;

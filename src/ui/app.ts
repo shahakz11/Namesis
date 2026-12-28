@@ -41,6 +41,14 @@ import {
   getConnectedSpectatorCount,
   sanitizeRoomForPeer,
 } from "@/engine/room";
+import {
+  applyDocumentLocale,
+  getLocale,
+  setLocale,
+  subscribeLocale,
+  t,
+  type UiLocale,
+} from "@/i18n";
 import type { ClientReconnectState, ClientTransport } from "@/network/clientTransport";
 import type { HostTransport } from "@/network/hostTransport";
 import { INVALID_REJOIN_REASON } from "@/network/protocol";
@@ -523,9 +531,6 @@ function normalizeBlockedNickname(nickname: string): string {
     .toLowerCase();
 }
 
-const HOME_DOCUMENT_TITLE = "Namesis — משחק השמות הנדירים | משחק מסיבות בזמן אמת";
-const DOCUMENT_TITLE_SUFFIX = "Namesis";
-
 export interface DocumentTitleOptions {
   screen: AppScreen;
   phase?: RoundPhase | null;
@@ -535,7 +540,7 @@ export interface DocumentTitleOptions {
 }
 
 /**
- * Formats a descriptive Hebrew document title for the active screen and round phase
+ * Formats a descriptive localized document title for the active screen and round phase
  * (WCAG 2.2 SC 2.4.2, Sufficient Technique G88 & Advisory Technique G127).
  * Places the active phase before the `Namesis` suffix so truncated tabs and
  * screen readers announce the current view first.
@@ -543,9 +548,10 @@ export interface DocumentTitleOptions {
 export function formatDocumentTitle(options: DocumentTitleOptions): string {
   const { screen, phase, isSoloSession = false } = options;
   if (screen === "home" || !phase) {
-    return HOME_DOCUMENT_TITLE;
+    return t("title.home");
   }
 
+  const suffix = t("title.suffix");
   const round =
     typeof options.round === "number" && Number.isFinite(options.round) && options.round > 0
       ? Math.floor(options.round)
@@ -557,26 +563,28 @@ export function formatDocumentTitle(options: DocumentTitleOptions): string {
       ? Math.floor(options.roundsCount)
       : 0;
   const roundLabel =
-    round > 0 ? (roundsCount > 0 ? `סיבוב ${round} מתוך ${roundsCount}` : `סיבוב ${round}`) : "";
+    round > 0
+      ? roundsCount > 0
+        ? t("title.roundOf", { round, roundsCount })
+        : t("title.round", { round })
+      : "";
 
   switch (phase) {
     case "lobby":
-      return `${isSoloSession ? "משחק יחיד" : "לובי המשחק"} — ${DOCUMENT_TITLE_SUFFIX}`;
+      return `${isSoloSession ? t("title.soloLobby") : t("title.lobby")} — ${suffix}`;
     case "countdown":
       return roundLabel
-        ? `ספירה לאחור • ${roundLabel} — ${DOCUMENT_TITLE_SUFFIX}`
-        : `ספירה לאחור — ${DOCUMENT_TITLE_SUFFIX}`;
+        ? `${t("title.countdown")} • ${roundLabel} — ${suffix}`
+        : `${t("title.countdown")} — ${suffix}`;
     case "input":
     case "finalizing":
-      return roundLabel
-        ? `${roundLabel} — ${DOCUMENT_TITLE_SUFFIX}`
-        : `בחירת שם — ${DOCUMENT_TITLE_SUFFIX}`;
+      return roundLabel ? `${roundLabel} — ${suffix}` : `${t("title.chooseName")} — ${suffix}`;
     case "results":
       return roundLabel
-        ? `תוצאות ${roundLabel} — ${DOCUMENT_TITLE_SUFFIX}`
-        : `תוצאות הסיבוב — ${DOCUMENT_TITLE_SUFFIX}`;
+        ? `${t("title.resultsWithRound", { roundLabel })} — ${suffix}`
+        : `${t("title.results")} — ${suffix}`;
     case "podium":
-      return `פודיום המנצחים — ${DOCUMENT_TITLE_SUFFIX}`;
+      return `${t("title.podium")} — ${suffix}`;
   }
 }
 
@@ -922,16 +930,17 @@ export function mountNamesisApp(
   const syncToastBottomOffset = toastController.syncBottomOffset;
 
   // Persistent Header Chrome (Mute toggle NEVER re-renders `#screen-mount`!)
+  const backBtnLabel = el("span", { text: t("nav.exit") });
   const backBtn = el(
     "button",
     {
       id: "btn-exit-room",
       className:
         "min-h-[44px] min-w-[44px] px-2.5 sm:px-3 rounded-xl glass-pill hover:bg-slate-800/90 text-slate-100 text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition",
-      attrs: { type: "button", "aria-label": "יציאה מהחדר", hidden: true },
+      attrs: { type: "button", "aria-label": t("nav.exitRoomAria"), hidden: true },
     },
-    icon(ArrowRight, "w-4 h-4 shrink-0"),
-    el("span", { text: "יציאה" }),
+    icon(ArrowRight, "w-4 h-4 shrink-0 ltr:scale-x-[-1]"),
+    backBtnLabel,
   );
 
   const headerBrand = el(
@@ -959,8 +968,8 @@ export function mountNamesisApp(
         "min-h-[44px] min-w-[44px] px-2.5 sm:px-3 rounded-xl bg-amber-400/15 hover:bg-amber-400/25 border border-amber-400/35 text-amber-200 text-xs font-black tracking-widest inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition",
       attrs: {
         type: "button",
-        "aria-label": "הזמנת שחקנים לחדר",
-        title: "הצגת קוד QR וקישור הזמנה לחדר",
+        "aria-label": t("nav.inviteAria"),
+        title: t("nav.inviteTitle"),
         hidden: true,
       },
       on: {
@@ -1044,7 +1053,7 @@ export function mountNamesisApp(
     attrs: {
       type: "button",
       "aria-pressed": "false",
-      "aria-label": "החדר פתוח — לחצו לנעילת החדר",
+      "aria-label": t("nav.openAria"),
       hidden: true,
     },
     on: {
@@ -1057,7 +1066,7 @@ export function mountNamesisApp(
 
   const helpBtnLabel = el("span", {
     className: "whitespace-nowrap",
-    text: "איך משחקים?",
+    text: t("nav.help"),
   });
 
   const helpBtn = el(
@@ -1066,7 +1075,7 @@ export function mountNamesisApp(
       id: "btn-how-to-play",
       className:
         "min-h-[44px] min-w-[44px] px-3 sm:px-3.5 rounded-xl glass-pill hover:bg-slate-800/90 text-slate-100 text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition",
-      attrs: { type: "button", "aria-label": "איך משחקים?" },
+      attrs: { type: "button", "aria-label": t("nav.help") },
       on: {
         click: () => {
           sound.unlock();
@@ -1095,7 +1104,7 @@ export function mountNamesisApp(
             .then(openWithModule)
             .catch(() => {
               if (!disposed && gen === modalGeneration) {
-                showToast("שגיאה בטעינת מדריך המשחק — נסו שוב");
+                showToast(t("nav.helpErr"));
               }
             });
         },
@@ -1104,6 +1113,56 @@ export function mountNamesisApp(
     icon(CircleHelp, "w-4 h-4 text-amber-300 shrink-0"),
     helpBtnLabel,
   );
+
+  const langHeSegment = el("span", { text: "עב" });
+  const langDivider = el("span", {
+    className: "text-slate-500 font-normal",
+    text: " | ",
+  });
+  const langEnSegment = el("span", { text: "EN" });
+
+  const langSwitcherBtn = el(
+    "button",
+    {
+      id: "btn-lang-switcher",
+      className:
+        "min-h-[44px] min-w-[44px] px-2.5 sm:px-3 rounded-xl glass-pill hover:bg-slate-800/90 text-xs font-bold inline-flex items-center justify-center gap-1 whitespace-nowrap shrink-0 transition",
+      attrs: {
+        type: "button",
+        dir: "ltr",
+        "aria-pressed": String(getLocale() === "en"),
+        "aria-label": getLocale() === "en" ? t("nav.langHeAria") : t("nav.langEnAria"),
+        title: t("nav.langTitle"),
+      },
+      dataset: { uiLocale: getLocale() },
+      on: {
+        click: () => {
+          sound.unlock();
+          const nextLocale: UiLocale = getLocale() === "en" ? "he" : "en";
+          void setLocale(nextLocale).then(() => {
+            if (!disposed) {
+              announcePolite(t("nav.langSwitched"));
+            }
+          });
+        },
+      },
+    },
+    langHeSegment,
+    langDivider,
+    langEnSegment,
+  );
+
+  const syncLangSwitcherButton = (): void => {
+    const locale = getLocale();
+    const isEn = locale === "en";
+    langSwitcherBtn.dataset.uiLocale = locale;
+    langSwitcherBtn.setAttribute("aria-pressed", String(isEn));
+    langSwitcherBtn.setAttribute("aria-label", isEn ? t("nav.langHeAria") : t("nav.langEnAria"));
+    langSwitcherBtn.setAttribute("title", t("nav.langTitle"));
+    langHeSegment.className = isEn ? "text-slate-400 font-semibold" : "text-amber-300 font-black";
+    langEnSegment.className = isEn ? "text-amber-300 font-black" : "text-slate-400 font-semibold";
+  };
+  syncLangSwitcherButton();
 
   const muteBtn = el("button", {
     id: "btn-mute",
@@ -1115,8 +1174,8 @@ export function mountNamesisApp(
   const syncMuteButton = (): void => {
     const muted = sound.isMuted();
     muteBtn.setAttribute("aria-pressed", String(muted));
-    muteBtn.setAttribute("aria-label", muted ? "הפעלת צלילים" : "השתקת צלילים");
-    muteBtn.setAttribute("title", muted ? "הפעל צלילים (Alt+M)" : "השתק צלילים (Alt+M)");
+    muteBtn.setAttribute("aria-label", muted ? t("nav.unmute") : t("nav.mute"));
+    muteBtn.setAttribute("title", muted ? t("nav.unmuteTitle") : t("nav.muteTitle"));
     muteBtn.replaceChildren(
       icon(muted ? VolumeX : Volume2, muted ? "w-5 h-5 text-rose-300" : "w-5 h-5 text-emerald-300"),
     );
@@ -1126,7 +1185,7 @@ export function mountNamesisApp(
     sound.unlock();
     const nextMuted = sound.toggleMuted();
     syncMuteButton();
-    showToast(nextMuted ? "הצלילים הושתקו" : "הצלילים הופעלו");
+    showToast(nextMuted ? t("nav.mutedToast") : t("nav.unmutedToast"));
   });
   syncMuteButton();
 
@@ -1134,7 +1193,7 @@ export function mountNamesisApp(
     id: "skip-to-main",
     className:
       "sr-only focus:not-sr-only focus:fixed focus:top-3 focus:start-3 focus:z-50 focus:inline-flex focus:items-center focus:justify-center focus:min-h-[44px] focus:px-4 focus:py-2 focus:rounded-xl focus:bg-amber-400 focus:text-slate-950 focus:font-black focus:text-sm focus:shadow-xl focus:outline-2 focus:outline-offset-2 focus:outline-white",
-    text: "דלג לתוכן הראשי",
+    text: t("nav.skipToMain"),
     attrs: { href: "#main-content" },
     on: {
       click: (ev) => {
@@ -1149,7 +1208,7 @@ export function mountNamesisApp(
     {
       className:
         "relative z-20 w-full max-w-5xl mx-auto px-4 pt-3 pb-1 flex items-center justify-between gap-2",
-      attrs: { "aria-label": "סרגל ניווט עליון" },
+      attrs: { "aria-label": t("nav.topBarAria") },
     },
     el(
       "div",
@@ -1159,7 +1218,14 @@ export function mountNamesisApp(
       headerRoomPill,
       headerSpectatorPill,
     ),
-    el("div", { className: "flex items-center gap-2" }, headerLockBtn, helpBtn, muteBtn),
+    el(
+      "div",
+      { className: "flex items-center gap-2" },
+      headerLockBtn,
+      langSwitcherBtn,
+      helpBtn,
+      muteBtn,
+    ),
   );
 
   const handleHostReconnect = (): void => {
@@ -1279,7 +1345,11 @@ export function mountNamesisApp(
     const inRoom = screen === "room" && room !== null;
     const isLobbyPhase = inRoom && room !== null && room.phase === "lobby";
     backBtn.hidden = !inRoom;
-    backBtn.setAttribute("aria-label", isSoloSession ? "יציאה מהמשחק" : "יציאה מהחדר");
+    backBtnLabel.textContent = t("nav.exit");
+    backBtn.setAttribute(
+      "aria-label",
+      isSoloSession ? t("nav.exitGameAria") : t("nav.exitRoomAria"),
+    );
     headerBrand.hidden = !inRoom;
     const showHeaderRoomPill = inRoom && !isSoloSession && !isLobbyPhase;
     headerRoomPill.hidden = !showHeaderRoomPill;
@@ -1312,11 +1382,8 @@ export function mountNamesisApp(
       if (locked !== lastHeaderLockState) {
         lastHeaderLockState = locked;
         headerLockBtn.setAttribute("aria-pressed", String(locked));
-        headerLockBtn.setAttribute(
-          "aria-label",
-          locked ? "החדר נעול — לחצו לפתיחת החדר" : "החדר פתוח — לחצו לנעילת החדר",
-        );
-        headerLockBtn.setAttribute("title", locked ? "החדר נעול" : "החדר פתוח");
+        headerLockBtn.setAttribute("aria-label", locked ? t("nav.lockedAria") : t("nav.openAria"));
+        headerLockBtn.setAttribute("title", locked ? t("nav.locked") : t("nav.open"));
         headerLockBtn.dataset.roomLocked = String(locked);
         const lockBase =
           "min-h-[44px] min-w-[44px] px-2.5 sm:px-3.5 rounded-xl text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition";
@@ -1330,22 +1397,28 @@ export function mountNamesisApp(
           ),
           el("span", {
             className: "hidden sm:inline whitespace-nowrap",
-            text: locked ? "החדר נעול" : "החדר פתוח",
+            text: locked ? t("nav.locked") : t("nav.open"),
           }),
         );
       }
     }
-    // Keep "איך משחקים?" label visible on Home (plenty of space) and icon-only on <sm inside a room so 390px mobile never clips #btn-mute
+    // Keep "איך משחקים?" / "How to play?" label visible on Home (plenty of space) and icon-only on <sm inside a room so 390px mobile never clips #btn-mute
+    helpBtnLabel.textContent = t("nav.help");
+    helpBtn.setAttribute("aria-label", t("nav.help"));
     helpBtnLabel.className = inRoom ? "hidden sm:inline whitespace-nowrap" : "whitespace-nowrap";
     helpBtn.className = `min-h-[44px] min-w-[44px] ${inRoom ? "px-2.5 sm:px-3.5" : "px-3.5"} rounded-xl glass-pill hover:bg-slate-800/90 text-slate-100 text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition`;
     if (inRoom && room && !isSoloSession) {
       headerRoomCodeLabel.textContent = room.code;
-      headerRoomPill.setAttribute("aria-label", `הצגת קוד QR וקישור הזמנה לחדר ${room.code}`);
+      headerRoomPill.setAttribute("aria-label", t("nav.inviteCodeAria", { code: room.code }));
+      headerRoomPill.setAttribute("title", t("nav.inviteTitle"));
       const spectatorCount = getConnectedSpectatorCount(room);
       headerSpectatorPill.hidden = spectatorCount <= 0;
       if (spectatorCount > 0) {
-        headerSpectatorCountLabel.textContent = `צופים: ${spectatorCount}`;
-        headerSpectatorPill.setAttribute("aria-label", `${spectatorCount} צופים מחוברים בחדר`);
+        headerSpectatorCountLabel.textContent = t("nav.specs", { count: spectatorCount });
+        headerSpectatorPill.setAttribute(
+          "aria-label",
+          t("nav.specsAria", { count: spectatorCount }),
+        );
       } else {
         headerSpectatorCountLabel.textContent = "";
       }
@@ -1407,7 +1480,7 @@ export function mountNamesisApp(
       ev.preventDefault();
       const nextMuted = sound.toggleMuted();
       syncMuteButton();
-      showToast(nextMuted ? "הצלילים הושתקו" : "הצלילים הופעלו");
+      showToast(nextMuted ? t("nav.mutedToast") : t("nav.unmutedToast"));
     }
   };
   document.addEventListener("keydown", onGlobalKeyDown);
@@ -1865,6 +1938,7 @@ export function mountNamesisApp(
 
     // Snapshot ranks before this round for leaderboard arrows (skip Round 1 where all players start tied at 0)
     scoringLoader.prefetch();
+    databaseLoader.prefetch();
     const scoringForRanks = scoringLoader.get();
     previousRanks =
       room.round <= 1 || !scoringForRanks
@@ -5415,6 +5489,23 @@ export function mountNamesisApp(
     }
   };
 
+  // Apply active locale metadata at mount and subscribe to live switches
+  applyDocumentLocale(getLocale());
+  const unsubscribeLocale = subscribeLocale(() => {
+    if (disposed) return;
+    const switcherHadFocus = document.activeElement === langSwitcherBtn;
+    skipLink.textContent = t("nav.skipToMain");
+    topNav.setAttribute("aria-label", t("nav.topBarAria"));
+    lastHeaderLockState = null;
+    syncLangSwitcherButton();
+    syncMuteButton();
+    unmountCurrentView();
+    syncScreenView();
+    if (switcherHadFocus) {
+      langSwitcherBtn.focus({ preventScroll: true });
+    }
+  });
+
   // Initial mount
   syncScreenView();
 
@@ -5441,6 +5532,7 @@ export function mountNamesisApp(
 
   const dispose = (): void => {
     disposed = true;
+    unsubscribeLocale();
     screenMountGeneration += 1;
     modalGeneration += 1;
     transportGeneration += 1;
@@ -5458,6 +5550,7 @@ export function mountNamesisApp(
     activeModal = null;
     unmountCurrentView();
     reactionOverlay?.dispose();
+    reactionOverlay = null;
     unmountRootAnnouncer();
     teardownTransports();
     sound.dispose();

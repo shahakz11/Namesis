@@ -1,4 +1,12 @@
 import "@/styles/main.css";
+import {
+  applyDocumentLocale,
+  getLocaleDir,
+  isEnglishCatalogLoaded,
+  resolveInitialLocale,
+  setLocale,
+  t,
+} from "@/i18n";
 import { mountNamesisApp } from "@/ui/app";
 
 export interface NamesisBootController {
@@ -171,7 +179,7 @@ export function renderStartupRecoveryCard(
   shell.className = "namesis-boot-shell";
   shell.setAttribute("role", "alert");
   shell.setAttribute("aria-live", "assertive");
-  shell.setAttribute("dir", "rtl");
+  shell.setAttribute("dir", getLocaleDir());
 
   const main = document.createElement("main");
   main.className = "namesis-boot-main";
@@ -196,12 +204,11 @@ export function renderStartupRecoveryCard(
   const heading = document.createElement("h2");
   heading.id = "namesis-recovery-heading";
   heading.className = "namesis-boot-title";
-  heading.textContent = "המשחק לא נטען";
+  heading.textContent = t("rec.head");
 
   const description = document.createElement("p");
   description.className = "namesis-boot-text";
-  description.textContent =
-    "נראה שיש בעיית חיבור או תקלה זמנית בטעינת העמוד. נסו לרענן כדי לחזור למשחק.";
+  description.textContent = t("rec.desc");
 
   const reloadBtn = document.createElement("button");
   reloadBtn.id = "namesis-recovery-reload-btn";
@@ -209,7 +216,7 @@ export function renderStartupRecoveryCard(
   reloadBtn.className = "namesis-boot-btn";
   reloadBtn.appendChild(createRefreshIcon(20));
   const btnLabel = document.createElement("span");
-  btnLabel.textContent = "רענן עמוד";
+  btnLabel.textContent = t("rec.reload");
   reloadBtn.appendChild(btnLabel);
   reloadBtn.addEventListener("click", () => {
     reload();
@@ -272,6 +279,7 @@ export function showRuntimeRecoveryBanner(reload: () => void = defaultReload): H
   const host = getRuntimeBannerHost();
   const existing = document.getElementById("namesis-runtime-error-banner");
   if (existing) {
+    existing.setAttribute("dir", getLocaleDir());
     if (existing.parentElement !== host) {
       safeHideRuntimeBannerPopover(existing);
       host.appendChild(existing);
@@ -286,7 +294,7 @@ export function showRuntimeRecoveryBanner(reload: () => void = defaultReload): H
   banner.setAttribute("popover", "manual");
   banner.setAttribute("role", "alert");
   banner.setAttribute("aria-live", "assertive");
-  banner.setAttribute("dir", "rtl");
+  banner.setAttribute("dir", getLocaleDir());
 
   const card = document.createElement("div");
   card.className = "namesis-error-banner-card";
@@ -303,7 +311,7 @@ export function showRuntimeRecoveryBanner(reload: () => void = defaultReload): H
 
   const text = document.createElement("p");
   text.className = "namesis-error-banner-text";
-  text.textContent = "אירעה תקלה זמנית במשחק. אם המסך לא מגיב, נסו לרענן את העמוד.";
+  text.textContent = t("rec.runtime");
 
   content.append(iconWrap, text);
 
@@ -314,7 +322,7 @@ export function showRuntimeRecoveryBanner(reload: () => void = defaultReload): H
   reloadBtn.id = "namesis-banner-reload-btn";
   reloadBtn.type = "button";
   reloadBtn.className = "namesis-error-banner-reload";
-  reloadBtn.textContent = "רענן עמוד";
+  reloadBtn.textContent = t("rec.reload");
   reloadBtn.addEventListener("click", () => {
     reload();
   });
@@ -323,8 +331,8 @@ export function showRuntimeRecoveryBanner(reload: () => void = defaultReload): H
   dismissBtn.id = "namesis-banner-dismiss-btn";
   dismissBtn.type = "button";
   dismissBtn.className = "namesis-error-banner-dismiss";
-  dismissBtn.setAttribute("aria-label", "סגור הודעת תקלה");
-  dismissBtn.textContent = "סגור";
+  dismissBtn.setAttribute("aria-label", t("rec.dismissAria"));
+  dismissBtn.textContent = t("rec.dismiss");
   dismissBtn.addEventListener("click", () => {
     safeHideRuntimeBannerPopover(banner);
     banner.remove();
@@ -344,6 +352,7 @@ export function initAppBootstrap(options: BootstrapOptions = {}): () => void {
     options.mount ?? ((rootEl: HTMLElement) => mountNamesisApp(rootEl, { reloadPage: reload }));
 
   let isMounted = false;
+  let isDisposed = false;
   let unmountApp: BootstrapMountCleanup | null = null;
   let preloadGuardClearTimer: number | null = null;
 
@@ -433,7 +442,8 @@ export function initAppBootstrap(options: BootstrapOptions = {}): () => void {
   window.addEventListener("unhandledrejection", onUnhandledRejection);
   window.addEventListener("vite:preloadError", onVitePreloadError);
 
-  const bootstrap = (): void => {
+  const mountAppNow = (): void => {
+    if (isDisposed) return;
     const root = document.getElementById("app");
     try {
       if (!root) {
@@ -449,6 +459,25 @@ export function initAppBootstrap(options: BootstrapOptions = {}): () => void {
     }
   };
 
+  const bootstrap = (): void => {
+    const initialLocale = resolveInitialLocale();
+    applyDocumentLocale(initialLocale);
+    if (initialLocale === "en" && !isEnglishCatalogLoaded()) {
+      void setLocale("en", { persist: false })
+        .catch(() => {
+          applyDocumentLocale("he");
+        })
+        .finally(() => {
+          mountAppNow();
+        });
+      return;
+    }
+    if (initialLocale === "en") {
+      void setLocale("en", { persist: false });
+    }
+    mountAppNow();
+  };
+
   if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", bootstrap, { once: true });
   } else {
@@ -456,6 +485,7 @@ export function initAppBootstrap(options: BootstrapOptions = {}): () => void {
   }
 
   return () => {
+    isDisposed = true;
     window.removeEventListener("error", onWindowError);
     window.removeEventListener("unhandledrejection", onUnhandledRejection);
     window.removeEventListener("vite:preloadError", onVitePreloadError);
