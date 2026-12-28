@@ -19431,4 +19431,309 @@ describe("Guard round increment and disable Next Round button", () => {
       dispose();
     }
   });
+
+  describe("Lobby ready-up toggle, ready pills, host readiness counter & reset lifecycle", () => {
+    it("renders guest ready toggle with aria-pressed and player row ready pills while hiding toggle for spectators", () => {
+      const room: RoomState = {
+        ...createRoomState("RDY10"),
+        phase: "lobby",
+        players: {
+          p_noa: makePlayer({ id: "p_noa", nickname: "נועה", ready: false }),
+          p_dan: makePlayer({ id: "p_dan", nickname: "דניאל", ready: true }),
+          bot_1: makePlayer({ id: "bot_1", nickname: "בוט", isBot: true, ready: true }),
+        },
+      };
+      const onToggleReady = vi.fn();
+      const guestLobby = createLobbyScreen(
+        room,
+        "player",
+        "p_noa",
+        "ready",
+        "https://namesis.app/",
+        "מארח",
+        {
+          onUpdateSettings: vi.fn(),
+          onToggleHostPlays: vi.fn(),
+          onHostNicknameChange: vi.fn(),
+          onToggleReady,
+          onAddBot: vi.fn(),
+          onKickPlayer: vi.fn(),
+          onStartGame: vi.fn(),
+          onNotify: vi.fn(),
+        },
+      );
+
+      const readyBtn = guestLobby.element.querySelector<HTMLButtonElement>("#btn-toggle-ready")!;
+      expect(readyBtn).not.toBeNull();
+      expect(readyBtn.textContent).toBe("מוכן!");
+      expect(readyBtn.getAttribute("aria-pressed")).toBe("false");
+
+      // Only connected human guest with ready: true shows the green pill (bots never show it)
+      const initialBadges = guestLobby.element.querySelectorAll('[data-ready-badge="true"]');
+      expect(initialBadges).toHaveLength(1);
+      expect(initialBadges[0]?.textContent).toBe("✓ מוכן");
+
+      // Clicking toggles ready to true
+      readyBtn.click();
+      expect(onToggleReady).toHaveBeenCalledTimes(1);
+      expect(onToggleReady).toHaveBeenLastCalledWith(true);
+
+      // Patching room with p_noa ready updates toggle button and adds ready pill
+      const updatedRoom: RoomState = {
+        ...room,
+        players: {
+          ...room.players,
+          p_noa: { ...room.players["p_noa"]!, ready: true },
+        },
+      };
+      guestLobby.patch(updatedRoom, "ready");
+      expect(readyBtn.textContent).toBe("מוכן ✓");
+      expect(readyBtn.getAttribute("aria-pressed")).toBe("true");
+      expect(guestLobby.element.querySelectorAll('[data-ready-badge="true"]')).toHaveLength(2);
+
+      // Clicking again toggles ready to false
+      readyBtn.click();
+      expect(onToggleReady).toHaveBeenCalledTimes(2);
+      expect(onToggleReady).toHaveBeenLastCalledWith(false);
+      guestLobby.dispose();
+
+      // Spectator lobby does NOT render the ready toggle button
+      const spectatorLobby = createLobbyScreen(
+        room,
+        "spectator",
+        "spec_1",
+        "ready",
+        "https://namesis.app/",
+        "מארח",
+        {
+          onUpdateSettings: vi.fn(),
+          onToggleHostPlays: vi.fn(),
+          onHostNicknameChange: vi.fn(),
+          onToggleReady: vi.fn(),
+          onAddBot: vi.fn(),
+          onKickPlayer: vi.fn(),
+          onStartGame: vi.fn(),
+          onNotify: vi.fn(),
+        },
+      );
+      expect(spectatorLobby.element.querySelector("#btn-toggle-ready")).toBeNull();
+      spectatorLobby.dispose();
+    });
+
+    it("shows non-blocking host readiness counter for connected human guests only and hides it when none are connected or in solo mode", () => {
+      const room: RoomState = {
+        ...createRoomState("RDY11"),
+        phase: "lobby",
+        players: {
+          host_ABC12: makePlayer({
+            id: "host_ABC12",
+            nickname: "מארח",
+            isHost: true,
+            ready: true,
+          }),
+          bot_1: makePlayer({ id: "bot_1", nickname: "בוט", isBot: true, ready: true }),
+          p_noa: makePlayer({ id: "p_noa", nickname: "נועה", connected: true, ready: true }),
+          p_dan: makePlayer({ id: "p_dan", nickname: "דניאל", connected: true, ready: true }),
+          p_itai: makePlayer({ id: "p_itai", nickname: "איתי", connected: true, ready: false }),
+          p_off: makePlayer({ id: "p_off", nickname: "מנותק", connected: false, ready: true }),
+        },
+      };
+      const hostLobby = createLobbyScreen(
+        room,
+        "host",
+        null,
+        "ready",
+        "https://namesis.app/",
+        "מארח",
+        {
+          onUpdateSettings: vi.fn(),
+          onToggleHostPlays: vi.fn(),
+          onHostNicknameChange: vi.fn(),
+          onAddBot: vi.fn(),
+          onKickPlayer: vi.fn(),
+          onStartGame: vi.fn(),
+          onNotify: vi.fn(),
+        },
+      );
+
+      const counter = hostLobby.element.querySelector<HTMLElement>("#lobby-ready-counter")!;
+      const startBtn = hostLobby.element.querySelector<HTMLButtonElement>("#btn-start-game")!;
+      expect(counter).not.toBeNull();
+      expect(counter.hidden).toBe(false);
+      expect(counter.textContent).toContain("2/3 מוכנים");
+      expect(startBtn.disabled).toBe(false);
+
+      // Only the 2 ready connected human guests get ready badges (not host, bot, or disconnected)
+      expect(hostLobby.element.querySelectorAll('[data-ready-badge="true"]')).toHaveLength(2);
+
+      // Even when 0/3 guests are ready, start remains enabled (non-blocking)
+      hostLobby.patch(
+        {
+          ...room,
+          players: {
+            ...room.players,
+            p_noa: { ...room.players["p_noa"]!, ready: false },
+            p_dan: { ...room.players["p_dan"]!, ready: false },
+          },
+        },
+        "ready",
+      );
+      expect(counter.hidden).toBe(false);
+      expect(counter.textContent).toContain("0/3 מוכנים");
+      expect(startBtn.disabled).toBe(false);
+
+      // When 0 human guests are connected (only host + bot), counter hides
+      hostLobby.patch(
+        {
+          ...room,
+          players: {
+            host_ABC12: room.players["host_ABC12"]!,
+            bot_1: room.players["bot_1"]!,
+          },
+        },
+        "ready",
+      );
+      expect(counter.hidden).toBe(true);
+      expect(startBtn.disabled).toBe(false);
+      hostLobby.dispose();
+
+      // Solo mode never displays readiness counter
+      const soloLobby = createLobbyScreen(
+        room,
+        "host",
+        "host_ABC12",
+        "ready",
+        "https://namesis.app/",
+        "מארח",
+        {
+          onUpdateSettings: vi.fn(),
+          onToggleHostPlays: vi.fn(),
+          onHostNicknameChange: vi.fn(),
+          onAddBot: vi.fn(),
+          onKickPlayer: vi.fn(),
+          onStartGame: vi.fn(),
+          onNotify: vi.fn(),
+        },
+        { soloMode: true },
+      );
+      expect(soloLobby.element.querySelector<HTMLElement>("#lobby-ready-counter")!.hidden).toBe(
+        true,
+      );
+      soloLobby.dispose();
+    });
+
+    it("syncs guest ready toggles on host, clears ready on disconnect/round-start/rematch, and supports optimistic guest toggle", async () => {
+      vi.useFakeTimers();
+      const root = document.createElement("div");
+      document.body.appendChild(root);
+
+      type HostCallbacksArg = Parameters<typeof createHostTransport>[0];
+      let capturedCallbacks: HostCallbacksArg | null = null;
+      const broadcastedRooms: RoomState[] = [];
+
+      vi.mocked(createHostTransport).mockImplementationOnce((callbacks) => {
+        capturedCallbacks = callbacks;
+        let currentCode = "";
+        return {
+          get status() {
+            return "ready" as const;
+          },
+          get roomCode() {
+            return currentCode;
+          },
+          get relayHostToken() {
+            return "mock_relay_token";
+          },
+          get relayPlayerSenders() {
+            return {};
+          },
+          get playerReconnectTokens() {
+            return {};
+          },
+          start(code: string) {
+            currentCode = code;
+            callbacks.onPeerStatusChange("ready", code);
+          },
+          reconnect: vi.fn(),
+          broadcast: vi.fn((r: RoomState) => {
+            broadcastedRooms.push(structuredClone(r));
+          }),
+          kickPeer: vi.fn(),
+          dispose: vi.fn(),
+        };
+      });
+
+      const dispose = mountNamesisApp(root);
+      try {
+        root.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
+        await vi.waitFor(() => {
+          expect(root.querySelector("#btn-start-game")).not.toBeNull();
+        });
+
+        // Use 3 rounds and 20s timer for fast game completion
+        root.querySelector<HTMLInputElement>('input[name="lobby-rounds"][value="3"]')!.click();
+        root.querySelector<HTMLInputElement>('input[name="lobby-timer"][value="20"]')!.click();
+
+        expect(capturedCallbacks).not.toBeNull();
+        capturedCallbacks!.onClientJoin("peer_noa", "נועה", false);
+        capturedCallbacks!.onClientJoin("peer_dan", "דניאל", false);
+
+        const counter = root.querySelector<HTMLElement>("#lobby-ready-counter")!;
+        expect(counter.hidden).toBe(false);
+        expect(counter.textContent).toContain("0/2 מוכנים");
+
+        // Guest 1 marks ready -> counter updates to 1/2 and badge appears
+        capturedCallbacks!.onClientSetReady?.("peer_noa", true);
+        expect(counter.textContent).toContain("1/2 מוכנים");
+        expect(root.querySelectorAll('[data-ready-badge="true"]')).toHaveLength(1);
+
+        // Guest 1 disconnects -> ready cleared, counter shows 0/1
+        capturedCallbacks!.onPeerDisconnected("peer_noa");
+        expect(counter.textContent).toContain("0/1 מוכנים");
+        expect(root.querySelectorAll('[data-ready-badge="true"]')).toHaveLength(0);
+
+        // Guest 1 rejoins -> ready stays false (0/2)
+        capturedCallbacks!.onClientJoin("peer_noa", "נועה", true);
+        expect(counter.textContent).toContain("0/2 מוכנים");
+
+        // Both guests mark ready -> 2/2 מוכנים
+        capturedCallbacks!.onClientSetReady?.("peer_noa", true);
+        capturedCallbacks!.onClientSetReady?.("peer_dan", true);
+        expect(counter.textContent).toContain("2/2 מוכנים");
+
+        // Start Round 1 -> ready flags reset to false on round start
+        broadcastedRooms.length = 0;
+        root.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
+        const roundStartBroadcast = broadcastedRooms.find((r) => r.phase === "countdown");
+        expect(roundStartBroadcast).toBeDefined();
+        expect(roundStartBroadcast!.players["peer_noa"]?.ready).toBe(false);
+        expect(roundStartBroadcast!.players["peer_dan"]?.ready).toBe(false);
+
+        // Play through all 3 rounds to Podium, then click Play Again to return to lobby
+        for (let r = 1; r <= 3; r += 1) {
+          await vi.advanceTimersByTimeAsync(3_500);
+          await vi.advanceTimersByTimeAsync(21_000);
+          root.querySelector<HTMLButtonElement>("#btn-skip-reveal")?.click();
+          root.querySelector<HTMLButtonElement>("#btn-next-round")!.click();
+        }
+        await vi.waitFor(() => {
+          expect(root.querySelector("#btn-play-again")).not.toBeNull();
+        });
+
+        root.querySelector<HTMLButtonElement>("#btn-play-again")!.click();
+        await vi.waitFor(() => {
+          expect(root.querySelector("#lobby-ready-counter")).not.toBeNull();
+        });
+
+        // After rematch reset, readiness is 0/2 with no ready badges
+        const rematchCounter = root.querySelector<HTMLElement>("#lobby-ready-counter")!;
+        expect(rematchCounter.textContent).toContain("0/2 מוכנים");
+        expect(root.querySelectorAll('[data-ready-badge="true"]')).toHaveLength(0);
+      } finally {
+        dispose();
+        root.remove();
+        vi.useRealTimers();
+      }
+    });
+  });
 });

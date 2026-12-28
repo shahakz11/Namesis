@@ -11,6 +11,7 @@
 
 import {
   Bot,
+  Check,
   ChevronLeft,
   Crown,
   Eye,
@@ -133,6 +134,7 @@ export interface LobbyCallbacks {
   onHostNicknameChange: (nickname: string) => void;
   onUpdateAvatar?: (avatar: PlayerAvatar) => void;
   onUpdateNickname?: (nickname: string) => void;
+  onToggleReady?: (ready: boolean) => void;
   onAddBot: (count: number) => void;
   onKickPlayer: (playerId: string) => void;
   onUnblockPlayer?: (playerId: string) => void;
@@ -301,7 +303,7 @@ function getPlayerListSignature(room: RoomState): string {
   return Object.values(room.players)
     .map(
       (p) =>
-        `${p.id}|${p.nickname}|${p.isHost ? 1 : 0}|${p.isBot ? 1 : 0}|${p.avatarEmoji ?? ""}|${p.avatarColor ?? ""}|${p.botEmoji ?? ""}|${p.botTag ?? ""}|${p.connected ? 1 : 0}`,
+        `${p.id}|${p.nickname}|${p.isHost ? 1 : 0}|${p.isBot ? 1 : 0}|${p.avatarEmoji ?? ""}|${p.avatarColor ?? ""}|${p.botEmoji ?? ""}|${p.botTag ?? ""}|${p.connected ? 1 : 0}|${p.ready ? 1 : 0}`,
     )
     .join("\n");
 }
@@ -778,6 +780,16 @@ export function createLobbyScreen(
               className:
                 "px-2 py-0.5 rounded-full bg-rose-500/20 border border-rose-400/40 text-rose-200 text-[11px] font-bold",
               text: "מנותק",
+            }),
+          );
+        }
+        if (player.ready && player.connected && !player.isHost && !player.isBot) {
+          badges.push(
+            el("span", {
+              className:
+                "inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-500/35 text-emerald-300 text-[11px] font-bold",
+              text: "✓ מוכן",
+              dataset: { readyBadge: "true" },
             }),
           );
         }
@@ -1349,6 +1361,7 @@ export function createLobbyScreen(
   const spectatorKnobBase =
     "inline-block w-5 h-5 rounded-full bg-white shadow transition-transform duration-200";
   let playerSettingsSummary: HTMLElement | null = null;
+  let guestReadyBtn: HTMLButtonElement | null = null;
 
   const pillClass = (active: boolean): string =>
     soloMode
@@ -1894,6 +1907,26 @@ export function createLobbyScreen(
       );
     }
 
+    if (!isSpectator) {
+      guestReadyBtn = el("button", {
+        id: "btn-toggle-ready",
+        className:
+          "w-full min-h-[48px] rounded-2xl border font-black text-base px-5 inline-flex items-center justify-center gap-2 transition active:scale-[0.99]",
+        text: "מוכן!",
+        attrs: {
+          type: "button",
+          "aria-pressed": "false",
+        },
+        on: {
+          click: () => {
+            const self = localPlayerId ? currentRoom.players[localPlayerId] : undefined;
+            const nextReady = !(self?.ready === true);
+            callbacks.onToggleReady?.(nextReady);
+          },
+        },
+      });
+    }
+
     settingsCard.append(
       el("h2", {
         className: "text-base font-black text-white text-center",
@@ -1901,6 +1934,7 @@ export function createLobbyScreen(
           ? "מחובר לחדר כצופה! ממתינים למארח שיתחיל..."
           : "מחובר לחדר! ממתינים למארח שיתחיל...",
       }),
+      ...(guestReadyBtn ? [guestReadyBtn] : []),
       playerSettingsSummary,
     );
   }
@@ -1916,7 +1950,7 @@ export function createLobbyScreen(
     {
       id: "btn-start-game",
       className:
-        "w-full min-h-[54px] rounded-2xl btn-primary-glow disabled:opacity-45 disabled:pointer-events-none text-white font-black text-lg px-6 inline-flex items-center justify-center gap-2.5",
+        "flex-1 min-h-[54px] rounded-2xl btn-primary-glow disabled:opacity-45 disabled:pointer-events-none text-white font-black text-lg px-6 inline-flex items-center justify-center gap-2.5",
       attrs: { type: "button" },
       on: {
         click: () => {
@@ -1928,6 +1962,25 @@ export function createLobbyScreen(
     icon(Play, "w-5 h-5"),
     el("span", { text: "התחל משחק!" }),
   );
+
+  const readyCounterText = el("span", {
+    text: "0/0 מוכנים",
+    dataset: { readyCounterText: "true" },
+  });
+
+  const readyCounterPill = el(
+    "div",
+    {
+      id: "lobby-ready-counter",
+      className:
+        "hidden inline-flex items-center justify-center gap-2 px-4 min-h-[54px] rounded-full bg-emerald-950/90 border border-emerald-500/40 text-emerald-300 text-sm font-bold whitespace-nowrap shadow-md shrink-0",
+      attrs: { role: "status", "aria-live": "polite" },
+      dataset: { readyCounter: "true" },
+    },
+    icon(Check, "w-4 h-4 text-emerald-400 shrink-0"),
+    readyCounterText,
+  );
+  readyCounterPill.hidden = true;
 
   const stickyStartBar = isHost
     ? el(
@@ -1945,7 +1998,7 @@ export function createLobbyScreen(
               : "w-full max-w-5xl mx-auto space-y-1.5",
           },
           startHelper,
-          startBtn,
+          el("div", { className: "flex items-center gap-3" }, startBtn, readyCounterPill),
         ),
       )
     : null;
@@ -2330,6 +2383,15 @@ export function createLobbyScreen(
         roomCountry,
       ).length;
       const hasValidCustomPool = activeMode !== "custom" || customPoolCount > 0;
+      const humanGuests = players.filter((p) => !p.isHost && !p.isBot && p.connected);
+      const readyGuestsCount = humanGuests.filter((p) => p.ready === true).length;
+      const showReadyCounter = !soloMode && humanGuests.length > 0;
+      readyCounterPill.hidden = !showReadyCounter;
+      readyCounterPill.classList.toggle("hidden", !showReadyCounter);
+      if (showReadyCounter) {
+        readyCounterText.textContent = `${readyGuestsCount}/${humanGuests.length} מוכנים`;
+      }
+
       const canStart = connectedCount >= 2 && hasValidCustomPool;
       startBtn.disabled = !canStart;
       if (connectedCount < 2) {
@@ -2346,6 +2408,15 @@ export function createLobbyScreen(
         syncScrollPaddingBottom();
       }
     } else if (playerSettingsSummary) {
+      if (guestReadyBtn) {
+        const selfPlayer = localPlayerId ? room.players[localPlayerId] : undefined;
+        const isReady = Boolean(selfPlayer?.ready);
+        guestReadyBtn.setAttribute("aria-pressed", String(isReady));
+        guestReadyBtn.textContent = isReady ? "מוכן ✓" : "מוכן!";
+        guestReadyBtn.className = isReady
+          ? "w-full min-h-[48px] rounded-2xl border border-emerald-400/50 bg-emerald-500/20 hover:bg-emerald-500/25 text-emerald-200 font-black text-base px-5 inline-flex items-center justify-center gap-2 transition active:scale-[0.99] shadow-[0_0_20px_rgba(16,185,129,0.2)]"
+          : "w-full min-h-[48px] rounded-2xl border border-emerald-500/35 bg-emerald-950/50 hover:bg-emerald-900/60 text-emerald-100 font-black text-base px-5 inline-flex items-center justify-center gap-2 transition active:scale-[0.99]";
+      }
       const activeCountry = resolveGameCountry(room.settings.country);
       const customPool =
         activeMode === "custom"
