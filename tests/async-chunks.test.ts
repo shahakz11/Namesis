@@ -7,6 +7,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as nameInsights from "@/data/nameInsights";
 import { createRoomState } from "@/engine";
+import * as database from "@/engine/database";
+import * as scoring from "@/engine/scoring";
 import * as clientTransport from "@/network/clientTransport";
 import * as hostTransport from "@/network/hostTransport";
 import { getActiveAnnouncerElement } from "@/ui/announcer";
@@ -23,12 +25,16 @@ import {
   avatarPickerLoader,
   clientTransportLoader,
   countdownScreenLoader,
+  databaseLoader,
+  hostStatusBannerLoader,
   hostTransportLoader,
   lobbyScreenLoader,
   modalsLoader,
   nameInsightsCardLoader,
+  reactionsLoader,
   registerLoadedDeferredModules,
   resetLoadedDeferredModules,
+  scoringLoader,
 } from "@/ui/lazyModules";
 import * as modals from "@/ui/modals";
 import * as countdown from "@/ui/screens/countdown";
@@ -84,6 +90,8 @@ describe("async chunk loaders and race-free guards", () => {
       avatarPicker,
       nameInsightsCard,
       nameInsights,
+      scoring,
+      database,
       reactions,
       hostStatusBanner,
       dailyChallengeBanner,
@@ -105,6 +113,10 @@ describe("async chunk loaders and race-free guards", () => {
     expect(modalsLoader.get()).toBeNull();
     expect(avatarPickerLoader.get()).toBeNull();
     expect(nameInsightsCardLoader.get()).toBeNull();
+    expect(scoringLoader.get()).toBeNull();
+    expect(databaseLoader.get()).toBeNull();
+    expect(reactionsLoader.get()).toBeNull();
+    expect(hostStatusBannerLoader.get()).toBeNull();
 
     dispose();
   });

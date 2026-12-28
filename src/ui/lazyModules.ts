@@ -18,6 +18,8 @@ type ClientTransportModule = typeof import("@/network/clientTransport");
 type AvatarPickerModule = typeof import("./components/avatarPicker");
 type NameInsightsCardModule = typeof import("./components/nameInsightsCard");
 type NameInsightsDataModule = typeof import("@/data/nameInsights");
+type ScoringModule = typeof import("@/engine/scoring");
+type DatabaseModule = typeof import("@/engine/database");
 type ReactionsModule = typeof import("./components/reactions");
 type HostStatusBannerModule = typeof import("./components/hostStatusBanner");
 type DailyChallengeBannerModule = typeof import("./components/dailyChallengeBanner");
@@ -35,6 +37,8 @@ export interface DeferredModulesRegistry {
   avatarPicker?: AvatarPickerModule;
   nameInsightsCard?: NameInsightsCardModule;
   nameInsights?: NameInsightsDataModule;
+  scoring?: ScoringModule;
+  database?: DatabaseModule;
   reactions?: ReactionsModule;
   hostStatusBanner?: HostStatusBannerModule;
   dailyChallengeBanner?: DailyChallengeBannerModule;
@@ -125,6 +129,12 @@ export const nameInsightsCardLoader = createLazyModuleLoader<NameInsightsCardMod
 export const nameInsightsDataLoader = createLazyModuleLoader<NameInsightsDataModule>(
   () => import("@/data/nameInsights"),
 );
+export const scoringLoader = createLazyModuleLoader<ScoringModule>(
+  () => import("@/engine/scoring"),
+);
+export const databaseLoader = createLazyModuleLoader<DatabaseModule>(
+  () => import("@/engine/database"),
+);
 export const reactionsLoader = createLazyModuleLoader<ReactionsModule>(
   () => import("./components/reactions"),
 );
@@ -150,6 +160,8 @@ export function registerLoadedDeferredModules(registry: DeferredModulesRegistry)
   if (registry.avatarPicker) avatarPickerLoader.register(registry.avatarPicker);
   if (registry.nameInsightsCard) nameInsightsCardLoader.register(registry.nameInsightsCard);
   if (registry.nameInsights) nameInsightsDataLoader.register(registry.nameInsights);
+  if (registry.scoring) scoringLoader.register(registry.scoring);
+  if (registry.database) databaseLoader.register(registry.database);
   if (registry.reactions) reactionsLoader.register(registry.reactions);
   if (registry.hostStatusBanner) hostStatusBannerLoader.register(registry.hostStatusBanner);
   if (registry.dailyChallengeBanner) {
@@ -172,6 +184,8 @@ export function resetLoadedDeferredModules(): void {
   avatarPickerLoader.reset();
   nameInsightsCardLoader.reset();
   nameInsightsDataLoader.reset();
+  scoringLoader.reset();
+  databaseLoader.reset();
   reactionsLoader.reset();
   hostStatusBannerLoader.reset();
   dailyChallengeBannerLoader.reset();
