@@ -9,8 +9,10 @@ import {
   resolveResultsAutoAdvanceSec,
 } from "@/types";
 import type { NameInsights } from "../data/nameInsights";
-import { createLobbyScreen, createResultsScreen, mountNamesisApp } from "./index";
+import { mountNamesisApp } from "./app";
 import { nameInsightsDataLoader } from "./lazyModules";
+import { createLobbyScreen } from "./screens/lobby";
+import { createResultsScreen } from "./screens/results";
 
 vi.mock("qrcode", () => ({
   default: {
