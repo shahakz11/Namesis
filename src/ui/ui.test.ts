@@ -14870,6 +14870,9 @@ describe("Semantic High-Contrast Button & Placeholder Tokens (WCAG 2.2 SC 1.4.3)
       { token: "bg-rose-500", regex: /(?:^|[\s"'`])bg-rose-500(?:$|[\s"'`])/ },
       { token: "hover:bg-rose-500", regex: /(?:^|[\s"'`])hover:bg-rose-500(?:$|[\s"'`])/ },
       { token: "hover:bg-emerald-500", regex: /(?:^|[\s"'`])hover:bg-emerald-500(?:$|[\s"'`])/ },
+      { token: "from-indigo-500", regex: /(?:^|[\s"'`])from-indigo-500(?:$|[\s"'`])/ },
+      { token: "to-cyan-500", regex: /(?:^|[\s"'`])to-cyan-500(?:$|[\s"'`])/ },
+      { token: "hover:brightness-110", regex: /(?:^|[\s"'`])hover:brightness-110(?:$|[\s"'`])/ },
     ];
 
     for (const relPath of uiFiles) {
@@ -16211,6 +16214,13 @@ describe("Read-Only Spectator Mode", () => {
     const specPill = root.querySelector<HTMLElement>("#home-spectator-pill")!;
 
     expect(bannerSpectateBtn.hidden).toBe(false);
+    expect(bannerSpectateBtn.classList.contains("from-indigo-600")).toBe(true);
+    expect(bannerSpectateBtn.classList.contains("to-cyan-700")).toBe(true);
+    expect(bannerSpectateBtn.classList.contains("hover:from-indigo-700")).toBe(true);
+    expect(bannerSpectateBtn.classList.contains("hover:to-cyan-800")).toBe(true);
+    expect(bannerSpectateBtn.classList.contains("from-indigo-500")).toBe(false);
+    expect(bannerSpectateBtn.classList.contains("to-cyan-500")).toBe(false);
+    expect(bannerSpectateBtn.classList.contains("hover:brightness-110")).toBe(false);
     expect(retryBtn.hidden).toBe(true);
     expect(joinBtn.disabled).toBe(true);
     expect(specPill.hidden).toBe(false);
