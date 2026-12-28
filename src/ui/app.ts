@@ -102,12 +102,13 @@ import {
   type RoundPhase,
   type RoundResult,
   resolveGameCountry,
+  resolveResultsAutoAdvanceSec,
   type ScoringErrorKind,
   type Spectator,
   sanitizeRoomCode,
 } from "@/types";
 import { announcePolite, mountAnnouncerScope } from "./announcer";
-import { createHostStatusBanner, isHostBannerAlertStatus } from "./components/hostStatusBanner";
+import type { HostBannerAlertStatus, HostStatusBannerView } from "./components/hostStatusBanner";
 import type { ReactionOverlayHandle } from "./components/reactions";
 import {
   createScreenRecoveryCard,
@@ -117,6 +118,7 @@ import { el, icon, stopConfetti } from "./dom";
 import {
   clientTransportLoader,
   countdownScreenLoader,
+  hostStatusBannerLoader,
   hostTransportLoader,
   inputScreenLoader,
   lobbyScreenLoader,
@@ -136,7 +138,7 @@ import { createHomeScreen, type HomeJoinErrorField, type HomeScreenView } from "
 import type { InputView } from "./screens/input";
 import type { BlockedPlayerInfo, LobbyView } from "./screens/lobby";
 import type { PodiumDailyChallengeInfo, PodiumView } from "./screens/podium";
-import type { ResultsView } from "./screens/results";
+import type { ResultsAutoAdvancePauseReason, ResultsView } from "./screens/results";
 
 export interface ToastAction {
   label: string;
@@ -824,6 +826,9 @@ export function mountNamesisApp(
   let lastTickWholeSec = -1;
   let scheduledBotSubmissions: ScheduledBotSubmission[] = [];
   let roundExtensionsUsed = 0;
+  const RESULTS_AUTO_ADVANCE_EXTENSION_MS = 10_000;
+  let resultsAutoAdvanceStartedToken = -1;
+  let resultsAutoAdvancePauseReason: ResultsAutoAdvancePauseReason | null = null;
   let pendingFlushBotsOnRetry = false;
   const pendingBotGuesses = new Map<string, string>();
   let pendingBotGuessesRound = -1;
@@ -1180,9 +1185,23 @@ export function mountNamesisApp(
     hostTransport.reconnect();
   };
 
-  const hostStatusBanner = createHostStatusBanner({
-    onReconnect: handleHostReconnect,
-  });
+  const isHostBannerAlertStatus = (status: PeerStatus): status is HostBannerAlertStatus =>
+    status === "reconnecting" || status === "offline" || status === "error";
+
+  let hostStatusBanner: HostStatusBannerView | null = null;
+  const ensureHostStatusBanner = (
+    mod: typeof import("./components/hostStatusBanner"),
+  ): HostStatusBannerView => {
+    if (!hostStatusBanner) {
+      hostStatusBanner = mod.createHostStatusBanner({
+        onReconnect: handleHostReconnect,
+      });
+      if (screenMount.parentNode) {
+        screenMount.before(hostStatusBanner.element);
+      }
+    }
+    return hostStatusBanner;
+  };
 
   const syncHostStatusBanner = (): void => {
     const showBanner =
@@ -1191,7 +1210,27 @@ export function mountNamesisApp(
       role === "host" &&
       !isSoloSession &&
       isHostBannerAlertStatus(peerStatus);
-    hostStatusBanner.update(showBanner && isHostBannerAlertStatus(peerStatus) ? peerStatus : null);
+    const nextStatus = showBanner && isHostBannerAlertStatus(peerStatus) ? peerStatus : null;
+    if (hostStatusBanner) {
+      hostStatusBanner.update(nextStatus);
+      return;
+    }
+    if (!nextStatus) return;
+    const cachedMod = hostStatusBannerLoader.get();
+    if (cachedMod) {
+      ensureHostStatusBanner(cachedMod).update(nextStatus);
+      return;
+    }
+    void hostStatusBannerLoader
+      .load()
+      .then((mod) => {
+        if (disposed) return;
+        ensureHostStatusBanner(mod);
+        syncHostStatusBanner();
+      })
+      .catch(() => {
+        // Non-critical status banner chunk; ignore transient load failures.
+      });
   };
 
   const screenMount = el("main", {
@@ -1231,11 +1270,18 @@ export function mountNamesisApp(
   const LOCAL_HOST_REACTION_WINDOW_MS = 10_000;
   const LOCAL_HOST_REACTION_MAX_PER_WINDOW = 6;
 
+  const cachedHostBannerMod = hostStatusBannerLoader.get();
+  if (cachedHostBannerMod) {
+    hostStatusBanner = cachedHostBannerMod.createHostStatusBanner({
+      onReconnect: handleHostReconnect,
+    });
+  }
+
   root.append(
     auroraLayer,
     skipLink,
     topNav,
-    hostStatusBanner.element,
+    ...(hostStatusBanner ? [hostStatusBanner.element] : []),
     screenMount,
     toastRegion,
     modalRoot,
@@ -1610,7 +1656,7 @@ export function mountNamesisApp(
 
   const computeCurrentRemainingMs = (): number => {
     if (!room) return 0;
-    if (room.phase !== "countdown" && room.phase !== "input") return 0;
+    if (room.phase !== "countdown" && room.phase !== "input" && room.phase !== "results") return 0;
     if (phaseTimerInterval !== null) {
       return Math.max(
         0,
@@ -1701,7 +1747,7 @@ export function mountNamesisApp(
   };
 
   const startSyncedPhaseTimer = (
-    phase: "countdown" | "input",
+    phase: "countdown" | "input" | "results",
     remainingMs: number,
     totalMs: number,
     expectedToken: number,
@@ -1717,7 +1763,7 @@ export function mountNamesisApp(
         stopPhaseTimer();
         return;
       }
-      if (room.phase !== phase || (phase === "input" && room.isPaused)) {
+      if (room.phase !== phase || ((phase === "input" || phase === "results") && room.isPaused)) {
         stopPhaseTimer();
         return;
       }
@@ -1738,7 +1784,7 @@ export function mountNamesisApp(
             beginInputPhase(expectedToken);
           }
         }
-      } else {
+      } else if (phase === "input") {
         mountedView?.input?.updateTimer(leftMs, timerTotalDurationMs);
         if (wholeSec < lastTickWholeSec && wholeSec <= 5 && wholeSec >= 1) {
           playCue("timer_urgent");
@@ -1750,6 +1796,24 @@ export function mountNamesisApp(
             void finalizeRound();
           }
         }
+      } else {
+        if (role === "host" && !canAutoAdvanceFromResults(room)) {
+          stopResultsAutoAdvance();
+          return;
+        }
+        mountedView?.results?.updateAutoAdvanceTimer(leftMs, timerTotalDurationMs);
+        lastTickWholeSec = wholeSec;
+        if (leftMs <= 0) {
+          stopPhaseTimer();
+          if (
+            role === "host" &&
+            room.roundToken === expectedToken &&
+            room.phase === "results" &&
+            canAutoAdvanceFromResults(room)
+          ) {
+            advanceFromResults();
+          }
+        }
       }
     };
 
@@ -1757,8 +1821,10 @@ export function mountNamesisApp(
     if (phase === "countdown") {
       mountedView?.countdown?.updateSeconds(Math.max(1, lastTickWholeSec));
       playCue("countdown_tick");
-    } else {
+    } else if (phase === "input") {
       mountedView?.input?.updateTimer(timerAnchorRemainingMs, timerTotalDurationMs);
+    } else {
+      mountedView?.results?.updateAutoAdvanceTimer(timerAnchorRemainingMs, timerTotalDurationMs);
     }
 
     phaseTimerInterval = window.setInterval(tick, 100);
@@ -1818,6 +1884,7 @@ export function mountNamesisApp(
     room.isFinalizingRound = false;
     room.scoringError = null;
     room.isPaused = false;
+    resultsAutoAdvancePauseReason = null;
     roundExtensionsUsed = 0;
     pendingFlushBotsOnRetry = false;
     const token = room.roundToken;
@@ -2235,6 +2302,147 @@ export function mountNamesisApp(
     mountedView?.input?.updateTimer(nextRemainingMs, nextTotalMs);
   };
 
+  const canAutoAdvanceFromResults = (targetRoom: RoomState): boolean => {
+    if (isSoloSession || activeDailyChallenge) return false;
+    if (targetRoom.phase !== "results" || targetRoom.scoringError) return false;
+    const autoAdvanceSec = resolveResultsAutoAdvanceSec(targetRoom.settings, {
+      soloMode: isSoloSession,
+      dailyChallenge: Boolean(activeDailyChallenge),
+    });
+    if (autoAdvanceSec <= 0) return false;
+    const isFinalRound = targetRoom.round >= targetRoom.settings.roundsCount;
+    return isFinalRound || countActivePlayers(targetRoom) >= 2;
+  };
+
+  const stopResultsAutoAdvance = (): void => {
+    stopPhaseTimer();
+    resultsAutoAdvancePauseReason = null;
+    if (!room || role !== "host") return;
+    room.isPaused = false;
+    room.roundRemainingMs = 0;
+    room.roundTotalDurationMs = 0;
+    room.roundEndsAt = null;
+    broadcastHostRoom();
+    mountedView?.results?.patch(room);
+    mountedView?.results?.updateAutoAdvanceTimer(0, 0);
+  };
+
+  const startResultsAutoAdvanceIfEligible = (): void => {
+    if (!room || role !== "host") return;
+    if (!canAutoAdvanceFromResults(room)) return;
+    if (resultsAutoAdvanceStartedToken === room.roundToken) return;
+
+    const autoAdvanceSec = resolveResultsAutoAdvanceSec(room.settings, {
+      soloMode: isSoloSession,
+      dailyChallenge: Boolean(activeDailyChallenge),
+    });
+    const durationMs = autoAdvanceSec * 1000;
+    if (durationMs <= 0) return;
+
+    resultsAutoAdvanceStartedToken = room.roundToken;
+    resultsAutoAdvancePauseReason = null;
+    room.isPaused = false;
+    room.roundRemainingMs = durationMs;
+    room.roundTotalDurationMs = durationMs;
+    room.roundEndsAt = Date.now() + durationMs;
+
+    startSyncedPhaseTimer("results", durationMs, durationMs, room.roundToken);
+    broadcastHostRoom();
+    mountedView?.results?.patch(room);
+    mountedView?.results?.updateAutoAdvanceTimer(durationMs, durationMs);
+  };
+
+  const pauseResultsAutoAdvance = (reason?: ResultsAutoAdvancePauseReason): void => {
+    if (!room || role !== "host" || room.phase !== "results" || room.isPaused) return;
+    if (!canAutoAdvanceFromResults(room)) return;
+    if (room.roundTotalDurationMs <= 0 && phaseTimerInterval === null) return;
+
+    const remainingMs = computeCurrentRemainingMs();
+    stopPhaseTimer();
+
+    room.isPaused = true;
+    room.roundRemainingMs = remainingMs;
+    room.roundEndsAt = null;
+    resultsAutoAdvancePauseReason = reason ?? null;
+
+    broadcastHostRoom();
+    mountedView?.results?.patch(room);
+    mountedView?.results?.updateAutoAdvanceTimer(remainingMs, room.roundTotalDurationMs);
+  };
+
+  const resumeResultsAutoAdvance = (): void => {
+    if (!room || role !== "host" || room.phase !== "results" || !room.isPaused) return;
+    if (!canAutoAdvanceFromResults(room)) return;
+
+    const remainingMs = Math.max(0, room.roundRemainingMs);
+    const autoAdvanceSec = resolveResultsAutoAdvanceSec(room.settings, {
+      soloMode: isSoloSession,
+      dailyChallenge: Boolean(activeDailyChallenge),
+    });
+    const totalMs = Math.max(1000, room.roundTotalDurationMs || autoAdvanceSec * 1000);
+
+    room.isPaused = false;
+    resultsAutoAdvancePauseReason = null;
+
+    if (remainingMs <= 0) {
+      advanceFromResults();
+      return;
+    }
+
+    room.roundEndsAt = Date.now() + remainingMs;
+    startSyncedPhaseTimer("results", remainingMs, totalMs, room.roundToken);
+    broadcastHostRoom();
+    mountedView?.results?.patch(room);
+    mountedView?.results?.updateAutoAdvanceTimer(remainingMs, totalMs);
+  };
+
+  const togglePauseResultsAutoAdvance = (): void => {
+    if (!room || role !== "host" || room.phase !== "results") return;
+    if (room.isPaused) {
+      resumeResultsAutoAdvance();
+    } else {
+      pauseResultsAutoAdvance();
+    }
+  };
+
+  const extendResultsAutoAdvance = (): void => {
+    if (!room || role !== "host" || room.phase !== "results") return;
+    if (!canAutoAdvanceFromResults(room)) return;
+    if (room.roundTotalDurationMs <= 0 && phaseTimerInterval === null) return;
+
+    const currentRemainingMs = computeCurrentRemainingMs();
+    const nextRemainingMs = currentRemainingMs + RESULTS_AUTO_ADVANCE_EXTENSION_MS;
+    const autoAdvanceSec = resolveResultsAutoAdvanceSec(room.settings, {
+      soloMode: isSoloSession,
+      dailyChallenge: Boolean(activeDailyChallenge),
+    });
+    const baseTotalMs =
+      room.roundTotalDurationMs > 0 ? room.roundTotalDurationMs : autoAdvanceSec * 1000;
+    const nextTotalMs = baseTotalMs + RESULTS_AUTO_ADVANCE_EXTENSION_MS;
+
+    room.roundRemainingMs = nextRemainingMs;
+    room.roundTotalDurationMs = nextTotalMs;
+
+    if (!room.isPaused) {
+      room.roundEndsAt = Date.now() + nextRemainingMs;
+      if (phaseTimerInterval !== null) {
+        timerAnchorPerfMs = performance.now();
+        timerAnchorRemainingMs = nextRemainingMs;
+        timerTotalDurationMs = Math.max(1000, nextTotalMs);
+        lastTickWholeSec = Math.ceil(nextRemainingMs / 1000);
+      } else {
+        startSyncedPhaseTimer("results", nextRemainingMs, nextTotalMs, room.roundToken);
+      }
+    } else {
+      room.roundEndsAt = null;
+      timerTotalDurationMs = Math.max(1000, nextTotalMs);
+    }
+
+    broadcastHostRoom();
+    mountedView?.results?.patch(room);
+    mountedView?.results?.updateAutoAdvanceTimer(nextRemainingMs, nextTotalMs);
+  };
+
   const maybeAdvanceInputRound = (): void => {
     if (!room) return;
     if (areAllActiveSubmitted(room)) {
@@ -2245,6 +2453,15 @@ export function mountNamesisApp(
   };
 
   const syncHostAfterPlayerDeparture = (): void => {
+    if (
+      room &&
+      room.phase === "results" &&
+      !canAutoAdvanceFromResults(room) &&
+      (phaseTimerInterval !== null || room.roundTotalDurationMs > 0 || room.isPaused)
+    ) {
+      stopResultsAutoAdvance();
+      return;
+    }
     broadcastHostRoom();
     patchActiveRoomView();
     if (room && room.phase === "input" && !room.isPaused) {
@@ -2431,6 +2648,11 @@ export function mountNamesisApp(
     room.scoringError = null;
     applyRoundResultsToRoom(room, targetRound, results);
     room.isFinalizingRound = false;
+    room.isPaused = false;
+    room.roundRemainingMs = 0;
+    room.roundTotalDurationMs = 0;
+    room.roundEndsAt = null;
+    resultsAutoAdvancePauseReason = null;
     room.phase = "results";
     broadcastHostRoom({ immediateStorage: true });
     syncScreenView();
@@ -2455,6 +2677,11 @@ export function mountNamesisApp(
     }
     applyRoundResultsToRoom(room, targetRound, []);
     room.isFinalizingRound = false;
+    room.isPaused = false;
+    room.roundRemainingMs = 0;
+    room.roundTotalDurationMs = 0;
+    room.roundEndsAt = null;
+    resultsAutoAdvancePauseReason = null;
     room.phase = "results";
     broadcastHostRoom({ immediateStorage: true });
     syncScreenView();
@@ -2462,6 +2689,12 @@ export function mountNamesisApp(
 
   const advanceFromResults = (): void => {
     if (!room || role !== "host" || room.phase !== "results") return;
+    stopPhaseTimer();
+    room.isPaused = false;
+    room.roundEndsAt = null;
+    room.roundRemainingMs = 0;
+    room.roundTotalDurationMs = 0;
+    resultsAutoAdvancePauseReason = null;
     if (room.round >= room.settings.roundsCount) {
       const activeCountry = room.settings.country ?? DEFAULT_COUNTRY_CODE;
       if (activeDailyChallenge && localPlayerId) {
@@ -2531,6 +2764,8 @@ export function mountNamesisApp(
     clearBotTimeouts();
     clearPendingBotGuesses();
     stopPhaseTimer();
+    resultsAutoAdvanceStartedToken = -1;
+    resultsAutoAdvancePauseReason = null;
     activeDailyChallenge = null;
     lastDailyPodiumInfo = null;
     lastSoloPodiumRecord = null;
@@ -3062,6 +3297,80 @@ export function mountNamesisApp(
         target.nickname = resolved;
         broadcastHostRoom();
         patchActiveRoomView();
+      },
+      onClientClaimSeat: (playerId, requestedNickname, avatar) => {
+        if (!room || role !== "host") {
+          return { accepted: false, reason: "החדר אינו פעיל" };
+        }
+        if (!isSafeIdentifier(playerId, 2, 64)) {
+          return { accepted: false, reason: "מזהה שחקן לא תקין" };
+        }
+        if (isReservedLocalPlayerId(playerId)) {
+          return { accepted: false, reason: "מזהה השחקן שמור למארח או לבוט" };
+        }
+        if (room.phase !== "lobby") {
+          return { accepted: false, reason: "ניתן לתפוס מושב רק בלובי" };
+        }
+        if (room.isLocked) {
+          return {
+            accepted: false,
+            reason: "החדר נעול על ידי המארח ולא ניתן לתפוס מושב כרגע",
+          };
+        }
+        const existingSpectator = getOwnRecordValue(room.spectators, playerId);
+        if (!existingSpectator) {
+          return { accepted: false, reason: "רק צופים מחוברים יכולים לתפוס מושב" };
+        }
+        const trimmedRequested = requestedNickname?.trim().slice(0, 18) ?? "";
+        const desiredNickname =
+          trimmedRequested.length >= 2 ? trimmedRequested : existingSpectator.nickname;
+        const blockedReason = "הוסרת מהחדר על ידי המארח ולא ניתן להצטרף מחדש כרגע";
+        if (
+          isPlayerBlockedFromRoom(playerId, desiredNickname) ||
+          isPlayerBlockedFromRoom(playerId, existingSpectator.nickname)
+        ) {
+          return { accepted: false, reason: blockedReason };
+        }
+        if (Object.keys(room.players).length >= MAX_PLAYERS_PER_ROOM) {
+          return {
+            accepted: false,
+            reason: `החדר מלא (מקסימום ${MAX_PLAYERS_PER_ROOM} שחקנים)`,
+          };
+        }
+
+        const assignedNickname = disambiguateNickname(desiredNickname, room.players);
+        const fallbackAvatar = getFallbackAvatar(playerId);
+        if (room.spectators) {
+          delete room.spectators[playerId];
+        }
+        const player: Player = {
+          id: playerId,
+          nickname: assignedNickname,
+          score: 0,
+          isBot: false,
+          isHost: false,
+          avatarEmoji: isValidAvatarEmoji(avatar?.emoji) ? avatar.emoji : fallbackAvatar.emoji,
+          avatarColor: isValidAvatarColor(avatar?.color) ? avatar.color : fallbackAvatar.color,
+          connected: true,
+          joinedMidRound: false,
+          streak: 0,
+          validRounds: 0,
+          firstPlaceCount: 0,
+          bestRarityCount: null,
+        };
+        room.players[playerId] = player;
+        playCue("join");
+        broadcastHostRoom({ immediateStorage: true });
+        if (hostBatchDepth === 0) {
+          syncHeaderChrome();
+        }
+        patchActiveRoomView();
+        return {
+          accepted: true,
+          role: "player",
+          assignedNickname,
+          room: sanitizeRoomForPeer(room, playerId),
+        };
       },
       onClientSubmit: (playerId, targetRound, guess) => {
         if (!room || role !== "host") return;
@@ -3655,22 +3964,46 @@ export function mountNamesisApp(
             return;
           }
 
+          const prevRole = role;
           const resolvedClientRole: "player" | "spectator" =
-            ack.role === "spectator" || asSpectator ? "spectator" : "player";
+            ack.role === "spectator"
+              ? "spectator"
+              : ack.role === "player"
+                ? "player"
+                : asSpectator
+                  ? "spectator"
+                  : "player";
+          const promotedFromSpectator = prevRole === "spectator" && resolvedClientRole === "player";
           role = resolvedClientRole;
-          const finalNick = ack.assignedNickname || nickname;
+          const existingSession = loadPlayerSession();
+          const finalNick = ack.assignedNickname || existingSession?.nickname || nickname;
           localPlayerId = ack.playerId;
+          const syncedPromotedPlayer = ack.room
+            ? getOwnRecordValue(ack.room.players, ack.playerId)
+            : undefined;
+          const resolvedAvatarEmoji =
+            syncedPromotedPlayer?.avatarEmoji ??
+            (promotedFromSpectator ? preferredAvatar.emoji : activeAvatar.emoji);
+          const resolvedAvatarColor =
+            syncedPromotedPlayer?.avatarColor ??
+            (promotedFromSpectator ? preferredAvatar.color : activeAvatar.color);
           savePlayerSession({
             playerId: ack.playerId,
             roomCode: code,
             nickname: finalNick,
             role: resolvedClientRole,
-            avatarEmoji: activeAvatar.emoji,
-            avatarColor: activeAvatar.color,
-            reconnectToken: ack.reconnectToken ?? savedReconnectToken,
+            avatarEmoji: resolvedAvatarEmoji,
+            avatarColor: resolvedAvatarColor,
+            reconnectToken:
+              ack.reconnectToken ?? existingSession?.reconnectToken ?? savedReconnectToken,
             savedAt: Date.now(),
           });
           updateUrlRoomParam(code);
+
+          if (promotedFromSpectator) {
+            syncHeaderChrome();
+            showToast("תפסת מושב במשחק!");
+          }
 
           if (ack.room) {
             applyIncomingRoomSync(ack.room);
@@ -3713,6 +4046,7 @@ export function mountNamesisApp(
             homeSpectatorCount = 0;
             mountedView?.home?.updateJoinStatus(false, homeError, homeErrorField);
           } else {
+            mountedView?.lobby?.resetClaimPending?.();
             showToast(message || "שגיאת תקשורת עם המארח");
           }
         },
@@ -3803,19 +4137,61 @@ export function mountNamesisApp(
     mountedView?.input?.updateTimer(frozenRemainingMs, totalMs);
   };
 
+  const syncIncomingResultsTimer = (incoming: RoomState, serverNow?: number): void => {
+    const autoAdvanceSec = resolveResultsAutoAdvanceSec(incoming.settings);
+    const hasSyncedTimer =
+      autoAdvanceSec > 0 &&
+      (incoming.roundRemainingMs > 0 ||
+        incoming.roundEndsAt !== null ||
+        (incoming.isPaused && incoming.roundTotalDurationMs > 0));
+
+    if (!hasSyncedTimer) {
+      stopPhaseTimer();
+      mountedView?.results?.updateAutoAdvanceTimer(0, 0);
+      return;
+    }
+
+    const totalMs = Math.max(1000, incoming.roundTotalDurationMs || autoAdvanceSec * 1000);
+    if (incoming.isPaused) {
+      stopPhaseTimer();
+      const frozenRemainingMs = Math.min(totalMs, Math.max(0, incoming.roundRemainingMs));
+      timerTotalDurationMs = totalMs;
+      mountedView?.results?.updateAutoAdvanceTimer(frozenRemainingMs, totalMs);
+      return;
+    }
+
+    const syncedRemainingMs = Math.min(totalMs, computeSyncedRemainingMs(incoming, serverNow));
+    if (phaseTimerInterval === null) {
+      startSyncedPhaseTimer("results", syncedRemainingMs, totalMs, incoming.roundToken);
+    } else {
+      const currentLocalRemainingMs = computeCurrentRemainingMs();
+      if (
+        totalMs !== timerTotalDurationMs ||
+        Math.abs(syncedRemainingMs - currentLocalRemainingMs) > 1500
+      ) {
+        timerAnchorPerfMs = performance.now();
+        timerAnchorRemainingMs = syncedRemainingMs;
+        timerTotalDurationMs = totalMs;
+        lastTickWholeSec = Math.ceil(syncedRemainingMs / 1000);
+        mountedView?.results?.updateAutoAdvanceTimer(syncedRemainingMs, timerTotalDurationMs);
+      }
+    }
+  };
+
   const applyIncomingRoomSync = (incoming: RoomState, serverNow?: number): void => {
     if (room && room.code === incoming.code) {
       // Reject out-of-order stale versions for the same room
       if (incoming.version < room.version) {
         return;
       }
-      // Drop duplicate equal-version snapshots once mounted on the same phase & round
+      // Drop duplicate equal-version snapshots once mounted on the same phase, round & role
       if (
         incoming.version === room.version &&
         incoming.updatedAt === room.updatedAt &&
         room.phase === incoming.phase &&
         room.round === incoming.round &&
-        mountedView?.screen === "room"
+        mountedView?.screen === "room" &&
+        mountedView.key.includes(`:${role}:`)
       ) {
         return;
       }
@@ -3838,7 +4214,37 @@ export function mountNamesisApp(
     room = incoming;
     screen = "room";
 
-    if (role === "player" && localPlayerId) {
+    let promotedInSync = false;
+    if (role === "spectator" && localPlayerId) {
+      const promotedSelf = getOwnRecordValue(incoming.players, localPlayerId);
+      const stillSpectator = Boolean(getOwnRecordValue(incoming.spectators, localPlayerId));
+      if (promotedSelf && !stillSpectator) {
+        role = "player";
+        promotedInSync = true;
+        const currentSession = loadPlayerSession();
+        savePlayerSession({
+          playerId: localPlayerId,
+          roomCode: incoming.code,
+          nickname: promotedSelf.nickname,
+          role: "player",
+          avatarEmoji:
+            promotedSelf.avatarEmoji ?? currentSession?.avatarEmoji ?? preferredAvatar.emoji,
+          avatarColor:
+            promotedSelf.avatarColor ?? currentSession?.avatarColor ?? preferredAvatar.color,
+          reconnectToken:
+            currentSession &&
+            sanitizeRoomCode(currentSession.roomCode) === incoming.code &&
+            currentSession.playerId === localPlayerId
+              ? currentSession.reconnectToken
+              : undefined,
+          savedAt: Date.now(),
+        });
+        syncHeaderChrome();
+        showToast("תפסת מושב במשחק!");
+      }
+    }
+
+    if (role === "player" && localPlayerId && !promotedInSync) {
       const syncedSelf = getOwnRecordValue(incoming.players, localPlayerId);
       if (syncedSelf?.nickname) {
         const currentSession = loadPlayerSession();
@@ -3846,11 +4252,12 @@ export function mountNamesisApp(
           currentSession &&
           sanitizeRoomCode(currentSession.roomCode) === incoming.code &&
           currentSession.playerId === localPlayerId &&
-          currentSession.nickname !== syncedSelf.nickname
+          (currentSession.nickname !== syncedSelf.nickname || currentSession.role !== "player")
         ) {
           savePlayerSession({
             ...currentSession,
             nickname: syncedSelf.nickname,
+            role: "player",
             savedAt: Date.now(),
           });
         }
@@ -3872,9 +4279,28 @@ export function mountNamesisApp(
     }
 
     const phaseChanged = prevPhase !== incoming.phase || prevRound !== incoming.round;
+    const roleViewMismatch = Boolean(
+      mountedView?.screen === "room" && !mountedView.key.includes(`:${role}:`),
+    );
 
-    if (phaseChanged || !mountedView || mountedView.screen !== "room") {
+    if (
+      phaseChanged ||
+      promotedInSync ||
+      roleViewMismatch ||
+      !mountedView ||
+      mountedView.screen !== "room"
+    ) {
       syncScreenView();
+
+      if (
+        role === "spectator" &&
+        prevPhase === "podium" &&
+        incoming.phase === "lobby" &&
+        !incoming.isLocked &&
+        Object.keys(incoming.players).length < MAX_PLAYERS_PER_ROOM
+      ) {
+        showToast("משחק חדש נפתח! יש מושבים פנויים בלובי — אפשר להצטרף עכשיו");
+      }
 
       if (incoming.phase === "countdown") {
         const totalMs = Math.max(1, incoming.settings.countdownSec) * 1000;
@@ -3890,6 +4316,8 @@ export function mountNamesisApp(
           startSyncedPhaseTimer("input", remainingMs, totalMs, incoming.roundToken);
           mountedView?.input?.focusInput();
         }
+      } else if (incoming.phase === "results") {
+        syncIncomingResultsTimer(incoming, serverNow);
       } else {
         stopPhaseTimer();
       }
@@ -3936,6 +4364,8 @@ export function mountNamesisApp(
             }
           }
         }
+      } else if (incoming.phase === "results") {
+        syncIncomingResultsTimer(incoming, serverNow);
       }
     }
   };
@@ -4604,6 +5034,32 @@ export function mountNamesisApp(
                 });
               }
             },
+            onClaimSeat: (nextNickname, nextAvatar) => {
+              if (room?.phase !== "lobby") return false;
+              if (role !== "spectator" || !localPlayerId || !clientTransport?.claimSeat) {
+                return false;
+              }
+              const trimmed = nextNickname.trim().slice(0, 18);
+              if (trimmed.length < 2) {
+                return false;
+              }
+              const chosenAvatar: PlayerAvatar =
+                nextAvatar &&
+                isValidAvatarEmoji(nextAvatar.emoji) &&
+                isValidAvatarColor(nextAvatar.color)
+                  ? { ...nextAvatar }
+                  : { ...preferredAvatar };
+              preferredNickname = trimmed;
+              savePlayerProfile({ nickname: trimmed });
+              preferredAvatar = { ...chosenAvatar };
+              savePlayerAvatar(preferredAvatar);
+              const sent = clientTransport.claimSeat(trimmed, chosenAvatar);
+              if (!sent) {
+                showToast("לא ניתן לתפוס מושב כרגע — נסו שוב");
+                return false;
+              }
+              return true;
+            },
             onAddBot: (count) => addBotsToRoom(count),
             onKickPlayer: (pid) => kickPlayerFromRoom(pid),
             onUnblockPlayer: (pid) => {
@@ -4633,6 +5089,7 @@ export function mountNamesisApp(
           {
             soloMode: isSoloSession,
             blockedPlayers: role === "host" && !isSoloSession ? getActiveBlockedPlayers() : [],
+            spectatorAvatar: role === "spectator" ? { ...preferredAvatar } : undefined,
           },
         );
         finishRoomMount(
@@ -4793,8 +5250,16 @@ export function mountNamesisApp(
             onPlayCue: playCue,
             onKickPlayer: (pid) => kickPlayerFromRoom(pid),
             onSendReaction: isSoloSession ? undefined : (emoji) => sendLocalReaction(emoji),
+            onRevealComplete: () => startResultsAutoAdvanceIfEligible(),
+            onTogglePauseAutoAdvance: () => togglePauseResultsAutoAdvance(),
+            onExtendAutoAdvance: () => extendResultsAutoAdvance(),
+            onSmartPauseAutoAdvance: (reason) => pauseResultsAutoAdvance(reason),
           },
-          { soloMode: isSoloSession },
+          {
+            soloMode: isSoloSession,
+            dailyChallenge: Boolean(activeDailyChallenge),
+            getAutoAdvancePauseReason: () => resultsAutoAdvancePauseReason,
+          },
         );
         finishRoomMount(
           {
@@ -4806,6 +5271,14 @@ export function mountNamesisApp(
           },
           resultsView.element,
         );
+        if (room.phase === "results") {
+          const totalMs = room.roundTotalDurationMs;
+          const remainingMs = computeCurrentRemainingMs();
+          if (totalMs > 0 || remainingMs > 0 || room.isPaused) {
+            resultsView.patch(room);
+            resultsView.updateAutoAdvanceTimer(remainingMs, totalMs);
+          }
+        }
         if (room.round >= room.settings.roundsCount) {
           podiumScreenLoader.prefetch();
         }
