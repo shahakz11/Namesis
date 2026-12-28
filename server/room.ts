@@ -1,13 +1,9 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { getStore } from "@netlify/blobs";
-import type { Config, Context } from "@netlify/functions";
-import { isValidClientMessage } from "../../src/types";
+import { isValidClientMessage } from "./clientMessage.js";
 
-export const config: Config = {
-  path: "/api/room",
-};
-
-const STORE_NAME = "namesis-rooms";
+export interface RoomRequestContext {
+  ip?: string;
+}
 const ROOM_TTL_MS = 2 * 60 * 60 * 1000; // 2 hours
 const IDLE_ROOM_TTL_MS = 15 * 60 * 1000; // 15 minutes for rooms with zero joined clients
 const META_TTL_REFRESH_MS = 60_000; // 1 minute
@@ -419,41 +415,7 @@ function resolveStore(): BlobStoreLike {
   if (storeOverrideForTests) {
     return storeOverrideForTests;
   }
-  try {
-    const store = getStore(STORE_NAME, { consistency: "strong" });
-    return {
-      async get(key: string): Promise<string | null> {
-        const val = await store.get(key, { type: "text" });
-        return typeof val === "string" ? val : null;
-      },
-      async getWithMetadata(key: string): Promise<BlobGetWithMetadataResult | null> {
-        const res = await store.getWithMetadata(key, { type: "text" });
-        if (!res || typeof res.data !== "string") return null;
-        return { data: res.data, etag: res.etag };
-      },
-      async set(key: string, value: string, options?: BlobSetOptions): Promise<BlobWriteResult> {
-        if (options?.onlyIfNew) {
-          const result = await store.set(key, value, { onlyIfNew: true });
-          return { modified: result?.modified ?? true };
-        }
-        if (options?.onlyIfMatch !== undefined) {
-          const result = await store.set(key, value, { onlyIfMatch: options.onlyIfMatch });
-          return { modified: result?.modified ?? true };
-        }
-        const result = await store.set(key, value);
-        return { modified: result?.modified ?? true };
-      },
-      async delete(key: string): Promise<void> {
-        await store.delete(key);
-      },
-      async list(options?: { prefix?: string }): Promise<BlobListResult> {
-        const result = await store.list({ prefix: options?.prefix });
-        return { blobs: result.blobs.map((b) => ({ key: b.key })) };
-      },
-    };
-  } catch {
-    return memoryStore;
-  }
+  return memoryStore;
 }
 
 function jsonResponse(
@@ -626,7 +588,7 @@ function normalizeClientIp(raw: string | null | undefined): string | null {
   return sanitized.length > 0 ? sanitized : null;
 }
 
-function extractClientIp(req: Request, context?: Context): string {
+function extractClientIp(req: Request, context?: RoomRequestContext): string {
   return (
     normalizeClientIp(context?.ip) ??
     normalizeClientIp(req.headers.get("x-nf-client-connection-ip")) ??
@@ -1977,7 +1939,10 @@ async function loadAuthorizedHostRoom(
   return { ok: true, meta: loaded.meta, etag: loaded.etag };
 }
 
-export default async function handler(req: Request, context?: Context): Promise<Response> {
+export default async function handler(
+  req: Request,
+  context?: RoomRequestContext,
+): Promise<Response> {
   if (req.method === "OPTIONS") {
     return new Response(null, {
       status: 204,

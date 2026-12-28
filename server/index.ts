@@ -1,0 +1,144 @@
+import { readFile, stat } from "node:fs/promises";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { extname, join, normalize, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import handleRoomRequest from "./room.js";
+
+const __dirname = fileURLToPath(new URL(".", import.meta.url));
+const DIST_DIR = resolve(__dirname, "..", "dist");
+const PORT = Number(process.env["PORT"]) || 8080;
+
+const MIME_TYPES: Record<string, string> = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "application/javascript; charset=utf-8",
+  ".mjs": "application/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".webmanifest": "application/manifest+json; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".ico": "image/x-icon",
+  ".woff": "font/woff",
+  ".woff2": "font/woff2",
+  ".txt": "text/plain; charset=utf-8",
+};
+
+function applySecurityHeaders(res: ServerResponse): void {
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("X-Frame-Options", "DENY");
+  res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+  res.setHeader(
+    "Permissions-Policy",
+    "camera=(), microphone=(), geolocation=(), interest-cohort=()",
+  );
+}
+
+async function readRequestBody(req: IncomingMessage): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of req) {
+    chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : (chunk as Buffer));
+  }
+  return Buffer.concat(chunks);
+}
+
+async function handleApiRoom(req: IncomingMessage, res: ServerResponse): Promise<void> {
+  const method = req.method ?? "GET";
+  const bodyBuffer = method === "GET" || method === "HEAD" ? undefined : await readRequestBody(req);
+  const headers = new Headers();
+  for (const [key, value] of Object.entries(req.headers)) {
+    if (typeof value === "string") {
+      headers.set(key, value);
+    } else if (Array.isArray(value)) {
+      headers.set(key, value.join(", "));
+    }
+  }
+
+  const webReq = new Request(`http://localhost:${PORT}${req.url ?? "/api/room"}`, {
+    method,
+    headers,
+    body: bodyBuffer && bodyBuffer.length > 0 ? new Uint8Array(bodyBuffer) : undefined,
+  });
+
+  const webRes = await handleRoomRequest(webReq);
+  applySecurityHeaders(res);
+  res.statusCode = webRes.status;
+  webRes.headers.forEach((value, key) => {
+    res.setHeader(key, value);
+  });
+
+  const responseBuffer = Buffer.from(await webRes.arrayBuffer());
+  res.end(responseBuffer);
+}
+
+async function serveFile(res: ServerResponse, filePath: string, pathname: string): Promise<void> {
+  const ext = extname(filePath).toLowerCase();
+  const contentType = MIME_TYPES[ext] ?? "application/octet-stream";
+  const data = await readFile(filePath);
+
+  applySecurityHeaders(res);
+  res.setHeader("Content-Type", contentType);
+
+  if (pathname.startsWith("/assets/")) {
+    res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+  } else if (pathname === "/manifest.webmanifest") {
+    res.setHeader("Cache-Control", "public, max-age=3600");
+  } else if (ext === ".html") {
+    res.setHeader("Cache-Control", "no-cache");
+  } else {
+    res.setHeader("Cache-Control", "public, max-age=3600");
+  }
+
+  res.statusCode = 200;
+  res.end(data);
+}
+
+const server = createServer(async (req, res) => {
+  try {
+    const url = new URL(req.url ?? "/", `http://localhost:${PORT}`);
+    const pathname = decodeURIComponent(url.pathname);
+
+    if (pathname === "/api/room") {
+      await handleApiRoom(req, res);
+      return;
+    }
+
+    if (req.method !== "GET" && req.method !== "HEAD") {
+      applySecurityHeaders(res);
+      res.statusCode = 405;
+      res.end("Method Not Allowed");
+      return;
+    }
+
+    const safeRelPath = normalize(pathname)
+      .replace(/^(\.\.[/\\])+/, "")
+      .replace(/^[/\\]+/, "");
+    const candidatePath = join(DIST_DIR, safeRelPath);
+
+    if (candidatePath.startsWith(DIST_DIR)) {
+      try {
+        const info = await stat(candidatePath);
+        if (info.isFile()) {
+          await serveFile(res, candidatePath, pathname);
+          return;
+        }
+      } catch {
+        // Fall through to SPA index.html
+      }
+    }
+
+    await serveFile(res, join(DIST_DIR, "index.html"), "/index.html");
+  } catch (err) {
+    console.error("Server error:", err);
+    applySecurityHeaders(res);
+    res.statusCode = 500;
+    res.setHeader("Content-Type", "application/json; charset=utf-8");
+    res.end(JSON.stringify({ ok: false, error: "INTERNAL_SERVER_ERROR" }));
+  }
+});
+
+server.listen(PORT, "0.0.0.0", () => {
+  console.log(`Namesis server listening on http://0.0.0.0:${PORT}`);
+});
