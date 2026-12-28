@@ -7,6 +7,33 @@
  */
 
 export const deferredHeCatalog = {
+  // In-game document titles
+  "title.roundOf": "סיבוב {round} מתוך {roundsCount}",
+  "title.round": "סיבוב {round}",
+  "title.soloLobby": "משחק יחיד",
+  "title.lobby": "לובי המשחק",
+  "title.countdown": "ספירה לאחור",
+  "title.chooseName": "בחירת שם",
+  "title.resultsWithRound": "תוצאות {roundLabel}",
+  "title.results": "תוצאות הסיבוב",
+  "title.podium": "פודיום המנצחים",
+
+  // Scoring error recovery banner
+  "se.head": "לא הצלחנו לחשב את תוצאות הסיבוב",
+  "se.db": "שגיאה בטעינת מאגר השמות",
+  "se.calc": "שגיאה בחישוב תוצאות הסיבוב",
+  "se.many": "{reason}. כל {count} הניחושים שמורים ולא אבדו.",
+  "se.one": "{reason}. הניחוש שהוגש שמור ולא אבד.",
+  "se.zero": "{reason}. אפשר לנסות שוב או לדלג על הסיבוב.",
+  "se.gDb": "שגיאה בטעינת מאגר השמות. המארח מנסה שוב, והניחושים שלכם שמורים.",
+  "se.gCalc": "שגיאה בחישוב התוצאות. המארח מנסה שוב, והניחושים שלכם שמורים.",
+  "se.retry": "נסה לחשב שוב",
+  "se.skip": "דלג על הסיבוב (0 נק׳)",
+  "se.skipOk": "אישור דילוג (0 נק׳)",
+  "se.cancel": "ביטול",
+  "se.skipMsg":
+    "דילוג על הסיבוב יעביר את כולם למסך התוצאות עם 0 נק׳ לסיבוב זה. הניקוד הקודם יישמר.",
+
   // Countdown screen
   "countdown.upcomingConstraint": "אילוץ הסיבוב הקרוב",
   "countdown.roundOf": "סיבוב {round} מתוך {roundsCount}",

@@ -8,6 +8,35 @@
 import type { DeferredTranslationKey } from "./deferredHe";
 
 export const deferredEnCatalog: Record<DeferredTranslationKey, string> = {
+  // In-game document titles
+  "title.roundOf": "Round {round} of {roundsCount}",
+  "title.round": "Round {round}",
+  "title.soloLobby": "Solo Game",
+  "title.lobby": "Game Lobby",
+  "title.countdown": "Countdown",
+  "title.chooseName": "Choose a Name",
+  "title.resultsWithRound": "{roundLabel} Results",
+  "title.results": "Round Results",
+  "title.podium": "Winners Podium",
+
+  // Scoring error recovery banner
+  "se.head": "Couldn't score this round",
+  "se.db": "Failed to load the names database",
+  "se.calc": "Failed to calculate round results",
+  "se.many": "{reason}. All {count} submissions are safely preserved.",
+  "se.one": "{reason}. The submitted guess is safely preserved.",
+  "se.zero": "{reason}. You can retry scoring or skip this round.",
+  "se.gDb":
+    "Failed to load the names database. The host is retrying, and your guesses are safely saved.",
+  "se.gCalc":
+    "Error calculating round results. The host is retrying, and your guesses are safely saved.",
+  "se.retry": "Retry Scoring",
+  "se.skip": "Skip Round (0 pts)",
+  "se.skipOk": "Confirm Skip (0 pts)",
+  "se.cancel": "Cancel",
+  "se.skipMsg":
+    "Skipping this round will advance everyone to results with 0 pts for this round. Previous scores are preserved.",
+
   // Countdown screen
   "countdown.upcomingConstraint": "Upcoming round rule",
   "countdown.roundOf": "Round {round} of {roundsCount}",

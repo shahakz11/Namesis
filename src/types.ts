@@ -583,6 +583,50 @@ export type ClientToHostMessage =
       ts: number;
     };
 
+export type JoinRejectReasonCode =
+  | "ROOM_INACTIVE"
+  | "INVALID_PLAYER_ID"
+  | "RESERVED_PLAYER_ID"
+  | "INVALID_REJOIN"
+  | "DUPLICATE_PLAYER_ID"
+  | "DUPLICATE_SPECTATOR_ID"
+  | "PLAYER_BLOCKED"
+  | "SPECTATORS_DISABLED"
+  | "SPECTATORS_FULL"
+  | "ROOM_LOCKED"
+  | "ROOM_FULL"
+  | "CLAIM_SEAT_LOBBY_ONLY"
+  | "CLAIM_SEAT_SPECTATORS_ONLY";
+
+export type KickReasonCode = "HOST_KICKED";
+
+export type HostErrorCode =
+  | "UNAUTHORIZED"
+  | "FORBIDDEN"
+  | "ALREADY_BOUND"
+  | "INVALID_PHASE"
+  | "AVATAR_LOBBY_ONLY"
+  | "NICKNAME_LOBBY_ONLY"
+  | "READY_LOBBY_ONLY"
+  | "CLAIM_SEAT_LOBBY_ONLY"
+  | "INVALID_ROLE"
+  | "ROOM_FULL"
+  | "UNSUPPORTED"
+  | "CLAIM_SEAT_REJECTED"
+  | "INVALID_MESSAGE"
+  | "RATE_LIMITED"
+  | "TOO_MANY_INVALID_MESSAGES";
+
+export type ClientTransportErrorCode =
+  | "CONNECTION_FAILED"
+  | "JOIN_REJECTED"
+  | "CONNECT_TIMEOUT"
+  | "INVALID_JOIN_PAYLOAD"
+  | "PEER_UNAVAILABLE"
+  | "ROOM_FULL"
+  | "ROOM_NOT_FOUND"
+  | "INVALID_ROOM_CODE";
+
 export type HostToClientMessage =
   | {
       type: "SYNC_ROOM";
@@ -598,12 +642,14 @@ export type HostToClientMessage =
       spectatorCount?: number;
       assignedNickname?: string;
       reconnectToken?: string;
+      reasonCode?: JoinRejectReasonCode;
       reason?: string;
       room?: SanitizedRoomState;
     }
   | {
       type: "KICKED";
       playerId: string;
+      reasonCode?: KickReasonCode;
       reason?: string;
     }
   | {
@@ -640,12 +686,87 @@ const VALID_PHASES: ReadonlySet<string> = new Set<RoundPhase>([
 const ROOM_CODE_REGEX = /^[A-Z0-9]{4,6}$/;
 const RECONNECT_TOKEN_REGEX = /^[A-Za-z0-9_-]{32,128}$/;
 const SAFE_IDENTIFIER_REGEX = /^[A-Za-z0-9_-]+$/;
+const WIRE_REASON_CODE_REGEX = /^[A-Z][A-Z0-9_]{1,63}$/;
 const RESERVED_PROPERTY_KEYS: ReadonlySet<string> = new Set([
   "__proto__",
   "constructor",
   "prototype",
 ]);
 const RESERVED_LOCAL_PLAYER_ID_REGEX = /^(?:host|bot)_/i;
+
+export const VALID_JOIN_REJECT_REASON_CODES: ReadonlySet<JoinRejectReasonCode> = new Set([
+  "ROOM_INACTIVE",
+  "INVALID_PLAYER_ID",
+  "RESERVED_PLAYER_ID",
+  "INVALID_REJOIN",
+  "DUPLICATE_PLAYER_ID",
+  "DUPLICATE_SPECTATOR_ID",
+  "PLAYER_BLOCKED",
+  "SPECTATORS_DISABLED",
+  "SPECTATORS_FULL",
+  "ROOM_LOCKED",
+  "ROOM_FULL",
+  "CLAIM_SEAT_LOBBY_ONLY",
+  "CLAIM_SEAT_SPECTATORS_ONLY",
+]);
+
+export const VALID_KICK_REASON_CODES: ReadonlySet<KickReasonCode> = new Set(["HOST_KICKED"]);
+
+export const VALID_HOST_ERROR_CODES: ReadonlySet<HostErrorCode> = new Set([
+  "UNAUTHORIZED",
+  "FORBIDDEN",
+  "ALREADY_BOUND",
+  "INVALID_PHASE",
+  "AVATAR_LOBBY_ONLY",
+  "NICKNAME_LOBBY_ONLY",
+  "READY_LOBBY_ONLY",
+  "CLAIM_SEAT_LOBBY_ONLY",
+  "INVALID_ROLE",
+  "ROOM_FULL",
+  "UNSUPPORTED",
+  "CLAIM_SEAT_REJECTED",
+  "INVALID_MESSAGE",
+  "RATE_LIMITED",
+  "TOO_MANY_INVALID_MESSAGES",
+]);
+
+export const VALID_CLIENT_TRANSPORT_ERROR_CODES: ReadonlySet<ClientTransportErrorCode> = new Set([
+  "CONNECTION_FAILED",
+  "JOIN_REJECTED",
+  "CONNECT_TIMEOUT",
+  "INVALID_JOIN_PAYLOAD",
+  "PEER_UNAVAILABLE",
+  "ROOM_FULL",
+  "ROOM_NOT_FOUND",
+  "INVALID_ROOM_CODE",
+]);
+
+export function isValidWireReasonCode(value: unknown): value is string {
+  return (
+    typeof value === "string" && WIRE_REASON_CODE_REGEX.test(value) && !isUnsafePropertyKey(value)
+  );
+}
+
+export function isJoinRejectReasonCode(value: unknown): value is JoinRejectReasonCode {
+  return (
+    typeof value === "string" && VALID_JOIN_REJECT_REASON_CODES.has(value as JoinRejectReasonCode)
+  );
+}
+
+export function isKickReasonCode(value: unknown): value is KickReasonCode {
+  return typeof value === "string" && VALID_KICK_REASON_CODES.has(value as KickReasonCode);
+}
+
+export function isHostErrorCode(value: unknown): value is HostErrorCode {
+  return typeof value === "string" && VALID_HOST_ERROR_CODES.has(value as HostErrorCode);
+}
+
+export function isClientTransportErrorCode(value: unknown): value is ClientTransportErrorCode {
+  return (
+    typeof value === "string" &&
+    VALID_CLIENT_TRANSPORT_ERROR_CODES.has(value as ClientTransportErrorCode)
+  );
+}
 
 /**
  * Returns true if `key` is a reserved prototype key or exists on `Object.prototype`.
@@ -959,12 +1080,14 @@ export function isValidHostMessage(value: unknown): value is HostToClientMessage
             value["spectatorCount"] <= MAX_SPECTATORS_PER_ROOM)) &&
         (value["assignedNickname"] == null || isNonEmptyString(value["assignedNickname"], 1, 32)) &&
         (value["reconnectToken"] == null || isValidReconnectToken(value["reconnectToken"])) &&
+        (value["reasonCode"] === undefined || isValidWireReasonCode(value["reasonCode"])) &&
         (value["reason"] == null || typeof value["reason"] === "string") &&
         (value["room"] == null || isValidRoomState(value["room"]))
       );
     case "KICKED":
       return (
         isSafeIdentifier(value["playerId"], 2, 64) &&
+        (value["reasonCode"] === undefined || isValidWireReasonCode(value["reasonCode"])) &&
         (value["reason"] == null || typeof value["reason"] === "string")
       );
     case "REACTION_BURST":

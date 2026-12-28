@@ -9,18 +9,9 @@
 import type { TranslationKey } from "./he";
 
 export const enCatalog: Record<TranslationKey, string> = {
-  // Document titles
+  // Document titles (Home)
   "title.home": "Namesis — The Rare Names Party Game | Real-Time Multiplayer",
   "title.suffix": "Namesis",
-  "title.roundOf": "Round {round} of {roundsCount}",
-  "title.round": "Round {round}",
-  "title.soloLobby": "Solo Game",
-  "title.lobby": "Game Lobby",
-  "title.countdown": "Countdown",
-  "title.chooseName": "Choose a Name",
-  "title.resultsWithRound": "{roundLabel} Results",
-  "title.results": "Round Results",
-  "title.podium": "Winners Podium",
 
   // Persistent navigation & chrome
   "nav.skipToMain": "Skip to main content",
@@ -55,20 +46,8 @@ export const enCatalog: Record<TranslationKey, string> = {
   "nav.toastsAria": "System notifications",
   "nav.dismissToastAria": "Dismiss notification",
 
-  // Recovery banners & startup errors
-  "rec.head": "Game failed to load",
-  "rec.desc":
-    "There seems to be a connection issue or temporary error loading the page. Try reloading to get back into the game.",
-  "rec.reload": "Reload page",
-  "rec.runtime":
-    "A temporary error occurred in the game. If the screen is unresponsive, try reloading the page.",
-  "rec.dismissAria": "Dismiss error message",
-  "rec.dismiss": "Dismiss",
-
   // App controller defaults and Home/loader errors
-  "app.defaultHostNick": "Host",
   "app.defaultPlayerNick": "Player",
-  "app.defaultSpectatorNick": "Spectator",
   "app.inviteLoadErr": "Failed to load invite dialog — please try again",
   "app.hostConnectionLost": "Lost connection to host — try reconnecting",
   "app.namesDbLoadErr": "Failed to load names dataset — please try again",
@@ -77,10 +56,6 @@ export const enCatalog: Record<TranslationKey, string> = {
   "app.invalidNickname": "Nickname must be 2 to 18 characters long",
   "app.joinFailedHelp":
     "Could not connect to the room. Check the room code, make sure the host is open, or try another Wi-Fi network.",
-  "app.joinRejected": "Room join was rejected",
-  "app.kickedDefault": "You were removed from the room by the host",
-  "app.roomConnErr": "Room connection error",
-  "app.hostCommErr": "Communication error with host",
   "app.clientLoadErr": "Failed to load connection module — check your connection and try again",
   "app.exitModalLoadErr": "Failed to load exit dialog — please try again",
   "app.dailySummaryLoadErr": "Failed to load daily challenge summary — please try again",
@@ -158,4 +133,55 @@ export const enCatalog: Record<TranslationKey, string> = {
   "home.phaseResults": "Round {round} of {roundsCount} results",
   "home.phasePodium": "podium screen",
   "home.phaseRound": "Round {round} of {roundsCount}",
+
+  // Default fallback role nicknames
+  "role.host": "Host",
+  "role.spectator": "Spectator",
+
+  // Wire join rejection reason codes
+  "wj.ROOM_INACTIVE": "Room is no longer active",
+  "wj.INVALID_PLAYER_ID": "Invalid player ID",
+  "wj.RESERVED_PLAYER_ID": "This player ID is reserved for the host or a bot",
+  "wj.INVALID_REJOIN": "Could not restore your previous room session. Please join again.",
+  "wj.DUPLICATE_PLAYER_ID": "A player with this ID is already connected to the room",
+  "wj.DUPLICATE_SPECTATOR_ID": "A spectator with this ID is already connected to the room",
+  "wj.PLAYER_BLOCKED": "You were removed by the host and cannot rejoin right now",
+  "wj.SPECTATORS_DISABLED": "The host has disabled spectator mode for this room",
+  "wj.SPECTATORS_FULL": "Spectator capacity is full (max {max} spectators)",
+  "wj.ROOM_LOCKED": "Room is locked by the host and cannot be joined right now",
+  "wj.ROOM_LOCKED_SPEC": "Room is locked for new players — you can watch live as a spectator.",
+  "wj.ROOM_FULL": "Room is full (max {max} players)",
+  "wj.ROOM_FULL_SPEC": "Room is full ({max}/{max} players) — you can watch live as a spectator.",
+  "wj.CLAIM_SEAT_LOBBY_ONLY": "You can only claim a seat in the lobby",
+  "wj.CLAIM_SEAT_SPECTATORS_ONLY": "Only connected spectators can claim a seat",
+
+  // Wire kick reason codes
+  "wk.host": "The host removed you from the room",
+  "wk.default": "You were removed from the room by the host",
+
+  // Client transport & host wire error codes
+  "we.CONNECTION_FAILED": "Unable to connect to the host",
+  "we.JOIN_REJECTED": "Unable to join the room",
+  "we.CONNECT_TIMEOUT":
+    "Connection to host timed out. Check that the room is still open or try another Wi-Fi network.",
+  "we.INVALID_JOIN_PAYLOAD": "Invalid join details",
+  "we.PEER_UNAVAILABLE":
+    "Room not found or host is offline. Make sure the room is open and the code is correct.",
+  "we.ROOM_FULL": "The room is full and cannot be joined right now",
+  "we.ROOM_NOT_FOUND": "Room not found or the host closed the room",
+  "we.INVALID_ROOM_CODE": "Invalid room code",
+  "we.UNAUTHORIZED": "Unauthenticated connection — please rejoin the room",
+  "we.FORBIDDEN": "Action not permitted for this player ID",
+  "we.ALREADY_BOUND": "This connection is already bound to another player",
+  "we.INVALID_PHASE": "This action is not allowed in the current game phase",
+  "we.AVATAR_LOBBY_ONLY": "You can only change your avatar in the lobby",
+  "we.NICKNAME_LOBBY_ONLY": "You can only change your nickname in the lobby",
+  "we.READY_LOBBY_ONLY": "You can only toggle ready status in the lobby",
+  "we.INVALID_ROLE": "Only spectators can claim an open seat",
+  "we.CLAIM_SEAT_REJECTED": "Cannot claim a seat right now",
+  "we.INVALID_MESSAGE": "Invalid message",
+  "we.RATE_LIMITED": "Too many messages — connection closed",
+  "we.TOO_MANY_INVALID_MESSAGES": "Too many invalid messages — connection closed",
+  "we.homeDef": "Room connection error",
+  "we.roomDef": "Communication error with host",
 };

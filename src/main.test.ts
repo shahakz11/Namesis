@@ -8,6 +8,7 @@ import {
   PRELOAD_RELOAD_COOLDOWN_MS,
   PRELOAD_RELOAD_STORAGE_KEY,
   renderStartupRecoveryCard,
+  resolveRecoveryLocale,
   showRuntimeRecoveryBanner,
 } from "./main";
 
@@ -18,7 +19,11 @@ describe("src/main.ts startup & runtime error recovery", () => {
   let showFailureSpy: Mock<() => void>;
 
   beforeEach(() => {
+    window.localStorage.clear();
     window.sessionStorage.clear();
+    document.documentElement.lang = "";
+    document.documentElement.dir = "";
+    delete window.__NAMESIS_LOCALE__;
     document.body.innerHTML = "";
     root = document.createElement("div");
     root.id = "app";
@@ -41,7 +46,11 @@ describe("src/main.ts startup & runtime error recovery", () => {
     cleanup = null;
     vi.useRealTimers();
     vi.restoreAllMocks();
+    window.localStorage.clear();
     window.sessionStorage.clear();
+    document.documentElement.lang = "";
+    document.documentElement.dir = "";
+    delete window.__NAMESIS_LOCALE__;
     document.body.innerHTML = "";
     delete window.__NAMESIS_BOOT__;
   });
@@ -448,10 +457,80 @@ describe("src/main.ts startup & runtime error recovery", () => {
     expect(homeEvent.defaultPrevented).toBe(true);
     expect(reloadSpy).toHaveBeenCalledTimes(1);
   });
+  it("renders English LTR and Hebrew RTL recovery cards and runtime banners with accessible dismiss labels", () => {
+    window.localStorage.setItem("namesis_ui_lang_v1", "en");
+
+    const reloadEn = vi.fn();
+    const cardEn = renderStartupRecoveryCard(root, reloadEn);
+    expect(cardEn.getAttribute("dir")).toBe("ltr");
+    expect(cardEn.getAttribute("lang")).toBe("en");
+    expect(cardEn.textContent).toContain("Game failed to load");
+    expect(cardEn.textContent).toContain("Reload page");
+    document.getElementById("namesis-recovery-reload-btn")?.click();
+    expect(reloadEn).toHaveBeenCalledTimes(1);
+
+    const bannerEn = showRuntimeRecoveryBanner(reloadEn);
+    expect(bannerEn.getAttribute("dir")).toBe("ltr");
+    expect(bannerEn.getAttribute("lang")).toBe("en");
+    expect(bannerEn.textContent).toContain("A temporary error occurred in the game");
+    expect(bannerEn.textContent).toContain("Reload page");
+    const dismissEn = document.getElementById("namesis-banner-dismiss-btn");
+    expect(dismissEn?.textContent?.trim()).toBe("Dismiss");
+    expect(dismissEn?.getAttribute("aria-label")).toBe("Dismiss error message");
+    expect(
+      dismissEn?.getAttribute("aria-label")?.startsWith(dismissEn.textContent?.trim() ?? ""),
+    ).toBe(true);
+
+    // Switching back to Hebrew updates existing runtime banner in place
+    window.localStorage.setItem("namesis_ui_lang_v1", "he");
+    const bannerHe = showRuntimeRecoveryBanner(reloadEn);
+    expect(bannerHe).toBe(bannerEn);
+    expect(bannerHe.getAttribute("dir")).toBe("rtl");
+    expect(bannerHe.getAttribute("lang")).toBe("he");
+    expect(bannerHe.textContent).toContain("אירעה תקלה זמנית במשחק");
+    expect(document.getElementById("namesis-banner-dismiss-btn")?.textContent?.trim()).toBe("סגור");
+    expect(document.getElementById("namesis-banner-dismiss-btn")?.getAttribute("aria-label")).toBe(
+      "סגור הודעת תקלה",
+    );
+    bannerHe.remove();
+
+    const cardHe = renderStartupRecoveryCard(root, vi.fn());
+    expect(cardHe.getAttribute("dir")).toBe("rtl");
+    expect(cardHe.getAttribute("lang")).toBe("he");
+    expect(cardHe.textContent).toContain("המשחק לא נטען");
+  });
+
+  it("falls back safely when localStorage throws SecurityError during recovery locale resolution", () => {
+    vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+      throw new DOMException("Storage disabled", "SecurityError");
+    });
+
+    // Falls back to document.documentElement.lang when localStorage is blocked
+    document.documentElement.lang = "en";
+    expect(resolveRecoveryLocale()).toBe("en");
+    const cardEn = renderStartupRecoveryCard(root, vi.fn());
+    expect(cardEn.getAttribute("dir")).toBe("ltr");
+    expect(cardEn.textContent).toContain("Game failed to load");
+
+    // Falls back to window.__NAMESIS_LOCALE__ when documentElement.lang is empty
+    document.documentElement.lang = "";
+    window.__NAMESIS_LOCALE__ = "en";
+    expect(resolveRecoveryLocale()).toBe("en");
+
+    // Defaults to Hebrew RTL when no locale hint is present
+    delete window.__NAMESIS_LOCALE__;
+    expect(resolveRecoveryLocale()).toBe("he");
+    const cardHe = renderStartupRecoveryCard(root, vi.fn());
+    expect(cardHe.getAttribute("dir")).toBe("rtl");
+    expect(cardHe.textContent).toContain("המשחק לא נטען");
+  });
 });
 
-describe("index.html async fonts & browser compatibility banner", () => {
+describe("index.html async fonts, pre-paint localization, noscript, and PWA metadata", () => {
   const indexHtml = readFileSync(resolve(process.cwd(), "index.html"), "utf8");
+  const manifestJson = JSON.parse(
+    readFileSync(resolve(process.cwd(), "public/manifest.webmanifest"), "utf8"),
+  ) as Record<string, unknown>;
 
   it("loads Google Fonts Rubik asynchronously with media=print swap and noscript fallback", () => {
     expect(indexHtml).toMatch(
@@ -462,11 +541,31 @@ describe("index.html async fonts & browser compatibility banner", () => {
     );
   });
 
-  it("includes an ES5-safe compatibility check, nomodule fallback, and plain inline-CSS RTL Hebrew banner", () => {
+  it("includes an ES5-safe pre-paint locale script before #namesis-boot-styles exposing window.__NAMESIS_LOCALE__", () => {
+    const bootStylesIndex = indexHtml.indexOf('id="namesis-boot-styles"');
+    const headBeforeBootStyles = indexHtml.slice(0, bootStylesIndex);
+    const scriptMatch = headBeforeBootStyles.match(/<script>([\s\S]*?)<\/script>/);
+    expect(scriptMatch).not.toBeNull();
+    const prePaintScript = scriptMatch![1] ?? "";
+
+    expect(prePaintScript).toContain('getItem("namesis_ui_lang_v1")');
+    expect(prePaintScript).toContain("navigator.language");
+    expect(prePaintScript).toContain("window.__NAMESIS_LOCALE__");
+    expect(prePaintScript).toContain("document.documentElement.lang");
+    expect(prePaintScript).toContain("document.documentElement.dir");
+    // Must stay ES5-safe for legacy browsers
+    expect(prePaintScript).not.toContain("=>");
+    expect(prePaintScript).not.toMatch(/\b(?:const|let)\s+/);
+    expect(prePaintScript).not.toContain("?.");
+    expect(prePaintScript).not.toContain(".startsWith(");
+  });
+
+  it("includes an ES5-safe compatibility check, nomodule fallback, and plain inline-CSS localized browser banner", () => {
     expect(indexHtml).toContain('id="namesis-browser-banner"');
     expect(indexHtml).toContain('CSS.supports("color", "oklch(0.5 0.1 180)")');
     expect(indexHtml).toContain('CSS.supports("color", "color-mix(in oklab, white, black)")');
     expect(indexHtml).toMatch(/<script\s+nomodule>/);
+    expect(indexHtml).toContain("Your browser is too old to run Namesis");
 
     const bannerMatch = indexHtml.match(
       /<div[\s\S]*?id="namesis-browser-banner"[\s\S]*?<\/div>\s*<\/div>/,
@@ -475,8 +574,46 @@ describe("index.html async fonts & browser compatibility banner", () => {
     const bannerHtml = bannerMatch![0];
     expect(bannerHtml).toContain('dir="rtl"');
     expect(bannerHtml).toContain('role="alert"');
+    expect(bannerHtml).not.toContain("direction:rtl");
+    expect(bannerHtml).not.toContain("text-align:right");
+    expect(bannerHtml).toContain("text-align:start");
     expect(bannerHtml).not.toContain("oklch(");
     expect(bannerHtml).not.toContain("color-mix(");
     expect(bannerHtml).not.toMatch(/\bclass="/);
+  });
+
+  it("localizes #namesis-boot-shell and 5-second watchdog #namesis-boot-error for English and Hebrew", () => {
+    expect(indexHtml).toContain('id="namesis-boot-shell"');
+    expect(indexHtml).toContain('id="namesis-boot-text"');
+    expect(indexHtml).toContain("Loading game...");
+    expect(indexHtml).toContain("Game failed to load");
+    expect(indexHtml).toContain("Reload page");
+    expect(indexHtml).toContain("המשחק לא נטען");
+    expect(indexHtml).toContain("רענן עמוד");
+  });
+
+  it("provides a bilingual <noscript> fallback with Hebrew RTL and English LTR copy", () => {
+    const noscriptMatches = [...indexHtml.matchAll(/<noscript>([\s\S]*?)<\/noscript>/g)];
+    const bodyNoscript = noscriptMatches[noscriptMatches.length - 1]?.[1] ?? "";
+    expect(bodyNoscript).toContain('dir="rtl" lang="he"');
+    expect(bodyNoscript).toContain('dir="ltr" lang="en"');
+    expect(bodyNoscript).toContain("נדרש JavaScript כדי לשחק");
+    expect(bodyNoscript).toContain("JavaScript is required to play");
+    expect(bodyNoscript).toContain("רענן עמוד");
+    expect(bodyNoscript).toContain("Reload page");
+  });
+
+  it("includes bilingual social metadata with og:locale:alternate en_US and bilingual PWA manifest preserving Hebrew defaults", () => {
+    expect(indexHtml).toContain('<meta property="og:locale" content="he_IL" />');
+    expect(indexHtml).toContain('<meta property="og:locale:alternate" content="en_US" />');
+    expect(indexHtml).toMatch(/<title>.*משחק השמות הנדירים.*Rare Names Party Game.*<\/title>/);
+
+    expect(manifestJson.lang).toBe("he");
+    expect(manifestJson.dir).toBe("rtl");
+    expect(manifestJson.short_name).toBe("Namesis");
+    expect(String(manifestJson.name)).toContain("משחק השמות הנדירים");
+    expect(String(manifestJson.name)).toContain("Rare Names Party Game");
+    expect(String(manifestJson.description)).toContain("משחק מסיבות");
+    expect(String(manifestJson.description)).toContain("rare names party game");
   });
 });

@@ -17,6 +17,7 @@ import {
   scoreRound,
   ULTRA_RARE_THRESHOLD,
 } from "@/engine";
+import { resetI18nForTests, setLocale, t } from "@/i18n";
 import {
   buildInviteUrl,
   clearHostSession,
@@ -12844,7 +12845,7 @@ describe("Inline Join Recovery Bar & Friendly Rejoin Fallback", () => {
     const banner = root.querySelector<HTMLElement>("#home-error-banner")!;
     expect(banner.hidden).toBe(false);
     const errorText = banner.querySelector<HTMLElement>("#home-error-text")?.textContent ?? "";
-    expect(errorText).toBe(INVALID_REJOIN_REASON);
+    expect(errorText).toBe(t("wj.INVALID_REJOIN"));
     expect(errorText).not.toContain("אסימון");
     expect(banner.querySelector("#home-error-recovery-actions")).not.toBeNull();
 
@@ -20640,6 +20641,234 @@ describe("Spectator Lobby Direct Seat Claim & Rematch Prompt", () => {
       expect(root.querySelector("#btn-lobby-avatar-badge")).not.toBeNull();
     } finally {
       dispose();
+    }
+  });
+});
+
+describe("Wire reasonCode, transport errors, scoring recovery banner & fallback nicknames i18n", () => {
+  afterEach(() => {
+    resetI18nForTests();
+    vi.restoreAllMocks();
+  });
+
+  it("localizes JOIN_ACK reasonCode, KICKED reasonCode, and transport/host errors in English even when wire fallback text is Hebrew", async () => {
+    await setLocale("en", { persist: false });
+    const root = document.createElement("div");
+    document.body.appendChild(root);
+
+    type ClientCbs = Parameters<typeof createClientTransport>[0];
+    let capturedCallbacks: ClientCbs | null = null;
+    vi.mocked(createClientTransport).mockImplementation((cbs) => {
+      capturedCallbacks = cbs;
+      return {
+        get status() {
+          return "ready" as const;
+        },
+        get isLocalTab() {
+          return false;
+        },
+        get reconnectState() {
+          return { state: "idle" as const, attempt: 0, maxAttempts: 3, reason: null };
+        },
+        connect: vi.fn(),
+        reconnect: vi.fn(() => true),
+        submitGuess: vi.fn(() => Promise.resolve(true)),
+        leave: vi.fn(),
+        dispose: vi.fn(),
+      };
+    });
+
+    const dispose = mountNamesisApp(root);
+
+    try {
+      const roomInput = root.querySelector<HTMLInputElement>("#inp-room")!;
+      const nickInput = root.querySelector<HTMLInputElement>("#inp-nick")!;
+      const form = roomInput.closest("form")!;
+      roomInput.value = "MIX01";
+      nickInput.value = "Alex";
+      form.dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
+      expect(capturedCallbacks).not.toBeNull();
+
+      // 1. ROOM_LOCKED with Hebrew wire fallback renders in English
+      capturedCallbacks!.onJoinAck({
+        type: "JOIN_ACK",
+        playerId: "p_en",
+        accepted: false,
+        reasonCode: "ROOM_LOCKED",
+        reason: "החדר נעול להצטרפות שחקנים — אפשר לצפות במשחק בזמן אמת.",
+        canSpectate: true,
+      });
+      const homeErrText = root.querySelector<HTMLElement>("#home-error-text")?.textContent ?? "";
+      expect(homeErrText).toBe(t("wj.ROOM_LOCKED_SPEC"));
+      expect(homeErrText).not.toMatch(/[\u0590-\u05FF]/);
+
+      // 2. PEER_UNAVAILABLE client transport error renders in English
+      capturedCallbacks!.onError("PEER_UNAVAILABLE", "Peer not found");
+      expect(root.querySelector<HTMLElement>("#home-error-text")?.textContent).toBe(
+        t("we.PEER_UNAVAILABLE"),
+      );
+
+      // 3. Connect into lobby and verify KICKED reasonCode + host ERROR code localize in English
+      const lobbyRoom = createRoomState("MIX01");
+      lobbyRoom.phase = "lobby";
+      lobbyRoom.players["p_en"] = makePlayer({ id: "p_en", nickname: "Alex" });
+      capturedCallbacks!.onJoinAck({
+        type: "JOIN_ACK",
+        playerId: "p_en",
+        accepted: true,
+        role: "player",
+        assignedNickname: "Alex",
+        room: lobbyRoom,
+      });
+
+      capturedCallbacks!.onError("AVATAR_LOBBY_ONLY", "Avatar can only be changed in lobby");
+      const toastEl = document.querySelector<HTMLElement>("#toast-banner");
+      expect(toastEl?.textContent).toContain(t("we.AVATAR_LOBBY_ONLY"));
+
+      capturedCallbacks!.onKicked("המארח הסיר אותך מהחדר", "HOST_KICKED");
+      expect(toastEl?.textContent).toContain(t("wk.host"));
+      expect(toastEl?.textContent).not.toMatch(/[\u0590-\u05FF]/);
+    } finally {
+      dispose();
+      root.remove();
+    }
+  });
+
+  it("triggers fresh-join fallback on reasonCode === INVALID_REJOIN regardless of English or arbitrary reason text", async () => {
+    await setLocale("en", { persist: false });
+    savePlayerSession({
+      roomCode: "RJN01",
+      playerId: "p_old",
+      nickname: "Alex",
+      reconnectToken: "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4",
+      savedAt: Date.now(),
+    });
+
+    const root = document.createElement("div");
+    document.body.appendChild(root);
+
+    type ClientCbs = Parameters<typeof createClientTransport>[0];
+    const attempts: Array<{ cbs: ClientCbs; connect: ReturnType<typeof vi.fn> }> = [];
+    vi.mocked(createClientTransport).mockImplementation((cbs) => {
+      const connect = vi.fn();
+      attempts.push({ cbs, connect });
+      return {
+        get status() {
+          return "ready" as const;
+        },
+        get isLocalTab() {
+          return false;
+        },
+        get reconnectState() {
+          return { state: "idle" as const, attempt: 0, maxAttempts: 3, reason: null };
+        },
+        connect,
+        reconnect: vi.fn(() => true),
+        submitGuess: vi.fn(() => Promise.resolve(true)),
+        leave: vi.fn(),
+        dispose: vi.fn(),
+      };
+    });
+
+    const dispose = mountNamesisApp(root);
+
+    try {
+      const roomInput = root.querySelector<HTMLInputElement>("#inp-room")!;
+      const nickInput = root.querySelector<HTMLInputElement>("#inp-nick")!;
+      const form = roomInput.closest("form")!;
+      roomInput.value = "RJN01";
+      nickInput.value = "Alex";
+      form.dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
+      expect(attempts).toHaveLength(1);
+
+      // Host sends structured INVALID_REJOIN with arbitrary non-Hebrew reason string
+      attempts[0]!.cbs.onJoinAck({
+        type: "JOIN_ACK",
+        playerId: "p_old",
+        accepted: false,
+        reasonCode: "INVALID_REJOIN",
+        reason: "Arbitrary text without any keyword",
+      });
+
+      // Must trigger fresh-join fallback immediately
+      expect(attempts).toHaveLength(2);
+      expect(attempts[1]!.connect.mock.calls[0]?.[3]).toBe(false);
+    } finally {
+      dispose();
+      root.remove();
+      clearPlayerSession();
+    }
+  });
+
+  it("renders scoring failure recovery banners from room.scoringError.kind in English and Hebrew for both host and guest", async () => {
+    for (const locale of ["en", "he"] as const) {
+      await setLocale(locale, { persist: false });
+
+      const baseRoom = createRoomState("SCR01");
+      baseRoom.phase = "finalizing";
+      baseRoom.round = 1;
+      baseRoom.players["p_host"] = makePlayer({ id: "p_host", nickname: "Host", isHost: true });
+      baseRoom.players["p_guest"] = makePlayer({ id: "p_guest", nickname: "Guest" });
+      baseRoom.submissions[1] = {
+        p_host: {
+          playerId: "p_host",
+          rawName: "Maya",
+          normalizedName: "maya",
+          submittedAt: Date.now(),
+        },
+        p_guest: {
+          playerId: "p_guest",
+          rawName: "Liam",
+          normalizedName: "liam",
+          submittedAt: Date.now(),
+        },
+      };
+      // Wire message intentionally uses opposite language to prove UI derives copy from kind, not wire message
+      baseRoom.scoringError = {
+        kind: "db_load_failed",
+        message: locale === "en" ? "שגיאה בטעינת מאגר השמות" : "Failed to load DB",
+        occurredAt: Date.now(),
+      };
+
+      const hostView = createInputScreen(baseRoom, "host", "p_host", {
+        onSubmitGuess: vi.fn(() => true),
+        onFinishRoundEarly: vi.fn(),
+        onKickPlayer: vi.fn(),
+        onRetryScoring: vi.fn(),
+        onSkipRound: vi.fn(),
+      });
+      const hostBanner = hostView.element.querySelector<HTMLElement>("#scoring-error-banner")!;
+      expect(hostBanner.hidden).toBe(false);
+      expect(hostBanner.textContent).toContain(t("se.head"));
+      expect(hostBanner.textContent).toContain(t("se.db"));
+      expect(hostBanner.textContent).toContain(t("se.retry"));
+      if (locale === "en") {
+        expect(hostBanner.textContent).not.toMatch(/[\u0590-\u05FF]/);
+      }
+
+      const guestView = createInputScreen(
+        {
+          ...baseRoom,
+          scoringError: {
+            kind: "scoring_failed",
+            message: locale === "en" ? "שגיאה בחישוב" : "Scoring crashed",
+            occurredAt: Date.now(),
+          },
+        },
+        "player",
+        "p_guest",
+        {
+          onSubmitGuess: vi.fn(() => true),
+          onFinishRoundEarly: vi.fn(),
+          onKickPlayer: vi.fn(),
+        },
+      );
+      const guestBanner = guestView.element.querySelector<HTMLElement>("#scoring-error-banner")!;
+      expect(guestBanner.hidden).toBe(false);
+      expect(guestBanner.textContent).toContain(t("se.gCalc"));
+      if (locale === "en") {
+        expect(guestBanner.textContent).not.toMatch(/[\u0590-\u05FF]/);
+      }
     }
   });
 });

@@ -249,6 +249,13 @@ export function tLocale(locale: UiLocale, key: TranslationKey, params?: Translat
 }
 
 /**
+ * Returns true if `key` is a valid compile-time translation key in the catalog.
+ */
+export function hasTranslationKey(key: string): key is TranslationKey {
+  return Object.hasOwn(heCatalog, key) || Object.hasOwn(extraHeCatalog, key);
+}
+
+/**
  * Looks up a compile-time checked translation key in the active UI locale
  * (falling back to Hebrew if the English catalog is not loaded) and
  * interpolates `{param}` tokens.

@@ -1185,13 +1185,13 @@ export function createInputScreen(
     className: isHost
       ? "text-sm text-rose-100/85 mt-1 leading-relaxed"
       : "text-sm font-semibold text-rose-100/90 leading-relaxed",
-    text: isHost ? t("input.scoringErrorHostDefault") : t("input.scoringErrorGuest"),
+    text: isHost ? t("se.zero", { reason: t("se.db") }) : t("se.gCalc"),
   });
 
   const retryScoringBtn = isHost
     ? createRecoveryActionButton({
         id: "btn-retry-scoring",
-        label: t("input.retryScoring"),
+        label: t("se.retry"),
         variant: "primary",
         shape: "rounded",
         size: "md",
@@ -1203,7 +1203,7 @@ export function createInputScreen(
   const skipRoundBtn = isHost
     ? createRecoveryActionButton({
         id: "btn-skip-round",
-        label: t("input.skipRound"),
+        label: t("se.skip"),
         variant: "neutral",
         shape: "rounded",
         size: "md",
@@ -1214,7 +1214,7 @@ export function createInputScreen(
   const skipRoundConfirmBtn = isHost
     ? createRecoveryActionButton({
         id: "btn-confirm-skip-round",
-        label: t("input.confirmSkipRound"),
+        label: t("se.skipOk"),
         variant: "danger",
         shape: "rounded",
         size: "md",
@@ -1225,7 +1225,7 @@ export function createInputScreen(
   const skipRoundCancelBtn = isHost
     ? createRecoveryActionButton({
         id: "btn-cancel-skip-round",
-        label: t("input.cancel"),
+        label: t("se.cancel"),
         variant: "neutral",
         shape: "rounded",
         size: "md",
@@ -1233,7 +1233,7 @@ export function createInputScreen(
       })
     : null;
 
-  const skipRoundConfirmPromptText = t("input.skipRoundConfirmPrompt");
+  const skipRoundConfirmPromptText = t("se.skipMsg");
 
   const skipRoundConfirmBanner =
     isHost && skipRoundConfirmBtn && skipRoundCancelBtn
@@ -1335,7 +1335,7 @@ export function createInputScreen(
               { className: "flex-1 min-w-0" },
               el("p", {
                 className: "text-base font-bold text-white",
-                text: t("input.scoringErrorTitle"),
+                text: t("se.head"),
               }),
               scoringErrorDetail,
               el(
@@ -1719,22 +1719,22 @@ export function createInputScreen(
 
     if (hasScoringError && room.scoringError) {
       const submittedCount = activePlayers.filter((p) => submittedSet.has(p.id)).length;
+      const baseReason = room.scoringError.kind === "db_load_failed" ? t("se.db") : t("se.calc");
       const nextDetail = isHost
         ? submittedCount > 1
-          ? t("input.scoringErrorDetailMany", {
-              message: room.scoringError.message,
-              count: submittedCount,
-            })
+          ? t("se.many", { reason: baseReason, count: submittedCount })
           : submittedCount === 1
-            ? t("input.scoringErrorDetailOne", { message: room.scoringError.message })
-            : t("input.scoringErrorDetailNone", { message: room.scoringError.message })
-        : t("input.scoringErrorGuest");
+            ? t("se.one", { reason: baseReason })
+            : t("se.zero", { reason: baseReason })
+        : room.scoringError.kind === "db_load_failed"
+          ? t("se.gDb")
+          : t("se.gCalc");
       if (nextDetail !== lastScoringErrorMessage) {
         lastScoringErrorMessage = nextDetail;
         scoringErrorDetail.textContent = nextDetail;
       }
       scoringErrorBannerView.announce(
-        isHost ? t("input.scoringErrorHostSr", { detail: nextDetail }) : nextDetail,
+        isHost ? `${t("se.head")}. ${nextDetail}` : nextDetail,
         isHost ? "assertive" : "polite",
       );
     } else {
