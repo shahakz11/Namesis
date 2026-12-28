@@ -6,6 +6,14 @@
 import type confettiType from "canvas-confetti";
 import { createElement as createLucideElement } from "lucide";
 
+export {
+  applyCountryTextAttributes,
+  type CountryTextSpanOptions,
+  createCountryTextSpan,
+  isolateCountryText,
+  renderCanonicalizedName,
+} from "./bidi";
+
 type ConfettiFn = typeof confettiType;
 
 let cachedConfetti: ConfettiFn | null = null;

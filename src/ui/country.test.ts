@@ -20,7 +20,15 @@ import {
 } from "@/engine/database";
 import { DEFAULT_GAME_SETTINGS, isValidRoomState, type RoundResult } from "@/types";
 import { mountNamesisApp } from "./app";
+import {
+  applyCountryTextAttributes,
+  createCountryTextSpan,
+  isolateCountryText,
+  renderCanonicalizedName,
+} from "./bidi";
+import { buildNameInsightsBody, createNameInsightsCard } from "./components/nameInsightsCard";
 import { openHowToPlayModal } from "./modals";
+import { createCountdownScreen } from "./screens/countdown";
 import { createHomeScreen } from "./screens/home";
 import { createInputScreen } from "./screens/input";
 import { createLobbyScreen } from "./screens/lobby";
@@ -358,10 +366,29 @@ describe("Country setting, validation, selectors, LTR input, and dynamic dataset
       root.replaceChildren(view.element);
 
       const guessInput = root.querySelector<HTMLInputElement>("#inp-guess");
+      const guessLabel = root.querySelector<HTMLLabelElement>('label[for="inp-guess"]');
       expect(guessInput).not.toBeNull();
       expect(guessInput?.getAttribute("dir")).toBe("ltr");
       expect(guessInput?.getAttribute("lang")).toBe("en");
       expect(guessInput?.getAttribute("placeholder")).toBe("Type an English first name...");
+      expect(guessLabel).not.toBeNull();
+      expect(guessLabel?.textContent).toBe("Type an English first name");
+      expect(guessLabel?.getAttribute("lang")).toBe("en");
+
+      // Round 1 US open constraint banner has English title + English subtitle with dir="ltr" lang="en"
+      const bannerH1 = root.querySelector<HTMLElement>("section h1");
+      const bannerP = root.querySelector<HTMLElement>("section p");
+      expect(bannerH1?.textContent).toBe("No Restriction");
+      expect(bannerH1?.getAttribute("dir")).toBe("ltr");
+      expect(bannerH1?.getAttribute("lang")).toBe("en");
+      expect(bannerP?.textContent).toBe("Any valid US first name");
+      expect(bannerP?.getAttribute("dir")).toBe("ltr");
+      expect(bannerP?.getAttribute("lang")).toBe("en");
+
+      // #live-constraint-feedback carries dir="ltr" and lang="en" in US mode
+      const liveFeedback = root.querySelector<HTMLElement>("#live-constraint-feedback");
+      expect(liveFeedback?.getAttribute("dir")).toBe("ltr");
+      expect(liveFeedback?.getAttribute("lang")).toBe("en");
 
       // English live validation allows valid English names and rejects Hebrew
       expect(validateLiveInput("Calliope", "none", "US").canSubmit).toBe(true);
@@ -376,13 +403,80 @@ describe("Country setting, validation, selectors, LTR input, and dynamic dataset
       expect(finalizingBanner?.textContent).toContain("SSA");
       assertNoIsraelCbsCopy(finalizingBanner?.textContent, "Input US finalizing banner");
 
-      // Switching back to IL patches #inp-guess to RTL Hebrew
+      // Switching back to IL patches #inp-guess, label[for="inp-guess"], and #live-constraint-feedback to RTL Hebrew
       room.phase = "input";
       room.settings.country = "IL";
       view.patchRoom(room);
       expect(guessInput?.getAttribute("dir")).toBe("rtl");
       expect(guessInput?.getAttribute("lang")).toBe("he");
       expect(guessInput?.getAttribute("placeholder")).toBe("הקלידו שם פרטי בעברית...");
+      expect(guessLabel?.textContent).toBe("הקלידו שם פרטי בעברית");
+      expect(guessLabel?.getAttribute("lang")).toBe("he");
+      expect(liveFeedback?.getAttribute("dir")).toBe("rtl");
+      expect(liveFeedback?.getAttribute("lang")).toBe("he");
+
+      view.dispose();
+    });
+
+    it("preserves active country on <label for='inp-guess'> when editing a locked guess after country switch", () => {
+      const room = createRoomState("EDTLBL", { country: "IL", hostPlays: true });
+      room.phase = "input";
+      room.constraint = "none";
+      room.roundRemainingMs = 30_000;
+      room.players["p_host"] = {
+        id: "p_host",
+        nickname: "Alex",
+        score: 0,
+        isBot: false,
+        isHost: true,
+        connected: true,
+        streak: 0,
+        validRounds: 0,
+        firstPlaceCount: 0,
+        bestRarityCount: null,
+        joinedMidRound: false,
+      };
+      room.players["p_guest"] = {
+        ...room.players["p_host"],
+        id: "p_guest",
+        nickname: "Sam",
+        isHost: false,
+      };
+
+      const view = createInputScreen(room, "host", "p_host", {
+        onSubmitGuess: vi.fn(() => true),
+        onFinishRoundEarly: vi.fn(),
+        onKickPlayer: vi.fn(),
+      });
+      root.replaceChildren(view.element);
+
+      // Submit in IL mode to lock the guess (tears down form and resets guessLabel = null)
+      const inp = root.querySelector<HTMLInputElement>("#inp-guess")!;
+      inp.value = "דוד";
+      inp.dispatchEvent(new Event("input", { bubbles: true }));
+      root
+        .querySelector<HTMLFormElement>("form")!
+        .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      expect(root.querySelector('label[for="inp-guess"]')).toBeNull();
+
+      // Switch room country to US while locked
+      room.settings.country = "US";
+      view.patchRoom(room);
+
+      // Click edit button — rebuilt form must read latestRoom.settings.country ("US")
+      const editBtn = root.querySelector<HTMLButtonElement>("#btn-edit-guess");
+      expect(editBtn).not.toBeNull();
+      editBtn!.click();
+
+      const rebuiltLabel = root.querySelector<HTMLLabelElement>('label[for="inp-guess"]');
+      const rebuiltInput = root.querySelector<HTMLInputElement>("#inp-guess");
+      const rebuiltFeedback = root.querySelector<HTMLElement>("#live-constraint-feedback");
+      expect(rebuiltLabel?.textContent).toBe("Type an English first name");
+      expect(rebuiltLabel?.getAttribute("lang")).toBe("en");
+      expect(rebuiltInput?.getAttribute("dir")).toBe("ltr");
+      expect(rebuiltInput?.getAttribute("lang")).toBe("en");
+      expect(rebuiltFeedback?.getAttribute("dir")).toBe("ltr");
+      expect(rebuiltFeedback?.getAttribute("lang")).toBe("en");
 
       view.dispose();
     });
@@ -506,6 +600,325 @@ describe("Country setting, validation, selectors, LTR input, and dynamic dataset
       expect(modal.element.textContent).toContain("Calliope");
       expect(modal.element.textContent).toContain("Zephaniah");
       assertNoIsraelCbsCopy(modal.element.textContent, "How to Play modal in USA mode");
+      modal.close();
+    });
+  });
+
+  describe("Shared bidi helpers, WCAG 3.1.2 lang='en' scoping, and canonicalized arrows", () => {
+    it("applies and resets dir/lang attributes and renders directional canonicalized arrows", () => {
+      const el = document.createElement("div");
+      applyCountryTextAttributes(el, "US");
+      expect(el.getAttribute("dir")).toBe("ltr");
+      expect(el.getAttribute("lang")).toBe("en");
+
+      // Switching back to IL clears stale lang="en" and restores dir="rtl"
+      applyCountryTextAttributes(el, "IL");
+      expect(el.getAttribute("dir")).toBe("rtl");
+      expect(el.getAttribute("lang")).toBe("he");
+
+      const span = createCountryTextSpan("Starts with A", "US");
+      expect(span.tagName).toBe("SPAN");
+      expect(span.getAttribute("dir")).toBe("ltr");
+      expect(span.getAttribute("lang")).toBe("en");
+
+      const bdi = isolateCountryText("Official U.S. SSA Data (1880–2025)", "US");
+      expect(bdi.tagName).toBe("BDI");
+      expect(bdi.getAttribute("dir")).toBe("ltr");
+      expect(bdi.getAttribute("lang")).toBe("en");
+
+      const usCanon = renderCanonicalizedName("zephaniah", "Zephaniah", "valid", "US");
+      expect(usCanon).toBeInstanceOf(HTMLElement);
+      const usCanonEl = usCanon as HTMLElement;
+      expect(usCanonEl.tagName).toBe("BDI");
+      expect(usCanonEl.getAttribute("dir")).toBe("ltr");
+      expect(usCanonEl.getAttribute("lang")).toBe("en");
+      expect(usCanonEl.textContent).toBe("zephaniah → Zephaniah");
+
+      const ilCanon = renderCanonicalizedName("בת שבע", "בת-שבע", "valid", "IL");
+      expect(ilCanon).toBeInstanceOf(HTMLElement);
+      const ilCanonEl = ilCanon as HTMLElement;
+      expect(ilCanonEl.tagName).toBe("BDI");
+      expect(ilCanonEl.getAttribute("dir")).toBe("rtl");
+      expect(ilCanonEl.getAttribute("lang")).toBe("he");
+      expect(ilCanonEl.textContent).toBe("בת שבע ← בת-שבע");
+
+      expect(renderCanonicalizedName("", undefined, "no_submission", "US")).toBe("—");
+    });
+
+    it("scopes dir='ltr' and lang='en' in Lobby mode preview, custom drawer rule cards, and guest summary without over-scoping Hebrew chrome", () => {
+      const room = createRoomState("BIDILB", {
+        country: "US",
+        constraintMode: "custom",
+        customConstraintPool: ["starts_a", "ends_vowel"],
+      });
+
+      const hostLobby = createLobbyScreen(
+        room,
+        "host",
+        null,
+        "ready",
+        "https://namesis.app/",
+        "מארח",
+        {
+          onUpdateSettings: vi.fn(),
+          onToggleHostPlays: vi.fn(),
+          onHostNicknameChange: vi.fn(),
+          onAddBot: vi.fn(),
+          onKickPlayer: vi.fn(),
+          onStartGame: vi.fn(),
+          onNotify: vi.fn(),
+        },
+      );
+      root.replaceChildren(hostLobby.element);
+
+      const previewBox = root.querySelector<HTMLElement>("#mode-preview-box");
+      expect(previewBox?.getAttribute("dir")).toBe("ltr");
+      expect(previewBox?.getAttribute("lang")).toBe("en");
+
+      const drawer = root.querySelector<HTMLElement>("#custom-rule-pool-drawer");
+      expect(drawer?.getAttribute("dir")).toBe("rtl");
+      expect(drawer?.getAttribute("lang")).toBeNull();
+
+      const ruleList = root.querySelector<HTMLElement>("#custom-rule-list-container");
+      expect(ruleList?.getAttribute("lang")).toBeNull();
+
+      const usRuleCards = root.querySelectorAll<HTMLLabelElement>(
+        '#custom-rule-list-container label[for^="custom-rule-"]',
+      );
+      expect(usRuleCards.length).toBeGreaterThan(0);
+      for (const card of usRuleCards) {
+        expect(card.getAttribute("dir")).toBe("ltr");
+        expect(card.getAttribute("lang")).toBe("en");
+      }
+
+      // Switch host lobby back to IL -> clears lang="en" and restores dir="rtl"
+      room.settings.country = "IL";
+      room.settings.customConstraintPool = ["starts_alef"];
+      hostLobby.patch(room, "ready");
+      expect(previewBox?.getAttribute("dir")).toBe("rtl");
+      expect(previewBox?.getAttribute("lang")).toBe("he");
+      const ilRuleCards = root.querySelectorAll<HTMLLabelElement>(
+        '#custom-rule-list-container label[for^="custom-rule-"]',
+      );
+      for (const card of ilRuleCards) {
+        expect(card.getAttribute("dir")).toBe("rtl");
+        expect(card.getAttribute("lang")).toBe("he");
+      }
+      expect(root.querySelector('[lang="en"]')).toBeNull();
+      hostLobby.dispose();
+
+      // Guest lobby custom summary isolates English rule labels without marking Hebrew prefix as lang="en"
+      room.settings.country = "US";
+      room.settings.customConstraintPool = ["starts_a", "ends_vowel"];
+      const guestLobby = createLobbyScreen(
+        room,
+        "player",
+        "p_guest",
+        "ready",
+        "https://namesis.app/",
+        "",
+        {
+          onUpdateSettings: vi.fn(),
+          onToggleHostPlays: vi.fn(),
+          onHostNicknameChange: vi.fn(),
+          onAddBot: vi.fn(),
+          onKickPlayer: vi.fn(),
+          onStartGame: vi.fn(),
+          onNotify: vi.fn(),
+        },
+      );
+      root.replaceChildren(guestLobby.element);
+
+      const summary = root.querySelector<HTMLElement>("#guest-custom-rules-summary");
+      expect(summary?.getAttribute("lang")).toBeNull();
+      const summaryBdi = summary?.querySelector<HTMLElement>("bdi");
+      expect(summaryBdi?.getAttribute("dir")).toBe("ltr");
+      expect(summaryBdi?.getAttribute("lang")).toBe("en");
+      expect(summaryBdi?.textContent).toContain("Starts with A");
+
+      room.settings.country = "IL";
+      room.settings.customConstraintPool = ["starts_alef"];
+      guestLobby.patch(room, "ready");
+      const ilSummaryBdi = root.querySelector<HTMLElement>("#guest-custom-rules-summary bdi");
+      expect(ilSummaryBdi?.getAttribute("dir")).toBe("rtl");
+      expect(ilSummaryBdi?.getAttribute("lang")).toBe("he");
+      guestLobby.dispose();
+    });
+
+    it("applies dir='ltr' and lang='en' to Countdown, Results, Podium, Name Insights, and How-to-Play in US mode", async () => {
+      // 1. Countdown screen
+      const room = createRoomState("BIDIALL", { country: "US", hostPlays: true, roundsCount: 3 });
+      room.phase = "countdown";
+      room.round = 1;
+      room.constraint = "starts_a";
+      const countdown = createCountdownScreen(room, 3);
+      root.replaceChildren(countdown.element);
+      const cdH1 = root.querySelector<HTMLElement>("section h1");
+      const cdP = root.querySelector<HTMLElement>("section p");
+      expect(cdH1?.getAttribute("dir")).toBe("ltr");
+      expect(cdH1?.getAttribute("lang")).toBe("en");
+      expect(cdP?.getAttribute("dir")).toBe("ltr");
+      expect(cdP?.getAttribute("lang")).toBe("en");
+
+      // 2. Results screen (canonicalized arrow + isolated constraint label)
+      room.phase = "results";
+      room.roundConstraints = { 1: "starts_a" };
+      room.players["p1"] = {
+        id: "p1",
+        nickname: "Alex",
+        score: 120,
+        isBot: false,
+        isHost: true,
+        connected: true,
+        streak: 1,
+        validRounds: 1,
+        firstPlaceCount: 1,
+        bestRarityCount: 12,
+        joinedMidRound: false,
+      };
+      room.roundResults[1] = [
+        {
+          playerId: "p1",
+          nickname: "Alex",
+          submittedName: "zephaniah",
+          canonicalName: "Zephaniah",
+          count: 12,
+          source: "local_db",
+          status: "valid",
+          rank: 1,
+          basePoints: 100,
+          rarityBonus: 20,
+          points: 120,
+          rarityPct: 99,
+          rarityTier: getRarityTier(12),
+        },
+      ];
+      const resultsView = createResultsScreen(room, "host", "p1", new Map(), {
+        onNextRound: vi.fn(),
+        onPlayCue: vi.fn(),
+      });
+      root.replaceChildren(resultsView.element);
+
+      const headerBdi = root.querySelector<HTMLElement>('bdi[lang="en"]');
+      expect(headerBdi).not.toBeNull();
+      expect(headerBdi?.getAttribute("dir")).toBe("ltr");
+      expect(headerBdi?.textContent).toBe("Starts with A");
+
+      const allEnBdi = Array.from(root.querySelectorAll<HTMLElement>('bdi[lang="en"]'));
+      const canonBdi = allEnBdi.find((node) => node.textContent === "zephaniah → Zephaniah");
+      expect(canonBdi).toBeDefined();
+      expect(canonBdi?.getAttribute("dir")).toBe("ltr");
+      resultsView.dispose();
+
+      // 3. Podium screen (canonicalized arrow, constraintBadge, daily timezoneLabel)
+      room.phase = "podium";
+      const podiumView = createPodiumScreen(
+        room,
+        "host",
+        "p1",
+        "https://namesis.app/",
+        {
+          onPlayAgain: vi.fn(),
+          onReturnHome: vi.fn(),
+          onNotify: vi.fn(),
+          onPlayCue: vi.fn(),
+        },
+        {
+          dailyChallenge: {
+            dateKey: "2026-12-28",
+            puzzleNumber: 1,
+            score: 120,
+            streak: 1,
+            bestStreak: 1,
+            rounds: [],
+          },
+        },
+      );
+      root.replaceChildren(podiumView.element);
+
+      const podiumCanon = Array.from(root.querySelectorAll<HTMLElement>('bdi[lang="en"]')).find(
+        (node) => node.textContent === "zephaniah → Zephaniah",
+      );
+      expect(podiumCanon).toBeDefined();
+      const constraintBadge = Array.from(
+        root.querySelectorAll<HTMLElement>('span[lang="en"]'),
+      ).find((node) => node.textContent === "Starts with A");
+      expect(constraintBadge?.getAttribute("dir")).toBe("ltr");
+      const tzSpan = Array.from(root.querySelectorAll<HTMLElement>('span[lang="en"]')).find(
+        (node) => Boolean(node.textContent?.startsWith("(")),
+      );
+      expect(tzSpan?.getAttribute("dir")).toBe("ltr");
+      podiumView.dispose?.();
+
+      // 4. Name Insights card (body, chart, header bdi, subtitle bdi, error/empty states)
+      const usInsights = {
+        name: "Zephaniah",
+        country: "US" as const,
+        total: 3857,
+        peakYear: 2019,
+        peakYearCount: 210,
+        gender: { male: 3700, female: 157 },
+        decades: [
+          { startYear: 2000, endYear: 2009, label: "2000–2009", shortLabel: "2000s", count: 800 },
+          { startYear: 2010, endYear: 2019, label: "2010–2019", shortLabel: "2010s", count: 2100 },
+        ],
+        attribution: {
+          sourceName: "Official U.S. SSA Data (1880–2025)",
+          shortSource: "SSA (1880–2025)",
+          yearRange: "1880–2025",
+          metricKind: "births" as const,
+        },
+      };
+      const body = buildNameInsightsBody(usInsights);
+      expect(body.getAttribute("dir")).toBe("ltr");
+      expect(body.getAttribute("lang")).toBe("en");
+      expect(body.querySelector("svg.insights-chart-svg")?.getAttribute("lang")).toBe("en");
+
+      const insightsCard = createNameInsightsCard({
+        country: "US",
+        candidates: [
+          {
+            name: "Zephaniah",
+            playerNames: ["Alex"],
+            isWinner: true,
+            subtitleDetail: "הוגש ע״י Alex",
+          },
+          { name: "Calliope", playerNames: ["Sam"] },
+        ],
+        loader: async () => usInsights,
+      });
+      root.replaceChildren(insightsCard.element);
+
+      const h2 = insightsCard.element.querySelector<HTMLElement>("h2");
+      expect(h2?.getAttribute("lang")).toBeNull();
+      const h2Bdi = h2?.querySelector<HTMLElement>("bdi");
+      expect(h2Bdi?.getAttribute("dir")).toBe("ltr");
+      expect(h2Bdi?.getAttribute("lang")).toBe("en");
+      expect(h2Bdi?.textContent).toBe("Zephaniah");
+
+      const subtitleBdi = Array.from(
+        insightsCard.element.querySelectorAll<HTMLElement>('bdi[lang="en"]'),
+      ).find((node) => node.textContent === "Official U.S. SSA Data (1880–2025)");
+      expect(subtitleBdi?.getAttribute("dir")).toBe("ltr");
+
+      const switcherGroup = insightsCard.element.querySelector<HTMLElement>('[role="group"]');
+      expect(switcherGroup?.getAttribute("lang")).toBe("en");
+
+      await vi.waitFor(() => {
+        const loaded = insightsCard.element.querySelector<HTMLElement>(
+          '[data-insights-loaded="true"]',
+        );
+        expect(loaded?.getAttribute("dir")).toBe("ltr");
+        expect(loaded?.getAttribute("lang")).toBe("en");
+      });
+      insightsCard.dispose();
+
+      // 5. How-to-Play modal US example names carry lang="en" + dir="ltr"
+      const modal = openHowToPlayModal(root, undefined, "US");
+      const exampleNames = Array.from(
+        modal.element.querySelectorAll<HTMLElement>('div[dir="ltr"][lang="en"]'),
+      ).map((node) => node.textContent);
+      expect(exampleNames).toEqual(["James", "Calliope", "Zephaniah"]);
       modal.close();
     });
   });

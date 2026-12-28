@@ -30,6 +30,7 @@ import {
   type NameInsightsDecade,
 } from "../../data/nameInsights";
 import { announceAssertive, announcePolite } from "../announcer";
+import { applyCountryTextAttributes, isolateCountryText } from "../bidi";
 import { el, formatNumber, icon } from "../dom";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -221,6 +222,7 @@ function buildTrendChart(
     viewBox: `0 0 ${width} ${height}`,
     class: "insights-chart-svg w-full h-auto block",
     role: "img",
+    lang: isUs ? "en" : "he",
     "aria-label": isUs
       ? `Popularity trend from ${startYear} to ${endYear} for ${name}`
       : `גרף פופולריות לאורך השנים ${startYear} עד ${endYear} עבור ${name}`,
@@ -379,7 +381,7 @@ function buildTrendChart(
     {
       id: summaryId,
       className: "sr-only",
-      attrs: { dir: isUs ? "ltr" : "rtl" },
+      attrs: { dir: isUs ? "ltr" : "rtl", lang: isUs ? "en" : "he" },
       dataset: { insightsTrendSummary: "true" },
     },
     ...decades.map((d) =>
@@ -394,7 +396,7 @@ function buildTrendChart(
     {
       className:
         "rounded-2xl border border-slate-700/60 bg-slate-950/65 px-2.5 pt-2 pb-1.5 w-full overflow-hidden",
-      attrs: { dir: "ltr" },
+      attrs: { dir: "ltr", lang: isUs ? "en" : "he" },
     },
     svg,
     srSummary,
@@ -628,38 +630,47 @@ export function buildNameInsightsBody(insights: NameInsights): HTMLElement {
       )
     : null;
 
-  return el(
-    "div",
-    { className: "space-y-4 min-w-0", dataset: { insightsLoaded: "true" } },
-    badgesRow,
-    genderSection,
-    sectorSection,
-    trendSection,
+  return applyCountryTextAttributes(
+    el(
+      "div",
+      { className: "space-y-4 min-w-0", dataset: { insightsLoaded: "true" } },
+      badgesRow,
+      genderSection,
+      sectorSection,
+      trendSection,
+    ),
+    isUs ? "US" : "IL",
   );
 }
 
-function formatCandidateHeading(
+function renderCandidateHeading(
+  headingEl: HTMLElement,
   candidate: NameInsightCandidate | undefined,
+  country: CountryCode = DEFAULT_COUNTRY_CODE,
   displayName?: string,
-): string {
+): void {
   if (!candidate) {
-    return "מאחורי השם";
+    headingEl.replaceChildren("מאחורי השם");
+    return;
   }
   const name = displayName || candidate.name;
   const prefix = candidate.isWinner ? "מאחורי השם המנצח" : "מאחורי השם";
-  return `${prefix}: ${name}`;
+  headingEl.replaceChildren(`${prefix}: `, isolateCountryText(name, country));
 }
 
-function formatCandidateSubtitle(
+function renderCandidateSubtitle(
+  subtitleEl: HTMLElement,
   candidate: NameInsightCandidate | undefined,
   country: CountryCode = DEFAULT_COUNTRY_CODE,
-): string {
+): void {
   const sourceLabel =
     country === "US" ? "Official U.S. SSA Data (1880–2025)" : "נתוני הלמ״ס הרשמיים";
+  const sourceNode = country === "US" ? isolateCountryText(sourceLabel, country) : sourceLabel;
   if (candidate?.subtitleDetail) {
-    return `${sourceLabel} • ${candidate.subtitleDetail}`;
+    subtitleEl.replaceChildren(sourceNode, " • ", candidate.subtitleDetail);
+    return;
   }
-  return sourceLabel;
+  subtitleEl.replaceChildren(sourceNode);
 }
 
 /**
@@ -711,19 +722,18 @@ export function createNameInsightsCard(options: NameInsightsCardOptions): NameIn
 
   const headingTitle = el("h2", {
     className: "text-base sm:text-lg font-black text-white break-words min-w-0",
-    text: formatCandidateHeading(initialCandidate),
   });
+  renderCandidateHeading(headingTitle, initialCandidate, country);
 
-  const subtitleText = el("span", {
-    text: formatCandidateSubtitle(initialCandidate, country),
-  });
+  const subtitleText = el("span");
+  renderCandidateSubtitle(subtitleText, initialCandidate, country);
 
   const syncHeaderForCandidate = (
     candidate: NameInsightCandidate | undefined,
     displayName?: string,
   ): void => {
-    headingTitle.textContent = formatCandidateHeading(candidate, displayName);
-    subtitleText.textContent = formatCandidateSubtitle(candidate, country);
+    renderCandidateHeading(headingTitle, candidate, country, displayName);
+    renderCandidateSubtitle(subtitleText, candidate, country);
     headerIconBox.replaceChildren(icon(candidate?.isWinner ? Trophy : ChartColumn, "w-4 h-4"));
   };
 
@@ -755,6 +765,7 @@ export function createNameInsightsCard(options: NameInsightsCardOptions): NameIn
             className: "flex flex-wrap items-center gap-2",
             attrs: {
               role: "group",
+              lang: isUs && !switcherAriaLabel ? "en" : undefined,
               "aria-label":
                 switcherAriaLabel ??
                 (isUs
@@ -784,6 +795,9 @@ export function createNameInsightsCard(options: NameInsightsCardOptions): NameIn
                 },
               },
             });
+            if (isUs && !candidate.chipLabel) {
+              applyCountryTextAttributes(btn, country);
+            }
             switcherButtons.push(btn);
             return btn;
           }),
@@ -888,18 +902,21 @@ export function createNameInsightsCard(options: NameInsightsCardOptions): NameIn
         ? "טוען נתוני למ״ס על השם המנצח..."
         : `טוען נתוני למ״ס עבור ${candidate.name}...`;
     bodySlot.replaceChildren(
-      el(
-        "div",
-        {
-          className: "min-h-[420px]",
-          attrs: { role: "status", "aria-busy": "true" },
-          dataset: { insightsSkeleton: "true" },
-        },
-        el("span", {
-          className: "sr-only",
-          text: loadingLabel,
-        }),
-        buildSkeletonOutlines(true),
+      applyCountryTextAttributes(
+        el(
+          "div",
+          {
+            className: "min-h-[420px]",
+            attrs: { role: "status", "aria-busy": "true" },
+            dataset: { insightsSkeleton: "true" },
+          },
+          el("span", {
+            className: "sr-only",
+            text: loadingLabel,
+          }),
+          buildSkeletonOutlines(true),
+        ),
+        country,
       ),
     );
   };
@@ -928,87 +945,93 @@ export function createNameInsightsCard(options: NameInsightsCardOptions): NameIn
     );
 
     bodySlot.replaceChildren(
-      el(
-        "div",
-        {
-          className:
-            "relative min-h-[420px] rounded-2xl overflow-hidden flex items-center justify-center",
-          dataset: { insightsError: "true" },
-        },
-        buildSkeletonOutlines(false),
+      applyCountryTextAttributes(
         el(
           "div",
           {
             className:
-              "relative z-10 w-full rounded-2xl bg-slate-950/92 border border-slate-700/60 shadow-[0_12px_32px_rgba(0,0,0,0.55)] p-5 flex flex-col items-center text-center",
+              "relative min-h-[420px] rounded-2xl overflow-hidden flex items-center justify-center",
+            dataset: { insightsError: "true" },
           },
+          buildSkeletonOutlines(false),
           el(
             "div",
             {
               className:
-                "w-12 h-12 rounded-2xl bg-amber-500/15 border border-amber-400/25 flex items-center justify-center mb-3.5",
-              attrs: { "aria-hidden": "true" },
+                "relative z-10 w-full rounded-2xl bg-slate-950/92 border border-slate-700/60 shadow-[0_12px_32px_rgba(0,0,0,0.55)] p-5 flex flex-col items-center text-center",
             },
-            icon(TriangleAlert, "w-6 h-6 text-amber-400"),
+            el(
+              "div",
+              {
+                className:
+                  "w-12 h-12 rounded-2xl bg-amber-500/15 border border-amber-400/25 flex items-center justify-center mb-3.5",
+                attrs: { "aria-hidden": "true" },
+              },
+              icon(TriangleAlert, "w-6 h-6 text-amber-400"),
+            ),
+            el("h3", {
+              className: "text-base font-bold text-white leading-snug",
+              text: isUs ? "Could not load SSA insights" : "לא הצלחנו לטעון את נתוני הלמ״ס",
+            }),
+            el("p", {
+              className: "text-xs text-slate-400 mt-1.5 leading-relaxed max-w-[240px]",
+              text: isUs
+                ? "You can try again without leaving the game"
+                : "אפשר לנסות שוב בלי לעזוב את המשחק",
+            }),
+            retryBtn,
           ),
-          el("h3", {
-            className: "text-base font-bold text-white leading-snug",
-            text: isUs ? "Could not load SSA insights" : "לא הצלחנו לטעון את נתוני הלמ״ס",
-          }),
-          el("p", {
-            className: "text-xs text-slate-400 mt-1.5 leading-relaxed max-w-[240px]",
-            text: isUs
-              ? "You can try again without leaving the game"
-              : "אפשר לנסות שוב בלי לעזוב את המשחק",
-          }),
-          retryBtn,
         ),
+        country,
       ),
     );
   };
 
   const renderEmpty = (candidateName: string): void => {
     bodySlot.replaceChildren(
-      el(
-        "div",
-        {
-          className:
-            "relative min-h-[420px] rounded-2xl overflow-hidden flex items-center justify-center",
-          dataset: { insightsEmpty: "true", insightsNoData: "true" },
-        },
-        buildSkeletonOutlines(false),
+      applyCountryTextAttributes(
         el(
           "div",
           {
             className:
-              "relative z-10 w-full rounded-2xl bg-slate-950/92 border border-slate-700/60 shadow-[0_12px_32px_rgba(0,0,0,0.55)] p-5 flex flex-col items-center text-center",
+              "relative min-h-[420px] rounded-2xl overflow-hidden flex items-center justify-center",
+            dataset: { insightsEmpty: "true", insightsNoData: "true" },
           },
+          buildSkeletonOutlines(false),
           el(
             "div",
             {
               className:
-                "w-12 h-12 rounded-2xl bg-indigo-500/15 border border-indigo-400/25 flex items-center justify-center mb-3.5",
-              attrs: { "aria-hidden": "true" },
+                "relative z-10 w-full rounded-2xl bg-slate-950/92 border border-slate-700/60 shadow-[0_12px_32px_rgba(0,0,0,0.55)] p-5 flex flex-col items-center text-center",
             },
-            icon(Info, "w-6 h-6 text-indigo-300"),
+            el(
+              "div",
+              {
+                className:
+                  "w-12 h-12 rounded-2xl bg-indigo-500/15 border border-indigo-400/25 flex items-center justify-center mb-3.5",
+                attrs: { "aria-hidden": "true" },
+              },
+              icon(Info, "w-6 h-6 text-indigo-300"),
+            ),
+            el("h3", {
+              className: "text-base font-bold text-white leading-snug break-words",
+              text: isUs
+                ? `No SSA data available for ${candidateName}`
+                : `אין נתוני למ״ס זמינים עבור ${candidateName}`,
+            }),
+            el("p", {
+              className: "text-xs text-slate-400 mt-1.5 leading-relaxed max-w-[260px]",
+              text: isUs
+                ? allWinners
+                  ? "Select another winning name above to view insights"
+                  : "Select another name above to view insights"
+                : allWinners
+                  ? "ניתן לבחור שם מנצח אחר למעלה כדי לצפות בנתונים"
+                  : "ניתן לבחור שם אחר למעלה כדי לצפות בנתונים",
+            }),
           ),
-          el("h3", {
-            className: "text-base font-bold text-white leading-snug break-words",
-            text: isUs
-              ? `No SSA data available for ${candidateName}`
-              : `אין נתוני למ״ס זמינים עבור ${candidateName}`,
-          }),
-          el("p", {
-            className: "text-xs text-slate-400 mt-1.5 leading-relaxed max-w-[260px]",
-            text: isUs
-              ? allWinners
-                ? "Select another winning name above to view insights"
-                : "Select another name above to view insights"
-              : allWinners
-                ? "ניתן לבחור שם מנצח אחר למעלה כדי לצפות בנתונים"
-                : "ניתן לבחור שם אחר למעלה כדי לצפות בנתונים",
-          }),
         ),
+        country,
       ),
     );
   };
