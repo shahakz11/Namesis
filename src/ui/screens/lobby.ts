@@ -1734,16 +1734,20 @@ export function createLobbyScreen(
       }
 
       return el(
-        "div",
-        { className: "space-y-2" },
+        "fieldset",
+        { className: "border-0 p-0 m-0 min-w-0" },
         el(
-          "div",
-          { className: "flex items-center gap-1.5" },
-          el("span", {
-            className: `w-2 h-2 rounded-full ${dotClass}`,
-            attrs: { "aria-hidden": "true" },
-          }),
-          el("span", { className: `text-xs font-bold ${headingClass}`, text: title }),
+          "legend",
+          { className: "p-0 mb-2" },
+          el(
+            "span",
+            { className: "inline-flex items-center gap-1.5" },
+            el("span", {
+              className: `w-2 h-2 rounded-full ${dotClass}`,
+              attrs: { "aria-hidden": "true" },
+            }),
+            el("span", { className: `text-xs font-bold ${headingClass}`, text: title }),
+          ),
         ),
         grid,
       );
@@ -1799,7 +1803,12 @@ export function createLobbyScreen(
         id: "custom-rule-pool-drawer",
         className:
           "rounded-2xl bg-slate-950/75 border border-amber-400/25 p-3.5 sm:p-4 space-y-3.5 text-start",
-        attrs: { dir: "rtl", hidden: initialMode !== "custom" },
+        attrs: {
+          dir: "rtl",
+          role: "group",
+          "aria-labelledby": "custom-rule-pool-title",
+          hidden: initialMode !== "custom",
+        },
       },
       el(
         "div",
@@ -1810,7 +1819,11 @@ export function createLobbyScreen(
         el(
           "div",
           { className: "flex items-center gap-2 flex-wrap" },
-          el("span", { className: "text-sm font-bold text-white", text: "בחירת חוקים פעילים" }),
+          el("span", {
+            id: "custom-rule-pool-title",
+            className: "text-sm font-bold text-white",
+            text: "בחירת חוקים פעילים",
+          }),
           customPoolCountBadge,
         ),
         el(
