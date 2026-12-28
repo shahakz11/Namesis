@@ -7,17 +7,15 @@ import {
   UNISEX_NAMES_COUNT,
 } from "@/data/namesDb";
 import { createRoomState, sanitizeRoomForPeer } from "@/engine";
+import { isValidHebrewName } from "@/engine/normalize";
 import {
   DEFAULT_GAME_SETTINGS,
   isValidClientMessage,
   isValidHostMessage,
-  isValidNetworkMessage,
   isValidRoomCode,
   isValidRoomState,
   sanitizeRoomCode,
 } from "@/types";
-
-import { isValidHebrewName } from "@/engine/normalize";
 
 describe("NAMES_DB & UNISEX_NAMES integrity", () => {
   it("contains the full official CBS 1949-2024 Israeli first-names dataset with positive integer counts", () => {
@@ -116,7 +114,7 @@ describe("Locked GameSettings, RoomState & NetworkMessage contracts", () => {
         room,
       }),
     ).toBe(true);
-    expect(isValidNetworkMessage({ type: "PONG", ts: 100, serverNow: 200 })).toBe(true);
+    expect(isValidHostMessage({ type: "PONG", ts: 100, serverNow: 200 })).toBe(true);
     expect(isValidHostMessage({ type: "SYNC_ROOM", room: { code: "BAD!" }, serverNow: 1 })).toBe(
       false,
     );

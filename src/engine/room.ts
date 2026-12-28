@@ -4,61 +4,55 @@
  */
 
 import type {
+  ConstraintId,
   GameSettings,
   Player,
   RoomState,
+  RoundResult,
   SanitizedRoomState,
   Submission,
 } from "@/types";
-import { DEFAULT_GAME_SETTINGS } from "@/types";
+import {
+  DEFAULT_GAME_SETTINGS,
+  getOwnRecordValue,
+  isUnsafePropertyKey,
+  resolveGameCountry,
+} from "@/types";
 
-const ROOM_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-const ROOM_CODE_LENGTH = 5;
+export { generateRoomCode } from "@/types";
+
 const MAX_NICKNAME_LENGTH = 24;
-
-/**
- * Generates an unambiguous 5-character room code (omits 0/O/1/I).
- * Uses `crypto.getRandomValues` when available for stronger collision resistance.
- */
-export function generateRoomCode(): string {
-  const chars: string[] = [];
-  if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
-    const bytes = new Uint8Array(ROOM_CODE_LENGTH);
-    crypto.getRandomValues(bytes);
-    for (let i = 0; i < ROOM_CODE_LENGTH; i++) {
-      chars.push(ROOM_CODE_ALPHABET[bytes[i]! % ROOM_CODE_ALPHABET.length]!);
-    }
-    return chars.join("");
-  }
-  for (let i = 0; i < ROOM_CODE_LENGTH; i++) {
-    chars.push(
-      ROOM_CODE_ALPHABET[Math.floor(Math.random() * ROOM_CODE_ALPHABET.length)]!,
-    );
-  }
-  return chars.join("");
-}
 
 /**
  * Initializes a fresh RoomState in `"lobby"` phase with merged defaults.
  */
-export function createRoomState(
-  code: string,
-  settings: Partial<GameSettings> = {},
-): RoomState {
+export function createRoomState(code: string, settings: Partial<GameSettings> = {}): RoomState {
   const now = Date.now();
+  const mergedSettings: GameSettings = {
+    ...DEFAULT_GAME_SETTINGS,
+    ...settings,
+    country: resolveGameCountry(settings.country),
+  };
   return {
     code,
     phase: "lobby",
     round: 1,
     constraint: "none",
     usedConstraints: [],
-    settings: { ...DEFAULT_GAME_SETTINGS, ...settings },
+    roundConstraints: {},
+    settings: mergedSettings,
     phaseStartedAt: null,
     roundEndsAt: null,
     roundRemainingMs: 0,
+    roundTotalDurationMs: mergedSettings.roundDurationSec * 1000,
+    isPaused: false,
+    isLocked: false,
     roundToken: 0,
     isFinalizingRound: false,
+    scoringError: null,
+    skippedRounds: [],
     players: {},
+    spectators: {},
     submissions: {},
     submittedPlayerIds: [],
     roundResults: {},
@@ -66,7 +60,6 @@ export function createRoomState(
     mostCommonOverall: null,
     mostConsistentPlayer: null,
     totalDuplicateCollisions: 0,
-    customDbCount: 0,
     version: 0,
     updatedAt: now,
   };
@@ -88,28 +81,67 @@ export function sanitizeRoomForPeer(
     new Set<string>([...room.submittedPlayerIds, ...Object.keys(currentRoundSubs)]),
   );
 
-  if (
-    room.phase !== "countdown" &&
-    room.phase !== "input" &&
-    room.phase !== "finalizing"
-  ) {
+  const currentRoundResults = room.roundResults[room.round];
+  const prunedRoundResults: Record<number, RoundResult[]> =
+    currentRoundResults !== undefined ? { [room.round]: currentRoundResults } : {};
+
+  const currentRoundConstraint = room.roundConstraints
+    ? getOwnRecordValue(room.roundConstraints as Record<string, ConstraintId>, String(room.round))
+    : undefined;
+  const prunedRoundConstraints: Record<number, ConstraintId> =
+    currentRoundConstraint !== undefined ? { [room.round]: currentRoundConstraint } : {};
+
+  if (room.phase === "podium") {
     return {
       ...room,
+      submissions: {},
+      roundResults: { ...room.roundResults },
+      roundConstraints: { ...(room.roundConstraints ?? {}) },
       submittedPlayerIds: submittedIds,
       sanitizedForPlayerId: peerPlayerId,
     };
   }
 
-  const ownSub = peerPlayerId ? currentRoundSubs[peerPlayerId] : undefined;
-  const filteredRoundSubs: Record<string, Submission> =
-    ownSub && peerPlayerId ? { [peerPlayerId]: ownSub } : {};
+  if (room.phase !== "countdown" && room.phase !== "input" && room.phase !== "finalizing") {
+    const prunedSubmissions: Record<number, Record<string, Submission>> = room.submissions[
+      room.round
+    ] !== undefined
+      ? { [room.round]: currentRoundSubs }
+      : {};
+    return {
+      ...room,
+      submissions: prunedSubmissions,
+      roundResults: prunedRoundResults,
+      roundConstraints: prunedRoundConstraints,
+      submittedPlayerIds: submittedIds,
+      sanitizedForPlayerId: peerPlayerId,
+    };
+  }
+
+  const isSpectatorPeer = Boolean(
+    peerPlayerId &&
+      !isUnsafePropertyKey(peerPlayerId) &&
+      getOwnRecordValue(room.spectators, peerPlayerId) !== undefined,
+  );
+  const ownSub =
+    !isSpectatorPeer && peerPlayerId && !isUnsafePropertyKey(peerPlayerId)
+      ? getOwnRecordValue(currentRoundSubs, peerPlayerId)
+      : undefined;
+  const filteredRoundSubs: Record<string, Submission> = Object.create(null) as Record<
+    string,
+    Submission
+  >;
+  if (ownSub && peerPlayerId && !isUnsafePropertyKey(peerPlayerId)) {
+    filteredRoundSubs[peerPlayerId] = ownSub;
+  }
 
   return {
     ...room,
     submissions: {
-      ...room.submissions,
       [room.round]: filteredRoundSubs,
     },
+    roundResults: prunedRoundResults,
+    roundConstraints: prunedRoundConstraints,
     submittedPlayerIds: submittedIds,
     sanitizedForPlayerId: peerPlayerId,
   };
@@ -156,14 +188,26 @@ export function disambiguateNickname(
 }
 
 /**
+ * Returns the number of currently connected read-only spectators in the room.
+ */
+export function getConnectedSpectatorCount(room: Pick<RoomState, "spectators">): number {
+  if (!room.spectators) return 0;
+  let count = 0;
+  for (const spectator of Object.values(room.spectators)) {
+    if (spectator.connected) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+/**
  * Returns true when there is at least one active connected player (`!joinedMidRound`)
  * and every such player has submitted a guess for `room.round`.
  */
 export function areAllActiveSubmitted(room: RoomState): boolean {
-  const active = Object.values(room.players).filter(
-    (p) => !p.joinedMidRound && p.connected,
-  );
+  const active = Object.values(room.players).filter((p) => !p.joinedMidRound && p.connected);
   if (active.length === 0) return false;
   const subs = room.submissions[room.round] ?? {};
-  return active.every((p) => Boolean(subs[p.id]));
+  return active.every((p) => getOwnRecordValue(subs, p.id) !== undefined);
 }

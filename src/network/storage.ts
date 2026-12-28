@@ -2,26 +2,66 @@
  * Safe sessionStorage & localStorage persistence with TTL pruning and private-mode guards.
  */
 
-import { isValidRoomCode, sanitizeRoomCode } from "@/types";
+import { type DailyRoundOutcome, getPreviousDateKey, isValidDailyDateKey } from "@/engine";
 import {
+  type AvatarColor,
+  type AvatarEmoji,
+  type CountryCode,
+  DEFAULT_COUNTRY_CODE,
+  getOwnRecordValue,
+  isValidAvatarColor,
+  isValidAvatarEmoji,
+  isValidReconnectToken,
+  isValidRoomCode,
+  isValidRoomState,
+  type PlayerAvatar,
+  type RoomState,
+  type RoundResult,
+  sanitizeRoomCode,
+} from "@/types";
+import {
+  DAILY_CHALLENGE_STORAGE_KEY,
   DEFAULT_SESSION_TTL_MS,
+  getDailyChallengeStorageKey,
+  getSoloCareerStatsStorageKey,
+  HOST_SESSION_STORAGE_KEY,
+  PLAYER_AVATAR_STORAGE_KEY,
+  PLAYER_PROFILE_STORAGE_KEY,
   PLAYER_SESSION_STORAGE_KEY,
+  SOLO_CAREER_STATS_STORAGE_KEY,
+  SOLO_NICKNAME_STORAGE_KEY,
 } from "./protocol";
 
 export interface SavedPlayerSession {
   playerId: string;
   roomCode: string;
   nickname: string;
+  role?: "player" | "spectator";
+  avatarEmoji?: AvatarEmoji;
+  avatarColor?: AvatarColor;
+  reconnectToken?: string;
   savedAt: number;
 }
 
-function getSessionStorage(): Storage | null {
+export interface SavedHostSession {
+  roomCode: string;
+  relayHostToken: string;
+  relayPlayerSenders?: Record<string, string>;
+  playerReconnectTokens?: Record<string, string>;
+  hostNickname: string;
+  localPlayerId: string | null;
+  isSolo?: boolean;
+  room: RoomState;
+  savedAt: number;
+}
+
+function getBrowserStorage(kind: "localStorage" | "sessionStorage"): Storage | null {
   try {
-    if (typeof window !== "undefined" && window.sessionStorage) {
-      return window.sessionStorage;
+    if (typeof window !== "undefined" && window[kind]) {
+      return window[kind];
     }
-    if (typeof globalThis !== "undefined" && "sessionStorage" in globalThis) {
-      return globalThis.sessionStorage;
+    if (typeof globalThis !== "undefined" && kind in globalThis) {
+      return globalThis[kind];
     }
   } catch {
     return null;
@@ -29,24 +69,42 @@ function getSessionStorage(): Storage | null {
   return null;
 }
 
-function getLocalStorage(): Storage | null {
+function readStorageItem(storage: Storage | null, key: string): string | null {
+  if (!storage) {
+    return null;
+  }
   try {
-    if (typeof window !== "undefined" && window.localStorage) {
-      return window.localStorage;
-    }
-    if (typeof globalThis !== "undefined" && "localStorage" in globalThis) {
-      return globalThis.localStorage;
-    }
+    return storage.getItem(key);
   } catch {
     return null;
   }
-  return null;
 }
 
-function parseStoredPlayerSession(
-  raw: string,
-  maxAgeMs: number,
-): SavedPlayerSession | null {
+function writeStorageItem(storage: Storage | null, key: string, value: string): boolean {
+  if (!storage) {
+    return false;
+  }
+  try {
+    storage.setItem(key, value);
+    return true;
+  } catch {
+    // Ignore QuotaExceededError / SecurityError in private browsing
+    return false;
+  }
+}
+
+function removeStorageItem(storage: Storage | null, key: string): void {
+  if (!storage) {
+    return;
+  }
+  try {
+    storage.removeItem(key);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function parseStoredPlayerSession(raw: string, maxAgeMs: number): SavedPlayerSession | null {
   try {
     const parsed: unknown = JSON.parse(raw);
     if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
@@ -73,7 +131,20 @@ function parseStoredPlayerSession(
       return null;
     }
 
-    return { playerId, roomCode, nickname, savedAt };
+    const session: SavedPlayerSession = { playerId, roomCode, nickname, savedAt };
+    if (obj["role"] === "player" || obj["role"] === "spectator") {
+      session.role = obj["role"];
+    }
+    if (isValidReconnectToken(obj["reconnectToken"])) {
+      session.reconnectToken = obj["reconnectToken"];
+    }
+    if (isValidAvatarEmoji(obj["avatarEmoji"])) {
+      session.avatarEmoji = obj["avatarEmoji"];
+    }
+    if (isValidAvatarColor(obj["avatarColor"])) {
+      session.avatarColor = obj["avatarColor"];
+    }
+    return session;
   } catch {
     return null;
   }
@@ -99,25 +170,27 @@ export function savePlayerSession(session: SavedPlayerSession): void {
     nickname: nickname.slice(0, 24),
     savedAt: Number.isFinite(session.savedAt) ? session.savedAt : Date.now(),
   };
-
-  const local = getLocalStorage();
-  if (local) {
-    try {
-      local.setItem(PLAYER_SESSION_STORAGE_KEY, JSON.stringify(record));
-    } catch {
-      // Ignore QuotaExceededError / SecurityError in private browsing
-    }
+  if (session.role === "player" || session.role === "spectator") {
+    record.role = session.role;
   }
+  if (isValidReconnectToken(session.reconnectToken)) {
+    record.reconnectToken = session.reconnectToken;
+  }
+  if (isValidAvatarEmoji(session.avatarEmoji)) {
+    record.avatarEmoji = session.avatarEmoji;
+  }
+  if (isValidAvatarColor(session.avatarColor)) {
+    record.avatarColor = session.avatarColor;
+  }
+
+  writeStorageItem(
+    getBrowserStorage("localStorage"),
+    PLAYER_SESSION_STORAGE_KEY,
+    JSON.stringify(record),
+  );
 
   // Clean up any legacy sessionStorage key so there is a single source of truth
-  const legacySession = getSessionStorage();
-  if (legacySession) {
-    try {
-      legacySession.removeItem(PLAYER_SESSION_STORAGE_KEY);
-    } catch {
-      // Ignore storage errors
-    }
-  }
+  removeStorageItem(getBrowserStorage("sessionStorage"), PLAYER_SESSION_STORAGE_KEY);
 }
 
 /**
@@ -126,18 +199,10 @@ export function savePlayerSession(session: SavedPlayerSession): void {
  * Migrates and cleans up any legacy `sessionStorage` key if present.
  */
 export function loadPlayerSession(maxAgeMs = DEFAULT_SESSION_TTL_MS): SavedPlayerSession | null {
-  const local = getLocalStorage();
-  const legacySession = getSessionStorage();
+  const local = getBrowserStorage("localStorage");
+  const legacySession = getBrowserStorage("sessionStorage");
 
-  let rawLocal: string | null = null;
-  if (local) {
-    try {
-      rawLocal = local.getItem(PLAYER_SESSION_STORAGE_KEY);
-    } catch {
-      rawLocal = null;
-    }
-  }
-
+  const rawLocal = readStorageItem(local, PLAYER_SESSION_STORAGE_KEY);
   if (rawLocal !== null) {
     const parsed = parseStoredPlayerSession(rawLocal, maxAgeMs);
     if (!parsed) {
@@ -145,46 +210,22 @@ export function loadPlayerSession(maxAgeMs = DEFAULT_SESSION_TTL_MS): SavedPlaye
       return null;
     }
     // Clean up any leftover legacy sessionStorage entry
-    if (legacySession) {
-      try {
-        legacySession.removeItem(PLAYER_SESSION_STORAGE_KEY);
-      } catch {
-        // Ignore
-      }
-    }
+    removeStorageItem(legacySession, PLAYER_SESSION_STORAGE_KEY);
     return parsed;
   }
 
   // Backward-compatible one-time migration from legacy sessionStorage key
-  if (legacySession) {
-    let rawLegacy: string | null = null;
-    try {
-      rawLegacy = legacySession.getItem(PLAYER_SESSION_STORAGE_KEY);
-    } catch {
-      rawLegacy = null;
+  const rawLegacy = readStorageItem(legacySession, PLAYER_SESSION_STORAGE_KEY);
+  if (rawLegacy !== null) {
+    const parsed = parseStoredPlayerSession(rawLegacy, maxAgeMs);
+    removeStorageItem(legacySession, PLAYER_SESSION_STORAGE_KEY);
+    if (!parsed) {
+      clearPlayerSession();
+      return null;
     }
-
-    if (rawLegacy !== null) {
-      const parsed = parseStoredPlayerSession(rawLegacy, maxAgeMs);
-      try {
-        legacySession.removeItem(PLAYER_SESSION_STORAGE_KEY);
-      } catch {
-        // Ignore
-      }
-      if (!parsed) {
-        clearPlayerSession();
-        return null;
-      }
-      // Persist migrated session into localStorage
-      if (local) {
-        try {
-          local.setItem(PLAYER_SESSION_STORAGE_KEY, JSON.stringify(parsed));
-        } catch {
-          // Ignore
-        }
-      }
-      return parsed;
-    }
+    // Persist migrated session into localStorage
+    writeStorageItem(local, PLAYER_SESSION_STORAGE_KEY, JSON.stringify(parsed));
+    return parsed;
   }
 
   return null;
@@ -194,21 +235,947 @@ export function loadPlayerSession(maxAgeMs = DEFAULT_SESSION_TTL_MS): SavedPlaye
  * Clears any persisted player session from both `localStorage` and legacy `sessionStorage`.
  */
 export function clearPlayerSession(): void {
-  const local = getLocalStorage();
-  if (local) {
-    try {
-      local.removeItem(PLAYER_SESSION_STORAGE_KEY);
-    } catch {
-      // Ignore storage errors
+  removeStorageItem(getBrowserStorage("localStorage"), PLAYER_SESSION_STORAGE_KEY);
+  removeStorageItem(getBrowserStorage("sessionStorage"), PLAYER_SESSION_STORAGE_KEY);
+}
+
+function sanitizeBoundedRecord(
+  input: unknown,
+  sanitizeValue: (value: unknown) => string | null,
+): Record<string, string> | undefined {
+  if (!input || typeof input !== "object" || Array.isArray(input)) {
+    return undefined;
+  }
+  const result: Record<string, string> = {};
+  let count = 0;
+  for (const [key, value] of Object.entries(input as Record<string, unknown>)) {
+    const cleanKey = key.trim();
+    if (
+      cleanKey === "__proto__" ||
+      cleanKey === "constructor" ||
+      cleanKey === "prototype" ||
+      cleanKey.length < 2 ||
+      cleanKey.length > 64
+    ) {
+      continue;
+    }
+    const cleanVal = sanitizeValue(value);
+    if (cleanVal !== null) {
+      result[cleanKey] = cleanVal;
+      count += 1;
+      if (count >= 64) break;
+    }
+  }
+  return count > 0 ? result : undefined;
+}
+
+function sanitizeRelayPlayerSenders(input: unknown): Record<string, string> | undefined {
+  return sanitizeBoundedRecord(input, (value) => {
+    const cleanVal = typeof value === "string" ? value.trim() : "";
+    return cleanVal.length >= 2 && cleanVal.length <= 128 ? cleanVal : null;
+  });
+}
+
+function sanitizePlayerReconnectTokens(input: unknown): Record<string, string> | undefined {
+  return sanitizeBoundedRecord(input, (value) => (isValidReconnectToken(value) ? value : null));
+}
+
+function parseStoredHostSession(raw: string, maxAgeMs: number): SavedHostSession | null {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+      return null;
+    }
+    const obj = parsed as Record<string, unknown>;
+    if (
+      obj["isSolo"] === true ||
+      obj["soloMode"] === true ||
+      obj["isSoloSession"] === true ||
+      (obj["isSolo"] !== undefined && typeof obj["isSolo"] !== "boolean")
+    ) {
+      return null;
+    }
+    const roomCode = typeof obj["roomCode"] === "string" ? sanitizeRoomCode(obj["roomCode"]) : "";
+    const relayHostToken =
+      typeof obj["relayHostToken"] === "string" ? obj["relayHostToken"].trim() : null;
+    const hostNickname = typeof obj["hostNickname"] === "string" ? obj["hostNickname"].trim() : "";
+    const rawLocalPlayerId = obj["localPlayerId"];
+    const localPlayerId =
+      rawLocalPlayerId === null || rawLocalPlayerId === undefined
+        ? null
+        : typeof rawLocalPlayerId === "string" && rawLocalPlayerId.trim().length > 0
+          ? rawLocalPlayerId.trim().slice(0, 64)
+          : null;
+    const candidateRoom = obj["room"];
+    const savedAt = typeof obj["savedAt"] === "number" ? obj["savedAt"] : NaN;
+
+    if (
+      !isValidRoomCode(roomCode) ||
+      relayHostToken === null ||
+      relayHostToken.length > 128 ||
+      !Number.isFinite(savedAt) ||
+      Date.now() - savedAt > maxAgeMs ||
+      !isValidRoomState(candidateRoom) ||
+      candidateRoom.code !== roomCode
+    ) {
+      return null;
+    }
+
+    const relayPlayerSenders = sanitizeRelayPlayerSenders(obj["relayPlayerSenders"]);
+    const playerReconnectTokens = sanitizePlayerReconnectTokens(obj["playerReconnectTokens"]);
+
+    return {
+      roomCode,
+      relayHostToken,
+      ...(relayPlayerSenders ? { relayPlayerSenders } : {}),
+      ...(playerReconnectTokens ? { playerReconnectTokens } : {}),
+      hostNickname: (hostNickname || "מארח").slice(0, 24),
+      localPlayerId,
+      isSolo: false,
+      room: candidateRoom,
+      savedAt,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function pruneRoomForHostStorage(room: RoomState, keepPriorRoundResults = true): RoomState {
+  const currentRoundSubmissions = Object.hasOwn(room.submissions, room.round)
+    ? room.submissions[room.round]
+    : undefined;
+
+  const preservedRoundResults: Record<number, RoundResult[]> = {};
+  if (keepPriorRoundResults) {
+    for (const [key, value] of Object.entries(room.roundResults)) {
+      const roundNum = Number(key);
+      if (
+        Number.isInteger(roundNum) &&
+        roundNum >= 1 &&
+        roundNum <= room.round &&
+        String(roundNum) === key &&
+        Array.isArray(value)
+      ) {
+        preservedRoundResults[roundNum] = value;
+      }
+    }
+  } else if (
+    Number.isInteger(room.round) &&
+    room.round >= 1 &&
+    Object.hasOwn(room.roundResults, room.round)
+  ) {
+    const currentRoundResults = room.roundResults[room.round];
+    if (Array.isArray(currentRoundResults)) {
+      preservedRoundResults[room.round] = currentRoundResults;
     }
   }
 
-  const legacySession = getSessionStorage();
-  if (legacySession) {
-    try {
-      legacySession.removeItem(PLAYER_SESSION_STORAGE_KEY);
-    } catch {
-      // Ignore storage errors
+  return {
+    ...room,
+    submissions:
+      currentRoundSubmissions !== undefined ? { [room.round]: currentRoundSubmissions } : {},
+    roundResults: preservedRoundResults,
+  };
+}
+
+/**
+ * Persists the active host session (credentials + authoritative RoomState with active-round
+ * submissions and completed round results) in `localStorage` so an accidental host tab reload
+ * can resume the live room without losing podium recap history. Falls back to storing only the
+ * active round's results if the full write fails (e.g. `QuotaExceededError`).
+ */
+export function saveHostSession(session: SavedHostSession): void {
+  if (session.isSolo === true) {
+    return;
+  }
+  const cleanCode = sanitizeRoomCode(session.roomCode);
+  if (
+    !isValidRoomCode(cleanCode) ||
+    !isValidRoomState(session.room) ||
+    session.room.code !== cleanCode
+  ) {
+    return;
+  }
+
+  const relayHostToken = String(session.relayHostToken || "")
+    .trim()
+    .slice(0, 128);
+  const hostNickname = (String(session.hostNickname || "").trim() || "מארח").slice(0, 24);
+  const localPlayerId =
+    typeof session.localPlayerId === "string" && session.localPlayerId.trim().length > 0
+      ? session.localPlayerId.trim().slice(0, 64)
+      : null;
+
+  const relayPlayerSenders = sanitizeRelayPlayerSenders(session.relayPlayerSenders);
+  const playerReconnectTokens = sanitizePlayerReconnectTokens(session.playerReconnectTokens);
+
+  const record: SavedHostSession = {
+    roomCode: cleanCode,
+    relayHostToken,
+    ...(relayPlayerSenders ? { relayPlayerSenders } : {}),
+    ...(playerReconnectTokens ? { playerReconnectTokens } : {}),
+    hostNickname,
+    localPlayerId,
+    isSolo: false,
+    room: pruneRoomForHostStorage(session.room, true),
+    savedAt: Number.isFinite(session.savedAt) ? session.savedAt : Date.now(),
+  };
+
+  const storage = getBrowserStorage("localStorage");
+  const fullWritten = writeStorageItem(storage, HOST_SESSION_STORAGE_KEY, JSON.stringify(record));
+  if (!fullWritten && storage) {
+    const fallbackRoom = pruneRoomForHostStorage(session.room, false);
+    if (
+      Object.keys(fallbackRoom.roundResults).length < Object.keys(record.room.roundResults).length
+    ) {
+      writeStorageItem(
+        storage,
+        HOST_SESSION_STORAGE_KEY,
+        JSON.stringify({ ...record, room: fallbackRoom }),
+      );
     }
   }
+}
+
+/**
+ * Loads the persisted host session from `localStorage`, returning `null`
+ * if absent, corrupted, invalid, or older than `maxAgeMs` (default 2 hours).
+ * Automatically prunes expired or corrupted records without throwing.
+ */
+export function loadHostSession(maxAgeMs = DEFAULT_SESSION_TTL_MS): SavedHostSession | null {
+  const raw = readStorageItem(getBrowserStorage("localStorage"), HOST_SESSION_STORAGE_KEY);
+  if (raw === null) return null;
+
+  const parsed = parseStoredHostSession(raw, maxAgeMs);
+  if (!parsed) {
+    clearHostSession();
+    return null;
+  }
+  return parsed;
+}
+
+/**
+ * Clears any persisted host session from `localStorage`.
+ */
+export function clearHostSession(): void {
+  removeStorageItem(getBrowserStorage("localStorage"), HOST_SESSION_STORAGE_KEY);
+}
+
+export interface PlayerProfile {
+  nickname: string | null;
+  avatar: PlayerAvatar | null;
+}
+
+export interface PlayerProfilePatch {
+  nickname?: string | null;
+  avatar?: PlayerAvatar | null;
+}
+
+function sanitizeProfileNickname(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim().slice(0, 18);
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function parseAvatarObject(raw: unknown): PlayerAvatar | null {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    return null;
+  }
+  const obj = raw as Record<string, unknown>;
+  if (!isValidAvatarEmoji(obj["emoji"]) || !isValidAvatarColor(obj["color"])) {
+    return null;
+  }
+  return { emoji: obj["emoji"], color: obj["color"] };
+}
+
+function parseRawAvatarJson(raw: string): PlayerAvatar | null {
+  try {
+    return parseAvatarObject(JSON.parse(raw));
+  } catch {
+    return null;
+  }
+}
+
+function readLegacySoloNickname(storage: Storage | null): string | null {
+  const raw = readStorageItem(storage, SOLO_NICKNAME_STORAGE_KEY);
+  return sanitizeProfileNickname(raw);
+}
+
+function readLegacyPlayerAvatar(storage: Storage | null): PlayerAvatar | null {
+  const raw = readStorageItem(storage, PLAYER_AVATAR_STORAGE_KEY);
+  if (!raw) return null;
+  return parseRawAvatarJson(raw);
+}
+
+/**
+ * Loads the unified player profile (nickname + curated avatar) from `localStorage`,
+ * falling back to legacy `SOLO_NICKNAME_STORAGE_KEY` and `PLAYER_AVATAR_STORAGE_KEY`
+ * when the unified record (or an individual field) is absent.
+ */
+export function loadPlayerProfile(): PlayerProfile {
+  const local = getBrowserStorage("localStorage");
+  const raw = readStorageItem(local, PLAYER_PROFILE_STORAGE_KEY);
+  if (raw) {
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
+        const obj = parsed as Record<string, unknown>;
+        if (obj["version"] === 1) {
+          const hasNickname = "nickname" in obj;
+          const hasAvatar = "avatar" in obj;
+          const nickname = hasNickname
+            ? sanitizeProfileNickname(obj["nickname"])
+            : readLegacySoloNickname(local);
+          const avatar = hasAvatar
+            ? obj["avatar"] === null
+              ? null
+              : parseAvatarObject(obj["avatar"])
+            : readLegacyPlayerAvatar(local);
+          return { nickname, avatar };
+        }
+      }
+    } catch {
+      // Fall through to legacy keys on corrupted unified JSON
+    }
+  }
+  return {
+    nickname: readLegacySoloNickname(local),
+    avatar: readLegacyPlayerAvatar(local),
+  };
+}
+
+/**
+ * Merges and persists the player's unified profile (preferred nickname and/or avatar)
+ * in `localStorage`, keeping legacy `SOLO_NICKNAME_STORAGE_KEY` and
+ * `PLAYER_AVATAR_STORAGE_KEY` synchronized for backward compatibility.
+ */
+export function savePlayerProfile(patch: PlayerProfilePatch): PlayerProfile {
+  const local = getBrowserStorage("localStorage");
+  const current = loadPlayerProfile();
+
+  let nextNickname = current.nickname;
+  if (patch.nickname !== undefined) {
+    nextNickname = sanitizeProfileNickname(patch.nickname);
+  }
+
+  let nextAvatar = current.avatar;
+  if (patch.avatar !== undefined) {
+    if (patch.avatar === null) {
+      nextAvatar = null;
+    } else if (isValidAvatarEmoji(patch.avatar.emoji) && isValidAvatarColor(patch.avatar.color)) {
+      nextAvatar = { emoji: patch.avatar.emoji, color: patch.avatar.color };
+    }
+  }
+
+  const nextProfile: PlayerProfile = {
+    nickname: nextNickname,
+    avatar: nextAvatar,
+  };
+
+  if (nextNickname === null && nextAvatar === null) {
+    removeStorageItem(local, PLAYER_PROFILE_STORAGE_KEY);
+  } else {
+    writeStorageItem(
+      local,
+      PLAYER_PROFILE_STORAGE_KEY,
+      JSON.stringify({
+        version: 1,
+        nickname: nextNickname,
+        avatar: nextAvatar,
+      }),
+    );
+  }
+
+  if (patch.nickname !== undefined) {
+    if (nextNickname) {
+      writeStorageItem(local, SOLO_NICKNAME_STORAGE_KEY, nextNickname);
+    } else {
+      removeStorageItem(local, SOLO_NICKNAME_STORAGE_KEY);
+    }
+  }
+
+  if (patch.avatar !== undefined) {
+    if (nextAvatar) {
+      writeStorageItem(
+        local,
+        PLAYER_AVATAR_STORAGE_KEY,
+        JSON.stringify({ emoji: nextAvatar.emoji, color: nextAvatar.color }),
+      );
+    } else {
+      removeStorageItem(local, PLAYER_AVATAR_STORAGE_KEY);
+    }
+  }
+
+  return nextProfile;
+}
+
+/**
+ * Persists the player's preferred solo nickname in the unified player profile store
+ * and keeps `SOLO_NICKNAME_STORAGE_KEY` synchronized. Removes the nickname if cleared.
+ */
+export function saveSoloNickname(nickname: string): void {
+  savePlayerProfile({ nickname });
+}
+
+/**
+ * Loads the persisted player nickname preference from the unified profile store
+ * (falling back to `SOLO_NICKNAME_STORAGE_KEY`), or `null` if none.
+ */
+export function loadSoloNickname(): string | null {
+  return loadPlayerProfile().nickname;
+}
+
+/**
+ * Persists the player's last chosen curated avatar emoji and ring color in the
+ * unified player profile store and `PLAYER_AVATAR_STORAGE_KEY`.
+ * Rejects values outside the curated allowlists.
+ */
+export function savePlayerAvatar(avatar: PlayerAvatar): void {
+  if (!isValidAvatarEmoji(avatar.emoji) || !isValidAvatarColor(avatar.color)) {
+    return;
+  }
+  savePlayerProfile({ avatar: { emoji: avatar.emoji, color: avatar.color } });
+}
+
+/**
+ * Loads the persisted player avatar preference from `localStorage`, or `null` if absent/invalid.
+ */
+export function loadPlayerAvatar(): PlayerAvatar | null {
+  const local = getBrowserStorage("localStorage");
+  const rawLegacy = readStorageItem(local, PLAYER_AVATAR_STORAGE_KEY);
+  if (rawLegacy !== null) {
+    return parseRawAvatarJson(rawLegacy);
+  }
+  return loadPlayerProfile().avatar;
+}
+
+export interface SoloRarestNameRecord {
+  name: string;
+  count: number;
+}
+
+export interface SoloCareerStats {
+  version: 1;
+  gamesPlayed: number;
+  wins: number;
+  currentStreak: number;
+  bestStreak: number;
+  bestScore: number;
+  rarestName: SoloRarestNameRecord | null;
+  updatedAt: number;
+}
+
+export interface SoloMatchRecordInput {
+  won: boolean;
+  score: number;
+  rarestName: SoloRarestNameRecord | null;
+}
+
+export interface SoloMatchRecordResult {
+  stats: SoloCareerStats;
+  isNewBestScore: boolean;
+  isNewRarestName: boolean;
+}
+
+function isNonNegativeSafeInt(value: unknown): value is number {
+  return (
+    typeof value === "number" && Number.isFinite(value) && Number.isInteger(value) && value >= 0
+  );
+}
+
+function sanitizeSoloRarestName(raw: unknown): SoloRarestNameRecord | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return null;
+  }
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj["name"] !== "string") return null;
+  const trimmedName = obj["name"].trim().slice(0, 40);
+  const count = obj["count"];
+  if (!trimmedName || !isNonNegativeSafeInt(count) || count < 1) {
+    return null;
+  }
+  return { name: trimmedName, count };
+}
+
+function createEmptySoloCareerStats(now: number = Date.now()): SoloCareerStats {
+  return {
+    version: 1,
+    gamesPlayed: 0,
+    wins: 0,
+    currentStreak: 0,
+    bestStreak: 0,
+    bestScore: 0,
+    rarestName: null,
+    updatedAt: now,
+  };
+}
+
+function parseSoloCareerStats(raw: string): SoloCareerStats | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return null;
+  }
+  const obj = parsed as Record<string, unknown>;
+  if (obj["version"] !== 1) return null;
+
+  const gamesPlayed = obj["gamesPlayed"];
+  const wins = obj["wins"];
+  const currentStreak = obj["currentStreak"];
+  const bestStreak = obj["bestStreak"];
+  const bestScore = obj["bestScore"];
+
+  if (
+    !isNonNegativeSafeInt(gamesPlayed) ||
+    !isNonNegativeSafeInt(wins) ||
+    !isNonNegativeSafeInt(currentStreak) ||
+    !isNonNegativeSafeInt(bestStreak) ||
+    !isNonNegativeSafeInt(bestScore)
+  ) {
+    return null;
+  }
+
+  if (wins > gamesPlayed || currentStreak > bestStreak || bestStreak > wins) {
+    return null;
+  }
+
+  const rarestName =
+    obj["rarestName"] === null || obj["rarestName"] === undefined
+      ? null
+      : sanitizeSoloRarestName(obj["rarestName"]);
+
+  const rawUpdatedAt = obj["updatedAt"];
+  const updatedAt = isNonNegativeSafeInt(rawUpdatedAt) ? rawUpdatedAt : 0;
+
+  return {
+    version: 1,
+    gamesPlayed,
+    wins,
+    currentStreak,
+    bestStreak,
+    bestScore,
+    rarestName,
+    updatedAt,
+  };
+}
+
+/**
+ * Loads validated solo career statistics from `localStorage` for `country`, returning `null` if
+ * absent, malformed, or unavailable (e.g. private browsing).
+ * For `IL`, automatically migrates legacy unscoped `namesis_solo_career_stats_v1` into the
+ * `IL` namespace on first read.
+ */
+export function loadSoloCareerStats(
+  country: CountryCode = DEFAULT_COUNTRY_CODE,
+): SoloCareerStats | null {
+  const local = getBrowserStorage("localStorage");
+  const scopedKey = getSoloCareerStatsStorageKey(country);
+  const raw = readStorageItem(local, scopedKey);
+  if (raw !== null) {
+    return parseSoloCareerStats(raw);
+  }
+
+  if (country === DEFAULT_COUNTRY_CODE) {
+    const legacyRaw = readStorageItem(local, SOLO_CAREER_STATS_STORAGE_KEY);
+    if (legacyRaw !== null) {
+      const migrated = parseSoloCareerStats(legacyRaw);
+      if (migrated) {
+        writeStorageItem(local, scopedKey, JSON.stringify(migrated));
+        removeStorageItem(local, SOLO_CAREER_STATS_STORAGE_KEY);
+        return migrated;
+      }
+      return null;
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Persists validated solo career statistics to `localStorage` for `country` with private-mode guards.
+ */
+export function saveSoloCareerStats(
+  stats: SoloCareerStats,
+  country: CountryCode = DEFAULT_COUNTRY_CODE,
+): boolean {
+  const local = getBrowserStorage("localStorage");
+  if (!local) return false;
+
+  const validated = parseSoloCareerStats(JSON.stringify(stats));
+  if (!validated) return false;
+
+  return writeStorageItem(local, getSoloCareerStatsStorageKey(country), JSON.stringify(validated));
+}
+
+/**
+ * Clears persisted solo career statistics from `localStorage` for `country`.
+ */
+export function clearSoloCareerStats(country: CountryCode = DEFAULT_COUNTRY_CODE): void {
+  const local = getBrowserStorage("localStorage");
+  removeStorageItem(local, getSoloCareerStatsStorageKey(country));
+  if (country === DEFAULT_COUNTRY_CODE) {
+    removeStorageItem(local, SOLO_CAREER_STATS_STORAGE_KEY);
+  }
+}
+
+/**
+ * Records a completed solo match into persisted career stats for `country`, returning the updated
+ * totals alongside whether the match achieved a new personal best score or rarest name.
+ */
+export function recordSoloGameResult(
+  input: SoloMatchRecordInput,
+  now: number = Date.now(),
+  country: CountryCode = DEFAULT_COUNTRY_CODE,
+): SoloMatchRecordResult {
+  const prev = loadSoloCareerStats(country) ?? createEmptySoloCareerStats(now);
+  const won = Boolean(input.won);
+  const safeScore =
+    typeof input.score === "number" && Number.isFinite(input.score) && input.score > 0
+      ? Math.floor(input.score)
+      : 0;
+  const safeRarest = sanitizeSoloRarestName(input.rarestName);
+
+  const gamesPlayed = prev.gamesPlayed + 1;
+  const wins = prev.wins + (won ? 1 : 0);
+  const currentStreak = won ? prev.currentStreak + 1 : 0;
+  const bestStreak = Math.max(prev.bestStreak, currentStreak);
+
+  const isNewBestScore = safeScore > prev.bestScore;
+  const bestScore = isNewBestScore ? safeScore : prev.bestScore;
+
+  const isNewRarestName = Boolean(
+    safeRarest && (!prev.rarestName || safeRarest.count < prev.rarestName.count),
+  );
+  const rarestName = isNewRarestName ? safeRarest : prev.rarestName;
+
+  const nextStats: SoloCareerStats = {
+    version: 1,
+    gamesPlayed,
+    wins,
+    currentStreak,
+    bestStreak,
+    bestScore,
+    rarestName,
+    updatedAt: Number.isFinite(now) && now >= 0 ? Math.floor(now) : Date.now(),
+  };
+
+  saveSoloCareerStats(nextStats, country);
+
+  return {
+    stats: nextStats,
+    isNewBestScore,
+    isNewRarestName,
+  };
+}
+
+/* -------------------------------------------------------------------------- */
+/* Daily Challenge Persistence (isolated from SoloCareerStats v1)             */
+/* -------------------------------------------------------------------------- */
+
+const VALID_DAILY_OUTCOMES: ReadonlySet<string> = new Set<DailyRoundOutcome>([
+  "legendary",
+  "very_rare",
+  "rare",
+  "familiar",
+  "mainstream",
+  "miss",
+]);
+
+const MAX_DAILY_HISTORY_ENTRIES = 90;
+
+export interface DailyChallengeResult {
+  dateKey: string;
+  puzzleNumber: number;
+  score: number;
+  rank: number;
+  rounds: DailyRoundOutcome[];
+  completedAt: number;
+}
+
+export interface DailyChallengeStorage {
+  version: 1;
+  currentStreak: number;
+  bestStreak: number;
+  lastCompletedDateKey: string | null;
+  history: Record<string, DailyChallengeResult>;
+  updatedAt: number;
+}
+
+export interface DailyChallengeRecordInput {
+  dateKey: string;
+  puzzleNumber: number;
+  score: number;
+  rank: number;
+  rounds: readonly DailyRoundOutcome[];
+}
+
+export interface DailyChallengeRecordOutput {
+  state: DailyChallengeStorage;
+  result: DailyChallengeResult;
+  alreadyCompleted: boolean;
+}
+
+function createEmptyDailyChallengeStorage(now: number = Date.now()): DailyChallengeStorage {
+  return {
+    version: 1,
+    currentStreak: 0,
+    bestStreak: 0,
+    lastCompletedDateKey: null,
+    history: {},
+    updatedAt: Number.isFinite(now) && now >= 0 ? Math.floor(now) : Date.now(),
+  };
+}
+
+function sanitizeDailyRoundOutcome(value: unknown): DailyRoundOutcome {
+  if (typeof value === "string" && VALID_DAILY_OUTCOMES.has(value)) {
+    return value as DailyRoundOutcome;
+  }
+  return "miss";
+}
+
+function sanitizeDailyChallengeResult(raw: unknown): DailyChallengeResult | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  const dateKey = obj["dateKey"];
+  const puzzleNumber = obj["puzzleNumber"];
+  const score = obj["score"];
+  const rank = obj["rank"];
+  const roundsRaw = obj["rounds"];
+  const completedAt = obj["completedAt"];
+
+  if (!isValidDailyDateKey(dateKey)) return null;
+  if (!isNonNegativeSafeInt(puzzleNumber) || puzzleNumber < 1) return null;
+  if (!isNonNegativeSafeInt(score)) return null;
+  if (!isNonNegativeSafeInt(rank) || rank < 1) return null;
+  if (!Array.isArray(roundsRaw) || roundsRaw.length === 0 || roundsRaw.length > 10) return null;
+  if (!isNonNegativeSafeInt(completedAt)) return null;
+
+  return {
+    dateKey,
+    puzzleNumber,
+    score,
+    rank,
+    rounds: roundsRaw.map(sanitizeDailyRoundOutcome),
+    completedAt,
+  };
+}
+
+function pruneDailyHistory(
+  history: Record<string, DailyChallengeResult>,
+): Record<string, DailyChallengeResult> {
+  const keys = Object.keys(history).sort();
+  if (keys.length <= MAX_DAILY_HISTORY_ENTRIES) {
+    return history;
+  }
+  const keepKeys = keys.slice(keys.length - MAX_DAILY_HISTORY_ENTRIES);
+  const pruned: Record<string, DailyChallengeResult> = {};
+  for (const key of keepKeys) {
+    const entry = getOwnRecordValue(history, key);
+    if (entry) {
+      pruned[key] = entry;
+    }
+  }
+  return pruned;
+}
+
+function parseDailyChallengeStorage(raw: string): DailyChallengeStorage | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+  const obj = parsed as Record<string, unknown>;
+  if (obj["version"] !== 1) return null;
+
+  const currentStreak = obj["currentStreak"];
+  const bestStreak = obj["bestStreak"];
+  const lastCompletedDateKey = obj["lastCompletedDateKey"];
+  const updatedAt = obj["updatedAt"];
+  const rawHistory = obj["history"];
+
+  if (!isNonNegativeSafeInt(currentStreak)) return null;
+  if (!isNonNegativeSafeInt(bestStreak)) return null;
+  if (lastCompletedDateKey !== null && !isValidDailyDateKey(lastCompletedDateKey)) return null;
+  if (!isNonNegativeSafeInt(updatedAt)) return null;
+  if (!rawHistory || typeof rawHistory !== "object" || Array.isArray(rawHistory)) return null;
+
+  const history: Record<string, DailyChallengeResult> = {};
+  for (const [key, value] of Object.entries(rawHistory as Record<string, unknown>)) {
+    if (!isValidDailyDateKey(key)) continue;
+    const sanitized = sanitizeDailyChallengeResult(value);
+    if (sanitized && sanitized.dateKey === key) {
+      history[key] = sanitized;
+    }
+  }
+
+  return {
+    version: 1,
+    currentStreak,
+    bestStreak: Math.max(bestStreak, currentStreak),
+    lastCompletedDateKey,
+    history: pruneDailyHistory(history),
+    updatedAt,
+  };
+}
+
+/**
+ * Loads the persisted Daily Challenge state from `localStorage` for `country`, returning a fresh
+ * empty record when absent or corrupt.
+ * For `IL`, automatically migrates legacy unscoped `namesis_daily_challenge_v1` into the
+ * `IL` namespace on first read.
+ */
+export function loadDailyChallengeState(
+  now: number = Date.now(),
+  country: CountryCode = DEFAULT_COUNTRY_CODE,
+): DailyChallengeStorage {
+  const local = getBrowserStorage("localStorage");
+  const scopedKey = getDailyChallengeStorageKey(country);
+  const raw = readStorageItem(local, scopedKey);
+  if (raw !== null) {
+    return parseDailyChallengeStorage(raw) ?? createEmptyDailyChallengeStorage(now);
+  }
+
+  if (country === DEFAULT_COUNTRY_CODE) {
+    const legacyRaw = readStorageItem(local, DAILY_CHALLENGE_STORAGE_KEY);
+    if (legacyRaw !== null) {
+      const migrated = parseDailyChallengeStorage(legacyRaw);
+      if (migrated) {
+        writeStorageItem(local, scopedKey, JSON.stringify(migrated));
+        removeStorageItem(local, DAILY_CHALLENGE_STORAGE_KEY);
+        return migrated;
+      }
+      return createEmptyDailyChallengeStorage(now);
+    }
+  }
+
+  return createEmptyDailyChallengeStorage(now);
+}
+
+/**
+ * Persists the Daily Challenge state into `localStorage` for `country`.
+ */
+export function saveDailyChallengeState(
+  state: DailyChallengeStorage,
+  country: CountryCode = DEFAULT_COUNTRY_CODE,
+): void {
+  writeStorageItem(
+    getBrowserStorage("localStorage"),
+    getDailyChallengeStorageKey(country),
+    JSON.stringify(state),
+  );
+}
+
+/**
+ * Removes persisted Daily Challenge state from `localStorage` for `country`.
+ */
+export function clearDailyChallengeState(country: CountryCode = DEFAULT_COUNTRY_CODE): void {
+  const local = getBrowserStorage("localStorage");
+  removeStorageItem(local, getDailyChallengeStorageKey(country));
+  if (country === DEFAULT_COUNTRY_CODE) {
+    removeStorageItem(local, DAILY_CHALLENGE_STORAGE_KEY);
+  }
+}
+
+/**
+ * Returns the persisted completion result for `dateKey`, or `null` if not yet played.
+ */
+export function getDailyResultForDate(
+  state: DailyChallengeStorage,
+  dateKey: string,
+): DailyChallengeResult | null {
+  if (!isValidDailyDateKey(dateKey)) return null;
+  return getOwnRecordValue(state.history, dateKey) ?? null;
+}
+
+/**
+ * Computes the active daily streak as of `todayDateKey`:
+ * - Keeps `currentStreak` if the user completed today OR yesterday (`getPreviousDateKey(todayDateKey)`).
+ * - Resets to `0` if one or more calendar days were missed.
+ */
+export function getEffectiveDailyStreak(
+  state: DailyChallengeStorage,
+  todayDateKey: string,
+): number {
+  if (!state.lastCompletedDateKey || !isValidDailyDateKey(todayDateKey)) {
+    return 0;
+  }
+  if (
+    state.lastCompletedDateKey === todayDateKey ||
+    state.lastCompletedDateKey === getPreviousDateKey(todayDateKey)
+  ) {
+    return state.currentStreak;
+  }
+  return 0;
+}
+
+/**
+ * Records a completed Daily Challenge for `input.dateKey` and `country`.
+ * Enforces one-play-per-day locking: if `input.dateKey` is already recorded, returns the
+ * existing result without modifying storage or double-counting the streak.
+ */
+export function recordDailyChallengeResult(
+  input: DailyChallengeRecordInput,
+  now: number = Date.now(),
+  country: CountryCode = DEFAULT_COUNTRY_CODE,
+): DailyChallengeRecordOutput {
+  const safeNow = Number.isFinite(now) && now >= 0 ? Math.floor(now) : Date.now();
+  const prev = loadDailyChallengeState(safeNow, country);
+
+  const existing = getDailyResultForDate(prev, input.dateKey);
+  if (existing) {
+    return {
+      state: prev,
+      result: existing,
+      alreadyCompleted: true,
+    };
+  }
+
+  const result: DailyChallengeResult = {
+    dateKey: input.dateKey,
+    puzzleNumber: Math.max(1, Math.floor(input.puzzleNumber)),
+    score:
+      typeof input.score === "number" && Number.isFinite(input.score) && input.score > 0
+        ? Math.floor(input.score)
+        : 0,
+    rank:
+      typeof input.rank === "number" && Number.isFinite(input.rank) && input.rank >= 1
+        ? Math.floor(input.rank)
+        : 1,
+    rounds: input.rounds.map(sanitizeDailyRoundOutcome),
+    completedAt: safeNow,
+  };
+
+  const isConsecutive =
+    prev.lastCompletedDateKey !== null &&
+    prev.lastCompletedDateKey === getPreviousDateKey(input.dateKey);
+  const currentStreak = isConsecutive ? prev.currentStreak + 1 : 1;
+  const bestStreak = Math.max(prev.bestStreak, currentStreak);
+
+  const nextHistory = pruneDailyHistory({
+    ...prev.history,
+    [input.dateKey]: result,
+  });
+
+  const nextState: DailyChallengeStorage = {
+    version: 1,
+    currentStreak,
+    bestStreak,
+    lastCompletedDateKey: input.dateKey,
+    history: nextHistory,
+    updatedAt: safeNow,
+  };
+
+  saveDailyChallengeState(nextState, country);
+
+  return {
+    state: nextState,
+    result,
+    alreadyCompleted: false,
+  };
 }

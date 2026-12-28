@@ -1,6 +1,9 @@
-name: Deploy to Google Cloud Run
+name: Deploy
 
 on:
+  pull_request:
+    branches:
+      - main
   push:
     branches:
       - main
@@ -8,11 +11,10 @@ on:
 
 permissions:
   contents: read
-  id-token: write
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   GCP_PROJECT_ID: famous-continuum-5c43l
@@ -20,31 +22,95 @@ env:
   CLOUD_RUN_SERVICE: namesis
 
 jobs:
-  deploy:
-    name: Build & Deploy to Cloud Run
+  deploy-pr-verification:
+    name: Deploy PR Verification Gate
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 10
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 22
+          node-version-file: .nvmrc
           cache: npm
 
       - name: Install dependencies
         run: npm ci
 
-      - name: Typecheck
-        run: npm run typecheck
-
-      - name: Run unit tests
-        run: npm test
-
       - name: Build production bundle & server
         run: npm run build
+
+      - name: Verify Cloud Run configuration, server build, and static assets
+        run: |
+          python3 - <<'PY'
+          import json
+          import pathlib
+          import sys
+
+          for required_file in [
+            pathlib.Path("tsconfig.server.json"),
+            pathlib.Path(".firebaserc"),
+            pathlib.Path(".gcloudignore"),
+          ]:
+            if not required_file.is_file():
+              sys.exit(f"Missing required Cloud Run config file: {required_file}")
+
+          pkg = json.loads(pathlib.Path("package.json").read_text(encoding="utf-8"))
+          scripts = pkg.get("scripts", {})
+          if scripts.get("start") != "node dist-server/index.js":
+            sys.exit(f"Expected package.json scripts.start == 'node dist-server/index.js', got {scripts.get('start')!r}")
+
+          dist = pathlib.Path("dist")
+          for required in [dist / "index.html", dist / "manifest.webmanifest", dist / "assets"]:
+            if not required.exists():
+              sys.exit(f"Missing required build output: {required}")
+
+          if not any((dist / "assets").iterdir()):
+            sys.exit("Expected compiled assets in dist/assets/")
+
+          dist_server = pathlib.Path("dist-server")
+          for required in [dist_server / "index.js", dist_server / "room.js"]:
+            if not required.is_file():
+              sys.exit(f"Missing required compiled server output: {required}")
+
+          server_files = [p for p in pathlib.Path("server").glob("*.ts") if not p.name.endswith(".test.ts")]
+          if not server_files:
+            sys.exit("No server TypeScript files found in server/")
+
+          print(f"Verified Cloud Run server build in {dist_server}/ and static build output in {dist}/")
+          PY
+
+  deploy-production:
+    name: Build & Deploy to Cloud Run
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    environment:
+      name: production
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run Biome check
+        run: npm run check
+
+      - name: Test, typecheck, and build production bundle & server
+        run: npm run build:deploy
 
       - name: Prune devDependencies
         run: npm prune --omit=dev

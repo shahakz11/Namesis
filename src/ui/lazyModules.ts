@@ -1,0 +1,144 @@
+/**
+ * Cached dynamic `import()` loaders for deferred screens, network transports,
+ * modals, and heavy UI components.
+ *
+ * Keeps non-home screens, transports, modals, avatarPicker, and nameInsightsCard
+ * out of the initial landing bundle while allowing synchronous fast paths once
+ * a chunk has been loaded (or prefetched).
+ */
+
+type LobbyScreenModule = typeof import("./screens/lobby");
+type CountdownScreenModule = typeof import("./screens/countdown");
+type InputScreenModule = typeof import("./screens/input");
+type ResultsScreenModule = typeof import("./screens/results");
+type PodiumScreenModule = typeof import("./screens/podium");
+type ModalsModule = typeof import("./modals");
+type HostTransportModule = typeof import("@/network/hostTransport");
+type ClientTransportModule = typeof import("@/network/clientTransport");
+type AvatarPickerModule = typeof import("./components/avatarPicker");
+type NameInsightsCardModule = typeof import("./components/nameInsightsCard");
+type NameInsightsDataModule = typeof import("@/data/nameInsights");
+
+export interface DeferredModulesRegistry {
+  lobby?: LobbyScreenModule;
+  countdown?: CountdownScreenModule;
+  input?: InputScreenModule;
+  results?: ResultsScreenModule;
+  podium?: PodiumScreenModule;
+  modals?: ModalsModule;
+  hostTransport?: HostTransportModule;
+  clientTransport?: ClientTransportModule;
+  avatarPicker?: AvatarPickerModule;
+  nameInsightsCard?: NameInsightsCardModule;
+  nameInsights?: NameInsightsDataModule;
+}
+
+interface LazyModuleLoader<T> {
+  get: () => T | null;
+  load: () => Promise<T>;
+  prefetch: () => void;
+  register: (mod: T) => void;
+  reset: () => void;
+}
+
+function createLazyModuleLoader<T>(importer: () => Promise<T>): LazyModuleLoader<T> {
+  let cached: T | null = null;
+  let pending: Promise<T> | null = null;
+
+  const load = (): Promise<T> => {
+    if (cached) {
+      return Promise.resolve(cached);
+    }
+    if (!pending) {
+      pending = importer()
+        .then((mod) => {
+          cached = mod;
+          return mod;
+        })
+        .catch((err) => {
+          pending = null;
+          throw err;
+        });
+    }
+    return pending;
+  };
+
+  return {
+    get: () => cached,
+    load,
+    prefetch: () => {
+      if (cached || pending) return;
+      void load().catch(() => {
+        // Best-effort prefetch; errors will be surfaced if the user actually navigates.
+      });
+    },
+    register: (mod: T) => {
+      cached = mod;
+      pending = null;
+    },
+    reset: () => {
+      cached = null;
+      pending = null;
+    },
+  };
+}
+
+export const lobbyScreenLoader = createLazyModuleLoader<LobbyScreenModule>(
+  () => import("./screens/lobby"),
+);
+export const countdownScreenLoader = createLazyModuleLoader<CountdownScreenModule>(
+  () => import("./screens/countdown"),
+);
+export const inputScreenLoader = createLazyModuleLoader<InputScreenModule>(
+  () => import("./screens/input"),
+);
+export const resultsScreenLoader = createLazyModuleLoader<ResultsScreenModule>(
+  () => import("./screens/results"),
+);
+export const podiumScreenLoader = createLazyModuleLoader<PodiumScreenModule>(
+  () => import("./screens/podium"),
+);
+export const modalsLoader = createLazyModuleLoader<ModalsModule>(() => import("./modals"));
+export const hostTransportLoader = createLazyModuleLoader<HostTransportModule>(
+  () => import("@/network/hostTransport"),
+);
+export const clientTransportLoader = createLazyModuleLoader<ClientTransportModule>(
+  () => import("@/network/clientTransport"),
+);
+export const avatarPickerLoader = createLazyModuleLoader<AvatarPickerModule>(
+  () => import("./components/avatarPicker"),
+);
+export const nameInsightsCardLoader = createLazyModuleLoader<NameInsightsCardModule>(
+  () => import("./components/nameInsightsCard"),
+);
+export const nameInsightsDataLoader = createLazyModuleLoader<NameInsightsDataModule>(
+  () => import("@/data/nameInsights"),
+);
+
+export function registerLoadedDeferredModules(registry: DeferredModulesRegistry): void {
+  if (registry.lobby) lobbyScreenLoader.register(registry.lobby);
+  if (registry.countdown) countdownScreenLoader.register(registry.countdown);
+  if (registry.input) inputScreenLoader.register(registry.input);
+  if (registry.results) resultsScreenLoader.register(registry.results);
+  if (registry.podium) podiumScreenLoader.register(registry.podium);
+  if (registry.modals) modalsLoader.register(registry.modals);
+  if (registry.hostTransport) hostTransportLoader.register(registry.hostTransport);
+  if (registry.clientTransport) clientTransportLoader.register(registry.clientTransport);
+  if (registry.avatarPicker) avatarPickerLoader.register(registry.avatarPicker);
+  if (registry.nameInsightsCard) nameInsightsCardLoader.register(registry.nameInsightsCard);
+  if (registry.nameInsights) nameInsightsDataLoader.register(registry.nameInsights);
+}
+
+export function resetLoadedDeferredModules(): void {
+  lobbyScreenLoader.reset();
+  countdownScreenLoader.reset();
+  inputScreenLoader.reset();
+  resultsScreenLoader.reset();
+  podiumScreenLoader.reset();
+  modalsLoader.reset();
+  hostTransportLoader.reset();
+  clientTransportLoader.reset();
+  avatarPickerLoader.reset();
+  nameInsightsCardLoader.reset();
+  nameInsightsDataLoader.reset();
+}

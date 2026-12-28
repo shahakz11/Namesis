@@ -1,25 +1,37 @@
 /**
- * Safe DOM creation helpers, XSS escaping, bundled Lucide icons,
+ * Safe DOM creation helpers, bundled Lucide icons,
  * and reduced-motion-aware confetti utilities.
  */
 
-import confetti from "canvas-confetti";
+import type confettiType from "canvas-confetti";
 import { createElement as createLucideElement } from "lucide";
 
-const HTML_ESCAPE_MAP: Readonly<Record<string, string>> = {
-  "&": "&amp;",
-  "<": "&lt;",
-  ">": "&gt;",
-  '"': "&quot;",
-  "'": "&#39;",
-};
+type ConfettiFn = typeof confettiType;
 
-/**
- * Escapes HTML special characters (`&`, `<`, `>`, `"`, `'`) for safe interpolation
- * in both HTML text and attribute contexts.
- */
-export function escapeHtml(value: string): string {
-  return String(value ?? "").replace(/[&<>"']/g, (ch) => HTML_ESCAPE_MAP[ch] ?? ch);
+let cachedConfetti: ConfettiFn | null = null;
+let confettiLoaderPromise: Promise<ConfettiFn> | null = null;
+let confettiCanvas: HTMLCanvasElement | null = null;
+let confettiLauncher: confettiType.CreateTypes | null = null;
+let confettiGeneration = 0;
+const pendingConfettiTimers = new Set<number>();
+
+function loadConfetti(): Promise<ConfettiFn> {
+  if (cachedConfetti) {
+    return Promise.resolve(cachedConfetti);
+  }
+  if (!confettiLoaderPromise) {
+    confettiLoaderPromise = import("canvas-confetti")
+      .then((mod) => {
+        const fn = ((mod as { default?: ConfettiFn }).default ?? mod) as ConfettiFn;
+        cachedConfetti = fn;
+        return fn;
+      })
+      .catch((err) => {
+        confettiLoaderPromise = null;
+        throw err;
+      });
+  }
+  return confettiLoaderPromise;
 }
 
 export type DomChild = Node | string | number | null | undefined | false;
@@ -80,7 +92,10 @@ export function el<K extends keyof HTMLElementTagNameMap>(
   return node;
 }
 
-export function appendChildren(parent: Element | DocumentFragment, children: readonly DomChild[]): void {
+export function appendChildren(
+  parent: Element | DocumentFragment,
+  children: readonly DomChild[],
+): void {
   for (const child of children) {
     if (child === null || child === undefined || child === false) continue;
     if (typeof child === "string" || typeof child === "number") {
@@ -89,6 +104,193 @@ export function appendChildren(parent: Element | DocumentFragment, children: rea
       parent.appendChild(child);
     }
   }
+}
+
+/**
+ * Sets or clears `aria-invalid="true"` and safely merges or removes `errorElementId`
+ * inside space-separated `aria-describedby` tokens without disturbing unrelated IDs.
+ * Removes `aria-describedby` completely when no tokens remain.
+ */
+export function setFieldError(
+  input: HTMLElement | null | undefined,
+  errorElementId: string,
+  hasError: boolean,
+): void {
+  if (!input) return;
+
+  const id = errorElementId.trim();
+  const existingTokens = (input.getAttribute("aria-describedby") ?? "")
+    .split(/\s+/)
+    .filter(Boolean);
+
+  if (hasError) {
+    input.setAttribute("aria-invalid", "true");
+    const nextTokens =
+      id && !existingTokens.includes(id) ? [...existingTokens, id] : existingTokens;
+    if (nextTokens.length > 0) {
+      input.setAttribute("aria-describedby", nextTokens.join(" "));
+    }
+    return;
+  }
+
+  input.removeAttribute("aria-invalid");
+  const nextTokens = id ? existingTokens.filter((token) => token !== id) : existingTokens;
+  if (nextTokens.length > 0) {
+    input.setAttribute("aria-describedby", nextTokens.join(" "));
+  } else {
+    input.removeAttribute("aria-describedby");
+  }
+}
+
+function isElementFocusable(node: HTMLElement | null | undefined): node is HTMLElement {
+  if (!node?.isConnected) return false;
+  if ("disabled" in node && (node as HTMLButtonElement).disabled) return false;
+  if (node.tabIndex < 0 && !node.hasAttribute("tabindex")) return false;
+
+  let current: HTMLElement | null = node;
+  while (current) {
+    if (current.hidden || current.classList.contains("hidden")) return false;
+    current = current.parentElement;
+  }
+  return true;
+}
+
+/**
+ * Returns true when `document.activeElement` is `container` or a descendant of `container`.
+ */
+export function isFocusWithin(container: Node | null | undefined): boolean {
+  if (typeof document === "undefined" || !container) return false;
+  const active = document.activeElement;
+  return Boolean(active && container.contains(active));
+}
+
+/**
+ * Moves focus to the first connected, visible, enabled, focusable candidate element.
+ * Returns the focused element, or `null` if no candidate could receive focus.
+ */
+export function focusFirstAvailable(
+  ...candidates: ReadonlyArray<HTMLElement | null | undefined>
+): HTMLElement | null {
+  for (const candidate of candidates) {
+    if (isElementFocusable(candidate)) {
+      candidate.focus();
+      return candidate;
+    }
+  }
+  return null;
+}
+
+/**
+ * Safely transfers focus to the first available fallback target ONLY if `document.activeElement`
+ * is currently inside `container`. Never steals focus when the user is focused elsewhere.
+ */
+export function transferFocusIfContained(
+  container: Node | null | undefined,
+  ...fallbacks: ReadonlyArray<HTMLElement | null | undefined>
+): HTMLElement | null {
+  if (!isFocusWithin(container)) return null;
+  return focusFirstAvailable(...fallbacks);
+}
+
+export interface ListFocusRestoreOptions {
+  /** CSS selector matching repeatable action items inside `container` (e.g., kick/remove buttons). */
+  itemSelector: string;
+  /** Ordered fallback targets used when no matching item survives the rebuild. */
+  fallbacks?: ReadonlyArray<HTMLElement | null | undefined>;
+}
+
+/**
+ * Runs a DOM mutation against `container` while preserving keyboard focus if (and only if)
+ * `document.activeElement` was inside `container` before the mutation:
+ * - If the previously focused element remains connected inside `container` and focusable,
+ *   keeps focus on it (avoiding unnecessary jumps during keyed reconciliation).
+ * - Otherwise, if a matching `itemSelector` element was focused, moves focus to the surviving
+ *   item at the same index (or the previous item if the last item was removed), or falls back
+ *   to `fallbacks`.
+ * - Otherwise, restores focus by matching `id` inside `container`, or falls back to `fallbacks`.
+ * - If focus was outside `container` (e.g., during remote updates), does not move focus.
+ */
+export function mutateContainerPreservingFocus(
+  container: HTMLElement,
+  mutate: () => void,
+  options: ListFocusRestoreOptions,
+): HTMLElement | null {
+  const activeEl =
+    typeof document !== "undefined" && document.activeElement instanceof HTMLElement
+      ? document.activeElement
+      : null;
+  const wasFocusedInside = Boolean(activeEl && container.contains(activeEl));
+
+  let focusedItemIndex = -1;
+  if (wasFocusedInside && activeEl) {
+    const prevItems = Array.from(container.querySelectorAll<HTMLElement>(options.itemSelector));
+    focusedItemIndex = prevItems.findIndex((item) => item === activeEl || item.contains(activeEl));
+  }
+  const activeId = wasFocusedInside && activeEl?.id ? activeEl.id : "";
+
+  mutate();
+
+  if (!wasFocusedInside || !activeEl) {
+    return null;
+  }
+
+  if (container.contains(activeEl) && isElementFocusable(activeEl)) {
+    if (document.activeElement !== activeEl) {
+      activeEl.focus();
+    }
+    return activeEl;
+  }
+
+  if (focusedItemIndex !== -1) {
+    const nextItems = Array.from(
+      container.querySelectorAll<HTMLElement>(options.itemSelector),
+    ).filter(isElementFocusable);
+    if (nextItems.length > 0) {
+      const nextTarget = nextItems[Math.min(focusedItemIndex, nextItems.length - 1)];
+      if (nextTarget) {
+        nextTarget.focus();
+        return nextTarget;
+      }
+    }
+    return focusFirstAvailable(...(options.fallbacks ?? []));
+  }
+
+  if (activeId && typeof document !== "undefined") {
+    const sameIdEl = document.getElementById(activeId);
+    if (sameIdEl && container.contains(sameIdEl) && isElementFocusable(sameIdEl)) {
+      sameIdEl.focus();
+      return sameIdEl;
+    }
+  }
+
+  return focusFirstAvailable(...(options.fallbacks ?? []));
+}
+
+/**
+ * Replaces `container`'s children while preserving keyboard focus if (and only if)
+ * `document.activeElement` was inside `container` before the mutation:
+ * - If a matching `itemSelector` element was focused, moves focus to the surviving item at the
+ *   same index (or the previous item if the last item was removed), or falls back to `fallbacks`.
+ * - If another element inside `container` was focused, keeps focus on it if still connected,
+ *   restores focus by matching `id` inside `container`, or falls back to `fallbacks`.
+ * - If focus was outside `container` (e.g., during remote updates), does not move focus.
+ */
+export function replaceChildrenPreservingFocus(
+  container: HTMLElement,
+  nodes: Node | readonly (Node | string)[],
+  options: ListFocusRestoreOptions,
+): HTMLElement | null {
+  return mutateContainerPreservingFocus(
+    container,
+    () => {
+      if (Array.isArray(nodes)) {
+        container.replaceChildren(...nodes);
+      } else {
+        container.replaceChildren(nodes as Node);
+      }
+    },
+    options,
+  );
 }
 
 export type LucideIconNode = Parameters<typeof createLucideElement>[0];
@@ -111,9 +313,11 @@ export function icon(iconNode: LucideIconNode, className = "w-5 h-5"): SVGElemen
  */
 export function isReducedMotion(): boolean {
   try {
-    return typeof window !== "undefined" &&
+    return (
+      typeof window !== "undefined" &&
       typeof window.matchMedia === "function" &&
-      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    );
   } catch {
     return false;
   }
@@ -127,33 +331,95 @@ export function formatNumber(value: number): string {
 }
 
 /**
- * Copies text to clipboard using Navigator Clipboard API with safe fallback.
+ * Formats a Hebrew count with explicit singular and plural forms so masculine and
+ * feminine nouns remain grammatical (`"שחקן אחד"` vs `"2 שחקנים"`, `"0 שחקנים"`).
+ */
+export function formatHebrewCount(count: number, singularText: string, pluralNoun: string): string {
+  const normalized = Number.isFinite(count) ? Math.round(count) : 0;
+  if (normalized === 1) {
+    return singularText;
+  }
+  return `${formatNumber(normalized)} ${pluralNoun}`;
+}
+
+/**
+ * Returns true when an error thrown by `navigator.share()` represents user cancellation (`AbortError`).
+ */
+export function isShareAbortError(err: unknown): boolean {
+  return (
+    typeof err === "object" &&
+    err !== null &&
+    "name" in err &&
+    (err as { name?: unknown }).name === "AbortError"
+  );
+}
+
+/**
+ * Copies text to clipboard using the Navigator Clipboard API.
  */
 export async function copyToClipboard(text: string): Promise<boolean> {
   if (!text) return false;
-  try {
-    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
-      await navigator.clipboard.writeText(text);
-      return true;
-    }
-  } catch {
-    // Fall through to execCommand fallback
+  if (
+    typeof navigator === "undefined" ||
+    !navigator.clipboard ||
+    typeof navigator.clipboard.writeText !== "function"
+  ) {
+    return false;
   }
-
   try {
-    const textarea = document.createElement("textarea");
-    textarea.value = text;
-    textarea.setAttribute("readonly", "");
-    textarea.style.position = "fixed";
-    textarea.style.opacity = "0";
-    textarea.style.pointerEvents = "none";
-    document.body.appendChild(textarea);
-    textarea.select();
-    const ok = document.execCommand("copy");
-    textarea.remove();
-    return ok;
+    await navigator.clipboard.writeText(text);
+    return true;
   } catch {
     return false;
+  }
+}
+
+function getConfettiLauncher(confettiMod: ConfettiFn): confettiType.CreateTypes | null {
+  if (typeof window === "undefined" || typeof document === "undefined" || !document.body) {
+    return null;
+  }
+
+  if (confettiCanvas && confettiLauncher && confettiCanvas.isConnected) {
+    return confettiLauncher;
+  }
+
+  const canvas = document.createElement("canvas");
+  canvas.className = "fixed inset-0 w-full h-full pointer-events-none z-[100]";
+  canvas.setAttribute("aria-hidden", "true");
+  canvas.setAttribute("tabindex", "-1");
+  canvas.dataset.confettiCanvas = "true";
+
+  let launcher: confettiType.CreateTypes;
+  try {
+    launcher = confettiMod.create(canvas, { resize: true, useWorker: false });
+  } catch {
+    return null;
+  }
+
+  document.body.appendChild(canvas);
+  confettiCanvas = canvas;
+  confettiLauncher = launcher;
+  return launcher;
+}
+
+/**
+ * Stops any active confetti animation, cancels pending delayed bursts,
+ * and invalidates any in-flight `canvas-confetti` dynamic imports.
+ */
+export function stopConfetti(): void {
+  confettiGeneration += 1;
+  if (typeof window !== "undefined") {
+    for (const timerId of pendingConfettiTimers) {
+      window.clearTimeout(timerId);
+    }
+  }
+  pendingConfettiTimers.clear();
+  if (confettiLauncher && typeof confettiLauncher.reset === "function") {
+    try {
+      confettiLauncher.reset();
+    } catch {
+      // Ignore canvas reset errors in headless/jsdom environments
+    }
   }
 }
 
@@ -164,42 +430,67 @@ export async function copyToClipboard(text: string): Promise<boolean> {
 export function triggerConfetti(kind: "gem" | "podium"): void {
   if (isReducedMotion()) return;
   if (typeof window === "undefined" || typeof document === "undefined") return;
-  try {
-    if (kind === "gem") {
-      void confetti({
-        particleCount: 45,
-        spread: 65,
-        origin: { y: 0.62 },
-        colors: ["#fbbf24", "#a78bfa", "#38bdf8", "#f472b6"],
-      });
-    } else {
-      void confetti({
-        particleCount: 95,
-        spread: 85,
-        origin: { y: 0.58 },
-        colors: ["#fbbf24", "#ec4899", "#8b5cf6", "#34d399", "#38bdf8"],
-      });
-      window.setTimeout(() => {
-        if (isReducedMotion()) return;
-        try {
-          void confetti({
-            particleCount: 55,
-            angle: 60,
-            spread: 55,
-            origin: { x: 0.1, y: 0.68 },
-          });
-          void confetti({
-            particleCount: 55,
-            angle: 120,
-            spread: 55,
-            origin: { x: 0.9, y: 0.68 },
-          });
-        } catch {
-          // Ignore canvas errors in headless browsers
-        }
-      }, 260);
+
+  const generation = confettiGeneration;
+
+  const launch = (confettiMod: ConfettiFn): void => {
+    if (generation !== confettiGeneration || isReducedMotion()) return;
+    try {
+      const fire = getConfettiLauncher(confettiMod);
+      if (!fire) return;
+      if (kind === "gem") {
+        void fire({
+          particleCount: 45,
+          spread: 65,
+          origin: { y: 0.62 },
+          colors: ["#fbbf24", "#a78bfa", "#38bdf8", "#f472b6"],
+        });
+      } else {
+        void fire({
+          particleCount: 95,
+          spread: 85,
+          origin: { y: 0.58 },
+          colors: ["#fbbf24", "#ec4899", "#8b5cf6", "#34d399", "#38bdf8"],
+        });
+        const timerId = window.setTimeout(() => {
+          pendingConfettiTimers.delete(timerId);
+          if (generation !== confettiGeneration || isReducedMotion()) return;
+          try {
+            const delayedFire = getConfettiLauncher(confettiMod);
+            if (!delayedFire) return;
+            void delayedFire({
+              particleCount: 55,
+              angle: 60,
+              spread: 55,
+              origin: { x: 0.1, y: 0.68 },
+            });
+            void delayedFire({
+              particleCount: 55,
+              angle: 120,
+              spread: 55,
+              origin: { x: 0.9, y: 0.68 },
+            });
+          } catch {
+            // Ignore canvas errors in headless browsers
+          }
+        }, 260);
+        pendingConfettiTimers.add(timerId);
+      }
+    } catch {
+      // Ignore canvas errors in jsdom
     }
-  } catch {
-    // Ignore canvas errors in jsdom
+  };
+
+  if (cachedConfetti) {
+    launch(cachedConfetti);
+    return;
   }
+
+  void loadConfetti()
+    .then((confettiMod) => {
+      launch(confettiMod);
+    })
+    .catch(() => {
+      // Gracefully no-op if canvas-confetti fails to load on a flaky network
+    });
 }

@@ -7,7 +7,7 @@
 
 import { Sparkles } from "lucide";
 import { getConstraintById } from "@/engine";
-import type { RoomState } from "@/types";
+import { DEFAULT_COUNTRY_CODE, type RoomState } from "@/types";
 import { el, icon } from "../dom";
 
 export interface CountdownView {
@@ -16,7 +16,8 @@ export interface CountdownView {
 }
 
 export function createCountdownScreen(room: RoomState, initialSeconds: number): CountdownView {
-  const constraint = getConstraintById(room.constraint);
+  const country = room.settings.country ?? DEFAULT_COUNTRY_CODE;
+  const constraint = getConstraintById(room.constraint, country);
   let lastDisplayedSec = Math.max(1, initialSeconds);
 
   const numberEl = el("div", {
@@ -33,8 +34,7 @@ export function createCountdownScreen(room: RoomState, initialSeconds: number): 
   const constraintCard = el(
     "section",
     {
-      className:
-        "glass-card-highlight w-full max-w-lg rounded-3xl p-6 text-center space-y-2.5",
+      className: "glass-card-highlight w-full max-w-lg rounded-3xl p-6 text-center space-y-2.5",
     },
     el(
       "div",
@@ -45,7 +45,7 @@ export function createCountdownScreen(room: RoomState, initialSeconds: number): 
       icon(Sparkles, "w-3.5 h-3.5"),
       el("span", { text: "אילוץ הסיבוב הקרוב" }),
     ),
-    el("h2", {
+    el("h1", {
       className: "text-2xl sm:text-3xl font-black text-white",
       text: constraint.label,
     }),
@@ -56,14 +56,13 @@ export function createCountdownScreen(room: RoomState, initialSeconds: number): 
   );
 
   const main = el(
-    "main",
+    "div",
     {
       className:
         "relative z-10 flex-1 w-full max-w-2xl mx-auto px-4 py-8 flex flex-col items-center justify-center gap-7 text-center",
     },
     el("div", {
-      className:
-        "px-4 py-1.5 rounded-full glass-pill text-sm font-black text-indigo-200",
+      className: "px-4 py-1.5 rounded-full glass-pill text-sm font-black text-indigo-200",
       text: `סיבוב ${room.round} מתוך ${room.settings.roundsCount}`,
     }),
     el(

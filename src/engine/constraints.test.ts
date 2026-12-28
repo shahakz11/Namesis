@@ -1,12 +1,18 @@
 import { describe, expect, it } from "vitest";
 import { NAMES_DB } from "@/data/namesDb";
+import { loadNamesDb, UNISEX_NAMES, USA_UNISEX_NAMES } from "@/data/namesMeta";
+import { SSA_PLACEHOLDER_NAMES } from "@/data/usa/namesMeta";
 import {
+  CONSTRAINTS_BY_COUNTRY,
   getConstraintById,
+  getConstraintsForCountry,
   matchesConstraint,
   ROUND_CONSTRAINTS,
   selectNextConstraint,
+  US_ROUND_CONSTRAINTS,
   validateLiveInput,
 } from "./constraints";
+import { lettersOnly, unifyFinalLetters } from "./normalize";
 import { createRoomState } from "./room";
 
 describe("constraints", () => {
@@ -14,9 +20,7 @@ describe("constraints", () => {
     expect(ROUND_CONSTRAINTS).toHaveLength(18);
     expect(ROUND_CONSTRAINTS[0]?.id).toBe("none");
 
-    const classicActive = ROUND_CONSTRAINTS.filter(
-      (c) => c.tier === "classic" && c.id !== "none",
-    );
+    const classicActive = ROUND_CONSTRAINTS.filter((c) => c.tier === "classic" && c.id !== "none");
     const spicyActive = ROUND_CONSTRAINTS.filter((c) => c.tier === "spicy");
 
     expect(classicActive).toHaveLength(10);
@@ -104,6 +108,86 @@ describe("constraints", () => {
     expect(getConstraintById("unknown_id").id).toBe("none");
   });
 
+  it("matches reference lettersOnly/unifyFinalLetters/Set logic across all NAMES_DB keys and edge inputs", () => {
+    const short3 = getConstraintById("short_3").matcher;
+    const long5 = getConstraintById("long_5").matcher;
+    const noRepeated = getConstraintById("no_repeated_letters").matcher;
+    const hasRepeated = getConstraintById("has_repeated_letter").matcher;
+
+    const refShort3 = (norm: string): boolean => {
+      const len = lettersOnly(norm).length;
+      return len >= 2 && len <= 3;
+    };
+    const refLong5 = (norm: string): boolean => lettersOnly(norm).length >= 5;
+    const refNoRepeated = (norm: string): boolean => {
+      const s = unifyFinalLetters(lettersOnly(norm));
+      return s.length >= 4 && new Set(s).size === s.length;
+    };
+    const refHasRepeated = (norm: string): boolean => {
+      const s = unifyFinalLetters(lettersOnly(norm));
+      return s.length >= 2 && new Set(s).size < s.length;
+    };
+
+    const edgeInputs = [
+      "",
+      " ",
+      " - \" '",
+      "א",
+      "אב",
+      "אבג",
+      "אבגד",
+      "אבגדה",
+      "א-ב-ג",
+      'א"ב"ג"ד',
+      "א'ב'ג'ד'ה",
+      "א\tב\nג\u00a0ד\u2003ה",
+      "א\u3000ב\ufeffג",
+      "כך",
+      "מם",
+      "נן",
+      "פף",
+      "צץ",
+      "מרים",
+      "מרימ",
+      "ריף",
+      "ריפ",
+      "תומר",
+      "דוד",
+      "a",
+      "ab",
+      "aa",
+      "abc",
+      "abcd",
+      "abcde",
+      "Mary-Ann",
+      "Mary Ann",
+      "O'Connor",
+      "אבגA",
+      "אאA",
+      "אבגדה1",
+      "123",
+      "11234",
+      "😀",
+      "😀😀",
+      "אבג😀",
+      "😀😁😂😃",
+    ];
+
+    const allInputs = [...Object.keys(NAMES_DB), ...edgeInputs];
+    expect(Object.keys(NAMES_DB)).toHaveLength(19734);
+
+    for (const input of allInputs) {
+      expect(short3(input), `short_3 mismatch for "${input}"`).toBe(refShort3(input));
+      expect(long5(input), `long_5 mismatch for "${input}"`).toBe(refLong5(input));
+      expect(noRepeated(input), `no_repeated_letters mismatch for "${input}"`).toBe(
+        refNoRepeated(input),
+      );
+      expect(hasRepeated(input), `has_repeated_letter mismatch for "${input}"`).toBe(
+        refHasRepeated(input),
+      );
+    }
+  });
+
   describe("validateLiveInput (spoiler-free)", () => {
     it("returns neutral state for empty or 1-letter input", () => {
       const empty = validateLiveInput("", "starts_alef");
@@ -154,6 +238,47 @@ describe("constraints", () => {
       // Identical feedback regardless of unisex membership!
       expect(unisexValid.message).toBe(nonUnisex.message);
       expect(nonUnisex.message).toBe(invented.message);
+    });
+
+    it("validates US English inputs with SSA folding and returns English syntax errors", () => {
+      for (const valid of ["José", "Mary-Ann", "Mary Ann", "O'Connor", "LIAM"]) {
+        const res = validateLiveInput(valid, "none", "US");
+        expect(res.validSyntax).toBe(true);
+        expect(res.canSubmit).toBe(true);
+        expect(res.level).toBe("valid");
+      }
+
+      const empty = validateLiveInput("   ", "none", "US");
+      expect(empty.canSubmit).toBe(false);
+      expect(empty.level).toBe("neutral");
+
+      const tooShort = validateLiveInput("A", "none", "US");
+      expect(tooShort.canSubmit).toBe(false);
+      expect(tooShort.level).toBe("neutral");
+
+      const digits = validateLiveInput("Liam123", "none", "US");
+      expect(digits.validSyntax).toBe(false);
+      expect(digits.canSubmit).toBe(false);
+      expect(digits.level).toBe("error");
+      expect(digits.message).toMatch(/English letters/i);
+
+      const hebrew = validateLiveInput("דוד", "none", "US");
+      expect(hebrew.validSyntax).toBe(false);
+      expect(hebrew.canSubmit).toBe(false);
+      expect(hebrew.level).toBe("error");
+      expect(hebrew.message).toMatch(/English letters/i);
+
+      const tooManyLetters = validateLiveInput("A".repeat(16), "none", "US");
+      expect(tooManyLetters.validSyntax).toBe(false);
+      expect(tooManyLetters.canSubmit).toBe(false);
+      expect(tooManyLetters.level).toBe("error");
+      expect(tooManyLetters.message).toMatch(/15/);
+
+      const rawTooLong = validateLiveInput(`Mary${"-".repeat(25)}Ann`, "none", "US");
+      expect(rawTooLong.validSyntax).toBe(false);
+      expect(rawTooLong.canSubmit).toBe(false);
+      expect(rawTooLong.level).toBe("error");
+      expect(rawTooLong.message).toMatch(/30/);
     });
   });
 
@@ -212,6 +337,262 @@ describe("constraints", () => {
       const r3 = selectNextConstraint(room, 3);
       expect(["starts_alef", "ends_he"]).toContain(r3);
       expect(r3).not.toBe(r2);
+    });
+
+    it("draws round 1 and later rounds strictly from customConstraintPool without repeating until exhausted", () => {
+      const pool = ["starts_alef", "ends_he", "no_yod_vav"] as const;
+      const room = createRoomState("CUST1", {
+        constraintMode: "custom",
+        customConstraintId: "none",
+        customConstraintPool: [...pool, "none", "starts_alef"],
+      });
+
+      const seen = new Set<string>();
+      for (let round = 1; round <= pool.length; round++) {
+        const picked = selectNextConstraint(room, round);
+        expect(pool).toContain(picked);
+        expect(seen.has(picked)).toBe(false);
+        seen.add(picked);
+        room.usedConstraints.push(picked);
+      }
+      expect(seen.size).toBe(pool.length);
+
+      // Once exhausted, next round still draws strictly from the pool
+      const r4 = selectNextConstraint(room, 4);
+      expect(pool).toContain(r4);
+    });
+  });
+
+  describe("US English constraint pack & SSA unisex list", () => {
+    it("partitions constraints cleanly between IL (18 Hebrew) and US (18 English: none + 10 classic + 7 spicy)", () => {
+      expect(CONSTRAINTS_BY_COUNTRY.IL).toBe(ROUND_CONSTRAINTS);
+      expect(CONSTRAINTS_BY_COUNTRY.US).toBe(US_ROUND_CONSTRAINTS);
+      expect(getConstraintsForCountry("IL")).toHaveLength(18);
+      expect(getConstraintsForCountry("US")).toHaveLength(18);
+      expect(UNISEX_NAMES.size).toBe(333);
+
+      expect(US_ROUND_CONSTRAINTS[0]?.id).toBe("none");
+      const usClassic = US_ROUND_CONSTRAINTS.filter((c) => c.tier === "classic" && c.id !== "none");
+      const usSpicy = US_ROUND_CONSTRAINTS.filter((c) => c.tier === "spicy");
+      expect(usClassic).toHaveLength(10);
+      expect(usSpicy).toHaveLength(7);
+
+      const ids = new Set(US_ROUND_CONSTRAINTS.map((c) => c.id));
+      expect(ids.size).toBe(18);
+    });
+
+    it("provides an SSA-derived USA_UNISEX_NAMES set of 868 to 1,447 verified names excluding all 9 placeholders", async () => {
+      expect(USA_UNISEX_NAMES.size).toBeGreaterThanOrEqual(868);
+      expect(USA_UNISEX_NAMES.size).toBeLessThanOrEqual(1447);
+
+      for (const placeholder of SSA_PLACEHOLDER_NAMES) {
+        expect(USA_UNISEX_NAMES.has(placeholder)).toBe(false);
+        expect(matchesConstraint(placeholder, "unisex", "US")).toBe(false);
+      }
+
+      const usaDb = await loadNamesDb("US");
+      for (const name of USA_UNISEX_NAMES) {
+        expect(usaDb[name]).toBeGreaterThan(0);
+      }
+    });
+
+    it("verifies EVERY SINGLE US constraint matches >= 100 names in the official SSA dataset", async () => {
+      const usaDb = await loadNamesDb("US");
+      const dbKeys = Object.keys(usaDb);
+
+      for (const constraint of US_ROUND_CONSTRAINTS) {
+        const matchCount = dbKeys.filter((name) => constraint.matcher(name)).length;
+        expect(
+          matchCount,
+          `US constraint "${constraint.id}" matched only ${matchCount} names (expected >= 100)`,
+        ).toBeGreaterThanOrEqual(100);
+      }
+    });
+
+    it("matches all 18 US constraints accurately across positive, negative, case-folded, and diacritic inputs", () => {
+      // Open
+      expect(matchesConstraint("Emily", "none", "US")).toBe(true);
+      expect(matchesConstraint("unknown_id", "unknown_id", "US")).toBe(true);
+      expect(getConstraintById("unknown_id", "US").id).toBe("none");
+      expect(getConstraintById("starts_alef", "US").id).toBe("none");
+
+      // Classic starting letters
+      expect(matchesConstraint("Alice", "starts_a", "US")).toBe(true);
+      expect(matchesConstraint("aaron", "starts_a", "US")).toBe(true);
+      expect(matchesConstraint("Ángel", "starts_a", "US")).toBe(true);
+      expect(matchesConstraint("Bob", "starts_a", "US")).toBe(false);
+
+      expect(matchesConstraint("James", "starts_j", "US")).toBe(true);
+      expect(matchesConstraint("josé", "starts_j", "US")).toBe(true);
+      expect(matchesConstraint("Alice", "starts_j", "US")).toBe(false);
+
+      expect(matchesConstraint("Mary", "starts_m", "US")).toBe(true);
+      expect(matchesConstraint("MICHAEL", "starts_m", "US")).toBe(true);
+      expect(matchesConstraint("Sarah", "starts_m", "US")).toBe(false);
+
+      expect(matchesConstraint("Sarah", "starts_s", "US")).toBe(true);
+      expect(matchesConstraint("sam", "starts_s", "US")).toBe(true);
+      expect(matchesConstraint("Mary", "starts_s", "US")).toBe(false);
+
+      expect(matchesConstraint("Chloe", "starts_c", "US")).toBe(true);
+      expect(matchesConstraint("CHARLOTTE", "starts_c", "US")).toBe(true);
+      expect(matchesConstraint("David", "starts_c", "US")).toBe(false);
+
+      // Length bounds (ignoring hyphens/apostrophes/spaces)
+      expect(matchesConstraint("Zoë", "short_4", "US")).toBe(true);
+      expect(matchesConstraint("Liam", "short_4", "US")).toBe(true);
+      expect(matchesConstraint("A-J", "short_4", "US")).toBe(true);
+      expect(matchesConstraint("Emily", "short_4", "US")).toBe(false);
+
+      expect(matchesConstraint("Abigail", "long_7", "US")).toBe(true);
+      expect(matchesConstraint("Mary-Ann", "long_7", "US")).toBe(true);
+      expect(matchesConstraint("O'Brien", "long_7", "US")).toBe(false);
+      expect(matchesConstraint("Hannah", "long_7", "US")).toBe(false);
+
+      // Endings
+      expect(matchesConstraint("Olivia", "ends_a", "US")).toBe(true);
+      expect(matchesConstraint("EMMA", "ends_a", "US")).toBe(true);
+      expect(matchesConstraint("Liam", "ends_a", "US")).toBe(false);
+
+      expect(matchesConstraint("Zoë", "ends_vowel", "US")).toBe(true);
+      expect(matchesConstraint("José", "ends_vowel", "US")).toBe(true);
+      expect(matchesConstraint("NAOMI", "ends_vowel", "US")).toBe(true);
+      expect(matchesConstraint("Noah", "ends_vowel", "US")).toBe(false);
+
+      // US Unisex (routed to SSA list, not Hebrew list)
+      expect(matchesConstraint("Jordan", "unisex", "US")).toBe(true);
+      expect(matchesConstraint("jordan", "unisex", "US")).toBe(true);
+      expect(matchesConstraint("TAYLOR", "unisex", "US")).toBe(true);
+      expect(matchesConstraint("Mary", "unisex", "US")).toBe(false);
+      expect(matchesConstraint("נועם", "unisex", "US")).toBe(false);
+
+      // Spicy
+      expect(matchesConstraint("Noah", "ends_consonant", "US")).toBe(true);
+      expect(matchesConstraint("EMILY", "ends_consonant", "US")).toBe(true);
+      expect(matchesConstraint("Olivia", "ends_consonant", "US")).toBe(false);
+
+      expect(matchesConstraint("Emily", "no_repeated_letters", "US")).toBe(true);
+      expect(matchesConstraint("CLAIRE", "no_repeated_letters", "US")).toBe(true);
+      expect(matchesConstraint("Emma", "no_repeated_letters", "US")).toBe(false);
+      expect(matchesConstraint("Aaron", "no_repeated_letters", "US")).toBe(false);
+
+      expect(matchesConstraint("Emma", "has_double_letter", "US")).toBe(true);
+      expect(matchesConstraint("AARON", "has_double_letter", "US")).toBe(true);
+      expect(matchesConstraint("Emily", "has_double_letter", "US")).toBe(false);
+
+      expect(matchesConstraint("John", "no_e_or_a", "US")).toBe(true);
+      expect(matchesConstraint("ROBIN", "no_e_or_a", "US")).toBe(true);
+      expect(matchesConstraint("Emily", "no_e_or_a", "US")).toBe(false);
+      expect(matchesConstraint("Sarah", "no_e_or_a", "US")).toBe(false);
+
+      expect(matchesConstraint("Quinn", "contains_rare_letter", "US")).toBe(true);
+      expect(matchesConstraint("XAVIER", "contains_rare_letter", "US")).toBe(true);
+      expect(matchesConstraint("Zoë", "contains_rare_letter", "US")).toBe(true);
+      expect(matchesConstraint("Olivia", "contains_rare_letter", "US")).toBe(true);
+      expect(matchesConstraint("Liam", "contains_rare_letter", "US")).toBe(false);
+
+      expect(matchesConstraint("Emily", "ends_y", "US")).toBe(true);
+      expect(matchesConstraint("RILEY", "ends_y", "US")).toBe(true);
+      expect(matchesConstraint("Liam", "ends_y", "US")).toBe(false);
+
+      expect(matchesConstraint("Quinn", "starts_rare_letter", "US")).toBe(true);
+      expect(matchesConstraint("zoe", "starts_rare_letter", "US")).toBe(true);
+      expect(matchesConstraint("VICTORIA", "starts_rare_letter", "US")).toBe(true);
+      expect(matchesConstraint("James", "starts_rare_letter", "US")).toBe(false);
+    });
+
+    it("validates Latin live input in US mode without spoilers and rejects Hebrew/digits/XSS", () => {
+      const empty = validateLiveInput("", "starts_a", "US");
+      expect(empty.canSubmit).toBe(false);
+      expect(empty.level).toBe("neutral");
+      expect(empty.message).toMatch(/English/i);
+
+      const oneLetter = validateLiveInput("A", "starts_a", "US");
+      expect(oneLetter.canSubmit).toBe(false);
+      expect(oneLetter.validSyntax).toBe(false);
+
+      const hebrew = validateLiveInput("דוד", "none", "US");
+      expect(hebrew.canSubmit).toBe(false);
+      expect(hebrew.level).toBe("error");
+      expect(hebrew.message).toMatch(/English letters only/i);
+
+      const digits = validateLiveInput("John123", "none", "US");
+      expect(digits.canSubmit).toBe(false);
+      expect(digits.level).toBe("error");
+
+      const xss = validateLiveInput("<script>", "none", "US");
+      expect(xss.canSubmit).toBe(false);
+      expect(xss.level).toBe("error");
+
+      // Valid Latin names with diacritics, hyphens, apostrophes, and spaces
+      for (const validName of ["Emily", "Zoë", "José", "Mary-Jane", "O'Connor", "Anne Marie"]) {
+        const res = validateLiveInput(validName, "none", "US");
+        expect(res.validSyntax, `Expected "${validName}" to pass US syntax`).toBe(true);
+        expect(res.canSubmit).toBe(true);
+        expect(res.level).toBe("valid");
+      }
+
+      // Deterministic constraint check
+      const fail = validateLiveInput("Bob", "starts_a", "US");
+      expect(fail.validSyntax).toBe(true);
+      expect(fail.matchesConstraint).toBe(false);
+      expect(fail.level).toBe("warning");
+      expect(fail.canSubmit).toBe(false);
+
+      // Invented Latin word passes live check (no DB spoiling)
+      const invented = validateLiveInput("Azzzzz", "starts_a", "US");
+      expect(invented.validSyntax).toBe(true);
+      expect(invented.matchesConstraint).toBe(true);
+      expect(invented.canSubmit).toBe(true);
+
+      // Unisex is always deferred with identical feedback regardless of membership
+      const u1 = validateLiveInput("Jordan", "unisex", "US");
+      const u2 = validateLiveInput("Mary", "unisex", "US");
+      const u3 = validateLiveInput("Xqzplm", "unisex", "US");
+      for (const r of [u1, u2, u3]) {
+        expect(r.validSyntax).toBe(true);
+        expect(r.matchesConstraint).toBe("deferred");
+        expect(r.canSubmit).toBe(true);
+        expect(r.level).toBe("valid");
+      }
+      expect(u1.message).toBe(u2.message);
+      expect(u2.message).toBe(u3.message);
+    });
+
+    it("selects non-repeating 7-round classic and spicy US constraint sequences", () => {
+      const classicRoom = createRoomState("USCL7", {
+        country: "US",
+        roundsCount: 7,
+        constraintMode: "classic",
+      });
+      expect(selectNextConstraint(classicRoom, 1)).toBe("none");
+
+      const seenClassic = new Set<string>();
+      for (let round = 2; round <= 7; round++) {
+        const next = selectNextConstraint(classicRoom, round);
+        expect(next).not.toBe("none");
+        expect(getConstraintById(next, "US").tier).toBe("classic");
+        expect(seenClassic.has(next)).toBe(false);
+        seenClassic.add(next);
+        classicRoom.usedConstraints.push(next);
+      }
+      expect(seenClassic.size).toBe(6);
+
+      const spicyRoom = createRoomState("USSP7", {
+        country: "US",
+        roundsCount: 7,
+        constraintMode: "spicy",
+      });
+      const seenSpicy = new Set<string>();
+      for (let round = 1; round <= 7; round++) {
+        const next = selectNextConstraint(spicyRoom, round);
+        expect(next).not.toBe("none");
+        expect(US_ROUND_CONSTRAINTS.some((c) => c.id === next)).toBe(true);
+        expect(seenSpicy.has(next)).toBe(false);
+        seenSpicy.add(next);
+        spicyRoom.usedConstraints.push(next);
+      }
+      expect(seenSpicy.size).toBe(7);
     });
   });
 });

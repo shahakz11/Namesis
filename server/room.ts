@@ -1,16 +1,74 @@
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { isValidClientMessage } from "./clientMessage.js";
+
+export interface RoomRequestContext {
+  ip?: string;
+}
 const ROOM_TTL_MS = 2 * 60 * 60 * 1000; // 2 hours
-const MAX_INBOX_SIZE = 200;
-const MAX_OUTBOX_PER_SENDER = 50;
+const IDLE_ROOM_TTL_MS = 15 * 60 * 1000; // 15 minutes for rooms with zero joined clients
+const META_TTL_REFRESH_MS = 60_000; // 1 minute
+const PRESENCE_WRITE_THROTTLE_MS = 3_000; // 3 seconds
+export const MAX_INBOX_SIZE = 200;
+export const MAX_INBOX_PER_SENDER = 10;
+export const MAX_OUTBOX_PER_SENDER = 50;
+const MAX_STANDARD_REQUEST_BYTES = 16 * 1024; // 16 KB
+const MAX_BROADCAST_REQUEST_BYTES = 256 * 1024; // 256 KB
+const MAX_CLIENT_PAYLOAD_BYTES = 1024; // 1 KB
+const MAX_HOST_SEND_PAYLOAD_BYTES = 16 * 1024; // 16 KB
+const MAX_BROADCAST_STATE_BYTES = 256 * 1024; // 256 KB
+export const CLIENT_SEND_RATE_WINDOW_MS = 10_000; // 10 seconds
+export const MAX_CLIENT_SEND_PER_WINDOW = 20;
+export const CLIENT_POLL_RATE_WINDOW_MS = 10_000; // 10 seconds
+export const MAX_CLIENT_POLL_PER_WINDOW = 30;
+export const IP_LOOKUP_FAILURE_RATE_WINDOW_MS = 60_000; // 1 minute
+export const MAX_IP_LOOKUP_FAILURES_PER_WINDOW = 30;
+export const CLIENT_REGISTER_RATE_WINDOW_MS = 60_000; // 1 minute
+export const MAX_CLIENT_REGISTER_PER_ROOM_IP = 12;
+export const MAX_CLIENT_REGISTER_PER_IP = 24;
+export const STALE_SENDER_IDLE_TTL_MS = 75_000; // 75 seconds
+export const UNPOLLED_SENDER_GRACE_MS = 15_000; // 15 seconds
+const MAX_RATE_LIMIT_BUCKETS = 1_000;
+const MAX_PRESENCE_CACHE_ENTRIES = 2_000;
+const MAX_INBOX_COUNT_ENTRIES = 2_000;
+const SEND_PRUNE_FALLBACK_INTERVAL = 50;
+const MAX_CAS_RETRIES = 5;
+const MAX_SENDER_SLOT_CAS_RETRIES = 8;
+const SENDER_SLOT_RESERVATION_GRACE_MS = 5_000;
+const CAS_RETRY_MIN_JITTER_MS = 5;
+const CAS_RETRY_MAX_JITTER_MS = 20;
+const HOST_OPEN_RATE_LIMIT_WINDOW_MS = 10 * 60 * 1000; // 10 minutes
+export const HOST_OPEN_RATE_LIMIT_MAX = 10;
+const DEFAULT_MAX_MEMORY_ROOMS = 250;
+const MAX_MEMORY_RATE_LIMIT_KEYS = 2000;
+const ROOM_KEY_PREFIX = "room:";
+const RATE_LIMIT_GLOBAL_PREFIX = "ratelimit:";
+const RATE_LIMIT_KEY_PREFIX = "ratelimit:host_open:";
+const CLIENT_REGISTER_IP_RATE_LIMIT_KEY_PREFIX = "ratelimit:client_register:";
+export const MAX_SENDERS_PER_ROOM = 40;
+const RECLAIM_BATCH_SIZE = 10;
+export const MAX_REQUEST_BODY_BYTES = MAX_BROADCAST_REQUEST_BYTES; // 256 KiB
+
+interface RoomMeta {
+  hostToken: string;
+  createdAt: number;
+  updatedAt: number;
+  hasLegacySnapshots?: boolean;
+  broadcastVersion?: number;
+}
 
 interface InboxMessage {
+  id: string;
   seq: number;
   senderId: string;
   payload: unknown;
+  createdAt: number;
 }
 
 interface OutboxMessage {
+  id: string;
   seq: number;
   payload: unknown;
+  createdAt: number;
 }
 
 interface RoomSnapshotEntry {
@@ -18,57 +76,369 @@ interface RoomSnapshotEntry {
   serverNow: number;
 }
 
-interface StoredRoomState {
-  hostToken: string;
-  updatedAt: number;
-  nextInboxSeq: number;
-  nextOutboxSeq: number;
-  inbox: InboxMessage[];
-  outboxByPlayer: Record<string, OutboxMessage[]>;
-  latestRoomByPlayer: Record<string, RoomSnapshotEntry>;
+interface PresenceEntry {
+  senderId: string;
+  lastSeen: number;
+  lastPolledAt?: number;
 }
 
-interface RoomStoreLike {
+interface BroadcastState {
+  baseRoom: RoomSnapshotEntry;
+  playerSubmissions: Record<string, unknown>;
+  senderToPlayer: Record<string, string>;
+  roomVersion?: number;
+}
+
+interface ClientTokenEntry {
+  token: string;
+  createdAt?: number;
+  lastPresenceAt?: number;
+  lastPolledAt?: number;
+  rejectedAt?: number;
+}
+
+interface SenderIndexEntry {
+  senders: Record<string, number>;
+}
+
+interface CachedPresenceState {
+  lastSeen: number;
+  lastPolledAt?: number;
+}
+
+export interface BlobGetWithMetadataResult {
+  data: string;
+  etag?: string;
+}
+
+export interface BlobSetOptions {
+  onlyIfNew?: boolean;
+  onlyIfMatch?: string;
+}
+
+export interface BlobWriteResult {
+  modified: boolean;
+}
+
+export interface BlobListResult {
+  blobs: Array<{ key: string }>;
+}
+
+export interface BlobStoreLike {
   get(key: string): Promise<string | null>;
-  set(key: string, value: string, options?: { onlyIfNew?: boolean }): Promise<boolean>;
+  getWithMetadata(key: string): Promise<BlobGetWithMetadataResult | null>;
+  set(key: string, value: string, options?: BlobSetOptions): Promise<BlobWriteResult>;
   delete(key: string): Promise<void>;
+  list(options?: { prefix?: string }): Promise<BlobListResult>;
 }
 
-const memoryStoreMap = new Map<string, string>();
+interface MemoryBlobEntry {
+  value: string;
+  etag: string;
+}
 
-const memoryStore: RoomStoreLike = {
-  async get(key: string): Promise<string | null> {
-    return memoryStoreMap.get(key) ?? null;
-  },
-  async set(key: string, value: string, options?: { onlyIfNew?: boolean }): Promise<boolean> {
-    if (options?.onlyIfNew && memoryStoreMap.has(key)) {
-      return false;
+interface RateLimitBucket {
+  timestamps: number[];
+}
+
+interface RoomInboxQuota {
+  total: number;
+  bySenderTag: Record<string, number>;
+}
+
+const INVALIDATED_INBOX_QUOTA_PAYLOAD = JSON.stringify({ invalidated: true });
+
+class CapacityExceededError extends Error {
+  constructor() {
+    super("CAPACITY_EXCEEDED");
+    this.name = "CapacityExceededError";
+  }
+}
+
+// Safe in-memory fallback for local unit tests when Netlify Blobs env is absent
+const memoryStoreMap = new Map<string, MemoryBlobEntry>();
+let memoryEtagCounter = 0;
+let maxMemoryRooms = DEFAULT_MAX_MEMORY_ROOMS;
+let memoryStoreSetCount = 0;
+let storeOverrideForTests: BlobStoreLike | null = null;
+
+let sortableCounter = 0;
+let lastGeneratedSeq = 0;
+
+const clientPollRateBuckets = new Map<string, number[]>();
+const ipLookupFailureRateBuckets = new Map<string, number[]>();
+const senderPresenceCache = new Map<string, CachedPresenceState>();
+const roomInboxPendingCounts = new Map<string, number>();
+const senderInboxPendingCounts = new Map<string, number>();
+const inProcessRoomLocks = new Map<string, Promise<void>>();
+let hostSendPruneCounter = 0;
+let clientSendPruneCounter = 0;
+
+function nextMemoryEtag(): string {
+  memoryEtagCounter += 1;
+  return `"mem-${memoryEtagCounter}"`;
+}
+
+const ROOM_META_SUFFIX = ":meta";
+
+function extractRoomCodeFromMetaKey(key: string): string | null {
+  if (!key.startsWith(ROOM_KEY_PREFIX) || !key.endsWith(ROOM_META_SUFFIX)) {
+    return null;
+  }
+  const code = key.slice(ROOM_KEY_PREFIX.length, -ROOM_META_SUFFIX.length);
+  return code.length > 0 && !code.includes(":") ? code : null;
+}
+
+function memoryRoomHasJoinedClients(code: string): boolean {
+  const prefix = clientTokenPrefix(code);
+  for (const key of memoryStoreMap.keys()) {
+    if (key.startsWith(prefix)) {
+      return true;
     }
-    memoryStoreMap.set(key, value);
+  }
+  return false;
+}
+
+function isMemoryRoomMetaExpired(code: string, raw: string, now: number): boolean {
+  const parsed = parseJson<Partial<RoomMeta>>(raw);
+  if (!parsed || typeof parsed.hostToken !== "string" || typeof parsed.updatedAt !== "number") {
     return true;
+  }
+  const ttlMs = memoryRoomHasJoinedClients(code) ? ROOM_TTL_MS : IDLE_ROOM_TTL_MS;
+  return now - parsed.updatedAt > ttlMs;
+}
+
+function deleteMemoryRoomKeys(code: string): void {
+  const prefix = roomPrefix(code);
+  for (const key of Array.from(memoryStoreMap.keys())) {
+    if (key.startsWith(prefix)) {
+      memoryStoreMap.delete(key);
+    }
+  }
+}
+
+function isRateLimitBucketExpired(key: string, raw: string, now: number): boolean {
+  const windowMs = key.startsWith(CLIENT_REGISTER_IP_RATE_LIMIT_KEY_PREFIX)
+    ? CLIENT_REGISTER_RATE_WINDOW_MS
+    : HOST_OPEN_RATE_LIMIT_WINDOW_MS;
+  try {
+    const parsed = JSON.parse(raw) as Partial<RateLimitBucket>;
+    if (!parsed || !Array.isArray(parsed.timestamps)) {
+      return true;
+    }
+    return !parsed.timestamps.some(
+      (ts) => typeof ts === "number" && Number.isFinite(ts) && now - ts < windowMs,
+    );
+  } catch {
+    return true;
+  }
+}
+
+function countMemoryKeysWithPrefix(prefix: string): number {
+  let count = 0;
+  for (const key of memoryStoreMap.keys()) {
+    if (key.startsWith(prefix)) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+function countMemoryRooms(): number {
+  let count = 0;
+  for (const key of memoryStoreMap.keys()) {
+    if (extractRoomCodeFromMetaKey(key) !== null) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+function pruneExpiredMemoryEntries(now: number): void {
+  const expiredRoomCodes: string[] = [];
+  for (const [key, entry] of memoryStoreMap.entries()) {
+    const roomCode = extractRoomCodeFromMetaKey(key);
+    if (roomCode !== null) {
+      if (isMemoryRoomMetaExpired(roomCode, entry.value, now)) {
+        expiredRoomCodes.push(roomCode);
+      }
+    } else if (key.startsWith(RATE_LIMIT_GLOBAL_PREFIX)) {
+      if (isRateLimitBucketExpired(key, entry.value, now)) {
+        memoryStoreMap.delete(key);
+      }
+    }
+  }
+  for (const code of expiredRoomCodes) {
+    deleteMemoryRoomKeys(code);
+  }
+}
+
+const memoryStore: BlobStoreLike = {
+  async get(key: string): Promise<string | null> {
+    return memoryStoreMap.get(key)?.value ?? null;
+  },
+  async getWithMetadata(key: string): Promise<BlobGetWithMetadataResult | null> {
+    const entry = memoryStoreMap.get(key);
+    if (!entry) return null;
+    return { data: entry.value, etag: entry.etag };
+  },
+  async set(key: string, value: string, options?: BlobSetOptions): Promise<BlobWriteResult> {
+    const now = Date.now();
+    const existing = memoryStoreMap.get(key);
+    const roomCode = extractRoomCodeFromMetaKey(key);
+    if (roomCode !== null) {
+      if (existing !== undefined) {
+        if (isMemoryRoomMetaExpired(roomCode, existing.value, now)) {
+          deleteMemoryRoomKeys(roomCode);
+          if (options?.onlyIfMatch !== undefined) {
+            return { modified: false };
+          }
+        } else if (options?.onlyIfNew) {
+          return { modified: false };
+        } else if (options?.onlyIfMatch !== undefined && existing.etag !== options.onlyIfMatch) {
+          return { modified: false };
+        } else {
+          memoryStoreSetCount += 1;
+          memoryStoreMap.set(key, { value, etag: nextMemoryEtag() });
+          return { modified: true };
+        }
+      } else if (options?.onlyIfMatch !== undefined) {
+        return { modified: false };
+      }
+      if (countMemoryRooms() >= maxMemoryRooms) {
+        pruneExpiredMemoryEntries(now);
+        if (countMemoryRooms() >= maxMemoryRooms) {
+          throw new CapacityExceededError();
+        }
+      }
+      memoryStoreSetCount += 1;
+      memoryStoreMap.set(key, { value, etag: nextMemoryEtag() });
+      return { modified: true };
+    }
+
+    if (options?.onlyIfNew && existing !== undefined) {
+      return { modified: false };
+    }
+    if (options?.onlyIfMatch !== undefined) {
+      if (!existing || existing.etag !== options.onlyIfMatch) {
+        return { modified: false };
+      }
+    }
+
+    if (
+      key.startsWith(RATE_LIMIT_GLOBAL_PREFIX) &&
+      !memoryStoreMap.has(key) &&
+      countMemoryKeysWithPrefix(RATE_LIMIT_GLOBAL_PREFIX) >= MAX_MEMORY_RATE_LIMIT_KEYS
+    ) {
+      pruneExpiredMemoryEntries(now);
+      if (countMemoryKeysWithPrefix(RATE_LIMIT_GLOBAL_PREFIX) >= MAX_MEMORY_RATE_LIMIT_KEYS) {
+        for (const existingKey of memoryStoreMap.keys()) {
+          if (existingKey.startsWith(RATE_LIMIT_GLOBAL_PREFIX)) {
+            memoryStoreMap.delete(existingKey);
+            break;
+          }
+        }
+      }
+    }
+    memoryStoreSetCount += 1;
+    memoryStoreMap.set(key, { value, etag: nextMemoryEtag() });
+    return { modified: true };
   },
   async delete(key: string): Promise<void> {
     memoryStoreMap.delete(key);
+  },
+  async list(options?: { prefix?: string }): Promise<BlobListResult> {
+    const prefix = options?.prefix ?? "";
+    const keys: string[] = [];
+    for (const key of memoryStoreMap.keys()) {
+      if (!prefix || key.startsWith(prefix)) {
+        keys.push(key);
+      }
+    }
+    keys.sort();
+    return { blobs: keys.map((key) => ({ key })) };
   },
 };
 
 export function resetMemoryStoreForTests(): void {
   memoryStoreMap.clear();
+  memoryEtagCounter = 0;
+  maxMemoryRooms = DEFAULT_MAX_MEMORY_ROOMS;
+  memoryStoreSetCount = 0;
+  storeOverrideForTests = null;
+  sortableCounter = 0;
+  lastGeneratedSeq = 0;
+  clientPollRateBuckets.clear();
+  ipLookupFailureRateBuckets.clear();
+  senderPresenceCache.clear();
+  roomInboxPendingCounts.clear();
+  senderInboxPendingCounts.clear();
+  inProcessRoomLocks.clear();
+  hostSendPruneCounter = 0;
+  clientSendPruneCounter = 0;
 }
 
-function jsonResponse(body: Record<string, unknown>, status = 200): Response {
+export function setStoreForTests(store: BlobStoreLike | null): void {
+  storeOverrideForTests = store;
+  senderPresenceCache.clear();
+  roomInboxPendingCounts.clear();
+  senderInboxPendingCounts.clear();
+  inProcessRoomLocks.clear();
+  hostSendPruneCounter = 0;
+  clientSendPruneCounter = 0;
+}
+
+export function setMaxMemoryRoomsForTests(limit: number): void {
+  maxMemoryRooms = Math.max(1, Math.floor(limit));
+}
+
+export function listMemoryStoreKeysForTests(prefix = ""): string[] {
+  const keys: string[] = [];
+  for (const key of memoryStoreMap.keys()) {
+    if (!prefix || key.startsWith(prefix)) {
+      keys.push(key);
+    }
+  }
+  keys.sort();
+  return keys;
+}
+
+export function getMemoryStoreSetCountForTests(): number {
+  return memoryStoreSetCount;
+}
+
+export function clearPresenceCacheForTests(): void {
+  senderPresenceCache.clear();
+}
+
+function resolveStore(): BlobStoreLike {
+  if (storeOverrideForTests) {
+    return storeOverrideForTests;
+  }
+  return memoryStore;
+}
+
+function jsonResponse(
+  body: Record<string, unknown>,
+  status = 200,
+  extraHeaders?: Record<string, string>,
+): Response {
   return new Response(JSON.stringify(body), {
     status,
     headers: {
       "Content-Type": "application/json; charset=utf-8",
       "Cache-Control": "no-store",
+      ...extraHeaders,
     },
   });
 }
 
 function normalizeCode(raw: unknown): string | null {
   if (typeof raw !== "string") return null;
-  const cleaned = raw.trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
+  const cleaned = raw
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, "");
   if (cleaned.length < 4 || cleaned.length > 8) return null;
   return cleaned;
 }
@@ -77,73 +447,1502 @@ function isNonEmptyString(raw: unknown, maxLen = 128): raw is string {
   return typeof raw === "string" && raw.trim().length > 0 && raw.length <= maxLen;
 }
 
-function roomKey(code: string): string {
-  return `room:${code}`;
+function encodeSegment(raw: string): string {
+  return encodeURIComponent(raw);
 }
 
-async function loadRoom(store: RoomStoreLike, code: string): Promise<StoredRoomState | null> {
-  const raw = await store.get(roomKey(code));
-  if (!raw) return null;
+function isPlainObject(raw: unknown): raw is Record<string, unknown> {
+  return Boolean(raw) && typeof raw === "object" && !Array.isArray(raw);
+}
+
+const RESERVED_KEYS: ReadonlySet<string> = new Set(["__proto__", "constructor", "prototype"]);
+const SAFE_IDENTIFIER_REGEX = /^[A-Za-z0-9_-]+$/;
+
+function isUnsafeKey(key: string): boolean {
+  return RESERVED_KEYS.has(key) || Object.hasOwn(Object.prototype, key);
+}
+
+function isSafeIdentifier(raw: unknown, maxLen = 128): raw is string {
+  if (typeof raw !== "string" || raw.length === 0 || raw.length > maxLen) return false;
+  if (!SAFE_IDENTIFIER_REGEX.test(raw)) return false;
+  return !isUnsafeKey(raw);
+}
+
+function getOwn<T>(record: Record<string, T>, key: string): T | undefined {
+  return Object.hasOwn(record, key) ? record[key] : undefined;
+}
+
+function hasKickedMessage(messages: Array<{ payload: unknown }> | undefined): boolean {
+  if (!messages || messages.length === 0) return false;
+  return messages.some(
+    (entry) => isPlainObject(entry.payload) && entry.payload["type"] === "KICKED",
+  );
+}
+
+function isRejectedJoinAckPayload(payload: unknown): boolean {
+  return isPlainObject(payload) && payload["type"] === "JOIN_ACK" && payload["accepted"] === false;
+}
+
+function hasAcceptedJoinAck(messages: Array<{ payload: unknown }> | undefined): boolean {
+  if (!messages || messages.length === 0) return false;
+  return messages.some(
+    (entry) =>
+      isPlainObject(entry.payload) &&
+      entry.payload["type"] === "JOIN_ACK" &&
+      entry.payload["accepted"] !== false,
+  );
+}
+
+function hasUnauthorizedWithoutJoinAck(messages: Array<{ payload: unknown }> | undefined): boolean {
+  if (!messages || messages.length === 0) return false;
+  let sawRejectedOrUnauthorized = false;
+  let sawAcceptedJoinAck = false;
+  for (const entry of messages) {
+    if (!isPlainObject(entry.payload)) continue;
+    if (
+      (entry.payload["type"] === "ERROR" && entry.payload["code"] === "UNAUTHORIZED") ||
+      isRejectedJoinAckPayload(entry.payload)
+    ) {
+      sawRejectedOrUnauthorized = true;
+    } else if (entry.payload["type"] === "JOIN_ACK" && entry.payload["accepted"] !== false) {
+      sawAcceptedJoinAck = true;
+    }
+  }
+  return sawRejectedOrUnauthorized && !sawAcceptedJoinAck;
+}
+
+function tokensMatch(provided: unknown, expected: string): boolean {
+  if (!isNonEmptyString(provided)) return false;
+  const providedBuf = Buffer.from(provided, "utf8");
+  const expectedBuf = Buffer.from(expected, "utf8");
+  if (providedBuf.length !== expectedBuf.length) return false;
+  return timingSafeEqual(providedBuf, expectedBuf);
+}
+
+function extractRoomVersion(raw: unknown): number | undefined {
+  if (!isPlainObject(raw)) return undefined;
+  const version = raw["version"];
+  return typeof version === "number" && Number.isFinite(version) ? version : undefined;
+}
+
+function projectRoomForPlayer(
+  baseRoomRaw: unknown,
+  playerSubmissions: Record<string, unknown> | undefined,
+  playerId: string,
+): Record<string, unknown> | null {
+  if (!isPlainObject(baseRoomRaw)) return null;
+  const phase = baseRoomRaw["phase"];
+  const round = baseRoomRaw["round"];
+  const isSecretPhase = phase === "countdown" || phase === "input" || phase === "finalizing";
+
+  if (isSecretPhase && typeof round === "number") {
+    const ownSub =
+      playerSubmissions && !isUnsafeKey(playerId) ? getOwn(playerSubmissions, playerId) : undefined;
+    const filteredRoundSubs: Record<string, unknown> = Object.create(null) as Record<
+      string,
+      unknown
+    >;
+    if (ownSub !== undefined && !isUnsafeKey(playerId)) {
+      filteredRoundSubs[playerId] = ownSub;
+    }
+    return {
+      ...baseRoomRaw,
+      submissions: {
+        [round]: filteredRoundSubs,
+      },
+      sanitizedForPlayerId: playerId,
+    };
+  }
+
+  return {
+    ...baseRoomRaw,
+    sanitizedForPlayerId: playerId,
+  };
+}
+
+function rateLimitKey(clientIp: string): string {
+  return `${RATE_LIMIT_KEY_PREFIX}${clientIp}`;
+}
+
+function clientRegisterIpRateLimitKey(clientIp: string): string {
+  return `${CLIENT_REGISTER_IP_RATE_LIMIT_KEY_PREFIX}${clientIp}`;
+}
+
+function clientRegisterRoomIpRateLimitKey(code: string, clientIp: string): string {
+  return `room:${code}:ratelimit:reg_ip:${clientIp}`;
+}
+
+function clientSendRateLimitKey(code: string, senderId: string): string {
+  return `room:${code}:ratelimit:send:${encodeSegment(senderId)}`;
+}
+
+function inboxQuotaKey(code: string): string {
+  return `room:${code}:inbox_quota`;
+}
+
+function normalizeClientIp(raw: string | null | undefined): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim().toLowerCase();
+  if (!trimmed) return null;
+  const sanitized = trimmed.replace(/[^a-z0-9.:_-]/g, "").slice(0, 64);
+  return sanitized.length > 0 ? sanitized : null;
+}
+
+function extractClientIp(req: Request, context?: RoomRequestContext): string {
+  return (
+    normalizeClientIp(context?.ip) ??
+    normalizeClientIp(req.headers.get("x-nf-client-connection-ip")) ??
+    "unknown"
+  );
+}
+
+type RateLimitReservation =
+  | { status: "allowed" }
+  | { status: "rate_limited"; retryAfterSeconds: number }
+  | { status: "conflict" };
+
+interface RateLimitSlotSpec {
+  key: string;
+  maxRequests: number;
+  windowMs: number;
+}
+
+function parseActiveRateLimitTimestamps(
+  raw: string,
+  now: number,
+  windowMs: number = HOST_OPEN_RATE_LIMIT_WINDOW_MS,
+): number[] {
   try {
-    const parsed = JSON.parse(raw) as StoredRoomState;
-    if (!parsed || typeof parsed.hostToken !== "string" || typeof parsed.updatedAt !== "number") {
-      await store.delete(roomKey(code));
-      return null;
+    const parsed = JSON.parse(raw) as Partial<RateLimitBucket>;
+    if (!parsed || !Array.isArray(parsed.timestamps)) {
+      return [];
     }
-    if (Date.now() - parsed.updatedAt > ROOM_TTL_MS) {
-      await store.delete(roomKey(code));
-      return null;
-    }
-    return parsed;
+    return parsed.timestamps
+      .filter(
+        (ts): ts is number => typeof ts === "number" && Number.isFinite(ts) && now - ts < windowMs,
+      )
+      .sort((a, b) => a - b);
   } catch {
-    await store.delete(roomKey(code));
+    return [];
+  }
+}
+
+function buildCasWriteOptions(
+  existing: BlobGetWithMetadataResult | null,
+): BlobSetOptions | undefined {
+  if (existing === null) {
+    return { onlyIfNew: true };
+  }
+  return existing.etag !== undefined ? { onlyIfMatch: existing.etag } : undefined;
+}
+
+async function reserveRateLimitSlots(
+  store: BlobStoreLike,
+  specs: RateLimitSlotSpec[],
+  now: number,
+  prefetchedEntries?: Array<BlobGetWithMetadataResult | null>,
+): Promise<RateLimitReservation> {
+  const committed = specs.map(() => false);
+  let attempt = 0;
+  return retryCasOperation<RateLimitReservation>(
+    async () => {
+      const currentAttempt = attempt;
+      attempt += 1;
+      const pending: Array<{ idx: number; spec: RateLimitSlotSpec }> = [];
+      for (let i = 0; i < specs.length; i += 1) {
+        const spec = specs[i];
+        if (spec && !committed[i]) {
+          pending.push({ idx: i, spec });
+        }
+      }
+      if (pending.length === 0) {
+        return { done: true, value: { status: "allowed" } };
+      }
+
+      const entries =
+        currentAttempt === 0 && prefetchedEntries && prefetchedEntries.length === specs.length
+          ? pending.map(({ idx }) => prefetchedEntries[idx] ?? null)
+          : await Promise.all(pending.map(({ spec }) => store.getWithMetadata(spec.key)));
+
+      const activeLists: number[][] = [];
+      for (let j = 0; j < pending.length; j += 1) {
+        const item = pending[j];
+        if (!item) continue;
+        const existing = entries[j] ?? null;
+        const active = existing
+          ? parseActiveRateLimitTimestamps(existing.data, now, item.spec.windowMs)
+          : [];
+        if (active.length >= item.spec.maxRequests) {
+          const oldest = active[0] ?? now;
+          const retryAfterSeconds = Math.max(
+            1,
+            Math.ceil((oldest + item.spec.windowMs - now) / 1000),
+          );
+          return { done: true, value: { status: "rate_limited", retryAfterSeconds } };
+        }
+        activeLists.push(active);
+      }
+
+      const writeResults = await Promise.all(
+        pending.map(({ spec }, j) => {
+          const existing = entries[j] ?? null;
+          const active = activeLists[j] ?? [];
+          const payload = JSON.stringify({ timestamps: [...active, now] });
+          return store.set(spec.key, payload, buildCasWriteOptions(existing));
+        }),
+      );
+
+      let allCommitted = true;
+      for (let j = 0; j < pending.length; j += 1) {
+        const item = pending[j];
+        if (item && writeResults[j]?.modified) {
+          committed[item.idx] = true;
+        } else {
+          allCommitted = false;
+        }
+      }
+      if (allCommitted) {
+        return { done: true, value: { status: "allowed" } };
+      }
+
+      return { done: false };
+    },
+    () => ({ status: "conflict" }),
+  );
+}
+
+async function reserveHostOpenRateLimitSlot(
+  store: BlobStoreLike,
+  clientIp: string,
+  now: number,
+): Promise<RateLimitReservation> {
+  return reserveRateLimitSlots(
+    store,
+    [
+      {
+        key: rateLimitKey(clientIp),
+        maxRequests: HOST_OPEN_RATE_LIMIT_MAX,
+        windowMs: HOST_OPEN_RATE_LIMIT_WINDOW_MS,
+      },
+    ],
+    now,
+  );
+}
+
+const SENDER_TAG_REGEX = /^[0-9a-f]{16}$/;
+
+function extractSenderTagFromInboxKey(prefix: string, key: string): string | null {
+  if (!key.startsWith(prefix)) return null;
+  const id = key.slice(prefix.length);
+  const parts = id.split("_");
+  if (parts.length < 4) return null;
+  const candidate = parts[2];
+  return candidate && SENDER_TAG_REGEX.test(candidate) ? candidate : null;
+}
+
+function buildInboxQuotaFromKeys(code: string, blobs: Array<{ key: string }>): RoomInboxQuota {
+  const prefix = inboxPrefix(code);
+  const bySenderTag: Record<string, number> = Object.create(null) as Record<string, number>;
+  for (const blob of blobs) {
+    const tag = extractSenderTagFromInboxKey(prefix, blob.key);
+    if (tag) {
+      bySenderTag[tag] = (bySenderTag[tag] ?? 0) + 1;
+    }
+  }
+  return { total: blobs.length, bySenderTag };
+}
+
+function parseInboxQuota(raw: string | null): RoomInboxQuota | null {
+  if (!raw) return null;
+  const parsed = parseJson<Record<string, unknown>>(raw);
+  if (!parsed || parsed["invalidated"] === true) return null;
+  const total = parsed["total"];
+  const rawBySender = parsed["bySenderTag"];
+  if (
+    typeof total !== "number" ||
+    !Number.isInteger(total) ||
+    total < 0 ||
+    !isPlainObject(rawBySender)
+  ) {
+    return null;
+  }
+  const bySenderTag: Record<string, number> = Object.create(null) as Record<string, number>;
+  for (const [tag, count] of Object.entries(rawBySender)) {
+    if (!SENDER_TAG_REGEX.test(tag)) continue;
+    if (typeof count !== "number" || !Number.isInteger(count) || count < 0) {
+      return null;
+    }
+    if (count > 0) {
+      bySenderTag[tag] = count;
+    }
+  }
+  return { total, bySenderTag };
+}
+
+function incrementInboxQuota(quota: RoomInboxQuota, senderTag: string): RoomInboxQuota {
+  const nextBySender: Record<string, number> = Object.create(null) as Record<string, number>;
+  for (const [tag, count] of Object.entries(quota.bySenderTag)) {
+    if (count > 0) {
+      nextBySender[tag] = count;
+    }
+  }
+  nextBySender[senderTag] = (nextBySender[senderTag] ?? 0) + 1;
+  return {
+    total: quota.total + 1,
+    bySenderTag: nextBySender,
+  };
+}
+
+function decrementPendingCount(map: Map<string, number>, key: string): void {
+  const current = map.get(key);
+  if (current === undefined) return;
+  if (current <= 1) {
+    map.delete(key);
+  } else {
+    map.set(key, current - 1);
+  }
+}
+
+async function withInProcessRoomLock<T>(code: string, fn: () => Promise<T>): Promise<T> {
+  const prev = inProcessRoomLocks.get(code);
+  let release!: () => void;
+  const current = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const tail = prev ? prev.then(() => current) : current;
+  inProcessRoomLocks.set(code, tail);
+
+  if (prev) {
+    await prev;
+  }
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (inProcessRoomLocks.get(code) === tail) {
+      inProcessRoomLocks.delete(code);
+    }
+  }
+}
+
+function roomPrefix(code: string): string {
+  return `${ROOM_KEY_PREFIX}${code}:`;
+}
+
+function broadcastKey(code: string): string {
+  return `room:${code}:broadcast`;
+}
+
+function metaKey(code: string): string {
+  return `room:${code}:meta`;
+}
+
+function inboxPrefix(code: string): string {
+  return `room:${code}:inbox:`;
+}
+
+function inboxItemKey(code: string, id: string): string {
+  return `room:${code}:inbox:${id}`;
+}
+
+function roomOutboxPrefix(code: string): string {
+  return `room:${code}:outbox:`;
+}
+
+function outboxPrefix(code: string, senderId: string): string {
+  return `room:${code}:outbox:${encodeSegment(senderId)}:`;
+}
+
+function outboxItemKey(code: string, senderId: string, id: string): string {
+  return `room:${code}:outbox:${encodeSegment(senderId)}:${id}`;
+}
+
+function snapshotPrefix(code: string): string {
+  return `room:${code}:snapshot:`;
+}
+
+function snapshotKey(code: string, senderId: string): string {
+  return `room:${code}:snapshot:${encodeSegment(senderId)}`;
+}
+
+function clientTokenPrefix(code: string): string {
+  return `room:${code}:client:`;
+}
+
+function clientTokenKey(code: string, senderId: string): string {
+  return `room:${code}:client:${encodeSegment(senderId)}`;
+}
+
+function senderIndexKey(code: string): string {
+  return `room:${code}:senders`;
+}
+
+function extractSenderIdFromClientTokenKey(code: string, key: string): string | null {
+  const prefix = clientTokenPrefix(code);
+  if (!key.startsWith(prefix)) return null;
+  try {
+    return decodeURIComponent(key.slice(prefix.length));
+  } catch {
     return null;
   }
 }
 
-async function saveRoom(store: RoomStoreLike, code: string, state: StoredRoomState): Promise<void> {
-  state.updatedAt = Date.now();
-  await store.set(roomKey(code), JSON.stringify(state));
+function setBoundedMapEntry<T>(map: Map<string, T>, key: string, value: T, maxSize: number): void {
+  map.set(key, value);
+  while (map.size > maxSize) {
+    const oldestKey = map.keys().next().value;
+    if (oldestKey === undefined) break;
+    map.delete(oldestKey);
+  }
 }
 
-async function createRoomIfAbsent(
-  store: RoomStoreLike,
+function clearRoomCaches(code: string): void {
+  const roomKeyPrefix = `${code}:`;
+  roomInboxPendingCounts.delete(code);
+  for (const key of senderPresenceCache.keys()) {
+    if (key.startsWith(roomKeyPrefix)) {
+      senderPresenceCache.delete(key);
+    }
+  }
+  for (const key of senderInboxPendingCounts.keys()) {
+    if (key.startsWith(roomKeyPrefix)) {
+      senderInboxPendingCounts.delete(key);
+    }
+  }
+}
+
+interface PrelistedSenderKeys {
+  presenceKeys: string[];
+  outboxKeys: string[];
+}
+
+function extractSenderIdFromRoomScopedKey(prefix: string, key: string): string | null {
+  if (!key.startsWith(prefix)) return null;
+  const rest = key.slice(prefix.length);
+  const nextColon = rest.indexOf(":");
+  if (nextColon <= 0) return null;
+  try {
+    return decodeURIComponent(rest.slice(0, nextColon));
+  } catch {
+    return null;
+  }
+}
+
+function groupKeysBySender(prefix: string, blobs: Array<{ key: string }>): Map<string, string[]> {
+  const grouped = new Map<string, string[]>();
+  for (const blob of blobs) {
+    const senderId = extractSenderIdFromRoomScopedKey(prefix, blob.key);
+    if (!senderId) continue;
+    const existing = grouped.get(senderId);
+    if (existing) {
+      existing.push(blob.key);
+    } else {
+      grouped.set(senderId, [blob.key]);
+    }
+  }
+  return grouped;
+}
+
+async function markSenderRejected(
+  store: BlobStoreLike,
   code: string,
-  state: StoredRoomState,
+  senderId: string,
+  now: number,
+): Promise<void> {
+  const key = clientTokenKey(code, senderId);
+  for (let attempt = 0; attempt < MAX_CAS_RETRIES; attempt += 1) {
+    const existing = await store.getWithMetadata(key);
+    if (!existing) return;
+    const parsed = parseJson<ClientTokenEntry>(existing.data);
+    if (!parsed || !isNonEmptyString(parsed.token) || parsed.rejectedAt !== undefined) {
+      return;
+    }
+    const updated: ClientTokenEntry = { ...parsed, rejectedAt: now };
+    const writeResult = await store.set(
+      key,
+      JSON.stringify(updated),
+      existing.etag !== undefined ? { onlyIfMatch: existing.etag } : undefined,
+    );
+    if (writeResult.modified) return;
+    if (attempt < MAX_CAS_RETRIES - 1) {
+      const jitterMs =
+        CAS_RETRY_MIN_JITTER_MS +
+        Math.floor(Math.random() * (CAS_RETRY_MAX_JITTER_MS - CAS_RETRY_MIN_JITTER_MS + 1));
+      await sleep(jitterMs);
+    }
+  }
+}
+
+async function removeSenderFromIndex(
+  store: BlobStoreLike,
+  code: string,
+  senderId: string,
+): Promise<void> {
+  const key = senderIndexKey(code);
+  for (let attempt = 0; attempt < MAX_CAS_RETRIES; attempt += 1) {
+    const existing = await store.getWithMetadata(key);
+    if (!existing) return;
+    const parsed = parseJson<SenderIndexEntry>(existing.data);
+    if (
+      !parsed ||
+      !isPlainObject(parsed.senders) ||
+      getOwn(parsed.senders, senderId) === undefined
+    ) {
+      return;
+    }
+    const nextSenders: Record<string, number> = Object.create(null) as Record<string, number>;
+    for (const [id, reservedAt] of Object.entries(parsed.senders)) {
+      if (id === senderId) continue;
+      if (isSafeIdentifier(id) && typeof reservedAt === "number" && Number.isFinite(reservedAt)) {
+        nextSenders[id] = reservedAt;
+      }
+    }
+    const writeResult = await store.set(
+      key,
+      JSON.stringify({ senders: nextSenders } satisfies SenderIndexEntry),
+      existing.etag !== undefined ? { onlyIfMatch: existing.etag } : undefined,
+    );
+    if (writeResult.modified) return;
+    if (attempt < MAX_CAS_RETRIES - 1) {
+      const jitterMs =
+        CAS_RETRY_MIN_JITTER_MS +
+        Math.floor(Math.random() * (CAS_RETRY_MAX_JITTER_MS - CAS_RETRY_MIN_JITTER_MS + 1));
+      await sleep(jitterMs);
+    }
+  }
+}
+
+async function removeSenderSlot(
+  store: BlobStoreLike,
+  code: string,
+  senderId: string,
+  prelisted?: PrelistedSenderKeys,
+  options?: { skipSenderIndexUpdate?: boolean },
+): Promise<void> {
+  senderPresenceCache.delete(`${code}:${senderId}`);
+  let presenceKeys: string[];
+  let outboxKeys: string[];
+  if (prelisted) {
+    presenceKeys = prelisted.presenceKeys;
+    outboxKeys = prelisted.outboxKeys;
+  } else {
+    const [outboxList, presenceList] = await Promise.all([
+      store.list({ prefix: outboxPrefix(code, senderId) }),
+      store.list({ prefix: presenceSenderPrefix(code, senderId) }),
+    ]);
+    presenceKeys = presenceList.blobs.map((blob) => blob.key);
+    outboxKeys = outboxList.blobs.map((blob) => blob.key);
+  }
+  await Promise.all([
+    store.delete(clientTokenKey(code, senderId)),
+    store.delete(snapshotKey(code, senderId)),
+    ...presenceKeys.map((key) => store.delete(key)),
+    ...outboxKeys.map((key) => store.delete(key)),
+    ...(options?.skipSenderIndexUpdate ? [] : [removeSenderFromIndex(store, code, senderId)]),
+  ]);
+}
+
+async function isSenderSlotReclaimable(
+  store: BlobStoreLike,
+  code: string,
+  senderId: string,
+  now: number,
+  prelisted: PrelistedSenderKeys,
+  boundSenders: Record<string, string> | null,
 ): Promise<boolean> {
-  state.updatedAt = Date.now();
-  return store.set(roomKey(code), JSON.stringify(state), { onlyIfNew: true });
+  let latestPresenceKey: string | null = null;
+  let latestTimestamp = -1;
+  for (const key of prelisted.presenceKeys) {
+    const parsedKey = parsePresenceKey(code, key);
+    if (parsedKey && parsedKey.lastSeen >= latestTimestamp) {
+      latestTimestamp = parsedKey.lastSeen;
+      latestPresenceKey = key;
+    } else if (latestPresenceKey === null) {
+      latestPresenceKey = key;
+    }
+  }
+
+  const [rawPresence, rawToken] = await Promise.all([
+    latestPresenceKey ? store.get(latestPresenceKey) : Promise.resolve(null),
+    store.get(clientTokenKey(code, senderId)),
+  ]);
+  const presence = parseJson<PresenceEntry>(rawPresence);
+  const tokenEntry = parseJson<ClientTokenEntry>(rawToken);
+
+  if (tokenEntry?.rejectedAt !== undefined) {
+    return true;
+  }
+
+  const createdAt = tokenEntry?.createdAt;
+  const isPastJoinGrace =
+    typeof createdAt !== "number" ||
+    !Number.isFinite(createdAt) ||
+    now - createdAt >= UNPOLLED_SENDER_GRACE_MS;
+
+  if (!presence || typeof presence.lastSeen !== "number" || !Number.isFinite(presence.lastSeen)) {
+    if (isPastJoinGrace) {
+      return true;
+    }
+  } else {
+    if (now - presence.lastSeen >= STALE_SENDER_IDLE_TTL_MS) {
+      return true;
+    }
+    if (
+      presence.lastPolledAt === undefined &&
+      now - presence.lastSeen >= UNPOLLED_SENDER_GRACE_MS
+    ) {
+      return true;
+    }
+  }
+
+  if (boundSenders !== null && getOwn(boundSenders, senderId) === undefined && isPastJoinGrace) {
+    return true;
+  }
+
+  if (prelisted.outboxKeys.length === 0) {
+    return false;
+  }
+
+  const rawValues = await Promise.all(prelisted.outboxKeys.map((key) => store.get(key)));
+  const parsedEntries = rawValues
+    .map((raw) => parseJson<OutboxMessage>(raw))
+    .filter((entry): entry is OutboxMessage => entry !== null);
+
+  return hasKickedMessage(parsedEntries) || hasUnauthorizedWithoutJoinAck(parsedEntries);
+}
+
+async function reclaimSenderSlots(
+  store: BlobStoreLike,
+  code: string,
+  clientKeys: string[],
+  now: number,
+): Promise<{ remaining: number; removedSenderIds: Set<string> }> {
+  const roomPresencePrefix = presencePrefix(code);
+  const roomOutboxKeyPrefix = roomOutboxPrefix(code);
+  const [presenceList, outboxList, rawBroadcast] = await Promise.all([
+    store.list({ prefix: roomPresencePrefix }),
+    store.list({ prefix: roomOutboxKeyPrefix }),
+    store.get(broadcastKey(code)),
+  ]);
+
+  const broadcastState = parseJson<BroadcastState>(rawBroadcast);
+  const boundSenders =
+    broadcastState && isPlainObject(broadcastState.senderToPlayer)
+      ? broadcastState.senderToPlayer
+      : null;
+
+  const presenceKeysBySender = groupKeysBySender(roomPresencePrefix, presenceList.blobs);
+  const outboxKeysBySender = groupKeysBySender(roomOutboxKeyPrefix, outboxList.blobs);
+
+  const candidates: Array<{
+    senderId: string;
+    prelisted: PrelistedSenderKeys;
+    latestTimestamp: number;
+    priority: number;
+  }> = [];
+
+  for (const key of clientKeys) {
+    const registeredSenderId = extractSenderIdFromClientTokenKey(code, key);
+    if (!registeredSenderId) continue;
+    const presenceKeys = presenceKeysBySender.get(registeredSenderId) ?? [];
+    const outboxKeys = outboxKeysBySender.get(registeredSenderId) ?? [];
+    let latestTimestamp = -1;
+    for (const pKey of presenceKeys) {
+      const parsed = parsePresenceKey(code, pKey);
+      if (parsed && parsed.lastSeen >= latestTimestamp) {
+        latestTimestamp = parsed.lastSeen;
+      }
+    }
+    let priority: number;
+    if (latestTimestamp < 0) {
+      priority = 0;
+    } else if (now - latestTimestamp >= STALE_SENDER_IDLE_TTL_MS) {
+      priority = 1;
+    } else if (outboxKeys.length > 0) {
+      priority = 2;
+    } else if (boundSenders !== null && getOwn(boundSenders, registeredSenderId) === undefined) {
+      priority = 3;
+    } else {
+      priority = 4;
+    }
+    candidates.push({
+      senderId: registeredSenderId,
+      prelisted: { presenceKeys, outboxKeys },
+      latestTimestamp,
+      priority,
+    });
+  }
+
+  candidates.sort((a, b) => a.priority - b.priority || a.latestTimestamp - b.latestTimestamp);
+
+  const removedSenderIds = new Set<string>();
+  let remaining = clientKeys.length;
+  for (let i = 0; i < candidates.length; i += RECLAIM_BATCH_SIZE) {
+    const batch = candidates.slice(i, i + RECLAIM_BATCH_SIZE);
+    const reclaimableFlags = await Promise.all(
+      batch.map((candidate) =>
+        isSenderSlotReclaimable(
+          store,
+          code,
+          candidate.senderId,
+          now,
+          candidate.prelisted,
+          boundSenders,
+        ),
+      ),
+    );
+    const toRemove = batch.filter((_, idx) => reclaimableFlags[idx]);
+    if (toRemove.length > 0) {
+      await Promise.all(
+        toRemove.map((candidate) =>
+          removeSenderSlot(store, code, candidate.senderId, candidate.prelisted, {
+            skipSenderIndexUpdate: true,
+          }),
+        ),
+      );
+      for (const candidate of toRemove) {
+        removedSenderIds.add(candidate.senderId);
+      }
+      remaining -= toRemove.length;
+      if (remaining < MAX_SENDERS_PER_ROOM) {
+        return { remaining, removedSenderIds };
+      }
+    }
+  }
+  return { remaining, removedSenderIds };
+}
+
+type SenderSlotReservation =
+  { status: "reserved" } | { status: "room_full" } | { status: "conflict" };
+
+async function reserveSenderSlot(
+  store: BlobStoreLike,
+  code: string,
+  senderId: string,
+  now: number,
+  prefetchedIndex?: BlobGetWithMetadataResult | null,
+  prefetchedClientList?: BlobListResult | null,
+): Promise<SenderSlotReservation> {
+  const indexKey = senderIndexKey(code);
+  for (let attempt = 0; attempt < MAX_SENDER_SLOT_CAS_RETRIES; attempt += 1) {
+    const existingIndex =
+      attempt === 0 && prefetchedIndex !== undefined
+        ? prefetchedIndex
+        : await store.getWithMetadata(indexKey);
+    const activeMap: Record<string, number> = Object.create(null) as Record<string, number>;
+
+    if (existingIndex !== null) {
+      const parsed = parseJson<SenderIndexEntry>(existingIndex.data);
+      if (parsed && isPlainObject(parsed.senders)) {
+        for (const [id, reservedAt] of Object.entries(parsed.senders)) {
+          if (
+            isSafeIdentifier(id) &&
+            typeof reservedAt === "number" &&
+            Number.isFinite(reservedAt)
+          ) {
+            activeMap[id] = reservedAt;
+          }
+        }
+      }
+    } else {
+      const clientList =
+        attempt === 0 && prefetchedClientList !== undefined && prefetchedClientList !== null
+          ? prefetchedClientList
+          : await store.list({ prefix: clientTokenPrefix(code) });
+      for (const blob of clientList.blobs) {
+        const registeredSenderId = extractSenderIdFromClientTokenKey(code, blob.key);
+        if (registeredSenderId && isSafeIdentifier(registeredSenderId)) {
+          activeMap[registeredSenderId] = 0;
+        }
+      }
+    }
+
+    if (getOwn(activeMap, senderId) !== undefined) {
+      return { status: "reserved" };
+    }
+
+    let activeSenderIds = Object.keys(activeMap);
+    if (activeSenderIds.length >= MAX_SENDERS_PER_ROOM) {
+      if (existingIndex !== null) {
+        const clientList = await store.list({ prefix: clientTokenPrefix(code) });
+        const liveTokenSenders = new Set<string>();
+        for (const blob of clientList.blobs) {
+          const registeredSenderId = extractSenderIdFromClientTokenKey(code, blob.key);
+          if (registeredSenderId && isSafeIdentifier(registeredSenderId)) {
+            liveTokenSenders.add(registeredSenderId);
+          }
+        }
+        for (const id of activeSenderIds) {
+          const reservedAt = activeMap[id] ?? 0;
+          if (!liveTokenSenders.has(id) && now - reservedAt >= SENDER_SLOT_RESERVATION_GRACE_MS) {
+            delete activeMap[id];
+          }
+        }
+        for (const liveId of liveTokenSenders) {
+          if (liveId !== senderId && getOwn(activeMap, liveId) === undefined) {
+            activeMap[liveId] = 0;
+          }
+        }
+        activeSenderIds = Object.keys(activeMap);
+      }
+
+      if (activeSenderIds.length >= MAX_SENDERS_PER_ROOM) {
+        const { removedSenderIds } = await reclaimSenderSlots(
+          store,
+          code,
+          activeSenderIds.map((id) => clientTokenKey(code, id)),
+          now,
+        );
+        for (const removedId of removedSenderIds) {
+          delete activeMap[removedId];
+        }
+        activeSenderIds = Object.keys(activeMap);
+      }
+
+      if (activeSenderIds.length >= MAX_SENDERS_PER_ROOM) {
+        return { status: "room_full" };
+      }
+    }
+
+    activeMap[senderId] = now;
+    const writeOptions: BlobSetOptions | undefined =
+      existingIndex === null
+        ? { onlyIfNew: true }
+        : existingIndex.etag !== undefined
+          ? { onlyIfMatch: existingIndex.etag }
+          : undefined;
+
+    const writeResult = await store.set(
+      indexKey,
+      JSON.stringify({ senders: activeMap } satisfies SenderIndexEntry),
+      writeOptions,
+    );
+    if (writeResult.modified) {
+      return { status: "reserved" };
+    }
+
+    if (attempt < MAX_SENDER_SLOT_CAS_RETRIES - 1) {
+      if (attempt < 2) {
+        await Promise.resolve();
+      } else {
+        const jitterMs =
+          CAS_RETRY_MIN_JITTER_MS +
+          Math.floor(Math.random() * (CAS_RETRY_MAX_JITTER_MS - CAS_RETRY_MIN_JITTER_MS + 1));
+        await sleep(jitterMs);
+      }
+    }
+  }
+  return { status: "conflict" };
+}
+
+function presencePrefix(code: string): string {
+  return `room:${code}:presence:`;
+}
+
+function presenceSenderPrefix(code: string, senderId: string): string {
+  return `room:${code}:presence:${encodeSegment(senderId)}:`;
+}
+
+function presenceKey(code: string, senderId: string, lastSeen: number): string {
+  return `room:${code}:presence:${encodeSegment(senderId)}:${lastSeen}`;
+}
+
+function parsePresenceKey(
+  code: string,
+  key: string,
+): { senderId: string; lastSeen: number } | null {
+  const prefix = presencePrefix(code);
+  if (!key.startsWith(prefix)) return null;
+  const rest = key.slice(prefix.length);
+  const lastColon = rest.lastIndexOf(":");
+  if (lastColon <= 0) return null;
+  const encodedSenderId = rest.slice(0, lastColon);
+  const tsStr = rest.slice(lastColon + 1);
+  if (!/^\d+$/.test(tsStr)) return null;
+  const lastSeen = Number(tsStr);
+  if (!Number.isSafeInteger(lastSeen)) return null;
+  let senderId: string;
+  try {
+    senderId = decodeURIComponent(encodedSenderId);
+  } catch {
+    return null;
+  }
+  if (!isSafeIdentifier(senderId)) return null;
+  return { senderId, lastSeen };
+}
+
+function createUniqueSuffix(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID().replace(/-/g, "").slice(0, 12);
+  }
+  return Math.random().toString(36).slice(2, 14).padEnd(12, "0");
+}
+
+function senderInboxTag(senderId: string): string {
+  return createHash("sha256").update(senderId).digest("hex").slice(0, 16);
+}
+
+function createSortableMessageMeta(now: number, senderTag?: string): { id: string; seq: number } {
+  sortableCounter = (sortableCounter + 1) % 1_000_000;
+  const seqBase = now * 1000;
+  lastGeneratedSeq = lastGeneratedSeq >= seqBase ? lastGeneratedSeq + 1 : seqBase;
+  const tsPart = String(now).padStart(15, "0");
+  const counterPart = String(sortableCounter).padStart(6, "0");
+  const id = senderTag
+    ? `${tsPart}_${counterPart}_${senderTag}_${createUniqueSuffix()}`
+    : `${tsPart}_${counterPart}_${createUniqueSuffix()}`;
+  return { id, seq: lastGeneratedSeq };
+}
+
+function serializedByteLength(raw: string): number {
+  return Buffer.byteLength(raw, "utf8");
+}
+
+function pruneRateLimitMap(buckets: Map<string, number[]>, cutoff: number): void {
+  if (buckets.size <= MAX_RATE_LIMIT_BUCKETS) return;
+  for (const [bucketKey, timestamps] of buckets) {
+    const active = timestamps.filter((ts) => ts > cutoff);
+    if (active.length === 0) {
+      buckets.delete(bucketKey);
+    } else {
+      buckets.set(bucketKey, active);
+    }
+    if (buckets.size <= MAX_RATE_LIMIT_BUCKETS) {
+      break;
+    }
+  }
+  while (buckets.size > MAX_RATE_LIMIT_BUCKETS) {
+    const oldestKey = buckets.keys().next().value;
+    if (oldestKey === undefined) break;
+    buckets.delete(oldestKey);
+  }
+}
+
+function consumeRateLimit(
+  buckets: Map<string, number[]>,
+  key: string,
+  maxRequests: number,
+  windowMs: number,
+  now: number,
+): boolean {
+  const cutoff = now - windowMs;
+  const existing = buckets.get(key);
+  const recent = existing ? existing.filter((ts) => ts > cutoff) : [];
+
+  if (recent.length >= maxRequests) {
+    buckets.set(key, recent);
+    return false;
+  }
+
+  recent.push(now);
+  buckets.set(key, recent);
+  pruneRateLimitMap(buckets, cutoff);
+
+  return true;
+}
+
+function checkIpLookupFailureRateLimit(clientIp: string, now: number): Response | null {
+  const existing = ipLookupFailureRateBuckets.get(clientIp);
+  if (!existing) return null;
+  const cutoff = now - IP_LOOKUP_FAILURE_RATE_WINDOW_MS;
+  const recent = existing.filter((ts) => ts > cutoff);
+  if (recent.length === 0) {
+    ipLookupFailureRateBuckets.delete(clientIp);
+    return null;
+  }
+  if (recent.length >= MAX_IP_LOOKUP_FAILURES_PER_WINDOW) {
+    ipLookupFailureRateBuckets.set(clientIp, recent);
+    const oldest = recent[0] ?? now;
+    const retryAfterSeconds = Math.max(
+      1,
+      Math.ceil((oldest + IP_LOOKUP_FAILURE_RATE_WINDOW_MS - now) / 1000),
+    );
+    return jsonResponse({ ok: false, error: "RATE_LIMITED" }, 429, {
+      "Retry-After": String(retryAfterSeconds),
+    });
+  }
+  if (recent.length !== existing.length) {
+    ipLookupFailureRateBuckets.set(clientIp, recent);
+  }
+  return null;
+}
+
+function recordIpLookupFailure(clientIp: string, now: number): void {
+  consumeRateLimit(
+    ipLookupFailureRateBuckets,
+    clientIp,
+    MAX_IP_LOOKUP_FAILURES_PER_WINDOW,
+    IP_LOOKUP_FAILURE_RATE_WINDOW_MS,
+    now,
+  );
+}
+type BoundedBodyResult =
+  | { ok: true; body: Record<string, unknown>; byteLength: number; declaredLength: number | null }
+  | { ok: false; response: Response };
+
+async function readBoundedJsonBody(req: Request, maxBytes: number): Promise<BoundedBodyResult> {
+  const contentLengthHeader = req.headers.get("content-length");
+  let declaredLength: number | null = null;
+  if (contentLengthHeader !== null) {
+    const trimmed = contentLengthHeader.trim();
+    if (/^\d+$/.test(trimmed)) {
+      const parsedLength = Number(trimmed);
+      if (Number.isFinite(parsedLength)) {
+        declaredLength = parsedLength;
+        if (parsedLength > maxBytes) {
+          return {
+            ok: false,
+            response: jsonResponse({ ok: false, error: "PAYLOAD_TOO_LARGE" }, 413),
+          };
+        }
+      }
+    }
+  }
+
+  let rawText: string;
+  let byteLength: number;
+
+  try {
+    if (req.body && typeof req.body.getReader === "function") {
+      const reader = req.body.getReader();
+      const chunks: Uint8Array[] = [];
+      let total = 0;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) {
+          total += value.byteLength;
+          if (total > maxBytes) {
+            await reader.cancel().catch(() => {});
+            return {
+              ok: false,
+              response: jsonResponse({ ok: false, error: "PAYLOAD_TOO_LARGE" }, 413),
+            };
+          }
+          chunks.push(value);
+        }
+      }
+      byteLength = total;
+      rawText = Buffer.concat(chunks).toString("utf8");
+    } else {
+      rawText = await req.text();
+      byteLength = serializedByteLength(rawText);
+      if (byteLength > maxBytes) {
+        return {
+          ok: false,
+          response: jsonResponse({ ok: false, error: "PAYLOAD_TOO_LARGE" }, 413),
+        };
+      }
+    }
+  } catch {
+    return {
+      ok: false,
+      response: jsonResponse({ ok: false, error: "INVALID_JSON" }, 400),
+    };
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch {
+    return {
+      ok: false,
+      response: jsonResponse({ ok: false, error: "INVALID_JSON" }, 400),
+    };
+  }
+
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return {
+      ok: false,
+      response: jsonResponse({ ok: false, error: "INVALID_JSON" }, 400),
+    };
+  }
+
+  return {
+    ok: true,
+    body: parsed as Record<string, unknown>,
+    byteLength,
+    declaredLength,
+  };
+}
+
+function isValidMessageId(raw: unknown): raw is string {
+  return (
+    typeof raw === "string" &&
+    raw.length > 0 &&
+    raw.length <= 128 &&
+    !raw.includes(":") &&
+    !raw.includes("/")
+  );
+}
+
+function extractAckIds(raw: unknown, maxCount: number): string[] {
+  if (!Array.isArray(raw) || maxCount <= 0) return [];
+  const seen = new Set<string>();
+  for (const entry of raw) {
+    if (isValidMessageId(entry)) {
+      seen.add(entry);
+      if (seen.size >= maxCount) {
+        break;
+      }
+    }
+  }
+  return [...seen];
+}
+
+function parseJson<T>(raw: string | null): T | null {
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return null;
+  }
+}
+
+async function deleteRoomKeys(store: BlobStoreLike, code: string): Promise<void> {
+  clearRoomCaches(code);
+  const { blobs } = await store.list({ prefix: roomPrefix(code) });
+  if (blobs.length === 0) return;
+  await Promise.all(blobs.map((blob) => store.delete(blob.key)));
+}
+
+interface LoadedRoomMeta {
+  meta: RoomMeta;
+  etag?: string;
+}
+
+async function loadRoomMetaWithEtag(
+  store: BlobStoreLike,
+  code: string,
+): Promise<LoadedRoomMeta | null> {
+  const entry = await store.getWithMetadata(metaKey(code));
+  if (!entry) return null;
+  const parsed = parseJson<RoomMeta>(entry.data);
+  if (!parsed || typeof parsed.hostToken !== "string" || typeof parsed.updatedAt !== "number") {
+    await deleteRoomKeys(store, code);
+    return null;
+  }
+  const ageMs = Date.now() - parsed.updatedAt;
+  if (ageMs > ROOM_TTL_MS) {
+    await deleteRoomKeys(store, code);
+    return null;
+  }
+  if (ageMs > IDLE_ROOM_TTL_MS) {
+    const { blobs } = await store.list({ prefix: clientTokenPrefix(code) });
+    if (blobs.length === 0) {
+      await deleteRoomKeys(store, code);
+      return null;
+    }
+  }
+  return { meta: parsed, etag: entry.etag };
+}
+
+async function loadRoomMeta(store: BlobStoreLike, code: string): Promise<RoomMeta | null> {
+  const loaded = await loadRoomMetaWithEtag(store, code);
+  return loaded?.meta ?? null;
+}
+
+async function pruneExcessKeys(
+  store: BlobStoreLike,
+  prefix: string,
+  maxSize: number,
+): Promise<boolean> {
+  const { blobs } = await store.list({ prefix });
+  if (blobs.length <= maxSize) return false;
+  const sorted = blobs.map((b) => b.key).sort();
+  const excess = sorted.slice(0, sorted.length - maxSize);
+  await Promise.all(excess.map((key) => store.delete(key)));
+  return true;
+}
+
+function maxOptionalTimestamp(a: number | undefined, b: number | undefined): number | undefined {
+  const validA = typeof a === "number" && Number.isFinite(a) ? a : undefined;
+  const validB = typeof b === "number" && Number.isFinite(b) ? b : undefined;
+  if (validA === undefined) return validB;
+  if (validB === undefined) return validA;
+  return Math.max(validA, validB);
+}
+
+function buildUpdatedClientTokenEntry(
+  tokenEntry: ClientTokenEntry,
+  lastPresenceAt: number,
+  lastPolledAt: number | undefined,
+): ClientTokenEntry {
+  return {
+    token: tokenEntry.token,
+    ...(tokenEntry.createdAt !== undefined ? { createdAt: tokenEntry.createdAt } : {}),
+    lastPresenceAt,
+    ...(lastPolledAt !== undefined ? { lastPolledAt } : {}),
+    ...(tokenEntry.rejectedAt !== undefined ? { rejectedAt: tokenEntry.rejectedAt } : {}),
+  };
+}
+
+function buildPresenceWriteOps(
+  store: BlobStoreLike,
+  code: string,
+  senderId: string,
+  now: number,
+  throttleMs: number,
+  tokenEntry: ClientTokenEntry | null,
+  options?: { isPoll?: boolean; preserveLastPolled?: boolean },
+): Array<Promise<unknown>> {
+  const isPoll = options?.isPoll === true;
+  const preserveLastPolled = options?.preserveLastPolled === true;
+  const cacheKey = `${code}:${senderId}`;
+  const cached = senderPresenceCache.get(cacheKey);
+  const prevLastSeen = maxOptionalTimestamp(cached?.lastSeen, tokenEntry?.lastPresenceAt);
+  const prevLastPolledAt = maxOptionalTimestamp(cached?.lastPolledAt, tokenEntry?.lastPolledAt);
+
+  if (
+    throttleMs > 0 &&
+    prevLastSeen !== undefined &&
+    now - prevLastSeen < throttleMs &&
+    (!isPoll || prevLastPolledAt !== undefined)
+  ) {
+    if (!cached || cached.lastSeen < prevLastSeen || cached.lastPolledAt !== prevLastPolledAt) {
+      setBoundedMapEntry(
+        senderPresenceCache,
+        cacheKey,
+        { lastSeen: prevLastSeen, lastPolledAt: prevLastPolledAt },
+        MAX_PRESENCE_CACHE_ENTRIES,
+      );
+    }
+    return [];
+  }
+
+  // If this is the first poll within the throttle window, update lastPolledAt in place
+  // on the existing timestamped key so no duplicate presence key or extra delete is created.
+  if (
+    isPoll &&
+    throttleMs > 0 &&
+    prevLastSeen !== undefined &&
+    now - prevLastSeen < throttleMs &&
+    prevLastPolledAt === undefined
+  ) {
+    const entry: PresenceEntry = {
+      senderId,
+      lastSeen: prevLastSeen,
+      lastPolledAt: now,
+    };
+    setBoundedMapEntry(
+      senderPresenceCache,
+      cacheKey,
+      { lastSeen: prevLastSeen, lastPolledAt: now },
+      MAX_PRESENCE_CACHE_ENTRIES,
+    );
+    const ops: Array<Promise<unknown>> = [
+      store.set(presenceKey(code, senderId, prevLastSeen), JSON.stringify(entry)),
+    ];
+    if (tokenEntry) {
+      ops.push(
+        store.set(
+          clientTokenKey(code, senderId),
+          JSON.stringify(buildUpdatedClientTokenEntry(tokenEntry, prevLastSeen, now)),
+        ),
+      );
+    }
+    return ops;
+  }
+
+  const nextLastPolledAt = isPoll
+    ? now
+    : preserveLastPolled && prevLastPolledAt !== undefined
+      ? prevLastPolledAt
+      : undefined;
+
+  const entry: PresenceEntry = {
+    senderId,
+    lastSeen: now,
+    ...(nextLastPolledAt !== undefined ? { lastPolledAt: nextLastPolledAt } : {}),
+  };
+
+  setBoundedMapEntry(
+    senderPresenceCache,
+    cacheKey,
+    { lastSeen: now, lastPolledAt: nextLastPolledAt },
+    MAX_PRESENCE_CACHE_ENTRIES,
+  );
+
+  const ops: Array<Promise<unknown>> = [
+    store.set(presenceKey(code, senderId, now), JSON.stringify(entry)),
+  ];
+  if (tokenEntry) {
+    ops.push(
+      store.set(
+        clientTokenKey(code, senderId),
+        JSON.stringify(buildUpdatedClientTokenEntry(tokenEntry, now, nextLastPolledAt)),
+      ),
+    );
+  }
+  if (prevLastSeen !== undefined && prevLastSeen !== now) {
+    ops.push(store.delete(presenceKey(code, senderId, prevLastSeen)));
+  }
+  return ops;
+}
+
+const nativeSetTimeout = globalThis.setTimeout;
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    nativeSetTimeout(resolve, ms);
+  });
+}
+
+type CasAttemptResult<T> = { done: true; value: T } | { done: false };
+
+async function retryCasOperation<T>(
+  operation: () => Promise<CasAttemptResult<T>>,
+  onConflict: () => T,
+): Promise<T> {
+  for (let attempt = 0; attempt < MAX_CAS_RETRIES; attempt += 1) {
+    const result = await operation();
+    if (result.done) {
+      return result.value;
+    }
+    if (attempt < MAX_CAS_RETRIES - 1) {
+      const jitterMs =
+        CAS_RETRY_MIN_JITTER_MS +
+        Math.floor(Math.random() * (CAS_RETRY_MAX_JITTER_MS - CAS_RETRY_MIN_JITTER_MS + 1));
+      await sleep(jitterMs);
+    }
+  }
+  return onConflict();
+}
+
+async function runWithCasRetry(
+  operation: () => Promise<{ committed: true; response: Response } | { committed: false }>,
+): Promise<Response> {
+  return retryCasOperation<Response>(
+    async () => {
+      const result = await operation();
+      return result.committed ? { done: true, value: result.response } : { done: false };
+    },
+    () => jsonResponse({ ok: false, error: "WRITE_CONFLICT" }, 409),
+  );
+}
+
+interface PollQueueOptions<TRaw extends { seq: number }, TProjected> {
+  store: BlobStoreLike;
+  blobs: BlobListResult["blobs"];
+  ackKeySet: ReadonlySet<string>;
+  maxQueueSize: number;
+  ackCount: number;
+  afterSeq: number;
+  parseAndProject: (parsed: TRaw) => TProjected | null;
+  extraFetchKey?: string;
+}
+
+interface PollQueueResult<TProjected> {
+  messages: TProjected[];
+  keysToDelete: string[];
+  extraValue: string | null;
+}
+
+async function pollMessageQueue<TRaw extends { seq: number }, TProjected>({
+  store,
+  blobs,
+  ackKeySet,
+  maxQueueSize,
+  ackCount,
+  afterSeq,
+  parseAndProject,
+  extraFetchKey,
+}: PollQueueOptions<TRaw, TProjected>): Promise<PollQueueResult<TProjected>> {
+  const keysToDelete: string[] = [];
+  const remainingKeys: string[] = [];
+  for (const blob of blobs) {
+    if (ackKeySet.has(blob.key)) {
+      keysToDelete.push(blob.key);
+    } else {
+      remainingKeys.push(blob.key);
+    }
+  }
+  remainingKeys.sort();
+
+  let keysToFetch = remainingKeys;
+  if (remainingKeys.length > maxQueueSize) {
+    const excessCount = remainingKeys.length - maxQueueSize;
+    keysToDelete.push(...remainingKeys.slice(0, excessCount));
+    keysToFetch = remainingKeys.slice(excessCount);
+  }
+
+  let rawValues: Array<string | null> = [];
+  let extraValue: string | null = null;
+  if (keysToFetch.length > 0 && extraFetchKey !== undefined) {
+    const [fetchedValues, fetchedExtra] = await Promise.all([
+      Promise.all(keysToFetch.map((key) => store.get(key))),
+      store.get(extraFetchKey),
+    ]);
+    rawValues = fetchedValues;
+    extraValue = fetchedExtra;
+  } else if (keysToFetch.length > 0) {
+    rawValues = await Promise.all(keysToFetch.map((key) => store.get(key)));
+  } else if (extraFetchKey !== undefined) {
+    extraValue = await store.get(extraFetchKey);
+  }
+
+  const messages: TProjected[] = [];
+  for (let i = 0; i < keysToFetch.length; i += 1) {
+    const key = keysToFetch[i];
+    if (key === undefined) continue;
+    const parsed = parseJson<TRaw>(rawValues[i] ?? null);
+    if (!parsed || typeof parsed.seq !== "number") {
+      keysToDelete.push(key);
+      continue;
+    }
+    const projected = parseAndProject(parsed);
+    if (projected === null) {
+      keysToDelete.push(key);
+      continue;
+    }
+    if (ackCount === 0 && afterSeq > 0 && parsed.seq <= afterSeq) {
+      keysToDelete.push(key);
+      continue;
+    }
+    messages.push(projected);
+  }
+
+  return { messages, keysToDelete, extraValue };
 }
 
 type HostRoomAuthResult =
-  | { ok: true; room: StoredRoomState }
-  | { ok: false; response: Response };
+  { ok: true; meta: RoomMeta; etag?: string } | { ok: false; response: Response };
 
 async function loadAuthorizedHostRoom(
-  store: RoomStoreLike,
+  store: BlobStoreLike,
   code: string,
   hostToken: unknown,
+  clientIp: string,
   missingResponse?: () => Response,
 ): Promise<HostRoomAuthResult> {
-  const room = await loadRoom(store, code);
-  if (!room) {
+  const loaded = await loadRoomMetaWithEtag(store, code);
+  if (!loaded) {
+    if (missingResponse) {
+      return {
+        ok: false,
+        response: missingResponse(),
+      };
+    }
+    recordIpLookupFailure(clientIp, Date.now());
     return {
       ok: false,
-      response: missingResponse
-        ? missingResponse()
-        : jsonResponse({ ok: false, error: "ROOM_NOT_FOUND" }, 404),
+      response: jsonResponse({ ok: false, error: "ROOM_NOT_FOUND" }, 404),
     };
   }
-  if (!isNonEmptyString(hostToken) || room.hostToken !== hostToken) {
+  if (!tokensMatch(hostToken, loaded.meta.hostToken)) {
+    recordIpLookupFailure(clientIp, Date.now());
     return {
       ok: false,
       response: jsonResponse({ ok: false, error: "FORBIDDEN" }, 403),
     };
   }
-  return { ok: true, room };
+  return { ok: true, meta: loaded.meta, etag: loaded.etag };
 }
 
-export default async function handler(req: Request): Promise<Response> {
+export default async function handler(
+  req: Request,
+  context?: RoomRequestContext,
+): Promise<Response> {
   if (req.method === "OPTIONS") {
     return new Response(null, {
       status: 204,
@@ -157,24 +1956,26 @@ export default async function handler(req: Request): Promise<Response> {
     return jsonResponse({ ok: false, error: "METHOD_NOT_ALLOWED" }, 405);
   }
 
-  let body: Record<string, unknown>;
-  try {
-    const parsed: unknown = await req.json();
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      return jsonResponse({ ok: false, error: "INVALID_JSON" }, 400);
-    }
-    body = parsed as Record<string, unknown>;
-  } catch {
-    return jsonResponse({ ok: false, error: "INVALID_JSON" }, 400);
+  const bodyResult = await readBoundedJsonBody(req, MAX_BROADCAST_REQUEST_BYTES);
+  if (!bodyResult.ok) {
+    return bodyResult.response;
   }
+  const { body, byteLength, declaredLength } = bodyResult;
 
   const action = body["action"];
+  const actionMaxBytes =
+    action === "host_broadcast" ? MAX_BROADCAST_REQUEST_BYTES : MAX_STANDARD_REQUEST_BYTES;
+  if (byteLength > actionMaxBytes || (declaredLength !== null && declaredLength > actionMaxBytes)) {
+    return jsonResponse({ ok: false, error: "PAYLOAD_TOO_LARGE" }, 413);
+  }
+
   const code = normalizeCode(body["code"]);
   if (!code) {
     return jsonResponse({ ok: false, error: "INVALID_ROOM_CODE" }, 400);
   }
 
-  const store = memoryStore;
+  const store = resolveStore();
+  const clientIp = extractClientIp(req, context);
 
   switch (action) {
     case "host_open": {
@@ -183,34 +1984,93 @@ export default async function handler(req: Request): Promise<Response> {
         return jsonResponse({ ok: false, error: "INVALID_HOST_TOKEN" }, 400);
       }
 
-      const existing = await loadRoom(store, code);
-      if (existing) {
-        if (existing.hostToken !== hostToken) {
-          return jsonResponse({ ok: false, error: "ROOM_ALREADY_EXISTS" }, 409);
-        }
-        await saveRoom(store, code, existing);
-        return jsonResponse({ ok: true });
-      }
+      const ipLimitResponse = checkIpLookupFailureRateLimit(clientIp, Date.now());
+      if (ipLimitResponse) return ipLimitResponse;
 
-      const fresh: StoredRoomState = {
-        hostToken,
-        updatedAt: Date.now(),
-        nextInboxSeq: 1,
-        nextOutboxSeq: 1,
-        inbox: [],
-        outboxByPlayer: {},
-        latestRoomByPlayer: {},
-      };
-      const created = await createRoomIfAbsent(store, code, fresh);
-      if (!created) {
-        const raced = await loadRoom(store, code);
-        if (raced && raced.hostToken === hostToken) {
-          await saveRoom(store, code, raced);
-          return jsonResponse({ ok: true });
+      let rateLimitSlotReserved = false;
+
+      return runWithCasRetry(async () => {
+        const existing = await loadRoomMetaWithEtag(store, code);
+        if (existing) {
+          if (!tokensMatch(hostToken, existing.meta.hostToken)) {
+            recordIpLookupFailure(clientIp, Date.now());
+            return {
+              committed: true,
+              response: jsonResponse({ ok: false, error: "ROOM_ALREADY_EXISTS" }, 409),
+            };
+          }
+          // Idempotent refresh from the same hostToken without wiping active queues
+          const refreshed: RoomMeta = { ...existing.meta, updatedAt: Date.now() };
+          const writeResult = await store.set(
+            metaKey(code),
+            JSON.stringify(refreshed),
+            existing.etag !== undefined ? { onlyIfMatch: existing.etag } : undefined,
+          );
+          if (!writeResult.modified) return { committed: false };
+          return { committed: true, response: jsonResponse({ ok: true }) };
         }
-        return jsonResponse({ ok: false, error: "ROOM_ALREADY_EXISTS" }, 409);
-      }
-      return jsonResponse({ ok: true });
+
+        const now = Date.now();
+        if (!rateLimitSlotReserved) {
+          const reservation = await reserveHostOpenRateLimitSlot(store, clientIp, now);
+          if (reservation.status === "rate_limited") {
+            return {
+              committed: true,
+              response: jsonResponse({ ok: false, error: "RATE_LIMITED" }, 429, {
+                "Retry-After": String(reservation.retryAfterSeconds),
+              }),
+            };
+          }
+          if (reservation.status === "conflict") {
+            return {
+              committed: true,
+              response: jsonResponse({ ok: false, error: "WRITE_CONFLICT" }, 409),
+            };
+          }
+          rateLimitSlotReserved = true;
+        }
+
+        const freshMeta: RoomMeta = {
+          hostToken,
+          createdAt: now,
+          updatedAt: now,
+        };
+        let writeResult: BlobWriteResult;
+        try {
+          writeResult = await store.set(metaKey(code), JSON.stringify(freshMeta), {
+            onlyIfNew: true,
+          });
+        } catch (err) {
+          if (err instanceof CapacityExceededError) {
+            return {
+              committed: true,
+              response: jsonResponse({ ok: false, error: "CAPACITY_EXCEEDED" }, 503),
+            };
+          }
+          throw err;
+        }
+        if (!writeResult.modified) {
+          // Another concurrent host_open won the create race; verify ownership
+          const raced = await loadRoomMetaWithEtag(store, code);
+          if (raced && tokensMatch(hostToken, raced.meta.hostToken)) {
+            const refreshed: RoomMeta = { ...raced.meta, updatedAt: Date.now() };
+            const refreshResult = await store.set(
+              metaKey(code),
+              JSON.stringify(refreshed),
+              raced.etag !== undefined ? { onlyIfMatch: raced.etag } : undefined,
+            );
+            if (!refreshResult.modified) return { committed: false };
+            return { committed: true, response: jsonResponse({ ok: true }) };
+          }
+          recordIpLookupFailure(clientIp, Date.now());
+          return {
+            committed: true,
+            response: jsonResponse({ ok: false, error: "ROOM_ALREADY_EXISTS" }, 409),
+          };
+        }
+
+        return { committed: true, response: jsonResponse({ ok: true }) };
+      });
     }
 
     case "host_poll": {
@@ -219,20 +2079,124 @@ export default async function handler(req: Request): Promise<Response> {
         typeof body["afterSeq"] === "number" && Number.isFinite(body["afterSeq"])
           ? body["afterSeq"]
           : 0;
+      const ackIds = extractAckIds(body["ackIds"], MAX_INBOX_SIZE);
 
-      const auth = await loadAuthorizedHostRoom(store, code, hostToken);
+      const ipLimitResponse = checkIpLookupFailureRateLimit(clientIp, Date.now());
+      if (ipLimitResponse) return ipLimitResponse;
+
+      const auth = await loadAuthorizedHostRoom(store, code, hostToken, clientIp);
       if (!auth.ok) return auth.response;
-      const { room } = auth;
+      const { meta, etag: metaEtag } = auth;
 
-      const messages = room.inbox.filter((m) => m.seq > afterSeq);
-      if (afterSeq > 0 && room.inbox.some((m) => m.seq <= afterSeq)) {
-        room.inbox = room.inbox.filter((m) => m.seq > afterSeq);
-        await saveRoom(store, code, room);
-      } else if (Date.now() - room.updatedAt > 60_000) {
-        await saveRoom(store, code, room);
+      const ackKeySet = new Set(ackIds.map((id) => inboxItemKey(code, id)));
+      const now = Date.now();
+      const shouldRefreshMeta = now - meta.updatedAt > META_TTL_REFRESH_MS;
+
+      const [inboxList, presenceList] = await Promise.all([
+        store.list({ prefix: inboxPrefix(code) }),
+        store.list({ prefix: presencePrefix(code) }),
+        ...(shouldRefreshMeta
+          ? [
+              store.set(
+                metaKey(code),
+                JSON.stringify({ ...meta, updatedAt: now } satisfies RoomMeta),
+                metaEtag !== undefined ? { onlyIfMatch: metaEtag } : undefined,
+              ),
+            ]
+          : []),
+      ]);
+
+      const { messages, keysToDelete } = await pollMessageQueue<
+        InboxMessage,
+        { id: string; seq: number; senderId: string; payload: unknown }
+      >({
+        store,
+        blobs: inboxList.blobs,
+        ackKeySet,
+        maxQueueSize: MAX_INBOX_SIZE,
+        ackCount: ackIds.length,
+        afterSeq,
+        parseAndProject: (parsed) =>
+          typeof parsed.senderId === "string"
+            ? {
+                id: parsed.id,
+                seq: parsed.seq,
+                senderId: parsed.senderId,
+                payload: parsed.payload,
+              }
+            : null,
+      });
+      const deletedInboxKeysInWave3 = keysToDelete.length > 0;
+
+      // Sync in-memory pending inbox counters with the post-poll inbox state
+      if (messages.length === 0) {
+        roomInboxPendingCounts.delete(code);
+        const roomKeyPrefix = `${code}:`;
+        for (const key of senderInboxPendingCounts.keys()) {
+          if (key.startsWith(roomKeyPrefix)) {
+            senderInboxPendingCounts.delete(key);
+          }
+        }
+      } else {
+        setBoundedMapEntry(roomInboxPendingCounts, code, messages.length, MAX_INBOX_COUNT_ENTRIES);
+        const senderCounts = new Map<string, number>();
+        for (const msg of messages) {
+          senderCounts.set(msg.senderId, (senderCounts.get(msg.senderId) ?? 0) + 1);
+        }
+        const roomKeyPrefix = `${code}:`;
+        for (const key of senderInboxPendingCounts.keys()) {
+          if (key.startsWith(roomKeyPrefix)) {
+            senderInboxPendingCounts.delete(key);
+          }
+        }
+        for (const [sid, count] of senderCounts) {
+          setBoundedMapEntry(
+            senderInboxPendingCounts,
+            `${code}:${sid}`,
+            count,
+            MAX_INBOX_COUNT_ENTRIES,
+          );
+        }
       }
 
-      return jsonResponse({ ok: true, messages });
+      const presence: Record<string, number> = Object.create(null) as Record<string, number>;
+      const bestPresenceBySender = new Map<string, { lastSeen: number; key: string }>();
+      for (const blob of presenceList.blobs) {
+        const parsedKey = parsePresenceKey(code, blob.key);
+        if (!parsedKey) {
+          keysToDelete.push(blob.key);
+          continue;
+        }
+        const existingBest = bestPresenceBySender.get(parsedKey.senderId);
+        if (!existingBest) {
+          bestPresenceBySender.set(parsedKey.senderId, {
+            lastSeen: parsedKey.lastSeen,
+            key: blob.key,
+          });
+        } else if (parsedKey.lastSeen > existingBest.lastSeen) {
+          keysToDelete.push(existingBest.key);
+          bestPresenceBySender.set(parsedKey.senderId, {
+            lastSeen: parsedKey.lastSeen,
+            key: blob.key,
+          });
+        } else {
+          keysToDelete.push(blob.key);
+        }
+      }
+      for (const [sid, best] of bestPresenceBySender) {
+        presence[sid] = best.lastSeen;
+      }
+
+      if (keysToDelete.length > 0) {
+        await Promise.all([
+          ...keysToDelete.map((key) => store.delete(key)),
+          ...(deletedInboxKeysInWave3
+            ? [store.set(inboxQuotaKey(code), INVALIDATED_INBOX_QUOTA_PAYLOAD)]
+            : []),
+        ]);
+      }
+
+      return jsonResponse({ ok: true, messages, presence });
     }
 
     case "host_send": {
@@ -240,24 +2204,40 @@ export default async function handler(req: Request): Promise<Response> {
       const targetSenderId = body["targetSenderId"];
       const payload = body["payload"];
 
-      if (!isNonEmptyString(targetSenderId) || payload === undefined) {
+      if (!isSafeIdentifier(targetSenderId) || payload === undefined) {
         return jsonResponse({ ok: false, error: "INVALID_PAYLOAD" }, 400);
       }
 
-      const auth = await loadAuthorizedHostRoom(store, code, hostToken);
+      const ipLimitResponse = checkIpLookupFailureRateLimit(clientIp, Date.now());
+      if (ipLimitResponse) return ipLimitResponse;
+
+      const auth = await loadAuthorizedHostRoom(store, code, hostToken, clientIp);
       if (!auth.ok) return auth.response;
-      const { room } = auth;
 
-      const seq = room.nextOutboxSeq++;
-      const queue = room.outboxByPlayer[targetSenderId] ?? [];
-      queue.push({ seq, payload });
-      if (queue.length > MAX_OUTBOX_PER_SENDER) {
-        queue.splice(0, queue.length - MAX_OUTBOX_PER_SENDER);
+      const now = Date.now();
+      const { id, seq } = createSortableMessageMeta(now);
+      const entry: OutboxMessage = {
+        id,
+        seq,
+        payload,
+        createdAt: now,
+      };
+      const serializedEntry = JSON.stringify(entry);
+      if (serializedByteLength(serializedEntry) > MAX_HOST_SEND_PAYLOAD_BYTES) {
+        return jsonResponse({ ok: false, error: "PAYLOAD_TOO_LARGE" }, 413);
       }
-      room.outboxByPlayer[targetSenderId] = queue;
-      await saveRoom(store, code, room);
+      await Promise.all([
+        store.set(outboxItemKey(code, targetSenderId, id), serializedEntry),
+        ...(isRejectedJoinAckPayload(payload)
+          ? [markSenderRejected(store, code, targetSenderId, now)]
+          : []),
+      ]);
+      hostSendPruneCounter += 1;
+      if (hostSendPruneCounter % SEND_PRUNE_FALLBACK_INTERVAL === 0) {
+        await pruneExcessKeys(store, outboxPrefix(code, targetSenderId), MAX_OUTBOX_PER_SENDER);
+      }
 
-      return jsonResponse({ ok: true, seq });
+      return jsonResponse({ ok: true, id, seq });
     }
 
     case "host_broadcast": {
@@ -266,85 +2246,857 @@ export default async function handler(req: Request): Promise<Response> {
         typeof body["serverNow"] === "number" && Number.isFinite(body["serverNow"])
           ? body["serverNow"]
           : Date.now();
-      const perPlayerRooms = body["perPlayerRooms"];
+      const baseRoom = body["baseRoom"];
+      const playerCurrentSubmissions = body["playerCurrentSubmissions"];
+      const senderToPlayerId = body["senderToPlayerId"];
+      const perSenderRooms = body["perSenderRooms"];
 
-      const auth = await loadAuthorizedHostRoom(store, code, hostToken);
-      if (!auth.ok) return auth.response;
-      const { room } = auth;
+      const ipLimitResponse = checkIpLookupFailureRateLimit(clientIp, Date.now());
+      if (ipLimitResponse) return ipLimitResponse;
 
-      if (perPlayerRooms && typeof perPlayerRooms === "object" && !Array.isArray(perPlayerRooms)) {
-        const nextMap: Record<string, RoomSnapshotEntry> = {};
-        for (const [playerId, sanitized] of Object.entries(
-          perPlayerRooms as Record<string, unknown>,
-        )) {
-          nextMap[playerId] = { room: sanitized, serverNow };
+      if (isPlainObject(baseRoom)) {
+        const incomingVersion = extractRoomVersion(baseRoom);
+        const cleanSubs: Record<string, unknown> = Object.create(null) as Record<string, unknown>;
+        if (isPlainObject(playerCurrentSubmissions)) {
+          let subCount = 0;
+          for (const [playerId, sub] of Object.entries(playerCurrentSubmissions)) {
+            if (!isSafeIdentifier(playerId)) continue;
+            if (subCount >= MAX_SENDERS_PER_ROOM) break;
+            cleanSubs[playerId] = sub;
+            subCount += 1;
+          }
         }
-        room.latestRoomByPlayer = nextMap;
+
+        const cleanSenderMap: Record<string, string> = Object.create(null) as Record<
+          string,
+          string
+        >;
+        if (isPlainObject(senderToPlayerId)) {
+          let senderCount = 0;
+          for (const [senderId, playerId] of Object.entries(senderToPlayerId)) {
+            if (!isSafeIdentifier(senderId) || !isSafeIdentifier(playerId)) {
+              continue;
+            }
+            if (senderCount >= MAX_SENDERS_PER_ROOM) break;
+            cleanSenderMap[senderId] = playerId;
+            senderCount += 1;
+          }
+        }
+
+        const broadcastState: BroadcastState = {
+          baseRoom: { room: baseRoom, serverNow },
+          playerSubmissions: cleanSubs,
+          senderToPlayer: cleanSenderMap,
+          roomVersion: incomingVersion,
+        };
+        const serializedBroadcast = JSON.stringify(broadcastState);
+        if (serializedByteLength(serializedBroadcast) > MAX_BROADCAST_STATE_BYTES) {
+          return jsonResponse({ ok: false, error: "PAYLOAD_TOO_LARGE" }, 413);
+        }
+
+        const [auth, initialBroadcastEntry] = await Promise.all([
+          loadAuthorizedHostRoom(store, code, hostToken, clientIp),
+          store.getWithMetadata(broadcastKey(code)),
+        ]);
+        if (!auth.ok) return auth.response;
+
+        let prefetchedBroadcastEntry: BlobGetWithMetadataResult | null | undefined =
+          initialBroadcastEntry;
+
+        return runWithCasRetry(async () => {
+          const existingEntry =
+            prefetchedBroadcastEntry !== undefined
+              ? prefetchedBroadcastEntry
+              : await store.getWithMetadata(broadcastKey(code));
+          prefetchedBroadcastEntry = undefined;
+
+          const existingBroadcast = parseJson<BroadcastState>(existingEntry?.data ?? null);
+          if (
+            existingBroadcast?.roomVersion !== undefined &&
+            incomingVersion !== undefined &&
+            incomingVersion < existingBroadcast.roomVersion
+          ) {
+            return { committed: true, response: jsonResponse({ ok: true, ignored: true }) };
+          }
+
+          const writeOptions: BlobSetOptions | undefined =
+            existingEntry !== null
+              ? existingEntry.etag !== undefined
+                ? { onlyIfMatch: existingEntry.etag }
+                : undefined
+              : { onlyIfNew: true };
+
+          const writeResult = await store.set(
+            broadcastKey(code),
+            serializedBroadcast,
+            writeOptions,
+          );
+          if (!writeResult.modified) {
+            return { committed: false };
+          }
+
+          let prefetchedMeta: { meta: RoomMeta; etag?: string } | undefined = {
+            meta: auth.meta,
+            etag: auth.etag,
+          };
+
+          const metaResponse = await runWithCasRetry(async () => {
+            let currentMeta: RoomMeta;
+            let currentEtag: string | undefined;
+            if (prefetchedMeta !== undefined) {
+              currentMeta = prefetchedMeta.meta;
+              currentEtag = prefetchedMeta.etag;
+              prefetchedMeta = undefined;
+            } else {
+              const reloaded = await loadRoomMetaWithEtag(store, code);
+              if (!reloaded) {
+                recordIpLookupFailure(clientIp, Date.now());
+                return {
+                  committed: true,
+                  response: jsonResponse({ ok: false, error: "ROOM_NOT_FOUND" }, 404),
+                };
+              }
+              if (!tokensMatch(hostToken, reloaded.meta.hostToken)) {
+                recordIpLookupFailure(clientIp, Date.now());
+                return {
+                  committed: true,
+                  response: jsonResponse({ ok: false, error: "FORBIDDEN" }, 403),
+                };
+              }
+              currentMeta = reloaded.meta;
+              currentEtag = reloaded.etag;
+            }
+
+            const currentVersion =
+              typeof currentMeta.broadcastVersion === "number" &&
+              Number.isFinite(currentMeta.broadcastVersion)
+                ? currentMeta.broadcastVersion
+                : undefined;
+            const shouldAdvanceVersion =
+              typeof incomingVersion === "number" &&
+              (currentVersion === undefined || incomingVersion > currentVersion);
+            const shouldClearLegacy = currentMeta.hasLegacySnapshots === true;
+
+            if (!shouldAdvanceVersion && !shouldClearLegacy) {
+              return { committed: true, response: jsonResponse({ ok: true }) };
+            }
+
+            const nextMeta: RoomMeta = {
+              hostToken: currentMeta.hostToken,
+              createdAt: currentMeta.createdAt,
+              updatedAt: currentMeta.updatedAt,
+            };
+            if (shouldAdvanceVersion) {
+              nextMeta.broadcastVersion = incomingVersion;
+            } else if (currentVersion !== undefined) {
+              nextMeta.broadcastVersion = currentVersion;
+            }
+
+            const metaWriteResult = await store.set(
+              metaKey(code),
+              JSON.stringify(nextMeta),
+              currentEtag !== undefined ? { onlyIfMatch: currentEtag } : undefined,
+            );
+            if (!metaWriteResult.modified) {
+              return { committed: false };
+            }
+
+            if (shouldClearLegacy) {
+              const existingSnapshots = await store.list({ prefix: snapshotPrefix(code) });
+              if (existingSnapshots.blobs.length > 0) {
+                await Promise.all(existingSnapshots.blobs.map((blob) => store.delete(blob.key)));
+              }
+            }
+
+            return { committed: true, response: jsonResponse({ ok: true }) };
+          });
+
+          return { committed: true, response: metaResponse };
+        });
       }
 
-      await saveRoom(store, code, room);
+      const auth = await loadAuthorizedHostRoom(store, code, hostToken, clientIp);
+      if (!auth.ok) return auth.response;
+
+      if (isPlainObject(perSenderRooms)) {
+        let legacyVersion: number | undefined;
+        for (const [senderId, sanitized] of Object.entries(perSenderRooms)) {
+          if (!isNonEmptyString(senderId) || isUnsafeKey(senderId)) continue;
+          const ver = extractRoomVersion(sanitized);
+          if (ver !== undefined) {
+            legacyVersion = ver;
+            break;
+          }
+        }
+
+        if (legacyVersion !== undefined) {
+          const existingBroadcast = parseJson<BroadcastState>(await store.get(broadcastKey(code)));
+          if (
+            existingBroadcast?.roomVersion !== undefined &&
+            legacyVersion < existingBroadcast.roomVersion
+          ) {
+            return jsonResponse({ ok: true, ignored: true });
+          }
+        }
+
+        const writes: Array<Promise<unknown>> = [];
+        const activeSnapshotKeys = new Set<string>();
+        const serializedEntries: Array<{ key: string; serialized: string }> = [];
+        let totalSnapshotBytes = 0;
+
+        for (const [senderId, sanitized] of Object.entries(perSenderRooms)) {
+          if (!isSafeIdentifier(senderId)) {
+            continue;
+          }
+          if (serializedEntries.length >= MAX_SENDERS_PER_ROOM) break;
+          const key = snapshotKey(code, senderId);
+          activeSnapshotKeys.add(key);
+          const entry: RoomSnapshotEntry = { room: sanitized, serverNow };
+          const serialized = JSON.stringify(entry);
+          totalSnapshotBytes += serializedByteLength(serialized);
+          if (totalSnapshotBytes > MAX_BROADCAST_STATE_BYTES) {
+            return jsonResponse({ ok: false, error: "PAYLOAD_TOO_LARGE" }, 413);
+          }
+          serializedEntries.push({ key, serialized });
+        }
+
+        for (const { key, serialized } of serializedEntries) {
+          writes.push(store.set(key, serialized));
+        }
+
+        if (!auth.meta.hasLegacySnapshots || auth.meta.broadcastVersion !== undefined) {
+          const updatedMeta: RoomMeta = {
+            hostToken: auth.meta.hostToken,
+            createdAt: auth.meta.createdAt,
+            updatedAt: auth.meta.updatedAt,
+            hasLegacySnapshots: true,
+          };
+          writes.push(store.set(metaKey(code), JSON.stringify(updatedMeta)));
+        }
+
+        const existingSnapshots = await store.list({ prefix: snapshotPrefix(code) });
+        const staleDeletes = existingSnapshots.blobs
+          .map((blob) => blob.key)
+          .filter((key) => !activeSnapshotKeys.has(key))
+          .map((key) => store.delete(key));
+
+        await Promise.all([...writes, ...staleDeletes, store.delete(broadcastKey(code))]);
+      }
       return jsonResponse({ ok: true });
     }
 
     case "host_close": {
       const hostToken = body["hostToken"];
-      const auth = await loadAuthorizedHostRoom(store, code, hostToken, () =>
+      const ipLimitResponse = checkIpLookupFailureRateLimit(clientIp, Date.now());
+      if (ipLimitResponse) return ipLimitResponse;
+
+      const auth = await loadAuthorizedHostRoom(store, code, hostToken, clientIp, () =>
         jsonResponse({ ok: true }),
       );
       if (!auth.ok) return auth.response;
-      await store.delete(roomKey(code));
+      await deleteRoomKeys(store, code);
       return jsonResponse({ ok: true });
     }
 
     case "client_send": {
       const senderId = body["senderId"];
+      const clientToken = body["clientToken"];
       const payload = body["payload"];
 
-      if (!isNonEmptyString(senderId) || payload === undefined) {
+      if (!isSafeIdentifier(senderId)) {
         return jsonResponse({ ok: false, error: "INVALID_PAYLOAD" }, 400);
       }
 
-      const room = await loadRoom(store, code);
-      if (!room) {
-        return jsonResponse({ ok: false, error: "ROOM_NOT_FOUND" }, 404);
+      const serializedPayload = JSON.stringify(payload);
+      if (
+        typeof serializedPayload === "string" &&
+        serializedByteLength(serializedPayload) > MAX_CLIENT_PAYLOAD_BYTES
+      ) {
+        return jsonResponse({ ok: false, error: "PAYLOAD_TOO_LARGE" }, 413);
       }
 
-      const seq = room.nextInboxSeq++;
-      room.inbox.push({ seq, senderId, payload });
-      if (room.inbox.length > MAX_INBOX_SIZE) {
-        room.inbox.splice(0, room.inbox.length - MAX_INBOX_SIZE);
+      if (!isValidClientMessage(payload)) {
+        return jsonResponse({ ok: false, error: "INVALID_PAYLOAD" }, 400);
       }
-      await saveRoom(store, code, room);
 
-      return jsonResponse({ ok: true, seq });
+      const ipLimitResponse = checkIpLookupFailureRateLimit(clientIp, Date.now());
+      if (ipLimitResponse) return ipLimitResponse;
+
+      const senderCountKey = `${code}:${senderId}`;
+      let inboxSlotReserved = false;
+      let inboxSlotCommitted = false;
+
+      // Synchronously reserve an in-memory slot before any await to prevent single-instance races
+      setBoundedMapEntry(
+        roomInboxPendingCounts,
+        code,
+        (roomInboxPendingCounts.get(code) ?? 0) + 1,
+        MAX_INBOX_COUNT_ENTRIES,
+      );
+      setBoundedMapEntry(
+        senderInboxPendingCounts,
+        senderCountKey,
+        (senderInboxPendingCounts.get(senderCountKey) ?? 0) + 1,
+        MAX_INBOX_COUNT_ENTRIES,
+      );
+      inboxSlotReserved = true;
+
+      try {
+        return await withInProcessRoomLock(code, async () => {
+          const tokenKey = clientTokenKey(code, senderId);
+          const sendRateKey = clientSendRateLimitKey(code, senderId);
+          const quotaKey = inboxQuotaKey(code);
+          const likelyNewSender = !isNonEmptyString(clientToken);
+          const roomIpRateKey = likelyNewSender
+            ? clientRegisterRoomIpRateLimitKey(code, clientIp)
+            : null;
+          const globalIpRateKey = likelyNewSender ? clientRegisterIpRateLimitKey(clientIp) : null;
+          const senderIndexBlobKey = likelyNewSender ? senderIndexKey(code) : null;
+
+          // Wave 1: Load room meta, client token, durable send rate-limit bucket, and room inbox quota
+          // (plus IP registration buckets and sender index in parallel when clientToken is absent)
+          const [
+            meta,
+            rawTokenEntry,
+            prefetchedSendRateEntry,
+            prefetchedQuotaEntry,
+            prefetchedRoomIpEntry,
+            prefetchedGlobalIpEntry,
+            prefetchedSenderIndexEntry,
+          ] = await Promise.all([
+            loadRoomMeta(store, code),
+            store.get(tokenKey),
+            store.getWithMetadata(sendRateKey),
+            store.getWithMetadata(quotaKey),
+            roomIpRateKey !== null ? store.getWithMetadata(roomIpRateKey) : Promise.resolve(null),
+            globalIpRateKey !== null
+              ? store.getWithMetadata(globalIpRateKey)
+              : Promise.resolve(null),
+            senderIndexBlobKey !== null
+              ? store.getWithMetadata(senderIndexBlobKey)
+              : Promise.resolve(null),
+          ]);
+          if (!meta) {
+            recordIpLookupFailure(clientIp, Date.now());
+            return jsonResponse({ ok: false, error: "ROOM_NOT_FOUND" }, 404);
+          }
+
+          const existingTokenEntry = parseJson<ClientTokenEntry>(rawTokenEntry);
+          const isNewSender = !existingTokenEntry || !isNonEmptyString(existingTokenEntry.token);
+
+          if (isNewSender) {
+            if (payload.type !== "JOIN" && payload.type !== "REJOIN") {
+              recordIpLookupFailure(clientIp, Date.now());
+              return jsonResponse({ ok: false, error: "FORBIDDEN" }, 403);
+            }
+          } else if (!tokensMatch(clientToken, existingTokenEntry.token)) {
+            recordIpLookupFailure(clientIp, Date.now());
+            return jsonResponse({ ok: false, error: "FORBIDDEN" }, 403);
+          }
+
+          const now = Date.now();
+          if (isNewSender) {
+            const [registerReservation, prefetchedClientList] = await Promise.all([
+              reserveRateLimitSlots(
+                store,
+                [
+                  {
+                    key: clientRegisterRoomIpRateLimitKey(code, clientIp),
+                    maxRequests: MAX_CLIENT_REGISTER_PER_ROOM_IP,
+                    windowMs: CLIENT_REGISTER_RATE_WINDOW_MS,
+                  },
+                  {
+                    key: clientRegisterIpRateLimitKey(clientIp),
+                    maxRequests: MAX_CLIENT_REGISTER_PER_IP,
+                    windowMs: CLIENT_REGISTER_RATE_WINDOW_MS,
+                  },
+                ],
+                now,
+                likelyNewSender ? [prefetchedRoomIpEntry, prefetchedGlobalIpEntry] : undefined,
+              ),
+              likelyNewSender && prefetchedSenderIndexEntry === null
+                ? store.list({ prefix: clientTokenPrefix(code) })
+                : Promise.resolve(null),
+            ]);
+            if (registerReservation.status === "rate_limited") {
+              return jsonResponse({ ok: false, error: "RATE_LIMITED" }, 429, {
+                "Retry-After": String(registerReservation.retryAfterSeconds),
+              });
+            }
+            if (registerReservation.status === "conflict") {
+              return jsonResponse({ ok: false, error: "WRITE_CONFLICT" }, 409);
+            }
+
+            const reservation = await reserveSenderSlot(
+              store,
+              code,
+              senderId,
+              now,
+              likelyNewSender ? prefetchedSenderIndexEntry : undefined,
+              likelyNewSender ? prefetchedClientList : undefined,
+            );
+            if (reservation.status === "room_full") {
+              return jsonResponse({ ok: false, error: "ROOM_FULL" }, 429);
+            }
+            if (reservation.status === "conflict") {
+              return jsonResponse({ ok: false, error: "WRITE_CONFLICT" }, 409);
+            }
+          }
+
+          const senderTag = senderInboxTag(senderId);
+          const { id, seq } = createSortableMessageMeta(now, senderTag);
+          const entry: InboxMessage = {
+            id,
+            seq,
+            senderId,
+            payload,
+            createdAt: now,
+          };
+          const serializedEntry = JSON.stringify(entry);
+          const canSpeculateWrite = payload.type !== "LEAVE";
+          const candidateToken = isNewSender ? randomBytes(32).toString("hex") : "";
+
+          let sendRateCommitted = false;
+          let quotaCommitted = false;
+          let tokenCommitted = !isNewSender;
+          let issuedToken: string | undefined;
+          let presenceWritten = false;
+          let committedQuota: RoomInboxQuota | null = null;
+          let currentSendRateEntry: BlobGetWithMetadataResult | null | undefined =
+            prefetchedSendRateEntry;
+          let currentQuotaEntry: BlobGetWithMetadataResult | null | undefined =
+            prefetchedQuotaEntry;
+
+          for (let attempt = 0; attempt < MAX_CAS_RETRIES; attempt += 1) {
+            if (attempt > 0) {
+              const [reloadedSendRate, reloadedQuota] = await Promise.all([
+                sendRateCommitted ? Promise.resolve(null) : store.getWithMetadata(sendRateKey),
+                quotaCommitted ? Promise.resolve(null) : store.getWithMetadata(quotaKey),
+              ]);
+              currentSendRateEntry = reloadedSendRate;
+              currentQuotaEntry = reloadedQuota;
+            }
+
+            let activeSendTimestamps: number[] = [];
+            if (!sendRateCommitted) {
+              activeSendTimestamps = currentSendRateEntry
+                ? parseActiveRateLimitTimestamps(
+                    currentSendRateEntry.data,
+                    now,
+                    CLIENT_SEND_RATE_WINDOW_MS,
+                  )
+                : [];
+              if (activeSendTimestamps.length >= MAX_CLIENT_SEND_PER_WINDOW) {
+                const rollbackOps: Promise<unknown>[] = [];
+                if (quotaCommitted) {
+                  rollbackOps.push(store.set(quotaKey, INVALIDATED_INBOX_QUOTA_PAYLOAD));
+                }
+                if (issuedToken !== undefined) {
+                  rollbackOps.push(store.delete(tokenKey));
+                }
+                if (rollbackOps.length > 0) {
+                  await Promise.all(rollbackOps);
+                }
+                const oldest = activeSendTimestamps[0] ?? now;
+                const retryAfterSeconds = Math.max(
+                  1,
+                  Math.ceil((oldest + CLIENT_SEND_RATE_WINDOW_MS - now) / 1000),
+                );
+                return jsonResponse({ ok: false, error: "RATE_LIMITED" }, 429, {
+                  "Retry-After": String(retryAfterSeconds),
+                });
+              }
+            }
+
+            let nextQuota: RoomInboxQuota | null = null;
+            if (!quotaCommitted) {
+              let currentQuota: RoomInboxQuota;
+              if (currentQuotaEntry === null || currentQuotaEntry === undefined) {
+                // Brand-new room with no prior client_send yet; CAS with onlyIfNew will
+                // detect any concurrent first write from another instance.
+                currentQuota = {
+                  total: 0,
+                  bySenderTag: Object.create(null) as Record<string, number>,
+                };
+              } else {
+                const parsedQuota = parseInboxQuota(currentQuotaEntry.data);
+                if (parsedQuota !== null) {
+                  currentQuota = parsedQuota;
+                } else {
+                  const inboxList = await store.list({ prefix: inboxPrefix(code) });
+                  currentQuota = buildInboxQuotaFromKeys(code, inboxList.blobs);
+                }
+              }
+              if (currentQuota.total >= MAX_INBOX_SIZE) {
+                if (issuedToken !== undefined) {
+                  await store.delete(tokenKey);
+                }
+                return jsonResponse({ ok: false, error: "INBOX_FULL" }, 429);
+              }
+              if ((currentQuota.bySenderTag[senderTag] ?? 0) >= MAX_INBOX_PER_SENDER) {
+                if (issuedToken !== undefined) {
+                  await store.delete(tokenKey);
+                }
+                return jsonResponse({ ok: false, error: "INBOX_QUOTA_EXCEEDED" }, 429);
+              }
+              nextQuota = incrementInboxQuota(currentQuota, senderTag);
+            }
+
+            const sendRateWritePromise = sendRateCommitted
+              ? Promise.resolve<BlobWriteResult>({ modified: true })
+              : store.set(
+                  sendRateKey,
+                  JSON.stringify({ timestamps: [...activeSendTimestamps, now] }),
+                  buildCasWriteOptions(currentSendRateEntry ?? null),
+                );
+            const quotaWritePromise =
+              quotaCommitted || nextQuota === null
+                ? Promise.resolve<BlobWriteResult>({ modified: true })
+                : store.set(
+                    quotaKey,
+                    JSON.stringify(nextQuota),
+                    buildCasWriteOptions(currentQuotaEntry ?? null),
+                  );
+
+            if (canSpeculateWrite) {
+              const presenceOps = presenceWritten
+                ? []
+                : buildPresenceWriteOps(
+                    store,
+                    code,
+                    senderId,
+                    now,
+                    0,
+                    isNewSender ? null : existingTokenEntry,
+                    { preserveLastPolled: !isNewSender },
+                  );
+              presenceWritten = true;
+
+              const tokenWritePromise = tokenCommitted
+                ? Promise.resolve<BlobWriteResult>({ modified: true })
+                : store.set(
+                    tokenKey,
+                    JSON.stringify({
+                      token: candidateToken,
+                      createdAt: now,
+                      lastPresenceAt: now,
+                    } satisfies ClientTokenEntry),
+                    { onlyIfNew: true },
+                  );
+
+              const [sendRateResult, quotaResult, tokenResult] = await Promise.all([
+                sendRateWritePromise,
+                quotaWritePromise,
+                tokenWritePromise,
+                store.set(inboxItemKey(code, id), serializedEntry),
+                ...presenceOps,
+              ]);
+
+              if (sendRateResult.modified) {
+                sendRateCommitted = true;
+              }
+              if (quotaResult.modified) {
+                quotaCommitted = true;
+                if (nextQuota !== null) {
+                  committedQuota = nextQuota;
+                }
+              }
+              if (!tokenCommitted) {
+                if (tokenResult.modified) {
+                  tokenCommitted = true;
+                  issuedToken = candidateToken;
+                } else {
+                  const racedEntry = parseJson<ClientTokenEntry>(await store.get(tokenKey));
+                  if (!racedEntry || !tokensMatch(clientToken, racedEntry.token)) {
+                    recordIpLookupFailure(clientIp, Date.now());
+                    await Promise.all([
+                      store.delete(inboxItemKey(code, id)),
+                      ...(quotaCommitted
+                        ? [store.set(quotaKey, INVALIDATED_INBOX_QUOTA_PAYLOAD)]
+                        : []),
+                    ]);
+                    return jsonResponse({ ok: false, error: "FORBIDDEN" }, 403);
+                  }
+                  tokenCommitted = true;
+                  const racedPresenceOps = buildPresenceWriteOps(
+                    store,
+                    code,
+                    senderId,
+                    now,
+                    0,
+                    racedEntry,
+                    { preserveLastPolled: true },
+                  );
+                  if (racedPresenceOps.length > 0) {
+                    await Promise.all(racedPresenceOps);
+                  }
+                }
+              }
+
+              if (sendRateCommitted && quotaCommitted && tokenCommitted) {
+                break;
+              }
+
+              // Roll back speculative inbox item before retrying CAS
+              await store.delete(inboxItemKey(code, id));
+            } else {
+              const [sendRateResult, quotaResult] = await Promise.all([
+                sendRateWritePromise,
+                quotaWritePromise,
+              ]);
+
+              if (sendRateResult.modified) {
+                sendRateCommitted = true;
+              }
+              if (quotaResult.modified) {
+                quotaCommitted = true;
+                if (nextQuota !== null) {
+                  committedQuota = nextQuota;
+                }
+              }
+
+              if (sendRateCommitted && quotaCommitted) {
+                break;
+              }
+            }
+
+            if (attempt < MAX_CAS_RETRIES - 1) {
+              const jitterMs =
+                CAS_RETRY_MIN_JITTER_MS +
+                Math.floor(Math.random() * (CAS_RETRY_MAX_JITTER_MS - CAS_RETRY_MIN_JITTER_MS + 1));
+              await sleep(jitterMs);
+            }
+          }
+
+          if (!sendRateCommitted || !quotaCommitted || !tokenCommitted) {
+            const rollbackOps: Promise<unknown>[] = [];
+            if (quotaCommitted) {
+              rollbackOps.push(store.set(quotaKey, INVALIDATED_INBOX_QUOTA_PAYLOAD));
+            }
+            if (issuedToken !== undefined) {
+              rollbackOps.push(store.delete(tokenKey));
+            }
+            if (rollbackOps.length > 0) {
+              await Promise.all(rollbackOps);
+            }
+            return jsonResponse({ ok: false, error: "WRITE_CONFLICT" }, 409);
+          }
+
+          if (!canSpeculateWrite) {
+            await Promise.all([
+              store.set(inboxItemKey(code, id), serializedEntry),
+              removeSenderSlot(store, code, senderId),
+            ]);
+          }
+
+          inboxSlotCommitted = true;
+          if (committedQuota !== null) {
+            setBoundedMapEntry(
+              roomInboxPendingCounts,
+              code,
+              committedQuota.total,
+              MAX_INBOX_COUNT_ENTRIES,
+            );
+            setBoundedMapEntry(
+              senderInboxPendingCounts,
+              senderCountKey,
+              committedQuota.bySenderTag[senderTag] ?? 0,
+              MAX_INBOX_COUNT_ENTRIES,
+            );
+          }
+
+          clientSendPruneCounter += 1;
+          if (clientSendPruneCounter % SEND_PRUNE_FALLBACK_INTERVAL === 0) {
+            const pruned = await pruneExcessKeys(store, inboxPrefix(code), MAX_INBOX_SIZE);
+            if (pruned) {
+              await store.set(quotaKey, INVALIDATED_INBOX_QUOTA_PAYLOAD);
+            }
+          }
+
+          return jsonResponse(
+            issuedToken !== undefined
+              ? { ok: true, id, seq, clientToken: issuedToken }
+              : { ok: true, id, seq },
+          );
+        });
+      } finally {
+        if (inboxSlotReserved && !inboxSlotCommitted) {
+          decrementPendingCount(roomInboxPendingCounts, code);
+          decrementPendingCount(senderInboxPendingCounts, senderCountKey);
+        }
+      }
     }
 
     case "client_poll": {
       const senderId = body["senderId"];
-      const playerId = isNonEmptyString(body["playerId"]) ? body["playerId"] : null;
+      const clientToken = body["clientToken"];
       const afterSeq =
         typeof body["afterSeq"] === "number" && Number.isFinite(body["afterSeq"])
           ? body["afterSeq"]
           : 0;
+      const ackIds = extractAckIds(body["ackIds"], MAX_OUTBOX_PER_SENDER);
+      const sinceVersion =
+        typeof body["sinceVersion"] === "number" && Number.isFinite(body["sinceVersion"])
+          ? body["sinceVersion"]
+          : null;
 
-      if (!isNonEmptyString(senderId)) {
+      if (!isSafeIdentifier(senderId)) {
         return jsonResponse({ ok: false, error: "INVALID_SENDER" }, 400);
       }
 
-      const room = await loadRoom(store, code);
-      if (!room) {
+      const ipLimitResponse = checkIpLookupFailureRateLimit(clientIp, Date.now());
+      if (ipLimitResponse) return ipLimitResponse;
+
+      const [meta, rawTokenEntry] = await Promise.all([
+        loadRoomMeta(store, code),
+        store.get(clientTokenKey(code, senderId)),
+      ]);
+      if (!meta) {
+        recordIpLookupFailure(clientIp, Date.now());
         return jsonResponse({ ok: false, error: "ROOM_NOT_FOUND" }, 404);
       }
 
-      const outbox = room.outboxByPlayer[senderId] ?? [];
-      const messages = outbox.filter((m) => m.seq > afterSeq);
-
-      if (afterSeq > 0 && outbox.some((m) => m.seq <= afterSeq)) {
-        room.outboxByPlayer[senderId] = outbox.filter((m) => m.seq > afterSeq);
-        await saveRoom(store, code, room);
+      const expectedTokenEntry = parseJson<ClientTokenEntry>(rawTokenEntry);
+      if (
+        !expectedTokenEntry ||
+        !isNonEmptyString(expectedTokenEntry.token) ||
+        !tokensMatch(clientToken, expectedTokenEntry.token)
+      ) {
+        recordIpLookupFailure(clientIp, Date.now());
+        return jsonResponse({ ok: false, error: "FORBIDDEN" }, 403);
       }
 
-      const roomSync = playerId ? (room.latestRoomByPlayer[playerId] ?? null) : null;
+      const now = Date.now();
+      const pollRateKey = `${code}:${senderId}`;
+      if (
+        !consumeRateLimit(
+          clientPollRateBuckets,
+          pollRateKey,
+          MAX_CLIENT_POLL_PER_WINDOW,
+          CLIENT_POLL_RATE_WINDOW_MS,
+          now,
+        )
+      ) {
+        const oldest = clientPollRateBuckets.get(pollRateKey)?.[0] ?? now;
+        const retryAfterSeconds = Math.max(
+          1,
+          Math.ceil((oldest + CLIENT_POLL_RATE_WINDOW_MS - now) / 1000),
+        );
+        return jsonResponse({ ok: false, error: "RATE_LIMITED" }, 429, {
+          "Retry-After": String(retryAfterSeconds),
+        });
+      }
+
+      const ackKeySet = new Set(ackIds.map((id) => outboxItemKey(code, senderId, id)));
+      const presenceOps =
+        expectedTokenEntry.rejectedAt !== undefined
+          ? []
+          : buildPresenceWriteOps(
+              store,
+              code,
+              senderId,
+              now,
+              PRESENCE_WRITE_THROTTLE_MS,
+              expectedTokenEntry,
+              { isPoll: true },
+            );
+
+      const skipBroadcastRead =
+        sinceVersion !== null &&
+        typeof meta.broadcastVersion === "number" &&
+        Number.isFinite(meta.broadcastVersion) &&
+        sinceVersion >= meta.broadcastVersion &&
+        meta.hasLegacySnapshots !== true;
+
+      let outboxList: BlobListResult;
+      let rawBroadcast: string | null = null;
+      if (skipBroadcastRead) {
+        [outboxList] = await Promise.all([
+          store.list({ prefix: outboxPrefix(code, senderId) }),
+          ...presenceOps,
+        ]);
+      } else {
+        [outboxList, rawBroadcast] = await Promise.all([
+          store.list({ prefix: outboxPrefix(code, senderId) }),
+          store.get(broadcastKey(code)),
+          ...presenceOps,
+        ]);
+      }
+
+      const broadcastState = skipBroadcastRead ? null : parseJson<BroadcastState>(rawBroadcast);
+      const needsLegacySnapshot =
+        !skipBroadcastRead && !broadcastState?.baseRoom && meta.hasLegacySnapshots === true;
+
+      const {
+        messages,
+        keysToDelete,
+        extraValue: rawSnapshot,
+      } = await pollMessageQueue<OutboxMessage, { id: string; seq: number; payload: unknown }>({
+        store,
+        blobs: outboxList.blobs,
+        ackKeySet,
+        maxQueueSize: MAX_OUTBOX_PER_SENDER,
+        ackCount: ackIds.length,
+        afterSeq,
+        extraFetchKey: needsLegacySnapshot ? snapshotKey(code, senderId) : undefined,
+        parseAndProject: (parsed) => ({
+          id: parsed.id,
+          seq: parsed.seq,
+          payload: parsed.payload,
+        }),
+      });
+
+      const shouldRevokeSender =
+        hasKickedMessage(messages) ||
+        hasUnauthorizedWithoutJoinAck(messages) ||
+        (expectedTokenEntry.rejectedAt !== undefined && !hasAcceptedJoinAck(messages));
+
+      if (shouldRevokeSender) {
+        await removeSenderSlot(store, code, senderId);
+      } else if (keysToDelete.length > 0) {
+        await Promise.all(keysToDelete.map((key) => store.delete(key)));
+      }
+
+      let roomSync: RoomSnapshotEntry | null = null;
+      if (broadcastState?.baseRoom) {
+        const boundPlayerId = broadcastState.senderToPlayer
+          ? getOwn(broadcastState.senderToPlayer, senderId)
+          : undefined;
+        if (boundPlayerId) {
+          const storedVersion =
+            typeof broadcastState.roomVersion === "number"
+              ? broadcastState.roomVersion
+              : extractRoomVersion(broadcastState.baseRoom.room);
+
+          const isUpToDate =
+            sinceVersion !== null && storedVersion !== undefined && sinceVersion >= storedVersion;
+
+          if (!isUpToDate) {
+            const projected = projectRoomForPlayer(
+              broadcastState.baseRoom.room,
+              broadcastState.playerSubmissions,
+              boundPlayerId,
+            );
+            if (projected) {
+              roomSync = {
+                room: projected,
+                serverNow: broadcastState.baseRoom.serverNow,
+              };
+            }
+          }
+        }
+      } else if (rawSnapshot !== null) {
+        const senderEntry = parseJson<RoomSnapshotEntry>(rawSnapshot);
+        if (senderEntry) {
+          const storedVersion = extractRoomVersion(senderEntry.room);
+          const isUpToDate =
+            sinceVersion !== null && storedVersion !== undefined && sinceVersion >= storedVersion;
+
+          if (!isUpToDate) {
+            roomSync = senderEntry;
+          }
+        }
+      }
 
       return jsonResponse({
         ok: true,

@@ -1,9 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  ALL_AUDIO_CUES,
-  AUDIO_MUTE_STORAGE_KEY,
-  createSoundController,
-} from "@/audio";
+import { ALL_AUDIO_CUES, AUDIO_MUTE_STORAGE_KEY, createSoundController } from "@/audio";
 
 interface MockOscillator {
   type: OscillatorType;
@@ -71,14 +67,12 @@ class MockAudioContext {
 }
 
 const originalAudioContext = (globalThis as Record<string, unknown>)["AudioContext"];
-const originalWebkitAudioContext = (globalThis as Record<string, unknown>)["webkitAudioContext"];
 
 describe("SoundController (Web Audio synthesizer)", () => {
   beforeEach(() => {
     MockAudioContext.instances = [];
     localStorage.clear();
     (globalThis as Record<string, unknown>)["AudioContext"] = MockAudioContext;
-    delete (globalThis as Record<string, unknown>)["webkitAudioContext"];
   });
 
   afterEach(() => {
@@ -86,11 +80,6 @@ describe("SoundController (Web Audio synthesizer)", () => {
       delete (globalThis as Record<string, unknown>)["AudioContext"];
     } else {
       (globalThis as Record<string, unknown>)["AudioContext"] = originalAudioContext;
-    }
-    if (originalWebkitAudioContext === undefined) {
-      delete (globalThis as Record<string, unknown>)["webkitAudioContext"];
-    } else {
-      (globalThis as Record<string, unknown>)["webkitAudioContext"] = originalWebkitAudioContext;
     }
     vi.restoreAllMocks();
   });
@@ -157,8 +146,10 @@ describe("SoundController (Web Audio synthesizer)", () => {
     ctrl.play("reveal_step", { stepIndex: 99 });
 
     const f0 = ctx.oscillators[beforeStep]!.frequency.setValueAtTime.mock.calls[0]![0] as number;
-    const f3 = ctx.oscillators[beforeStep + 1]!.frequency.setValueAtTime.mock.calls[0]![0] as number;
-    const fMax = ctx.oscillators[beforeStep + 2]!.frequency.setValueAtTime.mock.calls[0]![0] as number;
+    const f3 = ctx.oscillators[beforeStep + 1]!.frequency.setValueAtTime.mock
+      .calls[0]![0] as number;
+    const fMax = ctx.oscillators[beforeStep + 2]!.frequency.setValueAtTime.mock
+      .calls[0]![0] as number;
     expect(f0).toBe(440);
     expect(f3).toBe(440 + 3 * 45);
     expect(fMax).toBe(440 + 12 * 45);
@@ -179,7 +170,6 @@ describe("SoundController (Web Audio synthesizer)", () => {
 
   it("degrades gracefully without throwing when Web Audio API is unavailable", () => {
     delete (globalThis as Record<string, unknown>)["AudioContext"];
-    delete (globalThis as Record<string, unknown>)["webkitAudioContext"];
 
     const ctrl = createSoundController();
     expect(() => ctrl.unlock()).not.toThrow();

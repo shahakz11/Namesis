@@ -1,22 +1,24 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { NAMES_DB, NAMES_DB_COUNT } from "@/data/namesDb";
+import type { Player, Submission } from "@/types";
 import {
+  __resetDefaultNameDatabaseForTests,
   createNameDatabase,
   extractRecordCount,
-  MAX_CUSTOM_DB_BYTES,
-  parseCsvLine,
-  parseCustomDbFile,
+  loadDefaultNameDatabase,
 } from "./database";
-import { normalizeHebrewName } from "./normalize";
+import { normalizeHebrewName, unifyFinalLetters } from "./normalize";
+import { scoreRound } from "./scoring";
 
 describe("database", () => {
   afterEach(() => {
+    __resetDefaultNameDatabaseForTests(null);
     vi.restoreAllMocks();
   });
 
   describe("local lookup resolution order", () => {
     it("resolves exact normalized names, nikud, maqaf, bidirectional space<->hyphen, and final-letter variants", () => {
-      const db = createNameDatabase();
+      const db = createNameDatabase(NAMES_DB);
 
       // Exact + nikud (official CBS 2025/391 count for דוד = 97,354)
       const exact = db.lookup("דָּוִד");
@@ -67,7 +69,7 @@ describe("database", () => {
         expect(Number.isInteger(count) && count > 0).toBe(true);
       }
 
-      const db = createNameDatabase();
+      const db = createNameDatabase(NAMES_DB, { preNormalized: true });
       expect(db.getCount()).toBe(NAMES_DB_COUNT);
       expect(Object.isFrozen(db.getAllKeys())).toBe(true);
       expect(db.getAllKeys().length).toBe(NAMES_DB_COUNT);
@@ -116,6 +118,198 @@ describe("database", () => {
         count: 42,
         source: "data_gov_il",
       });
+    });
+
+    it("maintains exact parity across all 19,734 NAMES_DB entries and all 10 final-letter collision pairs", () => {
+      const preNormDb = createNameDatabase(NAMES_DB, { preNormalized: true });
+      const standardDb = createNameDatabase(NAMES_DB);
+      const keys = Object.keys(NAMES_DB);
+
+      // Build reference full-scan last-key-wins fuzzy map directly from NAMES_DB
+      const fullFuzzyRef = new Map<string, { canonical: string; count: number }>();
+      const buckets = new Map<string, string[]>();
+      for (const key of keys) {
+        const count = NAMES_DB[key] ?? 0;
+        const unified = unifyFinalLetters(key);
+        fullFuzzyRef.set(unified, { canonical: key, count });
+        const list = buckets.get(unified);
+        if (list) {
+          list.push(key);
+        } else {
+          buckets.set(unified, [key]);
+        }
+      }
+
+      const collisionPairs = Array.from(buckets.entries()).filter(([, list]) => list.length > 1);
+      expect(collisionPairs.length).toBe(10);
+
+      // Verify all 19,734 exact lookups and getCountForKey match in both modes
+      for (const key of keys) {
+        const expectedCount = NAMES_DB[key] ?? 0;
+        const expected = {
+          found: true,
+          canonical: key,
+          count: expectedCount,
+          source: "local_db" as const,
+        };
+        expect(preNormDb.lookup(key)).toEqual(expected);
+        expect(standardDb.lookup(key)).toEqual(expected);
+        expect(preNormDb.getCountForKey(key)).toBe(expectedCount);
+        expect(standardDb.getCountForKey(key)).toBe(expectedCount);
+      }
+
+      // Verify all 10 final-letter collision pairs preserve exact last-key-wins fuzzy precedence
+      for (const [unified, pairKeys] of collisionPairs) {
+        const expectedWinner = fullFuzzyRef.get(unified);
+        expect(expectedWinner).toBeDefined();
+        if (!expectedWinner) continue;
+        // Exact lookups for each spelling still return that spelling
+        for (const key of pairKeys) {
+          expect(preNormDb.lookup(key).canonical).toBe(key);
+          expect(standardDb.lookup(key).canonical).toBe(key);
+        }
+        const [firstKey, secondKey] = pairKeys as [string, string];
+        const pairObj: Record<string, number> = {
+          [firstKey]: NAMES_DB[firstKey] ?? 0,
+          [secondKey]: NAMES_DB[secondKey] ?? 0,
+        };
+        const pairPreNorm = createNameDatabase(pairObj, { preNormalized: true });
+        const pairStandard = createNameDatabase(pairObj);
+        // Query with a trailing space-hyphen variant won't match single words, so test
+        // direct fuzzy resolution using a 2-word wrapper with the same pair keys
+        const compoundObj: Record<string, number> = {
+          [`אב ${firstKey}`]: 111,
+          [`אב ${secondKey}`]: 222,
+        };
+        const compoundPreNorm = createNameDatabase(compoundObj, { preNormalized: true });
+        const compoundStandard = createNameDatabase(compoundObj);
+        // Query using hyphenated unified spelling (misses exact space/hyphen, hits fuzzy)
+        const fuzzyQuery = `אב-${unified}`;
+        // If unified === firstKey or secondKey, `אב ${unified}` would hit exact hyphen-to-space,
+        // so construct a query that contains a final letter at a position where neither key has it
+        // (e.g., prefix with medial vs final `בנ-` -> `בן `).
+        const wrappedObj: Record<string, number> = {
+          [`בן ${firstKey}`]: 111,
+          [`בן ${secondKey}`]: 222,
+        };
+        const wrappedPreNorm = createNameDatabase(wrappedObj, { preNormalized: true });
+        const wrappedStandard = createNameDatabase(wrappedObj);
+        const wrappedQuery = `בנ-${unified}`;
+        const expectedWrappedWinner = `בן ${expectedWinner.canonical}`;
+
+        expect(wrappedPreNorm.lookup(wrappedQuery)).toEqual({
+          found: true,
+          canonical: expectedWrappedWinner,
+          count: 222,
+          source: "local_db",
+        });
+        expect(wrappedStandard.lookup(wrappedQuery)).toEqual({
+          found: true,
+          canonical: expectedWrappedWinner,
+          count: 222,
+          source: "local_db",
+        });
+        // Keep references used
+        expect(pairPreNorm.getCount()).toBe(2);
+        expect(pairStandard.getCount()).toBe(2);
+        expect(compoundPreNorm.lookup(fuzzyQuery).found).toBe(true);
+        expect(compoundStandard.lookup(fuzzyQuery).found).toBe(true);
+      }
+
+      // Also verify medial-only base entry is still found when queried with final letter
+      const medialOnlyDb = createNameDatabase({ אברהמ: 77 }, { preNormalized: true });
+      expect(medialOnlyDb.lookup("אברהם")).toEqual({
+        found: true,
+        canonical: "אברהמ",
+        count: 77,
+        source: "local_db",
+      });
+    });
+
+    it("skips fuzzy indexing and key enumeration on misses without final-eligible Hebrew letters", () => {
+      const keysSpy = vi.spyOn(Object, "keys");
+      const db = createNameDatabase(NAMES_DB, { preNormalized: true });
+
+      // Init for pre-normalized base must not call Object.keys
+      expect(keysSpy).not.toHaveBeenCalled();
+
+      // Exact hit does not enumerate keys or build fuzzyIndex
+      expect(db.lookup("דוד").found).toBe(true);
+      expect(keysSpy).not.toHaveBeenCalled();
+
+      // Misses without [כמנפצךםןףץ] must skip ensureFuzzyIndex
+      for (const nonEligibleMiss of ["אבג", "דהוז", "חטילס", "עקרשת", "אב-גד", "אב גד"]) {
+        expect(db.lookup(nonEligibleMiss)).toEqual({
+          found: false,
+          canonical: nonEligibleMiss,
+          count: 0,
+          source: "none",
+        });
+      }
+      expect(keysSpy).not.toHaveBeenCalled();
+
+      // Miss WITH a final-eligible letter triggers lazy ensureFuzzyIndex once
+      expect(db.lookup("אבגך").found).toBe(false);
+      expect(keysSpy).toHaveBeenCalledTimes(1);
+
+      // Subsequent eligible misses reuse the cached sparse fuzzyIndex
+      expect(db.lookup("אבגמ").found).toBe(false);
+      expect(keysSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it("never matches Object.prototype keys in pre-normalized mode", () => {
+      const db = createNameDatabase(NAMES_DB, { preNormalized: true });
+      for (const protoKey of [
+        "__proto__",
+        "constructor",
+        "prototype",
+        "toString",
+        "valueOf",
+        "hasOwnProperty",
+      ]) {
+        expect(db.lookup(protoKey)).toEqual({
+          found: false,
+          canonical: protoKey,
+          count: 0,
+          source: "none",
+        });
+        expect(db.getCountForKey(protoKey)).toBeUndefined();
+      }
+    });
+
+    it("gives remote data_gov_il hits precedence over base entries in fuzzy lookups without mutating getAllKeys()", async () => {
+      const fetchMock = vi.fn().mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          result: {
+            records: [{ שם: "זבולונים", 'סה"כ': "77" }],
+          },
+        }),
+      });
+      vi.stubGlobal("fetch", fetchMock);
+
+      const db = createNameDatabase(NAMES_DB, { preNormalized: true });
+      const keysBefore = db.getAllKeys();
+      const countBefore = db.getCount();
+
+      // Trigger fuzzyIndex before remote hit
+      expect(db.lookup("אבגך").found).toBe(false);
+
+      const remoteHit = await db.lookupWithFallback("זבולונימ");
+      expect(remoteHit).toEqual({
+        found: true,
+        canonical: "זבולונים",
+        count: 77,
+        source: "data_gov_il",
+      });
+
+      // Exact & fuzzy lookups resolve the remote entry; frozen getAllKeys() stays identical
+      expect(db.lookup("זבולונים")).toEqual(remoteHit);
+      expect(db.lookup("זבולונימ")).toEqual(remoteHit);
+      expect(db.getAllKeys()).toBe(keysBefore);
+      expect(Object.isFrozen(db.getAllKeys())).toBe(true);
+      expect(db.getCount()).toBe(countBefore + 1);
+      expect(db.getCountForKey("זבולונים")).toBe(77);
     });
   });
 
@@ -224,135 +418,433 @@ describe("database", () => {
       expect(offlineErr.found).toBe(false);
       expect(offlineErr.source).toBe("none");
     });
-  });
 
-  describe("parseCustomDbFile & custom DB overlay", () => {
-    it("parses RFC-4180 quoted CSV fields including comma-formatted numbers", () => {
-      expect(parseCsvLine('"אברהם","1,234"')).toEqual(["אברהם", "1,234"]);
-      expect(parseCsvLine('"רמב""ם","5,678"')).toEqual(['רמב"ם', "5,678"]);
+    it("deduplicates 5 concurrent lookupWithFallback calls for identical names and final-letter variants", async () => {
+      let resolveFetch!: (value: unknown) => void;
+      const fetchMock = vi.fn(
+        () =>
+          new Promise((resolve) => {
+            resolveFetch = resolve;
+          }),
+      );
+      vi.stubGlobal("fetch", fetchMock);
 
-      const csv = [
-        "\uFEFFשם,כמות",
-        '"אלישע","1,234"',
-        "ירמיהו,42",
-        "bad_latin,500",
-        "דוד,-10",
-        "__proto__,999",
-      ].join("\n");
+      const db = createNameDatabase({ דוד: 94200 });
+      const pending = Promise.all([
+        db.lookupWithFallback("פלונים"),
+        db.lookupWithFallback("פלונים"),
+        db.lookupWithFallback("פלונימ"),
+        db.lookupWithFallback("פלונים"),
+        db.lookupWithFallback("פלונימ"),
+      ]);
 
-      const parsed = parseCustomDbFile(csv, "names.csv");
-      expect(parsed.error).toBeUndefined();
-      expect(parsed.entries).toEqual({
-        אלישע: 1234,
-        ירמיהו: 42,
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+
+      resolveFetch({
+        ok: true,
+        json: async () => ({
+          result: {
+            records: [{ שם: "פלונים", 'סה"כ': "42" }],
+          },
+        }),
       });
-      expect(parsed.skipped).toBe(3);
+
+      const results = await pending;
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      for (const result of results) {
+        expect(result).toEqual({
+          found: true,
+          canonical: "פלונים",
+          count: 42,
+          source: "data_gov_il",
+        });
+      }
     });
 
-    it("blocks prototype-pollution keys in JSON and validates Hebrew keys & finite counts", () => {
-      const rawJson =
-        '{"__proto__": 10, "constructor": 20, "prototype": 30, "זבולון": 77, "bad": 5, "יונה": 0}';
-      const parsed = parseCustomDbFile(rawJson, "custom.json");
+    it("deduplicates concurrent misses and preserves each caller's own localResult.canonical", async () => {
+      let resolveFetch!: (value: unknown) => void;
+      const fetchMock = vi.fn(
+        () =>
+          new Promise((resolve) => {
+            resolveFetch = resolve;
+          }),
+      );
+      vi.stubGlobal("fetch", fetchMock);
 
-      expect(parsed.error).toBeUndefined();
-      expect(parsed.entries).toEqual({ זבולון: 77 });
-      expect(Object.prototype.hasOwnProperty.call(parsed.entries, "__proto__")).toBe(
-        false,
-      );
-      expect(Object.prototype.hasOwnProperty.call(parsed.entries, "constructor")).toBe(
-        false,
-      );
-      expect(({} as Record<string, unknown>)["polluted"]).toBeUndefined();
+      const db = createNameDatabase({ דוד: 94200 });
+      const inputs = ["זרובבלים", "זרובבלימ", "זרובבלים", "זרובבלימ", "זרובבלים"];
+      const pending = Promise.all(inputs.map((name) => db.lookupWithFallback(name)));
+
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+
+      resolveFetch({
+        ok: true,
+        json: async () => ({ result: { records: [] } }),
+      });
+
+      const results = await pending;
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(results.map((r) => r.canonical)).toEqual(inputs);
+      for (const result of results) {
+        expect(result.found).toBe(false);
+        expect(result.source).toBe("none");
+        expect(result.count).toBe(0);
+      }
     });
 
-    it("replaces counts idempotently on re-upload (NEVER doubles) and supports resetCustomDb", () => {
+    it("cleans up in-flight tracking after HTTP error, AbortController timeout, and thrown network errors", async () => {
       const db = createNameDatabase({ דוד: 94200 });
 
-      db.loadCustomEntries({ דוד: 500, זבולון: 17 });
-      expect(db.lookup("דוד")).toMatchObject({
-        found: true,
-        count: 500,
-        source: "custom_db",
-      });
-      expect(db.lookup("זבולון")).toMatchObject({
-        found: true,
-        count: 17,
-        source: "custom_db",
-      });
-      expect(db.getCustomCount()).toBe(2);
+      // 1. HTTP error with concurrent final-letter variants
+      let resolveHttpErr!: (value: unknown) => void;
+      const httpErrFetch = vi.fn(
+        () =>
+          new Promise((resolve) => {
+            resolveHttpErr = resolve;
+          }),
+      );
+      vi.stubGlobal("fetch", httpErrFetch);
+      const httpPending = Promise.all([
+        db.lookupWithFallback("שגיאתים"),
+        db.lookupWithFallback("שגיאתימ"),
+      ]);
+      expect(httpErrFetch).toHaveBeenCalledTimes(1);
+      resolveHttpErr({ ok: false, status: 500 });
+      const httpResults = await httpPending;
+      expect(httpResults.map((r) => r.canonical)).toEqual(["שגיאתים", "שגיאתימ"]);
+      expect(httpResults.every((r) => !r.found && r.source === "none")).toBe(true);
 
-      // Re-uploading the exact same entries MUST NOT double counts!
-      db.loadCustomEntries({ דוד: 500, זבולון: 17 });
-      expect(db.lookup("דוד").count).toBe(500);
-      expect(db.lookup("זבולון").count).toBe(17);
-      expect(db.getCustomCount()).toBe(2);
+      // 2. AbortController timeout with concurrent final-letter variants
+      const timeoutFetch = vi.fn(
+        (_url: string, init?: RequestInit) =>
+          new Promise((_resolve, reject) => {
+            init?.signal?.addEventListener("abort", () => {
+              reject(new DOMException("Aborted", "AbortError"));
+            });
+          }),
+      );
+      vi.stubGlobal("fetch", timeoutFetch);
+      const timeoutResults = await Promise.all([
+        db.lookupWithFallback("איטיותים", { timeoutMs: 120 }),
+        db.lookupWithFallback("איטיותימ", { timeoutMs: 120 }),
+      ]);
+      expect(timeoutFetch).toHaveBeenCalledTimes(1);
+      expect(timeoutResults.map((r) => r.canonical)).toEqual(["איטיותים", "איטיותימ"]);
+      expect(timeoutResults.every((r) => !r.found && r.source === "none")).toBe(true);
 
-      // Reset restores base DB
-      db.resetCustomDb();
-      expect(db.getCustomCount()).toBe(0);
-      expect(db.lookup("דוד")).toMatchObject({
-        found: true,
-        count: 94200,
-        source: "local_db",
+      // 3. Thrown network error (both rejected and synchronous throw)
+      let rejectNetErr!: (reason: unknown) => void;
+      const asyncErrFetch = vi.fn(
+        () =>
+          new Promise((_resolve, reject) => {
+            rejectNetErr = reject;
+          }),
+      );
+      vi.stubGlobal("fetch", asyncErrFetch);
+      const asyncErrPending = Promise.all([
+        db.lookupWithFallback("מנותקים"),
+        db.lookupWithFallback("מנותקימ"),
+      ]);
+      expect(asyncErrFetch).toHaveBeenCalledTimes(1);
+      rejectNetErr(new TypeError("Failed to fetch"));
+      const asyncErrResults = await asyncErrPending;
+      expect(asyncErrResults.map((r) => r.canonical)).toEqual(["מנותקים", "מנותקימ"]);
+      expect(asyncErrResults.every((r) => !r.found && r.source === "none")).toBe(true);
+
+      const syncErrFetch = vi.fn(() => {
+        throw new TypeError("Synchronous fetch failure");
       });
-      expect(db.lookup("זבולון").found).toBe(false);
+      vi.stubGlobal("fetch", syncErrFetch);
+      const syncErrResults = await Promise.all([
+        db.lookupWithFallback("קריסתים"),
+        db.lookupWithFallback("קריסתימ"),
+      ]);
+      expect(syncErrFetch).toHaveBeenCalledTimes(1);
+      expect(syncErrResults.map((r) => r.canonical)).toEqual(["קריסתים", "קריסתימ"]);
+      expect(syncErrResults.every((r) => !r.found && r.source === "none")).toBe(true);
     });
 
-    it("invalidates exactIndex, lazy fuzzyIndex, and frozen getAllKeys() on bundled NAMES_DB overlays", () => {
-      const db = createNameDatabase();
-      const initialKeys = db.getAllKeys();
-      expect(Object.isFrozen(initialKeys)).toBe(true);
+    it("keeps getAllKeys() reference identity unchanged on remote hits while updating lookup and counts", async () => {
+      const fetchMock = vi.fn().mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          result: {
+            records: [{ שם: "זבולוני", 'סה"כ': "1234" }],
+          },
+        }),
+      });
+      vi.stubGlobal("fetch", fetchMock);
 
-      // Prime lazy fuzzyIndex before applying custom entries
-      expect(db.lookup("אברהמ")).toEqual({
-        found: true,
-        canonical: "אברהם",
-        count: 70978,
-        source: "local_db",
-      });
+      const db = createNameDatabase(NAMES_DB, { preNormalized: true });
+      const keysBefore = db.getAllKeys();
+      const countBefore = db.getCount();
 
-      db.loadCustomEntries({ אברהם: 123, שםחדשייחודי: 7 });
-      const customKeys = db.getAllKeys();
-      expect(customKeys).not.toBe(initialKeys);
-      expect(Object.isFrozen(customKeys)).toBe(true);
-      expect(db.getCount()).toBe(NAMES_DB_COUNT + 1);
-      expect(db.lookup("אברהם")).toEqual({
+      const hit = await db.lookupWithFallback("זבולוני");
+      expect(hit).toEqual({
         found: true,
-        canonical: "אברהם",
-        count: 123,
-        source: "custom_db",
-      });
-      expect(db.lookup("אברהמ")).toEqual({
-        found: true,
-        canonical: "אברהם",
-        count: 123,
-        source: "custom_db",
-      });
-      expect(db.lookup("שםחדשייחודי")).toEqual({
-        found: true,
-        canonical: "שםחדשייחודי",
-        count: 7,
-        source: "custom_db",
+        canonical: "זבולוני",
+        count: 1234,
+        source: "data_gov_il",
       });
 
-      db.resetCustomDb();
-      const resetKeys = db.getAllKeys();
-      expect(resetKeys).not.toBe(customKeys);
-      expect(Object.isFrozen(resetKeys)).toBe(true);
-      expect(db.getCount()).toBe(NAMES_DB_COUNT);
-      expect(db.lookup("אברהמ")).toEqual({
-        found: true,
-        canonical: "אברהם",
-        count: 70978,
-        source: "local_db",
-      });
-      expect(db.lookup("שםחדשייחודי").found).toBe(false);
+      expect(db.getAllKeys()).toBe(keysBefore);
+      expect(Object.isFrozen(db.getAllKeys())).toBe(true);
+      expect(db.getCount()).toBe(countBefore + 1);
+      expect(db.getCountForKey("זבולוני")).toBe(1234);
+      expect(db.lookup("זבולוני")).toEqual(hit);
     });
 
-    it("enforces the 5 MB file size limit", () => {
-      const res = parseCustomDbFile("דוד,100", "huge.csv", MAX_CUSTOM_DB_BYTES + 1);
-      expect(res.error).toBeTruthy();
-      expect(Object.keys(res.entries)).toHaveLength(0);
+    it("issues only 1 fetch during concurrent scoreRound submissions of the same unlisted name", async () => {
+      let resolveFetch!: (value: unknown) => void;
+      const fetchMock = vi.fn(
+        () =>
+          new Promise((resolve) => {
+            resolveFetch = resolve;
+          }),
+      );
+      vi.stubGlobal("fetch", fetchMock);
+
+      const db = createNameDatabase({ דוד: 94200 });
+      const variants = ["פלונים", "פלונימ", "פלונים", "פלונימ", "פלונים"];
+      const players: Player[] = variants.map((_, idx) => ({
+        id: `p${idx + 1}`,
+        nickname: `Player ${idx + 1}`,
+        score: 0,
+        isBot: false,
+        isHost: idx === 0,
+        connected: true,
+        joinedMidRound: false,
+        streak: 0,
+        validRounds: 0,
+        firstPlaceCount: 0,
+        bestRarityCount: null,
+      }));
+      const submissions: Record<string, Submission> = {};
+      for (const [idx, rawName] of variants.entries()) {
+        const playerId = `p${idx + 1}`;
+        submissions[playerId] = {
+          playerId,
+          rawName,
+          normalizedName: rawName,
+          submittedAt: 1000 + idx,
+        };
+      }
+
+      const scoringPromise = scoreRound(players, submissions, "none", db);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+
+      resolveFetch({
+        ok: true,
+        json: async () => ({
+          result: {
+            records: [{ שם: "פלונים", 'סה"כ': "42" }],
+          },
+        }),
+      });
+
+      const roundResults = await scoringPromise;
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(roundResults).toHaveLength(5);
+      for (const result of roundResults) {
+        expect(result.status).toBe("duplicate");
+        expect(result.canonicalName).toBe("פלונים");
+        expect(result.count).toBe(42);
+      }
+    });
+  });
+
+  describe("lazy loadDefaultNameDatabase()", () => {
+    it("dynamically loads the bundled CBS dataset and caches the resulting instance", async () => {
+      const [db1, db2] = await Promise.all([loadDefaultNameDatabase(), loadDefaultNameDatabase()]);
+      expect(db1).toBe(db2);
+      expect(db1.getCount()).toBe(NAMES_DB_COUNT);
+      expect(db1.lookup("דוד")).toEqual({
+        found: true,
+        canonical: "דוד",
+        count: 97354,
+        source: "local_db",
+      });
+    });
+
+    it("clears the cached promise on failure so a subsequent retry succeeds", async () => {
+      const loader = vi
+        .fn<() => Promise<Readonly<Record<string, number>>>>()
+        .mockRejectedValueOnce(new Error("chunk network failure"))
+        .mockResolvedValueOnce({ דוד: 97354, עתליה: 885 });
+
+      __resetDefaultNameDatabaseForTests(loader);
+
+      await expect(loadDefaultNameDatabase()).rejects.toThrow("chunk network failure");
+      expect(loader).toHaveBeenCalledTimes(1);
+
+      const retriedDb = await loadDefaultNameDatabase();
+      expect(loader).toHaveBeenCalledTimes(2);
+      expect(retriedDb.lookup("עתליה")).toEqual({
+        found: true,
+        canonical: "עתליה",
+        count: 885,
+        source: "local_db",
+      });
+
+      // Subsequent calls reuse the cached database without invoking loader again
+      const cachedDb = await loadDefaultNameDatabase();
+      expect(cachedDb).toBe(retriedDb);
+      expect(loader).toHaveBeenCalledTimes(2);
+    });
+
+    it("lazily loads the bundled USA SSA dataset and resolves names offline without calling data.gov.il", async () => {
+      const fetchMock = vi.fn();
+      vi.stubGlobal("fetch", fetchMock);
+
+      const usDb = await loadDefaultNameDatabase("US");
+      expect(usDb.getCount()).toBe(105957);
+      expect(Object.isFrozen(usDb.getAllKeys())).toBe(true);
+
+      const hit = usDb.lookup("Mary");
+      expect(hit.found).toBe(true);
+      expect(hit.canonical).toBe("Mary");
+      expect(hit.count).toBeGreaterThan(4_000_000);
+      expect(hit.source).toBe("local_db");
+
+      // Misspelled English name miss must never call data.gov.il
+      const englishMiss = await usDb.lookupWithFallback("Notarealname");
+      expect(englishMiss).toEqual({
+        found: false,
+        canonical: "Notarealname",
+        count: 0,
+        source: "none",
+      });
+
+      // Even a valid Hebrew name or explicit skipNetwork: false on a US database must never call data.gov.il
+      const hebrewMiss = await usDb.lookupWithFallback("זבולוני");
+      expect(hebrewMiss.found).toBe(false);
+      expect(hebrewMiss.source).toBe("none");
+
+      const forcedFallbackMiss = await usDb.lookupWithFallback("זבולוני", { skipNetwork: false });
+      expect(forcedFallbackMiss.found).toBe(false);
+      expect(forcedFallbackMiss.source).toBe("none");
+
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("country-keyed loadDefaultNameDatabase()", () => {
+    it("caches IL and US NameDatabase instances independently and retries per country on failure", async () => {
+      const loader = vi
+        .fn<(country: "IL" | "US") => Promise<Readonly<Record<string, number>>>>()
+        .mockImplementation(async (country): Promise<Readonly<Record<string, number>>> => {
+          if (country === "US") {
+            return { Mary: 4140000, James: 5274520 };
+          }
+          return { דוד: 97354 };
+        });
+
+      __resetDefaultNameDatabaseForTests(loader);
+
+      const [ilDb, usDb] = await Promise.all([
+        loadDefaultNameDatabase("IL"),
+        loadDefaultNameDatabase("US"),
+      ]);
+      expect(ilDb).not.toBe(usDb);
+      expect(ilDb.lookup("דוד").found).toBe(true);
+      expect(usDb.lookup("Mary").found).toBe(true);
+      expect(loader).toHaveBeenCalledTimes(2);
+
+      // Re-fetching either country hits its own cached promise
+      expect(await loadDefaultNameDatabase("IL")).toBe(ilDb);
+      expect(await loadDefaultNameDatabase("US")).toBe(usDb);
+      expect(loader).toHaveBeenCalledTimes(2);
+
+      // Failure on US clears only US cache while IL remains cached
+      let failUs = true;
+      const flakyLoader = vi
+        .fn<(country: "IL" | "US") => Promise<Readonly<Record<string, number>>>>()
+        .mockImplementation(async (country): Promise<Readonly<Record<string, number>>> => {
+          if (country === "US" && failUs) {
+            throw new Error("US chunk failed");
+          }
+          return country === "US" ? { Olivia: 500000 } : { דוד: 97354 };
+        });
+      __resetDefaultNameDatabaseForTests(flakyLoader);
+
+      const cachedIl = await loadDefaultNameDatabase("IL");
+      await expect(loadDefaultNameDatabase("US")).rejects.toThrow("US chunk failed");
+      expect(await loadDefaultNameDatabase("IL")).toBe(cachedIl);
+
+      failUs = false;
+      const recoveredUs = await loadDefaultNameDatabase("US");
+      expect(recoveredUs.lookup("Olivia").found).toBe(true);
+    });
+  });
+
+  describe("US country mode", () => {
+    it("resolves accented, hyphenated, spaced, apostrophe, and uppercase queries locally", () => {
+      const usDb = createNameDatabase(
+        {
+          Jose: 580000,
+          Maryann: 42100,
+          Oconnor: 87,
+          Liam: 270000,
+        },
+        { country: "US" },
+      );
+
+      expect(usDb.country).toBe("US");
+      expect(usDb.lookup("José")).toEqual({
+        found: true,
+        canonical: "Jose",
+        count: 580000,
+        source: "local_db",
+      });
+      expect(usDb.lookup("Mary-Ann")).toEqual({
+        found: true,
+        canonical: "Maryann",
+        count: 42100,
+        source: "local_db",
+      });
+      expect(usDb.lookup("Mary Ann")).toEqual({
+        found: true,
+        canonical: "Maryann",
+        count: 42100,
+        source: "local_db",
+      });
+      expect(usDb.lookup("O'Connor")).toEqual({
+        found: true,
+        canonical: "Oconnor",
+        count: 87,
+        source: "local_db",
+      });
+      expect(usDb.lookup("LIAM")).toEqual({
+        found: true,
+        canonical: "Liam",
+        count: 270000,
+        source: "local_db",
+      });
+      expect(usDb.getCountForKey("mary-ann")).toBe(42100);
+    });
+
+    it("never calls fetch() to data.gov.il in lookupWithFallback when country is US", async () => {
+      const fetchMock = vi.fn();
+      vi.stubGlobal("fetch", fetchMock);
+
+      const usDb = createNameDatabase({ Liam: 270000 }, { country: "US" });
+
+      const hit = await usDb.lookupWithFallback("LIAM");
+      expect(hit).toEqual({
+        found: true,
+        canonical: "Liam",
+        count: 270000,
+        source: "local_db",
+      });
+
+      const miss = await usDb.lookupWithFallback("Zebulon");
+      expect(miss).toEqual({
+        found: false,
+        canonical: "Zebulon",
+        count: 0,
+        source: "none",
+      });
+      expect(fetchMock).not.toHaveBeenCalled();
     });
   });
 });

@@ -5,63 +5,113 @@
  * clean, focused submodules (`normalize`, `constraints`, `database`, `scoring`, `bots`, `room`).
  */
 
-export const ENGINE_MODULE_READY = true;
-
-export {
-  normalizeHebrewName,
-  unifyFinalLetters,
-  lettersOnly,
-  hasInvalidHebrewChars,
-  isValidHebrewName,
-  MAX_NAME_LENGTH,
-  MIN_NAME_LETTERS,
-} from "./normalize";
-
-export {
-  ROUND_CONSTRAINTS,
-  getConstraintById,
-  matchesConstraint,
-  validateLiveInput,
-  selectNextConstraint,
-} from "./constraints";
-
-export {
-  parseCustomDbFile,
-  createNameDatabase,
-  parseCsvLine,
-  extractRecordCount,
-  DATA_GOV_RESOURCE_ID,
-  DATA_GOV_ENDPOINT,
-  DEFAULT_LOOKUP_TIMEOUT_MS,
-  MAX_CUSTOM_DB_BYTES,
-  MAX_CUSTOM_DB_ROWS,
-} from "./database";
-export type { CustomDbParseResult, NameDatabase } from "./database";
-
-export {
-  getRarityTier,
-  computeRarityPct,
-  scoreRound,
-  rankLeaderboard,
-  computePodium,
-  computeMostConsistent,
-  formatShareSummary,
-  ULTRA_RARE_THRESHOLD,
-  ULTRA_RARE_BONUS_POINTS,
-} from "./scoring";
-
 export {
   BOT_PERSONAS,
-  MAX_BOTS_PER_ROOM,
-  createBotPlayer,
-  pickBotGuess,
+  classifyBucket,
   computeBotDelayMs,
+  createBotPlayer,
+  MAX_BOTS_PER_ROOM,
+  pickBotGuess,
 } from "./bots";
+export {
+  type BotBucketThresholds,
+  COUNTRY_CALIBRATIONS,
+  type CountryCalibration,
+  type CountryCalibrationInput,
+  getCountryCalibration,
+  IL_CALIBRATION,
+  type RarityTierThresholds,
+  US_CALIBRATION,
+} from "./calibration";
 
 export {
-  generateRoomCode,
-  createRoomState,
-  sanitizeRoomForPeer,
-  disambiguateNickname,
+  ALL_ACTIVE_CONSTRAINT_IDS,
+  CLASSIC_ACTIVE_CONSTRAINT_IDS,
+  CONSTRAINTS_BY_COUNTRY,
+  getAllActiveConstraintIds,
+  getClassicActiveConstraintIds,
+  getConstraintById,
+  getConstraintsForCountry,
+  getSpicyActiveConstraintIds,
+  matchesConstraint,
+  ROUND_CONSTRAINTS,
+  SPICY_ACTIVE_CONSTRAINT_IDS,
+  selectNextConstraint,
+  US_ROUND_CONSTRAINTS,
+  validateLiveInput,
+} from "./constraints";
+export {
+  createDailyRng,
+  createMulberry32,
+  DAILY_LAUNCH_DATE_KEY,
+  DAILY_ROUNDS_COUNT,
+  DAILY_TIMEZONE,
+  DAILY_TIMEZONE_LABELS,
+  DAILY_TIMEZONES,
+  formatDailyCountdown,
+  generateDailyConstraints,
+  getDailyDateKey,
+  getDailyPuzzleNumber,
+  getDailyTimezone,
+  getDailyTimezoneLabel,
+  getMsUntilNextDailyReset,
+  getNextDateKey,
+  getPreviousDateKey,
+  hashDailySeed,
+  isValidDailyDateKey,
+} from "./daily";
+export type { CreateNameDatabaseOptions, NameDatabase } from "./database";
+export {
+  createNameDatabase,
+  extractRecordCount,
+  loadDefaultNameDatabase,
+  loadNameDatabaseForCountry,
+} from "./database";
+export type { CountryCode, CountryNormalizer } from "./normalize";
+export {
+  DEFAULT_COUNTRY_CODE,
+  foldLatinForMatching,
+  getCountryNormalizer,
+  hasInvalidEnglishChars,
+  hasInvalidHebrewChars,
+  hasInvalidLatinChars,
+  isValidEnglishName,
+  isValidHebrewName,
+  isValidLatinName,
+  latinLettersOnly,
+  lettersOnly,
+  MAX_NAME_LENGTH,
+  MIN_NAME_LETTERS,
+  normalizeEnglishName,
+  normalizeHebrewName,
+  normalizeLatinName,
+  normalizeNameForCountry,
+  US_MAX_NAME_LETTERS,
+  unifyFinalLetters,
+} from "./normalize";
+export {
   areAllActiveSubmitted,
+  createRoomState,
+  disambiguateNickname,
+  generateRoomCode,
+  getConnectedSpectatorCount,
+  sanitizeRoomForPeer,
 } from "./room";
+export {
+  computeMostConsistent,
+  computePodium,
+  computeRarityPct,
+  type DailyRoundOutcome,
+  type DailyShareSummaryInput,
+  extractDailyRoundOutcomes,
+  type FormatShareSummaryOptions,
+  formatDailyRarityGrid,
+  formatDailyShareSummary,
+  formatShareSummary,
+  getRarityTier,
+  RARITY_TIER_EMOJI,
+  rankLeaderboard,
+  scoreRound,
+  ULTRA_RARE_BONUS_POINTS,
+  ULTRA_RARE_THRESHOLD,
+} from "./scoring";

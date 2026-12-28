@@ -2,9 +2,10 @@
  * Wire protocol constants, PeerJS structural adapters, and BroadcastChannel envelope helpers.
  */
 
-import Peer from "peerjs";
-import type { ClientToHostMessage, HostToClientMessage } from "@/types";
+import type { ClientToHostMessage, CountryCode, HostToClientMessage } from "@/types";
 import {
+  DEFAULT_COUNTRY_CODE,
+  isSafeIdentifier,
   isValidClientMessage,
   isValidHostMessage,
   isValidRoomCode,
@@ -14,8 +15,29 @@ import {
 export const PEER_ID_PREFIX = "namesis-";
 export const BROADCAST_CHANNEL_NAME = "namesis_channel_v2";
 export const PLAYER_SESSION_STORAGE_KEY = "namesis_player_session_v1";
+export const HOST_SESSION_STORAGE_KEY = "namesis_host_session_v1";
+export const SOLO_NICKNAME_STORAGE_KEY = "namesis_solo_nickname_v1";
+export const PLAYER_AVATAR_STORAGE_KEY = "namesis_player_avatar_v1";
+export const PLAYER_PROFILE_STORAGE_KEY = "namesis_player_profile_v1";
+export const SOLO_CAREER_STATS_STORAGE_KEY = "namesis_solo_career_stats_v1";
+export const DAILY_CHALLENGE_STORAGE_KEY = "namesis_daily_challenge_v1";
+
+export function getSoloCareerStatsStorageKey(country: CountryCode = DEFAULT_COUNTRY_CODE): string {
+  return `${SOLO_CAREER_STATS_STORAGE_KEY}:${country}`;
+}
+
+export function getDailyChallengeStorageKey(country: CountryCode = DEFAULT_COUNTRY_CODE): string {
+  return `${DAILY_CHALLENGE_STORAGE_KEY}:${country}`;
+}
 export const RELAY_API_ENDPOINT = "/api/room";
 export const DEFAULT_RELAY_POLL_INTERVAL_MS = 750;
+export const DEFAULT_RELAY_IDLE_POLL_INTERVAL_MS = 3000;
+export const DEFAULT_RELAY_HIDDEN_POLL_INTERVAL_MS = 4_000;
+export const DEFAULT_RELAY_CLIENT_TIMEOUT_MS = 12_000;
+export const DEFAULT_RELAY_LIVENESS_SWEEP_INTERVAL_MS = 2_000;
+export const DEFAULT_RELAY_RECONNECTING_ERRORS = 2;
+export const DEFAULT_RELAY_MAX_CONSECUTIVE_ERRORS = 5;
+export const INVALID_REJOIN_REASON = "לא הצלחנו לשחזר את החיבור הקודם לחדר. נסו להצטרף מחדש.";
 
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 
@@ -76,8 +98,6 @@ export const DEFAULT_ICE_SERVERS: ReadonlyArray<{ urls: string | string[] }> = [
   { urls: "stun:stun.cloudflare.com:3478" },
 ];
 
-const ROOM_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-
 export interface PeerErrorLike {
   type?: string;
   message?: string;
@@ -111,7 +131,7 @@ export interface PeerLike {
   on(event: "error", cb: (err: PeerErrorLike) => void): unknown;
 }
 
-export type PeerFactory = (id?: string) => PeerLike;
+export type PeerFactory = (id?: string) => PeerLike | Promise<PeerLike>;
 
 export interface BroadcastChannelMessageEventLike {
   data: unknown;
@@ -170,7 +190,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function isNonEmptyId(value: unknown): value is string {
-  return typeof value === "string" && value.trim().length >= 2 && value.length <= 128;
+  return isSafeIdentifier(value, 2, 128);
 }
 
 export function isValidBroadcastEnvelope(value: unknown): value is BroadcastEnvelope {
@@ -199,15 +219,6 @@ export function peerIdForRoom(roomCode: string): string {
   return `${PEER_ID_PREFIX}${sanitizeRoomCode(roomCode)}`;
 }
 
-export function generateFallbackRoomCode(): string {
-  let code = "";
-  for (let i = 0; i < 5; i += 1) {
-    const idx = Math.floor(Math.random() * ROOM_CODE_ALPHABET.length);
-    code += ROOM_CODE_ALPHABET[idx] ?? "A";
-  }
-  return code;
-}
-
 export function createUniqueSenderId(): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
     return `tab_${crypto.randomUUID()}`;
@@ -215,24 +226,38 @@ export function createUniqueSenderId(): string {
   return `tab_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
 }
 
-export function createDefaultPeer(id?: string): PeerLike {
+type PeerConstructor = typeof import("peerjs").default;
+
+let peerConstructorPromise: Promise<PeerConstructor> | null = null;
+
+function loadPeerConstructor(): Promise<PeerConstructor> {
+  if (!peerConstructorPromise) {
+    peerConstructorPromise = import("peerjs")
+      .then((mod) => mod.default)
+      .catch((err) => {
+        peerConstructorPromise = null;
+        throw err;
+      });
+  }
+  return peerConstructorPromise;
+}
+
+export async function createDefaultPeer(id?: string): Promise<PeerLike> {
+  const PeerCtor = await loadPeerConstructor();
   const isSecure =
-    typeof window !== "undefined" && window.location
-      ? window.location.protocol === "https:"
-      : true;
+    typeof window !== "undefined" && window.location ? window.location.protocol === "https:" : true;
   const peerOptions = {
     debug: 0,
     secure: isSecure,
     pingInterval: DEFAULT_PEER_PING_INTERVAL_MS,
     config: {
       iceServers: DEFAULT_ICE_SERVERS.map((entry) => ({ ...entry })),
-      sdpSemantics: "unified-plan",
     },
   };
   if (id) {
-    return new Peer(id, peerOptions) as unknown as PeerLike;
+    return new PeerCtor(id, peerOptions) as unknown as PeerLike;
   }
-  return new Peer(peerOptions) as unknown as PeerLike;
+  return new PeerCtor(peerOptions) as unknown as PeerLike;
 }
 
 export function createDefaultBroadcastChannel(name: string): BroadcastChannelLike | null {

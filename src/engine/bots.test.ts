@@ -1,17 +1,30 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { NAMES_DB } from "@/data/namesDb";
+import { loadNamesDb } from "@/data/namesMeta";
 import type { Player } from "@/types";
 import {
+  __getBucketedPoolForTests,
   BOT_PERSONAS,
+  classifyBucket,
   computeBotDelayMs,
   createBotPlayer,
   MAX_BOTS_PER_ROOM,
   pickBotGuess,
 } from "./bots";
-import { matchesConstraint, ROUND_CONSTRAINTS } from "./constraints";
+import { US_CALIBRATION } from "./calibration";
+import { matchesConstraint, ROUND_CONSTRAINTS, US_ROUND_CONSTRAINTS } from "./constraints";
 import { createNameDatabase } from "./database";
-import { normalizeHebrewName, unifyFinalLetters } from "./normalize";
+import {
+  foldLatinForMatching,
+  normalizeHebrewName,
+  normalizeLatinName,
+  unifyFinalLetters,
+} from "./normalize";
 
 describe("bots", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
   it("creates up to 6 distinct Hebrew bot personas and returns null beyond capacity", () => {
     const players: Record<string, Player> = {};
     const names = new Set<string>();
@@ -32,7 +45,7 @@ describe("bots", () => {
   });
 
   it("picks constraint-valid names across all 18 constraints and avoids duplicate bot picks", () => {
-    const db = createNameDatabase();
+    const db = createNameDatabase(NAMES_DB);
 
     for (const constraint of ROUND_CONSTRAINTS) {
       const picked = new Set<string>();
@@ -54,7 +67,7 @@ describe("bots", () => {
   });
 
   it("samples rarer names on hard difficulty than on easy difficulty", () => {
-    const db = createNameDatabase();
+    const db = createNameDatabase(NAMES_DB);
     let easyTotal = 0;
     let hardTotal = 0;
     const samples = 120;
@@ -122,5 +135,266 @@ describe("bots", () => {
     }
     const elapsedMs = performance.now() - start;
     expect(elapsedMs).toBeLessThan(500);
+  });
+
+  it("keeps db.getAllKeys() stable and botPoolCache warm after remote lookupWithFallback hits", async () => {
+    const fetchMock = vi.fn().mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        result: {
+          records: [{ שם: "זבולוני", 'סה"כ': "1234" }],
+        },
+      }),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const db = createNameDatabase(NAMES_DB, { preNormalized: true });
+    const keysBefore = db.getAllKeys();
+    const countSpy = vi.spyOn(db, "getCountForKey");
+    const constraints = ["none", "starts_alef", "len_4", "contains_shin", "ends_he"] as const;
+
+    // Warm botPoolCache across 5 constraints
+    for (const constraintId of constraints) {
+      const guess = pickBotGuess(constraintId, "medium", db, new Set());
+      expect(matchesConstraint(guess, constraintId)).toBe(true);
+    }
+    expect(countSpy.mock.calls.length).toBeGreaterThan(0);
+    countSpy.mockClear();
+
+    // Remote hit must not replace getAllKeys() or invalidate botPoolCache
+    const remoteHit = await db.lookupWithFallback("זבולוני");
+    expect(remoteHit).toEqual({
+      found: true,
+      canonical: "זבולוני",
+      count: 1234,
+      source: "data_gov_il",
+    });
+    expect(db.getAllKeys()).toBe(keysBefore);
+
+    // Subsequent pickBotGuess calls must hit warm cache without rescanning keys
+    for (const constraintId of constraints) {
+      const guess = pickBotGuess(constraintId, "medium", db, new Set());
+      expect(matchesConstraint(guess, constraintId)).toBe(true);
+    }
+    expect(countSpy).not.toHaveBeenCalled();
+  });
+
+  describe("per-country calibration profiles (US & IL)", () => {
+    it("creates up to 6 distinct English US bot personas with no Hebrew labels and returns null beyond capacity", () => {
+      const players: Record<string, Player> = {};
+      const names = new Set<string>();
+      const emojis = new Set<string>();
+      const tags = new Set<string>();
+      const colors = new Set<string>();
+
+      for (let i = 0; i < US_CALIBRATION.botPersonas.length; i++) {
+        const bot = createBotPlayer(players, "medium", false, "US");
+        expect(bot).not.toBeNull();
+        expect(bot!.isBot).toBe(true);
+        expect(bot!.nickname).toMatch(/\(Bot\)$/);
+        expect(bot!.nickname).not.toMatch(/[\u0590-\u05FF]/);
+        expect(bot!.botTag).toBeTruthy();
+        expect(bot!.botTag).not.toMatch(/[\u0590-\u05FF]/);
+        expect(names.has(bot!.nickname)).toBe(false);
+        expect(emojis.has(bot!.botEmoji!)).toBe(false);
+        expect(tags.has(bot!.botTag!)).toBe(false);
+        expect(colors.has(bot!.avatarColor!)).toBe(false);
+
+        names.add(bot!.nickname);
+        emojis.add(bot!.botEmoji!);
+        tags.add(bot!.botTag!);
+        colors.add(bot!.avatarColor!);
+        players[bot!.id] = bot!;
+      }
+
+      expect(names.size).toBe(6);
+      expect(createBotPlayer(players, "medium", false, "US")).toBeNull();
+    });
+
+    it('falls back to "James" for US and "דוד" for IL when the database is empty', () => {
+      const emptyDb = createNameDatabase({});
+      expect(pickBotGuess("none", "medium", emptyDb, new Set(), Math.random, "US")).toBe("James");
+      expect(pickBotGuess("none", "medium", emptyDb, new Set(), Math.random, "IL")).toBe("דוד");
+      expect(pickBotGuess("none", "medium", emptyDb, new Set())).toBe("דוד");
+    });
+
+    it("classifies US SSA counts across all 4 bot buckets and samples rarer names on hard vs easy", () => {
+      expect(classifyBucket(5_274_520, "US")).toBe(0);
+      expect(classifyBucket(100_000, "US")).toBe(0);
+      expect(classifyBucket(99_999, "US")).toBe(1);
+      expect(classifyBucket(15_000, "US")).toBe(1);
+      expect(classifyBucket(14_999, "US")).toBe(2);
+      expect(classifyBucket(2_000, "US")).toBe(2);
+      expect(classifyBucket(1_999, "US")).toBe(3);
+      expect(classifyBucket(5, "US")).toBe(3);
+
+      const usEntries: Record<string, number> = {
+        James: 5_274_520,
+        Mary: 4_140_000,
+        Olivia: 500_000,
+        Caleb: 60_000,
+        Maren: 25_000,
+        Soren: 8_000,
+        Elowen: 3_500,
+        Zephyrine: 120,
+        Aureliax: 15,
+      };
+      const usDb = createNameDatabase(usEntries, { preNormalized: true });
+
+      let seed = 1337;
+      const rng = (): number => {
+        seed = (seed * 1664525 + 1013904223) % 4294967296;
+        return seed / 4294967296;
+      };
+
+      let easyTotal = 0;
+      let hardTotal = 0;
+      const samples = 100;
+      for (let i = 0; i < samples; i++) {
+        const easyPick = pickBotGuess("none", "easy", usDb, new Set(), rng, "US");
+        const hardPick = pickBotGuess("none", "hard", usDb, new Set(), rng, "US");
+        easyTotal += usDb.getCountForKey(easyPick) ?? 0;
+        hardTotal += usDb.getCountForKey(hardPick) ?? 0;
+      }
+
+      expect(hardTotal / samples).toBeLessThan(easyTotal / samples / 5);
+    });
+
+    it("keys the bot pool cache by both database instance and calibration profile", () => {
+      // Name at count 20_000 is bucket 0 (common) in IL (>= 12,000)
+      // but bucket 1 (medium) in US (15,000..99,999).
+      // Name at count 1_000 is bucket 2 (uncommon) in IL (500..2,999)
+      // but bucket 3 (rare) in US (< 2,000).
+      const sharedDb = createNameDatabase(
+        {
+          Alpha: 20_000,
+          Beta: 1_000,
+        },
+        { preNormalized: true },
+      );
+
+      // Force roll = 0.0 -> easy picks bucket 0; roll = 0.99 -> hard picks bucket 3
+      const pickCommonRng = () => 0.0;
+      const pickRareRng = () => 0.99;
+
+      // Warm cache with IL first
+      expect(pickBotGuess("none", "easy", sharedDb, new Set(), pickCommonRng, "IL")).toBe("Alpha");
+      expect(pickBotGuess("none", "hard", sharedDb, new Set(), pickRareRng, "IL")).toBe("Beta");
+
+      // Switching to US on the SAME db must re-bucket with US thresholds instead of reusing IL buckets
+      const countSpy = vi.spyOn(sharedDb, "getCountForKey");
+      expect(pickBotGuess("none", "hard", sharedDb, new Set(), pickRareRng, "US")).toBe("Beta");
+      expect(countSpy).toHaveBeenCalled();
+
+      // Subsequent US call hits warm US cache
+      countSpy.mockClear();
+      expect(pickBotGuess("none", "easy", sharedDb, new Set(), pickCommonRng, "US")).toBe("Alpha");
+      expect(countSpy).not.toHaveBeenCalled();
+    });
+  });
+
+  it("picks constraint-valid, non-duplicate US English names across all 18 US constraints", async () => {
+    const usaRaw = await loadNamesDb("US");
+    const usaDb = createNameDatabase(usaRaw, { preNormalized: true, country: "US" });
+
+    for (const constraint of US_ROUND_CONSTRAINTS) {
+      const picked = new Set<string>();
+      const pickedFolded = new Set<string>();
+
+      for (let botIdx = 0; botIdx < 6; botIdx++) {
+        const guess = pickBotGuess(constraint.id, "medium", usaDb, picked, Math.random, "US");
+        expect(
+          matchesConstraint(guess, constraint.id, "US"),
+          `US bot pick "${guess}" failed constraint "${constraint.id}"`,
+        ).toBe(true);
+
+        const folded = foldLatinForMatching(normalizeLatinName(guess));
+        expect(pickedFolded.has(folded)).toBe(false);
+        picked.add(guess);
+        pickedFolded.add(folded);
+      }
+    }
+  });
+
+  it("deduplicates US variants like Mary-Ann and maryann in pickBotGuess", () => {
+    const usDb = createNameDatabase(
+      {
+        Maryann: 4200,
+        Liam: 4100,
+      },
+      { country: "US" },
+    );
+
+    const alreadyPicked = new Set(["Mary-Ann"]);
+    const pick = pickBotGuess("none", "medium", usDb, alreadyPicked, () => 0);
+    expect(pick).toBe("Liam");
+
+    const alreadyPickedLower = new Set(["maryann"]);
+    const pick2 = pickBotGuess("none", "medium", usDb, alreadyPickedLower, () => 0);
+    expect(pick2).toBe("Liam");
+  });
+
+  it("builds identical matching keys and rarity buckets as a full scan across all 18 constraints and small DBs", () => {
+    const classifyRef = (count: number): 0 | 1 | 2 | 3 => {
+      if (count >= 12000) return 0;
+      if (count >= 3000) return 1;
+      if (count >= 500) return 2;
+      return 3;
+    };
+
+    const assertPoolMatchesFullScan = (
+      db: ReturnType<typeof createNameDatabase>,
+      label: string,
+    ): void => {
+      const allKeys = db.getAllKeys();
+      for (const constraint of ROUND_CONSTRAINTS) {
+        const expectedAll =
+          constraint.id === "none" ? [...allKeys] : allKeys.filter((k) => constraint.matcher(k));
+        const expectedBuckets: [string[], string[], string[], string[]] = [[], [], [], []];
+        for (const key of expectedAll) {
+          const count = db.getCountForKey(key) ?? 5000;
+          expectedBuckets[classifyRef(count)].push(key);
+        }
+
+        const actual = __getBucketedPoolForTests(db, constraint.id);
+        expect(
+          [...actual.all].sort(),
+          `${label} "${constraint.id}" matching keys mismatch`,
+        ).toEqual([...expectedAll].sort());
+
+        for (let b = 0; b < 4; b += 1) {
+          expect(
+            actual.buckets[b as 0 | 1 | 2 | 3].length,
+            `${label} "${constraint.id}" bucket ${b} count mismatch`,
+          ).toBe(expectedBuckets[b as 0 | 1 | 2 | 3].length);
+          expect(
+            [...actual.buckets[b as 0 | 1 | 2 | 3]].sort(),
+            `${label} "${constraint.id}" bucket ${b} keys mismatch`,
+          ).toEqual([...expectedBuckets[b as 0 | 1 | 2 | 3]].sort());
+        }
+      }
+    };
+
+    const fullDb = createNameDatabase(NAMES_DB, { preNormalized: true });
+    assertPoolMatchesFullScan(fullDb, "NAMES_DB");
+
+    // Explicitly verify unisex pool includes medial variant "ריפ" alongside "ריף" (334 total)
+    const unisexPool = __getBucketedPoolForTests(fullDb, "unisex");
+    expect(unisexPool.all).toHaveLength(334);
+    expect(unisexPool.all).toContain("ריף");
+    expect(unisexPool.all).toContain("ריפ");
+
+    // Small custom NameDatabase (allKeys.length <= UNISEX_CANDIDATE_KEYS.length)
+    const smallDb = createNameDatabase({
+      נועם: 15000,
+      נועמ: 4000,
+      "לי אור": 800,
+      ריפ: 200,
+      דוד: 25000,
+      תומר: 6000,
+    });
+    assertPoolMatchesFullScan(smallDb, "smallDb");
+    const smallUnisex = __getBucketedPoolForTests(smallDb, "unisex");
+    expect([...smallUnisex.all].sort()).toEqual(["לי אור", "נועמ", "נועם", "ריפ"].sort());
   });
 });

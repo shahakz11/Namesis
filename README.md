@@ -44,16 +44,35 @@
 Requires **Node.js 22 LTS** (`>=22.12.0`).
 
 ```bash
-# 1. Install dependencies
+# 1. Install dependencies (automatically installs Husky pre-commit hooks)
 npm install
 
 # 2. Start the local Vite dev server
 npm run dev
 ```
 
-### Typecheck, Testing & Production Build
+### Pre-Commit Hooks
+
+`npm install` runs the `prepare` script (`husky`) to configure `.husky/pre-commit` automatically. On every `git commit`, Husky runs `npx lint-staged` (`lint-staged.config.mjs`):
+
+- **Staged `.ts` / `.tsx` files:** runs `npm run typecheck` (`tsc --noEmit`) and `vitest related --run --passWithNoTests` for tests affected by the staged files. If either check fails, the commit is aborted.
+- **Docs or asset-only commits** (no `.ts` / `.tsx` files staged): skips TypeScript compilation and Vitest so commits complete immediately.
+
+### Linting, Formatting, Typecheck, Testing & Production Build
 
 ```bash
+# Run Biome linter across src/, server/, vite.config.ts, and CSS
+npm run lint
+
+# Auto-format files with Biome
+npm run format
+
+# Verify formatting without modifying files (CI parity)
+npm run format:check
+
+# Run unified Biome lint, format, and import-order checks
+npm run check
+
 # Run strict TypeScript typecheck
 npm run typecheck
 
@@ -63,8 +82,14 @@ npm test
 # Watch mode for unit tests
 npm run test:watch
 
+# Run pre-commit checks manually on staged files
+npx lint-staged
+
 # Build optimized production bundle to dist/
 npm run build
+
+# Run unit tests and build production bundle & server (used by Cloud Run & Vercel)
+npm run build:deploy
 
 # Preview the production build locally
 npm run preview
@@ -74,12 +99,12 @@ npm run preview
 
 ## Deployment
 
-Namesis builds to a static Vite bundle (`dist/`) and includes ready-to-use security headers, immutable asset caching, and SPA fallback routing.
+Namesis builds to a static Vite bundle (`dist/`) plus a standalone Node.js server (`dist-server/`) with ready-to-use security headers, immutable asset caching, `/api/room` relay, and SPA fallback routing. Both Cloud Run and Vercel run `npm run build:deploy` (`npm test && npm run build`) so the full Vitest unit test suite must pass before production builds are deployed.
 
 ### Deploy to Vercel
 
 1. Push this repository to GitHub, GitLab, or Bitbucket.
-2. Import the repository in [Vercel](https://vercel.com/new) — `vercel.json` is automatically detected (`npm run build` -> `dist`).
+2. Import the repository in [Vercel](https://vercel.com/new) — `vercel.json` is automatically detected (`npm run build:deploy` -> runs `npm test` before `npm run build` -> publishes `dist/`).
 3. Click **Deploy**.
 
 Or via CLI:
@@ -90,7 +115,7 @@ npx vercel --prod
 
 ### Deploy to Google Cloud Run (Antigravity App)
 
-1. Push to `main` — [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml) runs `npm ci`, `npm run typecheck`, `npm test`, `npm run build`, and deploys to Google Cloud Run (`namesis` in `europe-west3`).
+1. Push to `main` — [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml) runs `npm ci`, `npm run check`, `npm run build:deploy` (`npm test && npm run build`), and deploys to Google Cloud Run (`namesis` in `europe-west3`).
 2. Configure `GCP_WORKLOAD_IDENTITY_PROVIDER` and `GCP_SERVICE_ACCOUNT` in GitHub repository secrets for automated CI/CD deploys.
 
 Or deploy directly via `gcloud`:
@@ -106,7 +131,7 @@ CLOUDSDK_CORE_INTERACTIVE_UX_STYLE=OFF gcloud alpha run deploy namesis \
 
 ### Any Static Host
 
-Run `npm run build` and upload the generated `dist/` directory to Cloudflare Pages, GitHub Pages, AWS S3/CloudFront, or any static file server configured with an SPA fallback to `index.html`.
+Run `npm run build:deploy` (to verify unit tests before bundling) or `npm run build` and upload the generated `dist/` directory to Cloudflare Pages, GitHub Pages, AWS S3/CloudFront, or any static file server configured with an SPA fallback to `index.html`.
 
 ---
 

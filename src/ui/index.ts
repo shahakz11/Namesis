@@ -2,17 +2,47 @@
  * UI & Presentation module barrel exports.
  */
 
-export const UI_MODULE_READY = true;
-
-export { mountNamesisApp } from "./app";
+export { type DocumentTitleOptions, formatDocumentTitle, mountNamesisApp } from "./app";
+export {
+  createHostStatusBanner,
+  type HostBannerAlertStatus,
+  type HostStatusBannerCallbacks,
+  type HostStatusBannerView,
+  isHostBannerAlertStatus,
+} from "./components/hostStatusBanner";
 export {
   buildNameInsightsBody,
-  createWinnerInsightsCard,
+  createNameInsightsCard,
+  type NameInsightCandidate,
+  type NameInsightsCardHandle,
+  type NameInsightsCardOptions,
 } from "./components/nameInsightsCard";
-export { escapeHtml } from "./dom";
-export { openExitConfirmModal, openHowToPlayModal } from "./modals";
+export {
+  createRadioPillGroup,
+  type RadioPillGroupOptions,
+  type RadioPillGroupView,
+  type RadioPillOption,
+} from "./components/radioPillGroup";
+export {
+  focusFirstAvailable,
+  isFocusWithin,
+  type ListFocusRestoreOptions,
+  mutateContainerPreservingFocus,
+  replaceChildrenPreservingFocus,
+  setFieldError,
+  transferFocusIfContained,
+} from "./dom";
+export {
+  createHostReconnectingOverlay,
+  type HostReconnectOverlayHandle,
+  type HostReconnectOverlayOptions,
+  type HostReconnectOverlayState,
+  openExitConfirmModal,
+  openHowToPlayModal,
+  openRoomInviteModal,
+} from "./modals";
 export { createCountdownScreen } from "./screens/countdown";
-export { createHomeScreen } from "./screens/home";
+export { createHomeScreen, type HomeJoinErrorField } from "./screens/home";
 export { createInputScreen } from "./screens/input";
 export { createLobbyScreen } from "./screens/lobby";
 export { createPodiumScreen } from "./screens/podium";

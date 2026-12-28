@@ -13,46 +13,70 @@
  */
 
 import type {
+  AppRole,
+  AvatarColor,
+  AvatarEmoji,
   ClientToHostMessage,
   HostToClientMessage,
   PeerStatus,
+  PlayerAvatar,
+  ReactionBurst,
+  ReactionEmoji,
   RoomState,
   SanitizedRoomState,
 } from "@/types";
-import { isValidClientMessage, isValidRoomCode, sanitizeRoomCode } from "@/types";
+import {
+  generateRoomCode,
+  getOwnRecordValue,
+  isReservedLocalPlayerId,
+  isValidClientMessage,
+  isValidHostMessage,
+  isValidReconnectToken,
+  isValidRoomCode,
+  MAX_PLAYERS_PER_ROOM,
+  MAX_SPECTATORS_PER_ROOM,
+  sanitizeRoomCode,
+} from "@/types";
 import {
   BROADCAST_CHANNEL_NAME,
-  DEFAULT_HOST_RECONNECT_BASE_DELAY_MS,
-  DEFAULT_KICK_CLOSE_DELAY_MS,
-  DEFAULT_RELAY_POLL_INTERVAL_MS,
-  MAX_HOST_RECONNECT_ATTEMPTS,
-  MAX_UNAVAILABLE_ID_RETRIES,
-  RELAY_API_ENDPOINT,
-  createDefaultBroadcastChannel,
-  createDefaultFetch,
-  createDefaultPeer,
-  createUniqueSenderId,
-  generateFallbackRoomCode,
-  isValidBroadcastEnvelope,
-  peerIdForRoom,
-  postRelayJson,
-  type BroadcastChannelFactory,
   type BroadcastChannelLike,
   type BroadcastEnvelope,
+  createDefaultPeer,
+  createUniqueSenderId,
   type DataConnectionLike,
-  type FetchLike,
+  DEFAULT_HOST_RECONNECT_BASE_DELAY_MS,
+  DEFAULT_KICK_CLOSE_DELAY_MS,
+  DEFAULT_RELAY_CLIENT_TIMEOUT_MS,
+  DEFAULT_RELAY_IDLE_POLL_INTERVAL_MS,
+  DEFAULT_RELAY_LIVENESS_SWEEP_INTERVAL_MS,
+  DEFAULT_RELAY_MAX_CONSECUTIVE_ERRORS,
+  DEFAULT_RELAY_RECONNECTING_ERRORS,
+  INVALID_REJOIN_REASON,
+  isValidBroadcastEnvelope,
+  MAX_HOST_RECONNECT_ATTEMPTS,
+  MAX_UNAVAILABLE_ID_RETRIES,
   type PeerErrorLike,
-  type PeerFactory,
   type PeerLike,
+  peerIdForRoom,
+  postRelayJson,
 } from "./protocol";
+import {
+  type BaseTransportOptions,
+  createRelayPollController,
+  rememberBoundedId,
+  resolveTransportOptions,
+  teardownBroadcastChannel,
+} from "./transportHelpers";
 
-export type RoomSanitizer = (
-  room: RoomState,
-  peerPlayerId: string | null,
-) => SanitizedRoomState;
+export { INVALID_REJOIN_REASON };
+
+export type RoomSanitizer = (room: RoomState, peerPlayerId: string | null) => SanitizedRoomState;
 
 export interface JoinDecision {
   accepted: boolean;
+  role?: Exclude<AppRole, "host">;
+  canSpectate?: boolean;
+  spectatorCount?: number;
   assignedNickname?: string;
   reason?: string;
   room?: SanitizedRoomState;
@@ -60,33 +84,119 @@ export interface JoinDecision {
 
 export interface HostTransportCallbacks {
   onPeerStatusChange: (status: PeerStatus, roomCode: string) => void;
-  onClientJoin: (playerId: string, nickname: string, isRejoin: boolean) => JoinDecision;
+  onClientJoin: (
+    playerId: string,
+    nickname: string,
+    isRejoin: boolean,
+    avatar?: Partial<PlayerAvatar>,
+    asSpectator?: boolean,
+  ) => JoinDecision;
+  onClientUpdateAvatar?: (
+    playerId: string,
+    avatarEmoji: AvatarEmoji,
+    avatarColor: AvatarColor,
+  ) => void;
+  onClientUpdateNickname?: (playerId: string, nickname: string) => void;
   onClientSubmit: (playerId: string, round: number, guess: string) => void;
+  onClientReaction?: (playerId: string, emoji: ReactionEmoji) => void;
   onClientLeave: (playerId: string) => void;
   onPeerDisconnected: (playerId: string) => void;
   onRoomCodeChanged?: (newCode: string) => void;
+  onBatchStart?: () => void;
+  onBatchEnd?: () => void;
 }
 
 export interface HostTransport {
   readonly status: PeerStatus;
   readonly roomCode: string;
-  start(initialCode: string): void;
+  readonly relayHostToken: string;
+  readonly relayPlayerSenders: Record<string, string>;
+  readonly playerReconnectTokens: Record<string, string>;
+  readonly relayPendingSendQueueCount?: number;
+  start(
+    initialCode: string,
+    persistedRelayHostToken?: string,
+    persistedRelayPlayerSenders?: Record<string, string>,
+    persistedPlayerReconnectTokens?: Record<string, string>,
+  ): void;
+  reconnect(): void;
   broadcast(room: RoomState, sanitize: RoomSanitizer): void;
+  broadcastReaction?(burst: ReactionBurst): void;
   kickPeer(playerId: string, reason?: string): void;
   dispose(): void;
 }
 
-export interface HostTransportOptions {
-  peerFactory?: PeerFactory;
-  broadcastChannelFactory?: BroadcastChannelFactory;
-  relayFetch?: FetchLike | null;
-  relayEndpoint?: string;
-  relayPollIntervalMs?: number;
+export interface HostTransportOptions extends BaseTransportOptions {
+  eagerPeerFallback?: boolean;
+  relayIdlePollIntervalMs?: number;
+  relayClientTimeoutMs?: number;
+  relayLivenessSweepIntervalMs?: number;
+  relayReconnectingErrors?: number;
+  relayMaxConsecutiveErrors?: number;
+  relayMaxConcurrentSends?: number;
   generateRoomCode?: () => string;
   maxUnavailableIdRetries?: number;
   maxHostReconnectAttempts?: number;
   hostReconnectBaseDelayMs?: number;
   kickCloseDelayMs?: number;
+  avatarUpdateThrottleMs?: number;
+  nicknameUpdateThrottleMs?: number;
+  peerHandshakeTimeoutMs?: number;
+  peerRateLimitWindowMs?: number;
+  peerUnauthMaxMessagesPerWindow?: number;
+  peerAuthMaxMessagesPerWindow?: number;
+  peerMaxInvalidMessages?: number;
+  peerMaxMessageBytes?: number;
+  reactionMinIntervalMs?: number;
+  reactionWindowMs?: number;
+  reactionMaxPerWindow?: number;
+}
+
+const MAX_CONCURRENT_PEER_CONNECTIONS = MAX_PLAYERS_PER_ROOM * 2;
+const MAX_TOTAL_BOUND_PEERS = MAX_PLAYERS_PER_ROOM + MAX_SPECTATORS_PER_ROOM;
+const DEFAULT_AVATAR_UPDATE_THROTTLE_MS = 250;
+const DEFAULT_NICKNAME_UPDATE_THROTTLE_MS = 250;
+const DEFAULT_PEER_HANDSHAKE_TIMEOUT_MS = 10_000;
+const DEFAULT_PEER_RATE_LIMIT_WINDOW_MS = 5_000;
+const DEFAULT_PEER_UNAUTH_MAX_MESSAGES_PER_WINDOW = 10;
+const DEFAULT_PEER_AUTH_MAX_MESSAGES_PER_WINDOW = 30;
+const DEFAULT_PEER_MAX_INVALID_MESSAGES = 5;
+const DEFAULT_PEER_MAX_MESSAGE_BYTES = 4_096;
+const MAX_PEER_MESSAGE_KEYS = 8;
+const DEFAULT_REACTION_MIN_INTERVAL_MS = 700;
+const DEFAULT_REACTION_WINDOW_MS = 10_000;
+const DEFAULT_REACTION_MAX_PER_WINDOW = 6;
+const DEFAULT_RELAY_MAX_CONCURRENT_SENDS = 6;
+
+function isWithinPeerPayloadLimits(rawData: unknown, maxBytes: number): boolean {
+  if (typeof rawData !== "object" || rawData === null || Array.isArray(rawData)) {
+    return false;
+  }
+  const proto = Object.getPrototypeOf(rawData);
+  if (proto !== null && proto !== Object.prototype && Object.getPrototypeOf(proto) !== null) {
+    return false;
+  }
+  const record = rawData as Record<string, unknown>;
+  const keys = Object.keys(record);
+  if (keys.length === 0 || keys.length > MAX_PEER_MESSAGE_KEYS) {
+    return false;
+  }
+  if (maxBytes <= 0) {
+    return true;
+  }
+  for (const key of keys) {
+    if (key.length > maxBytes) return false;
+    const val = record[key];
+    if (typeof val === "string" && val.length > maxBytes) {
+      return false;
+    }
+  }
+  try {
+    const serialized = JSON.stringify(record);
+    return typeof serialized === "string" && serialized.length <= maxBytes;
+  } catch {
+    return false;
+  }
 }
 
 const OFFLINE_PEER_ERRORS = new Set([
@@ -99,39 +209,108 @@ const OFFLINE_PEER_ERRORS = new Set([
   "webrtc",
 ]);
 
+function generateReconnectToken(): string {
+  const bytes = new Uint8Array(32); // 256 bits of entropy
+  if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
+    crypto.getRandomValues(bytes);
+  } else {
+    throw new Error("Secure random generator unavailable");
+  }
+  let hex = "";
+  for (const byte of bytes) {
+    hex += byte.toString(16).padStart(2, "0");
+  }
+  return hex;
+}
+
+function constantTimeEquals(a: string, b: string): boolean {
+  const maxLen = Math.max(a.length, b.length);
+  let diff = a.length ^ b.length;
+  for (let i = 0; i < maxLen; i += 1) {
+    const codeA = i < a.length ? a.charCodeAt(i) : 0;
+    const codeB = i < b.length ? b.charCodeAt(i) : 0;
+    diff |= codeA ^ codeB;
+  }
+  return diff === 0;
+}
+
 export function createHostTransport(
   callbacks: HostTransportCallbacks,
   options: HostTransportOptions = {},
 ): HostTransport {
-  const peerFactory = options.peerFactory ?? createDefaultPeer;
-  const broadcastChannelFactory =
-    options.broadcastChannelFactory ?? createDefaultBroadcastChannel;
-  const relayFetch =
-    options.relayFetch !== undefined ? options.relayFetch : createDefaultFetch();
-  const relayEndpoint = options.relayEndpoint ?? RELAY_API_ENDPOINT;
-  const relayPollIntervalMs =
-    options.relayPollIntervalMs ?? DEFAULT_RELAY_POLL_INTERVAL_MS;
-  const generateCode = options.generateRoomCode ?? generateFallbackRoomCode;
-  const maxUnavailableIdRetries =
-    options.maxUnavailableIdRetries ?? MAX_UNAVAILABLE_ID_RETRIES;
-  const maxHostReconnectAttempts =
-    options.maxHostReconnectAttempts ?? MAX_HOST_RECONNECT_ATTEMPTS;
+  const {
+    peerFactory: customPeerFactory,
+    broadcastChannelFactory,
+    relayFetch,
+    relayEndpoint,
+    relayPollIntervalMs,
+    relayHiddenPollIntervalMs,
+  } = resolveTransportOptions(options);
+  const eagerPeerFallback = options.eagerPeerFallback ?? false;
+  const relayIdlePollIntervalMs =
+    options.relayIdlePollIntervalMs ??
+    (options.relayPollIntervalMs !== undefined
+      ? options.relayPollIntervalMs
+      : DEFAULT_RELAY_IDLE_POLL_INTERVAL_MS);
+  const relayClientTimeoutMs = options.relayClientTimeoutMs ?? DEFAULT_RELAY_CLIENT_TIMEOUT_MS;
+  const relayLivenessSweepIntervalMs =
+    options.relayLivenessSweepIntervalMs ??
+    Math.min(
+      DEFAULT_RELAY_LIVENESS_SWEEP_INTERVAL_MS,
+      Math.max(100, Math.floor(relayClientTimeoutMs / 4)),
+    );
+  const relayReconnectingErrors =
+    options.relayReconnectingErrors ?? DEFAULT_RELAY_RECONNECTING_ERRORS;
+  const relayMaxConsecutiveErrors =
+    options.relayMaxConsecutiveErrors ?? DEFAULT_RELAY_MAX_CONSECUTIVE_ERRORS;
+  const relayMaxConcurrentSends =
+    typeof options.relayMaxConcurrentSends === "number" &&
+    Number.isFinite(options.relayMaxConcurrentSends)
+      ? Math.max(1, Math.floor(options.relayMaxConcurrentSends))
+      : DEFAULT_RELAY_MAX_CONCURRENT_SENDS;
+  const generateCode = options.generateRoomCode ?? generateRoomCode;
+  const maxUnavailableIdRetries = options.maxUnavailableIdRetries ?? MAX_UNAVAILABLE_ID_RETRIES;
+  const maxHostReconnectAttempts = options.maxHostReconnectAttempts ?? MAX_HOST_RECONNECT_ATTEMPTS;
   const hostReconnectBaseDelayMs =
     options.hostReconnectBaseDelayMs ?? DEFAULT_HOST_RECONNECT_BASE_DELAY_MS;
   const kickCloseDelayMs = options.kickCloseDelayMs ?? DEFAULT_KICK_CLOSE_DELAY_MS;
+  const avatarUpdateThrottleMs =
+    options.avatarUpdateThrottleMs ?? DEFAULT_AVATAR_UPDATE_THROTTLE_MS;
+  const nicknameUpdateThrottleMs =
+    options.nicknameUpdateThrottleMs ?? DEFAULT_NICKNAME_UPDATE_THROTTLE_MS;
+  const peerHandshakeTimeoutMs =
+    options.peerHandshakeTimeoutMs ?? DEFAULT_PEER_HANDSHAKE_TIMEOUT_MS;
+  const peerRateLimitWindowMs = options.peerRateLimitWindowMs ?? DEFAULT_PEER_RATE_LIMIT_WINDOW_MS;
+  const peerUnauthMaxMessagesPerWindow =
+    options.peerUnauthMaxMessagesPerWindow ?? DEFAULT_PEER_UNAUTH_MAX_MESSAGES_PER_WINDOW;
+  const peerAuthMaxMessagesPerWindow =
+    options.peerAuthMaxMessagesPerWindow ?? DEFAULT_PEER_AUTH_MAX_MESSAGES_PER_WINDOW;
+  const peerMaxInvalidMessages =
+    options.peerMaxInvalidMessages ?? DEFAULT_PEER_MAX_INVALID_MESSAGES;
+  const peerMaxMessageBytes = options.peerMaxMessageBytes ?? DEFAULT_PEER_MAX_MESSAGE_BYTES;
+  const reactionMinIntervalMs = options.reactionMinIntervalMs ?? DEFAULT_REACTION_MIN_INTERVAL_MS;
+  const reactionWindowMs = options.reactionWindowMs ?? DEFAULT_REACTION_WINDOW_MS;
+  const reactionMaxPerWindow = options.reactionMaxPerWindow ?? DEFAULT_REACTION_MAX_PER_WINDOW;
 
   let currentStatus: PeerStatus = "idle";
   let currentCode = "";
   let disposed = false;
   let activePeer: PeerLike | null = null;
+  let peerInitSeq = 0;
+  let peerReady = false;
   let unavailableIdRetries = 0;
   let hostReconnectAttempts = 0;
   let latestRoom: RoomState | null = null;
+  let latestSanitizer: RoomSanitizer | null = null;
 
   // Strict authenticated PeerJS connection bindings
   const connToPlayerId = new Map<DataConnectionLike, string>();
   const playerIdToConn = new Map<string, DataConnectionLike>();
   const unauthenticatedConns = new Set<DataConnectionLike>();
+  const unauthenticatedTimers = new Map<DataConnectionLike, ReturnType<typeof setTimeout>>();
+  // Per-connection sliding-window rate limit & invalid-message strike tracking
+  const peerMessageTimestamps = new Map<DataConnectionLike, number[]>();
+  const peerInvalidMessageStrikes = new Map<DataConnectionLike, number>();
   // Outgoing message buffer for PeerJS connections where `data` arrives before `conn.open === true`
   const pendingPeerMessages = new Map<DataConnectionLike, HostToClientMessage[]>();
 
@@ -142,12 +321,55 @@ export function createHostTransport(
 
   // Strict authenticated HTTPS Relay bindings (Netlify Function + Blobs)
   let relayActive = false;
+  let relaySessionId = 0;
+  let relayOpening = false;
+  let peerFallbackActive = false;
+  let isResumeMode = false;
   let relayHostToken = "";
   let relayLastInboxSeq = 0;
-  let relayPollTimer: ReturnType<typeof setInterval> | null = null;
-  let relayPollInFlight = false;
+  const relayPoll = createRelayPollController();
+  let relayPollIntervalActiveMs: number | null = null;
+  let relayLivenessTimer: ReturnType<typeof setInterval> | null = null;
+  let relayBroadcastInFlight = false;
+  let pendingRelayBroadcast: { room: RoomState; sanitize: RoomSanitizer } | null = null;
+  let batchDepth = 0;
+  let batchBroadcastPending = false;
+  let batchRelayBroadcastPending = false;
+  let relayConsecutiveErrors = 0;
+  let relayPendingAckIds: string[] = [];
+  const relaySeenMessageIds = new Set<string>();
   const relaySenderToPlayer = new Map<string, string>();
   const relayPlayerToSender = new Map<string, string>();
+  // Preserved playerId -> senderId mappings from a previous host session so
+  // resumed broadcasts can still target authenticated senderIds before REJOIN.
+  const pendingResumeRelaySenders = new Map<string, string>();
+  const relaySenderLastSeen = new Map<string, number>();
+  const relaySenderLastServerPresence = new Map<string, number>();
+
+  // Host-only secret per-player seat tokens (never serialized into RoomState / SanitizedRoomState)
+  const playerReconnectTokens = new Map<string, string>();
+  const boundRoles = new Map<string, Exclude<AppRole, "host">>();
+  const lastAvatarUpdateAt = new Map<string, number>();
+  const reactionTimestampsByPlayer = new Map<string, number[]>();
+  const lastNicknameUpdateAt = new Map<string, number>();
+
+  function getBoundCounts(): { players: number; spectators: number; total: number } {
+    const activeIds = new Set<string>([
+      ...playerIdToConn.keys(),
+      ...localPlayerToSenderId.keys(),
+      ...relayPlayerToSender.keys(),
+    ]);
+    let players = 0;
+    let spectators = 0;
+    for (const id of activeIds) {
+      if (boundRoles.get(id) === "spectator") {
+        spectators += 1;
+      } else {
+        players += 1;
+      }
+    }
+    return { players, spectators, total: activeIds.size };
+  }
 
   const pendingTimers = new Set<ReturnType<typeof setTimeout>>();
 
@@ -166,17 +388,65 @@ export function createHostTransport(
     pendingTimers.add(handle);
   }
 
+  function clearHandshakeTimer(conn: DataConnectionLike): void {
+    const handle = unauthenticatedTimers.get(conn);
+    if (handle !== undefined) {
+      clearTimeout(handle);
+      unauthenticatedTimers.delete(conn);
+    }
+  }
+
+  function clearAllHandshakeTimers(): void {
+    for (const handle of unauthenticatedTimers.values()) {
+      clearTimeout(handle);
+    }
+    unauthenticatedTimers.clear();
+  }
+
+  function clearPeerRateLimitState(conn: DataConnectionLike): void {
+    peerMessageTimestamps.delete(conn);
+    peerInvalidMessageStrikes.delete(conn);
+  }
+
+  function scheduleUnauthenticatedClose(conn: DataConnectionLike, delayMs: number): void {
+    clearHandshakeTimer(conn);
+    const handle = setTimeout(() => {
+      unauthenticatedTimers.delete(conn);
+      if (disposed || connToPlayerId.has(conn) || !unauthenticatedConns.has(conn)) return;
+      unauthenticatedConns.delete(conn);
+      pendingPeerMessages.delete(conn);
+      clearPeerRateLimitState(conn);
+      safeClose(conn);
+    }, delayMs);
+    unauthenticatedTimers.set(conn, handle);
+  }
+
+  function startHandshakeTimer(conn: DataConnectionLike): void {
+    clearHandshakeTimer(conn);
+    if (peerHandshakeTimeoutMs <= 0) return;
+    scheduleUnauthenticatedClose(conn, peerHandshakeTimeoutMs);
+  }
+
+  function closeUnauthenticatedConnections(): void {
+    clearAllHandshakeTimers();
+    const connsToClose = [...unauthenticatedConns];
+    unauthenticatedConns.clear();
+    for (const conn of connsToClose) {
+      pendingPeerMessages.delete(conn);
+      clearPeerRateLimitState(conn);
+      safeClose(conn);
+    }
+  }
+
   function clearAllTimers(): void {
     for (const handle of pendingTimers) {
       clearTimeout(handle);
     }
     pendingTimers.clear();
+    clearAllHandshakeTimers();
   }
 
-  function enqueuePendingPeerMessage(
-    conn: DataConnectionLike,
-    msg: HostToClientMessage,
-  ): void {
+  function enqueuePendingPeerMessage(conn: DataConnectionLike, msg: HostToClientMessage): void {
     const queue = pendingPeerMessages.get(conn) ?? [];
     // Coalesce consecutive SYNC_ROOM snapshots so a newly-opening peer gets the latest state
     if (msg.type === "SYNC_ROOM") {
@@ -262,49 +532,344 @@ export function createHostTransport(
     onRemoved?.(existing);
   }
 
-  function sendToRelaySender(targetSenderId: string, payload: HostToClientMessage): void {
-    if (!relayActive || !currentCode || !relayHostToken) return;
-    void postRelayJson(relayFetch, relayEndpoint, {
-      action: "host_send",
-      code: currentCode,
-      hostToken: relayHostToken,
-      targetSenderId,
-      payload,
+  const relaySendChains = new Map<string, Promise<void>>();
+  let relaySendInFlight = 0;
+  const relaySendWaiters: Array<() => void> = [];
+
+  function wakeNextRelaySendWaiter(): void {
+    if (relaySendInFlight < relayMaxConcurrentSends) {
+      const nextWaiter = relaySendWaiters.shift();
+      if (nextWaiter) {
+        nextWaiter();
+      }
+    }
+  }
+
+  async function acquireRelaySendSlot(sessionId: number): Promise<boolean> {
+    if (disposed || sessionId !== relaySessionId) {
+      return false;
+    }
+    while (relaySendInFlight >= relayMaxConcurrentSends) {
+      await new Promise<void>((resolve) => {
+        relaySendWaiters.push(resolve);
+      });
+      if (disposed || sessionId !== relaySessionId) {
+        wakeNextRelaySendWaiter();
+        return false;
+      }
+    }
+    relaySendInFlight += 1;
+    return true;
+  }
+
+  function releaseRelaySendSlot(): void {
+    relaySendInFlight = Math.max(0, relaySendInFlight - 1);
+    wakeNextRelaySendWaiter();
+  }
+
+  function clearRelaySendQueue(): void {
+    relaySendChains.clear();
+    if (relaySendWaiters.length > 0) {
+      const waiters = relaySendWaiters.splice(0);
+      for (const wake of waiters) {
+        wake();
+      }
+    }
+  }
+
+  function clearRelaySenderLiveness(senderId: string): void {
+    relaySenderLastSeen.delete(senderId);
+    relaySenderLastServerPresence.delete(senderId);
+  }
+
+  function touchRelaySenderActivity(senderId: string, now = Date.now()): void {
+    relaySenderLastSeen.set(senderId, now);
+  }
+
+  function stopRelayLivenessSweeper(): void {
+    if (relayLivenessTimer !== null) {
+      clearInterval(relayLivenessTimer);
+      relayLivenessTimer = null;
+    }
+  }
+
+  function sweepExpiredRelaySenders(): void {
+    if (disposed || !relayActive || relayClientTimeoutMs <= 0) return;
+    const now = Date.now();
+    const expired: Array<{ senderId: string; playerId: string }> = [];
+
+    for (const [senderId, playerId] of relaySenderToPlayer.entries()) {
+      const lastSeen = relaySenderLastSeen.get(senderId);
+      if (lastSeen !== undefined && now - lastSeen >= relayClientTimeoutMs) {
+        expired.push({ senderId, playerId });
+      }
+    }
+
+    if (expired.length === 0) {
+      return;
+    }
+
+    runInBatch(() => {
+      for (const { senderId, playerId } of expired) {
+        relaySenderToPlayer.delete(senderId);
+        clearRelaySenderLiveness(senderId);
+        if (relayPlayerToSender.get(playerId) === senderId) {
+          relayPlayerToSender.delete(playerId);
+          if (!disposed) {
+            callbacks.onPeerDisconnected(playerId);
+          }
+        }
+      }
+      syncRelayPollInterval();
     });
   }
 
-  function stopRelayPolling(): void {
-    if (relayPollTimer !== null) {
-      clearInterval(relayPollTimer);
-      relayPollTimer = null;
-    }
-    relayPollInFlight = false;
+  function startRelayLivenessSweeper(): void {
+    stopRelayLivenessSweeper();
+    if (relayClientTimeoutMs <= 0 || relayLivenessSweepIntervalMs <= 0) return;
+    relayLivenessTimer = setInterval(() => {
+      sweepExpiredRelaySenders();
+    }, relayLivenessSweepIntervalMs);
   }
 
-  async function pollRelayInbox(): Promise<void> {
-    if (disposed || !relayActive || relayPollInFlight || !currentCode || !relayHostToken) {
+  function sendToRelaySender(targetSenderId: string, payload: HostToClientMessage): void {
+    if (disposed || !relayActive || !currentCode || !relayHostToken) return;
+    const code = currentCode;
+    const hostToken = relayHostToken;
+    const sessionId = relaySessionId;
+    const prev = relaySendChains.get(targetSenderId) ?? Promise.resolve();
+    const next: Promise<void> = prev
+      .then(async () => {
+        const acquired = await acquireRelaySendSlot(sessionId);
+        if (!acquired) return;
+        try {
+          await postRelayJson(relayFetch, relayEndpoint, {
+            action: "host_send",
+            code,
+            hostToken,
+            targetSenderId,
+            payload,
+          });
+        } catch {
+          // Ignore transient relay send errors
+        } finally {
+          releaseRelaySendSlot();
+        }
+      })
+      .finally(() => {
+        if (relaySendChains.get(targetSenderId) === next) {
+          relaySendChains.delete(targetSenderId);
+        }
+      });
+    relaySendChains.set(targetSenderId, next);
+  }
+
+  function stopRelayPolling(): void {
+    relayPoll.stop();
+    relayPollIntervalActiveMs = null;
+    stopRelayLivenessSweeper();
+  }
+
+  function hasRelayTargets(): boolean {
+    return relayPlayerToSender.size > 0 || pendingResumeRelaySenders.size > 0;
+  }
+
+  function getDesiredRelayPollIntervalMs(): number {
+    if (relayPollIntervalMs <= 0) return 0;
+    return hasRelayTargets() ? relayPollIntervalMs : relayIdlePollIntervalMs;
+  }
+
+  function syncRelayPollInterval(): void {
+    if (disposed || !relayActive) {
+      stopRelayPolling();
       return;
     }
-    relayPollInFlight = true;
-    const pollCode = currentCode;
-    const pollToken = relayHostToken;
-    try {
-      const res = await postRelayJson(relayFetch, relayEndpoint, {
-        action: "host_poll",
-        code: pollCode,
-        hostToken: pollToken,
-        afterSeq: relayLastInboxSeq,
-      });
-      if (!res || !res.ok || disposed || pollCode !== currentCode || !relayActive) {
-        return;
-      }
-      const data = (await res.json()) as {
-        ok?: boolean;
-        messages?: Array<{ seq: number; senderId: string; payload: unknown }>;
-      };
-      if (!data?.ok || !Array.isArray(data.messages)) return;
+    const desired = getDesiredRelayPollIntervalMs();
+    if (desired <= 0) {
+      relayPoll.start(pollRelayInbox, 0, false);
+      relayPollIntervalActiveMs = null;
+      return;
+    }
+    if (relayPollIntervalActiveMs === desired) {
+      return;
+    }
+    relayPollIntervalActiveMs = desired;
+    relayPoll.start(pollRelayInbox, desired, false, relayHiddenPollIntervalMs);
+  }
 
-      for (const item of data.messages) {
+  function dispatchBroadcast(room: RoomState, sanitize: RoomSanitizer): void {
+    if (disposed) return;
+    const serverNow = Date.now();
+
+    // Per-peer sanitization over PeerJS (Fix #6 P0-7)
+    for (const [playerId, conn] of playerIdToConn.entries()) {
+      const sanitized = sanitize(room, playerId);
+      safeSend(conn, {
+        type: "SYNC_ROOM",
+        room: sanitized,
+        serverNow,
+      });
+    }
+
+    // Per-peer sanitization over same-browser BroadcastChannel
+    if (broadcastChannel && localPlayerToSenderId.size > 0) {
+      for (const [playerId, senderId] of localPlayerToSenderId.entries()) {
+        const sanitized = sanitize(room, playerId);
+        postToLocalTab(senderId, {
+          type: "SYNC_ROOM",
+          room: sanitized,
+          serverNow,
+        });
+      }
+    }
+
+    // Publish a single anonymous base snapshot + active-round per-player submission map
+    // + authenticated senderId->playerId bindings over HTTPS Relay (single-flight coalesced,
+    // skipped when no relay players are connected).
+    enqueueRelayBroadcast(room, sanitize);
+  }
+
+  function runInBatch<T>(fn: () => T): T {
+    const isOutermost = batchDepth === 0;
+    batchDepth += 1;
+    let batchStartNotified = false;
+    try {
+      if (isOutermost && !disposed) {
+        batchStartNotified = true;
+        callbacks.onBatchStart?.();
+      }
+      return fn();
+    } finally {
+      batchDepth = Math.max(0, batchDepth - 1);
+      if (isOutermost) {
+        const shouldBroadcast = batchBroadcastPending;
+        const shouldRelayBroadcast = batchRelayBroadcastPending;
+        batchBroadcastPending = false;
+        batchRelayBroadcastPending = false;
+        try {
+          if (!disposed) {
+            if (shouldBroadcast && latestRoom && latestSanitizer) {
+              dispatchBroadcast(latestRoom, latestSanitizer);
+            } else if (
+              shouldRelayBroadcast &&
+              pendingRelayBroadcast &&
+              !relayBroadcastInFlight &&
+              relayActive &&
+              currentCode &&
+              relayHostToken &&
+              hasRelayTargets()
+            ) {
+              void flushRelayBroadcastQueue();
+            }
+          }
+        } finally {
+          if (batchStartNotified) {
+            callbacks.onBatchEnd?.();
+          }
+        }
+      }
+    }
+  }
+
+  function enqueueRelayBroadcast(room: RoomState, sanitize: RoomSanitizer): void {
+    if (disposed || !relayActive || !currentCode || !relayHostToken || !hasRelayTargets()) {
+      return;
+    }
+    pendingRelayBroadcast = { room, sanitize };
+    if (batchDepth > 0) {
+      batchRelayBroadcastPending = true;
+      return;
+    }
+    if (relayBroadcastInFlight) {
+      return;
+    }
+    void flushRelayBroadcastQueue();
+  }
+
+  async function flushRelayBroadcastQueue(): Promise<void> {
+    if (relayBroadcastInFlight) return;
+    relayBroadcastInFlight = true;
+    const sessionId = relaySessionId;
+    try {
+      while (
+        pendingRelayBroadcast &&
+        !disposed &&
+        relayActive &&
+        sessionId === relaySessionId &&
+        currentCode &&
+        relayHostToken &&
+        hasRelayTargets()
+      ) {
+        const next = pendingRelayBroadcast;
+        pendingRelayBroadcast = null;
+
+        const targetCode = currentCode;
+        const targetToken = relayHostToken;
+        const baseRoom = next.sanitize(next.room, null);
+        const isSecretPhase =
+          next.room.phase === "countdown" ||
+          next.room.phase === "input" ||
+          next.room.phase === "finalizing";
+        const playerCurrentSubmissions = isSecretPhase
+          ? { ...(next.room.submissions[next.room.round] ?? {}) }
+          : {};
+        const senderToPlayerId: Record<string, string> = {};
+        for (const [playerId, senderId] of relayPlayerToSender.entries()) {
+          senderToPlayerId[senderId] = playerId;
+        }
+        for (const [playerId, senderId] of pendingResumeRelaySenders.entries()) {
+          if (relayPlayerToSender.has(playerId)) continue;
+          const player = getOwnRecordValue(next.room.players, playerId);
+          const spectator = getOwnRecordValue(next.room.spectators, playerId);
+          if ((player && !player.isBot && !player.isHost) || spectator) {
+            senderToPlayerId[senderId] = playerId;
+          }
+        }
+        if (Object.keys(senderToPlayerId).length === 0) {
+          continue;
+        }
+
+        await postRelayJson(relayFetch, relayEndpoint, {
+          action: "host_broadcast",
+          code: targetCode,
+          hostToken: targetToken,
+          serverNow: Date.now(),
+          baseRoom,
+          playerCurrentSubmissions,
+          senderToPlayerId,
+        });
+      }
+    } finally {
+      if (sessionId === relaySessionId) {
+        relayBroadcastInFlight = false;
+        if (
+          pendingRelayBroadcast &&
+          batchDepth === 0 &&
+          !disposed &&
+          relayActive &&
+          currentCode &&
+          relayHostToken &&
+          hasRelayTargets()
+        ) {
+          void flushRelayBroadcastQueue();
+        }
+      }
+    }
+  }
+
+  function processRelayInboxMessages(
+    messages: Array<{ id?: string; seq: number; senderId: string; payload: unknown }>,
+    now = Date.now(),
+  ): void {
+    if (messages.length === 0) return;
+    runInBatch(() => {
+      for (const item of messages) {
+        if (typeof item.id === "string" && item.id.length > 0) {
+          relayPendingAckIds.push(item.id);
+          if (!rememberBoundedId(relaySeenMessageIds, item.id)) {
+            continue;
+          }
+        }
         if (typeof item.seq === "number" && item.seq > relayLastInboxSeq) {
           relayLastInboxSeq = item.seq;
         }
@@ -321,81 +886,357 @@ export function createHostTransport(
           kind: "relay",
           senderId: item.senderId,
         });
+        if (relaySenderToPlayer.has(item.senderId)) {
+          touchRelaySenderActivity(item.senderId, now);
+        }
       }
-    } catch {
-      // Ignore transient poll errors; next tick retries
-    } finally {
-      relayPollInFlight = false;
+    });
+  }
+
+  function processRelayPresence(
+    presence: Record<string, number> | undefined,
+    now = Date.now(),
+  ): void {
+    if (presence && typeof presence === "object" && !Array.isArray(presence)) {
+      for (const [senderId, serverTs] of Object.entries(presence)) {
+        if (!relaySenderToPlayer.has(senderId)) continue;
+        if (typeof serverTs !== "number" || !Number.isFinite(serverTs)) continue;
+        const prevServerTs = relaySenderLastServerPresence.get(senderId);
+        if (prevServerTs === undefined || serverTs > prevServerTs) {
+          relaySenderLastServerPresence.set(senderId, serverTs);
+          touchRelaySenderActivity(senderId, now);
+        }
+      }
     }
+  }
+
+  function publishLatestRoomToRelay(): void {
+    if (!latestRoom || !latestSanitizer) return;
+    enqueueRelayBroadcast(latestRoom, latestSanitizer);
+  }
+  function handleRelayPollFailure(terminalStatus?: 403 | 404): void {
+    if (disposed) return;
+    if (terminalStatus === 403 || terminalStatus === 404) {
+      relayActive = false;
+      relayConsecutiveErrors = 0;
+      stopRelayPolling();
+      if (!peerReady) {
+        setStatus(terminalStatus === 403 ? "error" : "offline");
+      }
+      return;
+    }
+
+    relayConsecutiveErrors += 1;
+    if (!peerReady) {
+      if (relayConsecutiveErrors >= relayMaxConsecutiveErrors) {
+        if (currentStatus !== "offline") {
+          setStatus("offline");
+        }
+      } else if (relayConsecutiveErrors >= relayReconnectingErrors) {
+        if (currentStatus !== "reconnecting") {
+          setStatus("reconnecting");
+        }
+      }
+    }
+  }
+  async function pollRelayInbox(): Promise<void> {
+    if (disposed || !relayActive || relayPoll.isInFlight || !currentCode || !relayHostToken) {
+      return;
+    }
+    const pollCode = currentCode;
+    const pollToken = relayHostToken;
+    const ackBatch = relayPendingAckIds.slice();
+    await relayPoll.run(async () => {
+      try {
+        const res = await postRelayJson(relayFetch, relayEndpoint, {
+          action: "host_poll",
+          code: pollCode,
+          hostToken: pollToken,
+          afterSeq: relayLastInboxSeq,
+          ackIds: ackBatch.length > 0 ? ackBatch : undefined,
+        });
+        if (disposed || pollCode !== currentCode || pollToken !== relayHostToken || !relayActive) {
+          return;
+        }
+        if (!res) {
+          handleRelayPollFailure();
+          return;
+        }
+        if (res.status === 403 || res.status === 404) {
+          handleRelayPollFailure(res.status);
+          return;
+        }
+        if (!res.ok) {
+          handleRelayPollFailure();
+          return;
+        }
+        const data = (await res.json()) as {
+          ok?: boolean;
+          messages?: Array<{ id?: string; seq: number; senderId: string; payload: unknown }>;
+          presence?: Record<string, number>;
+        };
+        if (disposed || pollCode !== currentCode || pollToken !== relayHostToken || !relayActive) {
+          return;
+        }
+        if (!data?.ok || !Array.isArray(data.messages)) {
+          handleRelayPollFailure();
+          return;
+        }
+
+        if (ackBatch.length > 0) {
+          const ackedSet = new Set(ackBatch);
+          relayPendingAckIds = relayPendingAckIds.filter((id) => !ackedSet.has(id));
+        }
+
+        relayConsecutiveErrors = 0;
+        if (currentStatus !== "ready") {
+          setStatus("ready");
+        }
+
+        const now = Date.now();
+        if (data.messages.length > 0) {
+          runInBatch(() => {
+            processRelayInboxMessages(data.messages ?? [], now);
+            processRelayPresence(data.presence, now);
+            sweepExpiredRelaySenders();
+          });
+        } else {
+          processRelayPresence(data.presence, now);
+          sweepExpiredRelaySenders();
+        }
+      } catch {
+        if (!disposed && pollCode === currentCode && pollToken === relayHostToken && relayActive) {
+          handleRelayPollFailure();
+        }
+      }
+    });
   }
 
   function rotateRoomCodeOnCollision(): boolean {
     if (unavailableIdRetries >= maxUnavailableIdRetries) {
       return false;
     }
+    closeUnauthenticatedConnections();
     unavailableIdRetries += 1;
     const previousCode = currentCode;
     let nextCode = sanitizeRoomCode(generateCode());
     if (!isValidRoomCode(nextCode) || nextCode === previousCode) {
-      nextCode = generateFallbackRoomCode();
+      nextCode = generateRoomCode();
     }
     currentCode = nextCode;
     callbacks.onRoomCodeChanged?.(currentCode);
     return true;
   }
 
-  function openRelayRoom(): void {
+  function resetRelaySessionState(clearResumeState: boolean): number {
     stopRelayPolling();
+    relaySessionId += 1;
+    clearRelaySendQueue();
     relayActive = false;
+    relayBroadcastInFlight = false;
+    pendingRelayBroadcast = null;
+    batchBroadcastPending = false;
+    batchRelayBroadcastPending = false;
+    relayOpening = false;
     relayLastInboxSeq = 0;
+    relayConsecutiveErrors = 0;
+    relayPendingAckIds = [];
+    relaySeenMessageIds.clear();
     relaySenderToPlayer.clear();
     relayPlayerToSender.clear();
+    relaySenderLastSeen.clear();
+    relaySenderLastServerPresence.clear();
+    if (clearResumeState) {
+      relayHostToken = "";
+      pendingResumeRelaySenders.clear();
+    }
+    return relaySessionId;
+  }
+
+  function openRelayRoom(persistedToken?: string, options: { reportFailure?: boolean } = {}): void {
+    const sessionId = resetRelaySessionState(false);
     if (!relayFetch || !currentCode) return;
 
     const targetCode = currentCode;
-    const token = `host_${createUniqueSenderId()}`;
+    const trimmedPersisted = typeof persistedToken === "string" ? persistedToken.trim() : "";
+    const resumingExisting = trimmedPersisted.length > 0;
+    const token = resumingExisting ? trimmedPersisted : `host_${createUniqueSenderId()}`;
     relayHostToken = token;
+    relayOpening = true;
+
+    const isStaleSession = (): boolean =>
+      disposed ||
+      sessionId !== relaySessionId ||
+      currentCode !== targetCode ||
+      relayHostToken !== token;
+
+    const canFallbackToPeer = (): boolean => !resumingExisting && !eagerPeerFallback && !activePeer;
+
+    const fallbackToPeer = (): void => {
+      if (isStaleSession()) return;
+      relayHostToken = "";
+      relayOpening = false;
+      peerFallbackActive = true;
+      initPeerForCurrentCode(options.reportFailure ? "reconnecting" : "connecting");
+    };
+
+    const reportRelayOpenFailure = (status: "offline" | "error" = "offline"): void => {
+      if (isStaleSession()) return;
+      if (!options.reportFailure && (eagerPeerFallback || activePeer !== null)) return;
+      if (!peerReady && !relayActive) {
+        setStatus(status);
+      }
+    };
+
+    const activateRelay = (
+      initialMessages?: Array<{ id?: string; seq: number; senderId: string; payload: unknown }>,
+      initialPresence?: Record<string, number>,
+    ): void => {
+      runInBatch(() => {
+        relayOpening = false;
+        unavailableIdRetries = 0;
+        relayActive = true;
+        relayConsecutiveErrors = 0;
+        setStatus("ready");
+        const now = Date.now();
+        if (initialMessages && initialMessages.length > 0) {
+          processRelayInboxMessages(initialMessages, now);
+        }
+        if (initialPresence) {
+          processRelayPresence(initialPresence, now);
+        }
+        publishLatestRoomToRelay();
+        syncRelayPollInterval();
+        startRelayLivenessSweeper();
+      });
+    };
 
     void (async () => {
-      const res = await postRelayJson(relayFetch, relayEndpoint, {
-        action: "host_open",
-        code: targetCode,
-        hostToken: token,
-      });
-      if (!res || disposed || currentCode !== targetCode || relayHostToken !== token) {
-        return;
-      }
-      if (res.status === 409) {
-        if (rotateRoomCodeOnCollision()) {
-          openRelayRoom();
-          initPeerForCurrentCode();
-        } else {
-          destroyActivePeer();
-          setStatus("error");
-        }
-        return;
-      }
-      if (!res.ok) {
-        return;
-      }
       try {
-        const data = (await res.json()) as { ok?: boolean };
-        if (!data?.ok) return;
-      } catch {
-        return;
-      }
-      if (disposed || currentCode !== targetCode || relayHostToken !== token) return;
+        if (resumingExisting) {
+          const pollRes = await postRelayJson(relayFetch, relayEndpoint, {
+            action: "host_poll",
+            code: targetCode,
+            hostToken: token,
+            afterSeq: 0,
+          });
+          if (isStaleSession()) {
+            return;
+          }
+          if (!pollRes) {
+            reportRelayOpenFailure("offline");
+            return;
+          }
+          type RelayPollResponse = {
+            ok?: boolean;
+            error?: string;
+            messages?: Array<{ id?: string; seq: number; senderId: string; payload: unknown }>;
+            presence?: Record<string, number>;
+          };
+          let pollData: RelayPollResponse | null = null;
+          try {
+            pollData = (await pollRes.json()) as RelayPollResponse;
+          } catch {
+            reportRelayOpenFailure(pollRes.status === 403 ? "error" : "offline");
+            return;
+          }
+          if (isStaleSession()) return;
 
-      unavailableIdRetries = 0;
-      relayActive = true;
-      setStatus("ready");
+          if (pollRes.ok && pollData?.ok) {
+            activateRelay(
+              Array.isArray(pollData.messages) ? pollData.messages : undefined,
+              pollData.presence,
+            );
+            return;
+          }
 
-      if (relayPollIntervalMs > 0) {
-        relayPollTimer = setInterval(() => {
-          void pollRelayInbox();
-        }, relayPollIntervalMs);
+          // Only fall back to host_open if the relay room expired or was not found
+          if (pollRes.status !== 404 && pollData?.error !== "ROOM_NOT_FOUND") {
+            reportRelayOpenFailure(pollRes.status === 403 ? "error" : "offline");
+            return;
+          }
+        }
+
+        const res = await postRelayJson(relayFetch, relayEndpoint, {
+          action: "host_open",
+          code: targetCode,
+          hostToken: token,
+        });
+        if (isStaleSession()) {
+          return;
+        }
+        if (!res) {
+          if (canFallbackToPeer()) {
+            fallbackToPeer();
+          } else {
+            reportRelayOpenFailure("offline");
+          }
+          return;
+        }
+        if (res.status === 409) {
+          if (rotateRoomCodeOnCollision()) {
+            isResumeMode = false;
+            openRelayRoom();
+            if (eagerPeerFallback) {
+              initPeerForCurrentCode();
+            }
+          } else if (!peerReady) {
+            destroyActivePeer();
+            setStatus("error");
+          }
+          return;
+        }
+        if (!res.ok) {
+          let isStructuredJsonError = false;
+          try {
+            const errBody = (await res.json()) as { ok?: unknown; error?: unknown };
+            if (
+              errBody !== null &&
+              typeof errBody === "object" &&
+              !Array.isArray(errBody) &&
+              (errBody.ok === false || typeof errBody.error === "string")
+            ) {
+              isStructuredJsonError = true;
+            }
+          } catch {
+            // Non-JSON error response (e.g. static host 404 or proxy 5xx HTML)
+          }
+          if (isStaleSession()) return;
+
+          if (
+            !isStructuredJsonError &&
+            (res.status === 404 || res.status >= 500) &&
+            canFallbackToPeer()
+          ) {
+            fallbackToPeer();
+            return;
+          }
+          reportRelayOpenFailure(res.status === 403 ? "error" : "offline");
+          return;
+        }
+        try {
+          const data = (await res.json()) as { ok?: boolean };
+          if (!data?.ok) {
+            reportRelayOpenFailure("offline");
+            return;
+          }
+        } catch {
+          if (canFallbackToPeer()) {
+            fallbackToPeer();
+          } else {
+            reportRelayOpenFailure("offline");
+          }
+          return;
+        }
+        if (isStaleSession()) return;
+
+        activateRelay();
+        void pollRelayInbox();
+      } finally {
+        if (sessionId === relaySessionId) {
+          relayOpening = false;
+        }
       }
-      void pollRelayInbox();
     })();
   }
 
@@ -403,12 +1244,7 @@ export function createHostTransport(
     const wasActive = relayActive;
     const oldCode = currentCode;
     const oldToken = relayHostToken;
-    stopRelayPolling();
-    relayActive = false;
-    relayHostToken = "";
-    relayLastInboxSeq = 0;
-    relaySenderToPlayer.clear();
-    relayPlayerToSender.clear();
+    resetRelaySessionState(true);
 
     if (notifyServer && wasActive && oldCode && oldToken) {
       void postRelayJson(relayFetch, relayEndpoint, {
@@ -417,23 +1253,6 @@ export function createHostTransport(
         hostToken: oldToken,
       });
     }
-  }
-
-  function findDisconnectedSeatByNickname(nickname: string): string | null {
-    if (!latestRoom) return null;
-    const normalized = nickname.trim().toLowerCase();
-    if (!normalized) return null;
-
-    for (const player of Object.values(latestRoom.players)) {
-      if (player.isBot || player.isHost || player.connected) continue;
-      if (player.nickname.trim().toLowerCase() !== normalized) continue;
-      const activePeerConn = playerIdToConn.get(player.id);
-      if (activePeerConn && activePeerConn.open) continue;
-      if (localPlayerToSenderId.has(player.id)) continue;
-      if (relayPlayerToSender.has(player.id)) continue;
-      return player.id;
-    }
-    return null;
   }
 
   function handleAuthenticatedMessage(
@@ -481,6 +1300,15 @@ export function createHostTransport(
         });
         return null;
       }
+      const boundPlayer = latestRoom?.players[boundId];
+      if (isReservedLocalPlayerId(boundId) || boundPlayer?.isHost || boundPlayer?.isBot) {
+        sendReply({
+          type: "ERROR",
+          code: "FORBIDDEN",
+          message: "מזהה השחקן שמור למארח או לבוט",
+        });
+        return null;
+      }
       return boundId;
     };
 
@@ -497,18 +1325,62 @@ export function createHostTransport(
           return;
         }
 
-        let effectivePlayerId = msg.playerId;
-        let isRejoin = msg.type === "REJOIN";
+        const effectivePlayerId = msg.playerId;
+        const isRejoin = msg.type === "REJOIN";
+        const existingLocalSeat = latestRoom?.players[effectivePlayerId];
 
-        // Prevent a new JOIN from hijacking an already-open active player seat;
-        // mobile refresh/reclaim must use REJOIN.
-        if (!isRejoin) {
-          const existingPeerConn = playerIdToConn.get(msg.playerId);
-          const existingLocalSender = localPlayerToSenderId.get(msg.playerId);
-          const existingRelaySender = relayPlayerToSender.get(msg.playerId);
+        const rejectJoin = (
+          reason?: string,
+          canSpectate?: boolean,
+          spectatorCount?: number,
+        ): void => {
+          const ackMsg: Extract<HostToClientMessage, { type: "JOIN_ACK" }> = {
+            type: "JOIN_ACK",
+            playerId: effectivePlayerId,
+            accepted: false,
+            reason,
+          };
+          if (canSpectate !== undefined) {
+            ackMsg.canSpectate = canSpectate;
+          }
+          if (spectatorCount !== undefined) {
+            ackMsg.spectatorCount = spectatorCount;
+          }
+          sendReply(ackMsg);
+          if (transport.kind === "peer" && !connToPlayerId.has(transport.conn)) {
+            scheduleUnauthenticatedClose(transport.conn, kickCloseDelayMs);
+          }
+        };
+
+        if (
+          isReservedLocalPlayerId(effectivePlayerId) ||
+          existingLocalSeat?.isHost ||
+          existingLocalSeat?.isBot
+        ) {
+          rejectJoin("מזהה השחקן שמור למארח או לבוט");
+          return;
+        }
+
+        if (isRejoin) {
+          // Require a valid host-issued secret seat token before calling onClientJoin
+          // or replacing any existing PeerJS, BroadcastChannel, or relay binding.
+          const expectedToken = playerReconnectTokens.get(effectivePlayerId);
+          if (
+            !expectedToken ||
+            typeof msg.reconnectToken !== "string" ||
+            !constantTimeEquals(expectedToken, msg.reconnectToken)
+          ) {
+            rejectJoin(INVALID_REJOIN_REASON);
+            return;
+          }
+        } else {
+          // Prevent a new JOIN from hijacking an active or disconnected player seat;
+          // reclaiming an existing playerId requires REJOIN with the secret reconnectToken.
+          const existingPeerConn = playerIdToConn.get(effectivePlayerId);
+          const existingLocalSender = localPlayerToSenderId.get(effectivePlayerId);
+          const existingRelaySender = relayPlayerToSender.get(effectivePlayerId);
           const hijackingPeer =
-            existingPeerConn &&
-            existingPeerConn.open &&
+            existingPeerConn?.open &&
             (transport.kind !== "peer" || existingPeerConn !== transport.conn);
           const hijackingLocal =
             existingLocalSender !== undefined &&
@@ -516,76 +1388,120 @@ export function createHostTransport(
           const hijackingRelay =
             existingRelaySender !== undefined &&
             (transport.kind !== "relay" || existingRelaySender !== transport.senderId);
+          const reclaimingExistingSeat =
+            existingBound !== effectivePlayerId &&
+            (playerReconnectTokens.has(effectivePlayerId) ||
+              Boolean(getOwnRecordValue(latestRoom?.players, effectivePlayerId)) ||
+              Boolean(getOwnRecordValue(latestRoom?.spectators, effectivePlayerId)));
 
-          if (hijackingPeer || hijackingLocal || hijackingRelay) {
-            sendReply({
-              type: "JOIN_ACK",
-              playerId: msg.playerId,
-              accepted: false,
-              reason: "שחקן עם מזהה זה כבר מחובר לחדר",
-            });
+          if (hijackingPeer || hijackingLocal || hijackingRelay || reclaimingExistingSeat) {
+            rejectJoin("שחקן עם מזהה זה כבר מחובר לחדר");
             return;
           }
 
-          // Smooth seat recovery: if a returning player sends JOIN with their previous
-          // disconnected playerId or with a nickname matching an already-disconnected
-          // non-bot player, reclaim their exact seat & score as a REJOIN.
-          const existingSeat = latestRoom?.players[msg.playerId];
-          if (
-            existingSeat &&
-            !existingSeat.isBot &&
-            !existingSeat.isHost &&
-            !existingSeat.connected
-          ) {
-            isRejoin = true;
-          } else if (!existingSeat && msg.nickname) {
-            const reclaimedId = findDisconnectedSeatByNickname(msg.nickname);
-            if (reclaimedId) {
-              effectivePlayerId = reclaimedId;
-              isRejoin = true;
-            }
+          const boundCounts = getBoundCounts();
+          if (existingBound !== effectivePlayerId && boundCounts.total >= MAX_TOTAL_BOUND_PEERS) {
+            rejectJoin(`החדר מלא (מקסימום ${MAX_PLAYERS_PER_ROOM} שחקנים)`, false);
+            return;
           }
-        } else if (
-          latestRoom &&
-          !latestRoom.players[msg.playerId] &&
-          msg.nickname
-        ) {
-          const reclaimedId = findDisconnectedSeatByNickname(msg.nickname);
-          if (reclaimedId) {
-            effectivePlayerId = reclaimedId;
+          if (
+            msg.asSpectator === true &&
+            existingBound !== effectivePlayerId &&
+            boundCounts.spectators >= MAX_SPECTATORS_PER_ROOM
+          ) {
+            rejectJoin("מכסת הצופים בחדר מלאה כרגע", false, boundCounts.spectators);
+            return;
+          }
+          if (
+            msg.asSpectator !== true &&
+            existingBound !== effectivePlayerId &&
+            boundCounts.players >= MAX_PLAYERS_PER_ROOM
+          ) {
+            const canSpectate =
+              (latestRoom?.settings.allowSpectators ?? true) &&
+              boundCounts.spectators < MAX_SPECTATORS_PER_ROOM &&
+              boundCounts.total < MAX_TOTAL_BOUND_PEERS;
+            rejectJoin(
+              `החדר מלא (מקסימום ${MAX_PLAYERS_PER_ROOM} שחקנים)`,
+              canSpectate,
+              boundCounts.spectators,
+            );
+            return;
           }
         }
 
-        const decision = callbacks.onClientJoin(
-          effectivePlayerId,
-          msg.nickname ?? "",
-          isRejoin,
-        );
+        const avatarPayload: Partial<PlayerAvatar> | undefined =
+          msg.avatarEmoji !== undefined || msg.avatarColor !== undefined
+            ? { emoji: msg.avatarEmoji, color: msg.avatarColor }
+            : undefined;
+        const asSpectator = msg.asSpectator === true;
+        const decision = asSpectator
+          ? callbacks.onClientJoin(
+              effectivePlayerId,
+              msg.nickname ?? "",
+              isRejoin,
+              avatarPayload,
+              true,
+            )
+          : avatarPayload
+            ? callbacks.onClientJoin(effectivePlayerId, msg.nickname ?? "", isRejoin, avatarPayload)
+            : callbacks.onClientJoin(effectivePlayerId, msg.nickname ?? "", isRejoin);
 
         if (!decision.accepted) {
-          sendReply({
-            type: "JOIN_ACK",
-            playerId: effectivePlayerId,
-            accepted: false,
-            reason: decision.reason,
-          });
+          rejectJoin(decision.reason, decision.canSpectate, decision.spectatorCount);
           return;
+        }
+
+        const resolvedRole: Exclude<AppRole, "host"> =
+          decision.role ?? (asSpectator ? "spectator" : "player");
+        if (!isRejoin && existingBound !== effectivePlayerId) {
+          const boundCounts = getBoundCounts();
+          if (resolvedRole === "spectator") {
+            if (
+              boundCounts.spectators >= MAX_SPECTATORS_PER_ROOM ||
+              boundCounts.total >= MAX_TOTAL_BOUND_PEERS
+            ) {
+              rejectJoin("מכסת הצופים בחדר מלאה כרגע", false, boundCounts.spectators);
+              return;
+            }
+          } else if (boundCounts.players >= MAX_PLAYERS_PER_ROOM) {
+            rejectJoin(`החדר מלא (מקסימום ${MAX_PLAYERS_PER_ROOM} שחקנים)`);
+            return;
+          }
+        }
+        boundRoles.set(effectivePlayerId, resolvedRole);
+
+        // Issue or reuse the host-only secret reconnect token for this authenticated seat
+        let reconnectToken = playerReconnectTokens.get(effectivePlayerId);
+        if (!reconnectToken) {
+          reconnectToken = generateReconnectToken();
+          playerReconnectTokens.set(effectivePlayerId, reconnectToken);
         }
 
         // Clean up any previous transport binding for this playerId (e.g. mobile refresh rejoin)
         // BEFORE binding the new connection so the stale socket's close event won't drop the new seat.
+        let firstRelayPlayerJoined = false;
+        pendingResumeRelaySenders.delete(effectivePlayerId);
         if (transport.kind === "peer") {
           const oldConn = playerIdToConn.get(effectivePlayerId);
           if (oldConn && oldConn !== transport.conn) {
             connToPlayerId.delete(oldConn);
             playerIdToConn.delete(effectivePlayerId);
+            clearPeerRateLimitState(oldConn);
             safeClose(oldConn);
           }
           unbindPlayer(effectivePlayerId, localPlayerToSenderId, senderIdToLocalPlayer);
-          unbindPlayer(effectivePlayerId, relayPlayerToSender, relaySenderToPlayer);
+          unbindPlayer(
+            effectivePlayerId,
+            relayPlayerToSender,
+            relaySenderToPlayer,
+            clearRelaySenderLiveness,
+          );
+          clearHandshakeTimer(transport.conn);
           unauthenticatedConns.delete(transport.conn);
           connToPlayerId.set(transport.conn, effectivePlayerId);
           playerIdToConn.set(effectivePlayerId, transport.conn);
+          syncRelayPollInterval();
         } else if (transport.kind === "local") {
           const oldSender = localPlayerToSenderId.get(effectivePlayerId);
           if (oldSender && oldSender !== transport.senderId) {
@@ -593,38 +1509,131 @@ export function createHostTransport(
             localPlayerToSenderId.delete(effectivePlayerId);
           }
           unbindPlayer(effectivePlayerId, playerIdToConn, connToPlayerId, safeClose);
-          unbindPlayer(effectivePlayerId, relayPlayerToSender, relaySenderToPlayer);
+          unbindPlayer(
+            effectivePlayerId,
+            relayPlayerToSender,
+            relaySenderToPlayer,
+            clearRelaySenderLiveness,
+          );
           senderIdToLocalPlayer.set(transport.senderId, effectivePlayerId);
           localPlayerToSenderId.set(effectivePlayerId, transport.senderId);
+          syncRelayPollInterval();
         } else {
+          const wasRelayEmpty = relayPlayerToSender.size === 0;
           const oldSender = relayPlayerToSender.get(effectivePlayerId);
           if (oldSender && oldSender !== transport.senderId) {
             relaySenderToPlayer.delete(oldSender);
             relayPlayerToSender.delete(effectivePlayerId);
+            relaySenderLastSeen.delete(oldSender);
+            relaySenderLastServerPresence.delete(oldSender);
           }
           unbindPlayer(effectivePlayerId, playerIdToConn, connToPlayerId, safeClose);
           unbindPlayer(effectivePlayerId, localPlayerToSenderId, senderIdToLocalPlayer);
           relaySenderToPlayer.set(transport.senderId, effectivePlayerId);
           relayPlayerToSender.set(effectivePlayerId, transport.senderId);
+          firstRelayPlayerJoined = wasRelayEmpty && relayPlayerToSender.size > 0;
+          touchRelaySenderActivity(transport.senderId);
+          syncRelayPollInterval();
         }
 
         sendReply({
           type: "JOIN_ACK",
           playerId: effectivePlayerId,
           accepted: true,
+          role: resolvedRole,
           assignedNickname: decision.assignedNickname,
+          reconnectToken,
           room: decision.room,
         });
+
+        if (firstRelayPlayerJoined && latestRoom && latestSanitizer) {
+          enqueueRelayBroadcast(latestRoom, latestSanitizer);
+        }
+        return;
+      }
+
+      case "UPDATE_AVATAR": {
+        const boundId = requireBoundPlayer(msg.playerId, "יש להצטרף לחדר לפני שינוי אווטאר");
+        if (!boundId) return;
+        if (boundRoles.get(boundId) === "spectator") return;
+        if (latestRoom && latestRoom.phase !== "lobby") {
+          sendReply({
+            type: "ERROR",
+            code: "INVALID_PHASE",
+            message: "ניתן לשנות אווטאר רק בלובי",
+          });
+          return;
+        }
+        const now = Date.now();
+        const lastAt = lastAvatarUpdateAt.get(boundId) ?? 0;
+        if (avatarUpdateThrottleMs > 0 && now - lastAt < avatarUpdateThrottleMs) {
+          return;
+        }
+        lastAvatarUpdateAt.set(boundId, now);
+        callbacks.onClientUpdateAvatar?.(boundId, msg.avatarEmoji, msg.avatarColor);
+        return;
+      }
+
+      case "UPDATE_NICKNAME": {
+        const boundId = requireBoundPlayer(msg.playerId, "יש להצטרף לחדר לפני שינוי כינוי");
+        if (!boundId) return;
+        if (boundRoles.get(boundId) === "spectator") return;
+        if (latestRoom && latestRoom.phase !== "lobby") {
+          sendReply({
+            type: "ERROR",
+            code: "INVALID_PHASE",
+            message: "ניתן לשנות כינוי רק בלובי",
+          });
+          return;
+        }
+        const now = Date.now();
+        const lastAt = lastNicknameUpdateAt.get(boundId) ?? 0;
+        if (nicknameUpdateThrottleMs > 0 && now - lastAt < nicknameUpdateThrottleMs) {
+          return;
+        }
+        lastNicknameUpdateAt.set(boundId, now);
+        callbacks.onClientUpdateNickname?.(boundId, msg.nickname);
         return;
       }
 
       case "SUBMIT_GUESS": {
-        const boundId = requireBoundPlayer(
-          msg.playerId,
-          "יש להצטרף לחדר לפני שליחת ניחוש",
-        );
+        const boundId = requireBoundPlayer(msg.playerId, "יש להצטרף לחדר לפני שליחת ניחוש");
         if (!boundId) return;
+        if (boundRoles.get(boundId) === "spectator") return;
         callbacks.onClientSubmit(boundId, msg.round, msg.guess);
+        return;
+      }
+
+      case "SEND_REACTION": {
+        const boundId = getBoundPlayerId();
+        if (!boundId || msg.playerId !== boundId) return;
+        const boundPlayer = latestRoom?.players[boundId];
+        if (isReservedLocalPlayerId(boundId) || boundPlayer?.isHost || boundPlayer?.isBot) {
+          return;
+        }
+        if (latestRoom && latestRoom.phase !== "results" && latestRoom.phase !== "podium") {
+          return;
+        }
+        const now = Date.now();
+        const existing = reactionTimestampsByPlayer.get(boundId) ?? [];
+        const cutoff = now - reactionWindowMs;
+        const recent = existing.filter((ts) => ts > cutoff);
+        const lastAt = recent[recent.length - 1];
+        if (
+          reactionMinIntervalMs > 0 &&
+          lastAt !== undefined &&
+          now - lastAt < reactionMinIntervalMs
+        ) {
+          reactionTimestampsByPlayer.set(boundId, recent);
+          return;
+        }
+        if (reactionMaxPerWindow > 0 && recent.length >= reactionMaxPerWindow) {
+          reactionTimestampsByPlayer.set(boundId, recent);
+          return;
+        }
+        recent.push(now);
+        reactionTimestampsByPlayer.set(boundId, recent);
+        callbacks.onClientReaction?.(boundId, msg.emoji);
         return;
       }
 
@@ -632,8 +1641,14 @@ export function createHostTransport(
         const boundId = requireBoundPlayer(msg.playerId);
         if (!boundId) return;
 
+        playerReconnectTokens.delete(boundId);
+        boundRoles.delete(boundId);
+        lastAvatarUpdateAt.delete(boundId);
+        reactionTimestampsByPlayer.delete(boundId);
+        lastNicknameUpdateAt.delete(boundId);
         if (transport.kind === "peer") {
           connToPlayerId.delete(transport.conn);
+          clearPeerRateLimitState(transport.conn);
           if (playerIdToConn.get(boundId) === transport.conn) {
             playerIdToConn.delete(boundId);
           }
@@ -647,9 +1662,13 @@ export function createHostTransport(
           callbacks.onClientLeave(boundId);
         } else {
           relaySenderToPlayer.delete(transport.senderId);
+          relaySenderLastSeen.delete(transport.senderId);
+          relaySenderLastServerPresence.delete(transport.senderId);
           if (relayPlayerToSender.get(boundId) === transport.senderId) {
             relayPlayerToSender.delete(boundId);
           }
+          pendingResumeRelaySenders.delete(boundId);
+          syncRelayPollInterval();
           callbacks.onClientLeave(boundId);
         }
         return;
@@ -669,8 +1688,10 @@ export function createHostTransport(
   }
 
   function handlePeerConnectionDrop(conn: DataConnectionLike): void {
+    clearHandshakeTimer(conn);
     unauthenticatedConns.delete(conn);
     pendingPeerMessages.delete(conn);
+    clearPeerRateLimitState(conn);
     const boundId = connToPlayerId.get(conn);
     if (!boundId) return;
 
@@ -683,13 +1704,29 @@ export function createHostTransport(
     }
   }
 
+  function disconnectAbusivePeer(conn: DataConnectionLike, reasonMessage: string): void {
+    if (conn.open) {
+      safeSend(conn, {
+        type: "ERROR",
+        code: "RATE_LIMITED",
+        message: reasonMessage,
+      });
+    }
+    handlePeerConnectionDrop(conn);
+    safeClose(conn);
+  }
+
   function handleIncomingPeerConnection(conn: DataConnectionLike): void {
-    if (disposed) {
+    if (
+      disposed ||
+      unauthenticatedConns.size + playerIdToConn.size >= MAX_CONCURRENT_PEER_CONNECTIONS
+    ) {
       safeClose(conn);
       return;
     }
 
     unauthenticatedConns.add(conn);
+    startHandshakeTimer(conn);
 
     // Flush any queued JOIN_ACK / SYNC_ROOM if client data arrived before host's `open` settled
     conn.on("open", () => {
@@ -699,8 +1736,37 @@ export function createHostTransport(
     // IMPORTANT (Audit #6 P0-7 & P1-9):
     // Do NOT send SYNC_ROOM on `open` — wait for validated JOIN / REJOIN first.
     conn.on("data", (rawData: unknown) => {
-      if (disposed) return;
-      if (!isValidClientMessage(rawData)) {
+      if (disposed || (!unauthenticatedConns.has(conn) && !connToPlayerId.has(conn))) {
+        return;
+      }
+
+      const isAuthenticated = connToPlayerId.has(conn);
+      const maxMessagesPerWindow = isAuthenticated
+        ? peerAuthMaxMessagesPerWindow
+        : peerUnauthMaxMessagesPerWindow;
+      if (peerRateLimitWindowMs > 0 && maxMessagesPerWindow > 0) {
+        const now = Date.now();
+        const cutoff = now - peerRateLimitWindowMs;
+        const existing = peerMessageTimestamps.get(conn);
+        const recent = existing ? existing.filter((ts) => ts > cutoff) : [];
+        if (recent.length >= maxMessagesPerWindow) {
+          disconnectAbusivePeer(conn, "יותר מדי הודעות, החיבור נסגר");
+          return;
+        }
+        recent.push(now);
+        peerMessageTimestamps.set(conn, recent);
+      }
+
+      if (
+        !isWithinPeerPayloadLimits(rawData, peerMaxMessageBytes) ||
+        !isValidClientMessage(rawData)
+      ) {
+        const strikes = (peerInvalidMessageStrikes.get(conn) ?? 0) + 1;
+        if (peerMaxInvalidMessages > 0 && strikes >= peerMaxInvalidMessages) {
+          disconnectAbusivePeer(conn, "יותר מדי הודעות לא תקינות, החיבור נסגר");
+          return;
+        }
+        peerInvalidMessageStrikes.set(conn, strikes);
         safeSend(conn, {
           type: "ERROR",
           code: "INVALID_MESSAGE",
@@ -775,30 +1841,23 @@ export function createHostTransport(
     broadcastChannel = null;
     if (!channel) return;
 
-    if (notifyClosed && currentCode) {
-      const closedEnv: BroadcastEnvelope = {
-        channel: BROADCAST_CHANNEL_NAME,
-        roomCode: currentCode,
-        direction: "host_closed",
-      };
-      try {
-        channel.postMessage(closedEnv);
-      } catch {
-        // Ignore
-      }
-    }
+    const closeEnvelope: BroadcastEnvelope | undefined =
+      notifyClosed && currentCode
+        ? {
+            channel: BROADCAST_CHANNEL_NAME,
+            roomCode: currentCode,
+            direction: "host_closed",
+          }
+        : undefined;
 
-    channel.onmessage = null;
-    try {
-      channel.close();
-    } catch {
-      // Ignore
-    }
+    teardownBroadcastChannel(channel, closeEnvelope);
   }
 
   function destroyActivePeer(): void {
+    peerInitSeq += 1;
     const peer = activePeer;
     activePeer = null;
+    peerReady = false;
     if (!peer) return;
     try {
       peer.destroy();
@@ -807,28 +1866,12 @@ export function createHostTransport(
     }
   }
 
-  function initPeerForCurrentCode(): void {
-    destroyActivePeer();
-    if (disposed) return;
-
-    if (!relayActive) {
-      setStatus("connecting");
-    }
-
-    let peer: PeerLike;
-    try {
-      peer = peerFactory(peerIdForRoom(currentCode));
-    } catch {
-      if (!relayActive) {
-        setStatus("offline");
-      }
-      return;
-    }
-
+  function attachPeerListeners(peer: PeerLike): void {
     activePeer = peer;
 
     peer.on("open", () => {
       if (disposed || activePeer !== peer) return;
+      peerReady = true;
       unavailableIdRetries = 0;
       hostReconnectAttempts = 0;
       setStatus("ready");
@@ -843,7 +1886,7 @@ export function createHostTransport(
     });
 
     const scheduleHostSignalingReconnect = (targetPeer: PeerLike): void => {
-      if (disposed || activePeer !== targetPeer) return;
+      if (disposed || activePeer !== targetPeer || relayActive) return;
       if (hostReconnectAttempts >= maxHostReconnectAttempts) {
         if (!relayActive) {
           setStatus("offline");
@@ -856,7 +1899,7 @@ export function createHostTransport(
       }
 
       const attemptReconnect = (): void => {
-        if (disposed || activePeer !== targetPeer) return;
+        if (disposed || activePeer !== targetPeer || relayActive) return;
         if (targetPeer.destroyed) {
           initPeerForCurrentCode();
           return;
@@ -875,16 +1918,14 @@ export function createHostTransport(
       if (hostReconnectAttempts === 1) {
         attemptReconnect();
       } else {
-        const delay = Math.min(
-          10_000,
-          hostReconnectBaseDelayMs * Math.pow(2, hostReconnectAttempts - 2),
-        );
+        const delay = Math.min(10_000, hostReconnectBaseDelayMs * 2 ** (hostReconnectAttempts - 2));
         scheduleTimer(attemptReconnect, delay);
       }
     };
 
     peer.on("disconnected", () => {
       if (disposed || activePeer !== peer) return;
+      peerReady = false;
       if (peer.destroyed) {
         if (!relayActive) {
           setStatus("offline");
@@ -896,6 +1937,7 @@ export function createHostTransport(
 
     peer.on("close", () => {
       if (disposed || activePeer !== peer) return;
+      peerReady = false;
       if (!relayActive) {
         setStatus("offline");
       }
@@ -903,11 +1945,15 @@ export function createHostTransport(
 
     peer.on("error", (err: PeerErrorLike) => {
       if (disposed || activePeer !== peer) return;
+      peerReady = false;
       const errType = err?.type ?? "";
 
       if (errType === "unavailable-id") {
-        if (relayActive) return;
+        if (relayActive || (isResumeMode && relayOpening)) return;
         if (rotateRoomCodeOnCollision()) {
+          if (!peerFallbackActive) {
+            openRelayRoom();
+          }
           initPeerForCurrentCode();
           return;
         }
@@ -929,7 +1975,53 @@ export function createHostTransport(
     });
   }
 
+  function initPeerForCurrentCode(initialStatus: PeerStatus = "connecting"): void {
+    destroyActivePeer();
+    if (disposed) return;
+
+    if (!relayActive && currentStatus !== initialStatus) {
+      setStatus(initialStatus);
+    }
+
+    const peerId = peerIdForRoom(currentCode);
+    const initSeq = ++peerInitSeq;
+
+    let peerOrPromise: PeerLike | Promise<PeerLike>;
+    try {
+      peerOrPromise = customPeerFactory ? customPeerFactory(peerId) : createDefaultPeer(peerId);
+    } catch {
+      if (!relayActive && !(initialStatus === "reconnecting" && relayOpening)) {
+        setStatus("offline");
+      }
+      return;
+    }
+
+    if (peerOrPromise instanceof Promise) {
+      void peerOrPromise
+        .then((peer) => {
+          if (disposed || initSeq !== peerInitSeq) {
+            try {
+              peer.destroy();
+            } catch {
+              // Ignore destroy errors on stale peer
+            }
+            return;
+          }
+          attachPeerListeners(peer);
+        })
+        .catch(() => {
+          if (disposed || initSeq !== peerInitSeq) return;
+          if (!relayActive && !(initialStatus === "reconnecting" && relayOpening)) {
+            setStatus("offline");
+          }
+        });
+    } else {
+      attachPeerListeners(peerOrPromise);
+    }
+  }
+
   function closeAllConnections(): void {
+    clearAllHandshakeTimers();
     const connsToClose = new Set<DataConnectionLike>([
       ...unauthenticatedConns,
       ...connToPlayerId.keys(),
@@ -937,6 +2029,8 @@ export function createHostTransport(
     ]);
     unauthenticatedConns.clear();
     pendingPeerMessages.clear();
+    peerMessageTimestamps.clear();
+    peerInvalidMessageStrikes.clear();
     connToPlayerId.clear();
     playerIdToConn.clear();
     senderIdToLocalPlayer.clear();
@@ -956,9 +2050,46 @@ export function createHostTransport(
       return currentCode;
     },
 
-    start(initialCode: string): void {
+    get relayHostToken(): string {
+      return relayHostToken;
+    },
+
+    get relayPlayerSenders(): Record<string, string> {
+      const snapshot: Record<string, string> = {};
+      for (const [playerId, senderId] of pendingResumeRelaySenders.entries()) {
+        snapshot[playerId] = senderId;
+      }
+      for (const [playerId, senderId] of relayPlayerToSender.entries()) {
+        snapshot[playerId] = senderId;
+      }
+      return snapshot;
+    },
+
+    get playerReconnectTokens(): Record<string, string> {
+      const snapshot: Record<string, string> = {};
+      for (const [playerId, token] of playerReconnectTokens.entries()) {
+        snapshot[playerId] = token;
+      }
+      return snapshot;
+    },
+
+    get relayPendingSendQueueCount(): number {
+      return relaySendChains.size;
+    },
+
+    start(
+      initialCode: string,
+      persistedRelayHostToken?: string,
+      persistedRelayPlayerSenders?: Record<string, string>,
+      persistedPlayerReconnectTokens?: Record<string, string>,
+    ): void {
       disposed = false;
       latestRoom = null;
+      latestSanitizer = null;
+      playerReconnectTokens.clear();
+      boundRoles.clear();
+      lastAvatarUpdateAt.clear();
+      lastNicknameUpdateAt.clear();
       clearAllTimers();
       closeAllConnections();
       destroyActivePeer();
@@ -967,66 +2098,138 @@ export function createHostTransport(
       if (isValidRoomCode(sanitized)) {
         currentCode = sanitized;
       } else {
-        currentCode = generateFallbackRoomCode();
+        currentCode = generateRoomCode();
         callbacks.onRoomCodeChanged?.(currentCode);
       }
 
+      isResumeMode =
+        typeof persistedRelayHostToken === "string" && persistedRelayHostToken.trim().length > 0;
+      pendingResumeRelaySenders.clear();
+      if (isResumeMode && persistedRelayPlayerSenders) {
+        for (const [playerId, senderId] of Object.entries(persistedRelayPlayerSenders)) {
+          if (
+            typeof playerId === "string" &&
+            playerId.trim().length > 0 &&
+            typeof senderId === "string" &&
+            senderId.trim().length > 0
+          ) {
+            pendingResumeRelaySenders.set(playerId.trim(), senderId.trim());
+          }
+        }
+      }
+      if (persistedPlayerReconnectTokens) {
+        for (const [playerId, token] of Object.entries(persistedPlayerReconnectTokens)) {
+          const cleanId = playerId.trim();
+          if (cleanId.length > 0 && isValidReconnectToken(token)) {
+            playerReconnectTokens.set(cleanId, token);
+          }
+        }
+      }
       unavailableIdRetries = 0;
       hostReconnectAttempts = 0;
+      peerFallbackActive = false;
       openBroadcastChannel();
-      openRelayRoom();
-      initPeerForCurrentCode();
+      if (relayFetch) {
+        if (currentStatus !== "connecting") {
+          setStatus("connecting");
+        }
+        openRelayRoom(persistedRelayHostToken);
+        if (eagerPeerFallback) {
+          initPeerForCurrentCode();
+        }
+      } else {
+        initPeerForCurrentCode();
+      }
+    },
+
+    reconnect(): void {
+      if (disposed || !currentCode) return;
+      clearAllTimers();
+      relayConsecutiveErrors = 0;
+      hostReconnectAttempts = 0;
+      unavailableIdRetries = 0;
+
+      // Preserve active relay player bindings across reconnect so the latest room snapshot
+      // is republished to all existing guests as soon as the relay room re-activates.
+      for (const [playerId, senderId] of relayPlayerToSender.entries()) {
+        pendingResumeRelaySenders.set(playerId, senderId);
+      }
+
+      const existingRelayToken = relayHostToken.trim();
+      isResumeMode = existingRelayToken.length > 0;
+
+      if (!broadcastChannel) {
+        openBroadcastChannel();
+      }
+
+      setStatus("reconnecting");
+      if (!relayFetch) {
+        initPeerForCurrentCode("reconnecting");
+        return;
+      }
+      if (eagerPeerFallback) {
+        openRelayRoom(existingRelayToken || undefined, { reportFailure: true });
+        initPeerForCurrentCode("reconnecting");
+        return;
+      }
+      if (peerFallbackActive) {
+        initPeerForCurrentCode("reconnecting");
+        return;
+      }
+      openRelayRoom(existingRelayToken || undefined, { reportFailure: true });
     },
 
     broadcast(room: RoomState, sanitize: RoomSanitizer): void {
       if (disposed) return;
       latestRoom = room;
-      const serverNow = Date.now();
+      latestSanitizer = sanitize;
+      if (batchDepth > 0) {
+        batchBroadcastPending = true;
+        return;
+      }
+      dispatchBroadcast(room, sanitize);
+    },
 
-      // Per-peer sanitization over PeerJS (Fix #6 P0-7)
-      for (const [playerId, conn] of playerIdToConn.entries()) {
-        const sanitized = sanitize(room, playerId);
-        safeSend(conn, {
-          type: "SYNC_ROOM",
-          room: sanitized,
-          serverNow,
-        });
+    broadcastReaction(burst: ReactionBurst): void {
+      if (disposed) return;
+      const msg: Extract<HostToClientMessage, { type: "REACTION_BURST" }> = {
+        type: "REACTION_BURST",
+        playerId: burst.playerId,
+        nickname: burst.nickname,
+        avatarEmoji: burst.avatarEmoji,
+        avatarColor: burst.avatarColor,
+        emoji: burst.emoji,
+        sentAt: burst.sentAt,
+      };
+      if (!isValidHostMessage(msg)) return;
+
+      for (const conn of playerIdToConn.values()) {
+        safeSend(conn, msg);
       }
 
-      // Per-peer sanitization over same-browser BroadcastChannel
       if (broadcastChannel && localPlayerToSenderId.size > 0) {
-        for (const [playerId, senderId] of localPlayerToSenderId.entries()) {
-          const sanitized = sanitize(room, playerId);
-          postToLocalTab(senderId, {
-            type: "SYNC_ROOM",
-            room: sanitized,
-            serverNow,
-          });
+        for (const senderId of localPlayerToSenderId.values()) {
+          postToLocalTab(senderId, msg);
         }
       }
 
-      // Publish per-peer sanitized snapshots over HTTPS Relay
-      if (relayActive && currentCode && relayHostToken) {
-        const perPlayerRooms: Record<string, SanitizedRoomState> = {};
-        for (const playerId of relayPlayerToSender.keys()) {
-          perPlayerRooms[playerId] = sanitize(room, playerId);
+      if (relayActive && relayPlayerToSender.size > 0) {
+        for (const senderId of relayPlayerToSender.values()) {
+          sendToRelaySender(senderId, msg);
         }
-        void postRelayJson(relayFetch, relayEndpoint, {
-          action: "host_broadcast",
-          code: currentCode,
-          hostToken: relayHostToken,
-          serverNow,
-          perPlayerRooms,
-        });
       }
     },
 
     kickPeer(playerId: string, reason?: string): void {
+      playerReconnectTokens.delete(playerId);
+      boundRoles.delete(playerId);
+      reactionTimestampsByPlayer.delete(playerId);
       const peerConn = playerIdToConn.get(playerId);
       if (peerConn) {
         // Unbind immediately so subsequent packets are rejected and close doesn't emit disconnect
         playerIdToConn.delete(playerId);
         connToPlayerId.delete(peerConn);
+        clearPeerRateLimitState(peerConn);
         safeSend(peerConn, {
           type: "KICKED",
           playerId,
@@ -1048,15 +2251,20 @@ export function createHostTransport(
         });
       }
 
+      const removedPendingResume = pendingResumeRelaySenders.delete(playerId);
       const relaySender = relayPlayerToSender.get(playerId);
       if (relaySender) {
         relayPlayerToSender.delete(playerId);
         relaySenderToPlayer.delete(relaySender);
+        clearRelaySenderLiveness(relaySender);
+        syncRelayPollInterval();
         sendToRelaySender(relaySender, {
           type: "KICKED",
           playerId,
           reason,
         });
+      } else if (removedPendingResume) {
+        syncRelayPollInterval();
       }
     },
 
@@ -1064,6 +2272,14 @@ export function createHostTransport(
       if (disposed) return;
       disposed = true;
       latestRoom = null;
+      latestSanitizer = null;
+      batchBroadcastPending = false;
+      batchRelayBroadcastPending = false;
+      peerFallbackActive = false;
+      isResumeMode = false;
+      playerReconnectTokens.clear();
+      boundRoles.clear();
+      reactionTimestampsByPlayer.clear();
       clearAllTimers();
       closeRelayRoom(true);
       closeBroadcastChannel(true);

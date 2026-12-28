@@ -1,5 +1,5 @@
-import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { readFile, stat } from "node:fs/promises";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { extname, join, normalize, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import handleRoomRequest from "./room.js";
@@ -112,7 +112,9 @@ const server = createServer(async (req, res) => {
       return;
     }
 
-    const safeRelPath = normalize(pathname).replace(/^(\.\.[/\\])+/, "").replace(/^[/\\]+/, "");
+    const safeRelPath = normalize(pathname)
+      .replace(/^(\.\.[/\\])+/, "")
+      .replace(/^[/\\]+/, "");
     const candidatePath = join(DIST_DIR, safeRelPath);
 
     if (candidatePath.startsWith(DIST_DIR)) {

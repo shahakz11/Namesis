@@ -3,25 +3,30 @@
  * rarity tiers/meters, leaderboard & podium tie-breakers, and WhatsApp share summary.
  */
 
-import type {
-  ConstraintId,
-  LookupSource,
-  MostConsistentRecord,
-  Player,
-  PodiumEntry,
-  RankedLeaderboardEntry,
-  RarityTier,
-  RoomState,
-  RoundResult,
-  Submission,
-  SubmissionStatus,
+import { getCountryMeta } from "@/data/countryMeta";
+import {
+  type ConstraintId,
+  type CountryCode,
+  DEFAULT_COUNTRY_CODE,
+  getOwnRecordValue,
+  type LookupSource,
+  type MostConsistentRecord,
+  type Player,
+  type PodiumEntry,
+  type RankedLeaderboardEntry,
+  type RarityTier,
+  type RoomState,
+  type RoundResult,
+  type Submission,
+  type SubmissionStatus,
 } from "@/types";
+import { type CountryCalibrationInput, getCountryCalibration, IL_CALIBRATION } from "./calibration";
 import { matchesConstraint } from "./constraints";
 import type { NameDatabase } from "./database";
-import { isValidHebrewName, normalizeHebrewName, unifyFinalLetters } from "./normalize";
+import { getCountryNormalizer } from "./normalize";
 
-export const ULTRA_RARE_THRESHOLD = 15;
-export const ULTRA_RARE_BONUS_POINTS = 20;
+export const ULTRA_RARE_THRESHOLD = IL_CALIBRATION.ultraRareThreshold;
+export const ULTRA_RARE_BONUS_POINTS = IL_CALIBRATION.ultraRareBonusPoints;
 
 const RANK_BASE_POINTS: readonly [number, number, number, number] = [100, 70, 50, 25];
 
@@ -37,23 +42,20 @@ function basePointsForRank(rank: number): number {
  * Rarity tiers are determined 100% by these absolute thresholds — never by round rank,
  * relative count among players, or within-round percentile.
  */
-export const RARITY_TIER_THRESHOLDS = {
-  legendaryMaxExclusive: 100,
-  veryRareMaxExclusive: 500,
-  rareMaxExclusive: 2_500,
-  familiarMaxExclusive: 15_000,
-} as const;
+export const RARITY_TIER_THRESHOLDS = IL_CALIBRATION.rarityTierThresholds;
 
-export function getRarityTier(count: number): RarityTier {
-  if (count < RARITY_TIER_THRESHOLDS.legendaryMaxExclusive) return "legendary";
-  if (count < RARITY_TIER_THRESHOLDS.veryRareMaxExclusive) return "very_rare";
-  if (count < RARITY_TIER_THRESHOLDS.rareMaxExclusive) return "rare";
-  if (count < RARITY_TIER_THRESHOLDS.familiarMaxExclusive) return "familiar";
+export function getRarityTier(count: number, calibration?: CountryCalibrationInput): RarityTier {
+  const { rarityTierThresholds } = getCountryCalibration(calibration);
+  if (count < rarityTierThresholds.legendaryMaxExclusive) return "legendary";
+  if (count < rarityTierThresholds.veryRareMaxExclusive) return "very_rare";
+  if (count < rarityTierThresholds.rareMaxExclusive) return "rare";
+  if (count < rarityTierThresholds.familiarMaxExclusive) return "familiar";
   return "mainstream";
 }
 
-export function computeRarityPct(count: number): number {
-  const maxLog = Math.log10(100000);
+export function computeRarityPct(count: number, calibration?: CountryCalibrationInput): number {
+  const { rarityPctMaxCount } = getCountryCalibration(calibration);
+  const maxLog = Math.log10(rarityPctMaxCount);
   return Math.round(
     Math.max(8, Math.min(100, (1 - Math.log10(Math.max(1, count)) / maxLog) * 100)),
   );
@@ -91,13 +93,18 @@ export async function scoreRound(
   submissions: Readonly<Record<string, Submission>>,
   constraintId: ConstraintId,
   db: NameDatabase,
+  calibration?: CountryCalibrationInput,
 ): Promise<RoundResult[]> {
+  const cal = getCountryCalibration(calibration ?? db.country ?? DEFAULT_COUNTRY_CODE);
+  const activeCountry: CountryCode = cal.country;
+  const normalizer = getCountryNormalizer(activeCountry);
   const activePlayers = players.filter((p) => !p.joinedMidRound);
 
   const evaluated: EvaluatedSubmission[] = await Promise.all(
     activePlayers.map(async (player): Promise<EvaluatedSubmission> => {
-      const sub = submissions[player.id];
-      const rawName = (sub?.rawName ?? "").trim();
+      const sub = getOwnRecordValue(submissions, player.id);
+      const rawInput = sub?.rawName ?? "";
+      const rawName = rawInput.trim();
       const submittedAt = sub?.submittedAt ?? Number.MAX_SAFE_INTEGER;
 
       if (!rawName) {
@@ -112,8 +119,8 @@ export async function scoreRound(
         };
       }
 
-      const norm = normalizeHebrewName(rawName);
-      if (!isValidHebrewName(norm)) {
+      const norm = normalizer.normalize(rawName);
+      if (!normalizer.isValid(rawInput)) {
         return {
           player,
           rawName,
@@ -125,12 +132,12 @@ export async function scoreRound(
         };
       }
 
-      // 1. Synchronous local lookup first (local_db / custom_db / session-cached remote)
+      // 1. Synchronous local lookup first (local_db / session-cached remote)
       const localLookup = db.lookup(norm);
       const candidateForConstraint = localLookup.found ? localLookup.canonical : norm;
 
       // 2. Check constraint BEFORE any network fallback (never hit data.gov.il on constraint failure!)
-      if (!matchesConstraint(candidateForConstraint, constraintId)) {
+      if (!matchesConstraint(candidateForConstraint, constraintId, activeCountry)) {
         return {
           player,
           rawName,
@@ -143,9 +150,7 @@ export async function scoreRound(
       }
 
       // 3. Resolve via data.gov.il fallback only if local missed and constraint passed
-      const finalLookup = localLookup.found
-        ? localLookup
-        : await db.lookupWithFallback(norm);
+      const finalLookup = localLookup.found ? localLookup : await db.lookupWithFallback(norm);
 
       if (!finalLookup.found || finalLookup.count < 1) {
         return {
@@ -160,7 +165,7 @@ export async function scoreRound(
       }
 
       // Re-verify constraint against canonical form returned from remote API
-      if (!matchesConstraint(finalLookup.canonical, constraintId)) {
+      if (!matchesConstraint(finalLookup.canonical, constraintId, activeCountry)) {
         return {
           player,
           rawName,
@@ -184,11 +189,11 @@ export async function scoreRound(
     }),
   );
 
-  // Duplicate detection across all tentatively valid submissions using canonical final-letter-unified key
+  // Duplicate detection across all tentatively valid submissions using country-specific dedupe keys
   const dedupeGroups = new Map<string, EvaluatedSubmission[]>();
   for (const item of evaluated) {
     if (item.status !== "valid") continue;
-    const dedupeKey = unifyFinalLetters(normalizeHebrewName(item.canonicalName));
+    const dedupeKey = normalizer.toDedupeKey(item.canonicalName);
     const bucket = dedupeGroups.get(dedupeKey);
     if (bucket) {
       bucket.push(item);
@@ -197,17 +202,10 @@ export async function scoreRound(
     }
   }
 
-  const duplicatePeersByPlayer = new Map<string, string[]>();
   for (const group of dedupeGroups.values()) {
     if (group.length > 1) {
       for (const item of group) {
         item.status = "duplicate";
-        duplicatePeersByPlayer.set(
-          item.player.id,
-          group
-            .filter((other) => other.player.id !== item.player.id)
-            .map((other) => other.player.nickname),
-        );
       }
     }
   }
@@ -226,7 +224,8 @@ export async function scoreRound(
   let prevCount: number | null = null;
   let prevRank = 0;
   for (let i = 0; i < validItems.length; i++) {
-    const item = validItems[i]!;
+    const item = validItems[i];
+    if (!item) continue;
     const rank = prevCount !== null && item.count === prevCount ? prevRank : i + 1;
     rankByPlayerId.set(item.player.id, rank);
     prevCount = item.count;
@@ -240,7 +239,7 @@ export async function scoreRound(
       const rank = rankByPlayerId.get(item.player.id) ?? validItems.length;
       const basePoints = basePointsForRank(rank);
       const rarityBonus =
-        item.count > 0 && item.count < ULTRA_RARE_THRESHOLD ? ULTRA_RARE_BONUS_POINTS : 0;
+        item.count > 0 && item.count < cal.ultraRareThreshold ? cal.ultraRareBonusPoints : 0;
       return {
         playerId: item.player.id,
         nickname: item.player.nickname,
@@ -252,13 +251,13 @@ export async function scoreRound(
         basePoints,
         rarityBonus,
         points: basePoints + rarityBonus,
-        rarityTier: getRarityTier(item.count),
-        rarityPct: computeRarityPct(item.count),
+        rarityTier: getRarityTier(item.count, cal),
+        rarityPct: computeRarityPct(item.count, cal),
         source: item.source,
       };
     }
 
-    const result: RoundResult = {
+    return {
       playerId: item.player.id,
       nickname: item.player.nickname,
       submittedName: item.rawName,
@@ -269,16 +268,10 @@ export async function scoreRound(
       basePoints: 0,
       rarityBonus: 0,
       points: 0,
-      rarityTier: hasCount ? getRarityTier(item.count) : null,
-      rarityPct: hasCount ? computeRarityPct(item.count) : 0,
+      rarityTier: hasCount ? getRarityTier(item.count, cal) : null,
+      rarityPct: hasCount ? computeRarityPct(item.count, cal) : 0,
       source: item.source,
     };
-
-    if (item.status === "duplicate") {
-      result.duplicateWith = duplicatePeersByPlayer.get(item.player.id) ?? [];
-    }
-
-    return result;
   });
 
   // Sort results: valid (rank asc, count asc), then duplicate, invalid_constraint, not_found, no_submission
@@ -290,7 +283,7 @@ export async function scoreRound(
       if (rankDiff !== 0) return rankDiff;
       if (a.count !== b.count) return a.count - b.count;
     }
-    return a.nickname.localeCompare(b.nickname, "he");
+    return a.nickname.localeCompare(b.nickname, cal.collationLocale);
   });
 
   return results;
@@ -321,11 +314,13 @@ function comparePlayersForStandings(a: Player, b: Player): number {
 export function rankLeaderboard(
   players: readonly Player[],
   previousRanks?: ReadonlyMap<string, number>,
+  calibration?: CountryCalibrationInput,
 ): RankedLeaderboardEntry[] {
+  const cal = getCountryCalibration(calibration);
   const sorted = [...players].sort((a, b) => {
     const cmp = comparePlayersForStandings(a, b);
     if (cmp !== 0) return cmp;
-    const nameCmp = a.nickname.localeCompare(b.nickname, "he");
+    const nameCmp = a.nickname.localeCompare(b.nickname, cal.collationLocale);
     if (nameCmp !== 0) return nameCmp;
     return a.id.localeCompare(b.id);
   });
@@ -355,8 +350,11 @@ export function rankLeaderboard(
 /**
  * Computes top-3 podium entries respecting tie-breakers and shared ranks.
  */
-export function computePodium(players: readonly Player[]): PodiumEntry[] {
-  return rankLeaderboard(players)
+export function computePodium(
+  players: readonly Player[],
+  calibration?: CountryCalibrationInput,
+): PodiumEntry[] {
+  return rankLeaderboard(players, undefined, calibration)
     .slice(0, 3)
     .map(({ player, rank }) => ({ player, rank }));
 }
@@ -366,7 +364,11 @@ export function computePodium(players: readonly Player[]): PodiumEntry[] {
  * highest `validRounds`, tie-broken by `firstPlaceCount` desc, then `bestRarityCount` asc.
  * Falls back to deriving stats from `room.roundResults` if player counters are zero.
  */
-export function computeMostConsistent(room: RoomState): MostConsistentRecord | null {
+export function computeMostConsistent(
+  room: RoomState,
+  calibration?: CountryCalibrationInput,
+): MostConsistentRecord | null {
+  const cal = getCountryCalibration(calibration ?? room.settings.country);
   const players = Object.values(room.players);
   if (players.length === 0) return null;
 
@@ -385,10 +387,7 @@ export function computeMostConsistent(room: RoomState): MostConsistentRecord | n
       };
       cur.validRounds += 1;
       if (res.rank === 1) cur.firstPlaceCount += 1;
-      if (
-        res.count >= 1 &&
-        (cur.bestRarityCount === null || res.count < cur.bestRarityCount)
-      ) {
+      if (res.count >= 1 && (cur.bestRarityCount === null || res.count < cur.bestRarityCount)) {
         cur.bestRarityCount = res.count;
       }
       derived.set(res.playerId, cur);
@@ -399,10 +398,7 @@ export function computeMostConsistent(room: RoomState): MostConsistentRecord | n
     .map((p) => {
       const fromResults = derived.get(p.id);
       const validRounds = Math.max(p.validRounds, fromResults?.validRounds ?? 0);
-      const firstPlaceCount = Math.max(
-        p.firstPlaceCount,
-        fromResults?.firstPlaceCount ?? 0,
-      );
+      const firstPlaceCount = Math.max(p.firstPlaceCount, fromResults?.firstPlaceCount ?? 0);
       const bestRarityCount =
         p.bestRarityCount !== null && fromResults?.bestRarityCount != null
           ? Math.min(p.bestRarityCount, fromResults.bestRarityCount)
@@ -430,10 +426,11 @@ export function computeMostConsistent(room: RoomState): MostConsistentRecord | n
     const bRarity = b.bestRarityCount ?? Number.POSITIVE_INFINITY;
     if (aRarity !== bRarity) return aRarity - bRarity;
     if (b.score !== a.score) return b.score - a.score;
-    return a.nickname.localeCompare(b.nickname, "he");
+    return a.nickname.localeCompare(b.nickname, cal.collationLocale);
   });
 
-  const best = candidates[0]!;
+  const best = candidates[0];
+  if (!best) return null;
   return {
     playerId: best.playerId,
     nickname: best.nickname,
@@ -450,11 +447,221 @@ function medalForRank(rank: number): string {
   return "🏅";
 }
 
+export type DailyRoundOutcome = RarityTier | "miss";
+
+/**
+ * Spoiler-free 5-tier rarity emoji mapping aligned with `getRarityTier` thresholds
+ * and `RECAP_RARITY_META` colors (`violet`, `amber`, `emerald`, `sky`, `slate`),
+ * plus `⬛` for invalid/duplicate/missed rounds.
+ */
+export const RARITY_TIER_EMOJI: Readonly<Record<DailyRoundOutcome, string>> = Object.freeze({
+  legendary: "🟪",
+  very_rare: "🟨",
+  rare: "🟩",
+  familiar: "🟦",
+  mainstream: "⬜",
+  miss: "⬛",
+});
+
+/**
+ * Formats a sequence of daily round outcomes into a compact spoiler-free emoji strip.
+ */
+export function formatDailyRarityGrid(rounds: readonly DailyRoundOutcome[]): string {
+  return rounds.map((outcome) => RARITY_TIER_EMOJI[outcome] ?? RARITY_TIER_EMOJI.miss).join("");
+}
+
+/**
+ * Extracts a player's round-by-round rarity outcomes (`RarityTier | "miss"`) from `room.roundResults`
+ * using `getRarityTier(count)` for valid rounds.
+ */
+export function extractDailyRoundOutcomes(
+  room: RoomState,
+  playerId: string,
+  totalRounds: number = room.settings.roundsCount,
+  calibration?: CountryCalibrationInput,
+): DailyRoundOutcome[] {
+  const cal = getCountryCalibration(calibration ?? room.settings.country);
+  const outcomes: DailyRoundOutcome[] = [];
+  for (let roundNum = 1; roundNum <= totalRounds; roundNum += 1) {
+    const results = getOwnRecordValue(
+      room.roundResults as Record<string, RoundResult[]>,
+      String(roundNum),
+    );
+    const mine = results?.find((entry) => entry.playerId === playerId);
+    if (mine && mine.status === "valid" && mine.count > 0) {
+      outcomes.push(getRarityTier(mine.count, cal));
+    } else {
+      outcomes.push("miss");
+    }
+  }
+  return outcomes;
+}
+
+export interface DailyShareSummaryInput {
+  puzzleNumber: number;
+  score: number;
+  streak: number;
+  rounds: readonly DailyRoundOutcome[];
+  shareUrl: string;
+}
+
+function formatHebrewStreakLabel(streak: number, locale: string): string {
+  const safeStreak = Math.max(0, Math.floor(streak));
+  if (safeStreak === 1) return "רצף יום 1";
+  return `רצף ${safeStreak.toLocaleString(locale)} ימים`;
+}
+
+/**
+ * Formats a spoiler-free Daily Challenge share card (`Namesis #N`, 5-tile rarity grid,
+ * total score, streak count, and clean base URL) with zero literal player answers.
+ */
+export function formatDailyShareSummary(
+  input: DailyShareSummaryInput,
+  calibration?: CountryCalibrationInput,
+): string {
+  const cal = getCountryCalibration(calibration);
+  const cleanShareUrl = normalizeShareUrl(input.shareUrl);
+  const puzzleNum = Math.max(1, Math.floor(input.puzzleNumber));
+  const formattedScore = Math.max(0, Math.floor(input.score)).toLocaleString(cal.locale);
+  const grid = formatDailyRarityGrid(input.rounds);
+
+  const statsParts = [`🏆 ${formattedScore} נק׳`];
+  if (input.streak > 0) {
+    statsParts.push(`🔥 ${formatHebrewStreakLabel(input.streak, cal.locale)}`);
+  }
+
+  return [
+    `Namesis #${puzzleNum} 📅`,
+    grid,
+    statsParts.join(" • "),
+    "",
+    "נסו לנצח את האתגר היומי:",
+    cleanShareUrl,
+  ].join("\n");
+}
+
+export interface FormatShareSummaryOptions {
+  soloMode?: boolean;
+  soloPlayerId?: string | null;
+  soloRarestName?: { name: string; count: number } | null;
+  isNewBestScore?: boolean;
+  dailyChallenge?: {
+    puzzleNumber: number;
+    streak: number;
+    rounds?: readonly DailyRoundOutcome[];
+    score?: number;
+  } | null;
+}
+
+const DEFAULT_SHARE_URL = "https://namesis.app";
+
+function normalizeShareUrl(rawUrl: string): string {
+  const trimmed = String(rawUrl || "").trim();
+  if (!trimmed) return DEFAULT_SHARE_URL;
+
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return DEFAULT_SHARE_URL;
+  }
+
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return DEFAULT_SHARE_URL;
+  }
+
+  parsed.search = "";
+  parsed.hash = "";
+  const cleanPath = parsed.pathname.replace(/\/+$/, "") || "/";
+  return `${parsed.origin}${cleanPath}`;
+}
+
 /**
  * Formats a WhatsApp/Telegram-ready Hebrew post-game summary per docs/GAME_SPEC.md §7.5.
+ * Always emits a clean base app URL (stripping `?query` and `#hash`).
+ * When `options.dailyChallenge` is set, outputs a spoiler-free `Namesis #N` rarity emoji grid.
+ * When `options.soloMode` is true, formats a solo-challenge recap with the clean base URL.
  */
-export function formatShareSummary(room: RoomState, shareUrl: string): string {
-  const podium = computePodium(Object.values(room.players));
+export function formatShareSummary(
+  room: RoomState,
+  shareUrl: string,
+  options?: FormatShareSummaryOptions,
+  calibration?: CountryCalibrationInput,
+): string {
+  const cal = getCountryCalibration(calibration ?? room.settings.country);
+  const cleanShareUrl = normalizeShareUrl(shareUrl);
+
+  if (options?.dailyChallenge) {
+    const standings = rankLeaderboard(Object.values(room.players), undefined, cal);
+    const soloEntry =
+      (options.soloPlayerId
+        ? standings.find((entry) => entry.player.id === options.soloPlayerId)
+        : null) ??
+      standings.find((entry) => !entry.player.isBot) ??
+      standings[0];
+
+    const resolvedPlayerId = options.soloPlayerId ?? soloEntry?.player.id ?? "";
+    const rounds =
+      options.dailyChallenge.rounds ??
+      (resolvedPlayerId
+        ? extractDailyRoundOutcomes(room, resolvedPlayerId, room.settings.roundsCount, cal)
+        : []);
+    const score = options.dailyChallenge.score ?? soloEntry?.player.score ?? 0;
+
+    return formatDailyShareSummary(
+      {
+        puzzleNumber: options.dailyChallenge.puzzleNumber,
+        score,
+        streak: options.dailyChallenge.streak,
+        rounds,
+        shareUrl: cleanShareUrl,
+      },
+      cal,
+    );
+  }
+
+  if (options?.soloMode) {
+    const standings = rankLeaderboard(Object.values(room.players), undefined, cal);
+    const soloEntry =
+      (options.soloPlayerId
+        ? standings.find((entry) => entry.player.id === options.soloPlayerId)
+        : null) ??
+      standings.find((entry) => !entry.player.isBot) ??
+      standings[0];
+
+    const lines: string[] = ["🏆 Namesis — אתגר סולו!"];
+
+    if (soloEntry) {
+      const formattedScore = soloEntry.player.score.toLocaleString(cal.locale);
+      const personalBestSuffix = options.isNewBestScore ? " (שיא אישי חדש!)" : "";
+      lines.push(
+        `${medalForRank(soloEntry.rank)} סיימתי במקום ${soloEntry.rank} מול הבוטים עם ${formattedScore} נק׳${personalBestSuffix}`,
+      );
+    }
+
+    const rarest =
+      options.soloRarestName !== undefined
+        ? options.soloRarestName
+        : room.rarestOverall && (!soloEntry || room.rarestOverall.playerId === soloEntry.player.id)
+          ? { name: room.rarestOverall.name, count: room.rarestOverall.count }
+          : null;
+
+    if (rarest?.name && rarest.count > 0) {
+      const formattedCount = rarest.count.toLocaleString(cal.locale);
+      const countryMeta = getCountryMeta(cal.country);
+      lines.push(
+        `💎 השם הכי נדיר שלי: "${rarest.name}" (${countryMeta.formatOnlyInCountry(formattedCount)})`,
+      );
+    }
+
+    lines.push("");
+    lines.push("חושבים שתצליחו לעקוף את השיא שלי? שחקו עכשיו:");
+    lines.push(cleanShareUrl);
+
+    return lines.join("\n");
+  }
+
+  const podium = computePodium(Object.values(room.players), cal);
   const lines: string[] = ["🏆 Namesis — סיכום משחק!"];
 
   for (const entry of podium) {
@@ -464,15 +671,16 @@ export function formatShareSummary(room: RoomState, shareUrl: string): string {
   }
 
   if (room.rarestOverall) {
-    const formattedCount = room.rarestOverall.count.toLocaleString("en-US");
+    const formattedCount = room.rarestOverall.count.toLocaleString(cal.locale);
+    const countryMeta = getCountryMeta(cal.country);
     lines.push(
-      `💎 השם הכי נדיר: "${room.rarestOverall.name}" (רק ${formattedCount} בישראל — ${room.rarestOverall.nickname})`,
+      `💎 השם הכי נדיר: "${room.rarestOverall.name}" (${countryMeta.formatOnlyInCountry(formattedCount)} — ${room.rarestOverall.nickname})`,
     );
   }
 
   lines.push("");
   lines.push("חושבים שאתם מכירים שמות יותר נדירים? שחקו עכשיו:");
-  lines.push(shareUrl);
+  lines.push(cleanShareUrl);
 
   return lines.join("\n");
 }

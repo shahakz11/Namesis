@@ -9,9 +9,9 @@
  * - Solo Quick Play, Host-Also-Plays toggle, Smart Bots, PeerJS/local transports
  */
 
-import { ArrowRight, HelpCircle, Volume2, VolumeX } from "lucide";
+import { ArrowRight, CircleHelp, Eye, Lock, LockOpen, QrCode, Volume2, VolumeX } from "lucide";
 import { createSoundController } from "@/audio";
-import { NAMES_DB_COUNT } from "@/data/namesDb";
+import { getLoadedNamesDb, NAMES_DB_COUNT } from "@/data/namesMeta";
 import {
   areAllActiveSubmitted,
   computeBotDelayMs,
@@ -19,57 +19,367 @@ import {
   createBotPlayer,
   createNameDatabase,
   createRoomState,
+  DAILY_ROUNDS_COUNT,
   disambiguateNickname,
+  extractDailyRoundOutcomes,
+  generateDailyConstraints,
   generateRoomCode,
-  normalizeHebrewName,
+  getConnectedSpectatorCount,
+  getCountryNormalizer,
+  getDailyDateKey,
+  getDailyPuzzleNumber,
+  loadDefaultNameDatabase,
+  loadNameDatabaseForCountry,
+  type NameDatabase,
   pickBotGuess,
   rankLeaderboard,
   sanitizeRoomForPeer,
   scoreRound,
   selectNextConstraint,
-  type NameDatabase,
 } from "@/engine";
+import type { ClientReconnectState, ClientTransport } from "@/network/clientTransport";
+import type { HostTransport } from "@/network/hostTransport";
+import { INVALID_REJOIN_REASON } from "@/network/protocol";
 import {
-  buildInviteUrl,
+  clearHostSession,
   clearPlayerSession,
-  createClientTransport,
-  createHostTransport,
-  detectSafeBaseUrl,
-  extractRoomCodeFromUrl,
+  getDailyResultForDate,
+  getEffectiveDailyStreak,
+  loadDailyChallengeState,
+  loadHostSession,
+  loadPlayerAvatar,
+  loadPlayerProfile,
   loadPlayerSession,
+  loadSoloCareerStats,
+  recordDailyChallengeResult,
+  recordSoloGameResult,
+  type SavedHostSession,
+  type SoloMatchRecordResult,
+  type SoloRarestNameRecord,
+  saveHostSession,
+  savePlayerAvatar,
+  savePlayerProfile,
   savePlayerSession,
-  type ClientTransport,
-  type HostTransport,
-} from "@/network";
+} from "@/network/storage";
+import { detectSafeBaseUrl, extractRoomCodeFromUrl, sanitizeBaseUrl } from "@/network/url";
 import {
-  isValidRoomCode,
-  sanitizeRoomCode,
   type AppRole,
   type AppScreen,
   type AudioCue,
+  type ConstraintId,
+  DEFAULT_COUNTRY_CODE,
+  DEFAULT_PLAYER_AVATAR,
+  type GameCountry,
   type GameSettings,
+  getFallbackAvatar,
+  getOwnRecordValue,
+  isReservedLocalPlayerId,
+  isSafeIdentifier,
+  isValidAvatarColor,
+  isValidAvatarEmoji,
+  isValidReactionEmoji,
+  isValidReconnectToken,
+  isValidRoomCode,
+  MAX_PLAYERS_PER_ROOM,
+  MAX_SPECTATORS_PER_ROOM,
+  type NameHighlightRecord,
   type PeerStatus,
   type Player,
+  type PlayerAvatar,
+  type ReactionBurst,
+  type ReactionEmoji,
   type RoomState,
   type RoundPhase,
   type RoundResult,
+  resolveGameCountry,
+  type ScoringErrorKind,
+  type Spectator,
+  sanitizeRoomCode,
 } from "@/types";
+import { announcePolite, mountAnnouncerScope } from "./announcer";
+import { createHostStatusBanner, isHostBannerAlertStatus } from "./components/hostStatusBanner";
+import { createReactionOverlay } from "./components/reactions";
+import { el, icon, stopConfetti } from "./dom";
 import {
-  el,
-  icon,
-} from "./dom";
-import {
-  createHostReconnectingOverlay,
-  openExitConfirmModal,
-  openHowToPlayModal,
-  type ModalHandle,
+  clientTransportLoader,
+  countdownScreenLoader,
+  hostTransportLoader,
+  inputScreenLoader,
+  lobbyScreenLoader,
+  modalsLoader,
+  podiumScreenLoader,
+  resultsScreenLoader,
+} from "./lazyModules";
+import type {
+  HostReconnectOverlayHandle,
+  HostReconnectOverlayState,
+  ModalHandle,
+  RoomInviteModalHandle,
 } from "./modals";
-import { createCountdownScreen, type CountdownView } from "./screens/countdown";
-import { createHomeScreen, type HomeScreenView } from "./screens/home";
-import { createInputScreen, type InputView } from "./screens/input";
-import { createLobbyScreen, type LobbyView } from "./screens/lobby";
-import { createPodiumScreen, type PodiumView } from "./screens/podium";
-import { createResultsScreen, type ResultsView } from "./screens/results";
+import type { CountdownView } from "./screens/countdown";
+import { createHomeScreen, type HomeJoinErrorField, type HomeScreenView } from "./screens/home";
+import type { InputView } from "./screens/input";
+import type { BlockedPlayerInfo, LobbyView } from "./screens/lobby";
+import type { PodiumDailyChallengeInfo, PodiumView } from "./screens/podium";
+import type { ResultsView } from "./screens/results";
+
+export interface ToastAction {
+  label: string;
+  ariaLabel?: string;
+  onClick: () => void;
+}
+
+export interface ToastOptions {
+  action?: ToastAction;
+  durationMs?: number;
+  persistAcrossNav?: boolean;
+}
+
+export interface ToastController {
+  element: HTMLDivElement;
+  showToast: (message: string, options?: ToastOptions) => void;
+  dismissToast: () => void;
+  handleScreenUnmount: () => void;
+  syncBottomOffset: (mountedInModal: boolean) => void;
+  dispose: () => void;
+}
+
+const TOAST_STICKY_FOOTER_GAP_PX = 12;
+
+export function createToastController(root: HTMLElement, modalRoot: HTMLElement): ToastController {
+  let toastTimeoutHandle: number | null = null;
+  let toastHideTimeoutHandle: number | null = null;
+  let isToastPopoverOpen = false;
+  let activeToastPersistAcrossNav = false;
+  let disposed = false;
+
+  // Visual toast overlay (`popover="manual"` in Top Layer anchored at bottom; screen-reader announcements go through the shared persistent announcer)
+  const toastEl = el("div", {
+    id: "toast-banner",
+    className:
+      "namesis-toast-popover transition-[opacity,transform] duration-200 opacity-0 translate-y-2",
+    attrs: {
+      popover: "manual",
+    },
+  });
+  const toastInner = el("div", {
+    className:
+      "pointer-events-none namesis-toast-pill rounded-full px-5 py-2 text-sm font-bold text-white max-w-md text-center",
+  });
+  toastEl.appendChild(toastInner);
+
+  const toastRegion = el(
+    "div",
+    {
+      id: "toast-region",
+      attrs: {
+        role: "region",
+        "aria-label": "התראות מערכת",
+        hidden: true,
+      },
+    },
+    toastEl,
+  );
+
+  const isToastOpenInTopLayer = (): boolean => {
+    if (isToastPopoverOpen) return true;
+    try {
+      return toastEl.matches(":popover-open");
+    } catch {
+      return false;
+    }
+  };
+
+  const safeHideToastPopover = (): void => {
+    if (typeof toastEl.hidePopover !== "function") {
+      isToastPopoverOpen = false;
+      return;
+    }
+    if (isToastOpenInTopLayer()) {
+      try {
+        toastEl.hidePopover();
+      } catch {
+        // Ignore when popover is already closed or unsupported
+      }
+    }
+    isToastPopoverOpen = false;
+  };
+
+  const syncBottomOffset = (mountedInModal: boolean): void => {
+    if (mountedInModal) {
+      toastEl.style.removeProperty("--namesis-toast-bottom-offset");
+      return;
+    }
+    const startBar = root.querySelector<HTMLElement>("#lobby-start-bar");
+    if (!startBar || startBar.hidden) {
+      toastEl.style.removeProperty("--namesis-toast-bottom-offset");
+      return;
+    }
+    const computed = window.getComputedStyle(startBar);
+    if (computed.display === "none" || computed.visibility === "hidden") {
+      toastEl.style.removeProperty("--namesis-toast-bottom-offset");
+      return;
+    }
+    const rectHeight = startBar.getBoundingClientRect().height;
+    const barHeight = rectHeight > 0 ? rectHeight : startBar.offsetHeight;
+    if (barHeight <= 0) {
+      toastEl.style.removeProperty("--namesis-toast-bottom-offset");
+      return;
+    }
+    const bottomOffsetPx = Math.ceil(barHeight) + TOAST_STICKY_FOOTER_GAP_PX;
+    toastEl.style.setProperty("--namesis-toast-bottom-offset", `${bottomOffsetPx}px`);
+  };
+
+  const syncToastMountTarget = (): boolean => {
+    const openDialog = modalRoot.querySelector<HTMLDialogElement>("dialog[open]");
+    const mountedInModal = openDialog !== null;
+    const targetParent: HTMLElement = openDialog ?? toastRegion;
+    if (toastEl.parentElement !== targetParent) {
+      safeHideToastPopover();
+      targetParent.appendChild(toastEl);
+    }
+    syncBottomOffset(mountedInModal);
+    return mountedInModal;
+  };
+
+  const clearToastTimeouts = (): void => {
+    if (toastTimeoutHandle !== null) {
+      window.clearTimeout(toastTimeoutHandle);
+      toastTimeoutHandle = null;
+    }
+    if (toastHideTimeoutHandle !== null) {
+      window.clearTimeout(toastHideTimeoutHandle);
+      toastHideTimeoutHandle = null;
+    }
+  };
+
+  const dismissToast = (): void => {
+    clearToastTimeouts();
+    activeToastPersistAcrossNav = false;
+    toastEl.classList.remove("opacity-100", "translate-y-0");
+    toastEl.classList.add("opacity-0", "translate-y-2");
+    toastInner.classList.remove("pointer-events-auto");
+    toastInner.classList.add("pointer-events-none");
+    safeHideToastPopover();
+    toastRegion.hidden = true;
+    toastInner.replaceChildren();
+  };
+
+  const handleScreenUnmount = (): void => {
+    if (activeToastPersistAcrossNav) {
+      activeToastPersistAcrossNav = false;
+      return;
+    }
+    dismissToast();
+  };
+
+  const showToast = (message: string, options?: ToastOptions): void => {
+    if (disposed || !message) return;
+
+    clearToastTimeouts();
+    activeToastPersistAcrossNav = Boolean(options?.persistAcrossNav);
+
+    const mountedInModal = syncToastMountTarget();
+    toastRegion.hidden = mountedInModal;
+    const action = options?.action;
+    if (action) {
+      toastInner.className =
+        "pointer-events-auto namesis-toast-pill w-full max-w-[min(28rem,calc(100vw-2rem))] rounded-2xl sm:rounded-full py-1.5 ps-3.5 pe-1.5 text-xs sm:text-sm font-bold text-white flex items-center justify-between gap-2.5";
+      const actionBtn = el(
+        "button",
+        {
+          className:
+            "min-h-[44px] px-3.5 rounded-full bg-amber-400/20 hover:bg-amber-400/30 border border-amber-400/40 text-amber-200 font-bold text-xs shrink-0 active:scale-95 transition inline-flex items-center justify-center whitespace-nowrap",
+          attrs: {
+            type: "button",
+            ...(action.ariaLabel ? { "aria-label": action.ariaLabel } : {}),
+          },
+          dataset: { toastAction: "true" },
+          on: {
+            click: () => {
+              action.onClick();
+            },
+          },
+        },
+        action.label,
+      );
+      toastInner.replaceChildren(
+        el(
+          "span",
+          { className: "flex items-center gap-2 min-w-0 text-start leading-snug" },
+          el("span", {
+            className: "w-2 h-2 rounded-full bg-rose-400 shrink-0",
+            attrs: { "aria-hidden": "true" },
+          }),
+          el("span", { className: "min-w-0 break-words", text: message }),
+        ),
+        actionBtn,
+      );
+    } else {
+      toastInner.className =
+        "pointer-events-auto namesis-toast-pill rounded-full px-5 py-2 text-sm font-bold text-white max-w-[min(28rem,calc(100vw-2rem))] text-center";
+      toastInner.textContent = message;
+    }
+    announcePolite(message);
+
+    const hasPopoverApi =
+      typeof toastEl.showPopover === "function" && typeof toastEl.hidePopover === "function";
+    if (hasPopoverApi) {
+      if (isToastOpenInTopLayer()) {
+        try {
+          toastEl.hidePopover();
+        } catch {
+          // Ignore if already closed
+        }
+        isToastPopoverOpen = false;
+      }
+      try {
+        toastEl.showPopover();
+        isToastPopoverOpen = true;
+      } catch {
+        isToastPopoverOpen = false;
+      }
+    }
+
+    toastEl.classList.remove("opacity-0", "translate-y-2");
+    toastEl.classList.add("opacity-100", "translate-y-0");
+    toastInner.classList.remove("pointer-events-none");
+    toastInner.classList.add("pointer-events-auto");
+
+    const durationMs = options?.durationMs ?? (action ? 5500 : 3200);
+    toastTimeoutHandle = window.setTimeout(() => {
+      activeToastPersistAcrossNav = false;
+      toastEl.classList.remove("opacity-100", "translate-y-0");
+      toastEl.classList.add("opacity-0", "translate-y-2");
+      toastInner.classList.remove("pointer-events-auto");
+      toastInner.classList.add("pointer-events-none");
+      toastTimeoutHandle = null;
+
+      toastHideTimeoutHandle = window.setTimeout(() => {
+        if (hasPopoverApi) {
+          safeHideToastPopover();
+        }
+        toastRegion.hidden = true;
+        toastInner.replaceChildren();
+        toastHideTimeoutHandle = null;
+      }, 200);
+    }, durationMs);
+  };
+
+  const dispose = (): void => {
+    disposed = true;
+    dismissToast();
+  };
+
+  return {
+    element: toastRegion,
+    showToast,
+    dismissToast,
+    handleScreenUnmount,
+    syncBottomOffset,
+    dispose,
+  };
+}
 
 interface MountedView {
   key: string;
@@ -85,6 +395,85 @@ interface MountedView {
 }
 
 const JOIN_TIMEOUT_MS = 18_000;
+const ROUND_EXTENSION_MS = 15_000;
+const MAX_ROUND_EXTENSIONS = 3;
+const HOST_STORAGE_DEBOUNCE_MS = 250;
+const KICK_BLOCKLIST_TTL_MS = 5 * 60 * 1000;
+
+function normalizeBlockedNickname(nickname: string): string {
+  return String(nickname || "")
+    .trim()
+    .replace(/\s+/g, " ")
+    .toLowerCase();
+}
+
+const HOME_DOCUMENT_TITLE = "Namesis — משחק השמות הנדירים | משחק מסיבות בזמן אמת";
+const DOCUMENT_TITLE_SUFFIX = "Namesis";
+
+export interface DocumentTitleOptions {
+  screen: AppScreen;
+  phase?: RoundPhase | null;
+  round?: number;
+  roundsCount?: number;
+  isSoloSession?: boolean;
+}
+
+/**
+ * Formats a descriptive Hebrew document title for the active screen and round phase
+ * (WCAG 2.2 SC 2.4.2, Sufficient Technique G88 & Advisory Technique G127).
+ * Places the active phase before the `Namesis` suffix so truncated tabs and
+ * screen readers announce the current view first.
+ */
+export function formatDocumentTitle(options: DocumentTitleOptions): string {
+  const { screen, phase, isSoloSession = false } = options;
+  if (screen === "home" || !phase) {
+    return HOME_DOCUMENT_TITLE;
+  }
+
+  const round =
+    typeof options.round === "number" && Number.isFinite(options.round) && options.round > 0
+      ? Math.floor(options.round)
+      : 0;
+  const roundsCount =
+    typeof options.roundsCount === "number" &&
+    Number.isFinite(options.roundsCount) &&
+    options.roundsCount > 0
+      ? Math.floor(options.roundsCount)
+      : 0;
+  const roundLabel =
+    round > 0 ? (roundsCount > 0 ? `סיבוב ${round} מתוך ${roundsCount}` : `סיבוב ${round}`) : "";
+
+  switch (phase) {
+    case "lobby":
+      return `${isSoloSession ? "משחק יחיד" : "לובי המשחק"} — ${DOCUMENT_TITLE_SUFFIX}`;
+    case "countdown":
+      return roundLabel
+        ? `ספירה לאחור • ${roundLabel} — ${DOCUMENT_TITLE_SUFFIX}`
+        : `ספירה לאחור — ${DOCUMENT_TITLE_SUFFIX}`;
+    case "input":
+    case "finalizing":
+      return roundLabel
+        ? `${roundLabel} — ${DOCUMENT_TITLE_SUFFIX}`
+        : `בחירת שם — ${DOCUMENT_TITLE_SUFFIX}`;
+    case "results":
+      return roundLabel
+        ? `תוצאות ${roundLabel} — ${DOCUMENT_TITLE_SUFFIX}`
+        : `תוצאות הסיבוב — ${DOCUMENT_TITLE_SUFFIX}`;
+    case "podium":
+      return `פודיום המנצחים — ${DOCUMENT_TITLE_SUFFIX}`;
+  }
+}
+
+interface ScheduledBotSubmission {
+  botId: string;
+  guess: string;
+  targetRound: number;
+  expectedToken: number;
+  roomCode: string;
+  remainingDelayMs: number;
+  scheduledAtPerfMs: number;
+  handle: number | null;
+}
 
 function generatePlayerId(): string {
   try {
@@ -106,42 +495,168 @@ function updateUrlRoomParam(roomCode: string | null): void {
       url.searchParams.delete("room");
     }
     const nextUrl = `${url.pathname}${url.search}${url.hash}`;
-    window.history.replaceState({}, "", nextUrl);
+    window.history.replaceState(window.history.state, "", nextUrl);
   } catch {
     // Ignore history API restrictions
   }
 }
 
+function createNameHighlightRecord(res: RoundResult, round: number): NameHighlightRecord {
+  return {
+    name: res.canonicalName || res.submittedName,
+    count: res.count,
+    playerId: res.playerId,
+    nickname: res.nickname,
+    round,
+  };
+}
+
+function updateMostCommonHighlight(
+  targetRoom: RoomState,
+  res: RoundResult,
+  targetRound: number,
+): void {
+  if (
+    res.count > 0 &&
+    (!targetRoom.mostCommonOverall || res.count > targetRoom.mostCommonOverall.count)
+  ) {
+    targetRoom.mostCommonOverall = createNameHighlightRecord(res, targetRound);
+  }
+}
+
+function findPlayerRarestValidName(
+  targetRoom: RoomState,
+  playerId: string | null,
+): SoloRarestNameRecord | null {
+  if (!playerId) return null;
+  let best: SoloRarestNameRecord | null = null;
+  for (const roundEntries of Object.values(targetRoom.roundResults)) {
+    for (const res of roundEntries) {
+      if (res.playerId !== playerId || res.status !== "valid" || res.count <= 0) {
+        continue;
+      }
+      const name = (res.canonicalName || res.submittedName).trim();
+      if (!name) continue;
+      if (!best || res.count < best.count) {
+        best = { name, count: res.count };
+      }
+    }
+  }
+  return best;
+}
+
 export function mountNamesisApp(root: HTMLElement): () => void {
   root.replaceChildren();
 
-  let db: NameDatabase | null = null;
-  const getDb = (): NameDatabase => {
-    if (!db) {
-      db = createNameDatabase();
+  const dbByCountry = new Map<GameCountry, NameDatabase>();
+  const dbLoadPromises = new Map<GameCountry, Promise<NameDatabase>>();
+  const getSyncDb = (country: GameCountry = DEFAULT_COUNTRY_CODE): NameDatabase | null => {
+    const existing = dbByCountry.get(country);
+    if (existing) {
+      return existing;
     }
-    return db;
+    const loadedRaw = getLoadedNamesDb(country);
+    if (loadedRaw) {
+      const created = createNameDatabase(loadedRaw, { preNormalized: true, country });
+      dbByCountry.set(country, created);
+      return created;
+    }
+    return null;
   };
+  const ensureHostDb = (country: GameCountry = DEFAULT_COUNTRY_CODE): Promise<NameDatabase> => {
+    const syncDb = getSyncDb(country);
+    if (syncDb) {
+      return Promise.resolve(syncDb);
+    }
+    const existingPromise = dbLoadPromises.get(country);
+    if (existingPromise) {
+      return existingPromise;
+    }
+    const loaderPromise =
+      country === "IL" ? loadDefaultNameDatabase() : loadNameDatabaseForCountry(country);
+    const pending = loaderPromise
+      .then((loaded) => {
+        dbByCountry.set(country, loaded);
+        return loaded;
+      })
+      .catch((err) => {
+        if (dbLoadPromises.get(country) === pending) {
+          dbLoadPromises.delete(country);
+        }
+        throw err;
+      });
+    dbLoadPromises.set(country, pending);
+    return pending;
+  };
+
   const sound = createSoundController();
+
+  const getActiveCountry = (activeDb?: NameDatabase | null) =>
+    room?.settings.country ?? activeDb?.country ?? DEFAULT_COUNTRY_CODE;
+
+  const getActiveNormalizer = (activeDb?: NameDatabase | null) =>
+    getCountryNormalizer(getActiveCountry(activeDb));
 
   // Application State
   let screen: AppScreen = "home";
   let role: AppRole = "host";
   let room: RoomState | null = null;
+  let selectedHomeCountry: GameCountry = "IL";
   let localPlayerId: string | null = null;
   let hostNickname = "מארח";
+  let isSoloSession = false;
+  let activeDailyChallenge: {
+    dateKey: string;
+    puzzleNumber: number;
+    constraints: readonly ConstraintId[];
+  } | null = null;
+  let lastDailyPodiumInfo: PodiumDailyChallengeInfo | null = null;
+  let soloNicknameInputValue = "";
+  let lastSoloPodiumRecord: SoloMatchRecordResult | null = null;
+  let lastSoloMatchRarest: SoloRarestNameRecord | null = null;
   let peerStatus: PeerStatus = "idle";
   const publicBaseUrl = detectSafeBaseUrl() ?? "";
   let isJoining = false;
   let homeError = "";
+  let homeErrorField: HomeJoinErrorField = null;
+  let homeCanSpectate = false;
+  let homeSpectatorCount = 0;
   let hostDisconnected = false;
+  let hostHadConnectionDrop = false;
   let previousRanks = new Map<string, number>();
+  let hasRoomHistoryGuard = false;
+
+  const pushRoomHistoryGuard = (): void => {
+    try {
+      const currentState =
+        window.history.state && typeof window.history.state === "object"
+          ? (window.history.state as Record<string, unknown>)
+          : {};
+      window.history.pushState(
+        { ...currentState, __namesisRoomGuard: true },
+        "",
+        window.location.href,
+      );
+      hasRoomHistoryGuard = true;
+    } catch {
+      // Ignore history API restrictions
+    }
+  };
 
   // Deep-link & saved session hints
   const urlRoomCode = extractRoomCodeFromUrl(window.location.search) ?? "";
   const savedSession = loadPlayerSession();
-  let initialRoomCode = urlRoomCode || (savedSession ? sanitizeRoomCode(savedSession.roomCode) : "");
-  let initialNickname = savedSession?.nickname ?? "";
+  const savedProfile = loadPlayerProfile();
+  let preferredAvatar: PlayerAvatar = savedProfile.avatar
+    ? { ...savedProfile.avatar }
+    : savedSession &&
+        isValidAvatarEmoji(savedSession.avatarEmoji) &&
+        isValidAvatarColor(savedSession.avatarColor)
+      ? { emoji: savedSession.avatarEmoji, color: savedSession.avatarColor }
+      : { ...DEFAULT_PLAYER_AVATAR };
+  let preferredNickname = savedProfile.nickname ?? "";
+  let initialRoomCode =
+    urlRoomCode || (savedSession ? sanitizeRoomCode(savedSession.roomCode) : "");
   let isDeepLinked = Boolean(urlRoomCode);
 
   // Transports & timers
@@ -152,49 +667,113 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   let timerAnchorRemainingMs = 0;
   let timerTotalDurationMs = 0;
   let lastTickWholeSec = -1;
-  let botTimeouts: number[] = [];
+  let scheduledBotSubmissions: ScheduledBotSubmission[] = [];
+  let roundExtensionsUsed = 0;
+  let pendingFlushBotsOnRetry = false;
+  const pendingBotGuesses = new Map<string, string>();
+  let pendingBotGuessesRound = -1;
+  let pendingBotGuessesToken = -1;
+  let botsFastForwarding = false;
   let joinTimeoutHandle: number | null = null;
-  let toastTimeoutHandle: number | null = null;
+  let hostStorageDebounceTimer: number | null = null;
+  let pendingHostStorageSave = false;
   let activeModal: ModalHandle | null = null;
-  let reconnectOverlayEl: HTMLElement | null = null;
+  let activeInviteModal: RoomInviteModalHandle | null = null;
+  let reconnectOverlay: HostReconnectOverlayHandle | null = null;
+  let screenMountGeneration = 0;
+  let transportGeneration = 0;
+  let modalGeneration = 0;
+  let reconnectOverlayWanted = false;
+  let latestReconnectOverlayState: HostReconnectOverlayState | null = null;
+  const blockedPlayerIds = new Map<string, number>();
+  const blockedNicknames = new Map<string, number>();
+  const blockedPlayers = new Map<
+    string,
+    { playerId: string; nickname: string; normalizedNickname: string; expiresAt: number }
+  >();
+
+  const clearKickBlocklist = (): void => {
+    blockedPlayerIds.clear();
+    blockedNicknames.clear();
+    blockedPlayers.clear();
+  };
+
+  const pruneKickBlocklist = (now = Date.now()): void => {
+    for (const [id, expiresAt] of blockedPlayerIds.entries()) {
+      if (expiresAt <= now) {
+        blockedPlayerIds.delete(id);
+      }
+    }
+    for (const [nick, expiresAt] of blockedNicknames.entries()) {
+      if (expiresAt <= now) {
+        blockedNicknames.delete(nick);
+      }
+    }
+    for (const [id, entry] of blockedPlayers.entries()) {
+      if (entry.expiresAt <= now) {
+        blockedPlayers.delete(id);
+      }
+    }
+  };
+
+  const blockKickedPlayer = (player: Player, now = Date.now()): void => {
+    const expiresAt = now + KICK_BLOCKLIST_TTL_MS;
+    blockedPlayerIds.set(player.id, expiresAt);
+    const normalizedNick = normalizeBlockedNickname(player.nickname);
+    if (normalizedNick) {
+      blockedNicknames.set(normalizedNick, expiresAt);
+    }
+    blockedPlayers.set(player.id, {
+      playerId: player.id,
+      nickname: player.nickname,
+      normalizedNickname: normalizedNick,
+      expiresAt,
+    });
+  };
+
+  const getActiveBlockedPlayers = (now = Date.now()): BlockedPlayerInfo[] => {
+    pruneKickBlocklist(now);
+    return Array.from(blockedPlayers.values())
+      .sort((a, b) => b.expiresAt - a.expiresAt)
+      .map(({ playerId, nickname, expiresAt }) => ({ playerId, nickname, expiresAt }));
+  };
+
+  const isPlayerBlockedFromRoom = (
+    playerId: string,
+    nickname: string,
+    now = Date.now(),
+  ): boolean => {
+    pruneKickBlocklist(now);
+    const idExpiry = blockedPlayerIds.get(playerId);
+    if (idExpiry !== undefined && idExpiry > now) {
+      return true;
+    }
+    const normalizedNick = normalizeBlockedNickname(nickname);
+    if (normalizedNick) {
+      const nickExpiry = blockedNicknames.get(normalizedNick);
+      if (nickExpiry !== undefined && nickExpiry > now) {
+        return true;
+      }
+    }
+    return false;
+  };
+  let pendingPlayerSubmitRound: number | null = null;
+  let submittedSoundRound = -1;
   let mountedView: MountedView | null = null;
   let disposed = false;
 
   // Persistent DOM Shell
   const auroraLayer = el("div", {
     className: "namesis-aurora",
-    attrs: { "aria-hidden": "true" },
+    attrs: { "aria-hidden": "true", "data-aurora-paused": "false" },
   });
 
   const modalRoot = el("div", { id: "modal-root" });
 
-  // Toast region (`aria-live="polite"`, patched in-place)
-  const toastEl = el("div", {
-    id: "toast-banner",
-    className:
-      "pointer-events-none fixed bottom-4 inset-x-4 z-50 flex justify-center transition-opacity duration-200 opacity-0",
-    attrs: { role: "status", "aria-live": "polite", "aria-atomic": "true" },
-  });
-  const toastInner = el("div", {
-    className:
-      "glass-card-highlight rounded-2xl px-4 py-2.5 text-sm font-bold text-white shadow-2xl max-w-md text-center",
-  });
-  toastEl.appendChild(toastInner);
-
-  const showToast = (message: string): void => {
-    if (disposed || !message) return;
-    toastInner.textContent = message;
-    toastEl.classList.remove("opacity-0");
-    toastEl.classList.add("opacity-100");
-    if (toastTimeoutHandle !== null) {
-      window.clearTimeout(toastTimeoutHandle);
-    }
-    toastTimeoutHandle = window.setTimeout(() => {
-      toastEl.classList.remove("opacity-100");
-      toastEl.classList.add("opacity-0");
-      toastTimeoutHandle = null;
-    }, 3200);
-  };
+  const toastController = createToastController(root, modalRoot);
+  const toastRegion = toastController.element;
+  const showToast = toastController.showToast;
+  const syncToastBottomOffset = toastController.syncBottomOffset;
 
   // Persistent Header Chrome (Mute toggle NEVER re-renders `#screen-mount`!)
   const backBtn = el(
@@ -222,10 +801,114 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     }),
   );
 
-  const headerRoomPill = el("span", {
+  const headerRoomCodeLabel = el("span", {
+    attrs: { dir: "ltr" },
+  });
+
+  const headerRoomPill = el(
+    "button",
+    {
+      id: "btn-room-invite",
+      className:
+        "min-h-[44px] min-w-[44px] px-2.5 sm:px-3 rounded-xl bg-amber-400/15 hover:bg-amber-400/25 border border-amber-400/35 text-amber-200 text-xs font-black tracking-widest inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition",
+      attrs: {
+        type: "button",
+        "aria-label": "הזמנת שחקנים לחדר",
+        title: "הצגת קוד QR וקישור הזמנה לחדר",
+        hidden: true,
+      },
+      on: {
+        click: () => {
+          sound.unlock();
+          if (!room || isSoloSession || room.phase === "lobby") return;
+          const gen = ++modalGeneration;
+          const openWithModule = (mod: typeof import("./modals")): void => {
+            if (
+              disposed ||
+              gen !== modalGeneration ||
+              !room ||
+              isSoloSession ||
+              room.phase === "lobby"
+            ) {
+              return;
+            }
+            if (activeModal) {
+              activeModal.close();
+            }
+            const inviteModal = mod.openRoomInviteModal(modalRoot, {
+              roomCode: room.code,
+              baseUrl: publicBaseUrl,
+              onNotify: showToast,
+              canToggleLock: role === "host" && !isSoloSession,
+              isLocked: Boolean(room.isLocked),
+              onToggleLock: () => toggleRoomLock(),
+              canToggleSpectators: role === "host" && !isSoloSession,
+              allowSpectators: room.settings.allowSpectators !== false,
+              onToggleSpectators: () => toggleAllowSpectators(),
+              onClose: () => {
+                if (activeInviteModal === inviteModal) {
+                  activeInviteModal = null;
+                }
+                activeModal = null;
+                syncToastBottomOffset(false);
+              },
+            });
+            activeInviteModal = inviteModal;
+            activeModal = inviteModal;
+          };
+          const loaded = modalsLoader.get();
+          if (loaded) {
+            openWithModule(loaded);
+            return;
+          }
+          void modalsLoader
+            .load()
+            .then(openWithModule)
+            .catch(() => {
+              if (!disposed && gen === modalGeneration) {
+                showToast("שגיאה בטעינת חלון ההזמנה — נסו שוב");
+              }
+            });
+        },
+      },
+    },
+    icon(QrCode, "w-4 h-4 shrink-0"),
+    headerRoomCodeLabel,
+  );
+
+  const headerSpectatorCountLabel = el("span", { text: "" });
+  const headerSpectatorPill = el(
+    "div",
+    {
+      id: "header-spectator-pill",
+      className:
+        "min-h-[36px] px-2.5 sm:px-3 rounded-xl bg-cyan-500/15 border border-cyan-400/40 text-cyan-200 text-xs font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0",
+      attrs: {
+        role: "status",
+        "aria-live": "polite",
+        hidden: true,
+      },
+    },
+    icon(Eye, "w-3.5 h-3.5 text-cyan-300 shrink-0"),
+    headerSpectatorCountLabel,
+  );
+
+  const headerLockBtn = el("button", {
+    id: "btn-header-room-lock",
     className:
-      "px-2.5 py-1 rounded-lg bg-amber-400/15 border border-amber-400/35 text-amber-200 text-xs font-black tracking-widest whitespace-nowrap shrink-0",
-    attrs: { dir: "ltr", hidden: true },
+      "min-h-[44px] min-w-[44px] px-2.5 sm:px-3.5 rounded-xl glass-pill hover:bg-slate-800/90 text-slate-100 text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition",
+    attrs: {
+      type: "button",
+      "aria-pressed": "false",
+      "aria-label": "החדר פתוח — לחצו לנעילת החדר",
+      hidden: true,
+    },
+    on: {
+      click: () => {
+        sound.unlock();
+        toggleRoomLock();
+      },
+    },
   });
 
   const helpBtnLabel = el("span", {
@@ -243,16 +926,38 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       on: {
         click: () => {
           sound.unlock();
-          if (activeModal) {
-            activeModal.close();
+          const gen = ++modalGeneration;
+          const openWithModule = (mod: typeof import("./modals")): void => {
+            if (disposed || gen !== modalGeneration) return;
+            if (activeModal) {
+              activeModal.close();
+            }
+            activeModal = mod.openHowToPlayModal(
+              modalRoot,
+              () => {
+                activeModal = null;
+                syncToastBottomOffset(false);
+              },
+              room ? resolveGameCountry(room.settings.country) : selectedHomeCountry,
+            );
+          };
+          const loaded = modalsLoader.get();
+          if (loaded) {
+            openWithModule(loaded);
+            return;
           }
-          activeModal = openHowToPlayModal(modalRoot, () => {
-            activeModal = null;
-          });
+          void modalsLoader
+            .load()
+            .then(openWithModule)
+            .catch(() => {
+              if (!disposed && gen === modalGeneration) {
+                showToast("שגיאה בטעינת מדריך המשחק — נסו שוב");
+              }
+            });
         },
       },
     },
-    icon(HelpCircle, "w-4 h-4 text-amber-300 shrink-0"),
+    icon(CircleHelp, "w-4 h-4 text-amber-300 shrink-0"),
     helpBtnLabel,
   );
 
@@ -260,14 +965,14 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     id: "btn-mute",
     className:
       "min-h-[44px] min-w-[44px] rounded-xl glass-pill hover:bg-slate-800/90 text-slate-100 inline-flex items-center justify-center shrink-0 transition",
-    attrs: { type: "button" },
+    attrs: { type: "button", "aria-keyshortcuts": "Alt+M" },
   });
 
   const syncMuteButton = (): void => {
     const muted = sound.isMuted();
     muteBtn.setAttribute("aria-pressed", String(muted));
     muteBtn.setAttribute("aria-label", muted ? "הפעלת צלילים" : "השתקת צלילים");
-    muteBtn.setAttribute("title", muted ? "הפעל צלילים (M)" : "השתק צלילים (M)");
+    muteBtn.setAttribute("title", muted ? "הפעל צלילים (Alt+M)" : "השתק צלילים (Alt+M)");
     muteBtn.replaceChildren(
       icon(muted ? VolumeX : Volume2, muted ? "w-5 h-5 text-rose-300" : "w-5 h-5 text-emerald-300"),
     );
@@ -281,6 +986,20 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   });
   syncMuteButton();
 
+  const skipLink = el("a", {
+    id: "skip-to-main",
+    className:
+      "sr-only focus:not-sr-only focus:fixed focus:top-3 focus:start-3 focus:z-50 focus:inline-flex focus:items-center focus:justify-center focus:min-h-[44px] focus:px-4 focus:py-2 focus:rounded-xl focus:bg-amber-400 focus:text-slate-950 focus:font-black focus:text-sm focus:shadow-xl focus:outline-2 focus:outline-offset-2 focus:outline-white",
+    text: "דלג לתוכן הראשי",
+    attrs: { href: "#main-content" },
+    on: {
+      click: (ev) => {
+        ev.preventDefault();
+        screenMount.focus();
+      },
+    },
+  });
+
   const topNav = el(
     "nav",
     {
@@ -288,33 +1007,161 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         "relative z-20 w-full max-w-5xl mx-auto px-4 pt-3 pb-1 flex items-center justify-between gap-2",
       attrs: { "aria-label": "סרגל ניווט עליון" },
     },
-    el("div", { className: "flex items-center gap-2" }, backBtn, headerBrand, headerRoomPill),
-    el("div", { className: "flex items-center gap-2" }, helpBtn, muteBtn),
+    el(
+      "div",
+      { className: "flex items-center gap-2 min-w-0" },
+      backBtn,
+      headerBrand,
+      headerRoomPill,
+      headerSpectatorPill,
+    ),
+    el("div", { className: "flex items-center gap-2" }, headerLockBtn, helpBtn, muteBtn),
   );
 
-  const screenMount = el("div", {
-    id: "screen-mount",
-    className: "relative z-10 flex-1 flex flex-col",
+  const handleHostReconnect = (): void => {
+    if (disposed || !room || role !== "host" || isSoloSession || !hostTransport) return;
+    sound.unlock();
+    hostHadConnectionDrop = true;
+    hostTransport.reconnect();
+  };
+
+  const hostStatusBanner = createHostStatusBanner({
+    onReconnect: handleHostReconnect,
   });
 
-  root.append(auroraLayer, topNav, screenMount, toastEl, modalRoot);
+  const syncHostStatusBanner = (): void => {
+    const showBanner =
+      screen === "room" &&
+      room !== null &&
+      role === "host" &&
+      !isSoloSession &&
+      isHostBannerAlertStatus(peerStatus);
+    hostStatusBanner.update(showBanner && isHostBannerAlertStatus(peerStatus) ? peerStatus : null);
+  };
+
+  const screenMount = el("main", {
+    id: "main-content",
+    className: "relative z-10 flex-1 flex flex-col safe-area-bottom",
+    attrs: { tabindex: "-1" },
+  });
+
+  const reactionOverlay = createReactionOverlay();
+  const localHostReactionTimestamps: number[] = [];
+  const LOCAL_HOST_REACTION_MIN_INTERVAL_MS = 700;
+  const LOCAL_HOST_REACTION_WINDOW_MS = 10_000;
+  const LOCAL_HOST_REACTION_MAX_PER_WINDOW = 6;
+
+  root.append(
+    auroraLayer,
+    skipLink,
+    topNav,
+    hostStatusBanner.element,
+    screenMount,
+    reactionOverlay.element,
+    toastRegion,
+    modalRoot,
+  );
+  const unmountRootAnnouncer = mountAnnouncerScope(root, "root");
+
+  let lastHeaderLockState: boolean | null = null;
 
   const syncHeaderChrome = (): void => {
     const inRoom = screen === "room" && room !== null;
+    const isLobbyPhase = inRoom && room !== null && room.phase === "lobby";
     backBtn.hidden = !inRoom;
+    backBtn.setAttribute("aria-label", isSoloSession ? "יציאה מהמשחק" : "יציאה מהחדר");
     headerBrand.hidden = !inRoom;
-    headerRoomPill.hidden = !inRoom;
+    const showHeaderRoomPill = inRoom && !isSoloSession && !isLobbyPhase;
+    headerRoomPill.hidden = !showHeaderRoomPill;
+    const showHeaderLock = inRoom && role === "host" && !isSoloSession && !isLobbyPhase;
+    headerLockBtn.hidden = !showHeaderLock;
+    if (isLobbyPhase && activeInviteModal) {
+      const modalToClose = activeInviteModal;
+      activeInviteModal = null;
+      if (activeModal === modalToClose) {
+        activeModal = null;
+      }
+      modalToClose.close();
+    }
+    const activeEl = document.activeElement;
+    if (
+      activeEl instanceof HTMLElement &&
+      ((headerRoomPill.hidden && headerRoomPill.contains(activeEl)) ||
+        (headerLockBtn.hidden && headerLockBtn.contains(activeEl)))
+    ) {
+      const heading = screenMount.querySelector<HTMLElement>("h1");
+      if (heading) {
+        heading.tabIndex = -1;
+        heading.focus({ preventScroll: true });
+      } else {
+        screenMount.focus({ preventScroll: true });
+      }
+    }
+    if (showHeaderLock && room) {
+      const locked = Boolean(room.isLocked);
+      if (locked !== lastHeaderLockState) {
+        lastHeaderLockState = locked;
+        headerLockBtn.setAttribute("aria-pressed", String(locked));
+        headerLockBtn.setAttribute(
+          "aria-label",
+          locked ? "החדר נעול — לחצו לפתיחת החדר" : "החדר פתוח — לחצו לנעילת החדר",
+        );
+        headerLockBtn.setAttribute("title", locked ? "החדר נעול" : "החדר פתוח");
+        headerLockBtn.dataset.roomLocked = String(locked);
+        headerLockBtn.className = locked
+          ? "min-h-[44px] min-w-[44px] px-2.5 sm:px-3.5 rounded-xl bg-amber-400/20 hover:bg-amber-400/30 border border-amber-400/55 text-amber-200 text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition"
+          : "min-h-[44px] min-w-[44px] px-2.5 sm:px-3.5 rounded-xl glass-pill hover:bg-slate-800/90 text-slate-200 text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition";
+        headerLockBtn.replaceChildren(
+          icon(
+            locked ? Lock : LockOpen,
+            locked ? "w-4 h-4 text-amber-300 shrink-0" : "w-4 h-4 text-slate-300 shrink-0",
+          ),
+          el("span", {
+            className: "hidden sm:inline whitespace-nowrap",
+            text: locked ? "החדר נעול" : "החדר פתוח",
+          }),
+        );
+      }
+    }
     // Keep "איך משחקים?" label visible on Home (plenty of space) and icon-only on <sm inside a room so 390px mobile never clips #btn-mute
     helpBtnLabel.className = inRoom ? "hidden sm:inline whitespace-nowrap" : "whitespace-nowrap";
     helpBtn.className = inRoom
       ? "min-h-[44px] min-w-[44px] px-2.5 sm:px-3.5 rounded-xl glass-pill hover:bg-slate-800/90 text-slate-100 text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition"
       : "min-h-[44px] min-w-[44px] px-3.5 rounded-xl glass-pill hover:bg-slate-800/90 text-slate-100 text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition";
-    if (inRoom && room) {
-      headerRoomPill.textContent = room.code;
+    if (inRoom && room && !isSoloSession) {
+      headerRoomCodeLabel.textContent = room.code;
+      headerRoomPill.setAttribute("aria-label", `הצגת קוד QR וקישור הזמנה לחדר ${room.code}`);
+      const spectatorCount = getConnectedSpectatorCount(room);
+      headerSpectatorPill.hidden = spectatorCount <= 0;
+      if (spectatorCount > 0) {
+        headerSpectatorCountLabel.textContent = `צופים: ${spectatorCount}`;
+        headerSpectatorPill.setAttribute("aria-label", `${spectatorCount} צופים מחוברים בחדר`);
+      } else {
+        headerSpectatorCountLabel.textContent = "";
+      }
+    } else {
+      headerRoomCodeLabel.textContent = "";
+      headerSpectatorPill.hidden = true;
+      headerSpectatorCountLabel.textContent = "";
+    }
+    syncHostStatusBanner();
+  };
+
+  const syncDocumentTitle = (): void => {
+    if (typeof document === "undefined") return;
+    const nextTitle = formatDocumentTitle({
+      screen,
+      phase: room?.phase ?? null,
+      round: room?.round ?? 0,
+      roundsCount: room?.settings.roundsCount ?? 0,
+      isSoloSession,
+    });
+    if (document.title !== nextTitle) {
+      document.title = nextTitle;
     }
   };
 
-  // Global first-gesture Web Audio unlock & `M` mute shortcut
+  // Global first-gesture Web Audio unlock & `Alt+M` mute shortcut
   const onFirstGesture = (): void => {
     sound.unlock();
   };
@@ -322,13 +1169,19 @@ export function mountNamesisApp(root: HTMLElement): () => void {
 
   const onGlobalKeyDown = (ev: KeyboardEvent): void => {
     sound.unlock();
-    if (ev.key === "m" || ev.key === "M" || ev.key === "צ") {
+    if (ev.repeat) return;
+    const isAltOnly = ev.altKey && !ev.ctrlKey && !ev.metaKey && !ev.shiftKey;
+    const isMuteKey = ev.code === "KeyM" || ev.key === "m" || ev.key === "M" || ev.key === "צ";
+    if (isAltOnly && isMuteKey) {
+      if (activeModal || reconnectOverlay || modalRoot.querySelector("dialog[open]")) {
+        return;
+      }
       const target = ev.target as HTMLElement | null;
       const tag = target?.tagName?.toLowerCase();
       if (tag === "input" || tag === "textarea" || tag === "select" || target?.isContentEditable) {
         return;
       }
-      if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
+      ev.preventDefault();
       const nextMuted = sound.toggleMuted();
       syncMuteButton();
       showToast(nextMuted ? "הצלילים הושתקו" : "הצלילים הופעלו");
@@ -336,30 +1189,49 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   };
   document.addEventListener("keydown", onGlobalKeyDown);
 
-  const onBeforeUnload = (ev: BeforeUnloadEvent): string | undefined => {
-    if (
-      screen === "room" &&
-      room !== null &&
-      room.phase !== "lobby" &&
-      room.phase !== "podium"
-    ) {
+  const onBeforeUnload = (ev: BeforeUnloadEvent): void => {
+    flushPendingHostStorageSave();
+    if (screen === "room" && room !== null && room.phase !== "lobby" && room.phase !== "podium") {
       ev.preventDefault();
-      ev.returnValue = "";
-      return "";
     }
-    return undefined;
+  };
+  const onPageHide = (): void => {
+    flushPendingHostStorageSave();
   };
   window.addEventListener("beforeunload", onBeforeUnload);
+  window.addEventListener("pagehide", onPageHide);
 
   /* ------------------------------------------------------------------------ */
   /* Timers & Cleanup                                                         */
   /* ------------------------------------------------------------------------ */
 
   const clearBotTimeouts = (): void => {
-    for (const handle of botTimeouts) {
-      window.clearTimeout(handle);
+    for (const entry of scheduledBotSubmissions) {
+      if (entry.handle !== null) {
+        window.clearTimeout(entry.handle);
+        entry.handle = null;
+      }
     }
-    botTimeouts = [];
+    scheduledBotSubmissions = [];
+  };
+
+  const pauseBotTimeouts = (): void => {
+    const now = performance.now();
+    for (const entry of scheduledBotSubmissions) {
+      if (entry.handle !== null) {
+        window.clearTimeout(entry.handle);
+        entry.handle = null;
+        const elapsed = Math.max(0, now - entry.scheduledAtPerfMs);
+        entry.remainingDelayMs = Math.max(0, entry.remainingDelayMs - elapsed);
+      }
+    }
+  };
+
+  const clearPendingBotGuesses = (): void => {
+    pendingBotGuesses.clear();
+    pendingBotGuessesRound = -1;
+    pendingBotGuessesToken = -1;
+    botsFastForwarding = false;
   };
 
   const stopPhaseTimer = (): void => {
@@ -377,22 +1249,176 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     }
   };
 
-  const setReconnectOverlayVisible = (visible: boolean): void => {
+  const setReconnectOverlayVisible = (visible: boolean, state?: ClientReconnectState): void => {
     hostDisconnected = visible;
-    if (visible && !reconnectOverlayEl) {
-      reconnectOverlayEl = createHostReconnectingOverlay(() => {
-        leaveToHome();
-      });
-      modalRoot.appendChild(reconnectOverlayEl);
-    } else if (!visible && reconnectOverlayEl) {
-      reconnectOverlayEl.remove();
-      reconnectOverlayEl = null;
+    if (visible) {
+      const overlayState: HostReconnectOverlayState =
+        state && state.state !== "idle"
+          ? {
+              status: state.state,
+              attempt: state.attempt,
+              maxAttempts: state.maxAttempts,
+              reason: state.reason,
+            }
+          : {
+              status: "offline" as const,
+              reason: "connection_lost" as const,
+            };
+
+      reconnectOverlayWanted = true;
+      latestReconnectOverlayState = overlayState;
+
+      if (reconnectOverlay) {
+        reconnectOverlay.update(overlayState);
+        return;
+      }
+
+      const mountOverlay = (mod: typeof import("./modals")): void => {
+        if (
+          disposed ||
+          !reconnectOverlayWanted ||
+          !latestReconnectOverlayState ||
+          reconnectOverlay
+        ) {
+          return;
+        }
+        reconnectOverlay = mod.createHostReconnectingOverlay(modalRoot, {
+          onReturnHome: () => {
+            leaveToHome();
+          },
+          onRetry: () => {
+            clientTransport?.reconnect();
+          },
+          initialState: latestReconnectOverlayState,
+        });
+      };
+
+      const loaded = modalsLoader.get();
+      if (loaded) {
+        mountOverlay(loaded);
+        return;
+      }
+
+      void modalsLoader
+        .load()
+        .then(mountOverlay)
+        .catch(() => {
+          if (!disposed && reconnectOverlayWanted) {
+            showToast("החיבור למארח אבד — נסו להתחבר מחדש");
+          }
+        });
+    } else {
+      reconnectOverlayWanted = false;
+      latestReconnectOverlayState = null;
+      if (reconnectOverlay) {
+        const handle = reconnectOverlay;
+        reconnectOverlay = null;
+        handle.close();
+      }
     }
   };
 
+  const syncReconnectOverlay = (state: ClientReconnectState): void => {
+    if (screen !== "room" || (role !== "player" && role !== "spectator")) {
+      if (state.state === "idle") {
+        setReconnectOverlayVisible(false);
+      }
+      return;
+    }
+    if (state.state === "idle") {
+      setReconnectOverlayVisible(false);
+      return;
+    }
+    setReconnectOverlayVisible(true, state);
+  };
+
   const unmountCurrentView = (): void => {
+    mountedView?.home?.dispose?.();
+    mountedView?.lobby?.dispose();
+    mountedView?.input?.dispose();
     mountedView?.results?.dispose();
+    mountedView?.podium?.dispose?.();
     mountedView = null;
+    reactionOverlay.clear();
+    stopConfetti();
+    toastController.handleScreenUnmount();
+  };
+
+  const isReactionPhase = (phase: RoundPhase | null | undefined): boolean =>
+    phase === "results" || phase === "podium";
+
+  const dispatchHostReactionBurst = (senderId: string, emoji: ReactionEmoji): void => {
+    if (!room || role !== "host" || isSoloSession) return;
+    if (!isReactionPhase(room.phase) || !isValidReactionEmoji(emoji)) return;
+
+    const player = getOwnRecordValue(room.players, senderId);
+    const spectator = getOwnRecordValue(room.spectators, senderId);
+    let senderNickname = "";
+    let avatarEmoji = preferredAvatar.emoji;
+    let avatarColor = preferredAvatar.color;
+
+    if (player && !player.isBot) {
+      senderNickname = player.nickname;
+      const fallback = getFallbackAvatar(player.id);
+      avatarEmoji = isValidAvatarEmoji(player.avatarEmoji) ? player.avatarEmoji : fallback.emoji;
+      avatarColor = isValidAvatarColor(player.avatarColor) ? player.avatarColor : fallback.color;
+    } else if (spectator) {
+      senderNickname = spectator.nickname;
+      const fallback = getFallbackAvatar(spectator.id);
+      avatarEmoji = fallback.emoji;
+      avatarColor = fallback.color;
+    } else if (senderId === localPlayerId) {
+      senderNickname = hostNickname.trim() || "מארח";
+      const fallback = getFallbackAvatar(senderId);
+      avatarEmoji = isValidAvatarEmoji(preferredAvatar.emoji)
+        ? preferredAvatar.emoji
+        : fallback.emoji;
+      avatarColor = isValidAvatarColor(preferredAvatar.color)
+        ? preferredAvatar.color
+        : fallback.color;
+    } else {
+      return;
+    }
+
+    const burst: ReactionBurst = {
+      playerId: senderId,
+      nickname: senderNickname,
+      avatarEmoji,
+      avatarColor,
+      emoji,
+      sentAt: Date.now(),
+    };
+    reactionOverlay.pushBurst(burst);
+    hostTransport?.broadcastReaction?.(burst);
+  };
+
+  const sendLocalReaction = (emoji: ReactionEmoji): void => {
+    if (!room || isSoloSession || !isReactionPhase(room.phase)) return;
+    if (!isValidReactionEmoji(emoji)) return;
+
+    if (role === "host") {
+      const now = Date.now();
+      const cutoff = now - LOCAL_HOST_REACTION_WINDOW_MS;
+      while (
+        localHostReactionTimestamps.length > 0 &&
+        (localHostReactionTimestamps[0] ?? Number.POSITIVE_INFINITY) <= cutoff
+      ) {
+        localHostReactionTimestamps.shift();
+      }
+      const lastAt = localHostReactionTimestamps[localHostReactionTimestamps.length - 1];
+      if (lastAt !== undefined && now - lastAt < LOCAL_HOST_REACTION_MIN_INTERVAL_MS) {
+        return;
+      }
+      if (localHostReactionTimestamps.length >= LOCAL_HOST_REACTION_MAX_PER_WINDOW) {
+        return;
+      }
+      localHostReactionTimestamps.push(now);
+      const hostSenderId = localPlayerId ?? `host_${room.code}`;
+      dispatchHostReactionBurst(hostSenderId, emoji);
+      return;
+    }
+
+    clientTransport?.sendReaction?.(emoji);
   };
 
   const playCue = (cue: AudioCue, stepIndex?: number): void => {
@@ -407,17 +1433,92 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     if (!room) return 0;
     if (room.phase !== "countdown" && room.phase !== "input") return 0;
     if (phaseTimerInterval !== null) {
-      return Math.max(0, Math.round(timerAnchorRemainingMs - (performance.now() - timerAnchorPerfMs)));
+      return Math.max(
+        0,
+        Math.round(timerAnchorRemainingMs - (performance.now() - timerAnchorPerfMs)),
+      );
     }
     return Math.max(0, room.roundRemainingMs);
   };
 
-  const broadcastHostRoom = (): void => {
+  const cancelPendingHostStorageSave = (): void => {
+    if (hostStorageDebounceTimer !== null) {
+      window.clearTimeout(hostStorageDebounceTimer);
+      hostStorageDebounceTimer = null;
+    }
+    pendingHostStorageSave = false;
+  };
+
+  const persistHostSessionNow = (): void => {
+    cancelPendingHostStorageSave();
+    if (disposed || !room || role !== "host" || isSoloSession) return;
+    saveHostSession({
+      roomCode: room.code,
+      relayHostToken: hostTransport?.relayHostToken ?? "",
+      relayPlayerSenders: hostTransport?.relayPlayerSenders,
+      playerReconnectTokens: hostTransport?.playerReconnectTokens,
+      hostNickname,
+      localPlayerId,
+      isSolo: false,
+      room,
+      savedAt: room.updatedAt,
+    });
+  };
+
+  const scheduleHostStorageSave = (): void => {
+    if (disposed || !room || role !== "host" || isSoloSession) return;
+    pendingHostStorageSave = true;
+    if (hostStorageDebounceTimer !== null) {
+      window.clearTimeout(hostStorageDebounceTimer);
+    }
+    hostStorageDebounceTimer = window.setTimeout(() => {
+      hostStorageDebounceTimer = null;
+      if (!pendingHostStorageSave) return;
+      persistHostSessionNow();
+    }, HOST_STORAGE_DEBOUNCE_MS);
+  };
+
+  const flushPendingHostStorageSave = (): void => {
+    if (!pendingHostStorageSave) return;
+    persistHostSessionNow();
+  };
+
+  const clearHostSessionAndCancel = (): void => {
+    cancelPendingHostStorageSave();
+    clearHostSession();
+  };
+
+  let hostBatchDepth = 0;
+  let hostBatchPendingImmediateStorage = false;
+  let hostBatchPendingScheduledStorage = false;
+  let hostBatchPendingViewPatch = false;
+
+  const resetHostBatchPending = (): void => {
+    hostBatchPendingImmediateStorage = false;
+    hostBatchPendingScheduledStorage = false;
+    hostBatchPendingViewPatch = false;
+  };
+
+  const broadcastHostRoom = (options?: { immediateStorage?: boolean }): void => {
     if (!room || role !== "host") return;
     room.roundRemainingMs = computeCurrentRemainingMs();
     room.version += 1;
     room.updatedAt = Date.now();
+    if (isSoloSession) return;
     hostTransport?.broadcast(room, sanitizeRoomForPeer);
+    if (hostBatchDepth > 0) {
+      if (options?.immediateStorage) {
+        hostBatchPendingImmediateStorage = true;
+      } else {
+        hostBatchPendingScheduledStorage = true;
+      }
+      return;
+    }
+    if (options?.immediateStorage) {
+      persistHostSessionNow();
+    } else {
+      scheduleHostStorageSave();
+    }
   };
 
   const startSyncedPhaseTimer = (
@@ -437,7 +1538,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         stopPhaseTimer();
         return;
       }
-      if (room.phase !== phase) {
+      if (room.phase !== phase || (phase === "input" && room.isPaused)) {
         stopPhaseTimer();
         return;
       }
@@ -488,21 +1589,44 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   /* Host Round State Machine (Mutex + Token Guarded)                         */
   /* ------------------------------------------------------------------------ */
 
-  const startRound = (): void => {
-    if (!room || role !== "host") return;
-    clearBotTimeouts();
-    stopPhaseTimer();
+  const countActivePlayers = (targetRoom: RoomState): number =>
+    Object.values(targetRoom.players).filter((p) => p.connected || p.isBot).length;
 
-    const connectedPlayers = Object.values(room.players).filter((p) => p.connected || p.isBot);
-    if (connectedPlayers.length < 2) {
+  const startRound = (targetRound?: number): void => {
+    if (!room || role !== "host") return;
+
+    if (countActivePlayers(room) < 2) {
       showToast("נדרשים לפחות 2 שחקנים כדי להתחיל");
       return;
     }
 
-    // Snapshot ranks before this round for leaderboard arrows
-    previousRanks = new Map(
-      rankLeaderboard(Object.values(room.players)).map((e) => [e.player.id, e.rank]),
-    );
+    if (!activeDailyChallenge && room.settings.constraintMode === "custom") {
+      const activeCustomPool = (room.settings.customConstraintPool ?? []).filter(
+        (id) => id !== "none",
+      );
+      if (activeCustomPool.length === 0) {
+        showToast("יש לבחור לפחות חוק אחד במצב מותאם אישית");
+        return;
+      }
+    }
+
+    clearBotTimeouts();
+    clearPendingBotGuesses();
+    stopPhaseTimer();
+
+    if (typeof targetRound === "number") {
+      room.round = targetRound;
+    }
+
+    // Snapshot ranks before this round for leaderboard arrows (skip Round 1 where all players start tied at 0)
+    previousRanks =
+      room.round <= 1
+        ? new Map()
+        : new Map(
+            rankLeaderboard(Object.values(room.players), undefined, room.settings.country).map(
+              (e) => [e.player.id, e.rank],
+            ),
+          );
 
     // Admit any mid-round joiners cleanly for the upcoming round
     for (const p of Object.values(room.players)) {
@@ -511,10 +1635,22 @@ export function mountNamesisApp(root: HTMLElement): () => void {
 
     room.roundToken += 1;
     room.isFinalizingRound = false;
+    room.scoringError = null;
+    room.isPaused = false;
+    roundExtensionsUsed = 0;
+    pendingFlushBotsOnRetry = false;
     const token = room.roundToken;
 
-    const nextConstraint = selectNextConstraint(room, room.round);
+    const roomCountry = room.settings.country ?? DEFAULT_COUNTRY_CODE;
+    const nextConstraint = activeDailyChallenge
+      ? (activeDailyChallenge.constraints[room.round - 1] ??
+        selectNextConstraint(room, room.round, Math.random, roomCountry))
+      : selectNextConstraint(room, room.round, Math.random, roomCountry);
     room.constraint = nextConstraint;
+    room.roundConstraints = {
+      ...(room.roundConstraints ?? {}),
+      [room.round]: nextConstraint,
+    };
     if (nextConstraint !== "none" && !room.usedConstraints.includes(nextConstraint)) {
       room.usedConstraints = [...room.usedConstraints, nextConstraint];
     }
@@ -526,51 +1662,278 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     room.phase = "countdown";
     room.phaseStartedAt = Date.now();
     room.roundRemainingMs = countdownMs;
+    room.roundTotalDurationMs = countdownMs;
     room.roundEndsAt = room.phaseStartedAt + countdownMs;
 
-    broadcastHostRoom();
+    broadcastHostRoom({ immediateStorage: true });
     syncScreenView();
     startSyncedPhaseTimer("countdown", countdownMs, countdownMs, token);
+    void ensureHostDb(resolveGameCountry(room.settings.country)).catch(() => {
+      // Retry lazily on bot selection or round scoring if preload fails
+    });
   };
 
-  const scheduleBotSubmissions = (expectedToken: number): void => {
-    clearBotTimeouts();
-    if (!room || role !== "host") return;
-
-    const roomCode = room.code;
-    const targetRound = room.round;
-    const bots = Object.values(room.players).filter((p) => p.isBot && !p.joinedMidRound);
-    const alreadyPicked = new Set<string>();
-
-    bots.forEach((bot, idx) => {
-      if (!room) return;
-      const guess = pickBotGuess(
-        room.constraint,
-        bot.botDifficulty ?? room.settings.botDifficulty,
-        getDb(),
-        alreadyPicked,
-      );
-      alreadyPicked.add(normalizeHebrewName(guess));
-
-      const delayMs = computeBotDelayMs(room.settings.roundDurationSec, idx, bots.length);
-      const handle = window.setTimeout(() => {
+  const scheduleBotEntry = (entry: ScheduledBotSubmission): void => {
+    entry.scheduledAtPerfMs = performance.now();
+    entry.handle = window.setTimeout(
+      () => {
+        entry.handle = null;
+        scheduledBotSubmissions = scheduledBotSubmissions.filter((item) => item !== entry);
         if (
           disposed ||
           !room ||
           role !== "host" ||
-          room.code !== roomCode ||
+          room.code !== entry.roomCode ||
           room.phase !== "input" ||
-          room.round !== targetRound ||
-          room.roundToken !== expectedToken ||
+          room.isPaused ||
+          room.round !== entry.targetRound ||
+          room.roundToken !== entry.expectedToken ||
           room.isFinalizingRound
         ) {
           return;
         }
-        recordHostSubmission(bot.id, targetRound, guess);
-      }, delayMs);
+        recordHostSubmission(entry.botId, entry.targetRound, entry.guess);
+      },
+      Math.max(0, entry.remainingDelayMs),
+    );
+  };
 
-      botTimeouts.push(handle);
+  const enqueueBotSubmission = (
+    botId: string,
+    guess: string,
+    targetRound: number,
+    expectedToken: number,
+    roomCode: string,
+    remainingDelayMs: number,
+  ): void => {
+    const entry: ScheduledBotSubmission = {
+      botId,
+      guess,
+      targetRound,
+      expectedToken,
+      roomCode,
+      remainingDelayMs,
+      scheduledAtPerfMs: performance.now(),
+      handle: null,
+    };
+    scheduledBotSubmissions.push(entry);
+    if (room && !room.isPaused) {
+      scheduleBotEntry(entry);
+    }
+  };
+
+  const resumeBotTimeouts = (): void => {
+    if (!room || role !== "host" || room.phase !== "input" || room.isPaused) return;
+    const remainingEntries: ScheduledBotSubmission[] = [];
+    for (const entry of scheduledBotSubmissions) {
+      if (
+        entry.roomCode !== room.code ||
+        entry.targetRound !== room.round ||
+        entry.expectedToken !== room.roundToken ||
+        !room.players[entry.botId] ||
+        room.submissions[entry.targetRound]?.[entry.botId]
+      ) {
+        continue;
+      }
+      remainingEntries.push(entry);
+    }
+    scheduledBotSubmissions = remainingEntries;
+    for (const entry of scheduledBotSubmissions) {
+      if (entry.handle === null) {
+        scheduleBotEntry(entry);
+      }
+    }
+  };
+
+  const areAllActiveHumansSubmitted = (targetRoom: RoomState): boolean => {
+    const activeHumans = Object.values(targetRoom.players).filter(
+      (p) => !p.isBot && !p.joinedMidRound && p.connected,
+    );
+    if (activeHumans.length === 0) return false;
+    const subs = targetRoom.submissions[targetRoom.round] ?? {};
+    return activeHumans.every((p) => getOwnRecordValue(subs, p.id) !== undefined);
+  };
+
+  const scheduleBotSubmissions = (expectedToken: number, overrideDurationSec?: number): void => {
+    clearBotTimeouts();
+    clearPendingBotGuesses();
+    if (!room || role !== "host") return;
+
+    const roomCode = room.code;
+    const targetRound = room.round;
+    pendingBotGuessesRound = targetRound;
+    pendingBotGuessesToken = expectedToken;
+    botsFastForwarding = false;
+
+    const existingRoundSubs = room.submissions[targetRound] ?? {};
+    const bots = Object.values(room.players).filter(
+      (p) => p.isBot && !p.joinedMidRound && !getOwnRecordValue(existingRoundSubs, p.id),
+    );
+    if (bots.length === 0) return;
+    const effectiveDurationSec = overrideDurationSec ?? room.settings.roundDurationSec;
+
+    const scheduleWithDb = (activeDb: NameDatabase): void => {
+      if (
+        disposed ||
+        !room ||
+        role !== "host" ||
+        room.code !== roomCode ||
+        room.phase !== "input" ||
+        room.round !== targetRound ||
+        room.roundToken !== expectedToken ||
+        room.isFinalizingRound
+      ) {
+        return;
+      }
+
+      const normalizer = getActiveNormalizer(activeDb);
+      const currentRoundSubs = room.submissions[targetRound] ?? {};
+      const alreadyPicked = new Set<string>(
+        Object.values(currentRoundSubs).map((s) => normalizer.toDedupeKey(s.normalizedName)),
+      );
+      bots.forEach((bot, idx) => {
+        if (!room || getOwnRecordValue(currentRoundSubs, bot.id)) return;
+        const guess = pickBotGuess(
+          room.constraint,
+          bot.botDifficulty ?? room.settings.botDifficulty,
+          activeDb,
+          alreadyPicked,
+          undefined,
+          normalizer.country,
+        );
+        alreadyPicked.add(normalizer.toDedupeKey(guess));
+        pendingBotGuesses.set(bot.id, guess);
+
+        const delayMs = computeBotDelayMs(effectiveDurationSec, idx, bots.length);
+        enqueueBotSubmission(bot.id, guess, targetRound, expectedToken, roomCode, delayMs);
+      });
+
+      if (room && !room.isPaused && areAllActiveHumansSubmitted(room)) {
+        fastForwardPendingBots();
+      }
+    };
+
+    const activeCountry = resolveGameCountry(room.settings.country);
+    const syncDb = getSyncDb(activeCountry);
+    if (syncDb) {
+      scheduleWithDb(syncDb);
+      return;
+    }
+
+    void ensureHostDb(activeCountry)
+      .then((loadedDb) => {
+        scheduleWithDb(loadedDb);
+      })
+      .catch(() => {
+        if (!disposed && room && role === "host" && room.code === roomCode) {
+          showToast("שגיאה בטעינת מאגר השמות — נסו שוב");
+        }
+      });
+  };
+
+  const fastForwardPendingBots = (): void => {
+    if (
+      disposed ||
+      !room ||
+      role !== "host" ||
+      room.phase !== "input" ||
+      room.isPaused ||
+      room.isFinalizingRound ||
+      botsFastForwarding
+    ) {
+      return;
+    }
+    if (room.round !== pendingBotGuessesRound || room.roundToken !== pendingBotGuessesToken) {
+      return;
+    }
+    if (!areAllActiveHumansSubmitted(room)) return;
+
+    const roomCode = room.code;
+    const targetRound = room.round;
+    const expectedToken = room.roundToken;
+    const roundSubs = room.submissions[targetRound] ?? {};
+    const pendingBots = Object.values(room.players).filter(
+      (p) =>
+        p.isBot &&
+        !p.joinedMidRound &&
+        !getOwnRecordValue(roundSubs, p.id) &&
+        pendingBotGuesses.has(p.id),
+    );
+    if (pendingBots.length === 0) return;
+
+    botsFastForwarding = true;
+    clearBotTimeouts();
+
+    const stepMs =
+      pendingBots.length > 1 ? Math.min(90, Math.floor(260 / (pendingBots.length - 1))) : 0;
+
+    pendingBots.forEach((bot, idx) => {
+      const guess = pendingBotGuesses.get(bot.id);
+      if (!guess) return;
+      const delayMs = 80 + idx * stepMs;
+      enqueueBotSubmission(bot.id, guess, targetRound, expectedToken, roomCode, delayMs);
     });
+  };
+
+  const flushPendingBotGuesses = (
+    activeDb?: NameDatabase | null,
+    allowDuringFinalizing = false,
+  ): void => {
+    if (!room || role !== "host") return;
+    if (!allowDuringFinalizing && (room.phase !== "input" || room.isFinalizingRound)) return;
+
+    const targetRound = room.round;
+    const roundSubs = room.submissions[targetRound] ?? {};
+    const activePendingBots = Object.values(room.players).filter(
+      (p) => p.isBot && !p.joinedMidRound && !getOwnRecordValue(roundSubs, p.id),
+    );
+    if (activePendingBots.length === 0) return;
+
+    const resolvedDb = activeDb ?? getSyncDb(resolveGameCountry(room.settings.country));
+    const normalizer = getActiveNormalizer(resolvedDb);
+    const alreadyPicked = new Set<string>(
+      Object.values(roundSubs).map((s) => normalizer.toDedupeKey(s.normalizedName)),
+    );
+    const now = Date.now();
+
+    for (const bot of activePendingBots) {
+      const preselected =
+        room.round === pendingBotGuessesRound && room.roundToken === pendingBotGuessesToken
+          ? pendingBotGuesses.get(bot.id)
+          : undefined;
+      const guess =
+        preselected ??
+        (resolvedDb
+          ? pickBotGuess(
+              room.constraint,
+              bot.botDifficulty ?? room.settings.botDifficulty,
+              resolvedDb,
+              alreadyPicked,
+              undefined,
+              normalizer.country,
+            )
+          : undefined);
+      if (!guess) continue;
+      const trimmed = String(guess || "")
+        .trim()
+        .slice(0, 60);
+      if (!trimmed) continue;
+
+      const normalized = normalizer.normalize(trimmed);
+      alreadyPicked.add(normalizer.toDedupeKey(normalized));
+      roundSubs[bot.id] = {
+        playerId: bot.id,
+        rawName: trimmed,
+        normalizedName: normalized,
+        submittedAt: now,
+      };
+      if (!room.submittedPlayerIds.includes(bot.id)) {
+        room.submittedPlayerIds = [...room.submittedPlayerIds, bot.id];
+      }
+      pendingBotGuesses.delete(bot.id);
+    }
+
+    room.submissions[targetRound] = roundSubs;
   };
 
   const beginInputPhase = (expectedToken: number): void => {
@@ -579,12 +1942,15 @@ export function mountNamesisApp(root: HTMLElement): () => void {
 
     const durationMs = room.settings.roundDurationSec * 1000;
     room.phase = "input";
+    room.isPaused = false;
+    roundExtensionsUsed = 0;
     room.phaseStartedAt = Date.now();
     room.roundRemainingMs = durationMs;
+    room.roundTotalDurationMs = durationMs;
     room.roundEndsAt = room.phaseStartedAt + durationMs;
 
     playCue("round_start");
-    broadcastHostRoom();
+    broadcastHostRoom({ immediateStorage: true });
     syncScreenView();
     mountedView?.input?.focusInput();
 
@@ -592,40 +1958,162 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     scheduleBotSubmissions(expectedToken);
   };
 
+  const pauseRound = (): void => {
+    if (!room || role !== "host") return;
+    if (room.phase !== "input" || room.isFinalizingRound || room.isPaused) return;
+
+    const remainingMs = computeCurrentRemainingMs();
+    stopPhaseTimer();
+    pauseBotTimeouts();
+
+    room.isPaused = true;
+    room.roundRemainingMs = remainingMs;
+    room.roundEndsAt = null;
+
+    broadcastHostRoom();
+    mountedView?.input?.patchRoom(room);
+    mountedView?.input?.updateTimer(
+      room.roundRemainingMs,
+      room.roundTotalDurationMs || room.settings.roundDurationSec * 1000,
+    );
+  };
+
+  const resumeRound = (): void => {
+    if (!room || role !== "host") return;
+    if (room.phase !== "input" || room.isFinalizingRound || !room.isPaused) return;
+
+    const remainingMs = Math.max(0, room.roundRemainingMs);
+    const totalMs = Math.max(
+      1000,
+      room.roundTotalDurationMs || room.settings.roundDurationSec * 1000,
+    );
+
+    room.isPaused = false;
+    room.roundEndsAt = Date.now() + remainingMs;
+
+    if (areAllActiveSubmitted(room) || remainingMs <= 0) {
+      void finalizeRound();
+      return;
+    }
+
+    startSyncedPhaseTimer("input", remainingMs, totalMs, room.roundToken);
+    if (areAllActiveHumansSubmitted(room) && !botsFastForwarding) {
+      fastForwardPendingBots();
+    } else {
+      resumeBotTimeouts();
+    }
+    broadcastHostRoom();
+    mountedView?.input?.patchRoom(room);
+    mountedView?.input?.updateTimer(remainingMs, totalMs);
+    mountedView?.input?.focusInput();
+  };
+
+  const togglePauseRound = (): void => {
+    if (!room || role !== "host") return;
+    if (room.isPaused) {
+      resumeRound();
+    } else {
+      pauseRound();
+    }
+  };
+
+  const extendRoundTimer = (): void => {
+    if (!room || role !== "host") return;
+    if (room.phase !== "input" || room.isFinalizingRound) return;
+    if (roundExtensionsUsed >= MAX_ROUND_EXTENSIONS) return;
+
+    roundExtensionsUsed += 1;
+    const currentRemainingMs = computeCurrentRemainingMs();
+    const nextRemainingMs = currentRemainingMs + ROUND_EXTENSION_MS;
+    const baseTotalMs =
+      room.roundTotalDurationMs > 0
+        ? room.roundTotalDurationMs
+        : room.settings.roundDurationSec * 1000;
+    const nextTotalMs = baseTotalMs + ROUND_EXTENSION_MS;
+
+    room.roundRemainingMs = nextRemainingMs;
+    room.roundTotalDurationMs = nextTotalMs;
+
+    if (!room.isPaused) {
+      room.roundEndsAt = Date.now() + nextRemainingMs;
+      if (phaseTimerInterval !== null) {
+        timerAnchorPerfMs = performance.now();
+        timerAnchorRemainingMs = nextRemainingMs;
+        timerTotalDurationMs = Math.max(1000, nextTotalMs);
+        lastTickWholeSec = Math.ceil(nextRemainingMs / 1000);
+      } else {
+        startSyncedPhaseTimer("input", nextRemainingMs, nextTotalMs, room.roundToken);
+      }
+    } else {
+      room.roundEndsAt = null;
+      timerTotalDurationMs = Math.max(1000, nextTotalMs);
+    }
+
+    broadcastHostRoom();
+    mountedView?.input?.patchRoom(room);
+    mountedView?.input?.updateTimer(nextRemainingMs, nextTotalMs);
+  };
+
+  const maybeAdvanceInputRound = (): void => {
+    if (!room) return;
+    if (areAllActiveSubmitted(room)) {
+      void finalizeRound();
+    } else if (areAllActiveHumansSubmitted(room)) {
+      fastForwardPendingBots();
+    }
+  };
+
+  const syncHostAfterPlayerDeparture = (): void => {
+    broadcastHostRoom();
+    patchActiveRoomView();
+    if (room && room.phase === "input" && !room.isPaused) {
+      maybeAdvanceInputRound();
+    }
+  };
+
   const recordHostSubmission = (playerId: string, targetRound: number, rawGuess: string): void => {
     if (!room || role !== "host") return;
-    if (room.phase !== "input" || room.isFinalizingRound || room.round !== targetRound) return;
+    if (
+      room.phase !== "input" ||
+      room.isFinalizingRound ||
+      room.isPaused ||
+      room.round !== targetRound ||
+      computeCurrentRemainingMs() <= 0
+    ) {
+      return;
+    }
 
-    const player = room.players[playerId];
+    const player = getOwnRecordValue(room.players, playerId);
     if (!player || player.joinedMidRound) return;
 
     const roundSubs = room.submissions[targetRound] ?? {};
-    if (roundSubs[playerId]) return; // Already submitted
 
-    const trimmed = String(rawGuess || "").trim().slice(0, 60);
+    const trimmed = String(rawGuess || "")
+      .trim()
+      .slice(0, 60);
     if (!trimmed) return;
 
+    const normalizer = getActiveNormalizer();
     roundSubs[playerId] = {
       playerId,
       rawName: trimmed,
-      normalizedName: normalizeHebrewName(trimmed),
+      normalizedName: normalizer.normalize(trimmed),
       submittedAt: Date.now(),
     };
     room.submissions[targetRound] = roundSubs;
     if (!room.submittedPlayerIds.includes(playerId)) {
       room.submittedPlayerIds = [...room.submittedPlayerIds, playerId];
     }
+    pendingBotGuesses.delete(playerId);
 
     if (playerId === localPlayerId) {
       playCue("submit");
     }
 
     broadcastHostRoom();
-    mountedView?.input?.patchRoom(room);
+    patchInputRoomView();
 
-    if (areAllActiveSubmitted(room)) {
-      void finalizeRound();
-    }
+    maybeAdvanceInputRound();
   };
 
   const applyRoundResultsToRoom = (
@@ -637,7 +2125,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
 
     const duplicateGroups = new Set<string>();
     for (const res of results) {
-      const player = targetRoom.players[res.playerId];
+      const player = getOwnRecordValue(targetRoom.players, res.playerId);
       if (!player) continue;
 
       player.score += res.points;
@@ -657,40 +2145,15 @@ export function mountNamesisApp(root: HTMLElement): () => void {
               : Math.min(player.bestRarityCount, res.count);
 
           if (!targetRoom.rarestOverall || res.count < targetRoom.rarestOverall.count) {
-            targetRoom.rarestOverall = {
-              name: res.canonicalName || res.submittedName,
-              count: res.count,
-              playerId: res.playerId,
-              nickname: res.nickname,
-              round: targetRound,
-            };
+            targetRoom.rarestOverall = createNameHighlightRecord(res, targetRound);
           }
-          if (!targetRoom.mostCommonOverall || res.count > targetRoom.mostCommonOverall.count) {
-            targetRoom.mostCommonOverall = {
-              name: res.canonicalName || res.submittedName,
-              count: res.count,
-              playerId: res.playerId,
-              nickname: res.nickname,
-              round: targetRound,
-            };
-          }
+          updateMostCommonHighlight(targetRoom, res, targetRound);
         }
       } else {
         player.streak = 0;
         if (res.status === "duplicate") {
           duplicateGroups.add(res.canonicalName || res.submittedName);
-          if (
-            res.count > 0 &&
-            (!targetRoom.mostCommonOverall || res.count > targetRoom.mostCommonOverall.count)
-          ) {
-            targetRoom.mostCommonOverall = {
-              name: res.canonicalName || res.submittedName,
-              count: res.count,
-              playerId: res.playerId,
-              nickname: res.nickname,
-              round: targetRound,
-            };
-          }
+          updateMostCommonHighlight(targetRoom, res, targetRound);
         }
       }
     }
@@ -699,76 +2162,210 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     targetRoom.mostConsistentPlayer = computeMostConsistent(targetRoom);
   };
 
-  const finalizeRound = async (): Promise<void> => {
+  const finalizeRound = async (options?: {
+    flushPendingBots?: boolean;
+    allowRetry?: boolean;
+  }): Promise<void> => {
     if (!room || role !== "host") return;
-    if (room.phase !== "input" || room.isFinalizingRound) return;
+    if (room.isFinalizingRound) return;
+    const canRetryFinalizing =
+      room.phase === "finalizing" && (Boolean(room.scoringError) || Boolean(options?.allowRetry));
+    if (room.phase !== "input" && !canRetryFinalizing) return;
+
+    const shouldFlushBots = Boolean(options?.flushPendingBots) || pendingFlushBotsOnRetry;
+    pendingFlushBotsOnRetry = shouldFlushBots;
 
     // Immediate mutex lock & phase transition BEFORE any await (fixes #6 P0-4!)
     room.isFinalizingRound = true;
+    room.scoringError = null;
+    room.isPaused = false;
     room.phase = "finalizing";
     room.roundRemainingMs = 0;
+    room.roundEndsAt = null;
+    roundExtensionsUsed = 0;
     const token = room.roundToken;
     const targetRound = room.round;
     const roomCode = room.code;
-
-    clearBotTimeouts();
-    stopPhaseTimer();
-    broadcastHostRoom();
-    mountedView?.input?.patchRoom(room);
-
-    const activePlayers = Object.values(room.players).filter((p) => !p.joinedMidRound);
-    const submissions = room.submissions[targetRound] ?? {};
-
-    let results: RoundResult[] = [];
-    try {
-      results = await scoreRound(activePlayers, submissions, room.constraint, getDb());
-    } catch {
-      results = [];
-    }
-
-    // Post-await guard: ensure host did not exit, reset, or start another round mid-await
-    if (
+    const isStaleFinalizingRound = (): boolean =>
       disposed ||
       !room ||
       role !== "host" ||
       room.code !== roomCode ||
       room.roundToken !== token ||
-      room.round !== targetRound
-    ) {
+      room.round !== targetRound;
+
+    clearBotTimeouts();
+    clearPendingBotGuesses();
+    stopPhaseTimer();
+    broadcastHostRoom({ immediateStorage: true });
+    patchInputRoomView();
+
+    const activePlayers = Object.values(room.players).filter((p) => !p.joinedMidRound);
+
+    let results: RoundResult[] = [];
+    let failureStage: ScoringErrorKind = "db_load_failed";
+    try {
+      const activeDb = await ensureHostDb(resolveGameCountry(room.settings.country));
+      if (isStaleFinalizingRound()) {
+        return;
+      }
+      failureStage = "scoring_failed";
+      if (shouldFlushBots) {
+        flushPendingBotGuesses(activeDb, true);
+      }
+      const submissions = room.submissions[targetRound] ?? {};
+      results = await scoreRound(
+        activePlayers,
+        submissions,
+        room.constraint,
+        activeDb,
+        getActiveCountry(activeDb),
+      );
+    } catch {
+      if (isStaleFinalizingRound()) {
+        return;
+      }
+      // Hold in `finalizing` with preserved submissions and broadcast synced error state for recovery
+      room.phase = "finalizing";
+      room.isFinalizingRound = false;
+      room.scoringError = {
+        kind: failureStage,
+        message:
+          failureStage === "db_load_failed"
+            ? "שגיאה בטעינת מאגר השמות"
+            : "שגיאה בחישוב תוצאות הסיבוב",
+        occurredAt: Date.now(),
+      };
+      broadcastHostRoom({ immediateStorage: true });
+      mountedView?.input?.patchRoom(room);
       return;
     }
 
+    // Post-await guard: ensure host did not exit, reset, or start another round mid-await
+    if (isStaleFinalizingRound()) {
+      return;
+    }
+
+    pendingFlushBotsOnRetry = false;
+    room.scoringError = null;
     applyRoundResultsToRoom(room, targetRound, results);
     room.isFinalizingRound = false;
     room.phase = "results";
-    broadcastHostRoom();
+    broadcastHostRoom({ immediateStorage: true });
+    syncScreenView();
+  };
+
+  const retryFinalizeRound = (): void => {
+    if (!room || role !== "host") return;
+    if (room.phase !== "finalizing" || room.isFinalizingRound || !room.scoringError) return;
+    void finalizeRound({ allowRetry: true, flushPendingBots: pendingFlushBotsOnRetry });
+  };
+
+  const skipFailedRound = (): void => {
+    if (!room || role !== "host") return;
+    if (room.phase !== "finalizing" || room.isFinalizingRound || !room.scoringError) return;
+
+    const targetRound = room.round;
+    pendingFlushBotsOnRetry = false;
+    room.scoringError = null;
+    const existingSkipped = room.skippedRounds ?? [];
+    if (!existingSkipped.includes(targetRound)) {
+      room.skippedRounds = [...existingSkipped, targetRound];
+    }
+    applyRoundResultsToRoom(room, targetRound, []);
+    room.isFinalizingRound = false;
+    room.phase = "results";
+    broadcastHostRoom({ immediateStorage: true });
     syncScreenView();
   };
 
   const advanceFromResults = (): void => {
     if (!room || role !== "host" || room.phase !== "results") return;
     if (room.round >= room.settings.roundsCount) {
+      const activeCountry = room.settings.country ?? DEFAULT_COUNTRY_CODE;
+      if (activeDailyChallenge && localPlayerId) {
+        const soloPlayer = getOwnRecordValue(room.players, localPlayerId);
+        if (soloPlayer) {
+          const standings = rankLeaderboard(
+            Object.values(room.players),
+            undefined,
+            room.settings.country,
+          );
+          const soloEntry = standings.find((entry) => entry.player.id === localPlayerId);
+          const rounds = extractDailyRoundOutcomes(room, localPlayerId, DAILY_ROUNDS_COUNT);
+          const recorded = recordDailyChallengeResult(
+            {
+              dateKey: activeDailyChallenge.dateKey,
+              puzzleNumber: activeDailyChallenge.puzzleNumber,
+              score: soloPlayer.score,
+              rank: soloEntry?.rank ?? 1,
+              rounds,
+            },
+            undefined,
+            activeCountry,
+          );
+          lastDailyPodiumInfo = {
+            dateKey: activeDailyChallenge.dateKey,
+            puzzleNumber: activeDailyChallenge.puzzleNumber,
+            score: recorded.result.score,
+            streak: getEffectiveDailyStreak(recorded.state, activeDailyChallenge.dateKey),
+            bestStreak: recorded.state.bestStreak,
+            rounds: recorded.result.rounds,
+          };
+        }
+      } else if (isSoloSession && localPlayerId) {
+        const soloPlayer = getOwnRecordValue(room.players, localPlayerId);
+        if (soloPlayer) {
+          const standings = rankLeaderboard(
+            Object.values(room.players),
+            undefined,
+            room.settings.country,
+          );
+          const soloEntry = standings.find((entry) => entry.player.id === localPlayerId);
+          const matchRarest = findPlayerRarestValidName(room, localPlayerId);
+          lastSoloMatchRarest = matchRarest;
+          lastSoloPodiumRecord = recordSoloGameResult(
+            {
+              won: soloEntry?.rank === 1,
+              score: soloPlayer.score,
+              rarestName: matchRarest,
+            },
+            undefined,
+            activeCountry,
+          );
+        }
+      }
       room.phase = "podium";
       room.roundRemainingMs = 0;
-      broadcastHostRoom();
+      broadcastHostRoom({ immediateStorage: true });
       syncScreenView();
       return;
     }
-    room.round += 1;
-    startRound();
+    startRound(room.round + 1);
   };
 
   const restartSameRoom = (): void => {
     if (!room || role !== "host") return;
     clearBotTimeouts();
+    clearPendingBotGuesses();
     stopPhaseTimer();
+    activeDailyChallenge = null;
+    lastDailyPodiumInfo = null;
+    lastSoloPodiumRecord = null;
+    lastSoloMatchRarest = null;
 
     room.roundToken += 1;
     room.isFinalizingRound = false;
+    room.scoringError = null;
+    room.skippedRounds = [];
+    room.isPaused = false;
+    roundExtensionsUsed = 0;
+    pendingFlushBotsOnRetry = false;
     room.phase = "lobby";
     room.round = 1;
     room.constraint = "none";
     room.usedConstraints = [];
+    room.roundConstraints = {};
     room.submissions = {};
     room.submittedPlayerIds = [];
     room.roundResults = {};
@@ -777,11 +2374,16 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     room.mostConsistentPlayer = null;
     room.totalDuplicateCollisions = 0;
     room.roundRemainingMs = 0;
+    room.roundTotalDurationMs = room.settings.roundDurationSec * 1000;
     room.roundEndsAt = null;
     room.phaseStartedAt = null;
     previousRanks = new Map();
 
-    for (const p of Object.values(room.players)) {
+    for (const [id, p] of Object.entries(room.players)) {
+      if (!p.isHost && !p.isBot && !p.connected) {
+        delete room.players[id];
+        continue;
+      }
       p.score = 0;
       p.streak = 0;
       p.validRounds = 0;
@@ -790,9 +2392,17 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       p.joinedMidRound = false;
     }
 
-    broadcastHostRoom();
+    if (room.spectators) {
+      for (const [id, spec] of Object.entries(room.spectators)) {
+        if (!spec.connected) {
+          delete room.spectators[id];
+        }
+      }
+    }
+
+    broadcastHostRoom({ immediateStorage: true });
     syncScreenView();
-    showToast("חדר מוכן למשחק חדש!");
+    showToast(isSoloSession ? "מוכנים למשחק חדש!" : "חדר מוכן למשחק חדש!");
   };
 
   /* ------------------------------------------------------------------------ */
@@ -806,18 +2416,27 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     targetRoom.settings.hostPlays = enabled;
 
     if (enabled) {
-      const existing = targetRoom.players[hId];
+      const existing = getOwnRecordValue(targetRoom.players, hId);
       const desired = rawNick.trim().slice(0, 18) || "מארח";
       hostNickname = desired;
       const safeNick = disambiguateNickname(desired, targetRoom.players, hId);
       targetRoom.players[hId] = existing
-        ? { ...existing, nickname: safeNick, connected: true, isHost: true }
+        ? {
+            ...existing,
+            nickname: safeNick,
+            avatarEmoji: existing.avatarEmoji ?? preferredAvatar.emoji,
+            avatarColor: existing.avatarColor ?? preferredAvatar.color,
+            connected: true,
+            isHost: true,
+          }
         : {
             id: hId,
             nickname: safeNick,
             score: 0,
             isBot: false,
             isHost: true,
+            avatarEmoji: preferredAvatar.emoji,
+            avatarColor: preferredAvatar.color,
             connected: true,
             joinedMidRound: false,
             streak: 0,
@@ -835,10 +2454,20 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   const addBotsToRoom = (count: number): void => {
     if (!room || role !== "host") return;
     let added = 0;
+    let hitRoomCap = false;
     for (let i = 0; i < count; i += 1) {
       const botCount = Object.values(room.players).filter((p) => p.isBot).length;
       if (botCount >= 6) break;
-      const bot = createBotPlayer(room.players, room.settings.botDifficulty, false);
+      if (Object.keys(room.players).length >= MAX_PLAYERS_PER_ROOM) {
+        hitRoomCap = true;
+        break;
+      }
+      const bot = createBotPlayer(
+        room.players,
+        room.settings.botDifficulty,
+        false,
+        room.settings.country,
+      );
       if (!bot) break;
       room.players[bot.id] = bot;
       added += 1;
@@ -847,17 +2476,102 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       playCue("join");
       broadcastHostRoom();
       mountedView?.lobby?.patch(room, peerStatus);
+    } else if (hitRoomCap) {
+      showToast(`החדר מלא (מקסימום ${MAX_PLAYERS_PER_ROOM} שחקנים)`);
     } else {
-      showToast("הגעתם למקסימום הבוטים בחדר (6)");
+      showToast(
+        isSoloSession ? "הגעת למקסימום הבוטים במשחק (6)" : "הגעתם למקסימום הבוטים בחדר (6)",
+      );
     }
+  };
+
+  const unblockPlayerFromRoom = (playerId: string): boolean => {
+    if (!room || role !== "host") return false;
+    pruneKickBlocklist();
+    const entry = blockedPlayers.get(playerId);
+    const hadId = blockedPlayerIds.delete(playerId);
+    blockedPlayers.delete(playerId);
+    if (entry?.normalizedNickname) {
+      const stillBlockedByOther = Array.from(blockedPlayers.values()).some(
+        (other) => other.normalizedNickname === entry.normalizedNickname,
+      );
+      if (!stillBlockedByOther) {
+        blockedNicknames.delete(entry.normalizedNickname);
+      }
+    }
+    if (!entry && !hadId) {
+      if (room.phase === "lobby") {
+        mountedView?.lobby?.patch(room, peerStatus, getActiveBlockedPlayers());
+      }
+      return false;
+    }
+    if (room.phase === "lobby") {
+      mountedView?.lobby?.patch(room, peerStatus, getActiveBlockedPlayers());
+    }
+    const label = entry?.nickname ?? "השחקן";
+    showToast(`${label} שוחרר/ה מחסימה ויכול/ה להצטרף מחדש`);
+    return true;
+  };
+
+  const unblockAllPlayersFromRoom = (): void => {
+    if (!room || role !== "host") return;
+    pruneKickBlocklist();
+    const count = blockedPlayers.size;
+    clearKickBlocklist();
+    if (room.phase === "lobby") {
+      mountedView?.lobby?.patch(room, peerStatus, getActiveBlockedPlayers());
+    }
+    if (count > 0) {
+      showToast(
+        count === 1
+          ? "החסימה הזמנית בוטלה — ניתן להצטרף מחדש"
+          : `כל ${count} החסימות הזמניות בוטלו — ניתן להצטרף מחדש`,
+      );
+    }
+  };
+
+  const toggleRoomLock = (): void => {
+    if (!room || role !== "host" || isSoloSession) return;
+    const nextLocked = !room.isLocked;
+    room.isLocked = nextLocked;
+    let clearedActiveBlocks = false;
+    if (!nextLocked) {
+      pruneKickBlocklist();
+      clearedActiveBlocks =
+        blockedPlayers.size > 0 || blockedPlayerIds.size > 0 || blockedNicknames.size > 0;
+      clearKickBlocklist();
+    }
+    broadcastHostRoom({ immediateStorage: true });
+    syncHeaderChrome();
+    patchActiveRoomView();
+    activeInviteModal?.updateLockState(nextLocked);
+    showToast(
+      nextLocked
+        ? "החדר ננעל להצטרפויות חדשות"
+        : clearedActiveBlocks
+          ? "החדר נפתח להצטרפויות חדשות וכל החסימות הזמניות בוטלו"
+          : "החדר נפתח להצטרפויות חדשות",
+    );
+  };
+
+  const toggleAllowSpectators = (): void => {
+    if (!room || role !== "host" || isSoloSession) return;
+    const nextAllowed = room.settings.allowSpectators === false;
+    room.settings = { ...room.settings, allowSpectators: nextAllowed };
+    broadcastHostRoom({ immediateStorage: true });
+    patchActiveRoomView();
+    activeInviteModal?.updateSpectatorsAllowed(nextAllowed);
+    showToast(nextAllowed ? "מצב צפייה הופעל לחדר" : "מצב צפייה כובה לחדר");
   };
 
   const kickPlayerFromRoom = (playerId: string): void => {
     if (!room || role !== "host") return;
-    const target = room.players[playerId];
+    if (isSoloSession && room.phase !== "lobby") return;
+    const target = getOwnRecordValue(room.players, playerId);
     if (!target || target.isHost) return;
 
     delete room.players[playerId];
+    pendingBotGuesses.delete(playerId);
     const roundSubs = room.submissions[room.round];
     if (roundSubs) {
       delete roundSubs[playerId];
@@ -865,61 +2579,88 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     room.submittedPlayerIds = room.submittedPlayerIds.filter((id) => id !== playerId);
 
     if (!target.isBot) {
+      blockKickedPlayer(target);
       hostTransport?.kickPeer(playerId, "המארח הסיר אותך מהחדר");
     }
 
     broadcastHostRoom();
     if (room.phase === "lobby") {
-      mountedView?.lobby?.patch(room, peerStatus);
+      mountedView?.lobby?.patch(room, peerStatus, getActiveBlockedPlayers());
     } else if (room.phase === "input") {
       mountedView?.input?.patchRoom(room);
-      if (areAllActiveSubmitted(room)) {
-        void finalizeRound();
+      if (!room.isPaused) {
+        maybeAdvanceInputRound();
       }
+    } else if (room.phase === "results") {
+      mountedView?.results?.patch(room);
+    } else if (room.phase === "podium") {
+      mountedView?.podium?.patch(room);
     }
-    showToast(`${target.nickname} הוסר/ה מהחדר`);
+    if (isSoloSession) {
+      showToast(`${target.nickname} הוסר/ה מהמשחק`);
+    } else if (target.isBot) {
+      showToast(`${target.nickname} הוסר/ה מהחדר`);
+    } else {
+      showToast(`${target.nickname} הוסר/ה מהחדר ונחסם/ה מהצטרפות חוזרת ל-5 דקות`, {
+        action: {
+          label: "בטל חסימה",
+          ariaLabel: `בטל חסימה ל-${target.nickname}`,
+          onClick: () => {
+            unblockPlayerFromRoom(target.id);
+          },
+        },
+      });
+    }
   };
 
-  const createHostSession = (options: {
-    soloMode: boolean;
-    initialNick?: string;
-  }): void => {
-    sound.unlock();
-    teardownTransports();
+  const createAppHostTransport = (
+    createTransport: typeof import("@/network/hostTransport").createHostTransport,
+  ): HostTransport =>
+    createTransport({
+      onBatchStart: () => {
+        hostBatchDepth += 1;
+      },
+      onBatchEnd: () => {
+        if (hostBatchDepth <= 0) return;
+        hostBatchDepth -= 1;
+        if (hostBatchDepth > 0) return;
 
-    const code = generateRoomCode();
-    const newRoom = createRoomState(code, {
-      hostPlays: options.soloMode,
-      botDifficulty: "medium",
-    });
+        const shouldPersistImmediately = hostBatchPendingImmediateStorage;
+        const shouldScheduleStorage = hostBatchPendingScheduledStorage;
+        const shouldPatchView = hostBatchPendingViewPatch;
+        resetHostBatchPending();
 
-    role = "host";
-    room = newRoom;
-    screen = "room";
-    peerStatus = "connecting";
-    hostDisconnected = false;
-    previousRanks = new Map();
+        if (disposed || !room || role !== "host") return;
 
-    if (options.soloMode) {
-      const nick = options.initialNick?.trim() || "שחקן/ית";
-      ensureHostPlayer(newRoom, true, nick);
-      for (let i = 0; i < 3; i += 1) {
-        const bot = createBotPlayer(newRoom.players, "medium", false);
-        if (bot) {
-          newRoom.players[bot.id] = bot;
+        if (!isSoloSession) {
+          if (shouldPersistImmediately) {
+            persistHostSessionNow();
+          } else if (shouldScheduleStorage) {
+            scheduleHostStorageSave();
+          }
         }
-      }
-    } else {
-      localPlayerId = null;
-    }
 
-    hostTransport = createHostTransport({
+        if (shouldPatchView) {
+          applyActiveRoomViewPatch();
+        }
+      },
       onPeerStatusChange: (status, activeCode) => {
         if (disposed || !room || role !== "host") return;
+        const wasDropped = hostHadConnectionDrop;
         peerStatus = status;
+        if (isHostBannerAlertStatus(status)) {
+          hostHadConnectionDrop = true;
+        } else if (status === "ready" && wasDropped) {
+          hostHadConnectionDrop = false;
+          if (!isSoloSession) {
+            showToast("החיבור לחדר חזר!");
+          }
+        }
         if (activeCode && room.code !== activeCode) {
           room.code = activeCode;
           syncHeaderChrome();
+        } else {
+          syncHostStatusBanner();
         }
         mountedView?.lobby?.patch(room, peerStatus);
       },
@@ -927,87 +2668,164 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         if (disposed || !room || role !== "host") return;
         const oldHostId = hostPlayerIdFor(room.code);
         const newHostId = hostPlayerIdFor(newCode);
-        if (room.players[oldHostId]) {
-          const existing = room.players[oldHostId];
+        const existingHost = getOwnRecordValue(room.players, oldHostId);
+        if (existingHost) {
           delete room.players[oldHostId];
-          room.players[newHostId] = { ...existing, id: newHostId };
+          room.players[newHostId] = { ...existingHost, id: newHostId };
           localPlayerId = newHostId;
         }
         room.code = newCode;
         syncHeaderChrome();
-        broadcastHostRoom();
+        broadcastHostRoom({ immediateStorage: true });
         mountedView?.lobby?.patch(room, peerStatus);
       },
-      onClientJoin: (playerId, nickname, isRejoin) => {
+      onClientJoin: (playerId, nickname, isRejoin, avatar, asSpectator) => {
         if (!room || role !== "host") {
           return { accepted: false, reason: "החדר אינו פעיל" };
         }
-        // 1. Returning player matched by playerId: restore connected without touching joinedMidRound/score/streak
-        const existing = room.players[playerId];
+        if (!isSafeIdentifier(playerId, 2, 64)) {
+          return { accepted: false, reason: "מזהה שחקן לא תקין" };
+        }
+        if (isReservedLocalPlayerId(playerId)) {
+          return { accepted: false, reason: "מזהה השחקן שמור למארח או לבוט" };
+        }
+        if (!room.spectators) {
+          room.spectators = {};
+        }
+
+        // 1. Returning player authenticated via REJOIN: restore connected without touching joinedMidRound/score/streak
+        const existing = getOwnRecordValue(room.players, playerId);
         if (existing) {
-          existing.connected = true;
-          if (!isRejoin && nickname.trim().length >= 2) {
-            existing.nickname = disambiguateNickname(nickname, room.players, playerId);
+          if (existing.isHost || existing.isBot) {
+            return { accepted: false, reason: "לא ניתן להתחבר למושב של מארח או בוט" };
           }
-          broadcastHostRoom();
+          if (!isRejoin) {
+            return { accepted: false, reason: "שחקן עם מזהה זה כבר מחובר לחדר" };
+          }
+          existing.connected = true;
+          if (room.phase === "lobby" && avatar) {
+            if (isValidAvatarEmoji(avatar.emoji)) existing.avatarEmoji = avatar.emoji;
+            if (isValidAvatarColor(avatar.color)) existing.avatarColor = avatar.color;
+          }
+          broadcastHostRoom({ immediateStorage: true });
           patchActiveRoomView();
           return {
             accepted: true,
+            role: "player",
             assignedNickname: existing.nickname,
             room: sanitizeRoomForPeer(room, playerId),
           };
         }
 
-        // 2. Returning player matched by a disconnected human player's nickname
-        const trimmedLowerNick = nickname.trim().toLowerCase();
-        const disconnectedMatch = trimmedLowerNick
-          ? Object.values(room.players).find(
-              (p) =>
-                !p.isBot &&
-                !p.isHost &&
-                !p.connected &&
-                p.nickname.trim().toLowerCase() === trimmedLowerNick,
-            )
-          : undefined;
+        const blockedReason = "הוסרת מהחדר על ידי המארח ולא ניתן להצטרף מחדש כרגע";
 
-        if (disconnectedMatch) {
-          const oldId = disconnectedMatch.id;
-          delete room.players[oldId];
-          const restored: Player = {
-            ...disconnectedMatch,
-            id: playerId,
-            connected: true,
-          };
-          room.players[playerId] = restored;
-
-          // Preserve any submission already recorded for this player in any round
-          for (const roundKey of Object.keys(room.submissions)) {
-            const roundMap = room.submissions[Number(roundKey)];
-            if (roundMap && roundMap[oldId]) {
-              roundMap[playerId] = { ...roundMap[oldId], playerId };
-              delete roundMap[oldId];
-            }
+        // 2. Returning spectator authenticated via REJOIN
+        const existingSpectator = getOwnRecordValue(room.spectators, playerId);
+        if (existingSpectator) {
+          if (!isRejoin) {
+            return { accepted: false, reason: "צופה עם מזהה זה כבר מחובר לחדר" };
           }
-          if (room.submittedPlayerIds.includes(oldId)) {
-            room.submittedPlayerIds = room.submittedPlayerIds.map((id) =>
-              id === oldId ? playerId : id,
-            );
+          if (isPlayerBlockedFromRoom(playerId, existingSpectator.nickname)) {
+            return {
+              accepted: false,
+              reason: blockedReason,
+              canSpectate: false,
+            };
           }
-
-          broadcastHostRoom();
+          existingSpectator.connected = true;
+          broadcastHostRoom({ immediateStorage: true });
+          if (hostBatchDepth === 0) {
+            syncHeaderChrome();
+          }
           patchActiveRoomView();
           return {
             accepted: true,
-            assignedNickname: restored.nickname,
+            role: "spectator",
+            assignedNickname: existingSpectator.nickname,
             room: sanitizeRoomForPeer(room, playerId),
+          };
+        }
+
+        // 3. Enforce kick blocklist for both players and spectators
+        if (isPlayerBlockedFromRoom(playerId, nickname)) {
+          return {
+            accepted: false,
+            reason: blockedReason,
+            canSpectate: false,
+          };
+        }
+
+        const allowSpectators = room.settings.allowSpectators !== false;
+        const totalSpectators = Object.keys(room.spectators).length;
+        const connectedSpectators = getConnectedSpectatorCount(room);
+        const canAcceptSpectator = allowSpectators && totalSpectators < MAX_SPECTATORS_PER_ROOM;
+
+        // 4. Explicit spectator join request
+        if (asSpectator) {
+          if (!allowSpectators) {
+            return {
+              accepted: false,
+              reason: "המארח כיבה כרגע את מצב הצפייה בחדר",
+              canSpectate: false,
+              spectatorCount: connectedSpectators,
+            };
+          }
+          if (totalSpectators >= MAX_SPECTATORS_PER_ROOM) {
+            return {
+              accepted: false,
+              reason: `מכסת הצופים בחדר מלאה (מקסימום ${MAX_SPECTATORS_PER_ROOM} צופים)`,
+              canSpectate: false,
+              spectatorCount: connectedSpectators,
+            };
+          }
+          const assignedNickname = disambiguateNickname(nickname || "צופה", room.players);
+          const spectator: Spectator = {
+            id: playerId,
+            nickname: assignedNickname,
+            connected: true,
+            joinedAt: Date.now(),
+          };
+          room.spectators[playerId] = spectator;
+          broadcastHostRoom({ immediateStorage: true });
+          if (hostBatchDepth === 0) {
+            syncHeaderChrome();
+          }
+          patchActiveRoomView();
+          return {
+            accepted: true,
+            role: "spectator",
+            assignedNickname,
+            room: sanitizeRoomForPeer(room, playerId),
+          };
+        }
+
+        const spectateLiveSuffix = " — אפשר לצפות במשחק בזמן אמת.";
+        if (room.isLocked) {
+          return {
+            accepted: false,
+            reason: canAcceptSpectator
+              ? `החדר נעול להצטרפות שחקנים${spectateLiveSuffix}`
+              : "החדר נעול על ידי המארח ולא ניתן להצטרף כרגע",
+            canSpectate: canAcceptSpectator,
+            spectatorCount: connectedSpectators,
+          };
+        }
+
+        if (Object.keys(room.players).length >= MAX_PLAYERS_PER_ROOM) {
+          return {
+            accepted: false,
+            reason: canAcceptSpectator
+              ? `החדר מלא (${MAX_PLAYERS_PER_ROOM}/${MAX_PLAYERS_PER_ROOM} שחקנים)${spectateLiveSuffix}`
+              : `החדר מלא (מקסימום ${MAX_PLAYERS_PER_ROOM} שחקנים)`,
+            canSpectate: canAcceptSpectator,
+            spectatorCount: connectedSpectators,
           };
         }
 
         const assignedNickname = disambiguateNickname(nickname, room.players);
         const midRound =
-          room.phase === "countdown" ||
-          room.phase === "input" ||
-          room.phase === "finalizing";
+          room.phase === "countdown" || room.phase === "input" || room.phase === "finalizing";
+        const fallbackAvatar = getFallbackAvatar(playerId);
 
         const player: Player = {
           id: playerId,
@@ -1015,6 +2833,8 @@ export function mountNamesisApp(root: HTMLElement): () => void {
           score: 0,
           isBot: false,
           isHost: false,
+          avatarEmoji: isValidAvatarEmoji(avatar?.emoji) ? avatar.emoji : fallbackAvatar.emoji,
+          avatarColor: isValidAvatarColor(avatar?.color) ? avatar.color : fallbackAvatar.color,
           connected: true,
           joinedMidRound: midRound,
           streak: 0,
@@ -1024,45 +2844,451 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         };
         room.players[playerId] = player;
         playCue("join");
-        broadcastHostRoom();
+        broadcastHostRoom({ immediateStorage: true });
         patchActiveRoomView();
 
         return {
           accepted: true,
+          role: "player",
           assignedNickname,
           room: sanitizeRoomForPeer(room, playerId),
         };
       },
+      onClientUpdateAvatar: (playerId, avatarEmoji, avatarColor) => {
+        if (!room || role !== "host" || room.phase !== "lobby") return;
+        if (isReservedLocalPlayerId(playerId)) return;
+        if (getOwnRecordValue(room.spectators, playerId)) return;
+        if (!isValidAvatarEmoji(avatarEmoji) || !isValidAvatarColor(avatarColor)) return;
+        const target = getOwnRecordValue(room.players, playerId);
+        if (!target || target.isHost || target.isBot) return;
+        if (target.avatarEmoji === avatarEmoji && target.avatarColor === avatarColor) return;
+        target.avatarEmoji = avatarEmoji;
+        target.avatarColor = avatarColor;
+        broadcastHostRoom();
+        patchActiveRoomView();
+      },
+      onClientUpdateNickname: (playerId, nextNickname) => {
+        if (!room || role !== "host" || room.phase !== "lobby") return;
+        if (isReservedLocalPlayerId(playerId)) return;
+        if (getOwnRecordValue(room.spectators, playerId)) return;
+        const trimmed = nextNickname.trim().slice(0, 18);
+        if (trimmed.length < 2) return;
+        const target = getOwnRecordValue(room.players, playerId);
+        if (!target || target.isHost || target.isBot) return;
+        const resolved = disambiguateNickname(trimmed, room.players, playerId);
+        if (target.nickname === resolved && trimmed === resolved) return;
+        target.nickname = resolved;
+        broadcastHostRoom();
+        patchActiveRoomView();
+      },
       onClientSubmit: (playerId, targetRound, guess) => {
+        if (!room || role !== "host") return;
+        if (isReservedLocalPlayerId(playerId)) return;
+        if (getOwnRecordValue(room.spectators, playerId)) return;
+        const sender = getOwnRecordValue(room.players, playerId);
+        if (!sender || sender.isHost || sender.isBot) return;
         recordHostSubmission(playerId, targetRound, guess);
+      },
+      onClientReaction: (playerId, emoji) => {
+        if (!room || role !== "host") return;
+        if (isReservedLocalPlayerId(playerId)) return;
+        dispatchHostReactionBurst(playerId, emoji);
       },
       onClientLeave: (playerId) => {
         if (!room || role !== "host") return;
-        const leaving = room.players[playerId];
-        if (!leaving) return;
+        if (isReservedLocalPlayerId(playerId)) return;
+        if (room.spectators && getOwnRecordValue(room.spectators, playerId)) {
+          delete room.spectators[playerId];
+          broadcastHostRoom();
+          if (hostBatchDepth === 0) {
+            syncHeaderChrome();
+          }
+          patchActiveRoomView();
+          return;
+        }
+        const leaving = getOwnRecordValue(room.players, playerId);
+        if (!leaving || leaving.isHost || leaving.isBot) return;
         delete room.players[playerId];
         room.submittedPlayerIds = room.submittedPlayerIds.filter((id) => id !== playerId);
-        broadcastHostRoom();
-        patchActiveRoomView();
-        if (room.phase === "input" && areAllActiveSubmitted(room)) {
-          void finalizeRound();
-        }
+        syncHostAfterPlayerDeparture();
       },
       onPeerDisconnected: (playerId) => {
         if (!room || role !== "host") return;
-        const p = room.players[playerId];
-        if (!p || p.isBot) return;
-        p.connected = false;
-        broadcastHostRoom();
-        patchActiveRoomView();
-        if (room.phase === "input" && areAllActiveSubmitted(room)) {
-          void finalizeRound();
+        if (isReservedLocalPlayerId(playerId)) return;
+        const spec = getOwnRecordValue(room.spectators, playerId);
+        if (spec) {
+          spec.connected = false;
+          broadcastHostRoom();
+          if (hostBatchDepth === 0) {
+            syncHeaderChrome();
+          }
+          patchActiveRoomView();
+          return;
         }
+        const p = getOwnRecordValue(room.players, playerId);
+        if (!p || p.isHost || p.isBot) return;
+        p.connected = false;
+        syncHostAfterPlayerDeparture();
       },
     });
 
-    hostTransport.start(newRoom.code);
-    broadcastHostRoom();
+  const createHostSession = (options: {
+    soloMode: boolean;
+    initialNickname?: string;
+    dailyChallenge?: {
+      dateKey: string;
+      puzzleNumber: number;
+    };
+    preserveFromSolo?: {
+      settings: GameSettings;
+      nickname: string;
+    };
+  }): void => {
+    sound.unlock();
+    teardownTransports();
+    clearKickBlocklist();
+
+    const code = generateRoomCode();
+    const preserved = !options.soloMode ? options.preserveFromSolo : undefined;
+    const sessionCountry: GameCountry = preserved
+      ? resolveGameCountry(preserved.settings.country)
+      : selectedHomeCountry;
+
+    // Begin loading the active country's names dataset in parallel
+    void ensureHostDb(sessionCountry).catch(() => {
+      if (!disposed && screen === "room" && role === "host") {
+        showToast("שגיאה בטעינת מאגר השמות — נסו שוב");
+      }
+    });
+
+    const initialSettings: Partial<GameSettings> = options.dailyChallenge
+      ? {
+          country: sessionCountry,
+          hostPlays: true,
+          roundsCount: DAILY_ROUNDS_COUNT,
+          roundDurationSec: 30,
+          constraintMode: "classic",
+          botDifficulty: "medium",
+        }
+      : preserved
+        ? {
+            ...preserved.settings,
+            country: sessionCountry,
+            customConstraintPool: preserved.settings.customConstraintPool
+              ? [...preserved.settings.customConstraintPool]
+              : undefined,
+            hostPlays: true,
+          }
+        : {
+            country: sessionCountry,
+            hostPlays: options.soloMode,
+            botDifficulty: "medium",
+          };
+    const newRoom = createRoomState(code, initialSettings);
+
+    role = "host";
+    room = newRoom;
+    screen = "room";
+    isSoloSession = options.soloMode;
+    const newRoomCountry = newRoom.settings.country ?? DEFAULT_COUNTRY_CODE;
+    activeDailyChallenge = options.dailyChallenge
+      ? {
+          dateKey: options.dailyChallenge.dateKey,
+          puzzleNumber: options.dailyChallenge.puzzleNumber,
+          constraints: generateDailyConstraints(options.dailyChallenge.dateKey, newRoomCountry),
+        }
+      : null;
+    lastDailyPodiumInfo = null;
+    lastSoloPodiumRecord = null;
+    lastSoloMatchRarest = null;
+    peerStatus = options.soloMode ? "offline" : "connecting";
+    hostDisconnected = false;
+    hostHadConnectionDrop = false;
+    pendingPlayerSubmitRound = null;
+    submittedSoundRound = -1;
+    previousRanks = new Map();
+
+    if (options.soloMode) {
+      const providedNick =
+        typeof options.initialNickname === "string"
+          ? options.initialNickname.trim().slice(0, 18)
+          : "";
+      const savedProfileNick = loadPlayerProfile().nickname;
+      const effectiveSavedNick = providedNick || savedProfileNick || "";
+      if (providedNick) {
+        preferredNickname = providedNick;
+        savePlayerProfile({ nickname: providedNick });
+      }
+      soloNicknameInputValue = effectiveSavedNick;
+      const nick = effectiveSavedNick || "שחקן";
+      ensureHostPlayer(newRoom, true, nick);
+      for (let i = 0; i < 3; i += 1) {
+        const bot = createBotPlayer(newRoom.players, "medium", false, newRoom.settings.country);
+        if (bot) {
+          newRoom.players[bot.id] = bot;
+        }
+      }
+      if (activeDailyChallenge) {
+        startRound();
+      } else {
+        syncScreenView();
+      }
+      return;
+    }
+
+    if (preserved) {
+      const preservedNick = preserved.nickname.trim().slice(0, 18) || "מארח";
+      ensureHostPlayer(newRoom, true, preservedNick);
+    } else {
+      localPlayerId = null;
+      hostNickname = "מארח";
+    }
+
+    const transportGen = ++transportGeneration;
+    lobbyScreenLoader.prefetch();
+    const startHostWithModule = (
+      mod: typeof import("@/network/hostTransport"),
+      isAsync: boolean,
+    ): void => {
+      if (
+        disposed ||
+        transportGen !== transportGeneration ||
+        screen !== "room" ||
+        role !== "host" ||
+        !room ||
+        isSoloSession
+      ) {
+        return;
+      }
+      hostTransport = createAppHostTransport(mod.createHostTransport);
+      hostTransport.start(newRoom.code);
+      if (isAsync) {
+        broadcastHostRoom({ immediateStorage: true });
+      }
+    };
+
+    const loadedHostTransport = hostTransportLoader.get();
+    if (loadedHostTransport) {
+      startHostWithModule(loadedHostTransport, false);
+    } else {
+      void hostTransportLoader
+        .load()
+        .then((mod) => startHostWithModule(mod, true))
+        .catch(() => {
+          if (
+            disposed ||
+            transportGen !== transportGeneration ||
+            screen !== "room" ||
+            role !== "host"
+          ) {
+            return;
+          }
+          peerStatus = "offline";
+          syncHostStatusBanner();
+          if (room) {
+            mountedView?.lobby?.patch(room, peerStatus);
+          }
+          showToast("שגיאה בטעינת רכיב התקשורת — בדקו את החיבור ונסו שוב");
+        });
+    }
+
+    broadcastHostRoom({ immediateStorage: true });
+    syncScreenView();
+    if (preserved) {
+      showToast("חדר מסיבה נפתח עם ההגדרות והכינוי שלך!");
+    }
+  };
+
+  const resumeHostSession = (saved: SavedHostSession): void => {
+    sound.unlock();
+    teardownTransports();
+
+    const restoredRoom = JSON.parse(JSON.stringify(saved.room)) as RoomState;
+    restoredRoom.settings = {
+      ...restoredRoom.settings,
+      country: resolveGameCountry(restoredRoom.settings?.country),
+    };
+    // Begin loading the restored room's country dataset in parallel
+    void ensureHostDb(restoredRoom.settings.country).catch(() => {
+      if (!disposed && screen === "room" && role === "host") {
+        showToast("שגיאה בטעינת מאגר השמות — נסו שוב");
+      }
+    });
+    restoredRoom.isLocked = Boolean(restoredRoom.isLocked);
+    restoredRoom.spectators = restoredRoom.spectators ?? {};
+    clearKickBlocklist();
+    for (const player of Object.values(restoredRoom.players)) {
+      if (!player.isBot && !player.isHost) {
+        player.connected = false;
+      } else {
+        player.connected = true;
+      }
+    }
+    for (const spectator of Object.values(restoredRoom.spectators)) {
+      spectator.connected = false;
+    }
+
+    role = "host";
+    room = restoredRoom;
+    screen = "room";
+    isSoloSession = false;
+    activeDailyChallenge = null;
+    lastDailyPodiumInfo = null;
+    lastSoloPodiumRecord = null;
+    lastSoloMatchRarest = null;
+    peerStatus = "connecting";
+    hostDisconnected = false;
+    hostHadConnectionDrop = false;
+    pendingPlayerSubmitRound = null;
+    submittedSoundRound = -1;
+    hostNickname = saved.hostNickname || "מארח";
+    if (restoredRoom.settings.hostPlays) {
+      const defaultHostId = hostPlayerIdFor(restoredRoom.code);
+      if (saved.localPlayerId && getOwnRecordValue(restoredRoom.players, saved.localPlayerId)) {
+        localPlayerId = saved.localPlayerId;
+      } else if (getOwnRecordValue(restoredRoom.players, defaultHostId)) {
+        localPlayerId = defaultHostId;
+      } else {
+        localPlayerId = saved.localPlayerId;
+      }
+    } else {
+      localPlayerId = null;
+    }
+
+    previousRanks = new Map(
+      rankLeaderboard(
+        Object.values(restoredRoom.players),
+        undefined,
+        restoredRoom.settings.country,
+      ).map((e) => [e.player.id, e.rank]),
+    );
+
+    const transportGen = ++transportGeneration;
+    const startResumedHostTransport = (
+      mod: typeof import("@/network/hostTransport"),
+      isAsync: boolean,
+    ): void => {
+      if (
+        disposed ||
+        transportGen !== transportGeneration ||
+        screen !== "room" ||
+        role !== "host" ||
+        !room ||
+        isSoloSession
+      ) {
+        return;
+      }
+      hostTransport = createAppHostTransport(mod.createHostTransport);
+      hostTransport.start(
+        restoredRoom.code,
+        saved.relayHostToken,
+        saved.relayPlayerSenders,
+        saved.playerReconnectTokens,
+      );
+      if (isAsync) {
+        broadcastHostRoom({ immediateStorage: true });
+      }
+    };
+
+    const loadedHostTransport = hostTransportLoader.get();
+    if (loadedHostTransport) {
+      startResumedHostTransport(loadedHostTransport, false);
+    } else {
+      void hostTransportLoader
+        .load()
+        .then((mod) => startResumedHostTransport(mod, true))
+        .catch(() => {
+          if (
+            disposed ||
+            transportGen !== transportGeneration ||
+            screen !== "room" ||
+            role !== "host"
+          ) {
+            return;
+          }
+          peerStatus = "offline";
+          syncHostStatusBanner();
+          if (room) {
+            mountedView?.lobby?.patch(room, peerStatus);
+          }
+          showToast("שגיאה בטעינת רכיב התקשורת — בדקו את החיבור ונסו שוב");
+        });
+    }
+
+    if (restoredRoom.phase === "finalizing") {
+      restoredRoom.isFinalizingRound = false;
+      restoredRoom.scoringError = null;
+      restoredRoom.isPaused = false;
+      restoredRoom.roundRemainingMs = 0;
+      roundExtensionsUsed = 0;
+      pendingFlushBotsOnRetry = false;
+      syncScreenView();
+      void finalizeRound({ allowRetry: true });
+      return;
+    }
+
+    if (restoredRoom.phase === "countdown") {
+      const totalMs = Math.max(1, restoredRoom.settings.countdownSec) * 1000;
+      const remainingMs = Math.min(totalMs, computeSyncedRemainingMs(restoredRoom));
+      restoredRoom.isPaused = false;
+      restoredRoom.roundRemainingMs = remainingMs;
+      restoredRoom.roundTotalDurationMs = totalMs;
+      restoredRoom.roundEndsAt = Date.now() + remainingMs;
+      roundExtensionsUsed = 0;
+      broadcastHostRoom({ immediateStorage: true });
+      syncScreenView();
+      if (remainingMs <= 0) {
+        beginInputPhase(restoredRoom.roundToken);
+      } else {
+        startSyncedPhaseTimer("countdown", remainingMs, totalMs, restoredRoom.roundToken);
+      }
+      return;
+    }
+
+    if (restoredRoom.phase === "input") {
+      const baseDurationMs = restoredRoom.settings.roundDurationSec * 1000;
+      const totalMs =
+        restoredRoom.roundTotalDurationMs > 0 ? restoredRoom.roundTotalDurationMs : baseDurationMs;
+      restoredRoom.roundTotalDurationMs = totalMs;
+      roundExtensionsUsed = Math.max(
+        0,
+        Math.min(
+          MAX_ROUND_EXTENSIONS,
+          Math.round(Math.max(0, totalMs - baseDurationMs) / ROUND_EXTENSION_MS),
+        ),
+      );
+      if (restoredRoom.isPaused) {
+        const remainingMs = Math.max(0, Math.min(totalMs, restoredRoom.roundRemainingMs));
+        restoredRoom.roundRemainingMs = remainingMs;
+        restoredRoom.roundEndsAt = null;
+        broadcastHostRoom({ immediateStorage: true });
+        syncScreenView();
+        mountedView?.input?.updateTimer(remainingMs, totalMs);
+        const botWindowSec = Math.max(2, Math.ceil(remainingMs / 1000));
+        scheduleBotSubmissions(restoredRoom.roundToken, botWindowSec);
+        return;
+      }
+      const remainingMs = Math.min(totalMs, computeSyncedRemainingMs(restoredRoom));
+      restoredRoom.roundRemainingMs = remainingMs;
+      restoredRoom.roundEndsAt = Date.now() + remainingMs;
+      broadcastHostRoom({ immediateStorage: true });
+      syncScreenView();
+      mountedView?.input?.focusInput();
+      if (remainingMs <= 0) {
+        void finalizeRound();
+      } else {
+        startSyncedPhaseTimer("input", remainingMs, totalMs, restoredRoom.roundToken);
+        const botWindowSec = Math.min(
+          Math.ceil(totalMs / 1000),
+          Math.max(2, Math.ceil(remainingMs / 1000)),
+        );
+        scheduleBotSubmissions(restoredRoom.roundToken, botWindowSec);
+      }
+      return;
+    }
+
+    roundExtensionsUsed = 0;
+    broadcastHostRoom({ immediateStorage: true });
     syncScreenView();
   };
 
@@ -1070,42 +3296,88 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   /* Client (Player) Joining & Sync                                           */
   /* ------------------------------------------------------------------------ */
 
-  const joinExistingRoom = (rawCode: string, rawNickname: string): void => {
+  const isInvalidReconnectTokenReason = (reason?: string): boolean => {
+    if (!reason) return false;
+    return (
+      reason === INVALID_REJOIN_REASON ||
+      reason.includes("אסימון") ||
+      reason.toLowerCase().includes("reconnect token")
+    );
+  };
+
+  const joinExistingRoom = (
+    rawCode: string,
+    rawNickname: string,
+    chosenAvatar?: PlayerAvatar,
+    options: { allowFreshFallback?: boolean; asSpectator?: boolean } = {},
+  ): void => {
+    const allowFreshFallback = options.allowFreshFallback ?? true;
+    const asSpectator = Boolean(options.asSpectator);
     sound.unlock();
     const code = sanitizeRoomCode(rawCode);
-    const nickname = rawNickname.trim();
+    const trimmedNickname = rawNickname.trim();
+    const nickname = asSpectator && trimmedNickname.length < 2 ? "צופה" : trimmedNickname;
+    const validChosenAvatar: PlayerAvatar | null =
+      chosenAvatar &&
+      isValidAvatarEmoji(chosenAvatar.emoji) &&
+      isValidAvatarColor(chosenAvatar.color)
+        ? { emoji: chosenAvatar.emoji, color: chosenAvatar.color }
+        : null;
+    const hasExplicitAvatar = validChosenAvatar !== null;
+    const activeAvatar: PlayerAvatar = validChosenAvatar ?? { ...preferredAvatar };
+    if (hasExplicitAvatar) {
+      preferredAvatar = { ...activeAvatar };
+      savePlayerAvatar(preferredAvatar);
+    }
 
     if (!isValidRoomCode(code)) {
       homeError = "קוד חדר חייב להכיל 4 עד 6 אותיות או ספרות באנגלית";
-      mountedView?.home?.updateJoinStatus(false, homeError);
+      homeErrorField = "room";
+      homeCanSpectate = false;
+      homeSpectatorCount = 0;
+      mountedView?.home?.updateJoinStatus(false, homeError, homeErrorField);
       return;
     }
-    if (nickname.length < 2 || nickname.length > 18) {
+    if (!asSpectator && (nickname.length < 2 || nickname.length > 18)) {
       homeError = "הכינוי חייב להיות באורך 2 עד 18 תווים";
-      mountedView?.home?.updateJoinStatus(false, homeError);
+      homeErrorField = "nick";
+      homeCanSpectate = false;
+      homeSpectatorCount = 0;
+      mountedView?.home?.updateJoinStatus(false, homeError, homeErrorField);
       return;
+    }
+
+    const persistableJoinNick =
+      !asSpectator || trimmedNickname.length >= 2 ? trimmedNickname.slice(0, 18) : "";
+    if (persistableJoinNick) {
+      preferredNickname = persistableJoinNick;
+      savePlayerProfile({ nickname: persistableJoinNick });
     }
 
     teardownTransports();
     isJoining = true;
     homeError = "";
-    mountedView?.home?.updateJoinStatus(true, "");
+    homeErrorField = null;
+    homeCanSpectate = false;
+    homeSpectatorCount = 0;
+    mountedView?.home?.updateJoinStatus(true, "", null);
 
     const latestSession = loadPlayerSession();
-    const isRejoin = Boolean(latestSession && sanitizeRoomCode(latestSession.roomCode) === code);
+    const savedSessionRoleMatches = asSpectator
+      ? latestSession?.role === "spectator"
+      : latestSession?.role !== "spectator";
+    const isRejoin = Boolean(
+      latestSession &&
+        savedSessionRoleMatches &&
+        sanitizeRoomCode(latestSession.roomCode) === code &&
+        isValidReconnectToken(latestSession.reconnectToken),
+    );
     const playerId = isRejoin && latestSession ? latestSession.playerId : generatePlayerId();
+    const savedReconnectToken =
+      isRejoin && latestSession ? latestSession.reconnectToken : undefined;
     localPlayerId = playerId;
-    role = "player";
+    role = asSpectator ? "spectator" : "player";
     peerStatus = "connecting";
-
-    // Persist session & keep ?room=CODE in URL immediately so accidental refresh/reopen can auto-rejoin
-    savePlayerSession({
-      playerId,
-      roomCode: code,
-      nickname,
-      savedAt: Date.now(),
-    });
-    updateUrlRoomParam(code);
 
     clearJoinTimeout();
     joinTimeoutHandle = window.setTimeout(() => {
@@ -1114,89 +3386,223 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         teardownTransports();
         homeError =
           "לא הצלחנו להתחבר לחדר. ודאו שקוד החדר מדויק, שהמארח פתוח, או נסו מרשת Wi-Fi אחרת.";
-        mountedView?.home?.updateJoinStatus(false, homeError);
+        homeErrorField = "form";
+        mountedView?.home?.updateJoinStatus(false, homeError, homeErrorField);
       }
     }, JOIN_TIMEOUT_MS);
 
-    clientTransport = createClientTransport({
-      onStatusChange: (status) => {
-        if (disposed) return;
-        peerStatus = status;
-        if (status === "ready") {
-          setReconnectOverlayVisible(false);
-        }
-        if (room && room.phase === "lobby") {
-          mountedView?.lobby?.patch(room, peerStatus);
-        }
-      },
-      onJoinAck: (ack) => {
-        if (disposed) return;
-        clearJoinTimeout();
-        isJoining = false;
+    const transportGen = ++transportGeneration;
+    lobbyScreenLoader.prefetch();
 
-        if (!ack.accepted) {
-          teardownTransports();
-          homeError = ack.reason || "ההצטרפות לחדר נדחתה";
-          mountedView?.home?.updateJoinStatus(false, homeError);
-          return;
-        }
+    const shouldSendAvatar =
+      hasExplicitAvatar ||
+      Boolean(loadPlayerAvatar()) ||
+      Boolean(
+        latestSession &&
+          isValidAvatarEmoji(latestSession.avatarEmoji) &&
+          isValidAvatarColor(latestSession.avatarColor),
+      );
 
-        const finalNick = ack.assignedNickname || nickname;
-        localPlayerId = ack.playerId;
-        savePlayerSession({
-          playerId: ack.playerId,
-          roomCode: code,
-          nickname: finalNick,
-          savedAt: Date.now(),
-        });
-        updateUrlRoomParam(code);
-
-        if (ack.room) {
-          applyIncomingRoomSync(ack.room);
-        } else {
-          screen = "room";
-          syncScreenView();
-        }
-      },
-      onRoomSync: (incomingRoom, serverNow) => {
-        if (disposed) return;
-        clearJoinTimeout();
-        isJoining = false;
-        setReconnectOverlayVisible(false);
-        applyIncomingRoomSync(incomingRoom, serverNow);
-      },
-      onKicked: (reason) => {
-        if (disposed) return;
-        clearPlayerSession();
-        updateUrlRoomParam(null);
-        isDeepLinked = false;
-        initialRoomCode = "";
-        leaveToHome();
-        showToast(reason || "הוסרת מהחדר על ידי המארח");
-      },
-      onError: (_errCode, message) => {
-        if (disposed) return;
-        clearJoinTimeout();
-        if (screen === "home") {
+    const startClientWithModule = (mod: typeof import("@/network/clientTransport")): void => {
+      if (disposed || transportGen !== transportGeneration || !isJoining) {
+        return;
+      }
+      clientTransport = mod.createClientTransport({
+        onStatusChange: (status) => {
+          if (disposed) return;
+          peerStatus = status;
+          if (status === "ready") {
+            setReconnectOverlayVisible(false);
+          } else if (status === "reconnecting" && screen === "room") {
+            syncReconnectOverlay(
+              clientTransport?.reconnectState ?? {
+                state: "reconnecting",
+                attempt: 1,
+                maxAttempts: 3,
+                reason: null,
+              },
+            );
+          }
+          if (room && room.phase === "lobby") {
+            mountedView?.lobby?.patch(room, peerStatus);
+          }
+        },
+        onReconnectStateChange: (state) => {
+          if (disposed) return;
+          syncReconnectOverlay(state);
+        },
+        onJoinAck: (ack) => {
+          if (disposed) return;
+          clearJoinTimeout();
           isJoining = false;
-          homeError = message || "שגיאת חיבור לחדר";
-          mountedView?.home?.updateJoinStatus(false, homeError);
-        } else {
-          showToast(message || "שגיאת תקשורת עם המארח");
-        }
-      },
-      onHostDisconnected: () => {
-        if (disposed) return;
-        if (screen === "room") {
-          setReconnectOverlayVisible(true);
-        }
-      },
-    });
 
-    clientTransport.connect(code, playerId, nickname, isRejoin);
+          if (!ack.accepted) {
+            if (isRejoin) {
+              clearPlayerSession();
+              mountedView?.home?.clearResumeSession();
+              if (allowFreshFallback && isInvalidReconnectTokenReason(ack.reason)) {
+                teardownTransports();
+                joinExistingRoom(code, nickname, hasExplicitAvatar ? activeAvatar : undefined, {
+                  allowFreshFallback: false,
+                  asSpectator,
+                });
+                return;
+              }
+              updateUrlRoomParam(null);
+              isDeepLinked = false;
+              initialRoomCode = "";
+              mountedView?.home?.clearDeepLink({ preserveRoomCode: true });
+            }
+            teardownTransports();
+            homeError = isInvalidReconnectTokenReason(ack.reason)
+              ? INVALID_REJOIN_REASON
+              : ack.reason || "ההצטרפות לחדר נדחתה";
+            homeErrorField = "form";
+            homeCanSpectate = Boolean(ack.canSpectate);
+            homeSpectatorCount =
+              typeof ack.spectatorCount === "number" && ack.spectatorCount > 0
+                ? ack.spectatorCount
+                : 0;
+            mountedView?.home?.updateJoinStatus(false, homeError, homeErrorField, {
+              canSpectate: homeCanSpectate,
+              spectatorCount: homeSpectatorCount,
+            });
+            return;
+          }
+
+          const resolvedClientRole: "player" | "spectator" =
+            ack.role === "spectator" || asSpectator ? "spectator" : "player";
+          role = resolvedClientRole;
+          const finalNick = ack.assignedNickname || nickname;
+          localPlayerId = ack.playerId;
+          savePlayerSession({
+            playerId: ack.playerId,
+            roomCode: code,
+            nickname: finalNick,
+            role: resolvedClientRole,
+            avatarEmoji: activeAvatar.emoji,
+            avatarColor: activeAvatar.color,
+            reconnectToken: ack.reconnectToken ?? savedReconnectToken,
+            savedAt: Date.now(),
+          });
+          updateUrlRoomParam(code);
+
+          if (ack.room) {
+            applyIncomingRoomSync(ack.room);
+          } else {
+            screen = "room";
+            syncScreenView();
+          }
+        },
+        onRoomSync: (incomingRoom, serverNow) => {
+          if (disposed) return;
+          clearJoinTimeout();
+          isJoining = false;
+          setReconnectOverlayVisible(false);
+          applyIncomingRoomSync(incomingRoom, serverNow);
+        },
+        onKicked: (reason) => {
+          if (disposed) return;
+          clearPlayerSession();
+          updateUrlRoomParam(null);
+          isDeepLinked = false;
+          initialRoomCode = "";
+          leaveToHome();
+          showToast(reason || "הוסרת מהחדר על ידי המארח");
+        },
+        onReactionBurst: (burst) => {
+          if (disposed || !room || !isReactionPhase(room.phase)) return;
+          reactionOverlay.pushBurst(burst);
+        },
+        onError: (errCode, message) => {
+          if (disposed) return;
+          clearJoinTimeout();
+          if (screen === "home") {
+            if (errCode === "JOIN_REJECTED") {
+              return;
+            }
+            isJoining = false;
+            homeError = message || "שגיאת חיבור לחדר";
+            homeErrorField = "form";
+            homeCanSpectate = false;
+            homeSpectatorCount = 0;
+            mountedView?.home?.updateJoinStatus(false, homeError, homeErrorField);
+          } else {
+            showToast(message || "שגיאת תקשורת עם המארח");
+          }
+        },
+        onHostDisconnected: () => {
+          if (disposed) return;
+          if (screen === "room") {
+            const transportState = clientTransport?.reconnectState;
+            syncReconnectOverlay(
+              transportState && transportState.state === "offline"
+                ? transportState
+                : {
+                    state: "offline",
+                    attempt: transportState?.attempt ?? 0,
+                    maxAttempts: transportState?.maxAttempts ?? 3,
+                    reason: transportState?.reason ?? "connection_lost",
+                  },
+            );
+          }
+        },
+      });
+
+      if (asSpectator) {
+        clientTransport.connect(
+          code,
+          playerId,
+          nickname,
+          isRejoin,
+          savedReconnectToken,
+          shouldSendAvatar ? activeAvatar : undefined,
+          true,
+        );
+      } else if (shouldSendAvatar) {
+        clientTransport.connect(
+          code,
+          playerId,
+          nickname,
+          isRejoin,
+          savedReconnectToken,
+          activeAvatar,
+        );
+      } else {
+        clientTransport.connect(code, playerId, nickname, isRejoin, savedReconnectToken);
+      }
+    };
+
+    const loadedClientTransport = clientTransportLoader.get();
+    if (loadedClientTransport) {
+      startClientWithModule(loadedClientTransport);
+    } else {
+      void clientTransportLoader
+        .load()
+        .then(startClientWithModule)
+        .catch(() => {
+          if (disposed || transportGen !== transportGeneration) return;
+          clearJoinTimeout();
+          isJoining = false;
+          homeError = "שגיאה בטעינת רכיב ההתחברות — בדקו את החיבור ונסו שוב";
+          homeErrorField = "form";
+          homeCanSpectate = false;
+          homeSpectatorCount = 0;
+          mountedView?.home?.updateJoinStatus(false, homeError, homeErrorField);
+          showToast(homeError);
+        });
+    }
   };
 
+  const getInputTotalDurationMs = (target: RoomState): number =>
+    target.roundTotalDurationMs > 0
+      ? target.roundTotalDurationMs
+      : target.settings.roundDurationSec * 1000;
+
   const computeSyncedRemainingMs = (incoming: RoomState, serverNow?: number): number => {
+    if (incoming.isPaused) {
+      return Math.max(0, incoming.roundRemainingMs);
+    }
     if (typeof incoming.roundEndsAt === "number" && Number.isFinite(incoming.roundEndsAt)) {
       const now =
         typeof serverNow === "number" && Number.isFinite(serverNow) ? serverNow : Date.now();
@@ -1205,23 +3611,80 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     return Math.max(0, incoming.roundRemainingMs);
   };
 
+  const freezePausedInputTimer = (incoming: RoomState, totalMs: number): void => {
+    stopPhaseTimer();
+    const frozenRemainingMs = Math.min(totalMs, Math.max(0, incoming.roundRemainingMs));
+    timerTotalDurationMs = Math.max(1000, totalMs);
+    mountedView?.input?.updateTimer(frozenRemainingMs, totalMs);
+  };
+
   const applyIncomingRoomSync = (incoming: RoomState, serverNow?: number): void => {
-    // Reject out-of-order stale versions for the same room
-    if (room && room.code === incoming.code && incoming.version < room.version) {
-      return;
+    if (room && room.code === incoming.code) {
+      // Reject out-of-order stale versions for the same room
+      if (incoming.version < room.version) {
+        return;
+      }
+      // Drop duplicate equal-version snapshots once mounted on the same phase & round
+      if (
+        incoming.version === room.version &&
+        incoming.updatedAt === room.updatedAt &&
+        room.phase === incoming.phase &&
+        room.round === incoming.round &&
+        mountedView?.screen === "room"
+      ) {
+        return;
+      }
     }
 
     const prevPhase = room?.phase ?? null;
     const prevRound = room?.round ?? 0;
 
     if (room && prevPhase !== "results" && incoming.phase === "results") {
-      previousRanks = new Map(
-        rankLeaderboard(Object.values(room.players)).map((e) => [e.player.id, e.rank]),
-      );
+      previousRanks =
+        incoming.round <= 1
+          ? new Map()
+          : new Map(
+              rankLeaderboard(Object.values(room.players), undefined, room.settings.country).map(
+                (e) => [e.player.id, e.rank],
+              ),
+            );
     }
 
     room = incoming;
     screen = "room";
+
+    if (role === "player" && localPlayerId) {
+      const syncedSelf = getOwnRecordValue(incoming.players, localPlayerId);
+      if (syncedSelf?.nickname) {
+        const currentSession = loadPlayerSession();
+        if (
+          currentSession &&
+          sanitizeRoomCode(currentSession.roomCode) === incoming.code &&
+          currentSession.playerId === localPlayerId &&
+          currentSession.nickname !== syncedSelf.nickname
+        ) {
+          savePlayerSession({
+            ...currentSession,
+            nickname: syncedSelf.nickname,
+            savedAt: Date.now(),
+          });
+        }
+      }
+    }
+
+    if (
+      role === "player" &&
+      localPlayerId &&
+      pendingPlayerSubmitRound === incoming.round &&
+      (incoming.submittedPlayerIds.includes(localPlayerId) ||
+        Boolean(getOwnRecordValue(incoming.submissions[incoming.round], localPlayerId)))
+    ) {
+      pendingPlayerSubmitRound = null;
+      if (submittedSoundRound !== incoming.round) {
+        submittedSoundRound = incoming.round;
+        playCue("submit");
+      }
+    }
 
     const phaseChanged = prevPhase !== incoming.phase || prevRound !== incoming.round;
 
@@ -1233,32 +3696,59 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         const remainingMs = Math.min(totalMs, computeSyncedRemainingMs(incoming, serverNow));
         startSyncedPhaseTimer("countdown", remainingMs, totalMs, incoming.roundToken);
       } else if (incoming.phase === "input") {
-        playCue("round_start");
-        const totalMs = incoming.settings.roundDurationSec * 1000;
-        const remainingMs = Math.min(totalMs, computeSyncedRemainingMs(incoming, serverNow));
-        startSyncedPhaseTimer("input", remainingMs, totalMs, incoming.roundToken);
-        mountedView?.input?.focusInput();
+        const totalMs = getInputTotalDurationMs(incoming);
+        if (incoming.isPaused) {
+          freezePausedInputTimer(incoming, totalMs);
+        } else {
+          playCue("round_start");
+          const remainingMs = Math.min(totalMs, computeSyncedRemainingMs(incoming, serverNow));
+          startSyncedPhaseTimer("input", remainingMs, totalMs, incoming.roundToken);
+          mountedView?.input?.focusInput();
+        }
       } else {
         stopPhaseTimer();
       }
     } else {
       // Same screen & phase -> patch ONLY dynamic sub-regions (ZERO input focus loss!)
       patchActiveRoomView();
-      if (incoming.phase === "countdown" || incoming.phase === "input") {
-        const totalMs =
-          incoming.phase === "countdown"
-            ? Math.max(1, incoming.settings.countdownSec) * 1000
-            : incoming.settings.roundDurationSec * 1000;
+      if (incoming.phase === "countdown") {
+        const totalMs = Math.max(1, incoming.settings.countdownSec) * 1000;
         const syncedRemainingMs = Math.min(totalMs, computeSyncedRemainingMs(incoming, serverNow));
 
         if (phaseTimerInterval === null) {
-          startSyncedPhaseTimer(incoming.phase, syncedRemainingMs, totalMs, incoming.roundToken);
+          startSyncedPhaseTimer("countdown", syncedRemainingMs, totalMs, incoming.roundToken);
         } else {
-          // Only re-anchor if clock drift exceeds 1.5s so periodic SYNC_ROOM polls never stall the local timer
           const currentLocalRemainingMs = computeCurrentRemainingMs();
           if (Math.abs(syncedRemainingMs - currentLocalRemainingMs) > 1500) {
             timerAnchorPerfMs = performance.now();
             timerAnchorRemainingMs = syncedRemainingMs;
+          }
+        }
+      } else if (incoming.phase === "input") {
+        const totalMs = getInputTotalDurationMs(incoming);
+        if (incoming.isPaused) {
+          freezePausedInputTimer(incoming, totalMs);
+        } else {
+          const syncedRemainingMs = Math.min(
+            totalMs,
+            computeSyncedRemainingMs(incoming, serverNow),
+          );
+
+          if (phaseTimerInterval === null) {
+            startSyncedPhaseTimer("input", syncedRemainingMs, totalMs, incoming.roundToken);
+          } else {
+            const currentLocalRemainingMs = computeCurrentRemainingMs();
+            const normalizedTotalMs = Math.max(1000, totalMs);
+            if (
+              normalizedTotalMs !== timerTotalDurationMs ||
+              Math.abs(syncedRemainingMs - currentLocalRemainingMs) > 1500
+            ) {
+              timerAnchorPerfMs = performance.now();
+              timerAnchorRemainingMs = syncedRemainingMs;
+              timerTotalDurationMs = normalizedTotalMs;
+              lastTickWholeSec = Math.ceil(syncedRemainingMs / 1000);
+              mountedView?.input?.updateTimer(syncedRemainingMs, timerTotalDurationMs);
+            }
           }
         }
       }
@@ -1270,9 +3760,13 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   /* ------------------------------------------------------------------------ */
 
   const teardownTransports = (): void => {
+    transportGeneration += 1;
     clearBotTimeouts();
+    clearPendingBotGuesses();
     stopPhaseTimer();
     clearJoinTimeout();
+    cancelPendingHostStorageSave();
+    resetHostBatchPending();
     setReconnectOverlayVisible(false);
 
     if (hostTransport) {
@@ -1286,91 +3780,344 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   };
 
   const leaveToHome = (): void => {
-    if (role === "player" && clientTransport) {
+    modalGeneration += 1;
+    if (activeModal) {
+      activeModal.close();
+      activeModal = null;
+    }
+    activeInviteModal = null;
+    clearKickBlocklist();
+    if ((role === "player" || role === "spectator") && clientTransport) {
       clientTransport.leave();
     }
     teardownTransports();
     room = null;
+    roundExtensionsUsed = 0;
     screen = "home";
+    hasRoomHistoryGuard = false;
+    isSoloSession = false;
+    activeDailyChallenge = null;
+    lastDailyPodiumInfo = null;
+    lastSoloPodiumRecord = null;
+    lastSoloMatchRarest = null;
     peerStatus = "idle";
+    hostHadConnectionDrop = false;
     isJoining = false;
     homeError = "";
+    homeErrorField = null;
+    homeCanSpectate = false;
+    homeSpectatorCount = 0;
     localPlayerId = null;
     previousRanks = new Map();
     syncScreenView();
   };
 
-  backBtn.addEventListener("click", () => {
-    sound.unlock();
-    if (!room) {
-      leaveToHome();
+  const exitRoomToHome = (): void => {
+    if (role === "player" || role === "spectator") {
+      clearPlayerSession();
+    }
+    if (role === "host" && !isSoloSession) {
+      clearHostSessionAndCancel();
+    }
+    updateUrlRoomParam(null);
+    isDeepLinked = false;
+    initialRoomCode = "";
+    leaveToHome();
+  };
+
+  const requestRoomExit = (): void => {
+    if (!room || (isSoloSession && (room.phase === "lobby" || room.phase === "podium"))) {
+      exitRoomToHome();
       return;
     }
-    if (activeModal) {
-      activeModal.close();
+    if (modalRoot.querySelector("#modal-exit-confirm")) {
+      return;
     }
-    activeModal = openExitConfirmModal(modalRoot, {
-      isHost: role === "host",
-      onConfirm: () => {
-        activeModal = null;
-        clearPlayerSession();
-        updateUrlRoomParam(null);
-        isDeepLinked = false;
-        initialRoomCode = "";
-        leaveToHome();
-      },
-      onCancel: () => {
-        activeModal = null;
-      },
-    });
+    const gen = ++modalGeneration;
+    const openWithModule = (mod: typeof import("./modals")): void => {
+      if (disposed || gen !== modalGeneration || screen !== "room" || !room) return;
+      if (modalRoot.querySelector("#modal-exit-confirm")) {
+        return;
+      }
+      if (activeModal) {
+        activeModal.close();
+      }
+      activeModal = mod.openExitConfirmModal(modalRoot, {
+        isHost: role === "host",
+        soloMode: isSoloSession,
+        onConfirm: () => {
+          activeModal = null;
+          exitRoomToHome();
+        },
+        onCancel: () => {
+          activeModal = null;
+          syncToastBottomOffset(false);
+        },
+      });
+    };
+    const loaded = modalsLoader.get();
+    if (loaded) {
+      openWithModule(loaded);
+      return;
+    }
+    void modalsLoader
+      .load()
+      .then(openWithModule)
+      .catch(() => {
+        if (!disposed && gen === modalGeneration) {
+          showToast("שגיאה בטעינת חלון היציאה — נסו שוב");
+        }
+      });
+  };
+
+  backBtn.addEventListener("click", () => {
+    sound.unlock();
+    requestRoomExit();
   });
+
+  const onPopState = (): void => {
+    if (disposed || screen !== "room" || !hasRoomHistoryGuard) {
+      return;
+    }
+    if (!room || (isSoloSession && (room.phase === "lobby" || room.phase === "podium"))) {
+      hasRoomHistoryGuard = false;
+      exitRoomToHome();
+      return;
+    }
+    pushRoomHistoryGuard();
+    if (!modalRoot.querySelector("#modal-exit-confirm")) {
+      requestRoomExit();
+    }
+  };
+  window.addEventListener("popstate", onPopState);
 
   /* ------------------------------------------------------------------------ */
   /* View Mounting & Targeted Patching                                        */
   /* ------------------------------------------------------------------------ */
 
-  const patchActiveRoomView = (): void => {
-    if (!room || !mountedView || mountedView.screen !== "room") return;
-    if (room.phase === "lobby" && mountedView.lobby) {
-      mountedView.lobby.patch(room, peerStatus);
-    } else if ((room.phase === "input" || room.phase === "finalizing") && mountedView.input) {
-      mountedView.input.patchRoom(room);
+  const resetWindowScroll = (): void => {
+    if (typeof window === "undefined" || typeof window.scrollTo !== "function") return;
+    try {
+      window.scrollTo(0, 0);
+    } catch {
+      // Ignore in non-scrolling environments (e.g. jsdom)
     }
   };
 
-  const syncScreenView = (): void => {
+  const applyActiveRoomViewPatch = (): void => {
+    if (!room || !mountedView || mountedView.screen !== "room") return;
     syncHeaderChrome();
+    if (room.phase === "lobby" && mountedView.lobby) {
+      mountedView.lobby.patch(
+        room,
+        peerStatus,
+        role === "host" && !isSoloSession ? getActiveBlockedPlayers() : [],
+      );
+    } else if ((room.phase === "input" || room.phase === "finalizing") && mountedView.input) {
+      mountedView.input.patchRoom(room);
+    } else if (room.phase === "results" && mountedView.results) {
+      mountedView.results.patch(room);
+    } else if (room.phase === "podium" && mountedView.podium) {
+      mountedView.podium.patch(room);
+    }
+  };
+
+  const patchActiveRoomView = (): void => {
+    if (hostBatchDepth > 0) {
+      hostBatchPendingViewPatch = true;
+      return;
+    }
+    applyActiveRoomViewPatch();
+  };
+
+  const patchInputRoomView = (): void => {
+    if (!room) return;
+    if (hostBatchDepth > 0) {
+      hostBatchPendingViewPatch = true;
+      return;
+    }
+    mountedView?.input?.patchRoom(room);
+  };
+
+  const focusMountedScreen = (shouldFocus: boolean): void => {
+    const heading = screenMount.querySelector<HTMLElement>("h1");
+    if (heading) {
+      heading.tabIndex = -1;
+      if (shouldFocus) {
+        heading.focus({ preventScroll: true });
+      }
+      return;
+    }
+    if (shouldFocus) {
+      screenMount.focus({ preventScroll: true });
+    }
+  };
+
+  const openTodayDailySummaryModal = (country: GameCountry = DEFAULT_COUNTRY_CODE): void => {
+    const dateKey = getDailyDateKey(undefined, country);
+    const dailyStorage = loadDailyChallengeState(undefined, country);
+    const todayResult = getDailyResultForDate(dailyStorage, dateKey);
+    if (!todayResult) return;
+
+    const gen = ++modalGeneration;
+    const shareUrl = sanitizeBaseUrl(publicBaseUrl) || "https://namesis.app";
+    const openWithModule = (mod: typeof import("./modals")): void => {
+      if (disposed || gen !== modalGeneration) return;
+      if (activeModal) {
+        activeModal.close();
+        activeModal = null;
+      }
+      activeModal = mod.openDailySummaryModal(modalRoot, {
+        result: todayResult,
+        currentStreak: getEffectiveDailyStreak(dailyStorage, dateKey),
+        bestStreak: dailyStorage.bestStreak,
+        shareUrl,
+        country,
+        onNotify: showToast,
+        onClose: () => {
+          activeModal = null;
+        },
+      });
+    };
+    const loaded = modalsLoader.get();
+    if (loaded) {
+      openWithModule(loaded);
+      return;
+    }
+    void modalsLoader
+      .load()
+      .then(openWithModule)
+      .catch(() => {
+        if (!disposed && gen === modalGeneration) {
+          showToast("שגיאה בטעינת סיכום האתגר היומי — נסו שוב");
+        }
+      });
+  };
+
+  const startDailyChallengeSession = (country: GameCountry = DEFAULT_COUNTRY_CODE): void => {
+    const dateKey = getDailyDateKey(undefined, country);
+    const dailyStorage = loadDailyChallengeState(undefined, country);
+    if (getDailyResultForDate(dailyStorage, dateKey)) {
+      openTodayDailySummaryModal(country);
+      return;
+    }
+    createHostSession({
+      soloMode: true,
+      dailyChallenge: {
+        dateKey,
+        puzzleNumber: getDailyPuzzleNumber(dateKey),
+      },
+    });
+  };
+
+  const syncScreenView = (): void => {
+    const shouldPauseAurora = screen !== "home" && room !== null && room.phase !== "lobby";
+    auroraLayer.dataset.auroraPaused = shouldPauseAurora ? "true" : "false";
+    syncHeaderChrome();
+    syncDocumentTitle();
 
     if (screen === "home" || !room) {
+      screenMountGeneration += 1;
       const targetKey = "home";
       if (mountedView?.key === targetKey) {
-        mountedView.home?.updateJoinStatus(isJoining, homeError);
+        mountedView.home?.updateJoinStatus(isJoining, homeError, homeErrorField, {
+          canSpectate: homeCanSpectate,
+          spectatorCount: homeSpectatorCount,
+        });
         return;
       }
+      const hadMountedView = mountedView !== null;
       unmountCurrentView();
+      const activeSavedHostSession = !isDeepLinked ? loadHostSession() : null;
+      const resumeHostSessionInfo = activeSavedHostSession
+        ? {
+            roomCode: sanitizeRoomCode(activeSavedHostSession.roomCode),
+            phase: activeSavedHostSession.room.phase,
+            round: activeSavedHostSession.room.round,
+            roundsCount: activeSavedHostSession.room.settings.roundsCount,
+            playerCount: Object.keys(activeSavedHostSession.room.players).length,
+          }
+        : null;
       const activeSavedSession = loadPlayerSession();
       const resumeSession =
-        !isDeepLinked && activeSavedSession
+        !isDeepLinked &&
+        activeSavedSession &&
+        (!activeSavedHostSession ||
+          sanitizeRoomCode(activeSavedSession.roomCode) !==
+            sanitizeRoomCode(activeSavedHostSession.roomCode))
           ? {
               roomCode: sanitizeRoomCode(activeSavedSession.roomCode),
               nickname: activeSavedSession.nickname,
             }
           : null;
+      const todayDateKey = getDailyDateKey(undefined, selectedHomeCountry);
+      const dailyStorage = loadDailyChallengeState(undefined, selectedHomeCountry);
+      const homeDailyState = {
+        dateKey: todayDateKey,
+        puzzleNumber: getDailyPuzzleNumber(todayDateKey),
+        currentStreak: getEffectiveDailyStreak(dailyStorage, todayDateKey),
+        bestStreak: dailyStorage.bestStreak,
+        todayResult: getDailyResultForDate(dailyStorage, todayDateKey),
+        country: selectedHomeCountry,
+      };
+      const latestProfile = loadPlayerProfile();
       const homeView = createHomeScreen(
         {
           initialRoomCode:
-            initialRoomCode || (activeSavedSession ? sanitizeRoomCode(activeSavedSession.roomCode) : ""),
-          initialNickname: initialNickname || (activeSavedSession?.nickname ?? ""),
+            initialRoomCode ||
+            (activeSavedSession ? sanitizeRoomCode(activeSavedSession.roomCode) : ""),
+          initialNickname:
+            activeSavedSession?.nickname || preferredNickname || latestProfile.nickname || "",
+          initialAvatar: preferredAvatar,
           isDeepLinked,
           isJoining,
           errorMessage: homeError,
+          errorField: homeErrorField,
+          canSpectate: homeCanSpectate,
+          spectatorCount: homeSpectatorCount,
           resumeSession,
-          dbCount: db ? db.getCount() : NAMES_DB_COUNT,
+          resumeHostSession: resumeHostSessionInfo,
+          soloCareerStats: loadSoloCareerStats(selectedHomeCountry),
+          dailyChallenge: homeDailyState,
+          dbCount: dbByCountry.get(DEFAULT_COUNTRY_CODE)?.getCount() ?? NAMES_DB_COUNT,
+          selectedCountry: selectedHomeCountry,
         },
         {
-          onSoloQuickPlay: (nick) => createHostSession({ soloMode: true, initialNick: nick }),
+          onSoloQuickPlay: (nickname) =>
+            createHostSession({ soloMode: true, initialNickname: nickname }),
+          onStartDailyChallenge: () => startDailyChallengeSession(selectedHomeCountry),
+          onViewDailySummary: () => openTodayDailySummaryModal(selectedHomeCountry),
+          onDailyRollover: () => {
+            if (screen === "home" && !room) {
+              unmountCurrentView();
+              syncScreenView();
+            }
+          },
           onCreateHostRoom: () => createHostSession({ soloMode: false }),
-          onJoinRoom: (code, nick) => joinExistingRoom(code, nick),
+          onCountryChange: (country) => {
+            const nextCountry = resolveGameCountry(country);
+            if (nextCountry === selectedHomeCountry) return;
+            selectedHomeCountry = nextCountry;
+            if (screen === "home" && !room) {
+              unmountCurrentView();
+              syncScreenView();
+              root
+                .querySelector<HTMLButtonElement>(`#btn-home-country-${selectedHomeCountry}`)
+                ?.focus();
+            }
+          },
+          onJoinRoom: (code, nick, avatar, opts) =>
+            joinExistingRoom(code, nick, avatar, { asSpectator: opts?.asSpectator }),
+          onNicknameChange: (nickname) => {
+            const trimmed = nickname.trim().slice(0, 18);
+            if (!trimmed) return;
+            preferredNickname = trimmed;
+            savePlayerProfile({ nickname: trimmed });
+          },
+          onAvatarChange: (avatar) => {
+            preferredAvatar = { ...avatar };
+            savePlayerAvatar(preferredAvatar);
+          },
           onClearDeepLink: () => {
             isDeepLinked = false;
             initialRoomCode = "";
@@ -1381,173 +4128,488 @@ export function mountNamesisApp(root: HTMLElement): () => void {
             clearPlayerSession();
             initialRoomCode = "";
           },
+          onResumeHostSession: () => {
+            const latestHostSession = loadHostSession();
+            if (latestHostSession) {
+              resumeHostSession(latestHostSession);
+            } else {
+              syncScreenView();
+            }
+          },
+          onDismissResumeHostSession: () => {
+            clearHostSessionAndCancel();
+          },
         },
       );
       screenMount.replaceChildren(homeView.element);
       mountedView = { key: targetKey, screen: "home", phase: null, round: 0, home: homeView };
+      resetWindowScroll();
+      focusMountedScreen(hadMountedView);
       homeView.focusPrimaryInput();
       return;
     }
 
+    if (!hasRoomHistoryGuard) {
+      pushRoomHistoryGuard();
+    }
+
     // Keep InputView mounted across `input` -> `finalizing` so DOM never flashes
     const effectivePhase: RoundPhase = room.phase === "finalizing" ? "input" : room.phase;
-    const viewKey = `room:${room.code}:${effectivePhase}:${room.round}:${role}`;
+    const viewKey = `room:${room.code}:${effectivePhase}:${room.round}:${role}:${isSoloSession ? "solo" : "party"}`;
 
     if (mountedView?.key === viewKey) {
+      screenMountGeneration += 1;
       patchActiveRoomView();
       return;
     }
 
+    const mountGen = ++screenMountGeneration;
+    const hadMountedView = mountedView !== null;
     unmountCurrentView();
 
+    const finishRoomMount = (nextView: MountedView, element: HTMLElement): void => {
+      screenMount.replaceChildren(element);
+      mountedView = nextView;
+      resetWindowScroll();
+      focusMountedScreen(hadMountedView);
+    };
+
+    const isMountCurrent = (): boolean => {
+      if (disposed || mountGen !== screenMountGeneration || screen !== "room" || !room) {
+        return false;
+      }
+      const currentEffective: RoundPhase = room.phase === "finalizing" ? "input" : room.phase;
+      return currentEffective === effectivePhase;
+    };
+
+    const handleScreenLoadError = (): void => {
+      if (!disposed && mountGen === screenMountGeneration) {
+        showToast("שגיאה בטעינת המסך — בדקו את החיבור ונסו שוב");
+      }
+    };
+
     if (effectivePhase === "lobby") {
-      const lobbyView = createLobbyScreen(
-        room,
-        role,
-        localPlayerId,
-        peerStatus,
-        publicBaseUrl,
-        hostNickname,
-        {
-          onUpdateSettings: (patch: Partial<GameSettings>) => {
-            if (!room || role !== "host") return;
-            room.settings = { ...room.settings, ...patch };
-            if (patch.botDifficulty) {
-              for (const p of Object.values(room.players)) {
-                if (p.isBot) p.botDifficulty = patch.botDifficulty;
+      const mountLobby = (mod: typeof import("./screens/lobby")): void => {
+        if (!isMountCurrent() || !room) return;
+        const lobbyView = mod.createLobbyScreen(
+          room,
+          role,
+          localPlayerId,
+          peerStatus,
+          publicBaseUrl,
+          isSoloSession ? soloNicknameInputValue : hostNickname,
+          {
+            onUpdateSettings: (patch: Partial<GameSettings>) => {
+              if (!room || role !== "host") return;
+              const prevCountry = resolveGameCountry(room.settings.country);
+              room.settings = {
+                ...room.settings,
+                ...patch,
+                country: resolveGameCountry(patch.country ?? room.settings.country),
+              };
+              if (patch.country && room.settings.country !== prevCountry) {
+                selectedHomeCountry = room.settings.country;
+                void ensureHostDb(room.settings.country).catch(() => {
+                  if (!disposed && screen === "room" && role === "host") {
+                    showToast("שגיאה בטעינת מאגר השמות — נסו שוב");
+                  }
+                });
               }
-            }
-            broadcastHostRoom();
-            lobbyView.patch(room, peerStatus);
-          },
-          onToggleHostPlays: (enabled, nick) => {
-            if (!room || role !== "host") return;
-            ensureHostPlayer(room, enabled, nick);
-            broadcastHostRoom();
-            lobbyView.patch(room, peerStatus);
-          },
-          onHostNicknameChange: (nick) => {
-            if (!room || role !== "host") return;
-            hostNickname = nick.trim().slice(0, 18) || "מארח";
-            const hId = hostPlayerIdFor(room.code);
-            if (room.players[hId]) {
-              room.players[hId].nickname = disambiguateNickname(hostNickname, room.players, hId);
+              if (patch.botDifficulty) {
+                for (const p of Object.values(room.players)) {
+                  if (p.isBot) p.botDifficulty = patch.botDifficulty;
+                }
+              }
+              if (patch.allowSpectators !== undefined) {
+                activeInviteModal?.updateSpectatorsAllowed(patch.allowSpectators !== false);
+                showToast(
+                  patch.allowSpectators !== false ? "מצב צפייה הופעל לחדר" : "מצב צפייה כובה לחדר",
+                );
+              }
               broadcastHostRoom();
               lobbyView.patch(room, peerStatus);
-            }
+            },
+            onToggleHostPlays: (enabled, nick) => {
+              if (!room || role !== "host") return;
+              ensureHostPlayer(room, enabled, nick);
+              broadcastHostRoom();
+              lobbyView.patch(room, peerStatus);
+            },
+            onHostNicknameChange: (nick) => {
+              if (!room || role !== "host") return;
+              const trimmed = nick.trim().slice(0, 18);
+              if (isSoloSession) {
+                soloNicknameInputValue = nick.slice(0, 18);
+                preferredNickname = trimmed;
+                savePlayerProfile({ nickname: trimmed || null });
+                hostNickname = trimmed || "שחקן";
+              } else {
+                hostNickname = trimmed || "מארח";
+              }
+              const hId = hostPlayerIdFor(room.code);
+              const hostPlayer = getOwnRecordValue(room.players, hId);
+              if (hostPlayer) {
+                hostPlayer.nickname = disambiguateNickname(hostNickname, room.players, hId);
+                broadcastHostRoom();
+                lobbyView.patch(room, peerStatus);
+              }
+            },
+            onUpdateAvatar: (nextAvatar) => {
+              if (room?.phase !== "lobby") return;
+              if (!isValidAvatarEmoji(nextAvatar.emoji) || !isValidAvatarColor(nextAvatar.color)) {
+                return;
+              }
+              preferredAvatar = { ...nextAvatar };
+              savePlayerAvatar(preferredAvatar);
+
+              if (role === "host") {
+                const hId = hostPlayerIdFor(room.code);
+                const hostPlayer = getOwnRecordValue(room.players, hId);
+                if (hostPlayer) {
+                  hostPlayer.avatarEmoji = nextAvatar.emoji;
+                  hostPlayer.avatarColor = nextAvatar.color;
+                  broadcastHostRoom();
+                  lobbyView.patch(room, peerStatus);
+                }
+                return;
+              }
+
+              if (role === "player" && localPlayerId && clientTransport) {
+                clientTransport.updateAvatar?.(nextAvatar.emoji, nextAvatar.color);
+                const selfPlayer = getOwnRecordValue(room.players, localPlayerId);
+                if (selfPlayer) {
+                  selfPlayer.avatarEmoji = nextAvatar.emoji;
+                  selfPlayer.avatarColor = nextAvatar.color;
+                  lobbyView.patch(room, peerStatus);
+                }
+                const currentSession = loadPlayerSession();
+                if (currentSession && sanitizeRoomCode(currentSession.roomCode) === room.code) {
+                  savePlayerSession({
+                    ...currentSession,
+                    avatarEmoji: nextAvatar.emoji,
+                    avatarColor: nextAvatar.color,
+                    savedAt: Date.now(),
+                  });
+                }
+              }
+            },
+            onUpdateNickname: (nextNickname) => {
+              if (room?.phase !== "lobby") return;
+              if (role !== "player" || !localPlayerId || !clientTransport) return;
+              const trimmed = nextNickname.trim().slice(0, 18);
+              if (trimmed.length < 2) return;
+              const sent = clientTransport.updateNickname?.(trimmed);
+              if (sent === false) return;
+              const selfPlayer = getOwnRecordValue(room.players, localPlayerId);
+              if (selfPlayer) {
+                selfPlayer.nickname = trimmed;
+                lobbyView.patch(room, peerStatus);
+              }
+              const currentSession = loadPlayerSession();
+              if (currentSession && sanitizeRoomCode(currentSession.roomCode) === room.code) {
+                savePlayerSession({
+                  ...currentSession,
+                  nickname: trimmed,
+                  savedAt: Date.now(),
+                });
+              }
+            },
+            onAddBot: (count) => addBotsToRoom(count),
+            onKickPlayer: (pid) => kickPlayerFromRoom(pid),
+            onUnblockPlayer: (pid) => {
+              unblockPlayerFromRoom(pid);
+            },
+            onUnblockAllPlayers: () => {
+              unblockAllPlayersFromRoom();
+            },
+            onToggleRoomLock: () => toggleRoomLock(),
+            onStartGame: () => startRound(),
+            onNotify: showToast,
+            onReconnect: handleHostReconnect,
+            onSwitchToParty: () => {
+              if (!room) {
+                createHostSession({ soloMode: false });
+                return;
+              }
+              createHostSession({
+                soloMode: false,
+                preserveFromSolo: {
+                  settings: { ...room.settings },
+                  nickname: hostNickname,
+                },
+              });
+            },
           },
-          onAddBot: (count) => addBotsToRoom(count),
-          onKickPlayer: (pid) => kickPlayerFromRoom(pid),
-          onStartGame: () => startRound(),
-          onNotify: showToast,
-        },
-      );
-      screenMount.replaceChildren(lobbyView.element);
-      mountedView = {
-        key: viewKey,
-        screen: "room",
-        phase: "lobby",
-        round: room.round,
-        lobby: lobbyView,
+          {
+            soloMode: isSoloSession,
+            blockedPlayers: role === "host" && !isSoloSession ? getActiveBlockedPlayers() : [],
+          },
+        );
+        finishRoomMount(
+          {
+            key: viewKey,
+            screen: "room",
+            phase: "lobby",
+            round: room.round,
+            lobby: lobbyView,
+          },
+          lobbyView.element,
+        );
+        countdownScreenLoader.prefetch();
+        inputScreenLoader.prefetch();
       };
+
+      const loaded = lobbyScreenLoader.get();
+      if (loaded) {
+        mountLobby(loaded);
+      } else {
+        void lobbyScreenLoader.load().then(mountLobby).catch(handleScreenLoadError);
+      }
       return;
     }
 
     if (effectivePhase === "countdown") {
-      const countdownView = createCountdownScreen(
-        room,
-        Math.max(1, Math.ceil(room.roundRemainingMs / 1000) || room.settings.countdownSec),
-      );
-      screenMount.replaceChildren(countdownView.element);
-      mountedView = {
-        key: viewKey,
-        screen: "room",
-        phase: "countdown",
-        round: room.round,
-        countdown: countdownView,
+      const mountCountdown = (mod: typeof import("./screens/countdown")): void => {
+        if (!isMountCurrent() || !room) return;
+        const countdownView = mod.createCountdownScreen(
+          room,
+          Math.max(1, Math.ceil(room.roundRemainingMs / 1000) || room.settings.countdownSec),
+        );
+        finishRoomMount(
+          {
+            key: viewKey,
+            screen: "room",
+            phase: "countdown",
+            round: room.round,
+            countdown: countdownView,
+          },
+          countdownView.element,
+        );
+        inputScreenLoader.prefetch();
       };
+
+      const loaded = countdownScreenLoader.get();
+      if (loaded) {
+        mountCountdown(loaded);
+      } else {
+        void countdownScreenLoader.load().then(mountCountdown).catch(handleScreenLoadError);
+      }
       return;
     }
 
     if (effectivePhase === "input") {
-      const inputView = createInputScreen(room, role, localPlayerId, {
-        onSubmitGuess: (guess) => {
-          if (!room) return;
-          if (role === "host" && localPlayerId) {
-            recordHostSubmission(localPlayerId, room.round, guess);
-          } else if (role === "player" && clientTransport) {
-            playCue("submit");
-            clientTransport.submitGuess(room.round, guess);
+      const mountInput = (mod: typeof import("./screens/input"), isAsync: boolean): void => {
+        if (!isMountCurrent() || !room) return;
+        const inputView = mod.createInputScreen(
+          room,
+          role,
+          localPlayerId,
+          {
+            onSubmitGuess: (guess) => {
+              if (!room) return false;
+              const targetRound = room.round;
+              if (role === "host" && localPlayerId) {
+                recordHostSubmission(localPlayerId, targetRound, guess);
+                return true;
+              }
+              if (role === "player" && clientTransport) {
+                const wasAlreadySoundedThisRound = submittedSoundRound === targetRound;
+                if (!wasAlreadySoundedThisRound) {
+                  pendingPlayerSubmitRound = targetRound;
+                }
+                return clientTransport.submitGuess(targetRound, guess).then((delivered) => {
+                  const playedDuringSync =
+                    !wasAlreadySoundedThisRound && submittedSoundRound === targetRound;
+                  if (pendingPlayerSubmitRound === targetRound) {
+                    pendingPlayerSubmitRound = null;
+                  }
+                  if (
+                    delivered &&
+                    !disposed &&
+                    room &&
+                    room.round === targetRound &&
+                    !playedDuringSync
+                  ) {
+                    submittedSoundRound = targetRound;
+                    playCue("submit");
+                  }
+                  return delivered;
+                });
+              }
+              return false;
+            },
+            onFinishRoundEarly: () => {
+              flushPendingBotGuesses();
+              void finalizeRound({ flushPendingBots: true });
+            },
+            onTogglePause: () => {
+              togglePauseRound();
+            },
+            onExtendTimer: () => {
+              extendRoundTimer();
+            },
+            onRetryScoring: () => {
+              retryFinalizeRound();
+            },
+            onSkipRound: () => {
+              skipFailedRound();
+            },
+            onKickPlayer: (pid) => kickPlayerFromRoom(pid),
+          },
+          { soloMode: isSoloSession },
+        );
+        finishRoomMount(
+          {
+            key: viewKey,
+            screen: "room",
+            phase: "input",
+            round: room.round,
+            input: inputView,
+          },
+          inputView.element,
+        );
+        if (isAsync && room.phase === "input") {
+          const totalMs = getInputTotalDurationMs(room);
+          inputView.updateTimer(computeCurrentRemainingMs(), totalMs);
+          if (!room.isPaused) {
+            inputView.focusInput();
           }
-        },
-        onFinishRoundEarly: () => {
-          void finalizeRound();
-        },
-        onKickPlayer: (pid) => kickPlayerFromRoom(pid),
-      });
-      screenMount.replaceChildren(inputView.element);
-      mountedView = {
-        key: viewKey,
-        screen: "room",
-        phase: "input",
-        round: room.round,
-        input: inputView,
+        }
+        resultsScreenLoader.prefetch();
       };
+
+      const loaded = inputScreenLoader.get();
+      if (loaded) {
+        mountInput(loaded, false);
+      } else {
+        void inputScreenLoader
+          .load()
+          .then((mod) => mountInput(mod, true))
+          .catch(handleScreenLoadError);
+      }
       return;
     }
 
-    if (effectivePhase === "results" || effectivePhase === "reveal") {
-      const resultsView = createResultsScreen(room, role, localPlayerId, previousRanks, {
-        onNextRound: () => advanceFromResults(),
-        onPlayCue: playCue,
-      });
-      screenMount.replaceChildren(resultsView.element);
-      mountedView = {
-        key: viewKey,
-        screen: "room",
-        phase: "results",
-        round: room.round,
-        results: resultsView,
+    if (effectivePhase === "results") {
+      const mountResults = (mod: typeof import("./screens/results")): void => {
+        if (!isMountCurrent() || !room) return;
+        const resultsView = mod.createResultsScreen(
+          room,
+          role,
+          localPlayerId,
+          previousRanks,
+          {
+            onNextRound: () => advanceFromResults(),
+            onPlayCue: playCue,
+            onKickPlayer: (pid) => kickPlayerFromRoom(pid),
+            onSendReaction: isSoloSession ? undefined : (emoji) => sendLocalReaction(emoji),
+          },
+          { soloMode: isSoloSession },
+        );
+        finishRoomMount(
+          {
+            key: viewKey,
+            screen: "room",
+            phase: "results",
+            round: room.round,
+            results: resultsView,
+          },
+          resultsView.element,
+        );
+        if (room.round >= room.settings.roundsCount) {
+          podiumScreenLoader.prefetch();
+        }
       };
+
+      const loaded = resultsScreenLoader.get();
+      if (loaded) {
+        mountResults(loaded);
+      } else {
+        void resultsScreenLoader.load().then(mountResults).catch(handleScreenLoadError);
+      }
       return;
     }
 
     if (effectivePhase === "podium") {
-      const shareUrl =
-        buildInviteUrl(publicBaseUrl, room.code) || publicBaseUrl || "https://namesis.app";
-      const podiumView = createPodiumScreen(room, role, localPlayerId, shareUrl, {
-        onPlayAgain: () => restartSameRoom(),
-        onReturnHome: () => {
-          clearPlayerSession();
-          updateUrlRoomParam(null);
-          isDeepLinked = false;
-          initialRoomCode = "";
-          leaveToHome();
-        },
-        onNotify: showToast,
-        onPlayCue: (cue) => playCue(cue),
-      });
-      screenMount.replaceChildren(podiumView.element);
-      mountedView = {
-        key: viewKey,
-        screen: "room",
-        phase: "podium",
-        round: room.round,
-        podium: podiumView,
+      const mountPodium = (mod: typeof import("./screens/podium")): void => {
+        if (!isMountCurrent() || !room) return;
+        const shareUrl = sanitizeBaseUrl(publicBaseUrl) || "https://namesis.app";
+        const podiumCountry = room.settings.country ?? DEFAULT_COUNTRY_CODE;
+        const soloCareerStats = isSoloSession
+          ? (lastSoloPodiumRecord?.stats ?? loadSoloCareerStats(podiumCountry))
+          : null;
+        const podiumView = mod.createPodiumScreen(
+          room,
+          role,
+          localPlayerId,
+          shareUrl,
+          {
+            onPlayAgain: () => {
+              if (activeDailyChallenge) {
+                createHostSession({ soloMode: true });
+              } else {
+                restartSameRoom();
+              }
+            },
+            onReturnHome: () => {
+              sound.unlock();
+              requestRoomExit();
+            },
+            onNotify: showToast,
+            onPlayCue: (cue) => playCue(cue),
+            onKickPlayer: (pid) => kickPlayerFromRoom(pid),
+            onSendReaction: isSoloSession ? undefined : (emoji) => sendLocalReaction(emoji),
+          },
+          {
+            soloMode: isSoloSession,
+            soloCareerStats: activeDailyChallenge ? null : soloCareerStats,
+            isNewBestScore:
+              isSoloSession && !activeDailyChallenge
+                ? Boolean(lastSoloPodiumRecord?.isNewBestScore)
+                : false,
+            isNewRarestName:
+              isSoloSession && !activeDailyChallenge
+                ? Boolean(lastSoloPodiumRecord?.isNewRarestName)
+                : false,
+            soloMatchRarestName:
+              isSoloSession && !activeDailyChallenge ? lastSoloMatchRarest : undefined,
+            dailyChallenge: lastDailyPodiumInfo,
+          },
+        );
+        finishRoomMount(
+          {
+            key: viewKey,
+            screen: "room",
+            phase: "podium",
+            round: room.round,
+            podium: podiumView,
+          },
+          podiumView.element,
+        );
       };
+
+      const loaded = podiumScreenLoader.get();
+      if (loaded) {
+        mountPodium(loaded);
+      } else {
+        void podiumScreenLoader.load().then(mountPodium).catch(handleScreenLoadError);
+      }
     }
   };
 
   // Initial mount
   syncScreenView();
 
-  // Auto-rejoin seamlessly when URL ?room=CODE matches an active saved player session
+  // Auto-rejoin seamlessly when URL ?room=CODE matches a confirmed saved player session
   if (
     savedSession &&
+    isValidReconnectToken(savedSession.reconnectToken) &&
     urlRoomCode &&
     sanitizeRoomCode(savedSession.roomCode) === urlRoomCode
   ) {
-    joinExistingRoom(savedSession.roomCode, savedSession.nickname);
+    joinExistingRoom(savedSession.roomCode, savedSession.nickname, undefined, {
+      asSpectator: savedSession.role === "spectator",
+    });
   }
 
   // Keep variable referenced for host disconnect state inspection
@@ -1555,16 +4617,24 @@ export function mountNamesisApp(root: HTMLElement): () => void {
 
   return () => {
     disposed = true;
+    screenMountGeneration += 1;
+    modalGeneration += 1;
+    transportGeneration += 1;
+    reconnectOverlayWanted = false;
+    latestReconnectOverlayState = null;
     document.removeEventListener("pointerdown", onFirstGesture);
     document.removeEventListener("keydown", onGlobalKeyDown);
     window.removeEventListener("beforeunload", onBeforeUnload);
-    if (toastTimeoutHandle !== null) {
-      window.clearTimeout(toastTimeoutHandle);
-      toastTimeoutHandle = null;
-    }
+    window.removeEventListener("pagehide", onPageHide);
+    window.removeEventListener("popstate", onPopState);
+    cancelPendingHostStorageSave();
+    toastController.dispose();
+    stopConfetti();
     activeModal?.close();
     activeModal = null;
     unmountCurrentView();
+    reactionOverlay.dispose();
+    unmountRootAnnouncer();
     teardownTransports();
     sound.dispose();
     root.replaceChildren();

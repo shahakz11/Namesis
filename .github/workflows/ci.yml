@@ -16,28 +16,63 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  verify:
-    name: Verify
+  test:
+    name: Unit Tests (Vitest)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 22
+          node-version-file: .nvmrc
           cache: npm
 
       - name: Install dependencies
         run: npm ci
 
-      - name: Typecheck
-        run: npm run typecheck
-
       - name: Run unit tests
         run: npm test
 
+  build:
+    name: Production Build (Vite)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
       - name: Build production bundle
         run: npm run build
+
+  ci-gate:
+    name: CI Gate (All Tests & Builds)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    needs:
+      - test
+      - build
+    if: always()
+    steps:
+      - name: Verify all CI jobs succeeded
+        env:
+          NEEDS_RESULTS: ${{ toJson(needs.*.result) }}
+        run: |
+          echo "CI upstream job results: $NEEDS_RESULTS"
+          if echo "$NEEDS_RESULTS" | jq -e 'all(. == "success")' > /dev/null; then
+            echo "All CI checks passed."
+          else
+            echo "::error::One or more CI jobs failed, were cancelled, or were skipped."
+            exit 1
+          fi

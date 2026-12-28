@@ -454,7 +454,7 @@ Accessible via a persistent button on **Home** and **Lobby** (and room header):
 ### 7.3 Keyboard Shortcuts & Input Ergonomics
 - **`Enter`:** Submits Join form (Home) or Guess form (Input).
 - **`Escape`:** Closes active modal (`איך משחקים?`, `אישור יציאה`).
-- **`M`:** Toggles audio mute whenever focus is NOT inside an `<input>`, `<textarea>`, or `<select>`.
+- **`Alt+M`:** Toggles audio mute whenever focus is NOT inside an `<input>`, `<textarea>`, or `<select>`.
 - **Focus Stability:** Timer ticks (`1s`) and incoming peer `SYNC_ROOM` updates during `input` phase MUST NOT destroy/re-render the active `<input id="inp-guess">` element — patch only the timer & submission counter DOM nodes so mobile virtual keyboards never dismiss mid-word!
 
 ### 7.4 Accessibility & Responsive Targets

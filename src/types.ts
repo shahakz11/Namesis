@@ -11,26 +11,18 @@
  * - src/ui/       : XSS-safe DOM rendering, responsive RTL screens, modals, QR, confetti, live input hints
  */
 
-export type RoundPhase =
-  | "lobby"
-  | "countdown"
-  | "input"
-  | "finalizing"
-  | "reveal"
-  | "results"
-  | "podium";
+import type { CountryCode } from "./engine/normalize";
+
+export { DEFAULT_COUNTRY_CODE } from "./engine/normalize";
+export type { CountryCode };
+
+export type RoundPhase = "lobby" | "countdown" | "input" | "finalizing" | "results" | "podium";
 
 export type AppScreen = "home" | "room";
 
-export type AppRole = "host" | "player";
+export type AppRole = "host" | "player" | "spectator";
 
-export type PeerStatus =
-  | "idle"
-  | "connecting"
-  | "ready"
-  | "reconnecting"
-  | "offline"
-  | "error";
+export type PeerStatus = "idle" | "connecting" | "ready" | "reconnecting" | "offline" | "error";
 
 export type RoundsCount = 3 | 5 | 7;
 
@@ -41,6 +33,18 @@ export type ConstraintMode = "classic" | "spicy" | "none" | "custom";
 export type ConstraintTier = "classic" | "spicy";
 
 export type BotDifficulty = "easy" | "medium" | "hard";
+
+export const GAME_COUNTRIES = ["IL", "US"] as const;
+
+export type GameCountry = (typeof GAME_COUNTRIES)[number];
+
+export function isValidGameCountry(value: unknown): value is GameCountry {
+  return value === "IL" || value === "US";
+}
+
+export function resolveGameCountry(value: unknown): GameCountry {
+  return isValidGameCountry(value) ? value : "IL";
+}
 
 /**
  * All 18 verified constraints from docs/GAME_SPEC.md §4.1:
@@ -68,7 +72,29 @@ export type BuiltInConstraintId =
   | "contains_el_or_yah"
   | "starts_rare_letter";
 
-export type ConstraintId = BuiltInConstraintId | (string & {});
+export type UsBuiltInConstraintId =
+  | "none"
+  // Classic (10)
+  | "starts_a"
+  | "starts_j"
+  | "starts_m"
+  | "starts_s"
+  | "starts_c"
+  | "short_4"
+  | "long_7"
+  | "ends_a"
+  | "ends_vowel"
+  | "unisex"
+  // Spicy (7)
+  | "ends_consonant"
+  | "no_repeated_letters"
+  | "has_double_letter"
+  | "no_e_or_a"
+  | "contains_rare_letter"
+  | "ends_y"
+  | "starts_rare_letter";
+
+export type ConstraintId = BuiltInConstraintId | UsBuiltInConstraintId | (string & {});
 
 export interface ConstraintDefinition {
   id: ConstraintId;
@@ -77,11 +103,12 @@ export interface ConstraintDefinition {
   description: string;
   /** False for dictionary-backed constraints (e.g. `unisex`) so live input hints never leak DB membership. */
   liveClientCheck: boolean;
-  /** Receives a canonical normalized Hebrew name (nikud-stripped, trimmed). */
+  /** Receives a canonical normalized name for the active country. */
   matcher: (normalizedName: string) => boolean;
 }
 
 export interface GameSettings {
+  country: GameCountry;
   roundsCount: RoundsCount;
   roundDurationSec: RoundDurationSec;
   constraintMode: ConstraintMode;
@@ -89,20 +116,172 @@ export interface GameSettings {
   customConstraintPool?: ConstraintId[];
   botDifficulty: BotDifficulty;
   hostPlays: boolean;
-  allowCustomDb: boolean;
-  soundEnabled: boolean;
+  allowSpectators?: boolean;
   countdownSec: number;
 }
 
+export const MAX_PLAYERS_PER_ROOM = 24;
+export const MAX_SPECTATORS_PER_ROOM = 16;
+
+/**
+ * Curated allowlist of 16 playful emojis for human player avatars.
+ * Strictly validated on the wire to prevent arbitrary string/emoji injection.
+ */
+export const AVATAR_EMOJIS = [
+  "🦁",
+  "🐼",
+  "🦄",
+  "🐸",
+  "🐙",
+  "🚀",
+  "⚡",
+  "🌵",
+  "🍕",
+  "🎸",
+  "🦊",
+  "🦉",
+  "🦋",
+  "🦖",
+  "🌈",
+  "🎯",
+] as const;
+
+export type AvatarEmoji = (typeof AVATAR_EMOJIS)[number];
+
+/**
+ * Curated allowlist of 8 high-contrast ring colors for player avatars.
+ */
+export const AVATAR_COLORS = [
+  "amber",
+  "orange",
+  "pink",
+  "violet",
+  "indigo",
+  "sky",
+  "emerald",
+  "teal",
+] as const;
+
+export type AvatarColor = (typeof AVATAR_COLORS)[number];
+
+export interface PlayerAvatar {
+  emoji: AvatarEmoji;
+  color: AvatarColor;
+}
+
+export const DEFAULT_PLAYER_AVATAR: Readonly<PlayerAvatar> = Object.freeze({
+  emoji: "🦁",
+  color: "amber",
+});
+
+const VALID_AVATAR_EMOJIS: ReadonlySet<string> = new Set<string>(AVATAR_EMOJIS);
+const VALID_AVATAR_COLORS: ReadonlySet<string> = new Set<string>(AVATAR_COLORS);
+
+export function isValidAvatarEmoji(value: unknown): value is AvatarEmoji {
+  return typeof value === "string" && VALID_AVATAR_EMOJIS.has(value);
+}
+
+export function isValidAvatarColor(value: unknown): value is AvatarColor {
+  return typeof value === "string" && VALID_AVATAR_COLORS.has(value);
+}
+
+/**
+ * Curated allowlist of 6 ephemeral reaction emojis for the results & podium tray.
+ * Strictly validated on the wire to prevent arbitrary string/emoji injection.
+ */
+export const REACTION_EMOJIS = ["🔥", "😂", "🤯", "👏", "💎", "💀"] as const;
+
+export type ReactionEmoji = (typeof REACTION_EMOJIS)[number];
+
+export interface ReactionBurst {
+  playerId: string;
+  nickname: string;
+  avatarEmoji: AvatarEmoji;
+  avatarColor: AvatarColor;
+  emoji: ReactionEmoji;
+  sentAt: number;
+}
+
+const VALID_REACTION_EMOJIS: ReadonlySet<string> = new Set<string>(REACTION_EMOJIS);
+
+export function isValidReactionEmoji(value: unknown): value is ReactionEmoji {
+  return typeof value === "string" && VALID_REACTION_EMOJIS.has(value);
+}
+
+function hashPlayerId(playerId: string): number {
+  let hash = 2166136261;
+  for (let i = 0; i < playerId.length; i += 1) {
+    hash ^= playerId.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return hash >>> 0;
+}
+
+/**
+ * Returns a deterministic curated avatar emoji + ring color derived from `playerId`
+ * for backward compatibility when a player joins without explicit avatar fields.
+ */
+export function getFallbackAvatar(playerId: string): PlayerAvatar {
+  const hash = hashPlayerId(playerId || "player");
+  const emoji = AVATAR_EMOJIS[hash % AVATAR_EMOJIS.length] ?? AVATAR_EMOJIS[0];
+  const color = AVATAR_COLORS[(hash >>> 4) % AVATAR_COLORS.length] ?? AVATAR_COLORS[0];
+  return { emoji, color };
+}
+
+/**
+ * Resolves the display emoji and ring color for any player (human or bot).
+ * Preserves bot `botEmoji` styling while providing a validated ring color.
+ */
+export function resolvePlayerAvatar(
+  player: Pick<Player, "id" | "isBot" | "botEmoji" | "avatarEmoji" | "avatarColor">,
+): { emoji: string; color: AvatarColor } {
+  const fallback = getFallbackAvatar(player.id);
+  const color = isValidAvatarColor(player.avatarColor) ? player.avatarColor : fallback.color;
+  if (player.isBot) {
+    return {
+      emoji: player.botEmoji || "🤖",
+      color,
+    };
+  }
+  const emoji = isValidAvatarEmoji(player.avatarEmoji) ? player.avatarEmoji : fallback.emoji;
+  return { emoji, color };
+}
+
+/**
+ * Picks a random curated avatar combination, avoiding repeating `exclude` when possible.
+ */
+export function getRandomAvatar(
+  exclude?: Partial<PlayerAvatar>,
+  rng: () => number = Math.random,
+): PlayerAvatar {
+  const pickIndex = (len: number): number =>
+    Math.min(len - 1, Math.max(0, Math.floor(rng() * len)));
+  for (let attempt = 0; attempt < 6; attempt += 1) {
+    const emoji = AVATAR_EMOJIS[pickIndex(AVATAR_EMOJIS.length)] ?? AVATAR_EMOJIS[0];
+    const color = AVATAR_COLORS[pickIndex(AVATAR_COLORS.length)] ?? AVATAR_COLORS[0];
+    if (!exclude || emoji !== exclude.emoji || color !== exclude.color) {
+      return { emoji, color };
+    }
+  }
+  const nextEmojiIdx =
+    (AVATAR_EMOJIS.indexOf(exclude?.emoji ?? AVATAR_EMOJIS[0]) + 1) % AVATAR_EMOJIS.length;
+  const nextColorIdx =
+    (AVATAR_COLORS.indexOf(exclude?.color ?? AVATAR_COLORS[0]) + 1) % AVATAR_COLORS.length;
+  return {
+    emoji: AVATAR_EMOJIS[nextEmojiIdx] ?? AVATAR_EMOJIS[0],
+    color: AVATAR_COLORS[nextColorIdx] ?? AVATAR_COLORS[0],
+  };
+}
+
 export const DEFAULT_GAME_SETTINGS: Readonly<GameSettings> = Object.freeze({
+  country: "IL",
   roundsCount: 5,
   roundDurationSec: 30,
   constraintMode: "classic",
   customConstraintId: "none",
   botDifficulty: "medium",
   hostPlays: false,
-  allowCustomDb: true,
-  soundEnabled: true,
+  allowSpectators: true,
   countdownSec: 3,
 });
 
@@ -110,6 +289,7 @@ export interface BotPersona {
   name: string;
   emoji: string;
   tag: string;
+  color: AvatarColor;
 }
 
 export interface Player {
@@ -118,6 +298,8 @@ export interface Player {
   score: number;
   isBot: boolean;
   isHost: boolean;
+  avatarEmoji?: AvatarEmoji;
+  avatarColor?: AvatarColor;
   botEmoji?: string;
   botTag?: string;
   botDifficulty?: BotDifficulty;
@@ -133,6 +315,13 @@ export interface Player {
   bestRarityCount: number | null;
 }
 
+export interface Spectator {
+  id: string;
+  nickname: string;
+  connected: boolean;
+  joinedAt: number;
+}
+
 export interface Submission {
   playerId: string;
   rawName: string;
@@ -141,20 +330,11 @@ export interface Submission {
 }
 
 export type SubmissionStatus =
-  | "valid"
-  | "duplicate"
-  | "invalid_constraint"
-  | "not_found"
-  | "no_submission";
+  "valid" | "duplicate" | "invalid_constraint" | "not_found" | "no_submission";
 
-export type RarityTier =
-  | "legendary"
-  | "very_rare"
-  | "rare"
-  | "familiar"
-  | "mainstream";
+export type RarityTier = "legendary" | "very_rare" | "rare" | "familiar" | "mainstream";
 
-export type LookupSource = "local_db" | "custom_db" | "data_gov_il" | "none";
+export type LookupSource = "local_db" | "data_gov_il" | "none";
 
 export interface NameLookupResult {
   found: boolean;
@@ -186,20 +366,10 @@ export interface RoundResult {
   rarityTier: RarityTier | null;
   /** 0–100 logarithmic rarity meter (higher = rarer) */
   rarityPct: number;
-  /** Nicknames of colliding players when `status === "duplicate"` */
-  duplicateWith?: string[];
   source: LookupSource;
 }
 
-export interface RarestRecord {
-  name: string;
-  count: number;
-  playerId: string;
-  nickname: string;
-  round: number;
-}
-
-export interface MostCommonRecord {
+export interface NameHighlightRecord {
   name: string;
   count: number;
   playerId: string;
@@ -228,12 +398,12 @@ export interface PodiumEntry {
   rank: number;
 }
 
-export interface CsvUploadResult {
-  added: number;
-  skipped: number;
-  totalDbSize: number;
-  fileName: string;
-  error?: string;
+export type ScoringErrorKind = "db_load_failed" | "scoring_failed";
+
+export interface ScoringError {
+  kind: ScoringErrorKind;
+  message: string;
+  occurredAt: number;
 }
 
 export interface RoomState {
@@ -242,28 +412,41 @@ export interface RoomState {
   round: number;
   constraint: ConstraintId;
   usedConstraints: ConstraintId[];
+  /** Round number (1-indexed) -> active ConstraintId for that round (including `"none"`) */
+  roundConstraints?: Record<number, ConstraintId>;
   settings: GameSettings;
   phaseStartedAt: number | null;
   roundEndsAt: number | null;
   /** Remaining ms computed by host at broadcast time (immune to client/host clock skew) */
   roundRemainingMs: number;
+  /** Total duration of the current round in ms (grows when host applies +15s extensions) */
+  roundTotalDurationMs: number;
+  /** Whether the host has paused the active input round */
+  isPaused: boolean;
+  /** Whether the host has locked the room against new joiners */
+  isLocked?: boolean;
   /** Monotonic token incremented on every round start/reset to cancel stale async/bot work */
   roundToken: number;
   /** Mutex flag preventing concurrent finalizeRound execution */
   isFinalizingRound: boolean;
+  /** Synced scoring failure state while holding the room in `finalizing` for host retry/skip */
+  scoringError?: ScoringError | null;
+  /** Round numbers (1-indexed) explicitly skipped by the host after a scoring failure */
+  skippedRounds?: number[];
   players: Record<string, Player>;
+  /** Read-only spectators watching the room (never scored or counted as active players) */
+  spectators?: Record<string, Spectator>;
   /** Round number (1-indexed) -> playerId -> Submission (host keeps full map) */
   submissions: Record<number, Record<string, Submission>>;
   /** Safe list of player IDs who have submitted in the current round (no secret guess leak) */
   submittedPlayerIds: string[];
   /** Round number (1-indexed) -> sorted RoundResult[] */
   roundResults: Record<number, RoundResult[]>;
-  rarestOverall: RarestRecord | null;
-  mostCommonOverall: MostCommonRecord | null;
+  rarestOverall: NameHighlightRecord | null;
+  mostCommonOverall: NameHighlightRecord | null;
   mostConsistentPlayer: MostConsistentRecord | null;
   /** Total duplicate collisions across the game (fallback highlight if no blunder >= 5,000) */
   totalDuplicateCollisions: number;
-  customDbCount: number;
   /** Monotonic state revision for ordered sync & stale-packet rejection */
   version: number;
   /** Epoch ms of last mutation (used for 6-hour localStorage TTL cleanup) */
@@ -302,17 +485,40 @@ export type ClientToHostMessage =
       type: "JOIN";
       playerId: string;
       nickname: string;
+      avatarEmoji?: AvatarEmoji;
+      avatarColor?: AvatarColor;
+      asSpectator?: boolean;
     }
   | {
       type: "REJOIN";
       playerId: string;
       nickname?: string;
+      reconnectToken?: string;
+      avatarEmoji?: AvatarEmoji;
+      avatarColor?: AvatarColor;
+      asSpectator?: boolean;
+    }
+  | {
+      type: "UPDATE_AVATAR";
+      playerId: string;
+      avatarEmoji: AvatarEmoji;
+      avatarColor: AvatarColor;
+    }
+  | {
+      type: "UPDATE_NICKNAME";
+      playerId: string;
+      nickname: string;
     }
   | {
       type: "SUBMIT_GUESS";
       playerId: string;
       round: number;
       guess: string;
+    }
+  | {
+      type: "SEND_REACTION";
+      playerId: string;
+      emoji: ReactionEmoji;
     }
   | {
       type: "LEAVE";
@@ -334,7 +540,11 @@ export type HostToClientMessage =
       type: "JOIN_ACK";
       playerId: string;
       accepted: boolean;
+      role?: Exclude<AppRole, "host">;
+      canSpectate?: boolean;
+      spectatorCount?: number;
       assignedNickname?: string;
+      reconnectToken?: string;
       reason?: string;
       room?: SanitizedRoomState;
     }
@@ -342,6 +552,15 @@ export type HostToClientMessage =
       type: "KICKED";
       playerId: string;
       reason?: string;
+    }
+  | {
+      type: "REACTION_BURST";
+      playerId: string;
+      nickname: string;
+      avatarEmoji: AvatarEmoji;
+      avatarColor: AvatarColor;
+      emoji: ReactionEmoji;
+      sentAt: number;
     }
   | {
       type: "PONG";
@@ -361,15 +580,99 @@ const VALID_PHASES: ReadonlySet<string> = new Set<RoundPhase>([
   "countdown",
   "input",
   "finalizing",
-  "reveal",
   "results",
   "podium",
 ]);
 
 const ROOM_CODE_REGEX = /^[A-Z0-9]{4,6}$/;
+const RECONNECT_TOKEN_REGEX = /^[A-Za-z0-9_-]{32,128}$/;
+const SAFE_IDENTIFIER_REGEX = /^[A-Za-z0-9_-]+$/;
+const RESERVED_PROPERTY_KEYS: ReadonlySet<string> = new Set([
+  "__proto__",
+  "constructor",
+  "prototype",
+]);
+const RESERVED_LOCAL_PLAYER_ID_REGEX = /^(?:host|bot)_/i;
+
+/**
+ * Returns true if `key` is a reserved prototype key or exists on `Object.prototype`.
+ */
+export function isUnsafePropertyKey(key: string): boolean {
+  return RESERVED_PROPERTY_KEYS.has(key) || Object.hasOwn(Object.prototype, key);
+}
+
+/**
+ * Validates an identifier (such as `playerId` or `senderId`) against a strict
+ * alphanumeric/hyphen/underscore allowlist and rejects reserved prototype keys.
+ */
+export function isSafeIdentifier(value: unknown, minLen = 2, maxLen = 64): value is string {
+  if (typeof value !== "string") return false;
+  if (value.length < minLen || value.length > maxLen) return false;
+  if (!SAFE_IDENTIFIER_REGEX.test(value)) return false;
+  return !isUnsafePropertyKey(value);
+}
+
+/**
+ * Safely reads an own property from a plain-object map without resolving
+ * inherited `Object.prototype` properties.
+ */
+export function getOwnRecordValue<T>(
+  record: Readonly<Record<string, T>> | undefined,
+  key: string,
+): T | undefined {
+  if (!record || !Object.hasOwn(record, key)) return undefined;
+  return record[key];
+}
+
+export function isReservedLocalPlayerId(playerId: string): boolean {
+  return RESERVED_LOCAL_PLAYER_ID_REGEX.test(playerId.trim());
+}
+
+export function isValidReconnectToken(value: unknown): value is string {
+  return typeof value === "string" && RECONNECT_TOKEN_REGEX.test(value);
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (!isRecord(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === null || proto === Object.prototype || Object.getPrototypeOf(proto) === null;
+}
+
+const CLIENT_MESSAGE_ALLOWED_KEYS: Readonly<
+  Record<ClientToHostMessage["type"], ReadonlySet<string>>
+> = {
+  JOIN: new Set(["type", "playerId", "nickname", "avatarEmoji", "avatarColor", "asSpectator"]),
+  REJOIN: new Set([
+    "type",
+    "playerId",
+    "nickname",
+    "reconnectToken",
+    "avatarEmoji",
+    "avatarColor",
+    "asSpectator",
+  ]),
+  UPDATE_AVATAR: new Set(["type", "playerId", "avatarEmoji", "avatarColor"]),
+  UPDATE_NICKNAME: new Set(["type", "playerId", "nickname"]),
+  SUBMIT_GUESS: new Set(["type", "playerId", "round", "guess"]),
+  SEND_REACTION: new Set(["type", "playerId", "emoji"]),
+  LEAVE: new Set(["type", "playerId"]),
+  PING: new Set(["type", "playerId", "ts"]),
+};
+
+function hasOnlyAllowedKeys(
+  value: Record<string, unknown>,
+  allowedKeys: ReadonlySet<string>,
+): boolean {
+  const keys = Object.keys(value);
+  if (keys.length > allowedKeys.size) return false;
+  for (const key of keys) {
+    if (!allowedKeys.has(key)) return false;
+  }
+  return true;
 }
 
 function isNonEmptyString(value: unknown, minLen = 1, maxLen = 128): value is string {
@@ -380,6 +683,29 @@ function isNonEmptyString(value: unknown, minLen = 1, maxLen = 128): value is st
 
 function isFiniteNumber(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value);
+}
+
+const ROOM_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+const ROOM_CODE_LENGTH = 5;
+
+/**
+ * Generates an unambiguous 5-character room code (omits 0/O/1/I).
+ * Uses `crypto.getRandomValues` when available for stronger collision resistance.
+ */
+export function generateRoomCode(): string {
+  const chars: string[] = [];
+  if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
+    const bytes = new Uint8Array(ROOM_CODE_LENGTH);
+    crypto.getRandomValues(bytes);
+    for (let i = 0; i < ROOM_CODE_LENGTH; i++) {
+      chars.push(ROOM_CODE_ALPHABET.charAt((bytes[i] ?? 0) % ROOM_CODE_ALPHABET.length));
+    }
+    return chars.join("");
+  }
+  for (let i = 0; i < ROOM_CODE_LENGTH; i++) {
+    chars.push(ROOM_CODE_ALPHABET.charAt(Math.floor(Math.random() * ROOM_CODE_ALPHABET.length)));
+  }
+  return chars.join("");
 }
 
 /**
@@ -408,11 +734,72 @@ export function isValidRoomState(value: unknown): value is SanitizedRoomState {
   }
   if (typeof value["constraint"] !== "string") return false;
   if (!Array.isArray(value["usedConstraints"])) return false;
+  if (value["roundConstraints"] !== undefined) {
+    if (!isRecord(value["roundConstraints"])) return false;
+    for (const [roundKey, constraintVal] of Object.entries(value["roundConstraints"])) {
+      if (isUnsafePropertyKey(roundKey)) return false;
+      const parsedRound = Number(roundKey);
+      if (!Number.isInteger(parsedRound) || parsedRound < 1 || String(parsedRound) !== roundKey) {
+        return false;
+      }
+      if (!isNonEmptyString(constraintVal, 1, 64)) return false;
+    }
+  }
   if (!isRecord(value["settings"])) return false;
+  const rawCountry = value["settings"]["country"];
+  if (rawCountry === undefined) {
+    if (!Object.isFrozen(value["settings"]) && Object.isExtensible(value["settings"])) {
+      value["settings"]["country"] = DEFAULT_GAME_SETTINGS.country;
+    }
+  } else if (!isValidGameCountry(rawCountry)) {
+    return false;
+  }
+  if (
+    value["settings"]["allowSpectators"] !== undefined &&
+    typeof value["settings"]["allowSpectators"] !== "boolean"
+  ) {
+    return false;
+  }
   if (!isFiniteNumber(value["roundRemainingMs"]) || value["roundRemainingMs"] < 0) return false;
+  if (!isFiniteNumber(value["roundTotalDurationMs"]) || value["roundTotalDurationMs"] < 0) {
+    return false;
+  }
+  if (typeof value["isPaused"] !== "boolean") return false;
+  if (value["isLocked"] !== undefined && typeof value["isLocked"] !== "boolean") return false;
   if (!isFiniteNumber(value["roundToken"]) || value["roundToken"] < 0) return false;
   if (typeof value["isFinalizingRound"] !== "boolean") return false;
+  if (value["scoringError"] !== undefined && value["scoringError"] !== null) {
+    if (!isRecord(value["scoringError"])) return false;
+    const errKind = value["scoringError"]["kind"];
+    if (errKind !== "db_load_failed" && errKind !== "scoring_failed") return false;
+    if (!isNonEmptyString(value["scoringError"]["message"], 1, 256)) return false;
+    if (
+      !isFiniteNumber(value["scoringError"]["occurredAt"]) ||
+      value["scoringError"]["occurredAt"] < 0
+    ) {
+      return false;
+    }
+  }
+  if (value["skippedRounds"] !== undefined) {
+    if (!Array.isArray(value["skippedRounds"])) return false;
+    for (const roundNum of value["skippedRounds"]) {
+      if (!isFiniteNumber(roundNum) || !Number.isInteger(roundNum) || roundNum < 1) {
+        return false;
+      }
+    }
+  }
   if (!isRecord(value["players"])) return false;
+  if (value["spectators"] !== undefined) {
+    if (!isRecord(value["spectators"])) return false;
+    for (const [specKey, specVal] of Object.entries(value["spectators"])) {
+      if (!isSafeIdentifier(specKey, 2, 64)) return false;
+      if (!isRecord(specVal)) return false;
+      if (typeof specVal["id"] !== "string" || specVal["id"] !== specKey) return false;
+      if (!isNonEmptyString(specVal["nickname"], 1, 32)) return false;
+      if (typeof specVal["connected"] !== "boolean") return false;
+      if (!isFiniteNumber(specVal["joinedAt"]) || specVal["joinedAt"] < 0) return false;
+    }
+  }
   if (!isRecord(value["submissions"])) return false;
   if (!Array.isArray(value["submittedPlayerIds"])) return false;
   if (!isRecord(value["roundResults"])) return false;
@@ -421,35 +808,60 @@ export function isValidRoomState(value: unknown): value is SanitizedRoomState {
   return true;
 }
 
+function isValidClientPlayerId(value: unknown): value is string {
+  return isSafeIdentifier(value, 2, 64) && !isReservedLocalPlayerId(value);
+}
+
 /**
  * Validates an untrusted message sent from a player client to the host.
  */
 export function isValidClientMessage(value: unknown): value is ClientToHostMessage {
-  if (!isRecord(value) || typeof value["type"] !== "string") return false;
+  if (!isPlainObject(value) || typeof value["type"] !== "string") return false;
+  const type = value["type"];
+  if (!Object.hasOwn(CLIENT_MESSAGE_ALLOWED_KEYS, type)) return false;
+  const allowedKeys = CLIENT_MESSAGE_ALLOWED_KEYS[type as ClientToHostMessage["type"]];
+  if (!hasOnlyAllowedKeys(value, allowedKeys)) return false;
 
-  switch (value["type"]) {
+  switch (type) {
     case "JOIN":
       return (
-        isNonEmptyString(value["playerId"], 2, 64) &&
-        isNonEmptyString(value["nickname"], 2, 24)
+        isValidClientPlayerId(value["playerId"]) &&
+        isNonEmptyString(value["nickname"], 2, 24) &&
+        (value["avatarEmoji"] == null || isValidAvatarEmoji(value["avatarEmoji"])) &&
+        (value["avatarColor"] == null || isValidAvatarColor(value["avatarColor"])) &&
+        (value["asSpectator"] == null || typeof value["asSpectator"] === "boolean")
       );
     case "REJOIN":
       return (
-        isNonEmptyString(value["playerId"], 2, 64) &&
-        (value["nickname"] == null || isNonEmptyString(value["nickname"], 2, 24))
+        isValidClientPlayerId(value["playerId"]) &&
+        (value["nickname"] == null || isNonEmptyString(value["nickname"], 2, 24)) &&
+        (value["reconnectToken"] == null || isValidReconnectToken(value["reconnectToken"])) &&
+        (value["avatarEmoji"] == null || isValidAvatarEmoji(value["avatarEmoji"])) &&
+        (value["avatarColor"] == null || isValidAvatarColor(value["avatarColor"])) &&
+        (value["asSpectator"] == null || typeof value["asSpectator"] === "boolean")
       );
+    case "UPDATE_AVATAR":
+      return (
+        isValidClientPlayerId(value["playerId"]) &&
+        isValidAvatarEmoji(value["avatarEmoji"]) &&
+        isValidAvatarColor(value["avatarColor"])
+      );
+    case "UPDATE_NICKNAME":
+      return isValidClientPlayerId(value["playerId"]) && isNonEmptyString(value["nickname"], 2, 24);
     case "SUBMIT_GUESS":
       return (
-        isNonEmptyString(value["playerId"], 2, 64) &&
+        isValidClientPlayerId(value["playerId"]) &&
         isFiniteNumber(value["round"]) &&
         Number.isInteger(value["round"]) &&
         value["round"] >= 1 &&
         isNonEmptyString(value["guess"], 1, 60)
       );
+    case "SEND_REACTION":
+      return isValidClientPlayerId(value["playerId"]) && isValidReactionEmoji(value["emoji"]);
     case "LEAVE":
-      return isNonEmptyString(value["playerId"], 2, 64);
+      return isValidClientPlayerId(value["playerId"]);
     case "PING":
-      return isNonEmptyString(value["playerId"], 2, 64) && isFiniteNumber(value["ts"]);
+      return isValidClientPlayerId(value["playerId"]) && isFiniteNumber(value["ts"]);
     default:
       return false;
   }
@@ -466,17 +878,34 @@ export function isValidHostMessage(value: unknown): value is HostToClientMessage
       return isValidRoomState(value["room"]) && isFiniteNumber(value["serverNow"]);
     case "JOIN_ACK":
       return (
-        isNonEmptyString(value["playerId"], 2, 64) &&
+        isSafeIdentifier(value["playerId"], 2, 64) &&
         typeof value["accepted"] === "boolean" &&
-        (value["assignedNickname"] == null ||
-          isNonEmptyString(value["assignedNickname"], 1, 32)) &&
+        (value["role"] == null || value["role"] === "player" || value["role"] === "spectator") &&
+        (value["canSpectate"] == null || typeof value["canSpectate"] === "boolean") &&
+        (value["spectatorCount"] == null ||
+          (isFiniteNumber(value["spectatorCount"]) &&
+            Number.isInteger(value["spectatorCount"]) &&
+            value["spectatorCount"] >= 0 &&
+            value["spectatorCount"] <= MAX_SPECTATORS_PER_ROOM)) &&
+        (value["assignedNickname"] == null || isNonEmptyString(value["assignedNickname"], 1, 32)) &&
+        (value["reconnectToken"] == null || isValidReconnectToken(value["reconnectToken"])) &&
         (value["reason"] == null || typeof value["reason"] === "string") &&
         (value["room"] == null || isValidRoomState(value["room"]))
       );
     case "KICKED":
       return (
-        isNonEmptyString(value["playerId"], 2, 64) &&
+        isSafeIdentifier(value["playerId"], 2, 64) &&
         (value["reason"] == null || typeof value["reason"] === "string")
+      );
+    case "REACTION_BURST":
+      return (
+        isSafeIdentifier(value["playerId"], 2, 64) &&
+        isNonEmptyString(value["nickname"], 1, 32) &&
+        isValidAvatarEmoji(value["avatarEmoji"]) &&
+        isValidAvatarColor(value["avatarColor"]) &&
+        isValidReactionEmoji(value["emoji"]) &&
+        isFiniteNumber(value["sentAt"]) &&
+        value["sentAt"] >= 0
       );
     case "PONG":
       return isFiniteNumber(value["ts"]) && isFiniteNumber(value["serverNow"]);
@@ -485,11 +914,4 @@ export function isValidHostMessage(value: unknown): value is HostToClientMessage
     default:
       return false;
   }
-}
-
-/**
- * Validates any protocol message in either direction.
- */
-export function isValidNetworkMessage(value: unknown): value is NetworkMessage {
-  return isValidClientMessage(value) || isValidHostMessage(value);
 }

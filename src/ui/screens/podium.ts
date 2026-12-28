@@ -10,9 +10,14 @@
  */
 
 import {
+  Calendar,
+  ChartColumn,
+  ChevronDown,
+  Clock,
   Crown,
+  Flame,
   Gem,
-  Home,
+  House,
   RotateCcw,
   Share2,
   Sparkles,
@@ -20,54 +25,521 @@ import {
   Trophy,
   Users,
 } from "lucide";
-import { computePodium, formatShareSummary, rankLeaderboard } from "@/engine";
-import type { AppRole, AudioCue, PodiumEntry, RoomState } from "@/types";
+import { getCountryMeta } from "@/data/countryMeta";
+import {
+  computePodium,
+  type DailyRoundOutcome,
+  formatDailyCountdown,
+  formatDailyRarityGrid,
+  formatShareSummary,
+  getConstraintById,
+  getCountryCalibration,
+  getDailyTimezoneLabel,
+  getMsUntilNextDailyReset,
+  rankLeaderboard,
+} from "@/engine";
+import type { SoloCareerStats, SoloRarestNameRecord } from "@/network/storage";
+import { sanitizeBaseUrl } from "@/network/url";
+import {
+  type AppRole,
+  type AudioCue,
+  type ConstraintId,
+  DEFAULT_COUNTRY_CODE,
+  type GameCountry,
+  getOwnRecordValue,
+  type NameHighlightRecord,
+  type Player,
+  type PodiumEntry,
+  type ReactionEmoji,
+  type RoomState,
+  type RoundResult,
+} from "@/types";
+import { createPlayerAvatarBadge } from "../components/avatarBadge";
+import {
+  createKickConfirmationController,
+  createKickPlayerControls,
+  KICK_ARMED_ROW_CLASS,
+} from "../components/kickPlayerButton";
+import type { NameInsightCandidate, NameInsightsCardHandle } from "../components/nameInsightsCard";
+import { createReactionTray } from "../components/reactions";
+import { getNonValidStatusBadge, getRarityTierBadge } from "../components/roundBadges";
+import { createSoloCareerStrip } from "../components/soloCareerStrip";
 import {
   copyToClipboard,
   el,
+  formatHebrewCount,
   formatNumber,
   icon,
+  isReducedMotion,
+  isShareAbortError,
+  mutateContainerPreservingFocus,
   triggerConfetti,
 } from "../dom";
+import { nameInsightsCardLoader } from "../lazyModules";
 
 export interface PodiumCallbacks {
   onPlayAgain: () => void;
   onReturnHome: () => void;
   onNotify: (message: string) => void;
   onPlayCue: (cue: AudioCue) => void;
+  onKickPlayer?: (playerId: string) => void;
+  onSendReaction?: (emoji: ReactionEmoji) => void;
+}
+
+export interface PodiumDailyChallengeInfo {
+  dateKey: string;
+  puzzleNumber: number;
+  score: number;
+  streak: number;
+  bestStreak: number;
+  rounds: readonly DailyRoundOutcome[];
+}
+
+export interface PodiumOptions {
+  soloMode?: boolean;
+  soloCareerStats?: SoloCareerStats | null;
+  isNewBestScore?: boolean;
+  isNewRarestName?: boolean;
+  soloMatchRarestName?: SoloRarestNameRecord | null;
+  dailyChallenge?: PodiumDailyChallengeInfo | null;
 }
 
 export interface PodiumView {
   element: HTMLElement;
+  patch: (room: RoomState) => void;
+  dispose?: () => void;
+}
+
+function getRecapStatusBadge(result: RoundResult): { text: string; className: string } | null {
+  if (result.status === "valid") {
+    if (!result.rarityTier) return null;
+    return getRarityTierBadge(result.rarityTier, {
+      legendaryBorderClass: "border-violet-400/50",
+    });
+  }
+
+  return getNonValidStatusBadge(result.status, {
+    duplicate: {
+      text: "כפילות 💥",
+      className: "border-rose-400/45 bg-rose-500/20 text-rose-200",
+    },
+  });
+}
+
+function formatRecapPopulation(count: number, country?: GameCountry): string {
+  if (count <= 0) return "";
+  const countryMeta = getCountryMeta(country);
+  if (count < 100) {
+    return countryMeta.formatOnlyInCountry(formatNumber(count));
+  }
+  return countryMeta.formatCountInCountry(formatNumber(count));
+}
+
+function buildRecapPlayerRow(
+  result: RoundResult,
+  isMe: boolean,
+  country?: GameCountry,
+): HTMLElement {
+  const statusBadge = getRecapStatusBadge(result);
+  const nameDisplay =
+    result.status === "no_submission"
+      ? "—"
+      : result.canonicalName && result.canonicalName !== result.submittedName
+        ? `${result.submittedName} ← ${result.canonicalName}`
+        : result.submittedName || result.canonicalName || "—";
+  const populationText = formatRecapPopulation(result.count, country);
+  const pointsClass =
+    result.points > 0
+      ? result.rank === 1
+        ? "text-amber-300"
+        : "text-indigo-300"
+      : "text-slate-400";
+
+  return el(
+    "li",
+    {
+      className: `flex flex-wrap sm:flex-nowrap items-center justify-between gap-2.5 rounded-xl bg-slate-900/75 border px-3.5 py-2.5 ${
+        isMe ? "border-indigo-400/50" : "border-slate-800/80"
+      }`,
+      dataset: { recapPlayerId: result.playerId, recapStatus: result.status },
+    },
+    el(
+      "div",
+      { className: "flex flex-wrap items-center gap-x-3 gap-y-1 min-w-0 flex-1" },
+      el(
+        "span",
+        { className: "font-bold text-sm text-white inline-flex items-center gap-1.5 shrink-0" },
+        el("bdi", { text: result.nickname }),
+        isMe
+          ? el("span", {
+              className:
+                "px-1.5 py-0.5 rounded-full bg-indigo-500/25 text-indigo-200 text-[10px] font-bold",
+              text: "את/ה",
+            })
+          : null,
+      ),
+      el("span", {
+        className: "text-sm font-semibold text-amber-200 break-words",
+        text: nameDisplay,
+      }),
+      populationText
+        ? el("span", {
+            className: "text-xs text-slate-400",
+            text: populationText,
+          })
+        : null,
+    ),
+    el(
+      "div",
+      { className: "flex items-center gap-2 shrink-0 ms-auto" },
+      statusBadge
+        ? el("span", {
+            className: `px-2.5 py-0.5 rounded-full border text-xs font-bold whitespace-nowrap ${statusBadge.className}`,
+            text: statusBadge.text,
+          })
+        : null,
+      result.points > 0
+        ? el(
+            "span",
+            {
+              className: `text-sm font-black tabular-nums whitespace-nowrap ${pointsClass}`,
+            },
+            el("bdi", {
+              attrs: { dir: "ltr" },
+              text: `+${formatNumber(result.points)}`,
+            }),
+            " נק׳",
+          )
+        : el("span", {
+            className: `text-sm font-black tabular-nums whitespace-nowrap ${pointsClass}`,
+            text: "0 נק׳",
+          }),
+    ),
+  );
+}
+
+function buildRoundRecapAccordion(
+  room: RoomState,
+  localPlayerId: string | null,
+): HTMLElement | null {
+  const roundNumberSet = new Set<number>();
+  for (const key of Object.keys(room.roundResults)) {
+    const num = Number(key);
+    if (
+      Number.isInteger(num) &&
+      num >= 1 &&
+      Array.isArray(
+        getOwnRecordValue(room.roundResults as Record<string, RoundResult[]>, String(num)),
+      )
+    ) {
+      roundNumberSet.add(num);
+    }
+  }
+  if (Array.isArray(room.skippedRounds)) {
+    for (const num of room.skippedRounds) {
+      if (Number.isInteger(num) && num >= 1) {
+        roundNumberSet.add(num);
+      }
+    }
+  }
+  const roundNumbers = Array.from(roundNumberSet).sort((a, b) => a - b);
+
+  if (roundNumbers.length === 0) {
+    return null;
+  }
+
+  const itemsContainer = el("div", {
+    id: "podium-recap-list",
+    className: "space-y-2.5",
+  });
+
+  const country = room.settings.country ?? DEFAULT_COUNTRY_CODE;
+
+  for (const roundNum of roundNumbers) {
+    const results =
+      getOwnRecordValue(room.roundResults as Record<string, RoundResult[]>, String(roundNum)) ?? [];
+    const constraintId = room.roundConstraints
+      ? getOwnRecordValue(room.roundConstraints as Record<string, ConstraintId>, String(roundNum))
+      : undefined;
+    const constraintLabel = constraintId
+      ? getConstraintById(constraintId, country).label
+      : "סיבוב רגיל";
+
+    const validResults = results.filter((r) => r.status === "valid");
+    const winners = validResults.filter((r) => r.rank === 1);
+    const rarestValid = validResults
+      .filter((r) => r.count > 0)
+      .reduce<RoundResult | null>((best, curr) => {
+        if (!best || curr.count < best.count) return curr;
+        return best;
+      }, null);
+
+    const duplicateGroups = new Set<string>();
+    for (const res of results) {
+      if (res.status === "duplicate") {
+        duplicateGroups.add(res.canonicalName || res.submittedName || res.playerId);
+      }
+    }
+    const collisionCount = duplicateGroups.size;
+
+    const triggerId = `recap-round-trigger-${roundNum}`;
+    const panelId = `recap-round-panel-${roundNum}`;
+
+    const roundBadge = el("span", {
+      className:
+        "px-2.5 py-1 rounded-full bg-slate-800 border border-slate-700/80 text-slate-100 text-xs font-black shrink-0",
+      text: `סיבוב ${roundNum}`,
+    });
+
+    const constraintBadge = el("span", {
+      className:
+        "px-2.5 py-1 rounded-full bg-indigo-500/15 border border-indigo-400/30 text-indigo-200 text-xs font-bold",
+      text: constraintLabel,
+    });
+
+    const isSkippedRound = Boolean(room.skippedRounds?.includes(roundNum));
+
+    const winnerSummary = isSkippedRound
+      ? el("span", {
+          className:
+            "px-2.5 py-0.5 rounded-full bg-amber-500/20 border border-amber-400/40 text-amber-200 text-xs font-bold whitespace-nowrap",
+          text: "סיבוב דולג (0 נק׳)",
+          dataset: { recapSkipped: "true" },
+        })
+      : winners.length > 0
+        ? el(
+            "span",
+            { className: "text-xs sm:text-sm text-slate-200" },
+            winners.length === 1 ? "מנצח/ת: " : "מנצחים: ",
+            el(
+              "strong",
+              {
+                className: "font-black text-white",
+              },
+              ...winners.flatMap((winner, index) =>
+                index > 0
+                  ? [", ", el("bdi", { text: winner.nickname })]
+                  : [el("bdi", { text: winner.nickname })],
+              ),
+            ),
+          )
+        : el("span", {
+            className: "text-xs sm:text-sm text-slate-400",
+            text: "ללא מנצח",
+          });
+
+    const rarestName =
+      !isSkippedRound && rarestValid ? rarestValid.canonicalName || rarestValid.submittedName : "";
+    const rarestChip = rarestName
+      ? el("span", {
+          className: "text-xs sm:text-sm font-bold text-violet-300",
+          text: `💎 ${rarestName}`,
+        })
+      : null;
+
+    const collisionBadge =
+      !isSkippedRound && collisionCount > 0
+        ? el("span", {
+            className:
+              "px-2.5 py-0.5 rounded-full bg-rose-500/20 border border-rose-400/40 text-rose-200 text-xs font-bold whitespace-nowrap",
+            text:
+              collisionCount === 1 ? "💥 טלפתיה" : `💥 ${formatNumber(collisionCount)} התנגשויות`,
+            dataset: { recapCollision: String(collisionCount) },
+          })
+        : null;
+
+    const chevron = el(
+      "span",
+      {
+        className: "text-slate-400 transition-transform duration-200 shrink-0",
+        attrs: { "aria-hidden": "true" },
+      },
+      icon(ChevronDown, "w-5 h-5"),
+    );
+
+    const panel = el(
+      "div",
+      {
+        id: panelId,
+        className: "px-3.5 pb-3.5 pt-2.5 border-t border-slate-700/60",
+        attrs: {
+          role: "region",
+          "aria-labelledby": triggerId,
+          hidden: true,
+        },
+      },
+      isSkippedRound
+        ? el(
+            "div",
+            {
+              className:
+                "rounded-xl border border-amber-400/45 bg-amber-500/15 px-4 py-3 text-center space-y-1",
+              dataset: { recapSkippedNotice: String(roundNum) },
+            },
+            el("p", {
+              className: "text-sm font-black text-amber-100",
+              text: "הסיבוב דולג על ידי המארח (0 נק׳)",
+            }),
+            el("p", {
+              className: "text-xs font-medium text-amber-200/85",
+              text: "לא חולקו נקודות בסיבוב זה עקב תקלת חישוב.",
+            }),
+          )
+        : results.length > 0
+          ? el(
+              "ul",
+              { className: "space-y-2" },
+              ...results.map((res) =>
+                buildRecapPlayerRow(res, res.playerId === localPlayerId, room.settings.country),
+              ),
+            )
+          : el("p", {
+              className: "text-xs text-slate-400 text-center py-2",
+              text: "לא נרשמו הגשות בסיבוב זה",
+            }),
+    );
+
+    const itemWrapper = el("div", {
+      className:
+        "rounded-2xl bg-slate-900/60 border border-slate-700/65 overflow-hidden transition-colors",
+      dataset: { recapRound: String(roundNum) },
+    });
+
+    const trigger = el(
+      "button",
+      {
+        id: triggerId,
+        className:
+          "w-full min-h-[44px] flex items-center justify-between gap-3 px-3.5 py-3 text-start hover:bg-slate-800/60 transition-colors",
+        attrs: {
+          type: "button",
+          "aria-expanded": "false",
+          "aria-controls": panelId,
+        },
+        on: {
+          click: () => {
+            const willExpand = trigger.getAttribute("aria-expanded") !== "true";
+            trigger.setAttribute("aria-expanded", willExpand ? "true" : "false");
+            panel.hidden = !willExpand;
+            chevron.classList.toggle("rotate-180", willExpand);
+            chevron.classList.toggle("text-indigo-300", willExpand);
+            chevron.classList.toggle("text-slate-400", !willExpand);
+            itemWrapper.classList.toggle("border-indigo-400/55", willExpand);
+            itemWrapper.classList.toggle("bg-slate-800/65", willExpand);
+            itemWrapper.classList.toggle("border-slate-700/65", !willExpand);
+            itemWrapper.classList.toggle("bg-slate-900/60", !willExpand);
+            roundBadge.classList.toggle("bg-indigo-500/30", willExpand);
+            roundBadge.classList.toggle("border-indigo-400/50", willExpand);
+            roundBadge.classList.toggle("text-indigo-100", willExpand);
+            roundBadge.classList.toggle("bg-slate-800", !willExpand);
+            roundBadge.classList.toggle("border-slate-700/80", !willExpand);
+            roundBadge.classList.toggle("text-slate-100", !willExpand);
+          },
+        },
+      },
+      el(
+        "div",
+        { className: "flex items-center gap-2 flex-wrap min-w-0 flex-1" },
+        roundBadge,
+        constraintBadge,
+        winnerSummary,
+        rarestChip,
+        collisionBadge,
+      ),
+      chevron,
+    );
+
+    itemWrapper.appendChild(trigger);
+    itemWrapper.appendChild(panel);
+    itemsContainer.appendChild(itemWrapper);
+  }
+
+  return el(
+    "section",
+    {
+      id: "podium-round-recap",
+      className: "glass-card rounded-3xl p-4 sm:p-5 space-y-3",
+      attrs: { "aria-label": "היסטוריית סיבובים" },
+    },
+    el(
+      "div",
+      { className: "flex items-center justify-between gap-2 flex-wrap" },
+      el("h2", {
+        className: "text-base sm:text-lg font-black text-white",
+        text: "היסטוריית סיבובים",
+      }),
+      el("span", {
+        className: "text-xs text-slate-400",
+        text: "לחצו על סיבוב לפירוט מלא",
+      }),
+    ),
+    itemsContainer,
+  );
+}
+
+function buildNameHighlightBody(record: NameHighlightRecord, subtitle: string): HTMLElement {
+  return el(
+    "div",
+    { className: "space-y-0.5" },
+    el("div", {
+      className: "text-xl font-black text-white",
+      text: record.name,
+    }),
+    el("div", {
+      className: "text-xs text-slate-300",
+      text: subtitle,
+    }),
+  );
+}
+
+function buildNewPersonalBestBadge(): HTMLElement {
+  return el(
+    "span",
+    {
+      id: "podium-new-best-badge",
+      className:
+        "inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-400/20 border border-amber-300/60 text-amber-200 text-xs font-black shadow-sm",
+    },
+    icon(Sparkles, "w-3.5 h-3.5 text-amber-300 shrink-0"),
+    el("span", { text: "שיא אישי חדש!" }),
+  );
 }
 
 function buildPodiumColumn(
   entry: PodiumEntry,
   slot: 1 | 2 | 3,
   isMe: boolean,
+  useCenterFirstOrder: boolean,
+  showNewBestBadge = false,
 ): HTMLElement {
   const medal = entry.rank === 1 ? "🥇" : entry.rank === 2 ? "🥈" : "🥉";
-  // CRITICAL mobile-first order: 1st is ALWAYS order-1 on mobile, centered (sm:order-2) on desktop!
-  const slotClasses =
-    slot === 1
-      ? "order-1 sm:order-2 podium-first sm:min-h-[235px] sm:-mt-4"
+  const rankClasses =
+    entry.rank === 1
+      ? "podium-first sm:min-h-[235px] sm:-mt-4"
+      : entry.rank === 2
+        ? "podium-second sm:min-h-[195px]"
+        : "podium-third sm:min-h-[175px]";
+  // Apply desktop center-first ordering only for 3 entries with a sole rank-1 winner;
+  // otherwise keep natural rank order so tied co-winners sit side by side at equal height.
+  const orderClasses = useCenterFirstOrder
+    ? slot === 1
+      ? "order-1 sm:order-2"
       : slot === 2
-        ? "order-2 sm:order-1 podium-second sm:min-h-[195px]"
-        : "order-3 podium-third sm:min-h-[175px]";
+        ? "order-2 sm:order-1"
+        : "order-3"
+    : slot === 1
+      ? "order-1"
+      : slot === 2
+        ? "order-2"
+        : "order-3";
 
   return el(
     "article",
     {
-      className: `rounded-3xl p-5 flex flex-col items-center justify-end text-center gap-2 ${slotClasses} ${isMe ? "ring-2 ring-indigo-400/70" : ""}`,
+      className: `rounded-3xl p-5 flex flex-col items-center justify-end text-center gap-2 ${orderClasses} ${rankClasses} ${isMe ? "ring-2 ring-indigo-400/70" : ""}`,
       dataset: { podiumSlot: String(slot), podiumRank: String(entry.rank) },
     },
-    slot === 1
-      ? el(
-          "span",
-          { className: "text-amber-300" },
-          icon(Crown, "w-7 h-7"),
-        )
-      : null,
+    entry.rank === 1 ? el("span", { className: "text-amber-300" }, icon(Crown, "w-7 h-7")) : null,
     el("div", {
       className: "text-3xl leading-none",
       text: medal,
@@ -77,6 +549,7 @@ function buildPodiumColumn(
       className: "text-xs font-bold text-slate-300",
       text: `מקום ${entry.rank}`,
     }),
+    createPlayerAvatarBadge(entry.player, { size: "lg", className: "my-1" }),
     el("h2", {
       className: "text-xl font-black text-white break-words max-w-full",
       text: entry.player.nickname,
@@ -86,6 +559,7 @@ function buildPodiumColumn(
         "px-3.5 py-1 rounded-full bg-slate-950/75 border border-slate-700/80 text-base font-black text-amber-300",
       text: `${formatNumber(entry.player.score)} נק׳`,
     }),
+    showNewBestBadge ? buildNewPersonalBestBadge() : null,
   );
 }
 
@@ -95,15 +569,20 @@ export function createPodiumScreen(
   localPlayerId: string | null,
   shareUrl: string,
   callbacks: PodiumCallbacks,
+  options: PodiumOptions = {},
 ): PodiumView {
   const isHost = role === "host";
+  const soloMode = Boolean(options.soloMode);
+  const calibration = getCountryCalibration(room.settings.country);
   const players = Object.values(room.players);
-  const podiumEntries = computePodium(players);
-  const fullStandings = rankLeaderboard(players);
+  const podiumEntries = computePodium(players, calibration);
 
   // Trigger podium celebration audio + reduced-motion-safe confetti
   callbacks.onPlayCue("podium_fanfare");
   triggerConfetti("podium");
+
+  const dailyChallenge = options.dailyChallenge ?? null;
+  let dailyCountdownInterval: number | null = null;
 
   const header = el(
     "header",
@@ -114,34 +593,373 @@ export function createPodiumScreen(
         className:
           "inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-amber-400/15 border border-amber-400/40 text-amber-200 text-xs font-bold",
       },
-      icon(Trophy, "w-4 h-4 text-amber-300"),
-      el("span", { text: `סיום משחק • ${room.settings.roundsCount} סיבובים` }),
+      icon(dailyChallenge ? Calendar : Trophy, "w-4 h-4 text-amber-300"),
+      dailyChallenge
+        ? el(
+            "span",
+            {},
+            "אתגר יומי ",
+            el("bdi", { attrs: { dir: "ltr" }, text: `#${dailyChallenge.puzzleNumber}` }),
+            ` • ${room.settings.roundsCount} סיבובים`,
+          )
+        : el("span", { text: `סיום משחק • ${room.settings.roundsCount} סיבובים` }),
     ),
     el("h1", {
       className: "text-3xl sm:text-4xl font-black brand-wordmark",
-      text: "פודיום המנצחים!",
+      text: dailyChallenge ? "סיכום האתגר היומי!" : "פודיום המנצחים!",
     }),
   );
 
-  // Responsive 3-column podium
+  const shareSummaryAction = async (): Promise<void> => {
+    const cleanShareUrl = sanitizeBaseUrl(shareUrl) ?? "https://namesis.app";
+    const summary = dailyChallenge
+      ? formatShareSummary(
+          room,
+          cleanShareUrl,
+          {
+            soloMode: true,
+            soloPlayerId: localPlayerId,
+            dailyChallenge: {
+              puzzleNumber: dailyChallenge.puzzleNumber,
+              streak: dailyChallenge.streak,
+              rounds: dailyChallenge.rounds,
+              score: dailyChallenge.score,
+            },
+          },
+          calibration,
+        )
+      : soloMode
+        ? formatShareSummary(
+            room,
+            cleanShareUrl,
+            {
+              soloMode: true,
+              soloPlayerId: localPlayerId,
+              soloRarestName: options.soloMatchRarestName,
+              isNewBestScore: options.isNewBestScore,
+            },
+            calibration,
+          )
+        : formatShareSummary(room, cleanShareUrl, undefined, calibration);
+
+    if (typeof navigator !== "undefined" && typeof navigator.share === "function") {
+      try {
+        await navigator.share({
+          title: dailyChallenge
+            ? `Namesis #${dailyChallenge.puzzleNumber}`
+            : soloMode
+              ? "Namesis — אתגר סולו!"
+              : "Namesis — סיכום משחק!",
+          text: summary,
+        });
+        return;
+      } catch (err) {
+        if (isShareAbortError(err)) {
+          return;
+        }
+        // Fall back to clipboard
+      }
+    }
+    const ok = await copyToClipboard(summary);
+    callbacks.onNotify(
+      ok
+        ? dailyChallenge
+          ? "תוצאת האתגר היומי הועתקה! אפשר להדביק בוואטסאפ"
+          : "סיכום המשחק הועתק! אפשר להדביק בוואטסאפ"
+        : "לא ניתן להעתיק אוטומטית",
+    );
+  };
+
+  const country = room.settings.country ?? DEFAULT_COUNTRY_CODE;
+  const timezoneLabel = getDailyTimezoneLabel(country);
+
+  let dailySummaryCard: HTMLElement | null = null;
+  if (dailyChallenge) {
+    const gridText = formatDailyRarityGrid(dailyChallenge.rounds);
+    const streakText =
+      dailyChallenge.streak === 1 ? "רצף יום 1" : `רצף ${formatNumber(dailyChallenge.streak)} ימים`;
+    const countdownEl = el("bdi", {
+      id: "podium-daily-countdown",
+      className: "font-black text-amber-200 tabular-nums",
+      attrs: { dir: "ltr" },
+      text: formatDailyCountdown(getMsUntilNextDailyReset(undefined, country)),
+    });
+
+    if (typeof window !== "undefined") {
+      dailyCountdownInterval = window.setInterval(() => {
+        countdownEl.textContent = formatDailyCountdown(
+          getMsUntilNextDailyReset(undefined, country),
+        );
+      }, 1_000);
+    }
+
+    dailySummaryCard = el(
+      "section",
+      {
+        id: "podium-daily-summary-card",
+        className: "glass-card-daily rounded-3xl p-4 sm:p-5 space-y-3.5 text-center",
+        attrs: { "aria-label": `סיכום אתגר יומי #${dailyChallenge.puzzleNumber}` },
+      },
+      el(
+        "div",
+        { className: "flex items-center justify-between gap-2 flex-wrap" },
+        el(
+          "div",
+          {
+            className: "inline-flex items-center gap-2 font-black text-white text-base sm:text-lg",
+          },
+          icon(Calendar, "w-4 h-4 text-amber-300 shrink-0"),
+          el(
+            "span",
+            {},
+            "Namesis ",
+            el("bdi", { attrs: { dir: "ltr" }, text: `#${dailyChallenge.puzzleNumber}` }),
+          ),
+        ),
+        dailyChallenge.streak > 0
+          ? el(
+              "span",
+              {
+                id: "podium-daily-streak-pill",
+                className:
+                  "inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-500/15 border border-amber-400/40 text-amber-300 text-xs font-bold",
+              },
+              icon(Flame, "w-3.5 h-3.5 text-amber-400 shrink-0"),
+              el("span", { text: streakText }),
+            )
+          : null,
+      ),
+      el(
+        "div",
+        { className: "rounded-2xl bg-slate-950/55 border border-amber-400/25 p-3.5 space-y-2" },
+        el("div", {
+          id: "podium-daily-rarity-grid",
+          className: "text-3xl tracking-[0.2em] select-all leading-none py-0.5",
+          attrs: { dir: "ltr", "aria-label": `טבלת נדירות ללא ספוילרים: ${gridText}` },
+          text: gridText,
+        }),
+        el(
+          "div",
+          { className: "flex items-center justify-center gap-3 flex-wrap text-xs sm:text-sm" },
+          el("span", {
+            className: "font-black text-amber-300 tabular-nums",
+            text: `🏆 ${formatNumber(dailyChallenge.score)} נק׳`,
+          }),
+          el("span", { className: "text-slate-600", text: "•" }),
+          el(
+            "span",
+            { className: "inline-flex items-center gap-1.5 text-slate-300" },
+            icon(Clock, "w-3.5 h-3.5 text-amber-300 shrink-0"),
+            el("span", { text: "האתגר הבא בעוד " }),
+            countdownEl,
+            el("span", { className: "text-slate-400", text: `(${timezoneLabel})` }),
+          ),
+        ),
+      ),
+      el(
+        "button",
+        {
+          id: "btn-daily-podium-share",
+          className:
+            "w-full min-h-[48px] rounded-2xl btn-daily-glow text-slate-950 font-black text-sm sm:text-base px-5 inline-flex items-center justify-center gap-2",
+          attrs: { type: "button" },
+          on: { click: () => void shareSummaryAction() },
+        },
+        icon(Share2, "w-4 h-4 shrink-0"),
+        el("span", { text: "שתף אתגר יומי ללא ספוילרים" }),
+      ),
+    );
+  }
+
+  // Adaptive podium grid: centered 1-col, centered 2-col, or 3-col
+  const firstPlaceCount = podiumEntries.filter((entry) => entry.rank === 1).length;
+  const useCenterFirstOrder = podiumEntries.length === 3 && firstPlaceCount === 1;
+  const podiumGridClass =
+    podiumEntries.length <= 1
+      ? "grid grid-cols-1 max-w-sm mx-auto w-full gap-4 items-end pt-3"
+      : podiumEntries.length === 2
+        ? "grid grid-cols-1 sm:grid-cols-2 max-w-2xl mx-auto w-full gap-4 items-end pt-3"
+        : "grid grid-cols-1 sm:grid-cols-3 gap-4 items-end pt-3";
+
   const podiumGrid = el(
     "section",
     {
       id: "podium-grid",
-      className: "grid grid-cols-1 sm:grid-cols-3 gap-4 items-end pt-3",
+      className: podiumGridClass,
       attrs: { "aria-label": "שלושת המקומות הראשונים" },
     },
-    ...podiumEntries.map((entry, idx) =>
-      buildPodiumColumn(
+    ...podiumEntries.map((entry, idx) => {
+      const isMe = entry.player.id === localPlayerId;
+      return buildPodiumColumn(
         entry,
         (idx + 1) as 1 | 2 | 3,
-        entry.player.id === localPlayerId,
-      ),
-    ),
+        isMe,
+        useCenterFirstOrder,
+        soloMode && isMe && Boolean(options.isNewBestScore),
+      );
+    }),
   );
 
   // 3 Highlight Cards
+  const countryMeta = getCountryMeta(room.settings.country);
   const highlightCards: HTMLElement[] = [];
+  const hasBigBlunder = Boolean(
+    room.mostCommonOverall && room.mostCommonOverall.count >= calibration.bigBlunderThreshold,
+  );
+  const showDuplicateTelepathy = !hasBigBlunder && room.totalDuplicateCollisions > 0;
+
+  // Build lazy podium highlight insight candidates (zero shard fetches until first click)
+  const podiumInsightCandidates: NameInsightCandidate[] = [];
+  const seenHighlightNames = new Set<string>();
+  const rarestName =
+    room.rarestOverall && room.rarestOverall.count > 0 ? room.rarestOverall.name.trim() : "";
+  if (rarestName && room.rarestOverall) {
+    seenHighlightNames.add(rarestName);
+    podiumInsightCandidates.push({
+      name: rarestName,
+      playerNames: [room.rarestOverall.nickname],
+      chipLabel: `💎 ${rarestName}`,
+      subtitleDetail: `השם הכי נדיר במשחק • הוגש ע״י ${room.rarestOverall.nickname}`,
+    });
+  }
+  const mostCommonName =
+    !showDuplicateTelepathy && room.mostCommonOverall && room.mostCommonOverall.count > 0
+      ? room.mostCommonOverall.name.trim()
+      : "";
+  if (mostCommonName && room.mostCommonOverall && !seenHighlightNames.has(mostCommonName)) {
+    seenHighlightNames.add(mostCommonName);
+    podiumInsightCandidates.push({
+      name: mostCommonName,
+      playerNames: [room.mostCommonOverall.nickname],
+      chipLabel: `😅 ${mostCommonName}`,
+      subtitleDetail: `השם הכי נפוץ במשחק • הוגש ע״י ${room.mostCommonOverall.nickname}`,
+    });
+  }
+
+  let podiumDisposed = false;
+  let podiumInsightsHandle: NameInsightsCardHandle | null = null;
+  let activeHighlightName: string | null = null;
+  let pendingHighlightName: string | null = null;
+  const highlightInspectButtons: Array<{ name: string; button: HTMLButtonElement }> = [];
+
+  const podiumInsightsSlot = el("div", {
+    id: "podium-insights-slot",
+    className: "space-y-2",
+    attrs: { hidden: true },
+  });
+
+  const syncHighlightInspectButtons = (): void => {
+    const isPanelOpen = !podiumInsightsSlot.hidden;
+    for (const { name, button } of highlightInspectButtons) {
+      const active = isPanelOpen && activeHighlightName === name;
+      button.setAttribute("aria-expanded", String(active));
+      button.className = active
+        ? "mt-2 min-h-[44px] px-3 rounded-full bg-amber-400/20 border border-amber-400 text-amber-200 font-bold text-xs shadow-[0_0_12px_rgba(251,191,36,0.25)] inline-flex items-center gap-1.5 transition active:scale-[0.98]"
+        : "mt-2 min-h-[44px] px-3 rounded-full bg-slate-800/80 hover:bg-slate-700/90 border border-slate-600/75 hover:border-amber-400/45 text-slate-200 hover:text-white font-bold text-xs inline-flex items-center gap-1.5 transition active:scale-[0.98]";
+    }
+  };
+
+  const mountOrSelectPodiumInsights = (
+    name: string,
+    createCard: typeof import("../components/nameInsightsCard").createNameInsightsCard,
+  ): void => {
+    if (!podiumInsightsHandle) {
+      podiumInsightsHandle = createCard({
+        candidates: podiumInsightCandidates,
+        country,
+        id: "podium-insights-card",
+        initialSelectedName: name,
+        switcherAriaLabel: countryMeta.podiumInsightsSwitcherAriaLabel,
+        onSelectName: (selectedName) => {
+          activeHighlightName = selectedName;
+          syncHighlightInspectButtons();
+        },
+      });
+      podiumInsightsSlot.replaceChildren(podiumInsightsHandle.element);
+    } else {
+      podiumInsightsHandle.selectName(name);
+    }
+
+    activeHighlightName = podiumInsightsHandle.getSelectedName() ?? name;
+    podiumInsightsSlot.hidden = false;
+    syncHighlightInspectButtons();
+
+    if (typeof podiumInsightsSlot.scrollIntoView === "function") {
+      podiumInsightsSlot.scrollIntoView({
+        behavior: isReducedMotion() ? "auto" : "smooth",
+        block: "nearest",
+      });
+    }
+  };
+
+  const inspectHighlightName = (name: string): void => {
+    if (!podiumInsightsSlot.hidden && activeHighlightName === name) {
+      podiumInsightsSlot.hidden = true;
+      activeHighlightName = null;
+      pendingHighlightName = null;
+      syncHighlightInspectButtons();
+      return;
+    }
+
+    const loadedCard = nameInsightsCardLoader.get();
+    if (loadedCard) {
+      mountOrSelectPodiumInsights(name, loadedCard.createNameInsightsCard);
+      return;
+    }
+
+    pendingHighlightName = name;
+    activeHighlightName = name;
+    podiumInsightsSlot.hidden = false;
+    syncHighlightInspectButtons();
+
+    void nameInsightsCardLoader
+      .load()
+      .then((mod) => {
+        if (podiumDisposed || podiumInsightsSlot.hidden || !pendingHighlightName) return;
+        const targetName = pendingHighlightName;
+        pendingHighlightName = null;
+        mountOrSelectPodiumInsights(targetName, mod.createNameInsightsCard);
+      })
+      .catch(() => {
+        if (!podiumDisposed) {
+          podiumInsightsSlot.hidden = true;
+          activeHighlightName = null;
+          pendingHighlightName = null;
+          syncHighlightInspectButtons();
+        }
+      });
+  };
+
+  const buildHighlightInspectButton = (
+    name: string,
+    kind: "rarest" | "most_common",
+  ): HTMLButtonElement => {
+    const btn = el(
+      "button",
+      {
+        className: "",
+        attrs: {
+          type: "button",
+          "aria-expanded": "false",
+          "aria-controls": "podium-insights-slot",
+          "aria-label": countryMeta.formatInsightsButtonAriaLabel(name),
+        },
+        dataset: {
+          podiumInspectName: name,
+          podiumHighlightInspect: kind,
+        },
+        on: {
+          click: () => {
+            inspectHighlightName(name);
+          },
+        },
+      },
+      icon(ChartColumn, "w-3.5 h-3.5 shrink-0"),
+      el("span", { text: countryMeta.insightsButtonLabel }),
+    );
+    highlightInspectButtons.push({ name, button: btn });
+    return btn;
+  };
 
   // 1. Rarest Overall
   highlightCards.push(
@@ -149,74 +967,59 @@ export function createPodiumScreen(
       "article",
       {
         className:
-          "glass-card rounded-2xl p-4 space-y-1.5 border border-violet-400/35",
+          "glass-card rounded-2xl p-4 flex flex-col justify-between gap-2 border border-violet-400/35",
       },
       el(
         "div",
-        { className: "flex items-center gap-1.5 text-xs font-bold text-violet-300" },
-        icon(Gem, "w-4 h-4"),
-        el("span", { text: "השם הכי נדיר 💎" }),
+        { className: "space-y-1.5" },
+        el(
+          "div",
+          { className: "flex items-center gap-1.5 text-xs font-bold text-violet-300" },
+          icon(Gem, "w-4 h-4"),
+          el("span", { text: "השם הכי נדיר 💎" }),
+        ),
+        room.rarestOverall
+          ? buildNameHighlightBody(
+              room.rarestOverall,
+              `${countryMeta.formatOnlyInCountry(formatNumber(room.rarestOverall.count))} • ${room.rarestOverall.nickname}`,
+            )
+          : el("div", {
+              className: "text-sm text-slate-400",
+              text: "לא נמצא שם תקף במשחק זה",
+            }),
       ),
-      room.rarestOverall
-        ? el(
-            "div",
-            { className: "space-y-0.5" },
-            el("div", {
-              className: "text-xl font-black text-white",
-              text: room.rarestOverall.name,
-            }),
-            el("div", {
-              className: "text-xs text-slate-300",
-              text: `רק ${formatNumber(room.rarestOverall.count)} בישראל • ${room.rarestOverall.nickname}`,
-            }),
-          )
-        : el("div", {
-            className: "text-sm text-slate-400",
-            text: "לא נמצא שם תקף במשחק זה",
-          }),
+      countryMeta.hasInsightsData && rarestName
+        ? el("div", {}, buildHighlightInspectButton(rarestName, "rarest"))
+        : null,
     ),
   );
 
   // 2. Most Common Blunder (or Duplicate Telepathy fallback if none >= 5,000)
-  const hasBigBlunder = room.mostCommonOverall && room.mostCommonOverall.count >= 5000;
   highlightCards.push(
     el(
       "article",
       {
         className:
-          "glass-card rounded-2xl p-4 space-y-1.5 border border-rose-400/30",
+          "glass-card rounded-2xl p-4 flex flex-col justify-between gap-2 border border-rose-400/30",
       },
       el(
         "div",
-        { className: "flex items-center gap-1.5 text-xs font-bold text-rose-300" },
-        icon(Sparkles, "w-4 h-4"),
-        el("span", {
-          text:
-            !hasBigBlunder && room.totalDuplicateCollisions > 0
-              ? "טלפתיה במשחק 💥"
-              : "השם הכי נפוץ 😅",
-        }),
-      ),
-      hasBigBlunder && room.mostCommonOverall
-        ? el(
-            "div",
-            { className: "space-y-0.5" },
-            el("div", {
-              className: "text-xl font-black text-white",
-              text: room.mostCommonOverall.name,
-            }),
-            el("div", {
-              className: "text-xs text-slate-300",
-              text: `${formatNumber(room.mostCommonOverall.count)} בישראל • ${room.mostCommonOverall.nickname}`,
-            }),
-          )
-        : room.totalDuplicateCollisions > 0
+        { className: "space-y-1.5" },
+        el(
+          "div",
+          { className: "flex items-center gap-1.5 text-xs font-bold text-rose-300" },
+          icon(Sparkles, "w-4 h-4"),
+          el("span", {
+            text: showDuplicateTelepathy ? "טלפתיה במשחק 💥" : "השם הכי נפוץ 😅",
+          }),
+        ),
+        showDuplicateTelepathy
           ? el(
               "div",
               { className: "space-y-0.5" },
               el("div", {
                 className: "text-xl font-black text-white",
-                text: `${formatNumber(room.totalDuplicateCollisions)} התנגשויות`,
+                text: formatHebrewCount(room.totalDuplicateCollisions, "התנגשות אחת", "התנגשויות"),
               }),
               el("div", {
                 className: "text-xs text-slate-300",
@@ -224,32 +1027,29 @@ export function createPodiumScreen(
               }),
             )
           : room.mostCommonOverall
-            ? el(
-                "div",
-                { className: "space-y-0.5" },
-                el("div", {
-                  className: "text-xl font-black text-white",
-                  text: room.mostCommonOverall.name,
-                }),
-                el("div", {
-                  className: "text-xs text-slate-300",
-                  text: `${formatNumber(room.mostCommonOverall.count)} בישראל • ${room.mostCommonOverall.nickname}`,
-                }),
+            ? buildNameHighlightBody(
+                room.mostCommonOverall,
+                `${countryMeta.formatCountInCountry(formatNumber(room.mostCommonOverall.count))} • ${room.mostCommonOverall.nickname}`,
               )
             : el("div", {
                 className: "text-sm text-slate-400",
                 text: "משחק נקי מפדיחות!",
               }),
+      ),
+      countryMeta.hasInsightsData && mostCommonName
+        ? el("div", {}, buildHighlightInspectButton(mostCommonName, "most_common"))
+        : null,
     ),
   );
+
+  syncHighlightInspectButtons();
 
   // 3. Most Consistent Player
   highlightCards.push(
     el(
       "article",
       {
-        className:
-          "glass-card rounded-2xl p-4 space-y-1.5 border border-emerald-400/35",
+        className: "glass-card rounded-2xl p-4 space-y-1.5 border border-emerald-400/35",
       },
       el(
         "div",
@@ -267,7 +1067,15 @@ export function createPodiumScreen(
             }),
             el("div", {
               className: "text-xs text-slate-300",
-              text: `${room.mostConsistentPlayer.validRounds} סיבובים תקפים • ${room.mostConsistentPlayer.firstPlaceCount} ניצחונות`,
+              text: `${formatHebrewCount(
+                room.mostConsistentPlayer.validRounds,
+                "סיבוב תקף אחד",
+                "סיבובים תקפים",
+              )} • ${formatHebrewCount(
+                room.mostConsistentPlayer.firstPlaceCount,
+                "ניצחון אחד",
+                "ניצחונות",
+              )}`,
             }),
           )
         : el("div", {
@@ -286,40 +1094,140 @@ export function createPodiumScreen(
     ...highlightCards,
   );
 
-  // Full Standings for 4+ players
-  const extraStandings =
-    fullStandings.length > 3
-      ? el(
-          "section",
-          { className: "glass-card rounded-3xl p-4 space-y-2" },
-          el("h2", {
-            className: "text-sm font-black text-slate-200",
-            text: "דירוג מלא",
-          }),
-          el(
-            "ol",
-            { className: "space-y-1.5" },
-            ...fullStandings.slice(3).map((entry) =>
-              el(
-                "li",
-                {
-                  className:
-                    "flex items-center justify-between gap-2 rounded-xl bg-slate-900/60 border border-slate-700/60 px-3.5 py-2 text-sm",
-                },
-                el(
-                  "span",
-                  { className: "font-bold text-white" },
-                  `#${entry.rank} ${entry.player.nickname}`,
-                ),
-                el("span", {
-                  className: "font-black text-amber-300",
-                  text: `${formatNumber(entry.player.score)} נק׳`,
-                }),
-              ),
-            ),
-          ),
-        )
+  const soloCareerStrip =
+    soloMode && options.soloCareerStats && options.soloCareerStats.gamesPlayed >= 1
+      ? createSoloCareerStrip(options.soloCareerStats, {
+          id: "podium-solo-stats-strip",
+          isNewBestScore: options.isNewBestScore,
+          isNewRarestName: options.isNewRarestName,
+        })
       : null;
+
+  // Full Standings (always shown for 4+ players, or for host moderation when kickable players exist)
+  const extraStandingsList = el("ol", { className: "space-y-1.5" });
+  let latestRoom = room;
+  const extraStandings = el(
+    "section",
+    {
+      id: "podium-standings-card",
+      className: "glass-card rounded-3xl p-4 space-y-2",
+    },
+    el("h2", {
+      className: "text-sm font-black text-slate-200",
+      text: "דירוג מלא",
+    }),
+    extraStandingsList,
+  );
+
+  const kickConfirmController = createKickConfirmationController({
+    enabled: isHost && !soloMode && Boolean(callbacks.onKickPlayer),
+    container: extraStandingsList,
+    getArmedRow: (playerId) =>
+      extraStandingsList.querySelector(`[data-podium-standing-player-id="${playerId}"]`),
+    onStateChange: (change) => {
+      renderStandings(latestRoom, change.focusConfirmForId, change.focusKickForId);
+    },
+  });
+
+  let lastStandingsSignature: string | null = null;
+
+  const getStandingsSignature = (players: Player[], armedPlayerId: string | null): string =>
+    `${armedPlayerId ?? ""}\n${[...players]
+      .sort((a, b) => a.id.localeCompare(b.id))
+      .map(
+        (p) =>
+          `${p.id}|${p.nickname}|${p.score}|${p.bestRarityCount ?? ""}|${p.firstPlaceCount}|${p.isHost ? 1 : 0}|${p.isBot ? 1 : 0}|${p.connected ? 1 : 0}|${p.avatarEmoji ?? ""}|${p.avatarColor ?? ""}|${p.botEmoji ?? ""}`,
+      )
+      .join("\n")}`;
+
+  const renderStandings = (
+    targetRoom: RoomState,
+    focusConfirmForId?: string,
+    focusKickForId?: string,
+  ): void => {
+    latestRoom = targetRoom;
+    const players = Object.values(targetRoom.players);
+    kickConfirmController.reconcile(players);
+    const nextSignature = getStandingsSignature(players, kickConfirmController.getArmedPlayerId());
+    if (nextSignature === lastStandingsSignature && !focusConfirmForId && !focusKickForId) return;
+    lastStandingsSignature = nextSignature;
+
+    const standings = rankLeaderboard(
+      players,
+      undefined,
+      getCountryCalibration(targetRoom.settings.country),
+    );
+    const canHostKick = isHost && !soloMode && Boolean(callbacks.onKickPlayer);
+    const hasKickable = canHostKick && standings.some((entry) => !entry.player.isHost);
+    const rows = hasKickable ? standings : standings.length > 3 ? standings.slice(3) : [];
+
+    const fragment = document.createDocumentFragment();
+    for (const entry of rows) {
+      const showExtraNewBest =
+        soloMode && entry.player.id === localPlayerId && Boolean(options.isNewBestScore);
+      const isArmed =
+        canHostKick && !entry.player.isHost && kickConfirmController.isArmed(entry.player.id);
+      const kickControls =
+        canHostKick && !entry.player.isHost
+          ? createKickPlayerControls({
+              player: entry.player,
+              controller: kickConfirmController,
+              onKick: (id) => callbacks.onKickPlayer?.(id),
+              buttonExtraClassName: "-my-1.5 -me-1.5",
+              armedGroupExtraClassName: "-my-1.5 -me-1",
+              title: "הסרת שחקן מהחדר",
+            })
+          : null;
+
+      fragment.appendChild(
+        el(
+          "li",
+          {
+            className: `flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2 text-sm transition ${
+              isArmed ? KICK_ARMED_ROW_CLASS : "bg-slate-900/60 border-slate-700/60"
+            }`,
+            dataset: {
+              podiumStandingPlayerId: entry.player.id,
+              ...(isArmed ? { kickArmed: "true" } : {}),
+            },
+          },
+          el(
+            "span",
+            {
+              className: "inline-flex items-center gap-2 font-bold text-white min-w-0 flex-wrap",
+            },
+            el("bdi", { attrs: { dir: "ltr" }, text: `#${entry.rank}` }),
+            createPlayerAvatarBadge(entry.player, { size: "xs" }),
+            el("bdi", { className: "truncate", text: entry.player.nickname }),
+            showExtraNewBest ? buildNewPersonalBestBadge() : null,
+          ),
+          el(
+            "div",
+            { className: "flex items-center gap-1.5 shrink-0 ms-auto" },
+            el("span", {
+              className: "font-black text-amber-300 tabular-nums",
+              text: `${formatNumber(entry.player.score)} נק׳`,
+            }),
+            kickControls,
+          ),
+        ),
+      );
+    }
+    mutateContainerPreservingFocus(
+      extraStandings,
+      () => {
+        extraStandings.hidden = rows.length === 0;
+        extraStandingsList.replaceChildren(fragment);
+      },
+      {
+        itemSelector: 'button[data-kick-btn="true"]',
+        fallbacks: [playAgainOrWaiting, shareBtn, homeBtn],
+      },
+    );
+    kickConfirmController.applyFocus(extraStandingsList, focusConfirmForId, focusKickForId);
+  };
+
+  const roundRecapAccordion = buildRoundRecapAccordion(room, localPlayerId);
 
   // Share WhatsApp Summary + Play Again + Home Actions
   const shareBtn = el(
@@ -327,31 +1235,16 @@ export function createPodiumScreen(
     {
       id: "btn-share-summary",
       className:
-        "w-full min-h-[52px] rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-base px-5 inline-flex items-center justify-center gap-2 transition",
+        "w-full min-h-[52px] rounded-2xl bg-emerald-700 hover:bg-emerald-800 border border-emerald-300/40 text-white font-black text-base px-5 inline-flex items-center justify-center gap-2 transition",
       attrs: { type: "button" },
       on: {
-        click: async () => {
-          const summary = formatShareSummary(room, shareUrl);
-          if (typeof navigator !== "undefined" && typeof navigator.share === "function") {
-            try {
-              await navigator.share({
-                title: "Namesis — סיכום משחק!",
-                text: summary,
-              });
-              return;
-            } catch {
-              // Fall back to clipboard
-            }
-          }
-          const ok = await copyToClipboard(summary);
-          callbacks.onNotify(
-            ok ? "סיכום המשחק הועתק! אפשר להדביק בוואטסאפ" : "לא ניתן להעתיק אוטומטית",
-          );
-        },
+        click: () => void shareSummaryAction(),
       },
     },
     icon(Share2, "w-5 h-5"),
-    el("span", { text: "שתף תוצאות לוואטסאפ" }),
+    el("span", {
+      text: dailyChallenge ? "שתף אתגר יומי לוואטסאפ" : "שתף תוצאות לוואטסאפ",
+    }),
   );
 
   const playAgainOrWaiting = isHost
@@ -365,7 +1258,9 @@ export function createPodiumScreen(
           on: { click: () => callbacks.onPlayAgain() },
         },
         icon(RotateCcw, "w-5 h-5"),
-        el("span", { text: "משחק חדש באותו חדר" }),
+        el("span", {
+          text: dailyChallenge ? "משחק סולו חופשי" : soloMode ? "משחק חדש" : "משחק חדש באותו חדר",
+        }),
       )
     : el(
         "div",
@@ -391,14 +1286,23 @@ export function createPodiumScreen(
       attrs: { type: "button" },
       on: { click: () => callbacks.onReturnHome() },
     },
-    icon(Home, isHost ? "w-5 h-5" : "w-4 h-4"),
+    icon(House, isHost ? "w-5 h-5" : "w-4 h-4"),
     el("span", { text: isHost ? "חזרה למסך הבית" : "יציאה למסך הבית" }),
   );
+
+  renderStandings(room);
+
+  const reactionTray = callbacks.onSendReaction
+    ? createReactionTray(callbacks.onSendReaction, {
+        id: "podium-reaction-tray",
+      })
+    : null;
 
   const actionsCard = isHost
     ? el(
         "section",
         { className: "space-y-3 pt-1" },
+        reactionTray?.element ?? null,
         shareBtn,
         el("div", { className: "flex flex-col sm:flex-row gap-3" }, playAgainOrWaiting, homeBtn),
       )
@@ -406,22 +1310,42 @@ export function createPodiumScreen(
         "section",
         { className: "space-y-3 pt-1" },
         shareBtn,
+        reactionTray?.element ?? null,
         playAgainOrWaiting,
         el("div", { className: "flex justify-center pt-1" }, homeBtn),
       );
 
   const main = el(
-    "main",
+    "div",
     {
-      className:
-        "relative z-10 flex-1 w-full max-w-4xl mx-auto px-4 pb-10 pt-2 space-y-6",
+      className: "relative z-10 flex-1 w-full max-w-4xl mx-auto px-4 pb-10 pt-2 space-y-6",
     },
     header,
+    dailySummaryCard,
     podiumGrid,
     highlightsGrid,
+    podiumInsightsSlot,
+    soloCareerStrip,
     extraStandings,
+    roundRecapAccordion,
     actionsCard,
   );
 
-  return { element: main };
+  return {
+    element: main,
+    patch: (nextRoom: RoomState) => {
+      renderStandings(nextRoom);
+    },
+    dispose: () => {
+      podiumDisposed = true;
+      kickConfirmController.dispose();
+      if (dailyCountdownInterval !== null && typeof window !== "undefined") {
+        window.clearInterval(dailyCountdownInterval);
+        dailyCountdownInterval = null;
+      }
+      podiumInsightsHandle?.dispose();
+      podiumInsightsHandle = null;
+      reactionTray?.dispose();
+    },
+  };
 }

@@ -1,45 +1,70 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { sanitizeRoomForPeer } from "@/engine";
-import type {
-  HostToClientMessage,
-  PeerStatus,
-  RoomState,
-  SanitizedRoomState,
-} from "@/types";
+import type { HostToClientMessage, PeerStatus, RoomState, SanitizedRoomState } from "@/types";
 import {
   DEFAULT_GAME_SETTINGS,
+  getFallbackAvatar,
+  isReservedLocalPlayerId,
+  isValidAvatarColor,
+  isValidAvatarEmoji,
   isValidClientMessage,
   isValidHostMessage,
+  isValidReactionEmoji,
+  isValidRoomCode,
+  MAX_PLAYERS_PER_ROOM,
+  MAX_SPECTATORS_PER_ROOM,
+  REACTION_EMOJIS,
+  type ReactionBurst,
+  resolvePlayerAvatar,
 } from "@/types";
+import relayHandler, { resetMemoryStoreForTests } from "../../server/room";
 import {
   BROADCAST_CHANNEL_NAME,
-  NETWORK_MODULE_READY,
-  PLAYER_SESSION_STORAGE_KEY,
-  buildInviteUrl,
-  clearPlayerSession,
-  createClientTransport,
-  createHostTransport,
-  detectSafeBaseUrl,
-  extractRoomCodeFromUrl,
-  isLocalhostUrl,
-  loadPlayerSession,
-  peerIdForRoom,
-  sanitizeBaseUrl,
-  savePlayerSession,
   type BroadcastChannelLike,
   type BroadcastChannelMessageEventLike,
+  buildInviteUrl,
+  clearHostSession,
+  clearPlayerSession,
+  clearSoloCareerStats,
+  createClientTransport,
+  createHostTransport,
   type DataConnectionLike,
+  detectSafeBaseUrl,
+  extractRoomCodeFromUrl,
+  getSoloCareerStatsStorageKey,
+  HOST_SESSION_STORAGE_KEY,
   type HostTransportCallbacks,
+  isLocalhostUrl,
+  loadHostSession,
+  loadPlayerAvatar,
+  loadPlayerProfile,
+  loadPlayerSession,
+  loadSoloCareerStats,
+  loadSoloNickname,
   type PeerErrorLike,
   type PeerLike,
+  PLAYER_AVATAR_STORAGE_KEY,
+  PLAYER_PROFILE_STORAGE_KEY,
+  PLAYER_SESSION_STORAGE_KEY,
+  peerIdForRoom,
+  recordSoloGameResult,
+  SOLO_CAREER_STATS_STORAGE_KEY,
+  SOLO_NICKNAME_STORAGE_KEY,
+  type SoloCareerStats,
+  sanitizeBaseUrl,
+  saveHostSession,
+  savePlayerAvatar,
+  savePlayerProfile,
+  savePlayerSession,
+  saveSoloCareerStats,
+  saveSoloNickname,
 } from "./index";
 
 /* -------------------------------------------------------------------------- */
 /* Hermetic In-Memory Mocks for PeerJS & BroadcastChannel                     */
 /* -------------------------------------------------------------------------- */
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-type Listener = (...args: any[]) => void;
+type Listener = (...args: never[]) => void;
 
 class MiniEmitter {
   private listeners: Record<string, Listener[]> = {};
@@ -54,7 +79,7 @@ class MiniEmitter {
   emit(event: string, ...args: unknown[]): void {
     const list = this.listeners[event] ?? [];
     for (const cb of [...list]) {
-      cb(...args);
+      (cb as (...a: unknown[]) => void)(...args);
     }
   }
 }
@@ -76,7 +101,7 @@ class MockDataConnection extends MiniEmitter implements DataConnectionLike {
       throw new Error("Connection is not open");
     }
     this.sent.push(data);
-    if (this.remote && this.remote.open && !this.remote.closed) {
+    if (this.remote?.open && !this.remote.closed) {
       this.remote.emit("data", data);
     }
   }
@@ -290,6 +315,8 @@ function makeTestRoom(overrides: Partial<RoomState> = {}): RoomState {
     phaseStartedAt: now,
     roundEndsAt: now + 30_000,
     roundRemainingMs: 30_000,
+    roundTotalDurationMs: 30_000,
+    isPaused: false,
     roundToken: 1,
     isFinalizingRound: false,
     players: {
@@ -342,7 +369,6 @@ function makeTestRoom(overrides: Partial<RoomState> = {}): RoomState {
     mostCommonOverall: null,
     mostConsistentPlayer: null,
     totalDuplicateCollisions: 0,
-    customDbCount: 0,
     version: 3,
     updatedAt: now,
     ...overrides,
@@ -371,10 +397,6 @@ describe("network module", () => {
     vi.restoreAllMocks();
     localStorage.clear();
     sessionStorage.clear();
-  });
-
-  it("exports NETWORK_MODULE_READY = true", () => {
-    expect(NETWORK_MODULE_READY).toBe(true);
   });
 
   describe("HostTransport security, binding, sanitization & lifecycle", () => {
@@ -623,17 +645,32 @@ describe("network module", () => {
       conn1.simulateOpen();
       conn1.simulateData({ type: "JOIN", playerId: "p_alice", nickname: "אליס" });
 
+      const initialAck = conn1.sent[0] as Extract<HostToClientMessage, { type: "JOIN_ACK" }>;
+      expect(initialAck.accepted).toBe(true);
+      expect(typeof initialAck.reconnectToken).toBe("string");
+      expect(initialAck.reconnectToken!.length).toBeGreaterThanOrEqual(32);
+
       // Mobile refresh sends REJOIN on a new connection while old socket is still half-open
       const conn2 = new MockDataConnection("p1-new");
       hostPeer.emit("connection", conn2);
       conn2.simulateOpen();
-      conn2.simulateData({ type: "REJOIN", playerId: "p_alice", nickname: "אליס" });
+      conn2.simulateData({
+        type: "REJOIN",
+        playerId: "p_alice",
+        nickname: "אליס",
+        reconnectToken: initialAck.reconnectToken,
+      });
 
       expect(onClientJoin).toHaveBeenLastCalledWith("p_alice", "אליס", true);
       expect(conn1.closed).toBe(true);
       // Old socket closing during REJOIN replacement must NOT mark player disconnected
       expect(onPeerDisconnected).not.toHaveBeenCalled();
-      expect(conn2.sent[0]).toMatchObject({ type: "JOIN_ACK", playerId: "p_alice", accepted: true });
+      expect(conn2.sent[0]).toMatchObject({
+        type: "JOIN_ACK",
+        playerId: "p_alice",
+        accepted: true,
+        reconnectToken: initialAck.reconnectToken,
+      });
 
       // Unexpected close on active connection triggers onPeerDisconnected
       conn2.close();
@@ -644,7 +681,11 @@ describe("network module", () => {
       const conn3 = new MockDataConnection("p1-third");
       hostPeer.emit("connection", conn3);
       conn3.simulateOpen();
-      conn3.simulateData({ type: "REJOIN", playerId: "p_alice" });
+      conn3.simulateData({
+        type: "REJOIN",
+        playerId: "p_alice",
+        reconnectToken: initialAck.reconnectToken,
+      });
 
       host.kickPeer("p_alice", "הוסרת על ידי המארח");
       expect(conn3.sent.at(-1)).toEqual({
@@ -659,10 +700,234 @@ describe("network module", () => {
       expect(conn3.closed).toBe(true);
       expect(onPeerDisconnected).toHaveBeenCalledTimes(1);
 
+      // After kickPeer, the revoked reconnectToken MUST be rejected on REJOIN
+      const connAfterKick = new MockDataConnection("p1-after-kick");
+      hostPeer.emit("connection", connAfterKick);
+      connAfterKick.simulateOpen();
+      connAfterKick.simulateData({
+        type: "REJOIN",
+        playerId: "p_alice",
+        reconnectToken: initialAck.reconnectToken,
+      });
+      expect(connAfterKick.sent[0]).toMatchObject({
+        type: "JOIN_ACK",
+        playerId: "p_alice",
+        accepted: false,
+      });
+
       host.dispose();
     });
 
-    it("recovers disconnected player seat via REJOIN after tab close (localStorage) and via JOIN by matching disconnected nickname", async () => {
+    it("blocks unauthenticated REJOIN seat hijacking, secret guess exfiltration, and disconnected playerId reclaim across PeerJS & BroadcastChannel", async () => {
+      const peerNet = new MockPeerNetwork();
+      const bcNet = new MockBroadcastChannelHub();
+      const room = makeTestRoom({ code: "SEC01", phase: "input" });
+      const onClientJoin = vi.fn<HostTransportCallbacks["onClientJoin"]>(
+        (playerId, nickname, _isRejoin) => {
+          const existing = room.players[playerId];
+          if (existing) {
+            existing.connected = true;
+            return {
+              accepted: true,
+              assignedNickname: existing.nickname,
+              room: sanitizeRoomForPeer(room, playerId),
+            };
+          }
+          room.players[playerId] = {
+            id: playerId,
+            nickname,
+            score: 0,
+            isBot: false,
+            isHost: false,
+            connected: true,
+            joinedMidRound: true,
+            streak: 0,
+            validRounds: 0,
+            firstPlaceCount: 0,
+            bestRarityCount: null,
+          };
+          return {
+            accepted: true,
+            assignedNickname: nickname,
+            room: sanitizeRoomForPeer(room, playerId),
+          };
+        },
+      );
+      const onClientSubmit = vi.fn();
+      const onPeerDisconnected = vi.fn((playerId: string) => {
+        const p = room.players[playerId];
+        if (p) p.connected = false;
+      });
+
+      const host = createHostTransport(
+        {
+          onPeerStatusChange: vi.fn(),
+          onClientJoin,
+          onClientSubmit,
+          onClientLeave: vi.fn(),
+          onPeerDisconnected,
+        },
+        {
+          peerFactory: peerNet.createPeer,
+          broadcastChannelFactory: bcNet.create,
+        },
+      );
+
+      host.start("SEC01");
+      await flushMicrotasks();
+      const hostPeer = peerNet.getPeer(peerIdForRoom("SEC01"))!;
+
+      // Victim (p_alice) joins and receives host-issued secret reconnectToken
+      const victimConn = new MockDataConnection("victim-peer");
+      hostPeer.emit("connection", victimConn);
+      victimConn.simulateOpen();
+      victimConn.simulateData({ type: "JOIN", playerId: "p_alice", nickname: "אליס" });
+
+      const victimAck = victimConn.sent[0] as Extract<HostToClientMessage, { type: "JOIN_ACK" }>;
+      expect(victimAck.accepted).toBe(true);
+      expect(victimAck.reconnectToken).toBeDefined();
+      host.broadcast(room, sanitizeRoomForPeer);
+
+      const joinCallsBeforeAttack = onClientJoin.mock.calls.length;
+
+      // Attacker tries REJOIN without reconnectToken -> rejected, no room/guess leaked, victim untouched
+      const attackerConn = new MockDataConnection("attacker-peer");
+      hostPeer.emit("connection", attackerConn);
+      attackerConn.simulateOpen();
+      attackerConn.simulateData({ type: "REJOIN", playerId: "p_alice", nickname: "אליס" });
+
+      expect(attackerConn.sent[0]).toMatchObject({
+        type: "JOIN_ACK",
+        playerId: "p_alice",
+        accepted: false,
+      });
+      const missingTokenAck = attackerConn.sent[0] as Extract<
+        HostToClientMessage,
+        { type: "JOIN_ACK" }
+      >;
+      expect(missingTokenAck.reason).toBeTruthy();
+      expect(missingTokenAck.reason).not.toContain("אסימון");
+      expect(missingTokenAck.room).toBeUndefined();
+      expect(onClientJoin).toHaveBeenCalledTimes(joinCallsBeforeAttack);
+      expect(victimConn.closed).toBe(false);
+
+      // Attacker tries REJOIN with wrong valid-format reconnectToken -> rejected, victim untouched
+      attackerConn.simulateData({
+        type: "REJOIN",
+        playerId: "p_alice",
+        reconnectToken: "f".repeat(64),
+      });
+      expect(attackerConn.sent[1]).toMatchObject({
+        type: "JOIN_ACK",
+        playerId: "p_alice",
+        accepted: false,
+      });
+      const wrongTokenAck = attackerConn.sent[1] as Extract<
+        HostToClientMessage,
+        { type: "JOIN_ACK" }
+      >;
+      expect(wrongTokenAck.reason).toBeTruthy();
+      expect(wrongTokenAck.reason).not.toContain("אסימון");
+      expect(victimConn.closed).toBe(false);
+
+      // Attacker tries to submit as victim -> UNAUTHORIZED
+      attackerConn.simulateData({
+        type: "SUBMIT_GUESS",
+        playerId: "p_alice",
+        round: 1,
+        guess: "גנוב",
+      });
+      expect(attackerConn.sent[2]).toMatchObject({ type: "ERROR", code: "UNAUTHORIZED" });
+      expect(onClientSubmit).not.toHaveBeenCalled();
+
+      // Victim connection is still bound and works
+      victimConn.simulateData({
+        type: "SUBMIT_GUESS",
+        playerId: "p_alice",
+        round: 1,
+        guess: "אחיתופל",
+      });
+      expect(onClientSubmit).toHaveBeenCalledWith("p_alice", 1, "אחיתופל");
+
+      // Victim disconnects; attacker tries JOIN with disconnected p_alice -> rejected!
+      victimConn.close();
+      expect(room.players["p_alice"]!.connected).toBe(false);
+      host.broadcast(room, sanitizeRoomForPeer);
+
+      const reclaimConn = new MockDataConnection("attacker-reclaim");
+      hostPeer.emit("connection", reclaimConn);
+      reclaimConn.simulateOpen();
+      reclaimConn.simulateData({ type: "JOIN", playerId: "p_alice", nickname: "אליס" });
+      expect(reclaimConn.sent[0]).toMatchObject({
+        type: "JOIN_ACK",
+        playerId: "p_alice",
+        accepted: false,
+      });
+
+      // Local BroadcastChannel REJOIN without valid token is also rejected
+      const attackerTab = bcNet.create(BROADCAST_CHANNEL_NAME);
+      const attackerTabReplies: HostToClientMessage[] = [];
+      attackerTab.onmessage = (ev) => {
+        const env = ev.data as {
+          direction?: string;
+          targetId?: string;
+          payload?: HostToClientMessage;
+        };
+        if (env.direction === "h2c" && env.targetId === "tab_attacker" && env.payload) {
+          attackerTabReplies.push(env.payload);
+        }
+      };
+      attackerTab.postMessage({
+        channel: BROADCAST_CHANNEL_NAME,
+        roomCode: "SEC01",
+        direction: "c2h",
+        senderId: "tab_attacker",
+        payload: { type: "REJOIN", playerId: "p_alice", reconnectToken: "0".repeat(64) },
+      });
+      expect(attackerTabReplies[0]).toMatchObject({
+        type: "JOIN_ACK",
+        playerId: "p_alice",
+        accepted: false,
+      });
+
+      // Legitimate victim REJOIN via BroadcastChannel with valid token succeeds
+      const victimTab = bcNet.create(BROADCAST_CHANNEL_NAME);
+      const victimTabReplies: HostToClientMessage[] = [];
+      victimTab.onmessage = (ev) => {
+        const env = ev.data as {
+          direction?: string;
+          targetId?: string;
+          payload?: HostToClientMessage;
+        };
+        if (env.direction === "h2c" && env.targetId === "tab_victim" && env.payload) {
+          victimTabReplies.push(env.payload);
+        }
+      };
+      victimTab.postMessage({
+        channel: BROADCAST_CHANNEL_NAME,
+        roomCode: "SEC01",
+        direction: "c2h",
+        senderId: "tab_victim",
+        payload: {
+          type: "REJOIN",
+          playerId: "p_alice",
+          nickname: "אליס",
+          reconnectToken: victimAck.reconnectToken,
+        },
+      });
+      expect(victimTabReplies[0]).toMatchObject({
+        type: "JOIN_ACK",
+        playerId: "p_alice",
+        accepted: true,
+        reconnectToken: victimAck.reconnectToken,
+      });
+
+      attackerTab.close();
+      victimTab.close();
+      host.dispose();
+    });
+
+    it("recovers disconnected player seat via authenticated REJOIN after tab close (localStorage) and does not allow unauthenticated nickname takeover", async () => {
       const peerNet = new MockPeerNetwork();
       const room = makeTestRoom({
         code: "REC01",
@@ -762,6 +1027,7 @@ describe("network module", () => {
                 playerId: ack.playerId,
                 roomCode: "REC01",
                 nickname: ack.assignedNickname ?? "אליס",
+                reconnectToken: ack.reconnectToken,
                 savedAt: Date.now(),
               });
             }
@@ -787,15 +1053,16 @@ describe("network module", () => {
       expect(room.players["p_alice"]!.connected).toBe(false);
       host.broadcast(room, sanitizeRoomForPeer);
 
-      // Reopen tab: localStorage still holds the saved player session!
+      // Reopen tab: localStorage still holds the saved player session + secret reconnectToken!
       const recovered = loadPlayerSession();
       expect(recovered).toMatchObject({
         playerId: "p_alice",
         roomCode: "REC01",
         nickname: "אליס",
       });
+      expect(typeof recovered!.reconnectToken).toBe("string");
 
-      // Part A: Reconnect via REJOIN using saved playerId
+      // Part A: Reconnect via authenticated REJOIN using saved playerId + reconnectToken
       const rejoinAcks: Array<Extract<HostToClientMessage, { type: "JOIN_ACK" }>> = [];
       const client2 = createClientTransport(
         {
@@ -812,7 +1079,13 @@ describe("network module", () => {
         },
       );
 
-      client2.connect(recovered!.roomCode, recovered!.playerId, recovered!.nickname, true);
+      client2.connect(
+        recovered!.roomCode,
+        recovered!.playerId,
+        recovered!.nickname,
+        true,
+        recovered!.reconnectToken,
+      );
       await flushMicrotasks();
 
       expect(client2.status).toBe("ready");
@@ -824,19 +1097,20 @@ describe("network module", () => {
         playerId: "p_alice",
         accepted: true,
         assignedNickname: "אליס",
+        reconnectToken: recovered!.reconnectToken,
       });
 
-      // Part B: Disconnect again, then reconnect via JOIN with a fresh playerId & matching nickname
+      // Part B: Disconnect again; JOIN with a fresh playerId & matching nickname MUST NOT hijack p_alice's seat
       client2.dispose();
       expect(room.players["p_alice"]!.connected).toBe(false);
       host.broadcast(room, sanitizeRoomForPeer);
 
-      const joinReclaimAcks: Array<Extract<HostToClientMessage, { type: "JOIN_ACK" }>> = [];
+      const joinNewAcks: Array<Extract<HostToClientMessage, { type: "JOIN_ACK" }>> = [];
       const client3 = createClientTransport(
         {
           onStatusChange: vi.fn(),
           onRoomSync: vi.fn(),
-          onJoinAck: (ack) => joinReclaimAcks.push(ack),
+          onJoinAck: (ack) => joinNewAcks.push(ack),
           onKicked: vi.fn(),
           onError: vi.fn(),
           onHostDisconnected: vi.fn(),
@@ -851,20 +1125,19 @@ describe("network module", () => {
       await flushMicrotasks();
 
       expect(client3.status).toBe("ready");
-      expect(onClientJoin).toHaveBeenLastCalledWith("p_alice", "אליס", true);
-      expect(joinReclaimAcks[0]).toMatchObject({
-        playerId: "p_alice",
+      expect(onClientJoin).toHaveBeenLastCalledWith("p_fresh_device", "אליס", false);
+      expect(joinNewAcks[0]).toMatchObject({
+        playerId: "p_fresh_device",
         accepted: true,
-        assignedNickname: "אליס",
       });
-      expect(room.players["p_alice"]!.connected).toBe(true);
+      expect(room.players["p_alice"]!.connected).toBe(false);
       expect(room.players["p_alice"]!.score).toBe(170);
-      expect(room.players["p_alice"]!.joinedMidRound).toBe(false);
-      expect(room.players["p_fresh_device"]).toBeUndefined();
+      expect(room.players["p_fresh_device"]).toBeDefined();
+      expect(room.players["p_fresh_device"]!.score).toBe(0);
 
-      // Submitting a guess from client3 uses the reclaimed p_alice ID seamlessly
-      expect(client3.submitGuess(1, "אחיתופל")).toBe(true);
-      expect(onClientSubmit).toHaveBeenCalledWith("p_alice", 1, "אחיתופל");
+      // Submitting a guess from client3 submits as its own new playerId, NOT p_alice
+      expect(await client3.submitGuess(1, "אחיתופל")).toBe(true);
+      expect(onClientSubmit).toHaveBeenCalledWith("p_fresh_device", 1, "אחיתופל");
 
       // Joining with a disconnected BOT's nickname must NOT reclaim the bot's seat
       const clientBotName = createClientTransport(
@@ -929,6 +1202,60 @@ describe("network module", () => {
       host.dispose();
     });
 
+    it("uses canonical generateRoomCode for default collision retry and invalid initial code fallback", async () => {
+      const peerNet = new MockPeerNetwork();
+      peerNet.unavailableIds.add(peerIdForRoom("TAKEN"));
+
+      const getRandomValuesSpy = vi.spyOn(crypto, "getRandomValues");
+      const onRoomCodeChanged = vi.fn();
+
+      const host = createHostTransport(
+        {
+          onPeerStatusChange: vi.fn(),
+          onClientJoin: () => ({ accepted: true }),
+          onClientSubmit: vi.fn(),
+          onClientLeave: vi.fn(),
+          onPeerDisconnected: vi.fn(),
+          onRoomCodeChanged,
+        },
+        {
+          peerFactory: peerNet.createPeer,
+          broadcastChannelFactory: () => null,
+        },
+      );
+
+      // 1. Default unavailable-id collision retry without options.generateRoomCode
+      host.start("TAKEN");
+      await flushMicrotasks();
+
+      expect(onRoomCodeChanged).toHaveBeenCalledTimes(1);
+      const retryCode = host.roomCode;
+      expect(retryCode).not.toBe("TAKEN");
+      expect(retryCode).toHaveLength(5);
+      expect(isValidRoomCode(retryCode)).toBe(true);
+      expect(retryCode).not.toMatch(/[01IO]/);
+      expect(host.status).toBe("ready");
+      expect(getRandomValuesSpy).toHaveBeenCalled();
+
+      // 2. Invalid initial room code fallback without options.generateRoomCode
+      getRandomValuesSpy.mockClear();
+      onRoomCodeChanged.mockClear();
+
+      host.start("!!!");
+      await flushMicrotasks();
+
+      expect(onRoomCodeChanged).toHaveBeenCalledTimes(1);
+      const fallbackCode = host.roomCode;
+      expect(fallbackCode).toHaveLength(5);
+      expect(isValidRoomCode(fallbackCode)).toBe(true);
+      expect(fallbackCode).not.toMatch(/[01IO]/);
+      expect(host.status).toBe("ready");
+      expect(getRandomValuesSpy).toHaveBeenCalled();
+
+      getRandomValuesSpy.mockRestore();
+      host.dispose();
+    });
+
     it("reports error when unavailable-id retries are exhausted and handles conn error + LEAVE", async () => {
       const peerNet = new MockPeerNetwork();
       peerNet.unavailableIds.add(peerIdForRoom("BUSY1"));
@@ -981,6 +1308,250 @@ describe("network module", () => {
       expect(onPeerDisconnected).toHaveBeenCalledTimes(1);
 
       host.dispose();
+    });
+
+    it("closes idle unauthenticated PeerJS connections after handshake timeout so 48 idle peers cannot exhaust slots", async () => {
+      const peerNet = new MockPeerNetwork();
+      const onPeerDisconnected = vi.fn();
+      const host = createHostTransport(
+        {
+          onPeerStatusChange: vi.fn(),
+          onClientJoin: (_playerId, nickname) => ({
+            accepted: true,
+            assignedNickname: nickname,
+          }),
+          onClientSubmit: vi.fn(),
+          onClientLeave: vi.fn(),
+          onPeerDisconnected,
+        },
+        {
+          peerFactory: peerNet.createPeer,
+          broadcastChannelFactory: () => null,
+        },
+      );
+
+      host.start("SLOT1");
+      await flushMicrotasks();
+      const hostPeer = peerNet.getPeer(peerIdForRoom("SLOT1"))!;
+
+      const slotCap = MAX_PLAYERS_PER_ROOM * 2;
+      const idleConns: MockDataConnection[] = [];
+      for (let i = 0; i < slotCap; i += 1) {
+        const conn = new MockDataConnection(`idle-peer-${i}`);
+        hostPeer.emit("connection", conn);
+        idleConns.push(conn);
+      }
+
+      // While all 48 slots are occupied, an extra incoming connection is rejected immediately
+      const blockedConn = new MockDataConnection("blocked-while-full");
+      hostPeer.emit("connection", blockedConn);
+      expect(blockedConn.closed).toBe(true);
+
+      // Before the default 10s handshake timeout elapses, idle sockets remain open
+      vi.advanceTimersByTime(9_999);
+      expect(idleConns.every((c) => !c.closed)).toBe(true);
+
+      // Once the handshake timeout elapses, all 48 idle sockets are closed without disconnect callbacks
+      vi.advanceTimersByTime(1);
+      expect(idleConns.every((c) => c.closed)).toBe(true);
+      expect(onPeerDisconnected).not.toHaveBeenCalled();
+
+      // A 49th legitimate PeerJS player can now connect and JOIN successfully
+      const legitConn = new MockDataConnection("legit-player-peer");
+      hostPeer.emit("connection", legitConn);
+      expect(legitConn.closed).toBe(false);
+      legitConn.simulateOpen();
+      legitConn.simulateData({ type: "JOIN", playerId: "p_legit", nickname: "שחקן" });
+      expect(legitConn.sent[0]).toMatchObject({
+        type: "JOIN_ACK",
+        playerId: "p_legit",
+        accepted: true,
+        assignedNickname: "שחקן",
+      });
+
+      host.dispose();
+    });
+
+    it("cancels handshake timeout on authenticated PeerJS JOIN/REJOIN and keeps connection open past timeout", async () => {
+      const peerNet = new MockPeerNetwork();
+      const onClientSubmit = vi.fn();
+      const host = createHostTransport(
+        {
+          onPeerStatusChange: vi.fn(),
+          onClientJoin: (_playerId, nickname) => ({
+            accepted: true,
+            assignedNickname: nickname || "אליס",
+          }),
+          onClientSubmit,
+          onClientLeave: vi.fn(),
+          onPeerDisconnected: vi.fn(),
+        },
+        {
+          peerFactory: peerNet.createPeer,
+          broadcastChannelFactory: () => null,
+          peerHandshakeTimeoutMs: 5_000,
+        },
+      );
+
+      host.start("AUTH1");
+      await flushMicrotasks();
+      const hostPeer = peerNet.getPeer(peerIdForRoom("AUTH1"))!;
+
+      const conn = new MockDataConnection("auth-peer");
+      hostPeer.emit("connection", conn);
+      conn.simulateOpen();
+      conn.simulateData({ type: "JOIN", playerId: "p_alice", nickname: "אליס" });
+
+      const ack = conn.sent[0] as Extract<HostToClientMessage, { type: "JOIN_ACK" }>;
+      expect(ack.accepted).toBe(true);
+      expect(typeof ack.reconnectToken).toBe("string");
+
+      // Advance well past peerHandshakeTimeoutMs -> authenticated connection stays open
+      vi.advanceTimersByTime(60_000);
+      expect(conn.closed).toBe(false);
+
+      conn.simulateData({
+        type: "SUBMIT_GUESS",
+        playerId: "p_alice",
+        round: 1,
+        guess: "אחיתופל",
+      });
+      expect(onClientSubmit).toHaveBeenCalledWith("p_alice", 1, "אחיתופל");
+
+      // REJOIN on a fresh connection also cancels its handshake timer
+      const rejoinConn = new MockDataConnection("rejoin-peer");
+      hostPeer.emit("connection", rejoinConn);
+      rejoinConn.simulateOpen();
+      rejoinConn.simulateData({
+        type: "REJOIN",
+        playerId: "p_alice",
+        reconnectToken: ack.reconnectToken,
+      });
+      expect(rejoinConn.sent[0]).toMatchObject({
+        type: "JOIN_ACK",
+        playerId: "p_alice",
+        accepted: true,
+      });
+
+      vi.advanceTimersByTime(60_000);
+      expect(rejoinConn.closed).toBe(false);
+
+      host.dispose();
+    });
+
+    it("closes unauthenticated PeerJS sockets promptly after rejected JOIN or REJOIN", async () => {
+      const peerNet = new MockPeerNetwork();
+      const host = createHostTransport(
+        {
+          onPeerStatusChange: vi.fn(),
+          onClientJoin: () => ({
+            accepted: false,
+            reason: "המשחק כבר התחיל",
+          }),
+          onClientSubmit: vi.fn(),
+          onClientLeave: vi.fn(),
+          onPeerDisconnected: vi.fn(),
+        },
+        {
+          peerFactory: peerNet.createPeer,
+          broadcastChannelFactory: () => null,
+          kickCloseDelayMs: 50,
+          peerHandshakeTimeoutMs: 10_000,
+        },
+      );
+
+      host.start("REJ02");
+      await flushMicrotasks();
+      const hostPeer = peerNet.getPeer(peerIdForRoom("REJ02"))!;
+
+      const rejectedJoinConn = new MockDataConnection("rejected-join");
+      hostPeer.emit("connection", rejectedJoinConn);
+      rejectedJoinConn.simulateOpen();
+      rejectedJoinConn.simulateData({ type: "JOIN", playerId: "p_denied", nickname: "חסום" });
+
+      expect(rejectedJoinConn.sent[0]).toMatchObject({
+        type: "JOIN_ACK",
+        playerId: "p_denied",
+        accepted: false,
+      });
+      expect(rejectedJoinConn.closed).toBe(false);
+
+      const rejectedRejoinConn = new MockDataConnection("rejected-rejoin");
+      hostPeer.emit("connection", rejectedRejoinConn);
+      rejectedRejoinConn.simulateOpen();
+      rejectedRejoinConn.simulateData({
+        type: "REJOIN",
+        playerId: "p_unknown",
+        reconnectToken: "a".repeat(64),
+      });
+      expect(rejectedRejoinConn.sent[0]).toMatchObject({
+        type: "JOIN_ACK",
+        playerId: "p_unknown",
+        accepted: false,
+      });
+      expect(rejectedRejoinConn.closed).toBe(false);
+
+      // After the brief flush delay (much shorter than 10s handshake timeout), both sockets close
+      vi.advanceTimersByTime(60);
+      expect(rejectedJoinConn.closed).toBe(true);
+      expect(rejectedRejoinConn.closed).toBe(true);
+
+      host.dispose();
+    });
+
+    it("clears pending handshake timers on dispose() and room-code rotation", async () => {
+      const peerNet = new MockPeerNetwork();
+      const host = createHostTransport(
+        {
+          onPeerStatusChange: vi.fn(),
+          onClientJoin: (_id, nick) => ({ accepted: true, assignedNickname: nick }),
+          onClientSubmit: vi.fn(),
+          onClientLeave: vi.fn(),
+          onPeerDisconnected: vi.fn(),
+        },
+        {
+          peerFactory: peerNet.createPeer,
+          broadcastChannelFactory: () => null,
+          peerHandshakeTimeoutMs: 5_000,
+          generateRoomCode: () => "NEXT1",
+        },
+      );
+
+      host.start("INIT1");
+      await flushMicrotasks();
+      const firstPeer = peerNet.getPeer(peerIdForRoom("INIT1"))!;
+
+      const staleConn = new MockDataConnection("stale-before-rotation");
+      const closeSpy = vi.spyOn(staleConn, "close");
+      hostPeerEmit(firstPeer, staleConn);
+
+      // Trigger room-code regeneration via unavailable-id on the active peer
+      firstPeer.emit("error", { type: "unavailable-id", message: "ID collision" });
+      await flushMicrotasks();
+      expect(host.roomCode).toBe("NEXT1");
+      expect(staleConn.closed).toBe(true);
+      const closesAfterRotation = closeSpy.mock.calls.length;
+
+      // Advancing timers must not trigger any stale handshake close callback
+      vi.advanceTimersByTime(10_000);
+      expect(closeSpy).toHaveBeenCalledTimes(closesAfterRotation);
+
+      // Open an unauthenticated connection on the new peer, then dispose()
+      const nextPeer = peerNet.getPeer(peerIdForRoom("NEXT1"))!;
+      const connBeforeDispose = new MockDataConnection("before-dispose");
+      const disposeCloseSpy = vi.spyOn(connBeforeDispose, "close");
+      hostPeerEmit(nextPeer, connBeforeDispose);
+
+      host.dispose();
+      expect(connBeforeDispose.closed).toBe(true);
+      const closesAfterDispose = disposeCloseSpy.mock.calls.length;
+
+      vi.advanceTimersByTime(10_000);
+      expect(disposeCloseSpy).toHaveBeenCalledTimes(closesAfterDispose);
+
+      function hostPeerEmit(peer: MockPeer, conn: MockDataConnection): void {
+        peer.emit("connection", conn);
+      }
     });
   });
 
@@ -1168,10 +1739,24 @@ describe("network module", () => {
       await flushMicrotasks();
 
       const now = Date.now();
-      host.broadcast(makeTestRoom({ code: "VER01", version: 5, updatedAt: now + 5000 }), sanitizeRoomForPeer);
+      host.broadcast(
+        makeTestRoom({ code: "VER01", version: 5, updatedAt: now + 5000 }),
+        sanitizeRoomForPeer,
+      );
+      // Duplicate equal-version packet should be dropped
+      host.broadcast(
+        makeTestRoom({ code: "VER01", version: 5, updatedAt: now + 5000 }),
+        sanitizeRoomForPeer,
+      );
       // Stale older packet should be ignored
-      host.broadcast(makeTestRoom({ code: "VER01", version: 3, updatedAt: now + 1000 }), sanitizeRoomForPeer);
-      host.broadcast(makeTestRoom({ code: "VER01", version: 6, updatedAt: now + 6000 }), sanitizeRoomForPeer);
+      host.broadcast(
+        makeTestRoom({ code: "VER01", version: 3, updatedAt: now + 1000 }),
+        sanitizeRoomForPeer,
+      );
+      host.broadcast(
+        makeTestRoom({ code: "VER01", version: 6, updatedAt: now + 6000 }),
+        sanitizeRoomForPeer,
+      );
 
       expect(receivedVersions).toEqual([5, 6]);
 
@@ -1251,7 +1836,7 @@ describe("network module", () => {
       expect(clientBob.status).toBe("ready");
 
       // Submit over BroadcastChannel
-      expect(clientAlice.submitGuess(1, "אחיתופל")).toBe(true);
+      expect(await clientAlice.submitGuess(1, "אחיתופל")).toBe(true);
       expect(onClientSubmit).toHaveBeenCalledWith("p_alice", 1, "אחיתופל");
 
       // Broadcast sanitized per-peer state over BroadcastChannel
@@ -1368,19 +1953,26 @@ describe("network module", () => {
       const setItemSpy = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
         throw new DOMException("Quota", "QuotaExceededError");
       });
+      const removeItemSpy = vi.spyOn(Storage.prototype, "removeItem").mockImplementation(() => {
+        throw new DOMException("Blocked", "SecurityError");
+      });
 
-      expect(() =>
-        savePlayerSession({
-          playerId: "p_priv",
-          roomCode: "PRIV1",
-          nickname: "אורח",
-          savedAt: Date.now(),
-        }),
-      ).not.toThrow();
-      expect(loadPlayerSession()).toBeNull();
-
-      getItemSpy.mockRestore();
-      setItemSpy.mockRestore();
+      try {
+        expect(() =>
+          savePlayerSession({
+            playerId: "p_priv",
+            roomCode: "PRIV1",
+            nickname: "אורח",
+            savedAt: Date.now(),
+          }),
+        ).not.toThrow();
+        expect(loadPlayerSession()).toBeNull();
+        expect(() => clearPlayerSession()).not.toThrow();
+      } finally {
+        getItemSpy.mockRestore();
+        setItemSpy.mockRestore();
+        removeItemSpy.mockRestore();
+      }
     });
   });
 
@@ -1427,9 +2019,7 @@ describe("network module", () => {
       expect(detectSafeBaseUrl({ href: "https://namesis.app/play#top" })).toBe(
         "https://namesis.app/play",
       );
-      expect(detectSafeBaseUrl({ href: "https://namesis.app/#top" })).toBe(
-        "https://namesis.app/",
-      );
+      expect(detectSafeBaseUrl({ href: "https://namesis.app/#top" })).toBe("https://namesis.app/");
       expect(detectSafeBaseUrl({ href: "file:///index.html" })).toBeNull();
     });
   });
@@ -1708,7 +2298,7 @@ describe("network module", () => {
       // Client MUST stay ready and NOT kill the healthy P2P connection
       expect(client.status).toBe("ready");
       expect(onHostDisconnected).not.toHaveBeenCalled();
-      expect(client.submitGuess(1, "עמית")).toBe(true);
+      expect(await client.submitGuess(1, "עמית")).toBe(true);
 
       client.dispose();
       host.dispose();
@@ -1739,8 +2329,3126 @@ describe("network module", () => {
           type: "REJOIN",
           playerId: "p_null_test",
           nickname: null,
+          reconnectToken: null,
         }),
       ).toBe(true);
+
+      // Valid reconnectToken accepted; malformed / short / oversized tokens rejected
+      const validToken = "a1b2c3d4e5f60718293a4b5c6d7e8f90";
+      expect(
+        isValidClientMessage({
+          type: "REJOIN",
+          playerId: "p_tok_test",
+          reconnectToken: validToken,
+        }),
+      ).toBe(true);
+      expect(
+        isValidHostMessage({
+          type: "JOIN_ACK",
+          playerId: "p_tok_test",
+          accepted: true,
+          reconnectToken: validToken,
+        }),
+      ).toBe(true);
+      expect(
+        isValidClientMessage({
+          type: "REJOIN",
+          playerId: "p_tok_test",
+          reconnectToken: "too-short",
+        }),
+      ).toBe(false);
+      expect(
+        isValidClientMessage({
+          type: "REJOIN",
+          playerId: "p_tok_test",
+          reconnectToken: "!".repeat(64),
+        }),
+      ).toBe(false);
+      expect(
+        isValidHostMessage({
+          type: "JOIN_ACK",
+          playerId: "p_tok_test",
+          accepted: true,
+          reconnectToken: "a".repeat(200),
+        }),
+      ).toBe(false);
+    });
+
+    it("rejects reserved host_ and bot_ playerIds (case-insensitive) in isValidClientMessage", () => {
+      const reservedIds = [
+        "host_ABC12",
+        "HOST_ABC12",
+        "Host_room1",
+        "  host_ABC12  ",
+        "bot_1",
+        "BOT_alpha",
+        "Bot_123_abc",
+        " bot_99",
+      ];
+
+      for (const id of reservedIds) {
+        expect(isReservedLocalPlayerId(id)).toBe(true);
+        expect(isValidClientMessage({ type: "JOIN", playerId: id, nickname: "מתחזה" })).toBe(false);
+        expect(isValidClientMessage({ type: "REJOIN", playerId: id, nickname: "מתחזה" })).toBe(
+          false,
+        );
+        expect(
+          isValidClientMessage({ type: "SUBMIT_GUESS", playerId: id, round: 1, guess: "דוד" }),
+        ).toBe(false);
+        expect(isValidClientMessage({ type: "LEAVE", playerId: id })).toBe(false);
+        expect(isValidClientMessage({ type: "PING", playerId: id, ts: 123 })).toBe(false);
+      }
+
+      // Normal human player IDs remain valid
+      expect(isReservedLocalPlayerId("p_abc123")).toBe(false);
+      expect(isReservedLocalPlayerId("my_host_fan")).toBe(false);
+      expect(isReservedLocalPlayerId("robot_1")).toBe(false);
+      expect(isValidClientMessage({ type: "JOIN", playerId: "p_abc123", nickname: "דנה" })).toBe(
+        true,
+      );
+    });
+
+    it("blocks remote JOIN, REJOIN, SUBMIT_GUESS, and LEAVE on host and bot seats across PeerJS, BroadcastChannel, and HTTP relay", async () => {
+      resetMemoryStoreForTests();
+      const peerNet = new MockPeerNetwork();
+      const bcNet = new MockBroadcastChannelHub();
+      const relayFetch = async (input: string, init?: RequestInit): Promise<Response> => {
+        const req = new Request(`https://namesis.netlify.app${input}`, {
+          method: init?.method ?? "POST",
+          headers: init?.headers,
+          body: init?.body,
+        });
+        return relayHandler(req);
+      };
+
+      const roomCode = "GUARD";
+      const hostId = `host_${roomCode}`;
+      const botId = "bot_m1_abcd";
+      const customHostId = "p_local_host_flag";
+      const customBotId = "p_local_bot_flag";
+      const secretHostGuess = "אחיתופל";
+
+      const room = makeTestRoom({ code: roomCode, phase: "input" });
+      room.players[hostId] = {
+        id: hostId,
+        nickname: "מארח",
+        score: 0,
+        isBot: false,
+        isHost: true,
+        connected: true,
+        joinedMidRound: false,
+        streak: 0,
+        validRounds: 0,
+        firstPlaceCount: 0,
+        bestRarityCount: null,
+      };
+      room.players[botId] = {
+        id: botId,
+        nickname: "בוט-דני",
+        score: 0,
+        isBot: true,
+        isHost: false,
+        connected: true,
+        joinedMidRound: false,
+        streak: 0,
+        validRounds: 0,
+        firstPlaceCount: 0,
+        bestRarityCount: null,
+      };
+      // Non-prefixed seats marked isHost/isBot to verify hostTransport's own defense-in-depth guard
+      room.players[customHostId] = { ...room.players[hostId]!, id: customHostId };
+      room.players[customBotId] = { ...room.players[botId]!, id: customBotId };
+      room.submissions[1] = {
+        ...room.submissions[1],
+        [hostId]: {
+          playerId: hostId,
+          rawName: secretHostGuess,
+          normalizedName: secretHostGuess,
+          submittedAt: Date.now(),
+        },
+        [customHostId]: {
+          playerId: customHostId,
+          rawName: secretHostGuess,
+          normalizedName: secretHostGuess,
+          submittedAt: Date.now(),
+        },
+      };
+      room.submittedPlayerIds = [hostId, customHostId];
+
+      const onClientJoin = vi.fn<HostTransportCallbacks["onClientJoin"]>((_id, nick) => ({
+        accepted: true,
+        assignedNickname: nick,
+        room: sanitizeRoomForPeer(room, _id),
+      }));
+      const onClientSubmit = vi.fn();
+      const onClientLeave = vi.fn();
+
+      const host = createHostTransport(
+        {
+          onPeerStatusChange: vi.fn(),
+          onClientJoin,
+          onClientSubmit,
+          onClientLeave,
+          onPeerDisconnected: vi.fn(),
+        },
+        {
+          peerFactory: peerNet.createPeer,
+          eagerPeerFallback: true,
+          broadcastChannelFactory: bcNet.create,
+          relayFetch,
+          relayPollIntervalMs: 100,
+        },
+      );
+
+      host.start(roomCode);
+      await flushMicrotasks();
+      host.broadcast(room, sanitizeRoomForPeer);
+      await flushMicrotasks();
+
+      const hostPeer = peerNet.getPeer(peerIdForRoom(roomCode))!;
+
+      // 1. PeerJS: reserved prefixes rejected with INVALID_MESSAGE; isHost/isBot non-prefixed seats rejected with JOIN_ACK(accepted: false)
+      // Use a fresh unauthenticated connection per target so each 4-message probe stays below
+      // the per-connection invalid-message strike threshold.
+      for (const targetId of [hostId, `HOST_${roomCode}`, botId, "Bot_99"]) {
+        const peerAttacker = new MockDataConnection(`peer-attacker-${targetId}`);
+        hostPeer.emit("connection", peerAttacker);
+        peerAttacker.simulateOpen();
+        peerAttacker.simulateData({ type: "JOIN", playerId: targetId, nickname: "Hijack" });
+        peerAttacker.simulateData({ type: "REJOIN", playerId: targetId, nickname: "Hijack" });
+        peerAttacker.simulateData({
+          type: "SUBMIT_GUESS",
+          playerId: targetId,
+          round: 1,
+          guess: "דוד",
+        });
+        peerAttacker.simulateData({ type: "LEAVE", playerId: targetId });
+
+        expect(peerAttacker.sent).toHaveLength(4);
+        for (const msg of peerAttacker.sent) {
+          expect(msg).toMatchObject({ type: "ERROR", code: "INVALID_MESSAGE" });
+          expect(JSON.stringify(msg)).not.toContain(secretHostGuess);
+        }
+        peerAttacker.close();
+      }
+
+      for (const localFlagId of [customHostId, customBotId]) {
+        const peerAttacker = new MockDataConnection(`peer-attacker-${localFlagId}`);
+        hostPeer.emit("connection", peerAttacker);
+        peerAttacker.simulateOpen();
+        peerAttacker.simulateData({ type: "JOIN", playerId: localFlagId, nickname: "Hijack" });
+        peerAttacker.simulateData({ type: "REJOIN", playerId: localFlagId, nickname: "Hijack" });
+        peerAttacker.simulateData({
+          type: "SUBMIT_GUESS",
+          playerId: localFlagId,
+          round: 1,
+          guess: "דוד",
+        });
+        peerAttacker.simulateData({ type: "LEAVE", playerId: localFlagId });
+
+        expect(peerAttacker.sent[0]).toMatchObject({
+          type: "JOIN_ACK",
+          playerId: localFlagId,
+          accepted: false,
+        });
+        expect(peerAttacker.sent[1]).toMatchObject({
+          type: "JOIN_ACK",
+          playerId: localFlagId,
+          accepted: false,
+        });
+        expect(peerAttacker.sent[2]).toMatchObject({ type: "ERROR", code: "UNAUTHORIZED" });
+        expect(peerAttacker.sent[3]).toMatchObject({ type: "ERROR", code: "UNAUTHORIZED" });
+        expect(JSON.stringify(peerAttacker.sent)).not.toContain(secretHostGuess);
+        peerAttacker.close();
+      }
+
+      // 2. BroadcastChannel: reserved prefixes dropped at envelope validation; isHost/isBot seats rejected with JOIN_ACK(accepted: false)
+      const bcAttacker = bcNet.create(BROADCAST_CHANNEL_NAME);
+      const bcReceived: unknown[] = [];
+      bcAttacker.onmessage = (ev) => bcReceived.push(ev.data);
+
+      for (const targetId of [hostId, botId]) {
+        bcAttacker.postMessage({
+          channel: BROADCAST_CHANNEL_NAME,
+          roomCode,
+          direction: "c2h",
+          senderId: "bc_attacker_reserved",
+          payload: { type: "JOIN", playerId: targetId, nickname: "Hijack" },
+        });
+        bcAttacker.postMessage({
+          channel: BROADCAST_CHANNEL_NAME,
+          roomCode,
+          direction: "c2h",
+          senderId: "bc_attacker_reserved",
+          payload: { type: "REJOIN", playerId: targetId, nickname: "Hijack" },
+        });
+        bcAttacker.postMessage({
+          channel: BROADCAST_CHANNEL_NAME,
+          roomCode,
+          direction: "c2h",
+          senderId: "bc_attacker_reserved",
+          payload: { type: "SUBMIT_GUESS", playerId: targetId, round: 1, guess: "דוד" },
+        });
+        bcAttacker.postMessage({
+          channel: BROADCAST_CHANNEL_NAME,
+          roomCode,
+          direction: "c2h",
+          senderId: "bc_attacker_reserved",
+          payload: { type: "LEAVE", playerId: targetId },
+        });
+      }
+      expect(bcReceived).toHaveLength(0);
+
+      bcAttacker.postMessage({
+        channel: BROADCAST_CHANNEL_NAME,
+        roomCode,
+        direction: "c2h",
+        senderId: "bc_attacker_flag",
+        payload: { type: "JOIN", playerId: customHostId, nickname: "Hijack" },
+      });
+      expect(bcReceived).toHaveLength(1);
+      expect(bcReceived[0]).toMatchObject({
+        direction: "h2c",
+        targetId: "bc_attacker_flag",
+        payload: { type: "JOIN_ACK", playerId: customHostId, accepted: false },
+      });
+      expect(JSON.stringify(bcReceived)).not.toContain(secretHostGuess);
+
+      // 3. HTTP relay: reserved prefixes and isHost/isBot seats rejected and never leak secret guess
+      const postRelay = async (body: Record<string, unknown>) => {
+        const res = await relayFetch("/api/room", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        });
+        return (await res.json()) as Record<string, unknown>;
+      };
+
+      const relayCases: Array<{
+        senderId: string;
+        targetId: string;
+        expectType: "RELAY_EDGE_REJECT" | "JOIN_ACK";
+      }> = [
+        { senderId: "relay_atk_host", targetId: hostId, expectType: "RELAY_EDGE_REJECT" },
+        { senderId: "relay_atk_bot", targetId: botId, expectType: "RELAY_EDGE_REJECT" },
+        { senderId: "relay_atk_flag", targetId: customHostId, expectType: "JOIN_ACK" },
+      ];
+
+      for (const tc of relayCases) {
+        let clientToken: string | undefined;
+        let lastSeq = 0;
+        const payloads: Array<{
+          payload: Record<string, unknown>;
+          expectKind: "RELAY_EDGE_REJECT" | "JOIN_ACK" | "SLOT_RECLAIMED";
+        }> = [
+          {
+            payload: { type: "JOIN", playerId: tc.targetId, nickname: "Hijack" },
+            expectKind: tc.expectType,
+          },
+          {
+            payload: { type: "REJOIN", playerId: tc.targetId, nickname: "Hijack" },
+            expectKind: tc.expectType,
+          },
+          {
+            payload: { type: "SUBMIT_GUESS", playerId: tc.targetId, round: 1, guess: "דוד" },
+            expectKind:
+              tc.expectType === "RELAY_EDGE_REJECT" ? "RELAY_EDGE_REJECT" : "SLOT_RECLAIMED",
+          },
+          {
+            payload: { type: "LEAVE", playerId: tc.targetId },
+            expectKind:
+              tc.expectType === "RELAY_EDGE_REJECT" ? "RELAY_EDGE_REJECT" : "SLOT_RECLAIMED",
+          },
+        ];
+
+        for (const step of payloads) {
+          const sent = await postRelay({
+            action: "client_send",
+            code: roomCode,
+            senderId: tc.senderId,
+            ...(clientToken ? { clientToken } : {}),
+            payload: step.payload,
+          });
+          if (step.expectKind === "RELAY_EDGE_REJECT") {
+            // Reserved host_/bot_ playerIds are rejected at the HTTP relay boundary
+            expect(sent).toMatchObject({ ok: false, error: "INVALID_PAYLOAD" });
+            expect(sent["clientToken"]).toBeUndefined();
+            expect(JSON.stringify(sent)).not.toContain(secretHostGuess);
+
+            const polled = await postRelay({
+              action: "client_poll",
+              code: roomCode,
+              senderId: tc.senderId,
+              clientToken: "unissued",
+              afterSeq: lastSeq,
+            });
+            expect(polled).toMatchObject({ ok: false, error: "FORBIDDEN" });
+            expect(JSON.stringify(polled)).not.toContain(secretHostGuess);
+            continue;
+          }
+          if (step.expectKind === "SLOT_RECLAIMED") {
+            // Prior rejected JOIN_ACK revoked the sender slot on delivery
+            expect(sent).toMatchObject({ ok: false, error: "FORBIDDEN" });
+            expect(JSON.stringify(sent)).not.toContain(secretHostGuess);
+
+            const polled = await postRelay({
+              action: "client_poll",
+              code: roomCode,
+              senderId: tc.senderId,
+              clientToken,
+              afterSeq: lastSeq,
+            });
+            expect(polled).toMatchObject({ ok: false, error: "FORBIDDEN" });
+            expect(JSON.stringify(polled)).not.toContain(secretHostGuess);
+            continue;
+          }
+          if (typeof sent["clientToken"] === "string") {
+            clientToken = sent["clientToken"];
+          }
+
+          await vi.advanceTimersByTimeAsync(150);
+          for (let i = 0; i < 30; i += 1) {
+            await Promise.resolve();
+          }
+
+          const polled = await postRelay({
+            action: "client_poll",
+            code: roomCode,
+            senderId: tc.senderId,
+            clientToken,
+            afterSeq: lastSeq,
+          });
+          const msgs =
+            (polled["messages"] as Array<{ seq: number; payload: HostToClientMessage }>) ?? [];
+          expect(msgs.length).toBeGreaterThanOrEqual(1);
+          lastSeq = msgs[msgs.length - 1]!.seq;
+          expect(msgs[0]!.payload).toMatchObject({
+            type: "JOIN_ACK",
+            playerId: tc.targetId,
+            accepted: false,
+          });
+          expect(JSON.stringify(polled)).not.toContain(secretHostGuess);
+        }
+      }
+
+      // Host callbacks were NEVER invoked for any attack across any transport
+      expect(onClientJoin).not.toHaveBeenCalled();
+      expect(onClientSubmit).not.toHaveBeenCalled();
+      expect(onClientLeave).not.toHaveBeenCalled();
+
+      bcAttacker.close();
+      host.dispose();
+      resetMemoryStoreForTests();
+    });
+
+    it("tracks PeerJS reconnectState attempts and recovers cleanly via manual reconnect()", async () => {
+      const peerNet = new MockPeerNetwork();
+      const reconnectHistory: Array<{
+        state: string;
+        attempt: number;
+        maxAttempts: number;
+        reason: string | null;
+      }> = [];
+      const onHostDisconnected = vi.fn();
+
+      const host = createHostTransport(
+        {
+          onPeerStatusChange: vi.fn(),
+          onClientJoin: (_id, nick) => ({
+            accepted: true,
+            assignedNickname: nick || "נועם",
+            room: sanitizeRoomForPeer(makeTestRoom({ code: "MAN99" }), _id),
+          }),
+          onClientSubmit: vi.fn(),
+          onClientLeave: vi.fn(),
+          onPeerDisconnected: vi.fn(),
+        },
+        {
+          peerFactory: peerNet.createPeer,
+          broadcastChannelFactory: () => null,
+        },
+      );
+
+      host.start("MAN99");
+      await flushMicrotasks();
+
+      let blockClientNetwork = false;
+      const clientPeerFactory = (id?: string) => {
+        if (blockClientNetwork) {
+          throw new Error("Simulated client offline");
+        }
+        return peerNet.createPeer(id);
+      };
+
+      const client = createClientTransport(
+        {
+          onStatusChange: vi.fn(),
+          onReconnectStateChange: (s) => reconnectHistory.push({ ...s }),
+          onRoomSync: vi.fn(),
+          onJoinAck: vi.fn(),
+          onKicked: vi.fn(),
+          onError: vi.fn(),
+          onHostDisconnected,
+        },
+        {
+          peerFactory: clientPeerFactory,
+          broadcastChannelFactory: () => null,
+          reconnectBaseDelayMs: 250,
+          maxReconnectAttempts: 2,
+        },
+      );
+
+      client.connect("MAN99", "p_noam", "נועם");
+      await flushMicrotasks();
+      expect(client.status).toBe("ready");
+
+      // Simulate client network drop -> exhaust 2 automatic retries -> offline
+      blockClientNetwork = true;
+      const hostPeer = peerNet.getPeer(peerIdForRoom("MAN99"))!;
+      hostPeer.connections[0]!.close();
+      expect(client.reconnectState).toEqual({
+        state: "reconnecting",
+        attempt: 1,
+        maxAttempts: 2,
+        reason: null,
+      });
+
+      vi.advanceTimersByTime(250);
+      await flushMicrotasks();
+      expect(client.reconnectState).toEqual({
+        state: "reconnecting",
+        attempt: 2,
+        maxAttempts: 2,
+        reason: null,
+      });
+
+      vi.advanceTimersByTime(500);
+      await flushMicrotasks();
+      expect(client.status).toBe("offline");
+      expect(client.reconnectState).toEqual({
+        state: "offline",
+        attempt: 2,
+        maxAttempts: 2,
+        reason: "connection_lost",
+      });
+      expect(onHostDisconnected).toHaveBeenCalledTimes(1);
+      expect(await client.submitGuess(1, "אחיתופל")).toBe(false);
+
+      // Client network returns -> manual reconnect() resets counters and rejoins cleanly
+      blockClientNetwork = false;
+      expect(client.reconnect()).toBe(true);
+      expect(client.status).toBe("reconnecting");
+      expect(client.reconnectState).toEqual({
+        state: "reconnecting",
+        attempt: 1,
+        maxAttempts: 2,
+        reason: null,
+      });
+
+      await flushMicrotasks();
+      expect(client.status).toBe("ready");
+      expect(client.reconnectState).toEqual({
+        state: "idle",
+        attempt: 0,
+        maxAttempts: 2,
+        reason: null,
+      });
+      expect(await client.submitGuess(1, "אחיתופל")).toBe(true);
+      expect(
+        reconnectHistory.some((s) => s.state === "offline" && s.reason === "connection_lost"),
+      ).toBe(true);
+
+      client.dispose();
+      host.dispose();
+    });
+
+    it("caps concurrent PeerJS connections and bound peers at MAX_PLAYERS_PER_ROOM while allowing REJOIN and post-leave joins", async () => {
+      const peerNet = new MockPeerNetwork();
+      const onClientJoin = vi.fn((_id: string, nick: string) => ({
+        accepted: true,
+        assignedNickname: nick,
+      }));
+      const host = createHostTransport(
+        {
+          onPeerStatusChange: vi.fn(),
+          onClientJoin,
+          onClientSubmit: vi.fn(),
+          onClientLeave: vi.fn(),
+          onPeerDisconnected: vi.fn(),
+        },
+        {
+          peerFactory: peerNet.createPeer,
+          broadcastChannelFactory: () => null,
+          relayFetch: null,
+        },
+      );
+
+      host.start("CAP11");
+      await Promise.resolve();
+      const hostPeer = peerNet.getPeer(peerIdForRoom("CAP11"))!;
+      expect(hostPeer).toBeDefined();
+
+      // 1. Bind MAX_PLAYERS_PER_ROOM distinct PeerJS players
+      const boundConns: MockDataConnection[] = [];
+      let firstReconnectToken = "";
+      for (let i = 1; i <= MAX_PLAYERS_PER_ROOM; i += 1) {
+        const hostConn = new MockDataConnection(`peer-player-${i}`);
+        hostPeer.emit("connection", hostConn);
+        hostConn.simulateOpen();
+        hostConn.simulateData({
+          type: "JOIN",
+          playerId: `p_${i}`,
+          nickname: `Player ${i}`,
+        });
+        const ack = hostConn.sent.at(-1) as Extract<HostToClientMessage, { type: "JOIN_ACK" }>;
+        expect(ack.accepted).toBe(true);
+        if (i === 1) {
+          firstReconnectToken = ack.reconnectToken!;
+        }
+        boundConns.push(hostConn);
+      }
+
+      // 2. Next JOIN beyond MAX_PLAYERS_PER_ROOM is rejected with JOIN_ACK accepted: false
+      const overflowConn = new MockDataConnection("peer-overflow");
+      hostPeer.emit("connection", overflowConn);
+      overflowConn.simulateOpen();
+      overflowConn.simulateData({
+        type: "JOIN",
+        playerId: "p_overflow",
+        nickname: "Overflow",
+      });
+      expect(overflowConn.sent.at(-1)).toMatchObject({
+        type: "JOIN_ACK",
+        playerId: "p_overflow",
+        accepted: false,
+      });
+      expect(onClientJoin).toHaveBeenCalledTimes(MAX_PLAYERS_PER_ROOM);
+      overflowConn.close();
+
+      // 3. Returning player can still REJOIN the full room with valid reconnectToken
+      const rejoinConn = new MockDataConnection("peer-player-1-rejoin");
+      hostPeer.emit("connection", rejoinConn);
+      rejoinConn.simulateOpen();
+      rejoinConn.simulateData({
+        type: "REJOIN",
+        playerId: "p_1",
+        nickname: "Player 1",
+        reconnectToken: firstReconnectToken,
+      });
+      expect(rejoinConn.sent.at(-1)).toMatchObject({
+        type: "JOIN_ACK",
+        playerId: "p_1",
+        accepted: true,
+      });
+      boundConns[0] = rejoinConn;
+
+      // 4. Unauthenticated connections beyond MAX_PLAYERS_PER_ROOM * 2 are closed immediately
+      const unauthConns: MockDataConnection[] = [];
+      const remainingSlots = MAX_PLAYERS_PER_ROOM * 2 - MAX_PLAYERS_PER_ROOM;
+      for (let i = 0; i < remainingSlots; i += 1) {
+        const c = new MockDataConnection(`unauth-${i}`);
+        hostPeer.emit("connection", c);
+        expect(c.closed).toBe(false);
+        unauthConns.push(c);
+      }
+      const rejectedConn = new MockDataConnection("unauth-overflow");
+      hostPeer.emit("connection", rejectedConn);
+      expect(rejectedConn.closed).toBe(true);
+
+      for (const c of unauthConns) {
+        c.close();
+      }
+
+      // 5. Departing player (LEAVE) frees a seat so a new player can join
+      boundConns[1]!.simulateData({ type: "LEAVE", playerId: "p_2" });
+      const replacementConn = new MockDataConnection("peer-replacement");
+      hostPeer.emit("connection", replacementConn);
+      replacementConn.simulateOpen();
+      replacementConn.simulateData({
+        type: "JOIN",
+        playerId: "p_replacement",
+        nickname: "Replacement",
+      });
+      expect(replacementConn.sent.at(-1)).toMatchObject({
+        type: "JOIN_ACK",
+        playerId: "p_replacement",
+        accepted: true,
+      });
+
+      host.dispose();
+    });
+
+    it("persists, loads, prunes expired/corrupted host sessions, and handles private-mode storage errors safely", () => {
+      const now = Date.now();
+      const room: RoomState = {
+        code: "HST99",
+        phase: "input",
+        round: 2,
+        constraint: "none",
+        usedConstraints: [],
+        settings: { ...DEFAULT_GAME_SETTINGS, hostPlays: true },
+        phaseStartedAt: now,
+        roundEndsAt: now + 20_000,
+        roundRemainingMs: 20_000,
+        roundTotalDurationMs: 30_000,
+        roundToken: 2,
+        isFinalizingRound: false,
+        isPaused: false,
+        players: {
+          host_HST99: {
+            id: "host_HST99",
+            nickname: "מארח",
+            score: 100,
+            isBot: false,
+            isHost: true,
+            connected: true,
+            joinedMidRound: false,
+            streak: 1,
+            validRounds: 1,
+            firstPlaceCount: 1,
+            bestRarityCount: 12,
+          },
+          p_alice: {
+            id: "p_alice",
+            nickname: "אליס",
+            score: 70,
+            isBot: false,
+            isHost: false,
+            connected: true,
+            joinedMidRound: false,
+            streak: 0,
+            validRounds: 1,
+            firstPlaceCount: 0,
+            bestRarityCount: 80,
+          },
+        },
+        submissions: {
+          2: {
+            p_alice: {
+              playerId: "p_alice",
+              rawName: "אחיתופל",
+              normalizedName: "אחיתופל",
+              submittedAt: now,
+            },
+          },
+        },
+        submittedPlayerIds: ["p_alice"],
+        roundResults: {},
+        rarestOverall: null,
+        mostCommonOverall: null,
+        mostConsistentPlayer: null,
+        totalDuplicateCollisions: 0,
+        version: 4,
+        updatedAt: now,
+      };
+
+      saveHostSession({
+        roomCode: "HST99",
+        relayHostToken: "host_tok_abc",
+        hostNickname: "מארח",
+        localPlayerId: "host_HST99",
+        room,
+        savedAt: now,
+      });
+
+      const loaded = loadHostSession();
+      expect(loaded).not.toBeNull();
+      expect(loaded?.roomCode).toBe("HST99");
+      expect(loaded?.relayHostToken).toBe("host_tok_abc");
+      expect(loaded?.hostNickname).toBe("מארח");
+      expect(loaded?.localPlayerId).toBe("host_HST99");
+      expect(loaded?.room.submissions[2]?.["p_alice"]?.rawName).toBe("אחיתופל");
+
+      // Expired host session is pruned automatically
+      saveHostSession({
+        roomCode: "HST99",
+        relayHostToken: "host_tok_abc",
+        hostNickname: "מארח",
+        localPlayerId: "host_HST99",
+        room,
+        savedAt: now - 3 * 60 * 60 * 1000,
+      });
+      expect(loadHostSession()).toBeNull();
+      expect(localStorage.getItem(HOST_SESSION_STORAGE_KEY)).toBeNull();
+
+      // Corrupted JSON is pruned automatically without throwing
+      localStorage.setItem(HOST_SESSION_STORAGE_KEY, "{not-valid-json");
+      expect(() => loadHostSession()).not.toThrow();
+      expect(loadHostSession()).toBeNull();
+      expect(localStorage.getItem(HOST_SESSION_STORAGE_KEY)).toBeNull();
+
+      // Private-mode QuotaExceededError / SecurityError never throws
+      const setItemSpy = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+        throw new Error("QuotaExceededError");
+      });
+      expect(() =>
+        saveHostSession({
+          roomCode: "HST99",
+          relayHostToken: "host_tok_abc",
+          hostNickname: "מארח",
+          localPlayerId: "host_HST99",
+          room,
+          savedAt: now,
+        }),
+      ).not.toThrow();
+      setItemSpy.mockRestore();
+
+      // Explicit clear removes the record
+      saveHostSession({
+        roomCode: "HST99",
+        relayHostToken: "host_tok_abc",
+        hostNickname: "מארח",
+        localPlayerId: null,
+        room,
+        savedAt: now,
+      });
+      expect(localStorage.getItem(HOST_SESSION_STORAGE_KEY)).not.toBeNull();
+      clearHostSession();
+      expect(localStorage.getItem(HOST_SESSION_STORAGE_KEY)).toBeNull();
+    });
+
+    it("rejects solo-flagged host session payloads while preserving empty relayHostToken multiplayer sessions", () => {
+      const now = Date.now();
+      const room: RoomState = {
+        code: "MP001",
+        phase: "lobby",
+        round: 1,
+        constraint: "none",
+        usedConstraints: [],
+        settings: { ...DEFAULT_GAME_SETTINGS, roundsCount: 5, hostPlays: true },
+        phaseStartedAt: now,
+        roundEndsAt: null,
+        roundRemainingMs: 0,
+        roundTotalDurationMs: 0,
+        isPaused: false,
+        roundToken: 0,
+        isFinalizingRound: false,
+        players: {
+          host_MP001: {
+            id: "host_MP001",
+            nickname: "מארח",
+            score: 0,
+            isBot: false,
+            isHost: true,
+            connected: true,
+            joinedMidRound: false,
+            streak: 0,
+            validRounds: 0,
+            firstPlaceCount: 0,
+            bestRarityCount: null,
+          },
+        },
+        submissions: {},
+        submittedPlayerIds: [],
+        roundResults: {},
+        rarestOverall: null,
+        mostCommonOverall: null,
+        mostConsistentPlayer: null,
+        totalDuplicateCollisions: 0,
+        version: 1,
+        updatedAt: now,
+      };
+
+      // PeerJS-only / test-mode multiplayer host with empty relayHostToken is valid
+      saveHostSession({
+        roomCode: "MP001",
+        relayHostToken: "",
+        hostNickname: "מארח",
+        localPlayerId: "host_MP001",
+        room,
+        savedAt: now,
+      });
+      const loadedEmptyToken = loadHostSession();
+      expect(loadedEmptyToken).not.toBeNull();
+      expect(loadedEmptyToken?.roomCode).toBe("MP001");
+      expect(loadedEmptyToken?.relayHostToken).toBe("");
+      expect(loadedEmptyToken?.isSolo).toBe(false);
+
+      // Attempting to save a solo-flagged session is ignored and leaves existing multiplayer session intact
+      saveHostSession({
+        roomCode: "SOLO1",
+        relayHostToken: "",
+        hostNickname: "שחקן",
+        localPlayerId: "host_SOLO1",
+        isSolo: true,
+        room: { ...room, code: "SOLO1" },
+        savedAt: now + 1000,
+      });
+      expect(loadHostSession()?.roomCode).toBe("MP001");
+
+      // Stored payloads flagged with isSolo, soloMode, or isSoloSession are rejected and pruned
+      for (const soloFlag of [
+        { isSolo: true },
+        { soloMode: true },
+        { isSoloSession: true },
+        { isSolo: "true" },
+      ]) {
+        localStorage.setItem(
+          HOST_SESSION_STORAGE_KEY,
+          JSON.stringify({
+            roomCode: "MP001",
+            relayHostToken: "",
+            hostNickname: "שחקן",
+            localPlayerId: "host_MP001",
+            room,
+            savedAt: now,
+            ...soloFlag,
+          }),
+        );
+        expect(loadHostSession()).toBeNull();
+        expect(localStorage.getItem(HOST_SESSION_STORAGE_KEY)).toBeNull();
+      }
+
+      // Legacy multiplayer payloads without an explicit isSolo field remain valid
+      localStorage.setItem(
+        HOST_SESSION_STORAGE_KEY,
+        JSON.stringify({
+          roomCode: "MP001",
+          relayHostToken: "",
+          hostNickname: "מארח",
+          localPlayerId: "host_MP001",
+          room,
+          savedAt: now,
+        }),
+      );
+      const legacyLoaded = loadHostSession();
+      expect(legacyLoaded).not.toBeNull();
+      expect(legacyLoaded?.roomCode).toBe("MP001");
+      expect(legacyLoaded?.isSolo).toBe(false);
+    });
+
+    it("persists, updates, validates, and guards solo career stats in localStorage", () => {
+      clearSoloCareerStats();
+      expect(loadSoloCareerStats()).toBeNull();
+
+      // 1. First game win with score 320 and rarest name "אביגילון" (14)
+      const first = recordSoloGameResult(
+        { won: true, score: 320, rarestName: { name: "אביגילון", count: 14 } },
+        1_700_000_000_000,
+      );
+      expect(first.isNewBestScore).toBe(true);
+      expect(first.isNewRarestName).toBe(true);
+      expect(first.stats).toEqual({
+        version: 1,
+        gamesPlayed: 1,
+        wins: 1,
+        currentStreak: 1,
+        bestStreak: 1,
+        bestScore: 320,
+        rarestName: { name: "אביגילון", count: 14 },
+        updatedAt: 1_700_000_000_000,
+      });
+      expect(loadSoloCareerStats()).toEqual(first.stats);
+
+      // 2. Second win beats best score and rarest name, extends streak to 2
+      const second = recordSoloGameResult(
+        { won: true, score: 450, rarestName: { name: "אחיתופל", count: 9 } },
+        1_700_000_001_000,
+      );
+      expect(second.isNewBestScore).toBe(true);
+      expect(second.isNewRarestName).toBe(true);
+      expect(second.stats.gamesPlayed).toBe(2);
+      expect(second.stats.wins).toBe(2);
+      expect(second.stats.currentStreak).toBe(2);
+      expect(second.stats.bestStreak).toBe(2);
+      expect(second.stats.bestScore).toBe(450);
+      expect(second.stats.rarestName).toEqual({ name: "אחיתופל", count: 9 });
+
+      // 3. Third game loss with tied score (450) and more common name resets currentStreak only
+      const third = recordSoloGameResult(
+        { won: false, score: 450, rarestName: { name: "נועה", count: 5000 } },
+        1_700_000_002_000,
+      );
+      expect(third.isNewBestScore).toBe(false);
+      expect(third.isNewRarestName).toBe(false);
+      expect(third.stats.gamesPlayed).toBe(3);
+      expect(third.stats.wins).toBe(2);
+      expect(third.stats.currentStreak).toBe(0);
+      expect(third.stats.bestStreak).toBe(2);
+      expect(third.stats.bestScore).toBe(450);
+      expect(third.stats.rarestName).toEqual({ name: "אחיתופל", count: 9 });
+
+      // 4. Zero-point first game does not flag isNewBestScore
+      clearSoloCareerStats();
+      const zeroGame = recordSoloGameResult({ won: false, score: 0, rarestName: null });
+      expect(zeroGame.isNewBestScore).toBe(false);
+      expect(zeroGame.isNewRarestName).toBe(false);
+      expect(zeroGame.stats.gamesPlayed).toBe(1);
+      expect(zeroGame.stats.bestScore).toBe(0);
+
+      // 5. Malformed, wrong-version, negative, or inconsistent JSON is safely discarded
+      const invalidPayloads = [
+        "{not-json",
+        "[]",
+        JSON.stringify({
+          version: 2,
+          gamesPlayed: 1,
+          wins: 1,
+          currentStreak: 1,
+          bestStreak: 1,
+          bestScore: 100,
+          rarestName: null,
+          updatedAt: 1,
+        }),
+        JSON.stringify({
+          version: 1,
+          gamesPlayed: -1,
+          wins: 0,
+          currentStreak: 0,
+          bestStreak: 0,
+          bestScore: 0,
+          rarestName: null,
+          updatedAt: 1,
+        }),
+        JSON.stringify({
+          version: 1,
+          gamesPlayed: 1,
+          wins: 2,
+          currentStreak: 0,
+          bestStreak: 0,
+          bestScore: 100,
+          rarestName: null,
+          updatedAt: 1,
+        }),
+        JSON.stringify({
+          version: 1,
+          gamesPlayed: 2,
+          wins: 1,
+          currentStreak: 2,
+          bestStreak: 1,
+          bestScore: 100,
+          rarestName: null,
+          updatedAt: 1,
+        }),
+        JSON.stringify({
+          version: 1,
+          gamesPlayed: 1.5,
+          wins: 1,
+          currentStreak: 1,
+          bestStreak: 1,
+          bestScore: 100,
+          rarestName: null,
+          updatedAt: 1,
+        }),
+      ];
+      for (const payload of invalidPayloads) {
+        localStorage.setItem(getSoloCareerStatsStorageKey("IL"), payload);
+        expect(() => loadSoloCareerStats()).not.toThrow();
+        expect(loadSoloCareerStats()).toBeNull();
+      }
+
+      // 6. Malformed rarestName inside otherwise valid payload is safely nulled
+      localStorage.setItem(
+        getSoloCareerStatsStorageKey("IL"),
+        JSON.stringify({
+          version: 1,
+          gamesPlayed: 2,
+          wins: 1,
+          currentStreak: 1,
+          bestStreak: 1,
+          bestScore: 210,
+          rarestName: { name: "בדוי", count: -5 },
+          updatedAt: 100,
+        }),
+      );
+      const sanitized = loadSoloCareerStats();
+      expect(sanitized).not.toBeNull();
+      expect(sanitized?.bestScore).toBe(210);
+      expect(sanitized?.rarestName).toBeNull();
+
+      // 6b. Country-scoped isolation & legacy v1 IL migration
+      clearSoloCareerStats("IL");
+      clearSoloCareerStats("US");
+      const legacyIlStats = {
+        version: 1,
+        gamesPlayed: 4,
+        wins: 3,
+        currentStreak: 2,
+        bestStreak: 3,
+        bestScore: 520,
+        rarestName: { name: "עתליה", count: 11 },
+        updatedAt: 1_700_000_050_000,
+      };
+      localStorage.setItem(SOLO_CAREER_STATS_STORAGE_KEY, JSON.stringify(legacyIlStats));
+
+      const migratedIl = loadSoloCareerStats("IL");
+      expect(migratedIl).toEqual(legacyIlStats);
+      expect(localStorage.getItem(getSoloCareerStatsStorageKey("IL"))).toBeTruthy();
+      expect(localStorage.getItem(SOLO_CAREER_STATS_STORAGE_KEY)).toBeNull();
+      expect(loadSoloCareerStats("US")).toBeNull();
+
+      const usMatch = recordSoloGameResult(
+        { won: true, score: 310, rarestName: { name: "Aurelia", count: 42 } },
+        1_700_000_060_000,
+        "US",
+      );
+      expect(usMatch.stats.gamesPlayed).toBe(1);
+      expect(usMatch.stats.rarestName).toEqual({ name: "Aurelia", count: 42 });
+      expect(loadSoloCareerStats("IL")).toEqual(legacyIlStats);
+      clearSoloCareerStats("US");
+
+      // 7. Private browsing storage errors never throw
+      const setItemSpy = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+        throw new Error("SecurityError");
+      });
+      const getItemSpy = vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+        throw new Error("SecurityError");
+      });
+      expect(() => loadSoloCareerStats()).not.toThrow();
+      expect(loadSoloCareerStats()).toBeNull();
+      expect(() =>
+        saveSoloCareerStats({
+          version: 1,
+          gamesPlayed: 1,
+          wins: 1,
+          currentStreak: 1,
+          bestStreak: 1,
+          bestScore: 100,
+          rarestName: null,
+          updatedAt: 1,
+        }),
+      ).not.toThrow();
+      expect(
+        saveSoloCareerStats({
+          version: 1,
+          gamesPlayed: 1,
+          wins: 1,
+          currentStreak: 1,
+          bestStreak: 1,
+          bestScore: 100,
+          rarestName: null,
+          updatedAt: 1,
+        }),
+      ).toBe(false);
+      setItemSpy.mockRestore();
+      getItemSpy.mockRestore();
+      clearSoloCareerStats();
+    });
+
+    it("sanitizes host session relayPlayerSenders and playerReconnectTokens against prototype pollution, invalid entries, and 64-entry caps", () => {
+      const now = Date.now();
+      const makeToken = (index: number) =>
+        `tok_${String(index).padStart(2, "0")}_${"a".repeat(32)}`;
+      const room: RoomState = {
+        code: "SAN64",
+        phase: "lobby",
+        round: 1,
+        constraint: "none",
+        usedConstraints: [],
+        settings: { ...DEFAULT_GAME_SETTINGS, roundsCount: 5, hostPlays: true },
+        phaseStartedAt: now,
+        roundEndsAt: null,
+        roundRemainingMs: 0,
+        roundTotalDurationMs: 0,
+        isPaused: false,
+        roundToken: 0,
+        isFinalizingRound: false,
+        players: {
+          host_SAN64: {
+            id: "host_SAN64",
+            nickname: "מארח",
+            score: 0,
+            isBot: false,
+            isHost: true,
+            connected: true,
+            joinedMidRound: false,
+            streak: 0,
+            validRounds: 0,
+            firstPlaceCount: 0,
+            bestRarityCount: null,
+          },
+        },
+        submissions: {},
+        submittedPlayerIds: [],
+        roundResults: {},
+        rarestOverall: null,
+        mostCommonOverall: null,
+        mostConsistentPlayer: null,
+        totalDuplicateCollisions: 0,
+        version: 1,
+        updatedAt: now,
+      };
+
+      // 1. Prototype-pollution keys and out-of-bounds keys/values are stripped on loadHostSession
+      const validToken = makeToken(1);
+      const rawPollutedPayload = JSON.stringify({
+        roomCode: "SAN64",
+        relayHostToken: "host_tok_san",
+        hostNickname: "מארח",
+        localPlayerId: "host_SAN64",
+        isSolo: false,
+        room,
+        savedAt: now,
+        relayPlayerSenders: JSON.parse(
+          JSON.stringify({
+            constructor: "bad_ctor_sender",
+            prototype: "bad_proto_sender",
+            " __proto__ ": "bad_padded_proto",
+            x: "too_short_key",
+            ["k".repeat(65)]: "too_long_key",
+            p_short_val: "a",
+            p_long_val: "s".repeat(129),
+            " p_valid ": " sender_ok ",
+          }).replace("{", '{"__proto__":"bad_proto_direct",'),
+        ),
+        playerReconnectTokens: JSON.parse(
+          JSON.stringify({
+            constructor: makeToken(2),
+            prototype: makeToken(3),
+            " __proto__ ": makeToken(4),
+            x: makeToken(5),
+            ["k".repeat(65)]: makeToken(6),
+            p_bad_tok: "short",
+            " p_valid ": validToken,
+          }).replace("{", `{"__proto__":"${makeToken(7)}",`),
+        ),
+      });
+      localStorage.setItem(HOST_SESSION_STORAGE_KEY, rawPollutedPayload);
+
+      const loadedSanitized = loadHostSession();
+      expect(loadedSanitized).not.toBeNull();
+      const sanitizedSenders = loadedSanitized?.relayPlayerSenders ?? {};
+      const sanitizedTokens = loadedSanitized?.playerReconnectTokens ?? {};
+      expect(loadedSanitized?.relayPlayerSenders).toEqual({ p_valid: "sender_ok" });
+      expect(Object.hasOwn(sanitizedSenders, "__proto__")).toBe(false);
+      expect(Object.hasOwn(sanitizedSenders, "constructor")).toBe(false);
+      expect(Object.hasOwn(sanitizedSenders, "prototype")).toBe(false);
+      expect(loadedSanitized?.playerReconnectTokens).toEqual({ p_valid: validToken });
+      expect(Object.hasOwn(sanitizedTokens, "__proto__")).toBe(false);
+
+      // 2. When zero entries pass validation, sanitized records are omitted (undefined)
+      saveHostSession({
+        roomCode: "SAN64",
+        relayHostToken: "host_tok_san",
+        hostNickname: "מארח",
+        localPlayerId: "host_SAN64",
+        room,
+        savedAt: now,
+        relayPlayerSenders: {
+          constructor: "bad_sender",
+          prototype: "bad_sender",
+          a: "too_short_key",
+          p_empty: " ",
+        },
+        playerReconnectTokens: {
+          constructor: makeToken(9),
+          p_invalid: "not-a-valid-token",
+        },
+      });
+      const loadedEmptyRecords = loadHostSession();
+      expect(loadedEmptyRecords).not.toBeNull();
+      expect(loadedEmptyRecords?.relayPlayerSenders).toBeUndefined();
+      expect(loadedEmptyRecords?.playerReconnectTokens).toBeUndefined();
+
+      // 3. 64-entry cap is enforced on both saveHostSession and loadHostSession
+      const manySenders: Record<string, string> = {};
+      const manyTokens: Record<string, string> = {};
+      for (let i = 0; i < 70; i += 1) {
+        const key = `p_${String(i).padStart(2, "0")}`;
+        manySenders[key] = `sender_${String(i).padStart(2, "0")}`;
+        manyTokens[key] = makeToken(i);
+      }
+
+      saveHostSession({
+        roomCode: "SAN64",
+        relayHostToken: "host_tok_san",
+        hostNickname: "מארח",
+        localPlayerId: "host_SAN64",
+        room,
+        savedAt: now,
+        relayPlayerSenders: manySenders,
+        playerReconnectTokens: manyTokens,
+      });
+
+      const savedRaw = JSON.parse(localStorage.getItem(HOST_SESSION_STORAGE_KEY) || "{}") as {
+        relayPlayerSenders?: Record<string, string>;
+        playerReconnectTokens?: Record<string, string>;
+      };
+      expect(Object.keys(savedRaw.relayPlayerSenders ?? {})).toHaveLength(64);
+      expect(Object.keys(savedRaw.playerReconnectTokens ?? {})).toHaveLength(64);
+
+      // Also verify loadHostSession enforces the 64-entry cap on oversized stored payloads
+      localStorage.setItem(
+        HOST_SESSION_STORAGE_KEY,
+        JSON.stringify({
+          roomCode: "SAN64",
+          relayHostToken: "host_tok_san",
+          hostNickname: "מארח",
+          localPlayerId: "host_SAN64",
+          isSolo: false,
+          room,
+          savedAt: now,
+          relayPlayerSenders: manySenders,
+          playerReconnectTokens: manyTokens,
+        }),
+      );
+      const loadedCapped = loadHostSession();
+      expect(Object.keys(loadedCapped?.relayPlayerSenders ?? {})).toHaveLength(64);
+      expect(Object.keys(loadedCapped?.playerReconnectTokens ?? {})).toHaveLength(64);
+      clearHostSession();
+    });
+
+    it("returns null from loadPlayerAvatar on corrupted JSON and storage read failures", () => {
+      localStorage.setItem(PLAYER_AVATAR_STORAGE_KEY, "{corrupted-json");
+      expect(() => loadPlayerAvatar()).not.toThrow();
+      expect(loadPlayerAvatar()).toBeNull();
+
+      localStorage.setItem(PLAYER_AVATAR_STORAGE_KEY, JSON.stringify(["not", "an", "object"]));
+      expect(loadPlayerAvatar()).toBeNull();
+
+      const getItemSpy = vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+        throw new Error("SecurityError");
+      });
+      expect(() => loadPlayerAvatar()).not.toThrow();
+      expect(loadPlayerAvatar()).toBeNull();
+      getItemSpy.mockRestore();
+
+      localStorage.removeItem(PLAYER_AVATAR_STORAGE_KEY);
+    });
+
+    it("returns boolean write status from saveSoloCareerStats across valid, invalid, error, and null storage cases", () => {
+      clearSoloCareerStats();
+      const validStats: SoloCareerStats = {
+        version: 1,
+        gamesPlayed: 3,
+        wins: 2,
+        currentStreak: 1,
+        bestStreak: 2,
+        bestScore: 340,
+        rarestName: { name: "צפניה", count: 9 },
+        updatedAt: 1_700_000_000_000,
+      };
+
+      expect(saveSoloCareerStats(validStats)).toBe(true);
+      expect(loadSoloCareerStats()).toEqual(validStats);
+
+      // Invalid stats return false
+      expect(
+        saveSoloCareerStats({
+          ...validStats,
+          wins: 5,
+        }),
+      ).toBe(false);
+
+      // QuotaExceededError and SecurityError return false
+      const quotaSpy = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+        throw new Error("QuotaExceededError");
+      });
+      expect(saveSoloCareerStats(validStats)).toBe(false);
+      quotaSpy.mockRestore();
+
+      const securitySpy = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+        throw new Error("SecurityError");
+      });
+      expect(saveSoloCareerStats(validStats)).toBe(false);
+      securitySpy.mockRestore();
+
+      // Unavailable (null) localStorage returns false
+      const originalDescriptor = Object.getOwnPropertyDescriptor(window, "localStorage");
+      Object.defineProperty(window, "localStorage", {
+        configurable: true,
+        get: () => null,
+      });
+      try {
+        expect(saveSoloCareerStats(validStats)).toBe(false);
+      } finally {
+        if (originalDescriptor) {
+          Object.defineProperty(window, "localStorage", originalDescriptor);
+        }
+      }
+
+      clearSoloCareerStats();
+    });
+
+    it("saveHostSession prunes prior submissions while preserving roundResults up to room.round and falls back on QuotaExceededError", () => {
+      const now = Date.now();
+      const room: RoomState = {
+        code: "PRN03",
+        phase: "input",
+        round: 3,
+        constraint: "none",
+        usedConstraints: [],
+        settings: { ...DEFAULT_GAME_SETTINGS, roundsCount: 5, hostPlays: true },
+        phaseStartedAt: now,
+        roundEndsAt: now + 20_000,
+        roundRemainingMs: 20_000,
+        roundTotalDurationMs: 30_000,
+        isPaused: false,
+        roundToken: 3,
+        isFinalizingRound: false,
+        players: {
+          host_PRN03: {
+            id: "host_PRN03",
+            nickname: "מארח",
+            score: 180,
+            isBot: false,
+            isHost: true,
+            connected: true,
+            joinedMidRound: false,
+            streak: 2,
+            validRounds: 2,
+            firstPlaceCount: 1,
+            bestRarityCount: 12,
+          },
+          p_alice: {
+            id: "p_alice",
+            nickname: "אליס",
+            score: 140,
+            isBot: false,
+            isHost: false,
+            connected: true,
+            joinedMidRound: false,
+            streak: 0,
+            validRounds: 2,
+            firstPlaceCount: 1,
+            bestRarityCount: 25,
+          },
+        },
+        submissions: {
+          1: {
+            host_PRN03: {
+              playerId: "host_PRN03",
+              rawName: "עתליה",
+              normalizedName: "עתליה",
+              submittedAt: now - 120_000,
+            },
+            p_alice: {
+              playerId: "p_alice",
+              rawName: "דוד",
+              normalizedName: "דוד",
+              submittedAt: now - 119_000,
+            },
+          },
+          2: {
+            host_PRN03: {
+              playerId: "host_PRN03",
+              rawName: "מתושלח",
+              normalizedName: "מתושלח",
+              submittedAt: now - 60_000,
+            },
+          },
+          3: {
+            host_PRN03: {
+              playerId: "host_PRN03",
+              rawName: "עמרי",
+              normalizedName: "עמרי",
+              submittedAt: now - 2_000,
+            },
+            p_alice: {
+              playerId: "p_alice",
+              rawName: "יואב",
+              normalizedName: "יואב",
+              submittedAt: now - 1_000,
+            },
+          },
+        },
+        submittedPlayerIds: ["host_PRN03", "p_alice"],
+        roundResults: {
+          1: [
+            {
+              playerId: "host_PRN03",
+              nickname: "מארח",
+              submittedName: "עתליה",
+              canonicalName: "עתליה",
+              status: "valid",
+              count: 615,
+              basePoints: 90,
+              rarityBonus: 10,
+              points: 100,
+              rarityTier: "rare",
+              rarityPct: 0.01,
+              source: "local_db",
+              rank: 1,
+            },
+          ],
+          2: [
+            {
+              playerId: "host_PRN03",
+              nickname: "מארח",
+              submittedName: "מתושלח",
+              canonicalName: "מתושלח",
+              status: "valid",
+              count: 5,
+              basePoints: 90,
+              rarityBonus: 10,
+              points: 100,
+              rarityTier: "legendary",
+              rarityPct: 0.0001,
+              source: "local_db",
+              rank: 1,
+            },
+          ],
+          3: [
+            {
+              playerId: "p_alice",
+              nickname: "אליס",
+              submittedName: "יואב",
+              canonicalName: "יואב",
+              status: "valid",
+              count: 1500,
+              basePoints: 80,
+              rarityBonus: 0,
+              points: 80,
+              rarityTier: "rare",
+              rarityPct: 0.05,
+              source: "local_db",
+              rank: 2,
+            },
+          ],
+          4: [
+            {
+              playerId: "p_alice",
+              nickname: "אליס",
+              submittedName: "דוד",
+              canonicalName: "דוד",
+              status: "valid",
+              count: 85000,
+              basePoints: 50,
+              rarityBonus: 0,
+              points: 50,
+              rarityTier: "mainstream",
+              rarityPct: 0.5,
+              source: "local_db",
+              rank: 1,
+            },
+          ],
+        },
+        rarestOverall: {
+          name: "מתושלח",
+          count: 5,
+          playerId: "host_PRN03",
+          nickname: "מארח",
+          round: 2,
+        },
+        mostCommonOverall: null,
+        mostConsistentPlayer: null,
+        totalDuplicateCollisions: 0,
+        version: 12,
+        updatedAt: now,
+      };
+
+      saveHostSession({
+        roomCode: "PRN03",
+        relayHostToken: "host_tok_prn",
+        hostNickname: "מארח",
+        localPlayerId: "host_PRN03",
+        room,
+        savedAt: now,
+      });
+
+      const loaded = loadHostSession();
+      expect(loaded).not.toBeNull();
+      expect(Object.keys(loaded!.room.submissions)).toEqual(["3"]);
+      expect(loaded!.room.submissions[1]).toBeUndefined();
+      expect(loaded!.room.submissions[2]).toBeUndefined();
+      expect(loaded!.room.submissions[3]?.["host_PRN03"]?.rawName).toBe("עמרי");
+      expect(loaded!.room.submissions[3]?.["p_alice"]?.rawName).toBe("יואב");
+
+      // Completed roundResults up to room.round are preserved; out-of-range rounds are dropped
+      expect(Object.keys(loaded!.room.roundResults)).toEqual(["1", "2", "3"]);
+      expect(loaded!.room.roundResults[1]?.[0]?.submittedName).toBe("עתליה");
+      expect(loaded!.room.roundResults[2]?.[0]?.submittedName).toBe("מתושלח");
+      expect(loaded!.room.roundResults[3]?.[0]?.submittedName).toBe("יואב");
+      expect(loaded!.room.roundResults[4]).toBeUndefined();
+
+      // Caller's in-memory RoomState history remains completely unmutated
+      expect(Object.keys(room.submissions)).toEqual(["1", "2", "3"]);
+      expect(Object.keys(room.roundResults)).toEqual(["1", "2", "3", "4"]);
+      expect(room.submissions[1]?.["host_PRN03"]?.rawName).toBe("עתליה");
+      expect(room.roundResults[2]?.[0]?.submittedName).toBe("מתושלח");
+
+      // QuotaExceededError fallback retries with only active room.round in roundResults
+      clearHostSession();
+      const originalSetItem = Storage.prototype.setItem;
+      let attempts = 0;
+      const setItemSpy = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (
+        this: Storage,
+        key: string,
+        value: string,
+      ) {
+        attempts += 1;
+        if (attempts === 1) {
+          throw new DOMException("Storage quota exceeded", "QuotaExceededError");
+        }
+        return originalSetItem.call(this, key, value);
+      });
+
+      try {
+        saveHostSession({
+          roomCode: "PRN03",
+          relayHostToken: "host_tok_prn",
+          hostNickname: "מארח",
+          localPlayerId: "host_PRN03",
+          room,
+          savedAt: now,
+        });
+      } finally {
+        setItemSpy.mockRestore();
+      }
+
+      expect(attempts).toBe(2);
+      const loadedFallback = loadHostSession();
+      expect(loadedFallback).not.toBeNull();
+      expect(Object.keys(loadedFallback!.room.roundResults)).toEqual(["3"]);
+      expect(loadedFallback!.room.roundResults[1]).toBeUndefined();
+      expect(loadedFallback!.room.roundResults[2]).toBeUndefined();
+      expect(loadedFallback!.room.roundResults[3]?.[0]?.submittedName).toBe("יואב");
+      expect(Object.keys(room.roundResults)).toEqual(["1", "2", "3", "4"]);
+      clearHostSession();
+    });
+  });
+
+  describe("Avatar allowlist validation, storage, fallback & UPDATE_AVATAR throttling", () => {
+    it("strictly validates curated emojis and colors on JOIN, REJOIN, and UPDATE_AVATAR", () => {
+      expect(isValidAvatarEmoji("🦁")).toBe(true);
+      expect(isValidAvatarEmoji("🚀")).toBe(true);
+      expect(isValidAvatarEmoji("💩")).toBe(false);
+      expect(isValidAvatarEmoji("evil")).toBe(false);
+
+      expect(isValidAvatarColor("amber")).toBe(true);
+      expect(isValidAvatarColor("teal")).toBe(true);
+      expect(isValidAvatarColor("red")).toBe(false);
+      expect(isValidAvatarColor("#ff0000")).toBe(false);
+
+      // Valid JOIN / REJOIN / UPDATE_AVATAR
+      expect(
+        isValidClientMessage({
+          type: "JOIN",
+          playerId: "p_1",
+          nickname: "יעל",
+          avatarEmoji: "🦁",
+          avatarColor: "amber",
+        }),
+      ).toBe(true);
+      expect(
+        isValidClientMessage({
+          type: "REJOIN",
+          playerId: "p_1",
+          avatarEmoji: "🦊",
+          avatarColor: "violet",
+        }),
+      ).toBe(true);
+      expect(
+        isValidClientMessage({
+          type: "UPDATE_AVATAR",
+          playerId: "p_1",
+          avatarEmoji: "🚀",
+          avatarColor: "sky",
+        }),
+      ).toBe(true);
+
+      // Rejected arbitrary emojis/colors or missing fields
+      expect(
+        isValidClientMessage({
+          type: "JOIN",
+          playerId: "p_1",
+          nickname: "יעל",
+          avatarEmoji: "💩",
+          avatarColor: "amber",
+        }),
+      ).toBe(false);
+      expect(
+        isValidClientMessage({
+          type: "JOIN",
+          playerId: "p_1",
+          nickname: "יעל",
+          avatarEmoji: "🦁",
+          avatarColor: "neon",
+        }),
+      ).toBe(false);
+      expect(
+        isValidClientMessage({
+          type: "UPDATE_AVATAR",
+          playerId: "p_1",
+          avatarEmoji: "🦁",
+        }),
+      ).toBe(false);
+      expect(
+        isValidClientMessage({
+          type: "UPDATE_AVATAR",
+          playerId: "p_1",
+          avatarEmoji: "<script>",
+          avatarColor: "amber",
+        }),
+      ).toBe(false);
+    });
+
+    it("persists valid avatar preferences in localStorage and ignores corrupted data", () => {
+      localStorage.removeItem(PLAYER_AVATAR_STORAGE_KEY);
+      expect(loadPlayerAvatar()).toBeNull();
+
+      savePlayerAvatar({ emoji: "🦄", color: "pink" });
+      expect(loadPlayerAvatar()).toEqual({ emoji: "🦄", color: "pink" });
+
+      localStorage.setItem(
+        PLAYER_AVATAR_STORAGE_KEY,
+        JSON.stringify({ emoji: "💩", color: "pink" }),
+      );
+      expect(loadPlayerAvatar()).toBeNull();
+
+      localStorage.setItem(PLAYER_AVATAR_STORAGE_KEY, "{bad-json");
+      expect(loadPlayerAvatar()).toBeNull();
+    });
+
+    it("persists unified player profile with trimming, 18-char cap, and legacy key migration", () => {
+      localStorage.removeItem(PLAYER_PROFILE_STORAGE_KEY);
+      localStorage.removeItem(SOLO_NICKNAME_STORAGE_KEY);
+      localStorage.removeItem(PLAYER_AVATAR_STORAGE_KEY);
+
+      expect(loadPlayerProfile()).toEqual({ nickname: null, avatar: null });
+
+      // Legacy fallback when unified key is absent
+      localStorage.setItem(SOLO_NICKNAME_STORAGE_KEY, "  נועה  ");
+      localStorage.setItem(
+        PLAYER_AVATAR_STORAGE_KEY,
+        JSON.stringify({ emoji: "🐸", color: "emerald" }),
+      );
+      expect(loadPlayerProfile()).toEqual({
+        nickname: "נועה",
+        avatar: { emoji: "🐸", color: "emerald" },
+      });
+      expect(loadSoloNickname()).toBe("נועה");
+      expect(loadPlayerAvatar()).toEqual({ emoji: "🐸", color: "emerald" });
+
+      // Partial save migrates legacy fields into unified profile without data loss
+      savePlayerProfile({ nickname: "   אביגיל12345678901234567890   " });
+      expect(loadPlayerProfile()).toEqual({
+        nickname: "אביגיל123456789012",
+        avatar: { emoji: "🐸", color: "emerald" },
+      });
+      expect(loadSoloNickname()).toBe("אביגיל123456789012");
+      expect(localStorage.getItem(PLAYER_PROFILE_STORAGE_KEY)).not.toBeNull();
+
+      // saveSoloNickname and savePlayerAvatar keep unified profile synchronized
+      saveSoloNickname("רוני");
+      expect(loadPlayerProfile().nickname).toBe("רוני");
+      expect(localStorage.getItem(SOLO_NICKNAME_STORAGE_KEY)).toBe("רוני");
+
+      savePlayerAvatar({ emoji: "🦊", color: "amber" });
+      expect(loadPlayerProfile()).toEqual({
+        nickname: "רוני",
+        avatar: { emoji: "🦊", color: "amber" },
+      });
+
+      // Clearing nickname removes SOLO_NICKNAME_STORAGE_KEY but keeps avatar intact
+      saveSoloNickname("   ");
+      expect(loadPlayerProfile()).toEqual({
+        nickname: null,
+        avatar: { emoji: "🦊", color: "amber" },
+      });
+      expect(loadSoloNickname()).toBeNull();
+      expect(localStorage.getItem(SOLO_NICKNAME_STORAGE_KEY)).toBeNull();
+
+      // Corrupted unified JSON falls back to legacy keys safely
+      localStorage.setItem(PLAYER_PROFILE_STORAGE_KEY, "{broken-json");
+      localStorage.setItem(SOLO_NICKNAME_STORAGE_KEY, "דנה");
+      expect(loadPlayerProfile()).toEqual({
+        nickname: "דנה",
+        avatar: { emoji: "🦊", color: "amber" },
+      });
+
+      // Private-browsing SecurityError / QuotaExceededError fail silently
+      const setItemSpy = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+        throw new DOMException("QuotaExceededError");
+      });
+      expect(() => savePlayerProfile({ nickname: "איתן" })).not.toThrow();
+      setItemSpy.mockRestore();
+
+      const getItemSpy = vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+        throw new DOMException("SecurityError");
+      });
+      expect(() => loadPlayerProfile()).not.toThrow();
+      expect(loadPlayerProfile()).toEqual({ nickname: null, avatar: null });
+      getItemSpy.mockRestore();
+
+      localStorage.removeItem(PLAYER_PROFILE_STORAGE_KEY);
+      localStorage.removeItem(SOLO_NICKNAME_STORAGE_KEY);
+      localStorage.removeItem(PLAYER_AVATAR_STORAGE_KEY);
+    });
+
+    it("resolves deterministic fallback avatars for players without avatar fields and preserves botEmoji", () => {
+      const fallbackA = getFallbackAvatar("p_legacy_42");
+      const fallbackB = getFallbackAvatar("p_legacy_42");
+      expect(fallbackA).toEqual(fallbackB);
+      expect(isValidAvatarEmoji(fallbackA.emoji)).toBe(true);
+      expect(isValidAvatarColor(fallbackA.color)).toBe(true);
+
+      expect(
+        resolvePlayerAvatar({
+          id: "p_human",
+          isBot: false,
+          avatarEmoji: "🦉",
+          avatarColor: "indigo",
+        }),
+      ).toEqual({ emoji: "🦉", color: "indigo" });
+
+      expect(
+        resolvePlayerAvatar({
+          id: "bot_1",
+          isBot: true,
+          botEmoji: "🤖",
+          avatarColor: "orange",
+        }),
+      ).toEqual({ emoji: "🤖", color: "orange" });
+    });
+
+    it("forwards avatar on JOIN, enforces lobby-only + auth + throttling on UPDATE_AVATAR", async () => {
+      const peerNet = new MockPeerNetwork();
+      const onClientJoin = vi.fn<HostTransportCallbacks["onClientJoin"]>((_id, nick) => ({
+        accepted: true,
+        assignedNickname: nick,
+      }));
+      const onClientUpdateAvatar = vi.fn();
+
+      const host = createHostTransport(
+        {
+          onPeerStatusChange: vi.fn(),
+          onClientJoin,
+          onClientUpdateAvatar,
+          onClientSubmit: vi.fn(),
+          onClientLeave: vi.fn(),
+          onPeerDisconnected: vi.fn(),
+        },
+        {
+          peerFactory: peerNet.createPeer,
+          broadcastChannelFactory: () => null,
+          avatarUpdateThrottleMs: 250,
+        },
+      );
+
+      host.start("AVT01");
+      await flushMicrotasks();
+      const hostPeer = peerNet.getPeer(peerIdForRoom("AVT01"))!;
+
+      // Unbound connection sending UPDATE_AVATAR -> UNAUTHORIZED
+      const connUnbound = new MockDataConnection("peer-unbound");
+      hostPeer.emit("connection", connUnbound);
+      connUnbound.simulateOpen();
+      connUnbound.simulateData({
+        type: "UPDATE_AVATAR",
+        playerId: "p_alice",
+        avatarEmoji: "🐼",
+        avatarColor: "emerald",
+      });
+      expect(connUnbound.sent[0]).toMatchObject({ type: "ERROR", code: "UNAUTHORIZED" });
+      expect(onClientUpdateAvatar).not.toHaveBeenCalled();
+
+      // Alice joins with curated avatar
+      const connAlice = new MockDataConnection("peer-alice");
+      hostPeer.emit("connection", connAlice);
+      connAlice.simulateOpen();
+      connAlice.simulateData({
+        type: "JOIN",
+        playerId: "p_alice",
+        nickname: "אליס",
+        avatarEmoji: "🦁",
+        avatarColor: "amber",
+      });
+      expect(onClientJoin).toHaveBeenCalledWith("p_alice", "אליס", false, {
+        emoji: "🦁",
+        color: "amber",
+      });
+
+      // Spoofing another playerId on UPDATE_AVATAR -> FORBIDDEN
+      connAlice.simulateData({
+        type: "UPDATE_AVATAR",
+        playerId: "p_bob",
+        avatarEmoji: "🐼",
+        avatarColor: "emerald",
+      });
+      expect(connAlice.sent.at(-1)).toMatchObject({ type: "ERROR", code: "FORBIDDEN" });
+      expect(onClientUpdateAvatar).not.toHaveBeenCalled();
+
+      // Valid UPDATE_AVATAR in lobby succeeds
+      connAlice.simulateData({
+        type: "UPDATE_AVATAR",
+        playerId: "p_alice",
+        avatarEmoji: "🐼",
+        avatarColor: "emerald",
+      });
+      expect(onClientUpdateAvatar).toHaveBeenCalledTimes(1);
+      expect(onClientUpdateAvatar).toHaveBeenLastCalledWith("p_alice", "🐼", "emerald");
+
+      // Rapid second UPDATE_AVATAR within 250ms throttle window is silently ignored
+      connAlice.simulateData({
+        type: "UPDATE_AVATAR",
+        playerId: "p_alice",
+        avatarEmoji: "🚀",
+        avatarColor: "sky",
+      });
+      expect(onClientUpdateAvatar).toHaveBeenCalledTimes(1);
+
+      // After throttle window passes, UPDATE_AVATAR succeeds again
+      vi.advanceTimersByTime(300);
+      connAlice.simulateData({
+        type: "UPDATE_AVATAR",
+        playerId: "p_alice",
+        avatarEmoji: "🚀",
+        avatarColor: "sky",
+      });
+      expect(onClientUpdateAvatar).toHaveBeenCalledTimes(2);
+
+      // Outside lobby phase -> returns INVALID_PHASE error
+      host.broadcast(makeTestRoom({ code: "AVT01", phase: "input" }), sanitizeRoomForPeer);
+      vi.advanceTimersByTime(300);
+      connAlice.simulateData({
+        type: "UPDATE_AVATAR",
+        playerId: "p_alice",
+        avatarEmoji: "🦊",
+        avatarColor: "orange",
+      });
+      expect(connAlice.sent.at(-1)).toMatchObject({ type: "ERROR", code: "INVALID_PHASE" });
+      expect(onClientUpdateAvatar).toHaveBeenCalledTimes(2);
+
+      host.dispose();
+    });
+
+    it("recovers via reconnect() after 5 PeerJS signaling reconnect failures without changing roomCode", () => {
+      vi.useFakeTimers();
+      const net = new MockPeerNetwork();
+      net.autoOpen = false;
+      const createdPeers: Array<{ id: string; peer: MockPeer; reconnectCalls: number }> = [];
+      const statuses: Array<[PeerStatus, string]> = [];
+
+      const host = createHostTransport(
+        {
+          onPeerStatusChange: (status, code) => statuses.push([status, code]),
+          onClientJoin: (_id, nick) => ({ accepted: true, assignedNickname: nick }),
+          onClientSubmit: vi.fn(),
+          onClientLeave: vi.fn(),
+          onPeerDisconnected: vi.fn(),
+        },
+        {
+          peerFactory: (id) => {
+            const peer = net.createPeer(id);
+            const entry = { id: peer.id, peer, reconnectCalls: 0 };
+            peer.reconnect = () => {
+              entry.reconnectCalls += 1;
+            };
+            createdPeers.push(entry);
+            return peer;
+          },
+          broadcastChannelFactory: () => null,
+          relayFetch: null,
+          maxHostReconnectAttempts: 5,
+          hostReconnectBaseDelayMs: 100,
+        },
+      );
+
+      host.start("PEER5");
+      expect(createdPeers).toHaveLength(1);
+      const firstPeer = createdPeers[0]!.peer;
+      firstPeer.emit("open", firstPeer.id);
+      expect(host.status).toBe("ready");
+
+      // Exhaust all 5 PeerJS signaling reconnect attempts -> 6th disconnect enters offline
+      for (let attempt = 1; attempt <= 5; attempt += 1) {
+        firstPeer.emit("disconnected");
+        expect(host.status).toBe("reconnecting");
+        vi.advanceTimersByTime(10_000);
+      }
+      expect(createdPeers[0]!.reconnectCalls).toBe(5);
+
+      firstPeer.emit("disconnected");
+      expect(host.status).toBe("offline");
+
+      // Manual reconnect resets hostReconnectAttempts, re-initializes PeerJS with the same room code, and restores ready
+      statuses.length = 0;
+      host.reconnect();
+      expect(host.status).toBe("reconnecting");
+      expect(createdPeers).toHaveLength(2);
+      expect(createdPeers[1]!.id).toBe(peerIdForRoom("PEER5"));
+      expect(firstPeer.destroyed).toBe(true);
+
+      const secondPeer = createdPeers[1]!.peer;
+      secondPeer.emit("open", secondPeer.id);
+      expect(host.status).toBe("ready");
+      expect(host.roomCode).toBe("PEER5");
+      expect(statuses).toEqual([
+        ["reconnecting", "PEER5"],
+        ["ready", "PEER5"],
+      ]);
+
+      // Confirm hostReconnectAttempts was reset: a subsequent disconnect enters reconnecting instead of offline
+      secondPeer.emit("disconnected");
+      expect(host.status).toBe("reconnecting");
+      expect(createdPeers[1]!.reconnectCalls).toBe(1);
+
+      host.dispose();
+    });
+  });
+
+  describe("spectator mode transport capacity & write blocking", () => {
+    it("allows up to MAX_SPECTATORS_PER_ROOM spectators alongside MAX_PLAYERS_PER_ROOM players and ignores spectator writes", async () => {
+      const peerNet = new MockPeerNetwork();
+      const onClientSubmit = vi.fn();
+      const onClientUpdateAvatar = vi.fn();
+      const onClientJoin = vi.fn(
+        (
+          _id: string,
+          nick: string,
+          _isRejoin: boolean,
+          _avatar?: unknown,
+          asSpectator?: boolean,
+        ) => ({
+          accepted: true,
+          assignedNickname: nick,
+          role: (asSpectator ? "spectator" : "player") as "player" | "spectator",
+        }),
+      );
+
+      const host = createHostTransport(
+        {
+          onPeerStatusChange: vi.fn(),
+          onClientJoin,
+          onClientSubmit,
+          onClientUpdateAvatar,
+          onClientLeave: vi.fn(),
+          onPeerDisconnected: vi.fn(),
+        },
+        {
+          peerFactory: peerNet.createPeer,
+          broadcastChannelFactory: () => null,
+          relayFetch: null,
+        },
+      );
+
+      host.start("SPC40");
+      await Promise.resolve();
+      const hostPeer = peerNet.getPeer(peerIdForRoom("SPC40"))!;
+      expect(hostPeer).toBeDefined();
+
+      // 1. Bind MAX_PLAYERS_PER_ROOM (24) players
+      for (let i = 1; i <= MAX_PLAYERS_PER_ROOM; i += 1) {
+        const conn = new MockDataConnection(`peer-p-${i}`);
+        hostPeer.emit("connection", conn);
+        conn.simulateOpen();
+        conn.simulateData({ type: "JOIN", playerId: `p_${i}`, nickname: `Player ${i}` });
+        const ack = conn.sent.at(-1) as Extract<HostToClientMessage, { type: "JOIN_ACK" }>;
+        expect(ack.accepted).toBe(true);
+        expect(ack.role).toBe("player");
+      }
+
+      // 2. 25th player JOIN is rejected with canSpectate: true
+      const overflowPlayerConn = new MockDataConnection("peer-p-25");
+      hostPeer.emit("connection", overflowPlayerConn);
+      overflowPlayerConn.simulateOpen();
+      overflowPlayerConn.simulateData({
+        type: "JOIN",
+        playerId: "p_25",
+        nickname: "Overflow",
+      });
+      expect(overflowPlayerConn.sent.at(-1)).toMatchObject({
+        type: "JOIN_ACK",
+        playerId: "p_25",
+        accepted: false,
+        canSpectate: true,
+        spectatorCount: 0,
+      });
+      overflowPlayerConn.close();
+
+      // 3. Bind MAX_SPECTATORS_PER_ROOM (16) spectators (total 40 bound peers)
+      let firstSpecToken = "";
+      let firstSpecConn: MockDataConnection | null = null;
+      for (let s = 1; s <= MAX_SPECTATORS_PER_ROOM; s += 1) {
+        const conn = new MockDataConnection(`peer-s-${s}`);
+        hostPeer.emit("connection", conn);
+        conn.simulateOpen();
+        conn.simulateData({
+          type: "JOIN",
+          playerId: `spec_${s}`,
+          nickname: `Spectator ${s}`,
+          asSpectator: true,
+        });
+        const ack = conn.sent.at(-1) as Extract<HostToClientMessage, { type: "JOIN_ACK" }>;
+        expect(ack.accepted).toBe(true);
+        expect(ack.role).toBe("spectator");
+        if (s === 1) {
+          firstSpecToken = ack.reconnectToken!;
+          firstSpecConn = conn;
+        }
+      }
+
+      // 4. Spectator SUBMIT_GUESS and UPDATE_AVATAR messages are silently ignored
+      firstSpecConn!.simulateData({
+        type: "SUBMIT_GUESS",
+        playerId: "spec_1",
+        round: 1,
+        guess: "דוד",
+      });
+      firstSpecConn!.simulateData({
+        type: "UPDATE_AVATAR",
+        playerId: "spec_1",
+        avatarEmoji: "🚀",
+        avatarColor: "cyan",
+      });
+      expect(onClientSubmit).not.toHaveBeenCalled();
+      expect(onClientUpdateAvatar).not.toHaveBeenCalled();
+
+      // 5. 17th spectator (41st total peer) is rejected with canSpectate: false
+      const overflowSpecConn = new MockDataConnection("peer-s-17");
+      hostPeer.emit("connection", overflowSpecConn);
+      overflowSpecConn.simulateOpen();
+      overflowSpecConn.simulateData({
+        type: "JOIN",
+        playerId: "spec_17",
+        nickname: "Overflow Spec",
+        asSpectator: true,
+      });
+      expect(overflowSpecConn.sent.at(-1)).toMatchObject({
+        type: "JOIN_ACK",
+        playerId: "spec_17",
+        accepted: false,
+        canSpectate: false,
+      });
+      overflowSpecConn.close();
+
+      // 6. Existing spectator can still REJOIN with valid reconnectToken even when full
+      const rejoinSpecConn = new MockDataConnection("peer-s-1-rejoin");
+      hostPeer.emit("connection", rejoinSpecConn);
+      rejoinSpecConn.simulateOpen();
+      rejoinSpecConn.simulateData({
+        type: "REJOIN",
+        playerId: "spec_1",
+        nickname: "Spectator 1",
+        reconnectToken: firstSpecToken,
+        asSpectator: true,
+      });
+      expect(rejoinSpecConn.sent.at(-1)).toMatchObject({
+        type: "JOIN_ACK",
+        playerId: "spec_1",
+        accepted: true,
+        role: "spectator",
+      });
+
+      host.dispose();
+    });
+  });
+
+  describe("Ephemeral Emoji Reactions Protocol, Rate Limiting & Phase Gating", () => {
+    it("validates SEND_REACTION and REACTION_BURST against the fixed emoji allowlist", () => {
+      for (const emoji of REACTION_EMOJIS) {
+        expect(isValidReactionEmoji(emoji)).toBe(true);
+        expect(
+          isValidClientMessage({
+            type: "SEND_REACTION",
+            playerId: "p_valid_1",
+            emoji,
+          }),
+        ).toBe(true);
+        expect(
+          isValidHostMessage({
+            type: "REACTION_BURST",
+            playerId: "host_ABC12",
+            nickname: "מארח",
+            avatarEmoji: "🦁",
+            avatarColor: "amber",
+            emoji,
+            sentAt: 1_700_000_000_000,
+          }),
+        ).toBe(true);
+      }
+
+      // Reject unknown/arbitrary emojis and malformed payloads
+      expect(isValidReactionEmoji("🚀")).toBe(false);
+      expect(isValidReactionEmoji("hello")).toBe(false);
+      expect(
+        isValidClientMessage({
+          type: "SEND_REACTION",
+          playerId: "p_valid_1",
+          emoji: "❤️",
+        }),
+      ).toBe(false);
+      expect(
+        isValidClientMessage({
+          type: "SEND_REACTION",
+          playerId: "host_spoof",
+          emoji: "🔥",
+        }),
+      ).toBe(false);
+      expect(
+        isValidHostMessage({
+          type: "REACTION_BURST",
+          playerId: "p_valid_1",
+          nickname: "יעל",
+          avatarEmoji: "🦊",
+          avatarColor: "orange",
+          emoji: "❤️",
+          sentAt: 1_700_000_000_000,
+        }),
+      ).toBe(false);
+      expect(
+        isValidHostMessage({
+          type: "REACTION_BURST",
+          playerId: "p_valid_1",
+          nickname: "יעל",
+          avatarEmoji: "NOT_VALID",
+          avatarColor: "orange",
+          emoji: "🔥",
+          sentAt: 1_700_000_000_000,
+        }),
+      ).toBe(false);
+      expect(
+        isValidHostMessage({
+          type: "REACTION_BURST",
+          playerId: "p_valid_1",
+          nickname: "יעל",
+          avatarEmoji: "🦊",
+          avatarColor: "orange",
+          emoji: "🔥",
+          sentAt: -5,
+        }),
+      ).toBe(false);
+    });
+
+    it("enforces phase gating, auth/spoof rejection, and per-player rate limiting (700ms & 6/10s) silently", () => {
+      vi.useFakeTimers();
+      try {
+        const net = new MockPeerNetwork();
+        const hostPeer = new MockPeer("namesis-room-RCT01", net);
+        const onClientReaction = vi.fn();
+        const makePhaseRoom = (phase: RoomState["phase"]): RoomState =>
+          makeTestRoom({ code: "RCT01", phase });
+        const host = createHostTransport(
+          {
+            onPeerStatusChange: vi.fn(),
+            onClientJoin: (_playerId, nickname) => ({
+              accepted: true,
+              assignedNickname: nickname,
+              room: sanitizeRoomForPeer(makePhaseRoom("results"), null),
+            }),
+            onClientSubmit: vi.fn(),
+            onClientReaction,
+            onClientLeave: vi.fn(),
+            onPeerDisconnected: vi.fn(),
+          },
+          {
+            peerFactory: () => hostPeer,
+            relayFetch: null,
+          },
+        );
+        host.start("RCT01");
+        hostPeer.emit("open", "namesis-room-RCT01");
+
+        // 1. Unauthenticated peer reaction is silently ignored (no ERROR emitted)
+        const unauthConn = new MockDataConnection("peer-unauth");
+        hostPeer.emit("connection", unauthConn);
+        unauthConn.simulateOpen();
+        unauthConn.simulateData({ type: "SEND_REACTION", playerId: "p_unauth", emoji: "🔥" });
+        expect(onClientReaction).not.toHaveBeenCalled();
+        expect(unauthConn.sent).toHaveLength(0);
+        unauthConn.close();
+
+        // 2. Authenticated guest joins while room is in "input" phase
+        const guestConn = new MockDataConnection("peer-guest-1");
+        hostPeer.emit("connection", guestConn);
+        guestConn.simulateOpen();
+        guestConn.simulateData({ type: "JOIN", playerId: "p_guest_1", nickname: "יעל" });
+        const inputRoom = makePhaseRoom("input");
+        host.broadcast(inputRoom, (r) => sanitizeRoomForPeer(r, null));
+        const sentCountBefore = guestConn.sent.length;
+
+        // Reaction during "input" phase is silently dropped
+        guestConn.simulateData({ type: "SEND_REACTION", playerId: "p_guest_1", emoji: "🔥" });
+        expect(onClientReaction).not.toHaveBeenCalled();
+        expect(guestConn.sent.length).toBe(sentCountBefore);
+        expect(guestConn.open).toBe(true);
+
+        // 3. Transition to "results" phase -> spoofing another playerId is silently dropped
+        const resultsRoom = makePhaseRoom("results");
+        host.broadcast(resultsRoom, (r) => sanitizeRoomForPeer(r, null));
+        const sentCountAfterResults = guestConn.sent.length;
+
+        guestConn.simulateData({ type: "SEND_REACTION", playerId: "p_other", emoji: "🔥" });
+        expect(onClientReaction).not.toHaveBeenCalled();
+        expect(guestConn.sent.length).toBe(sentCountAfterResults);
+
+        // 4. Valid reaction succeeds, rapid tap within 700ms is dropped silently
+        guestConn.simulateData({ type: "SEND_REACTION", playerId: "p_guest_1", emoji: "🔥" });
+        expect(onClientReaction).toHaveBeenCalledTimes(1);
+        expect(onClientReaction).toHaveBeenLastCalledWith("p_guest_1", "🔥");
+
+        vi.advanceTimersByTime(300);
+        guestConn.simulateData({ type: "SEND_REACTION", playerId: "p_guest_1", emoji: "😂" });
+        expect(onClientReaction).toHaveBeenCalledTimes(1);
+        expect(guestConn.sent.length).toBe(sentCountAfterResults);
+        expect(guestConn.open).toBe(true);
+
+        // 5. Send 5 more reactions spaced 800ms apart (total 6 in 10s window) -> all accepted
+        for (let i = 0; i < 5; i += 1) {
+          vi.advanceTimersByTime(800);
+          guestConn.simulateData({ type: "SEND_REACTION", playerId: "p_guest_1", emoji: "👏" });
+        }
+        expect(onClientReaction).toHaveBeenCalledTimes(6);
+
+        // 7th reaction within 10s window (even after 800ms) is dropped silently
+        vi.advanceTimersByTime(800);
+        guestConn.simulateData({ type: "SEND_REACTION", playerId: "p_guest_1", emoji: "💎" });
+        expect(onClientReaction).toHaveBeenCalledTimes(6);
+        expect(guestConn.sent.length).toBe(sentCountAfterResults);
+        expect(guestConn.open).toBe(true);
+
+        // After 10s window expires from first reaction, next reaction succeeds on podium phase too
+        const podiumRoom = makePhaseRoom("podium");
+        host.broadcast(podiumRoom, (r) => sanitizeRoomForPeer(r, null));
+        vi.advanceTimersByTime(6_000);
+        guestConn.simulateData({ type: "SEND_REACTION", playerId: "p_guest_1", emoji: "🤯" });
+        expect(onClientReaction).toHaveBeenCalledTimes(7);
+        expect(onClientReaction).toHaveBeenLastCalledWith("p_guest_1", "🤯");
+
+        host.dispose();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("relays REACTION_BURST across PeerJS, BroadcastChannel, and Netlify relay outbox with zero RoomState version increments or snapshot writes", async () => {
+      resetMemoryStoreForTests();
+      const net = new MockPeerNetwork();
+      const channelBus = new MockBroadcastChannelHub();
+      const hostPeer = new MockPeer("namesis-room-RLY01", net);
+      const room: RoomState = makeTestRoom({ code: "RLY01", phase: "results" });
+      const initialVersion = room.version;
+
+      let hostBroadcastActionCount = 0;
+      const relayFetch = vi.fn(async (_url: string, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body ?? "{}")) as { action?: string };
+        if (body.action === "host_broadcast") {
+          hostBroadcastActionCount += 1;
+        }
+        const req = new Request("https://namesis.test/api/room", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: String(init?.body ?? "{}"),
+        });
+        return relayHandler(req, {} as never);
+      });
+
+      const receivedBurstsPeer: ReactionBurst[] = [];
+      const receivedBurstsLocal: ReactionBurst[] = [];
+      const receivedBurstsRelay: ReactionBurst[] = [];
+
+      const host = createHostTransport(
+        {
+          onPeerStatusChange: vi.fn(),
+          onClientJoin: (_pid, nickname) => ({
+            accepted: true,
+            assignedNickname: nickname,
+            room: sanitizeRoomForPeer(room, null),
+          }),
+          onClientSubmit: vi.fn(),
+          onClientReaction: (playerId, emoji) => {
+            host.broadcastReaction?.({
+              playerId,
+              nickname: "יעל",
+              avatarEmoji: "🦊",
+              avatarColor: "orange",
+              emoji,
+              sentAt: Date.now(),
+            });
+          },
+          onClientLeave: vi.fn(),
+          onPeerDisconnected: vi.fn(),
+        },
+        {
+          peerFactory: () => hostPeer,
+          eagerPeerFallback: true,
+          broadcastChannelFactory: (name) => channelBus.create(name),
+          relayFetch,
+          relayPollIntervalMs: 25,
+        },
+      );
+
+      host.start("RLY01");
+      hostPeer.emit("open", "namesis-room-RLY01");
+      // Allow relay host_open to settle
+      await vi.advanceTimersByTimeAsync(40);
+
+      // 1. PeerJS guest
+      const peerGuestConn = new MockDataConnection("peer-guest-rly");
+      hostPeer.emit("connection", peerGuestConn);
+      peerGuestConn.simulateOpen();
+      peerGuestConn.simulateData({ type: "JOIN", playerId: "p_peer_1", nickname: "פיר" });
+
+      // 2. BroadcastChannel guest
+      const localClient = createClientTransport(
+        {
+          onStatusChange: vi.fn(),
+          onRoomSync: vi.fn(),
+          onJoinAck: vi.fn(),
+          onKicked: vi.fn(),
+          onReactionBurst: (burst) => receivedBurstsLocal.push(burst),
+          onError: vi.fn(),
+          onHostDisconnected: vi.fn(),
+        },
+        {
+          peerFactory: () => new MockPeer("unused-local", net),
+          broadcastChannelFactory: (name) => channelBus.create(name),
+          relayFetch: null,
+        },
+      );
+      localClient.connect("RLY01", "p_local_1", "לוקאל");
+
+      // 3. Relay guest
+      const relayClient = createClientTransport(
+        {
+          onStatusChange: vi.fn(),
+          onRoomSync: vi.fn(),
+          onJoinAck: vi.fn(),
+          onKicked: vi.fn(),
+          onReactionBurst: (burst) => receivedBurstsRelay.push(burst),
+          onError: vi.fn(),
+          onHostDisconnected: vi.fn(),
+        },
+        {
+          peerFactory: () => new MockPeer("unused-relay", net),
+          relayFetch,
+          relayPollIntervalMs: 25,
+          localProbeTimeoutMs: 10,
+        },
+      );
+      relayClient.connect("RLY01", "p_relay_1", "ריליי");
+
+      // Allow relay JOIN handshake to settle through host_poll + client_poll
+      await vi.advanceTimersByTimeAsync(200);
+      // Trigger one host broadcast so host knows phase is "results" and baseline snapshot count is recorded
+      host.broadcast(room, (r) => sanitizeRoomForPeer(r, null));
+      await vi.advanceTimersByTimeAsync(60);
+
+      const broadcastCountBeforeReaction = hostBroadcastActionCount;
+
+      // Local guest sends a reaction -> host relays via broadcastReaction
+      expect(localClient.sendReaction?.("🔥")).toBe(true);
+      await vi.advanceTimersByTimeAsync(150);
+
+      // Verify PeerJS guest received REACTION_BURST
+      for (const msg of peerGuestConn.sent) {
+        if ((msg as HostToClientMessage).type === "REACTION_BURST") {
+          receivedBurstsPeer.push(msg as unknown as ReactionBurst);
+        }
+      }
+      expect(receivedBurstsPeer).toHaveLength(1);
+      expect(receivedBurstsPeer[0]).toMatchObject({
+        playerId: "p_local_1",
+        emoji: "🔥",
+        avatarEmoji: "🦊",
+        avatarColor: "orange",
+      });
+
+      // Verify BroadcastChannel guest received REACTION_BURST
+      expect(receivedBurstsLocal).toHaveLength(1);
+      expect(receivedBurstsLocal[0]?.emoji).toBe("🔥");
+
+      // Verify Relay guest received REACTION_BURST via outbox
+      expect(relayClient.status).toBe("ready");
+      expect(receivedBurstsRelay.length).toBeGreaterThanOrEqual(1);
+      expect(receivedBurstsRelay[0]).toMatchObject({
+        playerId: "p_local_1",
+        emoji: "🔥",
+      });
+
+      // Verify zero RoomState version increments and zero host_broadcast snapshot writes
+      expect(room.version).toBe(initialVersion);
+      expect(hostBroadcastActionCount).toBe(broadcastCountBeforeReaction);
+
+      relayClient.dispose();
+      localClient.dispose();
+      host.dispose();
+    });
+  });
+
+  describe("UPDATE_NICKNAME validation, auth, lobby-only, throttling & reconnect sync", () => {
+    it("strictly validates UPDATE_NICKNAME payloads in isValidClientMessage", () => {
+      expect(
+        isValidClientMessage({
+          type: "UPDATE_NICKNAME",
+          playerId: "p_noa",
+          nickname: "נועה",
+        }),
+      ).toBe(true);
+      expect(
+        isValidClientMessage({
+          type: "UPDATE_NICKNAME",
+          playerId: "p_noa",
+          nickname: "AB",
+        }),
+      ).toBe(true);
+      expect(
+        isValidClientMessage({
+          type: "UPDATE_NICKNAME",
+          playerId: "p_noa",
+          nickname: "א".repeat(24),
+        }),
+      ).toBe(true);
+
+      // Invalid nicknames (< 2 trimmed chars, > 24 chars, non-string)
+      expect(
+        isValidClientMessage({
+          type: "UPDATE_NICKNAME",
+          playerId: "p_noa",
+          nickname: "א",
+        }),
+      ).toBe(false);
+      expect(
+        isValidClientMessage({
+          type: "UPDATE_NICKNAME",
+          playerId: "p_noa",
+          nickname: "   א  ",
+        }),
+      ).toBe(false);
+      expect(
+        isValidClientMessage({
+          type: "UPDATE_NICKNAME",
+          playerId: "p_noa",
+          nickname: "א".repeat(25),
+        }),
+      ).toBe(false);
+      expect(
+        isValidClientMessage({
+          type: "UPDATE_NICKNAME",
+          playerId: "p_noa",
+          nickname: 1234,
+        }),
+      ).toBe(false);
+
+      // Invalid playerIds (reserved host_/bot_, prototype keys)
+      expect(
+        isValidClientMessage({
+          type: "UPDATE_NICKNAME",
+          playerId: "host_ABC12",
+          nickname: "נועה",
+        }),
+      ).toBe(false);
+      expect(
+        isValidClientMessage({
+          type: "UPDATE_NICKNAME",
+          playerId: "bot_1",
+          nickname: "נועה",
+        }),
+      ).toBe(false);
+      expect(
+        isValidClientMessage({
+          type: "UPDATE_NICKNAME",
+          playerId: "__proto__",
+          nickname: "נועה",
+        }),
+      ).toBe(false);
+    });
+
+    it("enforces bound-player auth, spectator ignore, lobby-only phase, and per-player throttling on UPDATE_NICKNAME", async () => {
+      const peerNet = new MockPeerNetwork();
+      const onClientJoin = vi.fn<HostTransportCallbacks["onClientJoin"]>(
+        (_id, nick, _rejoin, _avatar, asSpectator) => ({
+          accepted: true,
+          role: asSpectator ? "spectator" : "player",
+          assignedNickname: nick,
+        }),
+      );
+      const onClientUpdateNickname = vi.fn();
+
+      const host = createHostTransport(
+        {
+          onPeerStatusChange: vi.fn(),
+          onClientJoin,
+          onClientUpdateNickname,
+          onClientSubmit: vi.fn(),
+          onClientLeave: vi.fn(),
+          onPeerDisconnected: vi.fn(),
+        },
+        {
+          peerFactory: peerNet.createPeer,
+          broadcastChannelFactory: () => null,
+          nicknameUpdateThrottleMs: 250,
+        },
+      );
+
+      host.start("NCK01");
+      await flushMicrotasks();
+      const hostPeer = peerNet.getPeer(peerIdForRoom("NCK01"))!;
+
+      // Unbound connection -> UNAUTHORIZED
+      const connUnbound = new MockDataConnection("peer-unbound");
+      hostPeer.emit("connection", connUnbound);
+      connUnbound.simulateOpen();
+      connUnbound.simulateData({
+        type: "UPDATE_NICKNAME",
+        playerId: "p_noa",
+        nickname: "דנה",
+      });
+      expect(connUnbound.sent[0]).toMatchObject({ type: "ERROR", code: "UNAUTHORIZED" });
+      expect(onClientUpdateNickname).not.toHaveBeenCalled();
+
+      // Guest joins
+      const connNoa = new MockDataConnection("peer-noa");
+      hostPeer.emit("connection", connNoa);
+      connNoa.simulateOpen();
+      connNoa.simulateData({
+        type: "JOIN",
+        playerId: "p_noa",
+        nickname: "נועה",
+      });
+
+      // Spectator joins
+      const connSpec = new MockDataConnection("peer-spec");
+      hostPeer.emit("connection", connSpec);
+      connSpec.simulateOpen();
+      connSpec.simulateData({
+        type: "JOIN",
+        playerId: "spec_1",
+        nickname: "צופה",
+        asSpectator: true,
+      });
+
+      // Spoofing another playerId -> FORBIDDEN
+      connNoa.simulateData({
+        type: "UPDATE_NICKNAME",
+        playerId: "p_other",
+        nickname: "דנה",
+      });
+      expect(connNoa.sent.at(-1)).toMatchObject({ type: "ERROR", code: "FORBIDDEN" });
+      expect(onClientUpdateNickname).not.toHaveBeenCalled();
+
+      // Spectator UPDATE_NICKNAME is silently ignored
+      connSpec.simulateData({
+        type: "UPDATE_NICKNAME",
+        playerId: "spec_1",
+        nickname: "צופה חדש",
+      });
+      expect(onClientUpdateNickname).not.toHaveBeenCalled();
+
+      // Valid UPDATE_NICKNAME in lobby succeeds
+      connNoa.simulateData({
+        type: "UPDATE_NICKNAME",
+        playerId: "p_noa",
+        nickname: "דנה",
+      });
+      expect(onClientUpdateNickname).toHaveBeenCalledTimes(1);
+      expect(onClientUpdateNickname).toHaveBeenLastCalledWith("p_noa", "דנה");
+
+      // Rapid second UPDATE_NICKNAME within 250ms throttle window is silently ignored
+      connNoa.simulateData({
+        type: "UPDATE_NICKNAME",
+        playerId: "p_noa",
+        nickname: "שירה",
+      });
+      expect(onClientUpdateNickname).toHaveBeenCalledTimes(1);
+
+      // After throttle window passes, UPDATE_NICKNAME succeeds again
+      vi.advanceTimersByTime(300);
+      connNoa.simulateData({
+        type: "UPDATE_NICKNAME",
+        playerId: "p_noa",
+        nickname: "שירה",
+      });
+      expect(onClientUpdateNickname).toHaveBeenCalledTimes(2);
+      expect(onClientUpdateNickname).toHaveBeenLastCalledWith("p_noa", "שירה");
+
+      // Outside lobby phase -> returns INVALID_PHASE error
+      host.broadcast(makeTestRoom({ code: "NCK01", phase: "input" }), sanitizeRoomForPeer);
+      vi.advanceTimersByTime(300);
+      connNoa.simulateData({
+        type: "UPDATE_NICKNAME",
+        playerId: "p_noa",
+        nickname: "יעל",
+      });
+      expect(connNoa.sent.at(-1)).toMatchObject({ type: "ERROR", code: "INVALID_PHASE" });
+      expect(onClientUpdateNickname).toHaveBeenCalledTimes(2);
+
+      host.dispose();
+    });
+
+    it("clientTransport.updateNickname sends UPDATE_NICKNAME, trims to 18 chars, rejects <2 chars, and updates reconnect nickname", async () => {
+      const peerNet = new MockPeerNetwork();
+      const seenRejoinNicks: string[] = [];
+      const onClientUpdateNickname = vi.fn();
+
+      const host = createHostTransport(
+        {
+          onPeerStatusChange: vi.fn(),
+          onClientJoin: (_id, nick, isRejoin) => {
+            if (isRejoin) seenRejoinNicks.push(nick);
+            return { accepted: true, assignedNickname: nick };
+          },
+          onClientUpdateNickname,
+          onClientSubmit: vi.fn(),
+          onClientLeave: vi.fn(),
+          onPeerDisconnected: vi.fn(),
+        },
+        {
+          peerFactory: peerNet.createPeer,
+          broadcastChannelFactory: () => null,
+          nicknameUpdateThrottleMs: 0,
+        },
+      );
+
+      host.start("NCK02");
+      await flushMicrotasks();
+
+      const client = createClientTransport(
+        {
+          onStatusChange: vi.fn(),
+          onRoomSync: vi.fn(),
+          onJoinAck: vi.fn(),
+          onKicked: vi.fn(),
+          onError: vi.fn(),
+          onHostDisconnected: vi.fn(),
+        },
+        {
+          peerFactory: peerNet.createPeer,
+          broadcastChannelFactory: () => null,
+        },
+      );
+
+      client.connect("NCK02", "p_guest", "נועה");
+      await flushMicrotasks();
+      vi.advanceTimersByTime(20);
+      await flushMicrotasks();
+
+      // Rejects < 2 trimmed characters
+      expect(client.updateNickname?.("א")).toBe(false);
+      expect(client.updateNickname?.("   ")).toBe(false);
+      expect(onClientUpdateNickname).not.toHaveBeenCalled();
+
+      // Trims to 18 characters and forwards to host
+      const longNick = "  שםארוךמאודיותרמשמונהעשרהתווים  ";
+      expect(client.updateNickname?.(longNick)).toBe(true);
+      await flushMicrotasks();
+      expect(onClientUpdateNickname).toHaveBeenCalledTimes(1);
+      expect(onClientUpdateNickname).toHaveBeenLastCalledWith(
+        "p_guest",
+        longNick.trim().slice(0, 18),
+      );
+
+      // Reconnecting carries the updated nickname
+      expect(client.reconnect()).toBe(true);
+      await flushMicrotasks();
+      vi.advanceTimersByTime(20);
+      await flushMicrotasks();
+      expect(seenRejoinNicks.at(-1)).toBe(longNick.trim().slice(0, 18));
+
+      // Host SYNC_ROOM with disambiguated nickname updates stored reconnect nickname too
+      const syncedRoom = makeTestRoom({ code: "NCK02", phase: "lobby" });
+      syncedRoom.version = 5;
+      syncedRoom.updatedAt = Date.now() + 100;
+      syncedRoom.players["p_guest"] = {
+        id: "p_guest",
+        nickname: "נועה 2",
+        score: 0,
+        isHost: false,
+        isBot: false,
+        connected: true,
+        joinedMidRound: false,
+        streak: 0,
+        validRounds: 0,
+        firstPlaceCount: 0,
+        bestRarityCount: null,
+      };
+      host.broadcast(syncedRoom, sanitizeRoomForPeer);
+      await flushMicrotasks();
+
+      expect(client.reconnect()).toBe(true);
+      await flushMicrotasks();
+      vi.advanceTimersByTime(20);
+      await flushMicrotasks();
+      expect(seenRejoinNicks.at(-1)).toBe("נועה 2");
+
+      client.dispose();
+      host.dispose();
+    });
+  });
+
+  describe("PeerJS per-connection rate limiting, strike disconnects & payload size/key checks", () => {
+    it("isValidClientMessage rejects unknown extra properties, prototype keys, and non-plain objects while preserving valid optional fields", () => {
+      // Valid messages with optional fields still pass
+      expect(
+        isValidClientMessage({
+          type: "JOIN",
+          playerId: "player_1",
+          nickname: "נועה",
+          avatarEmoji: "🦊",
+          avatarColor: "indigo",
+          asSpectator: false,
+        }),
+      ).toBe(true);
+      expect(
+        isValidClientMessage({
+          type: "REJOIN",
+          playerId: "player_1",
+          nickname: "נועה",
+          reconnectToken: "a".repeat(64),
+          avatarEmoji: "🦊",
+          avatarColor: "indigo",
+          asSpectator: true,
+        }),
+      ).toBe(true);
+      expect(
+        isValidClientMessage({
+          type: "PING",
+          playerId: "player_1",
+          ts: 12345,
+        }),
+      ).toBe(true);
+
+      // Extra properties on every message type are rejected
+      expect(
+        isValidClientMessage({
+          type: "PING",
+          playerId: "player_1",
+          ts: 999999,
+          extraPadding: "A".repeat(262_144),
+        }),
+      ).toBe(false);
+      expect(
+        isValidClientMessage({
+          type: "JOIN",
+          playerId: "player_1",
+          nickname: "נועה",
+          isAdmin: true,
+        }),
+      ).toBe(false);
+      expect(
+        isValidClientMessage({
+          type: "REJOIN",
+          playerId: "player_1",
+          extra: "bad",
+        }),
+      ).toBe(false);
+      expect(
+        isValidClientMessage({
+          type: "SUBMIT_GUESS",
+          playerId: "player_1",
+          round: 1,
+          guess: "נועם",
+          bonus: 1000,
+        }),
+      ).toBe(false);
+      expect(
+        isValidClientMessage({
+          type: "LEAVE",
+          playerId: "player_1",
+          reason: "extra",
+        }),
+      ).toBe(false);
+
+      // Prototype pollution own-key and non-plain objects are rejected
+      const protoPolluted = JSON.parse(
+        '{"type":"PING","playerId":"player_1","ts":1,"__proto__":{"polluted":true}}',
+      );
+      expect(isValidClientMessage(protoPolluted)).toBe(false);
+      expect(isValidClientMessage(new Date())).toBe(false);
+      expect(isValidClientMessage(new Map())).toBe(false);
+      expect(isValidClientMessage([])).toBe(false);
+      expect(isValidClientMessage(null)).toBe(false);
+    });
+
+    it("disconnects unauthenticated PeerJS connections after invalid-message burst with bounded replies", async () => {
+      const peerNet = new MockPeerNetwork();
+      const host = createHostTransport(
+        {
+          onPeerStatusChange: vi.fn(),
+          onClientJoin: () => ({ accepted: true }),
+          onClientSubmit: vi.fn(),
+          onClientLeave: vi.fn(),
+          onPeerDisconnected: vi.fn(),
+        },
+        {
+          peerFactory: peerNet.createPeer,
+          broadcastChannelFactory: () => null,
+        },
+      );
+
+      host.start("RLIM1");
+      await flushMicrotasks();
+
+      const hostPeer = peerNet.getPeer(peerIdForRoom("RLIM1"))!;
+      const unauthConn = new MockDataConnection("attacker-unauth");
+      hostPeer.emit("connection", unauthConn);
+      unauthConn.simulateOpen();
+
+      for (let i = 0; i < 250; i += 1) {
+        unauthConn.emit("data", { type: "NOT_A_VALID_TYPE", seq: i });
+      }
+
+      expect(unauthConn.closed).toBe(true);
+      expect(unauthConn.sent.length).toBe(5);
+      expect(
+        unauthConn.sent
+          .slice(0, 4)
+          .every((m) => (m as { code?: string }).code === "INVALID_MESSAGE"),
+      ).toBe(true);
+      expect(unauthConn.sent.at(-1)).toMatchObject({ type: "ERROR", code: "RATE_LIMITED" });
+
+      host.dispose();
+    });
+
+    it("disconnects unauthenticated PeerJS connections exceeding the unauth message rate window", async () => {
+      const peerNet = new MockPeerNetwork();
+      const host = createHostTransport(
+        {
+          onPeerStatusChange: vi.fn(),
+          onClientJoin: () => ({ accepted: true }),
+          onClientSubmit: vi.fn(),
+          onClientLeave: vi.fn(),
+          onPeerDisconnected: vi.fn(),
+        },
+        {
+          peerFactory: peerNet.createPeer,
+          broadcastChannelFactory: () => null,
+        },
+      );
+
+      host.start("RLIM2");
+      await flushMicrotasks();
+
+      const hostPeer = peerNet.getPeer(peerIdForRoom("RLIM2"))!;
+      const unauthConn = new MockDataConnection("attacker-unauth-valid");
+      hostPeer.emit("connection", unauthConn);
+      unauthConn.simulateOpen();
+
+      // Send valid-schema PINGs without authenticating -> hits 10/5s unauth rate limit on 11th
+      for (let i = 0; i < 50; i += 1) {
+        unauthConn.emit("data", { type: "PING", playerId: "player_1", ts: i });
+      }
+
+      expect(unauthConn.closed).toBe(true);
+      expect(unauthConn.sent.length).toBe(11);
+      expect(unauthConn.sent.at(-1)).toMatchObject({ type: "ERROR", code: "RATE_LIMITED" });
+
+      host.dispose();
+    });
+
+    it("disconnects authenticated PeerJS connections flooding PING or SUBMIT_GUESS well below 100 messages", async () => {
+      const peerNet = new MockPeerNetwork();
+      const onClientSubmit = vi.fn();
+      const onPeerDisconnected = vi.fn();
+
+      const host = createHostTransport(
+        {
+          onPeerStatusChange: vi.fn(),
+          onClientJoin: () => ({ accepted: true }),
+          onClientSubmit,
+          onClientLeave: vi.fn(),
+          onPeerDisconnected,
+        },
+        {
+          peerFactory: peerNet.createPeer,
+          broadcastChannelFactory: () => null,
+        },
+      );
+
+      host.start("RLIM3");
+      await flushMicrotasks();
+
+      const hostPeer = peerNet.getPeer(peerIdForRoom("RLIM3"))!;
+
+      // 1. Authenticated PING flood
+      const pingFloodConn = new MockDataConnection("peer-ping-flood");
+      hostPeer.emit("connection", pingFloodConn);
+      pingFloodConn.simulateOpen();
+      pingFloodConn.simulateData({ type: "JOIN", playerId: "player_1", nickname: "נועה" });
+      expect(pingFloodConn.sent[0]).toMatchObject({ type: "JOIN_ACK", accepted: true });
+      pingFloodConn.sent.length = 0;
+
+      for (let i = 0; i < 250; i += 1) {
+        pingFloodConn.emit("data", { type: "PING", playerId: "player_1", ts: i });
+      }
+
+      const pongCount = pingFloodConn.sent.filter(
+        (m) => (m as { type?: string }).type === "PONG",
+      ).length;
+      expect(pingFloodConn.closed).toBe(true);
+      expect(pongCount).toBeGreaterThan(0);
+      expect(pongCount).toBeLessThan(100);
+      expect(pingFloodConn.sent.at(-1)).toMatchObject({ type: "ERROR", code: "RATE_LIMITED" });
+      expect(onPeerDisconnected).toHaveBeenCalledWith("player_1");
+
+      // 2. Authenticated SUBMIT_GUESS flood
+      const guessFloodConn = new MockDataConnection("peer-guess-flood");
+      hostPeer.emit("connection", guessFloodConn);
+      guessFloodConn.simulateOpen();
+      guessFloodConn.simulateData({ type: "JOIN", playerId: "player_2", nickname: "דני" });
+      expect(guessFloodConn.sent[0]).toMatchObject({ type: "JOIN_ACK", accepted: true });
+      guessFloodConn.sent.length = 0;
+
+      for (let i = 0; i < 250; i += 1) {
+        guessFloodConn.emit("data", {
+          type: "SUBMIT_GUESS",
+          playerId: "player_2",
+          round: 1,
+          guess: "Noam",
+        });
+      }
+
+      expect(guessFloodConn.closed).toBe(true);
+      expect(onClientSubmit.mock.calls.length).toBeGreaterThan(0);
+      expect(onClientSubmit.mock.calls.length).toBeLessThan(100);
+      expect(guessFloodConn.sent.at(-1)).toMatchObject({ type: "ERROR", code: "RATE_LIMITED" });
+      expect(onPeerDisconnected).toHaveBeenCalledWith("player_2");
+
+      host.dispose();
+    });
+
+    it("rejects oversized (256 KiB), extra-property, >8-key, and circular payloads without PONG and closes after strike limit", async () => {
+      const peerNet = new MockPeerNetwork();
+      const host = createHostTransport(
+        {
+          onPeerStatusChange: vi.fn(),
+          onClientJoin: () => ({ accepted: true }),
+          onClientSubmit: vi.fn(),
+          onClientLeave: vi.fn(),
+          onPeerDisconnected: vi.fn(),
+        },
+        {
+          peerFactory: peerNet.createPeer,
+          broadcastChannelFactory: () => null,
+        },
+      );
+
+      host.start("RLIM4");
+      await flushMicrotasks();
+
+      const hostPeer = peerNet.getPeer(peerIdForRoom("RLIM4"))!;
+      const authConn = new MockDataConnection("peer-oversized");
+      hostPeer.emit("connection", authConn);
+      authConn.simulateOpen();
+      authConn.simulateData({ type: "JOIN", playerId: "player_1", nickname: "נועה" });
+      authConn.sent.length = 0;
+
+      // 1. 256 KiB extra-property PING
+      authConn.emit("data", {
+        type: "PING",
+        playerId: "player_1",
+        ts: 999999,
+        extraPadding: "A".repeat(262_144),
+      });
+      // 2. Small extra-property PING
+      authConn.emit("data", {
+        type: "PING",
+        playerId: "player_1",
+        ts: 1000000,
+        sneaky: true,
+      });
+      // 3. > 8 keys object
+      authConn.emit("data", {
+        type: "PING",
+        playerId: "player_1",
+        ts: 1,
+        k1: 1,
+        k2: 2,
+        k3: 3,
+        k4: 4,
+        k5: 5,
+        k6: 6,
+      });
+      // 4. Circular object
+      const circular: Record<string, unknown> = { type: "PING", playerId: "player_1", ts: 2 };
+      circular["self"] = circular;
+      authConn.emit("data", circular);
+
+      expect(authConn.closed).toBe(false);
+      expect(authConn.sent.filter((m) => (m as { type?: string }).type === "PONG")).toHaveLength(0);
+      expect(authConn.sent).toHaveLength(4);
+      expect(authConn.sent.every((m) => (m as { code?: string }).code === "INVALID_MESSAGE")).toBe(
+        true,
+      );
+
+      // 5th invalid message triggers strike disconnect
+      authConn.emit("data", { type: "PING", playerId: "player_1", ts: 3, extra: "strike5" });
+      expect(authConn.closed).toBe(true);
+      expect(authConn.sent.at(-1)).toMatchObject({ type: "ERROR", code: "RATE_LIMITED" });
+
+      host.dispose();
+    });
+
+    it("allows normal gameplay and reconnect bursts across sliding windows without throttling", async () => {
+      const peerNet = new MockPeerNetwork();
+      const onClientSubmit = vi.fn();
+      const onClientUpdateAvatar = vi.fn();
+      const onClientUpdateNickname = vi.fn();
+      const onClientReaction = vi.fn();
+
+      const host = createHostTransport(
+        {
+          onPeerStatusChange: vi.fn(),
+          onClientJoin: () => ({ accepted: true }),
+          onClientUpdateAvatar,
+          onClientUpdateNickname,
+          onClientSubmit,
+          onClientReaction,
+          onClientLeave: vi.fn(),
+          onPeerDisconnected: vi.fn(),
+        },
+        {
+          peerFactory: peerNet.createPeer,
+          broadcastChannelFactory: () => null,
+        },
+      );
+
+      host.start("RLIM5");
+      await flushMicrotasks();
+
+      const hostPeer = peerNet.getPeer(peerIdForRoom("RLIM5"))!;
+      const conn1 = new MockDataConnection("peer-legit-1");
+      hostPeer.emit("connection", conn1);
+      conn1.simulateOpen();
+      conn1.simulateData({
+        type: "JOIN",
+        playerId: "player_legit",
+        nickname: "נועה",
+        avatarEmoji: "🦊",
+        avatarColor: "indigo",
+      });
+      const joinAck = conn1.sent[0] as Extract<HostToClientMessage, { type: "JOIN_ACK" }>;
+      expect(joinAck.accepted).toBe(true);
+      const token = joinAck.reconnectToken!;
+
+      // Simulate reconnect burst: REJOIN + immediate PING + UPDATE_AVATAR + UPDATE_NICKNAME + SUBMIT_GUESS
+      const conn2 = new MockDataConnection("peer-legit-2");
+      hostPeer.emit("connection", conn2);
+      conn2.simulateOpen();
+      conn2.simulateData({
+        type: "REJOIN",
+        playerId: "player_legit",
+        nickname: "נועה",
+        reconnectToken: token,
+        avatarEmoji: "🦊",
+        avatarColor: "indigo",
+      });
+      conn2.simulateData({ type: "PING", playerId: "player_legit", ts: 100 });
+      conn2.simulateData({
+        type: "UPDATE_AVATAR",
+        playerId: "player_legit",
+        avatarEmoji: "🦉",
+        avatarColor: "sky",
+      });
+      conn2.simulateData({
+        type: "UPDATE_NICKNAME",
+        playerId: "player_legit",
+        nickname: "שירה",
+      });
+      conn2.simulateData({
+        type: "SUBMIT_GUESS",
+        playerId: "player_legit",
+        round: 1,
+        guess: "נועם",
+      });
+
+      expect(conn2.closed).toBe(false);
+      expect(onClientUpdateAvatar).toHaveBeenCalledTimes(1);
+      expect(onClientUpdateNickname).toHaveBeenCalledTimes(1);
+      expect(onClientSubmit).toHaveBeenCalledTimes(1);
+      expect(conn2.sent.some((m) => (m as { type?: string }).type === "PONG")).toBe(true);
+
+      // Steady PINGs every 5 seconds for 50 rounds (50 > 30 window cap, spread across windows)
+      for (let i = 0; i < 50; i += 1) {
+        vi.advanceTimersByTime(5_000);
+        conn2.simulateData({ type: "PING", playerId: "player_legit", ts: 1000 + i });
+      }
+      expect(conn2.closed).toBe(false);
+      const pongs = conn2.sent.filter((m) => (m as { type?: string }).type === "PONG");
+      expect(pongs.length).toBe(51);
+
+      host.dispose();
     });
   });
 });

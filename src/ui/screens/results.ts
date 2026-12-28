@@ -3,16 +3,17 @@
  *
  * Features:
  * - Staggered card reveal (Beat 1: Disqualified/Duplicates -> Beat 2: Common to Rarest -> Beat 3: Winner)
- * - Instant "דלג לאנימציה" (Skip Animation) button + automatic instant reveal under `prefers-reduced-motion`
+ * - Instant "דלג על האנימציה" (Skip Animation) button + automatic instant reveal under `prefers-reduced-motion`
  * - Duplicate collision banner ("💥 טלפתיה! ...") with `duplicate_buzzer` cue
  * - Logarithmic rarity meter bar + color-coded rarity tier badge
  * - Explicit points breakdown (`+100` / `+120` with `+20 💎`) and neutral `0` (never red `+0`!)
- * - Streak badge (`🔥 רצף x2`), all-disqualified callout, and cumulative leaderboard with rank ties
+ * - Streak badge (`🔥 רצף ×2`), all-disqualified callout, and cumulative leaderboard with rank ties
  */
 
 import {
   ArrowDown,
   ArrowUp,
+  ChartColumn,
   FastForward,
   Flame,
   Gem,
@@ -21,65 +22,54 @@ import {
   Trophy,
   Users,
 } from "lucide";
+import { getCountryMeta } from "@/data/countryMeta";
+import { getConstraintById, getCountryCalibration, rankLeaderboard } from "@/engine";
 import {
-  getConstraintById,
-  rankLeaderboard,
-  ULTRA_RARE_BONUS_POINTS,
-  ULTRA_RARE_THRESHOLD,
-} from "@/engine";
-import type {
-  AppRole,
-  AudioCue,
-  RarityTier,
-  RoomState,
-  RoundResult,
+  type AppRole,
+  type AudioCue,
+  DEFAULT_COUNTRY_CODE,
+  getOwnRecordValue,
+  type Player,
+  type ReactionEmoji,
+  type RoomState,
+  type RoundResult,
 } from "@/types";
-import { preloadNameInsights } from "../../data/nameInsights";
+import { announcePolite } from "../announcer";
+import { createPlayerAvatarBadge } from "../components/avatarBadge";
 import {
-  createWinnerInsightsCard,
-  type WinnerNameCandidate,
-} from "../components/nameInsightsCard";
-import { el, formatNumber, icon, isReducedMotion, triggerConfetti } from "../dom";
+  createKickConfirmationController,
+  createKickPlayerControls,
+  KICK_ARMED_ROW_CLASS,
+} from "../components/kickPlayerButton";
+import type { NameInsightCandidate, NameInsightsCardHandle } from "../components/nameInsightsCard";
+import { createReactionTray } from "../components/reactions";
+import { getNonValidStatusBadge, RARITY_TIER_META } from "../components/roundBadges";
+import {
+  el,
+  formatNumber,
+  icon,
+  isReducedMotion,
+  replaceChildrenPreservingFocus,
+  triggerConfetti,
+} from "../dom";
+import { nameInsightsCardLoader, nameInsightsDataLoader } from "../lazyModules";
 
 export interface ResultsCallbacks {
   onNextRound: () => void;
   onPlayCue: (cue: AudioCue, stepIndex?: number) => void;
+  onKickPlayer?: (playerId: string) => void;
+  onSendReaction?: (emoji: ReactionEmoji) => void;
+}
+
+export interface ResultsOptions {
+  soloMode?: boolean;
 }
 
 export interface ResultsView {
   element: HTMLElement;
+  patch: (room: RoomState) => void;
   dispose: () => void;
 }
-
-const RARITY_TIER_META: Readonly<
-  Record<RarityTier, { label: string; badgeClass: string; barClass: string }>
-> = {
-  legendary: {
-    label: "אגדי 💎",
-    badgeClass: "border-violet-400/55 bg-violet-500/20 text-violet-200",
-    barClass: "bg-gradient-to-l from-amber-300 via-pink-400 to-violet-400",
-  },
-  very_rare: {
-    label: "נדיר מאוד ✨",
-    badgeClass: "border-amber-400/50 bg-amber-500/20 text-amber-200",
-    barClass: "bg-gradient-to-l from-amber-400 to-yellow-300",
-  },
-  rare: {
-    label: "נדיר 🌟",
-    badgeClass: "border-emerald-400/45 bg-emerald-500/15 text-emerald-200",
-    barClass: "bg-gradient-to-l from-emerald-400 to-teal-300",
-  },
-  familiar: {
-    label: "מוכר 👍",
-    badgeClass: "border-sky-400/45 bg-sky-500/15 text-sky-200",
-    barClass: "bg-gradient-to-l from-sky-400 to-indigo-400",
-  },
-  mainstream: {
-    label: "נפוץ 😅",
-    badgeClass: "border-slate-500/50 bg-slate-800/80 text-slate-300",
-    barClass: "bg-gradient-to-l from-slate-400 to-slate-500",
-  },
-};
 
 function formatRankBadge(result: RoundResult): { text: string; className: string } {
   if (result.status === "valid" && result.rank !== null) {
@@ -107,29 +97,14 @@ function formatRankBadge(result: RoundResult): { text: string; className: string
     };
   }
 
-  switch (result.status) {
-    case "duplicate":
-      return {
-        text: "💥 כפילות",
-        className: "border-pink-400/45 bg-pink-500/15 text-pink-200",
-      };
-    case "invalid_constraint":
-      return {
-        text: "לא עמד באילוץ",
-        className: "border-amber-400/40 bg-amber-500/15 text-amber-200",
-      };
-    case "not_found":
-      return {
-        text: "לא נמצא במאגר",
-        className: "border-rose-400/40 bg-rose-500/15 text-rose-200",
-      };
-    case "no_submission":
-    default:
-      return {
-        text: "לא הוגש שם",
-        className: "border-slate-600/60 bg-slate-800/80 text-slate-300",
-      };
-  }
+  return getNonValidStatusBadge(result.status);
+}
+
+function formatHebrewList(items: readonly string[]): string {
+  if (items.length === 0) return "";
+  if (items.length === 1) return items[0] ?? "";
+  if (items.length === 2) return `${items[0]} ו-${items[1]}`;
+  return `${items.slice(0, -1).join(", ")} ו-${items[items.length - 1]}`;
 }
 
 function buildDuplicateCallouts(results: readonly RoundResult[]): string[] {
@@ -144,7 +119,7 @@ function buildDuplicateCallouts(results: readonly RoundResult[]): string[] {
   const messages: string[] = [];
   for (const [name, nicks] of byName) {
     if (nicks.length >= 2) {
-      messages.push(`💥 טלפתיה! ${nicks.join(" ו-")} בחרו ב״${name}״ ונפסלו!`);
+      messages.push(`💥 טלפתיה! ${formatHebrewList(nicks)} בחרו ב״${name}״ ונפסלו!`);
     }
   }
   return messages;
@@ -156,37 +131,186 @@ export function createResultsScreen(
   localPlayerId: string | null,
   previousRanks: ReadonlyMap<string, number>,
   callbacks: ResultsCallbacks,
+  options: ResultsOptions = {},
 ): ResultsView {
   const isHost = role === "host";
+  const isSoloMode = Boolean(options.soloMode);
+  const canHostKick = isHost && !isSoloMode && Boolean(callbacks.onKickPlayer);
   const isFinalRound = room.round >= room.settings.roundsCount;
-  const constraint = getConstraintById(room.constraint);
+  const countryMeta = getCountryMeta(room.settings.country);
+  const country = countryMeta.code;
+  const calibration = getCountryCalibration(country);
+  const constraint = getConstraintById(room.constraint, country);
   const results = room.roundResults[room.round] ?? [];
   const validResults = results.filter((r) => r.status === "valid");
   const duplicateCallouts = buildDuplicateCallouts(results);
 
-  // Softly preload the lazy CBS Name Insights chunk as soon as Results mounts
-  preloadNameInsights();
+  // Extract deduplicated CBS-backed round names (count > 0), ordered:
+  // Rank 1 winners first, then local player name, then other unique names by rarity (ascending count).
+  interface RoundInsightEntry {
+    name: string;
+    playerNames: string[];
+    isWinner: boolean;
+    isLocalPlayer: boolean;
+    minCount: number;
+    firstIndex: number;
+  }
 
-  // Extract unique winning name(s) (rank === 1 && status === "valid")
-  const winnerCandidates: WinnerNameCandidate[] = [];
-  const winnerByName = new Map<string, string[]>();
-  for (const res of validResults) {
-    if (res.rank !== 1) continue;
-    const winName = (res.canonicalName || res.submittedName).trim();
-    if (!winName) continue;
-    const list = winnerByName.get(winName);
-    if (list) {
-      list.push(res.nickname);
+  const insightEntries: RoundInsightEntry[] = [];
+  const insightByName = new Map<string, RoundInsightEntry>();
+  results.forEach((res, idx) => {
+    if (res.count <= 0) return;
+    const roundName = (res.canonicalName || res.submittedName).trim();
+    if (!roundName) return;
+    const isWinner = res.status === "valid" && res.rank === 1;
+    const isLocalPlayer = localPlayerId !== null && res.playerId === localPlayerId;
+    const displayNick = isLocalPlayer ? `${res.nickname} (את/ה)` : res.nickname;
+    const existing = insightByName.get(roundName);
+    if (existing) {
+      if (!existing.playerNames.includes(displayNick)) {
+        existing.playerNames.push(displayNick);
+      }
+      if (isWinner) existing.isWinner = true;
+      if (isLocalPlayer) existing.isLocalPlayer = true;
+      if (res.count < existing.minCount) existing.minCount = res.count;
     } else {
-      const players = [res.nickname];
-      winnerByName.set(winName, players);
-      winnerCandidates.push({ name: winName, playerNames: players });
+      const entry: RoundInsightEntry = {
+        name: roundName,
+        playerNames: [displayNick],
+        isWinner,
+        isLocalPlayer,
+        minCount: res.count,
+        firstIndex: idx,
+      };
+      insightByName.set(roundName, entry);
+      insightEntries.push(entry);
+    }
+  });
+
+  insightEntries.sort((a, b) => {
+    const groupA = a.isWinner ? 0 : a.isLocalPlayer ? 1 : 2;
+    const groupB = b.isWinner ? 0 : b.isLocalPlayer ? 1 : 2;
+    if (groupA !== groupB) return groupA - groupB;
+    if (a.minCount !== b.minCount) return a.minCount - b.minCount;
+    return a.firstIndex - b.firstIndex;
+  });
+
+  const roundCandidates: NameInsightCandidate[] = insightEntries.map((entry) => ({
+    name: entry.name,
+    playerNames: entry.playerNames,
+    isWinner: entry.isWinner,
+    chipLabel: entry.isWinner
+      ? `🥇 ${entry.name}`
+      : entry.isLocalPlayer
+        ? `את/ה • ${entry.name}`
+        : entry.name,
+    subtitleDetail:
+      entry.playerNames.length > 0 ? `הוגש ע״י ${formatHebrewList(entry.playerNames)}` : undefined,
+  }));
+
+  let resultsDisposed = false;
+  let pendingInspectName: string | null = null;
+
+  // Softly preload shards only for Rank 1 winners and the local player name when country has insights
+  const preloadTargets = countryMeta.hasInsightsData
+    ? insightEntries
+        .filter((entry) => entry.isWinner || entry.isLocalPlayer)
+        .map((entry) => entry.name)
+    : [];
+  if (preloadTargets.length > 0) {
+    const preloadForCountry = (
+      mod: typeof import("../../data/nameInsights"),
+      name: string,
+    ): void => {
+      if (country === DEFAULT_COUNTRY_CODE) {
+        mod.preloadNameInsights(name);
+      } else {
+        mod.preloadNameInsights(name, country);
+      }
+    };
+    const loadedInsights = nameInsightsDataLoader.get();
+    if (loadedInsights) {
+      for (const name of preloadTargets) {
+        preloadForCountry(loadedInsights, name);
+      }
+    } else {
+      void nameInsightsDataLoader
+        .load()
+        .then((mod) => {
+          if (resultsDisposed) return;
+          for (const name of preloadTargets) {
+            preloadForCountry(mod, name);
+          }
+        })
+        .catch(() => {
+          // Best-effort shard preload
+        });
     }
   }
-  const winnerInsights =
-    winnerCandidates.length > 0
-      ? createWinnerInsightsCard({ winners: winnerCandidates })
-      : null;
+
+  const inspectButtons: Array<{ name: string; button: HTMLButtonElement }> = [];
+  const syncInspectButtonStyles = (activeName: string | null): void => {
+    for (const { name, button } of inspectButtons) {
+      const active = activeName !== null && name === activeName;
+      button.setAttribute("aria-pressed", String(active));
+      button.className = active
+        ? "min-h-[44px] px-3 rounded-full bg-amber-400/20 border border-amber-400 text-amber-200 font-bold text-xs shadow-[0_0_12px_rgba(251,191,36,0.25)] inline-flex items-center gap-1.5 shrink-0 transition active:scale-[0.98]"
+        : "min-h-[44px] px-3 rounded-full bg-slate-800/80 hover:bg-slate-700/90 border border-slate-600/75 hover:border-amber-400/45 text-slate-200 hover:text-white font-bold text-xs inline-flex items-center gap-1.5 shrink-0 transition active:scale-[0.98]";
+    }
+  };
+
+  let winnerInsights: NameInsightsCardHandle | null = null;
+  let winnerInsightsNode: HTMLElement | null = null;
+
+  if (countryMeta.hasInsightsData && roundCandidates.length > 0) {
+    const loadedCard = nameInsightsCardLoader.get();
+    if (loadedCard) {
+      winnerInsights = loadedCard.createNameInsightsCard({
+        candidates: roundCandidates,
+        country,
+        id: "winner-insights-card",
+        switcherAriaLabel: countryMeta.roundInsightsSwitcherAriaLabel,
+        onSelectName: (selectedName) => {
+          syncInspectButtonStyles(selectedName);
+        },
+      });
+      winnerInsightsNode = winnerInsights.element;
+    } else {
+      const placeholder = el("div", {
+        className: "reveal-card",
+        attrs: { "aria-hidden": "true" },
+      });
+      winnerInsightsNode = placeholder;
+      void nameInsightsCardLoader
+        .load()
+        .then((mod) => {
+          if (resultsDisposed) return;
+          winnerInsights = mod.createNameInsightsCard({
+            candidates: roundCandidates,
+            country,
+            id: "winner-insights-card",
+            initialSelectedName: pendingInspectName ?? undefined,
+            switcherAriaLabel: countryMeta.roundInsightsSwitcherAriaLabel,
+            onSelectName: (selectedName) => {
+              syncInspectButtonStyles(selectedName);
+            },
+          });
+          winnerInsights.element.classList.add("reveal-card");
+          if (revealComplete) {
+            winnerInsights.element.classList.add("reveal-card-visible");
+            winnerInsights.element.removeAttribute("aria-hidden");
+          } else {
+            winnerInsights.element.setAttribute("aria-hidden", "true");
+          }
+          placeholder.replaceWith(winnerInsights.element);
+          winnerInsightsNode = winnerInsights.element;
+          syncInspectButtonStyles(winnerInsights.getSelectedName());
+        })
+        .catch(() => {
+          // Non-fatal: results remain fully playable without insights card
+        });
+    }
+  }
 
   const timers: number[] = [];
   let revealComplete = false;
@@ -199,8 +323,8 @@ export function createResultsScreen(
         "min-h-[44px] px-3.5 rounded-xl bg-slate-800/85 hover:bg-slate-700 border border-slate-600/70 text-xs font-bold text-slate-200 inline-flex items-center gap-1.5 transition",
       attrs: { type: "button" },
     },
-    icon(FastForward, "w-4 h-4 text-amber-300"),
-    el("span", { text: "דלג לאנימציה" }),
+    icon(FastForward, "w-4 h-4 text-amber-300 rtl:scale-x-[-1]"),
+    el("span", { text: "דלג על האנימציה" }),
   );
 
   // Duplicate Callout Banner
@@ -212,7 +336,6 @@ export function createResultsScreen(
             id: "duplicate-callout-banner",
             className:
               "reveal-card rounded-2xl border border-pink-400/50 bg-pink-500/15 px-4 py-3 text-center space-y-1",
-            attrs: { role: "status", "aria-live": "polite" },
           },
           ...duplicateCallouts.map((msg) =>
             el("p", { className: "text-sm sm:text-base font-black text-pink-100", text: msg }),
@@ -220,11 +343,40 @@ export function createResultsScreen(
         )
       : null;
 
+  if (duplicateCallouts.length > 0) {
+    announcePolite(duplicateCallouts.join(" "));
+  }
+
   // Build result cards in ranked display order, while animating in dramatic order (disqualified -> common -> rarest)
   const cardByPlayerId = new Map<string, { card: HTMLElement; result: RoundResult }>();
   const cardsList = el("div", { className: "space-y-3" });
 
-  if (results.length === 0 || validResults.length === 0) {
+  const isSkippedRound = Boolean(room.skippedRounds?.includes(room.round));
+  if (isSkippedRound) {
+    const skippedTitle = "הסיבוב דולג על ידי המארח (0 נק׳)";
+    const skippedSubtitle = isFinalRound
+      ? "לא חולקו נקודות בסיבוב האחרון עקב תקלת חישוב. עוברים לפודיום המנצחים."
+      : "לא חולקו נקודות בסיבוב הזה עקב תקלת חישוב. ממשיכים לסיבוב הבא.";
+    cardsList.appendChild(
+      el(
+        "div",
+        {
+          id: "skipped-round-notice",
+          className:
+            "rounded-2xl border border-amber-400/45 bg-amber-500/15 px-5 py-4 text-center space-y-1",
+        },
+        el("p", {
+          className: "text-base font-black text-amber-100",
+          text: skippedTitle,
+        }),
+        el("p", {
+          className: "text-sm font-medium text-amber-200/85",
+          text: skippedSubtitle,
+        }),
+      ),
+    );
+    announcePolite(`${skippedTitle}. ${skippedSubtitle}`);
+  } else if (results.length === 0 || validResults.length === 0) {
     cardsList.appendChild(
       el(
         "div",
@@ -232,13 +384,15 @@ export function createResultsScreen(
           className:
             "rounded-2xl border border-slate-700/70 bg-slate-900/70 px-5 py-4 text-center text-base font-bold text-slate-200",
         },
-        "אף אחד לא קלע בסיבוב הזה! 😅 ממשיכים לסיבוב הבא.",
+        isFinalRound
+          ? "אף אחד לא קלע בסיבוב האחרון! 😅 עוברים לפודיום המנצחים."
+          : "אף אחד לא קלע בסיבוב הזה! 😅 ממשיכים לסיבוב הבא.",
       ),
     );
   }
 
   for (const res of results) {
-    const player = room.players[res.playerId];
+    const player = getOwnRecordValue(room.players, res.playerId);
     const isMe = res.playerId === localPlayerId;
     const rankBadge = formatRankBadge(res);
     const tierMeta = res.rarityTier ? RARITY_TIER_META[res.rarityTier] : null;
@@ -276,36 +430,92 @@ export function createResultsScreen(
             attrs: { dir: "ltr" },
           });
 
+    const inspectName = res.count > 0 ? (res.canonicalName || res.submittedName).trim() : "";
+    const inspectBtn =
+      countryMeta.hasInsightsData && inspectName && roundCandidates.length > 0
+        ? el(
+            "button",
+            {
+              className: "",
+              attrs: {
+                type: "button",
+                hidden: true,
+                disabled: true,
+                "aria-hidden": "true",
+                "aria-pressed": "false",
+                "aria-controls": "winner-insights-card",
+                "aria-label": countryMeta.formatInsightsButtonAriaLabel(inspectName),
+              },
+              dataset: {
+                inspectName,
+                resultInspectBtn: "true",
+              },
+              on: {
+                click: () => {
+                  if (!revealComplete) return;
+                  if (!winnerInsights) {
+                    pendingInspectName = inspectName;
+                    syncInspectButtonStyles(inspectName);
+                    return;
+                  }
+                  winnerInsights.selectName(inspectName);
+                  syncInspectButtonStyles(winnerInsights.getSelectedName());
+                  if (typeof winnerInsights.element.scrollIntoView === "function") {
+                    winnerInsights.element.scrollIntoView({
+                      behavior: isReducedMotion() ? "auto" : "smooth",
+                      block: "nearest",
+                    });
+                  }
+                },
+              },
+            },
+            icon(ChartColumn, "w-3.5 h-3.5 shrink-0"),
+            el("span", { text: countryMeta.insightsButtonLabel }),
+          )
+        : null;
+
+    if (inspectBtn) {
+      inspectButtons.push({ name: inspectName, button: inspectBtn });
+    }
+
     const rarityRow =
       res.count > 0
         ? el(
             "div",
-            { className: "space-y-1.5 pt-1", dataset: { cbsRarityRow: "true" } },
+            {
+              className: "flex flex-wrap items-center justify-between gap-3 pt-1",
+              dataset: { cbsRarityRow: "true" },
+            },
             el(
               "div",
-              { className: "flex items-center justify-between gap-2 text-xs" },
-              el("span", {
-                className: "font-semibold text-slate-200",
-                text: `${formatNumber(res.count)} אנשים בישראל`,
-              }),
-              tierMeta && res.rarityTier
-                ? el("span", {
-                    className: `px-2 py-0.5 rounded-full border font-bold ${tierMeta.badgeClass}`,
-                    text: tierMeta.label,
-                    dataset: { rarityTier: res.rarityTier },
-                  })
-                : null,
+              { className: "flex-1 min-w-[200px] space-y-1.5" },
+              el(
+                "div",
+                { className: "flex items-center justify-between gap-2 text-xs" },
+                el("span", {
+                  className: "font-semibold text-slate-200",
+                  text: countryMeta.formatPeopleInCountry(formatNumber(res.count)),
+                }),
+                tierMeta && res.rarityTier
+                  ? el("span", {
+                      className: `px-2 py-0.5 rounded-full border font-bold ${tierMeta.badgeClass}`,
+                      text: tierMeta.label,
+                      dataset: { rarityTier: res.rarityTier },
+                    })
+                  : null,
+              ),
+              el(
+                "div",
+                {
+                  className: "w-full h-2 rounded-full bg-slate-950/90 overflow-hidden",
+                },
+                el("div", {
+                  className: `rarity-bar-fill h-full rounded-full ${tierMeta?.barClass ?? "bg-indigo-400"}`,
+                  attrs: { style: `width: ${Math.max(8, Math.min(100, res.rarityPct))}%` },
+                }),
+              ),
             ),
-            el(
-              "div",
-              {
-                className: "w-full h-2 rounded-full bg-slate-950/90 overflow-hidden",
-              },
-              el("div", {
-                className: `rarity-bar-fill h-full rounded-full ${tierMeta?.barClass ?? "bg-indigo-400"}`,
-                attrs: { style: `width: ${Math.max(8, Math.min(100, res.rarityPct))}%` },
-              }),
-            ),
+            inspectBtn,
           )
         : null;
 
@@ -329,6 +539,7 @@ export function createResultsScreen(
               text: rankBadge.text,
               dataset: { rankBadge: "true" },
             }),
+            createPlayerAvatarBadge(player ?? { id: res.playerId, isBot: false }, { size: "sm" }),
             el("span", {
               className: "font-black text-white text-base truncate max-w-[170px]",
               text: res.nickname,
@@ -348,7 +559,12 @@ export function createResultsScreen(
                       "inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-orange-500/20 border border-orange-400/40 text-orange-200 text-[11px] font-bold",
                   },
                   icon(Flame, "w-3 h-3"),
-                  el("span", { text: `רצף x${player.streak}` }),
+                  el(
+                    "span",
+                    {},
+                    "רצף ",
+                    el("bdi", { attrs: { dir: "ltr" }, text: `×${player.streak}` }),
+                  ),
                 )
               : null,
           ),
@@ -366,14 +582,368 @@ export function createResultsScreen(
     cardsList.appendChild(card);
   }
 
+  syncInspectButtonStyles(winnerInsights?.getSelectedName() ?? null);
+
+  // Post-reveal sections (gated behind revealComplete to prevent spoiling the winner & standings early)
+  const roundGems = validResults.filter((r) => r.rarityBonus > 0);
+  const gemBanner =
+    roundGems.length > 0
+      ? el(
+          "div",
+          {
+            id: "gem-bonus-banner",
+            className:
+              "reveal-card rounded-2xl border border-violet-400/45 bg-violet-500/15 px-4 py-2.5 text-xs sm:text-sm font-bold text-violet-100 flex items-center justify-center gap-2",
+            attrs: { "aria-hidden": "true" },
+          },
+          icon(Gem, "w-4 h-4 text-violet-300 shrink-0"),
+          el("span", {
+            text: countryMeta.formatUltraRareBonus(
+              calibration.ultraRareBonusPoints,
+              calibration.ultraRareThreshold,
+              formatHebrewList(roundGems.map((g) => g.nickname)),
+            ),
+          }),
+        )
+      : null;
+
+  if (winnerInsightsNode) {
+    winnerInsightsNode.classList.add("reveal-card");
+    winnerInsightsNode.setAttribute("aria-hidden", "true");
+  }
+
+  // Cumulative Leaderboard
+  const leaderboardList = el("ol", { className: "space-y-2" });
+  let latestRoom = room;
+
+  const kickConfirmController = createKickConfirmationController({
+    enabled: canHostKick,
+    container: leaderboardList,
+    getArmedRow: (playerId) =>
+      leaderboardList.querySelector(`[data-leaderboard-player-id="${playerId}"]`),
+    onStateChange: (change) => {
+      renderLeaderboard(latestRoom, change.focusConfirmForId, change.focusKickForId);
+    },
+  });
+
+  let lastLeaderboardSignature: string | null = null;
+
+  const getLeaderboardSignature = (players: Player[], armedPlayerId: string | null): string =>
+    `${armedPlayerId ?? ""}\n${[...players]
+      .sort((a, b) => a.id.localeCompare(b.id))
+      .map(
+        (p) =>
+          `${p.id}|${p.nickname}|${p.score}|${p.bestRarityCount ?? ""}|${p.firstPlaceCount}|${p.isHost ? 1 : 0}|${p.isBot ? 1 : 0}|${p.connected ? 1 : 0}|${p.avatarEmoji ?? ""}|${p.avatarColor ?? ""}|${p.botEmoji ?? ""}`,
+      )
+      .join("\n")}`;
+
+  const renderLeaderboard = (
+    targetRoom: RoomState,
+    focusConfirmForId?: string,
+    focusKickForId?: string,
+  ): void => {
+    latestRoom = targetRoom;
+    const players = Object.values(targetRoom.players);
+    kickConfirmController.reconcile(players);
+    const nextSignature = getLeaderboardSignature(
+      players,
+      kickConfirmController.getArmedPlayerId(),
+    );
+    if (nextSignature === lastLeaderboardSignature && !focusConfirmForId && !focusKickForId) return;
+    lastLeaderboardSignature = nextSignature;
+
+    const standings = rankLeaderboard(
+      players,
+      previousRanks,
+      getCountryCalibration(targetRoom.settings.country),
+    );
+    const fragment = document.createDocumentFragment();
+
+    for (const entry of standings) {
+      const isMe = entry.player.id === localPlayerId;
+      const isArmed =
+        canHostKick && !entry.player.isHost && kickConfirmController.isArmed(entry.player.id);
+      const absRankDelta = Math.abs(entry.rankDelta);
+      const deltaNode =
+        entry.rankDelta > 0
+          ? el(
+              "span",
+              { className: "inline-flex items-center text-emerald-300 text-xs font-bold" },
+              icon(ArrowUp, "w-3.5 h-3.5"),
+              el("span", {
+                attrs: { "aria-hidden": "true" },
+                text: String(entry.rankDelta),
+              }),
+              el("span", {
+                className: "sr-only",
+                text:
+                  entry.rankDelta === 1
+                    ? "עלייה של מקום אחד"
+                    : `עלייה של ${entry.rankDelta} מקומות`,
+              }),
+            )
+          : entry.rankDelta < 0
+            ? el(
+                "span",
+                { className: "inline-flex items-center text-rose-300 text-xs font-bold" },
+                icon(ArrowDown, "w-3.5 h-3.5"),
+                el("span", {
+                  attrs: { "aria-hidden": "true" },
+                  text: String(absRankDelta),
+                }),
+                el("span", {
+                  className: "sr-only",
+                  text:
+                    absRankDelta === 1 ? "ירידה של מקום אחד" : `ירידה של ${absRankDelta} מקומות`,
+                }),
+              )
+            : el(
+                "span",
+                { className: "inline-flex items-center text-slate-500 text-xs" },
+                icon(Minus, "w-3.5 h-3.5"),
+                el("span", {
+                  className: "sr-only",
+                  text: "ללא שינוי בדירוג",
+                }),
+              );
+
+      const kickControls =
+        canHostKick && !entry.player.isHost
+          ? createKickPlayerControls({
+              player: entry.player,
+              controller: kickConfirmController,
+              onKick: (id) => callbacks.onKickPlayer?.(id),
+              buttonExtraClassName: "-my-1.5 -me-1.5",
+              armedGroupExtraClassName: "-my-1.5 -me-1",
+              title: "הסרת שחקן מהחדר",
+            })
+          : null;
+
+      fragment.appendChild(
+        el(
+          "li",
+          {
+            className: `flex flex-wrap items-center justify-between gap-2 rounded-2xl px-3.5 py-2.5 border transition ${
+              isArmed
+                ? KICK_ARMED_ROW_CLASS
+                : isMe
+                  ? "border-indigo-400/50 bg-indigo-500/15"
+                  : "border-slate-700/60 bg-slate-900/60"
+            }`,
+            dataset: {
+              leaderboardPlayerId: entry.player.id,
+              ...(isArmed ? { kickArmed: "true" } : {}),
+            },
+          },
+          el(
+            "div",
+            { className: "flex items-center gap-2.5 min-w-0" },
+            el("span", {
+              className:
+                "w-8 h-8 rounded-xl bg-slate-800 border border-slate-700 flex items-center justify-center font-black text-sm text-amber-300 shrink-0",
+              text: `#${entry.rank}`,
+              attrs: { dir: "ltr" },
+            }),
+            createPlayerAvatarBadge(entry.player, { size: "sm" }),
+            el("span", {
+              className: "font-bold text-white truncate",
+              text: entry.player.nickname,
+            }),
+            deltaNode,
+          ),
+          el(
+            "div",
+            { className: "flex items-center gap-1.5 shrink-0 ms-auto" },
+            el("span", {
+              className: "font-black text-base text-amber-200 shrink-0 tabular-nums",
+              text: `${formatNumber(entry.player.score)} נק׳`,
+            }),
+            kickControls,
+          ),
+        ),
+      );
+    }
+
+    replaceChildrenPreservingFocus(leaderboardList, fragment, {
+      itemSelector: 'button[data-kick-btn="true"]',
+      fallbacks: [advanceSection, leaderboardCard],
+    });
+    kickConfirmController.applyFocus(leaderboardList, focusConfirmForId, focusKickForId);
+  };
+
+  const leaderboardCard = el(
+    "section",
+    {
+      id: "leaderboard-card",
+      className: "reveal-card glass-card rounded-3xl p-5 space-y-3",
+      attrs: { "aria-hidden": "true", tabindex: "-1" },
+    },
+    el(
+      "div",
+      { className: "flex items-center gap-2" },
+      icon(Trophy, "w-5 h-5 text-amber-300"),
+      el("h2", { className: "text-lg font-black text-white", text: "טבלת ניקוד מצטברת" }),
+    ),
+    leaderboardList,
+  );
+
+  // Advance CTA (gated inside postRevealSection so it cannot be tapped or shift during reveal)
+  const nextRoundHelper = isHost
+    ? el("p", {
+        id: "next-round-helper",
+        className: "reveal-card text-xs text-center text-slate-300",
+        text: isSoloMode ? "הוסיפו לפחות בוט אחד כדי להתחיל" : "נדרשים לפחות 2 שחקנים כדי להתחיל",
+        attrs: { "aria-hidden": "true" },
+      })
+    : null;
+
+  const nextRoundBtn = isHost
+    ? el(
+        "button",
+        {
+          id: "btn-next-round",
+          className:
+            "reveal-card w-full min-h-[56px] rounded-2xl btn-primary-glow disabled:opacity-45 disabled:pointer-events-none text-white font-black text-lg px-6 inline-flex items-center justify-center gap-2.5",
+          attrs: { type: "button", "aria-hidden": "true" },
+          on: {
+            click: () => {
+              if (!revealComplete || nextRoundBtn?.disabled) return;
+              callbacks.onNextRound();
+            },
+          },
+        },
+        icon(isFinalRound ? Trophy : Sparkles, "w-5 h-5"),
+        el("span", {
+          text: isFinalRound
+            ? "לפודיום המנצחים! 🏆"
+            : `לסיבוב הבא (סיבוב ${room.round + 1} מתוך ${room.settings.roundsCount})`,
+        }),
+      )
+    : null;
+
+  const advanceSection: HTMLElement =
+    nextRoundBtn ??
+    el(
+      "div",
+      {
+        className:
+          "reveal-card glass-card rounded-2xl px-4 py-3.5 text-center text-sm font-bold text-slate-200 flex items-center justify-center gap-2",
+        attrs: { "aria-hidden": "true" },
+      },
+      icon(Users, "w-4 h-4 text-indigo-300"),
+      el("span", {
+        text: isFinalRound
+          ? "ממתינים למארח לפתיחת הפודיום..."
+          : "ממתינים למארח שיעבור לסיבוב הבא...",
+      }),
+    );
+
+  const syncNextRoundAvailability = (targetRoom: RoomState): void => {
+    if (!nextRoundBtn || !nextRoundHelper) return;
+    const activeCount = Object.values(targetRoom.players).filter(
+      (p) => p.connected || p.isBot,
+    ).length;
+    const canAdvance = isFinalRound || activeCount >= 2;
+    const wasFocused = document.activeElement === nextRoundBtn;
+    nextRoundBtn.disabled = !canAdvance;
+    if (canAdvance) {
+      nextRoundBtn.removeAttribute("aria-describedby");
+    } else {
+      nextRoundBtn.setAttribute("aria-describedby", "next-round-helper");
+    }
+    nextRoundHelper.textContent = isSoloMode
+      ? "הוסיפו לפחות בוט אחד כדי להתחיל"
+      : "נדרשים לפחות 2 שחקנים כדי להתחיל";
+    nextRoundHelper.hidden = canAdvance;
+    if (!canAdvance && wasFocused) {
+      leaderboardCard.focus();
+    }
+  };
+
+  syncNextRoundAvailability(room);
+  renderLeaderboard(room);
+
+  const reactionTray = callbacks.onSendReaction
+    ? createReactionTray(callbacks.onSendReaction, {
+        id: "results-reaction-tray",
+        className: "reveal-card",
+        hiddenUntilReveal: true,
+      })
+    : null;
+
+  const postRevealSection = el(
+    "div",
+    {
+      id: "post-reveal-sections",
+      className: "space-y-5",
+      attrs: { hidden: true, "aria-hidden": "true" },
+    },
+    gemBanner,
+    winnerInsightsNode,
+    leaderboardCard,
+    reactionTray?.element ?? null,
+    nextRoundHelper,
+    advanceSection,
+  );
+
+  const revealPendingHint = el(
+    "div",
+    {
+      id: "reveal-pending-hint",
+      className:
+        "rounded-2xl border border-slate-700/45 bg-slate-900/55 px-4 py-2.5 text-center text-xs font-semibold text-slate-400",
+    },
+    isHost
+      ? "טבלת הניקוד, נתוני השמות בסיבוב וכפתור ההמשך ייחשפו בסיום החשיפה"
+      : "טבלת הניקוד ונתוני השמות בסיבוב ייחשפו בסיום החשיפה",
+  );
+
+  const unlockPostReveal = (animate: boolean): void => {
+    revealPendingHint.hidden = true;
+    postRevealSection.hidden = false;
+    postRevealSection.removeAttribute("aria-hidden");
+    if (animate) {
+      postRevealSection.classList.add("post-reveal-enter");
+    }
+    for (const { button } of inspectButtons) {
+      button.hidden = false;
+      button.disabled = false;
+      button.removeAttribute("aria-hidden");
+    }
+    for (const section of [
+      gemBanner,
+      winnerInsightsNode,
+      leaderboardCard,
+      reactionTray?.element ?? null,
+      nextRoundHelper,
+      advanceSection,
+    ]) {
+      if (!section) continue;
+      section.classList.add("reveal-card-visible");
+      section.removeAttribute("aria-hidden");
+    }
+  };
+
+  const finishReveal = (animate: boolean): void => {
+    const skipHadFocus = document.activeElement === skipBtn;
+    revealComplete = true;
+    skipBtn.hidden = true;
+    unlockPostReveal(animate);
+    if (skipHadFocus) {
+      if (isHost && nextRoundBtn && !nextRoundBtn.disabled) {
+        nextRoundBtn.focus();
+      } else {
+        leaderboardCard.focus();
+      }
+    }
+  };
+
   // Reveal all cards immediately helper
   const revealAllNow = (): void => {
     for (const t of timers) {
       window.clearTimeout(t);
     }
     timers.length = 0;
-    revealComplete = true;
-    skipBtn.hidden = true;
     duplicateBanner?.classList.add("reveal-card-visible");
     for (const { card, result } of cardByPlayerId.values()) {
       card.classList.add("reveal-card-visible");
@@ -381,6 +951,7 @@ export function createResultsScreen(
         card.classList.add("winner-card-glow");
       }
     }
+    finishReveal(false);
   };
 
   skipBtn.addEventListener("click", revealAllNow);
@@ -410,6 +981,7 @@ export function createResultsScreen(
 
     // Beat 2: Valid submissions revealed from most common -> rarest (building suspense!)
     const validCommonToRare = [...validResults].sort((a, b) => b.count - a.count);
+    let winnerFanfarePlayed = false;
     validCommonToRare.forEach((item, idx) => {
       const isTopWinner = item.rank === 1;
       timers.push(
@@ -419,17 +991,19 @@ export function createResultsScreen(
           entry.card.classList.add("reveal-card-visible");
           if (isTopWinner) {
             entry.card.classList.add("winner-card-glow");
-            callbacks.onPlayCue("rare_hit");
-            if (item.count > 0 && item.count < ULTRA_RARE_THRESHOLD) {
-              triggerConfetti("gem");
+            if (!winnerFanfarePlayed) {
+              winnerFanfarePlayed = true;
+              callbacks.onPlayCue("rare_hit");
+              if (item.count > 0 && item.count < calibration.ultraRareThreshold) {
+                triggerConfetti("gem");
+              }
             }
           } else {
             callbacks.onPlayCue("reveal_step", idx);
           }
 
           if (idx === validCommonToRare.length - 1) {
-            revealComplete = true;
-            skipBtn.hidden = true;
+            finishReveal(true);
           }
         }, delay),
       );
@@ -439,109 +1013,11 @@ export function createResultsScreen(
     if (validCommonToRare.length === 0) {
       timers.push(
         window.setTimeout(() => {
-          revealComplete = true;
-          skipBtn.hidden = true;
+          finishReveal(true);
         }, delay),
       );
     }
   }
-
-  // Cumulative Leaderboard
-  const standings = rankLeaderboard(Object.values(room.players), previousRanks);
-  const leaderboardCard = el(
-    "section",
-    { className: "glass-card rounded-3xl p-5 space-y-3" },
-    el(
-      "div",
-      { className: "flex items-center gap-2" },
-      icon(Trophy, "w-5 h-5 text-amber-300"),
-      el("h2", { className: "text-lg font-black text-white", text: "טבלת ניקוד מצטברת" }),
-    ),
-    el(
-      "ol",
-      { className: "space-y-2" },
-      ...standings.map((entry) => {
-        const isMe = entry.player.id === localPlayerId;
-        const deltaNode =
-          entry.rankDelta > 0
-            ? el(
-                "span",
-                { className: "inline-flex items-center text-emerald-300 text-xs font-bold" },
-                icon(ArrowUp, "w-3.5 h-3.5"),
-                String(entry.rankDelta),
-              )
-            : entry.rankDelta < 0
-              ? el(
-                  "span",
-                  { className: "inline-flex items-center text-rose-300 text-xs font-bold" },
-                  icon(ArrowDown, "w-3.5 h-3.5"),
-                  String(Math.abs(entry.rankDelta)),
-                )
-              : el(
-                  "span",
-                  { className: "inline-flex items-center text-slate-500 text-xs" },
-                  icon(Minus, "w-3.5 h-3.5"),
-                );
-
-        return el(
-          "li",
-          {
-            className: `flex items-center justify-between gap-3 rounded-2xl px-3.5 py-2.5 border ${isMe ? "border-indigo-400/50 bg-indigo-500/15" : "border-slate-700/60 bg-slate-900/60"}`,
-          },
-          el(
-            "div",
-            { className: "flex items-center gap-2.5 min-w-0" },
-            el("span", {
-              className:
-                "w-8 h-8 rounded-xl bg-slate-800 border border-slate-700 flex items-center justify-center font-black text-sm text-amber-300 shrink-0",
-              text: `#${entry.rank}`,
-            }),
-            el("span", {
-              className: "font-bold text-white truncate",
-              text: entry.player.nickname,
-            }),
-            deltaNode,
-          ),
-          el("span", {
-            className: "font-black text-base text-amber-200 shrink-0",
-            text: `${formatNumber(entry.player.score)} נק׳`,
-          }),
-        );
-      }),
-    ),
-  );
-
-  // Advance CTA
-  const advanceSection = isHost
-    ? el(
-        "button",
-        {
-          id: "btn-next-round",
-          className:
-            "w-full min-h-[56px] rounded-2xl btn-primary-glow text-white font-black text-lg px-6 inline-flex items-center justify-center gap-2.5",
-          attrs: { type: "button" },
-          on: { click: () => callbacks.onNextRound() },
-        },
-        icon(isFinalRound ? Trophy : Sparkles, "w-5 h-5"),
-        el("span", {
-          text: isFinalRound
-            ? "לפודיום המנצחים! 🏆"
-            : `לסיבוב הבא (סיבוב ${room.round + 1} מתוך ${room.settings.roundsCount})`,
-        }),
-      )
-    : el(
-        "div",
-        {
-          className:
-            "glass-card rounded-2xl px-4 py-3.5 text-center text-sm font-bold text-slate-200 flex items-center justify-center gap-2",
-        },
-        icon(Users, "w-4 h-4 text-indigo-300"),
-        el("span", {
-          text: isFinalRound
-            ? "ממתינים למארח לפתיחת הפודיום..."
-            : "ממתינים למארח שיעבור לסיבוב הבא...",
-        }),
-      );
 
   const headerRow = el(
     "div",
@@ -566,42 +1042,29 @@ export function createResultsScreen(
     if (!revealComplete) revealAllNow();
   });
 
-  // Show uniqueness bonus highlight if someone found < 15 people in Israel in this round
-  const roundGems = validResults.filter((r) => r.rarityBonus > 0);
-  const gemBanner =
-    roundGems.length > 0
-      ? el(
-          "div",
-          {
-            className:
-              "rounded-2xl border border-violet-400/45 bg-violet-500/15 px-4 py-2.5 text-xs sm:text-sm font-bold text-violet-100 flex items-center justify-center gap-2",
-          },
-          icon(Gem, "w-4 h-4 text-violet-300 shrink-0"),
-          el("span", {
-            text: `בונוס ייחודיות +${ULTRA_RARE_BONUS_POINTS} (פחות מ-${ULTRA_RARE_THRESHOLD} אנשים בישראל) ל-${roundGems.map((g) => g.nickname).join(", ")}`,
-          }),
-        )
-      : null;
-
   const main = el(
-    "main",
+    "div",
     {
-      className:
-        "relative z-10 flex-1 w-full max-w-3xl mx-auto px-4 pb-10 pt-2 space-y-5",
+      className: "relative z-10 flex-1 w-full max-w-3xl mx-auto px-4 pb-10 pt-2 space-y-5",
     },
     headerRow,
     duplicateBanner,
-    gemBanner,
     cardsList,
-    winnerInsights?.element ?? null,
-    leaderboardCard,
-    advanceSection,
+    revealPendingHint,
+    postRevealSection,
   );
 
   return {
     element: main,
+    patch: (nextRoom: RoomState) => {
+      syncNextRoundAvailability(nextRoom);
+      renderLeaderboard(nextRoom);
+    },
     dispose: () => {
+      resultsDisposed = true;
+      kickConfirmController.dispose();
       winnerInsights?.dispose();
+      reactionTray?.dispose();
       for (const t of timers) {
         window.clearTimeout(t);
       }

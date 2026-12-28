@@ -10,7 +10,6 @@
   />
   <meta name="theme-color" content="#1e1b4b" />
   <meta name="color-scheme" content="dark" />
-  <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="Namesis" />
 
@@ -29,7 +28,7 @@
     property="og:description"
     content="משחק מסיבות בזמן אמת • בחרו את השם הישראלי הכי נדיר!"
   />
-  <meta property="og:image" content="/og-image.png" />
+  <meta property="og:image" content="https://namesis.netlify.app/og-image.png" />
   <meta property="og:image:type" content="image/png" />
   <meta property="og:image:width" content="1200" />
   <meta property="og:image:height" content="630" />
@@ -42,23 +41,528 @@
     name="twitter:description"
     content="משחק מסיבות בזמן אמת • בחרו את השם הישראלי הכי נדיר!"
   />
-  <meta name="twitter:image" content="/og-image.png" />
+  <meta name="twitter:image" content="https://namesis.netlify.app/og-image.png" />
 
-  <!-- Typography: Rubik (Hebrew + Latin) -->
+  <!-- Typography: Rubik (Hebrew + Latin, non-blocking async load) -->
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link
     href="https://fonts.googleapis.com/css2?family=Rubik:wght@400;500;700;900&display=swap"
     rel="stylesheet"
+    media="print"
+    onload="this.media='all'"
   />
+  <noscript>
+    <link
+      href="https://fonts.googleapis.com/css2?family=Rubik:wght@400;500;700;900&display=swap"
+      rel="stylesheet"
+    />
+  </noscript>
+  <style id="namesis-boot-styles">
+    :root {
+      --namesis-primary-stop-start: #9a3412;
+      --namesis-primary-stop-mid: #be185d;
+      --namesis-primary-stop-end: #6d28d9;
+      --namesis-primary-hover-stop-start: #b45309;
+      --namesis-primary-hover-stop-mid: #be185d;
+      --namesis-primary-hover-stop-end: #7c3aed;
+    }
+
+    :where(html) {
+      color-scheme: dark;
+      overflow-x: clip;
+    }
+
+    :where(body) {
+      font-family: "Rubik", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      background-color: #050816;
+      color: #f8fafc;
+      min-height: 100vh;
+      /* biome-ignore lint/suspicious/noDuplicateProperties: 100vh fallback before 100dvh */
+      min-height: 100dvh;
+      margin: 0;
+      overflow-x: clip;
+    }
+
+    :where(body)::before {
+      content: "";
+      position: fixed;
+      inset: 0;
+      z-index: -1;
+      pointer-events: none;
+      background-color: #050816;
+      background-image:
+        radial-gradient(ellipse 80% 55% at 50% -10%, rgba(99, 102, 241, 0.34), transparent 70%),
+        radial-gradient(ellipse 60% 45% at 85% 20%, rgba(236, 72, 153, 0.16), transparent 65%),
+        radial-gradient(ellipse 55% 45% at 15% 85%, rgba(245, 158, 11, 0.12), transparent 65%),
+        linear-gradient(180deg, #121033 0%, #0b1126 48%, #040712 100%);
+    }
+
+    .namesis-boot-shell {
+      min-height: 100dvh;
+      width: 100%;
+      box-sizing: border-box;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 2.5rem 1.5rem;
+      color: #f8fafc;
+      font-family: "Rubik", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+
+    .namesis-boot-main {
+      width: 100%;
+      max-width: 342px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 2rem;
+    }
+
+    .namesis-boot-header {
+      text-align: center;
+      user-select: none;
+    }
+
+    .namesis-boot-wordmark {
+      margin: 0;
+      font-family: "Rubik", system-ui, -apple-system, sans-serif;
+      font-size: 44px;
+      font-weight: 900;
+      line-height: 1;
+      letter-spacing: -0.02em;
+      background: linear-gradient(90deg, #fbbf24 0%, #f472b6 52%, #a855f7 100%);
+      -webkit-background-clip: text;
+      background-clip: text;
+      color: transparent;
+      filter: drop-shadow(0 4px 18px rgba(244, 114, 182, 0.18));
+    }
+
+    .namesis-boot-card {
+      width: 100%;
+      box-sizing: border-box;
+      border-radius: 24px;
+      padding: 2rem 1.5rem;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+      background: rgba(24, 28, 52, 0.68);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      border: 1px solid rgba(148, 163, 184, 0.18);
+      box-shadow:
+        0 20px 45px -12px rgba(0, 0, 0, 0.55),
+        inset 0 1px 0 0 rgba(255, 255, 255, 0.06);
+    }
+
+    .namesis-boot-icon {
+      width: 48px;
+      height: 48px;
+      border-radius: 16px;
+      background: rgba(251, 191, 36, 0.1);
+      border: 1px solid rgba(251, 191, 36, 0.2);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      margin-bottom: 1.25rem;
+      color: #fbbf24;
+    }
+
+    .namesis-boot-spinner {
+      width: 24px;
+      height: 24px;
+      border-radius: 9999px;
+      border: 2.5px solid rgba(251, 191, 36, 0.25);
+      border-top-color: #fbbf24;
+      animation: namesisBootSpin 0.85s linear infinite;
+    }
+
+    @keyframes namesisBootSpin {
+      to {
+        transform: rotate(360deg);
+      }
+    }
+
+    .namesis-boot-title {
+      margin: 0 0 0.625rem;
+      font-size: 22px;
+      font-weight: 800;
+      line-height: 1.25;
+      letter-spacing: -0.01em;
+      color: #ffffff;
+    }
+
+    .namesis-boot-text {
+      margin: 0 0 1.75rem;
+      max-width: 268px;
+      font-size: 15px;
+      line-height: 1.6;
+      font-weight: 400;
+      color: rgba(203, 213, 225, 0.9);
+    }
+
+    .namesis-boot-text--compact {
+      margin-bottom: 0;
+    }
+
+    .namesis-boot-btn {
+      width: 100%;
+      height: 52px;
+      border: 0;
+      border-radius: 16px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 0.625rem;
+      font-family: inherit;
+      font-size: 16px;
+      font-weight: 700;
+      color: #ffffff;
+      text-decoration: none;
+      cursor: pointer;
+      background: linear-gradient(
+        90deg,
+        var(--namesis-primary-stop-start) 0%,
+        var(--namesis-primary-stop-mid) 52%,
+        var(--namesis-primary-stop-end) 100%
+      );
+      box-shadow: 0 8px 24px -6px rgba(236, 72, 153, 0.45);
+      transition: transform 0.15s ease, filter 0.15s ease;
+    }
+
+    .namesis-boot-btn:active {
+      transform: scale(0.98);
+      filter: brightness(0.95);
+    }
+
+    .namesis-error-banner {
+      position: fixed;
+      inset-inline: 1rem;
+      top: max(1rem, env(safe-area-inset-top));
+      bottom: auto;
+      margin: 0;
+      padding: 0;
+      border: 0;
+      background: transparent;
+      color: inherit;
+      overflow: visible;
+      width: auto;
+      height: auto;
+      z-index: 9999;
+      display: flex;
+      justify-content: center;
+      pointer-events: none;
+    }
+
+    @supports selector(:popover-open) {
+      .namesis-error-banner[popover]:not(:popover-open) {
+        display: none;
+      }
+    }
+
+    .namesis-error-banner-card {
+      pointer-events: auto;
+      width: 100%;
+      max-width: 440px;
+      box-sizing: border-box;
+      border-radius: 20px;
+      padding: 0.875rem 1rem;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      background: rgba(24, 28, 52, 0.94);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      border: 1px solid rgba(251, 191, 36, 0.35);
+      box-shadow: 0 20px 45px -12px rgba(0, 0, 0, 0.65);
+      color: #f8fafc;
+      font-family: "Rubik", system-ui, -apple-system, sans-serif;
+    }
+
+    .namesis-error-banner-content {
+      display: flex;
+      align-items: center;
+      gap: 0.625rem;
+      min-width: 0;
+    }
+
+    .namesis-error-banner-text {
+      margin: 0;
+      font-size: 13px;
+      line-height: 1.45;
+      color: #e2e8f0;
+    }
+
+    .namesis-error-banner-actions {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      flex-shrink: 0;
+    }
+
+    .namesis-error-banner-reload {
+      min-height: 36px;
+      padding: 0 0.875rem;
+      border: 0;
+      border-radius: 12px;
+      background: linear-gradient(
+        90deg,
+        var(--namesis-primary-stop-start) 0%,
+        var(--namesis-primary-stop-mid) 52%,
+        var(--namesis-primary-stop-end) 100%
+      );
+      color: #ffffff;
+      font-family: inherit;
+      font-size: 13px;
+      font-weight: 700;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+
+    .namesis-error-banner-dismiss {
+      min-height: 36px;
+      min-width: 36px;
+      padding: 0 0.5rem;
+      border: 1px solid rgba(148, 163, 184, 0.25);
+      border-radius: 12px;
+      background: rgba(15, 23, 42, 0.72);
+      color: #cbd5e1;
+      font-family: inherit;
+      font-size: 13px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+
+    .namesis-boot-btn:focus-visible,
+    .namesis-error-banner-reload:focus-visible,
+    .namesis-error-banner-dismiss:focus-visible {
+      outline: 2px solid #fcd34d;
+      outline-offset: 2px;
+    }
+
+    .namesis-boot-btn:hover:not(:disabled) {
+      background: linear-gradient(
+        90deg,
+        var(--namesis-primary-hover-stop-start) 0%,
+        var(--namesis-primary-hover-stop-mid) 52%,
+        var(--namesis-primary-hover-stop-end) 100%
+      );
+    }
+
+    .namesis-error-banner-reload:hover:not(:disabled) {
+      background: linear-gradient(
+        90deg,
+        var(--namesis-primary-hover-stop-start) 0%,
+        var(--namesis-primary-hover-stop-mid) 52%,
+        var(--namesis-primary-hover-stop-end) 100%
+      );
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .namesis-boot-spinner {
+        animation: none;
+      }
+    }
+  </style>
+  <noscript>
+    <style>
+      body > #app {
+        display: none;
+      }
+    </style>
+  </noscript>
 </head>
 <body class="antialiased selection:bg-amber-400 selection:text-slate-950">
-  <div id="app" class="min-h-screen flex flex-col"></div>
+  <div
+    id="namesis-browser-banner"
+    role="alert"
+    aria-live="assertive"
+    dir="rtl"
+    hidden
+    style="display:none;position:relative;z-index:10000;background-color:#1e1b4b;color:#f8fafc;border-bottom:2px solid #fbbf24;padding:16px 20px;font-family:system-ui,-apple-system,BlinkMacSystemFont,'Segoe UI',Arial,sans-serif;direction:rtl;text-align:right;box-sizing:border-box;"
+  >
+    <div style="max-width:640px;margin:0 auto;">
+      <p style="margin:0 0 6px;font-size:17px;font-weight:700;line-height:1.35;color:#fde68a;">
+        הדפדפן שלך ישן מדי להרצת Namesis
+      </p>
+      <p style="margin:0 0 12px;font-size:14px;line-height:1.6;color:#f1f5f9;">
+        נראה שהדפדפן אינו תומך בתכונות אינטרנט עדכניות הנדרשות למשחק. אנא עדכנו את הדפדפן (<span dir="ltr">Chrome, Safari, Firefox, Edge</span>) לגרסה העדכנית ביותר ורעננו את העמוד.
+      </p>
+      <a
+        href="./"
+        style="display:inline-block;padding:8px 16px;border-radius:10px;background-color:#f59e0b;color:#0f172a;font-size:14px;font-weight:700;text-decoration:none;"
+      >רענן עמוד</a>
+    </div>
+  </div>
+  <script>
+    // biome-ignore lint/complexity/useArrowFunction: legacy ES5 IIFE runs before <script nomodule> in pre-ES6 browsers
+    (function () {
+      function showBrowserBanner() {
+        var banner = document.getElementById("namesis-browser-banner");
+        if (!banner) return;
+        banner.style.display = "block";
+        banner.removeAttribute("hidden");
+      }
+      window.__NAMESIS_SHOW_BROWSER_BANNER__ = showBrowserBanner;
+
+      var hasCssSupports =
+        typeof window.CSS !== "undefined" && typeof window.CSS.supports === "function";
+      var supportsOklch =
+        hasCssSupports && window.CSS.supports("color", "oklch(0.5 0.1 180)");
+      var supportsColorMix =
+        hasCssSupports && window.CSS.supports("color", "color-mix(in oklab, white, black)");
+
+      if (!supportsOklch || !supportsColorMix) {
+        showBrowserBanner();
+      }
+    })();
+  </script>
+  <script nomodule>
+    if (window.__NAMESIS_SHOW_BROWSER_BANNER__) {
+      window.__NAMESIS_SHOW_BROWSER_BANNER__();
+    }
+  </script>
+  <div id="app" class="min-h-screen flex flex-col">
+    <div class="namesis-boot-shell" id="namesis-boot-shell" role="status" aria-live="polite">
+      <main class="namesis-boot-main">
+        <header class="namesis-boot-header">
+          <h1 class="namesis-boot-wordmark" dir="ltr">Namesis</h1>
+        </header>
+        <section class="namesis-boot-card" aria-labelledby="namesis-boot-heading">
+          <div class="namesis-boot-icon" aria-hidden="true">
+            <div class="namesis-boot-spinner"></div>
+          </div>
+          <h2 class="namesis-boot-title" id="namesis-boot-heading">טוען את המשחק...</h2>
+          <p class="namesis-boot-text namesis-boot-text--compact">
+            מכינים את חדר המשחק והשמות הנדירים בישראל. רק רגע!
+          </p>
+        </section>
+      </main>
+    </div>
+  </div>
   <noscript>
-    <div style="padding:2rem;text-align:center;color:#f8fafc;font-family:system-ui,sans-serif;">
-      Namesis דורש JavaScript כדי לפעול. אנא הפעילו JavaScript בדפדפן ורעננו את העמוד.
+    <div
+      class="namesis-boot-shell"
+      style="background-color:#050816;color:#f8fafc;min-height:100dvh;display:flex;align-items:center;justify-content:center;padding:2.5rem 1.5rem;box-sizing:border-box;"
+    >
+      <main class="namesis-boot-main">
+        <header class="namesis-boot-header">
+          <h1 class="namesis-boot-wordmark" dir="ltr">Namesis</h1>
+        </header>
+        <section
+          class="namesis-boot-card"
+          aria-labelledby="namesis-noscript-heading"
+          style="background:rgba(24,28,52,0.88);color:#f8fafc;"
+        >
+          <div class="namesis-boot-icon" aria-hidden="true">
+            <svg
+              aria-hidden="true"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path
+                d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"
+              ></path>
+              <line x1="12" y1="9" x2="12" y2="13"></line>
+              <line x1="12" y1="17" x2="12.01" y2="17"></line>
+            </svg>
+          </div>
+          <h2 class="namesis-boot-title" id="namesis-noscript-heading">נדרש JavaScript כדי לשחק</h2>
+          <p class="namesis-boot-text">
+            Namesis דורש JavaScript כדי לפעול. אנא הפעילו JavaScript בהגדרות הדפדפן ורעננו את העמוד.
+          </p>
+          <a href="./" class="namesis-boot-btn">
+            <svg
+              aria-hidden="true"
+              width="20"
+              height="20"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2.2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <polyline points="23 4 23 10 17 10"></polyline>
+              <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path>
+            </svg>
+            <span>רענן עמוד</span>
+          </a>
+        </section>
+      </main>
     </div>
   </noscript>
+  <script>
+    (() => {
+      const BOOT_TIMEOUT_MS = 5000;
+      const state = {
+        mounted: false,
+        timerId: null,
+        markMounted: () => {
+          state.mounted = true;
+          if (state.timerId !== null) {
+            window.clearTimeout(state.timerId);
+            state.timerId = null;
+          }
+        },
+        showFailure: () => {
+          if (state.mounted) return;
+          if (state.timerId !== null) {
+            window.clearTimeout(state.timerId);
+            state.timerId = null;
+          }
+          const root = document.getElementById("app") || document.body;
+          if (!root) return;
+          root.innerHTML =
+            '<div class="namesis-boot-shell" id="namesis-boot-error" role="alert" aria-live="assertive">' +
+            '<main class="namesis-boot-main">' +
+            '<header class="namesis-boot-header">' +
+            '<h1 class="namesis-boot-wordmark" dir="ltr">Namesis</h1>' +
+            "</header>" +
+            '<section class="namesis-boot-card" aria-labelledby="namesis-error-heading">' +
+            '<div class="namesis-boot-icon" aria-hidden="true">' +
+            '<svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' +
+            '<path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path>' +
+            '<line x1="12" y1="9" x2="12" y2="13"></line>' +
+            '<line x1="12" y1="17" x2="12.01" y2="17"></line>' +
+            "</svg>" +
+            "</div>" +
+            '<h2 class="namesis-boot-title" id="namesis-error-heading">המשחק לא נטען</h2>' +
+            '<p class="namesis-boot-text">נראה שיש בעיית חיבור או תקלה זמנית בטעינת העמוד. נסו לרענן כדי לחזור למשחק.</p>' +
+            '<button type="button" id="namesis-boot-reload-btn" class="namesis-boot-btn">' +
+            '<svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">' +
+            '<polyline points="23 4 23 10 17 10"></polyline>' +
+            '<path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path>' +
+            "</svg>" +
+            "<span>רענן עמוד</span>" +
+            "</button>" +
+            "</section>" +
+            "</main>" +
+            "</div>";
+          const btn = document.getElementById("namesis-boot-reload-btn");
+          if (btn) {
+            btn.addEventListener("click", () => {
+              window.location.reload();
+            });
+          }
+        },
+      };
+      window.__NAMESIS_BOOT__ = state;
+      state.timerId = window.setTimeout(() => {
+        state.showFailure();
+      }, BOOT_TIMEOUT_MS);
+    })();
+  </script>
   <script type="module" src="/src/main.ts"></script>
 </body>
 </html>

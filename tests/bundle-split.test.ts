@@ -1,0 +1,192 @@
+// @vitest-environment node
+import { gzipSync } from "node:zlib";
+import { build } from "vite";
+import { describe, expect, it } from "vitest";
+
+const DEFERRED_LEAF_CHUNKS = [
+  "names-db",
+  "names-db-us",
+  "peerjs",
+  "qrcode",
+  "canvas-confetti",
+] as const;
+
+const FORBIDDEN_INITIAL_PRELOAD_SUBSTRINGS = [
+  ...DEFERRED_LEAF_CHUNKS,
+  "avatar-picker",
+  "avatarPicker",
+  "name-insights-card",
+  "nameInsightsCard",
+  "nameInsights",
+  "invite-panel",
+  "invitePanel",
+  "modals",
+  "hostTransport",
+  "clientTransport",
+  "lobby",
+  "countdown",
+  "input",
+  "results",
+  "podium",
+] as const;
+
+const FORBIDDEN_INITIAL_MODULE_SUBSTRINGS = [
+  "namesDbData.json",
+  "src/data/usa/",
+  "node_modules/peerjs",
+  "node_modules/qrcode",
+  "node_modules/canvas-confetti",
+  "src/ui/components/avatarPicker",
+  "src/ui/components/nameInsightsCard",
+  "src/ui/components/invitePanel",
+  "src/ui/modals",
+  "src/network/hostTransport",
+  "src/network/clientTransport",
+  "src/ui/screens/lobby",
+  "src/ui/screens/countdown",
+  "src/ui/screens/input",
+  "src/ui/screens/results",
+  "src/ui/screens/podium",
+  "virtual:name-insights-shards",
+] as const;
+
+const MAX_INITIAL_JS_GZIP_BYTES = 70 * 1024;
+
+describe("production bundle split regression guard", () => {
+  it("keeps initial JS <= 70 KB gzip and excludes deferred screens, transports, modals, and heavy UI from the initial entry graph", async () => {
+    const result = await build({
+      logLevel: "silent",
+      build: {
+        write: false,
+      },
+    });
+
+    const outputs = Array.isArray(result)
+      ? result.flatMap((item) => ("output" in item ? item.output : []))
+      : "output" in result
+        ? result.output
+        : [];
+
+    const htmlAsset = outputs.find(
+      (item) => item.type === "asset" && item.fileName === "index.html",
+    );
+    expect(htmlAsset).toBeDefined();
+    const htmlSource = htmlAsset && htmlAsset.type === "asset" ? String(htmlAsset.source) : "";
+
+    const scriptSrcs = [
+      ...htmlSource.matchAll(/<script[^>]*type="module"[^>]*src="([^"]+)"[^>]*>/g),
+    ]
+      .map((match) => match[1] ?? "")
+      .filter((src) => src.length > 0);
+    const modulePreloadTags = htmlSource.match(/<link[^>]*rel="modulepreload"[^>]*>/g) ?? [];
+    const modulePreloadHrefs = modulePreloadTags
+      .map((tag) => tag.match(/href="([^"]+)"/)?.[1] ?? "")
+      .filter((href) => href.length > 0);
+
+    expect(scriptSrcs.length).toBeGreaterThanOrEqual(1);
+
+    // No deferred screen, transport, modal, or leaf UI chunk may be modulepreloaded
+    for (const forbidden of FORBIDDEN_INITIAL_PRELOAD_SUBSTRINGS) {
+      expect(
+        modulePreloadTags.some((tag) => tag.includes(forbidden)),
+        `dist/index.html must not modulepreload "${forbidden}"`,
+      ).toBe(false);
+    }
+
+    const jsChunks = outputs.filter((item) => item.type === "chunk");
+    const chunkByFileName = new Map(jsChunks.map((chunk) => [chunk.fileName, chunk]));
+
+    const entryChunks = jsChunks.filter((chunk) => chunk.isEntry);
+    expect(entryChunks).toHaveLength(1);
+    const entry = entryChunks[0];
+    if (!entry) {
+      throw new Error("Expected exactly one entry chunk");
+    }
+
+    // Collect every initial JS chunk referenced by <script type="module"> and <link rel="modulepreload">
+    const initialAssetPaths = Array.from(new Set([...scriptSrcs, ...modulePreloadHrefs]));
+    let totalInitialRawBytes = 0;
+    let totalInitialGzipBytes = 0;
+
+    for (const rawHref of initialAssetPaths) {
+      const normalized = rawHref.replace(/^\//, "");
+      const chunk = chunkByFileName.get(normalized);
+      expect(chunk, `Expected JS chunk for initial asset "${rawHref}"`).toBeDefined();
+      if (!chunk) continue;
+
+      totalInitialRawBytes += Buffer.byteLength(chunk.code, "utf8");
+      totalInitialGzipBytes += gzipSync(chunk.code, { level: 9 }).byteLength;
+
+      // Neither the entry chunk nor any modulepreloaded chunk may statically import deferred chunks
+      for (const forbidden of FORBIDDEN_INITIAL_PRELOAD_SUBSTRINGS) {
+        expect(
+          chunk.imports.some((imp) => imp.includes(forbidden)),
+          `Initial chunk "${chunk.fileName}" must not statically import "${forbidden}"`,
+        ).toBe(false);
+      }
+
+      // Neither the entry chunk nor any modulepreloaded chunk may inline deferred modules
+      const moduleIds = Object.keys(chunk.modules);
+      for (const forbiddenModule of FORBIDDEN_INITIAL_MODULE_SUBSTRINGS) {
+        expect(
+          moduleIds.some((id) => id.replace(/\\/g, "/").includes(forbiddenModule)),
+          `Initial chunk "${chunk.fileName}" must not inline "${forbiddenModule}"`,
+        ).toBe(false);
+      }
+    }
+
+    // Combined initial JS across all <script type="module"> and <link rel="modulepreload"> tags <= 70 KB gzip (zlib level 9)
+    expect(totalInitialRawBytes).toBeLessThan(200 * 1024);
+    expect(totalInitialGzipBytes).toBeLessThanOrEqual(MAX_INITIAL_JS_GZIP_BYTES);
+
+    // Each deferred leaf library must be emitted as its own separate async chunk
+    for (const chunkName of DEFERRED_LEAF_CHUNKS) {
+      const chunk = jsChunks.find((c) => !c.isEntry && c.name === chunkName);
+      expect(chunk, `Expected separate async chunk "${chunkName}"`).toBeDefined();
+    }
+
+    // qrcode chunk must remain decoupled from peerjs
+    const qrcodeChunk = jsChunks.find((c) => c.name === "qrcode");
+    expect(qrcodeChunk?.imports.some((imp) => imp.includes("peerjs"))).toBe(false);
+
+    // Israel names-db chunk must not import or inline any USA dataset files
+    const israelDbChunk = jsChunks.find((c) => !c.isEntry && c.name === "names-db");
+    expect(israelDbChunk).toBeDefined();
+    expect(israelDbChunk?.imports.some((imp) => imp.includes("names-db-us"))).toBe(false);
+    expect(
+      Object.keys(israelDbChunk?.modules ?? {}).some((id) =>
+        id.replace(/\\/g, "/").includes("src/data/usa/"),
+      ),
+    ).toBe(false);
+
+    // USA names-db-us chunk must stay isolated and near 294.8 KB gzip
+    const usaDbChunk = jsChunks.find((c) => !c.isEntry && c.name === "names-db-us");
+    expect(usaDbChunk).toBeDefined();
+    expect(
+      usaDbChunk?.imports.some((imp) => imp.includes("names-db") && !imp.includes("names-db-us")),
+    ).toBe(false);
+    const usaGzipBytes = gzipSync(usaDbChunk?.code ?? "", { level: 9 }).byteLength;
+    expect(usaGzipBytes).toBeGreaterThan(250 * 1024);
+    expect(usaGzipBytes).toBeLessThanOrEqual(320 * 1024);
+
+    // Per-country name insights shards: 64 IL shards + 256 US shards emitted as static JSON assets
+    const emittedAssets = outputs.filter((item) => item.type === "asset");
+    const ilInsightShards = emittedAssets.filter((asset) =>
+      /name-insights-il-shard-\d{2}(?:-[^./]+)?\.json$/.test(asset.fileName),
+    );
+    const usInsightShards = emittedAssets.filter((asset) =>
+      /name-insights-us-shard-\d{3}(?:-[^./]+)?\.json$/.test(asset.fileName),
+    );
+    expect(ilInsightShards).toHaveLength(64);
+    expect(usInsightShards).toHaveLength(256);
+
+    // Ensure monolithic insights JSONs are never inlined into any JS chunk
+    for (const chunk of jsChunks) {
+      const moduleIds = Object.keys(chunk.modules);
+      expect(
+        moduleIds.some((id) => id.replace(/\\/g, "/").includes("nameInsightsData.json")),
+        `JS chunk "${chunk.fileName}" must not inline monolithic nameInsightsData`,
+      ).toBe(false);
+    }
+  });
+});

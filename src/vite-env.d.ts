@@ -1,0 +1,12 @@
+/// <reference types="vite/client" />
+
+declare module "virtual:name-insights-shards" {
+  export const SHARD_URLS_BY_COUNTRY: Readonly<Record<"IL" | "US", readonly string[]>>;
+  export const SHARD_URLS: readonly string[];
+  export const loadShardInTest:
+    | ((
+        countryOrIndex: "IL" | "US" | number,
+        shardIndex?: number,
+      ) => Promise<Record<string, readonly number[]>>)
+    | undefined;
+}

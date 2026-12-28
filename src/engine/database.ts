@@ -1,17 +1,27 @@
 /**
- * NameDatabase with multi-stage lookup, custom CSV/JSON overlay parsing,
- * and strict-timeout `data.gov.il` fallback with session caching.
+ * NameDatabase with multi-stage lookup and strict-timeout `data.gov.il`
+ * fallback with session caching.
  */
 
-import { NAMES_DB } from "@/data/namesDb";
-import type { LookupSource, NameLookupResult } from "@/types";
-import { isValidHebrewName, normalizeHebrewName, unifyFinalLetters } from "./normalize";
+import { getLoadedNamesDb, loadNamesDb } from "@/data/namesMeta";
+import {
+  type CountryCode,
+  DEFAULT_COUNTRY_CODE,
+  type GameCountry,
+  type LookupSource,
+  type NameLookupResult,
+} from "@/types";
+import {
+  getCountryNormalizer,
+  getFuzzyHebrewNameVariants,
+  hasFinalEligibleLetter,
+  normalizeHebrewName,
+  unifyFinalLetters,
+} from "./normalize";
 
-export const DATA_GOV_RESOURCE_ID = "c4fb2685-381f-4e99-a88e-b9b7ed703117";
-export const DATA_GOV_ENDPOINT = "https://data.gov.il/api/3/action/datastore_search";
-export const DEFAULT_LOOKUP_TIMEOUT_MS = 2500;
-export const MAX_CUSTOM_DB_BYTES = 5 * 1024 * 1024; // 5 MB
-export const MAX_CUSTOM_DB_ROWS = 100_000;
+const DATA_GOV_RESOURCE_ID = "c4fb2685-381f-4e99-a88e-b9b7ed703117";
+const DATA_GOV_ENDPOINT = "https://data.gov.il/api/3/action/datastore_search";
+const DEFAULT_LOOKUP_TIMEOUT_MS = 2500;
 
 const FORBIDDEN_KEYS: ReadonlySet<string> = new Set([
   "__proto__",
@@ -70,22 +80,14 @@ const EXCLUDED_COUNT_COLUMNS: ReadonlySet<string> = new Set([
 
 const YEAR_COLUMN_REGEX = /^(?:19|20)\d{2}$/;
 
-export interface CustomDbParseResult {
-  entries: Record<string, number>;
-  skipped: number;
-  error?: string;
-}
-
 export interface NameDatabase {
+  readonly country: CountryCode;
   lookup(rawName: string): NameLookupResult;
   lookupWithFallback(
     rawName: string,
     options?: { timeoutMs?: number; skipNetwork?: boolean },
   ): Promise<NameLookupResult>;
-  loadCustomEntries(entries: Record<string, number>): number;
-  resetCustomDb(): void;
   getCount(): number;
-  getCustomCount(): number;
   getAllKeys(): readonly string[];
   getCountForKey(key: string): number | undefined;
 }
@@ -107,242 +109,6 @@ function parsePositiveCount(raw: unknown): number | null {
 
 function isSafeKey(rawKey: string): boolean {
   return !FORBIDDEN_KEYS.has(rawKey);
-}
-
-/**
- * RFC-4180 compliant single CSV line parser.
- * Properly handles quoted fields containing commas (`"1,234"`) and escaped quotes (`""`).
- */
-export function parseCsvLine(line: string): string[] {
-  const fields: string[] = [];
-  let current = "";
-  let inQuotes = false;
-
-  for (let i = 0; i < line.length; i++) {
-    const ch = line[i]!;
-    if (inQuotes) {
-      if (ch === '"') {
-        if (line[i + 1] === '"') {
-          current += '"';
-          i += 1;
-        } else {
-          inQuotes = false;
-        }
-      } else {
-        current += ch;
-      }
-    } else if (ch === '"') {
-      inQuotes = true;
-    } else if (ch === ",") {
-      fields.push(current.trim());
-      current = "";
-    } else {
-      current += ch;
-    }
-  }
-  fields.push(current.trim());
-  return fields;
-}
-
-function isLikelyHeaderRow(fields: string[]): boolean {
-  if (fields.length < 2) return false;
-  const normalizedCells = fields.map((f) => f.trim().toLowerCase());
-  const hasNameHeader = normalizedCells.some((cell) =>
-    KNOWN_NAME_COLUMNS.includes(cell),
-  );
-  const hasCountHeader = normalizedCells.some((cell) =>
-    KNOWN_COUNT_COLUMNS.includes(cell),
-  );
-  if (hasNameHeader || hasCountHeader) return true;
-  // Also treat as header if col 1+ has no numeric value at all and col 0 is not a valid Hebrew name
-  const hasNumeric = fields.slice(1).some((f) => parsePositiveCount(f) !== null);
-  return !hasNumeric;
-}
-
-/**
- * Parses a custom CSV or JSON Hebrew names dataset into validated `{ [name]: count }` entries.
- *
- * Security & correctness guarantees:
- * - Enforces 5 MB file size cap and 100,000 row cap.
- * - Handles RFC-4180 quoted CSV fields including comma-formatted numbers (`"1,234"`).
- * - Replaces duplicate keys idempotently (never sums/doubles on re-upload).
- * - Blocks prototype-pollution keys (`__proto__`, `constructor`, `prototype`, etc.).
- * - Validates Hebrew name syntax and positive finite counts.
- */
-export function parseCustomDbFile(
-  text: string,
-  fileName: string,
-  fileSizeBytes?: number,
-): CustomDbParseResult {
-  const rawText = String(text ?? "");
-  const effectiveSize = fileSizeBytes ?? rawText.length;
-
-  if (effectiveSize > MAX_CUSTOM_DB_BYTES) {
-    return {
-      entries: {},
-      skipped: 0,
-      error: "הקובץ גדול מדי (מקסימום 5MB)",
-    };
-  }
-
-  const stripped = rawText.replace(/^\uFEFF/, "").trim();
-  if (!stripped) {
-    return {
-      entries: {},
-      skipped: 0,
-      error: "הקובץ ריק",
-    };
-  }
-
-  const lowerName = String(fileName ?? "").toLowerCase();
-  const isJson =
-    lowerName.endsWith(".json") ||
-    stripped.startsWith("{") ||
-    stripped.startsWith("[");
-
-  const entries: Record<string, number> = {};
-  let skipped = 0;
-
-  if (isJson) {
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(stripped);
-    } catch {
-      return {
-        entries: {},
-        skipped: 0,
-        error: "קובץ JSON לא תקין",
-      };
-    }
-
-    if (Array.isArray(parsed)) {
-      if (parsed.length > MAX_CUSTOM_DB_ROWS) {
-        return {
-          entries: {},
-          skipped: 0,
-          error: `יותר מדי שורות בקובץ (מקסימום ${MAX_CUSTOM_DB_ROWS.toLocaleString("en-US")})`,
-        };
-      }
-      for (const item of parsed) {
-        if (typeof item !== "object" || item === null || Array.isArray(item)) {
-          skipped += 1;
-          continue;
-        }
-        const rec = item as Record<string, unknown>;
-        const rawKey = findRecordNameField(rec);
-        const count = extractRecordCount(rec);
-        if (!rawKey || !isSafeKey(rawKey) || count === null) {
-          skipped += 1;
-          continue;
-        }
-        const norm = normalizeHebrewName(rawKey);
-        if (!isSafeKey(norm) || !isValidHebrewName(norm)) {
-          skipped += 1;
-          continue;
-        }
-        entries[norm] = count;
-      }
-    } else if (typeof parsed === "object" && parsed !== null) {
-      const obj = parsed as Record<string, unknown>;
-      const ownKeys = Object.keys(obj);
-      if (ownKeys.length > MAX_CUSTOM_DB_ROWS) {
-        return {
-          entries: {},
-          skipped: 0,
-          error: `יותר מדי רשומות בקובץ (מקסימום ${MAX_CUSTOM_DB_ROWS.toLocaleString("en-US")})`,
-        };
-      }
-      for (const rawKey of ownKeys) {
-        if (!isSafeKey(rawKey)) {
-          skipped += 1;
-          continue;
-        }
-        const norm = normalizeHebrewName(rawKey);
-        const count = parsePositiveCount(obj[rawKey]);
-        if (!isSafeKey(norm) || !isValidHebrewName(norm) || count === null) {
-          skipped += 1;
-          continue;
-        }
-        entries[norm] = count;
-      }
-    } else {
-      return {
-        entries: {},
-        skipped: 0,
-        error: "מבנה JSON לא נתמך",
-      };
-    }
-  } else {
-    const lines = stripped.split(/\r?\n/).filter((l) => l.trim().length > 0);
-    if (lines.length > MAX_CUSTOM_DB_ROWS + 1) {
-      return {
-        entries: {},
-        skipped: 0,
-        error: `יותר מדי שורות בקובץ (מקסימום ${MAX_CUSTOM_DB_ROWS.toLocaleString("en-US")})`,
-      };
-    }
-
-    let startIndex = 0;
-    let nameColIdx = 0;
-    let countColIdx = 1;
-
-    if (lines.length > 0) {
-      const firstRow = parseCsvLine(lines[0]!);
-      if (isLikelyHeaderRow(firstRow)) {
-        startIndex = 1;
-        const lowerCells = firstRow.map((c) => c.trim().toLowerCase());
-        const detectedNameIdx = lowerCells.findIndex((c) =>
-          KNOWN_NAME_COLUMNS.includes(c),
-        );
-        const detectedCountIdx = lowerCells.findIndex((c) =>
-          KNOWN_COUNT_COLUMNS.includes(c),
-        );
-        if (detectedNameIdx >= 0) nameColIdx = detectedNameIdx;
-        if (detectedCountIdx >= 0) countColIdx = detectedCountIdx;
-      }
-    }
-
-    for (let i = startIndex; i < lines.length; i++) {
-      const fields = parseCsvLine(lines[i]!);
-      if (fields.length < 2) {
-        skipped += 1;
-        continue;
-      }
-      const rawName = fields[nameColIdx] ?? "";
-      let count = parsePositiveCount(fields[countColIdx]);
-      if (count === null && countColIdx === 1 && fields.length > 2) {
-        // Fallback: scan remaining cells for a positive count if column layout varies
-        for (let c = 1; c < fields.length; c++) {
-          if (c === nameColIdx) continue;
-          const candidate = parsePositiveCount(fields[c]);
-          if (candidate !== null) {
-            count = candidate;
-            break;
-          }
-        }
-      }
-      if (!isSafeKey(rawName) || count === null) {
-        skipped += 1;
-        continue;
-      }
-      const norm = normalizeHebrewName(rawName);
-      if (!isSafeKey(norm) || !isValidHebrewName(norm)) {
-        skipped += 1;
-        continue;
-      }
-      entries[norm] = count;
-    }
-  }
-
-  if (Object.keys(entries).length === 0) {
-    return {
-      entries: {},
-      skipped,
-      error: "לא נמצאו שמות תקינים בקובץ",
-    };
-  }
-
-  return { entries, skipped };
 }
 
 function findRecordNameField(record: Record<string, unknown>): string | null {
@@ -411,13 +177,7 @@ function findMatchingCkanRecord(
     const preferredName = findRecordNameField(rec);
     if (preferredName) {
       const normPreferred = normalizeHebrewName(preferredName);
-      if (
-        unifyFinalLetters(normPreferred) === targetFuzzy ||
-        (normPreferred.includes(" ") &&
-          unifyFinalLetters(normPreferred.replace(/ /g, "-")) === targetFuzzy) ||
-        (normPreferred.includes("-") &&
-          unifyFinalLetters(normPreferred.replace(/-/g, " ")) === targetFuzzy)
-      ) {
+      if (getFuzzyHebrewNameVariants(normPreferred).includes(targetFuzzy)) {
         matchedName = normPreferred;
       }
     }
@@ -429,13 +189,7 @@ function findMatchingCkanRecord(
         const val = rec[key];
         if (typeof val !== "string") continue;
         const normVal = normalizeHebrewName(val);
-        if (
-          unifyFinalLetters(normVal) === targetFuzzy ||
-          (normVal.includes(" ") &&
-            unifyFinalLetters(normVal.replace(/ /g, "-")) === targetFuzzy) ||
-          (normVal.includes("-") &&
-            unifyFinalLetters(normVal.replace(/-/g, " ")) === targetFuzzy)
-        ) {
+        if (getFuzzyHebrewNameVariants(normVal).includes(targetFuzzy)) {
           matchedName = normVal;
           break;
         }
@@ -458,169 +212,220 @@ interface IndexedEntry {
   source: LookupSource;
 }
 
+export interface CreateNameDatabaseOptions {
+  /**
+   * Internal optimization when `baseDb` keys are pre-audited canonical names
+   * with positive integer counts (e.g. bundled CBS or SSA datasets).
+   */
+  preNormalized?: boolean;
+  /**
+   * Country dataset backing this database (defaults to `"IL"`).
+   * `"US"` databases are offline-only and never invoke `data.gov.il`.
+   */
+  country?: CountryCode;
+  /**
+   * Default `skipNetwork` behavior for `lookupWithFallback()`.
+   * Defaults to `true` for `"US"` and `false` for `"IL"`.
+   */
+  skipNetwork?: boolean;
+}
+
 /**
- * Creates a NameDatabase backed by `baseDb` (defaults to bundled `NAMES_DB`),
- * supporting custom overlays and live `data.gov.il` fallback with session caching.
+ * Creates a NameDatabase backed by `baseDb` (defaults to the loaded bundled dataset
+ * for `options.country` when available, otherwise `{}`), supporting live `data.gov.il`
+ * fallback with session caching for Israel (`"IL"`) and strict offline lookup for USA (`"US"`).
  */
 export function createNameDatabase(
-  baseDb: Readonly<Record<string, number>> = NAMES_DB,
+  baseDb?: Readonly<Record<string, number>>,
+  options?: CreateNameDatabaseOptions,
 ): NameDatabase {
-  const isBundledBase = baseDb === NAMES_DB;
-  const baseEntries = isBundledBase ? null : new Map<string, IndexedEntry>();
-  const customEntries = new Map<string, IndexedEntry>();
+  const country: CountryCode = options?.country ?? DEFAULT_COUNTRY_CODE;
+  const normalizer = getCountryNormalizer(country);
+  const defaultSkipNetwork = options?.skipNetwork ?? country === "US";
+  const loadedBundledDb = getLoadedNamesDb(country);
+  const effectiveBase = baseDb ?? loadedBundledDb ?? {};
+  const isPreNormalizedBase =
+    Boolean(options?.preNormalized) ||
+    (country === "IL" && loadedBundledDb !== null && effectiveBase === loadedBundledDb);
+  const baseEntries = isPreNormalizedBase ? null : new Map<string, IndexedEntry>();
   const remoteEntries = new Map<string, IndexedEntry>();
   const remoteMissCache = new Set<string>();
+  const inFlightLookups = new Map<string, Promise<NameLookupResult | null>>();
 
   if (baseEntries) {
-    for (const rawKey of Object.keys(baseDb)) {
+    for (const rawKey of Object.keys(effectiveBase)) {
       if (!isSafeKey(rawKey)) continue;
-      const count = parsePositiveCount(baseDb[rawKey]);
+      const count = parsePositiveCount(effectiveBase[rawKey]);
       if (count === null) continue;
-      const norm = normalizeHebrewName(rawKey);
+      const norm = normalizer.normalize(rawKey);
       if (!norm) continue;
       baseEntries.set(norm, { canonical: norm, count, source: "local_db" });
     }
   }
 
-  let exactIndex = new Map<string, IndexedEntry>();
   let fuzzyIndex: Map<string, IndexedEntry> | null = null;
-  let cachedKeys: readonly string[] = [];
+  let latinLowerIndex: Map<string, IndexedEntry> | null = null;
+  let cachedKeys: readonly string[] | null = null;
+  let baseCount = baseEntries ? baseEntries.size : -1;
+  let remoteNewCount = 0;
 
-  function rebuildIndexes(): void {
-    exactIndex = new Map<string, IndexedEntry>();
-    fuzzyIndex = null;
-
-    const applyLayer = (layer: Map<string, IndexedEntry>): void => {
-      for (const [key, entry] of layer.entries()) {
-        exactIndex.set(key, entry);
-      }
-    };
-
-    // Precedence: local_db -> data_gov_il (session) -> custom_db (highest priority)
-    if (isBundledBase) {
-      // Bundled NAMES_DB is frozen with pre-audited canonical keys and positive integer counts.
-      const bundledKeys = Object.keys(NAMES_DB);
-      for (let i = 0; i < bundledKeys.length; i += 1) {
-        const key = bundledKeys[i]!;
-        exactIndex.set(key, {
-          canonical: key,
-          count: NAMES_DB[key]!,
-          source: "local_db",
-        });
-      }
-      if (remoteEntries.size === 0 && customEntries.size === 0) {
-        cachedKeys = Object.freeze(bundledKeys);
-        return;
-      }
-    } else if (baseEntries) {
-      applyLayer(baseEntries);
+  function hasBaseKey(key: string): boolean {
+    if (baseEntries) {
+      return baseEntries.has(key);
     }
+    return Object.hasOwn(effectiveBase, key);
+  }
 
-    applyLayer(remoteEntries);
-    applyLayer(customEntries);
+  function ensureCachedKeys(): readonly string[] {
+    if (cachedKeys === null) {
+      if (baseEntries) {
+        cachedKeys = Object.freeze(Array.from(baseEntries.keys()));
+      } else {
+        const keys = Object.keys(effectiveBase);
+        baseCount = keys.length;
+        cachedKeys = Object.freeze(keys);
+      }
+    }
+    return cachedKeys;
+  }
 
-    cachedKeys = Object.freeze(Array.from(exactIndex.keys()));
+  function lookupExact(variant: string): IndexedEntry | undefined {
+    const remote = remoteEntries.get(variant);
+    if (remote) return remote;
+    if (baseEntries) {
+      return baseEntries.get(variant);
+    }
+    if (Object.hasOwn(effectiveBase, variant)) {
+      const count = effectiveBase[variant];
+      if (count !== undefined) {
+        return {
+          canonical: variant,
+          count,
+          source: "local_db",
+        };
+      }
+    }
+    return undefined;
+  }
+
+  function lookupCountExact(key: string): number | undefined {
+    const remote = remoteEntries.get(key);
+    if (remote) return remote.count;
+    if (baseEntries) {
+      return baseEntries.get(key)?.count;
+    }
+    return Object.hasOwn(effectiveBase, key) ? effectiveBase[key] : undefined;
   }
 
   function ensureFuzzyIndex(): Map<string, IndexedEntry> {
     if (fuzzyIndex) return fuzzyIndex;
     const next = new Map<string, IndexedEntry>();
-    for (const [key, entry] of exactIndex.entries()) {
-      next.set(unifyFinalLetters(key), entry);
-    }
-    // Re-apply overlays in precedence order so a higher-priority layer always wins
-    // on final-letter collisions even when exactIndex key insertion order differs.
-    if (remoteEntries.size > 0) {
-      for (const [key, entry] of remoteEntries.entries()) {
-        if (!customEntries.has(key)) {
-          next.set(unifyFinalLetters(key), entry);
+    const toFuzzyKey = country === "IL" ? unifyFinalLetters : normalizer.toDedupeKey;
+
+    // Sparse base pass: only index keys whose fuzzy key differs (`unified !== key`)
+    // or keys that overwrite an earlier collision (`next.has(key)`),
+    // preserving exact last-key-wins semantics of a full scan.
+    if (baseEntries) {
+      for (const [key, entry] of baseEntries.entries()) {
+        const unified = toFuzzyKey(key);
+        if (unified !== key || next.has(key)) {
+          next.set(unified, entry);
+        }
+      }
+    } else {
+      const keys = ensureCachedKeys();
+      for (const key of keys) {
+        const unified = toFuzzyKey(key);
+        if (unified !== key || next.has(key)) {
+          const count = effectiveBase[key];
+          if (count !== undefined) {
+            next.set(unified, {
+              canonical: key,
+              count,
+              source: "local_db",
+            });
+          }
         }
       }
     }
-    if (customEntries.size > 0) {
-      for (const [key, entry] of customEntries.entries()) {
-        next.set(unifyFinalLetters(key), entry);
+
+    // Always apply remote entries after base keys so `data_gov_il` hits keep precedence
+    // on fuzzy-key collisions.
+    if (remoteEntries.size > 0) {
+      for (const [key, entry] of remoteEntries.entries()) {
+        next.set(normalizer.toDedupeKey(key), entry);
       }
     }
+
     fuzzyIndex = next;
     return next;
   }
 
-  rebuildIndexes();
+  function ensureLatinLowerIndex(): Map<string, IndexedEntry> {
+    if (latinLowerIndex) return latinLowerIndex;
+    const next = new Map<string, IndexedEntry>();
+    if (baseEntries) {
+      for (const [key, entry] of baseEntries.entries()) {
+        if (/[A-Za-z]/.test(key)) {
+          next.set(key.toLowerCase(), entry);
+        }
+      }
+    } else {
+      const keys = ensureCachedKeys();
+      for (const key of keys) {
+        if (/[A-Za-z]/.test(key)) {
+          const count = effectiveBase[key];
+          if (count !== undefined) {
+            next.set(key.toLowerCase(), {
+              canonical: key,
+              count,
+              source: "local_db",
+            });
+          }
+        }
+      }
+    }
+    latinLowerIndex = next;
+    return next;
+  }
 
   function lookup(rawName: string): NameLookupResult {
-    const norm = normalizeHebrewName(rawName);
+    const norm = normalizer.normalize(rawName);
     if (!norm) {
       return { found: false, canonical: "", count: 0, source: "none" };
     }
 
-    // 1. Exact normalized match
-    const exactHit = exactIndex.get(norm);
-    if (exactHit) {
+    const canMatchFuzzy = country !== "IL" || hasFinalEligibleLetter(norm);
+    const hit = normalizer.resolve(norm, lookupExact, (variant) =>
+      canMatchFuzzy ? (ensureFuzzyIndex().get(variant) ?? lookupExact(variant)) : undefined,
+    );
+    if (hit) {
       return {
         found: true,
-        canonical: exactHit.canonical,
-        count: exactHit.count,
-        source: exactHit.source,
+        canonical: hit.canonical,
+        count: hit.count,
+        source: hit.source,
       };
     }
 
-    // 2. Bidirectional space <-> hyphen fallback (e.g. "טל יה" -> "טל-יה", "בת-שבע" -> "בת שבע")
-    if (norm.includes(" ")) {
-      const hyphenExact = exactIndex.get(norm.replace(/ /g, "-"));
-      if (hyphenExact) {
+    if (/[A-Za-z]/.test(norm)) {
+      const titleCase = norm.charAt(0).toUpperCase() + norm.slice(1).toLowerCase();
+      const titleHit = lookupExact(titleCase);
+      if (titleHit) {
         return {
           found: true,
-          canonical: hyphenExact.canonical,
-          count: hyphenExact.count,
-          source: hyphenExact.source,
+          canonical: titleHit.canonical,
+          count: titleHit.count,
+          source: titleHit.source,
         };
       }
-    }
-    if (norm.includes("-")) {
-      const spacedExact = exactIndex.get(norm.replace(/-/g, " "));
-      if (spacedExact) {
+      const latinHit = ensureLatinLowerIndex().get(norm.toLowerCase());
+      if (latinHit) {
         return {
           found: true,
-          canonical: spacedExact.canonical,
-          count: spacedExact.count,
-          source: spacedExact.source,
-        };
-      }
-    }
-
-    // 3. Final-letter unified lookup (e.g. "אברהמ" -> "אברהם")
-    const fuzzy = ensureFuzzyIndex();
-    const fuzzyHit = fuzzy.get(unifyFinalLetters(norm));
-    if (fuzzyHit) {
-      return {
-        found: true,
-        canonical: fuzzyHit.canonical,
-        count: fuzzyHit.count,
-        source: fuzzyHit.source,
-      };
-    }
-
-    // 4. Bidirectional space <-> hyphen + final-letter unified lookup
-    if (norm.includes(" ")) {
-      const hyphenFuzzy = fuzzy.get(unifyFinalLetters(norm.replace(/ /g, "-")));
-      if (hyphenFuzzy) {
-        return {
-          found: true,
-          canonical: hyphenFuzzy.canonical,
-          count: hyphenFuzzy.count,
-          source: hyphenFuzzy.source,
-        };
-      }
-    }
-    if (norm.includes("-")) {
-      const spacedFuzzy = fuzzy.get(unifyFinalLetters(norm.replace(/-/g, " ")));
-      if (spacedFuzzy) {
-        return {
-          found: true,
-          canonical: spacedFuzzy.canonical,
-          count: spacedFuzzy.count,
-          source: spacedFuzzy.source,
+          canonical: latinHit.canonical,
+          count: latinHit.count,
+          source: latinHit.source,
         };
       }
     }
@@ -630,17 +435,20 @@ export function createNameDatabase(
 
   async function lookupWithFallback(
     rawName: string,
-    options?: { timeoutMs?: number; skipNetwork?: boolean },
+    lookupOptions?: { timeoutMs?: number; skipNetwork?: boolean },
   ): Promise<NameLookupResult> {
     const localResult = lookup(rawName);
     if (localResult.found) return localResult;
 
+    // Israel data.gov.il fallback is strictly IL-only; SSA has no public CORS lookup API.
+    const shouldSkipNetwork =
+      country !== "IL" || (lookupOptions?.skipNetwork ?? defaultSkipNetwork);
     const norm = localResult.canonical;
-    if (options?.skipNetwork || !isValidHebrewName(norm)) {
+    if (shouldSkipNetwork || !normalizer.isValid(norm)) {
       return localResult;
     }
 
-    const cacheKey = unifyFinalLetters(norm);
+    const cacheKey = normalizer.toDedupeKey(norm);
     if (remoteMissCache.has(cacheKey)) {
       return localResult;
     }
@@ -654,129 +462,197 @@ export function createNameDatabase(
       return localResult;
     }
 
-    const timeoutMs = Math.max(100, options?.timeoutMs ?? DEFAULT_LOOKUP_TIMEOUT_MS);
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const existingInFlight = inFlightLookups.get(cacheKey);
+    if (existingInFlight) {
+      const sharedResult = await existingInFlight;
+      return sharedResult ? { ...sharedResult } : localResult;
+    }
+
+    const timeoutMs = Math.max(100, lookupOptions?.timeoutMs ?? DEFAULT_LOOKUP_TIMEOUT_MS);
+
+    const fetchRemote = async (): Promise<NameLookupResult | null> => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+      try {
+        const url = `${DATA_GOV_ENDPOINT}?resource_id=${encodeURIComponent(
+          DATA_GOV_RESOURCE_ID,
+        )}&q=${encodeURIComponent(norm)}&limit=10`;
+
+        const response = await fetch(url, { signal: controller.signal });
+        if (!response.ok) {
+          remoteMissCache.add(cacheKey);
+          return null;
+        }
+
+        const payload: unknown = await response.json();
+        const records =
+          typeof payload === "object" &&
+          payload !== null &&
+          "result" in payload &&
+          typeof (payload as { result?: unknown }).result === "object" &&
+          (payload as { result?: unknown }).result !== null &&
+          Array.isArray((payload as { result: { records?: unknown } }).result.records)
+            ? (payload as { result: { records: unknown[] } }).result.records
+            : null;
+
+        if (!records || records.length === 0) {
+          remoteMissCache.add(cacheKey);
+          return null;
+        }
+
+        const matched = findMatchingCkanRecord(records, cacheKey);
+        if (!matched) {
+          remoteMissCache.add(cacheKey);
+          return null;
+        }
+
+        const entry: IndexedEntry = {
+          canonical: matched.canonical,
+          count: matched.count,
+          source: "data_gov_il",
+        };
+        if (!remoteEntries.has(entry.canonical) && !hasBaseKey(entry.canonical)) {
+          remoteNewCount += 1;
+        }
+        remoteEntries.set(entry.canonical, entry);
+        if (fuzzyIndex) {
+          fuzzyIndex.set(normalizer.toDedupeKey(entry.canonical), entry);
+        }
+
+        return {
+          found: true,
+          canonical: entry.canonical,
+          count: entry.count,
+          source: "data_gov_il",
+        };
+      } catch {
+        remoteMissCache.add(cacheKey);
+        return null;
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+
+    const requestPromise = fetchRemote();
+    inFlightLookups.set(cacheKey, requestPromise);
 
     try {
-      const url = `${DATA_GOV_ENDPOINT}?resource_id=${encodeURIComponent(
-        DATA_GOV_RESOURCE_ID,
-      )}&q=${encodeURIComponent(norm)}&limit=10`;
-
-      const response = await fetch(url, { signal: controller.signal });
-      if (!response.ok) {
-        remoteMissCache.add(cacheKey);
-        return localResult;
-      }
-
-      const payload: unknown = await response.json();
-      const records =
-        typeof payload === "object" &&
-        payload !== null &&
-        "result" in payload &&
-        typeof (payload as { result?: unknown }).result === "object" &&
-        (payload as { result?: unknown }).result !== null &&
-        Array.isArray((payload as { result: { records?: unknown } }).result.records)
-          ? ((payload as { result: { records: unknown[] } }).result.records)
-          : null;
-
-      if (!records || records.length === 0) {
-        remoteMissCache.add(cacheKey);
-        return localResult;
-      }
-
-      const matched = findMatchingCkanRecord(records, cacheKey);
-      if (!matched) {
-        remoteMissCache.add(cacheKey);
-        return localResult;
-      }
-
-      const entry: IndexedEntry = {
-        canonical: matched.canonical,
-        count: matched.count,
-        source: "data_gov_il",
-      };
-      remoteEntries.set(entry.canonical, entry);
-      if (!customEntries.has(entry.canonical)) {
-        const isNewKey = !exactIndex.has(entry.canonical);
-        exactIndex.set(entry.canonical, entry);
-        if (fuzzyIndex) {
-          fuzzyIndex.set(unifyFinalLetters(entry.canonical), entry);
-        }
-        if (isNewKey) {
-          cachedKeys = Object.freeze([...cachedKeys, entry.canonical]);
-        }
-      }
-
-      return {
-        found: true,
-        canonical: entry.canonical,
-        count: entry.count,
-        source: "data_gov_il",
-      };
-    } catch {
-      remoteMissCache.add(cacheKey);
-      return localResult;
+      const sharedResult = await requestPromise;
+      return sharedResult ? { ...sharedResult } : localResult;
     } finally {
-      clearTimeout(timer);
+      if (inFlightLookups.get(cacheKey) === requestPromise) {
+        inFlightLookups.delete(cacheKey);
+      }
     }
-  }
-
-  function loadCustomEntries(entries: Record<string, number>): number {
-    let added = 0;
-    for (const rawKey of Object.keys(entries)) {
-      if (!isSafeKey(rawKey)) continue;
-      const norm = normalizeHebrewName(rawKey);
-      if (!isSafeKey(norm) || !isValidHebrewName(norm)) continue;
-      const count = parsePositiveCount(entries[rawKey]);
-      if (count === null) continue;
-
-      // Replace count idempotently (never sum/double on re-upload)
-      customEntries.set(norm, {
-        canonical: norm,
-        count,
-        source: "custom_db",
-      });
-      added += 1;
-    }
-    if (added > 0) {
-      rebuildIndexes();
-    }
-    return added;
-  }
-
-  function resetCustomDb(): void {
-    customEntries.clear();
-    rebuildIndexes();
   }
 
   function getCount(): number {
-    return exactIndex.size;
-  }
-
-  function getCustomCount(): number {
-    return customEntries.size;
+    if (baseCount < 0) {
+      ensureCachedKeys();
+    }
+    return baseCount + remoteNewCount;
   }
 
   function getAllKeys(): readonly string[] {
-    return cachedKeys;
+    return ensureCachedKeys();
   }
 
   function getCountForKey(key: string): number | undefined {
-    const direct = exactIndex.get(key);
-    if (direct) return direct.count;
-    const norm = normalizeHebrewName(key);
-    return exactIndex.get(norm)?.count;
+    const direct = lookupCountExact(key);
+    if (direct !== undefined) return direct;
+    const norm = normalizer.normalize(key);
+    return norm === key ? undefined : lookupCountExact(norm);
   }
 
   return {
+    country,
     lookup,
     lookupWithFallback,
-    loadCustomEntries,
-    resetCustomDb,
     getCount,
-    getCustomCount,
     getAllKeys,
     getCountForKey,
   };
+}
+
+type DefaultNamesDbLoader = (country: CountryCode) => Promise<Readonly<Record<string, number>>>;
+type UsNamesDbLoader = () => Promise<Readonly<Record<string, number>>>;
+
+const defaultDbPromises = new Map<CountryCode, Promise<NameDatabase>>();
+let customDefaultDbLoader: DefaultNamesDbLoader | null = null;
+let usDbPromise: Promise<NameDatabase> | null = null;
+let customUsDbLoader: UsNamesDbLoader | null = null;
+
+/**
+ * Lazily loads the bundled names dataset for `country` (defaults to `"IL"`) via
+ * dynamic `import()` and caches the resulting `NameDatabase` instance per country.
+ *
+ * If loading fails (e.g., transient network chunk error), only that country's cached
+ * promise is cleared so a subsequent call can retry cleanly.
+ */
+export function loadDefaultNameDatabase(
+  country: CountryCode = DEFAULT_COUNTRY_CODE,
+): Promise<NameDatabase> {
+  const existing = defaultDbPromises.get(country);
+  if (existing) {
+    return existing;
+  }
+  const loader = customDefaultDbLoader ?? loadNamesDb;
+  const pending = loader(country)
+    .then((raw) => createNameDatabase(raw, { preNormalized: true, country }))
+    .catch((err) => {
+      if (defaultDbPromises.get(country) === pending) {
+        defaultDbPromises.delete(country);
+      }
+      throw err;
+    });
+  defaultDbPromises.set(country, pending);
+  return pending;
+}
+
+async function loadUsNamesRaw(): Promise<Readonly<Record<string, number>>> {
+  return loadNamesDb("US");
+}
+
+/**
+ * Lazily loads and caches the `NameDatabase` for the requested country (`"IL"` or `"US"`).
+ * Loading `"US"` never loads the Israeli CBS dataset unnecessarily.
+ */
+export function loadNameDatabaseForCountry(country: GameCountry = "IL"): Promise<NameDatabase> {
+  if (country === "IL") {
+    return loadDefaultNameDatabase("IL");
+  }
+  if (!usDbPromise) {
+    const loader = customUsDbLoader ?? loadUsNamesRaw;
+    usDbPromise = loader()
+      .then((raw) => createNameDatabase(raw, { preNormalized: true, country: "US" }))
+      .catch((err) => {
+        usDbPromise = null;
+        throw err;
+      });
+  }
+  return usDbPromise;
+}
+
+/**
+ * Test-only helper to reset the cached default `NameDatabase` loader and optionally
+ * inject a custom loader to test retry recovery after failure.
+ */
+export function __resetDefaultNameDatabaseForTests(loader?: DefaultNamesDbLoader | null): void {
+  defaultDbPromises.clear();
+  usDbPromise = null;
+  if (loader !== undefined) {
+    customDefaultDbLoader = loader;
+  }
+}
+
+/**
+ * Test-only helper to reset the cached US `NameDatabase` loader and optionally
+ * inject a custom loader.
+ */
+export function __resetUsNameDatabaseForTests(loader?: UsNamesDbLoader | null): void {
+  usDbPromise = null;
+  if (loader !== undefined) {
+    customUsDbLoader = loader;
+  }
 }
