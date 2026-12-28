@@ -390,6 +390,64 @@ describe("src/main.ts startup & runtime error recovery", () => {
     expect(() => window.dispatchEvent(preloadEvent)).not.toThrow();
     expect(reloadSpy).not.toHaveBeenCalled();
   });
+
+  it("suppresses automatic reload on vite:preloadError during active unpersisted Solo or Daily runs", () => {
+    const reloadSpy = vi.fn();
+    let inUnpersistedRun = true;
+
+    cleanup = initAppBootstrap({
+      mount: vi.fn(() =>
+        Object.assign(() => {}, {
+          hasActiveUnpersistedSession: () => inUnpersistedRun,
+        }),
+      ),
+      reload: reloadSpy,
+    });
+
+    const soloPreloadEvent = new Event("vite:preloadError", { cancelable: true });
+    window.dispatchEvent(soloPreloadEvent);
+
+    expect(soloPreloadEvent.defaultPrevented).toBe(true);
+    expect(reloadSpy).not.toHaveBeenCalled();
+    expect(window.sessionStorage.getItem(PRELOAD_RELOAD_STORAGE_KEY)).toBeNull();
+
+    // Once back on Home (or in a persisted Party room), guarded single-reload resumes
+    inUnpersistedRun = false;
+    const homePreloadEvent = new Event("vite:preloadError", { cancelable: true });
+    window.dispatchEvent(homePreloadEvent);
+
+    expect(homePreloadEvent.defaultPrevented).toBe(true);
+    expect(reloadSpy).toHaveBeenCalledTimes(1);
+    expect(window.sessionStorage.getItem(PRELOAD_RELOAD_STORAGE_KEY)).not.toBeNull();
+  });
+
+  it("integrates with mountNamesisApp to suppress vite:preloadError reload during Solo and Daily runs but reload on Home", () => {
+    const reloadSpy = vi.fn();
+    cleanup = initAppBootstrap({ reload: reloadSpy });
+
+    // Start Solo Quick Play -> active unpersisted session
+    root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")?.click();
+    const soloEvent = new Event("vite:preloadError", { cancelable: true });
+    window.dispatchEvent(soloEvent);
+    expect(soloEvent.defaultPrevented).toBe(true);
+    expect(reloadSpy).not.toHaveBeenCalled();
+
+    // Return to Home -> start Daily Challenge -> active unpersisted session
+    root.querySelector<HTMLButtonElement>("#btn-exit-room")?.click();
+    root.querySelector<HTMLButtonElement>("#btn-daily-challenge")?.click();
+    const dailyEvent = new Event("vite:preloadError", { cancelable: true });
+    window.dispatchEvent(dailyEvent);
+    expect(dailyEvent.defaultPrevented).toBe(true);
+    expect(reloadSpy).not.toHaveBeenCalled();
+
+    // Return to Home (unmount and remount cleanly on Home) -> guarded single reload triggers
+    cleanup();
+    cleanup = initAppBootstrap({ reload: reloadSpy });
+    const homeEvent = new Event("vite:preloadError", { cancelable: true });
+    window.dispatchEvent(homeEvent);
+    expect(homeEvent.defaultPrevented).toBe(true);
+    expect(reloadSpy).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("index.html async fonts & browser compatibility banner", () => {
