@@ -68,6 +68,7 @@ import {
   type UiLocale,
 } from "@/types";
 import { announcePolite } from "../announcer";
+import { applyCountryTextAttributes, createCountryTextSpan } from "../bidi";
 import {
   createPlayerAvatarBadge,
   describeAvatar,
@@ -1531,7 +1532,7 @@ export function createLobbyScreen(
     const preset = getLobbyModePresets(country)[mode];
     if (modePreviewBox) {
       modePreviewBox.hidden = mode === "custom";
-      modePreviewBox.setAttribute("dir", country === "US" ? "ltr" : "rtl");
+      applyCountryTextAttributes(modePreviewBox, country);
     }
     if (modePreviewTier) {
       modePreviewTier.textContent = preset.tierLabel;
@@ -1606,20 +1607,22 @@ export function createLobbyScreen(
       className: "text-xs leading-relaxed text-slate-300 break-words",
     });
 
-    modePreviewBox = el(
-      "div",
-      {
-        id: "mode-preview-box",
-        className:
-          "rounded-2xl border border-slate-700/75 bg-slate-900/65 px-3.5 py-2.5 space-y-1.5 text-start",
-        attrs: { dir: initialCountry === "US" ? "ltr" : "rtl" },
-      },
+    modePreviewBox = applyCountryTextAttributes(
       el(
         "div",
-        { className: "flex items-center justify-between gap-2 flex-wrap" },
-        modePreviewTier,
+        {
+          id: "mode-preview-box",
+          className:
+            "rounded-2xl border border-slate-700/75 bg-slate-900/65 px-3.5 py-2.5 space-y-1.5 text-start",
+        },
+        el(
+          "div",
+          { className: "flex items-center justify-between gap-2 flex-wrap" },
+          modePreviewTier,
+        ),
+        modePreviewText,
       ),
-      modePreviewText,
+      initialCountry,
     );
     updateModePreview(initialMode);
 
@@ -1687,6 +1690,7 @@ export function createLobbyScreen(
       title: string,
       tier: "classic" | "spicy",
       rules: readonly ConstraintDefinition[],
+      country: CountryCode,
     ): HTMLElement => {
       const dotClass = tier === "classic" ? "bg-indigo-400" : "bg-rose-400";
       const headingClass = tier === "classic" ? "text-indigo-300" : "text-rose-300";
@@ -1741,14 +1745,17 @@ export function createLobbyScreen(
           },
         });
 
-        const labelEl = el(
-          "label",
-          {
-            className: customRuleItemClass(tier, false),
-            attrs: { for: `custom-rule-${rule.id}` },
-          },
-          el("span", { className: "min-w-0 flex-1" }, titleEl, descEl),
-          checkbox,
+        const labelEl = applyCountryTextAttributes(
+          el(
+            "label",
+            {
+              className: customRuleItemClass(tier, false),
+              attrs: { for: `custom-rule-${rule.id}` },
+            },
+            el("span", { className: "min-w-0 flex-1" }, titleEl, descEl),
+            checkbox,
+          ),
+          country,
         );
 
         customRuleItems.set(rule.id, {
@@ -1766,7 +1773,7 @@ export function createLobbyScreen(
         { className: "border-0 p-0 m-0 min-w-0" },
         el(
           "legend",
-          { className: "p-0 mb-2" },
+          { className: "w-full p-0 mb-2 text-start", attrs: { dir: "rtl" } },
           el(
             "span",
             { className: "inline-flex items-center gap-1.5" },
@@ -1817,8 +1824,8 @@ export function createLobbyScreen(
       if (customRuleListContainer) {
         customRuleListContainer.setAttribute("dir", country === "US" ? "ltr" : "rtl");
         customRuleListContainer.replaceChildren(
-          buildRuleSection("קלאסי", "classic", countryClassicConstraints),
-          buildRuleSection("חריף 🌶️", "spicy", countrySpicyConstraints),
+          buildRuleSection("קלאסי", "classic", countryClassicConstraints, country),
+          buildRuleSection("חריף 🌶️", "spicy", countrySpicyConstraints, country),
         );
       }
 
@@ -2768,17 +2775,23 @@ export function createLobbyScreen(
           `${room.settings.roundDurationSec} שניות לסיבוב`,
           ...(autoAdvanceSec > 0 ? [`מעבר אוטומטי ${autoAdvanceSec} שנ׳`] : []),
         ];
+        const shownRuleLabels =
+          customRuleLabels.length <= 4 ? customRuleLabels : customRuleLabels.slice(0, 4);
         const customSummaryLine =
           activeMode === "custom" && customRuleLabels.length > 0
-            ? el("p", {
-                id: "guest-custom-rules-summary",
-                className: "w-full text-center text-xs text-slate-300 mt-1 leading-relaxed",
-                text:
-                  customRuleLabels.length <= 4
-                    ? `חוקים פעילים: ${customRuleLabels.join(" • ")}`
-                    : `חוקים פעילים: ${customRuleLabels.slice(0, 4).join(" • ")} ועוד ${customRuleLabels.length - 4}`,
-                attrs: { title: customRuleLabels.join(" • ") },
-              })
+            ? el(
+                "p",
+                {
+                  id: "guest-custom-rules-summary",
+                  className: "w-full text-center text-xs text-slate-300 mt-1 leading-relaxed",
+                  attrs: { title: customRuleLabels.join(" • ") },
+                },
+                "חוקים פעילים: ",
+                createCountryTextSpan(shownRuleLabels.join(" • "), activeCountry, {
+                  isolate: true,
+                }),
+                customRuleLabels.length > 4 ? ` ועוד ${customRuleLabels.length - 4}` : null,
+              )
             : null;
 
         playerSettingsSummary.replaceChildren(

@@ -54,6 +54,7 @@ import {
   type RoundResult,
   type UiLocale,
 } from "@/types";
+import { applyCountryTextAttributes, renderCanonicalizedName } from "../bidi";
 import { createPlayerAvatarBadge } from "../components/avatarBadge";
 import { createDailyRarityGrid } from "../components/dailyRarityGrid";
 import {
@@ -145,12 +146,12 @@ function buildRecapPlayerRow(
   locale?: UiLocale,
 ): HTMLElement {
   const statusBadge = getRecapStatusBadge(result);
-  const nameDisplay =
-    result.status === "no_submission"
-      ? "—"
-      : result.canonicalName && result.canonicalName !== result.submittedName
-        ? `${result.submittedName} ← ${result.canonicalName}`
-        : result.submittedName || result.canonicalName || "—";
+  const nameDisplay = renderCanonicalizedName(
+    result.submittedName,
+    result.canonicalName,
+    result.status,
+    country,
+  );
   const populationText = formatRecapPopulation(result.count, country, locale);
   const pointsClass =
     result.points > 0
@@ -182,10 +183,16 @@ function buildRecapPlayerRow(
             })
           : null,
       ),
-      el("span", {
-        className: "text-sm font-semibold text-amber-200 break-words",
-        text: nameDisplay,
-      }),
+      result.status === "no_submission"
+        ? el("span", { className: "text-sm font-semibold text-amber-200 break-words" }, nameDisplay)
+        : applyCountryTextAttributes(
+            el(
+              "span",
+              { className: "text-sm font-semibold text-amber-200 break-words" },
+              nameDisplay,
+            ),
+            country,
+          ),
       populationText
         ? el("span", {
             className: "text-xs text-slate-400",
@@ -301,6 +308,9 @@ function buildRoundRecapAccordion(
         "px-2.5 py-1 rounded-full bg-indigo-500/15 border border-indigo-400/30 text-indigo-200 text-xs font-bold",
       text: constraintLabel,
     });
+    if (constraintId) {
+      applyCountryTextAttributes(constraintBadge, country);
+    }
 
     const isSkippedRound = Boolean(room.skippedRounds?.includes(roundNum));
 
@@ -764,7 +774,11 @@ export function createPodiumScreen(
             icon(Clock, "w-3.5 h-3.5 text-amber-300 shrink-0"),
             el("span", { text: "האתגר הבא בעוד " }),
             countdownEl,
-            el("span", { className: "text-slate-400", text: `(${timezoneLabel})` }),
+            el("span", {
+              className: "text-slate-400",
+              text: `(${timezoneLabel})`,
+              attrs: { lang: "en", dir: "ltr" },
+            }),
           ),
         ),
       ),
