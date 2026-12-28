@@ -18,6 +18,7 @@ import {
   __resetDefaultNameDatabaseForTests,
   __resetUsNameDatabaseForTests,
 } from "@/engine/database";
+import { resetI18nForTests, setLocale } from "@/i18n";
 import { DEFAULT_GAME_SETTINGS, isValidRoomState, type RoundResult } from "@/types";
 import { mountNamesisApp } from "./app";
 import {
@@ -923,9 +924,9 @@ describe("Country setting, validation, selectors, LTR input, and dynamic dataset
         },
       };
       const body = buildNameInsightsBody(usInsights);
-      expect(body.getAttribute("dir")).toBe("ltr");
-      expect(body.getAttribute("lang")).toBe("en");
-      expect(body.querySelector("svg.insights-chart-svg")?.getAttribute("lang")).toBe("en");
+      expect(body.getAttribute("dir")).toBe("rtl");
+      expect(body.getAttribute("lang")).toBe("he");
+      expect(body.querySelector("svg.insights-chart-svg")?.getAttribute("lang")).toBe("he");
 
       const insightsCard = createNameInsightsCard({
         country: "US",
@@ -949,11 +950,6 @@ describe("Country setting, validation, selectors, LTR input, and dynamic dataset
       expect(h2Bdi?.getAttribute("lang")).toBe("en");
       expect(h2Bdi?.textContent).toBe("Zephaniah");
 
-      const subtitleBdi = Array.from(
-        insightsCard.element.querySelectorAll<HTMLElement>('bdi[lang="en"]'),
-      ).find((node) => node.textContent === "Official U.S. SSA Data (1880–2025)");
-      expect(subtitleBdi?.getAttribute("dir")).toBe("ltr");
-
       const switcherGroup = insightsCard.element.querySelector<HTMLElement>('[role="group"]');
       expect(switcherGroup?.getAttribute("lang")).toBe("en");
 
@@ -961,10 +957,21 @@ describe("Country setting, validation, selectors, LTR input, and dynamic dataset
         const loaded = insightsCard.element.querySelector<HTMLElement>(
           '[data-insights-loaded="true"]',
         );
-        expect(loaded?.getAttribute("dir")).toBe("ltr");
-        expect(loaded?.getAttribute("lang")).toBe("en");
+        expect(loaded?.getAttribute("dir")).toBe("rtl");
+        expect(loaded?.getAttribute("lang")).toBe("he");
       });
       insightsCard.dispose();
+
+      // And when active UI locale switches to English, body/card adopt dir="ltr" + lang="en"
+      try {
+        await setLocale("en");
+        const enBody = buildNameInsightsBody(usInsights);
+        expect(enBody.getAttribute("dir")).toBe("ltr");
+        expect(enBody.getAttribute("lang")).toBe("en");
+        expect(enBody.querySelector("svg.insights-chart-svg")?.getAttribute("lang")).toBe("en");
+      } finally {
+        resetI18nForTests();
+      }
 
       // 5. How-to-Play modal US example names carry lang="en" + dir="ltr"
       const modal = openHowToPlayModal(root, undefined, "US");

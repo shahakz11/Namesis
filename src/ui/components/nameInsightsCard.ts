@@ -22,6 +22,7 @@ import {
   Trophy,
   Users,
 } from "lucide";
+import { getLocale, getLocaleDir, type TranslationKey, t } from "@/i18n";
 import type { CountryCode } from "@/types";
 import { DEFAULT_COUNTRY_CODE } from "@/types";
 import {
@@ -75,7 +76,7 @@ type SectorKey = keyof NonNullable<NameInsights["sectors"]>;
 
 interface SectorMeta {
   key: SectorKey;
-  label: string;
+  labelKey: TranslationKey;
   barClass: string;
   dotClass: string;
   chipClass: string;
@@ -84,28 +85,28 @@ interface SectorMeta {
 const SECTOR_META: readonly SectorMeta[] = [
   {
     key: "jewish",
-    label: "יהודים",
+    labelKey: "iSJ",
     barClass: "bg-indigo-400",
     dotClass: "bg-indigo-400",
     chipClass: "border-indigo-400/35 bg-indigo-500/15 text-indigo-100",
   },
   {
     key: "muslim",
-    label: "מוסלמים",
+    labelKey: "iSM",
     barClass: "bg-emerald-400",
     dotClass: "bg-emerald-400",
     chipClass: "border-emerald-400/35 bg-emerald-500/15 text-emerald-100",
   },
   {
     key: "christian",
-    label: "נוצרים ערבים",
+    labelKey: "iSC",
     barClass: "bg-amber-400",
     dotClass: "bg-amber-400",
     chipClass: "border-amber-400/35 bg-amber-500/15 text-amber-100",
   },
   {
     key: "druze",
-    label: "דרוזים",
+    labelKey: "iSD",
     barClass: "bg-violet-400",
     dotClass: "bg-violet-400",
     chipClass: "border-violet-400/35 bg-violet-500/15 text-violet-100",
@@ -218,14 +219,15 @@ function buildTrendChart(
     return { x, y, decade: d };
   });
 
+  const locale = getLocale();
+  const dir = getLocaleDir(locale);
+
   const svg = svgEl("svg", {
     viewBox: `0 0 ${width} ${height}`,
     class: "insights-chart-svg w-full h-auto block",
     role: "img",
-    lang: isUs ? "en" : "he",
-    "aria-label": isUs
-      ? `Popularity trend from ${startYear} to ${endYear} for ${name}`
-      : `גרף פופולריות לאורך השנים ${startYear} עד ${endYear} עבור ${name}`,
+    lang: locale,
+    "aria-label": t("iTA", { start: startYear, end: endYear, name }),
     "aria-describedby": summaryId,
   });
 
@@ -344,15 +346,13 @@ function buildTrendChart(
             x: labelX.toFixed(1),
             y: labelY.toFixed(1),
             "text-anchor": "middle",
-            direction: isUs ? "ltr" : "rtl",
+            direction: dir,
             fill: "#fde68a",
             "font-size": "11",
             "font-weight": "800",
             "data-peak-decade-label": "true",
           },
-          isUs
-            ? `${formatNumber(pt.decade.count)} / decade`
-            : `${formatNumber(pt.decade.count)} בעשור`,
+          t("iTP", { count: formatNumber(pt.decade.count) }),
         ),
       );
     }
@@ -381,7 +381,7 @@ function buildTrendChart(
     {
       id: summaryId,
       className: "sr-only",
-      attrs: { dir: isUs ? "ltr" : "rtl", lang: isUs ? "en" : "he" },
+      attrs: { dir, lang: locale },
       dataset: { insightsTrendSummary: "true" },
     },
     ...decades.map((d) =>
@@ -396,7 +396,7 @@ function buildTrendChart(
     {
       className:
         "rounded-2xl border border-slate-700/60 bg-slate-950/65 px-2.5 pt-2 pb-1.5 w-full overflow-hidden",
-      attrs: { dir: "ltr", lang: isUs ? "en" : "he" },
+      attrs: { dir: "ltr", lang: locale },
     },
     svg,
     srSummary,
@@ -409,6 +409,8 @@ function buildTrendChart(
  */
 export function buildNameInsightsBody(insights: NameInsights): HTMLElement {
   const isUs = insights.country === "US" || insights.attribution?.metricKind === "births";
+  const locale = getLocale();
+  const dir = getLocaleDir(locale);
   const yearRange =
     insights.attribution?.yearRange ??
     (insights.decades.length > 0
@@ -416,8 +418,7 @@ export function buildNameInsightsBody(insights: NameInsights): HTMLElement {
       : isUs
         ? "1880–2025"
         : "1949–2024");
-  const shortSource =
-    insights.attribution?.shortSource ?? (isUs ? `SSA (${yearRange})` : `למ״ס (${yearRange})`);
+  const shortSource = `${t(isUs ? "iUsN" : "iIlN")} (${yearRange})`;
 
   const genderTotal = insights.gender.male + insights.gender.female;
   const maleShare = formatSharePct(insights.gender.male, genderTotal);
@@ -440,8 +441,8 @@ export function buildNameInsightsBody(insights: NameInsights): HTMLElement {
       icon(Users, "w-3.5 h-3.5 text-emerald-300 shrink-0"),
       el("span", {
         text: isUs
-          ? `${formatNumber(insights.total)} SSA births (${yearRange})`
-          : `${formatNumber(insights.total)} אנשים בישראל`,
+          ? t("iTUs", { count: formatNumber(insights.total), range: yearRange })
+          : t("iTIl", { count: formatNumber(insights.total) }),
       }),
     ),
     insights.peakYear !== null
@@ -454,9 +455,10 @@ export function buildNameInsightsBody(insights: NameInsights): HTMLElement {
           },
           icon(Sparkles, "w-3.5 h-3.5 text-amber-300 shrink-0"),
           el("span", {
-            text: isUs
-              ? `Peak year: ${insights.peakYear} (${formatNumber(insights.peakYearCount)})`
-              : `שיא פופולריות: ${insights.peakYear} (${formatNumber(insights.peakYearCount)})`,
+            text: t("iPk", {
+              year: insights.peakYear,
+              count: formatNumber(insights.peakYearCount),
+            }),
           }),
         )
       : null,
@@ -470,7 +472,7 @@ export function buildNameInsightsBody(insights: NameInsights): HTMLElement {
           { className: "space-y-2" },
           el("div", {
             className: "text-xs font-bold text-slate-300",
-            text: isUs ? "Gender split" : "פיצול זכר / נקבה",
+            text: t("iGH"),
           }),
           el(
             "div",
@@ -479,9 +481,7 @@ export function buildNameInsightsBody(insights: NameInsights): HTMLElement {
                 "w-full h-3 rounded-full bg-slate-950/85 border border-slate-700/60 overflow-hidden flex",
               attrs: {
                 role: "img",
-                "aria-label": isUs
-                  ? `Gender split: Male ${maleShare}, Female ${femaleShare}`
-                  : `פיצול מגדרי: בנים ${maleShare}, בנות ${femaleShare}`,
+                "aria-label": t("iGA", { male: maleShare, female: femaleShare }),
               },
             },
             insights.gender.male > 0
@@ -509,7 +509,7 @@ export function buildNameInsightsBody(insights: NameInsights): HTMLElement {
               el(
                 "span",
                 {},
-                isUs ? "Male " : "בנים ",
+                `${t("iM")} `,
                 el("bdi", { attrs: { dir: "ltr" }, text: maleShare }),
                 ` (${formatNumber(insights.gender.male)})`,
               ),
@@ -521,7 +521,7 @@ export function buildNameInsightsBody(insights: NameInsights): HTMLElement {
               el(
                 "span",
                 {},
-                isUs ? "Female " : "בנות ",
+                `${t("iF")} `,
                 el("bdi", { attrs: { dir: "ltr" }, text: femaleShare }),
                 ` (${formatNumber(insights.gender.female)})`,
               ),
@@ -539,13 +539,15 @@ export function buildNameInsightsBody(insights: NameInsights): HTMLElement {
   const activeSectors = sectors
     ? SECTOR_META.map((meta) => ({
         meta,
+        label: t(meta.labelKey),
         count: sectors[meta.key],
       })).filter((entry) => entry.count > 0)
     : [];
 
-  const sectorAriaLabel = `פיצול לפי אוכלוסייה: ${activeSectors
-    .map(({ meta, count }) => `${meta.label} ${formatSharePct(count, sectorTotal)}`)
-    .join(", ")}`;
+  const sectorBreakdown = activeSectors
+    .map(({ label, count }) => `${label} ${formatSharePct(count, sectorTotal)}`)
+    .join(", ");
+  const sectorAriaLabel = t("iSA", { breakdown: sectorBreakdown });
 
   const sectorSection =
     activeSectors.length > 0
@@ -554,7 +556,7 @@ export function buildNameInsightsBody(insights: NameInsights): HTMLElement {
           { className: "space-y-2", dataset: { insightsSectorSection: "true" } },
           el("div", {
             className: "text-xs font-bold text-slate-300",
-            text: "פיצול לפי אוכלוסייה",
+            text: t("iSH"),
           }),
           el(
             "div",
@@ -578,7 +580,7 @@ export function buildNameInsightsBody(insights: NameInsights): HTMLElement {
           el(
             "div",
             { className: "flex flex-wrap items-center gap-1.5" },
-            ...activeSectors.map(({ meta, count }) =>
+            ...activeSectors.map(({ meta, label, count }) =>
               el(
                 "span",
                 {
@@ -591,7 +593,7 @@ export function buildNameInsightsBody(insights: NameInsights): HTMLElement {
                 el(
                   "span",
                   {},
-                  `${meta.label} `,
+                  `${label} `,
                   el("bdi", { attrs: { dir: "ltr" }, text: formatSharePct(count, sectorTotal) }),
                   ` (${formatNumber(count)})`,
                 ),
@@ -615,31 +617,30 @@ export function buildNameInsightsBody(insights: NameInsights): HTMLElement {
             { className: "inline-flex items-center gap-1.5 text-xs font-bold text-slate-300" },
             icon(TrendingUp, "w-3.5 h-3.5 text-amber-300 shrink-0"),
             el("span", {
-              text: isUs
-                ? `Popularity trend (${yearRange})`
-                : `גרף פופולריות לאורך השנים (${yearRange})`,
+              text: t("iTH", { range: yearRange }),
             }),
           ),
           el("span", {
             className: "text-[11px] font-semibold text-slate-400",
             dataset: { insightsAttribution: "true" },
-            text: isUs ? `Source: ${shortSource}` : `מקור: ${shortSource}`,
+            text: t("iSrc", { source: shortSource }),
           }),
         ),
         trendChartEl,
       )
     : null;
 
-  return applyCountryTextAttributes(
-    el(
-      "div",
-      { className: "space-y-4 min-w-0", dataset: { insightsLoaded: "true" } },
-      badgesRow,
-      genderSection,
-      sectorSection,
-      trendSection,
-    ),
-    isUs ? "US" : "IL",
+  return el(
+    "div",
+    {
+      className: "space-y-4 min-w-0",
+      attrs: { dir, lang: locale },
+      dataset: { insightsLoaded: "true" },
+    },
+    badgesRow,
+    genderSection,
+    sectorSection,
+    trendSection,
   );
 }
 
@@ -650,11 +651,11 @@ function renderCandidateHeading(
   displayName?: string,
 ): void {
   if (!candidate) {
-    headingEl.replaceChildren("מאחורי השם");
+    headingEl.replaceChildren(t("iH0"));
     return;
   }
   const name = displayName || candidate.name;
-  const prefix = candidate.isWinner ? "מאחורי השם המנצח" : "מאחורי השם";
+  const prefix = candidate.isWinner ? t("iH1") : t("iH0");
   headingEl.replaceChildren(`${prefix}: `, isolateCountryText(name, country));
 }
 
@@ -663,14 +664,12 @@ function renderCandidateSubtitle(
   candidate: NameInsightCandidate | undefined,
   country: CountryCode = DEFAULT_COUNTRY_CODE,
 ): void {
-  const sourceLabel =
-    country === "US" ? "Official U.S. SSA Data (1880–2025)" : "נתוני הלמ״ס הרשמיים";
-  const sourceNode = country === "US" ? isolateCountryText(sourceLabel, country) : sourceLabel;
+  const sourceLabel = country === "US" ? t("iUsS") : t("iIlS");
   if (candidate?.subtitleDetail) {
-    subtitleEl.replaceChildren(sourceNode, " • ", candidate.subtitleDetail);
+    subtitleEl.replaceChildren(sourceLabel, " • ", candidate.subtitleDetail);
     return;
   }
-  subtitleEl.replaceChildren(sourceNode);
+  subtitleEl.replaceChildren(sourceLabel);
 }
 
 /**
@@ -756,6 +755,10 @@ export function createNameInsightsCard(options: NameInsightsCardOptions): NameIn
     ),
   );
 
+  const getDatasetShortName = (): string => (isUs ? t("iUsN") : t("iIlN"));
+  const getDatasetErrorSource = (): string =>
+    !isUs && getLocale() === "he" ? `ה${t("iIlN")}` : getDatasetShortName();
+
   const switcherButtons: HTMLButtonElement[] = [];
   const switcherRow =
     candidates.length > 1
@@ -765,16 +768,12 @@ export function createNameInsightsCard(options: NameInsightsCardOptions): NameIn
             className: "flex flex-wrap items-center gap-2",
             attrs: {
               role: "group",
-              lang: isUs && !switcherAriaLabel ? "en" : undefined,
+              ...(isUs ? { lang: "en" } : {}),
               "aria-label":
                 switcherAriaLabel ??
-                (isUs
-                  ? allWinners
-                    ? "Select winning name to view SSA insights"
-                    : "Select name to view SSA insights"
-                  : allWinners
-                    ? "בחירת שם מנצח להצגת נתונים"
-                    : "בחירת שם להצגת נתוני למ״ס"),
+                (allWinners
+                  ? t("iSwW", { source: getDatasetShortName() })
+                  : t("iSwN", { source: getDatasetShortName() })),
             },
           },
           ...candidates.map((candidate, idx) => {
@@ -894,34 +893,34 @@ export function createNameInsightsCard(options: NameInsightsCardOptions): NameIn
     );
 
   const renderLoading = (candidate: NameInsightCandidate): void => {
-    const loadingLabel = isUs
-      ? candidate.isWinner
-        ? "Loading SSA insights for the winning name..."
-        : `Loading SSA insights for ${candidate.name}...`
-      : candidate.isWinner
-        ? "טוען נתוני למ״ס על השם המנצח..."
-        : `טוען נתוני למ״ס עבור ${candidate.name}...`;
+    const source = getDatasetShortName();
+    const loadingLabel = candidate.isWinner
+      ? t("iLdW", { source })
+      : t("iLdN", { source, name: candidate.name });
     bodySlot.replaceChildren(
-      applyCountryTextAttributes(
-        el(
-          "div",
-          {
-            className: "min-h-[420px]",
-            attrs: { role: "status", "aria-busy": "true" },
-            dataset: { insightsSkeleton: "true" },
+      el(
+        "div",
+        {
+          className: "min-h-[420px]",
+          attrs: {
+            role: "status",
+            "aria-busy": "true",
+            dir: getLocaleDir(),
+            lang: getLocale(),
           },
-          el("span", {
-            className: "sr-only",
-            text: loadingLabel,
-          }),
-          buildSkeletonOutlines(true),
-        ),
-        country,
+          dataset: { insightsSkeleton: "true" },
+        },
+        el("span", {
+          className: "sr-only",
+          text: loadingLabel,
+        }),
+        buildSkeletonOutlines(true),
       ),
     );
   };
 
   const renderError = (idx: number, candidateName: string): void => {
+    const source = getDatasetErrorSource();
     const retryBtn = el(
       "button",
       {
@@ -929,9 +928,7 @@ export function createNameInsightsCard(options: NameInsightsCardOptions): NameIn
           "mt-5 min-h-[44px] px-7 rounded-full bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-sm shadow-[0_4px_16px_rgba(251,191,36,0.25)] inline-flex items-center justify-center gap-2 transition active:scale-[0.98]",
         attrs: {
           type: "button",
-          "aria-label": isUs
-            ? `Retry loading SSA insights for ${candidateName}`
-            : `נסה שוב לטעון את נתוני הלמ״ס עבור ${candidateName}`,
+          "aria-label": t("iRetA", { source, name: candidateName }),
         },
         dataset: { insightsRetry: "true", insightsRetryBtn: "true" },
         on: {
@@ -941,97 +938,84 @@ export function createNameInsightsCard(options: NameInsightsCardOptions): NameIn
         },
       },
       icon(RotateCcw, "w-4 h-4 shrink-0"),
-      el("span", { text: isUs ? "Try again" : "נסה שוב" }),
+      el("span", { text: t("iRet") }),
     );
 
     bodySlot.replaceChildren(
-      applyCountryTextAttributes(
+      el(
+        "div",
+        {
+          className:
+            "relative min-h-[420px] rounded-2xl overflow-hidden flex items-center justify-center",
+          attrs: { dir: getLocaleDir(), lang: getLocale() },
+          dataset: { insightsError: "true" },
+        },
+        buildSkeletonOutlines(false),
         el(
           "div",
           {
             className:
-              "relative min-h-[420px] rounded-2xl overflow-hidden flex items-center justify-center",
-            dataset: { insightsError: "true" },
+              "relative z-10 w-full rounded-2xl bg-slate-950/92 border border-slate-700/60 shadow-[0_12px_32px_rgba(0,0,0,0.55)] p-5 flex flex-col items-center text-center",
           },
-          buildSkeletonOutlines(false),
           el(
             "div",
             {
               className:
-                "relative z-10 w-full rounded-2xl bg-slate-950/92 border border-slate-700/60 shadow-[0_12px_32px_rgba(0,0,0,0.55)] p-5 flex flex-col items-center text-center",
+                "w-12 h-12 rounded-2xl bg-amber-500/15 border border-amber-400/25 flex items-center justify-center mb-3.5",
+              attrs: { "aria-hidden": "true" },
             },
-            el(
-              "div",
-              {
-                className:
-                  "w-12 h-12 rounded-2xl bg-amber-500/15 border border-amber-400/25 flex items-center justify-center mb-3.5",
-                attrs: { "aria-hidden": "true" },
-              },
-              icon(TriangleAlert, "w-6 h-6 text-amber-400"),
-            ),
-            el("h3", {
-              className: "text-base font-bold text-white leading-snug",
-              text: isUs ? "Could not load SSA insights" : "לא הצלחנו לטעון את נתוני הלמ״ס",
-            }),
-            el("p", {
-              className: "text-xs text-slate-400 mt-1.5 leading-relaxed max-w-[240px]",
-              text: isUs
-                ? "You can try again without leaving the game"
-                : "אפשר לנסות שוב בלי לעזוב את המשחק",
-            }),
-            retryBtn,
+            icon(TriangleAlert, "w-6 h-6 text-amber-400"),
           ),
+          el("h3", {
+            className: "text-base font-bold text-white leading-snug",
+            text: t("iErr", { source }),
+          }),
+          el("p", {
+            className: "text-xs text-slate-400 mt-1.5 leading-relaxed max-w-[240px]",
+            text: t("iErrS"),
+          }),
+          retryBtn,
         ),
-        country,
       ),
     );
   };
 
   const renderEmpty = (candidateName: string): void => {
+    const source = getDatasetShortName();
     bodySlot.replaceChildren(
-      applyCountryTextAttributes(
+      el(
+        "div",
+        {
+          className:
+            "relative min-h-[420px] rounded-2xl overflow-hidden flex items-center justify-center",
+          attrs: { dir: getLocaleDir(), lang: getLocale() },
+          dataset: { insightsEmpty: "true", insightsNoData: "true" },
+        },
+        buildSkeletonOutlines(false),
         el(
           "div",
           {
             className:
-              "relative min-h-[420px] rounded-2xl overflow-hidden flex items-center justify-center",
-            dataset: { insightsEmpty: "true", insightsNoData: "true" },
+              "relative z-10 w-full rounded-2xl bg-slate-950/92 border border-slate-700/60 shadow-[0_12px_32px_rgba(0,0,0,0.55)] p-5 flex flex-col items-center text-center",
           },
-          buildSkeletonOutlines(false),
           el(
             "div",
             {
               className:
-                "relative z-10 w-full rounded-2xl bg-slate-950/92 border border-slate-700/60 shadow-[0_12px_32px_rgba(0,0,0,0.55)] p-5 flex flex-col items-center text-center",
+                "w-12 h-12 rounded-2xl bg-indigo-500/15 border border-indigo-400/25 flex items-center justify-center mb-3.5",
+              attrs: { "aria-hidden": "true" },
             },
-            el(
-              "div",
-              {
-                className:
-                  "w-12 h-12 rounded-2xl bg-indigo-500/15 border border-indigo-400/25 flex items-center justify-center mb-3.5",
-                attrs: { "aria-hidden": "true" },
-              },
-              icon(Info, "w-6 h-6 text-indigo-300"),
-            ),
-            el("h3", {
-              className: "text-base font-bold text-white leading-snug break-words",
-              text: isUs
-                ? `No SSA data available for ${candidateName}`
-                : `אין נתוני למ״ס זמינים עבור ${candidateName}`,
-            }),
-            el("p", {
-              className: "text-xs text-slate-400 mt-1.5 leading-relaxed max-w-[260px]",
-              text: isUs
-                ? allWinners
-                  ? "Select another winning name above to view insights"
-                  : "Select another name above to view insights"
-                : allWinners
-                  ? "ניתן לבחור שם מנצח אחר למעלה כדי לצפות בנתונים"
-                  : "ניתן לבחור שם אחר למעלה כדי לצפות בנתונים",
-            }),
+            icon(Info, "w-6 h-6 text-indigo-300"),
           ),
+          el("h3", {
+            className: "text-base font-bold text-white leading-snug break-words",
+            text: t("iEmp", { source, name: candidateName }),
+          }),
+          el("p", {
+            className: "text-xs text-slate-400 mt-1.5 leading-relaxed max-w-[260px]",
+            text: t("iEmpH"),
+          }),
         ),
-        country,
       ),
     );
   };
@@ -1043,16 +1027,13 @@ export function createNameInsightsCard(options: NameInsightsCardOptions): NameIn
       return;
     }
 
+    const source = getDatasetShortName();
     renderToken += 1;
     const myToken = renderToken;
     syncHeaderForCandidate(candidate);
     card.hidden = false;
     renderLoading(candidate);
-    announcePolite(
-      isUs
-        ? `Loading SSA insights for ${candidate.name}...`
-        : `טוען נתוני למ״ס עבור ${candidate.name}...`,
-    );
+    announcePolite(t("iLdN", { source, name: candidate.name }));
 
     let insights: NameInsights | null = null;
     let loadFailed = false;
@@ -1067,11 +1048,7 @@ export function createNameInsightsCard(options: NameInsightsCardOptions): NameIn
     if (loadFailed) {
       card.hidden = false;
       renderError(idx, candidate.name);
-      announceAssertive(
-        isUs
-          ? `Could not load SSA insights for ${candidate.name}`
-          : `לא הצלחנו לטעון את נתוני הלמ״ס עבור ${candidate.name}`,
-      );
+      announceAssertive(t("iErrA", { source: getDatasetErrorSource(), name: candidate.name }));
       return;
     }
 
@@ -1081,11 +1058,7 @@ export function createNameInsightsCard(options: NameInsightsCardOptions): NameIn
         bodySlot.replaceChildren();
       } else {
         renderEmpty(candidate.name);
-        announcePolite(
-          isUs
-            ? `No SSA data available for ${candidate.name}`
-            : `אין נתוני למ״ס זמינים עבור ${candidate.name}`,
-        );
+        announcePolite(t("iEmp", { source, name: candidate.name }));
       }
       return;
     }
@@ -1093,9 +1066,7 @@ export function createNameInsightsCard(options: NameInsightsCardOptions): NameIn
     const displayName = insights.name || candidate.name;
     syncHeaderForCandidate(candidate, displayName);
     bodySlot.replaceChildren(buildNameInsightsBody(insights));
-    announcePolite(
-      isUs ? `Loaded SSA insights for ${displayName}` : `נטענו נתוני למ״ס עבור ${displayName}`,
-    );
+    announcePolite(t("iLdA", { source, name: displayName }));
   };
 
   const selectIndex = (idx: number): boolean => {

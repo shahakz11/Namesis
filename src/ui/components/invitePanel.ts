@@ -7,6 +7,7 @@
  */
 
 import { Check, Copy, Eye, EyeOff, Lock, LockOpen, QrCode, Share2, TriangleAlert } from "lucide";
+import { t } from "@/i18n";
 import { buildInviteUrl, isLocalhostUrl } from "@/network/url";
 import { copyToClipboard, el, icon, isShareAbortError, type LucideIconNode } from "../dom";
 
@@ -98,11 +99,12 @@ export function createInvitePanel(options: InvitePanelOptions): InvitePanelHandl
       window.clearTimeout(existingTimer);
     }
 
-    labelEl.textContent = "הועתק!";
+    const copiedText = t("vCpd");
+    labelEl.textContent = copiedText;
     button.replaceChildren(icon(Check, checkIconClass), labelEl);
     button.dataset.copied = "true";
     if (originalAriaLabel !== undefined) {
-      button.setAttribute("aria-label", "הועתק!");
+      button.setAttribute("aria-label", copiedText);
     }
 
     const timer = window.setTimeout(() => {
@@ -127,14 +129,14 @@ export function createInvitePanel(options: InvitePanelOptions): InvitePanelHandl
     attrs: { dir: "ltr" },
   });
 
-  const copyCodeLabel = el("span", { text: "העתק" });
+  const copyCodeLabel = el("span", { text: t("vCp") });
   const copyCodeBtn = el(
     "button",
     {
       id: ids.copyCodeBtn,
       className:
         "min-h-[44px] min-w-[44px] px-3 rounded-xl bg-slate-800/80 hover:bg-slate-700 border border-slate-600/70 text-slate-200 inline-flex items-center justify-center gap-1.5 text-xs font-bold transition",
-      attrs: { type: "button", "aria-label": "העתק קוד חדר" },
+      attrs: { type: "button", "aria-label": t("vCpA") },
       on: {
         click: async () => {
           const ok = await copyToClipboard(currentRoomCode);
@@ -143,12 +145,12 @@ export function createInvitePanel(options: InvitePanelOptions): InvitePanelHandl
               copyCodeBtn,
               copyCodeLabel,
               Copy,
-              "העתק",
+              t("vCp"),
               "w-4 h-4 text-emerald-300",
-              "העתק קוד חדר",
+              t("vCpA"),
             );
           }
-          options.onNotify(ok ? "קוד החדר הועתק!" : "לא ניתן להעתיק אוטומטית");
+          options.onNotify(ok ? t("vCpOk") : t("vCpEr"));
         },
       },
     },
@@ -160,7 +162,7 @@ export function createInvitePanel(options: InvitePanelOptions): InvitePanelHandl
     id: ids.qrImg,
     className: "w-[168px] h-[168px] rounded-2xl bg-white p-2 shadow-lg",
     attrs: {
-      alt: `קוד QR להצטרפות לחדר ${currentRoomCode}`,
+      alt: t("vQrA", { code: currentRoomCode }),
       width: "168",
       height: "168",
       hidden: true,
@@ -175,7 +177,7 @@ export function createInvitePanel(options: InvitePanelOptions): InvitePanelHandl
         "w-[168px] h-[168px] rounded-2xl bg-slate-900/75 border border-dashed border-slate-600/80 flex flex-col items-center justify-center gap-2 text-slate-300 p-3 text-center text-xs",
     },
     icon(QrCode, "w-8 h-8 text-slate-400"),
-    el("span", { text: "קוד QR זמין כאשר האתר מתארח בכתובת אינטרנט" }),
+    el("span", { text: t("vQrP") }),
   );
 
   const localOriginWarning = el(
@@ -188,7 +190,7 @@ export function createInvitePanel(options: InvitePanelOptions): InvitePanelHandl
     },
     icon(TriangleAlert, "w-4 h-4 text-amber-300 shrink-0 mt-0.5"),
     el("span", {
-      text: "רצים על localhost — טלפונים ברשת לא יוכלו לפתוח קישור זה. פרסמו את האתר כדי לסרוק מטלפונים, או שחקו בטאבים נוספים / מול בוטים!",
+      text: t("vLh"),
     }),
   );
 
@@ -211,7 +213,7 @@ export function createInvitePanel(options: InvitePanelOptions): InvitePanelHandl
     lastQrInviteUrl = inviteUrl;
     const reqSeq = ++qrRequestSeq;
 
-    qrImg.alt = `קוד QR להצטרפות לחדר ${roomCode}`;
+    qrImg.alt = t("vQrA", { code: roomCode });
     const renderQrWithApi = (api: QrCodeApi): Promise<string> =>
       api.toDataURL(inviteUrl, {
         width: 168,
@@ -244,7 +246,7 @@ export function createInvitePanel(options: InvitePanelOptions): InvitePanelHandl
       });
   };
 
-  const copyLinkLabel = el("span", { text: "העתק קישור להזמנה" });
+  const copyLinkLabel = el("span", { text: t("vCpL") });
   const copyLinkBtn = el(
     "button",
     {
@@ -256,7 +258,7 @@ export function createInvitePanel(options: InvitePanelOptions): InvitePanelHandl
         click: async () => {
           const link = buildInviteUrl(currentBaseUrl, currentRoomCode);
           if (!link) {
-            options.onNotify("אין קישור ציבורי זמין להעתקה כרגע");
+            options.onNotify(t("vNoL"));
             return;
           }
           const ok = await copyToClipboard(link);
@@ -265,11 +267,11 @@ export function createInvitePanel(options: InvitePanelOptions): InvitePanelHandl
               copyLinkBtn,
               copyLinkLabel,
               Copy,
-              "העתק קישור להזמנה",
+              t("vCpL"),
               "w-4 h-4 text-emerald-200",
             );
           }
-          options.onNotify(ok ? "הקישור הועתק! שלחו לחברים בוואטסאפ" : "לא ניתן להעתיק אוטומטית");
+          options.onNotify(ok ? t("vLOk") : t("vCpEr"));
         },
       },
     },
@@ -277,7 +279,7 @@ export function createInvitePanel(options: InvitePanelOptions): InvitePanelHandl
     copyLinkLabel,
   );
 
-  const shareLinkLabel = el("span", { text: "שתף" });
+  const shareLinkLabel = el("span", { text: t("vSh") });
   const shareLinkBtn = el(
     "button",
     {
@@ -289,14 +291,14 @@ export function createInvitePanel(options: InvitePanelOptions): InvitePanelHandl
         click: async () => {
           const link = buildInviteUrl(currentBaseUrl, currentRoomCode);
           if (!link) {
-            options.onNotify("אין קישור ציבורי לשיתוף כרגע");
+            options.onNotify(t("vNoL"));
             return;
           }
           if (typeof navigator !== "undefined" && typeof navigator.share === "function") {
             try {
               await navigator.share({
-                title: `Namesis — הצטרפו לחדר ${currentRoomCode}`,
-                text: `בואו לשחק Namesis! קוד חדר: ${currentRoomCode}`,
+                title: t("vShT", { code: currentRoomCode }),
+                text: t("vShX", { code: currentRoomCode }),
                 url: link,
               });
               return;
@@ -313,11 +315,11 @@ export function createInvitePanel(options: InvitePanelOptions): InvitePanelHandl
               shareLinkBtn,
               shareLinkLabel,
               Share2,
-              "שתף",
+              t("vSh"),
               "w-4 h-4 text-emerald-300",
             );
           }
-          options.onNotify(ok ? "הקישור הועתק! שלחו לחברים בוואטסאפ" : "לא ניתן לשתף כרגע");
+          options.onNotify(ok ? t("vLOk") : t("vShE"));
         },
       },
     },
@@ -334,7 +336,7 @@ export function createInvitePanel(options: InvitePanelOptions): InvitePanelHandl
       lockToggleBtn.setAttribute("aria-checked", String(currentLocked));
       lockToggleBtn.setAttribute(
         "aria-label",
-        currentLocked ? "החדר נעול — לחצו לפתיחת החדר" : "החדר פתוח — לחצו לנעילת החדר",
+        currentLocked ? t("nav.lockedAria") : t("nav.openAria"),
       );
       lockToggleBtn.dataset.roomLocked = String(currentLocked);
       lockToggleBtn.className = currentLocked
@@ -348,7 +350,7 @@ export function createInvitePanel(options: InvitePanelOptions): InvitePanelHandl
           currentLocked ? Lock : LockOpen,
           currentLocked ? "w-4 h-4 text-amber-300 shrink-0" : "w-4 h-4 text-slate-300 shrink-0",
         ),
-        el("span", { text: currentLocked ? "החדר נעול" : "החדר פתוח" }),
+        el("span", { text: currentLocked ? t("nav.locked") : t("nav.open") }),
       );
       const track = el(
         "span",
@@ -386,7 +388,7 @@ export function createInvitePanel(options: InvitePanelOptions): InvitePanelHandl
 
     lockStatusHint = el("p", {
       className: "text-[11px] font-semibold text-amber-200/90 leading-relaxed",
-      text: "מצטרפים חדשים חסומים — שחקנים קיימים עדיין יכולים להתחבר מחדש.",
+      text: t("vLkH"),
       attrs: { hidden: !currentLocked },
     });
 
@@ -400,10 +402,7 @@ export function createInvitePanel(options: InvitePanelOptions): InvitePanelHandl
     if (!spectatorsToggleBtn) return;
     const on = currentAllowSpectators;
     spectatorsToggleBtn.setAttribute("aria-checked", String(on));
-    spectatorsToggleBtn.setAttribute(
-      "aria-label",
-      on ? "אפשר צופים פעיל — לחצו לכיבוי צפייה בחדר" : "אפשר צופים כבוי — לחצו להפעלת צפייה בחדר",
-    );
+    spectatorsToggleBtn.setAttribute("aria-label", on ? t("vSp1") : t("vSp0"));
     spectatorsToggleBtn.dataset.allowSpectators = String(on);
     spectatorsToggleBtn.className = `w-full min-h-[44px] px-3.5 py-2 rounded-2xl border flex items-center justify-between gap-3 transition ${
       on
@@ -415,7 +414,7 @@ export function createInvitePanel(options: InvitePanelOptions): InvitePanelHandl
       "span",
       { className: "flex items-center gap-2 text-sm font-bold" },
       icon(on ? Eye : EyeOff, `w-4 h-4 shrink-0 ${on ? "text-cyan-300" : "text-slate-400"}`),
-      el("span", { text: "אפשר צופים" }),
+      el("span", { text: t("vSp") }),
     );
     const track = el(
       "span",
@@ -456,7 +455,7 @@ export function createInvitePanel(options: InvitePanelOptions): InvitePanelHandl
       { className: "space-y-1.5" },
       el("div", {
         className: "text-xs font-bold uppercase tracking-wider text-slate-300",
-        text: "קוד החדר להצטרפות",
+        text: t("vH"),
       }),
       el("div", { className: "flex items-center justify-center gap-2.5" }, codeText, copyCodeBtn),
     ),

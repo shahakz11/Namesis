@@ -3,7 +3,9 @@
  * Home, Lobby, Solo setup, Input submission chips, Results, and Podium.
  */
 
+import { type TranslationKey, t } from "@/i18n";
 import {
+  AVATAR_EMOJIS,
   type AvatarColor,
   type AvatarEmoji,
   type Player,
@@ -12,24 +14,21 @@ import {
 } from "@/types";
 import { el } from "../dom";
 
-export const AVATAR_EMOJI_LABELS: Readonly<Record<AvatarEmoji, string>> = Object.freeze({
-  "🦁": "אריה",
-  "🐼": "פנדה",
-  "🦄": "חד-קרן",
-  "🐸": "צפרדע",
-  "🐙": "תמנון",
-  "🚀": "רקטה",
-  "⚡": "ברק",
-  "🌵": "קקטוס",
-  "🍕": "פיצה",
-  "🎸": "גיטרה",
-  "🦊": "שועל",
-  "🦉": "ינשוף",
-  "🦋": "פרפר",
-  "🦖": "דינוזאור",
-  "🌈": "קשת",
-  "🎯": "מטרה",
-});
+const EMOJI_KEY_PREFIX = "ae";
+
+export function getAvatarEmojiLabel(emoji: AvatarEmoji): string {
+  const idx = AVATAR_EMOJIS.indexOf(emoji);
+  return idx >= 0 ? t(`${EMOJI_KEY_PREFIX}${idx}` as TranslationKey) : emoji;
+}
+
+export const AVATAR_EMOJI_LABELS: Readonly<Record<AvatarEmoji, string>> = (() => {
+  const target = {} as Record<AvatarEmoji, string>;
+  AVATAR_EMOJIS.forEach((emoji, idx) => {
+    const key = `${EMOJI_KEY_PREFIX}${idx}` as TranslationKey;
+    Object.defineProperty(target, emoji, { enumerable: true, get: () => t(key) });
+  });
+  return Object.freeze(target);
+})();
 
 export type AvatarBadgeSize = "xs" | "sm" | "md" | "lg";
 
@@ -40,61 +39,67 @@ export interface AvatarColorStyle {
   swatchBgClass: string;
 }
 
+function mkColor(
+  labelKey: TranslationKey,
+  ringClass: string,
+  glowClass: string,
+  swatchBgClass: string,
+): AvatarColorStyle {
+  return Object.freeze({
+    get label(): string {
+      return t(labelKey);
+    },
+    ringClass,
+    glowClass,
+    swatchBgClass,
+  });
+}
+
 export const AVATAR_COLOR_STYLES: Readonly<Record<AvatarColor, AvatarColorStyle>> = Object.freeze({
-  amber: {
-    label: "ענבר",
-    ringClass: "ring-amber-400",
-    glowClass: "shadow-[0_0_14px_rgba(251,191,36,0.45)]",
-    swatchBgClass: "bg-amber-400",
-  },
-  orange: {
-    label: "קורל",
-    ringClass: "ring-orange-500",
-    glowClass: "shadow-[0_0_14px_rgba(249,115,22,0.45)]",
-    swatchBgClass: "bg-orange-500",
-  },
-  pink: {
-    label: "ורוד",
-    ringClass: "ring-pink-500",
-    glowClass: "shadow-[0_0_14px_rgba(236,72,153,0.45)]",
-    swatchBgClass: "bg-pink-500",
-  },
-  violet: {
-    label: "סגול",
-    ringClass: "ring-violet-500",
-    glowClass: "shadow-[0_0_14px_rgba(139,92,246,0.45)]",
-    swatchBgClass: "bg-violet-500",
-  },
-  indigo: {
-    label: "אינדיגו",
-    ringClass: "ring-indigo-500",
-    glowClass: "shadow-[0_0_14px_rgba(99,102,241,0.45)]",
-    swatchBgClass: "bg-indigo-500",
-  },
-  sky: {
-    label: "תכלת",
-    ringClass: "ring-sky-400",
-    glowClass: "shadow-[0_0_14px_rgba(56,189,248,0.45)]",
-    swatchBgClass: "bg-sky-400",
-  },
-  emerald: {
-    label: "אמרלד",
-    ringClass: "ring-emerald-400",
-    glowClass: "shadow-[0_0_14px_rgba(52,211,153,0.45)]",
-    swatchBgClass: "bg-emerald-400",
-  },
-  teal: {
-    label: "טורקיז",
-    ringClass: "ring-teal-400",
-    glowClass: "shadow-[0_0_14px_rgba(45,212,191,0.45)]",
-    swatchBgClass: "bg-teal-400",
-  },
+  amber: mkColor(
+    "ac0",
+    "ring-amber-400",
+    "shadow-[0_0_14px_rgba(251,191,36,0.45)]",
+    "bg-amber-400",
+  ),
+  orange: mkColor(
+    "ac1",
+    "ring-orange-500",
+    "shadow-[0_0_14px_rgba(249,115,22,0.45)]",
+    "bg-orange-500",
+  ),
+  pink: mkColor("ac2", "ring-pink-500", "shadow-[0_0_14px_rgba(236,72,153,0.45)]", "bg-pink-500"),
+  violet: mkColor(
+    "ac3",
+    "ring-violet-500",
+    "shadow-[0_0_14px_rgba(139,92,246,0.45)]",
+    "bg-violet-500",
+  ),
+  indigo: mkColor(
+    "ac4",
+    "ring-indigo-500",
+    "shadow-[0_0_14px_rgba(99,102,241,0.45)]",
+    "bg-indigo-500",
+  ),
+  sky: mkColor("ac5", "ring-sky-400", "shadow-[0_0_14px_rgba(56,189,248,0.45)]", "bg-sky-400"),
+  emerald: mkColor(
+    "ac6",
+    "ring-emerald-400",
+    "shadow-[0_0_14px_rgba(52,211,153,0.45)]",
+    "bg-emerald-400",
+  ),
+  teal: mkColor("ac7", "ring-teal-400", "shadow-[0_0_14px_rgba(45,212,191,0.45)]", "bg-teal-400"),
 });
 
+export function getAvatarColorLabel(color: AvatarColor): string {
+  return (AVATAR_COLOR_STYLES[color] ?? AVATAR_COLOR_STYLES.amber).label;
+}
+
 export function describeAvatar(avatar: PlayerAvatar): string {
-  const emojiLabel = AVATAR_EMOJI_LABELS[avatar.emoji] ?? avatar.emoji;
-  const colorLabel = (AVATAR_COLOR_STYLES[avatar.color] ?? AVATAR_COLOR_STYLES.amber).label;
-  return `${emojiLabel}, צבע מסגרת ${colorLabel}`;
+  return t("aD", {
+    emoji: getAvatarEmojiLabel(avatar.emoji),
+    color: getAvatarColorLabel(avatar.color),
+  });
 }
 
 export function formatAvatarTriggerLabel(avatar: PlayerAvatar, baseLabel: string): string {

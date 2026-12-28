@@ -6,6 +6,7 @@
  * async chunk and never enters the initial landing bundle graph.
  */
 
+import { t } from "@/i18n";
 import { getRandomAvatar, type PlayerAvatar } from "@/types";
 import { announcePolite } from "../announcer";
 import { el } from "../dom";
@@ -18,9 +19,11 @@ import {
 } from "./avatarBadge";
 import type { AvatarPickerView } from "./avatarPicker";
 
-const AVATAR_TOGGLE_BASE_LABEL = "בחירת אווטאר וצבע מסגרת";
-export const AVATAR_PICKER_LOAD_ERROR_MESSAGE =
-  "לא הצלחנו לטעון את בוחר האווטארים — בדקו את החיבור ונסו שוב";
+export const AVATAR_PICKER_LOAD_ERROR_MESSAGE = t("aEr");
+
+export function getAvatarPickerLoadErrorMessage(): string {
+  return t("aEr");
+}
 
 export interface AvatarControlGroupOptions {
   previewId: string;
@@ -66,10 +69,7 @@ export function createAvatarControlGroup(
   const applyValue = (next: PlayerAvatar): void => {
     current = { ...next };
     updateAvatarBadge(previewBadge, current.emoji, current.color, "md");
-    toggleBtn.setAttribute(
-      "aria-label",
-      formatAvatarTriggerLabel(current, AVATAR_TOGGLE_BASE_LABEL),
-    );
+    toggleBtn.setAttribute("aria-label", formatAvatarTriggerLabel(current, t("aTL")));
     pickerView?.setValue(current);
   };
 
@@ -128,10 +128,11 @@ export function createAvatarControlGroup(
           isPickerOpen = false;
           pickerSlot.hidden = true;
           toggleBtn.setAttribute("aria-expanded", "false");
+          const errorMessage = getAvatarPickerLoadErrorMessage();
           if (options.onError) {
-            options.onError(AVATAR_PICKER_LOAD_ERROR_MESSAGE);
+            options.onError(errorMessage);
           } else {
-            announcePolite(AVATAR_PICKER_LOAD_ERROR_MESSAGE);
+            announcePolite(errorMessage);
           }
         }
       });
@@ -146,10 +147,10 @@ export function createAvatarControlGroup(
       className: `min-h-[48px] min-w-[48px] rounded-2xl bg-slate-950/75 hover:bg-slate-900 border ${toggleBorderClass} hover:border-indigo-400/60 inline-flex items-center justify-center shrink-0 transition`,
       attrs: {
         type: "button",
-        "aria-label": formatAvatarTriggerLabel(current, AVATAR_TOGGLE_BASE_LABEL),
+        "aria-label": formatAvatarTriggerLabel(current, t("aTL")),
         "aria-expanded": "false",
         "aria-controls": options.pickerId,
-        title: "שינוי אווטאר",
+        title: t("aCT"),
       },
       on: {
         click: () => {
@@ -173,14 +174,14 @@ export function createAvatarControlGroup(
     text: "🎲",
     attrs: {
       type: "button",
-      "aria-label": "אווטאר אקראי",
-      title: "אווטאר אקראי",
+      "aria-label": t("aRnA"),
+      title: t("aRnA"),
     },
     on: {
       click: () => {
         const next = getRandomAvatar(current);
         commitValue(next);
-        announcePolite(`אווטאר אקראי: ${describeAvatar(next)}`);
+        announcePolite(t("aRnN", { avatar: describeAvatar(next) }));
       },
     },
   });

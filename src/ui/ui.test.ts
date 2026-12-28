@@ -2685,8 +2685,8 @@ describe("Winner Name Insights Card", () => {
     expect(resultsCard?.textContent).toContain("1921");
     expect(resultsCard?.textContent).toContain("1880");
     expect(resultsCard?.textContent).toContain("2025");
-    expect(resultsCard?.textContent).toContain("Official U.S. SSA Data (1880–2025)");
-    expect(resultsCard?.textContent).toContain("Source: SSA (1880–2025)");
+    expect(resultsCard?.textContent).toContain("נתוני הביטוח הלאומי האמריקאי (SSA)");
+    expect(resultsCard?.textContent).toContain("מקור: SSA (1880–2025)");
     expect(resultsCard?.textContent).not.toContain("למ״ס");
     expect(resultsCard?.textContent).not.toContain("CBS");
     resultsView.dispose();
@@ -2726,7 +2726,7 @@ describe("Winner Name Insights Card", () => {
     expect(podiumCard).not.toBeNull();
     expect(podiumCard?.querySelector("[data-insights-sector-section]")).toBeNull();
     expect(podiumCard?.querySelector("[data-sector-chip]")).toBeNull();
-    expect(podiumCard?.textContent).toContain("Official U.S. SSA Data (1880–2025)");
+    expect(podiumCard?.textContent).toContain("נתוני הביטוח הלאומי האמריקאי (SSA)");
     expect(podiumCard?.textContent).not.toContain("למ״ס");
     expect(podiumCard?.textContent).not.toContain("CBS");
     podiumView.dispose?.();

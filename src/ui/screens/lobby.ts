@@ -75,9 +75,9 @@ import {
   formatAvatarTriggerLabel,
 } from "../components/avatarBadge";
 import {
-  AVATAR_PICKER_LOAD_ERROR_MESSAGE,
   type AvatarControlGroupView,
   createAvatarControlGroup,
+  getAvatarPickerLoadErrorMessage,
 } from "../components/avatarControlGroup";
 import type { AvatarPickerView } from "../components/avatarPicker";
 import { createInvitePanel } from "../components/invitePanel";
@@ -869,10 +869,11 @@ export function createLobbyScreen(
                   if (!disposed && isLobbyPickerOpen) {
                     isLobbyPickerOpen = false;
                     renderPlayerList(currentRoom);
+                    const errMsg = getAvatarPickerLoadErrorMessage();
                     if (callbacks.onNotify) {
-                      callbacks.onNotify(AVATAR_PICKER_LOAD_ERROR_MESSAGE);
+                      callbacks.onNotify(errMsg);
                     } else {
-                      announcePolite(AVATAR_PICKER_LOAD_ERROR_MESSAGE);
+                      announcePolite(errMsg);
                     }
                   }
                 });
