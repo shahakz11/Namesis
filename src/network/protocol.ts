@@ -21,6 +21,7 @@ export const PLAYER_AVATAR_STORAGE_KEY = "namesis_player_avatar_v1";
 export const PLAYER_PROFILE_STORAGE_KEY = "namesis_player_profile_v1";
 export const SOLO_CAREER_STATS_STORAGE_KEY = "namesis_solo_career_stats_v1";
 export const DAILY_CHALLENGE_STORAGE_KEY = "namesis_daily_challenge_v1";
+export const UI_LANG_STORAGE_KEY = "namesis_ui_lang_v1";
 
 export function getSoloCareerStatsStorageKey(country: CountryCode = DEFAULT_COUNTRY_CODE): string {
   return `${SOLO_CAREER_STATS_STORAGE_KEY}:${country}`;

@@ -30,6 +30,7 @@ import {
   PLAYER_SESSION_STORAGE_KEY,
   SOLO_CAREER_STATS_STORAGE_KEY,
   SOLO_NICKNAME_STORAGE_KEY,
+  UI_LANG_STORAGE_KEY,
 } from "./protocol";
 
 export interface SavedPlayerSession {
@@ -1178,4 +1179,40 @@ export function recordDailyChallengeResult(
     result,
     alreadyCompleted: false,
   };
+}
+
+export type StoredUiLanguage = "he" | "en";
+
+/**
+ * Safely reads the persisted UI language preference (`"he"` | `"en"`) from
+ * `localStorage`, returning `null` when unset, invalid, or storage is blocked.
+ * Stored independently from `selectedHomeCountry`.
+ */
+export function loadUiLanguage(): StoredUiLanguage | null {
+  const storage = getBrowserStorage("localStorage");
+  const raw = readStorageItem(storage, UI_LANG_STORAGE_KEY);
+  if (raw === "he" || raw === "en") {
+    return raw;
+  }
+  return null;
+}
+
+/**
+ * Safely persists the user's explicit UI language preference (`"he"` | `"en"`)
+ * to `localStorage`, guarding against private-browsing and quota errors.
+ */
+export function saveUiLanguage(locale: StoredUiLanguage): boolean {
+  if (locale !== "he" && locale !== "en") {
+    return false;
+  }
+  const storage = getBrowserStorage("localStorage");
+  return writeStorageItem(storage, UI_LANG_STORAGE_KEY, locale);
+}
+
+/**
+ * Removes any persisted UI language preference from `localStorage`.
+ */
+export function clearUiLanguage(): void {
+  const storage = getBrowserStorage("localStorage");
+  removeStorageItem(storage, UI_LANG_STORAGE_KEY);
 }

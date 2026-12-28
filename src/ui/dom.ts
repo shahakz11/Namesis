@@ -5,6 +5,7 @@
 
 import type confettiType from "canvas-confetti";
 import { createElement as createLucideElement } from "lucide";
+import { getLocale, getNumberLocale, type UiLocale } from "@/i18n";
 
 type ConfettiFn = typeof confettiType;
 
@@ -324,10 +325,28 @@ export function isReducedMotion(): boolean {
 }
 
 /**
- * Formats an integer in Hebrew locale (`94,200`).
+ * Formats an integer using the active UI locale (`"he-IL"` or `"en-US"`),
+ * or an explicitly supplied `UiLocale`.
  */
-export function formatNumber(value: number): string {
-  return Number.isFinite(value) ? Math.round(value).toLocaleString("he-IL") : "0";
+export function formatNumber(value: number, locale: UiLocale = getLocale()): string {
+  return Number.isFinite(value) ? Math.round(value).toLocaleString(getNumberLocale(locale)) : "0";
+}
+
+/**
+ * Formats a count with explicit singular and plural forms in the active UI locale
+ * (e.g. `"שחקן אחד"` vs `"2 שחקנים"`, or `"1 player"` vs `"2 players"`).
+ */
+export function formatCount(
+  count: number,
+  singularText: string,
+  pluralNoun: string,
+  locale: UiLocale = getLocale(),
+): string {
+  const normalized = Number.isFinite(count) ? Math.round(count) : 0;
+  if (normalized === 1) {
+    return singularText;
+  }
+  return `${formatNumber(normalized, locale)} ${pluralNoun}`;
 }
 
 /**
@@ -335,11 +354,7 @@ export function formatNumber(value: number): string {
  * feminine nouns remain grammatical (`"שחקן אחד"` vs `"2 שחקנים"`, `"0 שחקנים"`).
  */
 export function formatHebrewCount(count: number, singularText: string, pluralNoun: string): string {
-  const normalized = Number.isFinite(count) ? Math.round(count) : 0;
-  if (normalized === 1) {
-    return singularText;
-  }
-  return `${formatNumber(normalized)} ${pluralNoun}`;
+  return formatCount(count, singularText, pluralNoun, "he");
 }
 
 /**
