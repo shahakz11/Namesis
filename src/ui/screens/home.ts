@@ -23,6 +23,7 @@ import {
   Share2,
   Sparkles,
   SquarePen,
+  Trophy,
   Users,
   X,
 } from "lucide";
@@ -32,9 +33,10 @@ import {
   formatDailyCountdown,
   formatDailyRarityGrid,
   getDailyDateKey,
+  getDailyPuzzleNumber,
   getMsUntilNextDailyReset,
 } from "@/engine";
-import type { DailyChallengeResult, SoloCareerStats } from "@/network";
+import type { DailyChallengeDeepLink, DailyChallengeResult, SoloCareerStats } from "@/network";
 import {
   type CountryCode,
   DEFAULT_COUNTRY_CODE,
@@ -93,6 +95,8 @@ export interface HomeDailyChallengeState {
 export interface HomeScreenCallbacks {
   onSoloQuickPlay: (nickname?: string) => void;
   onStartDailyChallenge?: () => void;
+  onAcceptDailyChallenge?: (challenge: DailyChallengeDeepLink) => void;
+  onDismissDailyChallenge?: () => void;
   onViewDailySummary?: () => void;
   onDailyRollover?: () => void;
   onCreateHostRoom: () => void;
@@ -128,6 +132,8 @@ export interface HomeScreenState {
   resumeHostSession?: ResumeHostSessionInfo | null;
   soloCareerStats?: SoloCareerStats | null;
   dailyChallenge?: HomeDailyChallengeState | null;
+  pendingDailyChallenge?: DailyChallengeDeepLink | null;
+  pendingDailyChallengeCompleted?: boolean;
   dbCount?: number;
   selectedCountry?: GameCountry;
 }
@@ -914,8 +920,124 @@ export function createHomeScreen(
   let dailyCountdownInterval: number | null = null;
   let dailyCard: HTMLElement | null = null;
   const dailyState = initial.dailyChallenge ?? null;
+  const pendingChallenge = !deepLinked ? (initial.pendingDailyChallenge ?? null) : null;
 
-  if (dailyState) {
+  if (pendingChallenge) {
+    const challengePuzzleNumber = getDailyPuzzleNumber(pendingChallenge.dateKey);
+    const isChallengeCompleted = Boolean(initial.pendingDailyChallengeCompleted);
+    const challengeHeadingChildren: Array<Node | string> = pendingChallenge.challengerName
+      ? [
+          "אתגר יומי ",
+          el("bdi", { attrs: { dir: "ltr" }, text: `#${challengePuzzleNumber}` }),
+          " מ",
+          el("bdi", { text: pendingChallenge.challengerName }),
+        ]
+      : [
+          "הוזמנת לאתגר יומי ",
+          el("bdi", { attrs: { dir: "ltr" }, text: `#${challengePuzzleNumber}` }),
+        ];
+
+    const acceptChallengeBtn = el(
+      "button",
+      {
+        id: "btn-accept-daily-challenge",
+        className:
+          "w-full min-h-[48px] rounded-2xl btn-daily-glow text-slate-950 font-black text-sm sm:text-base px-5 inline-flex items-center justify-center gap-2",
+        attrs: { type: "button" },
+        dataset: { dailyChallengeCompleted: String(isChallengeCompleted) },
+        on: {
+          click: () => {
+            callbacks.onAcceptDailyChallenge?.(pendingChallenge);
+          },
+        },
+      },
+      icon(isChallengeCompleted ? Share2 : Play, "w-4 h-4 shrink-0"),
+      el("span", {
+        text: isChallengeCompleted ? "צפייה בהשוואת התוצאות" : "קבל/י את האתגר היומי",
+      }),
+    );
+
+    const dismissChallengeBtn = el(
+      "button",
+      {
+        id: "btn-dismiss-daily-challenge",
+        className:
+          "w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 text-slate-300 hover:text-white flex items-center justify-center transition-colors shrink-0",
+        attrs: { type: "button", "aria-label": "סגור הזמנה" },
+        on: {
+          click: () => {
+            transferFocusIfContained(dailyCard, soloBtn, roomInput, nickInput);
+            callbacks.onDismissDailyChallenge?.();
+          },
+        },
+      },
+      icon(X, "w-4 h-4"),
+    );
+
+    dailyCard = el(
+      "section",
+      {
+        id: "home-daily-challenge-banner",
+        className:
+          "glass-card-daily rounded-3xl p-4 sm:p-5 flex flex-col gap-3.5 border-amber-400/60 shadow-[0_0_25px_rgba(245,158,11,0.14)]",
+        attrs: {
+          "aria-label": pendingChallenge.challengerName
+            ? `אתגר יומי #${challengePuzzleNumber} מ${pendingChallenge.challengerName}`
+            : `הזמנה לאתגר יומי #${challengePuzzleNumber}`,
+        },
+        dataset: {
+          dailyDateKey: pendingChallenge.dateKey,
+          dailyCountry: pendingChallenge.country,
+          dailyTargetScore: String(pendingChallenge.targetScore),
+        },
+      },
+      el(
+        "div",
+        { className: "flex items-center justify-between gap-2" },
+        el(
+          "div",
+          { className: "flex items-center gap-2.5 min-w-0" },
+          el(
+            "span",
+            {
+              className:
+                "w-10 h-10 rounded-xl bg-amber-500/20 border border-amber-400/35 text-amber-400 flex items-center justify-center shrink-0",
+              attrs: { "aria-hidden": "true" },
+            },
+            icon(Trophy, "w-5 h-5"),
+          ),
+          el(
+            "h2",
+            {
+              id: "home-daily-challenge-heading",
+              className: "text-base sm:text-lg font-extrabold text-white leading-snug break-words",
+            },
+            ...challengeHeadingChildren,
+          ),
+        ),
+        dismissChallengeBtn,
+      ),
+      el(
+        "div",
+        {
+          className:
+            "rounded-2xl bg-slate-950/60 border border-amber-400/20 py-3 px-4 text-center space-y-1",
+        },
+        el("p", {
+          id: "home-daily-challenge-target",
+          className: "text-amber-300 font-extrabold text-base tabular-nums",
+          text: `יעד לניצחון: ${formatNumber(pendingChallenge.targetScore)} נק׳`,
+        }),
+        el("p", {
+          className: "text-slate-300 text-xs",
+          text: isChallengeCompleted
+            ? "כבר השלמת את האתגר הזה • לחצ/י להשוואת התוצאות"
+            : "5 סיבובים זהים לכולם היום • תוצאה ללא ספוילרים",
+        }),
+      ),
+      acceptChallengeBtn,
+    );
+  } else if (dailyState) {
     const todayResult = dailyState.todayResult;
     const isCompleted = todayResult !== null;
     const streakLabel =

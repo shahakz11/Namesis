@@ -1,7 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createRoomState, getDailyDateKey, getDailyPuzzleNumber } from "@/engine";
-import { clearDailyChallengeState, recordDailyChallengeResult } from "@/network";
+import {
+  createRoomState,
+  generateDailyConstraints,
+  getDailyDateKey,
+  getDailyPuzzleNumber,
+} from "@/engine";
+import {
+  clearDailyChallengeState,
+  extractDailyChallengeFromUrl,
+  recordDailyChallengeResult,
+  savePlayerProfile,
+} from "@/network";
 import { mountNamesisApp } from "./app";
+import { openDailySummaryModal } from "./modals";
 import { createHomeScreen } from "./screens/home";
 import { createPodiumScreen } from "./screens/podium";
 
@@ -19,6 +30,8 @@ describe("Daily Challenge UI", () => {
 
   afterEach(() => {
     clearDailyChallengeState();
+    localStorage.clear();
+    window.history.replaceState(null, "", "/");
     root.remove();
     vi.restoreAllMocks();
   });
@@ -231,7 +244,268 @@ describe("Daily Challenge UI", () => {
     expect(copied).toContain("440 נק׳");
     expect(copied).toContain("רצף 3 ימים");
     expect(copied).not.toContain("אחיתופל");
+    expect(copied).toContain("https://namesis.app/?daily=2026-02-11&c=IL&target=440");
 
     podium.dispose?.();
+  });
+
+  it("includes custom challenger nickname in Daily podium share link and renders win/tie/loss head-to-head comparison", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+    Object.defineProperty(navigator, "share", {
+      value: undefined,
+      configurable: true,
+    });
+
+    const room = createRoomState("DAILY", { roundsCount: 5, country: "US" });
+    room.phase = "podium";
+    room.players["p1"] = {
+      id: "p1",
+      nickname: "Noa",
+      score: 480,
+      isBot: false,
+      isHost: true,
+      connected: true,
+      joinedMidRound: false,
+      streak: 2,
+      validRounds: 5,
+      firstPlaceCount: 4,
+      bestRarityCount: 18,
+    };
+
+    const makePodium = (score: number, targetScore: number) =>
+      createPodiumScreen(
+        room,
+        "host",
+        "p1",
+        "https://namesis.app/",
+        {
+          onPlayAgain: vi.fn(),
+          onReturnHome: vi.fn(),
+          onNotify: vi.fn(),
+          onPlayCue: vi.fn(),
+        },
+        {
+          soloMode: true,
+          dailyChallenge: {
+            dateKey: "2026-03-15",
+            puzzleNumber: 74,
+            score,
+            streak: 2,
+            bestStreak: 4,
+            rounds: ["legendary", "very_rare", "rare", "familiar", "mainstream"],
+            challenger: {
+              dateKey: "2026-03-15",
+              country: "US",
+              targetScore,
+              challengerName: "Maya",
+            },
+          },
+        },
+      );
+
+    // Win case (+60)
+    const winPodium = makePodium(480, 420);
+    const winCard = winPodium.element.querySelector<HTMLElement>(
+      "#podium-daily-challenge-comparison",
+    );
+    expect(winCard?.dataset["challengeOutcome"]).toBe("win");
+    expect(winCard?.dataset["challengeDelta"]).toBe("60");
+    expect(winCard?.textContent).toContain("Maya");
+    expect(winCard?.textContent).toContain("+60");
+
+    winPodium.element.querySelector<HTMLButtonElement>("#btn-daily-podium-share")?.click();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const copied = String(writeText.mock.calls[0]?.[0] ?? "");
+    const sharedUrl = copied.trim().split("\n").pop() ?? "";
+    expect(extractDailyChallengeFromUrl(sharedUrl)).toEqual({
+      dateKey: "2026-03-15",
+      country: "US",
+      targetScore: 480,
+      challengerName: "Noa",
+    });
+    winPodium.dispose?.();
+
+    // Tie case (0)
+    const tiePodium = makePodium(420, 420);
+    const tieCard = tiePodium.element.querySelector<HTMLElement>(
+      "#podium-daily-challenge-comparison",
+    );
+    expect(tieCard?.dataset["challengeOutcome"]).toBe("tie");
+    expect(tieCard?.dataset["challengeDelta"]).toBe("0");
+    tiePodium.dispose?.();
+
+    // Loss case (-45)
+    const lossPodium = makePodium(375, 420);
+    const lossCard = lossPodium.element.querySelector<HTMLElement>(
+      "#podium-daily-challenge-comparison",
+    );
+    expect(lossCard?.dataset["challengeOutcome"]).toBe("loss");
+    expect(lossCard?.dataset["challengeDelta"]).toBe("-45");
+    expect(lossCard?.textContent).toContain("45");
+    lossPodium.dispose?.();
+  });
+
+  it("loads ?daily= deep link on startup, switches country, renders invitation banner, and dismisses cleanly", () => {
+    window.history.replaceState(null, "", "/?daily=2026-03-15&c=US&target=4250&by=Noa");
+    const dispose = mountNamesisApp(root);
+
+    // Selected US country
+    const usBtn = root.querySelector<HTMLButtonElement>("#btn-home-country-US");
+    expect(usBtn?.getAttribute("aria-pressed")).toBe("true");
+
+    // Invitation banner rendered in place of standard daily card
+    const banner = root.querySelector<HTMLElement>("#home-daily-challenge-banner");
+    expect(banner).not.toBeNull();
+    expect(banner?.textContent).toContain(`#${getDailyPuzzleNumber("2026-03-15")}`);
+    expect(banner?.textContent).toContain("Noa");
+    expect(banner?.textContent).toContain("4,250");
+    expect(root.querySelector("#home-daily-card")).toBeNull();
+
+    // Dismissing banner clears pending state and strips query params via replaceState
+    root.querySelector<HTMLButtonElement>("#btn-dismiss-daily-challenge")?.click();
+    expect(root.querySelector("#home-daily-challenge-banner")).toBeNull();
+    expect(root.querySelector("#home-daily-card")).not.toBeNull();
+    expect(window.location.search).toBe("");
+
+    dispose();
+  });
+
+  it("prioritizes ?room= over ?daily= when both appear and fails silently on malformed ?daily= params", () => {
+    window.history.replaceState(null, "", "/?room=K7P2M&daily=2026-03-15&c=US&target=4250&by=Noa");
+    const disposeRoom = mountNamesisApp(root);
+    expect(root.querySelector("#home-daily-challenge-banner")).toBeNull();
+    expect(root.querySelector<HTMLInputElement>("#inp-room")?.value).toBe("K7P2M");
+    disposeRoom();
+
+    window.history.replaceState(null, "", "/?daily=2026-02-30&c=XX&target=-9&by=%3Cscript%3E");
+    const disposeBad = mountNamesisApp(root);
+    expect(root.querySelector("#home-daily-challenge-banner")).toBeNull();
+    expect(root.querySelector("#home-daily-card")).not.toBeNull();
+    expect(
+      root.querySelector<HTMLButtonElement>("#btn-home-country-IL")?.getAttribute("aria-pressed"),
+    ).toBe("true");
+    disposeBad();
+  });
+
+  it("starts the exact 5-round Daily Challenge sequence when tapping the invitation banner CTA", () => {
+    const dateKey = "2026-03-15";
+    const expectedConstraints = generateDailyConstraints(dateKey, "IL");
+    expect(expectedConstraints).toHaveLength(5);
+
+    window.history.replaceState(
+      null,
+      "",
+      `/?daily=${dateKey}&c=IL&target=420&by=${encodeURIComponent("נועה")}`,
+    );
+    const dispose = mountNamesisApp(root);
+
+    const acceptBtn = root.querySelector<HTMLButtonElement>("#btn-accept-daily-challenge");
+    expect(acceptBtn).not.toBeNull();
+    acceptBtn?.click();
+
+    // Query params cleared and game session started (left Home screen)
+    expect(window.location.search).toBe("");
+    expect(root.querySelector("#home-daily-challenge-banner")).toBeNull();
+    expect(root.querySelector("#btn-solo-quick-play")).toBeNull();
+
+    dispose();
+  });
+
+  it("auto-opens Daily Summary modal with head-to-head comparison when opening a ?daily= link already completed", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+    Object.defineProperty(navigator, "share", {
+      value: undefined,
+      configurable: true,
+    });
+
+    const todayKey = getDailyDateKey(undefined, "IL");
+    const puzzleNum = getDailyPuzzleNumber(todayKey);
+    savePlayerProfile({ nickname: "יעל" });
+    recordDailyChallengeResult(
+      {
+        dateKey: todayKey,
+        puzzleNumber: puzzleNum,
+        score: 490,
+        rank: 1,
+        rounds: ["legendary", "legendary", "very_rare", "rare", "familiar"],
+      },
+      undefined,
+      "IL",
+    );
+
+    window.history.replaceState(
+      null,
+      "",
+      `/?daily=${todayKey}&c=IL&target=420&by=${encodeURIComponent("נועה")}`,
+    );
+    const dispose = mountNamesisApp(root);
+
+    const modal = root.querySelector("#daily-summary-modal");
+    expect(modal).not.toBeNull();
+    const comparison = modal?.querySelector<HTMLElement>("#daily-modal-challenge-comparison");
+    expect(comparison).not.toBeNull();
+    expect(comparison?.dataset["challengeOutcome"]).toBe("win");
+    expect(comparison?.dataset["challengeDelta"]).toBe("70");
+    expect(comparison?.textContent).toContain("נועה");
+
+    // Sharing from the Daily Summary modal includes the validated deep-link URL
+    modal?.querySelector<HTMLButtonElement>("#btn-daily-modal-share")?.click();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(writeText).toHaveBeenCalledTimes(1);
+    const copied = String(writeText.mock.calls[0]?.[0] ?? "");
+    const sharedUrl = copied.trim().split("\n").pop() ?? "";
+    expect(extractDailyChallengeFromUrl(sharedUrl)).toEqual({
+      dateKey: todayKey,
+      country: "IL",
+      targetScore: 490,
+      challengerName: "יעל",
+    });
+
+    dispose();
+  });
+
+  it("renders challenger comparison directly inside openDailySummaryModal", () => {
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const handle = openDailySummaryModal(container, {
+      result: {
+        dateKey: "2026-03-15",
+        puzzleNumber: 74,
+        score: 380,
+        rank: 2,
+        rounds: ["very_rare", "rare", "rare", "familiar", "mainstream"],
+        completedAt: Date.now(),
+      },
+      currentStreak: 2,
+      bestStreak: 4,
+      shareUrl: "https://namesis.app/?daily=2026-03-15&c=IL&target=380",
+      country: "IL",
+      challenger: {
+        dateKey: "2026-03-15",
+        country: "IL",
+        targetScore: 450,
+        challengerName: "נועה",
+      },
+      onNotify: vi.fn(),
+    });
+
+    const comparison = handle.element.querySelector<HTMLElement>(
+      "#daily-modal-challenge-comparison",
+    );
+    expect(comparison).not.toBeNull();
+    expect(comparison?.dataset["challengeOutcome"]).toBe("loss");
+    expect(comparison?.dataset["challengeDelta"]).toBe("-70");
+    expect(comparison?.textContent).toContain("70");
+
+    handle.close();
+    container.remove();
   });
 });

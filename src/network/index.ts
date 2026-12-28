@@ -84,9 +84,15 @@ export {
   saveSoloNickname,
 } from "./storage";
 export {
+  buildDailyChallengeUrl,
   buildInviteUrl,
+  type DailyChallengeDeepLink,
   detectSafeBaseUrl,
+  extractDailyChallengeFromUrl,
   extractRoomCodeFromUrl,
   isLocalhostUrl,
+  MAX_CHALLENGER_NAME_LENGTH,
+  MAX_DAILY_CHALLENGE_TARGET_SCORE,
   sanitizeBaseUrl,
+  sanitizeChallengerName,
 } from "./url";

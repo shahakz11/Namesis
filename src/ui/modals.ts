@@ -36,9 +36,10 @@ import {
   getDailyTimezoneLabel,
   getMsUntilNextDailyReset,
 } from "@/engine";
-import type { DailyChallengeResult } from "@/network";
+import type { DailyChallengeDeepLink, DailyChallengeResult } from "@/network";
 import { type CountryCode, DEFAULT_COUNTRY_CODE } from "@/types";
 import { announceAssertive, announcePolite, mountAnnouncerScope } from "./announcer";
+import { createDailyChallengeComparisonCard } from "./components/dailyChallengeComparison";
 import { createInvitePanel } from "./components/invitePanel";
 import { copyToClipboard, type DomChild, el, formatNumber, icon, isShareAbortError } from "./dom";
 
@@ -952,6 +953,7 @@ export interface DailySummaryModalOptions {
   bestStreak: number;
   shareUrl: string;
   country?: CountryCode;
+  challenger?: DailyChallengeDeepLink | null;
   onNotify: (message: string) => void;
   onClose?: () => void;
 }
@@ -971,6 +973,7 @@ export function openDailySummaryModal(
     bestStreak,
     shareUrl,
     country = DEFAULT_COUNTRY_CODE,
+    challenger = null,
     onNotify,
   } = options;
   const gridText = formatDailyRarityGrid(result.rounds);
@@ -1008,13 +1011,16 @@ export function openDailySummaryModal(
       attrs: { type: "button" },
       on: {
         click: async () => {
-          const summary = formatDailyShareSummary({
-            puzzleNumber: result.puzzleNumber,
-            score: result.score,
-            streak: currentStreak,
-            rounds: result.rounds,
-            shareUrl,
-          });
+          const summary = formatDailyShareSummary(
+            {
+              puzzleNumber: result.puzzleNumber,
+              score: result.score,
+              streak: currentStreak,
+              rounds: result.rounds,
+              shareUrl,
+            },
+            country,
+          );
           if (typeof navigator !== "undefined" && typeof navigator.share === "function") {
             try {
               await navigator.share({
@@ -1104,6 +1110,14 @@ export function openDailySummaryModal(
           : null,
       ),
     ),
+    challenger
+      ? createDailyChallengeComparisonCard({
+          id: "daily-modal-challenge-comparison",
+          playerScore: result.score,
+          targetScore: challenger.targetScore,
+          challengerName: challenger.challengerName,
+        })
+      : null,
     el(
       "div",
       {

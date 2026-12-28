@@ -61,7 +61,14 @@ import {
   savePlayerProfile,
   savePlayerSession,
 } from "@/network/storage";
-import { detectSafeBaseUrl, extractRoomCodeFromUrl, sanitizeBaseUrl } from "@/network/url";
+import {
+  buildDailyChallengeUrl,
+  type DailyChallengeDeepLink,
+  detectSafeBaseUrl,
+  extractDailyChallengeFromUrl,
+  extractRoomCodeFromUrl,
+  sanitizeBaseUrl,
+} from "@/network/url";
 import {
   type AppRole,
   type AppScreen,
@@ -501,6 +508,20 @@ function updateUrlRoomParam(roomCode: string | null): void {
   }
 }
 
+function clearUrlDailyParams(): void {
+  try {
+    const url = new URL(window.location.href);
+    url.searchParams.delete("daily");
+    url.searchParams.delete("c");
+    url.searchParams.delete("target");
+    url.searchParams.delete("by");
+    const nextUrl = `${url.pathname}${url.search}${url.hash}`;
+    window.history.replaceState(window.history.state, "", nextUrl);
+  } catch {
+    // Ignore history API restrictions
+  }
+}
+
 function createNameHighlightRecord(res: RoundResult, round: number): NameHighlightRecord {
   return {
     name: res.canonicalName || res.submittedName,
@@ -609,6 +630,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     dateKey: string;
     puzzleNumber: number;
     constraints: readonly ConstraintId[];
+    challenger?: DailyChallengeDeepLink | null;
   } | null = null;
   let lastDailyPodiumInfo: PodiumDailyChallengeInfo | null = null;
   let soloNicknameInputValue = "";
@@ -643,8 +665,14 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     }
   };
 
-  // Deep-link & saved session hints
+  // Deep-link & saved session hints (?room= takes priority over ?daily=)
   const urlRoomCode = extractRoomCodeFromUrl(window.location.search) ?? "";
+  let pendingDailyChallenge: DailyChallengeDeepLink | null = urlRoomCode
+    ? null
+    : extractDailyChallengeFromUrl(window.location.search);
+  if (pendingDailyChallenge) {
+    selectedHomeCountry = pendingDailyChallenge.country;
+  }
   const savedSession = loadPlayerSession();
   const savedProfile = loadPlayerProfile();
   let preferredAvatar: PlayerAvatar = savedProfile.avatar
@@ -2311,6 +2339,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
             streak: getEffectiveDailyStreak(recorded.state, activeDailyChallenge.dateKey),
             bestStreak: recorded.state.bestStreak,
             rounds: recorded.result.rounds,
+            challenger: activeDailyChallenge.challenger ?? null,
           };
         }
       } else if (isSoloSession && localPlayerId) {
@@ -2938,6 +2967,8 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     dailyChallenge?: {
       dateKey: string;
       puzzleNumber: number;
+      country?: GameCountry;
+      challenger?: DailyChallengeDeepLink | null;
     };
     preserveFromSolo?: {
       settings: GameSettings;
@@ -2952,7 +2983,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     const preserved = !options.soloMode ? options.preserveFromSolo : undefined;
     const sessionCountry: GameCountry = preserved
       ? resolveGameCountry(preserved.settings.country)
-      : selectedHomeCountry;
+      : resolveGameCountry(options.dailyChallenge?.country ?? selectedHomeCountry);
 
     // Begin loading the active country's names dataset in parallel
     void ensureHostDb(sessionCountry).catch(() => {
@@ -2996,6 +3027,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
           dateKey: options.dailyChallenge.dateKey,
           puzzleNumber: options.dailyChallenge.puzzleNumber,
           constraints: generateDailyConstraints(options.dailyChallenge.dateKey, newRoomCountry),
+          challenger: options.dailyChallenge.challenger ?? null,
         }
       : null;
     lastDailyPodiumInfo = null;
@@ -3953,14 +3985,26 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     }
   };
 
-  const openTodayDailySummaryModal = (country: GameCountry = DEFAULT_COUNTRY_CODE): void => {
-    const dateKey = getDailyDateKey(undefined, country);
+  const openTodayDailySummaryModal = (
+    country: GameCountry = DEFAULT_COUNTRY_CODE,
+    modalOptions?: { dateKey?: string; challenger?: DailyChallengeDeepLink | null },
+  ): void => {
+    const dateKey = modalOptions?.dateKey ?? getDailyDateKey(undefined, country);
     const dailyStorage = loadDailyChallengeState(undefined, country);
     const todayResult = getDailyResultForDate(dailyStorage, dateKey);
     if (!todayResult) return;
 
     const gen = ++modalGeneration;
-    const shareUrl = sanitizeBaseUrl(publicBaseUrl) || "https://namesis.app";
+    const baseShareUrl = sanitizeBaseUrl(publicBaseUrl) || "https://namesis.app";
+    const profileNick = (preferredNickname || loadPlayerProfile().nickname || "").trim();
+    const challengerName = profileNick && profileNick !== "שחקן" ? profileNick : undefined;
+    const shareUrl =
+      buildDailyChallengeUrl(baseShareUrl, {
+        dateKey: todayResult.dateKey,
+        country,
+        targetScore: todayResult.score,
+        challengerName,
+      }) ?? baseShareUrl;
     const openWithModule = (mod: typeof import("./modals")): void => {
       if (disposed || gen !== modalGeneration) return;
       if (activeModal) {
@@ -3973,6 +4017,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         bestStreak: dailyStorage.bestStreak,
         shareUrl,
         country,
+        challenger: modalOptions?.challenger ?? null,
         onNotify: showToast,
         onClose: () => {
           activeModal = null;
@@ -3992,6 +4037,29 @@ export function mountNamesisApp(root: HTMLElement): () => void {
           showToast("שגיאה בטעינת סיכום האתגר היומי — נסו שוב");
         }
       });
+  };
+
+  const acceptDailyChallenge = (challenge: DailyChallengeDeepLink): void => {
+    selectedHomeCountry = challenge.country;
+    const dailyStorage = loadDailyChallengeState(undefined, challenge.country);
+    if (getDailyResultForDate(dailyStorage, challenge.dateKey)) {
+      openTodayDailySummaryModal(challenge.country, {
+        dateKey: challenge.dateKey,
+        challenger: challenge,
+      });
+      return;
+    }
+    pendingDailyChallenge = null;
+    clearUrlDailyParams();
+    createHostSession({
+      soloMode: true,
+      dailyChallenge: {
+        dateKey: challenge.dateKey,
+        puzzleNumber: getDailyPuzzleNumber(challenge.dateKey),
+        country: challenge.country,
+        challenger: challenge,
+      },
+    });
   };
 
   const startDailyChallengeSession = (country: GameCountry = DEFAULT_COUNTRY_CODE): void => {
@@ -4060,6 +4128,15 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         todayResult: getDailyResultForDate(dailyStorage, todayDateKey),
         country: selectedHomeCountry,
       };
+      const activePendingDailyChallenge =
+        !isDeepLinked &&
+        pendingDailyChallenge &&
+        pendingDailyChallenge.country === selectedHomeCountry
+          ? pendingDailyChallenge
+          : null;
+      const pendingDailyChallengeCompleted = activePendingDailyChallenge
+        ? Boolean(getDailyResultForDate(dailyStorage, activePendingDailyChallenge.dateKey))
+        : false;
       const latestProfile = loadPlayerProfile();
       const homeView = createHomeScreen(
         {
@@ -4079,6 +4156,8 @@ export function mountNamesisApp(root: HTMLElement): () => void {
           resumeHostSession: resumeHostSessionInfo,
           soloCareerStats: loadSoloCareerStats(selectedHomeCountry),
           dailyChallenge: homeDailyState,
+          pendingDailyChallenge: activePendingDailyChallenge,
+          pendingDailyChallengeCompleted,
           dbCount: dbByCountry.get(DEFAULT_COUNTRY_CODE)?.getCount() ?? NAMES_DB_COUNT,
           selectedCountry: selectedHomeCountry,
         },
@@ -4086,6 +4165,15 @@ export function mountNamesisApp(root: HTMLElement): () => void {
           onSoloQuickPlay: (nickname) =>
             createHostSession({ soloMode: true, initialNickname: nickname }),
           onStartDailyChallenge: () => startDailyChallengeSession(selectedHomeCountry),
+          onAcceptDailyChallenge: (challenge) => acceptDailyChallenge(challenge),
+          onDismissDailyChallenge: () => {
+            pendingDailyChallenge = null;
+            clearUrlDailyParams();
+            if (screen === "home" && !room) {
+              unmountCurrentView();
+              syncScreenView();
+            }
+          },
           onViewDailySummary: () => openTodayDailySummaryModal(selectedHomeCountry),
           onDailyRollover: () => {
             if (screen === "home" && !room) {
@@ -4599,6 +4687,17 @@ export function mountNamesisApp(root: HTMLElement): () => void {
 
   // Initial mount
   syncScreenView();
+
+  // If opened via a ?daily= deep link that the player already completed, open the comparison modal directly
+  if (!urlRoomCode && pendingDailyChallenge) {
+    const existingDailyStorage = loadDailyChallengeState(undefined, pendingDailyChallenge.country);
+    if (getDailyResultForDate(existingDailyStorage, pendingDailyChallenge.dateKey)) {
+      openTodayDailySummaryModal(pendingDailyChallenge.country, {
+        dateKey: pendingDailyChallenge.dateKey,
+        challenger: pendingDailyChallenge,
+      });
+    }
+  }
 
   // Auto-rejoin seamlessly when URL ?room=CODE matches a confirmed saved player session
   if (

@@ -39,7 +39,11 @@ import {
   rankLeaderboard,
 } from "@/engine";
 import type { SoloCareerStats, SoloRarestNameRecord } from "@/network/storage";
-import { sanitizeBaseUrl } from "@/network/url";
+import {
+  buildDailyChallengeUrl,
+  type DailyChallengeDeepLink,
+  sanitizeBaseUrl,
+} from "@/network/url";
 import {
   type AppRole,
   type AudioCue,
@@ -55,6 +59,7 @@ import {
   type RoundResult,
 } from "@/types";
 import { createPlayerAvatarBadge } from "../components/avatarBadge";
+import { createDailyChallengeComparisonCard } from "../components/dailyChallengeComparison";
 import {
   createKickConfirmationController,
   createKickPlayerControls,
@@ -93,6 +98,7 @@ export interface PodiumDailyChallengeInfo {
   streak: number;
   bestStreak: number;
   rounds: readonly DailyRoundOutcome[];
+  challenger?: DailyChallengeDeepLink | null;
 }
 
 export interface PodiumOptions {
@@ -612,10 +618,23 @@ export function createPodiumScreen(
 
   const shareSummaryAction = async (): Promise<void> => {
     const cleanShareUrl = sanitizeBaseUrl(shareUrl) ?? "https://namesis.app";
+    const localPlayerNickname = localPlayerId
+      ? getOwnRecordValue(room.players, localPlayerId)?.nickname?.trim()
+      : undefined;
+    const challengerName =
+      localPlayerNickname && localPlayerNickname !== "שחקן" ? localPlayerNickname : undefined;
+    const dailyShareUrl = dailyChallenge
+      ? (buildDailyChallengeUrl(cleanShareUrl, {
+          dateKey: dailyChallenge.dateKey,
+          country,
+          targetScore: dailyChallenge.score,
+          challengerName,
+        }) ?? cleanShareUrl)
+      : cleanShareUrl;
     const summary = dailyChallenge
       ? formatShareSummary(
           room,
-          cleanShareUrl,
+          dailyShareUrl,
           {
             soloMode: true,
             soloPlayerId: localPlayerId,
@@ -756,6 +775,14 @@ export function createPodiumScreen(
           ),
         ),
       ),
+      dailyChallenge.challenger
+        ? createDailyChallengeComparisonCard({
+            id: "podium-daily-challenge-comparison",
+            playerScore: dailyChallenge.score,
+            targetScore: dailyChallenge.challenger.targetScore,
+            challengerName: dailyChallenge.challenger.challengerName,
+          })
+        : null,
       el(
         "button",
         {

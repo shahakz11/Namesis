@@ -666,6 +666,59 @@ describe("scoring", () => {
       expect(text).toContain("https://namesis.app/");
       expect(text).not.toContain("?room=");
     });
+
+    it("preserves validated Daily Challenge deep-link query params while stripping invalid params and keeping Solo/Party bare", () => {
+      const dailyUrl =
+        "https://namesis.app/?daily=2026-03-15&c=IL&target=440&by=%D7%A0%D7%95%D7%A2%D7%94&extra=drop#frag";
+      const dailyText = formatDailyShareSummary({
+        puzzleNumber: 74,
+        score: 440,
+        streak: 3,
+        rounds: ["legendary", "very_rare", "rare", "familiar", "mainstream"],
+        shareUrl: dailyUrl,
+      });
+      expect(dailyText.trim().split("\n").pop()).toBe(
+        "https://namesis.app/?daily=2026-03-15&c=IL&target=440&by=%D7%A0%D7%95%D7%A2%D7%94",
+      );
+
+      const badDailyText = formatDailyShareSummary({
+        puzzleNumber: 74,
+        score: 440,
+        streak: 1,
+        rounds: ["legendary"],
+        shareUrl: "https://namesis.app/?daily=invalid&c=XX&target=-5",
+      });
+      expect(badDailyText.trim().split("\n").pop()).toBe("https://namesis.app/");
+
+      const room = createRoomState("DAILY");
+      room.players = {
+        p1: makePlayer({ id: "p1", nickname: "נועה", score: 440 }),
+      };
+
+      const dailyViaFormatShare = formatShareSummary(room, dailyUrl, {
+        soloMode: true,
+        soloPlayerId: "p1",
+        dailyChallenge: {
+          puzzleNumber: 74,
+          streak: 3,
+          rounds: ["legendary", "very_rare", "rare", "familiar", "mainstream"],
+          score: 440,
+        },
+      });
+      expect(dailyViaFormatShare.trim().split("\n").pop()).toBe(
+        "https://namesis.app/?daily=2026-03-15&c=IL&target=440&by=%D7%A0%D7%95%D7%A2%D7%94",
+      );
+
+      // Solo and Party modes remain bare homepage URLs even if query params are passed
+      const soloText = formatShareSummary(room, dailyUrl, {
+        soloMode: true,
+        soloPlayerId: "p1",
+      });
+      expect(soloText.trim().split("\n").pop()).toBe("https://namesis.app/");
+
+      const partyText = formatShareSummary(room, dailyUrl);
+      expect(partyText.trim().split("\n").pop()).toBe("https://namesis.app/");
+    });
   });
 
   describe("spectator exclusion from scoring", () => {
