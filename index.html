@@ -63,6 +63,36 @@
   <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
   <link rel="manifest" href="/manifest.webmanifest" />
 
+  <!-- Internationalization (self-referencing hreflang) -->
+  <link rel="alternate" hreflang="he-IL" href="https://namesis.netlify.app/" />
+  <link rel="alternate" hreflang="x-default" href="https://namesis.netlify.app/" />
+
+  <!-- Structured Data (VideoGame & WebApplication) -->
+  <script type="application/ld+json">
+    {
+      "@context": "https://schema.org",
+      "@type": ["VideoGame", "WebApplication"],
+      "name": "Namesis",
+      "alternateName": "Namesis — משחק השמות הנדירים",
+      "description": "משחק מסיבות בזמן אמת — בחרו את השם הפרטי הכי נדיר ונצחו את החברים! Real-time multiplayer rare names party game.",
+      "url": "https://namesis.netlify.app/",
+      "image": "https://namesis.netlify.app/og-image.png",
+      "applicationCategory": "Game",
+      "operatingSystem": "Any",
+      "inLanguage": ["he", "en"],
+      "offers": {
+        "@type": "Offer",
+        "price": "0",
+        "priceCurrency": "USD"
+      },
+      "numberOfPlayers": {
+        "@type": "QuantitativeValue",
+        "minValue": 1,
+        "maxValue": 24
+      }
+    }
+  </script>
+
   <!-- Open Graph (WhatsApp / Telegram / Facebook) -->
   <meta property="og:type" content="website" />
   <meta property="og:locale" content="he_IL" />
