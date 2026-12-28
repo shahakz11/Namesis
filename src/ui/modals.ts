@@ -40,7 +40,15 @@ import { type CountryCode, DEFAULT_COUNTRY_CODE } from "@/types";
 import { announceAssertive, announcePolite, mountAnnouncerScope } from "./announcer";
 import { createDailyRarityGrid } from "./components/dailyRarityGrid";
 import { createInvitePanel } from "./components/invitePanel";
-import { copyToClipboard, type DomChild, el, formatNumber, icon, isShareAbortError } from "./dom";
+import {
+  copyToClipboard,
+  type DomChild,
+  decorativeSeparator,
+  el,
+  formatNumber,
+  icon,
+  isShareAbortError,
+} from "./dom";
 
 export interface ModalHandle {
   element: HTMLDialogElement;
@@ -1104,12 +1112,12 @@ export function openDailySummaryModal(
           icon(Trophy, "w-4 h-4 shrink-0"),
           el("span", { text: `${formatNumber(result.score)} נק׳` }),
         ),
-        el("span", { className: "text-slate-600", text: "•" }),
+        decorativeSeparator(),
         el("span", {
           className: "text-xs font-bold text-slate-300 whitespace-nowrap",
           text: `מקום ${result.rank} מול הבוטים`,
         }),
-        bestStreak > 1 ? el("span", { className: "text-slate-600", text: "•" }) : null,
+        bestStreak > 1 ? decorativeSeparator() : null,
         bestStreak > 1
           ? el("span", {
               className: "text-xs font-semibold text-slate-300 whitespace-nowrap",

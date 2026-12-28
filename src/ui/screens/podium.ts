@@ -67,6 +67,7 @@ import { getNonValidStatusBadge, getRarityTierBadge } from "../components/roundB
 import { createSoloCareerStrip } from "../components/soloCareerStrip";
 import {
   copyToClipboard,
+  decorativeSeparator,
   el,
   formatHebrewCount,
   formatNumber,
@@ -755,7 +756,7 @@ export function createPodiumScreen(
             className: "font-black text-amber-300 tabular-nums",
             text: `🏆 ${formatNumber(dailyChallenge.score)} נק׳`,
           }),
-          el("span", { className: "text-slate-600", text: "•" }),
+          decorativeSeparator(),
           el(
             "span",
             { className: "inline-flex items-center gap-1.5 text-slate-300" },

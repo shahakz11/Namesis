@@ -27,6 +27,7 @@ import {
   renderCanonicalizedName,
 } from "./bidi";
 import { buildNameInsightsBody, createNameInsightsCard } from "./components/nameInsightsCard";
+import { decorativeSeparator, renderCountryLabel } from "./dom";
 import { openHowToPlayModal } from "./modals";
 import { createCountdownScreen } from "./screens/countdown";
 import { createHomeScreen } from "./screens/home";
@@ -62,6 +63,54 @@ function assertNoIsraelCbsCopy(text: string | null | undefined, context: string)
     );
   }
 }
+
+function getAccessibleText(el: Element): string {
+  let out = "";
+  for (const child of Array.from(el.childNodes)) {
+    if (child.nodeType === Node.TEXT_NODE) {
+      out += child.textContent ?? "";
+    } else if (child.nodeType === Node.ELEMENT_NODE) {
+      const childEl = child as Element;
+      if (childEl.getAttribute("aria-hidden") === "true") continue;
+      out += getAccessibleText(childEl);
+    }
+  }
+  return out.trim();
+}
+
+function assertCountryLabelA11y(el: HTMLElement | null, code: "IL" | "US"): void {
+  const meta = getCountryMeta(code);
+  expect(el).not.toBeNull();
+  const flagSpan = el!.querySelector<HTMLSpanElement>('span[aria-hidden="true"]');
+  expect(flagSpan).not.toBeNull();
+  expect(flagSpan?.textContent).toBe(meta.flag);
+  expect(getAccessibleText(el!)).toBe(meta.shortLabel);
+  expect(el!.textContent).toBe(`${meta.flag} ${meta.shortLabel}`);
+}
+
+describe("Shared decorative DOM helpers", () => {
+  it("renderCountryLabel hides flag emoji with aria-hidden and exposes shortLabel", () => {
+    const container = document.createElement("button");
+    container.appendChild(renderCountryLabel(getCountryMeta("IL")));
+    assertCountryLabelA11y(container, "IL");
+
+    const usContainer = document.createElement("span");
+    usContainer.appendChild(renderCountryLabel(getCountryMeta("US")));
+    assertCountryLabelA11y(usContainer, "US");
+  });
+
+  it("decorativeSeparator renders a bullet span with aria-hidden='true'", () => {
+    const defaultSep = decorativeSeparator();
+    expect(defaultSep.tagName).toBe("SPAN");
+    expect(defaultSep.textContent).toBe("•");
+    expect(defaultSep.className).toBe("text-slate-600");
+    expect(defaultSep.getAttribute("aria-hidden")).toBe("true");
+
+    const customSep = decorativeSeparator("text-amber-400");
+    expect(customSep.className).toBe("text-amber-400");
+    expect(customSep.getAttribute("aria-hidden")).toBe("true");
+  });
+});
 
 describe("Country setting, validation, selectors, LTR input, and dynamic dataset labels", () => {
   let root: HTMLDivElement;
@@ -235,6 +284,8 @@ describe("Country setting, validation, selectors, LTR input, and dynamic dataset
 
       expect(ilBtn?.getAttribute("aria-pressed")).toBe("true");
       expect(usBtn?.getAttribute("aria-pressed")).toBe("false");
+      assertCountryLabelA11y(ilBtn, "IL");
+      assertCountryLabelA11y(usBtn, "US");
       expect(badge?.textContent).toContain("למ״ס");
       expect(tagline?.textContent).toContain("ישראלי");
 
@@ -294,6 +345,8 @@ describe("Country setting, validation, selectors, LTR input, and dynamic dataset
       const ilBtn = root.querySelector<HTMLButtonElement>("#btn-lobby-country-IL");
       expect(ilBtn?.getAttribute("aria-pressed")).toBe("true");
       expect(usBtn?.getAttribute("aria-pressed")).toBe("false");
+      assertCountryLabelA11y(ilBtn, "IL");
+      assertCountryLabelA11y(usBtn, "US");
 
       usBtn!.click();
       expect(onUpdateSettings).toHaveBeenCalledWith({ country: "US" });
@@ -325,16 +378,16 @@ describe("Country setting, validation, selectors, LTR input, and dynamic dataset
       root.replaceChildren(guestLobby.element);
 
       const guestBadge = root.querySelector<HTMLElement>("#guest-country-badge");
-      expect(guestBadge).not.toBeNull();
+      assertCountryLabelA11y(guestBadge, "US");
       expect(guestBadge?.textContent).toBe(getCountryMeta("US").guestBadge);
       expect(guestBadge?.dataset["country"]).toBe("US");
 
       // Patching back to IL updates guest badge in-place
       room.settings.country = "IL";
       guestLobby.patch(room, "ready");
-      expect(root.querySelector<HTMLElement>("#guest-country-badge")?.textContent).toBe(
-        getCountryMeta("IL").guestBadge,
-      );
+      const patchedGuestBadge = root.querySelector<HTMLElement>("#guest-country-badge");
+      assertCountryLabelA11y(patchedGuestBadge, "IL");
+      expect(patchedGuestBadge?.textContent).toBe(getCountryMeta("IL").guestBadge);
       guestLobby.dispose();
     });
   });
