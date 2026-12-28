@@ -3,7 +3,6 @@ import { NAMES_DB } from "@/data/namesDb";
 import { loadNamesDb, UNISEX_NAMES, USA_UNISEX_NAMES } from "@/data/namesMeta";
 import { SSA_PLACEHOLDER_NAMES } from "@/data/usa/namesMeta";
 import {
-  CONSTRAINTS_BY_COUNTRY,
   getConstraintById,
   getConstraintsForCountry,
   getLocalizedConstraint,
@@ -281,6 +280,45 @@ describe("constraints", () => {
       expect(rawTooLong.level).toBe("error");
       expect(rawTooLong.message).toMatch(/30/);
     });
+
+    it("normalizes IL whitespace/nikud and evaluates Hebrew final-letter repeated-letter edge cases", () => {
+      const whitespaceOnly = validateLiveInput("   ", "none", "IL");
+      expect(whitespaceOnly.validSyntax).toBe(false);
+      expect(whitespaceOnly.canSubmit).toBe(false);
+      expect(whitespaceOnly.level).toBe("neutral");
+
+      const withNikudAndSpaces = validateLiveInput("  שָׁלוֹם  ", "ends_final_letter", "IL");
+      expect(withNikudAndSpaces.validSyntax).toBe(true);
+      expect(withNikudAndSpaces.matchesConstraint).toBe(true);
+      expect(withNikudAndSpaces.canSubmit).toBe(true);
+      expect(withNikudAndSpaces.level).toBe("valid");
+
+      // Final letter ם unifies with medial מ -> fails no_repeated_letters, passes has_repeated_letter
+      const repeatedFinalNo = validateLiveInput("מרים", "no_repeated_letters", "IL");
+      expect(repeatedFinalNo.validSyntax).toBe(true);
+      expect(repeatedFinalNo.matchesConstraint).toBe(false);
+      expect(repeatedFinalNo.canSubmit).toBe(false);
+      expect(repeatedFinalNo.level).toBe("warning");
+
+      const repeatedFinalYes = validateLiveInput("מרים", "has_repeated_letter", "IL");
+      expect(repeatedFinalYes.validSyntax).toBe(true);
+      expect(repeatedFinalYes.matchesConstraint).toBe(true);
+      expect(repeatedFinalYes.canSubmit).toBe(true);
+      expect(repeatedFinalYes.level).toBe("valid");
+
+      // Distinct letters with final letter ן -> passes no_repeated_letters, fails has_repeated_letter
+      const uniqueFinalYes = validateLiveInput("אלון", "no_repeated_letters", "IL");
+      expect(uniqueFinalYes.validSyntax).toBe(true);
+      expect(uniqueFinalYes.matchesConstraint).toBe(true);
+      expect(uniqueFinalYes.canSubmit).toBe(true);
+      expect(uniqueFinalYes.level).toBe("valid");
+
+      const uniqueFinalNo = validateLiveInput("אלון", "has_repeated_letter", "IL");
+      expect(uniqueFinalNo.validSyntax).toBe(true);
+      expect(uniqueFinalNo.matchesConstraint).toBe(false);
+      expect(uniqueFinalNo.canSubmit).toBe(false);
+      expect(uniqueFinalNo.level).toBe("warning");
+    });
   });
 
   describe("selectNextConstraint", () => {
@@ -366,8 +404,8 @@ describe("constraints", () => {
 
   describe("US English constraint pack & SSA unisex list", () => {
     it("partitions constraints cleanly between IL (18 Hebrew) and US (18 English: none + 10 classic + 7 spicy)", () => {
-      expect(CONSTRAINTS_BY_COUNTRY.IL).toBe(ROUND_CONSTRAINTS);
-      expect(CONSTRAINTS_BY_COUNTRY.US).toBe(US_ROUND_CONSTRAINTS);
+      expect(getConstraintsForCountry("IL")).toBe(ROUND_CONSTRAINTS);
+      expect(getConstraintsForCountry("US")).toBe(US_ROUND_CONSTRAINTS);
       expect(getConstraintsForCountry("IL")).toHaveLength(18);
       expect(getConstraintsForCountry("US")).toHaveLength(18);
       expect(UNISEX_NAMES.size).toBe(333);

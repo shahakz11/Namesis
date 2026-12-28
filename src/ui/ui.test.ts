@@ -6,16 +6,16 @@ import { createSoundController } from "@/audio";
 import { NAMES_DB, NAMES_DB_COUNT } from "@/data/namesDb";
 import { getLoadedNamesDb } from "@/data/namesMeta";
 import {
-  ALL_ACTIVE_CONSTRAINT_IDS,
-  CLASSIC_ACTIVE_CONSTRAINT_IDS,
   createNameDatabase,
   createRoomState,
+  getAllActiveConstraintIds,
+  getClassicActiveConstraintIds,
+  getCountryCalibration,
+  getSpicyActiveConstraintIds,
   loadDefaultNameDatabase,
   ROUND_CONSTRAINTS,
-  SPICY_ACTIVE_CONSTRAINT_IDS,
   sanitizeRoomForPeer,
   scoreRound,
-  ULTRA_RARE_THRESHOLD,
 } from "@/engine";
 import { resetI18nForTests, setLocale, t } from "@/i18n";
 import {
@@ -835,7 +835,7 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
     expect(NAMES_DB["דוד"]).toBe(97354);
     expect(NAMES_DB["עתליה"]).toBe(615);
     expect(NAMES_DB["מתושלח"]).toBe(5);
-    expect(NAMES_DB["מתושלח"]!).toBeLessThan(ULTRA_RARE_THRESHOLD);
+    expect(NAMES_DB["מתושלח"]!).toBeLessThan(getCountryCalibration("IL").ultraRareThreshold);
     expect(NAMES_DB["אחיתופל"]).toBeUndefined();
 
     expect(dialog?.textContent).toContain("דוד");
@@ -4479,18 +4479,22 @@ describe("Lobby Mode Selector (Classic, Spicy & Open)", () => {
     }
 
     // Quick-preset chips: Classic (10), Spicy (7), All (17)
+    const ilClassicIds = getClassicActiveConstraintIds("IL");
+    const ilSpicyIds = getSpicyActiveConstraintIds("IL");
+    const ilAllIds = getAllActiveConstraintIds("IL");
+
     root.querySelector<HTMLButtonElement>("#btn-custom-preset-classic")!.click();
-    expect(room.settings.customConstraintPool).toEqual([...CLASSIC_ACTIVE_CONSTRAINT_IDS]);
-    expect(room.settings.customConstraintId).toBe(CLASSIC_ACTIVE_CONSTRAINT_IDS[0]);
+    expect(room.settings.customConstraintPool).toEqual([...ilClassicIds]);
+    expect(room.settings.customConstraintId).toBe(ilClassicIds[0]);
     expect(countBadge.textContent).toBe("10 מתוך 17 נבחרו");
 
     root.querySelector<HTMLButtonElement>("#btn-custom-preset-spicy")!.click();
-    expect(room.settings.customConstraintPool).toEqual([...SPICY_ACTIVE_CONSTRAINT_IDS]);
-    expect(room.settings.customConstraintId).toBe(SPICY_ACTIVE_CONSTRAINT_IDS[0]);
+    expect(room.settings.customConstraintPool).toEqual([...ilSpicyIds]);
+    expect(room.settings.customConstraintId).toBe(ilSpicyIds[0]);
     expect(countBadge.textContent).toBe("7 מתוך 17 נבחרו");
 
     root.querySelector<HTMLButtonElement>("#btn-custom-preset-all")!.click();
-    expect(room.settings.customConstraintPool).toEqual([...ALL_ACTIVE_CONSTRAINT_IDS]);
+    expect(room.settings.customConstraintPool).toEqual([...ilAllIds]);
     expect(countBadge.textContent).toBe("17 מתוך 17 נבחרו");
 
     // Individual toggle preserves focus and updates pool
@@ -4668,9 +4672,10 @@ describe("Lobby Mode Selector (Classic, Spicy & Open)", () => {
       broadcast: ReturnType<typeof vi.fn>;
     };
     const startedRoom = transport.broadcast.mock.calls.at(-1)?.[0] as RoomState;
+    const ilSpicyIds = getSpicyActiveConstraintIds("IL");
     expect(startedRoom.settings.constraintMode).toBe("custom");
-    expect(startedRoom.settings.customConstraintPool).toEqual([...SPICY_ACTIVE_CONSTRAINT_IDS]);
-    expect(SPICY_ACTIVE_CONSTRAINT_IDS).toContain(startedRoom.constraint);
+    expect(startedRoom.settings.customConstraintPool).toEqual([...ilSpicyIds]);
+    expect(ilSpicyIds).toContain(startedRoom.constraint);
 
     disposeApp();
   });
@@ -18326,9 +18331,10 @@ describe("room sync DOM memoization & layout read guards", () => {
     expect(root.querySelector("#guest-mode-badge")).not.toBe(initialBadge);
 
     // Switching to custom mode and changing customConstraintPool updates immediately
+    const ilAllIds = getAllActiveConstraintIds("IL");
     const customRoom = structuredClone(updatedRounds);
     customRoom.settings.constraintMode = "custom";
-    customRoom.settings.customConstraintPool = [...ALL_ACTIVE_CONSTRAINT_IDS.slice(0, 2)];
+    customRoom.settings.customConstraintPool = [...ilAllIds.slice(0, 2)];
     lobby.patch(customRoom, "ready");
     const customBadge = root.querySelector<HTMLElement>("#guest-mode-badge");
     expect(customBadge?.dataset.customRuleCount).toBe("2");
@@ -18339,7 +18345,7 @@ describe("room sync DOM memoization & layout read guards", () => {
 
     // Adding a rule to custom pool updates immediately
     const customRoom2 = structuredClone(customRoom);
-    customRoom2.settings.customConstraintPool = [...ALL_ACTIVE_CONSTRAINT_IDS.slice(0, 3)];
+    customRoom2.settings.customConstraintPool = [...ilAllIds.slice(0, 3)];
     lobby.patch(customRoom2, "ready");
     expect(root.querySelector<HTMLElement>("#guest-mode-badge")?.dataset.customRuleCount).toBe("3");
 
