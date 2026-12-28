@@ -102,7 +102,7 @@ import {
 } from "@/types";
 import { announcePolite, mountAnnouncerScope } from "./announcer";
 import { createHostStatusBanner, isHostBannerAlertStatus } from "./components/hostStatusBanner";
-import { createReactionOverlay } from "./components/reactions";
+import type { ReactionOverlayHandle } from "./components/reactions";
 import {
   createScreenRecoveryCard,
   type ScreenRecoveryCardView,
@@ -1014,8 +1014,6 @@ export function mountNamesisApp(
       className:
         "min-h-[36px] px-2.5 sm:px-3 rounded-xl bg-cyan-500/15 border border-cyan-400/40 text-cyan-200 text-xs font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0",
       attrs: {
-        role: "status",
-        "aria-live": "polite",
         hidden: true,
       },
     },
@@ -1175,7 +1173,32 @@ export function mountNamesisApp(
     attrs: { tabindex: "-1" },
   });
 
-  const reactionOverlay = createReactionOverlay();
+  let reactionOverlay: ReactionOverlayHandle | null = null;
+  let reactionOverlayPromise: Promise<ReactionOverlayHandle | null> | null = null;
+  let reactionOverlayGen = 0;
+
+  const pushReactionBurst = (burst: ReactionBurst): void => {
+    if (reactionOverlay) {
+      reactionOverlay.pushBurst(burst);
+      return;
+    }
+    const gen = reactionOverlayGen;
+    reactionOverlayPromise ??= import("./components/reactions")
+      .then(({ createReactionOverlay }) => {
+        if (disposed) return null;
+        reactionOverlay = createReactionOverlay();
+        root.insertBefore(reactionOverlay.element, toastRegion);
+        return reactionOverlay;
+      })
+      .catch(() => {
+        reactionOverlayPromise = null;
+        return null;
+      });
+    void reactionOverlayPromise.then((h) => {
+      if (h && !disposed && gen === reactionOverlayGen) h.pushBurst(burst);
+    });
+  };
+
   const localHostReactionTimestamps: number[] = [];
   const LOCAL_HOST_REACTION_MIN_INTERVAL_MS = 700;
   const LOCAL_HOST_REACTION_WINDOW_MS = 10_000;
@@ -1187,13 +1210,13 @@ export function mountNamesisApp(
     topNav,
     hostStatusBanner.element,
     screenMount,
-    reactionOverlay.element,
     toastRegion,
     modalRoot,
   );
   const unmountRootAnnouncer = mountAnnouncerScope(root, "root");
 
   let lastHeaderLockState: boolean | null = null;
+  let lastAnnouncedSpectatorCount: number | null = null;
 
   const syncHeaderChrome = (): void => {
     const inRoom = screen === "room" && room !== null;
@@ -1238,9 +1261,11 @@ export function mountNamesisApp(
         );
         headerLockBtn.setAttribute("title", locked ? "החדר נעול" : "החדר פתוח");
         headerLockBtn.dataset.roomLocked = String(locked);
+        const lockBase =
+          "min-h-[44px] min-w-[44px] px-2.5 sm:px-3.5 rounded-xl text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition";
         headerLockBtn.className = locked
-          ? "min-h-[44px] min-w-[44px] px-2.5 sm:px-3.5 rounded-xl bg-amber-400/20 hover:bg-amber-400/30 border border-amber-400/55 text-amber-200 text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition"
-          : "min-h-[44px] min-w-[44px] px-2.5 sm:px-3.5 rounded-xl glass-pill hover:bg-slate-800/90 text-slate-200 text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition";
+          ? `${lockBase} bg-amber-400/20 hover:bg-amber-400/30 border border-amber-400/55 text-amber-200`
+          : `${lockBase} glass-pill hover:bg-slate-800/90 text-slate-200`;
         headerLockBtn.replaceChildren(
           icon(
             locked ? Lock : LockOpen,
@@ -1255,9 +1280,7 @@ export function mountNamesisApp(
     }
     // Keep "איך משחקים?" label visible on Home (plenty of space) and icon-only on <sm inside a room so 390px mobile never clips #btn-mute
     helpBtnLabel.className = inRoom ? "hidden sm:inline whitespace-nowrap" : "whitespace-nowrap";
-    helpBtn.className = inRoom
-      ? "min-h-[44px] min-w-[44px] px-2.5 sm:px-3.5 rounded-xl glass-pill hover:bg-slate-800/90 text-slate-100 text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition"
-      : "min-h-[44px] min-w-[44px] px-3.5 rounded-xl glass-pill hover:bg-slate-800/90 text-slate-100 text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition";
+    helpBtn.className = `min-h-[44px] min-w-[44px] ${inRoom ? "px-2.5 sm:px-3.5" : "px-3.5"} rounded-xl glass-pill hover:bg-slate-800/90 text-slate-100 text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition`;
     if (inRoom && room && !isSoloSession) {
       headerRoomCodeLabel.textContent = room.code;
       headerRoomPill.setAttribute("aria-label", `הצגת קוד QR וקישור הזמנה לחדר ${room.code}`);
@@ -1269,10 +1292,23 @@ export function mountNamesisApp(
       } else {
         headerSpectatorCountLabel.textContent = "";
       }
+      if (lastAnnouncedSpectatorCount === null) {
+        lastAnnouncedSpectatorCount = spectatorCount;
+      } else if (lastAnnouncedSpectatorCount !== spectatorCount) {
+        lastAnnouncedSpectatorCount = spectatorCount;
+        announcePolite(
+          spectatorCount === 0
+            ? "אין צופים מחוברים בחדר"
+            : spectatorCount === 1
+              ? "צופה אחד מחובר בחדר"
+              : `${spectatorCount} צופים מחוברים בחדר`,
+        );
+      }
     } else {
       headerRoomCodeLabel.textContent = "";
       headerSpectatorPill.hidden = true;
       headerSpectatorCountLabel.textContent = "";
+      lastAnnouncedSpectatorCount = null;
     }
     syncHostStatusBanner();
   };
@@ -1469,7 +1505,8 @@ export function mountNamesisApp(
     mountedView?.results?.dispose();
     mountedView?.podium?.dispose?.();
     mountedView = null;
-    reactionOverlay.clear();
+    reactionOverlayGen += 1;
+    reactionOverlay?.clear();
     stopConfetti();
     toastController.handleScreenUnmount();
   };
@@ -1518,7 +1555,7 @@ export function mountNamesisApp(
       emoji,
       sentAt: Date.now(),
     };
-    reactionOverlay.pushBurst(burst);
+    pushReactionBurst(burst);
     hostTransport?.broadcastReaction?.(burst);
   };
 
@@ -3931,7 +3968,7 @@ export function mountNamesisApp(
         },
         onReactionBurst: (burst) => {
           if (disposed || !room || !isReactionPhase(room.phase)) return;
-          reactionOverlay.pushBurst(burst);
+          pushReactionBurst(burst);
         },
         onError: (errCode, message) => {
           if (disposed) return;
@@ -5247,7 +5284,10 @@ export function mountNamesisApp(
     activeModal?.close();
     activeModal = null;
     unmountCurrentView();
-    reactionOverlay.dispose();
+    reactionOverlayGen += 1;
+    reactionOverlay?.dispose();
+    reactionOverlay = null;
+    reactionOverlayPromise = null;
     unmountRootAnnouncer();
     teardownTransports();
     sound.dispose();
