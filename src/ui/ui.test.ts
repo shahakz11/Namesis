@@ -63,7 +63,11 @@ import {
   describeAvatar,
   formatAvatarTriggerLabel,
 } from "./components/avatarPicker";
-import { createKickPlayerButton } from "./components/kickPlayerButton";
+import {
+  createKickConfirmationController,
+  createKickPlayerButton,
+  KICK_CONFIRM_TIMEOUT_MS,
+} from "./components/kickPlayerButton";
 import { createReactionOverlay, MAX_CONCURRENT_REACTION_NODES } from "./components/reactions";
 import { createRecoveryActionButton, createRecoveryBanner } from "./components/recoveryBanner";
 import {
@@ -17510,11 +17514,13 @@ describe("Shared kickPlayerButton & roundBadges helpers", () => {
         root.querySelector<HTMLButtonElement>('[data-kick-player-id="p_noa"]'),
       );
 
-      // Timeout automatically disarms without kicking
+      // Armed confirmation persists indefinitely without auto-disarming (WCAG 2.2 SC 2.2.1)
       root.querySelector<HTMLButtonElement>('[data-kick-player-id="p_noa"]')!.click();
       expect(root.querySelector('[data-confirm-kick-player-id="p_noa"]')).not.toBeNull();
-      vi.advanceTimersByTime(6_500);
+      vi.advanceTimersByTime(30_000);
       expect(onKickLobby).not.toHaveBeenCalled();
+      expect(root.querySelector('[data-confirm-kick-player-id="p_noa"]')).not.toBeNull();
+      root.querySelector<HTMLButtonElement>('[data-cancel-kick-player-id="p_noa"]')!.click();
       expect(root.querySelector('[data-confirm-kick-player-id="p_noa"]')).toBeNull();
 
       lobbyView.dispose();
@@ -18616,6 +18622,292 @@ describe("Confetti and toast unmount cleanup", () => {
     expect(toastEl.classList.contains("opacity-0")).toBe(true);
     expect(controller.element.hidden).toBe(true);
     controller.dispose();
+  });
+
+  it("keeps kick confirmation persistent by default across Lobby, Input, Results, and Podium while preserving optional timeoutMs", () => {
+    vi.useFakeTimers();
+    const root = document.createElement("div");
+    document.body.appendChild(root);
+    try {
+      expect(KICK_CONFIRM_TIMEOUT_MS).toBe(0);
+
+      // 1. Direct controller with explicit timeoutMs still supports opt-in timer
+      const onStateChange = vi.fn();
+      const customContainer = document.createElement("div");
+      const customController = createKickConfirmationController({
+        enabled: true,
+        container: customContainer,
+        getArmedRow: () => null,
+        onStateChange,
+        timeoutMs: 4_000,
+      });
+      customController.arm("p_1");
+      expect(customController.isArmed("p_1")).toBe(true);
+      vi.advanceTimersByTime(4_000);
+      expect(customController.isArmed("p_1")).toBe(false);
+      expect(onStateChange).toHaveBeenLastCalledWith(
+        expect.objectContaining({ reason: "timeout", previousPlayerId: "p_1" }),
+      );
+      customController.dispose();
+
+      // 2. Input screen: armed confirmation persists past old 20s override
+      const inputRoom = createRoomState("PER01", { hostPlays: true, roundDurationSec: 30 });
+      inputRoom.phase = "input";
+      inputRoom.round = 1;
+      inputRoom.roundRemainingMs = 20_000;
+      inputRoom.players["host_PER01"] = makePlayer({
+        id: "host_PER01",
+        nickname: "מארח",
+        isHost: true,
+        connected: true,
+      });
+      inputRoom.players["p_idle"] = makePlayer({
+        id: "p_idle",
+        nickname: "דנה",
+        connected: true,
+      });
+      const inputView = createInputScreen(inputRoom, "host", "host_PER01", {
+        onSubmitGuess: vi.fn(),
+        onFinishRoundEarly: vi.fn(),
+        onKickPlayer: vi.fn(),
+      });
+      root.replaceChildren(inputView.element);
+      root.querySelector<HTMLButtonElement>('[data-kick-player-id="p_idle"]')!.click();
+      vi.advanceTimersByTime(60_000);
+      expect(root.querySelector('[data-confirm-kick-player-id="p_idle"]')).not.toBeNull();
+      inputView.dispose();
+
+      // 3. Results screen: armed confirmation persists past old 6s timeout
+      const resRoom = createRoomState("PER02", { hostPlays: true, roundsCount: 3 });
+      resRoom.phase = "results";
+      resRoom.round = 1;
+      resRoom.roundResults[1] = [];
+      resRoom.players["host_PER02"] = makePlayer({
+        id: "host_PER02",
+        nickname: "מארח",
+        isHost: true,
+        score: 100,
+      });
+      resRoom.players["p_dan"] = makePlayer({ id: "p_dan", nickname: "דניאל", score: 70 });
+      const resView = createResultsScreen(resRoom, "host", "host_PER02", new Map(), {
+        onNextRound: vi.fn(),
+        onPlayCue: vi.fn(),
+        onKickPlayer: vi.fn(),
+      });
+      root.replaceChildren(resView.element);
+      root.querySelector<HTMLButtonElement>('[data-kick-player-id="p_dan"]')!.click();
+      vi.advanceTimersByTime(30_000);
+      expect(root.querySelector('[data-confirm-kick-player-id="p_dan"]')).not.toBeNull();
+      resView.dispose();
+
+      // 4. Podium screen: armed confirmation persists past old 6s timeout
+      resRoom.phase = "podium";
+      const podView = createPodiumScreen(
+        resRoom,
+        "host",
+        "host_PER02",
+        "https://namesis.app/?room=PER02",
+        {
+          onPlayAgain: vi.fn(),
+          onReturnHome: vi.fn(),
+          onNotify: vi.fn(),
+          onPlayCue: vi.fn(),
+          onKickPlayer: vi.fn(),
+        },
+      );
+      root.replaceChildren(podView.element);
+      root.querySelector<HTMLButtonElement>('[data-kick-player-id="p_dan"]')!.click();
+      vi.advanceTimersByTime(30_000);
+      expect(root.querySelector('[data-confirm-kick-player-id="p_dan"]')).not.toBeNull();
+      podView.dispose?.();
+    } finally {
+      root.remove();
+      vi.useRealTimers();
+    }
+  });
+
+  it("createToastController keeps actionable toasts persistent with an accessible close button while informational toasts auto-dismiss at 3200ms", () => {
+    vi.useFakeTimers();
+    const root = document.createElement("div");
+    const main = document.createElement("main");
+    const triggerBtn = document.createElement("button");
+    triggerBtn.type = "button";
+    triggerBtn.textContent = "כפתור ראשי";
+    main.appendChild(triggerBtn);
+    const modalRoot = document.createElement("div");
+    const controller = createToastController(root, modalRoot);
+    root.append(main, controller.element, modalRoot);
+    document.body.appendChild(root);
+
+    try {
+      const toastEl = root.querySelector<HTMLDivElement>("#toast-banner")!;
+      // jsdom does not load main.css (which sets .namesis-toast-popover { display: flex })
+      toastEl.style.display = "flex";
+      const showPopoverSpy = vi.fn();
+      const hidePopoverSpy = vi.fn();
+      toastEl.showPopover = showPopoverSpy;
+      toastEl.hidePopover = hidePopoverSpy;
+
+      // 1. Informational toast still auto-dismisses after 3,200ms + 200ms fade
+      controller.showToast("התראה אינפורמטיבית");
+      expect(controller.element.hidden).toBe(false);
+      expect(toastEl.querySelector('[data-toast-dismiss="true"]')).toBeNull();
+      vi.advanceTimersByTime(3_199);
+      expect(toastEl.classList.contains("opacity-100")).toBe(true);
+      vi.advanceTimersByTime(1);
+      expect(toastEl.classList.contains("opacity-0")).toBe(true);
+      vi.advanceTimersByTime(200);
+      expect(controller.element.hidden).toBe(true);
+
+      // 2. Actionable toast persists indefinitely when durationMs is omitted
+      triggerBtn.focus();
+      const onAction = vi.fn();
+      controller.showToast("תומר הוסר/ה מהחדר ונחסם/ה מהצטרפות חוזרת ל-5 דקות", {
+        action: {
+          label: "בטל חסימה",
+          ariaLabel: "בטל חסימה ל-תומר",
+          onClick: onAction,
+        },
+      });
+      expect(controller.element.hidden).toBe(false);
+      expect(toastEl.classList.contains("opacity-100")).toBe(true);
+
+      // Stays open well past old 5,500ms timeout
+      vi.advanceTimersByTime(60_000);
+      expect(controller.element.hidden).toBe(false);
+      expect(toastEl.classList.contains("opacity-100")).toBe(true);
+
+      const actionBtn = toastEl.querySelector<HTMLButtonElement>('[data-toast-action="true"]')!;
+      const closeBtn = toastEl.querySelector<HTMLButtonElement>('[data-toast-dismiss="true"]')!;
+      expect(actionBtn).not.toBeNull();
+      expect(closeBtn).not.toBeNull();
+      expect(closeBtn.type).toBe("button");
+      expect(closeBtn.getAttribute("aria-label")).toBe("סגור התראה");
+      expect(closeBtn.className).toContain("min-h-[44px]");
+      expect(closeBtn.className).toContain("min-w-[44px]");
+
+      // Clicking close button while focus is inside the toast dismisses it and restores focus
+      closeBtn.focus();
+      expect(document.activeElement).toBe(closeBtn);
+      closeBtn.click();
+      expect(controller.element.hidden).toBe(true);
+      expect(toastEl.classList.contains("opacity-0")).toBe(true);
+      expect(document.activeElement).toBe(triggerBtn);
+      expect(onAction).not.toHaveBeenCalled();
+
+      // 3. Explicit durationMs on actionable toast still auto-dismisses
+      controller.showToast("הודעה מתוזמנת", {
+        durationMs: 4_000,
+        action: { label: "פעולה", onClick: onAction },
+      });
+      vi.advanceTimersByTime(4_200);
+      expect(controller.element.hidden).toBe(true);
+    } finally {
+      controller.dispose();
+      root.remove();
+      vi.useRealTimers();
+    }
+  });
+
+  it("createToastController dismisses actionable toasts on Escape with safe focus restoration and no dialog/kick-confirm conflict", () => {
+    const root = document.createElement("div");
+    const main = document.createElement("main");
+    const outsideBtn = document.createElement("button");
+    outsideBtn.type = "button";
+    outsideBtn.textContent = "כפתור חיצוני";
+    main.appendChild(outsideBtn);
+    const modalRoot = document.createElement("div");
+    const controller = createToastController(root, modalRoot);
+    root.append(main, controller.element, modalRoot);
+    document.body.appendChild(root);
+
+    try {
+      const toastEl = root.querySelector<HTMLDivElement>("#toast-banner")!;
+      toastEl.style.display = "flex";
+
+      // 1. Escape dismisses open actionable toast and restores focus ONLY when focus was inside toast
+      outsideBtn.focus();
+      controller.showToast("התראה עם פעולה", {
+        action: { label: "בטל חסימה", onClick: vi.fn() },
+      });
+      const actionBtn = toastEl.querySelector<HTMLButtonElement>('[data-toast-action="true"]')!;
+      actionBtn.focus();
+      expect(document.activeElement).toBe(actionBtn);
+
+      const escInside = new KeyboardEvent("keydown", {
+        key: "Escape",
+        bubbles: true,
+        cancelable: true,
+      });
+      document.dispatchEvent(escInside);
+      expect(escInside.defaultPrevented).toBe(true);
+      expect(controller.element.hidden).toBe(true);
+      expect(document.activeElement).toBe(outsideBtn);
+
+      // 2. Escape when focus is outside toast dismisses toast WITHOUT stealing focus
+      const secondBtn = document.createElement("button");
+      secondBtn.type = "button";
+      secondBtn.textContent = "כפתור שני";
+      main.appendChild(secondBtn);
+      outsideBtn.focus();
+      controller.showToast("התראה שנייה", {
+        action: { label: "בטל חסימה", onClick: vi.fn() },
+      });
+      secondBtn.focus();
+      expect(document.activeElement).toBe(secondBtn);
+      document.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+      );
+      expect(controller.element.hidden).toBe(true);
+      expect(document.activeElement).toBe(secondBtn);
+
+      // 3. Open <dialog open> blocks Escape dismissal of the actionable toast
+      controller.showToast("התראה בזמן מודאל", {
+        action: { label: "בטל חסימה", onClick: vi.fn() },
+      });
+      const openDialog = document.createElement("dialog");
+      openDialog.setAttribute("open", "");
+      modalRoot.appendChild(openDialog);
+
+      const escWithDialog = new KeyboardEvent("keydown", {
+        key: "Escape",
+        bubbles: true,
+        cancelable: true,
+      });
+      document.dispatchEvent(escWithDialog);
+      expect(escWithDialog.defaultPrevented).toBe(false);
+      expect(toastEl.classList.contains("opacity-100")).toBe(true);
+      openDialog.remove();
+
+      // 4. Armed kick confirmation handles Escape first without dismissing the actionable toast
+      const kickGroup = document.createElement("div");
+      kickGroup.dataset.kickConfirmGroup = "p_noa";
+      main.appendChild(kickGroup);
+      outsideBtn.focus();
+
+      const escWithKickConfirm = new KeyboardEvent("keydown", {
+        key: "Escape",
+        bubbles: true,
+        cancelable: true,
+      });
+      document.dispatchEvent(escWithKickConfirm);
+      expect(escWithKickConfirm.defaultPrevented).toBe(false);
+      expect(toastEl.classList.contains("opacity-100")).toBe(true);
+
+      // Once kick confirmation is dismissed, the next Escape dismisses the actionable toast
+      kickGroup.remove();
+      const escAfterKickDismiss = new KeyboardEvent("keydown", {
+        key: "Escape",
+        bubbles: true,
+        cancelable: true,
+      });
+      document.dispatchEvent(escAfterKickDismiss);
+      expect(escAfterKickDismiss.defaultPrevented).toBe(true);
+      expect(controller.element.hidden).toBe(true);
+    } finally {
+      controller.dispose();
+      root.remove();
+    }
   });
 
   it("App dismisses Podium share toast and stops confetti on Podium-to-Home while keeping Play Again post-nav toast", async () => {
