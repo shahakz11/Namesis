@@ -8,6 +8,7 @@
 import { Sparkles } from "lucide";
 import { getConstraintById } from "@/engine";
 import { DEFAULT_COUNTRY_CODE, type RoomState } from "@/types";
+import { applyCountryTextAttributes } from "../bidi";
 import { el, icon } from "../dom";
 
 export interface CountdownView {
@@ -45,14 +46,20 @@ export function createCountdownScreen(room: RoomState, initialSeconds: number): 
       icon(Sparkles, "w-3.5 h-3.5"),
       el("span", { text: "אילוץ הסיבוב הקרוב" }),
     ),
-    el("h1", {
-      className: "text-2xl sm:text-3xl font-black text-white",
-      text: constraint.label,
-    }),
-    el("p", {
-      className: "text-base text-slate-200",
-      text: constraint.description,
-    }),
+    applyCountryTextAttributes(
+      el("h1", {
+        className: "text-2xl sm:text-3xl font-black text-white",
+        text: constraint.label,
+      }),
+      country,
+    ),
+    applyCountryTextAttributes(
+      el("p", {
+        className: "text-base text-slate-200",
+        text: constraint.description,
+      }),
+      country,
+    ),
   );
 
   const main = el(
