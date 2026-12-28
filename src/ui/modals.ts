@@ -544,7 +544,7 @@ export function openHowToPlayModal(
           el("div", {
             className: "font-black text-base text-white",
             text: ex.name,
-            attrs: { dir: ex.dir },
+            attrs: { dir: ex.dir, lang: countryMeta.inputLang },
           }),
           el("div", { className: "text-xs opacity-90", text: ex.detail }),
           el("div", { className: "text-xs font-bold", text: ex.badge }),

@@ -37,6 +37,7 @@ export interface CountryMetadata {
   formatUltraRareBonus: (bonusPoints: number, threshold: number, namesList: string) => string;
   inputDir: "rtl" | "ltr";
   inputLang: "he" | "en";
+  inputLabel: string;
   inputPlaceholder: string;
   openConstraintDescription: string;
   finalizingBannerText: string;
@@ -78,6 +79,7 @@ export const COUNTRY_META: Readonly<Record<GameCountry, CountryMetadata>> = Obje
       `בונוס ייחודיות +${bonusPoints} (פחות מ-${threshold} אנשים בישראל) ל-${namesList}`,
     inputDir: "rtl",
     inputLang: "he",
+    inputLabel: "הקלידו שם פרטי בעברית",
     inputPlaceholder: "הקלידו שם פרטי בעברית...",
     openConstraintDescription: "כל שם פרטי ישראלי תקף",
     finalizingBannerText: "בודק שמות במאגר הלמ״ס ומחשב נקודות...",
@@ -139,8 +141,9 @@ export const COUNTRY_META: Readonly<Record<GameCountry, CountryMetadata>> = Obje
       `בונוס ייחודיות +${bonusPoints} (פחות מ-${threshold} אנשים בארה״ב) ל-${namesList}`,
     inputDir: "ltr",
     inputLang: "en",
+    inputLabel: "Type an English first name",
     inputPlaceholder: "Type an English first name...",
-    openConstraintDescription: "כל שם פרטי אמריקאי תקף",
+    openConstraintDescription: "Any valid US first name",
     finalizingBannerText: "בודק שמות במאגר השמות של ארה״ב (SSA) ומחשב נקודות...",
     hasInsightsData: true,
     insightsButtonLabel: "נתוני SSA",
