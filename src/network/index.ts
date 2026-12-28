@@ -47,12 +47,14 @@ export {
   RELAY_API_ENDPOINT,
   SOLO_CAREER_STATS_STORAGE_KEY,
   SOLO_NICKNAME_STORAGE_KEY,
+  UI_LANG_STORAGE_KEY,
 } from "./protocol";
 export {
   clearDailyChallengeState,
   clearHostSession,
   clearPlayerSession,
   clearSoloCareerStats,
+  clearUiLanguage,
   type DailyChallengeRecordInput,
   type DailyChallengeRecordOutput,
   type DailyChallengeResult,
@@ -66,6 +68,7 @@ export {
   loadPlayerSession,
   loadSoloCareerStats,
   loadSoloNickname,
+  loadUiLanguage,
   type PlayerProfile,
   type PlayerProfilePatch,
   recordDailyChallengeResult,
@@ -76,6 +79,7 @@ export {
   type SoloMatchRecordInput,
   type SoloMatchRecordResult,
   type SoloRarestNameRecord,
+  type StoredUiLanguage,
   saveDailyChallengeState,
   saveHostSession,
   savePlayerAvatar,
@@ -83,6 +87,7 @@ export {
   savePlayerSession,
   saveSoloCareerStats,
   saveSoloNickname,
+  saveUiLanguage,
 } from "./storage";
 export {
   buildDailyChallengeUrl,

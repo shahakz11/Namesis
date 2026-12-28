@@ -12,6 +12,41 @@
   <meta name="color-scheme" content="dark" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="Namesis" />
+  <script>
+    (() => {
+      let locale = "he";
+      try {
+        const saved = window.localStorage?.getItem("namesis_ui_lang_v1");
+        if (saved === "he" || saved === "en") {
+          locale = saved;
+        } else if (typeof navigator !== "undefined") {
+          const langs =
+            Array.isArray(navigator.languages) && navigator.languages.length > 0
+              ? navigator.languages
+              : navigator.language
+                ? [navigator.language]
+                : [];
+          for (const raw of langs) {
+            const code = String(raw || "")
+              .trim()
+              .toLowerCase();
+            if (code === "he" || code.startsWith("he-") || code.startsWith("iw")) {
+              locale = "he";
+              break;
+            }
+            if (code === "en" || code.startsWith("en-")) {
+              locale = "en";
+              break;
+            }
+          }
+        }
+      } catch {
+        locale = "he";
+      }
+      document.documentElement.lang = locale;
+      document.documentElement.dir = locale === "en" ? "ltr" : "rtl";
+    })();
+  </script>
 
   <!-- Icons & PWA Manifest -->
   <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
@@ -383,7 +418,7 @@
     aria-live="assertive"
     dir="rtl"
     hidden
-    style="display:none;position:relative;z-index:10000;background-color:#1e1b4b;color:#f8fafc;border-bottom:2px solid #fbbf24;padding:16px 20px;font-family:system-ui,-apple-system,BlinkMacSystemFont,'Segoe UI',Arial,sans-serif;direction:rtl;text-align:right;box-sizing:border-box;"
+    style="display:none;position:relative;z-index:10000;background-color:#1e1b4b;color:#f8fafc;border-bottom:2px solid #fbbf24;padding:16px 20px;font-family:system-ui,-apple-system,BlinkMacSystemFont,'Segoe UI',Arial,sans-serif;text-align:start;box-sizing:border-box;"
   >
     <div style="max-width:640px;margin:0 auto;">
       <p style="margin:0 0 6px;font-size:17px;font-weight:700;line-height:1.35;color:#fde68a;">
@@ -404,6 +439,8 @@
       function showBrowserBanner() {
         var banner = document.getElementById("namesis-browser-banner");
         if (!banner) return;
+        var activeDir = document.documentElement.dir === "ltr" ? "ltr" : "rtl";
+        banner.setAttribute("dir", activeDir);
         banner.style.display = "block";
         banner.removeAttribute("hidden");
       }

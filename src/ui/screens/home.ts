@@ -27,9 +27,10 @@ import {
   Users,
   X,
 } from "lucide";
-import { COUNTRY_META, getCountryMeta } from "@/data/countryMeta";
+import { getCountryMeta } from "@/data/countryMeta";
 import { NAMES_DB_COUNT } from "@/data/namesMeta";
 import { formatDailyCountdown, getDailyDateKey, getMsUntilNextDailyReset } from "@/engine/daily";
+import { getLocale, getLocaleDir, t } from "@/i18n";
 import type { DailyChallengeDeepLink, DailyChallengeResult, SoloCareerStats } from "@/network";
 import {
   type CountryCode,
@@ -48,7 +49,7 @@ import { createDailyRarityGrid } from "../components/dailyRarityGrid";
 import { createRecoveryActionButton, createRecoveryBanner } from "../components/recoveryBanner";
 import {
   el,
-  formatHebrewCount,
+  formatCount,
   formatNumber,
   icon,
   renderCountryLabel,
@@ -197,7 +198,7 @@ function createResumeBanner(options: ResumeBannerOptions): {
       },
     },
     icon(X, "w-4 h-4 shrink-0"),
-    el("span", { text: "התעלם" }),
+    el("span", { text: t("home.dismiss") }),
   );
 
   const banner = el(
@@ -252,12 +253,12 @@ export function createHomeScreen(
     ? el(
         "h2",
         { className: "text-lg sm:text-xl font-black text-white" },
-        "הצטרפות לחדר ",
+        t("home.joinRoomDeepLinkPrefix"),
         el("bdi", { text: sanitizedInitialCode }),
       )
     : el("h2", {
         className: "text-lg sm:text-xl font-black text-white",
-        text: "הצטרפות לחדר קיים",
+        text: t("home.joinRoomHeading"),
       });
 
   const homeSpectatorCountText = el("span", { text: "" });
@@ -276,7 +277,7 @@ export function createHomeScreen(
   const clearRoomBtn = el("button", {
     className:
       "min-h-[44px] px-3 rounded-xl text-xs font-bold text-amber-300 hover:text-amber-200 hover:bg-amber-400/10 transition",
-    text: "החלף חדר",
+    text: t("home.changeRoom"),
     attrs: { type: "button", hidden: !deepLinked },
   });
 
@@ -287,19 +288,19 @@ export function createHomeScreen(
     attrs: {
       type: "text",
       name: "roomCode",
-      dir: sanitizedInitialCode ? "ltr" : "rtl",
+      dir: sanitizedInitialCode ? "ltr" : getLocaleDir(),
       inputmode: "text",
       autocomplete: "off",
       autocapitalize: "characters",
       spellcheck: "false",
       maxlength: "6",
-      placeholder: "למשל: K7P2M",
+      placeholder: t("home.roomCodePlaceholder"),
       value: sanitizedInitialCode,
     },
   });
 
   const syncRoomInputDir = (): void => {
-    roomInput.dir = roomInput.value.length > 0 ? "ltr" : "rtl";
+    roomInput.dir = roomInput.value.length > 0 ? "ltr" : getLocaleDir();
   };
 
   let activeErrorField: HomeJoinErrorField = null;
@@ -359,7 +360,7 @@ export function createHomeScreen(
     { className: deepLinked ? "hidden" : "space-y-1.5" },
     el("label", {
       className: "block text-sm font-semibold text-slate-200",
-      text: "קוד חדר",
+      text: t("home.roomCodeLabel"),
       attrs: { for: "inp-room" },
     }),
     roomInput,
@@ -372,7 +373,7 @@ export function createHomeScreen(
       roomInput.value = "";
     }
     syncRoomInputDir();
-    joinHeading.textContent = "הצטרפות לחדר קיים";
+    joinHeading.textContent = t("home.joinRoomHeading");
     clearRoomBtn.hidden = true;
     roomFieldWrapper.className = "space-y-1.5";
   };
@@ -381,7 +382,7 @@ export function createHomeScreen(
     deepLinked = false;
     roomInput.value = "";
     syncRoomInputDir();
-    joinHeading.textContent = "הצטרפות לחדר קיים";
+    joinHeading.textContent = t("home.joinRoomHeading");
     clearRoomBtn.hidden = true;
     roomFieldWrapper.className = "space-y-1.5";
     clearErrorBanner();
@@ -398,11 +399,11 @@ export function createHomeScreen(
     attrs: {
       type: "text",
       name: "nickname",
-      lang: "he",
+      lang: getLocale(),
       autocomplete: "nickname",
       enterkeyhint: "go",
       maxlength: "18",
-      placeholder: "הכינוי שלך",
+      placeholder: t("home.nicknamePlaceholder"),
       value: initial.initialNickname,
     },
   });
@@ -577,7 +578,7 @@ export function createHomeScreen(
       },
     },
     icon(Eye, "w-4 h-4 text-cyan-300 shrink-0"),
-    el("span", { text: "הצטרף כצופה" }),
+    el("span", { text: t("home.spectateBtn") }),
   );
 
   const joinForm = el(
@@ -602,10 +603,10 @@ export function createHomeScreen(
           className: "block text-sm font-semibold text-slate-200",
           attrs: { for: "inp-nick" },
         },
-        "כינוי במשחק ",
+        t("home.nicknameLabel"),
         el("span", {
           className: "text-xs font-normal text-slate-400",
-          text: "(2–18 תווים)",
+          text: t("home.nicknameHint"),
         }),
       ),
       el(
@@ -666,7 +667,7 @@ export function createHomeScreen(
       },
     },
     icon(Bot, "w-5 h-5"),
-    el("span", { text: "שחק/י לבד מול בוטים" }),
+    el("span", { text: t("home.soloQuickPlayBtn") }),
   );
 
   const createHostBtn = el(
@@ -679,7 +680,7 @@ export function createHomeScreen(
       on: { click: () => callbacks.onCreateHostRoom() },
     },
     icon(Crown, "w-5 h-5 text-amber-300"),
-    el("span", { text: "יצירת משחק חדש (מארח לחברים)" }),
+    el("span", { text: t("home.createRoomBtn") }),
   );
 
   let soloStatsStrip: HTMLElement | null = null;
@@ -725,11 +726,11 @@ export function createHomeScreen(
         { className: "space-y-1 text-start" },
         el("h2", {
           className: "text-lg sm:text-xl font-black text-white",
-          text: "מתחילים לשחק תוך שניות",
+          text: t("home.quickPlayHeading"),
         }),
         el("p", {
           className: "text-sm text-slate-300",
-          text: "רוצים סיבוב מהיר עכשיו מול 3 בוטים חכמים, או לארח מסיבה על המסך הגדול?",
+          text: t("home.quickPlayDesc"),
         }),
       ),
       soloStatsStrip,
@@ -743,8 +744,17 @@ export function createHomeScreen(
 
   const getBadgeText = (country: GameCountry): string => {
     const meta = getCountryMeta(country);
-    return meta.formatHomeBadge(country === "IL" ? ilDbCount : undefined);
+    const count = formatNumber(country === "IL" ? ilDbCount : meta.defaultNameCount);
+    return country === "US"
+      ? t("country.us.homeBadge", { count })
+      : t("country.il.homeBadge", { count });
   };
+
+  const getTaglineText = (country: GameCountry): string =>
+    country === "US" ? t("country.us.homeTagline") : t("country.il.homeTagline");
+
+  const getCountryShortText = (country: GameCountry): string =>
+    country === "US" ? t("country.us.short") : t("country.il.short");
 
   const heroBadgeText = el("span", {
     id: "home-dataset-badge-text",
@@ -754,7 +764,7 @@ export function createHomeScreen(
   const heroTagline = el("p", {
     id: "home-tagline",
     className: "text-slate-200 text-base sm:text-lg max-w-md mx-auto leading-relaxed",
-    text: getCountryMeta(activeCountry).homeTagline,
+    text: getTaglineText(activeCountry),
   });
 
   const countryButtons = new Map<GameCountry, HTMLButtonElement>();
@@ -764,9 +774,8 @@ export function createHomeScreen(
       : "min-h-[44px] px-4 rounded-xl text-slate-200 hover:text-white hover:bg-white/5 font-bold text-sm transition inline-flex items-center justify-center gap-1.5";
 
   const syncHomeCountryUi = (): void => {
-    const meta = getCountryMeta(activeCountry);
     heroBadgeText.textContent = getBadgeText(activeCountry);
-    heroTagline.textContent = meta.homeTagline;
+    heroTagline.textContent = getTaglineText(activeCountry);
     for (const [code, btn] of countryButtons) {
       const selected = code === activeCountry;
       btn.className = homeCountryPillClass(selected);
@@ -780,11 +789,11 @@ export function createHomeScreen(
       id: "home-country-selector",
       className:
         "inline-flex items-center gap-1 p-1 rounded-2xl bg-slate-950/75 border border-white/15 shadow-inner",
-      attrs: { role: "group", "aria-label": "בחירת מדינת מאגר השמות" },
+      attrs: { role: "group", "aria-label": t("country.selectorAria") },
     },
     ...GAME_COUNTRIES.map((code) => {
-      const meta = COUNTRY_META[code];
       const selected = code === activeCountry;
+      const meta = getCountryMeta(code);
       const btn = el(
         "button",
         {
@@ -801,11 +810,13 @@ export function createHomeScreen(
               activeCountry = code;
               syncHomeCountryUi();
               callbacks.onCountryChange?.(code);
-              announcePolite(`נבחר מאגר שמות: ${meta.shortLabel}`);
+              announcePolite(
+                t("country.selectedAnnouncement", { country: getCountryShortText(code) }),
+              );
             },
           },
         },
-        renderCountryLabel(meta),
+        renderCountryLabel({ flag: meta.flag, shortLabel: getCountryShortText(code) }),
       );
       countryButtons.set(code, btn);
       return btn;
@@ -851,15 +862,21 @@ export function createHomeScreen(
   if (activeHostResume?.roomCode) {
     const phaseLabel =
       activeHostResume.phase === "lobby"
-        ? "בלובי"
+        ? t("home.phaseLobby")
         : activeHostResume.phase === "results"
-          ? `תוצאות סיבוב ${activeHostResume.round} מתוך ${activeHostResume.roundsCount}`
+          ? t("home.phaseResults", {
+              round: activeHostResume.round,
+              roundsCount: activeHostResume.roundsCount,
+            })
           : activeHostResume.phase === "podium"
-            ? "מסך הסיום"
-            : `סיבוב ${activeHostResume.round} מתוך ${activeHostResume.roundsCount}`;
+            ? t("home.phasePodium")
+            : t("home.phaseRound", {
+                round: activeHostResume.round,
+                roundsCount: activeHostResume.roundsCount,
+              });
     const playersSuffix =
       activeHostResume.playerCount > 0
-        ? ` • ${formatHebrewCount(activeHostResume.playerCount, "שחקן אחד", "שחקנים")}`
+        ? ` • ${formatCount(activeHostResume.playerCount, t("count.player.one"), t("count.player.other"))}`
         : "";
 
     const hostResume = createResumeBanner({
@@ -989,8 +1006,8 @@ export function createHomeScreen(
     const isCompleted = todayResult !== null;
     const streakLabel =
       dailyState.currentStreak === 1
-        ? "רצף יום 1"
-        : `רצף ${formatNumber(dailyState.currentStreak)} ימים`;
+        ? t("home.dailyStreakOne")
+        : t("home.dailyStreakMany", { count: formatNumber(dailyState.currentStreak) });
 
     const streakPill =
       dailyState.currentStreak > 0
@@ -1015,7 +1032,7 @@ export function createHomeScreen(
               "inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-400/40 text-emerald-300 text-xs font-bold shrink-0",
           },
           icon(Check, "w-3.5 h-3.5 text-emerald-400 shrink-0"),
-          el("span", { text: "הושלם" }),
+          el("span", { text: t("home.dailyCompleted") }),
         )
       : null;
 
@@ -1064,21 +1081,21 @@ export function createHomeScreen(
           el("span", {
             id: "home-daily-score",
             className: "text-sm font-black text-amber-300 tabular-nums",
-            text: `${formatNumber(todayResult.score)} נק׳`,
+            text: t("count.points", { score: formatNumber(todayResult.score) }),
           }),
         ),
         el(
           "div",
           { className: "inline-flex items-center gap-1.5 text-xs text-slate-300" },
           icon(Clock, "w-3.5 h-3.5 text-amber-300 shrink-0"),
-          el("span", { text: "האתגר הבא בעוד " }),
+          el("span", { text: t("home.dailyNextIn") }),
           countdownEl,
         ),
       );
     } else {
       dailyMiddleContent = el("p", {
         className: "text-xs sm:text-sm text-slate-300/90 leading-snug text-start",
-        text: "5 סיבובים זהים לכולם היום • תוצאה ללא ספוילרים",
+        text: t("home.dailySubtitle"),
       });
     }
 
@@ -1103,7 +1120,7 @@ export function createHomeScreen(
       },
       icon(isCompleted ? Share2 : Play, "w-4 h-4 shrink-0"),
       el("span", {
-        text: isCompleted ? "צפייה בסיכום ושיתוף תוצאה" : "שחק/י את האתגר היומי",
+        text: isCompleted ? t("home.dailySummaryBtn") : t("home.dailyPlayBtn"),
       }),
     );
 
@@ -1129,7 +1146,7 @@ export function createHomeScreen(
       {
         id: "home-daily-card",
         className: "glass-card-daily rounded-3xl p-4 sm:p-5 flex flex-col gap-3",
-        attrs: { "aria-label": `אתגר יומי #${dailyState.puzzleNumber}` },
+        attrs: { "aria-label": t("home.dailyAria", { number: dailyState.puzzleNumber }) },
         dataset: { dailyDateKey: dailyState.dateKey, dailyCompleted: String(isCompleted) },
       },
       el(
@@ -1150,7 +1167,7 @@ export function createHomeScreen(
           el(
             "h2",
             { className: "text-base sm:text-lg font-black text-white tracking-tight" },
-            "אתגר יומי ",
+            t("home.dailyHeadingPrefix"),
             el("bdi", { attrs: { dir: "ltr" }, text: `#${dailyState.puzzleNumber}` }),
           ),
           completedBadge,
@@ -1208,10 +1225,10 @@ export function createHomeScreen(
     retryJoinBtn.disabled = isJoining;
     joinBtnIcon.hidden = isJoining;
     joinBtnSpinner.hidden = !isJoining;
-    joinBtnLabel.textContent = isJoining ? "מתחבר למארח..." : "הצטרפות למשחק";
+    joinBtnLabel.textContent = isJoining ? t("home.joiningBtn") : t("home.joinBtn");
 
     if (spectatorCount > 0 && errorMessage) {
-      homeSpectatorCountText.textContent = `צופים: ${spectatorCount}`;
+      homeSpectatorCountText.textContent = t("nav.specs", { count: spectatorCount });
       homeSpectatorPill.hidden = false;
     } else {
       homeSpectatorPill.hidden = true;
