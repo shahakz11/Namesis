@@ -2881,6 +2881,80 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         broadcastHostRoom();
         patchActiveRoomView();
       },
+      onClientClaimSeat: (playerId, requestedNickname, avatar) => {
+        if (!room || role !== "host") {
+          return { accepted: false, reason: "החדר אינו פעיל" };
+        }
+        if (!isSafeIdentifier(playerId, 2, 64)) {
+          return { accepted: false, reason: "מזהה שחקן לא תקין" };
+        }
+        if (isReservedLocalPlayerId(playerId)) {
+          return { accepted: false, reason: "מזהה השחקן שמור למארח או לבוט" };
+        }
+        if (room.phase !== "lobby") {
+          return { accepted: false, reason: "ניתן לתפוס מושב רק בלובי" };
+        }
+        if (room.isLocked) {
+          return {
+            accepted: false,
+            reason: "החדר נעול על ידי המארח ולא ניתן לתפוס מושב כרגע",
+          };
+        }
+        const existingSpectator = getOwnRecordValue(room.spectators, playerId);
+        if (!existingSpectator) {
+          return { accepted: false, reason: "רק צופים מחוברים יכולים לתפוס מושב" };
+        }
+        const trimmedRequested = requestedNickname?.trim().slice(0, 18) ?? "";
+        const desiredNickname =
+          trimmedRequested.length >= 2 ? trimmedRequested : existingSpectator.nickname;
+        const blockedReason = "הוסרת מהחדר על ידי המארח ולא ניתן להצטרף מחדש כרגע";
+        if (
+          isPlayerBlockedFromRoom(playerId, desiredNickname) ||
+          isPlayerBlockedFromRoom(playerId, existingSpectator.nickname)
+        ) {
+          return { accepted: false, reason: blockedReason };
+        }
+        if (Object.keys(room.players).length >= MAX_PLAYERS_PER_ROOM) {
+          return {
+            accepted: false,
+            reason: `החדר מלא (מקסימום ${MAX_PLAYERS_PER_ROOM} שחקנים)`,
+          };
+        }
+
+        const assignedNickname = disambiguateNickname(desiredNickname, room.players);
+        const fallbackAvatar = getFallbackAvatar(playerId);
+        if (room.spectators) {
+          delete room.spectators[playerId];
+        }
+        const player: Player = {
+          id: playerId,
+          nickname: assignedNickname,
+          score: 0,
+          isBot: false,
+          isHost: false,
+          avatarEmoji: isValidAvatarEmoji(avatar?.emoji) ? avatar.emoji : fallbackAvatar.emoji,
+          avatarColor: isValidAvatarColor(avatar?.color) ? avatar.color : fallbackAvatar.color,
+          connected: true,
+          joinedMidRound: false,
+          streak: 0,
+          validRounds: 0,
+          firstPlaceCount: 0,
+          bestRarityCount: null,
+        };
+        room.players[playerId] = player;
+        playCue("join");
+        broadcastHostRoom({ immediateStorage: true });
+        if (hostBatchDepth === 0) {
+          syncHeaderChrome();
+        }
+        patchActiveRoomView();
+        return {
+          accepted: true,
+          role: "player",
+          assignedNickname,
+          room: sanitizeRoomForPeer(room, playerId),
+        };
+      },
       onClientSubmit: (playerId, targetRound, guess) => {
         if (!room || role !== "host") return;
         if (isReservedLocalPlayerId(playerId)) return;
@@ -3470,22 +3544,46 @@ export function mountNamesisApp(root: HTMLElement): () => void {
             return;
           }
 
+          const prevRole = role;
           const resolvedClientRole: "player" | "spectator" =
-            ack.role === "spectator" || asSpectator ? "spectator" : "player";
+            ack.role === "spectator"
+              ? "spectator"
+              : ack.role === "player"
+                ? "player"
+                : asSpectator
+                  ? "spectator"
+                  : "player";
+          const promotedFromSpectator = prevRole === "spectator" && resolvedClientRole === "player";
           role = resolvedClientRole;
-          const finalNick = ack.assignedNickname || nickname;
+          const existingSession = loadPlayerSession();
+          const finalNick = ack.assignedNickname || existingSession?.nickname || nickname;
           localPlayerId = ack.playerId;
+          const syncedPromotedPlayer = ack.room
+            ? getOwnRecordValue(ack.room.players, ack.playerId)
+            : undefined;
+          const resolvedAvatarEmoji =
+            syncedPromotedPlayer?.avatarEmoji ??
+            (promotedFromSpectator ? preferredAvatar.emoji : activeAvatar.emoji);
+          const resolvedAvatarColor =
+            syncedPromotedPlayer?.avatarColor ??
+            (promotedFromSpectator ? preferredAvatar.color : activeAvatar.color);
           savePlayerSession({
             playerId: ack.playerId,
             roomCode: code,
             nickname: finalNick,
             role: resolvedClientRole,
-            avatarEmoji: activeAvatar.emoji,
-            avatarColor: activeAvatar.color,
-            reconnectToken: ack.reconnectToken ?? savedReconnectToken,
+            avatarEmoji: resolvedAvatarEmoji,
+            avatarColor: resolvedAvatarColor,
+            reconnectToken:
+              ack.reconnectToken ?? existingSession?.reconnectToken ?? savedReconnectToken,
             savedAt: Date.now(),
           });
           updateUrlRoomParam(code);
+
+          if (promotedFromSpectator) {
+            syncHeaderChrome();
+            showToast("תפסת מושב במשחק!");
+          }
 
           if (ack.room) {
             applyIncomingRoomSync(ack.room);
@@ -3528,6 +3626,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
             homeSpectatorCount = 0;
             mountedView?.home?.updateJoinStatus(false, homeError, homeErrorField);
           } else {
+            mountedView?.lobby?.resetClaimPending?.();
             showToast(message || "שגיאת תקשורת עם המארח");
           }
         },
@@ -3624,13 +3723,14 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       if (incoming.version < room.version) {
         return;
       }
-      // Drop duplicate equal-version snapshots once mounted on the same phase & round
+      // Drop duplicate equal-version snapshots once mounted on the same phase, round & role
       if (
         incoming.version === room.version &&
         incoming.updatedAt === room.updatedAt &&
         room.phase === incoming.phase &&
         room.round === incoming.round &&
-        mountedView?.screen === "room"
+        mountedView?.screen === "room" &&
+        mountedView.key.includes(`:${role}:`)
       ) {
         return;
       }
@@ -3653,7 +3753,37 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     room = incoming;
     screen = "room";
 
-    if (role === "player" && localPlayerId) {
+    let promotedInSync = false;
+    if (role === "spectator" && localPlayerId) {
+      const promotedSelf = getOwnRecordValue(incoming.players, localPlayerId);
+      const stillSpectator = Boolean(getOwnRecordValue(incoming.spectators, localPlayerId));
+      if (promotedSelf && !stillSpectator) {
+        role = "player";
+        promotedInSync = true;
+        const currentSession = loadPlayerSession();
+        savePlayerSession({
+          playerId: localPlayerId,
+          roomCode: incoming.code,
+          nickname: promotedSelf.nickname,
+          role: "player",
+          avatarEmoji:
+            promotedSelf.avatarEmoji ?? currentSession?.avatarEmoji ?? preferredAvatar.emoji,
+          avatarColor:
+            promotedSelf.avatarColor ?? currentSession?.avatarColor ?? preferredAvatar.color,
+          reconnectToken:
+            currentSession &&
+            sanitizeRoomCode(currentSession.roomCode) === incoming.code &&
+            currentSession.playerId === localPlayerId
+              ? currentSession.reconnectToken
+              : undefined,
+          savedAt: Date.now(),
+        });
+        syncHeaderChrome();
+        showToast("תפסת מושב במשחק!");
+      }
+    }
+
+    if (role === "player" && localPlayerId && !promotedInSync) {
       const syncedSelf = getOwnRecordValue(incoming.players, localPlayerId);
       if (syncedSelf?.nickname) {
         const currentSession = loadPlayerSession();
@@ -3661,11 +3791,12 @@ export function mountNamesisApp(root: HTMLElement): () => void {
           currentSession &&
           sanitizeRoomCode(currentSession.roomCode) === incoming.code &&
           currentSession.playerId === localPlayerId &&
-          currentSession.nickname !== syncedSelf.nickname
+          (currentSession.nickname !== syncedSelf.nickname || currentSession.role !== "player")
         ) {
           savePlayerSession({
             ...currentSession,
             nickname: syncedSelf.nickname,
+            role: "player",
             savedAt: Date.now(),
           });
         }
@@ -3687,9 +3818,28 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     }
 
     const phaseChanged = prevPhase !== incoming.phase || prevRound !== incoming.round;
+    const roleViewMismatch = Boolean(
+      mountedView?.screen === "room" && !mountedView.key.includes(`:${role}:`),
+    );
 
-    if (phaseChanged || !mountedView || mountedView.screen !== "room") {
+    if (
+      phaseChanged ||
+      promotedInSync ||
+      roleViewMismatch ||
+      !mountedView ||
+      mountedView.screen !== "room"
+    ) {
       syncScreenView();
+
+      if (
+        role === "spectator" &&
+        prevPhase === "podium" &&
+        incoming.phase === "lobby" &&
+        !incoming.isLocked &&
+        Object.keys(incoming.players).length < MAX_PLAYERS_PER_ROOM
+      ) {
+        showToast("משחק חדש נפתח! יש מושבים פנויים בלובי — אפשר להצטרף עכשיו");
+      }
 
       if (incoming.phase === "countdown") {
         const totalMs = Math.max(1, incoming.settings.countdownSec) * 1000;
@@ -4314,6 +4464,32 @@ export function mountNamesisApp(root: HTMLElement): () => void {
                 });
               }
             },
+            onClaimSeat: (nextNickname, nextAvatar) => {
+              if (room?.phase !== "lobby") return false;
+              if (role !== "spectator" || !localPlayerId || !clientTransport?.claimSeat) {
+                return false;
+              }
+              const trimmed = nextNickname.trim().slice(0, 18);
+              if (trimmed.length < 2) {
+                return false;
+              }
+              const chosenAvatar: PlayerAvatar =
+                nextAvatar &&
+                isValidAvatarEmoji(nextAvatar.emoji) &&
+                isValidAvatarColor(nextAvatar.color)
+                  ? { ...nextAvatar }
+                  : { ...preferredAvatar };
+              preferredNickname = trimmed;
+              savePlayerProfile({ nickname: trimmed });
+              preferredAvatar = { ...chosenAvatar };
+              savePlayerAvatar(preferredAvatar);
+              const sent = clientTransport.claimSeat(trimmed, chosenAvatar);
+              if (!sent) {
+                showToast("לא ניתן לתפוס מושב כרגע — נסו שוב");
+                return false;
+              }
+              return true;
+            },
             onAddBot: (count) => addBotsToRoom(count),
             onKickPlayer: (pid) => kickPlayerFromRoom(pid),
             onUnblockPlayer: (pid) => {
@@ -4343,6 +4519,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
           {
             soloMode: isSoloSession,
             blockedPlayers: role === "host" && !isSoloSession ? getActiveBlockedPlayers() : [],
+            spectatorAvatar: role === "spectator" ? { ...preferredAvatar } : undefined,
           },
         );
         finishRoomMount(
