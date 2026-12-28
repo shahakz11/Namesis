@@ -16,6 +16,7 @@ import * as avatarPicker from "@/ui/components/avatarPicker";
 import * as dailyChallengeBanner from "@/ui/components/dailyChallengeBanner";
 import * as hostStatusBanner from "@/ui/components/hostStatusBanner";
 import * as nameInsightsCard from "@/ui/components/nameInsightsCard";
+import * as reactions from "@/ui/components/reactions";
 import { SCREEN_RECOVERY_TITLE } from "@/ui/components/screenRecoveryCard";
 import * as soloCareerStrip from "@/ui/components/soloCareerStrip";
 import {
@@ -83,6 +84,7 @@ describe("async chunk loaders and race-free guards", () => {
       avatarPicker,
       nameInsightsCard,
       nameInsights,
+      reactions,
       hostStatusBanner,
       dailyChallengeBanner,
       soloCareerStrip,

@@ -17,7 +17,7 @@ import {
   type ReactionBurst,
   resolvePlayerAvatar,
 } from "@/types";
-import relayHandler, { resetMemoryStoreForTests } from "../../netlify/functions/room";
+import relayHandler, { resetMemoryStoreForTests } from "../../server/room";
 import {
   BROADCAST_CHANNEL_NAME,
   type BroadcastChannelLike,
@@ -5588,6 +5588,249 @@ describe("network module", () => {
       expect(sanitizeChallengerName("   ")).toBeUndefined();
       expect(sanitizeChallengerName("<img src=x>")).toBeNull();
       expect(sanitizeChallengerName("נועה")).toBe("נועה");
+    });
+  });
+
+  describe("SET_READY validation, auth, spectator ignore, lobby-only & clientTransport.setReady", () => {
+    it("strictly validates SET_READY payloads in isValidClientMessage", () => {
+      expect(
+        isValidClientMessage({
+          type: "SET_READY",
+          playerId: "p_noa",
+          ready: true,
+        }),
+      ).toBe(true);
+      expect(
+        isValidClientMessage({
+          type: "SET_READY",
+          playerId: "p_noa",
+          ready: false,
+        }),
+      ).toBe(true);
+
+      // Invalid ready values (non-boolean, missing, extra keys)
+      expect(
+        isValidClientMessage({
+          type: "SET_READY",
+          playerId: "p_noa",
+          ready: "true",
+        }),
+      ).toBe(false);
+      expect(
+        isValidClientMessage({
+          type: "SET_READY",
+          playerId: "p_noa",
+          ready: 1,
+        }),
+      ).toBe(false);
+      expect(
+        isValidClientMessage({
+          type: "SET_READY",
+          playerId: "p_noa",
+        }),
+      ).toBe(false);
+      expect(
+        isValidClientMessage({
+          type: "SET_READY",
+          playerId: "p_noa",
+          ready: true,
+          extra: "nope",
+        }),
+      ).toBe(false);
+
+      // Invalid playerIds (reserved host_/bot_, prototype keys)
+      expect(
+        isValidClientMessage({
+          type: "SET_READY",
+          playerId: "host_ABC12",
+          ready: true,
+        }),
+      ).toBe(false);
+      expect(
+        isValidClientMessage({
+          type: "SET_READY",
+          playerId: "bot_1",
+          ready: true,
+        }),
+      ).toBe(false);
+      expect(
+        isValidClientMessage({
+          type: "SET_READY",
+          playerId: "__proto__",
+          ready: true,
+        }),
+      ).toBe(false);
+    });
+
+    it("enforces bound-player auth, spectator ignore, and lobby-only phase on SET_READY", async () => {
+      const peerNet = new MockPeerNetwork();
+      const onClientJoin = vi.fn<HostTransportCallbacks["onClientJoin"]>(
+        (_id, nick, _rejoin, _avatar, asSpectator) => ({
+          accepted: true,
+          role: asSpectator ? "spectator" : "player",
+          assignedNickname: nick,
+        }),
+      );
+      const onClientSetReady = vi.fn();
+
+      const host = createHostTransport(
+        {
+          onPeerStatusChange: vi.fn(),
+          onClientJoin,
+          onClientSetReady,
+          onClientSubmit: vi.fn(),
+          onClientLeave: vi.fn(),
+          onPeerDisconnected: vi.fn(),
+        },
+        {
+          peerFactory: peerNet.createPeer,
+          broadcastChannelFactory: () => null,
+        },
+      );
+
+      host.start("RDY01");
+      await flushMicrotasks();
+      const hostPeer = peerNet.getPeer(peerIdForRoom("RDY01"))!;
+
+      // Unbound connection -> UNAUTHORIZED
+      const connUnbound = new MockDataConnection("peer-unbound");
+      hostPeer.emit("connection", connUnbound);
+      connUnbound.simulateOpen();
+      connUnbound.simulateData({
+        type: "SET_READY",
+        playerId: "p_noa",
+        ready: true,
+      });
+      expect(connUnbound.sent[0]).toMatchObject({ type: "ERROR", code: "UNAUTHORIZED" });
+      expect(onClientSetReady).not.toHaveBeenCalled();
+
+      // Guest joins
+      const connNoa = new MockDataConnection("peer-noa");
+      hostPeer.emit("connection", connNoa);
+      connNoa.simulateOpen();
+      connNoa.simulateData({
+        type: "JOIN",
+        playerId: "p_noa",
+        nickname: "נועה",
+      });
+
+      // Spectator joins
+      const connSpec = new MockDataConnection("peer-spec");
+      hostPeer.emit("connection", connSpec);
+      connSpec.simulateOpen();
+      connSpec.simulateData({
+        type: "JOIN",
+        playerId: "spec_1",
+        nickname: "צופה",
+        asSpectator: true,
+      });
+
+      // Spoofing another playerId -> FORBIDDEN
+      connNoa.simulateData({
+        type: "SET_READY",
+        playerId: "p_other",
+        ready: true,
+      });
+      expect(connNoa.sent.at(-1)).toMatchObject({ type: "ERROR", code: "FORBIDDEN" });
+      expect(onClientSetReady).not.toHaveBeenCalled();
+
+      // Spectator SET_READY is silently ignored
+      connSpec.simulateData({
+        type: "SET_READY",
+        playerId: "spec_1",
+        ready: true,
+      });
+      expect(onClientSetReady).not.toHaveBeenCalled();
+
+      // Valid SET_READY in lobby succeeds for true and false
+      host.broadcast(makeTestRoom({ code: "RDY01", phase: "lobby" }), sanitizeRoomForPeer);
+      connNoa.simulateData({
+        type: "SET_READY",
+        playerId: "p_noa",
+        ready: true,
+      });
+      expect(onClientSetReady).toHaveBeenCalledTimes(1);
+      expect(onClientSetReady).toHaveBeenLastCalledWith("p_noa", true);
+
+      connNoa.simulateData({
+        type: "SET_READY",
+        playerId: "p_noa",
+        ready: false,
+      });
+      expect(onClientSetReady).toHaveBeenCalledTimes(2);
+      expect(onClientSetReady).toHaveBeenLastCalledWith("p_noa", false);
+
+      // Outside lobby phase -> returns INVALID_PHASE error
+      host.broadcast(makeTestRoom({ code: "RDY01", phase: "input" }), sanitizeRoomForPeer);
+      connNoa.simulateData({
+        type: "SET_READY",
+        playerId: "p_noa",
+        ready: true,
+      });
+      expect(connNoa.sent.at(-1)).toMatchObject({ type: "ERROR", code: "INVALID_PHASE" });
+      expect(onClientSetReady).toHaveBeenCalledTimes(2);
+
+      host.dispose();
+    });
+
+    it("clientTransport.setReady sends SET_READY when connected and returns false when disconnected", async () => {
+      const peerNet = new MockPeerNetwork();
+      const onClientSetReady = vi.fn();
+
+      const host = createHostTransport(
+        {
+          onPeerStatusChange: vi.fn(),
+          onClientJoin: (_id, nick) => ({ accepted: true, assignedNickname: nick }),
+          onClientSetReady,
+          onClientSubmit: vi.fn(),
+          onClientLeave: vi.fn(),
+          onPeerDisconnected: vi.fn(),
+        },
+        {
+          peerFactory: peerNet.createPeer,
+          broadcastChannelFactory: () => null,
+        },
+      );
+
+      host.start("RDY02");
+      await flushMicrotasks();
+
+      const client = createClientTransport(
+        {
+          onStatusChange: vi.fn(),
+          onJoinAck: vi.fn(),
+          onRoomSync: vi.fn(),
+          onKicked: vi.fn(),
+          onError: vi.fn(),
+          onHostDisconnected: vi.fn(),
+        },
+        {
+          peerFactory: peerNet.createPeer,
+          broadcastChannelFactory: () => null,
+          localProbeTimeoutMs: 5,
+        },
+      );
+
+      // Before connecting -> returns false
+      expect(client.setReady?.(true)).toBe(false);
+
+      client.connect("RDY02", "p_noa", "נועה", false);
+      vi.advanceTimersByTime(50);
+      await flushMicrotasks();
+
+      expect(client.setReady?.(true)).toBe(true);
+      await flushMicrotasks();
+      expect(onClientSetReady).toHaveBeenCalledTimes(1);
+      expect(onClientSetReady).toHaveBeenLastCalledWith("p_noa", true);
+
+      expect(client.setReady?.(false)).toBe(true);
+      await flushMicrotasks();
+      expect(onClientSetReady).toHaveBeenCalledTimes(2);
+      expect(onClientSetReady).toHaveBeenLastCalledWith("p_noa", false);
+
+      client.dispose();
+      expect(client.setReady?.(true)).toBe(false);
+      host.dispose();
     });
   });
 
