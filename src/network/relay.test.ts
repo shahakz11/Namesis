@@ -1,4 +1,3 @@
-import type { Context } from "@netlify/functions";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { areAllActiveSubmitted, sanitizeRoomForPeer } from "@/engine";
 import {
@@ -15,6 +14,7 @@ import handler, {
   type BlobSetOptions,
   type BlobStoreLike,
   type BlobWriteResult,
+  type RoomRequestContext as Context,
   clearPresenceCacheForTests,
   getMemoryStoreSetCountForTests,
   listMemoryStoreKeysForTests,
@@ -24,7 +24,7 @@ import handler, {
   setMaxMemoryRoomsForTests,
   setStoreForTests,
   UNPOLLED_SENDER_GRACE_MS,
-} from "../../netlify/functions/room";
+} from "../../server/room";
 import { createClientTransport, createHostTransport, type FetchLike, type PeerLike } from "./index";
 import {
   BROADCAST_CHANNEL_NAME,
