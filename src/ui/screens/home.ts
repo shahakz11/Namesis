@@ -31,7 +31,6 @@ import { COUNTRY_META, getCountryMeta } from "@/data/countryMeta";
 import { NAMES_DB_COUNT } from "@/data/namesMeta";
 import {
   formatDailyCountdown,
-  formatDailyRarityGrid,
   getDailyDateKey,
   getDailyPuzzleNumber,
   getMsUntilNextDailyReset,
@@ -50,6 +49,7 @@ import {
 } from "@/types";
 import { announcePolite } from "../announcer";
 import { createAvatarControlGroup } from "../components/avatarControlGroup";
+import { createDailyRarityGrid } from "../components/dailyRarityGrid";
 import { createRecoveryActionButton, createRecoveryBanner } from "../components/recoveryBanner";
 import { createSoloCareerStrip } from "../components/soloCareerStrip";
 import {
@@ -109,6 +109,7 @@ export interface HomeScreenCallbacks {
   ) => void;
   onNicknameChange?: (nickname: string) => void;
   onAvatarChange?: (avatar: PlayerAvatar) => void;
+  onNotify?: (message: string) => void;
   onClearDeepLink: () => void;
   onResumeSession?: (roomCode: string, nickname: string) => void;
   onDismissResumeSession?: () => void;
@@ -430,6 +431,9 @@ export function createHomeScreen(
     onChange: (next) => {
       callbacks.onAvatarChange?.(next);
     },
+    onError: (message) => {
+      callbacks.onNotify?.(message);
+    },
   });
 
   const submitJoin = (asSpectator = false): void => {
@@ -455,7 +459,7 @@ export function createHomeScreen(
     {
       id: "btn-home-join-spectator",
       className:
-        "w-full min-h-[44px] rounded-xl bg-gradient-to-r from-indigo-500 to-cyan-500 hover:brightness-110 disabled:opacity-50 disabled:cursor-not-allowed text-white font-black text-sm px-4 inline-flex items-center justify-center gap-2 shadow-lg shadow-cyan-950/40 transition",
+        "w-full min-h-[44px] rounded-xl bg-gradient-to-r from-indigo-600 to-cyan-700 hover:from-indigo-700 hover:to-cyan-800 disabled:opacity-50 disabled:cursor-not-allowed text-white font-black text-sm px-4 inline-flex items-center justify-center gap-2 shadow-lg shadow-cyan-950/40 transition",
       attrs: { type: "button", hidden: true },
       on: {
         click: () => {
@@ -1074,7 +1078,6 @@ export function createHomeScreen(
 
     let dailyMiddleContent: HTMLElement;
     if (todayResult) {
-      const gridText = formatDailyRarityGrid(todayResult.rounds);
       const dailyCountry = dailyState.country ?? DEFAULT_COUNTRY_CODE;
       const countdownEl = el("bdi", {
         id: "home-daily-countdown",
@@ -1109,11 +1112,11 @@ export function createHomeScreen(
         el(
           "div",
           { className: "flex items-center gap-2.5" },
-          el("span", {
+          createDailyRarityGrid({
+            tag: "span",
             id: "home-daily-grid-preview",
             className: "text-base tracking-wider leading-none",
-            attrs: { dir: "ltr", "aria-label": `טבלת נדירות: ${gridText}` },
-            text: gridText,
+            rounds: todayResult.rounds,
           }),
           el("span", {
             id: "home-daily-score",

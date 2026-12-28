@@ -472,6 +472,45 @@ export function formatDailyRarityGrid(rounds: readonly DailyRoundOutcome[]): str
 }
 
 /**
+ * Plain-text emoji-free Hebrew rarity tier labels aligned with `RARITY_TIER_META`
+ * in `src/ui/components/roundBadges.ts`, plus `"החמצה"` for missed/invalid rounds.
+ */
+export const RARITY_TIER_LABEL: Readonly<Record<DailyRoundOutcome, string>> = Object.freeze({
+  legendary: "אגדי",
+  very_rare: "נדיר מאוד",
+  rare: "נדיר",
+  familiar: "מוכר",
+  mainstream: "נפוץ",
+  miss: "החמצה",
+});
+
+export interface FormatDailyRarityGridLabelOptions {
+  /** Optional prefix prepended before the round-by-round summary (default: `"טבלת נדירות"`). */
+  prefix?: string;
+}
+
+/**
+ * Formats a sequence of daily round outcomes into an emoji-free, screen-reader-friendly
+ * Hebrew round-by-round summary.
+ */
+export function formatDailyRarityGridLabel(
+  rounds: readonly DailyRoundOutcome[],
+  options?: FormatDailyRarityGridLabelOptions,
+): string {
+  const prefix = options?.prefix?.trim() || "טבלת נדירות";
+  if (rounds.length === 0) {
+    return `${prefix}: ללא סיבובים`;
+  }
+  const summary = rounds
+    .map(
+      (outcome, index) =>
+        `סיבוב ${index + 1} ${RARITY_TIER_LABEL[outcome] ?? RARITY_TIER_LABEL.miss}`,
+    )
+    .join(", ");
+  return `${prefix}: ${summary}`;
+}
+
+/**
  * Extracts a player's round-by-round rarity outcomes (`RarityTier | "miss"`) from `room.roundResults`
  * using `getRarityTier(count)` for valid rounds.
  */

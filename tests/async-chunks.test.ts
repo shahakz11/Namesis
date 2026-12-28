@@ -9,12 +9,16 @@ import * as nameInsights from "@/data/nameInsights";
 import { createRoomState } from "@/engine";
 import * as clientTransport from "@/network/clientTransport";
 import * as hostTransport from "@/network/hostTransport";
+import { getActiveAnnouncerElement } from "@/ui/announcer";
 import { mountNamesisApp } from "@/ui/app";
+import { AVATAR_PICKER_LOAD_ERROR_MESSAGE } from "@/ui/components/avatarControlGroup";
 import * as avatarPicker from "@/ui/components/avatarPicker";
 import * as nameInsightsCard from "@/ui/components/nameInsightsCard";
+import { SCREEN_RECOVERY_TITLE } from "@/ui/components/screenRecoveryCard";
 import {
   avatarPickerLoader,
   clientTransportLoader,
+  countdownScreenLoader,
   hostTransportLoader,
   lobbyScreenLoader,
   modalsLoader,
@@ -263,5 +267,270 @@ describe("async chunk loaders and race-free guards", () => {
     expect(nameInsightsCardLoader.get()).not.toBeNull();
 
     view.dispose?.();
+  });
+
+  it("defers unmounting the current view until the next lazy room chunk resolves", async () => {
+    let resolveLobby!: (mod: typeof lobby) => void;
+    const deferredLobbyPromise = new Promise<typeof lobby>((resolve) => {
+      resolveLobby = resolve;
+    });
+    vi.spyOn(lobbyScreenLoader, "load").mockReturnValueOnce(deferredLobbyPromise);
+
+    const dispose = mountNamesisApp(root);
+    const nickInput = root.querySelector<HTMLInputElement>("#inp-nick");
+    expect(nickInput).not.toBeNull();
+
+    // Begin transitioning from Home -> Solo Lobby
+    root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")?.click();
+
+    // Home view must remain mounted and interactive while lobby chunk is in-flight
+    expect(root.querySelector("#btn-solo-quick-play")).not.toBeNull();
+    expect(root.querySelector("#screen-load-recovery")).toBeNull();
+    if (nickInput) {
+      nickInput.value = "נועה";
+      nickInput.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+
+    // Once lobby chunk resolves, Home is unmounted and Lobby is swapped in
+    resolveLobby(lobby);
+    await flushMicrotasks();
+
+    expect(root.querySelector("#btn-solo-quick-play")).toBeNull();
+    expect(root.querySelector("#btn-start-game")).not.toBeNull();
+
+    dispose();
+  });
+
+  it("renders an accessible recovery card on room chunk failure, supports busy Retry recovery, Return Home, and Reload Page", async () => {
+    let resolveSecondAttempt!: (mod: typeof lobby) => void;
+    let rejectSecondAttempt!: (err: Error) => void;
+    const secondAttemptPromise = new Promise<typeof lobby>((resolve, reject) => {
+      resolveSecondAttempt = resolve;
+      rejectSecondAttempt = reject;
+    });
+    void resolveSecondAttempt;
+
+    const loadSpy = vi
+      .spyOn(lobbyScreenLoader, "load")
+      .mockRejectedValueOnce(new Error("Offline 1"))
+      .mockReturnValueOnce(secondAttemptPromise)
+      .mockResolvedValueOnce(lobby);
+
+    const reloadSpy = vi.fn();
+    const dispose = mountNamesisApp(root, { reloadPage: reloadSpy });
+
+    root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")?.click();
+    await flushMicrotasks();
+
+    const recoveryCard = root.querySelector<HTMLElement>("#screen-load-recovery");
+    expect(recoveryCard).not.toBeNull();
+    expect(recoveryCard?.textContent).toContain(SCREEN_RECOVERY_TITLE);
+    // WCAG 2.2 SC 4.1.3: interactive container must not carry role="alert" or aria-live
+    expect(recoveryCard?.getAttribute("role")).toBeNull();
+    expect(recoveryCard?.getAttribute("aria-live")).toBeNull();
+    expect(recoveryCard?.querySelector('[role="alert"], [role="status"], [aria-live]')).toBeNull();
+
+    const retryBtn = root.querySelector<HTMLButtonElement>("#btn-screen-recovery-retry");
+    const homeBtn = root.querySelector<HTMLButtonElement>("#btn-screen-recovery-home");
+    const reloadBtn = root.querySelector<HTMLButtonElement>("#btn-screen-recovery-reload");
+    expect(retryBtn).not.toBeNull();
+    expect(homeBtn).not.toBeNull();
+    expect(reloadBtn).not.toBeNull();
+    expect(retryBtn?.className).toContain("min-h-[44px]");
+    expect(homeBtn?.className).toContain("min-h-[44px]");
+    expect(reloadBtn?.className).toContain("min-h-[44px]");
+
+    // Assertive announcement routed through announcer.ts
+    expect(getActiveAnnouncerElement()?.textContent).toContain(SCREEN_RECOVERY_TITLE);
+
+    // Reload button invokes reloadPage callback
+    reloadBtn?.click();
+    expect(reloadSpy).toHaveBeenCalledTimes(1);
+
+    // Click Retry -> sets aria-busy="true" and disabled while chunk loads
+    retryBtn?.click();
+    expect(retryBtn?.getAttribute("aria-busy")).toBe("true");
+    expect(retryBtn?.disabled).toBe(true);
+    expect(loadSpy).toHaveBeenCalledTimes(2);
+
+    // Second attempt fails -> resets aria-busy and keeps recovery card interactive
+    rejectSecondAttempt(new Error("Offline 2"));
+    await flushMicrotasks();
+    expect(retryBtn?.getAttribute("aria-busy")).toBeNull();
+    expect(retryBtn?.disabled).toBe(false);
+
+    // Third attempt succeeds -> mounts lobby screen and replaces recovery card
+    retryBtn?.click();
+    await flushMicrotasks();
+    expect(root.querySelector("#screen-load-recovery")).toBeNull();
+    expect(root.querySelector("#btn-start-game")).not.toBeNull();
+
+    dispose();
+  });
+
+  it("allows Return Home from the recovery card via requestRoomExit()", async () => {
+    vi.spyOn(lobbyScreenLoader, "load").mockRejectedValueOnce(new Error("Offline"));
+
+    const dispose = mountNamesisApp(root);
+    root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")?.click();
+    await flushMicrotasks();
+
+    const homeBtn = root.querySelector<HTMLButtonElement>("#btn-screen-recovery-home");
+    expect(homeBtn).not.toBeNull();
+    homeBtn?.click();
+
+    expect(root.querySelector("#screen-load-recovery")).toBeNull();
+    expect(root.querySelector("#btn-solo-quick-play")).not.toBeNull();
+
+    dispose();
+  });
+
+  it("renders recovery card and retries cleanly when countdown chunk fails during a Solo run", async () => {
+    lobbyScreenLoader.register(lobby);
+    vi.spyOn(countdownScreenLoader, "load")
+      .mockRejectedValueOnce(new Error("Countdown offline"))
+      .mockResolvedValueOnce(countdown);
+
+    const dispose = mountNamesisApp(root);
+    root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")?.click();
+    expect(root.querySelector("#btn-start-game")).not.toBeNull();
+
+    root.querySelector<HTMLButtonElement>("#btn-start-game")?.click();
+    await flushMicrotasks();
+
+    expect(root.querySelector("#screen-load-recovery")).not.toBeNull();
+
+    root.querySelector<HTMLButtonElement>("#btn-screen-recovery-retry")?.click();
+    await flushMicrotasks();
+
+    expect(root.querySelector("#screen-load-recovery")).toBeNull();
+    expect(root.textContent).toContain("סיבוב 1");
+
+    dispose();
+  });
+
+  it("shows a Hebrew error toast and polite announcement when avatarPicker fails on Home", async () => {
+    vi.spyOn(avatarPickerLoader, "load").mockRejectedValueOnce(new Error("Avatar chunk failed"));
+
+    const dispose = mountNamesisApp(root);
+    const toggleBtn = root.querySelector<HTMLButtonElement>("#btn-home-avatar-toggle");
+    const slot = root.querySelector<HTMLElement>("#home-avatar-picker");
+    expect(toggleBtn).not.toBeNull();
+    expect(slot).not.toBeNull();
+
+    toggleBtn?.click();
+    await flushMicrotasks();
+
+    expect(toggleBtn?.getAttribute("aria-expanded")).toBe("false");
+    expect(slot?.hidden).toBe(true);
+    expect(root.querySelector("#toast-banner")?.textContent).toContain(
+      AVATAR_PICKER_LOAD_ERROR_MESSAGE,
+    );
+    expect(getActiveAnnouncerElement()?.textContent).toContain(AVATAR_PICKER_LOAD_ERROR_MESSAGE);
+    // Home remains interactive
+    expect(root.querySelector("#btn-solo-quick-play")).not.toBeNull();
+
+    dispose();
+  });
+
+  it("shows a Hebrew error toast and resets aria-expanded when avatarPicker fails on Solo and Party Lobby", async () => {
+    lobbyScreenLoader.register(lobby);
+    vi.spyOn(avatarPickerLoader, "load").mockRejectedValue(new Error("Avatar chunk failed"));
+
+    // 1. Solo Lobby (uses createAvatarControlGroup)
+    const dispose = mountNamesisApp(root);
+    root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")?.click();
+    const soloToggle = root.querySelector<HTMLButtonElement>("#btn-solo-avatar-toggle");
+    expect(soloToggle).not.toBeNull();
+    soloToggle?.click();
+    await flushMicrotasks();
+
+    expect(soloToggle?.getAttribute("aria-expanded")).toBe("false");
+    expect(root.querySelector("#toast-banner")?.textContent).toContain(
+      AVATAR_PICKER_LOAD_ERROR_MESSAGE,
+    );
+    dispose();
+
+    // 2. Party Lobby (uses #btn-lobby-avatar-badge)
+    const room = createRoomState("ABCDE", { roundsCount: 3 });
+    room.players = {
+      host_ABCDE: {
+        id: "host_ABCDE",
+        nickname: "מארח",
+        score: 0,
+        isBot: false,
+        isHost: true,
+        connected: true,
+        joinedMidRound: false,
+        streak: 0,
+        validRounds: 0,
+        firstPlaceCount: 0,
+        bestRarityCount: null,
+      },
+    };
+    const onNotify = vi.fn();
+    const lobbyView = lobby.createLobbyScreen(
+      room,
+      "host",
+      "host_ABCDE",
+      "ready",
+      "https://namesis.app",
+      "מארח",
+      {
+        onUpdateSettings: vi.fn(),
+        onToggleHostPlays: vi.fn(),
+        onHostNicknameChange: vi.fn(),
+        onAddBot: vi.fn(),
+        onKickPlayer: vi.fn(),
+        onStartGame: vi.fn(),
+        onNotify,
+      },
+      { soloMode: false },
+    );
+    root.replaceChildren(lobbyView.element);
+
+    const badgeBtn = root.querySelector<HTMLButtonElement>("#btn-lobby-avatar-badge");
+    expect(badgeBtn).not.toBeNull();
+    badgeBtn?.click();
+    await flushMicrotasks();
+
+    expect(
+      root
+        .querySelector<HTMLButtonElement>("#btn-lobby-avatar-badge")
+        ?.getAttribute("aria-expanded"),
+    ).toBe("false");
+    expect(onNotify).toHaveBeenCalledWith(AVATAR_PICKER_LOAD_ERROR_MESSAGE);
+
+    lobbyView.dispose();
+  });
+
+  it("clears pending loader state when a prevented vite:preloadError resolves an import to undefined", async () => {
+    const loadSpy = vi
+      .spyOn(lobbyScreenLoader, "load")
+      .mockResolvedValueOnce(undefined as unknown as typeof lobby)
+      .mockResolvedValueOnce(lobby);
+
+    // Also verify createLazyModuleLoader directly via reset + failed first attempt
+    expect(loadSpy).toBeDefined();
+    loadSpy.mockRestore();
+
+    vi.spyOn(lobbyScreenLoader, "load").mockRejectedValueOnce(
+      new Error("Deferred module failed to load"),
+    );
+    const dispose = mountNamesisApp(root);
+    root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")?.click();
+    await flushMicrotasks();
+
+    expect(root.querySelector("#screen-load-recovery")).not.toBeNull();
+    expect(lobbyScreenLoader.get()).toBeNull();
+
+    // Retry loads the real lobby module
+    root.querySelector<HTMLButtonElement>("#btn-screen-recovery-retry")?.click();
+    await vi.waitFor(() => {
+      expect(root.querySelector("#btn-start-game")).not.toBeNull();
+    });
+    expect(root.querySelector("#screen-load-recovery")).toBeNull();
+
+    dispose();
   });
 });

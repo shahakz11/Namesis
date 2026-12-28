@@ -12,6 +12,7 @@ import {
   savePlayerProfile,
 } from "@/network";
 import { mountNamesisApp } from "./app";
+import { createDailyRarityGrid } from "./components/dailyRarityGrid";
 import { openDailySummaryModal } from "./modals";
 import { createHomeScreen } from "./screens/home";
 import { createPodiumScreen } from "./screens/podium";
@@ -124,7 +125,16 @@ describe("Daily Challenge UI", () => {
     expect(home.element.querySelector("#home-daily-completed-badge")?.textContent).toContain(
       "הושלם",
     );
-    expect(home.element.querySelector("#home-daily-grid-preview")?.textContent).toBe("🟪🟨🟩🟦⬜");
+    const homeGrid = home.element.querySelector("#home-daily-grid-preview");
+    expect(homeGrid?.textContent).toBe("🟪🟨🟩🟦⬜");
+    expect(homeGrid?.tagName).toBe("SPAN");
+    expect(homeGrid?.getAttribute("role")).toBe("img");
+    expect(homeGrid?.getAttribute("dir")).toBe("ltr");
+    expect(homeGrid?.getAttribute("aria-label")).toBe(
+      "טבלת נדירות: סיבוב 1 אגדי, סיבוב 2 נדיר מאוד, סיבוב 3 נדיר, סיבוב 4 מוכר, סיבוב 5 נפוץ",
+    );
+    const homeGridEmojiSpan = homeGrid?.querySelector('span[aria-hidden="true"]');
+    expect(homeGridEmojiSpan?.textContent).toBe("🟪🟨🟩🟦⬜");
     expect(home.element.querySelector("#home-daily-score")?.textContent).toContain("430");
     expect(home.element.querySelector("#home-daily-countdown")?.textContent).toMatch(
       /^\d{2}:\d{2}:\d{2}$/,
@@ -159,7 +169,15 @@ describe("Daily Challenge UI", () => {
     const modal = root.querySelector("#daily-summary-modal");
     expect(modal).not.toBeNull();
     expect(modal?.textContent).toContain(`#${puzzleNum}`);
-    expect(modal?.querySelector("#daily-modal-rarity-grid")?.textContent).toBe("🟪🟪🟨🟩🟦");
+    const modalGrid = modal?.querySelector("#daily-modal-rarity-grid");
+    expect(modalGrid?.textContent).toBe("🟪🟪🟨🟩🟦");
+    expect(modalGrid?.tagName).toBe("DIV");
+    expect(modalGrid?.getAttribute("role")).toBe("img");
+    expect(modalGrid?.getAttribute("dir")).toBe("ltr");
+    expect(modalGrid?.getAttribute("aria-label")).toBe(
+      "טבלת נדירות: סיבוב 1 אגדי, סיבוב 2 אגדי, סיבוב 3 נדיר מאוד, סיבוב 4 נדיר, סיבוב 5 מוכר",
+    );
+    expect(modalGrid?.querySelector('span[aria-hidden="true"]')?.textContent).toBe("🟪🟪🟨🟩🟦");
     expect(modal?.textContent).toContain("460");
     // Did not start a duplicate game
     expect(root.querySelector("#btn-solo-quick-play")).not.toBeNull();
@@ -227,9 +245,15 @@ describe("Daily Challenge UI", () => {
     );
 
     expect(podium.element.querySelector("#podium-daily-summary-card")).not.toBeNull();
-    expect(podium.element.querySelector("#podium-daily-rarity-grid")?.textContent).toBe(
-      "🟪🟨🟩🟦⬜",
+    const podiumGrid = podium.element.querySelector("#podium-daily-rarity-grid");
+    expect(podiumGrid?.textContent).toBe("🟪🟨🟩🟦⬜");
+    expect(podiumGrid?.tagName).toBe("DIV");
+    expect(podiumGrid?.getAttribute("role")).toBe("img");
+    expect(podiumGrid?.getAttribute("dir")).toBe("ltr");
+    expect(podiumGrid?.getAttribute("aria-label")).toBe(
+      "טבלת נדירות ללא ספוילרים: סיבוב 1 אגדי, סיבוב 2 נדיר מאוד, סיבוב 3 נדיר, סיבוב 4 מוכר, סיבוב 5 נפוץ",
     );
+    expect(podiumGrid?.querySelector('span[aria-hidden="true"]')?.textContent).toBe("🟪🟨🟩🟦⬜");
     expect(podium.element.querySelector("#btn-play-again")?.textContent?.trim()).toBe(
       "משחק סולו חופשי",
     );
@@ -507,5 +531,37 @@ describe("Daily Challenge UI", () => {
 
     handle.close();
     container.remove();
+  });
+
+  it("renders createDailyRarityGrid with role=img, emoji-free aria-label, aria-hidden emoji span, and preserved textContent", () => {
+    const grid = createDailyRarityGrid({
+      id: "custom-grid",
+      className: "select-all",
+      rounds: ["legendary", "miss", "mainstream"],
+      labelPrefix: "תוצאות",
+    });
+
+    expect(grid.tagName).toBe("DIV");
+    expect(grid.id).toBe("custom-grid");
+    expect(grid.className).toBe("select-all");
+    expect(grid.getAttribute("role")).toBe("img");
+    expect(grid.getAttribute("dir")).toBe("ltr");
+    expect(grid.getAttribute("aria-label")).toBe(
+      "תוצאות: סיבוב 1 אגדי, סיבוב 2 החמצה, סיבוב 3 נפוץ",
+    );
+    expect(grid.textContent).toBe("🟪⬛⬜");
+    expect(grid.children).toHaveLength(1);
+    expect(grid.firstElementChild?.tagName).toBe("SPAN");
+    expect(grid.firstElementChild?.getAttribute("aria-hidden")).toBe("true");
+    expect(grid.firstElementChild?.textContent).toBe("🟪⬛⬜");
+
+    const emptyGrid = createDailyRarityGrid({
+      tag: "span",
+      rounds: [],
+    });
+    expect(emptyGrid.tagName).toBe("SPAN");
+    expect(emptyGrid.getAttribute("role")).toBe("img");
+    expect(emptyGrid.getAttribute("aria-label")).toBe("טבלת נדירות: ללא סיבובים");
+    expect(emptyGrid.textContent).toBe("");
   });
 });

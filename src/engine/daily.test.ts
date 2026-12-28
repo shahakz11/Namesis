@@ -6,6 +6,7 @@ import {
   extractDailyRoundOutcomes,
   formatDailyCountdown,
   formatDailyRarityGrid,
+  formatDailyRarityGridLabel,
   formatDailyShareSummary,
   formatShareSummary,
   generateDailyConstraints,
@@ -19,6 +20,7 @@ import {
   hashDailySeed,
   isValidDailyDateKey,
   RARITY_TIER_EMOJI,
+  RARITY_TIER_LABEL,
 } from "@/engine";
 import {
   clearDailyChallengeState,
@@ -270,6 +272,41 @@ describe("daily challenge spoiler-free share summary", () => {
     expect(standalone).toContain("Namesis #1");
     expect(standalone).toContain("🟪🟨🟩🟦⬜");
     expect(standalone).toContain("רצף יום 1");
+  });
+
+  it("formats emoji-free Hebrew rarity grid labels for all outcomes, custom prefixes, and empty rounds", () => {
+    expect(RARITY_TIER_LABEL).toEqual({
+      legendary: "אגדי",
+      very_rare: "נדיר מאוד",
+      rare: "נדיר",
+      familiar: "מוכר",
+      mainstream: "נפוץ",
+      miss: "החמצה",
+    });
+
+    const allOutcomes = formatDailyRarityGridLabel([
+      "legendary",
+      "very_rare",
+      "rare",
+      "familiar",
+      "mainstream",
+      "miss",
+    ]);
+    expect(allOutcomes).toBe(
+      "טבלת נדירות: סיבוב 1 אגדי, סיבוב 2 נדיר מאוד, סיבוב 3 נדיר, סיבוב 4 מוכר, סיבוב 5 נפוץ, סיבוב 6 החמצה",
+    );
+    for (const emoji of Object.values(RARITY_TIER_EMOJI)) {
+      expect(allOutcomes).not.toContain(emoji);
+    }
+
+    expect(
+      formatDailyRarityGridLabel(["legendary", "miss"], {
+        prefix: "טבלת נדירות ללא ספוילרים",
+      }),
+    ).toBe("טבלת נדירות ללא ספוילרים: סיבוב 1 אגדי, סיבוב 2 החמצה");
+
+    expect(formatDailyRarityGridLabel([])).toBe("טבלת נדירות: ללא סיבובים");
+    expect(formatDailyRarityGridLabel([], { prefix: "   " })).toBe("טבלת נדירות: ללא סיבובים");
   });
 });
 

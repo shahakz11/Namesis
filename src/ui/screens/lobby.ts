@@ -33,6 +33,7 @@ import {
   getConstraintById,
   getConstraintsForCountry,
   getSpicyActiveConstraintIds,
+  normalizeCustomConstraintPool,
 } from "@/engine/constraints";
 import {
   type AppRole,
@@ -65,6 +66,7 @@ import {
   formatAvatarTriggerLabel,
 } from "../components/avatarBadge";
 import {
+  AVATAR_PICKER_LOAD_ERROR_MESSAGE,
   type AvatarControlGroupView,
   createAvatarControlGroup,
 } from "../components/avatarControlGroup";
@@ -274,22 +276,7 @@ export function resolveLobbyMode(mode: ConstraintMode): LobbyConstraintMode {
   return "classic";
 }
 
-export function normalizeCustomConstraintPool(
-  pool?: readonly ConstraintId[],
-  country: CountryCode = DEFAULT_COUNTRY_CODE,
-): ConstraintId[] {
-  if (!Array.isArray(pool) || pool.length === 0) return [];
-  const activeSet = new Set<ConstraintId>(getAllActiveConstraintIds(country));
-  const seen = new Set<ConstraintId>();
-  const normalized: ConstraintId[] = [];
-  for (const id of pool) {
-    if (activeSet.has(id) && !seen.has(id)) {
-      seen.add(id);
-      normalized.push(id);
-    }
-  }
-  return normalized;
-}
+export { normalizeCustomConstraintPool } from "@/engine/constraints";
 
 function formatCustomModeBadgeText(count: number): string {
   if (count <= 0) return "מותאם אישית";
@@ -807,6 +794,11 @@ export function createLobbyScreen(
                   if (!disposed && isLobbyPickerOpen) {
                     isLobbyPickerOpen = false;
                     renderPlayerList(currentRoom);
+                    if (callbacks.onNotify) {
+                      callbacks.onNotify(AVATAR_PICKER_LOAD_ERROR_MESSAGE);
+                    } else {
+                      announcePolite(AVATAR_PICKER_LOAD_ERROR_MESSAGE);
+                    }
                   }
                 });
             }
@@ -1329,6 +1321,12 @@ export function createLobbyScreen(
   let modePreviewTier: HTMLElement | null = null;
   let modePreviewText: HTMLElement | null = null;
   let customRuleDrawer: HTMLElement | null = null;
+  let customRuleListContainer: HTMLElement | null = null;
+  let customPresetAllBtn: HTMLButtonElement | null = null;
+  let customPresetClassicBtn: HTMLButtonElement | null = null;
+  let customPresetSpicyBtn: HTMLButtonElement | null = null;
+  let renderedCustomDrawerCountry: CountryCode | null = null;
+  let rebuildCustomRuleDrawer: ((country: CountryCode) => void) | null = null;
   let customPoolCountBadge: HTMLElement | null = null;
   let customPoolGuardrail: HTMLElement | null = null;
   let customPoolGuestPreviewBadge: HTMLElement | null = null;
@@ -1382,6 +1380,11 @@ export function createLobbyScreen(
   };
 
   const syncCustomDrawer = (mode: LobbyConstraintMode, pool?: readonly ConstraintId[]): void => {
+    const country = getRoomCountry();
+    if (renderedCustomDrawerCountry !== country && rebuildCustomRuleDrawer) {
+      rebuildCustomRuleDrawer(country);
+    }
+
     const isCustom = mode === "custom";
     if (customRuleDrawer) {
       customRuleDrawer.hidden = !isCustom;
@@ -1391,7 +1394,6 @@ export function createLobbyScreen(
       return;
     }
 
-    const country = getRoomCountry();
     const totalActiveConstraints = getAllActiveConstraintIds(country).length;
     const normalized = normalizeCustomConstraintPool(pool, country);
     const selectedSet = new Set<ConstraintId>(normalized);
@@ -1443,14 +1445,6 @@ export function createLobbyScreen(
 
   if (isHost) {
     const initialCountry = getRoomCountry(initialRoom);
-    const countryConstraints = getConstraintsForCountry(initialCountry);
-    const countryAllActiveIds = getAllActiveConstraintIds(initialCountry);
-    const countryClassicActiveIds = getClassicActiveConstraintIds(initialCountry);
-    const countrySpicyActiveIds = getSpicyActiveConstraintIds(initialCountry);
-    const countryClassicConstraints = countryConstraints.filter(
-      (c) => c.tier === "classic" && c.id !== "none",
-    );
-    const countrySpicyConstraints = countryConstraints.filter((c) => c.tier === "spicy");
     const initialPresets = getLobbyModePresets(initialCountry);
 
     const groupClass = soloMode
@@ -1530,11 +1524,11 @@ export function createLobbyScreen(
         "px-2.5 py-0.5 rounded-full bg-amber-400/15 border border-amber-400/35 text-amber-300 text-xs font-semibold",
     });
 
-    const presetAllBtn = el("button", {
+    customPresetAllBtn = el("button", {
       id: "btn-custom-preset-all",
       className:
         "min-h-[36px] px-2.5 py-1 rounded-lg bg-slate-800/80 border border-slate-700/70 hover:bg-slate-700 text-slate-200 text-xs font-semibold transition",
-      text: `הכל (${countryAllActiveIds.length})`,
+      text: "",
       attrs: { type: "button" },
       on: {
         click: () => {
@@ -1545,11 +1539,11 @@ export function createLobbyScreen(
       },
     });
 
-    const presetClassicBtn = el("button", {
+    customPresetClassicBtn = el("button", {
       id: "btn-custom-preset-classic",
       className:
         "min-h-[36px] px-2.5 py-1 rounded-lg bg-indigo-950/70 border border-indigo-500/35 hover:bg-indigo-900/70 text-indigo-200 text-xs font-semibold transition",
-      text: `קלאסי (${countryClassicActiveIds.length})`,
+      text: "",
       attrs: { type: "button" },
       on: {
         click: () => {
@@ -1560,11 +1554,11 @@ export function createLobbyScreen(
       },
     });
 
-    const presetSpicyBtn = el("button", {
+    customPresetSpicyBtn = el("button", {
       id: "btn-custom-preset-spicy",
       className:
         "min-h-[36px] px-2.5 py-1 rounded-lg bg-rose-950/60 border border-rose-500/35 hover:bg-rose-900/60 text-rose-200 text-xs font-semibold transition",
-      text: `חריף 🌶️ (${countrySpicyActiveIds.length})`,
+      text: "",
       attrs: { type: "button" },
       on: {
         click: () => {
@@ -1682,13 +1676,52 @@ export function createLobbyScreen(
       className: "text-amber-300 font-semibold",
     });
 
+    customRuleListContainer = el("div", {
+      id: "custom-rule-list-container",
+      className: "space-y-4",
+      attrs: { dir: initialCountry === "US" ? "ltr" : "rtl" },
+      dataset: { customRuleList: "true" },
+    });
+
+    rebuildCustomRuleDrawer = (country: CountryCode): void => {
+      customRuleItems.clear();
+      const countryConstraints = getConstraintsForCountry(country);
+      const countryAllActiveIds = getAllActiveConstraintIds(country);
+      const countryClassicActiveIds = getClassicActiveConstraintIds(country);
+      const countrySpicyActiveIds = getSpicyActiveConstraintIds(country);
+      const countryClassicConstraints = countryConstraints.filter(
+        (c) => c.tier === "classic" && c.id !== "none",
+      );
+      const countrySpicyConstraints = countryConstraints.filter((c) => c.tier === "spicy");
+
+      if (customPresetAllBtn) {
+        customPresetAllBtn.textContent = `הכל (${countryAllActiveIds.length})`;
+      }
+      if (customPresetClassicBtn) {
+        customPresetClassicBtn.textContent = `קלאסי (${countryClassicActiveIds.length})`;
+      }
+      if (customPresetSpicyBtn) {
+        customPresetSpicyBtn.textContent = `חריף 🌶️ (${countrySpicyActiveIds.length})`;
+      }
+
+      if (customRuleListContainer) {
+        customRuleListContainer.setAttribute("dir", country === "US" ? "ltr" : "rtl");
+        customRuleListContainer.replaceChildren(
+          buildRuleSection("קלאסי", "classic", countryClassicConstraints),
+          buildRuleSection("חריף 🌶️", "spicy", countrySpicyConstraints),
+        );
+      }
+
+      renderedCustomDrawerCountry = country;
+    };
+
     customRuleDrawer = el(
       "div",
       {
         id: "custom-rule-pool-drawer",
         className:
           "rounded-2xl bg-slate-950/75 border border-amber-400/25 p-3.5 sm:p-4 space-y-3.5 text-start",
-        attrs: { dir: initialCountry === "US" ? "ltr" : "rtl", hidden: initialMode !== "custom" },
+        attrs: { dir: "rtl", hidden: initialMode !== "custom" },
       },
       el(
         "div",
@@ -1705,18 +1738,13 @@ export function createLobbyScreen(
         el(
           "div",
           { className: "flex flex-wrap items-center gap-1.5" },
-          presetAllBtn,
-          presetClassicBtn,
-          presetSpicyBtn,
+          customPresetAllBtn,
+          customPresetClassicBtn,
+          customPresetSpicyBtn,
         ),
       ),
       customPoolGuardrail,
-      el(
-        "div",
-        { className: "space-y-4" },
-        buildRuleSection("קלאסי", "classic", countryClassicConstraints),
-        buildRuleSection("חריף 🌶️", "spicy", countrySpicyConstraints),
-      ),
+      customRuleListContainer,
       el(
         "div",
         {
@@ -2002,6 +2030,9 @@ export function createLobbyScreen(
       toggleBorderClass: "border-slate-700/75",
       onChange: (next) => {
         callbacks.onUpdateAvatar?.(next);
+      },
+      onError: (message) => {
+        callbacks.onNotify?.(message);
       },
     });
 

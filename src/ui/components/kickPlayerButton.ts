@@ -7,7 +7,7 @@ import { X } from "lucide";
 import type { Player } from "@/types";
 import { el, icon } from "../dom";
 
-export const KICK_CONFIRM_TIMEOUT_MS = 6_000;
+export const KICK_CONFIRM_TIMEOUT_MS = 0;
 
 export const KICK_ARMED_ROW_CLASS =
   "bg-rose-950/25 border-rose-400/50 shadow-[0_0_16px_rgba(244,63,94,0.12)]";
@@ -85,7 +85,8 @@ export interface KickConfirmationController {
 
 /**
  * Shared state controller for two-tap inline kick confirmation.
- * Handles arming, auto-timeout disarmament, Escape cancellation, and outside pointerdown dismissal.
+ * Handles arming, optional timeout disarmament (disabled by default via timeoutMs = 0),
+ * Escape cancellation, and outside pointerdown dismissal.
  */
 export function createKickConfirmationController(
   options: KickConfirmationControllerOptions,
