@@ -4,6 +4,11 @@
 
 export { type DocumentTitleOptions, formatDocumentTitle, mountNamesisApp } from "./app";
 export {
+  createDailyRarityGrid,
+  type DailyRarityGridOptions,
+  type DailyRarityGridTag,
+} from "./components/dailyRarityGrid";
+export {
   createHostStatusBanner,
   type HostBannerAlertStatus,
   type HostStatusBannerCallbacks,
