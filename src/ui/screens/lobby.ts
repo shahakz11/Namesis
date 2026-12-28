@@ -1527,6 +1527,10 @@ export function createLobbyScreen(
     }
 
     const isCustom = mode === "custom";
+    const customModeBtn = modeBtns.get("custom");
+    if (customModeBtn) {
+      customModeBtn.setAttribute("aria-expanded", String(isCustom));
+    }
     if (customRuleDrawer) {
       customRuleDrawer.hidden = !isCustom;
     }
@@ -1607,6 +1611,12 @@ export function createLobbyScreen(
         attrs: {
           type: "button",
           "aria-pressed": String(active),
+          ...(mode === "custom"
+            ? {
+                "aria-controls": "custom-rule-pool-drawer",
+                "aria-expanded": String(active),
+              }
+            : {}),
         },
         dataset: { constraintMode: mode },
         on: {
@@ -1668,7 +1678,7 @@ export function createLobbyScreen(
     customPresetAllBtn = el("button", {
       id: "btn-custom-preset-all",
       className:
-        "min-h-[36px] px-2.5 py-1 rounded-lg bg-slate-800/80 border border-slate-700/70 hover:bg-slate-700 text-slate-200 text-xs font-semibold transition",
+        "min-h-[44px] px-2.5 py-1 rounded-lg bg-slate-800/80 border border-slate-700/70 hover:bg-slate-700 text-slate-200 text-xs font-semibold transition",
       text: "",
       attrs: { type: "button" },
       on: {
@@ -1683,7 +1693,7 @@ export function createLobbyScreen(
     customPresetClassicBtn = el("button", {
       id: "btn-custom-preset-classic",
       className:
-        "min-h-[36px] px-2.5 py-1 rounded-lg bg-indigo-950/70 border border-indigo-500/35 hover:bg-indigo-900/70 text-indigo-200 text-xs font-semibold transition",
+        "min-h-[44px] px-2.5 py-1 rounded-lg bg-indigo-950/70 border border-indigo-500/35 hover:bg-indigo-900/70 text-indigo-200 text-xs font-semibold transition",
       text: "",
       attrs: { type: "button" },
       on: {
@@ -1698,7 +1708,7 @@ export function createLobbyScreen(
     customPresetSpicyBtn = el("button", {
       id: "btn-custom-preset-spicy",
       className:
-        "min-h-[36px] px-2.5 py-1 rounded-lg bg-rose-950/60 border border-rose-500/35 hover:bg-rose-900/60 text-rose-200 text-xs font-semibold transition",
+        "min-h-[44px] px-2.5 py-1 rounded-lg bg-rose-950/60 border border-rose-500/35 hover:bg-rose-900/60 text-rose-200 text-xs font-semibold transition",
       text: "",
       attrs: { type: "button" },
       on: {
@@ -1715,7 +1725,7 @@ export function createLobbyScreen(
       className:
         "rounded-xl border border-amber-400/40 bg-amber-500/15 px-3 py-2 text-xs font-semibold text-amber-200",
       text: "חובה להשאיר לפחות חוק אחד פעיל במצב מותאם אישית",
-      attrs: { role: "status", "aria-live": "polite", hidden: true },
+      attrs: { hidden: true },
     });
 
     const buildRuleSection = (
@@ -2713,6 +2723,9 @@ export function createLobbyScreen(
         const isActive = activeMode === mode;
         btn.className = pillClass(isActive);
         btn.setAttribute("aria-pressed", String(isActive));
+        if (mode === "custom") {
+          btn.setAttribute("aria-expanded", String(isActive));
+        }
       }
       updateModePreview(activeMode);
       syncCustomDrawer(activeMode, room.settings.customConstraintPool);

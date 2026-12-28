@@ -2,7 +2,8 @@
  * Safe sessionStorage & localStorage persistence with TTL pruning and private-mode guards.
  */
 
-import { type DailyRoundOutcome, getPreviousDateKey, isValidDailyDateKey } from "@/engine/daily";
+import { getPreviousDateKey, isValidDailyDateKey } from "@/engine/daily";
+import type { DailyRoundOutcome } from "@/engine/dailyRarity";
 import {
   type AvatarColor,
   type AvatarEmoji,

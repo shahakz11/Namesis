@@ -29,7 +29,7 @@ import {
   formatDailyRarityGridLabel,
   RARITY_TIER_EMOJI,
   RARITY_TIER_LABEL,
-} from "./daily";
+} from "./dailyRarity";
 import type { NameDatabase } from "./database";
 import { getCountryNormalizer } from "./normalize";
 

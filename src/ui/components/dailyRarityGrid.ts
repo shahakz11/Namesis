@@ -10,7 +10,7 @@ import {
   type DailyRoundOutcome,
   formatDailyRarityGrid,
   formatDailyRarityGridLabel,
-} from "@/engine/daily";
+} from "@/engine/dailyRarity";
 import { el } from "../dom";
 
 export type DailyRarityGridTag = "span" | "div";

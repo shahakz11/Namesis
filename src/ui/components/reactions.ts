@@ -8,10 +8,12 @@
  */
 
 import { type AvatarColor, REACTION_EMOJIS, type ReactionBurst, type ReactionEmoji } from "@/types";
+import { announcePolite } from "../announcer";
 import { el, isReducedMotion } from "../dom";
 import { AVATAR_COLOR_STYLES } from "./avatarBadge";
 
 export const MAX_CONCURRENT_REACTION_NODES = 12;
+export const REACTION_ANNOUNCE_THROTTLE_MS = 1_500;
 const REDUCED_MOTION_MAX_CHIPS = 6;
 const REACTION_LIFETIME_MS = 2_800;
 const ACTIVE_BUTTON_HIGHLIGHT_MS = 650;
@@ -154,11 +156,16 @@ export interface ReactionOverlayHandle {
 
 function buildReactionPillContent(burst: ReactionBurst): HTMLElement[] {
   const tone = AVATAR_COLOR_STYLES[burst.avatarColor] ?? AVATAR_COLOR_STYLES.amber;
+  const label = REACTION_LABELS[burst.emoji] ?? burst.emoji;
   return [
     el("span", {
       className: "text-base leading-none shrink-0",
       text: burst.emoji,
       attrs: { "aria-hidden": "true" },
+    }),
+    el("span", {
+      className: "sr-only",
+      text: label,
     }),
     el(
       "span",
@@ -185,6 +192,44 @@ function buildReactionPillContent(burst: ReactionBurst): HTMLElement[] {
 export function createReactionOverlay(): ReactionOverlayHandle {
   const activeEntries: ActiveReactionEntry[] = [];
   let laneCursor = 0;
+  let lastAnnouncedAt: number | null = null;
+  let announceFlushTimer: number | null = null;
+  const pendingAnnouncementBursts: ReactionBurst[] = [];
+
+  const formatSingleBurstAnnouncement = (burst: ReactionBurst): string => {
+    const label = REACTION_LABELS[burst.emoji] ?? burst.emoji;
+    return `${burst.nickname}: ${label}`;
+  };
+
+  const flushPendingAnnouncements = (): void => {
+    announceFlushTimer = null;
+    if (pendingAnnouncementBursts.length === 0) return;
+    const queued = pendingAnnouncementBursts.splice(0, pendingAnnouncementBursts.length);
+    const lastBurst = queued[queued.length - 1];
+    if (!lastBurst) return;
+    lastAnnouncedAt = Date.now();
+    if (queued.length === 1) {
+      announcePolite(formatSingleBurstAnnouncement(lastBurst));
+      return;
+    }
+    announcePolite(`${queued.length} תגובות חדשות (${formatSingleBurstAnnouncement(lastBurst)})`);
+  };
+
+  const scheduleBurstAnnouncement = (burst: ReactionBurst): void => {
+    const now = Date.now();
+    const elapsed =
+      lastAnnouncedAt === null ? REACTION_ANNOUNCE_THROTTLE_MS : now - lastAnnouncedAt;
+    if (elapsed >= REACTION_ANNOUNCE_THROTTLE_MS && pendingAnnouncementBursts.length === 0) {
+      lastAnnouncedAt = now;
+      announcePolite(formatSingleBurstAnnouncement(burst));
+      return;
+    }
+    pendingAnnouncementBursts.push(burst);
+    if (announceFlushTimer === null && typeof window !== "undefined") {
+      const remainingMs = Math.max(0, REACTION_ANNOUNCE_THROTTLE_MS - elapsed);
+      announceFlushTimer = window.setTimeout(flushPendingAnnouncements, remainingMs);
+    }
+  };
 
   const floatingLayer = el("div", {
     className: "reaction-floating-layer pointer-events-none fixed inset-0 z-30 overflow-hidden",
@@ -196,9 +241,6 @@ export function createReactionOverlay(): ReactionOverlayHandle {
     className:
       "reaction-reduced-strip pointer-events-none fixed inset-x-0 bottom-3 z-30 mx-auto flex max-w-md flex-wrap items-center justify-center gap-1.5 px-3",
     attrs: {
-      role: "status",
-      "aria-live": "polite",
-      "aria-atomic": "false",
       hidden: true,
     },
     dataset: { reactionMode: "reduced-motion" },
@@ -231,6 +273,12 @@ export function createReactionOverlay(): ReactionOverlayHandle {
   };
 
   const clear = (): void => {
+    if (announceFlushTimer !== null && typeof window !== "undefined") {
+      window.clearTimeout(announceFlushTimer);
+      announceFlushTimer = null;
+    }
+    pendingAnnouncementBursts.length = 0;
+    lastAnnouncedAt = null;
     while (activeEntries.length > 0) {
       const entry = activeEntries.shift();
       if (!entry) break;
@@ -245,6 +293,7 @@ export function createReactionOverlay(): ReactionOverlayHandle {
   };
 
   const pushBurst = (burst: ReactionBurst): void => {
+    scheduleBurstAnnouncement(burst);
     const reduced = isReducedMotion();
     const borderClass = BUBBLE_BORDER_CLASSES[burst.avatarColor] ?? BUBBLE_BORDER_CLASSES.amber;
     const maxNodes = reduced

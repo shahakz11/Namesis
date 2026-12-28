@@ -118,7 +118,7 @@ import { el, icon, stopConfetti } from "./dom";
 import {
   clientTransportLoader,
   countdownScreenLoader,
-  databaseEngineLoader,
+  databaseLoader,
   hostStatusBannerLoader,
   hostTransportLoader,
   inputScreenLoader,
@@ -127,7 +127,7 @@ import {
   podiumScreenLoader,
   reactionsLoader,
   resultsScreenLoader,
-  scoringEngineLoader,
+  scoringLoader,
 } from "./lazyModules";
 import type {
   HostReconnectOverlayHandle,
@@ -694,7 +694,7 @@ export function mountNamesisApp(
       return existing;
     }
     const loadedRaw = getLoadedNamesDb(country);
-    const dbMod = databaseEngineLoader.get();
+    const dbMod = databaseLoader.get();
     if (loadedRaw && dbMod) {
       const created = dbMod.createNameDatabase(loadedRaw, { preNormalized: true, country });
       dbByCountry.set(country, created);
@@ -711,15 +711,18 @@ export function mountNamesisApp(
     if (existingPromise) {
       return existingPromise;
     }
-    const loaderPromise = databaseEngineLoader.load().then((dbMod) => {
-      const loadedRaw = getLoadedNamesDb(country);
-      if (loadedRaw) {
-        return dbMod.createNameDatabase(loadedRaw, { preNormalized: true, country });
-      }
-      return country === "IL"
-        ? dbMod.loadDefaultNameDatabase()
-        : dbMod.loadNameDatabaseForCountry(country);
-    });
+    const cachedDbMod = databaseLoader.get();
+    const loaderPromise = cachedDbMod
+      ? country === "IL"
+        ? cachedDbMod.loadDefaultNameDatabase()
+        : cachedDbMod.loadNameDatabaseForCountry(country)
+      : databaseLoader
+          .load()
+          .then((dbMod) =>
+            country === "IL"
+              ? dbMod.loadDefaultNameDatabase()
+              : dbMod.loadNameDatabaseForCountry(country),
+          );
     const pending = loaderPromise
       .then((loaded) => {
         dbByCountry.set(country, loaded);
@@ -1034,8 +1037,6 @@ export function mountNamesisApp(
       className:
         "min-h-[36px] px-2.5 sm:px-3 rounded-xl bg-cyan-500/15 border border-cyan-400/40 text-cyan-200 text-xs font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0",
       attrs: {
-        role: "status",
-        "aria-live": "polite",
         hidden: true,
       },
     },
@@ -1243,7 +1244,7 @@ export function mountNamesisApp(
       hostStatusBanner = mod.createHostStatusBanner({
         onReconnect: handleHostReconnect,
       });
-      if (screenMount.parentNode === root) {
+      if (!disposed && screenMount.parentNode === root) {
         root.insertBefore(hostStatusBanner.element, screenMount);
       }
     }
@@ -1300,11 +1301,14 @@ export function mountNamesisApp(
   ): ReactionOverlayHandle => {
     if (!reactionOverlay) {
       reactionOverlay = mod.createReactionOverlay();
-      root.insertBefore(reactionOverlay.element, toastRegion);
+      if (!disposed && toastRegion.parentNode === root) {
+        root.insertBefore(reactionOverlay.element, toastRegion);
+      }
     }
     return reactionOverlay;
   };
   const pushReactionBurst = (burst: ReactionBurst): void => {
+    if (disposed) return;
     const loaded = reactionsLoader.get();
     if (loaded) {
       ensureReactionOverlay(loaded).pushBurst(burst);
@@ -1333,6 +1337,7 @@ export function mountNamesisApp(
   const unmountRootAnnouncer = mountAnnouncerScope(root, "root");
 
   let lastHeaderLockState: boolean | null = null;
+  let lastAnnouncedSpectatorCount: number | null = null;
 
   const syncHeaderChrome = (): void => {
     const inRoom = screen === "room" && room !== null;
@@ -1378,9 +1383,11 @@ export function mountNamesisApp(
         headerLockBtn.setAttribute("aria-label", locked ? t("nav.lockedAria") : t("nav.openAria"));
         headerLockBtn.setAttribute("title", locked ? t("nav.locked") : t("nav.open"));
         headerLockBtn.dataset.roomLocked = String(locked);
+        const lockBase =
+          "min-h-[44px] min-w-[44px] px-2.5 sm:px-3.5 rounded-xl text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition";
         headerLockBtn.className = locked
-          ? "min-h-[44px] min-w-[44px] px-2.5 sm:px-3.5 rounded-xl bg-amber-400/20 hover:bg-amber-400/30 border border-amber-400/55 text-amber-200 text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition"
-          : "min-h-[44px] min-w-[44px] px-2.5 sm:px-3.5 rounded-xl glass-pill hover:bg-slate-800/90 text-slate-200 text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition";
+          ? `${lockBase} bg-amber-400/20 hover:bg-amber-400/30 border border-amber-400/55 text-amber-200`
+          : `${lockBase} glass-pill hover:bg-slate-800/90 text-slate-200`;
         headerLockBtn.replaceChildren(
           icon(
             locked ? Lock : LockOpen,
@@ -1397,9 +1404,7 @@ export function mountNamesisApp(
     helpBtnLabel.textContent = t("nav.help");
     helpBtn.setAttribute("aria-label", t("nav.help"));
     helpBtnLabel.className = inRoom ? "hidden sm:inline whitespace-nowrap" : "whitespace-nowrap";
-    helpBtn.className = inRoom
-      ? "min-h-[44px] min-w-[44px] px-2.5 sm:px-3.5 rounded-xl glass-pill hover:bg-slate-800/90 text-slate-100 text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition"
-      : "min-h-[44px] min-w-[44px] px-3.5 rounded-xl glass-pill hover:bg-slate-800/90 text-slate-100 text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition";
+    helpBtn.className = `min-h-[44px] min-w-[44px] ${inRoom ? "px-2.5 sm:px-3.5" : "px-3.5"} rounded-xl glass-pill hover:bg-slate-800/90 text-slate-100 text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition`;
     if (inRoom && room && !isSoloSession) {
       headerRoomCodeLabel.textContent = room.code;
       headerRoomPill.setAttribute("aria-label", t("nav.inviteCodeAria", { code: room.code }));
@@ -1415,10 +1420,23 @@ export function mountNamesisApp(
       } else {
         headerSpectatorCountLabel.textContent = "";
       }
+      if (lastAnnouncedSpectatorCount === null) {
+        lastAnnouncedSpectatorCount = spectatorCount;
+      } else if (lastAnnouncedSpectatorCount !== spectatorCount) {
+        lastAnnouncedSpectatorCount = spectatorCount;
+        announcePolite(
+          spectatorCount === 0
+            ? "אין צופים מחוברים בחדר"
+            : spectatorCount === 1
+              ? "צופה אחד מחובר בחדר"
+              : `${spectatorCount} צופים מחוברים בחדר`,
+        );
+      }
     } else {
       headerRoomCodeLabel.textContent = "";
       headerSpectatorPill.hidden = true;
       headerSpectatorCountLabel.textContent = "";
+      lastAnnouncedSpectatorCount = null;
     }
     syncHostStatusBanner();
   };
@@ -1917,17 +1935,17 @@ export function mountNamesisApp(
     }
 
     // Snapshot ranks before this round for leaderboard arrows (skip Round 1 where all players start tied at 0)
-    const scoringMod = scoringEngineLoader.get();
+    scoringLoader.prefetch();
+    databaseLoader.prefetch();
+    const scoringForRanks = scoringLoader.get();
     previousRanks =
-      room.round <= 1 || !scoringMod
+      room.round <= 1 || !scoringForRanks
         ? new Map()
         : new Map(
-            scoringMod
+            scoringForRanks
               .rankLeaderboard(Object.values(room.players), undefined, room.settings.country)
               .map((e) => [e.player.id, e.rank]),
           );
-    scoringEngineLoader.prefetch();
-    databaseEngineLoader.prefetch();
 
     // Admit any mid-round joiners cleanly for the upcoming round and clear lobby readiness
     for (const p of Object.values(room.players)) {
@@ -2612,8 +2630,10 @@ export function mountNamesisApp(
     }
 
     targetRoom.totalDuplicateCollisions += duplicateGroups.size;
-    targetRoom.mostConsistentPlayer =
-      scoringEngineLoader.get()?.computeMostConsistent(targetRoom) ?? null;
+    const scoringForAwards = scoringLoader.get();
+    if (scoringForAwards) {
+      targetRoom.mostConsistentPlayer = scoringForAwards.computeMostConsistent(targetRoom);
+    }
   };
 
   const finalizeRound = async (options?: {
@@ -2664,14 +2684,14 @@ export function mountNamesisApp(
         return;
       }
       failureStage = "scoring_failed";
+      const scoringMod = await scoringLoader.load();
+      if (isStaleFinalizingRound()) {
+        return;
+      }
       if (shouldFlushBots) {
         flushPendingBotGuesses(activeDb, true);
       }
       const submissions = room.submissions[targetRound] ?? {};
-      const scoringMod = await scoringEngineLoader.load();
-      if (isStaleFinalizingRound()) {
-        return;
-      }
       results = await scoringMod.scoreRound(
         activePlayers,
         submissions,
@@ -2757,21 +2777,21 @@ export function mountNamesisApp(
     resultsAutoAdvancePauseReason = null;
     if (room.round >= room.settings.roundsCount) {
       const activeCountry = room.settings.country ?? DEFAULT_COUNTRY_CODE;
+      const scoringMod = scoringLoader.get();
       if (activeDailyChallenge && localPlayerId) {
         const soloPlayer = getOwnRecordValue(room.players, localPlayerId);
-        const scoringMod = scoringEngineLoader.get();
-        if (soloPlayer && scoringMod) {
-          const standings = scoringMod.rankLeaderboard(
-            Object.values(room.players),
-            undefined,
-            room.settings.country,
-          );
+        if (soloPlayer) {
+          const standings = scoringMod
+            ? scoringMod.rankLeaderboard(
+                Object.values(room.players),
+                undefined,
+                room.settings.country,
+              )
+            : [];
           const soloEntry = standings.find((entry) => entry.player.id === localPlayerId);
-          const rounds = scoringMod.extractDailyRoundOutcomes(
-            room,
-            localPlayerId,
-            DAILY_ROUNDS_COUNT,
-          );
+          const rounds = scoringMod
+            ? scoringMod.extractDailyRoundOutcomes(room, localPlayerId, DAILY_ROUNDS_COUNT)
+            : [];
           const recorded = recordDailyChallengeResult(
             {
               dateKey: activeDailyChallenge.dateKey,
@@ -2794,13 +2814,14 @@ export function mountNamesisApp(
         }
       } else if (isSoloSession && localPlayerId) {
         const soloPlayer = getOwnRecordValue(room.players, localPlayerId);
-        const scoringMod = scoringEngineLoader.get();
-        if (soloPlayer && scoringMod) {
-          const standings = scoringMod.rankLeaderboard(
-            Object.values(room.players),
-            undefined,
-            room.settings.country,
-          );
+        if (soloPlayer) {
+          const standings = scoringMod
+            ? scoringMod.rankLeaderboard(
+                Object.values(room.players),
+                undefined,
+                room.settings.country,
+              )
+            : [];
           const soloEntry = standings.find((entry) => entry.player.id === localPlayerId);
           const matchRarest = findPlayerRarestValidName(room, localPlayerId);
           lastSoloMatchRarest = matchRarest;
@@ -3562,6 +3583,11 @@ export function mountNamesisApp(
     room = newRoom;
     screen = "room";
     isSoloSession = options.soloMode;
+    scoringLoader.prefetch();
+    if (!options.soloMode) {
+      hostStatusBannerLoader.prefetch();
+      reactionsLoader.prefetch();
+    }
     const newRoomCountry = newRoom.settings.country ?? DEFAULT_COUNTRY_CODE;
     activeDailyChallenge = options.dailyChallenge
       ? {
@@ -3727,10 +3753,13 @@ export function mountNamesisApp(
       localPlayerId = null;
     }
 
-    const resumedScoringMod = scoringEngineLoader.get();
-    previousRanks = resumedScoringMod
+    scoringLoader.prefetch();
+    hostStatusBannerLoader.prefetch();
+    reactionsLoader.prefetch();
+    const scoringForResume = scoringLoader.get();
+    previousRanks = scoringForResume
       ? new Map(
-          resumedScoringMod
+          scoringForResume
             .rankLeaderboard(
               Object.values(restoredRoom.players),
               undefined,
@@ -3739,8 +3768,6 @@ export function mountNamesisApp(
             .map((e) => [e.player.id, e.rank]),
         )
       : new Map();
-    scoringEngineLoader.prefetch();
-    databaseEngineLoader.prefetch();
 
     const transportGen = ++transportGeneration;
     const startResumedHostTransport = (
@@ -4285,19 +4312,18 @@ export function mountNamesisApp(
     const prevPhase = room?.phase ?? null;
     const prevRound = room?.round ?? 0;
 
+    scoringLoader.prefetch();
+    reactionsLoader.prefetch();
     if (room && prevPhase !== "results" && incoming.phase === "results") {
-      const incomingScoringMod = scoringEngineLoader.get();
+      const scoringForSync = scoringLoader.get();
       previousRanks =
-        incoming.round <= 1 || !incomingScoringMod
+        incoming.round <= 1 || !scoringForSync
           ? new Map()
           : new Map(
-              incomingScoringMod
+              scoringForSync
                 .rankLeaderboard(Object.values(room.players), undefined, room.settings.country)
                 .map((e) => [e.player.id, e.rank]),
             );
-    }
-    if (incoming.phase === "input" || incoming.phase === "countdown") {
-      scoringEngineLoader.prefetch();
     }
 
     room = incoming;
