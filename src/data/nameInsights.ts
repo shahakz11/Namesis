@@ -21,6 +21,7 @@ import {
   getCountryNormalizer,
   unifyFinalLetters,
 } from "@/engine/normalize";
+import { getLocale, t } from "@/i18n";
 import { getNameInsightsShardIndex } from "./nameInsightsShard";
 
 export interface NameInsightsDecade {
@@ -50,19 +51,43 @@ export interface NameInsights {
   attribution?: NameInsightsAttribution;
 }
 
-export const IL_INSIGHTS_ATTRIBUTION: NameInsightsAttribution = Object.freeze({
-  sourceName: "נתוני הלמ״ס הרשמיים",
-  shortSource: "למ״ס (1949–2024)",
-  yearRange: "1949–2024",
-  metricKind: "residents",
-});
+const IL_YEAR_RANGE = "1949–2024";
+const US_YEAR_RANGE = "1880–2025";
 
-export const US_INSIGHTS_ATTRIBUTION: NameInsightsAttribution = Object.freeze({
-  sourceName: "U.S. Social Security Administration (SSA)",
-  shortSource: "SSA (1880–2025)",
-  yearRange: "1880–2025",
-  metricKind: "births",
-});
+function createDynamicAttribution(
+  country: CountryCode,
+  yearRange: string,
+  metricKind: "residents" | "births",
+): NameInsightsAttribution {
+  const sourceNameKey = country === "US" ? "iUsS" : "iIlS";
+  const shortNameKey = country === "US" ? "iUsN" : "iIlN";
+  return Object.freeze({
+    get sourceName(): string {
+      return t(sourceNameKey);
+    },
+    get shortSource(): string {
+      return `${t(shortNameKey)} (${yearRange})`;
+    },
+    yearRange,
+    metricKind,
+  });
+}
+
+export const IL_INSIGHTS_ATTRIBUTION: NameInsightsAttribution = createDynamicAttribution(
+  "IL",
+  IL_YEAR_RANGE,
+  "residents",
+);
+
+export const US_INSIGHTS_ATTRIBUTION: NameInsightsAttribution = createDynamicAttribution(
+  "US",
+  US_YEAR_RANGE,
+  "births",
+);
+
+export function getNameInsightsAttribution(country: CountryCode): NameInsightsAttribution {
+  return country === "US" ? US_INSIGHTS_ATTRIBUTION : IL_INSIGHTS_ATTRIBUTION;
+}
 
 /**
  * Packed tuple layouts:
@@ -71,41 +96,57 @@ export const US_INSIGHTS_ATTRIBUTION: NameInsightsAttribution = Object.freeze({
  */
 type PackedInsightRow = readonly number[];
 
-interface DecadeMeta {
-  readonly label: string;
-  readonly shortLabel: string;
+interface DecadeSpec {
+  readonly heToken?: string;
+  readonly enToken?: string;
+  readonly fixedLabel?: string;
+  readonly fixedShortLabel?: string;
   readonly startYear: number;
   readonly endYear: number;
 }
 
-const IL_DECADE_META: readonly DecadeMeta[] = Object.freeze([
-  { label: "שנות ה-50", shortLabel: "50׳", startYear: 1949, endYear: 1959 },
-  { label: "שנות ה-60", shortLabel: "60׳", startYear: 1960, endYear: 1969 },
-  { label: "שנות ה-70", shortLabel: "70׳", startYear: 1970, endYear: 1979 },
-  { label: "שנות ה-80", shortLabel: "80׳", startYear: 1980, endYear: 1989 },
-  { label: "שנות ה-90", shortLabel: "90׳", startYear: 1990, endYear: 1999 },
-  { label: "שנות ה-2000", shortLabel: "2000׳", startYear: 2000, endYear: 2009 },
-  { label: "שנות ה-2010", shortLabel: "2010׳", startYear: 2010, endYear: 2019 },
-  { label: "2020–2024", shortLabel: "2020+", startYear: 2020, endYear: 2024 },
+const IL_DECADE_SPECS: readonly DecadeSpec[] = Object.freeze([
+  { heToken: "50", enToken: "1950", startYear: 1949, endYear: 1959 },
+  { heToken: "60", enToken: "1960", startYear: 1960, endYear: 1969 },
+  { heToken: "70", enToken: "1970", startYear: 1970, endYear: 1979 },
+  { heToken: "80", enToken: "1980", startYear: 1980, endYear: 1989 },
+  { heToken: "90", enToken: "1990", startYear: 1990, endYear: 1999 },
+  { heToken: "2000", enToken: "2000", startYear: 2000, endYear: 2009 },
+  { heToken: "2010", enToken: "2010", startYear: 2010, endYear: 2019 },
+  { fixedLabel: "2020–2024", fixedShortLabel: "2020+", startYear: 2020, endYear: 2024 },
 ]);
 
-const US_DECADE_META: readonly DecadeMeta[] = Object.freeze([
-  { label: "1880s", shortLabel: "1880s", startYear: 1880, endYear: 1889 },
-  { label: "1890s", shortLabel: "1890s", startYear: 1890, endYear: 1899 },
-  { label: "1900s", shortLabel: "1900s", startYear: 1900, endYear: 1909 },
-  { label: "1910s", shortLabel: "1910s", startYear: 1910, endYear: 1919 },
-  { label: "1920s", shortLabel: "1920s", startYear: 1920, endYear: 1929 },
-  { label: "1930s", shortLabel: "1930s", startYear: 1930, endYear: 1939 },
-  { label: "1940s", shortLabel: "1940s", startYear: 1940, endYear: 1949 },
-  { label: "1950s", shortLabel: "1950s", startYear: 1950, endYear: 1959 },
-  { label: "1960s", shortLabel: "1960s", startYear: 1960, endYear: 1969 },
-  { label: "1970s", shortLabel: "1970s", startYear: 1970, endYear: 1979 },
-  { label: "1980s", shortLabel: "1980s", startYear: 1980, endYear: 1989 },
-  { label: "1990s", shortLabel: "1990s", startYear: 1990, endYear: 1999 },
-  { label: "2000s", shortLabel: "2000s", startYear: 2000, endYear: 2009 },
-  { label: "2010s", shortLabel: "2010s", startYear: 2010, endYear: 2019 },
-  { label: "2020–2025", shortLabel: "2020s", startYear: 2020, endYear: 2025 },
+const US_DECADE_SPECS: readonly DecadeSpec[] = Object.freeze([
+  { fixedLabel: "1880s", fixedShortLabel: "1880s", startYear: 1880, endYear: 1889 },
+  { fixedLabel: "1890s", fixedShortLabel: "1890s", startYear: 1890, endYear: 1899 },
+  { fixedLabel: "1900s", fixedShortLabel: "1900s", startYear: 1900, endYear: 1909 },
+  { fixedLabel: "1910s", fixedShortLabel: "1910s", startYear: 1910, endYear: 1919 },
+  { fixedLabel: "1920s", fixedShortLabel: "1920s", startYear: 1920, endYear: 1929 },
+  { fixedLabel: "1930s", fixedShortLabel: "1930s", startYear: 1930, endYear: 1939 },
+  { fixedLabel: "1940s", fixedShortLabel: "1940s", startYear: 1940, endYear: 1949 },
+  { fixedLabel: "1950s", fixedShortLabel: "1950s", startYear: 1950, endYear: 1959 },
+  { fixedLabel: "1960s", fixedShortLabel: "1960s", startYear: 1960, endYear: 1969 },
+  { fixedLabel: "1970s", fixedShortLabel: "1970s", startYear: 1970, endYear: 1979 },
+  { fixedLabel: "1980s", fixedShortLabel: "1980s", startYear: 1980, endYear: 1989 },
+  { fixedLabel: "1990s", fixedShortLabel: "1990s", startYear: 1990, endYear: 1999 },
+  { fixedLabel: "2000s", fixedShortLabel: "2000s", startYear: 2000, endYear: 2009 },
+  { fixedLabel: "2010s", fixedShortLabel: "2010s", startYear: 2010, endYear: 2019 },
+  { fixedLabel: "2020–2025", fixedShortLabel: "2020s", startYear: 2020, endYear: 2025 },
 ]);
+
+function resolveDecadeMeta(spec: DecadeSpec): { label: string; shortLabel: string } {
+  if (spec.fixedLabel) {
+    return {
+      label: spec.fixedLabel,
+      shortLabel: spec.fixedShortLabel ?? spec.fixedLabel,
+    };
+  }
+  const token = getLocale() === "en" ? (spec.enToken ?? "") : (spec.heToken ?? "");
+  return {
+    label: t("iDec", { decade: token }),
+    shortLabel: t("iDecS", { decade: token }),
+  };
+}
 
 interface FuzzyHit {
   readonly canonical: string;
@@ -215,13 +256,16 @@ function unpackInsight(
   if (country === "US") {
     const peakYearOr0 = row[2] ?? 0;
     const peakYearCount = peakYearOr0 > 0 ? (row[3] ?? 0) : 0;
-    const decades: NameInsightsDecade[] = US_DECADE_META.map((meta, idx) => ({
-      label: meta.label,
-      shortLabel: meta.shortLabel,
-      startYear: meta.startYear,
-      endYear: meta.endYear,
-      count: row[4 + idx] ?? 0,
-    }));
+    const decades: NameInsightsDecade[] = US_DECADE_SPECS.map((spec, idx) => {
+      const { label, shortLabel } = resolveDecadeMeta(spec);
+      return {
+        label,
+        shortLabel,
+        startYear: spec.startYear,
+        endYear: spec.endYear,
+        count: row[4 + idx] ?? 0,
+      };
+    });
 
     return {
       name: canonical,
@@ -242,13 +286,16 @@ function unpackInsight(
   const peakYearOr0 = row[6] ?? 0;
   const peakYearCount = peakYearOr0 > 0 ? (row[7] ?? 0) : 0;
 
-  const decades: NameInsightsDecade[] = IL_DECADE_META.map((meta, idx) => ({
-    label: meta.label,
-    shortLabel: meta.shortLabel,
-    startYear: meta.startYear,
-    endYear: meta.endYear,
-    count: row[8 + idx] ?? 0,
-  }));
+  const decades: NameInsightsDecade[] = IL_DECADE_SPECS.map((spec, idx) => {
+    const { label, shortLabel } = resolveDecadeMeta(spec);
+    return {
+      label,
+      shortLabel,
+      startYear: spec.startYear,
+      endYear: spec.endYear,
+      count: row[8 + idx] ?? 0,
+    };
+  });
 
   return {
     name: canonical,

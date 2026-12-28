@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as audio from "@/audio";
 import * as nameInsights from "@/data/nameInsights";
 import { createRoomState } from "@/engine";
+import * as bots from "@/engine/bots";
 import * as database from "@/engine/database";
 import * as scoring from "@/engine/scoring";
 import * as clientTransport from "@/network/clientTransport";
@@ -24,6 +25,7 @@ import { SCREEN_RECOVERY_TITLE } from "@/ui/components/screenRecoveryCard";
 import * as soloCareerStrip from "@/ui/components/soloCareerStrip";
 import {
   avatarPickerLoader,
+  botsLoader,
   clientTransportLoader,
   countdownScreenLoader,
   databaseLoader,
@@ -93,6 +95,7 @@ describe("async chunk loaders and race-free guards", () => {
       nameInsights,
       scoring,
       database,
+      bots,
       reactions,
       audio,
       hostStatusBanner,
@@ -110,6 +113,7 @@ describe("async chunk loaders and race-free guards", () => {
 
     // Deferred modules must remain unloaded on landing
     expect(lobbyScreenLoader.get()).toBeNull();
+    expect(botsLoader.get()).toBeNull();
     expect(hostTransportLoader.get()).toBeNull();
     expect(clientTransportLoader.get()).toBeNull();
     expect(modalsLoader.get()).toBeNull();
@@ -409,6 +413,7 @@ describe("async chunk loaders and race-free guards", () => {
 
   it("renders recovery card and retries cleanly when countdown chunk fails during a Solo run", async () => {
     lobbyScreenLoader.register(lobby);
+    botsLoader.register(bots);
     vi.spyOn(countdownScreenLoader, "load")
       .mockRejectedValueOnce(new Error("Countdown offline"))
       .mockResolvedValueOnce(countdown);

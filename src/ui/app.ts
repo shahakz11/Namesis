@@ -13,12 +13,6 @@ import { ArrowRight, CircleHelp, Eye, Lock, LockOpen, QrCode, Volume2, VolumeX, 
 import type { PlayCueOptions, SoundController } from "@/audio";
 import { getLoadedNamesDb, NAMES_DB_COUNT } from "@/data/namesMeta";
 import {
-  computeBotDelayMs,
-  createBotPlayer,
-  pickBotGuess,
-  relocalizeBotsForCountry,
-} from "@/engine/bots";
-import {
   getAllActiveConstraintIds,
   normalizeCustomConstraintPool,
   selectNextConstraint,
@@ -132,6 +126,7 @@ import {
 import { el, icon, stopConfetti } from "./dom";
 import {
   audioLoader,
+  botsLoader,
   clientTransportLoader,
   countdownScreenLoader,
   databaseLoader,
@@ -2235,7 +2230,10 @@ export function mountNamesisApp(
     if (bots.length === 0) return;
     const effectiveDurationSec = overrideDurationSec ?? room.settings.roundDurationSec;
 
-    const scheduleWithDb = (activeDb: NameDatabase): void => {
+    const scheduleWithDb = (
+      activeDb: NameDatabase,
+      botsMod: typeof import("@/engine/bots"),
+    ): void => {
       if (
         disposed ||
         !room ||
@@ -2256,7 +2254,7 @@ export function mountNamesisApp(
       );
       bots.forEach((bot, idx) => {
         if (!room || getOwnRecordValue(currentRoundSubs, bot.id)) return;
-        const guess = pickBotGuess(
+        const guess = botsMod.pickBotGuess(
           room.constraint,
           bot.botDifficulty ?? room.settings.botDifficulty,
           activeDb,
@@ -2267,7 +2265,7 @@ export function mountNamesisApp(
         alreadyPicked.add(normalizer.toDedupeKey(guess));
         pendingBotGuesses.set(bot.id, guess);
 
-        const delayMs = computeBotDelayMs(effectiveDurationSec, idx, bots.length);
+        const delayMs = botsMod.computeBotDelayMs(effectiveDurationSec, idx, bots.length);
         enqueueBotSubmission(bot.id, guess, targetRound, expectedToken, roomCode, delayMs);
       });
 
@@ -2278,14 +2276,15 @@ export function mountNamesisApp(
 
     const activeCountry = resolveGameCountry(room.settings.country);
     const syncDb = getSyncDb(activeCountry);
-    if (syncDb) {
-      scheduleWithDb(syncDb);
+    const syncBots = botsLoader.get();
+    if (syncDb && syncBots) {
+      scheduleWithDb(syncDb, syncBots);
       return;
     }
 
-    void ensureHostDb(activeCountry)
-      .then((loadedDb) => {
-        scheduleWithDb(loadedDb);
+    void Promise.all([ensureHostDb(activeCountry), botsLoader.load()])
+      .then(([loadedDb, botsMod]) => {
+        scheduleWithDb(loadedDb, botsMod);
       })
       .catch(() => {
         if (!disposed && room && role === "host" && room.code === roomCode) {
@@ -2364,10 +2363,11 @@ export function mountNamesisApp(
         room.round === pendingBotGuessesRound && room.roundToken === pendingBotGuessesToken
           ? pendingBotGuesses.get(bot.id)
           : undefined;
+      const botsMod = botsLoader.get();
       const guess =
         preselected ??
-        (resolvedDb
-          ? pickBotGuess(
+        (resolvedDb && botsMod
+          ? botsMod.pickBotGuess(
               room.constraint,
               bot.botDifficulty ?? room.settings.botDifficulty,
               resolvedDb,
@@ -3098,35 +3098,48 @@ export function mountNamesisApp(
 
   const addBotsToRoom = (count: number): void => {
     if (!room || role !== "host") return;
-    let added = 0;
-    let hitRoomCap = false;
-    for (let i = 0; i < count; i += 1) {
-      const botCount = Object.values(room.players).filter((p) => p.isBot).length;
-      if (botCount >= 6) break;
-      if (Object.keys(room.players).length >= MAX_PLAYERS_PER_ROOM) {
-        hitRoomCap = true;
-        break;
+    const applyAddBots = (botsMod: typeof import("@/engine/bots")): void => {
+      if (!room || role !== "host") return;
+      let added = 0;
+      let hitRoomCap = false;
+      for (let i = 0; i < count; i += 1) {
+        const botCount = Object.values(room.players).filter((p) => p.isBot).length;
+        if (botCount >= 6) break;
+        if (Object.keys(room.players).length >= MAX_PLAYERS_PER_ROOM) {
+          hitRoomCap = true;
+          break;
+        }
+        const bot = botsMod.createBotPlayer(
+          room.players,
+          room.settings.botDifficulty,
+          false,
+          room.settings.country,
+          activeUiLocale,
+        );
+        if (!bot) break;
+        room.players[bot.id] = bot;
+        added += 1;
       }
-      const bot = createBotPlayer(
-        room.players,
-        room.settings.botDifficulty,
-        false,
-        room.settings.country,
-        activeUiLocale,
-      );
-      if (!bot) break;
-      room.players[bot.id] = bot;
-      added += 1;
+      if (added > 0) {
+        playCue("join");
+        broadcastHostRoom();
+        mountedView?.lobby?.patch(room, peerStatus);
+      } else if (hitRoomCap) {
+        showToast(t("app.roomFullMax", { max: MAX_PLAYERS_PER_ROOM }));
+      } else {
+        showToast(isSoloSession ? t("app.maxBotsSolo") : t("app.maxBotsParty"));
+      }
+    };
+    const syncBots = botsLoader.get();
+    if (syncBots) {
+      applyAddBots(syncBots);
+      return;
     }
-    if (added > 0) {
-      playCue("join");
-      broadcastHostRoom();
-      mountedView?.lobby?.patch(room, peerStatus);
-    } else if (hitRoomCap) {
-      showToast(t("app.roomFullMax", { max: MAX_PLAYERS_PER_ROOM }));
-    } else {
-      showToast(isSoloSession ? t("app.maxBotsSolo") : t("app.maxBotsParty"));
-    }
+    const targetRoomCode = room.code;
+    void botsLoader.load().then((botsMod) => {
+      if (disposed || !room || role !== "host" || room.code !== targetRoomCode) return;
+      applyAddBots(botsMod);
+    });
   };
 
   const unblockPlayerFromRoom = (playerId: string): boolean => {
@@ -3697,6 +3710,7 @@ export function mountNamesisApp(
     screen = "room";
     isSoloSession = options.soloMode;
     scoringLoader.prefetch();
+    botsLoader.prefetch();
     if (!options.soloMode) {
       hostStatusBannerLoader.prefetch();
       reactionsLoader.prefetch();
@@ -3734,22 +3748,42 @@ export function mountNamesisApp(
       soloNicknameInputValue = effectiveSavedNick;
       const nick = effectiveSavedNick || t("app.defaultPlayerNick");
       ensureHostPlayer(newRoom, true, nick);
-      for (let i = 0; i < 3; i += 1) {
-        const bot = createBotPlayer(
-          newRoom.players,
-          "medium",
-          false,
-          newRoom.settings.country,
-          activeUiLocale,
-        );
-        if (bot) {
-          newRoom.players[bot.id] = bot;
+      const populateSoloBots = (botsMod: typeof import("@/engine/bots")): void => {
+        for (let i = 0; i < 3; i += 1) {
+          const bot = botsMod.createBotPlayer(
+            newRoom.players,
+            "medium",
+            false,
+            newRoom.settings.country,
+            activeUiLocale,
+          );
+          if (bot) {
+            newRoom.players[bot.id] = bot;
+          }
         }
-      }
-      if (activeDailyChallenge) {
-        startRound();
+      };
+      const syncBots = botsLoader.get();
+      if (syncBots) {
+        populateSoloBots(syncBots);
+        if (activeDailyChallenge) {
+          startRound();
+        } else {
+          syncScreenView();
+        }
       } else {
-        syncScreenView();
+        const targetRoomCode = newRoom.code;
+        if (!activeDailyChallenge) {
+          syncScreenView();
+        }
+        void botsLoader.load().then((botsMod) => {
+          if (disposed || !room || role !== "host" || room.code !== targetRoomCode) return;
+          populateSoloBots(botsMod);
+          if (activeDailyChallenge) {
+            startRound();
+          } else {
+            mountedView?.lobby?.patch(room, peerStatus);
+          }
+        });
       }
       return;
     }
@@ -5290,7 +5324,28 @@ export function mountNamesisApp(
                   customConstraintPool: nextPool,
                   customConstraintId: nextPool[0] ?? "none",
                 };
-                room.players = relocalizeBotsForCountry(room.players, nextCountry, activeUiLocale);
+                const syncBots = botsLoader.get();
+                if (syncBots) {
+                  room.players = syncBots.relocalizeBotsForCountry(
+                    room.players,
+                    nextCountry,
+                    activeUiLocale,
+                  );
+                } else if (Object.values(room.players).some((p) => p.isBot)) {
+                  const targetRoomCode = room.code;
+                  void botsLoader.load().then((botsMod) => {
+                    if (disposed || !room || role !== "host" || room.code !== targetRoomCode) {
+                      return;
+                    }
+                    room.players = botsMod.relocalizeBotsForCountry(
+                      room.players,
+                      room.settings.country,
+                      activeUiLocale,
+                    );
+                    broadcastHostRoom();
+                    mountedView?.lobby?.patch(room, peerStatus);
+                  });
+                }
                 selectedHomeCountry = nextCountry;
                 void ensureHostDb(nextCountry).catch(() => {
                   if (!disposed && screen === "room" && role === "host") {

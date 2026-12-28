@@ -7,6 +7,7 @@
  * - 8 high-contrast color-ring swatches (44px min touch targets, RTL arrow-key navigation)
  */
 
+import { getLocaleDir, t } from "@/i18n";
 import {
   AVATAR_COLORS,
   AVATAR_EMOJIS,
@@ -22,6 +23,8 @@ import {
   AVATAR_EMOJI_LABELS,
   describeAvatar,
   formatAvatarTriggerLabel,
+  getAvatarColorLabel,
+  getAvatarEmojiLabel,
 } from "./avatarBadge";
 
 export { AVATAR_EMOJI_LABELS, describeAvatar, formatAvatarTriggerLabel };
@@ -83,6 +86,15 @@ function resolveGridColumnCount(gridEl: HTMLElement, compact: boolean): number {
   return 4;
 }
 
+function isRtlDirection(node: HTMLElement): boolean {
+  if (typeof document !== "undefined") {
+    const dir = node.closest("[dir]")?.getAttribute("dir") ?? document.documentElement.dir;
+    if (dir === "ltr") return false;
+    if (dir === "rtl") return true;
+  }
+  return getLocaleDir() === "rtl";
+}
+
 export function createAvatarPicker(options: AvatarPickerOptions): AvatarPickerView {
   let current: PlayerAvatar = { ...options.value };
 
@@ -128,18 +140,18 @@ export function createAvatarPicker(options: AvatarPickerOptions): AvatarPickerVi
         "min-h-[44px] min-w-[44px] inline-flex items-center justify-center gap-1.5 bg-indigo-500/20 hover:bg-indigo-500/30 border border-indigo-400/35 text-indigo-100 text-xs font-bold px-3.5 rounded-full transition-colors",
       attrs: {
         type: "button",
-        "aria-label": "בחירת אווטאר אקראי",
+        "aria-label": t("aRnA"),
       },
       dataset: { avatarRandomize: "true" },
       on: {
         click: () => {
           const next = getRandomAvatar(current);
           commitChange(next);
-          announcePolite(`אווטאר אקראי: ${describeAvatar(next)}`);
+          announcePolite(t("aRnN", { avatar: describeAvatar(next) }));
         },
       },
     },
-    el("span", { text: "אקראי" }),
+    el("span", { text: t("aRn") }),
     el("span", { text: "🎲", attrs: { "aria-hidden": "true" } }),
   );
 
@@ -149,7 +161,7 @@ export function createAvatarPicker(options: AvatarPickerOptions): AvatarPickerVi
       : "grid grid-cols-4 sm:grid-cols-8 gap-1.5",
     attrs: {
       role: "radiogroup",
-      "aria-label": "בחירת אימוג׳י לאווטאר",
+      "aria-label": t("aEA"),
     },
     dataset: { avatarEmojiGrid: "true" },
   });
@@ -160,7 +172,7 @@ export function createAvatarPicker(options: AvatarPickerOptions): AvatarPickerVi
       attrs: {
         type: "button",
         role: "radio",
-        "aria-label": AVATAR_EMOJI_LABELS[emoji],
+        "aria-label": getAvatarEmojiLabel(emoji),
         "aria-checked": String(emoji === current.emoji),
         tabindex: emoji === current.emoji ? 0 : -1,
       },
@@ -171,13 +183,13 @@ export function createAvatarPicker(options: AvatarPickerOptions): AvatarPickerVi
         },
         keydown: (ev) => {
           let nextIdx: number | null = null;
-          // In RTL: ArrowLeft advances forward (+1), ArrowRight moves backward (-1)
+          const rtl = isRtlDirection(emojiGrid);
           const stepCols = resolveGridColumnCount(emojiGrid, Boolean(options.compact));
           const len = AVATAR_EMOJIS.length;
           if (ev.key === "ArrowLeft") {
-            nextIdx = (idx + 1) % len;
+            nextIdx = rtl ? (idx + 1) % len : (idx - 1 + len) % len;
           } else if (ev.key === "ArrowRight") {
-            nextIdx = (idx - 1 + len) % len;
+            nextIdx = rtl ? (idx - 1 + len) % len : (idx + 1) % len;
           } else if (ev.key === "ArrowDown") {
             nextIdx = (idx + stepCols) % len;
           } else if (ev.key === "ArrowUp") {
@@ -213,7 +225,7 @@ export function createAvatarPicker(options: AvatarPickerOptions): AvatarPickerVi
       : "grid grid-cols-4 sm:grid-cols-8 gap-1 justify-items-center",
     attrs: {
       role: "radiogroup",
-      "aria-label": "בחירת צבע מסגרת לאווטאר",
+      "aria-label": t("aCA"),
     },
     dataset: { avatarColorGroup: "true" },
   });
@@ -232,7 +244,7 @@ export function createAvatarPicker(options: AvatarPickerOptions): AvatarPickerVi
         attrs: {
           type: "button",
           role: "radio",
-          "aria-label": `צבע מסגרת ${tone.label}`,
+          "aria-label": t("aRA", { color: getAvatarColorLabel(color) }),
           "aria-checked": String(color === current.color),
           tabindex: color === current.color ? 0 : -1,
         },
@@ -243,13 +255,14 @@ export function createAvatarPicker(options: AvatarPickerOptions): AvatarPickerVi
           },
           keydown: (ev) => {
             let nextIdx: number | null = null;
+            const rtl = isRtlDirection(colorSwatches);
             const len = AVATAR_COLORS.length;
             const stepCols = resolveGridColumnCount(colorSwatches, Boolean(options.compact));
             const verticalStep = stepCols < len ? stepCols : 1;
             if (ev.key === "ArrowLeft") {
-              nextIdx = (idx + 1) % len;
+              nextIdx = rtl ? (idx + 1) % len : (idx - 1 + len) % len;
             } else if (ev.key === "ArrowRight") {
-              nextIdx = (idx - 1 + len) % len;
+              nextIdx = rtl ? (idx - 1 + len) % len : (idx + 1) % len;
             } else if (ev.key === "ArrowDown") {
               nextIdx = (idx + verticalStep) % len;
             } else if (ev.key === "ArrowUp") {
@@ -304,14 +317,17 @@ export function createAvatarPicker(options: AvatarPickerOptions): AvatarPickerVi
     el(
       "div",
       { className: "flex items-center justify-between gap-2" },
-      el("span", { className: "text-xs font-bold text-slate-200", text: "בחירת אווטאר" }),
+      el("span", { className: "text-xs font-bold text-slate-200", text: t("aPH") }),
       randomizeBtn,
     ),
     emojiGrid,
     el(
       "div",
       { className: "flex flex-wrap items-center justify-between gap-2 pt-0.5" },
-      el("span", { className: "text-xs font-semibold text-slate-300", text: "צבע מסגרת" }),
+      el("span", {
+        className: "text-xs font-semibold text-slate-300",
+        text: t("aRH"),
+      }),
       colorSwatches,
     ),
   );

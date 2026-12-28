@@ -7,6 +7,7 @@
  * - Automatic static live-chip strip fallback under `prefers-reduced-motion: reduce`
  */
 
+import { type TranslationKey, t } from "@/i18n";
 import { type AvatarColor, REACTION_EMOJIS, type ReactionBurst, type ReactionEmoji } from "@/types";
 import { announcePolite } from "../announcer";
 import { el, isReducedMotion } from "../dom";
@@ -18,14 +19,36 @@ const REDUCED_MOTION_MAX_CHIPS = 6;
 const REACTION_LIFETIME_MS = 2_800;
 const ACTIVE_BUTTON_HIGHLIGHT_MS = 650;
 
-export const REACTION_LABELS: Readonly<Record<ReactionEmoji, string>> = Object.freeze({
-  "🔥": "אש",
-  "😂": "צוחק",
-  "🤯": "מדהים",
-  "👏": "מחיאות כפיים",
-  "💎": "יהלום",
-  "💀": "גולגולת",
+const REACTION_LABEL_KEYS: Readonly<Record<ReactionEmoji, TranslationKey>> = Object.freeze({
+  "🔥": "rF",
+  "😂": "rL",
+  "🤯": "rM",
+  "👏": "rC",
+  "💎": "rG",
+  "💀": "rS",
 });
+
+export function getReactionLabel(emoji: ReactionEmoji): string {
+  const key = REACTION_LABEL_KEYS[emoji];
+  return key ? t(key) : emoji;
+}
+
+function createDynamicReactionLabels(): Readonly<Record<ReactionEmoji, string>> {
+  const target = {} as Record<ReactionEmoji, string>;
+  for (const [emoji, key] of Object.entries(REACTION_LABEL_KEYS) as [
+    ReactionEmoji,
+    TranslationKey,
+  ][]) {
+    Object.defineProperty(target, emoji, {
+      enumerable: true,
+      get: () => t(key),
+    });
+  }
+  return Object.freeze(target);
+}
+
+export const REACTION_LABELS: Readonly<Record<ReactionEmoji, string>> =
+  createDynamicReactionLabels();
 
 const BUBBLE_BORDER_CLASSES: Readonly<Record<AvatarColor, string>> = Object.freeze({
   amber: "border-amber-400/35",
@@ -124,7 +147,7 @@ export function createReactionTray(
       className: [baseClass, options.className].filter(Boolean).join(" "),
       attrs: {
         role: "group",
-        "aria-label": "תגובות מהירות",
+        "aria-label": t("rA"),
         ...(options.hiddenUntilReveal ? { "aria-hidden": "true" } : {}),
       },
       dataset: {
@@ -212,7 +235,12 @@ export function createReactionOverlay(): ReactionOverlayHandle {
       announcePolite(formatSingleBurstAnnouncement(lastBurst));
       return;
     }
-    announcePolite(`${queued.length} תגובות חדשות (${formatSingleBurstAnnouncement(lastBurst)})`);
+    announcePolite(
+      t("rB", {
+        count: queued.length,
+        last: formatSingleBurstAnnouncement(lastBurst),
+      }),
+    );
   };
 
   const scheduleBurstAnnouncement = (burst: ReactionBurst): void => {

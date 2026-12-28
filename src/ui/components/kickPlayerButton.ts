@@ -4,6 +4,7 @@
  */
 
 import { X } from "lucide";
+import { t } from "@/i18n";
 import type { Player } from "@/types";
 import { el, icon } from "../dom";
 
@@ -45,7 +46,7 @@ export function createKickPlayerButton(options: KickPlayerButtonOptions): HTMLBu
       className,
       attrs: {
         type: "button",
-        "aria-label": `הסרת שחקן ${options.nickname}`,
+        "aria-label": t("kR", { nickname: options.nickname }),
         title: options.title,
       },
       dataset: options.dataset,
@@ -322,7 +323,7 @@ export function createKickPlayerControls(options: KickPlayerControlsOptions): HT
             "min-h-[44px] px-3.5 rounded-full btn-action-danger border border-rose-400/60 text-white font-bold text-xs shadow-md shadow-rose-600/30 active:scale-95 inline-flex items-center justify-center whitespace-nowrap transition",
           attrs: {
             type: "button",
-            "aria-label": `אשר הסרה של ${player.nickname}`,
+            "aria-label": t("kCA", { nickname: player.nickname }),
           },
           dataset: { kickBtn: "true", confirmKickPlayerId: player.id },
           on: {
@@ -331,7 +332,7 @@ export function createKickPlayerControls(options: KickPlayerControlsOptions): HT
             },
           },
         },
-        "אשר הסרה",
+        t("kC"),
       ),
       el(
         "button",
@@ -340,7 +341,7 @@ export function createKickPlayerControls(options: KickPlayerControlsOptions): HT
             "min-h-[44px] px-3 rounded-full bg-slate-800/90 hover:bg-slate-700 border border-white/15 text-slate-100 font-semibold text-xs active:scale-95 inline-flex items-center justify-center whitespace-nowrap transition",
           attrs: {
             type: "button",
-            "aria-label": `ביטול הסרת ${player.nickname}`,
+            "aria-label": t("kXA", { nickname: player.nickname }),
           },
           dataset: { cancelKickPlayerId: player.id },
           on: {
@@ -349,7 +350,7 @@ export function createKickPlayerControls(options: KickPlayerControlsOptions): HT
             },
           },
         },
-        "ביטול",
+        t("kX"),
       ),
     );
   }

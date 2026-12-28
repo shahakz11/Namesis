@@ -6,6 +6,7 @@
  */
 
 import { Gem, Trophy } from "lucide";
+import { t } from "@/i18n";
 import type { SoloCareerStats } from "@/network";
 import { el, formatNumber, icon } from "../dom";
 
@@ -27,7 +28,7 @@ export function createSoloCareerStrip(
     className: hasActiveStreak
       ? "inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-500/15 border border-amber-400/35 text-amber-300 text-[11px] font-bold shrink-0"
       : "inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-slate-800/80 border border-slate-600/50 text-slate-300 text-[11px] font-semibold shrink-0",
-    text: hasActiveStreak ? `רצף ${formatNumber(stats.currentStreak)} 🔥` : "רצף 0",
+    text: hasActiveStreak ? t("sS1", { count: formatNumber(stats.currentStreak) }) : t("sS0"),
     dataset: { stat: "current-streak" },
   });
 
@@ -57,16 +58,17 @@ export function createSoloCareerStrip(
     ? "text-xs font-black text-amber-200 tabular-nums"
     : "text-xs font-bold text-amber-300 tabular-nums";
 
-  const rarestHeaderText = options.isNewRarestName ? "השם הכי נדיר ✨" : "השם הכי נדיר";
+  const headingText = t("sH");
+  const rarestHeaderText = options.isNewRarestName ? `${t("sRn")} ✨` : t("sRn");
 
   return el(
     "section",
     {
       id: options.id,
       className: `solo-stats-strip rounded-2xl px-3.5 py-2.5 ${options.className ?? ""}`.trim(),
-      attrs: { "aria-label": "הסטטיסטיקה שלך בסולו" },
+      attrs: { "aria-label": headingText },
     },
-    // Header row: Trophy + title on start (right in RTL), streak pill on end (left in RTL)
+    // Header row: Trophy + title on start, streak pill on end
     el(
       "div",
       { className: "flex items-center justify-between gap-2 mb-2" },
@@ -76,7 +78,7 @@ export function createSoloCareerStrip(
         icon(Trophy, "w-3.5 h-3.5 text-amber-400 shrink-0"),
         el("span", {
           className: "text-xs font-bold text-slate-200 tracking-wide truncate",
-          text: "הסטטיסטיקה שלך בסולו",
+          text: headingText,
         }),
       ),
       streakPill,
@@ -86,7 +88,7 @@ export function createSoloCareerStrip(
       "div",
       {
         className:
-          "grid grid-cols-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,0.75fr)_minmax(0,0.85fr)_minmax(0,1.4fr)] gap-y-2 sm:gap-y-0 sm:divide-x sm:divide-x-reverse sm:divide-slate-700/70 text-center pt-0.5",
+          "grid grid-cols-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,0.75fr)_minmax(0,0.85fr)_minmax(0,1.4fr)] gap-y-2 sm:gap-y-0 sm:divide-x rtl:sm:divide-x-reverse sm:divide-slate-700/70 text-center pt-0.5",
       },
       // 1. Personal Best
       el(
@@ -94,11 +96,11 @@ export function createSoloCareerStrip(
         { className: "px-1 min-w-0" },
         el("div", {
           className: "text-[10px] text-slate-400 mb-0.5",
-          text: "שיא אישי",
+          text: t("sBs"),
         }),
         el("div", {
           className: bestScoreClass,
-          text: `${formatNumber(stats.bestScore)} נק׳`,
+          text: t("count.points", { score: formatNumber(stats.bestScore) }),
           dataset: { stat: "best-score" },
         }),
       ),
@@ -108,7 +110,7 @@ export function createSoloCareerStrip(
         { className: "px-1 min-w-0" },
         el("div", {
           className: "text-[10px] text-slate-400 mb-0.5",
-          text: "משחקים",
+          text: t("sGp"),
         }),
         el("div", {
           className: "text-xs font-bold text-white tabular-nums",
@@ -122,7 +124,7 @@ export function createSoloCareerStrip(
         { className: "px-1 min-w-0" },
         el("div", {
           className: "text-[10px] text-slate-400 mb-0.5",
-          text: "אחוז ניצחון",
+          text: t("sWr"),
         }),
         el("div", {
           className: "text-xs font-bold text-emerald-400 tabular-nums",

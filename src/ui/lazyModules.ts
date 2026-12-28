@@ -20,6 +20,7 @@ type NameInsightsCardModule = typeof import("./components/nameInsightsCard");
 type NameInsightsDataModule = typeof import("@/data/nameInsights");
 type ScoringModule = typeof import("@/engine/scoring");
 type DatabaseModule = typeof import("@/engine/database");
+type BotsModule = typeof import("@/engine/bots");
 type ReactionsModule = typeof import("./components/reactions");
 type AudioModule = typeof import("@/audio");
 type HostStatusBannerModule = typeof import("./components/hostStatusBanner");
@@ -40,6 +41,7 @@ export interface DeferredModulesRegistry {
   nameInsights?: NameInsightsDataModule;
   scoring?: ScoringModule;
   database?: DatabaseModule;
+  bots?: BotsModule;
   reactions?: ReactionsModule;
   audio?: AudioModule;
   hostStatusBanner?: HostStatusBannerModule;
@@ -137,6 +139,7 @@ export const scoringLoader = createLazyModuleLoader<ScoringModule>(
 export const databaseLoader = createLazyModuleLoader<DatabaseModule>(
   () => import("@/engine/database"),
 );
+export const botsLoader = createLazyModuleLoader<BotsModule>(() => import("@/engine/bots"));
 export const reactionsLoader = createLazyModuleLoader<ReactionsModule>(
   () => import("./components/reactions"),
 );
@@ -165,6 +168,7 @@ export function registerLoadedDeferredModules(registry: DeferredModulesRegistry)
   if (registry.nameInsights) nameInsightsDataLoader.register(registry.nameInsights);
   if (registry.scoring) scoringLoader.register(registry.scoring);
   if (registry.database) databaseLoader.register(registry.database);
+  if (registry.bots) botsLoader.register(registry.bots);
   if (registry.reactions) reactionsLoader.register(registry.reactions);
   if (registry.audio) audioLoader.register(registry.audio);
   if (registry.hostStatusBanner) hostStatusBannerLoader.register(registry.hostStatusBanner);
@@ -190,6 +194,7 @@ export function resetLoadedDeferredModules(): void {
   nameInsightsDataLoader.reset();
   scoringLoader.reset();
   databaseLoader.reset();
+  botsLoader.reset();
   reactionsLoader.reset();
   audioLoader.reset();
   hostStatusBannerLoader.reset();
