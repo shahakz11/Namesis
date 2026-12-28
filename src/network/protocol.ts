@@ -53,6 +53,130 @@ export const INVALID_REJOIN_REASON =
 
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 
+export type TransportMode = "local" | "relay" | "peer";
+export type TransportRole = "host" | "client";
+
+export interface TransportDiagnosticBase {
+  readonly ts: number;
+  readonly role: TransportRole;
+  readonly mode: TransportMode;
+  readonly hasRoomCode: boolean;
+  readonly roomIdHash?: string;
+}
+
+export type TransportFallbackReason =
+  | "relay_network_error"
+  | "relay_http_error"
+  | "relay_non_json"
+  | "relay_invalid_response"
+  | "relay_unavailable";
+
+export type TransportOfflineReason =
+  | "connection_lost"
+  | "room_closed"
+  | "connect_timeout"
+  | "kicked"
+  | "relay_open_failed"
+  | "relay_poll_failed"
+  | "relay_room_not_found"
+  | "peer_disconnected"
+  | "peer_closed"
+  | "peer_error"
+  | "peer_init_failed"
+  | "host_reconnect_exhausted";
+
+export type RelayActionKind =
+  | "host_open"
+  | "host_poll"
+  | "host_send"
+  | "host_broadcast"
+  | "host_close"
+  | "client_send"
+  | "client_poll";
+
+export type TransportDiagnosticEvent =
+  | (TransportDiagnosticBase & {
+      readonly kind: "fallback_to_peer";
+      readonly reason: TransportFallbackReason;
+      readonly httpStatus?: number;
+      readonly rttMs?: number;
+    })
+  | (TransportDiagnosticBase & {
+      readonly kind: "relay_open_failed";
+      readonly httpStatus?: number;
+      readonly errorCode?: string;
+      readonly rttMs?: number;
+      readonly terminalStatus?: "offline" | "error";
+    })
+  | (TransportDiagnosticBase & {
+      readonly kind: "relay_poll_failed";
+      readonly httpStatus?: number;
+      readonly errorCode?: string;
+      readonly rttMs?: number;
+      readonly consecutiveErrors: number;
+    })
+  | (TransportDiagnosticBase & {
+      readonly kind: "peer_error";
+      readonly source: "peer" | "connection";
+      readonly peerErrorType: string;
+      readonly reconnectCount?: number;
+    })
+  | (TransportDiagnosticBase & {
+      readonly kind: "peer_unavailable_retry";
+      readonly attempt: number;
+      readonly maxAttempts: number;
+      readonly delayMs: number;
+      readonly peerErrorType: string;
+    })
+  | (TransportDiagnosticBase & {
+      readonly kind: "room_rotation";
+      readonly reason: "unavailable-id" | "relay_conflict";
+      readonly attempt: number;
+      readonly maxAttempts: number;
+      readonly httpStatus?: number;
+      readonly rttMs?: number;
+    })
+  | (TransportDiagnosticBase & {
+      readonly kind: "connect_timeout";
+      readonly timeoutMs: number;
+      readonly reconnectCount: number;
+    })
+  | (TransportDiagnosticBase & {
+      readonly kind: "reconnect_attempt";
+      readonly attempt: number;
+      readonly maxAttempts: number;
+      readonly delayMs: number;
+      readonly manual?: boolean;
+    })
+  | (TransportDiagnosticBase & {
+      readonly kind: "offline";
+      readonly reason: TransportOfflineReason;
+      readonly reconnectCount?: number;
+      readonly peerErrorType?: string;
+      readonly httpStatus?: number;
+      readonly errorCode?: string;
+      readonly rttMs?: number;
+    })
+  | (TransportDiagnosticBase & {
+      readonly kind: "heartbeat_rtt";
+      readonly rttMs: number;
+    })
+  | (TransportDiagnosticBase & {
+      readonly kind: "relay_rtt";
+      readonly action: RelayActionKind;
+      readonly rttMs: number;
+      readonly ok: boolean;
+      readonly httpStatus?: number;
+    });
+
+export type TransportDiagnosticSink = (event: TransportDiagnosticEvent) => void;
+
+export interface RelayJsonResult {
+  readonly response: Response | null;
+  readonly rttMs: number;
+  readonly httpStatus?: number;
+}
+
 export function createDefaultFetch(): FetchLike | null {
   // Keep unit tests hermetic unless relayFetch is explicitly injected
   if (typeof process !== "undefined" && process.env?.["VITEST"]) {
@@ -64,21 +188,42 @@ export function createDefaultFetch(): FetchLike | null {
   return (input: string, init?: RequestInit) => globalThis.fetch(input, init);
 }
 
+export async function postRelayJsonWithTiming(
+  relayFetch: FetchLike | null,
+  endpoint: string,
+  payload: Record<string, unknown>,
+): Promise<RelayJsonResult> {
+  const startedAt = Date.now();
+  if (!relayFetch) {
+    return { response: null, rttMs: 0 };
+  }
+  try {
+    const response = await relayFetch(endpoint, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const rttMs = Math.max(0, Date.now() - startedAt);
+    return {
+      response,
+      rttMs,
+      httpStatus: typeof response.status === "number" ? response.status : undefined,
+    };
+  } catch {
+    return {
+      response: null,
+      rttMs: Math.max(0, Date.now() - startedAt),
+    };
+  }
+}
+
 export async function postRelayJson(
   relayFetch: FetchLike | null,
   endpoint: string,
   payload: Record<string, unknown>,
 ): Promise<Response | null> {
-  if (!relayFetch) return null;
-  try {
-    return await relayFetch(endpoint, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    });
-  } catch {
-    return null;
-  }
+  const { response } = await postRelayJsonWithTiming(relayFetch, endpoint, payload);
+  return response;
 }
 
 /** Default TTL for localStorage player session recovery records (2 hours). */

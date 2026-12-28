@@ -25,13 +25,10 @@ const VALID_HEBREW_NAME_REGEX = /^[\u05D0-\u05EA]+(?:[\s\-"'][\u05D0-\u05EA]+)*$
 const NON_HEBREW_CHAR_REGEX = /[^\u05D0-\u05EA\s\-"']/;
 
 const COMBINING_MARKS_REGEX = /[\u0300-\u036f]/g;
-const VALID_LATIN_NAME_REGEX =
-  /^(?:[\p{Script=Latin}][\u0300-\u036f]*)+(?:[\s\-'](?:[\p{Script=Latin}][\u0300-\u036f]*)+)*$/u;
-const NON_LATIN_CHAR_REGEX = /[^\p{Script=Latin}\s\-']/u;
 
-export const MAX_NAME_LENGTH = 30;
-export const MIN_NAME_LETTERS = 2;
-export const US_MAX_NAME_LETTERS = 15;
+const MAX_NAME_LENGTH = 30;
+const MIN_NAME_LETTERS = 2;
+const US_MAX_NAME_LETTERS = 15;
 
 export interface CountryNormalizer {
   readonly country: CountryCode;
@@ -235,36 +232,6 @@ export function foldLatinForMatching(input: string): string {
  */
 export function latinLettersOnly(normalizedName: string): string {
   return foldLatinForMatching(normalizedName).replace(/[^a-z]/g, "");
-}
-
-/**
- * Returns true if the string contains characters outside Latin letters
- * (including diacritics) and allowed name separators (space, hyphen, apostrophe).
- */
-export function hasInvalidLatinChars(normalizedName: string): boolean {
-  const withoutCombining = normalizedName.normalize("NFD").replace(COMBINING_MARKS_REGEX, "");
-  return NON_LATIN_CHAR_REGEX.test(withoutCombining);
-}
-
-/**
- * Validates that an input is a syntactically legal Latin/English first name:
- * 2+ Latin letters, <= 30 chars total, only Latin letters (including diacritics)
- * with optional single separators (space, hyphen, apostrophe) between segments.
- */
-export function isValidLatinName(input: string): boolean {
-  const norm = normalizeLatinName(input);
-  if (!norm || norm.length > MAX_NAME_LENGTH) return false;
-  if (hasInvalidLatinChars(norm)) return false;
-  const letters = latinLettersOnly(norm);
-  if (letters.length < MIN_NAME_LETTERS) return false;
-  return VALID_LATIN_NAME_REGEX.test(norm);
-}
-
-/**
- * Normalizes a raw name according to the active country pack (`IL` -> Hebrew, `US` -> Latin).
- */
-export function normalizeNameForCountry(input: string, country: CountryCode = "IL"): string {
-  return country === "US" ? normalizeLatinName(input) : normalizeHebrewName(input);
 }
 
 function foldEnglishDiacriticsAndPunctuation(input: string): string {

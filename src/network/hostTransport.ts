@@ -62,12 +62,18 @@ import {
   type PeerLike,
   peerIdForRoom,
   postRelayJson,
+  postRelayJsonWithTiming,
+  type TransportDiagnosticEvent,
+  type TransportFallbackReason,
 } from "./protocol";
 import {
   type BaseTransportOptions,
   createRelayPollController,
+  createTransportDiagnosticBus,
+  hashRoomCodeForDiagnostics,
   rememberBoundedId,
   resolveTransportOptions,
+  sanitizeDiagnosticCode,
   teardownBroadcastChannel,
 } from "./transportHelpers";
 
@@ -133,6 +139,7 @@ export interface HostTransport {
   broadcast(room: RoomState, sanitize: RoomSanitizer): void;
   broadcastReaction?(burst: ReactionBurst): void;
   kickPeer(playerId: string, reason?: string, reasonCode?: KickReasonCode): void;
+  getDiagnostics?(): readonly TransportDiagnosticEvent[];
   dispose(): void;
 }
 
@@ -255,7 +262,10 @@ export function createHostTransport(
     relayEndpoint,
     relayPollIntervalMs,
     relayHiddenPollIntervalMs,
+    onDiagnostic,
+    diagnosticBufferSize,
   } = resolveTransportOptions(options);
+  const diagnostics = createTransportDiagnosticBus(onDiagnostic, diagnosticBufferSize);
   const eagerPeerFallback = options.eagerPeerFallback ?? false;
   const relayIdlePollIntervalMs =
     options.relayIdlePollIntervalMs ??
@@ -388,6 +398,24 @@ export function createHostTransport(
     if (!disposed) {
       callbacks.onPeerStatusChange(next, currentCode);
     }
+  }
+
+  type HostDiagnosticPayload = TransportDiagnosticEvent extends infer E
+    ? E extends TransportDiagnosticEvent
+      ? Omit<E, "ts" | "role" | "hasRoomCode" | "roomIdHash">
+      : never
+    : never;
+
+  function emitDiagnostic(payload: HostDiagnosticPayload): void {
+    if (disposed) return;
+    const hasRoomCode = currentCode.length > 0;
+    const base = {
+      ts: Date.now(),
+      role: "host" as const,
+      hasRoomCode,
+      ...(hasRoomCode ? { roomIdHash: hashRoomCodeForDiagnostics(currentCode) } : {}),
+    };
+    diagnostics.emit({ ...base, ...payload } as TransportDiagnosticEvent);
   }
 
   function scheduleTimer(fn: () => void, delayMs: number): void {
@@ -924,22 +952,60 @@ export function createHostTransport(
     if (!latestRoom || !latestSanitizer) return;
     enqueueRelayBroadcast(latestRoom, latestSanitizer);
   }
-  function handleRelayPollFailure(terminalStatus?: 403 | 404): void {
+  function handleRelayPollFailure(
+    terminalStatus?: 403 | 404,
+    meta?: { httpStatus?: number; errorCode?: string; rttMs?: number },
+  ): void {
     if (disposed) return;
     if (terminalStatus === 403 || terminalStatus === 404) {
+      const nextConsecutive = relayConsecutiveErrors + 1;
+      emitDiagnostic({
+        kind: "relay_poll_failed",
+        mode: "relay",
+        httpStatus: meta?.httpStatus ?? terminalStatus,
+        errorCode: meta?.errorCode ? sanitizeDiagnosticCode(meta.errorCode) : undefined,
+        rttMs: meta?.rttMs,
+        consecutiveErrors: nextConsecutive,
+      });
       relayActive = false;
       relayConsecutiveErrors = 0;
       stopRelayPolling();
       if (!peerReady) {
+        if (terminalStatus === 404) {
+          emitDiagnostic({
+            kind: "offline",
+            mode: "relay",
+            reason: "relay_room_not_found",
+            httpStatus: 404,
+            errorCode: meta?.errorCode ? sanitizeDiagnosticCode(meta.errorCode) : undefined,
+            rttMs: meta?.rttMs,
+          });
+        }
         setStatus(terminalStatus === 403 ? "error" : "offline");
       }
       return;
     }
 
     relayConsecutiveErrors += 1;
+    emitDiagnostic({
+      kind: "relay_poll_failed",
+      mode: "relay",
+      httpStatus: meta?.httpStatus,
+      errorCode: meta?.errorCode ? sanitizeDiagnosticCode(meta.errorCode) : undefined,
+      rttMs: meta?.rttMs,
+      consecutiveErrors: relayConsecutiveErrors,
+    });
     if (!peerReady) {
       if (relayConsecutiveErrors >= relayMaxConsecutiveErrors) {
         if (currentStatus !== "offline") {
+          emitDiagnostic({
+            kind: "offline",
+            mode: "relay",
+            reason: "relay_poll_failed",
+            httpStatus: meta?.httpStatus,
+            errorCode: meta?.errorCode ? sanitizeDiagnosticCode(meta.errorCode) : undefined,
+            rttMs: meta?.rttMs,
+          });
           setStatus("offline");
         }
       } else if (relayConsecutiveErrors >= relayReconnectingErrors) {
@@ -958,7 +1024,11 @@ export function createHostTransport(
     const ackBatch = relayPendingAckIds.slice();
     await relayPoll.run(async () => {
       try {
-        const res = await postRelayJson(relayFetch, relayEndpoint, {
+        const {
+          response: res,
+          rttMs,
+          httpStatus,
+        } = await postRelayJsonWithTiming(relayFetch, relayEndpoint, {
           action: "host_poll",
           code: pollCode,
           hostToken: pollToken,
@@ -969,15 +1039,15 @@ export function createHostTransport(
           return;
         }
         if (!res) {
-          handleRelayPollFailure();
+          handleRelayPollFailure(undefined, { rttMs, errorCode: "NETWORK_ERROR" });
           return;
         }
         if (res.status === 403 || res.status === 404) {
-          handleRelayPollFailure(res.status);
+          handleRelayPollFailure(res.status, { httpStatus: res.status, rttMs });
           return;
         }
         if (!res.ok) {
-          handleRelayPollFailure();
+          handleRelayPollFailure(undefined, { httpStatus, rttMs });
           return;
         }
         const data = (await res.json()) as {
@@ -989,7 +1059,7 @@ export function createHostTransport(
           return;
         }
         if (!data?.ok || !Array.isArray(data.messages)) {
-          handleRelayPollFailure();
+          handleRelayPollFailure(undefined, { httpStatus, rttMs, errorCode: "INVALID_RESPONSE" });
           return;
         }
 
@@ -1016,13 +1086,16 @@ export function createHostTransport(
         }
       } catch {
         if (!disposed && pollCode === currentCode && pollToken === relayHostToken && relayActive) {
-          handleRelayPollFailure();
+          handleRelayPollFailure(undefined, { errorCode: "POLL_EXCEPTION" });
         }
       }
     });
   }
 
-  function rotateRoomCodeOnCollision(): boolean {
+  function rotateRoomCodeOnCollision(
+    reason: "unavailable-id" | "relay_conflict",
+    meta?: { httpStatus?: number; rttMs?: number },
+  ): boolean {
     if (unavailableIdRetries >= maxUnavailableIdRetries) {
       return false;
     }
@@ -1034,6 +1107,15 @@ export function createHostTransport(
       nextCode = generateRoomCode();
     }
     currentCode = nextCode;
+    emitDiagnostic({
+      kind: "room_rotation",
+      mode: reason === "relay_conflict" ? "relay" : "peer",
+      reason,
+      attempt: unavailableIdRetries,
+      maxAttempts: maxUnavailableIdRetries,
+      httpStatus: meta?.httpStatus,
+      rttMs: meta?.rttMs,
+    });
     callbacks.onRoomCodeChanged?.(currentCode);
     return true;
   }
@@ -1082,18 +1164,50 @@ export function createHostTransport(
 
     const canFallbackToPeer = (): boolean => !resumingExisting && !eagerPeerFallback && !activePeer;
 
-    const fallbackToPeer = (): void => {
+    const fallbackToPeer = (
+      reason: TransportFallbackReason,
+      meta?: { httpStatus?: number; rttMs?: number },
+    ): void => {
       if (isStaleSession()) return;
+      emitDiagnostic({
+        kind: "fallback_to_peer",
+        mode: "relay",
+        reason,
+        httpStatus: meta?.httpStatus,
+        rttMs: meta?.rttMs,
+      });
       relayHostToken = "";
       relayOpening = false;
       peerFallbackActive = true;
       initPeerForCurrentCode(options.reportFailure ? "reconnecting" : "connecting");
     };
 
-    const reportRelayOpenFailure = (status: "offline" | "error" = "offline"): void => {
+    const reportRelayOpenFailure = (
+      status: "offline" | "error" = "offline",
+      meta?: { httpStatus?: number; errorCode?: string; rttMs?: number },
+    ): void => {
       if (isStaleSession()) return;
+      const safeErrorCode = meta?.errorCode ? sanitizeDiagnosticCode(meta.errorCode) : undefined;
+      emitDiagnostic({
+        kind: "relay_open_failed",
+        mode: "relay",
+        httpStatus: meta?.httpStatus,
+        errorCode: safeErrorCode,
+        rttMs: meta?.rttMs,
+        terminalStatus: status,
+      });
       if (!options.reportFailure && (eagerPeerFallback || activePeer !== null)) return;
       if (!peerReady && !relayActive) {
+        if (status === "offline") {
+          emitDiagnostic({
+            kind: "offline",
+            mode: "relay",
+            reason: "relay_open_failed",
+            httpStatus: meta?.httpStatus,
+            errorCode: safeErrorCode,
+            rttMs: meta?.rttMs,
+          });
+        }
         setStatus(status);
       }
     };
@@ -1124,7 +1238,11 @@ export function createHostTransport(
     void (async () => {
       try {
         if (resumingExisting) {
-          const pollRes = await postRelayJson(relayFetch, relayEndpoint, {
+          const {
+            response: pollRes,
+            rttMs: pollRttMs,
+            httpStatus: pollHttpStatus,
+          } = await postRelayJsonWithTiming(relayFetch, relayEndpoint, {
             action: "host_poll",
             code: targetCode,
             hostToken: token,
@@ -1134,7 +1252,7 @@ export function createHostTransport(
             return;
           }
           if (!pollRes) {
-            reportRelayOpenFailure("offline");
+            reportRelayOpenFailure("offline", { rttMs: pollRttMs, errorCode: "NETWORK_ERROR" });
             return;
           }
           type RelayPollResponse = {
@@ -1147,12 +1265,24 @@ export function createHostTransport(
           try {
             pollData = (await pollRes.json()) as RelayPollResponse;
           } catch {
-            reportRelayOpenFailure(pollRes.status === 403 ? "error" : "offline");
+            reportRelayOpenFailure(pollRes.status === 403 ? "error" : "offline", {
+              httpStatus: pollHttpStatus,
+              rttMs: pollRttMs,
+              errorCode: "INVALID_JSON",
+            });
             return;
           }
           if (isStaleSession()) return;
 
           if (pollRes.ok && pollData?.ok) {
+            emitDiagnostic({
+              kind: "relay_rtt",
+              mode: "relay",
+              action: "host_poll",
+              rttMs: pollRttMs,
+              ok: true,
+              httpStatus: pollHttpStatus,
+            });
             activateRelay(
               Array.isArray(pollData.messages) ? pollData.messages : undefined,
               pollData.presence,
@@ -1162,12 +1292,20 @@ export function createHostTransport(
 
           // Only fall back to host_open if the relay room expired or was not found
           if (pollRes.status !== 404 && pollData?.error !== "ROOM_NOT_FOUND") {
-            reportRelayOpenFailure(pollRes.status === 403 ? "error" : "offline");
+            reportRelayOpenFailure(pollRes.status === 403 ? "error" : "offline", {
+              httpStatus: pollHttpStatus,
+              rttMs: pollRttMs,
+              errorCode: pollData?.error,
+            });
             return;
           }
         }
 
-        const res = await postRelayJson(relayFetch, relayEndpoint, {
+        const {
+          response: res,
+          rttMs,
+          httpStatus,
+        } = await postRelayJsonWithTiming(relayFetch, relayEndpoint, {
           action: "host_open",
           code: targetCode,
           hostToken: token,
@@ -1177,20 +1315,28 @@ export function createHostTransport(
         }
         if (!res) {
           if (canFallbackToPeer()) {
-            fallbackToPeer();
+            fallbackToPeer("relay_network_error", { rttMs });
           } else {
-            reportRelayOpenFailure("offline");
+            reportRelayOpenFailure("offline", { rttMs, errorCode: "NETWORK_ERROR" });
           }
           return;
         }
         if (res.status === 409) {
-          if (rotateRoomCodeOnCollision()) {
+          if (rotateRoomCodeOnCollision("relay_conflict", { httpStatus, rttMs })) {
             isResumeMode = false;
             openRelayRoom();
             if (eagerPeerFallback) {
               initPeerForCurrentCode();
             }
           } else if (!peerReady) {
+            emitDiagnostic({
+              kind: "relay_open_failed",
+              mode: "relay",
+              httpStatus: 409,
+              errorCode: "ROOM_CONFLICT",
+              rttMs,
+              terminalStatus: "error",
+            });
             destroyActivePeer();
             setStatus("error");
           }
@@ -1198,6 +1344,7 @@ export function createHostTransport(
         }
         if (!res.ok) {
           let isStructuredJsonError = false;
+          let parsedErrorCode: string | undefined;
           try {
             const errBody = (await res.json()) as { ok?: unknown; error?: unknown };
             if (
@@ -1207,6 +1354,9 @@ export function createHostTransport(
               (errBody.ok === false || typeof errBody.error === "string")
             ) {
               isStructuredJsonError = true;
+              if (typeof errBody.error === "string") {
+                parsedErrorCode = errBody.error;
+              }
             }
           } catch {
             // Non-JSON error response (e.g. static host 404 or proxy 5xx HTML)
@@ -1218,28 +1368,47 @@ export function createHostTransport(
             (res.status === 404 || res.status >= 500) &&
             canFallbackToPeer()
           ) {
-            fallbackToPeer();
+            fallbackToPeer(res.status >= 500 ? "relay_http_error" : "relay_non_json", {
+              httpStatus,
+              rttMs,
+            });
             return;
           }
-          reportRelayOpenFailure(res.status === 403 ? "error" : "offline");
+          reportRelayOpenFailure(res.status === 403 ? "error" : "offline", {
+            httpStatus,
+            rttMs,
+            errorCode: parsedErrorCode,
+          });
           return;
         }
         try {
           const data = (await res.json()) as { ok?: boolean };
           if (!data?.ok) {
-            reportRelayOpenFailure("offline");
+            reportRelayOpenFailure("offline", {
+              httpStatus,
+              rttMs,
+              errorCode: "INVALID_RESPONSE",
+            });
             return;
           }
         } catch {
           if (canFallbackToPeer()) {
-            fallbackToPeer();
+            fallbackToPeer("relay_non_json", { httpStatus, rttMs });
           } else {
-            reportRelayOpenFailure("offline");
+            reportRelayOpenFailure("offline", { httpStatus, rttMs, errorCode: "INVALID_JSON" });
           }
           return;
         }
         if (isStaleSession()) return;
 
+        emitDiagnostic({
+          kind: "relay_rtt",
+          mode: "relay",
+          action: "host_open",
+          rttMs,
+          ok: true,
+          httpStatus,
+        });
         activateRelay();
         void pollRelayInbox();
       } finally {
@@ -1902,7 +2071,14 @@ export function createHostTransport(
       handlePeerConnectionDrop(conn);
     });
 
-    conn.on("error", () => {
+    conn.on("error", (err: PeerErrorLike) => {
+      emitDiagnostic({
+        kind: "peer_error",
+        mode: "peer",
+        source: "connection",
+        peerErrorType: sanitizeDiagnosticCode(err?.type),
+        reconnectCount: hostReconnectAttempts,
+      });
       handlePeerConnectionDrop(conn);
     });
   }
@@ -2010,11 +2186,28 @@ export function createHostTransport(
       if (disposed || activePeer !== targetPeer || relayActive) return;
       if (hostReconnectAttempts >= maxHostReconnectAttempts) {
         if (!relayActive) {
+          emitDiagnostic({
+            kind: "offline",
+            mode: "peer",
+            reason: "host_reconnect_exhausted",
+            reconnectCount: hostReconnectAttempts,
+          });
           setStatus("offline");
         }
         return;
       }
       hostReconnectAttempts += 1;
+      const delay =
+        hostReconnectAttempts === 1
+          ? 0
+          : Math.min(10_000, hostReconnectBaseDelayMs * 2 ** (hostReconnectAttempts - 2));
+      emitDiagnostic({
+        kind: "reconnect_attempt",
+        mode: "peer",
+        attempt: hostReconnectAttempts,
+        maxAttempts: maxHostReconnectAttempts,
+        delayMs: delay,
+      });
       if (!relayActive) {
         setStatus("reconnecting");
       }
@@ -2039,7 +2232,6 @@ export function createHostTransport(
       if (hostReconnectAttempts === 1) {
         attemptReconnect();
       } else {
-        const delay = Math.min(10_000, hostReconnectBaseDelayMs * 2 ** (hostReconnectAttempts - 2));
         scheduleTimer(attemptReconnect, delay);
       }
     };
@@ -2049,6 +2241,12 @@ export function createHostTransport(
       peerReady = false;
       if (peer.destroyed) {
         if (!relayActive) {
+          emitDiagnostic({
+            kind: "offline",
+            mode: "peer",
+            reason: "peer_disconnected",
+            reconnectCount: hostReconnectAttempts,
+          });
           setStatus("offline");
         }
         return;
@@ -2060,6 +2258,12 @@ export function createHostTransport(
       if (disposed || activePeer !== peer) return;
       peerReady = false;
       if (!relayActive) {
+        emitDiagnostic({
+          kind: "offline",
+          mode: "peer",
+          reason: "peer_closed",
+          reconnectCount: hostReconnectAttempts,
+        });
         setStatus("offline");
       }
     });
@@ -2068,10 +2272,19 @@ export function createHostTransport(
       if (disposed || activePeer !== peer) return;
       peerReady = false;
       const errType = err?.type ?? "";
+      const safePeerErrorType = sanitizeDiagnosticCode(errType);
+
+      emitDiagnostic({
+        kind: "peer_error",
+        mode: "peer",
+        source: "peer",
+        peerErrorType: safePeerErrorType,
+        reconnectCount: hostReconnectAttempts,
+      });
 
       if (errType === "unavailable-id") {
         if (relayActive || (isResumeMode && relayOpening)) return;
-        if (rotateRoomCodeOnCollision()) {
+        if (rotateRoomCodeOnCollision("unavailable-id")) {
           if (!peerFallbackActive) {
             openRelayRoom();
           }
@@ -2085,6 +2298,13 @@ export function createHostTransport(
 
       if (OFFLINE_PEER_ERRORS.has(errType)) {
         if (!relayActive) {
+          emitDiagnostic({
+            kind: "offline",
+            mode: "peer",
+            reason: "peer_error",
+            peerErrorType: safePeerErrorType,
+            reconnectCount: hostReconnectAttempts,
+          });
           setStatus("offline");
         }
         return;
@@ -2112,6 +2332,12 @@ export function createHostTransport(
       peerOrPromise = customPeerFactory ? customPeerFactory(peerId) : createDefaultPeer(peerId);
     } catch {
       if (!relayActive && !(initialStatus === "reconnecting" && relayOpening)) {
+        emitDiagnostic({
+          kind: "offline",
+          mode: "peer",
+          reason: "peer_init_failed",
+          reconnectCount: hostReconnectAttempts,
+        });
         setStatus("offline");
       }
       return;
@@ -2133,6 +2359,12 @@ export function createHostTransport(
         .catch(() => {
           if (disposed || initSeq !== peerInitSeq) return;
           if (!relayActive && !(initialStatus === "reconnecting" && relayOpening)) {
+            emitDiagnostic({
+              kind: "offline",
+              mode: "peer",
+              reason: "peer_init_failed",
+              reconnectCount: hostReconnectAttempts,
+            });
             setStatus("offline");
           }
         });
@@ -2385,9 +2617,14 @@ export function createHostTransport(
       }
     },
 
+    getDiagnostics(): readonly TransportDiagnosticEvent[] {
+      return diagnostics.snapshot();
+    },
+
     dispose(): void {
       if (disposed) return;
       disposed = true;
+      diagnostics.clear();
       latestRoom = null;
       latestSanitizer = null;
       batchBroadcastPending = false;

@@ -51,7 +51,7 @@ export function resolveResultsAutoAdvanceSec(
 
 export type ConstraintMode = "classic" | "spicy" | "none" | "custom";
 
-export type ConstraintTier = "classic" | "spicy";
+type ConstraintTier = "classic" | "spicy";
 
 export type BotDifficulty = "easy" | "medium" | "hard";
 
@@ -85,7 +85,7 @@ export function resolveUiLocale(value: unknown): UiLocale {
  * All 18 verified constraints from docs/GAME_SPEC.md §4.1:
  * `none` + 10 Classic + 7 Spicy (every constraint verified >= 97 matches in NAMES_DB).
  */
-export type BuiltInConstraintId =
+type BuiltInConstraintId =
   | "none"
   // Classic (10)
   | "starts_alef"
@@ -107,7 +107,7 @@ export type BuiltInConstraintId =
   | "contains_el_or_yah"
   | "starts_rare_letter";
 
-export type UsBuiltInConstraintId =
+type UsBuiltInConstraintId =
   | "none"
   // Classic (10)
   | "starts_a"
@@ -441,7 +441,7 @@ export interface PodiumEntry {
 
 export type ScoringErrorKind = "db_load_failed" | "scoring_failed";
 
-export interface ScoringError {
+interface ScoringError {
   kind: ScoringErrorKind;
   message: string;
   occurredAt: number;
@@ -671,8 +671,6 @@ export type HostToClientMessage =
       code: string;
       message: string;
     };
-
-export type NetworkMessage = ClientToHostMessage | HostToClientMessage;
 
 const VALID_PHASES: ReadonlySet<string> = new Set<RoundPhase>([
   "lobby",

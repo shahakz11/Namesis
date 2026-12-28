@@ -1,7 +1,8 @@
 import { readFile, stat } from "node:fs/promises";
-import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { extname, join, normalize, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import handleHealthRequest from "./health.js";
 import handleRoomRequest from "./room.js";
 
 const __dirname = fileURLToPath(new URL(".", import.meta.url));
@@ -44,7 +45,12 @@ async function readRequestBody(req: IncomingMessage): Promise<Buffer> {
   return Buffer.concat(chunks);
 }
 
-async function handleApiRoom(req: IncomingMessage, res: ServerResponse): Promise<void> {
+async function handleWebApiHandler(
+  req: IncomingMessage,
+  res: ServerResponse,
+  defaultPath: string,
+  handler: (webReq: Request) => Response | Promise<Response>,
+): Promise<void> {
   const method = req.method ?? "GET";
   const bodyBuffer = method === "GET" || method === "HEAD" ? undefined : await readRequestBody(req);
   const headers = new Headers();
@@ -56,21 +62,38 @@ async function handleApiRoom(req: IncomingMessage, res: ServerResponse): Promise
     }
   }
 
-  const webReq = new Request(`http://localhost:${PORT}${req.url ?? "/api/room"}`, {
+  const webReq = new Request(`http://localhost:${PORT}${req.url ?? defaultPath}`, {
     method,
     headers,
     body: bodyBuffer && bodyBuffer.length > 0 ? new Uint8Array(bodyBuffer) : undefined,
   });
 
-  const webRes = await handleRoomRequest(webReq);
+  const webRes = await handler(webReq);
   applySecurityHeaders(res);
   res.statusCode = webRes.status;
   webRes.headers.forEach((value, key) => {
     res.setHeader(key, value);
   });
 
+  if (method.toUpperCase() === "HEAD") {
+    res.end();
+    return;
+  }
+
   const responseBuffer = Buffer.from(await webRes.arrayBuffer());
   res.end(responseBuffer);
+}
+
+function sendApiNotFound(req: IncomingMessage, res: ServerResponse): void {
+  applySecurityHeaders(res);
+  res.statusCode = 404;
+  res.setHeader("Content-Type", "application/json; charset=utf-8");
+  res.setHeader("Cache-Control", "no-store");
+  if ((req.method ?? "GET").toUpperCase() === "HEAD") {
+    res.end();
+    return;
+  }
+  res.end(JSON.stringify({ ok: false, error: "NOT_FOUND" }));
 }
 
 async function serveFile(res: ServerResponse, filePath: string, pathname: string): Promise<void> {
@@ -95,50 +118,69 @@ async function serveFile(res: ServerResponse, filePath: string, pathname: string
   res.end(data);
 }
 
-const server = createServer(async (req, res) => {
-  try {
-    const url = new URL(req.url ?? "/", `http://localhost:${PORT}`);
-    const pathname = decodeURIComponent(url.pathname);
+export function createAppServer(): Server {
+  return createServer(async (req, res) => {
+    try {
+      const url = new URL(req.url ?? "/", `http://localhost:${PORT}`);
+      const pathname = decodeURIComponent(url.pathname);
 
-    if (pathname === "/api/room") {
-      await handleApiRoom(req, res);
-      return;
-    }
-
-    if (req.method !== "GET" && req.method !== "HEAD") {
-      applySecurityHeaders(res);
-      res.statusCode = 405;
-      res.end("Method Not Allowed");
-      return;
-    }
-
-    const safeRelPath = normalize(pathname)
-      .replace(/^(\.\.[/\\])+/, "")
-      .replace(/^[/\\]+/, "");
-    const candidatePath = join(DIST_DIR, safeRelPath);
-
-    if (candidatePath.startsWith(DIST_DIR)) {
-      try {
-        const info = await stat(candidatePath);
-        if (info.isFile()) {
-          await serveFile(res, candidatePath, pathname);
-          return;
-        }
-      } catch {
-        // Fall through to SPA index.html
+      if (pathname === "/api/health") {
+        await handleWebApiHandler(req, res, "/api/health", handleHealthRequest);
+        return;
       }
+
+      if (pathname === "/api/room") {
+        await handleWebApiHandler(req, res, "/api/room", handleRoomRequest);
+        return;
+      }
+
+      if (pathname === "/api" || pathname.startsWith("/api/")) {
+        sendApiNotFound(req, res);
+        return;
+      }
+
+      if (req.method !== "GET" && req.method !== "HEAD") {
+        applySecurityHeaders(res);
+        res.statusCode = 405;
+        res.end("Method Not Allowed");
+        return;
+      }
+
+      const safeRelPath = normalize(pathname)
+        .replace(/^(\.\.[/\\])+/, "")
+        .replace(/^[/\\]+/, "");
+      const candidatePath = join(DIST_DIR, safeRelPath);
+
+      if (candidatePath.startsWith(DIST_DIR)) {
+        try {
+          const info = await stat(candidatePath);
+          if (info.isFile()) {
+            await serveFile(res, candidatePath, pathname);
+            return;
+          }
+        } catch {
+          // Fall through to SPA index.html
+        }
+      }
+
+      await serveFile(res, join(DIST_DIR, "index.html"), "/index.html");
+    } catch (err) {
+      console.error("Server error:", err);
+      applySecurityHeaders(res);
+      res.statusCode = 500;
+      res.setHeader("Content-Type", "application/json; charset=utf-8");
+      res.end(JSON.stringify({ ok: false, error: "INTERNAL_SERVER_ERROR" }));
     }
+  });
+}
 
-    await serveFile(res, join(DIST_DIR, "index.html"), "/index.html");
-  } catch (err) {
-    console.error("Server error:", err);
-    applySecurityHeaders(res);
-    res.statusCode = 500;
-    res.setHeader("Content-Type", "application/json; charset=utf-8");
-    res.end(JSON.stringify({ ok: false, error: "INTERNAL_SERVER_ERROR" }));
-  }
-});
+const isMainModule =
+  process.argv[1] !== undefined &&
+  resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url));
 
-server.listen(PORT, "0.0.0.0", () => {
-  console.log(`Namesis server listening on http://0.0.0.0:${PORT}`);
-});
+if (isMainModule) {
+  const server = createAppServer();
+  server.listen(PORT, "0.0.0.0", () => {
+    console.log(`Namesis server listening on http://0.0.0.0:${PORT}`);
+  });
+}

@@ -25,7 +25,13 @@ import handler, {
   setStoreForTests,
   UNPOLLED_SENDER_GRACE_MS,
 } from "../../server/room";
-import { createClientTransport, createHostTransport, type FetchLike, type PeerLike } from "./index";
+import {
+  createClientTransport,
+  createHostTransport,
+  type FetchLike,
+  type PeerLike,
+  type TransportDiagnosticEvent,
+} from "./index";
 import {
   BROADCAST_CHANNEL_NAME,
   DEFAULT_RELAY_CLIENT_TIMEOUT_MS,
@@ -7260,5 +7266,358 @@ describe("Host relay-first startup with lazy PeerJS fallback", () => {
     expect(String(onError.mock.calls[0]?.[1] ?? "")).not.toMatch(/[\u0590-\u05FF]/);
 
     client.dispose();
+  });
+
+  describe("Transport diagnostic bus & relay telemetry", () => {
+    it("host emits fallback_to_peer with HTTP status, reason, RTT, and hashed room ID on non-JSON 502", async () => {
+      const sinkEvents: TransportDiagnosticEvent[] = [];
+      const mockPeer: PeerLike = {
+        id: "namesis-FB502",
+        connect: () => {
+          throw new Error("unused");
+        },
+        destroy: vi.fn(),
+        on: vi.fn(),
+      };
+
+      const failingRelayFetch: FetchLike = async () => {
+        vi.advanceTimersByTime(35);
+        return new Response("<html>Bad Gateway</html>", {
+          status: 502,
+          headers: { "Content-Type": "text/html" },
+        });
+      };
+
+      const host = createHostTransport(
+        {
+          onPeerStatusChange: vi.fn(),
+          onClientJoin: () => ({ accepted: true }),
+          onClientSubmit: vi.fn(),
+          onClientLeave: vi.fn(),
+          onPeerDisconnected: vi.fn(),
+        },
+        {
+          peerFactory: () => mockPeer,
+          broadcastChannelFactory: () => null,
+          relayFetch: failingRelayFetch,
+          onDiagnostic: (ev) => {
+            sinkEvents.push(ev);
+          },
+        },
+      );
+
+      host.start("FB502");
+      await flushAsync();
+
+      const events = host.getDiagnostics?.() ?? [];
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          kind: "fallback_to_peer",
+          role: "host",
+          mode: "relay",
+          reason: "relay_http_error",
+          httpStatus: 502,
+          rttMs: 35,
+          hasRoomCode: true,
+          roomIdHash: expect.stringMatching(/^r_[0-9a-f]{16}$/),
+        }),
+      );
+      expect(sinkEvents).toEqual(events);
+      expect(JSON.stringify(events)).not.toContain("FB502");
+
+      host.dispose();
+      expect(host.getDiagnostics?.()).toEqual([]);
+    });
+
+    it("host emits room_rotation on 409 conflict, relay_open_failed + offline on structured error, and relay_poll_failed + offline on poll outage", async () => {
+      let openAttempt = 0;
+      const conflictThenFailFetch: FetchLike = async () => {
+        openAttempt += 1;
+        vi.advanceTimersByTime(20);
+        if (openAttempt === 1) {
+          return new Response(JSON.stringify({ ok: false, error: "ROOM_CONFLICT" }), {
+            status: 409,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        return new Response(JSON.stringify({ ok: false, error: "RELAY_SATURATED" }), {
+          status: 503,
+          headers: { "Content-Type": "application/json" },
+        });
+      };
+
+      const host = createHostTransport(
+        {
+          onPeerStatusChange: vi.fn(),
+          onClientJoin: () => ({ accepted: true }),
+          onClientSubmit: vi.fn(),
+          onClientLeave: vi.fn(),
+          onPeerDisconnected: vi.fn(),
+        },
+        {
+          peerFactory: () => {
+            throw new Error("PeerJS disabled");
+          },
+          broadcastChannelFactory: () => null,
+          relayFetch: conflictThenFailFetch,
+          generateRoomCode: () => "CF409",
+        },
+      );
+
+      host.start("CF408");
+      await flushAsync();
+
+      const openEvents = host.getDiagnostics?.() ?? [];
+      expect(openEvents).toContainEqual(
+        expect.objectContaining({
+          kind: "room_rotation",
+          role: "host",
+          mode: "relay",
+          reason: "relay_conflict",
+          httpStatus: 409,
+          rttMs: 20,
+        }),
+      );
+      expect(openEvents).toContainEqual(
+        expect.objectContaining({
+          kind: "relay_open_failed",
+          role: "host",
+          mode: "relay",
+          httpStatus: 503,
+          errorCode: "RELAY_SATURATED",
+          rttMs: 20,
+          terminalStatus: "offline",
+        }),
+      );
+      expect(openEvents).toContainEqual(
+        expect.objectContaining({
+          kind: "offline",
+          role: "host",
+          mode: "relay",
+          reason: "relay_open_failed",
+          httpStatus: 503,
+          errorCode: "RELAY_SATURATED",
+        }),
+      );
+      expect(JSON.stringify(openEvents)).not.toContain("CF408");
+      expect(JSON.stringify(openEvents)).not.toContain("CF409");
+      host.dispose();
+
+      // Poll failure -> offline after consecutive errors
+      let pollCalls = 0;
+      const pollFailFetch: FetchLike = async (_input, init) => {
+        const body = JSON.parse(String(init?.body ?? "{}")) as { action?: string };
+        vi.advanceTimersByTime(15);
+        if (body.action === "host_open") {
+          return new Response(JSON.stringify({ ok: true }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        pollCalls += 1;
+        return new Response("Gateway Timeout", { status: 504 });
+      };
+
+      const pollHost = createHostTransport(
+        {
+          onPeerStatusChange: vi.fn(),
+          onClientJoin: () => ({ accepted: true }),
+          onClientSubmit: vi.fn(),
+          onClientLeave: vi.fn(),
+          onPeerDisconnected: vi.fn(),
+        },
+        {
+          peerFactory: () => {
+            throw new Error("PeerJS disabled");
+          },
+          broadcastChannelFactory: () => null,
+          relayFetch: pollFailFetch,
+          relayPollIntervalMs: 50,
+          relayReconnectingErrors: 1,
+          relayMaxConsecutiveErrors: 2,
+        },
+      );
+
+      pollHost.start("PL504");
+      await flushAsync();
+      await vi.advanceTimersByTimeAsync(120);
+      await flushAsync();
+
+      expect(pollCalls).toBeGreaterThanOrEqual(2);
+      const pollEvents = pollHost.getDiagnostics?.() ?? [];
+      expect(pollEvents).toContainEqual(
+        expect.objectContaining({
+          kind: "relay_poll_failed",
+          role: "host",
+          mode: "relay",
+          httpStatus: 504,
+          rttMs: 15,
+          consecutiveErrors: 2,
+        }),
+      );
+      expect(pollEvents).toContainEqual(
+        expect.objectContaining({
+          kind: "offline",
+          role: "host",
+          mode: "relay",
+          reason: "relay_poll_failed",
+          httpStatus: 504,
+        }),
+      );
+      const serializedPoll = JSON.stringify(pollEvents);
+      expect(serializedPoll).not.toContain("PL504");
+      if (pollHost.relayHostToken) {
+        expect(serializedPoll).not.toContain(pollHost.relayHostToken);
+      }
+      pollHost.dispose();
+    });
+
+    it("client emits fallback_to_peer on relay 503 and offline on relay room_closed with zero PII/token leaks", async () => {
+      const mockPeer: PeerLike = {
+        id: "client-fallback-peer",
+        connect: () => {
+          throw new Error("unused");
+        },
+        destroy: vi.fn(),
+        on: vi.fn(),
+      };
+
+      const failingFetch: FetchLike = async () => {
+        vi.advanceTimersByTime(42);
+        return new Response("Service Unavailable", { status: 503 });
+      };
+
+      const fallbackClient = createClientTransport(
+        {
+          onStatusChange: vi.fn(),
+          onRoomSync: vi.fn(),
+          onJoinAck: vi.fn(),
+          onKicked: vi.fn(),
+          onError: vi.fn(),
+          onHostDisconnected: vi.fn(),
+        },
+        {
+          peerFactory: () => mockPeer,
+          broadcastChannelFactory: () => null,
+          relayFetch: failingFetch,
+          localProbeTimeoutMs: 5,
+        },
+      );
+
+      fallbackClient.connect("CL503", "p_fb", "PrivatePlayerName");
+      await flushAsync();
+
+      const fbEvents = fallbackClient.getDiagnostics?.() ?? [];
+      expect(fbEvents).toContainEqual(
+        expect.objectContaining({
+          kind: "fallback_to_peer",
+          role: "client",
+          mode: "relay",
+          reason: "relay_http_error",
+          httpStatus: 503,
+          rttMs: 42,
+          hasRoomCode: true,
+        }),
+      );
+      const serializedFb = JSON.stringify(fbEvents);
+      expect(serializedFb).not.toContain("CL503");
+      expect(serializedFb).not.toContain("PrivatePlayerName");
+      fallbackClient.dispose();
+
+      // Active relay room closed -> client emits offline with room_closed and zero secret tokens
+      const baseFetch = makeRelayFetch();
+      let capturedClientToken = "";
+      const spyingFetch: FetchLike = async (input, init) => {
+        const res = await baseFetch(input, init);
+        const cloned = res.clone();
+        try {
+          const data = (await cloned.json()) as { clientToken?: string };
+          if (typeof data.clientToken === "string") {
+            capturedClientToken = data.clientToken;
+          }
+        } catch {
+          // ignore
+        }
+        return res;
+      };
+
+      const room = makeRoom("RLY77");
+      const host = createHostTransport(
+        {
+          onPeerStatusChange: vi.fn(),
+          onClientJoin: (playerId, nickname) => ({
+            accepted: true,
+            assignedNickname: nickname,
+            room: sanitizeRoomForPeer(room, playerId),
+          }),
+          onClientSubmit: vi.fn(),
+          onClientLeave: vi.fn(),
+          onPeerDisconnected: vi.fn(),
+        },
+        {
+          peerFactory: () => {
+            throw new Error("PeerJS disabled");
+          },
+          broadcastChannelFactory: () => null,
+          relayFetch: spyingFetch,
+          relayPollIntervalMs: 50,
+        },
+      );
+      host.start("RLY77");
+      await flushAsync();
+      const hostToken = host.relayHostToken;
+
+      const client = createClientTransport(
+        {
+          onStatusChange: vi.fn(),
+          onRoomSync: vi.fn(),
+          onJoinAck: vi.fn(),
+          onKicked: vi.fn(),
+          onError: vi.fn(),
+          onHostDisconnected: vi.fn(),
+        },
+        {
+          peerFactory: () => {
+            throw new Error("PeerJS disabled");
+          },
+          broadcastChannelFactory: () => null,
+          relayFetch: spyingFetch,
+          relayPollIntervalMs: 50,
+          localProbeTimeoutMs: 5,
+        },
+      );
+
+      client.connect("RLY77", "p_closed", "SecretAlias");
+      await flushAsync();
+      await vi.advanceTimersByTimeAsync(120);
+      await flushAsync();
+      expect(client.status).toBe("ready");
+      expect(capturedClientToken.length).toBeGreaterThan(0);
+
+      // Host closes the room -> client poll receives 404 ROOM_NOT_FOUND -> offline
+      host.dispose();
+      await flushAsync();
+      await vi.advanceTimersByTimeAsync(80);
+      await flushAsync();
+
+      const clientEvents = client.getDiagnostics?.() ?? [];
+      expect(clientEvents).toContainEqual(
+        expect.objectContaining({
+          kind: "offline",
+          role: "client",
+          mode: "relay",
+          reason: "room_closed",
+          httpStatus: 404,
+          errorCode: "ROOM_NOT_FOUND",
+        }),
+      );
+      const serialized = JSON.stringify(clientEvents);
+      expect(serialized).not.toContain("RLY77");
+      expect(serialized).not.toContain("SecretAlias");
+      expect(serialized).not.toContain(hostToken);
+      expect(serialized).not.toContain(capturedClientToken);
+
+      client.dispose();
+    });
   });
 });

@@ -19,7 +19,7 @@ import {
   type Submission,
   type SubmissionStatus,
 } from "@/types";
-import { type CountryCalibrationInput, getCountryCalibration, IL_CALIBRATION } from "./calibration";
+import { type CountryCalibrationInput, getCountryCalibration } from "./calibration";
 import { matchesConstraint } from "./constraints";
 import {
   type DailyRoundOutcome,
@@ -32,9 +32,6 @@ import {
 import type { NameDatabase } from "./database";
 import { getCountryNormalizer } from "./normalize";
 
-export const ULTRA_RARE_THRESHOLD = IL_CALIBRATION.ultraRareThreshold;
-export const ULTRA_RARE_BONUS_POINTS = IL_CALIBRATION.ultraRareBonusPoints;
-
 const RANK_BASE_POINTS: readonly [number, number, number, number] = [100, 70, 50, 25];
 
 function basePointsForRank(rank: number): number {
@@ -43,13 +40,6 @@ function basePointsForRank(rank: number): number {
   if (rank === 3) return RANK_BASE_POINTS[2];
   return RANK_BASE_POINTS[3];
 }
-
-/**
- * Fixed CBS population-count thresholds (19,734-name database, counts 5–130,529).
- * Rarity tiers are determined 100% by these absolute thresholds — never by round rank,
- * relative count among players, or within-round percentile.
- */
-export const RARITY_TIER_THRESHOLDS = IL_CALIBRATION.rarityTierThresholds;
 
 export function getRarityTier(count: number, calibration?: CountryCalibrationInput): RarityTier {
   const { rarityTierThresholds } = getCountryCalibration(calibration);

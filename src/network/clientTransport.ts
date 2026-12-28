@@ -56,12 +56,19 @@ import {
   type PeerLike,
   peerIdForRoom,
   postRelayJson,
+  postRelayJsonWithTiming,
+  type TransportDiagnosticEvent,
+  type TransportFallbackReason,
+  type TransportMode,
 } from "./protocol";
 import {
   type BaseTransportOptions,
   createRelayPollController,
+  createTransportDiagnosticBus,
+  hashRoomCodeForDiagnostics,
   rememberBoundedId,
   resolveTransportOptions,
+  sanitizeDiagnosticCode,
   teardownBroadcastChannel,
 } from "./transportHelpers";
 
@@ -109,6 +116,7 @@ export interface ClientTransport {
   claimSeat?(nickname?: string, avatar?: PlayerAvatar): boolean;
   submitGuess(round: number, guess: string): Promise<boolean>;
   leave(): void;
+  getDiagnostics?(): readonly TransportDiagnosticEvent[];
   dispose(): void;
 }
 
@@ -134,7 +142,10 @@ export function createClientTransport(
     relayEndpoint,
     relayPollIntervalMs,
     relayHiddenPollIntervalMs,
+    onDiagnostic,
+    diagnosticBufferSize,
   } = resolveTransportOptions(options);
+  const diagnostics = createTransportDiagnosticBus(onDiagnostic, diagnosticBufferSize);
   const maxReconnectAttempts = options.maxReconnectAttempts ?? MAX_CLIENT_RECONNECT_ATTEMPTS;
   const reconnectBaseDelayMs = options.reconnectBaseDelayMs ?? DEFAULT_RECONNECT_BASE_DELAY_MS;
   const maxPeerUnavailableRetries =
@@ -239,7 +250,56 @@ export function createClientTransport(
     }
   }
 
-  function enterTerminalOffline(reason: ReconnectTerminalReason): void {
+  type ClientDiagnosticPayload = TransportDiagnosticEvent extends infer E
+    ? E extends TransportDiagnosticEvent
+      ? Omit<E, "ts" | "role" | "mode" | "hasRoomCode" | "roomIdHash"> & {
+          readonly mode?: TransportMode;
+        }
+      : never
+    : never;
+
+  function getCurrentTransportMode(): TransportMode {
+    if (localTabMode) return "local";
+    if (relayMode) return "relay";
+    return lastTransportMode ?? "peer";
+  }
+
+  function emitDiagnostic(payload: ClientDiagnosticPayload): void {
+    if (disposed) return;
+    const hasRoomCode = roomCode.length > 0;
+    const mode = payload.mode ?? getCurrentTransportMode();
+    const base = {
+      ts: Date.now(),
+      role: "client" as const,
+      mode,
+      hasRoomCode,
+      ...(hasRoomCode ? { roomIdHash: hashRoomCodeForDiagnostics(roomCode) } : {}),
+    };
+    diagnostics.emit({ ...base, ...payload, mode } as TransportDiagnosticEvent);
+  }
+
+  interface DisconnectDiagnosticMeta {
+    mode?: TransportMode;
+    peerErrorType?: string;
+    httpStatus?: number;
+    errorCode?: string;
+    rttMs?: number;
+  }
+
+  function enterTerminalOffline(
+    reason: ReconnectTerminalReason,
+    meta?: DisconnectDiagnosticMeta,
+  ): void {
+    emitDiagnostic({
+      kind: "offline",
+      mode: meta?.mode ?? getCurrentTransportMode(),
+      reason,
+      reconnectCount: reconnectAttempts,
+      peerErrorType: meta?.peerErrorType,
+      httpStatus: meta?.httpStatus,
+      errorCode: meta?.errorCode ? sanitizeDiagnosticCode(meta.errorCode) : undefined,
+      rttMs: meta?.rttMs,
+    });
     clearAllTimers();
     closePeerResources();
     closeBroadcastChannel(false);
@@ -440,11 +500,13 @@ export function createClientTransport(
     }, heartbeatIntervalMs);
   }
 
-  function handleUnexpectedDisconnect(): void {
+  function handleUnexpectedDisconnect(meta?: DisconnectDiagnosticMeta): void {
     if (disposed || kicked || leftIntentionally) return;
 
     const wasLocalTab = localTabMode;
     const wasRelay = relayMode || lastTransportMode === "relay";
+    const disconnectMode: TransportMode =
+      meta?.mode ?? (wasLocalTab ? "local" : wasRelay ? "relay" : "peer");
 
     connectTimer = clearTimer(connectTimer);
     stopHeartbeat();
@@ -454,11 +516,21 @@ export function createClientTransport(
     lastSyncUpdatedAt = -1;
 
     if (wasLocalTab) {
-      enterTerminalOffline("room_closed");
+      enterTerminalOffline("room_closed", { ...meta, mode: "local" });
       return;
     }
 
     if (!hasJoinedOnce) {
+      emitDiagnostic({
+        kind: "offline",
+        mode: disconnectMode,
+        reason: "connection_lost",
+        reconnectCount: reconnectAttempts,
+        peerErrorType: meta?.peerErrorType,
+        httpStatus: meta?.httpStatus,
+        errorCode: meta?.errorCode ? sanitizeDiagnosticCode(meta.errorCode) : undefined,
+        rttMs: meta?.rttMs,
+      });
       relayMode = false;
       relayClientToken = null;
       setStatus("offline");
@@ -476,6 +548,14 @@ export function createClientTransport(
 
     if (reconnectAttempts < maxReconnectAttempts) {
       reconnectAttempts += 1;
+      const delay = reconnectBaseDelayMs * 2 ** (reconnectAttempts - 1);
+      emitDiagnostic({
+        kind: "reconnect_attempt",
+        mode: disconnectMode,
+        attempt: reconnectAttempts,
+        maxAttempts: maxReconnectAttempts,
+        delayMs: delay,
+      });
       setReconnectState({
         state: "reconnecting",
         attempt: reconnectAttempts,
@@ -483,7 +563,6 @@ export function createClientTransport(
         reason: null,
       });
       setStatus("reconnecting");
-      const delay = reconnectBaseDelayMs * 2 ** (reconnectAttempts - 1);
       reconnectTimer = clearTimer(reconnectTimer);
       reconnectTimer = setTimeout(() => {
         reconnectTimer = null;
@@ -498,7 +577,7 @@ export function createClientTransport(
       return;
     }
 
-    enterTerminalOffline("connection_lost");
+    enterTerminalOffline("connection_lost", { ...meta, mode: disconnectMode });
   }
 
   function handleHostMessage(raw: unknown): void {
@@ -595,6 +674,12 @@ export function createClientTransport(
 
       case "KICKED": {
         if (raw.playerId !== playerId) return;
+        emitDiagnostic({
+          kind: "offline",
+          mode: getCurrentTransportMode(),
+          reason: "kicked",
+          reconnectCount: reconnectAttempts,
+        });
         kicked = true;
         clearAllTimers();
         closePeerResources();
@@ -625,6 +710,13 @@ export function createClientTransport(
 
       case "PONG": {
         // Deadline already cleared above
+        if (typeof raw.ts === "number" && Number.isFinite(raw.ts) && raw.ts > 0) {
+          emitDiagnostic({
+            kind: "heartbeat_rtt",
+            mode: getCurrentTransportMode(),
+            rttMs: Math.max(0, Date.now() - raw.ts),
+          });
+        }
         return;
       }
 
@@ -654,11 +746,25 @@ export function createClientTransport(
       if (disposed || kicked || leftIntentionally) return;
       if (currentStatus === "ready") return;
 
+      const mode = getCurrentTransportMode();
+      emitDiagnostic({
+        kind: "connect_timeout",
+        mode,
+        timeoutMs: connectTimeoutMs,
+        reconnectCount: reconnectAttempts,
+      });
+
       if (hasJoinedOnce && !localTabMode) {
-        handleUnexpectedDisconnect();
+        handleUnexpectedDisconnect({ mode });
         return;
       }
 
+      emitDiagnostic({
+        kind: "offline",
+        mode,
+        reason: "connect_timeout",
+        reconnectCount: reconnectAttempts,
+      });
       closePeerResources();
       closeBroadcastChannel(false);
       stopRelayPolling();
@@ -720,9 +826,17 @@ export function createClientTransport(
         handleUnexpectedDisconnect();
       });
 
-      conn.on("error", () => {
+      conn.on("error", (err: PeerErrorLike) => {
         if (disposed || activeConn !== conn) return;
-        handleUnexpectedDisconnect();
+        const peerErrorType = sanitizeDiagnosticCode(err?.type);
+        emitDiagnostic({
+          kind: "peer_error",
+          mode: "peer",
+          source: "connection",
+          peerErrorType,
+          reconnectCount: reconnectAttempts,
+        });
+        handleUnexpectedDisconnect({ mode: "peer", peerErrorType });
       });
 
       // Handle synchronously-open mock or pre-opened connection
@@ -734,6 +848,15 @@ export function createClientTransport(
     peer.on("error", (err: PeerErrorLike) => {
       if (disposed || activePeer !== peer) return;
       const errType = err?.type ?? "";
+      const peerErrorType = sanitizeDiagnosticCode(errType);
+
+      emitDiagnostic({
+        kind: "peer_error",
+        mode: "peer",
+        source: "peer",
+        peerErrorType,
+        reconnectCount: reconnectAttempts,
+      });
 
       if (errType === "peer-unavailable" && !hasJoinedOnce) {
         if (peerUnavailableAttempts < maxPeerUnavailableRetries) {
@@ -742,6 +865,14 @@ export function createClientTransport(
           closePeerResources();
           reconnectTimer = clearTimer(reconnectTimer);
           const retryDelay = peerUnavailableRetryDelayMs * peerUnavailableAttempts;
+          emitDiagnostic({
+            kind: "peer_unavailable_retry",
+            mode: "peer",
+            attempt: peerUnavailableAttempts,
+            maxAttempts: maxPeerUnavailableRetries,
+            delayMs: retryDelay,
+            peerErrorType,
+          });
           reconnectTimer = setTimeout(() => {
             reconnectTimer = null;
             if (disposed || kicked || leftIntentionally) return;
@@ -759,7 +890,7 @@ export function createClientTransport(
         return;
       }
 
-      handleUnexpectedDisconnect();
+      handleUnexpectedDisconnect({ mode: "peer", peerErrorType });
     });
 
     peer.on("disconnected", () => {
@@ -815,10 +946,27 @@ export function createClientTransport(
     }
   }
 
-  function recordRelayPollFailure(): void {
+  function recordRelayPollFailure(meta?: {
+    httpStatus?: number;
+    errorCode?: string;
+    rttMs?: number;
+  }): void {
     relayConsecutiveErrors += 1;
+    emitDiagnostic({
+      kind: "relay_poll_failed",
+      mode: "relay",
+      httpStatus: meta?.httpStatus,
+      errorCode: meta?.errorCode ? sanitizeDiagnosticCode(meta.errorCode) : undefined,
+      rttMs: meta?.rttMs,
+      consecutiveErrors: relayConsecutiveErrors,
+    });
     if (relayConsecutiveErrors >= 5) {
-      handleUnexpectedDisconnect();
+      handleUnexpectedDisconnect({
+        mode: "relay",
+        httpStatus: meta?.httpStatus,
+        errorCode: meta?.errorCode,
+        rttMs: meta?.rttMs,
+      });
     }
   }
 
@@ -839,7 +987,11 @@ export function createClientTransport(
     const ackBatch = relayPendingAckIds.slice();
     await relayPoll.run(async () => {
       try {
-        const res = await postRelayJson(relayFetch, relayEndpoint, {
+        const {
+          response: res,
+          rttMs,
+          httpStatus,
+        } = await postRelayJsonWithTiming(relayFetch, relayEndpoint, {
           action: "client_poll",
           code: targetCode,
           senderId: tabSenderId,
@@ -854,7 +1006,7 @@ export function createClientTransport(
         }
 
         if (!res) {
-          recordRelayPollFailure();
+          recordRelayPollFailure({ rttMs, errorCode: "NETWORK_ERROR" });
           return;
         }
 
@@ -862,7 +1014,12 @@ export function createClientTransport(
           try {
             const errBody = (await res.json()) as { ok?: boolean; error?: string };
             if (errBody?.error === "ROOM_NOT_FOUND") {
-              enterTerminalOffline("room_closed");
+              enterTerminalOffline("room_closed", {
+                mode: "relay",
+                httpStatus: 404,
+                errorCode: "ROOM_NOT_FOUND",
+                rttMs,
+              });
               return;
             }
           } catch {
@@ -871,7 +1028,7 @@ export function createClientTransport(
         }
 
         if (!res.ok) {
-          recordRelayPollFailure();
+          recordRelayPollFailure({ httpStatus, rttMs });
           return;
         }
 
@@ -920,7 +1077,7 @@ export function createClientTransport(
           });
         }
       } catch {
-        recordRelayPollFailure();
+        recordRelayPollFailure({ errorCode: "POLL_EXCEPTION" });
       }
     });
   }
@@ -929,7 +1086,7 @@ export function createClientTransport(
     if (disposed || kicked || leftIntentionally) return;
     if (!relayFetch) {
       if (relayOnly) {
-        handleUnexpectedDisconnect();
+        handleUnexpectedDisconnect({ mode: "relay", errorCode: "RELAY_UNAVAILABLE" });
         return;
       }
       startPeerConnection(useRejoin);
@@ -951,7 +1108,11 @@ export function createClientTransport(
     armConnectTimeout();
 
     void (async () => {
-      const res = await postRelayJson(relayFetch, relayEndpoint, {
+      const {
+        response: res,
+        rttMs,
+        httpStatus,
+      } = await postRelayJsonWithTiming(relayFetch, relayEndpoint, {
         action: "client_send",
         code: targetCode,
         senderId: tabSenderId,
@@ -973,6 +1134,14 @@ export function createClientTransport(
             relayConsecutiveErrors = 0;
             relayPendingAckIds = [];
             relaySeenMessageIds.clear();
+            emitDiagnostic({
+              kind: "relay_rtt",
+              mode: "relay",
+              action: "client_send",
+              rttMs,
+              ok: true,
+              httpStatus,
+            });
             relayPoll.start(pollRelayOutbox, relayPollIntervalMs, true, relayHiddenPollIntervalMs);
             return;
           }
@@ -985,6 +1154,14 @@ export function createClientTransport(
         try {
           const errBody = (await res.json()) as { ok?: boolean; error?: string };
           if (errBody?.ok === false && errBody?.error === "ROOM_FULL") {
+            emitDiagnostic({
+              kind: "relay_open_failed",
+              mode: "relay",
+              httpStatus: 429,
+              errorCode: "ROOM_FULL",
+              rttMs,
+              terminalStatus: "error",
+            });
             connectTimer = clearTimer(connectTimer);
             setStatus("error");
             callbacks.onError("ROOM_FULL" satisfies ClientTransportErrorCode, "Room is full");
@@ -1000,9 +1177,22 @@ export function createClientTransport(
           const errBody = (await res.json()) as { ok?: boolean; error?: string };
           if (errBody?.ok === false && errBody?.error === "ROOM_NOT_FOUND") {
             if (hasJoinedOnce || relayOnly) {
-              enterTerminalOffline("room_closed");
+              enterTerminalOffline("room_closed", {
+                mode: "relay",
+                httpStatus: 404,
+                errorCode: "ROOM_NOT_FOUND",
+                rttMs,
+              });
               return;
             }
+            emitDiagnostic({
+              kind: "relay_open_failed",
+              mode: "relay",
+              httpStatus: 404,
+              errorCode: "ROOM_NOT_FOUND",
+              rttMs,
+              terminalStatus: "error",
+            });
             connectTimer = clearTimer(connectTimer);
             setStatus("error");
             callbacks.onError(
@@ -1017,9 +1207,30 @@ export function createClientTransport(
       }
 
       if (relayOnly) {
-        handleUnexpectedDisconnect();
+        handleUnexpectedDisconnect({
+          mode: "relay",
+          httpStatus,
+          rttMs,
+          errorCode: res ? undefined : "NETWORK_ERROR",
+        });
         return;
       }
+
+      const fallbackReason: TransportFallbackReason = !res
+        ? "relay_network_error"
+        : res.ok
+          ? "relay_invalid_response"
+          : res.status >= 500
+            ? "relay_http_error"
+            : "relay_non_json";
+
+      emitDiagnostic({
+        kind: "fallback_to_peer",
+        mode: "relay",
+        reason: fallbackReason,
+        httpStatus,
+        rttMs,
+      });
 
       // Relay unavailable on this host -> seamlessly fall back to PeerJS P2P
       connectTimer = clearTimer(connectTimer);
@@ -1186,6 +1397,15 @@ export function createClientTransport(
         notify: true,
       });
 
+      emitDiagnostic({
+        kind: "reconnect_attempt",
+        mode: lastTransportMode ?? "peer",
+        attempt: reconnectAttempts,
+        maxAttempts: maxReconnectAttempts,
+        delayMs: 0,
+        manual: true,
+      });
+
       if (lastTransportMode === "relay" && relayFetch) {
         tryRelayOrFallbackToPeer(true, true);
       } else if (lastTransportMode === "peer") {
@@ -1312,7 +1532,7 @@ export function createClientTransport(
       if (relayMode) {
         if (!relayFetch || !roomCode || !relayClientToken) return false;
         const targetCode = roomCode;
-        const res = await postRelayJson(relayFetch, relayEndpoint, {
+        const { response: res, rttMs } = await postRelayJsonWithTiming(relayFetch, relayEndpoint, {
           action: "client_send",
           code: targetCode,
           senderId: tabSenderId,
@@ -1325,7 +1545,12 @@ export function createClientTransport(
             const errBody = (await res.json()) as { ok?: boolean; error?: string };
             if (errBody?.error === "ROOM_NOT_FOUND") {
               if (!disposed && !kicked && !leftIntentionally && targetCode === roomCode) {
-                enterTerminalOffline("room_closed");
+                enterTerminalOffline("room_closed", {
+                  mode: "relay",
+                  httpStatus: 404,
+                  errorCode: "ROOM_NOT_FOUND",
+                  rttMs,
+                });
               }
               return false;
             }
@@ -1360,9 +1585,14 @@ export function createClientTransport(
       });
     },
 
+    getDiagnostics(): readonly TransportDiagnosticEvent[] {
+      return diagnostics.snapshot();
+    },
+
     dispose(): void {
       if (disposed) return;
       disposed = true;
+      diagnostics.clear();
       clearAllTimers();
       closeBroadcastChannel(!kicked && !leftIntentionally);
       closePeerResources();

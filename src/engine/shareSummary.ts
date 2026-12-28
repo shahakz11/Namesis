@@ -21,7 +21,7 @@ function medalForRank(rank: number): string {
   return "🏅";
 }
 
-export interface DailyShareSummaryInput {
+interface DailyShareSummaryInput {
   puzzleNumber: number;
   score: number;
   streak: number;
@@ -92,7 +92,7 @@ export function formatDailyShareSummary(
   ].join("\n");
 }
 
-export interface FormatShareSummaryOptions {
+interface FormatShareSummaryOptions {
   soloMode?: boolean;
   soloPlayerId?: string | null;
   soloRarestName?: { name: string; count: number } | null;
