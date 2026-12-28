@@ -44,8 +44,10 @@ import {
 import {
   applyDocumentLocale,
   getLocale,
+  hasTranslationKey,
   setLocale,
   subscribeLocale,
+  type TranslationKey,
   t,
   type UiLocale,
 } from "@/i18n";
@@ -85,6 +87,7 @@ import {
   type GameSettings,
   getFallbackAvatar,
   getOwnRecordValue,
+  type HostToClientMessage,
   isReservedLocalPlayerId,
   isSafeIdentifier,
   isValidAvatarColor,
@@ -92,6 +95,8 @@ import {
   isValidReactionEmoji,
   isValidReconnectToken,
   isValidRoomCode,
+  type JoinRejectReasonCode,
+  type KickReasonCode,
   MAX_PLAYERS_PER_ROOM,
   MAX_SPECTATORS_PER_ROOM,
   type NameHighlightRecord,
@@ -754,7 +759,10 @@ export function mountNamesisApp(
   let room: RoomState | null = null;
   let selectedHomeCountry: GameCountry = "IL";
   let localPlayerId: string | null = null;
-  let hostNickname = "מארח";
+  const getDefaultHostNickname = (): string => t("role.host");
+  const getDefaultSpectatorNickname = (): string => t("role.spectator");
+
+  let hostNickname = getDefaultHostNickname();
   let isSoloSession = false;
   let activeDailyChallenge: {
     dateKey: string;
@@ -1664,7 +1672,7 @@ export function mountNamesisApp(
       avatarEmoji = fallback.emoji;
       avatarColor = fallback.color;
     } else if (senderId === localPlayerId) {
-      senderNickname = hostNickname.trim() || "מארח";
+      senderNickname = hostNickname.trim() || getDefaultHostNickname();
       const fallback = getFallbackAvatar(senderId);
       avatarEmoji = isValidAvatarEmoji(preferredAvatar.emoji)
         ? preferredAvatar.emoji
@@ -2710,10 +2718,7 @@ export function mountNamesisApp(
       room.isFinalizingRound = false;
       room.scoringError = {
         kind: failureStage,
-        message:
-          failureStage === "db_load_failed"
-            ? "שגיאה בטעינת מאגר השמות"
-            : "שגיאה בחישוב תוצאות הסיבוב",
+        message: failureStage === "db_load_failed" ? t("se.db") : t("se.calc"),
         occurredAt: Date.now(),
       };
       broadcastHostRoom({ immediateStorage: true });
@@ -2924,7 +2929,7 @@ export function mountNamesisApp(
 
     if (enabled) {
       const existing = getOwnRecordValue(targetRoom.players, hId);
-      const desired = rawNick.trim().slice(0, 18) || "מארח";
+      const desired = rawNick.trim().slice(0, 18) || getDefaultHostNickname();
       hostNickname = desired;
       const safeNick = disambiguateNickname(desired, targetRoom.players, hId);
       targetRoom.players[hId] = existing
@@ -3087,7 +3092,7 @@ export function mountNamesisApp(
 
     if (!target.isBot) {
       blockKickedPlayer(target);
-      hostTransport?.kickPeer(playerId, "המארח הסיר אותך מהחדר");
+      hostTransport?.kickPeer(playerId, t("wk.host"), "HOST_KICKED");
     }
 
     broadcastHostRoom();
@@ -3187,15 +3192,18 @@ export function mountNamesisApp(
         mountedView?.lobby?.patch(room, peerStatus);
       },
       onClientJoin: (playerId, nickname, isRejoin, avatar, asSpectator) => {
-        if (!room || role !== "host") {
-          return { accepted: false, reason: "החדר אינו פעיל" };
-        }
-        if (!isSafeIdentifier(playerId, 2, 64)) {
-          return { accepted: false, reason: "מזהה שחקן לא תקין" };
-        }
-        if (isReservedLocalPlayerId(playerId)) {
-          return { accepted: false, reason: "מזהה השחקן שמור למארח או לבוט" };
-        }
+        const reject = (
+          reasonCode: JoinRejectReasonCode,
+          extra?: { canSpectate?: boolean; spectatorCount?: number },
+        ) => ({
+          accepted: false as const,
+          reasonCode,
+          reason: localizeJoinRejectCode(reasonCode, Boolean(extra?.canSpectate)),
+          ...extra,
+        });
+        if (!room || role !== "host") return reject("ROOM_INACTIVE");
+        if (!isSafeIdentifier(playerId, 2, 64)) return reject("INVALID_PLAYER_ID");
+        if (isReservedLocalPlayerId(playerId)) return reject("RESERVED_PLAYER_ID");
         if (!room.spectators) {
           room.spectators = {};
         }
@@ -3203,12 +3211,8 @@ export function mountNamesisApp(
         // 1. Returning player authenticated via REJOIN: restore connected without touching joinedMidRound/score/streak
         const existing = getOwnRecordValue(room.players, playerId);
         if (existing) {
-          if (existing.isHost || existing.isBot) {
-            return { accepted: false, reason: "לא ניתן להתחבר למושב של מארח או בוט" };
-          }
-          if (!isRejoin) {
-            return { accepted: false, reason: "שחקן עם מזהה זה כבר מחובר לחדר" };
-          }
+          if (existing.isHost || existing.isBot) return reject("RESERVED_PLAYER_ID");
+          if (!isRejoin) return reject("DUPLICATE_PLAYER_ID");
           existing.connected = true;
           existing.ready = false;
           if (room.phase === "lobby" && avatar) {
@@ -3225,20 +3229,12 @@ export function mountNamesisApp(
           };
         }
 
-        const blockedReason = "הוסרת מהחדר על ידי המארח ולא ניתן להצטרף מחדש כרגע";
-
         // 2. Returning spectator authenticated via REJOIN
         const existingSpectator = getOwnRecordValue(room.spectators, playerId);
         if (existingSpectator) {
-          if (!isRejoin) {
-            return { accepted: false, reason: "צופה עם מזהה זה כבר מחובר לחדר" };
-          }
+          if (!isRejoin) return reject("DUPLICATE_SPECTATOR_ID");
           if (isPlayerBlockedFromRoom(playerId, existingSpectator.nickname)) {
-            return {
-              accepted: false,
-              reason: blockedReason,
-              canSpectate: false,
-            };
+            return reject("PLAYER_BLOCKED", { canSpectate: false });
           }
           existingSpectator.connected = true;
           broadcastHostRoom({ immediateStorage: true });
@@ -3256,11 +3252,7 @@ export function mountNamesisApp(
 
         // 3. Enforce kick blocklist for both players and spectators
         if (isPlayerBlockedFromRoom(playerId, nickname)) {
-          return {
-            accepted: false,
-            reason: blockedReason,
-            canSpectate: false,
-          };
+          return reject("PLAYER_BLOCKED", { canSpectate: false });
         }
 
         const allowSpectators = room.settings.allowSpectators !== false;
@@ -3271,22 +3263,21 @@ export function mountNamesisApp(
         // 4. Explicit spectator join request
         if (asSpectator) {
           if (!allowSpectators) {
-            return {
-              accepted: false,
-              reason: "המארח כיבה כרגע את מצב הצפייה בחדר",
+            return reject("SPECTATORS_DISABLED", {
               canSpectate: false,
               spectatorCount: connectedSpectators,
-            };
+            });
           }
           if (totalSpectators >= MAX_SPECTATORS_PER_ROOM) {
-            return {
-              accepted: false,
-              reason: `מכסת הצופים בחדר מלאה (מקסימום ${MAX_SPECTATORS_PER_ROOM} צופים)`,
+            return reject("SPECTATORS_FULL", {
               canSpectate: false,
               spectatorCount: connectedSpectators,
-            };
+            });
           }
-          const assignedNickname = disambiguateNickname(nickname || "צופה", room.players);
+          const assignedNickname = disambiguateNickname(
+            nickname || getDefaultSpectatorNickname(),
+            room.players,
+          );
           const spectator: Spectator = {
             id: playerId,
             nickname: assignedNickname,
@@ -3307,27 +3298,18 @@ export function mountNamesisApp(
           };
         }
 
-        const spectateLiveSuffix = " — אפשר לצפות במשחק בזמן אמת.";
         if (room.isLocked) {
-          return {
-            accepted: false,
-            reason: canAcceptSpectator
-              ? `החדר נעול להצטרפות שחקנים${spectateLiveSuffix}`
-              : "החדר נעול על ידי המארח ולא ניתן להצטרף כרגע",
+          return reject("ROOM_LOCKED", {
             canSpectate: canAcceptSpectator,
             spectatorCount: connectedSpectators,
-          };
+          });
         }
 
         if (Object.keys(room.players).length >= MAX_PLAYERS_PER_ROOM) {
-          return {
-            accepted: false,
-            reason: canAcceptSpectator
-              ? `החדר מלא (${MAX_PLAYERS_PER_ROOM}/${MAX_PLAYERS_PER_ROOM} שחקנים)${spectateLiveSuffix}`
-              : `החדר מלא (מקסימום ${MAX_PLAYERS_PER_ROOM} שחקנים)`,
+          return reject("ROOM_FULL", {
             canSpectate: canAcceptSpectator,
             spectatorCount: connectedSpectators,
-          };
+          });
         }
 
         const assignedNickname = disambiguateNickname(nickname, room.players);
@@ -3402,43 +3384,29 @@ export function mountNamesisApp(
         patchActiveRoomView();
       },
       onClientClaimSeat: (playerId, requestedNickname, avatar) => {
-        if (!room || role !== "host") {
-          return { accepted: false, reason: "החדר אינו פעיל" };
-        }
-        if (!isSafeIdentifier(playerId, 2, 64)) {
-          return { accepted: false, reason: "מזהה שחקן לא תקין" };
-        }
-        if (isReservedLocalPlayerId(playerId)) {
-          return { accepted: false, reason: "מזהה השחקן שמור למארח או לבוט" };
-        }
-        if (room.phase !== "lobby") {
-          return { accepted: false, reason: "ניתן לתפוס מושב רק בלובי" };
-        }
-        if (room.isLocked) {
-          return {
-            accepted: false,
-            reason: "החדר נעול על ידי המארח ולא ניתן לתפוס מושב כרגע",
-          };
-        }
+        const rejectClaim = (reasonCode: JoinRejectReasonCode) => ({
+          accepted: false as const,
+          reasonCode,
+          reason: localizeJoinRejectCode(reasonCode, false),
+        });
+        if (!room || role !== "host") return rejectClaim("ROOM_INACTIVE");
+        if (!isSafeIdentifier(playerId, 2, 64)) return rejectClaim("INVALID_PLAYER_ID");
+        if (isReservedLocalPlayerId(playerId)) return rejectClaim("RESERVED_PLAYER_ID");
+        if (room.phase !== "lobby") return rejectClaim("CLAIM_SEAT_LOBBY_ONLY");
+        if (room.isLocked) return rejectClaim("ROOM_LOCKED");
         const existingSpectator = getOwnRecordValue(room.spectators, playerId);
-        if (!existingSpectator) {
-          return { accepted: false, reason: "רק צופים מחוברים יכולים לתפוס מושב" };
-        }
+        if (!existingSpectator) return rejectClaim("CLAIM_SEAT_SPECTATORS_ONLY");
         const trimmedRequested = requestedNickname?.trim().slice(0, 18) ?? "";
         const desiredNickname =
           trimmedRequested.length >= 2 ? trimmedRequested : existingSpectator.nickname;
-        const blockedReason = "הוסרת מהחדר על ידי המארח ולא ניתן להצטרף מחדש כרגע";
         if (
           isPlayerBlockedFromRoom(playerId, desiredNickname) ||
           isPlayerBlockedFromRoom(playerId, existingSpectator.nickname)
         ) {
-          return { accepted: false, reason: blockedReason };
+          return rejectClaim("PLAYER_BLOCKED");
         }
         if (Object.keys(room.players).length >= MAX_PLAYERS_PER_ROOM) {
-          return {
-            accepted: false,
-            reason: `החדר מלא (מקסימום ${MAX_PLAYERS_PER_ROOM} שחקנים)`,
-          };
+          return rejectClaim("ROOM_FULL");
         }
 
         const assignedNickname = disambiguateNickname(desiredNickname, room.players);
@@ -3638,11 +3606,11 @@ export function mountNamesisApp(
     }
 
     if (preserved) {
-      const preservedNick = preserved.nickname.trim().slice(0, 18) || "מארח";
+      const preservedNick = preserved.nickname.trim().slice(0, 18) || getDefaultHostNickname();
       ensureHostPlayer(newRoom, true, preservedNick);
     } else {
       localPlayerId = null;
-      hostNickname = "מארח";
+      hostNickname = getDefaultHostNickname();
     }
 
     const transportGen = ++transportGeneration;
@@ -3742,7 +3710,7 @@ export function mountNamesisApp(
     hostHadConnectionDrop = false;
     pendingPlayerSubmitRound = null;
     submittedSoundRound = -1;
-    hostNickname = saved.hostNickname || "מארח";
+    hostNickname = saved.hostNickname || getDefaultHostNickname();
     if (restoredRoom.settings.hostPlays) {
       const defaultHostId = hostPlayerIdFor(restoredRoom.code);
       if (saved.localPlayerId && getOwnRecordValue(restoredRoom.players, saved.localPlayerId)) {
@@ -3905,13 +3873,66 @@ export function mountNamesisApp(
   /* Client (Player) Joining & Sync                                           */
   /* ------------------------------------------------------------------------ */
 
-  const isInvalidReconnectTokenReason = (reason?: string): boolean => {
+  const isInvalidReconnectTokenReason = (
+    ack: Pick<Extract<HostToClientMessage, { type: "JOIN_ACK" }>, "reasonCode" | "reason">,
+  ): boolean => {
+    if (ack.reasonCode !== undefined) {
+      return ack.reasonCode === "INVALID_REJOIN";
+    }
+    const reason = ack.reason;
     if (!reason) return false;
     return (
       reason === INVALID_REJOIN_REASON ||
+      reason === t("wj.INVALID_REJOIN") ||
       reason.includes("אסימון") ||
-      reason.toLowerCase().includes("reconnect token")
+      reason.toLowerCase().includes("reconnect token") ||
+      reason.includes("לשחזר את החיבור הקודם")
     );
+  };
+
+  const localizeJoinRejectCode = (code: JoinRejectReasonCode, canSpectate: boolean): string => {
+    if (code === "ROOM_LOCKED") return t(canSpectate ? "wj.ROOM_LOCKED_SPEC" : "wj.ROOM_LOCKED");
+    if (code === "ROOM_FULL") {
+      return t(canSpectate ? "wj.ROOM_FULL_SPEC" : "wj.ROOM_FULL", { max: MAX_PLAYERS_PER_ROOM });
+    }
+    if (code === "SPECTATORS_FULL") {
+      return t("wj.SPECTATORS_FULL", { max: MAX_SPECTATORS_PER_ROOM });
+    }
+    return t(`wj.${code}` as TranslationKey);
+  };
+
+  const localizeJoinRejectReason = (
+    ack: Pick<
+      Extract<HostToClientMessage, { type: "JOIN_ACK" }>,
+      "reasonCode" | "reason" | "canSpectate"
+    >,
+  ): string => {
+    if (ack.reasonCode && hasTranslationKey(`wj.${ack.reasonCode}`)) {
+      return localizeJoinRejectCode(ack.reasonCode, Boolean(ack.canSpectate));
+    }
+    if (isInvalidReconnectTokenReason(ack)) {
+      return t("wj.INVALID_REJOIN");
+    }
+    return ack.reason || t("we.JOIN_REJECTED");
+  };
+
+  const localizeKickReason = (reason?: string, reasonCode?: KickReasonCode): string => {
+    if (reasonCode === "HOST_KICKED") return t("wk.host");
+    return reason || t("wk.default");
+  };
+
+  const localizeWireError = (
+    code: string,
+    fallbackMessage: string,
+    context: "home" | "room",
+  ): string => {
+    if (code === "UNSUPPORTED") return t("we.CLAIM_SEAT_REJECTED");
+    const errKey = `we.${code}`;
+    if (hasTranslationKey(errKey)) return t(errKey);
+    if (hasTranslationKey(`wj.${code}`)) {
+      return localizeJoinRejectCode(code as JoinRejectReasonCode, false);
+    }
+    return fallbackMessage || t(context === "home" ? "we.homeDef" : "we.roomDef");
   };
 
   const joinExistingRoom = (
@@ -3925,7 +3946,8 @@ export function mountNamesisApp(
     sound.unlock();
     const code = sanitizeRoomCode(rawCode);
     const trimmedNickname = rawNickname.trim();
-    const nickname = asSpectator && trimmedNickname.length < 2 ? "צופה" : trimmedNickname;
+    const nickname =
+      asSpectator && trimmedNickname.length < 2 ? getDefaultSpectatorNickname() : trimmedNickname;
     const validChosenAvatar: PlayerAvatar | null =
       chosenAvatar &&
       isValidAvatarEmoji(chosenAvatar.emoji) &&
@@ -4049,7 +4071,7 @@ export function mountNamesisApp(
             if (isRejoin) {
               clearPlayerSession();
               mountedView?.home?.clearResumeSession();
-              if (allowFreshFallback && isInvalidReconnectTokenReason(ack.reason)) {
+              if (allowFreshFallback && isInvalidReconnectTokenReason(ack)) {
                 teardownTransports();
                 joinExistingRoom(code, nickname, hasExplicitAvatar ? activeAvatar : undefined, {
                   allowFreshFallback: false,
@@ -4063,9 +4085,7 @@ export function mountNamesisApp(
               mountedView?.home?.clearDeepLink({ preserveRoomCode: true });
             }
             teardownTransports();
-            homeError = isInvalidReconnectTokenReason(ack.reason)
-              ? INVALID_REJOIN_REASON
-              : ack.reason || "ההצטרפות לחדר נדחתה";
+            homeError = localizeJoinRejectReason(ack);
             homeErrorField = "form";
             homeCanSpectate = Boolean(ack.canSpectate);
             homeSpectatorCount =
@@ -4134,14 +4154,14 @@ export function mountNamesisApp(
           setReconnectOverlayVisible(false);
           applyIncomingRoomSync(incomingRoom, serverNow);
         },
-        onKicked: (reason) => {
+        onKicked: (reason, reasonCode) => {
           if (disposed) return;
           clearPlayerSession();
           updateUrlRoomParam(null);
           isDeepLinked = false;
           initialRoomCode = "";
           leaveToHome();
-          showToast(reason || "הוסרת מהחדר על ידי המארח");
+          showToast(localizeKickReason(reason, reasonCode));
         },
         onReactionBurst: (burst) => {
           if (disposed || !room || !isReactionPhase(room.phase)) return;
@@ -4155,14 +4175,14 @@ export function mountNamesisApp(
               return;
             }
             isJoining = false;
-            homeError = message || "שגיאת חיבור לחדר";
+            homeError = localizeWireError(errCode, message, "home");
             homeErrorField = "form";
             homeCanSpectate = false;
             homeSpectatorCount = 0;
             mountedView?.home?.updateJoinStatus(false, homeError, homeErrorField);
           } else {
             mountedView?.lobby?.resetClaimPending?.();
-            showToast(message || "שגיאת תקשורת עם המארח");
+            showToast(localizeWireError(errCode, message, "room"));
           }
         },
         onHostDisconnected: () => {
@@ -5082,7 +5102,7 @@ export function mountNamesisApp(
                 savePlayerProfile({ nickname: trimmed || null });
                 hostNickname = trimmed || "שחקן";
               } else {
-                hostNickname = trimmed || "מארח";
+                hostNickname = trimmed || getDefaultHostNickname();
               }
               const hId = hostPlayerIdFor(room.code);
               const hostPlayer = getOwnRecordValue(room.players, hId);

@@ -4188,7 +4188,7 @@ describe("network module", () => {
       });
       expect(onClientUpdateAvatar).toHaveBeenCalledTimes(2);
 
-      // Outside lobby phase -> returns INVALID_PHASE error
+      // Outside lobby phase -> returns AVATAR_LOBBY_ONLY error
       host.broadcast(makeTestRoom({ code: "AVT01", phase: "input" }), sanitizeRoomForPeer);
       vi.advanceTimersByTime(300);
       connAlice.simulateData({
@@ -4197,7 +4197,7 @@ describe("network module", () => {
         avatarEmoji: "🦊",
         avatarColor: "orange",
       });
-      expect(connAlice.sent.at(-1)).toMatchObject({ type: "ERROR", code: "INVALID_PHASE" });
+      expect(connAlice.sent.at(-1)).toMatchObject({ type: "ERROR", code: "AVATAR_LOBBY_ONLY" });
       expect(onClientUpdateAvatar).toHaveBeenCalledTimes(2);
 
       host.dispose();
@@ -4943,7 +4943,7 @@ describe("network module", () => {
       expect(onClientUpdateNickname).toHaveBeenCalledTimes(2);
       expect(onClientUpdateNickname).toHaveBeenLastCalledWith("p_noa", "שירה");
 
-      // Outside lobby phase -> returns INVALID_PHASE error
+      // Outside lobby phase -> returns NICKNAME_LOBBY_ONLY error
       host.broadcast(makeTestRoom({ code: "NCK01", phase: "input" }), sanitizeRoomForPeer);
       vi.advanceTimersByTime(300);
       connNoa.simulateData({
@@ -4951,7 +4951,7 @@ describe("network module", () => {
         playerId: "p_noa",
         nickname: "יעל",
       });
-      expect(connNoa.sent.at(-1)).toMatchObject({ type: "ERROR", code: "INVALID_PHASE" });
+      expect(connNoa.sent.at(-1)).toMatchObject({ type: "ERROR", code: "NICKNAME_LOBBY_ONLY" });
       expect(onClientUpdateNickname).toHaveBeenCalledTimes(2);
 
       host.dispose();
@@ -5176,7 +5176,10 @@ describe("network module", () => {
           .slice(0, 4)
           .every((m) => (m as { code?: string }).code === "INVALID_MESSAGE"),
       ).toBe(true);
-      expect(unauthConn.sent.at(-1)).toMatchObject({ type: "ERROR", code: "RATE_LIMITED" });
+      expect(unauthConn.sent.at(-1)).toMatchObject({
+        type: "ERROR",
+        code: "TOO_MANY_INVALID_MESSAGES",
+      });
 
       host.dispose();
     });
@@ -5355,7 +5358,10 @@ describe("network module", () => {
       // 5th invalid message triggers strike disconnect
       authConn.emit("data", { type: "PING", playerId: "player_1", ts: 3, extra: "strike5" });
       expect(authConn.closed).toBe(true);
-      expect(authConn.sent.at(-1)).toMatchObject({ type: "ERROR", code: "RATE_LIMITED" });
+      expect(authConn.sent.at(-1)).toMatchObject({
+        type: "ERROR",
+        code: "TOO_MANY_INVALID_MESSAGES",
+      });
 
       host.dispose();
     });
@@ -5621,14 +5627,14 @@ describe("network module", () => {
       expect(onClientSetReady).toHaveBeenCalledTimes(2);
       expect(onClientSetReady).toHaveBeenLastCalledWith("p_noa", false);
 
-      // Outside lobby phase -> returns INVALID_PHASE error
+      // Outside lobby phase -> returns READY_LOBBY_ONLY error
       host.broadcast(makeTestRoom({ code: "RDY01", phase: "input" }), sanitizeRoomForPeer);
       connNoa.simulateData({
         type: "SET_READY",
         playerId: "p_noa",
         ready: true,
       });
-      expect(connNoa.sent.at(-1)).toMatchObject({ type: "ERROR", code: "INVALID_PHASE" });
+      expect(connNoa.sent.at(-1)).toMatchObject({ type: "ERROR", code: "READY_LOBBY_ONLY" });
       expect(onClientSetReady).toHaveBeenCalledTimes(2);
 
       host.dispose();
@@ -5822,7 +5828,7 @@ describe("network module", () => {
       });
       expect(connSpec.closed).toBe(false);
 
-      // Non-lobby phase rejects with INVALID_PHASE
+      // Non-lobby phase rejects with CLAIM_SEAT_LOBBY_ONLY
       allowClaim = true;
       const inputRoom = makeTestRoom({ code: "CLM01", phase: "input" });
       host.broadcast(inputRoom, (r) => r);
@@ -5833,7 +5839,7 @@ describe("network module", () => {
       });
       expect(connSpec.sent.at(-1)).toMatchObject({
         type: "ERROR",
-        code: "INVALID_PHASE",
+        code: "CLAIM_SEAT_LOBBY_ONLY",
       });
 
       // Back to lobby -> valid CLAIM_SEAT promotes spectator and preserves reconnectToken
@@ -5950,6 +5956,215 @@ describe("network module", () => {
 
       client.dispose();
       host.dispose();
+    });
+  });
+
+  describe("Structured wire reasonCode & error codes (i18n wire protocol)", () => {
+    it("isValidHostMessage validates optional JOIN_ACK and KICKED reasonCode strictly", () => {
+      // Valid JOIN_ACK with and without reasonCode
+      expect(
+        isValidHostMessage({
+          type: "JOIN_ACK",
+          playerId: "p_1",
+          accepted: false,
+          reason: "Room is locked",
+          reasonCode: "ROOM_LOCKED",
+          canSpectate: true,
+        }),
+      ).toBe(true);
+      expect(
+        isValidHostMessage({
+          type: "JOIN_ACK",
+          playerId: "p_1",
+          accepted: false,
+          reason: "Legacy host message without reasonCode",
+        }),
+      ).toBe(true);
+      expect(
+        isValidHostMessage({
+          type: "JOIN_ACK",
+          playerId: "p_1",
+          accepted: false,
+          reasonCode: "FUTURE_REASON_CODE_V2",
+        }),
+      ).toBe(true);
+
+      // Valid KICKED with and without reasonCode
+      expect(
+        isValidHostMessage({
+          type: "KICKED",
+          playerId: "p_1",
+          reason: "Removed by host",
+          reasonCode: "HOST_KICKED",
+        }),
+      ).toBe(true);
+      expect(isValidHostMessage({ type: "KICKED", playerId: "p_1", reason: "Legacy kick" })).toBe(
+        true,
+      );
+
+      // Malformed reasonCode values must be rejected
+      const badCodes: unknown[] = [
+        "",
+        "A",
+        "room_locked",
+        "ROOM LOCKED",
+        "ROOM-LOCKED",
+        "123_CODE",
+        "__proto__",
+        "constructor",
+        "<script>alert(1)</script>",
+        "A".repeat(65),
+        42,
+        null,
+        {},
+      ];
+      for (const bad of badCodes) {
+        expect(
+          isValidHostMessage({
+            type: "JOIN_ACK",
+            playerId: "p_1",
+            accepted: false,
+            reasonCode: bad,
+          }),
+        ).toBe(false);
+        expect(
+          isValidHostMessage({
+            type: "KICKED",
+            playerId: "p_1",
+            reasonCode: bad,
+          }),
+        ).toBe(false);
+      }
+    });
+
+    it("hostTransport emits structured reasonCode on rejections and kickPeer, and clientTransport forwards it", async () => {
+      const peerNet = new MockPeerNetwork();
+      const host = createHostTransport(
+        {
+          onPeerStatusChange: vi.fn(),
+          onClientJoin: (id, nick) => {
+            if (id === "p_locked") {
+              return {
+                accepted: false,
+                reasonCode: "ROOM_LOCKED",
+                reason: "Room locked",
+                canSpectate: true,
+              };
+            }
+            return { accepted: true, assignedNickname: nick };
+          },
+          onClientSubmit: vi.fn(),
+          onClientLeave: vi.fn(),
+          onPeerDisconnected: vi.fn(),
+        },
+        {
+          peerFactory: peerNet.createPeer,
+          broadcastChannelFactory: () => null,
+        },
+      );
+
+      host.start("WRC01");
+      await flushMicrotasks();
+      const hostPeer = peerNet.getPeer(peerIdForRoom("WRC01"))!;
+
+      // 1. Callback rejection forwards reasonCode and canSpectate
+      const connLocked = new MockDataConnection("peer-locked");
+      hostPeer.emit("connection", connLocked);
+      connLocked.simulateOpen();
+      connLocked.simulateData({ type: "JOIN", playerId: "p_locked", nickname: "Dan" });
+      expect(connLocked.sent.at(-1)).toMatchObject({
+        type: "JOIN_ACK",
+        accepted: false,
+        reasonCode: "ROOM_LOCKED",
+        canSpectate: true,
+      });
+
+      // 2. Invalid rejoin token emits INVALID_REJOIN
+      const connRejoin = new MockDataConnection("peer-rejoin");
+      hostPeer.emit("connection", connRejoin);
+      connRejoin.simulateOpen();
+      connRejoin.simulateData({
+        type: "REJOIN",
+        playerId: "p_unknown",
+        nickname: "Dan",
+        reconnectToken: "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4",
+      });
+      expect(connRejoin.sent.at(-1)).toMatchObject({
+        type: "JOIN_ACK",
+        accepted: false,
+        reasonCode: "INVALID_REJOIN",
+      });
+
+      // 3. kickPeer emits KICKED with HOST_KICKED and client receives (reason, reasonCode)
+      const onKicked = vi.fn();
+      const client = createClientTransport(
+        {
+          onStatusChange: vi.fn(),
+          onRoomSync: vi.fn(),
+          onJoinAck: vi.fn(),
+          onKicked,
+          onError: vi.fn(),
+          onHostDisconnected: vi.fn(),
+        },
+        {
+          peerFactory: peerNet.createPeer,
+          broadcastChannelFactory: () => null,
+          localProbeTimeoutMs: 5,
+        },
+      );
+      client.connect("WRC01", "p_victim", "Maya");
+      vi.advanceTimersByTime(50);
+      await flushMicrotasks();
+
+      host.kickPeer("p_victim", "Removed by host", "HOST_KICKED");
+      await flushMicrotasks();
+      expect(onKicked).toHaveBeenCalledWith("Removed by host", "HOST_KICKED");
+
+      client.dispose();
+      host.dispose();
+    });
+
+    it("clientTransport emits typed ClientTransportErrorCode with zero Hebrew strings", async () => {
+      const onError = vi.fn();
+      const client = createClientTransport(
+        {
+          onStatusChange: vi.fn(),
+          onRoomSync: vi.fn(),
+          onJoinAck: vi.fn(),
+          onKicked: vi.fn(),
+          onError,
+          onHostDisconnected: vi.fn(),
+        },
+        {
+          peerFactory: new MockPeerNetwork().createPeer,
+          broadcastChannelFactory: () => null,
+          localProbeTimeoutMs: 5,
+        },
+      );
+
+      // Invalid room code emits INVALID_ROOM_CODE with zero Hebrew
+      client.connect("!!!", "p_1", "Noa");
+      expect(onError).toHaveBeenCalledWith("INVALID_ROOM_CODE", expect.any(String));
+      expect(String(onError.mock.calls[0]?.[1] ?? "")).not.toMatch(/[\u0590-\u05FF]/);
+
+      client.dispose();
+    });
+
+    it("storage saveHostSession/loadHostSession does not inject hardcoded Hebrew fallback nickname", () => {
+      const room = makeTestRoom({ code: "STR01" });
+      saveHostSession({
+        roomCode: "STR01",
+        room,
+        hostNickname: "   ",
+        localPlayerId: "host_STR01",
+        relayHostToken: "tok_host_12345678",
+        savedAt: Date.now(),
+      });
+      const loaded = loadHostSession();
+      expect(loaded).not.toBeNull();
+      expect(loaded?.hostNickname).toBe("");
+      expect(loaded?.hostNickname).not.toMatch(/[\u0590-\u05FF]/);
+      clearHostSession();
     });
   });
 });

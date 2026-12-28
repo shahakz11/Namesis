@@ -17,7 +17,10 @@ import type {
   AvatarColor,
   AvatarEmoji,
   ClientToHostMessage,
+  HostErrorCode,
   HostToClientMessage,
+  JoinRejectReasonCode,
+  KickReasonCode,
   PeerStatus,
   PlayerAvatar,
   ReactionBurst,
@@ -78,6 +81,7 @@ export interface JoinDecision {
   canSpectate?: boolean;
   spectatorCount?: number;
   assignedNickname?: string;
+  reasonCode?: JoinRejectReasonCode;
   reason?: string;
   room?: SanitizedRoomState;
 }
@@ -128,7 +132,7 @@ export interface HostTransport {
   reconnect(): void;
   broadcast(room: RoomState, sanitize: RoomSanitizer): void;
   broadcastReaction?(burst: ReactionBurst): void;
-  kickPeer(playerId: string, reason?: string): void;
+  kickPeer(playerId: string, reason?: string, reasonCode?: KickReasonCode): void;
   dispose(): void;
 }
 
@@ -883,8 +887,8 @@ export function createHostTransport(
         if (!isValidClientMessage(item.payload)) {
           sendToRelaySender(item.senderId, {
             type: "ERROR",
-            code: "INVALID_MESSAGE",
-            message: "הודעה לא תקינה",
+            code: "INVALID_MESSAGE" satisfies HostErrorCode,
+            message: "Invalid message",
           });
           continue;
         }
@@ -1287,13 +1291,13 @@ export function createHostTransport(
 
     const requireBoundPlayer = (
       claimedPlayerId: string,
-      unauthorizedMessage = "חיבור לא מאומת",
+      unauthorizedMessage = "Unauthenticated connection",
     ): string | null => {
       const boundId = getBoundPlayerId();
       if (!boundId) {
         sendReply({
           type: "ERROR",
-          code: "UNAUTHORIZED",
+          code: "UNAUTHORIZED" satisfies HostErrorCode,
           message: unauthorizedMessage,
         });
         return null;
@@ -1301,8 +1305,8 @@ export function createHostTransport(
       if (claimedPlayerId !== boundId) {
         sendReply({
           type: "ERROR",
-          code: "FORBIDDEN",
-          message: "זוהתה אי-התאמה במזהה השחקן",
+          code: "FORBIDDEN" satisfies HostErrorCode,
+          message: "Player ID mismatch",
         });
         return null;
       }
@@ -1310,8 +1314,8 @@ export function createHostTransport(
       if (isReservedLocalPlayerId(boundId) || boundPlayer?.isHost || boundPlayer?.isBot) {
         sendReply({
           type: "ERROR",
-          code: "FORBIDDEN",
-          message: "מזהה השחקן שמור למארח או לבוט",
+          code: "FORBIDDEN" satisfies HostErrorCode,
+          message: "Player ID is reserved for host or bot",
         });
         return null;
       }
@@ -1325,8 +1329,8 @@ export function createHostTransport(
         if (existingBound && existingBound !== msg.playerId) {
           sendReply({
             type: "ERROR",
-            code: "ALREADY_BOUND",
-            message: "החיבור כבר משויך לשחקן אחר",
+            code: "ALREADY_BOUND" satisfies HostErrorCode,
+            message: "Connection is already bound to another player",
           });
           return;
         }
@@ -1337,6 +1341,7 @@ export function createHostTransport(
 
         const rejectJoin = (
           reason?: string,
+          reasonCode?: JoinRejectReasonCode,
           canSpectate?: boolean,
           spectatorCount?: number,
         ): void => {
@@ -1346,6 +1351,9 @@ export function createHostTransport(
             accepted: false,
             reason,
           };
+          if (reasonCode !== undefined) {
+            ackMsg.reasonCode = reasonCode;
+          }
           if (canSpectate !== undefined) {
             ackMsg.canSpectate = canSpectate;
           }
@@ -1363,7 +1371,7 @@ export function createHostTransport(
           existingLocalSeat?.isHost ||
           existingLocalSeat?.isBot
         ) {
-          rejectJoin("מזהה השחקן שמור למארח או לבוט");
+          rejectJoin("Player ID is reserved for host or bot", "RESERVED_PLAYER_ID");
           return;
         }
 
@@ -1376,7 +1384,7 @@ export function createHostTransport(
             typeof msg.reconnectToken !== "string" ||
             !constantTimeEquals(expectedToken, msg.reconnectToken)
           ) {
-            rejectJoin(INVALID_REJOIN_REASON);
+            rejectJoin(INVALID_REJOIN_REASON, "INVALID_REJOIN");
             return;
           }
         } else {
@@ -1401,13 +1409,13 @@ export function createHostTransport(
               Boolean(getOwnRecordValue(latestRoom?.spectators, effectivePlayerId)));
 
           if (hijackingPeer || hijackingLocal || hijackingRelay || reclaimingExistingSeat) {
-            rejectJoin("שחקן עם מזהה זה כבר מחובר לחדר");
+            rejectJoin("A player with this ID is already connected", "DUPLICATE_PLAYER_ID");
             return;
           }
 
           const boundCounts = getBoundCounts();
           if (existingBound !== effectivePlayerId && boundCounts.total >= MAX_TOTAL_BOUND_PEERS) {
-            rejectJoin(`החדר מלא (מקסימום ${MAX_PLAYERS_PER_ROOM} שחקנים)`, false);
+            rejectJoin(`Room is full (max ${MAX_PLAYERS_PER_ROOM} players)`, "ROOM_FULL", false);
             return;
           }
           if (
@@ -1415,7 +1423,12 @@ export function createHostTransport(
             existingBound !== effectivePlayerId &&
             boundCounts.spectators >= MAX_SPECTATORS_PER_ROOM
           ) {
-            rejectJoin("מכסת הצופים בחדר מלאה כרגע", false, boundCounts.spectators);
+            rejectJoin(
+              `Spectator capacity is full (max ${MAX_SPECTATORS_PER_ROOM} spectators)`,
+              "SPECTATORS_FULL",
+              false,
+              boundCounts.spectators,
+            );
             return;
           }
           if (
@@ -1428,7 +1441,8 @@ export function createHostTransport(
               boundCounts.spectators < MAX_SPECTATORS_PER_ROOM &&
               boundCounts.total < MAX_TOTAL_BOUND_PEERS;
             rejectJoin(
-              `החדר מלא (מקסימום ${MAX_PLAYERS_PER_ROOM} שחקנים)`,
+              `Room is full (max ${MAX_PLAYERS_PER_ROOM} players)`,
+              "ROOM_FULL",
               canSpectate,
               boundCounts.spectators,
             );
@@ -1454,7 +1468,12 @@ export function createHostTransport(
             : callbacks.onClientJoin(effectivePlayerId, msg.nickname ?? "", isRejoin);
 
         if (!decision.accepted) {
-          rejectJoin(decision.reason, decision.canSpectate, decision.spectatorCount);
+          rejectJoin(
+            decision.reason,
+            decision.reasonCode,
+            decision.canSpectate,
+            decision.spectatorCount,
+          );
           return;
         }
 
@@ -1467,11 +1486,16 @@ export function createHostTransport(
               boundCounts.spectators >= MAX_SPECTATORS_PER_ROOM ||
               boundCounts.total >= MAX_TOTAL_BOUND_PEERS
             ) {
-              rejectJoin("מכסת הצופים בחדר מלאה כרגע", false, boundCounts.spectators);
+              rejectJoin(
+                `Spectator capacity is full (max ${MAX_SPECTATORS_PER_ROOM} spectators)`,
+                "SPECTATORS_FULL",
+                false,
+                boundCounts.spectators,
+              );
               return;
             }
           } else if (boundCounts.players >= MAX_PLAYERS_PER_ROOM) {
-            rejectJoin(`החדר מלא (מקסימום ${MAX_PLAYERS_PER_ROOM} שחקנים)`);
+            rejectJoin(`Room is full (max ${MAX_PLAYERS_PER_ROOM} players)`, "ROOM_FULL");
             return;
           }
         }
@@ -1559,14 +1583,14 @@ export function createHostTransport(
       }
 
       case "UPDATE_AVATAR": {
-        const boundId = requireBoundPlayer(msg.playerId, "יש להצטרף לחדר לפני שינוי אווטאר");
+        const boundId = requireBoundPlayer(msg.playerId, "Join the room before updating avatar");
         if (!boundId) return;
         if (boundRoles.get(boundId) === "spectator") return;
         if (latestRoom && latestRoom.phase !== "lobby") {
           sendReply({
             type: "ERROR",
-            code: "INVALID_PHASE",
-            message: "ניתן לשנות אווטאר רק בלובי",
+            code: "AVATAR_LOBBY_ONLY" satisfies HostErrorCode,
+            message: "Avatar can only be changed in the lobby",
           });
           return;
         }
@@ -1581,14 +1605,14 @@ export function createHostTransport(
       }
 
       case "UPDATE_NICKNAME": {
-        const boundId = requireBoundPlayer(msg.playerId, "יש להצטרף לחדר לפני שינוי כינוי");
+        const boundId = requireBoundPlayer(msg.playerId, "Join the room before updating nickname");
         if (!boundId) return;
         if (boundRoles.get(boundId) === "spectator") return;
         if (latestRoom && latestRoom.phase !== "lobby") {
           sendReply({
             type: "ERROR",
-            code: "INVALID_PHASE",
-            message: "ניתן לשנות כינוי רק בלובי",
+            code: "NICKNAME_LOBBY_ONLY" satisfies HostErrorCode,
+            message: "Nickname can only be changed in the lobby",
           });
           return;
         }
@@ -1603,14 +1627,14 @@ export function createHostTransport(
       }
 
       case "SET_READY": {
-        const boundId = requireBoundPlayer(msg.playerId, "יש להצטרף לחדר לפני סימון מוכנות");
+        const boundId = requireBoundPlayer(msg.playerId, "Join the room before setting ready");
         if (!boundId) return;
         if (boundRoles.get(boundId) === "spectator") return;
         if (latestRoom && latestRoom.phase !== "lobby") {
           sendReply({
             type: "ERROR",
-            code: "INVALID_PHASE",
-            message: "ניתן לסמן מוכנות רק בלובי",
+            code: "READY_LOBBY_ONLY" satisfies HostErrorCode,
+            message: "Ready status can only be changed in the lobby",
           });
           return;
         }
@@ -1619,21 +1643,21 @@ export function createHostTransport(
       }
 
       case "CLAIM_SEAT": {
-        const boundId = requireBoundPlayer(msg.playerId, "יש להצטרף לחדר לפני תפיסת מושב");
+        const boundId = requireBoundPlayer(msg.playerId, "Join the room before claiming a seat");
         if (!boundId) return;
         if (boundRoles.get(boundId) !== "spectator") {
           sendReply({
             type: "ERROR",
-            code: "INVALID_ROLE",
-            message: "רק צופים יכולים לתפוס מושב פנוי",
+            code: "INVALID_ROLE" satisfies HostErrorCode,
+            message: "Only spectators can claim an open seat",
           });
           return;
         }
         if (latestRoom && latestRoom.phase !== "lobby") {
           sendReply({
             type: "ERROR",
-            code: "INVALID_PHASE",
-            message: "ניתן לתפוס מושב רק בלובי",
+            code: "CLAIM_SEAT_LOBBY_ONLY" satisfies HostErrorCode,
+            message: "Seats can only be claimed in the lobby",
           });
           return;
         }
@@ -1641,16 +1665,16 @@ export function createHostTransport(
         if (boundCounts.players >= MAX_PLAYERS_PER_ROOM) {
           sendReply({
             type: "ERROR",
-            code: "ROOM_FULL",
-            message: `החדר מלא (מקסימום ${MAX_PLAYERS_PER_ROOM} שחקנים)`,
+            code: "ROOM_FULL" satisfies HostErrorCode,
+            message: `Room is full (max ${MAX_PLAYERS_PER_ROOM} players)`,
           });
           return;
         }
         if (!callbacks.onClientClaimSeat) {
           sendReply({
             type: "ERROR",
-            code: "UNSUPPORTED",
-            message: "לא ניתן לתפוס מושב כרגע",
+            code: "UNSUPPORTED" satisfies HostErrorCode,
+            message: "Cannot claim a seat right now",
           });
           return;
         }
@@ -1662,8 +1686,8 @@ export function createHostTransport(
         if (!decision.accepted) {
           sendReply({
             type: "ERROR",
-            code: "CLAIM_SEAT_REJECTED",
-            message: decision.reason ?? "לא ניתן לתפוס מושב כרגע",
+            code: decision.reasonCode ?? ("CLAIM_SEAT_REJECTED" satisfies HostErrorCode),
+            message: decision.reason ?? "Cannot claim a seat right now",
           });
           return;
         }
@@ -1686,7 +1710,7 @@ export function createHostTransport(
       }
 
       case "SUBMIT_GUESS": {
-        const boundId = requireBoundPlayer(msg.playerId, "יש להצטרף לחדר לפני שליחת ניחוש");
+        const boundId = requireBoundPlayer(msg.playerId, "Join the room before submitting a guess");
         if (!boundId) return;
         if (boundRoles.get(boundId) === "spectator") return;
         callbacks.onClientSubmit(boundId, msg.round, msg.guess);
@@ -1793,11 +1817,15 @@ export function createHostTransport(
     }
   }
 
-  function disconnectAbusivePeer(conn: DataConnectionLike, reasonMessage: string): void {
+  function disconnectAbusivePeer(
+    conn: DataConnectionLike,
+    code: HostErrorCode,
+    reasonMessage: string,
+  ): void {
     if (conn.open) {
       safeSend(conn, {
         type: "ERROR",
-        code: "RATE_LIMITED",
+        code,
         message: reasonMessage,
       });
     }
@@ -1839,7 +1867,7 @@ export function createHostTransport(
         const existing = peerMessageTimestamps.get(conn);
         const recent = existing ? existing.filter((ts) => ts > cutoff) : [];
         if (recent.length >= maxMessagesPerWindow) {
-          disconnectAbusivePeer(conn, "יותר מדי הודעות, החיבור נסגר");
+          disconnectAbusivePeer(conn, "RATE_LIMITED", "Too many messages, connection closed");
           return;
         }
         recent.push(now);
@@ -1852,14 +1880,18 @@ export function createHostTransport(
       ) {
         const strikes = (peerInvalidMessageStrikes.get(conn) ?? 0) + 1;
         if (peerMaxInvalidMessages > 0 && strikes >= peerMaxInvalidMessages) {
-          disconnectAbusivePeer(conn, "יותר מדי הודעות לא תקינות, החיבור נסגר");
+          disconnectAbusivePeer(
+            conn,
+            "TOO_MANY_INVALID_MESSAGES",
+            "Too many invalid messages, connection closed",
+          );
           return;
         }
         peerInvalidMessageStrikes.set(conn, strikes);
         safeSend(conn, {
           type: "ERROR",
-          code: "INVALID_MESSAGE",
-          message: "הודעה לא תקינה",
+          code: "INVALID_MESSAGE" satisfies HostErrorCode,
+          message: "Invalid message",
         });
         return;
       }
@@ -2309,21 +2341,25 @@ export function createHostTransport(
       }
     },
 
-    kickPeer(playerId: string, reason?: string): void {
+    kickPeer(playerId: string, reason?: string, reasonCode?: KickReasonCode): void {
       playerReconnectTokens.delete(playerId);
       boundRoles.delete(playerId);
       reactionTimestampsByPlayer.delete(playerId);
+      const kickMsg: Extract<HostToClientMessage, { type: "KICKED" }> = {
+        type: "KICKED",
+        playerId,
+        reason,
+      };
+      if (reasonCode !== undefined) {
+        kickMsg.reasonCode = reasonCode;
+      }
       const peerConn = playerIdToConn.get(playerId);
       if (peerConn) {
         // Unbind immediately so subsequent packets are rejected and close doesn't emit disconnect
         playerIdToConn.delete(playerId);
         connToPlayerId.delete(peerConn);
         clearPeerRateLimitState(peerConn);
-        safeSend(peerConn, {
-          type: "KICKED",
-          playerId,
-          reason,
-        });
+        safeSend(peerConn, kickMsg);
         scheduleTimer(() => {
           safeClose(peerConn);
         }, kickCloseDelayMs);
@@ -2333,11 +2369,7 @@ export function createHostTransport(
       if (localSender) {
         localPlayerToSenderId.delete(playerId);
         senderIdToLocalPlayer.delete(localSender);
-        postToLocalTab(localSender, {
-          type: "KICKED",
-          playerId,
-          reason,
-        });
+        postToLocalTab(localSender, kickMsg);
       }
 
       const removedPendingResume = pendingResumeRelaySenders.delete(playerId);
@@ -2347,11 +2379,7 @@ export function createHostTransport(
         relaySenderToPlayer.delete(relaySender);
         clearRelaySenderLiveness(relaySender);
         syncRelayPollInterval();
-        sendToRelaySender(relaySender, {
-          type: "KICKED",
-          playerId,
-          reason,
-        });
+        sendToRelaySender(relaySender, kickMsg);
       } else if (removedPendingResume) {
         syncRelayPollInterval();
       }

@@ -331,7 +331,7 @@ function parseStoredHostSession(raw: string, maxAgeMs: number): SavedHostSession
       relayHostToken,
       ...(relayPlayerSenders ? { relayPlayerSenders } : {}),
       ...(playerReconnectTokens ? { playerReconnectTokens } : {}),
-      hostNickname: (hostNickname || "מארח").slice(0, 24),
+      hostNickname: hostNickname.slice(0, 24),
       localPlayerId,
       isSolo: false,
       room: candidateRoom,
@@ -402,7 +402,9 @@ export function saveHostSession(session: SavedHostSession): void {
   const relayHostToken = String(session.relayHostToken || "")
     .trim()
     .slice(0, 128);
-  const hostNickname = (String(session.hostNickname || "").trim() || "מארח").slice(0, 24);
+  const hostNickname = String(session.hostNickname || "")
+    .trim()
+    .slice(0, 24);
   const localPlayerId =
     typeof session.localPlayerId === "string" && session.localPlayerId.trim().length > 0
       ? session.localPlayerId.trim().slice(0, 64)
