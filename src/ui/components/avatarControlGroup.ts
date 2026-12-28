@@ -19,6 +19,8 @@ import {
 import type { AvatarPickerView } from "./avatarPicker";
 
 const AVATAR_TOGGLE_BASE_LABEL = "בחירת אווטאר וצבע מסגרת";
+export const AVATAR_PICKER_LOAD_ERROR_MESSAGE =
+  "לא הצלחנו לטעון את בוחר האווטארים — בדקו את החיבור ונסו שוב";
 
 export interface AvatarControlGroupOptions {
   previewId: string;
@@ -27,6 +29,7 @@ export interface AvatarControlGroupOptions {
   pickerId: string;
   initialValue: PlayerAvatar;
   onChange: (next: PlayerAvatar) => void;
+  onError?: (message: string) => void;
   compact?: boolean;
   toggleBorderClass?: string;
 }
@@ -125,6 +128,11 @@ export function createAvatarControlGroup(
           isPickerOpen = false;
           pickerSlot.hidden = true;
           toggleBtn.setAttribute("aria-expanded", "false");
+          if (options.onError) {
+            options.onError(AVATAR_PICKER_LOAD_ERROR_MESSAGE);
+          } else {
+            announcePolite(AVATAR_PICKER_LOAD_ERROR_MESSAGE);
+          }
         }
       });
   };

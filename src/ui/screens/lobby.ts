@@ -65,6 +65,7 @@ import {
   formatAvatarTriggerLabel,
 } from "../components/avatarBadge";
 import {
+  AVATAR_PICKER_LOAD_ERROR_MESSAGE,
   type AvatarControlGroupView,
   createAvatarControlGroup,
 } from "../components/avatarControlGroup";
@@ -807,6 +808,11 @@ export function createLobbyScreen(
                   if (!disposed && isLobbyPickerOpen) {
                     isLobbyPickerOpen = false;
                     renderPlayerList(currentRoom);
+                    if (callbacks.onNotify) {
+                      callbacks.onNotify(AVATAR_PICKER_LOAD_ERROR_MESSAGE);
+                    } else {
+                      announcePolite(AVATAR_PICKER_LOAD_ERROR_MESSAGE);
+                    }
                   }
                 });
             }
@@ -2002,6 +2008,9 @@ export function createLobbyScreen(
       toggleBorderClass: "border-slate-700/75",
       onChange: (next) => {
         callbacks.onUpdateAvatar?.(next);
+      },
+      onError: (message) => {
+        callbacks.onNotify?.(message);
       },
     });
 
