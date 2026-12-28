@@ -3,6 +3,7 @@ import { createRoomState, getDailyDateKey, getDailyPuzzleNumber } from "@/engine
 import { clearDailyChallengeState, recordDailyChallengeResult } from "@/network";
 import { mountNamesisApp } from "./app";
 import { createDailyRarityGrid } from "./components/dailyRarityGrid";
+import { openDailySummaryModal } from "./modals";
 import { createHomeScreen } from "./screens/home";
 import { createPodiumScreen } from "./screens/podium";
 
@@ -166,10 +167,46 @@ describe("Daily Challenge UI", () => {
     );
     expect(modalGrid?.querySelector('span[aria-hidden="true"]')?.textContent).toBe("🟪🟪🟨🟩🟦");
     expect(modal?.textContent).toContain("460");
+    const modalBullets = Array.from(modal?.querySelectorAll("span") ?? []).filter(
+      (span) => span.textContent === "•",
+    );
+    expect(modalBullets).toHaveLength(1);
+    for (const bullet of modalBullets) {
+      expect(bullet.getAttribute("aria-hidden")).toBe("true");
+    }
     // Did not start a duplicate game
     expect(root.querySelector("#btn-solo-quick-play")).not.toBeNull();
 
     dispose();
+  });
+
+  it("marks both bullet separators in Daily Summary modal as aria-hidden when bestStreak > 1", () => {
+    const handle = openDailySummaryModal(root, {
+      result: {
+        dateKey: "2026-02-11",
+        puzzleNumber: 42,
+        score: 460,
+        rank: 1,
+        rounds: ["legendary", "legendary", "very_rare", "rare", "familiar"],
+        completedAt: Date.now(),
+      },
+      currentStreak: 3,
+      bestStreak: 5,
+      shareUrl: "https://namesis.app/",
+      onNotify: vi.fn(),
+    });
+
+    const modal = root.querySelector("#daily-summary-modal");
+    expect(modal).not.toBeNull();
+    const modalBullets = Array.from(modal?.querySelectorAll("span") ?? []).filter(
+      (span) => span.textContent === "•",
+    );
+    expect(modalBullets).toHaveLength(2);
+    for (const bullet of modalBullets) {
+      expect(bullet.getAttribute("aria-hidden")).toBe("true");
+    }
+
+    handle.close();
   });
 
   it("renders the Daily Challenge podium card and copies spoiler-free share text", async () => {
@@ -231,7 +268,13 @@ describe("Daily Challenge UI", () => {
       },
     );
 
-    expect(podium.element.querySelector("#podium-daily-summary-card")).not.toBeNull();
+    const podiumCard = podium.element.querySelector("#podium-daily-summary-card");
+    expect(podiumCard).not.toBeNull();
+    const podiumBullets = Array.from(podiumCard?.querySelectorAll("span") ?? []).filter(
+      (span) => span.textContent === "•",
+    );
+    expect(podiumBullets).toHaveLength(1);
+    expect(podiumBullets[0]?.getAttribute("aria-hidden")).toBe("true");
     const podiumGrid = podium.element.querySelector("#podium-daily-rarity-grid");
     expect(podiumGrid?.textContent).toBe("🟪🟨🟩🟦⬜");
     expect(podiumGrid?.tagName).toBe("DIV");

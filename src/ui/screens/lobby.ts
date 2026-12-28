@@ -90,6 +90,7 @@ import {
   el,
   formatHebrewCount,
   icon,
+  renderCountryLabel,
   replaceChildrenPreservingFocus,
   setFieldError,
   transferFocusIfContained,
@@ -1869,22 +1870,25 @@ export function createLobbyScreen(
     });
     for (const code of GAME_COUNTRIES) {
       const active = initialCountry === code;
-      const btn = el("button", {
-        id: `btn-lobby-country-${code}`,
-        className: pillClass(active),
-        text: COUNTRY_META[code].selectorLabel,
-        attrs: {
-          type: "button",
-          "aria-pressed": String(active),
-        },
-        dataset: { lobbyCountry: code },
-        on: {
-          click: () => {
-            if (resolveGameCountry(currentRoom.settings.country) === code) return;
-            callbacks.onUpdateSettings({ country: code });
+      const btn = el(
+        "button",
+        {
+          id: `btn-lobby-country-${code}`,
+          className: pillClass(active),
+          attrs: {
+            type: "button",
+            "aria-pressed": String(active),
+          },
+          dataset: { lobbyCountry: code },
+          on: {
+            click: () => {
+              if (resolveGameCountry(currentRoom.settings.country) === code) return;
+              callbacks.onUpdateSettings({ country: code });
+            },
           },
         },
-      });
+        renderCountryLabel(COUNTRY_META[code]),
+      );
       countryBtns.set(code, btn);
       countryGroup.appendChild(btn);
     }
@@ -2758,16 +2762,19 @@ export function createLobbyScreen(
             : null;
 
         playerSettingsSummary.replaceChildren(
-          el("span", {
-            id: "guest-country-badge",
-            className:
-              "px-3 py-1 rounded-full border border-sky-400/40 bg-sky-500/15 text-sky-200 text-xs font-bold",
-            text: countryMeta.guestBadge,
-            dataset: {
-              guestCountryBadge: "true",
-              country: activeCountry,
+          el(
+            "span",
+            {
+              id: "guest-country-badge",
+              className:
+                "px-3 py-1 rounded-full border border-sky-400/40 bg-sky-500/15 text-sky-200 text-xs font-bold",
+              dataset: {
+                guestCountryBadge: "true",
+                country: activeCountry,
+              },
             },
-          }),
+            renderCountryLabel(countryMeta),
+          ),
           el("span", {
             id: "guest-mode-badge",
             className: `px-3 py-1 rounded-full border text-xs font-bold ${modePreset.guestBadgeClass}`,
