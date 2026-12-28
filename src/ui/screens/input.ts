@@ -35,6 +35,7 @@ import {
   type Player,
   type RoomState,
   resolveGameCountry,
+  type UiLocale,
 } from "@/types";
 import { announceAssertive, announcePolite } from "../announcer";
 import { createPlayerAvatarBadge } from "../components/avatarBadge";
@@ -123,6 +124,7 @@ export interface InputCallbacks {
 
 export interface InputOptions {
   soloMode?: boolean;
+  locale?: UiLocale;
 }
 
 export interface InputView {
@@ -148,7 +150,8 @@ export function createInputScreen(
   const canHostKick = isHost && !isSoloMode;
   const showEarlyFinishControls = isHost && !isSoloMode;
   const country = initialRoom.settings.country ?? DEFAULT_COUNTRY_CODE;
-  const constraint = getConstraintById(initialRoom.constraint, country);
+  const uiLocale = options.locale;
+  const constraint = getConstraintById(initialRoom.constraint, country, uiLocale);
   const localPlayer =
     !isSpectator && localPlayerId
       ? getOwnRecordValue(initialRoom.players, localPlayerId)
@@ -531,6 +534,7 @@ export function createInputScreen(
         rawValue,
         initialRoom.constraint,
         resolveGameCountry(latestRoom.settings.country),
+        uiLocale,
       );
       syncSubmitButtonState(result.canSubmit);
       liveFeedbackMsg.textContent = result.message;
@@ -606,6 +610,7 @@ export function createInputScreen(
               raw,
               initialRoom.constraint,
               resolveGameCountry(latestRoom.settings.country),
+              uiLocale,
             );
 
             if (!result.canSubmit) {

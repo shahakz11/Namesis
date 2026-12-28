@@ -95,6 +95,7 @@ import {
   type ScoringErrorKind,
   type Spectator,
   sanitizeRoomCode,
+  type UiLocale,
 } from "@/types";
 import { announcePolite, mountAnnouncerScope } from "./announcer";
 import { createHostStatusBanner, isHostBannerAlertStatus } from "./components/hostStatusBanner";
@@ -545,8 +546,16 @@ function findPlayerRarestValidName(
   return best;
 }
 
-export function mountNamesisApp(root: HTMLElement): () => void {
+export interface MountNamesisAppOptions {
+  locale?: UiLocale;
+}
+
+export function mountNamesisApp(
+  root: HTMLElement,
+  options: MountNamesisAppOptions = {},
+): () => void {
   root.replaceChildren();
+  const activeUiLocale: UiLocale | undefined = options.locale;
 
   const dbByCountry = new Map<GameCountry, NameDatabase>();
   const dbLoadPromises = new Map<GameCountry, Promise<NameDatabase>>();
@@ -2419,7 +2428,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       const existing = getOwnRecordValue(targetRoom.players, hId);
       const desired = rawNick.trim().slice(0, 18) || "מארח";
       hostNickname = desired;
-      const safeNick = disambiguateNickname(desired, targetRoom.players, hId);
+      const safeNick = disambiguateNickname(desired, targetRoom.players, hId, activeUiLocale);
       targetRoom.players[hId] = existing
         ? {
             ...existing,
@@ -2467,6 +2476,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         room.settings.botDifficulty,
         false,
         room.settings.country,
+        activeUiLocale,
       );
       if (!bot) break;
       room.players[bot.id] = bot;
@@ -2778,7 +2788,12 @@ export function mountNamesisApp(root: HTMLElement): () => void {
               spectatorCount: connectedSpectators,
             };
           }
-          const assignedNickname = disambiguateNickname(nickname || "צופה", room.players);
+          const assignedNickname = disambiguateNickname(
+            nickname || "צופה",
+            room.players,
+            undefined,
+            activeUiLocale,
+          );
           const spectator: Spectator = {
             id: playerId,
             nickname: assignedNickname,
@@ -2822,7 +2837,12 @@ export function mountNamesisApp(root: HTMLElement): () => void {
           };
         }
 
-        const assignedNickname = disambiguateNickname(nickname, room.players);
+        const assignedNickname = disambiguateNickname(
+          nickname,
+          room.players,
+          undefined,
+          activeUiLocale,
+        );
         const midRound =
           room.phase === "countdown" || room.phase === "input" || room.phase === "finalizing";
         const fallbackAvatar = getFallbackAvatar(playerId);
@@ -2875,7 +2895,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         if (trimmed.length < 2) return;
         const target = getOwnRecordValue(room.players, playerId);
         if (!target || target.isHost || target.isBot) return;
-        const resolved = disambiguateNickname(trimmed, room.players, playerId);
+        const resolved = disambiguateNickname(trimmed, room.players, playerId, activeUiLocale);
         if (target.nickname === resolved && trimmed === resolved) return;
         target.nickname = resolved;
         broadcastHostRoom();
@@ -3023,7 +3043,13 @@ export function mountNamesisApp(root: HTMLElement): () => void {
       const nick = effectiveSavedNick || "שחקן";
       ensureHostPlayer(newRoom, true, nick);
       for (let i = 0; i < 3; i += 1) {
-        const bot = createBotPlayer(newRoom.players, "medium", false, newRoom.settings.country);
+        const bot = createBotPlayer(
+          newRoom.players,
+          "medium",
+          false,
+          newRoom.settings.country,
+          activeUiLocale,
+        );
         if (bot) {
           newRoom.players[bot.id] = bot;
         }
@@ -3973,6 +3999,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         bestStreak: dailyStorage.bestStreak,
         shareUrl,
         country,
+        locale: activeUiLocale,
         onNotify: showToast,
         onClose: () => {
           activeModal = null;
@@ -4249,7 +4276,12 @@ export function mountNamesisApp(root: HTMLElement): () => void {
               const hId = hostPlayerIdFor(room.code);
               const hostPlayer = getOwnRecordValue(room.players, hId);
               if (hostPlayer) {
-                hostPlayer.nickname = disambiguateNickname(hostNickname, room.players, hId);
+                hostPlayer.nickname = disambiguateNickname(
+                  hostNickname,
+                  room.players,
+                  hId,
+                  activeUiLocale,
+                );
                 broadcastHostRoom();
                 lobbyView.patch(room, peerStatus);
               }
@@ -4343,6 +4375,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
           {
             soloMode: isSoloSession,
             blockedPlayers: role === "host" && !isSoloSession ? getActiveBlockedPlayers() : [],
+            locale: activeUiLocale,
           },
         );
         finishRoomMount(
@@ -4374,6 +4407,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         const countdownView = mod.createCountdownScreen(
           room,
           Math.max(1, Math.ceil(room.roundRemainingMs / 1000) || room.settings.countdownSec),
+          { locale: activeUiLocale },
         );
         finishRoomMount(
           {
@@ -4456,7 +4490,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
             },
             onKickPlayer: (pid) => kickPlayerFromRoom(pid),
           },
-          { soloMode: isSoloSession },
+          { soloMode: isSoloSession, locale: activeUiLocale },
         );
         finishRoomMount(
           {
@@ -4504,7 +4538,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
             onKickPlayer: (pid) => kickPlayerFromRoom(pid),
             onSendReaction: isSoloSession ? undefined : (emoji) => sendLocalReaction(emoji),
           },
-          { soloMode: isSoloSession },
+          { soloMode: isSoloSession, locale: activeUiLocale },
         );
         finishRoomMount(
           {
@@ -4562,6 +4596,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
           },
           {
             soloMode: isSoloSession,
+            locale: activeUiLocale,
             soloCareerStats: activeDailyChallenge ? null : soloCareerStats,
             isNewBestScore:
               isSoloSession && !activeDailyChallenge

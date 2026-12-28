@@ -93,6 +93,14 @@ describe("daily challenge engine", () => {
     expect(getDailyTimezone("US")).toBe("America/New_York");
     expect(getDailyTimezoneLabel("IL")).toBe("שעון ישראל");
     expect(getDailyTimezoneLabel("US")).toBe("ET (US Eastern)");
+    expect(getDailyTimezoneLabel("IL", "he")).toBe("שעון ישראל");
+    expect(getDailyTimezoneLabel("IL", "en")).toBe("Israel Time (IST)");
+    expect(getDailyTimezoneLabel("US", "he")).toBe("שעון החוף המזרחי (ארה״ב)");
+    expect(getDailyTimezoneLabel("US", "en")).toBe("ET (US Eastern)");
+    expect(getDailyTimezoneLabel("IL", "en")).not.toMatch(/[\u0590-\u05FF]/);
+    expect(getDailyTimezoneLabel("US", "en")).not.toMatch(/[\u0590-\u05FF]/);
+    expect(getDailyTimezoneLabel("IL", "he")).not.toMatch(/[A-Za-z]/);
+    expect(getDailyTimezoneLabel("US", "he")).not.toMatch(/[A-Za-z]/);
 
     // Winter EST (UTC-5): 04:59:59Z is 23:59:59 previous day; 05:00:00Z is 00:00:00 next day
     expect(getDailyDateKey(new Date("2026-01-16T04:59:59Z"), "US")).toBe("2026-01-15");

@@ -11,9 +11,11 @@ import type {
   RoundResult,
   SanitizedRoomState,
   Submission,
+  UiLocale,
 } from "@/types";
 import {
   DEFAULT_GAME_SETTINGS,
+  DEFAULT_UI_LOCALE,
   getOwnRecordValue,
   isUnsafePropertyKey,
   resolveGameCountry,
@@ -147,6 +149,11 @@ export function sanitizeRoomForPeer(
   };
 }
 
+export const DEFAULT_PLAYER_NICKNAME: Readonly<Record<UiLocale, string>> = Object.freeze({
+  he: "שחקן",
+  en: "Player",
+});
+
 /**
  * Disambiguates a desired nickname against existing room players.
  * Example: `"נועה"` -> `"נועה 2"`, `"נועה 3"`, etc.
@@ -155,13 +162,15 @@ export function disambiguateNickname(
   desired: string,
   players: Readonly<Record<string, Player>>,
   excludePlayerId?: string,
+  locale: UiLocale = DEFAULT_UI_LOCALE,
 ): string {
   const cleaned = String(desired ?? "")
     .trim()
     .replace(/\s+/g, " ")
     .slice(0, MAX_NICKNAME_LENGTH);
 
-  const base = cleaned || "שחקן";
+  const base =
+    cleaned || DEFAULT_PLAYER_NICKNAME[locale] || DEFAULT_PLAYER_NICKNAME[DEFAULT_UI_LOCALE];
   const taken = new Set<string>();
 
   for (const player of Object.values(players)) {

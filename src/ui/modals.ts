@@ -37,7 +37,7 @@ import {
   getMsUntilNextDailyReset,
 } from "@/engine";
 import type { DailyChallengeResult } from "@/network";
-import { type CountryCode, DEFAULT_COUNTRY_CODE } from "@/types";
+import { type CountryCode, DEFAULT_COUNTRY_CODE, type UiLocale } from "@/types";
 import { announceAssertive, announcePolite, mountAnnouncerScope } from "./announcer";
 import { createInvitePanel } from "./components/invitePanel";
 import { copyToClipboard, type DomChild, el, formatNumber, icon, isShareAbortError } from "./dom";
@@ -952,6 +952,7 @@ export interface DailySummaryModalOptions {
   bestStreak: number;
   shareUrl: string;
   country?: CountryCode;
+  locale?: UiLocale;
   onNotify: (message: string) => void;
   onClose?: () => void;
 }
@@ -971,11 +972,12 @@ export function openDailySummaryModal(
     bestStreak,
     shareUrl,
     country = DEFAULT_COUNTRY_CODE,
+    locale,
     onNotify,
   } = options;
   const gridText = formatDailyRarityGrid(result.rounds);
   const streakLabel = currentStreak === 1 ? "רצף יום 1" : `רצף ${formatNumber(currentStreak)} ימים`;
-  const timezoneLabel = getDailyTimezoneLabel(country);
+  const timezoneLabel = getDailyTimezoneLabel(country, locale);
 
   const countdownTextEl = el("bdi", {
     id: "daily-modal-countdown",
@@ -1008,13 +1010,17 @@ export function openDailySummaryModal(
       attrs: { type: "button" },
       on: {
         click: async () => {
-          const summary = formatDailyShareSummary({
-            puzzleNumber: result.puzzleNumber,
-            score: result.score,
-            streak: currentStreak,
-            rounds: result.rounds,
-            shareUrl,
-          });
+          const summary = formatDailyShareSummary(
+            {
+              puzzleNumber: result.puzzleNumber,
+              score: result.score,
+              streak: currentStreak,
+              rounds: result.rounds,
+              shareUrl,
+            },
+            country,
+            locale,
+          );
           if (typeof navigator !== "undefined" && typeof navigator.share === "function") {
             try {
               await navigator.share({

@@ -14,13 +14,19 @@ export {
   pickBotGuess,
 } from "./bots";
 export {
+  BOT_PERSONAS_BY_LOCALE,
+  BOT_SUFFIX_PATTERNS,
   type BotBucketThresholds,
   COUNTRY_CALIBRATIONS,
   type CountryCalibration,
   type CountryCalibrationInput,
+  getBotPersonasForLocale,
+  getBotSuffixPattern,
   getCountryCalibration,
+  getNumberLocale,
   IL_CALIBRATION,
   type RarityTierThresholds,
+  stripBotSuffix,
   US_CALIBRATION,
 } from "./calibration";
 
@@ -32,6 +38,7 @@ export {
   getClassicActiveConstraintIds,
   getConstraintById,
   getConstraintsForCountry,
+  getLocalizedConstraint,
   getSpicyActiveConstraintIds,
   matchesConstraint,
   ROUND_CONSTRAINTS,
@@ -92,6 +99,7 @@ export {
 export {
   areAllActiveSubmitted,
   createRoomState,
+  DEFAULT_PLAYER_NICKNAME,
   disambiguateNickname,
   generateRoomCode,
   getConnectedSpectatorCount,
@@ -108,6 +116,7 @@ export {
   formatDailyRarityGrid,
   formatDailyShareSummary,
   formatShareSummary,
+  formatStreakLabel,
   getRarityTier,
   RARITY_TIER_EMOJI,
   rankLeaderboard,

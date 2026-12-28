@@ -10,8 +10,10 @@ import {
   type ConstraintId,
   type CountryCode,
   DEFAULT_COUNTRY_CODE,
+  DEFAULT_UI_LOCALE,
   type LiveInputValidation,
   type RoomState,
+  type UiLocale,
 } from "@/types";
 import {
   foldLatinForMatching,
@@ -159,336 +161,546 @@ function hasRepeatedLetter(norm: string): boolean {
   return false;
 }
 
-const IL_OPEN_CONSTRAINT: ConstraintDefinition = {
-  id: "none",
-  tier: "classic",
-  label: "ללא הגבלה",
-  description: "כל שם פרטי ישראלי תקף",
-  liveClientCheck: true,
-  matcher: () => true,
-};
+interface LocalizedConstraintText {
+  readonly labels: Readonly<Record<UiLocale, string>>;
+  readonly descriptions: Readonly<Record<UiLocale, string>>;
+}
 
-const US_OPEN_CONSTRAINT: ConstraintDefinition = {
-  id: "none",
-  tier: "classic",
-  label: "No Restriction",
-  description: "Any valid US first name",
-  liveClientCheck: true,
-  matcher: () => true,
-};
+interface RawConstraintDefinition {
+  readonly id: ConstraintId;
+  readonly tier: ConstraintDefinition["tier"];
+  readonly labels: Readonly<Record<UiLocale, string>>;
+  readonly descriptions: Readonly<Record<UiLocale, string>>;
+  readonly liveClientCheck: boolean;
+  readonly matcher: (normalizedName: string) => boolean;
+}
+
+function defaultLocaleForCountry(country: CountryCode): UiLocale {
+  return country === "US" ? "en" : "he";
+}
+
+function materializeConstraint(
+  raw: RawConstraintDefinition,
+  locale: UiLocale,
+): ConstraintDefinition {
+  return Object.freeze({
+    id: raw.id,
+    tier: raw.tier,
+    label: raw.labels[locale],
+    description: raw.descriptions[locale],
+    labels: raw.labels,
+    descriptions: raw.descriptions,
+    liveClientCheck: raw.liveClientCheck,
+    matcher: raw.matcher,
+  });
+}
+
+function makeConstraint(
+  id: ConstraintId,
+  tier: ConstraintDefinition["tier"],
+  text: LocalizedConstraintText,
+  liveClientCheck: boolean,
+  matcher: (normalizedName: string) => boolean,
+): RawConstraintDefinition {
+  return Object.freeze({
+    id,
+    tier,
+    labels: Object.freeze(text.labels),
+    descriptions: Object.freeze(text.descriptions),
+    liveClientCheck,
+    matcher,
+  });
+}
+
+const IL_RAW_CONSTRAINTS: readonly RawConstraintDefinition[] = Object.freeze([
+  // 0. Open / Warm-up
+  makeConstraint(
+    "none",
+    "classic",
+    {
+      labels: { he: "ללא הגבלה", en: "No Restriction" },
+      descriptions: { he: "כל שם פרטי ישראלי תקף", en: "Any valid Israeli first name" },
+    },
+    true,
+    () => true,
+  ),
+
+  // Classic (10)
+  makeConstraint(
+    "starts_alef",
+    "classic",
+    {
+      labels: { he: "מתחיל באות א׳", en: "Starts with Alef" },
+      descriptions: {
+        he: "השם חייב להתחיל באות א",
+        en: "Name must start with the Hebrew letter Alef",
+      },
+    },
+    true,
+    (norm: string) => norm.startsWith("א"),
+  ),
+  makeConstraint(
+    "starts_yod",
+    "classic",
+    {
+      labels: { he: "מתחיל באות י׳", en: "Starts with Yod" },
+      descriptions: {
+        he: "השם חייב להתחיל באות י",
+        en: "Name must start with the Hebrew letter Yod",
+      },
+    },
+    true,
+    (norm: string) => norm.startsWith("י"),
+  ),
+  makeConstraint(
+    "starts_shin",
+    "classic",
+    {
+      labels: { he: "מתחיל באות ש׳", en: "Starts with Shin" },
+      descriptions: {
+        he: "השם חייב להתחיל באות ש",
+        en: "Name must start with the Hebrew letter Shin",
+      },
+    },
+    true,
+    (norm: string) => norm.startsWith("ש"),
+  ),
+  makeConstraint(
+    "starts_mem",
+    "classic",
+    {
+      labels: { he: "מתחיל באות מ׳", en: "Starts with Mem" },
+      descriptions: {
+        he: "השם חייב להתחיל באות מ",
+        en: "Name must start with the Hebrew letter Mem",
+      },
+    },
+    true,
+    (norm: string) => norm.startsWith("מ"),
+  ),
+  makeConstraint(
+    "starts_ayin",
+    "classic",
+    {
+      labels: { he: "מתחיל באות ע׳", en: "Starts with Ayin" },
+      descriptions: {
+        he: "השם חייב להתחיל באות ע",
+        en: "Name must start with the Hebrew letter Ayin",
+      },
+    },
+    true,
+    (norm: string) => norm.startsWith("ע"),
+  ),
+  makeConstraint(
+    "short_3",
+    "classic",
+    {
+      labels: { he: "שם קצר (עד 3 אותיות)", en: "Short Name (2–3 letters)" },
+      descriptions: {
+        he: "שם פרטי באורך של 2 עד 3 אותיות",
+        en: "First name with 2 to 3 Hebrew letters",
+      },
+    },
+    true,
+    (norm: string) => {
+      const len = countLetters(norm);
+      return len >= 2 && len <= 3;
+    },
+  ),
+  makeConstraint(
+    "long_5",
+    "classic",
+    {
+      labels: { he: "שם ארוך (5 אותיות ומעלה)", en: "Long Name (5+ letters)" },
+      descriptions: {
+        he: "שם פרטי עם 5 אותיות עבריות לפחות",
+        en: "First name with at least 5 Hebrew letters",
+      },
+    },
+    true,
+    (norm: string) => countLetters(norm) >= 5,
+  ),
+  makeConstraint(
+    "ends_he",
+    "classic",
+    {
+      labels: { he: "נגמר באות ה׳", en: "Ends with He" },
+      descriptions: {
+        he: "השם חייב להסתיים באות ה",
+        en: "Name must end with the Hebrew letter He",
+      },
+    },
+    true,
+    (norm: string) => norm.endsWith("ה"),
+  ),
+  makeConstraint(
+    "ends_vowel",
+    "classic",
+    {
+      labels: { he: "נגמר באם קריאה", en: "Ends with a Vowel Letter" },
+      descriptions: {
+        he: "השם מסתיים באחת האותיות א / ה / ו / י",
+        en: "Name ends with Alef, He, Vav, or Yod",
+      },
+    },
+    true,
+    (norm: string) => /[אהוי]$/.test(norm),
+  ),
+  makeConstraint(
+    "unisex",
+    "classic",
+    {
+      labels: { he: "שם יוניסקס", en: "Unisex Name" },
+      descriptions: {
+        he: "שם הנפוץ אצל בנים ובנות כאחד",
+        en: "Popular for both boys and girls in Israel",
+      },
+    },
+    false,
+    matchesIlUnisex,
+  ),
+
+  // Spicy (7)
+  makeConstraint(
+    "ends_final_letter",
+    "spicy",
+    {
+      labels: { he: "אות סופית בסוף", en: "Ends with a Final Letter" },
+      descriptions: {
+        he: "השם מסתיים באות סופית (ך / ם / ן / ף / ץ)",
+        en: "Name ends with a Hebrew final letter (Kaf, Mem, Nun, Pe, or Tsadi sofit)",
+      },
+    },
+    true,
+    (norm: string) => /[ךםןףץ]$/.test(norm),
+  ),
+  makeConstraint(
+    "no_repeated_letters",
+    "spicy",
+    {
+      labels: { he: "בלי אותיות חוזרות", en: "All Unique Letters" },
+      descriptions: {
+        he: "4 אותיות לפחות, וכל אות מופיעה פעם אחת בלבד",
+        en: "At least 4 letters with no repeated letters",
+      },
+    },
+    true,
+    hasNoRepeatedLetters,
+  ),
+  makeConstraint(
+    "has_repeated_letter",
+    "spicy",
+    {
+      labels: { he: "אות שחוזרת פעמיים", en: "Repeated Letter" },
+      descriptions: {
+        he: "לפחות אות אחת בשם מופיעה פעמיים או יותר (למשל: דוד, מרים)",
+        en: "At least one letter appears twice or more",
+      },
+    },
+    true,
+    hasRepeatedLetter,
+  ),
+  makeConstraint(
+    "no_yod_vav",
+    "spicy",
+    {
+      labels: { he: "בלי י׳ ובלי ו׳", en: "No Yod or Vav" },
+      descriptions: {
+        he: "שם שלא מכיל את האותיות י או ו בכלל",
+        en: "Name contains neither Yod nor Vav",
+      },
+    },
+    true,
+    (norm: string) => norm.length > 0 && !/[יו]/.test(norm),
+  ),
+  makeConstraint(
+    "contains_het_or_tet",
+    "spicy",
+    {
+      labels: { he: "מכיל ח׳ או ט׳", en: "Contains Chet or Tet" },
+      descriptions: {
+        he: "השם כולל לפחות פעם אחת את האות ח או ט",
+        en: "Name includes at least one Chet or Tet",
+      },
+    },
+    true,
+    (norm: string) => /[חט]/.test(norm),
+  ),
+  makeConstraint(
+    "contains_el_or_yah",
+    "spicy",
+    {
+      labels: { he: 'מכיל "אל" או "יה"', en: 'Contains "El" or "Yah"' },
+      descriptions: {
+        he: 'שם הכולל את הצירוף "אל" או "יה" (למשל: דניאל, הודיה)',
+        en: 'Name includes the Hebrew "El" or "Yah" combination',
+      },
+    },
+    true,
+    (norm: string) => norm.includes("אל") || norm.includes("יה"),
+  ),
+  makeConstraint(
+    "starts_rare_letter",
+    "spicy",
+    {
+      labels: { he: "אות פתיחה נדירה", en: "Rare Starting Letter" },
+      descriptions: {
+        he: "השם מתחיל באחת האותיות: ה / ו / ז / ט / כ / ק",
+        en: "Name starts with He, Vav, Zayin, Tet, Kaf, or Qof",
+      },
+    },
+    true,
+    (norm: string) => /^[הוזטכק]/.test(norm),
+  ),
+]);
+
+const US_RAW_CONSTRAINTS: readonly RawConstraintDefinition[] = Object.freeze([
+  // 0. Open / Warm-up
+  makeConstraint(
+    "none",
+    "classic",
+    {
+      labels: { he: "ללא הגבלה", en: "No Restriction" },
+      descriptions: { he: "כל שם פרטי אמריקאי תקף", en: "Any valid US first name" },
+    },
+    true,
+    () => true,
+  ),
+
+  // Classic (10)
+  makeConstraint(
+    "starts_a",
+    "classic",
+    {
+      labels: { he: "מתחיל באות A", en: "Starts with A" },
+      descriptions: { he: "השם חייב להתחיל באות A", en: "Name must start with the letter A" },
+    },
+    true,
+    (norm: string) => latinLettersOnly(norm).startsWith("a"),
+  ),
+  makeConstraint(
+    "starts_j",
+    "classic",
+    {
+      labels: { he: "מתחיל באות J", en: "Starts with J" },
+      descriptions: { he: "השם חייב להתחיל באות J", en: "Name must start with the letter J" },
+    },
+    true,
+    (norm: string) => latinLettersOnly(norm).startsWith("j"),
+  ),
+  makeConstraint(
+    "starts_m",
+    "classic",
+    {
+      labels: { he: "מתחיל באות M", en: "Starts with M" },
+      descriptions: { he: "השם חייב להתחיל באות M", en: "Name must start with the letter M" },
+    },
+    true,
+    (norm: string) => latinLettersOnly(norm).startsWith("m"),
+  ),
+  makeConstraint(
+    "starts_s",
+    "classic",
+    {
+      labels: { he: "מתחיל באות S", en: "Starts with S" },
+      descriptions: { he: "השם חייב להתחיל באות S", en: "Name must start with the letter S" },
+    },
+    true,
+    (norm: string) => latinLettersOnly(norm).startsWith("s"),
+  ),
+  makeConstraint(
+    "starts_c",
+    "classic",
+    {
+      labels: { he: "מתחיל באות C", en: "Starts with C" },
+      descriptions: { he: "השם חייב להתחיל באות C", en: "Name must start with the letter C" },
+    },
+    true,
+    (norm: string) => latinLettersOnly(norm).startsWith("c"),
+  ),
+  makeConstraint(
+    "short_4",
+    "classic",
+    {
+      labels: { he: "שם קצר (2–4 אותיות)", en: "Short Name (2–4 letters)" },
+      descriptions: { he: "שם פרטי באורך של 2 עד 4 אותיות", en: "First name with 2 to 4 letters" },
+    },
+    true,
+    (norm: string) => {
+      const len = latinLettersOnly(norm).length;
+      return len >= 2 && len <= 4;
+    },
+  ),
+  makeConstraint(
+    "long_7",
+    "classic",
+    {
+      labels: { he: "שם ארוך (7 אותיות ומעלה)", en: "Long Name (7+ letters)" },
+      descriptions: { he: "שם פרטי עם 7 אותיות לפחות", en: "First name with at least 7 letters" },
+    },
+    true,
+    (norm: string) => latinLettersOnly(norm).length >= 7,
+  ),
+  makeConstraint(
+    "ends_a",
+    "classic",
+    {
+      labels: { he: "נגמר באות A", en: "Ends with A" },
+      descriptions: { he: "השם חייב להסתיים באות A", en: "Name must end with the letter A" },
+    },
+    true,
+    (norm: string) => latinLettersOnly(norm).endsWith("a"),
+  ),
+  makeConstraint(
+    "ends_vowel",
+    "classic",
+    {
+      labels: { he: "נגמר באות ניקוד", en: "Ends with a Vowel" },
+      descriptions: {
+        he: "השם מסתיים באחת האותיות A, E, I, O או U",
+        en: "Name ends with A, E, I, O, or U",
+      },
+    },
+    true,
+    (norm: string) => /[aeiou]$/.test(latinLettersOnly(norm)),
+  ),
+  makeConstraint(
+    "unisex",
+    "classic",
+    {
+      labels: { he: "שם יוניסקס", en: "Unisex Name" },
+      descriptions: {
+        he: "שם הנפוץ אצל בנים ובנות בארה״ב",
+        en: "Popular for both boys and girls in the US",
+      },
+    },
+    false,
+    matchesUsUnisex,
+  ),
+
+  // Spicy (7)
+  makeConstraint(
+    "ends_consonant",
+    "spicy",
+    {
+      labels: { he: "נגמר בעיצור", en: "Ends with a Consonant" },
+      descriptions: {
+        he: "השם מסתיים בעיצור (לא A, E, I, O או U)",
+        en: "Name ends with a consonant (not A, E, I, O, or U)",
+      },
+    },
+    true,
+    (norm: string) => {
+      const s = latinLettersOnly(norm);
+      return s.length > 0 && /[^aeiou]$/.test(s);
+    },
+  ),
+  makeConstraint(
+    "no_repeated_letters",
+    "spicy",
+    {
+      labels: { he: "בלי אותיות חוזרות", en: "All Unique Letters" },
+      descriptions: {
+        he: "5 אותיות לפחות, וכל אות מופיעה פעם אחת בלבד",
+        en: "At least 5 letters with no repeated letters",
+      },
+    },
+    true,
+    (norm: string) => {
+      const s = latinLettersOnly(norm);
+      return s.length >= 5 && new Set(s).size === s.length;
+    },
+  ),
+  makeConstraint(
+    "has_double_letter",
+    "spicy",
+    {
+      labels: { he: "אות כפולה ברצף", en: "Double Letter" },
+      descriptions: {
+        he: "מכיל שתי אותיות זהות זו אחר זו",
+        en: "Contains two identical letters in a row (e.g. Emma, Aaron)",
+      },
+    },
+    true,
+    (norm: string) => /([a-z])\1/.test(latinLettersOnly(norm)),
+  ),
+  makeConstraint(
+    "no_e_or_a",
+    "spicy",
+    {
+      labels: { he: "בלי A ובלי E", en: "No A or E" },
+      descriptions: {
+        he: "שם שלא מכיל את האותיות A או E בכלל",
+        en: "Name contains neither the letter A nor E",
+      },
+    },
+    true,
+    (norm: string) => {
+      const s = latinLettersOnly(norm);
+      return s.length > 0 && !/[ae]/.test(s);
+    },
+  ),
+  makeConstraint(
+    "contains_rare_letter",
+    "spicy",
+    {
+      labels: { he: "מכיל Q, X, Z או V", en: "Contains Q, X, Z, or V" },
+      descriptions: {
+        he: "השם כולל לפחות פעם אחת את האות Q, X, Z או V",
+        en: "Name includes at least one Q, X, Z, or V",
+      },
+    },
+    true,
+    (norm: string) => /[qxzv]/.test(latinLettersOnly(norm)),
+  ),
+  makeConstraint(
+    "ends_y",
+    "spicy",
+    {
+      labels: { he: "נגמר באות Y", en: "Ends with Y" },
+      descriptions: { he: "השם חייב להסתיים באות Y", en: "Name must end with the letter Y" },
+    },
+    true,
+    (norm: string) => latinLettersOnly(norm).endsWith("y"),
+  ),
+  makeConstraint(
+    "starts_rare_letter",
+    "spicy",
+    {
+      labels: { he: "אות פתיחה נדירה", en: "Rare Starting Letter" },
+      descriptions: {
+        he: "השם מתחיל באחת האותיות: Q, U, V, X, Y או Z",
+        en: "Name starts with Q, U, V, X, Y, or Z",
+      },
+    },
+    true,
+    (norm: string) => /^[quvxyz]/.test(latinLettersOnly(norm)),
+  ),
+]);
 
 /**
  * All 18 verified Israel constraints per docs/GAME_SPEC.md §4.1:
  * `none` + 10 Classic + 7 Spicy (every constraint matches >= 97 names in NAMES_DB).
  */
-export const ROUND_CONSTRAINTS: readonly ConstraintDefinition[] = Object.freeze([
-  // 0. Open / Warm-up
-  IL_OPEN_CONSTRAINT,
+export const ROUND_CONSTRAINTS: readonly ConstraintDefinition[] = Object.freeze(
+  IL_RAW_CONSTRAINTS.map((raw) => materializeConstraint(raw, "he")),
+);
 
-  // Classic (10)
-  {
-    id: "starts_alef",
-    tier: "classic",
-    label: "מתחיל באות א׳",
-    description: "השם חייב להתחיל באות א",
-    liveClientCheck: true,
-    matcher: (norm: string) => norm.startsWith("א"),
-  },
-  {
-    id: "starts_yod",
-    tier: "classic",
-    label: "מתחיל באות י׳",
-    description: "השם חייב להתחיל באות י",
-    liveClientCheck: true,
-    matcher: (norm: string) => norm.startsWith("י"),
-  },
-  {
-    id: "starts_shin",
-    tier: "classic",
-    label: "מתחיל באות ש׳",
-    description: "השם חייב להתחיל באות ש",
-    liveClientCheck: true,
-    matcher: (norm: string) => norm.startsWith("ש"),
-  },
-  {
-    id: "starts_mem",
-    tier: "classic",
-    label: "מתחיל באות מ׳",
-    description: "השם חייב להתחיל באות מ",
-    liveClientCheck: true,
-    matcher: (norm: string) => norm.startsWith("מ"),
-  },
-  {
-    id: "starts_ayin",
-    tier: "classic",
-    label: "מתחיל באות ע׳",
-    description: "השם חייב להתחיל באות ע",
-    liveClientCheck: true,
-    matcher: (norm: string) => norm.startsWith("ע"),
-  },
-  {
-    id: "short_3",
-    tier: "classic",
-    label: "שם קצר (עד 3 אותיות)",
-    description: "שם פרטי באורך של 2 עד 3 אותיות",
-    liveClientCheck: true,
-    matcher: (norm: string) => {
-      const len = countLetters(norm);
-      return len >= 2 && len <= 3;
-    },
-  },
-  {
-    id: "long_5",
-    tier: "classic",
-    label: "שם ארוך (5 אותיות ומעלה)",
-    description: "שם פרטי עם 5 אותיות עבריות לפחות",
-    liveClientCheck: true,
-    matcher: (norm: string) => countLetters(norm) >= 5,
-  },
-  {
-    id: "ends_he",
-    tier: "classic",
-    label: "נגמר באות ה׳",
-    description: "השם חייב להסתיים באות ה",
-    liveClientCheck: true,
-    matcher: (norm: string) => norm.endsWith("ה"),
-  },
-  {
-    id: "ends_vowel",
-    tier: "classic",
-    label: "נגמר באם קריאה",
-    description: "השם מסתיים באחת האותיות א / ה / ו / י",
-    liveClientCheck: true,
-    matcher: (norm: string) => /[אהוי]$/.test(norm),
-  },
-  {
-    id: "unisex",
-    tier: "classic",
-    label: "שם יוניסקס",
-    description: "שם הנפוץ אצל בנים ובנות כאחד",
-    liveClientCheck: false,
-    matcher: matchesIlUnisex,
-  },
-
-  // Spicy (7)
-  {
-    id: "ends_final_letter",
-    tier: "spicy",
-    label: "אות סופית בסוף",
-    description: "השם מסתיים באות סופית (ך / ם / ן / ף / ץ)",
-    liveClientCheck: true,
-    matcher: (norm: string) => /[ךםןףץ]$/.test(norm),
-  },
-  {
-    id: "no_repeated_letters",
-    tier: "spicy",
-    label: "בלי אותיות חוזרות",
-    description: "4 אותיות לפחות, וכל אות מופיעה פעם אחת בלבד",
-    liveClientCheck: true,
-    matcher: hasNoRepeatedLetters,
-  },
-  {
-    id: "has_repeated_letter",
-    tier: "spicy",
-    label: "אות שחוזרת פעמיים",
-    description: "לפחות אות אחת בשם מופיעה פעמיים או יותר (למשל: דוד, מרים)",
-    liveClientCheck: true,
-    matcher: hasRepeatedLetter,
-  },
-  {
-    id: "no_yod_vav",
-    tier: "spicy",
-    label: "בלי י׳ ובלי ו׳",
-    description: "שם שלא מכיל את האותיות י או ו בכלל",
-    liveClientCheck: true,
-    matcher: (norm: string) => norm.length > 0 && !/[יו]/.test(norm),
-  },
-  {
-    id: "contains_het_or_tet",
-    tier: "spicy",
-    label: "מכיל ח׳ או ט׳",
-    description: "השם כולל לפחות פעם אחת את האות ח או ט",
-    liveClientCheck: true,
-    matcher: (norm: string) => /[חט]/.test(norm),
-  },
-  {
-    id: "contains_el_or_yah",
-    tier: "spicy",
-    label: 'מכיל "אל" או "יה"',
-    description: 'שם הכולל את הצירוף "אל" או "יה" (למשל: דניאל, הודיה)',
-    liveClientCheck: true,
-    matcher: (norm: string) => norm.includes("אל") || norm.includes("יה"),
-  },
-  {
-    id: "starts_rare_letter",
-    tier: "spicy",
-    label: "אות פתיחה נדירה",
-    description: "השם מתחיל באחת האותיות: ה / ו / ז / ט / כ / ק",
-    liveClientCheck: true,
-    matcher: (norm: string) => /^[הוזטכק]/.test(norm),
-  },
-]);
+const IL_EN_ROUND_CONSTRAINTS: readonly ConstraintDefinition[] = Object.freeze(
+  IL_RAW_CONSTRAINTS.map((raw) => materializeConstraint(raw, "en")),
+);
 
 /**
  * All 18 verified US English constraints:
  * `none` + 10 Classic + 7 Spicy (every constraint matches >= 100 names in the SSA dataset).
  */
-export const US_ROUND_CONSTRAINTS: readonly ConstraintDefinition[] = Object.freeze([
-  // 0. Open / Warm-up
-  US_OPEN_CONSTRAINT,
+export const US_ROUND_CONSTRAINTS: readonly ConstraintDefinition[] = Object.freeze(
+  US_RAW_CONSTRAINTS.map((raw) => materializeConstraint(raw, "en")),
+);
 
-  // Classic (10)
-  {
-    id: "starts_a",
-    tier: "classic",
-    label: "Starts with A",
-    description: "Name must start with the letter A",
-    liveClientCheck: true,
-    matcher: (norm: string) => latinLettersOnly(norm).startsWith("a"),
-  },
-  {
-    id: "starts_j",
-    tier: "classic",
-    label: "Starts with J",
-    description: "Name must start with the letter J",
-    liveClientCheck: true,
-    matcher: (norm: string) => latinLettersOnly(norm).startsWith("j"),
-  },
-  {
-    id: "starts_m",
-    tier: "classic",
-    label: "Starts with M",
-    description: "Name must start with the letter M",
-    liveClientCheck: true,
-    matcher: (norm: string) => latinLettersOnly(norm).startsWith("m"),
-  },
-  {
-    id: "starts_s",
-    tier: "classic",
-    label: "Starts with S",
-    description: "Name must start with the letter S",
-    liveClientCheck: true,
-    matcher: (norm: string) => latinLettersOnly(norm).startsWith("s"),
-  },
-  {
-    id: "starts_c",
-    tier: "classic",
-    label: "Starts with C",
-    description: "Name must start with the letter C",
-    liveClientCheck: true,
-    matcher: (norm: string) => latinLettersOnly(norm).startsWith("c"),
-  },
-  {
-    id: "short_4",
-    tier: "classic",
-    label: "Short Name (2–4 letters)",
-    description: "First name with 2 to 4 letters",
-    liveClientCheck: true,
-    matcher: (norm: string) => {
-      const len = latinLettersOnly(norm).length;
-      return len >= 2 && len <= 4;
-    },
-  },
-  {
-    id: "long_7",
-    tier: "classic",
-    label: "Long Name (7+ letters)",
-    description: "First name with at least 7 letters",
-    liveClientCheck: true,
-    matcher: (norm: string) => latinLettersOnly(norm).length >= 7,
-  },
-  {
-    id: "ends_a",
-    tier: "classic",
-    label: "Ends with A",
-    description: "Name must end with the letter A",
-    liveClientCheck: true,
-    matcher: (norm: string) => latinLettersOnly(norm).endsWith("a"),
-  },
-  {
-    id: "ends_vowel",
-    tier: "classic",
-    label: "Ends with a Vowel",
-    description: "Name ends with A, E, I, O, or U",
-    liveClientCheck: true,
-    matcher: (norm: string) => /[aeiou]$/.test(latinLettersOnly(norm)),
-  },
-  {
-    id: "unisex",
-    tier: "classic",
-    label: "Unisex Name",
-    description: "Popular for both boys and girls in the US",
-    liveClientCheck: false,
-    matcher: matchesUsUnisex,
-  },
-
-  // Spicy (7)
-  {
-    id: "ends_consonant",
-    tier: "spicy",
-    label: "Ends with a Consonant",
-    description: "Name ends with a consonant (not A, E, I, O, or U)",
-    liveClientCheck: true,
-    matcher: (norm: string) => {
-      const s = latinLettersOnly(norm);
-      return s.length > 0 && /[^aeiou]$/.test(s);
-    },
-  },
-  {
-    id: "no_repeated_letters",
-    tier: "spicy",
-    label: "All Unique Letters",
-    description: "At least 5 letters with no repeated letters",
-    liveClientCheck: true,
-    matcher: (norm: string) => {
-      const s = latinLettersOnly(norm);
-      return s.length >= 5 && new Set(s).size === s.length;
-    },
-  },
-  {
-    id: "has_double_letter",
-    tier: "spicy",
-    label: "Double Letter",
-    description: "Contains two identical letters in a row (e.g. Emma, Aaron)",
-    liveClientCheck: true,
-    matcher: (norm: string) => /([a-z])\1/.test(latinLettersOnly(norm)),
-  },
-  {
-    id: "no_e_or_a",
-    tier: "spicy",
-    label: "No A or E",
-    description: "Name contains neither the letter A nor E",
-    liveClientCheck: true,
-    matcher: (norm: string) => {
-      const s = latinLettersOnly(norm);
-      return s.length > 0 && !/[ae]/.test(s);
-    },
-  },
-  {
-    id: "contains_rare_letter",
-    tier: "spicy",
-    label: "Contains Q, X, Z, or V",
-    description: "Name includes at least one Q, X, Z, or V",
-    liveClientCheck: true,
-    matcher: (norm: string) => /[qxzv]/.test(latinLettersOnly(norm)),
-  },
-  {
-    id: "ends_y",
-    tier: "spicy",
-    label: "Ends with Y",
-    description: "Name must end with the letter Y",
-    liveClientCheck: true,
-    matcher: (norm: string) => latinLettersOnly(norm).endsWith("y"),
-  },
-  {
-    id: "starts_rare_letter",
-    tier: "spicy",
-    label: "Rare Starting Letter",
-    description: "Name starts with Q, U, V, X, Y, or Z",
-    liveClientCheck: true,
-    matcher: (norm: string) => /^[quvxyz]/.test(latinLettersOnly(norm)),
-  },
-]);
+const US_HE_ROUND_CONSTRAINTS: readonly ConstraintDefinition[] = Object.freeze(
+  US_RAW_CONSTRAINTS.map((raw) => materializeConstraint(raw, "he")),
+);
 
 export const CONSTRAINTS_BY_COUNTRY: Readonly<
   Record<CountryCode, readonly ConstraintDefinition[]>
@@ -497,38 +709,72 @@ export const CONSTRAINTS_BY_COUNTRY: Readonly<
   US: US_ROUND_CONSTRAINTS,
 });
 
-interface CountryConstraintPack {
+interface LocalizedConstraintLookup {
   openConstraint: ConstraintDefinition;
   constraints: readonly ConstraintDefinition[];
   byId: ReadonlyMap<ConstraintId, ConstraintDefinition>;
+}
+
+interface CountryConstraintPack {
+  defaultLocale: UiLocale;
+  byLocale: Readonly<Record<UiLocale, LocalizedConstraintLookup>>;
   classicActiveIds: readonly ConstraintId[];
   spicyActiveIds: readonly ConstraintId[];
   allActiveIds: readonly ConstraintId[];
 }
 
-function buildCountryPack(
+function buildLocalizedLookup(
   constraints: readonly ConstraintDefinition[],
-  openConstraint: ConstraintDefinition,
-): CountryConstraintPack {
-  return {
+): LocalizedConstraintLookup {
+  const openConstraint = constraints[0];
+  if (!openConstraint) {
+    throw new Error("Constraint list must include an open constraint");
+  }
+  return Object.freeze({
     openConstraint,
     constraints,
     byId: new Map(constraints.map((c) => [c.id, c])),
+  });
+}
+
+function buildCountryPack(
+  defaultLocale: UiLocale,
+  heConstraints: readonly ConstraintDefinition[],
+  enConstraints: readonly ConstraintDefinition[],
+): CountryConstraintPack {
+  const defaultConstraints = defaultLocale === "en" ? enConstraints : heConstraints;
+  return Object.freeze({
+    defaultLocale,
+    byLocale: Object.freeze({
+      he: buildLocalizedLookup(heConstraints),
+      en: buildLocalizedLookup(enConstraints),
+    }),
     classicActiveIds: Object.freeze(
-      constraints.filter((c) => c.tier === "classic" && c.id !== "none").map((c) => c.id),
+      defaultConstraints.filter((c) => c.tier === "classic" && c.id !== "none").map((c) => c.id),
     ),
-    spicyActiveIds: Object.freeze(constraints.filter((c) => c.tier === "spicy").map((c) => c.id)),
-    allActiveIds: Object.freeze(constraints.filter((c) => c.id !== "none").map((c) => c.id)),
-  };
+    spicyActiveIds: Object.freeze(
+      defaultConstraints.filter((c) => c.tier === "spicy").map((c) => c.id),
+    ),
+    allActiveIds: Object.freeze(defaultConstraints.filter((c) => c.id !== "none").map((c) => c.id)),
+  });
 }
 
 const COUNTRY_PACKS: Readonly<Record<CountryCode, CountryConstraintPack>> = Object.freeze({
-  IL: buildCountryPack(ROUND_CONSTRAINTS, IL_OPEN_CONSTRAINT),
-  US: buildCountryPack(US_ROUND_CONSTRAINTS, US_OPEN_CONSTRAINT),
+  IL: buildCountryPack("he", ROUND_CONSTRAINTS, IL_EN_ROUND_CONSTRAINTS),
+  US: buildCountryPack("en", US_HE_ROUND_CONSTRAINTS, US_ROUND_CONSTRAINTS),
 });
 
 function getCountryPack(country: CountryCode = DEFAULT_COUNTRY_CODE): CountryConstraintPack {
   return COUNTRY_PACKS[country] ?? COUNTRY_PACKS[DEFAULT_COUNTRY_CODE];
+}
+
+function getLocalizedLookup(
+  country: CountryCode = DEFAULT_COUNTRY_CODE,
+  locale?: UiLocale,
+): LocalizedConstraintLookup {
+  const pack = getCountryPack(country);
+  const resolvedLocale = locale ?? pack.defaultLocale;
+  return pack.byLocale[resolvedLocale] ?? pack.byLocale[pack.defaultLocale];
 }
 
 export const CLASSIC_ACTIVE_CONSTRAINT_IDS: readonly ConstraintId[] =
@@ -540,8 +786,9 @@ export const ALL_ACTIVE_CONSTRAINT_IDS: readonly ConstraintId[] = COUNTRY_PACKS.
 
 export function getConstraintsForCountry(
   country: CountryCode = DEFAULT_COUNTRY_CODE,
+  locale?: UiLocale,
 ): readonly ConstraintDefinition[] {
-  return getCountryPack(country).constraints;
+  return getLocalizedLookup(country, locale).constraints;
 }
 
 export function getClassicActiveConstraintIds(
@@ -565,9 +812,22 @@ export function getAllActiveConstraintIds(
 export function getConstraintById(
   id: ConstraintId,
   country: CountryCode = DEFAULT_COUNTRY_CODE,
+  locale?: UiLocale,
 ): ConstraintDefinition {
-  const pack = getCountryPack(country);
-  return pack.byId.get(id) ?? pack.openConstraint;
+  const lookup = getLocalizedLookup(country, locale);
+  return lookup.byId.get(id) ?? lookup.openConstraint;
+}
+
+/**
+ * Returns a localized constraint definition for the given `country` and `locale`
+ * (defaulting `locale` to `DEFAULT_UI_LOCALE`).
+ */
+export function getLocalizedConstraint(
+  id: ConstraintId,
+  country: CountryCode = DEFAULT_COUNTRY_CODE,
+  locale: UiLocale = DEFAULT_UI_LOCALE,
+): ConstraintDefinition {
+  return getConstraintById(id, country, locale);
 }
 
 export function matchesConstraint(
@@ -579,20 +839,90 @@ export function matchesConstraint(
   return getConstraintById(constraintId, country).matcher(norm);
 }
 
+interface LiveInputCopy {
+  readonly empty: string;
+  readonly tooLongRaw: (maxRawLength: number) => string;
+  readonly invalidChars: string;
+  readonly tooShort: (minLetters: number) => string;
+  readonly tooLongLetters: (maxLetters: number) => string;
+  readonly invalidFormat: string;
+  readonly deferred: (constraintLabel: string) => string;
+  readonly validOpen: string;
+  readonly matchesConstraint: string;
+}
+
+const LIVE_INPUT_COPY: Readonly<Record<CountryCode, Readonly<Record<UiLocale, LiveInputCopy>>>> =
+  Object.freeze({
+    IL: Object.freeze({
+      he: Object.freeze({
+        empty: "הקלידו שם פרטי בעברית",
+        tooLongRaw: (maxRawLength: number) => `השם ארוך מדי (עד ${maxRawLength} תווים)`,
+        invalidChars: "אותיות בעברית בלבד (ללא מספרים או אנגלית)",
+        tooShort: (minLetters: number) => `הקלידו לפחות ${minLetters} אותיות בעברית`,
+        tooLongLetters: (maxLetters: number) => `השם ארוך מדי (עד ${maxLetters} אותיות)`,
+        invalidFormat: "פורמט שם לא תקין — בדקו רווחים, מקפים וגרשיים",
+        deferred: (label: string) => `${label} — נבדק בסיום הסיבוב`,
+        validOpen: "✓ שם תקין בעברית — אפשר לשלוח",
+        matchesConstraint: "✓ עומד באילוץ הסיבוב",
+      }),
+      en: Object.freeze({
+        empty: "Enter a Hebrew first name",
+        tooLongRaw: (maxRawLength: number) => `Name is too long (max ${maxRawLength} characters)`,
+        invalidChars: "Use Hebrew letters only (no numbers or English)",
+        tooShort: (minLetters: number) => `Enter at least ${minLetters} Hebrew letters`,
+        tooLongLetters: (maxLetters: number) => `Name is too long (max ${maxLetters} letters)`,
+        invalidFormat: "Invalid name format — check spaces, hyphens, and quotes",
+        deferred: (label: string) => `${label} — checked at end of round`,
+        validOpen: "✓ Valid Hebrew name — ready to submit",
+        matchesConstraint: "✓ Matches round constraint",
+      }),
+    }),
+    US: Object.freeze({
+      he: Object.freeze({
+        empty: "הקלידו שם פרטי באנגלית",
+        tooLongRaw: (maxRawLength: number) => `השם ארוך מדי (עד ${maxRawLength} תווים)`,
+        invalidChars: "אותיות באנגלית בלבד (ללא מספרים או סמלים)",
+        tooShort: (minLetters: number) => `הקלידו לפחות ${minLetters} אותיות באנגלית`,
+        tooLongLetters: (maxLetters: number) => `השם ארוך מדי (עד ${maxLetters} אותיות)`,
+        invalidFormat: "פורמט שם לא תקין — אותיות באנגלית בלבד",
+        deferred: (label: string) => `${label} — נבדק בסיום הסיבוב`,
+        validOpen: "✓ שם תקין באנגלית — אפשר לשלוח",
+        matchesConstraint: "✓ עומד באילוץ הסיבוב",
+      }),
+      en: Object.freeze({
+        empty: "Enter an English first name",
+        tooLongRaw: (maxRawLength: number) => `Name is too long (max ${maxRawLength} characters)`,
+        invalidChars: "Use English letters only (no numbers or symbols)",
+        tooShort: (minLetters: number) => `Enter at least ${minLetters} English letters`,
+        tooLongLetters: (maxLetters: number) => `Name is too long (max ${maxLetters} letters)`,
+        invalidFormat: "Invalid name format — use English letters only",
+        deferred: (label: string) => `${label} — checked at end of round`,
+        validOpen: "✓ Valid English name — ready to submit",
+        matchesConstraint: "✓ Matches round constraint",
+      }),
+    }),
+  });
+
 /**
  * Validates live user typing during the `input` phase.
  *
  * Strictly checks country-specific syntax (Hebrew for `IL`, Latin/English for `US`)
  * and deterministic constraint rules only: NEVER touches NAMES_DB and NEVER evaluates
  * dictionary-backed constraints (`liveClientCheck === false`, such as `unisex`) so zero spoilers leak.
+ *
+ * Feedback copy is localized independently via `locale` (defaulting to the country's
+ * default locale when omitted for backward compatibility).
  */
 export function validateLiveInput(
   rawInput: string,
   constraintId: ConstraintId,
   country: CountryCode = DEFAULT_COUNTRY_CODE,
+  locale?: UiLocale,
 ): LiveInputValidation {
-  const constraint = getConstraintById(constraintId, country);
   const normalizer = getCountryNormalizer(country);
+  const resolvedLocale: UiLocale = locale ?? defaultLocaleForCountry(normalizer.country);
+  const constraint = getConstraintById(constraintId, normalizer.country, resolvedLocale);
+  const copy = LIVE_INPUT_COPY[normalizer.country][resolvedLocale];
   const raw = String(rawInput ?? "");
   const isUs = normalizer.country === "US";
 
@@ -602,7 +932,7 @@ export function validateLiveInput(
         validSyntax: false,
         matchesConstraint: constraint.liveClientCheck ? true : "deferred",
         level: "neutral",
-        message: "Enter an English first name",
+        message: copy.empty,
         canSubmit: false,
       };
     }
@@ -612,7 +942,7 @@ export function validateLiveInput(
         validSyntax: false,
         matchesConstraint: false,
         level: "error",
-        message: `Name is too long (max ${normalizer.maxRawLength} characters)`,
+        message: copy.tooLongRaw(normalizer.maxRawLength),
         canSubmit: false,
       };
     }
@@ -622,7 +952,7 @@ export function validateLiveInput(
         validSyntax: false,
         matchesConstraint: false,
         level: "error",
-        message: "Use English letters only (no numbers or symbols)",
+        message: copy.invalidChars,
         canSubmit: false,
       };
     }
@@ -635,7 +965,7 @@ export function validateLiveInput(
         validSyntax: false,
         matchesConstraint: false,
         level: "neutral",
-        message: `Enter at least ${normalizer.minLetters} English letters`,
+        message: copy.tooShort(normalizer.minLetters),
         canSubmit: false,
       };
     }
@@ -645,7 +975,7 @@ export function validateLiveInput(
         validSyntax: false,
         matchesConstraint: false,
         level: "error",
-        message: `Name is too long (max ${normalizer.maxLetters} letters)`,
+        message: copy.tooLongLetters(normalizer.maxLetters),
         canSubmit: false,
       };
     }
@@ -655,7 +985,7 @@ export function validateLiveInput(
         validSyntax: false,
         matchesConstraint: false,
         level: "error",
-        message: "Invalid name format — use English letters only",
+        message: copy.invalidFormat,
         canSubmit: false,
       };
     }
@@ -665,7 +995,7 @@ export function validateLiveInput(
         validSyntax: true,
         matchesConstraint: "deferred",
         level: "valid",
-        message: `${constraint.label} — checked at end of round`,
+        message: copy.deferred(constraint.label),
         canSubmit: true,
       };
     }
@@ -675,7 +1005,7 @@ export function validateLiveInput(
         validSyntax: true,
         matchesConstraint: true,
         level: "valid",
-        message: "✓ Valid English name — ready to submit",
+        message: copy.validOpen,
         canSubmit: true,
       };
     }
@@ -685,7 +1015,7 @@ export function validateLiveInput(
         validSyntax: true,
         matchesConstraint: true,
         level: "valid",
-        message: "✓ Matches round constraint",
+        message: copy.matchesConstraint,
         canSubmit: true,
       };
     }
@@ -706,7 +1036,7 @@ export function validateLiveInput(
       validSyntax: false,
       matchesConstraint: constraint.liveClientCheck ? true : "deferred",
       level: "neutral",
-      message: "הקלידו שם פרטי בעברית",
+      message: copy.empty,
       canSubmit: false,
     };
   }
@@ -716,7 +1046,7 @@ export function validateLiveInput(
       validSyntax: false,
       matchesConstraint: false,
       level: "error",
-      message: `השם ארוך מדי (עד ${normalizer.maxRawLength} תווים)`,
+      message: copy.tooLongRaw(normalizer.maxRawLength),
       canSubmit: false,
     };
   }
@@ -726,7 +1056,7 @@ export function validateLiveInput(
       validSyntax: false,
       matchesConstraint: false,
       level: "error",
-      message: "אותיות בעברית בלבד (ללא מספרים או אנגלית)",
+      message: copy.invalidChars,
       canSubmit: false,
     };
   }
@@ -737,7 +1067,7 @@ export function validateLiveInput(
       validSyntax: false,
       matchesConstraint: false,
       level: "neutral",
-      message: `הקלידו לפחות ${normalizer.minLetters} אותיות בעברית`,
+      message: copy.tooShort(normalizer.minLetters),
       canSubmit: false,
     };
   }
@@ -747,7 +1077,7 @@ export function validateLiveInput(
       validSyntax: false,
       matchesConstraint: false,
       level: "error",
-      message: "פורמט שם לא תקין — בדקו רווחים, מקפים וגרשיים",
+      message: copy.invalidFormat,
       canSubmit: false,
     };
   }
@@ -757,7 +1087,7 @@ export function validateLiveInput(
       validSyntax: true,
       matchesConstraint: "deferred",
       level: "valid",
-      message: `${constraint.label} — נבדק בסיום הסיבוב`,
+      message: copy.deferred(constraint.label),
       canSubmit: true,
     };
   }
@@ -767,7 +1097,7 @@ export function validateLiveInput(
       validSyntax: true,
       matchesConstraint: true,
       level: "valid",
-      message: "✓ שם תקין בעברית — אפשר לשלוח",
+      message: copy.validOpen,
       canSubmit: true,
     };
   }
@@ -777,7 +1107,7 @@ export function validateLiveInput(
       validSyntax: true,
       matchesConstraint: true,
       level: "valid",
-      message: "✓ עומד באילוץ הסיבוב",
+      message: copy.matchesConstraint,
       canSubmit: true,
     };
   }
@@ -847,12 +1177,13 @@ export function selectNextConstraint(
   }
 
   // mode === "custom"
+  const byId = pack.byLocale[pack.defaultLocale].byId;
   const rawPool = room.settings.customConstraintPool;
   const validPool: ConstraintId[] = [];
   if (Array.isArray(rawPool) && rawPool.length > 0) {
     const seen = new Set<ConstraintId>();
     for (const id of rawPool) {
-      if (id !== "none" && pack.byId.has(id) && !seen.has(id)) {
+      if (id !== "none" && byId.has(id) && !seen.has(id)) {
         seen.add(id);
         validPool.push(id);
       }
@@ -860,7 +1191,7 @@ export function selectNextConstraint(
   }
 
   const customId = room.settings.customConstraintId;
-  if (roundNum <= 1 && customId !== "none" && pack.byId.has(customId)) {
+  if (roundNum <= 1 && customId !== "none" && byId.has(customId)) {
     return customId;
   }
 

@@ -9,10 +9,12 @@ import {
   type ConstraintId,
   DEFAULT_COUNTRY_CODE,
   type Player,
+  type UiLocale,
 } from "@/types";
 import {
   type CountryCalibration,
   type CountryCalibrationInput,
+  getBotPersonasForLocale,
   getCountryCalibration,
   IL_CALIBRATION,
 } from "./calibration";
@@ -67,15 +69,20 @@ function generateBotId(existingPlayers: Readonly<Record<string, Player>>): strin
 /**
  * Creates a new distinct bot player (up to 6 bots per room).
  * Returns `null` once the room already has 6 bots.
+ *
+ * When `locale` is provided, selects bot persona names and tags for that UI locale
+ * regardless of `calibration.country`. When omitted, preserves `calibration.botPersonas`.
  */
 export function createBotPlayer(
   existingPlayers: Readonly<Record<string, Player>>,
   difficulty: BotDifficulty,
   joinedMidRound = false,
   calibration?: CountryCalibrationInput,
+  locale?: UiLocale,
 ): Player | null {
   const cal = getCountryCalibration(calibration);
-  const personas = cal.botPersonas;
+  const personas = locale ? getBotPersonasForLocale(locale) : cal.botPersonas;
+  const resolvedLocale: UiLocale = locale ?? (cal.country === "US" ? "en" : "he");
   const currentPlayers = Object.values(existingPlayers);
   const existingBots = currentPlayers.filter((p) => p.isBot);
   if (existingBots.length >= personas.length) {
@@ -91,7 +98,7 @@ export function createBotPlayer(
     return null;
   }
 
-  const nickname = disambiguateNickname(persona.name, existingPlayers);
+  const nickname = disambiguateNickname(persona.name, existingPlayers, undefined, resolvedLocale);
 
   return {
     id: generateBotId(existingPlayers),

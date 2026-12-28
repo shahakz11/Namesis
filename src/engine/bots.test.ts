@@ -11,7 +11,7 @@ import {
   MAX_BOTS_PER_ROOM,
   pickBotGuess,
 } from "./bots";
-import { US_CALIBRATION } from "./calibration";
+import { stripBotSuffix, US_CALIBRATION } from "./calibration";
 import { matchesConstraint, ROUND_CONSTRAINTS, US_ROUND_CONSTRAINTS } from "./constraints";
 import { createNameDatabase } from "./database";
 import {
@@ -396,5 +396,46 @@ describe("bots", () => {
     assertPoolMatchesFullScan(smallDb, "smallDb");
     const smallUnisex = __getBucketedPoolForTests(smallDb, "unisex");
     expect([...smallUnisex.all].sort()).toEqual(["לי אור", "נועמ", "נועם", "ריפ"].sort());
+  });
+
+  describe("UI locale decoupling for bot personas", () => {
+    it("creates English (Bot) personas with zero Hebrew chars when locale is 'en' regardless of country", () => {
+      for (const country of ["IL", "US"] as const) {
+        const players: Record<string, Player> = {};
+        for (let i = 0; i < 6; i += 1) {
+          const bot = createBotPlayer(players, "medium", false, country, "en");
+          expect(bot).not.toBeNull();
+          expect(bot!.nickname).toMatch(/\(Bot\)$/);
+          expect(bot!.nickname).not.toMatch(/[\u0590-\u05FF]/);
+          expect(bot!.botTag).toBeTruthy();
+          expect(bot!.botTag).not.toMatch(/[\u0590-\u05FF]/);
+          players[bot!.id] = bot!;
+        }
+        expect(createBotPlayer(players, "medium", false, country, "en")).toBeNull();
+      }
+    });
+
+    it("creates Hebrew (בוט) personas with zero Latin chars when locale is 'he' regardless of country", () => {
+      for (const country of ["IL", "US"] as const) {
+        const players: Record<string, Player> = {};
+        for (let i = 0; i < 6; i += 1) {
+          const bot = createBotPlayer(players, "medium", false, country, "he");
+          expect(bot).not.toBeNull();
+          expect(bot!.nickname).toMatch(/\(בוט\)$/);
+          expect(bot!.nickname).not.toMatch(/[A-Za-z]/);
+          expect(bot!.botTag).toBeTruthy();
+          expect(bot!.botTag).not.toMatch(/[A-Za-z]/);
+          players[bot!.id] = bot!;
+        }
+        expect(createBotPlayer(players, "medium", false, country, "he")).toBeNull();
+      }
+    });
+
+    it("strips localized bot suffixes cleanly via stripBotSuffix", () => {
+      expect(stripBotSuffix("Maya (Bot)", "en")).toBe("Maya");
+      expect(stripBotSuffix("יעל (בוט)", "he")).toBe("יעל");
+      expect(stripBotSuffix("Maya (Bot)")).toBe("Maya");
+      expect(stripBotSuffix("יעל (בוט)")).toBe("יעל");
+    });
   });
 });

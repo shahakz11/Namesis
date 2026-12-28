@@ -7,7 +7,7 @@
  * - Zero network requests, zero backend dependencies.
  */
 
-import { type ConstraintId, type CountryCode, DEFAULT_COUNTRY_CODE } from "@/types";
+import { type ConstraintId, type CountryCode, DEFAULT_COUNTRY_CODE, type UiLocale } from "@/types";
 import { selectNextConstraint } from "./constraints";
 import { createRoomState } from "./room";
 
@@ -16,9 +16,17 @@ export const DAILY_TIMEZONES: Readonly<Record<CountryCode, string>> = Object.fre
   IL: "Asia/Jerusalem",
   US: "America/New_York",
 });
-export const DAILY_TIMEZONE_LABELS: Readonly<Record<CountryCode, string>> = Object.freeze({
-  IL: "שעון ישראל",
-  US: "ET (US Eastern)",
+export const DAILY_TIMEZONE_LABELS: Readonly<
+  Record<CountryCode, Readonly<Record<UiLocale, string>>>
+> = Object.freeze({
+  IL: Object.freeze({
+    he: "שעון ישראל",
+    en: "Israel Time (IST)",
+  }),
+  US: Object.freeze({
+    he: "שעון החוף המזרחי (ארה״ב)",
+    en: "ET (US Eastern)",
+  }),
 });
 export const DAILY_LAUNCH_DATE_KEY = "2026-01-01";
 export const DAILY_ROUNDS_COUNT = 5 as const;
@@ -53,10 +61,16 @@ export function getDailyTimezone(country: CountryCode = DEFAULT_COUNTRY_CODE): s
 }
 
 /**
- * Returns the human-readable reset timezone label for the given country.
+ * Returns the human-readable reset timezone label for the given country and UI locale.
+ * When `locale` is omitted, preserves country-default labels (`"he"` for `IL`, `"en"` for `US`).
  */
-export function getDailyTimezoneLabel(country: CountryCode = DEFAULT_COUNTRY_CODE): string {
-  return DAILY_TIMEZONE_LABELS[country] ?? DAILY_TIMEZONE_LABELS.IL;
+export function getDailyTimezoneLabel(
+  country: CountryCode = DEFAULT_COUNTRY_CODE,
+  locale?: UiLocale,
+): string {
+  const countryLabels = DAILY_TIMEZONE_LABELS[country] ?? DAILY_TIMEZONE_LABELS.IL;
+  const resolvedLocale: UiLocale = locale ?? (country === "US" ? "en" : "he");
+  return countryLabels[resolvedLocale] ?? countryLabels.he;
 }
 
 /**

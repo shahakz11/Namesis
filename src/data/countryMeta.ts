@@ -6,7 +6,13 @@
  * How to Play examples so screens cannot drift out of sync.
  */
 
-import { type GameCountry, resolveGameCountry } from "@/types";
+import {
+  DEFAULT_UI_LOCALE,
+  type GameCountry,
+  resolveGameCountry,
+  resolveUiLocale,
+  type UiLocale,
+} from "@/types";
 import { NAMES_DB_COUNT } from "./namesMeta";
 
 export interface CountryHowToPlayExample {
@@ -30,7 +36,7 @@ export interface CountryMetadata {
   homeTagline: string;
   inCountryPhrase: string;
   formatPeopleInCountry: (formattedCount: string) => string;
-  formatOnlyInCountry: (formattedCount: string) => string;
+  formatOnlyInCountry: (formattedCount: string, locale?: UiLocale) => string;
   formatCountInCountry: (formattedCount: string) => string;
   formatUltraRareBonus: (bonusPoints: number, threshold: number, namesList: string) => string;
   inputDir: "rtl" | "ltr";
@@ -70,7 +76,8 @@ export const COUNTRY_META: Readonly<Record<GameCountry, CountryMetadata>> = Obje
     homeTagline: "בחרו שם פרטי ישראלי שקיים אצל כמה שפחות אנשים במדינה — אבל אצל לפחות אדם אחד!",
     inCountryPhrase: "בישראל",
     formatPeopleInCountry: (formattedCount: string) => `${formattedCount} אנשים בישראל`,
-    formatOnlyInCountry: (formattedCount: string) => `רק ${formattedCount} בישראל`,
+    formatOnlyInCountry: (formattedCount: string, locale: UiLocale = DEFAULT_UI_LOCALE) =>
+      locale === "en" ? `only ${formattedCount} in Israel` : `רק ${formattedCount} בישראל`,
     formatCountInCountry: (formattedCount: string) => `${formattedCount} בישראל`,
     formatUltraRareBonus: (bonusPoints: number, threshold: number, namesList: string) =>
       `בונוס ייחודיות +${bonusPoints} (פחות מ-${threshold} אנשים בישראל) ל-${namesList}`,
@@ -131,7 +138,8 @@ export const COUNTRY_META: Readonly<Record<GameCountry, CountryMetadata>> = Obje
       "בחרו שם פרטי אמריקאי באנגלית שקיים אצל כמה שפחות אנשים בארה״ב — אבל אצל לפחות אדם אחד!",
     inCountryPhrase: "בארה״ב",
     formatPeopleInCountry: (formattedCount: string) => `${formattedCount} אנשים בארה״ב`,
-    formatOnlyInCountry: (formattedCount: string) => `רק ${formattedCount} בארה״ב`,
+    formatOnlyInCountry: (formattedCount: string, locale: UiLocale = DEFAULT_UI_LOCALE) =>
+      locale === "en" ? `only ${formattedCount} in the US` : `רק ${formattedCount} בארה״ב`,
     formatCountInCountry: (formattedCount: string) => `${formattedCount} בארה״ב`,
     formatUltraRareBonus: (bonusPoints: number, threshold: number, namesList: string) =>
       `בונוס ייחודיות +${bonusPoints} (פחות מ-${threshold} אנשים בארה״ב) ל-${namesList}`,
@@ -178,6 +186,67 @@ export const COUNTRY_META: Readonly<Record<GameCountry, CountryMetadata>> = Obje
   }),
 });
 
-export function getCountryMeta(country?: GameCountry | null): CountryMetadata {
-  return COUNTRY_META[resolveGameCountry(country)];
+const EN_COUNTRY_META: Readonly<Record<GameCountry, CountryMetadata>> = Object.freeze({
+  IL: Object.freeze({
+    ...COUNTRY_META.IL,
+    shortLabel: "Israel",
+    selectorLabel: "🇮🇱 Israel",
+    guestBadge: "🇮🇱 Israel",
+    datasetSourceShort: "CBS",
+    datasetName: "Israel CBS Name Registry",
+    formatHomeBadge: (count?: number) => {
+      const n = (count ?? NAMES_DB_COUNT).toLocaleString("en-US");
+      return `Israel CBS Registry • ${n} Israeli names`;
+    },
+    homeTagline:
+      "Pick a real Israeli first name shared by as few people as possible — but at least one!",
+    inCountryPhrase: "in Israel",
+    formatPeopleInCountry: (formattedCount: string) => `${formattedCount} people in Israel`,
+    formatOnlyInCountry: (formattedCount: string, locale: UiLocale = "en") =>
+      locale === "he" ? `רק ${formattedCount} בישראל` : `only ${formattedCount} in Israel`,
+    formatCountInCountry: (formattedCount: string) => `${formattedCount} in Israel`,
+    formatUltraRareBonus: (bonusPoints: number, threshold: number, namesList: string) =>
+      `Uniqueness bonus +${bonusPoints} (fewer than ${threshold} people in Israel) for ${namesList}`,
+    openConstraintDescription: "Any valid Israeli first name",
+    finalizingBannerText: "Checking names in the Israel CBS registry and calculating scores...",
+    insightsButtonLabel: "CBS Stats",
+    formatInsightsButtonAriaLabel: (name: string) => `View CBS stats for ${name}`,
+    roundInsightsSwitcherAriaLabel: "Select a name from this round to view CBS stats",
+    podiumInsightsSwitcherAriaLabel: "Select a highlight name to view CBS stats",
+  }),
+  US: Object.freeze({
+    ...COUNTRY_META.US,
+    shortLabel: "US",
+    selectorLabel: "🇺🇸 US",
+    guestBadge: "🇺🇸 US",
+    datasetSourceShort: "SSA",
+    datasetName: "US Social Security (SSA) Name Registry",
+    formatHomeBadge: (count?: number) => {
+      const n = (count ?? US_NAMES_DB_COUNT).toLocaleString("en-US");
+      return `US SSA Registry • ${n} US names`;
+    },
+    homeTagline:
+      "Pick a real US English first name shared by as few people as possible — but at least one!",
+    inCountryPhrase: "in the US",
+    formatPeopleInCountry: (formattedCount: string) => `${formattedCount} people in the US`,
+    formatOnlyInCountry: (formattedCount: string, locale: UiLocale = "en") =>
+      locale === "he" ? `רק ${formattedCount} בארה״ב` : `only ${formattedCount} in the US`,
+    formatCountInCountry: (formattedCount: string) => `${formattedCount} in the US`,
+    formatUltraRareBonus: (bonusPoints: number, threshold: number, namesList: string) =>
+      `Uniqueness bonus +${bonusPoints} (fewer than ${threshold} people in the US) for ${namesList}`,
+    openConstraintDescription: "Any valid US first name",
+    finalizingBannerText: "Checking names in the US SSA registry and calculating scores...",
+    insightsButtonLabel: "SSA Stats",
+    formatInsightsButtonAriaLabel: (name: string) => `View SSA stats for ${name}`,
+    roundInsightsSwitcherAriaLabel: "Select a name from this round to view SSA stats",
+    podiumInsightsSwitcherAriaLabel: "Select a highlight name to view SSA stats",
+  }),
+});
+
+export function getCountryMeta(country?: GameCountry | null, locale?: UiLocale): CountryMetadata {
+  const resolvedCountry = resolveGameCountry(country);
+  if (resolveUiLocale(locale) === "en") {
+    return EN_COUNTRY_META[resolvedCountry];
+  }
+  return COUNTRY_META[resolvedCountry];
 }
