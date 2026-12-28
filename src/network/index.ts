@@ -52,6 +52,8 @@ export {
   clearHostSession,
   clearPlayerSession,
   clearSoloCareerStats,
+  computeDailyCareerStats,
+  type DailyCareerStats,
   type DailyChallengeRecordInput,
   type DailyChallengeRecordOutput,
   type DailyChallengeResult,

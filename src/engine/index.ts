@@ -43,6 +43,7 @@ export {
 export {
   createDailyRng,
   createMulberry32,
+  DAILY_ARCHIVE_WINDOW_DAYS,
   DAILY_LAUNCH_DATE_KEY,
   DAILY_ROUNDS_COUNT,
   DAILY_TIMEZONE,
@@ -50,6 +51,7 @@ export {
   DAILY_TIMEZONES,
   formatDailyCountdown,
   generateDailyConstraints,
+  getDailyArchiveDateKeys,
   getDailyDateKey,
   getDailyPuzzleNumber,
   getDailyTimezone,

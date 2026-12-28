@@ -22,6 +22,7 @@ export const DAILY_TIMEZONE_LABELS: Readonly<Record<CountryCode, string>> = Obje
 });
 export const DAILY_LAUNCH_DATE_KEY = "2026-01-01";
 export const DAILY_ROUNDS_COUNT = 5 as const;
+export const DAILY_ARCHIVE_WINDOW_DAYS = 30 as const;
 
 const MS_PER_DAY = 86_400_000;
 const DATE_KEY_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
@@ -138,6 +139,30 @@ export function getPreviousDateKey(dateKey: string): string {
  */
 export function getNextDateKey(dateKey: string): string {
   return formatUtcMsToDateKey(parseDateKeyToUtcMs(dateKey) + MS_PER_DAY);
+}
+
+/**
+ * Returns up to `maxDays` recent valid daily date keys in descending order (most recent first),
+ * bounded inclusively between `DAILY_LAUNCH_DATE_KEY` (`2026-01-01`) and `todayDateKey`.
+ */
+export function getDailyArchiveDateKeys(
+  todayDateKey: string,
+  maxDays: number = DAILY_ARCHIVE_WINDOW_DAYS,
+): string[] {
+  if (!isValidDailyDateKey(todayDateKey)) return [];
+  const limit = Number.isFinite(maxDays) ? Math.max(0, Math.floor(maxDays)) : 0;
+  if (limit === 0) return [];
+
+  const todayMs = parseDateKeyToUtcMs(todayDateKey);
+  if (todayMs < LAUNCH_EPOCH_UTC_MS) return [];
+
+  const keys: string[] = [];
+  let cursorMs = todayMs;
+  for (let i = 0; i < limit && cursorMs >= LAUNCH_EPOCH_UTC_MS; i += 1) {
+    keys.push(formatUtcMsToDateKey(cursorMs));
+    cursorMs -= MS_PER_DAY;
+  }
+  return keys;
 }
 
 /**
