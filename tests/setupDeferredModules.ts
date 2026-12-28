@@ -30,7 +30,10 @@ beforeAll(async () => {
     scoringMod,
     databaseMod,
     reactions,
+    audio,
     hostStatusBanner,
+    dailyChallengeBanner,
+    soloCareerStrip,
   ] = await Promise.all([
     import("@/ui/screens/lobby"),
     import("@/ui/screens/countdown"),
@@ -48,7 +51,10 @@ beforeAll(async () => {
     import("@/engine/scoring"),
     import("@/engine/database"),
     import("@/ui/components/reactions"),
+    import("@/audio"),
     import("@/ui/components/hostStatusBanner"),
+    import("@/ui/components/dailyChallengeBanner"),
+    import("@/ui/components/soloCareerStrip"),
   ]);
 
   registerLoadedDeferredModules({
@@ -80,6 +86,9 @@ beforeAll(async () => {
       loadNameDatabaseForCountry: (...args) => engineBarrel.loadNameDatabaseForCountry(...args),
     },
     reactions,
+    audio,
     hostStatusBanner,
+    dailyChallengeBanner,
+    soloCareerStrip,
   });
 });

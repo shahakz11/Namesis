@@ -22,6 +22,7 @@ import {
   BROADCAST_CHANNEL_NAME,
   type BroadcastChannelLike,
   type BroadcastChannelMessageEventLike,
+  buildDailyChallengeUrl,
   buildInviteUrl,
   clearHostSession,
   clearPlayerSession,
@@ -30,6 +31,7 @@ import {
   createHostTransport,
   type DataConnectionLike,
   detectSafeBaseUrl,
+  extractDailyChallengeFromUrl,
   extractRoomCodeFromUrl,
   getSoloCareerStatsStorageKey,
   HOST_SESSION_STORAGE_KEY,
@@ -41,6 +43,7 @@ import {
   loadPlayerSession,
   loadSoloCareerStats,
   loadSoloNickname,
+  MAX_DAILY_CHALLENGE_TARGET_SCORE,
   type PeerErrorLike,
   type PeerLike,
   PLAYER_AVATAR_STORAGE_KEY,
@@ -52,6 +55,7 @@ import {
   SOLO_NICKNAME_STORAGE_KEY,
   type SoloCareerStats,
   sanitizeBaseUrl,
+  sanitizeChallengerName,
   saveHostSession,
   savePlayerAvatar,
   savePlayerProfile,
@@ -5455,6 +5459,141 @@ describe("network module", () => {
       expect(pongs.length).toBe(51);
 
       host.dispose();
+    });
+  });
+
+  describe("Daily Challenge stateless deep-link URLs", () => {
+    it("builds valid IL and US Daily Challenge deep links with optional challenger nickname", () => {
+      const withName = buildDailyChallengeUrl("https://namesis.app/?foo=bar#hash", {
+        dateKey: "2026-03-15",
+        country: "IL",
+        targetScore: 4250,
+        challengerName: "נועה",
+      });
+      expect(withName).toBe(
+        "https://namesis.app/?daily=2026-03-15&c=IL&target=4250&by=%D7%A0%D7%95%D7%A2%D7%94",
+      );
+
+      const withoutName = buildDailyChallengeUrl("https://namesis.app/play/", {
+        dateKey: "2026-03-15",
+        country: "US",
+        targetScore: 0,
+      });
+      expect(withoutName).toBe("https://namesis.app/play?daily=2026-03-15&c=US&target=0");
+
+      const truncatedName = buildDailyChallengeUrl("https://namesis.app/", {
+        dateKey: "2026-03-15",
+        country: "US",
+        targetScore: 500,
+        challengerName: "  Very   Long   Challenger   Nickname  ",
+      });
+      expect(extractDailyChallengeFromUrl(truncatedName ?? "")).toEqual({
+        dateKey: "2026-03-15",
+        country: "US",
+        targetScore: 500,
+        challengerName: "Very Long Challeng",
+      });
+    });
+
+    it("rejects invalid dates, countries, scores, protocols, and unsafe challenger names", () => {
+      expect(
+        buildDailyChallengeUrl("javascript:alert(1)", {
+          dateKey: "2026-03-15",
+          country: "IL",
+          targetScore: 420,
+        }),
+      ).toBeNull();
+      expect(
+        buildDailyChallengeUrl("https://namesis.app", {
+          dateKey: "2026-02-30",
+          country: "IL",
+          targetScore: 420,
+        }),
+      ).toBeNull();
+      expect(
+        buildDailyChallengeUrl("https://namesis.app", {
+          dateKey: "2026-03-15",
+          country: "IL",
+          targetScore: -1,
+        }),
+      ).toBeNull();
+      expect(
+        buildDailyChallengeUrl("https://namesis.app", {
+          dateKey: "2026-03-15",
+          country: "IL",
+          targetScore: MAX_DAILY_CHALLENGE_TARGET_SCORE + 1,
+        }),
+      ).toBeNull();
+      expect(
+        buildDailyChallengeUrl("https://namesis.app", {
+          dateKey: "2026-03-15",
+          country: "IL",
+          targetScore: 12.5,
+        }),
+      ).toBeNull();
+
+      // Unsafe nickname is omitted when building
+      const builtWithUnsafeBy = buildDailyChallengeUrl("https://namesis.app", {
+        dateKey: "2026-03-15",
+        country: "IL",
+        targetScore: 420,
+        challengerName: "<script>alert(1)</script>",
+      });
+      expect(builtWithUnsafeBy).toBe("https://namesis.app/?daily=2026-03-15&c=IL&target=420");
+    });
+
+    it("parses valid Daily Challenge query strings and full URLs while rejecting malformed/XSS inputs", () => {
+      expect(
+        extractDailyChallengeFromUrl("?daily=2026-03-15&c=us&target=4250&by=Noa#section"),
+      ).toEqual({
+        dateKey: "2026-03-15",
+        country: "US",
+        targetScore: 4250,
+        challengerName: "Noa",
+      });
+
+      expect(
+        extractDailyChallengeFromUrl(
+          "https://namesis.app/?daily=2026-03-15&c=IL&target=440&by=%D7%A0%D7%95%D7%A2%D7%94",
+        ),
+      ).toEqual({
+        dateKey: "2026-03-15",
+        country: "IL",
+        targetScore: 440,
+        challengerName: "נועה",
+      });
+
+      expect(extractDailyChallengeFromUrl("?daily=2026-03-15&c=IL&target=0")).toEqual({
+        dateKey: "2026-03-15",
+        country: "IL",
+        targetScore: 0,
+      });
+
+      // Invalid protocols, dates, countries, scores, and XSS challenger names
+      for (const bad of [
+        "",
+        "javascript:alert(1)?daily=2026-03-15&c=IL&target=420",
+        "file:///index.html?daily=2026-03-15&c=IL&target=420",
+        "data:text/html,?daily=2026-03-15&c=IL&target=420",
+        "?daily=2026-02-29&c=IL&target=420",
+        "?daily=2026-13-01&c=IL&target=420",
+        "?daily=2026-03-15&c=FR&target=420",
+        "?daily=2026-03-15&target=420",
+        "?daily=2026-03-15&c=IL&target=-10",
+        "?daily=2026-03-15&c=IL&target=12.5",
+        "?daily=2026-03-15&c=IL&target=100001",
+        "?daily=2026-03-15&c=IL&target=abc",
+        "?daily=2026-03-15&c=IL&target=420&by=%3Cscript%3Ealert(1)%3C/script%3E",
+        '?daily=2026-03-15&c=IL&target=420&by="onload=1"',
+        "?daily=2026-03-15&c=IL&target=420&by=Noa%00Evil",
+      ]) {
+        expect(extractDailyChallengeFromUrl(bad)).toBeNull();
+      }
+
+      expect(sanitizeChallengerName(undefined)).toBeUndefined();
+      expect(sanitizeChallengerName("   ")).toBeUndefined();
+      expect(sanitizeChallengerName("<img src=x>")).toBeNull();
+      expect(sanitizeChallengerName("נועה")).toBe("נועה");
     });
   });
 
