@@ -7,24 +7,32 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as nameInsights from "@/data/nameInsights";
 import { createRoomState } from "@/engine";
+import * as database from "@/engine/database";
+import * as scoring from "@/engine/scoring";
 import * as clientTransport from "@/network/clientTransport";
 import * as hostTransport from "@/network/hostTransport";
 import { getActiveAnnouncerElement } from "@/ui/announcer";
 import { mountNamesisApp } from "@/ui/app";
 import { AVATAR_PICKER_LOAD_ERROR_MESSAGE } from "@/ui/components/avatarControlGroup";
 import * as avatarPicker from "@/ui/components/avatarPicker";
+import * as hostStatusBanner from "@/ui/components/hostStatusBanner";
 import * as nameInsightsCard from "@/ui/components/nameInsightsCard";
+import * as reactions from "@/ui/components/reactions";
 import { SCREEN_RECOVERY_TITLE } from "@/ui/components/screenRecoveryCard";
 import {
   avatarPickerLoader,
   clientTransportLoader,
   countdownScreenLoader,
+  databaseLoader,
+  hostStatusBannerLoader,
   hostTransportLoader,
   lobbyScreenLoader,
   modalsLoader,
   nameInsightsCardLoader,
+  reactionsLoader,
   registerLoadedDeferredModules,
   resetLoadedDeferredModules,
+  scoringLoader,
 } from "@/ui/lazyModules";
 import * as modals from "@/ui/modals";
 import * as countdown from "@/ui/screens/countdown";
@@ -80,6 +88,10 @@ describe("async chunk loaders and race-free guards", () => {
       avatarPicker,
       nameInsightsCard,
       nameInsights,
+      scoring,
+      database,
+      reactions,
+      hostStatusBanner,
     });
   });
 
@@ -97,6 +109,10 @@ describe("async chunk loaders and race-free guards", () => {
     expect(modalsLoader.get()).toBeNull();
     expect(avatarPickerLoader.get()).toBeNull();
     expect(nameInsightsCardLoader.get()).toBeNull();
+    expect(scoringLoader.get()).toBeNull();
+    expect(databaseLoader.get()).toBeNull();
+    expect(reactionsLoader.get()).toBeNull();
+    expect(hostStatusBannerLoader.get()).toBeNull();
 
     dispose();
   });

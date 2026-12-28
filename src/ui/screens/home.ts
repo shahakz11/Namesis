@@ -28,7 +28,7 @@ import {
 } from "lucide";
 import { COUNTRY_META, getCountryMeta } from "@/data/countryMeta";
 import { NAMES_DB_COUNT } from "@/data/namesMeta";
-import { formatDailyCountdown, getDailyDateKey, getMsUntilNextDailyReset } from "@/engine";
+import { formatDailyCountdown, getDailyDateKey, getMsUntilNextDailyReset } from "@/engine/daily";
 import type { DailyChallengeResult, SoloCareerStats } from "@/network";
 import {
   type CountryCode,

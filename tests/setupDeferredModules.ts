@@ -26,6 +26,11 @@ beforeAll(async () => {
     avatarPicker,
     nameInsightsCard,
     nameInsights,
+    engineBarrel,
+    scoringMod,
+    databaseMod,
+    reactions,
+    hostStatusBanner,
   ] = await Promise.all([
     import("@/ui/screens/lobby"),
     import("@/ui/screens/countdown"),
@@ -39,6 +44,11 @@ beforeAll(async () => {
     import("@/ui/components/avatarPicker"),
     import("@/ui/components/nameInsightsCard"),
     import("@/data/nameInsights"),
+    import("@/engine"),
+    import("@/engine/scoring"),
+    import("@/engine/database"),
+    import("@/ui/components/reactions"),
+    import("@/ui/components/hostStatusBanner"),
   ]);
 
   registerLoadedDeferredModules({
@@ -59,5 +69,17 @@ beforeAll(async () => {
     avatarPicker,
     nameInsightsCard,
     nameInsights,
+    scoring: {
+      ...scoringMod,
+      scoreRound: (...args) => engineBarrel.scoreRound(...args),
+    },
+    database: {
+      ...databaseMod,
+      createNameDatabase: (...args) => engineBarrel.createNameDatabase(...args),
+      loadDefaultNameDatabase: (...args) => engineBarrel.loadDefaultNameDatabase(...args),
+      loadNameDatabaseForCountry: (...args) => engineBarrel.loadNameDatabaseForCountry(...args),
+    },
+    reactions,
+    hostStatusBanner,
   });
 });
