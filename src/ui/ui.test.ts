@@ -63,7 +63,11 @@ import {
   describeAvatar,
   formatAvatarTriggerLabel,
 } from "./components/avatarPicker";
-import { createKickPlayerButton } from "./components/kickPlayerButton";
+import {
+  createKickConfirmationController,
+  createKickPlayerButton,
+  KICK_CONFIRM_TIMEOUT_MS,
+} from "./components/kickPlayerButton";
 import { createReactionOverlay, MAX_CONCURRENT_REACTION_NODES } from "./components/reactions";
 import { createRecoveryActionButton, createRecoveryBanner } from "./components/recoveryBanner";
 import {
@@ -3550,7 +3554,7 @@ describe("Results Screen Post-Reveal Gating & Polish", () => {
     expect(postReveal.hidden).toBe(true);
     expect(postReveal.getAttribute("aria-hidden")).toBe("true");
     expect(postReveal.contains(nextRoundBtn)).toBe(true);
-    expect(postReveal.lastElementChild).toBe(nextRoundBtn);
+    expect(postReveal.lastElementChild?.contains(nextRoundBtn)).toBe(true);
     expect(gemBanner.getAttribute("aria-hidden")).toBe("true");
     expect(insightsCard.getAttribute("aria-hidden")).toBe("true");
     expect(leaderboardCard.getAttribute("aria-hidden")).toBe("true");
@@ -6312,15 +6316,21 @@ describe("WCAG 2.2 AA & Hebrew ARIA Remediation", () => {
     root.replaceChildren(lobby.element);
 
     const fieldsets = Array.from(root.querySelectorAll<HTMLFieldSetElement>("fieldset"));
-    expect(fieldsets.length).toBe(3);
+    expect(fieldsets.length).toBe(4);
 
-    const expectedLegends = ["מספר סיבובים", "זמן לסיבוב", "רמת בוטים"];
-    const expectedNames = ["lobby-rounds", "lobby-timer", "lobby-bot-difficulty"];
+    const expectedLegends = ["מספר סיבובים", "זמן לסיבוב", "מעבר אוטומטי בתוצאות", "רמת בוטים"];
+    const expectedNames = [
+      "lobby-rounds",
+      "lobby-timer",
+      "lobby-results-auto-advance",
+      "lobby-bot-difficulty",
+    ];
+    const expectedCounts = [3, 3, 4, 3];
     fieldsets.forEach((fieldset, idx) => {
       const legend = fieldset.querySelector("legend");
       expect(legend?.textContent).toBe(expectedLegends[idx]);
       const radios = Array.from(fieldset.querySelectorAll<HTMLInputElement>('input[type="radio"]'));
-      expect(radios.length).toBe(3);
+      expect(radios.length).toBe(expectedCounts[idx]);
       for (const radio of radios) {
         expect(radio.name).toBe(expectedNames[idx]);
         expect(radio.className).toContain("sr-only");
@@ -6334,16 +6344,19 @@ describe("WCAG 2.2 AA & Hebrew ARIA Remediation", () => {
     const allRadios = fieldsets.flatMap((fs) =>
       Array.from(fs.querySelectorAll<HTMLInputElement>('input[type="radio"]')),
     );
-    expect(allRadios.length).toBe(9);
-    expect(allRadios.filter((r) => r.checked).length).toBe(3);
-    expect(allRadios.filter((r) => !r.checked).length).toBe(6);
+    expect(allRadios.length).toBe(13);
+    expect(allRadios.filter((r) => r.checked).length).toBe(4);
+    expect(allRadios.filter((r) => !r.checked).length).toBe(9);
 
-    const [roundsFieldset, timerFieldset, diffFieldset] = fieldsets;
+    const [roundsFieldset, timerFieldset, autoAdvanceFieldset, diffFieldset] = fieldsets;
     const roundsRadios = Array.from(
       roundsFieldset!.querySelectorAll<HTMLInputElement>('input[type="radio"]'),
     );
     const timerRadios = Array.from(
       timerFieldset!.querySelectorAll<HTMLInputElement>('input[type="radio"]'),
+    );
+    const autoAdvanceRadios = Array.from(
+      autoAdvanceFieldset!.querySelectorAll<HTMLInputElement>('input[type="radio"]'),
     );
     const diffRadios = Array.from(
       diffFieldset!.querySelectorAll<HTMLInputElement>('input[type="radio"]'),
@@ -6351,6 +6364,7 @@ describe("WCAG 2.2 AA & Hebrew ARIA Remediation", () => {
 
     expect(roundsRadios.map((r) => r.checked)).toEqual([false, true, false]);
     expect(timerRadios.map((r) => r.checked)).toEqual([false, true, false]);
+    expect(autoAdvanceRadios.map((r) => r.checked)).toEqual([true, false, false, false]);
     expect(diffRadios.map((r) => r.checked)).toEqual([false, true, false]);
 
     // Selecting a radio option triggers callbacks.onUpdateSettings
@@ -7893,8 +7907,14 @@ describe("Accessibility: Skip Link, Semantic h1 Headings & Route-Change Focus", 
     expect(document.activeElement).toBe(inputH1);
     expect(document.activeElement).not.toBe(document.body);
 
-    // 4. Input -> Results (advance through round timer + finalizing delay)
-    await vi.advanceTimersByTimeAsync(35_000);
+    // 4. Input -> Results (advance through round timer + finalizing delay without overshooting 15s TV auto-advance)
+    for (
+      let step = 0;
+      step < 350 && root.querySelector("#main-content h1")?.textContent !== "חשיפת הנדירות";
+      step += 1
+    ) {
+      await vi.advanceTimersByTimeAsync(100);
+    }
     const resultsH1 = root.querySelector<HTMLElement>("#main-content h1")!;
     expect(resultsH1).not.toBeNull();
     expect(resultsH1.textContent).toBe("חשיפת הנדירות");
@@ -17568,11 +17588,13 @@ describe("Shared kickPlayerButton & roundBadges helpers", () => {
         root.querySelector<HTMLButtonElement>('[data-kick-player-id="p_noa"]'),
       );
 
-      // Timeout automatically disarms without kicking
+      // Armed confirmation persists indefinitely without auto-disarming (WCAG 2.2 SC 2.2.1)
       root.querySelector<HTMLButtonElement>('[data-kick-player-id="p_noa"]')!.click();
       expect(root.querySelector('[data-confirm-kick-player-id="p_noa"]')).not.toBeNull();
-      vi.advanceTimersByTime(6_500);
+      vi.advanceTimersByTime(30_000);
       expect(onKickLobby).not.toHaveBeenCalled();
+      expect(root.querySelector('[data-confirm-kick-player-id="p_noa"]')).not.toBeNull();
+      root.querySelector<HTMLButtonElement>('[data-cancel-kick-player-id="p_noa"]')!.click();
       expect(root.querySelector('[data-confirm-kick-player-id="p_noa"]')).toBeNull();
 
       lobbyView.dispose();
@@ -18676,6 +18698,292 @@ describe("Confetti and toast unmount cleanup", () => {
     controller.dispose();
   });
 
+  it("keeps kick confirmation persistent by default across Lobby, Input, Results, and Podium while preserving optional timeoutMs", () => {
+    vi.useFakeTimers();
+    const root = document.createElement("div");
+    document.body.appendChild(root);
+    try {
+      expect(KICK_CONFIRM_TIMEOUT_MS).toBe(0);
+
+      // 1. Direct controller with explicit timeoutMs still supports opt-in timer
+      const onStateChange = vi.fn();
+      const customContainer = document.createElement("div");
+      const customController = createKickConfirmationController({
+        enabled: true,
+        container: customContainer,
+        getArmedRow: () => null,
+        onStateChange,
+        timeoutMs: 4_000,
+      });
+      customController.arm("p_1");
+      expect(customController.isArmed("p_1")).toBe(true);
+      vi.advanceTimersByTime(4_000);
+      expect(customController.isArmed("p_1")).toBe(false);
+      expect(onStateChange).toHaveBeenLastCalledWith(
+        expect.objectContaining({ reason: "timeout", previousPlayerId: "p_1" }),
+      );
+      customController.dispose();
+
+      // 2. Input screen: armed confirmation persists past old 20s override
+      const inputRoom = createRoomState("PER01", { hostPlays: true, roundDurationSec: 30 });
+      inputRoom.phase = "input";
+      inputRoom.round = 1;
+      inputRoom.roundRemainingMs = 20_000;
+      inputRoom.players["host_PER01"] = makePlayer({
+        id: "host_PER01",
+        nickname: "מארח",
+        isHost: true,
+        connected: true,
+      });
+      inputRoom.players["p_idle"] = makePlayer({
+        id: "p_idle",
+        nickname: "דנה",
+        connected: true,
+      });
+      const inputView = createInputScreen(inputRoom, "host", "host_PER01", {
+        onSubmitGuess: vi.fn(),
+        onFinishRoundEarly: vi.fn(),
+        onKickPlayer: vi.fn(),
+      });
+      root.replaceChildren(inputView.element);
+      root.querySelector<HTMLButtonElement>('[data-kick-player-id="p_idle"]')!.click();
+      vi.advanceTimersByTime(60_000);
+      expect(root.querySelector('[data-confirm-kick-player-id="p_idle"]')).not.toBeNull();
+      inputView.dispose();
+
+      // 3. Results screen: armed confirmation persists past old 6s timeout
+      const resRoom = createRoomState("PER02", { hostPlays: true, roundsCount: 3 });
+      resRoom.phase = "results";
+      resRoom.round = 1;
+      resRoom.roundResults[1] = [];
+      resRoom.players["host_PER02"] = makePlayer({
+        id: "host_PER02",
+        nickname: "מארח",
+        isHost: true,
+        score: 100,
+      });
+      resRoom.players["p_dan"] = makePlayer({ id: "p_dan", nickname: "דניאל", score: 70 });
+      const resView = createResultsScreen(resRoom, "host", "host_PER02", new Map(), {
+        onNextRound: vi.fn(),
+        onPlayCue: vi.fn(),
+        onKickPlayer: vi.fn(),
+      });
+      root.replaceChildren(resView.element);
+      root.querySelector<HTMLButtonElement>('[data-kick-player-id="p_dan"]')!.click();
+      vi.advanceTimersByTime(30_000);
+      expect(root.querySelector('[data-confirm-kick-player-id="p_dan"]')).not.toBeNull();
+      resView.dispose();
+
+      // 4. Podium screen: armed confirmation persists past old 6s timeout
+      resRoom.phase = "podium";
+      const podView = createPodiumScreen(
+        resRoom,
+        "host",
+        "host_PER02",
+        "https://namesis.app/?room=PER02",
+        {
+          onPlayAgain: vi.fn(),
+          onReturnHome: vi.fn(),
+          onNotify: vi.fn(),
+          onPlayCue: vi.fn(),
+          onKickPlayer: vi.fn(),
+        },
+      );
+      root.replaceChildren(podView.element);
+      root.querySelector<HTMLButtonElement>('[data-kick-player-id="p_dan"]')!.click();
+      vi.advanceTimersByTime(30_000);
+      expect(root.querySelector('[data-confirm-kick-player-id="p_dan"]')).not.toBeNull();
+      podView.dispose?.();
+    } finally {
+      root.remove();
+      vi.useRealTimers();
+    }
+  });
+
+  it("createToastController keeps actionable toasts persistent with an accessible close button while informational toasts auto-dismiss at 3200ms", () => {
+    vi.useFakeTimers();
+    const root = document.createElement("div");
+    const main = document.createElement("main");
+    const triggerBtn = document.createElement("button");
+    triggerBtn.type = "button";
+    triggerBtn.textContent = "כפתור ראשי";
+    main.appendChild(triggerBtn);
+    const modalRoot = document.createElement("div");
+    const controller = createToastController(root, modalRoot);
+    root.append(main, controller.element, modalRoot);
+    document.body.appendChild(root);
+
+    try {
+      const toastEl = root.querySelector<HTMLDivElement>("#toast-banner")!;
+      // jsdom does not load main.css (which sets .namesis-toast-popover { display: flex })
+      toastEl.style.display = "flex";
+      const showPopoverSpy = vi.fn();
+      const hidePopoverSpy = vi.fn();
+      toastEl.showPopover = showPopoverSpy;
+      toastEl.hidePopover = hidePopoverSpy;
+
+      // 1. Informational toast still auto-dismisses after 3,200ms + 200ms fade
+      controller.showToast("התראה אינפורמטיבית");
+      expect(controller.element.hidden).toBe(false);
+      expect(toastEl.querySelector('[data-toast-dismiss="true"]')).toBeNull();
+      vi.advanceTimersByTime(3_199);
+      expect(toastEl.classList.contains("opacity-100")).toBe(true);
+      vi.advanceTimersByTime(1);
+      expect(toastEl.classList.contains("opacity-0")).toBe(true);
+      vi.advanceTimersByTime(200);
+      expect(controller.element.hidden).toBe(true);
+
+      // 2. Actionable toast persists indefinitely when durationMs is omitted
+      triggerBtn.focus();
+      const onAction = vi.fn();
+      controller.showToast("תומר הוסר/ה מהחדר ונחסם/ה מהצטרפות חוזרת ל-5 דקות", {
+        action: {
+          label: "בטל חסימה",
+          ariaLabel: "בטל חסימה ל-תומר",
+          onClick: onAction,
+        },
+      });
+      expect(controller.element.hidden).toBe(false);
+      expect(toastEl.classList.contains("opacity-100")).toBe(true);
+
+      // Stays open well past old 5,500ms timeout
+      vi.advanceTimersByTime(60_000);
+      expect(controller.element.hidden).toBe(false);
+      expect(toastEl.classList.contains("opacity-100")).toBe(true);
+
+      const actionBtn = toastEl.querySelector<HTMLButtonElement>('[data-toast-action="true"]')!;
+      const closeBtn = toastEl.querySelector<HTMLButtonElement>('[data-toast-dismiss="true"]')!;
+      expect(actionBtn).not.toBeNull();
+      expect(closeBtn).not.toBeNull();
+      expect(closeBtn.type).toBe("button");
+      expect(closeBtn.getAttribute("aria-label")).toBe("סגור התראה");
+      expect(closeBtn.className).toContain("min-h-[44px]");
+      expect(closeBtn.className).toContain("min-w-[44px]");
+
+      // Clicking close button while focus is inside the toast dismisses it and restores focus
+      closeBtn.focus();
+      expect(document.activeElement).toBe(closeBtn);
+      closeBtn.click();
+      expect(controller.element.hidden).toBe(true);
+      expect(toastEl.classList.contains("opacity-0")).toBe(true);
+      expect(document.activeElement).toBe(triggerBtn);
+      expect(onAction).not.toHaveBeenCalled();
+
+      // 3. Explicit durationMs on actionable toast still auto-dismisses
+      controller.showToast("הודעה מתוזמנת", {
+        durationMs: 4_000,
+        action: { label: "פעולה", onClick: onAction },
+      });
+      vi.advanceTimersByTime(4_200);
+      expect(controller.element.hidden).toBe(true);
+    } finally {
+      controller.dispose();
+      root.remove();
+      vi.useRealTimers();
+    }
+  });
+
+  it("createToastController dismisses actionable toasts on Escape with safe focus restoration and no dialog/kick-confirm conflict", () => {
+    const root = document.createElement("div");
+    const main = document.createElement("main");
+    const outsideBtn = document.createElement("button");
+    outsideBtn.type = "button";
+    outsideBtn.textContent = "כפתור חיצוני";
+    main.appendChild(outsideBtn);
+    const modalRoot = document.createElement("div");
+    const controller = createToastController(root, modalRoot);
+    root.append(main, controller.element, modalRoot);
+    document.body.appendChild(root);
+
+    try {
+      const toastEl = root.querySelector<HTMLDivElement>("#toast-banner")!;
+      toastEl.style.display = "flex";
+
+      // 1. Escape dismisses open actionable toast and restores focus ONLY when focus was inside toast
+      outsideBtn.focus();
+      controller.showToast("התראה עם פעולה", {
+        action: { label: "בטל חסימה", onClick: vi.fn() },
+      });
+      const actionBtn = toastEl.querySelector<HTMLButtonElement>('[data-toast-action="true"]')!;
+      actionBtn.focus();
+      expect(document.activeElement).toBe(actionBtn);
+
+      const escInside = new KeyboardEvent("keydown", {
+        key: "Escape",
+        bubbles: true,
+        cancelable: true,
+      });
+      document.dispatchEvent(escInside);
+      expect(escInside.defaultPrevented).toBe(true);
+      expect(controller.element.hidden).toBe(true);
+      expect(document.activeElement).toBe(outsideBtn);
+
+      // 2. Escape when focus is outside toast dismisses toast WITHOUT stealing focus
+      const secondBtn = document.createElement("button");
+      secondBtn.type = "button";
+      secondBtn.textContent = "כפתור שני";
+      main.appendChild(secondBtn);
+      outsideBtn.focus();
+      controller.showToast("התראה שנייה", {
+        action: { label: "בטל חסימה", onClick: vi.fn() },
+      });
+      secondBtn.focus();
+      expect(document.activeElement).toBe(secondBtn);
+      document.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+      );
+      expect(controller.element.hidden).toBe(true);
+      expect(document.activeElement).toBe(secondBtn);
+
+      // 3. Open <dialog open> blocks Escape dismissal of the actionable toast
+      controller.showToast("התראה בזמן מודאל", {
+        action: { label: "בטל חסימה", onClick: vi.fn() },
+      });
+      const openDialog = document.createElement("dialog");
+      openDialog.setAttribute("open", "");
+      modalRoot.appendChild(openDialog);
+
+      const escWithDialog = new KeyboardEvent("keydown", {
+        key: "Escape",
+        bubbles: true,
+        cancelable: true,
+      });
+      document.dispatchEvent(escWithDialog);
+      expect(escWithDialog.defaultPrevented).toBe(false);
+      expect(toastEl.classList.contains("opacity-100")).toBe(true);
+      openDialog.remove();
+
+      // 4. Armed kick confirmation handles Escape first without dismissing the actionable toast
+      const kickGroup = document.createElement("div");
+      kickGroup.dataset.kickConfirmGroup = "p_noa";
+      main.appendChild(kickGroup);
+      outsideBtn.focus();
+
+      const escWithKickConfirm = new KeyboardEvent("keydown", {
+        key: "Escape",
+        bubbles: true,
+        cancelable: true,
+      });
+      document.dispatchEvent(escWithKickConfirm);
+      expect(escWithKickConfirm.defaultPrevented).toBe(false);
+      expect(toastEl.classList.contains("opacity-100")).toBe(true);
+
+      // Once kick confirmation is dismissed, the next Escape dismisses the actionable toast
+      kickGroup.remove();
+      const escAfterKickDismiss = new KeyboardEvent("keydown", {
+        key: "Escape",
+        bubbles: true,
+        cancelable: true,
+      });
+      document.dispatchEvent(escAfterKickDismiss);
+      expect(escAfterKickDismiss.defaultPrevented).toBe(true);
+      expect(controller.element.hidden).toBe(true);
+    } finally {
+      controller.dispose();
+      root.remove();
+    }
+  });
+
   it("App dismisses Podium share toast and stops confetti on Podium-to-Home while keeping Play Again post-nav toast", async () => {
     const confettiMod = await import("canvas-confetti");
     const resetMock = vi.mocked(confettiMod.default.reset);
@@ -19485,6 +19793,342 @@ describe("Guard round increment and disable Next Round button", () => {
       await vi.waitFor(() => {
         expect(root.querySelector("#podium-grid")).not.toBeNull();
       });
+    } finally {
+      dispose();
+    }
+  });
+});
+
+describe("Spectator Lobby Direct Seat Claim & Rematch Prompt", () => {
+  let root: HTMLDivElement;
+
+  beforeEach(() => {
+    root = document.createElement("div");
+    document.body.appendChild(root);
+    window.history.replaceState({}, "", "/");
+    localStorage.clear();
+    sessionStorage.clear();
+  });
+
+  afterEach(() => {
+    root.remove();
+    vi.restoreAllMocks();
+  });
+
+  it("renders interactive spectator seat-claim card with open capacity, inline validation, and disabled locked/full states", () => {
+    const room = createRoomState("SEAT1");
+    room.players = {
+      p1: makePlayer({ id: "p1", nickname: "עומר", isHost: true }),
+      p2: makePlayer({ id: "p2", nickname: "נועה" }),
+    };
+    room.spectators = {
+      spec_dana: {
+        id: "spec_dana",
+        nickname: "דנה",
+        connected: true,
+        joinedAt: Date.now(),
+      },
+    };
+    const onClaimSeat = vi.fn(() => true);
+
+    const lobby = createLobbyScreen(
+      room,
+      "spectator",
+      "spec_dana",
+      "ready",
+      "https://example.com",
+      "",
+      {
+        onUpdateSettings: vi.fn(),
+        onToggleHostPlays: vi.fn(),
+        onHostNicknameChange: vi.fn(),
+        onAddBot: vi.fn(),
+        onKickPlayer: vi.fn(),
+        onStartGame: vi.fn(),
+        onNotify: vi.fn(),
+        onClaimSeat,
+      },
+      { spectatorAvatar: { emoji: "🦊", color: "amber" } },
+    );
+    root.appendChild(lobby.element);
+
+    const claimBtn = root.querySelector<HTMLButtonElement>("#btn-claim-seat")!;
+    const nickInput = root.querySelector<HTMLInputElement>("#inp-spectator-claim-nick")!;
+    const capacityEl = root.querySelector<HTMLElement>("#spectator-seat-capacity")!;
+    const headingEl = root.querySelector<HTMLElement>("#spectator-claim-heading")!;
+
+    expect(claimBtn).not.toBeNull();
+    expect(claimBtn.disabled).toBe(false);
+    expect(nickInput.value).toBe("דנה");
+    expect(headingEl.textContent).toContain("מושב פנוי");
+    expect(capacityEl.textContent).toContain("2/24");
+    expect(capacityEl.textContent).toContain("22 מושבים פנויים");
+
+    // Too-short nickname shows inline error without calling onClaimSeat
+    nickInput.value = "א";
+    claimBtn.click();
+    expect(onClaimSeat).not.toHaveBeenCalled();
+    expect(root.querySelector<HTMLElement>("#spectator-claim-nick-error")?.hidden).toBe(false);
+
+    // Valid nickname triggers onClaimSeat and enters pending state
+    nickInput.value = "דנה";
+    claimBtn.click();
+    expect(onClaimSeat).toHaveBeenCalledTimes(1);
+    expect(onClaimSeat).toHaveBeenCalledWith("דנה", { emoji: "🦊", color: "amber" });
+    expect(claimBtn.disabled).toBe(true);
+
+    // Resetting pending re-enables button
+    lobby.resetClaimPending?.();
+    expect(claimBtn.disabled).toBe(false);
+
+    // Locked room disables claim button with explanation
+    room.isLocked = true;
+    lobby.patch(room, "ready");
+    expect(claimBtn.disabled).toBe(true);
+    expect(headingEl.textContent).toContain("החדר נעול");
+    expect(claimBtn.textContent).toContain("החדר נעול");
+
+    // Unlocked but full (24 players) disables claim button with explanation
+    room.isLocked = false;
+    for (let i = 3; i <= 24; i += 1) {
+      room.players[`p${i}`] = makePlayer({ id: `p${i}`, nickname: `שחקן ${i}` });
+    }
+    lobby.patch(room, "ready");
+    expect(claimBtn.disabled).toBe(true);
+    expect(headingEl.textContent).toContain("כל המושבים תפוסים");
+    expect(capacityEl.textContent).toContain("24/24");
+
+    lobby.dispose();
+  });
+
+  it("host promotes spectator in unlocked open lobby and rejects locked, full, non-lobby, and kick-blocked claims", () => {
+    type HostCbs = Parameters<typeof createHostTransport>[0];
+    let capturedHostCallbacks: HostCbs | null = null;
+    vi.mocked(createHostTransport).mockImplementationOnce((callbacks) => {
+      capturedHostCallbacks = callbacks;
+      return {
+        roomCode: "PROM1",
+        status: "ready" as const,
+        relayHostToken: "mock_relay_token",
+        relayPlayerSenders: {},
+        playerReconnectTokens: {},
+        start: vi.fn(() => {
+          callbacks.onPeerStatusChange("ready", "PROM1");
+        }),
+        broadcast: vi.fn(),
+        kickPeer: vi.fn(),
+        reconnect: vi.fn(),
+        dispose: vi.fn(),
+      };
+    });
+
+    const dispose = mountNamesisApp(root);
+    try {
+      root.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
+      expect(capturedHostCallbacks).not.toBeNull();
+
+      // Existing player "דנה" + spectator "דנה"
+      expect(capturedHostCallbacks!.onClientJoin("p_dana", "דנה", false)).toMatchObject({
+        accepted: true,
+        role: "player",
+      });
+      expect(
+        capturedHostCallbacks!.onClientJoin("spec_1", "דנה", false, undefined, true),
+      ).toMatchObject({
+        accepted: true,
+        role: "spectator",
+      });
+
+      // Lock room -> claim rejected
+      root.querySelector<HTMLButtonElement>("#btn-lobby-room-lock")!.click();
+      const lockedRes = capturedHostCallbacks!.onClientClaimSeat?.("spec_1", "דנה", {
+        emoji: "🦊",
+        color: "amber",
+      });
+      expect(lockedRes).toMatchObject({ accepted: false });
+      expect(lockedRes?.reason).toContain("נעול");
+
+      // Unlock room -> claim succeeds with disambiguated nickname
+      root.querySelector<HTMLButtonElement>("#btn-lobby-room-lock")!.click();
+      const okRes = capturedHostCallbacks!.onClientClaimSeat?.("spec_1", "דנה", {
+        emoji: "🦊",
+        color: "amber",
+      });
+      expect(okRes).toMatchObject({
+        accepted: true,
+        role: "player",
+        assignedNickname: "דנה 2",
+      });
+      expect(okRes?.room?.players["spec_1"]).toBeDefined();
+      expect(okRes?.room?.spectators?.["spec_1"]).toBeUndefined();
+
+      // Kick-blocked nickname cannot be claimed by a spectator
+      expect(capturedHostCallbacks!.onClientJoin("p_bad", "מפריע", false)).toMatchObject({
+        accepted: true,
+        role: "player",
+      });
+      const kickBtn = Array.from(
+        root.querySelectorAll<HTMLButtonElement>('[data-kick-btn="true"]'),
+      ).find((btn) => (btn.getAttribute("aria-label") ?? "").includes("מפריע"));
+      kickBtn!.click();
+      root.querySelector<HTMLButtonElement>('[data-confirm-kick-player-id="p_bad"]')!.click();
+
+      expect(
+        capturedHostCallbacks!.onClientJoin(
+          "spec_blocked_nick",
+          "צופה תמים",
+          false,
+          undefined,
+          true,
+        ),
+      ).toMatchObject({ accepted: true, role: "spectator" });
+      const blockedClaim = capturedHostCallbacks!.onClientClaimSeat?.("spec_blocked_nick", "מפריע");
+      expect(blockedClaim).toMatchObject({ accepted: false });
+      expect(blockedClaim?.reason).toContain("הוסרת");
+
+      // Fill room to 24 players and add another spectator -> claim rejected as full
+      for (let i = 3; i <= 24; i += 1) {
+        expect(capturedHostCallbacks!.onClientJoin(`p_fill_${i}`, `שחקן${i}`, false)).toMatchObject(
+          { accepted: true },
+        );
+      }
+      expect(
+        capturedHostCallbacks!.onClientJoin("spec_full", "צופה מלא", false, undefined, true),
+      ).toMatchObject({ accepted: true, role: "spectator" });
+      const fullRes = capturedHostCallbacks!.onClientClaimSeat?.("spec_full", "צופה מלא");
+      expect(fullRes).toMatchObject({ accepted: false });
+      expect(fullRes?.reason).toContain("מלא");
+
+      // Non-lobby phase rejects claim
+      root.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
+      const nonLobbyRes = capturedHostCallbacks!.onClientClaimSeat?.("spec_full", "צופה מלא");
+      expect(nonLobbyRes).toMatchObject({ accepted: false });
+      expect(nonLobbyRes?.reason).toContain("לובי");
+    } finally {
+      dispose();
+    }
+  });
+
+  it("switches spectator client to player role on seat claim, preserves reconnectToken, and shows rematch toast on podium->lobby", async () => {
+    type ClientCbs = Parameters<typeof createClientTransport>[0];
+    let capturedClientCallbacks: ClientCbs | null = null;
+    const claimSeatSpy = vi.fn(() => true);
+
+    vi.mocked(createClientTransport).mockImplementationOnce((callbacks) => {
+      capturedClientCallbacks = callbacks;
+      return {
+        status: "ready" as const,
+        isLocalTab: true,
+        reconnectState: { state: "idle", attempt: 0, maxAttempts: 3, reason: null },
+        connect: vi.fn(),
+        reconnect: vi.fn(() => true),
+        claimSeat: claimSeatSpy,
+        updateAvatar: vi.fn(() => true),
+        updateNickname: vi.fn(() => true),
+        submitGuess: vi.fn(async () => true),
+        leave: vi.fn(),
+        dispose: vi.fn(),
+      };
+    });
+
+    const dispose = mountNamesisApp(root);
+    try {
+      // Join as spectator
+      const codeInput = root.querySelector<HTMLInputElement>("#inp-room")!;
+      const nickInput = root.querySelector<HTMLInputElement>("#inp-nick")!;
+      codeInput.value = "REM99";
+      codeInput.dispatchEvent(new Event("input", { bubbles: true }));
+      nickInput.value = "דנה";
+      nickInput.dispatchEvent(new Event("input", { bubbles: true }));
+      root.querySelector<HTMLButtonElement>("#btn-join-spectator")!.click();
+
+      expect(capturedClientCallbacks).not.toBeNull();
+      const podiumRoom = createRoomState("REM99");
+      podiumRoom.phase = "podium";
+      podiumRoom.version = 1;
+      podiumRoom.players = {
+        p_host: makePlayer({ id: "p_host", nickname: "עומר", isHost: true }),
+      };
+      podiumRoom.spectators = {
+        spec_client: {
+          id: "spec_client",
+          nickname: "דנה",
+          connected: true,
+          joinedAt: Date.now(),
+        },
+      };
+
+      const token = "a".repeat(40);
+      capturedClientCallbacks!.onStatusChange("ready");
+      capturedClientCallbacks!.onJoinAck({
+        type: "JOIN_ACK",
+        playerId: "spec_client",
+        accepted: true,
+        role: "spectator",
+        assignedNickname: "דנה",
+        reconnectToken: token,
+        room: podiumRoom,
+      });
+
+      // Host triggers restartSameRoom -> podium -> lobby with open seats
+      const rematchLobby = createRoomState("REM99");
+      rematchLobby.phase = "lobby";
+      rematchLobby.version = 2;
+      rematchLobby.updatedAt = podiumRoom.updatedAt + 100;
+      rematchLobby.players = { ...podiumRoom.players };
+      rematchLobby.spectators = { ...podiumRoom.spectators };
+      capturedClientCallbacks!.onRoomSync(rematchLobby, Date.now());
+
+      // Spectator sees rematch toast and interactive claim-seat card
+      expect(root.querySelector("#toast-banner")?.textContent).toContain("משחק חדש נפתח");
+      const claimBtn = root.querySelector<HTMLButtonElement>("#btn-claim-seat")!;
+      expect(claimBtn).not.toBeNull();
+      expect(claimBtn.disabled).toBe(false);
+
+      // Click claim seat -> calls transport.claimSeat
+      claimBtn.click();
+      expect(claimSeatSpy).toHaveBeenCalledTimes(1);
+
+      // Host replies with JOIN_ACK role: "player" and promoted room state
+      const promotedRoom = createRoomState("REM99");
+      promotedRoom.phase = "lobby";
+      promotedRoom.version = 3;
+      promotedRoom.updatedAt = rematchLobby.updatedAt + 100;
+      promotedRoom.players = {
+        ...rematchLobby.players,
+        spec_client: makePlayer({
+          id: "spec_client",
+          nickname: "דנה",
+          avatarEmoji: "🦊",
+          avatarColor: "amber",
+        }),
+      };
+      promotedRoom.spectators = {};
+
+      capturedClientCallbacks!.onJoinAck({
+        type: "JOIN_ACK",
+        playerId: "spec_client",
+        accepted: true,
+        role: "player",
+        assignedNickname: "דנה",
+        reconnectToken: token,
+        room: promotedRoom,
+      });
+
+      // Session updated to player role with preserved reconnectToken
+      const savedSession = loadPlayerSession();
+      expect(savedSession).toMatchObject({
+        playerId: "spec_client",
+        roomCode: "REM99",
+        nickname: "דנה",
+        role: "player",
+        reconnectToken: token,
+      });
+
+      // Lobby re-rendered as player: claim card gone, player avatar/nickname controls present
+      expect(root.querySelector("#btn-claim-seat")).toBeNull();
+      expect(root.querySelector("#btn-edit-guest-nickname")).not.toBeNull();
+      expect(root.querySelector("#btn-lobby-avatar-badge")).not.toBeNull();
     } finally {
       dispose();
     }

@@ -26,6 +26,9 @@ beforeAll(async () => {
     avatarPicker,
     nameInsightsCard,
     nameInsights,
+    reactions,
+    audio,
+    hostStatusBanner,
   ] = await Promise.all([
     import("@/ui/screens/lobby"),
     import("@/ui/screens/countdown"),
@@ -39,6 +42,9 @@ beforeAll(async () => {
     import("@/ui/components/avatarPicker"),
     import("@/ui/components/nameInsightsCard"),
     import("@/data/nameInsights"),
+    import("@/ui/components/reactions"),
+    import("@/audio"),
+    import("@/ui/components/hostStatusBanner"),
   ]);
 
   registerLoadedDeferredModules({
@@ -59,5 +65,8 @@ beforeAll(async () => {
     avatarPicker,
     nameInsightsCard,
     nameInsights,
+    reactions,
+    audio,
+    hostStatusBanner,
   });
 });

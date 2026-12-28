@@ -28,6 +28,27 @@ export type RoundsCount = 3 | 5 | 7;
 
 export type RoundDurationSec = 20 | 30 | 45;
 
+export const RESULTS_AUTO_ADVANCE_OPTIONS = [0, 10, 15, 20] as const;
+
+export type ResultsAutoAdvanceSec = (typeof RESULTS_AUTO_ADVANCE_OPTIONS)[number];
+
+export function isValidResultsAutoAdvanceSec(value: unknown): value is ResultsAutoAdvanceSec {
+  return value === 0 || value === 10 || value === 15 || value === 20;
+}
+
+export function resolveResultsAutoAdvanceSec(
+  settings: Pick<GameSettings, "hostPlays" | "resultsAutoAdvanceSec">,
+  options?: { soloMode?: boolean; dailyChallenge?: boolean },
+): ResultsAutoAdvanceSec {
+  if (options?.soloMode || options?.dailyChallenge) {
+    return 0;
+  }
+  if (isValidResultsAutoAdvanceSec(settings.resultsAutoAdvanceSec)) {
+    return settings.resultsAutoAdvanceSec;
+  }
+  return !settings.hostPlays ? 15 : 0;
+}
+
 export type ConstraintMode = "classic" | "spicy" | "none" | "custom";
 
 export type ConstraintTier = "classic" | "spicy";
@@ -134,6 +155,7 @@ export interface GameSettings {
   customConstraintPool?: ConstraintId[];
   botDifficulty: BotDifficulty;
   hostPlays: boolean;
+  resultsAutoAdvanceSec?: ResultsAutoAdvanceSec;
   allowSpectators?: boolean;
   countdownSec: number;
 }
@@ -528,6 +550,13 @@ export type ClientToHostMessage =
       nickname: string;
     }
   | {
+      type: "CLAIM_SEAT";
+      playerId: string;
+      nickname?: string;
+      avatarEmoji?: AvatarEmoji;
+      avatarColor?: AvatarColor;
+    }
+  | {
       type: "SUBMIT_GUESS";
       playerId: string;
       round: number;
@@ -675,6 +704,7 @@ const CLIENT_MESSAGE_ALLOWED_KEYS: Readonly<
   ]),
   UPDATE_AVATAR: new Set(["type", "playerId", "avatarEmoji", "avatarColor"]),
   UPDATE_NICKNAME: new Set(["type", "playerId", "nickname"]),
+  CLAIM_SEAT: new Set(["type", "playerId", "nickname", "avatarEmoji", "avatarColor"]),
   SUBMIT_GUESS: new Set(["type", "playerId", "round", "guess"]),
   SEND_REACTION: new Set(["type", "playerId", "emoji"]),
   LEAVE: new Set(["type", "playerId"]),
@@ -773,6 +803,12 @@ export function isValidRoomState(value: unknown): value is SanitizedRoomState {
     return false;
   }
   if (
+    value["settings"]["resultsAutoAdvanceSec"] !== undefined &&
+    !isValidResultsAutoAdvanceSec(value["settings"]["resultsAutoAdvanceSec"])
+  ) {
+    return false;
+  }
+  if (
     value["settings"]["allowSpectators"] !== undefined &&
     typeof value["settings"]["allowSpectators"] !== "boolean"
   ) {
@@ -866,6 +902,13 @@ export function isValidClientMessage(value: unknown): value is ClientToHostMessa
       );
     case "UPDATE_NICKNAME":
       return isValidClientPlayerId(value["playerId"]) && isNonEmptyString(value["nickname"], 2, 24);
+    case "CLAIM_SEAT":
+      return (
+        isValidClientPlayerId(value["playerId"]) &&
+        (value["nickname"] == null || isNonEmptyString(value["nickname"], 2, 24)) &&
+        (value["avatarEmoji"] == null || isValidAvatarEmoji(value["avatarEmoji"])) &&
+        (value["avatarColor"] == null || isValidAvatarColor(value["avatarColor"]))
+      );
     case "SUBMIT_GUESS":
       return (
         isValidClientPlayerId(value["playerId"]) &&

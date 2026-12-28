@@ -18,6 +18,8 @@ import {
   Flame,
   Gem,
   Minus,
+  Pause,
+  Play,
   Sparkles,
   Trophy,
   Users,
@@ -33,6 +35,7 @@ import {
   type ReactionEmoji,
   type RoomState,
   type RoundResult,
+  resolveResultsAutoAdvanceSec,
   type UiLocale,
 } from "@/types";
 import { announcePolite } from "../announcer";
@@ -55,21 +58,30 @@ import {
 } from "../dom";
 import { nameInsightsCardLoader, nameInsightsDataLoader } from "../lazyModules";
 
+export type ResultsAutoAdvancePauseReason = "insights" | "kick";
+
 export interface ResultsCallbacks {
   onNextRound: () => void;
   onPlayCue: (cue: AudioCue, stepIndex?: number) => void;
   onKickPlayer?: (playerId: string) => void;
   onSendReaction?: (emoji: ReactionEmoji) => void;
+  onRevealComplete?: () => void;
+  onTogglePauseAutoAdvance?: () => void;
+  onExtendAutoAdvance?: () => void;
+  onSmartPauseAutoAdvance?: (reason: ResultsAutoAdvancePauseReason) => void;
 }
 
 export interface ResultsOptions {
   soloMode?: boolean;
+  dailyChallenge?: boolean;
+  getAutoAdvancePauseReason?: () => ResultsAutoAdvancePauseReason | null;
   locale?: UiLocale;
 }
 
 export interface ResultsView {
   element: HTMLElement;
   patch: (room: RoomState) => void;
+  updateAutoAdvanceTimer: (remainingMs: number, totalMs: number) => void;
   dispose: () => void;
 }
 
@@ -137,7 +149,12 @@ export function createResultsScreen(
 ): ResultsView {
   const isHost = role === "host";
   const isSoloMode = Boolean(options.soloMode);
+  const isDailyChallenge = Boolean(options.dailyChallenge);
   const canHostKick = isHost && !isSoloMode && Boolean(callbacks.onKickPlayer);
+  const triggerSmartPause = (reason: ResultsAutoAdvancePauseReason): void => {
+    if (!isHost || !revealComplete) return;
+    callbacks.onSmartPauseAutoAdvance?.(reason);
+  };
   const isFinalRound = room.round >= room.settings.roundsCount;
   const countryMeta = getCountryMeta(room.settings.country);
   const country = countryMeta.code;
@@ -274,6 +291,7 @@ export function createResultsScreen(
         switcherAriaLabel: countryMeta.roundInsightsSwitcherAriaLabel,
         onSelectName: (selectedName) => {
           syncInspectButtonStyles(selectedName);
+          triggerSmartPause("insights");
         },
       });
       winnerInsightsNode = winnerInsights.element;
@@ -295,6 +313,7 @@ export function createResultsScreen(
             switcherAriaLabel: countryMeta.roundInsightsSwitcherAriaLabel,
             onSelectName: (selectedName) => {
               syncInspectButtonStyles(selectedName);
+              triggerSmartPause("insights");
             },
           });
           winnerInsights.element.classList.add("reveal-card");
@@ -455,6 +474,7 @@ export function createResultsScreen(
               on: {
                 click: () => {
                   if (!revealComplete) return;
+                  triggerSmartPause("insights");
                   if (!winnerInsights) {
                     pendingInspectName = inspectName;
                     syncInspectButtonStyles(inspectName);
@@ -624,6 +644,9 @@ export function createResultsScreen(
     getArmedRow: (playerId) =>
       leaderboardList.querySelector(`[data-leaderboard-player-id="${playerId}"]`),
     onStateChange: (change) => {
+      if (change.reason === "arm") {
+        triggerSmartPause("kick");
+      }
       renderLeaderboard(latestRoom, change.focusConfirmForId, change.focusKickForId);
     },
   });
@@ -799,13 +822,22 @@ export function createResultsScreen(
       })
     : null;
 
+  const manualNextRoundLabel = isFinalRound
+    ? "לפודיום המנצחים! 🏆"
+    : `לסיבוב הבא (סיבוב ${room.round + 1} מתוך ${room.settings.roundsCount})`;
+  const dockNextRoundLabel = isFinalRound ? "לפודיום עכשיו 🏆" : "לסיבוב הבא עכשיו";
+  const manualNextRoundBtnClass =
+    "reveal-card w-full min-h-[56px] rounded-2xl btn-primary-glow disabled:opacity-45 disabled:pointer-events-none text-white font-black text-lg px-6 inline-flex items-center justify-center gap-2.5";
+  const dockNextRoundBtnClass =
+    "reveal-card min-h-[44px] px-5 rounded-full btn-primary-glow disabled:opacity-45 disabled:pointer-events-none text-white font-black text-sm sm:text-base inline-flex items-center justify-center gap-2 shrink-0";
+
+  const nextRoundBtnLabel = el("span", { text: manualNextRoundLabel });
   const nextRoundBtn = isHost
     ? el(
         "button",
         {
           id: "btn-next-round",
-          className:
-            "reveal-card w-full min-h-[56px] rounded-2xl btn-primary-glow disabled:opacity-45 disabled:pointer-events-none text-white font-black text-lg px-6 inline-flex items-center justify-center gap-2.5",
+          className: manualNextRoundBtnClass,
           attrs: { type: "button", "aria-hidden": "true" },
           on: {
             click: () => {
@@ -815,37 +847,243 @@ export function createResultsScreen(
           },
         },
         icon(isFinalRound ? Trophy : Sparkles, "w-5 h-5"),
-        el("span", {
-          text: isFinalRound
-            ? "לפודיום המנצחים! 🏆"
-            : `לסיבוב הבא (סיבוב ${room.round + 1} מתוך ${room.settings.roundsCount})`,
-        }),
+        nextRoundBtnLabel,
       )
     : null;
 
-  const advanceSection: HTMLElement =
-    nextRoundBtn ??
-    el(
-      "div",
-      {
+  const autoAdvanceBarFill = el("div", {
+    id: "results-auto-advance-bar",
+    className: "h-full results-auto-advance-bar",
+    attrs: { style: "width: 100%;" },
+  });
+  const autoAdvanceBarTrack = el(
+    "div",
+    {
+      className: "w-full h-1.5 bg-slate-800/90 overflow-hidden",
+      attrs: { hidden: true },
+    },
+    autoAdvanceBarFill,
+  );
+
+  const autoAdvanceLabel = el("div", {
+    id: "results-auto-advance-label",
+    className: isHost ? "text-base sm:text-lg font-black text-white tabular-nums" : "tabular-nums",
+    text: isHost
+      ? ""
+      : isFinalRound
+        ? "ממתינים למארח לפתיחת הפודיום..."
+        : "ממתינים למארח שיעבור לסיבוב הבא...",
+  });
+
+  const autoAdvanceCaption = isHost
+    ? el("p", {
+        id: "results-auto-advance-caption",
+        className: "text-xs font-medium text-slate-300 mt-0.5",
+        text: "מסונכרן לכל הטלפונים • מושהה אוטומטית בצפייה בנתוני שם",
+      })
+    : null;
+
+  const pauseBtnIconSlot = el(
+    "span",
+    { className: "inline-flex items-center" },
+    icon(Pause, "w-4 h-4"),
+  );
+  const pauseBtnText = el("span", { text: "השהה" });
+  const pauseAutoAdvanceBtn = isHost
+    ? el(
+        "button",
+        {
+          id: "btn-results-pause-auto-advance",
+          className:
+            "min-h-[44px] px-4 rounded-full bg-white/10 hover:bg-white/15 border border-slate-500/40 text-sm font-bold text-white inline-flex items-center justify-center gap-1.5 transition active:scale-[0.98]",
+          attrs: { type: "button", "aria-pressed": "false", hidden: true },
+          on: {
+            click: () => {
+              if (!revealComplete) return;
+              callbacks.onTogglePauseAutoAdvance?.();
+            },
+          },
+        },
+        pauseBtnIconSlot,
+        pauseBtnText,
+      )
+    : null;
+
+  const extendAutoAdvanceBtn = isHost
+    ? el("button", {
+        id: "btn-results-extend-auto-advance",
         className:
-          "reveal-card glass-card rounded-2xl px-4 py-3.5 text-center text-sm font-bold text-slate-200 flex items-center justify-center gap-2",
-        attrs: { "aria-hidden": "true" },
-      },
-      icon(Users, "w-4 h-4 text-indigo-300"),
-      el("span", {
-        text: isFinalRound
-          ? "ממתינים למארח לפתיחת הפודיום..."
-          : "ממתינים למארח שיעבור לסיבוב הבא...",
-      }),
-    );
+          "min-h-[44px] px-4 rounded-full bg-white/10 hover:bg-white/15 border border-slate-500/40 text-sm font-bold text-white tabular-nums inline-flex items-center justify-center gap-1 transition active:scale-[0.98]",
+        attrs: { type: "button", hidden: true },
+        text: "+10 שנ׳",
+        on: {
+          click: () => {
+            if (!revealComplete) return;
+            callbacks.onExtendAutoAdvance?.();
+          },
+        },
+      })
+    : null;
+
+  const hostAutoAdvanceMeta = isHost
+    ? el(
+        "div",
+        { className: "min-w-0", attrs: { hidden: true } },
+        autoAdvanceLabel,
+        autoAdvanceCaption,
+      )
+    : null;
+
+  const hostDockActions = isHost
+    ? el("div", { className: "w-full" }, pauseAutoAdvanceBtn, extendAutoAdvanceBtn, nextRoundBtn)
+    : null;
+
+  const hostDockBody = isHost ? el("div", {}, hostAutoAdvanceMeta, hostDockActions) : null;
+
+  const advanceSection: HTMLElement = isHost
+    ? el(
+        "section",
+        {
+          id: "results-auto-advance-dock",
+          className: "reveal-card",
+          attrs: { "aria-hidden": "true" },
+        },
+        autoAdvanceBarTrack,
+        hostDockBody,
+      )
+    : el(
+        "div",
+        {
+          id: "results-auto-advance-dock",
+          className:
+            "reveal-card glass-card rounded-2xl overflow-hidden text-center text-sm font-bold text-slate-200",
+          attrs: { "aria-hidden": "true" },
+        },
+        autoAdvanceBarTrack,
+        el(
+          "div",
+          { className: "px-4 py-3.5 flex items-center justify-center gap-2" },
+          icon(Users, "w-4 h-4 text-indigo-300 shrink-0"),
+          autoAdvanceLabel,
+        ),
+      );
+
+  let lastTimerRemainingMs = Math.max(0, room.roundRemainingMs);
+  let lastTimerTotalMs = Math.max(0, room.roundTotalDurationMs);
+  let lastCanAdvance = true;
+
+  const formatCountdownText = (sec: number): string =>
+    isFinalRound ? `לפודיום המנצחים בעוד ${sec} שנ׳` : `הסיבוב הבא בעוד ${sec} שנ׳`;
+
+  const syncAutoAdvanceUI = (targetRoom: RoomState): void => {
+    const autoAdvanceSec = resolveResultsAutoAdvanceSec(targetRoom.settings, {
+      soloMode: isSoloMode,
+      dailyChallenge: isDailyChallenge,
+    });
+    const isPaused = Boolean(targetRoom.isPaused);
+    const hasSyncedTimer =
+      lastTimerRemainingMs > 0 ||
+      targetRoom.roundRemainingMs > 0 ||
+      targetRoom.roundEndsAt !== null ||
+      (isPaused && (lastTimerTotalMs > 0 || targetRoom.roundTotalDurationMs > 0));
+
+    const effectiveTotalMs = hasSyncedTimer
+      ? lastTimerTotalMs > 0
+        ? lastTimerTotalMs
+        : targetRoom.roundTotalDurationMs > 0
+          ? targetRoom.roundTotalDurationMs
+          : autoAdvanceSec * 1000
+      : autoAdvanceSec * 1000;
+    const effectiveRemainingMs = hasSyncedTimer
+      ? lastTimerTotalMs > 0 || lastTimerRemainingMs > 0
+        ? lastTimerRemainingMs
+        : Math.max(0, targetRoom.roundRemainingMs)
+      : autoAdvanceSec * 1000;
+    const secondsLeft = Math.max(0, Math.ceil(effectiveRemainingMs / 1000));
+    const pct =
+      effectiveTotalMs > 0
+        ? Math.max(0, Math.min(100, (effectiveRemainingMs / effectiveTotalMs) * 100))
+        : 0;
+
+    autoAdvanceBarFill.style.width = `${pct.toFixed(1)}%`;
+    autoAdvanceBarFill.dataset["paused"] = String(isPaused);
+
+    if (isHost) {
+      const dockActive = autoAdvanceSec > 0 && lastCanAdvance && !targetRoom.scoringError;
+      advanceSection.classList.toggle("glass-card", dockActive);
+      advanceSection.classList.toggle("rounded-3xl", dockActive);
+      advanceSection.classList.toggle("overflow-hidden", dockActive);
+      autoAdvanceBarTrack.hidden = !dockActive;
+      if (hostAutoAdvanceMeta) hostAutoAdvanceMeta.hidden = !dockActive;
+      if (pauseAutoAdvanceBtn) pauseAutoAdvanceBtn.hidden = !dockActive;
+      if (extendAutoAdvanceBtn) extendAutoAdvanceBtn.hidden = !dockActive;
+
+      if (hostDockBody) {
+        hostDockBody.className = dockActive
+          ? "px-5 py-4 flex items-center justify-between gap-4 flex-wrap"
+          : "";
+      }
+      if (hostDockActions) {
+        hostDockActions.className = dockActive
+          ? "flex items-center gap-2.5 flex-wrap shrink-0"
+          : "w-full";
+      }
+      if (nextRoundBtn) {
+        const baseBtnClass = dockActive ? dockNextRoundBtnClass : manualNextRoundBtnClass;
+        nextRoundBtn.className = revealComplete
+          ? `${baseBtnClass} reveal-card-visible`
+          : baseBtnClass;
+        nextRoundBtnLabel.textContent = dockActive ? dockNextRoundLabel : manualNextRoundLabel;
+      }
+
+      if (dockActive) {
+        autoAdvanceLabel.textContent = isPaused
+          ? `מושהה (${secondsLeft} שנ׳)`
+          : formatCountdownText(secondsLeft);
+        if (autoAdvanceCaption) {
+          if (isPaused) {
+            const reason = options?.getAutoAdvancePauseReason?.() ?? null;
+            autoAdvanceCaption.textContent =
+              reason === "insights"
+                ? "הטיימר הושהה אוטומטית בצפייה בנתוני שם"
+                : reason === "kick"
+                  ? "הטיימר הושהה אוטומטית בזמן אישור הסרת שחקן"
+                  : "המעבר האוטומטי מושהה — לחצו המשך או עברו עכשיו";
+          } else {
+            autoAdvanceCaption.textContent =
+              "מסונכרן לכל הטלפונים • מושהה אוטומטית בצפייה בנתוני שם";
+          }
+        }
+        if (pauseAutoAdvanceBtn) {
+          pauseAutoAdvanceBtn.setAttribute("aria-pressed", String(isPaused));
+          pauseBtnIconSlot.replaceChildren(icon(isPaused ? Play : Pause, "w-4 h-4"));
+          pauseBtnText.textContent = isPaused ? "המשך" : "השהה";
+        }
+      }
+      return;
+    }
+
+    // Non-host player phone countdown
+    const showPlayerCountdown = autoAdvanceSec > 0 && hasSyncedTimer;
+    autoAdvanceBarTrack.hidden = !showPlayerCountdown;
+    if (showPlayerCountdown) {
+      autoAdvanceLabel.textContent = isPaused
+        ? `המארח השהה את המעבר (${secondsLeft} שנ׳)`
+        : formatCountdownText(secondsLeft);
+    } else {
+      autoAdvanceLabel.textContent = isFinalRound
+        ? "ממתינים למארח לפתיחת הפודיום..."
+        : "ממתינים למארח שיעבור לסיבוב הבא...";
+    }
+  };
 
   const syncNextRoundAvailability = (targetRoom: RoomState): void => {
-    if (!nextRoundBtn || !nextRoundHelper) return;
     const activeCount = Object.values(targetRoom.players).filter(
       (p) => p.connected || p.isBot,
     ).length;
     const canAdvance = isFinalRound || activeCount >= 2;
+    lastCanAdvance = canAdvance;
+    if (!nextRoundBtn || !nextRoundHelper) return;
     const wasFocused = document.activeElement === nextRoundBtn;
     nextRoundBtn.disabled = !canAdvance;
     if (canAdvance) {
@@ -863,6 +1101,7 @@ export function createResultsScreen(
   };
 
   syncNextRoundAvailability(room);
+  syncAutoAdvanceUI(room);
   renderLeaderboard(room);
 
   const reactionTray = callbacks.onSendReaction
@@ -919,6 +1158,7 @@ export function createResultsScreen(
       reactionTray?.element ?? null,
       nextRoundHelper,
       advanceSection,
+      nextRoundBtn,
     ]) {
       if (!section) continue;
       section.classList.add("reveal-card-visible");
@@ -927,6 +1167,7 @@ export function createResultsScreen(
   };
 
   const finishReveal = (animate: boolean): void => {
+    if (revealComplete) return;
     const skipHadFocus = document.activeElement === skipBtn;
     revealComplete = true;
     skipBtn.hidden = true;
@@ -938,6 +1179,7 @@ export function createResultsScreen(
         leaderboardCard.focus();
       }
     }
+    callbacks.onRevealComplete?.();
   };
 
   // Reveal all cards immediately helper
@@ -1059,8 +1301,15 @@ export function createResultsScreen(
   return {
     element: main,
     patch: (nextRoom: RoomState) => {
+      latestRoom = nextRoom;
       syncNextRoundAvailability(nextRoom);
+      syncAutoAdvanceUI(nextRoom);
       renderLeaderboard(nextRoom);
+    },
+    updateAutoAdvanceTimer: (remainingMs: number, totalMs: number) => {
+      lastTimerRemainingMs = Math.max(0, remainingMs);
+      lastTimerTotalMs = Math.max(0, totalMs);
+      syncAutoAdvanceUI(latestRoom);
     },
     dispose: () => {
       resultsDisposed = true;

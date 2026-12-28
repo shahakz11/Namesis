@@ -5,6 +5,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as audio from "@/audio";
 import * as nameInsights from "@/data/nameInsights";
 import { createRoomState } from "@/engine";
 import * as clientTransport from "@/network/clientTransport";
@@ -13,7 +14,9 @@ import { getActiveAnnouncerElement } from "@/ui/announcer";
 import { mountNamesisApp } from "@/ui/app";
 import { AVATAR_PICKER_LOAD_ERROR_MESSAGE } from "@/ui/components/avatarControlGroup";
 import * as avatarPicker from "@/ui/components/avatarPicker";
+import * as hostStatusBanner from "@/ui/components/hostStatusBanner";
 import * as nameInsightsCard from "@/ui/components/nameInsightsCard";
+import * as reactions from "@/ui/components/reactions";
 import { SCREEN_RECOVERY_TITLE } from "@/ui/components/screenRecoveryCard";
 import {
   avatarPickerLoader,
@@ -80,6 +83,9 @@ describe("async chunk loaders and race-free guards", () => {
       avatarPicker,
       nameInsightsCard,
       nameInsights,
+      reactions,
+      audio,
+      hostStatusBanner,
     });
   });
 

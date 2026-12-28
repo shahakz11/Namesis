@@ -18,6 +18,9 @@ type ClientTransportModule = typeof import("@/network/clientTransport");
 type AvatarPickerModule = typeof import("./components/avatarPicker");
 type NameInsightsCardModule = typeof import("./components/nameInsightsCard");
 type NameInsightsDataModule = typeof import("@/data/nameInsights");
+type ReactionsModule = typeof import("./components/reactions");
+type AudioModule = typeof import("@/audio");
+type HostStatusBannerModule = typeof import("./components/hostStatusBanner");
 
 export interface DeferredModulesRegistry {
   lobby?: LobbyScreenModule;
@@ -31,6 +34,9 @@ export interface DeferredModulesRegistry {
   avatarPicker?: AvatarPickerModule;
   nameInsightsCard?: NameInsightsCardModule;
   nameInsights?: NameInsightsDataModule;
+  reactions?: ReactionsModule;
+  audio?: AudioModule;
+  hostStatusBanner?: HostStatusBannerModule;
 }
 
 interface LazyModuleLoader<T> {
@@ -117,6 +123,13 @@ export const nameInsightsCardLoader = createLazyModuleLoader<NameInsightsCardMod
 export const nameInsightsDataLoader = createLazyModuleLoader<NameInsightsDataModule>(
   () => import("@/data/nameInsights"),
 );
+export const reactionsLoader = createLazyModuleLoader<ReactionsModule>(
+  () => import("./components/reactions"),
+);
+export const audioLoader = createLazyModuleLoader<AudioModule>(() => import("@/audio"));
+export const hostStatusBannerLoader = createLazyModuleLoader<HostStatusBannerModule>(
+  () => import("./components/hostStatusBanner"),
+);
 
 export function registerLoadedDeferredModules(registry: DeferredModulesRegistry): void {
   if (registry.lobby) lobbyScreenLoader.register(registry.lobby);
@@ -130,6 +143,9 @@ export function registerLoadedDeferredModules(registry: DeferredModulesRegistry)
   if (registry.avatarPicker) avatarPickerLoader.register(registry.avatarPicker);
   if (registry.nameInsightsCard) nameInsightsCardLoader.register(registry.nameInsightsCard);
   if (registry.nameInsights) nameInsightsDataLoader.register(registry.nameInsights);
+  if (registry.reactions) reactionsLoader.register(registry.reactions);
+  if (registry.audio) audioLoader.register(registry.audio);
+  if (registry.hostStatusBanner) hostStatusBannerLoader.register(registry.hostStatusBanner);
 }
 
 export function resetLoadedDeferredModules(): void {
@@ -144,4 +160,7 @@ export function resetLoadedDeferredModules(): void {
   avatarPickerLoader.reset();
   nameInsightsCardLoader.reset();
   nameInsightsDataLoader.reset();
+  reactionsLoader.reset();
+  audioLoader.reset();
+  hostStatusBannerLoader.reset();
 }

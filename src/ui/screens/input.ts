@@ -1346,7 +1346,6 @@ export function createInputScreen(
   const kickConfirmController = createKickConfirmationController({
     enabled: canHostKick,
     container: chipsGrid,
-    timeoutMs: 20_000,
     getArmedRow: (playerId) => chipEntries.get(playerId)?.node ?? null,
     onStateChange: (change) => {
       renderPlayerChips(latestRoom, change.focusConfirmForId, change.focusKickForId);
