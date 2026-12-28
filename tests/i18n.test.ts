@@ -1,9 +1,11 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { getCountryMeta } from "@/data/countryMeta";
 import { createRoomState } from "@/engine";
 import {
   applyDocumentLocale,
+  formatLocalizedList,
   getLocale,
   getLocaleDir,
   getNumberLocale,
@@ -16,6 +18,8 @@ import {
   t,
   type UiLocale,
 } from "@/i18n";
+import { deferredEnCatalog } from "@/i18n/deferredEn";
+import { deferredHeCatalog } from "@/i18n/deferredHe";
 import { enCatalog } from "@/i18n/en";
 import { heCatalog } from "@/i18n/he";
 import { initAppBootstrap, renderStartupRecoveryCard, showRuntimeRecoveryBanner } from "@/main";
@@ -23,7 +27,8 @@ import { clearUiLanguage, loadUiLanguage, saveUiLanguage, UI_LANG_STORAGE_KEY } 
 import { formatDocumentTitle, mountNamesisApp } from "@/ui/app";
 import { formatCount, formatHebrewCount, formatNumber } from "@/ui/dom";
 import { createHomeScreen } from "@/ui/screens/home";
-import { createLobbyScreen } from "@/ui/screens/lobby";
+import { createLobbyScreen, getLobbyModePresets } from "@/ui/screens/lobby";
+import { createPodiumScreen } from "@/ui/screens/podium";
 
 describe("i18n core module", () => {
   beforeEach(() => {
@@ -488,5 +493,221 @@ describe("top-bar switcher, persistence, and all 5 RTL/LTR edge cases", () => {
     applyDocumentLocale("he");
     expect(document.documentElement.lang).toBe("he");
     expect(document.documentElement.dir).toBe("rtl");
+  });
+});
+
+describe("screens, modals, and country metadata i18n migration", () => {
+  let root: HTMLDivElement;
+  let cleanup: (() => void) | null = null;
+
+  beforeEach(() => {
+    window.localStorage.clear();
+    resetI18nForTests();
+    root = document.createElement("div");
+    root.id = "app";
+    document.body.replaceChildren(root);
+  });
+
+  afterEach(() => {
+    cleanup?.();
+    cleanup = null;
+    document.body.replaceChildren();
+    window.localStorage.clear();
+    resetI18nForTests();
+  });
+
+  it("maintains 100% key parity between deferredHeCatalog and deferredEnCatalog with zero overlap with heCatalog", () => {
+    const coreKeys = new Set(Object.keys(heCatalog));
+    const deferredHeKeys = Object.keys(deferredHeCatalog).sort();
+    const deferredEnKeys = Object.keys(deferredEnCatalog).sort();
+    expect(deferredEnKeys).toEqual(deferredHeKeys);
+    for (const key of deferredHeKeys) {
+      expect(coreKeys.has(key)).toBe(false);
+      expect(
+        deferredHeCatalog[key as keyof typeof deferredHeCatalog].trim().length,
+      ).toBeGreaterThan(0);
+      expect(
+        deferredEnCatalog[key as keyof typeof deferredEnCatalog].trim().length,
+      ).toBeGreaterThan(0);
+    }
+  });
+
+  it("resolves getCountryMeta(country, lang) across all four (IL|US) x (he|en) combinations while keeping inputDir/inputLang bound to country", async () => {
+    await setLocale("en");
+
+    const ilHe = getCountryMeta("IL", "he");
+    expect(ilHe.shortLabel).toBe("ישראל");
+    expect(ilHe.inputDir).toBe("rtl");
+    expect(ilHe.inputLang).toBe("he");
+    expect(ilHe.formatHomeBadge(19734)).toContain("למ״ס");
+    expect(ilHe.formatPeopleInCountry("12")).toContain("בישראל");
+    expect(ilHe.howToPlay.exampleHeading).toContain("למ״ס");
+
+    const ilEn = getCountryMeta("IL", "en");
+    expect(ilEn.shortLabel).toBe("Israel");
+    expect(ilEn.inputDir).toBe("rtl");
+    expect(ilEn.inputLang).toBe("he");
+    expect(ilEn.formatHomeBadge(19734)).toContain("Israeli CBS");
+    expect(ilEn.formatPeopleInCountry("12")).toBe("12 people in Israel");
+    expect(ilEn.howToPlay.exampleHeading).toContain("Israeli dataset (CBS)");
+    expect(ilEn.howToPlay.examples[0]?.name).toBe("דוד");
+    expect(ilEn.howToPlay.examples[0]?.badge).toContain("Too common");
+
+    const usHe = getCountryMeta("US", "he");
+    expect(usHe.shortLabel).toBe("ארה״ב");
+    expect(usHe.inputDir).toBe("ltr");
+    expect(usHe.inputLang).toBe("en");
+    expect(usHe.formatHomeBadge(105957)).toContain("SSA");
+    expect(usHe.formatPeopleInCountry("12")).toContain("בארה״ב");
+    expect(usHe.howToPlay.exampleHeading).toContain("SSA");
+
+    const usEn = getCountryMeta("US", "en");
+    expect(usEn.shortLabel).toBe("USA");
+    expect(usEn.inputDir).toBe("ltr");
+    expect(usEn.inputLang).toBe("en");
+    expect(usEn.formatHomeBadge(105957)).toContain("US SSA Names Dataset");
+    expect(usEn.formatPeopleInCountry("12")).toBe("12 people in the US");
+    expect(usEn.howToPlay.exampleHeading).toContain("US dataset (SSA)");
+    expect(usEn.howToPlay.examples[0]?.name).toBe("James");
+    expect(usEn.howToPlay.examples[0]?.badge).toContain("Too common");
+  });
+
+  it("resolves getLobbyModePresets(country, lang) across all four (IL|US) x (he|en) combinations", async () => {
+    await setLocale("en");
+
+    const ilHe = getLobbyModePresets("IL", "he");
+    expect(ilHe.classic.label).toBe("קלאסי");
+    expect(ilHe.classic.preview).toContain("אות פתיחה");
+
+    const ilEn = getLobbyModePresets("IL", "en");
+    expect(ilEn.classic.label).toBe("Classic");
+    expect(ilEn.classic.preview).toContain("starting letter");
+    expect(ilEn.classic.preview).not.toMatch(/[\u0590-\u05FF]/);
+
+    const usHe = getLobbyModePresets("US", "he");
+    expect(usHe.classic.label).toBe("קלאסי");
+    expect(usHe.classic.preview).toContain("A, J, M");
+    expect(usHe.spicy.preview).toContain("Q/X/Z");
+
+    const usEn = getLobbyModePresets("US", "en");
+    expect(usEn.classic.label).toBe("Classic");
+    expect(usEn.classic.preview).toContain("A, J, M");
+    expect(usEn.classic.preview).not.toMatch(/[\u0590-\u05FF]/);
+    expect(usEn.spicy.preview).toContain("Q/X/Z");
+    expect(usEn.spicy.preview).not.toMatch(/[\u0590-\u05FF]/);
+  });
+
+  it("formats localized lists accurately in Hebrew and English", async () => {
+    expect(formatLocalizedList(["אבי"], "he")).toBe("אבי");
+    expect(formatLocalizedList(["אבי", "דנה"], "he")).toBe("אבי ו-דנה");
+    expect(formatLocalizedList(["אבי", "דנה", "יוסי"], "he")).toBe("אבי, דנה ו-יוסי");
+
+    await setLocale("en");
+    expect(formatLocalizedList(["Alice"], "en")).toBe("Alice");
+    expect(formatLocalizedList(["Alice", "Bob"], "en")).toBe("Alice and Bob");
+    expect(formatLocalizedList(["Alice", "Bob", "Carol"], "en")).toBe("Alice, Bob, and Carol");
+  });
+
+  it("preserves Home form drafts and re-renders an open How to Play modal on live language switch", async () => {
+    cleanup = mountNamesisApp(root);
+
+    const roomInput = root.querySelector<HTMLInputElement>("#inp-room");
+    const nickInput = root.querySelector<HTMLInputElement>("#inp-nick");
+    expect(roomInput).not.toBeNull();
+    expect(nickInput).not.toBeNull();
+    if (roomInput) roomInput.value = "K7P2M";
+    if (nickInput) nickInput.value = "Tester";
+
+    // Open How to Play modal in Hebrew
+    root.querySelector<HTMLButtonElement>("#btn-how-to-play")?.click();
+    await vi.waitFor(() => {
+      expect(root.querySelector("#modal-how-to-play")).not.toBeNull();
+    });
+    expect(root.querySelector("#modal-how-to-play")?.textContent).toContain("איך משחקים");
+
+    // Switch live to English
+    await setLocale("en");
+
+    // Open modal re-rendered in English without closing
+    const modalAfter = root.querySelector("#modal-how-to-play");
+    expect(modalAfter).not.toBeNull();
+    expect(modalAfter?.textContent).toContain("How to Play Namesis");
+    expect(modalAfter?.textContent).not.toContain("איך משחקים");
+
+    // Home drafts preserved across re-render
+    expect(root.querySelector<HTMLInputElement>("#inp-room")?.value).toBe("K7P2M");
+    expect(root.querySelector<HTMLInputElement>("#inp-nick")?.value).toBe("Tester");
+  });
+
+  it("suppresses podium fanfare audio when suppressCelebration is true (locale re-render)", () => {
+    const room = createRoomState("POD01", { country: "IL" });
+    room.phase = "podium";
+    room.round = 3;
+    room.players = {
+      p1: {
+        id: "p1",
+        nickname: "Alice",
+        score: 250,
+        isBot: false,
+        isHost: true,
+        connected: true,
+        joinedMidRound: false,
+        streak: 2,
+        validRounds: 3,
+        firstPlaceCount: 2,
+        bestRarityCount: 12,
+      },
+    };
+    const onPlayCue = vi.fn();
+    const view = createPodiumScreen(
+      room,
+      "host",
+      "p1",
+      "https://namesis.app/",
+      {
+        onPlayAgain: vi.fn(),
+        onReturnHome: vi.fn(),
+        onNotify: vi.fn(),
+        onPlayCue,
+      },
+      { suppressCelebration: true },
+    );
+    expect(onPlayCue).not.toHaveBeenCalledWith("podium_fanfare");
+    view.dispose?.();
+  });
+
+  it("contains zero hardcoded Hebrew UI string literals across all nine migrated modules", () => {
+    const targetFiles = [
+      "src/ui/app.ts",
+      "src/ui/modals.ts",
+      "src/data/countryMeta.ts",
+      "src/ui/screens/home.ts",
+      "src/ui/screens/lobby.ts",
+      "src/ui/screens/countdown.ts",
+      "src/ui/screens/input.ts",
+      "src/ui/screens/results.ts",
+      "src/ui/screens/podium.ts",
+    ];
+    // Allowed IL example proper nouns in countryMeta.ts
+    const allowedExamples = new Set(["דוד", "עתליה", "מתושלח"]);
+
+    const violations: string[] = [];
+    for (const relPath of targetFiles) {
+      const content = readFileSync(resolve(process.cwd(), relPath), "utf8");
+      // Strip block comments and line comments
+      const withoutComments = content.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+      const lines = withoutComments.split("\n");
+      lines.forEach((line, idx) => {
+        if (!/[\u0590-\u05FF]/.test(line)) return;
+        const matches = line.match(/[\u0590-\u05FF]+/g) ?? [];
+        const disallowed = matches.filter(
+          (word) => !(relPath === "src/data/countryMeta.ts" && allowedExamples.has(word)),
+        );
+        if (disallowed.length > 0) {
+          violations.push(`${relPath}:${idx + 1}: ${line.trim()}`);
+        }
+      });
+    }
+    expect(violations).toEqual([]);
   });
 });

@@ -26,6 +26,8 @@ import {
 } from "lucide";
 import { getCountryMeta } from "@/data/countryMeta";
 import { getConstraintById, getCountryCalibration, rankLeaderboard } from "@/engine";
+import { formatLocalizedList, registerHeCatalog, t } from "@/i18n";
+import { deferredHeCatalog } from "@/i18n/deferredHe";
 import {
   type AppRole,
   type AudioCue,
@@ -59,6 +61,8 @@ import {
 } from "../dom";
 import { nameInsightsCardLoader, nameInsightsDataLoader } from "../lazyModules";
 
+registerHeCatalog(deferredHeCatalog);
+
 export type ResultsAutoAdvancePauseReason = "insights" | "kick";
 
 export interface ResultsCallbacks {
@@ -90,36 +94,29 @@ function formatRankBadge(result: RoundResult): { text: string; className: string
   if (result.status === "valid" && result.rank !== null) {
     if (result.rank === 1) {
       return {
-        text: "🥇 מקום 1",
+        text: t("results.rank1"),
         className: "border-amber-400/60 bg-amber-400/20 text-amber-200",
       };
     }
     if (result.rank === 2) {
       return {
-        text: "🥈 מקום 2",
+        text: t("results.rank2"),
         className: "border-slate-300/45 bg-slate-300/15 text-slate-100",
       };
     }
     if (result.rank === 3) {
       return {
-        text: "🥉 מקום 3",
+        text: t("results.rank3"),
         className: "border-orange-400/45 bg-orange-500/15 text-orange-200",
       };
     }
     return {
-      text: `מקום ${result.rank}`,
+      text: t("results.rankN", { rank: result.rank }),
       className: "border-indigo-400/40 bg-indigo-500/15 text-indigo-200",
     };
   }
 
   return getNonValidStatusBadge(result.status);
-}
-
-function formatHebrewList(items: readonly string[]): string {
-  if (items.length === 0) return "";
-  if (items.length === 1) return items[0] ?? "";
-  if (items.length === 2) return `${items[0]} ו-${items[1]}`;
-  return `${items.slice(0, -1).join(", ")} ו-${items[items.length - 1]}`;
 }
 
 function buildDuplicateCallouts(results: readonly RoundResult[]): string[] {
@@ -134,7 +131,7 @@ function buildDuplicateCallouts(results: readonly RoundResult[]): string[] {
   const messages: string[] = [];
   for (const [name, nicks] of byName) {
     if (nicks.length >= 2) {
-      messages.push(`💥 טלפתיה! ${formatHebrewList(nicks)} בחרו ב״${name}״ ונפסלו!`);
+      messages.push(t("results.telepathy", { names: formatLocalizedList(nicks), word: name }));
     }
   }
   return messages;
@@ -184,7 +181,9 @@ export function createResultsScreen(
     if (!roundName) return;
     const isWinner = res.status === "valid" && res.rank === 1;
     const isLocalPlayer = localPlayerId !== null && res.playerId === localPlayerId;
-    const displayNick = isLocalPlayer ? `${res.nickname} (את/ה)` : res.nickname;
+    const displayNick = isLocalPlayer
+      ? t("results.nickYou", { nickname: res.nickname })
+      : res.nickname;
     const existing = insightByName.get(roundName);
     if (existing) {
       if (!existing.playerNames.includes(displayNick)) {
@@ -222,10 +221,12 @@ export function createResultsScreen(
     chipLabel: entry.isWinner
       ? `🥇 ${entry.name}`
       : entry.isLocalPlayer
-        ? `את/ה • ${entry.name}`
+        ? t("results.youWithName", { name: entry.name })
         : entry.name,
     subtitleDetail:
-      entry.playerNames.length > 0 ? `הוגש ע״י ${formatHebrewList(entry.playerNames)}` : undefined,
+      entry.playerNames.length > 0
+        ? t("results.submittedBy", { names: formatLocalizedList(entry.playerNames) })
+        : undefined,
   }));
 
   let resultsDisposed = false;
@@ -346,7 +347,7 @@ export function createResultsScreen(
       attrs: { type: "button" },
     },
     icon(FastForward, "w-4 h-4 text-amber-300 rtl:scale-x-[-1]"),
-    el("span", { text: "דלג על האנימציה" }),
+    el("span", { text: t("results.skipReveal") }),
   );
 
   // Duplicate Callout Banner
@@ -375,10 +376,10 @@ export function createResultsScreen(
 
   const isSkippedRound = Boolean(room.skippedRounds?.includes(room.round));
   if (isSkippedRound) {
-    const skippedTitle = "הסיבוב דולג על ידי המארח (0 נק׳)";
+    const skippedTitle = t("results.skippedTitle");
     const skippedSubtitle = isFinalRound
-      ? "לא חולקו נקודות בסיבוב האחרון עקב תקלת חישוב. עוברים לפודיום המנצחים."
-      : "לא חולקו נקודות בסיבוב הזה עקב תקלת חישוב. ממשיכים לסיבוב הבא.";
+      ? t("results.skippedDescFinal")
+      : t("results.skippedDescNext");
     cardsList.appendChild(
       el(
         "div",
@@ -406,9 +407,7 @@ export function createResultsScreen(
           className:
             "rounded-2xl border border-slate-700/70 bg-slate-900/70 px-5 py-4 text-center text-base font-bold text-slate-200",
         },
-        isFinalRound
-          ? "אף אחד לא קלע בסיבוב האחרון! 😅 עוברים לפודיום המנצחים."
-          : "אף אחד לא קלע בסיבוב הזה! 😅 ממשיכים לסיבוב הבא.",
+        isFinalRound ? t("results.noValidFinal") : t("results.noValidNext"),
       ),
     );
   }
@@ -571,7 +570,7 @@ export function createResultsScreen(
               ? el("span", {
                   className:
                     "px-2 py-0.5 rounded-full bg-indigo-500/25 text-indigo-200 text-[11px] font-bold",
-                  text: "את/ה",
+                  text: t("results.you"),
                 })
               : null,
             player && player.streak >= 2
@@ -585,7 +584,7 @@ export function createResultsScreen(
                   el(
                     "span",
                     {},
-                    "רצף ",
+                    t("results.streakPrefix"),
                     el("bdi", { attrs: { dir: "ltr" }, text: `×${player.streak}` }),
                   ),
                 )
@@ -634,7 +633,7 @@ export function createResultsScreen(
             text: countryMeta.formatUltraRareBonus(
               calibration.ultraRareBonusPoints,
               calibration.ultraRareThreshold,
-              formatHebrewList(roundGems.map((g) => g.nickname)),
+              formatLocalizedList(roundGems.map((g) => g.nickname)),
             ),
           }),
         )
@@ -714,8 +713,8 @@ export function createResultsScreen(
                 className: "sr-only",
                 text:
                   entry.rankDelta === 1
-                    ? "עלייה של מקום אחד"
-                    : `עלייה של ${entry.rankDelta} מקומות`,
+                    ? t("results.rankUpOne")
+                    : t("results.rankUpMany", { delta: entry.rankDelta }),
               }),
             )
           : entry.rankDelta < 0
@@ -730,7 +729,9 @@ export function createResultsScreen(
                 el("span", {
                   className: "sr-only",
                   text:
-                    absRankDelta === 1 ? "ירידה של מקום אחד" : `ירידה של ${absRankDelta} מקומות`,
+                    absRankDelta === 1
+                      ? t("results.rankDownOne")
+                      : t("results.rankDownMany", { delta: absRankDelta }),
                 }),
               )
             : el(
@@ -739,7 +740,7 @@ export function createResultsScreen(
                 icon(Minus, "w-3.5 h-3.5"),
                 el("span", {
                   className: "sr-only",
-                  text: "ללא שינוי בדירוג",
+                  text: t("results.rankSame"),
                 }),
               );
 
@@ -751,7 +752,7 @@ export function createResultsScreen(
               onKick: (id) => callbacks.onKickPlayer?.(id),
               buttonExtraClassName: "-my-1.5 -me-1.5",
               armedGroupExtraClassName: "-my-1.5 -me-1",
-              title: "הסרת שחקן מהחדר",
+              title: t("results.kickPlayerTitle"),
             })
           : null;
 
@@ -792,7 +793,7 @@ export function createResultsScreen(
             { className: "flex items-center gap-1.5 shrink-0 ms-auto" },
             el("span", {
               className: "font-black text-base text-amber-200 shrink-0 tabular-nums",
-              text: `${formatNumber(entry.player.score)} נק׳`,
+              text: t("count.points", { score: formatNumber(entry.player.score) }),
             }),
             kickControls,
           ),
@@ -818,7 +819,7 @@ export function createResultsScreen(
       "div",
       { className: "flex items-center gap-2" },
       icon(Trophy, "w-5 h-5 text-amber-300"),
-      el("h2", { className: "text-lg font-black text-white", text: "טבלת ניקוד מצטברת" }),
+      el("h2", { className: "text-lg font-black text-white", text: t("results.cumulativeTitle") }),
     ),
     leaderboardList,
   );
@@ -828,15 +829,20 @@ export function createResultsScreen(
     ? el("p", {
         id: "next-round-helper",
         className: "reveal-card text-xs text-center text-slate-300",
-        text: isSoloMode ? "הוסיפו לפחות בוט אחד כדי להתחיל" : "נדרשים לפחות 2 שחקנים כדי להתחיל",
+        text: isSoloMode ? t("results.needBotToStart") : t("results.needPlayersToStart"),
         attrs: { "aria-hidden": "true" },
       })
     : null;
 
   const manualNextRoundLabel = isFinalRound
-    ? "לפודיום המנצחים! 🏆"
-    : `לסיבוב הבא (סיבוב ${room.round + 1} מתוך ${room.settings.roundsCount})`;
-  const dockNextRoundLabel = isFinalRound ? "לפודיום עכשיו 🏆" : "לסיבוב הבא עכשיו";
+    ? t("results.toPodium")
+    : t("results.toNextRound", {
+        nextRound: room.round + 1,
+        roundsCount: room.settings.roundsCount,
+      });
+  const dockNextRoundLabel = isFinalRound
+    ? t("results.dockToPodium")
+    : t("results.dockToNextRound");
   const manualNextRoundBtnClass =
     "reveal-card w-full min-h-[56px] rounded-2xl btn-primary-glow disabled:opacity-45 disabled:pointer-events-none text-white font-black text-lg px-6 inline-flex items-center justify-center gap-2.5";
   const dockNextRoundBtnClass =
@@ -882,15 +888,15 @@ export function createResultsScreen(
     text: isHost
       ? ""
       : isFinalRound
-        ? "ממתינים למארח לפתיחת הפודיום..."
-        : "ממתינים למארח שיעבור לסיבוב הבא...",
+        ? t("results.waitingHostPodium")
+        : t("results.waitingHostNext"),
   });
 
   const autoAdvanceCaption = isHost
     ? el("p", {
         id: "results-auto-advance-caption",
         className: "text-xs font-medium text-slate-300 mt-0.5",
-        text: "מסונכרן לכל הטלפונים • מושהה אוטומטית בצפייה בנתוני שם",
+        text: t("results.autoAdvanceHint"),
       })
     : null;
 
@@ -899,7 +905,7 @@ export function createResultsScreen(
     { className: "inline-flex items-center" },
     icon(Pause, "w-4 h-4"),
   );
-  const pauseBtnText = el("span", { text: "השהה" });
+  const pauseBtnText = el("span", { text: t("results.pause") });
   const pauseAutoAdvanceBtn = isHost
     ? el(
         "button",
@@ -926,7 +932,7 @@ export function createResultsScreen(
         className:
           "min-h-[44px] px-4 rounded-full bg-white/10 hover:bg-white/15 border border-slate-500/40 text-sm font-bold text-white tabular-nums inline-flex items-center justify-center gap-1 transition active:scale-[0.98]",
         attrs: { type: "button", hidden: true },
-        text: "+10 שנ׳",
+        text: t("results.extend10s"),
         on: {
           click: () => {
             if (!revealComplete) return;
@@ -984,7 +990,7 @@ export function createResultsScreen(
   let lastCanAdvance = true;
 
   const formatCountdownText = (sec: number): string =>
-    isFinalRound ? `לפודיום המנצחים בעוד ${sec} שנ׳` : `הסיבוב הבא בעוד ${sec} שנ׳`;
+    isFinalRound ? t("results.autoPodiumIn", { sec }) : t("results.autoNextIn", { sec });
 
   const syncAutoAdvanceUI = (targetRoom: RoomState): void => {
     const autoAdvanceSec = resolveResultsAutoAdvanceSec(targetRoom.settings, {
@@ -1049,26 +1055,25 @@ export function createResultsScreen(
 
       if (dockActive) {
         autoAdvanceLabel.textContent = isPaused
-          ? `מושהה (${secondsLeft} שנ׳)`
+          ? t("results.pausedWithSec", { sec: secondsLeft })
           : formatCountdownText(secondsLeft);
         if (autoAdvanceCaption) {
           if (isPaused) {
             const reason = options?.getAutoAdvancePauseReason?.() ?? null;
             autoAdvanceCaption.textContent =
               reason === "insights"
-                ? "הטיימר הושהה אוטומטית בצפייה בנתוני שם"
+                ? t("results.pausedForInsights")
                 : reason === "kick"
-                  ? "הטיימר הושהה אוטומטית בזמן אישור הסרת שחקן"
-                  : "המעבר האוטומטי מושהה — לחצו המשך או עברו עכשיו";
+                  ? t("results.pausedForKick")
+                  : t("results.pausedManual");
           } else {
-            autoAdvanceCaption.textContent =
-              "מסונכרן לכל הטלפונים • מושהה אוטומטית בצפייה בנתוני שם";
+            autoAdvanceCaption.textContent = t("results.autoAdvanceHint");
           }
         }
         if (pauseAutoAdvanceBtn) {
           pauseAutoAdvanceBtn.setAttribute("aria-pressed", String(isPaused));
           pauseBtnIconSlot.replaceChildren(icon(isPaused ? Play : Pause, "w-4 h-4"));
-          pauseBtnText.textContent = isPaused ? "המשך" : "השהה";
+          pauseBtnText.textContent = isPaused ? t("results.resume") : t("results.pause");
         }
       }
       return;
@@ -1079,12 +1084,12 @@ export function createResultsScreen(
     autoAdvanceBarTrack.hidden = !showPlayerCountdown;
     if (showPlayerCountdown) {
       autoAdvanceLabel.textContent = isPaused
-        ? `המארח השהה את המעבר (${secondsLeft} שנ׳)`
+        ? t("results.hostPausedWithSec", { sec: secondsLeft })
         : formatCountdownText(secondsLeft);
     } else {
       autoAdvanceLabel.textContent = isFinalRound
-        ? "ממתינים למארח לפתיחת הפודיום..."
-        : "ממתינים למארח שיעבור לסיבוב הבא...";
+        ? t("results.waitingHostPodium")
+        : t("results.waitingHostNext");
     }
   };
 
@@ -1103,8 +1108,8 @@ export function createResultsScreen(
       nextRoundBtn.setAttribute("aria-describedby", "next-round-helper");
     }
     nextRoundHelper.textContent = isSoloMode
-      ? "הוסיפו לפחות בוט אחד כדי להתחיל"
-      : "נדרשים לפחות 2 שחקנים כדי להתחיל";
+      ? t("results.needBotToStart")
+      : t("results.needPlayersToStart");
     nextRoundHelper.hidden = canAdvance;
     if (!canAdvance && wasFocused) {
       leaderboardCard.focus();
@@ -1145,9 +1150,7 @@ export function createResultsScreen(
       className:
         "rounded-2xl border border-slate-700/45 bg-slate-900/55 px-4 py-2.5 text-center text-xs font-semibold text-slate-400",
     },
-    isHost
-      ? "טבלת הניקוד, נתוני השמות בסיבוב וכפתור ההמשך ייחשפו בסיום החשיפה"
-      : "טבלת הניקוד ונתוני השמות בסיבוב ייחשפו בסיום החשיפה",
+    isHost ? t("results.revealPendingHost") : t("results.revealPendingGuest"),
   );
 
   const unlockPostReveal = (animate: boolean): void => {
@@ -1283,12 +1286,15 @@ export function createResultsScreen(
       el(
         "div",
         { className: "text-xs font-bold text-amber-300" },
-        `תוצאות סיבוב ${room.round} מתוך ${room.settings.roundsCount} • `,
+        t("results.headerRoundPrefix", {
+          round: room.round,
+          roundsCount: room.settings.roundsCount,
+        }),
         isolateCountryText(constraint.label, country),
       ),
       el("h1", {
         className: "text-2xl sm:text-3xl font-black text-white flex items-center gap-2",
-        text: "חשיפת הנדירות",
+        text: t("results.revealTitle"),
       }),
     ),
     !revealComplete ? skipBtn : null,

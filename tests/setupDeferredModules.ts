@@ -10,9 +10,12 @@
  */
 
 import { beforeAll } from "vitest";
+import { registerHeCatalog } from "@/i18n";
+import { deferredHeCatalog } from "@/i18n/deferredHe";
 import { registerLoadedDeferredModules } from "@/ui/lazyModules";
 
 beforeAll(async () => {
+  registerHeCatalog(deferredHeCatalog);
   const [
     lobby,
     countdown,
