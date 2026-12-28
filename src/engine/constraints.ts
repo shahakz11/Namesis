@@ -562,6 +562,23 @@ export function getAllActiveConstraintIds(
   return getCountryPack(country).allActiveIds;
 }
 
+export function normalizeCustomConstraintPool(
+  pool?: readonly ConstraintId[],
+  country: CountryCode = DEFAULT_COUNTRY_CODE,
+): ConstraintId[] {
+  if (!Array.isArray(pool) || pool.length === 0) return [];
+  const activeSet = new Set<ConstraintId>(getAllActiveConstraintIds(country));
+  const seen = new Set<ConstraintId>();
+  const normalized: ConstraintId[] = [];
+  for (const id of pool) {
+    if (activeSet.has(id) && !seen.has(id)) {
+      seen.add(id);
+      normalized.push(id);
+    }
+  }
+  return normalized;
+}
+
 export function getConstraintById(
   id: ConstraintId,
   country: CountryCode = DEFAULT_COUNTRY_CODE,

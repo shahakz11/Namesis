@@ -12,6 +12,7 @@ export {
   createBotPlayer,
   MAX_BOTS_PER_ROOM,
   pickBotGuess,
+  relocalizeBotsForCountry,
 } from "./bots";
 export {
   type BotBucketThresholds,
@@ -34,6 +35,7 @@ export {
   getConstraintsForCountry,
   getSpicyActiveConstraintIds,
   matchesConstraint,
+  normalizeCustomConstraintPool,
   ROUND_CONSTRAINTS,
   SPICY_ACTIVE_CONSTRAINT_IDS,
   selectNextConstraint,
