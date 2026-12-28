@@ -5,7 +5,7 @@ import {
   isEnglishCatalogLoaded,
   resolveInitialLocale,
   setLocale,
-  t,
+  type UiLocale,
 } from "@/i18n";
 import { mountNamesisApp } from "@/ui/app";
 
@@ -19,6 +19,7 @@ export interface NamesisBootController {
 declare global {
   interface Window {
     __NAMESIS_BOOT__?: NamesisBootController;
+    __NAMESIS_LOCALE__?: UiLocale;
   }
 }
 
@@ -168,18 +169,73 @@ export function isBenignRuntimeError(info: {
   return BENIGN_ERROR_PATTERNS.some((pattern) => pattern.test(message));
 }
 
+const UI_LANG_STORAGE_KEY = "namesis_ui_lang_v1";
+
+const RECOVERY_COPY = {
+  he: {
+    head: "המשחק לא נטען",
+    desc: "נראה שיש בעיית חיבור או תקלה זמנית בטעינת העמוד. נסו לרענן כדי לחזור למשחק.",
+    reload: "רענן עמוד",
+    runtime: "אירעה תקלה זמנית במשחק. אם המסך לא מגיב, נסו לרענן את העמוד.",
+    dismiss: "סגור",
+    dismissAria: "סגור הודעת תקלה",
+  },
+  en: {
+    head: "Game failed to load",
+    desc: "There seems to be a connection issue or temporary error loading the page. Try reloading to get back into the game.",
+    reload: "Reload page",
+    runtime:
+      "A temporary error occurred in the game. If the screen is unresponsive, try reloading the page.",
+    dismiss: "Dismiss",
+    dismissAria: "Dismiss error message",
+  },
+} as const;
+
+function parseLocaleTag(raw: string | null | undefined): UiLocale | null {
+  const code = (raw ?? "").trim().toLowerCase();
+  if (!code) return null;
+  if (code === "en" || code.startsWith("en-")) return "en";
+  if (code === "he" || code.startsWith("he-") || code.startsWith("iw")) return "he";
+  return null;
+}
+
+export function resolveRecoveryLocale(): UiLocale {
+  try {
+    const saved = window.localStorage?.getItem(UI_LANG_STORAGE_KEY);
+    if (saved === "en" || saved === "he") {
+      return saved;
+    }
+  } catch {
+    // Ignore restricted localStorage environments (SecurityError)
+  }
+
+  const docLocale = parseLocaleTag(document.documentElement?.lang);
+  if (docLocale) {
+    return docLocale;
+  }
+
+  if (window.__NAMESIS_LOCALE__ === "en" || window.__NAMESIS_LOCALE__ === "he") {
+    return window.__NAMESIS_LOCALE__;
+  }
+
+  return resolveInitialLocale();
+}
+
 export function renderStartupRecoveryCard(
   container: HTMLElement | null,
   reload: () => void = defaultReload,
 ): HTMLElement {
   const target = container ?? document.body;
+  const locale = resolveRecoveryLocale();
+  const copy = RECOVERY_COPY[locale];
 
   const shell = document.createElement("div");
   shell.id = "namesis-startup-recovery";
   shell.className = "namesis-boot-shell";
   shell.setAttribute("role", "alert");
   shell.setAttribute("aria-live", "assertive");
-  shell.setAttribute("dir", getLocaleDir());
+  shell.setAttribute("dir", getLocaleDir(locale));
+  shell.setAttribute("lang", locale);
 
   const main = document.createElement("main");
   main.className = "namesis-boot-main";
@@ -204,11 +260,11 @@ export function renderStartupRecoveryCard(
   const heading = document.createElement("h2");
   heading.id = "namesis-recovery-heading";
   heading.className = "namesis-boot-title";
-  heading.textContent = t("rec.head");
+  heading.textContent = copy.head;
 
   const description = document.createElement("p");
   description.className = "namesis-boot-text";
-  description.textContent = t("rec.desc");
+  description.textContent = copy.desc;
 
   const reloadBtn = document.createElement("button");
   reloadBtn.id = "namesis-recovery-reload-btn";
@@ -216,7 +272,7 @@ export function renderStartupRecoveryCard(
   reloadBtn.className = "namesis-boot-btn";
   reloadBtn.appendChild(createRefreshIcon(20));
   const btnLabel = document.createElement("span");
-  btnLabel.textContent = t("rec.reload");
+  btnLabel.textContent = copy.reload;
   reloadBtn.appendChild(btnLabel);
   reloadBtn.addEventListener("click", () => {
     reload();
@@ -277,9 +333,22 @@ function getRuntimeBannerHost(): HTMLElement {
 
 export function showRuntimeRecoveryBanner(reload: () => void = defaultReload): HTMLElement {
   const host = getRuntimeBannerHost();
+  const locale = resolveRecoveryLocale();
+  const copy = RECOVERY_COPY[locale];
+  const dir = getLocaleDir(locale);
   const existing = document.getElementById("namesis-runtime-error-banner");
   if (existing) {
-    existing.setAttribute("dir", getLocaleDir());
+    existing.setAttribute("dir", dir);
+    existing.setAttribute("lang", locale);
+    const existingText = existing.querySelector(".namesis-error-banner-text");
+    if (existingText) existingText.textContent = copy.runtime;
+    const existingReload = existing.querySelector("#namesis-banner-reload-btn");
+    if (existingReload) existingReload.textContent = copy.reload;
+    const existingDismiss = existing.querySelector("#namesis-banner-dismiss-btn");
+    if (existingDismiss) {
+      existingDismiss.setAttribute("aria-label", copy.dismissAria);
+      existingDismiss.textContent = copy.dismiss;
+    }
     if (existing.parentElement !== host) {
       safeHideRuntimeBannerPopover(existing);
       host.appendChild(existing);
@@ -294,7 +363,8 @@ export function showRuntimeRecoveryBanner(reload: () => void = defaultReload): H
   banner.setAttribute("popover", "manual");
   banner.setAttribute("role", "alert");
   banner.setAttribute("aria-live", "assertive");
-  banner.setAttribute("dir", getLocaleDir());
+  banner.setAttribute("dir", dir);
+  banner.setAttribute("lang", locale);
 
   const card = document.createElement("div");
   card.className = "namesis-error-banner-card";
@@ -311,7 +381,7 @@ export function showRuntimeRecoveryBanner(reload: () => void = defaultReload): H
 
   const text = document.createElement("p");
   text.className = "namesis-error-banner-text";
-  text.textContent = t("rec.runtime");
+  text.textContent = copy.runtime;
 
   content.append(iconWrap, text);
 
@@ -322,7 +392,7 @@ export function showRuntimeRecoveryBanner(reload: () => void = defaultReload): H
   reloadBtn.id = "namesis-banner-reload-btn";
   reloadBtn.type = "button";
   reloadBtn.className = "namesis-error-banner-reload";
-  reloadBtn.textContent = t("rec.reload");
+  reloadBtn.textContent = copy.reload;
   reloadBtn.addEventListener("click", () => {
     reload();
   });
@@ -331,8 +401,8 @@ export function showRuntimeRecoveryBanner(reload: () => void = defaultReload): H
   dismissBtn.id = "namesis-banner-dismiss-btn";
   dismissBtn.type = "button";
   dismissBtn.className = "namesis-error-banner-dismiss";
-  dismissBtn.setAttribute("aria-label", t("rec.dismissAria"));
-  dismissBtn.textContent = t("rec.dismiss");
+  dismissBtn.setAttribute("aria-label", copy.dismissAria);
+  dismissBtn.textContent = copy.dismiss;
   dismissBtn.addEventListener("click", () => {
     safeHideRuntimeBannerPopover(banner);
     banner.remove();

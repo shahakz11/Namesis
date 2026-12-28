@@ -3,46 +3,55 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <title>Namesis — משחק השמות הנדירים | משחק מסיבות בזמן אמת</title>
+  <title>Namesis — משחק השמות הנדירים | The Rare Names Party Game</title>
   <meta
     name="description"
-    content="משחק מסיבות ישראלי בזמן אמת — בחרו את השם הפרטי הכי נדיר בישראל ונצחו את החברים!"
+    content="משחק מסיבות בזמן אמת — בחרו את השם הפרטי הכי נדיר ונצחו את החברים! Real-time multiplayer rare names party game."
   />
   <meta name="theme-color" content="#1e1b4b" />
   <meta name="color-scheme" content="dark" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="Namesis" />
   <script>
-    (() => {
-      let locale = "he";
+    // biome-ignore lint/complexity/useArrowFunction: pre-paint ES5 IIFE must run in legacy browsers without ES6 syntax
+    (function () {
+      var locale = "he";
+      var saved = null;
+      var langs;
+      var i;
+      var code;
       try {
-        const saved = window.localStorage?.getItem("namesis_ui_lang_v1");
-        if (saved === "he" || saved === "en") {
-          locale = saved;
-        } else if (typeof navigator !== "undefined") {
-          const langs =
-            Array.isArray(navigator.languages) && navigator.languages.length > 0
-              ? navigator.languages
-              : navigator.language
-                ? [navigator.language]
-                : [];
-          for (const raw of langs) {
-            const code = String(raw || "")
-              .trim()
-              .toLowerCase();
-            if (code === "he" || code.startsWith("he-") || code.startsWith("iw")) {
-              locale = "he";
-              break;
-            }
-            if (code === "en" || code.startsWith("en-")) {
-              locale = "en";
-              break;
-            }
+        if (window.localStorage) {
+          saved = window.localStorage.getItem("namesis_ui_lang_v1");
+        }
+      } catch (_err) {
+        saved = null;
+      }
+      if (saved === "he" || saved === "en") {
+        locale = saved;
+      } else if (typeof navigator !== "undefined") {
+        langs =
+          Object.prototype.toString.call(navigator.languages) === "[object Array]" &&
+          navigator.languages.length > 0
+            ? navigator.languages
+            : navigator.language
+              ? [navigator.language]
+              : [];
+        for (i = 0; i < langs.length; i++) {
+          code = String(langs[i] || "")
+            .replace(/^\s+|\s+$/g, "")
+            .toLowerCase();
+          if (code === "he" || code.indexOf("he-") === 0 || code.indexOf("iw") === 0) {
+            locale = "he";
+            break;
+          }
+          if (code === "en" || code.indexOf("en-") === 0) {
+            locale = "en";
+            break;
           }
         }
-      } catch {
-        locale = "he";
       }
+      window.__NAMESIS_LOCALE__ = locale;
       document.documentElement.lang = locale;
       document.documentElement.dir = locale === "en" ? "ltr" : "rtl";
     })();
@@ -57,24 +66,28 @@
   <!-- Open Graph (WhatsApp / Telegram / Facebook) -->
   <meta property="og:type" content="website" />
   <meta property="og:locale" content="he_IL" />
+  <meta property="og:locale:alternate" content="en_US" />
   <meta property="og:site_name" content="Namesis" />
-  <meta property="og:title" content="Namesis — משחק השמות הנדירים" />
+  <meta property="og:title" content="Namesis — משחק השמות הנדירים | Rare Names Party Game" />
   <meta
     property="og:description"
-    content="משחק מסיבות בזמן אמת • בחרו את השם הישראלי הכי נדיר!"
+    content="משחק מסיבות בזמן אמת • בחרו את השם הכי נדיר! Real-time rare names party game."
   />
   <meta property="og:image" content="https://namesis.netlify.app/og-image.png" />
   <meta property="og:image:type" content="image/png" />
   <meta property="og:image:width" content="1200" />
   <meta property="og:image:height" content="630" />
-  <meta property="og:image:alt" content="Namesis — משחק מסיבות בזמן אמת לבחירת השם הישראלי הכי נדיר" />
+  <meta
+    property="og:image:alt"
+    content="Namesis — משחק מסיבות בזמן אמת לבחירת השם הכי נדיר | Real-time rare names party game"
+  />
 
   <!-- Twitter / X Card -->
   <meta name="twitter:card" content="summary_large_image" />
-  <meta name="twitter:title" content="Namesis — משחק השמות הנדירים" />
+  <meta name="twitter:title" content="Namesis — משחק השמות הנדירים | Rare Names Party Game" />
   <meta
     name="twitter:description"
-    content="משחק מסיבות בזמן אמת • בחרו את השם הישראלי הכי נדיר!"
+    content="משחק מסיבות בזמן אמת • בחרו את השם הכי נדיר! Real-time rare names party game."
   />
   <meta name="twitter:image" content="https://namesis.netlify.app/og-image.png" />
 
@@ -421,13 +434,20 @@
     style="display:none;position:relative;z-index:10000;background-color:#1e1b4b;color:#f8fafc;border-bottom:2px solid #fbbf24;padding:16px 20px;font-family:system-ui,-apple-system,BlinkMacSystemFont,'Segoe UI',Arial,sans-serif;text-align:start;box-sizing:border-box;"
   >
     <div style="max-width:640px;margin:0 auto;">
-      <p style="margin:0 0 6px;font-size:17px;font-weight:700;line-height:1.35;color:#fde68a;">
+      <p
+        id="namesis-browser-banner-title"
+        style="margin:0 0 6px;font-size:17px;font-weight:700;line-height:1.35;color:#fde68a;"
+      >
         הדפדפן שלך ישן מדי להרצת Namesis
       </p>
-      <p style="margin:0 0 12px;font-size:14px;line-height:1.6;color:#f1f5f9;">
+      <p
+        id="namesis-browser-banner-desc"
+        style="margin:0 0 12px;font-size:14px;line-height:1.6;color:#f1f5f9;"
+      >
         נראה שהדפדפן אינו תומך בתכונות אינטרנט עדכניות הנדרשות למשחק. אנא עדכנו את הדפדפן (<span dir="ltr">Chrome, Safari, Firefox, Edge</span>) לגרסה העדכנית ביותר ורעננו את העמוד.
       </p>
       <a
+        id="namesis-browser-banner-reload"
         href="./"
         style="display:inline-block;padding:8px 16px;border-radius:10px;background-color:#f59e0b;color:#0f172a;font-size:14px;font-weight:700;text-decoration:none;"
       >רענן עמוד</a>
@@ -439,8 +459,31 @@
       function showBrowserBanner() {
         var banner = document.getElementById("namesis-browser-banner");
         if (!banner) return;
-        var activeDir = document.documentElement.dir === "ltr" ? "ltr" : "rtl";
+        var isEn =
+          window.__NAMESIS_LOCALE__ === "en" ||
+          document.documentElement.lang === "en" ||
+          document.documentElement.dir === "ltr";
+        var activeDir = isEn ? "ltr" : "rtl";
         banner.setAttribute("dir", activeDir);
+        banner.setAttribute("lang", isEn ? "en" : "he");
+        var titleEl = document.getElementById("namesis-browser-banner-title");
+        var descEl = document.getElementById("namesis-browser-banner-desc");
+        var reloadEl = document.getElementById("namesis-browser-banner-reload");
+        if (isEn) {
+          if (titleEl) titleEl.textContent = "Your browser is too old to run Namesis";
+          if (descEl) {
+            descEl.textContent =
+              "Your browser does not support modern web features required for the game. Please update your browser (Chrome, Safari, Firefox, Edge) to the latest version and reload the page.";
+          }
+          if (reloadEl) reloadEl.textContent = "Reload page";
+        } else {
+          if (titleEl) titleEl.textContent = "הדפדפן שלך ישן מדי להרצת Namesis";
+          if (descEl) {
+            descEl.innerHTML =
+              'נראה שהדפדפן אינו תומך בתכונות אינטרנט עדכניות הנדרשות למשחק. אנא עדכנו את הדפדפן (<span dir="ltr">Chrome, Safari, Firefox, Edge</span>) לגרסה העדכנית ביותר ורעננו את העמוד.';
+          }
+          if (reloadEl) reloadEl.textContent = "רענן עמוד";
+        }
         banner.style.display = "block";
         banner.removeAttribute("hidden");
       }
@@ -474,7 +517,7 @@
             <div class="namesis-boot-spinner"></div>
           </div>
           <h2 class="namesis-boot-title" id="namesis-boot-heading">טוען את המשחק...</h2>
-          <p class="namesis-boot-text namesis-boot-text--compact">
+          <p class="namesis-boot-text namesis-boot-text--compact" id="namesis-boot-text">
             מכינים את חדר המשחק והשמות הנדירים בישראל. רק רגע!
           </p>
         </section>
@@ -492,7 +535,7 @@
         </header>
         <section
           class="namesis-boot-card"
-          aria-labelledby="namesis-noscript-heading"
+          aria-labelledby="namesis-noscript-heading namesis-noscript-heading-en"
           style="background:rgba(24,28,52,0.88);color:#f8fafc;"
         >
           <div class="namesis-boot-icon" aria-hidden="true">
@@ -514,10 +557,24 @@
               <line x1="12" y1="17" x2="12.01" y2="17"></line>
             </svg>
           </div>
-          <h2 class="namesis-boot-title" id="namesis-noscript-heading">נדרש JavaScript כדי לשחק</h2>
-          <p class="namesis-boot-text">
-            Namesis דורש JavaScript כדי לפעול. אנא הפעילו JavaScript בהגדרות הדפדפן ורעננו את העמוד.
-          </p>
+          <div dir="rtl" lang="he" style="width:100%;">
+            <h2 class="namesis-boot-title" id="namesis-noscript-heading">נדרש JavaScript כדי לשחק</h2>
+            <p class="namesis-boot-text" style="margin:0 auto 1.25rem;">
+              Namesis דורש JavaScript כדי לפעול. אנא הפעילו JavaScript בהגדרות הדפדפן ורעננו את העמוד.
+            </p>
+          </div>
+          <hr
+            aria-hidden="true"
+            style="width:100%;border:0;border-top:1px solid rgba(148,163,184,0.2);margin:0 0 1.25rem;"
+          />
+          <div dir="ltr" lang="en" style="width:100%;">
+            <h2 class="namesis-boot-title" id="namesis-noscript-heading-en">
+              JavaScript is required to play
+            </h2>
+            <p class="namesis-boot-text" style="margin:0 auto 1.75rem;">
+              Namesis requires JavaScript to run. Please enable JavaScript in your browser settings and reload the page.
+            </p>
+          </div>
           <a href="./" class="namesis-boot-btn">
             <svg
               aria-hidden="true"
@@ -533,35 +590,79 @@
               <polyline points="23 4 23 10 17 10"></polyline>
               <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path>
             </svg>
-            <span>רענן עמוד</span>
+            <span dir="rtl" lang="he">רענן עמוד</span>
+            <span aria-hidden="true">·</span>
+            <span dir="ltr" lang="en">Reload page</span>
           </a>
         </section>
       </main>
     </div>
   </noscript>
   <script>
-    (() => {
-      const BOOT_TIMEOUT_MS = 5000;
-      const state = {
+    // biome-ignore lint/complexity/useArrowFunction: pre-module ES5 IIFE localizes boot shell and watchdog safely
+    (function () {
+      function isEnglishLocale() {
+        return (
+          window.__NAMESIS_LOCALE__ === "en" ||
+          document.documentElement.lang === "en" ||
+          document.documentElement.dir === "ltr"
+        );
+      }
+
+      var bootShell;
+      var bootHeading;
+      var bootText;
+      if (isEnglishLocale()) {
+        bootShell = document.getElementById("namesis-boot-shell");
+        if (bootShell) {
+          bootShell.setAttribute("dir", "ltr");
+          bootShell.setAttribute("lang", "en");
+        }
+        bootHeading = document.getElementById("namesis-boot-heading");
+        if (bootHeading) {
+          bootHeading.textContent = "Loading game...";
+        }
+        bootText = document.getElementById("namesis-boot-text");
+        if (bootText) {
+          bootText.textContent = "Setting up the game room and rare names. Just a moment!";
+        }
+      }
+
+      var BOOT_TIMEOUT_MS = 5000;
+      var state = {
         mounted: false,
         timerId: null,
-        markMounted: () => {
+        // biome-ignore lint/complexity/useArrowFunction: ES5-safe boot controller method
+        markMounted: function () {
           state.mounted = true;
           if (state.timerId !== null) {
             window.clearTimeout(state.timerId);
             state.timerId = null;
           }
         },
-        showFailure: () => {
+        // biome-ignore lint/complexity/useArrowFunction: ES5-safe boot controller method
+        showFailure: function () {
           if (state.mounted) return;
           if (state.timerId !== null) {
             window.clearTimeout(state.timerId);
             state.timerId = null;
           }
-          const root = document.getElementById("app") || document.body;
+          var root = document.getElementById("app") || document.body;
           if (!root) return;
+          var isEn = isEnglishLocale();
+          var dir = isEn ? "ltr" : "rtl";
+          var lang = isEn ? "en" : "he";
+          var headingText = isEn ? "Game failed to load" : "המשחק לא נטען";
+          var descText = isEn
+            ? "There seems to be a connection issue or temporary error loading the page. Try reloading to get back into the game."
+            : "נראה שיש בעיית חיבור או תקלה זמנית בטעינת העמוד. נסו לרענן כדי לחזור למשחק.";
+          var reloadText = isEn ? "Reload page" : "רענן עמוד";
           root.innerHTML =
-            '<div class="namesis-boot-shell" id="namesis-boot-error" role="alert" aria-live="assertive">' +
+            '<div class="namesis-boot-shell" id="namesis-boot-error" role="alert" aria-live="assertive" dir="' +
+            dir +
+            '" lang="' +
+            lang +
+            '">' +
             '<main class="namesis-boot-main">' +
             '<header class="namesis-boot-header">' +
             '<h1 class="namesis-boot-wordmark" dir="ltr">Namesis</h1>' +
@@ -574,28 +675,36 @@
             '<line x1="12" y1="17" x2="12.01" y2="17"></line>' +
             "</svg>" +
             "</div>" +
-            '<h2 class="namesis-boot-title" id="namesis-error-heading">המשחק לא נטען</h2>' +
-            '<p class="namesis-boot-text">נראה שיש בעיית חיבור או תקלה זמנית בטעינת העמוד. נסו לרענן כדי לחזור למשחק.</p>' +
+            '<h2 class="namesis-boot-title" id="namesis-error-heading">' +
+            headingText +
+            "</h2>" +
+            '<p class="namesis-boot-text">' +
+            descText +
+            "</p>" +
             '<button type="button" id="namesis-boot-reload-btn" class="namesis-boot-btn">' +
             '<svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">' +
             '<polyline points="23 4 23 10 17 10"></polyline>' +
             '<path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path>' +
             "</svg>" +
-            "<span>רענן עמוד</span>" +
+            "<span>" +
+            reloadText +
+            "</span>" +
             "</button>" +
             "</section>" +
             "</main>" +
             "</div>";
-          const btn = document.getElementById("namesis-boot-reload-btn");
+          var btn = document.getElementById("namesis-boot-reload-btn");
           if (btn) {
-            btn.addEventListener("click", () => {
+            // biome-ignore lint/complexity/useArrowFunction: ES5-safe click listener
+            btn.addEventListener("click", function () {
               window.location.reload();
             });
           }
         },
       };
       window.__NAMESIS_BOOT__ = state;
-      state.timerId = window.setTimeout(() => {
+      // biome-ignore lint/complexity/useArrowFunction: ES5-safe timeout callback
+      state.timerId = window.setTimeout(function () {
         state.showFailure();
       }, BOOT_TIMEOUT_MS);
     })();
