@@ -1,4 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  type RelayLogRecord,
+  setRelayLogLevelForTests,
+  setRelayLogSinkForTests,
+} from "./relayLogger";
 import handler, {
   type BlobGetWithMetadataResult,
   type BlobListResult,
@@ -23,6 +28,8 @@ import handler, {
   MAX_SENDERS_PER_ROOM,
   resetMemoryStoreForTests,
   STALE_SENDER_IDLE_TTL_MS,
+  setMaxMemoryRoomsForTests,
+  setStoreFactoryForTests,
   setStoreForTests,
   UNPOLLED_SENDER_GRACE_MS,
 } from "./room";
@@ -3491,5 +3498,426 @@ describe("netlify/functions/room per-IP lookup failure limits & bounded client p
       "203.0.113.201",
     );
     expect(recoveredPoll.status).toBe(200);
+  });
+});
+
+describe("server/room structured relay logging & observability", () => {
+  let capturedLines: string[] = [];
+  let capturedRecords: RelayLogRecord[] = [];
+
+  beforeEach(() => {
+    resetMemoryStoreForTests();
+    capturedLines = [];
+    capturedRecords = [];
+    setRelayLogLevelForTests(null);
+    setRelayLogSinkForTests((line, record) => {
+      capturedLines.push(line);
+      capturedRecords.push(record);
+    });
+  });
+
+  afterEach(() => {
+    setRelayLogSinkForTests(null);
+    setRelayLogLevelForTests(null);
+    resetMemoryStoreForTests();
+  });
+
+  it("emits single-line JSON relay.request summaries for all 7 actions, matches X-Request-Id, and redacts all PII/secrets", async () => {
+    const rawCode = "SEC99";
+    const rawIp = "198.51.100.77";
+    const rawHostToken = "super-secret-host-token-987654";
+    const rawReconnectToken = "super-secret-reconnect-token-123456";
+    const rawNickname = "SecretNicknamePlayer";
+
+    const openRes = await post(
+      { action: "host_open", code: rawCode, hostToken: rawHostToken },
+      rawIp,
+    );
+    expect(openRes.status).toBe(200);
+
+    const joinRes = await post(
+      {
+        action: "client_send",
+        code: rawCode,
+        senderId: "sender-privacy-1",
+        payload: {
+          type: "JOIN",
+          playerId: "player-1",
+          nickname: rawNickname,
+        },
+      },
+      rawIp,
+    );
+    expect(joinRes.status).toBe(200);
+    const rawClientToken = String(joinRes.data["clientToken"]);
+
+    const rejoinRes = await post(
+      {
+        action: "client_send",
+        code: rawCode,
+        senderId: "sender-privacy-2",
+        payload: {
+          type: "REJOIN",
+          playerId: "player-1",
+          reconnectToken: rawReconnectToken,
+        },
+      },
+      rawIp,
+    );
+    expect(rejoinRes.status).toBe(200);
+
+    const hostPollRes = await post(
+      { action: "host_poll", code: rawCode, hostToken: rawHostToken, afterSeq: 0 },
+      rawIp,
+    );
+    expect(hostPollRes.status).toBe(200);
+
+    const hostSendRes = await post(
+      {
+        action: "host_send",
+        code: rawCode,
+        hostToken: rawHostToken,
+        targetSenderId: "sender-privacy-1",
+        payload: { type: "WELCOME", playerId: "player-1", nickname: rawNickname },
+      },
+      rawIp,
+    );
+    expect(hostSendRes.status).toBe(200);
+
+    const hostBroadcastRes = await post(
+      {
+        action: "host_broadcast",
+        code: rawCode,
+        hostToken: rawHostToken,
+        baseRoom: { version: 1, players: [{ id: "player-1", nickname: rawNickname }] },
+        senderToPlayer: { "sender-privacy-1": "player-1" },
+      },
+      rawIp,
+    );
+    expect(hostBroadcastRes.status).toBe(200);
+
+    const clientPollRes = await post(
+      {
+        action: "client_poll",
+        code: rawCode,
+        senderId: "sender-privacy-1",
+        clientToken: rawClientToken,
+        afterSeq: 0,
+      },
+      rawIp,
+    );
+    expect(clientPollRes.status).toBe(200);
+
+    const hostCloseRes = await post(
+      { action: "host_close", code: rawCode, hostToken: rawHostToken },
+      rawIp,
+    );
+    expect(hostCloseRes.status).toBe(200);
+
+    const responses = [
+      { action: "host_open", res: openRes },
+      { action: "client_send", res: joinRes },
+      { action: "client_send", res: rejoinRes },
+      { action: "host_poll", res: hostPollRes },
+      { action: "host_send", res: hostSendRes },
+      { action: "host_broadcast", res: hostBroadcastRes },
+      { action: "client_poll", res: clientPollRes },
+      { action: "host_close", res: hostCloseRes },
+    ];
+
+    expect(capturedLines).toHaveLength(responses.length);
+    for (let i = 0; i < responses.length; i += 1) {
+      const line = capturedLines[i];
+      const expected = responses[i];
+      expect(line).toBeDefined();
+      expect(expected).toBeDefined();
+      if (!line || !expected) continue;
+
+      // Single-line valid JSON
+      expect(line).not.toContain("\n");
+      const parsed = JSON.parse(line) as Record<string, unknown>;
+      expect(parsed["event"]).toBe("relay.request");
+      expect(parsed["level"]).toBe("info");
+      expect(parsed["action"]).toBe(expected.action);
+      expect(parsed["status"]).toBe(200);
+      expect(parsed["ok"]).toBe(true);
+      expect(parsed["errorCode"]).toBeNull();
+      expect(typeof parsed["timestamp"]).toBe("string");
+      expect(typeof parsed["durationMs"]).toBe("number");
+      expect((parsed["durationMs"] as number) >= 0).toBe(true);
+      expect(parsed["casRetries"]).toBe(0);
+      expect(parsed["storeMode"]).toBe("memory");
+      expect(parsed["roomHash"]).toMatch(/^[0-9a-f]{12}$/);
+      expect(parsed["ipHash"]).toMatch(/^[0-9a-f]{12}$/);
+
+      // X-Request-Id header matches logged requestId
+      const headerReqId = expected.res.headers.get("X-Request-Id");
+      expect(typeof headerReqId).toBe("string");
+      expect(headerReqId).toBe(parsed["requestId"]);
+    }
+
+    // Zero raw PII or secrets in any serialized log line
+    const allLogs = capturedLines.join("\n");
+    for (const sensitive of [
+      rawCode,
+      rawIp,
+      rawHostToken,
+      rawClientToken,
+      rawReconnectToken,
+      rawNickname,
+    ]) {
+      expect(allLogs).not.toContain(sensitive);
+    }
+  });
+
+  it("propagates valid inbound X-Request-Id or context.requestId and replaces unsafe values", async () => {
+    const reqWithHeader = new Request("https://namesis.example/api/room", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-request-id": "req-trace-abc_123.45",
+      },
+      body: JSON.stringify({ action: "host_open", code: "REQ1", hostToken: "tok-1" }),
+    });
+    const res1 = await handler(reqWithHeader);
+    expect(res1.status).toBe(200);
+    expect(res1.headers.get("X-Request-Id")).toBe("req-trace-abc_123.45");
+    expect(capturedRecords[0]?.requestId).toBe("req-trace-abc_123.45");
+
+    const reqWithContext = new Request("https://namesis.example/api/room", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "host_open", code: "REQ2", hostToken: "tok-2" }),
+    });
+    const res2 = await handler(reqWithContext, { requestId: "ctx-id-999" });
+    expect(res2.status).toBe(200);
+    expect(res2.headers.get("X-Request-Id")).toBe("ctx-id-999");
+    expect(capturedRecords[1]?.requestId).toBe("ctx-id-999");
+
+    const reqWithUnsafe = new Request("https://namesis.example/api/room", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-request-id": "bad id with spaces;drop",
+      },
+      body: JSON.stringify({ action: "host_open", code: "REQ3", hostToken: "tok-3" }),
+    });
+    const res3 = await handler(reqWithUnsafe);
+    expect(res3.status).toBe(200);
+    const safeId = res3.headers.get("X-Request-Id");
+    expect(safeId).toBeTruthy();
+    expect(safeId).not.toContain(" ");
+    expect(capturedRecords[2]?.requestId).toBe(safeId);
+  });
+
+  it("logs warn/error severities, errorCode, and casRetries for 403, 409, 413, 429, and 503 outcomes", async () => {
+    const code = "ERR1";
+    const hostToken = "host-err-token";
+    await post({ action: "host_open", code, hostToken }, "203.0.113.10");
+
+    // 403 FORBIDDEN
+    capturedRecords = [];
+    const forbiddenRes = await post(
+      { action: "host_poll", code, hostToken: "wrong-token" },
+      "203.0.113.10",
+    );
+    expect(forbiddenRes.status).toBe(403);
+    expect(capturedRecords[0]).toMatchObject({
+      event: "relay.request",
+      level: "warn",
+      action: "host_poll",
+      status: 403,
+      ok: false,
+      errorCode: "FORBIDDEN",
+    });
+
+    // 413 PAYLOAD_TOO_LARGE
+    capturedRecords = [];
+    const oversizedRes = await post(
+      {
+        action: "host_send",
+        code,
+        hostToken,
+        targetSenderId: "s1",
+        payload: { blob: "x".repeat(20_000) },
+      },
+      "203.0.113.10",
+    );
+    expect(oversizedRes.status).toBe(413);
+    expect(capturedRecords[0]).toMatchObject({
+      event: "relay.request",
+      level: "warn",
+      action: "host_send",
+      status: 413,
+      ok: false,
+      errorCode: "PAYLOAD_TOO_LARGE",
+    });
+
+    // 429 RATE_LIMITED (client_poll exceeds MAX_CLIENT_POLL_PER_WINDOW)
+    const joinRes = await post(
+      {
+        action: "client_send",
+        code,
+        senderId: "rl-sender",
+        payload: { type: "JOIN", playerId: "p1", nickname: "P1" },
+      },
+      "203.0.113.10",
+    );
+    const clientToken = String(joinRes.data["clientToken"]);
+    for (let i = 0; i < MAX_CLIENT_POLL_PER_WINDOW; i += 1) {
+      await post(
+        { action: "client_poll", code, senderId: "rl-sender", clientToken },
+        "203.0.113.10",
+      );
+    }
+    capturedRecords = [];
+    const rateLimitedRes = await post(
+      { action: "client_poll", code, senderId: "rl-sender", clientToken },
+      "203.0.113.10",
+    );
+    expect(rateLimitedRes.status).toBe(429);
+    expect(capturedRecords[0]).toMatchObject({
+      event: "relay.request",
+      level: "warn",
+      action: "client_poll",
+      status: 429,
+      ok: false,
+      errorCode: "RATE_LIMITED",
+    });
+
+    // 503 CAPACITY_EXCEEDED
+    setMaxMemoryRoomsForTests(1);
+    capturedRecords = [];
+    const capRes = await post(
+      { action: "host_open", code: "ERR2", hostToken: "host-err-token-2" },
+      "203.0.113.11",
+    );
+    expect(capRes.status).toBe(503);
+    expect(capturedRecords[0]).toMatchObject({
+      event: "relay.request",
+      level: "error",
+      action: "host_open",
+      status: 503,
+      ok: false,
+      errorCode: "CAPACITY_EXCEEDED",
+    });
+
+    // 409 WRITE_CONFLICT with casRetries > 0
+    const conflictingStore: BlobStoreLike = {
+      async get(): Promise<string | null> {
+        return null;
+      },
+      async getWithMetadata(): Promise<BlobGetWithMetadataResult | null> {
+        return {
+          data: JSON.stringify({
+            hostToken,
+            createdAt: Date.now(),
+            updatedAt: Date.now(),
+          }),
+          etag: '"stale-etag"',
+        };
+      },
+      async set(): Promise<BlobWriteResult> {
+        return { modified: false };
+      },
+      async delete(): Promise<void> {},
+      async list(): Promise<BlobListResult> {
+        return { blobs: [] };
+      },
+    };
+    setStoreForTests(conflictingStore);
+    capturedRecords = [];
+    const conflictRes = await post(
+      { action: "host_open", code: "CONF1", hostToken },
+      "203.0.113.12",
+    );
+    expect(conflictRes.status).toBe(409);
+    expect(capturedRecords[0]).toMatchObject({
+      event: "relay.request",
+      level: "warn",
+      action: "host_open",
+      status: 409,
+      ok: false,
+      errorCode: "WRITE_CONFLICT",
+      storeMode: "test_override",
+      casRetries: 4,
+    });
+  });
+
+  it("emits relay.store_fallback warning and records memory_fallback when store resolution throws", async () => {
+    setStoreFactoryForTests(() => {
+      const err = new Error(`Blobs unavailable\nmultiline detail ${"x".repeat(250)}`);
+      err.name = "BlobStoreInitError";
+      throw err;
+    });
+
+    const res = await post(
+      { action: "host_open", code: "FALL1", hostToken: "fallback-token" },
+      "203.0.113.55",
+    );
+    expect(res.status).toBe(200);
+    expect(capturedRecords).toHaveLength(2);
+
+    const fallbackLog = capturedRecords[0];
+    const requestLog = capturedRecords[1];
+    expect(fallbackLog).toMatchObject({
+      event: "relay.store_fallback",
+      level: "warn",
+      errorName: "BlobStoreInitError",
+      requestId: res.headers.get("X-Request-Id"),
+    });
+    if (fallbackLog && fallbackLog.event === "relay.store_fallback") {
+      expect(fallbackLog.errorMessage).not.toContain("\n");
+      expect(fallbackLog.errorMessage.length).toBeLessThanOrEqual(200);
+      expect(fallbackLog.errorMessage.endsWith("...")).toBe(true);
+    }
+
+    expect(requestLog).toMatchObject({
+      event: "relay.request",
+      level: "info",
+      action: "host_open",
+      status: 200,
+      ok: true,
+      storeMode: "memory_fallback",
+      requestId: res.headers.get("X-Request-Id"),
+    });
+  });
+
+  it("never aborts a relay response when the log sink throws and respects log level filtering", async () => {
+    setRelayLogSinkForTests(() => {
+      throw new Error("sink failure");
+    });
+    const res = await post(
+      { action: "host_open", code: "SAFE1", hostToken: "safe-token" },
+      "203.0.113.66",
+    );
+    expect(res.status).toBe(200);
+    expect(res.data).toEqual({ ok: true });
+
+    // Filtering at warn suppresses info logs but emits warn logs
+    capturedRecords = [];
+    setRelayLogLevelForTests("warn");
+    setRelayLogSinkForTests((line, record) => {
+      capturedLines.push(line);
+      capturedRecords.push(record);
+    });
+    const okPoll = await post(
+      { action: "host_poll", code: "SAFE1", hostToken: "safe-token" },
+      "203.0.113.66",
+    );
+    expect(okPoll.status).toBe(200);
+    expect(capturedRecords).toHaveLength(0);
+
+    const badPoll = await post(
+      { action: "host_poll", code: "SAFE1", hostToken: "wrong-token" },
+      "203.0.113.66",
+    );
+    expect(badPoll.status).toBe(403);
+    expect(capturedRecords).toHaveLength(1);
+    expect(capturedRecords[0]).toMatchObject({
+      event: "relay.request",
+      level: "warn",
+      errorCode: "FORBIDDEN",
+    });
   });
 });
