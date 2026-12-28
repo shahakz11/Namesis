@@ -51,6 +51,7 @@ import {
   formatHebrewCount,
   formatNumber,
   icon,
+  renderCountryLabel,
   setFieldError,
   transferFocusIfContained,
 } from "../dom";
@@ -755,25 +756,28 @@ export function createHomeScreen(
     ...GAME_COUNTRIES.map((code) => {
       const meta = COUNTRY_META[code];
       const selected = code === activeCountry;
-      const btn = el("button", {
-        id: `btn-home-country-${code}`,
-        className: homeCountryPillClass(selected),
-        text: meta.selectorLabel,
-        attrs: {
-          type: "button",
-          "aria-pressed": String(selected),
-        },
-        dataset: { homeCountry: code },
-        on: {
-          click: () => {
-            if (activeCountry === code) return;
-            activeCountry = code;
-            syncHomeCountryUi();
-            callbacks.onCountryChange?.(code);
-            announcePolite(`נבחר מאגר שמות: ${meta.shortLabel}`);
+      const btn = el(
+        "button",
+        {
+          id: `btn-home-country-${code}`,
+          className: homeCountryPillClass(selected),
+          attrs: {
+            type: "button",
+            "aria-pressed": String(selected),
+          },
+          dataset: { homeCountry: code },
+          on: {
+            click: () => {
+              if (activeCountry === code) return;
+              activeCountry = code;
+              syncHomeCountryUi();
+              callbacks.onCountryChange?.(code);
+              announcePolite(`נבחר מאגר שמות: ${meta.shortLabel}`);
+            },
           },
         },
-      });
+        renderCountryLabel(meta),
+      );
       countryButtons.set(code, btn);
       return btn;
     }),
