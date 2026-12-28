@@ -18,6 +18,7 @@ type ClientTransportModule = typeof import("@/network/clientTransport");
 type AvatarPickerModule = typeof import("./components/avatarPicker");
 type NameInsightsCardModule = typeof import("./components/nameInsightsCard");
 type NameInsightsDataModule = typeof import("@/data/nameInsights");
+type ReactionsModule = typeof import("./components/reactions");
 
 export interface DeferredModulesRegistry {
   lobby?: LobbyScreenModule;
@@ -31,6 +32,7 @@ export interface DeferredModulesRegistry {
   avatarPicker?: AvatarPickerModule;
   nameInsightsCard?: NameInsightsCardModule;
   nameInsights?: NameInsightsDataModule;
+  reactions?: ReactionsModule;
 }
 
 interface LazyModuleLoader<T> {
@@ -52,6 +54,9 @@ function createLazyModuleLoader<T>(importer: () => Promise<T>): LazyModuleLoader
     if (!pending) {
       pending = importer()
         .then((mod) => {
+          if (!mod) {
+            throw new Error("Deferred module failed to load");
+          }
           cached = mod;
           return mod;
         })
@@ -114,6 +119,9 @@ export const nameInsightsCardLoader = createLazyModuleLoader<NameInsightsCardMod
 export const nameInsightsDataLoader = createLazyModuleLoader<NameInsightsDataModule>(
   () => import("@/data/nameInsights"),
 );
+export const reactionsLoader = createLazyModuleLoader<ReactionsModule>(
+  () => import("./components/reactions"),
+);
 
 export function registerLoadedDeferredModules(registry: DeferredModulesRegistry): void {
   if (registry.lobby) lobbyScreenLoader.register(registry.lobby);
@@ -127,6 +135,7 @@ export function registerLoadedDeferredModules(registry: DeferredModulesRegistry)
   if (registry.avatarPicker) avatarPickerLoader.register(registry.avatarPicker);
   if (registry.nameInsightsCard) nameInsightsCardLoader.register(registry.nameInsightsCard);
   if (registry.nameInsights) nameInsightsDataLoader.register(registry.nameInsights);
+  if (registry.reactions) reactionsLoader.register(registry.reactions);
 }
 
 export function resetLoadedDeferredModules(): void {
@@ -141,4 +150,5 @@ export function resetLoadedDeferredModules(): void {
   avatarPickerLoader.reset();
   nameInsightsCardLoader.reset();
   nameInsightsDataLoader.reset();
+  reactionsLoader.reset();
 }

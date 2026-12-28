@@ -100,7 +100,6 @@ export const heCatalog = {
   "home.dailyStreakOne": "רצף יום 1",
   "home.dailyStreakMany": "רצף {count} ימים",
   "home.dailyNextIn": "האתגר הבא בעוד ",
-  "home.dailyGridAria": "טבלת נדירות: {grid}",
   "home.phaseLobby": "בלובי",
   "home.phaseResults": "תוצאות סיבוב {round} מתוך {roundsCount}",
   "home.phasePodium": "מסך הסיום",

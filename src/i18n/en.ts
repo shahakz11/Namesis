@@ -106,7 +106,6 @@ export const enCatalog: Record<TranslationKey, string> = {
   "home.dailyStreakOne": "1 day streak",
   "home.dailyStreakMany": "{count} day streak",
   "home.dailyNextIn": "Next challenge in ",
-  "home.dailyGridAria": "Rarity grid: {grid}",
   "home.phaseLobby": "in lobby",
   "home.phaseResults": "Round {round} of {roundsCount} results",
   "home.phasePodium": "podium screen",

@@ -30,7 +30,6 @@ import {
   computePodium,
   type DailyRoundOutcome,
   formatDailyCountdown,
-  formatDailyRarityGrid,
   formatShareSummary,
   getConstraintById,
   getCountryCalibration,
@@ -55,6 +54,7 @@ import {
   type RoundResult,
 } from "@/types";
 import { createPlayerAvatarBadge } from "../components/avatarBadge";
+import { createDailyRarityGrid } from "../components/dailyRarityGrid";
 import {
   createKickConfirmationController,
   createKickPlayerControls,
@@ -675,7 +675,6 @@ export function createPodiumScreen(
 
   let dailySummaryCard: HTMLElement | null = null;
   if (dailyChallenge) {
-    const gridText = formatDailyRarityGrid(dailyChallenge.rounds);
     const streakText =
       dailyChallenge.streak === 1 ? "רצף יום 1" : `רצף ${formatNumber(dailyChallenge.streak)} ימים`;
     const countdownEl = el("bdi", {
@@ -732,11 +731,12 @@ export function createPodiumScreen(
       el(
         "div",
         { className: "rounded-2xl bg-slate-950/55 border border-amber-400/25 p-3.5 space-y-2" },
-        el("div", {
+        createDailyRarityGrid({
+          tag: "div",
           id: "podium-daily-rarity-grid",
           className: "text-3xl tracking-[0.2em] select-all leading-none py-0.5",
-          attrs: { dir: "ltr", "aria-label": `טבלת נדירות ללא ספוילרים: ${gridText}` },
-          text: gridText,
+          rounds: dailyChallenge.rounds,
+          labelPrefix: "טבלת נדירות ללא ספוילרים",
         }),
         el(
           "div",
