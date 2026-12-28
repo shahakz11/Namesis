@@ -10,6 +10,7 @@ import {
   createBotPlayer,
   MAX_BOTS_PER_ROOM,
   pickBotGuess,
+  relocalizeBotsForCountry,
 } from "./bots";
 import { stripBotSuffix, US_CALIBRATION } from "./calibration";
 import { matchesConstraint, ROUND_CONSTRAINTS, US_ROUND_CONSTRAINTS } from "./constraints";
@@ -436,6 +437,133 @@ describe("bots", () => {
       expect(stripBotSuffix("יעל (בוט)", "he")).toBe("יעל");
       expect(stripBotSuffix("Maya (Bot)")).toBe("Maya");
       expect(stripBotSuffix("יעל (בוט)")).toBe("יעל");
+    });
+  });
+
+  describe("relocalizeBotsForCountry", () => {
+    it("deterministically relocalizes IL bots to US personas and back while preserving metadata and purity", () => {
+      const host: Player = {
+        id: "host_1",
+        nickname: "מארח",
+        score: 250,
+        isBot: false,
+        isHost: true,
+        connected: true,
+        joinedMidRound: false,
+        streak: 2,
+        validRounds: 3,
+        firstPlaceCount: 1,
+        bestRarityCount: 12,
+      };
+      const players: Record<string, Player> = { host_1: host };
+      const difficulties = ["easy", "medium", "hard"] as const;
+      const botIds: string[] = [];
+
+      for (let i = 0; i < 3; i += 1) {
+        const bot = createBotPlayer(players, difficulties[i]!, false, "IL")!;
+        bot.score = (i + 1) * 100;
+        bot.connected = i !== 1;
+        players[bot.id] = bot;
+        botIds.push(bot.id);
+      }
+
+      const snapshotBefore = structuredClone(players);
+      const usPlayers = relocalizeBotsForCountry(players, "US");
+
+      // Pure: original players object and bot objects are untouched
+      expect(players).toEqual(snapshotBefore);
+      expect(usPlayers).not.toBe(players);
+      expect(usPlayers["host_1"]).toEqual(host);
+
+      const expectedUsNames = ["Maya (Bot)", "Noah (Bot)", "Chloe (Bot)"];
+      botIds.forEach((id, idx) => {
+        const bot = usPlayers[id]!;
+        expect(bot.id).toBe(id);
+        expect(bot.nickname).toBe(expectedUsNames[idx]);
+        expect(bot.score).toBe((idx + 1) * 100);
+        expect(bot.botDifficulty).toBe(difficulties[idx]);
+        expect(bot.connected).toBe(idx !== 1);
+        expect(bot.isBot).toBe(true);
+      });
+
+      // Round-trip US -> IL restores original Hebrew personas
+      const ilPlayers = relocalizeBotsForCountry(usPlayers, "IL");
+      const expectedIlNames = ["יעל (בוט)", "תומר (בוט)", "דנה (בוט)"];
+      botIds.forEach((id, idx) => {
+        const bot = ilPlayers[id]!;
+        expect(bot.id).toBe(id);
+        expect(bot.nickname).toBe(expectedIlNames[idx]);
+        expect(bot.score).toBe((idx + 1) * 100);
+        expect(bot.botDifficulty).toBe(difficulties[idx]);
+        expect(bot.connected).toBe(idx !== 1);
+      });
+    });
+
+    it("disambiguates bot nicknames against human players and caps bots at MAX_BOTS_PER_ROOM", () => {
+      const players: Record<string, Player> = {
+        human_collision: {
+          id: "human_collision",
+          nickname: "Maya (Bot)",
+          score: 0,
+          isBot: false,
+          isHost: true,
+          connected: true,
+          joinedMidRound: false,
+          streak: 0,
+          validRounds: 0,
+          firstPlaceCount: 0,
+          bestRarityCount: null,
+        },
+      };
+
+      // Add 7 bots (exceeding MAX_BOTS_PER_ROOM = 6)
+      for (let i = 0; i < MAX_BOTS_PER_ROOM + 1; i += 1) {
+        const bot = createBotPlayer(players, "medium", false, "IL");
+        if (bot) {
+          players[bot.id] = bot;
+        } else {
+          players[`extra_bot_${i}`] = {
+            id: `extra_bot_${i}`,
+            nickname: `Extra ${i}`,
+            score: 0,
+            isBot: true,
+            isHost: false,
+            botDifficulty: "hard",
+            connected: true,
+            joinedMidRound: false,
+            streak: 0,
+            validRounds: 0,
+            firstPlaceCount: 0,
+            bestRarityCount: null,
+          };
+        }
+      }
+
+      const relocalized = relocalizeBotsForCountry(players, "US");
+      const allPlayers = Object.values(relocalized);
+      const bots = allPlayers.filter((p) => p.isBot);
+
+      expect(bots).toHaveLength(MAX_BOTS_PER_ROOM);
+      expect(relocalized["human_collision"]?.nickname).toBe("Maya (Bot)");
+
+      const nicknames = allPlayers.map((p) => p.nickname.trim().toLowerCase());
+      expect(new Set(nicknames).size).toBe(allPlayers.length);
+      expect(bots.some((b) => b.nickname === "Maya (Bot) 2")).toBe(true);
+    });
+
+    it("preserves explicit UI locale personas when locale is provided regardless of target country", () => {
+      const players: Record<string, Player> = {};
+      const bot = createBotPlayer(players, "medium", false, "IL", "en");
+      expect(bot).not.toBeNull();
+      players[bot!.id] = bot!;
+
+      const keptEnglish = relocalizeBotsForCountry(players, "IL", "en");
+      expect(keptEnglish[bot!.id]?.nickname).toMatch(/\(Bot\)$/);
+      expect(keptEnglish[bot!.id]?.nickname).not.toMatch(/[\u0590-\u05FF]/);
+
+      const switchedHebrew = relocalizeBotsForCountry(players, "US", "he");
+      expect(switchedHebrew[bot!.id]?.nickname).toMatch(/\(בוט\)$/);
+      expect(switchedHebrew[bot!.id]?.nickname).not.toMatch(/[A-Za-z]/);
     });
   });
 });

@@ -12,6 +12,7 @@ import {
   type UiLocale,
 } from "@/types";
 import {
+  COUNTRY_CALIBRATIONS,
   type CountryCalibration,
   type CountryCalibrationInput,
   getBotPersonasForLocale,
@@ -117,6 +118,109 @@ export function createBotPlayer(
     firstPlaceCount: 0,
     bestRarityCount: null,
   };
+}
+
+function findBotPersonaSlotIndex(bot: Player): number {
+  const calibrations = Object.values(COUNTRY_CALIBRATIONS);
+  if (bot.botEmoji && bot.avatarColor) {
+    for (const cal of calibrations) {
+      const exactIdx = cal.botPersonas.findIndex(
+        (p) => p.emoji === bot.botEmoji && p.color === bot.avatarColor,
+      );
+      if (exactIdx !== -1) return exactIdx;
+    }
+  }
+
+  if (bot.botEmoji) {
+    for (const cal of calibrations) {
+      const emojiIdx = cal.botPersonas.findIndex((p) => p.emoji === bot.botEmoji);
+      if (emojiIdx !== -1) return emojiIdx;
+    }
+  }
+
+  const normalizedNick = bot.nickname.trim().toLowerCase();
+  if (normalizedNick) {
+    for (const cal of calibrations) {
+      const nameIdx = cal.botPersonas.findIndex(
+        (p) => p.name.trim().toLowerCase() === normalizedNick,
+      );
+      if (nameIdx !== -1) return nameIdx;
+    }
+  }
+
+  return -1;
+}
+
+/**
+ * Pure helper that deterministically re-localizes existing bot players to the
+ * target country's bot personas while preserving `id`, `score`, `botDifficulty`,
+ * `connected`, and unique nicknames via `disambiguateNickname`.
+ */
+export function relocalizeBotsForCountry(
+  players: Readonly<Record<string, Player>>,
+  calibration?: CountryCalibrationInput,
+  locale?: UiLocale,
+): Record<string, Player> {
+  const cal = getCountryCalibration(calibration);
+  const targetPersonas = locale ? getBotPersonasForLocale(locale) : cal.botPersonas;
+  const resolvedLocale: UiLocale = locale ?? (cal.country === "US" ? "en" : "he");
+  const maxBots = Math.min(MAX_BOTS_PER_ROOM, targetPersonas.length);
+
+  // Reserve all human player nicknames first so disambiguateNickname avoids collisions
+  const takenPlayers: Record<string, Player> = {};
+  for (const [id, player] of Object.entries(players)) {
+    if (!player.isBot) {
+      takenPlayers[id] = player;
+    }
+  }
+
+  const usedPersonaIndices = new Set<number>();
+  const result: Record<string, Player> = {};
+  let botCount = 0;
+
+  for (const [id, player] of Object.entries(players)) {
+    if (!player.isBot) {
+      result[id] = player;
+      continue;
+    }
+
+    if (botCount >= maxBots) {
+      continue;
+    }
+
+    const preferredIdx = findBotPersonaSlotIndex(player);
+    let chosenIdx =
+      preferredIdx >= 0 &&
+      preferredIdx < targetPersonas.length &&
+      !usedPersonaIndices.has(preferredIdx)
+        ? preferredIdx
+        : targetPersonas.findIndex((_, idx) => !usedPersonaIndices.has(idx));
+
+    if (chosenIdx === -1) {
+      chosenIdx = botCount % targetPersonas.length;
+    }
+
+    const persona = targetPersonas[chosenIdx];
+    if (!persona) {
+      continue;
+    }
+
+    usedPersonaIndices.add(chosenIdx);
+    const nickname = disambiguateNickname(persona.name, takenPlayers, undefined, resolvedLocale);
+    const relocalized: Player = {
+      ...player,
+      nickname,
+      avatarColor: persona.color,
+      botEmoji: persona.emoji,
+      botTag: persona.tag,
+    };
+
+    takenPlayers[id] = relocalized;
+    result[id] = relocalized;
+    botCount += 1;
+  }
+
+  return result;
 }
 
 type BucketedPool = readonly [

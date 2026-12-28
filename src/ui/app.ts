@@ -24,6 +24,7 @@ import {
   extractDailyRoundOutcomes,
   generateDailyConstraints,
   generateRoomCode,
+  getAllActiveConstraintIds,
   getConnectedSpectatorCount,
   getCountryNormalizer,
   getDailyDateKey,
@@ -31,8 +32,10 @@ import {
   loadDefaultNameDatabase,
   loadNameDatabaseForCountry,
   type NameDatabase,
+  normalizeCustomConstraintPool,
   pickBotGuess,
   rankLeaderboard,
+  relocalizeBotsForCountry,
   sanitizeRoomForPeer,
   scoreRound,
   selectNextConstraint,
@@ -100,6 +103,10 @@ import {
 import { announcePolite, mountAnnouncerScope } from "./announcer";
 import { createHostStatusBanner, isHostBannerAlertStatus } from "./components/hostStatusBanner";
 import { createReactionOverlay } from "./components/reactions";
+import {
+  createScreenRecoveryCard,
+  type ScreenRecoveryCardView,
+} from "./components/screenRecoveryCard";
 import { el, icon, stopConfetti } from "./dom";
 import {
   clientTransportLoader,
@@ -393,6 +400,7 @@ interface MountedView {
   input?: InputView;
   results?: ResultsView;
   podium?: PodiumView;
+  recovery?: ScreenRecoveryCardView;
 }
 
 const JOIN_TIMEOUT_MS = 18_000;
@@ -548,12 +556,22 @@ function findPlayerRarestValidName(
 
 export interface MountNamesisAppOptions {
   locale?: UiLocale;
+  reloadPage?: () => void;
 }
+
+export type NamesisAppHandle = (() => void) & {
+  hasActiveUnpersistedSession: () => boolean;
+};
 
 export function mountNamesisApp(
   root: HTMLElement,
   options: MountNamesisAppOptions = {},
-): () => void {
+): NamesisAppHandle {
+  const reloadPage =
+    options.reloadPage ??
+    (() => {
+      window.location.reload();
+    });
   root.replaceChildren();
   const activeUiLocale: UiLocale | undefined = options.locale;
 
@@ -1610,8 +1628,10 @@ export function mountNamesisApp(
     }
 
     if (!activeDailyChallenge && room.settings.constraintMode === "custom") {
-      const activeCustomPool = (room.settings.customConstraintPool ?? []).filter(
-        (id) => id !== "none",
+      const roomCountry = resolveGameCountry(room.settings.country);
+      const activeCustomPool = normalizeCustomConstraintPool(
+        room.settings.customConstraintPool,
+        roomCountry,
       );
       if (activeCustomPool.length === 0) {
         showToast("יש לבחור לפחות חוק אחד במצב מותאם אישית");
@@ -4145,6 +4165,7 @@ export function mountNamesisApp(
             preferredAvatar = { ...avatar };
             savePlayerAvatar(preferredAvatar);
           },
+          onNotify: showToast,
           onClearDeepLink: () => {
             isDeepLinked = false;
             initialRoomCode = "";
@@ -4191,14 +4212,14 @@ export function mountNamesisApp(
     }
 
     const mountGen = ++screenMountGeneration;
-    const hadMountedView = mountedView !== null;
-    unmountCurrentView();
 
     const finishRoomMount = (nextView: MountedView, element: HTMLElement): void => {
+      const hadPreviousView = mountedView !== null;
+      unmountCurrentView();
       screenMount.replaceChildren(element);
       mountedView = nextView;
       resetWindowScroll();
-      focusMountedScreen(hadMountedView);
+      focusMountedScreen(hadPreviousView);
     };
 
     const isMountCurrent = (): boolean => {
@@ -4209,10 +4230,43 @@ export function mountNamesisApp(
       return currentEffective === effectivePhase;
     };
 
+    const recoveryKey = `recovery:${viewKey}`;
+
     const handleScreenLoadError = (): void => {
-      if (!disposed && mountGen === screenMountGeneration) {
+      if (!isMountCurrent() || !room) return;
+      if (mountedView?.key === recoveryKey && mountedView.recovery) {
+        mountedView.recovery.setBusy(false);
+        mountedView.recovery.resetAnnouncement();
+        mountedView.recovery.announceError();
         showToast("שגיאה בטעינת המסך — בדקו את החיבור ונסו שוב");
+        return;
       }
+      const recoveryView = createScreenRecoveryCard({
+        onRetry: () => {
+          if (disposed || screen !== "room" || !room) return;
+          recoveryView.setBusy(true);
+          syncScreenView();
+        },
+        onReturnHome: () => {
+          sound.unlock();
+          requestRoomExit();
+        },
+        onReloadPage: () => {
+          reloadPage();
+        },
+      });
+      finishRoomMount(
+        {
+          key: recoveryKey,
+          screen: "room",
+          phase: effectivePhase,
+          round: room.round,
+          recovery: recoveryView,
+        },
+        recoveryView.element,
+      );
+      recoveryView.announceError();
+      showToast("שגיאה בטעינת המסך — בדקו את החיבור ונסו שוב");
     };
 
     if (effectivePhase === "lobby") {
@@ -4229,14 +4283,29 @@ export function mountNamesisApp(
             onUpdateSettings: (patch: Partial<GameSettings>) => {
               if (!room || role !== "host") return;
               const prevCountry = resolveGameCountry(room.settings.country);
+              const nextCountry = resolveGameCountry(patch.country ?? room.settings.country);
               room.settings = {
                 ...room.settings,
                 ...patch,
-                country: resolveGameCountry(patch.country ?? room.settings.country),
+                country: nextCountry,
               };
-              if (patch.country && room.settings.country !== prevCountry) {
-                selectedHomeCountry = room.settings.country;
-                void ensureHostDb(room.settings.country).catch(() => {
+              if (nextCountry !== prevCountry) {
+                const remappedPool = normalizeCustomConstraintPool(
+                  room.settings.customConstraintPool,
+                  nextCountry,
+                );
+                const nextPool =
+                  remappedPool.length > 0
+                    ? remappedPool
+                    : [...getAllActiveConstraintIds(nextCountry)];
+                room.settings = {
+                  ...room.settings,
+                  customConstraintPool: nextPool,
+                  customConstraintId: nextPool[0] ?? "none",
+                };
+                room.players = relocalizeBotsForCountry(room.players, nextCountry, activeUiLocale);
+                selectedHomeCountry = nextCountry;
+                void ensureHostDb(nextCountry).catch(() => {
                   if (!disposed && screen === "room" && role === "host") {
                     showToast("שגיאה בטעינת מאגר השמות — נסו שוב");
                   }
@@ -4650,7 +4719,13 @@ export function mountNamesisApp(
   // Keep variable referenced for host disconnect state inspection
   void hostDisconnected;
 
-  return () => {
+  const hasActiveUnpersistedSession = (): boolean =>
+    !disposed &&
+    screen === "room" &&
+    room !== null &&
+    (isSoloSession || activeDailyChallenge !== null);
+
+  const dispose = (): void => {
     disposed = true;
     screenMountGeneration += 1;
     modalGeneration += 1;
@@ -4674,4 +4749,6 @@ export function mountNamesisApp(
     sound.dispose();
     root.replaceChildren();
   };
+
+  return Object.assign(dispose, { hasActiveUnpersistedSession });
 }

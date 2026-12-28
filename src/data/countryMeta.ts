@@ -186,61 +186,69 @@ export const COUNTRY_META: Readonly<Record<GameCountry, CountryMetadata>> = Obje
   }),
 });
 
+function buildEnCountryMeta(
+  base: CountryMetadata,
+  shortLabel: string,
+  datasetSourceShort: string,
+  datasetName: string,
+  badgePrefix: string,
+  nameKind: string,
+  inCountry: string,
+  heInCountry: string,
+  registryLabel: string,
+): CountryMetadata {
+  const labeled = `${base.flag} ${shortLabel}`;
+  return Object.freeze({
+    ...base,
+    shortLabel,
+    selectorLabel: labeled,
+    guestBadge: labeled,
+    datasetSourceShort,
+    datasetName,
+    formatHomeBadge: (count?: number) =>
+      `${badgePrefix} • ${(count ?? base.defaultNameCount).toLocaleString("en-US")} ${nameKind} names`,
+    homeTagline: `Pick a real ${nameKind === "US" ? "US English" : nameKind} first name shared by as few people as possible — but at least one!`,
+    inCountryPhrase: inCountry,
+    formatPeopleInCountry: (formattedCount: string) => `${formattedCount} people ${inCountry}`,
+    formatOnlyInCountry: (formattedCount: string, locale: UiLocale = "en") =>
+      locale === "he"
+        ? `רק ${formattedCount} ${heInCountry}`
+        : `only ${formattedCount} ${inCountry}`,
+    formatCountInCountry: (formattedCount: string) => `${formattedCount} ${inCountry}`,
+    formatUltraRareBonus: (bonusPoints: number, threshold: number, namesList: string) =>
+      `Uniqueness bonus +${bonusPoints} (fewer than ${threshold} people ${inCountry}) for ${namesList}`,
+    openConstraintDescription: `Any valid ${nameKind} first name`,
+    finalizingBannerText: `Checking names in the ${registryLabel} and calculating scores...`,
+    insightsButtonLabel: `${datasetSourceShort} Stats`,
+    formatInsightsButtonAriaLabel: (name: string) => `View ${datasetSourceShort} stats for ${name}`,
+    roundInsightsSwitcherAriaLabel: `Select a name from this round to view ${datasetSourceShort} stats`,
+    podiumInsightsSwitcherAriaLabel: `Select a highlight name to view ${datasetSourceShort} stats`,
+  });
+}
+
 const EN_COUNTRY_META: Readonly<Record<GameCountry, CountryMetadata>> = Object.freeze({
-  IL: Object.freeze({
-    ...COUNTRY_META.IL,
-    shortLabel: "Israel",
-    selectorLabel: "🇮🇱 Israel",
-    guestBadge: "🇮🇱 Israel",
-    datasetSourceShort: "CBS",
-    datasetName: "Israel CBS Name Registry",
-    formatHomeBadge: (count?: number) => {
-      const n = (count ?? NAMES_DB_COUNT).toLocaleString("en-US");
-      return `Israel CBS Registry • ${n} Israeli names`;
-    },
-    homeTagline:
-      "Pick a real Israeli first name shared by as few people as possible — but at least one!",
-    inCountryPhrase: "in Israel",
-    formatPeopleInCountry: (formattedCount: string) => `${formattedCount} people in Israel`,
-    formatOnlyInCountry: (formattedCount: string, locale: UiLocale = "en") =>
-      locale === "he" ? `רק ${formattedCount} בישראל` : `only ${formattedCount} in Israel`,
-    formatCountInCountry: (formattedCount: string) => `${formattedCount} in Israel`,
-    formatUltraRareBonus: (bonusPoints: number, threshold: number, namesList: string) =>
-      `Uniqueness bonus +${bonusPoints} (fewer than ${threshold} people in Israel) for ${namesList}`,
-    openConstraintDescription: "Any valid Israeli first name",
-    finalizingBannerText: "Checking names in the Israel CBS registry and calculating scores...",
-    insightsButtonLabel: "CBS Stats",
-    formatInsightsButtonAriaLabel: (name: string) => `View CBS stats for ${name}`,
-    roundInsightsSwitcherAriaLabel: "Select a name from this round to view CBS stats",
-    podiumInsightsSwitcherAriaLabel: "Select a highlight name to view CBS stats",
-  }),
-  US: Object.freeze({
-    ...COUNTRY_META.US,
-    shortLabel: "US",
-    selectorLabel: "🇺🇸 US",
-    guestBadge: "🇺🇸 US",
-    datasetSourceShort: "SSA",
-    datasetName: "US Social Security (SSA) Name Registry",
-    formatHomeBadge: (count?: number) => {
-      const n = (count ?? US_NAMES_DB_COUNT).toLocaleString("en-US");
-      return `US SSA Registry • ${n} US names`;
-    },
-    homeTagline:
-      "Pick a real US English first name shared by as few people as possible — but at least one!",
-    inCountryPhrase: "in the US",
-    formatPeopleInCountry: (formattedCount: string) => `${formattedCount} people in the US`,
-    formatOnlyInCountry: (formattedCount: string, locale: UiLocale = "en") =>
-      locale === "he" ? `רק ${formattedCount} בארה״ב` : `only ${formattedCount} in the US`,
-    formatCountInCountry: (formattedCount: string) => `${formattedCount} in the US`,
-    formatUltraRareBonus: (bonusPoints: number, threshold: number, namesList: string) =>
-      `Uniqueness bonus +${bonusPoints} (fewer than ${threshold} people in the US) for ${namesList}`,
-    openConstraintDescription: "Any valid US first name",
-    finalizingBannerText: "Checking names in the US SSA registry and calculating scores...",
-    insightsButtonLabel: "SSA Stats",
-    formatInsightsButtonAriaLabel: (name: string) => `View SSA stats for ${name}`,
-    roundInsightsSwitcherAriaLabel: "Select a name from this round to view SSA stats",
-    podiumInsightsSwitcherAriaLabel: "Select a highlight name to view SSA stats",
-  }),
+  IL: buildEnCountryMeta(
+    COUNTRY_META.IL,
+    "Israel",
+    "CBS",
+    "Israel CBS Name Registry",
+    "Israel CBS Registry",
+    "Israeli",
+    "in Israel",
+    "בישראל",
+    "Israel CBS registry",
+  ),
+  US: buildEnCountryMeta(
+    COUNTRY_META.US,
+    "US",
+    "SSA",
+    "US Social Security (SSA) Name Registry",
+    "US SSA Registry",
+    "US",
+    "in the US",
+    "בארה״ב",
+    "US SSA registry",
+  ),
 });
 
 export function getCountryMeta(country?: GameCountry | null, locale?: UiLocale): CountryMetadata {

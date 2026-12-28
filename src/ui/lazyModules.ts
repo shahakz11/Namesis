@@ -52,6 +52,9 @@ function createLazyModuleLoader<T>(importer: () => Promise<T>): LazyModuleLoader
     if (!pending) {
       pending = importer()
         .then((mod) => {
+          if (!mod) {
+            throw new Error("Deferred module failed to load");
+          }
           cached = mod;
           return mod;
         })
