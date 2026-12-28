@@ -109,7 +109,7 @@ function countLetters(norm: string): number {
   return count;
 }
 
-function hasNoRepeatedLetters(norm: string): boolean {
+function scanUniqueHebrewLetters(norm: string): number {
   let mask = 0;
   let letterCount = 0;
   for (let i = 0; i < norm.length; i += 1) {
@@ -125,40 +125,23 @@ function hasNoRepeatedLetters(norm: string): boolean {
         code += 1;
       }
       const bit = 1 << (code - 0x05d0);
-      if ((mask & bit) !== 0) return false;
+      if ((mask & bit) !== 0) return -1;
       mask |= bit;
       letterCount += 1;
     } else if (!isSeparatorCode(code)) {
       const s = unifyFinalLetters(lettersOnly(norm));
-      return s.length >= 4 && new Set(s).size === s.length;
+      return new Set(s).size === s.length ? s.length : -1;
     }
   }
-  return letterCount >= 4;
+  return letterCount;
+}
+
+function hasNoRepeatedLetters(norm: string): boolean {
+  return scanUniqueHebrewLetters(norm) >= 4;
 }
 
 function hasRepeatedLetter(norm: string): boolean {
-  let mask = 0;
-  for (let i = 0; i < norm.length; i += 1) {
-    let code = norm.charCodeAt(i);
-    if (code >= 0x05d0 && code <= 0x05ea) {
-      if (
-        code === 0x05da ||
-        code === 0x05dd ||
-        code === 0x05df ||
-        code === 0x05e3 ||
-        code === 0x05e5
-      ) {
-        code += 1;
-      }
-      const bit = 1 << (code - 0x05d0);
-      if ((mask & bit) !== 0) return true;
-      mask |= bit;
-    } else if (!isSeparatorCode(code)) {
-      const s = unifyFinalLetters(lettersOnly(norm));
-      return s.length >= 2 && new Set(s).size < s.length;
-    }
-  }
-  return false;
+  return scanUniqueHebrewLetters(norm) < 0;
 }
 
 interface RawConstraintDefinition {
@@ -535,13 +518,6 @@ const US_HE_ROUND_CONSTRAINTS: readonly ConstraintDefinition[] = Object.freeze(
   US_RAW_CONSTRAINTS.map((raw) => materializeConstraint(raw, "he")),
 );
 
-export const CONSTRAINTS_BY_COUNTRY: Readonly<
-  Record<CountryCode, readonly ConstraintDefinition[]>
-> = Object.freeze({
-  IL: ROUND_CONSTRAINTS,
-  US: US_ROUND_CONSTRAINTS,
-});
-
 interface LocalizedConstraintLookup {
   openConstraint: ConstraintDefinition;
   constraints: readonly ConstraintDefinition[];
@@ -609,13 +585,6 @@ function getLocalizedLookup(
   const resolvedLocale = locale ?? pack.defaultLocale;
   return pack.byLocale[resolvedLocale] ?? pack.byLocale[pack.defaultLocale];
 }
-
-export const CLASSIC_ACTIVE_CONSTRAINT_IDS: readonly ConstraintId[] =
-  COUNTRY_PACKS.IL.classicActiveIds;
-
-export const SPICY_ACTIVE_CONSTRAINT_IDS: readonly ConstraintId[] = COUNTRY_PACKS.IL.spicyActiveIds;
-
-export const ALL_ACTIVE_CONSTRAINT_IDS: readonly ConstraintId[] = COUNTRY_PACKS.IL.allActiveIds;
 
 export function getConstraintsForCountry(
   country: CountryCode = DEFAULT_COUNTRY_CODE,
