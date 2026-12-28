@@ -27,6 +27,7 @@ import {
 } from "lucide";
 import { getCountryMeta } from "@/data/countryMeta";
 import { getConstraintById, validateLiveInput } from "@/engine";
+import { t } from "@/i18n";
 import {
   type AppRole,
   DEFAULT_COUNTRY_CODE,
@@ -35,6 +36,7 @@ import {
   type Player,
   type RoomState,
   resolveGameCountry,
+  type UiLocale,
 } from "@/types";
 import { announceAssertive, announcePolite } from "../announcer";
 import { applyCountryTextAttributes } from "../bidi";
@@ -124,6 +126,7 @@ export interface InputCallbacks {
 
 export interface InputOptions {
   soloMode?: boolean;
+  locale?: UiLocale;
 }
 
 export interface InputView {
@@ -149,7 +152,8 @@ export function createInputScreen(
   const canHostKick = isHost && !isSoloMode;
   const showEarlyFinishControls = isHost && !isSoloMode;
   const country = initialRoom.settings.country ?? DEFAULT_COUNTRY_CODE;
-  const constraint = getConstraintById(initialRoom.constraint, country);
+  const uiLocale = options.locale;
+  const constraint = getConstraintById(initialRoom.constraint, country, uiLocale);
   const localPlayer =
     !isSpectator && localPlayerId
       ? getOwnRecordValue(initialRoom.players, localPlayerId)
@@ -544,7 +548,7 @@ export function createInputScreen(
         return;
       }
       const currentCountry = resolveGameCountry(latestRoom.settings.country);
-      const result = validateLiveInput(rawValue, initialRoom.constraint, currentCountry);
+      const result = validateLiveInput(rawValue, initialRoom.constraint, currentCountry, uiLocale);
       syncSubmitButtonState(result.canSubmit);
       applyCountryTextAttributes(liveFeedbackMsg, currentCountry);
       liveFeedbackMsg.textContent = result.message;
@@ -630,6 +634,7 @@ export function createInputScreen(
               raw,
               initialRoom.constraint,
               resolveGameCountry(latestRoom.settings.country),
+              uiLocale,
             );
 
             if (!result.canSubmit) {
@@ -1164,15 +1169,13 @@ export function createInputScreen(
     className: isHost
       ? "text-sm text-rose-100/85 mt-1 leading-relaxed"
       : "text-sm font-semibold text-rose-100/90 leading-relaxed",
-    text: isHost
-      ? "שגיאה בטעינת מאגר השמות. כל הניחושים שמורים ולא אבדו."
-      : "שגיאה בחישוב התוצאות. המארח מנסה שוב, והניחושים שלכם שמורים.",
+    text: isHost ? t("se.zero", { reason: t("se.db") }) : t("se.gCalc"),
   });
 
   const retryScoringBtn = isHost
     ? createRecoveryActionButton({
         id: "btn-retry-scoring",
-        label: "נסה לחשב שוב",
+        label: t("se.retry"),
         variant: "primary",
         shape: "rounded",
         size: "md",
@@ -1184,7 +1187,7 @@ export function createInputScreen(
   const skipRoundBtn = isHost
     ? createRecoveryActionButton({
         id: "btn-skip-round",
-        label: "דלג על הסיבוב (0 נק׳)",
+        label: t("se.skip"),
         variant: "neutral",
         shape: "rounded",
         size: "md",
@@ -1195,7 +1198,7 @@ export function createInputScreen(
   const skipRoundConfirmBtn = isHost
     ? createRecoveryActionButton({
         id: "btn-confirm-skip-round",
-        label: "אישור דילוג (0 נק׳)",
+        label: t("se.skipOk"),
         variant: "danger",
         shape: "rounded",
         size: "md",
@@ -1206,7 +1209,7 @@ export function createInputScreen(
   const skipRoundCancelBtn = isHost
     ? createRecoveryActionButton({
         id: "btn-cancel-skip-round",
-        label: "ביטול",
+        label: t("se.cancel"),
         variant: "neutral",
         shape: "rounded",
         size: "md",
@@ -1214,8 +1217,7 @@ export function createInputScreen(
       })
     : null;
 
-  const skipRoundConfirmPromptText =
-    "דילוג על הסיבוב יעביר את כולם למסך התוצאות עם 0 נק׳ לסיבוב זה. הניקוד הקודם יישמר.";
+  const skipRoundConfirmPromptText = t("se.skipMsg");
 
   const skipRoundConfirmBanner =
     isHost && skipRoundConfirmBtn && skipRoundCancelBtn
@@ -1317,7 +1319,7 @@ export function createInputScreen(
               { className: "flex-1 min-w-0" },
               el("p", {
                 className: "text-base font-bold text-white",
-                text: "לא הצלחנו לחשב את תוצאות הסיבוב",
+                text: t("se.head"),
               }),
               scoringErrorDetail,
               el(
@@ -1684,19 +1686,22 @@ export function createInputScreen(
 
     if (hasScoringError && room.scoringError) {
       const submittedCount = activePlayers.filter((p) => submittedSet.has(p.id)).length;
+      const baseReason = room.scoringError.kind === "db_load_failed" ? t("se.db") : t("se.calc");
       const nextDetail = isHost
         ? submittedCount > 1
-          ? `${room.scoringError.message}. כל ${submittedCount} הניחושים שמורים ולא אבדו.`
+          ? t("se.many", { reason: baseReason, count: submittedCount })
           : submittedCount === 1
-            ? `${room.scoringError.message}. הניחוש שהוגש שמור ולא אבד.`
-            : `${room.scoringError.message}. אפשר לנסות שוב או לדלג על הסיבוב.`
-        : "שגיאה בחישוב התוצאות. המארח מנסה שוב, והניחושים שלכם שמורים.";
+            ? t("se.one", { reason: baseReason })
+            : t("se.zero", { reason: baseReason })
+        : room.scoringError.kind === "db_load_failed"
+          ? t("se.gDb")
+          : t("se.gCalc");
       if (nextDetail !== lastScoringErrorMessage) {
         lastScoringErrorMessage = nextDetail;
         scoringErrorDetail.textContent = nextDetail;
       }
       scoringErrorBannerView.announce(
-        isHost ? `לא הצלחנו לחשב את תוצאות הסיבוב. ${nextDetail}` : nextDetail,
+        isHost ? `${t("se.head")}. ${nextDetail}` : nextDetail,
         isHost ? "assertive" : "polite",
       );
     } else {

@@ -7,12 +7,7 @@
  * - Zero network requests, zero backend dependencies.
  */
 
-import {
-  type ConstraintId,
-  type CountryCode,
-  DEFAULT_COUNTRY_CODE,
-  type RarityTier,
-} from "@/types";
+import { type ConstraintId, type CountryCode, DEFAULT_COUNTRY_CODE, type UiLocale } from "@/types";
 import { selectNextConstraint } from "./constraints";
 import { createRoomState } from "./room";
 
@@ -21,9 +16,17 @@ export const DAILY_TIMEZONES: Readonly<Record<CountryCode, string>> = Object.fre
   IL: "Asia/Jerusalem",
   US: "America/New_York",
 });
-export const DAILY_TIMEZONE_LABELS: Readonly<Record<CountryCode, string>> = Object.freeze({
-  IL: "שעון ישראל",
-  US: "ET (US Eastern)",
+export const DAILY_TIMEZONE_LABELS: Readonly<
+  Record<CountryCode, Readonly<Record<UiLocale, string>>>
+> = Object.freeze({
+  IL: Object.freeze({
+    he: "שעון ישראל",
+    en: "Israel Time (IST)",
+  }),
+  US: Object.freeze({
+    he: "שעון החוף המזרחי (ארה״ב)",
+    en: "ET (US Eastern)",
+  }),
 });
 export const DAILY_LAUNCH_DATE_KEY = "2026-01-01";
 export const DAILY_ROUNDS_COUNT = 5 as const;
@@ -58,10 +61,16 @@ export function getDailyTimezone(country: CountryCode = DEFAULT_COUNTRY_CODE): s
 }
 
 /**
- * Returns the human-readable reset timezone label for the given country.
+ * Returns the human-readable reset timezone label for the given country and UI locale.
+ * When `locale` is omitted, preserves country-default labels (`"he"` for `IL`, `"en"` for `US`).
  */
-export function getDailyTimezoneLabel(country: CountryCode = DEFAULT_COUNTRY_CODE): string {
-  return DAILY_TIMEZONE_LABELS[country] ?? DAILY_TIMEZONE_LABELS.IL;
+export function getDailyTimezoneLabel(
+  country: CountryCode = DEFAULT_COUNTRY_CODE,
+  locale?: UiLocale,
+): string {
+  const countryLabels = DAILY_TIMEZONE_LABELS[country] ?? DAILY_TIMEZONE_LABELS.IL;
+  const resolvedLocale: UiLocale = locale ?? (country === "US" ? "en" : "he");
+  return countryLabels[resolvedLocale] ?? countryLabels.he;
 }
 
 /**
@@ -250,66 +259,4 @@ export function generateDailyConstraints(
   }
 
   return sequence;
-}
-
-export type DailyRoundOutcome = RarityTier | "miss";
-
-/**
- * Spoiler-free 5-tier rarity emoji mapping aligned with `getRarityTier` thresholds
- * and `RECAP_RARITY_META` colors (`violet`, `amber`, `emerald`, `sky`, `slate`),
- * plus `⬛` for invalid/duplicate/missed rounds.
- */
-export const RARITY_TIER_EMOJI: Readonly<Record<DailyRoundOutcome, string>> = Object.freeze({
-  legendary: "🟪",
-  very_rare: "🟨",
-  rare: "🟩",
-  familiar: "🟦",
-  mainstream: "⬜",
-  miss: "⬛",
-});
-
-/**
- * Formats a sequence of daily round outcomes into a compact spoiler-free emoji strip.
- */
-export function formatDailyRarityGrid(rounds: readonly DailyRoundOutcome[]): string {
-  return rounds.map((outcome) => RARITY_TIER_EMOJI[outcome] ?? RARITY_TIER_EMOJI.miss).join("");
-}
-
-/**
- * Plain-text emoji-free Hebrew rarity tier labels aligned with `RARITY_TIER_META`
- * in `src/ui/components/roundBadges.ts`, plus `"החמצה"` for missed/invalid rounds.
- */
-export const RARITY_TIER_LABEL: Readonly<Record<DailyRoundOutcome, string>> = Object.freeze({
-  legendary: "אגדי",
-  very_rare: "נדיר מאוד",
-  rare: "נדיר",
-  familiar: "מוכר",
-  mainstream: "נפוץ",
-  miss: "החמצה",
-});
-
-export interface FormatDailyRarityGridLabelOptions {
-  /** Optional prefix prepended before the round-by-round summary (default: `"טבלת נדירות"`). */
-  prefix?: string;
-}
-
-/**
- * Formats a sequence of daily round outcomes into an emoji-free, screen-reader-friendly
- * Hebrew round-by-round summary.
- */
-export function formatDailyRarityGridLabel(
-  rounds: readonly DailyRoundOutcome[],
-  options?: FormatDailyRarityGridLabelOptions,
-): string {
-  const prefix = options?.prefix?.trim() || "טבלת נדירות";
-  if (rounds.length === 0) {
-    return `${prefix}: ללא סיבובים`;
-  }
-  const summary = rounds
-    .map(
-      (outcome, index) =>
-        `סיבוב ${index + 1} ${RARITY_TIER_LABEL[outcome] ?? RARITY_TIER_LABEL.miss}`,
-    )
-    .join(", ");
-  return `${prefix}: ${summary}`;
 }

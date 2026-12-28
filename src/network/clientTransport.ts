@@ -16,7 +16,10 @@ import type {
   AvatarColor,
   AvatarEmoji,
   ClientToHostMessage,
+  ClientTransportErrorCode,
+  HostErrorCode,
   HostToClientMessage,
+  KickReasonCode,
   PeerStatus,
   PlayerAvatar,
   ReactionBurst,
@@ -76,9 +79,12 @@ export interface ClientTransportCallbacks {
   onReconnectStateChange?: (state: ClientReconnectState) => void;
   onRoomSync: (room: SanitizedRoomState, serverNow: number) => void;
   onJoinAck: (msg: Extract<HostToClientMessage, { type: "JOIN_ACK" }>) => void;
-  onKicked: (reason?: string) => void;
+  onKicked: (reason?: string, reasonCode?: KickReasonCode) => void;
   onReactionBurst?: (burst: ReactionBurst) => void;
-  onError: (code: string, message: string) => void;
+  onError: (
+    code: ClientTransportErrorCode | HostErrorCode | (string & {}),
+    message: string,
+  ) => void;
   onHostDisconnected: () => void;
 }
 
@@ -456,7 +462,10 @@ export function createClientTransport(
       relayMode = false;
       relayClientToken = null;
       setStatus("offline");
-      callbacks.onError("CONNECTION_FAILED", "לא ניתן להתחבר למארח");
+      callbacks.onError(
+        "CONNECTION_FAILED" satisfies ClientTransportErrorCode,
+        "Unable to connect to the host",
+      );
       return;
     }
 
@@ -514,7 +523,10 @@ export function createClientTransport(
           relayClientToken = null;
           setStatus("error");
           callbacks.onJoinAck(raw);
-          callbacks.onError("JOIN_REJECTED", raw.reason ?? "ההצטרפות לחדר נדחתה");
+          callbacks.onError(
+            "JOIN_REJECTED" satisfies ClientTransportErrorCode,
+            raw.reason ?? "Room join was rejected",
+          );
           return;
         }
 
@@ -591,7 +603,11 @@ export function createClientTransport(
         relayMode = false;
         relayClientToken = null;
         setStatus("offline");
-        callbacks.onKicked(raw.reason);
+        if (raw.reasonCode !== undefined) {
+          callbacks.onKicked(raw.reason, raw.reasonCode);
+        } else {
+          callbacks.onKicked(raw.reason);
+        }
         return;
       }
 
@@ -651,8 +667,8 @@ export function createClientTransport(
       relayClientToken = null;
       setStatus("offline");
       callbacks.onError(
-        "CONNECT_TIMEOUT",
-        "פג זמן ההתחברות למארח. בדקו שהחדר עדיין פתוח או נסו מרשת Wi-Fi אחרת.",
+        "CONNECT_TIMEOUT" satisfies ClientTransportErrorCode,
+        "Connection to host timed out",
       );
     }, connectTimeoutMs);
   }
@@ -685,7 +701,10 @@ export function createClientTransport(
           connectTimer = clearTimer(connectTimer);
           closePeerResources();
           setStatus("error");
-          callbacks.onError("INVALID_JOIN_PAYLOAD", "פרטי ההצטרפות אינם תקינים");
+          callbacks.onError(
+            "INVALID_JOIN_PAYLOAD" satisfies ClientTransportErrorCode,
+            "Invalid join payload",
+          );
         }
       };
 
@@ -734,8 +753,8 @@ export function createClientTransport(
         closePeerResources();
         setStatus("error");
         callbacks.onError(
-          "PEER_UNAVAILABLE",
-          "החדר לא נמצא או שהמארח לא מחובר. ודאו שהחדר פתוח ושקוד החדר מדויק.",
+          "PEER_UNAVAILABLE" satisfies ClientTransportErrorCode,
+          "Room not found or host is offline",
         );
         return;
       }
@@ -921,7 +940,10 @@ export function createClientTransport(
 
     if (!isValidClientMessage(msg)) {
       setStatus("error");
-      callbacks.onError("INVALID_JOIN_PAYLOAD", "פרטי ההצטרפות אינם תקינים");
+      callbacks.onError(
+        "INVALID_JOIN_PAYLOAD" satisfies ClientTransportErrorCode,
+        "Invalid join payload",
+      );
       return;
     }
 
@@ -965,7 +987,7 @@ export function createClientTransport(
           if (errBody?.ok === false && errBody?.error === "ROOM_FULL") {
             connectTimer = clearTimer(connectTimer);
             setStatus("error");
-            callbacks.onError("ROOM_FULL", "החדר מלא, לא ניתן להצטרף כרגע");
+            callbacks.onError("ROOM_FULL" satisfies ClientTransportErrorCode, "Room is full");
             return;
           }
         } catch {
@@ -983,7 +1005,10 @@ export function createClientTransport(
             }
             connectTimer = clearTimer(connectTimer);
             setStatus("error");
-            callbacks.onError("ROOM_NOT_FOUND", "החדר לא נמצא או שהמארח סגר את החדר");
+            callbacks.onError(
+              "ROOM_NOT_FOUND" satisfies ClientTransportErrorCode,
+              "Room not found or host closed the room",
+            );
             return;
           }
         } catch {
@@ -1029,7 +1054,10 @@ export function createClientTransport(
           closeBroadcastChannel(false);
           localTabMode = false;
           setStatus("error");
-          callbacks.onError("INVALID_JOIN_PAYLOAD", "פרטי ההצטרפות אינם תקינים");
+          callbacks.onError(
+            "INVALID_JOIN_PAYLOAD" satisfies ClientTransportErrorCode,
+            "Invalid join payload",
+          );
         }
         return;
       }
@@ -1096,7 +1124,10 @@ export function createClientTransport(
       const cleanCode = sanitizeRoomCode(targetRoomCode);
       if (!isValidRoomCode(cleanCode)) {
         setStatus("error");
-        callbacks.onError("INVALID_ROOM_CODE", "קוד חדר לא תקין");
+        callbacks.onError(
+          "INVALID_ROOM_CODE" satisfies ClientTransportErrorCode,
+          "Invalid room code",
+        );
         return;
       }
 

@@ -29,7 +29,7 @@ import {
   X,
 } from "lucide";
 import { getCountryMeta } from "@/data/countryMeta";
-import { getCountryCalibration } from "@/engine/calibration";
+import { getCountryCalibration, stripBotSuffix } from "@/engine/calibration";
 import {
   getAllActiveConstraintIds,
   getClassicActiveConstraintIds,
@@ -66,6 +66,7 @@ import {
   type RoundsCount,
   resolveGameCountry,
   resolveResultsAutoAdvanceSec,
+  type UiLocale,
 } from "@/types";
 import { announcePolite } from "../announcer";
 import { applyCountryTextAttributes, createCountryTextSpan } from "../bidi";
@@ -210,6 +211,7 @@ export interface LobbyOptions {
   soloMode?: boolean;
   blockedPlayers?: readonly BlockedPlayerInfo[];
   spectatorAvatar?: PlayerAvatar;
+  locale?: UiLocale;
 }
 
 export interface LobbyView {
@@ -451,6 +453,7 @@ export function createLobbyScreen(
   options?: LobbyOptions,
 ): LobbyView {
   const isHost = role === "host";
+  const uiLocale = options?.locale;
   const isSpectator = role === "spectator";
   const soloMode = Boolean(options?.soloMode && isHost);
   let currentRoom = initialRoom;
@@ -744,7 +747,9 @@ export function createLobbyScreen(
             createPlayerAvatarBadge(bot, { size: "xs", className: "rounded-full" }),
             el("span", {
               className: "text-xs font-bold text-slate-100 max-w-[110px] truncate",
-              text: bot.nickname.replace(calibration.botSuffixPattern, ""),
+              text: uiLocale
+                ? stripBotSuffix(bot.nickname, uiLocale)
+                : bot.nickname.replace(calibration.botSuffixPattern, ""),
             }),
             removeBtn,
           ),
@@ -1848,7 +1853,7 @@ export function createLobbyScreen(
 
     rebuildCustomRuleDrawer = (country: CountryCode): void => {
       customRuleItems.clear();
-      const countryConstraints = getConstraintsForCountry(country);
+      const countryConstraints = getConstraintsForCountry(country, uiLocale);
       const countryAllActiveIds = getAllActiveConstraintIds(country);
       const countryClassicActiveIds = getClassicActiveConstraintIds(country);
       const countrySpicyActiveIds = getSpicyActiveConstraintIds(country);
@@ -2817,7 +2822,9 @@ export function createLobbyScreen(
         lastSettingsSummarySignature = nextSettingsSummarySignature;
         const countryMeta = getCountryMeta(activeCountry);
         const modePreset = getLobbyModePresets(activeCountry)[activeMode];
-        const customRuleLabels = customPool.map((id) => getConstraintById(id, activeCountry).label);
+        const customRuleLabels = customPool.map(
+          (id) => getConstraintById(id, activeCountry, uiLocale).label,
+        );
         const guestBadgeText =
           activeMode === "custom"
             ? formatCustomModeBadgeText(customPool.length)

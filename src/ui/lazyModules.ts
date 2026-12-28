@@ -20,8 +20,12 @@ type NameInsightsCardModule = typeof import("./components/nameInsightsCard");
 type NameInsightsDataModule = typeof import("@/data/nameInsights");
 type ScoringModule = typeof import("@/engine/scoring");
 type DatabaseModule = typeof import("@/engine/database");
+type BotsModule = typeof import("@/engine/bots");
 type ReactionsModule = typeof import("./components/reactions");
+type AudioModule = typeof import("@/audio");
 type HostStatusBannerModule = typeof import("./components/hostStatusBanner");
+type DailyChallengeBannerModule = typeof import("./components/dailyChallengeBanner");
+type SoloCareerStripModule = typeof import("./components/soloCareerStrip");
 
 export interface DeferredModulesRegistry {
   lobby?: LobbyScreenModule;
@@ -37,8 +41,12 @@ export interface DeferredModulesRegistry {
   nameInsights?: NameInsightsDataModule;
   scoring?: ScoringModule;
   database?: DatabaseModule;
+  bots?: BotsModule;
   reactions?: ReactionsModule;
+  audio?: AudioModule;
   hostStatusBanner?: HostStatusBannerModule;
+  dailyChallengeBanner?: DailyChallengeBannerModule;
+  soloCareerStrip?: SoloCareerStripModule;
 }
 
 interface LazyModuleLoader<T> {
@@ -131,11 +139,19 @@ export const scoringLoader = createLazyModuleLoader<ScoringModule>(
 export const databaseLoader = createLazyModuleLoader<DatabaseModule>(
   () => import("@/engine/database"),
 );
+export const botsLoader = createLazyModuleLoader<BotsModule>(() => import("@/engine/bots"));
 export const reactionsLoader = createLazyModuleLoader<ReactionsModule>(
   () => import("./components/reactions"),
 );
+export const audioLoader = createLazyModuleLoader<AudioModule>(() => import("@/audio"));
 export const hostStatusBannerLoader = createLazyModuleLoader<HostStatusBannerModule>(
   () => import("./components/hostStatusBanner"),
+);
+export const dailyChallengeBannerLoader = createLazyModuleLoader<DailyChallengeBannerModule>(
+  () => import("./components/dailyChallengeBanner"),
+);
+export const soloCareerStripLoader = createLazyModuleLoader<SoloCareerStripModule>(
+  () => import("./components/soloCareerStrip"),
 );
 
 export function registerLoadedDeferredModules(registry: DeferredModulesRegistry): void {
@@ -152,8 +168,16 @@ export function registerLoadedDeferredModules(registry: DeferredModulesRegistry)
   if (registry.nameInsights) nameInsightsDataLoader.register(registry.nameInsights);
   if (registry.scoring) scoringLoader.register(registry.scoring);
   if (registry.database) databaseLoader.register(registry.database);
+  if (registry.bots) botsLoader.register(registry.bots);
   if (registry.reactions) reactionsLoader.register(registry.reactions);
+  if (registry.audio) audioLoader.register(registry.audio);
   if (registry.hostStatusBanner) hostStatusBannerLoader.register(registry.hostStatusBanner);
+  if (registry.dailyChallengeBanner) {
+    dailyChallengeBannerLoader.register(registry.dailyChallengeBanner);
+  }
+  if (registry.soloCareerStrip) {
+    soloCareerStripLoader.register(registry.soloCareerStrip);
+  }
 }
 
 export function resetLoadedDeferredModules(): void {
@@ -170,6 +194,10 @@ export function resetLoadedDeferredModules(): void {
   nameInsightsDataLoader.reset();
   scoringLoader.reset();
   databaseLoader.reset();
+  botsLoader.reset();
   reactionsLoader.reset();
+  audioLoader.reset();
   hostStatusBannerLoader.reset();
+  dailyChallengeBannerLoader.reset();
+  soloCareerStripLoader.reset();
 }

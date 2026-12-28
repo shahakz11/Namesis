@@ -9,11 +9,12 @@
  */
 
 import { loadUiLanguage, saveUiLanguage } from "@/network/storage";
+import { isValidUiLocale, type UiLocale } from "@/types";
 import { heCatalog, type TranslationKey } from "./he";
 
 export type { TranslationKey };
+export { isValidUiLocale, type UiLocale };
 
-export type UiLocale = "he" | "en";
 export type UiDir = "rtl" | "ltr";
 export type NumberLocale = "he-IL" | "en-US";
 export type TranslationParams = Readonly<Record<string, string | number>>;
@@ -27,10 +28,6 @@ let enCatalogPromise: Promise<TranslationCatalog> | null = null;
 let localeRequestSeq = 0;
 
 const listeners = new Set<LocaleListener>();
-
-export function isValidUiLocale(value: unknown): value is UiLocale {
-  return value === "he" || value === "en";
-}
 
 export function getLocale(): UiLocale {
   return activeLocale;
@@ -228,6 +225,13 @@ function interpolate(template: string, params?: TranslationParams): string {
     }
     return match;
   });
+}
+
+/**
+ * Returns true if `key` is a valid compile-time translation key in the catalog.
+ */
+export function hasTranslationKey(key: string): key is TranslationKey {
+  return Object.hasOwn(heCatalog, key);
 }
 
 /**
