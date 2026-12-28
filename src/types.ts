@@ -327,6 +327,7 @@ export interface Player {
   botDifficulty?: BotDifficulty;
   connected: boolean;
   joinedMidRound: boolean;
+  ready?: boolean;
   /** Consecutive Rank-1 wins (cosmetic streak badge) */
   streak: number;
   /** Total valid rounds scored across this game */
@@ -532,6 +533,18 @@ export type ClientToHostMessage =
       nickname: string;
     }
   | {
+      type: "SET_READY";
+      playerId: string;
+      ready: boolean;
+    }
+  | {
+      type: "CLAIM_SEAT";
+      playerId: string;
+      nickname?: string;
+      avatarEmoji?: AvatarEmoji;
+      avatarColor?: AvatarColor;
+    }
+  | {
       type: "SUBMIT_GUESS";
       playerId: string;
       round: number;
@@ -679,6 +692,8 @@ const CLIENT_MESSAGE_ALLOWED_KEYS: Readonly<
   ]),
   UPDATE_AVATAR: new Set(["type", "playerId", "avatarEmoji", "avatarColor"]),
   UPDATE_NICKNAME: new Set(["type", "playerId", "nickname"]),
+  SET_READY: new Set(["type", "playerId", "ready"]),
+  CLAIM_SEAT: new Set(["type", "playerId", "nickname", "avatarEmoji", "avatarColor"]),
   SUBMIT_GUESS: new Set(["type", "playerId", "round", "guess"]),
   SEND_REACTION: new Set(["type", "playerId", "emoji"]),
   LEAVE: new Set(["type", "playerId"]),
@@ -876,6 +891,15 @@ export function isValidClientMessage(value: unknown): value is ClientToHostMessa
       );
     case "UPDATE_NICKNAME":
       return isValidClientPlayerId(value["playerId"]) && isNonEmptyString(value["nickname"], 2, 24);
+    case "SET_READY":
+      return isValidClientPlayerId(value["playerId"]) && typeof value["ready"] === "boolean";
+    case "CLAIM_SEAT":
+      return (
+        isValidClientPlayerId(value["playerId"]) &&
+        (value["nickname"] == null || isNonEmptyString(value["nickname"], 2, 24)) &&
+        (value["avatarEmoji"] == null || isValidAvatarEmoji(value["avatarEmoji"])) &&
+        (value["avatarColor"] == null || isValidAvatarColor(value["avatarColor"]))
+      );
     case "SUBMIT_GUESS":
       return (
         isValidClientPlayerId(value["playerId"]) &&

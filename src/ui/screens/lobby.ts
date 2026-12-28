@@ -11,15 +11,18 @@
 
 import {
   Bot,
+  Check,
   ChevronLeft,
   Crown,
   Eye,
+  Lock,
   Pencil,
   Play,
   Plus,
   RefreshCw,
   Settings,
   TriangleAlert,
+  UserPlus,
   Users,
   Wifi,
   WifiOff,
@@ -48,9 +51,11 @@ import {
   type GameCountry,
   type GameSettings,
   getFallbackAvatar,
+  getOwnRecordValue,
   getRandomAvatar,
   isValidAvatarColor,
   isValidAvatarEmoji,
+  MAX_PLAYERS_PER_ROOM,
   type PeerStatus,
   type Player,
   type PlayerAvatar,
@@ -85,6 +90,7 @@ import {
   el,
   formatHebrewCount,
   icon,
+  renderCountryLabel,
   replaceChildrenPreservingFocus,
   setFieldError,
   transferFocusIfContained,
@@ -137,6 +143,8 @@ export interface LobbyCallbacks {
   onHostNicknameChange: (nickname: string) => void;
   onUpdateAvatar?: (avatar: PlayerAvatar) => void;
   onUpdateNickname?: (nickname: string) => void;
+  onToggleReady?: (ready: boolean) => void;
+  onClaimSeat?: (nickname: string, avatar?: PlayerAvatar) => boolean | undefined;
   onAddBot: (count: number) => void;
   onKickPlayer: (playerId: string) => void;
   onUnblockPlayer?: (playerId: string) => void;
@@ -151,6 +159,7 @@ export interface LobbyCallbacks {
 export interface LobbyOptions {
   soloMode?: boolean;
   blockedPlayers?: readonly BlockedPlayerInfo[];
+  spectatorAvatar?: PlayerAvatar;
 }
 
 export interface LobbyView {
@@ -160,6 +169,7 @@ export interface LobbyView {
     peerStatus: PeerStatus,
     blockedPlayers?: readonly BlockedPlayerInfo[],
   ) => void;
+  resetClaimPending?: () => void;
   dispose: () => void;
 }
 
@@ -290,7 +300,7 @@ function getPlayerListSignature(room: RoomState): string {
   return Object.values(room.players)
     .map(
       (p) =>
-        `${p.id}|${p.nickname}|${p.isHost ? 1 : 0}|${p.isBot ? 1 : 0}|${p.avatarEmoji ?? ""}|${p.avatarColor ?? ""}|${p.botEmoji ?? ""}|${p.botTag ?? ""}|${p.connected ? 1 : 0}`,
+        `${p.id}|${p.nickname}|${p.isHost ? 1 : 0}|${p.isBot ? 1 : 0}|${p.avatarEmoji ?? ""}|${p.avatarColor ?? ""}|${p.botEmoji ?? ""}|${p.botTag ?? ""}|${p.connected ? 1 : 0}|${p.ready ? 1 : 0}`,
     )
     .join("\n");
 }
@@ -697,7 +707,9 @@ export function createLobbyScreen(
       return;
     }
 
-    playerCountHeading.textContent = `שחקנים בחדר (${players.length})`;
+    playerCountHeading.textContent = isSpectator
+      ? `שחקנים בחדר (${players.length}/${MAX_PLAYERS_PER_ROOM})`
+      : `שחקנים בחדר (${players.length})`;
 
     const activeGuestNickInput =
       typeof document !== "undefined" &&
@@ -767,6 +779,16 @@ export function createLobbyScreen(
               className:
                 "px-2 py-0.5 rounded-full bg-rose-500/20 border border-rose-400/40 text-rose-200 text-[11px] font-bold",
               text: "מנותק",
+            }),
+          );
+        }
+        if (player.ready && player.connected && !player.isHost && !player.isBot) {
+          badges.push(
+            el("span", {
+              className:
+                "inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-500/35 text-emerald-300 text-[11px] font-bold",
+              text: "✓ מוכן",
+              dataset: { readyBadge: "true" },
             }),
           );
         }
@@ -1306,11 +1328,14 @@ export function createLobbyScreen(
     );
   }
 
-  // Settings Panel
+  // Settings Panel (for spectators: highlighted interactive Seat-Claim card)
   const settingsCard = el("section", {
+    id: isSpectator ? "spectator-seat-claim-card" : undefined,
     className: soloMode
       ? "glass-card rounded-3xl p-4 space-y-2.5"
-      : "glass-card rounded-3xl p-5 space-y-4",
+      : isSpectator
+        ? "glass-card-highlight rounded-3xl p-5 sm:p-6 space-y-4 border-amber-400/35"
+        : "glass-card rounded-3xl p-5 space-y-4",
   });
 
   // Track pill button and radio groups for targeted active-state updates
@@ -1350,6 +1375,69 @@ export function createLobbyScreen(
   const spectatorKnobBase =
     "inline-block w-5 h-5 rounded-full bg-white shadow transition-transform duration-200";
   let playerSettingsSummary: HTMLElement | null = null;
+  let guestReadyBtn: HTMLButtonElement | null = null;
+  let spectatorClaimHeading: HTMLElement | null = null;
+  let spectatorSeatCapacity: HTMLElement | null = null;
+  let spectatorClaimNickInput: HTMLInputElement | null = null;
+  let spectatorClaimNickError: HTMLElement | null = null;
+  let spectatorClaimBtn: HTMLButtonElement | null = null;
+  let spectatorClaimBtnIconSlot: HTMLElement | null = null;
+  let spectatorClaimBtnLabel: HTMLElement | null = null;
+  let isClaimingSeat = false;
+  let currentPeerStatusForClaim: PeerStatus = initialPeerStatus;
+  let spectatorClaimAvatar: PlayerAvatar =
+    options?.spectatorAvatar &&
+    isValidAvatarEmoji(options.spectatorAvatar.emoji) &&
+    isValidAvatarColor(options.spectatorAvatar.color)
+      ? { ...options.spectatorAvatar }
+      : localPlayerId
+        ? getFallbackAvatar(localPlayerId)
+        : { ...DEFAULT_PLAYER_AVATAR };
+
+  const syncSpectatorClaimCard = (room: RoomState, peerStatus: PeerStatus): void => {
+    currentPeerStatusForClaim = peerStatus;
+    if (!isSpectator || !spectatorClaimHeading || !spectatorSeatCapacity || !spectatorClaimBtn) {
+      return;
+    }
+    const playerCount = Object.keys(room.players).length;
+    const openSeats = Math.max(0, MAX_PLAYERS_PER_ROOM - playerCount);
+    const isLocked = Boolean(room.isLocked);
+    const isFull = openSeats <= 0;
+    const isReady = peerStatus === "ready";
+
+    if (isClaimingSeat && (isLocked || isFull || !isReady)) {
+      isClaimingSeat = false;
+    }
+
+    if (isLocked) {
+      spectatorClaimHeading.textContent = "החדר נעול כרגע";
+      spectatorSeatCapacity.textContent = "המארח נעל את ההצטרפות — תוכלו לתפוס מושב כשהחדר ייפתח";
+    } else if (isFull) {
+      spectatorClaimHeading.textContent = "כל המושבים תפוסים כרגע";
+      spectatorSeatCapacity.textContent = `${playerCount}/${MAX_PLAYERS_PER_ROOM} שחקנים בחדר · ממתינים שמושב יתפנה`;
+    } else {
+      spectatorClaimHeading.textContent = "מושב פנוי! רוצה להצטרף למשחק?";
+      const openText = formatHebrewCount(openSeats, "מושב אחד פנוי", "מושבים פנויים");
+      spectatorSeatCapacity.textContent = `${playerCount}/${MAX_PLAYERS_PER_ROOM} שחקנים בחדר · ${openText}`;
+    }
+
+    const canClaim = !isLocked && !isFull && isReady && !isClaimingSeat;
+    spectatorClaimBtn.disabled = !canClaim;
+    if (spectatorClaimBtnIconSlot) {
+      spectatorClaimBtnIconSlot.replaceChildren(icon(isLocked ? Lock : UserPlus, "w-5 h-5"));
+    }
+    if (spectatorClaimBtnLabel) {
+      spectatorClaimBtnLabel.textContent = isClaimingSeat
+        ? "מצטרף למשחק..."
+        : isLocked
+          ? "החדר נעול"
+          : isFull
+            ? "החדר מלא"
+            : !isReady
+              ? "מתחבר לחדר..."
+              : "תפוס מושב פנוי";
+    }
+  };
 
   const pillClass = (active: boolean): string =>
     soloMode
@@ -1659,16 +1747,20 @@ export function createLobbyScreen(
       }
 
       return el(
-        "div",
-        { className: "space-y-2" },
+        "fieldset",
+        { className: "border-0 p-0 m-0 min-w-0" },
         el(
-          "div",
-          { className: "flex items-center gap-1.5" },
-          el("span", {
-            className: `w-2 h-2 rounded-full ${dotClass}`,
-            attrs: { "aria-hidden": "true" },
-          }),
-          el("span", { className: `text-xs font-bold ${headingClass}`, text: title }),
+          "legend",
+          { className: "p-0 mb-2" },
+          el(
+            "span",
+            { className: "inline-flex items-center gap-1.5" },
+            el("span", {
+              className: `w-2 h-2 rounded-full ${dotClass}`,
+              attrs: { "aria-hidden": "true" },
+            }),
+            el("span", { className: `text-xs font-bold ${headingClass}`, text: title }),
+          ),
         ),
         grid,
       );
@@ -1724,7 +1816,12 @@ export function createLobbyScreen(
         id: "custom-rule-pool-drawer",
         className:
           "rounded-2xl bg-slate-950/75 border border-amber-400/25 p-3.5 sm:p-4 space-y-3.5 text-start",
-        attrs: { dir: "rtl", hidden: initialMode !== "custom" },
+        attrs: {
+          dir: "rtl",
+          role: "group",
+          "aria-labelledby": "custom-rule-pool-title",
+          hidden: initialMode !== "custom",
+        },
       },
       el(
         "div",
@@ -1735,7 +1832,11 @@ export function createLobbyScreen(
         el(
           "div",
           { className: "flex items-center gap-2 flex-wrap" },
-          el("span", { className: "text-sm font-bold text-white", text: "בחירת חוקים פעילים" }),
+          el("span", {
+            id: "custom-rule-pool-title",
+            className: "text-sm font-bold text-white",
+            text: "בחירת חוקים פעילים",
+          }),
           customPoolCountBadge,
         ),
         el(
@@ -1769,22 +1870,25 @@ export function createLobbyScreen(
     });
     for (const code of GAME_COUNTRIES) {
       const active = initialCountry === code;
-      const btn = el("button", {
-        id: `btn-lobby-country-${code}`,
-        className: pillClass(active),
-        text: COUNTRY_META[code].selectorLabel,
-        attrs: {
-          type: "button",
-          "aria-pressed": String(active),
-        },
-        dataset: { lobbyCountry: code },
-        on: {
-          click: () => {
-            if (resolveGameCountry(currentRoom.settings.country) === code) return;
-            callbacks.onUpdateSettings({ country: code });
+      const btn = el(
+        "button",
+        {
+          id: `btn-lobby-country-${code}`,
+          className: pillClass(active),
+          attrs: {
+            type: "button",
+            "aria-pressed": String(active),
+          },
+          dataset: { lobbyCountry: code },
+          on: {
+            click: () => {
+              if (resolveGameCountry(currentRoom.settings.country) === code) return;
+              callbacks.onUpdateSettings({ country: code });
+            },
           },
         },
-      });
+        renderCountryLabel(COUNTRY_META[code]),
+      );
       countryBtns.set(code, btn);
       countryGroup.appendChild(btn);
     }
@@ -1925,6 +2029,155 @@ export function createLobbyScreen(
     });
 
     if (isSpectator) {
+      const initialSpecNick =
+        (localPlayerId ? getOwnRecordValue(initialRoom.spectators, localPlayerId)?.nickname : "") ??
+        "";
+
+      spectatorClaimHeading = el("h2", {
+        id: "spectator-claim-heading",
+        className: "text-lg sm:text-xl font-black text-white text-center leading-snug",
+        text: "מושב פנוי! רוצה להצטרף למשחק?",
+      });
+
+      spectatorSeatCapacity = el("p", {
+        id: "spectator-seat-capacity",
+        className: "text-xs sm:text-sm font-medium text-slate-300 text-center",
+      });
+
+      spectatorClaimNickError = el("p", {
+        id: "spectator-claim-nick-error",
+        className: "text-xs font-semibold text-rose-300 text-center",
+        attrs: { role: "alert", hidden: true },
+      });
+
+      const avatarBadgeSlot = el(
+        "span",
+        { className: "inline-flex items-center justify-center" },
+        createPlayerAvatarBadge(
+          {
+            id: localPlayerId ?? "spectator",
+            isBot: false,
+            avatarEmoji: spectatorClaimAvatar.emoji,
+            avatarColor: spectatorClaimAvatar.color,
+          },
+          { size: "md", className: "rounded-full" },
+        ),
+      );
+
+      const spectatorAvatarBtn = el(
+        "button",
+        {
+          id: "btn-spectator-claim-avatar",
+          className:
+            "w-12 h-12 shrink-0 rounded-full inline-flex items-center justify-center hover:scale-[1.05] active:scale-95 transition",
+          attrs: {
+            type: "button",
+            "aria-label": formatAvatarTriggerLabel(spectatorClaimAvatar, "החלפת אווטאר"),
+            title: "לחצו להחלפת אווטאר",
+          },
+          on: {
+            click: () => {
+              spectatorClaimAvatar = getRandomAvatar(spectatorClaimAvatar);
+              avatarBadgeSlot.replaceChildren(
+                createPlayerAvatarBadge(
+                  {
+                    id: localPlayerId ?? "spectator",
+                    isBot: false,
+                    avatarEmoji: spectatorClaimAvatar.emoji,
+                    avatarColor: spectatorClaimAvatar.color,
+                  },
+                  { size: "md", className: "rounded-full" },
+                ),
+              );
+              spectatorAvatarBtn.setAttribute(
+                "aria-label",
+                formatAvatarTriggerLabel(spectatorClaimAvatar, "החלפת אווטאר"),
+              );
+              announcePolite(`אווטאר נבחר: ${describeAvatar(spectatorClaimAvatar)}`);
+            },
+          },
+        },
+        avatarBadgeSlot,
+      );
+
+      const triggerClaimSeat = (): void => {
+        if (!spectatorClaimNickInput || !spectatorClaimNickError) return;
+        const trimmed = spectatorClaimNickInput.value.trim().slice(0, 18);
+        if (trimmed.length < 2) {
+          spectatorClaimNickError.textContent = "הכינוי חייב להכיל לפחות 2 תווים";
+          spectatorClaimNickError.hidden = false;
+          setFieldError(spectatorClaimNickInput, "spectator-claim-nick-error", true);
+          spectatorClaimNickInput.focus();
+          return;
+        }
+        spectatorClaimNickError.textContent = "";
+        spectatorClaimNickError.hidden = true;
+        setFieldError(spectatorClaimNickInput, "spectator-claim-nick-error", false);
+        const result = callbacks.onClaimSeat?.(trimmed, { ...spectatorClaimAvatar });
+        if (result !== false) {
+          isClaimingSeat = true;
+          syncSpectatorClaimCard(currentRoom, currentPeerStatusForClaim);
+        }
+      };
+
+      spectatorClaimNickInput = el("input", {
+        id: "inp-spectator-claim-nick",
+        className:
+          "namesis-input flex-1 min-w-0 h-12 rounded-full bg-slate-950/75 border border-slate-700/80 focus:border-amber-400 focus:ring-2 focus:ring-amber-400/30 px-4 text-base font-bold text-white placeholder:text-slate-400 transition",
+        attrs: {
+          type: "text",
+          lang: "he",
+          dir: "rtl",
+          enterkeyhint: "done",
+          maxlength: "18",
+          "aria-label": "כינוי שחקן",
+          placeholder: "הכינוי שלך למשחק",
+          value: initialSpecNick,
+        },
+        on: {
+          input: () => {
+            if (
+              spectatorClaimNickInput &&
+              spectatorClaimNickError &&
+              !spectatorClaimNickError.hidden &&
+              spectatorClaimNickInput.value.trim().length >= 2
+            ) {
+              spectatorClaimNickError.textContent = "";
+              spectatorClaimNickError.hidden = true;
+              setFieldError(spectatorClaimNickInput, "spectator-claim-nick-error", false);
+            }
+          },
+          keydown: (ev) => {
+            if (ev.key === "Enter") {
+              ev.preventDefault();
+              if (spectatorClaimBtn && !spectatorClaimBtn.disabled) {
+                triggerClaimSeat();
+              }
+            }
+          },
+        },
+      });
+
+      spectatorClaimBtnIconSlot = el(
+        "span",
+        { className: "inline-flex items-center justify-center" },
+        icon(UserPlus, "w-5 h-5"),
+      );
+      spectatorClaimBtnLabel = el("span", { text: "תפוס מושב פנוי" });
+
+      spectatorClaimBtn = el(
+        "button",
+        {
+          id: "btn-claim-seat",
+          className:
+            "w-full min-h-[54px] rounded-full btn-primary-glow disabled:opacity-45 disabled:pointer-events-none text-white font-black text-base px-6 inline-flex items-center justify-center gap-2 transition",
+          attrs: { type: "button" },
+          on: { click: triggerClaimSeat },
+        },
+        spectatorClaimBtnIconSlot,
+        spectatorClaimBtnLabel,
+      );
+
       settingsCard.append(
         el(
           "div",
@@ -1933,24 +2186,50 @@ export function createLobbyScreen(
             "span",
             {
               className:
-                "inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-cyan-500/15 border border-cyan-400/35 text-cyan-200 text-xs font-bold",
+                "inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-cyan-500/15 border border-cyan-400/40 text-cyan-200 text-xs font-bold",
             },
-            icon(Eye, "w-3.5 h-3.5 text-cyan-300"),
+            icon(Eye, "w-4 h-4 text-cyan-300"),
             el("span", { text: "מצב צפייה" }),
           ),
         ),
+        el("div", { className: "space-y-1" }, spectatorClaimHeading, spectatorSeatCapacity),
+        el(
+          "div",
+          { id: "spectator-claim-form-row", className: "w-full flex items-center gap-2.5 pt-1" },
+          spectatorAvatarBtn,
+          spectatorClaimNickInput,
+        ),
+        spectatorClaimNickError,
+        spectatorClaimBtn,
+        el("div", { className: "pt-1" }, playerSettingsSummary),
+      );
+    } else {
+      guestReadyBtn = el("button", {
+        id: "btn-toggle-ready",
+        className:
+          "w-full min-h-[48px] rounded-2xl border font-black text-base px-5 inline-flex items-center justify-center gap-2 transition active:scale-[0.99]",
+        text: "מוכן!",
+        attrs: {
+          type: "button",
+          "aria-pressed": "false",
+        },
+        on: {
+          click: () => {
+            const self = localPlayerId ? currentRoom.players[localPlayerId] : undefined;
+            const nextReady = !(self?.ready === true);
+            callbacks.onToggleReady?.(nextReady);
+          },
+        },
+      });
+      settingsCard.append(
+        el("h2", {
+          className: "text-base font-black text-white text-center",
+          text: "מחובר לחדר! ממתינים למארח שיתחיל...",
+        }),
+        guestReadyBtn,
+        playerSettingsSummary,
       );
     }
-
-    settingsCard.append(
-      el("h2", {
-        className: "text-base font-black text-white text-center",
-        text: isSpectator
-          ? "מחובר לחדר כצופה! ממתינים למארח שיתחיל..."
-          : "מחובר לחדר! ממתינים למארח שיתחיל...",
-      }),
-      playerSettingsSummary,
-    );
   }
 
   // Start CTA (Host only, pinned in sticky bottom bar for both solo and multiplayer hosts)
@@ -1964,7 +2243,7 @@ export function createLobbyScreen(
     {
       id: "btn-start-game",
       className:
-        "w-full min-h-[54px] rounded-2xl btn-primary-glow disabled:opacity-45 disabled:pointer-events-none text-white font-black text-lg px-6 inline-flex items-center justify-center gap-2.5",
+        "flex-1 min-h-[54px] rounded-2xl btn-primary-glow disabled:opacity-45 disabled:pointer-events-none text-white font-black text-lg px-6 inline-flex items-center justify-center gap-2.5",
       attrs: { type: "button" },
       on: {
         click: () => {
@@ -1976,6 +2255,25 @@ export function createLobbyScreen(
     icon(Play, "w-5 h-5"),
     el("span", { text: "התחל משחק!" }),
   );
+
+  const readyCounterText = el("span", {
+    text: "0/0 מוכנים",
+    dataset: { readyCounterText: "true" },
+  });
+
+  const readyCounterPill = el(
+    "div",
+    {
+      id: "lobby-ready-counter",
+      className:
+        "hidden inline-flex items-center justify-center gap-2 px-4 min-h-[54px] rounded-full bg-emerald-950/90 border border-emerald-500/40 text-emerald-300 text-sm font-bold whitespace-nowrap shadow-md shrink-0",
+      attrs: { role: "status", "aria-live": "polite" },
+      dataset: { readyCounter: "true" },
+    },
+    icon(Check, "w-4 h-4 text-emerald-400 shrink-0"),
+    readyCounterText,
+  );
+  readyCounterPill.hidden = true;
 
   const stickyStartBar = isHost
     ? el(
@@ -1993,7 +2291,7 @@ export function createLobbyScreen(
               : "w-full max-w-5xl mx-auto space-y-1.5",
           },
           startHelper,
-          startBtn,
+          el("div", { className: "flex items-center gap-3" }, startBtn, readyCounterPill),
         ),
       )
     : null;
@@ -2188,7 +2486,9 @@ export function createLobbyScreen(
       isHost ? hostPlayerTools : null,
     );
 
-    const rightColumn = el("div", { className: "space-y-5" }, playersCard, settingsCard);
+    const rightColumn = isSpectator
+      ? el("div", { className: "space-y-5" }, settingsCard, playersCard)
+      : el("div", { className: "space-y-5" }, playersCard, settingsCard);
 
     main = el(
       "div",
@@ -2196,8 +2496,16 @@ export function createLobbyScreen(
         className: `relative z-10 flex-1 w-full max-w-5xl mx-auto px-4 pt-2 ${isHost ? "pb-[calc(var(--namesis-scroll-padding-bottom,7.5rem)_+_1rem)]" : "pb-10"} grid grid-cols-1 lg:grid-cols-12 gap-5 items-start`,
       },
       lobbyHeading,
-      el("div", { className: "lg:col-span-5" }, inviteCard),
-      el("div", { className: "lg:col-span-7" }, rightColumn),
+      el(
+        "div",
+        { className: isSpectator ? "order-2 lg:order-none lg:col-span-5" : "lg:col-span-5" },
+        inviteCard,
+      ),
+      el(
+        "div",
+        { className: isSpectator ? "order-1 lg:order-none lg:col-span-7" : "lg:col-span-7" },
+        rightColumn,
+      ),
       stickyStartBar,
     );
   }
@@ -2382,6 +2690,15 @@ export function createLobbyScreen(
         roomCountry,
       ).length;
       const hasValidCustomPool = activeMode !== "custom" || customPoolCount > 0;
+      const humanGuests = players.filter((p) => !p.isHost && !p.isBot && p.connected);
+      const readyGuestsCount = humanGuests.filter((p) => p.ready === true).length;
+      const showReadyCounter = !soloMode && humanGuests.length > 0;
+      readyCounterPill.hidden = !showReadyCounter;
+      readyCounterPill.classList.toggle("hidden", !showReadyCounter);
+      if (showReadyCounter) {
+        readyCounterText.textContent = `${readyGuestsCount}/${humanGuests.length} מוכנים`;
+      }
+
       const canStart = connectedCount >= 2 && hasValidCustomPool;
       startBtn.disabled = !canStart;
       if (connectedCount < 2) {
@@ -2398,6 +2715,18 @@ export function createLobbyScreen(
         syncScrollPaddingBottom();
       }
     } else if (playerSettingsSummary) {
+      if (guestReadyBtn) {
+        const selfPlayer = localPlayerId ? room.players[localPlayerId] : undefined;
+        const isReady = Boolean(selfPlayer?.ready);
+        guestReadyBtn.setAttribute("aria-pressed", String(isReady));
+        guestReadyBtn.textContent = isReady ? "מוכן ✓" : "מוכן!";
+        guestReadyBtn.className = isReady
+          ? "w-full min-h-[48px] rounded-2xl border border-emerald-400/50 bg-emerald-500/20 hover:bg-emerald-500/25 text-emerald-200 font-black text-base px-5 inline-flex items-center justify-center gap-2 transition active:scale-[0.99] shadow-[0_0_20px_rgba(16,185,129,0.2)]"
+          : "w-full min-h-[48px] rounded-2xl border border-emerald-500/35 bg-emerald-950/50 hover:bg-emerald-900/60 text-emerald-100 font-black text-base px-5 inline-flex items-center justify-center gap-2 transition active:scale-[0.99]";
+      }
+      if (isSpectator) {
+        syncSpectatorClaimCard(room, peerStatus);
+      }
       const activeCountry = resolveGameCountry(room.settings.country);
       const customPool =
         activeMode === "custom"
@@ -2433,16 +2762,19 @@ export function createLobbyScreen(
             : null;
 
         playerSettingsSummary.replaceChildren(
-          el("span", {
-            id: "guest-country-badge",
-            className:
-              "px-3 py-1 rounded-full border border-sky-400/40 bg-sky-500/15 text-sky-200 text-xs font-bold",
-            text: countryMeta.guestBadge,
-            dataset: {
-              guestCountryBadge: "true",
-              country: activeCountry,
+          el(
+            "span",
+            {
+              id: "guest-country-badge",
+              className:
+                "px-3 py-1 rounded-full border border-sky-400/40 bg-sky-500/15 text-sky-200 text-xs font-bold",
+              dataset: {
+                guestCountryBadge: "true",
+                country: activeCountry,
+              },
             },
-          }),
+            renderCountryLabel(countryMeta),
+          ),
           el("span", {
             id: "guest-mode-badge",
             className: `px-3 py-1 rounded-full border text-xs font-bold ${modePreset.guestBadgeClass}`,
@@ -2475,6 +2807,11 @@ export function createLobbyScreen(
   return {
     element: main,
     patch,
+    resetClaimPending: () => {
+      if (!isClaimingSeat) return;
+      isClaimingSeat = false;
+      syncSpectatorClaimCard(currentRoom, currentPeerStatusForClaim);
+    },
     dispose: () => {
       disposed = true;
       soloAvatarControls?.dispose();

@@ -52,7 +52,7 @@ import {
   type RoomState,
   type RoundResult,
 } from "@/types";
-import relayHandler, { resetMemoryStoreForTests } from "../../netlify/functions/room";
+import relayHandler, { resetMemoryStoreForTests } from "../../server/room";
 import type { NameInsights } from "../data/nameInsights";
 import { getActiveAnnouncerElement, mountAnnouncerScope } from "./announcer";
 import { createToastController } from "./app";
@@ -4413,6 +4413,9 @@ describe("Lobby Mode Selector (Classic, Spicy & Open)", () => {
     const startBtn = root.querySelector<HTMLButtonElement>("#btn-start-game")!;
 
     expect(drawer.hidden).toBe(true);
+    expect(drawer.getAttribute("role")).toBe("group");
+    expect(drawer.getAttribute("aria-labelledby")).toBe("custom-rule-pool-title");
+    expect(drawer.querySelector("#custom-rule-pool-title")?.textContent).toBe("בחירת חוקים פעילים");
     expect(previewBox.hidden).toBe(false);
 
     // Click Custom mode -> drawer expands with all 17 active rules (10 classic + 7 spicy)
@@ -4421,6 +4424,20 @@ describe("Lobby Mode Selector (Classic, Spicy & Open)", () => {
     expect(drawer.hidden).toBe(false);
     expect(previewBox.hidden).toBe(true);
     expect(countBadge.textContent).toBe("17 מתוך 17 נבחרו");
+
+    const ruleFieldsets = Array.from(drawer.querySelectorAll<HTMLFieldSetElement>("fieldset"));
+    expect(ruleFieldsets).toHaveLength(2);
+    expect(ruleFieldsets.map((fs) => fs.querySelector("legend")?.textContent)).toEqual([
+      "קלאסי",
+      "חריף 🌶️",
+    ]);
+    expect(ruleFieldsets[0]?.querySelectorAll('input[type="checkbox"]')).toHaveLength(10);
+    expect(ruleFieldsets[1]?.querySelectorAll('input[type="checkbox"]')).toHaveLength(7);
+    expect(
+      ruleFieldsets.flatMap((fs) =>
+        Array.from(fs.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')),
+      ),
+    ).toHaveLength(17);
 
     const classicCheckboxes = drawer.querySelectorAll<HTMLInputElement>(
       'input[type="checkbox"][data-custom-rule-tier="classic"]',
@@ -6315,7 +6332,9 @@ describe("WCAG 2.2 AA & Hebrew ARIA Remediation", () => {
     });
     root.replaceChildren(lobby.element);
 
-    const fieldsets = Array.from(root.querySelectorAll<HTMLFieldSetElement>("fieldset"));
+    const fieldsets = Array.from(root.querySelectorAll<HTMLFieldSetElement>("fieldset")).filter(
+      (fs) => fs.querySelector('input[type="radio"]') !== null,
+    );
     expect(fieldsets.length).toBe(4);
 
     const expectedLegends = ["מספר סיבובים", "זמן לסיבוב", "מעבר אוטומטי בתוצאות", "רמת בוטים"];
@@ -19793,6 +19812,647 @@ describe("Guard round increment and disable Next Round button", () => {
       await vi.waitFor(() => {
         expect(root.querySelector("#podium-grid")).not.toBeNull();
       });
+    } finally {
+      dispose();
+    }
+  });
+
+  describe("Lobby ready-up toggle, ready pills, host readiness counter & reset lifecycle", () => {
+    it("renders guest ready toggle with aria-pressed and player row ready pills while hiding toggle for spectators", () => {
+      const room: RoomState = {
+        ...createRoomState("RDY10"),
+        phase: "lobby",
+        players: {
+          p_noa: makePlayer({ id: "p_noa", nickname: "נועה", ready: false }),
+          p_dan: makePlayer({ id: "p_dan", nickname: "דניאל", ready: true }),
+          bot_1: makePlayer({ id: "bot_1", nickname: "בוט", isBot: true, ready: true }),
+        },
+      };
+      const onToggleReady = vi.fn();
+      const guestLobby = createLobbyScreen(
+        room,
+        "player",
+        "p_noa",
+        "ready",
+        "https://namesis.app/",
+        "מארח",
+        {
+          onUpdateSettings: vi.fn(),
+          onToggleHostPlays: vi.fn(),
+          onHostNicknameChange: vi.fn(),
+          onToggleReady,
+          onAddBot: vi.fn(),
+          onKickPlayer: vi.fn(),
+          onStartGame: vi.fn(),
+          onNotify: vi.fn(),
+        },
+      );
+
+      const readyBtn = guestLobby.element.querySelector<HTMLButtonElement>("#btn-toggle-ready")!;
+      expect(readyBtn).not.toBeNull();
+      expect(readyBtn.textContent).toBe("מוכן!");
+      expect(readyBtn.getAttribute("aria-pressed")).toBe("false");
+
+      // Only connected human guest with ready: true shows the green pill (bots never show it)
+      const initialBadges = guestLobby.element.querySelectorAll('[data-ready-badge="true"]');
+      expect(initialBadges).toHaveLength(1);
+      expect(initialBadges[0]?.textContent).toBe("✓ מוכן");
+
+      // Clicking toggles ready to true
+      readyBtn.click();
+      expect(onToggleReady).toHaveBeenCalledTimes(1);
+      expect(onToggleReady).toHaveBeenLastCalledWith(true);
+
+      // Patching room with p_noa ready updates toggle button and adds ready pill
+      const updatedRoom: RoomState = {
+        ...room,
+        players: {
+          ...room.players,
+          p_noa: { ...room.players["p_noa"]!, ready: true },
+        },
+      };
+      guestLobby.patch(updatedRoom, "ready");
+      expect(readyBtn.textContent).toBe("מוכן ✓");
+      expect(readyBtn.getAttribute("aria-pressed")).toBe("true");
+      expect(guestLobby.element.querySelectorAll('[data-ready-badge="true"]')).toHaveLength(2);
+
+      // Clicking again toggles ready to false
+      readyBtn.click();
+      expect(onToggleReady).toHaveBeenCalledTimes(2);
+      expect(onToggleReady).toHaveBeenLastCalledWith(false);
+      guestLobby.dispose();
+
+      // Spectator lobby does NOT render the ready toggle button
+      const spectatorLobby = createLobbyScreen(
+        room,
+        "spectator",
+        "spec_1",
+        "ready",
+        "https://namesis.app/",
+        "מארח",
+        {
+          onUpdateSettings: vi.fn(),
+          onToggleHostPlays: vi.fn(),
+          onHostNicknameChange: vi.fn(),
+          onToggleReady: vi.fn(),
+          onAddBot: vi.fn(),
+          onKickPlayer: vi.fn(),
+          onStartGame: vi.fn(),
+          onNotify: vi.fn(),
+        },
+      );
+      expect(spectatorLobby.element.querySelector("#btn-toggle-ready")).toBeNull();
+      spectatorLobby.dispose();
+    });
+
+    it("shows non-blocking host readiness counter for connected human guests only and hides it when none are connected or in solo mode", () => {
+      const room: RoomState = {
+        ...createRoomState("RDY11"),
+        phase: "lobby",
+        players: {
+          host_ABC12: makePlayer({
+            id: "host_ABC12",
+            nickname: "מארח",
+            isHost: true,
+            ready: true,
+          }),
+          bot_1: makePlayer({ id: "bot_1", nickname: "בוט", isBot: true, ready: true }),
+          p_noa: makePlayer({ id: "p_noa", nickname: "נועה", connected: true, ready: true }),
+          p_dan: makePlayer({ id: "p_dan", nickname: "דניאל", connected: true, ready: true }),
+          p_itai: makePlayer({ id: "p_itai", nickname: "איתי", connected: true, ready: false }),
+          p_off: makePlayer({ id: "p_off", nickname: "מנותק", connected: false, ready: true }),
+        },
+      };
+      const hostLobby = createLobbyScreen(
+        room,
+        "host",
+        null,
+        "ready",
+        "https://namesis.app/",
+        "מארח",
+        {
+          onUpdateSettings: vi.fn(),
+          onToggleHostPlays: vi.fn(),
+          onHostNicknameChange: vi.fn(),
+          onAddBot: vi.fn(),
+          onKickPlayer: vi.fn(),
+          onStartGame: vi.fn(),
+          onNotify: vi.fn(),
+        },
+      );
+
+      const counter = hostLobby.element.querySelector<HTMLElement>("#lobby-ready-counter")!;
+      const startBtn = hostLobby.element.querySelector<HTMLButtonElement>("#btn-start-game")!;
+      expect(counter).not.toBeNull();
+      expect(counter.hidden).toBe(false);
+      expect(counter.textContent).toContain("2/3 מוכנים");
+      expect(startBtn.disabled).toBe(false);
+
+      // Only the 2 ready connected human guests get ready badges (not host, bot, or disconnected)
+      expect(hostLobby.element.querySelectorAll('[data-ready-badge="true"]')).toHaveLength(2);
+
+      // Even when 0/3 guests are ready, start remains enabled (non-blocking)
+      hostLobby.patch(
+        {
+          ...room,
+          players: {
+            ...room.players,
+            p_noa: { ...room.players["p_noa"]!, ready: false },
+            p_dan: { ...room.players["p_dan"]!, ready: false },
+          },
+        },
+        "ready",
+      );
+      expect(counter.hidden).toBe(false);
+      expect(counter.textContent).toContain("0/3 מוכנים");
+      expect(startBtn.disabled).toBe(false);
+
+      // When 0 human guests are connected (only host + bot), counter hides
+      hostLobby.patch(
+        {
+          ...room,
+          players: {
+            host_ABC12: room.players["host_ABC12"]!,
+            bot_1: room.players["bot_1"]!,
+          },
+        },
+        "ready",
+      );
+      expect(counter.hidden).toBe(true);
+      expect(startBtn.disabled).toBe(false);
+      hostLobby.dispose();
+
+      // Solo mode never displays readiness counter
+      const soloLobby = createLobbyScreen(
+        room,
+        "host",
+        "host_ABC12",
+        "ready",
+        "https://namesis.app/",
+        "מארח",
+        {
+          onUpdateSettings: vi.fn(),
+          onToggleHostPlays: vi.fn(),
+          onHostNicknameChange: vi.fn(),
+          onAddBot: vi.fn(),
+          onKickPlayer: vi.fn(),
+          onStartGame: vi.fn(),
+          onNotify: vi.fn(),
+        },
+        { soloMode: true },
+      );
+      expect(soloLobby.element.querySelector<HTMLElement>("#lobby-ready-counter")!.hidden).toBe(
+        true,
+      );
+      soloLobby.dispose();
+    });
+
+    it("syncs guest ready toggles on host, clears ready on disconnect/round-start/rematch, and supports optimistic guest toggle", async () => {
+      vi.useFakeTimers();
+      const root = document.createElement("div");
+      document.body.appendChild(root);
+
+      type HostCallbacksArg = Parameters<typeof createHostTransport>[0];
+      let capturedCallbacks: HostCallbacksArg | null = null;
+      const broadcastedRooms: RoomState[] = [];
+
+      vi.mocked(createHostTransport).mockImplementationOnce((callbacks) => {
+        capturedCallbacks = callbacks;
+        let currentCode = "";
+        return {
+          get status() {
+            return "ready" as const;
+          },
+          get roomCode() {
+            return currentCode;
+          },
+          get relayHostToken() {
+            return "mock_relay_token";
+          },
+          get relayPlayerSenders() {
+            return {};
+          },
+          get playerReconnectTokens() {
+            return {};
+          },
+          start(code: string) {
+            currentCode = code;
+            callbacks.onPeerStatusChange("ready", code);
+          },
+          reconnect: vi.fn(),
+          broadcast: vi.fn((r: RoomState) => {
+            broadcastedRooms.push(structuredClone(r));
+          }),
+          kickPeer: vi.fn(),
+          dispose: vi.fn(),
+        };
+      });
+
+      const dispose = mountNamesisApp(root);
+      try {
+        root.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
+        await vi.waitFor(() => {
+          expect(root.querySelector("#btn-start-game")).not.toBeNull();
+        });
+
+        // Use 3 rounds and 20s timer for fast game completion
+        root.querySelector<HTMLInputElement>('input[name="lobby-rounds"][value="3"]')!.click();
+        root.querySelector<HTMLInputElement>('input[name="lobby-timer"][value="20"]')!.click();
+
+        expect(capturedCallbacks).not.toBeNull();
+        capturedCallbacks!.onClientJoin("peer_noa", "נועה", false);
+        capturedCallbacks!.onClientJoin("peer_dan", "דניאל", false);
+
+        const counter = root.querySelector<HTMLElement>("#lobby-ready-counter")!;
+        expect(counter.hidden).toBe(false);
+        expect(counter.textContent).toContain("0/2 מוכנים");
+
+        // Guest 1 marks ready -> counter updates to 1/2 and badge appears
+        capturedCallbacks!.onClientSetReady?.("peer_noa", true);
+        expect(counter.textContent).toContain("1/2 מוכנים");
+        expect(root.querySelectorAll('[data-ready-badge="true"]')).toHaveLength(1);
+
+        // Guest 1 disconnects -> ready cleared, counter shows 0/1
+        capturedCallbacks!.onPeerDisconnected("peer_noa");
+        expect(counter.textContent).toContain("0/1 מוכנים");
+        expect(root.querySelectorAll('[data-ready-badge="true"]')).toHaveLength(0);
+
+        // Guest 1 rejoins -> ready stays false (0/2)
+        capturedCallbacks!.onClientJoin("peer_noa", "נועה", true);
+        expect(counter.textContent).toContain("0/2 מוכנים");
+
+        // Both guests mark ready -> 2/2 מוכנים
+        capturedCallbacks!.onClientSetReady?.("peer_noa", true);
+        capturedCallbacks!.onClientSetReady?.("peer_dan", true);
+        expect(counter.textContent).toContain("2/2 מוכנים");
+
+        // Start Round 1 -> ready flags reset to false on round start
+        broadcastedRooms.length = 0;
+        root.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
+        const roundStartBroadcast = broadcastedRooms.find((r) => r.phase === "countdown");
+        expect(roundStartBroadcast).toBeDefined();
+        expect(roundStartBroadcast!.players["peer_noa"]?.ready).toBe(false);
+        expect(roundStartBroadcast!.players["peer_dan"]?.ready).toBe(false);
+
+        // Play through all 3 rounds to Podium, then click Play Again to return to lobby
+        for (let r = 1; r <= 3; r += 1) {
+          await vi.advanceTimersByTimeAsync(3_500);
+          await vi.advanceTimersByTimeAsync(21_000);
+          root.querySelector<HTMLButtonElement>("#btn-skip-reveal")?.click();
+          root.querySelector<HTMLButtonElement>("#btn-next-round")!.click();
+        }
+        await vi.waitFor(() => {
+          expect(root.querySelector("#btn-play-again")).not.toBeNull();
+        });
+
+        root.querySelector<HTMLButtonElement>("#btn-play-again")!.click();
+        await vi.waitFor(() => {
+          expect(root.querySelector("#lobby-ready-counter")).not.toBeNull();
+        });
+
+        // After rematch reset, readiness is 0/2 with no ready badges
+        const rematchCounter = root.querySelector<HTMLElement>("#lobby-ready-counter")!;
+        expect(rematchCounter.textContent).toContain("0/2 מוכנים");
+        expect(root.querySelectorAll('[data-ready-badge="true"]')).toHaveLength(0);
+      } finally {
+        dispose();
+        root.remove();
+        vi.useRealTimers();
+      }
+    });
+  });
+});
+
+describe("Spectator Lobby Direct Seat Claim & Rematch Prompt", () => {
+  let root: HTMLDivElement;
+
+  beforeEach(() => {
+    root = document.createElement("div");
+    document.body.appendChild(root);
+    window.history.replaceState({}, "", "/");
+    localStorage.clear();
+    sessionStorage.clear();
+  });
+
+  afterEach(() => {
+    root.remove();
+    vi.restoreAllMocks();
+  });
+
+  it("renders interactive spectator seat-claim card with open capacity, inline validation, and disabled locked/full states", () => {
+    const room = createRoomState("SEAT1");
+    room.players = {
+      p1: makePlayer({ id: "p1", nickname: "עומר", isHost: true }),
+      p2: makePlayer({ id: "p2", nickname: "נועה" }),
+    };
+    room.spectators = {
+      spec_dana: {
+        id: "spec_dana",
+        nickname: "דנה",
+        connected: true,
+        joinedAt: Date.now(),
+      },
+    };
+    const onClaimSeat = vi.fn(() => true);
+
+    const lobby = createLobbyScreen(
+      room,
+      "spectator",
+      "spec_dana",
+      "ready",
+      "https://example.com",
+      "",
+      {
+        onUpdateSettings: vi.fn(),
+        onToggleHostPlays: vi.fn(),
+        onHostNicknameChange: vi.fn(),
+        onAddBot: vi.fn(),
+        onKickPlayer: vi.fn(),
+        onStartGame: vi.fn(),
+        onNotify: vi.fn(),
+        onClaimSeat,
+      },
+      { spectatorAvatar: { emoji: "🦊", color: "amber" } },
+    );
+    root.appendChild(lobby.element);
+
+    const claimBtn = root.querySelector<HTMLButtonElement>("#btn-claim-seat")!;
+    const nickInput = root.querySelector<HTMLInputElement>("#inp-spectator-claim-nick")!;
+    const capacityEl = root.querySelector<HTMLElement>("#spectator-seat-capacity")!;
+    const headingEl = root.querySelector<HTMLElement>("#spectator-claim-heading")!;
+
+    expect(claimBtn).not.toBeNull();
+    expect(claimBtn.disabled).toBe(false);
+    expect(nickInput.value).toBe("דנה");
+    expect(headingEl.textContent).toContain("מושב פנוי");
+    expect(capacityEl.textContent).toContain("2/24");
+    expect(capacityEl.textContent).toContain("22 מושבים פנויים");
+
+    // Too-short nickname shows inline error without calling onClaimSeat
+    nickInput.value = "א";
+    claimBtn.click();
+    expect(onClaimSeat).not.toHaveBeenCalled();
+    expect(root.querySelector<HTMLElement>("#spectator-claim-nick-error")?.hidden).toBe(false);
+
+    // Valid nickname triggers onClaimSeat and enters pending state
+    nickInput.value = "דנה";
+    claimBtn.click();
+    expect(onClaimSeat).toHaveBeenCalledTimes(1);
+    expect(onClaimSeat).toHaveBeenCalledWith("דנה", { emoji: "🦊", color: "amber" });
+    expect(claimBtn.disabled).toBe(true);
+
+    // Resetting pending re-enables button
+    lobby.resetClaimPending?.();
+    expect(claimBtn.disabled).toBe(false);
+
+    // Locked room disables claim button with explanation
+    room.isLocked = true;
+    lobby.patch(room, "ready");
+    expect(claimBtn.disabled).toBe(true);
+    expect(headingEl.textContent).toContain("החדר נעול");
+    expect(claimBtn.textContent).toContain("החדר נעול");
+
+    // Unlocked but full (24 players) disables claim button with explanation
+    room.isLocked = false;
+    for (let i = 3; i <= 24; i += 1) {
+      room.players[`p${i}`] = makePlayer({ id: `p${i}`, nickname: `שחקן ${i}` });
+    }
+    lobby.patch(room, "ready");
+    expect(claimBtn.disabled).toBe(true);
+    expect(headingEl.textContent).toContain("כל המושבים תפוסים");
+    expect(capacityEl.textContent).toContain("24/24");
+
+    lobby.dispose();
+  });
+
+  it("host promotes spectator in unlocked open lobby and rejects locked, full, non-lobby, and kick-blocked claims", () => {
+    type HostCbs = Parameters<typeof createHostTransport>[0];
+    let capturedHostCallbacks: HostCbs | null = null;
+    vi.mocked(createHostTransport).mockImplementationOnce((callbacks) => {
+      capturedHostCallbacks = callbacks;
+      return {
+        roomCode: "PROM1",
+        status: "ready" as const,
+        relayHostToken: "mock_relay_token",
+        relayPlayerSenders: {},
+        playerReconnectTokens: {},
+        start: vi.fn(() => {
+          callbacks.onPeerStatusChange("ready", "PROM1");
+        }),
+        broadcast: vi.fn(),
+        kickPeer: vi.fn(),
+        reconnect: vi.fn(),
+        dispose: vi.fn(),
+      };
+    });
+
+    const dispose = mountNamesisApp(root);
+    try {
+      root.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
+      expect(capturedHostCallbacks).not.toBeNull();
+
+      // Existing player "דנה" + spectator "דנה"
+      expect(capturedHostCallbacks!.onClientJoin("p_dana", "דנה", false)).toMatchObject({
+        accepted: true,
+        role: "player",
+      });
+      expect(
+        capturedHostCallbacks!.onClientJoin("spec_1", "דנה", false, undefined, true),
+      ).toMatchObject({
+        accepted: true,
+        role: "spectator",
+      });
+
+      // Lock room -> claim rejected
+      root.querySelector<HTMLButtonElement>("#btn-lobby-room-lock")!.click();
+      const lockedRes = capturedHostCallbacks!.onClientClaimSeat?.("spec_1", "דנה", {
+        emoji: "🦊",
+        color: "amber",
+      });
+      expect(lockedRes).toMatchObject({ accepted: false });
+      expect(lockedRes?.reason).toContain("נעול");
+
+      // Unlock room -> claim succeeds with disambiguated nickname
+      root.querySelector<HTMLButtonElement>("#btn-lobby-room-lock")!.click();
+      const okRes = capturedHostCallbacks!.onClientClaimSeat?.("spec_1", "דנה", {
+        emoji: "🦊",
+        color: "amber",
+      });
+      expect(okRes).toMatchObject({
+        accepted: true,
+        role: "player",
+        assignedNickname: "דנה 2",
+      });
+      expect(okRes?.room?.players["spec_1"]).toBeDefined();
+      expect(okRes?.room?.spectators?.["spec_1"]).toBeUndefined();
+
+      // Kick-blocked nickname cannot be claimed by a spectator
+      expect(capturedHostCallbacks!.onClientJoin("p_bad", "מפריע", false)).toMatchObject({
+        accepted: true,
+        role: "player",
+      });
+      const kickBtn = Array.from(
+        root.querySelectorAll<HTMLButtonElement>('[data-kick-btn="true"]'),
+      ).find((btn) => (btn.getAttribute("aria-label") ?? "").includes("מפריע"));
+      kickBtn!.click();
+      root.querySelector<HTMLButtonElement>('[data-confirm-kick-player-id="p_bad"]')!.click();
+
+      expect(
+        capturedHostCallbacks!.onClientJoin(
+          "spec_blocked_nick",
+          "צופה תמים",
+          false,
+          undefined,
+          true,
+        ),
+      ).toMatchObject({ accepted: true, role: "spectator" });
+      const blockedClaim = capturedHostCallbacks!.onClientClaimSeat?.("spec_blocked_nick", "מפריע");
+      expect(blockedClaim).toMatchObject({ accepted: false });
+      expect(blockedClaim?.reason).toContain("הוסרת");
+
+      // Fill room to 24 players and add another spectator -> claim rejected as full
+      for (let i = 3; i <= 24; i += 1) {
+        expect(capturedHostCallbacks!.onClientJoin(`p_fill_${i}`, `שחקן${i}`, false)).toMatchObject(
+          { accepted: true },
+        );
+      }
+      expect(
+        capturedHostCallbacks!.onClientJoin("spec_full", "צופה מלא", false, undefined, true),
+      ).toMatchObject({ accepted: true, role: "spectator" });
+      const fullRes = capturedHostCallbacks!.onClientClaimSeat?.("spec_full", "צופה מלא");
+      expect(fullRes).toMatchObject({ accepted: false });
+      expect(fullRes?.reason).toContain("מלא");
+
+      // Non-lobby phase rejects claim
+      root.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
+      const nonLobbyRes = capturedHostCallbacks!.onClientClaimSeat?.("spec_full", "צופה מלא");
+      expect(nonLobbyRes).toMatchObject({ accepted: false });
+      expect(nonLobbyRes?.reason).toContain("לובי");
+    } finally {
+      dispose();
+    }
+  });
+
+  it("switches spectator client to player role on seat claim, preserves reconnectToken, and shows rematch toast on podium->lobby", async () => {
+    type ClientCbs = Parameters<typeof createClientTransport>[0];
+    let capturedClientCallbacks: ClientCbs | null = null;
+    const claimSeatSpy = vi.fn(() => true);
+
+    vi.mocked(createClientTransport).mockImplementationOnce((callbacks) => {
+      capturedClientCallbacks = callbacks;
+      return {
+        status: "ready" as const,
+        isLocalTab: true,
+        reconnectState: { state: "idle", attempt: 0, maxAttempts: 3, reason: null },
+        connect: vi.fn(),
+        reconnect: vi.fn(() => true),
+        claimSeat: claimSeatSpy,
+        updateAvatar: vi.fn(() => true),
+        updateNickname: vi.fn(() => true),
+        submitGuess: vi.fn(async () => true),
+        leave: vi.fn(),
+        dispose: vi.fn(),
+      };
+    });
+
+    const dispose = mountNamesisApp(root);
+    try {
+      // Join as spectator
+      const codeInput = root.querySelector<HTMLInputElement>("#inp-room")!;
+      const nickInput = root.querySelector<HTMLInputElement>("#inp-nick")!;
+      codeInput.value = "REM99";
+      codeInput.dispatchEvent(new Event("input", { bubbles: true }));
+      nickInput.value = "דנה";
+      nickInput.dispatchEvent(new Event("input", { bubbles: true }));
+      root.querySelector<HTMLButtonElement>("#btn-join-spectator")!.click();
+
+      expect(capturedClientCallbacks).not.toBeNull();
+      const podiumRoom = createRoomState("REM99");
+      podiumRoom.phase = "podium";
+      podiumRoom.version = 1;
+      podiumRoom.players = {
+        p_host: makePlayer({ id: "p_host", nickname: "עומר", isHost: true }),
+      };
+      podiumRoom.spectators = {
+        spec_client: {
+          id: "spec_client",
+          nickname: "דנה",
+          connected: true,
+          joinedAt: Date.now(),
+        },
+      };
+
+      const token = "a".repeat(40);
+      capturedClientCallbacks!.onStatusChange("ready");
+      capturedClientCallbacks!.onJoinAck({
+        type: "JOIN_ACK",
+        playerId: "spec_client",
+        accepted: true,
+        role: "spectator",
+        assignedNickname: "דנה",
+        reconnectToken: token,
+        room: podiumRoom,
+      });
+
+      // Host triggers restartSameRoom -> podium -> lobby with open seats
+      const rematchLobby = createRoomState("REM99");
+      rematchLobby.phase = "lobby";
+      rematchLobby.version = 2;
+      rematchLobby.updatedAt = podiumRoom.updatedAt + 100;
+      rematchLobby.players = { ...podiumRoom.players };
+      rematchLobby.spectators = { ...podiumRoom.spectators };
+      capturedClientCallbacks!.onRoomSync(rematchLobby, Date.now());
+
+      // Spectator sees rematch toast and interactive claim-seat card
+      expect(root.querySelector("#toast-banner")?.textContent).toContain("משחק חדש נפתח");
+      const claimBtn = root.querySelector<HTMLButtonElement>("#btn-claim-seat")!;
+      expect(claimBtn).not.toBeNull();
+      expect(claimBtn.disabled).toBe(false);
+
+      // Click claim seat -> calls transport.claimSeat
+      claimBtn.click();
+      expect(claimSeatSpy).toHaveBeenCalledTimes(1);
+
+      // Host replies with JOIN_ACK role: "player" and promoted room state
+      const promotedRoom = createRoomState("REM99");
+      promotedRoom.phase = "lobby";
+      promotedRoom.version = 3;
+      promotedRoom.updatedAt = rematchLobby.updatedAt + 100;
+      promotedRoom.players = {
+        ...rematchLobby.players,
+        spec_client: makePlayer({
+          id: "spec_client",
+          nickname: "דנה",
+          avatarEmoji: "🦊",
+          avatarColor: "amber",
+        }),
+      };
+      promotedRoom.spectators = {};
+
+      capturedClientCallbacks!.onJoinAck({
+        type: "JOIN_ACK",
+        playerId: "spec_client",
+        accepted: true,
+        role: "player",
+        assignedNickname: "דנה",
+        reconnectToken: token,
+        room: promotedRoom,
+      });
+
+      // Session updated to player role with preserved reconnectToken
+      const savedSession = loadPlayerSession();
+      expect(savedSession).toMatchObject({
+        playerId: "spec_client",
+        roomCode: "REM99",
+        nickname: "דנה",
+        role: "player",
+        reconnectToken: token,
+      });
+
+      // Lobby re-rendered as player: claim card gone, player avatar/nickname controls present
+      expect(root.querySelector("#btn-claim-seat")).toBeNull();
+      expect(root.querySelector("#btn-edit-guest-nickname")).not.toBeNull();
+      expect(root.querySelector("#btn-lobby-avatar-badge")).not.toBeNull();
     } finally {
       dispose();
     }

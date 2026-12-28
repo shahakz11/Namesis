@@ -97,6 +97,12 @@ export interface HostTransportCallbacks {
     avatarColor: AvatarColor,
   ) => void;
   onClientUpdateNickname?: (playerId: string, nickname: string) => void;
+  onClientSetReady?: (playerId: string, ready: boolean) => void;
+  onClientClaimSeat?: (
+    playerId: string,
+    nickname?: string,
+    avatar?: Partial<PlayerAvatar>,
+  ) => JoinDecision;
   onClientSubmit: (playerId: string, round: number, guess: string) => void;
   onClientReaction?: (playerId: string, emoji: ReactionEmoji) => void;
   onClientLeave: (playerId: string) => void;
@@ -1593,6 +1599,89 @@ export function createHostTransport(
         }
         lastNicknameUpdateAt.set(boundId, now);
         callbacks.onClientUpdateNickname?.(boundId, msg.nickname);
+        return;
+      }
+
+      case "SET_READY": {
+        const boundId = requireBoundPlayer(msg.playerId, "יש להצטרף לחדר לפני סימון מוכנות");
+        if (!boundId) return;
+        if (boundRoles.get(boundId) === "spectator") return;
+        if (latestRoom && latestRoom.phase !== "lobby") {
+          sendReply({
+            type: "ERROR",
+            code: "INVALID_PHASE",
+            message: "ניתן לסמן מוכנות רק בלובי",
+          });
+          return;
+        }
+        callbacks.onClientSetReady?.(boundId, msg.ready);
+        return;
+      }
+
+      case "CLAIM_SEAT": {
+        const boundId = requireBoundPlayer(msg.playerId, "יש להצטרף לחדר לפני תפיסת מושב");
+        if (!boundId) return;
+        if (boundRoles.get(boundId) !== "spectator") {
+          sendReply({
+            type: "ERROR",
+            code: "INVALID_ROLE",
+            message: "רק צופים יכולים לתפוס מושב פנוי",
+          });
+          return;
+        }
+        if (latestRoom && latestRoom.phase !== "lobby") {
+          sendReply({
+            type: "ERROR",
+            code: "INVALID_PHASE",
+            message: "ניתן לתפוס מושב רק בלובי",
+          });
+          return;
+        }
+        const boundCounts = getBoundCounts();
+        if (boundCounts.players >= MAX_PLAYERS_PER_ROOM) {
+          sendReply({
+            type: "ERROR",
+            code: "ROOM_FULL",
+            message: `החדר מלא (מקסימום ${MAX_PLAYERS_PER_ROOM} שחקנים)`,
+          });
+          return;
+        }
+        if (!callbacks.onClientClaimSeat) {
+          sendReply({
+            type: "ERROR",
+            code: "UNSUPPORTED",
+            message: "לא ניתן לתפוס מושב כרגע",
+          });
+          return;
+        }
+        const avatarPayload: Partial<PlayerAvatar> | undefined =
+          msg.avatarEmoji !== undefined || msg.avatarColor !== undefined
+            ? { emoji: msg.avatarEmoji, color: msg.avatarColor }
+            : undefined;
+        const decision = callbacks.onClientClaimSeat(boundId, msg.nickname, avatarPayload);
+        if (!decision.accepted) {
+          sendReply({
+            type: "ERROR",
+            code: "CLAIM_SEAT_REJECTED",
+            message: decision.reason ?? "לא ניתן לתפוס מושב כרגע",
+          });
+          return;
+        }
+        boundRoles.set(boundId, "player");
+        let reconnectToken = playerReconnectTokens.get(boundId);
+        if (!reconnectToken) {
+          reconnectToken = generateReconnectToken();
+          playerReconnectTokens.set(boundId, reconnectToken);
+        }
+        sendReply({
+          type: "JOIN_ACK",
+          playerId: boundId,
+          accepted: true,
+          role: "player",
+          assignedNickname: decision.assignedNickname,
+          reconnectToken,
+          room: decision.room,
+        });
         return;
       }
 

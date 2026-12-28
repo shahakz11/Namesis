@@ -17,7 +17,7 @@ import {
   type ReactionBurst,
   resolvePlayerAvatar,
 } from "@/types";
-import relayHandler, { resetMemoryStoreForTests } from "../../netlify/functions/room";
+import relayHandler, { resetMemoryStoreForTests } from "../../server/room";
 import {
   BROADCAST_CHANNEL_NAME,
   type BroadcastChannelLike,
@@ -5448,6 +5448,507 @@ describe("network module", () => {
       const pongs = conn2.sent.filter((m) => (m as { type?: string }).type === "PONG");
       expect(pongs.length).toBe(51);
 
+      host.dispose();
+    });
+  });
+
+  describe("SET_READY validation, auth, spectator ignore, lobby-only & clientTransport.setReady", () => {
+    it("strictly validates SET_READY payloads in isValidClientMessage", () => {
+      expect(
+        isValidClientMessage({
+          type: "SET_READY",
+          playerId: "p_noa",
+          ready: true,
+        }),
+      ).toBe(true);
+      expect(
+        isValidClientMessage({
+          type: "SET_READY",
+          playerId: "p_noa",
+          ready: false,
+        }),
+      ).toBe(true);
+
+      // Invalid ready values (non-boolean, missing, extra keys)
+      expect(
+        isValidClientMessage({
+          type: "SET_READY",
+          playerId: "p_noa",
+          ready: "true",
+        }),
+      ).toBe(false);
+      expect(
+        isValidClientMessage({
+          type: "SET_READY",
+          playerId: "p_noa",
+          ready: 1,
+        }),
+      ).toBe(false);
+      expect(
+        isValidClientMessage({
+          type: "SET_READY",
+          playerId: "p_noa",
+        }),
+      ).toBe(false);
+      expect(
+        isValidClientMessage({
+          type: "SET_READY",
+          playerId: "p_noa",
+          ready: true,
+          extra: "nope",
+        }),
+      ).toBe(false);
+
+      // Invalid playerIds (reserved host_/bot_, prototype keys)
+      expect(
+        isValidClientMessage({
+          type: "SET_READY",
+          playerId: "host_ABC12",
+          ready: true,
+        }),
+      ).toBe(false);
+      expect(
+        isValidClientMessage({
+          type: "SET_READY",
+          playerId: "bot_1",
+          ready: true,
+        }),
+      ).toBe(false);
+      expect(
+        isValidClientMessage({
+          type: "SET_READY",
+          playerId: "__proto__",
+          ready: true,
+        }),
+      ).toBe(false);
+    });
+
+    it("enforces bound-player auth, spectator ignore, and lobby-only phase on SET_READY", async () => {
+      const peerNet = new MockPeerNetwork();
+      const onClientJoin = vi.fn<HostTransportCallbacks["onClientJoin"]>(
+        (_id, nick, _rejoin, _avatar, asSpectator) => ({
+          accepted: true,
+          role: asSpectator ? "spectator" : "player",
+          assignedNickname: nick,
+        }),
+      );
+      const onClientSetReady = vi.fn();
+
+      const host = createHostTransport(
+        {
+          onPeerStatusChange: vi.fn(),
+          onClientJoin,
+          onClientSetReady,
+          onClientSubmit: vi.fn(),
+          onClientLeave: vi.fn(),
+          onPeerDisconnected: vi.fn(),
+        },
+        {
+          peerFactory: peerNet.createPeer,
+          broadcastChannelFactory: () => null,
+        },
+      );
+
+      host.start("RDY01");
+      await flushMicrotasks();
+      const hostPeer = peerNet.getPeer(peerIdForRoom("RDY01"))!;
+
+      // Unbound connection -> UNAUTHORIZED
+      const connUnbound = new MockDataConnection("peer-unbound");
+      hostPeer.emit("connection", connUnbound);
+      connUnbound.simulateOpen();
+      connUnbound.simulateData({
+        type: "SET_READY",
+        playerId: "p_noa",
+        ready: true,
+      });
+      expect(connUnbound.sent[0]).toMatchObject({ type: "ERROR", code: "UNAUTHORIZED" });
+      expect(onClientSetReady).not.toHaveBeenCalled();
+
+      // Guest joins
+      const connNoa = new MockDataConnection("peer-noa");
+      hostPeer.emit("connection", connNoa);
+      connNoa.simulateOpen();
+      connNoa.simulateData({
+        type: "JOIN",
+        playerId: "p_noa",
+        nickname: "נועה",
+      });
+
+      // Spectator joins
+      const connSpec = new MockDataConnection("peer-spec");
+      hostPeer.emit("connection", connSpec);
+      connSpec.simulateOpen();
+      connSpec.simulateData({
+        type: "JOIN",
+        playerId: "spec_1",
+        nickname: "צופה",
+        asSpectator: true,
+      });
+
+      // Spoofing another playerId -> FORBIDDEN
+      connNoa.simulateData({
+        type: "SET_READY",
+        playerId: "p_other",
+        ready: true,
+      });
+      expect(connNoa.sent.at(-1)).toMatchObject({ type: "ERROR", code: "FORBIDDEN" });
+      expect(onClientSetReady).not.toHaveBeenCalled();
+
+      // Spectator SET_READY is silently ignored
+      connSpec.simulateData({
+        type: "SET_READY",
+        playerId: "spec_1",
+        ready: true,
+      });
+      expect(onClientSetReady).not.toHaveBeenCalled();
+
+      // Valid SET_READY in lobby succeeds for true and false
+      host.broadcast(makeTestRoom({ code: "RDY01", phase: "lobby" }), sanitizeRoomForPeer);
+      connNoa.simulateData({
+        type: "SET_READY",
+        playerId: "p_noa",
+        ready: true,
+      });
+      expect(onClientSetReady).toHaveBeenCalledTimes(1);
+      expect(onClientSetReady).toHaveBeenLastCalledWith("p_noa", true);
+
+      connNoa.simulateData({
+        type: "SET_READY",
+        playerId: "p_noa",
+        ready: false,
+      });
+      expect(onClientSetReady).toHaveBeenCalledTimes(2);
+      expect(onClientSetReady).toHaveBeenLastCalledWith("p_noa", false);
+
+      // Outside lobby phase -> returns INVALID_PHASE error
+      host.broadcast(makeTestRoom({ code: "RDY01", phase: "input" }), sanitizeRoomForPeer);
+      connNoa.simulateData({
+        type: "SET_READY",
+        playerId: "p_noa",
+        ready: true,
+      });
+      expect(connNoa.sent.at(-1)).toMatchObject({ type: "ERROR", code: "INVALID_PHASE" });
+      expect(onClientSetReady).toHaveBeenCalledTimes(2);
+
+      host.dispose();
+    });
+
+    it("clientTransport.setReady sends SET_READY when connected and returns false when disconnected", async () => {
+      const peerNet = new MockPeerNetwork();
+      const onClientSetReady = vi.fn();
+
+      const host = createHostTransport(
+        {
+          onPeerStatusChange: vi.fn(),
+          onClientJoin: (_id, nick) => ({ accepted: true, assignedNickname: nick }),
+          onClientSetReady,
+          onClientSubmit: vi.fn(),
+          onClientLeave: vi.fn(),
+          onPeerDisconnected: vi.fn(),
+        },
+        {
+          peerFactory: peerNet.createPeer,
+          broadcastChannelFactory: () => null,
+        },
+      );
+
+      host.start("RDY02");
+      await flushMicrotasks();
+
+      const client = createClientTransport(
+        {
+          onStatusChange: vi.fn(),
+          onJoinAck: vi.fn(),
+          onRoomSync: vi.fn(),
+          onKicked: vi.fn(),
+          onError: vi.fn(),
+          onHostDisconnected: vi.fn(),
+        },
+        {
+          peerFactory: peerNet.createPeer,
+          broadcastChannelFactory: () => null,
+          localProbeTimeoutMs: 5,
+        },
+      );
+
+      // Before connecting -> returns false
+      expect(client.setReady?.(true)).toBe(false);
+
+      client.connect("RDY02", "p_noa", "נועה", false);
+      vi.advanceTimersByTime(50);
+      await flushMicrotasks();
+
+      expect(client.setReady?.(true)).toBe(true);
+      await flushMicrotasks();
+      expect(onClientSetReady).toHaveBeenCalledTimes(1);
+      expect(onClientSetReady).toHaveBeenLastCalledWith("p_noa", true);
+
+      expect(client.setReady?.(false)).toBe(true);
+      await flushMicrotasks();
+      expect(onClientSetReady).toHaveBeenCalledTimes(2);
+      expect(onClientSetReady).toHaveBeenLastCalledWith("p_noa", false);
+
+      client.dispose();
+      expect(client.setReady?.(true)).toBe(false);
+      host.dispose();
+    });
+  });
+
+  describe("CLAIM_SEAT protocol & spectator seat-claim transport flow", () => {
+    it("validates CLAIM_SEAT payloads strictly via isValidClientMessage", () => {
+      expect(
+        isValidClientMessage({
+          type: "CLAIM_SEAT",
+          playerId: "spec_1",
+        }),
+      ).toBe(true);
+
+      expect(
+        isValidClientMessage({
+          type: "CLAIM_SEAT",
+          playerId: "spec_1",
+          nickname: "דנה",
+          avatarEmoji: "🦊",
+          avatarColor: "amber",
+        }),
+      ).toBe(true);
+
+      // Extra unknown keys rejected
+      expect(
+        isValidClientMessage({
+          type: "CLAIM_SEAT",
+          playerId: "spec_1",
+          nickname: "דנה",
+          extra: true,
+        }),
+      ).toBe(false);
+
+      // Too-short nickname or reserved playerId or invalid avatar rejected
+      expect(
+        isValidClientMessage({
+          type: "CLAIM_SEAT",
+          playerId: "spec_1",
+          nickname: "א",
+        }),
+      ).toBe(false);
+      expect(
+        isValidClientMessage({
+          type: "CLAIM_SEAT",
+          playerId: "host_ABC12",
+          nickname: "דנה",
+        }),
+      ).toBe(false);
+      expect(
+        isValidClientMessage({
+          type: "CLAIM_SEAT",
+          playerId: "spec_1",
+          avatarEmoji: "INVALID_EMOJI",
+        }),
+      ).toBe(false);
+    });
+
+    it("promotes a bound spectator to player on CLAIM_SEAT, preserves reconnectToken, upgrades boundRoles, and handles rejections safely", async () => {
+      const peerNet = new MockPeerNetwork();
+      const onClientJoin = vi.fn<HostTransportCallbacks["onClientJoin"]>(
+        (_id, nick, _rejoin, _avatar, asSpectator) => ({
+          accepted: true,
+          role: asSpectator ? "spectator" : "player",
+          assignedNickname: nick,
+        }),
+      );
+      let allowClaim = true;
+      const onClientClaimSeat = vi.fn<NonNullable<HostTransportCallbacks["onClientClaimSeat"]>>(
+        (_id, nick) =>
+          allowClaim
+            ? {
+                accepted: true,
+                role: "player",
+                assignedNickname: nick ?? "דנה",
+              }
+            : {
+                accepted: false,
+                reason: "החדר נעול על ידי המארח ולא ניתן לתפוס מושב כרגע",
+              },
+      );
+      const onClientUpdateNickname = vi.fn();
+
+      const host = createHostTransport(
+        {
+          onPeerStatusChange: vi.fn(),
+          onClientJoin,
+          onClientClaimSeat,
+          onClientUpdateNickname,
+          onClientSubmit: vi.fn(),
+          onClientLeave: vi.fn(),
+          onPeerDisconnected: vi.fn(),
+        },
+        {
+          peerFactory: peerNet.createPeer,
+          broadcastChannelFactory: () => null,
+        },
+      );
+
+      host.start("CLM01");
+      await flushMicrotasks();
+      const hostPeer = peerNet.getPeer(peerIdForRoom("CLM01"))!;
+
+      // Spectator joins
+      const connSpec = new MockDataConnection("peer-spec-claim");
+      hostPeer.emit("connection", connSpec);
+      connSpec.simulateOpen();
+      connSpec.simulateData({
+        type: "JOIN",
+        playerId: "spec_dana",
+        nickname: "דנה",
+        asSpectator: true,
+      });
+      const initialAck = connSpec.sent.at(-1) as Extract<HostToClientMessage, { type: "JOIN_ACK" }>;
+      expect(initialAck.accepted).toBe(true);
+      expect(initialAck.role).toBe("spectator");
+      const originalToken = initialAck.reconnectToken;
+      expect(originalToken).toBeTruthy();
+
+      // Rejected claim (e.g. locked) returns ERROR without closing the spectator connection
+      allowClaim = false;
+      connSpec.simulateData({
+        type: "CLAIM_SEAT",
+        playerId: "spec_dana",
+        nickname: "דנה",
+      });
+      expect(connSpec.sent.at(-1)).toMatchObject({
+        type: "ERROR",
+        code: "CLAIM_SEAT_REJECTED",
+      });
+      expect(connSpec.closed).toBe(false);
+
+      // Non-lobby phase rejects with INVALID_PHASE
+      allowClaim = true;
+      const inputRoom = makeTestRoom({ code: "CLM01", phase: "input" });
+      host.broadcast(inputRoom, (r) => r);
+      connSpec.simulateData({
+        type: "CLAIM_SEAT",
+        playerId: "spec_dana",
+        nickname: "דנה",
+      });
+      expect(connSpec.sent.at(-1)).toMatchObject({
+        type: "ERROR",
+        code: "INVALID_PHASE",
+      });
+
+      // Back to lobby -> valid CLAIM_SEAT promotes spectator and preserves reconnectToken
+      const lobbyRoom = makeTestRoom({ code: "CLM01", phase: "lobby" });
+      host.broadcast(lobbyRoom, (r) => r);
+      connSpec.simulateData({
+        type: "CLAIM_SEAT",
+        playerId: "spec_dana",
+        nickname: "דנה המלכה",
+        avatarEmoji: "🦊",
+        avatarColor: "amber",
+      });
+      const promotedAck = connSpec.sent.at(-1) as Extract<
+        HostToClientMessage,
+        { type: "JOIN_ACK" }
+      >;
+      expect(promotedAck).toMatchObject({
+        type: "JOIN_ACK",
+        playerId: "spec_dana",
+        accepted: true,
+        role: "player",
+        assignedNickname: "דנה המלכה",
+        reconnectToken: originalToken,
+      });
+
+      // Bound role is now "player": UPDATE_NICKNAME succeeds and a duplicate CLAIM_SEAT returns INVALID_ROLE
+      connSpec.simulateData({
+        type: "UPDATE_NICKNAME",
+        playerId: "spec_dana",
+        nickname: "דנה2",
+      });
+      expect(onClientUpdateNickname).toHaveBeenCalledWith("spec_dana", "דנה2");
+
+      connSpec.simulateData({
+        type: "CLAIM_SEAT",
+        playerId: "spec_dana",
+      });
+      expect(connSpec.sent.at(-1)).toMatchObject({
+        type: "ERROR",
+        code: "INVALID_ROLE",
+      });
+
+      host.dispose();
+    });
+
+    it("sends CLAIM_SEAT via ClientTransport.claimSeat over local BroadcastChannel and updates role on JOIN_ACK", async () => {
+      const hub = new MockBroadcastChannelHub();
+      const onClientClaimSeat = vi.fn<NonNullable<HostTransportCallbacks["onClientClaimSeat"]>>(
+        (_id, nick) => ({
+          accepted: true,
+          role: "player",
+          assignedNickname: nick ?? "דנה",
+        }),
+      );
+      const host = createHostTransport(
+        {
+          onPeerStatusChange: vi.fn(),
+          onClientJoin: (_id, nick, _rejoin, _avatar, asSpectator) => ({
+            accepted: true,
+            role: asSpectator ? "spectator" : "player",
+            assignedNickname: nick,
+          }),
+          onClientClaimSeat,
+          onClientSubmit: vi.fn(),
+          onClientLeave: vi.fn(),
+          onPeerDisconnected: vi.fn(),
+        },
+        {
+          peerFactory: new MockPeerNetwork().createPeer,
+          broadcastChannelFactory: hub.create,
+        },
+      );
+      host.start("CLM02");
+
+      const joinAcks: Array<Extract<HostToClientMessage, { type: "JOIN_ACK" }>> = [];
+      const client = createClientTransport(
+        {
+          onStatusChange: vi.fn(),
+          onRoomSync: vi.fn(),
+          onJoinAck: (ack) => joinAcks.push(ack),
+          onKicked: vi.fn(),
+          onError: vi.fn(),
+          onHostDisconnected: vi.fn(),
+        },
+        {
+          peerFactory: new MockPeerNetwork().createPeer,
+          broadcastChannelFactory: hub.create,
+        },
+      );
+
+      client.connect("CLM02", "spec_local", "דנה", false, undefined, undefined, true);
+      await flushMicrotasks();
+      expect(joinAcks).toHaveLength(1);
+      expect(joinAcks[0]?.role).toBe("spectator");
+
+      // Invalid short nickname returns false without sending
+      expect(client.claimSeat?.("א")).toBe(false);
+      expect(onClientClaimSeat).not.toHaveBeenCalled();
+
+      // Valid claimSeat sends CLAIM_SEAT and receives JOIN_ACK with role: "player"
+      expect(client.claimSeat?.("דנה", { emoji: "🦊", color: "amber" })).toBe(true);
+      await flushMicrotasks();
+      expect(onClientClaimSeat).toHaveBeenCalledWith("spec_local", "דנה", {
+        emoji: "🦊",
+        color: "amber",
+      });
+      expect(joinAcks).toHaveLength(2);
+      expect(joinAcks[1]).toMatchObject({
+        accepted: true,
+        role: "player",
+        assignedNickname: "דנה",
+        reconnectToken: joinAcks[0]?.reconnectToken,
+      });
+
+      client.dispose();
       host.dispose();
     });
   });
