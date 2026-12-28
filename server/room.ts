@@ -411,6 +411,22 @@ export function clearPresenceCacheForTests(): void {
   senderPresenceCache.clear();
 }
 
+export interface RoomStoreHealthMetadata {
+  type: "memory";
+  ready: boolean;
+  activeRooms: number;
+  maxRooms: number;
+}
+
+export function getRoomStoreHealthMetadata(): RoomStoreHealthMetadata {
+  return {
+    type: "memory",
+    ready: true,
+    activeRooms: countMemoryRooms(),
+    maxRooms: maxMemoryRooms,
+  };
+}
+
 function resolveStore(): BlobStoreLike {
   if (storeOverrideForTests) {
     return storeOverrideForTests;
