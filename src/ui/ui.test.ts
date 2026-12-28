@@ -4413,6 +4413,9 @@ describe("Lobby Mode Selector (Classic, Spicy & Open)", () => {
     const startBtn = root.querySelector<HTMLButtonElement>("#btn-start-game")!;
 
     expect(drawer.hidden).toBe(true);
+    expect(drawer.getAttribute("role")).toBe("group");
+    expect(drawer.getAttribute("aria-labelledby")).toBe("custom-rule-pool-title");
+    expect(drawer.querySelector("#custom-rule-pool-title")?.textContent).toBe("בחירת חוקים פעילים");
     expect(previewBox.hidden).toBe(false);
 
     // Click Custom mode -> drawer expands with all 17 active rules (10 classic + 7 spicy)
@@ -4421,6 +4424,20 @@ describe("Lobby Mode Selector (Classic, Spicy & Open)", () => {
     expect(drawer.hidden).toBe(false);
     expect(previewBox.hidden).toBe(true);
     expect(countBadge.textContent).toBe("17 מתוך 17 נבחרו");
+
+    const ruleFieldsets = Array.from(drawer.querySelectorAll<HTMLFieldSetElement>("fieldset"));
+    expect(ruleFieldsets).toHaveLength(2);
+    expect(ruleFieldsets.map((fs) => fs.querySelector("legend")?.textContent)).toEqual([
+      "קלאסי",
+      "חריף 🌶️",
+    ]);
+    expect(ruleFieldsets[0]?.querySelectorAll('input[type="checkbox"]')).toHaveLength(10);
+    expect(ruleFieldsets[1]?.querySelectorAll('input[type="checkbox"]')).toHaveLength(7);
+    expect(
+      ruleFieldsets.flatMap((fs) =>
+        Array.from(fs.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')),
+      ),
+    ).toHaveLength(17);
 
     const classicCheckboxes = drawer.querySelectorAll<HTMLInputElement>(
       'input[type="checkbox"][data-custom-rule-tier="classic"]',
@@ -6315,7 +6332,9 @@ describe("WCAG 2.2 AA & Hebrew ARIA Remediation", () => {
     });
     root.replaceChildren(lobby.element);
 
-    const fieldsets = Array.from(root.querySelectorAll<HTMLFieldSetElement>("fieldset"));
+    const fieldsets = Array.from(root.querySelectorAll<HTMLFieldSetElement>("fieldset")).filter(
+      (fs) => fs.querySelector('input[type="radio"]') !== null,
+    );
     expect(fieldsets.length).toBe(4);
 
     const expectedLegends = ["מספר סיבובים", "זמן לסיבוב", "מעבר אוטומטי בתוצאות", "רמת בוטים"];
