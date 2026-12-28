@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   announce,
   announceAssertive,
@@ -6,6 +6,11 @@ import {
   getActiveAnnouncerElement,
   mountAnnouncerScope,
 } from "./announcer";
+import {
+  createReactionOverlay,
+  REACTION_ANNOUNCE_THROTTLE_MS,
+  REACTION_LABELS,
+} from "./components/reactions";
 
 describe("shared screen-reader live-region announcer", () => {
   let root: HTMLDivElement;
@@ -143,5 +148,97 @@ describe("shared screen-reader live-region announcer", () => {
     ).map((el) => el.textContent);
     expect(allTexts.every((t) => t === "")).toBe(true);
     unmount();
+  });
+
+  it("routes reaction bursts through the shared polite announcer with burst throttling and coalescing", () => {
+    vi.useFakeTimers();
+    const origMatchMedia = window.matchMedia;
+    let reducedMotion = false;
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: reducedMotion && query.includes("prefers-reduced-motion"),
+      media: query,
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    }));
+
+    const unmount = mountAnnouncerScope(root, "root");
+    const getPoliteText = (): string =>
+      Array.from(root.querySelectorAll<HTMLElement>('[data-namesis-live-region="polite"]'))
+        .map((node) => node.textContent)
+        .join("");
+
+    try {
+      const overlay = createReactionOverlay();
+      root.appendChild(overlay.element);
+
+      // Default motion announces immediately
+      overlay.pushBurst({
+        playerId: "p1",
+        nickname: "יעל",
+        avatarEmoji: "🦊",
+        avatarColor: "amber",
+        emoji: "🔥",
+        sentAt: Date.now(),
+      });
+      expect(getPoliteText()).toBe(`יעל: ${REACTION_LABELS["🔥"]}`);
+
+      // Single queued burst inside throttle window announces individually after window elapses
+      overlay.pushBurst({
+        playerId: "p2",
+        nickname: "עומר",
+        avatarEmoji: "🦉",
+        avatarColor: "sky",
+        emoji: "🤯",
+        sentAt: Date.now(),
+      });
+      expect(getPoliteText()).toBe(`יעל: ${REACTION_LABELS["🔥"]}`);
+      vi.advanceTimersByTime(REACTION_ANNOUNCE_THROTTLE_MS);
+      expect(getPoliteText()).toBe(`עומר: ${REACTION_LABELS["🤯"]}`);
+
+      // Multiple queued bursts under reduced motion coalesce into one summary
+      reducedMotion = true;
+      overlay.pushBurst({
+        playerId: "p3",
+        nickname: "תמר",
+        avatarEmoji: "🐙",
+        avatarColor: "violet",
+        emoji: "😂",
+        sentAt: Date.now(),
+      });
+      overlay.pushBurst({
+        playerId: "p4",
+        nickname: "איתי",
+        avatarEmoji: "🦁",
+        avatarColor: "emerald",
+        emoji: "💀",
+        sentAt: Date.now(),
+      });
+      expect(getPoliteText()).toBe(`עומר: ${REACTION_LABELS["🤯"]}`);
+      vi.advanceTimersByTime(REACTION_ANNOUNCE_THROTTLE_MS);
+      expect(getPoliteText()).toBe(`2 תגובות חדשות (איתי: ${REACTION_LABELS["💀"]})`);
+
+      // clear() cancels pending throttled announcements cleanly
+      overlay.pushBurst({
+        playerId: "p5",
+        nickname: "ליאור",
+        avatarEmoji: "🦊",
+        avatarColor: "orange",
+        emoji: "👏",
+        sentAt: Date.now(),
+      });
+      overlay.clear();
+      vi.advanceTimersByTime(REACTION_ANNOUNCE_THROTTLE_MS);
+      expect(getPoliteText()).toBe(`2 תגובות חדשות (איתי: ${REACTION_LABELS["💀"]})`);
+
+      overlay.dispose();
+    } finally {
+      unmount();
+      window.matchMedia = origMatchMedia;
+      vi.useRealTimers();
+    }
   });
 });

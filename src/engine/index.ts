@@ -63,6 +63,14 @@ export {
   isValidDailyDateKey,
 } from "./daily";
 export { DAILY_ARCHIVE_WINDOW_DAYS, getDailyArchiveDateKeys } from "./dailyArchive";
+export {
+  type DailyRoundOutcome,
+  type FormatDailyRarityGridLabelOptions,
+  formatDailyRarityGrid,
+  formatDailyRarityGridLabel,
+  RARITY_TIER_EMOJI,
+  RARITY_TIER_LABEL,
+} from "./dailyRarity";
 export type { CreateNameDatabaseOptions, NameDatabase } from "./database";
 export {
   createNameDatabase,
@@ -104,14 +112,8 @@ export {
   computeMostConsistent,
   computePodium,
   computeRarityPct,
-  type DailyRoundOutcome,
   extractDailyRoundOutcomes,
-  type FormatDailyRarityGridLabelOptions,
-  formatDailyRarityGrid,
-  formatDailyRarityGridLabel,
   getRarityTier,
-  RARITY_TIER_EMOJI,
-  RARITY_TIER_LABEL,
   rankLeaderboard,
   scoreRound,
   ULTRA_RARE_BONUS_POINTS,

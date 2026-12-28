@@ -47,6 +47,10 @@ const FORBIDDEN_INITIAL_MODULE_SUBSTRINGS = [
   "src/ui/screens/input",
   "src/ui/screens/results",
   "src/ui/screens/podium",
+  "src/engine/scoring",
+  "src/engine/database",
+  "src/ui/components/reactions",
+  "src/ui/components/hostStatusBanner",
   "virtual:name-insights-shards",
 ] as const;
 
