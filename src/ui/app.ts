@@ -101,8 +101,8 @@ import {
   sanitizeRoomCode,
 } from "@/types";
 import { announcePolite, mountAnnouncerScope } from "./announcer";
-import { createHostStatusBanner, isHostBannerAlertStatus } from "./components/hostStatusBanner";
-import { createReactionOverlay } from "./components/reactions";
+import type { HostBannerAlertStatus, HostStatusBannerView } from "./components/hostStatusBanner";
+import type { ReactionOverlayHandle } from "./components/reactions";
 import {
   createScreenRecoveryCard,
   type ScreenRecoveryCardView,
@@ -111,11 +111,13 @@ import { el, icon, stopConfetti } from "./dom";
 import {
   clientTransportLoader,
   countdownScreenLoader,
+  hostStatusBannerLoader,
   hostTransportLoader,
   inputScreenLoader,
   lobbyScreenLoader,
   modalsLoader,
   podiumScreenLoader,
+  reactionsLoader,
   resultsScreenLoader,
 } from "./lazyModules";
 import type {
@@ -1155,18 +1157,63 @@ export function mountNamesisApp(
     hostTransport.reconnect();
   };
 
-  const hostStatusBanner = createHostStatusBanner({
-    onReconnect: handleHostReconnect,
-  });
+  const isHostBannerAlertStatus = (status: PeerStatus): status is HostBannerAlertStatus =>
+    status === "reconnecting" || status === "offline" || status === "error";
+
+  let hostStatusBanner: HostStatusBannerView | null = null;
+  const ensureHostStatusBanner = (
+    mod: typeof import("./components/hostStatusBanner"),
+  ): HostStatusBannerView => {
+    if (!hostStatusBanner) {
+      hostStatusBanner = mod.createHostStatusBanner({
+        onReconnect: handleHostReconnect,
+      });
+      root.insertBefore(hostStatusBanner.element, screenMount);
+    }
+    return hostStatusBanner;
+  };
+  const preloadedHostBannerMod = hostStatusBannerLoader.get();
+  if (preloadedHostBannerMod) {
+    hostStatusBanner = preloadedHostBannerMod.createHostStatusBanner({
+      onReconnect: handleHostReconnect,
+    });
+  }
 
   const syncHostStatusBanner = (): void => {
-    const showBanner =
+    const nextStatus =
       screen === "room" &&
       room !== null &&
       role === "host" &&
       !isSoloSession &&
-      isHostBannerAlertStatus(peerStatus);
-    hostStatusBanner.update(showBanner && isHostBannerAlertStatus(peerStatus) ? peerStatus : null);
+      isHostBannerAlertStatus(peerStatus)
+        ? peerStatus
+        : null;
+    if (!nextStatus) {
+      hostStatusBanner?.update(null);
+      return;
+    }
+    const loaded = hostStatusBannerLoader.get();
+    if (loaded) {
+      ensureHostStatusBanner(loaded).update(nextStatus);
+      return;
+    }
+    void hostStatusBannerLoader
+      .load()
+      .then((mod) => {
+        if (disposed) return;
+        const currentStatus =
+          screen === "room" &&
+          room !== null &&
+          role === "host" &&
+          !isSoloSession &&
+          isHostBannerAlertStatus(peerStatus)
+            ? peerStatus
+            : null;
+        ensureHostStatusBanner(mod).update(currentStatus);
+      })
+      .catch(() => {
+        // Best-effort banner load
+      });
   };
 
   const screenMount = el("main", {
@@ -1175,7 +1222,32 @@ export function mountNamesisApp(
     attrs: { tabindex: "-1" },
   });
 
-  const reactionOverlay = createReactionOverlay();
+  let reactionOverlay: ReactionOverlayHandle | null = null;
+  const ensureReactionOverlay = (
+    mod: typeof import("./components/reactions"),
+  ): ReactionOverlayHandle => {
+    if (!reactionOverlay) {
+      reactionOverlay = mod.createReactionOverlay();
+      root.insertBefore(reactionOverlay.element, toastRegion);
+    }
+    return reactionOverlay;
+  };
+  const pushReactionBurst = (burst: ReactionBurst): void => {
+    const loaded = reactionsLoader.get();
+    if (loaded) {
+      ensureReactionOverlay(loaded).pushBurst(burst);
+      return;
+    }
+    void reactionsLoader
+      .load()
+      .then((mod) => {
+        if (disposed || !room || !isReactionPhase(room.phase)) return;
+        ensureReactionOverlay(mod).pushBurst(burst);
+      })
+      .catch(() => {
+        // Best-effort overlay load; ignore if chunk fails to load.
+      });
+  };
   const localHostReactionTimestamps: number[] = [];
   const LOCAL_HOST_REACTION_MIN_INTERVAL_MS = 700;
   const LOCAL_HOST_REACTION_WINDOW_MS = 10_000;
@@ -1185,9 +1257,8 @@ export function mountNamesisApp(
     auroraLayer,
     skipLink,
     topNav,
-    hostStatusBanner.element,
+    ...(hostStatusBanner ? [hostStatusBanner.element] : []),
     screenMount,
-    reactionOverlay.element,
     toastRegion,
     modalRoot,
   );
@@ -1469,7 +1540,7 @@ export function mountNamesisApp(
     mountedView?.results?.dispose();
     mountedView?.podium?.dispose?.();
     mountedView = null;
-    reactionOverlay.clear();
+    reactionOverlay?.clear();
     stopConfetti();
     toastController.handleScreenUnmount();
   };
@@ -1518,7 +1589,7 @@ export function mountNamesisApp(
       emoji,
       sentAt: Date.now(),
     };
-    reactionOverlay.pushBurst(burst);
+    pushReactionBurst(burst);
     hostTransport?.broadcastReaction?.(burst);
   };
 
@@ -3441,6 +3512,7 @@ export function mountNamesisApp(
 
     const transportGen = ++transportGeneration;
     lobbyScreenLoader.prefetch();
+    hostStatusBannerLoader.prefetch();
     const startHostWithModule = (
       mod: typeof import("@/network/hostTransport"),
       isAsync: boolean,
@@ -3931,7 +4003,7 @@ export function mountNamesisApp(
         },
         onReactionBurst: (burst) => {
           if (disposed || !room || !isReactionPhase(room.phase)) return;
-          reactionOverlay.pushBurst(burst);
+          pushReactionBurst(burst);
         },
         onError: (errCode, message) => {
           if (disposed) return;
@@ -5247,7 +5319,8 @@ export function mountNamesisApp(
     activeModal?.close();
     activeModal = null;
     unmountCurrentView();
-    reactionOverlay.dispose();
+    reactionOverlay?.dispose();
+    reactionOverlay = null;
     unmountRootAnnouncer();
     teardownTransports();
     sound.dispose();

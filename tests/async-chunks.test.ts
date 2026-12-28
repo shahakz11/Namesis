@@ -13,16 +13,20 @@ import { getActiveAnnouncerElement } from "@/ui/announcer";
 import { mountNamesisApp } from "@/ui/app";
 import { AVATAR_PICKER_LOAD_ERROR_MESSAGE } from "@/ui/components/avatarControlGroup";
 import * as avatarPicker from "@/ui/components/avatarPicker";
+import * as hostStatusBanner from "@/ui/components/hostStatusBanner";
 import * as nameInsightsCard from "@/ui/components/nameInsightsCard";
+import * as reactions from "@/ui/components/reactions";
 import { SCREEN_RECOVERY_TITLE } from "@/ui/components/screenRecoveryCard";
 import {
   avatarPickerLoader,
   clientTransportLoader,
   countdownScreenLoader,
+  hostStatusBannerLoader,
   hostTransportLoader,
   lobbyScreenLoader,
   modalsLoader,
   nameInsightsCardLoader,
+  reactionsLoader,
   registerLoadedDeferredModules,
   resetLoadedDeferredModules,
 } from "@/ui/lazyModules";
@@ -80,6 +84,8 @@ describe("async chunk loaders and race-free guards", () => {
       avatarPicker,
       nameInsightsCard,
       nameInsights,
+      reactions,
+      hostStatusBanner,
     });
   });
 
@@ -97,6 +103,8 @@ describe("async chunk loaders and race-free guards", () => {
     expect(modalsLoader.get()).toBeNull();
     expect(avatarPickerLoader.get()).toBeNull();
     expect(nameInsightsCardLoader.get()).toBeNull();
+    expect(reactionsLoader.get()).toBeNull();
+    expect(hostStatusBannerLoader.get()).toBeNull();
 
     dispose();
   });
