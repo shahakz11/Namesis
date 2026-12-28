@@ -512,6 +512,18 @@ dialog::backdrop {
   transition: opacity 200ms ease-out;
 }
 
+/* Results synced auto-advance progress bar */
+.results-auto-advance-bar {
+  background: linear-gradient(90deg, #6366f1 0%, #f59e0b 100%);
+  box-shadow: 0 0 14px rgba(245, 158, 11, 0.55);
+  transition: width 120ms linear;
+}
+
+.results-auto-advance-bar[data-paused="true"] {
+  background: linear-gradient(90deg, #64748b 0%, #f59e0b 100%);
+  box-shadow: 0 0 8px rgba(245, 158, 11, 0.3);
+}
+
 /* Accessible reduced-motion safeguard */
 @media (prefers-reduced-motion: reduce) {
   .namesis-aurora::before,

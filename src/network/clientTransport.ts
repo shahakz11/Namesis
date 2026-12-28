@@ -99,6 +99,7 @@ export interface ClientTransport {
   updateAvatar?(avatarEmoji: AvatarEmoji, avatarColor: AvatarColor): boolean;
   sendReaction?(emoji: ReactionEmoji): boolean;
   updateNickname?(nickname: string): boolean;
+  claimSeat?(nickname?: string, avatar?: PlayerAvatar): boolean;
   submitGuess(round: number, guess: string): Promise<boolean>;
   leave(): void;
   dispose(): void;
@@ -520,6 +521,9 @@ export function createClientTransport(
         reconnectAttempts = 0;
         peerUnavailableAttempts = 0;
         lastTransportMode = localTabMode ? "local" : relayMode ? "relay" : "peer";
+        if (raw.role === "player" || raw.role === "spectator") {
+          asSpectatorMode = raw.role === "spectator";
+        }
         if (raw.assignedNickname) {
           nickname = raw.assignedNickname;
         }
@@ -554,8 +558,11 @@ export function createClientTransport(
         lastSyncVersion = raw.room.version;
         lastSyncUpdatedAt = raw.room.updatedAt;
         const selfPlayer = getOwnRecordValue(raw.room.players, playerId);
-        if (selfPlayer?.nickname) {
-          nickname = selfPlayer.nickname;
+        if (selfPlayer) {
+          asSpectatorMode = false;
+          if (selfPlayer.nickname) {
+            nickname = selfPlayer.nickname;
+          }
         }
         const selfSpectator = getOwnRecordValue(raw.room.spectators, playerId);
         const isSelfDisconnected =
@@ -1204,6 +1211,40 @@ export function createClientTransport(
         return false;
       }
       nickname = trimmed;
+      return sendClientMessage(msg);
+    },
+
+    claimSeat(nextNickname?: string, nextAvatar?: PlayerAvatar): boolean {
+      if (disposed || kicked || leftIntentionally || currentStatus !== "ready" || !playerId) {
+        return false;
+      }
+      const msg: Extract<ClientToHostMessage, { type: "CLAIM_SEAT" }> = {
+        type: "CLAIM_SEAT",
+        playerId,
+      };
+      if (nextNickname !== undefined) {
+        const trimmed = nextNickname.trim().slice(0, 18);
+        if (trimmed.length < 2) {
+          return false;
+        }
+        msg.nickname = trimmed;
+      }
+      if (nextAvatar) {
+        if (!isValidAvatarEmoji(nextAvatar.emoji) || !isValidAvatarColor(nextAvatar.color)) {
+          return false;
+        }
+        msg.avatarEmoji = nextAvatar.emoji;
+        msg.avatarColor = nextAvatar.color;
+      }
+      if (!isValidClientMessage(msg)) {
+        return false;
+      }
+      if (msg.nickname) {
+        nickname = msg.nickname;
+      }
+      if (nextAvatar) {
+        avatar = { emoji: nextAvatar.emoji, color: nextAvatar.color };
+      }
       return sendClientMessage(msg);
     },
 

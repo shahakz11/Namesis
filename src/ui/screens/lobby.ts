@@ -14,12 +14,14 @@ import {
   ChevronLeft,
   Crown,
   Eye,
+  Lock,
   Pencil,
   Play,
   Plus,
   RefreshCw,
   Settings,
   TriangleAlert,
+  UserPlus,
   Users,
   Wifi,
   WifiOff,
@@ -48,16 +50,20 @@ import {
   type GameCountry,
   type GameSettings,
   getFallbackAvatar,
+  getOwnRecordValue,
   getRandomAvatar,
   isValidAvatarColor,
   isValidAvatarEmoji,
+  MAX_PLAYERS_PER_ROOM,
   type PeerStatus,
   type Player,
   type PlayerAvatar,
+  type ResultsAutoAdvanceSec,
   type RoomState,
   type RoundDurationSec,
   type RoundsCount,
   resolveGameCountry,
+  resolveResultsAutoAdvanceSec,
 } from "@/types";
 import { announcePolite } from "../announcer";
 import {
@@ -135,6 +141,7 @@ export interface LobbyCallbacks {
   onHostNicknameChange: (nickname: string) => void;
   onUpdateAvatar?: (avatar: PlayerAvatar) => void;
   onUpdateNickname?: (nickname: string) => void;
+  onClaimSeat?: (nickname: string, avatar?: PlayerAvatar) => boolean | undefined;
   onAddBot: (count: number) => void;
   onKickPlayer: (playerId: string) => void;
   onUnblockPlayer?: (playerId: string) => void;
@@ -149,6 +156,7 @@ export interface LobbyCallbacks {
 export interface LobbyOptions {
   soloMode?: boolean;
   blockedPlayers?: readonly BlockedPlayerInfo[];
+  spectatorAvatar?: PlayerAvatar;
 }
 
 export interface LobbyView {
@@ -158,6 +166,7 @@ export interface LobbyView {
     peerStatus: PeerStatus,
     blockedPlayers?: readonly BlockedPlayerInfo[],
   ) => void;
+  resetClaimPending?: () => void;
   dispose: () => void;
 }
 
@@ -695,7 +704,9 @@ export function createLobbyScreen(
       return;
     }
 
-    playerCountHeading.textContent = `שחקנים בחדר (${players.length})`;
+    playerCountHeading.textContent = isSpectator
+      ? `שחקנים בחדר (${players.length}/${MAX_PLAYERS_PER_ROOM})`
+      : `שחקנים בחדר (${players.length})`;
 
     const activeGuestNickInput =
       typeof document !== "undefined" &&
@@ -1304,11 +1315,14 @@ export function createLobbyScreen(
     );
   }
 
-  // Settings Panel
+  // Settings Panel (for spectators: highlighted interactive Seat-Claim card)
   const settingsCard = el("section", {
+    id: isSpectator ? "spectator-seat-claim-card" : undefined,
     className: soloMode
       ? "glass-card rounded-3xl p-4 space-y-2.5"
-      : "glass-card rounded-3xl p-5 space-y-4",
+      : isSpectator
+        ? "glass-card-highlight rounded-3xl p-5 sm:p-6 space-y-4 border-amber-400/35"
+        : "glass-card rounded-3xl p-5 space-y-4",
   });
 
   // Track pill button and radio groups for targeted active-state updates
@@ -1316,6 +1330,7 @@ export function createLobbyScreen(
   const countryBtns = new Map<GameCountry, HTMLButtonElement>();
   let roundsGroup: RadioPillGroupView<RoundsCount> | null = null;
   let timerGroup: RadioPillGroupView<RoundDurationSec> | null = null;
+  let resultsAutoAdvanceGroup: RadioPillGroupView<ResultsAutoAdvanceSec> | null = null;
   let diffGroup: RadioPillGroupView<BotDifficulty> | null = null;
   let modePreviewBox: HTMLElement | null = null;
   let modePreviewTier: HTMLElement | null = null;
@@ -1347,6 +1362,68 @@ export function createLobbyScreen(
   const spectatorKnobBase =
     "inline-block w-5 h-5 rounded-full bg-white shadow transition-transform duration-200";
   let playerSettingsSummary: HTMLElement | null = null;
+  let spectatorClaimHeading: HTMLElement | null = null;
+  let spectatorSeatCapacity: HTMLElement | null = null;
+  let spectatorClaimNickInput: HTMLInputElement | null = null;
+  let spectatorClaimNickError: HTMLElement | null = null;
+  let spectatorClaimBtn: HTMLButtonElement | null = null;
+  let spectatorClaimBtnIconSlot: HTMLElement | null = null;
+  let spectatorClaimBtnLabel: HTMLElement | null = null;
+  let isClaimingSeat = false;
+  let currentPeerStatusForClaim: PeerStatus = initialPeerStatus;
+  let spectatorClaimAvatar: PlayerAvatar =
+    options?.spectatorAvatar &&
+    isValidAvatarEmoji(options.spectatorAvatar.emoji) &&
+    isValidAvatarColor(options.spectatorAvatar.color)
+      ? { ...options.spectatorAvatar }
+      : localPlayerId
+        ? getFallbackAvatar(localPlayerId)
+        : { ...DEFAULT_PLAYER_AVATAR };
+
+  const syncSpectatorClaimCard = (room: RoomState, peerStatus: PeerStatus): void => {
+    currentPeerStatusForClaim = peerStatus;
+    if (!isSpectator || !spectatorClaimHeading || !spectatorSeatCapacity || !spectatorClaimBtn) {
+      return;
+    }
+    const playerCount = Object.keys(room.players).length;
+    const openSeats = Math.max(0, MAX_PLAYERS_PER_ROOM - playerCount);
+    const isLocked = Boolean(room.isLocked);
+    const isFull = openSeats <= 0;
+    const isReady = peerStatus === "ready";
+
+    if (isClaimingSeat && (isLocked || isFull || !isReady)) {
+      isClaimingSeat = false;
+    }
+
+    if (isLocked) {
+      spectatorClaimHeading.textContent = "החדר נעול כרגע";
+      spectatorSeatCapacity.textContent = "המארח נעל את ההצטרפות — תוכלו לתפוס מושב כשהחדר ייפתח";
+    } else if (isFull) {
+      spectatorClaimHeading.textContent = "כל המושבים תפוסים כרגע";
+      spectatorSeatCapacity.textContent = `${playerCount}/${MAX_PLAYERS_PER_ROOM} שחקנים בחדר · ממתינים שמושב יתפנה`;
+    } else {
+      spectatorClaimHeading.textContent = "מושב פנוי! רוצה להצטרף למשחק?";
+      const openText = formatHebrewCount(openSeats, "מושב אחד פנוי", "מושבים פנויים");
+      spectatorSeatCapacity.textContent = `${playerCount}/${MAX_PLAYERS_PER_ROOM} שחקנים בחדר · ${openText}`;
+    }
+
+    const canClaim = !isLocked && !isFull && isReady && !isClaimingSeat;
+    spectatorClaimBtn.disabled = !canClaim;
+    if (spectatorClaimBtnIconSlot) {
+      spectatorClaimBtnIconSlot.replaceChildren(icon(isLocked ? Lock : UserPlus, "w-5 h-5"));
+    }
+    if (spectatorClaimBtnLabel) {
+      spectatorClaimBtnLabel.textContent = isClaimingSeat
+        ? "מצטרף למשחק..."
+        : isLocked
+          ? "החדר נעול"
+          : isFull
+            ? "החדר מלא"
+            : !isReady
+              ? "מתחבר לחדר..."
+              : "תפוס מושב פנוי";
+    }
+  };
 
   const pillClass = (active: boolean): string =>
     soloMode
@@ -1812,6 +1889,22 @@ export function createLobbyScreen(
       onChange: (roundDurationSec) => callbacks.onUpdateSettings({ roundDurationSec }),
     });
 
+    if (!soloMode) {
+      resultsAutoAdvanceGroup = createRadioPillGroup<ResultsAutoAdvanceSec>({
+        legend: "מעבר אוטומטי בתוצאות",
+        name: "lobby-results-auto-advance",
+        value: resolveResultsAutoAdvanceSec(initialRoom.settings, { soloMode }),
+        columns: 4,
+        options: [
+          { value: 0, label: "ידני" },
+          { value: 10, label: "10 שנ׳" },
+          { value: 15, label: "15 שנ׳" },
+          { value: 20, label: "20 שנ׳" },
+        ],
+        onChange: (resultsAutoAdvanceSec) => callbacks.onUpdateSettings({ resultsAutoAdvanceSec }),
+      });
+    }
+
     diffGroup = createRadioPillGroup<BotDifficulty>({
       legend: "רמת בוטים",
       name: "lobby-bot-difficulty",
@@ -1896,6 +1989,7 @@ export function createLobbyScreen(
       ),
       roundsGroup.element,
       timerGroup.element,
+      ...(resultsAutoAdvanceGroup ? [resultsAutoAdvanceGroup.element] : []),
       diffGroup.element,
       ...(allowSpectatorsSwitch ? [allowSpectatorsSwitch] : []),
     );
@@ -1905,6 +1999,155 @@ export function createLobbyScreen(
     });
 
     if (isSpectator) {
+      const initialSpecNick =
+        (localPlayerId ? getOwnRecordValue(initialRoom.spectators, localPlayerId)?.nickname : "") ??
+        "";
+
+      spectatorClaimHeading = el("h2", {
+        id: "spectator-claim-heading",
+        className: "text-lg sm:text-xl font-black text-white text-center leading-snug",
+        text: "מושב פנוי! רוצה להצטרף למשחק?",
+      });
+
+      spectatorSeatCapacity = el("p", {
+        id: "spectator-seat-capacity",
+        className: "text-xs sm:text-sm font-medium text-slate-300 text-center",
+      });
+
+      spectatorClaimNickError = el("p", {
+        id: "spectator-claim-nick-error",
+        className: "text-xs font-semibold text-rose-300 text-center",
+        attrs: { role: "alert", hidden: true },
+      });
+
+      const avatarBadgeSlot = el(
+        "span",
+        { className: "inline-flex items-center justify-center" },
+        createPlayerAvatarBadge(
+          {
+            id: localPlayerId ?? "spectator",
+            isBot: false,
+            avatarEmoji: spectatorClaimAvatar.emoji,
+            avatarColor: spectatorClaimAvatar.color,
+          },
+          { size: "md", className: "rounded-full" },
+        ),
+      );
+
+      const spectatorAvatarBtn = el(
+        "button",
+        {
+          id: "btn-spectator-claim-avatar",
+          className:
+            "w-12 h-12 shrink-0 rounded-full inline-flex items-center justify-center hover:scale-[1.05] active:scale-95 transition",
+          attrs: {
+            type: "button",
+            "aria-label": formatAvatarTriggerLabel(spectatorClaimAvatar, "החלפת אווטאר"),
+            title: "לחצו להחלפת אווטאר",
+          },
+          on: {
+            click: () => {
+              spectatorClaimAvatar = getRandomAvatar(spectatorClaimAvatar);
+              avatarBadgeSlot.replaceChildren(
+                createPlayerAvatarBadge(
+                  {
+                    id: localPlayerId ?? "spectator",
+                    isBot: false,
+                    avatarEmoji: spectatorClaimAvatar.emoji,
+                    avatarColor: spectatorClaimAvatar.color,
+                  },
+                  { size: "md", className: "rounded-full" },
+                ),
+              );
+              spectatorAvatarBtn.setAttribute(
+                "aria-label",
+                formatAvatarTriggerLabel(spectatorClaimAvatar, "החלפת אווטאר"),
+              );
+              announcePolite(`אווטאר נבחר: ${describeAvatar(spectatorClaimAvatar)}`);
+            },
+          },
+        },
+        avatarBadgeSlot,
+      );
+
+      const triggerClaimSeat = (): void => {
+        if (!spectatorClaimNickInput || !spectatorClaimNickError) return;
+        const trimmed = spectatorClaimNickInput.value.trim().slice(0, 18);
+        if (trimmed.length < 2) {
+          spectatorClaimNickError.textContent = "הכינוי חייב להכיל לפחות 2 תווים";
+          spectatorClaimNickError.hidden = false;
+          setFieldError(spectatorClaimNickInput, "spectator-claim-nick-error", true);
+          spectatorClaimNickInput.focus();
+          return;
+        }
+        spectatorClaimNickError.textContent = "";
+        spectatorClaimNickError.hidden = true;
+        setFieldError(spectatorClaimNickInput, "spectator-claim-nick-error", false);
+        const result = callbacks.onClaimSeat?.(trimmed, { ...spectatorClaimAvatar });
+        if (result !== false) {
+          isClaimingSeat = true;
+          syncSpectatorClaimCard(currentRoom, currentPeerStatusForClaim);
+        }
+      };
+
+      spectatorClaimNickInput = el("input", {
+        id: "inp-spectator-claim-nick",
+        className:
+          "namesis-input flex-1 min-w-0 h-12 rounded-full bg-slate-950/75 border border-slate-700/80 focus:border-amber-400 focus:ring-2 focus:ring-amber-400/30 px-4 text-base font-bold text-white placeholder:text-slate-400 transition",
+        attrs: {
+          type: "text",
+          lang: "he",
+          dir: "rtl",
+          enterkeyhint: "done",
+          maxlength: "18",
+          "aria-label": "כינוי שחקן",
+          placeholder: "הכינוי שלך למשחק",
+          value: initialSpecNick,
+        },
+        on: {
+          input: () => {
+            if (
+              spectatorClaimNickInput &&
+              spectatorClaimNickError &&
+              !spectatorClaimNickError.hidden &&
+              spectatorClaimNickInput.value.trim().length >= 2
+            ) {
+              spectatorClaimNickError.textContent = "";
+              spectatorClaimNickError.hidden = true;
+              setFieldError(spectatorClaimNickInput, "spectator-claim-nick-error", false);
+            }
+          },
+          keydown: (ev) => {
+            if (ev.key === "Enter") {
+              ev.preventDefault();
+              if (spectatorClaimBtn && !spectatorClaimBtn.disabled) {
+                triggerClaimSeat();
+              }
+            }
+          },
+        },
+      });
+
+      spectatorClaimBtnIconSlot = el(
+        "span",
+        { className: "inline-flex items-center justify-center" },
+        icon(UserPlus, "w-5 h-5"),
+      );
+      spectatorClaimBtnLabel = el("span", { text: "תפוס מושב פנוי" });
+
+      spectatorClaimBtn = el(
+        "button",
+        {
+          id: "btn-claim-seat",
+          className:
+            "w-full min-h-[54px] rounded-full btn-primary-glow disabled:opacity-45 disabled:pointer-events-none text-white font-black text-base px-6 inline-flex items-center justify-center gap-2 transition",
+          attrs: { type: "button" },
+          on: { click: triggerClaimSeat },
+        },
+        spectatorClaimBtnIconSlot,
+        spectatorClaimBtnLabel,
+      );
+
       settingsCard.append(
         el(
           "div",
@@ -1913,24 +2156,32 @@ export function createLobbyScreen(
             "span",
             {
               className:
-                "inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-cyan-500/15 border border-cyan-400/35 text-cyan-200 text-xs font-bold",
+                "inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-cyan-500/15 border border-cyan-400/40 text-cyan-200 text-xs font-bold",
             },
-            icon(Eye, "w-3.5 h-3.5 text-cyan-300"),
+            icon(Eye, "w-4 h-4 text-cyan-300"),
             el("span", { text: "מצב צפייה" }),
           ),
         ),
+        el("div", { className: "space-y-1" }, spectatorClaimHeading, spectatorSeatCapacity),
+        el(
+          "div",
+          { id: "spectator-claim-form-row", className: "w-full flex items-center gap-2.5 pt-1" },
+          spectatorAvatarBtn,
+          spectatorClaimNickInput,
+        ),
+        spectatorClaimNickError,
+        spectatorClaimBtn,
+        el("div", { className: "pt-1" }, playerSettingsSummary),
+      );
+    } else {
+      settingsCard.append(
+        el("h2", {
+          className: "text-base font-black text-white text-center",
+          text: "מחובר לחדר! ממתינים למארח שיתחיל...",
+        }),
+        playerSettingsSummary,
       );
     }
-
-    settingsCard.append(
-      el("h2", {
-        className: "text-base font-black text-white text-center",
-        text: isSpectator
-          ? "מחובר לחדר כצופה! ממתינים למארח שיתחיל..."
-          : "מחובר לחדר! ממתינים למארח שיתחיל...",
-      }),
-      playerSettingsSummary,
-    );
   }
 
   // Start CTA (Host only, pinned in sticky bottom bar for both solo and multiplayer hosts)
@@ -2168,7 +2419,9 @@ export function createLobbyScreen(
       isHost ? hostPlayerTools : null,
     );
 
-    const rightColumn = el("div", { className: "space-y-5" }, playersCard, settingsCard);
+    const rightColumn = isSpectator
+      ? el("div", { className: "space-y-5" }, settingsCard, playersCard)
+      : el("div", { className: "space-y-5" }, playersCard, settingsCard);
 
     main = el(
       "div",
@@ -2176,8 +2429,16 @@ export function createLobbyScreen(
         className: `relative z-10 flex-1 w-full max-w-5xl mx-auto px-4 pt-2 ${isHost ? "pb-[calc(var(--namesis-scroll-padding-bottom,7.5rem)_+_1rem)]" : "pb-10"} grid grid-cols-1 lg:grid-cols-12 gap-5 items-start`,
       },
       lobbyHeading,
-      el("div", { className: "lg:col-span-5" }, inviteCard),
-      el("div", { className: "lg:col-span-7" }, rightColumn),
+      el(
+        "div",
+        { className: isSpectator ? "order-2 lg:order-none lg:col-span-5" : "lg:col-span-5" },
+        inviteCard,
+      ),
+      el(
+        "div",
+        { className: isSpectator ? "order-1 lg:order-none lg:col-span-7" : "lg:col-span-7" },
+        rightColumn,
+      ),
       stickyStartBar,
     );
   }
@@ -2337,6 +2598,7 @@ export function createLobbyScreen(
       }
       roundsGroup?.setValue(room.settings.roundsCount);
       timerGroup?.setValue(room.settings.roundDurationSec);
+      resultsAutoAdvanceGroup?.setValue(resolveResultsAutoAdvanceSec(room.settings, { soloMode }));
       diffGroup?.setValue(room.settings.botDifficulty);
 
       if (allowSpectatorsSwitch) {
@@ -2377,12 +2639,16 @@ export function createLobbyScreen(
         syncScrollPaddingBottom();
       }
     } else if (playerSettingsSummary) {
+      if (isSpectator) {
+        syncSpectatorClaimCard(room, peerStatus);
+      }
       const activeCountry = resolveGameCountry(room.settings.country);
       const customPool =
         activeMode === "custom"
           ? normalizeCustomConstraintPool(room.settings.customConstraintPool, activeCountry)
           : [];
-      const nextSettingsSummarySignature = `${activeCountry}|${activeMode}|${room.settings.roundsCount}|${room.settings.roundDurationSec}|${customPool.join(",")}`;
+      const autoAdvanceSec = resolveResultsAutoAdvanceSec(room.settings, { soloMode });
+      const nextSettingsSummarySignature = `${activeCountry}|${activeMode}|${room.settings.roundsCount}|${room.settings.roundDurationSec}|${autoAdvanceSec}|${customPool.join(",")}`;
       if (nextSettingsSummarySignature !== lastSettingsSummarySignature) {
         lastSettingsSummarySignature = nextSettingsSummarySignature;
         const countryMeta = getCountryMeta(activeCountry);
@@ -2395,6 +2661,7 @@ export function createLobbyScreen(
         const pills = [
           `${room.settings.roundsCount} סיבובים`,
           `${room.settings.roundDurationSec} שניות לסיבוב`,
+          ...(autoAdvanceSec > 0 ? [`מעבר אוטומטי ${autoAdvanceSec} שנ׳`] : []),
         ];
         const customSummaryLine =
           activeMode === "custom" && customRuleLabels.length > 0
@@ -2452,6 +2719,11 @@ export function createLobbyScreen(
   return {
     element: main,
     patch,
+    resetClaimPending: () => {
+      if (!isClaimingSeat) return;
+      isClaimingSeat = false;
+      syncSpectatorClaimCard(currentRoom, currentPeerStatusForClaim);
+    },
     dispose: () => {
       disposed = true;
       soloAvatarControls?.dispose();
