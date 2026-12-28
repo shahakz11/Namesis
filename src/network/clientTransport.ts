@@ -99,6 +99,7 @@ export interface ClientTransport {
   updateAvatar?(avatarEmoji: AvatarEmoji, avatarColor: AvatarColor): boolean;
   sendReaction?(emoji: ReactionEmoji): boolean;
   updateNickname?(nickname: string): boolean;
+  setReady?(ready: boolean): boolean;
   claimSeat?(nickname?: string, avatar?: PlayerAvatar): boolean;
   submitGuess(round: number, guess: string): Promise<boolean>;
   leave(): void;
@@ -1211,6 +1212,21 @@ export function createClientTransport(
         return false;
       }
       nickname = trimmed;
+      return sendClientMessage(msg);
+    },
+
+    setReady(ready: boolean): boolean {
+      if (disposed || kicked || leftIntentionally || currentStatus !== "ready") {
+        return false;
+      }
+      const msg: ClientToHostMessage = {
+        type: "SET_READY",
+        playerId,
+        ready,
+      };
+      if (!isValidClientMessage(msg)) {
+        return false;
+      }
       return sendClientMessage(msg);
     },
 
