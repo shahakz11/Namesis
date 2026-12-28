@@ -1,11 +1,3 @@
-import type { Config, Context } from "@netlify/functions";
-import { getStore } from "@netlify/blobs";
-
-export const config: Config = {
-  path: "/api/room",
-};
-
-const STORE_NAME = "namesis-rooms";
 const ROOM_TTL_MS = 2 * 60 * 60 * 1000; // 2 hours
 const MAX_INBOX_SIZE = 200;
 const MAX_OUTBOX_PER_SENDER = 50;
@@ -36,16 +28,15 @@ interface StoredRoomState {
   latestRoomByPlayer: Record<string, RoomSnapshotEntry>;
 }
 
-interface BlobStoreLike {
+interface RoomStoreLike {
   get(key: string): Promise<string | null>;
   set(key: string, value: string, options?: { onlyIfNew?: boolean }): Promise<boolean>;
   delete(key: string): Promise<void>;
 }
 
-// Safe in-memory fallback for local unit tests when Netlify Blobs env is absent
 const memoryStoreMap = new Map<string, string>();
 
-const memoryStore: BlobStoreLike = {
+const memoryStore: RoomStoreLike = {
   async get(key: string): Promise<string | null> {
     return memoryStoreMap.get(key) ?? null;
   },
@@ -63,29 +54,6 @@ const memoryStore: BlobStoreLike = {
 
 export function resetMemoryStoreForTests(): void {
   memoryStoreMap.clear();
-}
-
-function resolveStore(): BlobStoreLike {
-  try {
-    const store = getStore(STORE_NAME);
-    return {
-      async get(key: string): Promise<string | null> {
-        const val = await store.get(key, { type: "text" });
-        return typeof val === "string" ? val : null;
-      },
-      async set(key: string, value: string, options?: { onlyIfNew?: boolean }): Promise<boolean> {
-        const result = options?.onlyIfNew
-          ? await store.set(key, value, { onlyIfNew: true })
-          : await store.set(key, value);
-        return result.modified;
-      },
-      async delete(key: string): Promise<void> {
-        await store.delete(key);
-      },
-    };
-  } catch {
-    return memoryStore;
-  }
 }
 
 function jsonResponse(body: Record<string, unknown>, status = 200): Response {
@@ -113,7 +81,7 @@ function roomKey(code: string): string {
   return `room:${code}`;
 }
 
-async function loadRoom(store: BlobStoreLike, code: string): Promise<StoredRoomState | null> {
+async function loadRoom(store: RoomStoreLike, code: string): Promise<StoredRoomState | null> {
   const raw = await store.get(roomKey(code));
   if (!raw) return null;
   try {
@@ -133,13 +101,13 @@ async function loadRoom(store: BlobStoreLike, code: string): Promise<StoredRoomS
   }
 }
 
-async function saveRoom(store: BlobStoreLike, code: string, state: StoredRoomState): Promise<void> {
+async function saveRoom(store: RoomStoreLike, code: string, state: StoredRoomState): Promise<void> {
   state.updatedAt = Date.now();
   await store.set(roomKey(code), JSON.stringify(state));
 }
 
 async function createRoomIfAbsent(
-  store: BlobStoreLike,
+  store: RoomStoreLike,
   code: string,
   state: StoredRoomState,
 ): Promise<boolean> {
@@ -152,7 +120,7 @@ type HostRoomAuthResult =
   | { ok: false; response: Response };
 
 async function loadAuthorizedHostRoom(
-  store: BlobStoreLike,
+  store: RoomStoreLike,
   code: string,
   hostToken: unknown,
   missingResponse?: () => Response,
@@ -175,7 +143,7 @@ async function loadAuthorizedHostRoom(
   return { ok: true, room };
 }
 
-export default async function handler(req: Request, _context?: Context): Promise<Response> {
+export default async function handler(req: Request): Promise<Response> {
   if (req.method === "OPTIONS") {
     return new Response(null, {
       status: 204,
@@ -206,7 +174,7 @@ export default async function handler(req: Request, _context?: Context): Promise
     return jsonResponse({ ok: false, error: "INVALID_ROOM_CODE" }, 400);
   }
 
-  const store = resolveStore();
+  const store = memoryStore;
 
   switch (action) {
     case "host_open": {
@@ -220,7 +188,6 @@ export default async function handler(req: Request, _context?: Context): Promise
         if (existing.hostToken !== hostToken) {
           return jsonResponse({ ok: false, error: "ROOM_ALREADY_EXISTS" }, 409);
         }
-        // Idempotent refresh from the same hostToken without wiping active queues
         await saveRoom(store, code, existing);
         return jsonResponse({ ok: true });
       }
@@ -236,7 +203,6 @@ export default async function handler(req: Request, _context?: Context): Promise
       };
       const created = await createRoomIfAbsent(store, code, fresh);
       if (!created) {
-        // Another concurrent host_open won the create race; verify ownership
         const raced = await loadRoom(store, code);
         if (raced && raced.hostToken === hostToken) {
           await saveRoom(store, code, raced);
@@ -249,9 +215,10 @@ export default async function handler(req: Request, _context?: Context): Promise
 
     case "host_poll": {
       const hostToken = body["hostToken"];
-      const afterSeq = typeof body["afterSeq"] === "number" && Number.isFinite(body["afterSeq"])
-        ? body["afterSeq"]
-        : 0;
+      const afterSeq =
+        typeof body["afterSeq"] === "number" && Number.isFinite(body["afterSeq"])
+          ? body["afterSeq"]
+          : 0;
 
       const auth = await loadAuthorizedHostRoom(store, code, hostToken);
       if (!auth.ok) return auth.response;
@@ -261,11 +228,8 @@ export default async function handler(req: Request, _context?: Context): Promise
       if (afterSeq > 0 && room.inbox.some((m) => m.seq <= afterSeq)) {
         room.inbox = room.inbox.filter((m) => m.seq > afterSeq);
         await saveRoom(store, code, room);
-      } else {
-        // Refresh TTL periodically on poll
-        if (Date.now() - room.updatedAt > 60_000) {
-          await saveRoom(store, code, room);
-        }
+      } else if (Date.now() - room.updatedAt > 60_000) {
+        await saveRoom(store, code, room);
       }
 
       return jsonResponse({ ok: true, messages });
@@ -358,9 +322,10 @@ export default async function handler(req: Request, _context?: Context): Promise
     case "client_poll": {
       const senderId = body["senderId"];
       const playerId = isNonEmptyString(body["playerId"]) ? body["playerId"] : null;
-      const afterSeq = typeof body["afterSeq"] === "number" && Number.isFinite(body["afterSeq"])
-        ? body["afterSeq"]
-        : 0;
+      const afterSeq =
+        typeof body["afterSeq"] === "number" && Number.isFinite(body["afterSeq"])
+          ? body["afterSeq"]
+          : 0;
 
       if (!isNonEmptyString(senderId)) {
         return jsonResponse({ ok: false, error: "INVALID_SENDER" }, 400);

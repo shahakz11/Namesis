@@ -88,16 +88,20 @@ Or via CLI:
 npx vercel --prod
 ```
 
-### Deploy to Netlify
+### Deploy to Google Cloud Run (Antigravity App)
 
-1. Push this repository to your Git provider.
-2. Import the repository in [Netlify](https://app.netlify.com/start) — `netlify.toml` configures `npm run build`, `dist` publish directory, security headers, and SPA redirects automatically.
-3. Click **Deploy site**.
+1. Push to `main` — [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml) runs `npm ci`, `npm run typecheck`, `npm test`, `npm run build`, and deploys to Google Cloud Run (`namesis` in `europe-west3`).
+2. Configure `GCP_WORKLOAD_IDENTITY_PROVIDER` and `GCP_SERVICE_ACCOUNT` in GitHub repository secrets for automated CI/CD deploys.
 
-Or via CLI:
+Or deploy directly via `gcloud`:
 
 ```bash
-npx netlify deploy --prod
+npm ci && npm run build && npm prune --omit=dev
+CLOUDSDK_CORE_INTERACTIVE_UX_STYLE=OFF gcloud alpha run deploy namesis \
+  --project=famous-continuum-5c43l \
+  --source . --no-build --base-image=nodejs22 --run-upload \
+  --region=europe-west3 --allow-unauthenticated \
+  --max=1 --no-cpu-boost --labels=managed-by=antigravity --quiet
 ```
 
 ### Any Static Host
@@ -118,4 +122,5 @@ Run `npm run build` and upload the generated `dist/` directory to Cloudflare Pag
 | `public/manifest.webmanifest` | Hebrew RTL PWA manifest |
 | `public/robots.txt` | Crawler allow-all directive |
 | `vercel.json` | Vercel build, security headers, asset caching & SPA rewrite |
-| `netlify.toml` | Netlify build, security headers, asset caching & SPA redirect |
+| `.github/workflows/deploy.yml` | GitHub Actions workflow for Google Cloud Run deployment |
+| `server/index.ts` / `server/room.ts` | Node.js static + `/api/room` relay server for Cloud Run |
