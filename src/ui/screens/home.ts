@@ -52,6 +52,7 @@ import {
   formatCount,
   formatNumber,
   icon,
+  renderCountryLabel,
   setFieldError,
   transferFocusIfContained,
 } from "../dom";
@@ -723,9 +724,6 @@ export function createHomeScreen(
   const getTaglineText = (country: GameCountry): string =>
     country === "US" ? t("country.us.homeTagline") : t("country.il.homeTagline");
 
-  const getCountrySelectorText = (country: GameCountry): string =>
-    country === "US" ? t("country.us.selector") : t("country.il.selector");
-
   const getCountryShortText = (country: GameCountry): string =>
     country === "US" ? t("country.us.short") : t("country.il.short");
 
@@ -766,27 +764,31 @@ export function createHomeScreen(
     },
     ...GAME_COUNTRIES.map((code) => {
       const selected = code === activeCountry;
-      const btn = el("button", {
-        id: `btn-home-country-${code}`,
-        className: homeCountryPillClass(selected),
-        text: getCountrySelectorText(code),
-        attrs: {
-          type: "button",
-          "aria-pressed": String(selected),
-        },
-        dataset: { homeCountry: code },
-        on: {
-          click: () => {
-            if (activeCountry === code) return;
-            activeCountry = code;
-            syncHomeCountryUi();
-            callbacks.onCountryChange?.(code);
-            announcePolite(
-              t("country.selectedAnnouncement", { country: getCountryShortText(code) }),
-            );
+      const meta = getCountryMeta(code);
+      const btn = el(
+        "button",
+        {
+          id: `btn-home-country-${code}`,
+          className: homeCountryPillClass(selected),
+          attrs: {
+            type: "button",
+            "aria-pressed": String(selected),
+          },
+          dataset: { homeCountry: code },
+          on: {
+            click: () => {
+              if (activeCountry === code) return;
+              activeCountry = code;
+              syncHomeCountryUi();
+              callbacks.onCountryChange?.(code);
+              announcePolite(
+                t("country.selectedAnnouncement", { country: getCountryShortText(code) }),
+              );
+            },
           },
         },
-      });
+        renderCountryLabel({ flag: meta.flag, shortLabel: getCountryShortText(code) }),
+      );
       countryButtons.set(code, btn);
       return btn;
     }),

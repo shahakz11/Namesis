@@ -19,6 +19,7 @@ type AvatarPickerModule = typeof import("./components/avatarPicker");
 type NameInsightsCardModule = typeof import("./components/nameInsightsCard");
 type NameInsightsDataModule = typeof import("@/data/nameInsights");
 type ReactionsModule = typeof import("./components/reactions");
+type HostStatusBannerModule = typeof import("./components/hostStatusBanner");
 type ScoringEngineModule = typeof import("@/engine/scoring");
 type DatabaseEngineModule = typeof import("@/engine/database");
 
@@ -35,6 +36,7 @@ export interface DeferredModulesRegistry {
   nameInsightsCard?: NameInsightsCardModule;
   nameInsights?: NameInsightsDataModule;
   reactions?: ReactionsModule;
+  hostStatusBanner?: HostStatusBannerModule;
   scoringEngine?: ScoringEngineModule;
   databaseEngine?: DatabaseEngineModule;
 }
@@ -126,6 +128,9 @@ export const nameInsightsDataLoader = createLazyModuleLoader<NameInsightsDataMod
 export const reactionsLoader = createLazyModuleLoader<ReactionsModule>(
   () => import("./components/reactions"),
 );
+export const hostStatusBannerLoader = createLazyModuleLoader<HostStatusBannerModule>(
+  () => import("./components/hostStatusBanner"),
+);
 export const scoringEngineLoader = createLazyModuleLoader<ScoringEngineModule>(
   () => import("@/engine/scoring"),
 );
@@ -146,6 +151,7 @@ export function registerLoadedDeferredModules(registry: DeferredModulesRegistry)
   if (registry.nameInsightsCard) nameInsightsCardLoader.register(registry.nameInsightsCard);
   if (registry.nameInsights) nameInsightsDataLoader.register(registry.nameInsights);
   if (registry.reactions) reactionsLoader.register(registry.reactions);
+  if (registry.hostStatusBanner) hostStatusBannerLoader.register(registry.hostStatusBanner);
   if (registry.scoringEngine) scoringEngineLoader.register(registry.scoringEngine);
   if (registry.databaseEngine) databaseEngineLoader.register(registry.databaseEngine);
 }
@@ -163,6 +169,7 @@ export function resetLoadedDeferredModules(): void {
   nameInsightsCardLoader.reset();
   nameInsightsDataLoader.reset();
   reactionsLoader.reset();
+  hostStatusBannerLoader.reset();
   scoringEngineLoader.reset();
   databaseEngineLoader.reset();
 }

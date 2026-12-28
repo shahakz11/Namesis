@@ -97,6 +97,7 @@ export interface HostTransportCallbacks {
     avatarColor: AvatarColor,
   ) => void;
   onClientUpdateNickname?: (playerId: string, nickname: string) => void;
+  onClientSetReady?: (playerId: string, ready: boolean) => void;
   onClientClaimSeat?: (
     playerId: string,
     nickname?: string,
@@ -1598,6 +1599,22 @@ export function createHostTransport(
         }
         lastNicknameUpdateAt.set(boundId, now);
         callbacks.onClientUpdateNickname?.(boundId, msg.nickname);
+        return;
+      }
+
+      case "SET_READY": {
+        const boundId = requireBoundPlayer(msg.playerId, "יש להצטרף לחדר לפני סימון מוכנות");
+        if (!boundId) return;
+        if (boundRoles.get(boundId) === "spectator") return;
+        if (latestRoom && latestRoom.phase !== "lobby") {
+          sendReply({
+            type: "ERROR",
+            code: "INVALID_PHASE",
+            message: "ניתן לסמן מוכנות רק בלובי",
+          });
+          return;
+        }
+        callbacks.onClientSetReady?.(boundId, msg.ready);
         return;
       }
 

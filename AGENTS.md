@@ -4,8 +4,7 @@ Instructions for coding agents and contributors working on **Namesis**.
 
 ## Runtime & Environment
 
-- **Node.js 22 LTS** (`>=22.22.2`), matching `.nvmrc`, `package.json` (`engines.node`), `netlify.toml` (`NODE_VERSION = "22"`), `.github/workflows/ci.yml`, and `@types/node` `^22.20.8` in `package.json`.
-- Installed Netlify packages (`@netlify/functions` and `@netlify/blobs`) require Node.js `>=22.12.0`.
+- **Node.js 22 LTS** (`>=22.22.2`), matching `.nvmrc`, `package.json` (`engines.node`), `.github/workflows/ci.yml`, `.github/workflows/deploy.yml`, and `@types/node` `^22.20.8` in `package.json`.
 
 ## Local Verification (CI Parity)
 
@@ -30,11 +29,11 @@ Command details:
 - `npm run typecheck` — runs `tsc --noEmit` against the root `tsconfig.json`.
 - `npm run check` — runs unified strict Biome linting, formatting, and import-order checks with warnings treated as errors (`biome check --error-on-warnings .`). Use `npm run lint` or `npm run format:check` for ad-hoc checks and `npm run format` to auto-format.
 - `npm test` — runs the Vitest unit test suite (`vitest run`).
-- `npm run build` — runs `tsc --noEmit && vite build` for fast local bundling and preview workflows.
-- `npm run build:deploy` — runs `npm test && npm run build` (the test-gated deployment command configured in `netlify.toml` and `vercel.json`).
+- `npm run build` — runs `tsc --noEmit && vite build && tsc -p tsconfig.server.json` (used for local bundling and Google Cloud Run deployments in `.github/workflows/deploy.yml`).
+- `npm run build:deploy` — runs `npm test && npm run build` (the test-gated deployment command configured in `.github/workflows/deploy.yml` and `vercel.json`).
 - `npx lint-staged` — runs the configured pre-commit checks against currently staged files (`lint-staged.config.mjs`).
 
-Both `npm run typecheck` and `npm run build` typecheck `src`, `netlify`, `tests`, and `vite.config.ts` with `tsc --noEmit`. All blocking commands (`npm run audit:prod`, `npm run audit`, `npm run typecheck`, `npm run check`, `npm test`, `npm run build`, and `npm run build:deploy`) must exit with status `0`.
+Both `npm run typecheck` and `npm run build` typecheck `src`, `server`, `tests`, and `vite.config.ts` with `tsc --noEmit`. All blocking commands (`npm run audit:prod`, `npm run audit`, `npm run typecheck`, `npm run check`, `npm test`, `npm run build`, and `npm run build:deploy`) must exit with status `0`.
 
 ## Pre-Commit Hooks
 
@@ -68,25 +67,25 @@ Note: `PR_AUTO_UPDATE_TOKEN` intentionally omits `Workflows: Read and write` to 
 3. Confirm zero drift by running **Sync Branch Protection** with `dry_run: true` (or verifying the next scheduled `06:00 UTC` audit passes).
 4. Confirm automatic PR updates by pushing to `main` (or running **Actions -> Auto-Update PRs -> Run workflow**) and verifying eligible open non-draft PRs update and re-run `CI Gate (All Tests & Builds)`, `Lint Gate (All Checks)`, `Deploy PR Verification Gate`, and `npm Audit`.
 
-### Netlify Production Deployment Secrets
+### Google Cloud Run Production Deployment Secrets
 
-Production deployments in `.github/workflows/deploy.yml` (`deploy-production`) are bound to the GitHub `production` environment while keeping least-privilege `permissions: contents: read`. If either secret is unset, `Verify Netlify deployment secrets` fails closed (exit `1`) with an `::error::` annotation and a `GITHUB_STEP_SUMMARY` note.
+Production deployments in `.github/workflows/deploy.yml` (`deploy-production`) are bound to the GitHub `production` environment and authenticate via Workload Identity Federation (`permissions: contents: read`, `id-token: write` scoped to `deploy-production`).
 
 | Secret | Scope | Purpose |
 | --- | --- | --- |
-| `NETLIFY_AUTH_TOKEN` | `production` environment secret | Personal access token used by `netlify deploy --prod --dir=dist` to authenticate with Netlify. |
-| `NETLIFY_SITE_ID` | `production` environment secret | Target Netlify site API ID for production deployments of `shahakz11/Namesis`. |
+| `GCP_WORKLOAD_IDENTITY_PROVIDER` | Repository / `production` environment secret | Workload Identity Provider resource name used by `google-github-actions/auth@v2`. |
+| `GCP_SERVICE_ACCOUNT` | Repository / `production` environment secret | Service account email authorized to deploy the `namesis` Cloud Run service (`famous-continuum-5c43l` / `europe-west3`). |
 
 #### Provisioning & Manual Verification
 
 1. Under **Settings -> Environments**, create the `production` environment and configure **Deployment branches and tags** to **Selected branches and tags**, adding a branch rule for `main` only (so `workflow_dispatch` runs from non-`main` branches cannot access production secrets).
-2. Under **Settings -> Environments -> production -> Environment secrets**, add `NETLIFY_AUTH_TOKEN` and `NETLIFY_SITE_ID`. Never commit these values to the repository.
-3. Open **Actions -> Deploy -> Run workflow** (`workflow_dispatch`) targeting `main` and confirm `Deploy Production (Netlify)` completes `npm run check`, `npm run build:deploy`, and `netlify deploy --prod --dir=dist` with a green run.
+2. Configure `GCP_WORKLOAD_IDENTITY_PROVIDER` and `GCP_SERVICE_ACCOUNT` in repository or `production` environment secrets. Never commit these values to the repository.
+3. Open **Actions -> Deploy -> Run workflow** (`workflow_dispatch`) targeting `main` and confirm `Build & Deploy to Cloud Run` completes `npm run check`, `npm run build:deploy`, `npm prune --omit=dev`, and `gcloud alpha run deploy` with a green run.
 4. Confirm a deployment entry is recorded under the repository's **Deployments** view for the `production` environment.
 
 ## Guardrails
 
 - Keep strict TypeScript compiler options in `tsconfig.json` intact.
 - Do not remove, skip, or weaken existing Vitest unit tests or Biome lint rules to mask failures.
-- Keep all GitHub Actions workflows least-privilege (`permissions: contents: read`) and passing `actionlint`.
+- Keep `.github/workflows/ci.yml` least-privilege (`permissions: contents: read`) and free of deployment secrets (Google Cloud Run deployment lives in `.github/workflows/deploy.yml`), and keep all workflows passing `actionlint`.
 - Keep required branch-protection check names in `.github/rulesets/main-branch-protection.json` aligned with the workflow check jobs (`CI Gate (All Tests & Builds)`, `Lint Gate (All Checks)`, `Deploy PR Verification Gate`, and `npm Audit`).

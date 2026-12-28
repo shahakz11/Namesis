@@ -108,7 +108,7 @@ import {
   sanitizeRoomCode,
 } from "@/types";
 import { announcePolite, mountAnnouncerScope } from "./announcer";
-import { createHostStatusBanner, isHostBannerAlertStatus } from "./components/hostStatusBanner";
+import type { HostBannerAlertStatus, HostStatusBannerView } from "./components/hostStatusBanner";
 import type { ReactionOverlayHandle } from "./components/reactions";
 import {
   createScreenRecoveryCard,
@@ -119,6 +119,7 @@ import {
   clientTransportLoader,
   countdownScreenLoader,
   databaseEngineLoader,
+  hostStatusBannerLoader,
   hostTransportLoader,
   inputScreenLoader,
   lobbyScreenLoader,
@@ -1231,18 +1232,53 @@ export function mountNamesisApp(
     hostTransport.reconnect();
   };
 
-  const hostStatusBanner = createHostStatusBanner({
-    onReconnect: handleHostReconnect,
-  });
+  const isHostAlertStatus = (status: PeerStatus): status is HostBannerAlertStatus =>
+    status === "reconnecting" || status === "offline" || status === "error";
+
+  let hostStatusBanner: HostStatusBannerView | null = null;
+  const ensureHostStatusBanner = (
+    mod: typeof import("./components/hostStatusBanner"),
+  ): HostStatusBannerView => {
+    if (!hostStatusBanner) {
+      hostStatusBanner = mod.createHostStatusBanner({
+        onReconnect: handleHostReconnect,
+      });
+      if (screenMount.parentNode === root) {
+        root.insertBefore(hostStatusBanner.element, screenMount);
+      }
+    }
+    return hostStatusBanner;
+  };
 
   const syncHostStatusBanner = (): void => {
-    const showBanner =
+    const alertStatus: HostBannerAlertStatus | null =
       screen === "room" &&
       room !== null &&
       role === "host" &&
       !isSoloSession &&
-      isHostBannerAlertStatus(peerStatus);
-    hostStatusBanner.update(showBanner && isHostBannerAlertStatus(peerStatus) ? peerStatus : null);
+      isHostAlertStatus(peerStatus)
+        ? peerStatus
+        : null;
+    if (hostStatusBanner) {
+      hostStatusBanner.update(alertStatus);
+      return;
+    }
+    if (!alertStatus) return;
+    const loaded = hostStatusBannerLoader.get();
+    if (loaded) {
+      ensureHostStatusBanner(loaded).update(alertStatus);
+      return;
+    }
+    void hostStatusBannerLoader
+      .load()
+      .then((mod) => {
+        if (disposed) return;
+        ensureHostStatusBanner(mod);
+        syncHostStatusBanner();
+      })
+      .catch(() => {
+        // Best-effort status banner; ignore transient chunk load errors.
+      });
   };
 
   const screenMount = el("main", {
@@ -1251,29 +1287,37 @@ export function mountNamesisApp(
     attrs: { tabindex: "-1" },
   });
 
+  const preloadedHostBanner = hostStatusBannerLoader.get();
+  if (preloadedHostBanner) {
+    hostStatusBanner = preloadedHostBanner.createHostStatusBanner({
+      onReconnect: handleHostReconnect,
+    });
+  }
+
   let reactionOverlay: ReactionOverlayHandle | null = null;
-  const ensureReactionOverlay = (): ReactionOverlayHandle | null => {
-    if (reactionOverlay) return reactionOverlay;
-    const mod = reactionsLoader.get();
-    if (!mod) return null;
-    reactionOverlay = mod.createReactionOverlay();
-    root.insertBefore(reactionOverlay.element, toastRegion);
+  const ensureReactionOverlay = (
+    mod: typeof import("./components/reactions"),
+  ): ReactionOverlayHandle => {
+    if (!reactionOverlay) {
+      reactionOverlay = mod.createReactionOverlay();
+      root.insertBefore(reactionOverlay.element, toastRegion);
+    }
     return reactionOverlay;
   };
   const pushReactionBurst = (burst: ReactionBurst): void => {
-    const overlay = ensureReactionOverlay();
-    if (overlay) {
-      overlay.pushBurst(burst);
+    const loaded = reactionsLoader.get();
+    if (loaded) {
+      ensureReactionOverlay(loaded).pushBurst(burst);
       return;
     }
     void reactionsLoader
       .load()
-      .then(() => {
+      .then((mod) => {
         if (disposed || !room || !isReactionPhase(room.phase)) return;
-        ensureReactionOverlay()?.pushBurst(burst);
+        ensureReactionOverlay(mod).pushBurst(burst);
       })
       .catch(() => {
-        // Ignore best-effort reaction overlay chunk load failures
+        // Best-effort ephemeral reaction overlay; ignore transient load errors.
       });
   };
   const localHostReactionTimestamps: number[] = [];
@@ -1281,15 +1325,11 @@ export function mountNamesisApp(
   const LOCAL_HOST_REACTION_WINDOW_MS = 10_000;
   const LOCAL_HOST_REACTION_MAX_PER_WINDOW = 6;
 
-  root.append(
-    auroraLayer,
-    skipLink,
-    topNav,
-    hostStatusBanner.element,
-    screenMount,
-    toastRegion,
-    modalRoot,
-  );
+  root.append(auroraLayer, skipLink, topNav);
+  if (hostStatusBanner) {
+    root.append(hostStatusBanner.element);
+  }
+  root.append(screenMount, toastRegion, modalRoot);
   const unmountRootAnnouncer = mountAnnouncerScope(root, "root");
 
   let lastHeaderLockState: boolean | null = null;
@@ -1889,9 +1929,10 @@ export function mountNamesisApp(
     scoringEngineLoader.prefetch();
     databaseEngineLoader.prefetch();
 
-    // Admit any mid-round joiners cleanly for the upcoming round
+    // Admit any mid-round joiners cleanly for the upcoming round and clear lobby readiness
     for (const p of Object.values(room.players)) {
       p.joinedMidRound = false;
+      p.ready = false;
     }
 
     room.roundToken += 1;
@@ -2831,6 +2872,7 @@ export function mountNamesisApp(
       p.firstPlaceCount = 0;
       p.bestRarityCount = null;
       p.joinedMidRound = false;
+      p.ready = false;
     }
 
     if (room.spectators) {
@@ -3089,7 +3131,7 @@ export function mountNamesisApp(
         if (disposed || !room || role !== "host") return;
         const wasDropped = hostHadConnectionDrop;
         peerStatus = status;
-        if (isHostBannerAlertStatus(status)) {
+        if (isHostAlertStatus(status)) {
           hostHadConnectionDrop = true;
         } else if (status === "ready" && wasDropped) {
           hostHadConnectionDrop = false;
@@ -3144,6 +3186,7 @@ export function mountNamesisApp(
             return { accepted: false, reason: "שחקן עם מזהה זה כבר מחובר לחדר" };
           }
           existing.connected = true;
+          existing.ready = false;
           if (room.phase === "lobby" && avatar) {
             if (isValidAvatarEmoji(avatar.emoji)) existing.avatarEmoji = avatar.emoji;
             if (isValidAvatarColor(avatar.color)) existing.avatarColor = avatar.color;
@@ -3278,6 +3321,7 @@ export function mountNamesisApp(
           avatarColor: isValidAvatarColor(avatar?.color) ? avatar.color : fallbackAvatar.color,
           connected: true,
           joinedMidRound: midRound,
+          ready: false,
           streak: 0,
           validRounds: 0,
           firstPlaceCount: 0,
@@ -3319,6 +3363,17 @@ export function mountNamesisApp(
         const resolved = disambiguateNickname(trimmed, room.players, playerId);
         if (target.nickname === resolved && trimmed === resolved) return;
         target.nickname = resolved;
+        broadcastHostRoom();
+        patchActiveRoomView();
+      },
+      onClientSetReady: (playerId, ready) => {
+        if (!room || role !== "host" || room.phase !== "lobby") return;
+        if (isReservedLocalPlayerId(playerId)) return;
+        if (getOwnRecordValue(room.spectators, playerId)) return;
+        const target = getOwnRecordValue(room.players, playerId);
+        if (!target || target.isHost || target.isBot || !target.connected) return;
+        if (Boolean(target.ready) === ready) return;
+        target.ready = ready;
         broadcastHostRoom();
         patchActiveRoomView();
       },
@@ -3376,6 +3431,7 @@ export function mountNamesisApp(
           avatarEmoji: isValidAvatarEmoji(avatar?.emoji) ? avatar.emoji : fallbackAvatar.emoji,
           avatarColor: isValidAvatarColor(avatar?.color) ? avatar.color : fallbackAvatar.color,
           connected: true,
+          ready: false,
           joinedMidRound: false,
           streak: 0,
           validRounds: 0,
@@ -3443,6 +3499,7 @@ export function mountNamesisApp(
         const p = getOwnRecordValue(room.players, playerId);
         if (!p || p.isHost || p.isBot) return;
         p.connected = false;
+        p.ready = false;
         syncHostAfterPlayerDeparture();
       },
     });
@@ -5008,6 +5065,17 @@ export function mountNamesisApp(
                   nickname: trimmed,
                   savedAt: Date.now(),
                 });
+              }
+            },
+            onToggleReady: (ready) => {
+              if (room?.phase !== "lobby") return;
+              if (role !== "player" || !localPlayerId || !clientTransport) return;
+              const sent = clientTransport.setReady?.(ready);
+              if (sent === false) return;
+              const selfPlayer = getOwnRecordValue(room.players, localPlayerId);
+              if (selfPlayer && !selfPlayer.isHost && !selfPlayer.isBot) {
+                selfPlayer.ready = ready;
+                lobbyView.patch(room, peerStatus);
               }
             },
             onClaimSeat: (nextNickname, nextAvatar) => {
