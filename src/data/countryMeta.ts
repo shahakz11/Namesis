@@ -21,7 +21,9 @@ export interface CountryMetadata {
   code: GameCountry;
   flag: string;
   shortLabel: string;
+  /** @deprecated Use `renderCountryLabel(meta)` from `@/ui/dom` so the flag emoji is `aria-hidden="true"`. */
   selectorLabel: string;
+  /** @deprecated Use `renderCountryLabel(meta)` from `@/ui/dom` so the flag emoji is `aria-hidden="true"`. */
   guestBadge: string;
   datasetSourceShort: string;
   datasetName: string;
