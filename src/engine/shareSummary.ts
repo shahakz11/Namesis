@@ -1,4 +1,5 @@
 import { getCountryMeta } from "@/data/countryMeta";
+import { buildDailyChallengeUrl, extractDailyChallengeFromUrl } from "@/network/url";
 import { DEFAULT_UI_LOCALE, type RoomState, type UiLocale } from "@/types";
 import {
   type CountryCalibrationInput,
@@ -55,7 +56,7 @@ export function formatDailyShareSummary(
   const cal = getCountryCalibration(calibration);
   const resolvedLocale: UiLocale = locale ?? DEFAULT_UI_LOCALE;
   const numberLocale = locale ? getNumberLocale(locale) : cal.locale;
-  const cleanShareUrl = normalizeShareUrl(input.shareUrl);
+  const cleanShareUrl = normalizeShareUrl(input.shareUrl, { preserveDailyParams: true });
   const puzzleNum = Math.max(1, Math.floor(input.puzzleNumber));
   const formattedScore = Math.max(0, Math.floor(input.score)).toLocaleString(numberLocale);
   const grid = formatDailyRarityGrid(input.rounds);
@@ -107,7 +108,7 @@ export interface FormatShareSummaryOptions {
 
 const DEFAULT_SHARE_URL = "https://namesis.app";
 
-function normalizeShareUrl(rawUrl: string): string {
+function normalizeShareUrl(rawUrl: string, options?: { preserveDailyParams?: boolean }): string {
   const trimmed = String(rawUrl || "").trim();
   if (!trimmed) return DEFAULT_SHARE_URL;
 
@@ -122,15 +123,23 @@ function normalizeShareUrl(rawUrl: string): string {
     return DEFAULT_SHARE_URL;
   }
 
-  parsed.search = "";
-  parsed.hash = "";
   const cleanPath = parsed.pathname.replace(/\/+$/, "") || "/";
-  return `${parsed.origin}${cleanPath}`;
+  const baseUrl = `${parsed.origin}${cleanPath}`;
+
+  if (options?.preserveDailyParams && parsed.search) {
+    const dailyParams = extractDailyChallengeFromUrl(trimmed);
+    if (dailyParams) {
+      return buildDailyChallengeUrl(baseUrl, dailyParams) ?? baseUrl;
+    }
+  }
+
+  return baseUrl;
 }
 
 /**
  * Formats a WhatsApp/Telegram-ready post-game summary per docs/GAME_SPEC.md §7.5.
- * Always emits a clean base app URL (stripping `?query` and `#hash`).
+ * Emits a clean base app URL (stripping `?query` and `#hash`) for Solo/Party matches,
+ * while preserving validated Daily Challenge query parameters when `options.dailyChallenge` is set.
  * When `options.dailyChallenge` is set, outputs a spoiler-free `Namesis #N` rarity emoji grid.
  * When `options.soloMode` is true, formats a solo-challenge recap with the clean base URL.
  */
@@ -170,7 +179,7 @@ export function formatShareSummary(
         score,
         streak: options.dailyChallenge.streak,
         rounds,
-        shareUrl: cleanShareUrl,
+        shareUrl,
       },
       cal,
       explicitLocale,

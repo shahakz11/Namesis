@@ -16,10 +16,12 @@ import { getActiveAnnouncerElement } from "@/ui/announcer";
 import { mountNamesisApp } from "@/ui/app";
 import { AVATAR_PICKER_LOAD_ERROR_MESSAGE } from "@/ui/components/avatarControlGroup";
 import * as avatarPicker from "@/ui/components/avatarPicker";
+import * as dailyChallengeBanner from "@/ui/components/dailyChallengeBanner";
 import * as hostStatusBanner from "@/ui/components/hostStatusBanner";
 import * as nameInsightsCard from "@/ui/components/nameInsightsCard";
 import * as reactions from "@/ui/components/reactions";
 import { SCREEN_RECOVERY_TITLE } from "@/ui/components/screenRecoveryCard";
+import * as soloCareerStrip from "@/ui/components/soloCareerStrip";
 import {
   avatarPickerLoader,
   clientTransportLoader,
@@ -94,6 +96,8 @@ describe("async chunk loaders and race-free guards", () => {
       reactions,
       audio,
       hostStatusBanner,
+      dailyChallengeBanner,
+      soloCareerStrip,
     });
   });
 

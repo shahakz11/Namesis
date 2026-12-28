@@ -23,6 +23,8 @@ type DatabaseModule = typeof import("@/engine/database");
 type ReactionsModule = typeof import("./components/reactions");
 type AudioModule = typeof import("@/audio");
 type HostStatusBannerModule = typeof import("./components/hostStatusBanner");
+type DailyChallengeBannerModule = typeof import("./components/dailyChallengeBanner");
+type SoloCareerStripModule = typeof import("./components/soloCareerStrip");
 
 export interface DeferredModulesRegistry {
   lobby?: LobbyScreenModule;
@@ -41,6 +43,8 @@ export interface DeferredModulesRegistry {
   reactions?: ReactionsModule;
   audio?: AudioModule;
   hostStatusBanner?: HostStatusBannerModule;
+  dailyChallengeBanner?: DailyChallengeBannerModule;
+  soloCareerStrip?: SoloCareerStripModule;
 }
 
 interface LazyModuleLoader<T> {
@@ -140,6 +144,12 @@ export const audioLoader = createLazyModuleLoader<AudioModule>(() => import("@/a
 export const hostStatusBannerLoader = createLazyModuleLoader<HostStatusBannerModule>(
   () => import("./components/hostStatusBanner"),
 );
+export const dailyChallengeBannerLoader = createLazyModuleLoader<DailyChallengeBannerModule>(
+  () => import("./components/dailyChallengeBanner"),
+);
+export const soloCareerStripLoader = createLazyModuleLoader<SoloCareerStripModule>(
+  () => import("./components/soloCareerStrip"),
+);
 
 export function registerLoadedDeferredModules(registry: DeferredModulesRegistry): void {
   if (registry.lobby) lobbyScreenLoader.register(registry.lobby);
@@ -158,6 +168,12 @@ export function registerLoadedDeferredModules(registry: DeferredModulesRegistry)
   if (registry.reactions) reactionsLoader.register(registry.reactions);
   if (registry.audio) audioLoader.register(registry.audio);
   if (registry.hostStatusBanner) hostStatusBannerLoader.register(registry.hostStatusBanner);
+  if (registry.dailyChallengeBanner) {
+    dailyChallengeBannerLoader.register(registry.dailyChallengeBanner);
+  }
+  if (registry.soloCareerStrip) {
+    soloCareerStripLoader.register(registry.soloCareerStrip);
+  }
 }
 
 export function resetLoadedDeferredModules(): void {
@@ -177,4 +193,6 @@ export function resetLoadedDeferredModules(): void {
   reactionsLoader.reset();
   audioLoader.reset();
   hostStatusBannerLoader.reset();
+  dailyChallengeBannerLoader.reset();
+  soloCareerStripLoader.reset();
 }

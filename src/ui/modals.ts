@@ -47,8 +47,10 @@ import {
   type DailyChallengeStorage,
   getDailyResultForDate,
 } from "@/network/storage";
+import type { DailyChallengeDeepLink } from "@/network/url";
 import { type CountryCode, DEFAULT_COUNTRY_CODE, type UiLocale } from "@/types";
 import { announceAssertive, announcePolite, mountAnnouncerScope } from "./announcer";
+import { createDailyChallengeComparisonCard } from "./components/dailyChallengeComparison";
 import { createDailyRarityGrid } from "./components/dailyRarityGrid";
 import { createInvitePanel } from "./components/invitePanel";
 import {
@@ -988,6 +990,7 @@ export interface DailySummaryModalOptions {
   bestStreak: number;
   shareUrl: string;
   country?: CountryCode;
+  challenger?: DailyChallengeDeepLink | null;
   locale?: UiLocale;
   isArchive?: boolean;
   onNotify: (message: string) => void;
@@ -1010,6 +1013,7 @@ export function openDailySummaryModal(
     bestStreak,
     shareUrl,
     country = DEFAULT_COUNTRY_CODE,
+    challenger = null,
     locale,
     isArchive = false,
     onNotify,
@@ -1170,6 +1174,14 @@ export function openDailySummaryModal(
           : null,
       ),
     ),
+    challenger
+      ? createDailyChallengeComparisonCard({
+          id: "daily-modal-challenge-comparison",
+          playerScore: result.score,
+          targetScore: challenger.targetScore,
+          challengerName: challenger.challengerName,
+        })
+      : null,
     el(
       "div",
       {
