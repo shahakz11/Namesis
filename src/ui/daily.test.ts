@@ -1,19 +1,23 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createRoomState,
+  DAILY_ARCHIVE_WINDOW_DAYS,
+  DAILY_LAUNCH_DATE_KEY,
   generateDailyConstraints,
   getDailyDateKey,
   getDailyPuzzleNumber,
+  getPreviousDateKey,
 } from "@/engine";
 import {
   clearDailyChallengeState,
   extractDailyChallengeFromUrl,
+  loadDailyChallengeState,
   recordDailyChallengeResult,
   savePlayerProfile,
 } from "@/network";
 import { mountNamesisApp } from "./app";
 import { createDailyRarityGrid } from "./components/dailyRarityGrid";
-import { openDailySummaryModal } from "./modals";
+import { openDailyHubModal, openDailySummaryModal } from "./modals";
 import { createHomeScreen } from "./screens/home";
 import { createPodiumScreen } from "./screens/podium";
 
@@ -30,7 +34,8 @@ describe("Daily Challenge UI", () => {
   });
 
   afterEach(() => {
-    clearDailyChallengeState();
+    clearDailyChallengeState("IL");
+    clearDailyChallengeState("US");
     localStorage.clear();
     window.history.replaceState(null, "", "/");
     root.remove();
@@ -575,6 +580,200 @@ describe("Daily Challenge UI", () => {
     container.remove();
   });
 
+  it("opens the Daily Hub modal from #home-daily-card even when today's puzzle is unplayed and displays empty state", async () => {
+    const dispose = mountNamesisApp(root);
+
+    const hubBtn = root.querySelector<HTMLButtonElement>("#btn-daily-hub");
+    expect(hubBtn).not.toBeNull();
+    expect(hubBtn?.textContent).toContain("ארכיון וסטטיסטיקה");
+    hubBtn?.click();
+
+    await vi.waitFor(() => {
+      expect(root.querySelector("#daily-hub-modal")).not.toBeNull();
+    });
+
+    const modal = root.querySelector<HTMLDialogElement>("#daily-hub-modal");
+    expect(modal?.getAttribute("aria-modal")).toBe("true");
+    expect(modal?.querySelector("#daily-hub-tablist")?.getAttribute("role")).toBe("tablist");
+    expect(modal?.querySelector("#daily-hub-tab-stats")?.getAttribute("aria-selected")).toBe(
+      "true",
+    );
+    expect(modal?.querySelector("#daily-hub-stats-empty")).not.toBeNull();
+    expect(modal?.querySelector<HTMLElement>("#daily-hub-panel-archive")?.hidden).toBe(true);
+
+    dispose();
+  });
+
+  it("supports keyboard tab navigation, renders career stats + 6-tier rarity bars, and handles archive interactions", () => {
+    const todayKey = "2026-05-12";
+    const yesterdayKey = getPreviousDateKey(todayKey);
+    const twoDaysAgoKey = getPreviousDateKey(yesterdayKey);
+
+    recordDailyChallengeResult(
+      {
+        dateKey: twoDaysAgoKey,
+        puzzleNumber: getDailyPuzzleNumber(twoDaysAgoKey),
+        score: 340,
+        rank: 2,
+        rounds: ["very_rare", "rare", "familiar", "mainstream", "miss"],
+      },
+      Date.parse("2026-05-10T12:00:00Z"),
+      "IL",
+    );
+    recordDailyChallengeResult(
+      {
+        dateKey: yesterdayKey,
+        puzzleNumber: getDailyPuzzleNumber(yesterdayKey),
+        score: 460,
+        rank: 1,
+        rounds: ["legendary", "legendary", "very_rare", "rare", "familiar"],
+      },
+      Date.parse("2026-05-11T12:00:00Z"),
+      "IL",
+    );
+
+    const storage = loadDailyChallengeState(Date.parse("2026-05-12T12:00:00Z"), "IL");
+    const onPlayDate = vi.fn();
+    const onViewResult = vi.fn();
+
+    const handle = openDailyHubModal(root, {
+      country: "IL",
+      todayDateKey: todayKey,
+      storage,
+      onPlayDate,
+      onViewResult,
+    });
+
+    const modal = handle.element;
+    expect(modal.querySelector("#daily-stat-played")?.textContent).toContain("2");
+    expect(modal.querySelector("#daily-stat-winrate")?.textContent).toContain("50%");
+    expect(modal.querySelector("#daily-stat-current-streak")?.textContent).toContain("2");
+    expect(modal.querySelector("#daily-stat-best-streak")?.textContent).toContain("2");
+    expect(modal.querySelector("#daily-stat-avg-score")?.textContent).toContain("400");
+    expect(modal.querySelector("#daily-stat-best-score")?.textContent).toContain("460");
+
+    // Verify all 6 rarity tiers are rendered with accurate counts
+    const expectedCounts: Record<string, string> = {
+      legendary: "2",
+      very_rare: "2",
+      rare: "2",
+      familiar: "2",
+      mainstream: "1",
+      miss: "1",
+    };
+    for (const [tier, expected] of Object.entries(expectedCounts)) {
+      const row = modal.querySelector<HTMLElement>(`[data-rarity-tier="${tier}"]`);
+      expect(row).not.toBeNull();
+      expect(row?.dataset["rarityCount"]).toBe(expected);
+    }
+
+    // Keyboard switch to Archive tab using ArrowLeft
+    const tabList = modal.querySelector<HTMLElement>("#daily-hub-tablist")!;
+    const statsTab = modal.querySelector<HTMLButtonElement>("#daily-hub-tab-stats")!;
+    const archiveTab = modal.querySelector<HTMLButtonElement>("#daily-hub-tab-archive")!;
+    statsTab.focus();
+    tabList.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
+
+    expect(archiveTab.getAttribute("aria-selected")).toBe("true");
+    expect(statsTab.getAttribute("aria-selected")).toBe("false");
+    expect(document.activeElement).toBe(archiveTab);
+    expect(modal.querySelector<HTMLElement>("#daily-hub-panel-stats")?.hidden).toBe(true);
+    expect(modal.querySelector<HTMLElement>("#daily-hub-panel-archive")?.hidden).toBe(false);
+
+    // Archive grid has 30 bounded entries
+    const archiveBtns = Array.from(
+      modal.querySelectorAll<HTMLButtonElement>("#daily-hub-archive-grid button[data-date-key]"),
+    );
+    expect(archiveBtns).toHaveLength(DAILY_ARCHIVE_WINDOW_DAYS);
+    expect(
+      archiveBtns.every((btn) => {
+        const key = btn.dataset["dateKey"] ?? "";
+        return key >= DAILY_LAUNCH_DATE_KEY && key <= todayKey;
+      }),
+    ).toBe(true);
+
+    // Completed date invokes onViewResult
+    const completedBtn = modal.querySelector<HTMLButtonElement>(
+      `#daily-hub-archive-grid button[data-date-key="${yesterdayKey}"]`,
+    )!;
+    expect(completedBtn.dataset["archiveStatus"]).toBe("completed");
+    completedBtn.click();
+    expect(onViewResult).toHaveBeenCalledWith(yesterdayKey);
+    expect(onPlayDate).not.toHaveBeenCalled();
+
+    // Reopen on Archive tab and click an unplayed date -> invokes onPlayDate
+    const handle2 = openDailyHubModal(root, {
+      country: "IL",
+      todayDateKey: todayKey,
+      storage,
+      initialTab: "archive",
+      onPlayDate,
+      onViewResult,
+    });
+    const unplayedDate = getPreviousDateKey(twoDaysAgoKey);
+    const unplayedBtn = handle2.element.querySelector<HTMLButtonElement>(
+      `#daily-hub-archive-grid button[data-date-key="${unplayedDate}"]`,
+    )!;
+    expect(unplayedBtn.dataset["archiveStatus"]).toBe("unplayed");
+    unplayedBtn.click();
+    expect(onPlayDate).toHaveBeenCalledWith(unplayedDate);
+  });
+
+  it("opens the Daily Hub via the Daily Summary modal shortcut and isolates IL vs US stats", async () => {
+    const todayIl = getDailyDateKey(undefined, "IL");
+    recordDailyChallengeResult(
+      {
+        dateKey: todayIl,
+        puzzleNumber: getDailyPuzzleNumber(todayIl),
+        score: 480,
+        rank: 1,
+        rounds: ["legendary", "legendary", "very_rare", "rare", "familiar"],
+      },
+      undefined,
+      "IL",
+    );
+
+    const dispose = mountNamesisApp(root);
+
+    // Open today's IL summary modal, then jump to Daily Hub via shortcut
+    root.querySelector<HTMLButtonElement>("#btn-daily-challenge")?.click();
+    await vi.waitFor(() => {
+      expect(root.querySelector("#daily-summary-modal")).not.toBeNull();
+    });
+    const summaryHubBtn = root.querySelector<HTMLButtonElement>("#btn-daily-summary-hub");
+    expect(summaryHubBtn).not.toBeNull();
+    summaryHubBtn?.click();
+
+    await vi.waitFor(() => {
+      expect(root.querySelector("#daily-hub-modal")).not.toBeNull();
+    });
+    expect(root.querySelector("#daily-stat-played")?.textContent).toContain("1");
+    expect(root.querySelector("#daily-hub-modal-title")?.textContent).toContain("ישראל");
+
+    // Close modal, switch country to US, and reopen Daily Hub -> shows empty US namespace
+    root.querySelector<HTMLButtonElement>('#daily-hub-modal button[aria-label*="סגירת"]')?.click();
+    root.querySelector<HTMLButtonElement>("#btn-home-country-US")?.click();
+    root.querySelector<HTMLButtonElement>("#btn-daily-hub")?.click();
+
+    await vi.waitFor(() => {
+      expect(root.querySelector("#daily-hub-modal")).not.toBeNull();
+    });
+    expect(root.querySelector("#daily-hub-modal-title")?.textContent).toContain("ארה״ב");
+    expect(root.querySelector("#daily-hub-stats-empty")).not.toBeNull();
+
+    // Launch an unplayed archive puzzle from the Archive tab
+    root.querySelector<HTMLButtonElement>("#daily-hub-tab-archive")?.click();
+    const unplayedPastBtn = root.querySelector<HTMLButtonElement>(
+      '#daily-hub-archive-grid button[data-archive-status="unplayed"]:nth-of-type(2)',
+    );
+    expect(unplayedPastBtn).not.toBeNull();
+    unplayedPastBtn?.click();
+
+    // Verify daily session started (left home screen)
+    expect(root.querySelector("#home-daily-card")).toBeNull();
+
+    dispose();
+  });
   it("renders createDailyRarityGrid with role=img, emoji-free aria-label, aria-hidden emoji span, and preserved textContent", () => {
     const grid = createDailyRarityGrid({
       id: "custom-grid",

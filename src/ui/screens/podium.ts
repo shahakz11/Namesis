@@ -30,13 +30,13 @@ import {
   computePodium,
   type DailyRoundOutcome,
   formatDailyCountdown,
-  formatShareSummary,
   getConstraintById,
   getCountryCalibration,
   getDailyTimezoneLabel,
   getMsUntilNextDailyReset,
   rankLeaderboard,
 } from "@/engine";
+import { formatShareSummary } from "@/engine/shareSummary";
 import type { SoloCareerStats, SoloRarestNameRecord } from "@/network/storage";
 import {
   buildDailyChallengeUrl,

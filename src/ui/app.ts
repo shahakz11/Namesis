@@ -24,10 +24,12 @@ import {
   selectNextConstraint,
 } from "@/engine/constraints";
 import {
+  DAILY_LAUNCH_DATE_KEY,
   DAILY_ROUNDS_COUNT,
   generateDailyConstraints,
   getDailyDateKey,
   getDailyPuzzleNumber,
+  isValidDailyDateKey,
 } from "@/engine/daily";
 import type { NameDatabase } from "@/engine/database";
 import { getCountryNormalizer } from "@/engine/normalize";
@@ -2757,11 +2759,12 @@ export function mountNamesisApp(
             undefined,
             activeCountry,
           );
+          const todayDateKey = getDailyDateKey(undefined, activeCountry);
           lastDailyPodiumInfo = {
             dateKey: activeDailyChallenge.dateKey,
             puzzleNumber: activeDailyChallenge.puzzleNumber,
             score: recorded.result.score,
-            streak: getEffectiveDailyStreak(recorded.state, activeDailyChallenge.dateKey),
+            streak: getEffectiveDailyStreak(recorded.state, todayDateKey),
             bestStreak: recorded.state.bestStreak,
             rounds: recorded.result.rounds,
             challenger: activeDailyChallenge.challenger ?? null,
@@ -4643,12 +4646,18 @@ export function mountNamesisApp(
 
   const openTodayDailySummaryModal = (
     country: GameCountry = DEFAULT_COUNTRY_CODE,
-    modalOptions?: { dateKey?: string; challenger?: DailyChallengeDeepLink | null },
+    dateKeyOrOptions?: string | { dateKey?: string; challenger?: DailyChallengeDeepLink | null },
   ): void => {
-    const dateKey = modalOptions?.dateKey ?? getDailyDateKey(undefined, country);
+    const todayDateKey = getDailyDateKey(undefined, country);
+    const requestedDateKey =
+      typeof dateKeyOrOptions === "string" ? dateKeyOrOptions : dateKeyOrOptions?.dateKey;
+    const challenger =
+      typeof dateKeyOrOptions === "string" ? null : (dateKeyOrOptions?.challenger ?? null);
+    const dateKey =
+      requestedDateKey && isValidDailyDateKey(requestedDateKey) ? requestedDateKey : todayDateKey;
     const dailyStorage = loadDailyChallengeState(undefined, country);
-    const todayResult = getDailyResultForDate(dailyStorage, dateKey);
-    if (!todayResult) return;
+    const targetResult = getDailyResultForDate(dailyStorage, dateKey);
+    if (!targetResult) return;
 
     const gen = ++modalGeneration;
     const baseShareUrl = sanitizeBaseUrl(publicBaseUrl) || "https://namesis.app";
@@ -4656,9 +4665,9 @@ export function mountNamesisApp(
     const challengerName = profileNick && profileNick !== "שחקן" ? profileNick : undefined;
     const shareUrl =
       buildDailyChallengeUrl(baseShareUrl, {
-        dateKey: todayResult.dateKey,
+        dateKey: targetResult.dateKey,
         country,
-        targetScore: todayResult.score,
+        targetScore: targetResult.score,
         challengerName,
       }) ?? baseShareUrl;
     const openWithModule = (mod: typeof import("./modals")): void => {
@@ -4668,13 +4677,15 @@ export function mountNamesisApp(
         activeModal = null;
       }
       activeModal = mod.openDailySummaryModal(modalRoot, {
-        result: todayResult,
-        currentStreak: getEffectiveDailyStreak(dailyStorage, dateKey),
+        result: targetResult,
+        currentStreak: getEffectiveDailyStreak(dailyStorage, todayDateKey),
         bestStreak: dailyStorage.bestStreak,
         shareUrl,
         country,
-        challenger: modalOptions?.challenger ?? null,
+        challenger,
+        isArchive: dateKey !== todayDateKey,
         onNotify: showToast,
+        onOpenDailyHub: (initialTab) => openDailyHubModalForCountry(country, initialTab),
         onClose: () => {
           activeModal = null;
         },
@@ -4718,11 +4729,59 @@ export function mountNamesisApp(
     });
   };
 
-  const startDailyChallengeSession = (country: GameCountry = DEFAULT_COUNTRY_CODE): void => {
-    const dateKey = getDailyDateKey(undefined, country);
+  const openDailyHubModalForCountry = (
+    country: GameCountry = DEFAULT_COUNTRY_CODE,
+    initialTab: "stats" | "archive" = "stats",
+  ): void => {
+    const todayDateKey = getDailyDateKey(undefined, country);
+    const dailyStorage = loadDailyChallengeState(undefined, country);
+    const gen = ++modalGeneration;
+    const openWithModule = (mod: typeof import("./modals")): void => {
+      if (disposed || gen !== modalGeneration) return;
+      if (activeModal) {
+        activeModal.close();
+        activeModal = null;
+      }
+      activeModal = mod.openDailyHubModal(modalRoot, {
+        country,
+        todayDateKey,
+        storage: dailyStorage,
+        initialTab,
+        onPlayDate: (dateKey) => startDailyChallengeSession(country, dateKey),
+        onViewResult: (dateKey) => openTodayDailySummaryModal(country, dateKey),
+        onClose: () => {
+          activeModal = null;
+        },
+      });
+    };
+    const loaded = modalsLoader.get();
+    if (loaded) {
+      openWithModule(loaded);
+      return;
+    }
+    void modalsLoader
+      .load()
+      .then(openWithModule)
+      .catch(() => {
+        if (!disposed && gen === modalGeneration) {
+          showToast("שגיאה בטעינת הארכיון והסטטיסטיקה — נסו שוב");
+        }
+      });
+  };
+
+  const startDailyChallengeSession = (
+    country: GameCountry = DEFAULT_COUNTRY_CODE,
+    targetDateKey?: string,
+  ): void => {
+    const todayDateKey = getDailyDateKey(undefined, country);
+    const dateKey =
+      targetDateKey && isValidDailyDateKey(targetDateKey) ? targetDateKey : todayDateKey;
+    if (dateKey < DAILY_LAUNCH_DATE_KEY || dateKey > todayDateKey) {
+      return;
+    }
     const dailyStorage = loadDailyChallengeState(undefined, country);
     if (getDailyResultForDate(dailyStorage, dateKey)) {
-      openTodayDailySummaryModal(country);
+      openTodayDailySummaryModal(country, dateKey);
       return;
     }
     createHostSession({
@@ -4831,6 +4890,7 @@ export function mountNamesisApp(
             }
           },
           onViewDailySummary: () => openTodayDailySummaryModal(selectedHomeCountry),
+          onOpenDailyHub: () => openDailyHubModalForCountry(selectedHomeCountry),
           onDailyRollover: () => {
             if (screen === "home" && !room) {
               unmountCurrentView();

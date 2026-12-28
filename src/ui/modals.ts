@@ -12,11 +12,14 @@
 
 import {
   Calendar,
+  ChartColumn,
+  Check,
   CircleHelp,
   Clock,
   Flame,
   LoaderCircle,
   LogOut,
+  Play,
   QrCode,
   RefreshCw,
   Share2,
@@ -29,13 +32,22 @@ import { getCountryMeta } from "@/data/countryMeta";
 import { getLoadedNamesDb } from "@/data/namesMeta";
 import {
   type CountryCalibrationInput,
+  type DailyRoundOutcome,
   formatDailyCountdown,
-  formatDailyShareSummary,
   getCountryCalibration,
+  getDailyPuzzleNumber,
   getDailyTimezoneLabel,
   getMsUntilNextDailyReset,
 } from "@/engine";
-import type { DailyChallengeDeepLink, DailyChallengeResult } from "@/network";
+import { DAILY_ARCHIVE_WINDOW_DAYS, getDailyArchiveDateKeys } from "@/engine/dailyArchive";
+import { formatDailyShareSummary } from "@/engine/shareSummary";
+import { computeDailyCareerStats } from "@/network/dailyStats";
+import {
+  type DailyChallengeResult,
+  type DailyChallengeStorage,
+  getDailyResultForDate,
+} from "@/network/storage";
+import type { DailyChallengeDeepLink } from "@/network/url";
 import { type CountryCode, DEFAULT_COUNTRY_CODE } from "@/types";
 import { announceAssertive, announcePolite, mountAnnouncerScope } from "./announcer";
 import { createDailyChallengeComparisonCard } from "./components/dailyChallengeComparison";
@@ -970,6 +982,8 @@ export function createHostReconnectingOverlay(
   };
 }
 
+export type DailyHubTab = "stats" | "archive";
+
 export interface DailySummaryModalOptions {
   result: DailyChallengeResult;
   currentStreak: number;
@@ -977,14 +991,16 @@ export interface DailySummaryModalOptions {
   shareUrl: string;
   country?: CountryCode;
   challenger?: DailyChallengeDeepLink | null;
+  isArchive?: boolean;
   onNotify: (message: string) => void;
+  onOpenDailyHub?: (initialTab?: DailyHubTab) => void;
   onClose?: () => void;
 }
 
 /**
- * Opens an accessible modal displaying today's completed Daily Challenge result,
+ * Opens an accessible modal displaying a completed Daily Challenge result,
  * spoiler-free 5-tile rarity emoji grid, streak, countdown to next midnight,
- * and a one-tap share/copy button.
+ * a one-tap share/copy button, and an optional shortcut to the Daily Hub.
  */
 export function openDailySummaryModal(
   container: HTMLElement,
@@ -997,7 +1013,9 @@ export function openDailySummaryModal(
     shareUrl,
     country = DEFAULT_COUNTRY_CODE,
     challenger = null,
+    isArchive = false,
     onNotify,
+    onOpenDailyHub,
   } = options;
   const streakLabel = currentStreak === 1 ? "רצף יום 1" : `רצף ${formatNumber(currentStreak)} ימים`;
   const timezoneLabel = getDailyTimezoneLabel(country);
@@ -1065,6 +1083,27 @@ export function openDailySummaryModal(
     el("span", { text: "שתף תוצאה ללא ספוילרים" }),
   );
 
+  let handle: ModalHandle | null = null;
+  const hubShortcutBtn = onOpenDailyHub
+    ? el(
+        "button",
+        {
+          id: "btn-daily-summary-hub",
+          className:
+            "w-full min-h-[44px] rounded-2xl bg-slate-900/75 hover:bg-slate-800/90 border border-amber-400/25 hover:border-amber-400/45 text-slate-100 font-bold text-sm px-4 inline-flex items-center justify-center gap-2 transition",
+          attrs: { type: "button" },
+          on: {
+            click: () => {
+              handle?.close();
+              onOpenDailyHub("stats");
+            },
+          },
+        },
+        icon(ChartColumn, "w-4 h-4 text-amber-300 shrink-0"),
+        el("span", { text: "ארכיון וסטטיסטיקה" }),
+      )
+    : null;
+
   const body = el(
     "div",
     { className: "space-y-4 text-center" },
@@ -1077,7 +1116,7 @@ export function openDailySummaryModal(
           className:
             "inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-500/15 border border-emerald-400/40 text-emerald-300 text-xs font-bold",
         },
-        el("span", { text: "האתגר של היום הושלם ✓" }),
+        el("span", { text: isArchive ? "אתגר ארכיון הושלם ✓" : "האתגר של היום הושלם ✓" }),
       ),
       currentStreak > 0
         ? el(
@@ -1153,9 +1192,9 @@ export function openDailySummaryModal(
     ),
   );
 
-  const footer = el("div", { className: "flex flex-col gap-2" }, shareBtn);
+  const footer = el("div", { className: "flex flex-col gap-2" }, shareBtn, hubShortcutBtn);
 
-  const handle = createAccessibleDialog(container, {
+  handle = createAccessibleDialog(container, {
     id: "daily-summary-modal",
     titleId: "daily-summary-modal-title",
     titleContent: [
@@ -1188,4 +1227,568 @@ export function openDailySummaryModal(
       handle.close();
     },
   };
+}
+
+export interface DailyHubModalOptions {
+  country?: CountryCode;
+  todayDateKey: string;
+  storage: DailyChallengeStorage;
+  initialTab?: DailyHubTab;
+  onPlayDate: (dateKey: string) => void;
+  onViewResult: (dateKey: string) => void;
+  onClose?: () => void;
+}
+
+const DAILY_RARITY_ROWS: ReadonlyArray<{
+  key: DailyRoundOutcome;
+  label: string;
+  labelClass: string;
+  barClass: string;
+}> = [
+  {
+    key: "legendary",
+    label: "אגדי",
+    labelClass: "text-amber-300",
+    barClass: "bg-gradient-to-l from-amber-400 to-yellow-500",
+  },
+  {
+    key: "very_rare",
+    label: "נדיר מאוד",
+    labelClass: "text-purple-300",
+    barClass: "bg-gradient-to-l from-purple-400 to-fuchsia-500",
+  },
+  {
+    key: "rare",
+    label: "נדיר",
+    labelClass: "text-sky-300",
+    barClass: "bg-gradient-to-l from-sky-400 to-blue-500",
+  },
+  {
+    key: "familiar",
+    label: "מוכר",
+    labelClass: "text-emerald-300",
+    barClass: "bg-gradient-to-l from-emerald-400 to-teal-500",
+  },
+  {
+    key: "mainstream",
+    label: "נפוץ",
+    labelClass: "text-slate-300",
+    barClass: "bg-slate-400",
+  },
+  {
+    key: "miss",
+    label: "החמצה",
+    labelClass: "text-rose-300",
+    barClass: "bg-rose-400/90",
+  },
+];
+
+function formatShortDateKey(dateKey: string): string {
+  const parts = dateKey.split("-");
+  if (parts.length !== 3) return dateKey;
+  return `${parts[2]}/${parts[1]}`;
+}
+
+/**
+ * Opens the accessible tabbed Daily Hub modal featuring Career Statistics (`סטטיסטיקה`)
+ * and a 30-day playable Archive (`ארכיון`) scoped to the selected country.
+ */
+export function openDailyHubModal(
+  container: HTMLElement,
+  options: DailyHubModalOptions,
+): ModalHandle {
+  const {
+    country = DEFAULT_COUNTRY_CODE,
+    todayDateKey,
+    storage,
+    initialTab = "stats",
+    onPlayDate,
+    onViewResult,
+    onClose,
+  } = options;
+
+  const stats = computeDailyCareerStats(storage, todayDateKey);
+  const archiveDateKeys = getDailyArchiveDateKeys(todayDateKey, DAILY_ARCHIVE_WINDOW_DAYS);
+  const completedInArchive = archiveDateKeys.filter(
+    (key) => getDailyResultForDate(storage, key) !== null,
+  ).length;
+  const countryMeta = getCountryMeta(country);
+
+  let activeTab: DailyHubTab = initialTab;
+  let dialogHandle: ModalHandle | null = null;
+
+  const createStatCard = (
+    value: string,
+    label: string,
+    id: string,
+    valueClass = "text-white",
+  ): HTMLElement =>
+    el(
+      "div",
+      {
+        id,
+        className:
+          "rounded-2xl bg-white/[0.04] border border-white/10 p-3 flex flex-col items-center justify-center text-center",
+      },
+      el("span", {
+        className: `text-2xl font-extrabold tabular-nums leading-none mb-1 ${valueClass}`,
+        text: value,
+      }),
+      el("span", {
+        className: "text-[11px] font-medium text-slate-300",
+        text: label,
+      }),
+    );
+
+  // --- Stats Panel ---
+  let statsPanelContent: HTMLElement;
+  let emptyArchiveCtaBtn: HTMLButtonElement | null = null;
+
+  if (stats.played === 0) {
+    emptyArchiveCtaBtn = el(
+      "button",
+      {
+        id: "btn-daily-hub-empty-archive",
+        className:
+          "min-h-[44px] px-4 py-2 rounded-xl bg-amber-400/15 hover:bg-amber-400/25 border border-amber-400/40 text-amber-200 font-bold text-xs transition",
+        attrs: { type: "button" },
+        on: {
+          click: () => setActiveTab("archive", true),
+        },
+      },
+      el("span", { text: "לפתיחת הארכיון (30 ימים)" }),
+    );
+
+    statsPanelContent = el(
+      "div",
+      {
+        id: "daily-hub-stats-empty",
+        className:
+          "rounded-2xl bg-slate-900/65 border border-white/10 p-5 text-center flex flex-col items-center gap-3",
+      },
+      el(
+        "div",
+        {
+          className:
+            "w-12 h-12 rounded-2xl bg-amber-500/15 border border-amber-400/35 text-amber-300 flex items-center justify-center",
+          attrs: { "aria-hidden": "true" },
+        },
+        icon(ChartColumn, "w-6 h-6"),
+      ),
+      el("p", {
+        className: "text-sm font-bold text-white",
+        text: "עדיין לא נרשמו משחקים באתגר היומי",
+      }),
+      el("p", {
+        className: "text-xs text-slate-300 leading-relaxed max-w-xs",
+        text: "שחקו את האתגר של היום או בחרו יום שפספסתם מהארכיון כדי לראות סטטיסטיקה אישית והתפלגות נדירות.",
+      }),
+      emptyArchiveCtaBtn,
+    );
+  } else {
+    const maxTierCount = Math.max(
+      1,
+      ...DAILY_RARITY_ROWS.map((row) => stats.rarityCounts[row.key]),
+    );
+
+    const rarityRows = DAILY_RARITY_ROWS.map((row) => {
+      const count = stats.rarityCounts[row.key];
+      const pct = count > 0 ? Math.max(6, Math.round((count / maxTierCount) * 100)) : 0;
+      const fillBar = el("div", {
+        className: `h-full rounded-full ${row.barClass}`,
+      });
+      fillBar.style.width = `${pct}%`;
+
+      return el(
+        "div",
+        {
+          className: "flex items-center gap-2.5 text-xs",
+          dataset: { rarityTier: row.key, rarityCount: String(count) },
+        },
+        el("span", {
+          className: `w-16 text-start font-semibold shrink-0 ${row.labelClass}`,
+          text: row.label,
+        }),
+        el(
+          "div",
+          {
+            className: "flex-1 h-2.5 rounded-full bg-slate-800/90 overflow-hidden",
+            attrs: { "aria-hidden": "true" },
+          },
+          fillBar,
+        ),
+        el("span", {
+          className: "w-7 text-end font-bold text-slate-200 tabular-nums shrink-0",
+          text: formatNumber(count),
+        }),
+      );
+    });
+
+    statsPanelContent = el(
+      "div",
+      { id: "daily-hub-stats-content", className: "flex flex-col gap-3.5" },
+      el(
+        "div",
+        { className: "grid grid-cols-2 gap-2.5", dataset: { purpose: "stat-grid" } },
+        createStatCard(formatNumber(stats.played), "משחקים", "daily-stat-played"),
+        createStatCard(`${stats.winRate}%`, "ניצחונות", "daily-stat-winrate", "text-amber-400"),
+        createStatCard(formatNumber(stats.currentStreak), "רצף נוכחי", "daily-stat-current-streak"),
+        createStatCard(formatNumber(stats.bestStreak), "שיא רצף", "daily-stat-best-streak"),
+      ),
+      el(
+        "div",
+        { className: "grid grid-cols-2 gap-2.5" },
+        el(
+          "div",
+          {
+            id: "daily-stat-avg-score",
+            className:
+              "rounded-xl bg-slate-900/65 border border-white/10 px-3 py-2 flex items-center justify-between gap-2 text-xs",
+          },
+          el("span", { className: "text-slate-300 font-medium", text: "ממוצע נק׳" }),
+          el("span", {
+            className: "font-extrabold text-white tabular-nums",
+            text: formatNumber(stats.averageScore),
+          }),
+        ),
+        el(
+          "div",
+          {
+            id: "daily-stat-best-score",
+            className:
+              "rounded-xl bg-slate-900/65 border border-white/10 px-3 py-2 flex items-center justify-between gap-2 text-xs",
+          },
+          el("span", { className: "text-slate-300 font-medium", text: "שיא נק׳" }),
+          el("span", {
+            className: "font-extrabold text-amber-300 tabular-nums",
+            text: formatNumber(stats.bestScore),
+          }),
+        ),
+      ),
+      el(
+        "div",
+        { className: "flex flex-col gap-2", dataset: { purpose: "rarity-distribution" } },
+        el("h3", {
+          className: "text-xs font-bold text-slate-300 tracking-wide",
+          text: "התפלגות נדירות",
+        }),
+        el("div", { className: "flex flex-col gap-2" }, ...rarityRows),
+      ),
+    );
+  }
+
+  const statsPanel = el(
+    "div",
+    {
+      id: "daily-hub-panel-stats",
+      attrs: {
+        role: "tabpanel",
+        "aria-labelledby": "daily-hub-tab-stats",
+      },
+    },
+    statsPanelContent,
+  );
+
+  // --- Archive Panel ---
+  const archiveButtons = archiveDateKeys.map((dateKey) => {
+    const existingResult = getDailyResultForDate(storage, dateKey);
+    const puzzleNumber = getDailyPuzzleNumber(dateKey);
+    const isToday = dateKey === todayDateKey;
+    const isCompleted = existingResult !== null;
+
+    const topRow = el(
+      "div",
+      { className: "flex items-center justify-between gap-1.5 w-full" },
+      el(
+        "span",
+        { className: "text-xs font-extrabold text-white inline-flex items-center gap-1" },
+        el("bdi", { attrs: { dir: "ltr" }, text: `#${puzzleNumber}` }),
+        isToday
+          ? el("span", {
+              className:
+                "px-1.5 py-0.5 rounded-md bg-amber-400/20 border border-amber-400/40 text-amber-200 text-[10px] font-bold leading-none",
+              text: "היום",
+            })
+          : null,
+      ),
+      el("bdi", {
+        className: "text-[11px] font-medium text-slate-400 tabular-nums",
+        attrs: { dir: "ltr" },
+        text: formatShortDateKey(dateKey),
+      }),
+    );
+
+    const statusRow = isCompleted
+      ? el(
+          "div",
+          { className: "flex items-center justify-between gap-1.5 w-full" },
+          createDailyRarityGrid({
+            tag: "span",
+            className: "text-xs leading-none tracking-tight",
+            rounds: existingResult.rounds,
+          }),
+          el(
+            "span",
+            {
+              className:
+                "inline-flex items-center gap-1 text-[11px] font-bold text-emerald-300 tabular-nums shrink-0",
+            },
+            icon(Check, "w-3 h-3 shrink-0"),
+            el("span", { text: `${formatNumber(existingResult.score)} נק׳` }),
+          ),
+        )
+      : el(
+          "div",
+          { className: "flex items-center justify-between gap-1.5 w-full" },
+          el("span", {
+            className: "text-[11px] text-slate-400",
+            text: isToday ? "טרם שוחק" : "פספסת",
+          }),
+          el(
+            "span",
+            {
+              className:
+                "inline-flex items-center gap-1 text-[11px] font-bold text-amber-300 shrink-0",
+            },
+            icon(Play, "w-3 h-3 shrink-0"),
+            el("span", { text: "שחק/י" }),
+          ),
+        );
+
+    return el(
+      "button",
+      {
+        className: isCompleted
+          ? "min-h-[60px] rounded-2xl bg-emerald-500/10 hover:bg-emerald-500/15 border border-emerald-400/35 px-3 py-2.5 flex flex-col justify-between gap-1.5 text-start transition"
+          : "min-h-[60px] rounded-2xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 hover:border-amber-400/40 px-3 py-2.5 flex flex-col justify-between gap-1.5 text-start transition",
+        attrs: { type: "button" },
+        dataset: {
+          dateKey,
+          puzzleNumber: String(puzzleNumber),
+          archiveStatus: isCompleted ? "completed" : "unplayed",
+        },
+        on: {
+          click: () => {
+            dialogHandle?.close();
+            if (isCompleted) {
+              onViewResult(dateKey);
+            } else {
+              onPlayDate(dateKey);
+            }
+          },
+        },
+      },
+      topRow,
+      statusRow,
+    );
+  });
+
+  const archivePanel = el(
+    "div",
+    {
+      id: "daily-hub-panel-archive",
+      className: "flex flex-col gap-3",
+      attrs: {
+        role: "tabpanel",
+        "aria-labelledby": "daily-hub-tab-archive",
+      },
+    },
+    el(
+      "div",
+      {
+        className:
+          "flex items-center justify-between gap-2 text-[11px] text-slate-300 px-1 flex-wrap",
+      },
+      el("span", { text: `${countryMeta.flag} ${countryMeta.shortLabel} • 30 ימים אחרונים` }),
+      el("span", {
+        className: "font-bold text-amber-300 tabular-nums",
+        text: `הושלמו ${formatNumber(completedInArchive)}/${formatNumber(archiveDateKeys.length)}`,
+      }),
+    ),
+    archiveButtons.length > 0
+      ? el(
+          "div",
+          {
+            id: "daily-hub-archive-grid",
+            className: "grid grid-cols-1 sm:grid-cols-2 gap-2",
+          },
+          ...archiveButtons,
+        )
+      : el("p", {
+          className: "text-xs text-slate-400 text-center py-6",
+          text: "אין אתגרים זמינים בארכיון לתאריך זה.",
+        }),
+  );
+
+  // --- Segmented Tab Bar ---
+  const statsTabBtn = el(
+    "button",
+    {
+      id: "daily-hub-tab-stats",
+      attrs: {
+        type: "button",
+        role: "tab",
+        "aria-controls": "daily-hub-panel-stats",
+        "aria-selected": "true",
+        tabindex: "0",
+      },
+      on: {
+        click: () => setActiveTab("stats", false),
+      },
+    },
+    el("span", { text: "סטטיסטיקה" }),
+  );
+
+  const archiveTabBtn = el(
+    "button",
+    {
+      id: "daily-hub-tab-archive",
+      attrs: {
+        type: "button",
+        role: "tab",
+        "aria-controls": "daily-hub-panel-archive",
+        "aria-selected": "false",
+        tabindex: "-1",
+      },
+      on: {
+        click: () => setActiveTab("archive", false),
+      },
+    },
+    el("span", { text: "ארכיון" }),
+  );
+
+  const tabList = el(
+    "div",
+    {
+      id: "daily-hub-tablist",
+      className:
+        "grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-slate-900/80 border border-white/10 mb-4",
+      attrs: {
+        role: "tablist",
+        "aria-label": "תצוגת נתונים",
+      },
+      on: {
+        keydown: (ev) => {
+          if (
+            ev.key === "ArrowLeft" ||
+            ev.key === "ArrowRight" ||
+            ev.key === "Home" ||
+            ev.key === "End"
+          ) {
+            ev.preventDefault();
+            if (ev.key === "Home") {
+              setActiveTab("stats", true);
+            } else if (ev.key === "End") {
+              setActiveTab("archive", true);
+            } else {
+              setActiveTab(activeTab === "stats" ? "archive" : "stats", true);
+            }
+          }
+        },
+      },
+    },
+    statsTabBtn,
+    archiveTabBtn,
+  );
+
+  // --- Footer Strip ---
+  const footerHintEl = el("p", {
+    className: "text-[11px] leading-snug text-slate-300",
+    text: "30 ימים אחרונים בארכיון • משחק בארכיון לא משנה את הרצף",
+  });
+
+  const footerSwitchBtn = el(
+    "button",
+    {
+      id: "btn-daily-hub-footer-switch",
+      className:
+        "shrink-0 min-h-[44px] px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-white font-semibold text-xs transition whitespace-nowrap",
+      attrs: { type: "button" },
+      on: {
+        click: () => setActiveTab(activeTab === "stats" ? "archive" : "stats", true),
+      },
+    },
+    el("span", { text: "מעבר לארכיון" }),
+  );
+
+  const footer = el(
+    "div",
+    {
+      className:
+        "rounded-2xl bg-slate-900/75 border border-white/10 p-3 flex items-center justify-between gap-2.5",
+    },
+    el(
+      "div",
+      { className: "flex items-center gap-2 min-w-0" },
+      icon(Calendar, "w-4 h-4 text-amber-400/85 shrink-0"),
+      footerHintEl,
+    ),
+    footerSwitchBtn,
+  );
+
+  const ACTIVE_TAB_CLASS =
+    "min-h-[44px] py-2 px-3 rounded-xl bg-gradient-to-r from-amber-500 to-amber-400 text-slate-950 font-extrabold text-xs shadow-md transition";
+  const INACTIVE_TAB_CLASS =
+    "min-h-[44px] py-2 px-3 rounded-xl bg-transparent hover:bg-white/5 text-slate-300 font-semibold text-xs transition";
+
+  const setActiveTab = (nextTab: DailyHubTab, moveFocus: boolean): void => {
+    activeTab = nextTab;
+    const isStats = nextTab === "stats";
+
+    statsTabBtn.className = isStats ? ACTIVE_TAB_CLASS : INACTIVE_TAB_CLASS;
+    statsTabBtn.setAttribute("aria-selected", String(isStats));
+    statsTabBtn.tabIndex = isStats ? 0 : -1;
+
+    archiveTabBtn.className = !isStats ? ACTIVE_TAB_CLASS : INACTIVE_TAB_CLASS;
+    archiveTabBtn.setAttribute("aria-selected", String(!isStats));
+    archiveTabBtn.tabIndex = !isStats ? 0 : -1;
+
+    statsPanel.hidden = !isStats;
+    archivePanel.hidden = isStats;
+
+    if (isStats) {
+      footerHintEl.textContent = "30 ימים אחרונים בארכיון • משחק בארכיון לא משנה את הרצף";
+      footerSwitchBtn.textContent = "מעבר לארכיון";
+    } else {
+      footerHintEl.textContent = "משחק בארכיון מעדכן סטטיסטיקה • לא משנה את הרצף";
+      footerSwitchBtn.textContent = "חזרה לסטטיסטיקה";
+    }
+
+    if (moveFocus) {
+      (isStats ? statsTabBtn : archiveTabBtn).focus();
+    }
+  };
+
+  setActiveTab(initialTab, false);
+
+  const body = el("div", { className: "flex flex-col" }, tabList, statsPanel, archivePanel);
+
+  dialogHandle = createAccessibleDialog(container, {
+    id: "daily-hub-modal",
+    titleId: "daily-hub-modal-title",
+    titleContent: [
+      "ארכיון וסטטיסטיקה ",
+      el("span", {
+        className:
+          "inline-flex items-center px-2 py-0.5 rounded-lg bg-white/5 border border-white/10 text-xs font-bold text-slate-200 align-middle",
+        text: `${countryMeta.flag} ${countryMeta.shortLabel}`,
+      }),
+    ],
+    titleIcon: el(
+      "span",
+      {
+        className:
+          "w-10 h-10 rounded-xl bg-amber-500/15 border border-amber-500/35 text-amber-400 flex items-center justify-center shrink-0",
+      },
+      icon(Calendar, "w-5 h-5"),
+    ),
+    body,
+    footer,
+    closeLabel: "סגירת חלון ארכיון וסטטיסטיקה",
+    maxWidthClass: "max-w-md",
+    initialFocus: initialTab === "archive" ? archiveTabBtn : statsTabBtn,
+    onClose,
+  });
+
+  return dialogHandle;
 }

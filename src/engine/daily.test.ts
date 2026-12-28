@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   createRoomState,
+  DAILY_ARCHIVE_WINDOW_DAYS,
   DAILY_LAUNCH_DATE_KEY,
   DAILY_ROUNDS_COUNT,
   extractDailyRoundOutcomes,
@@ -10,6 +11,7 @@ import {
   formatDailyShareSummary,
   formatShareSummary,
   generateDailyConstraints,
+  getDailyArchiveDateKeys,
   getDailyDateKey,
   getDailyPuzzleNumber,
   getDailyTimezone,
@@ -25,6 +27,7 @@ import {
 import {
   clearDailyChallengeState,
   clearSoloCareerStats,
+  computeDailyCareerStats,
   DAILY_CHALLENGE_STORAGE_KEY,
   getDailyChallengeStorageKey,
   getDailyResultForDate,
@@ -328,38 +331,48 @@ describe("daily challenge persistence & calendar streaks", () => {
     const soloBefore = localStorage.getItem(getSoloCareerStatsStorageKey("IL"));
 
     // Day 1: 2026-05-10
-    const day1 = recordDailyChallengeResult({
-      dateKey: "2026-05-10",
-      puzzleNumber: 130,
-      score: 380,
-      rank: 1,
-      rounds: ["legendary", "very_rare", "rare", "familiar", "mainstream"],
-    });
+    const day1Now = Date.parse("2026-05-10T12:00:00Z");
+    const day1 = recordDailyChallengeResult(
+      {
+        dateKey: "2026-05-10",
+        puzzleNumber: 130,
+        score: 380,
+        rank: 1,
+        rounds: ["legendary", "very_rare", "rare", "familiar", "mainstream"],
+      },
+      day1Now,
+    );
     expect(day1.alreadyCompleted).toBe(false);
     expect(day1.state.currentStreak).toBe(1);
     expect(day1.state.bestStreak).toBe(1);
     expect(localStorage.getItem(getDailyChallengeStorageKey("IL"))).toBeTruthy();
 
     // Duplicate attempt on same day is locked and does not mutate score or streak
-    const dup = recordDailyChallengeResult({
-      dateKey: "2026-05-10",
-      puzzleNumber: 130,
-      score: 500,
-      rank: 1,
-      rounds: ["legendary", "legendary", "legendary", "legendary", "legendary"],
-    });
+    const dup = recordDailyChallengeResult(
+      {
+        dateKey: "2026-05-10",
+        puzzleNumber: 130,
+        score: 500,
+        rank: 1,
+        rounds: ["legendary", "legendary", "legendary", "legendary", "legendary"],
+      },
+      day1Now + 60_000,
+    );
     expect(dup.alreadyCompleted).toBe(true);
     expect(dup.result.score).toBe(380);
     expect(dup.state.currentStreak).toBe(1);
 
     // Day 2 (consecutive): 2026-05-11 -> streak increments to 2
-    const day2 = recordDailyChallengeResult({
-      dateKey: "2026-05-11",
-      puzzleNumber: 131,
-      score: 420,
-      rank: 1,
-      rounds: ["legendary", "legendary", "very_rare", "rare", "familiar"],
-    });
+    const day2 = recordDailyChallengeResult(
+      {
+        dateKey: "2026-05-11",
+        puzzleNumber: 131,
+        score: 420,
+        rank: 1,
+        rounds: ["legendary", "legendary", "very_rare", "rare", "familiar"],
+      },
+      Date.parse("2026-05-11T12:00:00Z"),
+    );
     expect(day2.alreadyCompleted).toBe(false);
     expect(day2.state.currentStreak).toBe(2);
     expect(day2.state.bestStreak).toBe(2);
@@ -374,13 +387,16 @@ describe("daily challenge persistence & calendar streaks", () => {
     expect(getEffectiveDailyStreak(loaded, "2026-05-13")).toBe(0);
 
     // Completing on 2026-05-13 after a missed day resets streak to 1 while preserving bestStreak = 2
-    const day4 = recordDailyChallengeResult({
-      dateKey: "2026-05-13",
-      puzzleNumber: 133,
-      score: 290,
-      rank: 2,
-      rounds: ["rare", "rare", "familiar", "mainstream", "miss"],
-    });
+    const day4 = recordDailyChallengeResult(
+      {
+        dateKey: "2026-05-13",
+        puzzleNumber: 133,
+        score: 290,
+        rank: 2,
+        rounds: ["rare", "rare", "familiar", "mainstream", "miss"],
+      },
+      Date.parse("2026-05-13T12:00:00Z"),
+    );
     expect(day4.state.currentStreak).toBe(1);
     expect(day4.state.bestStreak).toBe(2);
 
@@ -433,7 +449,7 @@ describe("daily challenge persistence & calendar streaks", () => {
         rank: 2,
         rounds: ["rare", "familiar", "mainstream", "miss", "rare"],
       },
-      1_700_000_010_000,
+      Date.parse("2026-05-10T16:00:00Z"),
       "US",
     );
     expect(usRecorded.alreadyCompleted).toBe(false);
@@ -443,5 +459,137 @@ describe("daily challenge persistence & calendar streaks", () => {
     expect(ilAfter.currentStreak).toBe(3);
     expect(ilAfter.bestStreak).toBe(5);
     expect(getDailyResultForDate(ilAfter, "2026-05-10")?.score).toBe(410);
+  });
+
+  it("bounds 30-day archive date keys between DAILY_LAUNCH_DATE_KEY and todayDateKey", () => {
+    // Near launch date: clamped at DAILY_LAUNCH_DATE_KEY (2026-01-01)
+    const earlyArchive = getDailyArchiveDateKeys("2026-01-05");
+    expect(earlyArchive).toEqual([
+      "2026-01-05",
+      "2026-01-04",
+      "2026-01-03",
+      "2026-01-02",
+      "2026-01-01",
+    ]);
+
+    // Standard 30-day window across month boundary
+    const thirtyDays = getDailyArchiveDateKeys("2026-03-10");
+    expect(thirtyDays).toHaveLength(DAILY_ARCHIVE_WINDOW_DAYS);
+    expect(thirtyDays[0]).toBe("2026-03-10");
+    expect(thirtyDays[thirtyDays.length - 1]).toBe("2026-02-09");
+    expect(thirtyDays.every((key) => key >= DAILY_LAUNCH_DATE_KEY && key <= "2026-03-10")).toBe(
+      true,
+    );
+
+    // Invalid or pre-launch dates return empty list
+    expect(getDailyArchiveDateKeys("2025-12-31")).toEqual([]);
+    expect(getDailyArchiveDateKeys("not-a-date")).toEqual([]);
+  });
+
+  it("persists archive completions into history and career stats without mutating live streaks", () => {
+    // Establish a 2-day live streak on 2026-05-10 and 2026-05-11
+    recordDailyChallengeResult(
+      {
+        dateKey: "2026-05-10",
+        puzzleNumber: getDailyPuzzleNumber("2026-05-10"),
+        score: 360,
+        rank: 1,
+        rounds: ["legendary", "very_rare", "rare", "familiar", "mainstream"],
+      },
+      Date.parse("2026-05-10T12:00:00Z"),
+      "IL",
+    );
+    const liveDay2 = recordDailyChallengeResult(
+      {
+        dateKey: "2026-05-11",
+        puzzleNumber: getDailyPuzzleNumber("2026-05-11"),
+        score: 420,
+        rank: 1,
+        rounds: ["legendary", "legendary", "rare", "familiar", "miss"],
+      },
+      Date.parse("2026-05-11T12:00:00Z"),
+      "IL",
+    );
+    expect(liveDay2.state.currentStreak).toBe(2);
+    expect(liveDay2.state.bestStreak).toBe(2);
+    expect(liveDay2.state.lastCompletedDateKey).toBe("2026-05-11");
+
+    // Now on 2026-05-12, play a missed archive puzzle from 2026-05-05
+    const archiveNow = Date.parse("2026-05-12T12:00:00Z");
+    const archivePlay = recordDailyChallengeResult(
+      {
+        dateKey: "2026-05-05",
+        puzzleNumber: getDailyPuzzleNumber("2026-05-05"),
+        score: 300,
+        rank: 2,
+        rounds: ["very_rare", "rare", "familiar", "mainstream", "miss"],
+      },
+      archiveNow,
+      "IL",
+    );
+
+    expect(archivePlay.alreadyCompleted).toBe(false);
+    expect(getDailyResultForDate(archivePlay.state, "2026-05-05")?.score).toBe(300);
+    // Streak fields must remain completely untouched
+    expect(archivePlay.state.currentStreak).toBe(2);
+    expect(archivePlay.state.bestStreak).toBe(2);
+    expect(archivePlay.state.lastCompletedDateKey).toBe("2026-05-11");
+
+    // Re-attempting the same archive date is locked
+    const archiveDup = recordDailyChallengeResult(
+      {
+        dateKey: "2026-05-05",
+        puzzleNumber: getDailyPuzzleNumber("2026-05-05"),
+        score: 500,
+        rank: 1,
+        rounds: ["legendary", "legendary", "legendary", "legendary", "legendary"],
+      },
+      archiveNow + 10_000,
+      "IL",
+    );
+    expect(archiveDup.alreadyCompleted).toBe(true);
+    expect(archiveDup.result.score).toBe(300);
+
+    // Career stats reflect all 3 completed puzzles including the archive play
+    const stats = computeDailyCareerStats(archivePlay.state, "2026-05-12");
+    expect(stats.played).toBe(3);
+    expect(stats.wins).toBe(2);
+    expect(stats.winRate).toBe(67);
+    expect(stats.averageScore).toBe(360);
+    expect(stats.bestScore).toBe(420);
+    expect(stats.currentStreak).toBe(2);
+    expect(stats.bestStreak).toBe(2);
+    expect(stats.totalRounds).toBe(15);
+    expect(stats.rarityCounts).toEqual({
+      legendary: 3,
+      very_rare: 2,
+      rare: 3,
+      familiar: 3,
+      mainstream: 2,
+      miss: 2,
+    });
+  });
+
+  it("computes zeroed career stats for empty daily storage", () => {
+    const empty = loadDailyChallengeState(Date.parse("2026-05-12T12:00:00Z"), "US");
+    const stats = computeDailyCareerStats(empty, "2026-05-12");
+    expect(stats).toEqual({
+      played: 0,
+      wins: 0,
+      winRate: 0,
+      averageScore: 0,
+      bestScore: 0,
+      currentStreak: 0,
+      bestStreak: 0,
+      totalRounds: 0,
+      rarityCounts: {
+        legendary: 0,
+        very_rare: 0,
+        rare: 0,
+        familiar: 0,
+        mainstream: 0,
+        miss: 0,
+      },
+    });
   });
 });
