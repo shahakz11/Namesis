@@ -30,6 +30,7 @@ beforeAll(async () => {
     scoringMod,
     databaseMod,
     reactions,
+    audio,
     hostStatusBanner,
   ] = await Promise.all([
     import("@/ui/screens/lobby"),
@@ -48,6 +49,7 @@ beforeAll(async () => {
     import("@/engine/scoring"),
     import("@/engine/database"),
     import("@/ui/components/reactions"),
+    import("@/audio"),
     import("@/ui/components/hostStatusBanner"),
   ]);
 
@@ -80,6 +82,7 @@ beforeAll(async () => {
       loadNameDatabaseForCountry: (...args) => engineBarrel.loadNameDatabaseForCountry(...args),
     },
     reactions,
+    audio,
     hostStatusBanner,
   });
 });

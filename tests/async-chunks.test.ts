@@ -5,6 +5,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as audio from "@/audio";
 import * as nameInsights from "@/data/nameInsights";
 import { createRoomState } from "@/engine";
 import * as database from "@/engine/database";
@@ -91,6 +92,7 @@ describe("async chunk loaders and race-free guards", () => {
       scoring,
       database,
       reactions,
+      audio,
       hostStatusBanner,
     });
   });

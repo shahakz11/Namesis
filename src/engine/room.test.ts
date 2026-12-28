@@ -329,6 +329,23 @@ describe("room", () => {
       expect(disambiguated.length).toBeLessThanOrEqual(24);
       expect(disambiguated.endsWith(" 2")).toBe(true);
     });
+
+    it("falls back to localized default nickname for blank inputs ('Player' for 'en', 'שחקן' for 'he' or omitted)", () => {
+      expect(disambiguateNickname("", {})).toBe("שחקן");
+      expect(disambiguateNickname("   ", {}, undefined, "he")).toBe("שחקן");
+      expect(disambiguateNickname("", {}, undefined, "en")).toBe("Player");
+      expect(disambiguateNickname("   ", {}, undefined, "en")).toBe("Player");
+
+      const enPlayers: Record<string, Player> = {
+        p1: makePlayer({ id: "p1", nickname: "Player" }),
+      };
+      expect(disambiguateNickname("", enPlayers, undefined, "en")).toBe("Player 2");
+
+      const hePlayers: Record<string, Player> = {
+        p1: makePlayer({ id: "p1", nickname: "שחקן" }),
+      };
+      expect(disambiguateNickname("", hePlayers, undefined, "he")).toBe("שחקן 2");
+    });
   });
 
   describe("areAllActiveSubmitted", () => {

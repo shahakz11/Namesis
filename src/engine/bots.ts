@@ -9,11 +9,13 @@ import {
   type ConstraintId,
   DEFAULT_COUNTRY_CODE,
   type Player,
+  type UiLocale,
 } from "@/types";
 import {
   COUNTRY_CALIBRATIONS,
   type CountryCalibration,
   type CountryCalibrationInput,
+  getBotPersonasForLocale,
   getCountryCalibration,
   IL_CALIBRATION,
 } from "./calibration";
@@ -68,15 +70,20 @@ function generateBotId(existingPlayers: Readonly<Record<string, Player>>): strin
 /**
  * Creates a new distinct bot player (up to 6 bots per room).
  * Returns `null` once the room already has 6 bots.
+ *
+ * When `locale` is provided, selects bot persona names and tags for that UI locale
+ * regardless of `calibration.country`. When omitted, preserves `calibration.botPersonas`.
  */
 export function createBotPlayer(
   existingPlayers: Readonly<Record<string, Player>>,
   difficulty: BotDifficulty,
   joinedMidRound = false,
   calibration?: CountryCalibrationInput,
+  locale?: UiLocale,
 ): Player | null {
   const cal = getCountryCalibration(calibration);
-  const personas = cal.botPersonas;
+  const personas = locale ? getBotPersonasForLocale(locale) : cal.botPersonas;
+  const resolvedLocale: UiLocale = locale ?? (cal.country === "US" ? "en" : "he");
   const currentPlayers = Object.values(existingPlayers);
   const existingBots = currentPlayers.filter((p) => p.isBot);
   if (existingBots.length >= personas.length) {
@@ -92,7 +99,7 @@ export function createBotPlayer(
     return null;
   }
 
-  const nickname = disambiguateNickname(persona.name, existingPlayers);
+  const nickname = disambiguateNickname(persona.name, existingPlayers, undefined, resolvedLocale);
 
   return {
     id: generateBotId(existingPlayers),
@@ -152,8 +159,11 @@ function findBotPersonaSlotIndex(bot: Player): number {
 export function relocalizeBotsForCountry(
   players: Readonly<Record<string, Player>>,
   calibration?: CountryCalibrationInput,
+  locale?: UiLocale,
 ): Record<string, Player> {
-  const targetPersonas = getCountryCalibration(calibration).botPersonas;
+  const cal = getCountryCalibration(calibration);
+  const targetPersonas = locale ? getBotPersonasForLocale(locale) : cal.botPersonas;
+  const resolvedLocale: UiLocale = locale ?? (cal.country === "US" ? "en" : "he");
   const maxBots = Math.min(MAX_BOTS_PER_ROOM, targetPersonas.length);
 
   // Reserve all human player nicknames first so disambiguateNickname avoids collisions
@@ -196,7 +206,7 @@ export function relocalizeBotsForCountry(
     }
 
     usedPersonaIndices.add(chosenIdx);
-    const nickname = disambiguateNickname(persona.name, takenPlayers);
+    const nickname = disambiguateNickname(persona.name, takenPlayers, undefined, resolvedLocale);
     const relocalized: Player = {
       ...player,
       nickname,

@@ -52,6 +52,7 @@ import {
   type ReactionEmoji,
   type RoomState,
   type RoundResult,
+  type UiLocale,
 } from "@/types";
 import { applyCountryTextAttributes, renderCanonicalizedName } from "../bidi";
 import { createPlayerAvatarBadge } from "../components/avatarBadge";
@@ -99,6 +100,7 @@ export interface PodiumDailyChallengeInfo {
 
 export interface PodiumOptions {
   soloMode?: boolean;
+  locale?: UiLocale;
   soloCareerStats?: SoloCareerStats | null;
   isNewBestScore?: boolean;
   isNewRarestName?: boolean;
@@ -128,11 +130,11 @@ function getRecapStatusBadge(result: RoundResult): { text: string; className: st
   });
 }
 
-function formatRecapPopulation(count: number, country?: GameCountry): string {
+function formatRecapPopulation(count: number, country?: GameCountry, locale?: UiLocale): string {
   if (count <= 0) return "";
-  const countryMeta = getCountryMeta(country);
+  const countryMeta = getCountryMeta(country, locale);
   if (count < 100) {
-    return countryMeta.formatOnlyInCountry(formatNumber(count));
+    return countryMeta.formatOnlyInCountry(formatNumber(count), locale);
   }
   return countryMeta.formatCountInCountry(formatNumber(count));
 }
@@ -141,6 +143,7 @@ function buildRecapPlayerRow(
   result: RoundResult,
   isMe: boolean,
   country?: GameCountry,
+  locale?: UiLocale,
 ): HTMLElement {
   const statusBadge = getRecapStatusBadge(result);
   const nameDisplay = renderCanonicalizedName(
@@ -149,7 +152,7 @@ function buildRecapPlayerRow(
     result.status,
     country,
   );
-  const populationText = formatRecapPopulation(result.count, country);
+  const populationText = formatRecapPopulation(result.count, country, locale);
   const pointsClass =
     result.points > 0
       ? result.rank === 1
@@ -229,6 +232,7 @@ function buildRecapPlayerRow(
 function buildRoundRecapAccordion(
   room: RoomState,
   localPlayerId: string | null,
+  locale?: UiLocale,
 ): HTMLElement | null {
   const roundNumberSet = new Set<number>();
   for (const key of Object.keys(room.roundResults)) {
@@ -270,7 +274,7 @@ function buildRoundRecapAccordion(
       ? getOwnRecordValue(room.roundConstraints as Record<string, ConstraintId>, String(roundNum))
       : undefined;
     const constraintLabel = constraintId
-      ? getConstraintById(constraintId, country).label
+      ? getConstraintById(constraintId, country, locale).label
       : "סיבוב רגיל";
 
     const validResults = results.filter((r) => r.status === "valid");
@@ -401,7 +405,12 @@ function buildRoundRecapAccordion(
               "ul",
               { className: "space-y-2" },
               ...results.map((res) =>
-                buildRecapPlayerRow(res, res.playerId === localPlayerId, room.settings.country),
+                buildRecapPlayerRow(
+                  res,
+                  res.playerId === localPlayerId,
+                  room.settings.country,
+                  locale,
+                ),
               ),
             )
           : el("p", {
@@ -638,6 +647,7 @@ export function createPodiumScreen(
             },
           },
           calibration,
+          options.locale,
         )
       : soloMode
         ? formatShareSummary(
@@ -650,8 +660,9 @@ export function createPodiumScreen(
               isNewBestScore: options.isNewBestScore,
             },
             calibration,
+            options.locale,
           )
-        : formatShareSummary(room, cleanShareUrl, undefined, calibration);
+        : formatShareSummary(room, cleanShareUrl, undefined, calibration, options.locale);
 
     if (typeof navigator !== "undefined" && typeof navigator.share === "function") {
       try {
@@ -682,7 +693,7 @@ export function createPodiumScreen(
   };
 
   const country = room.settings.country ?? DEFAULT_COUNTRY_CODE;
-  const timezoneLabel = getDailyTimezoneLabel(country);
+  const timezoneLabel = getDailyTimezoneLabel(country, options.locale);
 
   let dailySummaryCard: HTMLElement | null = null;
   if (dailyChallenge) {
@@ -816,7 +827,7 @@ export function createPodiumScreen(
   );
 
   // 3 Highlight Cards
-  const countryMeta = getCountryMeta(room.settings.country);
+  const countryMeta = getCountryMeta(room.settings.country, options.locale);
   const highlightCards: HTMLElement[] = [];
   const hasBigBlunder = Boolean(
     room.mostCommonOverall && room.mostCommonOverall.count >= calibration.bigBlunderThreshold,
@@ -1242,7 +1253,7 @@ export function createPodiumScreen(
     kickConfirmController.applyFocus(extraStandingsList, focusConfirmForId, focusKickForId);
   };
 
-  const roundRecapAccordion = buildRoundRecapAccordion(room, localPlayerId);
+  const roundRecapAccordion = buildRoundRecapAccordion(room, localPlayerId, options.locale);
 
   // Share WhatsApp Summary + Play Again + Home Actions
   const shareBtn = el(

@@ -67,6 +67,20 @@ export function resolveGameCountry(value: unknown): GameCountry {
   return isValidGameCountry(value) ? value : "IL";
 }
 
+export const UI_LOCALES = ["he", "en"] as const;
+
+export type UiLocale = (typeof UI_LOCALES)[number];
+
+export const DEFAULT_UI_LOCALE: UiLocale = "he";
+
+export function isValidUiLocale(value: unknown): value is UiLocale {
+  return value === "he" || value === "en";
+}
+
+export function resolveUiLocale(value: unknown): UiLocale {
+  return isValidUiLocale(value) ? value : DEFAULT_UI_LOCALE;
+}
+
 /**
  * All 18 verified constraints from docs/GAME_SPEC.md §4.1:
  * `none` + 10 Classic + 7 Spicy (every constraint verified >= 97 matches in NAMES_DB).
@@ -122,6 +136,10 @@ export interface ConstraintDefinition {
   tier: ConstraintTier;
   label: string;
   description: string;
+  /** Locale-keyed constraint titles (`"he"` | `"en"`). */
+  labels?: Readonly<Record<UiLocale, string>>;
+  /** Locale-keyed constraint descriptions (`"he"` | `"en"`). */
+  descriptions?: Readonly<Record<UiLocale, string>>;
   /** False for dictionary-backed constraints (e.g. `unisex`) so live input hints never leak DB membership. */
   liveClientCheck: boolean;
   /** Receives a canonical normalized name for the active country. */

@@ -15,13 +15,19 @@ export {
   relocalizeBotsForCountry,
 } from "./bots";
 export {
+  BOT_PERSONAS_BY_LOCALE,
+  BOT_SUFFIX_PATTERNS,
   type BotBucketThresholds,
   COUNTRY_CALIBRATIONS,
   type CountryCalibration,
   type CountryCalibrationInput,
+  getBotPersonasForLocale,
+  getBotSuffixPattern,
   getCountryCalibration,
+  getNumberLocale,
   IL_CALIBRATION,
   type RarityTierThresholds,
+  stripBotSuffix,
   US_CALIBRATION,
 } from "./calibration";
 
@@ -33,6 +39,7 @@ export {
   getClassicActiveConstraintIds,
   getConstraintById,
   getConstraintsForCountry,
+  getLocalizedConstraint,
   getSpicyActiveConstraintIds,
   matchesConstraint,
   normalizeCustomConstraintPool,
@@ -103,6 +110,7 @@ export {
 export {
   areAllActiveSubmitted,
   createRoomState,
+  DEFAULT_PLAYER_NICKNAME,
   disambiguateNickname,
   generateRoomCode,
   getConnectedSpectatorCount,
@@ -124,4 +132,5 @@ export {
   type FormatShareSummaryOptions,
   formatDailyShareSummary,
   formatShareSummary,
+  formatStreakLabel,
 } from "./shareSummary";

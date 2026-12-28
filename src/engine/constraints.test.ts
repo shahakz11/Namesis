@@ -6,6 +6,7 @@ import {
   CONSTRAINTS_BY_COUNTRY,
   getConstraintById,
   getConstraintsForCountry,
+  getLocalizedConstraint,
   matchesConstraint,
   ROUND_CONSTRAINTS,
   selectNextConstraint,
@@ -593,6 +594,156 @@ describe("constraints", () => {
         spicyRoom.usedConstraints.push(next);
       }
       expect(seenSpicy.size).toBe(7);
+    });
+  });
+
+  describe("UI locale decoupling across (IL | US) x (he | en)", () => {
+    it("returns localized Hebrew and English labels and descriptions for all 18 IL and all 18 US constraints", () => {
+      for (const country of ["IL", "US"] as const) {
+        const heList = getConstraintsForCountry(country, "he");
+        const enList = getConstraintsForCountry(country, "en");
+        expect(heList).toHaveLength(18);
+        expect(enList).toHaveLength(18);
+
+        for (let i = 0; i < 18; i += 1) {
+          const heConstraint = heList[i]!;
+          const enConstraint = enList[i]!;
+          expect(heConstraint.id).toBe(enConstraint.id);
+
+          const byIdHe = getConstraintById(heConstraint.id, country, "he");
+          const byIdEn = getConstraintById(enConstraint.id, country, "en");
+          expect(byIdHe.label).toBe(heConstraint.label);
+          expect(byIdHe.description).toBe(heConstraint.description);
+          expect(byIdEn.label).toBe(enConstraint.label);
+          expect(byIdEn.description).toBe(enConstraint.description);
+          expect(byIdEn.labels?.en).toBe(byIdEn.label);
+          expect(byIdEn.labels?.he).toBe(byIdHe.label);
+          expect(byIdEn.descriptions?.en).toBe(byIdEn.description);
+          expect(byIdEn.descriptions?.he).toBe(byIdHe.description);
+
+          // English outputs must contain zero Hebrew characters
+          expect(byIdEn.label).not.toMatch(/[\u0590-\u05FF]/);
+          expect(byIdEn.description).not.toMatch(/[\u0590-\u05FF]/);
+          expect(byIdEn.label.length).toBeGreaterThan(0);
+          expect(byIdEn.description.length).toBeGreaterThan(0);
+
+          // Hebrew outputs must contain Hebrew characters (and IL Hebrew has zero Latin letters)
+          expect(byIdHe.label).toMatch(/[\u0590-\u05FF]/);
+          expect(byIdHe.description).toMatch(/[\u0590-\u05FF]/);
+          if (country === "IL") {
+            expect(byIdHe.label).not.toMatch(/[A-Za-z]/);
+            expect(byIdHe.description).not.toMatch(/[A-Za-z]/);
+          }
+
+          // getLocalizedConstraint defaults locale to "he" and honors explicit locale
+          expect(getLocalizedConstraint(heConstraint.id, country).label).toBe(byIdHe.label);
+          expect(getLocalizedConstraint(heConstraint.id, country, "en").label).toBe(byIdEn.label);
+        }
+      }
+    });
+
+    it("validates Hebrew script with English hints for (IL, en) while staying spoiler-free", () => {
+      const empty = validateLiveInput("", "starts_alef", "IL", "en");
+      expect(empty.canSubmit).toBe(false);
+      expect(empty.level).toBe("neutral");
+      expect(empty.message).not.toMatch(/[\u0590-\u05FF]/);
+      expect(empty.message).toMatch(/Hebrew/i);
+
+      const latin = validateLiveInput("David", "none", "IL", "en");
+      expect(latin.validSyntax).toBe(false);
+      expect(latin.canSubmit).toBe(false);
+      expect(latin.level).toBe("error");
+      expect(latin.message).not.toMatch(/[\u0590-\u05FF]/);
+      expect(latin.message).toMatch(/Hebrew letters only/i);
+
+      const oneChar = validateLiveInput("א", "none", "IL", "en");
+      expect(oneChar.validSyntax).toBe(false);
+      expect(oneChar.message).not.toMatch(/[\u0590-\u05FF]/);
+
+      const tooLong = validateLiveInput("א".repeat(31), "none", "IL", "en");
+      expect(tooLong.validSyntax).toBe(false);
+      expect(tooLong.message).not.toMatch(/[\u0590-\u05FF]/);
+
+      const badFormat = validateLiveInput("א--ב", "none", "IL", "en");
+      expect(badFormat.validSyntax).toBe(false);
+      expect(badFormat.message).not.toMatch(/[\u0590-\u05FF]/);
+
+      const openValid = validateLiveInput("דוד", "none", "IL", "en");
+      expect(openValid.validSyntax).toBe(true);
+      expect(openValid.canSubmit).toBe(true);
+      expect(openValid.message).not.toMatch(/[\u0590-\u05FF]/);
+      expect(openValid.message).toMatch(/Valid Hebrew name/i);
+
+      const constraintMatch = validateLiveInput("אברהם", "starts_alef", "IL", "en");
+      expect(constraintMatch.canSubmit).toBe(true);
+      expect(constraintMatch.message).not.toMatch(/[\u0590-\u05FF]/);
+      expect(constraintMatch.message).toMatch(/Matches round constraint/i);
+
+      const constraintFail = validateLiveInput("דוד", "starts_alef", "IL", "en");
+      expect(constraintFail.validSyntax).toBe(true);
+      expect(constraintFail.matchesConstraint).toBe(false);
+      expect(constraintFail.canSubmit).toBe(false);
+      expect(constraintFail.message).not.toMatch(/[\u0590-\u05FF]/);
+      expect(constraintFail.message).toContain("Alef");
+
+      // Spoiler-free unisex in (IL, en)
+      const u1 = validateLiveInput("נועם", "unisex", "IL", "en");
+      const u2 = validateLiveInput("דוד", "unisex", "IL", "en");
+      expect(u1.matchesConstraint).toBe("deferred");
+      expect(u1.canSubmit).toBe(true);
+      expect(u1.message).toBe(u2.message);
+      expect(u1.message).not.toMatch(/[\u0590-\u05FF]/);
+    });
+
+    it("validates Latin script with Hebrew hints for (US, he) while staying spoiler-free", () => {
+      const empty = validateLiveInput("", "starts_a", "US", "he");
+      expect(empty.canSubmit).toBe(false);
+      expect(empty.level).toBe("neutral");
+      expect(empty.message).toMatch(/[\u0590-\u05FF]/);
+      expect(empty.message).not.toMatch(/[A-Za-z]/);
+
+      const hebrew = validateLiveInput("דוד", "none", "US", "he");
+      expect(hebrew.validSyntax).toBe(false);
+      expect(hebrew.canSubmit).toBe(false);
+      expect(hebrew.level).toBe("error");
+      expect(hebrew.message).toMatch(/[\u0590-\u05FF]/);
+      expect(hebrew.message).not.toMatch(/[A-Za-z]/);
+
+      const oneLetter = validateLiveInput("A", "none", "US", "he");
+      expect(oneLetter.validSyntax).toBe(false);
+      expect(oneLetter.message).toMatch(/[\u0590-\u05FF]/);
+      expect(oneLetter.message).not.toMatch(/[A-Za-z]/);
+
+      const tooManyLetters = validateLiveInput("A".repeat(16), "none", "US", "he");
+      expect(tooManyLetters.validSyntax).toBe(false);
+      expect(tooManyLetters.message).toMatch(/15/);
+      expect(tooManyLetters.message).toMatch(/[\u0590-\u05FF]/);
+
+      const openValid = validateLiveInput("Alice", "none", "US", "he");
+      expect(openValid.validSyntax).toBe(true);
+      expect(openValid.canSubmit).toBe(true);
+      expect(openValid.message).toMatch(/[\u0590-\u05FF]/);
+      expect(openValid.message).not.toMatch(/[A-Za-z]/);
+
+      const constraintMatch = validateLiveInput("Alice", "starts_a", "US", "he");
+      expect(constraintMatch.canSubmit).toBe(true);
+      expect(constraintMatch.message).toMatch(/[\u0590-\u05FF]/);
+      expect(constraintMatch.message).not.toMatch(/[A-Za-z]/);
+
+      const constraintFail = validateLiveInput("Bob", "starts_a", "US", "he");
+      expect(constraintFail.validSyntax).toBe(true);
+      expect(constraintFail.matchesConstraint).toBe(false);
+      expect(constraintFail.canSubmit).toBe(false);
+      expect(constraintFail.message).toMatch(/[\u0590-\u05FF]/);
+
+      // Spoiler-free unisex in (US, he)
+      const u1 = validateLiveInput("Jordan", "unisex", "US", "he");
+      const u2 = validateLiveInput("Mary", "unisex", "US", "he");
+      expect(u1.matchesConstraint).toBe("deferred");
+      expect(u1.canSubmit).toBe(true);
+      expect(u1.message).toBe(u2.message);
+      expect(u1.message).toMatch(/[\u0590-\u05FF]/);
+      expect(u1.message).not.toMatch(/[A-Za-z]/);
     });
   });
 });
