@@ -101,8 +101,8 @@ import {
   sanitizeRoomCode,
 } from "@/types";
 import { announcePolite, mountAnnouncerScope } from "./announcer";
-import { createHostStatusBanner, isHostBannerAlertStatus } from "./components/hostStatusBanner";
-import { createReactionOverlay } from "./components/reactions";
+import type { HostBannerAlertStatus, HostStatusBannerView } from "./components/hostStatusBanner";
+import type { ReactionOverlayHandle } from "./components/reactions";
 import {
   createScreenRecoveryCard,
   type ScreenRecoveryCardView,
@@ -111,11 +111,13 @@ import { el, icon, stopConfetti } from "./dom";
 import {
   clientTransportLoader,
   countdownScreenLoader,
+  hostStatusBannerLoader,
   hostTransportLoader,
   inputScreenLoader,
   lobbyScreenLoader,
   modalsLoader,
   podiumScreenLoader,
+  reactionsLoader,
   resultsScreenLoader,
 } from "./lazyModules";
 import type {
@@ -1155,18 +1157,53 @@ export function mountNamesisApp(
     hostTransport.reconnect();
   };
 
-  const hostStatusBanner = createHostStatusBanner({
-    onReconnect: handleHostReconnect,
-  });
+  const isHostAlertStatus = (status: PeerStatus): status is HostBannerAlertStatus =>
+    status === "reconnecting" || status === "offline" || status === "error";
+
+  let hostStatusBanner: HostStatusBannerView | null = null;
+  const ensureHostStatusBanner = (
+    mod: typeof import("./components/hostStatusBanner"),
+  ): HostStatusBannerView => {
+    if (!hostStatusBanner) {
+      hostStatusBanner = mod.createHostStatusBanner({
+        onReconnect: handleHostReconnect,
+      });
+      if (screenMount.parentNode === root) {
+        root.insertBefore(hostStatusBanner.element, screenMount);
+      }
+    }
+    return hostStatusBanner;
+  };
 
   const syncHostStatusBanner = (): void => {
-    const showBanner =
+    const alertStatus: HostBannerAlertStatus | null =
       screen === "room" &&
       room !== null &&
       role === "host" &&
       !isSoloSession &&
-      isHostBannerAlertStatus(peerStatus);
-    hostStatusBanner.update(showBanner && isHostBannerAlertStatus(peerStatus) ? peerStatus : null);
+      isHostAlertStatus(peerStatus)
+        ? peerStatus
+        : null;
+    if (hostStatusBanner) {
+      hostStatusBanner.update(alertStatus);
+      return;
+    }
+    if (!alertStatus) return;
+    const loaded = hostStatusBannerLoader.get();
+    if (loaded) {
+      ensureHostStatusBanner(loaded).update(alertStatus);
+      return;
+    }
+    void hostStatusBannerLoader
+      .load()
+      .then((mod) => {
+        if (disposed) return;
+        ensureHostStatusBanner(mod);
+        syncHostStatusBanner();
+      })
+      .catch(() => {
+        // Best-effort status banner; ignore transient chunk load errors.
+      });
   };
 
   const screenMount = el("main", {
@@ -1175,22 +1212,49 @@ export function mountNamesisApp(
     attrs: { tabindex: "-1" },
   });
 
-  const reactionOverlay = createReactionOverlay();
+  const preloadedHostBanner = hostStatusBannerLoader.get();
+  if (preloadedHostBanner) {
+    hostStatusBanner = preloadedHostBanner.createHostStatusBanner({
+      onReconnect: handleHostReconnect,
+    });
+  }
+
+  let reactionOverlay: ReactionOverlayHandle | null = null;
+  const ensureReactionOverlay = (
+    mod: typeof import("./components/reactions"),
+  ): ReactionOverlayHandle => {
+    if (!reactionOverlay) {
+      reactionOverlay = mod.createReactionOverlay();
+      root.insertBefore(reactionOverlay.element, toastRegion);
+    }
+    return reactionOverlay;
+  };
+  const pushReactionBurst = (burst: ReactionBurst): void => {
+    const loaded = reactionsLoader.get();
+    if (loaded) {
+      ensureReactionOverlay(loaded).pushBurst(burst);
+      return;
+    }
+    void reactionsLoader
+      .load()
+      .then((mod) => {
+        if (disposed || !room || !isReactionPhase(room.phase)) return;
+        ensureReactionOverlay(mod).pushBurst(burst);
+      })
+      .catch(() => {
+        // Best-effort ephemeral reaction overlay; ignore transient load errors.
+      });
+  };
   const localHostReactionTimestamps: number[] = [];
   const LOCAL_HOST_REACTION_MIN_INTERVAL_MS = 700;
   const LOCAL_HOST_REACTION_WINDOW_MS = 10_000;
   const LOCAL_HOST_REACTION_MAX_PER_WINDOW = 6;
 
-  root.append(
-    auroraLayer,
-    skipLink,
-    topNav,
-    hostStatusBanner.element,
-    screenMount,
-    reactionOverlay.element,
-    toastRegion,
-    modalRoot,
-  );
+  root.append(auroraLayer, skipLink, topNav);
+  if (hostStatusBanner) {
+    root.append(hostStatusBanner.element);
+  }
+  root.append(screenMount, toastRegion, modalRoot);
   const unmountRootAnnouncer = mountAnnouncerScope(root, "root");
 
   let lastHeaderLockState: boolean | null = null;
@@ -1469,7 +1533,7 @@ export function mountNamesisApp(
     mountedView?.results?.dispose();
     mountedView?.podium?.dispose?.();
     mountedView = null;
-    reactionOverlay.clear();
+    reactionOverlay?.clear();
     stopConfetti();
     toastController.handleScreenUnmount();
   };
@@ -1518,7 +1582,7 @@ export function mountNamesisApp(
       emoji,
       sentAt: Date.now(),
     };
-    reactionOverlay.pushBurst(burst);
+    pushReactionBurst(burst);
     hostTransport?.broadcastReaction?.(burst);
   };
 
@@ -2969,7 +3033,7 @@ export function mountNamesisApp(
         if (disposed || !room || role !== "host") return;
         const wasDropped = hostHadConnectionDrop;
         peerStatus = status;
-        if (isHostBannerAlertStatus(status)) {
+        if (isHostAlertStatus(status)) {
           hostHadConnectionDrop = true;
         } else if (status === "ready" && wasDropped) {
           hostHadConnectionDrop = false;
@@ -3931,7 +3995,7 @@ export function mountNamesisApp(
         },
         onReactionBurst: (burst) => {
           if (disposed || !room || !isReactionPhase(room.phase)) return;
-          reactionOverlay.pushBurst(burst);
+          pushReactionBurst(burst);
         },
         onError: (errCode, message) => {
           if (disposed) return;
@@ -5247,7 +5311,7 @@ export function mountNamesisApp(
     activeModal?.close();
     activeModal = null;
     unmountCurrentView();
-    reactionOverlay.dispose();
+    reactionOverlay?.dispose();
     unmountRootAnnouncer();
     teardownTransports();
     sound.dispose();

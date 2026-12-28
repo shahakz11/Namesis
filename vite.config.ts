@@ -287,6 +287,6 @@ export default defineConfig({
     globals: true,
     testTimeout: 15000,
     setupFiles: ["./src/data/namesDb.ts", "./tests/setupDeferredModules.ts"],
-    include: ["src/**/*.test.ts", "tests/**/*.test.ts", "netlify/**/*.test.ts"],
+    include: ["src/**/*.test.ts", "tests/**/*.test.ts", "server/**/*.test.ts"],
   },
 });
