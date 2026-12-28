@@ -788,13 +788,18 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
     // Exit confirm modal
     const onConfirm = vi.fn();
     openExitConfirmModal(root, { isHost: true, onConfirm });
-    const exitDialog = root.querySelector('[role="dialog"]');
+    const exitDialog = root.querySelector('[role="alertdialog"]');
     expect(exitDialog?.tagName).toBe("DIALOG");
     expect(exitDialog?.getAttribute("aria-modal")).toBe("true");
+    expect(exitDialog?.getAttribute("aria-labelledby")).toBe("modal-exit-confirm-title");
+    expect(exitDialog?.getAttribute("aria-describedby")).toBe("modal-exit-confirm-desc");
+    const exitDesc = exitDialog?.querySelector<HTMLParagraphElement>("#modal-exit-confirm-desc");
+    expect(exitDesc).not.toBeNull();
+    expect(exitDesc?.textContent).toContain("יציאה תסגור את החדר");
     const confirmBtn = root.querySelector<HTMLButtonElement>("#btn-confirm-exit");
     confirmBtn?.click();
     expect(onConfirm).toHaveBeenCalledTimes(1);
-    expect(root.querySelector('[role="dialog"]')).toBeNull();
+    expect(root.querySelector('[role="alertdialog"]')).toBeNull();
   });
 
   it("renders How-to-Play modal with unwrapped <bdi> title, 90vh fallback class, and verified CBS examples", () => {
@@ -1010,16 +1015,17 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
 
     const bodyWrapper = dialog.querySelector<HTMLElement>('[role="region"]');
     expect(bodyWrapper).not.toBeNull();
-    expect(bodyWrapper?.getAttribute("tabindex")).toBe("0");
+    expect(bodyWrapper?.hasAttribute("tabindex")).toBe(false);
     expect(bodyWrapper?.getAttribute("aria-labelledby")).toBe("modal-how-to-play-title");
 
-    // Full Tab order includes closeBtn -> scrollable bodyWrapper -> okBtn
-    const focusables = Array.from(
-      dialog.querySelectorAll<HTMLElement>(
-        'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
-      ),
-    );
-    expect(focusables).toEqual([closeBtn, bodyWrapper, okBtn]);
+    const focusableSelector =
+      'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+    // Without vertical overflow, bodyWrapper is omitted from the Tab order
+    expect(Array.from(dialog.querySelectorAll<HTMLElement>(focusableSelector))).toEqual([
+      closeBtn,
+      okBtn,
+    ]);
 
     // Initial focus is on closeBtn; Shift+Tab wraps to okBtn
     expect(document.activeElement).toBe(closeBtn);
@@ -1043,7 +1049,7 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
     expect(forwardTab.defaultPrevented).toBe(true);
     expect(document.activeElement).toBe(closeBtn);
 
-    // Tab from closeBtn and Tab/Shift+Tab from bodyWrapper defer to native Tab order
+    // Tab from closeBtn defers to native Tab order
     const tabFromClose = new KeyboardEvent("keydown", {
       key: "Tab",
       bubbles: true,
@@ -1051,6 +1057,20 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
     });
     dialog.dispatchEvent(tabFromClose);
     expect(tabFromClose.defaultPrevented).toBe(false);
+
+    // When content overflows vertically, bodyWrapper becomes keyboard-scrollable (tabindex="0")
+    let mockClientHeight = 320;
+    Object.defineProperties(bodyWrapper!, {
+      scrollHeight: { configurable: true, get: () => 600 },
+      clientHeight: { configurable: true, get: () => mockClientHeight },
+    });
+    window.dispatchEvent(new Event("resize"));
+    expect(bodyWrapper?.getAttribute("tabindex")).toBe("0");
+    expect(Array.from(dialog.querySelectorAll<HTMLElement>(focusableSelector))).toEqual([
+      closeBtn,
+      bodyWrapper,
+      okBtn,
+    ]);
 
     bodyWrapper!.focus();
     expect(document.activeElement).toBe(bodyWrapper);
@@ -1071,6 +1091,16 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
     });
     dialog.dispatchEvent(shiftTabFromBody);
     expect(shiftTabFromBody.defaultPrevented).toBe(false);
+
+    // When overflow disappears while bodyWrapper holds focus, tabindex is removed and focus stays inside dialog
+    mockClientHeight = 600;
+    window.dispatchEvent(new Event("resize"));
+    expect(bodyWrapper?.hasAttribute("tabindex")).toBe(false);
+    expect(Array.from(dialog.querySelectorAll<HTMLElement>(focusableSelector))).toEqual([
+      closeBtn,
+      okBtn,
+    ]);
+    expect(document.activeElement).toBe(closeBtn);
 
     modal.close();
   });
@@ -8486,9 +8516,15 @@ describe("Mobile Modal, Desktop Home Layout & Control Polish", () => {
     expect(bodyWrapper?.classList.contains("focus-visible:outline-2")).toBe(true);
     expect(bodyWrapper?.classList.contains("focus-visible:outline-amber-400")).toBe(true);
     expect(bodyWrapper?.classList.contains("focus-visible:-outline-offset-2")).toBe(true);
-    expect(bodyWrapper?.getAttribute("tabindex")).toBe("0");
+    expect(bodyWrapper?.hasAttribute("tabindex")).toBe(false);
     expect(bodyWrapper?.getAttribute("role")).toBe("region");
     expect(bodyWrapper?.getAttribute("aria-labelledby")).toBe("modal-how-to-play-title");
+    Object.defineProperties(bodyWrapper!, {
+      scrollHeight: { configurable: true, get: () => 500 },
+      clientHeight: { configurable: true, get: () => 250 },
+    });
+    window.dispatchEvent(new Event("resize"));
+    expect(bodyWrapper?.getAttribute("tabindex")).toBe("0");
     const scrollFade = scrollContainer?.querySelector<HTMLElement>(".namesis-dialog-scroll-fade");
     expect(scrollFade?.getAttribute("aria-hidden")).toBe("true");
     expect(footerWrapper?.classList.contains("shrink-0")).toBe(true);
@@ -8507,6 +8543,8 @@ describe("Mobile Modal, Desktop Home Layout & Control Polish", () => {
 
     // Short exit-confirm dialog uses the same sticky flex structure without truncation
     const exitModal = openExitConfirmModal(root, { isHost: true, onConfirm: vi.fn() });
+    expect(exitModal.element.getAttribute("role")).toBe("alertdialog");
+    expect(exitModal.element.getAttribute("aria-describedby")).toBe("modal-exit-confirm-desc");
     expect(exitModal.element.classList.contains("flex-col")).toBe(true);
     expect(exitModal.element.classList.contains("overflow-hidden")).toBe(true);
     const exitScrollContainer = Array.from(exitModal.element.children)[1] as
@@ -8514,7 +8552,7 @@ describe("Mobile Modal, Desktop Home Layout & Control Polish", () => {
       | undefined;
     expect(exitScrollContainer?.classList.contains("relative")).toBe(true);
     const exitBodyWrapper = exitScrollContainer?.querySelector<HTMLElement>('[role="region"]');
-    expect(exitBodyWrapper?.getAttribute("tabindex")).toBe("0");
+    expect(exitBodyWrapper?.hasAttribute("tabindex")).toBe(false);
     expect(exitBodyWrapper?.getAttribute("role")).toBe("region");
     expect(exitBodyWrapper?.getAttribute("aria-labelledby")).toBe("modal-exit-confirm-title");
     const exitHeading = exitModal.element.querySelector<HTMLHeadingElement>(
