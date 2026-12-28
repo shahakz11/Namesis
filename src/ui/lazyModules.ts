@@ -49,7 +49,7 @@ export interface DeferredModulesRegistry {
   soloCareerStrip?: SoloCareerStripModule;
 }
 
-interface LazyModuleLoader<T> {
+export interface LazyModuleLoader<T> {
   get: () => T | null;
   load: () => Promise<T>;
   prefetch: () => void;

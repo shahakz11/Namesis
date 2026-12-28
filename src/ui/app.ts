@@ -133,6 +133,7 @@ import {
   hostStatusBannerLoader,
   hostTransportLoader,
   inputScreenLoader,
+  type LazyModuleLoader,
   lobbyScreenLoader,
   modalsLoader,
   podiumScreenLoader,
@@ -692,6 +693,22 @@ function findPlayerRarestValidName(
   return best;
 }
 
+function runDeferredModule<T>(
+  loader: LazyModuleLoader<T>,
+  onLoaded: (mod: T, isAsync: boolean) => void,
+  onError: () => void,
+): void {
+  const loaded = loader.get();
+  if (loaded) {
+    onLoaded(loaded, false);
+    return;
+  }
+  void loader
+    .load()
+    .then((mod) => onLoaded(mod, true))
+    .catch(onError);
+}
+
 export interface MountNamesisAppOptions {
   locale?: UiLocale;
   reloadPage?: () => void;
@@ -1104,52 +1121,71 @@ export function mountNamesisApp(
     headerRoomCodeLabel,
   );
 
+  const openDeferredModal = (options: {
+    guard?: () => boolean;
+    open: (mod: typeof import("./modals")) => ModalHandle | null;
+    reopenForLocale?: () => void;
+    getErrorMessage: () => string;
+  }): void => {
+    const gen = ++modalGeneration;
+    runDeferredModule(
+      modalsLoader,
+      (mod) => {
+        if (disposed || gen !== modalGeneration || (options.guard && !options.guard())) {
+          return;
+        }
+        if (activeModal) {
+          activeModal.close();
+          activeModal = null;
+        }
+        const modal = options.open(mod);
+        if (!modal) {
+          return;
+        }
+        activeModal = modal;
+        if (options.reopenForLocale) {
+          reopenActiveModalForLocale = options.reopenForLocale;
+        }
+      },
+      () => {
+        if (!disposed && gen === modalGeneration) {
+          showToast(options.getErrorMessage());
+        }
+      },
+    );
+  };
+
   const openInviteModalForCurrentRoom = (): void => {
     if (!room || isSoloSession || room.phase === "lobby") return;
-    const gen = ++modalGeneration;
-    const openWithModule = (mod: typeof import("./modals")): void => {
-      if (disposed || gen !== modalGeneration || !room || isSoloSession || room.phase === "lobby") {
-        return;
-      }
-      if (activeModal) {
-        activeModal.close();
-      }
-      const inviteModal = mod.openRoomInviteModal(modalRoot, {
-        roomCode: room.code,
-        baseUrl: publicBaseUrl,
-        onNotify: showToast,
-        canToggleLock: role === "host" && !isSoloSession,
-        isLocked: Boolean(room.isLocked),
-        onToggleLock: () => toggleRoomLock(),
-        canToggleSpectators: role === "host" && !isSoloSession,
-        allowSpectators: room.settings.allowSpectators !== false,
-        onToggleSpectators: () => toggleAllowSpectators(),
-        onClose: () => {
-          if (activeInviteModal === inviteModal) {
-            activeInviteModal = null;
-          }
-          activeModal = null;
-          reopenActiveModalForLocale = null;
-          syncToastBottomOffset(false);
-        },
-      });
-      activeInviteModal = inviteModal;
-      activeModal = inviteModal;
-      reopenActiveModalForLocale = openInviteModalForCurrentRoom;
-    };
-    const loaded = modalsLoader.get();
-    if (loaded) {
-      openWithModule(loaded);
-      return;
-    }
-    void modalsLoader
-      .load()
-      .then(openWithModule)
-      .catch(() => {
-        if (!disposed && gen === modalGeneration) {
-          showToast(t("app.inviteLoadErr"));
-        }
-      });
+    openDeferredModal({
+      guard: () => Boolean(room && !isSoloSession && room.phase !== "lobby"),
+      open: (mod) => {
+        if (!room) return null;
+        const inviteModal = mod.openRoomInviteModal(modalRoot, {
+          roomCode: room.code,
+          baseUrl: publicBaseUrl,
+          onNotify: showToast,
+          canToggleLock: role === "host" && !isSoloSession,
+          isLocked: Boolean(room.isLocked),
+          onToggleLock: () => toggleRoomLock(),
+          canToggleSpectators: role === "host" && !isSoloSession,
+          allowSpectators: room.settings.allowSpectators !== false,
+          onToggleSpectators: () => toggleAllowSpectators(),
+          onClose: () => {
+            if (activeInviteModal === inviteModal) {
+              activeInviteModal = null;
+            }
+            activeModal = null;
+            reopenActiveModalForLocale = null;
+            syncToastBottomOffset(false);
+          },
+        });
+        activeInviteModal = inviteModal;
+        return inviteModal;
+      },
+      reopenForLocale: openInviteModalForCurrentRoom,
+      getErrorMessage: () => t("app.inviteLoadErr"),
+    });
   };
 
   const headerSpectatorCountLabel = el("span", { text: "" });
@@ -1209,36 +1245,20 @@ export function mountNamesisApp(
   );
 
   const openHowToPlayModalForCurrentContext = (): void => {
-    const gen = ++modalGeneration;
-    const openWithModule = (mod: typeof import("./modals")): void => {
-      if (disposed || gen !== modalGeneration) return;
-      if (activeModal) {
-        activeModal.close();
-      }
-      activeModal = mod.openHowToPlayModal(
-        modalRoot,
-        () => {
-          activeModal = null;
-          reopenActiveModalForLocale = null;
-          syncToastBottomOffset(false);
-        },
-        room ? resolveGameCountry(room.settings.country) : selectedHomeCountry,
-      );
-      reopenActiveModalForLocale = openHowToPlayModalForCurrentContext;
-    };
-    const loaded = modalsLoader.get();
-    if (loaded) {
-      openWithModule(loaded);
-      return;
-    }
-    void modalsLoader
-      .load()
-      .then(openWithModule)
-      .catch(() => {
-        if (!disposed && gen === modalGeneration) {
-          showToast(t("nav.helpErr"));
-        }
-      });
+    openDeferredModal({
+      open: (mod) =>
+        mod.openHowToPlayModal(
+          modalRoot,
+          () => {
+            activeModal = null;
+            reopenActiveModalForLocale = null;
+            syncToastBottomOffset(false);
+          },
+          room ? resolveGameCountry(room.settings.country) : selectedHomeCountry,
+        ),
+      reopenForLocale: openHowToPlayModalForCurrentContext,
+      getErrorMessage: () => t("nav.helpErr"),
+    });
   };
 
   const langHeSegment = el("span", { text: t("nav.langHeCode") });
@@ -1704,40 +1724,33 @@ export function mountNamesisApp(
         return;
       }
 
-      const mountOverlay = (mod: typeof import("./modals")): void => {
-        if (
-          disposed ||
-          !reconnectOverlayWanted ||
-          !latestReconnectOverlayState ||
-          reconnectOverlay
-        ) {
-          return;
-        }
-        reconnectOverlay = mod.createHostReconnectingOverlay(modalRoot, {
-          onReturnHome: () => {
-            leaveToHome();
-          },
-          onRetry: () => {
-            clientTransport?.reconnect();
-          },
-          initialState: latestReconnectOverlayState,
-        });
-      };
-
-      const loaded = modalsLoader.get();
-      if (loaded) {
-        mountOverlay(loaded);
-        return;
-      }
-
-      void modalsLoader
-        .load()
-        .then(mountOverlay)
-        .catch(() => {
+      runDeferredModule(
+        modalsLoader,
+        (mod) => {
+          if (
+            disposed ||
+            !reconnectOverlayWanted ||
+            !latestReconnectOverlayState ||
+            reconnectOverlay
+          ) {
+            return;
+          }
+          reconnectOverlay = mod.createHostReconnectingOverlay(modalRoot, {
+            onReturnHome: () => {
+              leaveToHome();
+            },
+            onRetry: () => {
+              clientTransport?.reconnect();
+            },
+            initialState: latestReconnectOverlayState,
+          });
+        },
+        () => {
           if (!disposed && reconnectOverlayWanted) {
             showToast(t("app.hostConnectionLost"));
           }
-        });
+        },
+      );
     } else {
       reconnectOverlayWanted = false;
       latestReconnectOverlayState = null;
@@ -3649,6 +3662,47 @@ export function mountNamesisApp(
       },
     });
 
+  const startDeferredHostTransport = (startTransport: (transport: HostTransport) => void): void => {
+    const transportGen = ++transportGeneration;
+    runDeferredModule(
+      hostTransportLoader,
+      (mod, isAsync) => {
+        if (
+          disposed ||
+          transportGen !== transportGeneration ||
+          screen !== "room" ||
+          role !== "host" ||
+          !room ||
+          isSoloSession
+        ) {
+          return;
+        }
+        const transport = createAppHostTransport(mod.createHostTransport);
+        hostTransport = transport;
+        startTransport(transport);
+        if (isAsync) {
+          broadcastHostRoom({ immediateStorage: true });
+        }
+      },
+      () => {
+        if (
+          disposed ||
+          transportGen !== transportGeneration ||
+          screen !== "room" ||
+          role !== "host"
+        ) {
+          return;
+        }
+        peerStatus = "offline";
+        syncHostStatusBanner();
+        if (room) {
+          mountedView?.lobby?.patch(room, peerStatus);
+        }
+        showToast(t("app.transportLoadErr"));
+      },
+    );
+  };
+
   const createHostSession = (options: {
     soloMode: boolean;
     initialNickname?: string;
@@ -3796,53 +3850,10 @@ export function mountNamesisApp(
       hostNickname = getDefaultHostNickname();
     }
 
-    const transportGen = ++transportGeneration;
     lobbyScreenLoader.prefetch();
-    const startHostWithModule = (
-      mod: typeof import("@/network/hostTransport"),
-      isAsync: boolean,
-    ): void => {
-      if (
-        disposed ||
-        transportGen !== transportGeneration ||
-        screen !== "room" ||
-        role !== "host" ||
-        !room ||
-        isSoloSession
-      ) {
-        return;
-      }
-      hostTransport = createAppHostTransport(mod.createHostTransport);
-      hostTransport.start(newRoom.code);
-      if (isAsync) {
-        broadcastHostRoom({ immediateStorage: true });
-      }
-    };
-
-    const loadedHostTransport = hostTransportLoader.get();
-    if (loadedHostTransport) {
-      startHostWithModule(loadedHostTransport, false);
-    } else {
-      void hostTransportLoader
-        .load()
-        .then((mod) => startHostWithModule(mod, true))
-        .catch(() => {
-          if (
-            disposed ||
-            transportGen !== transportGeneration ||
-            screen !== "room" ||
-            role !== "host"
-          ) {
-            return;
-          }
-          peerStatus = "offline";
-          syncHostStatusBanner();
-          if (room) {
-            mountedView?.lobby?.patch(room, peerStatus);
-          }
-          showToast(t("app.transportLoadErr"));
-        });
-    }
+    startDeferredHostTransport((transport) => {
+      transport.start(newRoom.code);
+    });
 
     broadcastHostRoom({ immediateStorage: true });
     syncScreenView();
@@ -3923,57 +3934,14 @@ export function mountNamesisApp(
         )
       : new Map();
 
-    const transportGen = ++transportGeneration;
-    const startResumedHostTransport = (
-      mod: typeof import("@/network/hostTransport"),
-      isAsync: boolean,
-    ): void => {
-      if (
-        disposed ||
-        transportGen !== transportGeneration ||
-        screen !== "room" ||
-        role !== "host" ||
-        !room ||
-        isSoloSession
-      ) {
-        return;
-      }
-      hostTransport = createAppHostTransport(mod.createHostTransport);
-      hostTransport.start(
+    startDeferredHostTransport((transport) => {
+      transport.start(
         restoredRoom.code,
         saved.relayHostToken,
         saved.relayPlayerSenders,
         saved.playerReconnectTokens,
       );
-      if (isAsync) {
-        broadcastHostRoom({ immediateStorage: true });
-      }
-    };
-
-    const loadedHostTransport = hostTransportLoader.get();
-    if (loadedHostTransport) {
-      startResumedHostTransport(loadedHostTransport, false);
-    } else {
-      void hostTransportLoader
-        .load()
-        .then((mod) => startResumedHostTransport(mod, true))
-        .catch(() => {
-          if (
-            disposed ||
-            transportGen !== transportGeneration ||
-            screen !== "room" ||
-            role !== "host"
-          ) {
-            return;
-          }
-          peerStatus = "offline";
-          syncHostStatusBanner();
-          if (room) {
-            mountedView?.lobby?.patch(room, peerStatus);
-          }
-          showToast(t("app.transportLoadErr"));
-        });
-    }
+    });
 
     if (restoredRoom.phase === "finalizing") {
       restoredRoom.isFinalizingRound = false;
@@ -4771,44 +4739,27 @@ export function mountNamesisApp(
     if (modalRoot.querySelector("#modal-exit-confirm")) {
       return;
     }
-    const gen = ++modalGeneration;
-    const openWithModule = (mod: typeof import("./modals")): void => {
-      if (disposed || gen !== modalGeneration || screen !== "room" || !room) return;
-      if (modalRoot.querySelector("#modal-exit-confirm")) {
-        return;
-      }
-      if (activeModal) {
-        activeModal.close();
-      }
-      activeModal = mod.openExitConfirmModal(modalRoot, {
-        isHost: role === "host",
-        soloMode: isSoloSession,
-        onConfirm: () => {
-          activeModal = null;
-          reopenActiveModalForLocale = null;
-          exitRoomToHome();
-        },
-        onCancel: () => {
-          activeModal = null;
-          reopenActiveModalForLocale = null;
-          syncToastBottomOffset(false);
-        },
-      });
-      reopenActiveModalForLocale = () => requestRoomExit();
-    };
-    const loaded = modalsLoader.get();
-    if (loaded) {
-      openWithModule(loaded);
-      return;
-    }
-    void modalsLoader
-      .load()
-      .then(openWithModule)
-      .catch(() => {
-        if (!disposed && gen === modalGeneration) {
-          showToast(t("app.exitModalLoadErr"));
-        }
-      });
+    openDeferredModal({
+      guard: () =>
+        screen === "room" && Boolean(room) && !modalRoot.querySelector("#modal-exit-confirm"),
+      open: (mod) =>
+        mod.openExitConfirmModal(modalRoot, {
+          isHost: role === "host",
+          soloMode: isSoloSession,
+          onConfirm: () => {
+            activeModal = null;
+            reopenActiveModalForLocale = null;
+            exitRoomToHome();
+          },
+          onCancel: () => {
+            activeModal = null;
+            reopenActiveModalForLocale = null;
+            syncToastBottomOffset(false);
+          },
+        }),
+      reopenForLocale: () => requestRoomExit(),
+      getErrorMessage: () => t("app.exitModalLoadErr"),
+    });
   };
 
   backBtn.addEventListener("click", () => {
@@ -4909,7 +4860,6 @@ export function mountNamesisApp(
     const targetResult = getDailyResultForDate(dailyStorage, dateKey);
     if (!targetResult) return;
 
-    const gen = ++modalGeneration;
     const baseShareUrl = sanitizeBaseUrl(publicBaseUrl) || "https://namesis.app";
     const profileNick = (preferredNickname || loadPlayerProfile().nickname || "").trim();
     const defaultPlayerNick = t("app.defaultPlayerNick");
@@ -4928,44 +4878,27 @@ export function mountNamesisApp(
         targetScore: targetResult.score,
         challengerName,
       }) ?? baseShareUrl;
-    const openWithModule = (mod: typeof import("./modals")): void => {
-      if (disposed || gen !== modalGeneration) return;
-      if (activeModal) {
-        activeModal.close();
-        activeModal = null;
-      }
-      activeModal = mod.openDailySummaryModal(modalRoot, {
-        result: targetResult,
-        currentStreak: getEffectiveDailyStreak(dailyStorage, todayDateKey),
-        bestStreak: dailyStorage.bestStreak,
-        shareUrl,
-        country,
-        challenger,
-        locale: activeUiLocale,
-        isArchive: dateKey !== todayDateKey,
-        onNotify: showToast,
-        onOpenDailyHub: (initialTab) => openDailyHubModalForCountry(country, initialTab),
-        onClose: () => {
-          activeModal = null;
-          reopenActiveModalForLocale = null;
-        },
-      });
-      reopenActiveModalForLocale = () =>
-        openTodayDailySummaryModal(country, { dateKey, challenger });
-    };
-    const loaded = modalsLoader.get();
-    if (loaded) {
-      openWithModule(loaded);
-      return;
-    }
-    void modalsLoader
-      .load()
-      .then(openWithModule)
-      .catch(() => {
-        if (!disposed && gen === modalGeneration) {
-          showToast(t("app.dailySummaryLoadErr"));
-        }
-      });
+    openDeferredModal({
+      open: (mod) =>
+        mod.openDailySummaryModal(modalRoot, {
+          result: targetResult,
+          currentStreak: getEffectiveDailyStreak(dailyStorage, todayDateKey),
+          bestStreak: dailyStorage.bestStreak,
+          shareUrl,
+          country,
+          challenger,
+          locale: activeUiLocale,
+          isArchive: dateKey !== todayDateKey,
+          onNotify: showToast,
+          onOpenDailyHub: (initialTab) => openDailyHubModalForCountry(country, initialTab),
+          onClose: () => {
+            activeModal = null;
+            reopenActiveModalForLocale = null;
+          },
+        }),
+      reopenForLocale: () => openTodayDailySummaryModal(country, { dateKey, challenger }),
+      getErrorMessage: () => t("app.dailySummaryLoadErr"),
+    });
   };
 
   const acceptDailyChallenge = (challenge: DailyChallengeDeepLink): void => {
@@ -4997,40 +4930,23 @@ export function mountNamesisApp(
   ): void => {
     const todayDateKey = getDailyDateKey(undefined, country);
     const dailyStorage = loadDailyChallengeState(undefined, country);
-    const gen = ++modalGeneration;
-    const openWithModule = (mod: typeof import("./modals")): void => {
-      if (disposed || gen !== modalGeneration) return;
-      if (activeModal) {
-        activeModal.close();
-        activeModal = null;
-      }
-      activeModal = mod.openDailyHubModal(modalRoot, {
-        country,
-        todayDateKey,
-        storage: dailyStorage,
-        initialTab,
-        onPlayDate: (dateKey) => startDailyChallengeSession(country, dateKey),
-        onViewResult: (dateKey) => openTodayDailySummaryModal(country, dateKey),
-        onClose: () => {
-          activeModal = null;
-          reopenActiveModalForLocale = null;
-        },
-      });
-      reopenActiveModalForLocale = () => openDailyHubModalForCountry(country, initialTab);
-    };
-    const loaded = modalsLoader.get();
-    if (loaded) {
-      openWithModule(loaded);
-      return;
-    }
-    void modalsLoader
-      .load()
-      .then(openWithModule)
-      .catch(() => {
-        if (!disposed && gen === modalGeneration) {
-          showToast(t("app.dailyArchiveLoadErr"));
-        }
-      });
+    openDeferredModal({
+      open: (mod) =>
+        mod.openDailyHubModal(modalRoot, {
+          country,
+          todayDateKey,
+          storage: dailyStorage,
+          initialTab,
+          onPlayDate: (dateKey) => startDailyChallengeSession(country, dateKey),
+          onViewResult: (dateKey) => openTodayDailySummaryModal(country, dateKey),
+          onClose: () => {
+            activeModal = null;
+            reopenActiveModalForLocale = null;
+          },
+        }),
+      reopenForLocale: () => openDailyHubModalForCountry(country, initialTab),
+      getErrorMessage: () => t("app.dailyArchiveLoadErr"),
+    });
   };
 
   const startDailyChallengeSession = (
@@ -5543,12 +5459,7 @@ export function mountNamesisApp(
         inputScreenLoader.prefetch();
       };
 
-      const loaded = lobbyScreenLoader.get();
-      if (loaded) {
-        mountLobby(loaded);
-      } else {
-        void lobbyScreenLoader.load().then(mountLobby).catch(handleScreenLoadError);
-      }
+      runDeferredModule(lobbyScreenLoader, mountLobby, handleScreenLoadError);
       return;
     }
 
@@ -5573,12 +5484,7 @@ export function mountNamesisApp(
         inputScreenLoader.prefetch();
       };
 
-      const loaded = countdownScreenLoader.get();
-      if (loaded) {
-        mountCountdown(loaded);
-      } else {
-        void countdownScreenLoader.load().then(mountCountdown).catch(handleScreenLoadError);
-      }
+      runDeferredModule(countdownScreenLoader, mountCountdown, handleScreenLoadError);
       return;
     }
 
@@ -5663,15 +5569,7 @@ export function mountNamesisApp(
         resultsScreenLoader.prefetch();
       };
 
-      const loaded = inputScreenLoader.get();
-      if (loaded) {
-        mountInput(loaded, false);
-      } else {
-        void inputScreenLoader
-          .load()
-          .then((mod) => mountInput(mod, true))
-          .catch(handleScreenLoadError);
-      }
+      runDeferredModule(inputScreenLoader, mountInput, handleScreenLoadError);
       return;
     }
 
@@ -5723,12 +5621,7 @@ export function mountNamesisApp(
         }
       };
 
-      const loaded = resultsScreenLoader.get();
-      if (loaded) {
-        mountResults(loaded);
-      } else {
-        void resultsScreenLoader.load().then(mountResults).catch(handleScreenLoadError);
-      }
+      runDeferredModule(resultsScreenLoader, mountResults, handleScreenLoadError);
       return;
     }
 
@@ -5792,12 +5685,7 @@ export function mountNamesisApp(
         );
       };
 
-      const loaded = podiumScreenLoader.get();
-      if (loaded) {
-        mountPodium(loaded);
-      } else {
-        void podiumScreenLoader.load().then(mountPodium).catch(handleScreenLoadError);
-      }
+      runDeferredModule(podiumScreenLoader, mountPodium, handleScreenLoadError);
     }
   };
 
