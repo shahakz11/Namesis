@@ -92,6 +92,7 @@ import {
   type RoundPhase,
   type RoundResult,
   resolveGameCountry,
+  resolveResultsAutoAdvanceSec,
   type ScoringErrorKind,
   type Spectator,
   sanitizeRoomCode,
@@ -121,7 +122,7 @@ import { createHomeScreen, type HomeJoinErrorField, type HomeScreenView } from "
 import type { InputView } from "./screens/input";
 import type { BlockedPlayerInfo, LobbyView } from "./screens/lobby";
 import type { PodiumDailyChallengeInfo, PodiumView } from "./screens/podium";
-import type { ResultsView } from "./screens/results";
+import type { ResultsAutoAdvancePauseReason, ResultsView } from "./screens/results";
 
 export interface ToastAction {
   label: string;
@@ -669,6 +670,9 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   let lastTickWholeSec = -1;
   let scheduledBotSubmissions: ScheduledBotSubmission[] = [];
   let roundExtensionsUsed = 0;
+  const RESULTS_AUTO_ADVANCE_EXTENSION_MS = 10_000;
+  let resultsAutoAdvanceStartedToken = -1;
+  let resultsAutoAdvancePauseReason: ResultsAutoAdvancePauseReason | null = null;
   let pendingFlushBotsOnRetry = false;
   const pendingBotGuesses = new Map<string, string>();
   let pendingBotGuessesRound = -1;
@@ -1431,7 +1435,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
 
   const computeCurrentRemainingMs = (): number => {
     if (!room) return 0;
-    if (room.phase !== "countdown" && room.phase !== "input") return 0;
+    if (room.phase !== "countdown" && room.phase !== "input" && room.phase !== "results") return 0;
     if (phaseTimerInterval !== null) {
       return Math.max(
         0,
@@ -1522,7 +1526,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   };
 
   const startSyncedPhaseTimer = (
-    phase: "countdown" | "input",
+    phase: "countdown" | "input" | "results",
     remainingMs: number,
     totalMs: number,
     expectedToken: number,
@@ -1538,7 +1542,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
         stopPhaseTimer();
         return;
       }
-      if (room.phase !== phase || (phase === "input" && room.isPaused)) {
+      if (room.phase !== phase || ((phase === "input" || phase === "results") && room.isPaused)) {
         stopPhaseTimer();
         return;
       }
@@ -1559,7 +1563,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
             beginInputPhase(expectedToken);
           }
         }
-      } else {
+      } else if (phase === "input") {
         mountedView?.input?.updateTimer(leftMs, timerTotalDurationMs);
         if (wholeSec < lastTickWholeSec && wholeSec <= 5 && wholeSec >= 1) {
           playCue("timer_urgent");
@@ -1571,6 +1575,24 @@ export function mountNamesisApp(root: HTMLElement): () => void {
             void finalizeRound();
           }
         }
+      } else {
+        if (role === "host" && !canAutoAdvanceFromResults(room)) {
+          stopResultsAutoAdvance();
+          return;
+        }
+        mountedView?.results?.updateAutoAdvanceTimer(leftMs, timerTotalDurationMs);
+        lastTickWholeSec = wholeSec;
+        if (leftMs <= 0) {
+          stopPhaseTimer();
+          if (
+            role === "host" &&
+            room.roundToken === expectedToken &&
+            room.phase === "results" &&
+            canAutoAdvanceFromResults(room)
+          ) {
+            advanceFromResults();
+          }
+        }
       }
     };
 
@@ -1578,8 +1600,10 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     if (phase === "countdown") {
       mountedView?.countdown?.updateSeconds(Math.max(1, lastTickWholeSec));
       playCue("countdown_tick");
-    } else {
+    } else if (phase === "input") {
       mountedView?.input?.updateTimer(timerAnchorRemainingMs, timerTotalDurationMs);
+    } else {
+      mountedView?.results?.updateAutoAdvanceTimer(timerAnchorRemainingMs, timerTotalDurationMs);
     }
 
     phaseTimerInterval = window.setInterval(tick, 100);
@@ -1637,6 +1661,7 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     room.isFinalizingRound = false;
     room.scoringError = null;
     room.isPaused = false;
+    resultsAutoAdvancePauseReason = null;
     roundExtensionsUsed = 0;
     pendingFlushBotsOnRetry = false;
     const token = room.roundToken;
@@ -2054,6 +2079,147 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     mountedView?.input?.updateTimer(nextRemainingMs, nextTotalMs);
   };
 
+  const canAutoAdvanceFromResults = (targetRoom: RoomState): boolean => {
+    if (isSoloSession || activeDailyChallenge) return false;
+    if (targetRoom.phase !== "results" || targetRoom.scoringError) return false;
+    const autoAdvanceSec = resolveResultsAutoAdvanceSec(targetRoom.settings, {
+      soloMode: isSoloSession,
+      dailyChallenge: Boolean(activeDailyChallenge),
+    });
+    if (autoAdvanceSec <= 0) return false;
+    const isFinalRound = targetRoom.round >= targetRoom.settings.roundsCount;
+    return isFinalRound || countActivePlayers(targetRoom) >= 2;
+  };
+
+  const stopResultsAutoAdvance = (): void => {
+    stopPhaseTimer();
+    resultsAutoAdvancePauseReason = null;
+    if (!room || role !== "host") return;
+    room.isPaused = false;
+    room.roundRemainingMs = 0;
+    room.roundTotalDurationMs = 0;
+    room.roundEndsAt = null;
+    broadcastHostRoom();
+    mountedView?.results?.patch(room);
+    mountedView?.results?.updateAutoAdvanceTimer(0, 0);
+  };
+
+  const startResultsAutoAdvanceIfEligible = (): void => {
+    if (!room || role !== "host") return;
+    if (!canAutoAdvanceFromResults(room)) return;
+    if (resultsAutoAdvanceStartedToken === room.roundToken) return;
+
+    const autoAdvanceSec = resolveResultsAutoAdvanceSec(room.settings, {
+      soloMode: isSoloSession,
+      dailyChallenge: Boolean(activeDailyChallenge),
+    });
+    const durationMs = autoAdvanceSec * 1000;
+    if (durationMs <= 0) return;
+
+    resultsAutoAdvanceStartedToken = room.roundToken;
+    resultsAutoAdvancePauseReason = null;
+    room.isPaused = false;
+    room.roundRemainingMs = durationMs;
+    room.roundTotalDurationMs = durationMs;
+    room.roundEndsAt = Date.now() + durationMs;
+
+    startSyncedPhaseTimer("results", durationMs, durationMs, room.roundToken);
+    broadcastHostRoom();
+    mountedView?.results?.patch(room);
+    mountedView?.results?.updateAutoAdvanceTimer(durationMs, durationMs);
+  };
+
+  const pauseResultsAutoAdvance = (reason?: ResultsAutoAdvancePauseReason): void => {
+    if (!room || role !== "host" || room.phase !== "results" || room.isPaused) return;
+    if (!canAutoAdvanceFromResults(room)) return;
+    if (room.roundTotalDurationMs <= 0 && phaseTimerInterval === null) return;
+
+    const remainingMs = computeCurrentRemainingMs();
+    stopPhaseTimer();
+
+    room.isPaused = true;
+    room.roundRemainingMs = remainingMs;
+    room.roundEndsAt = null;
+    resultsAutoAdvancePauseReason = reason ?? null;
+
+    broadcastHostRoom();
+    mountedView?.results?.patch(room);
+    mountedView?.results?.updateAutoAdvanceTimer(remainingMs, room.roundTotalDurationMs);
+  };
+
+  const resumeResultsAutoAdvance = (): void => {
+    if (!room || role !== "host" || room.phase !== "results" || !room.isPaused) return;
+    if (!canAutoAdvanceFromResults(room)) return;
+
+    const remainingMs = Math.max(0, room.roundRemainingMs);
+    const autoAdvanceSec = resolveResultsAutoAdvanceSec(room.settings, {
+      soloMode: isSoloSession,
+      dailyChallenge: Boolean(activeDailyChallenge),
+    });
+    const totalMs = Math.max(1000, room.roundTotalDurationMs || autoAdvanceSec * 1000);
+
+    room.isPaused = false;
+    resultsAutoAdvancePauseReason = null;
+
+    if (remainingMs <= 0) {
+      advanceFromResults();
+      return;
+    }
+
+    room.roundEndsAt = Date.now() + remainingMs;
+    startSyncedPhaseTimer("results", remainingMs, totalMs, room.roundToken);
+    broadcastHostRoom();
+    mountedView?.results?.patch(room);
+    mountedView?.results?.updateAutoAdvanceTimer(remainingMs, totalMs);
+  };
+
+  const togglePauseResultsAutoAdvance = (): void => {
+    if (!room || role !== "host" || room.phase !== "results") return;
+    if (room.isPaused) {
+      resumeResultsAutoAdvance();
+    } else {
+      pauseResultsAutoAdvance();
+    }
+  };
+
+  const extendResultsAutoAdvance = (): void => {
+    if (!room || role !== "host" || room.phase !== "results") return;
+    if (!canAutoAdvanceFromResults(room)) return;
+    if (room.roundTotalDurationMs <= 0 && phaseTimerInterval === null) return;
+
+    const currentRemainingMs = computeCurrentRemainingMs();
+    const nextRemainingMs = currentRemainingMs + RESULTS_AUTO_ADVANCE_EXTENSION_MS;
+    const autoAdvanceSec = resolveResultsAutoAdvanceSec(room.settings, {
+      soloMode: isSoloSession,
+      dailyChallenge: Boolean(activeDailyChallenge),
+    });
+    const baseTotalMs =
+      room.roundTotalDurationMs > 0 ? room.roundTotalDurationMs : autoAdvanceSec * 1000;
+    const nextTotalMs = baseTotalMs + RESULTS_AUTO_ADVANCE_EXTENSION_MS;
+
+    room.roundRemainingMs = nextRemainingMs;
+    room.roundTotalDurationMs = nextTotalMs;
+
+    if (!room.isPaused) {
+      room.roundEndsAt = Date.now() + nextRemainingMs;
+      if (phaseTimerInterval !== null) {
+        timerAnchorPerfMs = performance.now();
+        timerAnchorRemainingMs = nextRemainingMs;
+        timerTotalDurationMs = Math.max(1000, nextTotalMs);
+        lastTickWholeSec = Math.ceil(nextRemainingMs / 1000);
+      } else {
+        startSyncedPhaseTimer("results", nextRemainingMs, nextTotalMs, room.roundToken);
+      }
+    } else {
+      room.roundEndsAt = null;
+      timerTotalDurationMs = Math.max(1000, nextTotalMs);
+    }
+
+    broadcastHostRoom();
+    mountedView?.results?.patch(room);
+    mountedView?.results?.updateAutoAdvanceTimer(nextRemainingMs, nextTotalMs);
+  };
+
   const maybeAdvanceInputRound = (): void => {
     if (!room) return;
     if (areAllActiveSubmitted(room)) {
@@ -2064,6 +2230,15 @@ export function mountNamesisApp(root: HTMLElement): () => void {
   };
 
   const syncHostAfterPlayerDeparture = (): void => {
+    if (
+      room &&
+      room.phase === "results" &&
+      !canAutoAdvanceFromResults(room) &&
+      (phaseTimerInterval !== null || room.roundTotalDurationMs > 0 || room.isPaused)
+    ) {
+      stopResultsAutoAdvance();
+      return;
+    }
     broadcastHostRoom();
     patchActiveRoomView();
     if (room && room.phase === "input" && !room.isPaused) {
@@ -2250,6 +2425,11 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     room.scoringError = null;
     applyRoundResultsToRoom(room, targetRound, results);
     room.isFinalizingRound = false;
+    room.isPaused = false;
+    room.roundRemainingMs = 0;
+    room.roundTotalDurationMs = 0;
+    room.roundEndsAt = null;
+    resultsAutoAdvancePauseReason = null;
     room.phase = "results";
     broadcastHostRoom({ immediateStorage: true });
     syncScreenView();
@@ -2274,6 +2454,11 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     }
     applyRoundResultsToRoom(room, targetRound, []);
     room.isFinalizingRound = false;
+    room.isPaused = false;
+    room.roundRemainingMs = 0;
+    room.roundTotalDurationMs = 0;
+    room.roundEndsAt = null;
+    resultsAutoAdvancePauseReason = null;
     room.phase = "results";
     broadcastHostRoom({ immediateStorage: true });
     syncScreenView();
@@ -2281,6 +2466,12 @@ export function mountNamesisApp(root: HTMLElement): () => void {
 
   const advanceFromResults = (): void => {
     if (!room || role !== "host" || room.phase !== "results") return;
+    stopPhaseTimer();
+    room.isPaused = false;
+    room.roundEndsAt = null;
+    room.roundRemainingMs = 0;
+    room.roundTotalDurationMs = 0;
+    resultsAutoAdvancePauseReason = null;
     if (room.round >= room.settings.roundsCount) {
       const activeCountry = room.settings.country ?? DEFAULT_COUNTRY_CODE;
       if (activeDailyChallenge && localPlayerId) {
@@ -2349,6 +2540,8 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     clearBotTimeouts();
     clearPendingBotGuesses();
     stopPhaseTimer();
+    resultsAutoAdvanceStartedToken = -1;
+    resultsAutoAdvancePauseReason = null;
     activeDailyChallenge = null;
     lastDailyPodiumInfo = null;
     lastSoloPodiumRecord = null;
@@ -3618,6 +3811,47 @@ export function mountNamesisApp(root: HTMLElement): () => void {
     mountedView?.input?.updateTimer(frozenRemainingMs, totalMs);
   };
 
+  const syncIncomingResultsTimer = (incoming: RoomState, serverNow?: number): void => {
+    const autoAdvanceSec = resolveResultsAutoAdvanceSec(incoming.settings);
+    const hasSyncedTimer =
+      autoAdvanceSec > 0 &&
+      (incoming.roundRemainingMs > 0 ||
+        incoming.roundEndsAt !== null ||
+        (incoming.isPaused && incoming.roundTotalDurationMs > 0));
+
+    if (!hasSyncedTimer) {
+      stopPhaseTimer();
+      mountedView?.results?.updateAutoAdvanceTimer(0, 0);
+      return;
+    }
+
+    const totalMs = Math.max(1000, incoming.roundTotalDurationMs || autoAdvanceSec * 1000);
+    if (incoming.isPaused) {
+      stopPhaseTimer();
+      const frozenRemainingMs = Math.min(totalMs, Math.max(0, incoming.roundRemainingMs));
+      timerTotalDurationMs = totalMs;
+      mountedView?.results?.updateAutoAdvanceTimer(frozenRemainingMs, totalMs);
+      return;
+    }
+
+    const syncedRemainingMs = Math.min(totalMs, computeSyncedRemainingMs(incoming, serverNow));
+    if (phaseTimerInterval === null) {
+      startSyncedPhaseTimer("results", syncedRemainingMs, totalMs, incoming.roundToken);
+    } else {
+      const currentLocalRemainingMs = computeCurrentRemainingMs();
+      if (
+        totalMs !== timerTotalDurationMs ||
+        Math.abs(syncedRemainingMs - currentLocalRemainingMs) > 1500
+      ) {
+        timerAnchorPerfMs = performance.now();
+        timerAnchorRemainingMs = syncedRemainingMs;
+        timerTotalDurationMs = totalMs;
+        lastTickWholeSec = Math.ceil(syncedRemainingMs / 1000);
+        mountedView?.results?.updateAutoAdvanceTimer(syncedRemainingMs, timerTotalDurationMs);
+      }
+    }
+  };
+
   const applyIncomingRoomSync = (incoming: RoomState, serverNow?: number): void => {
     if (room && room.code === incoming.code) {
       // Reject out-of-order stale versions for the same room
@@ -3705,6 +3939,8 @@ export function mountNamesisApp(root: HTMLElement): () => void {
           startSyncedPhaseTimer("input", remainingMs, totalMs, incoming.roundToken);
           mountedView?.input?.focusInput();
         }
+      } else if (incoming.phase === "results") {
+        syncIncomingResultsTimer(incoming, serverNow);
       } else {
         stopPhaseTimer();
       }
@@ -3751,6 +3987,8 @@ export function mountNamesisApp(root: HTMLElement): () => void {
             }
           }
         }
+      } else if (incoming.phase === "results") {
+        syncIncomingResultsTimer(incoming, serverNow);
       }
     }
   };
@@ -4503,8 +4741,16 @@ export function mountNamesisApp(root: HTMLElement): () => void {
             onPlayCue: playCue,
             onKickPlayer: (pid) => kickPlayerFromRoom(pid),
             onSendReaction: isSoloSession ? undefined : (emoji) => sendLocalReaction(emoji),
+            onRevealComplete: () => startResultsAutoAdvanceIfEligible(),
+            onTogglePauseAutoAdvance: () => togglePauseResultsAutoAdvance(),
+            onExtendAutoAdvance: () => extendResultsAutoAdvance(),
+            onSmartPauseAutoAdvance: (reason) => pauseResultsAutoAdvance(reason),
           },
-          { soloMode: isSoloSession },
+          {
+            soloMode: isSoloSession,
+            dailyChallenge: Boolean(activeDailyChallenge),
+            getAutoAdvancePauseReason: () => resultsAutoAdvancePauseReason,
+          },
         );
         finishRoomMount(
           {
@@ -4516,6 +4762,14 @@ export function mountNamesisApp(root: HTMLElement): () => void {
           },
           resultsView.element,
         );
+        if (room.phase === "results") {
+          const totalMs = room.roundTotalDurationMs;
+          const remainingMs = computeCurrentRemainingMs();
+          if (totalMs > 0 || remainingMs > 0 || room.isPaused) {
+            resultsView.patch(room);
+            resultsView.updateAutoAdvanceTimer(remainingMs, totalMs);
+          }
+        }
         if (room.round >= room.settings.roundsCount) {
           podiumScreenLoader.prefetch();
         }

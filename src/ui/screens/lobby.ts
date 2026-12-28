@@ -53,10 +53,12 @@ import {
   type PeerStatus,
   type Player,
   type PlayerAvatar,
+  type ResultsAutoAdvanceSec,
   type RoomState,
   type RoundDurationSec,
   type RoundsCount,
   resolveGameCountry,
+  resolveResultsAutoAdvanceSec,
 } from "@/types";
 import { announcePolite } from "../announcer";
 import {
@@ -1324,6 +1326,7 @@ export function createLobbyScreen(
   const countryBtns = new Map<GameCountry, HTMLButtonElement>();
   let roundsGroup: RadioPillGroupView<RoundsCount> | null = null;
   let timerGroup: RadioPillGroupView<RoundDurationSec> | null = null;
+  let resultsAutoAdvanceGroup: RadioPillGroupView<ResultsAutoAdvanceSec> | null = null;
   let diffGroup: RadioPillGroupView<BotDifficulty> | null = null;
   let modePreviewBox: HTMLElement | null = null;
   let modePreviewTier: HTMLElement | null = null;
@@ -1784,6 +1787,22 @@ export function createLobbyScreen(
       onChange: (roundDurationSec) => callbacks.onUpdateSettings({ roundDurationSec }),
     });
 
+    if (!soloMode) {
+      resultsAutoAdvanceGroup = createRadioPillGroup<ResultsAutoAdvanceSec>({
+        legend: "מעבר אוטומטי בתוצאות",
+        name: "lobby-results-auto-advance",
+        value: resolveResultsAutoAdvanceSec(initialRoom.settings, { soloMode }),
+        columns: 4,
+        options: [
+          { value: 0, label: "ידני" },
+          { value: 10, label: "10 שנ׳" },
+          { value: 15, label: "15 שנ׳" },
+          { value: 20, label: "20 שנ׳" },
+        ],
+        onChange: (resultsAutoAdvanceSec) => callbacks.onUpdateSettings({ resultsAutoAdvanceSec }),
+      });
+    }
+
     diffGroup = createRadioPillGroup<BotDifficulty>({
       legend: "רמת בוטים",
       name: "lobby-bot-difficulty",
@@ -1868,6 +1887,7 @@ export function createLobbyScreen(
       ),
       roundsGroup.element,
       timerGroup.element,
+      ...(resultsAutoAdvanceGroup ? [resultsAutoAdvanceGroup.element] : []),
       diffGroup.element,
       ...(allowSpectatorsSwitch ? [allowSpectatorsSwitch] : []),
     );
@@ -2306,6 +2326,7 @@ export function createLobbyScreen(
       }
       roundsGroup?.setValue(room.settings.roundsCount);
       timerGroup?.setValue(room.settings.roundDurationSec);
+      resultsAutoAdvanceGroup?.setValue(resolveResultsAutoAdvanceSec(room.settings, { soloMode }));
       diffGroup?.setValue(room.settings.botDifficulty);
 
       if (allowSpectatorsSwitch) {
@@ -2351,7 +2372,8 @@ export function createLobbyScreen(
         activeMode === "custom"
           ? normalizeCustomConstraintPool(room.settings.customConstraintPool, activeCountry)
           : [];
-      const nextSettingsSummarySignature = `${activeCountry}|${activeMode}|${room.settings.roundsCount}|${room.settings.roundDurationSec}|${customPool.join(",")}`;
+      const autoAdvanceSec = resolveResultsAutoAdvanceSec(room.settings, { soloMode });
+      const nextSettingsSummarySignature = `${activeCountry}|${activeMode}|${room.settings.roundsCount}|${room.settings.roundDurationSec}|${autoAdvanceSec}|${customPool.join(",")}`;
       if (nextSettingsSummarySignature !== lastSettingsSummarySignature) {
         lastSettingsSummarySignature = nextSettingsSummarySignature;
         const countryMeta = getCountryMeta(activeCountry);
@@ -2364,6 +2386,7 @@ export function createLobbyScreen(
         const pills = [
           `${room.settings.roundsCount} סיבובים`,
           `${room.settings.roundDurationSec} שניות לסיבוב`,
+          ...(autoAdvanceSec > 0 ? [`מעבר אוטומטי ${autoAdvanceSec} שנ׳`] : []),
         ];
         const customSummaryLine =
           activeMode === "custom" && customRuleLabels.length > 0
