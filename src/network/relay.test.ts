@@ -7080,4 +7080,185 @@ describe("Host relay-first startup with lazy PeerJS fallback", () => {
 
     host.dispose();
   });
+
+  it("round-trips JOIN_ACK.reasonCode, KICKED.reasonCode, and legacy packets without reasonCode across the HTTP relay", async () => {
+    const baseFetch = makeRelayFetch();
+    const host = createHostTransport(
+      {
+        onPeerStatusChange: vi.fn(),
+        onClientJoin: (id, nick) => {
+          if (id === "p_locked") {
+            return {
+              accepted: false,
+              reasonCode: "ROOM_LOCKED",
+              reason: "Room is locked",
+              canSpectate: true,
+            };
+          }
+          if (id === "p_legacy") {
+            return {
+              accepted: false,
+              reason: "Legacy host rejection",
+            };
+          }
+          return { accepted: true, assignedNickname: nick };
+        },
+        onClientSubmit: vi.fn(),
+        onClientLeave: vi.fn(),
+        onPeerDisconnected: vi.fn(),
+      },
+      {
+        peerFactory: () => {
+          throw new Error("PeerJS disabled");
+        },
+        broadcastChannelFactory: () => null,
+        relayFetch: baseFetch,
+        relayPollIntervalMs: 100,
+      },
+    );
+
+    host.start("RLY88");
+    await flushAsync();
+
+    // 1. Rejected with structured reasonCode
+    const lockedAcks: Array<Extract<HostToClientMessage, { type: "JOIN_ACK" }>> = [];
+    const lockedClient = createClientTransport(
+      {
+        onStatusChange: vi.fn(),
+        onRoomSync: vi.fn(),
+        onJoinAck: (ack) => lockedAcks.push(ack),
+        onKicked: vi.fn(),
+        onError: vi.fn(),
+        onHostDisconnected: vi.fn(),
+      },
+      {
+        peerFactory: () => {
+          throw new Error("PeerJS disabled");
+        },
+        broadcastChannelFactory: () => null,
+        relayFetch: baseFetch,
+        relayPollIntervalMs: 100,
+        localProbeTimeoutMs: 5,
+      },
+    );
+    lockedClient.connect("RLY88", "p_locked", "Dan");
+    await flushAsync();
+    await vi.advanceTimersByTimeAsync(150);
+    await flushAsync();
+    await vi.advanceTimersByTimeAsync(150);
+    await flushAsync();
+    expect(lockedAcks[0]).toMatchObject({
+      type: "JOIN_ACK",
+      accepted: false,
+      reasonCode: "ROOM_LOCKED",
+      canSpectate: true,
+    });
+    lockedClient.dispose();
+
+    // 2. Rejected without reasonCode (backward compatibility)
+    const legacyAcks: Array<Extract<HostToClientMessage, { type: "JOIN_ACK" }>> = [];
+    const legacyClient = createClientTransport(
+      {
+        onStatusChange: vi.fn(),
+        onRoomSync: vi.fn(),
+        onJoinAck: (ack) => legacyAcks.push(ack),
+        onKicked: vi.fn(),
+        onError: vi.fn(),
+        onHostDisconnected: vi.fn(),
+      },
+      {
+        peerFactory: () => {
+          throw new Error("PeerJS disabled");
+        },
+        broadcastChannelFactory: () => null,
+        relayFetch: baseFetch,
+        relayPollIntervalMs: 100,
+        localProbeTimeoutMs: 5,
+      },
+    );
+    legacyClient.connect("RLY88", "p_legacy", "Noa");
+    await flushAsync();
+    await vi.advanceTimersByTimeAsync(150);
+    await flushAsync();
+    await vi.advanceTimersByTimeAsync(150);
+    await flushAsync();
+    expect(legacyAcks[0]).toMatchObject({
+      type: "JOIN_ACK",
+      accepted: false,
+      reason: "Legacy host rejection",
+    });
+    expect(legacyAcks[0]?.reasonCode).toBeUndefined();
+    legacyClient.dispose();
+
+    // 3. Accepted client kicked via relay receives KICKED.reasonCode: "HOST_KICKED"
+    const onKicked = vi.fn();
+    const okClient = createClientTransport(
+      {
+        onStatusChange: vi.fn(),
+        onRoomSync: vi.fn(),
+        onJoinAck: vi.fn(),
+        onKicked,
+        onError: vi.fn(),
+        onHostDisconnected: vi.fn(),
+      },
+      {
+        peerFactory: () => {
+          throw new Error("PeerJS disabled");
+        },
+        broadcastChannelFactory: () => null,
+        relayFetch: baseFetch,
+        relayPollIntervalMs: 100,
+        localProbeTimeoutMs: 5,
+      },
+    );
+    okClient.connect("RLY88", "p_ok", "Maya");
+    await flushAsync();
+    await vi.advanceTimersByTimeAsync(150);
+    await flushAsync();
+    await vi.advanceTimersByTimeAsync(150);
+    await flushAsync();
+
+    host.kickPeer("p_ok", "Removed by host", "HOST_KICKED");
+    await flushAsync();
+    await vi.advanceTimersByTimeAsync(150);
+    await flushAsync();
+    expect(onKicked).toHaveBeenCalledWith("Removed by host", "HOST_KICKED");
+
+    okClient.dispose();
+    host.dispose();
+  });
+
+  it("emits typed ROOM_NOT_FOUND error code with zero Hebrew when joining a missing relay room", async () => {
+    const baseFetch = makeRelayFetch();
+    const onError = vi.fn();
+    const client = createClientTransport(
+      {
+        onStatusChange: vi.fn(),
+        onRoomSync: vi.fn(),
+        onJoinAck: vi.fn(),
+        onKicked: vi.fn(),
+        onError,
+        onHostDisconnected: vi.fn(),
+      },
+      {
+        peerFactory: () => {
+          throw new Error("PeerJS disabled");
+        },
+        broadcastChannelFactory: () => null,
+        relayFetch: baseFetch,
+        relayPollIntervalMs: 100,
+        localProbeTimeoutMs: 5,
+      },
+    );
+
+    client.connect("NOPE1", "p_lost", "Dan");
+    await flushAsync();
+    await vi.advanceTimersByTimeAsync(150);
+    await flushAsync();
+
+    expect(onError).toHaveBeenCalledWith("ROOM_NOT_FOUND", expect.any(String));
+    expect(String(onError.mock.calls[0]?.[1] ?? "")).not.toMatch(/[\u0590-\u05FF]/);
+
+    client.dispose();
+  });
 });

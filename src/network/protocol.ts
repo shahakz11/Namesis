@@ -2,7 +2,15 @@
  * Wire protocol constants, PeerJS structural adapters, and BroadcastChannel envelope helpers.
  */
 
-import type { ClientToHostMessage, CountryCode, HostToClientMessage } from "@/types";
+import type {
+  ClientToHostMessage,
+  ClientTransportErrorCode,
+  CountryCode,
+  HostErrorCode,
+  HostToClientMessage,
+  JoinRejectReasonCode,
+  KickReasonCode,
+} from "@/types";
 import {
   DEFAULT_COUNTRY_CODE,
   isSafeIdentifier,
@@ -11,6 +19,8 @@ import {
   isValidRoomCode,
   sanitizeRoomCode,
 } from "@/types";
+
+export type { ClientTransportErrorCode, HostErrorCode, JoinRejectReasonCode, KickReasonCode };
 
 export const PEER_ID_PREFIX = "namesis-";
 export const BROADCAST_CHANNEL_NAME = "namesis_channel_v2";
@@ -38,7 +48,8 @@ export const DEFAULT_RELAY_CLIENT_TIMEOUT_MS = 12_000;
 export const DEFAULT_RELAY_LIVENESS_SWEEP_INTERVAL_MS = 2_000;
 export const DEFAULT_RELAY_RECONNECTING_ERRORS = 2;
 export const DEFAULT_RELAY_MAX_CONSECUTIVE_ERRORS = 5;
-export const INVALID_REJOIN_REASON = "לא הצלחנו לשחזר את החיבור הקודם לחדר. נסו להצטרף מחדש.";
+export const INVALID_REJOIN_REASON =
+  "Could not restore your previous room session. Please join again.";
 
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 
