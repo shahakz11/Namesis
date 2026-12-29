@@ -339,9 +339,8 @@ export function createHomeScreen(
     clearRoomBtn.hidden = !deepLinked;
     errorBannerView.setVisible(false);
     homeSpectatorPill.hidden = true;
-    joinBtn.disabled = false;
-    joinBtn.removeAttribute("aria-disabled");
     spectateSecondaryBtn.hidden = false;
+    syncOnlineControlsState();
   };
 
   const clearErrorBanner = (): void => {

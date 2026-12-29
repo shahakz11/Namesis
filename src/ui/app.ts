@@ -958,6 +958,7 @@ export function mountNamesisApp(
   let isJoining = false;
   let homeError = "";
   let homeErrorField: HomeJoinErrorField = null;
+  let homeErrorIsOffline = false;
   let homeCanSpectate = false;
   let homeSpectatorCount = 0;
   let hostDisconnected = false;
@@ -1525,9 +1526,16 @@ export function mountNamesisApp(
     ),
   );
 
+  const getEffectiveRoomPeerStatus = (): PeerStatus =>
+    !isSoloSession && connectivity.isOffline() ? "offline" : peerStatus;
+
   const handleHostReconnect = (): void => {
     if (disposed || !room || role !== "host" || isSoloSession || !hostTransport) return;
     sound.unlock();
+    if (connectivity.isOffline()) {
+      showToast(t("offP"));
+      return;
+    }
     hostHadConnectionDrop = true;
     hostTransport.reconnect();
   };
@@ -1558,7 +1566,9 @@ export function mountNamesisApp(
     if (isLiveMultiplayerHost && !hostStatusBanner && !hostStatusBannerLoader.get()) {
       hostStatusBannerLoader.prefetch();
     }
-    const alertStatus = isLiveMultiplayerHost && isHostAlertStatus(peerStatus) ? peerStatus : null;
+    const effectivePeerStatus = getEffectiveRoomPeerStatus();
+    const alertStatus =
+      isLiveMultiplayerHost && isHostAlertStatus(effectivePeerStatus) ? effectivePeerStatus : null;
     if (hostStatusBanner) {
       hostStatusBanner.update(alertStatus);
       return;
@@ -1573,13 +1583,14 @@ export function mountNamesisApp(
       .load()
       .then((mod) => {
         if (disposed) return;
+        const latestPeerStatus = getEffectiveRoomPeerStatus();
         const latestAlert =
           screen === "room" &&
           room !== null &&
           role === "host" &&
           !isSoloSession &&
-          isHostAlertStatus(peerStatus)
-            ? peerStatus
+          isHostAlertStatus(latestPeerStatus)
+            ? latestPeerStatus
             : null;
         ensureHostStatusBanner(mod.createHostStatusBanner).update(latestAlert);
       })
@@ -3321,7 +3332,7 @@ export function mountNamesisApp(
       if (added > 0) {
         playCue("join");
         broadcastHostRoom();
-        mountedView?.lobby?.patch(room, peerStatus);
+        mountedView?.lobby?.patch(room, getEffectiveRoomPeerStatus());
       } else if (hitRoomCap) {
         showToast(t("app.roomFullMax", { max: MAX_PLAYERS_PER_ROOM }));
       } else {
@@ -3362,12 +3373,12 @@ export function mountNamesisApp(
     }
     if (!entry && !hadId) {
       if (room.phase === "lobby") {
-        mountedView?.lobby?.patch(room, peerStatus, getActiveBlockedPlayers());
+        mountedView?.lobby?.patch(room, getEffectiveRoomPeerStatus(), getActiveBlockedPlayers());
       }
       return false;
     }
     if (room.phase === "lobby") {
-      mountedView?.lobby?.patch(room, peerStatus, getActiveBlockedPlayers());
+      mountedView?.lobby?.patch(room, getEffectiveRoomPeerStatus(), getActiveBlockedPlayers());
     }
     const label = entry?.nickname ?? t("app.defaultKickedLabel");
     showToast(t("app.playerUnblocked", { name: label }));
@@ -3380,7 +3391,7 @@ export function mountNamesisApp(
     const count = blockedPlayers.size;
     clearKickBlocklist();
     if (room.phase === "lobby") {
-      mountedView?.lobby?.patch(room, peerStatus, getActiveBlockedPlayers());
+      mountedView?.lobby?.patch(room, getEffectiveRoomPeerStatus(), getActiveBlockedPlayers());
     }
     if (count > 0) {
       showToast(count === 1 ? t("app.singleBlockCleared") : t("app.allBlocksCleared", { count }));
@@ -3457,7 +3468,7 @@ export function mountNamesisApp(
     } else {
       broadcastHostRoom();
       if (room.phase === "lobby") {
-        mountedView?.lobby?.patch(room, peerStatus, getActiveBlockedPlayers());
+        mountedView?.lobby?.patch(room, getEffectiveRoomPeerStatus(), getActiveBlockedPlayers());
       } else if (room.phase === "input") {
         mountedView?.input?.patchRoom(room);
         if (!room.isPaused) {
@@ -3533,7 +3544,7 @@ export function mountNamesisApp(
         } else {
           syncHostStatusBanner();
         }
-        mountedView?.lobby?.patch(room, peerStatus);
+        mountedView?.lobby?.patch(room, getEffectiveRoomPeerStatus());
       },
       onRoomCodeChanged: (newCode) => {
         if (disposed || !room || role !== "host") return;
@@ -3548,7 +3559,7 @@ export function mountNamesisApp(
         room.code = newCode;
         syncHeaderChrome();
         broadcastHostRoom({ immediateStorage: true });
-        mountedView?.lobby?.patch(room, peerStatus);
+        mountedView?.lobby?.patch(room, getEffectiveRoomPeerStatus());
       },
       onClientJoin: (playerId, nickname, isRejoin, avatar, asSpectator) => {
         const reject = (
@@ -3916,7 +3927,7 @@ export function mountNamesisApp(
         peerStatus = "offline";
         syncHostStatusBanner();
         if (room) {
-          mountedView?.lobby?.patch(room, peerStatus);
+          mountedView?.lobby?.patch(room, getEffectiveRoomPeerStatus());
         }
         showToast(t("app.transportLoadErr"));
       },
@@ -4112,7 +4123,7 @@ export function mountNamesisApp(
               if (activeDailyChallenge) {
                 startRound();
               } else {
-                mountedView?.lobby?.patch(room, peerStatus);
+                mountedView?.lobby?.patch(room, getEffectiveRoomPeerStatus());
               }
             })
             .catch(() => {
@@ -4435,6 +4446,7 @@ export function mountNamesisApp(
       sound.unlock();
       homeError = t("offJ");
       homeErrorField = null;
+      homeErrorIsOffline = true;
       homeCanSpectate = false;
       homeSpectatorCount = 0;
       mountedView?.home?.setOffline(true);
@@ -4465,6 +4477,7 @@ export function mountNamesisApp(
     if (!isValidRoomCode(code)) {
       homeError = t("app.invalidRoomCode");
       homeErrorField = "room";
+      homeErrorIsOffline = false;
       homeCanSpectate = false;
       homeSpectatorCount = 0;
       mountedView?.home?.updateJoinStatus(false, homeError, homeErrorField);
@@ -4473,6 +4486,7 @@ export function mountNamesisApp(
     if (!asSpectator && (nickname.length < 2 || nickname.length > 18)) {
       homeError = t("app.invalidNickname");
       homeErrorField = "nick";
+      homeErrorIsOffline = false;
       homeCanSpectate = false;
       homeSpectatorCount = 0;
       mountedView?.home?.updateJoinStatus(false, homeError, homeErrorField);
@@ -4490,6 +4504,7 @@ export function mountNamesisApp(
     isJoining = true;
     homeError = "";
     homeErrorField = null;
+    homeErrorIsOffline = false;
     homeCanSpectate = false;
     homeSpectatorCount = 0;
     mountedView?.home?.updateJoinStatus(true, "", null);
@@ -4518,6 +4533,7 @@ export function mountNamesisApp(
         teardownTransports();
         homeError = t("app.joinFailedHelp");
         homeErrorField = "form";
+        homeErrorIsOffline = false;
         mountedView?.home?.updateJoinStatus(false, homeError, homeErrorField);
       }
     }, JOIN_TIMEOUT_MS);
@@ -4559,7 +4575,7 @@ export function mountNamesisApp(
             }
           }
           if (room && room.phase === "lobby") {
-            mountedView?.lobby?.patch(room, peerStatus);
+            mountedView?.lobby?.patch(room, getEffectiveRoomPeerStatus());
           }
         },
         onReconnectStateChange: (state) => {
@@ -4592,6 +4608,7 @@ export function mountNamesisApp(
             teardownTransports();
             homeError = localizeJoinRejectReason(ack);
             homeErrorField = "form";
+            homeErrorIsOffline = false;
             homeCanSpectate = Boolean(ack.canSpectate);
             homeSpectatorCount =
               typeof ack.spectatorCount === "number" && ack.spectatorCount > 0
@@ -4683,6 +4700,7 @@ export function mountNamesisApp(
             isJoining = false;
             homeError = localizeWireError(errCode, message, "home");
             homeErrorField = "form";
+            homeErrorIsOffline = false;
             homeCanSpectate = false;
             homeSpectatorCount = 0;
             mountedView?.home?.updateJoinStatus(false, homeError, homeErrorField);
@@ -4748,6 +4766,7 @@ export function mountNamesisApp(
           isJoining = false;
           homeError = t("app.clientLoadErr");
           homeErrorField = "form";
+          homeErrorIsOffline = false;
           homeCanSpectate = false;
           homeSpectatorCount = 0;
           mountedView?.home?.updateJoinStatus(false, homeError, homeErrorField);
@@ -5079,6 +5098,7 @@ export function mountNamesisApp(
     isJoining = false;
     homeError = "";
     homeErrorField = null;
+    homeErrorIsOffline = false;
     homeCanSpectate = false;
     homeSpectatorCount = 0;
     localPlayerId = null;
@@ -5170,7 +5190,7 @@ export function mountNamesisApp(
     if (room.phase === "lobby" && mountedView.lobby) {
       mountedView.lobby.patch(
         room,
-        peerStatus,
+        getEffectiveRoomPeerStatus(),
         role === "host" && !isSoloSession ? getActiveBlockedPlayers() : [],
       );
     } else if ((room.phase === "input" || room.phase === "finalizing") && mountedView.input) {
@@ -5591,7 +5611,7 @@ export function mountNamesisApp(
           room,
           role,
           localPlayerId,
-          peerStatus,
+          getEffectiveRoomPeerStatus(),
           publicBaseUrl,
           isSoloSession ? soloNicknameInputValue : hostNickname,
           {
@@ -5642,7 +5662,7 @@ export function mountNamesisApp(
                         getActiveUiLocale(),
                       );
                       broadcastHostRoom();
-                      mountedView?.lobby?.patch(room, peerStatus);
+                      mountedView?.lobby?.patch(room, getEffectiveRoomPeerStatus());
                     })
                     .catch(() => {
                       if (disposed || !room || role !== "host" || room.code !== targetRoomCode) {
@@ -5672,13 +5692,13 @@ export function mountNamesisApp(
                 );
               }
               broadcastHostRoom();
-              lobbyView.patch(room, peerStatus);
+              lobbyView.patch(room, getEffectiveRoomPeerStatus());
             },
             onToggleHostPlays: (enabled, nick) => {
               if (!room || role !== "host") return;
               ensureHostPlayer(room, enabled, nick);
               broadcastHostRoom();
-              lobbyView.patch(room, peerStatus);
+              lobbyView.patch(room, getEffectiveRoomPeerStatus());
             },
             onHostNicknameChange: (nick) => {
               if (!room || role !== "host") return;
@@ -5704,7 +5724,7 @@ export function mountNamesisApp(
                     )
                   : hostNickname;
                 broadcastHostRoom();
-                lobbyView.patch(room, peerStatus);
+                lobbyView.patch(room, getEffectiveRoomPeerStatus());
               }
             },
             onUpdateAvatar: (nextAvatar) => {
@@ -5722,7 +5742,7 @@ export function mountNamesisApp(
                   hostPlayer.avatarEmoji = nextAvatar.emoji;
                   hostPlayer.avatarColor = nextAvatar.color;
                   broadcastHostRoom();
-                  lobbyView.patch(room, peerStatus);
+                  lobbyView.patch(room, getEffectiveRoomPeerStatus());
                 }
                 return;
               }
@@ -5733,7 +5753,7 @@ export function mountNamesisApp(
                 if (selfPlayer) {
                   selfPlayer.avatarEmoji = nextAvatar.emoji;
                   selfPlayer.avatarColor = nextAvatar.color;
-                  lobbyView.patch(room, peerStatus);
+                  lobbyView.patch(room, getEffectiveRoomPeerStatus());
                 }
                 const currentSession = loadPlayerSession();
                 if (currentSession && sanitizeRoomCode(currentSession.roomCode) === room.code) {
@@ -5756,7 +5776,7 @@ export function mountNamesisApp(
               const selfPlayer = getOwnRecordValue(room.players, localPlayerId);
               if (selfPlayer) {
                 selfPlayer.nickname = trimmed;
-                lobbyView.patch(room, peerStatus);
+                lobbyView.patch(room, getEffectiveRoomPeerStatus());
               }
               const currentSession = loadPlayerSession();
               if (currentSession && sanitizeRoomCode(currentSession.roomCode) === room.code) {
@@ -5775,7 +5795,7 @@ export function mountNamesisApp(
               const selfPlayer = getOwnRecordValue(room.players, localPlayerId);
               if (selfPlayer && !selfPlayer.isHost && !selfPlayer.isBot) {
                 selfPlayer.ready = ready;
-                lobbyView.patch(room, peerStatus);
+                lobbyView.patch(room, getEffectiveRoomPeerStatus());
               }
             },
             onClaimSeat: (nextNickname, nextAvatar) => {
@@ -6121,6 +6141,9 @@ export function mountNamesisApp(
     syncLangSwitcherButton();
     syncMuteButton();
     syncOfflineIndicator();
+    if (homeErrorIsOffline) {
+      homeError = t("offJ");
+    }
     unmountCurrentView();
 
     isLocaleRerender = true;
@@ -6227,10 +6250,21 @@ export function mountNamesisApp(
     syncOfflineIndicator();
     announcePolite(t(online ? "onA" : "offA"));
     mountedView?.home?.setOffline(!online);
-    if (online && homeError === t("offJ")) {
+    if (online && homeErrorIsOffline) {
       homeError = "";
       homeErrorField = null;
+      homeErrorIsOffline = false;
       mountedView?.home?.updateJoinStatus(isJoining, "", null);
+    }
+    if (screen === "room" && room !== null && !isSoloSession) {
+      if (!online && role === "host") {
+        hostHadConnectionDrop = true;
+      } else if (online && role === "host" && hostTransport) {
+        hostHadConnectionDrop = true;
+        hostTransport.reconnect();
+      }
+      mountedView?.lobby?.patch(room, getEffectiveRoomPeerStatus());
+      syncHostStatusBanner();
     }
   });
 
