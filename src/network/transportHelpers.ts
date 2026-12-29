@@ -78,7 +78,7 @@ export function createTransportDiagnosticBus(
         try {
           onDiagnostic(frozenEvent);
         } catch {
-          // Never allow a failing telemetry sink to disrupt transport lifecycles
+          // benign-catch: never allow a failing telemetry sink to disrupt transport lifecycles
         }
       }
     },
@@ -150,7 +150,7 @@ export function teardownBroadcastChannel(
     try {
       channel.postMessage(closeEnvelope);
     } catch {
-      // Ignore
+      // benign-catch: ignore postMessage error on closing BroadcastChannel
     }
   }
 
@@ -158,7 +158,7 @@ export function teardownBroadcastChannel(
   try {
     channel.close();
   } catch {
-    // Ignore
+    // benign-catch: ignore close error on already-closed BroadcastChannel
   }
 }
 
