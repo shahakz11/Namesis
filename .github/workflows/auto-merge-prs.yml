@@ -1,0 +1,262 @@
+name: Auto-Merge PRs
+
+on:
+  pull_request:
+    branches:
+      - main
+    types:
+      - opened
+      - reopened
+      - ready_for_review
+      - unlabeled
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: auto-merge-prs-${{ github.event.pull_request.number || 'dispatch' }}
+  cancel-in-progress: false
+
+jobs:
+  enable-auto-merge:
+    name: Enable Auto-Merge on Eligible PRs
+    if: >-
+      github.event_name == 'workflow_dispatch'
+      || (github.event.pull_request.head.repo.full_name == github.repository
+        && !github.event.pull_request.draft)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Enable auto-merge for eligible same-repo pull requests
+        env:
+          PR_AUTO_UPDATE_TOKEN: ${{ secrets.PR_AUTO_UPDATE_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number || '' }}
+        run: |
+          if [ -z "$PR_AUTO_UPDATE_TOKEN" ]; then
+            echo "::error::PR_AUTO_UPDATE_TOKEN secret is required to enable auto-merge on eligible pull requests (fine-grained PAT with Contents: Read and write and Pull requests: Read and write)."
+            if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+              printf '%s\n' \
+                '### Auto-Merge PRs Failed (Missing Secret)' \
+                '' \
+                "\`PR_AUTO_UPDATE_TOKEN\` is not configured, so auto-merge cannot be enabled automatically on eligible pull requests." \
+                '' \
+                "**Required secret:** \`PR_AUTO_UPDATE_TOKEN\` — fine-grained PAT scoped to \`${GITHUB_REPOSITORY}\` with **Contents: Read and write** and **Pull requests: Read and write** permissions." \
+                '' \
+                "Add \`PR_AUTO_UPDATE_TOKEN\` under **Settings -> Secrets and variables -> Actions** so pull requests auto-merge once all required status checks pass with no merge conflicts." \
+                >> "$GITHUB_STEP_SUMMARY"
+            fi
+            exit 1
+          fi
+
+          node --input-type=module - <<'NODE'
+          import { appendFileSync } from "node:fs";
+
+          const token = process.env.PR_AUTO_UPDATE_TOKEN;
+          const repo = process.env.GITHUB_REPOSITORY;
+          const eventName = process.env.GITHUB_EVENT_NAME;
+          const prNumberEnv = process.env.PR_NUMBER;
+          const summaryPath = process.env.GITHUB_STEP_SUMMARY;
+          const apiBase = `https://api.github.com/repos/${repo}`;
+          const restHeaders = {
+            Authorization: `Bearer ${token}`,
+            Accept: "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+            "User-Agent": "namesis-auto-merge-prs",
+          };
+          const OPT_OUT_LABELS = new Set(["no-auto-merge", "do-not-merge"]);
+
+          async function fetchTargetPrs() {
+            if (eventName === "pull_request" && prNumberEnv) {
+              const res = await fetch(`${apiBase}/pulls/${prNumberEnv}`, {
+                headers: restHeaders,
+              });
+              if (!res.ok) {
+                throw new Error(
+                  `Failed to fetch PR #${prNumberEnv} (HTTP ${res.status}): ${await res.text()}`,
+                );
+              }
+              return [await res.json()];
+            }
+
+            const prs = [];
+            for (let page = 1; page <= 20; page += 1) {
+              const res = await fetch(
+                `${apiBase}/pulls?state=open&base=main&per_page=100&page=${page}`,
+                { headers: restHeaders },
+              );
+              if (!res.ok) {
+                throw new Error(
+                  `Failed to list pull requests (HTTP ${res.status}): ${await res.text()}`,
+                );
+              }
+              const batch = await res.json();
+              prs.push(...batch);
+              if (batch.length < 100) break;
+            }
+            return prs;
+          }
+
+          async function enableAutoMerge(nodeId) {
+            const query = `
+              mutation($pullRequestId: ID!, $mergeMethod: PullRequestMergeMethod!) {
+                enablePullRequestAutoMerge(input: {
+                  pullRequestId: $pullRequestId,
+                  mergeMethod: $mergeMethod
+                }) {
+                  pullRequest {
+                    number
+                    autoMergeRequest {
+                      enabledAt
+                      mergeMethod
+                    }
+                  }
+                }
+              }
+            `;
+
+            const res = await fetch("https://api.github.com/graphql", {
+              method: "POST",
+              headers: {
+                ...restHeaders,
+                "Content-Type": "application/json",
+              },
+              body: JSON.stringify({
+                query,
+                variables: {
+                  pullRequestId: nodeId,
+                  mergeMethod: "MERGE",
+                },
+              }),
+            });
+
+            const payload = await res.json();
+            return { status: res.status, ok: res.ok, payload };
+          }
+
+          async function mergeCleanPr(pr) {
+            const res = await fetch(`${apiBase}/pulls/${pr.number}/merge`, {
+              method: "PUT",
+              headers: {
+                ...restHeaders,
+                "Content-Type": "application/json",
+              },
+              body: JSON.stringify({
+                merge_method: "merge",
+                sha: pr.head.sha,
+              }),
+            });
+            const bodyText = await res.text();
+            return { status: res.status, ok: res.ok, bodyText };
+          }
+
+          const candidates = await fetchTargetPrs();
+          const results = [];
+          let unexpectedFailures = 0;
+
+          for (const pr of candidates) {
+            if (pr.state !== "open") {
+              results.push(`- #${pr.number} (${pr.head.ref}): skipped (not open)`);
+              continue;
+            }
+            if (pr.draft) {
+              results.push(`- #${pr.number} (${pr.head.ref}): skipped (draft)`);
+              continue;
+            }
+            if (pr.head?.repo?.full_name !== repo) {
+              console.log(
+                `::notice::Skipping PR #${pr.number}: head repository does not match ${repo}.`,
+              );
+              results.push(`- #${pr.number}: skipped (external fork)`);
+              continue;
+            }
+            const hasOptOut = Array.isArray(pr.labels)
+              && pr.labels.some((label) =>
+                OPT_OUT_LABELS.has(String(label.name || "").toLowerCase()),
+              );
+            if (hasOptOut) {
+              console.log(
+                `::notice::Skipping PR #${pr.number} (${pr.head.ref}): opt-out label present.`,
+              );
+              results.push(`- #${pr.number} (${pr.head.ref}): skipped (opt-out label)`);
+              continue;
+            }
+            if (pr.auto_merge) {
+              console.log(`PR #${pr.number} (${pr.head.ref}) already has auto-merge enabled.`);
+              results.push(`- #${pr.number} (${pr.head.ref}): already enabled`);
+              continue;
+            }
+
+            const { status, ok, payload } = await enableAutoMerge(pr.node_id);
+            const errors = Array.isArray(payload?.errors) ? payload.errors : [];
+
+            if (ok && errors.length === 0) {
+              console.log(`Enabled auto-merge on PR #${pr.number} (${pr.title})`);
+              results.push(`- #${pr.number} (${pr.head.ref}): auto-merge enabled`);
+              continue;
+            }
+
+            const errorMessages = errors.map((e) => e.message).join("; ");
+            if (/clean status/i.test(errorMessages)) {
+              const mergeRes = await mergeCleanPr(pr);
+              if (mergeRes.ok) {
+                console.log(`Merged clean PR #${pr.number} (${pr.title})`);
+                results.push(`- #${pr.number} (${pr.head.ref}): merged immediately (already clean)`);
+                continue;
+              }
+              if (mergeRes.status === 405 || mergeRes.status === 409) {
+                console.log(
+                  `::notice::PR #${pr.number} (${pr.head.ref}) state changed before immediate merge (HTTP ${mergeRes.status}): ${mergeRes.bodyText}`,
+                );
+                results.push(`- #${pr.number} (${pr.head.ref}): skipped (HTTP ${mergeRes.status})`);
+                continue;
+              }
+              if (mergeRes.status === 403) {
+                console.log(
+                  `::warning::Skipping PR #${pr.number} (${pr.head.ref}): HTTP 403 Forbidden (likely modifies .github/workflows/* and PR_AUTO_UPDATE_TOKEN lacks workflows permission). Details: ${mergeRes.bodyText}`,
+                );
+                results.push(`- #${pr.number} (${pr.head.ref}): skipped (HTTP 403)`);
+                continue;
+              }
+              unexpectedFailures += 1;
+              console.log(
+                `::error::Failed to merge clean PR #${pr.number} (HTTP ${mergeRes.status}): ${mergeRes.bodyText}`,
+              );
+              results.push(`- #${pr.number} (${pr.head.ref}): error (HTTP ${mergeRes.status})`);
+              continue;
+            }
+
+            if (
+              status === 403
+              || /not accessible|forbidden|resource not accessible/i.test(errorMessages)
+            ) {
+              console.log(
+                `::warning::Skipping PR #${pr.number} (${pr.head.ref}): permission denied (${errorMessages || `HTTP ${status}`}).`,
+              );
+              results.push(`- #${pr.number} (${pr.head.ref}): skipped (permission denied)`);
+              continue;
+            }
+
+            unexpectedFailures += 1;
+            console.log(
+              `::error::Failed to enable auto-merge on PR #${pr.number} (HTTP ${status}): ${errorMessages || JSON.stringify(payload)}`,
+            );
+            results.push(`- #${pr.number} (${pr.head.ref}): error`);
+          }
+
+          if (summaryPath) {
+            const lines = [
+              "### Auto-Merge PRs Summary",
+              `Evaluated ${candidates.length} PR(s) targeting \`main\`.`,
+              ...(results.length > 0 ? results : ["- No eligible PRs found."]),
+              "",
+            ];
+            appendFileSync(summaryPath, `${lines.join("\n")}\n`);
+          }
+
+          if (unexpectedFailures > 0) {
+            process.exit(1);
+          }
+          NODE
