@@ -1,5 +1,6 @@
 {
   "$schema": "https://biomejs.dev/schemas/2.6.12/schema.json",
+  "plugins": ["./biome-plugins/no-untagged-bare-catch.grit"],
   "vcs": {
     "enabled": true,
     "clientKind": "git",
