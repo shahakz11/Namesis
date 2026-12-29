@@ -15,6 +15,7 @@ import {
   Check,
   Clock,
   Crown,
+  Download,
   Eye,
   Flame,
   LoaderCircle,
@@ -30,7 +31,11 @@ import {
 } from "lucide";
 import { getCountryMeta } from "@/data/countryMeta";
 import { NAMES_DB_COUNT } from "@/data/namesMeta";
-import { formatDailyCountdown, getDailyDateKey, getMsUntilNextDailyReset } from "@/engine/daily";
+import {
+  formatDailyCountdown,
+  getDailyDateKey,
+  getMsUntilNextDailyReset,
+} from "@/engine/dailyDate";
 import { getLocale, getLocaleDir, t } from "@/i18n";
 import type { DailyChallengeDeepLink, DailyChallengeResult, SoloCareerStats } from "@/network";
 import { extractRoomCodeFromUrl } from "@/network/url";
@@ -59,6 +64,7 @@ import {
   transferFocusIfContained,
 } from "../dom";
 import { dailyChallengeBannerLoader, soloCareerStripLoader } from "../lazyModules";
+import type { PwaInstallMode } from "../pwaInstall";
 
 export interface ResumeSessionInfo {
   roomCode: string;
@@ -115,6 +121,7 @@ export interface HomeScreenCallbacks {
   onDismissResumeSession?: () => void;
   onResumeHostSession?: () => void;
   onDismissResumeHostSession?: () => void;
+  onInstallClick?: () => void;
 }
 
 export type HomeJoinErrorField = "room" | "nick" | "form" | null;
@@ -138,6 +145,7 @@ export interface HomeScreenState {
   dbCount?: number;
   selectedCountry?: GameCountry;
   isOffline?: boolean;
+  installMode?: PwaInstallMode;
 }
 
 export interface HomeScreenView {
@@ -149,6 +157,7 @@ export interface HomeScreenView {
     options?: HomeJoinStatusOptions,
   ) => void;
   setOffline: (offline: boolean) => void;
+  setInstallMode: (mode: PwaInstallMode) => void;
   clearResumeSession: () => void;
   clearDeepLink: (options?: { preserveRoomCode?: boolean }) => void;
   focusPrimaryInput: () => void;
@@ -1235,6 +1244,40 @@ export function createHomeScreen(
     deepLinked ? startCard : joinCard,
   );
 
+  const initialInstallMode: PwaInstallMode = initial.installMode ?? "none";
+
+  const homeInstallBtn = el(
+    "button",
+    {
+      id: "btn-home-install",
+      className:
+        "min-h-[44px] min-w-[44px] px-4 py-2 rounded-2xl glass-pill bg-slate-900/75 hover:bg-slate-800/90 border border-indigo-400/35 hover:border-indigo-300/60 text-slate-100 text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 transition",
+      attrs: {
+        type: "button",
+        "aria-label":
+          initialInstallMode === "ios-safari" ? t("pwa.homeBtnIosAria") : t("pwa.homeBtnAria"),
+      },
+      dataset: { installMode: initialInstallMode },
+      on: {
+        click: () => {
+          callbacks.onInstallClick?.();
+        },
+      },
+    },
+    icon(Download, "w-4 h-4 text-indigo-300 shrink-0"),
+    el("span", {}, t("pwa.homeBtnPrefix"), el("bdi", { attrs: { dir: "ltr" }, text: "Namesis" })),
+  );
+
+  const homeInstallBar = el(
+    "div",
+    {
+      id: "home-install-bar",
+      className: "flex justify-center pt-1",
+      attrs: { hidden: initialInstallMode === "none" },
+    },
+    homeInstallBtn,
+  );
+
   const main = el(
     "div",
     {
@@ -1247,6 +1290,7 @@ export function createHomeScreen(
     deepLinked ? null : dailyCard,
     cardsGrid,
     deepLinked ? dailyCard : null,
+    homeInstallBar,
   );
 
   let currentIsJoining = Boolean(initial.isJoining);
@@ -1292,6 +1336,19 @@ export function createHomeScreen(
   const setOffline = (offline: boolean): void => {
     isOffline = offline;
     syncOnlineControlsState();
+  };
+
+  const setInstallMode = (mode: PwaInstallMode): void => {
+    const visible = mode !== "none";
+    if (!visible) {
+      transferFocusIfContained(homeInstallBar, soloBtn, roomInput, nickInput);
+    }
+    homeInstallBar.hidden = !visible;
+    homeInstallBtn.dataset.installMode = mode;
+    homeInstallBtn.setAttribute(
+      "aria-label",
+      mode === "ios-safari" ? t("pwa.homeBtnIosAria") : t("pwa.homeBtnAria"),
+    );
   };
 
   const updateJoinStatus = (
@@ -1385,6 +1442,7 @@ export function createHomeScreen(
     element: main,
     updateJoinStatus,
     setOffline,
+    setInstallMode,
     clearResumeSession,
     clearDeepLink,
     focusPrimaryInput: () => {

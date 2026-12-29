@@ -32,6 +32,8 @@ export const PLAYER_PROFILE_STORAGE_KEY = "namesis_player_profile_v1";
 export const SOLO_CAREER_STATS_STORAGE_KEY = "namesis_solo_career_stats_v1";
 export const DAILY_CHALLENGE_STORAGE_KEY = "namesis_daily_challenge_v1";
 export const UI_LANG_STORAGE_KEY = "namesis_ui_lang_v1";
+export const PWA_INSTALL_DISMISSED_AT_STORAGE_KEY = "namesis_pwa_install_dismissed_at_v1";
+export const PWA_INSTALL_DISMISS_COOLDOWN_MS = 14 * 24 * 60 * 60 * 1000;
 
 export function getSoloCareerStatsStorageKey(country: CountryCode = DEFAULT_COUNTRY_CODE): string {
   return `${SOLO_CAREER_STATS_STORAGE_KEY}:${country}`;

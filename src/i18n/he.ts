@@ -292,6 +292,13 @@ export const heCatalog = {
   "we.TOO_MANY_INVALID_MESSAGES": "יותר מדי הודעות לא תקינות, החיבור נסגר",
   "we.homeDef": "שגיאת חיבור לחדר",
   "we.roomDef": "שגיאת תקשורת עם המארח",
+
+  // PWA install (Home & app-level)
+  "pwa.homeBtnPrefix": "התקינו את ",
+  "pwa.homeBtnAria": "התקנת אפליקציית Namesis למסך הבית",
+  "pwa.homeBtnIosAria": "מדריך הוספת Namesis למסך הבית ב-Safari",
+  "pwa.installedToast": "Namesis הותקנה בהצלחה במסך הבית!",
+  "pwa.guideLoadErr": "שגיאה בטעינת מדריך ההתקנה — נסו שוב",
 } as const;
 
 export type CoreTranslationKey = keyof typeof heCatalog;

@@ -8,6 +8,7 @@ import {
   type UiLocale,
 } from "@/i18n";
 import { mountNamesisApp } from "@/ui/app";
+import { createPwaInstallController } from "@/ui/pwaInstall";
 
 export interface NamesisBootController {
   mounted: boolean;
@@ -457,8 +458,10 @@ export function showRuntimeRecoveryBanner(reload: () => void = defaultReload): H
 
 export function initAppBootstrap(options: BootstrapOptions = {}): () => void {
   const reload = options.reload ?? defaultReload;
+  const pwaInstall = createPwaInstallController();
   const mount =
-    options.mount ?? ((rootEl: HTMLElement) => mountNamesisApp(rootEl, { reloadPage: reload }));
+    options.mount ??
+    ((rootEl: HTMLElement) => mountNamesisApp(rootEl, { reloadPage: reload, pwaInstall }));
   const registerSw = options.registerServiceWorker ?? (() => registerAppServiceWorker());
 
   let isMounted = false;
@@ -619,6 +622,7 @@ export function initAppBootstrap(options: BootstrapOptions = {}): () => void {
     swRegistration = null;
     unmountApp?.();
     unmountApp = null;
+    pwaInstall.dispose();
     const existingBanner = document.getElementById("namesis-runtime-error-banner");
     if (existingBanner) {
       safeHideRuntimeBannerPopover(existingBanner);

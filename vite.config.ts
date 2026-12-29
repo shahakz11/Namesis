@@ -357,7 +357,7 @@ export default defineConfig({
       treeshake: {
         moduleSideEffects: [
           {
-            test: /src[\\/]engine[\\/](?:index|dailyArchive|shareSummary)\.ts$/,
+            test: /src[\\/]engine[\\/](?:index|daily|dailyArchive|shareSummary)\.ts$/,
             sideEffects: false,
           },
           {

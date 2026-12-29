@@ -24,18 +24,12 @@ import {
 import type { PlayCueOptions, SoundController } from "@/audio";
 import { getLoadedNamesDb, NAMES_DB_COUNT } from "@/data/namesMeta";
 import {
-  getAllActiveConstraintIds,
-  normalizeCustomConstraintPool,
-  selectNextConstraint,
-} from "@/engine/constraints";
-import {
   DAILY_LAUNCH_DATE_KEY,
   DAILY_ROUNDS_COUNT,
-  generateDailyConstraints,
   getDailyDateKey,
   getDailyPuzzleNumber,
   isValidDailyDateKey,
-} from "@/engine/daily";
+} from "@/engine/dailyDate";
 import type { NameDatabase } from "@/engine/database";
 import { getCountryNormalizer } from "@/engine/normalize";
 import {
@@ -141,7 +135,9 @@ import {
   audioLoader,
   botsLoader,
   clientTransportLoader,
+  constraintsLoader,
   countdownScreenLoader,
+  dailyConstraintsLoader,
   databaseLoader,
   hostStatusBannerLoader,
   hostTransportLoader,
@@ -160,6 +156,7 @@ import type {
   ModalHandle,
   RoomInviteModalHandle,
 } from "./modals";
+import { createPwaInstallController, type PwaInstallController } from "./pwaInstall";
 import type { CountdownView } from "./screens/countdown";
 import { createHomeScreen, type HomeJoinErrorField, type HomeScreenView } from "./screens/home";
 import type { InputView } from "./screens/input";
@@ -726,6 +723,7 @@ function runDeferredModule<T>(
 export interface MountNamesisAppOptions {
   locale?: UiLocale;
   reloadPage?: () => void;
+  pwaInstall?: PwaInstallController;
 }
 
 export type NamesisAppHandle = (() => void) & {
@@ -1085,6 +1083,8 @@ export function mountNamesisApp(
   const showToast = toastController.showToast;
   const syncToastBottomOffset = toastController.syncBottomOffset;
   const connectivity = createConnectivityController();
+  const ownsPwaInstall = !options.pwaInstall;
+  const pwaInstall = options.pwaInstall ?? createPwaInstallController();
 
   // Persistent Header Chrome (Mute toggle NEVER re-renders `#screen-mount`!)
   const backBtnLabel = el("span", { text: t("nav.exit") });
@@ -1301,6 +1301,33 @@ export function mountNamesisApp(
       reopenForLocale: openHowToPlayModalForCurrentContext,
       getErrorMessage: () => t("nav.helpErr"),
     });
+  };
+
+  const openIosInstallGuideModalForCurrentContext = (): void => {
+    openDeferredModal({
+      guard: () => !pwaInstall.getState().isInstalled,
+      open: (mod) =>
+        mod.openIosInstallGuideModal(modalRoot, () => {
+          activeModal = null;
+          reopenActiveModalForLocale = null;
+          syncToastBottomOffset(false);
+        }),
+      reopenForLocale: openIosInstallGuideModalForCurrentContext,
+      getErrorMessage: () => t("pwa.guideLoadErr"),
+    });
+  };
+
+  const handleInstallAction = (): void => {
+    sound.unlock();
+    const state = pwaInstall.getState();
+    if (state.isInstalled) return;
+    if (state.mode === "native") {
+      void pwaInstall.triggerNativeInstall();
+      return;
+    }
+    if (state.mode === "ios-safari") {
+      openIosInstallGuideModalForCurrentContext();
+    }
   };
 
   const langHeSegment = el("span", { text: t("nav.langHeCode") });
@@ -2115,9 +2142,25 @@ export function mountNamesisApp(
       return;
     }
 
+    const constraintsMod = constraintsLoader.get() ?? lobbyScreenLoader.get();
+    if (!constraintsMod) {
+      runDeferredModule(
+        constraintsLoader,
+        () => {
+          if (!disposed && room && role === "host") {
+            startRound(targetRound);
+          }
+        },
+        () => {
+          showToast(t("app.namesDbLoadErr"));
+        },
+      );
+      return;
+    }
+
     if (!activeDailyChallenge && room.settings.constraintMode === "custom") {
       const roomCountry = resolveGameCountry(room.settings.country);
-      const activeCustomPool = normalizeCustomConstraintPool(
+      const activeCustomPool = constraintsMod.normalizeCustomConstraintPool(
         room.settings.customConstraintPool,
         roomCountry,
       );
@@ -2166,8 +2209,8 @@ export function mountNamesisApp(
     const roomCountry = room.settings.country ?? DEFAULT_COUNTRY_CODE;
     const nextConstraint = activeDailyChallenge
       ? (activeDailyChallenge.constraints[room.round - 1] ??
-        selectNextConstraint(room, room.round, Math.random, roomCountry))
-      : selectNextConstraint(room, room.round, Math.random, roomCountry);
+        constraintsMod.selectNextConstraint(room, room.round, Math.random, roomCountry))
+      : constraintsMod.selectNextConstraint(room, room.round, Math.random, roomCountry);
     room.constraint = nextConstraint;
     room.roundConstraints = {
       ...(room.roundConstraints ?? {}),
@@ -3845,12 +3888,27 @@ export function mountNamesisApp(
             hostPlays: options.soloMode,
             botDifficulty: "medium",
           };
+    if (options.dailyChallenge && !dailyConstraintsLoader.get()) {
+      runDeferredModule(
+        dailyConstraintsLoader,
+        () => {
+          if (!disposed) {
+            createHostSession(options);
+          }
+        },
+        () => {
+          showToast(t("app.namesDbLoadErr"));
+        },
+      );
+      return;
+    }
     const newRoom = createRoomState(code, initialSettings);
 
     role = "host";
     room = newRoom;
     screen = "room";
     isSoloSession = options.soloMode;
+    constraintsLoader.prefetch();
     scoringLoader.prefetch();
     botsLoader.prefetch();
     if (!options.soloMode) {
@@ -3858,14 +3916,19 @@ export function mountNamesisApp(
       reactionsLoader.prefetch();
     }
     const newRoomCountry = newRoom.settings.country ?? DEFAULT_COUNTRY_CODE;
-    activeDailyChallenge = options.dailyChallenge
-      ? {
-          dateKey: options.dailyChallenge.dateKey,
-          puzzleNumber: options.dailyChallenge.puzzleNumber,
-          constraints: generateDailyConstraints(options.dailyChallenge.dateKey, newRoomCountry),
-          challenger: options.dailyChallenge.challenger ?? null,
-        }
-      : null;
+    const dailyConstraintsMod = dailyConstraintsLoader.get();
+    activeDailyChallenge =
+      options.dailyChallenge && dailyConstraintsMod
+        ? {
+            dateKey: options.dailyChallenge.dateKey,
+            puzzleNumber: options.dailyChallenge.puzzleNumber,
+            constraints: dailyConstraintsMod.generateDailyConstraints(
+              options.dailyChallenge.dateKey,
+              newRoomCountry,
+            ),
+            challenger: options.dailyChallenge.challenger ?? null,
+          }
+        : null;
     lastDailyPodiumInfo = null;
     lastSoloPodiumRecord = null;
     lastSoloMatchRarest = null;
@@ -5184,6 +5247,7 @@ export function mountNamesisApp(
           dbCount: dbByCountry.get(DEFAULT_COUNTRY_CODE)?.getCount() ?? NAMES_DB_COUNT,
           selectedCountry: selectedHomeCountry,
           isOffline: connectivity.isOffline(),
+          installMode: pwaInstall.getState().canInstallOnHome ? pwaInstall.getState().mode : "none",
         },
         {
           onSoloQuickPlay: (nickname) =>
@@ -5252,6 +5316,9 @@ export function mountNamesisApp(
           },
           onDismissResumeHostSession: () => {
             clearHostSessionAndCancel();
+          },
+          onInstallClick: () => {
+            handleInstallAction();
           },
         },
       );
@@ -5356,19 +5423,22 @@ export function mountNamesisApp(
                 country: nextCountry,
               };
               if (nextCountry !== prevCountry) {
-                const remappedPool = normalizeCustomConstraintPool(
-                  room.settings.customConstraintPool,
-                  nextCountry,
-                );
-                const nextPool =
-                  remappedPool.length > 0
-                    ? remappedPool
-                    : [...getAllActiveConstraintIds(nextCountry)];
-                room.settings = {
-                  ...room.settings,
-                  customConstraintPool: nextPool,
-                  customConstraintId: nextPool[0] ?? "none",
-                };
+                const syncConstraints = constraintsLoader.get() ?? lobbyScreenLoader.get();
+                if (syncConstraints) {
+                  const remappedPool = syncConstraints.normalizeCustomConstraintPool(
+                    room.settings.customConstraintPool,
+                    nextCountry,
+                  );
+                  const nextPool =
+                    remappedPool.length > 0
+                      ? remappedPool
+                      : [...syncConstraints.getAllActiveConstraintIds(nextCountry)];
+                  room.settings = {
+                    ...room.settings,
+                    customConstraintPool: nextPool,
+                    customConstraintId: nextPool[0] ?? "none",
+                  };
+                }
                 const syncBots = botsLoader.get();
                 if (syncBots) {
                   room.players = syncBots.relocalizeBotsForCountry(
@@ -5806,6 +5876,12 @@ export function mountNamesisApp(
             onPlayCue: (cue) => playCue(cue),
             onKickPlayer: (pid) => kickPlayerFromRoom(pid),
             onSendReaction: isSoloSession ? undefined : (emoji) => sendLocalReaction(emoji),
+            onInstallClick: () => {
+              handleInstallAction();
+            },
+            onDismissInstallPrompt: () => {
+              pwaInstall.dismissPodiumPrompt();
+            },
           },
           {
             soloMode: isSoloSession,
@@ -5823,6 +5899,8 @@ export function mountNamesisApp(
               isSoloSession && !activeDailyChallenge ? lastSoloMatchRarest : undefined,
             dailyChallenge: lastDailyPodiumInfo,
             suppressCelebration: isLocaleRerender,
+            installMode: pwaInstall.getState().mode,
+            showInstallPrompt: pwaInstall.getState().canShowPodiumPrompt,
           },
         );
         finishRoomMount(
@@ -5944,6 +6022,25 @@ export function mountNamesisApp(
     }
   });
 
+  // React to PWA installability / standalone / appinstalled transitions in-place
+  const unsubscribePwaInstall = pwaInstall.subscribe((installState) => {
+    if (disposed) return;
+    mountedView?.home?.setInstallMode(installState.canInstallOnHome ? installState.mode : "none");
+    mountedView?.podium?.setInstallPromptState(installState.mode, installState.canShowPodiumPrompt);
+    if (installState.isInstalled && activeModal?.element.id === "ios-install-guide-dialog") {
+      activeModal.close();
+      activeModal = null;
+      reopenActiveModalForLocale = null;
+    }
+  });
+
+  const unsubscribePwaInstalled = pwaInstall.onInstalled(() => {
+    if (disposed) return;
+    const msg = t("pwa.installedToast");
+    showToast(msg);
+    announcePolite(msg);
+  });
+
   // Auto-rejoin seamlessly when URL ?room=CODE matches a confirmed saved player session
   if (
     savedSession &&
@@ -5969,7 +6066,12 @@ export function mountNamesisApp(
     disposed = true;
     unsubscribeLocale();
     unsubscribeConnectivity();
+    unsubscribePwaInstall();
+    unsubscribePwaInstalled();
     connectivity.dispose();
+    if (ownsPwaInstall) {
+      pwaInstall.dispose();
+    }
     screenMountGeneration += 1;
     modalGeneration += 1;
     transportGeneration += 1;
