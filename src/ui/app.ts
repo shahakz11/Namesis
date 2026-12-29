@@ -73,6 +73,7 @@ import {
   detectSafeBaseUrl,
   extractCountryFromUrl,
   extractDailyChallengeFromUrl,
+  extractLaunchModeFromUrl,
   extractRoomCodeFromUrl,
   sanitizeBaseUrl,
 } from "@/network/url";
@@ -933,11 +934,13 @@ export function mountNamesisApp(
     }
   };
 
-  // Deep-link & saved session hints (?room= takes priority over ?daily=)
+  // Deep-link & saved session hints (?room= takes priority over ?daily= and ?mode=)
   const urlRoomCode = extractRoomCodeFromUrl(window.location.search) ?? "";
   let pendingDailyChallenge: DailyChallengeDeepLink | null = urlRoomCode
     ? null
     : extractDailyChallengeFromUrl(window.location.search);
+  const urlLaunchMode =
+    urlRoomCode || pendingDailyChallenge ? null : extractLaunchModeFromUrl(window.location.search);
   const urlCountry = extractCountryFromUrl(window.location.search);
   if (pendingDailyChallenge) {
     selectedHomeCountry = pendingDailyChallenge.country;
@@ -6104,6 +6107,23 @@ export function mountNamesisApp(
         dateKey: pendingDailyChallenge.dateKey,
         challenger: pendingDailyChallenge,
       });
+    }
+  } else if (!urlRoomCode && urlLaunchMode) {
+    try {
+      const parsedUrl = new URL(window.location.href);
+      if (parsedUrl.searchParams.has("mode")) {
+        parsedUrl.searchParams.delete("mode");
+        const nextSearch = parsedUrl.searchParams.toString();
+        const nextUrl = `${parsedUrl.pathname}${nextSearch ? `?${nextSearch}` : ""}${parsedUrl.hash}`;
+        window.history.replaceState(window.history.state, "", nextUrl);
+      }
+    } catch {
+      // Ignore history API restrictions
+    }
+    if (urlLaunchMode === "daily") {
+      startDailyChallengeSession(selectedHomeCountry);
+    } else {
+      createHostSession({ soloMode: true });
     }
   }
 

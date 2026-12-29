@@ -33,6 +33,7 @@ import {
   detectSafeBaseUrl,
   extractCountryFromUrl,
   extractDailyChallengeFromUrl,
+  extractLaunchModeFromUrl,
   extractRoomCodeFromUrl,
   getSoloCareerStatsStorageKey,
   HOST_SESSION_STORAGE_KEY,
@@ -2033,6 +2034,18 @@ describe("network module", () => {
       expect(extractCountryFromUrl("javascript:alert(1)?country=US")).toBeNull();
       expect(extractCountryFromUrl("file:///index.html?country=US")).toBeNull();
       expect(extractCountryFromUrl("")).toBeNull();
+
+      expect(extractLaunchModeFromUrl("https://namesis.netlify.app/?mode=daily")).toBe("daily");
+      expect(extractLaunchModeFromUrl("https://namesis.netlify.app/?mode=solo")).toBe("solo");
+      expect(extractLaunchModeFromUrl("https://namesis.netlify.app/?mode=DAILY#top")).toBe("daily");
+      expect(extractLaunchModeFromUrl("?mode=SoLo&country=us#hash")).toBe("solo");
+      expect(extractLaunchModeFromUrl("?mode=%20daily%20")).toBe("daily");
+      expect(extractLaunchModeFromUrl("?mode=party")).toBeNull();
+      expect(extractLaunchModeFromUrl("?mode=")).toBeNull();
+      expect(extractLaunchModeFromUrl("?mode=<script>alert(1)</script>")).toBeNull();
+      expect(extractLaunchModeFromUrl("javascript:alert(1)?mode=solo")).toBeNull();
+      expect(extractLaunchModeFromUrl("file:///index.html?mode=daily")).toBeNull();
+      expect(extractLaunchModeFromUrl("")).toBeNull();
 
       expect(detectSafeBaseUrl({ href: "https://namesis.app/play#top" })).toBe(
         "https://namesis.app/play",

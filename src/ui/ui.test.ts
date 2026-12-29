@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { relative, resolve } from "node:path";
 import QRCode from "qrcode";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -19,6 +19,7 @@ import {
   scoreRound,
 } from "@/engine";
 import * as botsModule from "@/engine/bots";
+import { getDailyDateKey, getDailyPuzzleNumber } from "@/engine/dailyDate";
 import { resetI18nForTests, setLocale, t } from "@/i18n";
 import {
   buildInviteUrl,
@@ -38,6 +39,7 @@ import {
   loadSoloCareerStats,
   PLAYER_AVATAR_STORAGE_KEY,
   PLAYER_PROFILE_STORAGE_KEY,
+  recordDailyChallengeResult,
   SOLO_NICKNAME_STORAGE_KEY,
   sanitizeBaseUrl,
   saveHostSession,
@@ -21779,5 +21781,151 @@ describe("Home screen #inp-room paste handling", () => {
     expect(homeRoomInput.getAttribute("dir")).toBe("rtl");
     expect(retryJoinBtn.hidden).toBe(true);
     homeView.dispose?.();
+  });
+});
+
+describe("PWA manifest metadata, iOS capability tag, and ?mode= startup shortcut routing", () => {
+  let root: HTMLDivElement;
+
+  beforeEach(() => {
+    window.history.replaceState({}, "", "/");
+    localStorage.clear();
+    sessionStorage.clear();
+    document.body.innerHTML = "";
+    root = document.createElement("div");
+    document.body.appendChild(root);
+  });
+
+  afterEach(() => {
+    root.remove();
+    window.history.replaceState({}, "", "/");
+    localStorage.clear();
+    sessionStorage.clear();
+  });
+
+  it("publishes valid manifest.webmanifest with id, Hebrew shortcuts, and narrow/wide screenshots, plus apple-mobile-web-app-capable in index.html", () => {
+    const repoRoot = resolve(import.meta.dirname, "../..");
+    const manifestPath = resolve(repoRoot, "public/manifest.webmanifest");
+    const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as {
+      id?: string;
+      start_url?: string;
+      shortcuts?: Array<{
+        name?: string;
+        short_name?: string;
+        url?: string;
+        icons?: Array<{ src?: string; sizes?: string; type?: string }>;
+      }>;
+      screenshots?: Array<{
+        src?: string;
+        sizes?: string;
+        type?: string;
+        form_factor?: string;
+      }>;
+    };
+
+    expect(manifest.id).toBe("/");
+    expect(manifest.start_url).toBe("/");
+
+    expect(Array.isArray(manifest.shortcuts)).toBe(true);
+    const dailyShortcut = manifest.shortcuts?.find((s) => s.url === "/?mode=daily");
+    const soloShortcut = manifest.shortcuts?.find((s) => s.url === "/?mode=solo");
+    expect(dailyShortcut).toBeDefined();
+    expect(soloShortcut).toBeDefined();
+    expect(dailyShortcut?.name).toMatch(/[\u0590-\u05FF]/);
+    expect(soloShortcut?.name).toMatch(/[\u0590-\u05FF]/);
+    expect(dailyShortcut?.icons?.[0]?.src).toBe("/icon-192.png");
+    expect(soloShortcut?.icons?.[0]?.src).toBe("/icon-192.png");
+
+    expect(Array.isArray(manifest.screenshots)).toBe(true);
+    const narrowShot = manifest.screenshots?.find((s) => s.form_factor === "narrow");
+    const wideShot = manifest.screenshots?.find((s) => s.form_factor === "wide");
+    expect(narrowShot).toBeDefined();
+    expect(wideShot).toBeDefined();
+    for (const shot of [narrowShot!, wideShot!]) {
+      expect(shot.src).toMatch(/^\/screenshots\/.+\.png$/);
+      expect(shot.type).toBe("image/png");
+      expect(shot.sizes).toMatch(/^\d+x\d+$/);
+      const localPath = resolve(repoRoot, "public", shot.src!.replace(/^\/+/, ""));
+      expect(existsSync(localPath), `Expected screenshot file to exist at ${localPath}`).toBe(true);
+    }
+
+    const indexHtml = readFileSync(resolve(repoRoot, "index.html"), "utf8");
+    expect(indexHtml).toMatch(
+      /<meta\s+name=["']apple-mobile-web-app-capable["']\s+content=["']yes["']\s*\/?>/i,
+    );
+  });
+
+  it("launches Daily Challenge directly on ?mode=daily and strips ?mode= from the URL", () => {
+    window.history.replaceState({}, "", "/?mode=daily");
+    const dispose = mountNamesisApp(root);
+    try {
+      expect(window.location.search).toBe("");
+      expect(root.querySelector("#btn-solo-quick-play")).toBeNull();
+      expect(dispose.hasActiveUnpersistedSession()).toBe(true);
+    } finally {
+      dispose();
+    }
+  });
+
+  it("opens the Daily Challenge summary modal instead of a duplicate run when ?mode=daily is opened after completing today", () => {
+    const todayKey = getDailyDateKey(undefined, "IL");
+    recordDailyChallengeResult(
+      {
+        dateKey: todayKey,
+        puzzleNumber: getDailyPuzzleNumber(todayKey),
+        score: 3200,
+        rank: 1,
+        rounds: ["rare", "very_rare", "legendary", "familiar", "rare"],
+      },
+      undefined,
+      "IL",
+    );
+
+    window.history.replaceState({}, "", "/?mode=daily");
+    const dispose = mountNamesisApp(root);
+    try {
+      expect(window.location.search).toBe("");
+      expect(dispose.hasActiveUnpersistedSession()).toBe(false);
+      expect(document.querySelector("dialog[open]")).not.toBeNull();
+    } finally {
+      dispose();
+    }
+  });
+
+  it("launches Solo mode directly on ?mode=solo and strips ?mode= from the URL", () => {
+    window.history.replaceState({}, "", "/?mode=solo");
+    const dispose = mountNamesisApp(root);
+    try {
+      expect(window.location.search).toBe("");
+      expect(root.querySelector("#btn-solo-quick-play")).toBeNull();
+      expect(dispose.hasActiveUnpersistedSession()).toBe(true);
+    } finally {
+      dispose();
+    }
+  });
+
+  it("prioritizes ?room=CODE over ?mode= so invite links stay on the Home join flow", () => {
+    window.history.replaceState({}, "", "/?room=K7P2M&mode=solo");
+    const dispose = mountNamesisApp(root);
+    try {
+      expect(dispose.hasActiveUnpersistedSession()).toBe(false);
+      const roomInput = root.querySelector<HTMLInputElement>("#inp-room");
+      expect(roomInput).not.toBeNull();
+      expect(roomInput?.value).toBe("K7P2M");
+      expect(window.location.search).toContain("room=K7P2M");
+    } finally {
+      dispose();
+    }
+  });
+
+  it("falls back silently to the Home screen on unknown ?mode= values", () => {
+    window.history.replaceState({}, "", "/?mode=unknown");
+    const dispose = mountNamesisApp(root);
+    try {
+      expect(dispose.hasActiveUnpersistedSession()).toBe(false);
+      expect(root.querySelector("#btn-solo-quick-play")).not.toBeNull();
+    } finally {
+      dispose();
+    }
   });
 });

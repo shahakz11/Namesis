@@ -1,5 +1,13 @@
 // @vitest-environment node
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -170,6 +178,15 @@ describe("service worker response headers and routing in server/index.ts and ver
     const apiMissing = await fetch(`${started.baseUrl}/api/unknown`);
     expect(apiMissing.status).toBe(404);
     expect(apiMissing.headers.get("cache-control")).toBe("no-store");
+
+    mkdirSync(join(tempDir, "screenshots"), { recursive: true });
+    writeFileSync(join(tempDir, "screenshots", "mobile-home.png"), Buffer.from([137, 80, 78, 71]));
+    const screenshotRes = await fetch(`${started.baseUrl}/screenshots/mobile-home.png`);
+    expect(screenshotRes.status).toBe(200);
+    expect(screenshotRes.headers.get("content-type")).toBe("image/png");
+    expect(screenshotRes.headers.get("cache-control")).toBe(
+      "public, max-age=86400, stale-while-revalidate=604800",
+    );
   });
 
   it("returns 404 instead of SPA index.html when /sw.js or /workbox-*.js is absent", async () => {
@@ -206,6 +223,9 @@ describe("service worker response headers and routing in server/index.ts and ver
     expect(findHeader("/sw.js", "Content-Type")).toBe("application/javascript; charset=utf-8");
     expect(findHeader("/workbox-(.*)\\.js", "Cache-Control")).toBe("no-cache");
     expect(findHeader("/api/(.*)", "Cache-Control")).toBe("no-store");
+    expect(findHeader("/screenshots/(.*)", "Cache-Control")).toBe(
+      "public, max-age=86400, stale-while-revalidate=604800",
+    );
 
     const spaRewrite = vercelConfig.rewrites?.find((rule) => rule.destination === "/index.html");
     expect(spaRewrite).toBeDefined();

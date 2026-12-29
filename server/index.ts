@@ -45,7 +45,13 @@ const ROOT_IMAGE_ASSETS: ReadonlySet<string> = new Set([
   "/og-image.svg",
 ]);
 
+const SCREENSHOT_IMAGE_PATTERN = /^\/screenshots\/[^/]+\.(?:png|jpe?g|webp)$/i;
+
 const SERVICE_WORKER_ASSET_PATTERN = /^\/(?:sw\.js|workbox(?:-[^/]+)?\.js)$/;
+
+function isScreenshotImageAsset(pathname: string): boolean {
+  return SCREENSHOT_IMAGE_PATTERN.test(pathname);
+}
 
 function isServiceWorkerAsset(pathname: string): boolean {
   return SERVICE_WORKER_ASSET_PATTERN.test(pathname);
@@ -179,7 +185,7 @@ async function serveFile(
     res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
   } else if (isServiceWorkerAsset(pathname) || ext === ".html") {
     res.setHeader("Cache-Control", "no-cache");
-  } else if (ROOT_IMAGE_ASSETS.has(pathname)) {
+  } else if (ROOT_IMAGE_ASSETS.has(pathname) || isScreenshotImageAsset(pathname)) {
     res.setHeader("Cache-Control", ROOT_IMAGE_CACHE_CONTROL);
   } else if (pathname === "/manifest.webmanifest" || pathname in EXPLICIT_CRAWL_CONTENT_TYPES) {
     res.setHeader("Cache-Control", "public, max-age=3600");
