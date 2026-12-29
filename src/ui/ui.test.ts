@@ -10340,7 +10340,7 @@ describe("Curated Emoji & Color-Ring Avatar Picker", () => {
     expect(onUpdateAvatar).toHaveBeenCalledTimes(1);
     const randomizedWhileClosed = onUpdateAvatar.mock.calls[0]?.[0];
     expect(randomizedWhileClosed).toBeDefined();
-    expect(randomizedWhileClosed.emoji !== "🦊" || randomizedWhileClosed.color !== "amber").toBe(
+    expect(randomizedWhileClosed.emoji !== "🦁" || randomizedWhileClosed.color !== "amber").toBe(
       true,
     );
     expect(root.querySelector("#lobby-avatar-picker")).toBeNull();
