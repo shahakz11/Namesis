@@ -29,6 +29,7 @@ import { getCountryMeta } from "@/data/countryMeta";
 import { getConstraintById, validateLiveInput } from "@/engine";
 import { registerHeCatalog, t } from "@/i18n";
 import { deferredHeCatalog } from "@/i18n/deferredHe";
+import { classifyErrorKind, reportDiagnostic } from "@/telemetry/diagnostics";
 
 registerHeCatalog(deferredHeCatalog);
 
@@ -663,7 +664,12 @@ export function createInputScreen(
             let submitOutcome: boolean | Promise<boolean> | undefined;
             try {
               submitOutcome = callbacks.onSubmitGuess(raw);
-            } catch {
+            } catch (err) {
+              reportDiagnostic("ui.input_submit", err, {
+                failureStage: "submit_guess",
+                phase: "room:input",
+                errorKind: classifyErrorKind(err),
+              });
               handleSendFailure(t("input.sendFailed"));
               return;
             }

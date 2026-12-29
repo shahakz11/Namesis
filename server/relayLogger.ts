@@ -30,7 +30,44 @@ export interface RelayStoreFallbackLogRecord {
   errorMessage: string;
 }
 
-export type RelayLogRecord = RelayRequestLogRecord | RelayStoreFallbackLogRecord;
+export const ALLOWED_SERVER_DIAGNOSTIC_KEYS = [
+  "failureStage",
+  "country",
+  "httpStatus",
+  "transportMode",
+  "errorKind",
+  "errorCode",
+  "action",
+  "reason",
+  "source",
+] as const;
+
+export type ServerDiagnosticMetadataKey = (typeof ALLOWED_SERVER_DIAGNOSTIC_KEYS)[number];
+export type ServerDiagnosticMetadataValue = string | number | boolean;
+export type ServerDiagnosticMetadata = Partial<
+  Record<ServerDiagnosticMetadataKey, ServerDiagnosticMetadataValue>
+>;
+
+export interface RelayDiagnosticContext
+  extends Partial<
+    Record<ServerDiagnosticMetadataKey, ServerDiagnosticMetadataValue | null | undefined>
+  > {
+  level?: Exclude<RelayLogLevel, "silent">;
+}
+
+export interface RelayDiagnosticLogRecord {
+  timestamp: string;
+  level: Exclude<RelayLogLevel, "silent">;
+  event: "relay.diagnostic";
+  requestId: string | null;
+  scope: string;
+  errorName: string;
+  errorMessage: string;
+  metadata: ServerDiagnosticMetadata;
+}
+
+export type RelayLogRecord =
+  RelayRequestLogRecord | RelayStoreFallbackLogRecord | RelayDiagnosticLogRecord;
 
 export type RelayLogSink = (line: string, record: RelayLogRecord) => void;
 
@@ -50,7 +87,18 @@ const LOG_LEVEL_WEIGHT: Record<RelayLogLevel, number> = {
 };
 
 const SAFE_REQUEST_ID_REGEX = /^[A-Za-z0-9._-]{1,128}$/;
+const SAFE_SCOPE_REGEX = /^[A-Za-z0-9._:-]+$/;
+const ALLOWED_SERVER_DIAGNOSTIC_KEY_SET: ReadonlySet<string> = new Set(
+  ALLOWED_SERVER_DIAGNOSTIC_KEYS,
+);
 const MAX_SAFE_ERROR_MESSAGE_LENGTH = 200;
+const MAX_SAFE_METADATA_VALUE_LENGTH = 120;
+const REDACTED = "[redacted]";
+const URL_QUERY_OR_HASH_REGEX = /(https?:\/\/[^\s"'`<>?#]+)(?:\?[^\s"'`<>#]*)?(?:#[^\s"'`<>]*)?/gi;
+const JSON_SECRET_FIELD_REGEX =
+  /("(?:hostToken|clientToken|reconnectToken|relayHostToken|nickname|hostNickname|assignedNickname|playerName|roomCode)"\s*:\s*)"(?:[^"\\]|\\.)*"/gi;
+const KV_SECRET_FIELD_REGEX =
+  /\b(hostToken|clientToken|reconnectToken|relayHostToken|nickname|hostNickname|assignedNickname|playerName|roomCode)\s*([=:])\s*(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s,;&)\]}>"']+)/gi;
 
 const processHashSalt = randomBytes(32).toString("hex");
 const requestContextStorage = new AsyncLocalStorage<ActiveRelayRequestContext>();
@@ -163,6 +211,9 @@ export function sanitizeErrorMessage(err: unknown): { errorName: string; errorMe
         ? err
         : "Unknown error";
   const cleaned = rawMessage
+    .replace(URL_QUERY_OR_HASH_REGEX, "$1")
+    .replace(JSON_SECRET_FIELD_REGEX, `$1"${REDACTED}"`)
+    .replace(KV_SECRET_FIELD_REGEX, `$1$2${REDACTED}`)
     .replace(/[\r\n\t]+/g, " ")
     // biome-ignore lint/suspicious/noControlCharactersInRegex: strip non-printable control bytes from log messages
     .replace(/[\x00-\x1f\x7f]/g, "")
@@ -192,7 +243,7 @@ function emitRelayLog(record: RelayLogRecord): void {
       console.log(line);
     }
   } catch {
-    // Logging must never abort a relay response.
+    // benign-catch: logging must never abort a relay response
   }
 }
 
@@ -244,6 +295,67 @@ export function logRelayStoreFallback(err: unknown): void {
     errorMessage,
   };
   emitRelayLog(record);
+}
+
+export function logRelayDiagnostic(
+  scope: string,
+  err: unknown,
+  context?: RelayDiagnosticContext,
+): void {
+  try {
+    const { errorName, errorMessage } = sanitizeErrorMessage(err);
+    const ctx = requestContextStorage.getStore();
+    const trimmedScope = typeof scope === "string" ? scope.trim().slice(0, 80) : "";
+    const safeScope =
+      trimmedScope && SAFE_SCOPE_REGEX.test(trimmedScope)
+        ? trimmedScope
+        : trimmedScope.replace(/[^A-Za-z0-9._:-]/g, "_") || "unknown";
+
+    const metadata: ServerDiagnosticMetadata = {};
+    if (context && typeof context === "object") {
+      for (const key of Object.keys(context)) {
+        if (!ALLOWED_SERVER_DIAGNOSTIC_KEY_SET.has(key)) continue;
+        const typedKey = key as ServerDiagnosticMetadataKey;
+        const value = context[typedKey];
+        if (value === null || value === undefined) continue;
+        if (typeof value === "boolean") {
+          metadata[typedKey] = value;
+        } else if (typeof value === "number" && Number.isFinite(value)) {
+          metadata[typedKey] = value;
+        } else if (typeof value === "string") {
+          const scrubbed = sanitizeErrorMessage(value).errorMessage.slice(
+            0,
+            MAX_SAFE_METADATA_VALUE_LENGTH,
+          );
+          if (scrubbed.length > 0) {
+            metadata[typedKey] = scrubbed;
+          }
+        }
+      }
+    }
+
+    const level: Exclude<RelayLogLevel, "silent"> =
+      context?.level === "debug" ||
+      context?.level === "info" ||
+      context?.level === "warn" ||
+      context?.level === "error"
+        ? context.level
+        : "warn";
+
+    const record: RelayDiagnosticLogRecord = {
+      timestamp: new Date().toISOString(),
+      level,
+      event: "relay.diagnostic",
+      requestId: ctx?.requestId ?? null,
+      scope: safeScope,
+      errorName,
+      errorMessage,
+      metadata,
+    };
+    emitRelayLog(record);
+  } catch {
+    // benign-catch: server diagnostic logging must never throw
+  }
 }
 
 export function setRelayLogSinkForTests(sink: RelayLogSink | null): void {
