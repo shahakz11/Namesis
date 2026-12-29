@@ -1,5 +1,5 @@
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { readdirSync, readFileSync } from "node:fs";
+import { join, relative, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getCountryMeta } from "@/data/countryMeta";
 import {
@@ -719,6 +719,54 @@ describe("screens, modals, and country metadata i18n migration", () => {
           violations.push(`${relPath}:${idx + 1}: ${line.trim()}`);
         }
       });
+    }
+    expect(violations).toEqual([]);
+  });
+
+  it("contains zero hardcoded Hebrew characters across src/ui/ and src/engine/ outside explicit catalog/matcher allowlist", () => {
+    const repoRoot = process.cwd();
+    const walkTsFiles = (dir: string): string[] => {
+      const files: string[] = [];
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const fullPath = join(dir, entry.name);
+        if (entry.isDirectory()) {
+          files.push(...walkTsFiles(fullPath));
+        } else if (entry.name.endsWith(".ts") && !entry.name.endsWith(".test.ts")) {
+          files.push(fullPath);
+        }
+      }
+      return files;
+    };
+
+    // Pure-engine locale maps, Hebrew dataset/constraint matchers, and the single
+    // Hebrew-locale-gated definite article prefix in nameInsightsCard.ts.
+    const allowedFiles = new Set([
+      "src/ui/components/nameInsightsCard.ts",
+      "src/engine/calibration.ts",
+      "src/engine/constraints.ts",
+      "src/engine/dailyDate.ts",
+      "src/engine/dailyRarity.ts",
+      "src/engine/database.ts",
+      "src/engine/normalize.ts",
+      "src/engine/room.ts",
+      "src/engine/shareSummary.ts",
+    ]);
+
+    const violations: string[] = [];
+    for (const scanRoot of ["src/ui", "src/engine"]) {
+      for (const absPath of walkTsFiles(resolve(repoRoot, scanRoot))) {
+        const relPath = relative(repoRoot, absPath).replace(/\\/g, "/");
+        if (allowedFiles.has(relPath)) continue;
+        const content = readFileSync(absPath, "utf8");
+        const withoutComments = content
+          .replace(/\/\*[\s\S]*?\*\//g, "")
+          .replace(/^\s*\/\/.*$/gm, "");
+        withoutComments.split("\n").forEach((line, idx) => {
+          if (/[\u0590-\u05FF]/.test(line)) {
+            violations.push(`${relPath}:${idx + 1}: ${line.trim()}`);
+          }
+        });
+      }
     }
     expect(violations).toEqual([]);
   });
