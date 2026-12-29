@@ -31,6 +31,7 @@ import {
   createHostTransport,
   type DataConnectionLike,
   detectSafeBaseUrl,
+  extractCountryFromUrl,
   extractDailyChallengeFromUrl,
   extractRoomCodeFromUrl,
   getSoloCareerStatsStorageKey,
@@ -2022,6 +2023,19 @@ describe("network module", () => {
       expect(extractRoomCodeFromUrl("?room=abc")).toBeNull();
       expect(extractRoomCodeFromUrl("?room=abcdefg")).toBeNull();
       expect(extractRoomCodeFromUrl("?room=ab-12")).toBeNull();
+
+      expect(extractCountryFromUrl("https://namesis.netlify.app/?country=US")).toBe("US");
+      expect(extractCountryFromUrl("https://namesis.netlify.app/?country=il#top")).toBe("IL");
+      expect(extractCountryFromUrl("?country=us&room=ab12c#hash")).toBe("US");
+      expect(extractRoomCodeFromUrl("?country=us&room=ab12c#hash")).toBe("AB12C");
+      expect(extractCountryFromUrl("?country=IL")).toBe("IL");
+      expect(extractCountryFromUrl("?country=UK")).toBeNull();
+      expect(extractCountryFromUrl("?country=")).toBeNull();
+      expect(extractCountryFromUrl("?country=<script>alert(1)</script>")).toBeNull();
+      expect(extractCountryFromUrl("javascript:alert(1)?country=US")).toBeNull();
+      expect(extractCountryFromUrl("file:///index.html?country=US")).toBeNull();
+      expect(extractCountryFromUrl("")).toBeNull();
+
       expect(detectSafeBaseUrl({ href: "https://namesis.app/play#top" })).toBe(
         "https://namesis.app/play",
       );

@@ -406,23 +406,61 @@ export function isShareAbortError(err: unknown): boolean {
   );
 }
 
-/**
- * Copies text to clipboard using the Navigator Clipboard API.
- */
-export async function copyToClipboard(text: string): Promise<boolean> {
-  if (!text) return false;
+function getClipboardWriteText(text: string): ((value: string) => Promise<void>) | null {
   if (
+    !text ||
     typeof navigator === "undefined" ||
     !navigator.clipboard ||
     typeof navigator.clipboard.writeText !== "function"
   ) {
-    return false;
+    return null;
   }
+  return navigator.clipboard.writeText.bind(navigator.clipboard);
+}
+
+/**
+ * Copies text to clipboard using the Navigator Clipboard API.
+ */
+export async function copyToClipboard(text: string): Promise<boolean> {
+  const writeText = getClipboardWriteText(text);
+  if (!writeText) return false;
   try {
-    await navigator.clipboard.writeText(text);
+    await writeText(text);
     return true;
   } catch {
     return false;
+  }
+}
+
+export type ShareOrCopyResult = "shared" | "aborted" | "copied" | "failed";
+
+/**
+ * Attempts native Web Share (`navigator.share(data)`), returning `"shared"` on success or
+ * `"aborted"` when the user cancels the share sheet (`AbortError`). Otherwise falls back
+ * to clipboard copy of `fallbackText` and returns `"copied"` or `"failed"`.
+ */
+export async function shareOrCopy(
+  data: ShareData,
+  fallbackText: string,
+): Promise<ShareOrCopyResult> {
+  if (typeof navigator !== "undefined" && typeof navigator.share === "function") {
+    try {
+      await navigator.share(data);
+      return "shared";
+    } catch (err) {
+      if (isShareAbortError(err)) {
+        return "aborted";
+      }
+      // Fall back to clipboard
+    }
+  }
+  const writeText = getClipboardWriteText(fallbackText);
+  if (!writeText) return "failed";
+  try {
+    await writeText(fallbackText);
+    return "copied";
+  } catch {
+    return "failed";
   }
 }
 
