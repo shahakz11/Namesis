@@ -33,6 +33,17 @@ const EXPLICIT_CRAWL_CONTENT_TYPES: Readonly<Record<string, string>> = {
   "/robots.txt": "text/plain; charset=utf-8",
 };
 
+const ROOT_IMAGE_CACHE_CONTROL = "public, max-age=86400, stale-while-revalidate=604800";
+
+const ROOT_IMAGE_ASSETS: ReadonlySet<string> = new Set([
+  "/favicon.svg",
+  "/icon-192.png",
+  "/icon-512.png",
+  "/apple-touch-icon.png",
+  "/og-image.jpg",
+  "/og-image.svg",
+]);
+
 const SERVICE_WORKER_ASSET_PATTERN = /^\/(?:sw\.js|workbox(?:-[^/]+)?\.js)$/;
 
 function isServiceWorkerAsset(pathname: string): boolean {
@@ -138,6 +149,8 @@ async function serveFile(
     res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
   } else if (isServiceWorkerAsset(pathname) || ext === ".html") {
     res.setHeader("Cache-Control", "no-cache");
+  } else if (ROOT_IMAGE_ASSETS.has(pathname)) {
+    res.setHeader("Cache-Control", ROOT_IMAGE_CACHE_CONTROL);
   } else if (pathname === "/manifest.webmanifest" || pathname in EXPLICIT_CRAWL_CONTENT_TYPES) {
     res.setHeader("Cache-Control", "public, max-age=3600");
   } else {

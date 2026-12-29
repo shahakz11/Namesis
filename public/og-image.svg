@@ -147,7 +147,7 @@
 
     <!-- Pill 3 (left) -->
     <rect x="100" y="0" width="320" height="86" rx="22" fill="#f59e0b" fill-opacity="0.14" stroke="#fbbf24" stroke-opacity="0.45" stroke-width="1.8" />
-    <text x="260" y="36" text-anchor="middle" direction="rtl" unicode-bidi="plaintext" fill="#fcd34d" font-family="Rubik, 'Arial Hebrew', sans-serif" font-size="23" font-weight="800">3 סיבובים • 30 שניות</text>
+    <text x="260" y="36" text-anchor="middle" direction="rtl" unicode-bidi="plaintext" fill="#fcd34d" font-family="Rubik, 'Arial Hebrew', sans-serif" font-size="23" font-weight="800">5 סיבובים • 30 שניות</text>
     <text x="260" y="66" text-anchor="middle" direction="rtl" unicode-bidi="plaintext" fill="#e2e8f0" font-family="Rubik, 'Arial Hebrew', sans-serif" font-size="19" font-weight="500">אילוצים מפתיעים ופודיום</text>
   </g>
 </svg>

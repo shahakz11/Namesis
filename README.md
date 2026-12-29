@@ -1,6 +1,6 @@
 # Namesis — משחק השמות הנדירים
 
-![Namesis Social Preview](public/og-image.png)
+![Namesis Social Preview](public/og-image.jpg)
 
 **Namesis** is a real-time Hebrew (RTL) multiplayer party game built around Israeli first-name rarity data. Host a room on a shared screen (TV, laptop, or projector) while friends join from their phones via QR code or a 5-character room code — or jump straight into **Solo vs. Smart Bots** with one click. No app install or login required.
 
@@ -143,7 +143,7 @@ Run `npm run build:deploy` (to verify unit tests before bundling) or `npm run bu
 | `public/icon-192.png` | 192×192 PWA app icon (`any` & `maskable`) |
 | `public/icon-512.png` | 512×512 PWA app icon (`any` & `maskable`) |
 | `public/apple-touch-icon.png` | 180×180 iOS home screen icon |
-| `public/og-image.png` / `public/og-image.svg` | 1200×630 OpenGraph / Twitter social share card |
+| `public/og-image.jpg` / `public/og-image.svg` | 1200×630 OpenGraph / Twitter social share card |
 | `public/manifest.webmanifest` | Hebrew RTL PWA manifest |
 | `public/robots.txt` | Crawler allow-all directive |
 | `vercel.json` | Vercel build, security headers, asset caching & SPA rewrite |

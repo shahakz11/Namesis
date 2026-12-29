@@ -7,7 +7,7 @@ import { mountNamesisApp } from "@/ui/app";
 
 const CANONICAL_ORIGIN = "https://namesis.netlify.app";
 const CANONICAL_ROOT_URL = `${CANONICAL_ORIGIN}/`;
-const CANONICAL_OG_IMAGE_URL = `${CANONICAL_ORIGIN}/og-image.png`;
+const CANONICAL_OG_IMAGE_URL = `${CANONICAL_ORIGIN}/og-image.jpg`;
 
 function loadIndexHtmlDocument(): Document {
   const htmlPath = resolve(process.cwd(), "index.html");
