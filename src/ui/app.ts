@@ -880,7 +880,7 @@ export function mountNamesisApp(
           try {
             listener(state);
           } catch {
-            // Ignore subscriber errors
+            // benign-catch: never let audio state subscriber errors disrupt UI lifecycle
           }
         }
       });

@@ -65,6 +65,7 @@ function resolveAudioContextCtor(): AudioContextCtor | null {
     const g = globalThis as GlobalWithWebkitAudio;
     return g.AudioContext ?? g.webkitAudioContext ?? null;
   } catch {
+    // benign-catch: Web Audio constructor lookup may be blocked in restricted environments
     return null;
   }
 }
@@ -74,6 +75,7 @@ function readContextState(ctx: AudioContext | null): SoundContextState {
   try {
     return (ctx.state as AudioContextState | "interrupted") ?? "uninitialized";
   } catch {
+    // benign-catch: reading AudioContext.state may fail on detached or restricted contexts
     return "uninitialized";
   }
 }
@@ -212,7 +214,7 @@ export function createSoundController(): SoundController {
       try {
         listener(state);
       } catch {
-        // Never let subscriber errors disrupt audio or gameplay
+        // benign-catch: never let subscriber errors disrupt audio or gameplay
       }
     }
   }
@@ -233,7 +235,7 @@ export function createSoundController(): SoundController {
       lastNotifiedState = nextState;
       notifyStateListeners(nextState);
     } catch {
-      // Ignore statechange handler errors
+      // benign-catch: ignore statechange handler errors so audio lifecycle stays resilient
     }
   };
 
@@ -245,7 +247,7 @@ export function createSoundController(): SoundController {
         ctx.onstatechange = handleStateChange;
       }
     } catch {
-      // Ignore listener registration errors
+      // benign-catch: ignore listener registration errors on partial AudioContext implementations
     }
   }
 
@@ -257,7 +259,7 @@ export function createSoundController(): SoundController {
         ctx.onstatechange = null;
       }
     } catch {
-      // Ignore listener removal errors
+      // benign-catch: ignore listener removal errors during context teardown
     }
   }
 
