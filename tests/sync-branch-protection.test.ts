@@ -222,20 +222,45 @@ describe("sync-branch-protection normalization and comparison", () => {
 });
 
 describe("syncBranchProtection workflow execution", () => {
+  interface RecordedRequest {
+    url: string;
+    method: string;
+    authorization?: string;
+    body?: string;
+  }
+
+  function getAuthorizationHeader(headers: RequestInit["headers"]): string | undefined {
+    if (!headers) {
+      return undefined;
+    }
+    if (headers instanceof Headers) {
+      return headers.get("Authorization") ?? undefined;
+    }
+    if (Array.isArray(headers)) {
+      const entry = headers.find(([key]) => key.toLowerCase() === "authorization");
+      return entry?.[1];
+    }
+    return headers.Authorization ?? headers.authorization;
+  }
+
   function createMockFetch(
     liveRuleset: RulesetInput | null,
-    appliedRequests: Array<{ url: string; method: string; body?: string }>,
+    appliedRequests: RecordedRequest[],
+    readRequests: RecordedRequest[] = [],
   ): typeof fetch {
     return (async (input: string | URL | Request, init?: RequestInit) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
       const method = init?.method ?? "GET";
+      const authorization = getAuthorizationHeader(init?.headers);
 
       if (method === "GET" && url.includes("?includes_parents=false")) {
+        readRequests.push({ url, method, authorization });
         const list = liveRuleset ? [{ id: liveRuleset.id, name: liveRuleset.name }] : [];
         return new Response(JSON.stringify(list), { status: 200 });
       }
 
       if (method === "GET" && liveRuleset && url.endsWith(`/${liveRuleset.id}`)) {
+        readRequests.push({ url, method, authorization });
         return new Response(JSON.stringify(liveRuleset), { status: 200 });
       }
 
@@ -243,6 +268,7 @@ describe("syncBranchProtection workflow execution", () => {
         appliedRequests.push({
           url,
           method,
+          authorization,
           body: typeof init?.body === "string" ? init.body : undefined,
         });
         return new Response(JSON.stringify({ id: liveRuleset?.id ?? 999 }), { status: 200 });
@@ -255,7 +281,7 @@ describe("syncBranchProtection workflow execution", () => {
   it("exits 0 with no writes when live ruleset matches after normalization", async () => {
     const logs: string[] = [];
     const summaries: string[] = [];
-    const applied: Array<{ url: string; method: string; body?: string }> = [];
+    const applied: RecordedRequest[] = [];
 
     const result = await syncBranchProtection({
       token: "test-token",
@@ -278,7 +304,7 @@ describe("syncBranchProtection workflow execution", () => {
   it("exits 1 and emits field-level diff in log and step summary on dry-run drift", async () => {
     const logs: string[] = [];
     const summaries: string[] = [];
-    const applied: Array<{ url: string; method: string; body?: string }> = [];
+    const applied: RecordedRequest[] = [];
 
     const result = await syncBranchProtection({
       token: "test-token",
@@ -304,10 +330,146 @@ describe("syncBranchProtection workflow execution", () => {
     );
   });
 
+  it("audits drift in dry-run mode using read-only GITHUB_TOKEN without ADMIN_RULESET_TOKEN", async () => {
+    const logs: string[] = [];
+    const summaries: string[] = [];
+    const applied: RecordedRequest[] = [];
+    const reads: RecordedRequest[] = [];
+
+    const driftedLive = buildLiveGitHubRuleset({
+      strictPolicy: false,
+      checks: [
+        { context: "CI Gate (All Tests & Builds)", integration_id: 15368 },
+        { context: "Lint Gate (All Checks)", integration_id: 15368 },
+        { context: "Deploy PR Verification Gate", integration_id: 15368 },
+      ],
+    });
+
+    const result = await syncBranchProtection({
+      readToken: "ghs_readonly_token",
+      writeToken: "",
+      repo: "shahakz11/Namesis",
+      dryRun: true,
+      rulesetFile: RULESET_FILE,
+      summaryPath: "/tmp/summary.md",
+      fetchImpl: createMockFetch(driftedLive, applied, reads),
+      logger: { log: (msg: string) => logs.push(msg) },
+      appendSummary: (_path, data) => summaries.push(data),
+    });
+
+    expect(result.exitCode).toBe(1);
+    expect(result.action).toBe("drift");
+    expect(applied).toHaveLength(0);
+    expect(reads).toHaveLength(2);
+    expect(reads.every((req) => req.authorization === "Bearer ghs_readonly_token")).toBe(true);
+    expect(result.diffs.map((d) => d.path)).toEqual([
+      "rules[required_status_checks].parameters.required_status_checks",
+      "rules[required_status_checks].parameters.strict_required_status_checks_policy",
+    ]);
+    expect(summaries.join("\n")).toContain("#### Field-level diff");
+    expect(summaries.join("\n")).toContain("npm Audit");
+  });
+
+  it("exits 0 with no writes on apply run (dryRun: false) when already in sync without writeToken", async () => {
+    const logs: string[] = [];
+    const summaries: string[] = [];
+    const applied: RecordedRequest[] = [];
+    const reads: RecordedRequest[] = [];
+
+    const result = await syncBranchProtection({
+      readToken: "ghs_readonly_token",
+      writeToken: "",
+      repo: "shahakz11/Namesis",
+      dryRun: false,
+      rulesetFile: RULESET_FILE,
+      summaryPath: "/tmp/summary.md",
+      fetchImpl: createMockFetch(buildLiveGitHubRuleset(), applied, reads),
+      logger: { log: (msg: string) => logs.push(msg) },
+      appendSummary: (_path, data) => summaries.push(data),
+    });
+
+    expect(result.exitCode).toBe(0);
+    expect(result.action).toBe("noop");
+    expect(applied).toHaveLength(0);
+    expect(reads).toHaveLength(2);
+    expect(reads.every((req) => req.authorization === "Bearer ghs_readonly_token")).toBe(true);
+    expect(logs.some((line) => line.includes("is in sync"))).toBe(true);
+  });
+
+  it("prints field-level diff and exits 1 without writing when dryRun is false, drift exists, and writeToken is missing", async () => {
+    const logs: string[] = [];
+    const summaries: string[] = [];
+    const applied: RecordedRequest[] = [];
+    const reads: RecordedRequest[] = [];
+
+    const result = await syncBranchProtection({
+      readToken: "ghs_readonly_token",
+      writeToken: "",
+      repo: "shahakz11/Namesis",
+      dryRun: false,
+      rulesetFile: RULESET_FILE,
+      summaryPath: "/tmp/summary.md",
+      fetchImpl: createMockFetch(buildLiveGitHubRuleset({ strictPolicy: false }), applied, reads),
+      logger: { log: (msg: string) => logs.push(msg) },
+      appendSummary: (_path, data) => summaries.push(data),
+    });
+
+    expect(result.exitCode).toBe(1);
+    expect(result.action).toBe("drift");
+    expect(applied).toHaveLength(0);
+    expect(reads).toHaveLength(2);
+    expect(reads.every((req) => req.authorization === "Bearer ghs_readonly_token")).toBe(true);
+    expect(logs.join("\n")).toContain(
+      "rules[required_status_checks].parameters.strict_required_status_checks_policy: expected true, live false",
+    );
+    expect(logs.join("\n")).toContain("ADMIN_RULESET_TOKEN");
+    expect(summaries.join("\n")).toContain("Missing Write Token");
+    expect(summaries.join("\n")).toContain("#### Field-level diff");
+    expect(summaries.join("\n")).toContain("Remediation:");
+  });
+
+  it("uses readToken for GET and writeToken for PUT when both are provided on apply", async () => {
+    const logs: string[] = [];
+    const summaries: string[] = [];
+    const applied: RecordedRequest[] = [];
+    const reads: RecordedRequest[] = [];
+
+    const result = await syncBranchProtection({
+      readToken: "ghs_readonly_token",
+      writeToken: "pat_admin_write_token",
+      repo: "shahakz11/Namesis",
+      dryRun: false,
+      rulesetFile: RULESET_FILE,
+      summaryPath: "/tmp/summary.md",
+      fetchImpl: createMockFetch(buildLiveGitHubRuleset({ strictPolicy: false }), applied, reads),
+      logger: { log: (msg: string) => logs.push(msg) },
+      appendSummary: (_path, data) => summaries.push(data),
+    });
+
+    expect(result.exitCode).toBe(0);
+    expect(result.action).toBe("updated");
+    expect(reads).toHaveLength(2);
+    expect(reads.every((req) => req.authorization === "Bearer ghs_readonly_token")).toBe(true);
+    expect(applied).toHaveLength(1);
+    expect(applied[0]?.method).toBe("PUT");
+    expect(applied[0]?.authorization).toBe("Bearer pat_admin_write_token");
+  });
+
+  it("throws when neither readToken nor writeToken is provided", async () => {
+    await expect(
+      syncBranchProtection({
+        repo: "shahakz11/Namesis",
+        dryRun: true,
+        rulesetFile: RULESET_FILE,
+        fetchImpl: createMockFetch(buildLiveGitHubRuleset(), []),
+      }),
+    ).rejects.toThrow("ADMIN_RULESET_TOKEN or GITHUB_TOKEN is required");
+  });
+
   it("sends PUT to update the live ruleset when dryRun is false and drift exists", async () => {
     const logs: string[] = [];
     const summaries: string[] = [];
-    const applied: Array<{ url: string; method: string; body?: string }> = [];
+    const applied: RecordedRequest[] = [];
 
     const result = await syncBranchProtection({
       token: "test-token",
@@ -324,6 +486,7 @@ describe("syncBranchProtection workflow execution", () => {
     expect(result.action).toBe("updated");
     expect(applied).toHaveLength(1);
     expect(applied[0]?.method).toBe("PUT");
+    expect(applied[0]?.authorization).toBe("Bearer test-token");
     expect(applied[0]?.url).toBe(
       "https://api.github.com/repos/shahakz11/Namesis/rulesets/30523556",
     );
@@ -334,7 +497,7 @@ describe("syncBranchProtection workflow execution", () => {
   it("sends POST to create the ruleset when it does not exist on GitHub and dryRun is false", async () => {
     const logs: string[] = [];
     const summaries: string[] = [];
-    const applied: Array<{ url: string; method: string; body?: string }> = [];
+    const applied: RecordedRequest[] = [];
 
     const result = await syncBranchProtection({
       token: "test-token",
@@ -351,6 +514,7 @@ describe("syncBranchProtection workflow execution", () => {
     expect(result.action).toBe("created");
     expect(applied).toHaveLength(1);
     expect(applied[0]?.method).toBe("POST");
+    expect(applied[0]?.authorization).toBe("Bearer test-token");
     expect(applied[0]?.url).toBe("https://api.github.com/repos/shahakz11/Namesis/rulesets");
     expect(summaries.join("\n")).toContain("**Created**");
   });
