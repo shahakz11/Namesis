@@ -131,60 +131,6 @@ type UsBuiltInConstraintId =
 
 export type ConstraintId = BuiltInConstraintId | UsBuiltInConstraintId | (string & {});
 
-/**
- * Canonical ordered list of the 17 active (non-`none`) Israel constraints.
- * Used for compact stateless bitmask encoding in `?preset=` URLs and localStorage validation
- * without importing the full `src/engine/constraints` module into the entry bundle.
- */
-export const IL_ACTIVE_CONSTRAINT_IDS: readonly BuiltInConstraintId[] = Object.freeze([
-  "starts_alef",
-  "starts_yod",
-  "starts_shin",
-  "starts_mem",
-  "starts_ayin",
-  "short_3",
-  "long_5",
-  "ends_he",
-  "ends_vowel",
-  "unisex",
-  "ends_final_letter",
-  "no_repeated_letters",
-  "has_repeated_letter",
-  "no_yod_vav",
-  "contains_het_or_tet",
-  "contains_el_or_yah",
-  "starts_rare_letter",
-]);
-
-/**
- * Canonical ordered list of the 17 active (non-`none`) US constraints.
- */
-export const US_ACTIVE_CONSTRAINT_IDS: readonly UsBuiltInConstraintId[] = Object.freeze([
-  "starts_a",
-  "starts_j",
-  "starts_m",
-  "starts_s",
-  "starts_c",
-  "short_4",
-  "long_7",
-  "ends_a",
-  "ends_vowel",
-  "unisex",
-  "ends_consonant",
-  "no_repeated_letters",
-  "has_double_letter",
-  "no_e_or_a",
-  "contains_rare_letter",
-  "ends_y",
-  "starts_rare_letter",
-]);
-
-export function getActiveConstraintIdsForCountry(
-  country: CountryCode = "IL",
-): readonly ConstraintId[] {
-  return country === "US" ? US_ACTIVE_CONSTRAINT_IDS : IL_ACTIVE_CONSTRAINT_IDS;
-}
-
 export interface ConstraintDefinition {
   id: ConstraintId;
   tier: ConstraintTier;

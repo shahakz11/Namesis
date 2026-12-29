@@ -1035,8 +1035,9 @@ export function createHomeScreen(
 
   let importedPresetBanner: HTMLElement | null = null;
   const pendingPreset = !deepLinked ? (initial.pendingRulePreset ?? null) : null;
-  if (pendingPreset) {
-    const presetBannerOptions = {
+  const cachedPresetBannerMod = pendingPreset ? importedPresetBannerLoader.get() : null;
+  if (pendingPreset && cachedPresetBannerMod) {
+    importedPresetBanner = cachedPresetBannerMod.createImportedPresetBanner({
       preset: pendingPreset,
       alreadySaved: Boolean(initial.pendingRulePresetSaved),
       onHost: (preset: RulePresetDeepLink) => {
@@ -1047,29 +1048,7 @@ export function createHomeScreen(
         transferFocusIfContained(bannerEl, createHostBtn, soloBtn, roomInput, nickInput);
         callbacks.onDismissImportedPreset?.();
       },
-    };
-    const cachedPresetBannerMod = importedPresetBannerLoader.get();
-    if (cachedPresetBannerMod) {
-      importedPresetBanner = cachedPresetBannerMod.createImportedPresetBanner(presetBannerOptions);
-    } else {
-      const placeholder = el("section", {
-        id: "home-imported-preset-banner-slot",
-        className:
-          "glass-card-highlight rounded-3xl p-4 sm:p-5 min-h-[140px] border-amber-400/55 shadow-[0_0_25px_rgba(245,158,11,0.14)]",
-      });
-      importedPresetBanner = placeholder;
-      void importedPresetBannerLoader
-        .load()
-        .then((mod) => {
-          if (!placeholder.isConnected) return;
-          const rendered = mod.createImportedPresetBanner(presetBannerOptions);
-          importedPresetBanner = rendered;
-          placeholder.replaceWith(rendered);
-        })
-        .catch(() => {
-          // Non-critical banner chunk failure; keep Home interactive.
-        });
-    }
+    });
   }
 
   let dailyCountdownInterval: number | null = null;

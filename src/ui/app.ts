@@ -45,6 +45,7 @@ import {
 } from "@/i18n";
 import type { ClientReconnectState, ClientTransport } from "@/network/clientTransport";
 import type { HostTransport } from "@/network/hostTransport";
+import type { RulePresetDeepLink } from "@/network/rulePresets";
 import {
   clearHostSession,
   clearPlayerSession,
@@ -56,7 +57,6 @@ import {
   loadPlayerProfile,
   loadPlayerSession,
   loadSoloCareerStats,
-  MAX_SAVED_RULE_PRESETS_PER_COUNTRY,
   recordDailyChallengeResult,
   recordSoloGameResult,
   type SavedHostSession,
@@ -66,7 +66,6 @@ import {
   savePlayerAvatar,
   savePlayerProfile,
   savePlayerSession,
-  saveRulePreset,
 } from "@/network/storage";
 import { INVALID_REJOIN_REASON } from "@/network/storageKeys";
 import {
@@ -77,8 +76,6 @@ import {
   extractDailyChallengeFromUrl,
   extractLaunchModeFromUrl,
   extractRoomCodeFromUrl,
-  extractRulePresetFromUrl,
-  type RulePresetDeepLink,
   sanitizeBaseUrl,
 } from "@/network/url";
 import { classifyErrorKind, reportDiagnostic } from "@/telemetry/diagnostics";
@@ -141,6 +138,7 @@ import {
   databaseLoader,
   hostStatusBannerLoader,
   hostTransportLoader,
+  importedPresetBannerLoader,
   inputScreenLoader,
   type LazyModuleLoader,
   lobbyScreenLoader,
@@ -694,38 +692,31 @@ function updateUrlRoomParam(roomCode: string | null): void {
   }
 }
 
-function clearUrlDailyParams(): void {
+function clearUrlParams(keys: readonly string[]): void {
   try {
     const url = new URL(window.location.href);
-    url.searchParams.delete("daily");
-    url.searchParams.delete("c");
-    url.searchParams.delete("target");
-    url.searchParams.delete("by");
-    const nextUrl = `${url.pathname}${url.search}${url.hash}`;
-    window.history.replaceState(window.history.state, "", nextUrl);
+    if (!keys.some((key) => url.searchParams.has(key))) {
+      return;
+    }
+    for (const key of keys) {
+      url.searchParams.delete(key);
+    }
+    window.history.replaceState(
+      window.history.state,
+      "",
+      `${url.pathname}${url.search}${url.hash}`,
+    );
   } catch {
     // benign-catch: ignore history API restrictions
   }
 }
 
+function clearUrlDailyParams(): void {
+  clearUrlParams(["daily", "c", "target", "by"]);
+}
+
 function clearUrlPresetParams(): void {
-  try {
-    const url = new URL(window.location.href);
-    if (
-      !url.searchParams.has("preset") &&
-      !url.searchParams.has("c") &&
-      !url.searchParams.has("n")
-    ) {
-      return;
-    }
-    url.searchParams.delete("preset");
-    url.searchParams.delete("c");
-    url.searchParams.delete("n");
-    const nextUrl = `${url.pathname}${url.search}${url.hash}`;
-    window.history.replaceState(window.history.state, "", nextUrl);
-  } catch {
-    // Ignore history API restrictions
-  }
+  clearUrlParams(["preset", "c", "n"]);
 }
 
 function createNameHighlightRecord(res: RoundResult, round: number): NameHighlightRecord {
@@ -1011,12 +1002,17 @@ export function mountNamesisApp(
   };
 
   // Deep-link & saved session hints (?room= takes priority over ?daily=, ?preset=, and ?mode=)
-  const urlRoomCode = extractRoomCodeFromUrl(window.location.search) ?? "";
+  const rawInitialSearch = window.location.search;
+  const urlRoomCode = extractRoomCodeFromUrl(rawInitialSearch) ?? "";
   let pendingDailyChallenge: DailyChallengeDeepLink | null = urlRoomCode
     ? null
-    : extractDailyChallengeFromUrl(window.location.search);
-  let pendingRulePreset: RulePresetDeepLink | null =
-    urlRoomCode || pendingDailyChallenge ? null : extractRulePresetFromUrl(window.location.search);
+    : extractDailyChallengeFromUrl(rawInitialSearch);
+  const hasPresetQuery =
+    !urlRoomCode && !pendingDailyChallenge && /[?&]preset=/.test(rawInitialSearch);
+  const cachedPresetBannerMod = hasPresetQuery ? importedPresetBannerLoader.get() : null;
+  let pendingRulePreset: RulePresetDeepLink | null = cachedPresetBannerMod
+    ? cachedPresetBannerMod.extractRulePresetFromUrl(rawInitialSearch)
+    : null;
   let pendingRulePresetSaved = false;
   let activeLobbyPresetName = "";
   const urlLaunchMode =
@@ -5563,8 +5559,10 @@ export function mountNamesisApp(
             createHostSession({ soloMode: false, initialCustomPreset: preset });
           },
           onSaveImportedPreset: (preset) => {
+            const presetMod = importedPresetBannerLoader.get();
+            if (!presetMod) return false;
             const presetName = preset.name?.trim() || t("home.importedPreset.defaultName");
-            const result = saveRulePreset({
+            const result = presetMod.saveRulePreset({
               name: presetName,
               country: preset.country,
               ruleIds: preset.ruleIds,
@@ -5572,7 +5570,9 @@ export function mountNamesisApp(
             if (!result.saved) {
               if (result.reason === "limit_reached") {
                 showToast(
-                  t("home.importedPreset.limitToast", { max: MAX_SAVED_RULE_PRESETS_PER_COUNTRY }),
+                  t("home.importedPreset.limitToast", {
+                    max: presetMod.MAX_SAVED_RULE_PRESETS_PER_COUNTRY,
+                  }),
                 );
               }
               return false;
@@ -6342,6 +6342,28 @@ export function mountNamesisApp(
   // Initial mount
   syncScreenView();
   syncUpdateToastVisibility();
+
+  // Lazily parse ?preset= deep links in production so preset storage & bitmask logic stay out of the initial entry bundle
+  if (hasPresetQuery && !cachedPresetBannerMod) {
+    void importedPresetBannerLoader
+      .load()
+      .then((presetBannerMod) => {
+        if (disposed || screen !== "home" || room) return;
+        const parsedPreset = presetBannerMod.extractRulePresetFromUrl(rawInitialSearch);
+        if (!parsedPreset) return;
+        pendingRulePreset = parsedPreset;
+        selectedHomeCountry = parsedPreset.country;
+        clearUrlPresetParams();
+        unmountCurrentView();
+        syncScreenView();
+      })
+      .catch((err) => {
+        reportDiagnostic("ui.preset_import", err, {
+          failureStage: "chunk_load",
+          errorKind: classifyErrorKind(err),
+        });
+      });
+  }
 
   // If opened via a ?daily= deep link that the player already completed, open the comparison modal directly
   if (!urlRoomCode && pendingDailyChallenge) {

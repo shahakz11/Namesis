@@ -9,8 +9,14 @@ import { Bookmark, Check, Crown, SlidersHorizontal, X } from "lucide";
 import { getCountryMeta } from "@/data/countryMeta";
 import { getLocaleDir, registerHeCatalog, t } from "@/i18n";
 import { deferredHeCatalog } from "@/i18n/deferredHe";
-import type { RulePresetDeepLink } from "@/network/url";
+import type { RulePresetDeepLink } from "@/network/rulePresets";
 import { el, icon, renderCountryLabel } from "../dom";
+
+export {
+  extractRulePresetFromUrl,
+  MAX_SAVED_RULE_PRESETS_PER_COUNTRY,
+  saveRulePreset,
+} from "@/network/rulePresets";
 
 registerHeCatalog(deferredHeCatalog);
 

@@ -8,11 +8,8 @@ import { classifyErrorKind, reportDiagnostic } from "@/telemetry/diagnostics";
 import {
   type AvatarColor,
   type AvatarEmoji,
-  type ConstraintId,
   type CountryCode,
   DEFAULT_COUNTRY_CODE,
-  type GameCountry,
-  getActiveConstraintIdsForCountry,
   getOwnRecordValue,
   isValidAvatarColor,
   isValidAvatarEmoji,
@@ -22,13 +19,11 @@ import {
   type PlayerAvatar,
   type RoomState,
   type RoundResult,
-  resolveGameCountry,
   sanitizeRoomCode,
 } from "@/types";
 import {
   DAILY_CHALLENGE_STORAGE_KEY,
   DEFAULT_SESSION_TTL_MS,
-  getCustomRulePresetsStorageKey,
   getDailyChallengeStorageKey,
   getSoloCareerStatsStorageKey,
   HOST_SESSION_STORAGE_KEY,
@@ -41,7 +36,6 @@ import {
   SOLO_NICKNAME_STORAGE_KEY,
   UI_LANG_STORAGE_KEY,
 } from "./storageKeys";
-import { sanitizeRulePresetName } from "./url";
 
 interface SavedPlayerSession {
   playerId: string;
@@ -1313,189 +1307,4 @@ export function isPwaInstallPromptInCooldown(
   const safeNow = typeof now === "number" && Number.isFinite(now) ? now : Date.now();
   const elapsed = safeNow - dismissedAt;
   return elapsed >= 0 && elapsed < cooldownMs;
-}
-
-export const MAX_SAVED_RULE_PRESETS_PER_COUNTRY = 12;
-
-export interface SavedRulePreset {
-  id: string;
-  name: string;
-  country: GameCountry;
-  ruleIds: ConstraintId[];
-  updatedAt: number;
-}
-
-export type SaveRulePresetErrorReason = "invalid_name" | "empty_rules" | "limit_reached";
-
-export interface SaveRulePresetResult {
-  presets: SavedRulePreset[];
-  saved: SavedRulePreset | null;
-  reason?: SaveRulePresetErrorReason;
-}
-
-function normalizePresetRuleIds(ruleIds: unknown, country: GameCountry): ConstraintId[] {
-  if (!Array.isArray(ruleIds) || ruleIds.length === 0) return [];
-  const activeIds = getActiveConstraintIdsForCountry(country);
-  const selected = new Set<ConstraintId>();
-  for (const rawId of ruleIds) {
-    if (typeof rawId === "string") {
-      selected.add(rawId as ConstraintId);
-    }
-  }
-  return activeIds.filter((id) => selected.has(id));
-}
-
-function generateRulePresetId(): string {
-  try {
-    if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
-      return `rp_${crypto.randomUUID().slice(0, 10)}`;
-    }
-  } catch {
-    // Fallback below
-  }
-  return `rp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
-}
-
-function parseStoredRulePresets(raw: string, country: GameCountry): SavedRulePreset[] {
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    const seenIds = new Set<string>();
-    const results: SavedRulePreset[] = [];
-    for (const item of parsed) {
-      if (results.length >= MAX_SAVED_RULE_PRESETS_PER_COUNTRY) break;
-      if (typeof item !== "object" || item === null || Array.isArray(item)) continue;
-      const obj = item as Record<string, unknown>;
-      const rawId = typeof obj["id"] === "string" ? obj["id"].trim() : "";
-      if (!rawId || rawId.length > 48 || seenIds.has(rawId)) continue;
-      const safeName = sanitizeRulePresetName(obj["name"]);
-      if (!safeName) continue;
-      const normalizedRules = normalizePresetRuleIds(obj["ruleIds"], country);
-      if (normalizedRules.length === 0) continue;
-      const updatedAt =
-        typeof obj["updatedAt"] === "number" &&
-        Number.isFinite(obj["updatedAt"]) &&
-        obj["updatedAt"] >= 0
-          ? Math.floor(obj["updatedAt"])
-          : 0;
-      seenIds.add(rawId);
-      results.push({
-        id: rawId,
-        name: safeName,
-        country,
-        ruleIds: normalizedRules,
-        updatedAt,
-      });
-    }
-    return results;
-  } catch {
-    return [];
-  }
-}
-
-/**
- * Safely loads saved custom rule presets for a specific country pack from `localStorage`.
- * Filters out malformed records, unknown rules, and caps results at 12 per country.
- */
-export function loadRulePresets(
-  country: CountryCode = DEFAULT_COUNTRY_CODE,
-  storageOverride?: Storage | null,
-): SavedRulePreset[] {
-  const resolvedCountry = resolveGameCountry(country);
-  const storage =
-    storageOverride === undefined ? getBrowserStorage("localStorage") : storageOverride;
-  const raw = readStorageItem(storage, getCustomRulePresetsStorageKey(resolvedCountry));
-  if (!raw) return [];
-  return parseStoredRulePresets(raw, resolvedCountry);
-}
-
-/**
- * Saves or updates a named custom rule preset for a country pack in `localStorage`.
- * Overwrites an existing preset when `id` or case-insensitive `name` matches; enforces
- * the 12-preset per-country cap for new entries.
- */
-export function saveRulePreset(
-  input: {
-    name: string;
-    country: CountryCode;
-    ruleIds: readonly ConstraintId[];
-    id?: string;
-  },
-  storageOverride?: Storage | null,
-): SaveRulePresetResult {
-  const resolvedCountry = resolveGameCountry(input.country);
-  const storage =
-    storageOverride === undefined ? getBrowserStorage("localStorage") : storageOverride;
-  const existing = loadRulePresets(resolvedCountry, storage);
-
-  const safeName = sanitizeRulePresetName(input.name);
-  if (!safeName) {
-    return { presets: existing, saved: null, reason: "invalid_name" };
-  }
-
-  const normalizedRules = normalizePresetRuleIds(input.ruleIds, resolvedCountry);
-  if (normalizedRules.length === 0) {
-    return { presets: existing, saved: null, reason: "empty_rules" };
-  }
-
-  const nameKey = safeName.toLocaleLowerCase();
-  const matchIdx = existing.findIndex(
-    (preset) => (input.id && preset.id === input.id) || preset.name.toLocaleLowerCase() === nameKey,
-  );
-
-  if (matchIdx < 0 && existing.length >= MAX_SAVED_RULE_PRESETS_PER_COUNTRY) {
-    return { presets: existing, saved: null, reason: "limit_reached" };
-  }
-
-  const existingMatch = matchIdx >= 0 ? existing[matchIdx] : undefined;
-  const saved: SavedRulePreset = {
-    id: existingMatch?.id ?? (input.id?.trim() || generateRulePresetId()),
-    name: safeName,
-    country: resolvedCountry,
-    ruleIds: normalizedRules,
-    updatedAt: Date.now(),
-  };
-
-  const next = [saved, ...existing.filter((_, idx) => idx !== matchIdx)].slice(
-    0,
-    MAX_SAVED_RULE_PRESETS_PER_COUNTRY,
-  );
-
-  writeStorageItem(storage, getCustomRulePresetsStorageKey(resolvedCountry), JSON.stringify(next));
-  return { presets: next, saved };
-}
-
-/**
- * Deletes a saved custom rule preset by `id` for the specified country pack.
- */
-export function deleteRulePreset(
-  presetId: string,
-  country: CountryCode = DEFAULT_COUNTRY_CODE,
-  storageOverride?: Storage | null,
-): SavedRulePreset[] {
-  const resolvedCountry = resolveGameCountry(country);
-  const storage =
-    storageOverride === undefined ? getBrowserStorage("localStorage") : storageOverride;
-  const existing = loadRulePresets(resolvedCountry, storage);
-  const next = existing.filter((preset) => preset.id !== presetId);
-  const key = getCustomRulePresetsStorageKey(resolvedCountry);
-  if (next.length === 0) {
-    removeStorageItem(storage, key);
-  } else {
-    writeStorageItem(storage, key, JSON.stringify(next));
-  }
-  return next;
-}
-
-/**
- * Removes all saved custom rule presets for the specified country pack.
- */
-export function clearRulePresets(
-  country: CountryCode = DEFAULT_COUNTRY_CODE,
-  storageOverride?: Storage | null,
-): void {
-  const resolvedCountry = resolveGameCountry(country);
-  const storage =
-    storageOverride === undefined ? getBrowserStorage("localStorage") : storageOverride;
-  removeStorageItem(storage, getCustomRulePresetsStorageKey(resolvedCountry));
 }

@@ -42,13 +42,15 @@ import {
 import { getLocale, getLocaleDir, registerHeCatalog, t, tLocale, type UiLocale } from "@/i18n";
 import { deferredHeCatalog } from "@/i18n/deferredHe";
 import {
+  buildRulePresetUrl,
   deleteRulePreset,
   loadRulePresets,
+  MAX_RULE_PRESET_NAME_LENGTH,
   MAX_SAVED_RULE_PRESETS_PER_COUNTRY,
   type SavedRulePreset,
   saveRulePreset,
-} from "@/network/storage";
-import { buildRulePresetUrl, detectSafeBaseUrl, MAX_RULE_PRESET_NAME_LENGTH } from "@/network/url";
+} from "@/network/rulePresets";
+import { detectSafeBaseUrl } from "@/network/url";
 
 registerHeCatalog(deferredHeCatalog);
 

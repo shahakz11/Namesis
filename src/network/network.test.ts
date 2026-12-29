@@ -3,7 +3,6 @@ import { getAllActiveConstraintIds, sanitizeRoomForPeer } from "@/engine";
 import type { HostToClientMessage, PeerStatus, RoomState, SanitizedRoomState } from "@/types";
 import {
   DEFAULT_GAME_SETTINGS,
-  getActiveConstraintIdsForCountry,
   getFallbackAvatar,
   isReservedLocalPlayerId,
   isValidAvatarColor,
@@ -41,6 +40,7 @@ import {
   extractLaunchModeFromUrl,
   extractRoomCodeFromUrl,
   extractRulePresetFromUrl,
+  getActiveConstraintIdsForCountry,
   getCustomRulePresetsStorageKey,
   getSoloCareerStatsStorageKey,
   HOST_SESSION_STORAGE_KEY,
