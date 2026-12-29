@@ -31,6 +31,7 @@ export function normalizeCanonicalOrigin(raw?: string | null): string | null {
   try {
     parsed = new URL(trimmed);
   } catch {
+    // benign-catch: invalid URL string returns null
     return null;
   }
 
