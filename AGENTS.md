@@ -76,7 +76,7 @@ Production deployments in `.github/workflows/deploy.yml` (`deploy-production`) a
 
 | Secret | Scope | Purpose |
 | --- | --- | --- |
-| `GCP_WORKLOAD_IDENTITY_PROVIDER` | Repository / `production` environment secret | Workload Identity Provider resource name used by `google-github-actions/auth@v2`. |
+| `GCP_WORKLOAD_IDENTITY_PROVIDER` | Repository / `production` environment secret | Workload Identity Provider resource name used by `google-github-actions/auth`. |
 | `GCP_SERVICE_ACCOUNT` | Repository / `production` environment secret | Service account email authorized to deploy the `namesis` Cloud Run service (`famous-continuum-5c43l` / `europe-west3`). |
 
 #### Provisioning & Manual Verification
