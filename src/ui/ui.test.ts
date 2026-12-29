@@ -20878,3 +20878,152 @@ describe("Wire reasonCode, transport errors, scoring recovery banner & fallback 
     }
   });
 });
+
+describe("Home screen #inp-room paste handling", () => {
+  let root: HTMLDivElement;
+
+  beforeEach(() => {
+    window.history.replaceState({}, "", "/");
+    localStorage.clear();
+    sessionStorage.clear();
+    document.body.innerHTML = "";
+    root = document.createElement("div");
+    document.body.appendChild(root);
+  });
+
+  afterEach(() => {
+    root.remove();
+    window.history.replaceState({}, "", "/");
+    localStorage.clear();
+    sessionStorage.clear();
+  });
+
+  const dispatchPaste = (input: HTMLInputElement, clipboardText: string | null): Event => {
+    const ev = new Event("paste", { bubbles: true, cancelable: true });
+    if (clipboardText !== null) {
+      Object.defineProperty(ev, "clipboardData", {
+        value: {
+          getData: (type: string) => (type === "text/plain" ? clipboardText : ""),
+        },
+      });
+    }
+    input.dispatchEvent(ev);
+    return ev;
+  };
+
+  it("extracts invite URLs, share messages, and padded codes on #inp-room paste while preserving selection merge and syncing UI state", () => {
+    const dispose = mountNamesisApp(root);
+    const roomInput = root.querySelector<HTMLInputElement>("#inp-room")!;
+    const nickInput = root.querySelector<HTMLInputElement>("#inp-nick")!;
+    const joinBtn = root.querySelector<HTMLButtonElement>("#btn-join-room")!;
+    const banner = root.querySelector<HTMLElement>("#home-error-banner")!;
+    const form = joinBtn.closest("form")!;
+
+    // 1. Mobile keyboard attributes and maxlength preserved
+    expect(roomInput.getAttribute("maxlength")).toBe("6");
+    expect(roomInput.getAttribute("autocorrect")).toBe("off");
+    expect(roomInput.getAttribute("enterkeyhint")).toBe("go");
+    expect(roomInput.getAttribute("dir")).toBe("rtl");
+
+    // 2. Full invite URL paste replaces any existing content and switches dir to ltr
+    roomInput.value = "OLD";
+    const urlEvent = dispatchPaste(roomInput, "https://namesis.app/?room=K7P2M");
+    expect(urlEvent.defaultPrevented).toBe(true);
+    expect(roomInput.value).toBe("K7P2M");
+    expect(roomInput.getAttribute("dir")).toBe("ltr");
+
+    // 3. Share message paste extracts ?room= code and replaces existing value
+    roomInput.value = "XYZ";
+    const shareEvent = dispatchPaste(roomInput, "Join Namesis: https://namesis.app/?room=K7P2M");
+    expect(shareEvent.defaultPrevented).toBe(true);
+    expect(roomInput.value).toBe("K7P2M");
+    expect(roomInput.getAttribute("dir")).toBe("ltr");
+
+    // 4. Whitespace-padded code paste into empty input strips whitespace before clamping to 6 chars
+    roomInput.value = "";
+    roomInput.setSelectionRange(0, 0);
+    const paddedEvent = dispatchPaste(roomInput, "   K7P2M ");
+    expect(paddedEvent.defaultPrevented).toBe(true);
+    expect(roomInput.value).toBe("K7P2M");
+    expect(roomInput.getAttribute("dir")).toBe("ltr");
+
+    // 5. Selection-replacement paste merges at selection range and sanitizes
+    roomInput.value = "ABEF";
+    roomInput.setSelectionRange(1, 3);
+    const replaceEvent = dispatchPaste(roomInput, "cd");
+    expect(replaceEvent.defaultPrevented).toBe(true);
+    expect(roomInput.value).toBe("ACDF");
+
+    // Insertion at caret into partially filled input merges and caps at 6 chars
+    roomInput.value = "AB";
+    roomInput.setSelectionRange(2, 2);
+    dispatchPaste(roomInput, " 12-3456");
+    expect(roomInput.value).toBe("AB1234");
+
+    // 6. Unavailable clipboardData or empty string allows default browser paste
+    const noClipboardEvent = dispatchPaste(roomInput, null);
+    expect(noClipboardEvent.defaultPrevented).toBe(false);
+    const emptyClipboardEvent = dispatchPaste(roomInput, "");
+    expect(emptyClipboardEvent.defaultPrevented).toBe(false);
+
+    // 7. Pasting a valid code clears active room field error on #home-error-banner
+    roomInput.value = "A1";
+    nickInput.value = "יעל";
+    form.dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
+    expect(banner.hidden).toBe(false);
+    expect(roomInput.getAttribute("aria-invalid")).toBe("true");
+    expect(roomInput.getAttribute("aria-describedby")).toBe("home-error-banner");
+
+    dispatchPaste(roomInput, "https://namesis.app/?room=K7P2M");
+    expect(roomInput.value).toBe("K7P2M");
+    expect(banner.hidden).toBe(true);
+    expect(banner.textContent).toBe("");
+    expect(roomInput.getAttribute("aria-invalid")).toBeNull();
+    expect(roomInput.getAttribute("aria-describedby")).toBeNull();
+
+    // 8. Manual typing continues to uppercase, strip invalid chars, and cap at 6 characters
+    roomInput.value = "a!b2c3d4";
+    roomInput.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(roomInput.value).toBe("AB2C3D");
+    expect(roomInput.getAttribute("dir")).toBe("ltr");
+
+    dispose();
+
+    // 9. Pasting updates #btn-home-retry-join visibility when form recovery actions are shown
+    const homeView = createHomeScreen(
+      {
+        initialRoomCode: "",
+        initialNickname: "יעל",
+        isDeepLinked: false,
+        isJoining: false,
+        errorMessage: "",
+      },
+      {
+        onSoloQuickPlay: vi.fn(),
+        onCreateHostRoom: vi.fn(),
+        onJoinRoom: vi.fn(),
+        onClearDeepLink: vi.fn(),
+      },
+    );
+    root.replaceChildren(homeView.element);
+    homeView.updateJoinStatus(false, "החדר לא נמצא", "form");
+
+    const homeRoomInput = homeView.element.querySelector<HTMLInputElement>("#inp-room")!;
+    const retryJoinBtn = homeView.element.querySelector<HTMLButtonElement>("#btn-home-retry-join")!;
+    expect(retryJoinBtn.hidden).toBe(true);
+
+    dispatchPaste(homeRoomInput, "https://namesis.app/?room=K7P2M");
+    expect(homeRoomInput.value).toBe("K7P2M");
+    expect(homeRoomInput.getAttribute("dir")).toBe("ltr");
+    expect(retryJoinBtn.hidden).toBe(false);
+
+    // Pasting non-alphanumeric only into empty input restores locale dir and hides #btn-home-retry-join
+    homeRoomInput.value = "";
+    homeRoomInput.setSelectionRange(0, 0);
+    dispatchPaste(homeRoomInput, "   ---   ");
+    expect(homeRoomInput.value).toBe("");
+    expect(homeRoomInput.getAttribute("dir")).toBe("rtl");
+    expect(retryJoinBtn.hidden).toBe(true);
+    homeView.dispose?.();
+  });
+});
