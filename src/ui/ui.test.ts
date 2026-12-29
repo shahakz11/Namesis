@@ -56,7 +56,12 @@ import {
 import relayHandler, { resetMemoryStoreForTests } from "../../server/room";
 import type { NameInsights } from "../data/nameInsights";
 import { getActiveAnnouncerElement, mountAnnouncerScope } from "./announcer";
-import { createToastController, SEAT_CLAIM_TIMEOUT_MS } from "./app";
+import {
+  createToastController,
+  formatDocumentTitle,
+  mountNamesisApp,
+  SEAT_CLAIM_TIMEOUT_MS,
+} from "./app";
 import { AVATAR_COLOR_STYLES } from "./components/avatarBadge";
 import {
   AVATAR_EMOJI_LABELS,
@@ -67,8 +72,12 @@ import {
 import {
   createKickConfirmationController,
   createKickPlayerButton,
+  createStandingsKickControls,
+  getStandingsKickSignature,
   KICK_CONFIRM_TIMEOUT_MS,
+  reconcileStandingsKickRender,
 } from "./components/kickPlayerButton";
+import { buildNameInsightsBody, createNameInsightsCard } from "./components/nameInsightsCard";
 import {
   createReactionOverlay,
   MAX_CONCURRENT_REACTION_NODES,
@@ -81,28 +90,33 @@ import {
   getRarityTierBadge,
   RARITY_TIER_META,
 } from "./components/roundBadges";
-import { copyToClipboard, formatHebrewCount, stopConfetti, triggerConfetti } from "./dom";
 import {
-  buildNameInsightsBody,
-  createCountdownScreen,
-  createHomeScreen,
+  copyToClipboard,
+  formatHebrewCount,
+  replaceChildrenPreservingFocus,
+  setFieldError,
+  shareOrCopy,
+  stopConfetti,
+  transferFocusIfContained,
+  triggerConfetti,
+} from "./dom";
+import {
   createHostReconnectingOverlay,
-  createInputScreen,
-  createLobbyScreen,
-  createNameInsightsCard,
-  createPodiumScreen,
-  createResultsScreen,
-  formatDocumentTitle,
-  mountNamesisApp,
+  openDailySummaryModal,
   openExitConfirmModal,
   openHowToPlayModal,
   openRoomInviteModal,
-  replaceChildrenPreservingFocus,
-  setFieldError,
-  transferFocusIfContained,
-} from "./index";
-import { openDailySummaryModal } from "./modals";
-import { normalizeCustomConstraintPool, resolveLobbyMode } from "./screens/lobby";
+} from "./modals";
+import { createCountdownScreen } from "./screens/countdown";
+import { createHomeScreen } from "./screens/home";
+import { createInputScreen } from "./screens/input";
+import {
+  createLobbyScreen,
+  normalizeCustomConstraintPool,
+  resolveLobbyMode,
+} from "./screens/lobby";
+import { createPodiumScreen } from "./screens/podium";
+import { createResultsScreen } from "./screens/results";
 
 // Mock qrcode & canvas-confetti for fast hermetic jsdom tests
 vi.mock("qrcode", () => ({
@@ -8559,6 +8573,114 @@ describe("Rank-Driven Podium, Scroll Reset & Guarded Native Share", () => {
     expect(onPodiumNotify).toHaveBeenCalledTimes(1);
 
     lobby.dispose();
+  });
+
+  it("shareOrCopy returns 'shared', 'aborted', 'copied', and 'failed' across Web Share and clipboard fallback paths", async () => {
+    const writeText = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    // 1. Native share succeeds -> "shared" without touching clipboard
+    const okShare = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, "share", {
+      value: okShare,
+      configurable: true,
+    });
+    expect(await shareOrCopy({ title: "Namesis", text: "Hello" }, "fallback")).toBe("shared");
+    expect(okShare).toHaveBeenCalledTimes(1);
+    expect(writeText).not.toHaveBeenCalled();
+
+    // 2. Native share throws AbortError -> "aborted" without touching clipboard
+    const abortShare = vi.fn(async () => {
+      throw new DOMException("Aborted", "AbortError");
+    });
+    Object.defineProperty(navigator, "share", {
+      value: abortShare,
+      configurable: true,
+    });
+    expect(await shareOrCopy({ title: "Namesis", text: "Hello" }, "fallback")).toBe("aborted");
+    expect(writeText).not.toHaveBeenCalled();
+
+    // 3. Native share throws non-abort error -> falls back to clipboard -> "copied"
+    const failShare = vi.fn(async () => {
+      throw new Error("Share failed");
+    });
+    Object.defineProperty(navigator, "share", {
+      value: failShare,
+      configurable: true,
+    });
+    expect(await shareOrCopy({ title: "Namesis", text: "Hello" }, "fallback-text")).toBe("copied");
+    expect(writeText).toHaveBeenCalledWith("fallback-text");
+
+    // 4. Native share unavailable and clipboard fails -> "failed"
+    Object.defineProperty(navigator, "share", {
+      value: undefined,
+      configurable: true,
+    });
+    writeText.mockRejectedValueOnce(new Error("Clipboard blocked"));
+    expect(await shareOrCopy({ title: "Namesis", text: "Hello" }, "fallback-text")).toBe("failed");
+  });
+
+  it("openDailySummaryModal share button uses shareOrCopy with silent abort and clipboard fallback notifications", async () => {
+    const writeText = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    const onNotify = vi.fn();
+    const modal = openDailySummaryModal(root, {
+      country: "IL",
+      result: {
+        dateKey: "2026-04-01",
+        puzzleNumber: 42,
+        score: 240,
+        rank: 1,
+        rounds: ["legendary", "very_rare", "rare", "miss", "legendary"],
+        completedAt: Date.UTC(2026, 3, 1, 15, 0, 0),
+      },
+      currentStreak: 3,
+      bestStreak: 5,
+      shareUrl: "https://namesis.app/",
+      onNotify,
+    });
+
+    const shareBtn = root.querySelector<HTMLButtonElement>("#btn-daily-modal-share")!;
+    const flushAsync = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+    // AbortError -> silent (no clipboard write, no toast)
+    Object.defineProperty(navigator, "share", {
+      value: vi.fn(async () => {
+        throw new DOMException("Aborted", "AbortError");
+      }),
+      configurable: true,
+    });
+    shareBtn.click();
+    await flushAsync();
+    expect(writeText).not.toHaveBeenCalled();
+    expect(onNotify).not.toHaveBeenCalled();
+
+    // Non-abort error -> falls back to clipboard and notifies daily copied
+    Object.defineProperty(navigator, "share", {
+      value: vi.fn(async () => {
+        throw new Error("Unavailable");
+      }),
+      configurable: true,
+    });
+    shareBtn.click();
+    await flushAsync();
+    expect(writeText).toHaveBeenCalledTimes(1);
+    expect(onNotify).toHaveBeenLastCalledWith(t("podium.copiedDaily"));
+
+    // Clipboard failure -> notifies copyFailed
+    writeText.mockRejectedValueOnce(new Error("Denied"));
+    shareBtn.click();
+    await flushAsync();
+    expect(onNotify).toHaveBeenLastCalledWith(t("podium.copyFailed"));
+
+    modal.close();
   });
 
   it("resets window scroll on syncScreenView transitions while preserving scroll on in-place lobby patches", () => {
@@ -17712,6 +17834,150 @@ describe("Shared kickPlayerButton & roundBadges helpers", () => {
 
     btn.click();
     expect(onClick).toHaveBeenCalledTimes(1);
+  });
+
+  it("getStandingsKickSignature is order-independent and changes when armedPlayerId or player fields change", () => {
+    const p1 = makePlayer({ id: "p1", nickname: "נועה", score: 120, isHost: true });
+    const p2 = makePlayer({ id: "p2", nickname: "דניאל", score: 90, connected: true });
+
+    const sigA = getStandingsKickSignature([p1, p2], null);
+    const sigB = getStandingsKickSignature([p2, p1], null);
+    expect(sigA).toBe(sigB);
+
+    expect(getStandingsKickSignature([p1, p2], "p2")).not.toBe(sigA);
+    expect(getStandingsKickSignature([p1, { ...p2, score: 95 }], null)).not.toBe(sigA);
+    expect(getStandingsKickSignature([p1, { ...p2, connected: false }], null)).not.toBe(sigA);
+  });
+
+  it("reconcileStandingsKickRender skips unchanged signatures, bypasses skip for focus targets, and disarms disconnected players", () => {
+    const container = document.createElement("ul");
+    const onStateChange = vi.fn();
+    const controller = createKickConfirmationController({
+      enabled: false,
+      container,
+      getArmedRow: () => null,
+      onStateChange,
+    });
+
+    const host = makePlayer({ id: "host", nickname: "מארח", isHost: true });
+    const guest = makePlayer({ id: "p2", nickname: "דניאל", connected: true });
+
+    // Initial render
+    const first = reconcileStandingsKickRender({
+      players: [host, guest],
+      controller,
+      lastSignature: null,
+    });
+    expect(first.shouldRender).toBe(true);
+
+    // Identical state -> skip render
+    const second = reconcileStandingsKickRender({
+      players: [host, guest],
+      controller,
+      lastSignature: first.signature,
+    });
+    expect(second.shouldRender).toBe(false);
+    expect(second.signature).toBe(first.signature);
+
+    // Focus target override bypasses skip even when signature matches
+    expect(
+      reconcileStandingsKickRender({
+        players: [host, guest],
+        controller,
+        lastSignature: first.signature,
+        focusConfirmForId: "p2",
+      }).shouldRender,
+    ).toBe(true);
+    expect(
+      reconcileStandingsKickRender({
+        players: [host, guest],
+        controller,
+        lastSignature: first.signature,
+        focusKickForId: "p2",
+      }).shouldRender,
+    ).toBe(true);
+
+    // Arm guest, then disconnect -> reconcile disarms immediately and forces re-render
+    controller.arm("p2");
+    const armed = reconcileStandingsKickRender({
+      players: [host, guest],
+      controller,
+      lastSignature: first.signature,
+    });
+    expect(armed.shouldRender).toBe(true);
+    expect(controller.getArmedPlayerId()).toBe("p2");
+
+    const disconnected = reconcileStandingsKickRender({
+      players: [host, { ...guest, connected: false }],
+      controller,
+      lastSignature: armed.signature,
+    });
+    expect(controller.getArmedPlayerId()).toBeNull();
+    expect(disconnected.shouldRender).toBe(true);
+
+    controller.dispose();
+  });
+
+  it("createStandingsKickControls enforces host guard and applies shared standings preset options", () => {
+    const container = document.createElement("ul");
+    const controller = createKickConfirmationController({
+      enabled: false,
+      container,
+      getArmedRow: () => null,
+      onStateChange: vi.fn(),
+    });
+    const onKick = vi.fn();
+
+    const host = makePlayer({ id: "host", nickname: "מארח", isHost: true });
+    const guest = makePlayer({ id: "p2", nickname: "דניאל", connected: true });
+
+    // Non-host viewer cannot kick anyone
+    expect(
+      createStandingsKickControls({
+        player: guest,
+        canHostKick: false,
+        controller,
+        onKick,
+      }),
+    ).toEqual({ isArmed: false, controls: null });
+
+    // Host cannot kick themselves
+    expect(
+      createStandingsKickControls({
+        player: host,
+        canHostKick: true,
+        controller,
+        onKick,
+      }),
+    ).toEqual({ isArmed: false, controls: null });
+
+    // Unarmed guest button gets shared standings classes and localized title
+    const unarmed = createStandingsKickControls({
+      player: guest,
+      canHostKick: true,
+      controller,
+      onKick,
+    });
+    expect(unarmed.isArmed).toBe(false);
+    expect(unarmed.controls).not.toBeNull();
+    expect(unarmed.controls?.className).toContain("-my-1.5");
+    expect(unarmed.controls?.className).toContain("-me-1.5");
+    expect(unarmed.controls?.getAttribute("title")).toBe(t("results.kickPlayerTitle"));
+
+    // Armed guest renders confirm/cancel group with shared armed group classes
+    controller.arm("p2");
+    const armed = createStandingsKickControls({
+      player: guest,
+      canHostKick: true,
+      controller,
+      onKick,
+    });
+    expect(armed.isArmed).toBe(true);
+    expect(armed.controls?.dataset.kickConfirmGroup).toBe("p2");
+    expect(armed.controls?.className).toContain("-my-1.5");
+    expect(armed.controls?.className).toContain("-me-1");
+
+    controller.dispose();
   });
 
   it("requires two-tap confirmation across Lobby, Results, and Podium with Cancel, Escape, outside-tap, and timeout disarmament", () => {

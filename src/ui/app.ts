@@ -73,6 +73,7 @@ import {
   buildDailyChallengeUrl,
   type DailyChallengeDeepLink,
   detectSafeBaseUrl,
+  extractCountryFromUrl,
   extractDailyChallengeFromUrl,
   extractRoomCodeFromUrl,
   sanitizeBaseUrl,
@@ -932,8 +933,11 @@ export function mountNamesisApp(
   let pendingDailyChallenge: DailyChallengeDeepLink | null = urlRoomCode
     ? null
     : extractDailyChallengeFromUrl(window.location.search);
+  const urlCountry = extractCountryFromUrl(window.location.search);
   if (pendingDailyChallenge) {
     selectedHomeCountry = pendingDailyChallenge.country;
+  } else if (urlCountry) {
+    selectedHomeCountry = urlCountry;
   }
   const savedSession = loadPlayerSession();
   const savedProfile = loadPlayerProfile();
