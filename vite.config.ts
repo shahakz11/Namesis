@@ -361,6 +361,7 @@ export function transformCanonicalOriginHtml(html: string, rawOrigin?: string | 
           .join("\n");
         return `${openTag}\n${formatted}\n  ${closeTag}`;
       } catch {
+        // benign-catch: preserve original JSON-LD block untouched if not valid JSON
         return fullMatch;
       }
     },
