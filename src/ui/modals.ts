@@ -58,15 +58,7 @@ import { announceAssertive, announcePolite, mountAnnouncerScope } from "./announ
 import { createDailyChallengeComparisonCard } from "./components/dailyChallengeComparison";
 import { createDailyRarityGrid } from "./components/dailyRarityGrid";
 import { createInvitePanel } from "./components/invitePanel";
-import {
-  copyToClipboard,
-  type DomChild,
-  decorativeSeparator,
-  el,
-  formatNumber,
-  icon,
-  isShareAbortError,
-} from "./dom";
+import { type DomChild, decorativeSeparator, el, formatNumber, icon, shareOrCopy } from "./dom";
 
 export interface ModalHandle {
   element: HTMLDialogElement;
@@ -1095,19 +1087,17 @@ export function openDailySummaryModal(
             country,
             locale,
           );
-          if (typeof navigator !== "undefined" && typeof navigator.share === "function") {
-            try {
-              await navigator.share({
-                title: `Namesis #${result.puzzleNumber}`,
-                text: summary,
-              });
-              return;
-            } catch (err) {
-              if (isShareAbortError(err)) return;
-            }
+          const outcome = await shareOrCopy(
+            {
+              title: `Namesis #${result.puzzleNumber}`,
+              text: summary,
+            },
+            summary,
+          );
+          if (outcome === "shared" || outcome === "aborted") {
+            return;
           }
-          const ok = await copyToClipboard(summary);
-          onNotify(ok ? t("podium.copiedDaily") : t("podium.copyFailed"));
+          onNotify(outcome === "copied" ? t("podium.copiedDaily") : t("podium.copyFailed"));
         },
       },
     },
