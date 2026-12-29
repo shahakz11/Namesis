@@ -9,7 +9,10 @@ import * as audio from "@/audio";
 import * as nameInsights from "@/data/nameInsights";
 import { createRoomState } from "@/engine";
 import * as bots from "@/engine/bots";
+import * as constraints from "@/engine/constraints";
+import * as dailyEngine from "@/engine/daily";
 import * as database from "@/engine/database";
+import * as roomEngine from "@/engine/room";
 import * as scoring from "@/engine/scoring";
 import * as clientTransport from "@/network/clientTransport";
 import * as hostTransport from "@/network/hostTransport";
@@ -27,7 +30,9 @@ import {
   avatarPickerLoader,
   botsLoader,
   clientTransportLoader,
+  constraintsLoader,
   countdownScreenLoader,
+  dailyEngineLoader,
   databaseLoader,
   hostStatusBannerLoader,
   hostTransportLoader,
@@ -37,6 +42,7 @@ import {
   reactionsLoader,
   registerLoadedDeferredModules,
   resetLoadedDeferredModules,
+  roomEngineLoader,
   scoringLoader,
 } from "@/ui/lazyModules";
 import * as modals from "@/ui/modals";
@@ -96,6 +102,9 @@ describe("async chunk loaders and race-free guards", () => {
       scoring,
       database,
       bots,
+      constraints,
+      roomEngine,
+      dailyEngine,
       reactions,
       audio,
       hostStatusBanner,
@@ -121,6 +130,9 @@ describe("async chunk loaders and race-free guards", () => {
     expect(nameInsightsCardLoader.get()).toBeNull();
     expect(scoringLoader.get()).toBeNull();
     expect(databaseLoader.get()).toBeNull();
+    expect(constraintsLoader.get()).toBeNull();
+    expect(roomEngineLoader.get()).toBeNull();
+    expect(dailyEngineLoader.get()).toBeNull();
     expect(reactionsLoader.get()).toBeNull();
     expect(hostStatusBannerLoader.get()).toBeNull();
 
@@ -202,6 +214,8 @@ describe("async chunk loaders and race-free guards", () => {
   });
 
   it("surfaces a clear toast if loading a deferred screen chunk fails offline", async () => {
+    roomEngineLoader.register(roomEngine);
+    constraintsLoader.register(constraints);
     vi.spyOn(lobbyScreenLoader, "load").mockRejectedValueOnce(new Error("Offline chunk failure"));
 
     const dispose = mountNamesisApp(root);
@@ -296,6 +310,8 @@ describe("async chunk loaders and race-free guards", () => {
   });
 
   it("defers unmounting the current view until the next lazy room chunk resolves", async () => {
+    roomEngineLoader.register(roomEngine);
+    constraintsLoader.register(constraints);
     let resolveLobby!: (mod: typeof lobby) => void;
     const deferredLobbyPromise = new Promise<typeof lobby>((resolve) => {
       resolveLobby = resolve;
@@ -328,6 +344,8 @@ describe("async chunk loaders and race-free guards", () => {
   });
 
   it("renders an accessible recovery card on room chunk failure, supports busy Retry recovery, Return Home, and Reload Page", async () => {
+    roomEngineLoader.register(roomEngine);
+    constraintsLoader.register(constraints);
     let resolveSecondAttempt!: (mod: typeof lobby) => void;
     let rejectSecondAttempt!: (err: Error) => void;
     const secondAttemptPromise = new Promise<typeof lobby>((resolve, reject) => {
@@ -395,6 +413,8 @@ describe("async chunk loaders and race-free guards", () => {
   });
 
   it("allows Return Home from the recovery card via requestRoomExit()", async () => {
+    roomEngineLoader.register(roomEngine);
+    constraintsLoader.register(constraints);
     vi.spyOn(lobbyScreenLoader, "load").mockRejectedValueOnce(new Error("Offline"));
 
     const dispose = mountNamesisApp(root);
@@ -412,6 +432,8 @@ describe("async chunk loaders and race-free guards", () => {
   });
 
   it("renders recovery card and retries cleanly when countdown chunk fails during a Solo run", async () => {
+    roomEngineLoader.register(roomEngine);
+    constraintsLoader.register(constraints);
     lobbyScreenLoader.register(lobby);
     botsLoader.register(bots);
     vi.spyOn(countdownScreenLoader, "load")
@@ -461,6 +483,8 @@ describe("async chunk loaders and race-free guards", () => {
   });
 
   it("shows a Hebrew error toast and resets aria-expanded when avatarPicker fails on Solo and Party Lobby", async () => {
+    roomEngineLoader.register(roomEngine);
+    constraintsLoader.register(constraints);
     lobbyScreenLoader.register(lobby);
     vi.spyOn(avatarPickerLoader, "load").mockRejectedValue(new Error("Avatar chunk failed"));
 
@@ -544,6 +568,8 @@ describe("async chunk loaders and race-free guards", () => {
     vi.spyOn(lobbyScreenLoader, "load").mockRejectedValueOnce(
       new Error("Deferred module failed to load"),
     );
+    roomEngineLoader.register(roomEngine);
+    constraintsLoader.register(constraints);
     const dispose = mountNamesisApp(root);
     root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")?.click();
     await flushMicrotasks();
@@ -557,6 +583,45 @@ describe("async chunk loaders and race-free guards", () => {
       expect(root.querySelector("#btn-start-game")).not.toBeNull();
     });
     expect(root.querySelector("#screen-load-recovery")).toBeNull();
+
+    dispose();
+  });
+
+  it("recovers cleanly via retry when a deferred gameplay engine chunk fails to load on Solo Quick Play", async () => {
+    vi.spyOn(roomEngineLoader, "load").mockRejectedValueOnce(
+      new Error("Failed to fetch dynamically imported module: room.js"),
+    );
+
+    const dispose = mountNamesisApp(root);
+    root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")?.click();
+    await flushMicrotasks();
+
+    expect(root.querySelector("#screen-load-recovery")).not.toBeNull();
+    expect(roomEngineLoader.get()).toBeNull();
+
+    root.querySelector<HTMLButtonElement>("#btn-screen-recovery-retry")?.click();
+    await vi.waitFor(() => {
+      expect(root.querySelector("#btn-start-game")).not.toBeNull();
+    });
+    expect(root.querySelector("#screen-load-recovery")).toBeNull();
+    expect(roomEngineLoader.get()).not.toBeNull();
+    expect(constraintsLoader.get()).not.toBeNull();
+
+    dispose();
+  });
+
+  it("lazily loads daily, constraints, and room engines on demand when starting Daily Challenge", async () => {
+    const dispose = mountNamesisApp(root);
+    expect(dailyEngineLoader.get()).toBeNull();
+    expect(constraintsLoader.get()).toBeNull();
+    expect(roomEngineLoader.get()).toBeNull();
+
+    root.querySelector<HTMLButtonElement>("#btn-daily-challenge")?.click();
+    await vi.waitFor(() => {
+      expect(dailyEngineLoader.get()).not.toBeNull();
+      expect(constraintsLoader.get()).not.toBeNull();
+      expect(roomEngineLoader.get()).not.toBeNull();
+    });
 
     dispose();
   });

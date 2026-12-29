@@ -34,7 +34,7 @@ import {
   SOLO_CAREER_STATS_STORAGE_KEY,
   SOLO_NICKNAME_STORAGE_KEY,
   UI_LANG_STORAGE_KEY,
-} from "./protocol";
+} from "./storageKeys";
 
 interface SavedPlayerSession {
   playerId: string;

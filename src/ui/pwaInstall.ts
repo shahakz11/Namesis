@@ -14,8 +14,8 @@
  *   helpers (with an in-memory session fallback when `localStorage` is blocked).
  */
 
-import { PWA_INSTALL_DISMISS_COOLDOWN_MS } from "@/network/protocol";
 import { isPwaInstallPromptInCooldown, savePwaInstallDismissedAt } from "@/network/storage";
+import { PWA_INSTALL_DISMISS_COOLDOWN_MS } from "@/network/storageKeys";
 
 export interface BeforeInstallPromptChoiceResult {
   readonly outcome: "accepted" | "dismissed";

@@ -5,14 +5,12 @@
 import type {
   ClientToHostMessage,
   ClientTransportErrorCode,
-  CountryCode,
   HostErrorCode,
   HostToClientMessage,
   JoinRejectReasonCode,
   KickReasonCode,
 } from "@/types";
 import {
-  DEFAULT_COUNTRY_CODE,
   isSafeIdentifier,
   isValidClientMessage,
   isValidHostMessage,
@@ -20,28 +18,26 @@ import {
   sanitizeRoomCode,
 } from "@/types";
 
+export {
+  DAILY_CHALLENGE_STORAGE_KEY,
+  DEFAULT_SESSION_TTL_MS,
+  getDailyChallengeStorageKey,
+  getSoloCareerStatsStorageKey,
+  HOST_SESSION_STORAGE_KEY,
+  INVALID_REJOIN_REASON,
+  PLAYER_AVATAR_STORAGE_KEY,
+  PLAYER_PROFILE_STORAGE_KEY,
+  PLAYER_SESSION_STORAGE_KEY,
+  PWA_INSTALL_DISMISS_COOLDOWN_MS,
+  PWA_INSTALL_DISMISSED_AT_STORAGE_KEY,
+  SOLO_CAREER_STATS_STORAGE_KEY,
+  SOLO_NICKNAME_STORAGE_KEY,
+  UI_LANG_STORAGE_KEY,
+} from "./storageKeys";
 export type { ClientTransportErrorCode, HostErrorCode, JoinRejectReasonCode, KickReasonCode };
 
 const PEER_ID_PREFIX = "namesis-";
 export const BROADCAST_CHANNEL_NAME = "namesis_channel_v2";
-export const PLAYER_SESSION_STORAGE_KEY = "namesis_player_session_v1";
-export const HOST_SESSION_STORAGE_KEY = "namesis_host_session_v1";
-export const SOLO_NICKNAME_STORAGE_KEY = "namesis_solo_nickname_v1";
-export const PLAYER_AVATAR_STORAGE_KEY = "namesis_player_avatar_v1";
-export const PLAYER_PROFILE_STORAGE_KEY = "namesis_player_profile_v1";
-export const SOLO_CAREER_STATS_STORAGE_KEY = "namesis_solo_career_stats_v1";
-export const DAILY_CHALLENGE_STORAGE_KEY = "namesis_daily_challenge_v1";
-export const UI_LANG_STORAGE_KEY = "namesis_ui_lang_v1";
-export const PWA_INSTALL_DISMISSED_AT_STORAGE_KEY = "namesis_pwa_install_dismissed_at_v1";
-export const PWA_INSTALL_DISMISS_COOLDOWN_MS = 14 * 24 * 60 * 60 * 1000;
-
-export function getSoloCareerStatsStorageKey(country: CountryCode = DEFAULT_COUNTRY_CODE): string {
-  return `${SOLO_CAREER_STATS_STORAGE_KEY}:${country}`;
-}
-
-export function getDailyChallengeStorageKey(country: CountryCode = DEFAULT_COUNTRY_CODE): string {
-  return `${DAILY_CHALLENGE_STORAGE_KEY}:${country}`;
-}
 export const RELAY_API_ENDPOINT = "/api/room";
 export const DEFAULT_RELAY_POLL_INTERVAL_MS = 750;
 export const DEFAULT_RELAY_IDLE_POLL_INTERVAL_MS = 3000;
@@ -50,8 +46,6 @@ export const DEFAULT_RELAY_CLIENT_TIMEOUT_MS = 12_000;
 export const DEFAULT_RELAY_LIVENESS_SWEEP_INTERVAL_MS = 2_000;
 export const DEFAULT_RELAY_RECONNECTING_ERRORS = 2;
 export const DEFAULT_RELAY_MAX_CONSECUTIVE_ERRORS = 5;
-export const INVALID_REJOIN_REASON =
-  "Could not restore your previous room session. Please join again.";
 
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 
@@ -227,9 +221,6 @@ export async function postRelayJson(
   const { response } = await postRelayJsonWithTiming(relayFetch, endpoint, payload);
   return response;
 }
-
-/** Default TTL for localStorage player session recovery records (2 hours). */
-export const DEFAULT_SESSION_TTL_MS = 2 * 60 * 60 * 1000;
 
 export const MAX_UNAVAILABLE_ID_RETRIES = 3;
 export const MAX_HOST_RECONNECT_ATTEMPTS = 5;

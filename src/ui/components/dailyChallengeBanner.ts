@@ -6,7 +6,7 @@
  */
 
 import { Play, Share2, Trophy, X } from "lucide";
-import { getDailyPuzzleNumber } from "@/engine/daily";
+import { getDailyPuzzleNumber } from "@/engine/dailyDate";
 import type { DailyChallengeDeepLink } from "@/network/url";
 import { el, formatNumber, icon } from "../dom";
 

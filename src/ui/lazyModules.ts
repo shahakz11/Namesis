@@ -20,9 +20,10 @@ type NameInsightsCardModule = typeof import("./components/nameInsightsCard");
 type NameInsightsDataModule = typeof import("@/data/nameInsights");
 type ScoringModule = typeof import("@/engine/scoring");
 type DatabaseModule = typeof import("@/engine/database");
-type ConstraintsModule = typeof import("@/engine/constraints");
-type DailyConstraintsModule = typeof import("@/engine/dailyConstraints");
 type BotsModule = typeof import("@/engine/bots");
+type ConstraintsModule = typeof import("@/engine/constraints");
+type RoomEngineModule = typeof import("@/engine/room");
+type DailyEngineModule = typeof import("@/engine/daily");
 type ReactionsModule = typeof import("./components/reactions");
 type AudioModule = typeof import("@/audio");
 type HostStatusBannerModule = typeof import("./components/hostStatusBanner");
@@ -43,9 +44,10 @@ export interface DeferredModulesRegistry {
   nameInsights?: NameInsightsDataModule;
   scoring?: ScoringModule;
   database?: DatabaseModule;
-  constraints?: ConstraintsModule;
-  dailyConstraints?: DailyConstraintsModule;
   bots?: BotsModule;
+  constraints?: ConstraintsModule;
+  roomEngine?: RoomEngineModule;
+  dailyEngine?: DailyEngineModule;
   reactions?: ReactionsModule;
   audio?: AudioModule;
   hostStatusBanner?: HostStatusBannerModule;
@@ -143,13 +145,16 @@ export const scoringLoader = createLazyModuleLoader<ScoringModule>(
 export const databaseLoader = createLazyModuleLoader<DatabaseModule>(
   () => import("@/engine/database"),
 );
+export const botsLoader = createLazyModuleLoader<BotsModule>(() => import("@/engine/bots"));
 export const constraintsLoader = createLazyModuleLoader<ConstraintsModule>(
   () => import("@/engine/constraints"),
 );
-export const dailyConstraintsLoader = createLazyModuleLoader<DailyConstraintsModule>(
-  () => import("@/engine/dailyConstraints"),
+export const roomEngineLoader = createLazyModuleLoader<RoomEngineModule>(
+  () => import("@/engine/room"),
 );
-export const botsLoader = createLazyModuleLoader<BotsModule>(() => import("@/engine/bots"));
+export const dailyEngineLoader = createLazyModuleLoader<DailyEngineModule>(
+  () => import("@/engine/daily"),
+);
 export const reactionsLoader = createLazyModuleLoader<ReactionsModule>(
   () => import("./components/reactions"),
 );
@@ -178,9 +183,10 @@ export function registerLoadedDeferredModules(registry: DeferredModulesRegistry)
   if (registry.nameInsights) nameInsightsDataLoader.register(registry.nameInsights);
   if (registry.scoring) scoringLoader.register(registry.scoring);
   if (registry.database) databaseLoader.register(registry.database);
-  if (registry.constraints) constraintsLoader.register(registry.constraints);
-  if (registry.dailyConstraints) dailyConstraintsLoader.register(registry.dailyConstraints);
   if (registry.bots) botsLoader.register(registry.bots);
+  if (registry.constraints) constraintsLoader.register(registry.constraints);
+  if (registry.roomEngine) roomEngineLoader.register(registry.roomEngine);
+  if (registry.dailyEngine) dailyEngineLoader.register(registry.dailyEngine);
   if (registry.reactions) reactionsLoader.register(registry.reactions);
   if (registry.audio) audioLoader.register(registry.audio);
   if (registry.hostStatusBanner) hostStatusBannerLoader.register(registry.hostStatusBanner);
@@ -206,9 +212,10 @@ export function resetLoadedDeferredModules(): void {
   nameInsightsDataLoader.reset();
   scoringLoader.reset();
   databaseLoader.reset();
-  constraintsLoader.reset();
-  dailyConstraintsLoader.reset();
   botsLoader.reset();
+  constraintsLoader.reset();
+  roomEngineLoader.reset();
+  dailyEngineLoader.reset();
   reactionsLoader.reset();
   audioLoader.reset();
   hostStatusBannerLoader.reset();
