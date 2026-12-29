@@ -79,9 +79,9 @@ import {
 
 export { INVALID_REJOIN_REASON };
 
-export type RoomSanitizer = (room: RoomState, peerPlayerId: string | null) => SanitizedRoomState;
+type RoomSanitizer = (room: RoomState, peerPlayerId: string | null) => SanitizedRoomState;
 
-export interface JoinDecision {
+interface JoinDecision {
   accepted: boolean;
   role?: Exclude<AppRole, "host">;
   canSpectate?: boolean;
@@ -143,7 +143,7 @@ export interface HostTransport {
   dispose(): void;
 }
 
-export interface HostTransportOptions extends BaseTransportOptions {
+interface HostTransportOptions extends BaseTransportOptions {
   eagerPeerFallback?: boolean;
   relayIdlePollIntervalMs?: number;
   relayClientTimeoutMs?: number;

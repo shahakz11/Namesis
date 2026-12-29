@@ -43,7 +43,6 @@ import {
   loadPlayerProfile,
   loadPlayerSession,
   loadSoloCareerStats,
-  loadSoloNickname,
   MAX_DAILY_CHALLENGE_TARGET_SCORE,
   type PeerErrorLike,
   type PeerLike,
@@ -62,7 +61,6 @@ import {
   savePlayerProfile,
   savePlayerSession,
   saveSoloCareerStats,
-  saveSoloNickname,
   type TransportDiagnosticEvent,
 } from "./index";
 import { createTransportDiagnosticBus } from "./transportHelpers";
@@ -4027,7 +4025,6 @@ describe("network module", () => {
         nickname: "נועה",
         avatar: { emoji: "🐸", color: "emerald" },
       });
-      expect(loadSoloNickname()).toBe("נועה");
       expect(loadPlayerAvatar()).toEqual({ emoji: "🐸", color: "emerald" });
 
       // Partial save migrates legacy fields into unified profile without data loss
@@ -4036,11 +4033,10 @@ describe("network module", () => {
         nickname: "אביגיל123456789012",
         avatar: { emoji: "🐸", color: "emerald" },
       });
-      expect(loadSoloNickname()).toBe("אביגיל123456789012");
       expect(localStorage.getItem(PLAYER_PROFILE_STORAGE_KEY)).not.toBeNull();
 
-      // saveSoloNickname and savePlayerAvatar keep unified profile synchronized
-      saveSoloNickname("רוני");
+      // savePlayerProfile and savePlayerAvatar keep unified profile and legacy key synchronized
+      savePlayerProfile({ nickname: "רוני" });
       expect(loadPlayerProfile().nickname).toBe("רוני");
       expect(localStorage.getItem(SOLO_NICKNAME_STORAGE_KEY)).toBe("רוני");
 
@@ -4051,12 +4047,11 @@ describe("network module", () => {
       });
 
       // Clearing nickname removes SOLO_NICKNAME_STORAGE_KEY but keeps avatar intact
-      saveSoloNickname("   ");
+      savePlayerProfile({ nickname: "   " });
       expect(loadPlayerProfile()).toEqual({
         nickname: null,
         avatar: { emoji: "🦊", color: "amber" },
       });
-      expect(loadSoloNickname()).toBeNull();
       expect(localStorage.getItem(SOLO_NICKNAME_STORAGE_KEY)).toBeNull();
 
       // Corrupted unified JSON falls back to legacy keys safely
