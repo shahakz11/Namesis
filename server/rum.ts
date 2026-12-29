@@ -73,6 +73,7 @@ export interface RumRequestContext {
   readonly ip?: string;
   readonly requestId?: string;
   readonly now?: () => number;
+  readonly trustedProxyHops?: number;
 }
 
 export interface RumIngestLogRecord {
@@ -212,6 +213,31 @@ function hasOnlyAllowedKeys(
     }
   }
   return { ok: true };
+}
+
+function parseTrustedProxyHops(raw: string | undefined): number | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) return null;
+  const parsed = Number.parseInt(trimmed, 10);
+  if (!Number.isSafeInteger(parsed) || parsed < 0) return null;
+  return parsed;
+}
+
+function resolveTrustedProxyHops(context?: RumRequestContext): number {
+  if (
+    typeof context?.trustedProxyHops === "number" &&
+    Number.isSafeInteger(context.trustedProxyHops) &&
+    context.trustedProxyHops >= 0
+  ) {
+    return context.trustedProxyHops;
+  }
+  const envHops = parseTrustedProxyHops(process.env["TRUSTED_PROXY_HOPS"]);
+  if (envHops !== null) {
+    return envHops;
+  }
+  const kService = process.env["K_SERVICE"]?.trim();
+  return kService ? 1 : 0;
 }
 
 function checkRateLimit(
@@ -545,7 +571,9 @@ export default async function handleRumRequest(
 ): Promise<Response> {
   const requestId = resolveRequestId(context?.requestId, req.headers.get("x-request-id"));
   const now = context?.now ? context.now() : Date.now();
-  const clientIp = extractClientIp(req, context);
+  const clientIp = extractClientIp(req, context, {
+    trustedProxyHops: resolveTrustedProxyHops(context),
+  });
   const ipHash = clientIp !== "unknown" ? hashRelayIdentifier("ip", clientIp) : null;
 
   const logAndRespond = (params: {

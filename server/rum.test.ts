@@ -3,6 +3,7 @@ import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createAppServer } from "./index.js";
+import { hashRelayIdentifier } from "./relayLogger.js";
 import handleRumRequest, {
   MAX_RUM_BODY_BYTES,
   MAX_RUM_EVENTS_PER_BATCH,
@@ -91,29 +92,49 @@ async function stopTestServer(server: Server | null): Promise<void> {
 }
 
 describe("server/rum ingestion handler", () => {
+  const originalKService = process.env["K_SERVICE"];
+  const originalTrustedProxyHops = process.env["TRUSTED_PROXY_HOPS"];
+
+  const restoreProxyEnv = () => {
+    if (originalKService === undefined) {
+      delete process.env["K_SERVICE"];
+    } else {
+      process.env["K_SERVICE"] = originalKService;
+    }
+    if (originalTrustedProxyHops === undefined) {
+      delete process.env["TRUSTED_PROXY_HOPS"];
+    } else {
+      process.env["TRUSTED_PROXY_HOPS"] = originalTrustedProxyHops;
+    }
+  };
+
   beforeEach(() => {
     resetRumRateLimitForTests();
     setRumLogSinkForTests(null);
     setRumLogLevelForTests(null);
+    delete process.env["K_SERVICE"];
+    delete process.env["TRUSTED_PROXY_HOPS"];
   });
 
   afterEach(() => {
     resetRumRateLimitForTests();
     setRumLogSinkForTests(null);
     setRumLogLevelForTests(null);
+    restoreProxyEnv();
   });
 
-  it("accepts valid RUM batches with 202 and emits structured JSON logs with hashed IP only", async () => {
+  it("accepts valid RUM batches with 202 and emits structured JSON logs with hashed rightmost trusted-proxy IP only", async () => {
+    process.env["K_SERVICE"] = "namesis";
     const logs: Array<{ line: string; record: RumIngestLogRecord }> = [];
     setRumLogSinkForTests((line, record) => {
       logs.push({ line, record });
     });
 
     const req = makeRumRequest(makeValidPayload(), {
-      "x-forwarded-for": "203.0.113.42, 10.0.0.1",
+      "x-forwarded-for": "198.51.100.1, 203.0.113.42",
       "x-request-id": "req-rum-001",
     });
-    const res = await handleRumRequest(req);
+    const res = await handleRumRequest(req, { ip: "10.0.0.1" });
 
     expect(res.status).toBe(202);
     expect(res.headers.get("Cache-Control")).toBe("no-store");
@@ -132,7 +153,113 @@ describe("server/rum ingestion handler", () => {
     expect(entry.record.deviceClass).toBe("mobile");
     expect(entry.record.connectionType).toBe("4g");
     expect(entry.record.ipHash).toMatch(/^[a-f0-9]{12}$/);
+    expect(entry.record.ipHash).toBe(hashRelayIdentifier("ip", "203.0.113.42"));
+    expect(entry.record.ipHash).not.toBe(hashRelayIdentifier("ip", "198.51.100.1"));
     expect(entry.line).not.toContain("203.0.113.42");
+    expect(entry.line).not.toContain("198.51.100.1");
+  });
+
+  it("blocks X-Forwarded-For prefix spoofing by rate-limiting on the rightmost trusted-proxy IP", async () => {
+    process.env["K_SERVICE"] = "namesis";
+    const fixedTime = Date.UTC(2026, 6, 1, 10, 0, 0);
+    const now = () => fixedTime;
+
+    for (let i = 1; i <= RUM_RATE_LIMIT_MAX_REQUESTS; i += 1) {
+      const req = makeRumRequest(makeValidPayload(), {
+        "x-forwarded-for": `198.51.100.${i}, 203.0.113.50`,
+      });
+      const res = await handleRumRequest(req, { ip: "10.0.0.1", now });
+      expect(res.status).toBe(202);
+    }
+
+    const blockedReq = makeRumRequest(makeValidPayload(), {
+      "x-forwarded-for": `198.51.100.${RUM_RATE_LIMIT_MAX_REQUESTS + 1}, 203.0.113.50`,
+    });
+    const blockedRes = await handleRumRequest(blockedReq, { ip: "10.0.0.1", now });
+    expect(blockedRes.status).toBe(429);
+    expect(blockedRes.headers.get("Cache-Control")).toBe("no-store");
+    expect(Number(blockedRes.headers.get("Retry-After"))).toBeGreaterThanOrEqual(1);
+    expect(await blockedRes.json()).toEqual({ ok: false, error: "RATE_LIMITED" });
+
+    // A different rightmost client IP is still allowed
+    const otherClientReq = makeRumRequest(makeValidPayload(), {
+      "x-forwarded-for": "198.51.100.99, 203.0.113.51",
+    });
+    const otherClientRes = await handleRumRequest(otherClientReq, { ip: "10.0.0.1", now });
+    expect(otherClientRes.status).toBe(202);
+  });
+
+  it("ignores X-Forwarded-For when no trusted proxy is configured and uses context.ip", async () => {
+    const logs: Array<{ line: string; record: RumIngestLogRecord }> = [];
+    setRumLogSinkForTests((line, record) => {
+      logs.push({ line, record });
+    });
+
+    const req = makeRumRequest(makeValidPayload(), {
+      "x-forwarded-for": "198.51.100.1, 203.0.113.50",
+    });
+    const res = await handleRumRequest(req, { ip: "127.0.0.1" });
+
+    expect(res.status).toBe(202);
+    expect(logs).toHaveLength(1);
+    expect(logs[0]!.record.ipHash).toBe(hashRelayIdentifier("ip", "127.0.0.1"));
+    expect(logs[0]!.record.ipHash).not.toBe(hashRelayIdentifier("ip", "203.0.113.50"));
+  });
+
+  it("handles TRUSTED_PROXY_HOPS, whitespace/empty X-Forwarded-For segments, and context.ip/unknown fallbacks", async () => {
+    const logs: Array<{ line: string; record: RumIngestLogRecord }> = [];
+    setRumLogSinkForTests((line, record) => {
+      logs.push({ line, record });
+    });
+
+    // Empty segments and trailing comma with 1 trusted proxy hop
+    process.env["TRUSTED_PROXY_HOPS"] = "1";
+    const messyRes = await handleRumRequest(
+      makeRumRequest(makeValidPayload(), {
+        "x-forwarded-for": " 198.51.100.1 , , 203.0.113.50 , ",
+      }),
+      { ip: "10.0.0.2" },
+    );
+    expect(messyRes.status).toBe(202);
+    expect(logs[0]!.record.ipHash).toBe(hashRelayIdentifier("ip", "203.0.113.50"));
+
+    // Multi-hop trusted proxy selects the entry counting from the right
+    process.env["TRUSTED_PROXY_HOPS"] = "2";
+    const multiHopRes = await handleRumRequest(
+      makeRumRequest(makeValidPayload(), {
+        "x-forwarded-for": "198.51.100.1, 203.0.113.60, 10.0.0.5",
+      }),
+      { ip: "10.0.0.2" },
+    );
+    expect(multiHopRes.status).toBe(202);
+    expect(logs[1]!.record.ipHash).toBe(hashRelayIdentifier("ip", "203.0.113.60"));
+
+    // Empty/invalid X-Forwarded-For falls back to context.ip
+    const fallbackToContextRes = await handleRumRequest(
+      makeRumRequest(makeValidPayload(), {
+        "x-forwarded-for": " , , ",
+      }),
+      { ip: "10.0.0.2" },
+    );
+    expect(fallbackToContextRes.status).toBe(202);
+    expect(logs[2]!.record.ipHash).toBe(hashRelayIdentifier("ip", "10.0.0.2"));
+
+    // Explicit TRUSTED_PROXY_HOPS=0 overrides K_SERVICE
+    process.env["K_SERVICE"] = "namesis";
+    process.env["TRUSTED_PROXY_HOPS"] = "0";
+    const disabledOverrideRes = await handleRumRequest(
+      makeRumRequest(makeValidPayload(), {
+        "x-forwarded-for": "198.51.100.1, 203.0.113.70",
+      }),
+      { ip: "10.0.0.3" },
+    );
+    expect(disabledOverrideRes.status).toBe(202);
+    expect(logs[3]!.record.ipHash).toBe(hashRelayIdentifier("ip", "10.0.0.3"));
+
+    // Both X-Forwarded-For and context.ip absent falls back to "unknown" (ipHash: null)
+    const unknownRes = await handleRumRequest(makeRumRequest(makeValidPayload()));
+    expect(unknownRes.status).toBe(202);
+    expect(logs[4]!.record.ipHash).toBeNull();
   });
 
   it("rejects non-POST methods with 405 Method Not Allowed", async () => {
@@ -256,7 +383,7 @@ describe("server/rum ingestion handler", () => {
         makeRumRequest(makeValidPayload(), {
           "x-forwarded-for": `192.0.2.${i + 1}, 203.0.113.77`,
         }),
-        { now },
+        { ip: "10.0.0.9", trustedProxyHops: 1, now },
       );
       expect(res.status).toBe(202);
     }
@@ -265,7 +392,7 @@ describe("server/rum ingestion handler", () => {
       makeRumRequest(makeValidPayload(), {
         "x-forwarded-for": "192.0.2.250, 203.0.113.77",
       }),
-      { now },
+      { ip: "10.0.0.9", trustedProxyHops: 1, now },
     );
     expect(limitedRes.status).toBe(429);
     expect(await limitedRes.json()).toEqual({ ok: false, error: "RATE_LIMITED" });
