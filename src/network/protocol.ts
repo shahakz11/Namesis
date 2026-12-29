@@ -22,7 +22,7 @@ import {
 
 export type { ClientTransportErrorCode, HostErrorCode, JoinRejectReasonCode, KickReasonCode };
 
-export const PEER_ID_PREFIX = "namesis-";
+const PEER_ID_PREFIX = "namesis-";
 export const BROADCAST_CHANNEL_NAME = "namesis_channel_v2";
 export const PLAYER_SESSION_STORAGE_KEY = "namesis_player_session_v1";
 export const HOST_SESSION_STORAGE_KEY = "namesis_host_session_v1";

@@ -6,9 +6,12 @@
  */
 
 import { Gem, Trophy } from "lucide";
-import { t } from "@/i18n";
+import { registerHeCatalog, t } from "@/i18n";
+import { deferredHeCatalog } from "@/i18n/deferredHe";
 import type { SoloCareerStats } from "@/network";
 import { el, formatNumber, icon } from "../dom";
+
+registerHeCatalog(deferredHeCatalog);
 
 export interface SoloCareerStripOptions {
   id: string;

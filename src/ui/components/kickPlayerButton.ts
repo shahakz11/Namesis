@@ -4,9 +4,12 @@
  */
 
 import { X } from "lucide";
-import { t } from "@/i18n";
+import { registerHeCatalog, t } from "@/i18n";
+import { deferredHeCatalog } from "@/i18n/deferredHe";
 import type { Player } from "@/types";
 import { el, icon } from "../dom";
+
+registerHeCatalog(deferredHeCatalog);
 
 export const KICK_CONFIRM_TIMEOUT_MS = 0;
 
@@ -364,4 +367,87 @@ export function createKickPlayerControls(options: KickPlayerControlsOptions): HT
       controller.arm(player.id);
     },
   });
+}
+
+/**
+ * Computes a deterministic signature of standings/leaderboard players and the currently
+ * armed kick-confirmation player ID so unchanged post-round list renders can be skipped.
+ */
+export function getStandingsKickSignature(
+  players: readonly Player[],
+  armedPlayerId: string | null,
+): string {
+  return `${armedPlayerId ?? ""}\n${[...players]
+    .sort((a, b) => a.id.localeCompare(b.id))
+    .map(
+      (p) =>
+        `${p.id}|${p.nickname}|${p.score}|${p.bestRarityCount ?? ""}|${p.firstPlaceCount}|${p.isHost ? 1 : 0}|${p.isBot ? 1 : 0}|${p.connected ? 1 : 0}|${p.avatarEmoji ?? ""}|${p.avatarColor ?? ""}|${p.botEmoji ?? ""}`,
+    )
+    .join("\n")}`;
+}
+
+export interface StandingsKickReconcileOptions {
+  players: readonly Player[];
+  controller: KickConfirmationController;
+  lastSignature: string | null;
+  focusConfirmForId?: string;
+  focusKickForId?: string;
+}
+
+export interface StandingsKickReconcileResult {
+  shouldRender: boolean;
+  signature: string;
+}
+
+/**
+ * Reconciles kick confirmation state against the latest players list and computes
+ * whether a standings/leaderboard list needs to re-render.
+ * Always renders when `focusConfirmForId` or `focusKickForId` is set, even if the
+ * signature did not change.
+ */
+export function reconcileStandingsKickRender(
+  options: StandingsKickReconcileOptions,
+): StandingsKickReconcileResult {
+  const { players, controller, lastSignature, focusConfirmForId, focusKickForId } = options;
+  controller.reconcile(players);
+  const signature = getStandingsKickSignature(players, controller.getArmedPlayerId());
+  const shouldRender =
+    signature !== lastSignature || Boolean(focusConfirmForId) || Boolean(focusKickForId);
+  return { shouldRender, signature };
+}
+
+export interface StandingsKickControlsOptions {
+  player: Player;
+  canHostKick: boolean;
+  controller: KickConfirmationController;
+  onKick: (playerId: string) => void;
+}
+
+export interface StandingsKickControlsResult {
+  isArmed: boolean;
+  controls: HTMLElement | null;
+}
+
+/**
+ * Builds host kick controls for a standings/leaderboard row using the shared compact
+ * spacing and localized title, guarded by `canHostKick && !player.isHost`.
+ */
+export function createStandingsKickControls(
+  options: StandingsKickControlsOptions,
+): StandingsKickControlsResult {
+  const { player, canHostKick, controller, onKick } = options;
+  if (!canHostKick || player.isHost) {
+    return { isArmed: false, controls: null };
+  }
+  return {
+    isArmed: controller.isArmed(player.id),
+    controls: createKickPlayerControls({
+      player,
+      controller,
+      onKick,
+      buttonExtraClassName: "-my-1.5 -me-1.5",
+      armedGroupExtraClassName: "-my-1.5 -me-1",
+      title: t("results.kickPlayerTitle"),
+    }),
+  };
 }

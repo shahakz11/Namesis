@@ -21,8 +21,10 @@ import {
   TriangleAlert,
   Trophy,
   Users,
+  WifiOff,
 } from "lucide";
-import { getLocale, getLocaleDir, type TranslationKey, t } from "@/i18n";
+import { getLocale, getLocaleDir, registerHeCatalog, type TranslationKey, t } from "@/i18n";
+import { deferredHeCatalog } from "@/i18n/deferredHe";
 import type { CountryCode } from "@/types";
 import { DEFAULT_COUNTRY_CODE } from "@/types";
 import {
@@ -32,7 +34,10 @@ import {
 } from "../../data/nameInsights";
 import { announceAssertive, announcePolite } from "../announcer";
 import { applyCountryTextAttributes, isolateCountryText } from "../bidi";
+import { isBrowserOffline } from "../connectivity";
 import { el, formatNumber, icon } from "../dom";
+
+registerHeCatalog(deferredHeCatalog);
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
@@ -61,6 +66,8 @@ export interface NameInsightsCardOptions {
   switcherAriaLabel?: string;
   /** Fired whenever the active candidate changes via chip click or `selectName()`. */
   onSelectName?: (name: string, candidate: NameInsightCandidate) => void;
+  /** Optional offline detector override (defaults to `isBrowserOffline`). */
+  isOffline?: () => boolean;
 }
 
 export interface NameInsightsCardHandle {
@@ -919,7 +926,7 @@ export function createNameInsightsCard(options: NameInsightsCardOptions): NameIn
     );
   };
 
-  const renderError = (idx: number, candidateName: string): void => {
+  const renderError = (idx: number, candidateName: string, offline: boolean): void => {
     const source = getDatasetErrorSource();
     const retryBtn = el(
       "button",
@@ -941,6 +948,10 @@ export function createNameInsightsCard(options: NameInsightsCardOptions): NameIn
       el("span", { text: t("iRet") }),
     );
 
+    const errorDataset: Record<string, string> = offline
+      ? { insightsError: "true", insightsOfflineError: "true" }
+      : { insightsError: "true" };
+
     bodySlot.replaceChildren(
       el(
         "div",
@@ -948,7 +959,7 @@ export function createNameInsightsCard(options: NameInsightsCardOptions): NameIn
           className:
             "relative min-h-[420px] rounded-2xl overflow-hidden flex items-center justify-center",
           attrs: { dir: getLocaleDir(), lang: getLocale() },
-          dataset: { insightsError: "true" },
+          dataset: errorDataset,
         },
         buildSkeletonOutlines(false),
         el(
@@ -964,15 +975,15 @@ export function createNameInsightsCard(options: NameInsightsCardOptions): NameIn
                 "w-12 h-12 rounded-2xl bg-amber-500/15 border border-amber-400/25 flex items-center justify-center mb-3.5",
               attrs: { "aria-hidden": "true" },
             },
-            icon(TriangleAlert, "w-6 h-6 text-amber-400"),
+            icon(offline ? WifiOff : TriangleAlert, "w-6 h-6 text-amber-400"),
           ),
           el("h3", {
             className: "text-base font-bold text-white leading-snug",
-            text: t("iErr", { source }),
+            text: t(offline ? "iOffErr" : "iErr", { source }),
           }),
           el("p", {
-            className: "text-xs text-slate-400 mt-1.5 leading-relaxed max-w-[240px]",
-            text: t("iErrS"),
+            className: "text-xs text-slate-400 mt-1.5 leading-relaxed max-w-[260px]",
+            text: t(offline ? "iOffErrS" : "iErrS"),
           }),
           retryBtn,
         ),
@@ -1020,6 +1031,9 @@ export function createNameInsightsCard(options: NameInsightsCardOptions): NameIn
     );
   };
 
+  const checkOffline = options.isOffline ?? isBrowserOffline;
+  let offlineFailedIndex: number | null = null;
+
   const loadCandidate = async (idx: number): Promise<void> => {
     const candidate = candidates[idx];
     if (!candidate) {
@@ -1028,6 +1042,7 @@ export function createNameInsightsCard(options: NameInsightsCardOptions): NameIn
     }
 
     const source = getDatasetShortName();
+    offlineFailedIndex = null;
     renderToken += 1;
     const myToken = renderToken;
     syncHeaderForCandidate(candidate);
@@ -1046,9 +1061,16 @@ export function createNameInsightsCard(options: NameInsightsCardOptions): NameIn
     if (disposed || myToken !== renderToken) return;
 
     if (loadFailed) {
+      const offline = checkOffline();
+      offlineFailedIndex = offline ? idx : null;
       card.hidden = false;
-      renderError(idx, candidate.name);
-      announceAssertive(t("iErrA", { source: getDatasetErrorSource(), name: candidate.name }));
+      renderError(idx, candidate.name, offline);
+      announceAssertive(
+        t(offline ? "iOffErrA" : "iErrA", {
+          source: getDatasetErrorSource(),
+          name: candidate.name,
+        }),
+      );
       return;
     }
 
@@ -1096,6 +1118,19 @@ export function createNameInsightsCard(options: NameInsightsCardOptions): NameIn
     return candidate ? candidate.name : null;
   };
 
+  const handleWindowOnline = (): void => {
+    if (disposed || offlineFailedIndex === null || offlineFailedIndex !== selectedIndex) {
+      return;
+    }
+    const idxToReload = offlineFailedIndex;
+    offlineFailedIndex = null;
+    void loadCandidate(idxToReload);
+  };
+
+  if (typeof window !== "undefined") {
+    window.addEventListener("online", handleWindowOnline);
+  }
+
   if (candidates.length === 0) {
     card.hidden = true;
   } else {
@@ -1108,7 +1143,11 @@ export function createNameInsightsCard(options: NameInsightsCardOptions): NameIn
     getSelectedName,
     dispose: () => {
       disposed = true;
+      offlineFailedIndex = null;
       renderToken += 1;
+      if (typeof window !== "undefined") {
+        window.removeEventListener("online", handleWindowOnline);
+      }
     },
   };
 }

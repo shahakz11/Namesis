@@ -16,6 +16,7 @@ const MIME_TYPES: Record<string, string> = {
   ".css": "text/css; charset=utf-8",
   ".json": "application/json; charset=utf-8",
   ".webmanifest": "application/manifest+json; charset=utf-8",
+  ".xml": "application/xml; charset=utf-8",
   ".svg": "image/svg+xml",
   ".png": "image/png",
   ".jpg": "image/jpeg",
@@ -26,6 +27,17 @@ const MIME_TYPES: Record<string, string> = {
   ".woff2": "font/woff2",
   ".txt": "text/plain; charset=utf-8",
 };
+
+const EXPLICIT_CRAWL_CONTENT_TYPES: Readonly<Record<string, string>> = {
+  "/sitemap.xml": "application/xml; charset=utf-8",
+  "/robots.txt": "text/plain; charset=utf-8",
+};
+
+const SERVICE_WORKER_ASSET_PATTERN = /^\/(?:sw\.js|workbox(?:-[^/]+)?\.js)$/;
+
+function isServiceWorkerAsset(pathname: string): boolean {
+  return SERVICE_WORKER_ASSET_PATTERN.test(pathname);
+}
 
 function applySecurityHeaders(res: ServerResponse): void {
   res.setHeader("X-Content-Type-Options", "nosniff");
@@ -96,9 +108,27 @@ function sendApiNotFound(req: IncomingMessage, res: ServerResponse): void {
   res.end(JSON.stringify({ ok: false, error: "NOT_FOUND" }));
 }
 
-async function serveFile(res: ServerResponse, filePath: string, pathname: string): Promise<void> {
+function sendCrawlFileNotFound(req: IncomingMessage, res: ServerResponse): void {
+  applySecurityHeaders(res);
+  res.statusCode = 404;
+  res.setHeader("Content-Type", "text/plain; charset=utf-8");
+  res.setHeader("Cache-Control", "no-store");
+  if ((req.method ?? "GET").toUpperCase() === "HEAD") {
+    res.end();
+    return;
+  }
+  res.end("Not Found");
+}
+
+async function serveFile(
+  res: ServerResponse,
+  filePath: string,
+  pathname: string,
+  isHead = false,
+): Promise<void> {
   const ext = extname(filePath).toLowerCase();
-  const contentType = MIME_TYPES[ext] ?? "application/octet-stream";
+  const contentType =
+    EXPLICIT_CRAWL_CONTENT_TYPES[pathname] ?? MIME_TYPES[ext] ?? "application/octet-stream";
   const data = await readFile(filePath);
 
   applySecurityHeaders(res);
@@ -106,19 +136,29 @@ async function serveFile(res: ServerResponse, filePath: string, pathname: string
 
   if (pathname.startsWith("/assets/")) {
     res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
-  } else if (pathname === "/manifest.webmanifest") {
-    res.setHeader("Cache-Control", "public, max-age=3600");
-  } else if (ext === ".html") {
+  } else if (isServiceWorkerAsset(pathname) || ext === ".html") {
     res.setHeader("Cache-Control", "no-cache");
+  } else if (pathname === "/manifest.webmanifest" || pathname in EXPLICIT_CRAWL_CONTENT_TYPES) {
+    res.setHeader("Cache-Control", "public, max-age=3600");
   } else {
     res.setHeader("Cache-Control", "public, max-age=3600");
   }
 
   res.statusCode = 200;
+  if (isHead) {
+    res.end();
+    return;
+  }
   res.end(data);
 }
 
-export function createAppServer(): Server {
+export interface AppServerOptions {
+  readonly distDir?: string;
+}
+
+export function createAppServer(options?: AppServerOptions): Server {
+  const staticRoot = resolve(options?.distDir ?? DIST_DIR);
+
   return createServer(async (req, res) => {
     try {
       const url = new URL(req.url ?? "/", `http://localhost:${PORT}`);
@@ -146,24 +186,30 @@ export function createAppServer(): Server {
         return;
       }
 
+      const isHead = req.method === "HEAD";
       const safeRelPath = normalize(pathname)
         .replace(/^(\.\.[/\\])+/, "")
         .replace(/^[/\\]+/, "");
-      const candidatePath = join(DIST_DIR, safeRelPath);
+      const candidatePath = join(staticRoot, safeRelPath);
 
-      if (candidatePath.startsWith(DIST_DIR)) {
+      if (candidatePath.startsWith(staticRoot)) {
         try {
           const info = await stat(candidatePath);
           if (info.isFile()) {
-            await serveFile(res, candidatePath, pathname);
+            await serveFile(res, candidatePath, pathname, isHead);
             return;
           }
         } catch {
-          // Fall through to SPA index.html
+          // Fall through unless this is an explicit crawl asset
         }
       }
 
-      await serveFile(res, join(DIST_DIR, "index.html"), "/index.html");
+      if (pathname in EXPLICIT_CRAWL_CONTENT_TYPES || isServiceWorkerAsset(pathname)) {
+        sendCrawlFileNotFound(req, res);
+        return;
+      }
+
+      await serveFile(res, join(staticRoot, "index.html"), "/index.html", isHead);
     } catch (err) {
       console.error("Server error:", err);
       applySecurityHeaders(res);

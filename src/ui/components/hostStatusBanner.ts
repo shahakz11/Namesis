@@ -8,7 +8,8 @@
  */
 
 import { RefreshCw, Wifi, WifiOff } from "lucide";
-import { subscribeLocale, t } from "@/i18n";
+import { registerHeCatalog, subscribeLocale, t } from "@/i18n";
+import { deferredHeCatalog } from "@/i18n/deferredHe";
 import type { PeerStatus } from "@/types";
 import { el, icon } from "../dom";
 import {
@@ -16,6 +17,8 @@ import {
   createRecoveryBanner,
   updateRecoveryActionButton,
 } from "./recoveryBanner";
+
+registerHeCatalog(deferredHeCatalog);
 
 export type HostBannerAlertStatus = "reconnecting" | "offline" | "error";
 

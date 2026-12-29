@@ -53,7 +53,6 @@ import {
   type GameCountry,
   getOwnRecordValue,
   type NameHighlightRecord,
-  type Player,
   type PodiumEntry,
   type ReactionEmoji,
   type RoomState,
@@ -66,23 +65,23 @@ import { createDailyChallengeComparisonCard } from "../components/dailyChallenge
 import { createDailyRarityGrid } from "../components/dailyRarityGrid";
 import {
   createKickConfirmationController,
-  createKickPlayerControls,
+  createStandingsKickControls,
   KICK_ARMED_ROW_CLASS,
+  reconcileStandingsKickRender,
 } from "../components/kickPlayerButton";
 import type { NameInsightCandidate, NameInsightsCardHandle } from "../components/nameInsightsCard";
 import { createReactionTray } from "../components/reactions";
 import { getNonValidStatusBadge, getRarityTierBadge } from "../components/roundBadges";
 import { createSoloCareerStrip } from "../components/soloCareerStrip";
 import {
-  copyToClipboard,
   decorativeSeparator,
   el,
   formatCount,
   formatNumber,
   icon,
   isReducedMotion,
-  isShareAbortError,
   mutateContainerPreservingFocus,
+  shareOrCopy,
   triggerConfetti,
 } from "../dom";
 import { nameInsightsCardLoader } from "../lazyModules";
@@ -701,27 +700,22 @@ export function createPodiumScreen(
           )
         : formatShareSummary(room, cleanShareUrl, undefined, calibration, activeLocale);
 
-    if (typeof navigator !== "undefined" && typeof navigator.share === "function") {
-      try {
-        await navigator.share({
-          title: dailyChallenge
-            ? `Namesis #${dailyChallenge.puzzleNumber}`
-            : soloMode
-              ? t("podium.shareTitleSolo")
-              : t("podium.shareTitleGame"),
-          text: summary,
-        });
-        return;
-      } catch (err) {
-        if (isShareAbortError(err)) {
-          return;
-        }
-        // Fall back to clipboard
-      }
+    const outcome = await shareOrCopy(
+      {
+        title: dailyChallenge
+          ? `Namesis #${dailyChallenge.puzzleNumber}`
+          : soloMode
+            ? t("podium.shareTitleSolo")
+            : t("podium.shareTitleGame"),
+        text: summary,
+      },
+      summary,
+    );
+    if (outcome === "shared" || outcome === "aborted") {
+      return;
     }
-    const ok = await copyToClipboard(summary);
     callbacks.onNotify(
-      ok
+      outcome === "copied"
         ? dailyChallenge
           ? t("podium.copiedDaily")
           : t("podium.copiedGame")
@@ -1213,15 +1207,6 @@ export function createPodiumScreen(
 
   let lastStandingsSignature: string | null = null;
 
-  const getStandingsSignature = (players: Player[], armedPlayerId: string | null): string =>
-    `${armedPlayerId ?? ""}\n${[...players]
-      .sort((a, b) => a.id.localeCompare(b.id))
-      .map(
-        (p) =>
-          `${p.id}|${p.nickname}|${p.score}|${p.bestRarityCount ?? ""}|${p.firstPlaceCount}|${p.isHost ? 1 : 0}|${p.isBot ? 1 : 0}|${p.connected ? 1 : 0}|${p.avatarEmoji ?? ""}|${p.avatarColor ?? ""}|${p.botEmoji ?? ""}`,
-      )
-      .join("\n")}`;
-
   const renderStandings = (
     targetRoom: RoomState,
     focusConfirmForId?: string,
@@ -1229,10 +1214,15 @@ export function createPodiumScreen(
   ): void => {
     latestRoom = targetRoom;
     const players = Object.values(targetRoom.players);
-    kickConfirmController.reconcile(players);
-    const nextSignature = getStandingsSignature(players, kickConfirmController.getArmedPlayerId());
-    if (nextSignature === lastStandingsSignature && !focusConfirmForId && !focusKickForId) return;
-    lastStandingsSignature = nextSignature;
+    const { shouldRender, signature } = reconcileStandingsKickRender({
+      players,
+      controller: kickConfirmController,
+      lastSignature: lastStandingsSignature,
+      focusConfirmForId,
+      focusKickForId,
+    });
+    if (!shouldRender) return;
+    lastStandingsSignature = signature;
 
     const standings = rankLeaderboard(
       players,
@@ -1247,19 +1237,12 @@ export function createPodiumScreen(
     for (const entry of rows) {
       const showExtraNewBest =
         soloMode && entry.player.id === localPlayerId && Boolean(options.isNewBestScore);
-      const isArmed =
-        canHostKick && !entry.player.isHost && kickConfirmController.isArmed(entry.player.id);
-      const kickControls =
-        canHostKick && !entry.player.isHost
-          ? createKickPlayerControls({
-              player: entry.player,
-              controller: kickConfirmController,
-              onKick: (id) => callbacks.onKickPlayer?.(id),
-              buttonExtraClassName: "-my-1.5 -me-1.5",
-              armedGroupExtraClassName: "-my-1.5 -me-1",
-              title: t("results.kickPlayerTitle"),
-            })
-          : null;
+      const { isArmed, controls: kickControls } = createStandingsKickControls({
+        player: entry.player,
+        canHostKick,
+        controller: kickConfirmController,
+        onKick: (id) => callbacks.onKickPlayer?.(id),
+      });
 
       fragment.appendChild(
         el(

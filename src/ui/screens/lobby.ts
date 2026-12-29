@@ -1357,6 +1357,7 @@ export function createLobbyScreen(
   let guestReadyBtn: HTMLButtonElement | null = null;
   let spectatorClaimHeading: HTMLElement | null = null;
   let spectatorSeatCapacity: HTMLElement | null = null;
+  let spectatorAvatarBtn: HTMLButtonElement | null = null;
   let spectatorClaimNickInput: HTMLInputElement | null = null;
   let spectatorClaimNickError: HTMLElement | null = null;
   let spectatorClaimBtn: HTMLButtonElement | null = null;
@@ -1413,6 +1414,12 @@ export function createLobbyScreen(
 
     const canClaim = !isLocked && !isFull && isReady && !isClaimingSeat;
     spectatorClaimBtn.disabled = !canClaim;
+    if (spectatorClaimNickInput) {
+      spectatorClaimNickInput.disabled = isClaimingSeat;
+    }
+    if (spectatorAvatarBtn) {
+      spectatorAvatarBtn.disabled = isClaimingSeat;
+    }
     if (spectatorClaimBtnIconSlot) {
       spectatorClaimBtnIconSlot.replaceChildren(icon(isLocked ? Lock : UserPlus, "w-5 h-5"));
     }
@@ -2093,12 +2100,12 @@ export function createLobbyScreen(
         ),
       );
 
-      const spectatorAvatarBtn = el(
+      spectatorAvatarBtn = el(
         "button",
         {
           id: "btn-spectator-claim-avatar",
           className:
-            "w-12 h-12 shrink-0 rounded-full inline-flex items-center justify-center hover:scale-[1.05] active:scale-95 transition",
+            "w-12 h-12 shrink-0 rounded-full inline-flex items-center justify-center hover:scale-[1.05] active:scale-95 disabled:opacity-50 disabled:pointer-events-none transition",
           attrs: {
             type: "button",
             "aria-label": formatAvatarTriggerLabel(
@@ -2109,6 +2116,7 @@ export function createLobbyScreen(
           },
           on: {
             click: () => {
+              if (isClaimingSeat) return;
               spectatorClaimAvatar = getRandomAvatar(spectatorClaimAvatar);
               avatarBadgeSlot.replaceChildren(
                 createPlayerAvatarBadge(
@@ -2121,7 +2129,7 @@ export function createLobbyScreen(
                   { size: "md", className: "rounded-full" },
                 ),
               );
-              spectatorAvatarBtn.setAttribute(
+              spectatorAvatarBtn?.setAttribute(
                 "aria-label",
                 formatAvatarTriggerLabel(spectatorClaimAvatar, t("lobby.spectator.swapAvatar")),
               );
@@ -2137,7 +2145,7 @@ export function createLobbyScreen(
       );
 
       const triggerClaimSeat = (): void => {
-        if (!spectatorClaimNickInput || !spectatorClaimNickError) return;
+        if (isClaimingSeat || !spectatorClaimNickInput || !spectatorClaimNickError) return;
         const trimmed = spectatorClaimNickInput.value.trim().slice(0, 18);
         if (trimmed.length < 2) {
           spectatorClaimNickError.textContent = t("lobby.guestNickMinError");
@@ -2159,7 +2167,7 @@ export function createLobbyScreen(
       spectatorClaimNickInput = el("input", {
         id: "inp-spectator-claim-nick",
         className:
-          "namesis-input flex-1 min-w-0 h-12 rounded-full bg-slate-950/75 border border-slate-700/80 focus:border-amber-400 focus:ring-2 focus:ring-amber-400/30 px-4 text-base font-bold text-white placeholder:text-slate-400 transition",
+          "namesis-input flex-1 min-w-0 h-12 rounded-full bg-slate-950/75 border border-slate-700/80 focus:border-amber-400 focus:ring-2 focus:ring-amber-400/30 px-4 text-base font-bold text-white placeholder:text-slate-400 disabled:opacity-50 disabled:cursor-not-allowed transition",
         attrs: {
           type: "text",
           lang: getLocale(),
@@ -2186,7 +2194,7 @@ export function createLobbyScreen(
           keydown: (ev) => {
             if (ev.key === "Enter") {
               ev.preventDefault();
-              if (spectatorClaimBtn && !spectatorClaimBtn.disabled) {
+              if (!isClaimingSeat && spectatorClaimBtn && !spectatorClaimBtn.disabled) {
                 triggerClaimSeat();
               }
             }

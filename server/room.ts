@@ -177,8 +177,20 @@ class CapacityExceededError extends Error {
   }
 }
 
+interface RoomKeyIndex {
+  allKeys: Set<string>;
+  inboxKeys: Set<string>;
+  presenceKeys: Set<string>;
+  clientKeys: Set<string>;
+  snapshotKeys: Set<string>;
+  outboxBySender: Map<string, Set<string>>;
+}
+
 // Safe in-memory fallback for local unit tests when Netlify Blobs env is absent
 const memoryStoreMap = new Map<string, MemoryBlobEntry>();
+const roomKeyIndexes = new Map<string, RoomKeyIndex>();
+const roomMetaCodes = new Set<string>();
+const rateLimitKeys = new Set<string>();
 let memoryEtagCounter = 0;
 let maxMemoryRooms = DEFAULT_MAX_MEMORY_ROOMS;
 let memoryStoreSetCount = 0;
@@ -193,6 +205,7 @@ const ipLookupFailureRateBuckets = new Map<string, number[]>();
 const senderPresenceCache = new Map<string, CachedPresenceState>();
 const roomInboxPendingCounts = new Map<string, number>();
 const senderInboxPendingCounts = new Map<string, number>();
+const roomSenderInboxCountKeys = new Map<string, Set<string>>();
 const inProcessRoomLocks = new Map<string, Promise<void>>();
 let hostSendPruneCounter = 0;
 let clientSendPruneCounter = 0;
@@ -203,6 +216,217 @@ function nextMemoryEtag(): string {
 }
 
 const ROOM_META_SUFFIX = ":meta";
+const ROOM_INBOX_SEGMENT = "inbox:";
+const ROOM_PRESENCE_SEGMENT = "presence:";
+const ROOM_CLIENT_SEGMENT = "client:";
+const ROOM_SNAPSHOT_SEGMENT = "snapshot:";
+const ROOM_OUTBOX_SEGMENT = "outbox:";
+
+function createRoomKeyIndex(): RoomKeyIndex {
+  return {
+    allKeys: new Set<string>(),
+    inboxKeys: new Set<string>(),
+    presenceKeys: new Set<string>(),
+    clientKeys: new Set<string>(),
+    snapshotKeys: new Set<string>(),
+    outboxBySender: new Map<string, Set<string>>(),
+  };
+}
+
+function indexMemoryKey(key: string): void {
+  if (key.startsWith(RATE_LIMIT_GLOBAL_PREFIX)) {
+    rateLimitKeys.add(key);
+    return;
+  }
+  if (!key.startsWith(ROOM_KEY_PREFIX)) {
+    return;
+  }
+  const codeEnd = key.indexOf(":", ROOM_KEY_PREFIX.length);
+  if (codeEnd <= ROOM_KEY_PREFIX.length) {
+    return;
+  }
+  const code = key.slice(ROOM_KEY_PREFIX.length, codeEnd);
+  const rest = key.slice(codeEnd + 1);
+  let roomIndex = roomKeyIndexes.get(code);
+  if (!roomIndex) {
+    roomIndex = createRoomKeyIndex();
+    roomKeyIndexes.set(code, roomIndex);
+  }
+  roomIndex.allKeys.add(key);
+  if (rest === "meta") {
+    roomMetaCodes.add(code);
+  } else if (rest.startsWith(ROOM_INBOX_SEGMENT)) {
+    roomIndex.inboxKeys.add(key);
+  } else if (rest.startsWith(ROOM_PRESENCE_SEGMENT)) {
+    roomIndex.presenceKeys.add(key);
+  } else if (rest.startsWith(ROOM_CLIENT_SEGMENT)) {
+    roomIndex.clientKeys.add(key);
+  } else if (rest.startsWith(ROOM_SNAPSHOT_SEGMENT)) {
+    roomIndex.snapshotKeys.add(key);
+  } else if (rest.startsWith(ROOM_OUTBOX_SEGMENT)) {
+    const senderEnd = rest.indexOf(":", ROOM_OUTBOX_SEGMENT.length);
+    const bucketKey =
+      senderEnd > ROOM_OUTBOX_SEGMENT.length
+        ? rest.slice(ROOM_OUTBOX_SEGMENT.length, senderEnd)
+        : "";
+    let senderKeys = roomIndex.outboxBySender.get(bucketKey);
+    if (!senderKeys) {
+      senderKeys = new Set<string>();
+      roomIndex.outboxBySender.set(bucketKey, senderKeys);
+    }
+    senderKeys.add(key);
+  }
+}
+
+function unindexMemoryKey(key: string): void {
+  if (key.startsWith(RATE_LIMIT_GLOBAL_PREFIX)) {
+    rateLimitKeys.delete(key);
+    return;
+  }
+  if (!key.startsWith(ROOM_KEY_PREFIX)) {
+    return;
+  }
+  const codeEnd = key.indexOf(":", ROOM_KEY_PREFIX.length);
+  if (codeEnd <= ROOM_KEY_PREFIX.length) {
+    return;
+  }
+  const code = key.slice(ROOM_KEY_PREFIX.length, codeEnd);
+  const rest = key.slice(codeEnd + 1);
+  const roomIndex = roomKeyIndexes.get(code);
+  if (!roomIndex) {
+    if (rest === "meta") {
+      roomMetaCodes.delete(code);
+    }
+    return;
+  }
+  roomIndex.allKeys.delete(key);
+  if (rest === "meta") {
+    roomMetaCodes.delete(code);
+  } else if (rest.startsWith(ROOM_INBOX_SEGMENT)) {
+    roomIndex.inboxKeys.delete(key);
+  } else if (rest.startsWith(ROOM_PRESENCE_SEGMENT)) {
+    roomIndex.presenceKeys.delete(key);
+  } else if (rest.startsWith(ROOM_CLIENT_SEGMENT)) {
+    roomIndex.clientKeys.delete(key);
+  } else if (rest.startsWith(ROOM_SNAPSHOT_SEGMENT)) {
+    roomIndex.snapshotKeys.delete(key);
+  } else if (rest.startsWith(ROOM_OUTBOX_SEGMENT)) {
+    const senderEnd = rest.indexOf(":", ROOM_OUTBOX_SEGMENT.length);
+    const bucketKey =
+      senderEnd > ROOM_OUTBOX_SEGMENT.length
+        ? rest.slice(ROOM_OUTBOX_SEGMENT.length, senderEnd)
+        : "";
+    const senderKeys = roomIndex.outboxBySender.get(bucketKey);
+    if (senderKeys) {
+      senderKeys.delete(key);
+      if (senderKeys.size === 0) {
+        roomIndex.outboxBySender.delete(bucketKey);
+      }
+    }
+  }
+  if (roomIndex.allKeys.size === 0) {
+    roomKeyIndexes.delete(code);
+  }
+}
+
+function setMemoryEntry(key: string, entry: MemoryBlobEntry): void {
+  const isNew = !memoryStoreMap.has(key);
+  memoryStoreMap.set(key, entry);
+  if (isNew) {
+    indexMemoryKey(key);
+  }
+}
+
+function deleteMemoryEntry(key: string): boolean {
+  if (!memoryStoreMap.delete(key)) {
+    return false;
+  }
+  unindexMemoryKey(key);
+  return true;
+}
+
+function filterSetByPrefix(keys: Iterable<string>, prefix: string): string[] {
+  const matched: string[] = [];
+  for (const key of keys) {
+    if (key.startsWith(prefix)) {
+      matched.push(key);
+    }
+  }
+  matched.sort();
+  return matched;
+}
+
+function listMemoryKeys(prefix: string): string[] {
+  if (!prefix) {
+    return Array.from(memoryStoreMap.keys()).sort();
+  }
+  if (prefix.startsWith(RATE_LIMIT_GLOBAL_PREFIX)) {
+    if (prefix === RATE_LIMIT_GLOBAL_PREFIX) {
+      return Array.from(rateLimitKeys).sort();
+    }
+    return filterSetByPrefix(rateLimitKeys, prefix);
+  }
+  if (prefix.startsWith(ROOM_KEY_PREFIX)) {
+    const codeEnd = prefix.indexOf(":", ROOM_KEY_PREFIX.length);
+    if (codeEnd > ROOM_KEY_PREFIX.length) {
+      const code = prefix.slice(ROOM_KEY_PREFIX.length, codeEnd);
+      const roomIndex = roomKeyIndexes.get(code);
+      if (!roomIndex) {
+        return [];
+      }
+      const rest = prefix.slice(codeEnd + 1);
+      if (rest.length === 0) {
+        return Array.from(roomIndex.allKeys).sort();
+      }
+      if (rest.startsWith(ROOM_INBOX_SEGMENT)) {
+        return rest.length === ROOM_INBOX_SEGMENT.length
+          ? Array.from(roomIndex.inboxKeys).sort()
+          : filterSetByPrefix(roomIndex.inboxKeys, prefix);
+      }
+      if (rest.startsWith(ROOM_PRESENCE_SEGMENT)) {
+        return rest.length === ROOM_PRESENCE_SEGMENT.length
+          ? Array.from(roomIndex.presenceKeys).sort()
+          : filterSetByPrefix(roomIndex.presenceKeys, prefix);
+      }
+      if (rest.startsWith(ROOM_CLIENT_SEGMENT)) {
+        return rest.length === ROOM_CLIENT_SEGMENT.length
+          ? Array.from(roomIndex.clientKeys).sort()
+          : filterSetByPrefix(roomIndex.clientKeys, prefix);
+      }
+      if (rest.startsWith(ROOM_SNAPSHOT_SEGMENT)) {
+        return rest.length === ROOM_SNAPSHOT_SEGMENT.length
+          ? Array.from(roomIndex.snapshotKeys).sort()
+          : filterSetByPrefix(roomIndex.snapshotKeys, prefix);
+      }
+      if (rest.startsWith(ROOM_OUTBOX_SEGMENT)) {
+        if (rest.length === ROOM_OUTBOX_SEGMENT.length) {
+          const matched: string[] = [];
+          for (const senderKeys of roomIndex.outboxBySender.values()) {
+            for (const key of senderKeys) {
+              matched.push(key);
+            }
+          }
+          matched.sort();
+          return matched;
+        }
+        const senderEnd = rest.indexOf(":", ROOM_OUTBOX_SEGMENT.length);
+        if (senderEnd > ROOM_OUTBOX_SEGMENT.length) {
+          const encodedSender = rest.slice(ROOM_OUTBOX_SEGMENT.length, senderEnd);
+          const senderKeys = roomIndex.outboxBySender.get(encodedSender);
+          if (!senderKeys) {
+            return [];
+          }
+          return senderEnd === rest.length - 1
+            ? Array.from(senderKeys).sort()
+            : filterSetByPrefix(senderKeys, prefix);
+        }
+        return filterSetByPrefix(roomIndex.allKeys, prefix);
+      }
+      return filterSetByPrefix(roomIndex.allKeys, prefix);
+    }
+  }
+  return filterSetByPrefix(memoryStoreMap.keys(), prefix);
+}
 
 function extractRoomCodeFromMetaKey(key: string): string | null {
   if (!key.startsWith(ROOM_KEY_PREFIX) || !key.endsWith(ROOM_META_SUFFIX)) {
@@ -213,13 +437,8 @@ function extractRoomCodeFromMetaKey(key: string): string | null {
 }
 
 function memoryRoomHasJoinedClients(code: string): boolean {
-  const prefix = clientTokenPrefix(code);
-  for (const key of memoryStoreMap.keys()) {
-    if (key.startsWith(prefix)) {
-      return true;
-    }
-  }
-  return false;
+  const roomIndex = roomKeyIndexes.get(code);
+  return roomIndex !== undefined && roomIndex.clientKeys.size > 0;
 }
 
 function isMemoryRoomMetaExpired(code: string, raw: string, now: number): boolean {
@@ -232,12 +451,16 @@ function isMemoryRoomMetaExpired(code: string, raw: string, now: number): boolea
 }
 
 function deleteMemoryRoomKeys(code: string): void {
-  const prefix = roomPrefix(code);
-  for (const key of Array.from(memoryStoreMap.keys())) {
-    if (key.startsWith(prefix)) {
-      memoryStoreMap.delete(key);
-    }
+  const roomIndex = roomKeyIndexes.get(code);
+  if (!roomIndex) {
+    roomMetaCodes.delete(code);
+    return;
   }
+  for (const key of roomIndex.allKeys) {
+    memoryStoreMap.delete(key);
+  }
+  roomMetaCodes.delete(code);
+  roomKeyIndexes.delete(code);
 }
 
 function isRateLimitBucketExpired(key: string, raw: string, now: number): boolean {
@@ -257,42 +480,30 @@ function isRateLimitBucketExpired(key: string, raw: string, now: number): boolea
   }
 }
 
-function countMemoryKeysWithPrefix(prefix: string): number {
-  let count = 0;
-  for (const key of memoryStoreMap.keys()) {
-    if (key.startsWith(prefix)) {
-      count += 1;
-    }
-  }
-  return count;
-}
-
 function countMemoryRooms(): number {
-  let count = 0;
-  for (const key of memoryStoreMap.keys()) {
-    if (extractRoomCodeFromMetaKey(key) !== null) {
-      count += 1;
-    }
-  }
-  return count;
+  return roomMetaCodes.size;
 }
 
 function pruneExpiredMemoryEntries(now: number): void {
   const expiredRoomCodes: string[] = [];
-  for (const [key, entry] of memoryStoreMap.entries()) {
-    const roomCode = extractRoomCodeFromMetaKey(key);
-    if (roomCode !== null) {
-      if (isMemoryRoomMetaExpired(roomCode, entry.value, now)) {
-        expiredRoomCodes.push(roomCode);
-      }
-    } else if (key.startsWith(RATE_LIMIT_GLOBAL_PREFIX)) {
-      if (isRateLimitBucketExpired(key, entry.value, now)) {
-        memoryStoreMap.delete(key);
-      }
+  for (const code of roomMetaCodes) {
+    const entry = memoryStoreMap.get(metaKey(code));
+    if (!entry || isMemoryRoomMetaExpired(code, entry.value, now)) {
+      expiredRoomCodes.push(code);
     }
   }
   for (const code of expiredRoomCodes) {
     deleteMemoryRoomKeys(code);
+  }
+  const expiredRateLimitKeys: string[] = [];
+  for (const key of rateLimitKeys) {
+    const entry = memoryStoreMap.get(key);
+    if (!entry || isRateLimitBucketExpired(key, entry.value, now)) {
+      expiredRateLimitKeys.push(key);
+    }
+  }
+  for (const key of expiredRateLimitKeys) {
+    deleteMemoryEntry(key);
   }
 }
 
@@ -322,7 +533,7 @@ const memoryStore: BlobStoreLike = {
           return { modified: false };
         } else {
           memoryStoreSetCount += 1;
-          memoryStoreMap.set(key, { value, etag: nextMemoryEtag() });
+          setMemoryEntry(key, { value, etag: nextMemoryEtag() });
           return { modified: true };
         }
       } else if (options?.onlyIfMatch !== undefined) {
@@ -335,7 +546,7 @@ const memoryStore: BlobStoreLike = {
         }
       }
       memoryStoreSetCount += 1;
-      memoryStoreMap.set(key, { value, etag: nextMemoryEtag() });
+      setMemoryEntry(key, { value, etag: nextMemoryEtag() });
       return { modified: true };
     }
 
@@ -351,40 +562,34 @@ const memoryStore: BlobStoreLike = {
     if (
       key.startsWith(RATE_LIMIT_GLOBAL_PREFIX) &&
       !memoryStoreMap.has(key) &&
-      countMemoryKeysWithPrefix(RATE_LIMIT_GLOBAL_PREFIX) >= MAX_MEMORY_RATE_LIMIT_KEYS
+      rateLimitKeys.size >= MAX_MEMORY_RATE_LIMIT_KEYS
     ) {
       pruneExpiredMemoryEntries(now);
-      if (countMemoryKeysWithPrefix(RATE_LIMIT_GLOBAL_PREFIX) >= MAX_MEMORY_RATE_LIMIT_KEYS) {
-        for (const existingKey of memoryStoreMap.keys()) {
-          if (existingKey.startsWith(RATE_LIMIT_GLOBAL_PREFIX)) {
-            memoryStoreMap.delete(existingKey);
-            break;
-          }
+      if (rateLimitKeys.size >= MAX_MEMORY_RATE_LIMIT_KEYS) {
+        const oldestKey = rateLimitKeys.values().next().value;
+        if (oldestKey !== undefined) {
+          deleteMemoryEntry(oldestKey);
         }
       }
     }
     memoryStoreSetCount += 1;
-    memoryStoreMap.set(key, { value, etag: nextMemoryEtag() });
+    setMemoryEntry(key, { value, etag: nextMemoryEtag() });
     return { modified: true };
   },
   async delete(key: string): Promise<void> {
-    memoryStoreMap.delete(key);
+    deleteMemoryEntry(key);
   },
   async list(options?: { prefix?: string }): Promise<BlobListResult> {
-    const prefix = options?.prefix ?? "";
-    const keys: string[] = [];
-    for (const key of memoryStoreMap.keys()) {
-      if (!prefix || key.startsWith(prefix)) {
-        keys.push(key);
-      }
-    }
-    keys.sort();
+    const keys = listMemoryKeys(options?.prefix ?? "");
     return { blobs: keys.map((key) => ({ key })) };
   },
 };
 
 export function resetMemoryStoreForTests(): void {
   memoryStoreMap.clear();
+  roomKeyIndexes.clear();
+  roomMetaCodes.clear();
+  rateLimitKeys.clear();
   memoryEtagCounter = 0;
   maxMemoryRooms = DEFAULT_MAX_MEMORY_ROOMS;
   memoryStoreSetCount = 0;
@@ -397,6 +602,7 @@ export function resetMemoryStoreForTests(): void {
   senderPresenceCache.clear();
   roomInboxPendingCounts.clear();
   senderInboxPendingCounts.clear();
+  roomSenderInboxCountKeys.clear();
   inProcessRoomLocks.clear();
   hostSendPruneCounter = 0;
   clientSendPruneCounter = 0;
@@ -407,6 +613,7 @@ export function setStoreForTests(store: BlobStoreLike | null): void {
   senderPresenceCache.clear();
   roomInboxPendingCounts.clear();
   senderInboxPendingCounts.clear();
+  roomSenderInboxCountKeys.clear();
   inProcessRoomLocks.clear();
   hostSendPruneCounter = 0;
   clientSendPruneCounter = 0;
@@ -421,14 +628,7 @@ export function setMaxMemoryRoomsForTests(limit: number): void {
 }
 
 export function listMemoryStoreKeysForTests(prefix = ""): string[] {
-  const keys: string[] = [];
-  for (const key of memoryStoreMap.keys()) {
-    if (!prefix || key.startsWith(prefix)) {
-      keys.push(key);
-    }
-  }
-  keys.sort();
-  return keys;
+  return listMemoryKeys(prefix);
 }
 
 export function getMemoryStoreSetCountForTests(): number {
@@ -953,6 +1153,62 @@ function setBoundedMapEntry<T>(map: Map<string, T>, key: string, value: T, maxSi
   }
 }
 
+function extractRoomCodeFromSenderCountKey(key: string): string | null {
+  const sep = key.indexOf(":");
+  return sep > 0 ? key.slice(0, sep) : null;
+}
+
+function deleteSenderInboxPendingCountKey(senderCountKey: string, knownCode?: string): void {
+  if (!senderInboxPendingCounts.delete(senderCountKey)) {
+    return;
+  }
+  const code = knownCode ?? extractRoomCodeFromSenderCountKey(senderCountKey);
+  if (!code) return;
+  const roomKeys = roomSenderInboxCountKeys.get(code);
+  if (!roomKeys) return;
+  roomKeys.delete(senderCountKey);
+  if (roomKeys.size === 0) {
+    roomSenderInboxCountKeys.delete(code);
+  }
+}
+
+function setSenderInboxPendingCount(code: string, senderCountKey: string, count: number): void {
+  const isNew = !senderInboxPendingCounts.has(senderCountKey);
+  senderInboxPendingCounts.set(senderCountKey, count);
+  if (isNew) {
+    let roomKeys = roomSenderInboxCountKeys.get(code);
+    if (!roomKeys) {
+      roomKeys = new Set<string>();
+      roomSenderInboxCountKeys.set(code, roomKeys);
+    }
+    roomKeys.add(senderCountKey);
+  }
+  while (senderInboxPendingCounts.size > MAX_INBOX_COUNT_ENTRIES) {
+    const oldestKey = senderInboxPendingCounts.keys().next().value;
+    if (oldestKey === undefined) break;
+    deleteSenderInboxPendingCountKey(oldestKey);
+  }
+}
+
+function decrementSenderInboxPendingCount(code: string, senderCountKey: string): void {
+  const current = senderInboxPendingCounts.get(senderCountKey);
+  if (current === undefined) return;
+  if (current <= 1) {
+    deleteSenderInboxPendingCountKey(senderCountKey, code);
+  } else {
+    senderInboxPendingCounts.set(senderCountKey, current - 1);
+  }
+}
+
+function clearRoomSenderInboxPendingCounts(code: string): void {
+  const roomKeys = roomSenderInboxCountKeys.get(code);
+  if (!roomKeys) return;
+  for (const key of roomKeys) {
+    senderInboxPendingCounts.delete(key);
+  }
+  roomSenderInboxCountKeys.delete(code);
+}
+
 function clearRoomCaches(code: string): void {
   const roomKeyPrefix = `${code}:`;
   roomInboxPendingCounts.delete(code);
@@ -961,11 +1217,7 @@ function clearRoomCaches(code: string): void {
       senderPresenceCache.delete(key);
     }
   }
-  for (const key of senderInboxPendingCounts.keys()) {
-    if (key.startsWith(roomKeyPrefix)) {
-      senderInboxPendingCounts.delete(key);
-    }
-  }
+  clearRoomSenderInboxPendingCounts(code);
 }
 
 interface PrelistedSenderKeys {
@@ -2239,12 +2491,7 @@ async function executeHandler(
           // Sync in-memory pending inbox counters with the post-poll inbox state
           if (messages.length === 0) {
             roomInboxPendingCounts.delete(code);
-            const roomKeyPrefix = `${code}:`;
-            for (const key of senderInboxPendingCounts.keys()) {
-              if (key.startsWith(roomKeyPrefix)) {
-                senderInboxPendingCounts.delete(key);
-              }
-            }
+            clearRoomSenderInboxPendingCounts(code);
           } else {
             setBoundedMapEntry(
               roomInboxPendingCounts,
@@ -2256,19 +2503,9 @@ async function executeHandler(
             for (const msg of messages) {
               senderCounts.set(msg.senderId, (senderCounts.get(msg.senderId) ?? 0) + 1);
             }
-            const roomKeyPrefix = `${code}:`;
-            for (const key of senderInboxPendingCounts.keys()) {
-              if (key.startsWith(roomKeyPrefix)) {
-                senderInboxPendingCounts.delete(key);
-              }
-            }
+            clearRoomSenderInboxPendingCounts(code);
             for (const [sid, count] of senderCounts) {
-              setBoundedMapEntry(
-                senderInboxPendingCounts,
-                `${code}:${sid}`,
-                count,
-                MAX_INBOX_COUNT_ENTRIES,
-              );
+              setSenderInboxPendingCount(code, `${code}:${sid}`, count);
             }
           }
 
@@ -2653,11 +2890,10 @@ async function executeHandler(
             (roomInboxPendingCounts.get(code) ?? 0) + 1,
             MAX_INBOX_COUNT_ENTRIES,
           );
-          setBoundedMapEntry(
-            senderInboxPendingCounts,
+          setSenderInboxPendingCount(
+            code,
             senderCountKey,
             (senderInboxPendingCounts.get(senderCountKey) ?? 0) + 1,
-            MAX_INBOX_COUNT_ENTRIES,
           );
           inboxSlotReserved = true;
 
@@ -3016,11 +3252,10 @@ async function executeHandler(
                   finalCommittedQuota.total,
                   MAX_INBOX_COUNT_ENTRIES,
                 );
-                setBoundedMapEntry(
-                  senderInboxPendingCounts,
+                setSenderInboxPendingCount(
+                  code,
                   senderCountKey,
                   finalCommittedQuota.bySenderTag[senderTag] ?? 0,
-                  MAX_INBOX_COUNT_ENTRIES,
                 );
               }
 
@@ -3041,7 +3276,7 @@ async function executeHandler(
           } finally {
             if (inboxSlotReserved && !inboxSlotCommitted) {
               decrementPendingCount(roomInboxPendingCounts, code);
-              decrementPendingCount(senderInboxPendingCounts, senderCountKey);
+              decrementSenderInboxPendingCount(code, senderCountKey);
             }
           }
         }

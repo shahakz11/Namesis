@@ -7,9 +7,12 @@
  */
 
 import { Check, Copy, Eye, EyeOff, Lock, LockOpen, QrCode, Share2, TriangleAlert } from "lucide";
-import { t } from "@/i18n";
+import { registerHeCatalog, t } from "@/i18n";
+import { deferredHeCatalog } from "@/i18n/deferredHe";
 import { buildInviteUrl, isLocalhostUrl } from "@/network/url";
-import { copyToClipboard, el, icon, isShareAbortError, type LucideIconNode } from "../dom";
+import { copyToClipboard, el, icon, type LucideIconNode, shareOrCopy } from "../dom";
+
+registerHeCatalog(deferredHeCatalog);
 
 const COPY_FEEDBACK_MS = 2000;
 
@@ -294,23 +297,18 @@ export function createInvitePanel(options: InvitePanelOptions): InvitePanelHandl
             options.onNotify(t("vNoL"));
             return;
           }
-          if (typeof navigator !== "undefined" && typeof navigator.share === "function") {
-            try {
-              await navigator.share({
-                title: t("vShT", { code: currentRoomCode }),
-                text: t("vShX", { code: currentRoomCode }),
-                url: link,
-              });
-              return;
-            } catch (err) {
-              if (isShareAbortError(err)) {
-                return;
-              }
-              // Share failed — fall back to copy
-            }
+          const outcome = await shareOrCopy(
+            {
+              title: t("vShT", { code: currentRoomCode }),
+              text: t("vShX", { code: currentRoomCode }),
+              url: link,
+            },
+            link,
+          );
+          if (outcome === "shared" || outcome === "aborted") {
+            return;
           }
-          const ok = await copyToClipboard(link);
-          if (ok) {
+          if (outcome === "copied") {
             flashCopiedState(
               shareLinkBtn,
               shareLinkLabel,
@@ -318,8 +316,10 @@ export function createInvitePanel(options: InvitePanelOptions): InvitePanelHandl
               t("vSh"),
               "w-4 h-4 text-emerald-300",
             );
+            options.onNotify(t("vLOk"));
+          } else {
+            options.onNotify(t("vShE"));
           }
-          options.onNotify(ok ? t("vLOk") : t("vShE"));
         },
       },
     },
