@@ -448,6 +448,124 @@ describe("constraints", () => {
       }
     });
 
+    it("matches reference NFD/regex/Set logic across all 16 non-unisex US matchers on all SSA keys and edge cases", async () => {
+      const refLatinLettersOnly = (norm: string): string =>
+        String(norm ?? "")
+          .normalize("NFD")
+          .replace(/[\u0300-\u036f]/g, "")
+          .toLowerCase()
+          .replace(/[^a-z]/g, "");
+
+      const referenceMatchers: Readonly<Record<string, (norm: string) => boolean>> = {
+        starts_a: (norm) => refLatinLettersOnly(norm).startsWith("a"),
+        starts_j: (norm) => refLatinLettersOnly(norm).startsWith("j"),
+        starts_m: (norm) => refLatinLettersOnly(norm).startsWith("m"),
+        starts_s: (norm) => refLatinLettersOnly(norm).startsWith("s"),
+        starts_c: (norm) => refLatinLettersOnly(norm).startsWith("c"),
+        short_4: (norm) => {
+          const len = refLatinLettersOnly(norm).length;
+          return len >= 2 && len <= 4;
+        },
+        long_7: (norm) => refLatinLettersOnly(norm).length >= 7,
+        ends_a: (norm) => refLatinLettersOnly(norm).endsWith("a"),
+        ends_vowel: (norm) => /[aeiou]$/.test(refLatinLettersOnly(norm)),
+        ends_consonant: (norm) => {
+          const s = refLatinLettersOnly(norm);
+          return s.length > 0 && /[^aeiou]$/.test(s);
+        },
+        no_repeated_letters: (norm) => {
+          const s = refLatinLettersOnly(norm);
+          return s.length >= 5 && new Set(s).size === s.length;
+        },
+        has_double_letter: (norm) => /([a-z])\1/.test(refLatinLettersOnly(norm)),
+        no_e_or_a: (norm) => {
+          const s = refLatinLettersOnly(norm);
+          return s.length > 0 && !/[ae]/.test(s);
+        },
+        contains_rare_letter: (norm) => /[qxzv]/.test(refLatinLettersOnly(norm)),
+        ends_y: (norm) => refLatinLettersOnly(norm).endsWith("y"),
+        starts_rare_letter: (norm) => /^[quvxyz]/.test(refLatinLettersOnly(norm)),
+      };
+
+      const nonUnisexUs = US_ROUND_CONSTRAINTS.filter((c) => c.id !== "none" && c.id !== "unisex");
+      expect(nonUnisexUs).toHaveLength(16);
+      expect(Object.keys(referenceMatchers)).toHaveLength(16);
+
+      const edgeInputs = [
+        "",
+        " ",
+        "   ",
+        "-",
+        "---",
+        "'",
+        "123",
+        "a",
+        "A",
+        "aa",
+        "Aa",
+        "aA",
+        "AA",
+        "z",
+        "Z",
+        "alice",
+        "Alice",
+        "ALICE",
+        "   Alice ",
+        "-Aaron",
+        "'Quincy",
+        "  Zoe",
+        "123Alice",
+        "Alice123",
+        "Ángel",
+        "Zoë",
+        "José",
+        "Élodie",
+        "Élodía",
+        "François",
+        "Renée",
+        "Noël",
+        "Chloé",
+        "Inés",
+        "Ürsula",
+        "Ömer",
+        "a\u0301",
+        "a\u0301a",
+        "e\u0301lodie",
+        "aaÉ",
+        "Mary-Ann",
+        "O'Brien",
+        "Anne Marie",
+        "A-J",
+        "O’Connor",
+        "Ægir",
+        "Straße",
+        "דוד",
+        "😀",
+        "😀Alice",
+      ];
+
+      const usaDb = await loadNamesDb("US");
+      const dbKeys = Object.keys(usaDb);
+      expect(dbKeys).toHaveLength(105957);
+
+      const allInputs = [...dbKeys, ...edgeInputs];
+
+      for (const constraint of nonUnisexUs) {
+        const refMatcher = referenceMatchers[constraint.id];
+        expect(refMatcher, `Missing reference matcher for ${constraint.id}`).toBeDefined();
+        if (!refMatcher) continue;
+
+        for (let i = 0; i < allInputs.length; i += 1) {
+          const input = allInputs[i]!;
+          const actual = constraint.matcher(input);
+          const expected = refMatcher(input);
+          if (actual !== expected) {
+            expect(actual, `US "${constraint.id}" mismatch for "${input}"`).toBe(expected);
+          }
+        }
+      }
+    });
+
     it("matches all 18 US constraints accurately across positive, negative, case-folded, and diacritic inputs", () => {
       // Open
       expect(matchesConstraint("Emily", "none", "US")).toBe(true);
