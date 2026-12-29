@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import { brotliDecompressSync } from "node:zlib";
 import tailwindcss from "@tailwindcss/vite";
 import { defineConfig, type Plugin } from "vite";
+import { VitePWA } from "vite-plugin-pwa";
 import type { ViteUserConfig } from "vitest/config";
 import {
   formatShardId,
@@ -240,9 +241,108 @@ function nameInsightsShardsPlugin(): Plugin {
   };
 }
 
+function guardPwaForInMemoryBuild(plugins: readonly Plugin[]): Plugin[] {
+  let writeEnabled = true;
+  const tracker: Plugin = {
+    name: "namesis-pwa-write-guard",
+    configResolved(config) {
+      writeEnabled = config.build.write !== false;
+    },
+  };
+
+  return [
+    tracker,
+    ...plugins.map((plugin) => {
+      const originalCloseBundle = plugin.closeBundle;
+      if (!originalCloseBundle) {
+        return plugin;
+      }
+      if (typeof originalCloseBundle === "function") {
+        return {
+          ...plugin,
+          closeBundle(
+            this: ThisParameterType<typeof originalCloseBundle>,
+            ...args: Parameters<typeof originalCloseBundle>
+          ) {
+            if (!writeEnabled) {
+              return;
+            }
+            return originalCloseBundle.apply(this, args);
+          },
+        };
+      }
+      return {
+        ...plugin,
+        closeBundle: {
+          ...originalCloseBundle,
+          handler(
+            this: ThisParameterType<typeof originalCloseBundle.handler>,
+            ...args: Parameters<typeof originalCloseBundle.handler>
+          ) {
+            if (!writeEnabled) {
+              return;
+            }
+            return originalCloseBundle.handler.apply(this, args);
+          },
+        },
+      };
+    }),
+  ];
+}
+
 export default defineConfig({
   base: "/",
-  plugins: [tailwindcss(), nameInsightsShardsPlugin()],
+  plugins: [
+    tailwindcss(),
+    nameInsightsShardsPlugin(),
+    ...guardPwaForInMemoryBuild(
+      VitePWA({
+        strategies: "generateSW",
+        registerType: "prompt",
+        injectRegister: false,
+        manifest: false,
+        filename: "sw.js",
+        workbox: {
+          globPatterns: [
+            "index.html",
+            "manifest.webmanifest",
+            "favicon.svg",
+            "icon-192.png",
+            "icon-512.png",
+            "apple-touch-icon.png",
+            "assets/*.{js,css}",
+          ],
+          globIgnores: [
+            "**/name-insights-*-shard-*.json",
+            "og-image.*",
+            "robots.txt",
+            "sitemap.xml",
+          ],
+          cleanupOutdatedCaches: true,
+          clientsClaim: false,
+          skipWaiting: false,
+          navigateFallback: "/index.html",
+          navigateFallbackDenylist: [/^\/api(?:\/|$)/, /^\/sitemap\.xml$/, /^\/robots\.txt$/],
+          runtimeCaching: [
+            {
+              urlPattern: /\/assets\/name-insights-[a-z]+-shard-\d+(?:-[^./]+)?\.json$/i,
+              handler: "CacheFirst",
+              options: {
+                cacheName: "namesis-name-insights-shards-v1",
+                expiration: {
+                  maxEntries: 64,
+                  maxAgeSeconds: 2_592_000,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
+          ],
+        },
+      }),
+    ),
+  ],
   resolve: {
     alias: {
       "@": resolve(import.meta.dirname, "src"),

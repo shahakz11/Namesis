@@ -2,11 +2,13 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vitest";
 import {
+  canRegisterServiceWorker,
   initAppBootstrap,
   isBenignRuntimeError,
   type NamesisBootController,
   PRELOAD_RELOAD_COOLDOWN_MS,
   PRELOAD_RELOAD_STORAGE_KEY,
+  registerAppServiceWorker,
   renderStartupRecoveryCard,
   resolveRecoveryLocale,
   showRuntimeRecoveryBanner,
@@ -523,6 +525,76 @@ describe("src/main.ts startup & runtime error recovery", () => {
     const cardHe = renderStartupRecoveryCard(root, vi.fn());
     expect(cardHe.getAttribute("dir")).toBe("rtl");
     expect(cardHe.textContent).toContain("המשחק לא נטען");
+  });
+
+  it("guards service worker registration in Vitest and registers /sw.js with updateViaCache: none when enabled", async () => {
+    const fakeRegistration = {} as ServiceWorkerRegistration;
+    const registerSpy = vi.fn(async () => fakeRegistration);
+    const originalDescriptor = Object.getOwnPropertyDescriptor(navigator, "serviceWorker");
+
+    Object.defineProperty(navigator, "serviceWorker", {
+      configurable: true,
+      value: { register: registerSpy },
+    });
+
+    try {
+      // Guarded by default in Vitest
+      expect(canRegisterServiceWorker()).toBe(false);
+      await expect(registerAppServiceWorker()).resolves.toBeNull();
+      expect(registerSpy).not.toHaveBeenCalled();
+
+      // Registers cleanly when browser environment + allowInTest are active
+      expect(canRegisterServiceWorker({ allowInTest: true })).toBe(true);
+      await expect(registerAppServiceWorker({ allowInTest: true })).resolves.toBe(fakeRegistration);
+      expect(registerSpy).toHaveBeenCalledWith("/sw.js", {
+        scope: "/",
+        updateViaCache: "none",
+      });
+
+      // Swallows registration rejections safely
+      registerSpy.mockRejectedValueOnce(new Error("SecurityError"));
+      await expect(registerAppServiceWorker({ allowInTest: true })).resolves.toBeNull();
+    } finally {
+      if (originalDescriptor) {
+        Object.defineProperty(navigator, "serviceWorker", originalDescriptor);
+      } else {
+        delete (navigator as { serviceWorker?: unknown }).serviceWorker;
+      }
+    }
+  });
+
+  it("posts SKIP_WAITING to a waiting service worker only when vite:preloadError triggers an allowed reload", async () => {
+    const postMessageSpy = vi.fn();
+    const fakeRegistration = {
+      waiting: { postMessage: postMessageSpy },
+    } as unknown as ServiceWorkerRegistration;
+    const reloadSpy = vi.fn();
+    let inActiveRun = true;
+
+    cleanup = initAppBootstrap({
+      mount: vi.fn(() =>
+        Object.assign(() => {}, {
+          hasActiveUnpersistedSession: () => inActiveRun,
+        }),
+      ),
+      reload: reloadSpy,
+      registerServiceWorker: async () => fakeRegistration,
+    });
+
+    // Wait for registerServiceWorker promise microtask
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Active Solo/Daily run -> must NOT post SKIP_WAITING or reload
+    window.dispatchEvent(new Event("vite:preloadError", { cancelable: true }));
+    expect(postMessageSpy).not.toHaveBeenCalled();
+    expect(reloadSpy).not.toHaveBeenCalled();
+
+    // Returned to Home -> posts SKIP_WAITING and reloads once
+    inActiveRun = false;
+    window.dispatchEvent(new Event("vite:preloadError", { cancelable: true }));
+    expect(postMessageSpy).toHaveBeenCalledWith({ type: "SKIP_WAITING" });
+    expect(reloadSpy).toHaveBeenCalledTimes(1);
   });
 });
 
