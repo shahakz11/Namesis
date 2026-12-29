@@ -9,7 +9,18 @@
  * - Solo Quick Play, Host-Also-Plays toggle, Smart Bots, PeerJS/local transports
  */
 
-import { ArrowRight, CircleHelp, Eye, Lock, LockOpen, QrCode, Volume2, VolumeX, X } from "lucide";
+import {
+  ArrowRight,
+  CircleHelp,
+  Eye,
+  Lock,
+  LockOpen,
+  QrCode,
+  Volume2,
+  VolumeX,
+  WifiOff,
+  X,
+} from "lucide";
 import type { PlayCueOptions, SoundController } from "@/audio";
 import { getLoadedNamesDb, NAMES_DB_COUNT } from "@/data/namesMeta";
 import {
@@ -124,6 +135,7 @@ import {
   createScreenRecoveryCard,
   type ScreenRecoveryCardView,
 } from "./components/screenRecoveryCard";
+import { createConnectivityController } from "./connectivity";
 import { el, icon, stopConfetti } from "./dom";
 import {
   audioLoader,
@@ -1070,6 +1082,7 @@ export function mountNamesisApp(
   const toastRegion = toastController.element;
   const showToast = toastController.showToast;
   const syncToastBottomOffset = toastController.syncBottomOffset;
+  const connectivity = createConnectivityController();
 
   // Persistent Header Chrome (Mute toggle NEVER re-renders `#screen-mount`!)
   const backBtnLabel = el("span", { text: t("nav.exit") });
@@ -1206,6 +1219,29 @@ export function mountNamesisApp(
     icon(Eye, "w-3.5 h-3.5 text-cyan-300 shrink-0"),
     headerSpectatorCountLabel,
   );
+
+  const headerOfflineLabel = el("span", { text: t("offB") });
+  const headerOfflinePill = el(
+    "div",
+    {
+      id: "header-offline-pill",
+      className:
+        "min-h-[36px] px-2.5 sm:px-3 rounded-xl bg-amber-500/15 border border-amber-400/45 text-amber-200 text-xs font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0",
+      attrs: { title: t("offT"), hidden: !connectivity.isOffline() },
+      dataset: { offlineIndicator: "true" },
+    },
+    icon(WifiOff, "w-3.5 h-3.5 text-amber-300 shrink-0"),
+    headerOfflineLabel,
+  );
+
+  const syncOfflineIndicator = (): void => {
+    const offline = connectivity.isOffline();
+    headerOfflineLabel.textContent = t("offB");
+    headerOfflinePill.setAttribute("title", t("offT"));
+    headerOfflinePill.hidden = !offline;
+    headerOfflinePill.dataset.offline = String(offline);
+  };
+  syncOfflineIndicator();
 
   const headerLockBtn = el("button", {
     id: "btn-header-room-lock",
@@ -1368,6 +1404,7 @@ export function mountNamesisApp(
       headerBrand,
       headerRoomPill,
       headerSpectatorPill,
+      headerOfflinePill,
     ),
     el(
       "div",
@@ -3707,6 +3744,14 @@ export function mountNamesisApp(
     );
   };
 
+  const blockOfflinePartyAction = (): boolean => {
+    if (!connectivity.isOffline()) return false;
+    sound.unlock();
+    mountedView?.home?.setOffline(true);
+    showToast(t("offP"));
+    return true;
+  };
+
   const createHostSession = (options: {
     soloMode: boolean;
     initialNickname?: string;
@@ -3721,6 +3766,7 @@ export function mountNamesisApp(
       nickname: string;
     };
   }): void => {
+    if (!options.soloMode && blockOfflinePartyAction()) return;
     sound.unlock();
     teardownTransports();
     clearKickBlocklist();
@@ -3867,6 +3913,7 @@ export function mountNamesisApp(
   };
 
   const resumeHostSession = (saved: SavedHostSession): void => {
+    if (blockOfflinePartyAction()) return;
     sound.unlock();
     teardownTransports();
 
@@ -4098,6 +4145,17 @@ export function mountNamesisApp(
     chosenAvatar?: PlayerAvatar,
     options: { allowFreshFallback?: boolean; asSpectator?: boolean } = {},
   ): void => {
+    if (connectivity.isOffline()) {
+      sound.unlock();
+      homeError = t("offJ");
+      homeErrorField = null;
+      homeCanSpectate = false;
+      homeSpectatorCount = 0;
+      mountedView?.home?.setOffline(true);
+      mountedView?.home?.updateJoinStatus(false, homeError, null);
+      showToast(homeError);
+      return;
+    }
     const allowFreshFallback = options.allowFreshFallback ?? true;
     const asSpectator = Boolean(options.asSpectator);
     sound.unlock();
@@ -4987,6 +5045,7 @@ export function mountNamesisApp(
       screenMountGeneration += 1;
       const targetKey = "home";
       if (mountedView?.key === targetKey) {
+        mountedView.home?.setOffline(connectivity.isOffline());
         mountedView.home?.updateJoinStatus(isJoining, homeError, homeErrorField, {
           canSpectate: homeCanSpectate,
           spectatorCount: homeSpectatorCount,
@@ -5059,6 +5118,7 @@ export function mountNamesisApp(
           pendingDailyChallengeCompleted,
           dbCount: dbByCountry.get(DEFAULT_COUNTRY_CODE)?.getCount() ?? NAMES_DB_COUNT,
           selectedCountry: selectedHomeCountry,
+          isOffline: connectivity.isOffline(),
         },
         {
           onSoloQuickPlay: (nickname) =>
@@ -5709,6 +5769,7 @@ export function mountNamesisApp(
     lastHeaderLockState = null;
     syncLangSwitcherButton();
     syncMuteButton();
+    syncOfflineIndicator();
     unmountCurrentView();
 
     isLocaleRerender = true;
@@ -5782,6 +5843,19 @@ export function mountNamesisApp(
     }
   }
 
+  // React to browser online/offline transitions without remounting `#screen-mount`
+  const unsubscribeConnectivity = connectivity.subscribe((online) => {
+    if (disposed) return;
+    syncOfflineIndicator();
+    announcePolite(t(online ? "onA" : "offA"));
+    mountedView?.home?.setOffline(!online);
+    if (online && homeError === t("offJ")) {
+      homeError = "";
+      homeErrorField = null;
+      mountedView?.home?.updateJoinStatus(isJoining, "", null);
+    }
+  });
+
   // Auto-rejoin seamlessly when URL ?room=CODE matches a confirmed saved player session
   if (
     savedSession &&
@@ -5806,6 +5880,8 @@ export function mountNamesisApp(
   const dispose = (): void => {
     disposed = true;
     unsubscribeLocale();
+    unsubscribeConnectivity();
+    connectivity.dispose();
     screenMountGeneration += 1;
     modalGeneration += 1;
     transportGeneration += 1;

@@ -1,0 +1,481 @@
+// @vitest-environment jsdom
+/**
+ * Unit tests for reactive connectivity controller (`src/ui/connectivity.ts`),
+ * persistent top-bar offline indicator, Home screen offline soft-gating,
+ * app-level multiplayer offline guards, and localized offline Name Insights card recovery.
+ */
+
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { NameInsights } from "@/data/nameInsights";
+import { resetI18nForTests, setLocale, t } from "@/i18n";
+import { getActiveAnnouncerElement } from "./announcer";
+import { mountNamesisApp } from "./app";
+import { createNameInsightsCard } from "./components/nameInsightsCard";
+import { createConnectivityController, isBrowserOffline } from "./connectivity";
+import { createHomeScreen } from "./screens/home";
+
+const hostTransportStartMock = vi.fn();
+const clientTransportJoinMock = vi.fn();
+
+vi.mock("@/network/hostTransport", () => ({
+  createHostTransport: vi.fn(() => ({
+    start: hostTransportStartMock,
+    broadcastRoom: vi.fn(),
+    sendToPlayer: vi.fn(),
+    reconnect: vi.fn(),
+    dispose: vi.fn(),
+  })),
+}));
+
+vi.mock("@/network/clientTransport", () => ({
+  createClientTransport: vi.fn(() => ({
+    join: clientTransportJoinMock,
+    sendGuess: vi.fn(),
+    sendReady: vi.fn(),
+    sendReaction: vi.fn(),
+    leave: vi.fn(),
+    dispose: vi.fn(),
+  })),
+}));
+
+vi.mock("qrcode", () => ({
+  default: {
+    toDataURL: vi.fn(async () => "data:image/png;base64,MOCK_QR"),
+  },
+}));
+
+vi.mock("canvas-confetti", () => {
+  const confettiFn = vi.fn(() => null);
+  const confettiMock = Object.assign(confettiFn, {
+    create: vi.fn(() => confettiFn),
+  });
+  return {
+    default: confettiMock,
+  };
+});
+
+function setNavigatorOnLine(value: boolean): void {
+  Object.defineProperty(window.navigator, "onLine", {
+    configurable: true,
+    get: () => value,
+  });
+}
+
+async function flushMicrotasks(turns = 6): Promise<void> {
+  for (let i = 0; i < turns; i += 1) {
+    await Promise.resolve();
+  }
+}
+
+const SAMPLE_INSIGHTS: NameInsights = {
+  name: "נועה",
+  total: 42_500,
+  gender: { male: 200, female: 42_300 },
+  peakYear: 2004,
+  peakYearCount: 1_850,
+  decades: [
+    { label: "שנות ה-1990", shortLabel: "1990׳", startYear: 1990, endYear: 1999, count: 9_000 },
+    { label: "שנות ה-2000", shortLabel: "2000׳", startYear: 2000, endYear: 2009, count: 18_000 },
+  ],
+};
+
+describe("Connectivity Controller, Offline Gating & Insights Recovery", () => {
+  beforeEach(() => {
+    setNavigatorOnLine(true);
+    window.history.replaceState({}, "", "/");
+    localStorage.clear();
+    sessionStorage.clear();
+    resetI18nForTests();
+    hostTransportStartMock.mockClear();
+    clientTransportJoinMock.mockClear();
+    document.body.replaceChildren();
+  });
+
+  afterEach(() => {
+    setNavigatorOnLine(true);
+    document.body.replaceChildren();
+    vi.restoreAllMocks();
+  });
+
+  describe("createConnectivityController", () => {
+    it("reads initial navigator.onLine state and notifies subscribers on transitions", () => {
+      setNavigatorOnLine(false);
+      expect(isBrowserOffline()).toBe(true);
+
+      const controller = createConnectivityController();
+      expect(controller.isOffline()).toBe(true);
+      expect(controller.isOnline()).toBe(false);
+
+      const events: boolean[] = [];
+      const unsubscribe = controller.subscribe((online) => {
+        events.push(online);
+      });
+
+      // Duplicate offline event should not notify
+      window.dispatchEvent(new Event("offline"));
+      expect(events).toEqual([]);
+
+      // Transition to online
+      setNavigatorOnLine(true);
+      window.dispatchEvent(new Event("online"));
+      expect(controller.isOnline()).toBe(true);
+      expect(controller.isOffline()).toBe(false);
+      expect(events).toEqual([true]);
+
+      // Transition back to offline
+      setNavigatorOnLine(false);
+      window.dispatchEvent(new Event("offline"));
+      expect(controller.isOffline()).toBe(true);
+      expect(events).toEqual([true, false]);
+
+      // Unsubscribed listener receives no more notifications
+      unsubscribe();
+      setNavigatorOnLine(true);
+      window.dispatchEvent(new Event("online"));
+      expect(events).toEqual([true, false]);
+
+      controller.dispose();
+    });
+
+    it("removes window online/offline listeners completely on dispose", () => {
+      const addSpy = vi.spyOn(window, "addEventListener");
+      const removeSpy = vi.spyOn(window, "removeEventListener");
+
+      const controller = createConnectivityController();
+      const onlineAdded = addSpy.mock.calls.filter(([type]) => type === "online");
+      const offlineAdded = addSpy.mock.calls.filter(([type]) => type === "offline");
+      expect(onlineAdded).toHaveLength(1);
+      expect(offlineAdded).toHaveLength(1);
+
+      const listener = vi.fn();
+      controller.subscribe(listener);
+      controller.dispose();
+
+      const onlineRemoved = removeSpy.mock.calls.filter(([type]) => type === "online");
+      const offlineRemoved = removeSpy.mock.calls.filter(([type]) => type === "offline");
+      expect(onlineRemoved).toHaveLength(1);
+      expect(offlineRemoved).toHaveLength(1);
+      expect(onlineRemoved[0]?.[1]).toBe(onlineAdded[0]?.[1]);
+      expect(offlineRemoved[0]?.[1]).toBe(offlineAdded[0]?.[1]);
+
+      // Events after dispose do nothing
+      window.dispatchEvent(new Event("offline"));
+      expect(listener).not.toHaveBeenCalled();
+
+      // Idempotent second dispose
+      controller.dispose();
+      expect(removeSpy.mock.calls.filter(([type]) => type === "online")).toHaveLength(1);
+    });
+  });
+
+  describe("HomeScreenView.setOffline", () => {
+    it("soft-gates multiplayer & resume buttons, preserves inputs, keeps Solo/Daily active, and recovers", () => {
+      const onSoloQuickPlay = vi.fn();
+      const onStartDailyChallenge = vi.fn();
+      const onCreateHostRoom = vi.fn();
+      const onJoinRoom = vi.fn();
+
+      const homeView = createHomeScreen(
+        {
+          initialRoomCode: "K7P2M",
+          initialNickname: "דניאל",
+          isDeepLinked: false,
+          isJoining: false,
+          errorMessage: "שגיאה בחיבור",
+          errorField: "form",
+          resumeSession: { roomCode: "ABCD", nickname: "דניאל" },
+          resumeHostSession: {
+            roomCode: "HOST1",
+            phase: "lobby",
+            round: 1,
+            roundsCount: 5,
+            playerCount: 3,
+          },
+          dailyChallenge: {
+            country: "IL",
+            dateKey: "2026-12-28",
+            puzzleNumber: 42,
+            currentStreak: 2,
+            bestStreak: 5,
+            todayResult: null,
+          },
+        },
+        {
+          onSoloQuickPlay,
+          onStartDailyChallenge,
+          onCreateHostRoom,
+          onJoinRoom,
+          onClearDeepLink: vi.fn(),
+        },
+      );
+      document.body.appendChild(homeView.element);
+
+      const roomInput = homeView.element.querySelector<HTMLInputElement>("#inp-room");
+      const nickInput = homeView.element.querySelector<HTMLInputElement>("#inp-nick");
+      const createRoomBtn = homeView.element.querySelector<HTMLButtonElement>("#btn-create-room");
+      const joinRoomBtn = homeView.element.querySelector<HTMLButtonElement>("#btn-join-room");
+      const spectateBtn = homeView.element.querySelector<HTMLButtonElement>("#btn-join-spectator");
+      const createFromErrorBtn = homeView.element.querySelector<HTMLButtonElement>(
+        "#btn-home-create-from-error",
+      );
+      const resumeHostBtn = homeView.element.querySelector<HTMLButtonElement>(
+        "#btn-resume-host-session",
+      );
+      const resumePlayerBtn =
+        homeView.element.querySelector<HTMLButtonElement>("#btn-resume-session");
+      const soloBtn = homeView.element.querySelector<HTMLButtonElement>("#btn-solo-quick-play");
+      const dailyBtn = homeView.element.querySelector<HTMLButtonElement>("#btn-daily-challenge");
+      const dailyHubBtn = homeView.element.querySelector<HTMLButtonElement>("#btn-daily-hub");
+      const partyNotice = homeView.element.querySelector<HTMLElement>("#home-party-offline-notice");
+      const joinNotice = homeView.element.querySelector<HTMLElement>("#home-join-offline-notice");
+
+      expect(roomInput).not.toBeNull();
+      expect(nickInput).not.toBeNull();
+      if (roomInput) roomInput.value = "XYZ9";
+      if (nickInput) nickInput.value = "נועה";
+
+      // Toggle offline
+      homeView.setOffline(true);
+
+      const gatedButtons = [
+        createRoomBtn,
+        joinRoomBtn,
+        spectateBtn,
+        createFromErrorBtn,
+        resumeHostBtn,
+        resumePlayerBtn,
+      ];
+      for (const btn of gatedButtons) {
+        expect(btn).not.toBeNull();
+        expect(btn?.disabled).toBe(true);
+        expect(btn?.getAttribute("aria-disabled")).toBe("true");
+      }
+
+      // Notices visible
+      expect(partyNotice?.hidden).toBe(false);
+      expect(joinNotice?.hidden).toBe(false);
+
+      // Solo and Daily remain enabled and clickable
+      expect(soloBtn?.disabled).toBe(false);
+      expect(dailyBtn?.disabled).toBe(false);
+      expect(dailyHubBtn?.disabled).toBe(false);
+      soloBtn?.click();
+      dailyBtn?.click();
+      expect(onSoloQuickPlay).toHaveBeenCalledTimes(1);
+      expect(onStartDailyChallenge).toHaveBeenCalledTimes(1);
+
+      // Input values preserved
+      expect(roomInput?.value).toBe("XYZ9");
+      expect(nickInput?.value).toBe("נועה");
+
+      // Toggle back online -> all gated controls recover
+      homeView.setOffline(false);
+
+      for (const btn of gatedButtons) {
+        expect(btn?.disabled).toBe(false);
+        expect(btn?.getAttribute("aria-disabled")).toBeNull();
+      }
+      expect(partyNotice?.hidden).toBe(true);
+      expect(joinNotice?.hidden).toBe(true);
+      expect(roomInput?.value).toBe("XYZ9");
+      expect(nickInput?.value).toBe("נועה");
+
+      homeView.dispose?.();
+    });
+  });
+
+  describe("App-level top-bar indicator, announcements, and multiplayer offline guards", () => {
+    it("toggles top-bar offline pill, announces politely, preserves Home DOM/inputs, and recovers", () => {
+      const root = document.createElement("div");
+      document.body.appendChild(root);
+      const disposeApp = mountNamesisApp(root);
+
+      const offlinePill = root.querySelector<HTMLElement>("#header-offline-pill");
+      const mainMount = root.querySelector<HTMLElement>("#main-content");
+      const initialHomeChild = mainMount?.firstElementChild ?? null;
+      const roomInput = root.querySelector<HTMLInputElement>("#inp-room");
+      const nickInput = root.querySelector<HTMLInputElement>("#inp-nick");
+
+      expect(offlinePill).not.toBeNull();
+      expect(offlinePill?.hidden).toBe(true);
+      if (roomInput) roomInput.value = "ROOM9";
+      if (nickInput) nickInput.value = "שחקן1";
+
+      // Go offline
+      setNavigatorOnLine(false);
+      window.dispatchEvent(new Event("offline"));
+
+      expect(offlinePill?.hidden).toBe(false);
+      expect(offlinePill?.textContent).toContain(t("offB"));
+      expect(mainMount?.firstElementChild).toBe(initialHomeChild);
+      expect(roomInput?.value).toBe("ROOM9");
+      expect(nickInput?.value).toBe("שחקן1");
+      expect(root.querySelector<HTMLButtonElement>("#btn-create-room")?.disabled).toBe(true);
+      expect(root.querySelector<HTMLButtonElement>("#btn-join-room")?.disabled).toBe(true);
+      expect(root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")?.disabled).toBe(false);
+
+      const announcer = getActiveAnnouncerElement();
+      expect(announcer?.textContent).toContain(t("offA"));
+
+      // Return online
+      setNavigatorOnLine(true);
+      window.dispatchEvent(new Event("online"));
+
+      expect(offlinePill?.hidden).toBe(true);
+      expect(mainMount?.firstElementChild).toBe(initialHomeChild);
+      expect(roomInput?.value).toBe("ROOM9");
+      expect(nickInput?.value).toBe("שחקן1");
+      expect(root.querySelector<HTMLButtonElement>("#btn-create-room")?.disabled).toBe(false);
+      expect(root.querySelector<HTMLButtonElement>("#btn-join-room")?.disabled).toBe(false);
+      expect(announcer?.textContent).toContain(t("onA"));
+
+      disposeApp();
+    });
+
+    it("guards multiplayer join while offline without starting transports, while Solo Quick Play still works", async () => {
+      setNavigatorOnLine(false);
+      const root = document.createElement("div");
+      document.body.appendChild(root);
+      const disposeApp = mountNamesisApp(root);
+
+      const offlinePill = root.querySelector<HTMLElement>("#header-offline-pill");
+      expect(offlinePill?.hidden).toBe(false);
+
+      // Submit join form programmatically while offline
+      const roomInput = root.querySelector<HTMLInputElement>("#inp-room");
+      const nickInput = root.querySelector<HTMLInputElement>("#inp-nick");
+      const joinForm = root.querySelector<HTMLFormElement>("form");
+      if (roomInput) roomInput.value = "K7P2M";
+      if (nickInput) nickInput.value = "דניאל";
+      joinForm?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      await flushMicrotasks();
+
+      expect(clientTransportJoinMock).not.toHaveBeenCalled();
+      expect(hostTransportStartMock).not.toHaveBeenCalled();
+      expect(root.querySelector("#home-error-text")?.textContent).toContain(t("offJ"));
+
+      // Solo Quick Play still starts a local session while offline
+      const soloBtn = root.querySelector<HTMLButtonElement>("#btn-solo-quick-play");
+      expect(soloBtn?.disabled).toBe(false);
+      soloBtn?.click();
+      await flushMicrotasks(12);
+
+      expect(hostTransportStartMock).not.toHaveBeenCalled();
+      expect(root.querySelector("#btn-exit-room")?.hasAttribute("hidden")).toBe(false);
+
+      disposeApp();
+    });
+
+    it("cleans up connectivity listeners when mountNamesisApp is disposed", () => {
+      const addSpy = vi.spyOn(window, "addEventListener");
+      const removeSpy = vi.spyOn(window, "removeEventListener");
+
+      const root = document.createElement("div");
+      document.body.appendChild(root);
+      const disposeApp = mountNamesisApp(root);
+
+      const onlineAddedCount = addSpy.mock.calls.filter(([type]) => type === "online").length;
+      const offlineAddedCount = addSpy.mock.calls.filter(([type]) => type === "offline").length;
+      expect(onlineAddedCount).toBeGreaterThanOrEqual(1);
+      expect(offlineAddedCount).toBeGreaterThanOrEqual(1);
+
+      disposeApp();
+
+      const onlineRemovedCount = removeSpy.mock.calls.filter(([type]) => type === "online").length;
+      const offlineRemovedCount = removeSpy.mock.calls.filter(
+        ([type]) => type === "offline",
+      ).length;
+      expect(onlineRemovedCount).toBe(onlineAddedCount);
+      expect(offlineRemovedCount).toBe(offlineAddedCount);
+    });
+  });
+
+  describe("createNameInsightsCard offline copy and reconnect recovery", () => {
+    it("renders localized Hebrew (IL / CBS) offline copy and auto-reloads when online fires", async () => {
+      setNavigatorOnLine(false);
+      let shouldFail = true;
+      const loader = vi.fn(async () => {
+        if (shouldFail) {
+          throw new TypeError("Failed to fetch");
+        }
+        return SAMPLE_INSIGHTS;
+      });
+
+      const card = createNameInsightsCard({
+        country: "IL",
+        candidates: [{ name: "נועה", playerNames: ["דניאל"], isWinner: true }],
+        loader,
+      });
+      document.body.appendChild(card.element);
+      await flushMicrotasks();
+
+      const offlineErrorEl = card.element.querySelector("[data-insights-offline-error='true']");
+      expect(offlineErrorEl).not.toBeNull();
+      expect(offlineErrorEl?.textContent).toContain("אין חיבור לאינטרנט");
+      expect(offlineErrorEl?.textContent).toContain("למ״ס");
+      expect(loader).toHaveBeenCalledTimes(1);
+
+      // Reconnect -> card automatically reloads and renders insights
+      shouldFail = false;
+      setNavigatorOnLine(true);
+      window.dispatchEvent(new Event("online"));
+      await flushMicrotasks();
+
+      expect(loader).toHaveBeenCalledTimes(2);
+      expect(card.element.querySelector("[data-insights-error='true']")).toBeNull();
+      expect(card.element.textContent).toContain("42,500");
+
+      card.dispose();
+    });
+
+    it("renders localized English (US / SSA) offline copy when offline in US mode", async () => {
+      await setLocale("en", { persist: false });
+      setNavigatorOnLine(false);
+
+      const loader = vi.fn(async () => {
+        throw new TypeError("Failed to fetch");
+      });
+
+      const card = createNameInsightsCard({
+        country: "US",
+        candidates: [{ name: "Olivia", playerNames: ["Alex"], isWinner: true }],
+        loader,
+      });
+      document.body.appendChild(card.element);
+      await flushMicrotasks();
+
+      const offlineErrorEl = card.element.querySelector("[data-insights-offline-error='true']");
+      expect(offlineErrorEl).not.toBeNull();
+      expect(offlineErrorEl?.textContent).toContain("You're offline");
+      expect(offlineErrorEl?.textContent).toContain("SSA");
+
+      card.dispose();
+    });
+
+    it("still renders cached insights normally while offline and cleans up online listener on dispose", async () => {
+      setNavigatorOnLine(false);
+      const addSpy = vi.spyOn(window, "addEventListener");
+      const removeSpy = vi.spyOn(window, "removeEventListener");
+
+      const loader = vi.fn(async () => SAMPLE_INSIGHTS);
+      const card = createNameInsightsCard({
+        country: "IL",
+        candidates: [{ name: "נועה", playerNames: ["דניאל"], isWinner: true }],
+        loader,
+      });
+      document.body.appendChild(card.element);
+      await flushMicrotasks();
+
+      expect(card.element.querySelector("[data-insights-error='true']")).toBeNull();
+      expect(card.element.textContent).toContain("42,500");
+
+      card.dispose();
+
+      const onlineAdded = addSpy.mock.calls.filter(([type]) => type === "online");
+      const onlineRemoved = removeSpy.mock.calls.filter(([type]) => type === "online");
+      expect(onlineAdded).toHaveLength(1);
+      expect(onlineRemoved).toHaveLength(1);
+      expect(onlineRemoved[0]?.[1]).toBe(onlineAdded[0]?.[1]);
+    });
+  });
+});

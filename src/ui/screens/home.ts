@@ -25,6 +25,7 @@ import {
   Sparkles,
   SquarePen,
   Users,
+  WifiOff,
   X,
 } from "lucide";
 import { getCountryMeta } from "@/data/countryMeta";
@@ -135,6 +136,7 @@ export interface HomeScreenState {
   pendingDailyChallengeCompleted?: boolean;
   dbCount?: number;
   selectedCountry?: GameCountry;
+  isOffline?: boolean;
 }
 
 export interface HomeScreenView {
@@ -145,6 +147,7 @@ export interface HomeScreenView {
     errorField?: HomeJoinErrorField,
     options?: HomeJoinStatusOptions,
   ) => void;
+  setOffline: (offline: boolean) => void;
   clearResumeSession: () => void;
   clearDeepLink: (options?: { preserveRoomCode?: boolean }) => void;
   focusPrimaryInput: () => void;
@@ -581,6 +584,22 @@ export function createHomeScreen(
     el("span", { text: t("home.spectateBtn") }),
   );
 
+  const createOfflineNotice = (id: string, kind: "join" | "party", text: string): HTMLElement =>
+    el(
+      "div",
+      {
+        id,
+        className:
+          "rounded-2xl border border-amber-400/40 bg-amber-500/12 px-3.5 py-2.5 text-xs sm:text-sm font-semibold text-amber-200 flex items-start gap-2 leading-relaxed",
+        attrs: { hidden: true },
+        dataset: { homeOfflineNotice: kind },
+      },
+      icon(WifiOff, "w-4 h-4 text-amber-300 shrink-0 mt-0.5"),
+      el("span", { text }),
+    );
+
+  const joinOfflineNotice = createOfflineNotice("home-join-offline-notice", "join", t("offJ"));
+
   const joinForm = el(
     "form",
     {
@@ -593,6 +612,7 @@ export function createHomeScreen(
         },
       },
     },
+    joinOfflineNotice,
     roomFieldWrapper,
     el(
       "div",
@@ -675,13 +695,15 @@ export function createHomeScreen(
     {
       id: "btn-create-room",
       className:
-        "w-full min-h-[52px] rounded-2xl bg-slate-800/85 hover:bg-slate-700/85 border border-slate-600/70 text-white font-bold text-base px-5 inline-flex items-center justify-center gap-2.5 transition",
+        "w-full min-h-[52px] rounded-2xl bg-slate-800/85 hover:bg-slate-700/85 disabled:opacity-45 disabled:cursor-not-allowed border border-slate-600/70 text-white font-bold text-base px-5 inline-flex items-center justify-center gap-2.5 transition",
       attrs: { type: "button" },
       on: { click: () => callbacks.onCreateHostRoom() },
     },
     icon(Crown, "w-5 h-5 text-amber-300"),
     el("span", { text: t("home.createRoomBtn") }),
   );
+
+  const partyOfflineNotice = createOfflineNotice("home-party-offline-notice", "party", t("offP"));
 
   let soloStatsStrip: HTMLElement | null = null;
   if (initial.soloCareerStats && initial.soloCareerStats.gamesPlayed >= 1) {
@@ -735,7 +757,7 @@ export function createHomeScreen(
       ),
       soloStatsStrip,
     ),
-    el("div", { className: "flex flex-col gap-3.5" }, soloBtn, createHostBtn),
+    el("div", { className: "flex flex-col gap-3.5" }, soloBtn, createHostBtn, partyOfflineNotice),
   );
 
   // Hero Header & Country Selector
@@ -1200,12 +1222,58 @@ export function createHomeScreen(
     deepLinked ? dailyCard : null,
   );
 
+  let currentIsJoining = Boolean(initial.isJoining);
+  let isOffline = Boolean(initial.isOffline);
+
+  const setGatedButtonState = (
+    button: HTMLButtonElement | null,
+    disabled: boolean,
+    ariaDisabled: boolean,
+  ): void => {
+    if (!button) return;
+    button.disabled = disabled;
+    if (ariaDisabled) {
+      button.setAttribute("aria-disabled", "true");
+    } else {
+      button.removeAttribute("aria-disabled");
+    }
+  };
+
+  const syncOnlineControlsState = (): void => {
+    setGatedButtonState(
+      joinBtn,
+      currentIsJoining || activeCanSpectate || isOffline,
+      activeCanSpectate || isOffline,
+    );
+    for (const btn of [
+      spectateSecondaryBtn,
+      joinSpectatorBannerBtn,
+      retryJoinBtn,
+      resumeBtn,
+      resumeHostBtn,
+    ]) {
+      setGatedButtonState(btn, currentIsJoining || isOffline, isOffline);
+    }
+    setGatedButtonState(createHostBtn, isOffline, isOffline);
+    setGatedButtonState(createRoomFromErrorBtn, isOffline, isOffline);
+
+    partyOfflineNotice.hidden = !isOffline;
+    joinOfflineNotice.hidden = !isOffline;
+    main.dataset.offline = String(isOffline);
+  };
+
+  const setOffline = (offline: boolean): void => {
+    isOffline = offline;
+    syncOnlineControlsState();
+  };
+
   const updateJoinStatus = (
     isJoining: boolean,
     errorMessage: string,
     errorField: HomeJoinErrorField = null,
     statusOptions: HomeJoinStatusOptions = {},
   ): void => {
+    currentIsJoining = isJoining;
     const canSpectate = Boolean(!isJoining && errorMessage && statusOptions.canSpectate);
     const spectatorCount =
       typeof statusOptions.spectatorCount === "number" && statusOptions.spectatorCount > 0
@@ -1213,16 +1281,7 @@ export function createHomeScreen(
         : 0;
     activeCanSpectate = canSpectate;
 
-    joinBtn.disabled = isJoining || canSpectate;
-    if (canSpectate) {
-      joinBtn.setAttribute("aria-disabled", "true");
-    } else {
-      joinBtn.removeAttribute("aria-disabled");
-    }
-    spectateSecondaryBtn.disabled = isJoining;
     spectateSecondaryBtn.hidden = canSpectate;
-    joinSpectatorBannerBtn.disabled = isJoining;
-    retryJoinBtn.disabled = isJoining;
     joinBtnIcon.hidden = isJoining;
     joinBtnSpinner.hidden = !isJoining;
     joinBtnLabel.textContent = isJoining ? t("home.joiningBtn") : t("home.joinBtn");
@@ -1234,12 +1293,7 @@ export function createHomeScreen(
       homeSpectatorPill.hidden = true;
     }
 
-    if (resumeBtn) {
-      resumeBtn.disabled = isJoining;
-    }
-    if (resumeHostBtn) {
-      resumeHostBtn.disabled = isJoining;
-    }
+    syncOnlineControlsState();
 
     errorMessageEl.textContent = errorMessage;
     errorMessageEl.className = canSpectate
@@ -1303,6 +1357,7 @@ export function createHomeScreen(
   return {
     element: main,
     updateJoinStatus,
+    setOffline,
     clearResumeSession,
     clearDeepLink,
     focusPrimaryInput: () => {
