@@ -14,11 +14,19 @@ import {
   loadNameDatabaseForCountry,
   validateLiveInput,
 } from "@/engine";
+import { getDailyDateKey } from "@/engine/dailyDate";
 import {
   __resetDefaultNameDatabaseForTests,
   __resetUsNameDatabaseForTests,
 } from "@/engine/database";
+import * as roomEngine from "@/engine/room";
 import { resetI18nForTests, setLocale } from "@/i18n";
+import {
+  recordDailyChallengeResult,
+  recordSoloGameResult,
+  saveHomeCountry,
+} from "@/network/storage";
+import { HOME_COUNTRY_STORAGE_KEY, UI_LANG_STORAGE_KEY } from "@/network/storageKeys";
 import { DEFAULT_GAME_SETTINGS, isValidRoomState, type RoundResult } from "@/types";
 import { mountNamesisApp } from "./app";
 import {
@@ -981,6 +989,244 @@ describe("Country setting, validation, selectors, LTR input, and dynamic dataset
       ).map((node) => node.textContent);
       expect(exampleNames).toEqual(["James", "Calliope", "Zephaniah"]);
       modal.close();
+    });
+  });
+
+  describe("Home country persistence, startup precedence, URL sync, and explicit daily country plumbing", () => {
+    it("persists US selection on Home to localStorage and restores US with USA Daily and Solo stats on remount at /", () => {
+      const usToday = getDailyDateKey(undefined, "US");
+      recordDailyChallengeResult(
+        {
+          dateKey: usToday,
+          puzzleNumber: 42,
+          score: 390,
+          rank: 1,
+          rounds: ["legendary", "rare", "rare", "mainstream", "rare"],
+        },
+        undefined,
+        "US",
+      );
+      recordSoloGameResult(
+        {
+          won: true,
+          score: 480,
+          rarestName: { name: "Zephaniah", count: 3857 },
+        },
+        Date.now(),
+        "US",
+      );
+
+      const disposeFirst = mountNamesisApp(root);
+      try {
+        expect(
+          root
+            .querySelector<HTMLButtonElement>("#btn-home-country-IL")
+            ?.getAttribute("aria-pressed"),
+        ).toBe("true");
+        root.querySelector<HTMLButtonElement>("#btn-home-country-US")!.click();
+
+        expect(localStorage.getItem(HOME_COUNTRY_STORAGE_KEY)).toBe("US");
+        expect(localStorage.getItem(UI_LANG_STORAGE_KEY)).toBeNull();
+        expect(new URLSearchParams(window.location.search).get("country")).toBe("US");
+      } finally {
+        disposeFirst();
+      }
+
+      // Simulate installed PWA launch or reload at clean "/"
+      window.history.replaceState({}, "", "/");
+      const disposeSecond = mountNamesisApp(root);
+      try {
+        expect(
+          root
+            .querySelector<HTMLButtonElement>("#btn-home-country-US")
+            ?.getAttribute("aria-pressed"),
+        ).toBe("true");
+        expect(
+          root
+            .querySelector<HTMLButtonElement>("#btn-home-country-IL")
+            ?.getAttribute("aria-pressed"),
+        ).toBe("false");
+        expect(root.querySelector("#home-dataset-badge")?.textContent).toContain("SSA");
+        expect(root.querySelector("#home-daily-card")?.textContent).toContain("390");
+        expect(root.querySelector("#home-solo-stats-strip")?.textContent).toContain("480");
+      } finally {
+        disposeSecond();
+      }
+    });
+
+    it("persists country changes in Lobby and syncs ?country= without altering ?room=, hash, or history.state", async () => {
+      window.history.replaceState(
+        { customKey: "preserve-me" },
+        "",
+        "/?room=K7P2M&country=IL#lobby-anchor",
+      );
+
+      const disposeFirst = mountNamesisApp(root);
+      try {
+        root.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
+        await vi.waitFor(() => {
+          expect(root.querySelector("#btn-lobby-country-US")).not.toBeNull();
+        });
+
+        // Ensure ?room= and custom state are present before switching country in Lobby
+        window.history.replaceState(
+          { customKey: "preserve-me" },
+          "",
+          "/?room=K7P2M&country=IL#lobby-anchor",
+        );
+
+        root.querySelector<HTMLButtonElement>("#btn-lobby-country-US")!.click();
+
+        expect(localStorage.getItem(HOME_COUNTRY_STORAGE_KEY)).toBe("US");
+        const paramsAfterSwitch = new URLSearchParams(window.location.search);
+        expect(paramsAfterSwitch.get("country")).toBe("US");
+        expect(paramsAfterSwitch.get("room")).toBe("K7P2M");
+        expect(window.location.hash).toBe("#lobby-anchor");
+        expect((window.history.state as Record<string, unknown>)?.customKey).toBe("preserve-me");
+      } finally {
+        disposeFirst();
+      }
+
+      // Reload at "/" restores the Lobby-persisted US preference
+      window.history.replaceState({}, "", "/");
+      const disposeSecond = mountNamesisApp(root);
+      try {
+        expect(
+          root
+            .querySelector<HTMLButtonElement>("#btn-home-country-US")
+            ?.getAttribute("aria-pressed"),
+        ).toBe("true");
+      } finally {
+        disposeSecond();
+      }
+    });
+
+    it("syncs ?country= on Home switch after ?country=US deep link so reloading keeps IL active", () => {
+      window.history.replaceState({ originState: 1 }, "", "/?country=US#top");
+
+      const disposeFirst = mountNamesisApp(root);
+      try {
+        expect(
+          root
+            .querySelector<HTMLButtonElement>("#btn-home-country-US")
+            ?.getAttribute("aria-pressed"),
+        ).toBe("true");
+        // Opening a ?country= deep link must not overwrite localStorage
+        expect(localStorage.getItem(HOME_COUNTRY_STORAGE_KEY)).toBeNull();
+
+        root.querySelector<HTMLButtonElement>("#btn-home-country-IL")!.click();
+
+        expect(localStorage.getItem(HOME_COUNTRY_STORAGE_KEY)).toBe("IL");
+        expect(new URLSearchParams(window.location.search).get("country")).toBe("IL");
+        expect(window.location.hash).toBe("#top");
+        expect((window.history.state as Record<string, unknown>)?.originState).toBe(1);
+      } finally {
+        disposeFirst();
+      }
+
+      // Remounting with the current URL (simulating browser reload) keeps IL active
+      const disposeSecond = mountNamesisApp(root);
+      try {
+        expect(
+          root
+            .querySelector<HTMLButtonElement>("#btn-home-country-IL")
+            ?.getAttribute("aria-pressed"),
+        ).toBe("true");
+      } finally {
+        disposeSecond();
+      }
+    });
+
+    it("honors startup precedence (?daily > ?country > localStorage > IL) without overwriting saved preference on deep links", () => {
+      saveHomeCountry("US");
+
+      // 1. ?daily=...&c=IL overrides both ?country=US and saved US without overwriting localStorage
+      window.history.replaceState({}, "", "/?daily=2026-03-15&c=IL&target=100&country=US");
+      const disposeDaily = mountNamesisApp(root);
+      try {
+        expect(
+          root
+            .querySelector<HTMLButtonElement>("#btn-home-country-IL")
+            ?.getAttribute("aria-pressed"),
+        ).toBe("true");
+        expect(root.querySelector("#home-daily-challenge-banner")).not.toBeNull();
+        expect(localStorage.getItem(HOME_COUNTRY_STORAGE_KEY)).toBe("US");
+      } finally {
+        disposeDaily();
+      }
+
+      // 2. ?country=IL overrides saved US without overwriting localStorage
+      window.history.replaceState({}, "", "/?country=IL");
+      const disposeUrlCountry = mountNamesisApp(root);
+      try {
+        expect(
+          root
+            .querySelector<HTMLButtonElement>("#btn-home-country-IL")
+            ?.getAttribute("aria-pressed"),
+        ).toBe("true");
+        expect(localStorage.getItem(HOME_COUNTRY_STORAGE_KEY)).toBe("US");
+      } finally {
+        disposeUrlCountry();
+      }
+
+      // 3. Reloading at "/" still restores saved US preference
+      window.history.replaceState({}, "", "/");
+      const disposeRestored = mountNamesisApp(root);
+      try {
+        expect(
+          root
+            .querySelector<HTMLButtonElement>("#btn-home-country-US")
+            ?.getAttribute("aria-pressed"),
+        ).toBe("true");
+      } finally {
+        disposeRestored();
+      }
+    });
+
+    it("ignores invalid or corrupted values in namesis_home_country_v1 and falls back to IL", () => {
+      for (const corrupted of ["FR", "", "us", "123"]) {
+        localStorage.setItem(HOME_COUNTRY_STORAGE_KEY, corrupted);
+        window.history.replaceState({}, "", "/");
+        const dispose = mountNamesisApp(root);
+        try {
+          expect(
+            root
+              .querySelector<HTMLButtonElement>("#btn-home-country-IL")
+              ?.getAttribute("aria-pressed"),
+          ).toBe("true");
+        } finally {
+          dispose();
+        }
+      }
+    });
+
+    it("passes country explicitly from startDailyChallengeSession into createHostSession", async () => {
+      saveHomeCountry("US");
+      const createRoomSpy = vi.spyOn(roomEngine, "createRoomState");
+      const dispose = mountNamesisApp(root);
+      try {
+        expect(
+          root
+            .querySelector<HTMLButtonElement>("#btn-home-country-US")
+            ?.getAttribute("aria-pressed"),
+        ).toBe("true");
+
+        const dailyPlayBtn = root.querySelector<HTMLButtonElement>("#btn-daily-challenge");
+        expect(dailyPlayBtn).not.toBeNull();
+        dailyPlayBtn!.click();
+
+        await vi.waitFor(() => {
+          expect(createRoomSpy).toHaveBeenCalledWith(
+            expect.any(String),
+            expect.objectContaining({
+              country: "US",
+              roundsCount: 5,
+            }),
+          );
+        });
+      } finally {
+        dispose();
+      }
     });
   });
 });

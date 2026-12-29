@@ -51,6 +51,7 @@ import {
   getDailyResultForDate,
   getEffectiveDailyStreak,
   loadDailyChallengeState,
+  loadHomeCountry,
   loadHostSession,
   loadPlayerAvatar,
   loadPlayerProfile,
@@ -61,6 +62,7 @@ import {
   type SavedHostSession,
   type SoloMatchRecordResult,
   type SoloRarestNameRecord,
+  saveHomeCountry,
   saveHostSession,
   savePlayerAvatar,
   savePlayerProfile,
@@ -94,6 +96,7 @@ import {
   isSafeIdentifier,
   isValidAvatarColor,
   isValidAvatarEmoji,
+  isValidGameCountry,
   isValidReactionEmoji,
   isValidReconnectToken,
   isValidRoomCode,
@@ -687,6 +690,21 @@ function updateUrlRoomParam(roomCode: string | null): void {
   }
 }
 
+function updateUrlCountryParam(country: GameCountry | null): void {
+  try {
+    const url = new URL(window.location.href);
+    if (country && isValidGameCountry(country)) {
+      url.searchParams.set("country", country);
+    } else {
+      url.searchParams.delete("country");
+    }
+    const nextUrl = `${url.pathname}${url.search}${url.hash}`;
+    window.history.replaceState(window.history.state, "", nextUrl);
+  } catch {
+    // Ignore history API restrictions
+  }
+}
+
 function clearUrlDailyParams(): void {
   try {
     const url = new URL(window.location.href);
@@ -934,7 +952,7 @@ export function mountNamesisApp(
   let screen: AppScreen = "home";
   let role: AppRole = "host";
   let room: RoomState | null = null;
-  let selectedHomeCountry: GameCountry = "IL";
+  let selectedHomeCountry: GameCountry = DEFAULT_COUNTRY_CODE;
   let localPlayerId: string | null = null;
   const getDefaultHostNickname = (): string => t("role.host");
   const getDefaultSpectatorNickname = (): string => t("role.spectator");
@@ -990,10 +1008,15 @@ export function mountNamesisApp(
   const urlLaunchMode =
     urlRoomCode || pendingDailyChallenge ? null : extractLaunchModeFromUrl(window.location.search);
   const urlCountry = extractCountryFromUrl(window.location.search);
+  const savedHomeCountry = loadHomeCountry();
   if (pendingDailyChallenge) {
     selectedHomeCountry = pendingDailyChallenge.country;
   } else if (urlCountry) {
     selectedHomeCountry = urlCountry;
+  } else if (savedHomeCountry) {
+    selectedHomeCountry = savedHomeCountry;
+  } else {
+    selectedHomeCountry = DEFAULT_COUNTRY_CODE;
   }
   const savedSession = loadPlayerSession();
   const savedProfile = loadPlayerProfile();
@@ -5337,6 +5360,7 @@ export function mountNamesisApp(
       dailyChallenge: {
         dateKey,
         puzzleNumber: getDailyPuzzleNumber(dateKey),
+        country,
       },
     });
   };
@@ -5455,6 +5479,8 @@ export function mountNamesisApp(
             const nextCountry = resolveGameCountry(country);
             if (nextCountry === selectedHomeCountry) return;
             selectedHomeCountry = nextCountry;
+            saveHomeCountry(nextCountry);
+            updateUrlCountryParam(nextCountry);
             if (screen === "home" && !room) {
               unmountCurrentView();
               syncScreenView();
@@ -5652,6 +5678,8 @@ export function mountNamesisApp(
                     });
                 }
                 selectedHomeCountry = nextCountry;
+                saveHomeCountry(nextCountry);
+                updateUrlCountryParam(nextCountry);
                 void ensureHostDb(nextCountry).catch(() => {
                   if (!disposed && screen === "room" && role === "host") {
                     showToast(t("app.namesDbLoadErr"));

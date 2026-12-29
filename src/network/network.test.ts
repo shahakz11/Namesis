@@ -24,9 +24,11 @@ import {
   type BroadcastChannelMessageEventLike,
   buildDailyChallengeUrl,
   buildInviteUrl,
+  clearHomeCountry,
   clearHostSession,
   clearPlayerSession,
   clearSoloCareerStats,
+  clearUiLanguage,
   createClientTransport,
   createHostTransport,
   type DataConnectionLike,
@@ -36,14 +38,17 @@ import {
   extractLaunchModeFromUrl,
   extractRoomCodeFromUrl,
   getSoloCareerStatsStorageKey,
+  HOME_COUNTRY_STORAGE_KEY,
   HOST_SESSION_STORAGE_KEY,
   type HostTransportCallbacks,
   isLocalhostUrl,
+  loadHomeCountry,
   loadHostSession,
   loadPlayerAvatar,
   loadPlayerProfile,
   loadPlayerSession,
   loadSoloCareerStats,
+  loadUiLanguage,
   MAX_DAILY_CHALLENGE_TARGET_SCORE,
   type PeerErrorLike,
   type PeerLike,
@@ -57,12 +62,15 @@ import {
   type SoloCareerStats,
   sanitizeBaseUrl,
   sanitizeChallengerName,
+  saveHomeCountry,
   saveHostSession,
   savePlayerAvatar,
   savePlayerProfile,
   savePlayerSession,
   saveSoloCareerStats,
+  saveUiLanguage,
   type TransportDiagnosticEvent,
+  UI_LANG_STORAGE_KEY,
 } from "./index";
 import { createTransportDiagnosticBus } from "./transportHelpers";
 
@@ -6681,6 +6689,79 @@ describe("network module", () => {
 
       host.dispose();
       expect(host.getDiagnostics?.()).toEqual([]);
+    });
+  });
+
+  describe("Home country preference persistence (loadHomeCountry / saveHomeCountry / clearHomeCountry)", () => {
+    it("exports HOME_COUNTRY_STORAGE_KEY and round-trips valid country codes via localStorage", () => {
+      expect(HOME_COUNTRY_STORAGE_KEY).toBe("namesis_home_country_v1");
+      expect(loadHomeCountry()).toBeNull();
+
+      expect(saveHomeCountry("US")).toBe(true);
+      expect(window.localStorage.getItem(HOME_COUNTRY_STORAGE_KEY)).toBe("US");
+      expect(loadHomeCountry()).toBe("US");
+
+      expect(saveHomeCountry("IL")).toBe(true);
+      expect(window.localStorage.getItem(HOME_COUNTRY_STORAGE_KEY)).toBe("IL");
+      expect(loadHomeCountry()).toBe("IL");
+
+      clearHomeCountry();
+      expect(window.localStorage.getItem(HOME_COUNTRY_STORAGE_KEY)).toBeNull();
+      expect(loadHomeCountry()).toBeNull();
+    });
+
+    it("rejects invalid or corrupted country values safely without throwing", () => {
+      for (const bad of ["FR", "UK", "", "us", "il", "123", "null", "{}"]) {
+        window.localStorage.setItem(HOME_COUNTRY_STORAGE_KEY, bad);
+        expect(loadHomeCountry()).toBeNull();
+      }
+
+      clearHomeCountry();
+      expect(saveHomeCountry("FR" as never)).toBe(false);
+      expect(saveHomeCountry("" as never)).toBe(false);
+      expect(window.localStorage.getItem(HOME_COUNTRY_STORAGE_KEY)).toBeNull();
+    });
+
+    it("handles blocked or throwing localStorage silently", () => {
+      const getSpy = vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+        throw new Error("SecurityError: storage blocked");
+      });
+      const setSpy = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+        throw new Error("QuotaExceededError");
+      });
+      const removeSpy = vi.spyOn(Storage.prototype, "removeItem").mockImplementation(() => {
+        throw new Error("SecurityError: storage blocked");
+      });
+
+      try {
+        expect(loadHomeCountry()).toBeNull();
+        expect(saveHomeCountry("US")).toBe(false);
+        expect(() => clearHomeCountry()).not.toThrow();
+      } finally {
+        getSpy.mockRestore();
+        setSpy.mockRestore();
+        removeSpy.mockRestore();
+      }
+    });
+
+    it("stays strictly independent from UI language persistence (namesis_ui_lang_v1)", () => {
+      saveUiLanguage("en");
+      saveHomeCountry("US");
+      expect(window.localStorage.getItem(UI_LANG_STORAGE_KEY)).toBe("en");
+      expect(window.localStorage.getItem(HOME_COUNTRY_STORAGE_KEY)).toBe("US");
+
+      saveHomeCountry("IL");
+      expect(loadUiLanguage()).toBe("en");
+      expect(loadHomeCountry()).toBe("IL");
+
+      clearHomeCountry();
+      expect(loadUiLanguage()).toBe("en");
+      expect(loadHomeCountry()).toBeNull();
+
+      saveHomeCountry("US");
+      clearUiLanguage();
+      expect(loadHomeCountry()).toBe("US");
+      expect(loadUiLanguage()).toBeNull();
     });
   });
 });
