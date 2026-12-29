@@ -33,7 +33,6 @@ import {
   type AudioCue,
   DEFAULT_COUNTRY_CODE,
   getOwnRecordValue,
-  type Player,
   type ReactionEmoji,
   type RoomState,
   type RoundResult,
@@ -45,8 +44,9 @@ import { applyCountryTextAttributes, isolateCountryText, renderCanonicalizedName
 import { createPlayerAvatarBadge } from "../components/avatarBadge";
 import {
   createKickConfirmationController,
-  createKickPlayerControls,
+  createStandingsKickControls,
   KICK_ARMED_ROW_CLASS,
+  reconcileStandingsKickRender,
 } from "../components/kickPlayerButton";
 import type { NameInsightCandidate, NameInsightsCardHandle } from "../components/nameInsightsCard";
 import { createReactionTray } from "../components/reactions";
@@ -666,15 +666,6 @@ export function createResultsScreen(
 
   let lastLeaderboardSignature: string | null = null;
 
-  const getLeaderboardSignature = (players: Player[], armedPlayerId: string | null): string =>
-    `${armedPlayerId ?? ""}\n${[...players]
-      .sort((a, b) => a.id.localeCompare(b.id))
-      .map(
-        (p) =>
-          `${p.id}|${p.nickname}|${p.score}|${p.bestRarityCount ?? ""}|${p.firstPlaceCount}|${p.isHost ? 1 : 0}|${p.isBot ? 1 : 0}|${p.connected ? 1 : 0}|${p.avatarEmoji ?? ""}|${p.avatarColor ?? ""}|${p.botEmoji ?? ""}`,
-      )
-      .join("\n")}`;
-
   const renderLeaderboard = (
     targetRoom: RoomState,
     focusConfirmForId?: string,
@@ -685,12 +676,15 @@ export function createResultsScreen(
     if (kickConfirmController.reconcile(players)) {
       callbacks.onClearAutoAdvanceKickPause?.();
     }
-    const nextSignature = getLeaderboardSignature(
+    const { shouldRender, signature } = reconcileStandingsKickRender({
       players,
-      kickConfirmController.getArmedPlayerId(),
-    );
-    if (nextSignature === lastLeaderboardSignature && !focusConfirmForId && !focusKickForId) return;
-    lastLeaderboardSignature = nextSignature;
+      controller: kickConfirmController,
+      lastSignature: lastLeaderboardSignature,
+      focusConfirmForId,
+      focusKickForId,
+    });
+    if (!shouldRender) return;
+    lastLeaderboardSignature = signature;
 
     const standings = rankLeaderboard(
       players,
@@ -701,8 +695,15 @@ export function createResultsScreen(
 
     for (const entry of standings) {
       const isMe = entry.player.id === localPlayerId;
-      const isArmed =
-        canHostKick && !entry.player.isHost && kickConfirmController.isArmed(entry.player.id);
+      const { isArmed, controls: kickControls } = createStandingsKickControls({
+        player: entry.player,
+        canHostKick,
+        controller: kickConfirmController,
+        onKick: (id) => {
+          callbacks.onKickPlayer?.(id);
+          callbacks.onClearAutoAdvanceKickPause?.();
+        },
+      });
       const absRankDelta = Math.abs(entry.rankDelta);
       const deltaNode =
         entry.rankDelta > 0
@@ -748,21 +749,6 @@ export function createResultsScreen(
                   text: t("results.rankSame"),
                 }),
               );
-
-      const kickControls =
-        canHostKick && !entry.player.isHost
-          ? createKickPlayerControls({
-              player: entry.player,
-              controller: kickConfirmController,
-              onKick: (id) => {
-                callbacks.onKickPlayer?.(id);
-                callbacks.onClearAutoAdvanceKickPause?.();
-              },
-              buttonExtraClassName: "-my-1.5 -me-1.5",
-              armedGroupExtraClassName: "-my-1.5 -me-1",
-              title: t("results.kickPlayerTitle"),
-            })
-          : null;
 
       fragment.appendChild(
         el(

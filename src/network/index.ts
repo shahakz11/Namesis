@@ -106,6 +106,7 @@ export {
   buildInviteUrl,
   type DailyChallengeDeepLink,
   detectSafeBaseUrl,
+  extractCountryFromUrl,
   extractDailyChallengeFromUrl,
   extractRoomCodeFromUrl,
   isLocalhostUrl,
