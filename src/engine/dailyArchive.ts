@@ -1,4 +1,4 @@
-import { DAILY_LAUNCH_DATE_KEY, getPreviousDateKey, isValidDailyDateKey } from "./daily";
+import { DAILY_LAUNCH_DATE_KEY, getPreviousDateKey, isValidDailyDateKey } from "./dailyDate";
 
 export const DAILY_ARCHIVE_WINDOW_DAYS = 30 as const;
 
