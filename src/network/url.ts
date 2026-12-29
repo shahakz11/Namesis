@@ -138,6 +138,45 @@ export function extractRoomCodeFromUrl(urlOrSearch: string): string | null {
   return isValidRoomCode(clean) ? clean : null;
 }
 
+export type LaunchMode = "solo" | "daily";
+
+/**
+ * Safely extracts and validates a `?mode=` shortcut query parameter (`solo` or `daily`)
+ * from a full URL or query string. Rejects non-http(s) protocols and returns `null`
+ * for missing or unsupported values.
+ */
+export function extractLaunchModeFromUrl(urlOrSearch: string): LaunchMode | null {
+  const input = String(urlOrSearch || "").trim();
+  if (!input) return null;
+
+  let rawMode: string | null = null;
+  try {
+    if (input.startsWith("?")) {
+      const hashIdx = input.indexOf("#");
+      const cleanSearch = hashIdx >= 0 ? input.slice(0, hashIdx) : input;
+      rawMode = new URLSearchParams(cleanSearch).get("mode");
+    } else if (/^https?:\/\//i.test(input)) {
+      rawMode = new URL(input).searchParams.get("mode");
+    } else if (URL_SCHEME_PATTERN.test(input)) {
+      return null;
+    } else {
+      const qIdx = input.indexOf("?");
+      const searchPart = qIdx >= 0 ? input.slice(qIdx) : input;
+      const hashIdx = searchPart.indexOf("#");
+      const cleanSearch = hashIdx >= 0 ? searchPart.slice(0, hashIdx) : searchPart;
+      rawMode = new URLSearchParams(cleanSearch).get("mode");
+    }
+  } catch {
+    return null;
+  }
+
+  const normalized = (rawMode ?? "").trim().toLowerCase();
+  if (normalized === "solo" || normalized === "daily") {
+    return normalized;
+  }
+  return null;
+}
+
 /**
  * Safely extracts and validates a `?country=` query parameter from a full URL or query string.
  * Rejects non-http(s) protocols and returns `null` for missing or unsupported country codes.
