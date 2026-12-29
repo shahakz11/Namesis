@@ -17,6 +17,7 @@
  *   background retention that re-surfaces on `podium` or `home`.
  */
 
+import { classifyErrorKind, reportDiagnostic } from "@/telemetry/diagnostics";
 import type { AppScreen, RoundPhase } from "@/types";
 
 export type UpdatePromptPhase = "home" | RoundPhase;
@@ -265,7 +266,11 @@ export function createSwUpdateCoordinator(
       try {
         waiting.postMessage({ type: "SKIP_WAITING" });
         return;
-      } catch {
+      } catch (err) {
+        reportDiagnostic("ui.sw_update", err, {
+          failureStage: "skip_waiting",
+          errorKind: classifyErrorKind(err),
+        });
         awaitingControllerChange = false;
         applyingUpdate = false;
       }
