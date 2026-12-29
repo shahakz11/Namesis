@@ -80,6 +80,15 @@ describe("index.html SEO structured data and hreflang metadata", () => {
     expect(ogLocaleAlternates).toHaveLength(1);
     expect(ogLocaleAlternates[0]?.getAttribute("content")).toBe("en_US");
   });
+
+  it("includes the Google Search Console site verification meta tag in <head>", () => {
+    const doc = loadIndexHtmlDocument();
+    const verificationMeta = doc.head.querySelector('meta[name="google-site-verification"]');
+
+    expect(verificationMeta?.getAttribute("content")).toBe(
+      "6RdnFoG7vTSygpWTnMPPCxoxgDWT16Dn8CbpmNGobxE",
+    );
+  });
 });
 
 describe("extractCountryFromUrl and ?country= startup integration", () => {
