@@ -13,6 +13,7 @@ import handler, {
   CLIENT_POLL_RATE_WINDOW_MS,
   CLIENT_REGISTER_RATE_WINDOW_MS,
   CLIENT_SEND_RATE_WINDOW_MS,
+  getRoomStoreHealthMetadata,
   HOST_OPEN_RATE_LIMIT_MAX,
   IP_LOOKUP_FAILURE_RATE_WINDOW_MS,
   listMemoryStoreKeysForTests,
@@ -3919,5 +3920,410 @@ describe("server/room structured relay logging & observability", () => {
       level: "warn",
       errorCode: "FORBIDDEN",
     });
+  });
+});
+
+describe("memoryStore secondary indexes and per-room pending count indexing", () => {
+  beforeEach(() => {
+    resetMemoryStoreForTests();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    resetMemoryStoreForTests();
+  });
+
+  it("maintains per-room and prefix indexes across writes, deletions, partial prefixes, and room close", async () => {
+    expect(
+      (await post({ action: "host_open", code: "IDX01", hostToken: "tok-1" }, "198.51.100.1"))
+        .status,
+    ).toBe(200);
+    expect(
+      (await post({ action: "host_open", code: "IDX02", hostToken: "tok-2" }, "198.51.100.2"))
+        .status,
+    ).toBe(200);
+
+    const joinS1 = await post(
+      {
+        action: "client_send",
+        code: "IDX01",
+        senderId: "sender_a",
+        payload: { type: "JOIN", playerId: "p1", nickname: "אלון" },
+      },
+      "198.51.100.10",
+    );
+    expect(joinS1.status).toBe(200);
+    const tokenS1 = String(joinS1.data["clientToken"]);
+
+    const joinS2 = await post(
+      {
+        action: "client_send",
+        code: "IDX01",
+        senderId: "sender_b",
+        payload: { type: "JOIN", playerId: "p2", nickname: "נועה" },
+      },
+      "198.51.100.11",
+    );
+    expect(joinS2.status).toBe(200);
+
+    const joinS3 = await post(
+      {
+        action: "client_send",
+        code: "IDX02",
+        senderId: "sender_c",
+        payload: { type: "JOIN", playerId: "p3", nickname: "דני" },
+      },
+      "198.51.100.12",
+    );
+    expect(joinS3.status).toBe(200);
+
+    // Send outbox messages to both senders in IDX01
+    expect(
+      (
+        await post({
+          action: "host_send",
+          code: "IDX01",
+          hostToken: "tok-1",
+          targetSenderId: "sender_a",
+          payload: { type: "JOIN_ACK", accepted: true, playerId: "p1" },
+        })
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await post({
+          action: "host_send",
+          code: "IDX01",
+          hostToken: "tok-1",
+          targetSenderId: "sender_b",
+          payload: { type: "JOIN_ACK", accepted: true, playerId: "p2" },
+        })
+      ).status,
+    ).toBe(200);
+
+    // Per-room prefix queries return only matching room keys in lexicographical order
+    const idx01All = listMemoryStoreKeysForTests("room:IDX01:");
+    expect(idx01All.length).toBeGreaterThan(0);
+    expect(idx01All.every((k) => k.startsWith("room:IDX01:"))).toBe(true);
+    expect(idx01All).toEqual([...idx01All].sort());
+
+    expect(listMemoryStoreKeysForTests("room:IDX01:client:")).toEqual([
+      "room:IDX01:client:sender_a",
+      "room:IDX01:client:sender_b",
+    ]);
+    expect(listMemoryStoreKeysForTests("room:IDX01:inbox:")).toHaveLength(2);
+    expect(listMemoryStoreKeysForTests("room:IDX01:presence:")).toHaveLength(2);
+    expect(listMemoryStoreKeysForTests("room:IDX01:outbox:")).toHaveLength(2);
+    expect(listMemoryStoreKeysForTests("room:IDX01:outbox:sender_a:")).toHaveLength(1);
+    expect(listMemoryStoreKeysForTests("room:IDX01:outbox:sender_b:")).toHaveLength(1);
+
+    // Partial sender prefix and room-scoped rate-limit prefix fall back cleanly
+    expect(listMemoryStoreKeysForTests("room:IDX01:outbox:sender_")).toHaveLength(2);
+    expect(listMemoryStoreKeysForTests("room:IDX01:ratelimit:").length).toBeGreaterThan(0);
+
+    // Partial room code prefix (no trailing colon) falls back to full scan and finds both rooms
+    const partialRoomKeys = listMemoryStoreKeysForTests("room:IDX");
+    expect(partialRoomKeys.some((k) => k.startsWith("room:IDX01:"))).toBe(true);
+    expect(partialRoomKeys.some((k) => k.startsWith("room:IDX02:"))).toBe(true);
+    expect(partialRoomKeys).toEqual([...partialRoomKeys].sort());
+
+    // Global ratelimit: prefix excludes room-scoped ratelimit keys
+    const globalRateKeys = listMemoryStoreKeysForTests("ratelimit:");
+    expect(globalRateKeys.length).toBeGreaterThan(0);
+    expect(globalRateKeys.every((k) => k.startsWith("ratelimit:"))).toBe(true);
+    expect(listMemoryStoreKeysForTests("ratelimit:host_open:")).toEqual([
+      "ratelimit:host_open:198.51.100.1",
+      "ratelimit:host_open:198.51.100.2",
+    ]);
+
+    // Empty prefix returns all keys sorted
+    const allKeys = listMemoryStoreKeysForTests("");
+    expect(allKeys).toEqual([...allKeys].sort());
+    expect(allKeys.length).toBeGreaterThanOrEqual(partialRoomKeys.length + globalRateKeys.length);
+
+    // Drain IDX01 inbox and sender_a outbox; deleted keys disappear from indexes
+    const poll1 = await post({ action: "host_poll", code: "IDX01", hostToken: "tok-1" });
+    expect(poll1.status).toBe(200);
+    const inboxIds = (poll1.data["messages"] as Array<{ id: string }>).map((m) => m.id);
+    expect(inboxIds).toHaveLength(2);
+    expect(
+      (await post({ action: "host_poll", code: "IDX01", hostToken: "tok-1", ackIds: inboxIds }))
+        .status,
+    ).toBe(200);
+    expect(listMemoryStoreKeysForTests("room:IDX01:inbox:")).toEqual([]);
+
+    const clientPoll1 = await post({
+      action: "client_poll",
+      code: "IDX01",
+      senderId: "sender_a",
+      clientToken: tokenS1,
+    });
+    expect(clientPoll1.status).toBe(200);
+    const outboxIds = (clientPoll1.data["messages"] as Array<{ id: string }>).map((m) => m.id);
+    expect(outboxIds).toHaveLength(1);
+    expect(
+      (
+        await post({
+          action: "client_poll",
+          code: "IDX01",
+          senderId: "sender_a",
+          clientToken: tokenS1,
+          ackIds: outboxIds,
+        })
+      ).status,
+    ).toBe(200);
+    expect(listMemoryStoreKeysForTests("room:IDX01:outbox:sender_a:")).toEqual([]);
+    expect(listMemoryStoreKeysForTests("room:IDX01:outbox:sender_b:")).toHaveLength(1);
+
+    // Closing IDX01 removes all IDX01 index entries without affecting IDX02
+    expect((await post({ action: "host_close", code: "IDX01", hostToken: "tok-1" })).status).toBe(
+      200,
+    );
+    expect(listMemoryStoreKeysForTests("room:IDX01:")).toEqual([]);
+    expect(listMemoryStoreKeysForTests("room:IDX01:client:")).toEqual([]);
+    expect(listMemoryStoreKeysForTests("room:IDX01:outbox:")).toEqual([]);
+    expect(getRoomStoreHealthMetadata().activeRooms).toBe(1);
+    expect(listMemoryStoreKeysForTests("room:IDX02:client:")).toEqual([
+      "room:IDX02:client:sender_c",
+    ]);
+  });
+
+  it("prunes idle rooms after 15m while keeping active rooms with joined clients until 2h TTL at capacity", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-06-01T12:00:00Z"));
+    setMaxMemoryRoomsForTests(2);
+
+    expect(
+      (await post({ action: "host_open", code: "IDL01", hostToken: "tok-idle" }, "198.51.100.21"))
+        .status,
+    ).toBe(200);
+    expect(
+      (await post({ action: "host_open", code: "ACT01", hostToken: "tok-act" }, "198.51.100.22"))
+        .status,
+    ).toBe(200);
+
+    // Join a client to ACT01 so ACT01 uses 2h TTL while IDL01 stays idle (15m TTL)
+    expect(
+      (
+        await post(
+          {
+            action: "client_send",
+            code: "ACT01",
+            senderId: "active_sender",
+            payload: { type: "JOIN", playerId: "p_act", nickname: "יעל" },
+          },
+          "198.51.100.23",
+        )
+      ).status,
+    ).toBe(200);
+
+    // At capacity before TTL elapses
+    const blocked = await post(
+      { action: "host_open", code: "NEW01", hostToken: "tok-new1" },
+      "198.51.100.24",
+    );
+    expect(blocked.status).toBe(503);
+    expect(blocked.data).toEqual({ ok: false, error: "CAPACITY_EXCEEDED" });
+
+    // Advance 15m + 1ms: IDL01 expires and is pruned, ACT01 survives
+    vi.advanceTimersByTime(15 * 60 * 1000 + 1);
+    const openedAfterIdlePrune = await post(
+      { action: "host_open", code: "NEW01", hostToken: "tok-new1" },
+      "198.51.100.25",
+    );
+    expect(openedAfterIdlePrune.status).toBe(200);
+    expect(listMemoryStoreKeysForTests("room:IDL01:")).toEqual([]);
+    expect(listMemoryStoreKeysForTests("room:ACT01:meta")).toEqual(["room:ACT01:meta"]);
+    expect(getRoomStoreHealthMetadata().activeRooms).toBe(2);
+
+    // Advance 2h + 1ms: ACT01 (2h TTL) and NEW01 (15m idle TTL) both expire and are pruned
+    vi.advanceTimersByTime(2 * 60 * 60 * 1000 + 1);
+    const openedAfterActivePrune = await post(
+      { action: "host_open", code: "NEW02", hostToken: "tok-new2" },
+      "198.51.100.26",
+    );
+    expect(openedAfterActivePrune.status).toBe(200);
+    expect(listMemoryStoreKeysForTests("room:ACT01:")).toEqual([]);
+    expect(listMemoryStoreKeysForTests("room:NEW01:")).toEqual([]);
+    expect(getRoomStoreHealthMetadata().activeRooms).toBe(1);
+  });
+
+  it("evicts oldest global rate-limit key in FIFO order at capacity without altering order on updates", async () => {
+    setMaxMemoryRoomsForTests(2010);
+
+    expect(
+      (await post({ action: "host_open", code: "RL0000", hostToken: "tok-rl" }, "10.0.0.0")).status,
+    ).toBe(200);
+
+    // Add a client to RL0000 so room-scoped ratelimit keys exist alongside global ones
+    expect(
+      (
+        await post(
+          {
+            action: "client_send",
+            code: "RL0000",
+            senderId: "rl_sender",
+            payload: { type: "JOIN", playerId: "p_rl", nickname: "רון" },
+          },
+          "10.1.0.1",
+        )
+      ).status,
+    ).toBe(200);
+
+    // Already have 2 global rate-limit keys: host_open:10.0.0.0 and client_register:10.1.0.1
+    expect(listMemoryStoreKeysForTests("ratelimit:")).toHaveLength(2);
+    const roomRateKeysBefore = listMemoryStoreKeysForTests("room:RL0000:ratelimit:");
+    expect(roomRateKeysBefore.length).toBeGreaterThan(0);
+
+    // Fill global rateLimitKeys up to MAX_MEMORY_RATE_LIMIT_KEYS (2000)
+    for (let i = 1; i <= 1998; i += 1) {
+      const code = `RL${String(i).padStart(4, "0")}`;
+      const ip = `10.0.${Math.floor(i / 256)}.${i % 256}`;
+      const res = await post({ action: "host_open", code, hostToken: "tok-rl" }, ip);
+      expect(res.status).toBe(200);
+    }
+    expect(listMemoryStoreKeysForTests("ratelimit:")).toHaveLength(2000);
+
+    // Updating the oldest key (10.0.0.0) must NOT move it to the back of the FIFO queue
+    expect(
+      (await post({ action: "host_open", code: "RLUPD1", hostToken: "tok-rl" }, "10.0.0.0")).status,
+    ).toBe(200);
+    expect(listMemoryStoreKeysForTests("ratelimit:")).toHaveLength(2000);
+
+    // Inserting a 2001st global rate-limit key evicts the oldest key (ratelimit:host_open:10.0.0.0)
+    expect(
+      (await post({ action: "host_open", code: "RLNEW1", hostToken: "tok-rl" }, "10.99.0.1"))
+        .status,
+    ).toBe(200);
+    const globalKeysAfter = listMemoryStoreKeysForTests("ratelimit:");
+    expect(globalKeysAfter).toHaveLength(2000);
+    expect(globalKeysAfter).not.toContain("ratelimit:host_open:10.0.0.0");
+    expect(globalKeysAfter).toContain("ratelimit:host_open:10.99.0.1");
+
+    // Room-scoped rate-limit keys remain untouched in roomKeyIndexes
+    expect(listMemoryStoreKeysForTests("room:RL0000:ratelimit:")).toEqual(roomRateKeysBefore);
+  });
+
+  it("clears per-room senderInboxPendingCounts on host_poll and host_close without affecting other rooms", async () => {
+    expect(
+      (await post({ action: "host_open", code: "CNT01", hostToken: "tok-c1" }, "198.51.100.41"))
+        .status,
+    ).toBe(200);
+    expect(
+      (await post({ action: "host_open", code: "CNT02", hostToken: "tok-c2" }, "198.51.100.42"))
+        .status,
+    ).toBe(200);
+
+    // Fill MAX_INBOX_PER_SENDER pending inbox slots for sender_x in both rooms
+    let token1 = "";
+    let token2 = "";
+    for (let i = 0; i < MAX_INBOX_PER_SENDER; i += 1) {
+      const payload =
+        i === 0
+          ? { type: "JOIN", playerId: "p_x", nickname: "אדם" }
+          : { type: "PING", playerId: "p_x", ts: Date.now() };
+      const r1 = await post(
+        {
+          action: "client_send",
+          code: "CNT01",
+          senderId: "sender_x",
+          ...(token1 ? { clientToken: token1 } : {}),
+          payload,
+        },
+        "198.51.100.43",
+      );
+      expect(r1.status).toBe(200);
+      if (!token1) token1 = String(r1.data["clientToken"]);
+
+      const r2 = await post(
+        {
+          action: "client_send",
+          code: "CNT02",
+          senderId: "sender_x",
+          ...(token2 ? { clientToken: token2 } : {}),
+          payload,
+        },
+        "198.51.100.44",
+      );
+      expect(r2.status).toBe(200);
+      if (!token2) token2 = String(r2.data["clientToken"]);
+    }
+
+    // Both rooms reject the (MAX_INBOX_PER_SENDER + 1)-th pending message
+    const full1 = await post(
+      {
+        action: "client_send",
+        code: "CNT01",
+        senderId: "sender_x",
+        clientToken: token1,
+        payload: { type: "PING", playerId: "p_x", ts: Date.now() },
+      },
+      "198.51.100.43",
+    );
+    expect(full1.status).toBe(429);
+    expect(full1.data["error"]).toBe("INBOX_QUOTA_EXCEEDED");
+
+    const full2 = await post(
+      {
+        action: "client_send",
+        code: "CNT02",
+        senderId: "sender_x",
+        clientToken: token2,
+        payload: { type: "PING", playerId: "p_x", ts: Date.now() },
+      },
+      "198.51.100.44",
+    );
+    expect(full2.status).toBe(429);
+    expect(full2.data["error"]).toBe("INBOX_QUOTA_EXCEEDED");
+
+    // Drain CNT01 via host_poll: CNT01 pending count resets, CNT02 remains full
+    const poll1 = await post({ action: "host_poll", code: "CNT01", hostToken: "tok-c1" });
+    const ids1 = (poll1.data["messages"] as Array<{ id: string }>).map((m) => m.id);
+    expect(
+      (await post({ action: "host_poll", code: "CNT01", hostToken: "tok-c1", ackIds: ids1 }))
+        .status,
+    ).toBe(200);
+
+    const retry1 = await post(
+      {
+        action: "client_send",
+        code: "CNT01",
+        senderId: "sender_x",
+        clientToken: token1,
+        payload: { type: "PING", playerId: "p_x", ts: Date.now() },
+      },
+      "198.51.100.43",
+    );
+    expect(retry1.status).toBe(200);
+
+    const stillFull2 = await post(
+      {
+        action: "client_send",
+        code: "CNT02",
+        senderId: "sender_x",
+        clientToken: token2,
+        payload: { type: "PING", playerId: "p_x", ts: Date.now() },
+      },
+      "198.51.100.44",
+    );
+    expect(stillFull2.status).toBe(429);
+    expect(stillFull2.data["error"]).toBe("INBOX_QUOTA_EXCEEDED");
+
+    // Closing CNT01 clears CNT01 caches without disturbing CNT02 pending counts
+    expect((await post({ action: "host_close", code: "CNT01", hostToken: "tok-c1" })).status).toBe(
+      200,
+    );
+    const stillFullAfterClose = await post(
+      {
+        action: "client_send",
+        code: "CNT02",
+        senderId: "sender_x",
+        clientToken: token2,
+        payload: { type: "PING", playerId: "p_x", ts: Date.now() },
+      },
+      "198.51.100.44",
+    );
+    expect(stillFullAfterClose.status).toBe(429);
+    expect(stillFullAfterClose.data["error"]).toBe("INBOX_QUOTA_EXCEEDED");
   });
 });
