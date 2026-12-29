@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import handleHealthRequest from "./health.js";
 import handleRoomRequest from "./room.js";
 import handleRumRequest, { MAX_RUM_BODY_BYTES } from "./rum.js";
+import handleTelemetryRequest, { MAX_TELEMETRY_BODY_BYTES } from "./telemetry.js";
 
 const __dirname = fileURLToPath(new URL(".", import.meta.url));
 const DIST_DIR = resolve(__dirname, "..", "dist");
@@ -234,8 +235,24 @@ export function createAppServer(options?: AppServerOptions): Server {
         return;
       }
 
+      if (pathname === "/api/telemetry") {
+        await handleWebApiHandler(
+          req,
+          res,
+          "/api/telemetry",
+          (webReq) => handleTelemetryRequest(webReq, { ip: req.socket.remoteAddress ?? undefined }),
+          { maxBodyBytes: MAX_TELEMETRY_BODY_BYTES },
+        );
+        return;
+      }
+
       if (pathname === "/api" || pathname.startsWith("/api/")) {
         sendApiNotFound(req, res);
+        return;
+      }
+
+      if (pathname.toLowerCase().endsWith(".map")) {
+        sendCrawlFileNotFound(req, res);
         return;
       }
 

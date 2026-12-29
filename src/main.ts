@@ -7,6 +7,7 @@ import {
   setLocale,
   type UiLocale,
 } from "@/i18n";
+import { reportClientError, type TelemetryErrorKind } from "@/telemetry/errorReporter";
 import { initRumTelemetry } from "@/telemetry/rum";
 import { mountNamesisApp } from "@/ui/app";
 import { createPwaInstallController } from "@/ui/pwaInstall";
@@ -527,33 +528,58 @@ export function initAppBootstrap(options: BootstrapOptions = {}): () => void {
     }, PRELOAD_RELOAD_COOLDOWN_MS - elapsed);
   };
 
-  const handleFailure = (info: { message?: string; filename?: string; error?: unknown }): void => {
+  const handleFailure = (
+    info: { message?: string; filename?: string; error?: unknown },
+    kind: Extract<TelemetryErrorKind, "error" | "unhandledrejection">,
+  ): void => {
+    const benign = isBenignRuntimeError(info);
     if (!isMounted) {
+      if (!benign) {
+        reportClientError({
+          kind,
+          error: info.error,
+          message: info.message,
+          filename: info.filename,
+          phase: "boot",
+        });
+      }
       markBootWatchdogDone();
       const root = document.getElementById("app");
       renderStartupRecoveryCard(root, reload);
       return;
     }
 
-    if (isBenignRuntimeError(info)) {
+    if (benign) {
       return;
     }
 
+    reportClientError({
+      kind,
+      error: info.error,
+      message: info.message,
+      filename: info.filename,
+    });
     showRuntimeRecoveryBanner(reload);
   };
 
   const onWindowError = (event: ErrorEvent): void => {
-    handleFailure({
-      message: event.message,
-      filename: event.filename,
-      error: event.error,
-    });
+    handleFailure(
+      {
+        message: event.message,
+        filename: event.filename,
+        error: event.error,
+      },
+      "error",
+    );
   };
 
   const onUnhandledRejection = (event: PromiseRejectionEvent): void => {
-    handleFailure({
-      error: event.reason,
-    });
+    handleFailure(
+      {
+        error: event.reason,
+      },
+      "unhandledrejection",
+    );
   };
 
   const shouldSuppressPreloadReload = (): boolean => {
@@ -567,6 +593,19 @@ export function initAppBootstrap(options: BootstrapOptions = {}): () => void {
     Boolean(unmountApp?.hasActiveRoomSession?.()) || shouldSuppressPreloadReload();
 
   const onVitePreloadError = (event: Event): void => {
+    const preloadPayload = (event as Event & { payload?: unknown }).payload;
+    reportClientError({
+      kind: "preload_error",
+      error: preloadPayload,
+      message:
+        preloadPayload instanceof Error
+          ? preloadPayload.message
+          : typeof preloadPayload === "string"
+            ? preloadPayload
+            : "Vite chunk preload error",
+      ...(!isMounted ? { phase: "boot" as const } : {}),
+    });
+
     if (typeof navigator !== "undefined" && navigator.onLine === false) {
       event.preventDefault();
       unmountApp?.notifyOfflinePreloadError?.();
@@ -628,7 +667,12 @@ export function initAppBootstrap(options: BootstrapOptions = {}): () => void {
         .catch(() => {
           // Service worker registration errors must not disrupt gameplay
         });
-    } catch {
+    } catch (err) {
+      reportClientError({
+        kind: "mount_error",
+        error: err,
+        phase: "boot",
+      });
       markBootWatchdogDone();
       renderStartupRecoveryCard(root, reload);
     }

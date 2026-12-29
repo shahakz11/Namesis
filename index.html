@@ -864,8 +864,51 @@
       }
 
       var BOOT_TIMEOUT_MS = 5000;
+      var RELEASE_SHA = "__NAMESIS_RELEASE__";
+      function noop() {}
+      function sendBootTimeoutBeacon() {
+        var cleanPath = "/";
+        var payload;
+        var body;
+        var sent = false;
+        try {
+          if (window.location && typeof window.location.pathname === "string") {
+            cleanPath =
+              window.location.pathname.split("?")[0].split("#")[0].slice(0, 200) || "/";
+          }
+          payload = {
+            v: 1,
+            kind: "boot_timeout",
+            name: "BootTimeoutError",
+            message: "Client failed to mount within 5000ms",
+            phase: "boot",
+            release:
+              RELEASE_SHA && RELEASE_SHA.indexOf("__NAMESIS_") !== 0 ? RELEASE_SHA : "dev",
+            path: cleanPath,
+          };
+          body = JSON.stringify(payload);
+          if (typeof navigator !== "undefined" && typeof navigator.sendBeacon === "function") {
+            sent = navigator.sendBeacon(
+              "/api/telemetry",
+              new Blob([body], { type: "application/json" }),
+            );
+          }
+          if (!sent && typeof fetch === "function") {
+            fetch("/api/telemetry", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: body,
+              keepalive: true,
+              credentials: "omit",
+            }).catch(noop);
+          }
+        } catch (_err) {
+          // Telemetry must never throw or disrupt boot recovery UI
+        }
+      }
       var state = {
         mounted: false,
+        reported: false,
         timerId: null,
         // biome-ignore lint/complexity/useArrowFunction: ES5-safe boot controller method
         markMounted: function () {
@@ -934,6 +977,10 @@
             btn.addEventListener("click", function () {
               window.location.reload();
             });
+          }
+          if (!state.reported) {
+            state.reported = true;
+            sendBootTimeoutBeacon();
           }
         },
       };
