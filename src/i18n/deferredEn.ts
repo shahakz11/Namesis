@@ -611,4 +611,80 @@ export const deferredEnCatalog: Record<DeferredTranslationKey, string> = {
   iErrA: "Could not load {source} insights for {name}",
   iEmp: "No {source} data available for {name}",
   iEmpH: "Select another name above to view insights",
+
+  // Invite panel (deferred with lobby & modals chunks)
+  vH: "Room Code to Join",
+  vCp: "Copy",
+  vCpd: "Copied!",
+  vCpA: "Copy room code",
+  vCpOk: "Room code copied!",
+  vCpEr: "Could not copy automatically",
+  vQrA: "QR code to join room {code}",
+  vQrP: "QR code is available when the site is hosted at a web URL",
+  vLh: "Running on localhost — phones on the network won't be able to open this link. Deploy the site to scan from phones, or play in extra tabs / vs. bots!",
+  vCpL: "Copy Invite Link",
+  vNoL: "No public link available right now",
+  vLOk: "Link copied! Send it to friends on WhatsApp",
+  vSh: "Share",
+  vShT: "Namesis — Join Room {code}",
+  vShX: "Come play Namesis! Room code: {code}",
+  vShE: "Unable to share right now",
+  vLkH: "New joiners are blocked — existing players can still reconnect.",
+  vSp: "Allow spectators",
+  vSp1: "Allow spectators is on — click to disable spectating",
+  vSp0: "Allow spectators is off — click to enable spectating",
+
+  // Host connection status banner (deferred component)
+  hA: "Host connection status",
+  hRb: "Reconnect",
+  hRbg: "Reconnecting...",
+  hRt: "Reconnecting to room...",
+  hRs: "Keeping the room, scores, and timer intact while reconnecting",
+  hEt: "Room connection error",
+  hOt: "Network connection lost",
+  hDs: "Players on phones cannot submit answers until the connection is restored",
+
+  // Round badges (deferred with results & podium chunks)
+  bL: "Legendary 💎",
+  bVr: "Very Rare ✨",
+  bR: "Rare 🌟",
+  bF: "Familiar 👍",
+  bM: "Common 😅",
+  bDp: "💥 Duplicate",
+  bIc: "Missed rule",
+  bNf: "Not in database",
+  bNs: "No submission",
+
+  // Reactions (deferred component)
+  rF: "Fire",
+  rL: "Laugh",
+  rM: "Mind blown",
+  rC: "Clap",
+  rG: "Gem",
+  rS: "Skull",
+  rA: "Quick reactions",
+  rB: "{count} new reactions ({last})",
+
+  // Kick player controls (deferred with in-room screens)
+  kR: "Remove player {nickname}",
+  kC: "Confirm",
+  kCA: "Confirm removing {nickname}",
+  kX: "Cancel",
+  kXA: "Cancel removing {nickname}",
+
+  // Avatar picker drawer (deferred component)
+  aPH: "Choose Avatar",
+  aRH: "Ring color",
+  aRn: "Random",
+  aEA: "Choose avatar emoji",
+  aCA: "Choose avatar ring color",
+
+  // Solo career strip (deferred component)
+  sH: "Your Solo Stats",
+  sS1: "{count} Streak 🔥",
+  sS0: "0 Streak",
+  sBs: "Personal Best",
+  sGp: "Games",
+  sWr: "Win Rate",
+  sRn: "Rarest Name",
 };
