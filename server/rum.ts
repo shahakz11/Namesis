@@ -305,7 +305,7 @@ function emitRumLog(record: RumIngestLogRecord): void {
       console.log(line);
     }
   } catch {
-    // Logging must never fail a RUM response
+    // benign-catch: logging must never fail a RUM response
   }
 }
 
@@ -612,6 +612,7 @@ export default async function handleRumRequest(
   try {
     rawBytes = new Uint8Array(await req.arrayBuffer());
   } catch {
+    // benign-catch: invalid request body is recorded via logAndRespond(400)
     return logAndRespond({
       status: 400,
       body: { ok: false, error: "INVALID_BODY" },
@@ -640,6 +641,7 @@ export default async function handleRumRequest(
     const rawText = new TextDecoder("utf-8", { fatal: true }).decode(rawBytes);
     parsed = JSON.parse(rawText);
   } catch {
+    // benign-catch: malformed JSON body is recorded via logAndRespond(400)
     return logAndRespond({
       status: 400,
       body: { ok: false, error: "INVALID_JSON" },

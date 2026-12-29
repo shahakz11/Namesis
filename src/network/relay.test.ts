@@ -7524,7 +7524,7 @@ describe("Host relay-first startup with lazy PeerJS fallback", () => {
             capturedClientToken = data.clientToken;
           }
         } catch {
-          // ignore
+          // benign-catch: non-JSON response in spy wrapper is ignored
         }
         return res;
       };

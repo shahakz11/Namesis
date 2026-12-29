@@ -3,7 +3,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { extname, join, normalize, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import handleHealthRequest from "./health.js";
-import handleRoomRequest from "./room.js";
+import handleRoomRequest, { MAX_REQUEST_BODY_BYTES } from "./room.js";
 import handleRumRequest, { MAX_RUM_BODY_BYTES } from "./rum.js";
 import handleTelemetryRequest, { MAX_TELEMETRY_BODY_BYTES } from "./telemetry.js";
 
@@ -68,6 +68,8 @@ function applySecurityHeaders(res: ServerResponse): void {
   );
 }
 
+export const DEFAULT_MAX_BODY_BYTES = 16 * 1024; // 16 KiB
+
 class BodyTooLargeError extends Error {
   constructor() {
     super("PAYLOAD_TOO_LARGE");
@@ -75,18 +77,122 @@ class BodyTooLargeError extends Error {
   }
 }
 
-async function readRequestBody(req: IncomingMessage, maxBytes?: number): Promise<Buffer> {
-  const chunks: Buffer[] = [];
-  let totalBytes = 0;
-  for await (const chunk of req) {
-    const buf = typeof chunk === "string" ? Buffer.from(chunk) : (chunk as Buffer);
-    totalBytes += buf.byteLength;
-    if (maxBytes !== undefined && totalBytes > maxBytes) {
-      throw new BodyTooLargeError();
+function parseContentLength(header: string | string[] | undefined): number | null {
+  if (header === undefined) return null;
+  const values = Array.isArray(header) ? header : [header];
+  let maxDeclared: number | null = null;
+  for (const raw of values) {
+    const trimmed = raw.trim();
+    if (/^\d+$/.test(trimmed)) {
+      const parsed = Number(trimmed);
+      if (Number.isFinite(parsed)) {
+        maxDeclared = maxDeclared === null ? parsed : Math.max(maxDeclared, parsed);
+      }
     }
-    chunks.push(buf);
   }
-  return Buffer.concat(chunks);
+  return maxDeclared;
+}
+
+function sendEarlyApiRejection(
+  req: IncomingMessage,
+  res: ServerResponse,
+  statusCode: number,
+  errorCode: string,
+  extraHeaders?: Record<string, string>,
+): void {
+  req.pause();
+  applySecurityHeaders(res);
+  res.statusCode = statusCode;
+  res.setHeader("Content-Type", "application/json; charset=utf-8");
+  res.setHeader("Cache-Control", "no-store");
+  res.setHeader("Connection", "close");
+  if (extraHeaders) {
+    for (const [key, value] of Object.entries(extraHeaders)) {
+      res.setHeader(key, value);
+    }
+  }
+
+  const cleanupRequestStream = (): void => {
+    if (!req.destroyed) {
+      req.destroy();
+    }
+  };
+
+  if ((req.method ?? "GET").toUpperCase() === "HEAD") {
+    res.end(cleanupRequestStream);
+    return;
+  }
+
+  res.end(JSON.stringify({ ok: false, error: errorCode }), cleanupRequestStream);
+}
+
+async function readRequestBody(
+  req: IncomingMessage,
+  maxBytes: number = DEFAULT_MAX_BODY_BYTES,
+): Promise<Buffer> {
+  const limit = Number.isFinite(maxBytes) && maxBytes >= 0 ? maxBytes : DEFAULT_MAX_BODY_BYTES;
+  const declaredLength = parseContentLength(req.headers["content-length"]);
+  if (declaredLength !== null && declaredLength > limit) {
+    req.pause();
+    throw new BodyTooLargeError();
+  }
+
+  return new Promise<Buffer>((resolveBody, rejectBody) => {
+    const chunks: Buffer[] = [];
+    let totalBytes = 0;
+    let settled = false;
+
+    const cleanup = (): void => {
+      req.off("data", onData);
+      req.off("end", onEnd);
+      req.off("error", onError);
+      req.off("close", onClose);
+    };
+
+    const onData = (chunk: Buffer | string): void => {
+      if (settled) return;
+      const buf = typeof chunk === "string" ? Buffer.from(chunk) : chunk;
+      totalBytes += buf.byteLength;
+      if (totalBytes > limit) {
+        settled = true;
+        cleanup();
+        req.pause();
+        rejectBody(new BodyTooLargeError());
+        return;
+      }
+      chunks.push(buf);
+    };
+
+    const onEnd = (): void => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolveBody(Buffer.concat(chunks));
+    };
+
+    const onError = (err: Error): void => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      rejectBody(err);
+    };
+
+    const onClose = (): void => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (req.complete) {
+        resolveBody(Buffer.concat(chunks));
+      } else {
+        rejectBody(new Error("Request stream closed before completion"));
+      }
+    };
+
+    req.on("data", onData);
+    req.on("end", onEnd);
+    req.on("error", onError);
+    req.on("close", onClose);
+  });
 }
 
 async function handleWebApiHandler(
@@ -94,20 +200,24 @@ async function handleWebApiHandler(
   res: ServerResponse,
   defaultPath: string,
   handler: (webReq: Request) => Response | Promise<Response>,
-  options?: { readonly maxBodyBytes?: number },
+  options?: { readonly maxBodyBytes?: number; readonly allowedMethods?: readonly string[] },
 ): Promise<void> {
-  const method = req.method ?? "GET";
+  const method = (req.method ?? "GET").toUpperCase();
+  if (options?.allowedMethods && !options.allowedMethods.includes(method)) {
+    sendEarlyApiRejection(req, res, 405, "METHOD_NOT_ALLOWED", {
+      Allow: options.allowedMethods.join(", "),
+    });
+    return;
+  }
+
+  const maxBodyBytes = options?.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES;
   let bodyBuffer: Buffer | undefined;
   if (method !== "GET" && method !== "HEAD") {
     try {
-      bodyBuffer = await readRequestBody(req, options?.maxBodyBytes);
+      bodyBuffer = await readRequestBody(req, maxBodyBytes);
     } catch (err) {
       if (err instanceof BodyTooLargeError) {
-        applySecurityHeaders(res);
-        res.statusCode = 413;
-        res.setHeader("Content-Type", "application/json; charset=utf-8");
-        res.setHeader("Cache-Control", "no-store");
-        res.end(JSON.stringify({ ok: false, error: "PAYLOAD_TOO_LARGE" }));
+        sendEarlyApiRejection(req, res, 413, "PAYLOAD_TOO_LARGE");
         return;
       }
       throw err;
@@ -215,13 +325,20 @@ export function createAppServer(options?: AppServerOptions): Server {
       const pathname = decodeURIComponent(url.pathname);
 
       if (pathname === "/api/health") {
-        await handleWebApiHandler(req, res, "/api/health", handleHealthRequest);
+        await handleWebApiHandler(req, res, "/api/health", handleHealthRequest, {
+          allowedMethods: ["GET", "HEAD"],
+          maxBodyBytes: 0,
+        });
         return;
       }
 
       if (pathname === "/api/room") {
-        await handleWebApiHandler(req, res, "/api/room", (webReq) =>
-          handleRoomRequest(webReq, { ip: req.socket.remoteAddress ?? undefined }),
+        await handleWebApiHandler(
+          req,
+          res,
+          "/api/room",
+          (webReq) => handleRoomRequest(webReq, { ip: req.socket.remoteAddress ?? undefined }),
+          { allowedMethods: ["POST"], maxBodyBytes: MAX_REQUEST_BODY_BYTES },
         );
         return;
       }
@@ -232,7 +349,7 @@ export function createAppServer(options?: AppServerOptions): Server {
           res,
           "/api/rum",
           (webReq) => handleRumRequest(webReq, { ip: req.socket.remoteAddress ?? undefined }),
-          { maxBodyBytes: MAX_RUM_BODY_BYTES },
+          { allowedMethods: ["POST"], maxBodyBytes: MAX_RUM_BODY_BYTES },
         );
         return;
       }
@@ -243,7 +360,7 @@ export function createAppServer(options?: AppServerOptions): Server {
           res,
           "/api/telemetry",
           (webReq) => handleTelemetryRequest(webReq, { ip: req.socket.remoteAddress ?? undefined }),
-          { maxBodyBytes: MAX_TELEMETRY_BODY_BYTES },
+          { allowedMethods: ["POST"], maxBodyBytes: MAX_TELEMETRY_BODY_BYTES },
         );
         return;
       }
@@ -279,7 +396,7 @@ export function createAppServer(options?: AppServerOptions): Server {
             return;
           }
         } catch {
-          // Fall through unless this is an explicit crawl asset
+          // benign-catch: missing static asset falls through to SPA index unless explicit crawl asset
         }
       }
 
@@ -291,10 +408,14 @@ export function createAppServer(options?: AppServerOptions): Server {
       await serveFile(res, join(staticRoot, "index.html"), "/index.html", isHead);
     } catch (err) {
       console.error("Server error:", err);
-      applySecurityHeaders(res);
-      res.statusCode = 500;
-      res.setHeader("Content-Type", "application/json; charset=utf-8");
-      res.end(JSON.stringify({ ok: false, error: "INTERNAL_SERVER_ERROR" }));
+      if (!res.headersSent && !res.writableEnded) {
+        applySecurityHeaders(res);
+        res.statusCode = 500;
+        res.setHeader("Content-Type", "application/json; charset=utf-8");
+        res.end(JSON.stringify({ ok: false, error: "INTERNAL_SERVER_ERROR" }));
+      } else if (!res.writableEnded) {
+        res.end();
+      }
     }
   });
 }
