@@ -69,7 +69,7 @@ Note: `PR_AUTO_UPDATE_TOKEN` intentionally omits `Workflows: Read and write` to 
 
 ### Google Cloud Run Production Deployment Secrets
 
-Production deployments in `.github/workflows/deploy.yml` (`deploy-production`) are bound to the GitHub `production` environment and authenticate via Workload Identity Federation (`permissions: contents: read`, `id-token: write` scoped to `deploy-production`).
+Production deployments in `.github/workflows/deploy.yml` (`deploy-production`) are restricted to `refs/heads/main` (blocking manual `workflow_dispatch` runs from non-`main` branches), bound to the GitHub `production` environment, and authenticate via Workload Identity Federation (`permissions: contents: read`, `id-token: write` scoped to `deploy-production`). Before `actions/checkout`, `deploy-production` runs a fail-closed secret preflight step (`Verify GCP deployment secrets`) that checks both `GCP_WORKLOAD_IDENTITY_PROVIDER` and `GCP_SERVICE_ACCOUNT`, emitting an `::error::` annotation and `GITHUB_STEP_SUMMARY` note listing every missing secret and exiting `1` if either is unset.
 
 | Secret | Scope | Purpose |
 | --- | --- | --- |
@@ -78,9 +78,9 @@ Production deployments in `.github/workflows/deploy.yml` (`deploy-production`) a
 
 #### Provisioning & Manual Verification
 
-1. Under **Settings -> Environments**, create the `production` environment and configure **Deployment branches and tags** to **Selected branches and tags**, adding a branch rule for `main` only (so `workflow_dispatch` runs from non-`main` branches cannot access production secrets).
-2. Configure `GCP_WORKLOAD_IDENTITY_PROVIDER` and `GCP_SERVICE_ACCOUNT` in repository or `production` environment secrets. Never commit these values to the repository.
-3. Open **Actions -> Deploy -> Run workflow** (`workflow_dispatch`) targeting `main` and confirm `Build & Deploy to Cloud Run` completes `npm run check`, `npm run build:deploy`, `npm prune --omit=dev`, and `gcloud alpha run deploy` with a green run.
+1. Under **Settings -> Environments**, open or create the `production` environment and configure **Deployment branches and tags** to **Selected branches and tags**, adding a branch rule for `main` only (defense-in-depth alongside the `github.ref == 'refs/heads/main'` job guard so `workflow_dispatch` runs from non-`main` branches cannot access production secrets).
+2. Configure `GCP_WORKLOAD_IDENTITY_PROVIDER` and `GCP_SERVICE_ACCOUNT` in `production` environment secrets (or repository Actions secrets). Never commit these values to the repository.
+3. Open **Actions -> Deploy -> Run workflow** (`workflow_dispatch`) targeting `main` and confirm `Build & Deploy to Cloud Run` completes `Verify GCP deployment secrets`, `npm run check`, `npm run build:deploy`, `npm prune --omit=dev`, and `gcloud alpha run deploy` with a green run.
 4. Confirm a deployment entry is recorded under the repository's **Deployments** view for the `production` environment.
 
 ## Guardrails
