@@ -133,6 +133,13 @@ CLOUDSDK_CORE_INTERACTIVE_UX_STYLE=OFF gcloud alpha run deploy namesis \
 
 Run `npm run build:deploy` (to verify unit tests before bundling) or `npm run build` and upload the generated `dist/` directory to Cloudflare Pages, GitHub Pages, AWS S3/CloudFront, or any static file server configured with an SPA fallback to `index.html`.
 
+### Canonical Origin & Custom Domain Migration
+
+All canonical HTML tags (`<link rel="canonical">`, `hreflang`, Open Graph, Twitter Card, and JSON-LD) and runtime share fallbacks derive from a single environment variable, `VITE_CANONICAL_ORIGIN` (validated as a strict `http`/`https` origin in `src/config/site.ts`, defaulting to `https://namesis.netlify.app`).
+
+- To switch production to a custom domain (for example, `https://namesis.app`), set the `VITE_CANONICAL_ORIGIN` repository or `production` environment variable in GitHub Actions so `.github/workflows/deploy.yml` forwards it into the Vite build.
+- Once DNS and TLS for the custom domain are verified live, configure an HTTP `301` redirect from any secondary/legacy hostnames to the canonical origin at the Cloud Run custom-domain mapping, load balancer, or CDN layer (before SPA fallback routing). Do not enable a host redirect until the target custom domain's DNS and TLS are active.
+
 ---
 
 ## Public Assets & Hosting Files

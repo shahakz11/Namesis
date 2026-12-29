@@ -27,6 +27,7 @@ import {
   Users,
   X,
 } from "lucide";
+import { CANONICAL_ORIGIN } from "@/config/site";
 import { getCountryMeta } from "@/data/countryMeta";
 import {
   computePodium,
@@ -656,7 +657,7 @@ export function createPodiumScreen(
   );
 
   const shareSummaryAction = async (): Promise<void> => {
-    const cleanShareUrl = sanitizeBaseUrl(shareUrl) ?? "https://namesis.app";
+    const cleanShareUrl = sanitizeBaseUrl(shareUrl) ?? CANONICAL_ORIGIN;
     const localPlayerNickname = localPlayerId
       ? getOwnRecordValue(room.players, localPlayerId)?.nickname?.trim()
       : undefined;

@@ -38,6 +38,8 @@ jobs:
         run: npm ci
 
       - name: Build production bundle & server
+        env:
+          VITE_CANONICAL_ORIGIN: ${{ vars.VITE_CANONICAL_ORIGIN }}
         run: npm run build
 
       - name: Verify Cloud Run configuration, server build, and static assets
@@ -145,6 +147,8 @@ jobs:
         run: npm run check
 
       - name: Test, typecheck, and build production bundle & server
+        env:
+          VITE_CANONICAL_ORIGIN: ${{ vars.VITE_CANONICAL_ORIGIN }}
         run: npm run build:deploy
 
       - name: Prune devDependencies
