@@ -358,7 +358,9 @@ describe("Results auto-advance settings, validation, UI controls, smart pause, a
       expect(root.querySelector("#results-auto-advance-label")?.textContent).toBe(
         "הסיבוב הבא בעוד 12 שנ׳",
       );
-      expect(root.querySelector<HTMLElement>("#results-auto-advance-bar")?.style.width).toBe("80%");
+      expect(root.querySelector<HTMLElement>("#results-auto-advance-bar")?.style.transform).toBe(
+        "scaleX(0.8)",
+      );
 
       pauseBtn.click();
       expect(onTogglePauseAutoAdvance).toHaveBeenCalledTimes(1);
@@ -476,6 +478,142 @@ describe("Results auto-advance settings, validation, UI controls, smart pause, a
       expect(root.querySelector("#results-auto-advance-label")?.textContent).toBe(
         "המארח השהה את המעבר (9 שנ׳)",
       );
+
+      view.dispose();
+    });
+
+    it("guards unchanged DOM and SVG writes across steady countdown ticks while updating all transitions", () => {
+      let pauseReason: "insights" | "kick" | null = null;
+      const room = makeResultsRoom({
+        roundRemainingMs: 15_000,
+        roundTotalDurationMs: 15_000,
+        roundEndsAt: Date.now() + 15_000,
+        isPaused: false,
+      });
+      const view = createResultsScreen(
+        room,
+        "host",
+        null,
+        new Map(),
+        {
+          onNextRound: vi.fn(),
+          onPlayCue: vi.fn(),
+        },
+        {
+          getAutoAdvancePauseReason: () => pauseReason,
+        },
+      );
+      root.replaceChildren(view.element);
+
+      // Complete reveal so nextRoundBtn has reveal-card-visible
+      root.querySelector<HTMLButtonElement>("#btn-skip-reveal")?.click();
+
+      const bar = root.querySelector<HTMLElement>("#results-auto-advance-bar")!;
+      const label = root.querySelector<HTMLElement>("#results-auto-advance-label")!;
+      const caption = root.querySelector<HTMLElement>("#results-auto-advance-caption")!;
+      const pauseBtn = root.querySelector<HTMLButtonElement>("#btn-results-pause-auto-advance")!;
+      const nextBtn = root.querySelector<HTMLButtonElement>("#btn-next-round")!;
+
+      expect(bar.style.transform).toBe("scaleX(1)");
+      expect(bar.style.width).toBe("");
+      expect(nextBtn.classList.contains("reveal-card-visible")).toBe(true);
+
+      const initialSvg = pauseBtn.querySelector("svg");
+      expect(initialSvg).not.toBeNull();
+
+      // Observe DOM mutations & SVG allocations over 100 steady 100ms ticks (10s)
+      const records: MutationRecord[] = [];
+      const observer = new MutationObserver((batch) => {
+        records.push(...batch);
+      });
+      observer.observe(view.element, {
+        attributes: true,
+        childList: true,
+        subtree: true,
+        characterData: true,
+        attributeOldValue: true,
+      });
+      const createElementNSSpy = vi.spyOn(document, "createElementNS");
+
+      let styleTransformWrites = 0;
+      for (let tick = 1; tick <= 100; tick += 1) {
+        const prevTransform = bar.style.transform;
+        view.updateAutoAdvanceTimer(15_000 - tick * 100, 15_000);
+        if (bar.style.transform !== prevTransform) {
+          styleTransformWrites += 1;
+        }
+      }
+      records.push(...observer.takeRecords());
+      observer.disconnect();
+
+      expect(pauseBtn.querySelector("svg")).toBe(initialSvg);
+      expect(createElementNSSpy).toHaveBeenCalledTimes(0);
+      expect(styleTransformWrites).toBe(100);
+      expect(bar.style.width).toBe("");
+      expect(bar.style.transform).toBe("scaleX(0.333)");
+      expect(records.length).toBeGreaterThanOrEqual(100);
+      expect(records.length).toBeLessThanOrEqual(140);
+      expect(nextBtn.classList.contains("reveal-card-visible")).toBe(true);
+      expect(label.textContent).toBe("הסיבוב הבא בעוד 5 שנ׳");
+
+      // Pause transition (manual)
+      room.isPaused = true;
+      room.roundRemainingMs = 5_000;
+      room.roundEndsAt = null;
+      view.patch(room);
+      const pausedSvg = pauseBtn.querySelector("svg");
+      expect(pausedSvg).not.toBeNull();
+      expect(pausedSvg).not.toBe(initialSvg);
+      expect(bar.dataset["paused"]).toBe("true");
+      expect(pauseBtn.getAttribute("aria-pressed")).toBe("true");
+      expect(pauseBtn.textContent).toContain("המשך");
+      expect(label.textContent).toContain("מושהה");
+      const manualCaption = caption.textContent;
+      expect(manualCaption).toBeTruthy();
+
+      // Pause reason transitions while isPaused stays true (caption updates, SVG preserved)
+      pauseReason = "insights";
+      view.updateAutoAdvanceTimer(5_000, 15_000);
+      expect(caption.textContent).toContain("הושהה אוטומטית בצפייה בנתוני שם");
+      expect(caption.textContent).not.toBe(manualCaption);
+      expect(pauseBtn.querySelector("svg")).toBe(pausedSvg);
+
+      pauseReason = "kick";
+      view.updateAutoAdvanceTimer(5_000, 15_000);
+      expect(caption.textContent).not.toContain("הושהה אוטומטית בצפייה בנתוני שם");
+      expect(caption.textContent).not.toBe(manualCaption);
+      expect(pauseBtn.querySelector("svg")).toBe(pausedSvg);
+
+      pauseReason = null;
+      view.updateAutoAdvanceTimer(5_000, 15_000);
+      expect(caption.textContent).toBe(manualCaption);
+
+      // Resume transition
+      room.isPaused = false;
+      room.roundEndsAt = Date.now() + 5_000;
+      view.patch(room);
+      const resumedSvg = pauseBtn.querySelector("svg");
+      expect(resumedSvg).not.toBeNull();
+      expect(resumedSvg).not.toBe(pausedSvg);
+      expect(bar.dataset["paused"]).toBe("false");
+      expect(pauseBtn.getAttribute("aria-pressed")).toBe("false");
+      expect(pauseBtn.textContent).toContain("השהה");
+      expect(caption.textContent).not.toBe(manualCaption);
+      expect(label.textContent).toBe("הסיבוב הבא בעוד 5 שנ׳");
+
+      // Dock active -> inactive -> active preserves reveal-card-visible
+      const dockLabel = nextBtn.textContent;
+      room.settings.resultsAutoAdvanceSec = 0;
+      view.patch(room);
+      expect(pauseBtn.hidden).toBe(true);
+      expect(nextBtn.classList.contains("reveal-card-visible")).toBe(true);
+      expect(nextBtn.textContent).not.toBe(dockLabel);
+
+      room.settings.resultsAutoAdvanceSec = 15;
+      view.patch(room);
+      expect(pauseBtn.hidden).toBe(false);
+      expect(nextBtn.classList.contains("reveal-card-visible")).toBe(true);
+      expect(nextBtn.textContent).toBe(dockLabel);
 
       view.dispose();
     });
