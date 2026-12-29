@@ -1167,14 +1167,22 @@ export function mountNamesisApp(
   };
 
   // Persistent Header Chrome (Mute toggle NEVER re-renders `#screen-mount`!)
-  const backBtnLabel = el("span", { text: t("nav.exit") });
+  const backBtnLabel = el("span", {
+    className: "hidden sm:inline",
+    text: t("nav.exit"),
+  });
   const backBtn = el(
     "button",
     {
       id: "btn-exit-room",
       className:
-        "min-h-[44px] min-w-[44px] px-2.5 sm:px-3 rounded-xl glass-pill hover:bg-slate-800/90 text-slate-100 text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition",
-      attrs: { type: "button", "aria-label": t("nav.exitRoomAria"), hidden: true },
+        "min-h-[44px] min-w-[44px] px-0 sm:px-3 rounded-xl glass-pill hover:bg-slate-800/90 text-slate-100 text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition",
+      attrs: {
+        type: "button",
+        "aria-label": t("nav.exitRoomAria"),
+        title: t("nav.exitRoomAria"),
+        hidden: true,
+      },
     },
     icon(ArrowRight, "w-4 h-4 shrink-0 ltr:scale-x-[-1]"),
     backBtnLabel,
@@ -1202,7 +1210,7 @@ export function mountNamesisApp(
     {
       id: "btn-room-invite",
       className:
-        "min-h-[44px] min-w-[44px] px-2.5 sm:px-3 rounded-xl bg-amber-400/15 hover:bg-amber-400/25 border border-amber-400/35 text-amber-200 text-xs font-black tracking-widest inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition",
+        "min-h-[44px] min-w-[44px] px-2 sm:px-3 rounded-xl bg-amber-400/15 hover:bg-amber-400/25 border border-amber-400/35 text-amber-200 text-xs font-black tracking-wider sm:tracking-widest inline-flex items-center justify-center gap-1 sm:gap-1.5 whitespace-nowrap shrink-0 transition",
       attrs: {
         type: "button",
         "aria-label": t("nav.inviteAria"),
@@ -1316,23 +1324,41 @@ export function mountNamesisApp(
     headerOfflineLabel,
   );
 
+  const headerStatusStrip = el(
+    "div",
+    {
+      id: "header-status-strip",
+      className:
+        "order-3 basis-full flex flex-wrap items-center gap-1.5 sm:order-2 sm:basis-auto sm:flex-nowrap sm:gap-2",
+      attrs: { hidden: true },
+    },
+    headerSpectatorPill,
+    headerOfflinePill,
+  );
+
+  const syncHeaderStatusStrip = (): void => {
+    headerStatusStrip.hidden = headerSpectatorPill.hidden && headerOfflinePill.hidden;
+  };
+
   const syncOfflineIndicator = (): void => {
     const offline = connectivity.isOffline();
     headerOfflineLabel.textContent = t("offB");
     headerOfflinePill.setAttribute("title", t("offT"));
     headerOfflinePill.hidden = !offline;
     headerOfflinePill.dataset.offline = String(offline);
+    syncHeaderStatusStrip();
   };
   syncOfflineIndicator();
 
   const headerLockBtn = el("button", {
     id: "btn-header-room-lock",
     className:
-      "min-h-[44px] min-w-[44px] px-2.5 sm:px-3.5 rounded-xl glass-pill hover:bg-slate-800/90 text-slate-100 text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition",
+      "min-h-[44px] min-w-[44px] px-0 sm:px-3.5 rounded-xl glass-pill hover:bg-slate-800/90 text-slate-100 text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition",
     attrs: {
       type: "button",
       "aria-pressed": "false",
       "aria-label": t("nav.openAria"),
+      title: t("nav.open"),
       hidden: true,
     },
     on: {
@@ -1354,7 +1380,7 @@ export function mountNamesisApp(
       id: "btn-how-to-play",
       className:
         "min-h-[44px] min-w-[44px] px-3 sm:px-3.5 rounded-xl glass-pill hover:bg-slate-800/90 text-slate-100 text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition",
-      attrs: { type: "button", "aria-label": t("nav.help") },
+      attrs: { type: "button", "aria-label": t("nav.help"), title: t("nav.help") },
       on: {
         click: () => {
           sound.unlock();
@@ -1451,12 +1477,25 @@ export function mountNamesisApp(
   const syncLangSwitcherButton = (): void => {
     const locale = getLocale();
     const isEn = locale === "en";
+    const inRoom = screen === "room" && room !== null;
     langSwitcherBtn.dataset.uiLocale = locale;
     langSwitcherBtn.setAttribute("aria-pressed", String(isEn));
     langSwitcherBtn.setAttribute("aria-label", isEn ? t("nav.langHeAria") : t("nav.langEnAria"));
     langSwitcherBtn.setAttribute("title", t("nav.langTitle"));
-    langHeSegment.className = isEn ? "text-slate-400 font-semibold" : "text-amber-300 font-black";
-    langEnSegment.className = isEn ? "text-amber-300 font-black" : "text-slate-400 font-semibold";
+    langSwitcherBtn.className = `min-h-[44px] min-w-[44px] ${inRoom ? "px-0 sm:px-3" : "px-2.5 sm:px-3"} rounded-xl glass-pill hover:bg-slate-800/90 text-xs font-bold inline-flex items-center justify-center gap-1 whitespace-nowrap shrink-0 transition`;
+    langHeSegment.className = isEn
+      ? inRoom
+        ? "hidden sm:inline text-slate-400 font-semibold"
+        : "text-slate-400 font-semibold"
+      : "text-amber-300 font-black";
+    langDivider.className = inRoom
+      ? "hidden sm:inline text-slate-500 font-normal"
+      : "text-slate-500 font-normal";
+    langEnSegment.className = isEn
+      ? "text-amber-300 font-black"
+      : inRoom
+        ? "hidden sm:inline text-slate-400 font-semibold"
+        : "text-slate-400 font-semibold";
   };
   syncLangSwitcherButton();
 
@@ -1499,30 +1538,36 @@ export function mountNamesisApp(
     },
   });
 
+  const headerStartGroup = el(
+    "div",
+    {
+      className: "flex items-center gap-1.5 sm:gap-2 min-w-0 order-1",
+      attrs: { hidden: true },
+    },
+    backBtn,
+    headerBrand,
+    headerRoomPill,
+  );
+
+  const headerEndGroup = el(
+    "div",
+    { className: "flex items-center gap-1.5 sm:gap-2 shrink-0 order-2 ms-auto sm:order-3" },
+    headerLockBtn,
+    langSwitcherBtn,
+    helpBtn,
+    muteBtn,
+  );
+
   const topNav = el(
     "nav",
     {
       className:
-        "relative z-20 w-full max-w-5xl mx-auto px-4 pt-3 pb-1 flex items-center justify-between gap-2",
+        "relative z-20 w-full max-w-5xl mx-auto px-3 sm:px-4 pt-3 pb-1 flex flex-wrap sm:flex-nowrap items-center justify-between gap-x-1.5 gap-y-1.5 sm:gap-2",
       attrs: { "aria-label": t("nav.topBarAria") },
     },
-    el(
-      "div",
-      { className: "flex items-center gap-2 min-w-0" },
-      backBtn,
-      headerBrand,
-      headerRoomPill,
-      headerSpectatorPill,
-      headerOfflinePill,
-    ),
-    el(
-      "div",
-      { className: "flex items-center gap-2" },
-      headerLockBtn,
-      langSwitcherBtn,
-      helpBtn,
-      muteBtn,
-    ),
+    headerStartGroup,
+    headerStatusStrip,
+    headerEndGroup,
   );
 
   const handleHostReconnect = (): void => {
@@ -1649,12 +1694,12 @@ export function mountNamesisApp(
   const syncHeaderChrome = (): void => {
     const inRoom = screen === "room" && room !== null;
     const isLobbyPhase = inRoom && room !== null && room.phase === "lobby";
+    headerStartGroup.hidden = !inRoom;
     backBtn.hidden = !inRoom;
     backBtnLabel.textContent = t("nav.exit");
-    backBtn.setAttribute(
-      "aria-label",
-      isSoloSession ? t("nav.exitGameAria") : t("nav.exitRoomAria"),
-    );
+    const exitAria = isSoloSession ? t("nav.exitGameAria") : t("nav.exitRoomAria");
+    backBtn.setAttribute("aria-label", exitAria);
+    backBtn.setAttribute("title", exitAria);
     headerBrand.hidden = !inRoom;
     const showHeaderRoomPill = inRoom && !isSoloSession && !isLobbyPhase;
     headerRoomPill.hidden = !showHeaderRoomPill;
@@ -1691,7 +1736,7 @@ export function mountNamesisApp(
         headerLockBtn.setAttribute("title", locked ? t("nav.locked") : t("nav.open"));
         headerLockBtn.dataset.roomLocked = String(locked);
         const lockBase =
-          "min-h-[44px] min-w-[44px] px-2.5 sm:px-3.5 rounded-xl text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition";
+          "min-h-[44px] min-w-[44px] px-0 sm:px-3.5 rounded-xl text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition";
         headerLockBtn.className = locked
           ? `${lockBase} bg-amber-400/20 hover:bg-amber-400/30 border border-amber-400/55 text-amber-200`
           : `${lockBase} glass-pill hover:bg-slate-800/90 text-slate-200`;
@@ -1707,11 +1752,13 @@ export function mountNamesisApp(
         );
       }
     }
-    // Keep "How to play?" label visible on Home (plenty of space) and icon-only on <sm inside a room so 390px mobile never clips #btn-mute
+    // Keep "How to play?" label visible on Home (plenty of space) and icon-only on <sm inside a room so 360px+ mobile never overlaps header controls
     helpBtnLabel.textContent = t("nav.help");
     helpBtn.setAttribute("aria-label", t("nav.help"));
+    helpBtn.setAttribute("title", t("nav.help"));
     helpBtnLabel.className = inRoom ? "hidden sm:inline whitespace-nowrap" : "whitespace-nowrap";
-    helpBtn.className = `min-h-[44px] min-w-[44px] ${inRoom ? "px-2.5 sm:px-3.5" : "px-3.5"} rounded-xl glass-pill hover:bg-slate-800/90 text-slate-100 text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition`;
+    helpBtn.className = `min-h-[44px] min-w-[44px] ${inRoom ? "px-0 sm:px-3.5" : "px-3.5"} rounded-xl glass-pill hover:bg-slate-800/90 text-slate-100 text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition`;
+    syncLangSwitcherButton();
     if (inRoom && room && !isSoloSession) {
       headerRoomCodeLabel.textContent = room.code;
       headerRoomPill.setAttribute("aria-label", t("nav.inviteCodeAria", { code: room.code }));
@@ -1748,6 +1795,7 @@ export function mountNamesisApp(
       headerSpectatorCountLabel.textContent = "";
       lastAnnouncedSpectatorCount = null;
     }
+    syncHeaderStatusStrip();
     syncHostStatusBanner();
   };
 
