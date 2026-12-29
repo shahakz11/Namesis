@@ -32,6 +32,7 @@ import { NAMES_DB_COUNT } from "@/data/namesMeta";
 import { formatDailyCountdown, getDailyDateKey, getMsUntilNextDailyReset } from "@/engine/daily";
 import { getLocale, getLocaleDir, t } from "@/i18n";
 import type { DailyChallengeDeepLink, DailyChallengeResult, SoloCareerStats } from "@/network";
+import { extractRoomCodeFromUrl } from "@/network/url";
 import {
   type CountryCode,
   DEFAULT_COUNTRY_CODE,
@@ -291,7 +292,9 @@ export function createHomeScreen(
       dir: sanitizedInitialCode ? "ltr" : getLocaleDir(),
       inputmode: "text",
       autocomplete: "off",
+      autocorrect: "off",
       autocapitalize: "characters",
+      enterkeyhint: "go",
       spellcheck: "false",
       maxlength: "6",
       placeholder: t("home.roomCodePlaceholder"),
@@ -345,14 +348,38 @@ export function createHomeScreen(
     setFieldError(field === "room" ? roomInput : nickInput, "home-error-banner", false);
   };
 
+  const syncRoomInputUi = (): void => {
+    syncRoomInputDir();
+    clearFieldErrorOnEdit("room");
+    syncRetryJoinBtnVisibility();
+  };
+
   roomInput.addEventListener("input", () => {
     const clean = sanitizeRoomCode(roomInput.value);
     if (roomInput.value !== clean) {
       roomInput.value = clean;
     }
-    syncRoomInputDir();
-    clearFieldErrorOnEdit("room");
-    syncRetryJoinBtnVisibility();
+    syncRoomInputUi();
+  });
+
+  roomInput.addEventListener("paste", (event) => {
+    const pasted = event.clipboardData?.getData("text/plain");
+    if (!pasted) return;
+    event.preventDefault();
+
+    const extracted = extractRoomCodeFromUrl(pasted);
+    let nextValue: string;
+    if (extracted !== null) {
+      nextValue = extracted;
+    } else {
+      const start = roomInput.selectionStart ?? roomInput.value.length;
+      const end = roomInput.selectionEnd ?? roomInput.value.length;
+      const merged = `${roomInput.value.slice(0, start)}${pasted}${roomInput.value.slice(end)}`;
+      nextValue = sanitizeRoomCode(merged);
+    }
+
+    roomInput.value = nextValue;
+    syncRoomInputUi();
   });
 
   const roomFieldWrapper = el(
