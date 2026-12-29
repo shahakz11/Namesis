@@ -51,20 +51,23 @@ Running `npm install` (or `npm ci`) automatically runs `"prepare": "husky"` and 
 
 Declarative branch protection for `main` is defined in `.github/rulesets/main-branch-protection.json` (corresponding to live GitHub ruleset `30523556`). It enforces `strict_required_status_checks_policy: true` alongside all four required status checks (`CI Gate (All Tests & Builds)`, `Lint Gate (All Checks)`, `Deploy PR Verification Gate`, and `npm Audit`).
 
-Both governance workflows keep least-privilege `GITHUB_TOKEN` permissions (`permissions: contents: read`) and fail closed (exit `1` with an `::error::` annotation and `GITHUB_STEP_SUMMARY` note) whenever their required Actions secret is unset. Never commit tokens or credentials to the repository; store them only under **Settings -> Secrets and variables -> Actions**.
+Both governance workflows keep least-privilege `GITHUB_TOKEN` permissions (`permissions: contents: read`). Never commit tokens or credentials to the repository; store them only under **Settings -> Secrets and variables -> Actions**.
+
+- `.github/workflows/sync_branch_protection.yml` uses `GITHUB_TOKEN` by default for read-only drift audits (`schedule` and `workflow_dispatch` with `dry_run: true`) and for initial drift detection on apply runs (`push` and `dry_run: false`). `ADMIN_RULESET_TOKEN` is required only for automated write reconciliation (`PUT`/`POST`) when drift exists on an apply run. If drift exists during a dry run—or during an apply run when `ADMIN_RULESET_TOKEN` is unset—the workflow prints the exact field-level diff and fails closed (exit `1` with an `::error::` annotation and `GITHUB_STEP_SUMMARY` note).
+- `.github/workflows/auto-update-prs.yml` requires `PR_AUTO_UPDATE_TOKEN` and fails closed (exit `1` with an `::error::` annotation and `GITHUB_STEP_SUMMARY` note) whenever the secret is unset.
 
 | Secret | Workflow | Fine-Grained PAT Repository Permissions (`shahakz11/Namesis`) | Purpose |
 | --- | --- | --- | --- |
-| `ADMIN_RULESET_TOKEN` | `.github/workflows/sync_branch_protection.yml` | **Administration: Read and write** | Audits live ruleset `30523556` daily (`schedule`, read-only) and applies `.github/rulesets/main-branch-protection.json` on `push` or `workflow_dispatch` (`dry_run: false`). |
+| `ADMIN_RULESET_TOKEN` | `.github/workflows/sync_branch_protection.yml` | **Administration: Read and write** | Optional for scheduled/`dry_run: true` read-only audits (which run on `GITHUB_TOKEN`); required only for automated write reconciliation (`PUT`/`POST`) on `push` or `workflow_dispatch` (`dry_run: false`) when live ruleset `30523556` drifts from `.github/rulesets/main-branch-protection.json`. |
 | `PR_AUTO_UPDATE_TOKEN` | `.github/workflows/auto-update-prs.yml` | **Contents: Read and write**, **Pull requests: Read and write** | Updates eligible open non-draft PRs (auto-merge enabled or `auto-update` label) after pushes to `main` (or `workflow_dispatch`) so all four required status check workflows re-run. |
 
 Note: `PR_AUTO_UPDATE_TOKEN` intentionally omits `Workflows: Read and write` to preserve least privilege; PRs that modify `.github/workflows/*` are logged with a warning and skipped for manual update.
 
 ### Provisioning Tokens & Manual Drift Remediation
 
-1. Create or rotate the fine-grained PATs scoped only to `shahakz11/Namesis` with the permissions listed above and save them as repository Actions secrets (`ADMIN_RULESET_TOKEN` and `PR_AUTO_UPDATE_TOKEN`).
-2. Open **Actions -> Sync Branch Protection -> Run workflow**, set `dry_run` to `false`, and run it to synchronize live ruleset `30523556` with `.github/rulesets/main-branch-protection.json` (ensuring `strict_required_status_checks_policy: true`).
-3. Confirm zero drift by running **Sync Branch Protection** with `dry_run: true` (or verifying the next scheduled `06:00 UTC` audit passes).
+1. **Automated reconciliation (recommended):** Create or rotate the fine-grained PATs scoped only to `shahakz11/Namesis` with the permissions listed above and save them as repository Actions secrets (`ADMIN_RULESET_TOKEN` and `PR_AUTO_UPDATE_TOKEN`), then open **Actions -> Sync Branch Protection -> Run workflow**, set `dry_run` to `false`, and run it to synchronize live ruleset `30523556` with `.github/rulesets/main-branch-protection.json`.
+2. **Manual remediation for live ruleset `30523556` (without provisioning `ADMIN_RULESET_TOKEN`):** Open **Settings -> Rules -> Rulesets -> Main Branch Protection** (`30523556`) on `shahakz11/Namesis`, enable **Require branches to be up to date before merging** (`strict_required_status_checks_policy: true`), and ensure all four required status checks are listed (`CI Gate (All Tests & Builds)`, `Lint Gate (All Checks)`, `Deploy PR Verification Gate`, and `npm Audit`), then save changes.
+3. Confirm zero drift by running **Sync Branch Protection** with `dry_run: true` (works with `GITHUB_TOKEN` alone) or verifying the next scheduled `06:00 UTC` audit exits `0`.
 4. Confirm automatic PR updates by pushing to `main` (or running **Actions -> Auto-Update PRs -> Run workflow**) and verifying eligible open non-draft PRs update and re-run `CI Gate (All Tests & Builds)`, `Lint Gate (All Checks)`, `Deploy PR Verification Gate`, and `npm Audit`.
 
 ### Google Cloud Run Production Deployment Secrets
