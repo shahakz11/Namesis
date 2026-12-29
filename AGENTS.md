@@ -54,12 +54,12 @@ Declarative branch protection for `main` is defined in `.github/rulesets/main-br
 Both governance workflows keep least-privilege `GITHUB_TOKEN` permissions (`permissions: contents: read`). Never commit tokens or credentials to the repository; store them only under **Settings -> Secrets and variables -> Actions**.
 
 - `.github/workflows/sync_branch_protection.yml` uses `GITHUB_TOKEN` by default for read-only drift audits (`schedule` and `workflow_dispatch` with `dry_run: true`) and for initial drift detection on apply runs (`push` and `dry_run: false`). `ADMIN_RULESET_TOKEN` is required only for automated write reconciliation (`PUT`/`POST`) when drift exists on an apply run. If drift exists during a dry run—or during an apply run when `ADMIN_RULESET_TOKEN` is unset—the workflow prints the exact field-level diff and fails closed (exit `1` with an `::error::` annotation and `GITHUB_STEP_SUMMARY` note).
-- `.github/workflows/auto-update-prs.yml` requires `PR_AUTO_UPDATE_TOKEN` and fails closed (exit `1` with an `::error::` annotation and `GITHUB_STEP_SUMMARY` note) whenever the secret is unset.
+- `.github/workflows/auto-update-prs.yml` and `.github/workflows/auto-merge-prs.yml` require `PR_AUTO_UPDATE_TOKEN` and fail closed (exit `1` with an `::error::` annotation and `GITHUB_STEP_SUMMARY` note) whenever the secret is unset.
 
 | Secret | Workflow | Fine-Grained PAT Repository Permissions (`shahakz11/Namesis`) | Purpose |
 | --- | --- | --- | --- |
 | `ADMIN_RULESET_TOKEN` | `.github/workflows/sync_branch_protection.yml` | **Administration: Read and write** | Optional for scheduled/`dry_run: true` read-only audits (which run on `GITHUB_TOKEN`); required only for automated write reconciliation (`PUT`/`POST`) on `push` or `workflow_dispatch` (`dry_run: false`) when live ruleset `30523556` drifts from `.github/rulesets/main-branch-protection.json`. |
-| `PR_AUTO_UPDATE_TOKEN` | `.github/workflows/auto-update-prs.yml` | **Contents: Read and write**, **Pull requests: Read and write** | Updates eligible open non-draft PRs (auto-merge enabled or `auto-update` label) after pushes to `main` (or `workflow_dispatch`) so all four required status check workflows re-run. |
+| `PR_AUTO_UPDATE_TOKEN` | `.github/workflows/auto-update-prs.yml`, `.github/workflows/auto-merge-prs.yml` | **Contents: Read and write**, **Pull requests: Read and write** | Automatically enables GitHub auto-merge on eligible same-repo non-draft PRs (unless labeled `no-auto-merge` or `do-not-merge`) so they merge once all required checks pass with no merge conflicts, and updates eligible open PRs after pushes to `main` so required status checks re-run. |
 
 Note: `PR_AUTO_UPDATE_TOKEN` intentionally omits `Workflows: Read and write` to preserve least privilege; PRs that modify `.github/workflows/*` are logged with a warning and skipped for manual update.
 
