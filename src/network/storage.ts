@@ -29,6 +29,8 @@ import {
   PLAYER_AVATAR_STORAGE_KEY,
   PLAYER_PROFILE_STORAGE_KEY,
   PLAYER_SESSION_STORAGE_KEY,
+  PWA_INSTALL_DISMISS_COOLDOWN_MS,
+  PWA_INSTALL_DISMISSED_AT_STORAGE_KEY,
   SOLO_CAREER_STATS_STORAGE_KEY,
   SOLO_NICKNAME_STORAGE_KEY,
   UI_LANG_STORAGE_KEY,
@@ -1214,4 +1216,63 @@ export function saveUiLanguage(locale: StoredUiLanguage): boolean {
 export function clearUiLanguage(): void {
   const storage = getBrowserStorage("localStorage");
   removeStorageItem(storage, UI_LANG_STORAGE_KEY);
+}
+
+/**
+ * Safely reads the timestamp (ms since epoch) when the user last dismissed
+ * the contextual Podium PWA install prompt, or `null` if absent/invalid/blocked.
+ */
+export function loadPwaInstallDismissedAt(): number | null {
+  const storage = getBrowserStorage("localStorage");
+  const raw = readStorageItem(storage, PWA_INSTALL_DISMISSED_AT_STORAGE_KEY);
+  if (raw === null) {
+    return null;
+  }
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    return null;
+  }
+  const parsed = Number(trimmed);
+  if (!Number.isSafeInteger(parsed) || parsed < 0) {
+    return null;
+  }
+  return parsed;
+}
+
+/**
+ * Safely persists the Podium PWA install prompt dismissal timestamp to
+ * `localStorage`, guarding against private-browsing and quota errors.
+ */
+export function savePwaInstallDismissedAt(timestamp: number = Date.now()): boolean {
+  const safeTs =
+    typeof timestamp === "number" && Number.isFinite(timestamp) && timestamp >= 0
+      ? Math.floor(timestamp)
+      : Date.now();
+  const storage = getBrowserStorage("localStorage");
+  return writeStorageItem(storage, PWA_INSTALL_DISMISSED_AT_STORAGE_KEY, String(safeTs));
+}
+
+/**
+ * Removes any persisted Podium PWA install prompt dismissal timestamp from `localStorage`.
+ */
+export function clearPwaInstallDismissedAt(): void {
+  const storage = getBrowserStorage("localStorage");
+  removeStorageItem(storage, PWA_INSTALL_DISMISSED_AT_STORAGE_KEY);
+}
+
+/**
+ * Returns `true` when the Podium PWA install prompt was dismissed within `cooldownMs`
+ * (default 14 days). Returns `false` if never dismissed, expired, or storage is blocked.
+ */
+export function isPwaInstallPromptInCooldown(
+  now: number = Date.now(),
+  cooldownMs: number = PWA_INSTALL_DISMISS_COOLDOWN_MS,
+): boolean {
+  const dismissedAt = loadPwaInstallDismissedAt();
+  if (dismissedAt === null) {
+    return false;
+  }
+  const safeNow = typeof now === "number" && Number.isFinite(now) ? now : Date.now();
+  const elapsed = safeNow - dismissedAt;
+  return elapsed >= 0 && elapsed < cooldownMs;
 }

@@ -15,6 +15,7 @@ import {
   ChevronDown,
   Clock,
   Crown,
+  Download,
   Flame,
   Gem,
   House,
@@ -24,6 +25,7 @@ import {
   Target,
   Trophy,
   Users,
+  X,
 } from "lucide";
 import { getCountryMeta } from "@/data/countryMeta";
 import {
@@ -59,6 +61,7 @@ import {
   type RoundResult,
   type UiLocale,
 } from "@/types";
+import { announcePolite } from "../announcer";
 import { applyCountryTextAttributes, renderCanonicalizedName } from "../bidi";
 import { createPlayerAvatarBadge } from "../components/avatarBadge";
 import { createDailyChallengeComparisonCard } from "../components/dailyChallengeComparison";
@@ -82,9 +85,11 @@ import {
   isReducedMotion,
   mutateContainerPreservingFocus,
   shareOrCopy,
+  transferFocusIfContained,
   triggerConfetti,
 } from "../dom";
 import { nameInsightsCardLoader } from "../lazyModules";
+import type { PwaInstallMode } from "../pwaInstall";
 
 registerHeCatalog(deferredHeCatalog);
 
@@ -95,6 +100,8 @@ export interface PodiumCallbacks {
   onPlayCue: (cue: AudioCue) => void;
   onKickPlayer?: (playerId: string) => void;
   onSendReaction?: (emoji: ReactionEmoji) => void;
+  onInstallClick?: () => void;
+  onDismissInstallPrompt?: () => void;
 }
 
 export interface PodiumDailyChallengeInfo {
@@ -117,11 +124,14 @@ export interface PodiumOptions {
   dailyChallenge?: PodiumDailyChallengeInfo | null;
   /** Suppress mount-time fanfare audio and confetti (e.g. during live UI language switch). */
   suppressCelebration?: boolean;
+  installMode?: PwaInstallMode;
+  showInstallPrompt?: boolean;
 }
 
 export interface PodiumView {
   element: HTMLElement;
   patch: (room: RoomState) => void;
+  setInstallPromptState: (mode: PwaInstallMode, show: boolean) => void;
   dispose?: () => void;
 }
 
@@ -1384,6 +1394,114 @@ export function createPodiumScreen(
         el("div", { className: "flex justify-center pt-1" }, homeBtn),
       );
 
+  const initialInstallMode: PwaInstallMode = options.installMode ?? "none";
+  const initialShowInstall = Boolean(options.showInstallPrompt) && initialInstallMode !== "none";
+
+  const podiumInstallBtnLabel = el("span", {
+    text: initialInstallMode === "ios-safari" ? t("pwa.podiumIosBtn") : t("pwa.podiumInstallBtn"),
+  });
+
+  const podiumInstallBtn = el(
+    "button",
+    {
+      id: "btn-podium-install",
+      className:
+        "min-h-[44px] min-w-[44px] px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 border border-indigo-300/40 text-white font-bold text-sm inline-flex items-center justify-center gap-2 transition shrink-0",
+      attrs: { type: "button" },
+      dataset: { installMode: initialInstallMode },
+      on: {
+        click: () => {
+          callbacks.onInstallClick?.();
+        },
+      },
+    },
+    icon(Download, "w-4 h-4 shrink-0"),
+    podiumInstallBtnLabel,
+  );
+
+  const podiumInstallDismissBtn = el(
+    "button",
+    {
+      id: "btn-podium-install-dismiss",
+      className:
+        "min-h-[44px] min-w-[44px] px-3.5 py-2 rounded-xl bg-slate-900/70 hover:bg-slate-800 border border-slate-700/70 text-slate-300 hover:text-white font-semibold text-sm inline-flex items-center justify-center gap-1.5 transition shrink-0",
+      attrs: {
+        type: "button",
+        "aria-label": t("pwa.podiumDismissAria"),
+      },
+      on: {
+        click: () => {
+          transferFocusIfContained(podiumInstallCard, homeBtn);
+          podiumInstallCard.hidden = true;
+          callbacks.onDismissInstallPrompt?.();
+          announcePolite(t("pwa.podiumDismissedAnnounce"));
+        },
+      },
+    },
+    icon(X, "w-4 h-4 shrink-0"),
+    el("span", { text: t("pwa.podiumDismissBtn") }),
+  );
+
+  const podiumInstallCard = el(
+    "section",
+    {
+      id: "podium-install-card",
+      className:
+        "glass-card rounded-3xl p-4 sm:p-5 border border-indigo-400/35 bg-indigo-950/25 flex flex-col sm:flex-row sm:items-center justify-between gap-4",
+      attrs: {
+        "aria-label": t("pwa.podiumCardAria"),
+        hidden: !initialShowInstall,
+      },
+      dataset: { installMode: initialInstallMode },
+    },
+    el(
+      "div",
+      { className: "flex items-start gap-3 min-w-0" },
+      el(
+        "span",
+        {
+          className:
+            "w-10 h-10 rounded-xl bg-indigo-500/20 border border-indigo-400/40 text-indigo-300 flex items-center justify-center shrink-0 mt-0.5",
+          attrs: { "aria-hidden": "true" },
+        },
+        icon(Download, "w-5 h-5"),
+      ),
+      el(
+        "div",
+        { className: "space-y-1 min-w-0" },
+        el(
+          "h3",
+          { className: "text-sm sm:text-base font-black text-white leading-snug" },
+          t("pwa.podiumTitlePrefix"),
+          el("bdi", { attrs: { dir: "ltr" }, text: "Namesis" }),
+          t("pwa.podiumTitleSuffix"),
+        ),
+        el("p", {
+          className: "text-xs sm:text-sm text-slate-300 leading-snug",
+          text: t("pwa.podiumDesc"),
+        }),
+      ),
+    ),
+    el(
+      "div",
+      { className: "flex flex-wrap items-center gap-2 shrink-0" },
+      podiumInstallBtn,
+      podiumInstallDismissBtn,
+    ),
+  );
+
+  const setInstallPromptState = (mode: PwaInstallMode, show: boolean): void => {
+    const visible = show && mode !== "none";
+    if (!visible) {
+      transferFocusIfContained(podiumInstallCard, homeBtn);
+    }
+    podiumInstallCard.hidden = !visible;
+    podiumInstallCard.dataset.installMode = mode;
+    podiumInstallBtn.dataset.installMode = mode;
+    podiumInstallBtnLabel.textContent =
+      mode === "ios-safari" ? t("pwa.podiumIosBtn") : t("pwa.podiumInstallBtn");
+  };
+
   const main = el(
     "div",
     {
@@ -1398,6 +1516,7 @@ export function createPodiumScreen(
     extraStandings,
     roundRecapAccordion,
     actionsCard,
+    podiumInstallCard,
   );
 
   return {
@@ -1405,6 +1524,7 @@ export function createPodiumScreen(
     patch: (nextRoom: RoomState) => {
       renderStandings(nextRoom);
     },
+    setInstallPromptState,
     dispose: () => {
       podiumDisposed = true;
       kickConfirmController.dispose();

@@ -256,7 +256,11 @@ export function resolveLobbyMode(mode: ConstraintMode): LobbyConstraintMode {
   return "classic";
 }
 
-export { normalizeCustomConstraintPool } from "@/engine/constraints";
+export {
+  getAllActiveConstraintIds,
+  normalizeCustomConstraintPool,
+  selectNextConstraint,
+} from "@/engine/constraints";
 
 function formatCustomModeBadgeText(count: number): string {
   if (count <= 0) return t("lobby.mode.custom.label");

@@ -677,6 +677,33 @@ export const deferredHeCatalog = {
   sGp: "משחקים",
   sWr: "אחוז ניצחון",
   sRn: "השם הכי נדיר",
+
+  // PWA Podium install card & iOS Safari guide modal (deferred)
+  "pwa.podiumCardAria": "התקנת אפליקציית Namesis",
+  "pwa.podiumTitlePrefix": "שחקו ב-",
+  "pwa.podiumTitleSuffix": " ישירות ממסך הבית",
+  "pwa.podiumDesc": "גישה מהירה בלחיצה אחת, מסך מלא ומשחק יחיד ואתגר יומי גם אופליין.",
+  "pwa.podiumInstallBtn": "התקינו עכשיו",
+  "pwa.podiumIosBtn": "איך מוסיפים?",
+  "pwa.podiumDismissBtn": "לא עכשיו",
+  "pwa.podiumDismissAria": "הסתר הצעת התקנה ל-14 ימים",
+  "pwa.podiumDismissedAnnounce": "הצעת ההתקנה הוסתרה",
+  "pwa.iosModalTitlePrefix": "הוסיפו את ",
+  "pwa.iosModalTitleSuffix": " למסך הבית",
+  "pwa.iosModalDescPrefix": "ב-",
+  "pwa.iosModalDescSuffix": " אפשר להוסיף את האפליקציה למסך הבית ב-3 צעדים פשוטים:",
+  "pwa.iosStep1Title": "לחצו על כפתור השיתוף",
+  "pwa.iosStep1DescPrefix": "לחצו על סמל השיתוף בסרגל התחתון (או העליון ב-iPad) של ",
+  "pwa.iosStep1DescSuffix": ".",
+  "pwa.iosStep2Title": "בחרו ״הוסף למסך הבית״",
+  "pwa.iosStep2DescPrefix": "גללו בתפריט ובחרו באפשרות ",
+  "pwa.iosStep2DescSuffix": ".",
+  "pwa.iosStep2Label": "הוסף למסך הבית",
+  "pwa.iosStep3Title": "אשרו והפעילו ממסך הבית",
+  "pwa.iosStep3DescPrefix": "לחצו על ״הוסף״ בפינה העליונה — הסמל של ",
+  "pwa.iosStep3DescSuffix": " יופיע במסך הבית שלכם.",
+  "pwa.iosModalDone": "הבנתי",
+  "pwa.iosModalCloseAria": "סגור מדריך התקנה ל-iOS",
 } as const;
 
 export type DeferredTranslationKey = keyof typeof deferredHeCatalog;

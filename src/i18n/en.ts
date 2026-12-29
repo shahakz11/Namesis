@@ -224,4 +224,11 @@ export const enCatalog: Record<TranslationKey, string> = {
   "we.TOO_MANY_INVALID_MESSAGES": "Too many invalid messages — connection closed",
   "we.homeDef": "Room connection error",
   "we.roomDef": "Communication error with host",
+
+  // PWA install (Home & app-level)
+  "pwa.homeBtnPrefix": "Install ",
+  "pwa.homeBtnAria": "Install Namesis app to home screen",
+  "pwa.homeBtnIosAria": "Guide to add Namesis to Home Screen in Safari",
+  "pwa.installedToast": "Namesis was added to your home screen!",
+  "pwa.guideLoadErr": "Failed to load the install guide — please try again",
 };

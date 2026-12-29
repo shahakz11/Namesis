@@ -149,6 +149,7 @@ import type {
   ModalHandle,
   RoomInviteModalHandle,
 } from "./modals";
+import { createPwaInstallController, type PwaInstallController } from "./pwaInstall";
 import type { CountdownView } from "./screens/countdown";
 import { createHomeScreen, type HomeJoinErrorField, type HomeScreenView } from "./screens/home";
 import type { InputView } from "./screens/input";
@@ -715,6 +716,7 @@ function runDeferredModule<T>(
 export interface MountNamesisAppOptions {
   locale?: UiLocale;
   reloadPage?: () => void;
+  pwaInstall?: PwaInstallController;
 }
 
 export type NamesisAppHandle = (() => void) & {
@@ -1075,6 +1077,8 @@ export function mountNamesisApp(
   const showToast = toastController.showToast;
   const syncToastBottomOffset = toastController.syncBottomOffset;
   const connectivity = createConnectivityController();
+  const ownsPwaInstall = !options.pwaInstall;
+  const pwaInstall = options.pwaInstall ?? createPwaInstallController();
 
   // Persistent Header Chrome (Mute toggle NEVER re-renders `#screen-mount`!)
   const backBtnLabel = el("span", { text: t("nav.exit") });
@@ -1291,6 +1295,33 @@ export function mountNamesisApp(
       reopenForLocale: openHowToPlayModalForCurrentContext,
       getErrorMessage: () => t("nav.helpErr"),
     });
+  };
+
+  const openIosInstallGuideModalForCurrentContext = (): void => {
+    openDeferredModal({
+      guard: () => !pwaInstall.getState().isInstalled,
+      open: (mod) =>
+        mod.openIosInstallGuideModal(modalRoot, () => {
+          activeModal = null;
+          reopenActiveModalForLocale = null;
+          syncToastBottomOffset(false);
+        }),
+      reopenForLocale: openIosInstallGuideModalForCurrentContext,
+      getErrorMessage: () => t("pwa.guideLoadErr"),
+    });
+  };
+
+  const handleInstallAction = (): void => {
+    sound.unlock();
+    const state = pwaInstall.getState();
+    if (state.isInstalled) return;
+    if (state.mode === "native") {
+      void pwaInstall.triggerNativeInstall();
+      return;
+    }
+    if (state.mode === "ios-safari") {
+      openIosInstallGuideModalForCurrentContext();
+    }
   };
 
   const langHeSegment = el("span", { text: t("nav.langHeCode") });
@@ -5308,6 +5339,7 @@ export function mountNamesisApp(
           dbCount: dbByCountry.get(DEFAULT_COUNTRY_CODE)?.getCount() ?? NAMES_DB_COUNT,
           selectedCountry: selectedHomeCountry,
           isOffline: connectivity.isOffline(),
+          installMode: pwaInstall.getState().canInstallOnHome ? pwaInstall.getState().mode : "none",
         },
         {
           onSoloQuickPlay: (nickname) =>
@@ -5376,6 +5408,9 @@ export function mountNamesisApp(
           },
           onDismissResumeHostSession: () => {
             clearHostSessionAndCancel();
+          },
+          onInstallClick: () => {
+            handleInstallAction();
           },
         },
       );
@@ -5936,6 +5971,12 @@ export function mountNamesisApp(
             onPlayCue: (cue) => playCue(cue),
             onKickPlayer: (pid) => kickPlayerFromRoom(pid),
             onSendReaction: isSoloSession ? undefined : (emoji) => sendLocalReaction(emoji),
+            onInstallClick: () => {
+              handleInstallAction();
+            },
+            onDismissInstallPrompt: () => {
+              pwaInstall.dismissPodiumPrompt();
+            },
           },
           {
             soloMode: isSoloSession,
@@ -5953,6 +5994,8 @@ export function mountNamesisApp(
               isSoloSession && !activeDailyChallenge ? lastSoloMatchRarest : undefined,
             dailyChallenge: lastDailyPodiumInfo,
             suppressCelebration: isLocaleRerender,
+            installMode: pwaInstall.getState().mode,
+            showInstallPrompt: pwaInstall.getState().canShowPodiumPrompt,
           },
         );
         finishRoomMount(
@@ -6074,6 +6117,25 @@ export function mountNamesisApp(
     }
   });
 
+  // React to PWA installability / standalone / appinstalled transitions in-place
+  const unsubscribePwaInstall = pwaInstall.subscribe((installState) => {
+    if (disposed) return;
+    mountedView?.home?.setInstallMode(installState.canInstallOnHome ? installState.mode : "none");
+    mountedView?.podium?.setInstallPromptState(installState.mode, installState.canShowPodiumPrompt);
+    if (installState.isInstalled && activeModal?.element.id === "ios-install-guide-dialog") {
+      activeModal.close();
+      activeModal = null;
+      reopenActiveModalForLocale = null;
+    }
+  });
+
+  const unsubscribePwaInstalled = pwaInstall.onInstalled(() => {
+    if (disposed) return;
+    const msg = t("pwa.installedToast");
+    showToast(msg);
+    announcePolite(msg);
+  });
+
   // Auto-rejoin seamlessly when URL ?room=CODE matches a confirmed saved player session
   if (
     savedSession &&
@@ -6099,7 +6161,12 @@ export function mountNamesisApp(
     disposed = true;
     unsubscribeLocale();
     unsubscribeConnectivity();
+    unsubscribePwaInstall();
+    unsubscribePwaInstalled();
     connectivity.dispose();
+    if (ownsPwaInstall) {
+      pwaInstall.dispose();
+    }
     screenMountGeneration += 1;
     modalGeneration += 1;
     transportGeneration += 1;
