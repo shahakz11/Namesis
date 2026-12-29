@@ -34,7 +34,6 @@ import {
   loadPlayerProfile,
   loadPlayerSession,
   loadSoloCareerStats,
-  loadSoloNickname,
   PLAYER_AVATAR_STORAGE_KEY,
   PLAYER_PROFILE_STORAGE_KEY,
   SOLO_NICKNAME_STORAGE_KEY,
@@ -43,7 +42,6 @@ import {
   savePlayerAvatar,
   savePlayerProfile,
   savePlayerSession,
-  saveSoloNickname,
 } from "@/network";
 import {
   AVATAR_COLORS,
@@ -1334,9 +1332,9 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
     // Editing inline nickname persists it for future solo matches after 250ms debounce
     soloNickInput!.value = "רוני";
     soloNickInput!.dispatchEvent(new Event("input", { bubbles: true }));
-    expect(loadSoloNickname()).toBeNull();
+    expect(loadPlayerProfile().nickname).toBeNull();
     vi.advanceTimersByTime(250);
-    expect(loadSoloNickname()).toBe("רוני");
+    expect(loadPlayerProfile().nickname).toBe("רוני");
 
     // Compact bot roster starts with 3 bots; adding and removing bots works
     expect(root.querySelectorAll("#player-list > li").length).toBe(3);
@@ -1427,7 +1425,6 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
     expect(root.querySelector("#solo-avatar-preview")?.textContent).toContain("🐸");
     expect(loadPlayerProfile().nickname).toBe("נועה");
     expect(loadPlayerProfile().avatar?.emoji).toBe("🐸");
-    expect(loadSoloNickname()).toBe("נועה");
 
     // Verify host player record in Solo receives "נועה" by playing through a round
     root.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
@@ -1529,7 +1526,7 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
   });
 
   it("preserves multiplayer host lobby QR, peer badge, sticky Start bar, and hostPlays toggle without ghosts", () => {
-    saveSoloNickname("סולו");
+    savePlayerProfile({ nickname: "סולו" });
     const hostTransportMock = vi.mocked(createHostTransport);
     hostTransportMock.mockClear();
 
@@ -11881,7 +11878,7 @@ describe("Solo Play Host Session Persistence Isolation", () => {
     soloNickInput.value = "איתן";
     soloNickInput.dispatchEvent(new Event("input", { bubbles: true }));
     await vi.advanceTimersByTimeAsync(350);
-    expect(loadSoloNickname()).toBe("איתן");
+    expect(loadPlayerProfile().nickname).toBe("איתן");
 
     // Change settings, add a bot, kick a bot
     root.querySelector<HTMLButtonElement>("#btn-mode-spicy")!.click();
@@ -11920,7 +11917,7 @@ describe("Solo Play Host Session Persistence Isolation", () => {
 
     expect(hostStorageWrites()).toBe(0);
     expect(loadHostSession()).toBeNull();
-    expect(loadSoloNickname()).toBe("איתן");
+    expect(loadPlayerProfile().nickname).toBe("איתן");
 
     // Simulate page reload -> Home must not show #resume-host-session-banner
     dispose();

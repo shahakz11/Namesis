@@ -34,7 +34,7 @@ import {
   UI_LANG_STORAGE_KEY,
 } from "./protocol";
 
-export interface SavedPlayerSession {
+interface SavedPlayerSession {
   playerId: string;
   roomCode: string;
   nickname: string;
@@ -465,12 +465,12 @@ export function clearHostSession(): void {
   removeStorageItem(getBrowserStorage("localStorage"), HOST_SESSION_STORAGE_KEY);
 }
 
-export interface PlayerProfile {
+interface PlayerProfile {
   nickname: string | null;
   avatar: PlayerAvatar | null;
 }
 
-export interface PlayerProfilePatch {
+interface PlayerProfilePatch {
   nickname?: string | null;
   avatar?: PlayerAvatar | null;
 }
@@ -614,22 +614,6 @@ export function savePlayerProfile(patch: PlayerProfilePatch): PlayerProfile {
 }
 
 /**
- * Persists the player's preferred solo nickname in the unified player profile store
- * and keeps `SOLO_NICKNAME_STORAGE_KEY` synchronized. Removes the nickname if cleared.
- */
-export function saveSoloNickname(nickname: string): void {
-  savePlayerProfile({ nickname });
-}
-
-/**
- * Loads the persisted player nickname preference from the unified profile store
- * (falling back to `SOLO_NICKNAME_STORAGE_KEY`), or `null` if none.
- */
-export function loadSoloNickname(): string | null {
-  return loadPlayerProfile().nickname;
-}
-
-/**
  * Persists the player's last chosen curated avatar emoji and ring color in the
  * unified player profile store and `PLAYER_AVATAR_STORAGE_KEY`.
  * Rejects values outside the curated allowlists.
@@ -669,7 +653,7 @@ export interface SoloCareerStats {
   updatedAt: number;
 }
 
-export interface SoloMatchRecordInput {
+interface SoloMatchRecordInput {
   won: boolean;
   score: number;
   rarestName: SoloRarestNameRecord | null;
@@ -909,7 +893,7 @@ export interface DailyChallengeStorage {
   updatedAt: number;
 }
 
-export interface DailyChallengeRecordInput {
+interface DailyChallengeRecordInput {
   dateKey: string;
   puzzleNumber: number;
   score: number;
@@ -917,7 +901,7 @@ export interface DailyChallengeRecordInput {
   rounds: readonly DailyRoundOutcome[];
 }
 
-export interface DailyChallengeRecordOutput {
+interface DailyChallengeRecordOutput {
   state: DailyChallengeStorage;
   result: DailyChallengeResult;
   alreadyCompleted: boolean;
@@ -1064,7 +1048,7 @@ export function loadDailyChallengeState(
 /**
  * Persists the Daily Challenge state into `localStorage` for `country`.
  */
-export function saveDailyChallengeState(
+function saveDailyChallengeState(
   state: DailyChallengeStorage,
   country: CountryCode = DEFAULT_COUNTRY_CODE,
 ): void {
