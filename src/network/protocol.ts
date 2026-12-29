@@ -34,7 +34,7 @@ export {
 } from "./storageKeys";
 export type { ClientTransportErrorCode, HostErrorCode, JoinRejectReasonCode, KickReasonCode };
 
-export const PEER_ID_PREFIX = "namesis-";
+const PEER_ID_PREFIX = "namesis-";
 export const BROADCAST_CHANNEL_NAME = "namesis_channel_v2";
 export const RELAY_API_ENDPOINT = "/api/room";
 export const DEFAULT_RELAY_POLL_INTERVAL_MS = 750;

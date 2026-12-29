@@ -33,7 +33,6 @@ import {
   type AudioCue,
   DEFAULT_COUNTRY_CODE,
   getOwnRecordValue,
-  type Player,
   type ReactionEmoji,
   type RoomState,
   type RoundResult,
@@ -45,8 +44,9 @@ import { applyCountryTextAttributes, isolateCountryText, renderCanonicalizedName
 import { createPlayerAvatarBadge } from "../components/avatarBadge";
 import {
   createKickConfirmationController,
-  createKickPlayerControls,
+  createStandingsKickControls,
   KICK_ARMED_ROW_CLASS,
+  reconcileStandingsKickRender,
 } from "../components/kickPlayerButton";
 import type { NameInsightCandidate, NameInsightsCardHandle } from "../components/nameInsightsCard";
 import { createReactionTray } from "../components/reactions";
@@ -74,6 +74,7 @@ export interface ResultsCallbacks {
   onTogglePauseAutoAdvance?: () => void;
   onExtendAutoAdvance?: () => void;
   onSmartPauseAutoAdvance?: (reason: ResultsAutoAdvancePauseReason) => void;
+  onClearAutoAdvanceKickPause?: () => void;
 }
 
 export interface ResultsOptions {
@@ -656,21 +657,14 @@ export function createResultsScreen(
     onStateChange: (change) => {
       if (change.reason === "arm") {
         triggerSmartPause("kick");
+      } else {
+        callbacks.onClearAutoAdvanceKickPause?.();
       }
       renderLeaderboard(latestRoom, change.focusConfirmForId, change.focusKickForId);
     },
   });
 
   let lastLeaderboardSignature: string | null = null;
-
-  const getLeaderboardSignature = (players: Player[], armedPlayerId: string | null): string =>
-    `${armedPlayerId ?? ""}\n${[...players]
-      .sort((a, b) => a.id.localeCompare(b.id))
-      .map(
-        (p) =>
-          `${p.id}|${p.nickname}|${p.score}|${p.bestRarityCount ?? ""}|${p.firstPlaceCount}|${p.isHost ? 1 : 0}|${p.isBot ? 1 : 0}|${p.connected ? 1 : 0}|${p.avatarEmoji ?? ""}|${p.avatarColor ?? ""}|${p.botEmoji ?? ""}`,
-      )
-      .join("\n")}`;
 
   const renderLeaderboard = (
     targetRoom: RoomState,
@@ -679,13 +673,18 @@ export function createResultsScreen(
   ): void => {
     latestRoom = targetRoom;
     const players = Object.values(targetRoom.players);
-    kickConfirmController.reconcile(players);
-    const nextSignature = getLeaderboardSignature(
+    if (kickConfirmController.reconcile(players)) {
+      callbacks.onClearAutoAdvanceKickPause?.();
+    }
+    const { shouldRender, signature } = reconcileStandingsKickRender({
       players,
-      kickConfirmController.getArmedPlayerId(),
-    );
-    if (nextSignature === lastLeaderboardSignature && !focusConfirmForId && !focusKickForId) return;
-    lastLeaderboardSignature = nextSignature;
+      controller: kickConfirmController,
+      lastSignature: lastLeaderboardSignature,
+      focusConfirmForId,
+      focusKickForId,
+    });
+    if (!shouldRender) return;
+    lastLeaderboardSignature = signature;
 
     const standings = rankLeaderboard(
       players,
@@ -696,8 +695,15 @@ export function createResultsScreen(
 
     for (const entry of standings) {
       const isMe = entry.player.id === localPlayerId;
-      const isArmed =
-        canHostKick && !entry.player.isHost && kickConfirmController.isArmed(entry.player.id);
+      const { isArmed, controls: kickControls } = createStandingsKickControls({
+        player: entry.player,
+        canHostKick,
+        controller: kickConfirmController,
+        onKick: (id) => {
+          callbacks.onKickPlayer?.(id);
+          callbacks.onClearAutoAdvanceKickPause?.();
+        },
+      });
       const absRankDelta = Math.abs(entry.rankDelta);
       const deltaNode =
         entry.rankDelta > 0
@@ -743,18 +749,6 @@ export function createResultsScreen(
                   text: t("results.rankSame"),
                 }),
               );
-
-      const kickControls =
-        canHostKick && !entry.player.isHost
-          ? createKickPlayerControls({
-              player: entry.player,
-              controller: kickConfirmController,
-              onKick: (id) => callbacks.onKickPlayer?.(id),
-              buttonExtraClassName: "-my-1.5 -me-1.5",
-              armedGroupExtraClassName: "-my-1.5 -me-1",
-              title: t("results.kickPlayerTitle"),
-            })
-          : null;
 
       fragment.appendChild(
         el(
@@ -870,8 +864,8 @@ export function createResultsScreen(
 
   const autoAdvanceBarFill = el("div", {
     id: "results-auto-advance-bar",
-    className: "h-full results-auto-advance-bar",
-    attrs: { style: "width: 100%;" },
+    className: "h-full w-full origin-left rtl:origin-right results-auto-advance-bar",
+    attrs: { style: "transform: scaleX(1);" },
   });
   const autoAdvanceBarTrack = el(
     "div",
@@ -988,6 +982,15 @@ export function createResultsScreen(
   let lastTimerRemainingMs = Math.max(0, room.roundRemainingMs);
   let lastTimerTotalMs = Math.max(0, room.roundTotalDurationMs);
   let lastCanAdvance = true;
+  let lastBarScale = Number.NaN;
+  let lastBarPaused: boolean | null = null;
+  let lastDockActive: boolean | null = null;
+  let lastNextRoundBtnClass: string | null = null;
+  let lastNextRoundLabel: string | null = null;
+  let lastAutoAdvanceLabel: string | null = null;
+  let lastAutoAdvanceCaption: string | null = null;
+  let lastPauseBtnPaused: boolean | null = null;
+  let lastShowPlayerCountdown: boolean | null = null;
 
   const formatCountdownText = (sec: number): string =>
     isFinalRound ? t("results.autoPodiumIn", { sec }) : t("results.autoNextIn", { sec });
@@ -1017,60 +1020,84 @@ export function createResultsScreen(
         : Math.max(0, targetRoom.roundRemainingMs)
       : autoAdvanceSec * 1000;
     const secondsLeft = Math.max(0, Math.ceil(effectiveRemainingMs / 1000));
-    const pct =
-      effectiveTotalMs > 0
-        ? Math.max(0, Math.min(100, (effectiveRemainingMs / effectiveTotalMs) * 100))
-        : 0;
+    const rawScale =
+      effectiveTotalMs > 0 ? Math.max(0, Math.min(1, effectiveRemainingMs / effectiveTotalMs)) : 0;
+    const roundedScale = Math.round(rawScale * 1000) / 1000;
 
-    autoAdvanceBarFill.style.width = `${pct.toFixed(1)}%`;
-    autoAdvanceBarFill.dataset["paused"] = String(isPaused);
+    if (roundedScale !== lastBarScale) {
+      lastBarScale = roundedScale;
+      autoAdvanceBarFill.style.transform = `scaleX(${roundedScale})`;
+    }
+    if (isPaused !== lastBarPaused) {
+      lastBarPaused = isPaused;
+      autoAdvanceBarFill.dataset["paused"] = String(isPaused);
+    }
 
     if (isHost) {
       const dockActive = autoAdvanceSec > 0 && lastCanAdvance && !targetRoom.scoringError;
-      advanceSection.classList.toggle("glass-card", dockActive);
-      advanceSection.classList.toggle("rounded-3xl", dockActive);
-      advanceSection.classList.toggle("overflow-hidden", dockActive);
-      autoAdvanceBarTrack.hidden = !dockActive;
-      if (hostAutoAdvanceMeta) hostAutoAdvanceMeta.hidden = !dockActive;
-      if (pauseAutoAdvanceBtn) pauseAutoAdvanceBtn.hidden = !dockActive;
-      if (extendAutoAdvanceBtn) extendAutoAdvanceBtn.hidden = !dockActive;
+      if (dockActive !== lastDockActive) {
+        lastDockActive = dockActive;
+        advanceSection.classList.toggle("glass-card", dockActive);
+        advanceSection.classList.toggle("rounded-3xl", dockActive);
+        advanceSection.classList.toggle("overflow-hidden", dockActive);
+        autoAdvanceBarTrack.hidden = !dockActive;
+        if (hostAutoAdvanceMeta) hostAutoAdvanceMeta.hidden = !dockActive;
+        if (pauseAutoAdvanceBtn) pauseAutoAdvanceBtn.hidden = !dockActive;
+        if (extendAutoAdvanceBtn) extendAutoAdvanceBtn.hidden = !dockActive;
 
-      if (hostDockBody) {
-        hostDockBody.className = dockActive
-          ? "px-5 py-4 flex items-center justify-between gap-4 flex-wrap"
-          : "";
-      }
-      if (hostDockActions) {
-        hostDockActions.className = dockActive
-          ? "flex items-center gap-2.5 flex-wrap shrink-0"
-          : "w-full";
+        if (hostDockBody) {
+          hostDockBody.className = dockActive
+            ? "px-5 py-4 flex items-center justify-between gap-4 flex-wrap"
+            : "";
+        }
+        if (hostDockActions) {
+          hostDockActions.className = dockActive
+            ? "flex items-center gap-2.5 flex-wrap shrink-0"
+            : "w-full";
+        }
       }
       if (nextRoundBtn) {
         const baseBtnClass = dockActive ? dockNextRoundBtnClass : manualNextRoundBtnClass;
-        nextRoundBtn.className = revealComplete
-          ? `${baseBtnClass} reveal-card-visible`
-          : baseBtnClass;
-        nextRoundBtnLabel.textContent = dockActive ? dockNextRoundLabel : manualNextRoundLabel;
+        const nextBtnClass = revealComplete ? `${baseBtnClass} reveal-card-visible` : baseBtnClass;
+        if (nextBtnClass !== lastNextRoundBtnClass) {
+          lastNextRoundBtnClass = nextBtnClass;
+          nextRoundBtn.className = nextBtnClass;
+        }
+        const nextLabel = dockActive ? dockNextRoundLabel : manualNextRoundLabel;
+        if (nextLabel !== lastNextRoundLabel) {
+          lastNextRoundLabel = nextLabel;
+          nextRoundBtnLabel.textContent = nextLabel;
+        }
       }
 
       if (dockActive) {
-        autoAdvanceLabel.textContent = isPaused
+        const nextAutoLabel = isPaused
           ? t("results.pausedWithSec", { sec: secondsLeft })
           : formatCountdownText(secondsLeft);
+        if (nextAutoLabel !== lastAutoAdvanceLabel) {
+          lastAutoAdvanceLabel = nextAutoLabel;
+          autoAdvanceLabel.textContent = nextAutoLabel;
+        }
         if (autoAdvanceCaption) {
+          let nextCaption: string;
           if (isPaused) {
             const reason = options?.getAutoAdvancePauseReason?.() ?? null;
-            autoAdvanceCaption.textContent =
+            nextCaption =
               reason === "insights"
                 ? t("results.pausedForInsights")
                 : reason === "kick"
                   ? t("results.pausedForKick")
                   : t("results.pausedManual");
           } else {
-            autoAdvanceCaption.textContent = t("results.autoAdvanceHint");
+            nextCaption = t("results.autoAdvanceHint");
+          }
+          if (nextCaption !== lastAutoAdvanceCaption) {
+            lastAutoAdvanceCaption = nextCaption;
+            autoAdvanceCaption.textContent = nextCaption;
           }
         }
-        if (pauseAutoAdvanceBtn) {
+        if (pauseAutoAdvanceBtn && isPaused !== lastPauseBtnPaused) {
+          lastPauseBtnPaused = isPaused;
           pauseAutoAdvanceBtn.setAttribute("aria-pressed", String(isPaused));
           pauseBtnIconSlot.replaceChildren(icon(isPaused ? Play : Pause, "w-4 h-4"));
           pauseBtnText.textContent = isPaused ? t("results.resume") : t("results.pause");
@@ -1081,15 +1108,20 @@ export function createResultsScreen(
 
     // Non-host player phone countdown
     const showPlayerCountdown = autoAdvanceSec > 0 && hasSyncedTimer;
-    autoAdvanceBarTrack.hidden = !showPlayerCountdown;
-    if (showPlayerCountdown) {
-      autoAdvanceLabel.textContent = isPaused
+    if (showPlayerCountdown !== lastShowPlayerCountdown) {
+      lastShowPlayerCountdown = showPlayerCountdown;
+      autoAdvanceBarTrack.hidden = !showPlayerCountdown;
+    }
+    const nextPlayerLabel = showPlayerCountdown
+      ? isPaused
         ? t("results.hostPausedWithSec", { sec: secondsLeft })
-        : formatCountdownText(secondsLeft);
-    } else {
-      autoAdvanceLabel.textContent = isFinalRound
+        : formatCountdownText(secondsLeft)
+      : isFinalRound
         ? t("results.waitingHostPodium")
         : t("results.waitingHostNext");
+    if (nextPlayerLabel !== lastAutoAdvanceLabel) {
+      lastAutoAdvanceLabel = nextPlayerLabel;
+      autoAdvanceLabel.textContent = nextPlayerLabel;
     }
   };
 

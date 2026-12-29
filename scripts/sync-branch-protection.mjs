@@ -7,7 +7,8 @@
  * array fields deterministically to prevent false-positive drift.
  *
  * Environment variables (CLI mode):
- *   - ADMIN_RULESET_TOKEN: Fine-grained PAT with Administration: Read and write
+ *   - ADMIN_RULESET_TOKEN: Optional fine-grained PAT with Administration: Read and write (required only for PUT/POST writes)
+ *   - GITHUB_TOKEN: Read-only fallback token for GET ruleset drift audits
  *   - GITHUB_REPOSITORY: Target repository in `owner/repo` format
  *   - RULESET_FILE: Path to declarative ruleset JSON file
  *   - DRY_RUN: "true" for read-only drift audit, "false" to apply changes
@@ -216,11 +217,22 @@ export function formatRulesetDiff(diffs, options = {}) {
   });
 }
 
+function buildGitHubHeaders(authToken) {
+  return {
+    Authorization: `Bearer ${authToken}`,
+    Accept: "application/vnd.github+json",
+    "X-GitHub-Api-Version": "2022-11-28",
+    "User-Agent": "namesis-sync-branch-protection",
+  };
+}
+
 /**
  * Runs the GitHub branch protection ruleset audit or sync flow.
  */
 export async function syncBranchProtection({
   token,
+  readToken,
+  writeToken,
   repo,
   dryRun,
   rulesetFile,
@@ -230,8 +242,11 @@ export async function syncBranchProtection({
   appendSummary = appendFileSync,
   readFile = readFileSync,
 }) {
-  if (!token) {
-    throw new Error("ADMIN_RULESET_TOKEN is required.");
+  const effectiveWriteToken = (writeToken ?? token ?? "").trim();
+  const effectiveReadToken = (readToken ?? "").trim() || effectiveWriteToken;
+
+  if (!effectiveReadToken) {
+    throw new Error("ADMIN_RULESET_TOKEN or GITHUB_TOKEN is required to read repository rulesets.");
   }
   if (!repo) {
     throw new Error("GITHUB_REPOSITORY is required.");
@@ -241,16 +256,11 @@ export async function syncBranchProtection({
   }
 
   const apiBase = `https://api.github.com/repos/${repo}/rulesets`;
-  const headers = {
-    Authorization: `Bearer ${token}`,
-    Accept: "application/vnd.github+json",
-    "X-GitHub-Api-Version": "2022-11-28",
-    "User-Agent": "namesis-sync-branch-protection",
-  };
+  const readHeaders = buildGitHubHeaders(effectiveReadToken);
 
   const desired = JSON.parse(readFile(rulesetFile, "utf8"));
 
-  const listRes = await fetchImpl(`${apiBase}?includes_parents=false`, { headers });
+  const listRes = await fetchImpl(`${apiBase}?includes_parents=false`, { headers: readHeaders });
   if (!listRes.ok) {
     throw new Error(`Failed to list rulesets (HTTP ${listRes.status}): ${await listRes.text()}`);
   }
@@ -259,7 +269,7 @@ export async function syncBranchProtection({
 
   let live = null;
   if (match) {
-    const getRes = await fetchImpl(`${apiBase}/${match.id}`, { headers });
+    const getRes = await fetchImpl(`${apiBase}/${match.id}`, { headers: readHeaders });
     if (!getRes.ok) {
       throw new Error(
         `Failed to fetch ruleset ${match.id} (HTTP ${getRes.status}): ${await getRes.text()}`,
@@ -315,11 +325,42 @@ export async function syncBranchProtection({
     return { exitCode: 1, action: "drift", ...comparison };
   }
 
+  if (!effectiveWriteToken) {
+    const reason = live ? "differs from" : "does not exist on GitHub compared to";
+    logger.log(
+      `::error::Branch protection drift detected: live ruleset "${desired.name}" ${reason} ${rulesetFile}, and ADMIN_RULESET_TOKEN is not configured to apply changes (fine-grained PAT with Administration: Read and write).`,
+    );
+    if (summaryPath) {
+      const summaryLines = [
+        "### Branch Protection Sync Failed (Missing Write Token)",
+        `Live ruleset \`${desired.name}\` ${reason} \`${rulesetFile}\`, but \`ADMIN_RULESET_TOKEN\` is not configured to apply changes.`,
+      ];
+      if (comparison.diffs.length > 0) {
+        summaryLines.push(
+          "",
+          "#### Field-level diff",
+          ...formatRulesetDiff(comparison.diffs, { markdown: true }),
+        );
+      }
+      summaryLines.push(
+        "",
+        `**Remediation:** Add \`ADMIN_RULESET_TOKEN\` (fine-grained PAT scoped to \`${repo}\` with **Administration: Read and write**) under **Settings -> Secrets and variables -> Actions** and trigger **Sync Branch Protection** (\`dry_run: false\`), or update the ruleset manually under **Settings -> Rules -> Rulesets**.`,
+        "",
+      );
+      appendSummary(summaryPath, summaryLines.join("\n"));
+    }
+    return { exitCode: 1, action: "drift", ...comparison };
+  }
+
   const method = live ? "PUT" : "POST";
   const url = live ? `${apiBase}/${live.id}` : apiBase;
+  const writeHeaders = {
+    ...buildGitHubHeaders(effectiveWriteToken),
+    "Content-Type": "application/json",
+  };
   const applyRes = await fetchImpl(url, {
     method,
-    headers: { ...headers, "Content-Type": "application/json" },
+    headers: writeHeaders,
     body: JSON.stringify(desired),
   });
   if (!applyRes.ok) {
@@ -350,8 +391,11 @@ export async function syncBranchProtection({
 }
 
 async function runCli() {
+  const writeToken = process.env.ADMIN_RULESET_TOKEN ?? "";
+  const readToken = writeToken || process.env.GITHUB_TOKEN || "";
   const result = await syncBranchProtection({
-    token: process.env.ADMIN_RULESET_TOKEN ?? "",
+    readToken,
+    writeToken,
     repo: process.env.GITHUB_REPOSITORY ?? "",
     dryRun: process.env.DRY_RUN === "true",
     rulesetFile: process.env.RULESET_FILE ?? ".github/rulesets/main-branch-protection.json",

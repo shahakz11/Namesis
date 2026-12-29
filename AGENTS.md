@@ -26,14 +26,14 @@ Command details:
 - `npm ci` — installs dependencies from `package-lock.json` and runs `"prepare": "husky"` to configure `.husky/` git hooks.
 - `npm run audit:prod` — runs `npm audit --omit=dev --audit-level=high` against production dependencies (blocking check in `.github/workflows/dependency-audit.yml`).
 - `npm run audit` — runs `npm audit --audit-level=high` across all dependencies, blocking on high or critical advisories in production or `devDependencies` (blocking check in `.github/workflows/dependency-audit.yml`).
-- `npm run typecheck` — runs `tsc --noEmit` against the root `tsconfig.json`.
+- `npm run typecheck` — runs `tsc --noEmit && tsc --noEmit -p tsconfig.server.json` against both the root `tsconfig.json` and `tsconfig.server.json`.
 - `npm run check` — runs unified strict Biome linting, formatting, and import-order checks with warnings treated as errors (`biome check --error-on-warnings .`). Use `npm run lint` or `npm run format:check` for ad-hoc checks and `npm run format` to auto-format.
 - `npm test` — runs the Vitest unit test suite (`vitest run`).
 - `npm run build` — runs `tsc --noEmit && vite build && tsc -p tsconfig.server.json` (used for local bundling and Google Cloud Run deployments in `.github/workflows/deploy.yml`).
 - `npm run build:deploy` — runs `npm test && npm run build` (the test-gated deployment command configured in `.github/workflows/deploy.yml` and `vercel.json`).
 - `npx lint-staged` — runs the configured pre-commit checks against currently staged files (`lint-staged.config.mjs`).
 
-Both `npm run typecheck` and `npm run build` typecheck `src`, `server`, `tests`, and `vite.config.ts` with `tsc --noEmit`. All blocking commands (`npm run audit:prod`, `npm run audit`, `npm run typecheck`, `npm run check`, `npm test`, `npm run build`, and `npm run build:deploy`) must exit with status `0`.
+Both `npm run typecheck` and `npm run build` typecheck `src`, `server`, `tests`, and `vite.config.ts` with root `tsconfig.json`, and check `server/**/*.ts` (excluding `server/**/*.test.ts`) against `tsconfig.server.json`. All blocking commands (`npm run audit:prod`, `npm run audit`, `npm run typecheck`, `npm run check`, `npm test`, `npm run build`, and `npm run build:deploy`) must exit with status `0`.
 
 ## Pre-Commit Hooks
 
@@ -42,7 +42,7 @@ Running `npm install` (or `npm ci`) automatically runs `"prepare": "husky"` and 
 - On `git commit`, `.husky/pre-commit` executes `npx lint-staged` using `lint-staged.config.mjs`.
 - When Biome-supported files (`*.{js,jsx,mjs,cjs,ts,tsx,mts,cts,json,jsonc,css,html}`) are staged, `lint-staged` runs `biome check --error-on-warnings --no-errors-on-unmatched` (non-mutating strict lint, formatting, and import-order verification matching CI; files excluded by `biome.json` pass cleanly). If formatting checks fail, run `npm run format` to auto-format before committing.
 - When `.ts` or `.tsx` files are staged, `lint-staged` also runs:
-  1. `npm run typecheck` (full strict `tsc --noEmit` using `tsconfig.json`).
+  1. `npm run typecheck` (full strict `tsc --noEmit` using both `tsconfig.json` and `tsconfig.server.json`).
   2. `vitest related --run --passWithNoTests` on the staged files (runs only affected unit tests to keep commit latency low).
 - When commits touch only non-Biome files (e.g., Markdown docs, YAML, or static binary assets), Biome, typecheck, and Vitest are skipped so the commit completes immediately.
 - Any non-zero exit code aborts the commit. Do not bypass hooks or suppress check errors.
@@ -51,25 +51,28 @@ Running `npm install` (or `npm ci`) automatically runs `"prepare": "husky"` and 
 
 Declarative branch protection for `main` is defined in `.github/rulesets/main-branch-protection.json` (corresponding to live GitHub ruleset `30523556`). It enforces `strict_required_status_checks_policy: true` alongside all four required status checks (`CI Gate (All Tests & Builds)`, `Lint Gate (All Checks)`, `Deploy PR Verification Gate`, and `npm Audit`).
 
-Both governance workflows keep least-privilege `GITHUB_TOKEN` permissions (`permissions: contents: read`) and fail closed (exit `1` with an `::error::` annotation and `GITHUB_STEP_SUMMARY` note) whenever their required Actions secret is unset. Never commit tokens or credentials to the repository; store them only under **Settings -> Secrets and variables -> Actions**.
+Both governance workflows keep least-privilege `GITHUB_TOKEN` permissions (`permissions: contents: read`). Never commit tokens or credentials to the repository; store them only under **Settings -> Secrets and variables -> Actions**.
+
+- `.github/workflows/sync_branch_protection.yml` uses `GITHUB_TOKEN` by default for read-only drift audits (`schedule` and `workflow_dispatch` with `dry_run: true`) and for initial drift detection on apply runs (`push` and `dry_run: false`). `ADMIN_RULESET_TOKEN` is required only for automated write reconciliation (`PUT`/`POST`) when drift exists on an apply run. If drift exists during a dry run—or during an apply run when `ADMIN_RULESET_TOKEN` is unset—the workflow prints the exact field-level diff and fails closed (exit `1` with an `::error::` annotation and `GITHUB_STEP_SUMMARY` note).
+- `.github/workflows/auto-update-prs.yml` requires `PR_AUTO_UPDATE_TOKEN` and fails closed (exit `1` with an `::error::` annotation and `GITHUB_STEP_SUMMARY` note) whenever the secret is unset.
 
 | Secret | Workflow | Fine-Grained PAT Repository Permissions (`shahakz11/Namesis`) | Purpose |
 | --- | --- | --- | --- |
-| `ADMIN_RULESET_TOKEN` | `.github/workflows/sync_branch_protection.yml` | **Administration: Read and write** | Audits live ruleset `30523556` daily (`schedule`, read-only) and applies `.github/rulesets/main-branch-protection.json` on `push` or `workflow_dispatch` (`dry_run: false`). |
+| `ADMIN_RULESET_TOKEN` | `.github/workflows/sync_branch_protection.yml` | **Administration: Read and write** | Optional for scheduled/`dry_run: true` read-only audits (which run on `GITHUB_TOKEN`); required only for automated write reconciliation (`PUT`/`POST`) on `push` or `workflow_dispatch` (`dry_run: false`) when live ruleset `30523556` drifts from `.github/rulesets/main-branch-protection.json`. |
 | `PR_AUTO_UPDATE_TOKEN` | `.github/workflows/auto-update-prs.yml` | **Contents: Read and write**, **Pull requests: Read and write** | Updates eligible open non-draft PRs (auto-merge enabled or `auto-update` label) after pushes to `main` (or `workflow_dispatch`) so all four required status check workflows re-run. |
 
 Note: `PR_AUTO_UPDATE_TOKEN` intentionally omits `Workflows: Read and write` to preserve least privilege; PRs that modify `.github/workflows/*` are logged with a warning and skipped for manual update.
 
 ### Provisioning Tokens & Manual Drift Remediation
 
-1. Create or rotate the fine-grained PATs scoped only to `shahakz11/Namesis` with the permissions listed above and save them as repository Actions secrets (`ADMIN_RULESET_TOKEN` and `PR_AUTO_UPDATE_TOKEN`).
-2. Open **Actions -> Sync Branch Protection -> Run workflow**, set `dry_run` to `false`, and run it to synchronize live ruleset `30523556` with `.github/rulesets/main-branch-protection.json` (ensuring `strict_required_status_checks_policy: true`).
-3. Confirm zero drift by running **Sync Branch Protection** with `dry_run: true` (or verifying the next scheduled `06:00 UTC` audit passes).
+1. **Automated reconciliation (recommended):** Create or rotate the fine-grained PATs scoped only to `shahakz11/Namesis` with the permissions listed above and save them as repository Actions secrets (`ADMIN_RULESET_TOKEN` and `PR_AUTO_UPDATE_TOKEN`), then open **Actions -> Sync Branch Protection -> Run workflow**, set `dry_run` to `false`, and run it to synchronize live ruleset `30523556` with `.github/rulesets/main-branch-protection.json`.
+2. **Manual remediation for live ruleset `30523556` (without provisioning `ADMIN_RULESET_TOKEN`):** Open **Settings -> Rules -> Rulesets -> Main Branch Protection** (`30523556`) on `shahakz11/Namesis`, enable **Require branches to be up to date before merging** (`strict_required_status_checks_policy: true`), and ensure all four required status checks are listed (`CI Gate (All Tests & Builds)`, `Lint Gate (All Checks)`, `Deploy PR Verification Gate`, and `npm Audit`), then save changes.
+3. Confirm zero drift by running **Sync Branch Protection** with `dry_run: true` (works with `GITHUB_TOKEN` alone) or verifying the next scheduled `06:00 UTC` audit exits `0`.
 4. Confirm automatic PR updates by pushing to `main` (or running **Actions -> Auto-Update PRs -> Run workflow**) and verifying eligible open non-draft PRs update and re-run `CI Gate (All Tests & Builds)`, `Lint Gate (All Checks)`, `Deploy PR Verification Gate`, and `npm Audit`.
 
 ### Google Cloud Run Production Deployment Secrets
 
-Production deployments in `.github/workflows/deploy.yml` (`deploy-production`) are bound to the GitHub `production` environment and authenticate via Workload Identity Federation (`permissions: contents: read`, `id-token: write` scoped to `deploy-production`).
+Production deployments in `.github/workflows/deploy.yml` (`deploy-production`) are restricted to `refs/heads/main` (blocking manual `workflow_dispatch` runs from non-`main` branches), bound to the GitHub `production` environment, and authenticate via Workload Identity Federation (`permissions: contents: read`, `id-token: write` scoped to `deploy-production`). Before `actions/checkout`, `deploy-production` runs a fail-closed secret preflight step (`Verify GCP deployment secrets`) that checks both `GCP_WORKLOAD_IDENTITY_PROVIDER` and `GCP_SERVICE_ACCOUNT`, emitting an `::error::` annotation and `GITHUB_STEP_SUMMARY` note listing every missing secret and exiting `1` if either is unset.
 
 | Secret | Scope | Purpose |
 | --- | --- | --- |
@@ -78,14 +81,14 @@ Production deployments in `.github/workflows/deploy.yml` (`deploy-production`) a
 
 #### Provisioning & Manual Verification
 
-1. Under **Settings -> Environments**, create the `production` environment and configure **Deployment branches and tags** to **Selected branches and tags**, adding a branch rule for `main` only (so `workflow_dispatch` runs from non-`main` branches cannot access production secrets).
-2. Configure `GCP_WORKLOAD_IDENTITY_PROVIDER` and `GCP_SERVICE_ACCOUNT` in repository or `production` environment secrets. Never commit these values to the repository.
-3. Open **Actions -> Deploy -> Run workflow** (`workflow_dispatch`) targeting `main` and confirm `Build & Deploy to Cloud Run` completes `npm run check`, `npm run build:deploy`, `npm prune --omit=dev`, and `gcloud alpha run deploy` with a green run.
+1. Under **Settings -> Environments**, open or create the `production` environment and configure **Deployment branches and tags** to **Selected branches and tags**, adding a branch rule for `main` only (defense-in-depth alongside the `github.ref == 'refs/heads/main'` job guard so `workflow_dispatch` runs from non-`main` branches cannot access production secrets).
+2. Configure `GCP_WORKLOAD_IDENTITY_PROVIDER` and `GCP_SERVICE_ACCOUNT` in `production` environment secrets (or repository Actions secrets). Never commit these values to the repository.
+3. Open **Actions -> Deploy -> Run workflow** (`workflow_dispatch`) targeting `main` and confirm `Build & Deploy to Cloud Run` completes `Verify GCP deployment secrets`, `npm run check`, `npm run build:deploy`, `npm prune --omit=dev`, and `gcloud alpha run deploy` with a green run.
 4. Confirm a deployment entry is recorded under the repository's **Deployments** view for the `production` environment.
 
 ## Guardrails
 
-- Keep strict TypeScript compiler options in `tsconfig.json` intact.
+- Keep strict TypeScript compiler options in `tsconfig.json` and `tsconfig.server.json` intact.
 - Do not remove, skip, or weaken existing Vitest unit tests or Biome lint rules to mask failures.
 - Keep `.github/workflows/ci.yml` least-privilege (`permissions: contents: read`) and free of deployment secrets (Google Cloud Run deployment lives in `.github/workflows/deploy.yml`), and keep all workflows passing `actionlint`.
 - Keep required branch-protection check names in `.github/rulesets/main-branch-protection.json` aligned with the workflow check jobs (`CI Gate (All Tests & Builds)`, `Lint Gate (All Checks)`, `Deploy PR Verification Gate`, and `npm Audit`).

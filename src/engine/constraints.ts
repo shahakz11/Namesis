@@ -144,6 +144,60 @@ function hasRepeatedLetter(norm: string): boolean {
   return scanUniqueHebrewLetters(norm) < 0;
 }
 
+function isLowerAsciiVowel(code: number): boolean {
+  return (
+    code === 97 || // a
+    code === 101 || // e
+    code === 105 || // i
+    code === 111 || // o
+    code === 117 // u
+  );
+}
+
+function isLowerAsciiRareStart(code: number): boolean {
+  return (
+    code === 113 || // q
+    code === 117 || // u
+    code === 118 || // v
+    code === 120 || // x
+    code === 121 || // y
+    code === 122 // z
+  );
+}
+
+function hasNoRepeatedAsciiLetters(s: string): boolean {
+  if (s.length < 5) return false;
+  let mask = 0;
+  for (let i = 0; i < s.length; i += 1) {
+    const bit = 1 << (s.charCodeAt(i) - 97);
+    if ((mask & bit) !== 0) return false;
+    mask |= bit;
+  }
+  return true;
+}
+
+function hasNoRepeatedLatinLetters(norm: string): boolean {
+  let mask = 0;
+  let letterCount = 0;
+  for (let i = 0; i < norm.length; i += 1) {
+    const code = norm.charCodeAt(i);
+    if (code >= 97 && code <= 122) {
+      const bit = 1 << (code - 97);
+      if ((mask & bit) !== 0) return false;
+      mask |= bit;
+      letterCount += 1;
+    } else if (code >= 65 && code <= 90) {
+      const bit = 1 << (code - 65);
+      if ((mask & bit) !== 0) return false;
+      mask |= bit;
+      letterCount += 1;
+    } else if (code >= 128) {
+      return hasNoRepeatedAsciiLetters(latinLettersOnly(norm));
+    }
+  }
+  return letterCount >= 5;
+}
+
 interface RawConstraintDefinition {
   readonly id: ConstraintId;
   readonly tier: ConstraintDefinition["tier"];
@@ -206,6 +260,8 @@ const makeIlStarts = (id: ConstraintId, ch: string, enName: string): RawConstrai
 
 const makeUsStarts = (id: ConstraintId, ch: string): RawConstraintDefinition => {
   const lower = ch.toLowerCase();
+  const lowerCode = lower.charCodeAt(0);
+  const upperCode = ch.toUpperCase().charCodeAt(0);
   return makeConstraint(
     id,
     "classic",
@@ -213,7 +269,14 @@ const makeUsStarts = (id: ConstraintId, ch: string): RawConstraintDefinition => 
     `Starts with ${ch}`,
     `השם חייב להתחיל באות ${ch}`,
     `Name must start with the letter ${ch}`,
-    (norm: string) => latinLettersOnly(norm).startsWith(lower),
+    (norm: string) => {
+      if (norm.length === 0) return false;
+      const first = norm.charCodeAt(0);
+      if ((first >= 65 && first <= 90) || (first >= 97 && first <= 122)) {
+        return first === upperCode || first === lowerCode;
+      }
+      return latinLettersOnly(norm).startsWith(lower);
+    },
   );
 };
 
@@ -397,7 +460,10 @@ const US_RAW_CONSTRAINTS: readonly RawConstraintDefinition[] = Object.freeze([
     "Ends with A",
     "השם חייב להסתיים באות A",
     "Name must end with the letter A",
-    (norm: string) => latinLettersOnly(norm).endsWith("a"),
+    (norm: string) => {
+      const s = latinLettersOnly(norm);
+      return s.length > 0 && s.charCodeAt(s.length - 1) === 97;
+    },
   ),
   makeConstraint(
     "ends_vowel",
@@ -406,7 +472,10 @@ const US_RAW_CONSTRAINTS: readonly RawConstraintDefinition[] = Object.freeze([
     "Ends with a Vowel",
     "השם מסתיים באחת האותיות A, E, I, O או U",
     "Name ends with A, E, I, O, or U",
-    (norm: string) => /[aeiou]$/.test(latinLettersOnly(norm)),
+    (norm: string) => {
+      const s = latinLettersOnly(norm);
+      return s.length > 0 && isLowerAsciiVowel(s.charCodeAt(s.length - 1));
+    },
   ),
   makeConstraint(
     "unisex",
@@ -429,7 +498,7 @@ const US_RAW_CONSTRAINTS: readonly RawConstraintDefinition[] = Object.freeze([
     "Name ends with a consonant (not A, E, I, O, or U)",
     (norm: string) => {
       const s = latinLettersOnly(norm);
-      return s.length > 0 && /[^aeiou]$/.test(s);
+      return s.length > 0 && !isLowerAsciiVowel(s.charCodeAt(s.length - 1));
     },
   ),
   makeConstraint(
@@ -439,10 +508,7 @@ const US_RAW_CONSTRAINTS: readonly RawConstraintDefinition[] = Object.freeze([
     "All Unique Letters",
     "5 אותיות לפחות, וכל אות מופיעה פעם אחת בלבד",
     "At least 5 letters with no repeated letters",
-    (norm: string) => {
-      const s = latinLettersOnly(norm);
-      return s.length >= 5 && new Set(s).size === s.length;
-    },
+    hasNoRepeatedLatinLetters,
   ),
   makeConstraint(
     "has_double_letter",
@@ -451,7 +517,13 @@ const US_RAW_CONSTRAINTS: readonly RawConstraintDefinition[] = Object.freeze([
     "Double Letter",
     "מכיל שתי אותיות זהות זו אחר זו",
     "Contains two identical letters in a row (e.g. Emma, Aaron)",
-    (norm: string) => /([a-z])\1/.test(latinLettersOnly(norm)),
+    (norm: string) => {
+      const s = latinLettersOnly(norm);
+      for (let i = 1; i < s.length; i += 1) {
+        if (s.charCodeAt(i) === s.charCodeAt(i - 1)) return true;
+      }
+      return false;
+    },
   ),
   makeConstraint(
     "no_e_or_a",
@@ -462,7 +534,12 @@ const US_RAW_CONSTRAINTS: readonly RawConstraintDefinition[] = Object.freeze([
     "Name contains neither the letter A nor E",
     (norm: string) => {
       const s = latinLettersOnly(norm);
-      return s.length > 0 && !/[ae]/.test(s);
+      if (s.length === 0) return false;
+      for (let i = 0; i < s.length; i += 1) {
+        const code = s.charCodeAt(i);
+        if (code === 97 || code === 101) return false;
+      }
+      return true;
     },
   ),
   makeConstraint(
@@ -472,7 +549,14 @@ const US_RAW_CONSTRAINTS: readonly RawConstraintDefinition[] = Object.freeze([
     "Contains Q, X, Z, or V",
     "השם כולל לפחות פעם אחת את האות Q, X, Z או V",
     "Name includes at least one Q, X, Z, or V",
-    (norm: string) => /[qxzv]/.test(latinLettersOnly(norm)),
+    (norm: string) => {
+      const s = latinLettersOnly(norm);
+      for (let i = 0; i < s.length; i += 1) {
+        const code = s.charCodeAt(i);
+        if (code === 113 || code === 118 || code === 120 || code === 122) return true;
+      }
+      return false;
+    },
   ),
   makeConstraint(
     "ends_y",
@@ -481,7 +565,10 @@ const US_RAW_CONSTRAINTS: readonly RawConstraintDefinition[] = Object.freeze([
     "Ends with Y",
     "השם חייב להסתיים באות Y",
     "Name must end with the letter Y",
-    (norm: string) => latinLettersOnly(norm).endsWith("y"),
+    (norm: string) => {
+      const s = latinLettersOnly(norm);
+      return s.length > 0 && s.charCodeAt(s.length - 1) === 121;
+    },
   ),
   makeConstraint(
     "starts_rare_letter",
@@ -490,7 +577,15 @@ const US_RAW_CONSTRAINTS: readonly RawConstraintDefinition[] = Object.freeze([
     "Rare Starting Letter",
     "השם מתחיל באחת האותיות: Q, U, V, X, Y או Z",
     "Name starts with Q, U, V, X, Y, or Z",
-    (norm: string) => /^[quvxyz]/.test(latinLettersOnly(norm)),
+    (norm: string) => {
+      if (norm.length === 0) return false;
+      const first = norm.charCodeAt(0);
+      if ((first >= 65 && first <= 90) || (first >= 97 && first <= 122)) {
+        return isLowerAsciiRareStart(first | 32);
+      }
+      const s = latinLettersOnly(norm);
+      return s.length > 0 && isLowerAsciiRareStart(s.charCodeAt(0));
+    },
   ),
 ]);
 

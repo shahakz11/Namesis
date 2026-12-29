@@ -72,7 +72,7 @@ import {
   teardownBroadcastChannel,
 } from "./transportHelpers";
 
-export type ReconnectTerminalReason = "connection_lost" | "room_closed";
+type ReconnectTerminalReason = "connection_lost" | "room_closed";
 
 export interface ClientReconnectState {
   readonly state: "idle" | "reconnecting" | "offline";
@@ -81,7 +81,7 @@ export interface ClientReconnectState {
   readonly reason: ReconnectTerminalReason | null;
 }
 
-export interface ClientTransportCallbacks {
+interface ClientTransportCallbacks {
   onStatusChange: (status: PeerStatus) => void;
   onReconnectStateChange?: (state: ClientReconnectState) => void;
   onRoomSync: (room: SanitizedRoomState, serverNow: number) => void;
@@ -120,7 +120,7 @@ export interface ClientTransport {
   dispose(): void;
 }
 
-export interface ClientTransportOptions extends BaseTransportOptions {
+interface ClientTransportOptions extends BaseTransportOptions {
   maxReconnectAttempts?: number;
   reconnectBaseDelayMs?: number;
   maxPeerUnavailableRetries?: number;

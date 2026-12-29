@@ -31,6 +31,7 @@ import {
   createHostTransport,
   type DataConnectionLike,
   detectSafeBaseUrl,
+  extractCountryFromUrl,
   extractDailyChallengeFromUrl,
   extractRoomCodeFromUrl,
   getSoloCareerStatsStorageKey,
@@ -42,7 +43,6 @@ import {
   loadPlayerProfile,
   loadPlayerSession,
   loadSoloCareerStats,
-  loadSoloNickname,
   MAX_DAILY_CHALLENGE_TARGET_SCORE,
   type PeerErrorLike,
   type PeerLike,
@@ -61,7 +61,6 @@ import {
   savePlayerProfile,
   savePlayerSession,
   saveSoloCareerStats,
-  saveSoloNickname,
   type TransportDiagnosticEvent,
 } from "./index";
 import { createTransportDiagnosticBus } from "./transportHelpers";
@@ -2022,6 +2021,19 @@ describe("network module", () => {
       expect(extractRoomCodeFromUrl("?room=abc")).toBeNull();
       expect(extractRoomCodeFromUrl("?room=abcdefg")).toBeNull();
       expect(extractRoomCodeFromUrl("?room=ab-12")).toBeNull();
+
+      expect(extractCountryFromUrl("https://namesis.netlify.app/?country=US")).toBe("US");
+      expect(extractCountryFromUrl("https://namesis.netlify.app/?country=il#top")).toBe("IL");
+      expect(extractCountryFromUrl("?country=us&room=ab12c#hash")).toBe("US");
+      expect(extractRoomCodeFromUrl("?country=us&room=ab12c#hash")).toBe("AB12C");
+      expect(extractCountryFromUrl("?country=IL")).toBe("IL");
+      expect(extractCountryFromUrl("?country=UK")).toBeNull();
+      expect(extractCountryFromUrl("?country=")).toBeNull();
+      expect(extractCountryFromUrl("?country=<script>alert(1)</script>")).toBeNull();
+      expect(extractCountryFromUrl("javascript:alert(1)?country=US")).toBeNull();
+      expect(extractCountryFromUrl("file:///index.html?country=US")).toBeNull();
+      expect(extractCountryFromUrl("")).toBeNull();
+
       expect(detectSafeBaseUrl({ href: "https://namesis.app/play#top" })).toBe(
         "https://namesis.app/play",
       );
@@ -4013,7 +4025,6 @@ describe("network module", () => {
         nickname: "נועה",
         avatar: { emoji: "🐸", color: "emerald" },
       });
-      expect(loadSoloNickname()).toBe("נועה");
       expect(loadPlayerAvatar()).toEqual({ emoji: "🐸", color: "emerald" });
 
       // Partial save migrates legacy fields into unified profile without data loss
@@ -4022,11 +4033,10 @@ describe("network module", () => {
         nickname: "אביגיל123456789012",
         avatar: { emoji: "🐸", color: "emerald" },
       });
-      expect(loadSoloNickname()).toBe("אביגיל123456789012");
       expect(localStorage.getItem(PLAYER_PROFILE_STORAGE_KEY)).not.toBeNull();
 
-      // saveSoloNickname and savePlayerAvatar keep unified profile synchronized
-      saveSoloNickname("רוני");
+      // savePlayerProfile and savePlayerAvatar keep unified profile and legacy key synchronized
+      savePlayerProfile({ nickname: "רוני" });
       expect(loadPlayerProfile().nickname).toBe("רוני");
       expect(localStorage.getItem(SOLO_NICKNAME_STORAGE_KEY)).toBe("רוני");
 
@@ -4037,12 +4047,11 @@ describe("network module", () => {
       });
 
       // Clearing nickname removes SOLO_NICKNAME_STORAGE_KEY but keeps avatar intact
-      saveSoloNickname("   ");
+      savePlayerProfile({ nickname: "   " });
       expect(loadPlayerProfile()).toEqual({
         nickname: null,
         avatar: { emoji: "🦊", color: "amber" },
       });
-      expect(loadSoloNickname()).toBeNull();
       expect(localStorage.getItem(SOLO_NICKNAME_STORAGE_KEY)).toBeNull();
 
       // Corrupted unified JSON falls back to legacy keys safely

@@ -219,10 +219,18 @@ export function normalizeLatinName(input: string): string {
  * (e.g. "Zoë" -> "zoe", "José" -> "jose", "MARY" -> "mary").
  */
 export function foldLatinForMatching(input: string): string {
-  return String(input ?? "")
-    .normalize("NFD")
-    .replace(COMBINING_MARKS_REGEX, "")
-    .toLowerCase();
+  const str = String(input ?? "");
+  let hasUpper = false;
+  for (let i = 0; i < str.length; i += 1) {
+    const code = str.charCodeAt(i);
+    if (code >= 128) {
+      return str.normalize("NFD").replace(COMBINING_MARKS_REGEX, "").toLowerCase();
+    }
+    if (code >= 65 && code <= 90) {
+      hasUpper = true;
+    }
+  }
+  return hasUpper ? str.toLowerCase() : str;
 }
 
 /**
@@ -231,7 +239,20 @@ export function foldLatinForMatching(input: string): string {
  * apostrophes, and diacritics.
  */
 export function latinLettersOnly(normalizedName: string): string {
-  return foldLatinForMatching(normalizedName).replace(/[^a-z]/g, "");
+  const str = String(normalizedName ?? "");
+  let hasUpper = false;
+  for (let i = 0; i < str.length; i += 1) {
+    const code = str.charCodeAt(i);
+    if (code >= 97 && code <= 122) {
+      continue;
+    }
+    if (code >= 65 && code <= 90) {
+      hasUpper = true;
+    } else {
+      return foldLatinForMatching(str).replace(/[^a-z]/g, "");
+    }
+  }
+  return hasUpper ? str.toLowerCase() : str;
 }
 
 function foldEnglishDiacriticsAndPunctuation(input: string): string {

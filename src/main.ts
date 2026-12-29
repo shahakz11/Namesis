@@ -31,6 +31,45 @@ export interface BootstrapOptions {
   mount?: (root: HTMLElement) => BootstrapMountCleanup;
   reload?: () => void;
   hasActiveUnpersistedSession?: () => boolean;
+  registerServiceWorker?: () => Promise<ServiceWorkerRegistration | null>;
+}
+
+export interface RegisterServiceWorkerOptions {
+  readonly allowInTest?: boolean;
+  readonly swUrl?: string;
+}
+
+const isVitest = typeof globalThis === "object" && "__vitest_worker__" in globalThis;
+
+export function canRegisterServiceWorker(options?: RegisterServiceWorkerOptions): boolean {
+  if (!options?.allowInTest && isVitest) {
+    return false;
+  }
+  if (!options?.allowInTest && !import.meta.env.PROD) {
+    return false;
+  }
+  return (
+    typeof window !== "undefined" &&
+    typeof navigator !== "undefined" &&
+    "serviceWorker" in navigator &&
+    typeof navigator.serviceWorker?.register === "function"
+  );
+}
+
+export async function registerAppServiceWorker(
+  options?: RegisterServiceWorkerOptions,
+): Promise<ServiceWorkerRegistration | null> {
+  if (!canRegisterServiceWorker(options)) {
+    return null;
+  }
+  try {
+    return await navigator.serviceWorker.register(options?.swUrl ?? "/sw.js", {
+      scope: "/",
+      updateViaCache: "none",
+    });
+  } catch {
+    return null;
+  }
 }
 
 export const PRELOAD_RELOAD_STORAGE_KEY = "namesis_vite_preload_reload_at";
@@ -420,11 +459,13 @@ export function initAppBootstrap(options: BootstrapOptions = {}): () => void {
   const reload = options.reload ?? defaultReload;
   const mount =
     options.mount ?? ((rootEl: HTMLElement) => mountNamesisApp(rootEl, { reloadPage: reload }));
+  const registerSw = options.registerServiceWorker ?? (() => registerAppServiceWorker());
 
   let isMounted = false;
   let isDisposed = false;
   let unmountApp: BootstrapMountCleanup | null = null;
   let preloadGuardClearTimer: number | null = null;
+  let swRegistration: ServiceWorkerRegistration | null = null;
 
   const clearGuardTimer = (): void => {
     if (preloadGuardClearTimer !== null) {
@@ -504,6 +545,11 @@ export function initAppBootstrap(options: BootstrapOptions = {}): () => void {
     if (!writePreloadReloadTimestamp(now)) {
       return;
     }
+    try {
+      swRegistration?.waiting?.postMessage({ type: "SKIP_WAITING" });
+    } catch {
+      // Ignore postMessage failures on detached service workers
+    }
     event.preventDefault();
     reload();
   };
@@ -523,6 +569,15 @@ export function initAppBootstrap(options: BootstrapOptions = {}): () => void {
       isMounted = true;
       markBootWatchdogDone();
       schedulePreloadGuardCleanup();
+      void registerSw()
+        .then((registration) => {
+          if (!isDisposed) {
+            swRegistration = registration;
+          }
+        })
+        .catch(() => {
+          // Service worker registration errors must not disrupt gameplay
+        });
     } catch {
       markBootWatchdogDone();
       renderStartupRecoveryCard(root, reload);
@@ -561,6 +616,7 @@ export function initAppBootstrap(options: BootstrapOptions = {}): () => void {
     window.removeEventListener("vite:preloadError", onVitePreloadError);
     document.removeEventListener("DOMContentLoaded", bootstrap);
     clearGuardTimer();
+    swRegistration = null;
     unmountApp?.();
     unmountApp = null;
     const existingBanner = document.getElementById("namesis-runtime-error-banner");
@@ -571,7 +627,6 @@ export function initAppBootstrap(options: BootstrapOptions = {}): () => void {
   };
 }
 
-const isVitest = typeof globalThis === "object" && "__vitest_worker__" in globalThis;
 if (!isVitest) {
   initAppBootstrap();
 }

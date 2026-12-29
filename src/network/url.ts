@@ -139,6 +139,39 @@ export function extractRoomCodeFromUrl(urlOrSearch: string): string | null {
 }
 
 /**
+ * Safely extracts and validates a `?country=` query parameter from a full URL or query string.
+ * Rejects non-http(s) protocols and returns `null` for missing or unsupported country codes.
+ */
+export function extractCountryFromUrl(urlOrSearch: string): GameCountry | null {
+  const input = String(urlOrSearch || "").trim();
+  if (!input) return null;
+
+  let rawCountry: string | null = null;
+  try {
+    if (input.startsWith("?")) {
+      const hashIdx = input.indexOf("#");
+      const cleanSearch = hashIdx >= 0 ? input.slice(0, hashIdx) : input;
+      rawCountry = new URLSearchParams(cleanSearch).get("country");
+    } else if (/^https?:\/\//i.test(input)) {
+      rawCountry = new URL(input).searchParams.get("country");
+    } else if (URL_SCHEME_PATTERN.test(input)) {
+      return null;
+    } else {
+      const qIdx = input.indexOf("?");
+      const searchPart = qIdx >= 0 ? input.slice(qIdx) : input;
+      const hashIdx = searchPart.indexOf("#");
+      const cleanSearch = hashIdx >= 0 ? searchPart.slice(0, hashIdx) : searchPart;
+      rawCountry = new URLSearchParams(cleanSearch).get("country");
+    }
+  } catch {
+    return null;
+  }
+
+  const normalized = (rawCountry ?? "").trim().toUpperCase();
+  return isValidGameCountry(normalized) ? normalized : null;
+}
+
+/**
  * Sanitizes an optional challenger nickname for Daily Challenge deep links.
  * Returns `null` when unsafe HTML/script/control characters are present,
  * `undefined` when empty/omitted, or a trimmed safe string up to 18 characters.

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { NAMES_DB, NAMES_DB_COUNT } from "@/data/namesDb";
 import {
+  foldLatinForMatching,
   getCountryNormalizer,
   getFuzzyHebrewNameVariants,
   getHebrewNameVariants,
@@ -9,6 +10,7 @@ import {
   hasInvalidHebrewChars,
   isValidEnglishName,
   isValidHebrewName,
+  latinLettersOnly,
   lettersOnly,
   normalizeEnglishName,
   normalizeHebrewName,
@@ -220,6 +222,87 @@ describe("normalize", () => {
       expect(lettersOnly("בן ציון")).toBe("בןציון");
       expect(lettersOnly('רמב"ם')).toBe("רמבם");
       expect(lettersOnly("ג'ון")).toBe("גון");
+    });
+  });
+
+  describe("foldLatinForMatching & latinLettersOnly", () => {
+    const refFoldLatin = (input: string): string =>
+      String(input ?? "")
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .toLowerCase();
+    const refLatinLettersOnly = (input: string): string =>
+      refFoldLatin(input).replace(/[^a-z]/g, "");
+
+    it("handles lowercase, Title Case, and uppercase ASCII inputs", () => {
+      expect(foldLatinForMatching("alice")).toBe("alice");
+      expect(foldLatinForMatching("Alice")).toBe("alice");
+      expect(foldLatinForMatching("ALICE")).toBe("alice");
+
+      expect(latinLettersOnly("alice")).toBe("alice");
+      expect(latinLettersOnly("Alice")).toBe("alice");
+      expect(latinLettersOnly("ALICE")).toBe("alice");
+    });
+
+    it("folds accented Latin names identically to NFD decomposition", () => {
+      expect(foldLatinForMatching("Zoë")).toBe("zoe");
+      expect(foldLatinForMatching("José")).toBe("jose");
+      expect(foldLatinForMatching("Ángel")).toBe("angel");
+      expect(foldLatinForMatching("Élodie")).toBe("elodie");
+      expect(foldLatinForMatching("François")).toBe("francois");
+
+      expect(latinLettersOnly("Zoë")).toBe("zoe");
+      expect(latinLettersOnly("José")).toBe("jose");
+      expect(latinLettersOnly("Ángel")).toBe("angel");
+      expect(latinLettersOnly("Élodie")).toBe("elodie");
+      expect(latinLettersOnly("François")).toBe("francois");
+    });
+
+    it("preserves separators in foldLatinForMatching and strips them in latinLettersOnly", () => {
+      expect(foldLatinForMatching("Mary-Ann")).toBe("mary-ann");
+      expect(foldLatinForMatching("O'Brien")).toBe("o'brien");
+      expect(foldLatinForMatching("Anne Marie")).toBe("anne marie");
+
+      expect(latinLettersOnly("Mary-Ann")).toBe("maryann");
+      expect(latinLettersOnly("O'Brien")).toBe("obrien");
+      expect(latinLettersOnly("Anne Marie")).toBe("annemarie");
+    });
+
+    it("matches reference NFD behavior on empty, punctuation, decomposed, and non-Latin inputs", () => {
+      const samples = [
+        "",
+        "   ",
+        "---",
+        "'",
+        "123",
+        "alice",
+        "Alice",
+        "ALICE",
+        "Mary-Ann",
+        "O'Brien",
+        "Anne Marie",
+        "   Alice ",
+        "-Aaron",
+        "Zoë",
+        "José",
+        "Ángel",
+        "Élodie",
+        "a\u0301",
+        "e\u0301lodie",
+        "Ægir",
+        "Straße",
+        "דוד",
+        "😀",
+      ];
+
+      for (const sample of samples) {
+        expect(foldLatinForMatching(sample), `fold mismatch for "${sample}"`).toBe(
+          refFoldLatin(sample),
+        );
+        expect(latinLettersOnly(sample), `lettersOnly mismatch for "${sample}"`).toBe(
+          refLatinLettersOnly(sample),
+        );
+      }
     });
   });
 

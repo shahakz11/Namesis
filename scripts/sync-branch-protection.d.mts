@@ -37,7 +37,9 @@ export interface RulesetComparison {
 }
 
 export interface SyncBranchProtectionOptions {
-  token: string;
+  token?: string;
+  readToken?: string;
+  writeToken?: string;
   repo: string;
   dryRun: boolean;
   rulesetFile: string;
