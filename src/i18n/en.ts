@@ -225,10 +225,15 @@ export const enCatalog: Record<TranslationKey, string> = {
   "we.homeDef": "Room connection error",
   "we.roomDef": "Communication error with host",
 
-  // PWA install (Home & app-level)
+  // PWA install & update (Home & app-level)
   "pwa.homeBtnPrefix": "Install ",
   "pwa.homeBtnAria": "Install Namesis app to home screen",
   "pwa.homeBtnIosAria": "Guide to add Namesis to Home Screen in Safari",
   "pwa.installedToast": "Namesis was added to your home screen!",
   "pwa.guideLoadErr": "Failed to load the install guide — please try again",
+  "pwa.updateAvailableToast": "A new version of Namesis is available",
+  "pwa.updateAction": "Update now",
+  "pwa.updateActionAria": "Update and reload to the latest version of Namesis",
+  "pwa.updateDismissAria": "Dismiss app update notification",
+  "pwa.offlineChunkErr": "No internet connection — check your connection and try again",
 };

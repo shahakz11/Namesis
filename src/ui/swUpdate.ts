@@ -1,0 +1,308 @@
+/**
+ * Game-phase-aware Service Worker update coordinator for Namesis.
+ *
+ * Responsibilities:
+ * - Watches a `ServiceWorkerRegistration` for an existing `waiting` worker and
+ *   for `updatefound` -> `installed` transitions when an active controller
+ *   already exists (ignoring first-time installs).
+ * - Gracefully no-ops when `navigator.serviceWorker` is unsupported or
+ *   unregistered.
+ * - Guards `controllerchange` with a single-fire flag so activating a waiting
+ *   worker reloads the page at most once.
+ * - Tracks safe (`home`, `lobby`, `results`, `podium`) vs. active gameplay
+ *   (`countdown`, `input`, `finalizing`) phases so players never lose active
+ *   rounds to an update prompt or automatic reload.
+ * - Supports user-initiated `SKIP_WAITING` activation (with a fallback
+ *   cooldown-guarded reload when no waiting worker is present) and dismiss +
+ *   background retention that re-surfaces on `podium` or `home`.
+ */
+
+import type { AppScreen, RoundPhase } from "@/types";
+
+export type UpdatePromptPhase = "home" | RoundPhase;
+
+export interface SwUpdateState {
+  readonly updateAvailable: boolean;
+  readonly shouldShowPrompt: boolean;
+  readonly phase: UpdatePromptPhase;
+  readonly dismissed: boolean;
+  readonly applyingUpdate: boolean;
+}
+
+export type SwUpdateListener = (state: SwUpdateState) => void;
+
+export interface SwUpdateNotifyOptions {
+  readonly forceResurface?: boolean;
+}
+
+export interface SwUpdateCoordinatorOptions {
+  serviceWorker?: ServiceWorkerContainer | null;
+  reload?: () => void;
+  /**
+   * Optional cooldown-guarded fallback reload used when `applyUpdate()` is
+   * invoked without a waiting service worker (e.g. after a `vite:preloadError`
+   * during an active room). Should return `true` if a reload was triggered, or
+   * `false` if suppressed by cooldown.
+   */
+  fallbackReload?: () => boolean;
+}
+
+export interface SwUpdateCoordinator {
+  getState: () => SwUpdateState;
+  subscribe: (listener: SwUpdateListener) => () => void;
+  attachRegistration: (registration: ServiceWorkerRegistration | null | undefined) => void;
+  setScreenPhase: (screen: AppScreen, phase: RoundPhase | null) => void;
+  notifyUpdateAvailable: (options?: SwUpdateNotifyOptions) => void;
+  applyUpdate: () => void;
+  dismissPrompt: () => void;
+  dispose: () => void;
+}
+
+export function isSafeUpdatePhase(phase: UpdatePromptPhase): boolean {
+  return phase === "home" || phase === "lobby" || phase === "results" || phase === "podium";
+}
+
+export function isResurfaceUpdatePhase(phase: UpdatePromptPhase): boolean {
+  return phase === "home" || phase === "podium";
+}
+
+function getDefaultServiceWorkerContainer(): ServiceWorkerContainer | null {
+  if (typeof navigator === "undefined" || !("serviceWorker" in navigator)) {
+    return null;
+  }
+  return navigator.serviceWorker ?? null;
+}
+
+function defaultReload(): void {
+  if (typeof window !== "undefined") {
+    window.location.reload();
+  }
+}
+
+export function createSwUpdateCoordinator(
+  options: SwUpdateCoordinatorOptions = {},
+): SwUpdateCoordinator {
+  const swContainer =
+    options.serviceWorker === undefined
+      ? getDefaultServiceWorkerContainer()
+      : options.serviceWorker;
+  const reload = options.reload ?? defaultReload;
+  const fallbackReload = options.fallbackReload;
+
+  let updateAvailable = false;
+  let currentPhase: UpdatePromptPhase = "home";
+  let dismissed = false;
+  let applyingUpdate = false;
+  let awaitingControllerChange = false;
+  let hasReloaded = false;
+  let disposed = false;
+
+  let attachedRegistration: ServiceWorkerRegistration | null = null;
+  let trackedInstallingWorker: ServiceWorker | null = null;
+
+  const listeners = new Set<SwUpdateListener>();
+
+  const computeState = (): SwUpdateState => ({
+    updateAvailable,
+    shouldShowPrompt: updateAvailable && !dismissed && isSafeUpdatePhase(currentPhase),
+    phase: currentPhase,
+    dismissed,
+    applyingUpdate,
+  });
+
+  let currentState = computeState();
+
+  const emitIfChanged = (): void => {
+    if (disposed) return;
+    const next = computeState();
+    const changed =
+      next.updateAvailable !== currentState.updateAvailable ||
+      next.shouldShowPrompt !== currentState.shouldShowPrompt ||
+      next.phase !== currentState.phase ||
+      next.dismissed !== currentState.dismissed ||
+      next.applyingUpdate !== currentState.applyingUpdate;
+    currentState = next;
+    if (!changed) return;
+    for (const listener of Array.from(listeners)) {
+      listener(currentState);
+    }
+  };
+
+  const handleControllerChange = (): void => {
+    if (disposed || hasReloaded || !awaitingControllerChange) {
+      return;
+    }
+    hasReloaded = true;
+    awaitingControllerChange = false;
+    reload();
+  };
+
+  if (swContainer && typeof swContainer.addEventListener === "function") {
+    swContainer.addEventListener("controllerchange", handleControllerChange);
+  }
+
+  const detachInstallingWorker = (): void => {
+    if (
+      trackedInstallingWorker &&
+      typeof trackedInstallingWorker.removeEventListener === "function"
+    ) {
+      trackedInstallingWorker.removeEventListener("statechange", handleInstallingStateChange);
+    }
+    trackedInstallingWorker = null;
+  };
+
+  const handleInstallingStateChange = (): void => {
+    if (disposed || !trackedInstallingWorker) return;
+    if (trackedInstallingWorker.state === "installed") {
+      const hasExistingController = Boolean(swContainer?.controller);
+      detachInstallingWorker();
+      if (hasExistingController) {
+        updateAvailable = true;
+        emitIfChanged();
+      }
+    } else if (trackedInstallingWorker.state === "redundant") {
+      detachInstallingWorker();
+    }
+  };
+
+  const watchInstallingWorker = (worker: ServiceWorker | null | undefined): void => {
+    detachInstallingWorker();
+    if (!worker || disposed) return;
+    if (worker.state === "installed") {
+      if (swContainer?.controller) {
+        updateAvailable = true;
+        emitIfChanged();
+      }
+      return;
+    }
+    if (typeof worker.addEventListener === "function") {
+      trackedInstallingWorker = worker;
+      worker.addEventListener("statechange", handleInstallingStateChange);
+    }
+  };
+
+  const handleUpdateFound = (): void => {
+    if (disposed || !attachedRegistration) return;
+    watchInstallingWorker(attachedRegistration.installing);
+  };
+
+  const detachRegistration = (): void => {
+    detachInstallingWorker();
+    if (attachedRegistration && typeof attachedRegistration.removeEventListener === "function") {
+      attachedRegistration.removeEventListener("updatefound", handleUpdateFound);
+    }
+    attachedRegistration = null;
+  };
+
+  const attachRegistration = (registration: ServiceWorkerRegistration | null | undefined): void => {
+    if (disposed) return;
+    if (registration === attachedRegistration) return;
+    detachRegistration();
+    if (!registration) return;
+
+    attachedRegistration = registration;
+
+    if (registration.waiting) {
+      updateAvailable = true;
+      emitIfChanged();
+    }
+
+    if (registration.installing) {
+      watchInstallingWorker(registration.installing);
+    }
+
+    if (typeof registration.addEventListener === "function") {
+      registration.addEventListener("updatefound", handleUpdateFound);
+    }
+  };
+
+  const setScreenPhase = (screen: AppScreen, phase: RoundPhase | null): void => {
+    if (disposed) return;
+    const nextPhase: UpdatePromptPhase = screen === "home" || !phase ? "home" : phase;
+    if (nextPhase === currentPhase) {
+      return;
+    }
+    currentPhase = nextPhase;
+    if (updateAvailable && dismissed && isResurfaceUpdatePhase(nextPhase)) {
+      dismissed = false;
+    }
+    emitIfChanged();
+  };
+
+  const notifyUpdateAvailable = (notifyOptions?: SwUpdateNotifyOptions): void => {
+    if (disposed) return;
+    updateAvailable = true;
+    if (notifyOptions?.forceResurface) {
+      dismissed = false;
+    }
+    emitIfChanged();
+  };
+
+  const triggerFallbackReload = (): void => {
+    if (disposed || hasReloaded) return;
+    if (fallbackReload) {
+      const triggered = fallbackReload();
+      if (triggered) {
+        hasReloaded = true;
+        applyingUpdate = true;
+        emitIfChanged();
+      }
+      return;
+    }
+    hasReloaded = true;
+    applyingUpdate = true;
+    emitIfChanged();
+    reload();
+  };
+
+  const applyUpdate = (): void => {
+    if (disposed || hasReloaded) return;
+    const waiting = attachedRegistration?.waiting ?? null;
+    if (waiting && typeof waiting.postMessage === "function") {
+      applyingUpdate = true;
+      awaitingControllerChange = true;
+      emitIfChanged();
+      try {
+        waiting.postMessage({ type: "SKIP_WAITING" });
+        return;
+      } catch {
+        awaitingControllerChange = false;
+        applyingUpdate = false;
+      }
+    }
+    triggerFallbackReload();
+  };
+
+  const dismissPrompt = (): void => {
+    if (disposed || !updateAvailable) return;
+    dismissed = true;
+    emitIfChanged();
+  };
+
+  const dispose = (): void => {
+    if (disposed) return;
+    disposed = true;
+    detachRegistration();
+    if (swContainer && typeof swContainer.removeEventListener === "function") {
+      swContainer.removeEventListener("controllerchange", handleControllerChange);
+    }
+    listeners.clear();
+  };
+
+  return {
+    getState: () => currentState,
+    subscribe: (listener: SwUpdateListener): (() => void) => {
+      if (disposed) return () => {};
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    attachRegistration,
+    setScreenPhase,
+    notifyUpdateAvailable,
+    applyUpdate,
+    dismissPrompt,
+    dispose,
+  };
+}

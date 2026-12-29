@@ -596,6 +596,111 @@ describe("src/main.ts startup & runtime error recovery", () => {
     expect(postMessageSpy).toHaveBeenCalledWith({ type: "SKIP_WAITING" });
     expect(reloadSpy).toHaveBeenCalledTimes(1);
   });
+
+  it("never calls reload on offline vite:preloadError and shows Hebrew connection feedback instead", () => {
+    const reloadSpy = vi.fn();
+    const originalOnLine = Object.getOwnPropertyDescriptor(navigator, "onLine");
+    Object.defineProperty(navigator, "onLine", {
+      configurable: true,
+      get: () => false,
+    });
+
+    try {
+      cleanup = initAppBootstrap({ reload: reloadSpy });
+
+      const offlineHomeEvent = new Event("vite:preloadError", { cancelable: true });
+      window.dispatchEvent(offlineHomeEvent);
+
+      expect(offlineHomeEvent.defaultPrevented).toBe(true);
+      expect(reloadSpy).not.toHaveBeenCalled();
+      expect(window.sessionStorage.getItem(PRELOAD_RELOAD_STORAGE_KEY)).toBeNull();
+      expect(root.querySelector("#toast-banner")?.textContent).toContain("אין חיבור לאינטרנט");
+    } finally {
+      if (originalOnLine) {
+        Object.defineProperty(navigator, "onLine", originalOnLine);
+      } else {
+        delete (navigator as { onLine?: unknown }).onLine;
+      }
+    }
+  });
+
+  it("routes online vite:preloadError during an active room to the update toast instead of forcing an abrupt reload", () => {
+    const reloadSpy = vi.fn();
+    cleanup = initAppBootstrap({ reload: reloadSpy });
+
+    // Enter Solo Lobby (active room session)
+    root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")?.click();
+    expect(root.querySelector("#lobby-start-bar")).not.toBeNull();
+
+    const preloadEvent = new Event("vite:preloadError", { cancelable: true });
+    window.dispatchEvent(preloadEvent);
+
+    expect(preloadEvent.defaultPrevented).toBe(true);
+    expect(reloadSpy).not.toHaveBeenCalled();
+
+    const toastBanner = root.querySelector<HTMLElement>("#toast-banner")!;
+    expect(toastBanner.classList.contains("opacity-100")).toBe(true);
+    expect(toastBanner.dataset.toastTag).toBe("sw-update");
+    expect(toastBanner.textContent).toContain("גרסה חדשה של Namesis זמינה");
+
+    // Clicking update button without a waiting SW falls back to cooldown-guarded reload
+    toastBanner.querySelector<HTMLButtonElement>('[data-toast-action="true"]')?.click();
+    expect(reloadSpy).toHaveBeenCalledTimes(1);
+    expect(window.sessionStorage.getItem(PRELOAD_RELOAD_STORAGE_KEY)).not.toBeNull();
+  });
+
+  it("surfaces waiting service worker update toast via initAppBootstrap and reloads once on controllerchange", async () => {
+    const postMessageSpy = vi.fn();
+    const controllerListeners = new Set<() => void>();
+    const originalSw = Object.getOwnPropertyDescriptor(navigator, "serviceWorker");
+    Object.defineProperty(navigator, "serviceWorker", {
+      configurable: true,
+      value: {
+        controller: {},
+        addEventListener: (event: string, fn: () => void) => {
+          if (event === "controllerchange") controllerListeners.add(fn);
+        },
+        removeEventListener: (event: string, fn: () => void) => {
+          if (event === "controllerchange") controllerListeners.delete(fn);
+        },
+      },
+    });
+
+    try {
+      const fakeRegistration = {
+        waiting: { postMessage: postMessageSpy },
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      } as unknown as ServiceWorkerRegistration;
+      const reloadSpy = vi.fn();
+
+      cleanup = initAppBootstrap({
+        reload: reloadSpy,
+        registerServiceWorker: async () => fakeRegistration,
+      });
+
+      await Promise.resolve();
+      await Promise.resolve();
+
+      const toastBanner = root.querySelector<HTMLElement>("#toast-banner")!;
+      expect(toastBanner.classList.contains("opacity-100")).toBe(true);
+      expect(toastBanner.dataset.toastTag).toBe("sw-update");
+
+      toastBanner.querySelector<HTMLButtonElement>('[data-toast-action="true"]')?.click();
+      expect(postMessageSpy).toHaveBeenCalledWith({ type: "SKIP_WAITING" });
+      expect(reloadSpy).not.toHaveBeenCalled();
+
+      for (const fn of controllerListeners) fn();
+      for (const fn of controllerListeners) fn();
+      expect(reloadSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      if (originalSw) {
+        Object.defineProperty(navigator, "serviceWorker", originalSw);
+      } else {
+        delete (navigator as { serviceWorker?: unknown }).serviceWorker;
+      }
+    }
+  });
 });
 
 describe("index.html async fonts, pre-paint localization, noscript, and PWA metadata", () => {

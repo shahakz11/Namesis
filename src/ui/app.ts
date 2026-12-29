@@ -159,6 +159,7 @@ import type { InputView } from "./screens/input";
 import type { BlockedPlayerInfo, LobbyView } from "./screens/lobby";
 import type { PodiumDailyChallengeInfo, PodiumView } from "./screens/podium";
 import type { ResultsAutoAdvancePauseReason, ResultsView } from "./screens/results";
+import { createSwUpdateCoordinator, type SwUpdateCoordinator } from "./swUpdate";
 
 export interface ToastAction {
   label: string;
@@ -170,12 +171,18 @@ export interface ToastOptions {
   action?: ToastAction;
   durationMs?: number;
   persistAcrossNav?: boolean;
+  onDismiss?: () => void;
+  dismissAriaLabel?: string;
+  tone?: "default" | "update";
+  tag?: string;
 }
 
 export interface ToastController {
   element: HTMLDivElement;
   showToast: (message: string, options?: ToastOptions) => void;
   dismissToast: () => void;
+  dismissToastByTag: (tag: string) => void;
+  getActiveTag: () => string | null;
   handleScreenUnmount: () => void;
   syncBottomOffset: (mountedInModal: boolean) => void;
   dispose: () => void;
@@ -189,6 +196,9 @@ export function createToastController(root: HTMLElement, modalRoot: HTMLElement)
   let isToastPopoverOpen = false;
   let isActionableToastOpen = false;
   let activeToastPersistAcrossNav = false;
+  let activeToastPersistent = false;
+  let activeToastTag: string | null = null;
+  let activeOnDismiss: (() => void) | null = null;
   let previouslyFocusedEl: HTMLElement | null = null;
   let disposed = false;
 
@@ -319,13 +329,18 @@ export function createToastController(root: HTMLElement, modalRoot: HTMLElement)
     }
   };
 
-  const dismissToast = (): void => {
+  const dismissToastInternal = (userInitiated: boolean): void => {
     const shouldRestoreFocus = isFocusInsideToast();
     const focusTarget = previouslyFocusedEl;
+    const onDismiss = userInitiated ? activeOnDismiss : null;
     clearToastTimeouts();
     isActionableToastOpen = false;
     activeToastPersistAcrossNav = false;
+    activeToastPersistent = false;
+    activeToastTag = null;
+    activeOnDismiss = null;
     previouslyFocusedEl = null;
+    delete toastEl.dataset.toastTag;
     toastEl.classList.remove("opacity-100", "translate-y-0");
     toastEl.classList.add("opacity-0", "translate-y-2");
     toastInner.classList.remove("pointer-events-auto");
@@ -336,9 +351,24 @@ export function createToastController(root: HTMLElement, modalRoot: HTMLElement)
     if (shouldRestoreFocus) {
       restoreFocusAfterDismiss(focusTarget);
     }
+    onDismiss?.();
   };
 
+  const dismissToast = (): void => {
+    dismissToastInternal(false);
+  };
+
+  const dismissToastByTag = (tag: string): void => {
+    if (activeToastTag !== tag) return;
+    dismissToastInternal(false);
+  };
+
+  const getActiveTag = (): string | null => activeToastTag;
+
   const handleScreenUnmount = (): void => {
+    if (activeToastPersistent) {
+      return;
+    }
     if (activeToastPersistAcrossNav) {
       activeToastPersistAcrossNav = false;
       return;
@@ -358,11 +388,20 @@ export function createToastController(root: HTMLElement, modalRoot: HTMLElement)
     }
 
     clearToastTimeouts();
+    const action = options?.action;
+    const durationMs = options?.durationMs ?? (action ? 0 : 3200);
     activeToastPersistAcrossNav = Boolean(options?.persistAcrossNav);
+    activeToastPersistent = Boolean(options?.persistAcrossNav && durationMs === 0);
+    activeToastTag = options?.tag ?? null;
+    activeOnDismiss = options?.onDismiss ?? null;
+    if (activeToastTag) {
+      toastEl.dataset.toastTag = activeToastTag;
+    } else {
+      delete toastEl.dataset.toastTag;
+    }
 
     const mountedInModal = syncToastMountTarget();
     toastRegion.hidden = mountedInModal;
-    const action = options?.action;
     isActionableToastOpen = Boolean(action);
     if (action) {
       toastInner.className =
@@ -371,7 +410,7 @@ export function createToastController(root: HTMLElement, modalRoot: HTMLElement)
         "button",
         {
           className:
-            "min-h-[44px] px-3.5 rounded-full bg-amber-400/20 hover:bg-amber-400/30 border border-amber-400/40 text-amber-200 font-bold text-xs shrink-0 active:scale-95 transition inline-flex items-center justify-center whitespace-nowrap",
+            "min-h-[44px] px-3.5 rounded-full bg-amber-400/20 hover:bg-amber-400/30 border border-amber-400/40 text-amber-200 font-bold text-xs shrink-0 active:scale-95 transition inline-flex items-center justify-center whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-400",
           attrs: {
             type: "button",
             ...(action.ariaLabel ? { "aria-label": action.ariaLabel } : {}),
@@ -389,26 +428,27 @@ export function createToastController(root: HTMLElement, modalRoot: HTMLElement)
         "button",
         {
           className:
-            "min-h-[44px] min-w-[44px] shrink-0 rounded-full text-slate-300 hover:text-white hover:bg-white/10 active:scale-95 transition inline-flex items-center justify-center",
+            "min-h-[44px] min-w-[44px] shrink-0 rounded-full text-slate-300 hover:text-white hover:bg-white/10 active:scale-95 transition inline-flex items-center justify-center focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-400",
           attrs: {
             type: "button",
-            "aria-label": t("nav.dismissToastAria"),
+            "aria-label": options?.dismissAriaLabel ?? t("nav.dismissToastAria"),
           },
           dataset: { toastDismiss: "true" },
           on: {
             click: () => {
-              dismissToast();
+              dismissToastInternal(true);
             },
           },
         },
         icon(X, "w-4 h-4"),
       );
+      const indicatorToneClass = options?.tone === "update" ? "bg-emerald-400" : "bg-rose-400";
       toastInner.replaceChildren(
         el(
           "span",
           { className: "flex items-center gap-2 min-w-[10rem] flex-1 text-start leading-snug" },
           el("span", {
-            className: "w-2 h-2 rounded-full bg-rose-400 shrink-0",
+            className: `w-2 h-2 rounded-full ${indicatorToneClass} shrink-0`,
             attrs: { "aria-hidden": "true" },
           }),
           el("span", { className: "min-w-0 break-words", text: message }),
@@ -451,14 +491,17 @@ export function createToastController(root: HTMLElement, modalRoot: HTMLElement)
     toastInner.classList.remove("pointer-events-none");
     toastInner.classList.add("pointer-events-auto");
 
-    const durationMs = options?.durationMs ?? (action ? 0 : 3200);
     if (durationMs > 0) {
       toastTimeoutHandle = window.setTimeout(() => {
         const shouldRestoreFocus = isFocusInsideToast();
         const focusTarget = previouslyFocusedEl;
         isActionableToastOpen = false;
         activeToastPersistAcrossNav = false;
+        activeToastPersistent = false;
+        activeToastTag = null;
+        activeOnDismiss = null;
         previouslyFocusedEl = null;
+        delete toastEl.dataset.toastTag;
         toastEl.classList.remove("opacity-100", "translate-y-0");
         toastEl.classList.add("opacity-0", "translate-y-2");
         toastInner.classList.remove("pointer-events-auto");
@@ -495,7 +538,7 @@ export function createToastController(root: HTMLElement, modalRoot: HTMLElement)
     }
     ev.preventDefault();
     ev.stopImmediatePropagation();
-    dismissToast();
+    dismissToastInternal(true);
   };
 
   if (typeof document !== "undefined") {
@@ -514,6 +557,8 @@ export function createToastController(root: HTMLElement, modalRoot: HTMLElement)
     element: toastRegion,
     showToast,
     dismissToast,
+    dismissToastByTag,
+    getActiveTag,
     handleScreenUnmount,
     syncBottomOffset,
     dispose,
@@ -720,10 +765,13 @@ export interface MountNamesisAppOptions {
   locale?: UiLocale;
   reloadPage?: () => void;
   pwaInstall?: PwaInstallController;
+  swUpdate?: SwUpdateCoordinator;
 }
 
 export type NamesisAppHandle = (() => void) & {
   hasActiveUnpersistedSession: () => boolean;
+  hasActiveRoomSession: () => boolean;
+  notifyOfflinePreloadError: () => void;
 };
 
 export function mountNamesisApp(
@@ -1084,6 +1132,39 @@ export function mountNamesisApp(
   const connectivity = createConnectivityController();
   const ownsPwaInstall = !options.pwaInstall;
   const pwaInstall = options.pwaInstall ?? createPwaInstallController();
+  const ownsSwUpdate = !options.swUpdate;
+  const swUpdate = options.swUpdate ?? createSwUpdateCoordinator({ reload: reloadPage });
+  const SW_UPDATE_TOAST_TAG = "sw-update";
+
+  const syncUpdateToastVisibility = (forceRefreshCopy = false): void => {
+    if (disposed) return;
+    const state = swUpdate.getState();
+    if (state.shouldShowPrompt) {
+      if (forceRefreshCopy || toastController.getActiveTag() !== SW_UPDATE_TOAST_TAG) {
+        showToast(t("pwa.updateAvailableToast"), {
+          action: {
+            label: t("pwa.updateAction"),
+            ariaLabel: t("pwa.updateActionAria"),
+            onClick: () => {
+              swUpdate.applyUpdate();
+            },
+          },
+          durationMs: 0,
+          persistAcrossNav: true,
+          tone: "update",
+          tag: SW_UPDATE_TOAST_TAG,
+          dismissAriaLabel: t("pwa.updateDismissAria"),
+          onDismiss: () => {
+            swUpdate.dismissPrompt();
+          },
+        });
+      } else {
+        syncToastBottomOffset(Boolean(activeModal));
+      }
+      return;
+    }
+    toastController.dismissToastByTag(SW_UPDATE_TOAST_TAG);
+  };
 
   // Persistent Header Chrome (Mute toggle NEVER re-renders `#screen-mount`!)
   const backBtnLabel = el("span", { text: t("nav.exit") });
@@ -5266,6 +5347,7 @@ export function mountNamesisApp(
     syncHeaderChrome();
     syncDocumentTitle();
     setRumScreenPhase(screen, room?.phase ?? null);
+    swUpdate.setScreenPhase(screen, room?.phase ?? null);
 
     if (screen === "home" || !room) {
       screenMountGeneration += 1;
@@ -5425,6 +5507,7 @@ export function mountNamesisApp(
       resetWindowScroll();
       focusMountedScreen(hadMountedView);
       homeView.focusPrimaryInput();
+      syncUpdateToastVisibility();
       return;
     }
 
@@ -5451,6 +5534,7 @@ export function mountNamesisApp(
       mountedView = nextView;
       resetWindowScroll();
       focusMountedScreen(hadPreviousView);
+      syncUpdateToastVisibility();
     };
 
     const isMountCurrent = (): boolean => {
@@ -6091,13 +6175,23 @@ export function mountNamesisApp(
       });
     }
 
+    if (toastController.getActiveTag() === SW_UPDATE_TOAST_TAG) {
+      syncUpdateToastVisibility(true);
+    }
+
     if (switcherHadFocus && !reopenedModal) {
       langSwitcherBtn.focus({ preventScroll: true });
     }
   });
 
+  const unsubscribeSwUpdate = swUpdate.subscribe(() => {
+    if (disposed) return;
+    syncUpdateToastVisibility();
+  });
+
   // Initial mount
   syncScreenView();
+  syncUpdateToastVisibility();
 
   // If opened via a ?daily= deep link that the player already completed, open the comparison modal directly
   if (!urlRoomCode && pendingDailyChallenge) {
@@ -6180,15 +6274,26 @@ export function mountNamesisApp(
     room !== null &&
     (isSoloSession || activeDailyChallenge !== null);
 
+  const hasActiveRoomSession = (): boolean => !disposed && screen === "room" && room !== null;
+
+  const notifyOfflinePreloadError = (): void => {
+    if (disposed) return;
+    showToast(t("pwa.offlineChunkErr"));
+  };
+
   const dispose = (): void => {
     disposed = true;
     unsubscribeLocale();
+    unsubscribeSwUpdate();
     unsubscribeConnectivity();
     unsubscribePwaInstall();
     unsubscribePwaInstalled();
     connectivity.dispose();
     if (ownsPwaInstall) {
       pwaInstall.dispose();
+    }
+    if (ownsSwUpdate) {
+      swUpdate.dispose();
     }
     screenMountGeneration += 1;
     modalGeneration += 1;
@@ -6215,5 +6320,9 @@ export function mountNamesisApp(
     root.replaceChildren();
   };
 
-  return Object.assign(dispose, { hasActiveUnpersistedSession });
+  return Object.assign(dispose, {
+    hasActiveUnpersistedSession,
+    hasActiveRoomSession,
+    notifyOfflinePreloadError,
+  });
 }
