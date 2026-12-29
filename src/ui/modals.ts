@@ -277,7 +277,7 @@ function createAccessibleDialog(container: HTMLElement, config: DialogConfig): M
           hostedErrorBanner.showPopover();
           hostedErrorBanner.dataset.popoverOpen = "true";
         } catch {
-          // Ignore if already open or unsupported
+          // benign-catch: ignore if popover is already open or unsupported
         }
       }
     }
