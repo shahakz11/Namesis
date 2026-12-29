@@ -704,7 +704,7 @@ function updateUrlCountryParam(country: GameCountry | null): void {
     const nextUrl = `${url.pathname}${url.search}${url.hash}`;
     window.history.replaceState(window.history.state, "", nextUrl);
   } catch {
-    // Ignore history API restrictions
+    // benign-catch: ignore history API restrictions
   }
 }
 
