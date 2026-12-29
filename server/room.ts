@@ -3,6 +3,7 @@ import { isValidClientMessage, isValidReactionBurstPayload } from "./clientMessa
 import {
   type ActiveRelayRequestContext,
   getActiveRelayRequestContext,
+  logRelayDiagnostic,
   logRelayRequest,
   logRelayStoreFallback,
   type RelayStoreMode,
@@ -490,7 +491,12 @@ function isRateLimitBucketExpired(key: string, raw: string, now: number): boolea
     return !parsed.timestamps.some(
       (ts) => typeof ts === "number" && Number.isFinite(ts) && now - ts < windowMs,
     );
-  } catch {
+  } catch (err) {
+    logRelayDiagnostic("server.room.rate_limit_parse", err, {
+      level: "warn",
+      failureStage: "rate_limit_expired_check",
+      errorKind: "syntax",
+    });
     return true;
   }
 }
@@ -894,7 +900,12 @@ function parseActiveRateLimitTimestamps(
         (ts): ts is number => typeof ts === "number" && Number.isFinite(ts) && now - ts < windowMs,
       )
       .sort((a, b) => a - b);
-  } catch {
+  } catch (err) {
+    logRelayDiagnostic("server.room.rate_limit_parse", err, {
+      level: "warn",
+      failureStage: "rate_limit_timestamps",
+      errorKind: "syntax",
+    });
     return [];
   }
 }
@@ -1158,7 +1169,12 @@ function extractSenderIdFromClientTokenKey(code: string, key: string): string | 
   if (!key.startsWith(prefix)) return null;
   try {
     return decodeURIComponent(key.slice(prefix.length));
-  } catch {
+  } catch (err) {
+    logRelayDiagnostic("server.room.decode_key", err, {
+      level: "debug",
+      failureStage: "decode_key",
+      errorKind: "uri",
+    });
     return null;
   }
 }
@@ -1251,7 +1267,12 @@ function extractSenderIdFromRoomScopedKey(prefix: string, key: string): string |
   if (nextColon <= 0) return null;
   try {
     return decodeURIComponent(rest.slice(0, nextColon));
-  } catch {
+  } catch (err) {
+    logRelayDiagnostic("server.room.decode_key", err, {
+      level: "debug",
+      failureStage: "decode_sender_key",
+      errorKind: "uri",
+    });
     return null;
   }
 }
@@ -1684,7 +1705,12 @@ function parsePresenceKey(
   let senderId: string;
   try {
     senderId = decodeURIComponent(encodedSenderId);
-  } catch {
+  } catch (err) {
+    logRelayDiagnostic("server.room.decode_key", err, {
+      level: "debug",
+      failureStage: "decode_presence_key",
+      errorKind: "uri",
+    });
     return null;
   }
   if (!isSafeIdentifier(senderId)) return null;
@@ -1854,7 +1880,12 @@ async function readBoundedJsonBody(req: Request, maxBytes: number): Promise<Boun
         };
       }
     }
-  } catch {
+  } catch (err) {
+    logRelayDiagnostic("server.room.read_body", err, {
+      level: "debug",
+      failureStage: "read_body",
+      errorCode: "INVALID_JSON",
+    });
     return {
       ok: false,
       response: jsonResponse({ ok: false, error: "INVALID_JSON" }, 400),
@@ -1864,7 +1895,13 @@ async function readBoundedJsonBody(req: Request, maxBytes: number): Promise<Boun
   let parsed: unknown;
   try {
     parsed = JSON.parse(rawText);
-  } catch {
+  } catch (err) {
+    logRelayDiagnostic("server.room.parse_json", err, {
+      level: "debug",
+      failureStage: "parse_json",
+      errorKind: "syntax",
+      errorCode: "INVALID_JSON",
+    });
     return {
       ok: false,
       response: jsonResponse({ ok: false, error: "INVALID_JSON" }, 400),
@@ -1914,7 +1951,12 @@ function parseJson<T>(raw: string | null): T | null {
   if (!raw) return null;
   try {
     return JSON.parse(raw) as T;
-  } catch {
+  } catch (err) {
+    logRelayDiagnostic("server.room.read_blob", err, {
+      level: "warn",
+      failureStage: "read_blob_json",
+      errorKind: "syntax",
+    });
     return null;
   }
 }
