@@ -277,7 +277,7 @@ export function createAppServer(options?: AppServerOptions): Server {
             return;
           }
         } catch {
-          // Fall through unless this is an explicit crawl asset
+          // benign-catch: missing static asset falls through to SPA index unless explicit crawl asset
         }
       }
 
