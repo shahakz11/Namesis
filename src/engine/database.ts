@@ -4,6 +4,7 @@
  */
 
 import { getLoadedNamesDb, loadNamesDb } from "@/data/namesMeta";
+import { classifyErrorKind, reportDiagnostic } from "@/telemetry/diagnostics";
 import {
   type CountryCode,
   DEFAULT_COUNTRY_CODE,
@@ -530,7 +531,13 @@ export function createNameDatabase(
           count: entry.count,
           source: "data_gov_il",
         };
-      } catch {
+      } catch (err) {
+        reportDiagnostic("engine.database.remote_lookup", err, {
+          failureStage: "remote_lookup",
+          country: "IL",
+          errorKind: classifyErrorKind(err),
+          source: "data_gov_il",
+        });
         remoteMissCache.add(cacheKey);
         return null;
       } finally {
