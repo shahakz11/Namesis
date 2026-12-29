@@ -113,6 +113,7 @@ export {
   extractDailyRoundOutcomes,
   getRarityTier,
   rankLeaderboard,
+  type ScoreRoundOptions,
   scoreRound,
 } from "./scoring";
 export {

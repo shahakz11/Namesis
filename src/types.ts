@@ -49,6 +49,16 @@ export function resolveResultsAutoAdvanceSec(
   return !settings.hostPlays ? 15 : 0;
 }
 
+export function resolveRoundMultiplier(
+  room: Pick<RoomState, "round" | "settings">,
+  options?: { dailyChallenge?: boolean },
+): 1 | 2 {
+  if (options?.dailyChallenge) return 1;
+  if (room.settings.finalRoundMultiplier === false) return 1;
+  if (room.settings.roundsCount < 2) return 1;
+  return room.round === room.settings.roundsCount ? 2 : 1;
+}
+
 export type ConstraintMode = "classic" | "spicy" | "none" | "custom";
 
 type ConstraintTier = "classic" | "spicy";
@@ -157,6 +167,7 @@ export interface GameSettings {
   hostPlays: boolean;
   resultsAutoAdvanceSec?: ResultsAutoAdvanceSec;
   allowSpectators?: boolean;
+  finalRoundMultiplier?: boolean;
   countdownSec: number;
 }
 
@@ -322,6 +333,7 @@ export const DEFAULT_GAME_SETTINGS: Readonly<GameSettings> = Object.freeze({
   botDifficulty: "medium",
   hostPlays: false,
   allowSpectators: true,
+  finalRoundMultiplier: true,
   countdownSec: 3,
 });
 
@@ -403,6 +415,7 @@ export interface RoundResult {
   rank: number | null;
   basePoints: number;
   rarityBonus: number;
+  multiplier?: number;
   points: number;
   rarityTier: RarityTier | null;
   /** 0–100 logarithmic rarity meter (higher = rarer) */
@@ -937,6 +950,12 @@ export function isValidRoomState(value: unknown): value is SanitizedRoomState {
   if (
     value["settings"]["allowSpectators"] !== undefined &&
     typeof value["settings"]["allowSpectators"] !== "boolean"
+  ) {
+    return false;
+  }
+  if (
+    value["settings"]["finalRoundMultiplier"] !== undefined &&
+    typeof value["settings"]["finalRoundMultiplier"] !== "boolean"
   ) {
     return false;
   }

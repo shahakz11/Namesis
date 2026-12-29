@@ -112,6 +112,7 @@ import {
   type RoundResult,
   resolveGameCountry,
   resolveResultsAutoAdvanceSec,
+  resolveRoundMultiplier,
   type ScoringErrorKind,
   type Spectator,
   sanitizeRoomCode,
@@ -3029,12 +3030,17 @@ export function mountNamesisApp(
         flushPendingBotGuesses(activeDb, true);
       }
       const submissions = room.submissions[targetRound] ?? {};
+      const roundMultiplier = resolveRoundMultiplier(
+        { round: targetRound, settings: room.settings },
+        { dailyChallenge: Boolean(activeDailyChallenge) },
+      );
       results = await scoringMod.scoreRound(
         activePlayers,
         submissions,
         room.constraint,
         activeDb,
         getActiveCountry(activeDb),
+        { multiplier: roundMultiplier },
       );
     } catch {
       if (isStaleFinalizingRound()) {
@@ -4013,6 +4019,7 @@ export function mountNamesisApp(
             roundDurationSec: 30,
             constraintMode: "classic",
             botDifficulty: "medium",
+            finalRoundMultiplier: false,
           }
         : preserved
           ? {
@@ -5671,6 +5678,13 @@ export function mountNamesisApp(
                     : t("app.spectatorsDisabled"),
                 );
               }
+              if (patch.finalRoundMultiplier !== undefined) {
+                showToast(
+                  patch.finalRoundMultiplier !== false
+                    ? t("app.finalRoundMultiplierEnabled")
+                    : t("app.finalRoundMultiplierDisabled"),
+                );
+              }
               broadcastHostRoom();
               lobbyView.patch(room, peerStatus);
             },
@@ -5875,7 +5889,7 @@ export function mountNamesisApp(
         const countdownView = mod.createCountdownScreen(
           room,
           Math.max(1, Math.ceil(room.roundRemainingMs / 1000) || room.settings.countdownSec),
-          { locale: getActiveUiLocale() },
+          { locale: getActiveUiLocale(), dailyChallenge: Boolean(activeDailyChallenge) },
         );
         finishRoomMount(
           {
@@ -5953,7 +5967,11 @@ export function mountNamesisApp(
             },
             onKickPlayer: (pid) => kickPlayerFromRoom(pid),
           },
-          { soloMode: isSoloSession, locale: getActiveUiLocale() },
+          {
+            soloMode: isSoloSession,
+            dailyChallenge: Boolean(activeDailyChallenge),
+            locale: getActiveUiLocale(),
+          },
         );
         finishRoomMount(
           {
