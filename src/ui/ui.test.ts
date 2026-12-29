@@ -1779,6 +1779,112 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
     resultsView.dispose();
   });
 
+  it("keeps Round Results rarity badges single-line (whitespace-nowrap shrink-0) while allowing sibling population counts to wrap (min-w-0)", () => {
+    const room = createRoomState("WRAP1", { hostPlays: false });
+    room.players["p1"] = makePlayer({ id: "p1", nickname: "Player 1", score: 100 });
+    room.players["p2"] = makePlayer({ id: "p2", nickname: "Player 2", score: 70 });
+    room.players["p3"] = makePlayer({ id: "p3", nickname: "Player 3", score: 50 });
+    room.players["p4"] = makePlayer({ id: "p4", nickname: "Player 4", score: 0 });
+    room.roundResults[1] = [
+      {
+        playerId: "p1",
+        nickname: "Player 1",
+        submittedName: "אחיתופל",
+        canonicalName: "אחיתופל",
+        count: 12,
+        status: "valid",
+        rank: 1,
+        basePoints: 100,
+        rarityBonus: 20,
+        points: 120,
+        rarityTier: "legendary",
+        rarityPct: 95,
+        source: "local_db",
+      },
+      {
+        playerId: "p2",
+        nickname: "Player 2",
+        submittedName: "דוד",
+        canonicalName: "דוד",
+        count: 1234567,
+        status: "valid",
+        rank: 2,
+        basePoints: 70,
+        rarityBonus: 0,
+        points: 70,
+        rarityTier: "very_rare",
+        rarityPct: 80,
+        source: "local_db",
+      },
+      {
+        playerId: "p3",
+        nickname: "Player 3",
+        submittedName: "נועה",
+        canonicalName: "נועה",
+        count: 50000,
+        status: "valid",
+        rank: 3,
+        basePoints: 50,
+        rarityBonus: 0,
+        points: 50,
+        rarityTier: null,
+        rarityPct: 10,
+        source: "local_db",
+      },
+      {
+        playerId: "p4",
+        nickname: "Player 4",
+        submittedName: "",
+        canonicalName: "",
+        count: 0,
+        status: "no_submission",
+        rank: null,
+        basePoints: 0,
+        rarityBonus: 0,
+        points: 0,
+        rarityTier: null,
+        rarityPct: 0,
+        source: "none",
+      },
+    ];
+
+    const resultsView = createResultsScreen(room, "host", null, new Map(), {
+      onNextRound: vi.fn(),
+      onPlayCue: vi.fn(),
+    });
+    root.replaceChildren(resultsView.element);
+
+    for (const [playerId, tier] of [
+      ["p1", "legendary"],
+      ["p2", "very_rare"],
+    ] as const) {
+      const card = root.querySelector<HTMLElement>(`[data-result-player-id="${playerId}"]`)!;
+      const tierBadge = card.querySelector<HTMLElement>(`[data-rarity-tier="${tier}"]`);
+      expect(tierBadge).not.toBeNull();
+      expect(tierBadge?.classList.contains("whitespace-nowrap")).toBe(true);
+      expect(tierBadge?.classList.contains("shrink-0")).toBe(true);
+
+      const countSpan =
+        tierBadge?.parentElement?.querySelector<HTMLSpanElement>("span:first-child");
+      expect(countSpan).not.toBeNull();
+      expect(countSpan).not.toBe(tierBadge);
+      expect(countSpan?.classList.contains("min-w-0")).toBe(true);
+    }
+
+    // Cards with count > 0 and rarityTier === null omit the badge while keeping min-w-0 on the count span
+    const p3Card = root.querySelector<HTMLElement>('[data-result-player-id="p3"]')!;
+    const p3RarityRow = p3Card.querySelector<HTMLElement>('[data-cbs-rarity-row="true"]');
+    expect(p3RarityRow).not.toBeNull();
+    expect(p3RarityRow?.querySelector("[data-rarity-tier]")).toBeNull();
+    expect(p3RarityRow?.querySelector("span")?.classList.contains("min-w-0")).toBe(true);
+
+    // Cards with count === 0 still omit the rarity row entirely
+    const p4Card = root.querySelector<HTMLElement>('[data-result-player-id="p4"]')!;
+    expect(p4Card.querySelector('[data-cbs-rarity-row="true"]')).toBeNull();
+
+    resultsView.dispose();
+  });
+
   it("applies high-contrast emerald fill and border on #btn-share-summary and preserves .btn-primary-glow on #btn-play-again", () => {
     const room = createRoomState("CNTR1", { hostPlays: false });
     room.players["p1"] = makePlayer({ id: "p1", nickname: "יעל", score: 100 });

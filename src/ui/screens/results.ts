@@ -516,12 +516,12 @@ export function createResultsScreen(
                 "div",
                 { className: "flex items-center justify-between gap-2 text-xs" },
                 el("span", {
-                  className: "font-semibold text-slate-200",
+                  className: "min-w-0 font-semibold text-slate-200",
                   text: countryMeta.formatPeopleInCountry(formatNumber(res.count)),
                 }),
                 tierMeta && res.rarityTier
                   ? el("span", {
-                      className: `px-2 py-0.5 rounded-full border font-bold ${tierMeta.badgeClass}`,
+                      className: `px-2 py-0.5 rounded-full border font-bold whitespace-nowrap shrink-0 ${tierMeta.badgeClass}`,
                       text: tierMeta.label,
                       dataset: { rarityTier: res.rarityTier },
                     })
