@@ -79,6 +79,7 @@ import {
   extractRoomCodeFromUrl,
   sanitizeBaseUrl,
 } from "@/network/url";
+import { classifyErrorKind, reportDiagnostic } from "@/telemetry/diagnostics";
 import { setRumScreenPhase } from "@/telemetry/rum";
 import {
   type AppRole,
@@ -238,6 +239,7 @@ export function createToastController(root: HTMLElement, modalRoot: HTMLElement)
     try {
       return toastEl.matches(":popover-open");
     } catch {
+      // benign-catch: :popover-open selector unsupported in older browsers/jsdom
       return false;
     }
   };
@@ -251,7 +253,7 @@ export function createToastController(root: HTMLElement, modalRoot: HTMLElement)
       try {
         toastEl.hidePopover();
       } catch {
-        // Ignore when popover is already closed or unsupported
+        // benign-catch: ignore when popover is already closed or unsupported
       }
     }
     isToastPopoverOpen = false;
@@ -477,7 +479,7 @@ export function createToastController(root: HTMLElement, modalRoot: HTMLElement)
         try {
           toastEl.hidePopover();
         } catch {
-          // Ignore if already closed
+          // benign-catch: ignore if toast popover is already closed
         }
         isToastPopoverOpen = false;
       }
@@ -485,6 +487,7 @@ export function createToastController(root: HTMLElement, modalRoot: HTMLElement)
         toastEl.showPopover();
         isToastPopoverOpen = true;
       } catch {
+        // benign-catch: showPopover may fail when unsupported or toast is detached
         isToastPopoverOpen = false;
       }
     }
@@ -670,7 +673,7 @@ function generatePlayerId(): string {
       return `p_${crypto.randomUUID().slice(0, 12)}`;
     }
   } catch {
-    // Fallback below
+    // benign-catch: crypto.randomUUID unavailable in insecure contexts; fall back below
   }
   return `p_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
 }
@@ -686,7 +689,7 @@ function updateUrlRoomParam(roomCode: string | null): void {
     const nextUrl = `${url.pathname}${url.search}${url.hash}`;
     window.history.replaceState(window.history.state, "", nextUrl);
   } catch {
-    // Ignore history API restrictions
+    // benign-catch: ignore history API restrictions
   }
 }
 
@@ -715,7 +718,7 @@ function clearUrlDailyParams(): void {
     const nextUrl = `${url.pathname}${url.search}${url.hash}`;
     window.history.replaceState(window.history.state, "", nextUrl);
   } catch {
-    // Ignore history API restrictions
+    // benign-catch: ignore history API restrictions
   }
 }
 
@@ -766,7 +769,7 @@ function findPlayerRarestValidName(
 function runDeferredModule<T>(
   loader: LazyModuleLoader<T>,
   onLoaded: (mod: T, isAsync: boolean) => void,
-  onError: () => void,
+  onError: (err?: unknown) => void,
 ): void {
   const loaded = loader.get();
   if (loaded) {
@@ -868,6 +871,7 @@ export function mountNamesisApp(
       muted =
         typeof localStorage !== "undefined" && localStorage.getItem("namesis_muted") === "true";
     } catch {
+      // benign-catch: localStorage unavailable in restricted/private browsing
       muted = false;
     }
     const persistMute = (next: boolean): void => {
@@ -876,7 +880,7 @@ export function mountNamesisApp(
           localStorage.setItem("namesis_muted", String(next));
         }
       } catch {
-        // Ignore storage quota or private-browsing errors
+        // benign-catch: ignore storage quota or private-browsing errors
       }
     };
     const ensureController = (onReady?: (ctrl: SoundController) => void): void => {
@@ -996,7 +1000,7 @@ export function mountNamesisApp(
       );
       hasRoomHistoryGuard = true;
     } catch {
-      // Ignore history API restrictions
+      // benign-catch: ignore history API restrictions
     }
   };
 
@@ -2336,8 +2340,13 @@ export function mountNamesisApp(
     broadcastHostRoom({ immediateStorage: true });
     syncScreenView();
     startSyncedPhaseTimer("countdown", countdownMs, countdownMs, token);
-    void ensureHostDb(resolveGameCountry(room.settings.country)).catch(() => {
-      // Retry lazily on bot selection or round scoring if preload fails
+    const preloadCountry = resolveGameCountry(room.settings.country);
+    void ensureHostDb(preloadCountry).catch((err) => {
+      reportDiagnostic("ui.db_preload", err, {
+        failureStage: "preload",
+        country: preloadCountry,
+        errorKind: classifyErrorKind(err),
+      });
     });
   };
 
@@ -2496,7 +2505,12 @@ export function mountNamesisApp(
       .then(([loadedDb, botsMod]) => {
         scheduleWithDb(loadedDb, botsMod);
       })
-      .catch(() => {
+      .catch((err) => {
+        reportDiagnostic("ui.db_preload", err, {
+          failureStage: "country_preload",
+          country: resolveGameCountry(room?.settings.country),
+          errorKind: classifyErrorKind(err),
+        });
         if (!disposed && room && role === "host" && room.code === roomCode) {
           showToast(t("app.namesDbLoadErr"));
         }
@@ -3059,7 +3073,14 @@ export function mountNamesisApp(
         activeDb,
         getActiveCountry(activeDb),
       );
-    } catch {
+    } catch (err) {
+      reportDiagnostic("ui.round_scoring", err, {
+        level: "error",
+        failureStage,
+        country: resolveGameCountry(room.settings.country),
+        phase: "room:finalizing",
+        errorKind: classifyErrorKind(err),
+      });
       if (isStaleFinalizingRound()) {
         return;
       }
@@ -3363,7 +3384,11 @@ export function mountNamesisApp(
         if (disposed || !room || role !== "host" || room.code !== targetRoomCode) return;
         applyAddBots(botsMod);
       })
-      .catch(() => {
+      .catch((err) => {
+        reportDiagnostic("ui.bots_load", err, {
+          failureStage: "bots_load",
+          errorKind: classifyErrorKind(err),
+        });
         if (disposed || !room || role !== "host" || room.code !== targetRoomCode) return;
         showToast(t("app.botsLoadErr"));
       });
@@ -3927,7 +3952,13 @@ export function mountNamesisApp(
           broadcastHostRoom({ immediateStorage: true });
         }
       },
-      () => {
+      (err) => {
+        reportDiagnostic("ui.transport_import", err, {
+          level: "error",
+          failureStage: "host_transport_import",
+          transportMode: "host",
+          errorKind: classifyErrorKind(err),
+        });
         if (
           disposed ||
           transportGen !== transportGeneration ||
@@ -4022,7 +4053,12 @@ export function mountNamesisApp(
         : resolveGameCountry(options.dailyChallenge?.country ?? selectedHomeCountry);
 
       // Begin loading the active country's names dataset in parallel
-      void ensureHostDb(sessionCountry).catch(() => {
+      void ensureHostDb(sessionCountry).catch((err) => {
+        reportDiagnostic("ui.db_preload", err, {
+          failureStage: "session_start",
+          country: sessionCountry,
+          errorKind: classifyErrorKind(err),
+        });
         if (!disposed && screen === "room" && role === "host") {
           showToast(t("app.namesDbLoadErr"));
         }
@@ -4138,7 +4174,11 @@ export function mountNamesisApp(
                 mountedView?.lobby?.patch(room, peerStatus);
               }
             })
-            .catch(() => {
+            .catch((err) => {
+              reportDiagnostic("ui.bots_load", err, {
+                failureStage: "solo_bots_load",
+                errorKind: classifyErrorKind(err),
+              });
               if (disposed || !room || role !== "host" || room.code !== targetRoomCode) return;
               if (activeDailyChallenge) {
                 leaveToHome();
@@ -4210,7 +4250,12 @@ export function mountNamesisApp(
         country: resolveGameCountry(restoredRoom.settings?.country),
       };
       // Begin loading the restored room's country dataset in parallel
-      void ensureHostDb(restoredRoom.settings.country).catch(() => {
+      void ensureHostDb(restoredRoom.settings.country).catch((err) => {
+        reportDiagnostic("ui.db_preload", err, {
+          failureStage: "session_restore",
+          country: restoredRoom.settings.country,
+          errorKind: classifyErrorKind(err),
+        });
         if (!disposed && screen === "room" && role === "host") {
           showToast(t("app.namesDbLoadErr"));
         }
@@ -4765,7 +4810,13 @@ export function mountNamesisApp(
       void clientTransportLoader
         .load()
         .then(startClientWithModule)
-        .catch(() => {
+        .catch((err) => {
+          reportDiagnostic("ui.transport_import", err, {
+            level: "error",
+            failureStage: "client_transport_import",
+            transportMode: "client",
+            errorKind: classifyErrorKind(err),
+          });
           if (disposed || transportGen !== transportGeneration) return;
           clearJoinTimeout();
           isJoining = false;
@@ -5183,7 +5234,7 @@ export function mountNamesisApp(
     try {
       window.scrollTo(0, 0);
     } catch {
-      // Ignore in non-scrolling environments (e.g. jsdom)
+      // benign-catch: ignore in non-scrolling environments (e.g. jsdom)
     }
   };
 
@@ -6240,7 +6291,7 @@ export function mountNamesisApp(
         window.history.replaceState(window.history.state, "", nextUrl);
       }
     } catch {
-      // Ignore history API restrictions
+      // benign-catch: ignore history API restrictions
     }
     if (urlLaunchMode === "daily") {
       startDailyChallengeSession(selectedHomeCountry);

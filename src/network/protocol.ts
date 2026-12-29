@@ -2,6 +2,7 @@
  * Wire protocol constants, PeerJS structural adapters, and BroadcastChannel envelope helpers.
  */
 
+import { classifyErrorKind, reportDiagnostic } from "@/telemetry/diagnostics";
 import type {
   ClientToHostMessage,
   ClientTransportErrorCode,
@@ -206,10 +207,17 @@ export async function postRelayJsonWithTiming(
       rttMs,
       httpStatus: typeof response.status === "number" ? response.status : undefined,
     };
-  } catch {
+  } catch (err) {
+    const rttMs = Math.max(0, Date.now() - startedAt);
+    reportDiagnostic("network.relay_post", err, {
+      failureStage: "fetch",
+      transportMode: "relay",
+      errorKind: classifyErrorKind(err),
+      rttMs,
+    });
     return {
       response: null,
-      rttMs: Math.max(0, Date.now() - startedAt),
+      rttMs,
     };
   }
 }
@@ -417,7 +425,13 @@ export function createDefaultBroadcastChannel(name: string): BroadcastChannelLik
   }
   try {
     return new BroadcastChannel(name) as unknown as BroadcastChannelLike;
-  } catch {
+  } catch (err) {
+    reportDiagnostic("network.broadcast_channel", err, {
+      level: "debug",
+      failureStage: "init",
+      transportMode: "broadcast",
+      errorKind: classifyErrorKind(err),
+    });
     return null;
   }
 }
