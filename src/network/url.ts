@@ -150,7 +150,7 @@ export function extractRoomCodeFromUrl(urlOrSearch: string): string | null {
             return code;
           }
         } catch {
-          // Ignore malformed URL token and continue scanning remaining tokens
+          // benign-catch: ignore malformed URL token and continue scanning remaining tokens
         }
       }
       return null;
