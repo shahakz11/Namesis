@@ -530,6 +530,7 @@ interface MountedView {
 }
 
 const JOIN_TIMEOUT_MS = 18_000;
+export const SEAT_CLAIM_TIMEOUT_MS = 10_000;
 const ROUND_EXTENSION_MS = 15_000;
 const MAX_ROUND_EXTENSIONS = 3;
 const HOST_STORAGE_DEBOUNCE_MS = 250;
@@ -971,6 +972,7 @@ export function mountNamesisApp(
   let pendingBotGuessesToken = -1;
   let botsFastForwarding = false;
   let joinTimeoutHandle: number | null = null;
+  let seatClaimTimeoutHandle: number | null = null;
   let hostStorageDebounceTimer: number | null = null;
   let pendingHostStorageSave = false;
   let activeModal: ModalHandle | null = null;
@@ -1704,6 +1706,13 @@ export function mountNamesisApp(
     }
   };
 
+  const clearSeatClaimTimeout = (): void => {
+    if (seatClaimTimeoutHandle !== null) {
+      window.clearTimeout(seatClaimTimeoutHandle);
+      seatClaimTimeoutHandle = null;
+    }
+  };
+
   const setReconnectOverlayVisible = (visible: boolean, state?: ClientReconnectState): void => {
     hostDisconnected = visible;
     if (visible) {
@@ -1781,6 +1790,7 @@ export function mountNamesisApp(
   };
 
   const unmountCurrentView = (): void => {
+    clearSeatClaimTimeout();
     mountedView?.home?.dispose?.();
     mountedView?.lobby?.dispose();
     mountedView?.input?.dispose();
@@ -4200,15 +4210,18 @@ export function mountNamesisApp(
           peerStatus = status;
           if (status === "ready") {
             setReconnectOverlayVisible(false);
-          } else if (status === "reconnecting" && screen === "room") {
-            syncReconnectOverlay(
-              clientTransport?.reconnectState ?? {
-                state: "reconnecting",
-                attempt: 1,
-                maxAttempts: 3,
-                reason: null,
-              },
-            );
+          } else {
+            clearSeatClaimTimeout();
+            if (status === "reconnecting" && screen === "room") {
+              syncReconnectOverlay(
+                clientTransport?.reconnectState ?? {
+                  state: "reconnecting",
+                  attempt: 1,
+                  maxAttempts: 3,
+                  reason: null,
+                },
+              );
+            }
           }
           if (room && room.phase === "lobby") {
             mountedView?.lobby?.patch(room, peerStatus);
@@ -4221,6 +4234,7 @@ export function mountNamesisApp(
         onJoinAck: (ack) => {
           if (disposed) return;
           clearJoinTimeout();
+          clearSeatClaimTimeout();
           isJoining = false;
 
           if (!ack.accepted) {
@@ -4326,6 +4340,7 @@ export function mountNamesisApp(
         onError: (errCode, message) => {
           if (disposed) return;
           clearJoinTimeout();
+          clearSeatClaimTimeout();
           if (screen === "home") {
             if (errCode === "JOIN_REJECTED") {
               return;
@@ -4343,6 +4358,8 @@ export function mountNamesisApp(
         },
         onHostDisconnected: () => {
           if (disposed) return;
+          clearSeatClaimTimeout();
+          mountedView?.lobby?.resetClaimPending?.();
           if (screen === "room") {
             const transportState = clientTransport?.reconnectState;
             syncReconnectOverlay(
@@ -4513,6 +4530,7 @@ export function mountNamesisApp(
       const promotedSelf = getOwnRecordValue(incoming.players, localPlayerId);
       const stillSpectator = Boolean(getOwnRecordValue(incoming.spectators, localPlayerId));
       if (promotedSelf && !stillSpectator) {
+        clearSeatClaimTimeout();
         role = "player";
         promotedInSync = true;
         const currentSession = loadPlayerSession();
@@ -4570,6 +4588,15 @@ export function mountNamesisApp(
         submittedSoundRound = incoming.round;
         playCue("submit");
       }
+    }
+
+    if (
+      role === "spectator" &&
+      (incoming.phase !== "lobby" ||
+        Boolean(incoming.isLocked) ||
+        Object.keys(incoming.players).length >= MAX_PLAYERS_PER_ROOM)
+    ) {
+      clearSeatClaimTimeout();
     }
 
     const phaseChanged = prevPhase !== incoming.phase || prevRound !== incoming.round;
@@ -4674,6 +4701,7 @@ export function mountNamesisApp(
     clearPendingBotGuesses();
     stopPhaseTimer();
     clearJoinTimeout();
+    clearSeatClaimTimeout();
     cancelPendingHostStorageSave();
     resetHostBatchPending();
     setReconnectOverlayVisible(false);
@@ -5409,11 +5437,25 @@ export function mountNamesisApp(
               savePlayerProfile({ nickname: trimmed });
               preferredAvatar = { ...chosenAvatar };
               savePlayerAvatar(preferredAvatar);
+              clearSeatClaimTimeout();
               const sent = clientTransport.claimSeat(trimmed, chosenAvatar);
               if (!sent) {
                 showToast(t("app.seatClaimRetry"));
                 return false;
               }
+              seatClaimTimeoutHandle = window.setTimeout(() => {
+                seatClaimTimeoutHandle = null;
+                if (
+                  disposed ||
+                  screen !== "room" ||
+                  role !== "spectator" ||
+                  room?.phase !== "lobby"
+                ) {
+                  return;
+                }
+                mountedView?.lobby?.resetClaimPending?.();
+                showToast(t("app.seatClaimRetry"));
+              }, SEAT_CLAIM_TIMEOUT_MS);
               return true;
             },
             onAddBot: (count) => addBotsToRoom(count),
