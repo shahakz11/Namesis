@@ -117,6 +117,7 @@ function normalizeShareUrl(rawUrl: string, options?: { preserveDailyParams?: boo
   try {
     parsed = new URL(trimmed);
   } catch {
+    // benign-catch: invalid share URL falls back to DEFAULT_SHARE_URL
     return DEFAULT_SHARE_URL;
   }
 

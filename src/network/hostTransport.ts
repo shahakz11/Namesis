@@ -12,6 +12,7 @@
  *   and leak-free `dispose()`.
  */
 
+import { classifyErrorKind, reportDiagnostic } from "@/telemetry/diagnostics";
 import type {
   AppRole,
   AvatarColor,
@@ -212,6 +213,7 @@ function isWithinPeerPayloadLimits(rawData: unknown, maxBytes: number): boolean 
     const serialized = JSON.stringify(record);
     return typeof serialized === "string" && serialized.length <= maxBytes;
   } catch {
+    // benign-catch: non-serializable candidate fails size check cleanly
     return false;
   }
 }
@@ -511,7 +513,7 @@ export function createHostTransport(
       try {
         conn.send(msg);
       } catch {
-        // Ignore send errors on closing sockets
+        // benign-catch: ignore send errors on closing sockets
       }
     }
   }
@@ -527,6 +529,7 @@ export function createHostTransport(
       conn.send(msg);
       return true;
     } catch {
+      // benign-catch: ignore send errors on closing sockets
       return false;
     }
   }
@@ -535,7 +538,7 @@ export function createHostTransport(
     try {
       conn.close();
     } catch {
-      // Ignore already-closed socket errors
+      // benign-catch: ignore already-closed socket errors
     }
   }
 
@@ -551,7 +554,7 @@ export function createHostTransport(
     try {
       broadcastChannel.postMessage(envelope);
     } catch {
-      // Ignore closed channel errors
+      // benign-catch: ignore closed BroadcastChannel errors
     }
   }
 
@@ -688,8 +691,12 @@ export function createHostTransport(
             targetSenderId,
             payload,
           });
-        } catch {
-          // Ignore transient relay send errors
+        } catch (err) {
+          reportDiagnostic("network.host_transport", err, {
+            failureStage: "relay_send",
+            transportMode: "relay",
+            errorKind: classifyErrorKind(err),
+          });
         } finally {
           releaseRelaySendSlot();
         }
@@ -1084,7 +1091,13 @@ export function createHostTransport(
           processRelayPresence(data.presence, now);
           sweepExpiredRelaySenders();
         }
-      } catch {
+      } catch (err) {
+        reportDiagnostic("network.host_transport", err, {
+          failureStage: "relay_poll",
+          transportMode: "relay",
+          errorKind: classifyErrorKind(err),
+          errorCode: "POLL_EXCEPTION",
+        });
         if (!disposed && pollCode === currentCode && pollToken === relayHostToken && relayActive) {
           handleRelayPollFailure(undefined, { errorCode: "POLL_EXCEPTION" });
         }
@@ -1264,7 +1277,15 @@ export function createHostTransport(
           let pollData: RelayPollResponse | null = null;
           try {
             pollData = (await pollRes.json()) as RelayPollResponse;
-          } catch {
+          } catch (err) {
+            reportDiagnostic("network.host_transport", err, {
+              failureStage: "relay_poll_json",
+              transportMode: "relay",
+              httpStatus: pollHttpStatus,
+              rttMs: pollRttMs,
+              errorKind: classifyErrorKind(err),
+              errorCode: "INVALID_JSON",
+            });
             reportRelayOpenFailure(pollRes.status === 403 ? "error" : "offline", {
               httpStatus: pollHttpStatus,
               rttMs: pollRttMs,
@@ -1359,7 +1380,7 @@ export function createHostTransport(
               }
             }
           } catch {
-            // Non-JSON error response (e.g. static host 404 or proxy 5xx HTML)
+            // benign-catch: non-JSON error response (e.g. static host 404 or proxy 5xx HTML)
           }
           if (isStaleSession()) return;
 
@@ -1391,7 +1412,15 @@ export function createHostTransport(
             });
             return;
           }
-        } catch {
+        } catch (err) {
+          reportDiagnostic("network.host_transport", err, {
+            failureStage: "relay_open_json",
+            transportMode: "relay",
+            httpStatus,
+            rttMs,
+            errorKind: classifyErrorKind(err),
+            errorCode: "INVALID_JSON",
+          });
           if (canFallbackToPeer()) {
             fallbackToPeer("relay_non_json", { httpStatus, rttMs });
           } else {
@@ -2105,7 +2134,7 @@ export function createHostTransport(
         try {
           channel.postMessage(ack);
         } catch {
-          // Ignore
+          // benign-catch: ignore postMessage error on closing BroadcastChannel
         }
         return;
       }
@@ -2159,7 +2188,7 @@ export function createHostTransport(
     try {
       peer.destroy();
     } catch {
-      // Ignore destroy errors
+      // benign-catch: ignore destroy errors during peer cleanup
     }
   }
 
@@ -2224,7 +2253,12 @@ export function createHostTransport(
           } else {
             initPeerForCurrentCode();
           }
-        } catch {
+        } catch (err) {
+          reportDiagnostic("network.host_transport", err, {
+            failureStage: "peer_signaling_reconnect",
+            transportMode: "peer",
+            errorKind: classifyErrorKind(err),
+          });
           scheduleHostSignalingReconnect(targetPeer);
         }
       };
@@ -2330,7 +2364,12 @@ export function createHostTransport(
     let peerOrPromise: PeerLike | Promise<PeerLike>;
     try {
       peerOrPromise = customPeerFactory ? customPeerFactory(peerId) : createDefaultPeer(peerId);
-    } catch {
+    } catch (err) {
+      reportDiagnostic("network.host_transport", err, {
+        failureStage: "peer_init",
+        transportMode: "peer",
+        errorKind: classifyErrorKind(err),
+      });
       if (!relayActive && !(initialStatus === "reconnecting" && relayOpening)) {
         emitDiagnostic({
           kind: "offline",
@@ -2350,7 +2389,7 @@ export function createHostTransport(
             try {
               peer.destroy();
             } catch {
-              // Ignore destroy errors on stale peer
+              // benign-catch: ignore destroy errors on stale peer
             }
             return;
           }
