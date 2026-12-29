@@ -542,6 +542,9 @@ export const deferredHeCatalog = {
   "country.us.countInCountry": "{count} בארה״ב",
   "country.us.ultraRareBonus":
     "בונוס ייחודיות +{bonusPoints} (פחות מ-{threshold} אנשים בארה״ב) ל-{namesList}",
+  "country.us.inputLabel": "הקלידו שם פרטי באנגלית",
+  "country.us.inputPlaceholder": "הקלידו שם פרטי באנגלית...",
+  "country.us.openConstraint": "כל שם פרטי אמריקאי תקף",
   "country.us.finalizingBanner": "בודק שמות במאגר השמות של ארה״ב (SSA) ומחשב נקודות...",
   "country.us.insightsBtn": "נתוני SSA",
   "country.us.insightsBtnAria": "הצגת נתוני SSA עבור {name}",

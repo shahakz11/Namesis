@@ -2,7 +2,13 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getCountryMeta } from "@/data/countryMeta";
-import { createRoomState } from "@/engine";
+import {
+  createRoomState,
+  getConstraintById,
+  getDailyDateKey,
+  getDailyPuzzleNumber,
+  validateLiveInput,
+} from "@/engine";
 import {
   applyDocumentLocale,
   formatLocalizedList,
@@ -23,7 +29,13 @@ import { deferredHeCatalog } from "@/i18n/deferredHe";
 import { enCatalog } from "@/i18n/en";
 import { heCatalog } from "@/i18n/he";
 import { initAppBootstrap, renderStartupRecoveryCard, showRuntimeRecoveryBanner } from "@/main";
-import { clearUiLanguage, loadUiLanguage, saveUiLanguage, UI_LANG_STORAGE_KEY } from "@/network";
+import {
+  clearUiLanguage,
+  loadUiLanguage,
+  recordDailyChallengeResult,
+  saveUiLanguage,
+  UI_LANG_STORAGE_KEY,
+} from "@/network";
 import { formatDocumentTitle, mountNamesisApp } from "@/ui/app";
 import { formatCount, formatHebrewCount, formatNumber } from "@/ui/dom";
 import { createHomeScreen } from "@/ui/screens/home";
@@ -709,5 +721,265 @@ describe("screens, modals, and country metadata i18n migration", () => {
       });
     }
     expect(violations).toEqual([]);
+  });
+});
+
+describe("Dynamic active UI locale resolution across app, screens, modals, and country metadata", () => {
+  let root: HTMLDivElement;
+  let cleanup: (() => void) | null = null;
+
+  beforeEach(() => {
+    window.localStorage.clear();
+    window.sessionStorage.clear();
+    resetI18nForTests();
+    root = document.createElement("div");
+    root.id = "app";
+    document.body.replaceChildren(root);
+  });
+
+  afterEach(() => {
+    cleanup?.();
+    cleanup = null;
+    document.body.replaceChildren();
+    window.localStorage.clear();
+    window.sessionStorage.clear();
+    vi.restoreAllMocks();
+    resetI18nForTests();
+  });
+
+  it("localizes US and IL country metadata while keeping inputDir/inputLang bound to dataset script", async () => {
+    await setLocale("en");
+
+    const usEn = getCountryMeta("US", "en");
+    expect(usEn.inputDir).toBe("ltr");
+    expect(usEn.inputLang).toBe("en");
+    expect(usEn.inputLabel).toBe("Type an English first name");
+    expect(usEn.inputPlaceholder).toBe("Type an English first name...");
+    expect(usEn.openConstraintDescription).toBe("Any valid US first name");
+
+    const usHe = getCountryMeta("US", "he");
+    expect(usHe.inputDir).toBe("ltr");
+    expect(usHe.inputLang).toBe("en");
+    expect(usHe.inputLabel).toBe("הקלידו שם פרטי באנגלית");
+    expect(usHe.inputPlaceholder).toBe("הקלידו שם פרטי באנגלית...");
+    expect(usHe.openConstraintDescription).toBe("כל שם פרטי אמריקאי תקף");
+
+    const ilEn = getCountryMeta("IL", "en");
+    expect(ilEn.inputDir).toBe("rtl");
+    expect(ilEn.inputLang).toBe("he");
+    expect(ilEn.inputLabel).toBe("Type a Hebrew first name");
+    expect(ilEn.inputPlaceholder).toBe("Type a Hebrew first name...");
+    expect(ilEn.openConstraintDescription).toBe("Any valid Israeli first name");
+
+    const ilHe = getCountryMeta("IL", "he");
+    expect(ilHe.inputDir).toBe("rtl");
+    expect(ilHe.inputLang).toBe("he");
+    expect(ilHe.inputLabel).toBe("הקלידו שם פרטי בעברית");
+    expect(ilHe.inputPlaceholder).toBe("הקלידו שם פרטי בעברית...");
+    expect(ilHe.openConstraintDescription).toBe("כל שם פרטי ישראלי תקף");
+  });
+
+  it("resolves cross-locale constraint definitions and live validation messages for IL and US", () => {
+    const ilRuleEn = getConstraintById("starts_alef", "IL", "en");
+    expect(ilRuleEn.label).toBe("Starts with Alef");
+    expect(ilRuleEn.description).toMatch(/Hebrew/i);
+
+    const usRuleHe = getConstraintById("starts_a", "US", "he");
+    expect(usRuleHe.label).toBe("מתחיל באות A");
+    expect(usRuleHe.description).toMatch(/A/);
+
+    const ilValidationEn = validateLiveInput("David", "starts_alef", "IL", "en");
+    expect(ilValidationEn.canSubmit).toBe(false);
+    expect(ilValidationEn.message).toMatch(/Hebrew/i);
+    expect(ilValidationEn.message).not.toMatch(/[\u0590-\u05FF]/);
+
+    const usValidationHe = validateLiveInput("דוד", "starts_a", "US", "he");
+    expect(usValidationHe.canSubmit).toBe(false);
+    expect(usValidationHe.message).toMatch(/[\u0590-\u05FF]/);
+  });
+
+  it("uses active UI locale for Podium share summary and reset timezone span attributes across IL and US", async () => {
+    const writeText = vi.fn<(text: string) => Promise<void>>(async () => undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+    Object.defineProperty(navigator, "share", {
+      value: undefined,
+      configurable: true,
+    });
+
+    await setLocale("en");
+
+    for (const country of ["IL", "US"] as const) {
+      writeText.mockClear();
+      const room = createRoomState(`PD${country}1`, { country, roundsCount: 5 });
+      room.phase = "podium";
+      room.round = 5;
+      room.players = {
+        p1: {
+          id: "p1",
+          nickname: "Alice",
+          score: 340,
+          isBot: false,
+          isHost: true,
+          connected: true,
+          joinedMidRound: false,
+          streak: 3,
+          validRounds: 4,
+          firstPlaceCount: 2,
+          bestRarityCount: 14,
+        },
+      };
+
+      const view = createPodiumScreen(
+        room,
+        "host",
+        "p1",
+        "https://namesis.app/",
+        {
+          onPlayAgain: vi.fn(),
+          onReturnHome: vi.fn(),
+          onNotify: vi.fn(),
+          onPlayCue: vi.fn(),
+        },
+        {
+          soloMode: true,
+          suppressCelebration: true,
+          dailyChallenge: {
+            dateKey: "2026-12-28",
+            puzzleNumber: 362,
+            score: 340,
+            streak: 4,
+            bestStreak: 4,
+            rounds: ["legendary", "very_rare", "rare", "miss", "legendary"],
+          },
+        },
+      );
+      root.replaceChildren(view.element);
+
+      const expectedTz = country === "IL" ? "(Israel Time (IST))" : "(ET (US Eastern))";
+      const tzSpan = Array.from(root.querySelectorAll<HTMLElement>('span[lang="en"]')).find(
+        (node) => node.textContent === expectedTz,
+      );
+      expect(tzSpan).toBeDefined();
+      expect(tzSpan?.getAttribute("dir")).toBe("ltr");
+
+      root.querySelector<HTMLButtonElement>("#btn-daily-podium-share")?.click();
+      await vi.waitFor(() => {
+        expect(writeText).toHaveBeenCalledTimes(1);
+      });
+      const copied = String(writeText.mock.calls[0]?.[0] ?? "");
+      expect(copied).toContain("pts");
+      expect(copied).not.toContain("נק׳");
+      view.dispose?.();
+    }
+  });
+
+  it("passes live English UI locale into Daily Summary modal from mountNamesisApp without options.locale", async () => {
+    const writeText = vi.fn<(text: string) => Promise<void>>(async () => undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+    Object.defineProperty(navigator, "share", {
+      value: undefined,
+      configurable: true,
+    });
+
+    await setLocale("en");
+    const todayKey = getDailyDateKey(new Date(), "IL");
+    const puzzleNumber = getDailyPuzzleNumber(todayKey);
+    recordDailyChallengeResult(
+      {
+        dateKey: todayKey,
+        puzzleNumber,
+        score: 280,
+        rank: 1,
+        rounds: ["legendary", "rare", "very_rare", "miss", "rare"],
+      },
+      Date.now(),
+      "IL",
+    );
+
+    cleanup = mountNamesisApp(root);
+
+    const viewDailyBtn = root.querySelector<HTMLButtonElement>("#btn-daily-challenge");
+    expect(viewDailyBtn).not.toBeNull();
+    viewDailyBtn?.click();
+
+    await vi.waitFor(() => {
+      expect(root.querySelector("#daily-summary-modal")).not.toBeNull();
+    });
+
+    const modalEl = root.querySelector<HTMLElement>("#daily-summary-modal");
+    expect(modalEl?.textContent).toContain("Israel Time (IST)");
+    expect(modalEl?.textContent).not.toContain("שעון ישראל");
+
+    root.querySelector<HTMLButtonElement>("#btn-daily-modal-share")?.click();
+    await vi.waitFor(() => {
+      expect(writeText).toHaveBeenCalledTimes(1);
+    });
+    const copied = String(writeText.mock.calls[0]?.[0] ?? "");
+    expect(copied).toContain("pts");
+    expect(copied).not.toContain("נק׳");
+  });
+
+  it("updates Custom Mode rule list dir and rule labels on live language switch across US and IL packs", async () => {
+    cleanup = mountNamesisApp(root);
+
+    // Start Solo in US dataset while UI is Hebrew
+    root.querySelector<HTMLButtonElement>("#btn-home-country-US")?.click();
+    root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")?.click();
+
+    await vi.waitFor(() => {
+      expect(root.querySelector("#btn-mode-custom")).not.toBeNull();
+    });
+
+    root.querySelector<HTMLButtonElement>("#btn-mode-custom")?.click();
+    await vi.waitFor(() => {
+      const ruleList = root.querySelector<HTMLElement>("#custom-rule-list-container");
+      expect(ruleList).not.toBeNull();
+      expect(ruleList?.getAttribute("dir")).toBe("rtl");
+      expect(ruleList?.textContent).toContain("מתחיל באות A");
+    });
+
+    // Switch UI language live to English
+    root.querySelector<HTMLButtonElement>("#btn-lang-switcher")?.click();
+    await vi.waitFor(() => {
+      const ruleList = root.querySelector<HTMLElement>("#custom-rule-list-container");
+      expect(ruleList?.getAttribute("dir")).toBe("ltr");
+      expect(ruleList?.textContent).toContain("Starts with A");
+    });
+
+    // Switch dataset to IL while staying in English UI -> rule list stays LTR with English IL labels
+    root.querySelector<HTMLButtonElement>("#btn-lobby-country-IL")?.click();
+    await vi.waitFor(() => {
+      const ruleList = root.querySelector<HTMLElement>("#custom-rule-list-container");
+      expect(ruleList?.getAttribute("dir")).toBe("ltr");
+      expect(ruleList?.textContent).toContain("Starts with Alef");
+    });
+  });
+
+  it("preserves explicit options.locale override on mountNamesisApp without mutating global locale", async () => {
+    expect(getLocale()).toBe("he");
+    await setLocale("en");
+    await setLocale("he");
+    expect(getLocale()).toBe("he");
+
+    cleanup = mountNamesisApp(root, { locale: "en" });
+    root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")?.click();
+
+    await vi.waitFor(() => {
+      expect(root.querySelector("#btn-mode-custom")).not.toBeNull();
+    });
+    root.querySelector<HTMLButtonElement>("#btn-mode-custom")?.click();
+
+    await vi.waitFor(() => {
+      const ruleList = root.querySelector<HTMLElement>("#custom-rule-list-container");
+      expect(ruleList?.getAttribute("dir")).toBe("ltr");
+      expect(ruleList?.textContent).toContain("Starts with Alef");
+    });
+    expect(getLocale()).toBe("he");
   });
 });

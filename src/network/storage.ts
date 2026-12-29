@@ -2,7 +2,7 @@
  * Safe sessionStorage & localStorage persistence with TTL pruning and private-mode guards.
  */
 
-import { getDailyDateKey, getPreviousDateKey, isValidDailyDateKey } from "@/engine/daily";
+import { getDailyDateKey, getPreviousDateKey, isValidDailyDateKey } from "@/engine/dailyDate";
 import type { DailyRoundOutcome } from "@/engine/dailyRarity";
 import {
   type AvatarColor,
@@ -32,7 +32,7 @@ import {
   SOLO_CAREER_STATS_STORAGE_KEY,
   SOLO_NICKNAME_STORAGE_KEY,
   UI_LANG_STORAGE_KEY,
-} from "./protocol";
+} from "./storageKeys";
 
 interface SavedPlayerSession {
   playerId: string;
