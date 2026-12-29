@@ -4,6 +4,7 @@
 
 import { getDailyDateKey, getPreviousDateKey, isValidDailyDateKey } from "@/engine/dailyDate";
 import type { DailyRoundOutcome } from "@/engine/dailyRarity";
+import { classifyErrorKind, reportDiagnostic } from "@/telemetry/diagnostics";
 import {
   type AvatarColor,
   type AvatarEmoji,
@@ -74,6 +75,7 @@ function getBrowserStorage(kind: "localStorage" | "sessionStorage"): Storage | n
       return globalThis[kind];
     }
   } catch {
+    // benign-catch: storage getter throws SecurityError in restricted/private browsing
     return null;
   }
   return null;
@@ -86,6 +88,7 @@ function readStorageItem(storage: Storage | null, key: string): string | null {
   try {
     return storage.getItem(key);
   } catch {
+    // benign-catch: getItem throws SecurityError in restricted/private browsing
     return null;
   }
 }
@@ -98,7 +101,7 @@ function writeStorageItem(storage: Storage | null, key: string, value: string): 
     storage.setItem(key, value);
     return true;
   } catch {
-    // Ignore QuotaExceededError / SecurityError in private browsing
+    // benign-catch: ignore QuotaExceededError / SecurityError in private browsing
     return false;
   }
 }
@@ -110,7 +113,7 @@ function removeStorageItem(storage: Storage | null, key: string): void {
   try {
     storage.removeItem(key);
   } catch {
-    // Ignore storage errors
+    // benign-catch: ignore storage removal errors in restricted environments
   }
 }
 
@@ -155,7 +158,12 @@ function parseStoredPlayerSession(raw: string, maxAgeMs: number): SavedPlayerSes
       session.avatarColor = obj["avatarColor"];
     }
     return session;
-  } catch {
+  } catch (err) {
+    reportDiagnostic("network.storage", err, {
+      level: "debug",
+      failureStage: "parse_player_session",
+      errorKind: classifyErrorKind(err),
+    });
     return null;
   }
 }
@@ -345,7 +353,12 @@ function parseStoredHostSession(raw: string, maxAgeMs: number): SavedHostSession
       room: candidateRoom,
       savedAt,
     };
-  } catch {
+  } catch (err) {
+    reportDiagnostic("network.storage", err, {
+      level: "debug",
+      failureStage: "parse_host_session",
+      errorKind: classifyErrorKind(err),
+    });
     return null;
   }
 }
@@ -503,7 +516,12 @@ function parseAvatarObject(raw: unknown): PlayerAvatar | null {
 function parseRawAvatarJson(raw: string): PlayerAvatar | null {
   try {
     return parseAvatarObject(JSON.parse(raw));
-  } catch {
+  } catch (err) {
+    reportDiagnostic("network.storage", err, {
+      level: "debug",
+      failureStage: "parse_avatar",
+      errorKind: classifyErrorKind(err),
+    });
     return null;
   }
 }
@@ -546,8 +564,12 @@ export function loadPlayerProfile(): PlayerProfile {
           return { nickname, avatar };
         }
       }
-    } catch {
-      // Fall through to legacy keys on corrupted unified JSON
+    } catch (err) {
+      reportDiagnostic("network.storage", err, {
+        level: "debug",
+        failureStage: "parse_player_profile",
+        errorKind: classifyErrorKind(err),
+      });
     }
   }
   return {
@@ -710,7 +732,12 @@ function parseSoloCareerStats(raw: string): SoloCareerStats | null {
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
-  } catch {
+  } catch (err) {
+    reportDiagnostic("network.storage", err, {
+      level: "debug",
+      failureStage: "parse_daily_challenge",
+      errorKind: classifyErrorKind(err),
+    });
     return null;
   }
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
@@ -982,7 +1009,12 @@ function parseDailyChallengeStorage(raw: string): DailyChallengeStorage | null {
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
-  } catch {
+  } catch (err) {
+    reportDiagnostic("network.storage", err, {
+      level: "debug",
+      failureStage: "parse_solo_career_stats",
+      errorKind: classifyErrorKind(err),
+    });
     return null;
   }
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
