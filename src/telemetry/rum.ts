@@ -184,7 +184,7 @@ function nowRelativeMs(): number {
       return Math.max(0, Math.round(performance.now()));
     }
   } catch {
-    // Ignore restricted performance environments
+    // benign-catch: ignore restricted performance environments
   }
   return 0;
 }
@@ -257,6 +257,7 @@ export function detectDeviceClass(): RumDeviceClass {
     }
     return "desktop";
   } catch {
+    // benign-catch: matchMedia unavailable in restricted environments
     return "desktop";
   }
 }
@@ -271,7 +272,7 @@ export function detectConnectionType(): RumConnectionType {
       return effective as RumConnectionType;
     }
   } catch {
-    // Ignore unsupported navigator.connection
+    // benign-catch: ignore unsupported navigator.connection
   }
   return "unknown";
 }
@@ -287,7 +288,7 @@ export function generateEphemeralSessionId(): string {
       return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
     }
   } catch {
-    // Fallback below
+    // benign-catch: crypto.getRandomValues unavailable; fall back to Math.random
   }
   const partA = Math.floor(Math.random() * 1e12).toString(36);
   const partB = Math.floor(Math.random() * 1e12).toString(36);
@@ -467,6 +468,7 @@ function sendPayload(endpoint: string, payload: RumBatchPayload): void {
   try {
     body = JSON.stringify(payload);
   } catch {
+    // benign-catch: unserializable RUM payload is dropped safely
     return;
   }
 
@@ -477,6 +479,7 @@ function sendPayload(endpoint: string, payload: RumBatchPayload): void {
       sentViaBeacon = navigator.sendBeacon(endpoint, blob);
     }
   } catch {
+    // benign-catch: sendBeacon failure falls back to keepalive fetch
     sentViaBeacon = false;
   }
 
@@ -499,7 +502,7 @@ function sendPayload(endpoint: string, payload: RumBatchPayload): void {
       });
     }
   } catch {
-    // Silently drop telemetry transport errors
+    // benign-catch: silently drop telemetry transport errors
   }
 }
 
@@ -536,7 +539,7 @@ export function recordChunkLoad(chunk: string, durationMs: number, outcome: "ok"
       }),
     );
   } catch {
-    // Telemetry must never throw
+    // benign-catch: RUM telemetry must never throw
   }
 }
 
@@ -560,7 +563,7 @@ export function recordShardFetch(
       }),
     );
   } catch {
-    // Telemetry must never throw
+    // benign-catch: RUM telemetry must never throw
   }
 }
 
