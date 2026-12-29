@@ -22,6 +22,8 @@ export const deferredEnCatalog: Record<DeferredTranslationKey, string> = {
   // Scoring error recovery banner
   "se.head": "Couldn't score this round",
   "se.db": "Failed to load the names database",
+  "se.dbOffline":
+    "You're offline — this names dataset requires a one-time internet connection to download",
   "se.calc": "Failed to calculate round results",
   "se.many": "{reason}. All {count} submissions are safely preserved.",
   "se.one": "{reason}. The submitted guess is safely preserved.",

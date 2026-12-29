@@ -57,6 +57,8 @@ export const enCatalog: Record<TranslationKey, string> = {
   "app.inviteLoadErr": "Failed to load invite dialog — please try again",
   "app.hostConnectionLost": "Lost connection to host — try reconnecting",
   "app.namesDbLoadErr": "Failed to load names dataset — please try again",
+  "app.namesDbOfflineErr":
+    "You're offline — this names dataset requires a one-time internet connection to download",
   "app.botsLoadErr": "Failed to load bots — please try again",
   "app.transportLoadErr": "Failed to load networking module — check your connection and try again",
   "app.invalidRoomCode": "Room code must be 4 to 6 English letters or digits",

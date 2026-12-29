@@ -89,7 +89,8 @@ describe("PWA service worker build output and precache manifest", () => {
     expect(precacheUrls).toContain("index.html");
     expect(precacheUrls).toContain("manifest.webmanifest");
 
-    // Core CSS/JS entry bundles, Solo & Daily lazy screen chunks, and default country name DBs
+    // Core CSS/JS entry bundles, Solo & Daily lazy screen chunks, statically imported UI helpers,
+    // and the default Israeli CBS name DB remain precached
     const requiredSubstrings = [
       "assets/index-",
       ".css",
@@ -102,14 +103,37 @@ describe("PWA service worker build output and precache manifest", () => {
       "assets/avatarPicker-",
       "assets/nameInsightsCard-",
       "assets/nameInsights-",
-      "assets/names-db-",
-      "assets/names-db-us-",
+      "assets/invitePanel-",
+      "assets/reactions-",
+      "assets/kickPlayerButton-",
     ];
     for (const substring of requiredSubstrings) {
       expect(
         precacheUrls.some((url) => url.includes(substring)),
         `Expected precache manifest to include an entry matching "${substring}"`,
       ).toBe(true);
+    }
+    expect(
+      precacheUrls.some((url) => /^assets\/names-db-(?!us-)/.test(url)),
+      "Expected precache manifest to include the default Israel CBS names-db chunk",
+    ).toBe(true);
+
+    // Strictly exclude optional US dataset, online-only multiplayer, and telemetry chunks
+    const excludedOptionalSubstrings = [
+      "assets/names-db-us-",
+      "assets/peerjs-",
+      "assets/hostTransport-",
+      "assets/qrcode-",
+      "assets/clientTransport-",
+      "assets/transportHelpers-",
+      "assets/hostStatusBanner-",
+      "assets/web-vitals-",
+    ];
+    for (const substring of excludedOptionalSubstrings) {
+      expect(
+        precacheUrls.some((url) => url.includes(substring)),
+        `Expected precache manifest to exclude optional chunk matching "${substring}"`,
+      ).toBe(false);
     }
 
     // Strictly exclude all demographic insight shards and social share OG images
@@ -124,10 +148,13 @@ describe("PWA service worker build output and precache manifest", () => {
     expect(swSource).toMatch(/sitemap\\\.xml/);
     expect(swSource).toMatch(/robots\\\.txt/);
 
-    // Bounded runtime caching rule for demographic shards
+    // Bounded CacheFirst runtime caching rules for demographic shards and optional US dataset
     expect(swSource).toContain("namesis-name-insights-shards-v1");
+    expect(swSource).toContain("namesis-names-db-us-v1");
+    expect(swSource).toMatch(/names-db-us-/);
     expect(swSource).toMatch(/CacheFirst/);
     expect(swSource).toMatch(/maxEntries:\s*64\b/);
+    expect(swSource).toMatch(/maxEntries:\s*2\b/);
     expect(swSource).toMatch(/maxAgeSeconds:\s*2592e3|maxAgeSeconds:\s*2592000\b/);
     expect(swSource).toMatch(/statuses:\s*\[0,\s*200\]/);
 
