@@ -359,6 +359,7 @@ export function isReducedMotion(): boolean {
       window.matchMedia("(prefers-reduced-motion: reduce)").matches
     );
   } catch {
+    // benign-catch: matchMedia unavailable in restricted environments
     return false;
   }
 }
@@ -430,6 +431,7 @@ export async function copyToClipboard(text: string): Promise<boolean> {
     await writeText(text);
     return true;
   } catch {
+    // benign-catch: clipboard API denied or unavailable; caller handles false return
     return false;
   }
 }
@@ -462,6 +464,7 @@ export async function shareOrCopy(
     await writeText(fallbackText);
     return "copied";
   } catch {
+    // benign-catch: clipboard fallback denied or unavailable; caller handles failed status
     return "failed";
   }
 }
@@ -485,6 +488,7 @@ function getConfettiLauncher(confettiMod: ConfettiFn): confettiType.CreateTypes 
   try {
     launcher = confettiMod.create(canvas, { resize: true, useWorker: false });
   } catch {
+    // benign-catch: canvas/confetti unsupported in headless or jsdom environments
     return null;
   }
 
@@ -510,7 +514,7 @@ export function stopConfetti(): void {
     try {
       confettiLauncher.reset();
     } catch {
-      // Ignore canvas reset errors in headless/jsdom environments
+      // benign-catch: ignore canvas reset errors in headless/jsdom environments
     }
   }
 }
@@ -563,13 +567,13 @@ export function triggerConfetti(kind: "gem" | "podium"): void {
               origin: { x: 0.9, y: 0.68 },
             });
           } catch {
-            // Ignore canvas errors in headless browsers
+            // benign-catch: ignore canvas errors in headless browsers
           }
         }, 260);
         pendingConfettiTimers.add(timerId);
       }
     } catch {
-      // Ignore canvas errors in jsdom
+      // benign-catch: ignore canvas errors in jsdom
     }
   };
 

@@ -25,6 +25,7 @@ import {
 } from "lucide";
 import { getLocale, getLocaleDir, registerHeCatalog, type TranslationKey, t } from "@/i18n";
 import { deferredHeCatalog } from "@/i18n/deferredHe";
+import { classifyErrorKind, reportDiagnostic } from "@/telemetry/diagnostics";
 import type { CountryCode } from "@/types";
 import { DEFAULT_COUNTRY_CODE } from "@/types";
 import {
@@ -1053,7 +1054,11 @@ export function createNameInsightsCard(options: NameInsightsCardOptions): NameIn
     let loadFailed = false;
     try {
       insights = await loader(candidate.name);
-    } catch {
+    } catch (err) {
+      reportDiagnostic("ui.name_insights", err, {
+        failureStage: "load_insights",
+        errorKind: classifyErrorKind(err),
+      });
       loadFailed = true;
     }
 
