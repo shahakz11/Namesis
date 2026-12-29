@@ -3171,10 +3171,16 @@ export function mountNamesisApp(
       return;
     }
     const targetRoomCode = room.code;
-    void botsLoader.load().then((botsMod) => {
-      if (disposed || !room || role !== "host" || room.code !== targetRoomCode) return;
-      applyAddBots(botsMod);
-    });
+    void botsLoader
+      .load()
+      .then((botsMod) => {
+        if (disposed || !room || role !== "host" || room.code !== targetRoomCode) return;
+        applyAddBots(botsMod);
+      })
+      .catch(() => {
+        if (disposed || !room || role !== "host" || room.code !== targetRoomCode) return;
+        showToast(t("app.botsLoadErr"));
+      });
   };
 
   const unblockPlayerFromRoom = (playerId: string): boolean => {
@@ -3865,15 +3871,24 @@ export function mountNamesisApp(
         if (!activeDailyChallenge) {
           syncScreenView();
         }
-        void botsLoader.load().then((botsMod) => {
-          if (disposed || !room || role !== "host" || room.code !== targetRoomCode) return;
-          populateSoloBots(botsMod);
-          if (activeDailyChallenge) {
-            startRound();
-          } else {
-            mountedView?.lobby?.patch(room, peerStatus);
-          }
-        });
+        void botsLoader
+          .load()
+          .then((botsMod) => {
+            if (disposed || !room || role !== "host" || room.code !== targetRoomCode) return;
+            populateSoloBots(botsMod);
+            if (activeDailyChallenge) {
+              startRound();
+            } else {
+              mountedView?.lobby?.patch(room, peerStatus);
+            }
+          })
+          .catch(() => {
+            if (disposed || !room || role !== "host" || room.code !== targetRoomCode) return;
+            if (activeDailyChallenge) {
+              leaveToHome();
+            }
+            showToast(t("app.botsLoadErr"));
+          });
       }
       return;
     }
@@ -5303,18 +5318,26 @@ export function mountNamesisApp(
                   );
                 } else if (Object.values(room.players).some((p) => p.isBot)) {
                   const targetRoomCode = room.code;
-                  void botsLoader.load().then((botsMod) => {
-                    if (disposed || !room || role !== "host" || room.code !== targetRoomCode) {
-                      return;
-                    }
-                    room.players = botsMod.relocalizeBotsForCountry(
-                      room.players,
-                      room.settings.country,
-                      activeUiLocale,
-                    );
-                    broadcastHostRoom();
-                    mountedView?.lobby?.patch(room, peerStatus);
-                  });
+                  void botsLoader
+                    .load()
+                    .then((botsMod) => {
+                      if (disposed || !room || role !== "host" || room.code !== targetRoomCode) {
+                        return;
+                      }
+                      room.players = botsMod.relocalizeBotsForCountry(
+                        room.players,
+                        room.settings.country,
+                        activeUiLocale,
+                      );
+                      broadcastHostRoom();
+                      mountedView?.lobby?.patch(room, peerStatus);
+                    })
+                    .catch(() => {
+                      if (disposed || !room || role !== "host" || room.code !== targetRoomCode) {
+                        return;
+                      }
+                      showToast(t("app.botsLoadErr"));
+                    });
                 }
                 selectedHomeCountry = nextCountry;
                 void ensureHostDb(nextCountry).catch(() => {

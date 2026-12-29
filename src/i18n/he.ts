@@ -48,6 +48,7 @@ export const heCatalog = {
   "app.inviteLoadErr": "שגיאה בטעינת חלון ההזמנה — נסו שוב",
   "app.hostConnectionLost": "החיבור למארח אבד — נסו להתחבר מחדש",
   "app.namesDbLoadErr": "שגיאה בטעינת מאגר השמות — נסו שוב",
+  "app.botsLoadErr": "שגיאה בטעינת הבוטים — נסו שוב",
   "app.transportLoadErr": "שגיאה בטעינת רכיב התקשורת — בדקו את החיבור ונסו שוב",
   "app.invalidRoomCode": "קוד חדר חייב להכיל 4 עד 6 אותיות או ספרות באנגלית",
   "app.invalidNickname": "הכינוי חייב להיות באורך 2 עד 18 תווים",

@@ -17,6 +17,7 @@ import {
   sanitizeRoomForPeer,
   scoreRound,
 } from "@/engine";
+import * as botsModule from "@/engine/bots";
 import { resetI18nForTests, setLocale, t } from "@/i18n";
 import {
   buildInviteUrl,
@@ -98,6 +99,7 @@ import {
   transferFocusIfContained,
   triggerConfetti,
 } from "./dom";
+import { botsLoader } from "./lazyModules";
 import {
   createHostReconnectingOverlay,
   openDailySummaryModal,
@@ -21429,6 +21431,203 @@ describe("Wire reasonCode, transport errors, scoring recovery banner & fallback 
       if (locale === "en") {
         expect(guestBanner.textContent).not.toMatch(/[\u0590-\u05FF]/);
       }
+    }
+  });
+
+  it("rolls back failed Daily Challenge launch on botsLoader.load() rejection and allows clean retry", async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on("unhandledRejection", onUnhandled);
+
+    const root = document.createElement("div");
+    document.body.appendChild(root);
+    botsLoader.reset();
+    vi.spyOn(botsLoader, "prefetch").mockImplementation(() => {});
+    const loadSpy = vi
+      .spyOn(botsLoader, "load")
+      .mockRejectedValueOnce(new Error("Bots chunk network error"))
+      .mockResolvedValueOnce(botsModule);
+
+    const dispose = mountNamesisApp(root);
+
+    try {
+      const dailyBtn = root.querySelector<HTMLButtonElement>("#btn-daily-challenge");
+      expect(dailyBtn).not.toBeNull();
+      dailyBtn!.click();
+
+      for (let i = 0; i < 6; i += 1) {
+        await Promise.resolve();
+      }
+
+      // Home stays mounted, session state rolled back, toast shown, no unhandled rejection
+      expect(root.querySelector("#btn-daily-challenge")).not.toBeNull();
+      expect(dispose.hasActiveUnpersistedSession()).toBe(false);
+      const toastBanner = root.querySelector<HTMLElement>("#toast-banner")!;
+      expect(toastBanner.classList.contains("opacity-100")).toBe(true);
+      expect(toastBanner.textContent).toContain(t("app.botsLoadErr"));
+      expect(unhandled).toHaveLength(0);
+      expect(loadSpy).toHaveBeenCalledTimes(1);
+
+      // Retrying Daily Challenge succeeds cleanly with a fresh load attempt
+      root.querySelector<HTMLButtonElement>("#btn-daily-challenge")!.click();
+      for (let i = 0; i < 6; i += 1) {
+        await Promise.resolve();
+      }
+      expect(loadSpy).toHaveBeenCalledTimes(2);
+      expect(dispose.hasActiveUnpersistedSession()).toBe(true);
+      expect(unhandled).toHaveLength(0);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+      dispose();
+      root.remove();
+      botsLoader.register(botsModule);
+    }
+  });
+
+  it("keeps standard solo lobby mounted and shows localized toast when botsLoader.load() rejects", async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on("unhandledRejection", onUnhandled);
+
+    const root = document.createElement("div");
+    document.body.appendChild(root);
+    botsLoader.reset();
+    vi.spyOn(botsLoader, "prefetch").mockImplementation(() => {});
+    vi.spyOn(botsLoader, "load").mockRejectedValueOnce(new Error("Bots chunk offline"));
+
+    const dispose = mountNamesisApp(root);
+
+    try {
+      root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")!.click();
+      for (let i = 0; i < 6; i += 1) {
+        await Promise.resolve();
+      }
+
+      // Solo lobby remains mounted and active
+      expect(root.querySelector("#btn-start-game")).not.toBeNull();
+      expect(dispose.hasActiveUnpersistedSession()).toBe(true);
+      const toastBanner = root.querySelector<HTMLElement>("#toast-banner")!;
+      expect(toastBanner.classList.contains("opacity-100")).toBe(true);
+      expect(toastBanner.textContent).toContain(t("app.botsLoadErr"));
+      expect(unhandled).toHaveLength(0);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+      dispose();
+      root.remove();
+      botsLoader.register(botsModule);
+    }
+  });
+
+  it("guards addBotsToRoom and lobby country switch when botsLoader.load() rejects", async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on("unhandledRejection", onUnhandled);
+
+    const root = document.createElement("div");
+    document.body.appendChild(root);
+    const dispose = mountNamesisApp(root);
+
+    try {
+      // 1. Party room addBotsToRoom rejection
+      root.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
+      expect(root.querySelector("#btn-add-bot")).not.toBeNull();
+
+      botsLoader.reset();
+      const loadSpy = vi
+        .spyOn(botsLoader, "load")
+        .mockRejectedValueOnce(new Error("Add bot chunk error"));
+      root.querySelector<HTMLButtonElement>("#btn-add-bot")!.click();
+      for (let i = 0; i < 6; i += 1) {
+        await Promise.resolve();
+      }
+
+      const toastBanner = root.querySelector<HTMLElement>("#toast-banner")!;
+      expect(toastBanner.classList.contains("opacity-100")).toBe(true);
+      expect(toastBanner.textContent).toContain(t("app.botsLoadErr"));
+      expect(unhandled).toHaveLength(0);
+
+      // 2. Add a bot successfully, then reset botsLoader and reject on lobby country switch
+      loadSpy.mockResolvedValueOnce(botsModule);
+      root.querySelector<HTMLButtonElement>("#btn-add-bot")!.click();
+      for (let i = 0; i < 6; i += 1) {
+        await Promise.resolve();
+      }
+
+      botsLoader.reset();
+      loadSpy.mockRejectedValueOnce(new Error("Country switch bots chunk error"));
+      const usCountryBtn = root.querySelector<HTMLButtonElement>("#btn-lobby-country-US");
+      expect(usCountryBtn).not.toBeNull();
+      usCountryBtn!.click();
+      for (let i = 0; i < 6; i += 1) {
+        await Promise.resolve();
+      }
+
+      expect(toastBanner.classList.contains("opacity-100")).toBe(true);
+      expect(toastBanner.textContent).toContain(t("app.botsLoadErr"));
+      expect(root.querySelector("#btn-start-game")).not.toBeNull();
+      expect(unhandled).toHaveLength(0);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+      dispose();
+      root.remove();
+      botsLoader.register(botsModule);
+    }
+  });
+
+  it("ignores stale botsLoader.load() rejections after leaving room or unmounting", async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on("unhandledRejection", onUnhandled);
+
+    let rejectFirstLoad!: (err: Error) => void;
+    const pendingFirstLoad = new Promise<typeof botsModule>((_, reject) => {
+      rejectFirstLoad = reject;
+    });
+
+    const root = document.createElement("div");
+    document.body.appendChild(root);
+    botsLoader.reset();
+    vi.spyOn(botsLoader, "prefetch").mockImplementation(() => {});
+    vi.spyOn(botsLoader, "load")
+      .mockReturnValueOnce(pendingFirstLoad)
+      .mockResolvedValueOnce(botsModule);
+
+    const dispose = mountNamesisApp(root);
+
+    try {
+      // Launch Daily Challenge (starts pendingFirstLoad), then immediately start a new Solo session
+      root.querySelector<HTMLButtonElement>("#btn-daily-challenge")!.click();
+      root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")!.click();
+      for (let i = 0; i < 6; i += 1) {
+        await Promise.resolve();
+      }
+      expect(root.querySelector("#btn-start-game")).not.toBeNull();
+      expect(dispose.hasActiveUnpersistedSession()).toBe(true);
+
+      // Now reject the stale first Daily Challenge load — must not roll back the new Solo room or toast
+      rejectFirstLoad(new Error("Stale bots chunk error"));
+      for (let i = 0; i < 6; i += 1) {
+        await Promise.resolve();
+      }
+
+      expect(root.querySelector("#btn-start-game")).not.toBeNull();
+      expect(dispose.hasActiveUnpersistedSession()).toBe(true);
+      const toastBanner = root.querySelector<HTMLElement>("#toast-banner")!;
+      expect(toastBanner.textContent).not.toContain(t("app.botsLoadErr"));
+      expect(unhandled).toHaveLength(0);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+      dispose();
+      root.remove();
+      botsLoader.register(botsModule);
     }
   });
 });
