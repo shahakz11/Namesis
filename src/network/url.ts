@@ -41,6 +41,7 @@ export function sanitizeBaseUrl(rawUrl: string): string | null {
   try {
     parsed = new URL(trimmed);
   } catch {
+    // benign-catch: invalid URL string returns null
     return null;
   }
 
@@ -69,6 +70,7 @@ export function detectSafeBaseUrl(loc?: Pick<Location, "href"> | null): string |
     }
     return sanitizeBaseUrl(target.href);
   } catch {
+    // benign-catch: invalid share URL returns null
     return null;
   }
 }
@@ -89,6 +91,7 @@ export function isLocalhostUrl(rawUrl: string): boolean {
     if (lower.endsWith(".localhost") || lower.endsWith(".local")) return true;
     return false;
   } catch {
+    // benign-catch: unparseable origin treated as local/untrusted
     return true;
   }
 }
@@ -163,6 +166,7 @@ export function extractRoomCodeFromUrl(urlOrSearch: string): string | null {
     const cleanSearch = hashIdx >= 0 ? searchPart.slice(0, hashIdx) : searchPart;
     return normalizeValidRoomParam(new URLSearchParams(cleanSearch).get("room"));
   } catch {
+    // benign-catch: malformed URL query string returns null
     return null;
   }
 }
@@ -196,6 +200,7 @@ export function extractLaunchModeFromUrl(urlOrSearch: string): LaunchMode | null
       rawMode = new URLSearchParams(cleanSearch).get("mode");
     }
   } catch {
+    // benign-catch: malformed URL query string returns null
     return null;
   }
 
@@ -232,6 +237,7 @@ export function extractCountryFromUrl(urlOrSearch: string): GameCountry | null {
       rawCountry = new URLSearchParams(cleanSearch).get("country");
     }
   } catch {
+    // benign-catch: malformed URL query string returns null
     return null;
   }
 
@@ -328,6 +334,7 @@ export function extractDailyChallengeFromUrl(urlOrSearch: string): DailyChalleng
       searchParams = new URLSearchParams(cleanSearch);
     }
   } catch {
+    // benign-catch: malformed URL query string returns null
     return null;
   }
 
