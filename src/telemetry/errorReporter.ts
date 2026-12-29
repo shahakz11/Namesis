@@ -94,6 +94,7 @@ function readStorageSafely(
     if (!storage) return null;
     return storage.getItem(key);
   } catch {
+    // benign-catch: storage unavailable in restricted/private browsing
     return null;
   }
 }
@@ -115,7 +116,7 @@ export function collectKnownSensitiveStrings(extraSensitiveValues?: readonly str
       const parsed = JSON.parse(profileRaw) as Record<string, unknown>;
       addSensitiveValue(values, parsed?.["nickname"]);
     } catch {
-      // Ignore corrupted storage entries
+      // benign-catch: ignore corrupted storage entries while collecting secrets
     }
   }
 
@@ -128,7 +129,7 @@ export function collectKnownSensitiveStrings(extraSensitiveValues?: readonly str
         addSensitiveValue(values, parsed?.["reconnectToken"]);
         addSensitiveValue(values, parsed?.["roomCode"]);
       } catch {
-        // Ignore corrupted storage entries
+        // benign-catch: ignore corrupted storage entries while collecting secrets
       }
     }
   }
@@ -147,7 +148,7 @@ export function collectKnownSensitiveStrings(extraSensitiveValues?: readonly str
         }
       }
     } catch {
-      // Ignore corrupted storage entries
+      // benign-catch: ignore corrupted storage entries while collecting secrets
     }
   }
 
@@ -293,7 +294,7 @@ function nowRelativeMs(): number {
       return Math.max(0, Math.round(performance.now()));
     }
   } catch {
-    // Ignore restricted performance environments
+    // benign-catch: ignore restricted performance environments
   }
   return 0;
 }
@@ -319,6 +320,7 @@ export function buildClientErrorPayload(
     try {
       phase = getRumScreenPhase();
     } catch {
+      // benign-catch: fallback to unknown phase if RUM state access fails
       phase = "unknown";
     }
   }
@@ -341,6 +343,7 @@ function sendTelemetryPayload(endpoint: string, payload: ClientErrorTelemetryPay
   try {
     body = JSON.stringify(payload);
   } catch {
+    // benign-catch: unserializable telemetry payload is dropped safely
     return false;
   }
 
@@ -351,6 +354,7 @@ function sendTelemetryPayload(endpoint: string, payload: ClientErrorTelemetryPay
       sentViaBeacon = navigator.sendBeacon(endpoint, blob);
     }
   } catch {
+    // benign-catch: sendBeacon failure falls back to keepalive fetch
     sentViaBeacon = false;
   }
 
@@ -374,7 +378,7 @@ function sendTelemetryPayload(endpoint: string, payload: ClientErrorTelemetryPay
       return true;
     }
   } catch {
-    // Silently ignore telemetry transport errors
+    // benign-catch: silently ignore telemetry transport errors
   }
 
   return false;
@@ -403,7 +407,7 @@ export function reportClientError(input: ReportClientErrorInput): boolean {
     const endpoint = input.endpoint ?? TELEMETRY_ENDPOINT;
     return sendTelemetryPayload(endpoint, payload);
   } catch {
-    // Telemetry must never throw, block rendering, or delay recovery UI
+    // benign-catch: telemetry must never throw, block rendering, or delay recovery UI
     return false;
   }
 }

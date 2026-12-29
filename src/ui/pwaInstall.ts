@@ -16,6 +16,7 @@
 
 import { isPwaInstallPromptInCooldown, savePwaInstallDismissedAt } from "@/network/storage";
 import { PWA_INSTALL_DISMISS_COOLDOWN_MS } from "@/network/storageKeys";
+import { classifyErrorKind, reportDiagnostic } from "@/telemetry/diagnostics";
 
 export interface BeforeInstallPromptChoiceResult {
   readonly outcome: "accepted" | "dismissed";
@@ -96,6 +97,7 @@ export function isStandaloneDisplayMode(
     try {
       return win.matchMedia("(display-mode: standalone)").matches;
     } catch {
+      // benign-catch: matchMedia unavailable in restricted environments
       return false;
     }
   }
@@ -262,6 +264,7 @@ export function createPwaInstallController(
           standaloneMql.addListener(handleStandaloneChange);
         }
       } catch {
+        // benign-catch: matchMedia listener unsupported in restricted environments
         standaloneMql = null;
       }
     }
@@ -282,7 +285,11 @@ export function createPwaInstallController(
       await promptEvent.prompt();
       const choice = await promptEvent.userChoice;
       return choice?.outcome === "accepted" ? "accepted" : "dismissed";
-    } catch {
+    } catch (err) {
+      reportDiagnostic("ui.pwa_install", err, {
+        failureStage: "prompt",
+        errorKind: classifyErrorKind(err),
+      });
       return "unavailable";
     } finally {
       prompting = false;
