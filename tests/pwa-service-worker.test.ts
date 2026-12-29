@@ -112,10 +112,11 @@ describe("PWA service worker build output and precache manifest", () => {
       ).toBe(true);
     }
 
-    // Strictly exclude all demographic insight shards and social share OG images
+    // Strictly exclude all demographic insight shards, social share OG images, and font binaries
     const shardEntries = precacheUrls.filter((url) => /name-insights-[a-z]+-shard-\d+/i.test(url));
     expect(shardEntries).toHaveLength(0);
     expect(precacheUrls.some((url) => /og-image\./i.test(url))).toBe(false);
+    expect(precacheUrls.some((url) => /\.(?:woff2?|ttf|otf)$/i.test(url))).toBe(false);
 
     // Navigation fallback to /index.html with denylist excluding /api/, /sitemap.xml, /robots.txt
     expect(swSource).toContain('createHandlerBoundToURL("/index.html")');
@@ -124,12 +125,42 @@ describe("PWA service worker build output and precache manifest", () => {
     expect(swSource).toMatch(/sitemap\\\.xml/);
     expect(swSource).toMatch(/robots\\\.txt/);
 
+    const routeSegments = swSource.split("registerRoute(").slice(1);
+    const findRouteSegment = (cacheName: string): string => {
+      const segment = routeSegments.find((entry) => entry.includes(`"${cacheName}"`));
+      expect(
+        segment,
+        `Expected registerRoute call for cache "${cacheName}" in sw.js`,
+      ).toBeDefined();
+      return segment!;
+    };
+
     // Bounded runtime caching rule for demographic shards
-    expect(swSource).toContain("namesis-name-insights-shards-v1");
-    expect(swSource).toMatch(/CacheFirst/);
-    expect(swSource).toMatch(/maxEntries:\s*64\b/);
-    expect(swSource).toMatch(/maxAgeSeconds:\s*2592e3|maxAgeSeconds:\s*2592000\b/);
-    expect(swSource).toMatch(/statuses:\s*\[0,\s*200\]/);
+    const shardRoute = findRouteSegment("namesis-name-insights-shards-v1");
+    expect(shardRoute).toMatch(/CacheFirst/);
+    expect(shardRoute).toMatch(/maxEntries:\s*64\b/);
+    expect(shardRoute).toMatch(/maxAgeSeconds:\s*2592e3|maxAgeSeconds:\s*2592000\b/);
+    expect(shardRoute).toMatch(/statuses:\s*\[0,\s*200\]/);
+
+    // Bounded runtime caching rule for Google Fonts stylesheets
+    const googleFontsStylesheetsRoute = findRouteSegment("namesis-google-fonts-stylesheets-v1");
+    expect(googleFontsStylesheetsRoute).toMatch(/fonts\\\.googleapis\\\.com/);
+    expect(googleFontsStylesheetsRoute).toMatch(/StaleWhileRevalidate/);
+    expect(googleFontsStylesheetsRoute).toMatch(/maxEntries:\s*8\b/);
+    expect(googleFontsStylesheetsRoute).toMatch(
+      /maxAgeSeconds:\s*2592e3|maxAgeSeconds:\s*2592000\b/,
+    );
+    expect(googleFontsStylesheetsRoute).toMatch(/statuses:\s*\[0,\s*200\]/);
+
+    // Bounded runtime caching rule for Google Fonts webfont binaries
+    const googleFontsWebfontsRoute = findRouteSegment("namesis-google-fonts-webfonts-v1");
+    expect(googleFontsWebfontsRoute).toMatch(/fonts\\\.gstatic\\\.com/);
+    expect(googleFontsWebfontsRoute).toMatch(/CacheFirst/);
+    expect(googleFontsWebfontsRoute).toMatch(/maxEntries:\s*16\b/);
+    expect(googleFontsWebfontsRoute).toMatch(
+      /maxAgeSeconds:\s*31536e3|maxAgeSeconds:\s*31536000\b/,
+    );
+    expect(googleFontsWebfontsRoute).toMatch(/statuses:\s*\[0,\s*200\]/);
 
     // Prompt update mode: supports SKIP_WAITING message without forced auto-skipWaiting
     expect(swSource).toContain("SKIP_WAITING");
