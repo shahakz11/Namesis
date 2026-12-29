@@ -10,6 +10,7 @@ import {
 import { initRumTelemetry } from "@/telemetry/rum";
 import { mountNamesisApp } from "@/ui/app";
 import { createPwaInstallController } from "@/ui/pwaInstall";
+import { createSwUpdateCoordinator, type SwUpdateCoordinator } from "@/ui/swUpdate";
 
 export interface NamesisBootController {
   mounted: boolean;
@@ -27,6 +28,8 @@ declare global {
 
 export type BootstrapMountCleanup = (() => void) & {
   hasActiveUnpersistedSession?: () => boolean;
+  hasActiveRoomSession?: () => boolean;
+  notifyOfflinePreloadError?: () => void;
 };
 
 export interface BootstrapOptions {
@@ -34,6 +37,7 @@ export interface BootstrapOptions {
   reload?: () => void;
   hasActiveUnpersistedSession?: () => boolean;
   registerServiceWorker?: () => Promise<ServiceWorkerRegistration | null>;
+  swUpdate?: SwUpdateCoordinator;
 }
 
 export interface RegisterServiceWorkerOptions {
@@ -460,9 +464,35 @@ export function showRuntimeRecoveryBanner(reload: () => void = defaultReload): H
 export function initAppBootstrap(options: BootstrapOptions = {}): () => void {
   const reload = options.reload ?? defaultReload;
   const pwaInstall = createPwaInstallController();
+
+  const tryCooldownGuardedReload = (): boolean => {
+    const now = Date.now();
+    const lastReloadAt = readPreloadReloadTimestamp();
+    if (
+      lastReloadAt !== null &&
+      now - lastReloadAt >= 0 &&
+      now - lastReloadAt < PRELOAD_RELOAD_COOLDOWN_MS
+    ) {
+      return false;
+    }
+    if (!writePreloadReloadTimestamp(now)) {
+      return false;
+    }
+    reload();
+    return true;
+  };
+
+  const ownsSwUpdate = !options.swUpdate;
+  const swUpdate =
+    options.swUpdate ??
+    createSwUpdateCoordinator({
+      reload,
+      fallbackReload: tryCooldownGuardedReload,
+    });
   const mount =
     options.mount ??
-    ((rootEl: HTMLElement) => mountNamesisApp(rootEl, { reloadPage: reload, pwaInstall }));
+    ((rootEl: HTMLElement) =>
+      mountNamesisApp(rootEl, { reloadPage: reload, pwaInstall, swUpdate }));
   const registerSw = options.registerServiceWorker ?? (() => registerAppServiceWorker());
 
   let isMounted = false;
@@ -533,9 +563,18 @@ export function initAppBootstrap(options: BootstrapOptions = {}): () => void {
     return Boolean(unmountApp?.hasActiveUnpersistedSession?.());
   };
 
+  const isInActiveRoomSession = (): boolean =>
+    Boolean(unmountApp?.hasActiveRoomSession?.()) || shouldSuppressPreloadReload();
+
   const onVitePreloadError = (event: Event): void => {
-    if (shouldSuppressPreloadReload()) {
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
       event.preventDefault();
+      unmountApp?.notifyOfflinePreloadError?.();
+      return;
+    }
+    if (isInActiveRoomSession()) {
+      event.preventDefault();
+      swUpdate.notifyUpdateAvailable({ forceResurface: true });
       return;
     }
     const now = Date.now();
@@ -583,6 +622,7 @@ export function initAppBootstrap(options: BootstrapOptions = {}): () => void {
         .then((registration) => {
           if (!isDisposed) {
             swRegistration = registration;
+            swUpdate.attachRegistration(registration);
           }
         })
         .catch(() => {
@@ -627,6 +667,9 @@ export function initAppBootstrap(options: BootstrapOptions = {}): () => void {
     document.removeEventListener("DOMContentLoaded", bootstrap);
     clearGuardTimer();
     swRegistration = null;
+    if (ownsSwUpdate) {
+      swUpdate.dispose();
+    }
     disposeRum?.();
     disposeRum = null;
     unmountApp?.();

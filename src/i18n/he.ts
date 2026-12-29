@@ -219,12 +219,17 @@ export const heCatalog = {
   "we.homeDef": "שגיאת חיבור לחדר",
   "we.roomDef": "שגיאת תקשורת עם המארח",
 
-  // PWA install (Home & app-level)
+  // PWA install & update (Home & app-level)
   "pwa.homeBtnPrefix": "התקינו את ",
   "pwa.homeBtnAria": "התקנת אפליקציית Namesis למסך הבית",
   "pwa.homeBtnIosAria": "מדריך הוספת Namesis למסך הבית ב-Safari",
   "pwa.installedToast": "Namesis הותקנה בהצלחה במסך הבית!",
   "pwa.guideLoadErr": "שגיאה בטעינת מדריך ההתקנה — נסו שוב",
+  "pwa.updateAvailableToast": "גרסה חדשה של Namesis זמינה",
+  "pwa.updateAction": "עדכון עכשיו",
+  "pwa.updateActionAria": "עדכון ורענון לגרסה החדשה של Namesis",
+  "pwa.updateDismissAria": "סגירת הודעת עדכון גרסה",
+  "pwa.offlineChunkErr": "אין חיבור לאינטרנט — בדקו את החיבור ונסו שוב",
 } as const;
 
 export type CoreTranslationKey = keyof typeof heCatalog;
