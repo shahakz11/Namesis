@@ -7,6 +7,7 @@ import {
   setLocale,
   type UiLocale,
 } from "@/i18n";
+import { initRumTelemetry } from "@/telemetry/rum";
 import { mountNamesisApp } from "@/ui/app";
 import { createPwaInstallController } from "@/ui/pwaInstall";
 
@@ -467,6 +468,7 @@ export function initAppBootstrap(options: BootstrapOptions = {}): () => void {
   let isMounted = false;
   let isDisposed = false;
   let unmountApp: BootstrapMountCleanup | null = null;
+  let disposeRum: (() => void) | null = null;
   let preloadGuardClearTimer: number | null = null;
   let swRegistration: ServiceWorkerRegistration | null = null;
 
@@ -572,6 +574,11 @@ export function initAppBootstrap(options: BootstrapOptions = {}): () => void {
       isMounted = true;
       markBootWatchdogDone();
       schedulePreloadGuardCleanup();
+      try {
+        disposeRum = initRumTelemetry();
+      } catch {
+        // Telemetry errors must never disrupt boot or gameplay
+      }
       void registerSw()
         .then((registration) => {
           if (!isDisposed) {
@@ -620,6 +627,8 @@ export function initAppBootstrap(options: BootstrapOptions = {}): () => void {
     document.removeEventListener("DOMContentLoaded", bootstrap);
     clearGuardTimer();
     swRegistration = null;
+    disposeRum?.();
+    disposeRum = null;
     unmountApp?.();
     unmountApp = null;
     pwaInstall.dispose();

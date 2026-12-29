@@ -75,6 +75,7 @@ import {
   extractRoomCodeFromUrl,
   sanitizeBaseUrl,
 } from "@/network/url";
+import { setRumScreenPhase } from "@/telemetry/rum";
 import {
   type AppRole,
   type AppScreen,
@@ -5260,6 +5261,7 @@ export function mountNamesisApp(
     auroraLayer.dataset.auroraPaused = shouldPauseAurora ? "true" : "false";
     syncHeaderChrome();
     syncDocumentTitle();
+    setRumScreenPhase(screen, room?.phase ?? null);
 
     if (screen === "home" || !room) {
       screenMountGeneration += 1;

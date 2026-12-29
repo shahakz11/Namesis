@@ -389,6 +389,10 @@ export default defineConfig({
               name: "canvas-confetti",
               test: /node_modules[\\/]canvas-confetti[\\/]/,
             },
+            {
+              name: "web-vitals",
+              test: /node_modules[\\/]web-vitals[\\/]/,
+            },
           ],
         },
       },

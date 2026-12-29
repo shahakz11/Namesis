@@ -4,6 +4,7 @@ import { extname, join, normalize, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import handleHealthRequest from "./health.js";
 import handleRoomRequest from "./room.js";
+import handleRumRequest, { MAX_RUM_BODY_BYTES } from "./rum.js";
 
 const __dirname = fileURLToPath(new URL(".", import.meta.url));
 const DIST_DIR = resolve(__dirname, "..", "dist");
@@ -60,10 +61,23 @@ function applySecurityHeaders(res: ServerResponse): void {
   );
 }
 
-async function readRequestBody(req: IncomingMessage): Promise<Buffer> {
+class BodyTooLargeError extends Error {
+  constructor() {
+    super("PAYLOAD_TOO_LARGE");
+    this.name = "BodyTooLargeError";
+  }
+}
+
+async function readRequestBody(req: IncomingMessage, maxBytes?: number): Promise<Buffer> {
   const chunks: Buffer[] = [];
+  let totalBytes = 0;
   for await (const chunk of req) {
-    chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : (chunk as Buffer));
+    const buf = typeof chunk === "string" ? Buffer.from(chunk) : (chunk as Buffer);
+    totalBytes += buf.byteLength;
+    if (maxBytes !== undefined && totalBytes > maxBytes) {
+      throw new BodyTooLargeError();
+    }
+    chunks.push(buf);
   }
   return Buffer.concat(chunks);
 }
@@ -73,9 +87,25 @@ async function handleWebApiHandler(
   res: ServerResponse,
   defaultPath: string,
   handler: (webReq: Request) => Response | Promise<Response>,
+  options?: { readonly maxBodyBytes?: number },
 ): Promise<void> {
   const method = req.method ?? "GET";
-  const bodyBuffer = method === "GET" || method === "HEAD" ? undefined : await readRequestBody(req);
+  let bodyBuffer: Buffer | undefined;
+  if (method !== "GET" && method !== "HEAD") {
+    try {
+      bodyBuffer = await readRequestBody(req, options?.maxBodyBytes);
+    } catch (err) {
+      if (err instanceof BodyTooLargeError) {
+        applySecurityHeaders(res);
+        res.statusCode = 413;
+        res.setHeader("Content-Type", "application/json; charset=utf-8");
+        res.setHeader("Cache-Control", "no-store");
+        res.end(JSON.stringify({ ok: false, error: "PAYLOAD_TOO_LARGE" }));
+        return;
+      }
+      throw err;
+    }
+  }
   const headers = new Headers();
   for (const [key, value] of Object.entries(req.headers)) {
     if (typeof value === "string") {
@@ -184,6 +214,17 @@ export function createAppServer(options?: AppServerOptions): Server {
 
       if (pathname === "/api/room") {
         await handleWebApiHandler(req, res, "/api/room", handleRoomRequest);
+        return;
+      }
+
+      if (pathname === "/api/rum") {
+        await handleWebApiHandler(
+          req,
+          res,
+          "/api/rum",
+          (webReq) => handleRumRequest(webReq, { ip: req.socket.remoteAddress ?? undefined }),
+          { maxBodyBytes: MAX_RUM_BODY_BYTES },
+        );
         return;
       }
 

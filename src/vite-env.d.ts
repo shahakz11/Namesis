@@ -1,5 +1,14 @@
 /// <reference types="vite/client" />
 
+interface ImportMetaEnv {
+  readonly VITE_RUM_ENDPOINT?: string;
+  readonly VITE_RUM_SAMPLE_RATE?: string;
+}
+
+interface ImportMeta {
+  readonly env: ImportMetaEnv;
+}
+
 declare module "virtual:name-insights-shards" {
   export const SHARD_URLS_BY_COUNTRY: Readonly<Record<"IL" | "US", readonly string[]>>;
   export const SHARD_URLS: readonly string[];

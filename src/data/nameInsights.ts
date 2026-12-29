@@ -22,6 +22,7 @@ import {
   unifyFinalLetters,
 } from "@/engine/normalize";
 import { getLocale, t } from "@/i18n";
+import { recordShardFetch } from "@/telemetry/rum";
 import { getNameInsightsShardIndex } from "./nameInsightsShard";
 
 export interface NameInsightsDecade {
@@ -171,6 +172,42 @@ function getShardCacheKey(country: CountryCode, shardIndex: number): string {
   return `${country}:${shardIndex}`;
 }
 
+function nowPerfMs(): number {
+  return typeof performance !== "undefined" && typeof performance.now === "function"
+    ? performance.now()
+    : Date.now();
+}
+
+export async function fetchNameInsightsShard(
+  country: CountryCode,
+  shardIndex: number,
+  url: string,
+  fetchFn: typeof fetch = fetch,
+): Promise<Record<string, PackedInsightRow>> {
+  const startMs = nowPerfMs();
+  let response: Response;
+  try {
+    response = await fetchFn(url);
+  } catch (err) {
+    recordShardFetch(country, Math.max(0, nowPerfMs() - startMs), "network_error", 0);
+    throw err;
+  }
+  if (!response.ok) {
+    recordShardFetch(country, Math.max(0, nowPerfMs() - startMs), "http_error", response.status);
+    throw new Error(
+      `Failed to fetch name insights shard ${country}:${shardIndex}: HTTP ${response.status}`,
+    );
+  }
+  try {
+    const data = (await response.json()) as Record<string, PackedInsightRow>;
+    recordShardFetch(country, Math.max(0, nowPerfMs() - startMs), "ok", response.status);
+    return data;
+  } catch (err) {
+    recordShardFetch(country, Math.max(0, nowPerfMs() - startMs), "network_error", response.status);
+    throw err;
+  }
+}
+
 async function defaultFetchShard(
   country: CountryCode,
   shardIndex: number,
@@ -179,13 +216,7 @@ async function defaultFetchShard(
   if (loadShardInTest) {
     return loadShardInTest(country, shardIndex);
   }
-  const response = await fetch(url);
-  if (!response.ok) {
-    throw new Error(
-      `Failed to fetch name insights shard ${country}:${shardIndex}: HTTP ${response.status}`,
-    );
-  }
-  return (await response.json()) as Record<string, PackedInsightRow>;
+  return fetchNameInsightsShard(country, shardIndex, url);
 }
 
 function getShard(country: CountryCode, shardIndex: number): Promise<ShardEntry> {
