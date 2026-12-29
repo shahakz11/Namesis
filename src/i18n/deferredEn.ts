@@ -154,6 +154,9 @@ export const deferredEnCatalog: Record<DeferredTranslationKey, string> = {
     "Waiting for host to start a new game — stay in the room for a rematch",
   "podium.returnHome": "Back to Home",
   "podium.exitHome": "Exit to Home",
+  "podium.insightsLoading": "Loading name insights...",
+  "podium.insightsLoadError": "Could not load name insights. Please try again.",
+  "podium.insightsRetry": "Try again",
 
   // Modals
   "modals.close": "Close",
