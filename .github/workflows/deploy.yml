@@ -40,7 +40,34 @@ jobs:
       - name: Build production bundle & server
         env:
           VITE_CANONICAL_ORIGIN: ${{ vars.VITE_CANONICAL_ORIGIN }}
+          VITE_RELEASE_SHA: ${{ github.sha }}
         run: npm run build
+
+      - name: Verify hidden sourcemaps and strip from dist
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          import sys
+
+          dist = pathlib.Path("dist")
+          maps = list(dist.rglob("*.map"))
+          if not maps:
+            sys.exit("Expected hidden sourcemap .map files in dist/ after build")
+
+          for js_file in (dist / "assets").glob("*.js"):
+            content = js_file.read_text(encoding="utf-8", errors="ignore")
+            if "sourceMappingURL=" in content:
+              sys.exit(f"Hidden sourcemap violation: {js_file} contains sourceMappingURL=")
+
+          for map_file in maps:
+            map_file.unlink()
+
+          remaining = list(dist.rglob("*.map"))
+          if remaining:
+            sys.exit(f"Expected zero .map files in dist/ after stripping, found {len(remaining)}")
+
+          print(f"Verified {len(maps)} hidden sourcemaps generated and stripped cleanly from dist/")
+          PY
 
       - name: Verify Cloud Run configuration, server build, and static assets
         run: |
@@ -71,7 +98,11 @@ jobs:
             sys.exit("Expected compiled assets in dist/assets/")
 
           dist_server = pathlib.Path("dist-server")
-          for required in [dist_server / "index.js", dist_server / "room.js"]:
+          for required in [
+            dist_server / "index.js",
+            dist_server / "room.js",
+            dist_server / "telemetry.js",
+          ]:
             if not required.is_file():
               sys.exit(f"Missing required compiled server output: {required}")
 
@@ -149,7 +180,24 @@ jobs:
       - name: Test, typecheck, and build production bundle & server
         env:
           VITE_CANONICAL_ORIGIN: ${{ vars.VITE_CANONICAL_ORIGIN }}
+          VITE_RELEASE_SHA: ${{ github.sha }}
         run: npm run build:deploy
+
+      - name: Archive hidden sourcemaps as private CI artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: sourcemaps-${{ github.sha }}
+          path: dist/**/*.map
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Strip sourcemaps from deployed dist bundle
+        run: |
+          find dist -type f -name '*.map' -delete
+          if [ -n "$(find dist -type f -name '*.map' -print -quit)" ]; then
+            echo "::error::Found leftover .map files in dist/ before Cloud Run deploy."
+            exit 1
+          fi
 
       - name: Prune devDependencies
         run: npm prune --omit=dev

@@ -2,9 +2,12 @@
 
 interface ImportMetaEnv {
   readonly VITE_CANONICAL_ORIGIN?: string;
+  readonly VITE_RELEASE_SHA?: string;
   readonly VITE_RUM_ENDPOINT?: string;
   readonly VITE_RUM_SAMPLE_RATE?: string;
 }
+
+declare const __NAMESIS_RELEASE__: string;
 
 interface ImportMeta {
   readonly env: ImportMetaEnv;

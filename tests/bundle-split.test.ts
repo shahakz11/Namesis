@@ -201,6 +201,14 @@ describe("production bundle split regression guard", () => {
         moduleIds.some((id) => id.replace(/\\/g, "/").includes("nameInsightsData.json")),
         `JS chunk "${chunk.fileName}" must not inline monolithic nameInsightsData`,
       ).toBe(false);
+      expect(
+        chunk.code.includes("sourceMappingURL="),
+        `JS chunk "${chunk.fileName}" must use hidden sourcemaps without sourceMappingURL`,
+      ).toBe(false);
     }
+
+    // Hidden sourcemaps must emit .map files for private CI archival
+    const emittedSourceMaps = emittedAssets.filter((asset) => asset.fileName.endsWith(".map"));
+    expect(emittedSourceMaps.length).toBeGreaterThan(0);
   });
 });

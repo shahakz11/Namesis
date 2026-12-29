@@ -1,0 +1,288 @@
+// @vitest-environment node
+import type { Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { createAppServer } from "./index.js";
+import handleTelemetryRequest, {
+  MAX_TELEMETRY_BODY_BYTES,
+  resetTelemetryRateLimitForTests,
+  setTelemetryLogLevelForTests,
+  setTelemetryLogSinkForTests,
+  TELEMETRY_RATE_LIMIT_MAX_REQUESTS,
+  TELEMETRY_RATE_LIMIT_WINDOW_MS,
+  type TelemetryLogRecord,
+} from "./telemetry.js";
+
+function makeValidPayload(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    v: 1,
+    kind: "error",
+    name: "TypeError",
+    message: "Cannot read properties of undefined",
+    stack:
+      "TypeError: Cannot read properties of undefined\n    at mount (https://namesis.app/assets/index.js:1:100)",
+    phase: "room:input",
+    release: "a1b2c3d4e5f6",
+    path: "/",
+    ts: 1234,
+    ...overrides,
+  };
+}
+
+function makeTelemetryRequest(body: unknown, headers: Record<string, string> = {}): Request {
+  return new Request("http://localhost:8080/api/telemetry", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      ...headers,
+    },
+    body: typeof body === "string" ? body : JSON.stringify(body),
+  });
+}
+
+async function startTestServer(): Promise<{ server: Server; baseUrl: string }> {
+  const server = createAppServer();
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      server.off("error", reject);
+      resolve();
+    });
+  });
+  const address = server.address() as AddressInfo;
+  return { server, baseUrl: `http://127.0.0.1:${address.port}` };
+}
+
+async function stopTestServer(server: Server | null): Promise<void> {
+  if (!server) return;
+  await new Promise<void>((resolve, reject) => {
+    server.close((err) => {
+      if (err) {
+        reject(err);
+        return;
+      }
+      resolve();
+    });
+  });
+}
+
+describe("server/telemetry ingestion handler", () => {
+  beforeEach(() => {
+    resetTelemetryRateLimitForTests();
+    setTelemetryLogSinkForTests(null);
+    setTelemetryLogLevelForTests(null);
+  });
+
+  afterEach(() => {
+    resetTelemetryRateLimitForTests();
+    setTelemetryLogSinkForTests(null);
+    setTelemetryLogLevelForTests(null);
+  });
+
+  it("returns HTTP 204 for valid events with Cache-Control: no-store and structured JSON logs", async () => {
+    const logs: Array<{ line: string; record: TelemetryLogRecord }> = [];
+    setTelemetryLogSinkForTests((line, record) => {
+      logs.push({ line, record });
+    });
+
+    const req = makeTelemetryRequest(makeValidPayload(), {
+      "x-forwarded-for": "203.0.113.99, 10.0.0.2",
+      "x-request-id": "req-tel-001",
+    });
+    const res = await handleTelemetryRequest(req);
+
+    expect(res.status).toBe(204);
+    expect(res.headers.get("Cache-Control")).toBe("no-store");
+    expect(res.headers.get("X-Request-Id")).toBe("req-tel-001");
+    expect(await res.text()).toBe("");
+
+    expect(logs).toHaveLength(1);
+    const entry = logs[0]!;
+    expect(entry.record.event).toBe("telemetry.error");
+    expect(entry.record.status).toBe(204);
+    expect(entry.record.ok).toBe(true);
+    expect(entry.record.kind).toBe("error");
+    expect(entry.record.name).toBe("TypeError");
+    expect(entry.record.phase).toBe("room:input");
+    expect(entry.record.release).toBe("a1b2c3d4e5f6");
+    expect(entry.record.ipHash).toMatch(/^[a-f0-9]{12}$/);
+    expect(entry.line).not.toContain("203.0.113.99");
+  });
+
+  it("re-scrubs ?room=ABCDE, tokens, hash fragments, and player nicknames server-side before logging", async () => {
+    const logs: Array<{ line: string; record: TelemetryLogRecord }> = [];
+    setTelemetryLogSinkForTests((line, record) => {
+      logs.push({ line, record });
+    });
+
+    const dirtyPayload = makeValidPayload({
+      message:
+        'Crash at https://namesis.app/join?room=ABCDE#secret with hostToken=htok_999 clientToken="ctok_888" reconnectToken=rtok_777 nickname="דנה" hostNickname=YaelPrivate',
+      stack:
+        'Error: boom\n    at join (https://namesis.app/assets/app.js?room=ABCDE&reconnectToken=rtok_stack#frag:10:5)\n    at payload ({"hostToken":"htok_json","clientToken":"ctok_json","reconnectToken":"rtok_json","nickname":"NoamSecret"})',
+      path: "/room?room=ABCDE#hash",
+    });
+
+    const res = await handleTelemetryRequest(makeTelemetryRequest(dirtyPayload));
+    expect(res.status).toBe(204);
+    expect(logs).toHaveLength(1);
+
+    const logLine = logs[0]!.line;
+    expect(logs[0]!.record.path).toBe("/room");
+    expect(logLine).not.toContain("ABCDE");
+    expect(logLine).not.toContain("?room=");
+    expect(logLine).not.toContain("#secret");
+    expect(logLine).not.toContain("#frag");
+    expect(logLine).not.toContain("#hash");
+    expect(logLine).not.toContain("htok_999");
+    expect(logLine).not.toContain("ctok_888");
+    expect(logLine).not.toContain("rtok_777");
+    expect(logLine).not.toContain("htok_json");
+    expect(logLine).not.toContain("ctok_json");
+    expect(logLine).not.toContain("rtok_json");
+    expect(logLine).not.toContain("rtok_stack");
+    expect(logLine).not.toContain("דנה");
+    expect(logLine).not.toContain("YaelPrivate");
+    expect(logLine).not.toContain("NoamSecret");
+  });
+
+  it("rejects non-POST methods with 405 Method Not Allowed", async () => {
+    for (const method of ["GET", "HEAD", "PUT", "DELETE", "PATCH"]) {
+      const res = await handleTelemetryRequest(
+        new Request("http://localhost:8080/api/telemetry", { method }),
+      );
+      expect(res.status).toBe(405);
+      expect(res.headers.get("Allow")).toBe("POST");
+      expect(res.headers.get("Cache-Control")).toBe("no-store");
+    }
+  });
+
+  it("rejects malformed, empty, non-JSON, and schema-invalid payloads with 400", async () => {
+    const emptyRes = await handleTelemetryRequest(makeTelemetryRequest(""));
+    expect(emptyRes.status).toBe(400);
+    expect(await emptyRes.json()).toEqual({ ok: false, error: "EMPTY_BODY" });
+
+    const invalidJsonRes = await handleTelemetryRequest(makeTelemetryRequest("{bad-json"));
+    expect(invalidJsonRes.status).toBe(400);
+    expect(await invalidJsonRes.json()).toEqual({ ok: false, error: "INVALID_JSON" });
+
+    const formContentTypeRes = await handleTelemetryRequest(
+      makeTelemetryRequest("a=1&b=2", { "Content-Type": "application/x-www-form-urlencoded" }),
+    );
+    expect(formContentTypeRes.status).toBe(400);
+    expect(await formContentTypeRes.json()).toEqual({
+      ok: false,
+      error: "UNSUPPORTED_CONTENT_TYPE",
+    });
+
+    const unknownFieldRes = await handleTelemetryRequest(
+      makeTelemetryRequest(makeValidPayload({ nickname: "Dana" })),
+    );
+    expect(unknownFieldRes.status).toBe(400);
+    expect(await unknownFieldRes.json()).toEqual({ ok: false, error: "UNKNOWN_FIELD" });
+
+    const invalidKindRes = await handleTelemetryRequest(
+      makeTelemetryRequest(makeValidPayload({ kind: "unknown_kind" })),
+    );
+    expect(invalidKindRes.status).toBe(400);
+    expect(await invalidKindRes.json()).toEqual({ ok: false, error: "INVALID_KIND" });
+
+    const invalidPhaseRes = await handleTelemetryRequest(
+      makeTelemetryRequest(makeValidPayload({ phase: "room:secret" })),
+    );
+    expect(invalidPhaseRes.status).toBe(400);
+    expect(await invalidPhaseRes.json()).toEqual({ ok: false, error: "INVALID_PHASE" });
+  });
+
+  it("rejects oversized payloads with 413 PAYLOAD_TOO_LARGE", async () => {
+    const oversized = JSON.stringify(
+      makeValidPayload({ stack: "x".repeat(MAX_TELEMETRY_BODY_BYTES + 100) }),
+    );
+    const res = await handleTelemetryRequest(makeTelemetryRequest(oversized));
+    expect(res.status).toBe(413);
+    expect(res.headers.get("Cache-Control")).toBe("no-store");
+    expect(await res.json()).toEqual({ ok: false, error: "PAYLOAD_TOO_LARGE" });
+  });
+
+  it("enforces per-IP rate limiting with 429 and Retry-After", async () => {
+    let currentTime = Date.UTC(2026, 6, 1, 12, 0, 0);
+    const now = () => currentTime;
+
+    for (let i = 0; i < TELEMETRY_RATE_LIMIT_MAX_REQUESTS; i += 1) {
+      const res = await handleTelemetryRequest(makeTelemetryRequest(makeValidPayload()), {
+        ip: "198.51.100.20",
+        now,
+      });
+      expect(res.status).toBe(204);
+    }
+
+    const limitedRes = await handleTelemetryRequest(makeTelemetryRequest(makeValidPayload()), {
+      ip: "198.51.100.20",
+      now,
+    });
+    expect(limitedRes.status).toBe(429);
+    expect(limitedRes.headers.get("Cache-Control")).toBe("no-store");
+    expect(Number(limitedRes.headers.get("Retry-After"))).toBeGreaterThanOrEqual(1);
+    expect(await limitedRes.json()).toEqual({ ok: false, error: "RATE_LIMITED" });
+
+    // Different IP is unaffected
+    const otherIpRes = await handleTelemetryRequest(makeTelemetryRequest(makeValidPayload()), {
+      ip: "198.51.100.21",
+      now,
+    });
+    expect(otherIpRes.status).toBe(204);
+
+    // Recovers after window elapses
+    currentTime += TELEMETRY_RATE_LIMIT_WINDOW_MS + 1;
+    const recoveredRes = await handleTelemetryRequest(makeTelemetryRequest(makeValidPayload()), {
+      ip: "198.51.100.20",
+      now,
+    });
+    expect(recoveredRes.status).toBe(204);
+  });
+});
+
+describe("server/index HTTP routing for /api/telemetry and .map blocking", () => {
+  let server: Server | null = null;
+  let baseUrl = "";
+
+  beforeEach(async () => {
+    resetTelemetryRateLimitForTests();
+    const started = await startTestServer();
+    server = started.server;
+    baseUrl = started.baseUrl;
+  });
+
+  afterEach(async () => {
+    await stopTestServer(server);
+    server = null;
+    resetTelemetryRateLimitForTests();
+  });
+
+  it("routes POST /api/telemetry with 204, security headers, Cache-Control: no-store, and 413 cap", async () => {
+    const okRes = await fetch(`${baseUrl}/api/telemetry`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(makeValidPayload()),
+    });
+    expect(okRes.status).toBe(204);
+    expect(okRes.headers.get("cache-control")).toBe("no-store");
+    expect(okRes.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(okRes.headers.get("x-frame-options")).toBe("DENY");
+
+    const oversizedRes = await fetch(`${baseUrl}/api/telemetry`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "a".repeat(MAX_TELEMETRY_BODY_BYTES + 256),
+    });
+    expect(oversizedRes.status).toBe(413);
+    expect(oversizedRes.headers.get("cache-control")).toBe("no-store");
+    expect(await oversizedRes.json()).toEqual({ ok: false, error: "PAYLOAD_TOO_LARGE" });
+  });
+
+  it("never serves .map sourcemap files publicly (returns 404)", async () => {
+    const mapRes = await fetch(`${baseUrl}/assets/index.js.map`);
+    expect(mapRes.status).toBe(404);
+    expect(mapRes.headers.get("cache-control")).toBe("no-store");
+  });
+});

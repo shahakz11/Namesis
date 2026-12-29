@@ -392,11 +392,42 @@ export function canonicalOriginHtmlPlugin(explicitOrigin?: string | null): Plugi
   };
 }
 
+const SAFE_RELEASE_SHA_REGEX = /^[A-Za-z0-9._-]{1,64}$/;
+
+export function resolveBuildReleaseSha(
+  env: Record<string, string | undefined> = process.env,
+): string {
+  const raw = env["VITE_RELEASE_SHA"] ?? env["GITHUB_SHA"] ?? env["COMMIT_REF"] ?? "";
+  const trimmed = raw.trim().slice(0, 40);
+  if (SAFE_RELEASE_SHA_REGEX.test(trimmed)) {
+    return trimmed;
+  }
+  return "dev";
+}
+
+function releaseShaHtmlPlugin(releaseSha: string): Plugin {
+  return {
+    name: "namesis-release-sha-html",
+    transformIndexHtml: {
+      order: "pre",
+      handler(html) {
+        return html.replace(/__NAMESIS_RELEASE__/g, releaseSha);
+      },
+    },
+  };
+}
+
+const BUILD_RELEASE_SHA = resolveBuildReleaseSha();
+
 export default defineConfig({
   base: "/",
+  define: {
+    __NAMESIS_RELEASE__: JSON.stringify(BUILD_RELEASE_SHA),
+  },
   plugins: [
     tailwindcss(),
     canonicalOriginHtmlPlugin(),
+    releaseShaHtmlPlugin(BUILD_RELEASE_SHA),
     nameInsightsShardsPlugin(),
     ...guardPwaForInMemoryBuild(
       VitePWA({
@@ -416,6 +447,7 @@ export default defineConfig({
             "assets/*.{js,css}",
           ],
           globIgnores: [
+            "**/*.map",
             "**/name-insights-*-shard-*.json",
             "og-image.*",
             "robots.txt",
@@ -455,7 +487,7 @@ export default defineConfig({
     target: "es2022",
     outDir: "dist",
     assetsDir: "assets",
-    sourcemap: false,
+    sourcemap: "hidden",
     rolldownOptions: {
       treeshake: {
         moduleSideEffects: [

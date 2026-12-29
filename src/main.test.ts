@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vitest";
+import { __resetErrorReporterForTests } from "@/telemetry/errorReporter";
 import {
   canRegisterServiceWorker,
   initAppBootstrap,
@@ -21,6 +22,7 @@ describe("src/main.ts startup & runtime error recovery", () => {
   let showFailureSpy: Mock<() => void>;
 
   beforeEach(() => {
+    __resetErrorReporterForTests();
     window.localStorage.clear();
     window.sessionStorage.clear();
     document.documentElement.lang = "";
@@ -46,6 +48,7 @@ describe("src/main.ts startup & runtime error recovery", () => {
   afterEach(() => {
     cleanup?.();
     cleanup = null;
+    __resetErrorReporterForTests();
     vi.useRealTimers();
     vi.restoreAllMocks();
     window.localStorage.clear();
@@ -701,6 +704,132 @@ describe("src/main.ts startup & runtime error recovery", () => {
       }
     }
   });
+
+  it("sends scrubbed telemetry beacons for mount(), error, unhandledrejection, and vite:preloadError, and zero beacons for benign errors", async () => {
+    const readBlob = (blob: Blob): Promise<string> =>
+      new Promise((resolveBlob, rejectBlob) => {
+        const reader = new FileReader();
+        reader.onload = () => resolveBlob(String(reader.result ?? ""));
+        reader.onerror = () => rejectBlob(reader.error ?? new Error("FileReader failed"));
+        reader.readAsText(blob);
+      });
+
+    const originalSendBeacon = Object.getOwnPropertyDescriptor(navigator, "sendBeacon");
+    const beaconCalls: Array<{ url: string; blob: Blob }> = [];
+    const beaconSpy = vi.fn((url: string, data: BodyInit | null | undefined) => {
+      if (data instanceof Blob) {
+        beaconCalls.push({ url, blob: data });
+      }
+      return true;
+    });
+    Object.defineProperty(navigator, "sendBeacon", {
+      configurable: true,
+      value: beaconSpy,
+    });
+
+    try {
+      window.localStorage.setItem("namesis_solo_nickname_v1", "SecretPlayer");
+      window.history.replaceState({}, "", "/?room=ABCDE#join");
+
+      // 1. mount() throw -> mount_error
+      cleanup = initAppBootstrap({
+        mount: () => {
+          throw new Error(
+            "Mount boom for SecretPlayer at https://namesis.app/?room=ABCDE with hostToken=htok_123",
+          );
+        },
+        reload: vi.fn(),
+      });
+      cleanup();
+      cleanup = null;
+
+      // 2. Healthy mount -> error, unhandledrejection, vite:preloadError, and benign errors
+      const reloadSpy = vi.fn();
+      cleanup = initAppBootstrap({
+        mount: () => () => {},
+        reload: reloadSpy,
+      });
+
+      // Benign errors must produce zero telemetry beacons
+      const countBeforeBenign = beaconCalls.length;
+      window.dispatchEvent(
+        new ErrorEvent("error", {
+          message: "ResizeObserver loop limit exceeded",
+        }),
+      );
+      window.dispatchEvent(
+        new ErrorEvent("error", {
+          message: "Extension noise",
+          filename: "chrome-extension://xyz/content.js",
+        }),
+      );
+      const abortEvent = new Event("unhandledrejection") as PromiseRejectionEvent;
+      Object.defineProperty(abortEvent, "reason", {
+        value: Object.assign(new Error("aborted"), { name: "AbortError" }),
+      });
+      window.dispatchEvent(abortEvent);
+      expect(beaconCalls.length).toBe(countBeforeBenign);
+
+      // Real error
+      window.dispatchEvent(
+        new ErrorEvent("error", {
+          message: "Runtime fail clientToken=ctok_abc",
+          error: new TypeError("Runtime fail clientToken=ctok_abc"),
+        }),
+      );
+
+      // Real unhandledrejection
+      const rejectionEvent = new Event("unhandledrejection") as PromiseRejectionEvent;
+      Object.defineProperty(rejectionEvent, "reason", {
+        value: new Error("Async fail reconnectToken=rtok_xyz"),
+      });
+      window.dispatchEvent(rejectionEvent);
+
+      // vite:preloadError -> beacon sent before reload
+      const preloadEvent = new Event("vite:preloadError", { cancelable: true }) as Event & {
+        payload?: unknown;
+      };
+      preloadEvent.payload = new Error("Failed to fetch dynamically imported module");
+      window.dispatchEvent(preloadEvent);
+      expect(reloadSpy).toHaveBeenCalledTimes(1);
+
+      expect(beaconCalls).toHaveLength(4);
+      const payloads = await Promise.all(
+        beaconCalls.map(async (call) => {
+          expect(call.url).toBe("/api/telemetry");
+          return JSON.parse(await readBlob(call.blob)) as Record<string, unknown>;
+        }),
+      );
+
+      expect(payloads.map((p) => p["kind"])).toEqual([
+        "mount_error",
+        "error",
+        "unhandledrejection",
+        "preload_error",
+      ]);
+      for (const payload of payloads) {
+        expect(typeof payload["name"]).toBe("string");
+        expect(typeof payload["message"]).toBe("string");
+        expect(typeof payload["release"]).toBe("string");
+        expect(typeof payload["stack"]).toBe("string");
+        expect(payload["path"]).toBe("/");
+        const serialized = JSON.stringify(payload);
+        expect(serialized).not.toContain("ABCDE");
+        expect(serialized).not.toContain("SecretPlayer");
+        expect(serialized).not.toContain("htok_123");
+        expect(serialized).not.toContain("ctok_abc");
+        expect(serialized).not.toContain("rtok_xyz");
+      }
+      expect(payloads[0]?.["phase"]).toBe("boot");
+    } finally {
+      window.history.replaceState({}, "", "/");
+      if (originalSendBeacon) {
+        Object.defineProperty(navigator, "sendBeacon", originalSendBeacon);
+      } else {
+        delete (navigator as { sendBeacon?: unknown }).sendBeacon;
+      }
+    }
+  });
 });
 
 describe("index.html async fonts, pre-paint localization, noscript, and PWA metadata", () => {
@@ -879,5 +1008,82 @@ describe("index.html async fonts, pre-paint localization, noscript, and PWA meta
     expect(String(manifestJson.name)).toContain("Rare Names Party Game");
     expect(String(manifestJson.description)).toContain("משחק מסיבות");
     expect(String(manifestJson.description)).toContain("rare names party game");
+  });
+
+  it("dispatches one scrubbed boot_timeout beacon from the inline 5-second watchdog while preserving #namesis-boot-error", async () => {
+    vi.useFakeTimers();
+    const readBlob = (blob: Blob): Promise<string> =>
+      new Promise((resolveBlob, rejectBlob) => {
+        const reader = new FileReader();
+        reader.onload = () => resolveBlob(String(reader.result ?? ""));
+        reader.onerror = () => rejectBlob(reader.error ?? new Error("FileReader failed"));
+        reader.readAsText(blob);
+      });
+
+    const originalSendBeacon = Object.getOwnPropertyDescriptor(navigator, "sendBeacon");
+    const beaconCalls: Array<{ url: string; blob: Blob }> = [];
+    Object.defineProperty(navigator, "sendBeacon", {
+      configurable: true,
+      value: vi.fn((url: string, data: BodyInit | null | undefined) => {
+        if (data instanceof Blob) {
+          beaconCalls.push({ url, blob: data });
+        }
+        return true;
+      }),
+    });
+
+    const parsed = new DOMParser().parseFromString(indexHtml, "text/html");
+    const inlineScripts = Array.from(
+      parsed.querySelectorAll("body > script:not([type]):not([nomodule])"),
+    );
+    const watchdogScript = inlineScripts[inlineScripts.length - 1]?.textContent ?? "";
+    expect(watchdogScript).toContain("BOOT_TIMEOUT_MS");
+    expect(watchdogScript).toContain("/api/telemetry");
+    // Watchdog script must stay ES5-safe
+    expect(watchdogScript).not.toContain("=>");
+    expect(watchdogScript).not.toMatch(/\b(?:const|let)\s+/);
+
+    try {
+      document.body.innerHTML = '<div id="app"><div id="namesis-boot-shell"></div></div>';
+      window.history.replaceState({}, "", "/play?room=ABCDE#secret");
+
+      // Execute inline watchdog IIFE
+      // biome-ignore lint/security/noGlobalEval: test executes repository's own inline boot watchdog script
+      window.eval(watchdogScript);
+
+      vi.advanceTimersByTime(5000);
+
+      expect(document.getElementById("namesis-boot-error")).not.toBeNull();
+      expect(beaconCalls).toHaveLength(1);
+
+      // Calling showFailure() again must not dispatch a duplicate beacon
+      window.__NAMESIS_BOOT__?.showFailure();
+      expect(beaconCalls).toHaveLength(1);
+
+      // Restore real timers before async FileReader reads the Blob in jsdom
+      vi.useRealTimers();
+
+      expect(beaconCalls[0]?.url).toBe("/api/telemetry");
+      const raw = await readBlob(beaconCalls[0]!.blob);
+      const payload = JSON.parse(raw) as Record<string, unknown>;
+      expect(payload["v"]).toBe(1);
+      expect(payload["kind"]).toBe("boot_timeout");
+      expect(payload["name"]).toBe("BootTimeoutError");
+      expect(payload["phase"]).toBe("boot");
+      expect(payload["path"]).toBe("/play");
+      expect(raw).not.toContain("ABCDE");
+      expect(raw).not.toContain("?room=");
+      expect(raw).not.toContain("#secret");
+    } finally {
+      vi.useRealTimers();
+      window.history.replaceState({}, "", "/");
+      document.body.innerHTML = "";
+      delete window.__NAMESIS_BOOT__;
+      if (originalSendBeacon) {
+        Object.defineProperty(navigator, "sendBeacon", originalSendBeacon);
+      } else {
+        delete (navigator as { sendBeacon?: unknown }).sendBeacon;
+      }
+    }
   });
 });
