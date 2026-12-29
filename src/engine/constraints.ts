@@ -4,7 +4,7 @@
  * selection across game modes.
  */
 
-import { UNISEX_NAMES, USA_UNISEX_NAMES } from "@/data/namesMeta";
+import { UNISEX_NAMES, USA_UNISEX_NAMES } from "@/data/unisexNames";
 import {
   type ConstraintDefinition,
   type ConstraintId,

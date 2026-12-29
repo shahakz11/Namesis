@@ -5,7 +5,7 @@
  * `javascript:` URL blocking, and localhost LAN warning detection).
  */
 
-import { isValidDailyDateKey } from "@/engine/daily";
+import { isValidDailyDateKey } from "@/engine/dailyDate";
 import { type GameCountry, isValidGameCountry, isValidRoomCode, sanitizeRoomCode } from "@/types";
 
 const LOCALHOST_HOSTNAMES = new Set(["localhost", "127.0.0.1", "0.0.0.0", "::1", "[::1]"]);

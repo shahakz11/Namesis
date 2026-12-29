@@ -29,7 +29,11 @@ import {
 } from "lucide";
 import { getCountryMeta } from "@/data/countryMeta";
 import { NAMES_DB_COUNT } from "@/data/namesMeta";
-import { formatDailyCountdown, getDailyDateKey, getMsUntilNextDailyReset } from "@/engine/daily";
+import {
+  formatDailyCountdown,
+  getDailyDateKey,
+  getMsUntilNextDailyReset,
+} from "@/engine/dailyDate";
 import { getLocale, getLocaleDir, t } from "@/i18n";
 import type { DailyChallengeDeepLink, DailyChallengeResult, SoloCareerStats } from "@/network";
 import {
