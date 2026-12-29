@@ -56,6 +56,7 @@ import {
   loadPlayerProfile,
   loadPlayerSession,
   loadSoloCareerStats,
+  MAX_SAVED_RULE_PRESETS_PER_COUNTRY,
   recordDailyChallengeResult,
   recordSoloGameResult,
   type SavedHostSession,
@@ -65,6 +66,7 @@ import {
   savePlayerAvatar,
   savePlayerProfile,
   savePlayerSession,
+  saveRulePreset,
 } from "@/network/storage";
 import { INVALID_REJOIN_REASON } from "@/network/storageKeys";
 import {
@@ -75,6 +77,8 @@ import {
   extractDailyChallengeFromUrl,
   extractLaunchModeFromUrl,
   extractRoomCodeFromUrl,
+  extractRulePresetFromUrl,
+  type RulePresetDeepLink,
   sanitizeBaseUrl,
 } from "@/network/url";
 import { setRumScreenPhase } from "@/telemetry/rum";
@@ -701,6 +705,26 @@ function clearUrlDailyParams(): void {
   }
 }
 
+function clearUrlPresetParams(): void {
+  try {
+    const url = new URL(window.location.href);
+    if (
+      !url.searchParams.has("preset") &&
+      !url.searchParams.has("c") &&
+      !url.searchParams.has("n")
+    ) {
+      return;
+    }
+    url.searchParams.delete("preset");
+    url.searchParams.delete("c");
+    url.searchParams.delete("n");
+    const nextUrl = `${url.pathname}${url.search}${url.hash}`;
+    window.history.replaceState(window.history.state, "", nextUrl);
+  } catch {
+    // Ignore history API restrictions
+  }
+}
+
 function createNameHighlightRecord(res: RoundResult, round: number): NameHighlightRecord {
   return {
     name: res.canonicalName || res.submittedName,
@@ -982,16 +1006,25 @@ export function mountNamesisApp(
     }
   };
 
-  // Deep-link & saved session hints (?room= takes priority over ?daily= and ?mode=)
+  // Deep-link & saved session hints (?room= takes priority over ?daily=, ?preset=, and ?mode=)
   const urlRoomCode = extractRoomCodeFromUrl(window.location.search) ?? "";
   let pendingDailyChallenge: DailyChallengeDeepLink | null = urlRoomCode
     ? null
     : extractDailyChallengeFromUrl(window.location.search);
+  let pendingRulePreset: RulePresetDeepLink | null =
+    urlRoomCode || pendingDailyChallenge ? null : extractRulePresetFromUrl(window.location.search);
+  let pendingRulePresetSaved = false;
+  let activeLobbyPresetName = "";
   const urlLaunchMode =
-    urlRoomCode || pendingDailyChallenge ? null : extractLaunchModeFromUrl(window.location.search);
+    urlRoomCode || pendingDailyChallenge || pendingRulePreset
+      ? null
+      : extractLaunchModeFromUrl(window.location.search);
   const urlCountry = extractCountryFromUrl(window.location.search);
   if (pendingDailyChallenge) {
     selectedHomeCountry = pendingDailyChallenge.country;
+  } else if (pendingRulePreset) {
+    selectedHomeCountry = pendingRulePreset.country;
+    clearUrlPresetParams();
   } else if (urlCountry) {
     selectedHomeCountry = urlCountry;
   }
@@ -3982,6 +4015,7 @@ export function mountNamesisApp(
       settings: GameSettings;
       nickname: string;
     };
+    initialCustomPreset?: RulePresetDeepLink | null;
   }): void => {
     if (!options.soloMode && blockOfflinePartyAction()) return;
     sound.unlock();
@@ -3994,9 +4028,20 @@ export function mountNamesisApp(
     ): void => {
       const code = roomEngineMod.generateRoomCode();
       const preserved = !options.soloMode ? options.preserveFromSolo : undefined;
+      const presetToApply =
+        options.initialCustomPreset ??
+        (!options.soloMode &&
+        !options.dailyChallenge &&
+        !preserved &&
+        pendingRulePreset &&
+        pendingRulePreset.country === selectedHomeCountry
+          ? pendingRulePreset
+          : null);
       const sessionCountry: GameCountry = preserved
         ? resolveGameCountry(preserved.settings.country)
-        : resolveGameCountry(options.dailyChallenge?.country ?? selectedHomeCountry);
+        : resolveGameCountry(
+            options.dailyChallenge?.country ?? presetToApply?.country ?? selectedHomeCountry,
+          );
 
       // Begin loading the active country's names dataset in parallel
       void ensureHostDb(sessionCountry).catch(() => {
@@ -4004,6 +4049,15 @@ export function mountNamesisApp(
           showToast(t("app.namesDbLoadErr"));
         }
       });
+
+      if (presetToApply) {
+        activeLobbyPresetName = presetToApply.name ?? "";
+        pendingRulePreset = null;
+        pendingRulePresetSaved = false;
+        clearUrlPresetParams();
+      } else {
+        activeLobbyPresetName = "";
+      }
 
       const initialSettings: Partial<GameSettings> = options.dailyChallenge
         ? {
@@ -4023,11 +4077,20 @@ export function mountNamesisApp(
                 : undefined,
               hostPlays: true,
             }
-          : {
-              country: sessionCountry,
-              hostPlays: options.soloMode,
-              botDifficulty: "medium",
-            };
+          : presetToApply
+            ? {
+                country: sessionCountry,
+                hostPlays: options.soloMode,
+                botDifficulty: "medium",
+                constraintMode: "custom",
+                customConstraintPool: [...presetToApply.ruleIds],
+                customConstraintId: presetToApply.ruleIds[0] ?? "none",
+              }
+            : {
+                country: sessionCountry,
+                hostPlays: options.soloMode,
+                botDifficulty: "medium",
+              };
       const newRoom = roomEngineMod.createRoomState(code, initialSettings);
 
       role = "host";
@@ -5424,6 +5487,8 @@ export function mountNamesisApp(
           dailyChallenge: homeDailyState,
           pendingDailyChallenge: activePendingDailyChallenge,
           pendingDailyChallengeCompleted,
+          pendingRulePreset: !isDeepLinked ? pendingRulePreset : null,
+          pendingRulePresetSaved,
           dbCount: dbByCountry.get(DEFAULT_COUNTRY_CODE)?.getCount() ?? NAMES_DB_COUNT,
           selectedCountry: selectedHomeCountry,
           isOffline: connectivity.isOffline(),
@@ -5437,6 +5502,39 @@ export function mountNamesisApp(
           onDismissDailyChallenge: () => {
             pendingDailyChallenge = null;
             clearUrlDailyParams();
+            if (screen === "home" && !room) {
+              unmountCurrentView();
+              syncScreenView();
+            }
+          },
+          onHostImportedPreset: (preset) => {
+            selectedHomeCountry = preset.country;
+            createHostSession({ soloMode: false, initialCustomPreset: preset });
+          },
+          onSaveImportedPreset: (preset) => {
+            const presetName = preset.name?.trim() || t("home.importedPreset.defaultName");
+            const result = saveRulePreset({
+              name: presetName,
+              country: preset.country,
+              ruleIds: preset.ruleIds,
+            });
+            if (!result.saved) {
+              if (result.reason === "limit_reached") {
+                showToast(
+                  t("home.importedPreset.limitToast", { max: MAX_SAVED_RULE_PRESETS_PER_COUNTRY }),
+                );
+              }
+              return false;
+            }
+            pendingRulePresetSaved = true;
+            clearUrlPresetParams();
+            showToast(t("home.importedPreset.savedToast", { name: result.saved.name }));
+            return true;
+          },
+          onDismissImportedPreset: () => {
+            pendingRulePreset = null;
+            pendingRulePresetSaved = false;
+            clearUrlPresetParams();
             if (screen === "home" && !room) {
               unmountCurrentView();
               syncScreenView();
@@ -5849,6 +5947,7 @@ export function mountNamesisApp(
             blockedPlayers: role === "host" && !isSoloSession ? getActiveBlockedPlayers() : [],
             spectatorAvatar: role === "spectator" ? { ...preferredAvatar } : undefined,
             locale: getActiveUiLocale(),
+            initialPresetName: activeLobbyPresetName || undefined,
           },
         );
         finishRoomMount(

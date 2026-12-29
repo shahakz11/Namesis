@@ -23,12 +23,14 @@ import { getDailyDateKey, getDailyPuzzleNumber } from "@/engine/dailyDate";
 import { resetI18nForTests, setLocale, t } from "@/i18n";
 import {
   buildInviteUrl,
+  buildRulePresetUrl,
   clearHostSession,
   clearPlayerSession,
   clearSoloCareerStats,
   createClientTransport,
   createHostTransport,
   extractRoomCodeFromUrl,
+  extractRulePresetFromUrl,
   HOST_SESSION_STORAGE_KEY,
   INVALID_REJOIN_REASON,
   isLocalhostUrl,
@@ -36,6 +38,7 @@ import {
   loadPlayerAvatar,
   loadPlayerProfile,
   loadPlayerSession,
+  loadRulePresets,
   loadSoloCareerStats,
   PLAYER_AVATAR_STORAGE_KEY,
   PLAYER_PROFILE_STORAGE_KEY,
@@ -21926,6 +21929,178 @@ describe("PWA manifest metadata, iOS capability tag, and ?mode= startup shortcut
       expect(root.querySelector("#btn-solo-quick-play")).not.toBeNull();
     } finally {
       dispose();
+    }
+  });
+});
+
+describe("Local custom rule presets & stateless ?preset= deep links", () => {
+  let root: HTMLElement;
+
+  beforeEach(() => {
+    window.localStorage.clear();
+    window.sessionStorage.clear();
+    window.history.replaceState({}, "", "/");
+    resetI18nForTests();
+    root = document.createElement("div");
+    document.body.appendChild(root);
+  });
+
+  afterEach(() => {
+    root.remove();
+    window.localStorage.clear();
+    window.sessionStorage.clear();
+    window.history.replaceState({}, "", "/");
+    resetI18nForTests();
+    vi.restoreAllMocks();
+  });
+
+  it("saves, applies, copies a shareable ?preset= link, and deletes presets in #custom-rule-pool-drawer", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    const dispose = mountNamesisApp(root);
+    try {
+      root.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
+      root.querySelector<HTMLButtonElement>("#btn-mode-custom")!.click();
+
+      const drawer = root.querySelector<HTMLElement>("#custom-rule-pool-drawer");
+      expect(drawer).not.toBeNull();
+      expect(drawer?.hidden).toBe(false);
+
+      // Select Spicy preset (7 rules) and save as "לילה חריף"
+      root.querySelector<HTMLButtonElement>("#btn-custom-preset-spicy")!.click();
+      const nameInput = root.querySelector<HTMLInputElement>("#inp-custom-preset-name")!;
+      nameInput.value = "לילה חריף";
+      root.querySelector<HTMLButtonElement>("#btn-save-custom-preset")!.click();
+
+      const savedList = loadRulePresets("IL");
+      expect(savedList).toHaveLength(1);
+      expect(savedList[0]?.name).toBe("לילה חריף");
+      expect(savedList[0]?.ruleIds).toHaveLength(7);
+
+      const chip = root.querySelector<HTMLElement>(`[data-preset-chip-id="${savedList[0]!.id}"]`);
+      expect(chip).not.toBeNull();
+      expect(chip?.dataset.presetActive).toBe("true");
+
+      // Switch to Classic (10 rules), then click the saved chip to re-apply the 7 Spicy rules
+      root.querySelector<HTMLButtonElement>("#btn-custom-preset-classic")!.click();
+      expect(
+        root.querySelector<HTMLElement>(`[data-preset-chip-id="${savedList[0]!.id}"]`)?.dataset
+          .presetActive,
+      ).toBe("false");
+
+      root
+        .querySelector<HTMLButtonElement>(`[data-preset-apply-id="${savedList[0]!.id}"]`)!
+        .click();
+      expect(root.querySelector("#custom-pool-count-badge")?.textContent).toContain("7");
+
+      // Copy preset link and verify clipboard payload + copied confirmation pill
+      root.querySelector<HTMLButtonElement>("#btn-copy-custom-preset-link")!.click();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(writeText).toHaveBeenCalledTimes(1);
+      const copiedUrl = String(writeText.mock.calls[0]?.[0] ?? "");
+      const parsed = extractRulePresetFromUrl(copiedUrl);
+      expect(parsed).not.toBeNull();
+      expect(parsed?.country).toBe("IL");
+      expect(parsed?.name).toBe("לילה חריף");
+      expect(parsed?.ruleIds).toHaveLength(7);
+      expect(root.querySelector<HTMLElement>("#custom-preset-copied-pill")?.hidden).toBe(false);
+
+      // Delete saved preset
+      root
+        .querySelector<HTMLButtonElement>(`[data-preset-delete-id="${savedList[0]!.id}"]`)!
+        .click();
+      expect(loadRulePresets("IL")).toEqual([]);
+      expect(root.querySelector("#custom-presets-empty-hint")).not.toBeNull();
+    } finally {
+      dispose();
+    }
+  });
+
+  it("imports a valid ?preset= URL on startup, cleans history via replaceState, and supports Save & Host", () => {
+    const presetRules = ["short_4", "long_7", "ends_a", "unisex"] as const;
+    const shareUrl = buildRulePresetUrl("https://namesis.app/", {
+      country: "US",
+      ruleIds: [...presetRules],
+      name: "Chaos Night",
+    })!;
+    const search = new URL(shareUrl).search;
+    window.history.replaceState({}, "", `/${search}`);
+
+    const dispose = mountNamesisApp(root);
+    try {
+      // ?preset= cleaned from browser history immediately after import
+      expect(window.location.search).toBe("");
+
+      const banner = root.querySelector<HTMLElement>("#home-imported-preset-banner");
+      expect(banner).not.toBeNull();
+      expect(banner?.dataset.importedPresetCountry).toBe("US");
+      expect(banner?.dataset.importedPresetRuleCount).toBe("4");
+      expect(banner?.querySelector("#home-imported-preset-heading")?.textContent).toBe(
+        "Chaos Night",
+      );
+
+      // Save to My Presets persists locally and updates button state
+      const saveBtn = root.querySelector<HTMLButtonElement>("#btn-save-imported-preset")!;
+      saveBtn.click();
+      expect(saveBtn.disabled).toBe(true);
+      expect(saveBtn.dataset.presetSaved).toBe("true");
+      const saved = loadRulePresets("US");
+      expect(saved).toHaveLength(1);
+      expect(saved[0]?.name).toBe("Chaos Night");
+      expect(saved[0]?.ruleIds).toEqual(["short_4", "long_7", "ends_a", "unisex"]);
+
+      // Host Room with These Rules launches lobby in Custom mode with US country & exact 4 rules checked
+      root.querySelector<HTMLButtonElement>("#btn-host-imported-preset")!.click();
+      const drawer = root.querySelector<HTMLElement>("#custom-rule-pool-drawer");
+      expect(drawer).not.toBeNull();
+      expect(drawer?.hidden).toBe(false);
+      expect(
+        root
+          .querySelector<HTMLButtonElement>("#btn-lobby-country-US")
+          ?.getAttribute("aria-pressed"),
+      ).toBe("true");
+      const checkedRules = Array.from(
+        drawer!.querySelectorAll<HTMLInputElement>('input[type="checkbox"]:checked'),
+      ).map((cb) => cb.dataset.customRuleId);
+      expect(checkedRules).toEqual(["short_4", "long_7", "ends_a", "unisex"]);
+    } finally {
+      dispose();
+    }
+  });
+
+  it("keeps ?room= precedence over ?preset= and falls back cleanly on invalid ?preset= payloads", () => {
+    // 1. ?room= wins over ?preset=
+    const shareUrl = buildRulePresetUrl("https://namesis.app/", {
+      country: "US",
+      ruleIds: ["starts_a", "ends_a"],
+      name: "Ignored Pack",
+    })!;
+    const presetSearch = new URL(shareUrl).search.slice(1);
+    window.history.replaceState({}, "", `/?room=K7P2M&${presetSearch}`);
+
+    const disposeRoom = mountNamesisApp(root);
+    try {
+      expect(root.querySelector("#home-imported-preset-banner")).toBeNull();
+      expect(root.querySelector<HTMLInputElement>("#inp-room")?.value).toBe("K7P2M");
+    } finally {
+      disposeRoom();
+    }
+
+    // 2. Malformed / XSS / zero-rule ?preset= falls back cleanly to normal Home screen
+    window.history.replaceState({}, "", "/?preset=0&c=US&n=%3Cscript%3Ealert(1)%3C%2Fscript%3E");
+    const disposeInvalid = mountNamesisApp(root);
+    try {
+      expect(root.querySelector("#home-imported-preset-banner")).toBeNull();
+      expect(root.querySelector("#btn-create-room")).not.toBeNull();
+      expect(loadRulePresets("US")).toEqual([]);
+    } finally {
+      disposeInvalid();
     }
   });
 });

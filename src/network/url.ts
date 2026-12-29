@@ -6,22 +6,38 @@
  */
 
 import { isValidDailyDateKey } from "@/engine/dailyDate";
-import { type GameCountry, isValidGameCountry, isValidRoomCode, sanitizeRoomCode } from "@/types";
+import {
+  type ConstraintId,
+  type GameCountry,
+  getActiveConstraintIdsForCountry,
+  isValidGameCountry,
+  isValidRoomCode,
+  sanitizeRoomCode,
+} from "@/types";
 
 const LOCALHOST_HOSTNAMES = new Set(["localhost", "127.0.0.1", "0.0.0.0", "::1", "[::1]"]);
 const URL_SCHEME_PATTERN = /^[a-zA-Z][a-zA-Z\d+\-.]*:/;
 const STRICT_NON_NEGATIVE_INT_PATTERN = /^\d{1,6}$/;
+const STRICT_PRESET_BITMASK_PATTERN = /^[0-9a-f]{1,5}$/i;
 // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional check to block ASCII control characters in untrusted URL params
 const UNSAFE_CHALLENGER_NAME_PATTERN = /[<>"'`\\\u0000-\u001F\u007F]/;
 
 export const MAX_DAILY_CHALLENGE_TARGET_SCORE = 100_000;
 export const MAX_CHALLENGER_NAME_LENGTH = 18;
+export const MAX_RULE_PRESET_NAME_LENGTH = 24;
+export const MAX_RULE_PRESET_URL_LENGTH = 240;
 
 export interface DailyChallengeDeepLink {
   dateKey: string;
   country: GameCountry;
   targetScore: number;
   challengerName?: string;
+}
+
+export interface RulePresetDeepLink {
+  country: GameCountry;
+  ruleIds: ConstraintId[];
+  name?: string;
 }
 
 /**
@@ -334,4 +350,152 @@ export function extractDailyChallengeFromUrl(urlOrSearch: string): DailyChalleng
   return safeBy
     ? { dateKey: rawDate, country: rawCountry, targetScore, challengerName: safeBy }
     : { dateKey: rawDate, country: rawCountry, targetScore };
+}
+
+/**
+ * Sanitizes a custom rule preset name for URLs and local storage.
+ * Matches `sanitizeChallengerName` XSS/control-character checks with a 24-character cap.
+ * Returns `null` when unsafe HTML/script/control characters are present,
+ * `undefined` when empty/omitted, or a trimmed safe string up to 24 characters.
+ */
+export function sanitizeRulePresetName(raw: unknown): string | null | undefined {
+  if (raw === null || raw === undefined) return undefined;
+  if (typeof raw !== "string") return null;
+  if (UNSAFE_CHALLENGER_NAME_PATTERN.test(raw)) {
+    return null;
+  }
+  const collapsed = raw.replace(/\s+/g, " ").trim();
+  if (!collapsed) return undefined;
+  return collapsed.slice(0, MAX_RULE_PRESET_NAME_LENGTH);
+}
+
+/**
+ * Encodes a country-specific custom rule pool as a compact stateless shareable URL:
+ * `https://example.com/?preset=<hexBitmask>&c=IL|US[&n=<name>]`
+ *
+ * Uses a 17-bit mask against the country's canonical active constraint list so URLs
+ * remain stateless and strictly under 240 characters.
+ * Returns `null` if `baseUrl`, `country`, `ruleIds`, or `name` is invalid.
+ */
+export function buildRulePresetUrl(baseUrl: string, params: RulePresetDeepLink): string | null {
+  const cleanBase = sanitizeBaseUrl(baseUrl);
+  if (!cleanBase) return null;
+
+  const country = String(params.country || "")
+    .trim()
+    .toUpperCase();
+  if (!isValidGameCountry(country)) return null;
+
+  if (!Array.isArray(params.ruleIds) || params.ruleIds.length === 0) {
+    return null;
+  }
+
+  const activeIds = getActiveConstraintIdsForCountry(country);
+  const indexById = new Map<ConstraintId, number>(activeIds.map((id, idx) => [id, idx]));
+  let mask = 0;
+  for (const id of params.ruleIds) {
+    const bitIndex = indexById.get(id);
+    if (bitIndex !== undefined) {
+      mask |= 1 << bitIndex;
+    }
+  }
+  if (mask <= 0) {
+    return null;
+  }
+
+  let safeName: string | undefined;
+  if (params.name !== undefined) {
+    const sanitized = sanitizeRulePresetName(params.name);
+    if (sanitized === null) {
+      return null;
+    }
+    safeName = sanitized;
+  }
+
+  const search = new URLSearchParams();
+  search.set("preset", mask.toString(16));
+  search.set("c", country);
+  if (safeName) {
+    search.set("n", safeName);
+  }
+
+  let fullUrl = `${cleanBase}?${search.toString()}`;
+  if (fullUrl.length > MAX_RULE_PRESET_URL_LENGTH && safeName) {
+    search.delete("n");
+    fullUrl = `${cleanBase}?${search.toString()}`;
+  }
+  return fullUrl.length <= MAX_RULE_PRESET_URL_LENGTH ? fullUrl : null;
+}
+
+/**
+ * Safely extracts and strictly validates stateless `?preset=` rule pack query params
+ * (`?preset=<hexBitmask>&c=IL|US[&n=<name>]`) from a full URL or query string.
+ * Rejects non-http(s) protocols, unknown countries, zero/out-of-range rule masks,
+ * and unsafe HTML/control characters in preset names.
+ */
+export function extractRulePresetFromUrl(urlOrSearch: string): RulePresetDeepLink | null {
+  const input = String(urlOrSearch || "").trim();
+  if (!input) return null;
+
+  let searchParams: URLSearchParams;
+  try {
+    if (input.startsWith("?")) {
+      const hashIdx = input.indexOf("#");
+      const cleanSearch = hashIdx >= 0 ? input.slice(0, hashIdx) : input;
+      searchParams = new URLSearchParams(cleanSearch);
+    } else if (/^https?:\/\//i.test(input)) {
+      searchParams = new URL(input).searchParams;
+    } else if (URL_SCHEME_PATTERN.test(input)) {
+      // Reject non-http(s) protocols (e.g. javascript:, file:, data:)
+      return null;
+    } else {
+      const qIdx = input.indexOf("?");
+      const searchPart = qIdx >= 0 ? input.slice(qIdx) : input;
+      const hashIdx = searchPart.indexOf("#");
+      const cleanSearch = hashIdx >= 0 ? searchPart.slice(0, hashIdx) : searchPart;
+      searchParams = new URLSearchParams(cleanSearch);
+    }
+  } catch {
+    return null;
+  }
+
+  const rawMask = (searchParams.get("preset") ?? "").trim();
+  if (!STRICT_PRESET_BITMASK_PATTERN.test(rawMask)) {
+    return null;
+  }
+
+  const rawCountry = (searchParams.get("c") ?? "").trim().toUpperCase();
+  if (!isValidGameCountry(rawCountry)) {
+    return null;
+  }
+
+  const activeIds = getActiveConstraintIdsForCountry(rawCountry);
+  const maxMask = (1 << activeIds.length) - 1;
+  const mask = Number.parseInt(rawMask, 16);
+  if (!Number.isSafeInteger(mask) || mask < 1 || mask > maxMask) {
+    return null;
+  }
+
+  const ruleIds: ConstraintId[] = [];
+  for (let i = 0; i < activeIds.length; i += 1) {
+    if ((mask & (1 << i)) !== 0) {
+      const id = activeIds[i];
+      if (id) {
+        ruleIds.push(id);
+      }
+    }
+  }
+  if (ruleIds.length === 0) {
+    return null;
+  }
+
+  const rawName = searchParams.get("n");
+  const safeName = sanitizeRulePresetName(rawName);
+  if (safeName === null) {
+    return null;
+  }
+
+  return safeName
+    ? { country: rawCountry, ruleIds, name: safeName }
+    : { country: rawCountry, ruleIds };
 }

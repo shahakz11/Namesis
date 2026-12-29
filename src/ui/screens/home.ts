@@ -37,7 +37,12 @@ import {
   getMsUntilNextDailyReset,
 } from "@/engine/dailyDate";
 import { getLocale, getLocaleDir, t } from "@/i18n";
-import type { DailyChallengeDeepLink, DailyChallengeResult, SoloCareerStats } from "@/network";
+import type {
+  DailyChallengeDeepLink,
+  DailyChallengeResult,
+  RulePresetDeepLink,
+  SoloCareerStats,
+} from "@/network";
 import { extractRoomCodeFromUrl } from "@/network/url";
 import {
   type CountryCode,
@@ -63,7 +68,11 @@ import {
   setFieldError,
   transferFocusIfContained,
 } from "../dom";
-import { dailyChallengeBannerLoader, soloCareerStripLoader } from "../lazyModules";
+import {
+  dailyChallengeBannerLoader,
+  importedPresetBannerLoader,
+  soloCareerStripLoader,
+} from "../lazyModules";
 import type { PwaInstallMode } from "../pwaInstall";
 
 export interface ResumeSessionInfo {
@@ -102,6 +111,9 @@ export interface HomeScreenCallbacks {
   onStartDailyChallenge?: () => void;
   onAcceptDailyChallenge?: (challenge: DailyChallengeDeepLink) => void;
   onDismissDailyChallenge?: () => void;
+  onHostImportedPreset?: (preset: RulePresetDeepLink) => void;
+  onSaveImportedPreset?: (preset: RulePresetDeepLink) => boolean;
+  onDismissImportedPreset?: () => void;
   onViewDailySummary?: () => void;
   onOpenDailyHub?: () => void;
   onDailyRollover?: () => void;
@@ -142,6 +154,8 @@ export interface HomeScreenState {
   dailyChallenge?: HomeDailyChallengeState | null;
   pendingDailyChallenge?: DailyChallengeDeepLink | null;
   pendingDailyChallengeCompleted?: boolean;
+  pendingRulePreset?: RulePresetDeepLink | null;
+  pendingRulePresetSaved?: boolean;
   dbCount?: number;
   selectedCountry?: GameCountry;
   isOffline?: boolean;
@@ -1019,6 +1033,45 @@ export function createHomeScreen(
     resumeBtn = playerResume.actionBtn;
   }
 
+  let importedPresetBanner: HTMLElement | null = null;
+  const pendingPreset = !deepLinked ? (initial.pendingRulePreset ?? null) : null;
+  if (pendingPreset) {
+    const presetBannerOptions = {
+      preset: pendingPreset,
+      alreadySaved: Boolean(initial.pendingRulePresetSaved),
+      onHost: (preset: RulePresetDeepLink) => {
+        callbacks.onHostImportedPreset?.(preset);
+      },
+      onSave: (preset: RulePresetDeepLink) => Boolean(callbacks.onSaveImportedPreset?.(preset)),
+      onDismiss: (bannerEl: HTMLElement) => {
+        transferFocusIfContained(bannerEl, createHostBtn, soloBtn, roomInput, nickInput);
+        callbacks.onDismissImportedPreset?.();
+      },
+    };
+    const cachedPresetBannerMod = importedPresetBannerLoader.get();
+    if (cachedPresetBannerMod) {
+      importedPresetBanner = cachedPresetBannerMod.createImportedPresetBanner(presetBannerOptions);
+    } else {
+      const placeholder = el("section", {
+        id: "home-imported-preset-banner-slot",
+        className:
+          "glass-card-highlight rounded-3xl p-4 sm:p-5 min-h-[140px] border-amber-400/55 shadow-[0_0_25px_rgba(245,158,11,0.14)]",
+      });
+      importedPresetBanner = placeholder;
+      void importedPresetBannerLoader
+        .load()
+        .then((mod) => {
+          if (!placeholder.isConnected) return;
+          const rendered = mod.createImportedPresetBanner(presetBannerOptions);
+          importedPresetBanner = rendered;
+          placeholder.replaceWith(rendered);
+        })
+        .catch(() => {
+          // Non-critical banner chunk failure; keep Home interactive.
+        });
+    }
+  }
+
   let dailyCountdownInterval: number | null = null;
   let dailyCard: HTMLElement | null = null;
   const dailyState = initial.dailyChallenge ?? null;
@@ -1285,6 +1338,7 @@ export function createHomeScreen(
         "relative z-10 flex-1 w-full max-w-4xl mx-auto px-4 pt-2 safe-bottom-clearance flex flex-col gap-4 sm:gap-5",
     },
     hero,
+    importedPresetBanner,
     resumeHostBanner,
     resumeBanner,
     deepLinked ? null : dailyCard,
