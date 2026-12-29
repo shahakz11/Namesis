@@ -999,6 +999,79 @@ describe("XSS-Safe Rendering, Focus Stability & Accessibility", () => {
     dispose();
   });
 
+  it("uses min-h-dvh on #app and applies safe-area shell classes and CSS rules to topNav, skipLink, and reducedStrip", () => {
+    const indexHtml = readFileSync(resolve(process.cwd(), "index.html"), "utf8");
+    expect(indexHtml).toContain('<div id="app" class="min-h-dvh flex flex-col">');
+    expect(indexHtml).not.toMatch(/<div[^>]*id="app"[^>]*min-h-screen/);
+    expect(indexHtml).toMatch(/min-height:\s*100vh;[\s\S]*?min-height:\s*100dvh;/);
+
+    const mainCss = readFileSync(resolve(process.cwd(), "src/styles/main.css"), "utf8");
+    expect(mainCss).toMatch(/min-height:\s*100vh;[\s\S]*?min-height:\s*100dvh;/);
+
+    const topNavRuleMatch = mainCss.match(/\.safe-area-top-nav\s*\{[\s\S]*?\}/);
+    expect(topNavRuleMatch).not.toBeNull();
+    expect(topNavRuleMatch![0]).toContain(
+      "padding-top: calc(0.75rem + env(safe-area-inset-top, 0px));",
+    );
+    expect(topNavRuleMatch![0]).toContain(
+      "padding-left: calc(1rem + env(safe-area-inset-left, 0px));",
+    );
+    expect(topNavRuleMatch![0]).toContain(
+      "padding-right: calc(1rem + env(safe-area-inset-right, 0px));",
+    );
+
+    const skipLinkRuleMatch = mainCss.match(/\.safe-area-skip-link:focus\s*\{[\s\S]*?\}/);
+    expect(skipLinkRuleMatch).not.toBeNull();
+    expect(skipLinkRuleMatch![0]).toContain("top: calc(0.75rem + env(safe-area-inset-top, 0px));");
+    expect(skipLinkRuleMatch![0]).toContain(
+      "inset-inline-start: calc(0.75rem + env(safe-area-inset-left, 0px));",
+    );
+
+    const skipLinkRtlRuleMatch = mainCss.match(
+      /\[dir="rtl"\]\s+\.safe-area-skip-link:focus\s*\{[\s\S]*?\}/,
+    );
+    expect(skipLinkRtlRuleMatch).not.toBeNull();
+    expect(skipLinkRtlRuleMatch![0]).toContain(
+      "inset-inline-start: calc(0.75rem + env(safe-area-inset-right, 0px));",
+    );
+
+    const bottomOffsetRuleMatch = mainCss.match(/\.safe-area-bottom-offset\s*\{[\s\S]*?\}/);
+    expect(bottomOffsetRuleMatch).not.toBeNull();
+    expect(bottomOffsetRuleMatch![0]).toContain(
+      "bottom: var(--namesis-toast-bottom-offset, calc(env(safe-area-inset-bottom, 0px) + 0.75rem));",
+    );
+    expect(bottomOffsetRuleMatch![0]).toContain(
+      "padding-left: calc(0.75rem + env(safe-area-inset-left, 0px));",
+    );
+    expect(bottomOffsetRuleMatch![0]).toContain(
+      "padding-right: calc(0.75rem + env(safe-area-inset-right, 0px));",
+    );
+
+    const dispose = mountNamesisApp(root);
+    const topNav = root.querySelector<HTMLElement>("nav");
+    const skipLink = root.querySelector<HTMLAnchorElement>("#skip-to-main");
+
+    expect(topNav).not.toBeNull();
+    expect(topNav?.classList.contains("safe-area-top-nav")).toBe(true);
+    expect(topNav?.classList.contains("px-4")).toBe(false);
+    expect(topNav?.classList.contains("pt-3")).toBe(false);
+
+    expect(skipLink).not.toBeNull();
+    expect(skipLink?.classList.contains("safe-area-skip-link")).toBe(true);
+    expect(skipLink?.classList.contains("focus:top-3")).toBe(false);
+    expect(skipLink?.classList.contains("focus:start-3")).toBe(false);
+
+    const overlay = createReactionOverlay();
+    const reducedStrip = overlay.element.querySelector<HTMLElement>(".reaction-reduced-strip");
+    expect(reducedStrip).not.toBeNull();
+    expect(reducedStrip?.classList.contains("safe-area-bottom-offset")).toBe(true);
+    expect(reducedStrip?.classList.contains("bottom-3")).toBe(false);
+    expect(reducedStrip?.classList.contains("px-3")).toBe(false);
+
+    overlay.dispose();
+    dispose();
+  });
+
   it("dismisses native <dialog> on outside backdrop click but stays open on inside card click", () => {
     const triggerBtn = document.createElement("button");
     triggerBtn.textContent = "פתח";

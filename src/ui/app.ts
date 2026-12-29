@@ -1488,7 +1488,7 @@ export function mountNamesisApp(
   const skipLink = el("a", {
     id: "skip-to-main",
     className:
-      "sr-only focus:not-sr-only focus:fixed focus:top-3 focus:start-3 focus:z-50 focus:inline-flex focus:items-center focus:justify-center focus:min-h-[44px] focus:px-4 focus:py-2 focus:rounded-xl focus:bg-amber-400 focus:text-slate-950 focus:font-black focus:text-sm focus:shadow-xl focus:outline-2 focus:outline-offset-2 focus:outline-white",
+      "sr-only focus:not-sr-only focus:fixed safe-area-skip-link focus:z-50 focus:inline-flex focus:items-center focus:justify-center focus:min-h-[44px] focus:px-4 focus:py-2 focus:rounded-xl focus:bg-amber-400 focus:text-slate-950 focus:font-black focus:text-sm focus:shadow-xl focus:outline-2 focus:outline-offset-2 focus:outline-white",
     text: t("nav.skipToMain"),
     attrs: { href: "#main-content" },
     on: {
@@ -1503,7 +1503,7 @@ export function mountNamesisApp(
     "nav",
     {
       className:
-        "relative z-20 w-full max-w-5xl mx-auto px-4 pt-3 pb-1 flex items-center justify-between gap-2",
+        "relative z-20 w-full max-w-5xl mx-auto safe-area-top-nav pb-1 flex items-center justify-between gap-2",
       attrs: { "aria-label": t("nav.topBarAria") },
     },
     el(
