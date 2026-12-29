@@ -220,7 +220,9 @@ export function createAppServer(options?: AppServerOptions): Server {
       }
 
       if (pathname === "/api/room") {
-        await handleWebApiHandler(req, res, "/api/room", handleRoomRequest);
+        await handleWebApiHandler(req, res, "/api/room", (webReq) =>
+          handleRoomRequest(webReq, { ip: req.socket.remoteAddress ?? undefined }),
+        );
         return;
       }
 

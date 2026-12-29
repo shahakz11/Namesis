@@ -1,4 +1,5 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { extractClientIp } from "./clientIp.js";
 import { isValidClientMessage } from "./clientMessage.js";
 import {
   type ActiveRelayRequestContext,
@@ -835,22 +836,6 @@ function clientSendRateLimitKey(code: string, senderId: string): string {
 
 function inboxQuotaKey(code: string): string {
   return `room:${code}:inbox_quota`;
-}
-
-function normalizeClientIp(raw: string | null | undefined): string | null {
-  if (typeof raw !== "string") return null;
-  const trimmed = raw.trim().toLowerCase();
-  if (!trimmed) return null;
-  const sanitized = trimmed.replace(/[^a-z0-9.:_-]/g, "").slice(0, 64);
-  return sanitized.length > 0 ? sanitized : null;
-}
-
-function extractClientIp(req: Request, context?: RoomRequestContext): string {
-  return (
-    normalizeClientIp(context?.ip) ??
-    normalizeClientIp(req.headers.get("x-nf-client-connection-ip")) ??
-    "unknown"
-  );
 }
 
 type RateLimitReservation =
