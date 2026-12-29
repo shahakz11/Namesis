@@ -116,6 +116,12 @@ export {
   scoreRound,
 } from "./scoring";
 export {
+  type EvaluateShadowGuessOptions,
+  evaluateShadowGuess,
+  type ShadowGuessEvaluation,
+  type ShadowGuessStatus,
+} from "./shadowGuess";
+export {
   formatDailyShareSummary,
   formatShareSummary,
   formatStreakLabel,
