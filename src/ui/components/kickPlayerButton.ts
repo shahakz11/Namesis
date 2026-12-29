@@ -4,9 +4,12 @@
  */
 
 import { X } from "lucide";
-import { t } from "@/i18n";
+import { registerHeCatalog, t } from "@/i18n";
+import { deferredHeCatalog } from "@/i18n/deferredHe";
 import type { Player } from "@/types";
 import { el, icon } from "../dom";
+
+registerHeCatalog(deferredHeCatalog);
 
 export const KICK_CONFIRM_TIMEOUT_MS = 0;
 

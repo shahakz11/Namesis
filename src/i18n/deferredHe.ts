@@ -542,6 +542,9 @@ export const deferredHeCatalog = {
   "country.us.countInCountry": "{count} בארה״ב",
   "country.us.ultraRareBonus":
     "בונוס ייחודיות +{bonusPoints} (פחות מ-{threshold} אנשים בארה״ב) ל-{namesList}",
+  "country.us.inputLabel": "הקלידו שם פרטי באנגלית",
+  "country.us.inputPlaceholder": "הקלידו שם פרטי באנגלית...",
+  "country.us.openConstraint": "כל שם פרטי אמריקאי תקף",
   "country.us.finalizingBanner": "בודק שמות במאגר השמות של ארה״ב (SSA) ומחשב נקודות...",
   "country.us.insightsBtn": "נתוני SSA",
   "country.us.insightsBtnAria": "הצגת נתוני SSA עבור {name}",
@@ -598,6 +601,75 @@ export const deferredHeCatalog = {
   iErrA: "לא הצלחנו לטעון את נתוני {source} עבור {name}",
   iEmp: "אין נתוני {source} זמינים עבור {name}",
   iEmpH: "ניתן לבחור שם אחר למעלה כדי לצפות בנתונים",
+
+  // Invite panel
+  vH: "קוד החדר להצטרפות",
+  vCp: "העתק",
+  vCpd: "הועתק!",
+  vCpA: "העתק קוד חדר",
+  vCpOk: "קוד החדר הועתק!",
+  vCpEr: "לא ניתן להעתיק אוטומטית",
+  vQrA: "קוד QR להצטרפות לחדר {code}",
+  vQrP: "קוד QR זמין כאשר האתר מתארח בכתובת אינטרנט",
+  vLh: "רצים על localhost — טלפונים ברשת לא יוכלו לפתוח קישור זה. פרסמו את האתר לסריקה מטלפונים, או שחקו בטאבים נוספים / מול בוטים!",
+  vCpL: "העתק קישור להזמנה",
+  vNoL: "אין קישור ציבורי זמין כרגע",
+  vLOk: "הקישור הועתק! שלחו לחברים בוואטסאפ",
+  vSh: "שתף",
+  vShT: "Namesis — הצטרפו לחדר {code}",
+  vShX: "בואו לשחק Namesis! קוד חדר: {code}",
+  vShE: "לא ניתן לשתף כרגע",
+  vLkH: "מצטרפים חדשים חסומים — שחקנים קיימים עדיין יכולים להתחבר מחדש.",
+  vSp: "אפשר צופים",
+  vSp1: "אפשר צופים פעיל — לחצו לכיבוי",
+  vSp0: "אפשר צופים כבוי — לחצו להפעלה",
+
+  // Host connection status banner
+  hA: "סטטוס חיבור המארח",
+  hRb: "התחבר מחדש",
+  hRbg: "מתחבר מחדש...",
+  hRt: "מנסה להתחבר מחדש לחדר...",
+  hRs: "שומרים על החדר, הניקוד והשעון בזמן חידוש החיבור",
+  hEt: "שגיאה בחיבור לחדר",
+  hOt: "החיבור לרשת נותק",
+  hDs: "שחקנים בטלפונים לא יכולים לשלוח תשובות עד שהחיבור יחזור",
+
+  // Round badges
+  bL: "אגדי 💎",
+  bVr: "נדיר מאוד ✨",
+  bR: "נדיר 🌟",
+  bF: "מוכר 👍",
+  bM: "נפוץ 😅",
+  bDp: "💥 כפילות",
+  bIc: "לא עמד באילוץ",
+  bNf: "לא נמצא במאגר",
+  bNs: "לא הוגש שם",
+
+  // Reactions
+  rF: "אש",
+  rL: "צוחק",
+  rM: "מדהים",
+  rC: "מחיאות כפיים",
+  rG: "יהלום",
+  rS: "גולגולת",
+  rA: "תגובות מהירות",
+  rB: "{count} תגובות חדשות ({last})",
+
+  // Kick player controls
+  kR: "הסרת שחקן {nickname}",
+  kC: "אשר הסרה",
+  kCA: "אשר הסרה של {nickname}",
+  kX: "ביטול",
+  kXA: "ביטול הסרת {nickname}",
+
+  // Solo career strip
+  sH: "הסטטיסטיקה שלך בסולו",
+  sS1: "רצף {count} 🔥",
+  sS0: "רצף 0",
+  sBs: "שיא אישי",
+  sGp: "משחקים",
+  sWr: "אחוז ניצחון",
+  sRn: "השם הכי נדיר",
 
   // PWA Podium install card & iOS Safari guide modal (deferred)
   "pwa.podiumCardAria": "התקנת אפליקציית Namesis",

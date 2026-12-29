@@ -3,8 +3,11 @@
  * used across Results and Podium recap screens.
  */
 
-import { type TranslationKey, t } from "@/i18n";
+import { registerHeCatalog, type TranslationKey, t } from "@/i18n";
+import { deferredHeCatalog } from "@/i18n/deferredHe";
 import type { RarityTier, SubmissionStatus } from "@/types";
+
+registerHeCatalog(deferredHeCatalog);
 
 export interface RarityTierMeta {
   label: string;
