@@ -33,7 +33,7 @@ import {
   type NameInsightsDecade,
 } from "../../data/nameInsights";
 import { announceAssertive, announcePolite } from "../announcer";
-import { applyCountryTextAttributes, isolateCountryText } from "../bidi";
+import { applyCountryNameAttributes, isolateCountryNameText } from "../bidi";
 import { isBrowserOffline } from "../connectivity";
 import { el, formatNumber, icon } from "../dom";
 
@@ -663,7 +663,7 @@ function renderCandidateHeading(
   }
   const name = displayName || candidate.name;
   const prefix = candidate.isWinner ? t("iH1") : t("iH0");
-  headingEl.replaceChildren(`${prefix}: `, isolateCountryText(name, country));
+  headingEl.replaceChildren(`${prefix}: `, isolateCountryNameText(name, country));
 }
 
 function renderCandidateSubtitle(
@@ -775,7 +775,6 @@ export function createNameInsightsCard(options: NameInsightsCardOptions): NameIn
             className: "flex flex-wrap items-center gap-2",
             attrs: {
               role: "group",
-              ...(isUs ? { lang: "en" } : {}),
               "aria-label":
                 switcherAriaLabel ??
                 (allWinners
@@ -801,8 +800,8 @@ export function createNameInsightsCard(options: NameInsightsCardOptions): NameIn
                 },
               },
             });
-            if (isUs && !candidate.chipLabel) {
-              applyCountryTextAttributes(btn, country);
+            if (!candidate.chipLabel) {
+              applyCountryNameAttributes(btn, country);
             }
             switcherButtons.push(btn);
             return btn;

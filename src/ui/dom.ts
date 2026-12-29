@@ -9,10 +9,12 @@ import type { CountryMetadata } from "@/data/countryMeta";
 import { getLocale, getNumberLocale, type UiLocale } from "@/i18n";
 
 export {
-  applyCountryTextAttributes,
-  type CountryTextSpanOptions,
-  createCountryTextSpan,
-  isolateCountryText,
+  applyCountryNameAttributes,
+  applyUiLocaleAttributes,
+  type CountryNameSpanOptions,
+  createCountryNameSpan,
+  isolateCountryNameText,
+  isolateUiLocaleText,
   renderCanonicalizedName,
 } from "./bidi";
 
