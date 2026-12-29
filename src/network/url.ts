@@ -249,6 +249,7 @@ export function extractLocaleFromUrl(urlOrSearch: string): UiLocale | null {
       rawLang = new URLSearchParams(cleanSearch).get("lang");
     }
   } catch {
+    // benign-catch: malformed URL query string returns null
     return null;
   }
 
