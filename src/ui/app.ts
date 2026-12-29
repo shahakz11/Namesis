@@ -731,7 +731,7 @@ export function mountNamesisApp(
       window.location.reload();
     });
   root.replaceChildren();
-  const activeUiLocale: UiLocale | undefined = options.locale;
+  const getActiveUiLocale = (): UiLocale => options.locale ?? getLocale();
 
   const dbByCountry = new Map<GameCountry, NameDatabase>();
   const dbLoadPromises = new Map<GameCountry, Promise<NameDatabase>>();
@@ -3144,7 +3144,7 @@ export function mountNamesisApp(
       hostNickname = desired;
       const roomEngine = roomEngineLoader.get();
       const safeNick = roomEngine
-        ? roomEngine.disambiguateNickname(desired, targetRoom.players, hId, activeUiLocale)
+        ? roomEngine.disambiguateNickname(desired, targetRoom.players, hId, getActiveUiLocale())
         : desired;
       targetRoom.players[hId] = existing
         ? {
@@ -3195,7 +3195,7 @@ export function mountNamesisApp(
           room.settings.botDifficulty,
           false,
           room.settings.country,
-          activeUiLocale,
+          getActiveUiLocale(),
         );
         if (!bot) break;
         room.players[bot.id] = bot;
@@ -3526,7 +3526,7 @@ export function mountNamesisApp(
             nickname || getDefaultSpectatorNickname(),
             room.players,
             undefined,
-            activeUiLocale,
+            getActiveUiLocale(),
           );
           const spectator: Spectator = {
             id: playerId,
@@ -3566,7 +3566,7 @@ export function mountNamesisApp(
           nickname,
           room.players,
           undefined,
-          activeUiLocale,
+          getActiveUiLocale(),
         );
         const midRound =
           room.phase === "countdown" || room.phase === "input" || room.phase === "finalizing";
@@ -3627,7 +3627,7 @@ export function mountNamesisApp(
           trimmed,
           room.players,
           playerId,
-          activeUiLocale,
+          getActiveUiLocale(),
         );
         if (target.nickname === resolved && trimmed === resolved) return;
         target.nickname = resolved;
@@ -3677,7 +3677,7 @@ export function mountNamesisApp(
           desiredNickname,
           room.players,
           undefined,
-          activeUiLocale,
+          getActiveUiLocale(),
         );
         const fallbackAvatar = getFallbackAvatar(playerId);
         if (room.spectators) {
@@ -3967,7 +3967,7 @@ export function mountNamesisApp(
               "medium",
               false,
               newRoom.settings.country,
-              activeUiLocale,
+              getActiveUiLocale(),
             );
             if (bot) {
               newRoom.players[bot.id] = bot;
@@ -5138,7 +5138,7 @@ export function mountNamesisApp(
           shareUrl,
           country,
           challenger,
-          locale: activeUiLocale,
+          locale: getActiveUiLocale(),
           isArchive: dateKey !== todayDateKey,
           onNotify: showToast,
           onOpenDailyHub: (initialTab) => openDailyHubModalForCountry(country, initialTab),
@@ -5501,7 +5501,7 @@ export function mountNamesisApp(
                   room.players = syncBots.relocalizeBotsForCountry(
                     room.players,
                     nextCountry,
-                    activeUiLocale,
+                    getActiveUiLocale(),
                   );
                 } else if (Object.values(room.players).some((p) => p.isBot)) {
                   const targetRoomCode = room.code;
@@ -5514,7 +5514,7 @@ export function mountNamesisApp(
                       room.players = botsMod.relocalizeBotsForCountry(
                         room.players,
                         room.settings.country,
-                        activeUiLocale,
+                        getActiveUiLocale(),
                       );
                       broadcastHostRoom();
                       mountedView?.lobby?.patch(room, peerStatus);
@@ -5571,7 +5571,12 @@ export function mountNamesisApp(
               if (hostPlayer) {
                 const roomEngine = roomEngineLoader.get();
                 hostPlayer.nickname = roomEngine
-                  ? roomEngine.disambiguateNickname(hostNickname, room.players, hId, activeUiLocale)
+                  ? roomEngine.disambiguateNickname(
+                      hostNickname,
+                      room.players,
+                      hId,
+                      getActiveUiLocale(),
+                    )
                   : hostNickname;
                 broadcastHostRoom();
                 lobbyView.patch(room, peerStatus);
@@ -5718,7 +5723,7 @@ export function mountNamesisApp(
             soloMode: isSoloSession,
             blockedPlayers: role === "host" && !isSoloSession ? getActiveBlockedPlayers() : [],
             spectatorAvatar: role === "spectator" ? { ...preferredAvatar } : undefined,
-            locale: activeUiLocale,
+            locale: getActiveUiLocale(),
           },
         );
         finishRoomMount(
@@ -5745,7 +5750,7 @@ export function mountNamesisApp(
         const countdownView = mod.createCountdownScreen(
           room,
           Math.max(1, Math.ceil(room.roundRemainingMs / 1000) || room.settings.countdownSec),
-          { locale: activeUiLocale },
+          { locale: getActiveUiLocale() },
         );
         finishRoomMount(
           {
@@ -5823,7 +5828,7 @@ export function mountNamesisApp(
             },
             onKickPlayer: (pid) => kickPlayerFromRoom(pid),
           },
-          { soloMode: isSoloSession, locale: activeUiLocale },
+          { soloMode: isSoloSession, locale: getActiveUiLocale() },
         );
         finishRoomMount(
           {
@@ -5872,7 +5877,7 @@ export function mountNamesisApp(
             soloMode: isSoloSession,
             dailyChallenge: Boolean(activeDailyChallenge),
             getAutoAdvancePauseReason: () => resultsAutoAdvancePauseReason,
-            locale: activeUiLocale,
+            locale: getActiveUiLocale(),
           },
         );
         finishRoomMount(
@@ -5934,7 +5939,7 @@ export function mountNamesisApp(
           },
           {
             soloMode: isSoloSession,
-            locale: activeUiLocale,
+            locale: getActiveUiLocale(),
             soloCareerStats: activeDailyChallenge ? null : soloCareerStats,
             isNewBestScore:
               isSoloSession && !activeDailyChallenge
