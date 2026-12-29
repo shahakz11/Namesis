@@ -56,7 +56,7 @@ import {
 import relayHandler, { resetMemoryStoreForTests } from "../../server/room";
 import type { NameInsights } from "../data/nameInsights";
 import { getActiveAnnouncerElement, mountAnnouncerScope } from "./announcer";
-import { createToastController } from "./app";
+import { createToastController, SEAT_CLAIM_TIMEOUT_MS } from "./app";
 import { AVATAR_COLOR_STYLES } from "./components/avatarBadge";
 import {
   AVATAR_EMOJI_LABELS,
@@ -20370,11 +20370,14 @@ describe("Spectator Lobby Direct Seat Claim & Rematch Prompt", () => {
 
     const claimBtn = root.querySelector<HTMLButtonElement>("#btn-claim-seat")!;
     const nickInput = root.querySelector<HTMLInputElement>("#inp-spectator-claim-nick")!;
+    const avatarBtn = root.querySelector<HTMLButtonElement>("#btn-spectator-claim-avatar")!;
     const capacityEl = root.querySelector<HTMLElement>("#spectator-seat-capacity")!;
     const headingEl = root.querySelector<HTMLElement>("#spectator-claim-heading")!;
 
     expect(claimBtn).not.toBeNull();
     expect(claimBtn.disabled).toBe(false);
+    expect(nickInput.disabled).toBe(false);
+    expect(avatarBtn.disabled).toBe(false);
     expect(nickInput.value).toBe("דנה");
     expect(headingEl.textContent).toContain("מושב פנוי");
     expect(capacityEl.textContent).toContain("2/24");
@@ -20388,14 +20391,25 @@ describe("Spectator Lobby Direct Seat Claim & Rematch Prompt", () => {
 
     // Valid nickname triggers onClaimSeat and enters pending state
     nickInput.value = "דנה";
+    const avatarLabelBeforeClaim = avatarBtn.getAttribute("aria-label");
     claimBtn.click();
     expect(onClaimSeat).toHaveBeenCalledTimes(1);
     expect(onClaimSeat).toHaveBeenCalledWith("דנה", { emoji: "🦊", color: "amber" });
     expect(claimBtn.disabled).toBe(true);
+    expect(nickInput.disabled).toBe(true);
+    expect(avatarBtn.disabled).toBe(true);
 
-    // Resetting pending re-enables button
+    // While pending, avatar clicks and Enter key presses are ignored
+    avatarBtn.click();
+    expect(avatarBtn.getAttribute("aria-label")).toBe(avatarLabelBeforeClaim);
+    nickInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    expect(onClaimSeat).toHaveBeenCalledTimes(1);
+
+    // Resetting pending re-enables button, nickname input, and avatar button
     lobby.resetClaimPending?.();
     expect(claimBtn.disabled).toBe(false);
+    expect(nickInput.disabled).toBe(false);
+    expect(avatarBtn.disabled).toBe(false);
 
     // Locked room disables claim button with explanation
     room.isLocked = true;
@@ -20647,6 +20661,283 @@ describe("Spectator Lobby Direct Seat Claim & Rematch Prompt", () => {
       expect(root.querySelector("#btn-lobby-avatar-badge")).not.toBeNull();
     } finally {
       dispose();
+    }
+  });
+
+  it("recovers spectator from unanswered seat claim timeout, locks inputs while pending, and allows retry", () => {
+    vi.useFakeTimers();
+    type ClientCbs = Parameters<typeof createClientTransport>[0];
+    let capturedClientCallbacks: ClientCbs | null = null;
+    const claimSeatSpy = vi.fn(() => true);
+
+    vi.mocked(createClientTransport).mockImplementationOnce((callbacks) => {
+      capturedClientCallbacks = callbacks;
+      return {
+        status: "ready" as const,
+        isLocalTab: true,
+        reconnectState: { state: "idle", attempt: 0, maxAttempts: 3, reason: null },
+        connect: vi.fn(),
+        reconnect: vi.fn(() => true),
+        claimSeat: claimSeatSpy,
+        updateAvatar: vi.fn(() => true),
+        updateNickname: vi.fn(() => true),
+        submitGuess: vi.fn(async () => true),
+        leave: vi.fn(),
+        dispose: vi.fn(),
+      };
+    });
+
+    const dispose = mountNamesisApp(root);
+    try {
+      const codeInput = root.querySelector<HTMLInputElement>("#inp-room")!;
+      const nickInput = root.querySelector<HTMLInputElement>("#inp-nick")!;
+      codeInput.value = "TMO01";
+      codeInput.dispatchEvent(new Event("input", { bubbles: true }));
+      nickInput.value = "דנה";
+      nickInput.dispatchEvent(new Event("input", { bubbles: true }));
+      root.querySelector<HTMLButtonElement>("#btn-join-spectator")!.click();
+
+      const lobbyRoom = createRoomState("TMO01");
+      lobbyRoom.phase = "lobby";
+      lobbyRoom.version = 1;
+      lobbyRoom.players = {
+        p_host: makePlayer({ id: "p_host", nickname: "עומר", isHost: true }),
+      };
+      lobbyRoom.spectators = {
+        spec_tmo: {
+          id: "spec_tmo",
+          nickname: "דנה",
+          connected: true,
+          joinedAt: Date.now(),
+        },
+      };
+
+      capturedClientCallbacks!.onStatusChange("ready");
+      capturedClientCallbacks!.onJoinAck({
+        type: "JOIN_ACK",
+        playerId: "spec_tmo",
+        accepted: true,
+        role: "spectator",
+        assignedNickname: "דנה",
+        reconnectToken: "b".repeat(40),
+        room: lobbyRoom,
+      });
+
+      const claimBtn = root.querySelector<HTMLButtonElement>("#btn-claim-seat")!;
+      const claimNickInput = root.querySelector<HTMLInputElement>("#inp-spectator-claim-nick")!;
+      const claimAvatarBtn = root.querySelector<HTMLButtonElement>("#btn-spectator-claim-avatar")!;
+      expect(claimBtn.disabled).toBe(false);
+      expect(claimNickInput.disabled).toBe(false);
+      expect(claimAvatarBtn.disabled).toBe(false);
+
+      // Submit seat claim -> locks all claim controls
+      claimBtn.click();
+      expect(claimSeatSpy).toHaveBeenCalledTimes(1);
+      expect(claimBtn.disabled).toBe(true);
+      expect(claimNickInput.disabled).toBe(true);
+      expect(claimAvatarBtn.disabled).toBe(true);
+
+      // Duplicate Enter while pending is ignored
+      claimNickInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      expect(claimSeatSpy).toHaveBeenCalledTimes(1);
+
+      // Just before timeout -> still pending
+      vi.advanceTimersByTime(SEAT_CLAIM_TIMEOUT_MS - 1);
+      expect(claimBtn.disabled).toBe(true);
+      expect(claimNickInput.disabled).toBe(true);
+      expect(claimAvatarBtn.disabled).toBe(true);
+
+      // Timeout expires -> resets pending state, unlocks inputs, shows retry toast
+      vi.advanceTimersByTime(1);
+      expect(claimBtn.disabled).toBe(false);
+      expect(claimNickInput.disabled).toBe(false);
+      expect(claimAvatarBtn.disabled).toBe(false);
+      expect(root.querySelector("#toast-banner")?.textContent).toContain(t("app.seatClaimRetry"));
+
+      // Spectator can edit nickname and retry claiming seat
+      claimNickInput.value = "דנה2";
+      claimNickInput.dispatchEvent(new Event("input", { bubbles: true }));
+      claimBtn.click();
+      expect(claimSeatSpy).toHaveBeenCalledTimes(2);
+      expect(claimSeatSpy).toHaveBeenLastCalledWith("דנה2", expect.any(Object));
+      expect(claimBtn.disabled).toBe(true);
+      expect(claimNickInput.disabled).toBe(true);
+      expect(claimAvatarBtn.disabled).toBe(true);
+    } finally {
+      dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it("cancels seat claim timeout on promotion, room error, disconnect, non-ready status, and view teardown", () => {
+    const setupSpectatorInLobby = (roomCode: string) => {
+      type ClientCbs = Parameters<typeof createClientTransport>[0];
+      let capturedClientCallbacks: ClientCbs | null = null;
+      const claimSeatSpy = vi.fn(() => true);
+
+      vi.mocked(createClientTransport).mockImplementationOnce((callbacks) => {
+        capturedClientCallbacks = callbacks;
+        return {
+          status: "ready" as const,
+          isLocalTab: true,
+          reconnectState: { state: "idle", attempt: 0, maxAttempts: 3, reason: null },
+          connect: vi.fn(),
+          reconnect: vi.fn(() => true),
+          claimSeat: claimSeatSpy,
+          updateAvatar: vi.fn(() => true),
+          updateNickname: vi.fn(() => true),
+          submitGuess: vi.fn(async () => true),
+          leave: vi.fn(),
+          dispose: vi.fn(),
+        };
+      });
+
+      const dispose = mountNamesisApp(root);
+      const codeInput = root.querySelector<HTMLInputElement>("#inp-room")!;
+      const nickInput = root.querySelector<HTMLInputElement>("#inp-nick")!;
+      codeInput.value = roomCode;
+      codeInput.dispatchEvent(new Event("input", { bubbles: true }));
+      nickInput.value = "דנה";
+      nickInput.dispatchEvent(new Event("input", { bubbles: true }));
+      root.querySelector<HTMLButtonElement>("#btn-join-spectator")!.click();
+
+      const lobbyRoom = createRoomState(roomCode);
+      lobbyRoom.phase = "lobby";
+      lobbyRoom.version = 1;
+      lobbyRoom.players = {
+        p_host: makePlayer({ id: "p_host", nickname: "עומר", isHost: true }),
+      };
+      lobbyRoom.spectators = {
+        spec_cancel: {
+          id: "spec_cancel",
+          nickname: "דנה",
+          connected: true,
+          joinedAt: Date.now(),
+        },
+      };
+
+      capturedClientCallbacks!.onStatusChange("ready");
+      capturedClientCallbacks!.onJoinAck({
+        type: "JOIN_ACK",
+        playerId: "spec_cancel",
+        accepted: true,
+        role: "spectator",
+        assignedNickname: "דנה",
+        reconnectToken: "c".repeat(40),
+        room: lobbyRoom,
+      });
+
+      root.querySelector<HTMLButtonElement>("#btn-claim-seat")!.click();
+      expect(claimSeatSpy).toHaveBeenCalledTimes(1);
+
+      return {
+        callbacks: capturedClientCallbacks!,
+        lobbyRoom,
+        dispose,
+      };
+    };
+
+    vi.useFakeTimers();
+    try {
+      // 1. Promotion via ROOM_SYNC cancels timeout
+      {
+        const { callbacks, lobbyRoom, dispose } = setupSpectatorInLobby("CAN01");
+        try {
+          const promotedRoom = createRoomState("CAN01");
+          promotedRoom.phase = "lobby";
+          promotedRoom.version = 2;
+          promotedRoom.updatedAt = lobbyRoom.updatedAt + 100;
+          promotedRoom.players = {
+            ...lobbyRoom.players,
+            spec_cancel: makePlayer({ id: "spec_cancel", nickname: "דנה" }),
+          };
+          promotedRoom.spectators = {};
+          callbacks.onRoomSync(promotedRoom, Date.now());
+          expect(root.querySelector("#btn-claim-seat")).toBeNull();
+          expect(root.querySelector("#btn-edit-guest-nickname")).not.toBeNull();
+
+          vi.advanceTimersByTime(SEAT_CLAIM_TIMEOUT_MS + 100);
+          expect(root.querySelector("#toast-banner")?.textContent ?? "").not.toContain(
+            t("app.seatClaimRetry"),
+          );
+        } finally {
+          dispose();
+        }
+      }
+
+      // 2. Room error cancels timeout and unlocks inputs immediately
+      {
+        const { callbacks, dispose } = setupSpectatorInLobby("CAN02");
+        try {
+          callbacks.onError("ROOM_LOCKED", "החדר נעול");
+          expect(root.querySelector<HTMLButtonElement>("#btn-claim-seat")?.disabled).toBe(false);
+          expect(root.querySelector<HTMLInputElement>("#inp-spectator-claim-nick")?.disabled).toBe(
+            false,
+          );
+          expect(
+            root.querySelector<HTMLButtonElement>("#btn-spectator-claim-avatar")?.disabled,
+          ).toBe(false);
+
+          vi.advanceTimersByTime(SEAT_CLAIM_TIMEOUT_MS + 100);
+          expect(root.querySelector("#toast-banner")?.textContent ?? "").not.toContain(
+            t("app.seatClaimRetry"),
+          );
+        } finally {
+          dispose();
+        }
+      }
+
+      // 3. Host disconnect cancels timeout and resets pending state
+      {
+        const { callbacks, dispose } = setupSpectatorInLobby("CAN03");
+        try {
+          callbacks.onHostDisconnected();
+          expect(root.querySelector<HTMLInputElement>("#inp-spectator-claim-nick")?.disabled).toBe(
+            false,
+          );
+          expect(
+            root.querySelector<HTMLButtonElement>("#btn-spectator-claim-avatar")?.disabled,
+          ).toBe(false);
+
+          vi.advanceTimersByTime(SEAT_CLAIM_TIMEOUT_MS + 100);
+          expect(root.querySelector("#toast-banner")?.textContent ?? "").not.toContain(
+            t("app.seatClaimRetry"),
+          );
+        } finally {
+          dispose();
+        }
+      }
+
+      // 4. Non-ready peer status cancels timeout
+      {
+        const { callbacks, dispose } = setupSpectatorInLobby("CAN04");
+        try {
+          callbacks.onStatusChange("reconnecting");
+          expect(root.querySelector<HTMLInputElement>("#inp-spectator-claim-nick")?.disabled).toBe(
+            false,
+          );
+          expect(
+            root.querySelector<HTMLButtonElement>("#btn-spectator-claim-avatar")?.disabled,
+          ).toBe(false);
+
+          vi.advanceTimersByTime(SEAT_CLAIM_TIMEOUT_MS + 100);
+          expect(root.querySelector("#toast-banner")?.textContent ?? "").not.toContain(
+            t("app.seatClaimRetry"),
+          );
+        } finally {
+          dispose();
+        }
+      }
+
+      // 5. View teardown / dispose cancels timeout cleanly
+      {
+        const { dispose } = setupSpectatorInLobby("CAN05");
+        dispose();
+        expect(() => vi.advanceTimersByTime(SEAT_CLAIM_TIMEOUT_MS + 100)).not.toThrow();
+        expect(root.querySelector("#toast-banner")).toBeNull();
+      }
+    } finally {
+      vi.useRealTimers();
     }
   });
 });
