@@ -1141,7 +1141,7 @@ export function createLobbyScreen(
             savedGuestNickSelection.direction,
           );
         } catch {
-          // Ignore selection restoration errors on unsupported input types
+          // benign-catch: ignore selection restoration errors on unsupported input types
         }
       }
     }
