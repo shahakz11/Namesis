@@ -1,0 +1,7 @@
+or {
+  `try { $t } catch { $c }`,
+  `try { $t } catch { $c } finally { $f }`
+} as $stmt where {
+  not $stmt <: r"(?s).*\}\s*catch\s*\{\s*//\s*benign-catch:\s*\S.*",
+  register_diagnostic(span=$stmt, message="Avoid untagged bare `catch {}` blocks. Capture the error and call `reportDiagnostic(...)` (or `logRelayDiagnostic(...)` on the server), or annotate intentionally benign catches with `// benign-catch: <reason>` as the first line of the catch block.", severity="error")
+}

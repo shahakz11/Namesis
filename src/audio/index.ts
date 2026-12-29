@@ -58,6 +58,7 @@ function readPersistedMute(): boolean {
     if (typeof localStorage === "undefined") return false;
     return localStorage.getItem(AUDIO_MUTE_STORAGE_KEY) === "true";
   } catch {
+    // benign-catch: localStorage unavailable in restricted/private browsing
     return false;
   }
 }
@@ -67,7 +68,7 @@ function writePersistedMute(muted: boolean): void {
     if (typeof localStorage === "undefined") return;
     localStorage.setItem(AUDIO_MUTE_STORAGE_KEY, String(muted));
   } catch {
-    // Ignore storage quota or private-browsing errors
+    // benign-catch: ignore storage quota or private-browsing errors
   }
 }
 
@@ -190,6 +191,7 @@ export function createSoundController(): SoundController {
       audioCtx = new Ctor();
       return audioCtx;
     } catch {
+      // benign-catch: Web Audio API may be blocked or unavailable
       audioCtx = null;
       return null;
     }
@@ -205,7 +207,7 @@ export function createSoundController(): SoundController {
           });
         }
       } catch {
-        // Ignore resume errors
+        // benign-catch: ignore AudioContext resume errors before user gesture
       }
     }
   }
@@ -246,7 +248,7 @@ export function createSoundController(): SoundController {
           scheduleNote(ctx, baseTime, note);
         }
       } catch {
-        // Never let audio synthesis errors disrupt gameplay
+        // benign-catch: never let audio synthesis errors disrupt gameplay
       }
     },
 
@@ -264,7 +266,7 @@ export function createSoundController(): SoundController {
             }
           }
         } catch {
-          // Ignore close errors
+          // benign-catch: ignore AudioContext close errors during disposal
         }
       }
     },

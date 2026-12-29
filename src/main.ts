@@ -7,6 +7,7 @@ import {
   setLocale,
   type UiLocale,
 } from "@/i18n";
+import { classifyErrorKind, reportDiagnostic } from "@/telemetry/diagnostics";
 import { reportClientError, type TelemetryErrorKind } from "@/telemetry/errorReporter";
 import { initRumTelemetry } from "@/telemetry/rum";
 import { mountNamesisApp } from "@/ui/app";
@@ -74,7 +75,11 @@ export async function registerAppServiceWorker(
       scope: "/",
       updateViaCache: "none",
     });
-  } catch {
+  } catch (err) {
+    reportDiagnostic("app.sw_register", err, {
+      failureStage: "sw_register",
+      errorKind: classifyErrorKind(err),
+    });
     return null;
   }
 }
@@ -156,6 +161,7 @@ function readPreloadReloadTimestamp(): number | null {
     const parsed = Number(raw);
     return Number.isFinite(parsed) ? parsed : null;
   } catch {
+    // benign-catch: sessionStorage unavailable in restricted/private-browsing environments
     return null;
   }
 }
@@ -165,6 +171,7 @@ function writePreloadReloadTimestamp(timestamp: number): boolean {
     window.sessionStorage.setItem(PRELOAD_RELOAD_STORAGE_KEY, String(timestamp));
     return true;
   } catch {
+    // benign-catch: sessionStorage unavailable in restricted/private-browsing environments
     return false;
   }
 }
@@ -173,7 +180,7 @@ function clearPreloadReloadTimestamp(): void {
   try {
     window.sessionStorage.removeItem(PRELOAD_RELOAD_STORAGE_KEY);
   } catch {
-    // Ignore restricted sessionStorage environments
+    // benign-catch: ignore restricted sessionStorage environments
   }
 }
 
@@ -252,7 +259,7 @@ export function resolveRecoveryLocale(): UiLocale {
       return saved;
     }
   } catch {
-    // Ignore restricted localStorage environments (SecurityError)
+    // benign-catch: ignore restricted localStorage environments (SecurityError)
   }
 
   const docLocale = parseLocaleTag(document.documentElement?.lang);
@@ -340,6 +347,7 @@ function promoteRuntimeBannerPopover(banner: HTMLElement): void {
       try {
         isOpen = banner.matches(":popover-open");
       } catch {
+        // benign-catch: :popover-open selector unsupported in older browsers/jsdom
         isOpen = false;
       }
     }
@@ -347,7 +355,7 @@ function promoteRuntimeBannerPopover(banner: HTMLElement): void {
       try {
         banner.hidePopover();
       } catch {
-        // Ignore if already closed
+        // benign-catch: ignore if popover is already closed
       }
       delete banner.dataset.popoverOpen;
     }
@@ -356,6 +364,7 @@ function promoteRuntimeBannerPopover(banner: HTMLElement): void {
     banner.showPopover();
     banner.dataset.popoverOpen = "true";
   } catch {
+    // benign-catch: showPopover may fail when unsupported or banner is detached
     delete banner.dataset.popoverOpen;
   }
 }
@@ -365,7 +374,7 @@ function safeHideRuntimeBannerPopover(banner: HTMLElement): void {
     try {
       banner.hidePopover();
     } catch {
-      // Ignore if already closed
+      // benign-catch: ignore if popover is already closed
     }
   }
   delete banner.dataset.popoverOpen;
@@ -631,7 +640,7 @@ export function initAppBootstrap(options: BootstrapOptions = {}): () => void {
     try {
       swRegistration?.waiting?.postMessage({ type: "SKIP_WAITING" });
     } catch {
-      // Ignore postMessage failures on detached service workers
+      // benign-catch: ignore postMessage failures on detached service workers
     }
     event.preventDefault();
     reload();
@@ -654,8 +663,11 @@ export function initAppBootstrap(options: BootstrapOptions = {}): () => void {
       schedulePreloadGuardCleanup();
       try {
         disposeRum = initRumTelemetry();
-      } catch {
-        // Telemetry errors must never disrupt boot or gameplay
+      } catch (err) {
+        reportDiagnostic("app.rum_init", err, {
+          failureStage: "rum_init",
+          errorKind: classifyErrorKind(err),
+        });
       }
       void registerSw()
         .then((registration) => {
