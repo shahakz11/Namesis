@@ -26,14 +26,14 @@ Command details:
 - `npm ci` — installs dependencies from `package-lock.json` and runs `"prepare": "husky"` to configure `.husky/` git hooks.
 - `npm run audit:prod` — runs `npm audit --omit=dev --audit-level=high` against production dependencies (blocking check in `.github/workflows/dependency-audit.yml`).
 - `npm run audit` — runs `npm audit --audit-level=high` across all dependencies, blocking on high or critical advisories in production or `devDependencies` (blocking check in `.github/workflows/dependency-audit.yml`).
-- `npm run typecheck` — runs `tsc --noEmit` against the root `tsconfig.json`.
+- `npm run typecheck` — runs `tsc --noEmit && tsc --noEmit -p tsconfig.server.json` against both the root `tsconfig.json` and `tsconfig.server.json`.
 - `npm run check` — runs unified strict Biome linting, formatting, and import-order checks with warnings treated as errors (`biome check --error-on-warnings .`). Use `npm run lint` or `npm run format:check` for ad-hoc checks and `npm run format` to auto-format.
 - `npm test` — runs the Vitest unit test suite (`vitest run`).
 - `npm run build` — runs `tsc --noEmit && vite build && tsc -p tsconfig.server.json` (used for local bundling and Google Cloud Run deployments in `.github/workflows/deploy.yml`).
 - `npm run build:deploy` — runs `npm test && npm run build` (the test-gated deployment command configured in `.github/workflows/deploy.yml` and `vercel.json`).
 - `npx lint-staged` — runs the configured pre-commit checks against currently staged files (`lint-staged.config.mjs`).
 
-Both `npm run typecheck` and `npm run build` typecheck `src`, `server`, `tests`, and `vite.config.ts` with `tsc --noEmit`. All blocking commands (`npm run audit:prod`, `npm run audit`, `npm run typecheck`, `npm run check`, `npm test`, `npm run build`, and `npm run build:deploy`) must exit with status `0`.
+Both `npm run typecheck` and `npm run build` typecheck `src`, `server`, `tests`, and `vite.config.ts` with root `tsconfig.json`, and check `server/**/*.ts` (excluding `server/**/*.test.ts`) against `tsconfig.server.json`. All blocking commands (`npm run audit:prod`, `npm run audit`, `npm run typecheck`, `npm run check`, `npm test`, `npm run build`, and `npm run build:deploy`) must exit with status `0`.
 
 ## Pre-Commit Hooks
 
@@ -42,7 +42,7 @@ Running `npm install` (or `npm ci`) automatically runs `"prepare": "husky"` and 
 - On `git commit`, `.husky/pre-commit` executes `npx lint-staged` using `lint-staged.config.mjs`.
 - When Biome-supported files (`*.{js,jsx,mjs,cjs,ts,tsx,mts,cts,json,jsonc,css,html}`) are staged, `lint-staged` runs `biome check --error-on-warnings --no-errors-on-unmatched` (non-mutating strict lint, formatting, and import-order verification matching CI; files excluded by `biome.json` pass cleanly). If formatting checks fail, run `npm run format` to auto-format before committing.
 - When `.ts` or `.tsx` files are staged, `lint-staged` also runs:
-  1. `npm run typecheck` (full strict `tsc --noEmit` using `tsconfig.json`).
+  1. `npm run typecheck` (full strict `tsc --noEmit` using both `tsconfig.json` and `tsconfig.server.json`).
   2. `vitest related --run --passWithNoTests` on the staged files (runs only affected unit tests to keep commit latency low).
 - When commits touch only non-Biome files (e.g., Markdown docs, YAML, or static binary assets), Biome, typecheck, and Vitest are skipped so the commit completes immediately.
 - Any non-zero exit code aborts the commit. Do not bypass hooks or suppress check errors.
@@ -85,7 +85,7 @@ Production deployments in `.github/workflows/deploy.yml` (`deploy-production`) a
 
 ## Guardrails
 
-- Keep strict TypeScript compiler options in `tsconfig.json` intact.
+- Keep strict TypeScript compiler options in `tsconfig.json` and `tsconfig.server.json` intact.
 - Do not remove, skip, or weaken existing Vitest unit tests or Biome lint rules to mask failures.
 - Keep `.github/workflows/ci.yml` least-privilege (`permissions: contents: read`) and free of deployment secrets (Google Cloud Run deployment lives in `.github/workflows/deploy.yml`), and keep all workflows passing `actionlint`.
 - Keep required branch-protection check names in `.github/rulesets/main-branch-protection.json` aligned with the workflow check jobs (`CI Gate (All Tests & Builds)`, `Lint Gate (All Checks)`, `Deploy PR Verification Gate`, and `npm Audit`).
