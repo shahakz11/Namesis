@@ -74,7 +74,7 @@ function resolveGridColumnCount(gridEl: HTMLElement, compact: boolean): number {
         }
       }
     } catch {
-      // Fall through to matchMedia / default fallback
+      // benign-catch: fall through to matchMedia / default fallback
     }
   }
 
@@ -82,6 +82,7 @@ function resolveGridColumnCount(gridEl: HTMLElement, compact: boolean): number {
     try {
       return window.matchMedia(DESKTOP_GRID_MEDIA_QUERY).matches ? 8 : 4;
     } catch {
+      // benign-catch: matchMedia unavailable; fall back to 4 columns
       return 4;
     }
   }
