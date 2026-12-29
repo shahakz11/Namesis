@@ -1,0 +1,413 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  __getRumQueueSnapshotForTests,
+  __resetRumForTests,
+  DEFAULT_RUM_SAMPLE_RATE,
+  flushRumQueue,
+  formatRumScreenPhase,
+  getRumScreenPhase,
+  initRumTelemetry,
+  parseRumSampleRate,
+  type RumBatchPayload,
+  recordChunkLoad,
+  recordShardFetch,
+  resolveRumEndpoint,
+  sanitizeRumEvent,
+  sanitizeRumPayload,
+  setRumScreenPhase,
+  type WebVitalsMetricLike,
+  type WebVitalsModuleLike,
+} from "./rum";
+
+async function readBeaconBody(blobOrData: BodyInit | null | undefined): Promise<string> {
+  if (typeof blobOrData === "string") {
+    return blobOrData;
+  }
+  if (blobOrData instanceof Blob) {
+    if (typeof blobOrData.text === "function") {
+      return blobOrData.text();
+    }
+    return new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result ?? ""));
+      reader.onerror = () => reject(reader.error);
+      reader.readAsText(blobOrData);
+    });
+  }
+  return "";
+}
+
+describe("src/telemetry/rum client collector", () => {
+  beforeEach(() => {
+    __resetRumForTests();
+  });
+
+  afterEach(() => {
+    __resetRumForTests();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it("stays disabled by default in Vitest and stays no-op when endpoint is unset", () => {
+    const loadWebVitals = vi.fn();
+    const disposeDefault = initRumTelemetry({ endpoint: "/api/rum", sampleRate: 1, loadWebVitals });
+    recordChunkLoad("lobby", 42, "ok");
+    expect(__getRumQueueSnapshotForTests()).toHaveLength(0);
+    expect(loadWebVitals).not.toHaveBeenCalled();
+    disposeDefault();
+
+    const disposeNoEndpoint = initRumTelemetry({
+      allowInTest: true,
+      endpoint: "",
+      sampleRate: 1,
+      loadWebVitals,
+    });
+    recordChunkLoad("lobby", 42, "ok");
+    expect(__getRumQueueSnapshotForTests()).toHaveLength(0);
+    expect(loadWebVitals).not.toHaveBeenCalled();
+    disposeNoEndpoint();
+  });
+
+  it("parses sample rates and resolves privacy-safe endpoints (stripping query strings)", () => {
+    expect(parseRumSampleRate(undefined)).toBe(DEFAULT_RUM_SAMPLE_RATE);
+    expect(parseRumSampleRate("")).toBe(DEFAULT_RUM_SAMPLE_RATE);
+    expect(parseRumSampleRate("not-a-number")).toBe(DEFAULT_RUM_SAMPLE_RATE);
+    expect(parseRumSampleRate("-0.5")).toBe(0);
+    expect(parseRumSampleRate("2.5")).toBe(1);
+    expect(parseRumSampleRate("0.25")).toBe(0.25);
+
+    expect(resolveRumEndpoint(undefined)).toBeNull();
+    expect(resolveRumEndpoint("   ")).toBeNull();
+    expect(resolveRumEndpoint("//evil.example/rum")).toBeNull();
+    expect(resolveRumEndpoint("javascript:alert(1)")).toBeNull();
+    expect(resolveRumEndpoint("/api/rum?room=SECRET&nick=Dana#frag")).toBe("/api/rum");
+    expect(resolveRumEndpoint("https://namesis.app/api/rum?room=ABCD")).toBe(
+      "https://namesis.app/api/rum",
+    );
+  });
+
+  it("respects per-session sampling rate", () => {
+    const loadWebVitals = vi.fn();
+
+    // Unsampled (rng >= sampleRate)
+    const disposeUnsampled = initRumTelemetry({
+      allowInTest: true,
+      endpoint: "/api/rum",
+      sampleRate: 0.1,
+      rng: () => 0.25,
+      scheduleIdle: (cb) => {
+        cb();
+        return () => {};
+      },
+      loadWebVitals,
+    });
+    recordChunkLoad("lobby", 20, "ok");
+    expect(__getRumQueueSnapshotForTests()).toHaveLength(0);
+    expect(loadWebVitals).not.toHaveBeenCalled();
+    disposeUnsampled();
+
+    // Sampled (rng < sampleRate)
+    const disposeSampled = initRumTelemetry({
+      allowInTest: true,
+      endpoint: "/api/rum",
+      sampleRate: 0.1,
+      rng: () => 0.05,
+      scheduleIdle: (cb) => {
+        cb();
+        return () => {};
+      },
+      loadWebVitals: async () => ({
+        onLCP: vi.fn(),
+        onINP: vi.fn(),
+        onCLS: vi.fn(),
+        onFCP: vi.fn(),
+        onTTFB: vi.fn(),
+      }),
+    });
+    recordChunkLoad("lobby", 20, "ok");
+    expect(__getRumQueueSnapshotForTests()).toHaveLength(1);
+    disposeSampled();
+  });
+
+  it("dynamically subscribes to all 5 Core Web Vitals and tags events with coarse screen phase", async () => {
+    const callbacks: Record<string, (metric: WebVitalsMetricLike) => void> = {};
+    const mockVitalsModule: WebVitalsModuleLike = {
+      onLCP: vi.fn((cb) => {
+        callbacks["LCP"] = cb;
+      }),
+      onINP: vi.fn((cb) => {
+        callbacks["INP"] = cb;
+      }),
+      onCLS: vi.fn((cb) => {
+        callbacks["CLS"] = cb;
+      }),
+      onFCP: vi.fn((cb) => {
+        callbacks["FCP"] = cb;
+      }),
+      onTTFB: vi.fn((cb) => {
+        callbacks["TTFB"] = cb;
+      }),
+    };
+
+    const dispose = initRumTelemetry({
+      allowInTest: true,
+      endpoint: "/api/rum",
+      sampleRate: 1,
+      sessionId: "sess_test_123456",
+      scheduleIdle: (cb) => {
+        cb();
+        return () => {};
+      },
+      loadWebVitals: async () => mockVitalsModule,
+    });
+
+    await vi.waitFor(() => {
+      expect(mockVitalsModule.onLCP).toHaveBeenCalledTimes(1);
+      expect(mockVitalsModule.onINP).toHaveBeenCalledTimes(1);
+      expect(mockVitalsModule.onCLS).toHaveBeenCalledTimes(1);
+      expect(mockVitalsModule.onFCP).toHaveBeenCalledTimes(1);
+      expect(mockVitalsModule.onTTFB).toHaveBeenCalledTimes(1);
+    });
+
+    expect(getRumScreenPhase()).toBe("home");
+    callbacks["LCP"]?.({
+      name: "LCP",
+      value: 1420.567,
+      rating: "good",
+      delta: 1420.567,
+      navigationType: "navigate",
+    });
+
+    setRumScreenPhase("room", "results");
+    expect(getRumScreenPhase()).toBe("room:results");
+    expect(formatRumScreenPhase("home", "lobby")).toBe("home");
+
+    callbacks["CLS"]?.({
+      name: "CLS",
+      value: 0.04128,
+      rating: "good",
+      delta: 0.04128,
+    });
+    recordChunkLoad("results", 88.456, "ok");
+    recordShardFetch("IL", 34.123, "ok", 200);
+
+    const queue = __getRumQueueSnapshotForTests();
+    expect(queue).toHaveLength(4);
+    expect(queue[0]).toMatchObject({
+      kind: "vital",
+      name: "LCP",
+      value: 1420.57,
+      rating: "good",
+      delta: 1420.57,
+      navigationType: "navigate",
+      phase: "home",
+    });
+    expect(queue[1]).toMatchObject({
+      kind: "vital",
+      name: "CLS",
+      value: 0.0413,
+      rating: "good",
+      phase: "room:results",
+    });
+    expect(queue[2]).toMatchObject({
+      kind: "chunk",
+      chunk: "results",
+      durationMs: 88.46,
+      outcome: "ok",
+      phase: "room:results",
+    });
+    expect(queue[3]).toMatchObject({
+      kind: "shard",
+      country: "IL",
+      durationMs: 34.12,
+      outcome: "ok",
+      httpStatus: 200,
+      phase: "room:results",
+    });
+
+    dispose();
+  });
+
+  it("strips disallowed PII fields during sanitization before sending", () => {
+    const cleanedVital = sanitizeRumEvent({
+      kind: "vital",
+      name: "INP",
+      value: 120,
+      rating: "good",
+      phase: "room:input",
+      ts: 500,
+      nickname: "Dana",
+      roomCode: "ABC12",
+      url: "https://namesis.app/?room=ABC12",
+      userAgent: "Mozilla/5.0",
+      entries: [{ name: "https://namesis.app/?room=ABC12" }],
+    });
+    expect(cleanedVital).toEqual({
+      kind: "vital",
+      name: "INP",
+      value: 120,
+      rating: "good",
+      phase: "room:input",
+      ts: 500,
+    });
+
+    const payload = sanitizeRumPayload({
+      sessionId: "sess_clean_9999",
+      deviceClass: "mobile",
+      connectionType: "4g",
+      events: [
+        {
+          kind: "shard",
+          country: "US",
+          durationMs: 55,
+          outcome: "ok",
+          httpStatus: 200,
+          phase: "room:results",
+          ts: 1200,
+          rawName: "Mary",
+          nickname: "SecretPlayer",
+          roomCode: "XYZZY",
+        },
+      ],
+    });
+    const serialized = JSON.stringify(payload);
+    expect(serialized).not.toContain("Mary");
+    expect(serialized).not.toContain("SecretPlayer");
+    expect(serialized).not.toContain("XYZZY");
+    expect(serialized).not.toContain("userAgent");
+  });
+
+  it("flushes batched payloads via navigator.sendBeacon on visibilitychange (hidden) and pagehide", async () => {
+    const sendBeaconMock = vi.fn((_url: string, _data?: BodyInit | null) => true);
+    Object.defineProperty(navigator, "sendBeacon", {
+      value: sendBeaconMock,
+      configurable: true,
+      writable: true,
+    });
+    const fetchSpy = vi.fn();
+    vi.stubGlobal("fetch", fetchSpy);
+
+    const dispose = initRumTelemetry({
+      allowInTest: true,
+      endpoint: "/api/rum",
+      sampleRate: 1,
+      sessionId: "sess_beacon_1234",
+      scheduleIdle: () => () => {},
+    });
+
+    setRumScreenPhase("room", "lobby");
+    recordChunkLoad("lobby", 51.2, "ok");
+
+    Object.defineProperty(document, "visibilityState", {
+      value: "hidden",
+      configurable: true,
+    });
+    document.dispatchEvent(new Event("visibilitychange"));
+
+    expect(sendBeaconMock).toHaveBeenCalledTimes(1);
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(sendBeaconMock.mock.calls[0]?.[0]).toBe("/api/rum");
+
+    const parsed = JSON.parse(
+      await readBeaconBody(sendBeaconMock.mock.calls[0]?.[1]),
+    ) as RumBatchPayload;
+    expect(parsed.v).toBe(1);
+    expect(parsed.sessionId).toBe("sess_beacon_1234");
+    expect(parsed.events).toHaveLength(1);
+    expect(parsed.events[0]).toMatchObject({
+      kind: "chunk",
+      chunk: "lobby",
+      durationMs: 51.2,
+      outcome: "ok",
+      phase: "room:lobby",
+    });
+
+    // Queue is now empty, so a subsequent pagehide does not send an empty beacon
+    window.dispatchEvent(new Event("pagehide"));
+    expect(sendBeaconMock).toHaveBeenCalledTimes(1);
+
+    // Enqueue another event and flush on pagehide
+    recordShardFetch("US", 25, "http_error", 503);
+    window.dispatchEvent(new Event("pagehide"));
+    expect(sendBeaconMock).toHaveBeenCalledTimes(2);
+
+    dispose();
+  });
+
+  it("falls back to fetch with keepalive: true when sendBeacon is unavailable or returns false", () => {
+    Object.defineProperty(navigator, "sendBeacon", {
+      value: undefined,
+      configurable: true,
+      writable: true,
+    });
+    const fetchMock = vi.fn(() => Promise.resolve(new Response(null, { status: 202 })));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const dispose = initRumTelemetry({
+      allowInTest: true,
+      endpoint: "/api/rum",
+      sampleRate: 1,
+      sessionId: "sess_fetch_1234",
+      scheduleIdle: () => () => {},
+    });
+
+    recordChunkLoad("modals", 14.5, "ok");
+    flushRumQueue();
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/rum",
+      expect.objectContaining({
+        method: "POST",
+        keepalive: true,
+        credentials: "omit",
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+
+    // Also verify fallback when sendBeacon returns false
+    Object.defineProperty(navigator, "sendBeacon", {
+      value: vi.fn(() => false),
+      configurable: true,
+      writable: true,
+    });
+    recordChunkLoad("audio", 12, "error");
+    flushRumQueue();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    dispose();
+  });
+
+  it("silently swallows dynamic import and transport failures without throwing", async () => {
+    Object.defineProperty(navigator, "sendBeacon", {
+      value: vi.fn(() => {
+        throw new Error("sendBeacon blocked");
+      }),
+      configurable: true,
+      writable: true,
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => Promise.reject(new Error("Offline"))),
+    );
+
+    const dispose = initRumTelemetry({
+      allowInTest: true,
+      endpoint: "/api/rum",
+      sampleRate: 1,
+      scheduleIdle: (cb) => {
+        cb();
+        return () => {};
+      },
+      loadWebVitals: () => Promise.reject(new Error("Chunk failed")),
+    });
+
+    await Promise.resolve();
+    expect(() => {
+      recordChunkLoad("podium", 30, "ok");
+      flushRumQueue();
+    }).not.toThrow();
+
+    dispose();
+  });
+});

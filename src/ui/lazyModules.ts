@@ -7,6 +7,8 @@
  * a chunk has been loaded (or prefetched).
  */
 
+import { recordChunkLoad } from "@/telemetry/rum";
+
 type LobbyScreenModule = typeof import("./screens/lobby");
 type CountdownScreenModule = typeof import("./screens/countdown");
 type InputScreenModule = typeof import("./screens/input");
@@ -63,7 +65,16 @@ export interface LazyModuleLoader<T> {
   reset: () => void;
 }
 
-function createLazyModuleLoader<T>(importer: () => Promise<T>): LazyModuleLoader<T> {
+function nowPerfMs(): number {
+  return typeof performance !== "undefined" && typeof performance.now === "function"
+    ? performance.now()
+    : Date.now();
+}
+
+export function createLazyModuleLoader<T>(
+  chunkName: string,
+  importer: () => Promise<T>,
+): LazyModuleLoader<T> {
   let cached: T | null = null;
   let pending: Promise<T> | null = null;
 
@@ -72,16 +83,19 @@ function createLazyModuleLoader<T>(importer: () => Promise<T>): LazyModuleLoader
       return Promise.resolve(cached);
     }
     if (!pending) {
+      const startMs = nowPerfMs();
       pending = importer()
         .then((mod) => {
           if (!mod) {
             throw new Error("Deferred module failed to load");
           }
           cached = mod;
+          recordChunkLoad(chunkName, Math.max(0, nowPerfMs() - startMs), "ok");
           return mod;
         })
         .catch((err) => {
           pending = null;
+          recordChunkLoad(chunkName, Math.max(0, nowPerfMs() - startMs), "error");
           throw err;
         });
     }
@@ -109,63 +123,85 @@ function createLazyModuleLoader<T>(importer: () => Promise<T>): LazyModuleLoader
 }
 
 export const lobbyScreenLoader = createLazyModuleLoader<LobbyScreenModule>(
+  "lobby",
   () => import("./screens/lobby"),
 );
 export const countdownScreenLoader = createLazyModuleLoader<CountdownScreenModule>(
+  "countdown",
   () => import("./screens/countdown"),
 );
 export const inputScreenLoader = createLazyModuleLoader<InputScreenModule>(
+  "input",
   () => import("./screens/input"),
 );
 export const resultsScreenLoader = createLazyModuleLoader<ResultsScreenModule>(
+  "results",
   () => import("./screens/results"),
 );
 export const podiumScreenLoader = createLazyModuleLoader<PodiumScreenModule>(
+  "podium",
   () => import("./screens/podium"),
 );
-export const modalsLoader = createLazyModuleLoader<ModalsModule>(() => import("./modals"));
+export const modalsLoader = createLazyModuleLoader<ModalsModule>(
+  "modals",
+  () => import("./modals"),
+);
 export const hostTransportLoader = createLazyModuleLoader<HostTransportModule>(
+  "hostTransport",
   () => import("@/network/hostTransport"),
 );
 export const clientTransportLoader = createLazyModuleLoader<ClientTransportModule>(
+  "clientTransport",
   () => import("@/network/clientTransport"),
 );
 export const avatarPickerLoader = createLazyModuleLoader<AvatarPickerModule>(
+  "avatarPicker",
   () => import("./components/avatarPicker"),
 );
 export const nameInsightsCardLoader = createLazyModuleLoader<NameInsightsCardModule>(
+  "nameInsightsCard",
   () => import("./components/nameInsightsCard"),
 );
 export const nameInsightsDataLoader = createLazyModuleLoader<NameInsightsDataModule>(
+  "nameInsights",
   () => import("@/data/nameInsights"),
 );
 export const scoringLoader = createLazyModuleLoader<ScoringModule>(
+  "scoring",
   () => import("@/engine/scoring"),
 );
 export const databaseLoader = createLazyModuleLoader<DatabaseModule>(
+  "database",
   () => import("@/engine/database"),
 );
-export const botsLoader = createLazyModuleLoader<BotsModule>(() => import("@/engine/bots"));
+export const botsLoader = createLazyModuleLoader<BotsModule>("bots", () => import("@/engine/bots"));
 export const constraintsLoader = createLazyModuleLoader<ConstraintsModule>(
+  "constraints",
   () => import("@/engine/constraints"),
 );
 export const roomEngineLoader = createLazyModuleLoader<RoomEngineModule>(
+  "roomEngine",
   () => import("@/engine/room"),
 );
 export const dailyEngineLoader = createLazyModuleLoader<DailyEngineModule>(
+  "dailyEngine",
   () => import("@/engine/daily"),
 );
 export const reactionsLoader = createLazyModuleLoader<ReactionsModule>(
+  "reactions",
   () => import("./components/reactions"),
 );
-export const audioLoader = createLazyModuleLoader<AudioModule>(() => import("@/audio"));
+export const audioLoader = createLazyModuleLoader<AudioModule>("audio", () => import("@/audio"));
 export const hostStatusBannerLoader = createLazyModuleLoader<HostStatusBannerModule>(
+  "hostStatusBanner",
   () => import("./components/hostStatusBanner"),
 );
 export const dailyChallengeBannerLoader = createLazyModuleLoader<DailyChallengeBannerModule>(
+  "dailyChallengeBanner",
   () => import("./components/dailyChallengeBanner"),
 );
 export const soloCareerStripLoader = createLazyModuleLoader<SoloCareerStripModule>(
+  "soloCareerStrip",
   () => import("./components/soloCareerStrip"),
 );
 
