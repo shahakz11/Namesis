@@ -24,28 +24,14 @@ import {
 import type { PlayCueOptions, SoundController } from "@/audio";
 import { getLoadedNamesDb, NAMES_DB_COUNT } from "@/data/namesMeta";
 import {
-  getAllActiveConstraintIds,
-  normalizeCustomConstraintPool,
-  selectNextConstraint,
-} from "@/engine/constraints";
-import {
   DAILY_LAUNCH_DATE_KEY,
   DAILY_ROUNDS_COUNT,
-  generateDailyConstraints,
   getDailyDateKey,
   getDailyPuzzleNumber,
   isValidDailyDateKey,
-} from "@/engine/daily";
+} from "@/engine/dailyDate";
 import type { NameDatabase } from "@/engine/database";
 import { getCountryNormalizer } from "@/engine/normalize";
-import {
-  areAllActiveSubmitted,
-  createRoomState,
-  disambiguateNickname,
-  generateRoomCode,
-  getConnectedSpectatorCount,
-  sanitizeRoomForPeer,
-} from "@/engine/room";
 import {
   applyDocumentLocale,
   getLocale,
@@ -58,7 +44,6 @@ import {
 } from "@/i18n";
 import type { ClientReconnectState, ClientTransport } from "@/network/clientTransport";
 import type { HostTransport } from "@/network/hostTransport";
-import { INVALID_REJOIN_REASON } from "@/network/protocol";
 import {
   clearHostSession,
   clearPlayerSession,
@@ -80,6 +65,7 @@ import {
   savePlayerProfile,
   savePlayerSession,
 } from "@/network/storage";
+import { INVALID_REJOIN_REASON } from "@/network/storageKeys";
 import {
   buildDailyChallengeUrl,
   type DailyChallengeDeepLink,
@@ -141,7 +127,9 @@ import {
   audioLoader,
   botsLoader,
   clientTransportLoader,
+  constraintsLoader,
   countdownScreenLoader,
+  dailyEngineLoader,
   databaseLoader,
   hostStatusBannerLoader,
   hostTransportLoader,
@@ -152,6 +140,7 @@ import {
   podiumScreenLoader,
   reactionsLoader,
   resultsScreenLoader,
+  roomEngineLoader,
   scoringLoader,
 } from "./lazyModules";
 import type {
@@ -992,6 +981,7 @@ export function mountNamesisApp(
   let reconnectOverlay: HostReconnectOverlayHandle | null = null;
   let screenMountGeneration = 0;
   let transportGeneration = 0;
+  let hostSessionGeneration = 0;
   let modalGeneration = 0;
   let reconnectOverlayWanted = false;
   let latestReconnectOverlayState: HostReconnectOverlayState | null = null;
@@ -1609,7 +1599,10 @@ export function mountNamesisApp(
       headerRoomCodeLabel.textContent = room.code;
       headerRoomPill.setAttribute("aria-label", t("nav.inviteCodeAria", { code: room.code }));
       headerRoomPill.setAttribute("title", t("nav.inviteTitle"));
-      const spectatorCount = getConnectedSpectatorCount(room);
+      const roomEngine = roomEngineLoader.get();
+      const spectatorCount = roomEngine
+        ? roomEngine.getConnectedSpectatorCount(room)
+        : Object.values(room.spectators ?? {}).filter((s) => s.connected).length;
       headerSpectatorPill.hidden = spectatorCount <= 0;
       if (spectatorCount > 0) {
         headerSpectatorCountLabel.textContent = t("nav.specs", { count: spectatorCount });
@@ -2000,7 +1993,10 @@ export function mountNamesisApp(
     room.version += 1;
     room.updatedAt = Date.now();
     if (isSoloSession) return;
-    hostTransport?.broadcast(room, sanitizeRoomForPeer);
+    const roomEngine = roomEngineLoader.get();
+    if (roomEngine) {
+      hostTransport?.broadcast(room, roomEngine.sanitizeRoomForPeer);
+    }
     if (hostBatchDepth > 0) {
       if (options?.immediateStorage) {
         hostBatchPendingImmediateStorage = true;
@@ -2110,6 +2106,16 @@ export function mountNamesisApp(
   const startRound = (targetRound?: number): void => {
     if (!room || role !== "host") return;
 
+    const constraintsMod = constraintsLoader.get();
+    if (!constraintsMod) {
+      void constraintsLoader.load().then(() => {
+        if (!disposed && room && role === "host") {
+          startRound(targetRound);
+        }
+      });
+      return;
+    }
+
     if (countActivePlayers(room) < 2) {
       showToast(t("app.minPlayersToStart"));
       return;
@@ -2117,7 +2123,7 @@ export function mountNamesisApp(
 
     if (!activeDailyChallenge && room.settings.constraintMode === "custom") {
       const roomCountry = resolveGameCountry(room.settings.country);
-      const activeCustomPool = normalizeCustomConstraintPool(
+      const activeCustomPool = constraintsMod.normalizeCustomConstraintPool(
         room.settings.customConstraintPool,
         roomCountry,
       );
@@ -2166,8 +2172,8 @@ export function mountNamesisApp(
     const roomCountry = room.settings.country ?? DEFAULT_COUNTRY_CODE;
     const nextConstraint = activeDailyChallenge
       ? (activeDailyChallenge.constraints[room.round - 1] ??
-        selectNextConstraint(room, room.round, Math.random, roomCountry))
-      : selectNextConstraint(room, room.round, Math.random, roomCountry);
+        constraintsMod.selectNextConstraint(room, room.round, Math.random, roomCountry))
+      : constraintsMod.selectNextConstraint(room, room.round, Math.random, roomCountry);
     room.constraint = nextConstraint;
     room.roundConstraints = {
       ...(room.roundConstraints ?? {}),
@@ -2518,7 +2524,7 @@ export function mountNamesisApp(
     room.isPaused = false;
     room.roundEndsAt = Date.now() + remainingMs;
 
-    if (areAllActiveSubmitted(room) || remainingMs <= 0) {
+    if (roomEngineLoader.get()?.areAllActiveSubmitted(room) || remainingMs <= 0) {
       void finalizeRound();
       return;
     }
@@ -2732,7 +2738,7 @@ export function mountNamesisApp(
 
   const maybeAdvanceInputRound = (): void => {
     if (!room) return;
-    if (areAllActiveSubmitted(room)) {
+    if (roomEngineLoader.get()?.areAllActiveSubmitted(room)) {
       void finalizeRound();
     } else if (areAllActiveHumansSubmitted(room)) {
       fastForwardPendingBots();
@@ -3136,7 +3142,10 @@ export function mountNamesisApp(
       const existing = getOwnRecordValue(targetRoom.players, hId);
       const desired = rawNick.trim().slice(0, 18) || getDefaultHostNickname();
       hostNickname = desired;
-      const safeNick = disambiguateNickname(desired, targetRoom.players, hId, activeUiLocale);
+      const roomEngine = roomEngineLoader.get();
+      const safeNick = roomEngine
+        ? roomEngine.disambiguateNickname(desired, targetRoom.players, hId, activeUiLocale)
+        : desired;
       targetRoom.players[hId] = existing
         ? {
             ...existing,
@@ -3454,11 +3463,13 @@ export function mountNamesisApp(
           }
           broadcastHostRoom({ immediateStorage: true });
           patchActiveRoomView();
+          const roomEngine = roomEngineLoader.get();
+          if (!roomEngine) return reject("ROOM_INACTIVE");
           return {
             accepted: true,
             role: "player",
             assignedNickname: existing.nickname,
-            room: sanitizeRoomForPeer(room, playerId),
+            room: roomEngine.sanitizeRoomForPeer(room, playerId),
           };
         }
 
@@ -3475,11 +3486,13 @@ export function mountNamesisApp(
             syncHeaderChrome();
           }
           patchActiveRoomView();
+          const roomEngine = roomEngineLoader.get();
+          if (!roomEngine) return reject("ROOM_INACTIVE");
           return {
             accepted: true,
             role: "spectator",
             assignedNickname: existingSpectator.nickname,
-            room: sanitizeRoomForPeer(room, playerId),
+            room: roomEngine.sanitizeRoomForPeer(room, playerId),
           };
         }
 
@@ -3488,9 +3501,11 @@ export function mountNamesisApp(
           return reject("PLAYER_BLOCKED", { canSpectate: false });
         }
 
+        const roomEngine = roomEngineLoader.get();
+        if (!roomEngine) return reject("ROOM_INACTIVE");
         const allowSpectators = room.settings.allowSpectators !== false;
         const totalSpectators = Object.keys(room.spectators).length;
-        const connectedSpectators = getConnectedSpectatorCount(room);
+        const connectedSpectators = roomEngine.getConnectedSpectatorCount(room);
         const canAcceptSpectator = allowSpectators && totalSpectators < MAX_SPECTATORS_PER_ROOM;
 
         // 4. Explicit spectator join request
@@ -3507,7 +3522,7 @@ export function mountNamesisApp(
               spectatorCount: connectedSpectators,
             });
           }
-          const assignedNickname = disambiguateNickname(
+          const assignedNickname = roomEngine.disambiguateNickname(
             nickname || getDefaultSpectatorNickname(),
             room.players,
             undefined,
@@ -3529,7 +3544,7 @@ export function mountNamesisApp(
             accepted: true,
             role: "spectator",
             assignedNickname,
-            room: sanitizeRoomForPeer(room, playerId),
+            room: roomEngine.sanitizeRoomForPeer(room, playerId),
           };
         }
 
@@ -3547,7 +3562,7 @@ export function mountNamesisApp(
           });
         }
 
-        const assignedNickname = disambiguateNickname(
+        const assignedNickname = roomEngine.disambiguateNickname(
           nickname,
           room.players,
           undefined,
@@ -3582,7 +3597,7 @@ export function mountNamesisApp(
           accepted: true,
           role: "player",
           assignedNickname,
-          room: sanitizeRoomForPeer(room, playerId),
+          room: roomEngine.sanitizeRoomForPeer(room, playerId),
         };
       },
       onClientUpdateAvatar: (playerId, avatarEmoji, avatarColor) => {
@@ -3606,7 +3621,14 @@ export function mountNamesisApp(
         if (trimmed.length < 2) return;
         const target = getOwnRecordValue(room.players, playerId);
         if (!target || target.isHost || target.isBot) return;
-        const resolved = disambiguateNickname(trimmed, room.players, playerId, activeUiLocale);
+        const roomEngine = roomEngineLoader.get();
+        if (!roomEngine) return;
+        const resolved = roomEngine.disambiguateNickname(
+          trimmed,
+          room.players,
+          playerId,
+          activeUiLocale,
+        );
         if (target.nickname === resolved && trimmed === resolved) return;
         target.nickname = resolved;
         broadcastHostRoom();
@@ -3630,6 +3652,8 @@ export function mountNamesisApp(
           reason: localizeJoinRejectCode(reasonCode, false),
         });
         if (!room || role !== "host") return rejectClaim("ROOM_INACTIVE");
+        const roomEngine = roomEngineLoader.get();
+        if (!roomEngine) return rejectClaim("ROOM_INACTIVE");
         if (!isSafeIdentifier(playerId, 2, 64)) return rejectClaim("INVALID_PLAYER_ID");
         if (isReservedLocalPlayerId(playerId)) return rejectClaim("RESERVED_PLAYER_ID");
         if (room.phase !== "lobby") return rejectClaim("CLAIM_SEAT_LOBBY_ONLY");
@@ -3649,7 +3673,7 @@ export function mountNamesisApp(
           return rejectClaim("ROOM_FULL");
         }
 
-        const assignedNickname = disambiguateNickname(
+        const assignedNickname = roomEngine.disambiguateNickname(
           desiredNickname,
           room.players,
           undefined,
@@ -3686,7 +3710,7 @@ export function mountNamesisApp(
           accepted: true,
           role: "player",
           assignedNickname,
-          room: sanitizeRoomForPeer(room, playerId),
+          room: roomEngine.sanitizeRoomForPeer(room, playerId),
         };
       },
       onClientSubmit: (playerId, targetRound, guess) => {
@@ -3782,6 +3806,44 @@ export function mountNamesisApp(
     );
   };
 
+  const showSessionLoadRecovery = (recoveryKey: string, onRetry: () => void): void => {
+    if (mountedView?.key === recoveryKey && mountedView.recovery) {
+      mountedView.recovery.setBusy(false);
+      mountedView.recovery.resetAnnouncement();
+      mountedView.recovery.announceError();
+      showToast(t("app.screenLoadErr"));
+      return;
+    }
+    const hadPreviousView = mountedView !== null;
+    const recoveryView = createScreenRecoveryCard({
+      onRetry: () => {
+        if (disposed) return;
+        recoveryView.setBusy(true);
+        onRetry();
+      },
+      onReturnHome: () => {
+        sound.unlock();
+        leaveToHome();
+      },
+      onReloadPage: () => {
+        reloadPage();
+      },
+    });
+    unmountCurrentView();
+    screenMount.replaceChildren(recoveryView.element);
+    mountedView = {
+      key: recoveryKey,
+      screen: "room",
+      phase: "lobby",
+      round: 0,
+      recovery: recoveryView,
+    };
+    resetWindowScroll();
+    focusMountedScreen(hadPreviousView);
+    recoveryView.announceError();
+    showToast(t("app.screenLoadErr"));
+  };
+
   const blockOfflinePartyAction = (): boolean => {
     if (!connectivity.isOffline()) return false;
     sound.unlock();
@@ -3809,154 +3871,191 @@ export function mountNamesisApp(
     teardownTransports();
     clearKickBlocklist();
 
-    const code = generateRoomCode();
-    const preserved = !options.soloMode ? options.preserveFromSolo : undefined;
-    const sessionCountry: GameCountry = preserved
-      ? resolveGameCountry(preserved.settings.country)
-      : resolveGameCountry(options.dailyChallenge?.country ?? selectedHomeCountry);
+    const finishCreateHostSession = (
+      roomEngineMod: typeof import("@/engine/room"),
+      dailyEngineMod: typeof import("@/engine/daily") | null,
+    ): void => {
+      const code = roomEngineMod.generateRoomCode();
+      const preserved = !options.soloMode ? options.preserveFromSolo : undefined;
+      const sessionCountry: GameCountry = preserved
+        ? resolveGameCountry(preserved.settings.country)
+        : resolveGameCountry(options.dailyChallenge?.country ?? selectedHomeCountry);
 
-    // Begin loading the active country's names dataset in parallel
-    void ensureHostDb(sessionCountry).catch(() => {
-      if (!disposed && screen === "room" && role === "host") {
-        showToast(t("app.namesDbLoadErr"));
-      }
-    });
-
-    const initialSettings: Partial<GameSettings> = options.dailyChallenge
-      ? {
-          country: sessionCountry,
-          hostPlays: true,
-          roundsCount: DAILY_ROUNDS_COUNT,
-          roundDurationSec: 30,
-          constraintMode: "classic",
-          botDifficulty: "medium",
+      // Begin loading the active country's names dataset in parallel
+      void ensureHostDb(sessionCountry).catch(() => {
+        if (!disposed && screen === "room" && role === "host") {
+          showToast(t("app.namesDbLoadErr"));
         }
-      : preserved
+      });
+
+      const initialSettings: Partial<GameSettings> = options.dailyChallenge
         ? {
-            ...preserved.settings,
             country: sessionCountry,
-            customConstraintPool: preserved.settings.customConstraintPool
-              ? [...preserved.settings.customConstraintPool]
-              : undefined,
             hostPlays: true,
-          }
-        : {
-            country: sessionCountry,
-            hostPlays: options.soloMode,
+            roundsCount: DAILY_ROUNDS_COUNT,
+            roundDurationSec: 30,
+            constraintMode: "classic",
             botDifficulty: "medium",
-          };
-    const newRoom = createRoomState(code, initialSettings);
-
-    role = "host";
-    room = newRoom;
-    screen = "room";
-    isSoloSession = options.soloMode;
-    scoringLoader.prefetch();
-    botsLoader.prefetch();
-    if (!options.soloMode) {
-      hostStatusBannerLoader.prefetch();
-      reactionsLoader.prefetch();
-    }
-    const newRoomCountry = newRoom.settings.country ?? DEFAULT_COUNTRY_CODE;
-    activeDailyChallenge = options.dailyChallenge
-      ? {
-          dateKey: options.dailyChallenge.dateKey,
-          puzzleNumber: options.dailyChallenge.puzzleNumber,
-          constraints: generateDailyConstraints(options.dailyChallenge.dateKey, newRoomCountry),
-          challenger: options.dailyChallenge.challenger ?? null,
-        }
-      : null;
-    lastDailyPodiumInfo = null;
-    lastSoloPodiumRecord = null;
-    lastSoloMatchRarest = null;
-    peerStatus = options.soloMode ? "offline" : "connecting";
-    hostDisconnected = false;
-    hostHadConnectionDrop = false;
-    pendingPlayerSubmitRound = null;
-    submittedSoundRound = -1;
-    previousRanks = new Map();
-
-    if (options.soloMode) {
-      const providedNick =
-        typeof options.initialNickname === "string"
-          ? options.initialNickname.trim().slice(0, 18)
-          : "";
-      const savedProfileNick = loadPlayerProfile().nickname;
-      const effectiveSavedNick = providedNick || savedProfileNick || "";
-      if (providedNick) {
-        preferredNickname = providedNick;
-        savePlayerProfile({ nickname: providedNick });
-      }
-      soloNicknameInputValue = effectiveSavedNick;
-      const nick = effectiveSavedNick || t("app.defaultPlayerNick");
-      ensureHostPlayer(newRoom, true, nick);
-      const populateSoloBots = (botsMod: typeof import("@/engine/bots")): void => {
-        for (let i = 0; i < 3; i += 1) {
-          const bot = botsMod.createBotPlayer(
-            newRoom.players,
-            "medium",
-            false,
-            newRoom.settings.country,
-            activeUiLocale,
-          );
-          if (bot) {
-            newRoom.players[bot.id] = bot;
           }
-        }
-      };
-      const syncBots = botsLoader.get();
-      if (syncBots) {
-        populateSoloBots(syncBots);
-        if (activeDailyChallenge) {
-          startRound();
-        } else {
-          syncScreenView();
-        }
-      } else {
-        const targetRoomCode = newRoom.code;
-        if (!activeDailyChallenge) {
-          syncScreenView();
-        }
-        void botsLoader
-          .load()
-          .then((botsMod) => {
-            if (disposed || !room || role !== "host" || room.code !== targetRoomCode) return;
-            populateSoloBots(botsMod);
-            if (activeDailyChallenge) {
-              startRound();
-            } else {
-              mountedView?.lobby?.patch(room, peerStatus);
+        : preserved
+          ? {
+              ...preserved.settings,
+              country: sessionCountry,
+              customConstraintPool: preserved.settings.customConstraintPool
+                ? [...preserved.settings.customConstraintPool]
+                : undefined,
+              hostPlays: true,
             }
-          })
-          .catch(() => {
-            if (disposed || !room || role !== "host" || room.code !== targetRoomCode) return;
-            if (activeDailyChallenge) {
-              leaveToHome();
-            }
-            showToast(t("app.botsLoadErr"));
-          });
+          : {
+              country: sessionCountry,
+              hostPlays: options.soloMode,
+              botDifficulty: "medium",
+            };
+      const newRoom = roomEngineMod.createRoomState(code, initialSettings);
+
+      role = "host";
+      room = newRoom;
+      screen = "room";
+      isSoloSession = options.soloMode;
+      scoringLoader.prefetch();
+      botsLoader.prefetch();
+      if (!options.soloMode) {
+        hostStatusBannerLoader.prefetch();
+        reactionsLoader.prefetch();
       }
+      const newRoomCountry = newRoom.settings.country ?? DEFAULT_COUNTRY_CODE;
+      activeDailyChallenge =
+        options.dailyChallenge && dailyEngineMod
+          ? {
+              dateKey: options.dailyChallenge.dateKey,
+              puzzleNumber: options.dailyChallenge.puzzleNumber,
+              constraints: dailyEngineMod.generateDailyConstraints(
+                options.dailyChallenge.dateKey,
+                newRoomCountry,
+              ),
+              challenger: options.dailyChallenge.challenger ?? null,
+            }
+          : null;
+      lastDailyPodiumInfo = null;
+      lastSoloPodiumRecord = null;
+      lastSoloMatchRarest = null;
+      peerStatus = options.soloMode ? "offline" : "connecting";
+      hostDisconnected = false;
+      hostHadConnectionDrop = false;
+      pendingPlayerSubmitRound = null;
+      submittedSoundRound = -1;
+      previousRanks = new Map();
+
+      if (options.soloMode) {
+        const providedNick =
+          typeof options.initialNickname === "string"
+            ? options.initialNickname.trim().slice(0, 18)
+            : "";
+        const savedProfileNick = loadPlayerProfile().nickname;
+        const effectiveSavedNick = providedNick || savedProfileNick || "";
+        if (providedNick) {
+          preferredNickname = providedNick;
+          savePlayerProfile({ nickname: providedNick });
+        }
+        soloNicknameInputValue = effectiveSavedNick;
+        const nick = effectiveSavedNick || t("app.defaultPlayerNick");
+        ensureHostPlayer(newRoom, true, nick);
+        const populateSoloBots = (botsMod: typeof import("@/engine/bots")): void => {
+          for (let i = 0; i < 3; i += 1) {
+            const bot = botsMod.createBotPlayer(
+              newRoom.players,
+              "medium",
+              false,
+              newRoom.settings.country,
+              activeUiLocale,
+            );
+            if (bot) {
+              newRoom.players[bot.id] = bot;
+            }
+          }
+        };
+        const syncBots = botsLoader.get();
+        if (syncBots) {
+          populateSoloBots(syncBots);
+          if (activeDailyChallenge) {
+            startRound();
+          } else {
+            syncScreenView();
+          }
+        } else {
+          const targetRoomCode = newRoom.code;
+          if (!activeDailyChallenge) {
+            syncScreenView();
+          }
+          void botsLoader
+            .load()
+            .then((botsMod) => {
+              if (disposed || !room || role !== "host" || room.code !== targetRoomCode) return;
+              populateSoloBots(botsMod);
+              if (activeDailyChallenge) {
+                startRound();
+              } else {
+                mountedView?.lobby?.patch(room, peerStatus);
+              }
+            })
+            .catch(() => {
+              if (disposed || !room || role !== "host" || room.code !== targetRoomCode) return;
+              if (activeDailyChallenge) {
+                leaveToHome();
+              }
+              showToast(t("app.botsLoadErr"));
+            });
+        }
+        return;
+      }
+
+      if (preserved) {
+        const preservedNick = preserved.nickname.trim().slice(0, 18) || getDefaultHostNickname();
+        ensureHostPlayer(newRoom, true, preservedNick);
+      } else {
+        localPlayerId = null;
+        hostNickname = getDefaultHostNickname();
+      }
+
+      lobbyScreenLoader.prefetch();
+      startDeferredHostTransport((transport) => {
+        transport.start(newRoom.code);
+      });
+
+      broadcastHostRoom({ immediateStorage: true });
+      syncScreenView();
+      if (preserved) {
+        showToast(t("app.partyOpened"));
+      }
+    };
+
+    const syncRoomEngine = roomEngineLoader.get();
+    const syncConstraints = constraintsLoader.get();
+    const syncDailyEngine = options.dailyChallenge ? dailyEngineLoader.get() : null;
+    if (syncRoomEngine && syncConstraints && (!options.dailyChallenge || syncDailyEngine)) {
+      finishCreateHostSession(syncRoomEngine, syncDailyEngine);
       return;
     }
 
-    if (preserved) {
-      const preservedNick = preserved.nickname.trim().slice(0, 18) || getDefaultHostNickname();
-      ensureHostPlayer(newRoom, true, preservedNick);
-    } else {
-      localPlayerId = null;
-      hostNickname = getDefaultHostNickname();
-    }
-
-    lobbyScreenLoader.prefetch();
-    startDeferredHostTransport((transport) => {
-      transport.start(newRoom.code);
-    });
-
-    broadcastHostRoom({ immediateStorage: true });
-    syncScreenView();
-    if (preserved) {
-      showToast(t("app.partyOpened"));
-    }
+    const sessionGen = ++hostSessionGeneration;
+    scoringLoader.prefetch();
+    botsLoader.prefetch();
+    void Promise.all([
+      roomEngineLoader.load(),
+      constraintsLoader.load(),
+      options.dailyChallenge ? dailyEngineLoader.load() : Promise.resolve(null),
+    ]).then(
+      ([roomEngineMod, _constraintsMod, dailyEngineMod]) => {
+        if (disposed || sessionGen !== hostSessionGeneration) return;
+        finishCreateHostSession(roomEngineMod, dailyEngineMod);
+      },
+      () => {
+        if (disposed || sessionGen !== hostSessionGeneration) return;
+        showSessionLoadRecovery("recovery:session:create", () => {
+          createHostSession(options);
+        });
+      },
+    );
   };
 
   const resumeHostSession = (saved: SavedHostSession): void => {
@@ -3964,158 +4063,181 @@ export function mountNamesisApp(
     sound.unlock();
     teardownTransports();
 
-    const restoredRoom = JSON.parse(JSON.stringify(saved.room)) as RoomState;
-    restoredRoom.settings = {
-      ...restoredRoom.settings,
-      country: resolveGameCountry(restoredRoom.settings?.country),
-    };
-    // Begin loading the restored room's country dataset in parallel
-    void ensureHostDb(restoredRoom.settings.country).catch(() => {
-      if (!disposed && screen === "room" && role === "host") {
-        showToast(t("app.namesDbLoadErr"));
+    const finishResumeHostSession = (): void => {
+      const restoredRoom = JSON.parse(JSON.stringify(saved.room)) as RoomState;
+      restoredRoom.settings = {
+        ...restoredRoom.settings,
+        country: resolveGameCountry(restoredRoom.settings?.country),
+      };
+      // Begin loading the restored room's country dataset in parallel
+      void ensureHostDb(restoredRoom.settings.country).catch(() => {
+        if (!disposed && screen === "room" && role === "host") {
+          showToast(t("app.namesDbLoadErr"));
+        }
+      });
+      restoredRoom.isLocked = Boolean(restoredRoom.isLocked);
+      restoredRoom.spectators = restoredRoom.spectators ?? {};
+      clearKickBlocklist();
+      for (const player of Object.values(restoredRoom.players)) {
+        if (!player.isBot && !player.isHost) {
+          player.connected = false;
+        } else {
+          player.connected = true;
+        }
       }
-    });
-    restoredRoom.isLocked = Boolean(restoredRoom.isLocked);
-    restoredRoom.spectators = restoredRoom.spectators ?? {};
-    clearKickBlocklist();
-    for (const player of Object.values(restoredRoom.players)) {
-      if (!player.isBot && !player.isHost) {
-        player.connected = false;
+      for (const spectator of Object.values(restoredRoom.spectators)) {
+        spectator.connected = false;
+      }
+
+      role = "host";
+      room = restoredRoom;
+      screen = "room";
+      isSoloSession = false;
+      activeDailyChallenge = null;
+      lastDailyPodiumInfo = null;
+      lastSoloPodiumRecord = null;
+      lastSoloMatchRarest = null;
+      peerStatus = "connecting";
+      hostDisconnected = false;
+      hostHadConnectionDrop = false;
+      pendingPlayerSubmitRound = null;
+      submittedSoundRound = -1;
+      hostNickname = saved.hostNickname || getDefaultHostNickname();
+      if (restoredRoom.settings.hostPlays) {
+        const defaultHostId = hostPlayerIdFor(restoredRoom.code);
+        if (saved.localPlayerId && getOwnRecordValue(restoredRoom.players, saved.localPlayerId)) {
+          localPlayerId = saved.localPlayerId;
+        } else if (getOwnRecordValue(restoredRoom.players, defaultHostId)) {
+          localPlayerId = defaultHostId;
+        } else {
+          localPlayerId = saved.localPlayerId;
+        }
       } else {
-        player.connected = true;
+        localPlayerId = null;
       }
-    }
-    for (const spectator of Object.values(restoredRoom.spectators)) {
-      spectator.connected = false;
-    }
 
-    role = "host";
-    room = restoredRoom;
-    screen = "room";
-    isSoloSession = false;
-    activeDailyChallenge = null;
-    lastDailyPodiumInfo = null;
-    lastSoloPodiumRecord = null;
-    lastSoloMatchRarest = null;
-    peerStatus = "connecting";
-    hostDisconnected = false;
-    hostHadConnectionDrop = false;
-    pendingPlayerSubmitRound = null;
-    submittedSoundRound = -1;
-    hostNickname = saved.hostNickname || getDefaultHostNickname();
-    if (restoredRoom.settings.hostPlays) {
-      const defaultHostId = hostPlayerIdFor(restoredRoom.code);
-      if (saved.localPlayerId && getOwnRecordValue(restoredRoom.players, saved.localPlayerId)) {
-        localPlayerId = saved.localPlayerId;
-      } else if (getOwnRecordValue(restoredRoom.players, defaultHostId)) {
-        localPlayerId = defaultHostId;
-      } else {
-        localPlayerId = saved.localPlayerId;
-      }
-    } else {
-      localPlayerId = null;
-    }
+      scoringLoader.prefetch();
+      hostStatusBannerLoader.prefetch();
+      reactionsLoader.prefetch();
+      const scoringForResume = scoringLoader.get();
+      previousRanks = scoringForResume
+        ? new Map(
+            scoringForResume
+              .rankLeaderboard(
+                Object.values(restoredRoom.players),
+                undefined,
+                restoredRoom.settings.country,
+              )
+              .map((e) => [e.player.id, e.rank]),
+          )
+        : new Map();
 
-    scoringLoader.prefetch();
-    hostStatusBannerLoader.prefetch();
-    reactionsLoader.prefetch();
-    const scoringForResume = scoringLoader.get();
-    previousRanks = scoringForResume
-      ? new Map(
-          scoringForResume
-            .rankLeaderboard(
-              Object.values(restoredRoom.players),
-              undefined,
-              restoredRoom.settings.country,
-            )
-            .map((e) => [e.player.id, e.rank]),
-        )
-      : new Map();
+      startDeferredHostTransport((transport) => {
+        transport.start(
+          restoredRoom.code,
+          saved.relayHostToken,
+          saved.relayPlayerSenders,
+          saved.playerReconnectTokens,
+        );
+      });
 
-    startDeferredHostTransport((transport) => {
-      transport.start(
-        restoredRoom.code,
-        saved.relayHostToken,
-        saved.relayPlayerSenders,
-        saved.playerReconnectTokens,
-      );
-    });
-
-    if (restoredRoom.phase === "finalizing") {
-      restoredRoom.isFinalizingRound = false;
-      restoredRoom.scoringError = null;
-      restoredRoom.isPaused = false;
-      restoredRoom.roundRemainingMs = 0;
-      roundExtensionsUsed = 0;
-      pendingFlushBotsOnRetry = false;
-      syncScreenView();
-      void finalizeRound({ allowRetry: true });
-      return;
-    }
-
-    if (restoredRoom.phase === "countdown") {
-      const totalMs = Math.max(1, restoredRoom.settings.countdownSec) * 1000;
-      const remainingMs = Math.min(totalMs, computeSyncedRemainingMs(restoredRoom));
-      restoredRoom.isPaused = false;
-      restoredRoom.roundRemainingMs = remainingMs;
-      restoredRoom.roundTotalDurationMs = totalMs;
-      restoredRoom.roundEndsAt = Date.now() + remainingMs;
-      roundExtensionsUsed = 0;
-      broadcastHostRoom({ immediateStorage: true });
-      syncScreenView();
-      if (remainingMs <= 0) {
-        beginInputPhase(restoredRoom.roundToken);
-      } else {
-        startSyncedPhaseTimer("countdown", remainingMs, totalMs, restoredRoom.roundToken);
-      }
-      return;
-    }
-
-    if (restoredRoom.phase === "input") {
-      const baseDurationMs = restoredRoom.settings.roundDurationSec * 1000;
-      const totalMs =
-        restoredRoom.roundTotalDurationMs > 0 ? restoredRoom.roundTotalDurationMs : baseDurationMs;
-      restoredRoom.roundTotalDurationMs = totalMs;
-      roundExtensionsUsed = Math.max(
-        0,
-        Math.min(
-          MAX_ROUND_EXTENSIONS,
-          Math.round(Math.max(0, totalMs - baseDurationMs) / ROUND_EXTENSION_MS),
-        ),
-      );
-      if (restoredRoom.isPaused) {
-        const remainingMs = Math.max(0, Math.min(totalMs, restoredRoom.roundRemainingMs));
-        restoredRoom.roundRemainingMs = remainingMs;
-        restoredRoom.roundEndsAt = null;
-        broadcastHostRoom({ immediateStorage: true });
+      if (restoredRoom.phase === "finalizing") {
+        restoredRoom.isFinalizingRound = false;
+        restoredRoom.scoringError = null;
+        restoredRoom.isPaused = false;
+        restoredRoom.roundRemainingMs = 0;
+        roundExtensionsUsed = 0;
+        pendingFlushBotsOnRetry = false;
         syncScreenView();
-        mountedView?.input?.updateTimer(remainingMs, totalMs);
-        const botWindowSec = Math.max(2, Math.ceil(remainingMs / 1000));
-        scheduleBotSubmissions(restoredRoom.roundToken, botWindowSec);
+        void finalizeRound({ allowRetry: true });
         return;
       }
-      const remainingMs = Math.min(totalMs, computeSyncedRemainingMs(restoredRoom));
-      restoredRoom.roundRemainingMs = remainingMs;
-      restoredRoom.roundEndsAt = Date.now() + remainingMs;
+
+      if (restoredRoom.phase === "countdown") {
+        const totalMs = Math.max(1, restoredRoom.settings.countdownSec) * 1000;
+        const remainingMs = Math.min(totalMs, computeSyncedRemainingMs(restoredRoom));
+        restoredRoom.isPaused = false;
+        restoredRoom.roundRemainingMs = remainingMs;
+        restoredRoom.roundTotalDurationMs = totalMs;
+        restoredRoom.roundEndsAt = Date.now() + remainingMs;
+        roundExtensionsUsed = 0;
+        broadcastHostRoom({ immediateStorage: true });
+        syncScreenView();
+        if (remainingMs <= 0) {
+          beginInputPhase(restoredRoom.roundToken);
+        } else {
+          startSyncedPhaseTimer("countdown", remainingMs, totalMs, restoredRoom.roundToken);
+        }
+        return;
+      }
+
+      if (restoredRoom.phase === "input") {
+        const baseDurationMs = restoredRoom.settings.roundDurationSec * 1000;
+        const totalMs =
+          restoredRoom.roundTotalDurationMs > 0
+            ? restoredRoom.roundTotalDurationMs
+            : baseDurationMs;
+        restoredRoom.roundTotalDurationMs = totalMs;
+        roundExtensionsUsed = Math.max(
+          0,
+          Math.min(
+            MAX_ROUND_EXTENSIONS,
+            Math.round(Math.max(0, totalMs - baseDurationMs) / ROUND_EXTENSION_MS),
+          ),
+        );
+        if (restoredRoom.isPaused) {
+          const remainingMs = Math.max(0, Math.min(totalMs, restoredRoom.roundRemainingMs));
+          restoredRoom.roundRemainingMs = remainingMs;
+          restoredRoom.roundEndsAt = null;
+          broadcastHostRoom({ immediateStorage: true });
+          syncScreenView();
+          mountedView?.input?.updateTimer(remainingMs, totalMs);
+          const botWindowSec = Math.max(2, Math.ceil(remainingMs / 1000));
+          scheduleBotSubmissions(restoredRoom.roundToken, botWindowSec);
+          return;
+        }
+        const remainingMs = Math.min(totalMs, computeSyncedRemainingMs(restoredRoom));
+        restoredRoom.roundRemainingMs = remainingMs;
+        restoredRoom.roundEndsAt = Date.now() + remainingMs;
+        broadcastHostRoom({ immediateStorage: true });
+        syncScreenView();
+        mountedView?.input?.focusInput();
+        if (remainingMs <= 0) {
+          void finalizeRound();
+        } else {
+          startSyncedPhaseTimer("input", remainingMs, totalMs, restoredRoom.roundToken);
+          const botWindowSec = Math.min(
+            Math.ceil(totalMs / 1000),
+            Math.max(2, Math.ceil(remainingMs / 1000)),
+          );
+          scheduleBotSubmissions(restoredRoom.roundToken, botWindowSec);
+        }
+        return;
+      }
+
+      roundExtensionsUsed = 0;
       broadcastHostRoom({ immediateStorage: true });
       syncScreenView();
-      mountedView?.input?.focusInput();
-      if (remainingMs <= 0) {
-        void finalizeRound();
-      } else {
-        startSyncedPhaseTimer("input", remainingMs, totalMs, restoredRoom.roundToken);
-        const botWindowSec = Math.min(
-          Math.ceil(totalMs / 1000),
-          Math.max(2, Math.ceil(remainingMs / 1000)),
-        );
-        scheduleBotSubmissions(restoredRoom.roundToken, botWindowSec);
-      }
+    };
+
+    if (roomEngineLoader.get() && constraintsLoader.get()) {
+      finishResumeHostSession();
       return;
     }
 
-    roundExtensionsUsed = 0;
-    broadcastHostRoom({ immediateStorage: true });
-    syncScreenView();
+    const sessionGen = ++hostSessionGeneration;
+    void Promise.all([roomEngineLoader.load(), constraintsLoader.load()]).then(
+      () => {
+        if (disposed || sessionGen !== hostSessionGeneration) return;
+        finishResumeHostSession();
+      },
+      () => {
+        if (disposed || sessionGen !== hostSessionGeneration) return;
+        showSessionLoadRecovery("recovery:session:resume", () => {
+          resumeHostSession(saved);
+        });
+      },
+    );
   };
 
   /* ------------------------------------------------------------------------ */
@@ -4285,6 +4407,7 @@ export function mountNamesisApp(
 
     const transportGen = ++transportGeneration;
     lobbyScreenLoader.prefetch();
+    roomEngineLoader.prefetch();
 
     const shouldSendAvatar =
       hasExplicitAvatar ||
@@ -4792,6 +4915,7 @@ export function mountNamesisApp(
 
   const teardownTransports = (): void => {
     transportGeneration += 1;
+    hostSessionGeneration += 1;
     clearBotTimeouts();
     clearPendingBotGuesses();
     stopPhaseTimer();
@@ -5356,19 +5480,22 @@ export function mountNamesisApp(
                 country: nextCountry,
               };
               if (nextCountry !== prevCountry) {
-                const remappedPool = normalizeCustomConstraintPool(
-                  room.settings.customConstraintPool,
-                  nextCountry,
-                );
-                const nextPool =
-                  remappedPool.length > 0
-                    ? remappedPool
-                    : [...getAllActiveConstraintIds(nextCountry)];
-                room.settings = {
-                  ...room.settings,
-                  customConstraintPool: nextPool,
-                  customConstraintId: nextPool[0] ?? "none",
-                };
+                const constraintsMod = constraintsLoader.get();
+                if (constraintsMod) {
+                  const remappedPool = constraintsMod.normalizeCustomConstraintPool(
+                    room.settings.customConstraintPool,
+                    nextCountry,
+                  );
+                  const nextPool =
+                    remappedPool.length > 0
+                      ? remappedPool
+                      : [...constraintsMod.getAllActiveConstraintIds(nextCountry)];
+                  room.settings = {
+                    ...room.settings,
+                    customConstraintPool: nextPool,
+                    customConstraintId: nextPool[0] ?? "none",
+                  };
+                }
                 const syncBots = botsLoader.get();
                 if (syncBots) {
                   room.players = syncBots.relocalizeBotsForCountry(
@@ -5442,12 +5569,10 @@ export function mountNamesisApp(
               const hId = hostPlayerIdFor(room.code);
               const hostPlayer = getOwnRecordValue(room.players, hId);
               if (hostPlayer) {
-                hostPlayer.nickname = disambiguateNickname(
-                  hostNickname,
-                  room.players,
-                  hId,
-                  activeUiLocale,
-                );
+                const roomEngine = roomEngineLoader.get();
+                hostPlayer.nickname = roomEngine
+                  ? roomEngine.disambiguateNickname(hostNickname, room.players, hId, activeUiLocale)
+                  : hostNickname;
                 broadcastHostRoom();
                 lobbyView.patch(room, peerStatus);
               }

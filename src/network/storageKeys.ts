@@ -1,0 +1,30 @@
+/**
+ * Constants-only leaf module for browser storage keys, session TTL, and
+ * rejoin rejection copy so Home/i18n/storage imports never pull relay fetch,
+ * STUN config, PeerJS loading, or BroadcastChannel validators into the entry bundle.
+ */
+
+import { type CountryCode, DEFAULT_COUNTRY_CODE } from "@/types";
+
+export const PLAYER_SESSION_STORAGE_KEY = "namesis_player_session_v1";
+export const HOST_SESSION_STORAGE_KEY = "namesis_host_session_v1";
+export const SOLO_NICKNAME_STORAGE_KEY = "namesis_solo_nickname_v1";
+export const PLAYER_AVATAR_STORAGE_KEY = "namesis_player_avatar_v1";
+export const PLAYER_PROFILE_STORAGE_KEY = "namesis_player_profile_v1";
+export const SOLO_CAREER_STATS_STORAGE_KEY = "namesis_solo_career_stats_v1";
+export const DAILY_CHALLENGE_STORAGE_KEY = "namesis_daily_challenge_v1";
+export const UI_LANG_STORAGE_KEY = "namesis_ui_lang_v1";
+
+export function getSoloCareerStatsStorageKey(country: CountryCode = DEFAULT_COUNTRY_CODE): string {
+  return `${SOLO_CAREER_STATS_STORAGE_KEY}:${country}`;
+}
+
+export function getDailyChallengeStorageKey(country: CountryCode = DEFAULT_COUNTRY_CODE): string {
+  return `${DAILY_CHALLENGE_STORAGE_KEY}:${country}`;
+}
+
+/** Default TTL for localStorage player session recovery records (2 hours). */
+export const DEFAULT_SESSION_TTL_MS = 2 * 60 * 60 * 1000;
+
+export const INVALID_REJOIN_REASON =
+  "Could not restore your previous room session. Please join again.";

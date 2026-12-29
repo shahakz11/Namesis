@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { NAMES_DB } from "@/data/namesDb";
-import { loadNamesDb, UNISEX_NAMES, USA_UNISEX_NAMES } from "@/data/namesMeta";
+import { loadNamesDb } from "@/data/namesMeta";
+import { UNISEX_NAMES, USA_UNISEX_NAMES } from "@/data/unisexNames";
 import { SSA_PLACEHOLDER_NAMES } from "@/data/usa/namesMeta";
 import {
   getConstraintById,
