@@ -74,6 +74,7 @@ export interface ResultsCallbacks {
   onTogglePauseAutoAdvance?: () => void;
   onExtendAutoAdvance?: () => void;
   onSmartPauseAutoAdvance?: (reason: ResultsAutoAdvancePauseReason) => void;
+  onClearAutoAdvanceKickPause?: () => void;
 }
 
 export interface ResultsOptions {
@@ -656,6 +657,8 @@ export function createResultsScreen(
     onStateChange: (change) => {
       if (change.reason === "arm") {
         triggerSmartPause("kick");
+      } else {
+        callbacks.onClearAutoAdvanceKickPause?.();
       }
       renderLeaderboard(latestRoom, change.focusConfirmForId, change.focusKickForId);
     },
@@ -670,6 +673,9 @@ export function createResultsScreen(
   ): void => {
     latestRoom = targetRoom;
     const players = Object.values(targetRoom.players);
+    if (kickConfirmController.reconcile(players)) {
+      callbacks.onClearAutoAdvanceKickPause?.();
+    }
     const { shouldRender, signature } = reconcileStandingsKickRender({
       players,
       controller: kickConfirmController,
@@ -693,7 +699,10 @@ export function createResultsScreen(
         player: entry.player,
         canHostKick,
         controller: kickConfirmController,
-        onKick: (id) => callbacks.onKickPlayer?.(id),
+        onKick: (id) => {
+          callbacks.onKickPlayer?.(id);
+          callbacks.onClearAutoAdvanceKickPause?.();
+        },
       });
       const absRankDelta = Math.abs(entry.rankDelta);
       const deltaNode =

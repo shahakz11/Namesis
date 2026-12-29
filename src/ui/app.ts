@@ -2612,6 +2612,14 @@ export function mountNamesisApp(
     mountedView?.results?.updateAutoAdvanceTimer(remainingMs, room.roundTotalDurationMs);
   };
 
+  const clearResultsAutoAdvanceKickPauseReason = (): void => {
+    if (resultsAutoAdvancePauseReason !== "kick") return;
+    resultsAutoAdvancePauseReason = null;
+    if (room && role === "host" && room.phase === "results") {
+      mountedView?.results?.patch(room);
+    }
+  };
+
   const resumeResultsAutoAdvance = (): void => {
     if (!room || role !== "host" || room.phase !== "results" || !room.isPaused) return;
     if (!canAutoAdvanceFromResults(room)) return;
@@ -3263,18 +3271,32 @@ export function mountNamesisApp(
       hostTransport?.kickPeer(playerId, t("wk.host"), "HOST_KICKED");
     }
 
-    broadcastHostRoom();
-    if (room.phase === "lobby") {
-      mountedView?.lobby?.patch(room, peerStatus, getActiveBlockedPlayers());
-    } else if (room.phase === "input") {
-      mountedView?.input?.patchRoom(room);
-      if (!room.isPaused) {
-        maybeAdvanceInputRound();
+    if (room.phase === "results") {
+      if (
+        !canAutoAdvanceFromResults(room) &&
+        (phaseTimerInterval !== null || room.roundTotalDurationMs > 0 || room.isPaused)
+      ) {
+        stopResultsAutoAdvance();
+      } else {
+        broadcastHostRoom();
+        if (resultsAutoAdvancePauseReason === "kick") {
+          clearResultsAutoAdvanceKickPauseReason();
+        } else {
+          mountedView?.results?.patch(room);
+        }
       }
-    } else if (room.phase === "results") {
-      mountedView?.results?.patch(room);
-    } else if (room.phase === "podium") {
-      mountedView?.podium?.patch(room);
+    } else {
+      broadcastHostRoom();
+      if (room.phase === "lobby") {
+        mountedView?.lobby?.patch(room, peerStatus, getActiveBlockedPlayers());
+      } else if (room.phase === "input") {
+        mountedView?.input?.patchRoom(room);
+        if (!room.isPaused) {
+          maybeAdvanceInputRound();
+        }
+      } else if (room.phase === "podium") {
+        mountedView?.podium?.patch(room);
+      }
     }
     if (isSoloSession) {
       showToast(t("app.playerRemovedGame", { name: target.nickname }));
@@ -5636,6 +5658,7 @@ export function mountNamesisApp(
             onTogglePauseAutoAdvance: () => togglePauseResultsAutoAdvance(),
             onExtendAutoAdvance: () => extendResultsAutoAdvance(),
             onSmartPauseAutoAdvance: (reason) => pauseResultsAutoAdvance(reason),
+            onClearAutoAdvanceKickPause: () => clearResultsAutoAdvanceKickPauseReason(),
           },
           {
             soloMode: isSoloSession,
