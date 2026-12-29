@@ -40,7 +40,7 @@ import {
   rankLeaderboard,
 } from "@/engine";
 import { formatShareSummary } from "@/engine/shareSummary";
-import { getLocale, getLocaleDir, registerHeCatalog, t, tLocale } from "@/i18n";
+import { formatRankOrdinal, getLocale, getLocaleDir, registerHeCatalog, t, tLocale } from "@/i18n";
 import { deferredHeCatalog } from "@/i18n/deferredHe";
 import type { SoloCareerStats, SoloRarestNameRecord } from "@/network/storage";
 import {
@@ -591,7 +591,7 @@ function buildPodiumColumn(
     }),
     el("div", {
       className: "text-xs font-bold text-slate-300",
-      text: t("podium.rankLabel", { rank: entry.rank }),
+      text: t("podium.rankLabel", { rank: formatRankOrdinal(entry.rank) }),
     }),
     createPlayerAvatarBadge(entry.player, { size: "lg", className: "my-1" }),
     el("h2", {

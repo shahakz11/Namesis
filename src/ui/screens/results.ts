@@ -26,7 +26,7 @@ import {
 } from "lucide";
 import { getCountryMeta } from "@/data/countryMeta";
 import { getConstraintById, getCountryCalibration, rankLeaderboard } from "@/engine";
-import { formatLocalizedList, registerHeCatalog, t } from "@/i18n";
+import { formatLocalizedList, formatRankOrdinal, registerHeCatalog, t } from "@/i18n";
 import { deferredHeCatalog } from "@/i18n/deferredHe";
 import {
   type AppRole,
@@ -112,7 +112,7 @@ function formatRankBadge(result: RoundResult): { text: string; className: string
       };
     }
     return {
-      text: t("results.rankN", { rank: result.rank }),
+      text: t("results.rankN", { rank: formatRankOrdinal(result.rank) }),
       className: "border-indigo-400/40 bg-indigo-500/15 text-indigo-200",
     };
   }
@@ -511,17 +511,19 @@ export function createResultsScreen(
             },
             el(
               "div",
-              { className: "flex-1 min-w-[200px] space-y-1.5" },
+              { className: "flex-1 min-w-[min(100%,240px)] space-y-1.5" },
               el(
                 "div",
-                { className: "flex items-center justify-between gap-2 text-xs" },
+                {
+                  className: "flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-xs",
+                },
                 el("span", {
-                  className: "font-semibold text-slate-200",
+                  className: "font-semibold text-slate-200 whitespace-nowrap",
                   text: countryMeta.formatPeopleInCountry(formatNumber(res.count)),
                 }),
                 tierMeta && res.rarityTier
                   ? el("span", {
-                      className: `px-2 py-0.5 rounded-full border font-bold ${tierMeta.badgeClass}`,
+                      className: `px-2 py-0.5 rounded-full border font-bold whitespace-nowrap shrink-0 ${tierMeta.badgeClass}`,
                       text: tierMeta.label,
                       dataset: { rarityTier: res.rarityTier },
                     })
