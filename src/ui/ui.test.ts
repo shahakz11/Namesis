@@ -3,6 +3,7 @@ import { relative, resolve } from "node:path";
 import QRCode from "qrcode";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createSoundController } from "@/audio";
+import { CANONICAL_ORIGIN } from "@/config/site";
 import { NAMES_DB, NAMES_DB_COUNT } from "@/data/namesDb";
 import { getLoadedNamesDb } from "@/data/namesMeta";
 import {
@@ -15640,7 +15641,7 @@ describe("Podium clean base URL sharing", () => {
 
       expect(sharedTexts[2]).not.toContain("file://");
       expect(sharedTexts[2]).not.toContain("?room=");
-      expect(sharedTexts[2]!.trim().split("\n").pop()).toBe("https://namesis.app/");
+      expect(sharedTexts[2]!.trim().split("\n").pop()).toBe(`${CANONICAL_ORIGIN}/`);
     } finally {
       Object.defineProperty(navigator, "share", {
         value: origShare,

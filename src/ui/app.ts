@@ -22,6 +22,7 @@ import {
   X,
 } from "lucide";
 import type { PlayCueOptions, SoundController } from "@/audio";
+import { CANONICAL_ORIGIN } from "@/config/site";
 import { getLoadedNamesDb, NAMES_DB_COUNT } from "@/data/namesMeta";
 import {
   DAILY_LAUNCH_DATE_KEY,
@@ -5142,7 +5143,7 @@ export function mountNamesisApp(
     const targetResult = getDailyResultForDate(dailyStorage, dateKey);
     if (!targetResult) return;
 
-    const baseShareUrl = sanitizeBaseUrl(publicBaseUrl) || "https://namesis.app";
+    const baseShareUrl = sanitizeBaseUrl(publicBaseUrl) || CANONICAL_ORIGIN;
     const profileNick = (preferredNickname || loadPlayerProfile().nickname || "").trim();
     const defaultPlayerNick = t("app.defaultPlayerNick");
     const heDefaultPlayerNick = tLocale("he", "app.defaultPlayerNick");
@@ -5945,7 +5946,7 @@ export function mountNamesisApp(
     if (effectivePhase === "podium") {
       const mountPodium = (mod: typeof import("./screens/podium")): void => {
         if (!isMountCurrent() || !room) return;
-        const shareUrl = sanitizeBaseUrl(publicBaseUrl) || "https://namesis.app";
+        const shareUrl = sanitizeBaseUrl(publicBaseUrl) || CANONICAL_ORIGIN;
         const podiumCountry = room.settings.country ?? DEFAULT_COUNTRY_CODE;
         const soloCareerStats = isSoloSession
           ? (lastSoloPodiumRecord?.stats ?? loadSoloCareerStats(podiumCountry))
