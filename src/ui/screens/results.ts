@@ -40,7 +40,7 @@ import {
   type UiLocale,
 } from "@/types";
 import { announcePolite } from "../announcer";
-import { applyCountryTextAttributes, isolateCountryText, renderCanonicalizedName } from "../bidi";
+import { applyCountryTextAttributes, isolateUiLocaleText, renderCanonicalizedName } from "../bidi";
 import { createPlayerAvatarBadge } from "../components/avatarBadge";
 import {
   createKickConfirmationController,
@@ -1322,7 +1322,7 @@ export function createResultsScreen(
           round: room.round,
           roundsCount: room.settings.roundsCount,
         }),
-        isolateCountryText(constraint.label, country),
+        isolateUiLocaleText(constraint.label, options.locale),
       ),
       el("h1", {
         className: "text-2xl sm:text-3xl font-black text-white flex items-center gap-2",

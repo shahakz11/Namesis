@@ -10,10 +10,14 @@ import { getLocale, getNumberLocale, type UiLocale } from "@/i18n";
 
 export {
   applyCountryTextAttributes,
+  applyUiLocaleTextAttributes,
   type CountryTextSpanOptions,
   createCountryTextSpan,
+  createUiLocaleTextSpan,
   isolateCountryText,
+  isolateUiLocaleText,
   renderCanonicalizedName,
+  syncCountryInputAttributes,
 } from "./bidi";
 
 type ConfettiFn = typeof confettiType;

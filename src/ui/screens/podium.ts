@@ -63,7 +63,11 @@ import {
   type UiLocale,
 } from "@/types";
 import { announcePolite } from "../announcer";
-import { applyCountryTextAttributes, renderCanonicalizedName } from "../bidi";
+import {
+  applyCountryTextAttributes,
+  applyUiLocaleTextAttributes,
+  renderCanonicalizedName,
+} from "../bidi";
 import { createPlayerAvatarBadge } from "../components/avatarBadge";
 import { createDailyChallengeComparisonCard } from "../components/dailyChallengeComparison";
 import { createDailyRarityGrid } from "../components/dailyRarityGrid";
@@ -331,7 +335,7 @@ function buildRoundRecapAccordion(
       text: constraintLabel,
     });
     if (constraintId) {
-      applyCountryTextAttributes(constraintBadge, country);
+      applyUiLocaleTextAttributes(constraintBadge, locale);
     }
 
     const isSkippedRound = Boolean(room.skippedRounds?.includes(roundNum));
