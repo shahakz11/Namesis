@@ -387,13 +387,47 @@ describe("Results auto-advance settings, validation, UI controls, smart pause, a
         expect(onSmartPauseAutoAdvance).toHaveBeenCalledWith("insights");
       }
 
-      // 3. Smart pause on arming kick confirmation
+      // 3. Smart pause on arming kick confirmation & clear on cancel/confirm
+      const onClearAutoAdvanceKickPause = vi.fn();
+      const onKickPlayer = vi.fn();
+      const kickRoom = makeResultsRoom();
+      const kickView = createResultsScreen(kickRoom, "host", null, new Map(), {
+        onNextRound: vi.fn(),
+        onPlayCue: vi.fn(),
+        onKickPlayer,
+        onSmartPauseAutoAdvance,
+        onClearAutoAdvanceKickPause,
+      });
+      root.replaceChildren(kickView.element);
+      root.querySelector<HTMLButtonElement>("#btn-skip-reveal")!.click();
+
       onSmartPauseAutoAdvance.mockClear();
       const kickBtn = root.querySelector<HTMLButtonElement>('button[data-kick-btn="true"]')!;
       kickBtn.click();
       expect(onSmartPauseAutoAdvance).toHaveBeenCalledWith("kick");
+      expect(onClearAutoAdvanceKickPause).not.toHaveBeenCalled();
 
-      // Immediate advance CTA
+      // Cancel kick -> clears kick pause reason
+      const cancelKickBtn = root.querySelector<HTMLButtonElement>(
+        "button[data-cancel-kick-player-id]",
+      )!;
+      cancelKickBtn.click();
+      expect(onClearAutoAdvanceKickPause).toHaveBeenCalledTimes(1);
+
+      // Re-arm and confirm kick -> kicks player and clears kick pause reason
+      onClearAutoAdvanceKickPause.mockClear();
+      root.querySelector<HTMLButtonElement>('button[data-kick-btn="true"]')!.click();
+      const confirmKickBtn = root.querySelector<HTMLButtonElement>(
+        "button[data-confirm-kick-player-id]",
+      )!;
+      confirmKickBtn.click();
+      expect(onKickPlayer).toHaveBeenCalledTimes(1);
+      expect(onClearAutoAdvanceKickPause).toHaveBeenCalledTimes(1);
+
+      kickView.dispose();
+
+      // Immediate advance CTA on original view
+      root.replaceChildren(view.element);
       nextBtn.click();
       expect(onNextRound).toHaveBeenCalledTimes(1);
 
@@ -708,6 +742,309 @@ describe("Results auto-advance settings, validation, UI controls, smart pause, a
         ).toBe(true);
       } finally {
         disposeHost();
+      }
+    });
+
+    it("stops Results auto-advance and clears remote guest paused state when kicking down to 1 active player", async () => {
+      const hostRoot = document.createElement("div");
+      const guest1Root = document.createElement("div");
+      const guest2Root = document.createElement("div");
+      document.body.replaceChildren(hostRoot, guest1Root, guest2Root);
+
+      const disposeHost = mountNamesisApp(hostRoot);
+      const disposeGuest1 = mountNamesisApp(guest1Root);
+      const disposeGuest2 = mountNamesisApp(guest2Root);
+
+      try {
+        hostRoot.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
+        await vi.advanceTimersByTimeAsync(100);
+
+        const roomCode = hostRoot.textContent?.match(/\b([A-HJ-NP-Z2-9]{5})\b/)?.[1] ?? "";
+        expect(roomCode).toMatch(/^[A-HJ-NP-Z2-9]{5}$/);
+
+        const joinGuest = (guestRoot: HTMLElement, nickname: string): void => {
+          const codeInput = guestRoot.querySelector<HTMLInputElement>("#inp-room")!;
+          const nickInput = guestRoot.querySelector<HTMLInputElement>("#inp-nick")!;
+          codeInput.value = roomCode;
+          codeInput.dispatchEvent(new Event("input", { bubbles: true }));
+          nickInput.value = nickname;
+          nickInput.dispatchEvent(new Event("input", { bubbles: true }));
+          guestRoot.querySelector<HTMLButtonElement>("#btn-join-room")!.click();
+        };
+
+        joinGuest(guest1Root, "נועה");
+        await vi.advanceTimersByTimeAsync(150);
+        // Clear shared jsdom localStorage so guest2 receives a distinct player ID
+        localStorage.clear();
+        joinGuest(guest2Root, "איתי");
+        await vi.advanceTimersByTimeAsync(150);
+
+        // Start game and submit guesses for both guests
+        hostRoot.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
+        await vi.advanceTimersByTimeAsync(3500);
+
+        for (const [guestRoot, guess] of [
+          [guest1Root, "אדר"],
+          [guest2Root, "איתמר"],
+        ] as const) {
+          const inp = guestRoot.querySelector<HTMLInputElement>("#inp-guess")!;
+          inp.value = guess;
+          inp.dispatchEvent(new Event("input", { bubbles: true }));
+          guestRoot.querySelector<HTMLButtonElement>("#btn-submit-guess")!.click();
+        }
+
+        for (let i = 0; i < 40; i += 1) {
+          if (hostRoot.querySelector("h1")?.textContent?.includes("חשיפת הנדירות")) break;
+          await vi.advanceTimersByTimeAsync(100);
+        }
+        expect(hostRoot.querySelector("h1")?.textContent).toContain("חשיפת הנדירות");
+        expect(guest1Root.querySelector("h1")?.textContent).toContain("חשיפת הנדירות");
+
+        // Skip reveal so auto-advance starts
+        hostRoot.querySelector<HTMLButtonElement>("#btn-skip-reveal")?.click();
+        guest1Root.querySelector<HTMLButtonElement>("#btn-skip-reveal")?.click();
+        await vi.advanceTimersByTimeAsync(50);
+
+        expect(guest1Root.querySelector("#results-auto-advance-label")?.textContent).toContain(
+          "הסיבוב הבא בעוד 15 שנ׳",
+        );
+
+        // Host arms kick on איתי -> smart-pauses auto-advance on both host and remaining guest
+        const itaiRow = Array.from(
+          hostRoot.querySelectorAll<HTMLLIElement>("[data-leaderboard-player-id]"),
+        ).find((li) => li.textContent?.includes("איתי"))!;
+        expect(itaiRow).toBeDefined();
+        itaiRow.querySelector<HTMLButtonElement>('button[data-kick-btn="true"]')!.click();
+        await vi.advanceTimersByTimeAsync(50);
+
+        expect(hostRoot.querySelector("#results-auto-advance-caption")?.textContent).toBe(
+          "הטיימר הושהה אוטומטית בזמן אישור הסרת שחקן",
+        );
+        expect(guest1Root.querySelector("#results-auto-advance-label")?.textContent).toContain(
+          "המארח השהה את המעבר",
+        );
+
+        // Host confirms kick on איתי -> only 1 active player (נועה) remains on Round 1
+        hostRoot.querySelector<HTMLButtonElement>("button[data-confirm-kick-player-id]")!.click();
+        await vi.advanceTimersByTimeAsync(100);
+
+        // Host hides dock controls and disables next round
+        expect(
+          hostRoot.querySelector<HTMLButtonElement>("#btn-results-pause-auto-advance")?.hidden,
+        ).toBe(true);
+        expect(
+          hostRoot.querySelector<HTMLButtonElement>("#btn-results-extend-auto-advance")?.hidden,
+        ).toBe(true);
+        expect(hostRoot.querySelector<HTMLButtonElement>("#btn-next-round")?.disabled).toBe(true);
+
+        // Remaining guest exits "Host paused (Xs)" and shows waiting-for-host state
+        expect(guest1Root.querySelector("#results-auto-advance-label")?.textContent).toBe(
+          "ממתינים למארח שיעבור לסיבוב הבא...",
+        );
+        expect(
+          guest1Root.querySelector<HTMLElement>("#results-auto-advance-bar")?.parentElement?.hidden,
+        ).toBe(true);
+      } finally {
+        disposeHost();
+        disposeGuest1();
+        disposeGuest2();
+      }
+    });
+
+    it("clears results.pausedForKick on kick cancel and confirm when >=2 players remain, while preserving prior pause reasons", async () => {
+      const hostRoot = document.createElement("div");
+      const guestRoot = document.createElement("div");
+      document.body.replaceChildren(hostRoot, guestRoot);
+
+      const disposeHost = mountNamesisApp(hostRoot);
+      const disposeGuest = mountNamesisApp(guestRoot);
+
+      try {
+        hostRoot.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
+        await vi.advanceTimersByTimeAsync(100);
+
+        const roomCode = hostRoot.textContent?.match(/\b([A-HJ-NP-Z2-9]{5})\b/)?.[1] ?? "";
+        expect(roomCode).toMatch(/^[A-HJ-NP-Z2-9]{5}$/);
+
+        // Add 2 bots + 1 human guest (3 active players total -> 2 remain after kicking guest)
+        hostRoot.querySelector<HTMLButtonElement>("#btn-add-bot")!.click();
+        hostRoot.querySelector<HTMLButtonElement>("#btn-add-bot")!.click();
+        await vi.advanceTimersByTimeAsync(50);
+
+        const joinCodeInput = guestRoot.querySelector<HTMLInputElement>("#inp-room")!;
+        const joinNickInput = guestRoot.querySelector<HTMLInputElement>("#inp-nick")!;
+        joinCodeInput.value = roomCode;
+        joinCodeInput.dispatchEvent(new Event("input", { bubbles: true }));
+        joinNickInput.value = "נועה";
+        joinNickInput.dispatchEvent(new Event("input", { bubbles: true }));
+        guestRoot.querySelector<HTMLButtonElement>("#btn-join-room")!.click();
+        await vi.advanceTimersByTimeAsync(200);
+
+        hostRoot.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
+        await vi.advanceTimersByTimeAsync(3500);
+
+        const guessInput = guestRoot.querySelector<HTMLInputElement>("#inp-guess")!;
+        guessInput.value = "אדר";
+        guessInput.dispatchEvent(new Event("input", { bubbles: true }));
+        guestRoot.querySelector<HTMLButtonElement>("#btn-submit-guess")!.click();
+
+        for (let i = 0; i < 40; i += 1) {
+          if (hostRoot.querySelector("h1")?.textContent?.includes("חשיפת הנדירות")) break;
+          await vi.advanceTimersByTimeAsync(100);
+        }
+        expect(hostRoot.querySelector("h1")?.textContent).toContain("חשיפת הנדירות");
+
+        hostRoot.querySelector<HTMLButtonElement>("#btn-skip-reveal")?.click();
+        await vi.advanceTimersByTimeAsync(50);
+
+        const findNoaRow = (): HTMLLIElement =>
+          Array.from(hostRoot.querySelectorAll<HTMLLIElement>("[data-leaderboard-player-id]")).find(
+            (li) => li.textContent?.includes("נועה"),
+          )!;
+
+        // 1. Insights smart-pause before arming kick must be preserved when kick is canceled
+        const inspectBtn = hostRoot.querySelector<HTMLButtonElement>(
+          'button[data-result-inspect-btn="true"]',
+        );
+        if (inspectBtn) {
+          inspectBtn.click();
+          await vi.advanceTimersByTimeAsync(50);
+          expect(hostRoot.querySelector("#results-auto-advance-caption")?.textContent).toBe(
+            "הטיימר הושהה אוטומטית בצפייה בנתוני שם",
+          );
+
+          findNoaRow().querySelector<HTMLButtonElement>('button[data-kick-btn="true"]')!.click();
+          await vi.advanceTimersByTimeAsync(50);
+          expect(hostRoot.querySelector("#results-auto-advance-caption")?.textContent).toBe(
+            "הטיימר הושהה אוטומטית בצפייה בנתוני שם",
+          );
+
+          hostRoot.querySelector<HTMLButtonElement>("button[data-cancel-kick-player-id]")!.click();
+          await vi.advanceTimersByTimeAsync(50);
+          expect(hostRoot.querySelector("#results-auto-advance-caption")?.textContent).toBe(
+            "הטיימר הושהה אוטומטית בצפייה בנתוני שם",
+          );
+
+          // Resume so we can test kick smart-pause cleanly
+          hostRoot.querySelector<HTMLButtonElement>("#btn-results-pause-auto-advance")!.click();
+          await vi.advanceTimersByTimeAsync(50);
+        }
+
+        // 2. Arm kick while running -> sets pausedForKick; canceling clears it to pausedManual
+        findNoaRow().querySelector<HTMLButtonElement>('button[data-kick-btn="true"]')!.click();
+        await vi.advanceTimersByTimeAsync(50);
+        expect(hostRoot.querySelector("#results-auto-advance-caption")?.textContent).toBe(
+          "הטיימר הושהה אוטומטית בזמן אישור הסרת שחקן",
+        );
+
+        hostRoot.querySelector<HTMLButtonElement>("button[data-cancel-kick-player-id]")!.click();
+        await vi.advanceTimersByTimeAsync(50);
+        expect(hostRoot.querySelector("#results-auto-advance-caption")?.textContent).toBe(
+          "המעבר האוטומטי מושהה — לחצו המשך או עברו עכשיו",
+        );
+
+        // Resume, re-arm kick, and confirm kick with 2 bots remaining -> clears pausedForKick
+        hostRoot.querySelector<HTMLButtonElement>("#btn-results-pause-auto-advance")!.click();
+        await vi.advanceTimersByTimeAsync(50);
+        findNoaRow().querySelector<HTMLButtonElement>('button[data-kick-btn="true"]')!.click();
+        await vi.advanceTimersByTimeAsync(50);
+        expect(hostRoot.querySelector("#results-auto-advance-caption")?.textContent).toBe(
+          "הטיימר הושהה אוטומטית בזמן אישור הסרת שחקן",
+        );
+
+        hostRoot.querySelector<HTMLButtonElement>("button[data-confirm-kick-player-id]")!.click();
+        await vi.advanceTimersByTimeAsync(50);
+        expect(
+          hostRoot.querySelector<HTMLButtonElement>("#btn-results-pause-auto-advance")?.hidden,
+        ).toBe(false);
+        expect(hostRoot.querySelector("#results-auto-advance-caption")?.textContent).toBe(
+          "המעבר האוטומטי מושהה — לחצו המשך או עברו עכשיו",
+        );
+      } finally {
+        disposeHost();
+        disposeGuest();
+      }
+    });
+
+    it("keeps final-round podium auto-advance available when kicking down to 1 active player", async () => {
+      const hostRoot = document.createElement("div");
+      const guestRoot = document.createElement("div");
+      document.body.replaceChildren(hostRoot, guestRoot);
+
+      const disposeHost = mountNamesisApp(hostRoot);
+      const disposeGuest = mountNamesisApp(guestRoot);
+
+      try {
+        hostRoot.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
+        await vi.advanceTimersByTimeAsync(100);
+
+        const roomCode = hostRoot.textContent?.match(/\b([A-HJ-NP-Z2-9]{5})\b/)?.[1] ?? "";
+        expect(roomCode).toMatch(/^[A-HJ-NP-Z2-9]{5}$/);
+
+        // Select 3 rounds in Lobby
+        hostRoot.querySelector<HTMLInputElement>('input[name="lobby-rounds"][value="3"]')!.click();
+        await vi.advanceTimersByTimeAsync(50);
+
+        // 1 bot + 1 human guest (2 active players)
+        hostRoot.querySelector<HTMLButtonElement>("#btn-add-bot")!.click();
+        await vi.advanceTimersByTimeAsync(50);
+
+        const joinCodeInput = guestRoot.querySelector<HTMLInputElement>("#inp-room")!;
+        const joinNickInput = guestRoot.querySelector<HTMLInputElement>("#inp-nick")!;
+        joinCodeInput.value = roomCode;
+        joinCodeInput.dispatchEvent(new Event("input", { bubbles: true }));
+        joinNickInput.value = "נועה";
+        joinNickInput.dispatchEvent(new Event("input", { bubbles: true }));
+        guestRoot.querySelector<HTMLButtonElement>("#btn-join-room")!.click();
+        await vi.advanceTimersByTimeAsync(200);
+
+        hostRoot.querySelector<HTMLButtonElement>("#btn-start-game")!.click();
+
+        // Advance through rounds 1, 2, and 3 to reach final-round Results
+        for (let round = 1; round <= 3; round += 1) {
+          for (let i = 0; i < 400; i += 1) {
+            if (hostRoot.querySelector("h1")?.textContent?.includes("חשיפת הנדירות")) break;
+            await vi.advanceTimersByTimeAsync(100);
+          }
+          expect(hostRoot.querySelector("h1")?.textContent).toContain("חשיפת הנדירות");
+          hostRoot.querySelector<HTMLButtonElement>("#btn-skip-reveal")?.click();
+          await vi.advanceTimersByTimeAsync(50);
+          if (round < 3) {
+            hostRoot.querySelector<HTMLButtonElement>("#btn-next-round")!.click();
+            await vi.advanceTimersByTimeAsync(50);
+          }
+        }
+
+        // Now on Round 3 of 3 Results with auto-advance active
+        expect(hostRoot.textContent).toContain("תוצאות סיבוב 3 מתוך 3");
+        expect(hostRoot.querySelector("#results-auto-advance-label")?.textContent).toContain(
+          "לפודיום המנצחים בעוד 15 שנ׳",
+        );
+
+        // Arm and confirm kick on נועה -> 1 active player (bot) remains on final round
+        const noaRow = Array.from(
+          hostRoot.querySelectorAll<HTMLLIElement>("[data-leaderboard-player-id]"),
+        ).find((li) => li.textContent?.includes("נועה"))!;
+        noaRow.querySelector<HTMLButtonElement>('button[data-kick-btn="true"]')!.click();
+        await vi.advanceTimersByTimeAsync(50);
+        expect(hostRoot.querySelector("#results-auto-advance-caption")?.textContent).toBe(
+          "הטיימר הושהה אוטומטית בזמן אישור הסרת שחקן",
+        );
+
+        hostRoot.querySelector<HTMLButtonElement>("button[data-confirm-kick-player-id]")!.click();
+        await vi.advanceTimersByTimeAsync(50);
+
+        // Final-round podium auto-advance remains eligible, dock stays visible, caption cleared
+        expect(
+          hostRoot.querySelector<HTMLButtonElement>("#btn-results-pause-auto-advance")?.hidden,
+        ).toBe(false);
+        expect(hostRoot.querySelector<HTMLButtonElement>("#btn-next-round")?.disabled).toBe(false);
+        expect(hostRoot.querySelector("#results-auto-advance-caption")?.textContent).toBe(
+          "המעבר האוטומטי מושהה — לחצו המשך או עברו עכשיו",
+        );
+      } finally {
+        disposeHost();
+        disposeGuest();
       }
     });
   });
