@@ -72,6 +72,7 @@ export interface RumRequestContext {
   readonly ip?: string;
   readonly requestId?: string;
   readonly now?: () => number;
+  readonly trustedProxyHops?: number;
 }
 
 export interface RumIngestLogRecord {
@@ -220,12 +221,49 @@ function normalizeClientIp(raw: string | null | undefined): string | null {
   return trimmed;
 }
 
+function parseTrustedProxyHops(raw: string | undefined): number | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) return null;
+  const parsed = Number.parseInt(trimmed, 10);
+  if (!Number.isSafeInteger(parsed) || parsed < 0) return null;
+  return parsed;
+}
+
+function resolveTrustedProxyHops(context?: RumRequestContext): number {
+  if (
+    typeof context?.trustedProxyHops === "number" &&
+    Number.isSafeInteger(context.trustedProxyHops) &&
+    context.trustedProxyHops >= 0
+  ) {
+    return context.trustedProxyHops;
+  }
+  const envHops = parseTrustedProxyHops(process.env["TRUSTED_PROXY_HOPS"]);
+  if (envHops !== null) {
+    return envHops;
+  }
+  const kService = process.env["K_SERVICE"]?.trim();
+  return kService ? 1 : 0;
+}
+
 function extractClientIp(req: Request, context?: RumRequestContext): string {
   const fromContext = normalizeClientIp(context?.ip);
-  const forwarded = req.headers.get("x-forwarded-for");
-  if (forwarded) {
-    const first = normalizeClientIp(forwarded.split(",")[0]);
-    if (first) return first;
+  const trustedProxyHops = resolveTrustedProxyHops(context);
+  if (trustedProxyHops > 0) {
+    const forwarded = req.headers.get("x-forwarded-for");
+    if (forwarded) {
+      const entries = forwarded
+        .split(",")
+        .map((segment) => normalizeClientIp(segment))
+        .filter((entry): entry is string => entry !== null);
+      const targetIndex = entries.length - trustedProxyHops;
+      if (targetIndex >= 0) {
+        const fromForwarded = entries[targetIndex];
+        if (fromForwarded) {
+          return fromForwarded;
+        }
+      }
+    }
   }
   if (fromContext) {
     return fromContext;
