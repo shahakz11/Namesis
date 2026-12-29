@@ -126,7 +126,7 @@ jobs:
                 '' \
                 "**Required secrets:** \`GCP_WORKLOAD_IDENTITY_PROVIDER\` and \`GCP_SERVICE_ACCOUNT\` for Cloud Run service \`${CLOUD_RUN_SERVICE}\` (\`${GCP_PROJECT_ID}\` / \`${GCP_REGION}\`)." \
                 '' \
-                'Configure both secrets under **Settings -> Environments -> `production`** (restricted to `main` only) or **Settings -> Secrets and variables -> Actions**, then re-run **Deploy** on `main`.' \
+                "Configure both secrets under **Settings -> Environments -> \`production\`** (restricted to \`main\` only) or **Settings -> Secrets and variables -> Actions**, then re-run **Deploy** on \`main\`." \
                 >> "$GITHUB_STEP_SUMMARY"
             fi
             exit 1
