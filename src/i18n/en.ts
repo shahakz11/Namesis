@@ -17,7 +17,7 @@ export const enCatalog: Record<TranslationKey, string> = {
   "nav.skipToMain": "Skip to main content",
   "nav.topBarAria": "Top navigation bar",
   "nav.exit": "Exit",
-  "nav.exitRoomAria": "Leave room",
+  "nav.exitRoomAria": "Exit room",
   "nav.exitGameAria": "Exit game",
   "nav.inviteAria": "Invite players to room",
   "nav.inviteTitle": "Show QR code and invite link",
