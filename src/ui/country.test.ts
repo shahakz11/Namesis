@@ -424,9 +424,9 @@ describe("Country setting, validation, selectors, LTR input, and dynamic dataset
       expect(guessInput).not.toBeNull();
       expect(guessInput?.getAttribute("dir")).toBe("ltr");
       expect(guessInput?.getAttribute("lang")).toBe("en");
-      expect(guessInput?.getAttribute("placeholder")).toBe("Type an English first name...");
+      expect(guessInput?.getAttribute("placeholder")).toBe("הקלידו שם פרטי באנגלית...");
       expect(guessLabel).not.toBeNull();
-      expect(guessLabel?.textContent).toBe("Type an English first name");
+      expect(guessLabel?.textContent).toBe("הקלידו שם פרטי באנגלית");
       expect(guessLabel?.getAttribute("lang")).toBe("en");
 
       // Round 1 US open constraint banner has English title + English subtitle with dir="ltr" lang="en"
@@ -435,7 +435,7 @@ describe("Country setting, validation, selectors, LTR input, and dynamic dataset
       expect(bannerH1?.textContent).toBe("No Restriction");
       expect(bannerH1?.getAttribute("dir")).toBe("ltr");
       expect(bannerH1?.getAttribute("lang")).toBe("en");
-      expect(bannerP?.textContent).toBe("Any valid US first name");
+      expect(bannerP?.textContent).toBe("כל שם פרטי אמריקאי תקף");
       expect(bannerP?.getAttribute("dir")).toBe("ltr");
       expect(bannerP?.getAttribute("lang")).toBe("en");
 
@@ -525,7 +525,7 @@ describe("Country setting, validation, selectors, LTR input, and dynamic dataset
       const rebuiltLabel = root.querySelector<HTMLLabelElement>('label[for="inp-guess"]');
       const rebuiltInput = root.querySelector<HTMLInputElement>("#inp-guess");
       const rebuiltFeedback = root.querySelector<HTMLElement>("#live-constraint-feedback");
-      expect(rebuiltLabel?.textContent).toBe("Type an English first name");
+      expect(rebuiltLabel?.textContent).toBe("הקלידו שם פרטי באנגלית");
       expect(rebuiltLabel?.getAttribute("lang")).toBe("en");
       expect(rebuiltInput?.getAttribute("dir")).toBe("ltr");
       expect(rebuiltInput?.getAttribute("lang")).toBe("en");
@@ -896,12 +896,13 @@ describe("Country setting, validation, selectors, LTR input, and dynamic dataset
       expect(podiumCanon).toBeDefined();
       const constraintBadge = Array.from(
         root.querySelectorAll<HTMLElement>('span[lang="en"]'),
-      ).find((node) => node.textContent === "Starts with A");
+      ).find((node) => node.textContent === "מתחיל באות A");
       expect(constraintBadge?.getAttribute("dir")).toBe("ltr");
-      const tzSpan = Array.from(root.querySelectorAll<HTMLElement>('span[lang="en"]')).find(
+      const tzSpan = Array.from(root.querySelectorAll<HTMLElement>('span[lang="he"]')).find(
         (node) => Boolean(node.textContent?.startsWith("(")),
       );
-      expect(tzSpan?.getAttribute("dir")).toBe("ltr");
+      expect(tzSpan?.getAttribute("dir")).toBe("rtl");
+      expect(tzSpan?.textContent).toBe("(שעון החוף המזרחי (ארה״ב))");
       podiumView.dispose?.();
 
       // 4. Name Insights card (body, chart, header bdi, subtitle bdi, error/empty states)

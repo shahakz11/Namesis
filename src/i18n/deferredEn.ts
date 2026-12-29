@@ -555,6 +555,9 @@ export const deferredEnCatalog: Record<DeferredTranslationKey, string> = {
   "country.us.countInCountry": "{count} in the US",
   "country.us.ultraRareBonus":
     "Ultra-rare bonus +{bonusPoints} (fewer than {threshold} people in the US) for {namesList}",
+  "country.us.inputLabel": "Type an English first name",
+  "country.us.inputPlaceholder": "Type an English first name...",
+  "country.us.openConstraint": "Any valid US first name",
   "country.us.finalizingBanner": "Checking names in the US SSA dataset and calculating scores...",
   "country.us.insightsBtn": "SSA Stats",
   "country.us.insightsBtnAria": "Show SSA stats for {name}",

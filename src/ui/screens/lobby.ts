@@ -1782,7 +1782,7 @@ export function createLobbyScreen(
     customRuleListContainer = el("div", {
       id: "custom-rule-list-container",
       className: "space-y-4",
-      attrs: { dir: initialCountry === "US" ? "ltr" : "rtl" },
+      attrs: { dir: getLocaleDir(uiLocale) },
       dataset: { customRuleList: "true" },
     });
 
@@ -1814,7 +1814,7 @@ export function createLobbyScreen(
       }
 
       if (customRuleListContainer) {
-        customRuleListContainer.setAttribute("dir", country === "US" ? "ltr" : "rtl");
+        customRuleListContainer.setAttribute("dir", getLocaleDir(uiLocale));
         customRuleListContainer.replaceChildren(
           buildRuleSection(
             t("lobby.mode.classic.label"),

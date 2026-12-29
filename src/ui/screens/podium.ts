@@ -37,7 +37,7 @@ import {
   rankLeaderboard,
 } from "@/engine";
 import { formatShareSummary } from "@/engine/shareSummary";
-import { registerHeCatalog, t, tLocale } from "@/i18n";
+import { getLocale, getLocaleDir, registerHeCatalog, t, tLocale } from "@/i18n";
 import { deferredHeCatalog } from "@/i18n/deferredHe";
 import type { SoloCareerStats, SoloRarestNameRecord } from "@/network/storage";
 import {
@@ -668,6 +668,7 @@ export function createPodiumScreen(
           challengerName,
         }) ?? cleanShareUrl)
       : cleanShareUrl;
+    const activeLocale = options.locale ?? getLocale();
     const summary = dailyChallenge
       ? formatShareSummary(
           room,
@@ -683,7 +684,7 @@ export function createPodiumScreen(
             },
           },
           calibration,
-          options.locale,
+          activeLocale,
         )
       : soloMode
         ? formatShareSummary(
@@ -696,9 +697,9 @@ export function createPodiumScreen(
               isNewBestScore: options.isNewBestScore,
             },
             calibration,
-            options.locale,
+            activeLocale,
           )
-        : formatShareSummary(room, cleanShareUrl, undefined, calibration, options.locale);
+        : formatShareSummary(room, cleanShareUrl, undefined, calibration, activeLocale);
 
     if (typeof navigator !== "undefined" && typeof navigator.share === "function") {
       try {
@@ -728,8 +729,9 @@ export function createPodiumScreen(
     );
   };
 
+  const activeUiLocale = options.locale ?? getLocale();
   const country = room.settings.country ?? DEFAULT_COUNTRY_CODE;
-  const timezoneLabel = getDailyTimezoneLabel(country, options.locale);
+  const timezoneLabel = getDailyTimezoneLabel(country, activeUiLocale);
 
   let dailySummaryCard: HTMLElement | null = null;
   if (dailyChallenge) {
@@ -817,7 +819,7 @@ export function createPodiumScreen(
             el("span", {
               className: "text-slate-400",
               text: `(${timezoneLabel})`,
-              attrs: { lang: "en", dir: "ltr" },
+              attrs: { lang: activeUiLocale, dir: getLocaleDir(activeUiLocale) },
             }),
           ),
         ),
@@ -875,7 +877,7 @@ export function createPodiumScreen(
   );
 
   // 3 Highlight Cards
-  const countryMeta = getCountryMeta(room.settings.country, options.locale);
+  const countryMeta = getCountryMeta(room.settings.country, activeUiLocale);
   const highlightCards: HTMLElement[] = [];
   const hasBigBlunder = Boolean(
     room.mostCommonOverall && room.mostCommonOverall.count >= calibration.bigBlunderThreshold,
@@ -1307,7 +1309,7 @@ export function createPodiumScreen(
     kickConfirmController.applyFocus(extraStandingsList, focusConfirmForId, focusKickForId);
   };
 
-  const roundRecapAccordion = buildRoundRecapAccordion(room, localPlayerId, options.locale);
+  const roundRecapAccordion = buildRoundRecapAccordion(room, localPlayerId, activeUiLocale);
 
   // Share WhatsApp Summary + Play Again + Home Actions
   const shareBtn = el(

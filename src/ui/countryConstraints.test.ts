@@ -209,7 +209,7 @@ describe("country-aware UI constraint packs (IL vs US)", () => {
       onNotify: vi.fn(),
       onPlayCue: vi.fn(),
     });
-    expect(podiumView.element.textContent).toContain("Starts with A");
+    expect(podiumView.element.textContent).toContain("מתחיל באות A");
     podiumView.dispose?.();
   });
 
@@ -270,9 +270,9 @@ describe("country-aware UI constraint packs (IL vs US)", () => {
 
     // Focus preserved (no remount)
     expect(document.activeElement).toBe(nickInput);
-    // Hebrew chrome stays RTL while rule list switches to LTR
+    // Hebrew UI chrome and custom rule list both follow active UI locale direction (RTL)
     expect(drawer?.getAttribute("dir")).toBe("rtl");
-    expect(ruleList?.getAttribute("dir")).toBe("ltr");
+    expect(ruleList?.getAttribute("dir")).toBe("rtl");
 
     const usCheckboxes = lobby.element.querySelectorAll<HTMLInputElement>(
       "input[data-custom-rule-id]",
@@ -422,14 +422,12 @@ describe("Lobby country switch integration (pool remapping, bot relocalization, 
       expect(startBtn?.disabled).toBe(false);
       expect(root.querySelector("#custom-pool-count-badge")?.textContent).toBe("17 מתוך 17 נבחרו");
       expect(root.querySelector("#custom-rule-pool-drawer")?.getAttribute("dir")).toBe("rtl");
-      expect(root.querySelector("#custom-rule-list-container")?.getAttribute("dir")).toBe("ltr");
+      expect(root.querySelector("#custom-rule-list-container")?.getAttribute("dir")).toBe("rtl");
 
-      // Bots relocalized to US personas
+      // Bots remain localized to the active Hebrew UI locale
       const playerListText = root.querySelector("#player-list")?.textContent ?? "";
-      expect(playerListText).toContain("Maya");
-      expect(playerListText).toContain("Noah");
-      expect(playerListText).toContain("Chloe");
-      expect(playerListText).not.toContain("יעל");
+      expect(playerListText).toContain("יעל");
+      expect(playerListText).not.toContain("Maya");
 
       // Difficulty stayed hard
       expect(hardRadio?.checked).toBe(true);
@@ -512,7 +510,7 @@ describe("Lobby country switch integration (pool remapping, bot relocalization, 
       const ruleList = root.querySelector<HTMLElement>("#custom-rule-list-container");
       expect(drawer?.hidden).toBe(false);
       expect(drawer?.getAttribute("dir")).toBe("rtl");
-      expect(ruleList?.getAttribute("dir")).toBe("ltr");
+      expect(ruleList?.getAttribute("dir")).toBe("rtl");
 
       const checkboxes = root.querySelectorAll<HTMLInputElement>("input[data-custom-rule-id]");
       expect(checkboxes).toHaveLength(17);
