@@ -361,6 +361,7 @@ export function transformCanonicalOriginHtml(html: string, rawOrigin?: string | 
           .join("\n");
         return `${openTag}\n${formatted}\n  ${closeTag}`;
       } catch {
+        // benign-catch: preserve original JSON-LD block untouched if not valid JSON
         return fullMatch;
       }
     },
@@ -489,6 +490,34 @@ export default defineConfig({
                 expiration: {
                   maxEntries: 2,
                   maxAgeSeconds: 2_592_000,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
+            {
+              urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
+              handler: "StaleWhileRevalidate",
+              options: {
+                cacheName: "namesis-google-fonts-stylesheets-v1",
+                expiration: {
+                  maxEntries: 8,
+                  maxAgeSeconds: 2_592_000,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
+            {
+              urlPattern: /^https:\/\/fonts\.gstatic\.com\/.*/i,
+              handler: "CacheFirst",
+              options: {
+                cacheName: "namesis-google-fonts-webfonts-v1",
+                expiration: {
+                  maxEntries: 16,
+                  maxAgeSeconds: 31_536_000,
                 },
                 cacheableResponse: {
                   statuses: [0, 200],
