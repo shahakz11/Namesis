@@ -5,6 +5,7 @@ import tailwindcss from "@tailwindcss/vite";
 import { defineConfig, type Plugin } from "vite";
 import { VitePWA } from "vite-plugin-pwa";
 import type { ViteUserConfig } from "vitest/config";
+import { resolveCanonicalOrigin } from "./src/config/site.ts";
 import {
   formatShardId,
   getShardIdWidth,
@@ -290,10 +291,112 @@ function guardPwaForInMemoryBuild(plugins: readonly Plugin[]): Plugin[] {
   ];
 }
 
+function upsertHeadTag(html: string, pattern: RegExp, replacement: string): string {
+  if (pattern.test(html)) {
+    return html.replace(pattern, replacement);
+  }
+  return html.replace(/<\/head>/i, `  ${replacement}\n</head>`);
+}
+
+function replaceTagIfPresent(html: string, pattern: RegExp, replacement: string): string {
+  return pattern.test(html) ? html.replace(pattern, replacement) : html;
+}
+
+export function transformCanonicalOriginHtml(html: string, rawOrigin?: string | null): string {
+  const origin = resolveCanonicalOrigin(rawOrigin);
+  const rootUrl = `${origin}/`;
+  const ogImageUrl = `${origin}/og-image.jpg`;
+
+  let next = html;
+  next = upsertHeadTag(
+    next,
+    /<link\s+[^>]*rel=["']canonical["'][^>]*>/i,
+    `<link rel="canonical" href="${rootUrl}" />`,
+  );
+  next = replaceTagIfPresent(
+    next,
+    /<link\s+[^>]*rel=["']alternate["'][^>]*hreflang=["']he-IL["'][^>]*>/i,
+    `<link rel="alternate" hreflang="he-IL" href="${rootUrl}" />`,
+  );
+  next = replaceTagIfPresent(
+    next,
+    /<link\s+[^>]*rel=["']alternate["'][^>]*hreflang=["']x-default["'][^>]*>/i,
+    `<link rel="alternate" hreflang="x-default" href="${rootUrl}" />`,
+  );
+  next = upsertHeadTag(
+    next,
+    /<meta\s+[^>]*property=["']og:url["'][^>]*>/i,
+    `<meta property="og:url" content="${rootUrl}" />`,
+  );
+  next = upsertHeadTag(
+    next,
+    /<meta\s+[^>]*property=["']og:image["'][^>]*>/i,
+    `<meta property="og:image" content="${ogImageUrl}" />`,
+  );
+  next = upsertHeadTag(
+    next,
+    /<meta\s+[^>]*property=["']og:image:secure_url["'][^>]*>/i,
+    `<meta property="og:image:secure_url" content="${ogImageUrl}" />`,
+  );
+  next = upsertHeadTag(
+    next,
+    /<meta\s+[^>]*name=["']twitter:image["'][^>]*>/i,
+    `<meta name="twitter:image" content="${ogImageUrl}" />`,
+  );
+
+  next = next.replace(
+    /(<script\s+type=["']application\/ld\+json["'][^>]*>)([\s\S]*?)(<\/script>)/i,
+    (fullMatch, openTag: string, jsonBody: string, closeTag: string) => {
+      try {
+        const parsed = JSON.parse(jsonBody) as unknown;
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          return fullMatch;
+        }
+        const record = parsed as Record<string, unknown>;
+        record["url"] = rootUrl;
+        record["image"] = ogImageUrl;
+        const formatted = JSON.stringify(record, null, 2)
+          .split("\n")
+          .map((line) => `    ${line}`)
+          .join("\n");
+        return `${openTag}\n${formatted}\n  ${closeTag}`;
+      } catch {
+        return fullMatch;
+      }
+    },
+  );
+
+  return next;
+}
+
+export function canonicalOriginHtmlPlugin(explicitOrigin?: string | null): Plugin {
+  let resolvedOrigin = resolveCanonicalOrigin(
+    explicitOrigin ?? process.env["VITE_CANONICAL_ORIGIN"],
+  );
+
+  return {
+    name: "namesis-canonical-origin-html",
+    configResolved(config) {
+      resolvedOrigin = resolveCanonicalOrigin(
+        explicitOrigin ??
+          process.env["VITE_CANONICAL_ORIGIN"] ??
+          config.env?.["VITE_CANONICAL_ORIGIN"],
+      );
+    },
+    transformIndexHtml: {
+      order: "pre",
+      handler(html) {
+        return transformCanonicalOriginHtml(html, resolvedOrigin);
+      },
+    },
+  };
+}
+
 export default defineConfig({
   base: "/",
   plugins: [
     tailwindcss(),
+    canonicalOriginHtmlPlugin(),
     nameInsightsShardsPlugin(),
     ...guardPwaForInMemoryBuild(
       VitePWA({

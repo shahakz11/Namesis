@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { CANONICAL_ORIGIN } from "@/config/site";
 import type { Player, Submission } from "@/types";
 import {
   COUNTRY_CALIBRATIONS,
@@ -545,7 +546,7 @@ describe("scoring", () => {
       expect(soloText).not.toContain("#top");
     });
 
-    it("falls back to https://namesis.app when shareUrl is empty, malformed, or non-http(s)", () => {
+    it("falls back to CANONICAL_ORIGIN when shareUrl is empty, malformed, or non-http(s)", () => {
       const room = createRoomState("FALL1");
       room.players = {
         p1: makePlayer({ id: "p1", nickname: "יעל", score: 100 }),
@@ -560,7 +561,7 @@ describe("scoring", () => {
         "javascript:alert(1)",
       ]) {
         const text = formatShareSummary(room, badUrl);
-        expect(text.trim().split("\n").pop()).toBe("https://namesis.app");
+        expect(text.trim().split("\n").pop()).toBe(CANONICAL_ORIGIN);
       }
     });
 

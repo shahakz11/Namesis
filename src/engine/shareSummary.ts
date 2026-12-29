@@ -1,3 +1,4 @@
+import { CANONICAL_ORIGIN } from "@/config/site";
 import { getCountryMeta } from "@/data/countryMeta";
 import { buildDailyChallengeUrl, extractDailyChallengeFromUrl } from "@/network/url";
 import { DEFAULT_UI_LOCALE, type RoomState, type UiLocale } from "@/types";
@@ -106,7 +107,7 @@ interface FormatShareSummaryOptions {
   } | null;
 }
 
-const DEFAULT_SHARE_URL = "https://namesis.app";
+const DEFAULT_SHARE_URL = CANONICAL_ORIGIN;
 
 function normalizeShareUrl(rawUrl: string, options?: { preserveDailyParams?: boolean }): string {
   const trimmed = String(rawUrl || "").trim();
