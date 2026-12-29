@@ -33,6 +33,7 @@ const FORBIDDEN_INITIAL_PRELOAD_SUBSTRINGS = [
   "constraints",
   "room",
   "protocol",
+  "deferredEn",
 ] as const;
 
 const FORBIDDEN_INITIAL_MODULE_SUBSTRINGS = [
@@ -62,6 +63,7 @@ const FORBIDDEN_INITIAL_MODULE_SUBSTRINGS = [
   "src/ui/components/reactions",
   "src/ui/components/hostStatusBanner",
   "virtual:name-insights-shards",
+  "src/i18n/deferredEn",
 ] as const;
 
 const MAX_INITIAL_JS_GZIP_BYTES = 70 * 1024;
@@ -162,6 +164,38 @@ describe("production bundle split regression guard", () => {
     // qrcode chunk must remain decoupled from peerjs
     const qrcodeChunk = jsChunks.find((c) => c.name === "qrcode");
     expect(qrcodeChunk?.imports.some((imp) => imp.includes("peerjs"))).toBe(false);
+
+    // Core English (en) and deferred English (deferredEn) must stay in separate async chunks,
+    // and core en must never import or inline deferredEn
+    const enCoreChunk = jsChunks.find(
+      (c) =>
+        !c.isEntry &&
+        Object.keys(c.modules).some((id) => id.replace(/\\/g, "/").endsWith("src/i18n/en.ts")),
+    );
+    const deferredEnChunk = jsChunks.find(
+      (c) =>
+        !c.isEntry &&
+        Object.keys(c.modules).some((id) =>
+          id.replace(/\\/g, "/").endsWith("src/i18n/deferredEn.ts"),
+        ),
+    );
+    expect(enCoreChunk, "Expected separate async chunk for core src/i18n/en.ts").toBeDefined();
+    expect(
+      deferredEnChunk,
+      "Expected separate async chunk for deferred src/i18n/deferredEn.ts",
+    ).toBeDefined();
+    expect(enCoreChunk?.fileName).not.toBe(deferredEnChunk?.fileName);
+    expect(
+      enCoreChunk?.imports.some((imp) => imp.includes("deferredEn")) ||
+        enCoreChunk?.dynamicImports.some((imp) => imp.includes("deferredEn")),
+      "Core en chunk must not import deferredEn",
+    ).toBe(false);
+    expect(
+      Object.keys(enCoreChunk?.modules ?? {}).some((id) =>
+        id.replace(/\\/g, "/").includes("src/i18n/deferredEn"),
+      ),
+      "Core en chunk must not inline src/i18n/deferredEn",
+    ).toBe(false);
 
     // Israel names-db chunk must not import or inline any USA dataset files
     const israelDbChunk = jsChunks.find((c) => !c.isEntry && c.name === "names-db");
