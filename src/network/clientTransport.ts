@@ -12,6 +12,7 @@
  * - Clean `dispose()` that clears every timer/interval, closes sockets/channels, and destroys Peer.
  */
 
+import { classifyErrorKind, reportDiagnostic } from "@/telemetry/diagnostics";
 import type {
   AvatarColor,
   AvatarEmoji,
@@ -357,14 +358,14 @@ export function createClientTransport(
       try {
         conn.close();
       } catch {
-        // Ignore
+        // benign-catch: ignore close errors on already-closed peer connection
       }
     }
     if (peer) {
       try {
         peer.destroy();
       } catch {
-        // Ignore
+        // benign-catch: ignore destroy errors during peer cleanup
       }
     }
   }
@@ -442,7 +443,12 @@ export function createClientTransport(
       try {
         broadcastChannel.postMessage(env);
         return true;
-      } catch {
+      } catch (err) {
+        reportDiagnostic("network.client_transport", err, {
+          failureStage: "broadcast_send",
+          transportMode: "broadcast",
+          errorKind: classifyErrorKind(err),
+        });
         return false;
       }
     }
@@ -463,7 +469,12 @@ export function createClientTransport(
     try {
       activeConn.send(msg);
       return true;
-    } catch {
+    } catch (err) {
+      reportDiagnostic("network.client_transport", err, {
+        failureStage: "peer_send",
+        transportMode: "peer",
+        errorKind: classifyErrorKind(err),
+      });
       return false;
     }
   }
@@ -791,7 +802,12 @@ export function createClientTransport(
           reliable: true,
           serialization: "json",
         });
-      } catch {
+      } catch (err) {
+        reportDiagnostic("network.client_transport", err, {
+          failureStage: "peer_connect",
+          transportMode: "peer",
+          errorKind: classifyErrorKind(err),
+        });
         handleUnexpectedDisconnect();
         return;
       }
@@ -917,7 +933,12 @@ export function createClientTransport(
     let peerOrPromise: PeerLike | Promise<PeerLike>;
     try {
       peerOrPromise = customPeerFactory ? customPeerFactory() : createDefaultPeer();
-    } catch {
+    } catch (err) {
+      reportDiagnostic("network.client_transport", err, {
+        failureStage: "peer_init",
+        transportMode: "peer",
+        errorKind: classifyErrorKind(err),
+      });
       connectTimer = clearTimer(connectTimer);
       handleUnexpectedDisconnect();
       return;
@@ -930,7 +951,7 @@ export function createClientTransport(
             try {
               peer.destroy();
             } catch {
-              // Ignore destroy errors on stale peer
+              // benign-catch: ignore destroy errors on stale peer
             }
             return;
           }
@@ -1023,7 +1044,7 @@ export function createClientTransport(
               return;
             }
           } catch {
-            // Non-JSON 404
+            // benign-catch: non-JSON 404 body falls through to default relay error handling
           }
         }
 
@@ -1076,7 +1097,13 @@ export function createClientTransport(
             serverNow: data.roomSync.serverNow,
           });
         }
-      } catch {
+      } catch (err) {
+        reportDiagnostic("network.client_transport", err, {
+          failureStage: "relay_poll",
+          transportMode: "relay",
+          errorKind: classifyErrorKind(err),
+          errorCode: "POLL_EXCEPTION",
+        });
         recordRelayPollFailure({ errorCode: "POLL_EXCEPTION" });
       }
     });
@@ -1146,7 +1173,7 @@ export function createClientTransport(
             return;
           }
         } catch {
-          // Fall through
+          // benign-catch: non-JSON error body falls through to standard status handling
         }
       }
 
@@ -1168,7 +1195,7 @@ export function createClientTransport(
             return;
           }
         } catch {
-          // Ignore non-JSON 429
+          // benign-catch: ignore non-JSON 429 body
         }
       }
 
@@ -1202,7 +1229,7 @@ export function createClientTransport(
             return;
           }
         } catch {
-          // Non-JSON 404 (e.g. vite preview static host) -> fall back to PeerJS when not relayOnly
+          // benign-catch: non-JSON 404 (e.g. static host) falls back to PeerJS when not relayOnly
         }
       }
 
@@ -1291,7 +1318,13 @@ export function createClientTransport(
     };
     try {
       channel.postMessage(probeEnv);
-    } catch {
+    } catch (err) {
+      reportDiagnostic("network.client_transport", err, {
+        level: "debug",
+        failureStage: "broadcast_probe",
+        transportMode: "broadcast",
+        errorKind: classifyErrorKind(err),
+      });
       closeBroadcastChannel(false);
       tryRelayOrFallbackToPeer(useRejoin);
       return;
@@ -1555,7 +1588,7 @@ export function createClientTransport(
               return false;
             }
           } catch {
-            // Non-JSON 404
+            // benign-catch: non-JSON 404 body falls through to res.ok return
           }
         }
         return Boolean(res.ok);

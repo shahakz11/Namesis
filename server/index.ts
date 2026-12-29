@@ -309,6 +309,7 @@ export function createAppServer(options?: AppServerOptions): Server {
         const url = new URL(req.url ?? "/", `http://localhost:${PORT}`);
         pathname = decodeURIComponent(url.pathname);
       } catch {
+        // benign-catch: malformed request URL or percent-encoding returns HTTP 400
         sendBadRequest(req, res);
         return;
       }
@@ -381,7 +382,7 @@ export function createAppServer(options?: AppServerOptions): Server {
             return;
           }
         } catch {
-          // Fall through to 404 for static asset paths or SPA index.html fallback
+          // benign-catch: missing static asset falls through to 404 for asset paths or SPA index.html fallback
         }
       }
 
