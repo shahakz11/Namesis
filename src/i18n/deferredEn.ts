@@ -615,7 +615,7 @@ export const deferredEnCatalog: Record<DeferredTranslationKey, string> = {
   iEmp: "No {source} data available for {name}",
   iEmpH: "Select another name above to view insights",
 
-  // Invite panel
+  // Invite panel (deferred with lobby & modals chunks)
   vH: "Room Code to Join",
   vCp: "Copy",
   vCpd: "Copied!",
@@ -637,7 +637,7 @@ export const deferredEnCatalog: Record<DeferredTranslationKey, string> = {
   vSp1: "Allow spectators is on — click to disable spectating",
   vSp0: "Allow spectators is off — click to enable spectating",
 
-  // Host connection status banner
+  // Host connection status banner (deferred component)
   hA: "Host connection status",
   hRb: "Reconnect",
   hRbg: "Reconnecting...",
@@ -647,7 +647,7 @@ export const deferredEnCatalog: Record<DeferredTranslationKey, string> = {
   hOt: "Network connection lost",
   hDs: "Players on phones cannot submit answers until the connection is restored",
 
-  // Round badges
+  // Round badges (deferred with results & podium chunks)
   bL: "Legendary 💎",
   bVr: "Very Rare ✨",
   bR: "Rare 🌟",
@@ -658,7 +658,7 @@ export const deferredEnCatalog: Record<DeferredTranslationKey, string> = {
   bNf: "Not in database",
   bNs: "No submission",
 
-  // Reactions
+  // Reactions (deferred component)
   rF: "Fire",
   rL: "Laugh",
   rM: "Mind blown",
@@ -668,14 +668,21 @@ export const deferredEnCatalog: Record<DeferredTranslationKey, string> = {
   rA: "Quick reactions",
   rB: "{count} new reactions ({last})",
 
-  // Kick player controls
+  // Kick player controls (deferred with in-room screens)
   kR: "Remove player {nickname}",
   kC: "Confirm",
   kCA: "Confirm removing {nickname}",
   kX: "Cancel",
   kXA: "Cancel removing {nickname}",
 
-  // Solo career strip
+  // Avatar picker drawer (deferred component)
+  aPH: "Choose Avatar",
+  aRH: "Ring color",
+  aRn: "Random",
+  aEA: "Choose avatar emoji",
+  aCA: "Choose avatar ring color",
+
+  // Solo career strip (deferred component)
   sH: "Your Solo Stats",
   sS1: "{count} Streak 🔥",
   sS0: "0 Streak",

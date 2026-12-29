@@ -602,7 +602,7 @@ export const deferredHeCatalog = {
   iEmp: "אין נתוני {source} זמינים עבור {name}",
   iEmpH: "ניתן לבחור שם אחר למעלה כדי לצפות בנתונים",
 
-  // Invite panel
+  // Invite panel (deferred with lobby & modals chunks)
   vH: "קוד החדר להצטרפות",
   vCp: "העתק",
   vCpd: "הועתק!",
@@ -624,7 +624,7 @@ export const deferredHeCatalog = {
   vSp1: "אפשר צופים פעיל — לחצו לכיבוי",
   vSp0: "אפשר צופים כבוי — לחצו להפעלה",
 
-  // Host connection status banner
+  // Host connection status banner (deferred component)
   hA: "סטטוס חיבור המארח",
   hRb: "התחבר מחדש",
   hRbg: "מתחבר מחדש...",
@@ -634,7 +634,7 @@ export const deferredHeCatalog = {
   hOt: "החיבור לרשת נותק",
   hDs: "שחקנים בטלפונים לא יכולים לשלוח תשובות עד שהחיבור יחזור",
 
-  // Round badges
+  // Round badges (deferred with results & podium chunks)
   bL: "אגדי 💎",
   bVr: "נדיר מאוד ✨",
   bR: "נדיר 🌟",
@@ -645,7 +645,7 @@ export const deferredHeCatalog = {
   bNf: "לא נמצא במאגר",
   bNs: "לא הוגש שם",
 
-  // Reactions
+  // Reactions (deferred component)
   rF: "אש",
   rL: "צוחק",
   rM: "מדהים",
@@ -655,14 +655,21 @@ export const deferredHeCatalog = {
   rA: "תגובות מהירות",
   rB: "{count} תגובות חדשות ({last})",
 
-  // Kick player controls
+  // Kick player controls (deferred with in-room screens)
   kR: "הסרת שחקן {nickname}",
   kC: "אשר הסרה",
   kCA: "אשר הסרה של {nickname}",
   kX: "ביטול",
   kXA: "ביטול הסרת {nickname}",
 
-  // Solo career strip
+  // Avatar picker drawer (deferred component)
+  aPH: "בחירת אווטאר",
+  aRH: "צבע מסגרת",
+  aRn: "אקראי",
+  aEA: "בחירת אימוג׳י לאווטאר",
+  aCA: "בחירת צבע מסגרת לאווטאר",
+
+  // Solo career strip (deferred component)
   sH: "הסטטיסטיקה שלך בסולו",
   sS1: "רצף {count} 🔥",
   sS0: "רצף 0",
