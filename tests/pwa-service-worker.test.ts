@@ -1,0 +1,242 @@
+// @vitest-environment node
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import type { Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { build } from "vite";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
+import { createAppServer } from "../server/index.js";
+
+const REPO_ROOT = resolve(import.meta.dirname, "..");
+const VERCEL_JSON_PATH = join(REPO_ROOT, "vercel.json");
+const MAIN_TS_PATH = join(REPO_ROOT, "src", "main.ts");
+
+async function startTestServer(distDir: string): Promise<{ server: Server; baseUrl: string }> {
+  const server = createAppServer({ distDir });
+  await new Promise<void>((resolveReady, rejectReady) => {
+    server.once("error", rejectReady);
+    server.listen(0, "127.0.0.1", () => {
+      server.off("error", rejectReady);
+      resolveReady();
+    });
+  });
+  const address = server.address() as AddressInfo;
+  return { server, baseUrl: `http://127.0.0.1:${address.port}` };
+}
+
+async function stopTestServer(server: Server | null): Promise<void> {
+  if (!server) return;
+  await new Promise<void>((resolveClosed, rejectClosed) => {
+    server.close((err) => {
+      if (err) {
+        rejectClosed(err);
+        return;
+      }
+      resolveClosed();
+    });
+  });
+}
+
+function extractPrecacheUrls(swSource: string): string[] {
+  const match = swSource.match(/precacheAndRoute\(\s*(\[[\s\S]*?\])\s*,/);
+  expect(match?.[1], "Expected workbox precacheAndRoute manifest array in sw.js").toBeDefined();
+  const entries = JSON.parse(match![1]!) as Array<{ url: string; revision: string | null }>;
+  return entries.map((entry) => entry.url);
+}
+
+describe("PWA service worker build output and precache manifest", () => {
+  const buildDir = mkdtempSync(join(tmpdir(), "namesis-pwa-build-"));
+  let swSource = "";
+  let precacheUrls: string[] = [];
+
+  afterAll(() => {
+    rmSync(buildDir, { recursive: true, force: true });
+  });
+
+  it("emits sw.js with selective precaching, navigation fallback denylist, and bounded runtime shard cache", async () => {
+    await build({
+      mode: "production",
+      logLevel: "silent",
+      build: {
+        outDir: buildDir,
+        emptyOutDir: true,
+        write: true,
+      },
+    });
+
+    const swPath = join(buildDir, "sw.js");
+    expect(existsSync(swPath), "Expected production build to emit sw.js").toBe(true);
+    swSource = readFileSync(swPath, "utf8");
+
+    const workboxFiles = readdirSync(buildDir).filter((file) => /^workbox-[^/]+\.js$/.test(file));
+    expect(workboxFiles.length).toBeGreaterThanOrEqual(1);
+
+    // Ensure manifest.webmanifest from public/ is preserved untouched
+    expect(existsSync(join(buildDir, "manifest.webmanifest"))).toBe(true);
+    const indexHtml = readFileSync(join(buildDir, "index.html"), "utf8");
+    expect(indexHtml).not.toContain("vite-plugin-pwa:register-sw");
+
+    precacheUrls = extractPrecacheUrls(swSource);
+    expect(precacheUrls).toContain("index.html");
+    expect(precacheUrls).toContain("manifest.webmanifest");
+
+    // Core CSS/JS entry bundles, Solo & Daily lazy screen chunks, and default country name DBs
+    const requiredSubstrings = [
+      "assets/index-",
+      ".css",
+      "assets/lobby-",
+      "assets/countdown-",
+      "assets/input-",
+      "assets/results-",
+      "assets/podium-",
+      "assets/modals-",
+      "assets/avatarPicker-",
+      "assets/nameInsightsCard-",
+      "assets/nameInsights-",
+      "assets/names-db-",
+      "assets/names-db-us-",
+    ];
+    for (const substring of requiredSubstrings) {
+      expect(
+        precacheUrls.some((url) => url.includes(substring)),
+        `Expected precache manifest to include an entry matching "${substring}"`,
+      ).toBe(true);
+    }
+
+    // Strictly exclude all demographic insight shards and social share OG images
+    const shardEntries = precacheUrls.filter((url) => /name-insights-[a-z]+-shard-\d+/i.test(url));
+    expect(shardEntries).toHaveLength(0);
+    expect(precacheUrls.some((url) => /og-image\./i.test(url))).toBe(false);
+
+    // Navigation fallback to /index.html with denylist excluding /api/, /sitemap.xml, /robots.txt
+    expect(swSource).toContain('createHandlerBoundToURL("/index.html")');
+    expect(swSource).toContain("denylist:");
+    expect(swSource).toMatch(/\/api/);
+    expect(swSource).toMatch(/sitemap\\\.xml/);
+    expect(swSource).toMatch(/robots\\\.txt/);
+
+    // Bounded runtime caching rule for demographic shards
+    expect(swSource).toContain("namesis-name-insights-shards-v1");
+    expect(swSource).toMatch(/CacheFirst/);
+    expect(swSource).toMatch(/maxEntries:\s*64\b/);
+    expect(swSource).toMatch(/maxAgeSeconds:\s*2592e3|maxAgeSeconds:\s*2592000\b/);
+    expect(swSource).toMatch(/statuses:\s*\[0,\s*200\]/);
+
+    // Prompt update mode: supports SKIP_WAITING message without forced auto-skipWaiting
+    expect(swSource).toContain("SKIP_WAITING");
+    expect(swSource).toContain("cleanupOutdatedCaches");
+  }, 30000);
+});
+
+describe("service worker response headers and routing in server/index.ts and vercel.json", () => {
+  let activeServer: Server | null = null;
+  const tempDirs: string[] = [];
+
+  afterEach(async () => {
+    await stopTestServer(activeServer);
+    activeServer = null;
+    while (tempDirs.length > 0) {
+      const dir = tempDirs.pop();
+      if (dir) {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }
+  });
+
+  it("serves /sw.js and /workbox-*.js with Cache-Control: no-cache and JS MIME type, and keeps /api/* on no-store", async () => {
+    const tempDir = mkdtempSync(join(tmpdir(), "namesis-sw-server-"));
+    tempDirs.push(tempDir);
+    writeFileSync(join(tempDir, "index.html"), "<!DOCTYPE html><html><body>SPA</body></html>");
+    writeFileSync(join(tempDir, "sw.js"), "self.addEventListener('fetch', () => {});");
+    writeFileSync(join(tempDir, "workbox-abc12345.js"), "/* workbox runtime */");
+
+    const started = await startTestServer(tempDir);
+    activeServer = started.server;
+
+    for (const swPath of ["/sw.js", "/workbox-abc12345.js"]) {
+      const res = await fetch(`${started.baseUrl}${swPath}`);
+      expect(res.status).toBe(200);
+      expect(res.headers.get("cache-control")).toBe("no-cache");
+      expect(res.headers.get("content-type")).toBe("application/javascript; charset=utf-8");
+      expect(res.headers.get("x-content-type-options")).toBe("nosniff");
+      expect(await res.text()).not.toContain("<!DOCTYPE");
+    }
+
+    const apiHealth = await fetch(`${started.baseUrl}/api/health`);
+    expect(apiHealth.status).toBe(200);
+    expect(apiHealth.headers.get("cache-control")).toBe("no-store");
+
+    const apiMissing = await fetch(`${started.baseUrl}/api/unknown`);
+    expect(apiMissing.status).toBe(404);
+    expect(apiMissing.headers.get("cache-control")).toBe("no-store");
+  });
+
+  it("returns 404 instead of SPA index.html when /sw.js or /workbox-*.js is absent", async () => {
+    const tempDir = mkdtempSync(join(tmpdir(), "namesis-sw-missing-"));
+    tempDirs.push(tempDir);
+    writeFileSync(join(tempDir, "index.html"), "<!DOCTYPE html><html><body>SPA</body></html>");
+
+    const started = await startTestServer(tempDir);
+    activeServer = started.server;
+
+    for (const missingPath of ["/sw.js", "/workbox-deadbeef.js"]) {
+      const res = await fetch(`${started.baseUrl}${missingPath}`);
+      expect(res.status).toBe(404);
+      expect(res.headers.get("cache-control")).toBe("no-store");
+      expect(await res.text()).not.toContain("<!DOCTYPE");
+    }
+  });
+
+  it("configures /sw.js and /workbox-*.js no-cache headers, /api/* no-store, and SPA rewrite exclusions in vercel.json", () => {
+    const vercelConfig = JSON.parse(readFileSync(VERCEL_JSON_PATH, "utf8")) as {
+      headers?: Array<{
+        source: string;
+        headers: Array<{ key: string; value: string }>;
+      }>;
+      rewrites?: Array<{ source: string; destination: string }>;
+    };
+
+    const findHeader = (source: string, key: string): string | undefined => {
+      const rule = vercelConfig.headers?.find((entry) => entry.source === source);
+      return rule?.headers.find((header) => header.key.toLowerCase() === key.toLowerCase())?.value;
+    };
+
+    expect(findHeader("/sw.js", "Cache-Control")).toBe("no-cache");
+    expect(findHeader("/sw.js", "Content-Type")).toBe("application/javascript; charset=utf-8");
+    expect(findHeader("/workbox-(.*)\\.js", "Cache-Control")).toBe("no-cache");
+    expect(findHeader("/api/(.*)", "Cache-Control")).toBe("no-store");
+
+    const spaRewrite = vercelConfig.rewrites?.find((rule) => rule.destination === "/index.html");
+    expect(spaRewrite).toBeDefined();
+    const rewriteRegex = new RegExp(`^${spaRewrite!.source}$`);
+    expect(rewriteRegex.test("/sw.js")).toBe(false);
+    expect(rewriteRegex.test("/workbox-35e397ac.js")).toBe(false);
+    expect(rewriteRegex.test("/workbox.js")).toBe(false);
+    expect(rewriteRegex.test("/api/health")).toBe(false);
+    expect(rewriteRegex.test("/")).toBe(true);
+  });
+});
+
+describe("src/main.ts service worker registration guards", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("does not register a service worker under Vitest or when navigator.serviceWorker is unavailable", async () => {
+    const { canRegisterServiceWorker, registerAppServiceWorker } = await import("../src/main.js");
+    expect(canRegisterServiceWorker()).toBe(false);
+    await expect(registerAppServiceWorker()).resolves.toBeNull();
+
+    // Even when allowInTest is true, Node has no window/navigator.serviceWorker
+    expect(canRegisterServiceWorker({ allowInTest: true })).toBe(false);
+    await expect(registerAppServiceWorker({ allowInTest: true })).resolves.toBeNull();
+  });
+
+  it("registers /sw.js with updateViaCache: none and coordinates SKIP_WAITING on preload error without forcing mid-game reloads", () => {
+    const mainSource = readFileSync(MAIN_TS_PATH, "utf8");
+    expect(mainSource).toContain('updateViaCache: "none"');
+    expect(mainSource).toContain('postMessage({ type: "SKIP_WAITING" })');
+    expect(mainSource).not.toContain("controllerchange");
+  });
+});

@@ -33,6 +33,12 @@ const EXPLICIT_CRAWL_CONTENT_TYPES: Readonly<Record<string, string>> = {
   "/robots.txt": "text/plain; charset=utf-8",
 };
 
+const SERVICE_WORKER_ASSET_PATTERN = /^\/(?:sw\.js|workbox(?:-[^/]+)?\.js)$/;
+
+function isServiceWorkerAsset(pathname: string): boolean {
+  return SERVICE_WORKER_ASSET_PATTERN.test(pathname);
+}
+
 function applySecurityHeaders(res: ServerResponse): void {
   res.setHeader("X-Content-Type-Options", "nosniff");
   res.setHeader("X-Frame-Options", "DENY");
@@ -130,10 +136,10 @@ async function serveFile(
 
   if (pathname.startsWith("/assets/")) {
     res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+  } else if (isServiceWorkerAsset(pathname) || ext === ".html") {
+    res.setHeader("Cache-Control", "no-cache");
   } else if (pathname === "/manifest.webmanifest" || pathname in EXPLICIT_CRAWL_CONTENT_TYPES) {
     res.setHeader("Cache-Control", "public, max-age=3600");
-  } else if (ext === ".html") {
-    res.setHeader("Cache-Control", "no-cache");
   } else {
     res.setHeader("Cache-Control", "public, max-age=3600");
   }
@@ -198,7 +204,7 @@ export function createAppServer(options?: AppServerOptions): Server {
         }
       }
 
-      if (pathname in EXPLICIT_CRAWL_CONTENT_TYPES) {
+      if (pathname in EXPLICIT_CRAWL_CONTENT_TYPES || isServiceWorkerAsset(pathname)) {
         sendCrawlFileNotFound(req, res);
         return;
       }
