@@ -210,15 +210,6 @@ function buildCountryMeta(code: GameCountry, lang: UiLocale): CountryMetadata {
   });
 }
 
-export const COUNTRY_META: Readonly<Record<GameCountry, CountryMetadata>> = Object.freeze({
-  get IL(): CountryMetadata {
-    return buildCountryMeta("IL", "he");
-  },
-  get US(): CountryMetadata {
-    return buildCountryMeta("US", "he");
-  },
-});
-
 export function getCountryMeta(country?: GameCountry | null, lang?: UiLocale): CountryMetadata {
   return buildCountryMeta(resolveGameCountry(country), lang ? resolveUiLocale(lang) : getLocale());
 }
