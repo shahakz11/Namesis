@@ -13,6 +13,7 @@ import {
   Bot,
   Check,
   ChevronLeft,
+  Clock,
   Crown,
   Eye,
   Link2,
@@ -205,6 +206,7 @@ export interface LobbyView {
     blockedPlayers?: readonly BlockedPlayerInfo[],
   ) => void;
   resetClaimPending?: () => void;
+  showRulesResetNotice?: () => void;
   dispose: () => void;
 }
 
@@ -2820,6 +2822,7 @@ export function createLobbyScreen(
         },
         on: {
           click: () => {
+            if (guestReadyBtn?.disabled) return;
             const self = localPlayerId ? currentRoom.players[localPlayerId] : undefined;
             const nextReady = !(self?.ready === true);
             callbacks.onToggleReady?.(nextReady);
@@ -2866,15 +2869,28 @@ export function createLobbyScreen(
     dataset: { readyCounterText: "true" },
   });
 
+  const readyCounterIconSlot = el(
+    "span",
+    {
+      className: "inline-flex items-center justify-center shrink-0",
+      dataset: { readyCounterIcon: "waiting" },
+    },
+    icon(Clock, "w-4 h-4 text-slate-400 shrink-0"),
+  );
+
+  const READY_COUNTER_BASE_CLASS =
+    "inline-flex items-center justify-center gap-2 px-4 min-h-[54px] rounded-full border text-sm font-bold whitespace-nowrap shadow-md shrink-0 transition-colors";
+  const READY_COUNTER_WAITING_CLASS = "bg-slate-900/90 border-slate-600/60 text-slate-200";
+  const READY_COUNTER_ALL_READY_CLASS = "bg-emerald-950/90 border-emerald-500/40 text-emerald-300";
+
   const readyCounterPill = el(
     "div",
     {
       id: "lobby-ready-counter",
-      className:
-        "hidden inline-flex items-center justify-center gap-2 px-4 min-h-[54px] rounded-full bg-emerald-950/90 border border-emerald-500/40 text-emerald-300 text-sm font-bold whitespace-nowrap shadow-md shrink-0",
-      dataset: { readyCounter: "true" },
+      className: `hidden ${READY_COUNTER_BASE_CLASS} ${READY_COUNTER_WAITING_CLASS}`,
+      dataset: { readyCounter: "true", readyState: "waiting" },
     },
-    icon(Check, "w-4 h-4 text-emerald-400 shrink-0"),
+    readyCounterIconSlot,
     readyCounterText,
   );
   readyCounterPill.hidden = true;
@@ -3116,6 +3132,9 @@ export function createLobbyScreen(
 
   let lastPlayerListSignature: string | null = null;
   let lastCanStart: boolean | null = null;
+  let lastStartHelperVisible: boolean | null = null;
+  let lastReadyCounterAllReady: boolean | null = null;
+  let rulesResetNoticeVisible = false;
   let lastReadyCounterKey: string | null = null;
   let lastSettingsSummarySignature: string | null = null;
   let prevMembership = new Map<string, { nickname: string; isBot: boolean }>(
@@ -3328,9 +3347,24 @@ export function createLobbyScreen(
       const humanGuests = players.filter((p) => !p.isHost && !p.isBot && p.connected);
       const readyGuestsCount = humanGuests.filter((p) => p.ready === true).length;
       const showReadyCounter = !soloMode && humanGuests.length > 0;
+      const allGuestsReady = showReadyCounter && readyGuestsCount === humanGuests.length;
+      if (readyGuestsCount > 0 || !showReadyCounter) {
+        rulesResetNoticeVisible = false;
+      }
       const readyCounterKey = showReadyCounter ? `${readyGuestsCount}/${humanGuests.length}` : "";
       readyCounterPill.hidden = !showReadyCounter;
-      readyCounterPill.classList.toggle("hidden", !showReadyCounter);
+      readyCounterPill.className = `${showReadyCounter ? "" : "hidden "}${READY_COUNTER_BASE_CLASS} ${allGuestsReady ? READY_COUNTER_ALL_READY_CLASS : READY_COUNTER_WAITING_CLASS}`;
+      readyCounterPill.dataset["readyState"] = allGuestsReady ? "all-ready" : "waiting";
+      if (allGuestsReady !== lastReadyCounterAllReady) {
+        lastReadyCounterAllReady = allGuestsReady;
+        readyCounterIconSlot.dataset["readyCounterIcon"] = allGuestsReady ? "all-ready" : "waiting";
+        readyCounterIconSlot.replaceChildren(
+          allGuestsReady
+            ? icon(Check, "w-4 h-4 text-emerald-400 shrink-0")
+            : icon(Clock, "w-4 h-4 text-slate-400 shrink-0"),
+        );
+      }
+
       if (showReadyCounter) {
         const readyLabel = t("lobby.readyCounter", {
           ready: readyGuestsCount,
@@ -3349,28 +3383,50 @@ export function createLobbyScreen(
 
       const canStart = connectedCount >= 2 && hasValidCustomPool;
       startBtn.disabled = !canStart;
+      const showRulesResetNotice = canStart && rulesResetNoticeVisible && showReadyCounter;
       if (connectedCount < 2) {
         startHelper.textContent = soloMode ? t("lobby.needOneBot") : t("lobby.needTwoPlayers");
       } else if (!hasValidCustomPool) {
         startHelper.textContent = t("lobby.needCustomRule");
+      } else if (showRulesResetNotice) {
+        startHelper.textContent = t("lobby.readyResetNotice");
       }
-      startHelper.hidden = canStart;
+      const nextHelperVisible = !canStart || showRulesResetNotice;
+      startHelper.hidden = !nextHelperVisible;
       const canStartChanged = lastCanStart !== null && canStart !== lastCanStart;
+      const helperVisibilityChanged =
+        lastStartHelperVisible !== null && nextHelperVisible !== lastStartHelperVisible;
       lastCanStart = canStart;
-      if (!startBarResizeObserver && canStartChanged) {
+      lastStartHelperVisible = nextHelperVisible;
+      if (!startBarResizeObserver && (canStartChanged || helperVisibilityChanged)) {
         syncScrollPaddingBottom();
       }
     } else if (playerSettingsSummary) {
       if (guestReadyBtn) {
         const selfPlayer = localPlayerId ? room.players[localPlayerId] : undefined;
         const isReady = Boolean(selfPlayer?.ready);
+        const isPeerReady = peerStatus === "ready";
+        guestReadyBtn.disabled = !isPeerReady;
         guestReadyBtn.setAttribute("aria-pressed", String(isReady));
-        guestReadyBtn.textContent = isReady
-          ? t("lobby.guest.readyChecked")
-          : t("lobby.guest.ready");
-        guestReadyBtn.className = isReady
-          ? "w-full min-h-[48px] rounded-2xl border border-emerald-400/50 bg-emerald-500/20 hover:bg-emerald-500/25 text-emerald-200 font-black text-base px-5 inline-flex items-center justify-center gap-2 transition active:scale-[0.99] shadow-[0_0_20px_rgba(16,185,129,0.2)]"
-          : "w-full min-h-[48px] rounded-2xl border border-emerald-500/35 bg-emerald-950/50 hover:bg-emerald-900/60 text-emerald-100 font-black text-base px-5 inline-flex items-center justify-center gap-2 transition active:scale-[0.99]";
+        if (!isPeerReady) {
+          const offlineLabel =
+            peerStatus === "connecting" || peerStatus === "idle"
+              ? t("lobby.guest.readyConnecting")
+              : t("lobby.guest.readyReconnecting");
+          guestReadyBtn.replaceChildren(
+            icon(RefreshCw, "w-4 h-4 animate-spin shrink-0"),
+            el("span", { text: offlineLabel }),
+          );
+          guestReadyBtn.className =
+            "w-full min-h-[48px] rounded-2xl border border-slate-600/50 bg-slate-800/70 text-slate-300 font-black text-base px-5 inline-flex items-center justify-center gap-2 transition opacity-65 cursor-not-allowed";
+        } else {
+          guestReadyBtn.textContent = isReady
+            ? t("lobby.guest.readyChecked")
+            : t("lobby.guest.ready");
+          guestReadyBtn.className = isReady
+            ? "w-full min-h-[48px] rounded-2xl border border-emerald-400/50 bg-emerald-500/20 hover:bg-emerald-500/25 text-emerald-200 font-black text-base px-5 inline-flex items-center justify-center gap-2 transition active:scale-[0.99] shadow-[0_0_20px_rgba(16,185,129,0.2)]"
+            : "w-full min-h-[48px] rounded-2xl border border-emerald-500/35 bg-emerald-950/50 hover:bg-emerald-900/60 text-emerald-100 font-black text-base px-5 inline-flex items-center justify-center gap-2 transition active:scale-[0.99]";
+        }
       }
       if (isSpectator) {
         syncSpectatorClaimCard(room, peerStatus);
@@ -3488,6 +3544,10 @@ export function createLobbyScreen(
       if (!isClaimingSeat) return;
       isClaimingSeat = false;
       syncSpectatorClaimCard(currentRoom, currentPeerStatusForClaim);
+    },
+    showRulesResetNotice: () => {
+      if (!isHost || soloMode) return;
+      rulesResetNoticeVisible = true;
     },
     dispose: () => {
       disposed = true;
