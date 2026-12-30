@@ -4722,6 +4722,101 @@ describe("network module", () => {
       }
     });
 
+    it("accepts and rate-limits SEND_REACTION during lobby phase while still dropping countdown and input reactions", () => {
+      vi.useFakeTimers();
+      try {
+        const net = new MockPeerNetwork();
+        const hostPeer = new MockPeer("namesis-room-LBY01", net);
+        const onClientReaction = vi.fn();
+
+        const makePhaseRoom = (phase: RoomState["phase"]): RoomState =>
+          makeTestRoom({
+            code: "LBY01",
+            phase,
+            players: {
+              p_guest_1: {
+                id: "p_guest_1",
+                nickname: "יעל",
+                score: 0,
+                isBot: false,
+                isHost: false,
+                connected: true,
+                joinedMidRound: false,
+                streak: 0,
+                validRounds: 0,
+                firstPlaceCount: 0,
+                bestRarityCount: null,
+              },
+            },
+          });
+
+        const host = createHostTransport(
+          {
+            onPeerStatusChange: vi.fn(),
+            onClientJoin: (_playerId, nickname) => ({
+              accepted: true,
+              assignedNickname: nickname,
+              room: makePhaseRoom("lobby"),
+            }),
+            onClientSubmit: vi.fn(),
+            onClientReaction,
+            onClientLeave: vi.fn(),
+            onPeerDisconnected: vi.fn(),
+          },
+          {
+            peerFactory: () => hostPeer,
+            relayFetch: null,
+          },
+        );
+        host.start("LBY01");
+        hostPeer.emit("open", "namesis-room-LBY01");
+
+        const guestConn = new MockDataConnection("peer-lobby-guest");
+        hostPeer.emit("connection", guestConn);
+        guestConn.simulateOpen();
+        guestConn.simulateData({ type: "JOIN", playerId: "p_guest_1", nickname: "יעל" });
+        host.broadcast(makePhaseRoom("lobby"), (r) => sanitizeRoomForPeer(r, null));
+        const sentAfterJoin = guestConn.sent.length;
+
+        // Accepted in lobby phase
+        guestConn.simulateData({ type: "SEND_REACTION", playerId: "p_guest_1", emoji: "🔥" });
+        expect(onClientReaction).toHaveBeenCalledTimes(1);
+        expect(onClientReaction).toHaveBeenLastCalledWith("p_guest_1", "🔥");
+
+        // Rapid tap within 700ms min interval is dropped silently
+        vi.advanceTimersByTime(300);
+        guestConn.simulateData({ type: "SEND_REACTION", playerId: "p_guest_1", emoji: "😂" });
+        expect(onClientReaction).toHaveBeenCalledTimes(1);
+        expect(guestConn.sent.length).toBe(sentAfterJoin);
+
+        // 5 more reactions spaced 800ms apart (total 6 in 10s window) succeed
+        for (let i = 0; i < 5; i += 1) {
+          vi.advanceTimersByTime(800);
+          guestConn.simulateData({ type: "SEND_REACTION", playerId: "p_guest_1", emoji: "👏" });
+        }
+        expect(onClientReaction).toHaveBeenCalledTimes(6);
+
+        // 7th reaction within 10s window is dropped silently
+        vi.advanceTimersByTime(800);
+        guestConn.simulateData({ type: "SEND_REACTION", playerId: "p_guest_1", emoji: "💎" });
+        expect(onClientReaction).toHaveBeenCalledTimes(6);
+
+        // Advance past 10s window, then verify countdown and input phases still drop silently
+        vi.advanceTimersByTime(10_500);
+        host.broadcast(makePhaseRoom("countdown"), (r) => sanitizeRoomForPeer(r, null));
+        guestConn.simulateData({ type: "SEND_REACTION", playerId: "p_guest_1", emoji: "🔥" });
+        expect(onClientReaction).toHaveBeenCalledTimes(6);
+
+        host.broadcast(makePhaseRoom("input"), (r) => sanitizeRoomForPeer(r, null));
+        guestConn.simulateData({ type: "SEND_REACTION", playerId: "p_guest_1", emoji: "🤯" });
+        expect(onClientReaction).toHaveBeenCalledTimes(6);
+
+        host.dispose();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it("relays REACTION_BURST across PeerJS, BroadcastChannel, and Netlify relay outbox with zero RoomState version increments or snapshot writes", async () => {
       resetMemoryStoreForTests();
       const net = new MockPeerNetwork();

@@ -2608,7 +2608,7 @@ export function mountNamesisApp(
   };
 
   const isReactionPhase = (phase: RoundPhase | null | undefined): boolean =>
-    phase === "results" || phase === "podium";
+    phase === "lobby" || phase === "results" || phase === "podium";
 
   const dispatchHostReactionBurst = (senderId: string, emoji: ReactionEmoji): void => {
     if (!room || role !== "host" || isSoloSession) return;
@@ -2630,7 +2630,7 @@ export function mountNamesisApp(
       const fallback = getFallbackAvatar(spectator.id);
       avatarEmoji = fallback.emoji;
       avatarColor = fallback.color;
-    } else if (senderId === localPlayerId) {
+    } else if (senderId === localPlayerId || senderId === hostPlayerIdFor(room.code)) {
       senderNickname = hostNickname.trim() || getDefaultHostNickname();
       const fallback = getFallbackAvatar(senderId);
       avatarEmoji = isValidAvatarEmoji(preferredAvatar.emoji)
@@ -2676,7 +2676,7 @@ export function mountNamesisApp(
         return;
       }
       localHostReactionTimestamps.push(now);
-      const hostSenderId = localPlayerId ?? `host_${room.code}`;
+      const hostSenderId = localPlayerId ?? hostPlayerIdFor(room.code);
       dispatchHostReactionBurst(hostSenderId, emoji);
       return;
     }
@@ -6202,6 +6202,7 @@ export function mountNamesisApp(
             },
             onToggleRoomLock: () => toggleRoomLock(),
             onStartGame: () => startRound(),
+            onSendReaction: isSoloSession ? undefined : (emoji) => sendLocalReaction(emoji),
             onNotify: showToast,
             onReconnect: handleHostReconnect,
             onSwitchToParty: () => {

@@ -2017,7 +2017,12 @@ export function createHostTransport(
         if (isReservedLocalPlayerId(boundId) || boundPlayer?.isHost || boundPlayer?.isBot) {
           return;
         }
-        if (latestRoom && latestRoom.phase !== "results" && latestRoom.phase !== "podium") {
+        if (
+          latestRoom &&
+          latestRoom.phase !== "lobby" &&
+          latestRoom.phase !== "results" &&
+          latestRoom.phase !== "podium"
+        ) {
           return;
         }
         const now = Date.now();
