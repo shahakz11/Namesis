@@ -726,6 +726,7 @@ export function createNameInsightsCard(options: NameInsightsCardOptions): NameIn
 
   const headingTitle = el("h2", {
     className: "text-base sm:text-lg font-black text-white break-words min-w-0",
+    attrs: { tabindex: "-1" },
   });
   renderCandidateHeading(headingTitle, initialCandidate, country);
 
@@ -896,34 +897,35 @@ export function createNameInsightsCard(options: NameInsightsCardOptions): NameIn
       ),
     );
 
-  const renderLoading = (candidate: NameInsightCandidate): void => {
+  const renderLoading = (candidate: NameInsightCandidate): HTMLElement => {
     const source = getDatasetShortName();
     const loadingLabel = candidate.isWinner
       ? t("iLdW", { source })
       : t("iLdN", { source, name: candidate.name });
-    bodySlot.replaceChildren(
-      el(
-        "div",
-        {
-          className: "min-h-[420px]",
-          attrs: {
-            role: "status",
-            "aria-busy": "true",
-            dir: getLocaleDir(),
-            lang: getLocale(),
-          },
-          dataset: { insightsSkeleton: "true" },
+    const loadingEl = el(
+      "div",
+      {
+        className: "min-h-[420px]",
+        attrs: {
+          role: "status",
+          "aria-busy": "true",
+          tabindex: "-1",
+          dir: getLocaleDir(),
+          lang: getLocale(),
         },
-        el("span", {
-          className: "sr-only",
-          text: loadingLabel,
-        }),
-        buildSkeletonOutlines(true),
-      ),
+        dataset: { insightsSkeleton: "true" },
+      },
+      el("span", {
+        className: "sr-only",
+        text: loadingLabel,
+      }),
+      buildSkeletonOutlines(true),
     );
+    bodySlot.replaceChildren(loadingEl);
+    return loadingEl;
   };
 
-  const renderError = (idx: number, candidateName: string, offline: boolean): void => {
+  const renderError = (idx: number, candidateName: string, offline: boolean): HTMLButtonElement => {
     const source = getDatasetErrorSource();
     const retryBtn = el(
       "button",
@@ -986,6 +988,7 @@ export function createNameInsightsCard(options: NameInsightsCardOptions): NameIn
         ),
       ),
     );
+    return retryBtn;
   };
 
   const renderEmpty = (candidateName: string): void => {
@@ -1042,9 +1045,16 @@ export function createNameInsightsCard(options: NameInsightsCardOptions): NameIn
     offlineFailedIndex = null;
     renderToken += 1;
     const myToken = renderToken;
+    const shouldRestoreFocus =
+      typeof document !== "undefined" &&
+      document.activeElement !== null &&
+      bodySlot.contains(document.activeElement);
     syncHeaderForCandidate(candidate);
     card.hidden = false;
-    renderLoading(candidate);
+    const loadingEl = renderLoading(candidate);
+    if (shouldRestoreFocus) {
+      loadingEl.focus({ preventScroll: true });
+    }
     announcePolite(t("iLdN", { source, name: candidate.name }));
 
     let insights: NameInsights | null = null;
@@ -1061,11 +1071,20 @@ export function createNameInsightsCard(options: NameInsightsCardOptions): NameIn
 
     if (disposed || myToken !== renderToken) return;
 
+    const stillFocusedInBody =
+      shouldRestoreFocus &&
+      typeof document !== "undefined" &&
+      document.activeElement !== null &&
+      bodySlot.contains(document.activeElement);
+
     if (loadFailed) {
       const offline = checkOffline();
       offlineFailedIndex = offline ? idx : null;
       card.hidden = false;
-      renderError(idx, candidate.name, offline);
+      const retryBtn = renderError(idx, candidate.name, offline);
+      if (stillFocusedInBody) {
+        retryBtn.focus({ preventScroll: true });
+      }
       announceAssertive(
         t(offline ? "iOffErrA" : "iErrA", {
           source: getDatasetErrorSource(),
@@ -1081,6 +1100,9 @@ export function createNameInsightsCard(options: NameInsightsCardOptions): NameIn
         bodySlot.replaceChildren();
       } else {
         renderEmpty(candidate.name);
+        if (stillFocusedInBody) {
+          headingTitle.focus({ preventScroll: true });
+        }
         announcePolite(t("iEmp", { source, name: candidate.name }));
       }
       return;
@@ -1089,6 +1111,9 @@ export function createNameInsightsCard(options: NameInsightsCardOptions): NameIn
     const displayName = insights.name || candidate.name;
     syncHeaderForCandidate(candidate, displayName);
     bodySlot.replaceChildren(buildNameInsightsBody(insights));
+    if (stillFocusedInBody) {
+      headingTitle.focus({ preventScroll: true });
+    }
     announcePolite(t("iLdA", { source, name: displayName }));
   };
 

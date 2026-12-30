@@ -61,7 +61,7 @@ import type { NameInsightCandidate, NameInsightsCardHandle } from "../components
 import { createReactionTray } from "../components/reactions";
 import { getNonValidStatusBadge, RARITY_TIER_META } from "../components/roundBadges";
 import { triggerConfetti } from "../confetti";
-import { el, formatNumber, icon, isReducedMotion } from "../dom";
+import { el, formatNumber, icon, isReducedMotion, syncActionButton } from "../dom";
 import { replaceChildrenPreservingFocus } from "../domFocus";
 import { nameInsightsCardLoader, nameInsightsDataLoader } from "../lazyModules";
 import { loadShadowGuess } from "../shadowGuessStore";
@@ -1186,7 +1186,7 @@ export function createResultsScreen(
           id: "btn-results-pause-auto-advance",
           className:
             "min-h-[44px] px-4 rounded-full bg-white/10 hover:bg-white/15 border border-slate-500/40 text-sm font-bold text-white inline-flex items-center justify-center gap-1.5 transition active:scale-[0.98]",
-          attrs: { type: "button", "aria-pressed": "false", hidden: true },
+          attrs: { type: "button", hidden: true },
           on: {
             click: () => {
               if (!revealComplete) return;
@@ -1378,7 +1378,7 @@ export function createResultsScreen(
         }
         if (pauseAutoAdvanceBtn && isPaused !== lastPauseBtnPaused) {
           lastPauseBtnPaused = isPaused;
-          pauseAutoAdvanceBtn.setAttribute("aria-pressed", String(isPaused));
+          syncActionButton(pauseAutoAdvanceBtn);
           pauseBtnIconSlot.replaceChildren(icon(isPaused ? Play : Pause, "w-4 h-4"));
           pauseBtnText.textContent = isPaused ? t("results.resume") : t("results.pause");
         }

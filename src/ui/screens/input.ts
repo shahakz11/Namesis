@@ -63,6 +63,7 @@ import {
   isFocusWithin,
   mutateContainerPreservingFocus,
   setFieldError,
+  syncActionButton,
   transferFocusIfContained,
 } from "../dom";
 import {
@@ -1325,7 +1326,7 @@ export function createInputScreen(
           id: "btn-toggle-pause",
           className:
             "min-h-[44px] px-4 rounded-xl bg-slate-800/90 hover:bg-slate-700 disabled:opacity-40 disabled:pointer-events-none border border-slate-600/80 text-slate-100 text-sm font-bold inline-flex items-center justify-center gap-2 transition",
-          attrs: { type: "button", "aria-pressed": "false" },
+          attrs: { type: "button" },
           on: { click: () => callbacks.onTogglePause?.() },
         },
         icon(Pause, "w-4 h-4 text-amber-300"),
@@ -2209,7 +2210,7 @@ export function createInputScreen(
       pauseToggleBtn.disabled = isFinalizing;
       if (isPaused !== lastPauseButtonState) {
         lastPauseButtonState = isPaused;
-        pauseToggleBtn.setAttribute("aria-pressed", String(isPaused));
+        syncActionButton(pauseToggleBtn);
         if (isPaused) {
           pauseToggleBtn.className =
             "min-h-[44px] px-4 rounded-xl btn-action-emerald disabled:opacity-40 disabled:pointer-events-none border border-emerald-400/70 text-white text-sm font-bold inline-flex items-center justify-center gap-2 transition";
