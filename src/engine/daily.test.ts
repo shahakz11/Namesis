@@ -39,6 +39,7 @@ import {
   recordDailyChallengeResult,
   recordSoloGameResult,
 } from "@/network";
+import { resolveRoundMultiplier } from "@/types";
 
 describe("daily challenge engine", () => {
   it("computes Asia/Jerusalem date keys across winter (UTC+2) and summer DST (UTC+3) midnight rollovers", () => {
@@ -639,5 +640,52 @@ describe("daily challenge persistence & calendar streaks", () => {
         miss: 0,
       },
     });
+  });
+
+  it("keeps Daily Challenge rooms strictly 1x across all 5 rounds while standard rooms double only the final round", () => {
+    const standardRoom = createRoomState("STD01", { roundsCount: 5 });
+    expect(standardRoom.settings.finalRoundMultiplier).toBe(true);
+    expect(resolveRoundMultiplier({ round: 1, settings: standardRoom.settings })).toBe(1);
+    expect(resolveRoundMultiplier({ round: 4, settings: standardRoom.settings })).toBe(1);
+    expect(resolveRoundMultiplier({ round: 5, settings: standardRoom.settings })).toBe(2);
+
+    // Backward compatibility: omitted finalRoundMultiplier defaults to true in standard rooms
+    const legacySettings = { ...standardRoom.settings };
+    delete legacySettings.finalRoundMultiplier;
+    expect(resolveRoundMultiplier({ round: 5, settings: legacySettings })).toBe(2);
+
+    // Disabled explicitly
+    const classicFlatRoom = createRoomState("FLAT1", {
+      roundsCount: 5,
+      finalRoundMultiplier: false,
+    });
+    expect(resolveRoundMultiplier({ round: 5, settings: classicFlatRoom.settings })).toBe(1);
+
+    // Single-round guard (roundsCount < 2 never doubles)
+    expect(
+      resolveRoundMultiplier({
+        round: 1,
+        settings: { ...standardRoom.settings, roundsCount: 1 as unknown as 3 },
+      }),
+    ).toBe(1);
+
+    // Daily Challenge rooms explicitly disable finalRoundMultiplier AND dailyChallenge option forces 1x
+    const dailyRoom = createRoomState("DLY01", {
+      roundsCount: DAILY_ROUNDS_COUNT,
+      finalRoundMultiplier: false,
+    });
+    expect(dailyRoom.settings.finalRoundMultiplier).toBe(false);
+    for (let round = 1; round <= DAILY_ROUNDS_COUNT; round += 1) {
+      expect(
+        resolveRoundMultiplier({ round, settings: dailyRoom.settings }, { dailyChallenge: true }),
+      ).toBe(1);
+      // Even if a daily session somehow had finalRoundMultiplier: true, dailyChallenge guard forces 1x
+      expect(
+        resolveRoundMultiplier(
+          { round, settings: standardRoom.settings },
+          { dailyChallenge: true },
+        ),
+      ).toBe(1);
+    }
   });
 });
