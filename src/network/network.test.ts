@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { sanitizeRoomForPeer } from "@/engine";
+import { getAllActiveConstraintIds, sanitizeRoomForPeer } from "@/engine";
 import type { HostToClientMessage, PeerStatus, RoomState, SanitizedRoomState } from "@/types";
 import {
   DEFAULT_GAME_SETTINGS,
@@ -24,19 +24,26 @@ import {
   type BroadcastChannelMessageEventLike,
   buildDailyChallengeUrl,
   buildInviteUrl,
+  buildRulePresetUrl,
+  CUSTOM_RULE_PRESETS_STORAGE_KEY,
   clearHomeCountry,
   clearHostSession,
   clearPlayerSession,
+  clearRulePresets,
   clearSoloCareerStats,
   clearUiLanguage,
   createClientTransport,
   createHostTransport,
   type DataConnectionLike,
+  deleteRulePreset,
   detectSafeBaseUrl,
   extractCountryFromUrl,
   extractDailyChallengeFromUrl,
   extractLaunchModeFromUrl,
   extractRoomCodeFromUrl,
+  extractRulePresetFromUrl,
+  getActiveConstraintIdsForCountry,
+  getCustomRulePresetsStorageKey,
   getSoloCareerStatsStorageKey,
   HOME_COUNTRY_STORAGE_KEY,
   HOST_SESSION_STORAGE_KEY,
@@ -47,9 +54,13 @@ import {
   loadPlayerAvatar,
   loadPlayerProfile,
   loadPlayerSession,
+  loadRulePresets,
   loadSoloCareerStats,
   loadUiLanguage,
   MAX_DAILY_CHALLENGE_TARGET_SCORE,
+  MAX_RULE_PRESET_NAME_LENGTH,
+  MAX_RULE_PRESET_URL_LENGTH,
+  MAX_SAVED_RULE_PRESETS_PER_COUNTRY,
   type PeerErrorLike,
   type PeerLike,
   PLAYER_AVATAR_STORAGE_KEY,
@@ -62,11 +73,13 @@ import {
   type SoloCareerStats,
   sanitizeBaseUrl,
   sanitizeChallengerName,
+  sanitizeRulePresetName,
   saveHomeCountry,
   saveHostSession,
   savePlayerAvatar,
   savePlayerProfile,
   savePlayerSession,
+  saveRulePreset,
   saveSoloCareerStats,
   saveUiLanguage,
   type TransportDiagnosticEvent,
@@ -6922,6 +6935,209 @@ describe("network module", () => {
 
       host.dispose();
       expect(host.getDiagnostics?.()).toEqual([]);
+    });
+  });
+
+  describe("Custom rule presets localStorage CRUD & stateless ?preset= URLs", () => {
+    beforeEach(() => {
+      window.localStorage.clear();
+    });
+
+    afterEach(() => {
+      window.localStorage.clear();
+    });
+
+    it("keeps canonical active constraint IDs aligned with src/engine/constraints for both IL and US", () => {
+      expect(getActiveConstraintIdsForCountry("IL")).toEqual(getAllActiveConstraintIds("IL"));
+      expect(getActiveConstraintIdsForCountry("US")).toEqual(getAllActiveConstraintIds("US"));
+      expect(getActiveConstraintIdsForCountry("IL")).toHaveLength(17);
+      expect(getActiveConstraintIdsForCountry("US")).toHaveLength(17);
+    });
+
+    it("round-trips IL and US presets through buildRulePresetUrl and extractRulePresetFromUrl under 240 chars", () => {
+      const usRules = [
+        "short_4",
+        "long_7",
+        "ends_a",
+        "unisex",
+        "no_repeated_letters",
+        "has_double_letter",
+        "ends_consonant",
+      ] as const;
+      const usUrl = buildRulePresetUrl("https://namesis.app/", {
+        country: "US",
+        ruleIds: [...usRules],
+        name: "  Chaos   Night  ",
+      });
+      expect(usUrl).not.toBeNull();
+      expect(usUrl?.length ?? 999).toBeLessThan(MAX_RULE_PRESET_URL_LENGTH);
+      expect(extractRulePresetFromUrl(usUrl!)).toEqual({
+        country: "US",
+        ruleIds: [
+          "short_4",
+          "long_7",
+          "ends_a",
+          "unisex",
+          "ends_consonant",
+          "no_repeated_letters",
+          "has_double_letter",
+        ],
+        name: "Chaos Night",
+      });
+
+      const longHebrewName = "אבגדהוזחטיכלמנסעפצקרשתאבגדה";
+      const ilUrl = buildRulePresetUrl("https://namesis.app/", {
+        country: "IL",
+        ruleIds: ["starts_alef", "unisex", "starts_rare_letter"],
+        name: longHebrewName,
+      });
+      expect(ilUrl).not.toBeNull();
+      expect(ilUrl?.length ?? 999).toBeLessThan(MAX_RULE_PRESET_URL_LENGTH);
+      const parsedIl = extractRulePresetFromUrl(ilUrl!);
+      expect(parsedIl).toEqual({
+        country: "IL",
+        ruleIds: ["starts_alef", "unisex", "starts_rare_letter"],
+        name: longHebrewName.slice(0, MAX_RULE_PRESET_NAME_LENGTH),
+      });
+
+      // Unnamed preset omits &n= and parses without name
+      const unnamedUrl = buildRulePresetUrl("https://namesis.app/", {
+        country: "US",
+        ruleIds: ["starts_a"],
+      });
+      expect(unnamedUrl).toBe("https://namesis.app/?preset=1&c=US");
+      expect(extractRulePresetFromUrl(unnamedUrl!)).toEqual({
+        country: "US",
+        ruleIds: ["starts_a"],
+      });
+    });
+
+    it("rejects XSS strings, control characters, unknown countries, zero-rule payloads, and non-http(s) URLs", () => {
+      // Non-http(s) base URLs & schemes
+      expect(
+        buildRulePresetUrl("javascript:alert(1)", { country: "US", ruleIds: ["starts_a"] }),
+      ).toBeNull();
+      expect(
+        buildRulePresetUrl("file:///index.html", { country: "US", ruleIds: ["starts_a"] }),
+      ).toBeNull();
+      expect(extractRulePresetFromUrl("javascript:alert(1)?preset=1&c=US")).toBeNull();
+      expect(extractRulePresetFromUrl("data:text/html,?preset=1&c=US")).toBeNull();
+
+      // XSS & control chars in preset name
+      expect(sanitizeRulePresetName("<script>alert(1)</script>")).toBeNull();
+      expect(sanitizeRulePresetName('bad"quote')).toBeNull();
+      expect(sanitizeRulePresetName("bad'quote")).toBeNull();
+      expect(sanitizeRulePresetName("bad`tick")).toBeNull();
+      expect(sanitizeRulePresetName("bad\\slash")).toBeNull();
+      expect(sanitizeRulePresetName("bad\u0007bell")).toBeNull();
+      expect(
+        extractRulePresetFromUrl(
+          "https://namesis.app/?preset=7&c=US&n=%3Cscript%3Ealert(1)%3C%2Fscript%3E",
+        ),
+      ).toBeNull();
+      expect(
+        buildRulePresetUrl("https://namesis.app/", {
+          country: "US",
+          ruleIds: ["starts_a"],
+          name: "<img src=x onerror=alert(1)>",
+        }),
+      ).toBeNull();
+
+      // Unknown countries
+      expect(extractRulePresetFromUrl("https://namesis.app/?preset=7&c=UK&n=Test")).toBeNull();
+      expect(extractRulePresetFromUrl("https://namesis.app/?preset=7")).toBeNull();
+
+      // Zero-rule / empty / out-of-range masks
+      expect(buildRulePresetUrl("https://namesis.app/", { country: "US", ruleIds: [] })).toBeNull();
+      expect(
+        buildRulePresetUrl("https://namesis.app/", {
+          country: "US",
+          ruleIds: ["starts_alef"], // IL-only rule on US country
+        }),
+      ).toBeNull();
+      expect(extractRulePresetFromUrl("https://namesis.app/?preset=0&c=US")).toBeNull();
+      expect(extractRulePresetFromUrl("https://namesis.app/?preset=&c=US")).toBeNull();
+      expect(extractRulePresetFromUrl("https://namesis.app/?preset=20000&c=US")).toBeNull();
+      expect(extractRulePresetFromUrl("https://namesis.app/?preset=nothex&c=US")).toBeNull();
+    });
+
+    it("supports safe per-country localStorage CRUD, 12-preset cap, overwrite, and corrupt storage recovery", () => {
+      expect(getCustomRulePresetsStorageKey("US")).toBe(`${CUSTOM_RULE_PRESETS_STORAGE_KEY}:US`);
+      expect(loadRulePresets("US")).toEqual([]);
+
+      const first = saveRulePreset({
+        name: "Chaos Night",
+        country: "US",
+        ruleIds: ["short_4", "ends_a", "unisex"],
+      });
+      expect(first.saved).not.toBeNull();
+      expect(first.presets).toHaveLength(1);
+      expect(loadRulePresets("US")).toHaveLength(1);
+      // Country isolation
+      expect(loadRulePresets("IL")).toEqual([]);
+
+      // Case-insensitive name overwrite updates in place
+      const updated = saveRulePreset({
+        name: "chaos night",
+        country: "US",
+        ruleIds: ["starts_a", "ends_y"],
+      });
+      expect(updated.saved?.id).toBe(first.saved?.id);
+      expect(updated.presets).toHaveLength(1);
+      expect(updated.saved?.ruleIds).toEqual(["starts_a", "ends_y"]);
+
+      // Validation errors
+      expect(saveRulePreset({ name: "<bad>", country: "US", ruleIds: ["starts_a"] }).reason).toBe(
+        "invalid_name",
+      );
+      expect(saveRulePreset({ name: "Empty", country: "US", ruleIds: [] }).reason).toBe(
+        "empty_rules",
+      );
+
+      // Enforce 12-preset per-country cap
+      for (let i = 2; i <= MAX_SAVED_RULE_PRESETS_PER_COUNTRY; i += 1) {
+        const res = saveRulePreset({
+          name: `Pack ${i}`,
+          country: "US",
+          ruleIds: ["starts_a"],
+        });
+        expect(res.saved).not.toBeNull();
+      }
+      expect(loadRulePresets("US")).toHaveLength(MAX_SAVED_RULE_PRESETS_PER_COUNTRY);
+      const overflow = saveRulePreset({
+        name: "Pack 13",
+        country: "US",
+        ruleIds: ["starts_a"],
+      });
+      expect(overflow.saved).toBeNull();
+      expect(overflow.reason).toBe("limit_reached");
+
+      // Delete & clear
+      const afterDelete = deleteRulePreset(first.saved!.id, "US");
+      expect(afterDelete).toHaveLength(MAX_SAVED_RULE_PRESETS_PER_COUNTRY - 1);
+      clearRulePresets("US");
+      expect(loadRulePresets("US")).toEqual([]);
+
+      // Corrupt JSON & unsafe stored entries are safely ignored
+      window.localStorage.setItem(getCustomRulePresetsStorageKey("IL"), "{broken-json");
+      expect(loadRulePresets("IL")).toEqual([]);
+      window.localStorage.setItem(
+        getCustomRulePresetsStorageKey("IL"),
+        JSON.stringify([
+          { id: "bad1", name: "<script>", ruleIds: ["starts_alef"], updatedAt: 1 },
+          { id: "bad2", name: "NoValidRules", ruleIds: ["starts_a"], updatedAt: 2 },
+          { id: "ok1", name: "לילה חריף", ruleIds: ["starts_alef", "unisex"], updatedAt: 3 },
+        ]),
+      );
+      expect(loadRulePresets("IL")).toEqual([
+        {
+          id: "ok1",
+          name: "לילה חריף",
+          country: "IL",
+          ruleIds: ["starts_alef", "unisex"],
+          updatedAt: 3,
+        },
+      ]);
     });
   });
 
