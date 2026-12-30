@@ -124,6 +124,7 @@ export function createAvatarControlGroup(
         mountPicker(mod.createAvatarPicker);
       })
       .catch(() => {
+        // benign-catch: avatar picker chunk failure handled via user notification
         if (!disposed && isPickerOpen) {
           isPickerOpen = false;
           pickerSlot.hidden = true;
