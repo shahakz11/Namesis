@@ -74,7 +74,9 @@ Note: `PR_AUTO_UPDATE_TOKEN` intentionally omits `Workflows: Read and write` to 
 
 ### Google Cloud Run Production Deployment Secrets
 
-Production deployments in `.github/workflows/deploy.yml` (`deploy-production`) are restricted to `refs/heads/main` (blocking manual `workflow_dispatch` runs from non-`main` branches), bound to the GitHub `production` environment, and authenticate via Workload Identity Federation (`permissions: contents: read`, `id-token: write` scoped to `deploy-production`). Before `actions/checkout`, `deploy-production` runs a fail-closed secret preflight step (`Verify GCP deployment secrets`) that checks both `GCP_WORKLOAD_IDENTITY_PROVIDER` and `GCP_SERVICE_ACCOUNT`, emitting an `::error::` annotation and `GITHUB_STEP_SUMMARY` note listing every missing secret and exiting `1` if either is unset.
+Production deployments in `.github/workflows/deploy.yml` (`deploy-production`) are restricted to `refs/heads/main` (blocking manual `workflow_dispatch` runs from non-`main` branches), bound to the GitHub `production` environment, and authenticate via Workload Identity Federation (`permissions: contents: read`, `id-token: write`, `attestations: write` scoped strictly to `deploy-production`; top-level workflow permissions and `deploy-pr-verification` remain read-only `contents: read`). Before `actions/checkout`, `deploy-production` runs a fail-closed secret preflight step (`Verify GCP deployment secrets`) that checks both `GCP_WORKLOAD_IDENTITY_PROVIDER` and `GCP_SERVICE_ACCOUNT`, emitting an `::error::` annotation and `GITHUB_STEP_SUMMARY` note listing every missing secret and exiting `1` if either is unset.
+
+After stripping hidden sourcemaps from `dist/` and before `gcloud alpha run deploy`, `deploy-production` generates a deterministic SHA-256 checksum manifest (`LC_ALL=C sort` + `sha256sum`) for all compiled files in `dist/` and `dist-server/` at `${{ runner.temp }}/release-checksums.sha256` (failing closed if no compiled files are found or the manifest is empty), uploads it as the `release-checksums-${{ github.sha }}` CI artifact (30-day retention), and publishes a signed SLSA build provenance attestation via commit-SHA-pinned `actions/attest-build-provenance` so Cloud Run never deploys an unattested bundle.
 
 | Secret | Scope | Purpose |
 | --- | --- | --- |
@@ -85,8 +87,8 @@ Production deployments in `.github/workflows/deploy.yml` (`deploy-production`) a
 
 1. Under **Settings -> Environments**, open or create the `production` environment and configure **Deployment branches and tags** to **Selected branches and tags**, adding a branch rule for `main` only (defense-in-depth alongside the `github.ref == 'refs/heads/main'` job guard so `workflow_dispatch` runs from non-`main` branches cannot access production secrets).
 2. Configure `GCP_WORKLOAD_IDENTITY_PROVIDER` and `GCP_SERVICE_ACCOUNT` in `production` environment secrets (or repository Actions secrets). Never commit these values to the repository.
-3. Open **Actions -> Deploy -> Run workflow** (`workflow_dispatch`) targeting `main` and confirm `Build & Deploy to Cloud Run` completes `Verify GCP deployment secrets`, `npm run check`, `npm run build:deploy`, `npm prune --omit=dev`, and `gcloud alpha run deploy` with a green run.
-4. Confirm a deployment entry is recorded under the repository's **Deployments** view for the `production` environment.
+3. Open **Actions -> Deploy -> Run workflow** (`workflow_dispatch`) targeting `main` and confirm `Build & Deploy to Cloud Run` completes `Verify GCP deployment secrets`, `npm run check`, `npm run build:deploy`, `Generate SHA-256 release checksum manifest`, `Upload SHA-256 release checksum manifest`, `Attest build provenance for release checksum manifest`, `npm prune --omit=dev`, and `gcloud alpha run deploy` with a green run.
+4. Confirm the `release-checksums-<sha>` artifact is attached to the workflow run, verify its SLSA build provenance attestation (under **Actions -> Attestations** or via `gh attestation verify release-checksums.sha256 --repo shahakz11/Namesis`), and confirm a deployment entry is recorded under the repository's **Deployments** view for the `production` environment.
 
 ## Guardrails
 
