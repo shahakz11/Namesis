@@ -4,7 +4,7 @@ import { extname, join, normalize, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { brotliCompress, gzip, constants as zlibConstants } from "node:zlib";
-import handleHealthRequest from "./health.js";
+import handleHealthRequest, { handleReadyRequest } from "./health.js";
 import {
   type ActiveLogLevel,
   type CloudLogSeverity,
@@ -994,6 +994,14 @@ export function createAppServer(options?: AppServerOptions): Server {
 
       if (pathname === "/api/health") {
         await handleWebApiHandler(req, res, "/api/health", requestId, handleHealthRequest, {
+          allowedMethods: ["GET", "HEAD"],
+          maxBodyBytes: 0,
+        });
+        return;
+      }
+
+      if (pathname === "/api/ready") {
+        await handleWebApiHandler(req, res, "/api/ready", requestId, handleReadyRequest, {
           allowedMethods: ["GET", "HEAD"],
           maxBodyBytes: 0,
         });

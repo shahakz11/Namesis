@@ -13,6 +13,13 @@ export interface HealthRuntimeMetadata {
   platform: "cloud-run";
 }
 
+export interface ProcessMemoryDiagnostics {
+  rssBytes: number;
+  heapUsedBytes: number;
+  heapTotalBytes: number;
+  externalBytes: number;
+}
+
 export interface HealthResponseBody {
   ok: boolean;
   status: "ok" | "degraded";
@@ -23,10 +30,15 @@ export interface HealthResponseBody {
   store: RoomStoreHealthMetadata;
 }
 
+export interface ReadyResponseBody extends HealthResponseBody {
+  memory: ProcessMemoryDiagnostics;
+}
+
 export interface HealthHandlerOptions {
   now?: () => number;
   uptimeSeconds?: () => number;
   getStoreMetadata?: () => RoomStoreHealthMetadata;
+  getMemoryUsage?: () => NodeJS.MemoryUsage;
   requestId?: string;
 }
 
@@ -35,7 +47,7 @@ export interface HealthLogRecord {
   readonly level: ActiveLogLevel;
   readonly severity: CloudLogSeverity;
   readonly message: string;
-  readonly event: "health.check";
+  readonly event: "health.check" | "ready.check";
   readonly requestId: string;
   readonly method: string;
   readonly status: number;
@@ -64,6 +76,50 @@ function buildHealthHeaders(
   };
 }
 
+function readProcessMemoryDiagnostics(
+  getMemoryUsage?: () => NodeJS.MemoryUsage,
+): ProcessMemoryDiagnostics {
+  const usage = getMemoryUsage ? getMemoryUsage() : process.memoryUsage();
+  const toSafeBytes = (value: number): number =>
+    Number.isFinite(value) ? Math.max(0, Math.floor(value)) : 0;
+  return {
+    rssBytes: toSafeBytes(usage.rss),
+    heapUsedBytes: toSafeBytes(usage.heapUsed),
+    heapTotalBytes: toSafeBytes(usage.heapTotal),
+    externalBytes: toSafeBytes(usage.external),
+  };
+}
+
+function resolveUptimeSeconds(options?: HealthHandlerOptions): number {
+  const rawUptime = options?.uptimeSeconds ? options.uptimeSeconds() : process.uptime();
+  return Number.isFinite(rawUptime) ? Math.max(0, Math.floor(rawUptime)) : 0;
+}
+
+function emitMethodNotAllowed(
+  event: HealthLogRecord["event"],
+  method: string,
+  requestId: string,
+  timestamp: string,
+): Response {
+  const level: ActiveLogLevel = "warn";
+  healthLogger.emit({
+    timestamp,
+    level,
+    severity: mapLogLevelToSeverity(level),
+    message: `${event} ${method} 405 METHOD_NOT_ALLOWED`,
+    event,
+    requestId,
+    method,
+    status: 405,
+    ok: false,
+    errorCode: "METHOD_NOT_ALLOWED",
+  });
+  return new Response(JSON.stringify({ ok: false, error: "METHOD_NOT_ALLOWED" }), {
+    status: 405,
+    headers: buildHealthHeaders(requestId, { Allow: "GET, HEAD" }),
+  });
+}
+
 export default function handleHealthRequest(
   req: Request,
   options?: HealthHandlerOptions,
@@ -74,30 +130,63 @@ export default function handleHealthRequest(
   const timestamp = new Date(nowMs).toISOString();
 
   if (method !== "GET" && method !== "HEAD") {
-    const level: ActiveLogLevel = "warn";
-    healthLogger.emit({
-      timestamp,
-      level,
-      severity: mapLogLevelToSeverity(level),
-      message: `health.check ${method} 405 METHOD_NOT_ALLOWED`,
-      event: "health.check",
-      requestId,
-      method,
-      status: 405,
-      ok: false,
-      errorCode: "METHOD_NOT_ALLOWED",
-    });
-    return new Response(JSON.stringify({ ok: false, error: "METHOD_NOT_ALLOWED" }), {
-      status: 405,
-      headers: buildHealthHeaders(requestId, { Allow: "GET, HEAD" }),
-    });
+    return emitMethodNotAllowed("health.check", method, requestId, timestamp);
   }
 
-  const rawUptime = options?.uptimeSeconds ? options.uptimeSeconds() : process.uptime();
-  const uptimeSeconds = Number.isFinite(rawUptime) ? Math.max(0, Math.floor(rawUptime)) : 0;
+  const uptimeSeconds = resolveUptimeSeconds(options);
   const store = options?.getStoreMetadata
     ? options.getStoreMetadata()
-    : getRoomStoreHealthMetadata();
+    : getRoomStoreHealthMetadata(nowMs);
+  const level: ActiveLogLevel = "info";
+
+  healthLogger.emit({
+    timestamp,
+    level,
+    severity: mapLogLevelToSeverity(level),
+    message: `health.check ${method} 200 ok`,
+    event: "health.check",
+    requestId,
+    method,
+    status: 200,
+    ok: true,
+    errorCode: null,
+    storeType: store.type,
+    storeReady: store.ready,
+  });
+
+  const body: HealthResponseBody = {
+    ok: true,
+    status: "ok",
+    service: "namesis",
+    timestamp,
+    uptimeSeconds,
+    runtime: {
+      engine: "node",
+      platform: "cloud-run",
+    },
+    store,
+  };
+
+  return new Response(method === "HEAD" ? null : JSON.stringify(body), {
+    status: 200,
+    headers: buildHealthHeaders(requestId),
+  });
+}
+
+export function handleReadyRequest(req: Request, options?: HealthHandlerOptions): Response {
+  const method = req.method.toUpperCase();
+  const requestId = resolveRequestId(options?.requestId, req.headers.get("x-request-id"));
+  const nowMs = options?.now ? options.now() : Date.now();
+  const timestamp = new Date(nowMs).toISOString();
+
+  if (method !== "GET" && method !== "HEAD") {
+    return emitMethodNotAllowed("ready.check", method, requestId, timestamp);
+  }
+
+  const uptimeSeconds = resolveUptimeSeconds(options);
+  const store = options?.getStoreMetadata
+    ? options.getStoreMetadata()
+    : getRoomStoreHealthMetadata(nowMs);
   const ready = store.ready;
   const status = ready ? 200 : 503;
   const level: ActiveLogLevel = ready ? "info" : "error";
@@ -107,8 +196,8 @@ export default function handleHealthRequest(
     timestamp,
     level,
     severity: mapLogLevelToSeverity(level),
-    message: `health.check ${method} ${status} ${ready ? "ok" : "degraded"}`,
-    event: "health.check",
+    message: `ready.check ${method} ${status} ${ready ? "ok" : "degraded"}`,
+    event: "ready.check",
     requestId,
     method,
     status,
@@ -118,7 +207,7 @@ export default function handleHealthRequest(
     storeReady: store.ready,
   });
 
-  const body: HealthResponseBody = {
+  const body: ReadyResponseBody = {
     ok: ready,
     status: ready ? "ok" : "degraded",
     service: "namesis",
@@ -129,6 +218,7 @@ export default function handleHealthRequest(
       platform: "cloud-run",
     },
     store,
+    memory: readProcessMemoryDiagnostics(options?.getMemoryUsage),
   };
 
   return new Response(method === "HEAD" ? null : JSON.stringify(body), {
