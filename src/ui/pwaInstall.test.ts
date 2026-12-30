@@ -597,6 +597,7 @@ describe("Home, Podium, iOS guide modal, and app integration", () => {
 
     const steps = dialog.querySelectorAll("ol > li");
     expect(steps).toHaveLength(3);
+    expect(steps[1]?.textContent).toContain("הוסף למסך הבית");
 
     const bdiTexts = Array.from(dialog.querySelectorAll('bdi[dir="ltr"]')).map(
       (node) => node.textContent,
@@ -610,11 +611,24 @@ describe("Home, Podium, iOS guide modal, and app integration", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(document.getElementById("ios-install-guide-dialog")).toBeNull();
 
-    // Verify English locale rendering too
+    // Verify English locale rendering omits the duplicate parenthetical hint
     await setLocale("en");
     const enModal = openIosInstallGuideModal(container);
     expect(enModal.element.textContent).toContain("Add Namesis to Home Screen");
     expect(enModal.element.textContent).toContain("Got it");
+
+    const enSteps = enModal.element.querySelectorAll("ol > li");
+    expect(enSteps).toHaveLength(3);
+    const enStep2Text = enSteps[1]?.textContent ?? "";
+    expect(enStep2Text).toContain("Scroll the share sheet and tap Add to Home Screen.");
+    expect(enStep2Text).not.toContain("(Add to Home Screen)");
+
+    const enBdiTexts = Array.from(enModal.element.querySelectorAll('bdi[dir="ltr"]')).map(
+      (node) => node.textContent,
+    );
+    expect(enBdiTexts).toContain("Namesis");
+    expect(enBdiTexts).toContain("Safari");
+    expect(enBdiTexts).not.toContain("Add to Home Screen");
     enModal.close();
   });
 
