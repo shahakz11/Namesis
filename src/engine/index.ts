@@ -65,7 +65,21 @@ export {
   hashDailySeed,
   isValidDailyDateKey,
 } from "./daily";
-export { DAILY_ARCHIVE_WINDOW_DAYS, getDailyArchiveDateKeys } from "./dailyArchive";
+export {
+  buildDailyArchiveMonthGrid,
+  clampArchiveMonthKey,
+  DAILY_ARCHIVE_WINDOW_DAYS,
+  type DailyArchiveCalendarDay,
+  type DailyArchiveMonthBounds,
+  type DailyArchiveMonthGrid,
+  formatArchiveMonthKey,
+  getDailyArchiveDateKeys,
+  getDailyArchiveMonthBounds,
+  getDailyArchiveMonthKeys,
+  getMonthKeyFromDateKey,
+  parseArchiveMonthKey,
+  shiftArchiveMonthKey,
+} from "./dailyArchive";
 export {
   type DailyRoundOutcome,
   type FormatDailyRarityGridLabelOptions,

@@ -6,9 +6,26 @@
 
 import type { CountryCode } from "@/engine/normalize";
 import type { AppScreen, RoundPhase } from "@/types";
-import { type RumScreenPhase, VALID_SCREEN_PHASES } from "../../shared/rum.js";
+import {
+  type RumScreenPhase,
+  type RumTransportMode,
+  type RumTransportRole,
+  type RumTransportRttMetric,
+  VALID_SCREEN_PHASES,
+} from "../../shared/rum.js";
 
 export { type RumScreenPhase, VALID_SCREEN_PHASES };
+
+export interface RumTransportRttSummary {
+  readonly role: RumTransportRole;
+  readonly mode: RumTransportMode;
+  readonly metric: RumTransportRttMetric;
+  readonly count: number;
+  readonly minMs: number;
+  readonly maxMs: number;
+  readonly avgMs: number;
+  readonly p95Ms: number;
+}
 
 export interface RumRecorders {
   readonly recordChunkLoad: (chunk: string, durationMs: number, outcome: "ok" | "error") => void;
@@ -18,6 +35,7 @@ export interface RumRecorders {
     outcome: "ok" | "http_error" | "network_error",
     httpStatus?: number,
   ) => void;
+  readonly recordTransportRtt?: (summary: RumTransportRttSummary) => void;
 }
 
 let currentPhase: RumScreenPhase = "home";
@@ -56,6 +74,10 @@ export function recordShardFetch(
   httpStatus?: number,
 ): void {
   activeRecorders?.recordShardFetch(country, durationMs, outcome, httpStatus);
+}
+
+export function recordTransportRtt(summary: RumTransportRttSummary): void {
+  activeRecorders?.recordTransportRtt?.(summary);
 }
 
 export function __resetRumScreenPhaseForTests(): void {

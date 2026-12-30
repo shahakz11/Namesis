@@ -1,5 +1,7 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  buildDailyArchiveMonthGrid,
+  clampArchiveMonthKey,
   createRoomState,
   DAILY_ARCHIVE_WINDOW_DAYS,
   DAILY_LAUNCH_DATE_KEY,
@@ -12,6 +14,8 @@ import {
   formatShareSummary,
   generateDailyConstraints,
   getDailyArchiveDateKeys,
+  getDailyArchiveMonthBounds,
+  getDailyArchiveMonthKeys,
   getDailyDateKey,
   getDailyPuzzleNumber,
   getDailyTimezone,
@@ -24,6 +28,7 @@ import {
   RARITY_TIER_EMOJI,
   RARITY_TIER_LABEL,
   RARITY_TIER_LABELS,
+  shiftArchiveMonthKey,
 } from "@/engine";
 import {
   clearDailyChallengeState,
@@ -39,6 +44,7 @@ import {
   recordDailyChallengeResult,
   recordSoloGameResult,
 } from "@/network";
+import { MAX_DAILY_HISTORY_ENTRIES, saveDailyChallengeState } from "@/network/storage";
 import { resolveRoundMultiplier } from "@/types";
 
 describe("daily challenge engine", () => {
@@ -573,6 +579,105 @@ describe("daily challenge persistence & calendar streaks", () => {
     // Invalid or pre-launch dates return empty list
     expect(getDailyArchiveDateKeys("2025-12-31")).toEqual([]);
     expect(getDailyArchiveDateKeys("not-a-date")).toEqual([]);
+  });
+
+  it("computes monthly calendar bounds, month lists, leading blanks, leap years, and launch clamping", () => {
+    expect(getDailyArchiveMonthBounds("2025-12-31")).toBeNull();
+    expect(getDailyArchiveMonthBounds("invalid")).toBeNull();
+    expect(getDailyArchiveMonthBounds("2026-12-30")).toEqual({
+      minMonthKey: "2026-01",
+      maxMonthKey: "2026-12",
+    });
+
+    const monthKeys = getDailyArchiveMonthKeys("2026-12-30");
+    expect(monthKeys).toHaveLength(12);
+    expect(monthKeys[0]).toBe("2026-12");
+    expect(monthKeys[monthKeys.length - 1]).toBe("2026-01");
+
+    expect(shiftArchiveMonthKey("2026-01", -1)).toBe("2025-12");
+    expect(shiftArchiveMonthKey("2026-12", 1)).toBe("2027-01");
+    expect(clampArchiveMonthKey("2025-06", "2026-12-30")).toBe("2026-01");
+    expect(clampArchiveMonthKey("2027-03", "2026-12-30")).toBe("2026-12");
+
+    // December 2026: Dec 1, 2026 is Tuesday (leadingBlankSlots = 2), Dec 31 is out of range when today is Dec 30
+    const decGrid = buildDailyArchiveMonthGrid("2026-12", "2026-12-30");
+    expect(decGrid).not.toBeNull();
+    expect(decGrid?.leadingBlankSlots).toBe(2);
+    expect(decGrid?.daysInMonth).toBe(31);
+    expect(decGrid?.validDateKeys).toHaveLength(30);
+    expect(decGrid?.hasPrevMonth).toBe(true);
+    expect(decGrid?.hasNextMonth).toBe(false);
+    expect(decGrid?.prevMonthKey).toBe("2026-11");
+    expect(decGrid?.nextMonthKey).toBeNull();
+    expect(decGrid?.days[29]?.isToday).toBe(true);
+    expect(decGrid?.days[30]?.inRange).toBe(false);
+    expect(decGrid?.days[30]?.puzzleNumber).toBeNull();
+
+    // Launch month clamping: Jan 2026 disables previous month
+    const janGrid = buildDailyArchiveMonthGrid("2026-01", "2026-12-30");
+    expect(janGrid?.hasPrevMonth).toBe(false);
+    expect(janGrid?.hasNextMonth).toBe(true);
+    expect(janGrid?.leadingBlankSlots).toBe(4); // Jan 1, 2026 is Thursday
+    expect(janGrid?.days[0]?.puzzleNumber).toBe(1);
+
+    // Leap year February 2028 has 29 days
+    const leapFebGrid = buildDailyArchiveMonthGrid("2028-02", "2028-03-10");
+    expect(leapFebGrid?.daysInMonth).toBe(29);
+    expect(leapFebGrid?.validDateKeys).toHaveLength(29);
+  });
+
+  it("retains more than 90 daily history entries across reload and handles QuotaExceededError safely", () => {
+    expect(MAX_DAILY_HISTORY_ENTRIES).toBeGreaterThanOrEqual(3650);
+
+    let cursor = DAILY_LAUNCH_DATE_KEY;
+    const totalEntries = 120;
+    for (let i = 0; i < totalEntries; i += 1) {
+      recordDailyChallengeResult(
+        {
+          dateKey: cursor,
+          puzzleNumber: getDailyPuzzleNumber(cursor),
+          score: 300 + (i % 5) * 20,
+          rank: i % 2 === 0 ? 1 : 2,
+          rounds: ["legendary", "very_rare", "rare", "familiar", "mainstream"],
+        },
+        Date.parse("2026-12-30T12:00:00Z"),
+        "IL",
+      );
+      cursor = getNextDateKey(cursor);
+    }
+
+    const reloaded = loadDailyChallengeState(Date.parse("2026-12-30T12:00:00Z"), "IL");
+    expect(Object.keys(reloaded.history)).toHaveLength(totalEntries);
+    expect(getDailyResultForDate(reloaded, DAILY_LAUNCH_DATE_KEY)).not.toBeNull();
+
+    const stats = computeDailyCareerStats(reloaded, "2026-12-30");
+    expect(stats.played).toBe(totalEntries);
+    expect(stats.wins).toBe(60);
+
+    // QuotaExceededError fallback progressively prunes oldest entries until write succeeds
+    const quotaErr = new DOMException("Storage quota exceeded", "QuotaExceededError");
+    const originalSetItem = Storage.prototype.setItem;
+    let attempts = 0;
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (
+      this: Storage,
+      key: string,
+      value: string,
+    ) {
+      attempts += 1;
+      if (value.length > 6000) {
+        throw quotaErr;
+      }
+      return originalSetItem.call(this, key, value);
+    });
+
+    expect(() => saveDailyChallengeState(reloaded, "IL")).not.toThrow();
+    expect(attempts).toBeGreaterThan(1);
+    const afterQuota = loadDailyChallengeState(Date.parse("2026-12-30T12:00:00Z"), "IL");
+    const retainedKeys = Object.keys(afterQuota.history).sort();
+    expect(retainedKeys.length).toBeGreaterThan(0);
+    expect(retainedKeys.length).toBeLessThan(totalEntries);
+    // Most recent entry is preserved during quota pruning
+    expect(retainedKeys[retainedKeys.length - 1]).toBe(getPreviousDateKey(cursor));
   });
 
   it("persists archive completions into history and career stats without mutating live streaks", () => {

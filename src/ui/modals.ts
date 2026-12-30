@@ -14,8 +14,11 @@ import {
   Calendar,
   ChartColumn,
   Check,
+  ChevronLeft,
+  ChevronRight,
   CircleHelp,
   Clock,
+  Eye,
   Flame,
   LoaderCircle,
   LogOut,
@@ -34,6 +37,7 @@ import { getCountryMeta } from "@/data/countryMeta";
 import { getLoadedNamesDb } from "@/data/namesMeta";
 import {
   type CountryCalibrationInput,
+  DAILY_LAUNCH_DATE_KEY,
   type DailyRoundOutcome,
   formatDailyCountdown,
   getCountryCalibration,
@@ -41,7 +45,13 @@ import {
   getDailyTimezoneLabel,
   getMsUntilNextDailyReset,
 } from "@/engine";
-import { DAILY_ARCHIVE_WINDOW_DAYS, getDailyArchiveDateKeys } from "@/engine/dailyArchive";
+import {
+  buildDailyArchiveMonthGrid,
+  getDailyArchiveMonthBounds,
+  getDailyArchiveMonthKeys,
+  getMonthKeyFromDateKey,
+  parseArchiveMonthKey,
+} from "@/engine/dailyArchive";
 import { buildDailyScorecardModel, shareOrDownloadScorecard } from "@/engine/scorecardImage";
 import { formatDailyShareSummary } from "@/engine/shareSummary";
 import { formatRankOrdinal, getLocale, getLocaleDir, type TranslationKey, t } from "@/i18n";
@@ -1546,15 +1556,58 @@ export const DAILY_RARITY_ROWS: ReadonlyArray<{
   },
 ];
 
-function formatShortDateKey(dateKey: string): string {
+const ARCHIVE_WEEKDAY_KEYS: readonly TranslationKey[] = [
+  "modals.daily.weekdaySun",
+  "modals.daily.weekdayMon",
+  "modals.daily.weekdayTue",
+  "modals.daily.weekdayWed",
+  "modals.daily.weekdayThu",
+  "modals.daily.weekdayFri",
+  "modals.daily.weekdaySat",
+];
+
+function formatArchiveMonthLabel(year: number, month: number, locale: UiLocale): string {
+  const intlLocale = locale === "he" ? "he-IL" : "en-US";
+  return new Intl.DateTimeFormat(intlLocale, {
+    month: "long",
+    year: "numeric",
+    timeZone: "UTC",
+  }).format(new Date(Date.UTC(year, month - 1, 1)));
+}
+
+function formatArchiveDateLabel(dateKey: string, locale: UiLocale): string {
   const parts = dateKey.split("-");
   if (parts.length !== 3) return dateKey;
-  return `${parts[2]}/${parts[1]}`;
+  const year = Number(parts[0]);
+  const month = Number(parts[1]);
+  const day = Number(parts[2]);
+  if (!Number.isInteger(year) || !Number.isInteger(month) || !Number.isInteger(day)) {
+    return dateKey;
+  }
+  const intlLocale = locale === "he" ? "he-IL" : "en-US";
+  return new Intl.DateTimeFormat(intlLocale, {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+    timeZone: "UTC",
+  }).format(new Date(Date.UTC(year, month - 1, day)));
+}
+
+function shiftDateKeyByDays(dateKey: string, deltaDays: number): string {
+  const parts = dateKey.split("-");
+  const year = Number(parts[0]);
+  const month = Number(parts[1]);
+  const day = Number(parts[2]);
+  const dt = new Date(Date.UTC(year, month - 1, day + deltaDays));
+  const y = String(dt.getUTCFullYear()).padStart(4, "0");
+  const m = String(dt.getUTCMonth() + 1).padStart(2, "0");
+  const d = String(dt.getUTCDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
 }
 
 /**
  * Opens the accessible tabbed Daily Hub modal featuring Career Statistics (`סטטיסטיקה`)
- * and a 30-day playable Archive (`ארכיון`) scoped to the selected country.
+ * and a full monthly calendar Archive (`ארכיון`) back to `DAILY_LAUNCH_DATE_KEY`.
  */
 export function openDailyHubModal(
   container: HTMLElement,
@@ -1571,11 +1624,11 @@ export function openDailyHubModal(
   } = options;
 
   const stats = computeDailyCareerStats(storage, todayDateKey);
-  const archiveDateKeys = getDailyArchiveDateKeys(todayDateKey, DAILY_ARCHIVE_WINDOW_DAYS);
-  const completedInArchive = archiveDateKeys.filter(
-    (key) => getDailyResultForDate(storage, key) !== null,
-  ).length;
   const countryMeta = getCountryMeta(country);
+  const locale = getLocale();
+  const monthBounds = getDailyArchiveMonthBounds(todayDateKey);
+  const availableMonthKeys = getDailyArchiveMonthKeys(todayDateKey);
+  const todayMonthKey = getMonthKeyFromDateKey(todayDateKey);
 
   let activeTab: DailyHubTab = initialTab;
   let dialogHandle: ModalHandle | null = null;
@@ -1772,99 +1825,517 @@ export function openDailyHubModal(
     statsPanelContent,
   );
 
-  // --- Archive Panel ---
-  const archiveButtons = archiveDateKeys.map((dateKey) => {
-    const existingResult = getDailyResultForDate(storage, dateKey);
-    const puzzleNumber = getDailyPuzzleNumber(dateKey);
-    const isToday = dateKey === todayDateKey;
-    const isCompleted = existingResult !== null;
+  // --- Archive Panel (Monthly Calendar) ---
+  let archivePanelChildren: DomChild[];
 
-    const topRow = el(
-      "div",
-      { className: "flex items-center justify-between gap-1.5 w-full" },
-      el(
-        "span",
-        { className: "text-xs font-extrabold text-white inline-flex items-center gap-1" },
-        el("bdi", { attrs: { dir: "ltr" }, text: `#${puzzleNumber}` }),
-        isToday
-          ? el("span", {
-              className:
-                "px-1.5 py-0.5 rounded-md bg-amber-400/20 border border-amber-400/40 text-amber-200 text-[10px] font-bold leading-none",
-              text: t("modals.daily.today"),
-            })
-          : null,
-      ),
-      el("bdi", {
-        className: "text-[11px] font-medium text-slate-400 tabular-nums",
-        attrs: { dir: "ltr" },
-        text: formatShortDateKey(dateKey),
+  if (!monthBounds || !todayMonthKey || availableMonthKeys.length === 0) {
+    archivePanelChildren = [
+      el("p", {
+        className: "text-xs text-slate-400 text-center py-6",
+        text: t("modals.daily.noArchiveAvailable"),
+      }),
+    ];
+  } else {
+    let displayedMonthKey = todayMonthKey;
+    let selectedDateKey = todayDateKey;
+
+    const prevMonthBtn = el(
+      "button",
+      {
+        id: "daily-archive-prev-month",
+        className:
+          "min-w-[44px] min-h-[44px] rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/10 flex items-center justify-center text-slate-200 hover:text-white disabled:opacity-35 disabled:cursor-not-allowed disabled:hover:bg-white/[0.05] transition-colors shrink-0",
+        attrs: {
+          type: "button",
+          "aria-label": t("modals.daily.prevMonthAria"),
+        },
+      },
+      icon(ChevronLeft, "w-4 h-4 rtl:rotate-180"),
+    );
+
+    const nextMonthBtn = el(
+      "button",
+      {
+        id: "daily-archive-next-month",
+        className:
+          "min-w-[44px] min-h-[44px] rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/10 flex items-center justify-center text-slate-200 hover:text-white disabled:opacity-35 disabled:cursor-not-allowed disabled:hover:bg-white/[0.05] transition-colors shrink-0",
+        attrs: {
+          type: "button",
+          "aria-label": t("modals.daily.nextMonthAria"),
+        },
+      },
+      icon(ChevronRight, "w-4 h-4 rtl:rotate-180"),
+    );
+
+    const monthSelect = el(
+      "select",
+      {
+        id: "daily-archive-month-select",
+        className:
+          "min-h-[44px] rounded-xl bg-white/[0.05] hover:bg-white/[0.09] border border-white/10 px-3 py-1.5 text-sm font-bold text-white cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400",
+        attrs: {
+          "aria-label": t("modals.daily.monthSelectAria"),
+        },
+      },
+      ...availableMonthKeys.map((monthKey) => {
+        const parsed = parseArchiveMonthKey(monthKey);
+        const label = parsed
+          ? formatArchiveMonthLabel(parsed.year, parsed.month, locale)
+          : monthKey;
+        return el("option", {
+          className: "bg-[#110f28] text-white",
+          attrs: { value: monthKey },
+          text: label,
+        });
       }),
     );
 
-    const statusRow = isCompleted
-      ? el(
-          "div",
-          { className: "flex items-center justify-between gap-1.5 w-full" },
+    const jumpTodayBtn = el("button", {
+      id: "daily-archive-jump-today",
+      className:
+        "min-h-[44px] px-3 py-1.5 rounded-xl bg-amber-400/15 hover:bg-amber-400/25 border border-amber-400/35 text-amber-200 text-xs font-bold transition-colors whitespace-nowrap",
+      attrs: { type: "button" },
+      text: t("modals.daily.jumpToToday"),
+    });
+
+    const monthCounterBadge = el("span", {
+      id: "daily-archive-month-counter",
+      className:
+        "px-2.5 py-1 rounded-full bg-amber-400/15 border border-amber-400/30 text-amber-300 text-xs font-bold tracking-tight tabular-nums whitespace-nowrap",
+    });
+
+    const weekdayHeaderRow = el(
+      "div",
+      {
+        className: "grid grid-cols-7 gap-1.5 text-center pt-0.5",
+        attrs: { "aria-hidden": "true" },
+      },
+      ...ARCHIVE_WEEKDAY_KEYS.map((key) =>
+        el("span", {
+          className: "text-[11px] font-semibold uppercase tracking-wider text-slate-400",
+          text: t(key),
+        }),
+      ),
+    );
+
+    const calendarGridEl = el("div", {
+      id: "daily-hub-archive-grid",
+      className: "grid grid-cols-7 gap-1.5",
+      attrs: { role: "group" },
+    });
+
+    const selectedTitleEl = el("div", {
+      id: "daily-archive-selected-title",
+      className: "text-sm font-bold text-white tracking-tight flex items-center gap-1.5 flex-wrap",
+    });
+    const selectedSubtitleEl = el("div", {
+      id: "daily-archive-selected-subtitle",
+      className: "text-xs text-slate-400 flex items-center gap-2 flex-wrap",
+    });
+    const selectedActionBtn = el("button", {
+      id: "daily-archive-action-btn",
+      attrs: { type: "button" },
+    });
+
+    const selectedDayBar = el(
+      "div",
+      {
+        id: "daily-archive-selected-bar",
+        className:
+          "bg-slate-900/80 border border-white/10 rounded-xl px-3.5 py-3 flex items-center justify-between gap-3",
+        dataset: { purpose: "selected-day-detail" },
+      },
+      el(
+        "div",
+        { className: "flex flex-col gap-0.5 min-w-0" },
+        selectedTitleEl,
+        selectedSubtitleEl,
+      ),
+      selectedActionBtn,
+    );
+
+    const renderSelectedDayBar = (): void => {
+      const result = getDailyResultForDate(storage, selectedDateKey);
+      const puzzleNumber = getDailyPuzzleNumber(selectedDateKey);
+      const isToday = selectedDateKey === todayDateKey;
+      const formattedDate = formatArchiveDateLabel(selectedDateKey, locale);
+
+      selectedTitleEl.replaceChildren(
+        el("bdi", { attrs: { dir: "ltr" }, text: `#${puzzleNumber}` }),
+        decorativeSeparator(),
+        el("span", { text: formattedDate }),
+      );
+
+      if (result) {
+        selectedSubtitleEl.replaceChildren(
           createDailyRarityGrid({
             tag: "span",
             className: "text-xs leading-none tracking-tight",
-            rounds: existingResult.rounds,
+            rounds: result.rounds,
           }),
           el(
             "span",
             {
               className:
-                "inline-flex items-center gap-1 text-[11px] font-bold text-emerald-300 tabular-nums shrink-0",
+                "inline-flex items-center gap-1 text-xs font-bold text-emerald-300 tabular-nums",
             },
-            icon(Check, "w-3 h-3 shrink-0"),
-            el("span", { text: t("count.points", { score: formatNumber(existingResult.score) }) }),
-          ),
-        )
-      : el(
-          "div",
-          { className: "flex items-center justify-between gap-1.5 w-full" },
-          el("span", {
-            className: "text-[11px] text-slate-400",
-            text: isToday ? t("modals.daily.notPlayed") : t("modals.daily.missed"),
-          }),
-          el(
-            "span",
-            {
-              className:
-                "inline-flex items-center gap-1 text-[11px] font-bold text-amber-300 shrink-0",
-            },
-            icon(Play, "w-3 h-3 shrink-0"),
-            el("span", { text: t("modals.daily.play") }),
+            icon(Check, "w-3.5 h-3.5 shrink-0"),
+            el("span", { text: t("count.points", { score: formatNumber(result.score) }) }),
           ),
         );
+        selectedActionBtn.className =
+          "min-h-[44px] bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/45 text-emerald-200 font-bold text-xs sm:text-sm px-3.5 py-2 rounded-lg inline-flex items-center gap-1.5 transition-colors shadow-sm shrink-0 whitespace-nowrap";
+        selectedActionBtn.replaceChildren(
+          icon(Eye, "w-3.5 h-3.5 shrink-0"),
+          el("span", { text: t("modals.daily.viewResult") }),
+        );
+      } else {
+        selectedSubtitleEl.replaceChildren(
+          el("span", {
+            className: "text-xs text-slate-400",
+            text: isToday ? t("modals.daily.notPlayed") : t("modals.daily.missed"),
+          }),
+        );
+        selectedActionBtn.className =
+          "min-h-[44px] bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-xs sm:text-sm px-4 py-2 rounded-lg inline-flex items-center gap-1.5 transition-colors shadow-sm shrink-0 whitespace-nowrap";
+        selectedActionBtn.replaceChildren(
+          icon(Play, "w-3.5 h-3.5 fill-current shrink-0"),
+          el("span", { text: t("modals.daily.play") }),
+        );
+      }
+      selectedActionBtn.dataset["dateKey"] = selectedDateKey;
+      selectedActionBtn.dataset["action"] = result ? "view" : "play";
+    };
 
-    return el(
-      "button",
-      {
-        className: isCompleted
-          ? "min-h-[60px] rounded-2xl bg-emerald-500/10 hover:bg-emerald-500/15 border border-emerald-400/35 px-3 py-2.5 flex flex-col justify-between gap-1.5 text-start transition"
-          : "min-h-[60px] rounded-2xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 hover:border-amber-400/40 px-3 py-2.5 flex flex-col justify-between gap-1.5 text-start transition",
-        attrs: { type: "button" },
-        dataset: {
-          dateKey,
+    selectedActionBtn.addEventListener("click", () => {
+      const result = getDailyResultForDate(storage, selectedDateKey);
+      dialogHandle?.close();
+      if (result) {
+        onViewResult(selectedDateKey);
+      } else {
+        onPlayDate(selectedDateKey);
+      }
+    });
+
+    const getDayButtonClass = (
+      isCompleted: boolean,
+      isToday: boolean,
+      isSelected: boolean,
+    ): string => {
+      const base =
+        "h-11 sm:h-12 w-full rounded-xl flex flex-col items-center justify-center transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400";
+      if (isSelected) {
+        return isCompleted
+          ? `${base} bg-emerald-500/25 border-2 border-amber-400 shadow-[0_0_14px_rgba(251,191,36,0.28)] gap-0.5`
+          : `${base} bg-amber-400/15 border-2 border-amber-400 shadow-[0_0_14px_rgba(251,191,36,0.28)]`;
+      }
+      if (isCompleted) {
+        return isToday
+          ? `${base} bg-emerald-500/15 border-2 border-amber-400/75 hover:bg-emerald-500/20 gap-0.5`
+          : `${base} bg-emerald-500/15 border border-emerald-500/40 hover:bg-emerald-500/20 gap-0.5`;
+      }
+      if (isToday) {
+        return `${base} bg-amber-400/[0.06] border-2 border-amber-400/75 hover:bg-amber-400/15`;
+      }
+      return `${base} bg-white/[0.04] border border-white/[0.07] hover:bg-white/[0.09]`;
+    };
+
+    const announceSelectedDay = (dateKey: string): void => {
+      const result = getDailyResultForDate(storage, dateKey);
+      const puzzleNumber = getDailyPuzzleNumber(dateKey);
+      const dateLabel = formatArchiveDateLabel(dateKey, locale);
+      const status = result
+        ? t("modals.daily.dayCompletedStatus", { score: formatNumber(result.score) })
+        : dateKey === todayDateKey
+          ? t("modals.daily.notPlayed")
+          : t("modals.daily.missed");
+      announcePolite(
+        t("modals.daily.daySelectedSr", {
           puzzleNumber: String(puzzleNumber),
-          archiveStatus: isCompleted ? "completed" : "unplayed",
-        },
-        on: {
-          click: () => {
-            dialogHandle?.close();
-            if (isCompleted) {
-              onViewResult(dateKey);
-            } else {
-              onPlayDate(dateKey);
-            }
+          dateLabel,
+          status,
+        }),
+      );
+    };
+
+    const renderMonth = (
+      options: { announceMonth?: boolean; focusSelected?: boolean } = {},
+    ): void => {
+      const grid = buildDailyArchiveMonthGrid(displayedMonthKey, todayDateKey);
+      if (!grid) return;
+
+      displayedMonthKey = grid.monthKey;
+      monthSelect.value = grid.monthKey;
+
+      prevMonthBtn.disabled = !grid.hasPrevMonth;
+      nextMonthBtn.disabled = !grid.hasNextMonth;
+      jumpTodayBtn.hidden = grid.monthKey === todayMonthKey;
+
+      if (!grid.validDateKeys.includes(selectedDateKey)) {
+        selectedDateKey =
+          grid.monthKey === todayMonthKey
+            ? todayDateKey
+            : (grid.validDateKeys[grid.validDateKeys.length - 1] ?? todayDateKey);
+      }
+
+      const monthLabel = formatArchiveMonthLabel(grid.year, grid.month, locale);
+      const monthCompleted = grid.validDateKeys.filter(
+        (key) => getDailyResultForDate(storage, key) !== null,
+      ).length;
+      const monthTotal = grid.validDateKeys.length;
+
+      monthCounterBadge.textContent = t("modals.daily.archiveCompletedCount", {
+        completed: formatNumber(monthCompleted),
+        total: formatNumber(monthTotal),
+      });
+      calendarGridEl.setAttribute("aria-label", t("modals.daily.calendarGridAria", { monthLabel }));
+
+      const cells: HTMLElement[] = [];
+      for (let i = 0; i < grid.leadingBlankSlots; i += 1) {
+        cells.push(
+          el("div", {
+            className: "h-11 sm:h-12 w-full",
+            attrs: { "aria-hidden": "true" },
+          }),
+        );
+      }
+
+      let selectedButtonEl: HTMLButtonElement | null = null;
+
+      for (const day of grid.days) {
+        if (!day.inRange) {
+          cells.push(
+            el("button", {
+              className:
+                "h-11 sm:h-12 w-full rounded-xl bg-white/[0.02] border border-white/[0.04] flex flex-col items-center justify-center text-sm font-medium text-slate-600 opacity-45 cursor-not-allowed",
+              attrs: {
+                type: "button",
+                disabled: true,
+                "aria-disabled": "true",
+              },
+              dataset: {
+                calendarDate: day.dateKey,
+                archiveStatus: "disabled",
+              },
+              text: String(day.dayOfMonth),
+            }),
+          );
+          continue;
+        }
+
+        const existingResult = getDailyResultForDate(storage, day.dateKey);
+        const isCompleted = existingResult !== null;
+        const isSelected = day.dateKey === selectedDateKey;
+        const dateLabel = formatArchiveDateLabel(day.dateKey, locale);
+        const statusText = isCompleted
+          ? t("modals.daily.dayCompletedStatus", { score: formatNumber(existingResult.score) })
+          : day.isToday
+            ? t("modals.daily.notPlayed")
+            : t("modals.daily.missed");
+
+        const content: DomChild[] = [
+          el("span", {
+            className:
+              isCompleted || isSelected || day.isToday
+                ? "text-sm font-bold text-white leading-none tabular-nums"
+                : "text-sm font-medium text-slate-200 leading-none tabular-nums",
+            text: String(day.dayOfMonth),
+          }),
+        ];
+
+        if (isCompleted) {
+          content.push(icon(Check, "w-3 h-3 text-emerald-400 shrink-0"));
+        } else if (day.isToday) {
+          content.push(
+            el("span", {
+              className: "text-[9px] font-bold text-amber-400 leading-none mt-0.5",
+              text: t("modals.daily.today"),
+            }),
+          );
+        }
+
+        const dayBtn = el(
+          "button",
+          {
+            className: getDayButtonClass(isCompleted, day.isToday, isSelected),
+            attrs: {
+              type: "button",
+              "aria-pressed": isSelected ? "true" : "false",
+              "aria-label": t("modals.daily.daySelectedSr", {
+                puzzleNumber: String(day.puzzleNumber ?? 1),
+                dateLabel,
+                status: statusText,
+              }),
+              tabindex: isSelected ? "0" : "-1",
+            },
+            dataset: {
+              dateKey: day.dateKey,
+              calendarDate: day.dateKey,
+              puzzleNumber: String(day.puzzleNumber ?? 1),
+              archiveStatus: isCompleted ? "completed" : "unplayed",
+            },
+            on: {
+              click: () => {
+                if (selectedDateKey !== day.dateKey) {
+                  selectedDateKey = day.dateKey;
+                  renderMonth({ focusSelected: true });
+                  announceSelectedDay(day.dateKey);
+                }
+              },
+            },
           },
-        },
-      },
-      topRow,
-      statusRow,
+          ...content,
+        );
+
+        if (isSelected) {
+          selectedButtonEl = dayBtn;
+        }
+        cells.push(dayBtn);
+      }
+
+      calendarGridEl.replaceChildren(...cells);
+      renderSelectedDayBar();
+
+      if (options.announceMonth) {
+        announcePolite(
+          t("modals.daily.monthChangedSr", {
+            monthLabel,
+            completed: formatNumber(monthCompleted),
+            total: formatNumber(monthTotal),
+          }),
+        );
+      }
+
+      if (options.focusSelected && selectedButtonEl) {
+        selectedButtonEl.focus();
+      }
+    };
+
+    const navigateToMonth = (targetMonthKey: string, focusSelected = false): void => {
+      if (targetMonthKey === displayedMonthKey) return;
+      displayedMonthKey = targetMonthKey;
+      renderMonth({ announceMonth: true, focusSelected });
+    };
+
+    prevMonthBtn.addEventListener("click", () => {
+      const grid = buildDailyArchiveMonthGrid(displayedMonthKey, todayDateKey);
+      if (grid?.prevMonthKey) {
+        navigateToMonth(grid.prevMonthKey);
+      }
+    });
+
+    nextMonthBtn.addEventListener("click", () => {
+      const grid = buildDailyArchiveMonthGrid(displayedMonthKey, todayDateKey);
+      if (grid?.nextMonthKey) {
+        navigateToMonth(grid.nextMonthKey);
+      }
+    });
+
+    monthSelect.addEventListener("change", () => {
+      navigateToMonth(monthSelect.value);
+    });
+
+    jumpTodayBtn.addEventListener("click", () => {
+      displayedMonthKey = todayMonthKey;
+      selectedDateKey = todayDateKey;
+      renderMonth({ announceMonth: true, focusSelected: true });
+    });
+
+    calendarGridEl.addEventListener("keydown", (ev) => {
+      const target =
+        ev.target instanceof HTMLElement
+          ? ev.target.closest<HTMLButtonElement>("button[data-date-key]")
+          : null;
+      if (!target) return;
+      const currentKey = target.dataset["dateKey"];
+      if (!currentKey) return;
+
+      const grid = buildDailyArchiveMonthGrid(displayedMonthKey, todayDateKey);
+      if (!grid) return;
+
+      const isRtl = getLocaleDir() === "rtl";
+      let nextKey: string | null = null;
+
+      if (ev.key === "ArrowRight") {
+        nextKey = shiftDateKeyByDays(currentKey, isRtl ? -1 : 1);
+      } else if (ev.key === "ArrowLeft") {
+        nextKey = shiftDateKeyByDays(currentKey, isRtl ? 1 : -1);
+      } else if (ev.key === "ArrowDown") {
+        nextKey = shiftDateKeyByDays(currentKey, 7);
+      } else if (ev.key === "ArrowUp") {
+        nextKey = shiftDateKeyByDays(currentKey, -7);
+      } else if (ev.key === "Home") {
+        nextKey = grid.validDateKeys[0] ?? currentKey;
+      } else if (ev.key === "End") {
+        nextKey = grid.validDateKeys[grid.validDateKeys.length - 1] ?? currentKey;
+      } else if (ev.key === "PageUp") {
+        if (grid.prevMonthKey) {
+          ev.preventDefault();
+          navigateToMonth(grid.prevMonthKey, true);
+        }
+        return;
+      } else if (ev.key === "PageDown") {
+        if (grid.nextMonthKey) {
+          ev.preventDefault();
+          navigateToMonth(grid.nextMonthKey, true);
+        }
+        return;
+      } else {
+        return;
+      }
+
+      ev.preventDefault();
+      if (!nextKey) return;
+
+      // Clamp to valid inclusive archive range [DAILY_LAUNCH_DATE_KEY, todayDateKey]
+      if (nextKey < DAILY_LAUNCH_DATE_KEY) {
+        nextKey = DAILY_LAUNCH_DATE_KEY;
+      } else if (nextKey > todayDateKey) {
+        nextKey = todayDateKey;
+      }
+
+      if (nextKey === selectedDateKey) return;
+
+      const targetMonth = getMonthKeyFromDateKey(nextKey);
+      selectedDateKey = nextKey;
+      if (targetMonth && targetMonth !== displayedMonthKey) {
+        displayedMonthKey = targetMonth;
+        renderMonth({ announceMonth: true, focusSelected: true });
+      } else {
+        renderMonth({ focusSelected: true });
+        announceSelectedDay(nextKey);
+      }
+    });
+
+    renderMonth();
+
+    const navBar = el(
+      "div",
+      { className: "flex items-center justify-between gap-2 flex-wrap" },
+      el(
+        "div",
+        { className: "flex items-center gap-1.5" },
+        prevMonthBtn,
+        monthSelect,
+        nextMonthBtn,
+      ),
+      el("div", { className: "flex items-center gap-2 ms-auto" }, jumpTodayBtn, monthCounterBadge),
     );
-  });
+
+    archivePanelChildren = [
+      el(
+        "section",
+        {
+          className: "flex flex-col gap-3",
+          attrs: { "aria-label": t("modals.daily.calendarRegionAria") },
+        },
+        navBar,
+        weekdayHeaderRow,
+        calendarGridEl,
+        selectedDayBar,
+      ),
+    ];
+  }
 
   const archivePanel = el(
     "div",
@@ -1876,39 +2347,7 @@ export function openDailyHubModal(
         "aria-labelledby": "daily-hub-tab-archive",
       },
     },
-    el(
-      "div",
-      {
-        className:
-          "flex items-center justify-between gap-2 text-[11px] text-slate-300 px-1 flex-wrap",
-      },
-      el("span", {
-        text: t("modals.daily.last30Days", {
-          flag: countryMeta.flag,
-          shortLabel: countryMeta.shortLabel,
-        }),
-      }),
-      el("span", {
-        className: "font-bold text-amber-300 tabular-nums",
-        text: t("modals.daily.archiveCompletedCount", {
-          completed: formatNumber(completedInArchive),
-          total: formatNumber(archiveDateKeys.length),
-        }),
-      }),
-    ),
-    archiveButtons.length > 0
-      ? el(
-          "div",
-          {
-            id: "daily-hub-archive-grid",
-            className: "grid grid-cols-1 sm:grid-cols-2 gap-2",
-          },
-          ...archiveButtons,
-        )
-      : el("p", {
-          className: "text-xs text-slate-400 text-center py-6",
-          text: t("modals.daily.noArchiveAvailable"),
-        }),
+    ...archivePanelChildren,
   );
 
   // --- Segmented Tab Bar ---
@@ -2078,7 +2517,7 @@ export function openDailyHubModal(
     body,
     footer,
     closeLabel: t("modals.daily.closeHubAria"),
-    maxWidthClass: "max-w-md",
+    maxWidthClass: "max-w-lg",
     initialFocus: initialTab === "archive" ? archiveTabBtn : statsTabBtn,
     onClose,
   });

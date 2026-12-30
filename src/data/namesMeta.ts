@@ -28,9 +28,8 @@ async function fetchCountryNamesDb(
     const mod = await import("./usa/loadUsaNamesDb");
     return mod.loadUsaNamesDbData();
   }
-  const mod = await import("./namesDbData.json");
-  const raw = (mod.default ?? mod) as Record<string, number>;
-  return Object.freeze(raw);
+  const mod = await import("./loadIlNamesDb");
+  return mod.loadIlNamesDbData();
 }
 
 /**

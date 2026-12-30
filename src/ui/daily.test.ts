@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createRoomState,
-  DAILY_ARCHIVE_WINDOW_DAYS,
   DAILY_LAUNCH_DATE_KEY,
   generateDailyConstraints,
   getDailyDateKey,
@@ -684,11 +683,11 @@ describe("Daily Challenge UI", () => {
     expect(modal.querySelector<HTMLElement>("#daily-hub-panel-stats")?.hidden).toBe(true);
     expect(modal.querySelector<HTMLElement>("#daily-hub-panel-archive")?.hidden).toBe(false);
 
-    // Archive grid has 30 bounded entries
+    // Archive grid shows the current month bounded between launch and today
     const archiveBtns = Array.from(
       modal.querySelectorAll<HTMLButtonElement>("#daily-hub-archive-grid button[data-date-key]"),
     );
-    expect(archiveBtns).toHaveLength(DAILY_ARCHIVE_WINDOW_DAYS);
+    expect(archiveBtns.length).toBeGreaterThan(0);
     expect(
       archiveBtns.every((btn) => {
         const key = btn.dataset["dateKey"] ?? "";
@@ -696,16 +695,20 @@ describe("Daily Challenge UI", () => {
       }),
     ).toBe(true);
 
-    // Completed date invokes onViewResult
+    // Select a completed date and click View Result in the selected-day action bar
     const completedBtn = modal.querySelector<HTMLButtonElement>(
       `#daily-hub-archive-grid button[data-date-key="${yesterdayKey}"]`,
     )!;
     expect(completedBtn.dataset["archiveStatus"]).toBe("completed");
     completedBtn.click();
+    const actionBtn = modal.querySelector<HTMLButtonElement>("#daily-archive-action-btn")!;
+    expect(actionBtn.dataset["dateKey"]).toBe(yesterdayKey);
+    expect(actionBtn.dataset["action"]).toBe("view");
+    actionBtn.click();
     expect(onViewResult).toHaveBeenCalledWith(yesterdayKey);
     expect(onPlayDate).not.toHaveBeenCalled();
 
-    // Reopen on Archive tab and click an unplayed date -> invokes onPlayDate
+    // Reopen on Archive tab, select an unplayed date, and click Play in the action bar
     const handle2 = openDailyHubModal(root, {
       country: "IL",
       todayDateKey: todayKey,
@@ -720,7 +723,131 @@ describe("Daily Challenge UI", () => {
     )!;
     expect(unplayedBtn.dataset["archiveStatus"]).toBe("unplayed");
     unplayedBtn.click();
+    const actionBtn2 = handle2.element.querySelector<HTMLButtonElement>(
+      "#daily-archive-action-btn",
+    )!;
+    expect(actionBtn2.dataset["dateKey"]).toBe(unplayedDate);
+    expect(actionBtn2.dataset["action"]).toBe("play");
+    actionBtn2.click();
     expect(onPlayDate).toHaveBeenCalledWith(unplayedDate);
+  });
+
+  it("navigates across months back to launch, disables out-of-range dates, and supports RTL/LTR keyboard navigation", async () => {
+    const todayKey = "2026-12-30";
+    recordDailyChallengeResult(
+      {
+        dateKey: "2026-01-01",
+        puzzleNumber: 1,
+        score: 410,
+        rank: 1,
+        rounds: ["legendary", "very_rare", "rare", "familiar", "rare"],
+      },
+      Date.parse("2026-12-30T12:00:00Z"),
+      "IL",
+    );
+    const storage = loadDailyChallengeState(Date.parse("2026-12-30T12:00:00Z"), "IL");
+    const onPlayDate = vi.fn();
+    const onViewResult = vi.fn();
+
+    // Hebrew (RTL) calendar navigation
+    const handleHe = openDailyHubModal(root, {
+      country: "IL",
+      todayDateKey: todayKey,
+      storage,
+      initialTab: "archive",
+      onPlayDate,
+      onViewResult,
+    });
+    const modalHe = handleHe.element;
+
+    const prevBtn = modalHe.querySelector<HTMLButtonElement>("#daily-archive-prev-month")!;
+    const nextBtn = modalHe.querySelector<HTMLButtonElement>("#daily-archive-next-month")!;
+    const monthSelect = modalHe.querySelector<HTMLSelectElement>("#daily-archive-month-select")!;
+    const jumpTodayBtn = modalHe.querySelector<HTMLButtonElement>("#daily-archive-jump-today")!;
+    const gridHe = modalHe.querySelector<HTMLElement>("#daily-hub-archive-grid")!;
+
+    expect(monthSelect.value).toBe("2026-12");
+    expect(prevBtn.disabled).toBe(false);
+    expect(nextBtn.disabled).toBe(true);
+    expect(jumpTodayBtn.hidden).toBe(true);
+
+    // Future date Dec 31 is rendered disabled
+    const futureBtn = modalHe.querySelector<HTMLButtonElement>(
+      '#daily-hub-archive-grid button[data-calendar-date="2026-12-31"]',
+    )!;
+    expect(futureBtn.disabled).toBe(true);
+    expect(futureBtn.getAttribute("aria-disabled")).toBe("true");
+
+    // RTL keyboard navigation: ArrowRight moves to previous day (-1), ArrowLeft moves forward (+1)
+    const todayTileHe = modalHe.querySelector<HTMLButtonElement>(
+      '#daily-hub-archive-grid button[data-date-key="2026-12-30"]',
+    )!;
+    todayTileHe.focus();
+    todayTileHe.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    expect(
+      modalHe.querySelector<HTMLButtonElement>("#daily-archive-action-btn")?.dataset["dateKey"],
+    ).toBe("2026-12-29");
+    const day29He = modalHe.querySelector<HTMLButtonElement>(
+      '#daily-hub-archive-grid button[data-date-key="2026-12-29"]',
+    )!;
+    day29He.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true }));
+    expect(
+      modalHe.querySelector<HTMLButtonElement>("#daily-archive-action-btn")?.dataset["dateKey"],
+    ).toBe("2026-12-22");
+    expect(gridHe.querySelector('button[aria-pressed="true"]')?.getAttribute("data-date-key")).toBe(
+      "2026-12-22",
+    );
+
+    // Jump to January 2026 via month selector -> disables previous-month button at launch boundary
+    monthSelect.value = "2026-01";
+    monthSelect.dispatchEvent(new Event("change", { bubbles: true }));
+    expect(prevBtn.disabled).toBe(true);
+    expect(nextBtn.disabled).toBe(false);
+    expect(jumpTodayBtn.hidden).toBe(false);
+    expect(modalHe.querySelector("#daily-archive-month-counter")?.textContent).toContain("1/31");
+
+    // Select Jan 1 (completed) -> View Result triggers onViewResult("2026-01-01")
+    modalHe
+      .querySelector<HTMLButtonElement>(
+        '#daily-hub-archive-grid button[data-date-key="2026-01-01"]',
+      )
+      ?.click();
+    expect(modalHe.querySelector("#daily-archive-selected-title")?.textContent).toContain("#1");
+    expect(modalHe.querySelector("#daily-archive-selected-subtitle")?.textContent).toContain("410");
+
+    // Jump to Today returns to Dec 2026 with Dec 30 selected
+    jumpTodayBtn.click();
+    expect(monthSelect.value).toBe("2026-12");
+    expect(jumpTodayBtn.hidden).toBe(true);
+    expect(
+      modalHe.querySelector<HTMLButtonElement>("#daily-archive-action-btn")?.dataset["dateKey"],
+    ).toBe("2026-12-30");
+    handleHe.close();
+
+    // English (LTR) calendar rendering & ArrowLeft / ArrowRight direction
+    await setLocale("en");
+    const handleEn = openDailyHubModal(root, {
+      country: "IL",
+      todayDateKey: todayKey,
+      storage,
+      initialTab: "archive",
+      onPlayDate,
+      onViewResult,
+    });
+    const modalEn = handleEn.element;
+    expect(modalEn.textContent).toContain("Sun");
+    expect(modalEn.textContent).toContain("December 2026");
+
+    const todayTileEn = modalEn.querySelector<HTMLButtonElement>(
+      '#daily-hub-archive-grid button[data-date-key="2026-12-30"]',
+    )!;
+    todayTileEn.focus();
+    // In LTR, ArrowLeft moves backward to Dec 29
+    todayTileEn.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
+    expect(
+      modalEn.querySelector<HTMLButtonElement>("#daily-archive-action-btn")?.dataset["dateKey"],
+    ).toBe("2026-12-29");
+    handleEn.close();
   });
 
   it("opens the Daily Hub via the Daily Summary modal shortcut and isolates IL vs US stats", async () => {
@@ -768,10 +895,13 @@ describe("Daily Challenge UI", () => {
     // Launch an unplayed archive puzzle from the Archive tab
     root.querySelector<HTMLButtonElement>("#daily-hub-tab-archive")?.click();
     const unplayedPastBtn = root.querySelector<HTMLButtonElement>(
-      '#daily-hub-archive-grid button[data-archive-status="unplayed"]:nth-of-type(2)',
+      '#daily-hub-archive-grid button[data-archive-status="unplayed"]',
     );
     expect(unplayedPastBtn).not.toBeNull();
     unplayedPastBtn?.click();
+    const playArchiveBtn = root.querySelector<HTMLButtonElement>("#daily-archive-action-btn");
+    expect(playArchiveBtn).not.toBeNull();
+    playArchiveBtn?.click();
 
     // Verify daily session started (left home screen)
     expect(root.querySelector("#home-daily-card")).toBeNull();
