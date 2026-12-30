@@ -21,6 +21,7 @@ import {
   resolveGameCountry,
 } from "@/types";
 
+export { saveHostSession } from "@/network/gameResultStorage";
 export { generateRoomCode } from "@/types";
 
 const MAX_NICKNAME_LENGTH = 24;

@@ -12,6 +12,14 @@ export {
 } from "./clientTransport";
 export { computeDailyCareerStats, type DailyCareerStats } from "./dailyStats";
 export {
+  clearDailyChallengeState,
+  clearSoloCareerStats,
+  recordDailyChallengeResult,
+  recordSoloGameResult,
+  saveHostSession,
+  saveSoloCareerStats,
+} from "./gameResultStorage";
+export {
   createHostTransport,
   type HostTransport,
   type HostTransportCallbacks,
@@ -57,11 +65,9 @@ export {
   UI_LANG_STORAGE_KEY,
 } from "./protocol";
 export {
-  clearDailyChallengeState,
   clearHostSession,
   clearPlayerSession,
   clearPwaInstallDismissedAt,
-  clearSoloCareerStats,
   clearUiLanguage,
   type DailyChallengeResult,
   getDailyResultForDate,
@@ -75,19 +81,15 @@ export {
   loadPwaInstallDismissedAt,
   loadSoloCareerStats,
   loadUiLanguage,
-  recordDailyChallengeResult,
-  recordSoloGameResult,
   type SavedHostSession,
   type SoloCareerStats,
   type SoloMatchRecordResult,
   type SoloRarestNameRecord,
   type StoredUiLanguage,
-  saveHostSession,
   savePlayerAvatar,
   savePlayerProfile,
   savePlayerSession,
   savePwaInstallDismissedAt,
-  saveSoloCareerStats,
   saveUiLanguage,
 } from "./storage";
 export {

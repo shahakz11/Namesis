@@ -3,6 +3,12 @@
  * rarity tiers/meters, leaderboard & podium tie-breakers, and WhatsApp share summary.
  */
 
+export {
+  recordDailyChallengeResult,
+  recordSoloGameResult,
+} from "@/network/gameResultStorage";
+
+import type { SoloRarestNameRecord } from "@/network/storage";
 import {
   type ConstraintId,
   type CountryCode,
@@ -10,6 +16,7 @@ import {
   getOwnRecordValue,
   type LookupSource,
   type MostConsistentRecord,
+  type NameHighlightRecord,
   type Player,
   type PodiumEntry,
   type RankedLeaderboardEntry,
@@ -473,4 +480,48 @@ export function extractDailyRoundOutcomes(
     }
   }
   return outcomes;
+}
+
+export function createNameHighlightRecord(res: RoundResult, round: number): NameHighlightRecord {
+  return {
+    name: res.canonicalName || res.submittedName,
+    count: res.count,
+    playerId: res.playerId,
+    nickname: res.nickname,
+    round,
+  };
+}
+
+export function updateMostCommonHighlight(
+  targetRoom: RoomState,
+  res: RoundResult,
+  targetRound: number,
+): void {
+  if (
+    res.count > 0 &&
+    (!targetRoom.mostCommonOverall || res.count > targetRoom.mostCommonOverall.count)
+  ) {
+    targetRoom.mostCommonOverall = createNameHighlightRecord(res, targetRound);
+  }
+}
+
+export function findPlayerRarestValidName(
+  targetRoom: RoomState,
+  playerId: string | null,
+): SoloRarestNameRecord | null {
+  if (!playerId) return null;
+  let best: SoloRarestNameRecord | null = null;
+  for (const roundEntries of Object.values(targetRoom.roundResults)) {
+    for (const res of roundEntries) {
+      if (res.playerId !== playerId || res.status !== "valid" || res.count <= 0) {
+        continue;
+      }
+      const name = (res.canonicalName || res.submittedName).trim();
+      if (!name) continue;
+      if (!best || res.count < best.count) {
+        best = { name, count: res.count };
+      }
+    }
+  }
+  return best;
 }
