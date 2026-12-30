@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   __getRumQueueSnapshotForTests,
   __resetRumForTests,
+  DEFAULT_RUM_ENDPOINT,
   DEFAULT_RUM_SAMPLE_RATE,
   flushRumQueue,
   formatRumScreenPhase,
@@ -46,6 +47,7 @@ describe("src/telemetry/rum client collector", () => {
     __resetRumForTests();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
   });
 
   it("stays disabled by default in Vitest and stays no-op when endpoint is unset", () => {
@@ -407,6 +409,212 @@ describe("src/telemetry/rum client collector", () => {
       recordChunkLoad("podium", 30, "ok");
       flushRumQueue();
     }).not.toThrow();
+
+    dispose();
+  });
+
+  it("defaults to /api/rum in production builds when VITE_RUM_ENDPOINT and options.endpoint are unset", async () => {
+    expect(DEFAULT_RUM_ENDPOINT).toBe("/api/rum");
+    vi.stubEnv("PROD", true);
+    vi.stubEnv("VITE_RUM_ENDPOINT", undefined);
+
+    const sendBeaconMock = vi.fn((_url: string, _data?: BodyInit | null) => true);
+    Object.defineProperty(navigator, "sendBeacon", {
+      value: sendBeaconMock,
+      configurable: true,
+      writable: true,
+    });
+    const mockVitalsModule: WebVitalsModuleLike = {
+      onLCP: vi.fn(),
+      onINP: vi.fn(),
+      onCLS: vi.fn(),
+      onFCP: vi.fn(),
+      onTTFB: vi.fn(),
+    };
+    const loadWebVitals = vi.fn(async () => mockVitalsModule);
+
+    // Still disabled in Vitest without allowInTest even when PROD === true
+    const disposeInVitest = initRumTelemetry({
+      sampleRate: 1,
+      scheduleIdle: (cb) => {
+        cb();
+        return () => {};
+      },
+      loadWebVitals,
+    });
+    recordChunkLoad("lobby", 15, "ok");
+    expect(__getRumQueueSnapshotForTests()).toHaveLength(0);
+    expect(loadWebVitals).not.toHaveBeenCalled();
+    disposeInVitest();
+
+    // Active in production when allowed in test
+    const dispose = initRumTelemetry({
+      allowInTest: true,
+      sampleRate: 1,
+      sessionId: "sess_prod_default1",
+      scheduleIdle: (cb) => {
+        cb();
+        return () => {};
+      },
+      loadWebVitals,
+    });
+
+    await vi.waitFor(() => {
+      expect(loadWebVitals).toHaveBeenCalledTimes(1);
+      expect(mockVitalsModule.onLCP).toHaveBeenCalledTimes(1);
+    });
+
+    recordChunkLoad("lobby", 32, "ok");
+    recordShardFetch("IL", 18, "ok", 200);
+    expect(__getRumQueueSnapshotForTests()).toHaveLength(2);
+
+    flushRumQueue();
+    expect(sendBeaconMock).toHaveBeenCalledTimes(1);
+    expect(sendBeaconMock.mock.calls[0]?.[0]).toBe(DEFAULT_RUM_ENDPOINT);
+
+    dispose();
+  });
+
+  it("preserves explicit opt-out in production builds via empty string, 'off', or options.endpoint: null", () => {
+    vi.stubEnv("PROD", true);
+
+    const sendBeaconMock = vi.fn((_url: string, _data?: BodyInit | null) => true);
+    Object.defineProperty(navigator, "sendBeacon", {
+      value: sendBeaconMock,
+      configurable: true,
+      writable: true,
+    });
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    const loadWebVitals = vi.fn();
+
+    // VITE_RUM_ENDPOINT="" disables RUM in production
+    vi.stubEnv("VITE_RUM_ENDPOINT", "");
+    const disposeEmpty = initRumTelemetry({
+      allowInTest: true,
+      sampleRate: 1,
+      scheduleIdle: (cb) => {
+        cb();
+        return () => {};
+      },
+      loadWebVitals,
+    });
+    recordChunkLoad("lobby", 20, "ok");
+    flushRumQueue();
+    expect(__getRumQueueSnapshotForTests()).toHaveLength(0);
+    expect(loadWebVitals).not.toHaveBeenCalled();
+    expect(sendBeaconMock).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+    disposeEmpty();
+
+    // VITE_RUM_ENDPOINT="off" disables RUM in production
+    vi.stubEnv("VITE_RUM_ENDPOINT", "off");
+    const disposeOff = initRumTelemetry({
+      allowInTest: true,
+      sampleRate: 1,
+      scheduleIdle: (cb) => {
+        cb();
+        return () => {};
+      },
+      loadWebVitals,
+    });
+    recordShardFetch("US", 25, "ok", 200);
+    flushRumQueue();
+    expect(__getRumQueueSnapshotForTests()).toHaveLength(0);
+    expect(loadWebVitals).not.toHaveBeenCalled();
+    expect(sendBeaconMock).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+    disposeOff();
+
+    // options.endpoint: null disables RUM even when VITE_RUM_ENDPOINT is set or unset
+    vi.stubEnv("VITE_RUM_ENDPOINT", undefined);
+    const disposeNull = initRumTelemetry({
+      allowInTest: true,
+      endpoint: null,
+      sampleRate: 1,
+      scheduleIdle: (cb) => {
+        cb();
+        return () => {};
+      },
+      loadWebVitals,
+    });
+    recordChunkLoad("results", 10, "ok");
+    flushRumQueue();
+    expect(__getRumQueueSnapshotForTests()).toHaveLength(0);
+    expect(loadWebVitals).not.toHaveBeenCalled();
+    expect(sendBeaconMock).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+    disposeNull();
+  });
+
+  it("allows custom endpoint overrides via VITE_RUM_ENDPOINT or options.endpoint in production", () => {
+    vi.stubEnv("PROD", true);
+    vi.stubEnv("VITE_RUM_ENDPOINT", "https://rum.example.com/ingest?token=secret");
+
+    const sendBeaconMock = vi.fn((_url: string, _data?: BodyInit | null) => true);
+    Object.defineProperty(navigator, "sendBeacon", {
+      value: sendBeaconMock,
+      configurable: true,
+      writable: true,
+    });
+
+    const disposeEnvOverride = initRumTelemetry({
+      allowInTest: true,
+      sampleRate: 1,
+      sessionId: "sess_custom_env_1",
+      scheduleIdle: () => () => {},
+    });
+    recordChunkLoad("modals", 15, "ok");
+    flushRumQueue();
+    expect(sendBeaconMock).toHaveBeenCalledTimes(1);
+    expect(sendBeaconMock.mock.calls[0]?.[0]).toBe("https://rum.example.com/ingest");
+    disposeEnvOverride();
+
+    const disposeOptionOverride = initRumTelemetry({
+      allowInTest: true,
+      endpoint: "/custom/rum",
+      sampleRate: 1,
+      sessionId: "sess_custom_opt_1",
+      scheduleIdle: () => () => {},
+    });
+    recordChunkLoad("audio", 12, "ok");
+    flushRumQueue();
+    expect(sendBeaconMock).toHaveBeenCalledTimes(2);
+    expect(sendBeaconMock.mock.calls[1]?.[0]).toBe("/custom/rum");
+    disposeOptionOverride();
+  });
+
+  it("stays a silent no-op in non-production runs when no endpoint is supplied", () => {
+    vi.stubEnv("PROD", false);
+    vi.stubEnv("VITE_RUM_ENDPOINT", undefined);
+
+    const sendBeaconMock = vi.fn((_url: string, _data?: BodyInit | null) => true);
+    Object.defineProperty(navigator, "sendBeacon", {
+      value: sendBeaconMock,
+      configurable: true,
+      writable: true,
+    });
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    const loadWebVitals = vi.fn();
+
+    const dispose = initRumTelemetry({
+      allowInTest: true,
+      sampleRate: 1,
+      scheduleIdle: (cb) => {
+        cb();
+        return () => {};
+      },
+      loadWebVitals,
+    });
+    recordChunkLoad("lobby", 20, "ok");
+    recordShardFetch("IL", 15, "ok", 200);
+    flushRumQueue();
+
+    expect(__getRumQueueSnapshotForTests()).toHaveLength(0);
+    expect(loadWebVitals).not.toHaveBeenCalled();
+    expect(sendBeaconMock).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
 
     dispose();
   });

@@ -124,8 +124,9 @@ import {
   createScreenRecoveryCard,
   type ScreenRecoveryCardView,
 } from "./components/screenRecoveryCard";
+import { stopActiveConfetti } from "./confettiStop";
 import { createConnectivityController } from "./connectivity";
-import { el, icon, stopConfetti } from "./dom";
+import { el, icon } from "./dom";
 import {
   audioLoader,
   botsLoader,
@@ -2274,7 +2275,7 @@ export function mountNamesisApp(
     mountedView?.podium?.dispose?.();
     mountedView = null;
     reactionOverlay?.clear();
-    stopConfetti();
+    stopActiveConfetti();
     toastController.handleScreenUnmount();
   };
 
@@ -3065,6 +3066,14 @@ export function mountNamesisApp(
     broadcastHostRoom();
     mountedView?.results?.patch(room);
     mountedView?.results?.updateAutoAdvanceTimer(remainingMs, room.roundTotalDurationMs);
+    const remainingSec = Math.max(0, Math.ceil(remainingMs / 1000));
+    announcePolite(
+      reason === "insights"
+        ? t("results.srPausedInsights")
+        : reason === "kick"
+          ? t("results.srPausedKick")
+          : t("results.srPausedManual", { sec: remainingSec }),
+    );
   };
 
   const clearResultsAutoAdvanceKickPauseReason = (): void => {
@@ -3099,6 +3108,8 @@ export function mountNamesisApp(
     broadcastHostRoom();
     mountedView?.results?.patch(room);
     mountedView?.results?.updateAutoAdvanceTimer(remainingMs, totalMs);
+    const remainingSec = Math.max(0, Math.ceil(remainingMs / 1000));
+    announcePolite(t("results.srResumed", { sec: remainingSec }));
   };
 
   const togglePauseResultsAutoAdvance = (): void => {
@@ -3146,6 +3157,8 @@ export function mountNamesisApp(
     broadcastHostRoom();
     mountedView?.results?.patch(room);
     mountedView?.results?.updateAutoAdvanceTimer(nextRemainingMs, nextTotalMs);
+    const remainingSec = Math.max(0, Math.ceil(nextRemainingMs / 1000));
+    announcePolite(t("results.srExtended10s", { sec: remainingSec }));
   };
 
   const maybeAdvanceInputRound = (): void => {
@@ -6360,7 +6373,7 @@ export function mountNamesisApp(
     cancelPendingHostStorageSave();
     clearBlockedPlayersExpiryTimer();
     toastController.dispose();
-    stopConfetti();
+    stopActiveConfetti();
     activeModal?.close();
     activeModal = null;
     reopenActiveModalForLocale = null;
