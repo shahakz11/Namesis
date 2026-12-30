@@ -175,6 +175,7 @@ import { createSwUpdateCoordinator, type SwUpdateCoordinator } from "./swUpdate"
 export interface ToastAction {
   label: string;
   ariaLabel?: string;
+  disabled?: boolean;
   onClick: () => void;
 }
 
@@ -199,12 +200,22 @@ export interface ToastController {
   dispose: () => void;
 }
 
+export interface ToastControllerOptions {
+  onIdle?: (closedTag: string | null) => void;
+}
+
 const TOAST_STICKY_FOOTER_GAP_PX = 12;
 
-export function createToastController(root: HTMLElement, modalRoot: HTMLElement): ToastController {
+export function createToastController(
+  root: HTMLElement,
+  modalRoot: HTMLElement,
+  options?: ToastControllerOptions,
+): ToastController {
+  const onIdle = options?.onIdle;
   let toastTimeoutHandle: number | null = null;
   let toastHideTimeoutHandle: number | null = null;
   let isToastPopoverOpen = false;
+  let isToastVisible = false;
   let isActionableToastOpen = false;
   let activeToastPersistAcrossNav = false;
   let activeToastPersistent = false;
@@ -356,10 +367,13 @@ export function createToastController(root: HTMLElement, modalRoot: HTMLElement)
   };
 
   const dismissToastInternal = (userInitiated: boolean): void => {
+    const wasVisible = isToastVisible;
+    const closedTag = activeToastTag;
     const shouldRestoreFocus = isFocusInsideToast();
     const focusTarget = previouslyFocusedEl;
     const onDismiss = userInitiated ? activeOnDismiss : null;
     clearToastTimeouts();
+    isToastVisible = false;
     resetToastStateAndClasses();
     safeHideToastPopover();
     toastRegion.hidden = true;
@@ -368,6 +382,9 @@ export function createToastController(root: HTMLElement, modalRoot: HTMLElement)
       restoreFocusAfterDismiss(focusTarget);
     }
     onDismiss?.();
+    if (wasVisible && !disposed && !isToastVisible) {
+      onIdle?.(closedTag);
+    }
   };
 
   const dismissToast = (): void => {
@@ -418,6 +435,7 @@ export function createToastController(root: HTMLElement, modalRoot: HTMLElement)
 
     const mountedInModal = syncToastMountTarget();
     toastRegion.hidden = mountedInModal;
+    isToastVisible = true;
     isActionableToastOpen = Boolean(action);
     if (action) {
       toastInner.className =
@@ -426,14 +444,16 @@ export function createToastController(root: HTMLElement, modalRoot: HTMLElement)
         "button",
         {
           className:
-            "min-h-[44px] px-3.5 rounded-full bg-amber-400/20 hover:bg-amber-400/30 border border-amber-400/40 text-amber-200 font-bold text-xs shrink-0 active:scale-95 transition inline-flex items-center justify-center whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-400",
+            "min-h-[44px] px-3.5 rounded-full bg-amber-400/20 hover:bg-amber-400/30 border border-amber-400/40 text-amber-200 font-bold text-xs shrink-0 active:scale-95 disabled:opacity-60 disabled:cursor-wait disabled:hover:bg-amber-400/20 disabled:active:scale-100 transition inline-flex items-center justify-center whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-400",
           attrs: {
             type: "button",
             ...(action.ariaLabel ? { "aria-label": action.ariaLabel } : {}),
+            ...(action.disabled ? { disabled: true } : {}),
           },
           dataset: { toastAction: "true" },
           on: {
             click: () => {
+              if (action.disabled) return;
               action.onClick();
             },
           },
@@ -510,6 +530,7 @@ export function createToastController(root: HTMLElement, modalRoot: HTMLElement)
 
     if (durationMs > 0) {
       toastTimeoutHandle = window.setTimeout(() => {
+        const closedTag = activeToastTag;
         const shouldRestoreFocus = isFocusInsideToast();
         const focusTarget = previouslyFocusedEl;
         resetToastStateAndClasses();
@@ -519,11 +540,15 @@ export function createToastController(root: HTMLElement, modalRoot: HTMLElement)
           if (hasPopoverApi) {
             safeHideToastPopover();
           }
+          isToastVisible = false;
           toastRegion.hidden = true;
           toastInner.replaceChildren();
           toastHideTimeoutHandle = null;
           if (shouldRestoreFocus) {
             restoreFocusAfterDismiss(focusTarget);
+          }
+          if (!disposed && !isToastVisible) {
+            onIdle?.(closedTag);
           }
         }, 200);
       }, durationMs);
@@ -1230,7 +1255,15 @@ export function mountNamesisApp(
 
   const modalRoot = el("div", { id: "modal-root" });
 
-  const toastController = createToastController(root, modalRoot);
+  const SW_UPDATE_TOAST_TAG = "sw-update";
+  let lastUpdateToastApplying: boolean | null = null;
+  const toastController = createToastController(root, modalRoot, {
+    onIdle: (closedTag) => {
+      if (closedTag !== SW_UPDATE_TOAST_TAG) {
+        syncUpdateToastVisibility();
+      }
+    },
+  });
   const toastRegion = toastController.element;
   const showToast = toastController.showToast;
   const syncToastBottomOffset = toastController.syncBottomOffset;
@@ -1239,17 +1272,22 @@ export function mountNamesisApp(
   const pwaInstall = options.pwaInstall ?? createPwaInstallController();
   const ownsSwUpdate = !options.swUpdate;
   const swUpdate = options.swUpdate ?? createSwUpdateCoordinator({ reload: reloadPage });
-  const SW_UPDATE_TOAST_TAG = "sw-update";
 
   const syncUpdateToastVisibility = (forceRefreshCopy = false): void => {
     if (disposed) return;
     const state = swUpdate.getState();
     if (state.shouldShowPrompt) {
-      if (forceRefreshCopy || toastController.getActiveTag() !== SW_UPDATE_TOAST_TAG) {
+      if (
+        forceRefreshCopy ||
+        toastController.getActiveTag() !== SW_UPDATE_TOAST_TAG ||
+        lastUpdateToastApplying !== state.applyingUpdate
+      ) {
+        lastUpdateToastApplying = state.applyingUpdate;
         showToast(t("pwa.updateAvailableToast"), {
           action: {
-            label: t("pwa.updateAction"),
-            ariaLabel: t("pwa.updateActionAria"),
+            label: state.applyingUpdate ? t("pwa.updateApplyingAction") : t("pwa.updateAction"),
+            ...(state.applyingUpdate ? {} : { ariaLabel: t("pwa.updateActionAria") }),
+            disabled: state.applyingUpdate,
             onClick: () => {
               swUpdate.applyUpdate();
             },
@@ -1268,6 +1306,7 @@ export function mountNamesisApp(
       }
       return;
     }
+    lastUpdateToastApplying = null;
     toastController.dismissToastByTag(SW_UPDATE_TOAST_TAG);
   };
 

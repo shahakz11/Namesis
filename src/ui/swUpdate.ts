@@ -46,7 +46,14 @@ export interface SwUpdateCoordinatorOptions {
    * `false` if suppressed by cooldown.
    */
   fallbackReload?: () => boolean;
+  /**
+   * Maximum time in milliseconds to wait for `controllerchange` after posting
+   * `SKIP_WAITING` before falling back to a direct reload. Defaults to 5000ms.
+   */
+  activationTimeoutMs?: number;
 }
+
+const DEFAULT_ACTIVATION_TIMEOUT_MS = 5_000;
 
 export interface SwUpdateCoordinator {
   getState: () => SwUpdateState;
@@ -89,6 +96,10 @@ export function createSwUpdateCoordinator(
       : options.serviceWorker;
   const reload = options.reload ?? defaultReload;
   const fallbackReload = options.fallbackReload;
+  const activationTimeoutMs = Math.max(
+    0,
+    options.activationTimeoutMs ?? DEFAULT_ACTIVATION_TIMEOUT_MS,
+  );
 
   let updateAvailable = false;
   let currentPhase: UpdatePromptPhase = "home";
@@ -100,6 +111,8 @@ export function createSwUpdateCoordinator(
 
   let attachedRegistration: ServiceWorkerRegistration | null = null;
   let trackedInstallingWorker: ServiceWorker | null = null;
+  let trackedWaitingWorker: ServiceWorker | null = null;
+  let activationTimeoutHandle: ReturnType<typeof setTimeout> | null = null;
 
   const listeners = new Set<SwUpdateListener>();
 
@@ -129,10 +142,38 @@ export function createSwUpdateCoordinator(
     }
   };
 
+  const clearActivationFallback = (): void => {
+    if (activationTimeoutHandle !== null) {
+      clearTimeout(activationTimeoutHandle);
+      activationTimeoutHandle = null;
+    }
+    if (trackedWaitingWorker && typeof trackedWaitingWorker.removeEventListener === "function") {
+      trackedWaitingWorker.removeEventListener("statechange", handleWaitingStateChange);
+    }
+    trackedWaitingWorker = null;
+  };
+
+  const handleActivationFallback = (): void => {
+    if (disposed || hasReloaded || !awaitingControllerChange) {
+      return;
+    }
+    clearActivationFallback();
+    awaitingControllerChange = false;
+    triggerFallbackReload();
+  };
+
+  const handleWaitingStateChange = (): void => {
+    if (disposed || !trackedWaitingWorker) return;
+    if (trackedWaitingWorker.state === "redundant") {
+      handleActivationFallback();
+    }
+  };
+
   const handleControllerChange = (): void => {
     if (disposed || hasReloaded || !awaitingControllerChange) {
       return;
     }
+    clearActivationFallback();
     hasReloaded = true;
     awaitingControllerChange = false;
     reload();
@@ -189,6 +230,7 @@ export function createSwUpdateCoordinator(
 
   const detachRegistration = (): void => {
     detachInstallingWorker();
+    clearActivationFallback();
     if (attachedRegistration && typeof attachedRegistration.removeEventListener === "function") {
       attachedRegistration.removeEventListener("updatefound", handleUpdateFound);
     }
@@ -247,6 +289,9 @@ export function createSwUpdateCoordinator(
         hasReloaded = true;
         applyingUpdate = true;
         emitIfChanged();
+      } else if (applyingUpdate) {
+        applyingUpdate = false;
+        emitIfChanged();
       }
       return;
     }
@@ -257,16 +302,26 @@ export function createSwUpdateCoordinator(
   };
 
   const applyUpdate = (): void => {
-    if (disposed || hasReloaded) return;
+    if (disposed || hasReloaded || applyingUpdate) return;
     const waiting = attachedRegistration?.waiting ?? null;
-    if (waiting && typeof waiting.postMessage === "function") {
+    if (waiting && waiting.state !== "redundant" && typeof waiting.postMessage === "function") {
       applyingUpdate = true;
       awaitingControllerChange = true;
       emitIfChanged();
+      clearActivationFallback();
+      if (typeof waiting.addEventListener === "function") {
+        trackedWaitingWorker = waiting;
+        waiting.addEventListener("statechange", handleWaitingStateChange);
+      }
+      activationTimeoutHandle = setTimeout(() => {
+        activationTimeoutHandle = null;
+        handleActivationFallback();
+      }, activationTimeoutMs);
       try {
         waiting.postMessage({ type: "SKIP_WAITING" });
         return;
       } catch (err) {
+        clearActivationFallback();
         reportDiagnostic("ui.sw_update", err, {
           failureStage: "skip_waiting",
           errorKind: classifyErrorKind(err),

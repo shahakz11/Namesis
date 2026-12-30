@@ -661,10 +661,44 @@ describe("src/main.ts startup & runtime error recovery", () => {
     expect(toastBanner.dataset.toastTag).toBe("sw-update");
     expect(toastBanner.textContent).toContain("גרסה חדשה של Namesis זמינה");
 
-    // Clicking update button without a waiting SW falls back to cooldown-guarded reload
+    // Clicking update button without a waiting SW reloads directly without gating on sessionStorage
     toastBanner.querySelector<HTMLButtonElement>('[data-toast-action="true"]')?.click();
     expect(reloadSpy).toHaveBeenCalledTimes(1);
-    expect(window.sessionStorage.getItem(PRELOAD_RELOAD_STORAGE_KEY)).not.toBeNull();
+  });
+
+  it("reloads on explicit Update toast click after active-room vite:preloadError even when sessionStorage is blocked", () => {
+    const reloadSpy = vi.fn();
+    vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+      throw new DOMException("Storage disabled", "SecurityError");
+    });
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("Storage disabled", "SecurityError");
+    });
+    vi.spyOn(Storage.prototype, "removeItem").mockImplementation(() => {
+      throw new DOMException("Storage disabled", "SecurityError");
+    });
+
+    cleanup = initAppBootstrap({ reload: reloadSpy });
+
+    // Automatic preload error outside active rooms stays suppressed when sessionStorage is blocked
+    const homePreloadEvent = new Event("vite:preloadError", { cancelable: true });
+    window.dispatchEvent(homePreloadEvent);
+    expect(reloadSpy).not.toHaveBeenCalled();
+
+    // Enter Solo Lobby (active room session) and trigger preload error -> shows sw-update toast
+    root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")?.click();
+    const roomPreloadEvent = new Event("vite:preloadError", { cancelable: true });
+    window.dispatchEvent(roomPreloadEvent);
+    expect(roomPreloadEvent.defaultPrevented).toBe(true);
+    expect(reloadSpy).not.toHaveBeenCalled();
+
+    const toastBanner = root.querySelector<HTMLElement>("#toast-banner")!;
+    expect(toastBanner.classList.contains("opacity-100")).toBe(true);
+    expect(toastBanner.dataset.toastTag).toBe("sw-update");
+
+    // Explicit user click on Update must reload reliably even though sessionStorage throws
+    toastBanner.querySelector<HTMLButtonElement>('[data-toast-action="true"]')?.click();
+    expect(reloadSpy).toHaveBeenCalledTimes(1);
   });
 
   it("reports app.sw_register diagnostic when boot-time registerServiceWorker rejects", async () => {

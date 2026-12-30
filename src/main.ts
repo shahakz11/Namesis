@@ -480,29 +480,11 @@ export function initAppBootstrap(options: BootstrapOptions = {}): () => void {
   const reload = options.reload ?? defaultReload;
   const pwaInstall = createPwaInstallController();
 
-  const tryCooldownGuardedReload = (): boolean => {
-    const now = Date.now();
-    const lastReloadAt = readPreloadReloadTimestamp();
-    if (
-      lastReloadAt !== null &&
-      now - lastReloadAt >= 0 &&
-      now - lastReloadAt < PRELOAD_RELOAD_COOLDOWN_MS
-    ) {
-      return false;
-    }
-    if (!writePreloadReloadTimestamp(now)) {
-      return false;
-    }
-    reload();
-    return true;
-  };
-
   const ownsSwUpdate = !options.swUpdate;
   const swUpdate =
     options.swUpdate ??
     createSwUpdateCoordinator({
       reload,
-      fallbackReload: tryCooldownGuardedReload,
     });
   const mount =
     options.mount ??
