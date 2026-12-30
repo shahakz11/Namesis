@@ -7,9 +7,9 @@
  */
 
 import { Check, Copy, Eye, EyeOff, Lock, LockOpen, QrCode, Share2, TriangleAlert } from "lucide";
-import { t } from "@/i18n";
+import { getLocale, t } from "@/i18n";
 import { buildInviteUrl, isLocalhostUrl } from "@/network/url";
-import type { GameCountry } from "@/types";
+import type { GameCountry, UiLocale } from "@/types";
 import { copyToClipboard, el, icon, type LucideIconNode, shareOrCopy } from "../dom";
 import { createShareActionRow, supportsNativeWebShare } from "../shareIntents";
 
@@ -58,6 +58,7 @@ export interface InvitePanelOptions {
   roomCode: string;
   baseUrl: string;
   country?: GameCountry;
+  locale?: UiLocale;
   onNotify: (message: string) => void;
   canToggleLock?: boolean;
   isLocked?: boolean;
@@ -85,6 +86,7 @@ export function createInvitePanel(options: InvitePanelOptions): InvitePanelHandl
   let currentRoomCode = options.roomCode;
   let currentBaseUrl = options.baseUrl;
   let currentCountry = options.country;
+  const getActiveLocale = (): UiLocale => options.locale ?? getLocale();
   let currentLocked = Boolean(options.isLocked);
   let currentAllowSpectators = options.allowSpectators !== false;
   let lastQrInviteUrl = "";
@@ -205,7 +207,7 @@ export function createInvitePanel(options: InvitePanelOptions): InvitePanelHandl
   const refreshQr = (roomCode: string, baseUrl: string, country?: GameCountry): void => {
     if (disposed) return;
 
-    const inviteUrl = buildInviteUrl(baseUrl, roomCode, country);
+    const inviteUrl = buildInviteUrl(baseUrl, roomCode, country, getActiveLocale());
     const localWarn = isLocalhostUrl(baseUrl);
     localOriginWarning.hidden = !localWarn;
 
@@ -265,7 +267,12 @@ export function createInvitePanel(options: InvitePanelOptions): InvitePanelHandl
       attrs: { type: "button" },
       on: {
         click: async () => {
-          const link = buildInviteUrl(currentBaseUrl, currentRoomCode, currentCountry);
+          const link = buildInviteUrl(
+            currentBaseUrl,
+            currentRoomCode,
+            currentCountry,
+            getActiveLocale(),
+          );
           if (!link) {
             options.onNotify(t("vNoL"));
             return;
@@ -305,7 +312,12 @@ export function createInvitePanel(options: InvitePanelOptions): InvitePanelHandl
       dataset: { shareMode: hasNativeShare ? "native" : "copy" },
       on: {
         click: async () => {
-          const link = buildInviteUrl(currentBaseUrl, currentRoomCode, currentCountry);
+          const link = buildInviteUrl(
+            currentBaseUrl,
+            currentRoomCode,
+            currentCountry,
+            getActiveLocale(),
+          );
           if (!link) {
             options.onNotify(t("vNoL"));
             return;
@@ -344,7 +356,12 @@ export function createInvitePanel(options: InvitePanelOptions): InvitePanelHandl
 
   const directShareRow = createShareActionRow({
     getPayload: () => {
-      const link = buildInviteUrl(currentBaseUrl, currentRoomCode, currentCountry);
+      const link = buildInviteUrl(
+        currentBaseUrl,
+        currentRoomCode,
+        currentCountry,
+        getActiveLocale(),
+      );
       if (!link) return null;
       return {
         title: t("vShT", { code: currentRoomCode }),

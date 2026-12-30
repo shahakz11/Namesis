@@ -241,7 +241,7 @@ describe("Shared UI components & nameInsights localization (he / en)", () => {
       expect(shareSpy).toHaveBeenCalledWith({
         title: "Namesis — Join Room K7P2M",
         text: "Come play Namesis! Room code: K7P2M",
-        url: "https://namesis.app/?room=K7P2M",
+        url: "https://namesis.app/?room=K7P2M&lang=en",
       });
     });
 

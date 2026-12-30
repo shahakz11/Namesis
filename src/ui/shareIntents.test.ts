@@ -369,13 +369,13 @@ describe("createShareActionRow and multi-channel surface integration", () => {
 
     root.querySelector<HTMLButtonElement>("#btn-share-summary-telegram")!.click();
     const tgParsed = new URL(String(openSpy.mock.calls.at(-1)?.[0] ?? ""));
-    expect(tgParsed.searchParams.get("url")).toBe("https://namesis.app/");
+    expect(tgParsed.searchParams.get("url")).toBe("https://namesis.app/?lang=en");
     expect(tgParsed.searchParams.get("url")).not.toContain("?country=");
     expect(tgParsed.searchParams.get("text")).not.toContain("https://namesis.app");
 
     root.querySelector<HTMLButtonElement>("#btn-share-summary-x")!.click();
     const xParsed = new URL(String(openSpy.mock.calls.at(-1)?.[0] ?? ""));
-    expect(xParsed.searchParams.get("url")).toBe("https://namesis.app/");
+    expect(xParsed.searchParams.get("url")).toBe("https://namesis.app/?lang=en");
     expect(xParsed.searchParams.get("url")).not.toContain("?country=");
     expect(xParsed.searchParams.get("text")).not.toContain("https://namesis.app");
 
@@ -383,8 +383,8 @@ describe("createShareActionRow and multi-channel surface integration", () => {
     const waParsed = new URL(String(openSpy.mock.calls.at(-1)?.[0] ?? ""));
     const waText = waParsed.searchParams.get("text") ?? "";
     expect(waText).not.toContain("?country=");
-    expect(waText.match(/https:\/\/namesis\.app\//g)).toHaveLength(1);
-    expect(waText.endsWith("https://namesis.app/")).toBe(true);
+    expect(waText.match(/https:\/\/namesis\.app\/\?lang=en/g)).toHaveLength(1);
+    expect(waText.endsWith("https://namesis.app/?lang=en")).toBe(true);
 
     podium.dispose?.();
   });
@@ -463,11 +463,11 @@ describe("createShareActionRow and multi-channel surface integration", () => {
     const shareBtn = root.querySelector<HTMLButtonElement>("#btn-test-share-invite")!;
     expect(shareBtn.textContent?.trim()).toBe("Copy Invite");
 
-    // Clicking copies localized invite text + room code + invite URL (not bare URL)
+    // Clicking copies localized invite text + room code + invite URL with lang=en on IL+en mismatch
     shareBtn.click();
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(writeText).toHaveBeenCalledWith(
-      "Come play Namesis! Room code: K7P2M\nhttps://namesis.app/?room=K7P2M",
+      "Come play Namesis! Room code: K7P2M\nhttps://namesis.app/?room=K7P2M&lang=en",
     );
     expect(onNotify).toHaveBeenCalledWith(t("vMOk"));
 
@@ -476,12 +476,12 @@ describe("createShareActionRow and multi-channel surface integration", () => {
     const waCall = String(openSpy.mock.calls[0]?.[0] ?? "");
     expect(waCall.startsWith("https://wa.me/?text=")).toBe(true);
     expect(decodeURIComponent(waCall)).toContain("K7P2M");
-    expect(decodeURIComponent(waCall)).toContain("https://namesis.app/?room=K7P2M");
+    expect(decodeURIComponent(waCall)).toContain("https://namesis.app/?room=K7P2M&lang=en");
 
     root.querySelector<HTMLButtonElement>("#btn-test-invite-tg")!.click();
     expect(openSpy).toHaveBeenLastCalledWith(
       expect.stringMatching(
-        /^https:\/\/t\.me\/share\/url\?url=https%3A%2F%2Fnamesis\.app%2F%3Froom%3DK7P2M/,
+        /^https:\/\/t\.me\/share\/url\?url=https%3A%2F%2Fnamesis\.app%2F%3Froom%3DK7P2M%26lang%3Den/,
       ),
       "_blank",
       "noopener,noreferrer",
@@ -490,7 +490,7 @@ describe("createShareActionRow and multi-channel surface integration", () => {
     root.querySelector<HTMLButtonElement>("#btn-test-invite-x")!.click();
     expect(openSpy).toHaveBeenLastCalledWith(
       expect.stringMatching(
-        /^https:\/\/x\.com\/intent\/tweet\?text=.*K7P2M.*&url=https%3A%2F%2Fnamesis\.app%2F%3Froom%3DK7P2M/,
+        /^https:\/\/x\.com\/intent\/tweet\?text=.*K7P2M.*&url=https%3A%2F%2Fnamesis\.app%2F%3Froom%3DK7P2M%26lang%3Den/,
       ),
       "_blank",
       "noopener,noreferrer",
@@ -585,17 +585,17 @@ describe("createShareActionRow and multi-channel surface integration", () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(writeText).toHaveBeenLastCalledWith("https://namesis.app/?room=USA99&country=US");
 
-    // Switching country to IL regenerates QR without country param and updates copy link
+    // Switching country to IL while UI is English regenerates QR without country param and appends lang=en
     panel.update("USA99", "https://namesis.app/", true, false, "IL");
     await vi.waitFor(() => {
       expect(toDataURLSpy).toHaveBeenLastCalledWith(
-        "https://namesis.app/?room=USA99",
+        "https://namesis.app/?room=USA99&lang=en",
         expect.any(Object),
       );
     });
     root.querySelector<HTMLButtonElement>("#btn-us-copy-link")!.click();
     await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(writeText).toHaveBeenLastCalledWith("https://namesis.app/?room=USA99");
+    expect(writeText).toHaveBeenLastCalledWith("https://namesis.app/?room=USA99&lang=en");
 
     panel.dispose();
   });
@@ -835,5 +835,131 @@ describe("createShareActionRow and multi-channel surface integration", () => {
 
     lobby.dispose();
     clearRulePresets("IL");
+  });
+
+  it("emits lang=he on U.S. shares in Hebrew UI and aligns ShareIntentPayload.url across Podium, Daily Modal, Invite Panel, and Lobby Presets", async () => {
+    await setLocale("he");
+    Object.defineProperty(navigator, "share", { value: undefined, configurable: true });
+    const openSpy = vi.spyOn(window, "open").mockReturnValue(null);
+
+    // 1. Podium: U.S. Party in Hebrew -> ?country=US&lang=he without duplicate links
+    const usRoom = createRoomState("USHE2", { hostPlays: true, country: "US" });
+    usRoom.phase = "podium";
+    usRoom.players["p1"] = makePlayer({ id: "p1", nickname: "אלכס", score: 410, isHost: true });
+    const usPodium = createPodiumScreen(
+      usRoom,
+      "host",
+      "p1",
+      "https://namesis.app/?room=USHE2",
+      {
+        onPlayAgain: vi.fn(),
+        onReturnHome: vi.fn(),
+        onNotify: vi.fn(),
+        onPlayCue: vi.fn(),
+      },
+      { locale: "he" },
+    );
+    root.replaceChildren(usPodium.element);
+
+    root.querySelector<HTMLButtonElement>("#btn-share-summary-telegram")!.click();
+    const tgUs = new URL(String(openSpy.mock.calls.at(-1)?.[0] ?? ""));
+    expect(tgUs.searchParams.get("url")).toBe("https://namesis.app/?country=US&lang=he");
+    expect(tgUs.searchParams.get("text")).not.toContain("https://namesis.app");
+
+    root.querySelector<HTMLButtonElement>("#btn-share-summary-whatsapp")!.click();
+    const waUsText =
+      new URL(String(openSpy.mock.calls.at(-1)?.[0] ?? "")).searchParams.get("text") ?? "";
+    expect(waUsText.match(/https:\/\/namesis\.app\/\?country=US&lang=he/g)).toHaveLength(1);
+    usPodium.dispose?.();
+
+    // 2. Daily Summary Modal: U.S. Daily in Hebrew -> aligns url & text with &lang=he
+    const dailyModal = openDailySummaryModal(root, {
+      country: "US",
+      locale: "he",
+      result: {
+        dateKey: "2026-04-01",
+        puzzleNumber: 42,
+        score: 410,
+        rank: 1,
+        rounds: ["legendary", "very_rare", "rare", "very_rare", "legendary"],
+        completedAt: Date.UTC(2026, 3, 1, 15, 0, 0),
+      },
+      currentStreak: 3,
+      bestStreak: 5,
+      shareUrl: "https://namesis.app/?daily=2026-04-01&c=US&target=410",
+      onNotify: vi.fn(),
+    });
+    root.querySelector<HTMLButtonElement>("#btn-daily-modal-share-telegram")!.click();
+    const tgDaily = new URL(String(openSpy.mock.calls.at(-1)?.[0] ?? ""));
+    expect(tgDaily.searchParams.get("url")).toBe(
+      "https://namesis.app/?daily=2026-04-01&c=US&target=410&lang=he",
+    );
+    expect(tgDaily.searchParams.get("text")).not.toContain("https://namesis.app");
+    dailyModal.close();
+
+    // 3. Invite Panel: U.S. room in Hebrew emits &country=US&lang=he, while IL in Hebrew omits lang
+    const usInvite = createInvitePanel({
+      roomCode: "USHE3",
+      baseUrl: "https://namesis.app/",
+      country: "US",
+      onNotify: vi.fn(),
+      ids: { telegramBtn: "btn-ushe-tg" },
+    });
+    root.replaceChildren(usInvite.element);
+    root.querySelector<HTMLButtonElement>("#btn-ushe-tg")!.click();
+    const tgInviteUs = new URL(String(openSpy.mock.calls.at(-1)?.[0] ?? ""));
+    expect(tgInviteUs.searchParams.get("url")).toBe(
+      "https://namesis.app/?room=USHE3&country=US&lang=he",
+    );
+    usInvite.dispose();
+
+    const ilInvite = createInvitePanel({
+      roomCode: "ILHE3",
+      baseUrl: "https://namesis.app/",
+      country: "IL",
+      onNotify: vi.fn(),
+      ids: { telegramBtn: "btn-ilhe-tg" },
+    });
+    root.replaceChildren(ilInvite.element);
+    root.querySelector<HTMLButtonElement>("#btn-ilhe-tg")!.click();
+    const tgInviteIl = new URL(String(openSpy.mock.calls.at(-1)?.[0] ?? ""));
+    expect(tgInviteIl.searchParams.get("url")).toBe("https://namesis.app/?room=ILHE3");
+    ilInvite.dispose();
+
+    // 4. Lobby preset share row: U.S. preset in Hebrew emits &lang=he
+    clearRulePresets("US");
+    const presetRoom = createRoomState("PRUS1", {
+      country: "US",
+      constraintMode: "custom",
+      customConstraintPool: ["starts_a", "unisex"],
+    });
+    presetRoom.players["p1"] = makePlayer({ id: "p1", nickname: "אלכס", isHost: true });
+    const lobby = createLobbyScreen(
+      presetRoom,
+      "host",
+      "p1",
+      "ready",
+      "https://namesis.app/",
+      "אלכס",
+      {
+        onUpdateSettings: vi.fn(),
+        onToggleHostPlays: vi.fn(),
+        onHostNicknameChange: vi.fn(),
+        onAddBot: vi.fn(),
+        onKickPlayer: vi.fn(),
+        onStartGame: vi.fn(),
+        onNotify: vi.fn(),
+      },
+      { soloMode: true },
+    );
+    root.replaceChildren(lobby.element);
+    root.querySelector<HTMLButtonElement>("#btn-share-preset-telegram")!.click();
+    const tgPreset = new URL(String(openSpy.mock.calls.at(-1)?.[0] ?? ""));
+    const presetShareUrl = tgPreset.searchParams.get("url") ?? "";
+    expect(presetShareUrl).toContain("c=US");
+    expect(presetShareUrl).toContain("lang=he");
+    expect(extractRulePresetFromUrl(presetShareUrl)?.country).toBe("US");
+    lobby.dispose();
+    clearRulePresets("US");
   });
 });

@@ -699,15 +699,18 @@ export function createPodiumScreen(
       localPlayerNickname !== "Player"
         ? localPlayerNickname
         : undefined;
+    const activeLocale = options.locale ?? getLocale();
     const targetUrl = dailyChallenge
       ? (buildDailyChallengeUrl(cleanShareUrl, {
           dateKey: dailyChallenge.dateKey,
           country,
           targetScore: dailyChallenge.score,
           challengerName,
-        }) ?? cleanShareUrl)
-      : (buildCountryShareUrl(cleanShareUrl, country) ?? cleanShareUrl);
-    const activeLocale = options.locale ?? getLocale();
+          locale: activeLocale,
+        }) ??
+        buildCountryShareUrl(cleanShareUrl, country, activeLocale) ??
+        cleanShareUrl)
+      : (buildCountryShareUrl(cleanShareUrl, country, activeLocale) ?? cleanShareUrl);
     const isArchiveDaily = Boolean(dailyChallenge?.isArchive);
     const summary = dailyChallenge
       ? formatShareSummary(
@@ -768,15 +771,16 @@ export function createPodiumScreen(
       localPlayerNickname !== "Player"
         ? localPlayerNickname
         : undefined;
+    const activeLocale = options.locale ?? getLocale();
     const dailyShareUrl = dailyChallenge
       ? (buildDailyChallengeUrl(cleanShareUrl, {
           dateKey: dailyChallenge.dateKey,
           country,
           targetScore: dailyChallenge.score,
           challengerName,
+          locale: activeLocale,
         }) ?? cleanShareUrl)
       : cleanShareUrl;
-    const activeLocale = options.locale ?? getLocale();
     const model = dailyChallenge
       ? buildRoomScorecardModel(
           room,

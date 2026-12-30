@@ -14,9 +14,10 @@ import {
   type GameCountry,
   isValidGameCountry,
   resolveGameCountry,
+  type UiLocale,
 } from "@/types";
 import { getCustomRulePresetsStorageKey } from "./storageKeys";
-import { sanitizeBaseUrl } from "./url";
+import { resolveShareLocaleParam, sanitizeBaseUrl } from "./url";
 
 const URL_SCHEME_PATTERN = /^[a-zA-Z][a-zA-Z\d+\-.]*:/;
 const STRICT_PRESET_BITMASK_PATTERN = /^[0-9a-f]{1,5}$/i;
@@ -122,13 +123,19 @@ export function sanitizeRulePresetName(raw: unknown): string | null | undefined 
 
 /**
  * Encodes a country-specific custom rule pool as a compact stateless shareable URL:
- * `https://example.com/?preset=<hexBitmask>&c=IL|US[&n=<name>]`
+ * `https://example.com/?preset=<hexBitmask>&c=IL|US[&n=<name>][&lang=he|en]`
  *
  * Uses a 17-bit mask against the country's canonical active constraint list so URLs
- * remain stateless and strictly under 240 characters.
+ * remain stateless and strictly under 240 characters. Appends `lang` only when a valid
+ * locale differs from the country's default locale, dropping optional `n` first if needed
+ * to stay within `MAX_RULE_PRESET_URL_LENGTH`.
  * Returns `null` if `baseUrl`, `country`, `ruleIds`, or `name` is invalid.
  */
-export function buildRulePresetUrl(baseUrl: string, params: RulePresetDeepLink): string | null {
+export function buildRulePresetUrl(
+  baseUrl: string,
+  params: RulePresetDeepLink & { locale?: UiLocale | string | null },
+  locale?: UiLocale | string | null,
+): string | null {
   const cleanBase = sanitizeBaseUrl(baseUrl);
   if (!cleanBase) return null;
 
@@ -168,6 +175,10 @@ export function buildRulePresetUrl(baseUrl: string, params: RulePresetDeepLink):
   search.set("c", country);
   if (safeName) {
     search.set("n", safeName);
+  }
+  const mismatchLocale = resolveShareLocaleParam(country, locale ?? params.locale);
+  if (mismatchLocale) {
+    search.set("lang", mismatchLocale);
   }
 
   let fullUrl = `${cleanBase}?${search.toString()}`;

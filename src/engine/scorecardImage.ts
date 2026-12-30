@@ -177,7 +177,11 @@ export function buildDailyScorecardModel(
   const puzzleNumber = Math.max(1, Math.floor(input.puzzleNumber));
   const safeScore = Math.max(0, Math.floor(input.score));
   const formattedScore = safeScore.toLocaleString(numberLocale);
-  const cleanBaseUrl = normalizeShareUrl(input.shareUrl);
+  const cleanBaseUrl = normalizeShareUrl(input.shareUrl, {
+    preserveDailyParams: true,
+    country: cal.country,
+    locale: resolvedLocale,
+  });
   const rounds: DailyRoundOutcome[] =
     input.rounds.length > 0 ? Array.from(input.rounds) : ["miss", "miss", "miss", "miss", "miss"];
 
@@ -238,7 +242,10 @@ export function buildRoomScorecardModel(
   const resolvedLocale: UiLocale = explicitLocale ?? DEFAULT_UI_LOCALE;
   const dir: "rtl" | "ltr" = resolvedLocale === "en" ? "ltr" : "rtl";
   const numberLocale = explicitLocale ? getNumberLocale(explicitLocale) : cal.locale;
-  const cleanBaseUrl = normalizeShareUrl(shareUrl);
+  const cleanBaseUrl = normalizeShareUrl(shareUrl, {
+    country: cal.country,
+    locale: resolvedLocale,
+  });
 
   if (options?.dailyChallenge) {
     const standings = rankLeaderboard(Object.values(room.players), undefined, cal);

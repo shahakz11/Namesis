@@ -8,6 +8,7 @@
 import { isValidDailyDateKey } from "@/engine/dailyDate";
 import {
   DEFAULT_COUNTRY_CODE,
+  DEFAULT_UI_LOCALE,
   type GameCountry,
   isValidGameCountry,
   isValidRoomCode,
@@ -113,16 +114,41 @@ function normalizeNonDefaultCountry(country?: GameCountry | string | null): Game
 }
 
 /**
+ * Maps a country code to its default UI locale (`"US"` -> `"en"`, `"IL"` or omitted -> `"he"`),
+ * matching `server/socialPreview.ts`.
+ */
+export function getDefaultLocaleForCountry(country?: GameCountry | string | null): UiLocale {
+  const normalizedCountry = typeof country === "string" ? country.trim().toUpperCase() : "";
+  return normalizedCountry === "US" ? "en" : DEFAULT_UI_LOCALE;
+}
+
+/**
+ * Validates an optional locale input and returns it only when it differs from the URL's
+ * country default locale. Invalid or untrusted values always return `null`.
+ */
+export function resolveShareLocaleParam(
+  country?: GameCountry | string | null,
+  locale?: UiLocale | string | null,
+): UiLocale | null {
+  if (typeof locale !== "string") return null;
+  const normalizedLocale = locale.trim().toLowerCase();
+  if (!isValidUiLocale(normalizedLocale)) return null;
+  return normalizedLocale !== getDefaultLocaleForCountry(country) ? normalizedLocale : null;
+}
+
+/**
  * Builds a clean, XSS-safe invite URL (`https://example.com/?room=ABCDE`,
- * `https://example.com/?room=ABCDE&country=US`, or `https://example.com/path?room=ABCDE`)
- * with `#hash` stripped. Appends `&country=<CODE>` for valid non-default countries (`US`),
- * omitting it for the default country (`IL`), missing, or invalid values.
+ * `https://example.com/?room=ABCDE&country=US`, `https://example.com/?room=ABCDE&lang=en`,
+ * or `https://example.com/?room=ABCDE&country=US&lang=he`) with `#hash` stripped.
+ * Appends `&country=<CODE>` for valid non-default countries (`US`), and appends `&lang=<LOCALE>`
+ * only when a valid locale differs from the URL's country default locale.
  * Returns `null` if either `baseUrl` or `roomCode` is invalid.
  */
 export function buildInviteUrl(
   baseUrl: string,
   roomCode: string,
   country?: GameCountry | string | null,
+  locale?: UiLocale | string | null,
 ): string | null {
   const cleanBase = sanitizeBaseUrl(baseUrl);
   const cleanCode = sanitizeRoomCode(roomCode);
@@ -130,9 +156,10 @@ export function buildInviteUrl(
     return null;
   }
   const nonDefaultCountry = normalizeNonDefaultCountry(country);
-  return nonDefaultCountry
-    ? `${cleanBase}?room=${encodeURIComponent(cleanCode)}&country=${encodeURIComponent(nonDefaultCountry)}`
-    : `${cleanBase}?room=${encodeURIComponent(cleanCode)}`;
+  const mismatchLocale = resolveShareLocaleParam(nonDefaultCountry, locale);
+  const countrySuffix = nonDefaultCountry ? `&country=${nonDefaultCountry}` : "";
+  const langSuffix = mismatchLocale ? `&lang=${mismatchLocale}` : "";
+  return `${cleanBase}?room=${encodeURIComponent(cleanCode)}${countrySuffix}${langSuffix}`;
 }
 
 function normalizeValidRoomParam(rawRoom: string | null): string | null {
@@ -145,23 +172,31 @@ function normalizeValidRoomParam(rawRoom: string | null): string | null {
 }
 
 /**
- * Builds a clean, XSS-safe share URL for a country dataset (`https://example.com/?country=US`
- * or `https://example.com/path?country=US`) with untrusted query params and `#hash` stripped.
- * Returns the bare sanitized base URL for the default country (`IL`) or missing/invalid country
- * values, and returns `null` if `baseUrl` is invalid or non-http(s).
+ * Builds a clean, XSS-safe share URL for a country dataset (`https://example.com/?country=US`,
+ * `https://example.com/?lang=en`, or `https://example.com/?country=US&lang=he`) with untrusted
+ * query params and `#hash` stripped.
+ * Omits `country` for the default country (`IL`) or missing/invalid country values, and appends
+ * `lang` only when a valid locale differs from the URL's country default locale.
+ * Returns `null` if `baseUrl` is invalid or non-http(s).
  */
 export function buildCountryShareUrl(
   baseUrl: string,
   country?: GameCountry | string | null,
+  locale?: UiLocale | string | null,
 ): string | null {
   const cleanBase = sanitizeBaseUrl(baseUrl);
   if (!cleanBase) {
     return null;
   }
   const nonDefaultCountry = normalizeNonDefaultCountry(country);
-  return nonDefaultCountry
-    ? `${cleanBase}?country=${encodeURIComponent(nonDefaultCountry)}`
-    : cleanBase;
+  const mismatchLocale = resolveShareLocaleParam(nonDefaultCountry, locale);
+  if (nonDefaultCountry && mismatchLocale) {
+    return `${cleanBase}?country=${nonDefaultCountry}&lang=${mismatchLocale}`;
+  }
+  if (nonDefaultCountry) {
+    return `${cleanBase}?country=${nonDefaultCountry}`;
+  }
+  return mismatchLocale ? `${cleanBase}?lang=${mismatchLocale}` : cleanBase;
 }
 
 /**
@@ -218,42 +253,41 @@ export function extractRoomCodeFromUrl(urlOrSearch: string): string | null {
 
 export type LaunchMode = "solo" | "daily";
 
+function readQueryParam(urlOrSearch: string, key: string): string | null {
+  const input = String(urlOrSearch || "").trim();
+  if (!input) return null;
+
+  try {
+    if (input.startsWith("?")) {
+      const hashIdx = input.indexOf("#");
+      const cleanSearch = hashIdx >= 0 ? input.slice(0, hashIdx) : input;
+      return new URLSearchParams(cleanSearch).get(key);
+    }
+    if (/^https?:\/\//i.test(input)) {
+      return new URL(input).searchParams.get(key);
+    }
+    if (URL_SCHEME_PATTERN.test(input)) {
+      return null;
+    }
+    const qIdx = input.indexOf("?");
+    const searchPart = qIdx >= 0 ? input.slice(qIdx) : input;
+    const hashIdx = searchPart.indexOf("#");
+    const cleanSearch = hashIdx >= 0 ? searchPart.slice(0, hashIdx) : searchPart;
+    return new URLSearchParams(cleanSearch).get(key);
+  } catch {
+    // benign-catch: malformed URL query string returns null
+    return null;
+  }
+}
+
 /**
  * Safely extracts and validates a `?mode=` shortcut query parameter (`solo` or `daily`)
  * from a full URL or query string. Rejects non-http(s) protocols and returns `null`
  * for missing or unsupported values.
  */
 export function extractLaunchModeFromUrl(urlOrSearch: string): LaunchMode | null {
-  const input = String(urlOrSearch || "").trim();
-  if (!input) return null;
-
-  let rawMode: string | null = null;
-  try {
-    if (input.startsWith("?")) {
-      const hashIdx = input.indexOf("#");
-      const cleanSearch = hashIdx >= 0 ? input.slice(0, hashIdx) : input;
-      rawMode = new URLSearchParams(cleanSearch).get("mode");
-    } else if (/^https?:\/\//i.test(input)) {
-      rawMode = new URL(input).searchParams.get("mode");
-    } else if (URL_SCHEME_PATTERN.test(input)) {
-      return null;
-    } else {
-      const qIdx = input.indexOf("?");
-      const searchPart = qIdx >= 0 ? input.slice(qIdx) : input;
-      const hashIdx = searchPart.indexOf("#");
-      const cleanSearch = hashIdx >= 0 ? searchPart.slice(0, hashIdx) : searchPart;
-      rawMode = new URLSearchParams(cleanSearch).get("mode");
-    }
-  } catch {
-    // benign-catch: malformed URL query string returns null
-    return null;
-  }
-
-  const normalized = (rawMode ?? "").trim().toLowerCase();
-  if (normalized === "solo" || normalized === "daily") {
-    return normalized;
-  }
-  return null;
+  const normalized = (readQueryParam(urlOrSearch, "mode") ?? "").trim().toLowerCase();
+  return normalized === "solo" || normalized === "daily" ? normalized : null;
 }
 
 /**
@@ -261,32 +295,7 @@ export function extractLaunchModeFromUrl(urlOrSearch: string): LaunchMode | null
  * Rejects non-http(s) protocols and returns `null` for missing or unsupported country codes.
  */
 export function extractCountryFromUrl(urlOrSearch: string): GameCountry | null {
-  const input = String(urlOrSearch || "").trim();
-  if (!input) return null;
-
-  let rawCountry: string | null = null;
-  try {
-    if (input.startsWith("?")) {
-      const hashIdx = input.indexOf("#");
-      const cleanSearch = hashIdx >= 0 ? input.slice(0, hashIdx) : input;
-      rawCountry = new URLSearchParams(cleanSearch).get("country");
-    } else if (/^https?:\/\//i.test(input)) {
-      rawCountry = new URL(input).searchParams.get("country");
-    } else if (URL_SCHEME_PATTERN.test(input)) {
-      return null;
-    } else {
-      const qIdx = input.indexOf("?");
-      const searchPart = qIdx >= 0 ? input.slice(qIdx) : input;
-      const hashIdx = searchPart.indexOf("#");
-      const cleanSearch = hashIdx >= 0 ? searchPart.slice(0, hashIdx) : searchPart;
-      rawCountry = new URLSearchParams(cleanSearch).get("country");
-    }
-  } catch {
-    // benign-catch: malformed URL query string returns null
-    return null;
-  }
-
-  const normalized = (rawCountry ?? "").trim().toUpperCase();
+  const normalized = (readQueryParam(urlOrSearch, "country") ?? "").trim().toUpperCase();
   return isValidGameCountry(normalized) ? normalized : null;
 }
 
@@ -295,32 +304,7 @@ export function extractCountryFromUrl(urlOrSearch: string): GameCountry | null {
  * or query string. Rejects non-http(s) protocols and returns `null` for missing or unsupported values.
  */
 export function extractLocaleFromUrl(urlOrSearch: string): UiLocale | null {
-  const input = String(urlOrSearch || "").trim();
-  if (!input) return null;
-
-  let rawLang: string | null = null;
-  try {
-    if (input.startsWith("?")) {
-      const hashIdx = input.indexOf("#");
-      const cleanSearch = hashIdx >= 0 ? input.slice(0, hashIdx) : input;
-      rawLang = new URLSearchParams(cleanSearch).get("lang");
-    } else if (/^https?:\/\//i.test(input)) {
-      rawLang = new URL(input).searchParams.get("lang");
-    } else if (URL_SCHEME_PATTERN.test(input)) {
-      return null;
-    } else {
-      const qIdx = input.indexOf("?");
-      const searchPart = qIdx >= 0 ? input.slice(qIdx) : input;
-      const hashIdx = searchPart.indexOf("#");
-      const cleanSearch = hashIdx >= 0 ? searchPart.slice(0, hashIdx) : searchPart;
-      rawLang = new URLSearchParams(cleanSearch).get("lang");
-    }
-  } catch {
-    // benign-catch: malformed URL query string returns null
-    return null;
-  }
-
-  const normalized = (rawLang ?? "").trim().toLowerCase();
+  const normalized = (readQueryParam(urlOrSearch, "lang") ?? "").trim().toLowerCase();
   return isValidUiLocale(normalized) ? normalized : null;
 }
 
@@ -342,12 +326,14 @@ export function sanitizeChallengerName(raw: unknown): string | null | undefined 
 
 /**
  * Builds a clean, XSS-safe stateless Daily Challenge deep link:
- * `https://example.com/?daily=YYYY-MM-DD&c=IL|US&target=SCORE[&by=NAME]`
+ * `https://example.com/?daily=YYYY-MM-DD&c=IL|US&target=SCORE[&by=NAME][&lang=he|en]`
+ * Appends `lang` only when a valid locale differs from the country's default locale.
  * Returns `null` if `baseUrl`, `dateKey`, `country`, or `targetScore` is invalid.
  */
 export function buildDailyChallengeUrl(
   baseUrl: string,
-  params: DailyChallengeDeepLink,
+  params: DailyChallengeDeepLink & { locale?: UiLocale | string | null },
+  locale?: UiLocale | string | null,
 ): string | null {
   const cleanBase = sanitizeBaseUrl(baseUrl);
   if (!cleanBase) return null;
@@ -379,6 +365,11 @@ export function buildDailyChallengeUrl(
     if (safeName) {
       search.set("by", safeName);
     }
+  }
+
+  const mismatchLocale = resolveShareLocaleParam(country, locale ?? params.locale);
+  if (mismatchLocale) {
+    search.set("lang", mismatchLocale);
   }
 
   return `${cleanBase}?${search.toString()}`;

@@ -1860,12 +1860,12 @@ describe("Country setting, validation, selectors, LTR input, and dynamic dataset
         await new Promise((resolve) => setTimeout(resolve, 0));
         expect(writeText).toHaveBeenLastCalledWith("https://namesis.netlify.app/?room=LBYQR");
 
-        // Switch room country to US without remounting Lobby
+        // Switch room country to US without remounting Lobby (Hebrew UI + US appends &lang=he)
         room.settings.country = "US";
         lobby.patch(room, "ready");
         await vi.waitFor(() => {
           expect(toDataURLSpy).toHaveBeenLastCalledWith(
-            "https://namesis.netlify.app/?room=LBYQR&country=US",
+            "https://namesis.netlify.app/?room=LBYQR&country=US&lang=he",
             expect.any(Object),
           );
         });
@@ -1873,7 +1873,7 @@ describe("Country setting, validation, selectors, LTR input, and dynamic dataset
         root.querySelector<HTMLButtonElement>("#btn-copy-invite")!.click();
         await new Promise((resolve) => setTimeout(resolve, 0));
         expect(writeText).toHaveBeenLastCalledWith(
-          "https://namesis.netlify.app/?room=LBYQR&country=US",
+          "https://namesis.netlify.app/?room=LBYQR&country=US&lang=he",
         );
 
         // Switch room country back to IL without remounting Lobby

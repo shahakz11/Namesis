@@ -4,11 +4,14 @@ import {
   buildCountryShareUrl,
   buildDailyChallengeUrl,
   extractDailyChallengeFromUrl,
+  extractLocaleFromUrl,
+  resolveShareLocaleParam,
 } from "@/network/url";
 import {
   DEFAULT_COUNTRY_CODE,
   DEFAULT_UI_LOCALE,
   type GameCountry,
+  isValidUiLocale,
   type RoomState,
   type UiLocale,
 } from "@/types";
@@ -68,7 +71,11 @@ export function formatDailyShareSummary(
   const cal = getCountryCalibration(calibration);
   const resolvedLocale: UiLocale = locale ?? DEFAULT_UI_LOCALE;
   const numberLocale = locale ? getNumberLocale(locale) : cal.locale;
-  const cleanShareUrl = normalizeShareUrl(input.shareUrl, { preserveDailyParams: true });
+  const cleanShareUrl = normalizeShareUrl(input.shareUrl, {
+    preserveDailyParams: true,
+    country: cal.country,
+    locale,
+  });
   const puzzleNum = Math.max(1, Math.floor(input.puzzleNumber));
   const formattedScore = Math.max(0, Math.floor(input.score)).toLocaleString(numberLocale);
   const grid = formatDailyRarityGrid(input.rounds);
@@ -126,11 +133,20 @@ const DEFAULT_SHARE_URL = CANONICAL_ORIGIN;
 
 export function normalizeShareUrl(
   rawUrl: string,
-  options?: { preserveDailyParams?: boolean; country?: GameCountry },
+  options?: {
+    preserveDailyParams?: boolean;
+    country?: GameCountry;
+    locale?: UiLocale | string | null;
+  },
 ): string {
+  const hasNonDefaultCountry = Boolean(
+    options?.country && options.country !== DEFAULT_COUNTRY_CODE,
+  );
+  const hasMismatchLocale = resolveShareLocaleParam(options?.country, options?.locale) !== null;
   const fallbackUrl =
-    options?.country && options.country !== DEFAULT_COUNTRY_CODE
-      ? (buildCountryShareUrl(DEFAULT_SHARE_URL, options.country) ?? DEFAULT_SHARE_URL)
+    hasNonDefaultCountry || hasMismatchLocale
+      ? (buildCountryShareUrl(DEFAULT_SHARE_URL, options?.country, options?.locale) ??
+        DEFAULT_SHARE_URL)
       : DEFAULT_SHARE_URL;
   const trimmed = String(rawUrl || "").trim();
   if (!trimmed) return fallbackUrl;
@@ -153,11 +169,17 @@ export function normalizeShareUrl(
   if (options?.preserveDailyParams && parsed.search) {
     const dailyParams = extractDailyChallengeFromUrl(trimmed);
     if (dailyParams) {
-      return buildDailyChallengeUrl(baseUrl, dailyParams) ?? baseUrl;
+      const normalizedExplicitLocale =
+        typeof options.locale === "string" ? options.locale.trim().toLowerCase() : "";
+      const explicitLocale = isValidUiLocale(normalizedExplicitLocale)
+        ? normalizedExplicitLocale
+        : null;
+      const effectiveLocale = explicitLocale ?? extractLocaleFromUrl(trimmed);
+      return buildDailyChallengeUrl(baseUrl, dailyParams, effectiveLocale) ?? baseUrl;
     }
   }
 
-  return buildCountryShareUrl(baseUrl, options?.country) ?? baseUrl;
+  return buildCountryShareUrl(baseUrl, options?.country, options?.locale) ?? baseUrl;
 }
 
 /**
@@ -179,7 +201,10 @@ export function formatShareSummary(
   const explicitLocale: UiLocale | undefined = locale ?? options?.locale;
   const resolvedLocale: UiLocale = explicitLocale ?? DEFAULT_UI_LOCALE;
   const numberLocale = explicitLocale ? getNumberLocale(explicitLocale) : cal.locale;
-  const cleanShareUrl = normalizeShareUrl(shareUrl, { country: cal.country });
+  const cleanShareUrl = normalizeShareUrl(shareUrl, {
+    country: cal.country,
+    locale: explicitLocale,
+  });
 
   if (options?.dailyChallenge) {
     const standings = rankLeaderboard(Object.values(room.players), undefined, cal);

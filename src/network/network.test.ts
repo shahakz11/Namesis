@@ -93,9 +93,12 @@ import {
   extractCountryFromUrl,
   extractDailyChallengeFromUrl,
   extractLaunchModeFromUrl,
+  extractLocaleFromUrl,
   extractRoomCodeFromUrl,
+  getDefaultLocaleForCountry,
   isLocalhostUrl,
   MAX_DAILY_CHALLENGE_TARGET_SCORE,
+  resolveShareLocaleParam,
   sanitizeBaseUrl,
   sanitizeChallengerName,
 } from "./url";
@@ -2095,6 +2098,95 @@ describe("network module", () => {
       expect(ilPreview?.ogLocale).toBe("he_IL");
       expect(ilPreview?.ogImageUrl).toBe("https://namesis.netlify.app/og-image.jpg");
       expect(ilPreview?.ogUrl).toBe("https://namesis.netlify.app/?room=ABCD");
+
+      // Country-default locale helper & mismatch-only lang emission on invite & country URLs
+      expect(getDefaultLocaleForCountry("US")).toBe("en");
+      expect(getDefaultLocaleForCountry(" us ")).toBe("en");
+      expect(getDefaultLocaleForCountry("IL")).toBe("he");
+      expect(getDefaultLocaleForCountry(undefined)).toBe("he");
+      expect(getDefaultLocaleForCountry(null)).toBe("he");
+      expect(getDefaultLocaleForCountry("UK")).toBe("he");
+
+      expect(resolveShareLocaleParam("IL", "en")).toBe("en");
+      expect(resolveShareLocaleParam("IL", "he")).toBeNull();
+      expect(resolveShareLocaleParam("US", "he")).toBe("he");
+      expect(resolveShareLocaleParam("US", "en")).toBeNull();
+      expect(resolveShareLocaleParam("IL", "fr")).toBeNull();
+      expect(resolveShareLocaleParam("US", "<script>")).toBeNull();
+
+      // buildInviteUrl with locale: emits lang ONLY on country-locale mismatch
+      expect(buildInviteUrl("https://namesis.netlify.app/", "ABCD", "IL", "en")).toBe(
+        "https://namesis.netlify.app/?room=ABCD&lang=en",
+      );
+      expect(buildInviteUrl("https://namesis.netlify.app/", "ABCD", undefined, "en")).toBe(
+        "https://namesis.netlify.app/?room=ABCD&lang=en",
+      );
+      expect(buildInviteUrl("https://namesis.netlify.app/", "ABCD", "IL", "he")).toBe(
+        "https://namesis.netlify.app/?room=ABCD",
+      );
+      expect(buildInviteUrl("https://namesis.netlify.app/", "ABCD", "US", "en")).toBe(
+        "https://namesis.netlify.app/?room=ABCD&country=US",
+      );
+      expect(buildInviteUrl("https://namesis.netlify.app/", "ABCD", "US", "he")).toBe(
+        "https://namesis.netlify.app/?room=ABCD&country=US&lang=he",
+      );
+      expect(buildInviteUrl("https://namesis.netlify.app/", "ABCD", "US", "fr")).toBe(
+        "https://namesis.netlify.app/?room=ABCD&country=US",
+      );
+      expect(buildInviteUrl("https://namesis.netlify.app/", "ABCD", "IL", "en&evil=1")).toBe(
+        "https://namesis.netlify.app/?room=ABCD",
+      );
+
+      const ilEnInvitePreview = buildSocialPreviewMetadata(
+        new URL(buildInviteUrl("https://namesis.netlify.app/", "ABCD", "IL", "en")!).searchParams,
+        "https://namesis.netlify.app",
+      );
+      expect(ilEnInvitePreview?.ogLocale).toBe("en_US");
+      expect(ilEnInvitePreview?.ogImageUrl).toBe("https://namesis.netlify.app/og-image-en.jpg");
+
+      const usHeInvitePreview = buildSocialPreviewMetadata(
+        new URL(buildInviteUrl("https://namesis.netlify.app/", "ABCD", "US", "he")!).searchParams,
+        "https://namesis.netlify.app",
+      );
+      expect(usHeInvitePreview?.ogLocale).toBe("he_IL");
+      expect(usHeInvitePreview?.ogImageUrl).toBe("https://namesis.netlify.app/og-image.jpg");
+
+      expect(buildCountryShareUrl("https://namesis.app/", "IL", "en")).toBe(
+        "https://namesis.app/?lang=en",
+      );
+      expect(buildCountryShareUrl("https://namesis.app/", undefined, "en")).toBe(
+        "https://namesis.app/?lang=en",
+      );
+      expect(buildCountryShareUrl("https://namesis.app/", "IL", "he")).toBe("https://namesis.app/");
+      expect(buildCountryShareUrl("https://namesis.app/", "US", "en")).toBe(
+        "https://namesis.app/?country=US",
+      );
+      expect(buildCountryShareUrl("https://namesis.app/", "US", "he")).toBe(
+        "https://namesis.app/?country=US&lang=he",
+      );
+      expect(buildCountryShareUrl("https://example.com/namesis/", "IL", "en")).toBe(
+        "https://example.com/namesis?lang=en",
+      );
+      expect(buildCountryShareUrl("https://example.com/namesis/", "US", "he")).toBe(
+        "https://example.com/namesis?country=US&lang=he",
+      );
+      expect(buildCountryShareUrl("https://namesis.app/", "US", "invalid")).toBe(
+        "https://namesis.app/?country=US",
+      );
+      expect(buildCountryShareUrl("https://namesis.app/", "IL", "<script>")).toBe(
+        "https://namesis.app/",
+      );
+
+      const ilEnCountryPreview = buildSocialPreviewMetadata(
+        new URL(buildCountryShareUrl("https://namesis.netlify.app/", "IL", "en")!).searchParams,
+        "https://namesis.netlify.app",
+      );
+      expect(ilEnCountryPreview?.ogLocale).toBe("en_US");
+      const usHeCountryPreview = buildSocialPreviewMetadata(
+        new URL(buildCountryShareUrl("https://namesis.netlify.app/", "US", "he")!).searchParams,
+        "https://namesis.netlify.app",
+      );
+      expect(usHeCountryPreview?.ogLocale).toBe("he_IL");
 
       expect(buildCountryShareUrl("https://namesis.app", "US")).toBe(
         "https://namesis.app/?country=US",
@@ -5958,6 +6050,63 @@ describe("network module", () => {
         targetScore: 500,
         challengerName: "Very Long Challeng",
       });
+
+      // Mismatch-only lang parameter emission and social preview parity
+      const ilEnDaily = buildDailyChallengeUrl("https://namesis.netlify.app/", {
+        dateKey: "2026-03-15",
+        country: "IL",
+        targetScore: 420,
+        locale: "en",
+      });
+      expect(ilEnDaily).toBe(
+        "https://namesis.netlify.app/?daily=2026-03-15&c=IL&target=420&lang=en",
+      );
+      expect(extractLocaleFromUrl(ilEnDaily!)).toBe("en");
+      expect(
+        buildSocialPreviewMetadata(new URL(ilEnDaily!).searchParams, "https://namesis.netlify.app")
+          ?.ogLocale,
+      ).toBe("en_US");
+
+      const usHeDaily = buildDailyChallengeUrl("https://namesis.netlify.app/", {
+        dateKey: "2026-03-15",
+        country: "US",
+        targetScore: 420,
+        locale: "he",
+      });
+      expect(usHeDaily).toBe(
+        "https://namesis.netlify.app/?daily=2026-03-15&c=US&target=420&lang=he",
+      );
+      expect(extractLocaleFromUrl(usHeDaily!)).toBe("he");
+      expect(
+        buildSocialPreviewMetadata(new URL(usHeDaily!).searchParams, "https://namesis.netlify.app")
+          ?.ogLocale,
+      ).toBe("he_IL");
+
+      // Matching pairs and invalid locales omit lang
+      expect(
+        buildDailyChallengeUrl("https://namesis.netlify.app/", {
+          dateKey: "2026-03-15",
+          country: "IL",
+          targetScore: 420,
+          locale: "he",
+        }),
+      ).toBe("https://namesis.netlify.app/?daily=2026-03-15&c=IL&target=420");
+      expect(
+        buildDailyChallengeUrl("https://namesis.netlify.app/", {
+          dateKey: "2026-03-15",
+          country: "US",
+          targetScore: 420,
+          locale: "en",
+        }),
+      ).toBe("https://namesis.netlify.app/?daily=2026-03-15&c=US&target=420");
+      expect(
+        buildDailyChallengeUrl("https://namesis.netlify.app/", {
+          dateKey: "2026-03-15",
+          country: "IL",
+          targetScore: 420,
+          locale: "fr",
+        }),
+      ).toBe("https://namesis.netlify.app/?daily=2026-03-15&c=IL&target=420");
     });
 
     it("rejects invalid dates, countries, scores, protocols, and unsafe challenger names", () => {
@@ -7586,6 +7735,84 @@ describe("network module", () => {
       expect(extractRulePresetFromUrl(unnamedUrl!)).toEqual({
         country: "US",
         ruleIds: ["starts_a"],
+      });
+
+      // Mismatch-only lang emission, round-trip with extractLocaleFromUrl, and social preview parity
+      const ilEnPreset = buildRulePresetUrl("https://namesis.netlify.app/", {
+        country: "IL",
+        ruleIds: ["starts_alef", "unisex"],
+        name: "Spice",
+        locale: "en",
+      });
+      expect(ilEnPreset).toBe("https://namesis.netlify.app/?preset=201&c=IL&n=Spice&lang=en");
+      expect(extractRulePresetFromUrl(ilEnPreset!)).toEqual({
+        country: "IL",
+        ruleIds: ["starts_alef", "unisex"],
+        name: "Spice",
+      });
+      expect(extractLocaleFromUrl(ilEnPreset!)).toBe("en");
+      expect(
+        buildSocialPreviewMetadata(new URL(ilEnPreset!).searchParams, "https://namesis.netlify.app")
+          ?.ogLocale,
+      ).toBe("en_US");
+
+      const usHePreset = buildRulePresetUrl("https://namesis.netlify.app/", {
+        country: "US",
+        ruleIds: ["starts_a", "unisex"],
+        name: "אתגר",
+        locale: "he",
+      });
+      expect(usHePreset).not.toBeNull();
+      expect(usHePreset).toContain("&lang=he");
+      expect(extractRulePresetFromUrl(usHePreset!)).toEqual({
+        country: "US",
+        ruleIds: ["starts_a", "unisex"],
+        name: "אתגר",
+      });
+      expect(extractLocaleFromUrl(usHePreset!)).toBe("he");
+      expect(
+        buildSocialPreviewMetadata(new URL(usHePreset!).searchParams, "https://namesis.netlify.app")
+          ?.ogLocale,
+      ).toBe("he_IL");
+
+      // Matching pairs and invalid locales omit lang
+      expect(
+        buildRulePresetUrl("https://namesis.app/", {
+          country: "IL",
+          ruleIds: ["starts_alef"],
+          locale: "he",
+        }),
+      ).toBe("https://namesis.app/?preset=1&c=IL");
+      expect(
+        buildRulePresetUrl("https://namesis.app/", {
+          country: "US",
+          ruleIds: ["starts_a"],
+          locale: "en",
+        }),
+      ).toBe("https://namesis.app/?preset=1&c=US");
+      expect(
+        buildRulePresetUrl("https://namesis.app/", {
+          country: "IL",
+          ruleIds: ["starts_alef"],
+          locale: "es",
+        }),
+      ).toBe("https://namesis.app/?preset=1&c=IL");
+
+      // Preserves MAX_RULE_PRESET_URL_LENGTH (240 chars) by dropping optional n before rejecting when lang is appended
+      const longBasePath = `https://namesis.app/${"a".repeat(190)}`;
+      const droppedNameUrl = buildRulePresetUrl(longBasePath, {
+        country: "IL",
+        ruleIds: ["starts_alef"],
+        name: "LongPresetName",
+        locale: "en",
+      });
+      expect(droppedNameUrl).not.toBeNull();
+      expect(droppedNameUrl!.length).toBeLessThanOrEqual(MAX_RULE_PRESET_URL_LENGTH);
+      expect(droppedNameUrl).toBe(`${longBasePath}?preset=1&c=IL&lang=en`);
+      expect(extractLocaleFromUrl(droppedNameUrl!)).toBe("en");
+      expect(extractRulePresetFromUrl(droppedNameUrl!)).toEqual({
+        country: "IL",
+        ruleIds: ["starts_alef"],
       });
     });
 
