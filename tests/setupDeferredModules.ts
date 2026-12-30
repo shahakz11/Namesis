@@ -9,11 +9,51 @@
  * tested in `tests/async-chunks.test.ts` after calling `resetLoadedDeferredModules()`.
  */
 
-import { beforeAll } from "vitest";
+import { beforeAll, vi } from "vitest";
 import { registerHeCatalog } from "@/i18n";
 import { deferredHeCatalog } from "@/i18n/deferredHe";
 import { attachDiagnosticsModule, attachErrorReporterModule } from "@/telemetry/bootBridge";
 import { registerLoadedDeferredModules } from "@/ui/lazyModules";
+
+/**
+ * Prevent jsdom unit tests that mount the app without an explicit transport mock
+ * from opening live PeerJS WebSocket connections to 0.peerjs.com, which also
+ * triggers an undici/jsdom Event-class mismatch uncaught exception on Node 22.
+ */
+vi.mock("peerjs", () => ({
+  default: class MockPeer {
+    readonly id: string;
+    destroyed = false;
+    disconnected = false;
+
+    constructor(id?: string) {
+      this.id = typeof id === "string" ? id : "mock-peer";
+    }
+
+    on(): this {
+      return this;
+    }
+
+    connect() {
+      return {
+        peer: "",
+        open: false,
+        send() {},
+        close() {},
+        on() {
+          return this;
+        },
+      };
+    }
+
+    reconnect(): void {}
+
+    destroy(): void {
+      this.destroyed = true;
+      this.disconnected = true;
+    }
+  },
+}));
 
 beforeAll(async () => {
   registerHeCatalog(deferredHeCatalog);
