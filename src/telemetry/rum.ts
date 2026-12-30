@@ -15,16 +15,25 @@
 
 import type { CountryCode } from "@/engine/normalize";
 import {
+  __resetRumScreenPhaseForTests,
   formatRumScreenPhase,
   getRumScreenPhase,
   type RumScreenPhase,
-  registerRumSinks,
-  resetRumScreenPhase,
+  recordChunkLoad,
+  recordShardFetch,
+  setRumRecorders,
   setRumScreenPhase,
   VALID_SCREEN_PHASES,
-} from "./rumBridge";
+} from "./rumState";
 
-export { formatRumScreenPhase, getRumScreenPhase, type RumScreenPhase, setRumScreenPhase };
+export {
+  formatRumScreenPhase,
+  getRumScreenPhase,
+  type RumScreenPhase,
+  recordChunkLoad,
+  recordShardFetch,
+  setRumScreenPhase,
+};
 
 export type RumDeviceClass = "mobile" | "tablet" | "desktop";
 
@@ -500,7 +509,7 @@ export function flushRumQueue(): void {
   sendPayload(activeState.endpoint, payload);
 }
 
-export function recordChunkLoad(chunk: string, durationMs: number, outcome: "ok" | "error"): void {
+function recordChunkLoadImpl(chunk: string, durationMs: number, outcome: "ok" | "error"): void {
   try {
     if (!activeState || activeState.disposed) return;
     enqueueEvent(
@@ -518,7 +527,7 @@ export function recordChunkLoad(chunk: string, durationMs: number, outcome: "ok"
   }
 }
 
-export function recordShardFetch(
+function recordShardFetchImpl(
   country: CountryCode,
   durationMs: number,
   outcome: "ok" | "http_error" | "network_error",
@@ -607,6 +616,10 @@ export function initRumTelemetry(options: RumInitOptions = {}): () => void {
     disposed: false,
   };
   activeState = state;
+  setRumRecorders({
+    recordChunkLoad: recordChunkLoadImpl,
+    recordShardFetch: recordShardFetchImpl,
+  });
 
   const onVisibilityChange = (): void => {
     if (typeof document !== "undefined" && document.visibilityState === "hidden") {
@@ -673,6 +686,7 @@ export function initRumTelemetry(options: RumInitOptions = {}): () => void {
     }
     if (activeState === state) {
       activeState = null;
+      setRumRecorders(null);
     }
     if (activeCleanup === dispose) {
       activeCleanup = null;
@@ -691,10 +705,5 @@ export function __resetRumForTests(): void {
   activeCleanup?.();
   activeCleanup = null;
   activeState = null;
-  resetRumScreenPhase();
+  __resetRumScreenPhaseForTests();
 }
-
-registerRumSinks({
-  recordChunkLoad,
-  recordShardFetch,
-});

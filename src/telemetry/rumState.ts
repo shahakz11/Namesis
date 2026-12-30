@@ -1,7 +1,7 @@
 /**
- * Lightweight RUM screen-phase state and sink bridge kept in the entry bundle
- * so the full Web Vitals / RUM collector (`@/telemetry/rum`) can be loaded
- * asynchronously after initial mount without inflating initial JS size.
+ * Lightweight shared RUM screen-phase state and no-op-until-initialized event
+ * recorder hooks so the initial landing bundle does not need to eagerly load
+ * the full RUM collector (`src/telemetry/rum.ts`).
  */
 
 import type { CountryCode } from "@/engine/normalize";
@@ -26,7 +26,7 @@ export const VALID_SCREEN_PHASES: ReadonlySet<string> = new Set<RumScreenPhase>(
   "room:podium",
 ]);
 
-export interface RumEventSinks {
+export interface RumRecorders {
   readonly recordChunkLoad: (chunk: string, durationMs: number, outcome: "ok" | "error") => void;
   readonly recordShardFetch: (
     country: CountryCode,
@@ -37,7 +37,7 @@ export interface RumEventSinks {
 }
 
 let currentPhase: RumScreenPhase = "home";
-let activeSinks: RumEventSinks | null = null;
+let activeRecorders: RumRecorders | null = null;
 
 export function formatRumScreenPhase(screen: AppScreen, phase?: RoundPhase | null): RumScreenPhase {
   if (screen === "room" && phase) {
@@ -57,16 +57,12 @@ export function getRumScreenPhase(): RumScreenPhase {
   return currentPhase;
 }
 
-export function resetRumScreenPhase(): void {
-  currentPhase = "home";
-}
-
-export function registerRumSinks(sinks: RumEventSinks): void {
-  activeSinks = sinks;
+export function setRumRecorders(recorders: RumRecorders | null): void {
+  activeRecorders = recorders;
 }
 
 export function recordChunkLoad(chunk: string, durationMs: number, outcome: "ok" | "error"): void {
-  activeSinks?.recordChunkLoad(chunk, durationMs, outcome);
+  activeRecorders?.recordChunkLoad(chunk, durationMs, outcome);
 }
 
 export function recordShardFetch(
@@ -75,5 +71,10 @@ export function recordShardFetch(
   outcome: "ok" | "http_error" | "network_error",
   httpStatus?: number,
 ): void {
-  activeSinks?.recordShardFetch(country, durationMs, outcome, httpStatus);
+  activeRecorders?.recordShardFetch(country, durationMs, outcome, httpStatus);
+}
+
+export function __resetRumScreenPhaseForTests(): void {
+  currentPhase = "home";
+  activeRecorders = null;
 }
