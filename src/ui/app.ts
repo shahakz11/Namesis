@@ -4816,6 +4816,27 @@ export function mountNamesisApp(
     }
   };
 
+  const didCoreMatchRulesChange = (prev: GameSettings, next: GameSettings): boolean => {
+    if (resolveGameCountry(prev.country) !== resolveGameCountry(next.country)) return true;
+    if (prev.constraintMode !== next.constraintMode) return true;
+    if (prev.roundsCount !== next.roundsCount) return true;
+    if (prev.roundDurationSec !== next.roundDurationSec) return true;
+    const prevPoolKey = prev.customConstraintPool
+      ? [...new Set(prev.customConstraintPool)].sort().join(",")
+      : "";
+    const nextPoolKey = next.customConstraintPool
+      ? [...new Set(next.customConstraintPool)].sort().join(",")
+      : "";
+    if (prevPoolKey !== nextPoolKey) return true;
+    if (
+      (prev.constraintMode === "custom" || next.constraintMode === "custom") &&
+      prev.customConstraintId !== next.customConstraintId
+    ) {
+      return true;
+    }
+    return false;
+  };
+
   const applyIncomingRoomSync = (incoming: RoomState, serverNow?: number): void => {
     if (room && room.code === incoming.code) {
       // Reject out-of-order stale versions for the same room
@@ -4835,8 +4856,20 @@ export function mountNamesisApp(
       }
     }
 
-    const prevPhase = room?.phase ?? null;
-    const prevRound = room?.round ?? 0;
+    const prevRoom = room;
+    const prevPhase = prevRoom?.phase ?? null;
+    const prevRound = prevRoom?.round ?? 0;
+
+    const shouldNotifyGuestRulesReset =
+      role === "player" &&
+      Boolean(localPlayerId) &&
+      prevRoom !== null &&
+      prevRoom.code === incoming.code &&
+      prevRoom.phase === "lobby" &&
+      incoming.phase === "lobby" &&
+      getOwnRecordValue(prevRoom.players, localPlayerId ?? "")?.ready === true &&
+      getOwnRecordValue(incoming.players, localPlayerId ?? "")?.ready !== true &&
+      didCoreMatchRulesChange(prevRoom.settings, incoming.settings);
 
     scoringLoader.prefetch();
     reactionsLoader.prefetch();
@@ -4879,6 +4912,9 @@ export function mountNamesisApp(
     }
 
     if (role === "player" && localPlayerId && !promotedInSync) {
+      if (shouldNotifyGuestRulesReset) {
+        showToast(t("app.rulesChangedReadyResetGuest"));
+      }
       const syncedSelf = getOwnRecordValue(incoming.players, localPlayerId);
       if (syncedSelf?.nickname) {
         const currentSession = loadPlayerSession();
@@ -5601,10 +5637,11 @@ export function mountNamesisApp(
           {
             onUpdateSettings: (patch: Partial<GameSettings>) => {
               if (!room || role !== "host") return;
-              const prevCountry = resolveGameCountry(room.settings.country);
-              const nextCountry = resolveGameCountry(patch.country ?? room.settings.country);
+              const prevSettings = room.settings;
+              const prevCountry = resolveGameCountry(prevSettings.country);
+              const nextCountry = resolveGameCountry(patch.country ?? prevSettings.country);
               room.settings = {
-                ...room.settings,
+                ...prevSettings,
                 ...patch,
                 country: nextCountry,
               };
@@ -5636,6 +5673,21 @@ export function mountNamesisApp(
                     showToast(getNamesDbLoadErrToast());
                   }
                 });
+              }
+              if (didCoreMatchRulesChange(prevSettings, room.settings)) {
+                let resetGuestReadyCount = 0;
+                for (const p of Object.values(room.players)) {
+                  if (!p.isHost && !p.isBot && p.connected) {
+                    if (p.ready === true) {
+                      resetGuestReadyCount += 1;
+                    }
+                    p.ready = false;
+                  }
+                }
+                if (resetGuestReadyCount > 0) {
+                  lobbyView.showRulesResetNotice?.();
+                  showToast(t("app.rulesChangedReadyResetHost"));
+                }
               }
               if (patch.botDifficulty) {
                 for (const p of Object.values(room.players)) {
@@ -5745,7 +5797,10 @@ export function mountNamesisApp(
               if (room?.phase !== "lobby") return;
               if (role !== "player" || !localPlayerId || !clientTransport) return;
               const sent = clientTransport.setReady?.(ready);
-              if (sent === false) return;
+              if (sent === false) {
+                showToast(t("app.readySendFailed"));
+                return;
+              }
               const selfPlayer = getOwnRecordValue(room.players, localPlayerId);
               if (selfPlayer && !selfPlayer.isHost && !selfPlayer.isBot) {
                 selfPlayer.ready = ready;
