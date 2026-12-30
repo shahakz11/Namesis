@@ -96,6 +96,7 @@ import {
   icon,
   isFocusWithin,
   isReducedMotion,
+  shortcutKeycap,
   transferFocusIfContained,
 } from "../dom";
 import { mutateContainerPreservingFocus } from "../domFocus";
@@ -1742,7 +1743,7 @@ export function createPodiumScreen(
           id: "btn-play-again",
           className:
             "flex-1 min-h-[52px] rounded-2xl btn-primary-glow text-white font-black text-base px-5 inline-flex items-center justify-center gap-2",
-          attrs: { type: "button" },
+          attrs: { type: "button", "aria-keyshortcuts": "Space Enter" },
           on: { click: () => callbacks.onPlayAgain() },
         },
         icon(RotateCcw, "w-5 h-5"),
@@ -1753,6 +1754,7 @@ export function createPodiumScreen(
               ? t("podium.newGame")
               : t("podium.newGameSameRoom"),
         }),
+        shortcutKeycap("Space", "on-accent"),
       )
     : el(
         "div",

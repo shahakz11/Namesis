@@ -218,6 +218,14 @@ export const deferredEnCatalog: Record<DeferredTranslationKey, string> = {
   "modals.htp.cta": "Got it, let's play!",
   "modals.htp.titlePrefix": "How to Play ",
   "modals.htp.closeAria": "Close How to Play dialog",
+  "modals.shortcuts.title": "Host Shortcuts",
+  "modals.shortcuts.closeAria": "Close host shortcuts dialog",
+  "modals.shortcuts.advance": "Skip reveal or advance round",
+  "modals.shortcuts.pause": "Pause or resume timer",
+  "modals.shortcuts.extend": "Extend timer (+15s / +10s)",
+  "modals.shortcuts.mute": "Mute or unmute audio",
+  "modals.shortcuts.fullscreen": "Toggle fullscreen",
+  "modals.shortcuts.toggle": "Toggle shortcuts",
   "modals.exit.soloDesc":
     "Exiting now will end your current game and return to the home screen. Your progress will be lost.",
   "modals.exit.hostDesc":

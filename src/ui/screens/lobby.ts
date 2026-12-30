@@ -114,6 +114,7 @@ import {
   replaceChildrenPreservingFocus,
   setDisabledPreservingFocus,
   setFieldError,
+  shortcutKeycap,
   transferFocusIfContained,
 } from "../dom";
 import { avatarPickerLoader } from "../lazyModules";
@@ -2876,7 +2877,7 @@ export function createLobbyScreen(
       id: "btn-start-game",
       className:
         "flex-1 min-h-[54px] rounded-2xl btn-primary-glow disabled:opacity-45 disabled:pointer-events-none text-white font-black text-lg px-6 inline-flex items-center justify-center gap-2.5",
-      attrs: { type: "button" },
+      attrs: { type: "button", "aria-keyshortcuts": "Enter" },
       on: {
         click: () => {
           flushHostNickChange();
@@ -2886,6 +2887,7 @@ export function createLobbyScreen(
     },
     icon(Play, "w-5 h-5"),
     el("span", { text: t("lobby.startGame") }),
+    shortcutKeycap("Enter", "on-accent"),
   );
 
   const readyCounterText = el("span", {

@@ -63,6 +63,7 @@ import {
   isFocusWithin,
   mutateContainerPreservingFocus,
   setFieldError,
+  shortcutKeycap,
   syncActionButton,
   transferFocusIfContained,
 } from "../dom";
@@ -1326,11 +1327,12 @@ export function createInputScreen(
           id: "btn-toggle-pause",
           className:
             "min-h-[44px] px-4 rounded-xl bg-slate-800/90 hover:bg-slate-700 disabled:opacity-40 disabled:pointer-events-none border border-slate-600/80 text-slate-100 text-sm font-bold inline-flex items-center justify-center gap-2 transition",
-          attrs: { type: "button" },
+          attrs: { type: "button", "aria-keyshortcuts": "P" },
           on: { click: () => callbacks.onTogglePause?.() },
         },
         icon(Pause, "w-4 h-4 text-amber-300"),
         el("span", { text: t("input.pauseRound") }),
+        shortcutKeycap("P", "subtle"),
       )
     : null;
   let lastPauseButtonState = false;
@@ -1342,11 +1344,16 @@ export function createInputScreen(
           id: "btn-extend-timer",
           className:
             "min-h-[44px] px-4 rounded-xl btn-action-indigo disabled:opacity-40 disabled:pointer-events-none border border-indigo-400/60 text-white text-sm font-bold inline-flex items-center justify-center gap-1.5 transition",
-          attrs: { type: "button", "aria-label": t("input.extend15sAria") },
+          attrs: {
+            type: "button",
+            "aria-label": t("input.extend15sAria"),
+            "aria-keyshortcuts": "+ =",
+          },
           on: { click: () => callbacks.onExtendTimer?.() },
         },
         icon(Plus, "w-4 h-4 text-amber-300"),
         el("span", { text: t("input.extend15s") }),
+        shortcutKeycap("+", "on-accent"),
       )
     : null;
 
@@ -2217,6 +2224,7 @@ export function createInputScreen(
           pauseToggleBtn.replaceChildren(
             icon(Play, "w-4 h-4 text-white"),
             el("span", { text: t("input.resumeRound") }),
+            shortcutKeycap("P", "on-accent"),
           );
         } else {
           pauseToggleBtn.className =
@@ -2224,6 +2232,7 @@ export function createInputScreen(
           pauseToggleBtn.replaceChildren(
             icon(Pause, "w-4 h-4 text-amber-300"),
             el("span", { text: t("input.pauseRound") }),
+            shortcutKeycap("P", "subtle"),
           );
         }
       }

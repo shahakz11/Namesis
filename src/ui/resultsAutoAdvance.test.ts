@@ -1261,23 +1261,25 @@ describe("Results auto-advance settings, validation, UI controls, smart pause, a
           const pauseBtn = hostRoot.querySelector<HTMLButtonElement>(
             "#btn-results-pause-auto-advance",
           )!;
+          const pauseBtnLabel = (): string | undefined =>
+            Array.from(pauseBtn.querySelectorAll("span")).at(-1)?.textContent?.trim();
           expect(pauseBtn).not.toBeNull();
           expect(pauseBtn.hidden).toBe(false);
           expect(pauseBtn.getAttribute("aria-pressed")).toBeNull();
-          expect(pauseBtn.textContent?.trim()).toBe(expectedPauseText);
+          expect(pauseBtnLabel()).toBe(expectedPauseText);
 
           // Pause -> stays without aria-pressed, flips label to Resume, announces politely
           pauseBtn.click();
           await vi.advanceTimersByTimeAsync(50);
           expect(pauseBtn.getAttribute("aria-pressed")).toBeNull();
-          expect(pauseBtn.textContent?.trim()).toBe(expectedResumeText);
+          expect(pauseBtnLabel()).toBe(expectedResumeText);
           expect(getPoliteText()).toContain(expectedPausedSr);
 
           // Resume -> stays without aria-pressed, flips label back to Pause, announces politely
           pauseBtn.click();
           await vi.advanceTimersByTimeAsync(50);
           expect(pauseBtn.getAttribute("aria-pressed")).toBeNull();
-          expect(pauseBtn.textContent?.trim()).toBe(expectedPauseText);
+          expect(pauseBtnLabel()).toBe(expectedPauseText);
           expect(getPoliteText()).toContain(expectedResumedSr);
         } finally {
           disposeHost();

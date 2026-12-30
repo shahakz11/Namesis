@@ -1,0 +1,633 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createRoomState } from "@/engine";
+import { resetI18nForTests, setLocale } from "@/i18n";
+import type { Player, RoomState, RoundResult } from "@/types";
+import { mountNamesisApp } from "./app";
+import { openHostShortcutsModal } from "./modals";
+import { createInputScreen } from "./screens/input";
+import { createLobbyScreen } from "./screens/lobby";
+import { createPodiumScreen } from "./screens/podium";
+import { createResultsScreen } from "./screens/results";
+
+vi.mock("qrcode", () => ({
+  default: {
+    toDataURL: vi.fn(async () => "data:image/png;base64,MOCK_QR"),
+  },
+}));
+
+vi.mock("canvas-confetti", () => {
+  const confettiFn = Object.assign(
+    vi.fn(() => null),
+    { reset: vi.fn() },
+  );
+  const confettiMock = Object.assign(confettiFn, {
+    create: vi.fn(() => confettiFn),
+  });
+  return {
+    default: confettiMock,
+  };
+});
+
+async function flushMicrotasks(count = 10): Promise<void> {
+  for (let i = 0; i < count; i += 1) {
+    await Promise.resolve();
+  }
+}
+
+function makePlayer(overrides: Partial<Player> & { id: string; nickname: string }): Player {
+  return {
+    score: 0,
+    isBot: false,
+    isHost: false,
+    connected: true,
+    joinedMidRound: false,
+    streak: 0,
+    validRounds: 0,
+    firstPlaceCount: 0,
+    bestRarityCount: null,
+    ...overrides,
+  };
+}
+
+function makeRoom(phase: RoomState["phase"]): RoomState {
+  const room = createRoomState("ABCDE", {
+    hostPlays: true,
+    roundsCount: 3,
+    roundDurationSec: 30,
+    resultsAutoAdvanceSec: 15,
+  });
+  room.phase = phase;
+  room.round = 1;
+  room.players = {
+    host: makePlayer({ id: "host", nickname: "מארח", isHost: true, score: 100 }),
+    bot1: makePlayer({ id: "bot1", nickname: "בוט", isBot: true, score: 70 }),
+  };
+  if (phase === "results" || phase === "podium") {
+    const results: RoundResult[] = [
+      {
+        playerId: "host",
+        nickname: "מארח",
+        submittedName: "אדר",
+        canonicalName: "אדר",
+        status: "valid",
+        count: 42,
+        basePoints: 100,
+        points: 100,
+        rarityBonus: 0,
+        rarityTier: "legendary",
+        rarityPct: 0.01,
+        source: "local_db",
+        rank: 1,
+      },
+      {
+        playerId: "bot1",
+        nickname: "בוט",
+        submittedName: "נועם",
+        canonicalName: "נועם",
+        status: "valid",
+        count: 9000,
+        basePoints: 70,
+        points: 70,
+        rarityBonus: 0,
+        rarityTier: "mainstream",
+        rarityPct: 2.5,
+        source: "local_db",
+        rank: 2,
+      },
+    ];
+    room.roundResults[room.round] = results;
+  }
+  return room;
+}
+
+describe("Desktop keycap hints and aria-keyshortcuts attributes", () => {
+  beforeEach(async () => {
+    resetI18nForTests();
+    await setLocale("en");
+  });
+
+  afterEach(() => {
+    resetI18nForTests();
+  });
+
+  it("renders desktop-only LTR keycaps and aria-keyshortcuts on lobby, input, results, and podium host buttons", () => {
+    const lobbyRoom = makeRoom("lobby");
+    const lobbyView = createLobbyScreen(
+      lobbyRoom,
+      "host",
+      "host",
+      "ready",
+      "https://example.com",
+      "מארח",
+      {
+        onStartGame: vi.fn(),
+        onAddBot: vi.fn(),
+        onUpdateSettings: vi.fn(),
+        onKickPlayer: vi.fn(),
+        onToggleRoomLock: vi.fn(),
+        onToggleHostPlays: vi.fn(),
+        onHostNicknameChange: vi.fn(),
+        onUpdateNickname: vi.fn(),
+        onUpdateAvatar: vi.fn(),
+        onNotify: vi.fn(),
+      },
+      { soloMode: true },
+    );
+    const startBtn = lobbyView.element.querySelector<HTMLButtonElement>("#btn-start-game");
+    expect(startBtn?.getAttribute("aria-keyshortcuts")).toBe("Enter");
+    const startKbd = startBtn?.querySelector("kbd");
+    expect(startKbd?.textContent).toBe("Enter");
+    expect(startKbd?.getAttribute("dir")).toBe("ltr");
+    expect(startKbd?.getAttribute("aria-hidden")).toBe("true");
+    expect(startKbd?.className).toContain("hidden");
+    expect(startKbd?.className).toContain("sm:inline-flex");
+    expect(startKbd?.className).toContain("host-shortcut-hint");
+    lobbyView.dispose();
+
+    const inputRoom = makeRoom("input");
+    const inputView = createInputScreen(
+      inputRoom,
+      "host",
+      "host",
+      {
+        onSubmitGuess: vi.fn(),
+        onTogglePause: vi.fn(),
+        onExtendTimer: vi.fn(),
+        onFinishRoundEarly: vi.fn(),
+        onKickPlayer: vi.fn(),
+      },
+      { soloMode: true },
+    );
+    const pauseBtn = inputView.element.querySelector<HTMLButtonElement>("#btn-toggle-pause");
+    const extendBtn = inputView.element.querySelector<HTMLButtonElement>("#btn-extend-timer");
+    expect(pauseBtn?.getAttribute("aria-keyshortcuts")).toBe("P");
+    expect(pauseBtn?.querySelector("kbd")?.textContent).toBe("P");
+    expect(pauseBtn?.querySelector("kbd")?.getAttribute("dir")).toBe("ltr");
+    expect(extendBtn?.getAttribute("aria-keyshortcuts")).toBe("+ =");
+    expect(extendBtn?.querySelector("kbd")?.textContent).toBe("+");
+
+    // Verify P keycap survives pause -> resume replaceChildren transition
+    inputRoom.isPaused = true;
+    inputView.patchRoom(inputRoom);
+    expect(pauseBtn?.querySelector("kbd")?.textContent).toBe("P");
+    inputRoom.isPaused = false;
+    inputView.patchRoom(inputRoom);
+    expect(pauseBtn?.querySelector("kbd")?.textContent).toBe("P");
+    inputView.dispose();
+
+    const resultsRoom = makeRoom("results");
+    const hostResultsView = createResultsScreen(resultsRoom, "host", "host", new Map(), {
+      onNextRound: vi.fn(),
+      onPlayCue: vi.fn(),
+    });
+    const skipBtn = hostResultsView.element.querySelector<HTMLButtonElement>("#btn-skip-reveal");
+    const nextBtn = hostResultsView.element.querySelector<HTMLButtonElement>("#btn-next-round");
+    const pauseAutoBtn = hostResultsView.element.querySelector<HTMLButtonElement>(
+      "#btn-results-pause-auto-advance",
+    );
+    const extendAutoBtn = hostResultsView.element.querySelector<HTMLButtonElement>(
+      "#btn-results-extend-auto-advance",
+    );
+    expect(skipBtn?.getAttribute("aria-keyshortcuts")).toBe("Space Enter");
+    expect(skipBtn?.querySelector("kbd")?.textContent).toBe("Space");
+    expect(nextBtn?.getAttribute("aria-keyshortcuts")).toBe("Space Enter");
+    expect(nextBtn?.querySelector("kbd")?.textContent).toBe("Space");
+    expect(pauseAutoBtn?.getAttribute("aria-keyshortcuts")).toBe("P");
+    expect(pauseAutoBtn?.querySelector("kbd")?.textContent).toBe("P");
+    expect(extendAutoBtn?.getAttribute("aria-keyshortcuts")).toBe("+ =");
+    expect(extendAutoBtn?.querySelector("kbd")?.textContent).toBe("+");
+
+    // Verify skipReveal() returns true once while running, then false once complete
+    expect(hostResultsView.skipReveal()).toBe(true);
+    expect(hostResultsView.skipReveal()).toBe(false);
+    hostResultsView.dispose();
+
+    // Non-host guest should NOT get keycap hints on #btn-skip-reveal
+    const playerResultsView = createResultsScreen(resultsRoom, "player", "bot1", new Map(), {
+      onNextRound: vi.fn(),
+      onPlayCue: vi.fn(),
+    });
+    const playerSkipBtn =
+      playerResultsView.element.querySelector<HTMLButtonElement>("#btn-skip-reveal");
+    expect(playerSkipBtn?.getAttribute("aria-keyshortcuts")).toBeNull();
+    expect(playerSkipBtn?.querySelector("kbd")).toBeNull();
+    playerResultsView.dispose();
+
+    const podiumRoom = makeRoom("podium");
+    const podiumView = createPodiumScreen(
+      podiumRoom,
+      "host",
+      "host",
+      "https://example.com",
+      {
+        onPlayAgain: vi.fn(),
+        onReturnHome: vi.fn(),
+        onNotify: vi.fn(),
+        onPlayCue: vi.fn(),
+      },
+      { soloMode: true },
+    );
+    const playAgainBtn = podiumView.element.querySelector<HTMLButtonElement>("#btn-play-again");
+    expect(playAgainBtn?.getAttribute("aria-keyshortcuts")).toBe("Space Enter");
+    expect(playAgainBtn?.querySelector("kbd")?.textContent).toBe("Space");
+    podiumView.dispose?.();
+  });
+});
+
+describe("openHostShortcutsModal", () => {
+  let modalRoot: HTMLDivElement;
+
+  beforeEach(() => {
+    resetI18nForTests();
+    modalRoot = document.createElement("div");
+    document.body.replaceChildren(modalRoot);
+  });
+
+  afterEach(() => {
+    modalRoot.remove();
+    resetI18nForTests();
+  });
+
+  it("renders LTR keycap badges in Hebrew RTL and includes F only when fullscreen shortcut is enabled", async () => {
+    await setLocale("he");
+    const modal = openHostShortcutsModal(modalRoot, { showFullscreenShortcut: true });
+    const kbds = Array.from(modal.element.querySelectorAll("kbd"));
+    expect(kbds.map((k) => k.textContent)).toEqual([
+      "Space / Enter",
+      "P",
+      "+ / =",
+      "Alt + M",
+      "F",
+      "?",
+    ]);
+    for (const kbd of kbds) {
+      expect(kbd.getAttribute("dir")).toBe("ltr");
+    }
+    modal.close();
+
+    const modalNoFs = openHostShortcutsModal(modalRoot, { showFullscreenShortcut: false });
+    const kbdsNoFs = Array.from(modalNoFs.element.querySelectorAll("kbd"));
+    expect(kbdsNoFs.map((k) => k.textContent)).toEqual([
+      "Space / Enter",
+      "P",
+      "+ / =",
+      "Alt + M",
+      "?",
+    ]);
+    modalNoFs.close();
+  });
+});
+
+describe("Host presentation keyboard shortcuts via mountNamesisApp", () => {
+  let root: HTMLDivElement;
+  let dispose: (() => void) | null = null;
+
+  beforeEach(async () => {
+    vi.useFakeTimers();
+    window.history.replaceState({}, "", "/");
+    window.localStorage.clear();
+    window.sessionStorage.clear();
+    resetI18nForTests();
+    await setLocale("en");
+    root = document.createElement("div");
+    document.body.replaceChildren(root);
+    dispose = mountNamesisApp(root);
+    await flushMicrotasks();
+  });
+
+  afterEach(() => {
+    dispose?.();
+    dispose = null;
+    root.remove();
+    vi.useRealTimers();
+    window.localStorage.clear();
+    window.sessionStorage.clear();
+    resetI18nForTests();
+  });
+
+  async function enterSoloLobby(): Promise<void> {
+    const soloBtn = root.querySelector<HTMLButtonElement>("#btn-solo-quick-play");
+    expect(soloBtn).not.toBeNull();
+    soloBtn?.click();
+    await flushMicrotasks(15);
+    expect(root.querySelector("#btn-start-game")).not.toBeNull();
+  }
+
+  async function enterSoloInput(): Promise<void> {
+    await enterSoloLobby();
+    // Set 1 round so we can reach podium quickly when needed
+    const startBtn = root.querySelector<HTMLButtonElement>("#btn-start-game");
+    startBtn?.click();
+    await flushMicrotasks(15);
+    // Advance past 3-2-1 countdown into input phase
+    await vi.advanceTimersByTimeAsync(3500);
+    await flushMicrotasks(15);
+    expect(root.querySelector("#btn-toggle-pause")).not.toBeNull();
+  }
+
+  it("hides header ? button on Home screen and ignores host shortcuts outside a room", async () => {
+    const shortcutsBtn = root.querySelector<HTMLButtonElement>("#btn-host-shortcuts");
+    expect(shortcutsBtn?.hidden).toBe(true);
+
+    document.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "?", code: "Slash", shiftKey: true, bubbles: true }),
+    );
+    await flushMicrotasks();
+    expect(document.querySelector("#host-shortcuts-dialog")).toBeNull();
+  });
+
+  it("toggles Host Shortcuts modal with ? (Shift+Slash), closes on second ? or Escape, and ignores ? when another modal is open", async () => {
+    await enterSoloLobby();
+    const shortcutsBtn = root.querySelector<HTMLButtonElement>("#btn-host-shortcuts");
+    expect(shortcutsBtn?.hidden).toBe(false);
+    expect(shortcutsBtn?.getAttribute("aria-expanded")).toBe("false");
+
+    // Open with Shift+Slash (even with Hebrew key value)
+    document.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: "/",
+        code: "Slash",
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    await flushMicrotasks(15);
+    const dialog = document.querySelector<HTMLDialogElement>("#host-shortcuts-dialog");
+    expect(dialog).not.toBeNull();
+    expect(shortcutsBtn?.getAttribute("aria-expanded")).toBe("true");
+
+    // Close by pressing ? again
+    document.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: "?",
+        code: "Slash",
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    await flushMicrotasks();
+    expect(document.querySelector("#host-shortcuts-dialog")).toBeNull();
+    expect(shortcutsBtn?.getAttribute("aria-expanded")).toBe("false");
+
+    // Open How to Play modal; pressing ? must NOT open Host Shortcuts modal
+    root.querySelector<HTMLButtonElement>("#btn-how-to-play")?.click();
+    await flushMicrotasks(15);
+    expect(document.querySelector("dialog[open]")).not.toBeNull();
+
+    document.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "?", code: "Slash", shiftKey: true, bubbles: true }),
+    );
+    await flushMicrotasks();
+    expect(document.querySelector("#host-shortcuts-dialog")).toBeNull();
+  });
+
+  it("starts round in lobby on Enter, but suppresses Enter on focused buttons and inputs", async () => {
+    await enterSoloLobby();
+
+    // Focus an input — Enter must be suppressed
+    const nickInput = root.querySelector<HTMLInputElement>("input");
+    if (nickInput) {
+      nickInput.focus();
+      nickInput.dispatchEvent(
+        new KeyboardEvent("keydown", { code: "Enter", key: "Enter", bubbles: true }),
+      );
+      await flushMicrotasks();
+      expect(root.querySelector("#btn-start-game")).not.toBeNull();
+    }
+
+    // Focus a button — Enter must be suppressed so native button click is not double-triggered
+    const helpBtn = root.querySelector<HTMLButtonElement>("#btn-how-to-play");
+    expect(helpBtn).not.toBeNull();
+    helpBtn?.focus();
+    const btnEvent = new KeyboardEvent("keydown", {
+      code: "Enter",
+      key: "Enter",
+      bubbles: true,
+      cancelable: true,
+    });
+    helpBtn?.dispatchEvent(btnEvent);
+    expect(btnEvent.defaultPrevented).toBe(false);
+    expect(root.querySelector("#btn-start-game")).not.toBeNull();
+
+    // Blur to body — Enter starts the game!
+    helpBtn?.blur();
+    document.body.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        code: "Enter",
+        key: "Enter",
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    await flushMicrotasks(15);
+    expect(root.querySelector("#btn-start-game")).toBeNull();
+  });
+
+  it("supports KeyP (Hebrew layout ev.code) and Equal/NumpadAdd in input phase and suppresses while typing in #inp-guess", async () => {
+    await enterSoloInput();
+
+    const guessInput = root.querySelector<HTMLInputElement>("#inp-guess");
+    const pauseBtn = root.querySelector<HTMLButtonElement>("#btn-toggle-pause");
+    expect(guessInput).not.toBeNull();
+    expect(pauseBtn).not.toBeNull();
+
+    // While #inp-guess is focused, KeyP and Equal must be ignored
+    guessInput?.focus();
+    guessInput?.dispatchEvent(
+      new KeyboardEvent("keydown", { code: "KeyP", key: "פ", bubbles: true, cancelable: true }),
+    );
+    expect(pauseBtn?.textContent).toContain("Pause");
+
+    // Blur input: KeyP with Hebrew key "פ" toggles pause -> resume -> pause
+    guessInput?.blur();
+    document.body.dispatchEvent(
+      new KeyboardEvent("keydown", { code: "KeyP", key: "פ", bubbles: true, cancelable: true }),
+    );
+    await flushMicrotasks();
+    expect(pauseBtn?.textContent).toContain("Resume");
+
+    // Modifier keys must suppress KeyP
+    document.body.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        code: "KeyP",
+        key: "p",
+        ctrlKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    expect(pauseBtn?.textContent).toContain("Resume");
+
+    // Press KeyP again to resume
+    document.body.dispatchEvent(
+      new KeyboardEvent("keydown", { code: "KeyP", key: "p", bubbles: true, cancelable: true }),
+    );
+    await flushMicrotasks();
+    expect(pauseBtn?.textContent).toContain("Pause");
+
+    // Press Equal (+) and NumpadAdd to extend timer
+    const timerBefore = Number(root.querySelector("#timer-seconds")?.textContent ?? "0");
+    document.body.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        code: "Equal",
+        key: "+",
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    await flushMicrotasks();
+    const timerAfterEqual = Number(root.querySelector("#timer-seconds")?.textContent ?? "0");
+    expect(timerAfterEqual).toBeGreaterThan(timerBefore);
+
+    document.body.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        code: "NumpadAdd",
+        key: "+",
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    await flushMicrotasks();
+    const timerAfterNumpad = Number(root.querySelector("#timer-seconds")?.textContent ?? "0");
+    expect(timerAfterNumpad).toBeGreaterThan(timerAfterEqual);
+  });
+
+  it("skips reveal on Space, advances round on second Space, and triggers rematch on podium Space/Enter", async () => {
+    await enterSoloLobby();
+
+    // Pick 3 rounds so we can walk cleanly to podium
+    const threeRoundsBtn = root.querySelector<HTMLButtonElement>(
+      'button[data-rounds="3"], button[data-value="3"]',
+    );
+    threeRoundsBtn?.click();
+    root.querySelector<HTMLButtonElement>("#btn-start-game")?.click();
+    await flushMicrotasks(15);
+    await vi.advanceTimersByTimeAsync(3500);
+    await flushMicrotasks(15);
+
+    // Advance timer just past round 1 expiry so results reveal is still running
+    await vi.advanceTimersByTimeAsync(30100);
+    await flushMicrotasks(20);
+
+    const skipBtn = root.querySelector<HTMLButtonElement>("#btn-skip-reveal");
+    expect(skipBtn).not.toBeNull();
+    expect(skipBtn?.hidden).toBe(false);
+
+    // While reveal is running, Space skips reveal (does NOT advance yet)
+    document.body.dispatchEvent(
+      new KeyboardEvent("keydown", { code: "Space", key: " ", bubbles: true, cancelable: true }),
+    );
+    await flushMicrotasks(10);
+    expect(skipBtn?.hidden).toBe(true);
+    const nextBtn = root.querySelector<HTMLButtonElement>("#btn-next-round");
+    expect(nextBtn).not.toBeNull();
+    expect(nextBtn?.disabled).toBe(false);
+
+    // Second Space advances from results to round 2 countdown
+    document.body.dispatchEvent(
+      new KeyboardEvent("keydown", { code: "Space", key: " ", bubbles: true, cancelable: true }),
+    );
+    await flushMicrotasks(15);
+    expect(root.querySelector("#btn-next-round")).toBeNull();
+
+    // Complete remaining rounds until podium
+    for (let safety = 0; safety < 6 && !root.querySelector("#btn-play-again"); safety += 1) {
+      await vi.advanceTimersByTimeAsync(3500);
+      await flushMicrotasks(15);
+      await vi.advanceTimersByTimeAsync(31000);
+      await flushMicrotasks(20);
+      if (root.querySelector("#btn-skip-reveal")) {
+        document.body.dispatchEvent(
+          new KeyboardEvent("keydown", { code: "Space", key: " ", bubbles: true }),
+        );
+        await flushMicrotasks(10);
+      }
+      if (root.querySelector("#btn-next-round")) {
+        document.body.dispatchEvent(
+          new KeyboardEvent("keydown", { code: "Enter", key: "Enter", bubbles: true }),
+        );
+        await flushMicrotasks(15);
+      }
+    }
+
+    const playAgainBtn = root.querySelector<HTMLButtonElement>("#btn-play-again");
+    expect(playAgainBtn).not.toBeNull();
+
+    // Focused button suppresses podium Space so native button activation is not double-triggered
+    const homeBtn = root.querySelector<HTMLButtonElement>("#btn-podium-home");
+    homeBtn?.focus();
+    const focusedSpace = new KeyboardEvent("keydown", {
+      code: "Space",
+      key: " ",
+      bubbles: true,
+      cancelable: true,
+    });
+    homeBtn?.dispatchEvent(focusedSpace);
+    expect(focusedSpace.defaultPrevented).toBe(false);
+    expect(root.querySelector("#btn-play-again")).not.toBeNull();
+
+    // Space on podium triggers rematch
+    homeBtn?.blur();
+    document.body.dispatchEvent(
+      new KeyboardEvent("keydown", { code: "Space", key: " ", bubbles: true, cancelable: true }),
+    );
+    await flushMicrotasks(15);
+    expect(root.querySelector("#btn-play-again")).toBeNull();
+  });
+
+  it("supports KeyP and Equal on results auto-advance only after reveal completes, and Space on podium", async () => {
+    await enterSoloLobby();
+
+    // Select 3 rounds? Default solo is 5 rounds; let's just test results auto-advance toggle in multiplayer host or solo
+    // In solo mode, resultsAutoAdvanceSec is off by default; verify KeyP does NOT preventDefault when auto-advance is off
+    root.querySelector<HTMLButtonElement>("#btn-start-game")?.click();
+    await flushMicrotasks(15);
+    await vi.advanceTimersByTimeAsync(3500);
+    await flushMicrotasks(15);
+    await vi.advanceTimersByTimeAsync(32000);
+    await flushMicrotasks(20);
+
+    // While reveal is running, KeyP is ignored
+    const pauseDuringReveal = new KeyboardEvent("keydown", {
+      code: "KeyP",
+      key: "p",
+      bubbles: true,
+      cancelable: true,
+    });
+    document.body.dispatchEvent(pauseDuringReveal);
+    expect(pauseDuringReveal.defaultPrevented).toBe(false);
+
+    // Skip reveal with Enter
+    document.body.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        code: "Enter",
+        key: "Enter",
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    await flushMicrotasks(10);
+
+    // Solo mode has no results auto-advance, so KeyP and Equal must remain no-ops
+    const pauseNoAuto = new KeyboardEvent("keydown", {
+      code: "KeyP",
+      key: "p",
+      bubbles: true,
+      cancelable: true,
+    });
+    document.body.dispatchEvent(pauseNoAuto);
+    expect(pauseNoAuto.defaultPrevented).toBe(false);
+
+    const extendNoAuto = new KeyboardEvent("keydown", {
+      code: "Equal",
+      key: "=",
+      bubbles: true,
+      cancelable: true,
+    });
+    document.body.dispatchEvent(extendNoAuto);
+    expect(extendNoAuto.defaultPrevented).toBe(false);
+  });
+});

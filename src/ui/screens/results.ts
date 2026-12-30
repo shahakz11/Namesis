@@ -68,6 +68,7 @@ import {
   formatNumber,
   icon,
   isReducedMotion,
+  shortcutKeycap,
   syncActionButton,
 } from "../dom";
 import { replaceChildrenPreservingFocus } from "../domFocus";
@@ -100,6 +101,7 @@ export interface ResultsView {
   element: HTMLElement;
   patch: (room: RoomState) => void;
   updateAutoAdvanceTimer: (remainingMs: number, totalMs: number) => void;
+  skipReveal: () => boolean;
   dispose: () => void;
 }
 
@@ -394,10 +396,14 @@ export function createResultsScreen(
       id: "btn-skip-reveal",
       className:
         "min-h-[44px] px-3.5 rounded-xl bg-slate-800/85 hover:bg-slate-700 border border-slate-600/70 text-xs font-bold text-slate-200 inline-flex items-center gap-1.5 transition",
-      attrs: { type: "button" },
+      attrs: {
+        type: "button",
+        "aria-keyshortcuts": isHost ? "Space Enter" : undefined,
+      },
     },
     icon(FastForward, "w-4 h-4 text-amber-300 rtl:scale-x-[-1]"),
     el("span", { text: t("results.skipReveal") }),
+    isHost ? shortcutKeycap("Space", "subtle") : null,
   );
 
   // Duplicate Callout Banner
@@ -1148,7 +1154,7 @@ export function createResultsScreen(
         {
           id: "btn-next-round",
           className: manualNextRoundBtnClass,
-          attrs: { type: "button", "aria-hidden": "true" },
+          attrs: { type: "button", "aria-hidden": "true", "aria-keyshortcuts": "Space Enter" },
           on: {
             click: () => {
               if (!revealComplete || nextRoundBtn?.disabled) return;
@@ -1158,6 +1164,7 @@ export function createResultsScreen(
         },
         icon(isFinalRound ? Trophy : Sparkles, "w-5 h-5"),
         nextRoundBtnLabel,
+        shortcutKeycap("Space", "on-accent"),
       )
     : null;
 
@@ -1206,7 +1213,7 @@ export function createResultsScreen(
           id: "btn-results-pause-auto-advance",
           className:
             "min-h-[44px] px-4 rounded-full bg-white/10 hover:bg-white/15 border border-slate-500/40 text-sm font-bold text-white inline-flex items-center justify-center gap-1.5 transition active:scale-[0.98]",
-          attrs: { type: "button", hidden: true },
+          attrs: { type: "button", hidden: true, "aria-keyshortcuts": "P" },
           on: {
             click: () => {
               if (!revealComplete) return;
@@ -1216,23 +1223,28 @@ export function createResultsScreen(
         },
         pauseBtnIconSlot,
         pauseBtnText,
+        shortcutKeycap("P", "subtle"),
       )
     : null;
 
   const extendAutoAdvanceBtn = isHost
-    ? el("button", {
-        id: "btn-results-extend-auto-advance",
-        className:
-          "min-h-[44px] px-4 rounded-full bg-white/10 hover:bg-white/15 border border-slate-500/40 text-sm font-bold text-white tabular-nums inline-flex items-center justify-center gap-1 transition active:scale-[0.98]",
-        attrs: { type: "button", hidden: true },
-        text: t("results.extend10s"),
-        on: {
-          click: () => {
-            if (!revealComplete) return;
-            callbacks.onExtendAutoAdvance?.();
+    ? el(
+        "button",
+        {
+          id: "btn-results-extend-auto-advance",
+          className:
+            "min-h-[44px] px-4 rounded-full bg-white/10 hover:bg-white/15 border border-slate-500/40 text-sm font-bold text-white tabular-nums inline-flex items-center justify-center gap-1.5 transition active:scale-[0.98]",
+          attrs: { type: "button", hidden: true, "aria-keyshortcuts": "+ =" },
+          on: {
+            click: () => {
+              if (!revealComplete) return;
+              callbacks.onExtendAutoAdvance?.();
+            },
           },
         },
-      })
+        el("span", { text: t("results.extend10s") }),
+        shortcutKeycap("+", "subtle"),
+      )
     : null;
 
   const hostAutoAdvanceMeta = isHost
@@ -1699,6 +1711,11 @@ export function createResultsScreen(
       lastTimerRemainingMs = Math.max(0, remainingMs);
       lastTimerTotalMs = Math.max(0, totalMs);
       syncAutoAdvanceUI(latestRoom);
+    },
+    skipReveal: () => {
+      if (revealComplete) return false;
+      revealAllNow();
+      return true;
     },
     dispose: () => {
       resultsDisposed = true;

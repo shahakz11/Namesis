@@ -5811,11 +5811,10 @@ describe("Host Pause, Resume, and +15s Timer Extension", () => {
     expect(extendBtn).not.toBeNull();
     expect(extendBtn.className).toContain("min-h-[44px]");
     expect(extendBtn.disabled).toBe(false);
-    expect(extendBtn.textContent?.trim()).toBe("15 שנ׳");
+    const extendLabel = extendBtn.querySelector("span")?.textContent?.trim();
+    expect(extendLabel).toBe("15 שנ׳");
     expect(extendBtn.getAttribute("aria-label")).toBe("15 שנ׳ נוספות לסיבוב");
-    expect(
-      extendBtn.getAttribute("aria-label")?.startsWith(extendBtn.textContent?.trim() ?? ""),
-    ).toBe(true);
+    expect(extendBtn.getAttribute("aria-label")?.startsWith(extendLabel ?? "")).toBe(true);
 
     guessInput.value = "תמרה";
 
@@ -7388,7 +7387,7 @@ describe("Context-aware Solo exit, Party upgrade, and host copy", () => {
       { soloMode: true },
     );
     const soloPlayAgain = soloPodium.element.querySelector<HTMLButtonElement>("#btn-play-again");
-    expect(soloPlayAgain?.textContent?.trim()).toBe("משחק חדש");
+    expect(soloPlayAgain?.querySelector("span")?.textContent?.trim()).toBe("משחק חדש");
     expect(soloPlayAgain?.textContent).not.toContain("חדר");
 
     const partyPodium = createPodiumScreen(room, "host", "p1", "https://namesis.app/", {
@@ -7398,7 +7397,7 @@ describe("Context-aware Solo exit, Party upgrade, and host copy", () => {
       onPlayCue: vi.fn(),
     });
     const partyPlayAgain = partyPodium.element.querySelector<HTMLButtonElement>("#btn-play-again");
-    expect(partyPlayAgain?.textContent?.trim()).toBe("משחק חדש באותו חדר");
+    expect(partyPlayAgain?.querySelector("span")?.textContent?.trim()).toBe("משחק חדש באותו חדר");
   });
 
   it("exits Solo Lobby and Solo Podium in one click without modal, prompts with Solo copy mid-match, and preserves Party host confirm dialog", async () => {
@@ -7474,7 +7473,7 @@ describe("Context-aware Solo exit, Party upgrade, and host copy", () => {
 
     // Now on Solo Podium
     const playAgainBtn = root.querySelector<HTMLButtonElement>("#btn-play-again");
-    expect(playAgainBtn?.textContent?.trim()).toBe("משחק חדש");
+    expect(playAgainBtn?.querySelector("span")?.textContent?.trim()).toBe("משחק חדש");
     expect(playAgainBtn?.textContent).not.toContain("חדר");
 
     // Clicking play again in Solo shows single-player restart toast without room phrasing
@@ -19847,7 +19846,7 @@ describe("room sync DOM memoization & layout read guards", () => {
 
     const pauseBtn = root.querySelector<HTMLButtonElement>("#btn-toggle-pause")!;
     const initialChildren = Array.from(pauseBtn.children);
-    expect(initialChildren.length).toBe(2);
+    expect(initialChildren.length).toBe(3);
     const replaceSpy = vi.spyOn(pauseBtn, "replaceChildren");
 
     // 24 incremental player submissions -> 0 pauseToggleBtn rebuilds

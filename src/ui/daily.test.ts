@@ -304,7 +304,7 @@ describe("Daily Challenge UI", () => {
       "טבלת נדירות ללא ספוילרים: סיבוב 1 אגדי, סיבוב 2 נדיר מאוד, סיבוב 3 נדיר, סיבוב 4 מוכר, סיבוב 5 נפוץ",
     );
     expect(podiumGrid?.querySelector('span[aria-hidden="true"]')?.textContent).toBe("🟪🟨🟩🟦⬜");
-    expect(podium.element.querySelector("#btn-play-again")?.textContent?.trim()).toBe(
+    expect(podium.element.querySelector("#btn-play-again > span")?.textContent?.trim()).toBe(
       "משחק סולו חופשי",
     );
 
