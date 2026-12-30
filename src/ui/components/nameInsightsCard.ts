@@ -44,6 +44,8 @@ let chartUidCounter = 0;
 export interface NameInsightCandidate {
   name: string;
   playerNames: readonly string[];
+  /** Optional prefix rendered before the isolated `<bdi>` candidate name (e.g. winner medal or "You • "). */
+  chipPrefix?: DomChild | readonly DomChild[];
   /** Optional chip label override (plain text or structured DOM children). Defaults to `name`. */
   chipLabel?: DomChild | readonly DomChild[];
   /** True for Rank 1 round winners (uses winner heading + trophy icon). */
@@ -787,11 +789,18 @@ export function createNameInsightsCard(options: NameInsightsCardOptions): NameIn
           },
           ...candidates.map((candidate, idx) => {
             const chipChildren: readonly DomChild[] =
-              candidate.chipLabel === undefined
-                ? [candidate.name]
-                : Array.isArray(candidate.chipLabel)
+              candidate.chipLabel !== undefined
+                ? Array.isArray(candidate.chipLabel)
                   ? candidate.chipLabel
-                  : [candidate.chipLabel];
+                  : [candidate.chipLabel]
+                : candidate.chipPrefix !== undefined
+                  ? [
+                      ...(Array.isArray(candidate.chipPrefix)
+                        ? candidate.chipPrefix
+                        : [candidate.chipPrefix]),
+                      isolateCountryNameText(candidate.name, country),
+                    ]
+                  : [isolateCountryNameText(candidate.name, country)];
             const btn = el(
               "button",
               {
@@ -812,7 +821,7 @@ export function createNameInsightsCard(options: NameInsightsCardOptions): NameIn
               },
               ...chipChildren,
             );
-            if (candidate.chipLabel === undefined) {
+            if (candidate.chipLabel === undefined && candidate.chipPrefix === undefined) {
               applyCountryNameAttributes(btn, country);
             }
             switcherButtons.push(btn);

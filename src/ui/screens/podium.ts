@@ -67,6 +67,7 @@ import { announceAssertive, announcePolite } from "../announcer";
 import {
   applyCountryNameAttributes,
   applyUiLocaleAttributes,
+  isolateCountryNameText,
   renderCanonicalizedName,
 } from "../bidi";
 import { createPlayerAvatarBadge } from "../components/avatarBadge";
@@ -391,7 +392,8 @@ function buildRoundRecapAccordion(
             className: "text-xs sm:text-sm font-bold text-violet-300",
           },
           decorativeIcon("💎"),
-          ` ${rarestName}`,
+          " ",
+          isolateCountryNameText(rarestName, country),
         )
       : null;
 
@@ -545,15 +547,17 @@ function buildRoundRecapAccordion(
 function buildNameHighlightBody(
   record: NameHighlightRecord,
   subtitle: DomChild | readonly DomChild[],
+  country?: GameCountry,
 ): HTMLElement {
   const subtitleChildren = Array.isArray(subtitle) ? subtitle : [subtitle];
   return el(
     "div",
     { className: "space-y-0.5" },
-    el("div", {
-      className: "text-xl font-black text-white",
-      text: record.name,
-    }),
+    el(
+      "div",
+      { className: "text-xl font-black text-white" },
+      isolateCountryNameText(record.name, country),
+    ),
     el(
       "div",
       {
@@ -1042,7 +1046,7 @@ export function createPodiumScreen(
     podiumInsightCandidates.push({
       name: rarestName,
       playerNames: [room.rarestOverall.nickname],
-      chipLabel: [decorativeIcon("💎"), " ", rarestName],
+      chipPrefix: [decorativeIcon("💎"), " "],
       subtitleDetail: renderInlineBullets(
         t("podium.rarestOverallDetail", { nickname: room.rarestOverall.nickname }),
       ),
@@ -1057,7 +1061,7 @@ export function createPodiumScreen(
     podiumInsightCandidates.push({
       name: mostCommonName,
       playerNames: [room.mostCommonOverall.nickname],
-      chipLabel: [decorativeIcon("😅"), " ", mostCommonName],
+      chipPrefix: [decorativeIcon("😅"), " "],
       subtitleDetail: renderInlineBullets(
         t("podium.mostCommonOverallDetail", {
           nickname: room.mostCommonOverall.nickname,
@@ -1393,13 +1397,17 @@ export function createPodiumScreen(
           el("span", { text: t("podium.rarestTitle") }),
         ),
         room.rarestOverall
-          ? buildNameHighlightBody(room.rarestOverall, [
-              countryMeta.formatOnlyInCountry(formatNumber(room.rarestOverall.count)),
-              " ",
-              decorativeSeparator(""),
-              " ",
-              room.rarestOverall.nickname,
-            ])
+          ? buildNameHighlightBody(
+              room.rarestOverall,
+              [
+                countryMeta.formatOnlyInCountry(formatNumber(room.rarestOverall.count)),
+                " ",
+                decorativeSeparator(""),
+                " ",
+                room.rarestOverall.nickname,
+              ],
+              country,
+            )
           : el("div", {
               className: "text-sm text-slate-400",
               text: t("podium.noValidName"),
@@ -1448,13 +1456,17 @@ export function createPodiumScreen(
               }),
             )
           : room.mostCommonOverall
-            ? buildNameHighlightBody(room.mostCommonOverall, [
-                countryMeta.formatCountInCountry(formatNumber(room.mostCommonOverall.count)),
-                " ",
-                decorativeSeparator(""),
-                " ",
-                room.mostCommonOverall.nickname,
-              ])
+            ? buildNameHighlightBody(
+                room.mostCommonOverall,
+                [
+                  countryMeta.formatCountInCountry(formatNumber(room.mostCommonOverall.count)),
+                  " ",
+                  decorativeSeparator(""),
+                  " ",
+                  room.mostCommonOverall.nickname,
+                ],
+                country,
+              )
             : el("div", {
                 className: "text-sm text-slate-400",
                 text: t("podium.cleanGame"),
@@ -1529,6 +1541,7 @@ export function createPodiumScreen(
     soloMode && options.soloCareerStats && options.soloCareerStats.gamesPlayed >= 1
       ? createSoloCareerStrip(options.soloCareerStats, {
           id: "podium-solo-stats-strip",
+          country,
           isNewBestScore: options.isNewBestScore,
           isNewRarestName: options.isNewRarestName,
         })

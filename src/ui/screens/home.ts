@@ -777,17 +777,17 @@ export function createHomeScreen(
 
   const partyOfflineNotice = createOfflineNotice("home-party-offline-notice", "party", t("offP"));
 
+  let activeCountry: GameCountry = resolveGameCountry(initial.selectedCountry);
   let soloStatsStrip: HTMLElement | null = null;
   if (initial.soloCareerStats && initial.soloCareerStats.gamesPlayed >= 1) {
     const careerStats = initial.soloCareerStats;
+    const stripOpts = { id: "home-solo-stats-strip", country: activeCountry };
     const cachedStripMod = soloCareerStripLoader.get();
     const needsDeferredCatalog =
       (getLocale() === "he" && !isDeferredHebrewCatalogLoaded()) ||
       (getLocale() === "en" && !isDeferredEnglishCatalogLoaded());
     if (cachedStripMod && !needsDeferredCatalog) {
-      soloStatsStrip = cachedStripMod.createSoloCareerStrip(careerStats, {
-        id: "home-solo-stats-strip",
-      });
+      soloStatsStrip = cachedStripMod.createSoloCareerStrip(careerStats, stripOpts);
     } else {
       const stripPlaceholder = el("div", {
         id: "home-solo-stats-strip-slot",
@@ -798,11 +798,7 @@ export function createHomeScreen(
         .load()
         .then((mod) => {
           if (!stripPlaceholder.isConnected) return;
-          stripPlaceholder.replaceWith(
-            mod.createSoloCareerStrip(careerStats, {
-              id: "home-solo-stats-strip",
-            }),
-          );
+          stripPlaceholder.replaceWith(mod.createSoloCareerStrip(careerStats, stripOpts));
         })
         .catch(() => {
           // benign-catch: non-critical career strip chunk; ignore transient load failures
@@ -836,7 +832,6 @@ export function createHomeScreen(
   );
 
   // Hero Header & Country Selector
-  let activeCountry: GameCountry = resolveGameCountry(initial.selectedCountry);
   const ilDbCount = initial.dbCount ?? NAMES_DB_COUNT;
 
   const getBadgeText = (country: GameCountry): string => {

@@ -22,23 +22,15 @@ import {
   VALID_VITAL_NAMES,
   VALID_VITAL_RATINGS,
 } from "../shared/rum.js";
-import { extractClientIp } from "./clientIp.js";
 import {
-  buildIngestHeaders,
   createSlidingWindowRateLimiter,
   hasOnlyAllowedKeys,
-  isContentLengthExceeding,
   isPlainObject,
   RESERVED_KEYS,
-  readAndParseJsonBody,
+  runJsonIngestPipeline,
 } from "./ingestHelpers.js";
 import { type CloudLogSeverity, createStructuredLogger, mapLogLevelToSeverity } from "./logger.js";
-import {
-  hashRelayIdentifier,
-  mapResponseLogLevel,
-  type RelayLogLevel,
-  resolveRequestId,
-} from "./relayLogger.js";
+import { mapResponseLogLevel, type RelayLogLevel } from "./relayLogger.js";
 
 export const MAX_RUM_BODY_BYTES = 16 * 1024; // 16 KiB
 export const MAX_RUM_EVENTS_PER_BATCH = 50;
@@ -462,98 +454,42 @@ export default async function handleRumRequest(
   req: Request,
   context?: RumRequestContext,
 ): Promise<Response> {
-  const requestId = resolveRequestId(context?.requestId, req.headers.get("x-request-id"));
-  const now = context?.now ? context.now() : Date.now();
-  const clientIp = extractClientIp(req, context, {
-    trustedProxyHops: resolveTrustedProxyHops(context),
-  });
-  const ipHash = clientIp !== "unknown" ? hashRelayIdentifier("ip", clientIp) : null;
-
-  const logAndRespond = (params: {
-    status: number;
-    body: Record<string, unknown>;
-    errorCode?: string | null;
-    payload?: ValidatedRumPayload;
-    extraHeaders?: Record<string, string>;
-  }): Response => {
-    const level = mapResponseLogLevel(params.status);
-    const acceptedCount = params.payload?.events.length ?? 0;
-    const message = params.payload
-      ? `rum.ingest ${params.status} accepted=${acceptedCount}`
-      : `rum.ingest ${params.status}${params.errorCode ? ` ${params.errorCode}` : ""}`;
-    rumLogger.emit({
-      timestamp: new Date(now).toISOString(),
-      level,
-      severity: mapLogLevelToSeverity(level),
-      message,
-      event: "rum.ingest",
-      requestId,
-      status: params.status,
-      ok: params.status >= 200 && params.status < 300,
-      errorCode: params.errorCode ?? null,
-      ipHash,
-      sessionId: params.payload?.sessionId ?? null,
-      deviceClass: params.payload?.deviceClass ?? null,
-      connectionType: params.payload?.connectionType ?? null,
-      acceptedCount,
-      ...(params.payload ? { events: params.payload.events } : {}),
-    });
-
-    return new Response(JSON.stringify(params.body), {
-      status: params.status,
-      headers: buildIngestHeaders(requestId, true, params.extraHeaders),
-    });
-  };
-
-  if (req.method.toUpperCase() !== "POST") {
-    return logAndRespond({
-      status: 405,
-      body: { ok: false, error: "METHOD_NOT_ALLOWED" },
-      errorCode: "METHOD_NOT_ALLOWED",
-      extraHeaders: { Allow: "POST" },
-    });
-  }
-
-  if (isContentLengthExceeding(req, MAX_RUM_BODY_BYTES)) {
-    return logAndRespond({
-      status: 413,
-      body: { ok: false, error: "PAYLOAD_TOO_LARGE" },
-      errorCode: "PAYLOAD_TOO_LARGE",
-    });
-  }
-
-  const rateCheck = rumRateLimiter.check(clientIp, now);
-  if (!rateCheck.allowed) {
-    return logAndRespond({
-      status: 429,
-      body: { ok: false, error: "RATE_LIMITED" },
-      errorCode: "RATE_LIMITED",
-      extraHeaders: { "Retry-After": String(rateCheck.retryAfterSeconds) },
-    });
-  }
-
-  const bodyResult = await readAndParseJsonBody(req, MAX_RUM_BODY_BYTES);
-  if (!bodyResult.ok) {
-    return logAndRespond({
-      status: bodyResult.status,
-      body: { ok: false, error: bodyResult.error },
-      errorCode: bodyResult.error,
-    });
-  }
-
-  const validated = validateRumPayload(bodyResult.data);
-  if (!validated.ok) {
-    return logAndRespond({
-      status: 400,
-      body: { ok: false, error: validated.error },
-      errorCode: validated.error,
-    });
-  }
-
-  return logAndRespond({
-    status: 202,
-    body: { ok: true, accepted: validated.payload.events.length },
-    payload: validated.payload,
+  return runJsonIngestPipeline<ValidatedRumPayload, RumIngestLogRecord>(req, context, {
+    maxBodyBytes: MAX_RUM_BODY_BYTES,
+    rateLimiter: rumRateLimiter,
+    logger: rumLogger,
+    extractClientIpOptions: {
+      trustedProxyHops: resolveTrustedProxyHops(context),
+    },
+    validatePayload: validateRumPayload,
+    buildSuccessResponse: (payload) => ({
+      status: 202,
+      body: { ok: true, accepted: payload.events.length },
+    }),
+    buildLogRecord: ({ timestamp, requestId, ipHash, status, ok, errorCode, payload }) => {
+      const level = mapResponseLogLevel(status);
+      const acceptedCount = payload?.events.length ?? 0;
+      const message = payload
+        ? `rum.ingest ${status} accepted=${acceptedCount}`
+        : `rum.ingest ${status}${errorCode ? ` ${errorCode}` : ""}`;
+      return {
+        timestamp,
+        level,
+        severity: mapLogLevelToSeverity(level),
+        message,
+        event: "rum.ingest",
+        requestId,
+        status,
+        ok,
+        errorCode,
+        ipHash,
+        sessionId: payload?.sessionId ?? null,
+        deviceClass: payload?.deviceClass ?? null,
+        connectionType: payload?.connectionType ?? null,
+        acceptedCount,
+        ...(payload ? { events: payload.events } : {}),
+      };
+    },
   });
 }
 
