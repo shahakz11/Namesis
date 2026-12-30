@@ -24715,3 +24715,446 @@ describe("Local custom rule presets & stateless ?preset= deep links", () => {
     }
   });
 });
+
+describe("Propagate relocalized nicknames into result and highlight records on live locale switch", () => {
+  let root: HTMLDivElement;
+
+  const makeLocaleSwitchRoom = (
+    phase: "results" | "podium",
+    initialLocale: "he" | "en",
+  ): RoomState => {
+    const code = phase === "results" ? "RLR01" : "RLP01";
+    const hostId = `host_${code}`;
+    const bot1Id = "bot_slot_0";
+    const bot2Id = "bot_slot_1";
+    const departedId = "p_departed";
+
+    const hostNick = initialLocale === "he" ? "מארח" : "Host";
+    const bot1Nick = initialLocale === "he" ? "יעל (בוט)" : "Maya (Bot)";
+    const bot2Nick = initialLocale === "he" ? "תומר (בוט)" : "Noah (Bot)";
+    const departedNick = "שחקן שעזב";
+
+    const base = createRoomState(code, {
+      roundsCount: 3,
+      roundDurationSec: 30,
+      hostPlays: true,
+      country: "IL",
+      resultsAutoAdvanceSec: 0,
+    });
+    base.phase = phase;
+    base.round = phase === "results" ? 1 : 2;
+    base.roundToken = phase === "results" ? 1 : 2;
+    base.constraint = "none";
+    base.usedConstraints = ["none"];
+    base.roundConstraints = phase === "results" ? { 1: "none" } : { 1: "none", 2: "none" };
+    base.players = {
+      [hostId]: makePlayer({
+        id: hostId,
+        nickname: hostNick,
+        isHost: true,
+        score: phase === "podium" ? 215 : 110,
+        validRounds: phase === "podium" ? 2 : 1,
+        firstPlaceCount: 1,
+        bestRarityCount: 12,
+      }),
+      [bot1Id]: makePlayer({
+        id: bot1Id,
+        nickname: bot1Nick,
+        isBot: true,
+        botDifficulty: "hard",
+        avatarEmoji: "🦊",
+        avatarColor: "orange",
+        score: phase === "podium" ? 190 : 85,
+        validRounds: phase === "podium" ? 2 : 1,
+        firstPlaceCount: phase === "podium" ? 1 : 0,
+        bestRarityCount: 18,
+      }),
+      [bot2Id]: makePlayer({
+        id: bot2Id,
+        nickname: bot2Nick,
+        isBot: true,
+        botDifficulty: "medium",
+        avatarEmoji: "🦉",
+        avatarColor: "sky",
+        score: phase === "podium" ? 120 : 60,
+        validRounds: phase === "podium" ? 2 : 1,
+        firstPlaceCount: 0,
+        bestRarityCount: 39800,
+      }),
+    };
+
+    const round1: RoundResult[] = [
+      {
+        playerId: hostId,
+        nickname: hostNick,
+        submittedName: "צוף",
+        canonicalName: "צוף",
+        count: 12,
+        status: "valid",
+        rank: 1,
+        basePoints: 100,
+        rarityBonus: 20,
+        points: 120,
+        rarityTier: "legendary",
+        rarityPct: 98,
+        source: "local_db",
+      },
+      {
+        playerId: bot1Id,
+        nickname: bot1Nick,
+        submittedName: "דוד",
+        canonicalName: "דוד",
+        count: 45120,
+        status: "duplicate",
+        rank: null,
+        basePoints: 0,
+        rarityBonus: 0,
+        points: 0,
+        rarityTier: null,
+        rarityPct: 0,
+        source: "local_db",
+      },
+      {
+        playerId: bot2Id,
+        nickname: bot2Nick,
+        submittedName: "דוד",
+        canonicalName: "דוד",
+        count: 45120,
+        status: "duplicate",
+        rank: null,
+        basePoints: 0,
+        rarityBonus: 0,
+        points: 0,
+        rarityTier: null,
+        rarityPct: 0,
+        source: "local_db",
+      },
+      {
+        playerId: departedId,
+        nickname: departedNick,
+        submittedName: "אורי",
+        canonicalName: "אורי",
+        count: 18200,
+        status: "valid",
+        rank: 2,
+        basePoints: 75,
+        rarityBonus: 0,
+        points: 75,
+        rarityTier: "familiar",
+        rarityPct: 35,
+        source: "local_db",
+      },
+    ];
+
+    const round2: RoundResult[] = [
+      {
+        playerId: bot1Id,
+        nickname: bot1Nick,
+        submittedName: "נבו",
+        canonicalName: "נבו",
+        count: 18,
+        status: "valid",
+        rank: 1,
+        basePoints: 100,
+        rarityBonus: 20,
+        points: 120,
+        rarityTier: "legendary",
+        rarityPct: 99,
+        source: "local_db",
+      },
+      {
+        playerId: hostId,
+        nickname: hostNick,
+        submittedName: "אלמוג",
+        canonicalName: "אלמוג",
+        count: 1540,
+        status: "valid",
+        rank: 2,
+        basePoints: 75,
+        rarityBonus: 0,
+        points: 75,
+        rarityTier: "rare",
+        rarityPct: 72,
+        source: "local_db",
+      },
+      {
+        playerId: bot2Id,
+        nickname: bot2Nick,
+        submittedName: "נועה",
+        canonicalName: "נועה",
+        count: 39800,
+        status: "valid",
+        rank: 3,
+        basePoints: 50,
+        rarityBonus: 0,
+        points: 50,
+        rarityTier: "mainstream",
+        rarityPct: 12,
+        source: "local_db",
+      },
+    ];
+
+    base.roundResults = phase === "results" ? { 1: round1 } : { 1: round1, 2: round2 };
+    base.rarestOverall =
+      phase === "podium"
+        ? { name: "נבו", count: 18, playerId: bot1Id, nickname: bot1Nick, round: 2 }
+        : { name: "צוף", count: 12, playerId: hostId, nickname: hostNick, round: 1 };
+    base.mostCommonOverall = {
+      name: "נועה",
+      count: 39800,
+      playerId: bot2Id,
+      nickname: bot2Nick,
+      round: 2,
+    };
+    base.mostConsistentPlayer = {
+      playerId: hostId,
+      nickname: hostNick,
+      validRounds: 2,
+      firstPlaceCount: 1,
+      bestRarityCount: 12,
+    };
+    base.totalDuplicateCollisions = 1;
+    return base;
+  };
+
+  beforeEach(() => {
+    localStorage.clear();
+    resetI18nForTests();
+    root = document.createElement("div");
+    document.body.appendChild(root);
+    botsLoader.register(botsModule);
+  });
+
+  afterEach(() => {
+    botsLoader.register(botsModule);
+    resetI18nForTests();
+    vi.restoreAllMocks();
+    root.remove();
+  });
+
+  it("propagates relocalized host and bot nicknames on Results across Hebrew-to-English and English-to-Hebrew switches while preserving departed players", async () => {
+    const savedRoom = makeLocaleSwitchRoom("results", "he");
+    saveHostSession({
+      roomCode: savedRoom.code,
+      relayHostToken: "tok_rlr01",
+      hostNickname: "מארח",
+      localPlayerId: `host_${savedRoom.code}`,
+      room: savedRoom,
+      savedAt: Date.now(),
+    });
+
+    const dispose = mountNamesisApp(root);
+    try {
+      const resumeBtn = root.querySelector<HTMLButtonElement>("#btn-resume-host-session");
+      expect(resumeBtn).not.toBeNull();
+      resumeBtn!.click();
+
+      await vi.waitFor(() => {
+        expect(root.querySelector("#btn-next-round")).not.toBeNull();
+      });
+
+      // Switch Hebrew -> English
+      await setLocale("en", { persist: false });
+
+      await vi.waitFor(() => {
+        const text = root.textContent ?? "";
+        expect(text).toContain("Host");
+        expect(text).toContain("Maya (Bot)");
+        expect(text).toContain("Noah (Bot)");
+      });
+
+      const enText = root.textContent ?? "";
+      // Cards, duplicate callout, ultra-rare banner, and standings should have no stale Hebrew default/bot nicknames
+      expect(enText).not.toContain("מארח");
+      expect(enText).not.toContain("יעל (בוט)");
+      expect(enText).not.toContain("תומר (בוט)");
+      // Departed player nickname must be preserved
+      expect(enText).toContain("שחקן שעזב");
+
+      const hostTransport = vi.mocked(createHostTransport).mock.results.at(-1)?.value as
+        | { broadcast: ReturnType<typeof vi.fn> }
+        | undefined;
+      const lastBroadcastEn = hostTransport?.broadcast.mock.calls.at(-1)?.[0] as
+        | RoomState
+        | undefined;
+      expect(
+        lastBroadcastEn?.roundResults[1]?.find((r) => r.playerId === "host_RLR01")?.nickname,
+      ).toBe("Host");
+      expect(
+        lastBroadcastEn?.roundResults[1]?.find((r) => r.playerId === "bot_slot_0")?.nickname,
+      ).toBe("Maya (Bot)");
+      expect(
+        lastBroadcastEn?.roundResults[1]?.find((r) => r.playerId === "bot_slot_1")?.nickname,
+      ).toBe("Noah (Bot)");
+      expect(
+        lastBroadcastEn?.roundResults[1]?.find((r) => r.playerId === "p_departed")?.nickname,
+      ).toBe("שחקן שעזב");
+
+      // Switch back English -> Hebrew
+      await setLocale("he", { persist: false });
+
+      await vi.waitFor(() => {
+        const text = root.textContent ?? "";
+        expect(text).toContain("מארח");
+        expect(text).toContain("יעל (בוט)");
+        expect(text).toContain("תומר (בוט)");
+      });
+
+      const heText = root.textContent ?? "";
+      expect(heText).not.toContain("Maya (Bot)");
+      expect(heText).not.toContain("Noah (Bot)");
+      expect(heText).toContain("שחקן שעזב");
+    } finally {
+      dispose();
+    }
+  });
+
+  it("propagates relocalized nicknames on Podium (highlights, recaps, share text) across Hebrew-to-English and English-to-Hebrew switches", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    const savedRoom = makeLocaleSwitchRoom("podium", "he");
+    saveHostSession({
+      roomCode: savedRoom.code,
+      relayHostToken: "tok_rlp01",
+      hostNickname: "מארח",
+      localPlayerId: `host_${savedRoom.code}`,
+      room: savedRoom,
+      savedAt: Date.now(),
+    });
+
+    const dispose = mountNamesisApp(root);
+    try {
+      root.querySelector<HTMLButtonElement>("#btn-resume-host-session")!.click();
+
+      await vi.waitFor(() => {
+        expect(root.querySelector("#btn-share-summary")).not.toBeNull();
+      });
+
+      // Switch Hebrew -> English
+      await setLocale("en", { persist: false });
+
+      await vi.waitFor(() => {
+        const text = root.textContent ?? "";
+        expect(text).toContain("Host");
+        expect(text).toContain("Maya (Bot)");
+        expect(text).toContain("Noah (Bot)");
+      });
+
+      const enText = root.textContent ?? "";
+      expect(enText).not.toContain("מארח");
+      expect(enText).not.toContain("יעל (בוט)");
+      expect(enText).not.toContain("תומר (בוט)");
+      // Departed player in round 1 recap is preserved
+      expect(enText).toContain("שחקן שעזב");
+
+      const hostTransport = vi.mocked(createHostTransport).mock.results.at(-1)?.value as
+        | { broadcast: ReturnType<typeof vi.fn> }
+        | undefined;
+      const lastBroadcastEn = hostTransport?.broadcast.mock.calls.at(-1)?.[0] as
+        | RoomState
+        | undefined;
+      expect(lastBroadcastEn?.rarestOverall?.nickname).toBe("Maya (Bot)");
+      expect(lastBroadcastEn?.mostCommonOverall?.nickname).toBe("Noah (Bot)");
+      expect(lastBroadcastEn?.mostConsistentPlayer?.nickname).toBe("Host");
+
+      // Verify share summary text uses relocalized English nickname
+      root.querySelector<HTMLButtonElement>("#btn-share-summary")!.click();
+      await vi.waitFor(() => {
+        expect(writeText).toHaveBeenCalledTimes(1);
+      });
+      const enShareText = String(writeText.mock.calls[0]?.[0] ?? "");
+      expect(enShareText).toContain("Maya (Bot)");
+      expect(enShareText).toContain("Host");
+      expect(enShareText).not.toContain("יעל (בוט)");
+      expect(enShareText).not.toContain("מארח");
+
+      // Switch English -> Hebrew
+      await setLocale("he", { persist: false });
+
+      await vi.waitFor(() => {
+        const text = root.textContent ?? "";
+        expect(text).toContain("מארח");
+        expect(text).toContain("יעל (בוט)");
+        expect(text).toContain("תומר (בוט)");
+      });
+
+      const heText = root.textContent ?? "";
+      expect(heText).not.toContain("Maya (Bot)");
+      expect(heText).not.toContain("Noah (Bot)");
+
+      root.querySelector<HTMLButtonElement>("#btn-share-summary")!.click();
+      await vi.waitFor(() => {
+        expect(writeText).toHaveBeenCalledTimes(2);
+      });
+      const heShareText = String(writeText.mock.calls[1]?.[0] ?? "");
+      expect(heShareText).toContain("יעל (בוט)");
+      expect(heShareText).toContain("מארח");
+      expect(heShareText).not.toContain("Maya (Bot)");
+    } finally {
+      dispose();
+    }
+  });
+
+  it("remounts active Results and Podium views after async botsLoader.load() completes during live locale switch", async () => {
+    for (const phase of ["results", "podium"] as const) {
+      localStorage.clear();
+      resetI18nForTests();
+      root.innerHTML = "";
+
+      const savedRoom = makeLocaleSwitchRoom(phase, "he");
+      saveHostSession({
+        roomCode: savedRoom.code,
+        relayHostToken: `tok_async_${phase}`,
+        hostNickname: "מארח",
+        localPlayerId: `host_${savedRoom.code}`,
+        room: savedRoom,
+        savedAt: Date.now(),
+      });
+
+      // Reset botsLoader so subscribeLocale takes the async botsLoader.load() path
+      botsLoader.reset();
+      let resolveBots!: (mod: typeof botsModule) => void;
+      const botsPromise = new Promise<typeof botsModule>((resolve) => {
+        resolveBots = resolve;
+      });
+      vi.spyOn(botsLoader, "prefetch").mockImplementation(() => {});
+      vi.spyOn(botsLoader, "load").mockReturnValueOnce(botsPromise);
+
+      const dispose = mountNamesisApp(root);
+      try {
+        root.querySelector<HTMLButtonElement>("#btn-resume-host-session")!.click();
+        const readySelector = phase === "results" ? "#btn-next-round" : "#btn-share-summary";
+        await vi.waitFor(() => {
+          expect(root.querySelector(readySelector)).not.toBeNull();
+        });
+
+        await setLocale("en", { persist: false });
+
+        // Host nickname updates synchronously while bot names await async botsLoader.load()
+        expect(root.textContent ?? "").toContain("Host");
+        expect(root.textContent ?? "").not.toContain("מארח");
+
+        // Resolve async bot loader -> should propagate bot nicknames and remount Results/Podium
+        resolveBots(botsModule);
+
+        await vi.waitFor(() => {
+          const text = root.textContent ?? "";
+          expect(text).toContain("Maya (Bot)");
+          expect(text).toContain("Noah (Bot)");
+          expect(text).not.toContain("יעל (בוט)");
+          expect(text).not.toContain("תומר (בוט)");
+        });
+
+        // Departed player nickname still preserved
+        expect(root.textContent ?? "").toContain("שחקן שעזב");
+      } finally {
+        dispose();
+        vi.restoreAllMocks();
+      }
+    }
+  });
+});
