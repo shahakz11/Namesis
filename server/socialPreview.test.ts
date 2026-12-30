@@ -41,6 +41,29 @@ function extractCanonicalHref(html: string): string {
   return match?.[1] ?? "";
 }
 
+function extractHtmlLangDir(html: string): { lang: string; dir: string } {
+  const htmlTagMatch = html.match(/<html\s+([^>]*)>/i);
+  expect(htmlTagMatch?.[1], "Missing <html> attributes").toBeDefined();
+  const attrs = htmlTagMatch?.[1] ?? "";
+  const langMatch = attrs.match(/\blang=["']([^"']+)["']/i);
+  const dirMatch = attrs.match(/\bdir=["']([^"']+)["']/i);
+  expect(langMatch?.[1], "Missing html lang attribute").toBeDefined();
+  expect(dirMatch?.[1], "Missing html dir attribute").toBeDefined();
+  return { lang: langMatch?.[1] ?? "", dir: dirMatch?.[1] ?? "" };
+}
+
+function extractJsonLdRaw(html: string): string {
+  const match = html.match(
+    /<script\s+type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/i,
+  );
+  expect(match?.[1], "Missing JSON-LD script").toBeDefined();
+  return match?.[1] ?? "";
+}
+
+function extractJsonLd(html: string): Record<string, unknown> {
+  return JSON.parse(extractJsonLdRaw(html)) as Record<string, unknown>;
+}
+
 describe("server/socialPreview", () => {
   const originalEnv = process.env["VITE_CANONICAL_ORIGIN"];
 
@@ -181,6 +204,7 @@ describe("server/socialPreview", () => {
       expect(desc).toContain("420");
       expect(desc).toContain("Dana");
 
+      expect(extractHtmlLangDir(output)).toEqual({ lang: "en", dir: "ltr" });
       expect(extractCanonicalHref(output)).toBe(`${DEFAULT_CANONICAL_ORIGIN}/`);
       expect(extractMetaContent(output, "property", "og:locale")).toBe("en_US");
       expect(extractMetaContent(output, "property", "og:locale:alternate")).toBe("he_IL");
@@ -200,6 +224,12 @@ describe("server/socialPreview", () => {
       expect(extractMetaContent(output, "property", "og:url")).toBe(
         `${DEFAULT_CANONICAL_ORIGIN}/?daily=2026-05-01&amp;c=US&amp;target=420&amp;by=Dana`,
       );
+
+      const jsonLd = extractJsonLd(output);
+      expect(jsonLd["url"]).toBe(`${DEFAULT_CANONICAL_ORIGIN}/`);
+      expect(jsonLd["image"]).toBe(`${DEFAULT_CANONICAL_ORIGIN}/og-image-en.jpg`);
+      expect(jsonLd["description"]).toBe(desc);
+      expect(jsonLd["inLanguage"]).toBe("en");
     });
 
     it("rewrites IL Daily Challenge metadata in Hebrew by default and honors ?lang=en override", () => {
@@ -207,26 +237,31 @@ describe("server/socialPreview", () => {
         INDEX_HTML,
         new URLSearchParams("daily=2026-05-01&c=IL&target=350"),
       );
+      expect(extractHtmlLangDir(heOut)).toEqual({ lang: "he", dir: "rtl" });
       expect(extractMetaContent(heOut, "property", "og:locale")).toBe("he_IL");
       expect(extractMetaContent(heOut, "property", "og:image")).toBe(
         `${DEFAULT_CANONICAL_ORIGIN}/og-image.jpg`,
       );
       expect(extractTitle(heOut)).toContain("350");
+      expect(extractJsonLd(heOut)["inLanguage"]).toBe("he");
 
       const enOut = rewriteSocialPreviewHtml(
         INDEX_HTML,
         new URLSearchParams("daily=2026-05-01&c=IL&target=350&lang=en"),
       );
+      expect(extractHtmlLangDir(enOut)).toEqual({ lang: "en", dir: "ltr" });
       expect(extractMetaContent(enOut, "property", "og:locale")).toBe("en_US");
       expect(extractMetaContent(enOut, "property", "og:image")).toBe(
         `${DEFAULT_CANONICAL_ORIGIN}/og-image-en.jpg`,
       );
       expect(extractTitle(enOut)).toContain("350");
+      expect(extractJsonLd(enOut)["inLanguage"]).toBe("en");
     });
 
     it("rewrites room invite metadata with room code while keeping root canonical", () => {
       const output = rewriteSocialPreviewHtml(INDEX_HTML, new URLSearchParams("room=abcde"));
 
+      expect(extractHtmlLangDir(output)).toEqual({ lang: "he", dir: "rtl" });
       expect(extractTitle(output)).toContain("ABCDE");
       expect(extractMetaContent(output, "property", "og:title")).toContain("ABCDE");
       expect(extractMetaContent(output, "name", "twitter:title")).toContain("ABCDE");
@@ -239,21 +274,28 @@ describe("server/socialPreview", () => {
       expect(extractMetaContent(output, "property", "og:image")).toBe(
         `${DEFAULT_CANONICAL_ORIGIN}/og-image.jpg`,
       );
+      expect(extractJsonLd(output)["inLanguage"]).toBe("he");
 
       const enRoom = rewriteSocialPreviewHtml(
         INDEX_HTML,
         new URLSearchParams("room=ABCDE&lang=en"),
       );
+      expect(extractHtmlLangDir(enRoom)).toEqual({ lang: "en", dir: "ltr" });
       expect(extractMetaContent(enRoom, "property", "og:locale")).toBe("en_US");
       expect(extractMetaContent(enRoom, "property", "og:image")).toBe(
         `${DEFAULT_CANONICAL_ORIGIN}/og-image-en.jpg`,
       );
       expect(extractCanonicalHref(enRoom)).toBe(`${DEFAULT_CANONICAL_ORIGIN}/`);
+      expect(extractJsonLd(enRoom)["inLanguage"]).toBe("en");
     });
 
-    it("sets self-referencing canonical and English tags for ?lang=en and ?country=US", () => {
+    it("consolidates localized canonicals to / and /?lang=en while syncing html lang/dir, og:url, and JSON-LD", () => {
       const langOut = rewriteSocialPreviewHtml(INDEX_HTML, new URLSearchParams("lang=en"));
+      expect(extractHtmlLangDir(langOut)).toEqual({ lang: "en", dir: "ltr" });
       expect(extractCanonicalHref(langOut)).toBe(`${DEFAULT_CANONICAL_ORIGIN}/?lang=en`);
+      expect(extractMetaContent(langOut, "property", "og:url")).toBe(
+        `${DEFAULT_CANONICAL_ORIGIN}/?lang=en`,
+      );
       expect(extractMetaContent(langOut, "property", "og:locale")).toBe("en_US");
       expect(extractMetaContent(langOut, "property", "og:image")).toBe(
         `${DEFAULT_CANONICAL_ORIGIN}/og-image-en.jpg`,
@@ -262,14 +304,65 @@ describe("server/socialPreview", () => {
         `${DEFAULT_CANONICAL_ORIGIN}/og-image-en.jpg`,
       );
       expect(extractTitle(langOut)).toContain("Namesis");
+      const langJsonLd = extractJsonLd(langOut);
+      expect(langJsonLd["url"]).toBe(`${DEFAULT_CANONICAL_ORIGIN}/?lang=en`);
+      expect(langJsonLd["image"]).toBe(`${DEFAULT_CANONICAL_ORIGIN}/og-image-en.jpg`);
+      expect(langJsonLd["description"]).toBe(extractMetaContent(langOut, "name", "description"));
+      expect(langJsonLd["inLanguage"]).toBe("en");
 
       const countryOut = rewriteSocialPreviewHtml(INDEX_HTML, new URLSearchParams("country=US"));
-      expect(extractCanonicalHref(countryOut)).toBe(`${DEFAULT_CANONICAL_ORIGIN}/?country=US`);
+      expect(extractHtmlLangDir(countryOut)).toEqual({ lang: "en", dir: "ltr" });
+      expect(extractCanonicalHref(countryOut)).toBe(`${DEFAULT_CANONICAL_ORIGIN}/?lang=en`);
+      expect(extractMetaContent(countryOut, "property", "og:url")).toBe(
+        `${DEFAULT_CANONICAL_ORIGIN}/?country=US`,
+      );
       expect(extractMetaContent(countryOut, "property", "og:locale")).toBe("en_US");
       expect(extractMetaContent(countryOut, "property", "og:image")).toBe(
         `${DEFAULT_CANONICAL_ORIGIN}/og-image-en.jpg`,
       );
       expect(extractTitle(countryOut)).toContain("U.S.");
+      expect(extractMetaContent(countryOut, "property", "og:description")).toContain("U.S. SSA");
+      const countryJsonLd = extractJsonLd(countryOut);
+      expect(countryJsonLd["url"]).toBe(`${DEFAULT_CANONICAL_ORIGIN}/?lang=en`);
+      expect(countryJsonLd["image"]).toBe(`${DEFAULT_CANONICAL_ORIGIN}/og-image-en.jpg`);
+      expect(countryJsonLd["description"]).toBe(
+        extractMetaContent(countryOut, "name", "description"),
+      );
+      expect(countryJsonLd["inLanguage"]).toBe("en");
+
+      const countryEnOut = rewriteSocialPreviewHtml(
+        INDEX_HTML,
+        new URLSearchParams("country=US&lang=en"),
+      );
+      expect(extractHtmlLangDir(countryEnOut)).toEqual({ lang: "en", dir: "ltr" });
+      expect(extractCanonicalHref(countryEnOut)).toBe(`${DEFAULT_CANONICAL_ORIGIN}/?lang=en`);
+      expect(extractMetaContent(countryEnOut, "property", "og:url")).toBe(
+        `${DEFAULT_CANONICAL_ORIGIN}/?country=US&amp;lang=en`,
+      );
+      expect(extractJsonLd(countryEnOut)["url"]).toBe(`${DEFAULT_CANONICAL_ORIGIN}/?lang=en`);
+      expect(extractJsonLd(countryEnOut)["inLanguage"]).toBe("en");
+
+      const countryHeOut = rewriteSocialPreviewHtml(
+        INDEX_HTML,
+        new URLSearchParams("country=US&lang=he"),
+      );
+      expect(extractHtmlLangDir(countryHeOut)).toEqual({ lang: "he", dir: "rtl" });
+      expect(extractCanonicalHref(countryHeOut)).toBe(`${DEFAULT_CANONICAL_ORIGIN}/`);
+      expect(extractMetaContent(countryHeOut, "property", "og:url")).toBe(
+        `${DEFAULT_CANONICAL_ORIGIN}/?country=US&amp;lang=he`,
+      );
+      expect(extractMetaContent(countryHeOut, "property", "og:locale")).toBe("he_IL");
+      expect(extractMetaContent(countryHeOut, "property", "og:image")).toBe(
+        `${DEFAULT_CANONICAL_ORIGIN}/og-image.jpg`,
+      );
+      expect(extractTitle(countryHeOut)).toContain("מאגר ארה״ב");
+      const countryHeJsonLd = extractJsonLd(countryHeOut);
+      expect(countryHeJsonLd["url"]).toBe(`${DEFAULT_CANONICAL_ORIGIN}/`);
+      expect(countryHeJsonLd["image"]).toBe(`${DEFAULT_CANONICAL_ORIGIN}/og-image.jpg`);
+      expect(countryHeJsonLd["description"]).toBe(
+        extractMetaContent(countryHeOut, "name", "description"),
+      );
+      expect(countryHeJsonLd["inLanguage"]).toBe("he");
     });
 
     it("ignores XSS payloads and invalid query params, returning default HTML untouched", () => {
@@ -295,6 +388,10 @@ describe("server/socialPreview", () => {
       const title = extractTitle(output);
       expect(title).toContain("A&amp;B $&amp; $1");
       expect(title).not.toContain("<title>");
+      const rawJsonLd = extractJsonLdRaw(output);
+      expect(rawJsonLd).not.toContain("&");
+      expect(rawJsonLd).not.toContain("<");
+      expect(extractJsonLd(output)["description"]).toContain("A&B $& $1");
     });
 
     it("returns null metadata for default root/he/IL-only params", () => {
