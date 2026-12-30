@@ -220,7 +220,8 @@ describe("top-bar switcher, persistence, and all 5 RTL/LTR edge cases", () => {
 
     const switcher = root.querySelector<HTMLButtonElement>("#btn-lang-switcher");
     expect(switcher).not.toBeNull();
-    expect(switcher?.getAttribute("aria-pressed")).toBe("false");
+    expect(switcher?.getAttribute("aria-pressed")).toBeNull();
+    expect(switcher?.dataset.uiLocale).toBe("he");
     expect(document.documentElement.lang).toBe("he");
     expect(document.documentElement.dir).toBe("rtl");
 
@@ -232,7 +233,8 @@ describe("top-bar switcher, persistence, and all 5 RTL/LTR edge cases", () => {
     });
 
     expect(window.localStorage.getItem(UI_LANG_STORAGE_KEY)).toBe("en");
-    expect(switcher?.getAttribute("aria-pressed")).toBe("true");
+    expect(switcher?.getAttribute("aria-pressed")).toBeNull();
+    expect(switcher?.dataset.uiLocale).toBe("en");
     expect(document.title).toContain("The Rare Names Party Game");
     expect(root.querySelector("#btn-how-to-play")?.textContent).toContain("How to play?");
     expect(root.querySelector("#btn-solo-quick-play")?.textContent).toContain("Play Solo vs. Bots");
