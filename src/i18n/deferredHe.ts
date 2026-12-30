@@ -443,6 +443,10 @@ export const deferredHeCatalog = {
   "lobby.custom.presetSpicy": "חריף 🌶️ ({count})",
   "lobby.custom.drawerTitle": "בחירת חוקים פעילים",
   "lobby.custom.guestPreviewPrefix": "אורחים יראו בסיכום הלובי: ",
+  "lobby.custom.countrySwitchNotice":
+    "הוחלף ל{country} — נשמרו {selected} מתוך {total} חוקים משותפים.",
+  "lobby.custom.countrySwitchSelectAll": "בחר את כל החוקים",
+  "lobby.custom.countrySwitchDismiss": "סגור הודעה",
   "lobby.rounds.legend": "מספר סיבובים",
   "lobby.rounds.3": "3 (מהיר)",
   "lobby.rounds.5": "5 (קלאסי)",

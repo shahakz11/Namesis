@@ -456,6 +456,10 @@ export const deferredEnCatalog: Record<DeferredTranslationKey, string> = {
   "lobby.custom.presetSpicy": "Spicy 🌶️ ({count})",
   "lobby.custom.drawerTitle": "Choose Active Rules",
   "lobby.custom.guestPreviewPrefix": "Guests will see in lobby summary: ",
+  "lobby.custom.countrySwitchNotice":
+    "Switched to {country} — kept {selected} of {total} shared rules.",
+  "lobby.custom.countrySwitchSelectAll": "Select all rules",
+  "lobby.custom.countrySwitchDismiss": "Dismiss notice",
   "lobby.rounds.legend": "Number of Rounds",
   "lobby.rounds.3": "3 (Quick)",
   "lobby.rounds.5": "5 (Classic)",
