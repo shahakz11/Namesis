@@ -74,6 +74,7 @@ import {
   type PeerStatus,
   type Player,
   type PlayerAvatar,
+  type ReactionEmoji,
   type ResultsAutoAdvanceSec,
   type RoomState,
   type RoundDurationSec,
@@ -101,6 +102,7 @@ import {
   KICK_ARMED_ROW_CLASS,
 } from "../components/kickPlayerButton";
 import { createRadioPillGroup, type RadioPillGroupView } from "../components/radioPillGroup";
+import { createReactionTray } from "../components/reactions";
 import { createRecoveryActionButton } from "../components/recoveryBanner";
 import {
   copyToClipboard,
@@ -184,6 +186,7 @@ export interface LobbyCallbacks {
   onUnblockAllPlayers?: () => void;
   onToggleRoomLock?: () => void;
   onStartGame: () => void;
+  onSendReaction?: (emoji: ReactionEmoji) => void;
   onNotify: (message: string) => void;
   onSwitchToParty?: () => void;
   onReconnect?: () => void;
@@ -2973,6 +2976,12 @@ export function createLobbyScreen(
 
   let main: HTMLElement;
   let soloAvatarControls: AvatarControlGroupView | null = null;
+  const reactionTray =
+    !soloMode && callbacks.onSendReaction
+      ? createReactionTray(callbacks.onSendReaction, {
+          id: "lobby-reaction-tray",
+        })
+      : null;
 
   if (soloMode) {
     const initialSoloPlayer = Object.values(initialRoom.players).find((p) => p.isHost) ?? null;
@@ -3128,8 +3137,20 @@ export function createLobbyScreen(
     );
 
     const rightColumn = isSpectator
-      ? el("div", { className: "space-y-5" }, settingsCard, playersCard)
-      : el("div", { className: "space-y-5" }, playersCard, settingsCard);
+      ? el(
+          "div",
+          { className: "space-y-5" },
+          settingsCard,
+          reactionTray?.element ?? null,
+          playersCard,
+        )
+      : el(
+          "div",
+          { className: "space-y-5" },
+          playersCard,
+          reactionTray?.element ?? null,
+          settingsCard,
+        );
 
     const inviteColumn = el("div", { className: "lg:col-span-5" }, inviteCard);
     const rightColumnWrapper = el("div", { className: "lg:col-span-7" }, rightColumn);
@@ -3600,6 +3621,7 @@ export function createLobbyScreen(
         customPresetCopiedTimer = null;
       }
       kickConfirmController.dispose();
+      reactionTray?.dispose();
       invitePanel?.dispose();
     },
   };
