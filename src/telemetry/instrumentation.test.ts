@@ -4,8 +4,8 @@ import {
   __getRumQueueSnapshotForTests,
   __resetRumForTests,
   initRumTelemetry,
-  setRumScreenPhase,
 } from "@/telemetry/rum";
+import { setRumScreenPhase } from "@/telemetry/rumState";
 import { createLazyModuleLoader } from "@/ui/lazyModules";
 
 describe("RUM instrumentation for lazy modules and name-insights shards", () => {
