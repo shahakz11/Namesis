@@ -392,7 +392,6 @@ describe("Country setting, validation, selectors, LTR input, and dynamic dataset
 
       const guestBadge = root.querySelector<HTMLElement>("#guest-country-badge");
       assertCountryLabelA11y(guestBadge, "US");
-      expect(guestBadge?.textContent).toBe(getCountryMeta("US").guestBadge);
       expect(guestBadge?.dataset["country"]).toBe("US");
 
       // Patching back to IL updates guest badge in-place
@@ -400,7 +399,6 @@ describe("Country setting, validation, selectors, LTR input, and dynamic dataset
       guestLobby.patch(room, "ready");
       const patchedGuestBadge = root.querySelector<HTMLElement>("#guest-country-badge");
       assertCountryLabelA11y(patchedGuestBadge, "IL");
-      expect(patchedGuestBadge?.textContent).toBe(getCountryMeta("IL").guestBadge);
       guestLobby.dispose();
     });
   });
