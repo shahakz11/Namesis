@@ -18,13 +18,38 @@ interface MockGain {
   connect: ReturnType<typeof vi.fn>;
 }
 
+type MockAudioState = AudioContextState | "interrupted";
+
 class MockAudioContext {
   static instances: MockAudioContext[] = [];
-  state: AudioContextState = "suspended";
+  state: MockAudioState = "suspended";
   currentTime = 1.5;
   destination = {};
   oscillators: MockOscillator[] = [];
   gains: MockGain[] = [];
+  stateChangeListeners = new Set<EventListener>();
+
+  addEventListener = vi.fn((type: string, listener: EventListener) => {
+    if (type === "statechange") {
+      this.stateChangeListeners.add(listener);
+    }
+  });
+
+  removeEventListener = vi.fn((type: string, listener: EventListener) => {
+    if (type === "statechange") {
+      this.stateChangeListeners.delete(listener);
+    }
+  });
+
+  dispatchStateChange(nextState?: MockAudioState): void {
+    if (nextState !== undefined) {
+      this.state = nextState;
+    }
+    const ev = new Event("statechange");
+    for (const listener of [...this.stateChangeListeners]) {
+      listener(ev);
+    }
+  }
 
   resume = vi.fn(() => {
     this.state = "running";
@@ -67,12 +92,14 @@ class MockAudioContext {
 }
 
 const originalAudioContext = (globalThis as Record<string, unknown>)["AudioContext"];
+const originalWebkitAudioContext = (globalThis as Record<string, unknown>)["webkitAudioContext"];
 
 describe("SoundController (Web Audio synthesizer)", () => {
   beforeEach(() => {
     MockAudioContext.instances = [];
     localStorage.clear();
     (globalThis as Record<string, unknown>)["AudioContext"] = MockAudioContext;
+    delete (globalThis as Record<string, unknown>)["webkitAudioContext"];
   });
 
   afterEach(() => {
@@ -80,6 +107,11 @@ describe("SoundController (Web Audio synthesizer)", () => {
       delete (globalThis as Record<string, unknown>)["AudioContext"];
     } else {
       (globalThis as Record<string, unknown>)["AudioContext"] = originalAudioContext;
+    }
+    if (originalWebkitAudioContext === undefined) {
+      delete (globalThis as Record<string, unknown>)["webkitAudioContext"];
+    } else {
+      (globalThis as Record<string, unknown>)["webkitAudioContext"] = originalWebkitAudioContext;
     }
     vi.restoreAllMocks();
   });
@@ -213,6 +245,98 @@ describe("SoundController (Web Audio synthesizer)", () => {
     expect(ctrl.isMuted()).toBe(true);
     expect(() => ctrl.toggleMuted()).not.toThrow();
     expect(ctrl.isMuted()).toBe(false);
+    ctrl.dispose();
+  });
+
+  it("resumes an interrupted AudioContext on unlock() and play()", () => {
+    const ctrl = createSoundController();
+    ctrl.unlock();
+    const ctx = MockAudioContext.instances[0]!;
+    expect(ctx.resume).toHaveBeenCalledTimes(1);
+    expect(ctrl.getState()).toBe("running");
+
+    // Simulate iOS Safari interruption -> recover via unlock()
+    ctx.dispatchStateChange("interrupted");
+    expect(ctrl.getState()).toBe("interrupted");
+    ctrl.unlock();
+    expect(ctx.resume).toHaveBeenCalledTimes(2);
+    expect(ctrl.getState()).toBe("running");
+
+    // Simulate second iOS Safari interruption -> recover via play()
+    ctx.dispatchStateChange("interrupted");
+    const oscBefore = ctx.oscillators.length;
+    ctrl.play("join");
+    expect(ctx.resume).toHaveBeenCalledTimes(3);
+    expect(ctrl.getState()).toBe("running");
+    expect(ctx.oscillators.length).toBeGreaterThan(oscBefore);
+
+    ctrl.dispose();
+  });
+
+  it("falls back to webkitAudioContext when AudioContext is unavailable and plays all 9 cues", () => {
+    delete (globalThis as Record<string, unknown>)["AudioContext"];
+    (globalThis as Record<string, unknown>)["webkitAudioContext"] = MockAudioContext;
+
+    const ctrl = createSoundController();
+    ctrl.unlock();
+    expect(MockAudioContext.instances).toHaveLength(1);
+    const ctx = MockAudioContext.instances[0]!;
+    expect(ctx.resume).toHaveBeenCalledTimes(1);
+    expect(ctrl.getState()).toBe("running");
+
+    for (const cue of ALL_AUDIO_CUES) {
+      const beforeCount = ctx.oscillators.length;
+      expect(() => ctrl.play(cue)).not.toThrow();
+      expect(ctx.oscillators.length).toBeGreaterThan(beforeCount);
+    }
+
+    ctrl.dispose();
+  });
+
+  it("notifies onStateChange subscribers on statechange events and detaches listener on dispose()", () => {
+    const ctrl = createSoundController();
+    expect(ctrl.getState()).toBe("uninitialized");
+
+    const seen: string[] = [];
+    const unsubscribe = ctrl.onStateChange((state) => {
+      seen.push(state);
+    });
+
+    ctrl.unlock();
+    const ctx = MockAudioContext.instances[0]!;
+    expect(ctx.addEventListener).toHaveBeenCalledWith("statechange", expect.any(Function));
+    expect(seen).toEqual(["running"]);
+
+    ctx.dispatchStateChange("interrupted");
+    expect(seen).toEqual(["running", "interrupted"]);
+
+    ctx.dispatchStateChange("suspended");
+    expect(seen).toEqual(["running", "interrupted", "suspended"]);
+
+    unsubscribe();
+    ctx.dispatchStateChange("running");
+    expect(seen).toEqual(["running", "interrupted", "suspended"]);
+
+    ctrl.dispose();
+    expect(ctx.removeEventListener).toHaveBeenCalledWith("statechange", expect.any(Function));
+    expect(ctx.stateChangeListeners.size).toBe(0);
+  });
+
+  it("handles resume() errors and throwing statechange subscribers gracefully", () => {
+    const ctrl = createSoundController();
+    ctrl.onStateChange(() => {
+      throw new Error("subscriber failure");
+    });
+
+    ctrl.unlock();
+    const ctx = MockAudioContext.instances[0]!;
+    ctx.resume.mockImplementationOnce(() => {
+      throw new Error("NotAllowedError");
+    });
+    ctx.dispatchStateChange("interrupted");
+
+    expect(() => ctrl.unlock()).not.toThrow();
+    expect(() => ctrl.play("submit")).not.toThrow();
     ctrl.dispose();
   });
 });

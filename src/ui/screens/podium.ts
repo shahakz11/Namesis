@@ -82,17 +82,17 @@ import type { NameInsightCandidate, NameInsightsCardHandle } from "../components
 import { createReactionTray } from "../components/reactions";
 import { getNonValidStatusBadge, getRarityTierBadge } from "../components/roundBadges";
 import { createSoloCareerStrip } from "../components/soloCareerStrip";
+import { triggerConfetti } from "../confetti";
 import {
   el,
   formatCount,
   formatNumber,
   icon,
   isReducedMotion,
-  mutateContainerPreservingFocus,
-  shareOrCopy,
   transferFocusIfContained,
-  triggerConfetti,
 } from "../dom";
+import { mutateContainerPreservingFocus } from "../domFocus";
+import { shareOrCopy } from "../domShare";
 import { nameInsightsCardLoader } from "../lazyModules";
 import type { DailyHubTab } from "../modals";
 import type { PwaInstallMode } from "../pwaInstall";
