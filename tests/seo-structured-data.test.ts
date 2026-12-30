@@ -87,7 +87,7 @@ describe("index.html SEO structured data and hreflang metadata", () => {
     const verificationMeta = doc.head.querySelector('meta[name="google-site-verification"]');
 
     expect(verificationMeta?.getAttribute("content")).toBe(
-      "6RdnFoG7vTSygpWTnMPPCxoxgDWT16Dn8CbpmNGobxE",
+      "keuJTaGxHARTJwwS9owP40EOys-jh3GVugyeCd7WvYc",
     );
   });
 });
