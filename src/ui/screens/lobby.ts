@@ -15,6 +15,7 @@ import {
   ChevronLeft,
   Crown,
   Eye,
+  Link2,
   Lock,
   Pencil,
   Play,
@@ -40,6 +41,16 @@ import {
   normalizeCustomConstraintPool,
 } from "@/engine/constraints";
 import { getLocale, getLocaleDir, t, tLocale, type UiLocale } from "@/i18n";
+import {
+  buildRulePresetUrl,
+  deleteRulePreset,
+  loadRulePresets,
+  MAX_RULE_PRESET_NAME_LENGTH,
+  MAX_SAVED_RULE_PRESETS_PER_COUNTRY,
+  type SavedRulePreset,
+  saveRulePreset,
+} from "@/network/rulePresets";
+import { detectSafeBaseUrl } from "@/network/url";
 
 import {
   type AppRole,
@@ -91,6 +102,7 @@ import {
 import { createRadioPillGroup, type RadioPillGroupView } from "../components/radioPillGroup";
 import { createRecoveryActionButton } from "../components/recoveryBanner";
 import {
+  copyToClipboard,
   el,
   formatCount,
   icon,
@@ -179,6 +191,7 @@ export interface LobbyOptions {
   blockedPlayers?: readonly BlockedPlayerInfo[];
   spectatorAvatar?: PlayerAvatar;
   locale?: UiLocale;
+  initialPresetName?: string;
 }
 
 export interface LobbyView {
@@ -1347,6 +1360,15 @@ export function createLobbyScreen(
   let customPoolCountBadge: HTMLElement | null = null;
   let customPoolGuardrail: HTMLElement | null = null;
   let customPoolGuestPreviewBadge: HTMLElement | null = null;
+  let customPresetNameInput: HTMLInputElement | null = null;
+  let customPresetCountLabel: HTMLElement | null = null;
+  let customPresetCopiedPill: HTMLElement | null = null;
+  let customPresetFeedbackEl: HTMLElement | null = null;
+  let customPresetChipsList: HTMLElement | null = null;
+  let customPresetCopiedTimer: number | null = null;
+  let renderSavedPresetChips:
+    | ((country: CountryCode, activePool: readonly ConstraintId[]) => void)
+    | null = null;
   const customRuleItems = new Map<
     ConstraintId,
     {
@@ -1514,6 +1536,8 @@ export function createLobbyScreen(
       const showGuardrail = customGuardrailTriggered || normalized.length === 0;
       customPoolGuardrail.hidden = !showGuardrail;
     }
+
+    renderSavedPresetChips?.(country, normalized);
 
     for (const [id, item] of customRuleItems) {
       const checked = selectedSet.has(id);
@@ -1796,6 +1820,331 @@ export function createLobbyScreen(
       className: "text-amber-300 font-semibold",
     });
 
+    const showPresetFeedback = (message: string, isError = false): void => {
+      if (!customPresetFeedbackEl) return;
+      customPresetFeedbackEl.textContent = message;
+      customPresetFeedbackEl.className = isError
+        ? "text-xs font-semibold text-rose-300"
+        : "text-xs font-semibold text-amber-200";
+      customPresetFeedbackEl.hidden = !message;
+    };
+
+    const flashPresetLinkCopied = (): void => {
+      if (customPresetCopiedTimer !== null) {
+        window.clearTimeout(customPresetCopiedTimer);
+        customPresetCopiedTimer = null;
+      }
+      if (customPresetCopiedPill) {
+        customPresetCopiedPill.hidden = false;
+      }
+      customPresetCopiedTimer = window.setTimeout(() => {
+        customPresetCopiedTimer = null;
+        if (!disposed && customPresetCopiedPill) {
+          customPresetCopiedPill.hidden = true;
+        }
+      }, 2500);
+    };
+
+    const copyRulePresetLink = async (
+      ruleIds: readonly ConstraintId[],
+      presetName?: string,
+    ): Promise<void> => {
+      const country = getRoomCountry();
+      const shareBase = initialBaseUrl || detectSafeBaseUrl() || "";
+      const url = buildRulePresetUrl(shareBase, {
+        country,
+        ruleIds: [...ruleIds],
+        name: presetName?.trim() || undefined,
+      });
+      if (!url) {
+        showPresetFeedback(t("lobby.custom.linkCopyError"), true);
+        callbacks.onNotify(t("lobby.custom.linkCopyError"));
+        return;
+      }
+      const copied = await copyToClipboard(url);
+      if (disposed) return;
+      if (copied) {
+        showPresetFeedback("");
+        flashPresetLinkCopied();
+        announcePolite(t("lobby.custom.linkCopiedToast"));
+        callbacks.onNotify(t("lobby.custom.linkCopiedToast"));
+      } else {
+        showPresetFeedback(t("lobby.custom.linkCopyError"), true);
+        callbacks.onNotify(t("lobby.custom.linkCopyError"));
+      }
+    };
+
+    const isSameRuleSet = (a: readonly ConstraintId[], b: readonly ConstraintId[]): boolean => {
+      if (a.length !== b.length) return false;
+      const setB = new Set<ConstraintId>(b);
+      return a.every((id) => setB.has(id));
+    };
+
+    customPresetCountLabel = el("span", {
+      id: "custom-presets-count-label",
+      className: "text-[11px] font-semibold text-slate-400 tabular-nums",
+    });
+
+    customPresetNameInput = el("input", {
+      id: "inp-custom-preset-name",
+      className:
+        "flex-1 min-w-[160px] min-h-[44px] rounded-xl bg-slate-950/85 border border-slate-700/80 px-3.5 py-2 text-sm text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-amber-400 focus:border-amber-400/70 transition",
+      attrs: {
+        type: "text",
+        maxlength: String(MAX_RULE_PRESET_NAME_LENGTH),
+        placeholder: t("lobby.custom.presetNamePlaceholder"),
+        "aria-label": t("lobby.custom.presetNameAria"),
+        value: options?.initialPresetName ?? "",
+      },
+      on: {
+        input: () => {
+          showPresetFeedback("");
+        },
+        keydown: (ev: KeyboardEvent) => {
+          if (ev.key === "Enter") {
+            ev.preventDefault();
+            saveCustomPresetBtn.click();
+          }
+        },
+      },
+    });
+
+    const saveCustomPresetBtn = el("button", {
+      id: "btn-save-custom-preset",
+      className:
+        "min-h-[44px] px-4 py-2 rounded-full bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-extrabold transition active:scale-95 shrink-0",
+      text: t("lobby.custom.savePreset"),
+      attrs: { type: "button" },
+      on: {
+        click: () => {
+          const country = getRoomCountry();
+          const currentPool = normalizeCustomConstraintPool(
+            currentRoom.settings.customConstraintPool,
+            country,
+          );
+          const rawName = customPresetNameInput?.value ?? "";
+          const result = saveRulePreset({
+            name: rawName,
+            country,
+            ruleIds: currentPool,
+          });
+          if (!result.saved) {
+            const msg =
+              result.reason === "limit_reached"
+                ? t("lobby.custom.limitReachedError", { max: MAX_SAVED_RULE_PRESETS_PER_COUNTRY })
+                : result.reason === "empty_rules"
+                  ? t("lobby.custom.guardrail")
+                  : t("lobby.custom.invalidNameError");
+            showPresetFeedback(msg, true);
+            announcePolite(msg);
+            return;
+          }
+          if (customPresetNameInput) {
+            customPresetNameInput.value = result.saved.name;
+          }
+          showPresetFeedback("");
+          renderSavedPresetChips?.(country, currentPool);
+          const toastMsg = t("lobby.custom.savedToast", {
+            name: result.saved.name,
+            count: result.saved.ruleIds.length,
+          });
+          announcePolite(toastMsg);
+          callbacks.onNotify(toastMsg);
+        },
+      },
+    });
+
+    const copyCustomPresetLinkBtn = el(
+      "button",
+      {
+        id: "btn-copy-custom-preset-link",
+        className:
+          "min-h-[44px] px-3.5 py-2 rounded-full bg-indigo-950/75 border border-indigo-400/40 hover:bg-indigo-900/75 text-indigo-200 text-xs font-bold inline-flex items-center justify-center gap-1.5 transition active:scale-95 shrink-0",
+        attrs: { type: "button" },
+        on: {
+          click: () => {
+            const country = getRoomCountry();
+            const currentPool = normalizeCustomConstraintPool(
+              currentRoom.settings.customConstraintPool,
+              country,
+            );
+            void copyRulePresetLink(currentPool, customPresetNameInput?.value);
+          },
+        },
+      },
+      icon(Link2, "w-4 h-4 shrink-0"),
+      el("span", { text: t("lobby.custom.copyLink") }),
+    );
+
+    customPresetCopiedPill = el(
+      "span",
+      {
+        id: "custom-preset-copied-pill",
+        className:
+          "min-h-[36px] px-3 py-1 rounded-full bg-amber-500/15 border border-amber-400/40 text-amber-200 text-xs font-bold inline-flex items-center gap-1.5 shrink-0",
+        attrs: { hidden: true, role: "status", "aria-live": "polite" },
+      },
+      icon(Check, "w-3.5 h-3.5 text-amber-300 shrink-0"),
+      el("span", { text: t("lobby.custom.linkCopied") }),
+    );
+
+    customPresetFeedbackEl = el("p", {
+      id: "custom-preset-feedback",
+      className: "text-xs font-semibold text-rose-300",
+      attrs: { hidden: true, role: "status", "aria-live": "polite" },
+    });
+
+    customPresetChipsList = el("div", {
+      id: "custom-preset-chips-list",
+      className: "flex flex-wrap items-center gap-2",
+    });
+
+    renderSavedPresetChips = (country: CountryCode, activePool: readonly ConstraintId[]): void => {
+      const presets: SavedRulePreset[] = loadRulePresets(country);
+      if (customPresetCountLabel) {
+        customPresetCountLabel.textContent =
+          presets.length > 0
+            ? t("lobby.custom.presetsCount", {
+                count: presets.length,
+                max: MAX_SAVED_RULE_PRESETS_PER_COUNTRY,
+              })
+            : "";
+      }
+      if (!customPresetChipsList) return;
+      if (presets.length === 0) {
+        customPresetChipsList.replaceChildren(
+          el("p", {
+            id: "custom-presets-empty-hint",
+            className: "text-xs text-slate-400",
+            text: t("lobby.custom.emptyState"),
+          }),
+        );
+        return;
+      }
+
+      const chips = presets.map((preset) => {
+        const isActive = isSameRuleSet(preset.ruleIds, activePool);
+        const applyBtn = el(
+          "button",
+          {
+            className: isActive
+              ? "min-h-[44px] ps-3.5 pe-2 text-xs font-bold text-amber-200 hover:text-white transition inline-flex items-center gap-1"
+              : "min-h-[44px] ps-3.5 pe-2 text-xs font-bold text-slate-200 hover:text-white transition inline-flex items-center gap-1",
+            attrs: { type: "button", "aria-pressed": String(isActive) },
+            dataset: { presetApplyId: preset.id },
+            on: {
+              click: () => {
+                if (customPresetNameInput) {
+                  customPresetNameInput.value = preset.name;
+                }
+                showPresetFeedback("");
+                applyCustomPoolUpdate(preset.ruleIds);
+                announcePolite(
+                  t("lobby.custom.srApplied", {
+                    name: preset.name,
+                    count: preset.ruleIds.length,
+                  }),
+                );
+              },
+            },
+          },
+          el("bdi", { text: preset.name }),
+          el("span", {
+            className: isActive ? "text-amber-300/90 tabular-nums" : "text-slate-400 tabular-nums",
+            text: `(${preset.ruleIds.length})`,
+          }),
+        );
+
+        const shareBtn = el(
+          "button",
+          {
+            className:
+              "min-h-[44px] min-w-[44px] inline-flex items-center justify-center text-slate-300 hover:text-white transition",
+            attrs: {
+              type: "button",
+              "aria-label": t("lobby.custom.chipShareAria", { name: preset.name }),
+            },
+            dataset: { presetShareId: preset.id },
+            on: {
+              click: () => {
+                void copyRulePresetLink(preset.ruleIds, preset.name);
+              },
+            },
+          },
+          icon(Link2, "w-3.5 h-3.5"),
+        );
+
+        const deleteBtn = el(
+          "button",
+          {
+            className:
+              "min-h-[44px] min-w-[44px] pe-1 inline-flex items-center justify-center text-slate-400 hover:text-rose-300 transition",
+            attrs: {
+              type: "button",
+              "aria-label": t("lobby.custom.chipDeleteAria", { name: preset.name }),
+            },
+            dataset: { presetDeleteId: preset.id },
+            on: {
+              click: () => {
+                deleteRulePreset(preset.id, country);
+                const latestPool = normalizeCustomConstraintPool(
+                  currentRoom.settings.customConstraintPool,
+                  country,
+                );
+                renderSavedPresetChips?.(country, latestPool);
+                announcePolite(t("lobby.custom.srDeleted", { name: preset.name }));
+              },
+            },
+          },
+          icon(X, "w-3.5 h-3.5"),
+        );
+
+        return el(
+          "div",
+          {
+            className: isActive
+              ? "inline-flex items-center rounded-full bg-amber-500/20 border border-amber-400/50 transition"
+              : "inline-flex items-center rounded-full bg-slate-800/85 border border-slate-700/80 hover:border-slate-500 transition",
+            dataset: { presetChipId: preset.id, presetActive: String(isActive) },
+          },
+          applyBtn,
+          shareBtn,
+          deleteBtn,
+        );
+      });
+
+      customPresetChipsList.replaceChildren(...chips);
+    };
+
+    const customPresetsPanel = el(
+      "div",
+      {
+        id: "custom-presets-panel",
+        className:
+          "rounded-2xl bg-slate-900/75 border border-slate-700/70 p-3 sm:p-3.5 space-y-2.5",
+      },
+      el(
+        "div",
+        { className: "flex items-center justify-between gap-2" },
+        el("span", {
+          id: "custom-presets-heading",
+          className: "text-xs font-bold text-slate-300",
+          text: t("lobby.custom.presetsHeading"),
+        }),
+        customPresetCountLabel,
+      ),
+      el(
+        "div",
+        { className: "flex flex-wrap items-center gap-2" },
+        customPresetNameInput,
+        saveCustomPresetBtn,
+        copyCustomPresetLinkBtn,
+        customPresetCopiedPill,
+      ),
+      customPresetFeedbackEl,
+      customPresetChipsList,
+    );
+
     customRuleListContainer = el("div", {
       id: "custom-rule-list-container",
       className: "space-y-4",
@@ -1878,16 +2227,21 @@ export function createLobbyScreen(
           customPresetSpicyBtn,
         ),
       ),
+      customPresetsPanel,
       customPoolGuardrail,
       customRuleListContainer,
       el(
         "div",
         {
           id: "custom-pool-guest-preview",
-          className: "pt-2.5 border-t border-slate-700/60 text-xs text-slate-400",
+          className:
+            "pt-2.5 border-t border-slate-700/60 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400",
         },
-        t("lobby.custom.guestPreviewPrefix"),
-        customPoolGuestPreviewBadge,
+        el("span", {}, t("lobby.custom.guestPreviewPrefix"), customPoolGuestPreviewBadge),
+        el("span", {
+          className: "text-slate-400",
+          text: t("lobby.custom.shareFooterHint"),
+        }),
       ),
     );
     syncCustomDrawer(initialMode, initialRoom.settings.customConstraintPool);
@@ -2998,6 +3352,10 @@ export function createLobbyScreen(
       }
       flushHostNickChange();
       clearBlockedRefreshTimer();
+      if (customPresetCopiedTimer !== null) {
+        window.clearTimeout(customPresetCopiedTimer);
+        customPresetCopiedTimer = null;
+      }
       kickConfirmController.dispose();
       invitePanel?.dispose();
     },

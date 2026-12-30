@@ -85,7 +85,6 @@ import { createScorecardShareButton } from "../components/scorecardShareButton";
 import { createSoloCareerStrip } from "../components/soloCareerStrip";
 import { triggerConfetti } from "../confetti";
 import {
-  decorativeSeparator,
   el,
   formatCount,
   formatNumber,
@@ -96,6 +95,7 @@ import {
 import { mutateContainerPreservingFocus } from "../domFocus";
 import { shareOrCopy } from "../domShare";
 import { nameInsightsCardLoader } from "../lazyModules";
+import type { DailyHubTab } from "../modals";
 import type { PwaInstallMode } from "../pwaInstall";
 
 export interface PodiumCallbacks {
@@ -103,6 +103,7 @@ export interface PodiumCallbacks {
   onReturnHome: () => void;
   onNotify: (message: string) => void;
   onPlayCue: (cue: AudioCue) => void;
+  onOpenDailyHub?: (initialTab: DailyHubTab) => void;
   onKickPlayer?: (playerId: string) => void;
   onSendReaction?: (emoji: ReactionEmoji) => void;
   onInstallClick?: () => void;
@@ -117,6 +118,7 @@ export interface PodiumDailyChallengeInfo {
   bestStreak: number;
   rounds: readonly DailyRoundOutcome[];
   challenger?: DailyChallengeDeepLink | null;
+  isArchive?: boolean;
 }
 
 export interface PodiumOptions {
@@ -683,6 +685,7 @@ export function createPodiumScreen(
         }) ?? cleanShareUrl)
       : cleanShareUrl;
     const activeLocale = options.locale ?? getLocale();
+    const isArchiveDaily = Boolean(dailyChallenge?.isArchive);
     const summary = dailyChallenge
       ? formatShareSummary(
           room,
@@ -692,9 +695,10 @@ export function createPodiumScreen(
             soloPlayerId: localPlayerId,
             dailyChallenge: {
               puzzleNumber: dailyChallenge.puzzleNumber,
-              streak: dailyChallenge.streak,
+              streak: isArchiveDaily ? 0 : dailyChallenge.streak,
               rounds: dailyChallenge.rounds,
               score: dailyChallenge.score,
+              isArchive: isArchiveDaily,
             },
           },
           calibration,
@@ -770,7 +774,7 @@ export function createPodiumScreen(
             soloPlayerId: localPlayerId,
             dailyChallenge: {
               puzzleNumber: dailyChallenge.puzzleNumber,
-              streak: dailyChallenge.streak,
+              streak: dailyChallenge.isArchive ? 0 : dailyChallenge.streak,
               rounds: dailyChallenge.rounds,
               score: dailyChallenge.score,
             },
@@ -805,6 +809,7 @@ export function createPodiumScreen(
   const activeUiLocale = options.locale ?? getLocale();
   const country = room.settings.country ?? DEFAULT_COUNTRY_CODE;
   const timezoneLabel = getDailyTimezoneLabel(country, activeUiLocale);
+  const isArchiveDaily = Boolean(dailyChallenge?.isArchive);
 
   let dailySummaryCard: HTMLElement | null = null;
   if (dailyChallenge) {
@@ -812,20 +817,63 @@ export function createPodiumScreen(
       dailyChallenge.streak === 1
         ? t("home.dailyStreakOne")
         : t("home.dailyStreakMany", { count: formatNumber(dailyChallenge.streak) });
-    const countdownEl = el("bdi", {
-      id: "podium-daily-countdown",
-      className: "font-black text-amber-200 tabular-nums",
-      attrs: { dir: "ltr" },
-      text: formatDailyCountdown(getMsUntilNextDailyReset(undefined, country)),
-    });
 
-    if (typeof window !== "undefined") {
-      dailyCountdownInterval = window.setInterval(() => {
-        countdownEl.textContent = formatDailyCountdown(
-          getMsUntilNextDailyReset(undefined, country),
-        );
-      }, 1_000);
+    let countdownRow: HTMLElement | null = null;
+    if (!isArchiveDaily) {
+      const countdownEl = el("bdi", {
+        id: "podium-daily-countdown",
+        className: "font-black text-amber-200 tabular-nums",
+        attrs: { dir: "ltr" },
+        text: formatDailyCountdown(getMsUntilNextDailyReset(undefined, country)),
+      });
+
+      if (typeof window !== "undefined") {
+        dailyCountdownInterval = window.setInterval(() => {
+          countdownEl.textContent = formatDailyCountdown(
+            getMsUntilNextDailyReset(undefined, country),
+          );
+        }, 1_000);
+      }
+
+      countdownRow = el(
+        "span",
+        {
+          className:
+            "inline-flex flex-wrap items-center justify-center gap-1.5 text-slate-300 leading-snug",
+        },
+        icon(Clock, "w-3.5 h-3.5 text-amber-300 shrink-0"),
+        el("span", { text: t("home.dailyNextIn") }),
+        countdownEl,
+        el("span", {
+          className: "text-slate-400",
+          text: timezoneLabel,
+          attrs: { lang: activeUiLocale, dir: getLocaleDir(activeUiLocale) },
+        }),
+      );
     }
+
+    const dailyStatusPill = isArchiveDaily
+      ? el(
+          "span",
+          {
+            id: "podium-daily-archive-pill",
+            className:
+              "inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-400/40 text-emerald-300 text-xs font-bold",
+          },
+          el("span", { text: t("modals.daily.archiveCompleted") }),
+        )
+      : dailyChallenge.streak > 0
+        ? el(
+            "span",
+            {
+              id: "podium-daily-streak-pill",
+              className:
+                "inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-500/15 border border-amber-400/40 text-amber-300 text-xs font-bold",
+            },
+            icon(Flame, "w-3.5 h-3.5 text-amber-400 shrink-0"),
+            el("span", { text: streakText }),
+          )
+        : null;
 
     dailySummaryCard = el(
       "section",
@@ -852,22 +900,11 @@ export function createPodiumScreen(
             el("bdi", { attrs: { dir: "ltr" }, text: `#${dailyChallenge.puzzleNumber}` }),
           ),
         ),
-        dailyChallenge.streak > 0
-          ? el(
-              "span",
-              {
-                id: "podium-daily-streak-pill",
-                className:
-                  "inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-500/15 border border-amber-400/40 text-amber-300 text-xs font-bold",
-              },
-              icon(Flame, "w-3.5 h-3.5 text-amber-400 shrink-0"),
-              el("span", { text: streakText }),
-            )
-          : null,
+        dailyStatusPill,
       ),
       el(
         "div",
-        { className: "rounded-2xl bg-slate-950/55 border border-amber-400/25 p-3.5 space-y-2" },
+        { className: "rounded-2xl bg-slate-950/55 border border-amber-400/25 p-3.5 space-y-2.5" },
         createDailyRarityGrid({
           tag: "div",
           id: "podium-daily-rarity-grid",
@@ -877,24 +914,12 @@ export function createPodiumScreen(
         }),
         el(
           "div",
-          { className: "flex items-center justify-center gap-3 flex-wrap text-xs sm:text-sm" },
+          { className: "flex flex-col items-center justify-center gap-1.5 text-xs sm:text-sm" },
           el("span", {
             className: "font-black text-amber-300 tabular-nums",
             text: t("podium.trophyScore", { score: formatNumber(dailyChallenge.score) }),
           }),
-          decorativeSeparator(),
-          el(
-            "span",
-            { className: "inline-flex items-center gap-1.5 text-slate-300" },
-            icon(Clock, "w-3.5 h-3.5 text-amber-300 shrink-0"),
-            el("span", { text: t("home.dailyNextIn") }),
-            countdownEl,
-            el("span", {
-              className: "text-slate-400",
-              text: `(${timezoneLabel})`,
-              attrs: { lang: activeUiLocale, dir: getLocaleDir(activeUiLocale) },
-            }),
-          ),
+          countdownRow,
         ),
       ),
       dailyChallenge.challenger
@@ -1522,7 +1547,12 @@ export function createPodiumScreen(
       },
       {
         itemSelector: 'button[data-kick-btn="true"]',
-        fallbacks: [playAgainOrWaiting, shareBtn, homeBtn],
+        fallbacks: [
+          playAgainOrWaiting,
+          ...(shareBtn ? [shareBtn] : []),
+          ...(dailyHubBtn ? [dailyHubBtn] : []),
+          homeBtn,
+        ],
       },
     );
     kickConfirmController.applyFocus(extraStandingsList, focusConfirmForId, focusKickForId);
@@ -1530,30 +1560,56 @@ export function createPodiumScreen(
 
   const roundRecapAccordion = buildRoundRecapAccordion(room, localPlayerId, activeUiLocale);
 
-  // Share Scorecard Image + Share WhatsApp Summary + Play Again + Home Actions
-  const shareImageBtn = createScorecardShareButton({
-    id: "btn-share-scorecard-image",
-    label: dailyChallenge ? t("podium.shareDailyImage") : t("podium.shareScorecardImage"),
-    variant: dailyChallenge ? "daily" : "podium",
-    onClick: shareScorecardImageAction,
-  });
+  // Share Scorecard Image + Share WhatsApp Summary (non-daily modes only; Daily mode uses #btn-daily-podium-share-image & #btn-daily-podium-share)
+  const shareImageBtn = dailyChallenge
+    ? null
+    : createScorecardShareButton({
+        id: "btn-share-scorecard-image",
+        label: t("podium.shareScorecardImage"),
+        variant: "podium",
+        onClick: shareScorecardImageAction,
+      });
 
-  const shareBtn = el(
-    "button",
-    {
-      id: "btn-share-summary",
-      className:
-        "w-full min-h-[52px] rounded-2xl bg-emerald-700 hover:bg-emerald-800 border border-emerald-300/40 text-white font-black text-base px-5 inline-flex items-center justify-center gap-2 transition",
-      attrs: { type: "button" },
-      on: {
-        click: () => void shareSummaryAction(),
-      },
-    },
-    icon(Share2, "w-5 h-5"),
-    el("span", {
-      text: dailyChallenge ? t("podium.shareDailyWhatsapp") : t("podium.shareResultsWhatsapp"),
-    }),
-  );
+  const shareBtn = dailyChallenge
+    ? null
+    : el(
+        "button",
+        {
+          id: "btn-share-summary",
+          className:
+            "w-full min-h-[52px] rounded-2xl bg-emerald-700 hover:bg-emerald-800 border border-emerald-300/40 text-white font-black text-base px-5 inline-flex items-center justify-center gap-2 transition",
+          attrs: { type: "button" },
+          on: {
+            click: () => void shareSummaryAction(),
+          },
+        },
+        icon(Share2, "w-5 h-5"),
+        el("span", {
+          text: t("podium.shareResultsWhatsapp"),
+        }),
+      );
+
+  const dailyHubBtn =
+    dailyChallenge && callbacks.onOpenDailyHub
+      ? el(
+          "button",
+          {
+            id: "btn-podium-daily-hub",
+            className:
+              "w-full min-h-[52px] rounded-2xl bg-slate-900/75 hover:bg-slate-800/90 border border-amber-400/35 hover:border-amber-400/55 text-slate-100 font-black text-base px-5 inline-flex items-center justify-center gap-2 transition",
+            attrs: { type: "button" },
+            on: {
+              click: () => {
+                callbacks.onOpenDailyHub?.(isArchiveDaily ? "archive" : "stats");
+              },
+            },
+          },
+          icon(isArchiveDaily ? Calendar : ChartColumn, "w-5 h-5 text-amber-300 shrink-0"),
+          el("span", {
+            text: isArchiveDaily ? t("modals.daily.openArchiveBtn") : t("podium.dailyHubBtn"),
+          }),
+        )
+      : null;
 
   const playAgainOrWaiting = isHost
     ? el(
@@ -1615,15 +1671,17 @@ export function createPodiumScreen(
         "section",
         { className: "space-y-3 pt-1" },
         reactionTray?.element ?? null,
-        shareImageBtn.wrapper,
+        shareImageBtn?.wrapper ?? null,
         shareBtn,
+        dailyHubBtn,
         el("div", { className: "flex flex-col sm:flex-row gap-3" }, playAgainOrWaiting, homeBtn),
       )
     : el(
         "section",
         { className: "space-y-3 pt-1" },
-        shareImageBtn.wrapper,
+        shareImageBtn?.wrapper ?? null,
         shareBtn,
+        dailyHubBtn,
         reactionTray?.element ?? null,
         playAgainOrWaiting,
         el("div", { className: "flex justify-center pt-1" }, homeBtn),
