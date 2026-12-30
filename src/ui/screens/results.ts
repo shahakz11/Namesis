@@ -309,7 +309,7 @@ export function createResultsScreen(
           }
         })
         .catch(() => {
-          // Best-effort shard preload
+          // benign-catch: best-effort shard preload
         });
     }
   }
@@ -375,7 +375,7 @@ export function createResultsScreen(
           syncInspectButtonStyles(winnerInsights.getSelectedName());
         })
         .catch(() => {
-          // Non-fatal: results remain fully playable without insights card
+          // benign-catch: non-fatal insights card load failure; results remain playable
         });
     }
   }
@@ -882,6 +882,7 @@ export function createResultsScreen(
         renderShadowEvaluation(evaluation);
       })
       .catch(() => {
+        // benign-catch: shadow guess DB load failure handled via inline unavailable notice
         if (resultsDisposed) return;
         shadowResultsCard.replaceChildren(
           el(

@@ -815,6 +815,7 @@ export function createLobbyScreen(
                   lobbyAvatarPicker?.focusSelected();
                 })
                 .catch(() => {
+                  // benign-catch: avatar picker chunk failure handled via user notification
                   if (!disposed && isLobbyPickerOpen) {
                     isLobbyPickerOpen = false;
                     renderPlayerList(currentRoom);
@@ -1364,6 +1365,8 @@ export function createLobbyScreen(
   let rebuildCustomRuleDrawer: ((country: CountryCode) => void) | null = null;
   let customPoolCountBadge: HTMLElement | null = null;
   let customPoolGuardrail: HTMLElement | null = null;
+  let customPoolCountryNotice: HTMLElement | null = null;
+  let customPoolCountryNoticeText: HTMLElement | null = null;
   let customPoolGuestPreviewBadge: HTMLElement | null = null;
   let customPresetNameInput: HTMLInputElement | null = null;
   let customPresetCountLabel: HTMLElement | null = null;
@@ -1385,6 +1388,16 @@ export function createLobbyScreen(
     }
   >();
   let customGuardrailTriggered = false;
+  let lastCustomDrawerCountry: CountryCode = resolveGameCountry(initialRoom.settings.country);
+  let lastCustomDrawerPool: readonly ConstraintId[] = normalizeCustomConstraintPool(
+    initialRoom.settings.customConstraintPool,
+    lastCustomDrawerCountry,
+  );
+  let customCountrySwitchNotice: {
+    country: CountryCode;
+    selected: number;
+    total: number;
+  } | null = null;
   let allowSpectatorsSwitch: HTMLButtonElement | null = null;
   let finalRoundMultiplierSwitch: HTMLButtonElement | null = null;
   const spectatorSwitchBase =
@@ -1498,6 +1511,7 @@ export function createLobbyScreen(
   const applyCustomPoolUpdate = (nextPool: readonly ConstraintId[]): void => {
     const normalized = normalizeCustomConstraintPool(nextPool, getRoomCountry());
     customGuardrailTriggered = false;
+    customCountrySwitchNotice = null;
     callbacks.onUpdateSettings({
       constraintMode: "custom",
       customConstraintPool: normalized,
@@ -1507,6 +1521,42 @@ export function createLobbyScreen(
 
   const syncCustomDrawer = (mode: LobbyConstraintMode, pool?: readonly ConstraintId[]): void => {
     const country = getRoomCountry();
+    const totalActiveConstraints = getAllActiveConstraintIds(country).length;
+    const normalized = normalizeCustomConstraintPool(pool, country);
+
+    if (country !== lastCustomDrawerCountry) {
+      if (mode === "custom") {
+        const prevTotal = getAllActiveConstraintIds(lastCustomDrawerCountry).length;
+        const hadPartialSubset =
+          lastCustomDrawerPool.length > 0 && lastCustomDrawerPool.length < prevTotal;
+        const lostCountryRules =
+          hadPartialSubset &&
+          normalized.length > 0 &&
+          normalized.length < lastCustomDrawerPool.length;
+        if (lostCountryRules) {
+          customCountrySwitchNotice = {
+            country,
+            selected: normalized.length,
+            total: totalActiveConstraints,
+          };
+          const countryShort = country === "US" ? t("country.us.short") : t("country.il.short");
+          announcePolite(
+            t("lobby.custom.countrySwitchNotice", {
+              country: countryShort,
+              selected: normalized.length,
+              total: totalActiveConstraints,
+            }),
+          );
+        } else {
+          customCountrySwitchNotice = null;
+        }
+      } else {
+        customCountrySwitchNotice = null;
+      }
+      lastCustomDrawerCountry = country;
+    }
+    lastCustomDrawerPool = normalized;
+
     if (renderedCustomDrawerCountry !== country && rebuildCustomRuleDrawer) {
       rebuildCustomRuleDrawer(country);
     }
@@ -1521,11 +1571,14 @@ export function createLobbyScreen(
     }
     if (!isCustom) {
       customGuardrailTriggered = false;
+      customCountrySwitchNotice = null;
+      if (customPoolCountryNotice) {
+        customPoolCountryNotice.hidden = true;
+        customPoolCountryNotice.classList.add("hidden");
+      }
       return;
     }
 
-    const totalActiveConstraints = getAllActiveConstraintIds(country).length;
-    const normalized = normalizeCustomConstraintPool(pool, country);
     const selectedSet = new Set<ConstraintId>(normalized);
 
     if (customPoolCountBadge) {
@@ -1540,6 +1593,24 @@ export function createLobbyScreen(
     if (customPoolGuardrail) {
       const showGuardrail = customGuardrailTriggered || normalized.length === 0;
       customPoolGuardrail.hidden = !showGuardrail;
+    }
+    if (customPoolCountryNotice && customPoolCountryNoticeText) {
+      if (customCountrySwitchNotice) {
+        const countryShort =
+          customCountrySwitchNotice.country === "US"
+            ? t("country.us.short")
+            : t("country.il.short");
+        customPoolCountryNoticeText.textContent = t("lobby.custom.countrySwitchNotice", {
+          country: countryShort,
+          selected: customCountrySwitchNotice.selected,
+          total: customCountrySwitchNotice.total,
+        });
+        customPoolCountryNotice.hidden = false;
+        customPoolCountryNotice.classList.remove("hidden");
+      } else {
+        customPoolCountryNotice.hidden = true;
+        customPoolCountryNotice.classList.add("hidden");
+      }
     }
 
     renderSavedPresetChips?.(country, normalized);
@@ -1719,6 +1790,70 @@ export function createLobbyScreen(
       attrs: { hidden: true },
     });
 
+    customPoolCountryNoticeText = el("span", {
+      id: "custom-pool-country-notice-text",
+      className: "text-xs font-medium text-amber-200 leading-snug min-w-0 flex-1",
+    });
+
+    const customCountryNoticeSelectAllBtn = el("button", {
+      id: "btn-custom-country-notice-select-all",
+      className:
+        "min-h-[36px] px-2.5 py-1 rounded-lg bg-amber-400/15 hover:bg-amber-400/25 border border-amber-400/35 text-amber-200 text-xs font-bold transition shrink-0",
+      text: t("lobby.custom.countrySwitchSelectAll"),
+      attrs: { type: "button" },
+      on: {
+        click: () => {
+          const ids = getAllActiveConstraintIds(getRoomCountry());
+          applyCustomPoolUpdate(ids);
+          announcePolite(t("lobby.custom.srAll", { count: ids.length }));
+        },
+      },
+    });
+
+    const customCountryNoticeDismissBtn = el(
+      "button",
+      {
+        id: "btn-custom-country-notice-dismiss",
+        className:
+          "min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-lg text-amber-300/80 hover:text-amber-100 hover:bg-amber-400/15 transition shrink-0",
+        attrs: {
+          type: "button",
+          "aria-label": t("lobby.custom.countrySwitchDismiss"),
+        },
+        on: {
+          click: () => {
+            customCountrySwitchNotice = null;
+            if (customPoolCountryNotice) {
+              customPoolCountryNotice.hidden = true;
+              customPoolCountryNotice.classList.add("hidden");
+            }
+          },
+        },
+      },
+      icon(X, "w-4 h-4"),
+    );
+
+    customPoolCountryNotice = el(
+      "div",
+      {
+        id: "custom-pool-country-notice",
+        className:
+          "hidden flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-400/30 bg-amber-400/10 px-3 py-2 text-start",
+        attrs: {
+          dir: getLocaleDir(),
+          role: "status",
+          hidden: true,
+        },
+      },
+      customPoolCountryNoticeText,
+      el(
+        "div",
+        { className: "flex items-center gap-1.5 shrink-0" },
+        customCountryNoticeSelectAllBtn,
+        customCountryNoticeDismissBtn,
+      ),
+    );
+
     const buildRuleSection = (
       title: string,
       tier: "classic" | "spicy",
@@ -1820,10 +1955,26 @@ export function createLobbyScreen(
       );
     };
 
-    customPoolGuestPreviewBadge = el("span", {
-      id: "custom-pool-guest-preview-badge",
-      className: "text-amber-300 font-semibold",
-    });
+    let customPoolGuestPreview: HTMLElement | null = null;
+    if (!soloMode) {
+      customPoolGuestPreviewBadge = el("span", {
+        id: "custom-pool-guest-preview-badge",
+        className: "text-amber-300 font-semibold",
+      });
+      customPoolGuestPreview = el(
+        "div",
+        {
+          id: "custom-pool-guest-preview",
+          className:
+            "pt-2.5 border-t border-slate-700/60 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400",
+        },
+        el("span", {}, t("lobby.custom.guestPreviewPrefix"), customPoolGuestPreviewBadge),
+        el("span", {
+          className: "text-slate-400",
+          text: t("lobby.custom.shareFooterHint"),
+        }),
+      );
+    }
 
     const showPresetFeedback = (message: string, isError = false): void => {
       if (!customPresetFeedbackEl) return;
@@ -2234,20 +2385,19 @@ export function createLobbyScreen(
       ),
       customPresetsPanel,
       customPoolGuardrail,
+      customPoolCountryNotice,
       customRuleListContainer,
-      el(
-        "div",
-        {
-          id: "custom-pool-guest-preview",
-          className:
-            "pt-2.5 border-t border-slate-700/60 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400",
-        },
-        el("span", {}, t("lobby.custom.guestPreviewPrefix"), customPoolGuestPreviewBadge),
-        el("span", {
-          className: "text-slate-400",
-          text: t("lobby.custom.shareFooterHint"),
-        }),
-      ),
+      customPoolGuestPreview ??
+        el(
+          "div",
+          {
+            className: "pt-2.5 border-t border-slate-700/60 text-xs text-slate-400",
+          },
+          el("span", {
+            className: "text-slate-400",
+            text: t("lobby.custom.shareFooterHint"),
+          }),
+        ),
     );
     syncCustomDrawer(initialMode, initialRoom.settings.customConstraintPool);
 
@@ -2448,20 +2598,20 @@ export function createLobbyScreen(
         { className: "space-y-2" },
         el("div", {
           className: "text-xs font-bold text-slate-300",
-          text: t("lobby.gameModeLabel"),
+          text: t("lobby.countryLabel"),
         }),
-        modeGroup,
-        modePreviewBox,
-        customRuleDrawer,
+        countryGroup,
       ),
       el(
         "div",
         { className: "space-y-2" },
         el("div", {
           className: "text-xs font-bold text-slate-300",
-          text: t("lobby.countryLabel"),
+          text: t("lobby.gameModeLabel"),
         }),
-        countryGroup,
+        modeGroup,
+        modePreviewBox,
+        customRuleDrawer,
       ),
       roundsGroup.element,
       timerGroup.element,
@@ -2961,22 +3111,16 @@ export function createLobbyScreen(
       ? el("div", { className: "space-y-5" }, settingsCard, playersCard)
       : el("div", { className: "space-y-5" }, playersCard, settingsCard);
 
+    const inviteColumn = el("div", { className: "lg:col-span-5" }, inviteCard);
+    const rightColumnWrapper = el("div", { className: "lg:col-span-7" }, rightColumn);
+
     main = el(
       "div",
       {
         className: `relative z-10 flex-1 w-full max-w-5xl mx-auto px-4 pt-2 ${isHost ? "pb-[calc(var(--namesis-scroll-padding-bottom,7.5rem)_+_1rem)]" : "pb-10"} grid grid-cols-1 lg:grid-cols-12 gap-5 items-start`,
       },
       lobbyHeading,
-      el(
-        "div",
-        { className: isSpectator ? "order-2 lg:order-none lg:col-span-5" : "lg:col-span-5" },
-        inviteCard,
-      ),
-      el(
-        "div",
-        { className: isSpectator ? "order-1 lg:order-none lg:col-span-7" : "lg:col-span-7" },
-        rightColumn,
-      ),
+      ...(isSpectator ? [rightColumnWrapper, inviteColumn] : [inviteColumn, rightColumnWrapper]),
       stickyStartBar,
     );
   }
