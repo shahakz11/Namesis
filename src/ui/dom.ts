@@ -348,14 +348,6 @@ export function formatCount(
   return `${formatNumber(normalized, locale)} ${pluralNoun}`;
 }
 
-/**
- * Formats a Hebrew count with explicit singular and plural forms so masculine and
- * feminine nouns remain grammatical (`"שחקן אחד"` vs `"2 שחקנים"`, `"0 שחקנים"`).
- */
-export function formatHebrewCount(count: number, singularText: string, pluralNoun: string): string {
-  return formatCount(count, singularText, pluralNoun, "he");
-}
-
 export type ShortcutKeycapVariant = "subtle" | "on-accent";
 
 /**

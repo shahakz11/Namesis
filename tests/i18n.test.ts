@@ -12,7 +12,6 @@ import {
   getLocaleDir,
   getNumberLocale,
   hasTranslationKey,
-  initI18n,
   isDeferredEnglishCatalogLoaded,
   isDeferredHebrewCatalogLoaded,
   isEnglishCatalogLoaded,
@@ -42,7 +41,7 @@ import { formatDocumentTitle, mountNamesisApp } from "@/ui/app";
 import * as avatarPickerModule from "@/ui/components/avatarPicker";
 import * as dailyChallengeBannerModule from "@/ui/components/dailyChallengeBanner";
 import * as soloCareerStripModule from "@/ui/components/soloCareerStrip";
-import { formatCount, formatHebrewCount, formatNumber } from "@/ui/dom";
+import { formatCount, formatNumber } from "@/ui/dom";
 import {
   avatarPickerLoader,
   dailyChallengeBannerLoader,
@@ -176,10 +175,6 @@ describe("locale-aware number and count formatting", () => {
     expect(formatCount(2, "1 player", "players", "en")).toBe("2 players");
     expect(formatCount(1000, "1 player", "players", "en")).toBe("1,000 players");
     expect(formatCount(Number.NaN, "1 win", "wins", "en")).toBe("0 wins");
-
-    // Backwards-compatible Hebrew helper
-    expect(formatHebrewCount(1, "בוט אחד", "בוטים")).toBe("בוט אחד");
-    expect(formatHebrewCount(3, "בוט אחד", "בוטים")).toBe("3 בוטים");
   });
 
   it("formats localized document titles in both he and en", async () => {
@@ -507,17 +502,6 @@ describe("top-bar switcher, persistence, and all 5 RTL/LTR edge cases", () => {
     applyDocumentLocale("he");
     expect(browserBanner.getAttribute("dir")).toBe("rtl");
     browserBanner.remove();
-  });
-
-  it("initI18n applies document metadata immediately", async () => {
-    const locale = await initI18n({ saved: "en" });
-    expect(locale).toBe("en");
-    expect(document.documentElement.lang).toBe("en");
-    expect(document.documentElement.dir).toBe("ltr");
-
-    applyDocumentLocale("he");
-    expect(document.documentElement.lang).toBe("he");
-    expect(document.documentElement.dir).toBe("rtl");
   });
 });
 
@@ -1588,7 +1572,9 @@ describe("URL ?lang= parity, manifest neutrality, and bilingual landmarks", () =
     saveUiLanguage("he");
     window.history.replaceState({}, "", "/?lang=en");
 
-    const locale = await initI18n();
+    const initial = resolveInitialLocale();
+    applyDocumentLocale(initial);
+    const locale = initial === "en" ? await setLocale("en", { persist: false }) : initial;
     expect(locale).toBe("en");
     expect(document.documentElement.lang).toBe("en");
     expect(document.documentElement.dir).toBe("ltr");

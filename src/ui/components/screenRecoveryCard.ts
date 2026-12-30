@@ -21,10 +21,6 @@ const TITLE_KEY = "recovery.title";
 const DESC_KEY = "recovery.desc";
 const HEADING_ID = "screen-load-recovery-heading";
 
-export const SCREEN_RECOVERY_TITLE = t(TITLE_KEY);
-export const SCREEN_RECOVERY_DESCRIPTION = t(DESC_KEY);
-export const SCREEN_RECOVERY_ANNOUNCEMENT = `${SCREEN_RECOVERY_TITLE}. ${SCREEN_RECOVERY_DESCRIPTION}`;
-
 export interface ScreenRecoveryCardOptions {
   onRetry: () => void;
   onReturnHome: () => void;

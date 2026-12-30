@@ -18,41 +18,6 @@ export interface SortedNamesTable {
 }
 
 /**
- * Encodes a name->count map into a deterministic alphabetically sorted
- * front-coded `{ n, c }` payload.
- */
-export function encodeFrontCodedNames(
-  entries: Readonly<Record<string, number>>,
-): FrontCodedNamesPayload {
-  const names = Object.keys(entries).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-  const lines = new Array<string>(names.length);
-  const counts = new Array<number>(names.length);
-  let prev = "";
-
-  let i = 0;
-  for (const name of names) {
-    const count = entries[name];
-    if (count === undefined || !Number.isInteger(count) || count < 1) {
-      throw new Error(`Invalid count for name "${name}": ${String(count)}`);
-    }
-    const maxPrefix = Math.min(prev.length, name.length);
-    let prefixLen = 0;
-    while (prefixLen < maxPrefix && prev.charCodeAt(prefixLen) === name.charCodeAt(prefixLen)) {
-      prefixLen += 1;
-    }
-    lines[i] = `${prefixLen}${name.slice(prefixLen)}`;
-    counts[i] = count;
-    prev = name;
-    i += 1;
-  }
-
-  return {
-    n: lines.join("\n"),
-    c: counts,
-  };
-}
-
-/**
  * Decodes a front-coded `{ n, c }` payload in a single O(N) linear scan into a
  * frozen `Readonly<Record<string, number>>` lookup map.
  */

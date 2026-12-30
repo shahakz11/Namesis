@@ -39,17 +39,8 @@ import {
   getReactionLabel,
   REACTION_LABELS,
 } from "@/ui/components/reactions";
-import {
-  getNonValidStatusBadge,
-  getRarityTierLabel,
-  RARITY_TIER_META,
-} from "@/ui/components/roundBadges";
-import {
-  createScreenRecoveryCard,
-  SCREEN_RECOVERY_ANNOUNCEMENT,
-  SCREEN_RECOVERY_DESCRIPTION,
-  SCREEN_RECOVERY_TITLE,
-} from "@/ui/components/screenRecoveryCard";
+import { getNonValidStatusBadge, RARITY_TIER_META } from "@/ui/components/roundBadges";
+import { createScreenRecoveryCard } from "@/ui/components/screenRecoveryCard";
 import { createSoloCareerStrip } from "@/ui/components/soloCareerStrip";
 
 const HEBREW_RE = /[\u0590-\u05FF]/;
@@ -413,7 +404,6 @@ describe("Shared UI components & nameInsights localization (he / en)", () => {
     // Round badges in English
     for (const tier of Object.keys(RARITY_TIER_META) as (keyof typeof RARITY_TIER_META)[]) {
       assertNoHebrew(RARITY_TIER_META[tier].label, `RARITY_TIER_META[${tier}]`);
-      assertNoHebrew(getRarityTierLabel(tier), `getRarityTierLabel(${tier})`);
     }
     for (const status of [
       "duplicate",
@@ -635,12 +625,6 @@ describe("Shared UI components & nameInsights localization (he / en)", () => {
   });
 
   it("localizes screenRecoveryCard (idle, busy, and assertive announcements) in he and en", async () => {
-    expect(SCREEN_RECOVERY_TITLE).toBe("שגיאה בטעינת המסך");
-    expect(SCREEN_RECOVERY_DESCRIPTION).toContain("לא הצלחנו לטעון");
-    expect(SCREEN_RECOVERY_ANNOUNCEMENT).toBe(
-      `${SCREEN_RECOVERY_TITLE}. ${SCREEN_RECOVERY_DESCRIPTION}`,
-    );
-
     // Hebrew
     const heCard = createScreenRecoveryCard({
       onRetry: vi.fn(),

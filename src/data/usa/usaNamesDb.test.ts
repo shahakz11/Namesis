@@ -13,11 +13,7 @@ import {
   loadNamesTable,
   registerLoadedNamesDb,
 } from "@/data/namesMeta";
-import {
-  decodeFrontCodedNames,
-  decodeFrontCodedNamesTable,
-  encodeFrontCodedNames,
-} from "@/data/usa/frontCode";
+import { decodeFrontCodedNames, decodeFrontCodedNamesTable } from "@/data/usa/frontCode";
 import rawUsaNamesPayload from "@/data/usa/namesDbData.json";
 import {
   SSA_PLACEHOLDER_NAMES,
@@ -50,7 +46,11 @@ describe("USA SSA front-coded dataset & codec", () => {
       Mary: 4140000,
     };
 
-    const encoded = encodeFrontCodedNames(sample);
+    const sortedSampleNames = Object.keys(sample).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    const sampleCounts = new Map<string, number>(
+      sortedSampleNames.map((name) => [name, sample[name]!]),
+    );
+    const encoded = encodeFrontCoded(sortedSampleNames, sampleCounts);
     expect(encoded.n.split("\n")).toEqual(["0Aaban", "3id", "2liyah", "2ron", "0Mary", "0Zoe"]);
     expect(encoded.c).toEqual([120, 16, 112000, 610000, 4140000, 145000]);
 
@@ -113,7 +113,11 @@ describe("USA SSA front-coded dataset & codec", () => {
     expect(decoded.Liam).toBeGreaterThan(300_000);
 
     // Re-encoding the decoded dataset must reproduce the bundled payload byte-for-byte
-    const reEncoded = encodeFrontCodedNames(decoded);
+    const sortedDecodedNames = [...keys].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    const decodedCounts = new Map<string, number>(
+      sortedDecodedNames.map((name) => [name, decoded[name]!]),
+    );
+    const reEncoded = encodeFrontCoded(sortedDecodedNames, decodedCounts);
     expect(reEncoded.n).toBe(rawUsaNamesPayload.n);
     expect(reEncoded.c).toEqual(rawUsaNamesPayload.c);
   });

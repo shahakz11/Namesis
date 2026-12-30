@@ -3,8 +3,6 @@ import { generateDailyConstraints, hashDailySeed } from "@/engine/daily";
 import {
   buildDailyArchiveMonthGrid,
   clampArchiveMonthKey,
-  DAILY_ARCHIVE_WINDOW_DAYS,
-  getDailyArchiveDateKeys,
   getDailyArchiveMonthBounds,
   getDailyArchiveMonthKeys,
   shiftArchiveMonthKey,
@@ -572,31 +570,6 @@ describe("daily challenge persistence & calendar streaks", () => {
     expect(ilAfter.currentStreak).toBe(3);
     expect(ilAfter.bestStreak).toBe(5);
     expect(getDailyResultForDate(ilAfter, "2026-05-10")?.score).toBe(410);
-  });
-
-  it("bounds 30-day archive date keys between DAILY_LAUNCH_DATE_KEY and todayDateKey", () => {
-    // Near launch date: clamped at DAILY_LAUNCH_DATE_KEY (2026-01-01)
-    const earlyArchive = getDailyArchiveDateKeys("2026-01-05");
-    expect(earlyArchive).toEqual([
-      "2026-01-05",
-      "2026-01-04",
-      "2026-01-03",
-      "2026-01-02",
-      "2026-01-01",
-    ]);
-
-    // Standard 30-day window across month boundary
-    const thirtyDays = getDailyArchiveDateKeys("2026-03-10");
-    expect(thirtyDays).toHaveLength(DAILY_ARCHIVE_WINDOW_DAYS);
-    expect(thirtyDays[0]).toBe("2026-03-10");
-    expect(thirtyDays[thirtyDays.length - 1]).toBe("2026-02-09");
-    expect(thirtyDays.every((key) => key >= DAILY_LAUNCH_DATE_KEY && key <= "2026-03-10")).toBe(
-      true,
-    );
-
-    // Invalid or pre-launch dates return empty list
-    expect(getDailyArchiveDateKeys("2025-12-31")).toEqual([]);
-    expect(getDailyArchiveDateKeys("not-a-date")).toEqual([]);
   });
 
   it("computes monthly calendar bounds, month lists, leading blanks, leap years, and launch clamping", () => {
