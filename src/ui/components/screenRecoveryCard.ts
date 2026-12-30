@@ -9,6 +9,7 @@
  */
 
 import { RefreshCw, TriangleAlert } from "lucide";
+import { t } from "@/i18n";
 import { el, icon } from "../dom";
 import {
   createRecoveryActionButton,
@@ -16,8 +17,8 @@ import {
   updateRecoveryActionButton,
 } from "./recoveryBanner";
 
-export const SCREEN_RECOVERY_TITLE = "שגיאה בטעינת המסך";
-export const SCREEN_RECOVERY_DESCRIPTION = "לא הצלחנו לטעון את המסך כרגע. בדקו את החיבור ונסו שוב.";
+export const SCREEN_RECOVERY_TITLE = t("recovery.title");
+export const SCREEN_RECOVERY_DESCRIPTION = t("recovery.desc");
 export const SCREEN_RECOVERY_ANNOUNCEMENT = `${SCREEN_RECOVERY_TITLE}. ${SCREEN_RECOVERY_DESCRIPTION}`;
 
 export interface ScreenRecoveryCardOptions {
@@ -39,9 +40,12 @@ export interface ScreenRecoveryCardView {
 export function createScreenRecoveryCard(
   options: ScreenRecoveryCardOptions,
 ): ScreenRecoveryCardView {
+  const titleText = t("recovery.title");
+  const descriptionText = t("recovery.desc");
+
   const retryBaseOptions = {
     id: "btn-screen-recovery-retry",
-    label: "נסו שוב",
+    label: t("recovery.retryBtn"),
     variant: "primary" as const,
     shape: "pill" as const,
     size: "md" as const,
@@ -59,7 +63,7 @@ export function createScreenRecoveryCard(
 
   const homeBtn = createRecoveryActionButton({
     id: "btn-screen-recovery-home",
-    label: "חזרה למסך הבית",
+    label: t("recovery.homeBtn"),
     variant: "neutral",
     shape: "pill",
     size: "md",
@@ -71,7 +75,7 @@ export function createScreenRecoveryCard(
 
   const reloadBtn = createRecoveryActionButton({
     id: "btn-screen-recovery-reload",
-    label: "רענן עמוד",
+    label: t("recovery.reloadBtn"),
     variant: "neutral",
     shape: "pill",
     size: "md",
@@ -94,12 +98,12 @@ export function createScreenRecoveryCard(
   const heading = el("h1", {
     id: "screen-load-recovery-heading",
     className: "text-2xl sm:text-3xl font-bold text-white mb-3",
-    text: SCREEN_RECOVERY_TITLE,
+    text: titleText,
   });
 
   const description = el("p", {
     className: "text-slate-300/90 text-base leading-relaxed mb-8 max-w-sm",
-    text: SCREEN_RECOVERY_DESCRIPTION,
+    text: descriptionText,
   });
 
   const actions = el(
@@ -132,7 +136,7 @@ export function createScreenRecoveryCard(
   const setBusy = (busy: boolean): void => {
     updateRecoveryActionButton(retryBtn, {
       ...retryBaseOptions,
-      label: busy ? "טוען מסך..." : "נסו שוב",
+      label: busy ? t("recovery.loadingBtn") : t("recovery.retryBtn"),
       iconClassName: busy ? "w-5 h-5 shrink-0 animate-spin" : "w-5 h-5 shrink-0",
       disabled: busy,
       busy,
@@ -146,7 +150,7 @@ export function createScreenRecoveryCard(
     reloadBtn,
     setBusy,
     announceError: () => {
-      banner.announce(SCREEN_RECOVERY_ANNOUNCEMENT, "assertive");
+      banner.announce(`${t("recovery.title")}. ${t("recovery.desc")}`, "assertive");
     },
     resetAnnouncement: () => {
       banner.resetAnnouncement();
