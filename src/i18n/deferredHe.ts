@@ -39,6 +39,8 @@ export const deferredHeCatalog = {
   "countdown.upcomingConstraint": "אילוץ הסיבוב הקרוב",
   "countdown.roundOf": "סיבוב {round} מתוך {roundsCount}",
   "countdown.getReady": "היכונו להקליד...",
+  "countdown.finalRoundDoublePrefix": "סיבוב אחרון · ",
+  "countdown.finalRoundDoubleSuffix": " נקודות",
 
   // Results screen
   "results.rank1": "🥇 מקום 1",
@@ -88,6 +90,7 @@ export const deferredHeCatalog = {
   "results.revealPendingGuest": "טבלת הניקוד ונתוני השמות בסיבוב ייחשפו בסיום החשיפה",
   "results.headerRoundPrefix": "תוצאות סיבוב {round} מתוך {roundsCount} • ",
   "results.revealTitle": "חשיפת הנדירות",
+  "results.finalRoundDoubleSuffix": " סיבוב אחרון",
 
   // Podium screen
   "podium.duplicate": "כפילות 💥",
@@ -249,6 +252,9 @@ export const deferredHeCatalog = {
   "input.timerValueText": "{secs} שניות",
   "input.roundCounter": "סיבוב {round} / {roundsCount}",
   "input.constraintBadge": "אילוץ הסיבוב",
+  "input.finalRoundDoublePrefix": "סיבוב אחרון · ",
+  "input.finalRoundDoubleSuffix": " נקודות",
+  "input.finalRoundDoubleDesc": "כל הניקוד בסיבוב הזה מוכפל — הזדמנות למהפך!",
   "input.updateName": "עדכן שם!",
   "input.submitName": "שלח שם!",
   "input.editCancelledSr": "העריכה בוטלה. הניחוש השמור: {guess}",
@@ -447,6 +453,7 @@ export const deferredHeCatalog = {
   "lobby.autoAdvance.manual": "ידני",
   "lobby.botDiff.legend": "רמת בוטים",
   "lobby.allowSpectators": "אפשר צופים",
+  "lobby.finalRoundMultiplierPrefix": "סיבוב אחרון ",
   "lobby.guest.ready": "מוכן!",
   "lobby.guest.readyChecked": "מוכן ✓",
   "lobby.guest.waitingHost": "מחובר לחדר! ממתינים למארח שיתחיל...",
@@ -472,6 +479,7 @@ export const deferredHeCatalog = {
   "lobby.summary.rounds": "{count} סיבובים",
   "lobby.summary.secPerRound": "{sec} שניות לסיבוב",
   "lobby.summary.autoAdvance": "מעבר אוטומטי {sec} שנ׳",
+  "lobby.summary.finalRoundMultiplierPrefix": "סיבוב אחרון ",
   "lobby.summary.activeRulesPrefix": "חוקים פעילים: ",
   "lobby.summary.andMore": " ועוד {count}",
 
@@ -494,6 +502,8 @@ export const deferredHeCatalog = {
   "app.roomUnlockedToast": "החדר נפתח להצטרפויות חדשות",
   "app.spectatorsEnabled": "מצב צפייה הופעל לחדר",
   "app.spectatorsDisabled": "מצב צפייה כובה לחדר",
+  "app.finalRoundMultiplierEnabled": "נקודות כפולות בסיבוב האחרון הופעלו",
+  "app.finalRoundMultiplierDisabled": "נקודות כפולות בסיבוב האחרון כובו",
   "app.kickedByHost": "המארח הסיר אותך מהחדר",
   "app.playerRemovedGame": "{name} הוסר/ה מהמשחק",
   "app.playerRemovedRoom": "{name} הוסר/ה מהחדר",
