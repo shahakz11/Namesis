@@ -5,6 +5,7 @@ interface ImportMetaEnv {
   readonly VITE_RELEASE_SHA?: string;
   readonly VITE_RUM_ENDPOINT?: string;
   readonly VITE_RUM_SAMPLE_RATE?: string;
+  readonly VITE_DIAGNOSTIC_WARN_SAMPLE_RATE?: string;
 }
 
 declare const __NAMESIS_RELEASE__: string;

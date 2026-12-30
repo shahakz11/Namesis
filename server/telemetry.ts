@@ -11,7 +11,33 @@ export const TELEMETRY_RATE_LIMIT_MAX_REQUESTS = 30;
 const MAX_TELEMETRY_RATE_LIMIT_BUCKETS = 2_000;
 
 export type TelemetryErrorKind =
-  "error" | "unhandledrejection" | "preload_error" | "mount_error" | "boot_timeout";
+  "error" | "unhandledrejection" | "preload_error" | "mount_error" | "boot_timeout" | "diagnostic";
+
+export type TelemetryDiagnosticLevel = "error" | "warn";
+
+export const ALLOWED_DIAGNOSTIC_METADATA_KEYS = [
+  "failureStage",
+  "country",
+  "httpStatus",
+  "transportMode",
+  "errorKind",
+  "errorCode",
+  "rttMs",
+  "attempt",
+  "phase",
+  "storageKind",
+  "action",
+  "reason",
+  "source",
+  "component",
+  "recoverable",
+] as const;
+
+export type TelemetryDiagnosticMetadataKey = (typeof ALLOWED_DIAGNOSTIC_METADATA_KEYS)[number];
+export type TelemetryDiagnosticMetadataValue = string | number | boolean;
+export type TelemetryDiagnosticMetadata = Readonly<
+  Partial<Record<TelemetryDiagnosticMetadataKey, TelemetryDiagnosticMetadataValue>>
+>;
 
 export type TelemetryAppPhase =
   | "boot"
@@ -34,6 +60,9 @@ export interface ValidatedTelemetryPayload {
   readonly release: string;
   readonly path?: string;
   readonly ts?: number;
+  readonly scope?: string;
+  readonly level?: TelemetryDiagnosticLevel;
+  readonly metadata?: TelemetryDiagnosticMetadata;
 }
 
 export interface TelemetryRequestContext {
@@ -59,6 +88,9 @@ export interface TelemetryLogRecord {
   readonly release: string | null;
   readonly path?: string;
   readonly ts?: number;
+  readonly scope?: string;
+  readonly diagnosticLevel?: TelemetryDiagnosticLevel;
+  readonly metadata?: TelemetryDiagnosticMetadata;
 }
 
 export type TelemetryLogSink = (line: string, record: TelemetryLogRecord) => void;
@@ -73,6 +105,9 @@ const ALLOWED_KEYS: ReadonlySet<string> = new Set([
   "release",
   "path",
   "ts",
+  "scope",
+  "level",
+  "metadata",
 ]);
 
 const VALID_KINDS: ReadonlySet<string> = new Set<TelemetryErrorKind>([
@@ -81,7 +116,17 @@ const VALID_KINDS: ReadonlySet<string> = new Set<TelemetryErrorKind>([
   "preload_error",
   "mount_error",
   "boot_timeout",
+  "diagnostic",
 ]);
+
+const VALID_DIAGNOSTIC_LEVELS: ReadonlySet<string> = new Set<TelemetryDiagnosticLevel>([
+  "error",
+  "warn",
+]);
+
+const ALLOWED_DIAGNOSTIC_METADATA_KEY_SET: ReadonlySet<string> = new Set(
+  ALLOWED_DIAGNOSTIC_METADATA_KEYS,
+);
 
 const VALID_PHASES: ReadonlySet<string> = new Set<TelemetryAppPhase>([
   "boot",
@@ -97,10 +142,12 @@ const VALID_PHASES: ReadonlySet<string> = new Set<TelemetryAppPhase>([
 
 const RESERVED_KEYS: ReadonlySet<string> = new Set(["__proto__", "constructor", "prototype"]);
 const SAFE_RELEASE_REGEX = /^[A-Za-z0-9._-]{1,64}$/;
+const SAFE_SCOPE_REGEX = /^[A-Za-z0-9._:-]{1,80}$/;
 const MAX_NAME_LENGTH = 120;
 const MAX_MESSAGE_LENGTH = 1000;
 const MAX_STACK_LENGTH = 4000;
 const MAX_PATH_LENGTH = 200;
+const MAX_METADATA_VALUE_LENGTH = 120;
 const MAX_TS_MS = 86_400_000 * 7;
 
 const REDACTED = "[redacted]";
@@ -354,6 +401,65 @@ export function validateTelemetryPayload(
     return { ok: false, error: "INVALID_TIMESTAMP" };
   }
 
+  const rawScope = raw["scope"];
+  let scope: string | undefined;
+  if (rawScope !== undefined) {
+    if (
+      typeof rawScope !== "string" ||
+      !SAFE_SCOPE_REGEX.test(rawScope) ||
+      RESERVED_KEYS.has(rawScope)
+    ) {
+      return { ok: false, error: "INVALID_SCOPE" };
+    }
+    scope = rawScope;
+  }
+
+  const rawLevel = raw["level"];
+  let level: TelemetryDiagnosticLevel | undefined;
+  if (rawLevel !== undefined) {
+    if (typeof rawLevel !== "string" || !VALID_DIAGNOSTIC_LEVELS.has(rawLevel)) {
+      return { ok: false, error: "INVALID_LEVEL" };
+    }
+    level = rawLevel as TelemetryDiagnosticLevel;
+  }
+
+  const rawMetadata = raw["metadata"];
+  let metadata: TelemetryDiagnosticMetadata | undefined;
+  if (rawMetadata !== undefined) {
+    if (!isPlainObject(rawMetadata)) {
+      return { ok: false, error: "INVALID_METADATA" };
+    }
+    const metaKeyCheck = hasOnlyAllowedKeys(rawMetadata, ALLOWED_DIAGNOSTIC_METADATA_KEY_SET);
+    if (!metaKeyCheck.ok) {
+      return { ok: false, error: "INVALID_METADATA_KEY" };
+    }
+    const sanitizedMetadata: Partial<
+      Record<TelemetryDiagnosticMetadataKey, TelemetryDiagnosticMetadataValue>
+    > = {};
+    for (const key of Object.keys(rawMetadata)) {
+      const typedKey = key as TelemetryDiagnosticMetadataKey;
+      const val = rawMetadata[key];
+      if (typeof val === "boolean") {
+        sanitizedMetadata[typedKey] = val;
+      } else if (typeof val === "number") {
+        if (!Number.isFinite(val)) {
+          return { ok: false, error: "INVALID_METADATA_VALUE" };
+        }
+        sanitizedMetadata[typedKey] = val;
+      } else if (typeof val === "string") {
+        const scrubbed = scrubTelemetryString(val, MAX_METADATA_VALUE_LENGTH, false);
+        if (scrubbed.length > 0) {
+          sanitizedMetadata[typedKey] = scrubbed;
+        }
+      } else {
+        return { ok: false, error: "INVALID_METADATA_VALUE" };
+      }
+    }
+    if (Object.keys(sanitizedMetadata).length > 0) {
+      metadata = sanitizedMetadata;
+    }
+  }
+
   const name = scrubTelemetryString(rawName, MAX_NAME_LENGTH, false);
   const message = scrubTelemetryString(rawMessage, MAX_MESSAGE_LENGTH, false);
   if (!name || !message) {
@@ -379,6 +485,9 @@ export function validateTelemetryPayload(
       release: release.trim(),
       ...(path ? { path } : {}),
       ...(rawTs !== undefined ? { ts: Math.round(rawTs) } : {}),
+      ...(scope !== undefined ? { scope } : {}),
+      ...(level !== undefined ? { level } : {}),
+      ...(metadata !== undefined ? { metadata } : {}),
     },
   };
 }
@@ -437,6 +546,9 @@ export default async function handleTelemetryRequest(
       release: params.payload?.release ?? null,
       ...(params.payload?.path ? { path: params.payload.path } : {}),
       ...(params.payload?.ts !== undefined ? { ts: params.payload.ts } : {}),
+      ...(params.payload?.scope !== undefined ? { scope: params.payload.scope } : {}),
+      ...(params.payload?.level !== undefined ? { diagnosticLevel: params.payload.level } : {}),
+      ...(params.payload?.metadata !== undefined ? { metadata: params.payload.metadata } : {}),
     });
 
     if (params.status === 204) {

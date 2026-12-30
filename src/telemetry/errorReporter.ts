@@ -338,7 +338,7 @@ export function buildClientErrorPayload(
   };
 }
 
-function sendTelemetryPayload(endpoint: string, payload: ClientErrorTelemetryPayload): boolean {
+export function sendTelemetryPayload(endpoint: string, payload: unknown): boolean {
   let body: string;
   try {
     body = JSON.stringify(payload);
