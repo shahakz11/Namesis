@@ -359,7 +359,7 @@ describe("src/main.ts startup & runtime error recovery", () => {
     window.dispatchEvent(secondEvent);
 
     expect(reloadSpy).toHaveBeenCalledTimes(1);
-    expect(secondEvent.defaultPrevented).toBe(false);
+    expect(secondEvent.defaultPrevented).toBe(true);
   });
 
   it("clears the preload reload guard after cooldown expires on a mounted app and allows future recovery", () => {
@@ -699,6 +699,84 @@ describe("src/main.ts startup & runtime error recovery", () => {
     // Explicit user click on Update must reload reliably even though sessionStorage throws
     toastBanner.querySelector<HTMLButtonElement>('[data-toast-action="true"]')?.click();
     expect(reloadSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows the sw-update toast with a working Update button when vite:preloadError fires on Home during cooldown", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
+    const reloadSpy = vi.fn();
+
+    window.sessionStorage.setItem(PRELOAD_RELOAD_STORAGE_KEY, String(Date.now() - 2000));
+    cleanup = initAppBootstrap({ reload: reloadSpy });
+
+    const preloadEvent = new Event("vite:preloadError", { cancelable: true });
+    window.dispatchEvent(preloadEvent);
+
+    expect(preloadEvent.defaultPrevented).toBe(true);
+    expect(reloadSpy).not.toHaveBeenCalled();
+
+    const toastBanner = root.querySelector<HTMLElement>("#toast-banner")!;
+    expect(toastBanner.classList.contains("opacity-100")).toBe(true);
+    expect(toastBanner.dataset.toastTag).toBe("sw-update");
+
+    toastBanner.querySelector<HTMLButtonElement>('[data-toast-action="true"]')?.click();
+    expect(reloadSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows the sw-update toast with a working Update button when vite:preloadError fires on Home with blocked sessionStorage", () => {
+    const reloadSpy = vi.fn();
+    vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+      throw new DOMException("Storage disabled", "SecurityError");
+    });
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("Storage disabled", "SecurityError");
+    });
+    vi.spyOn(Storage.prototype, "removeItem").mockImplementation(() => {
+      throw new DOMException("Storage disabled", "SecurityError");
+    });
+
+    cleanup = initAppBootstrap({ reload: reloadSpy });
+
+    const preloadEvent = new Event("vite:preloadError", { cancelable: true });
+    window.dispatchEvent(preloadEvent);
+
+    expect(preloadEvent.defaultPrevented).toBe(true);
+    expect(reloadSpy).not.toHaveBeenCalled();
+
+    const toastBanner = root.querySelector<HTMLElement>("#toast-banner")!;
+    expect(toastBanner.classList.contains("opacity-100")).toBe(true);
+    expect(toastBanner.dataset.toastTag).toBe("sw-update");
+
+    toastBanner.querySelector<HTMLButtonElement>('[data-toast-action="true"]')?.click();
+    expect(reloadSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("renders the startup recovery card when vite:preloadError fires before mount during cooldown", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
+    const reloadSpy = vi.fn();
+
+    try {
+      resetI18nForTests();
+      window.localStorage.setItem("namesis_ui_lang_v1", "en");
+      window.sessionStorage.setItem(PRELOAD_RELOAD_STORAGE_KEY, String(Date.now() - 1000));
+      // Hold initial English locale load pending so the app is not yet mounted
+      vi.mocked(setLocale).mockImplementationOnce(() => new Promise(() => {}));
+
+      cleanup = initAppBootstrap({ reload: reloadSpy });
+
+      const preloadEvent = new Event("vite:preloadError", { cancelable: true });
+      window.dispatchEvent(preloadEvent);
+
+      expect(preloadEvent.defaultPrevented).toBe(true);
+      expect(reloadSpy).not.toHaveBeenCalled();
+      expect(document.getElementById("namesis-startup-recovery")).not.toBeNull();
+
+      document.getElementById("namesis-recovery-reload-btn")?.click();
+      expect(reloadSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      resetI18nForTests();
+    }
   });
 
   it("reports app.sw_register diagnostic when boot-time registerServiceWorker rejects", async () => {
