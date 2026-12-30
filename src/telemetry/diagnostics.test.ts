@@ -20,7 +20,8 @@ import {
   reportClientError,
   TELEMETRY_ENDPOINT,
 } from "@/telemetry/errorReporter";
-import { __resetRumForTests, setRumScreenPhase } from "@/telemetry/rum";
+import { __resetRumForTests } from "@/telemetry/rum";
+import { setRumScreenPhase } from "@/telemetry/rumState";
 import { mountNamesisApp } from "@/ui/app";
 import {
   logRelayDiagnostic,

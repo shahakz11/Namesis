@@ -8,7 +8,8 @@ import {
   scrubTelemetryText,
   TELEMETRY_ENDPOINT,
 } from "./errorReporter";
-import { __resetRumForTests, setRumScreenPhase } from "./rum";
+import { __resetRumForTests } from "./rum";
+import { setRumScreenPhase } from "./rumState";
 
 async function readBeaconBlob(data: BodyInit | null | undefined): Promise<string> {
   if (typeof data === "string") return data;
