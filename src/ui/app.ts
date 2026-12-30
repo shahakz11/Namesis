@@ -51,6 +51,7 @@ import {
 } from "@/i18n";
 import type { ClientReconnectState, ClientTransport } from "@/network/clientTransport";
 import type { HostTransport } from "@/network/hostTransport";
+import type { RulePresetDeepLink } from "@/network/rulePresets";
 import {
   clearHostSession,
   clearPlayerSession,
@@ -96,8 +97,6 @@ import {
   getFallbackAvatar,
   getOwnRecordValue,
   type HostToClientMessage,
-  isReservedLocalPlayerId,
-  isSafeIdentifier,
   isValidAvatarColor,
   isValidAvatarEmoji,
   isValidGameCountry,
@@ -120,7 +119,6 @@ import {
   resolveResultsAutoAdvanceSec,
   resolveRoundMultiplier,
   type ScoringErrorKind,
-  type Spectator,
   sanitizeRoomCode,
   type UiLocale,
 } from "@/types";
@@ -144,6 +142,7 @@ import {
   databaseLoader,
   hostStatusBannerLoader,
   hostTransportLoader,
+  importedPresetBannerLoader,
   inputScreenLoader,
   type LazyModuleLoader,
   lobbyScreenLoader,
@@ -713,18 +712,31 @@ function updateUrlCountryParam(country: GameCountry | null): void {
   }
 }
 
-function clearUrlDailyParams(): void {
+function clearUrlParams(keys: readonly string[]): void {
   try {
     const url = new URL(window.location.href);
-    url.searchParams.delete("daily");
-    url.searchParams.delete("c");
-    url.searchParams.delete("target");
-    url.searchParams.delete("by");
-    const nextUrl = `${url.pathname}${url.search}${url.hash}`;
-    window.history.replaceState(window.history.state, "", nextUrl);
+    if (!keys.some((key) => url.searchParams.has(key))) {
+      return;
+    }
+    for (const key of keys) {
+      url.searchParams.delete(key);
+    }
+    window.history.replaceState(
+      window.history.state,
+      "",
+      `${url.pathname}${url.search}${url.hash}`,
+    );
   } catch {
     // benign-catch: ignore history API restrictions
   }
+}
+
+function clearUrlDailyParams(): void {
+  clearUrlParams(["daily", "c", "target", "by"]);
+}
+
+function clearUrlPresetParams(): void {
+  clearUrlParams(["preset", "c", "n"]);
 }
 
 function runDeferredModule<T>(
@@ -1033,17 +1045,31 @@ export function mountNamesisApp(
     }
   };
 
-  // Deep-link & saved session hints (?room= takes priority over ?daily= and ?mode=)
-  const urlRoomCode = extractRoomCodeFromUrl(window.location.search) ?? "";
+  // Deep-link & saved session hints (?room= takes priority over ?daily=, ?preset=, and ?mode=)
+  const rawInitialSearch = window.location.search;
+  const urlRoomCode = extractRoomCodeFromUrl(rawInitialSearch) ?? "";
   let pendingDailyChallenge: DailyChallengeDeepLink | null = urlRoomCode
     ? null
-    : extractDailyChallengeFromUrl(window.location.search);
+    : extractDailyChallengeFromUrl(rawInitialSearch);
+  const hasPresetQuery =
+    !urlRoomCode && !pendingDailyChallenge && /[?&]preset=/.test(rawInitialSearch);
+  const cachedPresetBannerMod = hasPresetQuery ? importedPresetBannerLoader.get() : null;
+  let pendingRulePreset: RulePresetDeepLink | null = cachedPresetBannerMod
+    ? cachedPresetBannerMod.extractRulePresetFromUrl(rawInitialSearch)
+    : null;
+  let pendingRulePresetSaved = false;
+  let activeLobbyPresetName = "";
   const urlLaunchMode =
-    urlRoomCode || pendingDailyChallenge ? null : extractLaunchModeFromUrl(window.location.search);
+    urlRoomCode || pendingDailyChallenge || pendingRulePreset
+      ? null
+      : extractLaunchModeFromUrl(window.location.search);
   const urlCountry = extractCountryFromUrl(window.location.search);
   const savedHomeCountry = loadHomeCountry();
   if (pendingDailyChallenge) {
     selectedHomeCountry = pendingDailyChallenge.country;
+  } else if (pendingRulePreset) {
+    selectedHomeCountry = pendingRulePreset.country;
+    clearUrlPresetParams();
   } else if (urlCountry) {
     selectedHomeCountry = urlCountry;
   } else if (savedHomeCountry) {
@@ -1592,7 +1618,7 @@ export function mountNamesisApp(
   const skipLink = el("a", {
     id: "skip-to-main",
     className:
-      "sr-only focus:not-sr-only focus:fixed focus:top-3 focus:start-3 focus:z-50 focus:inline-flex focus:items-center focus:justify-center focus:min-h-[44px] focus:px-4 focus:py-2 focus:rounded-xl focus:bg-amber-400 focus:text-slate-950 focus:font-black focus:text-sm focus:shadow-xl focus:outline-2 focus:outline-offset-2 focus:outline-white",
+      "sr-only focus:not-sr-only focus:fixed safe-area-skip-link focus:z-50 focus:inline-flex focus:items-center focus:justify-center focus:min-h-[44px] focus:px-4 focus:py-2 focus:rounded-xl focus:bg-amber-400 focus:text-slate-950 focus:font-black focus:text-sm focus:shadow-xl focus:outline-2 focus:outline-offset-2 focus:outline-white",
     text: t("nav.skipToMain"),
     attrs: { href: "#main-content" },
     on: {
@@ -1627,7 +1653,7 @@ export function mountNamesisApp(
     "nav",
     {
       className:
-        "relative z-20 w-full max-w-5xl mx-auto px-3 sm:px-4 pt-3 pb-1 flex flex-wrap sm:flex-nowrap items-center justify-between gap-x-1.5 gap-y-1.5 sm:gap-2",
+        "relative z-20 w-full max-w-5xl mx-auto safe-area-top-nav pb-1 flex flex-wrap sm:flex-nowrap items-center justify-between gap-x-1.5 gap-y-1.5 sm:gap-2",
       attrs: { "aria-label": t("nav.topBarAria") },
     },
     headerStartGroup,
@@ -1635,9 +1661,16 @@ export function mountNamesisApp(
     headerEndGroup,
   );
 
+  const getEffectiveRoomPeerStatus = (): PeerStatus =>
+    !isSoloSession && connectivity.isOffline() ? "offline" : peerStatus;
+
   const handleHostReconnect = (): void => {
     if (disposed || !room || role !== "host" || isSoloSession || !hostTransport) return;
     sound.unlock();
+    if (connectivity.isOffline()) {
+      showToast(t("offP"));
+      return;
+    }
     hostHadConnectionDrop = true;
     hostTransport.reconnect();
   };
@@ -1668,7 +1701,9 @@ export function mountNamesisApp(
     if (isLiveMultiplayerHost && !hostStatusBanner && !hostStatusBannerLoader.get()) {
       hostStatusBannerLoader.prefetch();
     }
-    const alertStatus = isLiveMultiplayerHost && isHostAlertStatus(peerStatus) ? peerStatus : null;
+    const effectivePeerStatus = getEffectiveRoomPeerStatus();
+    const alertStatus =
+      isLiveMultiplayerHost && isHostAlertStatus(effectivePeerStatus) ? effectivePeerStatus : null;
     if (hostStatusBanner) {
       hostStatusBanner.update(alertStatus);
       return;
@@ -1683,13 +1718,14 @@ export function mountNamesisApp(
       .load()
       .then((mod) => {
         if (disposed) return;
+        const latestPeerStatus = getEffectiveRoomPeerStatus();
         const latestAlert =
           screen === "room" &&
           room !== null &&
           role === "host" &&
           !isSoloSession &&
-          isHostAlertStatus(peerStatus)
-            ? peerStatus
+          isHostAlertStatus(latestPeerStatus)
+            ? latestPeerStatus
             : null;
         ensureHostStatusBanner(mod.createHostStatusBanner).update(latestAlert);
       })
@@ -3291,14 +3327,16 @@ export function mountNamesisApp(
               activeCountry,
             );
             const todayDateKey = getDailyDateKey(undefined, activeCountry);
+            const isArchive = activeDailyChallenge.dateKey !== todayDateKey;
             lastDailyPodiumInfo = {
               dateKey: activeDailyChallenge.dateKey,
               puzzleNumber: activeDailyChallenge.puzzleNumber,
               score: recorded.result.score,
-              streak: getEffectiveDailyStreak(recorded.state, todayDateKey),
+              streak: isArchive ? 0 : getEffectiveDailyStreak(recorded.state, todayDateKey),
               bestStreak: recorded.state.bestStreak,
               rounds: recorded.result.rounds,
               challenger: activeDailyChallenge.challenger ?? null,
+              isArchive,
             };
           }
         }
@@ -3474,7 +3512,7 @@ export function mountNamesisApp(
       if (added > 0) {
         playCue("join");
         broadcastHostRoom();
-        mountedView?.lobby?.patch(room, peerStatus);
+        mountedView?.lobby?.patch(room, getEffectiveRoomPeerStatus());
       } else if (hitRoomCap) {
         showToast(t("app.roomFullMax", { max: MAX_PLAYERS_PER_ROOM }));
       } else {
@@ -3519,12 +3557,12 @@ export function mountNamesisApp(
     }
     if (!entry && !hadId) {
       if (room.phase === "lobby") {
-        mountedView?.lobby?.patch(room, peerStatus, getActiveBlockedPlayers());
+        mountedView?.lobby?.patch(room, getEffectiveRoomPeerStatus(), getActiveBlockedPlayers());
       }
       return false;
     }
     if (room.phase === "lobby") {
-      mountedView?.lobby?.patch(room, peerStatus, getActiveBlockedPlayers());
+      mountedView?.lobby?.patch(room, getEffectiveRoomPeerStatus(), getActiveBlockedPlayers());
     }
     const label = entry?.nickname ?? t("app.defaultKickedLabel");
     showToast(t("app.playerUnblocked", { name: label }));
@@ -3537,7 +3575,7 @@ export function mountNamesisApp(
     const count = blockedPlayers.size;
     clearKickBlocklist();
     if (room.phase === "lobby") {
-      mountedView?.lobby?.patch(room, peerStatus, getActiveBlockedPlayers());
+      mountedView?.lobby?.patch(room, getEffectiveRoomPeerStatus(), getActiveBlockedPlayers());
     }
     if (count > 0) {
       showToast(count === 1 ? t("app.singleBlockCleared") : t("app.allBlocksCleared", { count }));
@@ -3614,7 +3652,7 @@ export function mountNamesisApp(
     } else {
       broadcastHostRoom();
       if (room.phase === "lobby") {
-        mountedView?.lobby?.patch(room, peerStatus, getActiveBlockedPlayers());
+        mountedView?.lobby?.patch(room, getEffectiveRoomPeerStatus(), getActiveBlockedPlayers());
       } else if (room.phase === "input") {
         mountedView?.input?.patchRoom(room);
         if (!room.isPaused) {
@@ -3643,8 +3681,31 @@ export function mountNamesisApp(
 
   const createAppHostTransport = (
     createTransport: typeof import("@/network/hostTransport").createHostTransport,
-  ): HostTransport =>
-    createTransport({
+  ): HostTransport => {
+    const roomEngine = roomEngineLoader.get();
+    const clientHandlers = roomEngine?.createHostRoomEventHandlers({
+      getRoom: () => room,
+      isHost: () => role === "host",
+      getActiveUiLocale,
+      getDefaultSpectatorNickname,
+      localizeJoinRejectCode,
+      isPlayerBlockedFromRoom,
+      isInHostBatch: () => hostBatchDepth > 0,
+      broadcastHostRoom,
+      syncHeaderChrome,
+      patchActiveRoomView,
+      playJoinCue: () => playCue("join"),
+      recordHostSubmission,
+      dispatchHostReactionBurst,
+      syncHostAfterPlayerDeparture,
+    });
+    const inactiveReject = () => ({
+      accepted: false as const,
+      reasonCode: "ROOM_INACTIVE" as const,
+      reason: localizeJoinRejectCode("ROOM_INACTIVE", false),
+    });
+
+    return createTransport({
       onBatchStart: () => {
         hostBatchDepth += 1;
       },
@@ -3690,7 +3751,7 @@ export function mountNamesisApp(
         } else {
           syncHostStatusBanner();
         }
-        mountedView?.lobby?.patch(room, peerStatus);
+        mountedView?.lobby?.patch(room, getEffectiveRoomPeerStatus());
       },
       onRoomCodeChanged: (newCode) => {
         if (disposed || !room || role !== "host") return;
@@ -3705,339 +3766,19 @@ export function mountNamesisApp(
         room.code = newCode;
         syncHeaderChrome();
         broadcastHostRoom({ immediateStorage: true });
-        mountedView?.lobby?.patch(room, peerStatus);
+        mountedView?.lobby?.patch(room, getEffectiveRoomPeerStatus());
       },
-      onClientJoin: (playerId, nickname, isRejoin, avatar, asSpectator) => {
-        const reject = (
-          reasonCode: JoinRejectReasonCode,
-          extra?: { canSpectate?: boolean; spectatorCount?: number },
-        ) => ({
-          accepted: false as const,
-          reasonCode,
-          reason: localizeJoinRejectCode(reasonCode, Boolean(extra?.canSpectate)),
-          ...extra,
-        });
-        if (!room || role !== "host") return reject("ROOM_INACTIVE");
-        if (!isSafeIdentifier(playerId, 2, 64)) return reject("INVALID_PLAYER_ID");
-        if (isReservedLocalPlayerId(playerId)) return reject("RESERVED_PLAYER_ID");
-        if (!room.spectators) {
-          room.spectators = {};
-        }
-
-        // 1. Returning player authenticated via REJOIN: restore connected without touching joinedMidRound/score/streak
-        const existing = getOwnRecordValue(room.players, playerId);
-        if (existing) {
-          if (existing.isHost || existing.isBot) return reject("RESERVED_PLAYER_ID");
-          if (!isRejoin) return reject("DUPLICATE_PLAYER_ID");
-          existing.connected = true;
-          existing.ready = false;
-          if (room.phase === "lobby" && avatar) {
-            if (isValidAvatarEmoji(avatar.emoji)) existing.avatarEmoji = avatar.emoji;
-            if (isValidAvatarColor(avatar.color)) existing.avatarColor = avatar.color;
-          }
-          broadcastHostRoom({ immediateStorage: true });
-          patchActiveRoomView();
-          const roomEngine = roomEngineLoader.get();
-          if (!roomEngine) return reject("ROOM_INACTIVE");
-          return {
-            accepted: true,
-            role: "player",
-            assignedNickname: existing.nickname,
-            room: roomEngine.sanitizeRoomForPeer(room, playerId),
-          };
-        }
-
-        // 2. Returning spectator authenticated via REJOIN
-        const existingSpectator = getOwnRecordValue(room.spectators, playerId);
-        if (existingSpectator) {
-          if (!isRejoin) return reject("DUPLICATE_SPECTATOR_ID");
-          if (isPlayerBlockedFromRoom(playerId, existingSpectator.nickname)) {
-            return reject("PLAYER_BLOCKED", { canSpectate: false });
-          }
-          existingSpectator.connected = true;
-          broadcastHostRoom({ immediateStorage: true });
-          if (hostBatchDepth === 0) {
-            syncHeaderChrome();
-          }
-          patchActiveRoomView();
-          const roomEngine = roomEngineLoader.get();
-          if (!roomEngine) return reject("ROOM_INACTIVE");
-          return {
-            accepted: true,
-            role: "spectator",
-            assignedNickname: existingSpectator.nickname,
-            room: roomEngine.sanitizeRoomForPeer(room, playerId),
-          };
-        }
-
-        // 3. Enforce kick blocklist for both players and spectators
-        if (isPlayerBlockedFromRoom(playerId, nickname)) {
-          return reject("PLAYER_BLOCKED", { canSpectate: false });
-        }
-
-        const roomEngine = roomEngineLoader.get();
-        if (!roomEngine) return reject("ROOM_INACTIVE");
-        const allowSpectators = room.settings.allowSpectators !== false;
-        const totalSpectators = Object.keys(room.spectators).length;
-        const connectedSpectators = roomEngine.getConnectedSpectatorCount(room);
-        const canAcceptSpectator = allowSpectators && totalSpectators < MAX_SPECTATORS_PER_ROOM;
-
-        // 4. Explicit spectator join request
-        if (asSpectator) {
-          if (!allowSpectators) {
-            return reject("SPECTATORS_DISABLED", {
-              canSpectate: false,
-              spectatorCount: connectedSpectators,
-            });
-          }
-          if (totalSpectators >= MAX_SPECTATORS_PER_ROOM) {
-            return reject("SPECTATORS_FULL", {
-              canSpectate: false,
-              spectatorCount: connectedSpectators,
-            });
-          }
-          const assignedNickname = roomEngine.disambiguateNickname(
-            nickname || getDefaultSpectatorNickname(),
-            room.players,
-            undefined,
-            getActiveUiLocale(),
-          );
-          const spectator: Spectator = {
-            id: playerId,
-            nickname: assignedNickname,
-            connected: true,
-            joinedAt: Date.now(),
-          };
-          room.spectators[playerId] = spectator;
-          broadcastHostRoom({ immediateStorage: true });
-          if (hostBatchDepth === 0) {
-            syncHeaderChrome();
-          }
-          patchActiveRoomView();
-          return {
-            accepted: true,
-            role: "spectator",
-            assignedNickname,
-            room: roomEngine.sanitizeRoomForPeer(room, playerId),
-          };
-        }
-
-        if (room.isLocked) {
-          return reject("ROOM_LOCKED", {
-            canSpectate: canAcceptSpectator,
-            spectatorCount: connectedSpectators,
-          });
-        }
-
-        if (Object.keys(room.players).length >= MAX_PLAYERS_PER_ROOM) {
-          return reject("ROOM_FULL", {
-            canSpectate: canAcceptSpectator,
-            spectatorCount: connectedSpectators,
-          });
-        }
-
-        const assignedNickname = roomEngine.disambiguateNickname(
-          nickname,
-          room.players,
-          undefined,
-          getActiveUiLocale(),
-        );
-        const midRound =
-          room.phase === "countdown" || room.phase === "input" || room.phase === "finalizing";
-        const fallbackAvatar = getFallbackAvatar(playerId);
-
-        const player: Player = {
-          id: playerId,
-          nickname: assignedNickname,
-          score: 0,
-          isBot: false,
-          isHost: false,
-          avatarEmoji: isValidAvatarEmoji(avatar?.emoji) ? avatar.emoji : fallbackAvatar.emoji,
-          avatarColor: isValidAvatarColor(avatar?.color) ? avatar.color : fallbackAvatar.color,
-          connected: true,
-          joinedMidRound: midRound,
-          ready: false,
-          streak: 0,
-          validRounds: 0,
-          firstPlaceCount: 0,
-          bestRarityCount: null,
-        };
-        room.players[playerId] = player;
-        playCue("join");
-        broadcastHostRoom({ immediateStorage: true });
-        patchActiveRoomView();
-
-        return {
-          accepted: true,
-          role: "player",
-          assignedNickname,
-          room: roomEngine.sanitizeRoomForPeer(room, playerId),
-        };
-      },
-      onClientUpdateAvatar: (playerId, avatarEmoji, avatarColor) => {
-        if (!room || role !== "host" || room.phase !== "lobby") return;
-        if (isReservedLocalPlayerId(playerId)) return;
-        if (getOwnRecordValue(room.spectators, playerId)) return;
-        if (!isValidAvatarEmoji(avatarEmoji) || !isValidAvatarColor(avatarColor)) return;
-        const target = getOwnRecordValue(room.players, playerId);
-        if (!target || target.isHost || target.isBot) return;
-        if (target.avatarEmoji === avatarEmoji && target.avatarColor === avatarColor) return;
-        target.avatarEmoji = avatarEmoji;
-        target.avatarColor = avatarColor;
-        broadcastHostRoom();
-        patchActiveRoomView();
-      },
-      onClientUpdateNickname: (playerId, nextNickname) => {
-        if (!room || role !== "host" || room.phase !== "lobby") return;
-        if (isReservedLocalPlayerId(playerId)) return;
-        if (getOwnRecordValue(room.spectators, playerId)) return;
-        const trimmed = nextNickname.trim().slice(0, 18);
-        if (trimmed.length < 2) return;
-        const target = getOwnRecordValue(room.players, playerId);
-        if (!target || target.isHost || target.isBot) return;
-        const roomEngine = roomEngineLoader.get();
-        if (!roomEngine) return;
-        const resolved = roomEngine.disambiguateNickname(
-          trimmed,
-          room.players,
-          playerId,
-          getActiveUiLocale(),
-        );
-        if (target.nickname === resolved && trimmed === resolved) return;
-        target.nickname = resolved;
-        broadcastHostRoom();
-        patchActiveRoomView();
-      },
-      onClientSetReady: (playerId, ready) => {
-        if (!room || role !== "host" || room.phase !== "lobby") return;
-        if (isReservedLocalPlayerId(playerId)) return;
-        if (getOwnRecordValue(room.spectators, playerId)) return;
-        const target = getOwnRecordValue(room.players, playerId);
-        if (!target || target.isHost || target.isBot || !target.connected) return;
-        if (Boolean(target.ready) === ready) return;
-        target.ready = ready;
-        broadcastHostRoom();
-        patchActiveRoomView();
-      },
-      onClientClaimSeat: (playerId, requestedNickname, avatar) => {
-        const rejectClaim = (reasonCode: JoinRejectReasonCode) => ({
-          accepted: false as const,
-          reasonCode,
-          reason: localizeJoinRejectCode(reasonCode, false),
-        });
-        if (!room || role !== "host") return rejectClaim("ROOM_INACTIVE");
-        const roomEngine = roomEngineLoader.get();
-        if (!roomEngine) return rejectClaim("ROOM_INACTIVE");
-        if (!isSafeIdentifier(playerId, 2, 64)) return rejectClaim("INVALID_PLAYER_ID");
-        if (isReservedLocalPlayerId(playerId)) return rejectClaim("RESERVED_PLAYER_ID");
-        if (room.phase !== "lobby") return rejectClaim("CLAIM_SEAT_LOBBY_ONLY");
-        if (room.isLocked) return rejectClaim("ROOM_LOCKED");
-        const existingSpectator = getOwnRecordValue(room.spectators, playerId);
-        if (!existingSpectator) return rejectClaim("CLAIM_SEAT_SPECTATORS_ONLY");
-        const trimmedRequested = requestedNickname?.trim().slice(0, 18) ?? "";
-        const desiredNickname =
-          trimmedRequested.length >= 2 ? trimmedRequested : existingSpectator.nickname;
-        if (
-          isPlayerBlockedFromRoom(playerId, desiredNickname) ||
-          isPlayerBlockedFromRoom(playerId, existingSpectator.nickname)
-        ) {
-          return rejectClaim("PLAYER_BLOCKED");
-        }
-        if (Object.keys(room.players).length >= MAX_PLAYERS_PER_ROOM) {
-          return rejectClaim("ROOM_FULL");
-        }
-
-        const assignedNickname = roomEngine.disambiguateNickname(
-          desiredNickname,
-          room.players,
-          undefined,
-          getActiveUiLocale(),
-        );
-        const fallbackAvatar = getFallbackAvatar(playerId);
-        if (room.spectators) {
-          delete room.spectators[playerId];
-        }
-        const player: Player = {
-          id: playerId,
-          nickname: assignedNickname,
-          score: 0,
-          isBot: false,
-          isHost: false,
-          avatarEmoji: isValidAvatarEmoji(avatar?.emoji) ? avatar.emoji : fallbackAvatar.emoji,
-          avatarColor: isValidAvatarColor(avatar?.color) ? avatar.color : fallbackAvatar.color,
-          connected: true,
-          ready: false,
-          joinedMidRound: false,
-          streak: 0,
-          validRounds: 0,
-          firstPlaceCount: 0,
-          bestRarityCount: null,
-        };
-        room.players[playerId] = player;
-        playCue("join");
-        broadcastHostRoom({ immediateStorage: true });
-        if (hostBatchDepth === 0) {
-          syncHeaderChrome();
-        }
-        patchActiveRoomView();
-        return {
-          accepted: true,
-          role: "player",
-          assignedNickname,
-          room: roomEngine.sanitizeRoomForPeer(room, playerId),
-        };
-      },
-      onClientSubmit: (playerId, targetRound, guess) => {
-        if (!room || role !== "host") return;
-        if (isReservedLocalPlayerId(playerId)) return;
-        if (getOwnRecordValue(room.spectators, playerId)) return;
-        const sender = getOwnRecordValue(room.players, playerId);
-        if (!sender || sender.isHost || sender.isBot) return;
-        recordHostSubmission(playerId, targetRound, guess);
-      },
-      onClientReaction: (playerId, emoji) => {
-        if (!room || role !== "host") return;
-        if (isReservedLocalPlayerId(playerId)) return;
-        dispatchHostReactionBurst(playerId, emoji);
-      },
-      onClientLeave: (playerId) => {
-        if (!room || role !== "host") return;
-        if (isReservedLocalPlayerId(playerId)) return;
-        if (room.spectators && getOwnRecordValue(room.spectators, playerId)) {
-          delete room.spectators[playerId];
-          broadcastHostRoom();
-          if (hostBatchDepth === 0) {
-            syncHeaderChrome();
-          }
-          patchActiveRoomView();
-          return;
-        }
-        const leaving = getOwnRecordValue(room.players, playerId);
-        if (!leaving || leaving.isHost || leaving.isBot) return;
-        delete room.players[playerId];
-        room.submittedPlayerIds = room.submittedPlayerIds.filter((id) => id !== playerId);
-        syncHostAfterPlayerDeparture();
-      },
-      onPeerDisconnected: (playerId) => {
-        if (!room || role !== "host") return;
-        if (isReservedLocalPlayerId(playerId)) return;
-        const spec = getOwnRecordValue(room.spectators, playerId);
-        if (spec) {
-          spec.connected = false;
-          broadcastHostRoom();
-          if (hostBatchDepth === 0) {
-            syncHeaderChrome();
-          }
-          patchActiveRoomView();
-          return;
-        }
-        const p = getOwnRecordValue(room.players, playerId);
-        if (!p || p.isHost || p.isBot) return;
-        p.connected = false;
-        p.ready = false;
-        syncHostAfterPlayerDeparture();
-      },
+      onClientJoin: clientHandlers?.onClientJoin ?? inactiveReject,
+      onClientUpdateAvatar: clientHandlers?.onClientUpdateAvatar ?? (() => {}),
+      onClientUpdateNickname: clientHandlers?.onClientUpdateNickname ?? (() => {}),
+      onClientSetReady: clientHandlers?.onClientSetReady ?? (() => {}),
+      onClientClaimSeat: clientHandlers?.onClientClaimSeat ?? inactiveReject,
+      onClientSubmit: clientHandlers?.onClientSubmit ?? (() => {}),
+      onClientReaction: clientHandlers?.onClientReaction ?? (() => {}),
+      onClientLeave: clientHandlers?.onClientLeave ?? (() => {}),
+      onPeerDisconnected: clientHandlers?.onPeerDisconnected ?? (() => {}),
     });
+  };
 
   const startDeferredHostTransport = (startTransport: (transport: HostTransport) => void): void => {
     const transportGen = ++transportGeneration;
@@ -4079,7 +3820,7 @@ export function mountNamesisApp(
         peerStatus = "offline";
         syncHostStatusBanner();
         if (room) {
-          mountedView?.lobby?.patch(room, peerStatus);
+          mountedView?.lobby?.patch(room, getEffectiveRoomPeerStatus());
         }
         showToast(t("app.transportLoadErr"));
       },
@@ -4145,6 +3886,7 @@ export function mountNamesisApp(
       settings: GameSettings;
       nickname: string;
     };
+    initialCustomPreset?: RulePresetDeepLink | null;
   }): void => {
     if (!options.soloMode && blockOfflinePartyAction()) return;
     sound.unlock();
@@ -4158,9 +3900,20 @@ export function mountNamesisApp(
     ): void => {
       const code = roomEngineMod.generateRoomCode();
       const preserved = !options.soloMode ? options.preserveFromSolo : undefined;
+      const presetToApply =
+        options.initialCustomPreset ??
+        (!options.soloMode &&
+        !options.dailyChallenge &&
+        !preserved &&
+        pendingRulePreset &&
+        pendingRulePreset.country === selectedHomeCountry
+          ? pendingRulePreset
+          : null);
       const sessionCountry: GameCountry = preserved
         ? resolveGameCountry(preserved.settings.country)
-        : resolveGameCountry(options.dailyChallenge?.country ?? selectedHomeCountry);
+        : resolveGameCountry(
+            options.dailyChallenge?.country ?? presetToApply?.country ?? selectedHomeCountry,
+          );
 
       // Begin loading the active country's names dataset in parallel
       void ensureHostDb(sessionCountry).catch((err) => {
@@ -4173,6 +3926,15 @@ export function mountNamesisApp(
           showToast(getNamesDbLoadErrToast());
         }
       });
+
+      if (presetToApply) {
+        activeLobbyPresetName = presetToApply.name ?? "";
+        pendingRulePreset = null;
+        pendingRulePresetSaved = false;
+        clearUrlPresetParams();
+      } else {
+        activeLobbyPresetName = "";
+      }
 
       const initialSettings: Partial<GameSettings> = options.dailyChallenge
         ? {
@@ -4197,6 +3959,13 @@ export function mountNamesisApp(
               country: sessionCountry,
               hostPlays: options.soloMode,
               botDifficulty: "medium",
+              ...(presetToApply
+                ? {
+                    constraintMode: "custom" as const,
+                    customConstraintPool: [...presetToApply.ruleIds],
+                    customConstraintId: presetToApply.ruleIds[0] ?? "none",
+                  }
+                : {}),
             };
       const newRoom = roomEngineMod.createRoomState(code, initialSettings);
 
@@ -4282,7 +4051,7 @@ export function mountNamesisApp(
               if (activeDailyChallenge) {
                 startRound();
               } else {
-                mountedView?.lobby?.patch(room, peerStatus);
+                mountedView?.lobby?.patch(room, getEffectiveRoomPeerStatus());
               }
             })
             .catch((err) => {
@@ -4752,7 +4521,7 @@ export function mountNamesisApp(
             }
           }
           if (room && room.phase === "lobby") {
-            mountedView?.lobby?.patch(room, peerStatus);
+            mountedView?.lobby?.patch(room, getEffectiveRoomPeerStatus());
           }
         },
         onReconnectStateChange: (state) => {
@@ -5378,7 +5147,7 @@ export function mountNamesisApp(
     if (room.phase === "lobby" && mountedView.lobby) {
       mountedView.lobby.patch(
         room,
-        peerStatus,
+        getEffectiveRoomPeerStatus(),
         role === "host" && !isSoloSession ? getActiveBlockedPlayers() : [],
       );
     } else if ((room.phase === "input" || room.phase === "finalizing") && mountedView.input) {
@@ -5633,6 +5402,8 @@ export function mountNamesisApp(
           dailyChallenge: homeDailyState,
           pendingDailyChallenge: activePendingDailyChallenge,
           pendingDailyChallengeCompleted,
+          pendingRulePreset: !isDeepLinked ? pendingRulePreset : null,
+          pendingRulePresetSaved,
           dbCount: dbByCountry.get(DEFAULT_COUNTRY_CODE)?.getCount() ?? NAMES_DB_COUNT,
           selectedCountry: selectedHomeCountry,
           isOffline: connectivity.isOffline(),
@@ -5646,6 +5417,26 @@ export function mountNamesisApp(
           onDismissDailyChallenge: () => {
             pendingDailyChallenge = null;
             clearUrlDailyParams();
+            if (screen === "home" && !room) {
+              unmountCurrentView();
+              syncScreenView();
+            }
+          },
+          onHostImportedPreset: (preset) => {
+            selectedHomeCountry = preset.country;
+            createHostSession({ soloMode: false, initialCustomPreset: preset });
+          },
+          onImportedPresetSaveResult: (saved, toastMessage) => {
+            if (saved) {
+              pendingRulePresetSaved = true;
+              clearUrlPresetParams();
+            }
+            if (toastMessage) showToast(toastMessage);
+          },
+          onDismissImportedPreset: () => {
+            pendingRulePreset = null;
+            pendingRulePresetSaved = false;
+            clearUrlPresetParams();
             if (screen === "home" && !room) {
               unmountCurrentView();
               syncScreenView();
@@ -5803,7 +5594,7 @@ export function mountNamesisApp(
           room,
           role,
           localPlayerId,
-          peerStatus,
+          getEffectiveRoomPeerStatus(),
           publicBaseUrl,
           isSoloSession ? soloNicknameInputValue : hostNickname,
           {
@@ -5854,7 +5645,7 @@ export function mountNamesisApp(
                         getActiveUiLocale(),
                       );
                       broadcastHostRoom();
-                      mountedView?.lobby?.patch(room, peerStatus);
+                      mountedView?.lobby?.patch(room, getEffectiveRoomPeerStatus());
                     })
                     .catch(() => {
                       if (disposed || !room || role !== "host" || room.code !== targetRoomCode) {
@@ -5893,13 +5684,13 @@ export function mountNamesisApp(
                 );
               }
               broadcastHostRoom();
-              lobbyView.patch(room, peerStatus);
+              lobbyView.patch(room, getEffectiveRoomPeerStatus());
             },
             onToggleHostPlays: (enabled, nick) => {
               if (!room || role !== "host") return;
               ensureHostPlayer(room, enabled, nick);
               broadcastHostRoom();
-              lobbyView.patch(room, peerStatus);
+              lobbyView.patch(room, getEffectiveRoomPeerStatus());
             },
             onHostNicknameChange: (nick) => {
               if (!room || role !== "host") return;
@@ -5925,7 +5716,7 @@ export function mountNamesisApp(
                     )
                   : hostNickname;
                 broadcastHostRoom();
-                lobbyView.patch(room, peerStatus);
+                lobbyView.patch(room, getEffectiveRoomPeerStatus());
               }
             },
             onUpdateAvatar: (nextAvatar) => {
@@ -5943,7 +5734,7 @@ export function mountNamesisApp(
                   hostPlayer.avatarEmoji = nextAvatar.emoji;
                   hostPlayer.avatarColor = nextAvatar.color;
                   broadcastHostRoom();
-                  lobbyView.patch(room, peerStatus);
+                  lobbyView.patch(room, getEffectiveRoomPeerStatus());
                 }
                 return;
               }
@@ -5954,7 +5745,7 @@ export function mountNamesisApp(
                 if (selfPlayer) {
                   selfPlayer.avatarEmoji = nextAvatar.emoji;
                   selfPlayer.avatarColor = nextAvatar.color;
-                  lobbyView.patch(room, peerStatus);
+                  lobbyView.patch(room, getEffectiveRoomPeerStatus());
                 }
                 const currentSession = loadPlayerSession();
                 if (currentSession && sanitizeRoomCode(currentSession.roomCode) === room.code) {
@@ -5977,7 +5768,7 @@ export function mountNamesisApp(
               const selfPlayer = getOwnRecordValue(room.players, localPlayerId);
               if (selfPlayer) {
                 selfPlayer.nickname = trimmed;
-                lobbyView.patch(room, peerStatus);
+                lobbyView.patch(room, getEffectiveRoomPeerStatus());
               }
               const currentSession = loadPlayerSession();
               if (currentSession && sanitizeRoomCode(currentSession.roomCode) === room.code) {
@@ -5996,7 +5787,7 @@ export function mountNamesisApp(
               const selfPlayer = getOwnRecordValue(room.players, localPlayerId);
               if (selfPlayer && !selfPlayer.isHost && !selfPlayer.isBot) {
                 selfPlayer.ready = ready;
-                lobbyView.patch(room, peerStatus);
+                lobbyView.patch(room, getEffectiveRoomPeerStatus());
               }
             },
             onClaimSeat: (nextNickname, nextAvatar) => {
@@ -6070,6 +5861,7 @@ export function mountNamesisApp(
             blockedPlayers: role === "host" && !isSoloSession ? getActiveBlockedPlayers() : [],
             spectatorAvatar: role === "spectator" ? { ...preferredAvatar } : undefined,
             locale: getActiveUiLocale(),
+            initialPresetName: activeLobbyPresetName || undefined,
           },
         );
         finishRoomMount(
@@ -6292,6 +6084,13 @@ export function mountNamesisApp(
               sound.unlock();
               requestRoomExit();
             },
+            onOpenDailyHub: activeDailyChallenge
+              ? (initialTab) =>
+                  openDailyHubModalForCountry(
+                    room?.settings.country ?? DEFAULT_COUNTRY_CODE,
+                    initialTab,
+                  )
+              : undefined,
             onNotify: showToast,
             onPlayCue: (cue) => playCue(cue),
             onKickPlayer: (pid) => kickPlayerFromRoom(pid),
@@ -6550,6 +6349,28 @@ export function mountNamesisApp(
   syncUpdateToastVisibility();
   scheduleDeferredEnglishIdlePrefetch();
 
+  // Lazily parse ?preset= deep links in production so preset storage & bitmask logic stay out of the initial entry bundle
+  if (hasPresetQuery && !cachedPresetBannerMod) {
+    void importedPresetBannerLoader
+      .load()
+      .then((presetBannerMod) => {
+        if (disposed || screen !== "home" || room) return;
+        const parsedPreset = presetBannerMod.extractRulePresetFromUrl(rawInitialSearch);
+        if (!parsedPreset) return;
+        pendingRulePreset = parsedPreset;
+        selectedHomeCountry = parsedPreset.country;
+        clearUrlPresetParams();
+        unmountCurrentView();
+        syncScreenView();
+      })
+      .catch((err) => {
+        reportDiagnostic("ui.preset_import", err, {
+          failureStage: "chunk_load",
+          errorKind: classifyErrorKind(err),
+        });
+      });
+  }
+
   // If opened via a ?daily= deep link that the player already completed, open the comparison modal directly
   if (!urlRoomCode && pendingDailyChallenge) {
     const existingDailyStorage = loadDailyChallengeState(undefined, pendingDailyChallenge.country);
@@ -6588,6 +6409,16 @@ export function mountNamesisApp(
       homeError = null;
       homeErrorField = null;
       mountedView?.home?.updateJoinStatus(isJoining, "", null);
+    }
+    if (screen === "room" && room !== null && !isSoloSession) {
+      if (!online && role === "host") {
+        hostHadConnectionDrop = true;
+      } else if (online && role === "host" && hostTransport) {
+        hostHadConnectionDrop = true;
+        hostTransport.reconnect();
+      }
+      mountedView?.lobby?.patch(room, getEffectiveRoomPeerStatus());
+      syncHostStatusBanner();
     }
   });
 

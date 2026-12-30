@@ -31,6 +31,7 @@ type ReactionsModule = typeof import("./components/reactions");
 type AudioModule = typeof import("@/audio");
 type HostStatusBannerModule = typeof import("./components/hostStatusBanner");
 type DailyChallengeBannerModule = typeof import("./components/dailyChallengeBanner");
+type ImportedPresetBannerModule = typeof import("./components/importedPresetBanner");
 type SoloCareerStripModule = typeof import("./components/soloCareerStrip");
 
 export interface DeferredModulesRegistry {
@@ -55,6 +56,7 @@ export interface DeferredModulesRegistry {
   audio?: AudioModule;
   hostStatusBanner?: HostStatusBannerModule;
   dailyChallengeBanner?: DailyChallengeBannerModule;
+  importedPresetBanner?: ImportedPresetBannerModule;
   soloCareerStrip?: SoloCareerStripModule;
 }
 
@@ -238,6 +240,10 @@ export const dailyChallengeBannerLoader = createLazyModuleLoader<DailyChallengeB
   "dailyChallengeBanner",
   () => import("./components/dailyChallengeBanner"),
 );
+export const importedPresetBannerLoader = createLazyModuleLoader<ImportedPresetBannerModule>(
+  "importedPresetBanner",
+  () => import("./components/importedPresetBanner"),
+);
 export const soloCareerStripLoader = createLazyModuleLoader<SoloCareerStripModule>(
   "soloCareerStrip",
   () => import("./components/soloCareerStrip"),
@@ -267,6 +273,9 @@ export function registerLoadedDeferredModules(registry: DeferredModulesRegistry)
   if (registry.dailyChallengeBanner) {
     dailyChallengeBannerLoader.register(registry.dailyChallengeBanner);
   }
+  if (registry.importedPresetBanner) {
+    importedPresetBannerLoader.register(registry.importedPresetBanner);
+  }
   if (registry.soloCareerStrip) {
     soloCareerStripLoader.register(registry.soloCareerStrip);
   }
@@ -294,5 +303,6 @@ export function resetLoadedDeferredModules(): void {
   audioLoader.reset();
   hostStatusBannerLoader.reset();
   dailyChallengeBannerLoader.reset();
+  importedPresetBannerLoader.reset();
   soloCareerStripLoader.reset();
 }
