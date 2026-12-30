@@ -795,7 +795,7 @@ export const deferredHeCatalog = {
   "pwa.podiumInstallBtn": "התקינו עכשיו",
   "pwa.podiumIosBtn": "איך מוסיפים?",
   "pwa.podiumDismissBtn": "לא עכשיו",
-  "pwa.podiumDismissAria": "הסתר הצעת התקנה ל-14 ימים",
+  "pwa.podiumDismissAria": "לא עכשיו — הסתר הצעת התקנה ל-14 ימים",
   "pwa.podiumDismissedAnnounce": "הצעת ההתקנה הוסתרה",
   "pwa.iosModalTitlePrefix": "הוסיפו את ",
   "pwa.iosModalTitleSuffix": " למסך הבית",
