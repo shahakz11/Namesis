@@ -46,7 +46,7 @@ import {
   type UiLocale,
 } from "@/types";
 import { announcePolite } from "../announcer";
-import { applyCountryNameAttributes, isolateUiLocaleText, renderCanonicalizedName } from "../bidi";
+import { isolateUiLocaleText, renderCanonicalizedName } from "../bidi";
 import { createPlayerAvatarBadge } from "../components/avatarBadge";
 import {
   createKickConfirmationController,
@@ -267,11 +267,11 @@ export function createResultsScreen(
     name: entry.name,
     playerNames: entry.playerNames,
     isWinner: entry.isWinner,
-    chipLabel: entry.isWinner
-      ? [decorativeIcon("🥇"), " ", entry.name]
+    chipPrefix: entry.isWinner
+      ? [decorativeIcon("🥇"), " "]
       : entry.isLocalPlayer
-        ? [t("results.you"), " ", decorativeSeparator(""), " ", entry.name]
-        : entry.name,
+        ? [t("results.you"), " ", decorativeSeparator(""), " "]
+        : undefined,
     subtitleDetail:
       entry.playerNames.length > 0
         ? t("results.submittedBy", { names: formatLocalizedList(entry.playerNames) })
@@ -683,20 +683,11 @@ export function createResultsScreen(
                 )
               : null,
           ),
-          res.status === "no_submission"
-            ? el(
-                "div",
-                { className: "text-lg sm:text-xl font-black text-amber-200 break-words" },
-                nameDisplay,
-              )
-            : applyCountryNameAttributes(
-                el(
-                  "div",
-                  { className: "text-lg sm:text-xl font-black text-amber-200 break-words" },
-                  nameDisplay,
-                ),
-                country,
-              ),
+          el(
+            "div",
+            { className: "text-lg sm:text-xl font-black text-amber-200 break-words" },
+            nameDisplay,
+          ),
         ),
         pointsBlock,
       ),
@@ -865,16 +856,13 @@ export function createResultsScreen(
                 dataset: { shadowRankBadge: "true" },
               }),
             ),
-            applyCountryNameAttributes(
-              el(
-                "div",
-                {
-                  id: "shadow-results-name",
-                  className: "text-lg sm:text-xl font-black text-cyan-100 break-words",
-                },
-                nameDisplay,
-              ),
-              country,
+            el(
+              "div",
+              {
+                id: "shadow-results-name",
+                className: "text-lg sm:text-xl font-black text-cyan-100 break-words",
+              },
+              nameDisplay,
             ),
           ),
           pointsBlock,

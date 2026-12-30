@@ -8,10 +8,13 @@
 import { Gem, Trophy } from "lucide";
 import { t } from "@/i18n";
 import type { SoloCareerStats } from "@/network/storage";
+import type { GameCountry } from "@/types";
+import { isolateCountryNameText } from "../bidi";
 import { el, formatNumber, icon } from "../dom";
 
 export interface SoloCareerStripOptions {
   id: string;
+  country?: GameCountry;
   className?: string;
   isNewBestScore?: boolean;
   isNewRarestName?: boolean;
@@ -46,7 +49,12 @@ export function createSoloCareerStrip(
           dataset: { stat: "rarest-name" },
         },
         icon(Gem, "w-3 h-3 text-violet-400 shrink-0"),
-        el("span", { className: "truncate", text: rarestLabel }),
+        el(
+          "span",
+          { className: "truncate" },
+          isolateCountryNameText(stats.rarestName.name, options.country),
+          ` (${formatNumber(stats.rarestName.count)})`,
+        ),
       )
     : el("div", {
         className: "text-xs font-bold text-slate-400 tabular-nums",
