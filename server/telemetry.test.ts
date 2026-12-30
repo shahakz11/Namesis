@@ -1,7 +1,7 @@
 // @vitest-environment node
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ALLOWED_DIAGNOSTIC_METADATA_KEYS as CLIENT_ALLOWED_DIAGNOSTIC_METADATA_KEYS } from "../src/telemetry/diagnostics.js";
 import { createAppServer } from "./index.js";
 import handleTelemetryRequest, {
@@ -101,6 +101,9 @@ describe("server/telemetry ingestion handler", () => {
     expect(logs).toHaveLength(1);
     const entry = logs[0]!;
     expect(entry.record.event).toBe("telemetry.error");
+    expect(entry.record.level).toBe("warn");
+    expect(entry.record.severity).toBe("WARNING");
+    expect(entry.record.message).toBe("Cannot read properties of undefined");
     expect(entry.record.status).toBe(204);
     expect(entry.record.ok).toBe(true);
     expect(entry.record.kind).toBe("error");
@@ -385,6 +388,52 @@ describe("server/telemetry ingestion handler", () => {
     expect(limitedRes.status).toBe(429);
     expect(await limitedRes.json()).toEqual({ ok: false, error: "RATE_LIMITED" });
     currentTime += 1;
+  });
+
+  it("elevates accepted HTTP 204 client crashes to ERROR (mount_error/boot_timeout) or WARNING (error/unhandledrejection/preload_error) on stdout", async () => {
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    try {
+      setTelemetryLogLevelForTests("debug");
+
+      const cases: ReadonlyArray<{
+        kind: "mount_error" | "boot_timeout" | "error" | "unhandledrejection" | "preload_error";
+        expectedLevel: "error" | "warn";
+        expectedSeverity: "ERROR" | "WARNING";
+      }> = [
+        { kind: "mount_error", expectedLevel: "error", expectedSeverity: "ERROR" },
+        { kind: "boot_timeout", expectedLevel: "error", expectedSeverity: "ERROR" },
+        { kind: "error", expectedLevel: "warn", expectedSeverity: "WARNING" },
+        { kind: "unhandledrejection", expectedLevel: "warn", expectedSeverity: "WARNING" },
+        { kind: "preload_error", expectedLevel: "warn", expectedSeverity: "WARNING" },
+      ];
+
+      for (const testCase of cases) {
+        const res = await handleTelemetryRequest(
+          makeTelemetryRequest(makeValidPayload({ kind: testCase.kind })),
+          { requestId: `req-${testCase.kind}` },
+        );
+        expect(res.status).toBe(204);
+      }
+
+      expect(logSpy).toHaveBeenCalledTimes(cases.length);
+      expect(warnSpy).not.toHaveBeenCalled();
+      expect(errorSpy).not.toHaveBeenCalled();
+
+      for (let i = 0; i < cases.length; i += 1) {
+        const testCase = cases[i]!;
+        const parsed = JSON.parse(String(logSpy.mock.calls[i]?.[0])) as TelemetryLogRecord;
+        expect(parsed.level).toBe(testCase.expectedLevel);
+        expect(parsed.severity).toBe(testCase.expectedSeverity);
+        expect(parsed.kind).toBe(testCase.kind);
+        expect(parsed.status).toBe(204);
+        expect(parsed.message).toBe("Cannot read properties of undefined");
+      }
+    } finally {
+      vi.restoreAllMocks();
+    }
   });
 
   it("evicts a 10% batch of oldest IP buckets at saturation while preserving 429 Retry-After on recent IPs", async () => {

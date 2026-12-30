@@ -4235,6 +4235,12 @@ async function executeHandler(
     logOutcome(response.status, requestContext.errorCode);
     return response;
   } catch (err) {
+    logRelayDiagnostic("server.room.unhandled", err, {
+      level: "error",
+      action: loggedAction,
+      errorCode: "INTERNAL_ERROR",
+      httpStatus: 500,
+    });
     logOutcome(500, "INTERNAL_ERROR", "error");
     throw err;
   }

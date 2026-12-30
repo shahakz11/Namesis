@@ -102,7 +102,7 @@ describe("server/logger", () => {
     expect(recordsB.map((r) => r.event)).toEqual(["b-info"]);
   });
 
-  it("routes console output by level when no test sink is configured and stays silent by default in tests", () => {
+  it("routes all structured JSON logs to stdout (console.log) with Cloud Logging severity and message, and stays silent by default in tests", () => {
     const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
     const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -121,15 +121,32 @@ describe("server/logger", () => {
     logger.emit({ level: "warn", event: "evt-warn" });
     logger.emit({ level: "error", event: "evt-error" });
 
-    expect(logSpy).toHaveBeenCalledTimes(2);
-    expect(warnSpy).toHaveBeenCalledTimes(1);
-    expect(errorSpy).toHaveBeenCalledTimes(1);
-    expect(JSON.parse(String(warnSpy.mock.calls[0]?.[0]))).toEqual({
+    expect(logSpy).toHaveBeenCalledTimes(4);
+    expect(warnSpy).not.toHaveBeenCalled();
+    expect(errorSpy).not.toHaveBeenCalled();
+
+    expect(JSON.parse(String(logSpy.mock.calls[0]?.[0]))).toEqual({
+      level: "debug",
+      severity: "DEBUG",
+      message: "evt-debug",
+      event: "evt-debug",
+    });
+    expect(JSON.parse(String(logSpy.mock.calls[1]?.[0]))).toEqual({
+      level: "info",
+      severity: "INFO",
+      message: "evt-info",
+      event: "evt-info",
+    });
+    expect(JSON.parse(String(logSpy.mock.calls[2]?.[0]))).toEqual({
       level: "warn",
+      severity: "WARNING",
+      message: "evt-warn",
       event: "evt-warn",
     });
-    expect(JSON.parse(String(errorSpy.mock.calls[0]?.[0]))).toEqual({
+    expect(JSON.parse(String(logSpy.mock.calls[3]?.[0]))).toEqual({
       level: "error",
+      severity: "ERROR",
+      message: "evt-error",
       event: "evt-error",
     });
   });
