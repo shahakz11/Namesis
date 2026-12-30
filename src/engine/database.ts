@@ -20,6 +20,8 @@ import {
   unifyFinalLetters,
 } from "./normalize";
 
+export { getCountryNormalizer };
+
 const DATA_GOV_RESOURCE_ID = "c4fb2685-381f-4e99-a88e-b9b7ed703117";
 const DATA_GOV_ENDPOINT = "https://data.gov.il/api/3/action/datastore_search";
 const DEFAULT_LOOKUP_TIMEOUT_MS = 2500;
