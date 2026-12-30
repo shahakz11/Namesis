@@ -40,7 +40,7 @@ import {
   syncCountryInputAttributes,
 } from "./bidi";
 import { buildNameInsightsBody, createNameInsightsCard } from "./components/nameInsightsCard";
-import { decorativeSeparator, renderCountryLabel } from "./dom";
+import { decorativeIcon, decorativeSeparator, renderCountryLabel } from "./dom";
 import { openHowToPlayModal } from "./modals";
 import { createCountdownScreen } from "./screens/countdown";
 import { createHomeScreen } from "./screens/home";
@@ -110,6 +110,20 @@ describe("Shared decorative DOM helpers", () => {
     const usContainer = document.createElement("span");
     usContainer.appendChild(renderCountryLabel(getCountryMeta("US")));
     assertCountryLabelA11y(usContainer, "US");
+  });
+
+  it("decorativeIcon renders an inline glyph span with aria-hidden='true' and optional className", () => {
+    const plain = decorativeIcon("💎");
+    expect(plain.tagName).toBe("SPAN");
+    expect(plain.textContent).toBe("💎");
+    expect(plain.className).toBe("");
+    expect(plain.getAttribute("aria-hidden")).toBe("true");
+
+    const styled = decorativeIcon(" | ", "text-slate-500 font-normal");
+    expect(styled.tagName).toBe("SPAN");
+    expect(styled.textContent).toBe(" | ");
+    expect(styled.className).toBe("text-slate-500 font-normal");
+    expect(styled.getAttribute("aria-hidden")).toBe("true");
   });
 
   it("decorativeSeparator renders a bullet span with aria-hidden='true'", () => {

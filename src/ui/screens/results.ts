@@ -61,7 +61,15 @@ import type { NameInsightCandidate, NameInsightsCardHandle } from "../components
 import { createReactionTray } from "../components/reactions";
 import { getNonValidStatusBadge, RARITY_TIER_META } from "../components/roundBadges";
 import { triggerConfetti } from "../confetti";
-import { el, formatNumber, icon, isReducedMotion, syncActionButton } from "../dom";
+import {
+  decorativeIcon,
+  decorativeSeparator,
+  el,
+  formatNumber,
+  icon,
+  isReducedMotion,
+  syncActionButton,
+} from "../dom";
 import { replaceChildrenPreservingFocus } from "../domFocus";
 import { nameInsightsCardLoader, nameInsightsDataLoader } from "../lazyModules";
 import { loadShadowGuess } from "../shadowGuessStore";
@@ -261,9 +269,9 @@ export function createResultsScreen(
     playerNames: entry.playerNames,
     isWinner: entry.isWinner,
     chipLabel: entry.isWinner
-      ? `🥇 ${entry.name}`
+      ? [decorativeIcon("🥇"), " ", entry.name]
       : entry.isLocalPlayer
-        ? t("results.youWithName", { name: entry.name })
+        ? [t("results.you"), " ", decorativeSeparator(""), " ", entry.name]
         : entry.name,
     subtitleDetail:
       entry.playerNames.length > 0
@@ -482,7 +490,9 @@ export function createResultsScreen(
               el(
                 "bdi",
                 { attrs: { dir: "ltr" } },
-                `(${res.basePoints} + ${res.rarityBonus} 💎) `,
+                `(${res.basePoints} + ${res.rarityBonus} `,
+                decorativeIcon("💎"),
+                ") ",
                 el("span", { className: "text-amber-300 font-black", text: `× ${cardMultiplier}` }),
               ),
             )
@@ -500,11 +510,15 @@ export function createResultsScreen(
               ),
             )
         : res.rarityBonus > 0
-          ? el("div", {
-              className: "text-[11px] font-bold text-violet-200 tabular-nums",
-              text: `${res.basePoints} + ${res.rarityBonus} 💎`,
-              attrs: { dir: "ltr" },
-            })
+          ? el(
+              "div",
+              {
+                className: "text-[11px] font-bold text-violet-200 tabular-nums",
+                attrs: { dir: "ltr" },
+              },
+              `${res.basePoints} + ${res.rarityBonus} `,
+              decorativeIcon("💎"),
+            )
           : null;
 
     const pointsBlock =
@@ -753,11 +767,15 @@ export function createResultsScreen(
                 dataset: { shadowPoints: String(evaluation.points) },
               }),
               evaluation.rarityBonus > 0
-                ? el("div", {
-                    className: "text-[11px] font-bold text-violet-200",
-                    text: `${evaluation.basePoints} + ${evaluation.rarityBonus} 💎`,
-                    attrs: { dir: "ltr" },
-                  })
+                ? el(
+                    "div",
+                    {
+                      className: "text-[11px] font-bold text-violet-200",
+                      attrs: { dir: "ltr" },
+                    },
+                    `${evaluation.basePoints} + ${evaluation.rarityBonus} `,
+                    decorativeIcon("💎"),
+                  )
                 : null,
               el("div", {
                 className: "text-[11px] font-semibold text-slate-300",

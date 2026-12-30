@@ -5,7 +5,7 @@
 
 import { Equal, Flame, Trophy } from "lucide";
 import { t } from "@/i18n";
-import { el, formatNumber, icon } from "../dom";
+import { decorativeSeparator, el, formatNumber, icon } from "../dom";
 
 export interface DailyChallengeComparisonOptions {
   playerScore: number;
@@ -139,7 +139,7 @@ export function createDailyChallengeComparisonCard(
         className: "tabular-nums",
         text: t("dailyComp.yourScore", { score: formattedPlayer }),
       }),
-      el("span", { className: "text-slate-600", text: "•" }),
+      decorativeSeparator(),
       el(
         "span",
         { className: "tabular-nums" },

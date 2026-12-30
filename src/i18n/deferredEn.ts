@@ -54,7 +54,6 @@ export const deferredEnCatalog: Record<DeferredTranslationKey, string> = {
   "results.telepathy": '💥 Telepathy! {names} all picked "{word}" and scored 0!',
   "results.nickYou": "{nickname} (You)",
   "results.you": "You",
-  "results.youWithName": "You • {name}",
   "results.submittedBy": "Picked by {names}",
   "results.skipReveal": "Skip animation",
   "results.skippedTitle": "Round skipped by host (0 pts)",

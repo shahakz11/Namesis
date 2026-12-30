@@ -69,7 +69,15 @@ import { createDailyChallengeComparisonCard } from "./components/dailyChallengeC
 import { createDailyRarityGrid } from "./components/dailyRarityGrid";
 import { createInvitePanel } from "./components/invitePanel";
 import { createScorecardShareButton } from "./components/scorecardShareButton";
-import { type DomChild, decorativeSeparator, el, formatNumber, icon } from "./dom";
+import {
+  appendChildren,
+  type DomChild,
+  decorativeSeparator,
+  el,
+  formatNumber,
+  icon,
+  renderCountryLabel,
+} from "./dom";
 import type { BlockedPlayerInfo } from "./screens/lobby";
 import { createShareActionRow } from "./shareIntents";
 
@@ -2422,10 +2430,27 @@ export function openDailyHubModal(
   );
 
   // --- Footer Strip ---
+  const setFooterHint = (target: HTMLElement, text: string): void => {
+    const parts = text.split(" • ");
+    if (parts.length <= 1) {
+      target.textContent = text;
+      return;
+    }
+    const children: DomChild[] = [];
+    parts.forEach((part, idx) => {
+      if (idx > 0) {
+        children.push(" ", decorativeSeparator(""), " ");
+      }
+      children.push(part);
+    });
+    target.replaceChildren();
+    appendChildren(target, children);
+  };
+
   const footerHintEl = el("p", {
     className: "text-[11px] leading-snug text-slate-300",
-    text: t("modals.daily.footerStatsHint"),
   });
+  setFooterHint(footerHintEl, t("modals.daily.footerStatsHint"));
 
   const footerSwitchBtn = el(
     "button",
@@ -2477,11 +2502,11 @@ export function openDailyHubModal(
     archivePanel.hidden = isStats;
 
     if (isStats) {
-      footerHintEl.textContent = t("modals.daily.footerStatsHint");
+      setFooterHint(footerHintEl, t("modals.daily.footerStatsHint"));
       footerSwitchBtn.textContent = t("modals.daily.goToArchive");
       footerSwitchBtn.hidden = stats.played === 0;
     } else {
-      footerHintEl.textContent = t("modals.daily.footerArchiveHint");
+      setFooterHint(footerHintEl, t("modals.daily.footerArchiveHint"));
       footerSwitchBtn.textContent = t("modals.daily.backToStats");
       footerSwitchBtn.hidden = false;
     }
@@ -2500,11 +2525,14 @@ export function openDailyHubModal(
     titleId: "daily-hub-modal-title",
     titleContent: [
       t("modals.daily.hubTitlePrefix"),
-      el("span", {
-        className:
-          "inline-flex items-center px-2 py-0.5 rounded-lg bg-white/5 border border-white/10 text-xs font-bold text-slate-200 align-middle",
-        text: `${countryMeta.flag} ${countryMeta.shortLabel}`,
-      }),
+      el(
+        "span",
+        {
+          className:
+            "inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-white/5 border border-white/10 text-xs font-bold text-slate-200 align-middle",
+        },
+        renderCountryLabel(countryMeta),
+      ),
     ],
     titleIcon: el(
       "span",

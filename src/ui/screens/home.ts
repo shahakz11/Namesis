@@ -66,6 +66,7 @@ import { createAvatarControlGroup } from "../components/avatarControlGroup";
 import { createDailyRarityGrid } from "../components/dailyRarityGrid";
 import { createRecoveryActionButton, createRecoveryBanner } from "../components/recoveryBanner";
 import {
+  decorativeSeparator,
   el,
   formatCount,
   formatNumber,
@@ -974,22 +975,29 @@ export function createHomeScreen(
                 round: activeHostResume.round,
                 roundsCount: activeHostResume.roundsCount,
               });
-    const playersSuffix =
-      activeHostResume.playerCount > 0
-        ? ` • ${formatCount(activeHostResume.playerCount, t("count.player.one"), t("count.player.other"))}`
-        : "";
+    const hostResumeBody: Array<string | Node> = [
+      t("home.resumeHostRoomPrefix"),
+      el("bdi", {
+        attrs: { dir: "ltr" },
+        text: activeHostResume.roomCode,
+      }),
+      " (",
+      phaseLabel,
+    ];
+    if (activeHostResume.playerCount > 0) {
+      hostResumeBody.push(
+        " ",
+        decorativeSeparator(""),
+        " ",
+        formatCount(activeHostResume.playerCount, t("count.player.one"), t("count.player.other")),
+      );
+    }
+    hostResumeBody.push(t("home.resumeHostBodySuffix"));
 
     const hostResume = createResumeBanner({
       bannerId: "resume-host-session-banner",
       heading: t("home.resumeHostHeading"),
-      body: [
-        t("home.resumeHostRoomPrefix"),
-        el("bdi", {
-          attrs: { dir: "ltr" },
-          text: activeHostResume.roomCode,
-        }),
-        t("home.resumeHostBody", { phaseLabel, playersSuffix }),
-      ],
+      body: hostResumeBody,
       cardAccentClass: "border-emerald-400/50 bg-emerald-500/10",
       iconBadgeAccentClass: "bg-emerald-400/20 border-emerald-400/45 text-emerald-300",
       headingAccentClass: "text-emerald-200",

@@ -50,7 +50,6 @@ export const deferredHeCatalog = {
   "results.telepathy": "💥 טלפתיה! {names} בחרו ב״{word}״ ונפסלו!",
   "results.nickYou": "{nickname} (את/ה)",
   "results.you": "את/ה",
-  "results.youWithName": "את/ה • {name}",
   "results.submittedBy": "הוגש ע״י {names}",
   "results.skipReveal": "דלג על האנימציה",
   "results.skippedTitle": "הסיבוב דולג על ידי המארח (0 נק׳)",

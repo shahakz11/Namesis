@@ -35,7 +35,7 @@ import {
 import { announceAssertive, announcePolite } from "../announcer";
 import { applyCountryNameAttributes, isolateCountryNameText } from "../bidi";
 import { isBrowserOffline } from "../connectivity";
-import { el, formatNumber, icon } from "../dom";
+import { appendChildren, type DomChild, decorativeSeparator, el, formatNumber, icon } from "../dom";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
@@ -44,12 +44,12 @@ let chartUidCounter = 0;
 export interface NameInsightCandidate {
   name: string;
   playerNames: readonly string[];
-  /** Optional chip label override (e.g. "🥇 נבו" or "את/ה • נועה"). Defaults to `name`. */
-  chipLabel?: string;
+  /** Optional chip label override (plain text or structured DOM children). Defaults to `name`. */
+  chipLabel?: DomChild | readonly DomChild[];
   /** True for Rank 1 round winners (uses winner heading + trophy icon). */
   isWinner?: boolean;
   /** Optional subtitle detail appended after "נתוני הלמ״ס הרשמיים" (e.g. "הוגש ע״י שחק (את/ה)"). */
-  subtitleDetail?: string;
+  subtitleDetail?: DomChild | readonly DomChild[];
 }
 
 export interface NameInsightsCardOptions {
@@ -671,7 +671,11 @@ function renderCandidateSubtitle(
 ): void {
   const sourceLabel = country === "US" ? t("iUsS") : t("iIlS");
   if (candidate?.subtitleDetail) {
-    subtitleEl.replaceChildren(sourceLabel, " • ", candidate.subtitleDetail);
+    const detailChildren = Array.isArray(candidate.subtitleDetail)
+      ? candidate.subtitleDetail
+      : [candidate.subtitleDetail];
+    subtitleEl.replaceChildren();
+    appendChildren(subtitleEl, [sourceLabel, " ", decorativeSeparator(""), " ", ...detailChildren]);
     return;
   }
   subtitleEl.replaceChildren(sourceLabel);
@@ -782,24 +786,33 @@ export function createNameInsightsCard(options: NameInsightsCardOptions): NameIn
             },
           },
           ...candidates.map((candidate, idx) => {
-            const btn = el("button", {
-              className: "",
-              text: candidate.chipLabel ?? candidate.name,
-              attrs: {
-                type: "button",
-                "aria-pressed": String(idx === selectedIndex),
-              },
-              dataset: {
-                winnerSwitchIndex: String(idx),
-                insightSwitchName: candidate.name,
-              },
-              on: {
-                click: () => {
-                  selectIndex(idx);
+            const chipChildren: readonly DomChild[] =
+              candidate.chipLabel === undefined
+                ? [candidate.name]
+                : Array.isArray(candidate.chipLabel)
+                  ? candidate.chipLabel
+                  : [candidate.chipLabel];
+            const btn = el(
+              "button",
+              {
+                className: "",
+                attrs: {
+                  type: "button",
+                  "aria-pressed": String(idx === selectedIndex),
+                },
+                dataset: {
+                  winnerSwitchIndex: String(idx),
+                  insightSwitchName: candidate.name,
+                },
+                on: {
+                  click: () => {
+                    selectIndex(idx);
+                  },
                 },
               },
-            });
-            if (!candidate.chipLabel) {
+              ...chipChildren,
+            );
+            if (candidate.chipLabel === undefined) {
               applyCountryNameAttributes(btn, country);
             }
             switcherButtons.push(btn);

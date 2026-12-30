@@ -277,6 +277,17 @@ export function icon(iconNode: LucideIconNode, className = "w-5 h-5"): SVGElemen
 }
 
 /**
+ * Renders a decorative inline glyph (emoji, symbol, or divider) hidden from assistive technologies.
+ */
+export function decorativeIcon(glyph: string, className?: string): HTMLSpanElement {
+  return el("span", {
+    className,
+    text: glyph,
+    attrs: { "aria-hidden": "true" },
+  });
+}
+
+/**
  * Renders a country flag + label pair where the decorative flag emoji is hidden from
  * assistive technologies (`aria-hidden="true"`), exposing only `meta.shortLabel` to
  * screen readers while preserving visual spacing and `textContent` parity.
@@ -285,11 +296,7 @@ export function renderCountryLabel(
   meta: Pick<CountryMetadata, "flag" | "shortLabel">,
 ): DocumentFragment {
   const frag = document.createDocumentFragment();
-  appendChildren(frag, [
-    el("span", { text: meta.flag, attrs: { "aria-hidden": "true" } }),
-    " ",
-    el("span", { text: meta.shortLabel }),
-  ]);
+  appendChildren(frag, [decorativeIcon(meta.flag), " ", el("span", { text: meta.shortLabel })]);
   return frag;
 }
 
@@ -297,11 +304,7 @@ export function renderCountryLabel(
  * Renders a decorative inline bullet separator (`•`) hidden from assistive technologies.
  */
 export function decorativeSeparator(className = "text-slate-600"): HTMLSpanElement {
-  return el("span", {
-    className,
-    text: "•",
-    attrs: { "aria-hidden": "true" },
-  });
+  return decorativeIcon("•", className);
 }
 
 /**

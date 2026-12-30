@@ -139,7 +139,7 @@ import { stopActiveConfetti } from "./confettiStop";
 import { createConnectivityController } from "./connectivity";
 import { createDeferredPwaInstallController } from "./deferredPwaInstall";
 import { createDeferredSwUpdateCoordinator } from "./deferredSwUpdate";
-import { el, icon, syncActionButton, syncToggleButton } from "./dom";
+import { decorativeIcon, el, icon, syncActionButton, syncToggleButton } from "./dom";
 import {
   audioLoader,
   botsLoader,
@@ -1890,10 +1890,7 @@ export function mountNamesisApp(
   };
 
   const langHeSegment = el("span", { text: t("nav.langHeCode") });
-  const langDivider = el("span", {
-    className: "text-slate-500 font-normal",
-    text: " | ",
-  });
+  const langDivider = decorativeIcon("|", "text-slate-500 font-normal");
   const langEnSegment = el("span", { text: "EN" });
 
   const langSwitcherBtn = el(
@@ -1949,7 +1946,9 @@ export function mountNamesisApp(
       },
     },
     langHeSegment,
+    " ",
     langDivider,
+    " ",
     langEnSegment,
   );
 
