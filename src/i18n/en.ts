@@ -244,6 +244,7 @@ export const enCatalog: Record<TranslationKey, string> = {
   "pwa.updateAvailableToast": "A new version of Namesis is available",
   "pwa.updateAction": "Update now",
   "pwa.updateActionAria": "Update and reload to the latest version of Namesis",
+  "pwa.updateApplyingAction": "Updating...",
   "pwa.updateDismissAria": "Dismiss app update notification",
   "pwa.offlineChunkErr": "No internet connection — check your connection and try again",
 };
