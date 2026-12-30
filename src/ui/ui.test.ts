@@ -25651,7 +25651,9 @@ describe("Local custom rule presets & stateless ?preset= deep links", () => {
       expect(parsed?.country).toBe("IL");
       expect(parsed?.name).toBe("לילה חריף");
       expect(parsed?.ruleIds).toHaveLength(7);
-      expect(root.querySelector<HTMLElement>("#custom-preset-copied-pill")?.hidden).toBe(false);
+      expect(
+        root.querySelector<HTMLButtonElement>("#btn-copy-custom-preset-link")?.dataset.copied,
+      ).toBe("true");
 
       // Delete saved preset
       root

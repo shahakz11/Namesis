@@ -1295,6 +1295,7 @@ export function openDailySummaryModal(
       };
     },
     onCopied: () => onNotify(t("podium.copiedDaily")),
+    onPopupBlockedCopied: (message) => onNotify(message),
     onFailed: () => onNotify(t("podium.copyFailed")),
     compact: true,
     columns: 2,
