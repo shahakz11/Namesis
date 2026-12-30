@@ -142,6 +142,7 @@ export const deferredHeCatalog = {
   "podium.spoilerFreeGrid": "טבלת נדירות ללא ספוילרים",
   "podium.trophyScore": "🏆 {score} נק׳",
   "podium.shareDailySpoilerFree": "שתף אתגר יומי ללא ספוילרים",
+  "podium.dailyHubBtn": "ארכיון 30 ימים וסטטיסטיקה",
   "podium.topThreeAria": "שלושת המקומות הראשונים",
   "podium.rarestOverallDetail": "השם הכי נדיר במשחק • הוגש ע״י {nickname}",
   "podium.mostCommonOverallDetail": "השם הכי נפוץ במשחק • הוגש ע״י {nickname}",

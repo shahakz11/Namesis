@@ -3327,14 +3327,16 @@ export function mountNamesisApp(
               activeCountry,
             );
             const todayDateKey = getDailyDateKey(undefined, activeCountry);
+            const isArchive = activeDailyChallenge.dateKey !== todayDateKey;
             lastDailyPodiumInfo = {
               dateKey: activeDailyChallenge.dateKey,
               puzzleNumber: activeDailyChallenge.puzzleNumber,
               score: recorded.result.score,
-              streak: getEffectiveDailyStreak(recorded.state, todayDateKey),
+              streak: isArchive ? 0 : getEffectiveDailyStreak(recorded.state, todayDateKey),
               bestStreak: recorded.state.bestStreak,
               rounds: recorded.result.rounds,
               challenger: activeDailyChallenge.challenger ?? null,
+              isArchive,
             };
           }
         }
@@ -6082,6 +6084,13 @@ export function mountNamesisApp(
               sound.unlock();
               requestRoomExit();
             },
+            onOpenDailyHub: activeDailyChallenge
+              ? (initialTab) =>
+                  openDailyHubModalForCountry(
+                    room?.settings.country ?? DEFAULT_COUNTRY_CODE,
+                    initialTab,
+                  )
+              : undefined,
             onNotify: showToast,
             onPlayCue: (cue) => playCue(cue),
             onKickPlayer: (pid) => kickPlayerFromRoom(pid),

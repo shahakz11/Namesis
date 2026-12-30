@@ -148,6 +148,7 @@ export const deferredEnCatalog: Record<DeferredTranslationKey, string> = {
   "podium.spoilerFreeGrid": "Spoiler-free rarity grid",
   "podium.trophyScore": "🏆 {score} pts",
   "podium.shareDailySpoilerFree": "Share Spoiler-Free Daily Result",
+  "podium.dailyHubBtn": "30-Day Archive & Stats",
   "podium.topThreeAria": "Top three finishers",
   "podium.rarestOverallDetail": "Rarest name of the game • Picked by {nickname}",
   "podium.mostCommonOverallDetail": "Most common name of the game • Picked by {nickname}",

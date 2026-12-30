@@ -287,6 +287,46 @@ describe("daily challenge spoiler-free share summary", () => {
     expect(standalone).toContain("רצף יום 1");
   });
 
+  it("formats archive-aware Daily share summaries for isArchive true and false in English and Hebrew", () => {
+    const baseInput = {
+      puzzleNumber: 362,
+      score: 215,
+      streak: 5,
+      rounds: ["familiar", "familiar", "very_rare", "rare", "rare"] as const,
+      shareUrl: "https://namesis.app/?daily=2026-12-28&c=US&target=215",
+    };
+
+    const todayEn = formatDailyShareSummary({ ...baseInput, isArchive: false }, "US", "en");
+    expect(todayEn).toContain("Namesis #362 📅");
+    expect(todayEn).toContain("🏆 215 pts");
+    expect(todayEn).toContain("🔥 5-day streak");
+    expect(todayEn).toContain("Try to beat today's Daily Challenge:");
+    expect(todayEn).toContain("https://namesis.app/?daily=2026-12-28&c=US&target=215");
+
+    const archiveEn = formatDailyShareSummary({ ...baseInput, isArchive: true }, "US", "en");
+    expect(archiveEn).toContain("Namesis #362 📅");
+    expect(archiveEn).toContain("🏆 215 pts");
+    expect(archiveEn).not.toContain("streak");
+    expect(archiveEn).not.toContain("🔥");
+    expect(archiveEn).not.toContain("today's Daily Challenge");
+    expect(archiveEn).toContain("Try to beat this archived Daily Challenge:");
+    expect(archiveEn).toContain("https://namesis.app/?daily=2026-12-28&c=US&target=215");
+
+    const todayHe = formatDailyShareSummary({ ...baseInput, isArchive: false }, "IL", "he");
+    expect(todayHe).toContain("Namesis #362 📅");
+    expect(todayHe).toContain("🏆 215 נק׳");
+    expect(todayHe).toContain("🔥 רצף 5 ימים");
+    expect(todayHe).toContain("נסו לנצח את האתגר היומי:");
+
+    const archiveHe = formatDailyShareSummary({ ...baseInput, isArchive: true }, "IL", "he");
+    expect(archiveHe).toContain("Namesis #362 📅");
+    expect(archiveHe).toContain("🏆 215 נק׳");
+    expect(archiveHe).not.toContain("רצף");
+    expect(archiveHe).not.toContain("🔥");
+    expect(archiveHe).not.toContain("האתגר היומי:");
+    expect(archiveHe).toContain("נסו לנצח את אתגר הארכיון הזה:");
+  });
+
   it("formats emoji-free Hebrew rarity grid labels for all outcomes, custom prefixes, and empty rounds", () => {
     expect(RARITY_TIER_LABEL).toEqual({
       legendary: "אגדי",
