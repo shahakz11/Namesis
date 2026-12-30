@@ -119,6 +119,7 @@ export {
   extractCountryFromUrl,
   extractDailyChallengeFromUrl,
   extractLaunchModeFromUrl,
+  extractLocaleFromUrl,
   extractRoomCodeFromUrl,
   isLocalhostUrl,
   type LaunchMode,
