@@ -5,7 +5,7 @@ import {
   ROUND_CONSTRAINTS,
   US_ROUND_CONSTRAINTS,
 } from "@/engine";
-import { saveHostSession } from "@/network";
+import { saveHostSession } from "@/network/storage";
 import { mountNamesisApp } from "./app";
 import { createCountdownScreen } from "./screens/countdown";
 import { createInputScreen } from "./screens/input";

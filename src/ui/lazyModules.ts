@@ -32,7 +32,6 @@ type AudioModule = typeof import("@/audio");
 type HostStatusBannerModule = typeof import("./components/hostStatusBanner");
 type DailyChallengeBannerModule = typeof import("./components/dailyChallengeBanner");
 type SoloCareerStripModule = typeof import("./components/soloCareerStrip");
-type StorageRecordersModule = typeof import("@/network/storageRecorders");
 
 export interface DeferredModulesRegistry {
   lobby?: LobbyScreenModule;
@@ -57,7 +56,6 @@ export interface DeferredModulesRegistry {
   hostStatusBanner?: HostStatusBannerModule;
   dailyChallengeBanner?: DailyChallengeBannerModule;
   soloCareerStrip?: SoloCareerStripModule;
-  storageRecorders?: StorageRecordersModule;
 }
 
 export interface LazyModuleLoader<T> {
@@ -242,10 +240,6 @@ export const soloCareerStripLoader = createLazyModuleLoader<SoloCareerStripModul
   "soloCareerStrip",
   () => import("./components/soloCareerStrip"),
 );
-export const storageRecordersLoader = createLazyModuleLoader<StorageRecordersModule>(
-  "storageRecorders",
-  () => import("@/network/storageRecorders"),
-);
 
 export function registerLoadedDeferredModules(registry: DeferredModulesRegistry): void {
   if (registry.lobby) lobbyScreenLoader.register(registry.lobby);
@@ -274,9 +268,6 @@ export function registerLoadedDeferredModules(registry: DeferredModulesRegistry)
   if (registry.soloCareerStrip) {
     soloCareerStripLoader.register(registry.soloCareerStrip);
   }
-  if (registry.storageRecorders) {
-    storageRecordersLoader.register(registry.storageRecorders);
-  }
 }
 
 export function resetLoadedDeferredModules(): void {
@@ -302,5 +293,4 @@ export function resetLoadedDeferredModules(): void {
   hostStatusBannerLoader.reset();
   dailyChallengeBannerLoader.reset();
   soloCareerStripLoader.reset();
-  storageRecordersLoader.reset();
 }

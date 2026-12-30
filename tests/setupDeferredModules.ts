@@ -41,7 +41,6 @@ beforeAll(async () => {
     hostStatusBanner,
     dailyChallengeBanner,
     soloCareerStrip,
-    storageRecorders,
   ] = await Promise.all([
     import("@/ui/screens/lobby"),
     import("@/ui/screens/countdown"),
@@ -67,7 +66,6 @@ beforeAll(async () => {
     import("@/ui/components/hostStatusBanner"),
     import("@/ui/components/dailyChallengeBanner"),
     import("@/ui/components/soloCareerStrip"),
-    import("@/network/storageRecorders"),
   ]);
 
   registerLoadedDeferredModules({
@@ -107,6 +105,5 @@ beforeAll(async () => {
     hostStatusBanner,
     dailyChallengeBanner,
     soloCareerStrip,
-    storageRecorders,
   });
 });
