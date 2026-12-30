@@ -428,10 +428,24 @@ describe("Podium & Daily Summary modal scorecard share UI", () => {
 
     expect(root.querySelector("#btn-daily-podium-share-image")).not.toBeNull();
     expect(root.querySelector("#btn-daily-podium-share")).not.toBeNull();
+    expect(root.querySelector("#btn-share-scorecard-image")).toBeNull();
+    expect(root.querySelector("#btn-share-summary")).toBeNull();
+
+    view.dispose?.();
+    root.replaceChildren();
+
+    const partyView = createPodiumScreen(room, "host", "p1", "https://namesis.netlify.app", {
+      onPlayAgain: vi.fn(),
+      onReturnHome: vi.fn(),
+      onNotify: vi.fn(),
+      onPlayCue: vi.fn(),
+    });
+    root.appendChild(partyView.element);
+
     expect(root.querySelector("#btn-share-scorecard-image")).not.toBeNull();
     expect(root.querySelector("#btn-share-summary")).not.toBeNull();
 
-    view.dispose?.();
+    partyView.dispose?.();
   });
 
   it("renders Share Daily Image button next to text share button in Daily Summary modal", async () => {
