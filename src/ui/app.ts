@@ -128,8 +128,9 @@ import {
   createScreenRecoveryCard,
   type ScreenRecoveryCardView,
 } from "./components/screenRecoveryCard";
+import { stopActiveConfetti } from "./confettiStop";
 import { createConnectivityController } from "./connectivity";
-import { el, icon, stopConfetti } from "./dom";
+import { el, icon } from "./dom";
 import {
   audioLoader,
   botsLoader,
@@ -2064,7 +2065,7 @@ export function mountNamesisApp(
     mountedView?.podium?.dispose?.();
     mountedView = null;
     reactionOverlay?.clear();
-    stopConfetti();
+    stopActiveConfetti();
     toastController.handleScreenUnmount();
   };
 
@@ -6651,7 +6652,7 @@ export function mountNamesisApp(
     window.removeEventListener("popstate", onPopState);
     cancelPendingHostStorageSave();
     toastController.dispose();
-    stopConfetti();
+    stopActiveConfetti();
     activeModal?.close();
     activeModal = null;
     reopenActiveModalForLocale = null;
