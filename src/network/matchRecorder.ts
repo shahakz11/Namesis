@@ -1,11 +1,11 @@
 /**
- * Deferred persistence writers for Solo career stats and Daily Challenge results.
- * Loaded on demand alongside the scoring module when a match finishes, keeping
- * initial landing-page JS within the 200 KiB raw budget.
+ * Deferred solo & daily match result persistence helpers.
+ *
+ * Kept separate from `storage.ts` so landing-page consumers that only read
+ * saved stats do not pull match-recording logic into the initial JS bundle.
  */
 
 import { getDailyDateKey, getPreviousDateKey } from "@/engine/dailyDate";
-import type { DailyRoundOutcome } from "@/engine/dailyRarity";
 import {
   type CountryCode,
   DEFAULT_COUNTRY_CODE,
@@ -17,79 +17,28 @@ import {
 } from "@/types";
 import {
   createEmptySoloCareerStats,
+  type DailyChallengeRecordInput,
+  type DailyChallengeRecordOutput,
   type DailyChallengeResult,
   type DailyChallengeStorage,
   getBrowserStorage,
   getDailyResultForDate,
   loadDailyChallengeState,
   loadSoloCareerStats,
-  parseSoloCareerStats,
   pruneDailyHistory,
-  removeStorageItem,
   type SavedHostSession,
   type SoloCareerStats,
+  type SoloMatchRecordInput,
   type SoloMatchRecordResult,
-  type SoloRarestNameRecord,
   sanitizeDailyRoundOutcome,
   sanitizePlayerReconnectTokens,
   sanitizeRelayPlayerSenders,
   sanitizeSoloRarestName,
+  saveDailyChallengeState,
+  saveSoloCareerStats,
   writeStorageItem,
 } from "./storage";
-import {
-  DAILY_CHALLENGE_STORAGE_KEY,
-  getDailyChallengeStorageKey,
-  getSoloCareerStatsStorageKey,
-  HOST_SESSION_STORAGE_KEY,
-  SOLO_CAREER_STATS_STORAGE_KEY,
-} from "./storageKeys";
-
-interface SoloMatchRecordInput {
-  won: boolean;
-  score: number;
-  rarestName: SoloRarestNameRecord | null;
-}
-
-interface DailyChallengeRecordInput {
-  dateKey: string;
-  puzzleNumber: number;
-  score: number;
-  rank: number;
-  rounds: readonly DailyRoundOutcome[];
-}
-
-interface DailyChallengeRecordOutput {
-  state: DailyChallengeStorage;
-  result: DailyChallengeResult;
-  alreadyCompleted: boolean;
-}
-
-/**
- * Persists validated solo career statistics to `localStorage` for `country` with private-mode guards.
- */
-export function saveSoloCareerStats(
-  stats: SoloCareerStats,
-  country: CountryCode = DEFAULT_COUNTRY_CODE,
-): boolean {
-  const local = getBrowserStorage("localStorage");
-  if (!local) return false;
-
-  const validated = parseSoloCareerStats(JSON.stringify(stats));
-  if (!validated) return false;
-
-  return writeStorageItem(local, getSoloCareerStatsStorageKey(country), JSON.stringify(validated));
-}
-
-/**
- * Clears persisted solo career statistics from `localStorage` for `country`.
- */
-export function clearSoloCareerStats(country: CountryCode = DEFAULT_COUNTRY_CODE): void {
-  const local = getBrowserStorage("localStorage");
-  removeStorageItem(local, getSoloCareerStatsStorageKey(country));
-  if (country === DEFAULT_COUNTRY_CODE) {
-    removeStorageItem(local, SOLO_CAREER_STATS_STORAGE_KEY);
-  }
-}
+import { HOST_SESSION_STORAGE_KEY } from "./storageKeys";
 
 /**
  * Records a completed solo match into persisted career stats for `country`, returning the updated
@@ -139,31 +88,6 @@ export function recordSoloGameResult(
     isNewBestScore,
     isNewRarestName,
   };
-}
-
-/**
- * Persists the Daily Challenge state into `localStorage` for `country`.
- */
-function saveDailyChallengeState(
-  state: DailyChallengeStorage,
-  country: CountryCode = DEFAULT_COUNTRY_CODE,
-): void {
-  writeStorageItem(
-    getBrowserStorage("localStorage"),
-    getDailyChallengeStorageKey(country),
-    JSON.stringify(state),
-  );
-}
-
-/**
- * Removes persisted Daily Challenge state from `localStorage` for `country`.
- */
-export function clearDailyChallengeState(country: CountryCode = DEFAULT_COUNTRY_CODE): void {
-  const local = getBrowserStorage("localStorage");
-  removeStorageItem(local, getDailyChallengeStorageKey(country));
-  if (country === DEFAULT_COUNTRY_CODE) {
-    removeStorageItem(local, DAILY_CHALLENGE_STORAGE_KEY);
-  }
 }
 
 /**

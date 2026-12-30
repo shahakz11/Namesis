@@ -3,11 +3,7 @@
  * rarity tiers/meters, leaderboard & podium tie-breakers, and WhatsApp share summary.
  */
 
-export {
-  recordDailyChallengeResult,
-  recordSoloGameResult,
-} from "@/network/gameResultStorage";
-
+import { recordDailyChallengeResult, recordSoloGameResult } from "@/network/matchRecorder";
 import type { SoloRarestNameRecord } from "@/network/storage";
 import {
   type ConstraintId,
@@ -496,7 +492,7 @@ export function extractDailyRoundOutcomes(
   return outcomes;
 }
 
-export function createNameHighlightRecord(res: RoundResult, round: number): NameHighlightRecord {
+function createNameHighlightRecord(res: RoundResult, round: number): NameHighlightRecord {
   return {
     name: res.canonicalName || res.submittedName,
     count: res.count,
@@ -506,7 +502,7 @@ export function createNameHighlightRecord(res: RoundResult, round: number): Name
   };
 }
 
-export function updateMostCommonHighlight(
+function updateMostCommonHighlight(
   targetRoom: RoomState,
   res: RoundResult,
   targetRound: number,
@@ -517,6 +513,50 @@ export function updateMostCommonHighlight(
   ) {
     targetRoom.mostCommonOverall = createNameHighlightRecord(res, targetRound);
   }
+}
+
+export function applyRoundResultsToRoom(
+  targetRoom: RoomState,
+  targetRound: number,
+  results: readonly RoundResult[],
+): void {
+  targetRoom.roundResults[targetRound] = [...results];
+
+  const duplicateGroups = new Set<string>();
+  for (const res of results) {
+    const player = getOwnRecordValue(targetRoom.players, res.playerId);
+    if (!player) continue;
+
+    player.score += res.points;
+
+    if (res.status === "valid") {
+      player.validRounds += 1;
+      if (res.rank === 1) {
+        player.streak += 1;
+        player.firstPlaceCount += 1;
+      } else {
+        player.streak = 0;
+      }
+      if (res.count > 0) {
+        player.bestRarityCount =
+          player.bestRarityCount === null ? res.count : Math.min(player.bestRarityCount, res.count);
+
+        if (!targetRoom.rarestOverall || res.count < targetRoom.rarestOverall.count) {
+          targetRoom.rarestOverall = createNameHighlightRecord(res, targetRound);
+        }
+        updateMostCommonHighlight(targetRoom, res, targetRound);
+      }
+    } else {
+      player.streak = 0;
+      if (res.status === "duplicate") {
+        duplicateGroups.add(res.canonicalName || res.submittedName);
+        updateMostCommonHighlight(targetRoom, res, targetRound);
+      }
+    }
+  }
+
+  targetRoom.totalDuplicateCollisions += duplicateGroups.size;
+  targetRoom.mostConsistentPlayer = computeMostConsistent(targetRoom);
 }
 
 export function findPlayerRarestValidName(
@@ -539,3 +579,5 @@ export function findPlayerRarestValidName(
   }
   return best;
 }
+
+export { recordDailyChallengeResult, recordSoloGameResult };

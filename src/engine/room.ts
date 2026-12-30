@@ -21,7 +21,6 @@ import {
   resolveGameCountry,
 } from "@/types";
 
-export { saveHostSession } from "@/network/gameResultStorage";
 export { generateRoomCode } from "@/types";
 
 const MAX_NICKNAME_LENGTH = 24;
@@ -221,3 +220,5 @@ export function areAllActiveSubmitted(room: RoomState): boolean {
   const subs = room.submissions[room.round] ?? {};
   return active.every((p) => getOwnRecordValue(subs, p.id) !== undefined);
 }
+
+export { saveHostSession } from "@/network/matchRecorder";
