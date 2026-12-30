@@ -569,8 +569,9 @@ describe("screens, modals, and country metadata i18n migration", () => {
 
     // Dynamic t(...) template lookups that construct keys at runtime:
     // - "wj." in src/ui/app.ts (`wj.${code}`)
+    // - "we." in src/ui/app.ts (`we.${code}`)
     // - "ae" in src/ui/components/avatarBadge.ts (`${EMOJI_KEY_PREFIX}${idx}`)
-    const dynamicKeyPrefixes = ["wj.", "ae"] as const;
+    const dynamicKeyPrefixes = ["wj.", "we.", "ae"] as const;
     const isDynamicallyLookedUp = (key: string): boolean =>
       dynamicKeyPrefixes.some((prefix) => key.startsWith(prefix));
 
