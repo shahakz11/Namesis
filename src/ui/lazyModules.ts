@@ -185,10 +185,12 @@ export const modalsLoader = createLazyModuleLoader<ModalsModule>(
 export const hostTransportLoader = createLazyModuleLoader<HostTransportModule>(
   "hostTransport",
   () => import("@/network/hostTransport"),
+  { requiresDeferredEn: true },
 );
 export const clientTransportLoader = createLazyModuleLoader<ClientTransportModule>(
   "clientTransport",
   () => import("@/network/clientTransport"),
+  { requiresDeferredEn: true },
 );
 export const avatarPickerLoader = createLazyModuleLoader<AvatarPickerModule>(
   "avatarPicker",
