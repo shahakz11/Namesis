@@ -22,11 +22,6 @@ import {
 } from "@/types";
 
 export { generateRoomCode } from "@/types";
-export {
-  createHostRoomEventHandlers,
-  type HostRoomEventContext,
-  type HostRoomEventHandlers,
-} from "./roomHostHandlers";
 
 const MAX_NICKNAME_LENGTH = 24;
 

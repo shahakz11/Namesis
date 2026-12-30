@@ -97,6 +97,47 @@ export function createAppHostTransportWithBridge(
   createTransport: typeof import("@/network/hostTransport").createHostTransport,
   ctx: AppHostTransportContext,
 ): HostTransport {
+  const registerHumanPlayer = (
+    targetRoom: RoomState,
+    playerId: string,
+    assignedNickname: string,
+    avatar: Partial<PlayerAvatar> | undefined,
+    joinedMidRound: boolean,
+  ): void => {
+    const fallbackAvatar = getFallbackAvatar(playerId);
+    const player: Player = {
+      id: playerId,
+      nickname: assignedNickname,
+      score: 0,
+      isBot: false,
+      isHost: false,
+      avatarEmoji: isValidAvatarEmoji(avatar?.emoji) ? avatar.emoji : fallbackAvatar.emoji,
+      avatarColor: isValidAvatarColor(avatar?.color) ? avatar.color : fallbackAvatar.color,
+      connected: true,
+      joinedMidRound,
+      ready: false,
+      streak: 0,
+      validRounds: 0,
+      firstPlaceCount: 0,
+      bestRarityCount: null,
+    };
+    targetRoom.players[playerId] = player;
+    ctx.playCue("join");
+    ctx.broadcastHostRoom({ immediateStorage: true });
+  };
+
+  const resolveMutableHumanPlayer = (
+    playerId: string,
+  ): { room: RoomState; target: Player } | null => {
+    const room = ctx.getRoom();
+    if (!room || ctx.getRole() !== "host" || room.phase !== "lobby") return null;
+    if (isReservedLocalPlayerId(playerId)) return null;
+    if (getOwnRecordValue(room.spectators, playerId)) return null;
+    const target = getOwnRecordValue(room.players, playerId);
+    if (!target || target.isHost || target.isBot) return null;
+    return { room, target };
+  };
+
   const callbacks: HostCallbacks = {
     onBatchStart: () => {
       ctx.setHostBatchDepth(ctx.getHostBatchDepth() + 1);
@@ -303,27 +344,7 @@ export function createAppHostTransportWithBridge(
       );
       const midRound =
         room.phase === "countdown" || room.phase === "input" || room.phase === "finalizing";
-      const fallbackAvatar = getFallbackAvatar(playerId);
-
-      const player: Player = {
-        id: playerId,
-        nickname: assignedNickname,
-        score: 0,
-        isBot: false,
-        isHost: false,
-        avatarEmoji: isValidAvatarEmoji(avatar?.emoji) ? avatar.emoji : fallbackAvatar.emoji,
-        avatarColor: isValidAvatarColor(avatar?.color) ? avatar.color : fallbackAvatar.color,
-        connected: true,
-        joinedMidRound: midRound,
-        ready: false,
-        streak: 0,
-        validRounds: 0,
-        firstPlaceCount: 0,
-        bestRarityCount: null,
-      };
-      room.players[playerId] = player;
-      ctx.playCue("join");
-      ctx.broadcastHostRoom({ immediateStorage: true });
+      registerHumanPlayer(room, playerId, assignedNickname, avatar, midRound);
       ctx.patchActiveRoomView();
 
       return {
@@ -334,13 +355,10 @@ export function createAppHostTransportWithBridge(
       };
     },
     onClientUpdateAvatar: (playerId, avatarEmoji, avatarColor) => {
-      const room = ctx.getRoom();
-      if (!room || ctx.getRole() !== "host" || room.phase !== "lobby") return;
-      if (isReservedLocalPlayerId(playerId)) return;
-      if (getOwnRecordValue(room.spectators, playerId)) return;
       if (!isValidAvatarEmoji(avatarEmoji) || !isValidAvatarColor(avatarColor)) return;
-      const target = getOwnRecordValue(room.players, playerId);
-      if (!target || target.isHost || target.isBot) return;
+      const resolved = resolveMutableHumanPlayer(playerId);
+      if (!resolved) return;
+      const { target } = resolved;
       if (target.avatarEmoji === avatarEmoji && target.avatarColor === avatarColor) return;
       target.avatarEmoji = avatarEmoji;
       target.avatarColor = avatarColor;
@@ -348,14 +366,11 @@ export function createAppHostTransportWithBridge(
       ctx.patchActiveRoomView();
     },
     onClientUpdateNickname: (playerId, nextNickname) => {
-      const room = ctx.getRoom();
-      if (!room || ctx.getRole() !== "host" || room.phase !== "lobby") return;
-      if (isReservedLocalPlayerId(playerId)) return;
-      if (getOwnRecordValue(room.spectators, playerId)) return;
+      const resolvedPlayer = resolveMutableHumanPlayer(playerId);
+      if (!resolvedPlayer) return;
+      const { room, target } = resolvedPlayer;
       const trimmed = nextNickname.trim().slice(0, 18);
       if (trimmed.length < 2) return;
-      const target = getOwnRecordValue(room.players, playerId);
-      if (!target || target.isHost || target.isBot) return;
       const roomEngine = roomEngineLoader.get();
       if (!roomEngine) return;
       const resolved = roomEngine.disambiguateNickname(
@@ -370,12 +385,9 @@ export function createAppHostTransportWithBridge(
       ctx.patchActiveRoomView();
     },
     onClientSetReady: (playerId, ready) => {
-      const room = ctx.getRoom();
-      if (!room || ctx.getRole() !== "host" || room.phase !== "lobby") return;
-      if (isReservedLocalPlayerId(playerId)) return;
-      if (getOwnRecordValue(room.spectators, playerId)) return;
-      const target = getOwnRecordValue(room.players, playerId);
-      if (!target || target.isHost || target.isBot || !target.connected) return;
+      const resolved = resolveMutableHumanPlayer(playerId);
+      if (!resolved?.target.connected) return;
+      const { target } = resolved;
       if (Boolean(target.ready) === ready) return;
       target.ready = ready;
       ctx.broadcastHostRoom();
@@ -416,29 +428,10 @@ export function createAppHostTransportWithBridge(
         undefined,
         ctx.getActiveUiLocale(),
       );
-      const fallbackAvatar = getFallbackAvatar(playerId);
       if (room.spectators) {
         delete room.spectators[playerId];
       }
-      const player: Player = {
-        id: playerId,
-        nickname: assignedNickname,
-        score: 0,
-        isBot: false,
-        isHost: false,
-        avatarEmoji: isValidAvatarEmoji(avatar?.emoji) ? avatar.emoji : fallbackAvatar.emoji,
-        avatarColor: isValidAvatarColor(avatar?.color) ? avatar.color : fallbackAvatar.color,
-        connected: true,
-        ready: false,
-        joinedMidRound: false,
-        streak: 0,
-        validRounds: 0,
-        firstPlaceCount: 0,
-        bestRarityCount: null,
-      };
-      room.players[playerId] = player;
-      ctx.playCue("join");
-      ctx.broadcastHostRoom({ immediateStorage: true });
+      registerHumanPlayer(room, playerId, assignedNickname, avatar, false);
       if (ctx.getHostBatchDepth() === 0) {
         ctx.syncHeaderChrome();
       }
