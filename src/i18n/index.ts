@@ -341,20 +341,6 @@ export async function setLocale(
 }
 
 /**
- * Initializes i18n at app boot. Applies `lang` & `dir` immediately to prevent
- * direction flicker, and loads the English catalog if `"en"` is active.
- */
-export async function initI18n(options: ResolveInitialLocaleOptions = {}): Promise<UiLocale> {
-  const initial = resolveInitialLocale(options);
-  applyDocumentLocale(initial);
-  if (initial === "he") {
-    activeLocale = "he";
-    return "he";
-  }
-  return setLocale("en", { persist: false });
-}
-
-/**
  * Subscribes to active UI locale changes. Returns an unsubscribe cleanup callback.
  */
 export function subscribeLocale(listener: LocaleListener): () => void {

@@ -21,13 +21,12 @@ import type { HostPromotionPayload } from "@/network/protocol";
 import type { ConstraintId, CountryCode, RoomState } from "@/types";
 import { getActiveAnnouncerElement } from "@/ui/announcer";
 import { mountNamesisApp } from "@/ui/app";
-import { AVATAR_PICKER_LOAD_ERROR_MESSAGE } from "@/ui/components/avatarControlGroup";
+import { getAvatarPickerLoadErrorMessage } from "@/ui/components/avatarControlGroup";
 import * as avatarPicker from "@/ui/components/avatarPicker";
 import * as dailyChallengeBanner from "@/ui/components/dailyChallengeBanner";
 import * as hostStatusBanner from "@/ui/components/hostStatusBanner";
 import * as nameInsightsCard from "@/ui/components/nameInsightsCard";
 import * as reactions from "@/ui/components/reactions";
-import { SCREEN_RECOVERY_TITLE } from "@/ui/components/screenRecoveryCard";
 import * as soloCareerStrip from "@/ui/components/soloCareerStrip";
 import {
   avatarPickerLoader,
@@ -375,7 +374,7 @@ describe("async chunk loaders and race-free guards", () => {
 
     const recoveryCard = root.querySelector<HTMLElement>("#screen-load-recovery");
     expect(recoveryCard).not.toBeNull();
-    expect(recoveryCard?.textContent).toContain(SCREEN_RECOVERY_TITLE);
+    expect(recoveryCard?.textContent).toContain(t("recovery.title"));
     // WCAG 2.2 SC 4.1.3: interactive container must not carry role="alert" or aria-live
     expect(recoveryCard?.getAttribute("role")).toBeNull();
     expect(recoveryCard?.getAttribute("aria-live")).toBeNull();
@@ -392,7 +391,7 @@ describe("async chunk loaders and race-free guards", () => {
     expect(reloadBtn?.className).toContain("min-h-[44px]");
 
     // Assertive announcement routed through announcer.ts
-    expect(getActiveAnnouncerElement()?.textContent).toContain(SCREEN_RECOVERY_TITLE);
+    expect(getActiveAnnouncerElement()?.textContent).toContain(t("recovery.title"));
 
     // Reload button invokes reloadPage callback
     reloadBtn?.click();
@@ -495,7 +494,7 @@ describe("async chunk loaders and race-free guards", () => {
       // Toggle language to Hebrew while recovery card is displayed -> updates in place without re-fetching
       await setLocale("he", { persist: false });
       expect(root.querySelector("#screen-load-recovery")).toBe(recoveryCard);
-      expect(recoveryCard?.textContent).toContain(SCREEN_RECOVERY_TITLE);
+      expect(recoveryCard?.textContent).toContain(t("recovery.title"));
       expect(root.querySelector("#btn-screen-recovery-retry")?.textContent).toContain("נסו שוב");
       expect(root.querySelector("#btn-screen-recovery-home")?.textContent).toContain(
         "חזרה למסך הבית",
@@ -530,9 +529,9 @@ describe("async chunk loaders and race-free guards", () => {
     expect(toggleBtn?.getAttribute("aria-expanded")).toBe("false");
     expect(slot?.hidden).toBe(true);
     expect(root.querySelector("#toast-banner")?.textContent).toContain(
-      AVATAR_PICKER_LOAD_ERROR_MESSAGE,
+      getAvatarPickerLoadErrorMessage(),
     );
-    expect(getActiveAnnouncerElement()?.textContent).toContain(AVATAR_PICKER_LOAD_ERROR_MESSAGE);
+    expect(getActiveAnnouncerElement()?.textContent).toContain(getAvatarPickerLoadErrorMessage());
     // Home remains interactive
     expect(root.querySelector("#btn-solo-quick-play")).not.toBeNull();
 
@@ -555,7 +554,7 @@ describe("async chunk loaders and race-free guards", () => {
 
     expect(soloToggle?.getAttribute("aria-expanded")).toBe("false");
     expect(root.querySelector("#toast-banner")?.textContent).toContain(
-      AVATAR_PICKER_LOAD_ERROR_MESSAGE,
+      getAvatarPickerLoadErrorMessage(),
     );
     dispose();
 
@@ -607,7 +606,7 @@ describe("async chunk loaders and race-free guards", () => {
         .querySelector<HTMLButtonElement>("#btn-lobby-avatar-badge")
         ?.getAttribute("aria-expanded"),
     ).toBe("false");
-    expect(onNotify).toHaveBeenCalledWith(AVATAR_PICKER_LOAD_ERROR_MESSAGE);
+    expect(onNotify).toHaveBeenCalledWith(getAvatarPickerLoadErrorMessage());
 
     lobbyView.dispose();
   });
