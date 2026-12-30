@@ -1,10 +1,10 @@
+import { extractClientIp } from "./clientIp.js";
 import {
   buildIngestHeaders,
   createSlidingWindowRateLimiter,
   hasOnlyAllowedKeys,
   isContentLengthExceeding,
   isPlainObject,
-  normalizeClientIp,
   RESERVED_KEYS,
   readAndParseJsonBody,
 } from "./ingestHelpers.js";
@@ -133,19 +133,6 @@ const telemetryLogger = createStructuredLogger<TelemetryLogRecord>([
   "TELEMETRY_LOG_LEVEL",
   "RELAY_LOG_LEVEL",
 ]);
-
-function extractClientIp(req: Request, context?: TelemetryRequestContext): string {
-  const fromContext = normalizeClientIp(context?.ip);
-  const forwarded = req.headers.get("x-forwarded-for");
-  if (forwarded) {
-    const first = normalizeClientIp(forwarded.split(",")[0]);
-    if (first) return first;
-  }
-  if (fromContext) {
-    return fromContext;
-  }
-  return "unknown";
-}
 
 export function scrubTelemetryString(
   raw: string,

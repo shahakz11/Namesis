@@ -320,6 +320,11 @@ export function transformCanonicalOriginHtml(html: string, rawOrigin?: string | 
   );
   next = replaceTagIfPresent(
     next,
+    /<link\s+[^>]*rel=["']alternate["'][^>]*hreflang=["']en["'][^>]*>/i,
+    `<link rel="alternate" hreflang="en" href="${rootUrl}?lang=en" />`,
+  );
+  next = replaceTagIfPresent(
+    next,
     /<link\s+[^>]*rel=["']alternate["'][^>]*hreflang=["']x-default["'][^>]*>/i,
     `<link rel="alternate" hreflang="x-default" href="${rootUrl}" />`,
   );
@@ -552,6 +557,10 @@ export default defineConfig({
           },
           {
             test: /src[\\/]types\.ts$/,
+            sideEffects: false,
+          },
+          {
+            test: /src[\\/]ui[\\/](?:dom|confetti)\.ts$/,
             sideEffects: false,
           },
         ],

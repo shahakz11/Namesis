@@ -20,13 +20,6 @@ export function hasOnlyAllowedKeys(
   return { ok: true };
 }
 
-export function normalizeClientIp(raw: string | null | undefined): string | null {
-  if (typeof raw !== "string") return null;
-  const trimmed = raw.trim();
-  if (!trimmed || trimmed.length > 128) return null;
-  return trimmed;
-}
-
 export function buildIngestHeaders(
   requestId: string,
   includeJsonContentType: boolean,

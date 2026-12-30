@@ -6,13 +6,12 @@ import {
   hasOnlyAllowedKeys,
   isContentLengthExceeding,
   isPlainObject,
-  normalizeClientIp,
   RESERVED_KEYS,
   readAndParseJsonBody,
 } from "./ingestHelpers.js";
 
 describe("server/ingestHelpers", () => {
-  describe("object, IP, and header helpers", () => {
+  describe("object and header helpers", () => {
     it("identifies plain objects and rejects null, primitives, and arrays", () => {
       expect(isPlainObject({})).toBe(true);
       expect(isPlainObject({ a: 1 })).toBe(true);
@@ -38,16 +37,6 @@ describe("server/ingestHelpers", () => {
         unknownKey: "constructor",
       });
       expect(RESERVED_KEYS.has("prototype")).toBe(true);
-    });
-
-    it("normalizes client IPs and rejects empty, non-string, or oversized values", () => {
-      expect(normalizeClientIp("  203.0.113.5  ")).toBe("203.0.113.5");
-      expect(normalizeClientIp("")).toBeNull();
-      expect(normalizeClientIp("   ")).toBeNull();
-      expect(normalizeClientIp(null)).toBeNull();
-      expect(normalizeClientIp(undefined)).toBeNull();
-      expect(normalizeClientIp("a".repeat(128))).toBe("a".repeat(128));
-      expect(normalizeClientIp("a".repeat(129))).toBeNull();
     });
 
     it("builds ingest headers with optional JSON Content-Type and extra headers", () => {

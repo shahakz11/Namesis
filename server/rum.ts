@@ -1,10 +1,10 @@
+import { extractClientIp } from "./clientIp.js";
 import {
   buildIngestHeaders,
   createSlidingWindowRateLimiter,
   hasOnlyAllowedKeys,
   isContentLengthExceeding,
   isPlainObject,
-  normalizeClientIp,
   RESERVED_KEYS,
   readAndParseJsonBody,
 } from "./ingestHelpers.js";
@@ -226,31 +226,6 @@ function resolveTrustedProxyHops(context?: RumRequestContext): number {
   }
   const kService = process.env["K_SERVICE"]?.trim();
   return kService ? 1 : 0;
-}
-
-function extractClientIp(req: Request, context?: RumRequestContext): string {
-  const fromContext = normalizeClientIp(context?.ip);
-  const trustedProxyHops = resolveTrustedProxyHops(context);
-  if (trustedProxyHops > 0) {
-    const forwarded = req.headers.get("x-forwarded-for");
-    if (forwarded) {
-      const entries = forwarded
-        .split(",")
-        .map((segment) => normalizeClientIp(segment))
-        .filter((entry): entry is string => entry !== null);
-      const targetIndex = entries.length - trustedProxyHops;
-      if (targetIndex >= 0) {
-        const fromForwarded = entries[targetIndex];
-        if (fromForwarded) {
-          return fromForwarded;
-        }
-      }
-    }
-  }
-  if (fromContext) {
-    return fromContext;
-  }
-  return "unknown";
 }
 
 function validateOptionalTs(raw: unknown): { ok: true; value?: number } | { ok: false } {
@@ -477,7 +452,9 @@ export default async function handleRumRequest(
 ): Promise<Response> {
   const requestId = resolveRequestId(context?.requestId, req.headers.get("x-request-id"));
   const now = context?.now ? context.now() : Date.now();
-  const clientIp = extractClientIp(req, context);
+  const clientIp = extractClientIp(req, context, {
+    trustedProxyHops: resolveTrustedProxyHops(context),
+  });
   const ipHash = clientIp !== "unknown" ? hashRelayIdentifier("ip", clientIp) : null;
 
   const logAndRespond = (params: {
