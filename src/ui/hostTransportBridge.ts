@@ -1,6 +1,7 @@
 import { t } from "@/i18n";
 import type { ClientReconnectState, ClientTransport } from "@/network/clientTransport";
 import type { HostTransport } from "@/network/hostTransport";
+import type { HostPromotionPayload } from "@/network/protocol";
 import { clearPlayerSession, loadPlayerSession, savePlayerSession } from "@/network/storage";
 import { createTransportDiagnosticBridge } from "@/telemetry/transportDiagnostics";
 import {
@@ -89,6 +90,7 @@ export interface AppHostTransportContext {
   recordHostSubmission: (playerId: string, targetRound: number, guess: string) => void;
   dispatchHostReactionBurst: (playerId: string, emoji: ReactionEmoji) => void;
   syncHostAfterPlayerDeparture: () => void;
+  onHostSuperseded?: (hostEpoch?: number) => void;
 }
 
 export function createAppHostTransportWithBridge(
@@ -158,6 +160,10 @@ export function createAppHostTransportWithBridge(
       ctx.syncHeaderChrome();
       ctx.broadcastHostRoom({ immediateStorage: true });
       ctx.patchLobbyView(room, ctx.getPeerStatus());
+    },
+    onHostSuperseded: (hostEpoch) => {
+      if (ctx.isDisposed()) return;
+      ctx.onHostSuperseded?.(hostEpoch);
     },
     onClientJoin: (playerId, nickname, isRejoin, avatar, asSpectator) => {
       const reject = (
@@ -559,6 +565,7 @@ export interface AppClientTransportContext {
   isReactionPhase: (phase: RoundPhase) => boolean;
   pushReactionBurst: (burst: ReactionBurst) => void;
   localizeWireError: (errCode: string, message: string, context: "home" | "room") => string;
+  onHostPromotion?: (promotion: HostPromotionPayload) => void;
 }
 
 export function createAppClientTransportWithBridge(
@@ -719,6 +726,10 @@ export function createAppClientTransportWithBridge(
         );
       }
     },
+    onHostPromotion: (promotion) => {
+      if (ctx.isDisposed()) return;
+      ctx.onHostPromotion?.(promotion);
+    },
   };
 
   const diagnosticBridge = createTransportDiagnosticBridge({ role: "client" });
@@ -726,4 +737,136 @@ export function createAppClientTransportWithBridge(
     onDiagnostic: diagnosticBridge.onDiagnostic,
   });
   return attachDiagnosticBridgeDisposal(transport, () => diagnosticBridge.dispose());
+}
+
+export interface HydratedPromotedRoom {
+  room: RoomState;
+  relayPlayerSenders: Record<string, string>;
+  promotedNickname: string;
+}
+
+export function hydratePromotedRoomState(
+  promotion: HostPromotionPayload,
+  fallbackRoom: RoomState | null,
+): HydratedPromotedRoom | null {
+  const sourceRoom = (promotion.baseRoom?.room as unknown as RoomState | undefined) ?? fallbackRoom;
+  if (!sourceRoom) return null;
+
+  const clonedPlayers: Record<string, Player> = {};
+  for (const [pid, player] of Object.entries(sourceRoom.players ?? {})) {
+    if (!player) continue;
+    clonedPlayers[pid] = {
+      ...player,
+      isHost: false,
+    };
+  }
+
+  const clonedSpectators: Record<string, Spectator> = {};
+  for (const [sid, spectator] of Object.entries(sourceRoom.spectators ?? {})) {
+    if (!spectator) continue;
+    clonedSpectators[sid] = { ...spectator };
+  }
+
+  let promotedPlayer: Player;
+  const existingPromoted = getOwnRecordValue(clonedPlayers, promotion.promotedPlayerId);
+  if (existingPromoted) {
+    existingPromoted.isHost = true;
+    existingPromoted.connected = true;
+    existingPromoted.ready = true;
+    promotedPlayer = existingPromoted;
+  } else {
+    const promotedSpectator = getOwnRecordValue(clonedSpectators, promotion.promotedPlayerId);
+    const fallbackAvatar = getFallbackAvatar(promotion.promotedPlayerId);
+    if (promotedSpectator) {
+      delete clonedSpectators[promotion.promotedPlayerId];
+    }
+    promotedPlayer = {
+      id: promotion.promotedPlayerId,
+      nickname: promotedSpectator?.nickname ?? promotion.promotedPlayerId,
+      avatarEmoji: fallbackAvatar.emoji,
+      avatarColor: fallbackAvatar.color,
+      score: 0,
+      streak: 0,
+      isHost: true,
+      isBot: false,
+      connected: true,
+      ready: true,
+      joinedMidRound: sourceRoom.phase === "input",
+      validRounds: 0,
+      firstPlaceCount: 0,
+      bestRarityCount: null,
+    };
+    clonedPlayers[promotion.promotedPlayerId] = promotedPlayer;
+  }
+
+  const clonedSubmissions: RoomState["submissions"] = {};
+  for (const [roundKey, byPlayer] of Object.entries(sourceRoom.submissions ?? {})) {
+    const roundNum = Number(roundKey);
+    if (!Number.isFinite(roundNum) || !byPlayer || typeof byPlayer !== "object") continue;
+    clonedSubmissions[roundNum] = { ...byPlayer };
+  }
+
+  const submittedIds = new Set<string>(sourceRoom.submittedPlayerIds ?? []);
+  if (promotion.playerSubmissions && typeof promotion.playerSubmissions === "object") {
+    const targetRound = sourceRoom.round;
+    for (const [pid, rawSub] of Object.entries(promotion.playerSubmissions)) {
+      if (!rawSub || typeof rawSub !== "object") continue;
+      const subObj = rawSub as {
+        playerId?: unknown;
+        rawName?: unknown;
+        normalizedName?: unknown;
+        submittedAt?: unknown;
+      };
+      if (typeof subObj.rawName !== "string") continue;
+      if (!clonedSubmissions[targetRound]) {
+        clonedSubmissions[targetRound] = {};
+      }
+      clonedSubmissions[targetRound][pid] = {
+        playerId: typeof subObj.playerId === "string" ? subObj.playerId : pid,
+        rawName: subObj.rawName,
+        normalizedName:
+          typeof subObj.normalizedName === "string" ? subObj.normalizedName : subObj.rawName,
+        submittedAt:
+          typeof subObj.submittedAt === "number" && Number.isFinite(subObj.submittedAt)
+            ? subObj.submittedAt
+            : Date.now(),
+      };
+      submittedIds.add(pid);
+    }
+  }
+
+  const hydratedRoom: RoomState = {
+    ...sourceRoom,
+    settings: {
+      ...sourceRoom.settings,
+      hostPlays: true,
+    },
+    players: clonedPlayers,
+    spectators: clonedSpectators,
+    submissions: clonedSubmissions,
+    submittedPlayerIds: Array.from(submittedIds),
+    version: (typeof sourceRoom.version === "number" ? sourceRoom.version : 0) + 1,
+    updatedAt: Date.now(),
+  };
+
+  const relayPlayerSenders: Record<string, string> = {};
+  if (promotion.senderToPlayer && typeof promotion.senderToPlayer === "object") {
+    for (const [senderId, playerId] of Object.entries(promotion.senderToPlayer)) {
+      if (
+        typeof senderId === "string" &&
+        senderId.length > 0 &&
+        typeof playerId === "string" &&
+        playerId.length > 0 &&
+        playerId !== promotion.promotedPlayerId
+      ) {
+        relayPlayerSenders[playerId] = senderId;
+      }
+    }
+  }
+
+  return {
+    room: hydratedRoom,
+    relayPlayerSenders,
+    promotedNickname: promotedPlayer.nickname,
+  };
 }

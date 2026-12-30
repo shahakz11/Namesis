@@ -52,6 +52,7 @@ import {
   DEFAULT_RECONNECT_BASE_DELAY_MS,
   DEFAULT_RELAY_HANDSHAKE_FAST_WINDOW_MS,
   DEFAULT_RELAY_HANDSHAKE_POLL_INTERVAL_MS,
+  type HostPromotionPayload,
   isValidBroadcastEnvelope,
   MAX_CLIENT_RECONNECT_ATTEMPTS,
   MAX_PEER_UNAVAILABLE_RETRIES,
@@ -80,7 +81,7 @@ import {
 type ReconnectTerminalReason = "connection_lost" | "room_closed";
 
 export interface ClientReconnectState {
-  readonly state: "idle" | "reconnecting" | "offline";
+  readonly state: "idle" | "reconnecting" | "migrating" | "offline";
   readonly attempt: number;
   readonly maxAttempts: number;
   readonly reason: ReconnectTerminalReason | null;
@@ -93,6 +94,7 @@ interface ClientTransportCallbacks {
   onJoinAck: (msg: Extract<HostToClientMessage, { type: "JOIN_ACK" }>) => void;
   onKicked: (reason?: string, reasonCode?: KickReasonCode) => void;
   onReactionBurst?: (burst: ReactionBurst) => void;
+  onHostPromotion?: (promotion: HostPromotionPayload) => void;
   onError: (
     code: ClientTransportErrorCode | HostErrorCode | (string & {}),
     message: string,
@@ -1062,12 +1064,51 @@ export function createClientTransport(
           roomSync?: { room: SanitizedRoomState; serverNow: number } | null;
           reactions?: Array<{ id?: string; seq: number; payload: unknown }>;
           reactionSeq?: number;
+          hostPromotion?: HostPromotionPayload | null;
+          hostMigrating?: boolean;
         };
         if (!data?.ok) return;
 
         relayPendingAckIds = pruneAcknowledgedRelayIds(relayPendingAckIds, ackBatch);
 
         relayConsecutiveErrors = 0;
+
+        if (
+          data.hostPromotion &&
+          typeof data.hostPromotion === "object" &&
+          typeof data.hostPromotion.hostToken === "string" &&
+          data.hostPromotion.hostToken.length > 0 &&
+          data.hostPromotion.baseRoom &&
+          typeof data.hostPromotion.baseRoom.room === "object" &&
+          data.hostPromotion.baseRoom.room !== null
+        ) {
+          stopRelayPolling();
+          relayMode = false;
+          setReconnectState({
+            state: "idle",
+            attempt: 0,
+            maxAttempts: maxReconnectAttempts,
+            reason: null,
+          });
+          callbacks.onHostPromotion?.(data.hostPromotion);
+          return;
+        }
+
+        if (data.hostMigrating === true) {
+          setReconnectState({
+            state: "migrating",
+            attempt: 0,
+            maxAttempts: maxReconnectAttempts,
+            reason: null,
+          });
+        } else if (currentReconnectState.state === "migrating" && data.roomSync?.room) {
+          setReconnectState({
+            state: "idle",
+            attempt: 0,
+            maxAttempts: maxReconnectAttempts,
+            reason: null,
+          });
+        }
 
         if (Array.isArray(data.messages)) {
           for (const item of data.messages) {

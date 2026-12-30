@@ -183,6 +183,7 @@ export interface LobbyCallbacks {
   onClaimSeat?: (nickname: string, avatar?: PlayerAvatar) => boolean | undefined;
   onAddBot: (count: number) => void;
   onKickPlayer: (playerId: string) => void;
+  onTransferHost?: (playerId: string) => void;
   onUnblockPlayer?: (playerId: string) => void;
   onUnblockAllPlayers?: () => void;
   onToggleRoomLock?: () => void;
@@ -199,6 +200,7 @@ export interface LobbyOptions {
   spectatorAvatar?: PlayerAvatar;
   locale?: UiLocale;
   initialPresetName?: string;
+  relayFailoverActive?: boolean;
 }
 
 export interface LobbyView {
@@ -207,6 +209,7 @@ export interface LobbyView {
     room: RoomState,
     peerStatus: PeerStatus,
     blockedPlayers?: readonly BlockedPlayerInfo[],
+    relayFailoverActive?: boolean,
   ) => void;
   resetClaimPending?: () => void;
   showRulesResetNotice?: () => void;
@@ -644,11 +647,93 @@ export function createLobbyScreen(
     }
   };
 
+  const TRANSFER_ARMED_ROW_CLASS =
+    "bg-amber-950/20 border-amber-400/50 shadow-[0_0_16px_rgba(245,158,11,0.12)]";
+
+  let relayFailoverActive = Boolean(options?.relayFailoverActive);
+  let transferArmedPlayerId: string | null = null;
+  let autoFailoverPillRef: HTMLElement | null = null;
+
+  const isTransferEligiblePlayer = (player: Player): boolean =>
+    Boolean(
+      isHost &&
+        !soloMode &&
+        relayFailoverActive &&
+        callbacks.onTransferHost &&
+        !player.isHost &&
+        !player.isBot &&
+        player.connected,
+    );
+
+  const isFocusInsideTransferArmedRow = (playerId: string): boolean => {
+    if (typeof document === "undefined" || !(document.activeElement instanceof Node)) {
+      return false;
+    }
+    const armedRow = playerList.querySelector(`[data-lobby-player-id="${playerId}"]`);
+    return Boolean(armedRow?.contains(document.activeElement));
+  };
+
+  const cancelTransferArm = (cancelOptions?: { restoreFocus?: boolean }): void => {
+    if (transferArmedPlayerId === null) return;
+    const prevId = transferArmedPlayerId;
+    transferArmedPlayerId = null;
+    renderPlayerList(currentRoom);
+    if (cancelOptions?.restoreFocus) {
+      playerList
+        .querySelector<HTMLButtonElement>(`[data-transfer-host-player-id="${prevId}"]`)
+        ?.focus();
+    }
+  };
+
+  const armTransferHost = (playerId: string): void => {
+    kickConfirmController.reset();
+    transferArmedPlayerId = playerId;
+    renderPlayerList(currentRoom);
+    playerList
+      .querySelector<HTMLButtonElement>(`[data-confirm-transfer-host-id="${playerId}"]`)
+      ?.focus();
+  };
+
+  const handleTransferDocumentPointerDown = (ev: Event): void => {
+    if (transferArmedPlayerId === null) return;
+    const armedRow = playerList.querySelector(`[data-lobby-player-id="${transferArmedPlayerId}"]`);
+    if (armedRow && ev.target instanceof Node && armedRow.contains(ev.target)) {
+      return;
+    }
+    cancelTransferArm({ restoreFocus: false });
+  };
+
+  const handleTransferDocumentKeyDown = (ev: KeyboardEvent): void => {
+    if (ev.key !== "Escape" || transferArmedPlayerId === null) return;
+    if (typeof document !== "undefined" && document.querySelector("dialog[open]")) {
+      return;
+    }
+    const focusInsideRow = isFocusInsideTransferArmedRow(transferArmedPlayerId);
+    const activeTag =
+      typeof document !== "undefined" && document.activeElement instanceof HTMLElement
+        ? document.activeElement.tagName
+        : "";
+    if (!focusInsideRow && (activeTag === "INPUT" || activeTag === "TEXTAREA")) {
+      return;
+    }
+    ev.preventDefault();
+    ev.stopPropagation();
+    cancelTransferArm({ restoreFocus: focusInsideRow });
+  };
+
+  if (isHost && !soloMode && typeof document !== "undefined") {
+    document.addEventListener("pointerdown", handleTransferDocumentPointerDown);
+    document.addEventListener("keydown", handleTransferDocumentKeyDown);
+  }
+
   const kickConfirmController = createKickConfirmationController({
     enabled: isHost && !soloMode,
     container: playerList,
     getArmedRow: (playerId) => playerList.querySelector(`[data-lobby-player-id="${playerId}"]`),
     onStateChange: (change) => {
+      if (change.reason === "arm") {
+        transferArmedPlayerId = null;
+      }
       renderPlayerList(currentRoom, change.focusConfirmForId, change.focusKickForId);
     },
   });
@@ -663,6 +748,12 @@ export function createLobbyScreen(
   ): void => {
     const players: Player[] = Object.values(room.players);
     kickConfirmController.reconcile(players);
+    if (transferArmedPlayerId !== null) {
+      const target = players.find((p) => p.id === transferArmedPlayerId);
+      if (!target || !isTransferEligiblePlayer(target)) {
+        transferArmedPlayerId = null;
+      }
+    }
 
     if (soloMode) {
       const calibration = getCountryCalibration(room.settings.country);
@@ -1035,8 +1126,10 @@ export function createLobbyScreen(
         }
 
         const isArmed = isHost && !player.isHost && kickConfirmController.isArmed(player.id);
+        const canTransferToPlayer = isTransferEligiblePlayer(player);
+        const isTransferArmed = canTransferToPlayer && transferArmedPlayerId === player.id;
         const kickControls =
-          isHost && !player.isHost
+          isHost && !player.isHost && !isTransferArmed
             ? createKickPlayerControls({
                 player,
                 controller: kickConfirmController,
@@ -1044,16 +1137,94 @@ export function createLobbyScreen(
               })
             : null;
 
+        const transferControls =
+          canTransferToPlayer && !isArmed
+            ? isTransferArmed
+              ? el(
+                  "div",
+                  {
+                    className: "inline-flex items-center gap-1.5 shrink-0",
+                    dataset: { transferConfirmGroup: "true" },
+                  },
+                  el(
+                    "button",
+                    {
+                      className:
+                        "min-h-[44px] px-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-extrabold inline-flex items-center justify-center transition-colors whitespace-nowrap",
+                      attrs: {
+                        type: "button",
+                        "aria-label": t("lobby.transferConfirmAria", {
+                          nickname: player.nickname,
+                        }),
+                      },
+                      dataset: { confirmTransferHostId: player.id },
+                      on: {
+                        click: () => {
+                          transferArmedPlayerId = null;
+                          callbacks.onTransferHost?.(player.id);
+                        },
+                      },
+                    },
+                    t("lobby.transferConfirmBtn"),
+                  ),
+                  el(
+                    "button",
+                    {
+                      className:
+                        "min-h-[44px] px-3 rounded-xl bg-slate-700/80 hover:bg-slate-600 text-slate-100 text-xs font-bold inline-flex items-center justify-center transition-colors whitespace-nowrap",
+                      attrs: {
+                        type: "button",
+                        "aria-label": t("lobby.transferCancelAria", {
+                          nickname: player.nickname,
+                        }),
+                      },
+                      dataset: { cancelTransferHostId: player.id },
+                      on: {
+                        click: () => cancelTransferArm({ restoreFocus: true }),
+                      },
+                    },
+                    t("lobby.transferCancelBtn"),
+                  ),
+                )
+              : el(
+                  "button",
+                  {
+                    className:
+                      "min-h-[44px] inline-flex items-center gap-1.5 px-3 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/35 text-amber-200 text-xs font-bold transition-colors shrink-0 whitespace-nowrap",
+                    attrs: {
+                      type: "button",
+                      "aria-label": t("lobby.makeHostAria", { nickname: player.nickname }),
+                    },
+                    dataset: {
+                      transferHostBtn: "true",
+                      transferHostPlayerId: player.id,
+                    },
+                    on: {
+                      click: () => armTransferHost(player.id),
+                    },
+                  },
+                  icon(Crown, "w-3.5 h-3.5 text-amber-300 shrink-0"),
+                  el("span", { text: t("lobby.makeHost") }),
+                )
+            : null;
+
+        const transferPromptParts = isTransferArmed
+          ? t("lobby.transferConfirmPrompt", { nickname: "\u0000" }).split("\u0000")
+          : null;
+
         fragment.appendChild(
           el(
             "li",
             {
               className: isArmed
                 ? `flex items-center justify-between gap-2 rounded-2xl border px-3.5 py-2 transition ${KICK_ARMED_ROW_CLASS}`
-                : "flex items-center justify-between gap-3 rounded-2xl bg-slate-900/65 border border-slate-700/60 px-3.5 py-2 transition",
+                : isTransferArmed
+                  ? `flex items-center justify-between gap-2 rounded-2xl border px-3.5 py-2 transition ${TRANSFER_ARMED_ROW_CLASS}`
+                  : "flex items-center justify-between gap-3 rounded-2xl bg-slate-900/65 border border-slate-700/60 px-3.5 py-2 transition",
               dataset: {
                 lobbyPlayerId: player.id,
                 ...(isArmed ? { kickArmed: "true" } : {}),
+                ...(isTransferArmed ? { transferArmed: "true" } : {}),
               },
             },
             el(
@@ -1069,7 +1240,7 @@ export function createLobbyScreen(
                   el(
                     "div",
                     { className: "flex items-center gap-1.5 flex-wrap" },
-                    el("span", {
+                    el("bdi", {
                       className: "font-bold text-white truncate max-w-[160px] sm:max-w-[220px]",
                       text: player.nickname,
                     }),
@@ -1082,18 +1253,29 @@ export function createLobbyScreen(
                         className: "text-[11px] font-medium text-rose-300/90",
                         text: t("lobby.kickConfirmPrompt"),
                       })
-                    : player.isBot && player.botTag
-                      ? el("div", {
-                          className: "text-xs text-slate-400 truncate",
-                          text: player.botTag,
-                        })
-                      : null,
+                    : isTransferArmed && transferPromptParts
+                      ? el(
+                          "div",
+                          {
+                            className: "text-xs font-medium text-amber-300/90",
+                            dataset: { transferConfirmPrompt: "true" },
+                          },
+                          transferPromptParts[0] ?? "",
+                          el("bdi", { className: "font-bold", text: player.nickname }),
+                          transferPromptParts[1] ?? "",
+                        )
+                      : player.isBot && player.botTag
+                        ? el("div", {
+                            className: "text-xs text-slate-400 truncate",
+                            text: player.botTag,
+                          })
+                        : null,
                 ),
             ),
             el(
               "div",
-              { className: "flex items-center gap-1 shrink-0" },
-              !isArmed
+              { className: "flex items-center gap-1.5 shrink-0" },
+              !isArmed && !isTransferArmed
                 ? el("span", {
                     className: `w-2.5 h-2.5 rounded-full ${player.connected || player.isBot ? "bg-emerald-400" : "bg-rose-400"}`,
                     attrs: {
@@ -1105,12 +1287,13 @@ export function createLobbyScreen(
                     },
                   })
                 : null,
-              !isArmed && (player.connected || player.isBot)
+              !isArmed && !isTransferArmed && (player.connected || player.isBot)
                 ? el("span", {
                     className: "sr-only",
                     text: t("lobby.statusConnected"),
                   })
                 : null,
+              transferControls,
               kickControls,
             ),
           ),
@@ -3124,14 +3307,35 @@ export function createLobbyScreen(
       text: t("lobby.heading"),
     });
 
+    const autoFailoverPill = el(
+      "span",
+      {
+        id: "lobby-auto-failover-pill",
+        className:
+          "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-950/60 border border-emerald-500/30 text-emerald-300 text-xs font-medium shrink-0",
+        attrs: { hidden: !relayFailoverActive },
+      },
+      el("span", {
+        className: "w-1.5 h-1.5 rounded-full bg-emerald-400",
+        attrs: { "aria-hidden": "true" },
+      }),
+      el("span", { text: t("lobby.autoFailoverActive") }),
+    );
+    autoFailoverPillRef = autoFailoverPill;
+
     const playersCard = el(
       "section",
       { className: "glass-card rounded-3xl p-5 space-y-3.5" },
       el(
         "div",
-        { className: "flex items-center gap-2" },
-        icon(Users, "w-5 h-5 text-indigo-300"),
-        playerCountHeading,
+        { className: "flex items-center justify-between gap-2 flex-wrap" },
+        el(
+          "div",
+          { className: "flex items-center gap-2" },
+          icon(Users, "w-5 h-5 text-indigo-300"),
+          playerCountHeading,
+        ),
+        autoFailoverPill,
       ),
       playerList,
       isHost ? blockedPlayersBanner : null,
@@ -3256,10 +3460,17 @@ export function createLobbyScreen(
     room: RoomState,
     peerStatus: PeerStatus,
     blockedPlayers?: readonly BlockedPlayerInfo[],
+    nextRelayFailoverActive?: boolean,
   ): void => {
     currentRoom = room;
     if (blockedPlayers !== undefined) {
       currentBlockedPlayers = [...blockedPlayers];
+    }
+    if (nextRelayFailoverActive !== undefined) {
+      relayFailoverActive = nextRelayFailoverActive;
+      if (autoFailoverPillRef) {
+        autoFailoverPillRef.hidden = !relayFailoverActive;
+      }
     }
     renderBlockedPlayersBanner();
 
@@ -3278,7 +3489,7 @@ export function createLobbyScreen(
       }
     }
 
-    const nextPlayerListSignature = getPlayerListSignature(room);
+    const nextPlayerListSignature = `${getPlayerListSignature(room)}|failover:${relayFailoverActive ? 1 : 0}`;
     if (nextPlayerListSignature !== lastPlayerListSignature) {
       lastPlayerListSignature = nextPlayerListSignature;
       renderPlayerList(room);
@@ -3623,6 +3834,11 @@ export function createLobbyScreen(
         customPresetCopiedTimer = null;
       }
       kickConfirmController.dispose();
+      transferArmedPlayerId = null;
+      if (isHost && !soloMode && typeof document !== "undefined") {
+        document.removeEventListener("pointerdown", handleTransferDocumentPointerDown);
+        document.removeEventListener("keydown", handleTransferDocumentKeyDown);
+      }
       reactionTray?.dispose();
       invitePanel?.dispose();
     },

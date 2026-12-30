@@ -122,12 +122,14 @@ export interface HostTransportCallbacks {
   onClientLeave: (playerId: string) => void;
   onPeerDisconnected: (playerId: string) => void;
   onRoomCodeChanged?: (newCode: string) => void;
+  onHostSuperseded?: (hostEpoch?: number) => void;
   onBatchStart?: () => void;
   onBatchEnd?: () => void;
 }
 
 export interface HostTransport {
   readonly status: PeerStatus;
+  readonly isRelayActive?: boolean;
   readonly roomCode: string;
   readonly relayHostToken: string;
   readonly relayPlayerSenders: Record<string, string>;
@@ -142,6 +144,8 @@ export interface HostTransport {
   reconnect(): void;
   broadcast(room: RoomState, sanitize: RoomSanitizer): void;
   broadcastReaction?(burst: ReactionBurst): void;
+  transferHost?(targetPlayerId: string): Promise<boolean>;
+  leaveRoom?(options?: { handoff?: boolean }): Promise<boolean>;
   kickPeer(playerId: string, reason?: string, reasonCode?: KickReasonCode): void;
   getDiagnostics?(): readonly TransportDiagnosticEvent[];
   dispose(): void;
@@ -916,15 +920,40 @@ export function createHostTransport(
           continue;
         }
 
-        await postRelayJson(transportOptions.relayFetch, transportOptions.relayEndpoint, {
-          action: "host_broadcast",
-          code: targetCode,
-          hostToken: targetToken,
-          serverNow: Date.now(),
-          baseRoom,
-          playerCurrentSubmissions,
-          senderToPlayerId,
-        });
+        const broadcastRes = await postRelayJson(
+          transportOptions.relayFetch,
+          transportOptions.relayEndpoint,
+          {
+            action: "host_broadcast",
+            code: targetCode,
+            hostToken: targetToken,
+            serverNow: Date.now(),
+            baseRoom,
+            playerCurrentSubmissions,
+            senderToPlayerId,
+          },
+        );
+        if (
+          broadcastRes &&
+          broadcastRes.status === 403 &&
+          !disposed &&
+          sessionId === relaySessionId
+        ) {
+          try {
+            const errBody = (await broadcastRes.json()) as {
+              error?: unknown;
+              hostEpoch?: unknown;
+            };
+            if (errBody?.error === "HOST_SUPERSEDED") {
+              handleHostSuperseded(
+                typeof errBody.hostEpoch === "number" ? errBody.hostEpoch : undefined,
+              );
+              return;
+            }
+          } catch {
+            // benign-catch: ignore non-JSON 403 body on host_broadcast
+          }
+        }
       }
     } finally {
       if (sessionId === relaySessionId) {
@@ -1054,6 +1083,13 @@ export function createHostTransport(
     if (!latestRoom || !latestSanitizer) return;
     enqueueRelayBroadcast(latestRoom, latestSanitizer);
   }
+  function handleHostSuperseded(hostEpoch?: number): void {
+    if (disposed || !relayActive) return;
+    resetRelaySessionState(true);
+    setStatus("offline");
+    callbacks.onHostSuperseded?.(hostEpoch);
+  }
+
   function handleRelayPollFailure(
     terminalStatus?: 403 | 404,
     meta?: { httpStatus?: number; errorCode?: string; rttMs?: number },
@@ -1135,6 +1171,19 @@ export function createHostTransport(
           return;
         }
         if (res.status === 403 || res.status === 404) {
+          if (res.status === 403) {
+            try {
+              const errBody = (await res.json()) as { error?: unknown; hostEpoch?: unknown };
+              if (errBody?.error === "HOST_SUPERSEDED") {
+                handleHostSuperseded(
+                  typeof errBody.hostEpoch === "number" ? errBody.hostEpoch : undefined,
+                );
+                return;
+              }
+            } catch {
+              // benign-catch: non-JSON 403 body falls through to standard poll failure
+            }
+          }
           handleRelayPollFailure(res.status, { httpStatus: res.status, rttMs });
           return;
         }
@@ -1404,6 +1453,16 @@ export function createHostTransport(
 
           // Only fall back to host_open if the relay room expired or was not found
           if (pollRes.status !== 404 && pollData?.error !== "ROOM_NOT_FOUND") {
+            if (pollRes.status === 403 && pollData?.error === "HOST_SUPERSEDED") {
+              resetRelaySessionState(true);
+              setStatus("offline");
+              callbacks.onHostSuperseded?.(
+                typeof (pollData as { hostEpoch?: unknown })?.hostEpoch === "number"
+                  ? ((pollData as { hostEpoch?: number }).hostEpoch ?? undefined)
+                  : undefined,
+              );
+              return;
+            }
             reportRelayOpenFailure(pollRes.status === 403 ? "error" : "offline", {
               httpStatus: pollHttpStatus,
               rttMs: pollRttMs,
@@ -2541,6 +2600,10 @@ export function createHostTransport(
       return currentStatus;
     },
 
+    get isRelayActive(): boolean {
+      return relayActive;
+    },
+
     get roomCode(): string {
       return currentCode;
     },
@@ -2721,6 +2784,51 @@ export function createHostTransport(
       if (relayActive && relayPlayerToSender.size > 0) {
         enqueueRelayReaction(msg);
       }
+    },
+
+    async transferHost(targetPlayerId: string): Promise<boolean> {
+      if (disposed || !relayActive || !currentCode || !relayHostToken) {
+        return false;
+      }
+      const targetCode = currentCode;
+      const targetToken = relayHostToken;
+      const res = await postRelayJson(transportOptions.relayFetch, transportOptions.relayEndpoint, {
+        action: "host_transfer",
+        code: targetCode,
+        hostToken: targetToken,
+        targetPlayerId,
+      });
+      if (!res?.ok) {
+        return false;
+      }
+      try {
+        const data = (await res.json()) as { ok?: boolean };
+        if (!data?.ok) {
+          return false;
+        }
+      } catch {
+        // benign-catch: invalid JSON transfer response treated as failure
+        return false;
+      }
+      // Clear relay session without sending host_close so the transferred room stays alive
+      resetRelaySessionState(true);
+      return true;
+    },
+
+    async leaveRoom(options?: { handoff?: boolean }): Promise<boolean> {
+      if (disposed) return false;
+      if (!options?.handoff || !relayActive || !currentCode || !relayHostToken) {
+        return false;
+      }
+      const targetCode = currentCode;
+      const targetToken = relayHostToken;
+      resetRelaySessionState(true);
+      const res = await postRelayJson(transportOptions.relayFetch, transportOptions.relayEndpoint, {
+        action: "host_leave",
+        code: targetCode,
+        hostToken: targetToken,
+      });
+      return Boolean(res?.ok);
     },
 
     kickPeer(playerId: string, reason?: string, reasonCode?: KickReasonCode): void {

@@ -56,6 +56,7 @@ import {
 } from "@/i18n";
 import type { ClientReconnectState, ClientTransport } from "@/network/clientTransport";
 import type { HostTransport } from "@/network/hostTransport";
+import type { HostPromotionPayload } from "@/network/protocol";
 import type { RulePresetDeepLink } from "@/network/rulePresets";
 import {
   clearHostSession,
@@ -4283,6 +4284,173 @@ export function mountNamesisApp(
     }
   };
 
+  const isRelayFailoverActive = (): boolean =>
+    Boolean(role === "host" && !isSoloSession && hostTransport?.isRelayActive);
+
+  const hasConnectedHumanGuests = (): boolean => {
+    if (!room) return false;
+    return Object.values(room.players).some((p) => !p.isHost && !p.isBot && p.connected);
+  };
+
+  const handleHostSuperseded = (): void => {
+    if (disposed || role !== "host" || isSoloSession) return;
+    clearHostSessionAndCancel();
+    leaveToHome();
+    showToast(t("app.hostSupersededToast"));
+  };
+
+  const handleManualHostTransfer = (targetPlayerId: string): void => {
+    if (disposed || role !== "host" || isSoloSession || !room || !hostTransport?.transferHost) {
+      return;
+    }
+    const target = getOwnRecordValue(room.players, targetPlayerId);
+    if (!target || target.isHost || target.isBot || !target.connected) {
+      return;
+    }
+    const roomCode = room.code;
+    const wasPlaying = Boolean(room.settings.hostPlays);
+    const rejoinNick = (hostNickname || preferredNickname || getDefaultHostNickname())
+      .trim()
+      .slice(0, 18);
+    const rejoinAvatar: PlayerAvatar = { ...preferredAvatar };
+
+    void hostTransport.transferHost(targetPlayerId).then((ok) => {
+      if (disposed) return;
+      if (!ok) {
+        showToast(t("app.hostTransferFailed"));
+        return;
+      }
+      clearHostSessionAndCancel();
+      showToast(t("app.hostTransferStarted", { nickname: target.nickname }));
+      teardownTransports();
+      room = null;
+      joinExistingRoom(roomCode, rejoinNick, rejoinAvatar, {
+        asSpectator: !wasPlaying,
+      });
+    });
+  };
+
+  const handleHostPromotion = (promotion: HostPromotionPayload): void => {
+    if (disposed || screen !== "room" || (role !== "player" && role !== "spectator")) {
+      return;
+    }
+    const bridgeMod = hostTransportBridgeLoader.get();
+    if (!bridgeMod) return;
+    const hydrated = bridgeMod.hydratePromotedRoomState(promotion, room);
+    if (!hydrated) return;
+
+    clearJoinTimeout();
+    clearSeatClaimTimeout();
+    setReconnectOverlayVisible(false);
+
+    if (clientTransport) {
+      clientTransport.dispose();
+      clientTransport = null;
+    }
+    clearPlayerSession();
+    clearKickBlocklist();
+
+    const promotedRoom = hydrated.room;
+    role = "host";
+    room = promotedRoom;
+    localPlayerId = promotion.promotedPlayerId;
+    hostNickname = hydrated.promotedNickname;
+    isSoloSession = false;
+    activeDailyChallenge = null;
+    resetHostSessionTransientState();
+    peerStatus = "connecting";
+    previousRanks = buildRankMap(promotedRoom);
+
+    void ensureHostDb(promotedRoom.settings.country).catch(() => {
+      // benign-catch: best-effort dataset preload during automatic host failover
+    });
+
+    scoringLoader.prefetch();
+    hostStatusBannerLoader.prefetch();
+    reactionsLoader.prefetch();
+
+    startDeferredHostTransport((transport) => {
+      transport.start(promotedRoom.code, promotion.hostToken, hydrated.relayPlayerSenders);
+    });
+
+    if (promotedRoom.phase === "finalizing") {
+      promotedRoom.isFinalizingRound = false;
+      promotedRoom.scoringError = null;
+      promotedRoom.isPaused = false;
+      promotedRoom.roundRemainingMs = 0;
+      roundExtensionsUsed = 0;
+      pendingFlushBotsOnRetry = false;
+      syncHeaderChrome();
+      syncScreenView();
+      showToast(t("app.hostPromotedSelf"));
+      void finalizeRound({ allowRetry: true });
+      return;
+    }
+
+    if (promotedRoom.phase === "countdown") {
+      const totalMs = Math.max(1, promotedRoom.settings.countdownSec) * 1000;
+      const remainingMs = Math.min(totalMs, computeSyncedRemainingMs(promotedRoom));
+      promotedRoom.isPaused = false;
+      promotedRoom.roundRemainingMs = remainingMs;
+      promotedRoom.roundTotalDurationMs = totalMs;
+      promotedRoom.roundEndsAt = Date.now() + remainingMs;
+      roundExtensionsUsed = 0;
+      broadcastHostRoom({ immediateStorage: true });
+      syncHeaderChrome();
+      syncScreenView();
+      showToast(t("app.hostPromotedSelf"));
+      if (remainingMs <= 0) {
+        beginInputPhase(promotedRoom.roundToken);
+      } else {
+        startSyncedPhaseTimer("countdown", remainingMs, totalMs, promotedRoom.roundToken);
+      }
+      return;
+    }
+
+    if (promotedRoom.phase === "input") {
+      const baseDurationMs = promotedRoom.settings.roundDurationSec * 1000;
+      const totalMs =
+        promotedRoom.roundTotalDurationMs > 0 ? promotedRoom.roundTotalDurationMs : baseDurationMs;
+      promotedRoom.roundTotalDurationMs = totalMs;
+      roundExtensionsUsed = Math.max(
+        0,
+        Math.min(
+          MAX_ROUND_EXTENSIONS,
+          Math.round(Math.max(0, totalMs - baseDurationMs) / ROUND_EXTENSION_MS),
+        ),
+      );
+      if (promotedRoom.isPaused) {
+        const remainingMs = Math.max(0, Math.min(totalMs, promotedRoom.roundRemainingMs));
+        promotedRoom.roundRemainingMs = remainingMs;
+        promotedRoom.roundEndsAt = null;
+        broadcastHostRoom({ immediateStorage: true });
+        syncHeaderChrome();
+        syncScreenView();
+        mountedView?.input?.updateTimer(remainingMs, totalMs);
+        showToast(t("app.hostPromotedSelf"));
+        return;
+      }
+      const remainingMs = Math.max(0, Math.min(totalMs, computeSyncedRemainingMs(promotedRoom)));
+      promotedRoom.roundRemainingMs = remainingMs;
+      promotedRoom.roundEndsAt = Date.now() + remainingMs;
+      broadcastHostRoom({ immediateStorage: true });
+      syncHeaderChrome();
+      syncScreenView();
+      showToast(t("app.hostPromotedSelf"));
+      if (remainingMs <= 0) {
+        void finalizeRound({ allowRetry: true });
+      } else {
+        startSyncedPhaseTimer("input", remainingMs, totalMs, promotedRoom.roundToken);
+      }
+      return;
+    }
+
+    broadcastHostRoom({ immediateStorage: true });
+    syncHeaderChrome();
+    syncScreenView();
+    showToast(t("app.hostPromotedSelf"));
+  };
+
   const createAppHostTransportContext =
     (): import("./hostTransportBridge").AppHostTransportContext => ({
       isDisposed: () => disposed,
@@ -4318,7 +4486,12 @@ export function mountNamesisApp(
       syncHeaderChrome,
       syncHostStatusBanner,
       patchLobbyView: (activeRoom) => {
-        mountedView?.lobby?.patch(activeRoom, getEffectiveRoomPeerStatus());
+        mountedView?.lobby?.patch(
+          activeRoom,
+          getEffectiveRoomPeerStatus(),
+          undefined,
+          isRelayFailoverActive(),
+        );
       },
       hostPlayerIdFor,
       setLocalPlayerId: (id) => {
@@ -4334,6 +4507,9 @@ export function mountNamesisApp(
       recordHostSubmission,
       dispatchHostReactionBurst,
       syncHostAfterPlayerDeparture,
+      onHostSuperseded: () => {
+        handleHostSuperseded();
+      },
     });
 
   const startDeferredHostTransport = (startTransport: (transport: HostTransport) => void): void => {
@@ -5233,6 +5409,9 @@ export function mountNamesisApp(
         isReactionPhase,
         pushReactionBurst,
         localizeWireError,
+        onHostPromotion: (promotion) => {
+          handleHostPromotion(promotion);
+        },
       });
 
       if (asSpectator) {
@@ -5395,6 +5574,19 @@ export function mountNamesisApp(
     const prevRoom = room;
     const prevPhase = prevRoom?.phase ?? null;
     const prevRound = prevRoom?.round ?? 0;
+
+    if (prevRoom && prevRoom.code === incoming.code && role !== "host") {
+      const prevHostPlayer = Object.values(prevRoom.players).find((p) => p.isHost);
+      const nextHostPlayer = Object.values(incoming.players).find((p) => p.isHost);
+      if (
+        prevHostPlayer &&
+        nextHostPlayer &&
+        prevHostPlayer.id !== nextHostPlayer.id &&
+        nextHostPlayer.id !== localPlayerId
+      ) {
+        showToast(t("app.hostChangedToast", { nickname: nextHostPlayer.nickname }));
+      }
+    }
 
     const shouldNotifyGuestRulesReset =
       role === "player" &&
@@ -5650,6 +5842,9 @@ export function mountNamesisApp(
       clearPlayerSession();
     }
     if (role === "host" && !isSoloSession) {
+      if (isRelayFailoverActive() && hasConnectedHumanGuests()) {
+        void hostTransport?.leaveRoom?.({ handoff: true });
+      }
       clearHostSessionAndCancel();
     }
     updateUrlRoomParam(null);
@@ -5666,6 +5861,7 @@ export function mountNamesisApp(
     if (modalRoot.querySelector("#modal-exit-confirm")) {
       return;
     }
+    const willTransferHost = isRelayFailoverActive() && hasConnectedHumanGuests();
     openDeferredModal({
       guard: () =>
         screen === "room" && Boolean(room) && !modalRoot.querySelector("#modal-exit-confirm"),
@@ -5673,6 +5869,7 @@ export function mountNamesisApp(
         mod.openExitConfirmModal(modalRoot, {
           isHost: role === "host",
           soloMode: isSoloSession,
+          willTransferHost,
           onConfirm: () => {
             activeModal = null;
             reopenActiveModalForLocale = null;
@@ -6405,6 +6602,7 @@ export function mountNamesisApp(
             },
             onAddBot: (count) => addBotsToRoom(count),
             onKickPlayer: (pid) => kickPlayerFromRoom(pid),
+            onTransferHost: (pid) => handleManualHostTransfer(pid),
             onUnblockPlayer: (pid) => {
               unblockPlayerFromRoom(pid);
             },
@@ -6436,6 +6634,7 @@ export function mountNamesisApp(
             spectatorAvatar: role === "spectator" ? { ...preferredAvatar } : undefined,
             locale: getActiveUiLocale(),
             initialPresetName: activeLobbyPresetName || undefined,
+            relayFailoverActive: isRelayFailoverActive(),
           },
         );
         finishRoomMount(
