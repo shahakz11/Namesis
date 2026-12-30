@@ -61,6 +61,7 @@ import {
   loadDailyChallengeState,
   loadHomeCountry,
   loadHostSession,
+  loadHostSettings,
   loadPlayerAvatar,
   loadPlayerProfile,
   loadPlayerSession,
@@ -69,6 +70,7 @@ import {
   type SoloMatchRecordResult,
   type SoloRarestNameRecord,
   saveHomeCountry,
+  saveHostSettings,
   savePlayerAvatar,
   savePlayerProfile,
   savePlayerSession,
@@ -1089,7 +1091,7 @@ export function mountNamesisApp(
       ? null
       : extractLaunchModeFromUrl(window.location.search);
   const urlCountry = extractCountryFromUrl(window.location.search);
-  const savedHomeCountry = loadHomeCountry();
+  const savedHomeCountry = loadHomeCountry() ?? loadHostSettings()?.country ?? null;
   if (pendingDailyChallenge) {
     selectedHomeCountry = pendingDailyChallenge.country;
   } else if (pendingRulePreset) {
@@ -3977,6 +3979,9 @@ export function mountNamesisApp(
         }
       });
 
+      const savedHostSettings =
+        !options.dailyChallenge && !preserved ? loadHostSettings(sessionCountry) : null;
+
       if (presetToApply) {
         activeLobbyPresetName = presetToApply.name ?? "";
         pendingRulePreset = null;
@@ -4006,9 +4011,10 @@ export function mountNamesisApp(
               hostPlays: true,
             }
           : {
+              ...savedHostSettings,
               country: sessionCountry,
-              hostPlays: options.soloMode,
-              botDifficulty: "medium",
+              hostPlays: options.soloMode ? true : (savedHostSettings?.hostPlays ?? false),
+              botDifficulty: savedHostSettings?.botDifficulty ?? "medium",
               ...(presetToApply
                 ? {
                     constraintMode: "custom" as const,
@@ -4070,7 +4076,7 @@ export function mountNamesisApp(
           for (let i = 0; i < 3; i += 1) {
             const bot = botsMod.createBotPlayer(
               newRoom.players,
-              "medium",
+              newRoom.settings.botDifficulty,
               false,
               newRoom.settings.country,
               getActiveUiLocale(),
@@ -4122,6 +4128,9 @@ export function mountNamesisApp(
       if (preserved) {
         const preservedNick = preserved.nickname.trim().slice(0, 18) || getDefaultHostNickname();
         ensureHostPlayer(newRoom, true, preservedNick);
+      } else if (newRoom.settings.hostPlays) {
+        const persistedHostNick = preferredNickname.trim().slice(0, 18) || getDefaultHostNickname();
+        ensureHostPlayer(newRoom, true, persistedHostNick);
       } else {
         localPlayerId = null;
         hostNickname = getDefaultHostNickname();
@@ -5542,6 +5551,7 @@ export function mountNamesisApp(
             if (nextCountry === selectedHomeCountry) return;
             selectedHomeCountry = nextCountry;
             saveHomeCountry(nextCountry);
+            saveHostSettings({ country: nextCountry });
             updateUrlCountryParam(nextCountry);
             if (screen === "home" && !room) {
               unmountCurrentView();
@@ -5792,12 +5802,24 @@ export function mountNamesisApp(
                     : t("app.finalRoundMultiplierDisabled"),
                 );
               }
+              if (!activeDailyChallenge) {
+                if (isSoloSession) {
+                  const { hostPlays: _ignoredHostPlays, ...soloPersistableSettings } =
+                    room.settings;
+                  saveHostSettings(soloPersistableSettings);
+                } else {
+                  saveHostSettings(room.settings);
+                }
+              }
               broadcastHostRoom();
               lobbyView.patch(room, getEffectiveRoomPeerStatus());
             },
             onToggleHostPlays: (enabled, nick) => {
               if (!room || role !== "host") return;
               ensureHostPlayer(room, enabled, nick);
+              if (!activeDailyChallenge && !isSoloSession) {
+                saveHostSettings(room.settings);
+              }
               broadcastHostRoom();
               lobbyView.patch(room, getEffectiveRoomPeerStatus());
             },

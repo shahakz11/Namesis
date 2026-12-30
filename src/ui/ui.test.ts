@@ -26,6 +26,7 @@ import {
   buildInviteUrl,
   buildRulePresetUrl,
   clearHostSession,
+  clearHostSettings,
   clearPlayerSession,
   clearSoloCareerStats,
   createClientTransport,
@@ -33,9 +34,11 @@ import {
   extractRoomCodeFromUrl,
   extractRulePresetFromUrl,
   HOST_SESSION_STORAGE_KEY,
+  HOST_SETTINGS_STORAGE_KEY,
   INVALID_REJOIN_REASON,
   isLocalhostUrl,
   loadHostSession,
+  loadHostSettings,
   loadPlayerAvatar,
   loadPlayerProfile,
   loadPlayerSession,
@@ -47,6 +50,7 @@ import {
   SOLO_NICKNAME_STORAGE_KEY,
   sanitizeBaseUrl,
   saveHostSession,
+  saveHostSettings,
   savePlayerAvatar,
   savePlayerProfile,
   savePlayerSession,
@@ -23932,6 +23936,193 @@ describe("PWA manifest metadata, iOS capability tag, and ?mode= startup shortcut
       }
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  it("persists selectedHomeCountry across reload while keeping ?daily= deep links in-memory only", () => {
+    const dispose1 = mountNamesisApp(root);
+    try {
+      const usBtn = root.querySelector<HTMLButtonElement>("#btn-home-country-US");
+      expect(usBtn).not.toBeNull();
+      usBtn!.click();
+      expect(loadHostSettings()?.country).toBe("US");
+    } finally {
+      dispose1();
+    }
+
+    // Remount simulates browser reload -> US stays selected
+    const dispose2 = mountNamesisApp(root);
+    try {
+      const usBtn = root.querySelector<HTMLButtonElement>("#btn-home-country-US");
+      expect(usBtn?.getAttribute("aria-pressed")).toBe("true");
+    } finally {
+      dispose2();
+    }
+
+    // ?daily= deep link for IL overrides in-memory country without overwriting saved US preference
+    const todayIl = getDailyDateKey(undefined, "IL");
+    history.replaceState({}, "", `/?daily=${todayIl}&country=IL`);
+    const dispose3 = mountNamesisApp(root);
+    try {
+      const ilBtn = root.querySelector<HTMLButtonElement>("#btn-home-country-IL");
+      expect(ilBtn?.getAttribute("aria-pressed")).toBe("true");
+      expect(loadHostSettings()?.country).toBe("US");
+    } finally {
+      dispose3();
+      history.replaceState({}, "", "/");
+    }
+  });
+
+  it("persists party lobby settings and hostPlays across reload and hydrates new rooms", async () => {
+    const dispose1 = mountNamesisApp(root);
+    try {
+      root.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
+      await new Promise((r) => setTimeout(r, 40));
+
+      // Update country, rounds, duration, mode, bot difficulty, and hostPlays
+      root.querySelector<HTMLButtonElement>("#btn-lobby-country-US")!.click();
+      root.querySelector<HTMLInputElement>('input[name="lobby-rounds"][value="7"]')!.click();
+      root.querySelector<HTMLInputElement>('input[name="lobby-timer"][value="45"]')!.click();
+      root
+        .querySelector<HTMLInputElement>('input[name="lobby-bot-difficulty"][value="hard"]')!
+        .click();
+      root.querySelector<HTMLButtonElement>('button[data-constraint-mode="spicy"]')!.click();
+      root.querySelector<HTMLButtonElement>("#btn-toggle-host-plays")!.click();
+
+      const saved = loadHostSettings();
+      expect(saved).not.toBeNull();
+      expect(saved?.country).toBe("US");
+      expect(saved?.roundsCount).toBe(7);
+      expect(saved?.roundDurationSec).toBe(45);
+      expect(saved?.botDifficulty).toBe("hard");
+      expect(saved?.constraintMode).toBe("spicy");
+      expect(saved?.hostPlays).toBe(true);
+    } finally {
+      dispose1();
+    }
+
+    // Clear ephemeral active host session to simulate creating a brand-new room after reload
+    clearHostSession();
+
+    const dispose2 = mountNamesisApp(root);
+    try {
+      expect(
+        root.querySelector<HTMLButtonElement>("#btn-home-country-US")?.getAttribute("aria-pressed"),
+      ).toBe("true");
+      root.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
+      await new Promise((r) => setTimeout(r, 40));
+
+      expect(
+        root.querySelector<HTMLInputElement>('input[name="lobby-rounds"][value="7"]')?.checked,
+      ).toBe(true);
+      expect(
+        root.querySelector<HTMLInputElement>('input[name="lobby-timer"][value="45"]')?.checked,
+      ).toBe(true);
+      expect(
+        root.querySelector<HTMLInputElement>('input[name="lobby-bot-difficulty"][value="hard"]')
+          ?.checked,
+      ).toBe(true);
+      expect(
+        root
+          .querySelector<HTMLButtonElement>('button[data-constraint-mode="spicy"]')
+          ?.getAttribute("aria-pressed"),
+      ).toBe("true");
+      // Persisted hostPlays=true must call ensureHostPlayer and add the host to the roster
+      expect(
+        root
+          .querySelector<HTMLButtonElement>("#btn-toggle-host-plays")
+          ?.getAttribute("aria-checked"),
+      ).toBe("true");
+      expect(root.querySelector("#player-list")?.textContent ?? "").toContain(t("role.host"));
+    } finally {
+      dispose2();
+    }
+  });
+
+  it("hydrates persisted botDifficulty in solo rooms without overwriting party hostPlays, isolates daily challenge, and preserves preserveFromSolo precedence", async () => {
+    saveHostSettings({
+      country: "US",
+      roundsCount: 7,
+      roundDurationSec: 45,
+      constraintMode: "spicy",
+      botDifficulty: "hard",
+      hostPlays: false,
+    });
+
+    const createBotSpy = vi.spyOn(botsModule, "createBotPlayer");
+    const dispose1 = mountNamesisApp(root);
+    try {
+      // 1. Solo Quick Play hydrates persisted settings & passes "hard" into populateSoloBots
+      root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")!.click();
+      await new Promise((r) => setTimeout(r, 40));
+
+      expect(createBotSpy).toHaveBeenCalled();
+      expect(createBotSpy.mock.calls.every((call) => call[1] === "hard")).toBe(true);
+
+      // Editing a setting in solo lobby must NOT flip persisted party hostPlays to true
+      root.querySelector<HTMLInputElement>('input[name="lobby-rounds"][value="3"]')!.click();
+      expect(loadHostSettings()?.roundsCount).toBe(3);
+      expect(loadHostSettings()?.hostPlays).toBe(false);
+
+      // 2. preserveFromSolo precedence: overwrite localStorage with different settings, then switch solo -> party
+      saveHostSettings({
+        country: "IL",
+        roundsCount: 5,
+        roundDurationSec: 20,
+        constraintMode: "none",
+        botDifficulty: "easy",
+        hostPlays: false,
+      });
+      root.querySelector<HTMLButtonElement>("#btn-switch-to-party")!.click();
+      await new Promise((r) => setTimeout(r, 40));
+
+      // Must keep solo's 3 rounds / 45s / spicy / US / hostPlays=true rather than localStorage's 5 / 20s / none / IL
+      expect(
+        root.querySelector<HTMLInputElement>('input[name="lobby-rounds"][value="3"]')?.checked,
+      ).toBe(true);
+      expect(
+        root.querySelector<HTMLInputElement>('input[name="lobby-timer"][value="45"]')?.checked,
+      ).toBe(true);
+      expect(
+        root
+          .querySelector<HTMLButtonElement>("#btn-toggle-host-plays")
+          ?.getAttribute("aria-checked"),
+      ).toBe("true");
+    } finally {
+      createBotSpy.mockRestore();
+      dispose1();
+    }
+
+    // 3. Daily challenge isolation: does not load persisted hard bots or overwrite saved settings
+    saveHostSettings({
+      country: "US",
+      roundsCount: 7,
+      roundDurationSec: 45,
+      constraintMode: "spicy",
+      botDifficulty: "hard",
+      hostPlays: false,
+    });
+    const dailyBotSpy = vi.spyOn(botsModule, "createBotPlayer");
+    const dispose2 = mountNamesisApp(root);
+    try {
+      root.querySelector<HTMLButtonElement>("#btn-daily-challenge")!.click();
+      await new Promise((r) => setTimeout(r, 60));
+
+      expect(dailyBotSpy).toHaveBeenCalled();
+      expect(dailyBotSpy.mock.calls.every((call) => call[1] === "medium")).toBe(true);
+      expect(loadHostSettings()).toMatchObject({
+        country: "US",
+        roundsCount: 7,
+        roundDurationSec: 45,
+        constraintMode: "spicy",
+        botDifficulty: "hard",
+        hostPlays: false,
+      });
+    } finally {
+      dailyBotSpy.mockRestore();
+      dispose2();
+      clearHostSettings();
+      localStorage.removeItem(HOST_SETTINGS_STORAGE_KEY);
     }
   });
 
