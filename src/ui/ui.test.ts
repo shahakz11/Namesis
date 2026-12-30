@@ -21928,4 +21928,166 @@ describe("PWA manifest metadata, iOS capability tag, and ?mode= startup shortcut
       dispose();
     }
   });
+
+  it('sets mobile 16px sizing and autocomplete="nickname" on all four lobby nickname inputs', () => {
+    const baseCallbacks = {
+      onUpdateSettings: vi.fn(),
+      onToggleHostPlays: vi.fn(),
+      onHostNicknameChange: vi.fn(),
+      onUpdateAvatar: vi.fn(),
+      onUpdateNickname: vi.fn(),
+      onAddBot: vi.fn(),
+      onKickPlayer: vi.fn(),
+      onStartGame: vi.fn(),
+      onNotify: vi.fn(),
+      onClaimSeat: vi.fn(),
+    };
+
+    // 1. Multiplayer host #inp-host-nick
+    const hostRoom = createRoomState("NCK01", { hostPlays: true });
+    const hostLobby = createLobbyScreen(
+      hostRoom,
+      "host",
+      null,
+      "ready",
+      "https://namesis.app/",
+      "מארח",
+      baseCallbacks,
+    );
+    const hostNick = hostLobby.element.querySelector<HTMLInputElement>("#inp-host-nick")!;
+    expect(hostNick.classList.contains("namesis-input")).toBe(true);
+    expect(hostNick.classList.contains("text-base")).toBe(true);
+    expect(hostNick.classList.contains("sm:text-sm")).toBe(true);
+    expect(hostNick.classList.contains("text-sm")).toBe(false);
+    expect(hostNick.getAttribute("autocomplete")).toBe("nickname");
+    hostLobby.dispose();
+
+    // 2. Solo host #inp-host-nick
+    const soloRoom = createRoomState("NCK02", { hostPlays: true });
+    const soloLobby = createLobbyScreen(
+      soloRoom,
+      "host",
+      null,
+      "ready",
+      "https://namesis.app/",
+      "שחקן",
+      baseCallbacks,
+      { soloMode: true },
+    );
+    const soloNick = soloLobby.element.querySelector<HTMLInputElement>("#inp-host-nick")!;
+    expect(soloNick.parentElement?.classList.contains("namesis-input")).toBe(true);
+    expect(soloNick.classList.contains("text-base")).toBe(true);
+    expect(soloNick.classList.contains("sm:text-sm")).toBe(true);
+    expect(soloNick.classList.contains("text-sm")).toBe(false);
+    expect(soloNick.getAttribute("autocomplete")).toBe("nickname");
+    soloLobby.dispose();
+
+    // 3. Guest inline #inp-guest-nick
+    const guestRoom = createRoomState("NCK03", { hostPlays: true });
+    guestRoom.players = {
+      host_NCK03: makePlayer({ id: "host_NCK03", nickname: "מארח", isHost: true }),
+      p_guest: makePlayer({ id: "p_guest", nickname: "נועה" }),
+    };
+    const guestLobby = createLobbyScreen(
+      guestRoom,
+      "player",
+      "p_guest",
+      "ready",
+      "https://namesis.app/",
+      "",
+      baseCallbacks,
+    );
+    root.appendChild(guestLobby.element);
+    guestLobby.element.querySelector<HTMLButtonElement>("#btn-edit-guest-nickname")!.click();
+    const guestNick = guestLobby.element.querySelector<HTMLInputElement>("#inp-guest-nick")!;
+    expect(guestNick.classList.contains("namesis-input")).toBe(true);
+    expect(guestNick.classList.contains("text-base")).toBe(true);
+    expect(guestNick.classList.contains("sm:text-sm")).toBe(true);
+    expect(guestNick.classList.contains("text-sm")).toBe(false);
+    expect(guestNick.getAttribute("autocomplete")).toBe("nickname");
+    guestLobby.dispose();
+    guestLobby.element.remove();
+
+    // 4. Spectator claim #inp-spectator-claim-nick
+    const specRoom = createRoomState("NCK04", { hostPlays: true });
+    specRoom.players = {
+      host_NCK04: makePlayer({ id: "host_NCK04", nickname: "מארח", isHost: true }),
+      p_other: makePlayer({ id: "p_other", nickname: "איתי" }),
+    };
+    const specLobby = createLobbyScreen(
+      specRoom,
+      "spectator",
+      null,
+      "ready",
+      "https://namesis.app/",
+      "דנה",
+      baseCallbacks,
+    );
+    const specNick = specLobby.element.querySelector<HTMLInputElement>(
+      "#inp-spectator-claim-nick",
+    )!;
+    expect(specNick.classList.contains("namesis-input")).toBe(true);
+    expect(specNick.classList.contains("text-base")).toBe(true);
+    expect(specNick.getAttribute("autocomplete")).toBe("nickname");
+    specLobby.dispose();
+  });
+
+  it("flushes pending nickname once and blurs #inp-host-nick on Enter in multiplayer and solo lobbies", () => {
+    vi.useFakeTimers();
+    try {
+      for (const soloMode of [false, true]) {
+        const room = createRoomState(soloMode ? "ENT02" : "ENT01", { hostPlays: true });
+        const onHostNicknameChange = vi.fn();
+        const lobby = createLobbyScreen(
+          room,
+          "host",
+          null,
+          "ready",
+          "https://namesis.app/",
+          "מארח",
+          {
+            onUpdateSettings: vi.fn(),
+            onToggleHostPlays: vi.fn(),
+            onHostNicknameChange,
+            onAddBot: vi.fn(),
+            onKickPlayer: vi.fn(),
+            onStartGame: vi.fn(),
+            onNotify: vi.fn(),
+          },
+          soloMode ? { soloMode: true } : undefined,
+        );
+        root.appendChild(lobby.element);
+
+        const input = lobby.element.querySelector<HTMLInputElement>("#inp-host-nick")!;
+        input.focus();
+        expect(document.activeElement).toBe(input);
+
+        input.value = soloMode ? "שחקן חדש" : "מארח חדש";
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+        expect(onHostNicknameChange).not.toHaveBeenCalled();
+
+        const enterEv = new KeyboardEvent("keydown", {
+          key: "Enter",
+          bubbles: true,
+          cancelable: true,
+        });
+        input.dispatchEvent(enterEv);
+
+        expect(enterEv.defaultPrevented).toBe(true);
+        expect(onHostNicknameChange).toHaveBeenCalledTimes(1);
+        expect(onHostNicknameChange).toHaveBeenCalledWith(soloMode ? "שחקן חדש" : "מארח חדש");
+        expect(document.activeElement).not.toBe(input);
+
+        // Subsequent blur event or debounce timer expiration must not fire a duplicate callback
+        input.dispatchEvent(new FocusEvent("blur"));
+        vi.advanceTimersByTime(500);
+        expect(onHostNicknameChange).toHaveBeenCalledTimes(1);
+
+        lobby.dispose();
+        lobby.element.remove();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
