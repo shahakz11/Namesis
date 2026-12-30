@@ -3244,6 +3244,274 @@ describe("netlify/functions/room Blob-backed client quotas and multi-instance ra
 
     expect(listMemoryStoreKeysForTests("room:CLN01:")).toEqual([]);
   });
+
+  it("coordinates overlapping host_poll acknowledgments with concurrent client_send calls with zero quota CAS retries and zero inbox rebuild lists", async () => {
+    const shared = createSharedBlobStore();
+    const delay = () => new Promise<void>((resolve) => setTimeout(resolve, 2));
+    let tracking = false;
+    let quotaCasFailures = 0;
+    let inboxListCalls = 0;
+
+    const instrumentedStore: BlobStoreLike = {
+      async get(key) {
+        await delay();
+        return shared.store.get(key);
+      },
+      async getWithMetadata(key) {
+        await delay();
+        return shared.store.getWithMetadata(key);
+      },
+      async set(key, value, options) {
+        await delay();
+        const result = await shared.store.set(key, value, options);
+        if (tracking && key === "room:OVR01:inbox_quota" && !result.modified) {
+          quotaCasFailures += 1;
+        }
+        return result;
+      },
+      async delete(key) {
+        await delay();
+        return shared.store.delete(key);
+      },
+      async list(options) {
+        await delay();
+        if (tracking && options?.prefix === "room:OVR01:inbox:") {
+          inboxListCalls += 1;
+        }
+        return shared.store.list(options);
+      },
+    };
+
+    const logs: Array<Extract<RelayLogRecord, { event: "relay.request" }>> = [];
+    setRelayLogLevelForTests("info");
+    setRelayLogSinkForTests((_line, record) => {
+      if (tracking && record.event === "relay.request") {
+        logs.push(record);
+      }
+    });
+    setStoreForTests(instrumentedStore);
+
+    try {
+      expect(
+        (await post({ action: "host_open", code: "OVR01", hostToken: "host-ovr1" }, "192.0.2.1"))
+          .status,
+      ).toBe(200);
+
+      const playerCount = 6;
+      const tokens: string[] = [];
+      for (let i = 1; i <= playerCount; i += 1) {
+        const joinRes = await post(
+          {
+            action: "client_send",
+            code: "OVR01",
+            senderId: `ovr_sender_${i}`,
+            payload: { type: "JOIN", playerId: `p_${i}`, nickname: `Player ${i}` },
+          },
+          `198.51.100.${i}`,
+        );
+        expect(joinRes.status).toBe(200);
+        tokens.push(joinRes.data["clientToken"] as string);
+      }
+
+      const initialPoll = await post(
+        { action: "host_poll", code: "OVR01", hostToken: "host-ovr1", afterSeq: 0 },
+        "192.0.2.1",
+      );
+      expect(initialPoll.status).toBe(200);
+      const joinAckIds = (initialPoll.data["messages"] as Array<{ id: string }>).map((m) => m.id);
+      expect(joinAckIds).toHaveLength(playerCount);
+
+      tracking = true;
+      const [sendResults, ackPollRes] = await Promise.all([
+        Promise.all(
+          tokens.map((clientToken, idx) =>
+            post(
+              {
+                action: "client_send",
+                code: "OVR01",
+                senderId: `ovr_sender_${idx + 1}`,
+                clientToken,
+                payload: {
+                  type: "SUBMIT_GUESS",
+                  playerId: `p_${idx + 1}`,
+                  round: 1,
+                  guess: "נועה",
+                },
+              },
+              `198.51.100.${idx + 1}`,
+            ),
+          ),
+        ),
+        post(
+          {
+            action: "host_poll",
+            code: "OVR01",
+            hostToken: "host-ovr1",
+            afterSeq: 0,
+            ackIds: joinAckIds,
+          },
+          "192.0.2.1",
+        ),
+      ]);
+      tracking = false;
+
+      expect(ackPollRes.status).toBe(200);
+      expect(sendResults.every((r) => r.status === 200)).toBe(true);
+      expect(quotaCasFailures).toBe(0);
+      // Only host_poll lists inboxPrefix; client_send performs 0 inbox rebuild lists
+      expect(inboxListCalls).toBe(1);
+      expect(logs).toHaveLength(playerCount + 1);
+      expect(logs.every((record) => record.casRetries === 0)).toBe(true);
+
+      const remainingInboxKeys = [...shared.backing.keys()].filter((k) =>
+        k.startsWith("room:OVR01:inbox:"),
+      );
+      expect(remainingInboxKeys).toHaveLength(playerCount);
+
+      const rawQuota = shared.backing.get("room:OVR01:inbox_quota")?.value;
+      expect(rawQuota).toBeDefined();
+      const parsedQuota = JSON.parse(rawQuota ?? "{}") as {
+        total?: number;
+        invalidated?: boolean;
+      };
+      expect(parsedQuota.invalidated).toBeUndefined();
+      expect(parsedQuota.total).toBe(playerCount);
+    } finally {
+      setRelayLogSinkForTests(null);
+      setRelayLogLevelForTests(null);
+    }
+  });
+
+  it("releases withInProcessRoomLock before sleepCasJitter so other same-room client_send calls proceed during a forced quota CAS retry", async () => {
+    const shared = createSharedBlobStore();
+    const events: string[] = [];
+    let injectQuotaConflict = false;
+    let conflictInjected = false;
+    let resolveConflictHit!: () => void;
+    const conflictHitPromise = new Promise<void>((resolve) => {
+      resolveConflictHit = resolve;
+    });
+
+    const faultStore: BlobStoreLike = {
+      get: (key) => shared.store.get(key),
+      getWithMetadata: (key) => shared.store.getWithMetadata(key),
+      delete: (key) => shared.store.delete(key),
+      list: (options) => shared.store.list(options),
+      async set(key, value, options) {
+        if (injectQuotaConflict && !conflictInjected && key === "room:CAS01:inbox_quota") {
+          conflictInjected = true;
+          events.push("sender_1_cas_conflict");
+          resolveConflictHit();
+          return { modified: false };
+        }
+        const result = await shared.store.set(key, value, options);
+        if (conflictInjected && key === "room:CAS01:inbox_quota" && result.modified) {
+          events.push("quota_write_committed");
+        }
+        return result;
+      },
+    };
+
+    const logs: Array<Extract<RelayLogRecord, { event: "relay.request" }>> = [];
+    let captureLogs = false;
+    setRelayLogLevelForTests("info");
+    setRelayLogSinkForTests((_line, record) => {
+      if (captureLogs && record.event === "relay.request" && record.action === "client_send") {
+        logs.push(record);
+      }
+    });
+    setStoreForTests(faultStore);
+
+    try {
+      expect(
+        (await post({ action: "host_open", code: "CAS01", hostToken: "host-cas1" }, "192.0.2.1"))
+          .status,
+      ).toBe(200);
+
+      const join1 = await post(
+        {
+          action: "client_send",
+          code: "CAS01",
+          senderId: "cas_sender_1",
+          payload: { type: "JOIN", playerId: "p1", nickname: "Alice" },
+        },
+        "198.51.100.1",
+      );
+      const join2 = await post(
+        {
+          action: "client_send",
+          code: "CAS01",
+          senderId: "cas_sender_2",
+          payload: { type: "JOIN", playerId: "p2", nickname: "Bob" },
+        },
+        "198.51.100.2",
+      );
+      expect(join1.status).toBe(200);
+      expect(join2.status).toBe(200);
+      const token1 = join1.data["clientToken"] as string;
+      const token2 = join2.data["clientToken"] as string;
+
+      injectQuotaConflict = true;
+      captureLogs = true;
+
+      const sender1Promise = post(
+        {
+          action: "client_send",
+          code: "CAS01",
+          senderId: "cas_sender_1",
+          clientToken: token1,
+          payload: { type: "SUBMIT_GUESS", playerId: "p1", round: 1, guess: "נועה" },
+        },
+        "198.51.100.1",
+      ).then((res) => {
+        events.push("sender_1_done");
+        return res;
+      });
+
+      // Wait until sender_1 hits the forced quota CAS conflict and releases the lock to sleep
+      await conflictHitPromise;
+
+      const sender2Promise = post(
+        {
+          action: "client_send",
+          code: "CAS01",
+          senderId: "cas_sender_2",
+          clientToken: token2,
+          payload: { type: "SUBMIT_GUESS", playerId: "p2", round: 1, guess: "אורי" },
+        },
+        "198.51.100.2",
+      ).then((res) => {
+        events.push("sender_2_done");
+        return res;
+      });
+
+      const [res1, res2] = await Promise.all([sender1Promise, sender2Promise]);
+      captureLogs = false;
+
+      expect(res1.status).toBe(200);
+      expect(res2.status).toBe(200);
+
+      // sender_2 must complete while sender_1 is waiting in sleepCasJitter outside the room lock
+      expect(events.indexOf("sender_1_cas_conflict")).toBeGreaterThanOrEqual(0);
+      expect(events.indexOf("sender_2_done")).toBeGreaterThan(
+        events.indexOf("sender_1_cas_conflict"),
+      );
+      expect(events.indexOf("sender_2_done")).toBeLessThan(events.indexOf("sender_1_done"));
+
+      const retryCounts = logs.map((r) => r.casRetries).sort((a, b) => a - b);
+      expect(retryCounts).toEqual([0, 1]);
+
+      const inboxKeys = [...shared.backing.keys()].filter((k) => k.startsWith("room:CAS01:inbox:"));
+      expect(inboxKeys).toHaveLength(4);
+      const parsedQuota = JSON.parse(
+        shared.backing.get("room:CAS01:inbox_quota")?.value ?? "{}",
+      ) as { total?: number };
+      expect(parsedQuota.total).toBe(4);
+    } finally {
+      setRelayLogSinkForTests(null);
+      setRelayLogLevelForTests(null);
+    }
+  });
 });
 
 describe("netlify/functions/room per-IP lookup failure limits & bounded client polling", () => {
