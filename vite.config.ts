@@ -555,6 +555,10 @@ export default defineConfig({
             test: /src[\\/]network[\\/](?:index|dailyStats)\.ts$/,
             sideEffects: false,
           },
+          {
+            test: /src[\\/]types\.ts$/,
+            sideEffects: false,
+          },
         ],
       },
       output: {

@@ -1051,7 +1051,7 @@ describe("Country setting, validation, selectors, LTR input, and dynamic dataset
             if (failUsLoad) {
               throw new Error("ChunkLoadError: offline");
             }
-            return { james: 5250000, zephaniah: 12 };
+            return { James: 5250000, Zephaniah: 12 };
           });
 
           setBrowserOnline(false);
