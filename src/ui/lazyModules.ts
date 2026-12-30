@@ -106,8 +106,9 @@ export function createLazyModuleLoader<T>(
   const loadDeferredCatalogIfNeeded = (): Promise<void> => {
     if (needsDeferredEn()) {
       return ensureDeferredEnglishCatalog().catch(() => {
-        // Best-effort: allow UI module to mount with fallback if deferredEn fails;
-        // ensureDeferredEnglishCatalog clears its pending promise so later transitions can retry.
+        // Best-effort: allow UI module to mount with Hebrew fallback if deferredEn fails;
+        // ensureDeferredEnglishCatalog records chunk telemetry and clears its pending promise
+        // so later transitions or retries can refresh mounted fallback UI to English.
       });
     }
     if (needsDeferredHe()) {
@@ -154,7 +155,12 @@ export function createLazyModuleLoader<T>(
   return {
     requiresDeferredEn,
     requiresDeferredHe,
-    get: () => cached,
+    get: () => {
+      if (needsDeferredEn() || needsDeferredHe()) {
+        return null;
+      }
+      return cached;
+    },
     load,
     prefetch: () => {
       if (needsDeferredEn() || needsDeferredHe()) {

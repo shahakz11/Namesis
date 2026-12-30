@@ -41,6 +41,7 @@ import {
   applyDocumentLocale,
   ensureDeferredEnglishCatalog,
   getLocale,
+  hasExtraHeCatalog,
   hasTranslationKey,
   isDeferredEnglishCatalogLoaded,
   isDeferredHebrewCatalogLoaded,
@@ -1549,12 +1550,22 @@ export function mountNamesisApp(
         click: () => {
           sound.unlock();
           const nextLocale: UiLocale = getLocale() === "en" ? "he" : "en";
+          const hasDeferredHomeWidgets =
+            screen === "home" &&
+            (Boolean(pendingDailyChallenge) ||
+              Boolean(soloCareerStripLoader.get()) ||
+              Boolean(dailyChallengeBannerLoader.get()) ||
+              Boolean(importedPresetBannerLoader.get()) ||
+              Boolean(
+                root.querySelector(
+                  "#home-solo-stats-strip, #home-solo-stats-strip-slot, #home-daily-challenge-banner, #home-daily-challenge-banner-slot, #home-imported-preset-banner, #home-avatar-picker:not([hidden])",
+                ),
+              ));
           const hasActiveDeferredUi =
             screen === "room" ||
             Boolean(activeModal) ||
-            Boolean(soloCareerStripLoader.get()) ||
-            Boolean(dailyChallengeBannerLoader.get()) ||
-            Boolean(importedPresetBannerLoader.get());
+            hasDeferredHomeWidgets ||
+            (nextLocale === "en" && hasExtraHeCatalog());
           const localeOptions = hasActiveDeferredUi ? { includeDeferred: true } : undefined;
           void setLocale(nextLocale, localeOptions)
             .then(() => {
@@ -1563,7 +1574,9 @@ export function mountNamesisApp(
               }
             })
             .catch(() => {
-              // Locale chunk load failure; keep current locale active
+              if (!disposed) {
+                showToast(t("nav.langLoadErr"));
+              }
             });
         },
       },
