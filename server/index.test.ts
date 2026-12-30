@@ -1381,12 +1381,34 @@ describe("server/index dynamic social preview metadata and English OG image", ()
     expect(extractMetaContent(langHtml, "property", "og:image")).toMatch(/\/og-image-en\.jpg$/);
     expect(extractCanonicalHref(langHtml)).toBe("https://namesis.netlify.app/?lang=en");
 
-    const langHead = await fetch(`${baseUrl}/?lang=en`, { method: "HEAD" });
-    expect(langHead.status).toBe(200);
-    expect(Number(langHead.headers.get("content-length"))).toBe(
+    const langHeadIdentity = await fetch(`${baseUrl}/?lang=en`, {
+      method: "HEAD",
+      headers: { "Accept-Encoding": "identity" },
+    });
+    expect(langHeadIdentity.status).toBe(200);
+    expect(langHeadIdentity.headers.get("content-encoding")).toBeNull();
+    expect(langHeadIdentity.headers.get("vary")).toBe("Accept-Encoding");
+    expect(langHeadIdentity.headers.get("etag")).toMatch(/^W\/"[0-9a-f]+-[A-Za-z0-9_-]+"$/);
+    expect(Number(langHeadIdentity.headers.get("content-length"))).toBe(
       Buffer.byteLength(langHtml, "utf8"),
     );
-    expect(await langHead.text()).toBe("");
+    expect(await langHeadIdentity.text()).toBe("");
+
+    const langPort = (server!.address() as AddressInfo).port;
+    const langGetBr = await requestRaw(langPort, "/?lang=en", {
+      headers: { "Accept-Encoding": "br, gzip" },
+    });
+    expect(langGetBr.status).toBe(200);
+    expect(langGetBr.headers["content-encoding"]).toBe("br");
+    const langHeadBr = await requestRaw(langPort, "/?lang=en", {
+      method: "HEAD",
+      headers: { "Accept-Encoding": "br, gzip" },
+    });
+    expect(langHeadBr.status).toBe(200);
+    expect(langHeadBr.headers["content-encoding"]).toBe("br");
+    expect(langHeadBr.headers["vary"]).toBe("Accept-Encoding");
+    expect(langHeadBr.headers["content-length"]).toBe(String(langGetBr.body.byteLength));
+    expect(langHeadBr.body.byteLength).toBe(0);
 
     const countryRes = await fetch(`${baseUrl}/?country=US`);
     expect(countryRes.status).toBe(200);
@@ -1491,5 +1513,211 @@ describe("server/index dynamic social preview metadata and English OG image", ()
     expect(manifest["lang"]).toBe("en");
     expect(manifest["dir"]).toBe("ltr");
     expect(manifest["start_url"]).toBe("/?lang=en");
+  });
+
+  it("compresses dynamic social preview HTML with br, gzip, and identity and emits Vary, weak ETag, no-cache, and security headers", async () => {
+    const port = (server!.address() as AddressInfo).port;
+    const dynamicPaths = [
+      "/?room=ABCD&lang=en",
+      "/?lang=en",
+      "/?country=US",
+      "/?daily=2026-12-30&c=US&target=420&by=Alex",
+      "/?preset=1f&c=US&n=Classic+Mix",
+    ];
+
+    for (const path of dynamicPaths) {
+      const identityRes = await requestRaw(port, path, {
+        headers: { "Accept-Encoding": "identity" },
+      });
+      expect(identityRes.status).toBe(200);
+      expect(identityRes.headers["content-encoding"]).toBeUndefined();
+      expect(identityRes.headers["vary"]).toBe("Accept-Encoding");
+      expect(identityRes.headers["cache-control"]).toBe("no-cache");
+      expect(identityRes.headers["content-type"]).toBe("text/html; charset=utf-8");
+      expect(identityRes.headers["x-content-type-options"]).toBe("nosniff");
+      expect(identityRes.headers["x-frame-options"]).toBe("DENY");
+      expect(identityRes.headers["referrer-policy"]).toBe("strict-origin-when-cross-origin");
+      expect(identityRes.headers["permissions-policy"]).toBe(EXPECTED_PERMISSIONS_POLICY);
+      expect(identityRes.headers["etag"]).toMatch(/^W\/"[0-9a-f]+-[A-Za-z0-9_-]+"$/);
+      expect(identityRes.headers["content-length"]).toBe(String(identityRes.body.byteLength));
+
+      const brRes = await requestRaw(port, path, {
+        headers: { "Accept-Encoding": "br, gzip" },
+      });
+      expect(brRes.status).toBe(200);
+      expect(brRes.headers["content-encoding"]).toBe("br");
+      expect(brRes.headers["vary"]).toBe("Accept-Encoding");
+      expect(brRes.headers["cache-control"]).toBe("no-cache");
+      expect(brRes.headers["etag"]).toBe(identityRes.headers["etag"]);
+      expect(brRes.headers["content-length"]).toBe(String(brRes.body.byteLength));
+      expect(brRes.body.byteLength).toBeLessThan(identityRes.body.byteLength);
+      expect(brotliDecompressSync(brRes.body).equals(identityRes.body)).toBe(true);
+
+      const gzipRes = await requestRaw(port, path, {
+        headers: { "Accept-Encoding": "gzip" },
+      });
+      expect(gzipRes.status).toBe(200);
+      expect(gzipRes.headers["content-encoding"]).toBe("gzip");
+      expect(gzipRes.headers["vary"]).toBe("Accept-Encoding");
+      expect(gzipRes.headers["etag"]).toBe(identityRes.headers["etag"]);
+      expect(gzipRes.headers["content-length"]).toBe(String(gzipRes.body.byteLength));
+      expect(gzipRes.body.byteLength).toBeLessThan(identityRes.body.byteLength);
+      expect(gunzipSync(gzipRes.body).equals(identityRes.body)).toBe(true);
+    }
+  });
+
+  it("supports HTTP 304 If-None-Match revalidation for GET and HEAD dynamic previews without compressing and ignores If-Modified-Since", async () => {
+    const previewCache = new StaticAssetCache(2 * 1024 * 1024);
+    const isolated = await startTestServer({
+      distDir: tempDistDir,
+      socialPreviewCache: previewCache,
+    });
+    try {
+      // Seed cache with identity only so no compressed variants exist yet
+      const initial = await requestRaw(isolated.port, "/?room=ABCD&lang=en", {
+        headers: { "Accept-Encoding": "identity" },
+      });
+      expect(initial.status).toBe(200);
+      const etag = initial.headers["etag"];
+      expect(etag).toMatch(/^W\/"[0-9a-f]+-[A-Za-z0-9_-]+"$/);
+      const bytesAfterIdentity = previewCache.totalBytes;
+
+      // Conditional GET with matching ETag returns 304 with zero body bytes and does NOT trigger br compression
+      const get304 = await requestRaw(isolated.port, "/?room=ABCD&lang=en", {
+        headers: {
+          "Accept-Encoding": "br, gzip",
+          "If-None-Match": String(etag),
+        },
+      });
+      expect(get304.status).toBe(304);
+      expect(get304.body.byteLength).toBe(0);
+      expect(get304.headers["etag"]).toBe(etag);
+      expect(get304.headers["cache-control"]).toBe("no-cache");
+      expect(get304.headers["vary"]).toBe("Accept-Encoding");
+      expect(get304.headers["x-content-type-options"]).toBe("nosniff");
+      expect(get304.headers["x-frame-options"]).toBe("DENY");
+      expect(get304.headers["permissions-policy"]).toBe(EXPECTED_PERMISSIONS_POLICY);
+      expect(previewCache.totalBytes).toBe(bytesAfterIdentity);
+
+      // Conditional HEAD with matching ETag also returns 304 with zero body bytes
+      const head304 = await requestRaw(isolated.port, "/?room=ABCD&lang=en", {
+        method: "HEAD",
+        headers: {
+          "Accept-Encoding": "br, gzip",
+          "If-None-Match": String(etag),
+        },
+      });
+      expect(head304.status).toBe(304);
+      expect(head304.body.byteLength).toBe(0);
+      expect(head304.headers["etag"]).toBe(etag);
+      expect(head304.headers["cache-control"]).toBe("no-cache");
+
+      // If-Modified-Since alone must NOT return 304 for dynamic HTML
+      const imsRes = await requestRaw(isolated.port, "/?room=ABCD&lang=en", {
+        headers: {
+          "Accept-Encoding": "identity",
+          "If-Modified-Since": new Date(Date.now() + 86_400_000).toUTCString(),
+        },
+      });
+      expect(imsRes.status).toBe(200);
+      expect(imsRes.body.byteLength).toBe(initial.body.byteLength);
+    } finally {
+      await stopTestServer(isolated.server);
+    }
+  });
+
+  it("shares one cache entry and ETag across noise params and parameter reordering", async () => {
+    const previewCache = new StaticAssetCache(2 * 1024 * 1024);
+    const isolated = await startTestServer({
+      distDir: tempDistDir,
+      socialPreviewCache: previewCache,
+    });
+    try {
+      const resA = await requestRaw(isolated.port, "/?lang=en&utm_source=a", {
+        headers: { "Accept-Encoding": "br, gzip" },
+      });
+      const resB = await requestRaw(isolated.port, "/?utm_source=b&lang=EN&fbclid=xyz", {
+        headers: { "Accept-Encoding": "br, gzip" },
+      });
+      expect(resA.status).toBe(200);
+      expect(resB.status).toBe(200);
+      expect(resA.headers["etag"]).toBe(resB.headers["etag"]);
+      expect(resA.body.equals(resB.body)).toBe(true);
+      expect(previewCache.size).toBe(1);
+    } finally {
+      await stopTestServer(isolated.server);
+    }
+  });
+
+  it("evicts least-recently-used dynamic previews within byte cap without evicting StaticAssetCache entries", async () => {
+    mkdirSync(join(tempDistDir, "assets"), { recursive: true });
+    writeFileSync(
+      join(tempDistDir, "assets", "app.js"),
+      `export const x = "${"Z".repeat(2048)}";\n`,
+    );
+
+    const readCounts = new Map<string, number>();
+    const trackedReadFile = (async (filePath: string) => {
+      readCounts.set(filePath, (readCounts.get(filePath) ?? 0) + 1);
+      return readFile(filePath);
+    }) as typeof readFile;
+
+    // Fit at most ~2 raw+br preview entries (~41 KiB raw + ~9.5 KiB br ~= 51 KiB each -> cap at 115 KiB)
+    const previewCapBytes = 115 * 1024;
+    const previewCache = new StaticAssetCache(previewCapBytes);
+    const isolated = await startTestServer({
+      distDir: tempDistDir,
+      staticCacheMaxBytes: 512 * 1024,
+      socialPreviewCache: previewCache,
+      fsOps: { stat, readFile: trackedReadFile },
+    });
+
+    try {
+      const assetPath = join(tempDistDir, "assets", "app.js");
+      const indexPath = join(tempDistDir, "index.html");
+
+      // Warm static asset in StaticAssetCache
+      const staticRes1 = await requestRaw(isolated.port, "/assets/app.js", {
+        headers: { "Accept-Encoding": "br, gzip" },
+      });
+      expect(staticRes1.status).toBe(200);
+      expect(readCounts.get(assetPath)).toBe(1);
+
+      // Load 2 previews (R001, R002) then touch R001 so R002 becomes LRU
+      await requestRaw(isolated.port, "/?room=R001&lang=en", {
+        headers: { "Accept-Encoding": "br, gzip" },
+      });
+      await requestRaw(isolated.port, "/?room=R002&lang=en", {
+        headers: { "Accept-Encoding": "br, gzip" },
+      });
+      expect(previewCache.size).toBe(2);
+      expect(previewCache.totalBytes).toBeLessThanOrEqual(previewCapBytes);
+
+      // Touch R001 -> R002 is now LRU
+      await requestRaw(isolated.port, "/?room=R001&lang=en", {
+        headers: { "Accept-Encoding": "br, gzip" },
+      });
+
+      // Load R003..R005 -> must evict oldest entries while staying strictly within previewCapBytes
+      for (const code of ["R003", "R004", "R005"]) {
+        const res = await requestRaw(isolated.port, `/?room=${code}&lang=en`, {
+          headers: { "Accept-Encoding": "br, gzip" },
+        });
+        expect(res.status).toBe(200);
+        expect(res.headers["content-encoding"]).toBe("br");
+        expect(previewCache.totalBytes).toBeLessThanOrEqual(previewCapBytes);
+      }
+      expect(previewCache.size).toBeLessThanOrEqual(2);
+
+      // index.html was read from disk only once and /assets/app.js was never evicted from staticCache
+      expect(readCounts.get(indexPath)).toBe(1);
+      const staticRes2 = await requestRaw(isolated.port, "/assets/app.js", {
+        headers: { "Accept-Encoding": "br, gzip" },
+      });
+      expect(staticRes2.status).toBe(200);
+      expect(readCounts.get(assetPath)).toBe(1);
+    } finally {
+      await stopTestServer(isolated.server);
+    }
   });
 });

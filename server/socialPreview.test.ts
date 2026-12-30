@@ -3,11 +3,15 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  buildSocialPreviewCacheKey,
   buildSocialPreviewMetadata,
+  compileSocialPreviewTemplate,
   DEFAULT_CANONICAL_ORIGIN,
   escapeHtml,
+  hasDynamicSocialQuery,
   normalizeCanonicalOrigin,
   parseSocialQuery,
+  renderSocialPreviewTemplate,
   resolveCanonicalOrigin,
   rewriteSocialPreviewHtml,
 } from "./socialPreview.js";
@@ -593,6 +597,154 @@ describe("server/socialPreview", () => {
       expect(
         buildSocialPreviewMetadata(new URLSearchParams("country=IL"), DEFAULT_CANONICAL_ORIGIN),
       ).toBeNull();
+    });
+  });
+
+  describe("pre-compiled template slots and canonical cache keys", () => {
+    it("identifies dynamic social queries accurately via hasDynamicSocialQuery", () => {
+      expect(hasDynamicSocialQuery(parseSocialQuery(new URLSearchParams()))).toBe(false);
+      expect(hasDynamicSocialQuery(parseSocialQuery(new URLSearchParams("lang=he")))).toBe(false);
+      expect(hasDynamicSocialQuery(parseSocialQuery(new URLSearchParams("country=IL")))).toBe(
+        false,
+      );
+      expect(hasDynamicSocialQuery(parseSocialQuery(new URLSearchParams("utm_source=x")))).toBe(
+        false,
+      );
+
+      expect(hasDynamicSocialQuery(parseSocialQuery(new URLSearchParams("lang=en")))).toBe(true);
+      expect(hasDynamicSocialQuery(parseSocialQuery(new URLSearchParams("country=US")))).toBe(true);
+      expect(hasDynamicSocialQuery(parseSocialQuery(new URLSearchParams("room=ABCD")))).toBe(true);
+      expect(
+        hasDynamicSocialQuery(
+          parseSocialQuery(new URLSearchParams("daily=2026-05-01&c=US&target=420")),
+        ),
+      ).toBe(true);
+      expect(hasDynamicSocialQuery(parseSocialQuery(new URLSearchParams("preset=1f&c=IL")))).toBe(
+        true,
+      );
+    });
+
+    it("normalizes canonical cache keys across noise params, parameter order, and case/whitespace", () => {
+      const origin = DEFAULT_CANONICAL_ORIGIN;
+
+      expect(
+        buildSocialPreviewCacheKey(
+          parseSocialQuery(new URLSearchParams("lang=en&utm_source=a&fbclid=123")),
+          origin,
+        ),
+      ).toBe(
+        buildSocialPreviewCacheKey(
+          parseSocialQuery(new URLSearchParams("utm_source=b&lang=EN")),
+          origin,
+        ),
+      );
+
+      expect(
+        buildSocialPreviewCacheKey(
+          parseSocialQuery(new URLSearchParams("country=us&lang=en")),
+          origin,
+        ),
+      ).toBe(
+        buildSocialPreviewCacheKey(
+          parseSocialQuery(new URLSearchParams("lang=en&country=US")),
+          origin,
+        ),
+      );
+
+      expect(
+        buildSocialPreviewCacheKey(
+          parseSocialQuery(new URLSearchParams("room=abcd&utm_medium=share")),
+          origin,
+        ),
+      ).toBe(
+        buildSocialPreviewCacheKey(parseSocialQuery(new URLSearchParams("room=ABCD")), origin),
+      );
+
+      expect(
+        buildSocialPreviewCacheKey(
+          parseSocialQuery(new URLSearchParams("daily=2026-05-01&c=us&target=420&by=  Dana  ")),
+          origin,
+        ),
+      ).toBe(
+        buildSocialPreviewCacheKey(
+          parseSocialQuery(new URLSearchParams("target=420&by=Dana&c=US&daily=2026-05-01")),
+          origin,
+        ),
+      );
+
+      // Distinct origins or parameters produce distinct cache keys
+      expect(
+        buildSocialPreviewCacheKey(
+          parseSocialQuery(new URLSearchParams("lang=en")),
+          "https://namesis.app",
+        ),
+      ).not.toBe(
+        buildSocialPreviewCacheKey(parseSocialQuery(new URLSearchParams("lang=en")), origin),
+      );
+      expect(
+        buildSocialPreviewCacheKey(parseSocialQuery(new URLSearchParams("room=AAAA")), origin),
+      ).not.toBe(
+        buildSocialPreviewCacheKey(parseSocialQuery(new URLSearchParams("room=BBBB")), origin),
+      );
+      expect(
+        buildSocialPreviewCacheKey(parseSocialQuery(new URLSearchParams("lang=he")), origin),
+      ).toBeNull();
+    });
+
+    it("renders pre-compiled index.html identically to rewriteSocialPreviewHtml across all query variants", () => {
+      const compiled = compileSocialPreviewTemplate(INDEX_HTML);
+      expect(compiled.canonicalOrigin).toBe(DEFAULT_CANONICAL_ORIGIN);
+
+      const queries = [
+        "daily=2026-05-01&c=US&target=420&by=A%26B+%24%26+%241",
+        "daily=2026-05-01&c=IL&target=350",
+        "daily=2026-05-01&c=IL&target=350&lang=en",
+        "preset=1f&c=US&n=Classic+Mix",
+        "preset=7&c=IL",
+        "preset=1&c=US&lang=he",
+        "room=abcde",
+        "room=ABCDE&lang=en",
+        "lang=en",
+        "country=US",
+        "country=US&lang=en",
+        "country=US&lang=he",
+        "lang=he",
+        "",
+      ];
+
+      for (const queryString of queries) {
+        const params = new URLSearchParams(queryString);
+        const expected = rewriteSocialPreviewHtml(INDEX_HTML, params);
+        const rendered = renderSocialPreviewTemplate(compiled, parseSocialQuery(params));
+        expect(rendered).toBe(expected);
+      }
+    });
+
+    it("falls back to inserting missing head tags before </head> for minimal fixtures and preserves malformed JSON-LD", () => {
+      const minimalFixture =
+        '<!DOCTYPE html><html><head><title>Minimal</title><script type="application/ld+json">{bad json</script></head><body>Hi</body></html>';
+      const compiled = compileSocialPreviewTemplate(minimalFixture);
+
+      const enHtml = renderSocialPreviewTemplate(
+        compiled,
+        parseSocialQuery(new URLSearchParams("room=ABCD&lang=en")),
+      );
+      expect(extractHtmlLangDir(enHtml)).toEqual({ lang: "en", dir: "ltr" });
+      expect(extractTitle(enHtml)).toContain("ABCD");
+      expect(extractManifestHref(enHtml)).toBe("/manifest.en.webmanifest");
+      expect(extractCanonicalHref(enHtml)).toBe(`${DEFAULT_CANONICAL_ORIGIN}/`);
+      expect(extractMetaContent(enHtml, "property", "og:title")).toContain("ABCD");
+      expect(extractMetaContent(enHtml, "name", "twitter:title")).toContain("ABCD");
+      expect(enHtml).toContain('<script type="application/ld+json">{bad json</script>');
+
+      // Hebrew preview does not inject English manifest link when manifest tag is missing
+      const heHtml = renderSocialPreviewTemplate(
+        compiled,
+        parseSocialQuery(new URLSearchParams("room=ABCD")),
+      );
+      expect(extractHtmlLangDir(heHtml)).toEqual({ lang: "he", dir: "rtl" });
+      expect(heHtml).not.toContain("manifest.en.webmanifest");
+      expect(extractMetaContent(heHtml, "property", "og:locale")).toBe("he_IL");
     });
   });
 });

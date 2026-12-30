@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readFile, stat } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { extname, join, normalize, resolve, sep } from "node:path";
@@ -15,7 +16,14 @@ import {
 import { mapResponseLogLevel, resolveRequestId, sanitizeErrorMessage } from "./relayLogger.js";
 import handleRoomRequest, { MAX_REQUEST_BODY_BYTES } from "./room.js";
 import handleRumRequest, { MAX_RUM_BODY_BYTES } from "./rum.js";
-import { parseSocialQuery, rewriteSocialPreviewHtml } from "./socialPreview.js";
+import {
+  buildSocialPreviewCacheKey,
+  type CompiledSocialPreviewTemplate,
+  compileSocialPreviewTemplate,
+  hasDynamicSocialQuery,
+  parseSocialQuery,
+  renderSocialPreviewTemplate,
+} from "./socialPreview.js";
 import handleTelemetryRequest, { MAX_TELEMETRY_BODY_BYTES } from "./telemetry.js";
 
 const brotliCompressAsync = promisify(brotliCompress);
@@ -26,6 +34,7 @@ const DIST_DIR = resolve(__dirname, "..", "..", "dist");
 const PORT = Number(process.env["PORT"]) || 8080;
 
 export const DEFAULT_STATIC_CACHE_MAX_BYTES = 24 * 1024 * 1024;
+export const DEFAULT_SOCIAL_PREVIEW_CACHE_MAX_BYTES = 4 * 1024 * 1024;
 export const DEFAULT_API_COMPRESSION_THRESHOLD_BYTES = 1024;
 
 export type SupportedEncoding = "br" | "gzip";
@@ -743,6 +752,11 @@ function createWeakEtag(fileStat: StaticFileStat): string {
   return `W/"${fileStat.size.toString(16)}-${Math.trunc(fileStat.mtimeMs).toString(16)}"`;
 }
 
+function createContentWeakEtag(content: Buffer): string {
+  const digest = createHash("sha256").update(content).digest("base64url").slice(0, 16);
+  return `W/"${content.byteLength.toString(16)}-${digest}"`;
+}
+
 function stripWeakEtagPrefix(tag: string): string {
   const trimmed = tag.trim();
   return trimmed.startsWith("W/") || trimmed.startsWith("w/") ? trimmed.slice(2).trim() : trimmed;
@@ -757,13 +771,24 @@ function matchesIfNoneMatch(headerValue: string, etag: string): boolean {
   return trimmed.split(",").some((candidate) => stripWeakEtagPrefix(candidate) === target);
 }
 
-function isNotModified(req: IncomingMessage, etag: string, mtimeMs: number): boolean {
+function matchesRequestIfNoneMatch(req: IncomingMessage, etag: string): boolean {
   const ifNoneMatch = req.headers["if-none-match"];
   if (typeof ifNoneMatch === "string" && ifNoneMatch.trim().length > 0) {
     return matchesIfNoneMatch(ifNoneMatch, etag);
   }
   if (Array.isArray(ifNoneMatch) && ifNoneMatch.length > 0) {
     return matchesIfNoneMatch(ifNoneMatch.join(","), etag);
+  }
+  return false;
+}
+
+function isNotModified(req: IncomingMessage, etag: string, mtimeMs: number): boolean {
+  const ifNoneMatch = req.headers["if-none-match"];
+  if (
+    (typeof ifNoneMatch === "string" && ifNoneMatch.trim().length > 0) ||
+    (Array.isArray(ifNoneMatch) && ifNoneMatch.length > 0)
+  ) {
+    return matchesRequestIfNoneMatch(req, etag);
   }
 
   const ifModifiedSince = req.headers["if-modified-since"];
@@ -893,23 +918,11 @@ export interface AppServerFsOps {
 export interface AppServerOptions {
   readonly distDir?: string;
   readonly staticCacheMaxBytes?: number;
+  readonly socialPreviewCacheMaxBytes?: number;
+  readonly socialPreviewCache?: StaticAssetCache;
   readonly apiCompressionThresholdBytes?: number;
   readonly fsOps?: AppServerFsOps;
   readonly readFile?: ReadFileFn;
-}
-
-function hasDynamicSocialPreview(searchParams: URLSearchParams): boolean {
-  if (searchParams.entries().next().done) {
-    return false;
-  }
-  const parsed = parseSocialQuery(searchParams);
-  return (
-    parsed.daily !== null ||
-    parsed.preset !== null ||
-    parsed.roomCode !== null ||
-    parsed.lang === "en" ||
-    parsed.country === "US"
-  );
 }
 
 export function createAppServer(options?: AppServerOptions): Server {
@@ -917,23 +930,43 @@ export function createAppServer(options?: AppServerOptions): Server {
   const staticCache = new StaticAssetCache(
     options?.staticCacheMaxBytes ?? DEFAULT_STATIC_CACHE_MAX_BYTES,
   );
+  const socialPreviewCache =
+    options?.socialPreviewCache ??
+    new StaticAssetCache(
+      options?.socialPreviewCacheMaxBytes ?? DEFAULT_SOCIAL_PREVIEW_CACHE_MAX_BYTES,
+    );
   const apiCompressionThresholdBytes =
     options?.apiCompressionThresholdBytes ?? DEFAULT_API_COMPRESSION_THRESHOLD_BYTES;
   const statFn = options?.fsOps?.stat ?? stat;
   const readFileFn: ReadFileFn = options?.fsOps?.readFile ?? options?.readFile ?? readFile;
   const indexHtmlPath = join(staticRoot, "index.html");
-  let cachedIndexHtml: string | null = null;
+  let cachedCompiledTemplate: CompiledSocialPreviewTemplate | null = null;
+  let compiledTemplatePending: Promise<CompiledSocialPreviewTemplate> | null = null;
 
-  async function loadIndexHtmlTemplate(): Promise<string> {
-    if (cachedIndexHtml !== null) {
-      return cachedIndexHtml;
+  async function loadCompiledIndexHtmlTemplate(): Promise<CompiledSocialPreviewTemplate> {
+    if (cachedCompiledTemplate !== null) {
+      return cachedCompiledTemplate;
     }
-    const cachedEntry = staticCache.get(indexHtmlPath);
-    const content = cachedEntry
-      ? cachedEntry.raw.toString("utf8")
-      : (await readFileFn(indexHtmlPath)).toString("utf8");
-    cachedIndexHtml = content;
-    return content;
+    if (compiledTemplatePending !== null) {
+      return compiledTemplatePending;
+    }
+
+    const loadPromise = (async (): Promise<CompiledSocialPreviewTemplate> => {
+      const cachedEntry = staticCache.get(indexHtmlPath);
+      const content = cachedEntry
+        ? cachedEntry.raw.toString("utf8")
+        : (await readFileFn(indexHtmlPath)).toString("utf8");
+      const compiled = compileSocialPreviewTemplate(content);
+      cachedCompiledTemplate = compiled;
+      return compiled;
+    })();
+
+    compiledTemplatePending = loadPromise;
+    try {
+      return await loadPromise;
+    } finally {
+      compiledTemplatePending = null;
+    }
   }
 
   async function serveIndexHtml(
@@ -942,7 +975,7 @@ export function createAppServer(options?: AppServerOptions): Server {
     searchParams: URLSearchParams,
     isHead: boolean,
   ): Promise<void> {
-    if (!hasDynamicSocialPreview(searchParams)) {
+    if (searchParams.entries().next().done) {
       await serveFile(
         req,
         res,
@@ -956,19 +989,79 @@ export function createAppServer(options?: AppServerOptions): Server {
       return;
     }
 
-    const baseHtml = await loadIndexHtmlTemplate();
-    const html = rewriteSocialPreviewHtml(baseHtml, searchParams);
+    const parsed = parseSocialQuery(searchParams);
+    if (!hasDynamicSocialQuery(parsed)) {
+      await serveFile(
+        req,
+        res,
+        indexHtmlPath,
+        "/index.html",
+        staticCache,
+        statFn,
+        readFileFn,
+        isHead,
+      );
+      return;
+    }
+
+    const compiledTemplate = await loadCompiledIndexHtmlTemplate();
+    const cacheKey = buildSocialPreviewCacheKey(parsed, compiledTemplate.canonicalOrigin);
+    if (cacheKey === null) {
+      await serveFile(
+        req,
+        res,
+        indexHtmlPath,
+        "/index.html",
+        staticCache,
+        statFn,
+        readFileFn,
+        isHead,
+      );
+      return;
+    }
+
+    let entry = socialPreviewCache.get(cacheKey);
+    if (!entry) {
+      const html = renderSocialPreviewTemplate(compiledTemplate, parsed);
+      const raw = Buffer.from(html, "utf8");
+      const etag = createContentWeakEtag(raw);
+      entry = socialPreviewCache.set(cacheKey, raw, true, {
+        etag,
+        lastModified: "",
+        mtimeMs: 0,
+      });
+    }
 
     applySecurityHeaders(res);
-    res.setHeader("Content-Type", "text/html; charset=utf-8");
     res.setHeader("Cache-Control", "no-cache");
-    res.setHeader("Content-Length", String(Buffer.byteLength(html, "utf8")));
+    res.setHeader("ETag", entry.etag);
+    appendVaryAcceptEncoding(res);
+
+    if (matchesRequestIfNoneMatch(req, entry.etag)) {
+      res.statusCode = 304;
+      res.end();
+      return;
+    }
+
+    res.setHeader("Content-Type", "text/html; charset=utf-8");
+
+    let body: Buffer = entry.raw;
+    const encoding = negotiateEncoding(req.headers["accept-encoding"]);
+    if (encoding !== null) {
+      const compressed = await socialPreviewCache.getCompressedVariant(cacheKey, entry, encoding);
+      if (compressed !== null) {
+        res.setHeader("Content-Encoding", encoding);
+        body = compressed;
+      }
+    }
+
+    res.setHeader("Content-Length", String(body.byteLength));
     res.statusCode = 200;
     if (isHead) {
       res.end();
       return;
     }
-    res.end(html);
+    res.end(body);
   }
 
   return createServer(async (req, res) => {
