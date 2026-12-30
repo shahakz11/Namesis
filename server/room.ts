@@ -1979,7 +1979,9 @@ async function readBoundedJsonBody(req: Request, maxBytes: number): Promise<Boun
         if (value) {
           total += value.byteLength;
           if (total > maxBytes) {
-            await reader.cancel().catch(() => {});
+            await reader.cancel().catch(() => {
+              // benign-catch: ignore stream cancel errors after rejecting oversized payload
+            });
             return {
               ok: false,
               response: jsonResponse({ ok: false, error: "PAYLOAD_TOO_LARGE" }, 413),

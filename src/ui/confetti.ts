@@ -165,6 +165,6 @@ export function triggerConfetti(kind: "gem" | "podium"): void {
       launch(confettiMod);
     })
     .catch(() => {
-      // Gracefully no-op if canvas-confetti fails to load on a flaky network
+      // benign-catch: gracefully no-op if canvas-confetti fails to load on a flaky network
     });
 }

@@ -2468,7 +2468,12 @@ export function createHostTransport(
           }
           attachPeerListeners(peer);
         })
-        .catch(() => {
+        .catch((err) => {
+          reportDiagnostic("network.host_transport", err, {
+            failureStage: "peer_init",
+            transportMode: "peer",
+            errorKind: classifyErrorKind(err),
+          });
           if (disposed || initSeq !== peerInitSeq) return;
           if (!relayActive && !(initialStatus === "reconnecting" && relayOpening)) {
             emitDiagnostic({

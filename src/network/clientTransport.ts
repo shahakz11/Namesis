@@ -962,7 +962,12 @@ export function createClientTransport(
           }
           attachPeerListeners(peer, useRejoin);
         })
-        .catch(() => {
+        .catch((err) => {
+          reportDiagnostic("network.client_transport", err, {
+            failureStage: "peer_init",
+            transportMode: "peer",
+            errorKind: classifyErrorKind(err),
+          });
           if (disposed || kicked || leftIntentionally || initSeq !== peerInitSeq) return;
           connectTimer = clearTimer(connectTimer);
           handleUnexpectedDisconnect();
