@@ -5,6 +5,7 @@ import {
   ROUND_CONSTRAINTS,
   US_ROUND_CONSTRAINTS,
 } from "@/engine";
+import { ensureDeferredEnglishCatalog, setLocale } from "@/i18n";
 import { saveHostSession } from "@/network/storage";
 import { mountNamesisApp } from "./app";
 import { createCountdownScreen } from "./screens/countdown";
@@ -573,6 +574,239 @@ describe("Lobby country switch integration (pool remapping, bot relocalization, 
       expect(root.textContent).toContain("יש לבחור לפחות חוק אחד במצב מותאם אישית");
     } finally {
       cleanup();
+    }
+  });
+
+  it("gates guest preview copy out of Solo Mode while preserving it for Multiplayer Host and places Country above Game Mode", async () => {
+    await setLocale("en");
+    await ensureDeferredEnglishCatalog();
+    const root = document.createElement("div");
+    document.body.appendChild(root);
+
+    try {
+      // 1. Solo Mode: no guest preview copy, Country above Game Mode and Custom Rules
+      const cleanupSolo = mountNamesisApp(root);
+      try {
+        root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")?.click();
+        await flushMicrotasks();
+        root.querySelector<HTMLButtonElement>("#btn-mode-custom")?.click();
+        await flushMicrotasks();
+
+        const drawer = root.querySelector<HTMLElement>("#custom-rule-pool-drawer");
+        const countrySelector = root.querySelector<HTMLElement>("#lobby-country-selector");
+        const modeSelector = root.querySelector<HTMLElement>("#mode-selector-group");
+        expect(drawer?.hidden).toBe(false);
+        expect(root.querySelector("#custom-pool-guest-preview")).toBeNull();
+        expect(root.querySelector("#custom-pool-guest-preview-badge")).toBeNull();
+        expect(drawer?.textContent ?? "").not.toMatch(/Guests/i);
+
+        expect(countrySelector).not.toBeNull();
+        expect(modeSelector).not.toBeNull();
+        expect(
+          Boolean(
+            countrySelector &&
+              modeSelector &&
+              (countrySelector.compareDocumentPosition(modeSelector) &
+                Node.DOCUMENT_POSITION_FOLLOWING) !==
+                0,
+          ),
+        ).toBe(true);
+        expect(
+          Boolean(
+            countrySelector &&
+              drawer &&
+              (countrySelector.compareDocumentPosition(drawer) &
+                Node.DOCUMENT_POSITION_FOLLOWING) !==
+                0,
+          ),
+        ).toBe(true);
+      } finally {
+        cleanupSolo();
+      }
+
+      // 2. Multiplayer Host: guest preview remains visible, Country still above Game Mode
+      const hostRoom = createRoomState("HORD1", {
+        country: "IL",
+        constraintMode: "custom",
+        customConstraintPool: [...getAllActiveConstraintIds("IL")],
+      });
+      hostRoom.players = {
+        host_1: makePlayer("host_1", "Host", true),
+      };
+      const hostLobby = createLobbyScreen(
+        hostRoom,
+        "host",
+        "host_1",
+        "ready",
+        "https://namesis.app",
+        "Host",
+        {
+          onUpdateSettings: vi.fn(),
+          onToggleHostPlays: vi.fn(),
+          onHostNicknameChange: vi.fn(),
+          onAddBot: vi.fn(),
+          onKickPlayer: vi.fn(),
+          onStartGame: vi.fn(),
+          onNotify: vi.fn(),
+        },
+        { soloMode: false },
+      );
+      root.replaceChildren(hostLobby.element);
+      try {
+        const guestPreview = hostLobby.element.querySelector<HTMLElement>(
+          "#custom-pool-guest-preview",
+        );
+        expect(guestPreview).not.toBeNull();
+        expect(guestPreview?.textContent).toContain("Guests will see in lobby summary:");
+
+        const countrySelector =
+          hostLobby.element.querySelector<HTMLElement>("#lobby-country-selector");
+        const modeSelector = hostLobby.element.querySelector<HTMLElement>("#mode-selector-group");
+        const drawer = hostLobby.element.querySelector<HTMLElement>("#custom-rule-pool-drawer");
+        expect(
+          Boolean(
+            countrySelector &&
+              modeSelector &&
+              (countrySelector.compareDocumentPosition(modeSelector) &
+                Node.DOCUMENT_POSITION_FOLLOWING) !==
+                0,
+          ),
+        ).toBe(true);
+        expect(
+          Boolean(
+            countrySelector &&
+              drawer &&
+              (countrySelector.compareDocumentPosition(drawer) &
+                Node.DOCUMENT_POSITION_FOLLOWING) !==
+                0,
+          ),
+        ).toBe(true);
+      } finally {
+        hostLobby.dispose();
+      }
+    } finally {
+      await setLocale("he");
+      root.remove();
+    }
+  });
+
+  it("preserves full-pool selection (17 -> 17) on IL -> US country switch without showing partial-drop notice", async () => {
+    await setLocale("en");
+    await ensureDeferredEnglishCatalog();
+    const root = document.createElement("div");
+    document.body.appendChild(root);
+    const cleanup = mountNamesisApp(root);
+
+    try {
+      root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")?.click();
+      await flushMicrotasks();
+
+      root.querySelector<HTMLButtonElement>("#btn-mode-custom")?.click();
+      await flushMicrotasks();
+      expect(root.querySelector("#custom-pool-count-badge")?.textContent).toBe("17 of 17 selected");
+
+      root.querySelector<HTMLButtonElement>("#btn-lobby-country-US")?.click();
+      await flushMicrotasks();
+
+      expect(root.querySelector("#custom-pool-count-badge")?.textContent).toBe("17 of 17 selected");
+      const notice = root.querySelector<HTMLElement>("#custom-pool-country-notice");
+      expect(notice?.hidden).toBe(true);
+      expect(notice?.classList.contains("hidden")).toBe(true);
+    } finally {
+      cleanup();
+      await setLocale("he");
+      root.remove();
+    }
+  });
+
+  it("shows dismissible inline notice with Select All action when partial custom rules drop on country switch (EN & HE)", async () => {
+    const root = document.createElement("div");
+    document.body.appendChild(root);
+
+    // Hebrew (RTL) check + Select All action
+    const cleanupHe = mountNamesisApp(root);
+    try {
+      root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")?.click();
+      await flushMicrotasks();
+      root.querySelector<HTMLButtonElement>("#btn-mode-custom")?.click();
+      await flushMicrotasks();
+
+      const keepIds = new Set(["unisex", "ends_vowel", "no_yod_vav"]);
+      for (const cb of root.querySelectorAll<HTMLInputElement>("input[data-custom-rule-id]")) {
+        if (!keepIds.has(cb.dataset["customRuleId"] ?? "") && cb.checked) {
+          cb.click();
+        }
+      }
+      await flushMicrotasks();
+
+      root.querySelector<HTMLButtonElement>("#btn-lobby-country-US")?.click();
+      await flushMicrotasks();
+
+      const notice = root.querySelector<HTMLElement>("#custom-pool-country-notice");
+      expect(notice?.hidden).toBe(false);
+      expect(notice?.classList.contains("hidden")).toBe(false);
+      expect(notice?.getAttribute("dir")).toBe("rtl");
+      expect(root.querySelector("#custom-pool-country-notice-text")?.textContent).toContain(
+        "2 מתוך 17",
+      );
+
+      // Click Select All button inside notice -> selects all 17 US rules and hides notice
+      root.querySelector<HTMLButtonElement>("#btn-custom-country-notice-select-all")?.click();
+      await flushMicrotasks();
+
+      expect(root.querySelector("#custom-pool-count-badge")?.textContent).toBe("17 מתוך 17 נבחרו");
+      expect(notice?.hidden).toBe(true);
+      expect(notice?.classList.contains("hidden")).toBe(true);
+    } finally {
+      cleanupHe();
+    }
+
+    // English (LTR) check + Dismiss action (reset persisted country & URL from HE sub-check)
+    localStorage.clear();
+    sessionStorage.clear();
+    window.history.replaceState({}, "", "/");
+    await setLocale("en");
+    await ensureDeferredEnglishCatalog();
+    const cleanupEn = mountNamesisApp(root);
+    try {
+      root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")?.click();
+      await flushMicrotasks();
+      root.querySelector<HTMLButtonElement>("#btn-mode-custom")?.click();
+      await flushMicrotasks();
+
+      const keepIds = new Set(["unisex", "ends_vowel", "no_yod_vav"]);
+      for (const cb of root.querySelectorAll<HTMLInputElement>("input[data-custom-rule-id]")) {
+        if (!keepIds.has(cb.dataset["customRuleId"] ?? "") && cb.checked) {
+          cb.click();
+        }
+      }
+      await flushMicrotasks();
+
+      root.querySelector<HTMLButtonElement>("#btn-lobby-country-US")?.click();
+      await flushMicrotasks();
+
+      const notice = root.querySelector<HTMLElement>("#custom-pool-country-notice");
+      expect(notice?.hidden).toBe(false);
+      expect(notice?.classList.contains("hidden")).toBe(false);
+      expect(notice?.getAttribute("dir")).toBe("ltr");
+      expect(root.querySelector("#custom-pool-country-notice-text")?.textContent).toContain(
+        "Switched to USA",
+      );
+      expect(root.querySelector("#custom-pool-country-notice-text")?.textContent).toContain(
+        "2 of 17",
+      );
+
+      // Click Dismiss button -> hides notice while keeping 2 of 17 selected
+      root.querySelector<HTMLButtonElement>("#btn-custom-country-notice-dismiss")?.click();
+      await flushMicrotasks();
+
+      expect(notice?.hidden).toBe(true);
+      expect(notice?.classList.contains("hidden")).toBe(true);
+      expect(root.querySelector("#custom-pool-count-badge")?.textContent).toBe("2 of 17 selected");
+    } finally {
+      cleanupEn();
+      await setLocale("he");
+      root.remove();
     }
   });
 });
