@@ -255,6 +255,7 @@ jobs:
     permissions:
       contents: read
       id-token: write
+      attestations: write
     environment:
       name: production
     steps:
@@ -341,6 +342,45 @@ jobs:
             echo "::error::Found leftover .map files in dist/ before Cloud Run deploy."
             exit 1
           fi
+
+      - name: Generate SHA-256 release checksum manifest
+        env:
+          CHECKSUM_MANIFEST: ${{ runner.temp }}/release-checksums.sha256
+        run: |
+          set -euo pipefail
+          if [ ! -d dist ] || [ ! -d dist-server ]; then
+            echo "::error::Expected dist/ and dist-server/ directories to exist before generating release checksums."
+            exit 1
+          fi
+
+          if [ -z "$(find dist -type f -print -quit)" ] || [ -z "$(find dist-server -type f -print -quit)" ]; then
+            echo "::error::Expected compiled files in both dist/ and dist-server/ before generating release checksums."
+            exit 1
+          fi
+
+          find dist dist-server -type f -print0 \
+            | LC_ALL=C sort -z \
+            | xargs -0 -r sha256sum > "${CHECKSUM_MANIFEST}"
+
+          if [ ! -s "${CHECKSUM_MANIFEST}" ]; then
+            echo "::error::Generated release checksum manifest ${CHECKSUM_MANIFEST} is empty."
+            exit 1
+          fi
+
+          echo "Generated SHA-256 checksum manifest with $(wc -l < "${CHECKSUM_MANIFEST}") entries at ${CHECKSUM_MANIFEST}"
+
+      - name: Upload SHA-256 release checksum manifest
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-checksums-${{ github.sha }}
+          path: ${{ runner.temp }}/release-checksums.sha256
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Attest build provenance for release checksum manifest
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/release-checksums.sha256
 
       - name: Prune devDependencies
         run: npm prune --omit=dev
