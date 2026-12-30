@@ -14,7 +14,7 @@ import * as database from "@/engine/database";
 import * as roomEngine from "@/engine/room";
 import { createRoomState } from "@/engine/room";
 import * as scoring from "@/engine/scoring";
-import { t } from "@/i18n";
+import { resetI18nForTests, setLocale, t } from "@/i18n";
 import * as clientTransport from "@/network/clientTransport";
 import * as hostTransport from "@/network/hostTransport";
 import type { HostPromotionPayload } from "@/network/protocol";
@@ -463,6 +463,56 @@ describe("async chunk loaders and race-free guards", () => {
     expect(root.textContent).toContain("סיבוב 1");
 
     dispose();
+  });
+
+  it("renders English recovery card on room chunk failure and updates text live on language toggle", async () => {
+    roomEngineLoader.register(roomEngine);
+    constraintsLoader.register(constraints);
+    const loadSpy = vi
+      .spyOn(lobbyScreenLoader, "load")
+      .mockRejectedValueOnce(new Error("Offline in English"));
+
+    await setLocale("en", { persist: false });
+    const dispose = mountNamesisApp(root);
+    try {
+      root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")?.click();
+      await flushMicrotasks();
+
+      const recoveryCard = root.querySelector<HTMLElement>("#screen-load-recovery");
+      expect(recoveryCard).not.toBeNull();
+      expect(recoveryCard?.textContent).toContain("Failed to load screen");
+      expect(recoveryCard?.textContent).toContain("We couldn't load this screen right now");
+      expect(root.querySelector("#btn-screen-recovery-retry")?.textContent).toContain("Try Again");
+      expect(root.querySelector("#btn-screen-recovery-home")?.textContent).toContain(
+        "Return to Home",
+      );
+      expect(root.querySelector("#btn-screen-recovery-reload")?.textContent).toContain(
+        "Reload Page",
+      );
+      expect(getActiveAnnouncerElement()?.textContent).toContain("Failed to load screen");
+      expect(loadSpy).toHaveBeenCalledTimes(1);
+
+      // Toggle language to Hebrew while recovery card is displayed -> updates in place without re-fetching
+      await setLocale("he", { persist: false });
+      expect(root.querySelector("#screen-load-recovery")).toBe(recoveryCard);
+      expect(recoveryCard?.textContent).toContain(SCREEN_RECOVERY_TITLE);
+      expect(root.querySelector("#btn-screen-recovery-retry")?.textContent).toContain("נסו שוב");
+      expect(root.querySelector("#btn-screen-recovery-home")?.textContent).toContain(
+        "חזרה למסך הבית",
+      );
+      expect(root.querySelector("#btn-screen-recovery-reload")?.textContent).toContain("רענן עמוד");
+      expect(loadSpy).toHaveBeenCalledTimes(1);
+
+      // Toggle back to English -> updates in place back to English
+      await setLocale("en", { persist: false });
+      expect(root.querySelector("#screen-load-recovery")).toBe(recoveryCard);
+      expect(recoveryCard?.textContent).toContain("Failed to load screen");
+      expect(root.querySelector("#btn-screen-recovery-retry")?.textContent).toContain("Try Again");
+      expect(loadSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      dispose();
+      resetI18nForTests();
+    }
   });
 
   it("shows a Hebrew error toast and polite announcement when avatarPicker fails on Home", async () => {

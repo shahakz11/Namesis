@@ -2847,6 +2847,7 @@ export function mountNamesisApp(
     mountedView?.input?.dispose();
     mountedView?.results?.dispose();
     mountedView?.podium?.dispose?.();
+    mountedView?.recovery?.dispose();
     mountedView = null;
     reactionOverlay?.clear();
     stopActiveConfetti();
@@ -7066,6 +7067,16 @@ export function mountNamesisApp(
       hostNickname = nextDefaultHostNick;
     }
 
+    const rerenderForLocale = (): void => {
+      unmountCurrentView();
+      isLocaleRerender = true;
+      try {
+        syncScreenView();
+      } finally {
+        isLocaleRerender = false;
+      }
+    };
+
     if (role === "host" && room) {
       let roomPlayersChanged = false;
       const hId = hostPlayerIdFor(room.code);
@@ -7096,13 +7107,7 @@ export function mountNamesisApp(
               screen === "room" &&
               (room.phase === "results" || room.phase === "podium")
             ) {
-              unmountCurrentView();
-              isLocaleRerender = true;
-              try {
-                syncScreenView();
-              } finally {
-                isLocaleRerender = false;
-              }
+              rerenderForLocale();
             } else {
               patchActiveRoomView();
             }
@@ -7129,13 +7134,11 @@ export function mountNamesisApp(
     syncMuteButton();
     syncFullscreenButton();
     syncOfflineIndicator();
-    unmountCurrentView();
-
-    isLocaleRerender = true;
-    try {
-      syncScreenView();
-    } finally {
-      isLocaleRerender = false;
+    if (mountedView?.recovery) {
+      syncHeaderChrome();
+      syncDocumentTitle();
+    } else {
+      rerenderForLocale();
     }
 
     const restoreDraft = (selector: string, value: string): void => {
