@@ -1,6 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { NAMES_DB, NAMES_DB_COUNT } from "@/data/namesDb";
-import { loadNamesDb } from "@/data/namesMeta";
+import {
+  __resetLoadedNamesDbForTests,
+  getLoadedNamesDb,
+  getLoadedNamesTable,
+  loadNamesDb,
+  loadNamesTable,
+} from "@/data/namesMeta";
+import { SSA_PLACEHOLDER_NAMES } from "@/data/usa/namesMeta";
 import type { Player, Submission } from "@/types";
 import {
   __resetDefaultNameDatabaseForTests,
@@ -929,6 +936,67 @@ describe("database", () => {
       const recoveredUs = await loadNameDatabaseForCountry("US");
       expect(recoveredUs.lookup("Olivia").found).toBe(true);
       expect(flakyUsLoader).toHaveBeenCalledTimes(2);
+    });
+
+    it("loads production US NameDatabase from sorted parallel arrays with full 105,940-entry parity and zero dictionary materialization", async () => {
+      __resetDefaultNameDatabaseForTests(null);
+      __resetUsNameDatabaseForTests(null);
+      __resetLoadedNamesDbForTests("US");
+
+      const objectKeysSpy = vi.spyOn(Object, "keys");
+      const tableDb = await loadNameDatabaseForCountry("US");
+      expect(getLoadedNamesTable("US")).not.toBeNull();
+      expect(getLoadedNamesDb("US")).toBeNull();
+      expect(tableDb.getAllCounts?.()).toBeInstanceOf(Uint32Array);
+      expect(tableDb.getAllKeys()).toBe(getLoadedNamesTable("US")!.names);
+      expect(Object.isFrozen(tableDb.getAllKeys())).toBe(true);
+      expect(tableDb.getCount()).toBe(105940);
+      expect(objectKeysSpy).not.toHaveBeenCalled();
+      objectKeysSpy.mockRestore();
+
+      const recordRaw = await loadNamesDb("US");
+      const recordDb = createNameDatabase(recordRaw, { preNormalized: true, country: "US" });
+      const allKeys = tableDb.getAllKeys();
+      expect(allKeys.length).toBe(recordDb.getCount());
+
+      for (let i = 0; i < allKeys.length; i += 1) {
+        const key = allKeys[i]!;
+        const expectedCount = recordRaw[key]!;
+        expect(tableDb.getCountForKey(key)).toBe(expectedCount);
+        expect(tableDb.getAllCounts?.()?.[i]).toBe(expectedCount);
+        expect(tableDb.lookup(key)).toEqual({
+          found: true,
+          canonical: key,
+          count: expectedCount,
+          source: "local_db",
+        });
+      }
+
+      // Verify missing names, offline lookupWithFallback, and placeholder exclusions
+      expect(await tableDb.lookupWithFallback("Notarealname")).toEqual({
+        found: false,
+        canonical: "Notarealname",
+        count: 0,
+        source: "none",
+      });
+      for (const placeholder of SSA_PLACEHOLDER_NAMES) {
+        expect(tableDb.lookup(placeholder).found).toBe(false);
+        expect(tableDb.getCountForKey(placeholder)).toBeUndefined();
+      }
+
+      // Verify mismatched table length is rejected
+      expect(() =>
+        createNameDatabase(
+          { names: ["Alice", "Bob"], counts: new Uint32Array([10]) },
+          { country: "US" },
+        ),
+      ).toThrow(/mismatch/i);
+
+      // Verify loadNamesTable table works when passed directly to createNameDatabase
+      const loadedTable = await loadNamesTable("US");
+      const directDb = createNameDatabase(loadedTable, { country: "US" });
+      expect(directDb.getAllKeys()).toBe(loadedTable.names);
+      expect(directDb.lookup("MARY").count).toBe(recordRaw.Mary);
     });
   });
 });

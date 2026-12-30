@@ -6,11 +6,18 @@ import { getCountryMeta, US_NAMES_DB_COUNT } from "@/data/countryMeta";
 import { NAMES_DB } from "@/data/namesDb";
 import {
   __resetLoadedNamesDbForTests,
+  getLoadedNameCount,
   getLoadedNamesDb,
+  getLoadedNamesTable,
   loadNamesDb,
+  loadNamesTable,
   registerLoadedNamesDb,
 } from "@/data/namesMeta";
-import { decodeFrontCodedNames, encodeFrontCodedNames } from "@/data/usa/frontCode";
+import {
+  decodeFrontCodedNames,
+  decodeFrontCodedNamesTable,
+  encodeFrontCodedNames,
+} from "@/data/usa/frontCode";
 import rawUsaNamesPayload from "@/data/usa/namesDbData.json";
 import {
   SSA_PLACEHOLDER_NAMES,
@@ -213,5 +220,70 @@ describe("USA SSA front-coded dataset & codec", () => {
     expect(Object.isFrozen(usDb1)).toBe(true);
     expect(Object.keys(usDb1).length).toBe(USA_NAMES_DB_COUNT);
     expect(usDb1.Mary).toBeGreaterThan(4_000_000);
+  });
+
+  it("decodes front-coded payloads into frozen sorted parallel arrays with strict lexicographical validation", () => {
+    const empty = decodeFrontCodedNamesTable({ n: "", c: [] });
+    expect(Object.isFrozen(empty.names)).toBe(true);
+    expect(empty.names).toEqual([]);
+    expect(empty.counts).toBeInstanceOf(Uint32Array);
+    expect(empty.counts.length).toBe(0);
+
+    expect(() => decodeFrontCodedNamesTable({ n: "", c: [10] })).toThrow(/mismatch/i);
+    expect(() => decodeFrontCodedNamesTable({ n: "0Mary", c: [] })).toThrow(
+      /Missing or invalid count/i,
+    );
+    expect(() => decodeFrontCodedNamesTable({ n: "5Mary", c: [10] })).toThrow(
+      /invalid prefix length/i,
+    );
+    expect(() => decodeFrontCodedNamesTable({ n: "0Mary", c: [0] })).toThrow(
+      /Missing or invalid count/i,
+    );
+    expect(() => decodeFrontCodedNamesTable({ n: "0Mary", c: [0x1_0000_0000] })).toThrow(
+      /Missing or invalid count/i,
+    );
+    // Duplicate and out-of-order pairs must be rejected during the single linear scan
+    expect(() => decodeFrontCodedNamesTable({ n: "0Mary\n4", c: [10, 20] })).toThrow(
+      /lexicographical order/i,
+    );
+    expect(() => decodeFrontCodedNamesTable({ n: "0Zoe\n0Aaron", c: [10, 20] })).toThrow(
+      /lexicographical order/i,
+    );
+
+    const table = decodeFrontCodedNamesTable(rawUsaNamesPayload);
+    const record = decodeFrontCodedNames(rawUsaNamesPayload);
+    const recordKeys = Object.keys(record);
+
+    expect(Object.isFrozen(table)).toBe(true);
+    expect(Object.isFrozen(table.names)).toBe(true);
+    expect(table.counts).toBeInstanceOf(Uint32Array);
+    expect(table.names.length).toBe(USA_NAMES_DB_COUNT);
+    expect(table.counts.length).toBe(USA_NAMES_DB_COUNT);
+    expect(table.names.length).toBe(recordKeys.length);
+
+    for (let i = 0; i < table.names.length; i += 1) {
+      expect(table.names[i]).toBe(recordKeys[i]);
+      expect(table.counts[i]).toBe(record[recordKeys[i]!]);
+    }
+  });
+
+  it("loads and caches US sorted parallel-array table via loadNamesTable without materializing a dictionary", async () => {
+    __resetLoadedNamesDbForTests("US");
+    expect(getLoadedNamesDb("US")).toBeNull();
+    expect(getLoadedNamesTable("US")).toBeNull();
+    expect(getLoadedNameCount("US", "James")).toBeUndefined();
+
+    const [t1, t2] = await Promise.all([loadNamesTable("US"), loadNamesTable("US")]);
+    expect(t1).toBe(t2);
+    expect(getLoadedNamesTable("US")).toBe(t1);
+    expect(getLoadedNamesDb("US")).toBeNull();
+
+    expect(getLoadedNameCount("US", "James")).toBeGreaterThan(5_000_000);
+    expect(getLoadedNameCount("US", "Notarealname")).toBeUndefined();
+
+    // Explicit record registration takes precedence over cached table
+    registerLoadedNamesDb("US", { James: 42 });
+    expect(getLoadedNameCount("US", "James")).toBe(42);
+    expect(getLoadedNamesTable("US")).toBeNull();
   });
 });

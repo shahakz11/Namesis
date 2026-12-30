@@ -640,6 +640,10 @@ export default defineConfig({
       treeshake: {
         moduleSideEffects: [
           {
+            test: /src[\\/]data[\\/](?:namesMeta|namesStore|namesLoader)\.ts$/,
+            sideEffects: false,
+          },
+          {
             test: /src[\\/]engine[\\/](?:daily|dailyArchive|shareSummary)\.ts$/,
             sideEffects: false,
           },
