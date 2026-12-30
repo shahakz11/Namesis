@@ -892,15 +892,7 @@ export function isValidRoomState(value: unknown): value is SanitizedRoomState {
 }
 
 export {
-  isClientTransportErrorCode,
-  isHostErrorCode,
-  isJoinRejectReasonCode,
-  isKickReasonCode,
   isValidClientMessage,
   isValidHostMessage,
   isValidWireReasonCode,
-  VALID_CLIENT_TRANSPORT_ERROR_CODES,
-  VALID_HOST_ERROR_CODES,
-  VALID_JOIN_REJECT_REASON_CODES,
-  VALID_KICK_REASON_CODES,
 } from "./typesWire";

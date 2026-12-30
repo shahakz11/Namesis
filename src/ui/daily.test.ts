@@ -8,6 +8,7 @@ import {
   getDailyPuzzleNumber,
   getPreviousDateKey,
 } from "@/engine";
+import { resetI18nForTests, setLocale } from "@/i18n";
 import {
   clearDailyChallengeState,
   extractDailyChallengeFromUrl,
@@ -34,6 +35,7 @@ describe("Daily Challenge UI", () => {
   });
 
   afterEach(() => {
+    resetI18nForTests();
     clearDailyChallengeState("IL");
     clearDailyChallengeState("US");
     localStorage.clear();
@@ -806,6 +808,55 @@ describe("Daily Challenge UI", () => {
     expect(emptyGrid.getAttribute("role")).toBe("img");
     expect(emptyGrid.getAttribute("aria-label")).toBe("טבלת נדירות: ללא סיבובים");
     expect(emptyGrid.textContent).toBe("");
+  });
+
+  it("renders English ordinal rank vs. bots in the Daily Summary modal while keeping Hebrew unchanged", async () => {
+    const baseResult = {
+      dateKey: "2026-02-11",
+      puzzleNumber: 42,
+      score: 360,
+      rank: 2,
+      rounds: ["legendary", "very_rare", "rare", "familiar", "mainstream"] as const,
+      completedAt: 1770811200000,
+    };
+
+    // English LTR
+    await setLocale("en");
+    const enModal = openDailySummaryModal(root, {
+      result: { ...baseResult, rounds: [...baseResult.rounds] },
+      currentStreak: 2,
+      bestStreak: 3,
+      shareUrl: "https://namesis.app",
+      onNotify: vi.fn(),
+      country: "US",
+    });
+    expect(enModal.element.textContent).toContain("2nd Place vs. bots");
+    expect(enModal.element.textContent).not.toContain("Place #2");
+    enModal.close();
+
+    const enRank4Modal = openDailySummaryModal(root, {
+      result: { ...baseResult, rank: 4, rounds: [...baseResult.rounds] },
+      currentStreak: 2,
+      bestStreak: 3,
+      shareUrl: "https://namesis.app",
+      onNotify: vi.fn(),
+      country: "US",
+    });
+    expect(enRank4Modal.element.textContent).toContain("4th Place vs. bots");
+    enRank4Modal.close();
+
+    // Hebrew RTL remains unchanged
+    await setLocale("he");
+    const heModal = openDailySummaryModal(root, {
+      result: { ...baseResult, rounds: [...baseResult.rounds] },
+      currentStreak: 2,
+      bestStreak: 3,
+      shareUrl: "https://namesis.app",
+      onNotify: vi.fn(),
+      country: "IL",
+    });
+    expect(heModal.element.textContent).toContain("מקום 2 מול הבוטים");
+    heModal.close();
   });
 
   it("consolidates Daily Podium actions, routes Daily Hub button to stats for today and archive for archived runs, and omits countdown/streak on archived podium", async () => {
