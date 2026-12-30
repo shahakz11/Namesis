@@ -1213,7 +1213,7 @@ describe("Daily Challenge UI", () => {
 
   it("renders the 4-button share row inside #podium-daily-summary-card with WhatsApp, Telegram, X, Copy/Share, and clean timer disposal", async () => {
     vi.useFakeTimers();
-    const openSpy = vi.spyOn(window, "open").mockReturnValue(null);
+    const openSpy = vi.spyOn(window, "open").mockReturnValue({} as Window);
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, "clipboard", {
       value: { writeText },

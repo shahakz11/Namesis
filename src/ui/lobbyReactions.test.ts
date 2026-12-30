@@ -330,4 +330,51 @@ describe("Multiplayer lobby emoji reactions", () => {
       app();
     }
   });
+
+  it("hides #lobby-reaction-tray at 0 players and reveals it when a player joins or Host also plays is enabled", async () => {
+    await setLocale("en");
+    const emptyRoom = makeLobbyRoom({ players: {} });
+    const lobby = createLobbyScreen(
+      emptyRoom,
+      "host",
+      null,
+      "ready",
+      "https://namesis.app/",
+      "Host",
+      makeBaseCallbacks(vi.fn()),
+      { locale: "en" },
+    );
+    container.appendChild(lobby.element);
+
+    const tray = lobby.element.querySelector<HTMLElement>("#lobby-reaction-tray");
+    expect(tray).not.toBeNull();
+    expect(tray?.hidden).toBe(true);
+
+    // A guest player joins -> tray becomes visible
+    const withPlayer = makeLobbyRoom({
+      players: {
+        p1: makePlayer({ id: "p1", nickname: "Maya" }),
+      },
+    });
+    lobby.patch(withPlayer, "ready");
+    expect(tray?.hidden).toBe(false);
+
+    // Player leaves -> back to 0 players -> tray hides again
+    lobby.patch(makeLobbyRoom({ players: {} }), "ready");
+    expect(tray?.hidden).toBe(true);
+
+    // Host enables "Host also plays" (adds host player) -> tray becomes visible
+    lobby.patch(
+      makeLobbyRoom({
+        settings: { hostPlays: true },
+        players: {
+          host_LBY42: makePlayer({ id: "host_LBY42", nickname: "Host", isHost: true }),
+        },
+      }),
+      "ready",
+    );
+    expect(tray?.hidden).toBe(false);
+
+    lobby.dispose();
+  });
 });
