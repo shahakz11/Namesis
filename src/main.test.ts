@@ -1,6 +1,8 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vitest";
+import { resetI18nForTests, setLocale } from "@/i18n";
+import { type DiagnosticRecord, registerDiagnosticSink } from "@/telemetry/diagnostics";
 import { __resetErrorReporterForTests } from "@/telemetry/errorReporter";
 import {
   canRegisterServiceWorker,
@@ -14,6 +16,14 @@ import {
   resolveRecoveryLocale,
   showRuntimeRecoveryBanner,
 } from "./main";
+
+vi.mock("@/i18n", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/i18n")>();
+  return {
+    ...actual,
+    setLocale: vi.fn(actual.setLocale),
+  };
+});
 
 describe("src/main.ts startup & runtime error recovery", () => {
   let root: HTMLDivElement;
@@ -684,6 +694,76 @@ describe("src/main.ts startup & runtime error recovery", () => {
     // Explicit user click on Update must reload reliably even though sessionStorage throws
     toastBanner.querySelector<HTMLButtonElement>('[data-toast-action="true"]')?.click();
     expect(reloadSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports app.sw_register diagnostic when boot-time registerServiceWorker rejects", async () => {
+    const records: DiagnosticRecord[] = [];
+    const unsubscribe = registerDiagnosticSink((record) => {
+      records.push(record);
+    });
+
+    try {
+      cleanup = initAppBootstrap({
+        mount: vi.fn(() => () => {}),
+        reload: vi.fn(),
+        registerServiceWorker: () => Promise.reject(new TypeError("Failed to fetch sw.js")),
+      });
+
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(records).toContainEqual(
+        expect.objectContaining({
+          scope: "app.sw_register",
+          metadata: expect.objectContaining({
+            failureStage: "sw_register",
+            errorKind: "network",
+          }),
+        }),
+      );
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it("reports i18n.locale_load diagnostic and falls back to Hebrew when initial English locale load rejects", async () => {
+    const records: DiagnosticRecord[] = [];
+    const unsubscribe = registerDiagnosticSink((record) => {
+      records.push(record);
+    });
+    const mountSpy = vi.fn(() => () => {});
+
+    try {
+      resetI18nForTests();
+      window.localStorage.setItem("namesis_ui_lang_v1", "en");
+      vi.mocked(setLocale).mockRejectedValueOnce(new TypeError("Failed to fetch en chunk"));
+
+      cleanup = initAppBootstrap({
+        mount: mountSpy,
+        reload: vi.fn(),
+        registerServiceWorker: async () => null,
+      });
+
+      for (let i = 0; i < 6; i += 1) {
+        await Promise.resolve();
+      }
+
+      expect(records).toContainEqual(
+        expect.objectContaining({
+          scope: "i18n.locale_load",
+          metadata: expect.objectContaining({
+            failureStage: "boot_locale_load",
+            errorKind: "network",
+          }),
+        }),
+      );
+      expect(document.documentElement.lang).toBe("he");
+      expect(document.documentElement.dir).toBe("rtl");
+      expect(mountSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      unsubscribe();
+      resetI18nForTests();
+    }
   });
 
   it("surfaces waiting service worker update toast via initAppBootstrap and reloads once on controllerchange", async () => {
