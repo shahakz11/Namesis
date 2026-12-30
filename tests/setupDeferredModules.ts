@@ -41,6 +41,7 @@ beforeAll(async () => {
     audio,
     hostStatusBanner,
     dailyChallengeBanner,
+    importedPresetBanner,
     soloCareerStrip,
   ] = await Promise.all([
     import("@/ui/screens/lobby"),
@@ -67,6 +68,7 @@ beforeAll(async () => {
     import("@/audio"),
     import("@/ui/components/hostStatusBanner"),
     import("@/ui/components/dailyChallengeBanner"),
+    import("@/ui/components/importedPresetBanner"),
     import("@/ui/components/soloCareerStrip"),
   ]);
 
@@ -107,6 +109,7 @@ beforeAll(async () => {
     audio,
     hostStatusBanner,
     dailyChallengeBanner,
+    importedPresetBanner,
     soloCareerStrip,
   });
 });
