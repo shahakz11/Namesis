@@ -83,6 +83,7 @@ jobs:
           python3 - <<'PY'
           import json
           import pathlib
+          import re
           import sys
 
           for required_file in [
@@ -103,18 +104,20 @@ jobs:
             if not required.exists():
               sys.exit(f"Missing required build output: {required}")
 
-          if not any((dist / "assets").iterdir()):
+          dist_assets = sorted(p for p in (dist / "assets").iterdir() if p.is_file())
+          if not dist_assets:
             sys.exit("Expected compiled assets in dist/assets/")
 
           dist_server = pathlib.Path("dist-server")
-          for required in [
+          required_server_outputs = [
             dist_server / "server" / "index.js",
             dist_server / "server" / "room.js",
             dist_server / "server" / "telemetry.js",
             dist_server / "shared" / "clientMessage.js",
             dist_server / "shared" / "rum.js",
             dist_server / "shared" / "telemetry.js",
-          ]:
+          ]
+          for required in required_server_outputs:
             if not required.is_file():
               sys.exit(f"Missing required compiled server output: {required}")
 
@@ -122,7 +125,111 @@ jobs:
           if not server_files:
             sys.exit("No server TypeScript files found in server/")
 
-          print(f"Verified Cloud Run server build in {dist_server}/ and static build output in {dist}/")
+          def glob_to_regex(pattern: str) -> str:
+            parts: list[str] = []
+            i = 0
+            while i < len(pattern):
+              ch = pattern[i]
+              if ch == "*":
+                if i + 1 < len(pattern) and pattern[i + 1] == "*":
+                  if i + 2 < len(pattern) and pattern[i + 2] == "/":
+                    parts.append("(?:.*/)?")
+                    i += 3
+                  else:
+                    parts.append(".*")
+                    i += 2
+                else:
+                  parts.append("[^/]*")
+                  i += 1
+              elif ch == "?":
+                parts.append("[^/]")
+                i += 1
+              else:
+                parts.append(re.escape(ch))
+                i += 1
+            return "".join(parts)
+
+          def parse_gcloudignore(content: str) -> list[tuple[bool, bool, re.Pattern[str]]]:
+            parsed: list[tuple[bool, bool, re.Pattern[str]]] = []
+            for raw_line in content.splitlines():
+              line = raw_line.strip()
+              if not line or line.startswith("#"):
+                continue
+              negated = line.startswith("!")
+              if negated:
+                line = line[1:]
+              dir_only = line.endswith("/")
+              if dir_only:
+                line = line[:-1]
+              anchored = line.startswith("/") or "/" in line
+              if line.startswith("/"):
+                line = line[1:]
+              prefix = "^" if anchored else "(?:^|/)"
+              parsed.append((negated, dir_only, re.compile(f"{prefix}{glob_to_regex(line)}$")))
+            return parsed
+
+          def is_ignored(rules: list[tuple[bool, bool, re.Pattern[str]]], rel_path: str) -> bool:
+            is_dir_query = rel_path.endswith("/")
+            normalized = rel_path.strip("/")
+            segments = normalized.split("/")
+            for idx in range(len(segments)):
+              candidate = "/".join(segments[: idx + 1])
+              candidate_is_dir = idx < len(segments) - 1 or is_dir_query
+              ignored = False
+              for negated, dir_only, regex in rules:
+                if dir_only and not candidate_is_dir:
+                  continue
+                if regex.search(candidate):
+                  ignored = not negated
+              if ignored:
+                return True
+            return False
+
+          gcloudignore_rules = parse_gcloudignore(
+            pathlib.Path(".gcloudignore").read_text(encoding="utf-8")
+          )
+
+          must_be_excluded = [
+            "server/",
+            "server/index.ts",
+            "public/",
+            "public/robots.txt",
+            "scripts/",
+            "scripts/sync-branch-protection.mjs",
+            "biome-plugins/",
+            "biome-plugins/no-untagged-bare-catch.grit",
+            ".husky/",
+            ".husky/pre-commit",
+            "index.html",
+            "vite.config.ts",
+            "vercel.json",
+            "biome.json",
+            "tsconfig.json",
+            "tsconfig.server.json",
+            ".pre-commit-config.yaml",
+            "lint-staged.config.mjs",
+            ".firebaserc",
+            ".nvmrc",
+          ]
+          for path_str in must_be_excluded:
+            if not is_ignored(gcloudignore_rules, path_str):
+              sys.exit(f"Expected .gcloudignore to exclude non-runtime path: {path_str}")
+
+          must_be_included = [
+            "dist/",
+            "dist/index.html",
+            "dist/manifest.webmanifest",
+            dist_assets[0].as_posix(),
+            "dist-server/",
+            *[p.as_posix() for p in required_server_outputs],
+            "package.json",
+            "node_modules/",
+          ]
+          for path_str in must_be_included:
+            if is_ignored(gcloudignore_rules, path_str):
+              sys.exit(f"Expected .gcloudignore NOT to exclude runtime path: {path_str}")
+
+          print(f"Verified Cloud Run server build in {dist_server}/, static build output in {dist}/, and .gcloudignore rules")
           PY
 
   deploy-production:
