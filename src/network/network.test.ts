@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getAllActiveConstraintIds, sanitizeRoomForPeer } from "@/engine";
+import { type DiagnosticRecord, registerDiagnosticSink } from "@/telemetry/diagnostics";
 import type { HostToClientMessage, PeerStatus, RoomState, SanitizedRoomState } from "@/types";
 import {
   DEFAULT_GAME_SETTINGS,
@@ -7003,6 +7004,168 @@ describe("network module", () => {
 
       host.dispose();
       expect(host.getDiagnostics?.()).toEqual([]);
+    });
+
+    it("reports network.host_transport diagnostic on async peerFactory rejection and respects disposed guard", async () => {
+      const records: DiagnosticRecord[] = [];
+      const unsubscribe = registerDiagnosticSink((record) => {
+        records.push(record);
+      });
+
+      try {
+        // Active host: reports diagnostic and transitions to offline
+        const activeStatuses: PeerStatus[] = [];
+        const activeHost = createHostTransport(
+          {
+            onPeerStatusChange: (status) => activeStatuses.push(status),
+            onClientJoin: () => ({ accepted: false, reason: "test" }),
+            onClientSubmit: vi.fn(),
+            onClientLeave: vi.fn(),
+            onPeerDisconnected: vi.fn(),
+          },
+          {
+            peerFactory: () => Promise.reject(new TypeError("Failed to fetch peer chunk")),
+            broadcastChannelFactory: () => null,
+          },
+        );
+        activeHost.start("ASYN1");
+        await flushMicrotasks();
+
+        expect(records).toContainEqual(
+          expect.objectContaining({
+            scope: "network.host_transport",
+            metadata: expect.objectContaining({
+              failureStage: "peer_init",
+              transportMode: "peer",
+              errorKind: "network",
+            }),
+          }),
+        );
+        expect(activeStatuses).toContain("offline");
+        activeHost.dispose();
+
+        // Stale/disposed host: still reports diagnostic, but must not mutate status after dispose
+        records.length = 0;
+        let rejectStalePeer!: (err: Error) => void;
+        const staleStatuses: PeerStatus[] = [];
+        const staleHost = createHostTransport(
+          {
+            onPeerStatusChange: (status) => staleStatuses.push(status),
+            onClientJoin: () => ({ accepted: false, reason: "test" }),
+            onClientSubmit: vi.fn(),
+            onClientLeave: vi.fn(),
+            onPeerDisconnected: vi.fn(),
+          },
+          {
+            peerFactory: () =>
+              new Promise<PeerLike>((_, reject) => {
+                rejectStalePeer = reject;
+              }),
+            broadcastChannelFactory: () => null,
+          },
+        );
+        staleHost.start("ASYN2");
+        const statusCountBeforeDispose = staleStatuses.length;
+        staleHost.dispose();
+        rejectStalePeer(new Error("Request timeout while loading peer"));
+        await flushMicrotasks();
+
+        expect(records).toContainEqual(
+          expect.objectContaining({
+            scope: "network.host_transport",
+            metadata: expect.objectContaining({
+              failureStage: "peer_init",
+              transportMode: "peer",
+              errorKind: "timeout",
+            }),
+          }),
+        );
+        expect(staleStatuses.slice(statusCountBeforeDispose)).not.toContain("offline");
+      } finally {
+        unsubscribe();
+      }
+    });
+
+    it("reports network.client_transport diagnostic on async peerFactory rejection and respects disposed guard", async () => {
+      const records: DiagnosticRecord[] = [];
+      const unsubscribe = registerDiagnosticSink((record) => {
+        records.push(record);
+      });
+
+      try {
+        // Active client: reports diagnostic and transitions through disconnect recovery
+        const activeStatuses: PeerStatus[] = [];
+        const activeClient = createClientTransport(
+          {
+            onStatusChange: (status) => activeStatuses.push(status),
+            onRoomSync: vi.fn(),
+            onJoinAck: vi.fn(),
+            onKicked: vi.fn(),
+            onError: vi.fn(),
+            onHostDisconnected: vi.fn(),
+          },
+          {
+            peerFactory: () => Promise.reject(new TypeError("Failed to fetch peer chunk")),
+            broadcastChannelFactory: () => null,
+          },
+        );
+        activeClient.connect("CLNT1", "p_test_1", "Tester");
+        await flushMicrotasks();
+
+        expect(records).toContainEqual(
+          expect.objectContaining({
+            scope: "network.client_transport",
+            metadata: expect.objectContaining({
+              failureStage: "peer_init",
+              transportMode: "peer",
+              errorKind: "network",
+            }),
+          }),
+        );
+        expect(activeStatuses.some((s) => s === "reconnecting" || s === "offline")).toBe(true);
+        activeClient.dispose();
+
+        // Stale/disposed client: still reports diagnostic, but must not emit status changes after dispose
+        records.length = 0;
+        let rejectStalePeer!: (err: Error) => void;
+        const staleStatuses: PeerStatus[] = [];
+        const staleClient = createClientTransport(
+          {
+            onStatusChange: (status) => staleStatuses.push(status),
+            onRoomSync: vi.fn(),
+            onJoinAck: vi.fn(),
+            onKicked: vi.fn(),
+            onError: vi.fn(),
+            onHostDisconnected: vi.fn(),
+          },
+          {
+            peerFactory: () =>
+              new Promise<PeerLike>((_, reject) => {
+                rejectStalePeer = reject;
+              }),
+            broadcastChannelFactory: () => null,
+          },
+        );
+        staleClient.connect("CLNT2", "p_test_2", "Tester");
+        staleClient.dispose();
+        const statusCountAfterDispose = staleStatuses.length;
+        rejectStalePeer(new Error("Request timeout while loading peer"));
+        await flushMicrotasks();
+
+        expect(records).toContainEqual(
+          expect.objectContaining({
+            scope: "network.client_transport",
+            metadata: expect.objectContaining({
+              failureStage: "peer_init",
+              transportMode: "peer",
+              errorKind: "timeout",
+            }),
+          }),
+        );
+        expect(staleStatuses).toHaveLength(statusCountAfterDispose);
+      } finally {
+        unsubscribe();
+      }
     });
   });
 

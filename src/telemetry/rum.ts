@@ -617,7 +617,7 @@ export function initRumTelemetry(options: RumInitOptions = {}): () => void {
         mod.onTTFB(recordVital);
       })
       .catch(() => {
-        // Silently ignore dynamic web-vitals import failures
+        // benign-catch: silently ignore dynamic web-vitals import failures
       });
   });
 

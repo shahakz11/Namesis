@@ -189,53 +189,6 @@ export const enCatalog: Record<TranslationKey, string> = {
   "role.host": "Host",
   "role.spectator": "Spectator",
 
-  // Wire join rejection reason codes
-  "wj.ROOM_INACTIVE": "Room is no longer active",
-  "wj.INVALID_PLAYER_ID": "Invalid player ID",
-  "wj.RESERVED_PLAYER_ID": "This player ID is reserved for the host or a bot",
-  "wj.INVALID_REJOIN": "Could not restore your previous room session. Please join again.",
-  "wj.DUPLICATE_PLAYER_ID": "A player with this ID is already connected to the room",
-  "wj.DUPLICATE_SPECTATOR_ID": "A spectator with this ID is already connected to the room",
-  "wj.PLAYER_BLOCKED": "You were removed by the host and cannot rejoin right now",
-  "wj.SPECTATORS_DISABLED": "The host has disabled spectator mode for this room",
-  "wj.SPECTATORS_FULL": "Spectator capacity is full (max {max} spectators)",
-  "wj.ROOM_LOCKED": "Room is locked by the host and cannot be joined right now",
-  "wj.ROOM_LOCKED_SPEC": "Room is locked for new players — you can watch live as a spectator.",
-  "wj.ROOM_FULL": "Room is full (max {max} players)",
-  "wj.ROOM_FULL_SPEC": "Room is full ({max}/{max} players) — you can watch live as a spectator.",
-  "wj.CLAIM_SEAT_LOBBY_ONLY": "You can only claim a seat in the lobby",
-  "wj.CLAIM_SEAT_SPECTATORS_ONLY": "Only connected spectators can claim a seat",
-
-  // Wire kick reason codes
-  "wk.host": "The host removed you from the room",
-  "wk.default": "You were removed from the room by the host",
-
-  // Client transport & host wire error codes
-  "we.CONNECTION_FAILED": "Unable to connect to the host",
-  "we.JOIN_REJECTED": "Unable to join the room",
-  "we.CONNECT_TIMEOUT":
-    "Connection to host timed out. Check that the room is still open or try another Wi-Fi network.",
-  "we.INVALID_JOIN_PAYLOAD": "Invalid join details",
-  "we.PEER_UNAVAILABLE":
-    "Room not found or host is offline. Make sure the room is open and the code is correct.",
-  "we.ROOM_FULL": "The room is full and cannot be joined right now",
-  "we.ROOM_NOT_FOUND": "Room not found or the host closed the room",
-  "we.INVALID_ROOM_CODE": "Invalid room code",
-  "we.UNAUTHORIZED": "Unauthenticated connection — please rejoin the room",
-  "we.FORBIDDEN": "Action not permitted for this player ID",
-  "we.ALREADY_BOUND": "This connection is already bound to another player",
-  "we.INVALID_PHASE": "This action is not allowed in the current game phase",
-  "we.AVATAR_LOBBY_ONLY": "You can only change your avatar in the lobby",
-  "we.NICKNAME_LOBBY_ONLY": "You can only change your nickname in the lobby",
-  "we.READY_LOBBY_ONLY": "You can only toggle ready status in the lobby or on the podium",
-  "we.INVALID_ROLE": "Only spectators can claim an open seat",
-  "we.CLAIM_SEAT_REJECTED": "Cannot claim a seat right now",
-  "we.INVALID_MESSAGE": "Invalid message",
-  "we.RATE_LIMITED": "Too many messages — connection closed",
-  "we.TOO_MANY_INVALID_MESSAGES": "Too many invalid messages — connection closed",
-  "we.homeDef": "Room connection error",
-  "we.roomDef": "Communication error with host",
-
   // PWA install & update (Home & app-level)
   "pwa.homeBtnPrefix": "Install ",
   "pwa.homeBtnAria": "Install Namesis app to home screen",

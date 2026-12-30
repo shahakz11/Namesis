@@ -1253,6 +1253,7 @@ export function createPodiumScreen(
         mountOrSelectPodiumInsights(targetName, mod.createNameInsightsCard);
       })
       .catch(() => {
+        // benign-catch: podium insights card load failure handled via inline error state
         if (
           podiumDisposed ||
           requestToken !== insightsLoadToken ||
