@@ -53,14 +53,9 @@ import {
 import type { NameInsightCandidate, NameInsightsCardHandle } from "../components/nameInsightsCard";
 import { createReactionTray } from "../components/reactions";
 import { getNonValidStatusBadge, RARITY_TIER_META } from "../components/roundBadges";
-import {
-  el,
-  formatNumber,
-  icon,
-  isReducedMotion,
-  replaceChildrenPreservingFocus,
-  triggerConfetti,
-} from "../dom";
+import { triggerConfetti } from "../confetti";
+import { el, formatNumber, icon, isReducedMotion } from "../dom";
+import { replaceChildrenPreservingFocus } from "../domFocus";
 import { nameInsightsCardLoader, nameInsightsDataLoader } from "../lazyModules";
 
 registerHeCatalog(deferredHeCatalog);

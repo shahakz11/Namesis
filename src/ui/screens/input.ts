@@ -46,7 +46,7 @@ import {
   type UiLocale,
 } from "@/types";
 import { announceAssertive, announcePolite } from "../announcer";
-import { applyCountryNameAttributes, applyUiLocaleAttributes } from "../bidi";
+import { applyUiLocaleAttributes, syncCountryInputAttributes } from "../bidi";
 import { createPlayerAvatarBadge } from "../components/avatarBadge";
 import {
   createKickConfirmationController,
@@ -563,26 +563,24 @@ export function createInputScreen(
       }
     };
 
-    guessInput = applyCountryNameAttributes(
-      el("input", {
-        id: "inp-guess",
-        className:
-          "namesis-input w-full min-h-[60px] rounded-2xl bg-slate-950/85 border-2 px-4 text-center text-2xl sm:text-3xl font-black text-white placeholder:text-lg placeholder:font-medium transition",
-        attrs: {
-          type: "text",
-          autocomplete: "off",
-          autocorrect: "off",
-          autocapitalize: "off",
-          spellcheck: "false",
-          enterkeyhint: "send",
-          maxlength: "30",
-          placeholder: activeCountryMeta.inputPlaceholder,
-          "aria-describedby": "live-constraint-feedback",
-        },
-      }),
-      activeCountry,
-    );
+    guessInput = el("input", {
+      id: "inp-guess",
+      className:
+        "namesis-input w-full min-h-[60px] rounded-2xl bg-slate-950/85 border-2 px-4 text-center text-2xl sm:text-3xl font-black text-white placeholder:text-lg placeholder:font-medium transition",
+      attrs: {
+        type: "text",
+        autocomplete: "off",
+        autocorrect: "off",
+        autocapitalize: "off",
+        spellcheck: "false",
+        enterkeyhint: "send",
+        maxlength: "30",
+        placeholder: activeCountryMeta.inputPlaceholder,
+        "aria-describedby": "live-constraint-feedback",
+      },
+    });
     guessInput.value = initialValue;
+    syncCountryInputAttributes(guessInput, activeCountry, uiLocale);
 
     const clearLiveFeedback = (): void => {
       clearLiveFeedbackAnnounceTimer();
@@ -624,6 +622,11 @@ export function createInputScreen(
         clearSubmitError();
       }
       if (guessInput) {
+        syncCountryInputAttributes(
+          guessInput,
+          resolveGameCountry(latestRoom.settings.country),
+          uiLocale,
+        );
         updateLiveFeedback(guessInput.value);
       }
     });
@@ -1853,7 +1856,7 @@ export function createInputScreen(
 
     const activeCountryMeta = getCountryMeta(room.settings.country);
     if (guessInput) {
-      applyCountryNameAttributes(guessInput, room.settings.country);
+      syncCountryInputAttributes(guessInput, room.settings.country, uiLocale);
       if (guessInput.getAttribute("placeholder") !== activeCountryMeta.inputPlaceholder) {
         guessInput.setAttribute("placeholder", activeCountryMeta.inputPlaceholder);
       }

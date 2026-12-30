@@ -36,6 +36,9 @@ describe("canonical origin HTML transform", () => {
       '<link rel="alternate" hreflang="he-IL" href="https://namesis.app/" />',
     );
     expect(transformed).toContain(
+      '<link rel="alternate" hreflang="en" href="https://namesis.app/?lang=en" />',
+    );
+    expect(transformed).toContain(
       '<link rel="alternate" hreflang="x-default" href="https://namesis.app/" />',
     );
     expect(transformed).toContain('<meta property="og:url" content="https://namesis.app/" />');
