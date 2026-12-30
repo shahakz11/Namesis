@@ -354,6 +354,9 @@ export function createHostTransport(
   let relayLivenessTimer: ReturnType<typeof setInterval> | null = null;
   let relayBroadcastInFlight = false;
   let pendingRelayBroadcast: { room: RoomState; sanitize: RoomSanitizer } | null = null;
+  let relayReactionInFlight = false;
+  let pendingRelayReactions: Array<Extract<HostToClientMessage, { type: "REACTION_BURST" }>> = [];
+  const MAX_PENDING_RELAY_REACTIONS = 50;
   let batchDepth = 0;
   let batchBroadcastPending = false;
   let batchRelayBroadcastPending = false;
@@ -902,6 +905,70 @@ export function createHostTransport(
     }
   }
 
+  function enqueueRelayReaction(
+    msg: Extract<HostToClientMessage, { type: "REACTION_BURST" }>,
+  ): void {
+    if (
+      disposed ||
+      !relayActive ||
+      !currentCode ||
+      !relayHostToken ||
+      relayPlayerToSender.size === 0
+    ) {
+      return;
+    }
+    pendingRelayReactions.push(msg);
+    if (pendingRelayReactions.length > MAX_PENDING_RELAY_REACTIONS) {
+      pendingRelayReactions.splice(0, pendingRelayReactions.length - MAX_PENDING_RELAY_REACTIONS);
+    }
+    if (relayReactionInFlight) {
+      return;
+    }
+    void flushRelayReactionQueue();
+  }
+
+  async function flushRelayReactionQueue(): Promise<void> {
+    if (relayReactionInFlight) return;
+    relayReactionInFlight = true;
+    const sessionId = relaySessionId;
+    try {
+      while (
+        pendingRelayReactions.length > 0 &&
+        !disposed &&
+        relayActive &&
+        sessionId === relaySessionId &&
+        currentCode &&
+        relayHostToken &&
+        relayPlayerToSender.size > 0
+      ) {
+        const batch = pendingRelayReactions.splice(0, MAX_PENDING_RELAY_REACTIONS);
+        const targetCode = currentCode;
+        const targetToken = relayHostToken;
+
+        await postRelayJson(relayFetch, relayEndpoint, {
+          action: "host_broadcast_reaction",
+          code: targetCode,
+          hostToken: targetToken,
+          reactions: batch,
+        });
+      }
+    } finally {
+      if (sessionId === relaySessionId) {
+        relayReactionInFlight = false;
+        if (
+          pendingRelayReactions.length > 0 &&
+          !disposed &&
+          relayActive &&
+          currentCode &&
+          relayHostToken &&
+          relayPlayerToSender.size > 0
+        ) {
+          void flushRelayReactionQueue();
+        }
+      }
+    }
+  }
+
   function processRelayInboxMessages(
     messages: Array<{ id?: string; seq: number; senderId: string; payload: unknown }>,
     now = Date.now(),
@@ -1140,6 +1207,8 @@ export function createHostTransport(
     relayActive = false;
     relayBroadcastInFlight = false;
     pendingRelayBroadcast = null;
+    relayReactionInFlight = false;
+    pendingRelayReactions = [];
     batchBroadcastPending = false;
     batchRelayBroadcastPending = false;
     relayOpening = false;
@@ -2606,9 +2675,7 @@ export function createHostTransport(
       }
 
       if (relayActive && relayPlayerToSender.size > 0) {
-        for (const senderId of relayPlayerToSender.values()) {
-          sendToRelaySender(senderId, msg);
-        }
+        enqueueRelayReaction(msg);
       }
     },
 
