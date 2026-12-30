@@ -25,7 +25,6 @@ beforeAll(async () => {
     modals,
     networkBarrel,
     hostTransportMod,
-    hostTransportCallbacks,
     clientTransportMod,
     avatarPicker,
     nameInsightsCard,
@@ -41,6 +40,7 @@ beforeAll(async () => {
     audio,
     hostStatusBanner,
     dailyChallengeBanner,
+    importedPresetBanner,
     soloCareerStrip,
   ] = await Promise.all([
     import("@/ui/screens/lobby"),
@@ -51,7 +51,6 @@ beforeAll(async () => {
     import("@/ui/modals"),
     import("@/network"),
     import("@/network/hostTransport"),
-    import("@/ui/hostTransportCallbacks"),
     import("@/network/clientTransport"),
     import("@/ui/components/avatarPicker"),
     import("@/ui/components/nameInsightsCard"),
@@ -67,6 +66,7 @@ beforeAll(async () => {
     import("@/audio"),
     import("@/ui/components/hostStatusBanner"),
     import("@/ui/components/dailyChallengeBanner"),
+    import("@/ui/components/importedPresetBanner"),
     import("@/ui/components/soloCareerStrip"),
   ]);
 
@@ -81,7 +81,6 @@ beforeAll(async () => {
       ...hostTransportMod,
       createHostTransport: networkBarrel.createHostTransport,
     },
-    hostTransportCallbacks,
     clientTransport: {
       ...clientTransportMod,
       createClientTransport: networkBarrel.createClientTransport,
@@ -107,6 +106,7 @@ beforeAll(async () => {
     audio,
     hostStatusBanner,
     dailyChallengeBanner,
+    importedPresetBanner,
     soloCareerStrip,
   });
 });

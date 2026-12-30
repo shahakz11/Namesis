@@ -26,7 +26,6 @@ import * as nameInsightsCard from "@/ui/components/nameInsightsCard";
 import * as reactions from "@/ui/components/reactions";
 import { SCREEN_RECOVERY_TITLE } from "@/ui/components/screenRecoveryCard";
 import * as soloCareerStrip from "@/ui/components/soloCareerStrip";
-import * as hostTransportCallbacks from "@/ui/hostTransportCallbacks";
 import {
   avatarPickerLoader,
   botsLoader,
@@ -96,7 +95,6 @@ describe("async chunk loaders and race-free guards", () => {
       podium,
       modals,
       hostTransport,
-      hostTransportCallbacks,
       clientTransport,
       avatarPicker,
       nameInsightsCard,
