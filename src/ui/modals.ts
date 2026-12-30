@@ -23,7 +23,6 @@ import {
   QrCode,
   RefreshCw,
   Share,
-  Share2,
   Smartphone,
   Sparkles,
   SquarePlus,
@@ -45,7 +44,14 @@ import {
 import { DAILY_ARCHIVE_WINDOW_DAYS, getDailyArchiveDateKeys } from "@/engine/dailyArchive";
 import { buildDailyScorecardModel, shareOrDownloadScorecard } from "@/engine/scorecardImage";
 import { formatDailyShareSummary } from "@/engine/shareSummary";
-import { getLocale, getLocaleDir, registerHeCatalog, type TranslationKey, t } from "@/i18n";
+import {
+  formatRankOrdinal,
+  getLocale,
+  getLocaleDir,
+  registerHeCatalog,
+  type TranslationKey,
+  t,
+} from "@/i18n";
 import { deferredHeCatalog } from "@/i18n/deferredHe";
 
 registerHeCatalog(deferredHeCatalog);
@@ -63,7 +69,8 @@ import { createDailyChallengeComparisonCard } from "./components/dailyChallengeC
 import { createDailyRarityGrid } from "./components/dailyRarityGrid";
 import { createInvitePanel } from "./components/invitePanel";
 import { createScorecardShareButton } from "./components/scorecardShareButton";
-import { type DomChild, decorativeSeparator, el, formatNumber, icon, shareOrCopy } from "./dom";
+import { type DomChild, decorativeSeparator, el, formatNumber, icon } from "./dom";
+import { createShareActionRow } from "./shareIntents";
 
 export interface ModalHandle {
   element: HTMLDialogElement;
@@ -739,6 +746,9 @@ export function openRoomInviteModal(
       localWarning: "modal-invite-local-warning",
       copyLinkBtn: "btn-modal-copy-invite",
       shareLinkBtn: "btn-modal-share-invite",
+      whatsappBtn: "btn-modal-invite-whatsapp",
+      telegramBtn: "btn-modal-invite-telegram",
+      xBtn: "btn-modal-invite-x",
       lockToggleBtn: "btn-modal-room-lock",
       spectatorsToggleBtn: "btn-modal-allow-spectators",
     },
@@ -1122,44 +1132,39 @@ export function openDailySummaryModal(
     },
   });
 
-  const shareBtn = el(
-    "button",
-    {
-      id: "btn-daily-modal-share",
-      className:
-        "w-full min-h-[48px] rounded-2xl bg-emerald-700 hover:bg-emerald-800 border border-emerald-300/40 text-white font-black text-base px-5 inline-flex items-center justify-center gap-2 transition",
-      attrs: { type: "button" },
-      on: {
-        click: async () => {
-          const summary = formatDailyShareSummary(
-            {
-              puzzleNumber: result.puzzleNumber,
-              score: result.score,
-              streak: isArchive ? 0 : currentStreak,
-              rounds: result.rounds,
-              shareUrl,
-              isArchive,
-            },
-            country,
-            locale,
-          );
-          const outcome = await shareOrCopy(
-            {
-              title: `Namesis #${result.puzzleNumber}`,
-              text: summary,
-            },
-            summary,
-          );
-          if (outcome === "shared" || outcome === "aborted") {
-            return;
-          }
-          onNotify(outcome === "copied" ? t("podium.copiedDaily") : t("podium.copyFailed"));
+  const shareRow = createShareActionRow({
+    getPayload: () => {
+      const summary = formatDailyShareSummary(
+        {
+          puzzleNumber: result.puzzleNumber,
+          score: result.score,
+          streak: isArchive ? 0 : currentStreak,
+          rounds: result.rounds,
+          shareUrl,
+          isArchive,
         },
-      },
+        country,
+        locale,
+      );
+      return {
+        title: `Namesis #${result.puzzleNumber}`,
+        text: summary,
+        url: shareUrl,
+        fallbackText: summary,
+      };
     },
-    icon(Share2, "w-5 h-5"),
-    el("span", { text: t("modals.daily.shareSpoilerFree") }),
-  );
+    onCopied: () => onNotify(t("podium.copiedDaily")),
+    onFailed: () => onNotify(t("podium.copyFailed")),
+    compact: true,
+    columns: 2,
+    ids: {
+      container: "daily-modal-share-row",
+      whatsapp: "btn-daily-modal-share-whatsapp",
+      telegram: "btn-daily-modal-share-telegram",
+      x: "btn-daily-modal-share-x",
+      primary: "btn-daily-modal-share",
+    },
+  });
 
   let handle: ModalHandle | null = null;
   const hubShortcutBtn = onOpenDailyHub
@@ -1242,7 +1247,7 @@ export function openDailySummaryModal(
         decorativeSeparator(),
         el("span", {
           className: "text-xs font-bold text-slate-300 whitespace-nowrap",
-          text: t("modals.daily.rankVsBots", { rank: result.rank }),
+          text: t("modals.daily.rankVsBots", { rank: formatRankOrdinal(result.rank) }),
         }),
         bestStreak > 1 ? decorativeSeparator() : null,
         bestStreak > 1
@@ -1268,7 +1273,7 @@ export function openDailySummaryModal(
     "div",
     { className: "flex flex-col gap-2" },
     shareImageBtn.wrapper,
-    shareBtn,
+    shareRow.element,
     hubShortcutBtn,
   );
 
@@ -1291,9 +1296,10 @@ export function openDailySummaryModal(
     footer,
     closeLabel: t("modals.daily.closeSummaryAria"),
     maxWidthClass: "max-w-md",
-    initialFocus: shareBtn,
+    initialFocus: shareRow.whatsappButton,
     onClose: () => {
       stopTimer();
+      shareRow.dispose();
       options.onClose?.();
     },
   });
@@ -1302,6 +1308,7 @@ export function openDailySummaryModal(
     element: handle.element,
     close: () => {
       stopTimer();
+      shareRow.dispose();
       handle.close();
     },
   };
