@@ -8,7 +8,8 @@
  *   initial landing JS bundle stays well within its gzip budget.
  * - Never collects PII, player nicknames, room codes, raw URLs/query strings,
  *   user agent strings, or cross-session identifiers.
- * - Silent no-op when `VITE_RUM_ENDPOINT` is unset or during Vitest runs.
+ * - Defaults to `/api/rum` in production builds when `VITE_RUM_ENDPOINT` is
+ *   unset; silent no-op in non-production/Vitest runs or when explicitly disabled.
  * - Never throws or surfaces runtime errors to gameplay.
  */
 
@@ -112,6 +113,7 @@ export interface RumInitOptions {
   readonly scheduleIdle?: (cb: () => void) => () => void;
 }
 
+export const DEFAULT_RUM_ENDPOINT = "/api/rum";
 export const DEFAULT_RUM_SAMPLE_RATE = 0.1;
 export const MAX_RUM_QUEUE_SIZE = 50;
 export const AUTO_FLUSH_BATCH_SIZE = 25;
@@ -527,7 +529,13 @@ export function initRumTelemetry(options: RumInitOptions = {}): () => void {
   }
 
   const rawEndpoint =
-    options.endpoint !== undefined ? options.endpoint : import.meta.env.VITE_RUM_ENDPOINT;
+    options.endpoint !== undefined
+      ? options.endpoint
+      : import.meta.env.VITE_RUM_ENDPOINT !== undefined
+        ? import.meta.env.VITE_RUM_ENDPOINT
+        : import.meta.env.PROD === true
+          ? DEFAULT_RUM_ENDPOINT
+          : undefined;
   const endpoint = resolveRumEndpoint(rawEndpoint);
   if (!endpoint) {
     return () => {};
