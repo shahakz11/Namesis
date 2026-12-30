@@ -26,7 +26,7 @@ const TRAILING_URL_PUNCTUATION_PATTERN =
   /[.,!?;:'")\]}”’״׳\u200e\u200f\u202a-\u202e\u2066-\u2069]+$/;
 const STRICT_NON_NEGATIVE_INT_PATTERN = /^\d{1,6}$/;
 // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional check to block ASCII control characters in untrusted URL params
-const UNSAFE_CHALLENGER_NAME_PATTERN = /[<>"'`\\\u0000-\u001F\u007F]/;
+const UNSAFE_URL_LABEL_PATTERN = /[<>"'`\\\u0000-\u001F\u007F]/;
 
 export const MAX_DAILY_CHALLENGE_TARGET_SCORE = 100_000;
 export const MAX_CHALLENGER_NAME_LENGTH = 18;
@@ -211,7 +211,7 @@ export function extractRoomCodeFromUrl(urlOrSearch: string): string | null {
 
   try {
     if (input.startsWith("?")) {
-      return normalizeValidRoomParam(parseQueryParams(input)?.get("room") ?? null);
+      return normalizeValidRoomParam(extractQueryParams(input)?.get("room") ?? null);
     }
 
     const urlMatches = input.match(EMBEDDED_HTTP_URL_PATTERN);
@@ -238,7 +238,7 @@ export function extractRoomCodeFromUrl(urlOrSearch: string): string | null {
       return null;
     }
 
-    return normalizeValidRoomParam(parseQueryParams(input)?.get("room") ?? null);
+    return normalizeValidRoomParam(extractQueryParams(input)?.get("room") ?? null);
   } catch {
     // benign-catch: malformed URL query string returns null
     return null;
@@ -247,7 +247,12 @@ export function extractRoomCodeFromUrl(urlOrSearch: string): string | null {
 
 export type LaunchMode = "solo" | "daily";
 
-function parseQueryParams(urlOrSearch: string): URLSearchParams | null {
+/**
+ * Safely extracts `URLSearchParams` from a full `http(s)://` URL or query string.
+ * Strips `#hash` fragments and rejects empty inputs, malformed URLs, and non-http(s)
+ * protocols (e.g. `javascript:`, `file:`, `data:`).
+ */
+export function extractQueryParams(urlOrSearch: string): URLSearchParams | null {
   const input = String(urlOrSearch || "").trim();
   if (!input) return null;
 
@@ -273,7 +278,7 @@ function parseQueryParams(urlOrSearch: string): URLSearchParams | null {
 }
 
 function readQueryParam(urlOrSearch: string, key: string): string | null {
-  return parseQueryParams(urlOrSearch)?.get(key) ?? null;
+  return extractQueryParams(urlOrSearch)?.get(key) ?? null;
 }
 
 /**
@@ -301,7 +306,7 @@ export function extractCountryFromUrl(urlOrSearch: string): GameCountry | null {
  * returns `null` for missing or unsupported country codes.
  */
 export function extractCountryHintFromUrl(urlOrSearch: string): GameCountry | null {
-  const params = parseQueryParams(urlOrSearch);
+  const params = extractQueryParams(urlOrSearch);
   if (!params) return null;
   const explicit = (params.get("country") ?? "").trim().toUpperCase();
   if (isValidGameCountry(explicit)) return explicit;
@@ -319,19 +324,28 @@ export function extractLocaleFromUrl(urlOrSearch: string): UiLocale | null {
 }
 
 /**
+ * Sanitizes an untrusted URL label (e.g. challenger nickname or custom rule preset name).
+ * Returns `null` for non-string values or when unsafe HTML/script/control characters are present,
+ * `undefined` when null/undefined/whitespace-only, or a whitespace-collapsed string up to `maxLength`.
+ */
+export function sanitizeUrlLabel(raw: unknown, maxLength: number): string | null | undefined {
+  if (raw === null || raw === undefined) return undefined;
+  if (typeof raw !== "string") return null;
+  if (UNSAFE_URL_LABEL_PATTERN.test(raw)) {
+    return null;
+  }
+  const collapsed = raw.replace(/\s+/g, " ").trim();
+  if (!collapsed) return undefined;
+  return collapsed.slice(0, maxLength);
+}
+
+/**
  * Sanitizes an optional challenger nickname for Daily Challenge deep links.
  * Returns `null` when unsafe HTML/script/control characters are present,
  * `undefined` when empty/omitted, or a trimmed safe string up to 18 characters.
  */
 export function sanitizeChallengerName(raw: unknown): string | null | undefined {
-  if (raw === null || raw === undefined) return undefined;
-  if (typeof raw !== "string") return null;
-  if (UNSAFE_CHALLENGER_NAME_PATTERN.test(raw)) {
-    return null;
-  }
-  const collapsed = raw.replace(/\s+/g, " ").trim();
-  if (!collapsed) return undefined;
-  return collapsed.slice(0, MAX_CHALLENGER_NAME_LENGTH);
+  return sanitizeUrlLabel(raw, MAX_CHALLENGER_NAME_LENGTH);
 }
 
 /**
@@ -392,7 +406,7 @@ export function buildDailyChallengeUrl(
  * scores, and unsafe characters in challenger names.
  */
 export function extractDailyChallengeFromUrl(urlOrSearch: string): DailyChallengeDeepLink | null {
-  const searchParams = parseQueryParams(urlOrSearch);
+  const searchParams = extractQueryParams(urlOrSearch);
   if (!searchParams) return null;
 
   const rawDate = (searchParams.get("daily") ?? "").trim();
