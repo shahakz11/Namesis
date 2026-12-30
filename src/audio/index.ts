@@ -55,15 +55,10 @@ interface NoteSpec {
 
 type AudioContextCtor = new () => AudioContext;
 
-type GlobalWithWebkitAudio = typeof globalThis & {
-  webkitAudioContext?: AudioContextCtor;
-};
-
 function resolveAudioContextCtor(): AudioContextCtor | null {
   try {
     if (typeof globalThis === "undefined") return null;
-    const g = globalThis as GlobalWithWebkitAudio;
-    return g.AudioContext ?? g.webkitAudioContext ?? null;
+    return globalThis.AudioContext ?? null;
   } catch {
     // benign-catch: Web Audio constructor lookup may be blocked in restricted environments
     return null;
