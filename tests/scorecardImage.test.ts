@@ -8,7 +8,12 @@ import {
   SCORECARD_WIDTH,
   shareOrDownloadScorecard,
 } from "@/engine/scorecardImage";
-import { resetI18nForTests, setLocale } from "@/i18n";
+import {
+  isDeferredEnglishCatalogLoaded,
+  isEnglishCatalogLoaded,
+  resetI18nForTests,
+  setLocale,
+} from "@/i18n";
 import { createScorecardShareButton } from "@/ui/components/scorecardShareButton";
 import { openDailySummaryModal } from "@/ui/modals";
 import { createPodiumScreen } from "@/ui/screens/podium";
@@ -300,6 +305,82 @@ describe("scorecardImage payload mapping & canvas rendering", () => {
 
     const heModel = buildDailyScorecardModel(baseInput, "IL", "he");
     expect(heModel.dailyRankLabel).toBe("מקום 2 מול הבוטים");
+  });
+
+  it("renders all 18 EN_FALLBACK_STRINGS without raw translation keys when core en is loaded and deferredEn is unloaded", async () => {
+    resetI18nForTests({ clearCatalogCache: true, clearExtraHeCatalog: true });
+    await setLocale("en", { persist: false, includeDeferred: false });
+
+    expect(isEnglishCatalogLoaded()).toBe(true);
+    expect(isDeferredEnglishCatalogLoaded()).toBe(false);
+
+    const partyRoom = createSamplePartyRoom();
+    const partyModel = buildRoomScorecardModel(
+      partyRoom,
+      "https://namesis.netlify.app/?room=ROOM9",
+      undefined,
+      "IL",
+      "en",
+    );
+
+    expect(partyModel.badge).toBe("Game Over • 5 rounds");
+    expect(partyModel.title).toBe("Winners Podium!");
+    expect(partyModel.podium[0]?.scoreLabel).toBe("420 pts");
+    expect(partyModel.rarestHighlight?.label).toBe("RAREST NAME");
+    expect(partyModel.rarestHighlight?.detail).toContain("Picked by מאיה");
+    expect(partyModel.ctaText).toBe("Think you know rarer names?");
+    expect(partyModel.shareTitle).toBe("Namesis — Game Summary!");
+
+    const soloRoom = createSamplePartyRoom();
+    soloRoom.players["p2"]!.isBot = true;
+    soloRoom.players["p3"]!.isBot = true;
+    const soloModel = buildRoomScorecardModel(
+      soloRoom,
+      "https://namesis.netlify.app/?room=ROOM9",
+      {
+        soloMode: true,
+        soloPlayerId: "p1",
+        soloRarestName: { name: "זוהר", count: 42 },
+        isNewBestScore: true,
+        locale: "en",
+      },
+      "IL",
+      "en",
+    );
+
+    expect(soloModel.badge).toBe("Solo Challenge • 5 rounds");
+    expect(soloModel.title).toBe("Solo Challenge!");
+    expect(soloModel.soloRankLine).toBe("Finished #1 vs bots");
+    expect(soloModel.soloScoreLabel).toBe("420 pts");
+    expect(soloModel.personalBestLabel).toBe("New Personal Best!");
+    expect(soloModel.rarestHighlight?.label).toBe("RAREST NAME");
+    expect(soloModel.ctaText).toBe("Think you can beat my score?");
+    expect(soloModel.shareTitle).toBe("Namesis — Solo Challenge!");
+
+    const dailyModel = buildDailyScorecardModel(
+      {
+        puzzleNumber: 42,
+        score: 410,
+        streak: 3,
+        rank: 2,
+        rounds: ["legendary", "very_rare", "rare", "familiar", "miss"],
+        shareUrl: "https://namesis.netlify.app",
+      },
+      "US",
+      "en",
+    );
+
+    expect(dailyModel.badge).toBe("Daily Challenge #42");
+    expect(dailyModel.title).toBe("Daily Challenge Summary");
+    expect(dailyModel.dailyScoreLabel).toBe("410 pts");
+    expect(dailyModel.dailySpoilerFreeNote).toBe("Spoiler-Free • 5 rounds");
+    expect(dailyModel.dailyRankLabel).toBe("2nd Place vs. bots");
+    expect(dailyModel.ctaText).toBe("Try to beat today's Daily Challenge:");
+
+    const serialized = JSON.stringify([partyModel, soloModel, dailyModel]);
+    expect(serialized).not.toMatch(/\bscorecard\.(?!png\b)\w+/);
+    expect(serialized).not.toMatch(/\bpodium\.\w+/);
+    expect(serialized).not.toMatch(/\bmodals\.daily\.\w+/);
   });
 });
 

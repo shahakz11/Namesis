@@ -82,4 +82,71 @@ describe("ensureDeferredEnglishCatalog telemetry and fallback refresh", () => {
 
     unsubscribe();
   });
+
+  it("notifies listeners once on native English retry when extraHeCatalog is empty", async () => {
+    vi.resetModules();
+    const recordChunkLoad = vi.fn();
+    vi.doMock("@/telemetry/bootBridge", async (importOriginal) => {
+      const actual = await importOriginal<typeof import("@/telemetry/bootBridge")>();
+      return {
+        ...actual,
+        recordChunkLoad,
+      };
+    });
+    vi.doMock("@/i18n/deferredEn", () => {
+      throw new Error("Simulated transient native English deferredEn failure");
+    });
+
+    const i18n = await import("@/i18n");
+    i18n.resetI18nForTests({ clearCatalogCache: true, clearExtraHeCatalog: true });
+    await i18n.setLocale("en", { persist: false, includeDeferred: false });
+
+    expect(i18n.hasExtraHeCatalog()).toBe(false);
+    expect(i18n.isDeferredEnglishCatalogLoaded()).toBe(false);
+
+    const listener = vi.fn();
+    const unsubscribe = i18n.subscribeLocale(listener);
+
+    // First attempt fails transiently
+    await expect(i18n.ensureDeferredEnglishCatalog()).rejects.toThrow();
+    expect(i18n.isDeferredEnglishCatalogLoaded()).toBe(false);
+    expect(listener).not.toHaveBeenCalled();
+
+    // Deferred lookup during native English session with empty extraHeCatalog
+    expect(i18n.t("sH")).toBe("sH");
+
+    // Retry succeeds -> notifies listener once even though extraHeCatalog is empty
+    vi.doUnmock("@/i18n/deferredEn");
+    await i18n.ensureDeferredEnglishCatalog();
+
+    expect(i18n.isDeferredEnglishCatalogLoaded()).toBe(true);
+    expect(i18n.hasExtraHeCatalog()).toBe(false);
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(listener).toHaveBeenCalledWith("en");
+    expect(i18n.t("sH")).toBe("Your Solo Stats");
+
+    unsubscribe();
+  });
+
+  it("stays silent on native English deferred load when no deferred fallback lookup occurred", async () => {
+    vi.resetModules();
+    const i18n = await import("@/i18n");
+    i18n.resetI18nForTests({ clearCatalogCache: true, clearExtraHeCatalog: true });
+    await i18n.setLocale("en", { persist: false, includeDeferred: false });
+
+    expect(i18n.hasExtraHeCatalog()).toBe(false);
+
+    const listener = vi.fn();
+    const unsubscribe = i18n.subscribeLocale(listener);
+
+    // Core key lookup must not mark deferredEnglishFallbackRendered
+    expect(i18n.t("nav.help")).toBeTruthy();
+
+    await i18n.ensureDeferredEnglishCatalog();
+
+    expect(i18n.isDeferredEnglishCatalogLoaded()).toBe(true);
+    expect(listener).not.toHaveBeenCalled();
+
+    unsubscribe();
+  });
 });
