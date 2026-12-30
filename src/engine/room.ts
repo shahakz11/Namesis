@@ -22,6 +22,13 @@ import {
 } from "@/types";
 
 export { generateRoomCode } from "@/types";
+export {
+  applyRoundResultsToRoom,
+  createHostRoomEventHandlers,
+  findPlayerRarestValidName,
+  type HostRoomEventContext,
+  type HostRoomEventHandlers,
+} from "./roomHostHandlers";
 
 const MAX_NICKNAME_LENGTH = 24;
 
