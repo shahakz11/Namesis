@@ -6,7 +6,6 @@ import {
   getActiveRelayRequestContext,
   logRelayDiagnostic,
   logRelayRequest,
-  logRelayStoreFallback,
   type RelayStoreMode,
   recordRelayCasRetry,
   recordRelayErrorCode,
@@ -228,7 +227,7 @@ interface RoomKeyIndex {
   outboxBySender: Map<string, Set<string>>;
 }
 
-// Safe in-memory fallback for local unit tests when Netlify Blobs env is absent
+// Primary in-memory room store for the single-instance relay server
 const memoryStoreMap = new Map<string, MemoryBlobEntry>();
 const roomKeyIndexes = new Map<string, RoomKeyIndex>();
 const roomMetaCodes = new Set<string>();
@@ -239,7 +238,6 @@ let memoryStoreSetCount = 0;
 let lastRoomMetaSweepAt = -Infinity;
 let lastRateLimitKeySweepAt = -Infinity;
 let storeOverrideForTests: BlobStoreLike | null = null;
-let storeFactoryForTests: (() => BlobStoreLike) | null = null;
 
 let sortableCounter = 0;
 let lastGeneratedSeq = 0;
@@ -785,7 +783,6 @@ export function resetMemoryStoreForTests(): void {
   lastRoomMetaSweepAt = -Infinity;
   lastRateLimitKeySweepAt = -Infinity;
   storeOverrideForTests = null;
-  storeFactoryForTests = null;
   sortableCounter = 0;
   lastGeneratedSeq = 0;
   clientPollRateBuckets.clear();
@@ -819,10 +816,6 @@ export function setStoreForTests(store: BlobStoreLike | null): void {
   inProcessEpochSeq = 0;
   hostSendPruneCounter = 0;
   clientSendPruneCounter = 0;
-}
-
-export function setStoreFactoryForTests(factory: (() => BlobStoreLike) | null): void {
-  storeFactoryForTests = factory;
 }
 
 export function setMaxMemoryRoomsForTests(limit: number): void {
@@ -860,14 +853,6 @@ export function getRoomStoreHealthMetadata(): RoomStoreHealthMetadata {
 function resolveStore(): { store: BlobStoreLike; storeMode: RelayStoreMode } {
   if (storeOverrideForTests) {
     return { store: storeOverrideForTests, storeMode: "test_override" };
-  }
-  if (storeFactoryForTests) {
-    try {
-      return { store: storeFactoryForTests(), storeMode: "blobs" };
-    } catch (err) {
-      logRelayStoreFallback(err);
-      return { store: memoryStore, storeMode: "memory_fallback" };
-    }
   }
   return { store: memoryStore, storeMode: "memory" };
 }
