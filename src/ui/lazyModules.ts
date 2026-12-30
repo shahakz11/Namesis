@@ -23,6 +23,7 @@ type ResultsScreenModule = typeof import("./screens/results");
 type PodiumScreenModule = typeof import("./screens/podium");
 type ModalsModule = typeof import("./modals");
 type HostTransportModule = typeof import("@/network/hostTransport");
+type HostTransportBridgeModule = typeof import("./hostTransportBridge");
 type ClientTransportModule = typeof import("@/network/clientTransport");
 type AvatarPickerModule = typeof import("./components/avatarPicker");
 type NameInsightsCardModule = typeof import("./components/nameInsightsCard");
@@ -48,6 +49,7 @@ export interface DeferredModulesRegistry {
   podium?: PodiumScreenModule;
   modals?: ModalsModule;
   hostTransport?: HostTransportModule;
+  hostTransportBridge?: HostTransportBridgeModule;
   clientTransport?: ClientTransportModule;
   avatarPicker?: AvatarPickerModule;
   nameInsightsCard?: NameInsightsCardModule;
@@ -217,6 +219,10 @@ export const hostTransportLoader = createLazyModuleLoader<HostTransportModule>(
   () => import("@/network/hostTransport"),
   { requiresDeferredEn: true, requiresDeferredHe: true },
 );
+export const hostTransportBridgeLoader = createLazyModuleLoader<HostTransportBridgeModule>(
+  "hostTransportBridge",
+  () => import("./hostTransportBridge"),
+);
 export const clientTransportLoader = createLazyModuleLoader<ClientTransportModule>(
   "clientTransport",
   () => import("@/network/clientTransport"),
@@ -292,6 +298,9 @@ export function registerLoadedDeferredModules(registry: DeferredModulesRegistry)
   if (registry.podium) podiumScreenLoader.register(registry.podium);
   if (registry.modals) modalsLoader.register(registry.modals);
   if (registry.hostTransport) hostTransportLoader.register(registry.hostTransport);
+  if (registry.hostTransportBridge) {
+    hostTransportBridgeLoader.register(registry.hostTransportBridge);
+  }
   if (registry.clientTransport) clientTransportLoader.register(registry.clientTransport);
   if (registry.avatarPicker) avatarPickerLoader.register(registry.avatarPicker);
   if (registry.nameInsightsCard) nameInsightsCardLoader.register(registry.nameInsightsCard);
@@ -324,6 +333,7 @@ export function resetLoadedDeferredModules(): void {
   podiumScreenLoader.reset();
   modalsLoader.reset();
   hostTransportLoader.reset();
+  hostTransportBridgeLoader.reset();
   clientTransportLoader.reset();
   avatarPickerLoader.reset();
   nameInsightsCardLoader.reset();

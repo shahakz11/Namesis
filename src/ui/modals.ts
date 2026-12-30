@@ -60,6 +60,7 @@ import { createDailyRarityGrid } from "./components/dailyRarityGrid";
 import { createInvitePanel } from "./components/invitePanel";
 import { createScorecardShareButton } from "./components/scorecardShareButton";
 import { type DomChild, decorativeSeparator, el, formatNumber, icon } from "./dom";
+import type { BlockedPlayerInfo } from "./screens/lobby";
 import { createShareActionRow } from "./shareIntents";
 
 export interface ModalHandle {
@@ -787,6 +788,193 @@ export function openRoomInviteModal(
     },
     updateSpectatorsAllowed: (allowSpectators: boolean) => {
       invitePanel.update(options.roomCode, options.baseUrl, undefined, allowSpectators);
+    },
+  };
+}
+
+export interface BlockedPlayersModalHandle extends ModalHandle {
+  updateBlockedPlayers: (blockedPlayers: readonly BlockedPlayerInfo[]) => void;
+}
+
+const formatBlockedModalRemainingLabel = (expiresAt: number, now: number): string => {
+  const remainingMs = Math.max(0, expiresAt - now);
+  const remainingMin = Math.ceil(remainingMs / 60_000);
+  if (remainingMin <= 1) {
+    return remainingMs <= 45_000 ? t("lobby.blocked.lessThanMin") : t("lobby.blocked.oneMin");
+  }
+  return t("lobby.blocked.manyMins", { mins: remainingMin });
+};
+
+/**
+ * Opens a compact host-only sheet listing temporarily blocked players during active
+ * match phases (`input`, `results`, `podium`) with per-player and bulk unblock controls.
+ */
+export function openBlockedPlayersModal(
+  container: HTMLElement,
+  options: {
+    blockedPlayers: readonly BlockedPlayerInfo[];
+    onUnblockPlayer: (playerId: string) => void;
+    onUnblockAllPlayers: () => void;
+    onClose?: () => void;
+  },
+): BlockedPlayersModalHandle {
+  let currentBlocked: BlockedPlayerInfo[] = [...options.blockedPlayers];
+  let refreshTimer: number | null = null;
+  let dialogHandle: ModalHandle | null = null;
+
+  const clearRefreshTimer = (): void => {
+    if (refreshTimer !== null && typeof window !== "undefined") {
+      window.clearTimeout(refreshTimer);
+      refreshTimer = null;
+    }
+  };
+
+  const subtitle = el("p", {
+    id: "modal-blocked-players-desc",
+    className: "text-xs sm:text-sm text-slate-300 leading-relaxed",
+    text: t("modals.blocked.subtitle"),
+  });
+
+  const listWrap = el("div", {
+    className: "space-y-2.5",
+  });
+
+  const renderList = (): void => {
+    clearRefreshTimer();
+    const now = Date.now();
+    const active = currentBlocked.filter((entry) => entry.expiresAt > now);
+    currentBlocked = active;
+
+    if (active.length === 0) {
+      listWrap.replaceChildren();
+      dialogHandle?.close();
+      return;
+    }
+
+    const headerActions =
+      active.length >= 2
+        ? el(
+            "button",
+            {
+              id: "btn-modal-unblock-all-players",
+              className:
+                "min-h-[44px] px-3.5 rounded-full bg-amber-400/15 hover:bg-amber-400/25 border border-amber-400/35 text-amber-200 font-bold text-xs active:scale-95 transition shrink-0 inline-flex items-center justify-center whitespace-nowrap",
+              attrs: {
+                type: "button",
+                "aria-label": t("lobby.blocked.unblockAllAria"),
+              },
+              on: {
+                click: () => {
+                  options.onUnblockAllPlayers();
+                },
+              },
+            },
+            t("lobby.blocked.unblockAll"),
+          )
+        : null;
+
+    const countRow = el(
+      "div",
+      { className: "flex items-center justify-between gap-2" },
+      el("span", {
+        className: "text-xs font-bold text-amber-300",
+        text: t("lobby.blocked.heading", { count: active.length }),
+      }),
+      headerActions,
+    );
+
+    const rowsList = el(
+      "ul",
+      { className: "space-y-2" },
+      ...active.map((entry) =>
+        el(
+          "li",
+          {
+            className:
+              "flex items-center justify-between gap-2.5 rounded-xl bg-amber-500/10 border border-amber-400/25 px-3 py-2",
+            dataset: { blockedPlayerId: entry.playerId },
+          },
+          el(
+            "span",
+            {
+              className:
+                "inline-flex items-center gap-1.5 min-w-0 text-sm font-semibold text-amber-100",
+            },
+            el("bdi", { className: "truncate", text: entry.nickname }),
+            el("span", {
+              className: "text-xs font-medium text-amber-200/80 shrink-0",
+              text: `· ${formatBlockedModalRemainingLabel(entry.expiresAt, now)}`,
+            }),
+          ),
+          el(
+            "button",
+            {
+              className:
+                "min-h-[44px] px-3.5 rounded-full bg-amber-400/20 hover:bg-amber-400/30 border border-amber-400/40 text-amber-200 font-bold text-xs active:scale-95 transition shrink-0 inline-flex items-center justify-center whitespace-nowrap",
+              attrs: {
+                type: "button",
+                "aria-label": t("lobby.blocked.unblockAria", { nickname: entry.nickname }),
+              },
+              dataset: { unblockPlayerId: entry.playerId },
+              on: {
+                click: () => {
+                  options.onUnblockPlayer(entry.playerId);
+                },
+              },
+            },
+            t("lobby.blocked.unblock"),
+          ),
+        ),
+      ),
+    );
+
+    listWrap.replaceChildren(countRow, rowsList);
+
+    if (typeof window !== "undefined") {
+      const soonestExpiry = active.reduce(
+        (min, entry) => Math.min(min, entry.expiresAt),
+        Number.POSITIVE_INFINITY,
+      );
+      const nextDelayMs = Math.min(30_000, Math.max(250, soonestExpiry - now + 50));
+      refreshTimer = window.setTimeout(() => {
+        refreshTimer = null;
+        renderList();
+      }, nextDelayMs);
+    }
+  };
+
+  renderList();
+
+  const body = el("div", { className: "space-y-3" }, subtitle, listWrap);
+
+  const dialog = createAccessibleDialog(container, {
+    id: "modal-blocked-players",
+    titleId: "modal-blocked-players-title",
+    titleText: t("modals.blocked.title"),
+    titleIcon: el(
+      "span",
+      {
+        className:
+          "w-9 h-9 rounded-xl bg-amber-400/20 text-amber-300 flex items-center justify-center shrink-0",
+      },
+      icon(TriangleAlert, "w-5 h-5"),
+    ),
+    descriptionId: "modal-blocked-players-desc",
+    body,
+    closeLabel: t("modals.blocked.closeAria"),
+    maxWidthClass: "max-w-md",
+    onClose: () => {
+      clearRefreshTimer();
+      options.onClose?.();
+    },
+  });
+  dialogHandle = dialog;
+
+  return {
+    ...dialog,
+    updateBlockedPlayers: (blockedPlayers: readonly BlockedPlayerInfo[]) => {
+      currentBlocked = [...blockedPlayers];
+      renderList();
     },
   };
 }

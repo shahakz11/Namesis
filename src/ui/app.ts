@@ -16,6 +16,7 @@ import {
   Lock,
   LockOpen,
   QrCode,
+  TriangleAlert,
   Volume2,
   VolumeX,
   WifiOff,
@@ -146,6 +147,7 @@ import {
   dailyEngineLoader,
   databaseLoader,
   hostStatusBannerLoader,
+  hostTransportBridgeLoader,
   hostTransportLoader,
   importedPresetBannerLoader,
   inputScreenLoader,
@@ -160,6 +162,7 @@ import {
   soloCareerStripLoader,
 } from "./lazyModules";
 import type {
+  BlockedPlayersModalHandle,
   HostReconnectOverlayHandle,
   HostReconnectOverlayState,
   ModalHandle,
@@ -215,16 +218,19 @@ export function createToastController(
   options?: ToastControllerOptions,
 ): ToastController {
   const onIdle = options?.onIdle;
-  let toastTimeoutHandle: number | null = null;
-  let toastHideTimeoutHandle: number | null = null;
+  interface ToastSlotState {
+    el: HTMLElement;
+    timeout: number | null;
+    hideTimeout: number | null;
+    visible: boolean;
+    persistAcrossNav: boolean;
+    persistent: boolean;
+    tag: string | null;
+  }
+
+  let actionOnDismiss: (() => void) | null = null;
+  let actionPreviouslyFocusedEl: HTMLElement | null = null;
   let isToastPopoverOpen = false;
-  let isToastVisible = false;
-  let isActionableToastOpen = false;
-  let activeToastPersistAcrossNav = false;
-  let activeToastPersistent = false;
-  let activeToastTag: string | null = null;
-  let activeOnDismiss: (() => void) | null = null;
-  let previouslyFocusedEl: HTMLElement | null = null;
   let disposed = false;
 
   // Visual toast overlay (`popover="manual"` in Top Layer anchored at bottom; screen-reader announcements go through the shared persistent announcer)
@@ -236,11 +242,36 @@ export function createToastController(
       popover: "manual",
     },
   });
-  const toastInner = el("div", {
-    className:
-      "pointer-events-none namesis-toast-pill rounded-full px-5 py-2 text-sm font-bold text-white max-w-md text-center",
+  const INFO_PILL_BASE =
+    "namesis-toast-pill rounded-full px-5 py-2 text-sm font-bold text-white max-w-[min(28rem,calc(100vw-2rem))] text-center transition-[opacity,transform] duration-200";
+  const ACTION_PILL_BASE =
+    "namesis-toast-pill w-full max-w-[min(28rem,calc(100vw-2rem))] rounded-2xl sm:rounded-full py-1.5 ps-3.5 pe-1.5 text-xs sm:text-sm font-bold text-white flex flex-wrap items-center justify-between gap-x-2.5 gap-y-2 transition-[opacity,transform] duration-200";
+  const HIDDEN_PILL_CLS = "pointer-events-none opacity-0 translate-y-2";
+  const SHOWN_PILL_CLS = "pointer-events-auto opacity-100 translate-y-0";
+
+  const infoToastInner = el("div", {
+    className: `${HIDDEN_PILL_CLS} ${INFO_PILL_BASE}`,
+    attrs: { hidden: true },
+    dataset: { toastSlot: "info" },
   });
-  toastEl.appendChild(toastInner);
+  const actionToastInner = el("div", {
+    className: `${HIDDEN_PILL_CLS} ${ACTION_PILL_BASE}`,
+    attrs: { hidden: true },
+    dataset: { toastSlot: "action" },
+  });
+  toastEl.append(infoToastInner, actionToastInner);
+
+  const makeSlot = (slotEl: HTMLElement): ToastSlotState => ({
+    el: slotEl,
+    timeout: null,
+    hideTimeout: null,
+    visible: false,
+    persistAcrossNav: false,
+    persistent: false,
+    tag: null,
+  });
+  const infoSlot = makeSlot(infoToastInner);
+  const actionSlot = makeSlot(actionToastInner);
 
   const toastRegion = el(
     "div",
@@ -305,33 +336,35 @@ export function createToastController(
     toastEl.style.setProperty("--namesis-toast-bottom-offset", `${bottomOffsetPx}px`);
   };
 
-  const syncToastMountTarget = (): boolean => {
+  const syncToastMountTarget = (): { mountedInModal: boolean; reparented: boolean } => {
     const openDialog = modalRoot.querySelector<HTMLDialogElement>("dialog[open]");
     const mountedInModal = openDialog !== null;
     const targetParent: HTMLElement = openDialog ?? toastRegion;
+    let reparented = false;
     if (toastEl.parentElement !== targetParent) {
       safeHideToastPopover();
       targetParent.appendChild(toastEl);
+      reparented = true;
     }
     syncBottomOffset(mountedInModal);
-    return mountedInModal;
+    return { mountedInModal, reparented };
   };
 
-  const clearToastTimeouts = (): void => {
-    if (toastTimeoutHandle !== null) {
-      window.clearTimeout(toastTimeoutHandle);
-      toastTimeoutHandle = null;
+  const clearSlotTimeouts = (slot: ToastSlotState): void => {
+    if (slot.timeout !== null) {
+      window.clearTimeout(slot.timeout);
+      slot.timeout = null;
     }
-    if (toastHideTimeoutHandle !== null) {
-      window.clearTimeout(toastHideTimeoutHandle);
-      toastHideTimeoutHandle = null;
+    if (slot.hideTimeout !== null) {
+      window.clearTimeout(slot.hideTimeout);
+      slot.hideTimeout = null;
     }
   };
 
-  const isFocusInsideToast = (): boolean =>
+  const isFocusInsideActionToast = (): boolean =>
     typeof document !== "undefined" &&
     document.activeElement instanceof Node &&
-    toastEl.contains(document.activeElement);
+    actionToastInner.contains(document.activeElement);
 
   const restoreFocusAfterDismiss = (candidate: HTMLElement | null): void => {
     if (typeof document === "undefined") return;
@@ -339,7 +372,9 @@ export function createToastController(
       candidate?.isConnected &&
       !toastEl.contains(candidate) &&
       !candidate.hasAttribute("disabled") &&
-      candidate.getAttribute("aria-disabled") !== "true"
+      candidate.getAttribute("aria-disabled") !== "true" &&
+      !candidate.hidden &&
+      candidate.closest("[hidden], [inert]") === null
     ) {
       candidate.focus();
       return;
@@ -349,100 +384,167 @@ export function createToastController(
     );
     for (const elCandidate of fallbackCandidates) {
       if (toastRegion.contains(elCandidate) || toastEl.contains(elCandidate)) continue;
-      if (elCandidate.closest("[hidden]")) continue;
+      if (elCandidate.closest("[hidden], [inert]")) continue;
       elCandidate.focus();
       return;
     }
   };
 
-  const resetToastStateAndClasses = (): void => {
-    isActionableToastOpen = false;
-    activeToastPersistAcrossNav = false;
-    activeToastPersistent = false;
-    activeToastTag = null;
-    activeOnDismiss = null;
-    previouslyFocusedEl = null;
-    delete toastEl.dataset.toastTag;
-    toastEl.classList.remove("opacity-100", "translate-y-0");
-    toastEl.classList.add("opacity-0", "translate-y-2");
-    toastInner.classList.remove("pointer-events-auto");
-    toastInner.classList.add("pointer-events-none");
+  const syncToastTagAttr = (): void => {
+    const activeTag = actionSlot.tag ?? infoSlot.tag;
+    if (activeTag) {
+      toastEl.dataset.toastTag = activeTag;
+    } else {
+      delete toastEl.dataset.toastTag;
+    }
   };
 
-  const dismissToastInternal = (userInitiated: boolean): void => {
-    const wasVisible = isToastVisible;
-    const closedTag = activeToastTag;
-    const shouldRestoreFocus = isFocusInsideToast();
-    const focusTarget = previouslyFocusedEl;
-    const onDismiss = userInitiated ? activeOnDismiss : null;
-    clearToastTimeouts();
-    isToastVisible = false;
-    resetToastStateAndClasses();
-    safeHideToastPopover();
-    toastRegion.hidden = true;
-    toastInner.replaceChildren();
-    if (shouldRestoreFocus) {
-      restoreFocusAfterDismiss(focusTarget);
+  const syncContainerHide = (hideImmediately: boolean): void => {
+    if (infoSlot.visible || actionSlot.visible) return;
+    toastEl.classList.remove("opacity-100", "translate-y-0");
+    toastEl.classList.add("opacity-0", "translate-y-2");
+    if (hideImmediately) {
+      safeHideToastPopover();
+      toastRegion.hidden = true;
     }
-    onDismiss?.();
-    if (wasVisible && !disposed && !isToastVisible) {
-      onIdle?.(closedTag);
+  };
+
+  const dismissSlot = (slot: ToastSlotState, immediate: boolean, afterHide?: () => void): void => {
+    const wasVisible = slot.visible;
+    const closedTag = slot.tag;
+    clearSlotTimeouts(slot);
+    slot.visible = false;
+    slot.persistAcrossNav = false;
+    slot.persistent = false;
+    slot.tag = null;
+    slot.el.classList.remove("pointer-events-auto", "opacity-100", "translate-y-0");
+    slot.el.classList.add("pointer-events-none", "opacity-0", "translate-y-2");
+    syncToastTagAttr();
+    if (immediate) {
+      slot.el.hidden = true;
+      slot.el.replaceChildren();
+      syncContainerHide(true);
+      afterHide?.();
+      if (wasVisible && !disposed && !slot.visible) {
+        onIdle?.(closedTag);
+      }
+      return;
     }
+    syncContainerHide(false);
+    slot.hideTimeout = window.setTimeout(() => {
+      slot.el.hidden = true;
+      slot.el.replaceChildren();
+      slot.hideTimeout = null;
+      if (!infoSlot.visible && !actionSlot.visible) {
+        safeHideToastPopover();
+        toastRegion.hidden = true;
+      }
+      afterHide?.();
+      if (wasVisible && !disposed && !slot.visible) {
+        onIdle?.(closedTag);
+      }
+    }, 200);
+  };
+
+  const dismissActionSlot = (userInitiated: boolean, immediate: boolean): void => {
+    const shouldRestoreFocus = isFocusInsideActionToast();
+    const focusTarget = actionPreviouslyFocusedEl;
+    const onDismiss = userInitiated ? actionOnDismiss : null;
+    actionOnDismiss = null;
+    actionPreviouslyFocusedEl = null;
+    dismissSlot(actionSlot, immediate, () => {
+      if (shouldRestoreFocus) {
+        restoreFocusAfterDismiss(focusTarget);
+      }
+      if (immediate) {
+        onDismiss?.();
+      }
+    });
   };
 
   const dismissToast = (): void => {
-    dismissToastInternal(false);
+    dismissSlot(infoSlot, true);
+    dismissActionSlot(false, true);
   };
 
   const dismissToastByTag = (tag: string): void => {
-    if (activeToastTag !== tag) return;
-    dismissToastInternal(false);
+    if (actionSlot.tag === tag) {
+      dismissActionSlot(false, true);
+    }
+    if (infoSlot.tag === tag) {
+      dismissSlot(infoSlot, true);
+    }
   };
 
-  const getActiveTag = (): string | null => activeToastTag;
+  const getActiveTag = (): string | null => actionSlot.tag ?? infoSlot.tag;
 
   const handleScreenUnmount = (): void => {
-    if (activeToastPersistent) {
-      return;
+    if (infoSlot.visible && !infoSlot.persistent) {
+      if (infoSlot.persistAcrossNav) {
+        infoSlot.persistAcrossNav = false;
+      } else {
+        dismissSlot(infoSlot, true);
+      }
     }
-    if (activeToastPersistAcrossNav) {
-      activeToastPersistAcrossNav = false;
-      return;
+    if (actionSlot.visible && !actionSlot.persistent && !actionSlot.persistAcrossNav) {
+      dismissActionSlot(false, true);
     }
-    dismissToast();
+  };
+
+  const promoteToastContainer = (preserveActionFocus: boolean): void => {
+    const { mountedInModal, reparented } = syncToastMountTarget();
+    toastRegion.hidden = mountedInModal;
+    const hasPopoverApi =
+      typeof toastEl.showPopover === "function" && typeof toastEl.hidePopover === "function";
+    if (hasPopoverApi) {
+      const alreadyOpenInPlace = isToastOpenInTopLayer() && !reparented;
+      if (!(preserveActionFocus && alreadyOpenInPlace)) {
+        if (isToastOpenInTopLayer()) {
+          try {
+            toastEl.hidePopover();
+          } catch {
+            // benign-catch: ignore if toast popover is already closed
+          }
+          isToastPopoverOpen = false;
+        }
+        try {
+          toastEl.showPopover();
+          isToastPopoverOpen = true;
+        } catch {
+          // benign-catch: showPopover may fail when unsupported or toast is detached
+          isToastPopoverOpen = false;
+        }
+      }
+    }
+    toastEl.classList.remove("opacity-0", "translate-y-2");
+    toastEl.classList.add("opacity-100", "translate-y-0");
   };
 
   const showToast = (message: string, options?: ToastOptions): void => {
     if (disposed || !message) return;
 
-    if (
-      typeof document !== "undefined" &&
-      document.activeElement instanceof HTMLElement &&
-      !toastEl.contains(document.activeElement)
-    ) {
-      previouslyFocusedEl = document.activeElement;
-    }
-
-    clearToastTimeouts();
     const action = options?.action;
     const durationMs = options?.durationMs ?? (action ? 0 : 3200);
-    activeToastPersistAcrossNav = Boolean(options?.persistAcrossNav);
-    activeToastPersistent = Boolean(options?.persistAcrossNav && durationMs === 0);
-    activeToastTag = options?.tag ?? null;
-    activeOnDismiss = options?.onDismiss ?? null;
-    if (activeToastTag) {
-      toastEl.dataset.toastTag = activeToastTag;
-    } else {
-      delete toastEl.dataset.toastTag;
-    }
 
-    const mountedInModal = syncToastMountTarget();
-    toastRegion.hidden = mountedInModal;
-    isToastVisible = true;
-    isActionableToastOpen = Boolean(action);
     if (action) {
-      toastInner.className =
-        "pointer-events-auto namesis-toast-pill w-full max-w-[min(28rem,calc(100vw-2rem))] rounded-2xl sm:rounded-full py-1.5 ps-3.5 pe-1.5 text-xs sm:text-sm font-bold text-white flex flex-wrap items-center justify-between gap-x-2.5 gap-y-2";
+      if (
+        typeof document !== "undefined" &&
+        document.activeElement instanceof HTMLElement &&
+        !toastEl.contains(document.activeElement)
+      ) {
+        actionPreviouslyFocusedEl = document.activeElement;
+      }
+
+      clearSlotTimeouts(actionSlot);
+      actionSlot.visible = true;
+      actionSlot.persistAcrossNav = Boolean(options?.persistAcrossNav);
+      actionSlot.persistent = Boolean(options?.persistAcrossNav && durationMs === 0);
+      actionSlot.tag = options?.tag ?? null;
+      actionOnDismiss = options?.onDismiss ?? null;
+      syncToastTagAttr();
+
+      actionToastInner.hidden = false;
+      actionToastInner.className = `${SHOWN_PILL_CLS} ${ACTION_PILL_BASE}`;
       const actionBtn = el(
         "button",
         {
@@ -475,14 +577,14 @@ export function createToastController(
           dataset: { toastDismiss: "true" },
           on: {
             click: () => {
-              dismissToastInternal(true);
+              dismissActionSlot(true, true);
             },
           },
         },
         icon(X, "w-4 h-4"),
       );
       const indicatorToneClass = options?.tone === "update" ? "bg-emerald-400" : "bg-rose-400";
-      toastInner.replaceChildren(
+      actionToastInner.replaceChildren(
         el(
           "span",
           { className: "flex items-center gap-2 min-w-[10rem] flex-1 text-start leading-snug" },
@@ -499,71 +601,45 @@ export function createToastController(
           closeBtn,
         ),
       );
-    } else {
-      toastInner.className =
-        "pointer-events-auto namesis-toast-pill rounded-full px-5 py-2 text-sm font-bold text-white max-w-[min(28rem,calc(100vw-2rem))] text-center";
-      toastInner.textContent = message;
+      announcePolite(message);
+      promoteToastContainer(false);
+
+      if (durationMs > 0) {
+        actionSlot.timeout = window.setTimeout(() => {
+          actionSlot.timeout = null;
+          dismissActionSlot(false, false);
+        }, durationMs);
+      }
+      return;
     }
+
+    clearSlotTimeouts(infoSlot);
+    infoSlot.visible = true;
+    infoSlot.persistAcrossNav = Boolean(options?.persistAcrossNav);
+    infoSlot.persistent = Boolean(options?.persistAcrossNav && durationMs === 0);
+    infoSlot.tag = options?.tag ?? null;
+    syncToastTagAttr();
+
+    infoToastInner.hidden = false;
+    infoToastInner.className = `${SHOWN_PILL_CLS} ${INFO_PILL_BASE}`;
+    infoToastInner.textContent = message;
     announcePolite(message);
-
-    const hasPopoverApi =
-      typeof toastEl.showPopover === "function" && typeof toastEl.hidePopover === "function";
-    if (hasPopoverApi) {
-      if (isToastOpenInTopLayer()) {
-        try {
-          toastEl.hidePopover();
-        } catch {
-          // benign-catch: ignore if toast popover is already closed
-        }
-        isToastPopoverOpen = false;
-      }
-      try {
-        toastEl.showPopover();
-        isToastPopoverOpen = true;
-      } catch {
-        // benign-catch: showPopover may fail when unsupported or toast is detached
-        isToastPopoverOpen = false;
-      }
-    }
-
-    toastEl.classList.remove("opacity-0", "translate-y-2");
-    toastEl.classList.add("opacity-100", "translate-y-0");
-    toastInner.classList.remove("pointer-events-none");
-    toastInner.classList.add("pointer-events-auto");
+    promoteToastContainer(isFocusInsideActionToast());
 
     if (durationMs > 0) {
-      toastTimeoutHandle = window.setTimeout(() => {
-        const closedTag = activeToastTag;
-        const shouldRestoreFocus = isFocusInsideToast();
-        const focusTarget = previouslyFocusedEl;
-        resetToastStateAndClasses();
-        toastTimeoutHandle = null;
-
-        toastHideTimeoutHandle = window.setTimeout(() => {
-          if (hasPopoverApi) {
-            safeHideToastPopover();
-          }
-          isToastVisible = false;
-          toastRegion.hidden = true;
-          toastInner.replaceChildren();
-          toastHideTimeoutHandle = null;
-          if (shouldRestoreFocus) {
-            restoreFocusAfterDismiss(focusTarget);
-          }
-          if (!disposed && !isToastVisible) {
-            onIdle?.(closedTag);
-          }
-        }, 200);
+      infoSlot.timeout = window.setTimeout(() => {
+        infoSlot.timeout = null;
+        dismissSlot(infoSlot, false);
       }, durationMs);
     }
   };
 
   const handleDocumentKeyDown = (ev: KeyboardEvent): void => {
-    if (ev.key !== "Escape" || ev.defaultPrevented || !isActionableToastOpen) return;
+    if (ev.key !== "Escape" || ev.defaultPrevented || !actionSlot.visible) return;
     if (typeof document !== "undefined" && document.querySelector("dialog[open]")) {
       return;
     }
-    const focusInsideToast = isFocusInsideToast();
+    const focusInsideToast = isFocusInsideActionToast();
     if (
       !focusInsideToast &&
       typeof document !== "undefined" &&
@@ -573,7 +649,7 @@ export function createToastController(
     }
     ev.preventDefault();
     ev.stopImmediatePropagation();
-    dismissToastInternal(true);
+    dismissActionSlot(true, true);
   };
 
   if (typeof document !== "undefined") {
@@ -1168,6 +1244,8 @@ export function mountNamesisApp(
   let pendingHostStorageSave = false;
   let activeModal: ModalHandle | null = null;
   let activeInviteModal: RoomInviteModalHandle | null = null;
+  let activeBlockedPlayersModal: BlockedPlayersModalHandle | null = null;
+  let blockedPlayersExpiryTimer: number | null = null;
   let reconnectOverlay: HostReconnectOverlayHandle | null = null;
   let screenMountGeneration = 0;
   let transportGeneration = 0;
@@ -1182,10 +1260,35 @@ export function mountNamesisApp(
     { playerId: string; nickname: string; normalizedNickname: string; expiresAt: number }
   >();
 
+  const KICK_UNBLOCK_TOAST_PREFIX = "kick-unblock:";
+  const getKickUnblockToastTag = (playerId: string): string =>
+    `${KICK_UNBLOCK_TOAST_PREFIX}${playerId}`;
+
+  const clearBlockedPlayersExpiryTimer = (): void => {
+    if (blockedPlayersExpiryTimer !== null && typeof window !== "undefined") {
+      window.clearTimeout(blockedPlayersExpiryTimer);
+      blockedPlayersExpiryTimer = null;
+    }
+  };
+
+  const dismissActiveKickUnblockToast = (playerId?: string): void => {
+    const activeTag = toastController.getActiveTag();
+    if (!activeTag) return;
+    if (playerId !== undefined) {
+      toastController.dismissToastByTag(getKickUnblockToastTag(playerId));
+      return;
+    }
+    if (activeTag.startsWith(KICK_UNBLOCK_TOAST_PREFIX)) {
+      toastController.dismissToastByTag(activeTag);
+    }
+  };
+
   const clearKickBlocklist = (): void => {
+    clearBlockedPlayersExpiryTimer();
     blockedPlayerIds.clear();
     blockedNicknames.clear();
     blockedPlayers.clear();
+    dismissActiveKickUnblockToast();
   };
 
   const pruneKickBlocklist = (now = Date.now()): void => {
@@ -1264,7 +1367,10 @@ export function mountNamesisApp(
   let lastUpdateToastApplying: boolean | null = null;
   const toastController = createToastController(root, modalRoot, {
     onIdle: (closedTag) => {
-      if (closedTag !== SW_UPDATE_TOAST_TAG) {
+      if (
+        closedTag !== SW_UPDATE_TOAST_TAG &&
+        !toastController.getActiveTag()?.startsWith("kick-unblock:")
+      ) {
         syncUpdateToastVisibility();
       }
     },
@@ -1471,6 +1577,97 @@ export function mountNamesisApp(
     headerOfflineLabel,
   );
 
+  const headerBlockedPlayersLabel = el("span", { text: "" });
+  const headerBlockedPlayersBtn = el(
+    "button",
+    {
+      id: "btn-header-blocked-players",
+      className:
+        "min-h-[44px] px-2.5 sm:px-3 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/45 text-amber-200 text-xs font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition",
+      attrs: {
+        type: "button",
+        hidden: true,
+      },
+      on: {
+        click: () => {
+          sound.unlock();
+          openBlockedPlayersModalForCurrentRoom();
+        },
+      },
+    },
+    icon(TriangleAlert, "w-3.5 h-3.5 text-amber-300 shrink-0"),
+    headerBlockedPlayersLabel,
+  );
+
+  const isActiveMatchPhaseForBlockedSheet = (phase: RoundPhase | null | undefined): boolean =>
+    phase === "input" || phase === "finalizing" || phase === "results" || phase === "podium";
+
+  const focusScreenFallbackAfterHeaderHide = (): void => {
+    const heading = screenMount.querySelector<HTMLElement>("h1");
+    if (heading) {
+      heading.tabIndex = -1;
+      heading.focus({ preventScroll: true });
+    } else {
+      screenMount.focus({ preventScroll: true });
+    }
+  };
+
+  const openBlockedPlayersModalForCurrentRoom = (): void => {
+    if (
+      !room ||
+      role !== "host" ||
+      isSoloSession ||
+      !isActiveMatchPhaseForBlockedSheet(room.phase)
+    ) {
+      return;
+    }
+    const activeBlocked = getActiveBlockedPlayers();
+    if (activeBlocked.length === 0) {
+      syncBlockedPlayersChrome();
+      return;
+    }
+    openDeferredModal({
+      guard: () =>
+        Boolean(
+          room &&
+            role === "host" &&
+            !isSoloSession &&
+            isActiveMatchPhaseForBlockedSheet(room.phase) &&
+            getActiveBlockedPlayers().length > 0,
+        ),
+      open: (mod) => {
+        const latestBlocked = getActiveBlockedPlayers();
+        if (latestBlocked.length === 0) return null;
+        const blockedModal = mod.openBlockedPlayersModal(modalRoot, {
+          blockedPlayers: latestBlocked,
+          onUnblockPlayer: (playerId) => {
+            unblockPlayerFromRoom(playerId);
+          },
+          onUnblockAllPlayers: () => {
+            unblockAllPlayersFromRoom();
+          },
+          onClose: () => {
+            if (activeBlockedPlayersModal === blockedModal) {
+              activeBlockedPlayersModal = null;
+            }
+            if (activeModal === blockedModal) {
+              activeModal = null;
+            }
+            reopenActiveModalForLocale = null;
+            syncToastBottomOffset(false);
+            if (headerBlockedPlayersBtn.hidden && document.activeElement === document.body) {
+              focusScreenFallbackAfterHeaderHide();
+            }
+          },
+        });
+        activeBlockedPlayersModal = blockedModal;
+        return blockedModal;
+      },
+      reopenForLocale: openBlockedPlayersModalForCurrentRoom,
+      getErrorMessage: () => t("app.blockedLoadErr"),
+    });
+  };
+
   const headerStatusStrip = el(
     "div",
     {
@@ -1479,12 +1676,92 @@ export function mountNamesisApp(
         "order-3 basis-full flex flex-wrap items-center gap-1.5 sm:order-2 sm:basis-auto sm:flex-nowrap sm:gap-2",
       attrs: { hidden: true },
     },
+    headerBlockedPlayersBtn,
     headerSpectatorPill,
     headerOfflinePill,
   );
 
   const syncHeaderStatusStrip = (): void => {
-    headerStatusStrip.hidden = headerSpectatorPill.hidden && headerOfflinePill.hidden;
+    headerStatusStrip.hidden =
+      headerBlockedPlayersBtn.hidden && headerSpectatorPill.hidden && headerOfflinePill.hidden;
+  };
+
+  const syncBlockedPlayersChrome = (): void => {
+    clearBlockedPlayersExpiryTimer();
+    const now = Date.now();
+    const expiredIds: string[] = [];
+    for (const [id, entry] of blockedPlayers.entries()) {
+      if (entry.expiresAt <= now) {
+        expiredIds.push(id);
+      }
+    }
+    const activeBlocked = getActiveBlockedPlayers(now);
+    for (const expiredId of expiredIds) {
+      dismissActiveKickUnblockToast(expiredId);
+    }
+
+    const canShowMidMatchTrigger =
+      screen === "room" &&
+      room !== null &&
+      role === "host" &&
+      !isSoloSession &&
+      isActiveMatchPhaseForBlockedSheet(room.phase) &&
+      activeBlocked.length > 0;
+
+    headerBlockedPlayersBtn.hidden = !canShowMidMatchTrigger;
+    if (canShowMidMatchTrigger) {
+      const label = t("nav.blockedBtn", { count: activeBlocked.length });
+      const aria = t("nav.blockedBtnAria", { count: activeBlocked.length });
+      headerBlockedPlayersLabel.textContent = label;
+      headerBlockedPlayersBtn.setAttribute("aria-label", aria);
+      headerBlockedPlayersBtn.setAttribute("title", aria);
+      headerBlockedPlayersBtn.dataset.blockedCount = String(activeBlocked.length);
+    } else {
+      headerBlockedPlayersLabel.textContent = "";
+      delete headerBlockedPlayersBtn.dataset.blockedCount;
+    }
+
+    if (activeBlockedPlayersModal) {
+      if (!canShowMidMatchTrigger) {
+        const modalToClose = activeBlockedPlayersModal;
+        activeBlockedPlayersModal = null;
+        if (activeModal === modalToClose) {
+          activeModal = null;
+        }
+        modalToClose.close();
+      } else {
+        activeBlockedPlayersModal.updateBlockedPlayers(activeBlocked);
+      }
+    }
+
+    const activeEl = document.activeElement;
+    if (
+      activeEl instanceof HTMLElement &&
+      headerBlockedPlayersBtn.hidden &&
+      headerBlockedPlayersBtn.contains(activeEl)
+    ) {
+      focusScreenFallbackAfterHeaderHide();
+    }
+
+    if (room && role === "host" && !isSoloSession && room.phase === "lobby") {
+      mountedView?.lobby?.patch(room, getEffectiveRoomPeerStatus(), activeBlocked);
+    }
+
+    syncHeaderStatusStrip();
+
+    if (activeBlocked.length > 0 && typeof window !== "undefined") {
+      const soonestExpiry = activeBlocked.reduce(
+        (min, entry) => Math.min(min, entry.expiresAt),
+        Number.POSITIVE_INFINITY,
+      );
+      const delayMs = Math.max(100, soonestExpiry - now + 50);
+      blockedPlayersExpiryTimer = window.setTimeout(() => {
+        blockedPlayersExpiryTimer = null;
+        if (!disposed) {
+          syncBlockedPlayersChrome();
+        }
+      }, delayMs);
+    }
   };
 
   const syncOfflineIndicator = (): void => {
@@ -1979,7 +2256,7 @@ export function mountNamesisApp(
       headerSpectatorCountLabel.textContent = "";
       lastAnnouncedSpectatorCount = null;
     }
-    syncHeaderStatusStrip();
+    syncBlockedPlayersChrome();
     syncHostStatusBanner();
   };
 
@@ -2806,60 +3083,16 @@ export function mountNamesisApp(
   ): void => {
     if (!room || role !== "host") return;
     if (!allowDuringFinalizing && (room.phase !== "input" || room.isFinalizingRound)) return;
-
-    const targetRound = room.round;
-    const roundSubs = room.submissions[targetRound] ?? {};
-    const activePendingBots = Object.values(room.players).filter(
-      (p) => p.isBot && !p.joinedMidRound && !getOwnRecordValue(roundSubs, p.id),
-    );
-    if (activePendingBots.length === 0) return;
-
+    const botsMod = botsLoader.get();
+    if (!botsMod) return;
     const resolvedDb = activeDb ?? getSyncDb(resolveGameCountry(room.settings.country));
-    const normalizer = getActiveNormalizer(resolvedDb);
-    const alreadyPicked = new Set<string>(
-      Object.values(roundSubs).map((s) => normalizer.toDedupeKey(s.normalizedName)),
+    botsMod.flushPendingBotGuessesForRoom(
+      room,
+      pendingBotGuesses,
+      room.round === pendingBotGuessesRound && room.roundToken === pendingBotGuessesToken,
+      resolvedDb,
+      getActiveNormalizer(resolvedDb),
     );
-    const now = Date.now();
-
-    for (const bot of activePendingBots) {
-      const preselected =
-        room.round === pendingBotGuessesRound && room.roundToken === pendingBotGuessesToken
-          ? pendingBotGuesses.get(bot.id)
-          : undefined;
-      const botsMod = botsLoader.get();
-      const guess =
-        preselected ??
-        (resolvedDb && botsMod
-          ? botsMod.pickBotGuess(
-              room.constraint,
-              bot.botDifficulty ?? room.settings.botDifficulty,
-              resolvedDb,
-              alreadyPicked,
-              undefined,
-              normalizer.country,
-            )
-          : undefined);
-      if (!guess) continue;
-      const trimmed = String(guess || "")
-        .trim()
-        .slice(0, 60);
-      if (!trimmed) continue;
-
-      const normalized = normalizer.normalize(trimmed);
-      alreadyPicked.add(normalizer.toDedupeKey(normalized));
-      roundSubs[bot.id] = {
-        playerId: bot.id,
-        rawName: trimmed,
-        normalizedName: normalized,
-        submittedAt: now,
-      };
-      if (!room.submittedPlayerIds.includes(bot.id)) {
-        room.submittedPlayerIds = [...room.submittedPlayerIds, bot.id];
-      }
-      pendingBotGuesses.delete(bot.id);
-    }
-
-    room.submissions[targetRound] = roundSubs;
   };
 
   const beginInputPhase = (expectedToken: number): void => {
@@ -3255,6 +3488,7 @@ export function mountNamesisApp(
     const activePlayers = Object.values(room.players).filter((p) => !p.joinedMidRound);
 
     let results: RoundResult[] = [];
+    let scoringModForApply: typeof import("@/engine/scoring") | null = null;
     let failureStage: ScoringErrorKind = "db_load_failed";
     try {
       const activeDb = await ensureHostDb(resolveGameCountry(room.settings.country));
@@ -3263,6 +3497,7 @@ export function mountNamesisApp(
       }
       failureStage = "scoring_failed";
       const scoringMod = await scoringLoader.load();
+      scoringModForApply = scoringMod;
       if (isStaleFinalizingRound()) {
         return;
       }
@@ -3318,7 +3553,7 @@ export function mountNamesisApp(
 
     pendingFlushBotsOnRetry = false;
     room.scoringError = null;
-    scoringLoader.get()?.applyRoundResultsToRoom(room, targetRound, results);
+    scoringModForApply?.applyRoundResultsToRoom(room, targetRound, results);
     transitionRoomToResultsPhase(room);
   };
 
@@ -3613,14 +3848,12 @@ export function mountNamesisApp(
       }
     }
     if (!entry && !hadId) {
-      if (room.phase === "lobby") {
-        mountedView?.lobby?.patch(room, getEffectiveRoomPeerStatus(), getActiveBlockedPlayers());
-      }
+      dismissActiveKickUnblockToast(playerId);
+      syncBlockedPlayersChrome();
       return false;
     }
-    if (room.phase === "lobby") {
-      mountedView?.lobby?.patch(room, getEffectiveRoomPeerStatus(), getActiveBlockedPlayers());
-    }
+    dismissActiveKickUnblockToast(playerId);
+    syncBlockedPlayersChrome();
     const label = entry?.nickname ?? t("app.defaultKickedLabel");
     showToast(t("app.playerUnblocked", { name: label }));
     return true;
@@ -3631,9 +3864,7 @@ export function mountNamesisApp(
     pruneKickBlocklist();
     const count = blockedPlayers.size;
     clearKickBlocklist();
-    if (room.phase === "lobby") {
-      mountedView?.lobby?.patch(room, getEffectiveRoomPeerStatus(), getActiveBlockedPlayers());
-    }
+    syncBlockedPlayersChrome();
     if (count > 0) {
       showToast(count === 1 ? t("app.singleBlockCleared") : t("app.allBlocksCleared", { count }));
     }
@@ -3719,7 +3950,10 @@ export function mountNamesisApp(
     } else if (target.isBot) {
       showToast(t("app.playerRemovedRoom", { name: target.nickname }));
     } else {
+      syncBlockedPlayersChrome();
       showToast(t("app.playerRemovedBlocked", { name: target.nickname }), {
+        persistAcrossNav: true,
+        tag: getKickUnblockToastTag(target.id),
         action: {
           label: t("app.unblock"),
           ariaLabel: t("app.unblockAria", { name: target.nickname }),
@@ -3731,152 +3965,122 @@ export function mountNamesisApp(
     }
   };
 
-  const createAppHostTransport = (
-    createTransport: typeof import("@/network/hostTransport").createHostTransport,
-  ): HostTransport => {
-    const roomEngine = roomEngineLoader.get();
-    const clientHandlers = roomEngine?.createHostRoomEventHandlers({
+  const createAppHostTransportContext =
+    (): import("./hostTransportBridge").AppHostTransportContext => ({
+      isDisposed: () => disposed,
       getRoom: () => room,
-      isHost: () => role === "host",
-      getActiveUiLocale,
-      getDefaultSpectatorNickname,
+      getRole: () => role,
+      isSoloSession: () => isSoloSession,
+      getHostBatchDepth: () => hostBatchDepth,
+      setHostBatchDepth: (depth) => {
+        hostBatchDepth = depth;
+      },
+      consumeHostBatchFlags: () => {
+        const flags = {
+          shouldPersistImmediately: hostBatchPendingImmediateStorage,
+          shouldScheduleStorage: hostBatchPendingScheduledStorage,
+          shouldPatchView: hostBatchPendingViewPatch,
+        };
+        resetHostBatchPending();
+        return flags;
+      },
+      persistHostSessionNow,
+      scheduleHostStorageSave,
+      applyActiveRoomViewPatch,
+      getPeerStatus: () => peerStatus,
+      setPeerStatus: (status) => {
+        peerStatus = status;
+      },
+      getHostHadConnectionDrop: () => hostHadConnectionDrop,
+      setHostHadConnectionDrop: (dropped) => {
+        hostHadConnectionDrop = dropped;
+      },
+      isHostAlertStatus,
+      showToast,
+      syncHeaderChrome,
+      syncHostStatusBanner,
+      patchLobbyView: (activeRoom) => {
+        mountedView?.lobby?.patch(activeRoom, getEffectiveRoomPeerStatus());
+      },
+      hostPlayerIdFor,
+      setLocalPlayerId: (id) => {
+        localPlayerId = id;
+      },
+      broadcastHostRoom,
+      patchActiveRoomView,
       localizeJoinRejectCode,
       isPlayerBlockedFromRoom,
-      isInHostBatch: () => hostBatchDepth > 0,
-      broadcastHostRoom,
-      syncHeaderChrome,
-      patchActiveRoomView,
-      playJoinCue: () => playCue("join"),
+      getDefaultSpectatorNickname,
+      getActiveUiLocale,
+      playCue,
       recordHostSubmission,
       dispatchHostReactionBurst,
       syncHostAfterPlayerDeparture,
     });
-    const inactiveReject = () => ({
-      accepted: false as const,
-      reasonCode: "ROOM_INACTIVE" as const,
-      reason: localizeJoinRejectCode("ROOM_INACTIVE", false),
-    });
-
-    return createTransport({
-      onBatchStart: () => {
-        hostBatchDepth += 1;
-      },
-      onBatchEnd: () => {
-        if (hostBatchDepth <= 0) return;
-        hostBatchDepth -= 1;
-        if (hostBatchDepth > 0) return;
-
-        const shouldPersistImmediately = hostBatchPendingImmediateStorage;
-        const shouldScheduleStorage = hostBatchPendingScheduledStorage;
-        const shouldPatchView = hostBatchPendingViewPatch;
-        resetHostBatchPending();
-
-        if (disposed || !room || role !== "host") return;
-
-        if (!isSoloSession) {
-          if (shouldPersistImmediately) {
-            persistHostSessionNow();
-          } else if (shouldScheduleStorage) {
-            scheduleHostStorageSave();
-          }
-        }
-
-        if (shouldPatchView) {
-          applyActiveRoomViewPatch();
-        }
-      },
-      onPeerStatusChange: (status, activeCode) => {
-        if (disposed || !room || role !== "host") return;
-        const wasDropped = hostHadConnectionDrop;
-        peerStatus = status;
-        if (isHostAlertStatus(status)) {
-          hostHadConnectionDrop = true;
-        } else if (status === "ready" && wasDropped) {
-          hostHadConnectionDrop = false;
-          if (!isSoloSession) {
-            showToast(t("app.reconnected"));
-          }
-        }
-        if (activeCode && room.code !== activeCode) {
-          room.code = activeCode;
-          syncHeaderChrome();
-        } else {
-          syncHostStatusBanner();
-        }
-        mountedView?.lobby?.patch(room, getEffectiveRoomPeerStatus());
-      },
-      onRoomCodeChanged: (newCode) => {
-        if (disposed || !room || role !== "host") return;
-        const oldHostId = hostPlayerIdFor(room.code);
-        const newHostId = hostPlayerIdFor(newCode);
-        const existingHost = getOwnRecordValue(room.players, oldHostId);
-        if (existingHost) {
-          delete room.players[oldHostId];
-          room.players[newHostId] = { ...existingHost, id: newHostId };
-          localPlayerId = newHostId;
-        }
-        room.code = newCode;
-        syncHeaderChrome();
-        broadcastHostRoom({ immediateStorage: true });
-        mountedView?.lobby?.patch(room, getEffectiveRoomPeerStatus());
-      },
-      onClientJoin: clientHandlers?.onClientJoin ?? inactiveReject,
-      onClientUpdateAvatar: clientHandlers?.onClientUpdateAvatar ?? (() => {}),
-      onClientUpdateNickname: clientHandlers?.onClientUpdateNickname ?? (() => {}),
-      onClientSetReady: clientHandlers?.onClientSetReady ?? (() => {}),
-      onClientClaimSeat: clientHandlers?.onClientClaimSeat ?? inactiveReject,
-      onClientSubmit: clientHandlers?.onClientSubmit ?? (() => {}),
-      onClientReaction: clientHandlers?.onClientReaction ?? (() => {}),
-      onClientLeave: clientHandlers?.onClientLeave ?? (() => {}),
-      onPeerDisconnected: clientHandlers?.onPeerDisconnected ?? (() => {}),
-    });
-  };
 
   const startDeferredHostTransport = (startTransport: (transport: HostTransport) => void): void => {
     const transportGen = ++transportGeneration;
-    runDeferredModule(
-      hostTransportLoader,
-      (mod, isAsync) => {
-        if (
-          disposed ||
-          transportGen !== transportGeneration ||
-          screen !== "room" ||
-          role !== "host" ||
-          !room ||
-          isSoloSession
-        ) {
-          return;
-        }
-        const transport = createAppHostTransport(mod.createHostTransport);
-        hostTransport = transport;
-        startTransport(transport);
-        if (isAsync) {
-          broadcastHostRoom({ immediateStorage: true });
-        }
-      },
-      (err) => {
-        reportDiagnostic("ui.transport_import", err, {
-          level: "error",
-          failureStage: "host_transport_import",
-          transportMode: "host",
-          errorKind: classifyErrorKind(err),
-        });
-        if (
-          disposed ||
-          transportGen !== transportGeneration ||
-          screen !== "room" ||
-          role !== "host"
-        ) {
-          return;
-        }
-        peerStatus = "offline";
-        syncHostStatusBanner();
-        if (room) {
-          mountedView?.lobby?.patch(room, getEffectiveRoomPeerStatus());
-        }
-        showToast(t("app.transportLoadErr"));
-      },
-    );
+    const finishStart = (
+      transportMod: typeof import("@/network/hostTransport"),
+      bridgeMod: typeof import("./hostTransportBridge"),
+      isAsync: boolean,
+    ): void => {
+      if (
+        disposed ||
+        transportGen !== transportGeneration ||
+        screen !== "room" ||
+        role !== "host" ||
+        !room ||
+        isSoloSession
+      ) {
+        return;
+      }
+      const transport = bridgeMod.createAppHostTransportWithBridge(
+        transportMod.createHostTransport,
+        createAppHostTransportContext(),
+      );
+      hostTransport = transport;
+      startTransport(transport);
+      if (isAsync) {
+        broadcastHostRoom({ immediateStorage: true });
+      }
+    };
+
+    const handleLoadError = (err: unknown): void => {
+      reportDiagnostic("ui.transport_import", err, {
+        level: "error",
+        failureStage: "host_transport_import",
+        transportMode: "host",
+        errorKind: classifyErrorKind(err),
+      });
+      if (
+        disposed ||
+        transportGen !== transportGeneration ||
+        screen !== "room" ||
+        role !== "host"
+      ) {
+        return;
+      }
+      peerStatus = "offline";
+      syncHostStatusBanner();
+      if (room) {
+        mountedView?.lobby?.patch(room, getEffectiveRoomPeerStatus());
+      }
+      showToast(t("app.transportLoadErr"));
+    };
+
+    const cachedTransport = hostTransportLoader.get();
+    const cachedBridge = hostTransportBridgeLoader.get();
+    if (cachedTransport && cachedBridge) {
+      finishStart(cachedTransport, cachedBridge, false);
+      return;
+    }
+
+    void Promise.all([hostTransportLoader.load(), hostTransportBridgeLoader.load()])
+      .then(([transportMod, bridgeMod]) => {
+        finishStart(transportMod, bridgeMod, true);
+      })
+      .catch(handleLoadError);
   };
 
   const notifyExistingScreenRecoveryError = (recoveryKey: string): boolean => {
@@ -4285,11 +4489,9 @@ export function mountNamesisApp(
     teardownTransports();
 
     const finishResumeHostSession = (): void => {
-      const restoredRoom = JSON.parse(JSON.stringify(saved.room)) as RoomState;
-      restoredRoom.settings = {
-        ...restoredRoom.settings,
-        country: resolveGameCountry(restoredRoom.settings?.country),
-      };
+      const roomEngine = roomEngineLoader.get();
+      if (!roomEngine) return;
+      const restoredRoom = roomEngine.cloneSavedHostRoomForResume(saved.room);
       // Begin loading the restored room's country dataset in parallel
       void ensureHostDb(restoredRoom.settings.country).catch((err) => {
         reportDiagnostic("ui.db_preload", err, {
@@ -4301,19 +4503,7 @@ export function mountNamesisApp(
           showToast(getNamesDbLoadErrToast());
         }
       });
-      restoredRoom.isLocked = Boolean(restoredRoom.isLocked);
-      restoredRoom.spectators = restoredRoom.spectators ?? {};
       clearKickBlocklist();
-      for (const player of Object.values(restoredRoom.players)) {
-        if (!player.isBot && !player.isHost) {
-          player.connected = false;
-        } else {
-          player.connected = true;
-        }
-      }
-      for (const spectator of Object.values(restoredRoom.spectators)) {
-        spectator.connected = false;
-      }
 
       role = "host";
       room = restoredRoom;
@@ -4627,183 +4817,104 @@ export function mountNamesisApp(
           isValidAvatarColor(latestSession.avatarColor),
       );
 
-    const startClientWithModule = (mod: typeof import("@/network/clientTransport")): void => {
+    const startClientWithModules = (
+      mod: typeof import("@/network/clientTransport"),
+      bridgeMod: typeof import("./hostTransportBridge"),
+    ): void => {
       if (disposed || transportGen !== transportGeneration || !isJoining) {
         return;
       }
-      clientTransport = mod.createClientTransport({
-        onStatusChange: (status) => {
-          if (disposed) return;
+      clientTransport = bridgeMod.createAppClientTransportWithBridge(mod.createClientTransport, {
+        code,
+        nickname,
+        isRejoin,
+        allowFreshFallback,
+        asSpectator,
+        hasExplicitAvatar,
+        activeAvatar,
+        savedReconnectToken,
+        isDisposed: () => disposed,
+        getScreen: () => screen,
+        setScreen: (next) => {
+          screen = next;
+        },
+        getRoom: () => room,
+        getRole: () => role,
+        setRole: (next) => {
+          role = next;
+        },
+        getPreferredAvatar: () => preferredAvatar,
+        getClientTransport: () => clientTransport,
+        setPeerStatus: (status) => {
           peerStatus = status;
-          if (status === "ready") {
-            setReconnectOverlayVisible(false);
-          } else {
-            clearSeatClaimTimeout();
-            if (status === "reconnecting" && screen === "room") {
-              syncReconnectOverlay(
-                clientTransport?.reconnectState ?? {
-                  state: "reconnecting",
-                  attempt: 1,
-                  maxAttempts: 3,
-                  reason: null,
-                },
-              );
-            }
-          }
-          if (room && room.phase === "lobby") {
-            mountedView?.lobby?.patch(room, getEffectiveRoomPeerStatus());
-          }
         },
-        onReconnectStateChange: (state) => {
-          if (disposed) return;
-          syncReconnectOverlay(state);
+        setIsJoining: (joining) => {
+          isJoining = joining;
         },
-        onJoinAck: (ack) => {
-          if (disposed) return;
-          clearJoinTimeout();
-          clearSeatClaimTimeout();
-          isJoining = false;
-
-          if (!ack.accepted) {
-            if (isRejoin) {
-              clearPlayerSession();
-              mountedView?.home?.clearResumeSession();
-              if (allowFreshFallback && isInvalidReconnectTokenReason(ack)) {
-                teardownTransports();
-                joinExistingRoom(code, nickname, hasExplicitAvatar ? activeAvatar : undefined, {
-                  allowFreshFallback: false,
-                  asSpectator,
-                });
-                return;
-              }
-              updateUrlRoomParam(null);
-              isDeepLinked = false;
-              initialRoomCode = "";
-              mountedView?.home?.clearDeepLink({ preserveRoomCode: true });
-            }
-            teardownTransports();
-            homeError = {
-              kind: "joinReject",
-              ack: {
-                reasonCode: ack.reasonCode,
-                reason: ack.reason,
-                canSpectate: ack.canSpectate,
-              },
-            };
-            homeErrorField = "form";
-            homeCanSpectate = Boolean(ack.canSpectate);
-            homeSpectatorCount =
-              typeof ack.spectatorCount === "number" && ack.spectatorCount > 0
-                ? ack.spectatorCount
-                : 0;
-            mountedView?.home?.updateJoinStatus(false, resolveHomeErrorMessage(), homeErrorField, {
-              canSpectate: homeCanSpectate,
-              spectatorCount: homeSpectatorCount,
-            });
-            return;
-          }
-
-          const prevRole = role;
-          const resolvedClientRole: "player" | "spectator" =
-            ack.role === "spectator"
-              ? "spectator"
-              : ack.role === "player"
-                ? "player"
-                : asSpectator
-                  ? "spectator"
-                  : "player";
-          const promotedFromSpectator = prevRole === "spectator" && resolvedClientRole === "player";
-          role = resolvedClientRole;
-          const existingSession = loadPlayerSession();
-          const finalNick = ack.assignedNickname || existingSession?.nickname || nickname;
-          localPlayerId = ack.playerId;
-          const syncedPromotedPlayer = ack.room
-            ? getOwnRecordValue(ack.room.players, ack.playerId)
-            : undefined;
-          const resolvedAvatarEmoji =
-            syncedPromotedPlayer?.avatarEmoji ??
-            (promotedFromSpectator ? preferredAvatar.emoji : activeAvatar.emoji);
-          const resolvedAvatarColor =
-            syncedPromotedPlayer?.avatarColor ??
-            (promotedFromSpectator ? preferredAvatar.color : activeAvatar.color);
-          savePlayerSession({
-            playerId: ack.playerId,
-            roomCode: code,
-            nickname: finalNick,
-            role: resolvedClientRole,
-            avatarEmoji: resolvedAvatarEmoji,
-            avatarColor: resolvedAvatarColor,
-            reconnectToken:
-              ack.reconnectToken ?? existingSession?.reconnectToken ?? savedReconnectToken,
-            savedAt: Date.now(),
+        setLocalPlayerId: (id) => {
+          localPlayerId = id;
+        },
+        setReconnectOverlayVisible,
+        syncReconnectOverlay,
+        clearJoinTimeout,
+        clearSeatClaimTimeout,
+        patchLobbyView: (activeRoom) => {
+          mountedView?.lobby?.patch(activeRoom, getEffectiveRoomPeerStatus());
+        },
+        resetLobbyClaimPending: () => {
+          mountedView?.lobby?.resetClaimPending?.();
+        },
+        clearHomeResumeSession: () => {
+          mountedView?.home?.clearResumeSession();
+        },
+        clearHomeDeepLink: () => {
+          mountedView?.home?.clearDeepLink({ preserveRoomCode: true });
+        },
+        isInvalidReconnectTokenReason,
+        teardownTransports,
+        retryFreshJoin: () => {
+          joinExistingRoom(code, nickname, hasExplicitAvatar ? activeAvatar : undefined, {
+            allowFreshFallback: false,
+            asSpectator,
           });
-          updateUrlRoomParam(code);
-
-          if (promotedFromSpectator) {
-            syncHeaderChrome();
-            showToast(t("app.seatClaimed"));
-          }
-
-          if (ack.room) {
-            applyIncomingRoomSync(ack.room);
-          } else {
-            screen = "room";
-            syncScreenView();
-          }
         },
-        onRoomSync: (incomingRoom, serverNow) => {
-          if (disposed) return;
-          clearJoinTimeout();
-          isJoining = false;
-          setReconnectOverlayVisible(false);
-          applyIncomingRoomSync(incomingRoom, serverNow);
-        },
-        onKicked: (reason, reasonCode) => {
-          if (disposed) return;
-          clearPlayerSession();
-          updateUrlRoomParam(null);
+        updateUrlRoomParam,
+        clearDeepLinkState: () => {
           isDeepLinked = false;
           initialRoomCode = "";
-          leaveToHome();
-          showToast(localizeKickReason(reason, reasonCode));
         },
-        onReactionBurst: (burst) => {
-          if (disposed || !room || !isReactionPhase(room.phase)) return;
-          pushReactionBurst(burst);
+        setJoinRejectError: (ack) => {
+          homeError = {
+            kind: "joinReject",
+            ack: {
+              reasonCode: ack.reasonCode,
+              reason: ack.reason,
+              canSpectate: ack.canSpectate,
+            },
+          };
+          homeErrorField = "form";
+          homeCanSpectate = Boolean(ack.canSpectate);
+          homeSpectatorCount =
+            typeof ack.spectatorCount === "number" && ack.spectatorCount > 0
+              ? ack.spectatorCount
+              : 0;
+          mountedView?.home?.updateJoinStatus(false, resolveHomeErrorMessage(), homeErrorField, {
+            canSpectate: homeCanSpectate,
+            spectatorCount: homeSpectatorCount,
+          });
         },
-        onError: (errCode, message) => {
-          if (disposed) return;
-          clearJoinTimeout();
-          clearSeatClaimTimeout();
-          if (screen === "home") {
-            if (errCode === "JOIN_REJECTED") {
-              return;
-            }
-            isJoining = false;
-            setHomeJoinError({ kind: "wireError", code: errCode, message }, "form");
-          } else {
-            mountedView?.lobby?.resetClaimPending?.();
-            showToast(localizeWireError(errCode, message, "room"));
-          }
+        setWireErrorOnHome: (errCode, message) => {
+          setHomeJoinError({ kind: "wireError", code: errCode, message }, "form");
         },
-        onHostDisconnected: () => {
-          if (disposed) return;
-          clearSeatClaimTimeout();
-          mountedView?.lobby?.resetClaimPending?.();
-          if (screen === "room") {
-            const transportState = clientTransport?.reconnectState;
-            syncReconnectOverlay(
-              transportState && transportState.state === "offline"
-                ? transportState
-                : {
-                    state: "offline",
-                    attempt: transportState?.attempt ?? 0,
-                    maxAttempts: transportState?.maxAttempts ?? 3,
-                    reason: transportState?.reason ?? "connection_lost",
-                  },
-            );
-          }
-        },
+        syncHeaderChrome,
+        showToast,
+        applyIncomingRoomSync,
+        syncScreenView,
+        leaveToHome,
+        localizeKickReason,
+        isReactionPhase,
+        pushReactionBurst,
+        localizeWireError,
       });
 
       if (asSpectator) {
@@ -4831,12 +4942,18 @@ export function mountNamesisApp(
     };
 
     const loadedClientTransport = clientTransportLoader.get();
-    if (loadedClientTransport && (getLocale() !== "en" || isDeferredEnglishCatalogLoaded())) {
-      startClientWithModule(loadedClientTransport);
+    const loadedBridge = hostTransportBridgeLoader.get();
+    if (
+      loadedClientTransport &&
+      loadedBridge &&
+      (getLocale() !== "en" || isDeferredEnglishCatalogLoaded())
+    ) {
+      startClientWithModules(loadedClientTransport, loadedBridge);
     } else {
-      void clientTransportLoader
-        .load()
-        .then(startClientWithModule)
+      void Promise.all([clientTransportLoader.load(), hostTransportBridgeLoader.load()])
+        .then(([mod, bridgeMod]) => {
+          startClientWithModules(mod, bridgeMod);
+        })
         .catch((err) => {
           reportDiagnostic("ui.transport_import", err, {
             level: "error",
@@ -5183,6 +5300,7 @@ export function mountNamesisApp(
       activeModal = null;
     }
     activeInviteModal = null;
+    activeBlockedPlayersModal = null;
     reopenActiveModalForLocale = null;
     clearKickBlocklist();
     if ((role === "player" || role === "spectator") && clientTransport) {
@@ -6453,6 +6571,7 @@ export function mountNamesisApp(
       activeModal.close();
       activeModal = null;
       activeInviteModal = null;
+      activeBlockedPlayersModal = null;
       reopen();
       reopenedModal = true;
     }
@@ -6636,6 +6755,7 @@ export function mountNamesisApp(
     window.removeEventListener("pagehide", onPageHide);
     window.removeEventListener("popstate", onPopState);
     cancelPendingHostStorageSave();
+    clearBlockedPlayersExpiryTimer();
     toastController.dispose();
     stopActiveConfetti();
     activeModal?.close();

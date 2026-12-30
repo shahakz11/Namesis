@@ -793,13 +793,17 @@ describe("SW update toast UI integration", () => {
       expect(toastBanner.classList.contains("opacity-100")).toBe(true);
       expect(toastBanner.dataset.toastTag).toBe("sw-update");
 
-      // Show a transient toast (offline chunk error) that replaces sw-update
+      // Show a transient toast (offline chunk error) alongside sw-update in the info slot
       dispose.notifyOfflinePreloadError?.();
-      expect(toastBanner.dataset.toastTag).toBeUndefined();
+      expect(toastBanner.dataset.toastTag).toBe("sw-update");
+      expect(toastBanner.querySelector<HTMLElement>('[data-toast-slot="info"]')?.hidden).toBe(
+        false,
+      );
       expect(toastBanner.textContent).toContain("אין חיבור לאינטרנט");
 
-      // Once transient toast auto-hides (3200ms + 200ms fade), sw-update is restored on Home
+      // Once transient toast auto-hides (3200ms + 200ms fade), info slot clears while sw-update remains visible on Home
       await vi.advanceTimersByTimeAsync(3_500);
+      expect(toastBanner.querySelector<HTMLElement>('[data-toast-slot="info"]')?.hidden).toBe(true);
       expect(toastBanner.classList.contains("opacity-100")).toBe(true);
       expect(toastBanner.dataset.toastTag).toBe("sw-update");
 

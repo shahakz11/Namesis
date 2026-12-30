@@ -26,6 +26,8 @@ export const heCatalog = {
   "nav.open": "החדר פתוח",
   "nav.lockedAria": "החדר נעול — לחצו לפתיחת החדר",
   "nav.openAria": "החדר פתוח — לחצו לנעילת החדר",
+  "nav.blockedBtn": "חסומים ({count})",
+  "nav.blockedBtnAria": "חסומים ({count}) — צפייה וביטול חסימת שחקנים",
   "nav.help": "איך משחקים?",
   "nav.helpErr": "שגיאה בטעינת מדריך המשחק — נסו שוב",
   "nav.mute": "השתקת צלילים",
@@ -54,6 +56,7 @@ export const heCatalog = {
   // App controller defaults and Home/loader errors
   "app.defaultPlayerNick": "שחקן",
   "app.inviteLoadErr": "שגיאה בטעינת חלון ההזמנה — נסו שוב",
+  "app.blockedLoadErr": "שגיאה בטעינת רשימת החסומים — נסו שוב",
   "app.hostConnectionLost": "החיבור למארח אבד — נסו להתחבר מחדש",
   "app.namesDbLoadErr": "שגיאה בטעינת מאגר השמות — נסו שוב",
   "app.namesDbOfflineErr": "אין אינטרנט — מאגר השמות דורש חיבור חד-פעמי להורדה לפני משחק אופליין",

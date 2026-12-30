@@ -29,6 +29,8 @@ export const enCatalog: Record<TranslationKey, string> = {
   "nav.open": "Room open",
   "nav.lockedAria": "Room locked — click to unlock room",
   "nav.openAria": "Room open — click to lock room",
+  "nav.blockedBtn": "Blocked ({count})",
+  "nav.blockedBtnAria": "Blocked ({count}) — view and unblock players",
   "nav.help": "How to play?",
   "nav.helpErr": "Failed to load game guide — please try again",
   "nav.mute": "Mute sounds",
@@ -57,6 +59,7 @@ export const enCatalog: Record<TranslationKey, string> = {
   // App controller defaults and Home/loader errors
   "app.defaultPlayerNick": "Player",
   "app.inviteLoadErr": "Failed to load invite dialog — please try again",
+  "app.blockedLoadErr": "Failed to load blocked players list — please try again",
   "app.hostConnectionLost": "Lost connection to host — try reconnecting",
   "app.namesDbLoadErr": "Failed to load names dataset — please try again",
   "app.namesDbOfflineErr":
