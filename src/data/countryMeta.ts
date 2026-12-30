@@ -13,7 +13,7 @@
 import {
   getLocale,
   getNumberLocale,
-  isEnglishCatalogLoaded,
+  isDeferredEnglishCatalogLoaded,
   type TranslationKey,
   type TranslationParams,
   tLocale,
@@ -94,7 +94,7 @@ function buildCountryMeta(code: GameCountry, lang: UiLocale): CountryMetadata {
         tr("country.us.peopleInCountry", { count: formattedCount }),
       formatOnlyInCountry: (formattedCount: string, locale?: UiLocale) => {
         const effectiveLocale = locale ? resolveUiLocale(locale) : lang;
-        if (effectiveLocale === "en" && !isEnglishCatalogLoaded()) {
+        if (effectiveLocale === "en" && !isDeferredEnglishCatalogLoaded()) {
           return `only ${formattedCount} in the US`;
         }
         return tLocale(effectiveLocale, "country.us.onlyInCountry", {
@@ -167,7 +167,7 @@ function buildCountryMeta(code: GameCountry, lang: UiLocale): CountryMetadata {
       tr("country.il.peopleInCountry", { count: formattedCount }),
     formatOnlyInCountry: (formattedCount: string, locale?: UiLocale) => {
       const effectiveLocale = locale ? resolveUiLocale(locale) : lang;
-      if (effectiveLocale === "en" && !isEnglishCatalogLoaded()) {
+      if (effectiveLocale === "en" && !isDeferredEnglishCatalogLoaded()) {
         return `only ${formattedCount} in Israel`;
       }
       return tLocale(effectiveLocale, "country.il.onlyInCountry", {

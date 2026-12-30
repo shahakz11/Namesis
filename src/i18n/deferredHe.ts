@@ -148,6 +148,9 @@ export const deferredHeCatalog = {
   "podium.waitingHostRematch": "ממתינים למארח למשחק חדש — הישארו בחדר למשחק חוזר",
   "podium.returnHome": "חזרה למסך הבית",
   "podium.exitHome": "יציאה למסך הבית",
+  "podium.insightsLoading": "טוען נתוני שם...",
+  "podium.insightsLoadError": "לא הצלחנו לטעון את נתוני השם. נסו שוב.",
+  "podium.insightsRetry": "נסה שוב",
 
   // Modals
   "modals.close": "סגירה",
