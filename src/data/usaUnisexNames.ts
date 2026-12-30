@@ -3,7 +3,7 @@
  *
  * Official U.S. Social Security Administration (SSA) unisex first-names set
  * (1880-2025, >= 1,000 births and >= 10% share in each sex,
- * excluding the 9 SSA placeholder tokens).
+ * excluding the 26 SSA placeholder tokens).
  *
  * Source: U.S. Social Security Administration — National Data
  * (`https://www.ssa.gov/oact/babynames/limits.html`).
