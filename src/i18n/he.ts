@@ -39,6 +39,7 @@ export const heCatalog = {
   "nav.langHeCode": "עב",
   "nav.langTitle": "החלפת שפה: עברית / English",
   "nav.langSwitched": "שפת הממשק הוחלפה לעברית",
+  "nav.langLoadErr": "שגיאה בטעינת השפה — בדקו את החיבור ונסו שוב",
   "nav.specsNoneAria": "אין צופים מחוברים בחדר",
   "nav.specsOneAria": "צופה אחד מחובר בחדר",
   "nav.toastsAria": "התראות מערכת",
@@ -231,13 +232,13 @@ export const heCatalog = {
 
   // PWA install & update (Home & app-level)
   "pwa.homeBtnPrefix": "התקינו את ",
-  "pwa.homeBtnAria": "התקנת אפליקציית Namesis למסך הבית",
-  "pwa.homeBtnIosAria": "מדריך הוספת Namesis למסך הבית ב-Safari",
+  "pwa.homeBtnAria": "התקינו את Namesis למסך הבית",
+  "pwa.homeBtnIosAria": "התקינו את Namesis — מדריך הוספה למסך הבית ב-Safari",
   "pwa.installedToast": "Namesis הותקנה בהצלחה במסך הבית!",
   "pwa.guideLoadErr": "שגיאה בטעינת מדריך ההתקנה — נסו שוב",
   "pwa.updateAvailableToast": "גרסה חדשה של Namesis זמינה",
   "pwa.updateAction": "עדכון עכשיו",
-  "pwa.updateActionAria": "עדכון ורענון לגרסה החדשה של Namesis",
+  "pwa.updateActionAria": "עדכון עכשיו — רענון לגרסה החדשה של Namesis",
   "pwa.updateDismissAria": "סגירת הודעת עדכון גרסה",
   "pwa.offlineChunkErr": "אין חיבור לאינטרנט — בדקו את החיבור ונסו שוב",
 } as const;
