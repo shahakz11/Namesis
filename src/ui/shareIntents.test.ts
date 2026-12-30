@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRoomState } from "@/engine/room";
 import { ensureDeferredEnglishCatalog, setLocale, t } from "@/i18n";
-import { clearRulePresets, extractRulePresetFromUrl, saveRulePreset } from "@/network/rulePresets";
+import { getCustomRulePresetsStorageKey } from "@/network/protocol";
+import { extractRulePresetFromUrl, saveRulePreset } from "@/network/rulePresets";
 import type { Player } from "@/types";
 import { createInvitePanel } from "./components/invitePanel";
 import { openDailySummaryModal, openRoomInviteModal } from "./modals";
@@ -658,7 +659,7 @@ describe("createShareActionRow and multi-channel surface integration", () => {
 
   it("mounts createShareActionRow in lobby #custom-presets-panel with WhatsApp/Telegram/X/Copy and localized invite text", async () => {
     await setLocale("en");
-    clearRulePresets("US");
+    localStorage.removeItem(getCustomRulePresetsStorageKey("US"));
 
     Object.defineProperty(navigator, "share", { value: undefined, configurable: true });
     const writeText = vi.fn(async (_text: string) => undefined);
@@ -748,12 +749,12 @@ describe("createShareActionRow and multi-channel surface integration", () => {
     expect(onNotify).toHaveBeenCalledWith(t("lobby.custom.linkCopiedToast"));
 
     lobby.dispose();
-    clearRulePresets("US");
+    localStorage.removeItem(getCustomRulePresetsStorageKey("US"));
   });
 
   it("invokes shareOrCopy on saved preset chip share icon and handles shared, aborted, copied, and failed outcomes", async () => {
     await setLocale("he");
-    clearRulePresets("IL");
+    localStorage.removeItem(getCustomRulePresetsStorageKey("IL"));
     const saved = saveRulePreset({
       name: "חריף אש",
       country: "IL",
@@ -834,7 +835,7 @@ describe("createShareActionRow and multi-channel surface integration", () => {
     expect(root.querySelector<HTMLElement>("#custom-preset-feedback")?.hidden).toBe(false);
 
     lobby.dispose();
-    clearRulePresets("IL");
+    localStorage.removeItem(getCustomRulePresetsStorageKey("IL"));
   });
 
   it("emits lang=he on U.S. shares in Hebrew UI and aligns ShareIntentPayload.url across Podium, Daily Modal, Invite Panel, and Lobby Presets", async () => {
@@ -927,7 +928,7 @@ describe("createShareActionRow and multi-channel surface integration", () => {
     ilInvite.dispose();
 
     // 4. Lobby preset share row: U.S. preset in Hebrew emits &lang=he
-    clearRulePresets("US");
+    localStorage.removeItem(getCustomRulePresetsStorageKey("US"));
     const presetRoom = createRoomState("PRUS1", {
       country: "US",
       constraintMode: "custom",
@@ -960,6 +961,6 @@ describe("createShareActionRow and multi-channel surface integration", () => {
     expect(presetShareUrl).toContain("lang=he");
     expect(extractRulePresetFromUrl(presetShareUrl)?.country).toBe("US");
     lobby.dispose();
-    clearRulePresets("US");
+    localStorage.removeItem(getCustomRulePresetsStorageKey("US"));
   });
 });

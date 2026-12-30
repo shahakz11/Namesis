@@ -32,7 +32,6 @@ import { heCatalog } from "@/i18n/he";
 import { initAppBootstrap, renderStartupRecoveryCard, showRuntimeRecoveryBanner } from "@/main";
 import { UI_LANG_STORAGE_KEY } from "@/network/protocol";
 import {
-  clearUiLanguage,
   loadUiLanguage,
   recordDailyChallengeResult,
   recordSoloGameResult,
@@ -133,8 +132,8 @@ describe("i18n core module", () => {
     window.localStorage.setItem(UI_LANG_STORAGE_KEY, "fr");
     expect(loadUiLanguage()).toBeNull();
 
-    clearUiLanguage();
-    expect(window.localStorage.getItem(UI_LANG_STORAGE_KEY)).toBeNull();
+    window.localStorage.removeItem(UI_LANG_STORAGE_KEY);
+    expect(loadUiLanguage()).toBeNull();
 
     const getItemSpy = vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
       throw new Error("SecurityError");
