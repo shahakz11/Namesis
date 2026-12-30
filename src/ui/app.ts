@@ -903,7 +903,7 @@ export function mountNamesisApp(
           }
         })
         .catch(() => {
-          // Best-effort audio; ignore load failure.
+          // benign-catch: best-effort audio module load
         });
     };
     return {
@@ -1569,7 +1569,11 @@ export function mountNamesisApp(
                 announcePolite(t("nav.langSwitched"));
               }
             })
-            .catch(() => {
+            .catch((err) => {
+              reportDiagnostic("i18n.locale_load", err, {
+                failureStage: "locale_switch",
+                errorKind: classifyErrorKind(err),
+              });
               if (!disposed) {
                 showToast(t("nav.langLoadErr"));
               }
@@ -1747,7 +1751,7 @@ export function mountNamesisApp(
         ensureHostStatusBanner(mod.createHostStatusBanner).update(latestAlert);
       })
       .catch(() => {
-        // Best-effort status banner; ignore load failure.
+        // benign-catch: best-effort host status banner load
       });
   };
 
@@ -1787,7 +1791,7 @@ export function mountNamesisApp(
         ensureReactionOverlay(mod.createReactionOverlay).pushBurst(burst);
       })
       .catch(() => {
-        // Best-effort ephemeral reaction overlay; ignore load failure.
+        // benign-catch: best-effort ephemeral reaction overlay load
       });
   };
   const localHostReactionTimestamps: number[] = [];
@@ -4729,7 +4733,7 @@ export function mountNamesisApp(
     };
 
     const loadedClientTransport = clientTransportLoader.get();
-    if (loadedClientTransport) {
+    if (loadedClientTransport && (getLocale() !== "en" || isDeferredEnglishCatalogLoaded())) {
       startClientWithModule(loadedClientTransport);
     } else {
       void clientTransportLoader
@@ -5672,14 +5676,11 @@ export function mountNamesisApp(
               if (nextCountry !== prevCountry) {
                 const constraintsMod = constraintsLoader.get();
                 if (constraintsMod) {
-                  const remappedPool = constraintsMod.normalizeCustomConstraintPool(
+                  const { nextPool } = constraintsMod.reconcileCustomConstraintPoolForCountrySwitch(
                     room.settings.customConstraintPool,
+                    prevCountry,
                     nextCountry,
                   );
-                  const nextPool =
-                    remappedPool.length > 0
-                      ? remappedPool
-                      : [...constraintsMod.getAllActiveConstraintIds(nextCountry)];
                   room.settings = {
                     ...room.settings,
                     customConstraintPool: nextPool,
@@ -5709,7 +5710,12 @@ export function mountNamesisApp(
                       broadcastHostRoom();
                       mountedView?.lobby?.patch(room, getEffectiveRoomPeerStatus());
                     })
-                    .catch(() => {
+                    .catch((err) => {
+                      reportDiagnostic("ui.bots_load", err, {
+                        failureStage: "country_relocalize",
+                        country: nextCountry,
+                        errorKind: classifyErrorKind(err),
+                      });
                       if (disposed || !room || role !== "host" || room.code !== targetRoomCode) {
                         return;
                       }
@@ -5719,7 +5725,12 @@ export function mountNamesisApp(
                 selectedHomeCountry = nextCountry;
                 saveHomeCountry(nextCountry);
                 updateUrlCountryParam(nextCountry);
-                void ensureHostDb(nextCountry).catch(() => {
+                void ensureHostDb(nextCountry).catch((err) => {
+                  reportDiagnostic("ui.db_preload", err, {
+                    failureStage: "country_change",
+                    country: nextCountry,
+                    errorKind: classifyErrorKind(err),
+                  });
                   if (!disposed && screen === "room" && role === "host") {
                     showToast(getNamesDbLoadErrToast());
                   }
@@ -6237,7 +6248,7 @@ export function mountNamesisApp(
       return;
     }
     void ensureDeferredEnglishCatalog().catch(() => {
-      // Best-effort prefetch; deferred UI loaders and locale switches retry on demand
+      // benign-catch: best-effort deferred English catalog prefetch; retried on demand
     });
   };
 
@@ -6340,7 +6351,11 @@ export function mountNamesisApp(
               broadcastHostRoom();
               patchActiveRoomView();
             })
-            .catch(() => {
+            .catch((err) => {
+              reportDiagnostic("ui.bots_load", err, {
+                failureStage: "locale_relocalize",
+                errorKind: classifyErrorKind(err),
+              });
               if (disposed || !room || role !== "host" || room.code !== targetRoomCode) {
                 return;
               }

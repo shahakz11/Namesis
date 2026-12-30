@@ -53,7 +53,7 @@
       ]
     },
     {
-      "source": "/(favicon\\.svg|icon-192\\.png|icon-512\\.png|apple-touch-icon\\.png|og-image\\.svg)",
+      "source": "/(favicon\\.svg|icon-192\\.png|icon-512\\.png|apple-touch-icon\\.png|og-image\\.svg|og-image-en\\.svg)",
       "headers": [
         {
           "key": "Cache-Control",
@@ -72,6 +72,19 @@
     },
     {
       "source": "/og-image.jpg",
+      "headers": [
+        {
+          "key": "Content-Type",
+          "value": "image/jpeg"
+        },
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=86400, stale-while-revalidate=604800"
+        }
+      ]
+    },
+    {
+      "source": "/og-image-en.jpg",
       "headers": [
         {
           "key": "Content-Type",
