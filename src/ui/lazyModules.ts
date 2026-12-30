@@ -14,7 +14,7 @@ import {
   isDeferredEnglishCatalogLoaded,
   isDeferredHebrewCatalogLoaded,
 } from "@/i18n";
-import { recordChunkLoad } from "@/telemetry/rum";
+import { recordChunkLoad } from "@/telemetry/rumState";
 
 type LobbyScreenModule = typeof import("./screens/lobby");
 type CountdownScreenModule = typeof import("./screens/countdown");

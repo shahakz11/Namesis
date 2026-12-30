@@ -9,6 +9,7 @@
  */
 
 import { loadUiLanguage, saveUiLanguage } from "@/network/storage";
+import { extractLocaleFromUrl } from "@/network/url";
 import { isValidUiLocale, type UiLocale } from "@/types";
 import type { DeferredTranslationKey } from "./deferredHe";
 import { type CoreTranslationKey, heCatalog } from "./he";
@@ -119,19 +120,32 @@ function readNavigatorLanguages(): readonly string[] {
 }
 
 export interface ResolveInitialLocaleOptions {
+  urlSearch?: string | null;
   saved?: UiLocale | null;
   browserLanguages?: readonly string[] | null;
 }
 
 /**
  * Resolves the initial UI locale:
- * 1. Explicit persisted user choice in `namesis_ui_lang_v1` (always wins).
- * 2. Browser language preference (`navigator.languages` / `navigator.language`).
+ * 1. Explicit `?lang=he|en` query parameter in the URL (highest precedence for direct entry).
+ * 2. Explicit persisted user choice in `namesis_ui_lang_v1`.
+ * 3. Browser language preference (`navigator.languages` / `navigator.language`).
  *    Skipped automatically in Vitest unless `browserLanguages` is explicitly
  *    provided so hermetic jsdom tests remain deterministic in Hebrew.
- * 3. Default `"he"`.
+ * 4. Default `"he"`.
  */
 export function resolveInitialLocale(options: ResolveInitialLocaleOptions = {}): UiLocale {
+  const urlSearch =
+    options.urlSearch !== undefined
+      ? options.urlSearch
+      : typeof window !== "undefined" && window.location
+        ? window.location.search
+        : "";
+  const urlLocale = urlSearch ? extractLocaleFromUrl(urlSearch) : null;
+  if (urlLocale) {
+    return urlLocale;
+  }
+
   const saved = options.saved !== undefined ? options.saved : loadUiLanguage();
   if (isValidUiLocale(saved)) {
     return saved;
