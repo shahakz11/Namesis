@@ -4222,20 +4222,18 @@ export function mountNamesisApp(
                 : undefined,
               hostPlays: true,
             }
-          : presetToApply
-            ? {
-                country: sessionCountry,
-                hostPlays: options.soloMode,
-                botDifficulty: "medium",
-                constraintMode: "custom",
-                customConstraintPool: [...presetToApply.ruleIds],
-                customConstraintId: presetToApply.ruleIds[0] ?? "none",
-              }
-            : {
-                country: sessionCountry,
-                hostPlays: options.soloMode,
-                botDifficulty: "medium",
-              };
+          : {
+              country: sessionCountry,
+              hostPlays: options.soloMode,
+              botDifficulty: "medium",
+              ...(presetToApply
+                ? {
+                    constraintMode: "custom" as const,
+                    customConstraintPool: [...presetToApply.ruleIds],
+                    customConstraintId: presetToApply.ruleIds[0] ?? "none",
+                  }
+                : {}),
+            };
       const newRoom = roomEngineMod.createRoomState(code, initialSettings);
 
       role = "host";
@@ -5694,29 +5692,12 @@ export function mountNamesisApp(
             selectedHomeCountry = preset.country;
             createHostSession({ soloMode: false, initialCustomPreset: preset });
           },
-          onSaveImportedPreset: (preset) => {
-            const presetMod = importedPresetBannerLoader.get();
-            if (!presetMod) return false;
-            const presetName = preset.name?.trim() || t("home.importedPreset.defaultName");
-            const result = presetMod.saveRulePreset({
-              name: presetName,
-              country: preset.country,
-              ruleIds: preset.ruleIds,
-            });
-            if (!result.saved) {
-              if (result.reason === "limit_reached") {
-                showToast(
-                  t("home.importedPreset.limitToast", {
-                    max: presetMod.MAX_SAVED_RULE_PRESETS_PER_COUNTRY,
-                  }),
-                );
-              }
-              return false;
+          onImportedPresetSaveResult: (saved, toastMessage) => {
+            if (saved) {
+              pendingRulePresetSaved = true;
+              clearUrlPresetParams();
             }
-            pendingRulePresetSaved = true;
-            clearUrlPresetParams();
-            showToast(t("home.importedPreset.savedToast", { name: result.saved.name }));
-            return true;
+            if (toastMessage) showToast(toastMessage);
           },
           onDismissImportedPreset: () => {
             pendingRulePreset = null;

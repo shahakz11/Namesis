@@ -112,7 +112,7 @@ export interface HomeScreenCallbacks {
   onAcceptDailyChallenge?: (challenge: DailyChallengeDeepLink) => void;
   onDismissDailyChallenge?: () => void;
   onHostImportedPreset?: (preset: RulePresetDeepLink) => void;
-  onSaveImportedPreset?: (preset: RulePresetDeepLink) => boolean;
+  onImportedPresetSaveResult?: (saved: boolean, toastMessage: string | null) => void;
   onDismissImportedPreset?: () => void;
   onViewDailySummary?: () => void;
   onOpenDailyHub?: () => void;
@@ -1043,7 +1043,7 @@ export function createHomeScreen(
       onHost: (preset: RulePresetDeepLink) => {
         callbacks.onHostImportedPreset?.(preset);
       },
-      onSave: (preset: RulePresetDeepLink) => Boolean(callbacks.onSaveImportedPreset?.(preset)),
+      onSaveResult: callbacks.onImportedPresetSaveResult,
       onDismiss: (bannerEl: HTMLElement) => {
         transferFocusIfContained(bannerEl, createHostBtn, soloBtn, roomInput, nickInput);
         callbacks.onDismissImportedPreset?.();

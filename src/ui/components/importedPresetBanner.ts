@@ -9,14 +9,14 @@ import { Bookmark, Check, Crown, SlidersHorizontal, X } from "lucide";
 import { getCountryMeta } from "@/data/countryMeta";
 import { getLocaleDir, registerHeCatalog, t } from "@/i18n";
 import { deferredHeCatalog } from "@/i18n/deferredHe";
-import type { RulePresetDeepLink } from "@/network/rulePresets";
-import { el, icon, renderCountryLabel } from "../dom";
-
-export {
-  extractRulePresetFromUrl,
+import {
   MAX_SAVED_RULE_PRESETS_PER_COUNTRY,
+  type RulePresetDeepLink,
   saveRulePreset,
 } from "@/network/rulePresets";
+import { el, icon, renderCountryLabel } from "../dom";
+
+export { extractRulePresetFromUrl } from "@/network/rulePresets";
 
 registerHeCatalog(deferredHeCatalog);
 
@@ -24,12 +24,12 @@ export interface ImportedPresetBannerOptions {
   preset: RulePresetDeepLink;
   alreadySaved?: boolean;
   onHost: (preset: RulePresetDeepLink) => void;
-  onSave: (preset: RulePresetDeepLink) => boolean;
+  onSaveResult?: (saved: boolean, toastMessage: string | null) => void;
   onDismiss: (bannerEl: HTMLElement) => void;
 }
 
 export function createImportedPresetBanner(options: ImportedPresetBannerOptions): HTMLElement {
-  const { preset, onHost, onSave, onDismiss } = options;
+  const { preset, onHost, onSaveResult, onDismiss } = options;
   let isSaved = Boolean(options.alreadySaved);
 
   const presetTitle = preset.name?.trim() || t("home.importedPreset.defaultName");
@@ -80,11 +80,25 @@ export function createImportedPresetBanner(options: ImportedPresetBannerOptions)
       on: {
         click: () => {
           if (isSaved) return;
-          const ok = onSave(preset);
-          if (ok) {
-            isSaved = true;
-            syncSaveButton();
+          const result = saveRulePreset({
+            name: presetTitle,
+            country: preset.country,
+            ruleIds: preset.ruleIds,
+          });
+          if (!result.saved) {
+            onSaveResult?.(
+              false,
+              result.reason === "limit_reached"
+                ? t("home.importedPreset.limitToast", {
+                    max: MAX_SAVED_RULE_PRESETS_PER_COUNTRY,
+                  })
+                : null,
+            );
+            return;
           }
+          isSaved = true;
+          syncSaveButton();
+          onSaveResult?.(true, t("home.importedPreset.savedToast", { name: result.saved.name }));
         },
       },
     },
