@@ -32,7 +32,6 @@ import {
   isValidDailyDateKey,
 } from "@/engine/dailyDate";
 import type { NameDatabase } from "@/engine/database";
-import { getCountryNormalizer } from "@/engine/normalize";
 import {
   applyDocumentLocale,
   ensureDeferredEnglishCatalog,
@@ -115,6 +114,7 @@ import {
   type RoundResult,
   resolveGameCountry,
   resolveResultsAutoAdvanceSec,
+  resolveRoundMultiplier,
   type ScoringErrorKind,
   type Spectator,
   sanitizeRoomCode,
@@ -937,8 +937,18 @@ export function mountNamesisApp(
   const getActiveCountry = (activeDb?: NameDatabase | null) =>
     room?.settings.country ?? activeDb?.country ?? DEFAULT_COUNTRY_CODE;
 
-  const getActiveNormalizer = (activeDb?: NameDatabase | null) =>
-    getCountryNormalizer(getActiveCountry(activeDb));
+  const getActiveNormalizer = (activeDb?: NameDatabase | null) => {
+    const country = getActiveCountry(activeDb);
+    const dbMod = databaseLoader.get();
+    if (dbMod) {
+      return dbMod.getCountryNormalizer(country);
+    }
+    return {
+      country,
+      normalize: (raw: string) => raw.trim(),
+      toDedupeKey: (raw: string) => raw.trim().toLowerCase(),
+    };
+  };
 
   // Application State
   let screen: AppScreen = "home";
@@ -3145,12 +3155,17 @@ export function mountNamesisApp(
         flushPendingBotGuesses(activeDb, true);
       }
       const submissions = room.submissions[targetRound] ?? {};
+      const roundMultiplier = resolveRoundMultiplier(
+        { round: targetRound, settings: room.settings },
+        { dailyChallenge: Boolean(activeDailyChallenge) },
+      );
       results = await scoringMod.scoreRound(
         activePlayers,
         submissions,
         room.constraint,
         activeDb,
         getActiveCountry(activeDb),
+        { multiplier: roundMultiplier },
       );
     } catch (err) {
       reportDiagnostic("ui.round_scoring", err, {
@@ -4158,6 +4173,7 @@ export function mountNamesisApp(
             roundDurationSec: 30,
             constraintMode: "classic",
             botDifficulty: "medium",
+            finalRoundMultiplier: false,
           }
         : preserved
           ? {
@@ -5854,6 +5870,13 @@ export function mountNamesisApp(
                     : t("app.spectatorsDisabled"),
                 );
               }
+              if (patch.finalRoundMultiplier !== undefined) {
+                showToast(
+                  patch.finalRoundMultiplier !== false
+                    ? t("app.finalRoundMultiplierEnabled")
+                    : t("app.finalRoundMultiplierDisabled"),
+                );
+              }
               broadcastHostRoom();
               lobbyView.patch(room, peerStatus);
             },
@@ -6058,7 +6081,7 @@ export function mountNamesisApp(
         const countdownView = mod.createCountdownScreen(
           room,
           Math.max(1, Math.ceil(room.roundRemainingMs / 1000) || room.settings.countdownSec),
-          { locale: getActiveUiLocale() },
+          { locale: getActiveUiLocale(), dailyChallenge: Boolean(activeDailyChallenge) },
         );
         finishRoomMount(
           {
@@ -6138,6 +6161,7 @@ export function mountNamesisApp(
           },
           {
             soloMode: isSoloSession,
+            dailyChallenge: Boolean(activeDailyChallenge),
             locale: getActiveUiLocale(),
             isOffline: () => connectivity.isOffline(),
           },
