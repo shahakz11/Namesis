@@ -35,6 +35,33 @@ vi.mock("canvas-confetti", () => {
   };
 });
 
+// Keep BroadcastChannel E2E tests 100% hermetic (no real PeerJS WebSocket connections)
+vi.mock("peerjs", () => ({
+  default: class MockPeer {
+    readonly id: string;
+    destroyed = false;
+    disconnected = false;
+    constructor(idOrOptions?: string | Record<string, unknown>) {
+      this.id = typeof idOrOptions === "string" ? idOrOptions : "mock-peer";
+    }
+    on(): this {
+      return this;
+    }
+    connect() {
+      return {
+        open: false,
+        send: vi.fn(),
+        close: vi.fn(),
+        on: vi.fn(),
+      };
+    }
+    reconnect(): void {}
+    destroy(): void {
+      this.destroyed = true;
+    }
+  },
+}));
+
 const MOCK_INSIGHTS: Record<string, NameInsights> = {
   אדר: {
     name: "אדר",
