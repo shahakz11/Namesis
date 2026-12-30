@@ -10,6 +10,7 @@
 
 import { getCountryMeta } from "@/data/countryMeta";
 import {
+  formatRankOrdinal,
   isEnglishCatalogLoaded,
   type TranslationKey,
   type TranslationParams,
@@ -103,7 +104,7 @@ export interface BuildRoomScorecardOptions {
 const EN_FALLBACK_STRINGS: Readonly<Record<string, string>> = {
   "podium.shareTitleSolo": "Namesis — Solo Challenge!",
   "podium.shareTitleGame": "Namesis — Game Summary!",
-  "modals.daily.rankVsBots": "Place #{rank} vs. bots",
+  "modals.daily.rankVsBots": "{rank} Place vs. bots",
   "scorecard.partyBadge": "Game Over • {count} rounds",
   "scorecard.partyTitle": "Winners Podium!",
   "scorecard.soloBadge": "Solo Challenge • {count} rounds",
@@ -205,7 +206,9 @@ export function buildDailyScorecardModel(
     dailySpoilerFreeNote: resolveCardText(resolvedLocale, "scorecard.dailySpoilerFreeNote"),
     dailyRankLabel:
       typeof input.rank === "number" && input.rank > 0
-        ? resolveCardText(resolvedLocale, "modals.daily.rankVsBots", { rank: input.rank })
+        ? resolveCardText(resolvedLocale, "modals.daily.rankVsBots", {
+            rank: formatRankOrdinal(input.rank, resolvedLocale),
+          })
         : undefined,
     streakLabel:
       input.streak > 0 ? formatStreakLabel(input.streak, resolvedLocale, numberLocale) : undefined,

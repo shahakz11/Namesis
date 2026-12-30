@@ -280,6 +280,27 @@ describe("scorecardImage payload mapping & canvas rendering", () => {
     expect(enRecorder.texts).toContain("Namesis");
     expect(enRecorder.texts).toContain("Winners Podium!");
   });
+
+  it("formats Daily Challenge scorecard rank label with English ordinals while preserving Hebrew", async () => {
+    const baseInput = {
+      puzzleNumber: 42,
+      score: 410,
+      streak: 3,
+      rank: 2,
+      rounds: ["legendary", "very_rare", "rare", "familiar", "miss"] as const,
+      shareUrl: "https://namesis.netlify.app",
+    };
+
+    const enFallbackModel = buildDailyScorecardModel(baseInput, "US", "en");
+    expect(enFallbackModel.dailyRankLabel).toBe("2nd Place vs. bots");
+
+    await setLocale("en");
+    const enLoadedModel = buildDailyScorecardModel(baseInput, "US", "en");
+    expect(enLoadedModel.dailyRankLabel).toBe("2nd Place vs. bots");
+
+    const heModel = buildDailyScorecardModel(baseInput, "IL", "he");
+    expect(heModel.dailyRankLabel).toBe("מקום 2 מול הבוטים");
+  });
 });
 
 describe("shareOrDownloadScorecard Web Share and download fallback", () => {
