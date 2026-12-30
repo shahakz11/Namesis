@@ -68,6 +68,8 @@ export interface NameInsightsCardOptions {
   onSelectName?: (name: string, candidate: NameInsightCandidate) => void;
   /** Optional offline detector override (defaults to `isBrowserOffline`). */
   isOffline?: () => boolean;
+  /** Keep the empty-state card visible when a single candidate has no dataset match (defaults to `false`). */
+  showEmptyStateForSingleCandidate?: boolean;
 }
 
 export interface NameInsightsCardHandle {
@@ -698,6 +700,7 @@ export function createNameInsightsCard(options: NameInsightsCardOptions): NameIn
     initialSelectedName,
     switcherAriaLabel,
     onSelectName,
+    showEmptyStateForSingleCandidate = false,
   } = options;
   const isUs = country === "US";
   const loader =
@@ -1044,10 +1047,12 @@ export function createNameInsightsCard(options: NameInsightsCardOptions): NameIn
             className: "text-base font-bold text-white leading-snug break-words",
             text: t("iEmp", { source, name: candidateName }),
           }),
-          el("p", {
-            className: "text-xs text-slate-400 mt-1.5 leading-relaxed max-w-[260px]",
-            text: t("iEmpH"),
-          }),
+          candidates.length > 1
+            ? el("p", {
+                className: "text-xs text-slate-400 mt-1.5 leading-relaxed max-w-[260px]",
+                text: t("iEmpH"),
+              })
+            : null,
         ),
       ),
     );
@@ -1117,7 +1122,7 @@ export function createNameInsightsCard(options: NameInsightsCardOptions): NameIn
     }
 
     if (!insights || insights.total <= 0) {
-      if (candidates.length <= 1) {
+      if (candidates.length <= 1 && !showEmptyStateForSingleCandidate) {
         card.hidden = true;
         bodySlot.replaceChildren();
       } else {
