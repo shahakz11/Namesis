@@ -247,6 +247,7 @@ export function createInvitePanel(options: InvitePanelOptions): InvitePanelHandl
         qrPlaceholder.hidden = true;
       })
       .catch(() => {
+        // benign-catch: QR code render failure falls back to placeholder
         if (disposed || reqSeq !== qrRequestSeq || lastQrInviteUrl !== inviteUrl) return;
         qrImg.hidden = true;
         qrPlaceholder.hidden = false;

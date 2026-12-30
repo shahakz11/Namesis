@@ -14,13 +14,14 @@ import {
   getCountryCalibration,
   getSpicyActiveConstraintIds,
   loadDefaultNameDatabase,
+  loadNameDatabaseForCountry,
   ROUND_CONSTRAINTS,
   sanitizeRoomForPeer,
   scoreRound,
 } from "@/engine";
 import * as botsModule from "@/engine/bots";
 import { getDailyDateKey, getDailyPuzzleNumber } from "@/engine/dailyDate";
-import { resetI18nForTests, setLocale, t } from "@/i18n";
+import { getLocale, resetI18nForTests, setLocale, t } from "@/i18n";
 import {
   buildInviteUrl,
   buildRulePresetUrl,
@@ -50,6 +51,7 @@ import {
   savePlayerProfile,
   savePlayerSession,
 } from "@/network";
+import { type DiagnosticRecord, registerDiagnosticSink } from "@/telemetry/diagnostics";
 import {
   AVATAR_COLORS,
   AVATAR_EMOJIS,
@@ -205,7 +207,16 @@ vi.mock("@/engine", async (importOriginal) => {
     ...actual,
     createNameDatabase: vi.fn(actual.createNameDatabase),
     loadDefaultNameDatabase: vi.fn(actual.loadDefaultNameDatabase),
+    loadNameDatabaseForCountry: vi.fn(actual.loadNameDatabaseForCountry),
     scoreRound: vi.fn(actual.scoreRound),
+  };
+});
+
+vi.mock("@/i18n", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/i18n")>();
+  return {
+    ...actual,
+    setLocale: vi.fn(actual.setLocale),
   };
 });
 
@@ -21970,6 +21981,99 @@ describe("Spectator Lobby Direct Seat Claim & Rematch Prompt", () => {
     lobby.dispose();
   });
 
+  it("aligns spectator lobby DOM order with visual order without CSS order classes while keeping non-spectator order intact", () => {
+    const baseCallbacks = {
+      onUpdateSettings: vi.fn(),
+      onToggleHostPlays: vi.fn(),
+      onHostNicknameChange: vi.fn(),
+      onAddBot: vi.fn(),
+      onKickPlayer: vi.fn(),
+      onStartGame: vi.fn(),
+      onNotify: vi.fn(),
+      onClaimSeat: vi.fn(() => true),
+    };
+
+    const room = createRoomState("ORD1");
+    room.players = {
+      p1: makePlayer({ id: "p1", nickname: "עומר", isHost: true }),
+      p2: makePlayer({ id: "p2", nickname: "נועה" }),
+    };
+    room.spectators = {
+      spec_dana: {
+        id: "spec_dana",
+        nickname: "דנה",
+        connected: true,
+        joinedAt: Date.now(),
+      },
+    };
+
+    const spectatorLobby = createLobbyScreen(
+      room,
+      "spectator",
+      "spec_dana",
+      "ready",
+      "https://example.com",
+      "",
+      baseCallbacks,
+    );
+    root.appendChild(spectatorLobby.element);
+
+    const claimCard = root.querySelector<HTMLElement>("#spectator-seat-claim-card")!;
+    const specCopyBtn = root.querySelector<HTMLButtonElement>("#btn-copy-invite")!;
+    const specInviteCol = specCopyBtn.closest<HTMLElement>(".lg\\:col-span-5")!;
+    const specRightCol = claimCard.closest<HTMLElement>(".lg\\:col-span-7")!;
+
+    expect(claimCard).not.toBeNull();
+    expect(specCopyBtn).not.toBeNull();
+    expect(
+      Boolean(claimCard.compareDocumentPosition(specCopyBtn) & Node.DOCUMENT_POSITION_FOLLOWING),
+    ).toBe(true);
+    for (const col of [specInviteCol, specRightCol]) {
+      expect(col.classList.contains("order-1")).toBe(false);
+      expect(col.classList.contains("order-2")).toBe(false);
+      expect(col.classList.contains("lg:order-none")).toBe(false);
+    }
+
+    spectatorLobby.dispose();
+    root.innerHTML = "";
+
+    for (const role of ["host", "player"] as const) {
+      const nonSpectatorLobby = createLobbyScreen(
+        room,
+        role,
+        role === "host" ? "p1" : "p2",
+        "ready",
+        "https://example.com",
+        "",
+        baseCallbacks,
+      );
+      root.appendChild(nonSpectatorLobby.element);
+
+      const copyBtn = root.querySelector<HTMLButtonElement>("#btn-copy-invite")!;
+      const inviteCol = copyBtn.closest<HTMLElement>(".lg\\:col-span-5")!;
+      const rightCol = root.querySelector<HTMLElement>(".lg\\:col-span-7")!;
+      const rightSections = Array.from(rightCol.querySelectorAll<HTMLElement>("section"));
+      const playersCard = rightSections[0]!;
+      const settingsCard = rightSections[1]!;
+
+      expect(rightSections.length).toBeGreaterThanOrEqual(2);
+      expect(
+        Boolean(copyBtn.compareDocumentPosition(playersCard) & Node.DOCUMENT_POSITION_FOLLOWING),
+      ).toBe(true);
+      expect(
+        Boolean(copyBtn.compareDocumentPosition(settingsCard) & Node.DOCUMENT_POSITION_FOLLOWING),
+      ).toBe(true);
+      for (const col of [inviteCol, rightCol]) {
+        expect(col.classList.contains("order-1")).toBe(false);
+        expect(col.classList.contains("order-2")).toBe(false);
+        expect(col.classList.contains("lg:order-none")).toBe(false);
+      }
+
+      nonSpectatorLobby.dispose();
+      root.innerHTML = "";
+    }
+  });
+
   it("host promotes spectator in unlocked open lobby and rejects locked, full, non-lobby, and kick-blocked claims", () => {
     type HostCbs = Parameters<typeof createHostTransport>[0];
     let capturedHostCallbacks: HostCbs | null = null;
@@ -22851,6 +22955,109 @@ describe("Wire reasonCode, transport errors, scoring recovery banner & fallback 
       dispose();
       root.remove();
       botsLoader.register(botsModule);
+    }
+  });
+
+  it("reports diagnostics for locale switch, lobby country bots/DB loads, and locale relocalization bots load rejections", async () => {
+    window.history.replaceState({}, "", "/");
+    localStorage.clear();
+    const records: DiagnosticRecord[] = [];
+    const unsubscribe = registerDiagnosticSink((record) => {
+      records.push(record);
+    });
+
+    const root = document.createElement("div");
+    document.body.appendChild(root);
+    const dispose = mountNamesisApp(root);
+
+    try {
+      // 1. User language switcher click rejection -> reports i18n.locale_load and keeps locale unchanged
+      expect(getLocale()).toBe("he");
+      vi.mocked(setLocale).mockRejectedValueOnce(new TypeError("Failed to fetch locale chunk"));
+      root.querySelector<HTMLButtonElement>("#btn-lang-switcher")!.click();
+      for (let i = 0; i < 6; i += 1) {
+        await Promise.resolve();
+      }
+      expect(getLocale()).toBe("he");
+      expect(records).toContainEqual(
+        expect.objectContaining({
+          scope: "i18n.locale_load",
+          metadata: expect.objectContaining({
+            failureStage: "locale_switch",
+            errorKind: "network",
+          }),
+        }),
+      );
+
+      // 2. Host lobby country switch -> both botsLoader.load() and ensureHostDb(US) reject
+      root.querySelector<HTMLButtonElement>("#btn-create-room")!.click();
+      root.querySelector<HTMLButtonElement>("#btn-add-bot")!.click();
+      for (let i = 0; i < 4; i += 1) {
+        await Promise.resolve();
+      }
+
+      records.length = 0;
+      botsLoader.reset();
+      const loadSpy = vi
+        .spyOn(botsLoader, "load")
+        .mockRejectedValueOnce(new Error("Country switch bots timeout"));
+      vi.mocked(getLoadedNamesDb).mockReturnValueOnce(null);
+      vi.mocked(loadNameDatabaseForCountry).mockRejectedValueOnce(
+        new TypeError("Failed to fetch US names DB"),
+      );
+
+      root.querySelector<HTMLButtonElement>("#btn-lobby-country-US")!.click();
+      for (let i = 0; i < 8; i += 1) {
+        await Promise.resolve();
+      }
+
+      expect(records).toContainEqual(
+        expect.objectContaining({
+          scope: "ui.bots_load",
+          metadata: expect.objectContaining({
+            failureStage: "country_relocalize",
+            country: "US",
+            errorKind: "timeout",
+          }),
+        }),
+      );
+      expect(records).toContainEqual(
+        expect.objectContaining({
+          scope: "ui.db_preload",
+          metadata: expect.objectContaining({
+            failureStage: "country_change",
+            country: "US",
+            errorKind: "network",
+          }),
+        }),
+      );
+
+      // 3. Locale change relocalizing bots in host lobby -> botsLoader.load() rejects
+      records.length = 0;
+      botsLoader.reset();
+      loadSpy.mockRejectedValueOnce(new Error("Locale relocalize bots timeout"));
+      await setLocale("en", { persist: false });
+      for (let i = 0; i < 8; i += 1) {
+        await Promise.resolve();
+      }
+
+      expect(records).toContainEqual(
+        expect.objectContaining({
+          scope: "ui.bots_load",
+          metadata: expect.objectContaining({
+            failureStage: "locale_relocalize",
+            errorKind: "timeout",
+          }),
+        }),
+      );
+    } finally {
+      unsubscribe();
+      dispose();
+      root.remove();
+      botsLoader.register(botsModule);
+      resetI18nForTests();
+      window.history.replaceState({}, "", "/");
+      localStorage.clear();
     }
   });
 

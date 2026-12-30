@@ -1139,7 +1139,11 @@ async function waitForFontsBestEffort(timeoutMs = 250): Promise<void> {
     return;
   }
   await Promise.race([
-    document.fonts.ready.then(() => undefined).catch(() => undefined),
+    document.fonts.ready
+      .then(() => undefined)
+      .catch(() => {
+        // benign-catch: font readiness wait is best-effort; canvas falls back to system fonts
+      }),
     new Promise<void>((resolve) => {
       setTimeout(resolve, timeoutMs);
     }),
