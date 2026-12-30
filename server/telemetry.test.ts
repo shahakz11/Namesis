@@ -2,8 +2,10 @@
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ALLOWED_DIAGNOSTIC_METADATA_KEYS as CLIENT_ALLOWED_DIAGNOSTIC_METADATA_KEYS } from "../src/telemetry/diagnostics.js";
 import { createAppServer } from "./index.js";
 import handleTelemetryRequest, {
+  ALLOWED_DIAGNOSTIC_METADATA_KEYS,
   MAX_TELEMETRY_BODY_BYTES,
   resetTelemetryRateLimitForTests,
   setTelemetryLogLevelForTests,
@@ -242,6 +244,125 @@ describe("server/telemetry ingestion handler", () => {
       now,
     });
     expect(recoveredRes.status).toBe(204);
+  });
+
+  it("accepts kind: diagnostic with validated scope, level, and allowlisted scrubbed metadata while returning 204", async () => {
+    expect(ALLOWED_DIAGNOSTIC_METADATA_KEYS).toEqual(CLIENT_ALLOWED_DIAGNOSTIC_METADATA_KEYS);
+
+    const logs: Array<{ line: string; record: TelemetryLogRecord }> = [];
+    setTelemetryLogSinkForTests((line, record) => {
+      logs.push({ line, record });
+    });
+
+    const diagPayload = {
+      v: 1,
+      kind: "diagnostic",
+      scope: "network.relay_post",
+      level: "warn",
+      name: "TypeError",
+      message: "Failed at https://namesis.app/join?room=ABCDE#frag with hostToken=htok_secret_123",
+      phase: "room:input",
+      release: "a1b2c3d4e5f6",
+      path: "/?room=ABCDE",
+      ts: 4321,
+      metadata: {
+        failureStage: "fetch",
+        country: "IL",
+        httpStatus: 503,
+        transportMode: "relay",
+        errorKind: "network",
+        recoverable: true,
+        reason: "redirect https://namesis.app/play?room=ABCDE&clientToken=ctok_meta_999",
+      },
+    };
+
+    const res = await handleTelemetryRequest(makeTelemetryRequest(diagPayload));
+    expect(res.status).toBe(204);
+    expect(res.headers.get("Cache-Control")).toBe("no-store");
+    expect(logs).toHaveLength(1);
+
+    const entry = logs[0]!;
+    expect(entry.record.event).toBe("telemetry.error");
+    expect(entry.record.kind).toBe("diagnostic");
+    expect(entry.record.scope).toBe("network.relay_post");
+    expect(entry.record.diagnosticLevel).toBe("warn");
+    expect(entry.record.phase).toBe("room:input");
+    expect(entry.record.release).toBe("a1b2c3d4e5f6");
+    expect(entry.record.path).toBe("/");
+    expect(entry.record.metadata).toEqual({
+      failureStage: "fetch",
+      country: "IL",
+      httpStatus: 503,
+      transportMode: "relay",
+      errorKind: "network",
+      recoverable: true,
+      reason: "redirect https://namesis.app/play",
+    });
+
+    expect(entry.line).not.toContain("ABCDE");
+    expect(entry.line).not.toContain("?room=");
+    expect(entry.line).not.toContain("htok_secret_123");
+    expect(entry.line).not.toContain("ctok_meta_999");
+  });
+
+  it("rejects kind: diagnostic with invalid scope, invalid level, unknown/prototype-pollution metadata keys, or non-flat metadata values", async () => {
+    const baseDiagnostic = {
+      v: 1,
+      kind: "diagnostic",
+      scope: "ui.db_preload",
+      level: "error",
+      name: "Error",
+      message: "DB chunk failed",
+      phase: "home",
+      release: "a1b2c3d4e5f6",
+    };
+
+    const invalidScopeRes = await handleTelemetryRequest(
+      makeTelemetryRequest({ ...baseDiagnostic, scope: "bad scope with spaces!" }),
+    );
+    expect(invalidScopeRes.status).toBe(400);
+    expect(await invalidScopeRes.json()).toEqual({ ok: false, error: "INVALID_SCOPE" });
+
+    const invalidLevelRes = await handleTelemetryRequest(
+      makeTelemetryRequest({ ...baseDiagnostic, level: "debug" }),
+    );
+    expect(invalidLevelRes.status).toBe(400);
+    expect(await invalidLevelRes.json()).toEqual({ ok: false, error: "INVALID_LEVEL" });
+
+    const unknownMetaKeyRes = await handleTelemetryRequest(
+      makeTelemetryRequest({
+        ...baseDiagnostic,
+        metadata: { failureStage: "fetch", nickname: "DanaSecret" },
+      }),
+    );
+    expect(unknownMetaKeyRes.status).toBe(400);
+    expect(await unknownMetaKeyRes.json()).toEqual({ ok: false, error: "INVALID_METADATA_KEY" });
+
+    const protoMetaKeyRaw = JSON.stringify(baseDiagnostic).replace(
+      /\}$/,
+      ',"metadata":{"__proto__":"polluted"}}',
+    );
+    const protoMetaKeyRes = await handleTelemetryRequest(makeTelemetryRequest(protoMetaKeyRaw));
+    expect(protoMetaKeyRes.status).toBe(400);
+    expect(await protoMetaKeyRes.json()).toEqual({ ok: false, error: "INVALID_METADATA_KEY" });
+
+    const nestedMetaValRes = await handleTelemetryRequest(
+      makeTelemetryRequest({
+        ...baseDiagnostic,
+        metadata: { failureStage: { nested: true } },
+      }),
+    );
+    expect(nestedMetaValRes.status).toBe(400);
+    expect(await nestedMetaValRes.json()).toEqual({ ok: false, error: "INVALID_METADATA_VALUE" });
+
+    const arrayMetaRes = await handleTelemetryRequest(
+      makeTelemetryRequest({
+        ...baseDiagnostic,
+        metadata: ["not-an-object"],
+      }),
+    );
+    expect(arrayMetaRes.status).toBe(400);
+    expect(await arrayMetaRes.json()).toEqual({ ok: false, error: "INVALID_METADATA" });
   });
 
   it("uses the right-most proxy-appended X-Forwarded-For IP rather than spoofed left-most entries", async () => {

@@ -7,14 +7,11 @@
  * - Automatic static live-chip strip fallback under `prefers-reduced-motion: reduce`
  */
 
-import { registerHeCatalog, type TranslationKey, t } from "@/i18n";
-import { deferredHeCatalog } from "@/i18n/deferredHe";
+import { type TranslationKey, t } from "@/i18n";
 import { type AvatarColor, REACTION_EMOJIS, type ReactionBurst, type ReactionEmoji } from "@/types";
 import { announcePolite } from "../announcer";
 import { el, isReducedMotion } from "../dom";
 import { AVATAR_COLOR_STYLES } from "./avatarBadge";
-
-registerHeCatalog(deferredHeCatalog);
 
 export const MAX_CONCURRENT_REACTION_NODES = 12;
 export const REACTION_ANNOUNCE_THROTTLE_MS = 1_500;

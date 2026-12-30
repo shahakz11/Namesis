@@ -44,17 +44,7 @@ import {
 import { DAILY_ARCHIVE_WINDOW_DAYS, getDailyArchiveDateKeys } from "@/engine/dailyArchive";
 import { buildDailyScorecardModel, shareOrDownloadScorecard } from "@/engine/scorecardImage";
 import { formatDailyShareSummary } from "@/engine/shareSummary";
-import {
-  formatRankOrdinal,
-  getLocale,
-  getLocaleDir,
-  registerHeCatalog,
-  type TranslationKey,
-  t,
-} from "@/i18n";
-import { deferredHeCatalog } from "@/i18n/deferredHe";
-
-registerHeCatalog(deferredHeCatalog);
+import { formatRankOrdinal, getLocale, getLocaleDir, type TranslationKey, t } from "@/i18n";
 
 import { computeDailyCareerStats } from "@/network/dailyStats";
 import {

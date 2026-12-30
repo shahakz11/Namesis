@@ -12,8 +12,6 @@
  *   and leak-free `dispose()`.
  */
 
-import { registerHeCatalog } from "@/i18n";
-import { deferredHeCatalog } from "@/i18n/deferredHe";
 import { classifyErrorKind, reportDiagnostic } from "@/telemetry/diagnostics";
 import type {
   AppRole,
@@ -81,8 +79,6 @@ import {
   sanitizeDiagnosticCode,
   teardownBroadcastChannel,
 } from "./transportHelpers";
-
-registerHeCatalog(deferredHeCatalog);
 
 export { INVALID_REJOIN_REASON };
 
@@ -1958,11 +1954,11 @@ export function createHostTransport(
         const boundId = requireBoundPlayer(msg.playerId, "Join the room before setting ready");
         if (!boundId) return;
         if (boundRoles.get(boundId) === "spectator") return;
-        if (latestRoom && latestRoom.phase !== "lobby") {
+        if (latestRoom && latestRoom.phase !== "lobby" && latestRoom.phase !== "podium") {
           sendReply({
             type: "ERROR",
             code: "READY_LOBBY_ONLY" satisfies HostErrorCode,
-            message: "Ready status can only be changed in the lobby",
+            message: "Ready status can only be changed in the lobby or on the podium",
           });
           return;
         }

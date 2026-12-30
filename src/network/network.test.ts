@@ -6082,7 +6082,7 @@ describe("network module", () => {
       expect(onClientSetReady).toHaveBeenCalledTimes(2);
       expect(onClientSetReady).toHaveBeenLastCalledWith("p_noa", false);
 
-      // Outside lobby phase -> returns READY_LOBBY_ONLY error
+      // Outside lobby/podium phases (input, results) -> returns READY_LOBBY_ONLY error
       host.broadcast(makeTestRoom({ code: "RDY01", phase: "input" }), sanitizeRoomForPeer);
       connNoa.simulateData({
         type: "SET_READY",
@@ -6091,6 +6091,41 @@ describe("network module", () => {
       });
       expect(connNoa.sent.at(-1)).toMatchObject({ type: "ERROR", code: "READY_LOBBY_ONLY" });
       expect(onClientSetReady).toHaveBeenCalledTimes(2);
+
+      host.broadcast(makeTestRoom({ code: "RDY01", phase: "results" }), sanitizeRoomForPeer);
+      connNoa.simulateData({
+        type: "SET_READY",
+        playerId: "p_noa",
+        ready: true,
+      });
+      expect(connNoa.sent.at(-1)).toMatchObject({ type: "ERROR", code: "READY_LOBBY_ONLY" });
+      expect(onClientSetReady).toHaveBeenCalledTimes(2);
+
+      // Valid SET_READY in podium succeeds for true and false
+      host.broadcast(makeTestRoom({ code: "RDY01", phase: "podium" }), sanitizeRoomForPeer);
+      connNoa.simulateData({
+        type: "SET_READY",
+        playerId: "p_noa",
+        ready: true,
+      });
+      expect(onClientSetReady).toHaveBeenCalledTimes(3);
+      expect(onClientSetReady).toHaveBeenLastCalledWith("p_noa", true);
+
+      connNoa.simulateData({
+        type: "SET_READY",
+        playerId: "p_noa",
+        ready: false,
+      });
+      expect(onClientSetReady).toHaveBeenCalledTimes(4);
+      expect(onClientSetReady).toHaveBeenLastCalledWith("p_noa", false);
+
+      // Spectator SET_READY in podium is silently ignored
+      connSpec.simulateData({
+        type: "SET_READY",
+        playerId: "spec_1",
+        ready: true,
+      });
+      expect(onClientSetReady).toHaveBeenCalledTimes(4);
 
       host.dispose();
     });

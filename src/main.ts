@@ -7,7 +7,12 @@ import {
   setLocale,
   type UiLocale,
 } from "@/i18n";
-import { classifyErrorKind, reportDiagnostic } from "@/telemetry/diagnostics";
+import {
+  classifyErrorKind,
+  type DiagnosticTelemetryOptions,
+  initDiagnosticTelemetry,
+  reportDiagnostic,
+} from "@/telemetry/diagnostics";
 import { reportClientError, type TelemetryErrorKind } from "@/telemetry/errorReporter";
 import { mountNamesisApp } from "@/ui/app";
 import { createPwaInstallController } from "@/ui/pwaInstall";
@@ -39,6 +44,7 @@ export interface BootstrapOptions {
   hasActiveUnpersistedSession?: () => boolean;
   registerServiceWorker?: () => Promise<ServiceWorkerRegistration | null>;
   swUpdate?: SwUpdateCoordinator;
+  diagnosticTelemetry?: DiagnosticTelemetryOptions;
 }
 
 export interface RegisterServiceWorkerOptions {
@@ -474,29 +480,11 @@ export function initAppBootstrap(options: BootstrapOptions = {}): () => void {
   const reload = options.reload ?? defaultReload;
   const pwaInstall = createPwaInstallController();
 
-  const tryCooldownGuardedReload = (): boolean => {
-    const now = Date.now();
-    const lastReloadAt = readPreloadReloadTimestamp();
-    if (
-      lastReloadAt !== null &&
-      now - lastReloadAt >= 0 &&
-      now - lastReloadAt < PRELOAD_RELOAD_COOLDOWN_MS
-    ) {
-      return false;
-    }
-    if (!writePreloadReloadTimestamp(now)) {
-      return false;
-    }
-    reload();
-    return true;
-  };
-
   const ownsSwUpdate = !options.swUpdate;
   const swUpdate =
     options.swUpdate ??
     createSwUpdateCoordinator({
       reload,
-      fallbackReload: tryCooldownGuardedReload,
     });
   const mount =
     options.mount ??
@@ -508,6 +496,9 @@ export function initAppBootstrap(options: BootstrapOptions = {}): () => void {
   let isDisposed = false;
   let unmountApp: BootstrapMountCleanup | null = null;
   let disposeRum: (() => void) | null = null;
+  let disposeDiagnosticSink: (() => void) | null = initDiagnosticTelemetry(
+    options.diagnosticTelemetry,
+  );
   let preloadGuardClearTimer: number | null = null;
   let swRegistration: ServiceWorkerRegistration | null = null;
 
@@ -737,6 +728,8 @@ export function initAppBootstrap(options: BootstrapOptions = {}): () => void {
     }
     disposeRum?.();
     disposeRum = null;
+    disposeDiagnosticSink?.();
+    disposeDiagnosticSink = null;
     unmountApp?.();
     unmountApp = null;
     pwaInstall.dispose();

@@ -15,8 +15,10 @@ import {
   getLocale,
   getLocaleDir,
   getNumberLocale,
+  hasTranslationKey,
   initI18n,
   isDeferredEnglishCatalogLoaded,
+  isDeferredHebrewCatalogLoaded,
   isEnglishCatalogLoaded,
   registerHeCatalog,
   resetI18nForTests,
@@ -37,6 +39,7 @@ import {
   extractLocaleFromUrl,
   loadUiLanguage,
   recordDailyChallengeResult,
+  recordSoloGameResult,
   saveUiLanguage,
   UI_LANG_STORAGE_KEY,
 } from "@/network";
@@ -1121,6 +1124,116 @@ describe("Dynamic active UI locale resolution across app, screens, modals, and c
       expect(freshI18n.t("title.roundOf", { round: 2, roundsCount: 5 })).toBe("Round 2 of 5");
     } finally {
       vi.doUnmock("@/i18n/deferredEn");
+      vi.resetModules();
+    }
+  });
+
+  it("keeps deferredHe unloaded during English sessions even when lazy UI mounts and recognizes loaded deferred English keys", async () => {
+    resetI18nForTests({ clearCatalogCache: true, clearExtraHeCatalog: true });
+    try {
+      await setLocale("en", { persist: false });
+      recordSoloGameResult({
+        score: 320,
+        won: true,
+        rarestName: { name: "Calliope", count: 6098 },
+      });
+
+      cleanup = mountNamesisApp(root);
+
+      // Returning solo player loads soloCareerStrip in English without fetching deferredHe
+      await vi.waitFor(() => {
+        expect(root.querySelector("#home-solo-stats-strip")).not.toBeNull();
+      });
+      expect(isDeferredEnglishCatalogLoaded()).toBe(true);
+      expect(isDeferredHebrewCatalogLoaded()).toBe(false);
+      expect(hasTranslationKey("title.roundOf")).toBe(true);
+
+      // Opening a modal in English also never loads deferredHe
+      root.querySelector<HTMLButtonElement>("#btn-how-to-play")?.click();
+      await vi.waitFor(() => {
+        expect(root.querySelector("#modal-how-to-play")).not.toBeNull();
+      });
+      expect(isDeferredHebrewCatalogLoaded()).toBe(false);
+      expect(root.querySelector("#modal-how-to-play")?.textContent).toContain(
+        "How to Play Namesis",
+      );
+    } finally {
+      registerHeCatalog(deferredHeCatalog);
+    }
+  });
+
+  it("defers deferredHe at Hebrew Home boot and loads it on demand for deferred UI", async () => {
+    resetI18nForTests({ clearCatalogCache: true, clearExtraHeCatalog: true });
+    try {
+      expect(getLocale()).toBe("he");
+      expect(isDeferredHebrewCatalogLoaded()).toBe(false);
+      expect(tLocale("he", "title.roundOf", { round: 2, roundsCount: 5 })).toBe("title.roundOf");
+
+      cleanup = mountNamesisApp(root);
+      expect(isDeferredHebrewCatalogLoaded()).toBe(false);
+
+      // Opening a cached deferred modal in Hebrew awaits deferredHe before mounting
+      root.querySelector<HTMLButtonElement>("#btn-how-to-play")?.click();
+      await vi.waitFor(() => {
+        expect(root.querySelector("#modal-how-to-play")).not.toBeNull();
+      });
+      expect(isDeferredHebrewCatalogLoaded()).toBe(true);
+      expect(t("title.roundOf", { round: 2, roundsCount: 5 })).toBe("סיבוב 2 מתוך 5");
+    } finally {
+      registerHeCatalog(deferredHeCatalog);
+    }
+  });
+
+  it("loads deferredHe when switching live from English to Hebrew with open deferred UI", async () => {
+    resetI18nForTests({ clearCatalogCache: true, clearExtraHeCatalog: true });
+    try {
+      await setLocale("en", { persist: false });
+      cleanup = mountNamesisApp(root);
+
+      // Start Solo room in English (deferredHe not loaded yet)
+      root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")?.click();
+      await vi.waitFor(() => {
+        expect(root.querySelector("#btn-mode-custom")).not.toBeNull();
+      });
+      expect(isDeferredEnglishCatalogLoaded()).toBe(true);
+      expect(isDeferredHebrewCatalogLoaded()).toBe(false);
+
+      // Switch live to Hebrew via the top-bar switcher while in room screen
+      root.querySelector<HTMLButtonElement>("#btn-lang-switcher")?.click();
+      await vi.waitFor(() => {
+        expect(getLocale()).toBe("he");
+        expect(isDeferredHebrewCatalogLoaded()).toBe(true);
+        expect(root.textContent).toContain("משחק יחיד מול בוטים");
+      });
+      expect(t("title.soloLobby")).toBe("משחק יחיד");
+    } finally {
+      registerHeCatalog(deferredHeCatalog);
+    }
+  });
+
+  it("retries ensureDeferredHebrewCatalog cleanly after a transient import failure", async () => {
+    vi.resetModules();
+    vi.doMock("@/i18n/deferredHe", () => {
+      throw new Error("Simulated deferredHe chunk network error");
+    });
+
+    try {
+      const freshI18n = await import("@/i18n");
+      freshI18n.resetI18nForTests({ clearCatalogCache: true, clearExtraHeCatalog: true });
+
+      expect(freshI18n.getLocale()).toBe("he");
+      expect(freshI18n.isDeferredHebrewCatalogLoaded()).toBe(false);
+
+      await expect(freshI18n.ensureDeferredHebrewCatalog()).rejects.toThrow();
+      expect(freshI18n.isDeferredHebrewCatalogLoaded()).toBe(false);
+
+      // Subsequent attempt retries cleanly and resolves once the module is reachable again
+      vi.doUnmock("@/i18n/deferredHe");
+      await freshI18n.ensureDeferredHebrewCatalog();
+      expect(freshI18n.isDeferredHebrewCatalogLoaded()).toBe(true);
+      expect(freshI18n.t("title.roundOf", { round: 2, roundsCount: 5 })).toBe("סיבוב 2 מתוך 5");
+    } finally {
+      vi.doUnmock("@/i18n/deferredHe");
       vi.resetModules();
     }
   });
