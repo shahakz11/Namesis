@@ -182,24 +182,14 @@ function parseRoomCode(raw: string | null): string | null {
   return trimmed.toUpperCase();
 }
 
-function sanitizeChallengerName(raw: string | null): string | null | undefined {
+function sanitizePreviewLabel(raw: string | null, maxLength: number): string | null | undefined {
   if (raw === null) return undefined;
   if (UNSAFE_CHALLENGER_NAME_PATTERN.test(raw)) {
     return null;
   }
   const collapsed = raw.replace(/\s+/g, " ").trim();
   if (!collapsed) return undefined;
-  return collapsed.slice(0, MAX_CHALLENGER_NAME_LENGTH);
-}
-
-function sanitizeRulePresetName(raw: string | null): string | null | undefined {
-  if (raw === null) return undefined;
-  if (UNSAFE_CHALLENGER_NAME_PATTERN.test(raw)) {
-    return null;
-  }
-  const collapsed = raw.replace(/\s+/g, " ").trim();
-  if (!collapsed) return undefined;
-  return collapsed.slice(0, MAX_RULE_PRESET_NAME_LENGTH);
+  return collapsed.slice(0, maxLength);
 }
 
 function countMaskBits(mask: number): number {
@@ -233,7 +223,7 @@ function parseRulePreset(searchParams: URLSearchParams): ParsedRulePresetParams 
     return null;
   }
 
-  const safeName = sanitizeRulePresetName(searchParams.get("n"));
+  const safeName = sanitizePreviewLabel(searchParams.get("n"), MAX_RULE_PRESET_NAME_LENGTH);
   if (safeName === null) {
     return null;
   }
@@ -268,7 +258,7 @@ function parseDailyChallenge(searchParams: URLSearchParams): ParsedDailyChalleng
     return null;
   }
 
-  const safeBy = sanitizeChallengerName(searchParams.get("by"));
+  const safeBy = sanitizePreviewLabel(searchParams.get("by"), MAX_CHALLENGER_NAME_LENGTH);
   if (safeBy === null) {
     return null;
   }
@@ -296,6 +286,46 @@ const IMAGE_ALT_EN =
 const IMAGE_ALT_HE =
   "Namesis — משחק מסיבות בזמן אמת לבחירת השם הכי נדיר | Real-time rare names party game";
 
+interface SocialPreviewMetadataInput {
+  readonly origin: string;
+  readonly locale: SocialLocale;
+  readonly title: string;
+  readonly description: string;
+  readonly ogUrl: string;
+  readonly canonicalUrl?: string;
+}
+
+function createSocialPreviewMetadata({
+  origin,
+  locale,
+  title,
+  description,
+  ogUrl,
+  canonicalUrl = `${origin}/`,
+}: SocialPreviewMetadataInput): SocialPreviewMetadata {
+  const isEnglish = locale === "en";
+  const imageUrl = `${origin}/${isEnglish ? "og-image-en.jpg" : "og-image.jpg"}`;
+  const imageAlt = isEnglish ? IMAGE_ALT_EN : IMAGE_ALT_HE;
+
+  return {
+    locale,
+    title,
+    description,
+    canonicalUrl,
+    ogUrl,
+    ogLocale: isEnglish ? "en_US" : "he_IL",
+    ogLocaleAlternate: isEnglish ? "he_IL" : "en_US",
+    ogTitle: title,
+    ogDescription: description,
+    ogImageUrl: imageUrl,
+    ogImageAlt: imageAlt,
+    twitterTitle: title,
+    twitterDescription: description,
+    twitterImageUrl: imageUrl,
+    twitterImageAlt: imageAlt,
+  };
+}
+
 /**
  * Builds localized social preview metadata for validated query parameters.
  * Returns `null` when no recognized dynamic preview parameters are present so
@@ -312,8 +342,6 @@ export function buildSocialPreviewMetadata(
     const { dateKey, country, targetScore, challengerName } = parsed.daily;
     const locale: SocialLocale = parsed.lang ?? (country === "US" ? "en" : "he");
     const isEnglish = locale === "en";
-    const imageUrl = `${origin}/${isEnglish ? "og-image-en.jpg" : "og-image.jpg"}`;
-    const imageAlt = isEnglish ? IMAGE_ALT_EN : IMAGE_ALT_HE;
 
     const ogSearch = new URLSearchParams();
     ogSearch.set("daily", dateKey);
@@ -346,31 +374,19 @@ export function buildSocialPreviewMetadata(
         ? `${challengerName} צבר/ה ${targetScore} נקודות באתגר היומי (${countryLabelHe}, ${dateKey}). בחרו את השמות הפרטיים הכי נדירים ב-5 סיבובים ונסו לנצח!`
         : `האם תצליחו לעקוף ${targetScore} נקודות באתגר היומי (${countryLabelHe}, ${dateKey})? בחרו את השמות הפרטיים הכי נדירים ב-5 סיבובים!`;
 
-    return {
+    return createSocialPreviewMetadata({
+      origin,
       locale,
       title,
       description,
-      canonicalUrl: rootUrl,
       ogUrl,
-      ogLocale: isEnglish ? "en_US" : "he_IL",
-      ogLocaleAlternate: isEnglish ? "he_IL" : "en_US",
-      ogTitle: title,
-      ogDescription: description,
-      ogImageUrl: imageUrl,
-      ogImageAlt: imageAlt,
-      twitterTitle: title,
-      twitterDescription: description,
-      twitterImageUrl: imageUrl,
-      twitterImageAlt: imageAlt,
-    };
+    });
   }
 
   if (parsed.preset) {
     const { maskHex, country, ruleCount, name } = parsed.preset;
     const locale: SocialLocale = parsed.lang ?? (country === "US" ? "en" : "he");
     const isEnglish = locale === "en";
-    const imageUrl = `${origin}/${isEnglish ? "og-image-en.jpg" : "og-image.jpg"}`;
-    const imageAlt = isEnglish ? IMAGE_ALT_EN : IMAGE_ALT_HE;
 
     const ogSearch = new URLSearchParams();
     ogSearch.set("preset", maskHex);
@@ -404,31 +420,19 @@ export function buildSocialPreviewMetadata(
         ? `שחקו בחבילת החוקים "${name}" ב-Namesis עם ${ruleCountHe} למאגר ${countryLabelHe}. פתחו את הקישור כדי לטעון את החוקים בלחיצה אחת!`
         : `שחקו בחבילת חוקים מותאמת ב-Namesis עם ${ruleCountHe} למאגר ${countryLabelHe}. פתחו את הקישור כדי לטעון את החוקים בלחיצה אחת!`;
 
-    return {
+    return createSocialPreviewMetadata({
+      origin,
       locale,
       title,
       description,
-      canonicalUrl: rootUrl,
       ogUrl,
-      ogLocale: isEnglish ? "en_US" : "he_IL",
-      ogLocaleAlternate: isEnglish ? "he_IL" : "en_US",
-      ogTitle: title,
-      ogDescription: description,
-      ogImageUrl: imageUrl,
-      ogImageAlt: imageAlt,
-      twitterTitle: title,
-      twitterDescription: description,
-      twitterImageUrl: imageUrl,
-      twitterImageAlt: imageAlt,
-    };
+    });
   }
 
   if (parsed.roomCode) {
     const roomCode = parsed.roomCode;
     const locale: SocialLocale = parsed.lang ?? (parsed.country === "US" ? "en" : "he");
     const isEnglish = locale === "en";
-    const imageUrl = `${origin}/${isEnglish ? "og-image-en.jpg" : "og-image.jpg"}`;
-    const imageAlt = isEnglish ? IMAGE_ALT_EN : IMAGE_ALT_HE;
 
     const ogSearch = new URLSearchParams();
     ogSearch.set("room", roomCode);
@@ -448,30 +452,18 @@ export function buildSocialPreviewMetadata(
       ? `You're invited to live multiplayer room ${roomCode} on Namesis! Pick the rarest real first names across 5 timed rounds — duplicate guesses score 0.`
       : `הוזמנתם לחדר ${roomCode} בזמן אמת ב-Namesis! בחרו את השם הפרטי הכי נדיר ב-5 סיבובים קצובים בזמן — כפילות מעניקה 0 נקודות.`;
 
-    return {
+    return createSocialPreviewMetadata({
+      origin,
       locale,
       title,
       description,
-      canonicalUrl: rootUrl,
       ogUrl,
-      ogLocale: isEnglish ? "en_US" : "he_IL",
-      ogLocaleAlternate: isEnglish ? "he_IL" : "en_US",
-      ogTitle: title,
-      ogDescription: description,
-      ogImageUrl: imageUrl,
-      ogImageAlt: imageAlt,
-      twitterTitle: title,
-      twitterDescription: description,
-      twitterImageUrl: imageUrl,
-      twitterImageAlt: imageAlt,
-    };
+    });
   }
 
   if (parsed.lang === "en" || parsed.country === "US") {
     const isEnglish = parsed.lang !== "he";
     const locale: SocialLocale = isEnglish ? "en" : "he";
-    const imageUrl = `${origin}/${isEnglish ? "og-image-en.jpg" : "og-image.jpg"}`;
-    const imageAlt = isEnglish ? IMAGE_ALT_EN : IMAGE_ALT_HE;
 
     const selfSearch = new URLSearchParams();
     if (parsed.country === "US") {
@@ -497,23 +489,14 @@ export function buildSocialPreviewMetadata(
         : "Real-time multiplayer rare names party game. Pick the rarest real first name across 5 timed rounds and beat your friends — duplicate guesses score 0!"
       : "משחק מסיבות בזמן אמת עם מאגר השמות הרשמי של ארה״ב (SSA) — בחרו את השם הפרטי הכי נדיר ונצחו את החברים!";
 
-    return {
+    return createSocialPreviewMetadata({
+      origin,
       locale,
       title,
       description,
       canonicalUrl,
       ogUrl: selfUrl,
-      ogLocale: isEnglish ? "en_US" : "he_IL",
-      ogLocaleAlternate: isEnglish ? "he_IL" : "en_US",
-      ogTitle: title,
-      ogDescription: description,
-      ogImageUrl: imageUrl,
-      ogImageAlt: imageAlt,
-      twitterTitle: title,
-      twitterDescription: description,
-      twitterImageUrl: imageUrl,
-      twitterImageAlt: imageAlt,
-    };
+    });
   }
 
   return null;
