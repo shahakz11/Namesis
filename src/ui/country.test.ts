@@ -20,7 +20,7 @@ import {
   __resetUsNameDatabaseForTests,
 } from "@/engine/database";
 import * as roomEngine from "@/engine/room";
-import { resetI18nForTests, setLocale } from "@/i18n";
+import { resetI18nForTests, setLocale, t } from "@/i18n";
 import {
   recordDailyChallengeResult,
   recordSoloGameResult,
@@ -30,9 +30,11 @@ import { HOME_COUNTRY_STORAGE_KEY, UI_LANG_STORAGE_KEY } from "@/network/storage
 import { DEFAULT_GAME_SETTINGS, isValidRoomState, type RoundResult } from "@/types";
 import { mountNamesisApp } from "./app";
 import {
-  applyCountryTextAttributes,
-  createCountryTextSpan,
-  isolateCountryText,
+  applyCountryNameAttributes,
+  applyUiLocaleAttributes,
+  createCountryNameSpan,
+  isolateCountryNameText,
+  isolateUiLocaleText,
   renderCanonicalizedName,
 } from "./bidi";
 import { buildNameInsightsBody, createNameInsightsCard } from "./components/nameInsightsCard";
@@ -435,22 +437,23 @@ describe("Country setting, validation, selectors, LTR input, and dynamic dataset
       expect(guessInput?.getAttribute("placeholder")).toBe("הקלידו שם פרטי באנגלית...");
       expect(guessLabel).not.toBeNull();
       expect(guessLabel?.textContent).toBe("הקלידו שם פרטי באנגלית");
-      expect(guessLabel?.getAttribute("lang")).toBe("en");
+      expect(guessLabel?.getAttribute("dir")).toBe("rtl");
+      expect(guessLabel?.getAttribute("lang")).toBe("he");
 
-      // Round 1 US open constraint banner has English title + English subtitle with dir="ltr" lang="en"
+      // Round 1 US open constraint banner follows active UI locale ("he") while #inp-guess stays LTR "en"
       const bannerH1 = root.querySelector<HTMLElement>("section h1");
       const bannerP = root.querySelector<HTMLElement>("section p");
       expect(bannerH1?.textContent).toBe("No Restriction");
-      expect(bannerH1?.getAttribute("dir")).toBe("ltr");
-      expect(bannerH1?.getAttribute("lang")).toBe("en");
+      expect(bannerH1?.getAttribute("dir")).toBe("rtl");
+      expect(bannerH1?.getAttribute("lang")).toBe("he");
       expect(bannerP?.textContent).toBe("כל שם פרטי אמריקאי תקף");
-      expect(bannerP?.getAttribute("dir")).toBe("ltr");
-      expect(bannerP?.getAttribute("lang")).toBe("en");
+      expect(bannerP?.getAttribute("dir")).toBe("rtl");
+      expect(bannerP?.getAttribute("lang")).toBe("he");
 
-      // #live-constraint-feedback carries dir="ltr" and lang="en" in US mode
+      // #live-constraint-feedback follows active UI locale ("he") in US mode
       const liveFeedback = root.querySelector<HTMLElement>("#live-constraint-feedback");
-      expect(liveFeedback?.getAttribute("dir")).toBe("ltr");
-      expect(liveFeedback?.getAttribute("lang")).toBe("en");
+      expect(liveFeedback?.getAttribute("dir")).toBe("rtl");
+      expect(liveFeedback?.getAttribute("lang")).toBe("he");
 
       // English live validation allows valid English names and rejects Hebrew
       expect(validateLiveInput("Calliope", "none", "US").canSubmit).toBe(true);
@@ -534,11 +537,12 @@ describe("Country setting, validation, selectors, LTR input, and dynamic dataset
       const rebuiltInput = root.querySelector<HTMLInputElement>("#inp-guess");
       const rebuiltFeedback = root.querySelector<HTMLElement>("#live-constraint-feedback");
       expect(rebuiltLabel?.textContent).toBe("הקלידו שם פרטי באנגלית");
-      expect(rebuiltLabel?.getAttribute("lang")).toBe("en");
+      expect(rebuiltLabel?.getAttribute("dir")).toBe("rtl");
+      expect(rebuiltLabel?.getAttribute("lang")).toBe("he");
       expect(rebuiltInput?.getAttribute("dir")).toBe("ltr");
       expect(rebuiltInput?.getAttribute("lang")).toBe("en");
-      expect(rebuiltFeedback?.getAttribute("dir")).toBe("ltr");
-      expect(rebuiltFeedback?.getAttribute("lang")).toBe("en");
+      expect(rebuiltFeedback?.getAttribute("dir")).toBe("rtl");
+      expect(rebuiltFeedback?.getAttribute("lang")).toBe("he");
 
       view.dispose();
     });
@@ -669,21 +673,34 @@ describe("Country setting, validation, selectors, LTR input, and dynamic dataset
   describe("Shared bidi helpers, WCAG 3.1.2 lang='en' scoping, and canonicalized arrows", () => {
     it("applies and resets dir/lang attributes and renders directional canonicalized arrows", () => {
       const el = document.createElement("div");
-      applyCountryTextAttributes(el, "US");
+      applyCountryNameAttributes(el, "US");
       expect(el.getAttribute("dir")).toBe("ltr");
       expect(el.getAttribute("lang")).toBe("en");
 
       // Switching back to IL clears stale lang="en" and restores dir="rtl"
-      applyCountryTextAttributes(el, "IL");
+      applyCountryNameAttributes(el, "IL");
       expect(el.getAttribute("dir")).toBe("rtl");
       expect(el.getAttribute("lang")).toBe("he");
 
-      const span = createCountryTextSpan("Starts with A", "US");
+      // UI-locale helpers derive dir/lang from active UiLocale independently of country
+      applyUiLocaleAttributes(el, "en");
+      expect(el.getAttribute("dir")).toBe("ltr");
+      expect(el.getAttribute("lang")).toBe("en");
+      applyUiLocaleAttributes(el, "he");
+      expect(el.getAttribute("dir")).toBe("rtl");
+      expect(el.getAttribute("lang")).toBe("he");
+
+      const uiBdi = isolateUiLocaleText("מתחיל באות A", "he");
+      expect(uiBdi.tagName).toBe("BDI");
+      expect(uiBdi.getAttribute("dir")).toBe("rtl");
+      expect(uiBdi.getAttribute("lang")).toBe("he");
+
+      const span = createCountryNameSpan("Zephaniah", "US");
       expect(span.tagName).toBe("SPAN");
       expect(span.getAttribute("dir")).toBe("ltr");
       expect(span.getAttribute("lang")).toBe("en");
 
-      const bdi = isolateCountryText("Official U.S. SSA Data (1880–2025)", "US");
+      const bdi = isolateCountryNameText("Zephaniah", "US");
       expect(bdi.tagName).toBe("BDI");
       expect(bdi.getAttribute("dir")).toBe("ltr");
       expect(bdi.getAttribute("lang")).toBe("en");
@@ -749,8 +766,8 @@ describe("Country setting, validation, selectors, LTR input, and dynamic dataset
       );
       expect(usRuleCards.length).toBeGreaterThan(0);
       for (const card of usRuleCards) {
-        expect(card.getAttribute("dir")).toBe("ltr");
-        expect(card.getAttribute("lang")).toBe("en");
+        expect(card.getAttribute("dir")).toBe("rtl");
+        expect(card.getAttribute("lang")).toBe("he");
       }
 
       // Switch host lobby back to IL -> clears lang="en" and restores dir="rtl"
@@ -794,8 +811,8 @@ describe("Country setting, validation, selectors, LTR input, and dynamic dataset
       const summary = root.querySelector<HTMLElement>("#guest-custom-rules-summary");
       expect(summary?.getAttribute("lang")).toBeNull();
       const summaryBdi = summary?.querySelector<HTMLElement>("bdi");
-      expect(summaryBdi?.getAttribute("dir")).toBe("ltr");
-      expect(summaryBdi?.getAttribute("lang")).toBe("en");
+      expect(summaryBdi?.getAttribute("dir")).toBe("rtl");
+      expect(summaryBdi?.getAttribute("lang")).toBe("he");
       expect(summaryBdi?.textContent).toContain("Starts with A");
 
       room.settings.country = "IL";
@@ -817,10 +834,10 @@ describe("Country setting, validation, selectors, LTR input, and dynamic dataset
       root.replaceChildren(countdown.element);
       const cdH1 = root.querySelector<HTMLElement>("section h1");
       const cdP = root.querySelector<HTMLElement>("section p");
-      expect(cdH1?.getAttribute("dir")).toBe("ltr");
-      expect(cdH1?.getAttribute("lang")).toBe("en");
-      expect(cdP?.getAttribute("dir")).toBe("ltr");
-      expect(cdP?.getAttribute("lang")).toBe("en");
+      expect(cdH1?.getAttribute("dir")).toBe("rtl");
+      expect(cdH1?.getAttribute("lang")).toBe("he");
+      expect(cdP?.getAttribute("dir")).toBe("rtl");
+      expect(cdP?.getAttribute("lang")).toBe("he");
 
       // 2. Results screen (canonicalized arrow + isolated constraint label)
       room.phase = "results";
@@ -861,9 +878,9 @@ describe("Country setting, validation, selectors, LTR input, and dynamic dataset
       });
       root.replaceChildren(resultsView.element);
 
-      const headerBdi = root.querySelector<HTMLElement>('bdi[lang="en"]');
+      const headerBdi = root.querySelector<HTMLElement>('bdi[lang="he"]');
       expect(headerBdi).not.toBeNull();
-      expect(headerBdi?.getAttribute("dir")).toBe("ltr");
+      expect(headerBdi?.getAttribute("dir")).toBe("rtl");
       expect(headerBdi?.textContent).toBe("Starts with A");
 
       const allEnBdi = Array.from(root.querySelectorAll<HTMLElement>('bdi[lang="en"]'));
@@ -903,9 +920,9 @@ describe("Country setting, validation, selectors, LTR input, and dynamic dataset
       );
       expect(podiumCanon).toBeDefined();
       const constraintBadge = Array.from(
-        root.querySelectorAll<HTMLElement>('span[lang="en"]'),
+        root.querySelectorAll<HTMLElement>('span[lang="he"]'),
       ).find((node) => node.textContent === "מתחיל באות A");
-      expect(constraintBadge?.getAttribute("dir")).toBe("ltr");
+      expect(constraintBadge?.getAttribute("dir")).toBe("rtl");
       const tzSpan = Array.from(root.querySelectorAll<HTMLElement>('span[lang="he"]')).find(
         (node) => Boolean(node.textContent?.startsWith("(")),
       );
@@ -960,7 +977,13 @@ describe("Country setting, validation, selectors, LTR input, and dynamic dataset
       expect(h2Bdi?.textContent).toBe("Zephaniah");
 
       const switcherGroup = insightsCard.element.querySelector<HTMLElement>('[role="group"]');
-      expect(switcherGroup?.getAttribute("lang")).toBe("en");
+      expect(switcherGroup?.getAttribute("lang")).toBeNull();
+      const switcherBtns = switcherGroup?.querySelectorAll<HTMLButtonElement>("button") ?? [];
+      expect(switcherBtns.length).toBe(2);
+      for (const btn of switcherBtns) {
+        expect(btn.getAttribute("dir")).toBe("ltr");
+        expect(btn.getAttribute("lang")).toBe("en");
+      }
 
       await vi.waitFor(() => {
         const loaded = insightsCard.element.querySelector<HTMLElement>(
@@ -1226,6 +1249,159 @@ describe("Country setting, validation, selectors, LTR input, and dynamic dataset
         });
       } finally {
         dispose();
+      }
+    });
+  });
+
+  describe("Offline US dataset load errors and reconnect retry recovery", () => {
+    it("shows localized offline toast in Hebrew and English when US dataset fails offline and recovers cleanly after reconnecting", async () => {
+      const originalOnLineDesc = Object.getOwnPropertyDescriptor(Navigator.prototype, "onLine");
+      const setBrowserOnline = (online: boolean): void => {
+        Object.defineProperty(navigator, "onLine", {
+          configurable: true,
+          get: () => online,
+        });
+        window.dispatchEvent(new Event(online ? "online" : "offline"));
+      };
+
+      try {
+        for (const locale of ["he", "en"] as const) {
+          localStorage.clear();
+          window.history.replaceState({}, "", "/");
+          await setLocale(locale, { persist: false });
+          __resetLoadedNamesDbForTests("US");
+          let failUsLoad = true;
+          let loadAttempts = 0;
+          __resetUsNameDatabaseForTests(async () => {
+            loadAttempts += 1;
+            if (failUsLoad) {
+              throw new Error("ChunkLoadError: offline");
+            }
+            return { James: 5250000, Zephaniah: 12 };
+          });
+
+          setBrowserOnline(false);
+          const dispose = mountNamesisApp(root);
+          try {
+            // Start Solo session (IL by default), then switch to USA in lobby while offline
+            root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")!.click();
+            await vi.waitFor(() => {
+              expect(root.querySelector("#btn-lobby-country-US")).not.toBeNull();
+            });
+            root.querySelector<HTMLButtonElement>("#btn-lobby-country-US")!.click();
+
+            await vi.waitFor(() => {
+              const toastsText = root.querySelector("#toast-banner")?.textContent ?? "";
+              expect(toastsText).toContain(t("app.namesDbOfflineErr"));
+            });
+            expect(loadAttempts).toBe(1);
+
+            // Reconnect and switch IL -> US to retry loading without page reload
+            failUsLoad = false;
+            setBrowserOnline(true);
+            root.querySelector<HTMLButtonElement>("#btn-lobby-country-IL")!.click();
+            root.querySelector<HTMLButtonElement>("#btn-lobby-country-US")!.click();
+
+            await vi.waitFor(() => {
+              expect(loadAttempts).toBe(2);
+            });
+            const db = await loadNameDatabaseForCountry("US");
+            expect(db.lookup("Zephaniah").count).toBe(12);
+          } finally {
+            dispose();
+          }
+        }
+      } finally {
+        __resetLoadedNamesDbForTests("US");
+        __resetUsNameDatabaseForTests(null);
+        resetI18nForTests();
+        if (originalOnLineDesc) {
+          Object.defineProperty(Navigator.prototype, "onLine", originalOnLineDesc);
+        } else {
+          Object.defineProperty(navigator, "onLine", {
+            configurable: true,
+            get: () => true,
+          });
+        }
+      }
+    });
+
+    it("renders offline-specific scoring database load error in Hebrew and English when offline", async () => {
+      try {
+        for (const locale of ["he", "en"] as const) {
+          await setLocale(locale, { persist: false });
+          const room = createRoomState("OFFUS", { country: "US", hostPlays: true });
+          room.phase = "finalizing";
+          room.round = 1;
+          room.players["p_host"] = {
+            id: "p_host",
+            nickname: "Alex",
+            score: 0,
+            isBot: false,
+            isHost: true,
+            connected: true,
+            streak: 0,
+            validRounds: 0,
+            firstPlaceCount: 0,
+            bestRarityCount: null,
+            joinedMidRound: false,
+          };
+          room.submissions[1] = {
+            p_host: {
+              playerId: "p_host",
+              rawName: "Zephaniah",
+              normalizedName: "zephaniah",
+              submittedAt: Date.now(),
+            },
+          };
+          room.scoringError = {
+            kind: "db_load_failed",
+            message: t("se.dbOffline"),
+            occurredAt: Date.now(),
+          };
+
+          const offlineView = createInputScreen(
+            room,
+            "host",
+            "p_host",
+            {
+              onSubmitGuess: vi.fn(() => true),
+              onFinishRoundEarly: vi.fn(),
+              onKickPlayer: vi.fn(),
+              onRetryScoring: vi.fn(),
+              onSkipRound: vi.fn(),
+            },
+            { soloMode: true, locale, isOffline: () => true },
+          );
+          const offlineBanner =
+            offlineView.element.querySelector<HTMLElement>("#scoring-error-banner")!;
+          expect(offlineBanner.hidden).toBe(false);
+          expect(offlineBanner.textContent).toContain(t("se.dbOffline"));
+          if (locale === "en") {
+            expect(offlineBanner.textContent).not.toMatch(/[\u0590-\u05FF]/);
+          }
+          offlineView.dispose();
+
+          const onlineView = createInputScreen(
+            room,
+            "host",
+            "p_host",
+            {
+              onSubmitGuess: vi.fn(() => true),
+              onFinishRoundEarly: vi.fn(),
+              onKickPlayer: vi.fn(),
+              onRetryScoring: vi.fn(),
+              onSkipRound: vi.fn(),
+            },
+            { soloMode: true, locale, isOffline: () => false },
+          );
+          const onlineBanner =
+            onlineView.element.querySelector<HTMLElement>("#scoring-error-banner")!;
+          expect(onlineBanner.textContent).toContain(t("se.db"));
+          onlineView.dispose();
+        }
+      } finally {
+        resetI18nForTests();
       }
     });
   });
