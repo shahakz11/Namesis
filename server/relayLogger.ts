@@ -1,7 +1,8 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { createStructuredLogger, type LogLevel } from "./logger.js";
 
-export type RelayLogLevel = "debug" | "info" | "warn" | "error" | "silent";
+export type RelayLogLevel = LogLevel;
 
 export type RelayStoreMode = "blobs" | "memory" | "memory_fallback" | "test_override";
 
@@ -78,14 +79,6 @@ export interface ActiveRelayRequestContext {
   errorCode: string | null;
 }
 
-const LOG_LEVEL_WEIGHT: Record<RelayLogLevel, number> = {
-  debug: 10,
-  info: 20,
-  warn: 30,
-  error: 40,
-  silent: 100,
-};
-
 const SAFE_REQUEST_ID_REGEX = /^[A-Za-z0-9._-]{1,128}$/;
 const SAFE_SCOPE_REGEX = /^[A-Za-z0-9._:-]+$/;
 const ALLOWED_SERVER_DIAGNOSTIC_KEY_SET: ReadonlySet<string> = new Set(
@@ -102,47 +95,7 @@ const KV_SECRET_FIELD_REGEX =
 
 const processHashSalt = randomBytes(32).toString("hex");
 const requestContextStorage = new AsyncLocalStorage<ActiveRelayRequestContext>();
-
-let logSinkOverrideForTests: RelayLogSink | null = null;
-let logLevelOverrideForTests: RelayLogLevel | null = null;
-
-function parseLogLevel(raw: string | undefined): RelayLogLevel | null {
-  if (!raw) return null;
-  const normalized = raw.trim().toLowerCase();
-  if (
-    normalized === "debug" ||
-    normalized === "info" ||
-    normalized === "warn" ||
-    normalized === "error" ||
-    normalized === "silent"
-  ) {
-    return normalized;
-  }
-  return null;
-}
-
-function getEffectiveLogLevel(): RelayLogLevel {
-  if (logLevelOverrideForTests !== null) {
-    return logLevelOverrideForTests;
-  }
-  const envLevel = parseLogLevel(process.env["RELAY_LOG_LEVEL"]);
-  if (envLevel !== null) {
-    return envLevel;
-  }
-  if (logSinkOverrideForTests !== null) {
-    return "info";
-  }
-  if (process.env["VITEST"] === "true" || process.env["NODE_ENV"] === "test") {
-    return "silent";
-  }
-  return "info";
-}
-
-function shouldEmit(level: Exclude<RelayLogLevel, "silent">): boolean {
-  const threshold = getEffectiveLogLevel();
-  if (threshold === "silent") return false;
-  return LOG_LEVEL_WEIGHT[level] >= LOG_LEVEL_WEIGHT[threshold];
-}
+const relayLogger = createStructuredLogger<RelayLogRecord>(["RELAY_LOG_LEVEL"]);
 
 function sanitizeRequestId(raw: string | null | undefined): string | null {
   if (typeof raw !== "string") return null;
@@ -225,28 +178,6 @@ export function sanitizeErrorMessage(err: unknown): { errorName: string; errorMe
   return { errorName, errorMessage };
 }
 
-function emitRelayLog(record: RelayLogRecord): void {
-  try {
-    if (!shouldEmit(record.level)) {
-      return;
-    }
-    const line = JSON.stringify(record);
-    if (logSinkOverrideForTests !== null) {
-      logSinkOverrideForTests(line, record);
-      return;
-    }
-    if (record.level === "error") {
-      console.error(line);
-    } else if (record.level === "warn") {
-      console.warn(line);
-    } else {
-      console.log(line);
-    }
-  } catch {
-    // benign-catch: logging must never abort a relay response
-  }
-}
-
 export function logRelayRequest(params: {
   requestId: string;
   action: string | null;
@@ -280,7 +211,7 @@ export function logRelayRequest(params: {
         ? hashRelayIdentifier("ip", params.clientIp)
         : null,
   };
-  emitRelayLog(record);
+  relayLogger.emit(record);
 }
 
 export function logRelayStoreFallback(err: unknown): void {
@@ -294,7 +225,7 @@ export function logRelayStoreFallback(err: unknown): void {
     errorName,
     errorMessage,
   };
-  emitRelayLog(record);
+  relayLogger.emit(record);
 }
 
 export function logRelayDiagnostic(
@@ -352,16 +283,16 @@ export function logRelayDiagnostic(
       errorMessage,
       metadata,
     };
-    emitRelayLog(record);
+    relayLogger.emit(record);
   } catch {
     // benign-catch: server diagnostic logging must never throw
   }
 }
 
 export function setRelayLogSinkForTests(sink: RelayLogSink | null): void {
-  logSinkOverrideForTests = sink;
+  relayLogger.setSinkForTests(sink);
 }
 
 export function setRelayLogLevelForTests(level: RelayLogLevel | null): void {
-  logLevelOverrideForTests = level;
+  relayLogger.setLevelForTests(level);
 }

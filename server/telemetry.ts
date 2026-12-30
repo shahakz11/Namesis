@@ -1,5 +1,15 @@
 import { extractClientIp } from "./clientIp.js";
 import {
+  buildIngestHeaders,
+  createSlidingWindowRateLimiter,
+  hasOnlyAllowedKeys,
+  isContentLengthExceeding,
+  isPlainObject,
+  RESERVED_KEYS,
+  readAndParseJsonBody,
+} from "./ingestHelpers.js";
+import { createStructuredLogger } from "./logger.js";
+import {
   hashRelayIdentifier,
   mapResponseLogLevel,
   type RelayLogLevel,
@@ -96,7 +106,6 @@ const VALID_PHASES: ReadonlySet<string> = new Set<TelemetryAppPhase>([
   "unknown",
 ]);
 
-const RESERVED_KEYS: ReadonlySet<string> = new Set(["__proto__", "constructor", "prototype"]);
 const SAFE_RELEASE_REGEX = /^[A-Za-z0-9._-]{1,64}$/;
 const MAX_NAME_LENGTH = 120;
 const MAX_MESSAGE_LENGTH = 1000;
@@ -115,129 +124,15 @@ const JSON_SECRET_FIELD_REGEX =
 const KV_SECRET_FIELD_REGEX =
   /\b(hostToken|clientToken|reconnectToken|relayHostToken|nickname|hostNickname|assignedNickname|playerName|roomCode)\s*([=:])\s*(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s,;&)\]}>"']+)/gi;
 
-const LOG_LEVEL_WEIGHT: Record<RelayLogLevel, number> = {
-  debug: 10,
-  info: 20,
-  warn: 30,
-  error: 40,
-  silent: 100,
-};
-
-const ipRateBuckets = new Map<string, number[]>();
-let telemetryLogSinkOverrideForTests: TelemetryLogSink | null = null;
-let telemetryLogLevelOverrideForTests: RelayLogLevel | null = null;
-
-function isPlainObject(raw: unknown): raw is Record<string, unknown> {
-  return Boolean(raw) && typeof raw === "object" && !Array.isArray(raw);
-}
-
-function hasOnlyAllowedKeys(
-  obj: Record<string, unknown>,
-  allowed: ReadonlySet<string>,
-): { ok: true } | { ok: false; unknownKey: string } {
-  for (const key of Object.keys(obj)) {
-    if (RESERVED_KEYS.has(key) || !allowed.has(key)) {
-      return { ok: false, unknownKey: key };
-    }
-  }
-  return { ok: true };
-}
-
-function checkRateLimit(
-  clientIp: string,
-  now: number,
-): { allowed: true } | { allowed: false; retryAfterSeconds: number } {
-  const cutoff = now - TELEMETRY_RATE_LIMIT_WINDOW_MS;
-  const existing = ipRateBuckets.get(clientIp);
-  const recent = existing ? existing.filter((ts) => ts > cutoff) : [];
-
-  if (recent.length >= TELEMETRY_RATE_LIMIT_MAX_REQUESTS) {
-    ipRateBuckets.set(clientIp, recent);
-    const oldest = recent[0] ?? now;
-    const retryAfterSeconds = Math.max(
-      1,
-      Math.ceil((oldest + TELEMETRY_RATE_LIMIT_WINDOW_MS - now) / 1000),
-    );
-    return { allowed: false, retryAfterSeconds };
-  }
-
-  recent.push(now);
-  if (!ipRateBuckets.has(clientIp) && ipRateBuckets.size >= MAX_TELEMETRY_RATE_LIMIT_BUCKETS) {
-    for (const [key, timestamps] of ipRateBuckets) {
-      const active = timestamps.filter((ts) => ts > cutoff);
-      if (active.length === 0) {
-        ipRateBuckets.delete(key);
-      } else {
-        ipRateBuckets.set(key, active);
-      }
-    }
-    if (ipRateBuckets.size >= MAX_TELEMETRY_RATE_LIMIT_BUCKETS) {
-      const oldestKey = ipRateBuckets.keys().next().value;
-      if (oldestKey !== undefined) {
-        ipRateBuckets.delete(oldestKey);
-      }
-    }
-  }
-  ipRateBuckets.set(clientIp, recent);
-  return { allowed: true };
-}
-
-function parseLogLevel(raw: string | undefined): RelayLogLevel | null {
-  if (!raw) return null;
-  const normalized = raw.trim().toLowerCase();
-  if (
-    normalized === "debug" ||
-    normalized === "info" ||
-    normalized === "warn" ||
-    normalized === "error" ||
-    normalized === "silent"
-  ) {
-    return normalized;
-  }
-  return null;
-}
-
-function getEffectiveTelemetryLogLevel(): RelayLogLevel {
-  if (telemetryLogLevelOverrideForTests !== null) {
-    return telemetryLogLevelOverrideForTests;
-  }
-  const envLevel =
-    parseLogLevel(process.env["TELEMETRY_LOG_LEVEL"]) ??
-    parseLogLevel(process.env["RELAY_LOG_LEVEL"]);
-  if (envLevel !== null) {
-    return envLevel;
-  }
-  if (telemetryLogSinkOverrideForTests !== null) {
-    return "info";
-  }
-  if (process.env["VITEST"] === "true" || process.env["NODE_ENV"] === "test") {
-    return "silent";
-  }
-  return "info";
-}
-
-function emitTelemetryLog(record: TelemetryLogRecord): void {
-  try {
-    const threshold = getEffectiveTelemetryLogLevel();
-    if (threshold === "silent" || LOG_LEVEL_WEIGHT[record.level] < LOG_LEVEL_WEIGHT[threshold]) {
-      return;
-    }
-    const line = JSON.stringify(record);
-    if (telemetryLogSinkOverrideForTests !== null) {
-      telemetryLogSinkOverrideForTests(line, record);
-      return;
-    }
-    if (record.level === "error") {
-      console.error(line);
-    } else if (record.level === "warn") {
-      console.warn(line);
-    } else {
-      console.log(line);
-    }
-  } catch {
-    // benign-catch: logging must never fail a telemetry response
-  }
-}
+const telemetryRateLimiter = createSlidingWindowRateLimiter({
+  windowMs: TELEMETRY_RATE_LIMIT_WINDOW_MS,
+  maxRequests: TELEMETRY_RATE_LIMIT_MAX_REQUESTS,
+  maxBuckets: MAX_TELEMETRY_RATE_LIMIT_BUCKETS,
+});
+const telemetryLogger = createStructuredLogger<TelemetryLogRecord>([
+  "TELEMETRY_LOG_LEVEL",
+  "RELAY_LOG_LEVEL",
+]);
 
 export function scrubTelemetryString(
   raw: string,
@@ -372,19 +267,6 @@ function isAcceptableContentType(contentType: string | null): boolean {
   return mediaType === "application/json" || mediaType === "text/plain" || mediaType === "";
 }
 
-function buildHeaders(
-  requestId: string,
-  includeJsonContentType: boolean,
-  extraHeaders?: Record<string, string>,
-): Record<string, string> {
-  return {
-    ...(includeJsonContentType ? { "Content-Type": "application/json; charset=utf-8" } : {}),
-    "Cache-Control": "no-store",
-    "X-Request-Id": requestId,
-    ...extraHeaders,
-  };
-}
-
 export default async function handleTelemetryRequest(
   req: Request,
   context?: TelemetryRequestContext,
@@ -401,7 +283,7 @@ export default async function handleTelemetryRequest(
     payload?: ValidatedTelemetryPayload;
     extraHeaders?: Record<string, string>;
   }): Response => {
-    emitTelemetryLog({
+    telemetryLogger.emit({
       timestamp: new Date(now).toISOString(),
       level: params.status === 204 ? "info" : mapResponseLogLevel(params.status),
       event: "telemetry.error",
@@ -423,13 +305,13 @@ export default async function handleTelemetryRequest(
     if (params.status === 204) {
       return new Response(null, {
         status: 204,
-        headers: buildHeaders(requestId, false, params.extraHeaders),
+        headers: buildIngestHeaders(requestId, false, params.extraHeaders),
       });
     }
 
     return new Response(JSON.stringify(params.body ?? { ok: false }), {
       status: params.status,
-      headers: buildHeaders(requestId, true, params.extraHeaders),
+      headers: buildIngestHeaders(requestId, true, params.extraHeaders),
     });
   };
 
@@ -450,19 +332,15 @@ export default async function handleTelemetryRequest(
     });
   }
 
-  const contentLengthHeader = req.headers.get("content-length");
-  if (contentLengthHeader !== null) {
-    const declaredBytes = Number(contentLengthHeader);
-    if (Number.isFinite(declaredBytes) && declaredBytes > MAX_TELEMETRY_BODY_BYTES) {
-      return logAndRespond({
-        status: 413,
-        body: { ok: false, error: "PAYLOAD_TOO_LARGE" },
-        errorCode: "PAYLOAD_TOO_LARGE",
-      });
-    }
+  if (isContentLengthExceeding(req, MAX_TELEMETRY_BODY_BYTES)) {
+    return logAndRespond({
+      status: 413,
+      body: { ok: false, error: "PAYLOAD_TOO_LARGE" },
+      errorCode: "PAYLOAD_TOO_LARGE",
+    });
   }
 
-  const rateCheck = checkRateLimit(clientIp, now);
+  const rateCheck = telemetryRateLimiter.check(clientIp, now);
   if (!rateCheck.allowed) {
     return logAndRespond({
       status: 429,
@@ -472,48 +350,16 @@ export default async function handleTelemetryRequest(
     });
   }
 
-  let rawBytes: Uint8Array;
-  try {
-    rawBytes = new Uint8Array(await req.arrayBuffer());
-  } catch {
-    // benign-catch: invalid request body is recorded via logAndRespond(400)
+  const bodyResult = await readAndParseJsonBody(req, MAX_TELEMETRY_BODY_BYTES);
+  if (!bodyResult.ok) {
     return logAndRespond({
-      status: 400,
-      body: { ok: false, error: "INVALID_BODY" },
-      errorCode: "INVALID_BODY",
+      status: bodyResult.status,
+      body: { ok: false, error: bodyResult.error },
+      errorCode: bodyResult.error,
     });
   }
 
-  if (rawBytes.byteLength === 0) {
-    return logAndRespond({
-      status: 400,
-      body: { ok: false, error: "EMPTY_BODY" },
-      errorCode: "EMPTY_BODY",
-    });
-  }
-
-  if (rawBytes.byteLength > MAX_TELEMETRY_BODY_BYTES) {
-    return logAndRespond({
-      status: 413,
-      body: { ok: false, error: "PAYLOAD_TOO_LARGE" },
-      errorCode: "PAYLOAD_TOO_LARGE",
-    });
-  }
-
-  let parsed: unknown;
-  try {
-    const rawText = new TextDecoder("utf-8", { fatal: true }).decode(rawBytes);
-    parsed = JSON.parse(rawText);
-  } catch {
-    // benign-catch: malformed JSON body is recorded via logAndRespond(400)
-    return logAndRespond({
-      status: 400,
-      body: { ok: false, error: "INVALID_JSON" },
-      errorCode: "INVALID_JSON",
-    });
-  }
-
-  const validated = validateTelemetryPayload(parsed);
+  const validated = validateTelemetryPayload(bodyResult.data);
   if (!validated.ok) {
     return logAndRespond({
       status: 400,
@@ -529,13 +375,13 @@ export default async function handleTelemetryRequest(
 }
 
 export function resetTelemetryRateLimitForTests(): void {
-  ipRateBuckets.clear();
+  telemetryRateLimiter.reset();
 }
 
 export function setTelemetryLogSinkForTests(sink: TelemetryLogSink | null): void {
-  telemetryLogSinkOverrideForTests = sink;
+  telemetryLogger.setSinkForTests(sink);
 }
 
 export function setTelemetryLogLevelForTests(level: RelayLogLevel | null): void {
-  telemetryLogLevelOverrideForTests = level;
+  telemetryLogger.setLevelForTests(level);
 }

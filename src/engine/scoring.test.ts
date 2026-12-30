@@ -820,6 +820,102 @@ describe("scoring", () => {
       const partyText = formatShareSummary(room, dailyUrl);
       expect(partyText.trim().split("\n").pop()).toBe("https://namesis.app/");
     });
+
+    it("appends ?country=US to Solo and Party share URLs while keeping IL bare and US Daily links unchanged", () => {
+      const usRoom = createRoomState("US123", { country: "US" });
+      usRoom.players = {
+        p1: makePlayer({ id: "p1", nickname: "Alex", score: 420 }),
+        p2: makePlayer({ id: "p2", nickname: "Sam", score: 310 }),
+      };
+
+      const usPartyRoot = formatShareSummary(usRoom, "https://namesis.app/");
+      expect(usPartyRoot.trim().split("\n").pop()).toBe("https://namesis.app/?country=US");
+
+      const usSoloRoot = formatShareSummary(usRoom, "https://namesis.app/", {
+        soloMode: true,
+        soloPlayerId: "p1",
+      });
+      expect(usSoloRoot.trim().split("\n").pop()).toBe("https://namesis.app/?country=US");
+
+      // Subpath deployments append ?country=US without adding a duplicate slash
+      const usPartySubpath = formatShareSummary(
+        usRoom,
+        "https://example.com/namesis/?room=US123&extra=drop#podium",
+      );
+      expect(usPartySubpath.trim().split("\n").pop()).toBe(
+        "https://example.com/namesis?country=US",
+      );
+      expect(usPartySubpath).not.toContain("room=");
+      expect(usPartySubpath).not.toContain("extra=");
+      expect(usPartySubpath).not.toContain("#podium");
+
+      // Untrusted query params (including ?daily=... and arbitrary keys) are stripped before appending ?country=US
+      const usDailyUrl =
+        "https://namesis.app/?daily=2026-03-15&c=US&target=420&by=Alex&extra=drop#frag";
+      const usSoloFromDirtyUrl = formatShareSummary(usRoom, usDailyUrl, {
+        soloMode: true,
+        soloPlayerId: "p1",
+      });
+      expect(usSoloFromDirtyUrl.trim().split("\n").pop()).toBe("https://namesis.app/?country=US");
+      expect(usSoloFromDirtyUrl).not.toContain("daily=");
+      expect(usSoloFromDirtyUrl).not.toContain("extra=");
+
+      // Invalid, empty, or non-http(s) share URLs fall back to CANONICAL_ORIGIN with ?country=US
+      for (const badUrl of [
+        "",
+        "   ",
+        "not-a-url",
+        "file:///index.html",
+        "about:blank",
+        "javascript:alert(1)",
+      ]) {
+        const partyFallback = formatShareSummary(usRoom, badUrl);
+        expect(partyFallback.trim().split("\n").pop()).toBe(`${CANONICAL_ORIGIN}/?country=US`);
+
+        const soloFallback = formatShareSummary(usRoom, badUrl, {
+          soloMode: true,
+          soloPlayerId: "p1",
+        });
+        expect(soloFallback.trim().split("\n").pop()).toBe(`${CANONICAL_ORIGIN}/?country=US`);
+      }
+
+      // Daily Challenge shares keep validated ?daily=...&c=US&target=... unchanged
+      const usDailyShare = formatShareSummary(usRoom, usDailyUrl, {
+        soloMode: true,
+        soloPlayerId: "p1",
+        dailyChallenge: {
+          puzzleNumber: 74,
+          streak: 2,
+          rounds: ["legendary", "rare", "familiar", "mainstream", "miss"],
+          score: 420,
+        },
+      });
+      expect(usDailyShare.trim().split("\n").pop()).toBe(
+        "https://namesis.app/?daily=2026-03-15&c=US&target=420&by=Alex",
+      );
+      expect(usDailyShare).not.toContain("country=US");
+
+      // IL Solo and Party recaps remain bare (default country omitted)
+      const ilRoom = createRoomState("IL123", { country: "IL" });
+      ilRoom.players = {
+        p1: makePlayer({ id: "p1", nickname: "יעל", score: 300 }),
+      };
+      expect(
+        formatShareSummary(ilRoom, "https://namesis.app/?country=US&room=IL123#top")
+          .trim()
+          .split("\n")
+          .pop(),
+      ).toBe("https://namesis.app/");
+      expect(
+        formatShareSummary(ilRoom, "https://namesis.app/?country=US&room=IL123#top", {
+          soloMode: true,
+          soloPlayerId: "p1",
+        })
+          .trim()
+          .split("\n")
+          .pop(),
+      ).toBe("https://namesis.app/");
+    });
   });
 
   describe("spectator exclusion from scoring", () => {
