@@ -687,8 +687,11 @@ export function initAppBootstrap(options: BootstrapOptions = {}): () => void {
             swUpdate.attachRegistration(registration);
           }
         })
-        .catch(() => {
-          // Service worker registration errors must not disrupt gameplay
+        .catch((err) => {
+          reportDiagnostic("app.sw_register", err, {
+            failureStage: "sw_register",
+            errorKind: classifyErrorKind(err),
+          });
         });
     } catch (err) {
       reportClientError({
@@ -706,7 +709,11 @@ export function initAppBootstrap(options: BootstrapOptions = {}): () => void {
     applyDocumentLocale(initialLocale);
     if (initialLocale === "en" && !isEnglishCatalogLoaded()) {
       void setLocale("en", { persist: false })
-        .catch(() => {
+        .catch((err) => {
+          reportDiagnostic("i18n.locale_load", err, {
+            failureStage: "boot_locale_load",
+            errorKind: classifyErrorKind(err),
+          });
           applyDocumentLocale("he");
         })
         .finally(() => {
