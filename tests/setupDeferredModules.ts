@@ -15,48 +15,42 @@ import { deferredHeCatalog } from "@/i18n/deferredHe";
 import { attachDiagnosticsModule, attachErrorReporterModule } from "@/telemetry/bootBridge";
 import { registerLoadedDeferredModules } from "@/ui/lazyModules";
 
-/**
- * Keep unit tests hermetic: prevent PeerJS from opening real outbound
- * WebSocket connections to 0.peerjs.com when a test mounts the app without
- * mocking hostTransport/clientTransport (which otherwise triggers undici vs.
- * jsdom Event constructor mismatches on #onConnectionEstablished).
- */
-vi.mock("peerjs", () => {
-  class InertPeer {
-    readonly id: string;
+// Prevent jsdom tests that exercise real HostTransport/ClientTransport over
+// BroadcastChannel from opening live outbound WebSockets to PeerJS cloud
+// signaling (which also triggers Node 22 undici Event/jsdom Event mismatch).
+vi.mock("peerjs", () => ({
+  default: class InertTestPeer {
+    readonly id?: string;
     destroyed = false;
     disconnected = false;
 
     constructor(idOrOptions?: string | Record<string, unknown>) {
-      this.id = typeof idOrOptions === "string" ? idOrOptions : "mock-peer";
+      this.id = typeof idOrOptions === "string" ? idOrOptions : undefined;
     }
 
-    connect(peerId: string) {
+    connect() {
       return {
-        peer: peerId,
+        peer: "",
         open: false,
-        send() {},
-        close() {},
+        send: () => {},
+        close: () => {},
         on() {
           return this;
         },
       };
     }
 
-    reconnect() {}
+    reconnect(): void {}
 
-    destroy() {
+    destroy(): void {
       this.destroyed = true;
-      this.disconnected = true;
     }
 
     on() {
       return this;
     }
-  }
-
-  return { default: InertPeer };
-});
+  },
+}));
 
 beforeAll(async () => {
   registerHeCatalog(deferredHeCatalog);
