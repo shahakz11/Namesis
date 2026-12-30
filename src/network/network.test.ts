@@ -90,13 +90,16 @@ import {
   extractDailyChallengeFromUrl,
   extractLaunchModeFromUrl,
   extractLocaleFromUrl,
+  extractQueryParams,
   extractRoomCodeFromUrl,
   getDefaultLocaleForCountry,
   isLocalhostUrl,
+  MAX_CHALLENGER_NAME_LENGTH,
   MAX_DAILY_CHALLENGE_TARGET_SCORE,
   resolveShareLocaleParam,
   sanitizeBaseUrl,
   sanitizeChallengerName,
+  sanitizeUrlLabel,
 } from "./url";
 
 /* -------------------------------------------------------------------------- */
@@ -6210,6 +6213,70 @@ describe("network module", () => {
       expect(sanitizeChallengerName("   ")).toBeUndefined();
       expect(sanitizeChallengerName("<img src=x>")).toBeNull();
       expect(sanitizeChallengerName("נועה")).toBe("נועה");
+      expect(sanitizeChallengerName("1234567890123456789012345")).toBe("123456789012345678");
+      expect(sanitizeChallengerName("1234567890123456789012345")?.length).toBe(
+        MAX_CHALLENGER_NAME_LENGTH,
+      );
+    });
+
+    it("extractQueryParams parses valid URLs/query strings and rejects empty, malformed, and non-http(s) inputs", () => {
+      expect(extractQueryParams("")).toBeNull();
+      expect(extractQueryParams("   ")).toBeNull();
+      expect(extractQueryParams("javascript:alert(1)?a=1")).toBeNull();
+      expect(extractQueryParams("file:///index.html?a=1")).toBeNull();
+      expect(extractQueryParams("data:text/html,?a=1")).toBeNull();
+      expect(extractQueryParams("http://[invalid")).toBeNull();
+
+      const fromQueryWithHash = extractQueryParams("?a=1&b=two#frag");
+      expect(fromQueryWithHash?.get("a")).toBe("1");
+      expect(fromQueryWithHash?.get("b")).toBe("two");
+
+      const fromHttpsUrl = extractQueryParams("https://namesis.app/play?a=1&b=two#frag");
+      expect(fromHttpsUrl?.get("a")).toBe("1");
+      expect(fromHttpsUrl?.get("b")).toBe("two");
+
+      const fromRelativePath = extractQueryParams("/play?a=1&b=two#frag");
+      expect(fromRelativePath?.get("a")).toBe("1");
+      expect(fromRelativePath?.get("b")).toBe("two");
+
+      const fromBareQuery = extractQueryParams("a=1&b=two#frag");
+      expect(fromBareQuery?.get("a")).toBe("1");
+      expect(fromBareQuery?.get("b")).toBe("two");
+    });
+
+    it("sanitizeUrlLabel validates types, rejects unsafe characters, collapses whitespace, and caps length", () => {
+      expect(sanitizeUrlLabel(null, 10)).toBeUndefined();
+      expect(sanitizeUrlLabel(undefined, 10)).toBeUndefined();
+      expect(sanitizeUrlLabel("", 10)).toBeUndefined();
+      expect(sanitizeUrlLabel("     ", 10)).toBeUndefined();
+      expect(sanitizeUrlLabel("   \t\n  ", 10)).toBeNull();
+
+      expect(sanitizeUrlLabel(123, 10)).toBeNull();
+      expect(sanitizeUrlLabel({}, 10)).toBeNull();
+      expect(sanitizeUrlLabel(true, 10)).toBeNull();
+
+      for (const unsafe of [
+        "<script>",
+        "a>b",
+        'a"b',
+        "a'b",
+        "a`b",
+        "a\\b",
+        "a\u0000b",
+        "a\u001Fb",
+        "a\u007Fb",
+      ]) {
+        expect(sanitizeUrlLabel(unsafe, 20)).toBeNull();
+      }
+
+      expect(sanitizeUrlLabel("  Hello   World  ", 20)).toBe("Hello World");
+      expect(sanitizeUrlLabel("  Hello   World  ", 5)).toBe("Hello");
+      expect(sanitizeRulePresetName("123456789012345678901234567890")).toBe(
+        "123456789012345678901234",
+      );
+      expect(sanitizeRulePresetName("123456789012345678901234567890")?.length).toBe(
+        MAX_RULE_PRESET_NAME_LENGTH,
+      );
     });
   });
 
