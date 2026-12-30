@@ -855,6 +855,14 @@ dialog::backdrop {
   }
 }
 
+/* Hide desktop keyboard shortcut hints on touch / coarse-pointer devices */
+@media (pointer: coarse), (hover: none) {
+  .host-shortcut-hint {
+    /* biome-ignore lint/complexity/noImportantStyles: hide desktop-only shortcut hints on touch/coarse-pointer viewports */
+    display: none !important;
+  }
+}
+
 /* Accessible reduced-motion safeguard */
 @media (prefers-reduced-motion: reduce) {
   .namesis-aurora::before,

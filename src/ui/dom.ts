@@ -355,3 +355,28 @@ export function formatCount(
 export function formatHebrewCount(count: number, singularText: string, pluralNoun: string): string {
   return formatCount(count, singularText, pluralNoun, "he");
 }
+
+export type ShortcutKeycapVariant = "subtle" | "on-accent";
+
+/**
+ * Renders a subtle desktop-only `<kbd dir="ltr" aria-hidden="true">` keycap badge
+ * for host presentation shortcuts. Hidden on small viewports (`< sm`) and touch /
+ * coarse-pointer devices via `.host-shortcut-hint`.
+ */
+export function shortcutKeycap(
+  label: string,
+  variant: ShortcutKeycapVariant = "subtle",
+): HTMLElement {
+  const toneClass =
+    variant === "on-accent"
+      ? "bg-black/25 border-white/25 text-white/90"
+      : "bg-white/10 border-white/15 text-slate-200";
+  return el("kbd", {
+    className: `host-shortcut-hint hidden sm:inline-flex items-center justify-center px-1.5 py-0.5 rounded-md border font-mono text-[11px] font-semibold leading-none select-none shrink-0 ${toneClass}`,
+    text: label,
+    attrs: {
+      dir: "ltr",
+      "aria-hidden": "true",
+    },
+  });
+}

@@ -1262,6 +1262,7 @@ export function mountNamesisApp(
   let pendingHostStorageSave = false;
   let activeModal: ModalHandle | null = null;
   let activeInviteModal: RoomInviteModalHandle | null = null;
+  let activeHostShortcutsModal: ModalHandle | null = null;
   let activeBlockedPlayersModal: BlockedPlayersModalHandle | null = null;
   let blockedPlayersExpiryTimer: number | null = null;
   let reconnectOverlay: HostReconnectOverlayHandle | null = null;
@@ -2076,6 +2077,75 @@ export function mountNamesisApp(
   document.addEventListener("fullscreenchange", onFullscreenChange);
   syncFullscreenButton();
 
+  const hostShortcutsBtn = el(
+    "button",
+    {
+      id: "btn-host-shortcuts",
+      className:
+        "host-shortcut-hint hidden sm:inline-flex min-h-[44px] min-w-[44px] rounded-xl glass-pill hover:bg-slate-800/90 text-slate-100 items-center justify-center shrink-0 transition font-bold text-sm",
+      attrs: {
+        type: "button",
+        "aria-expanded": "false",
+        "aria-keyshortcuts": "?",
+        "aria-label": t("nav.hostShortcuts"),
+        title: t("nav.hostShortcutsTitle"),
+        hidden: true,
+      },
+    },
+    el("span", { text: "?", attrs: { dir: "ltr", "aria-hidden": "true" } }),
+  );
+
+  const syncHostShortcutsButton = (): void => {
+    const isOpen = activeHostShortcutsModal !== null && activeModal === activeHostShortcutsModal;
+    hostShortcutsBtn.setAttribute("aria-expanded", String(isOpen));
+    hostShortcutsBtn.setAttribute("aria-label", t("nav.hostShortcuts"));
+    hostShortcutsBtn.setAttribute("title", t("nav.hostShortcutsTitle"));
+    hostShortcutsBtn.className = isOpen
+      ? "host-shortcut-hint hidden sm:inline-flex min-h-[44px] min-w-[44px] rounded-xl bg-indigo-500/20 border border-indigo-400/70 shadow-[0_0_12px_rgba(99,102,241,0.25)] text-indigo-200 hover:bg-indigo-500/30 items-center justify-center shrink-0 transition font-bold text-sm"
+      : "host-shortcut-hint hidden sm:inline-flex min-h-[44px] min-w-[44px] rounded-xl glass-pill hover:bg-slate-800/90 text-slate-100 items-center justify-center shrink-0 transition font-bold text-sm";
+  };
+
+  const openHostShortcutsModalForCurrentContext = (): void => {
+    if (screen !== "room" || !room || role !== "host") return;
+    openDeferredModal({
+      guard: () => screen === "room" && room !== null && role === "host",
+      open: (mod) => {
+        const shortcutsModal = mod.openHostShortcutsModal(modalRoot, {
+          showFullscreenShortcut: isFullscreenSupported(),
+          onClose: () => {
+            if (activeHostShortcutsModal === shortcutsModal) {
+              activeHostShortcutsModal = null;
+            }
+            clearActiveModalState();
+            syncHostShortcutsButton();
+          },
+        });
+        activeHostShortcutsModal = shortcutsModal;
+        // Set activeModal ahead of syncHostShortcutsButton so aria-expanded reflects open state immediately
+        activeModal = shortcutsModal;
+        syncHostShortcutsButton();
+        return shortcutsModal;
+      },
+      reopenForLocale: openHostShortcutsModalForCurrentContext,
+      getErrorMessage: () => t("nav.hostShortcutsErr"),
+    });
+  };
+
+  const toggleHostShortcutsModal = (): void => {
+    if (screen !== "room" || !room || role !== "host") return;
+    if (activeHostShortcutsModal && activeModal === activeHostShortcutsModal) {
+      activeHostShortcutsModal.close();
+      return;
+    }
+    openHostShortcutsModalForCurrentContext();
+  };
+
+  hostShortcutsBtn.addEventListener("click", () => {
+    sound.unlock();
+    toggleHostShortcutsModal();
+  });
+  syncHostShortcutsButton();
+
   const skipLink = el("a", {
     id: "skip-to-main",
     className:
@@ -2107,6 +2177,7 @@ export function mountNamesisApp(
     headerLockBtn,
     langSwitcherBtn,
     helpBtn,
+    hostShortcutsBtn,
     muteBtn,
     fullscreenBtn,
   );
@@ -2268,6 +2339,17 @@ export function mountNamesisApp(
     headerRoomPill.hidden = !showHeaderRoomPill;
     const showHeaderLock = inRoom && role === "host" && !isSoloSession && !isLobbyPhase;
     headerLockBtn.hidden = !showHeaderLock;
+    const showHostShortcuts = inRoom && role === "host";
+    hostShortcutsBtn.hidden = !showHostShortcuts;
+    syncHostShortcutsButton();
+    if (!showHostShortcuts && activeHostShortcutsModal) {
+      const shortcutsToClose = activeHostShortcutsModal;
+      activeHostShortcutsModal = null;
+      if (activeModal === shortcutsToClose) {
+        activeModal = null;
+      }
+      shortcutsToClose.close();
+    }
     if (isLobbyPhase && activeInviteModal) {
       const modalToClose = activeInviteModal;
       activeInviteModal = null;
@@ -2280,7 +2362,8 @@ export function mountNamesisApp(
     if (
       activeEl instanceof HTMLElement &&
       ((headerRoomPill.hidden && headerRoomPill.contains(activeEl)) ||
-        (headerLockBtn.hidden && headerLockBtn.contains(activeEl)))
+        (headerLockBtn.hidden && headerLockBtn.contains(activeEl)) ||
+        (hostShortcutsBtn.hidden && hostShortcutsBtn.contains(activeEl)))
     ) {
       focusMountedScreen(true);
     }
@@ -2426,6 +2509,19 @@ export function mountNamesisApp(
 
   const onGlobalKeyDown = (ev: KeyboardEvent): void => {
     if (ev.repeat) return;
+    const target =
+      ev.target instanceof HTMLElement
+        ? ev.target
+        : document.activeElement instanceof HTMLElement
+          ? document.activeElement
+          : null;
+    const tag = target?.tagName?.toLowerCase();
+    const isEditableTarget =
+      tag === "input" ||
+      tag === "textarea" ||
+      tag === "select" ||
+      Boolean(target?.isContentEditable);
+
     const isAltOnly = ev.altKey && !ev.ctrlKey && !ev.metaKey && !ev.shiftKey;
     const isMuteKey = ev.code === "KeyM" || ev.key === "m" || ev.key === "M" || ev.key === "\u05E6";
     const isNoModifiers = !ev.altKey && !ev.ctrlKey && !ev.metaKey && !ev.shiftKey;
@@ -2435,9 +2531,7 @@ export function mountNamesisApp(
       if (activeModal || reconnectOverlay || modalRoot.querySelector("dialog[open]")) {
         return;
       }
-      const target = ev.target as HTMLElement | null;
-      const tag = target?.tagName?.toLowerCase();
-      if (tag === "input" || tag === "textarea" || tag === "select" || target?.isContentEditable) {
+      if (isEditableTarget) {
         return;
       }
       ev.preventDefault();
@@ -2445,6 +2539,124 @@ export function mountNamesisApp(
         toggleFullscreen();
       } else {
         toggleSoundMuted();
+      }
+      return;
+    }
+
+    // Host presentation shortcuts (layout-independent via ev.code)
+    if (
+      role !== "host" ||
+      screen !== "room" ||
+      !room ||
+      reconnectOverlay ||
+      ev.ctrlKey ||
+      ev.metaKey ||
+      ev.altKey ||
+      isEditableTarget
+    ) {
+      return;
+    }
+
+    const isShortcutsToggleKey = ev.key === "?" || (ev.shiftKey && ev.code === "Slash");
+    if (isShortcutsToggleKey) {
+      if (activeHostShortcutsModal && activeModal === activeHostShortcutsModal) {
+        ev.preventDefault();
+        activeHostShortcutsModal.close();
+        return;
+      }
+      if (activeModal || modalRoot.querySelector("dialog[open]")) {
+        return;
+      }
+      ev.preventDefault();
+      openHostShortcutsModalForCurrentContext();
+      return;
+    }
+
+    if (activeModal || modalRoot.querySelector("dialog[open]")) {
+      return;
+    }
+
+    const isSpaceKey = !ev.shiftKey && ev.code === "Space";
+    const isEnterKey = !ev.shiftKey && (ev.code === "Enter" || ev.code === "NumpadEnter");
+    const isInteractiveTriggerFocused = Boolean(
+      target?.closest('button, a, summary, [role="button"]'),
+    );
+
+    if (room.phase === "lobby") {
+      if (isEnterKey && !isInteractiveTriggerFocused) {
+        const startBtn = screenMount.querySelector<HTMLButtonElement>("#btn-start-game");
+        if (startBtn && !startBtn.disabled) {
+          ev.preventDefault();
+          startBtn.click();
+        }
+      }
+      return;
+    }
+
+    if (room.phase === "input") {
+      if (!ev.shiftKey && ev.code === "KeyP") {
+        if (!room.isFinalizingRound) {
+          ev.preventDefault();
+          togglePauseRound();
+        }
+        return;
+      }
+      if (ev.code === "Equal" || ev.code === "NumpadAdd") {
+        if (!room.isFinalizingRound && roundExtensionsUsed < MAX_ROUND_EXTENSIONS) {
+          ev.preventDefault();
+          extendRoundTimer();
+        }
+      }
+      return;
+    }
+
+    if (room.phase === "results") {
+      if ((isSpaceKey || isEnterKey) && !isInteractiveTriggerFocused) {
+        if (mountedView?.results?.skipReveal()) {
+          ev.preventDefault();
+          return;
+        }
+        const nextRoundBtn = screenMount.querySelector<HTMLButtonElement>("#btn-next-round");
+        if (
+          resultsRevealCompletedToken === room.roundToken &&
+          nextRoundBtn &&
+          !nextRoundBtn.disabled
+        ) {
+          ev.preventDefault();
+          advanceFromResults();
+        }
+        return;
+      }
+
+      const isResultsAutoAdvanceActive =
+        resultsRevealCompletedToken === room.roundToken &&
+        canAutoAdvanceFromResults(room) &&
+        (room.roundTotalDurationMs > 0 || phaseTimerInterval !== null || Boolean(room.isPaused));
+
+      if (!ev.shiftKey && ev.code === "KeyP") {
+        if (isResultsAutoAdvanceActive) {
+          ev.preventDefault();
+          togglePauseResultsAutoAdvance();
+        }
+        return;
+      }
+
+      if (ev.code === "Equal" || ev.code === "NumpadAdd") {
+        if (isResultsAutoAdvanceActive) {
+          ev.preventDefault();
+          extendResultsAutoAdvance();
+        }
+      }
+      return;
+    }
+
+    if (room.phase === "podium") {
+      if ((isSpaceKey || isEnterKey) && !isInteractiveTriggerFocused) {
+        const playAgainBtn = screenMount.querySelector<HTMLButtonElement>("#btn-play-again");
+        if (playAgainBtn && !playAgainBtn.disabled) {
+          ev.preventDefault();
+          playAgainBtn.click();
+        }
       }
     }
   };

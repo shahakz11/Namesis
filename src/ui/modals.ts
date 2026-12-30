@@ -20,6 +20,7 @@ import {
   Clock,
   Eye,
   Flame,
+  Keyboard,
   LoaderCircle,
   LogOut,
   Play,
@@ -2738,4 +2739,73 @@ export function openIosInstallGuideModal(
   });
 
   return dialogHandle;
+}
+
+export interface HostShortcutsModalOptions {
+  showFullscreenShortcut?: boolean;
+  onClose?: () => void;
+}
+
+/**
+ * Opens the Host Shortcuts reference dialog listing layout-independent
+ * presentation keyboard shortcuts with LTR keycap badges.
+ */
+export function openHostShortcutsModal(
+  container: HTMLElement,
+  options: HostShortcutsModalOptions = {},
+): ModalHandle {
+  const rows: Array<{ keys: string; descKey: TranslationKey }> = [
+    { keys: "Space / Enter", descKey: "modals.shortcuts.advance" },
+    { keys: "P", descKey: "modals.shortcuts.pause" },
+    { keys: "+ / =", descKey: "modals.shortcuts.extend" },
+    { keys: "Alt + M", descKey: "modals.shortcuts.mute" },
+  ];
+
+  if (options.showFullscreenShortcut) {
+    rows.push({ keys: "F", descKey: "modals.shortcuts.fullscreen" });
+  }
+
+  rows.push({ keys: "?", descKey: "modals.shortcuts.toggle" });
+
+  const list = el(
+    "ul",
+    { className: "space-y-2.5", id: "host-shortcuts-list" },
+    ...rows.map((row) =>
+      el(
+        "li",
+        {
+          className:
+            "flex items-center justify-between gap-4 rounded-xl bg-slate-900/65 border border-slate-700/60 px-3.5 py-2.5",
+        },
+        el("kbd", {
+          className:
+            "px-2 py-1 rounded-md bg-white/10 border border-white/15 font-mono text-xs font-semibold text-slate-100 whitespace-nowrap shrink-0",
+          text: row.keys,
+          attrs: { dir: "ltr" },
+        }),
+        el("span", {
+          className: "text-sm font-medium text-slate-200 text-end",
+          text: t(row.descKey),
+        }),
+      ),
+    ),
+  );
+
+  return createAccessibleDialog(container, {
+    id: "host-shortcuts-dialog",
+    titleId: "host-shortcuts-title",
+    titleText: t("modals.shortcuts.title"),
+    titleIcon: el(
+      "span",
+      {
+        className:
+          "w-10 h-10 rounded-xl bg-indigo-500/15 border border-indigo-400/35 text-indigo-300 flex items-center justify-center shrink-0",
+      },
+      icon(Keyboard, "w-5 h-5"),
+    ),
+    body: list,
+    closeLabel: t("modals.shortcuts.closeAria"),
+    maxWidthClass: "max-w-md",
+    onClose: options.onClose,
+  });
 }
