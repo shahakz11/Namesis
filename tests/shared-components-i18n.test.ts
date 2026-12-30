@@ -7,7 +7,9 @@ import {
 } from "@/data/nameInsights";
 import { resetI18nForTests, setLocale } from "@/i18n";
 import type { SoloCareerStats } from "@/network/storage";
+import type { DailyChallengeDeepLink } from "@/network/url";
 import { AVATAR_COLORS, AVATAR_EMOJIS, type Player, REACTION_EMOJIS } from "@/types";
+import { getActiveAnnouncerElement } from "@/ui/announcer";
 import {
   AVATAR_COLOR_STYLES,
   AVATAR_EMOJI_LABELS,
@@ -20,6 +22,9 @@ import {
   getAvatarPickerLoadErrorMessage,
 } from "@/ui/components/avatarControlGroup";
 import { createAvatarPicker } from "@/ui/components/avatarPicker";
+import { createDailyChallengeBanner } from "@/ui/components/dailyChallengeBanner";
+import { createDailyChallengeComparisonCard } from "@/ui/components/dailyChallengeComparison";
+import { createDailyRarityGrid } from "@/ui/components/dailyRarityGrid";
 import { createHostStatusBanner } from "@/ui/components/hostStatusBanner";
 import { createInvitePanel } from "@/ui/components/invitePanel";
 import {
@@ -39,6 +44,12 @@ import {
   getRarityTierLabel,
   RARITY_TIER_META,
 } from "@/ui/components/roundBadges";
+import {
+  createScreenRecoveryCard,
+  SCREEN_RECOVERY_ANNOUNCEMENT,
+  SCREEN_RECOVERY_DESCRIPTION,
+  SCREEN_RECOVERY_TITLE,
+} from "@/ui/components/screenRecoveryCard";
 import { createSoloCareerStrip } from "@/ui/components/soloCareerStrip";
 
 const HEBREW_RE = /[\u0590-\u05FF]/;
@@ -468,5 +479,244 @@ describe("Shared UI components & nameInsights localization (he / en)", () => {
       assertNoHebrew(btn.getAttribute("aria-label"), "kickPlayerControls button aria-label");
     }
     controller.dispose();
+  });
+
+  it("localizes dailyChallengeBanner in he and en with bdi wrappers and zero Hebrew in en", async () => {
+    const namedChallenge: DailyChallengeDeepLink = {
+      dateKey: "2026-02-11",
+      country: "IL",
+      targetScore: 340,
+      challengerName: "Alex",
+    };
+    const anonymousChallenge: DailyChallengeDeepLink = {
+      dateKey: "2026-02-11",
+      country: "US",
+      targetScore: 420,
+    };
+
+    // Hebrew (default)
+    const heNamed = createDailyChallengeBanner({
+      challenge: namedChallenge,
+      isCompleted: false,
+      onAccept: vi.fn(),
+      onDismiss: vi.fn(),
+    });
+    expect(heNamed.getAttribute("aria-label")).toBe("אתגר יומי #42 מAlex");
+    expect(heNamed.querySelector("#home-daily-challenge-heading")?.textContent).toBe(
+      "אתגר יומי #42 מAlex",
+    );
+    expect(heNamed.querySelectorAll("#home-daily-challenge-heading bdi")).toHaveLength(2);
+    expect(heNamed.querySelector("#home-daily-challenge-target")?.textContent).toContain(
+      "יעד לניצחון: 340 נק׳",
+    );
+    expect(heNamed.textContent).toContain("5 סיבובים זהים לכולם היום • תוצאה ללא ספוילרים");
+    expect(heNamed.querySelector("#btn-accept-daily-challenge")?.textContent).toContain(
+      "קבל/י את האתגר היומי",
+    );
+    expect(heNamed.querySelector("#btn-dismiss-daily-challenge")?.getAttribute("aria-label")).toBe(
+      "סגור הזמנה",
+    );
+
+    const heCompletedAnon = createDailyChallengeBanner({
+      challenge: anonymousChallenge,
+      isCompleted: true,
+      onAccept: vi.fn(),
+      onDismiss: vi.fn(),
+    });
+    expect(heCompletedAnon.getAttribute("aria-label")).toBe("הזמנה לאתגר יומי #42");
+    expect(heCompletedAnon.textContent).toContain("כבר השלמת את האתגר הזה");
+    expect(heCompletedAnon.querySelector("#btn-accept-daily-challenge")?.textContent).toContain(
+      "צפייה בהשוואת התוצאות",
+    );
+
+    // English
+    await setLocale("en");
+    for (const [challenge, isCompleted] of [
+      [namedChallenge, false],
+      [namedChallenge, true],
+      [anonymousChallenge, false],
+      [anonymousChallenge, true],
+    ] as const) {
+      const banner = createDailyChallengeBanner({
+        challenge,
+        isCompleted,
+        onAccept: vi.fn(),
+        onDismiss: vi.fn(),
+      });
+      assertNoHebrew(banner.textContent, "dailyChallengeBanner text");
+      assertNoHebrew(banner.getAttribute("aria-label"), "dailyChallengeBanner aria-label");
+      for (const node of banner.querySelectorAll("[aria-label]")) {
+        assertNoHebrew(node.getAttribute("aria-label"), "dailyChallengeBanner child aria-label");
+      }
+      const bdis = banner.querySelectorAll("#home-daily-challenge-heading bdi");
+      expect(bdis.length).toBe(challenge.challengerName ? 2 : 1);
+      expect(bdis[0]?.textContent).toBe("#42");
+      expect(bdis[0]?.getAttribute("dir")).toBe("ltr");
+      if (challenge.challengerName) {
+        expect(bdis[1]?.textContent).toBe("Alex");
+        expect(banner.getAttribute("aria-label")).toBe("Daily Challenge #42 from Alex");
+      } else {
+        expect(banner.getAttribute("aria-label")).toBe("Invitation to Daily Challenge #42");
+      }
+      expect(banner.querySelector("#home-daily-challenge-target")?.textContent).toContain(
+        `Target to beat: ${challenge.targetScore} pts`,
+      );
+      if (isCompleted) {
+        expect(banner.textContent).toContain("You already completed this challenge");
+        expect(banner.querySelector("#btn-accept-daily-challenge")?.textContent).toContain(
+          "View Score Comparison",
+        );
+      } else {
+        expect(banner.textContent).toContain("5 identical rounds for everyone today");
+        expect(banner.querySelector("#btn-accept-daily-challenge")?.textContent).toContain(
+          "Accept Daily Challenge",
+        );
+      }
+    }
+  });
+
+  it("localizes dailyChallengeComparison across win, tie, loss, and challenger-name branches in he and en", async () => {
+    const cases = [
+      { playerScore: 410, targetScore: 340, challengerName: "Alex", outcome: "win" },
+      { playerScore: 410, targetScore: 340, challengerName: undefined, outcome: "win" },
+      { playerScore: 340, targetScore: 340, challengerName: "Alex", outcome: "tie" },
+      { playerScore: 340, targetScore: 340, challengerName: undefined, outcome: "tie" },
+      { playerScore: 290, targetScore: 340, challengerName: "Alex", outcome: "loss" },
+      { playerScore: 290, targetScore: 340, challengerName: undefined, outcome: "loss" },
+    ] as const;
+
+    // Hebrew
+    const heWin = createDailyChallengeComparisonCard({
+      playerScore: 410,
+      targetScore: 340,
+      challengerName: "דנה",
+    });
+    expect(heWin.textContent).toContain("ניצחת את דנה!");
+    expect(heWin.textContent).toContain("+70 נק׳ מעל היעד");
+    expect(heWin.textContent).toContain("התוצאה שלך: 410 נק׳");
+    expect(heWin.textContent).toContain("היעד של דנה: 340 נק׳");
+    expect(heWin.getAttribute("aria-label")).toBe("השוואת אתגר: ניצחון בפער של 70 נקודות");
+    expect(heWin.querySelectorAll("bdi")).toHaveLength(2);
+
+    // English
+    await setLocale("en");
+    for (const c of cases) {
+      const card = createDailyChallengeComparisonCard({
+        playerScore: c.playerScore,
+        targetScore: c.targetScore,
+        challengerName: c.challengerName,
+      });
+      expect(card.dataset["challengeOutcome"]).toBe(c.outcome);
+      assertNoHebrew(card.textContent, `dailyChallengeComparison (${c.outcome}) text`);
+      assertNoHebrew(
+        card.getAttribute("aria-label"),
+        `dailyChallengeComparison (${c.outcome}) aria-label`,
+      );
+      expect(card.querySelectorAll("bdi")).toHaveLength(c.challengerName ? 2 : 0);
+      expect(card.textContent).toContain(`Your score: ${c.playerScore} pts`);
+      if (c.challengerName) {
+        expect(card.textContent).toContain(`Target from ${c.challengerName}: ${c.targetScore} pts`);
+      } else {
+        expect(card.textContent).toContain(`Challenge target: ${c.targetScore} pts`);
+      }
+      if (c.outcome === "win") {
+        expect(card.textContent).toContain("+70 pts above target");
+        expect(card.getAttribute("aria-label")).toBe("Challenge comparison: win by 70 points");
+      } else if (c.outcome === "tie") {
+        expect(card.textContent).toContain("Exact tie at 340 pts");
+        expect(card.getAttribute("aria-label")).toBe("Challenge comparison: tie at 340 points");
+      } else {
+        expect(card.textContent).toContain("50 pts behind target");
+        expect(card.getAttribute("aria-label")).toBe(
+          "Challenge comparison: 50 points behind target",
+        );
+      }
+    }
+  });
+
+  it("localizes screenRecoveryCard (idle, busy, and assertive announcements) in he and en", async () => {
+    expect(SCREEN_RECOVERY_TITLE).toBe("שגיאה בטעינת המסך");
+    expect(SCREEN_RECOVERY_DESCRIPTION).toContain("לא הצלחנו לטעון");
+    expect(SCREEN_RECOVERY_ANNOUNCEMENT).toBe(
+      `${SCREEN_RECOVERY_TITLE}. ${SCREEN_RECOVERY_DESCRIPTION}`,
+    );
+
+    // Hebrew
+    const heCard = createScreenRecoveryCard({
+      onRetry: vi.fn(),
+      onReturnHome: vi.fn(),
+      onReloadPage: vi.fn(),
+    });
+    root.replaceChildren(heCard.element);
+    expect(heCard.element.textContent).toContain("שגיאה בטעינת המסך");
+    expect(heCard.retryBtn.textContent).toContain("נסו שוב");
+    expect(heCard.homeBtn.textContent).toContain("חזרה למסך הבית");
+    expect(heCard.reloadBtn.textContent).toContain("רענן עמוד");
+    heCard.setBusy(true);
+    expect(heCard.retryBtn.textContent).toContain("טוען מסך...");
+    heCard.setBusy(false);
+    expect(heCard.retryBtn.textContent).toContain("נסו שוב");
+    heCard.announceError();
+    expect(getActiveAnnouncerElement()?.textContent).toContain("שגיאה בטעינת המסך");
+
+    // English
+    await setLocale("en");
+    const enCard = createScreenRecoveryCard({
+      onRetry: vi.fn(),
+      onReturnHome: vi.fn(),
+      onReloadPage: vi.fn(),
+    });
+    root.replaceChildren(enCard.element);
+    assertNoHebrew(enCard.element.textContent, "screenRecoveryCard idle text");
+    expect(enCard.element.textContent).toContain("Failed to load screen");
+    expect(enCard.element.textContent).toContain("We couldn't load this screen right now");
+    expect(enCard.retryBtn.textContent).toContain("Try Again");
+    expect(enCard.homeBtn.textContent).toContain("Return to Home");
+    expect(enCard.reloadBtn.textContent).toContain("Reload Page");
+
+    enCard.setBusy(true);
+    assertNoHebrew(enCard.retryBtn.textContent, "screenRecoveryCard busy retry button");
+    expect(enCard.retryBtn.textContent).toContain("Loading screen...");
+    expect(enCard.retryBtn.disabled).toBe(true);
+
+    enCard.setBusy(false);
+    assertNoHebrew(enCard.retryBtn.textContent, "screenRecoveryCard idle retry button");
+    expect(enCard.retryBtn.textContent).toContain("Try Again");
+    expect(enCard.retryBtn.disabled).toBe(false);
+
+    enCard.announceError();
+    const announcement = getActiveAnnouncerElement()?.textContent ?? "";
+    assertNoHebrew(announcement, "screenRecoveryCard assertive announcement");
+    expect(announcement).toContain("Failed to load screen");
+  });
+
+  it("localizes dailyRarityGrid aria-label from active locale and explicit locale override", async () => {
+    const rounds = ["legendary", "very_rare", "rare", "familiar", "mainstream", "miss"] as const;
+
+    // Default Hebrew
+    const heGrid = createDailyRarityGrid({ rounds });
+    expect(heGrid.getAttribute("aria-label")).toBe(
+      "טבלת נדירות: סיבוב 1 אגדי, סיבוב 2 נדיר מאוד, סיבוב 3 נדיר, סיבוב 4 מוכר, סיבוב 5 נפוץ, סיבוב 6 החמצה",
+    );
+
+    // Explicit English override while active locale is Hebrew
+    const explicitEn = createDailyRarityGrid({ rounds: ["legendary", "miss"], locale: "en" });
+    expect(explicitEn.getAttribute("aria-label")).toBe(
+      "Rarity grid: Round 1 Legendary, Round 2 Miss",
+    );
+    assertNoHebrew(explicitEn.getAttribute("aria-label"), "explicit en dailyRarityGrid");
+
+    // Active locale switched to English
+    await setLocale("en");
+    const enGrid = createDailyRarityGrid({ rounds });
+    const enAria = enGrid.getAttribute("aria-label");
+    assertNoHebrew(enAria, "dailyRarityGrid en aria-label");
+    expect(enAria).toBe(
+      "Rarity grid: Round 1 Legendary, Round 2 Very Rare, Round 3 Rare, Round 4 Familiar, Round 5 Common, Round 6 Miss",
+    );
+
+    const enEmpty = createDailyRarityGrid({ rounds: [], labelPrefix: "Spoiler-free grid" });
+    expect(enEmpty.getAttribute("aria-label")).toBe("Spoiler-free grid: No rounds");
+    assertNoHebrew(enEmpty.getAttribute("aria-label"), "dailyRarityGrid empty en aria-label");
   });
 });
