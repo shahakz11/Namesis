@@ -24,6 +24,7 @@ import {
   Sparkles,
   TriangleAlert,
   X,
+  Zap,
 } from "lucide";
 import { getCountryMeta } from "@/data/countryMeta";
 import { getConstraintById, validateLiveInput } from "@/engine";
@@ -41,6 +42,7 @@ import {
   type Player,
   type RoomState,
   resolveGameCountry,
+  resolveRoundMultiplier,
   type UiLocale,
 } from "@/types";
 import { announceAssertive, announcePolite } from "../announcer";
@@ -132,6 +134,7 @@ export interface InputCallbacks {
 
 export interface InputOptions {
   soloMode?: boolean;
+  dailyChallenge?: boolean;
   locale?: UiLocale;
   isOffline?: () => boolean;
 }
@@ -267,6 +270,40 @@ export function createInputScreen(
     timerProgressBar,
     timerSrAlert,
   );
+
+  // Final Round 2× Double Points Banner (mounted once; never recreated on timer ticks or SYNC_ROOM)
+  const isDoublePoints =
+    resolveRoundMultiplier(initialRoom, { dailyChallenge: options.dailyChallenge }) > 1;
+  const doublePointsBanner = isDoublePoints
+    ? el(
+        "div",
+        {
+          id: "input-double-points-banner",
+          className:
+            "w-full rounded-2xl border border-amber-400/60 bg-amber-400/15 px-4 py-2.5 flex items-center justify-center gap-2.5 flex-wrap text-center shadow-[0_0_24px_rgba(245,158,11,0.22)]",
+          dataset: { doublePoints: "true" },
+        },
+        el(
+          "span",
+          {
+            className:
+              "inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-400 text-slate-950 text-xs font-black shrink-0",
+          },
+          icon(Zap, "w-3.5 h-3.5 shrink-0"),
+          el(
+            "span",
+            {},
+            t("input.finalRoundDoublePrefix"),
+            el("bdi", { attrs: { dir: "ltr" }, text: "2×" }),
+            t("input.finalRoundDoubleSuffix"),
+          ),
+        ),
+        el("span", {
+          className: "text-xs sm:text-sm font-bold text-amber-100",
+          text: t("input.finalRoundDoubleDesc"),
+        }),
+      )
+    : null;
 
   // Constraint Banner
   const constraintBanner = el(
@@ -1371,6 +1408,7 @@ export function createInputScreen(
         "relative z-10 flex-1 w-full max-w-2xl mx-auto px-4 pb-10 pt-2 flex flex-col items-center gap-4",
     },
     topStrip,
+    doublePointsBanner,
     constraintBanner,
     pausedBanner,
     finalizingBanner,
