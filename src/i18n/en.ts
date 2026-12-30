@@ -69,6 +69,14 @@ export const enCatalog: Record<TranslationKey, string> = {
   "app.dailyArchiveLoadErr": "Failed to load archive and stats — please try again",
   "app.screenLoadErr": "Failed to load screen — check your connection and try again",
 
+  // Screen load recovery card (entry bundle)
+  "recovery.title": "Failed to load screen",
+  "recovery.desc": "We couldn't load this screen right now. Check your connection and try again.",
+  "recovery.retryBtn": "Try Again",
+  "recovery.loadingBtn": "Loading screen...",
+  "recovery.homeBtn": "Return to Home",
+  "recovery.reloadBtn": "Reload Page",
+
   // Country dataset labels & Home metadata
   "country.selectorAria": "Choose name dataset country",
   "country.il.short": "Israel",

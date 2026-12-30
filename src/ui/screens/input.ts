@@ -44,7 +44,7 @@ import {
   type UiLocale,
 } from "@/types";
 import { announceAssertive, announcePolite } from "../announcer";
-import { applyCountryTextAttributes } from "../bidi";
+import { applyCountryNameAttributes, applyUiLocaleAttributes } from "../bidi";
 import { createPlayerAvatarBadge } from "../components/avatarBadge";
 import {
   createKickConfirmationController,
@@ -268,7 +268,7 @@ export function createInputScreen(
     timerSrAlert,
   );
 
-  const ruleDescriptionEl = applyCountryTextAttributes(
+  const ruleDescriptionEl = applyUiLocaleAttributes(
     el("p", {
       className: "input-rule-desc text-sm text-slate-200",
       text:
@@ -282,7 +282,7 @@ export function createInputScreen(
         },
       },
     }),
-    initialRoom.settings.country,
+    uiLocale,
   );
 
   // Constraint Banner
@@ -305,12 +305,12 @@ export function createInputScreen(
       "div",
       { className: "input-rule-title-wrap" },
       icon(Sparkles, "input-rule-title-sparkle hidden w-3.5 h-3.5 text-amber-400 shrink-0"),
-      applyCountryTextAttributes(
+      applyUiLocaleAttributes(
         el("h1", {
           className: "input-rule-title text-xl sm:text-2xl font-black text-white",
           text: constraint.label,
         }),
-        initialRoom.settings.country,
+        uiLocale,
       ),
     ),
     ruleDescriptionEl,
@@ -415,13 +415,13 @@ export function createInputScreen(
     const activeCountry = resolveGameCountry(latestRoom.settings.country);
     const activeCountryMeta = getCountryMeta(activeCountry);
 
-    const liveFeedbackMsg = applyCountryTextAttributes(
+    const liveFeedbackMsg = applyUiLocaleAttributes(
       el("p", {
         id: "live-constraint-feedback",
         className: `${LIVE_FEEDBACK_BASE_CLASS} text-slate-300`,
         attrs: { hidden: true },
       }),
-      activeCountry,
+      uiLocale,
     );
     liveFeedbackMsgEl = liveFeedbackMsg;
 
@@ -550,7 +550,7 @@ export function createInputScreen(
       }
     };
 
-    guessInput = applyCountryTextAttributes(
+    guessInput = applyCountryNameAttributes(
       el("input", {
         id: "inp-guess",
         className:
@@ -589,7 +589,7 @@ export function createInputScreen(
       const currentCountry = resolveGameCountry(latestRoom.settings.country);
       const result = validateLiveInput(rawValue, initialRoom.constraint, currentCountry, uiLocale);
       syncSubmitButtonState(result.canSubmit);
-      applyCountryTextAttributes(liveFeedbackMsg, currentCountry);
+      applyUiLocaleAttributes(liveFeedbackMsg, uiLocale);
       liveFeedbackMsg.textContent = result.message;
       liveFeedbackMsg.className = `${LIVE_FEEDBACK_BASE_CLASS} ${getLiveFeedbackToneClass(result)}`;
       liveFeedbackMsg.hidden = false;
@@ -618,7 +618,7 @@ export function createInputScreen(
     const showSubmitError = (msg: string, isValidationMessage = false): void => {
       clearLiveFeedback();
       if (isValidationMessage) {
-        applyCountryTextAttributes(submitErrorMsg, resolveGameCountry(latestRoom.settings.country));
+        applyUiLocaleAttributes(submitErrorMsg, uiLocale);
       } else {
         submitErrorMsg.removeAttribute("dir");
         submitErrorMsg.removeAttribute("lang");
@@ -639,11 +639,14 @@ export function createInputScreen(
       showSubmitError(msg);
     };
 
-    guessLabel = el("label", {
-      className: "sr-only",
-      text: activeCountryMeta.inputLabel,
-      attrs: { for: "inp-guess", lang: activeCountryMeta.inputLang },
-    });
+    guessLabel = applyUiLocaleAttributes(
+      el("label", {
+        className: "sr-only",
+        text: activeCountryMeta.inputLabel,
+        attrs: { for: "inp-guess" },
+      }),
+      uiLocale,
+    );
 
     const form = el(
       "form",
@@ -1860,7 +1863,7 @@ export function createInputScreen(
 
     const activeCountryMeta = getCountryMeta(room.settings.country);
     if (guessInput) {
-      applyCountryTextAttributes(guessInput, room.settings.country);
+      applyCountryNameAttributes(guessInput, room.settings.country);
       if (guessInput.getAttribute("placeholder") !== activeCountryMeta.inputPlaceholder) {
         guessInput.setAttribute("placeholder", activeCountryMeta.inputPlaceholder);
       }
@@ -1869,12 +1872,10 @@ export function createInputScreen(
       if (guessLabel.textContent !== activeCountryMeta.inputLabel) {
         guessLabel.textContent = activeCountryMeta.inputLabel;
       }
-      if (guessLabel.getAttribute("lang") !== activeCountryMeta.inputLang) {
-        guessLabel.setAttribute("lang", activeCountryMeta.inputLang);
-      }
+      applyUiLocaleAttributes(guessLabel, uiLocale);
     }
     if (liveFeedbackMsgEl) {
-      applyCountryTextAttributes(liveFeedbackMsgEl, room.settings.country);
+      applyUiLocaleAttributes(liveFeedbackMsgEl, uiLocale);
     }
     if (finalizingBannerTextEl.textContent !== activeCountryMeta.finalizingBannerText) {
       finalizingBannerTextEl.textContent = activeCountryMeta.finalizingBannerText;

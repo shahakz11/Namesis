@@ -194,6 +194,7 @@ export function createClientTransport(
 
   let relayClientToken: string | null = null;
   let relayLastOutboxSeq = 0;
+  let relayLastReactionSeq = 0;
   const relayPoll = createRelayPollController();
   let relayConsecutiveErrors = 0;
   let lastAutoRejoinAt = 0;
@@ -1018,6 +1019,7 @@ export function createClientTransport(
           senderId: tabSenderId,
           clientToken: token,
           afterSeq: relayLastOutboxSeq,
+          afterReactionSeq: relayLastReactionSeq,
           ackIds: ackBatch.length > 0 ? ackBatch : undefined,
           ...(hasJoinedOnce && lastSyncVersion >= 0 ? { sinceVersion: lastSyncVersion } : {}),
         });
@@ -1057,6 +1059,8 @@ export function createClientTransport(
           ok?: boolean;
           messages?: Array<{ id?: string; seq: number; payload: unknown }>;
           roomSync?: { room: SanitizedRoomState; serverNow: number } | null;
+          reactions?: Array<{ id?: string; seq: number; payload: unknown }>;
+          reactionSeq?: number;
         };
         if (!data?.ok) return;
 
@@ -1079,6 +1083,33 @@ export function createClientTransport(
               relayLastOutboxSeq = item.seq;
             }
             handleHostMessage(item.payload);
+          }
+        }
+
+        if (!disposed && !kicked && !leftIntentionally && relayMode && hasJoinedOnce) {
+          if (
+            typeof data.reactionSeq === "number" &&
+            Number.isFinite(data.reactionSeq) &&
+            data.reactionSeq > relayLastReactionSeq
+          ) {
+            relayLastReactionSeq = data.reactionSeq;
+          }
+          if (Array.isArray(data.reactions)) {
+            for (const item of data.reactions) {
+              if (typeof item.id === "string" && item.id.length > 0) {
+                if (!rememberBoundedId(relaySeenMessageIds, item.id)) {
+                  continue;
+                }
+              }
+              if (
+                typeof item.seq === "number" &&
+                Number.isFinite(item.seq) &&
+                item.seq > relayLastReactionSeq
+              ) {
+                relayLastReactionSeq = item.seq;
+              }
+              handleHostMessage(item.payload);
+            }
           }
         }
 
@@ -1158,6 +1189,7 @@ export function createClientTransport(
             relayMode = true;
             lastTransportMode = "relay";
             relayLastOutboxSeq = 0;
+            relayLastReactionSeq = 0;
             relayConsecutiveErrors = 0;
             relayPendingAckIds = [];
             relaySeenMessageIds.clear();
@@ -1388,6 +1420,7 @@ export function createClientTransport(
       asSpectatorMode = Boolean(asSpectator);
       reconnectToken = isRejoin ? targetReconnectToken?.trim() || undefined : undefined;
       relayLastOutboxSeq = 0;
+      relayLastReactionSeq = 0;
       hasJoinedOnce = false;
       kicked = false;
       leftIntentionally = false;
@@ -1416,6 +1449,7 @@ export function createClientTransport(
 
       tabSenderId = createUniqueSenderId();
       relayLastOutboxSeq = 0;
+      relayLastReactionSeq = 0;
       relayConsecutiveErrors = 0;
       peerUnavailableAttempts = 0;
       hasJoinedOnce = true;
