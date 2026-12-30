@@ -3,6 +3,7 @@
  * anti-collision selection, and bounded staggered submission delays.
  */
 
+import { USA_UNISEX_NAMES } from "@/data/usaUnisexNames";
 import {
   type BotDifficulty,
   type BotPersona,
@@ -290,6 +291,18 @@ function getBucketedPool(
     for (let i = 0; i < UNISEX_CANDIDATE_KEYS.length; i += 1) {
       const key = UNISEX_CANDIDATE_KEYS[i];
       if (key === undefined) continue;
+      const count = db.getCountForKey(key);
+      if (count !== undefined) {
+        matching.push(key);
+        buckets[classifyBucket(count, calibration)].push(key);
+      }
+    }
+  } else if (
+    constraint.id === "unisex" &&
+    calibration.country === "US" &&
+    allKeys.length > USA_UNISEX_NAMES.size
+  ) {
+    for (const key of USA_UNISEX_NAMES) {
       const count = db.getCountForKey(key);
       if (count !== undefined) {
         matching.push(key);

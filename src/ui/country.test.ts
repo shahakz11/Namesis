@@ -22,11 +22,11 @@ import { resetI18nForTests, setLocale } from "@/i18n";
 import { DEFAULT_GAME_SETTINGS, isValidRoomState, type RoundResult } from "@/types";
 import { mountNamesisApp } from "./app";
 import {
-  applyCountryTextAttributes,
-  applyUiLocaleTextAttributes,
-  createCountryTextSpan,
+  applyCountryNameAttributes,
+  applyUiLocaleAttributes,
+  createCountryNameSpan,
   createUiLocaleTextSpan,
-  isolateCountryText,
+  isolateCountryNameText,
   isolateUiLocaleText,
   renderCanonicalizedName,
   syncCountryInputAttributes,
@@ -457,7 +457,7 @@ describe("Country setting, validation, selectors, LTR input, and dynamic dataset
       expect(bannerP?.getAttribute("dir")).toBe("rtl");
       expect(bannerP?.getAttribute("lang")).toBe("he");
 
-      // #live-constraint-feedback carries UI-locale dir="rtl" and lang="he"
+      // #live-constraint-feedback follows active UI locale ("he") in US mode
       const liveFeedback = root.querySelector<HTMLElement>("#live-constraint-feedback");
       expect(liveFeedback?.getAttribute("dir")).toBe("rtl");
       expect(liveFeedback?.getAttribute("lang")).toBe("he");
@@ -683,21 +683,34 @@ describe("Country setting, validation, selectors, LTR input, and dynamic dataset
   describe("Shared bidi helpers, WCAG 3.1.2 lang='en' scoping, and canonicalized arrows", () => {
     it("applies and resets dir/lang attributes and renders directional canonicalized arrows", () => {
       const el = document.createElement("div");
-      applyCountryTextAttributes(el, "US");
+      applyCountryNameAttributes(el, "US");
       expect(el.getAttribute("dir")).toBe("ltr");
       expect(el.getAttribute("lang")).toBe("en");
 
       // Switching back to IL clears stale lang="en" and restores dir="rtl"
-      applyCountryTextAttributes(el, "IL");
+      applyCountryNameAttributes(el, "IL");
       expect(el.getAttribute("dir")).toBe("rtl");
       expect(el.getAttribute("lang")).toBe("he");
 
-      const span = createCountryTextSpan("Starts with A", "US");
+      // UI-locale helpers derive dir/lang from active UiLocale independently of country
+      applyUiLocaleAttributes(el, "en");
+      expect(el.getAttribute("dir")).toBe("ltr");
+      expect(el.getAttribute("lang")).toBe("en");
+      applyUiLocaleAttributes(el, "he");
+      expect(el.getAttribute("dir")).toBe("rtl");
+      expect(el.getAttribute("lang")).toBe("he");
+
+      const uiBdi = isolateUiLocaleText("מתחיל באות A", "he");
+      expect(uiBdi.tagName).toBe("BDI");
+      expect(uiBdi.getAttribute("dir")).toBe("rtl");
+      expect(uiBdi.getAttribute("lang")).toBe("he");
+
+      const span = createCountryNameSpan("Zephaniah", "US");
       expect(span.tagName).toBe("SPAN");
       expect(span.getAttribute("dir")).toBe("ltr");
       expect(span.getAttribute("lang")).toBe("en");
 
-      const bdi = isolateCountryText("Official U.S. SSA Data (1880–2025)", "US");
+      const bdi = isolateCountryNameText("Zephaniah", "US");
       expect(bdi.tagName).toBe("BDI");
       expect(bdi.getAttribute("dir")).toBe("ltr");
       expect(bdi.getAttribute("lang")).toBe("en");
@@ -974,7 +987,13 @@ describe("Country setting, validation, selectors, LTR input, and dynamic dataset
       expect(h2Bdi?.textContent).toBe("Zephaniah");
 
       const switcherGroup = insightsCard.element.querySelector<HTMLElement>('[role="group"]');
-      expect(switcherGroup?.getAttribute("lang")).toBe("en");
+      expect(switcherGroup?.getAttribute("lang")).toBeNull();
+      const switcherBtns = switcherGroup?.querySelectorAll<HTMLButtonElement>("button") ?? [];
+      expect(switcherBtns.length).toBe(2);
+      for (const btn of switcherBtns) {
+        expect(btn.getAttribute("dir")).toBe("ltr");
+        expect(btn.getAttribute("lang")).toBe("en");
+      }
 
       await vi.waitFor(() => {
         const loaded = insightsCard.element.querySelector<HTMLElement>(
@@ -1008,10 +1027,10 @@ describe("Country setting, validation, selectors, LTR input, and dynamic dataset
     it("separates UI-locale bidi helpers from dataset-country helpers across EN+IL and HE+US modes", async () => {
       // Direct unit coverage for UI-locale helpers & syncCountryInputAttributes
       const div = document.createElement("div");
-      applyUiLocaleTextAttributes(div, "en");
+      applyUiLocaleAttributes(div, "en");
       expect(div.getAttribute("dir")).toBe("ltr");
       expect(div.getAttribute("lang")).toBe("en");
-      applyUiLocaleTextAttributes(div, "he");
+      applyUiLocaleAttributes(div, "he");
       expect(div.getAttribute("dir")).toBe("rtl");
       expect(div.getAttribute("lang")).toBe("he");
 

@@ -9,12 +9,12 @@ import type { CountryMetadata } from "@/data/countryMeta";
 import { getLocale, getNumberLocale, type UiLocale } from "@/i18n";
 
 export {
-  applyCountryTextAttributes,
-  applyUiLocaleTextAttributes,
-  type CountryTextSpanOptions,
-  createCountryTextSpan,
+  applyCountryNameAttributes,
+  applyUiLocaleAttributes,
+  type CountryNameSpanOptions,
+  createCountryNameSpan,
   createUiLocaleTextSpan,
-  isolateCountryText,
+  isolateCountryNameText,
   isolateUiLocaleText,
   renderCanonicalizedName,
   syncCountryInputAttributes,

@@ -44,7 +44,7 @@ import {
   type UiLocale,
 } from "@/types";
 import { announceAssertive, announcePolite } from "../announcer";
-import { applyUiLocaleTextAttributes, syncCountryInputAttributes } from "../bidi";
+import { applyUiLocaleAttributes, syncCountryInputAttributes } from "../bidi";
 import { createPlayerAvatarBadge } from "../components/avatarBadge";
 import {
   createKickConfirmationController,
@@ -277,14 +277,14 @@ export function createInputScreen(
       icon(Sparkles, "w-3.5 h-3.5"),
       el("span", { text: t("input.constraintBadge") }),
     ),
-    applyUiLocaleTextAttributes(
+    applyUiLocaleAttributes(
       el("h1", {
         className: "text-xl sm:text-2xl font-black text-white",
         text: constraint.label,
       }),
       uiLocale,
     ),
-    applyUiLocaleTextAttributes(
+    applyUiLocaleAttributes(
       el("p", {
         className: "text-sm text-slate-200",
         text:
@@ -388,7 +388,7 @@ export function createInputScreen(
     const activeCountry = resolveGameCountry(latestRoom.settings.country);
     const activeCountryMeta = getCountryMeta(activeCountry);
 
-    const liveFeedbackMsg = applyUiLocaleTextAttributes(
+    const liveFeedbackMsg = applyUiLocaleAttributes(
       el("p", {
         id: "live-constraint-feedback",
         className: `${LIVE_FEEDBACK_BASE_CLASS} text-slate-300`,
@@ -560,7 +560,7 @@ export function createInputScreen(
       const currentCountry = resolveGameCountry(latestRoom.settings.country);
       const result = validateLiveInput(rawValue, initialRoom.constraint, currentCountry, uiLocale);
       syncSubmitButtonState(result.canSubmit);
-      applyUiLocaleTextAttributes(liveFeedbackMsg, uiLocale);
+      applyUiLocaleAttributes(liveFeedbackMsg, uiLocale);
       liveFeedbackMsg.textContent = result.message;
       liveFeedbackMsg.className = `${LIVE_FEEDBACK_BASE_CLASS} ${getLiveFeedbackToneClass(result)}`;
       liveFeedbackMsg.hidden = false;
@@ -594,7 +594,7 @@ export function createInputScreen(
     const showSubmitError = (msg: string, isValidationMessage = false): void => {
       clearLiveFeedback();
       if (isValidationMessage) {
-        applyUiLocaleTextAttributes(submitErrorMsg, uiLocale);
+        applyUiLocaleAttributes(submitErrorMsg, uiLocale);
       } else {
         submitErrorMsg.removeAttribute("dir");
         submitErrorMsg.removeAttribute("lang");
@@ -615,7 +615,7 @@ export function createInputScreen(
       showSubmitError(msg);
     };
 
-    guessLabel = applyUiLocaleTextAttributes(
+    guessLabel = applyUiLocaleAttributes(
       el("label", {
         className: "sr-only",
         text: activeCountryMeta.inputLabel,
@@ -1819,10 +1819,10 @@ export function createInputScreen(
       if (guessLabel.textContent !== activeCountryMeta.inputLabel) {
         guessLabel.textContent = activeCountryMeta.inputLabel;
       }
-      applyUiLocaleTextAttributes(guessLabel, uiLocale);
+      applyUiLocaleAttributes(guessLabel, uiLocale);
     }
     if (liveFeedbackMsgEl) {
-      applyUiLocaleTextAttributes(liveFeedbackMsgEl, uiLocale);
+      applyUiLocaleAttributes(liveFeedbackMsgEl, uiLocale);
     }
     if (finalizingBannerTextEl.textContent !== activeCountryMeta.finalizingBannerText) {
       finalizingBannerTextEl.textContent = activeCountryMeta.finalizingBannerText;
