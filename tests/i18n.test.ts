@@ -597,7 +597,7 @@ describe("screens, modals, and country metadata i18n migration", () => {
     expect(unreferencedKeys).toEqual([]);
   });
 
-  it("satisfies WCAG 2.1 SC 2.5.3 (Label in Name) for paired visible labels and aria-labels in Hebrew and English catalogs", () => {
+  it("satisfies WCAG 2.2 SC 2.5.3 (Label in Name, Technique G208) for paired visible labels and aria-labels in Hebrew and English catalogs", () => {
     const normalizeAccessibleText = (value: string): string =>
       value.trim().replace(/\s+/g, " ").toLowerCase();
 
@@ -612,6 +612,8 @@ describe("screens, modals, and country metadata i18n migration", () => {
       { visibleKey: "nav.exit", ariaKey: "nav.exitGameAria" },
       { visibleKey: "input.extend15s", ariaKey: "input.extend15sAria" },
       { visibleKey: "iRet", ariaKey: "iRetA" },
+      { visibleKey: "pwa.updateAction", ariaKey: "pwa.updateActionAria" },
+      { visibleKey: "pwa.podiumDismissBtn", ariaKey: "pwa.podiumDismissAria" },
       { visibleKey: "nav.locked", ariaKey: "nav.lockedAria" },
       { visibleKey: "nav.open", ariaKey: "nav.openAria" },
       { visibleKey: "vCp", ariaKey: "vCpA" },
@@ -627,9 +629,9 @@ describe("screens, modals, and country metadata i18n migration", () => {
           0,
         );
         expect(
-          ariaLabel,
-          `${locale}:${ariaKey} ("${strings[ariaKey]}") must contain visible label ${visibleKey} ("${strings[visibleKey]}")`,
-        ).toContain(visibleText);
+          ariaLabel.startsWith(visibleText),
+          `${locale}:${ariaKey} ("${strings[ariaKey]}") must start with visible label ${visibleKey} ("${strings[visibleKey]}")`,
+        ).toBe(true);
       }
     }
   });
