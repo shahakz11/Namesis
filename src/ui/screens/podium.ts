@@ -64,7 +64,11 @@ import {
   type UiLocale,
 } from "@/types";
 import { announcePolite } from "../announcer";
-import { applyCountryTextAttributes, renderCanonicalizedName } from "../bidi";
+import {
+  applyCountryNameAttributes,
+  applyUiLocaleAttributes,
+  renderCanonicalizedName,
+} from "../bidi";
 import { createPlayerAvatarBadge } from "../components/avatarBadge";
 import { createDailyChallengeComparisonCard } from "../components/dailyChallengeComparison";
 import { createDailyRarityGrid } from "../components/dailyRarityGrid";
@@ -208,7 +212,7 @@ function buildRecapPlayerRow(
       ),
       result.status === "no_submission"
         ? el("span", { className: "text-sm font-semibold text-amber-200 break-words" }, nameDisplay)
-        : applyCountryTextAttributes(
+        : applyCountryNameAttributes(
             el(
               "span",
               { className: "text-sm font-semibold text-amber-200 break-words" },
@@ -332,7 +336,7 @@ function buildRoundRecapAccordion(
       text: constraintLabel,
     });
     if (constraintId) {
-      applyCountryTextAttributes(constraintBadge, country);
+      applyUiLocaleAttributes(constraintBadge, locale);
     }
 
     const isSkippedRound = Boolean(room.skippedRounds?.includes(roundNum));

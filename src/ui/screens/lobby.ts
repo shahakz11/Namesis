@@ -72,7 +72,7 @@ import {
   resolveResultsAutoAdvanceSec,
 } from "@/types";
 import { announcePolite } from "../announcer";
-import { applyCountryTextAttributes, createCountryTextSpan } from "../bidi";
+import { applyUiLocaleAttributes, isolateUiLocaleText } from "../bidi";
 import {
   createPlayerAvatarBadge,
   describeAvatar,
@@ -1695,7 +1695,6 @@ export function createLobbyScreen(
       title: string,
       tier: "classic" | "spicy",
       rules: readonly ConstraintDefinition[],
-      country: CountryCode,
     ): HTMLElement => {
       const dotClass = tier === "classic" ? "bg-indigo-400" : "bg-rose-400";
       const headingClass = tier === "classic" ? "text-indigo-300" : "text-rose-300";
@@ -1750,7 +1749,7 @@ export function createLobbyScreen(
           },
         });
 
-        const labelEl = applyCountryTextAttributes(
+        const labelEl = applyUiLocaleAttributes(
           el(
             "label",
             {
@@ -1760,7 +1759,7 @@ export function createLobbyScreen(
             el("span", { className: "min-w-0 flex-1" }, titleEl, descEl),
             checkbox,
           ),
-          country,
+          uiLocale,
         );
 
         customRuleItems.set(rule.id, {
@@ -1835,13 +1834,8 @@ export function createLobbyScreen(
       if (customRuleListContainer) {
         customRuleListContainer.setAttribute("dir", getLocaleDir(uiLocale));
         customRuleListContainer.replaceChildren(
-          buildRuleSection(
-            t("lobby.mode.classic.label"),
-            "classic",
-            countryClassicConstraints,
-            country,
-          ),
-          buildRuleSection(t("lobby.mode.spicy.label"), "spicy", countrySpicyConstraints, country),
+          buildRuleSection(t("lobby.mode.classic.label"), "classic", countryClassicConstraints),
+          buildRuleSection(t("lobby.mode.spicy.label"), "spicy", countrySpicyConstraints),
         );
       }
 
@@ -2835,9 +2829,7 @@ export function createLobbyScreen(
                   attrs: { title: customRuleLabels.join(" • ") },
                 },
                 t("lobby.summary.activeRulesPrefix"),
-                createCountryTextSpan(shownRuleLabels.join(" • "), activeCountry, {
-                  isolate: true,
-                }),
+                isolateUiLocaleText(shownRuleLabels.join(" • "), uiLocale),
                 customRuleLabels.length > 4
                   ? t("lobby.summary.andMore", { count: customRuleLabels.length - 4 })
                   : null,
