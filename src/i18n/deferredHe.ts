@@ -707,6 +707,38 @@ export const deferredHeCatalog = {
   "pwa.iosStep3DescSuffix": " יופיע במסך הבית שלכם.",
   "pwa.iosModalDone": "הבנתי",
   "pwa.iosModalCloseAria": "סגור מדריך התקנה ל-iOS",
+
+  // Daily Challenge invite banner (deferred component)
+  "dailyBanner.fromConnector": " מ",
+  "dailyBanner.invitedPrefix": "הוזמנת לאתגר יומי ",
+  "dailyBanner.viewComparisonBtn": "צפייה בהשוואת התוצאות",
+  "dailyBanner.acceptBtn": "קבל/י את האתגר היומי",
+  "dailyBanner.dismissAria": "סגור הזמנה",
+  "dailyBanner.ariaFrom": "אתגר יומי #{number} מ{name}",
+  "dailyBanner.ariaInvited": "הזמנה לאתגר יומי #{number}",
+  "dailyBanner.targetScore": "יעד לניצחון: {score} נק׳",
+  "dailyBanner.completedSubtitle": "כבר השלמת את האתגר הזה • לחצ/י להשוואת התוצאות",
+
+  // Daily Challenge head-to-head comparison card (deferred component)
+  "dailyComp.winChallengerPrefix": "ניצחת את ",
+  "dailyComp.winChallengerSuffix": "!",
+  "dailyComp.winHeadline": "ניצחת את האתגר!",
+  "dailyComp.tieChallengerPrefix": "תיקו מדויק מול ",
+  "dailyComp.tieChallengerSuffix": "!",
+  "dailyComp.tieHeadline": "תיקו מדויק מול היעד!",
+  "dailyComp.lossChallengerPrefix": "כמעט! ",
+  "dailyComp.lossChallengerSuffix": " הוביל/ה הפעם",
+  "dailyComp.lossHeadline": "היעד עדיין מחכה",
+  "dailyComp.winDelta": "+{delta} נק׳ מעל היעד",
+  "dailyComp.tieDelta": "שוויון מדויק על {target} נק׳",
+  "dailyComp.lossDelta": "פער של {delta} נק׳ מהיעד",
+  "dailyComp.winAria": "השוואת אתגר: ניצחון בפער של {delta} נקודות",
+  "dailyComp.tieAria": "השוואת אתגר: תיקו על {target} נקודות",
+  "dailyComp.lossAria": "השוואת אתגר: פער של {delta} נקודות מהיעד",
+  "dailyComp.yourScore": "התוצאה שלך: {score} נק׳",
+  "dailyComp.challengerTargetPrefix": "היעד של ",
+  "dailyComp.challengerTargetSuffix": ": {score} נק׳",
+  "dailyComp.challengeTarget": "יעד האתגר: {score} נק׳",
 } as const;
 
 export type DeferredTranslationKey = keyof typeof deferredHeCatalog;

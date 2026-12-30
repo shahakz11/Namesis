@@ -721,4 +721,37 @@ export const deferredEnCatalog: Record<DeferredTranslationKey, string> = {
   "pwa.iosStep3DescSuffix": " will appear on your Home Screen.",
   "pwa.iosModalDone": "Got it",
   "pwa.iosModalCloseAria": "Close iOS install guide",
+
+  // Daily Challenge invite banner (deferred component)
+  "dailyBanner.fromConnector": " from ",
+  "dailyBanner.invitedPrefix": "You're invited to Daily Challenge ",
+  "dailyBanner.viewComparisonBtn": "View Score Comparison",
+  "dailyBanner.acceptBtn": "Accept Daily Challenge",
+  "dailyBanner.dismissAria": "Dismiss invitation",
+  "dailyBanner.ariaFrom": "Daily Challenge #{number} from {name}",
+  "dailyBanner.ariaInvited": "Invitation to Daily Challenge #{number}",
+  "dailyBanner.targetScore": "Target to beat: {score} pts",
+  "dailyBanner.completedSubtitle":
+    "You already completed this challenge • Click to compare results",
+
+  // Daily Challenge head-to-head comparison card (deferred component)
+  "dailyComp.winChallengerPrefix": "You beat ",
+  "dailyComp.winChallengerSuffix": "!",
+  "dailyComp.winHeadline": "You beat the challenge!",
+  "dailyComp.tieChallengerPrefix": "Exact tie with ",
+  "dailyComp.tieChallengerSuffix": "!",
+  "dailyComp.tieHeadline": "Exact tie with the target!",
+  "dailyComp.lossChallengerPrefix": "Close! ",
+  "dailyComp.lossChallengerSuffix": " took the lead this time",
+  "dailyComp.lossHeadline": "The target is still waiting",
+  "dailyComp.winDelta": "+{delta} pts above target",
+  "dailyComp.tieDelta": "Exact tie at {target} pts",
+  "dailyComp.lossDelta": "{delta} pts behind target",
+  "dailyComp.winAria": "Challenge comparison: win by {delta} points",
+  "dailyComp.tieAria": "Challenge comparison: tie at {target} points",
+  "dailyComp.lossAria": "Challenge comparison: {delta} points behind target",
+  "dailyComp.yourScore": "Your score: {score} pts",
+  "dailyComp.challengerTargetPrefix": "Target from ",
+  "dailyComp.challengerTargetSuffix": ": {score} pts",
+  "dailyComp.challengeTarget": "Challenge target: {score} pts",
 };

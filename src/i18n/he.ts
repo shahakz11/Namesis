@@ -66,6 +66,14 @@ export const heCatalog = {
   "app.dailyArchiveLoadErr": "שגיאה בטעינת הארכיון והסטטיסטיקה — נסו שוב",
   "app.screenLoadErr": "שגיאה בטעינת המסך — בדקו את החיבור ונסו שוב",
 
+  // Screen load recovery card (entry bundle)
+  "recovery.title": "שגיאה בטעינת המסך",
+  "recovery.desc": "לא הצלחנו לטעון את המסך כרגע. בדקו את החיבור ונסו שוב.",
+  "recovery.retryBtn": "נסו שוב",
+  "recovery.loadingBtn": "טוען מסך...",
+  "recovery.homeBtn": "חזרה למסך הבית",
+  "recovery.reloadBtn": "רענן עמוד",
+
   // Country dataset labels & Home metadata
   "country.selectorAria": "בחירת מדינת מאגר השמות",
   "country.il.short": "ישראל",
