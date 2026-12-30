@@ -412,6 +412,18 @@ function buildTrendChart(
   );
 }
 
+function renderTextWithLtrToken(text: string, token: string): (string | HTMLElement)[] {
+  if (!token) return [text];
+  const idx = text.indexOf(token);
+  if (idx === -1) return [text];
+  const parts: (string | HTMLElement)[] = [];
+  if (idx > 0) parts.push(text.slice(0, idx));
+  parts.push(el("bdi", { attrs: { dir: "ltr" }, text: token }));
+  const rest = text.slice(idx + token.length);
+  if (rest) parts.push(rest);
+  return parts;
+}
+
 /**
  * Renders the full demographic & historical insights body for a single `NameInsights` record.
  * Exported for direct unit testing as well as internal use by `createNameInsightsCard`.
@@ -448,11 +460,18 @@ export function buildNameInsightsBody(insights: NameInsights): HTMLElement {
         dataset: { insightsTotalBadge: "true" },
       },
       icon(Users, "w-3.5 h-3.5 text-emerald-300 shrink-0"),
-      el("span", {
-        text: isUs
-          ? t("iTUs", { count: formatNumber(insights.total), range: yearRange })
-          : t("iTIl", { count: formatNumber(insights.total) }),
-      }),
+      isUs
+        ? el(
+            "span",
+            {},
+            ...renderTextWithLtrToken(
+              t("iTUs", { count: formatNumber(insights.total), range: yearRange }),
+              shortSource,
+            ),
+          )
+        : el("span", {
+            text: t("iTIl", { count: formatNumber(insights.total) }),
+          }),
     ),
     insights.peakYear !== null
       ? el(
@@ -629,11 +648,20 @@ export function buildNameInsightsBody(insights: NameInsights): HTMLElement {
               text: t("iTH", { range: yearRange }),
             }),
           ),
-          el("span", {
-            className: "text-[11px] font-semibold text-slate-400",
-            dataset: { insightsAttribution: "true" },
-            text: t("iSrc", { source: shortSource }),
-          }),
+          isUs
+            ? el(
+                "span",
+                {
+                  className: "text-[11px] font-semibold text-slate-400",
+                  dataset: { insightsAttribution: "true" },
+                },
+                ...renderTextWithLtrToken(t("iSrc", { source: shortSource }), shortSource),
+              )
+            : el("span", {
+                className: "text-[11px] font-semibold text-slate-400",
+                dataset: { insightsAttribution: "true" },
+                text: t("iSrc", { source: shortSource }),
+              }),
         ),
         trendChartEl,
       )

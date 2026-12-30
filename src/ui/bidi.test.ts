@@ -6,6 +6,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { NameInsights } from "@/data/nameInsights";
 import { createRoomState } from "@/engine/room";
 import { getRarityTier } from "@/engine/scoring";
 import { resetI18nForTests, setLocale } from "@/i18n";
@@ -18,7 +19,7 @@ import {
   isolateUiLocaleText,
   renderCanonicalizedName,
 } from "./bidi";
-import { createNameInsightsCard } from "./components/nameInsightsCard";
+import { buildNameInsightsBody, createNameInsightsCard } from "./components/nameInsightsCard";
 import { createSoloCareerStrip } from "./components/soloCareerStrip";
 import { decorativeIcon, decorativeSeparator } from "./dom";
 import { createCountdownScreen } from "./screens/countdown";
@@ -597,6 +598,124 @@ describe("bidi helpers split (UI-locale vs. country-name)", () => {
       expect(parentSpan?.getAttribute("dir")).toBeNull();
       expect(parentSpan?.getAttribute("lang")).toBeNull();
       expect(parentSpan?.textContent).toBe(`${tc.canonicalName} (12)`);
+    });
+  });
+
+  describe("buildNameInsightsBody SSA BiDi isolation", () => {
+    const usInsights: NameInsights = {
+      name: "Maryrose",
+      country: "US",
+      total: 2314,
+      gender: { male: 0, female: 2314 },
+      decades: [
+        {
+          label: "1880s",
+          shortLabel: "1880s",
+          startYear: 1880,
+          endYear: 1889,
+          count: 12,
+        },
+        {
+          label: "2020s",
+          shortLabel: "2020s",
+          startYear: 2020,
+          endYear: 2025,
+          count: 18,
+        },
+      ],
+      peakYear: 1926,
+      peakYearCount: 44,
+      attribution: {
+        sourceName: "Official U.S. SSA Data (1880–2025)",
+        shortSource: "SSA (1880–2025)",
+        yearRange: "1880–2025",
+        metricKind: "births",
+      },
+    };
+
+    const ilInsights: NameInsights = {
+      name: "נועם",
+      country: "IL",
+      total: 42000,
+      gender: { male: 24000, female: 18000 },
+      sectors: { jewish: 41000, muslim: 500, christian: 300, druze: 200 },
+      decades: [
+        {
+          label: "1949–1959",
+          shortLabel: "50׳",
+          startYear: 1949,
+          endYear: 1959,
+          count: 500,
+        },
+        {
+          label: "2020–2024",
+          shortLabel: "20׳",
+          startYear: 2020,
+          endYear: 2024,
+          count: 8500,
+        },
+      ],
+      peakYear: 2012,
+      peakYearCount: 1950,
+      attribution: {
+        sourceName: "נתוני הלמ״ס הרשמיים",
+        shortSource: "למ״ס (1949–2024)",
+        yearRange: "1949–2024",
+        metricKind: "residents",
+      },
+    };
+
+    it('wraps SSA (1880–2025) in <bdi dir="ltr"> for both total badge and chart attribution in Hebrew US mode', async () => {
+      await setLocale("he");
+      const body = buildNameInsightsBody(usInsights);
+      root.replaceChildren(body);
+
+      expect(body.getAttribute("dir")).toBe("rtl");
+
+      const totalBadge = body.querySelector<HTMLElement>("[data-insights-total-badge]");
+      expect(totalBadge).not.toBeNull();
+      expect(totalBadge?.textContent).toBe("2,314 לידות ב-SSA (1880–2025)");
+      const badgeBdi = totalBadge?.querySelector<HTMLElement>("bdi");
+      expect(badgeBdi).not.toBeNull();
+      expect(badgeBdi?.getAttribute("dir")).toBe("ltr");
+      expect(badgeBdi?.textContent).toBe("SSA (1880–2025)");
+
+      const attribution = body.querySelector<HTMLElement>("[data-insights-attribution]");
+      expect(attribution).not.toBeNull();
+      expect(attribution?.textContent).toBe("מקור: SSA (1880–2025)");
+      const attrBdi = attribution?.querySelector<HTMLElement>("bdi");
+      expect(attrBdi).not.toBeNull();
+      expect(attrBdi?.getAttribute("dir")).toBe("ltr");
+      expect(attrBdi?.textContent).toBe("SSA (1880–2025)");
+    });
+
+    it("preserves Israeli CBS plain-text formatting without <bdi> in Hebrew IL mode", async () => {
+      await setLocale("he");
+      const body = buildNameInsightsBody(ilInsights);
+      root.replaceChildren(body);
+
+      const totalBadge = body.querySelector<HTMLElement>("[data-insights-total-badge]");
+      expect(totalBadge?.textContent).toBe("42,000 אנשים בישראל");
+      expect(totalBadge?.querySelector("bdi")).toBeNull();
+
+      const attribution = body.querySelector<HTMLElement>("[data-insights-attribution]");
+      expect(attribution?.textContent).toBe("מקור: למ״ס (1949–2024)");
+      expect(attribution?.querySelector("bdi")).toBeNull();
+    });
+
+    it("falls back cleanly to plain text for English US total badge and preserves English textContent", async () => {
+      await setLocale("en");
+      const body = buildNameInsightsBody(usInsights);
+      root.replaceChildren(body);
+
+      expect(body.getAttribute("dir")).toBe("ltr");
+
+      const totalBadge = body.querySelector<HTMLElement>("[data-insights-total-badge]");
+      expect(totalBadge?.textContent).toBe("2,314 SSA births (1880–2025)");
+      expect(totalBadge?.querySelector("bdi")).toBeNull();
+
+      const attribution = body.querySelector<HTMLElement>("[data-insights-attribution]");
+      expect(attribution?.textContent).toBe("Source: SSA (1880–2025)");
     });
   });
 
