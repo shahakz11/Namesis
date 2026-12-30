@@ -47,7 +47,11 @@ import {
   type UiLocale,
 } from "@/types";
 import { announceAssertive, announcePolite } from "../announcer";
-import { applyUiLocaleAttributes, syncCountryInputAttributes } from "../bidi";
+import {
+  applyCountryNameAttributes,
+  applyUiLocaleAttributes,
+  syncCountryInputAttributes,
+} from "../bidi";
 import { createPlayerAvatarBadge } from "../components/avatarBadge";
 import {
   createKickConfirmationController,
