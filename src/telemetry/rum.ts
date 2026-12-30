@@ -15,14 +15,15 @@
 
 import type { CountryCode } from "@/engine/normalize";
 import {
-  __resetRumStateForTests,
+  __resetRumScreenPhaseForTests,
   formatRumScreenPhase,
   getRumScreenPhase,
   type RumScreenPhase,
   recordChunkLoad,
   recordShardFetch,
-  registerRumEventSinks,
+  setRumRecorders,
   setRumScreenPhase,
+  VALID_SCREEN_PHASES,
 } from "./rumState";
 
 export {
@@ -135,15 +136,6 @@ const VALID_NAVIGATION_TYPES: ReadonlySet<string> = new Set<RumNavigationType>([
   "back-forward-cache",
   "prerender",
   "restore",
-]);
-const VALID_SCREEN_PHASES: ReadonlySet<string> = new Set<RumScreenPhase>([
-  "home",
-  "room:lobby",
-  "room:countdown",
-  "room:input",
-  "room:finalizing",
-  "room:results",
-  "room:podium",
 ]);
 const VALID_DEVICE_CLASSES: ReadonlySet<string> = new Set<RumDeviceClass>([
   "mobile",
@@ -624,7 +616,7 @@ export function initRumTelemetry(options: RumInitOptions = {}): () => void {
     disposed: false,
   };
   activeState = state;
-  registerRumEventSinks({
+  setRumRecorders({
     recordChunkLoad: recordChunkLoadImpl,
     recordShardFetch: recordShardFetchImpl,
   });
@@ -694,7 +686,7 @@ export function initRumTelemetry(options: RumInitOptions = {}): () => void {
     }
     if (activeState === state) {
       activeState = null;
-      registerRumEventSinks(null);
+      setRumRecorders(null);
     }
     if (activeCleanup === dispose) {
       activeCleanup = null;
@@ -713,5 +705,5 @@ export function __resetRumForTests(): void {
   activeCleanup?.();
   activeCleanup = null;
   activeState = null;
-  __resetRumStateForTests();
+  __resetRumScreenPhaseForTests();
 }
