@@ -63,6 +63,8 @@ export interface PwaInstallControllerOptions {
   nav?: NavigatorWithStandalone | null;
   now?: () => number;
   cooldownMs?: number;
+  initialDeferredPrompt?: BeforeInstallPromptEvent | null;
+  initialInstalled?: boolean;
 }
 
 export interface PwaInstallController {
@@ -162,8 +164,11 @@ export function createPwaInstallController(
 
   const iosSafari = isIosSafari(nav);
   let standalone = isStandaloneDisplayMode(win, nav);
-  let installedByEvent = false;
-  let deferredPrompt: BeforeInstallPromptEvent | null = null;
+  let installedByEvent = Boolean(options.initialInstalled);
+  let deferredPrompt: BeforeInstallPromptEvent | null =
+    !standalone && !installedByEvent && options.initialDeferredPrompt
+      ? options.initialDeferredPrompt
+      : null;
   let prompting = false;
   let sessionDismissed = false;
   let disposed = false;

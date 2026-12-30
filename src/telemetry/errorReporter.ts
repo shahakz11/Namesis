@@ -11,6 +11,7 @@
  * - Never throws, blocks rendering, or delays recovery UI.
  */
 
+import { attachErrorReporterModule } from "@/telemetry/bootBridge";
 import { nowRelativeMs, sendTelemetryPayload } from "@/telemetry/transport";
 import {
   MAX_TELEMETRY_MESSAGE_LENGTH,
@@ -293,3 +294,5 @@ export function __resetErrorReporterForTests(): void {
   sentFingerprints.clear();
   sessionEventCount = 0;
 }
+
+attachErrorReporterModule(reportClientError);

@@ -11,6 +11,7 @@
  *   tests remain quiet unless a sink is explicitly attached.
  */
 
+import { attachDiagnosticsModule, classifyErrorKind } from "@/telemetry/bootBridge";
 import {
   collectKnownSensitiveStrings,
   resolveReleaseSha,
@@ -19,7 +20,7 @@ import {
   TELEMETRY_ENDPOINT,
   type TelemetryAppPhase,
 } from "@/telemetry/errorReporter";
-import { getRumScreenPhase } from "@/telemetry/rum";
+import { getRumScreenPhase } from "@/telemetry/rumState";
 import { nowRelativeMs, sendTelemetryPayload } from "@/telemetry/transport";
 import {
   ALLOWED_DIAGNOSTIC_METADATA_KEY_SET,
@@ -42,6 +43,7 @@ export const DEFAULT_DIAGNOSTIC_ERROR_SAMPLE_RATE = 1;
 
 export {
   ALLOWED_DIAGNOSTIC_METADATA_KEYS,
+  classifyErrorKind,
   type TelemetryDiagnosticMetadata as DiagnosticMetadata,
   type TelemetryDiagnosticMetadataKey as DiagnosticMetadataKey,
   type TelemetryDiagnosticMetadataValue as DiagnosticMetadataValue,
@@ -105,69 +107,6 @@ function safeReadStringProp(obj: Record<string, unknown>, key: string): string {
   } catch {
     // benign-catch: defensive property access on hostile or exotic thrown objects
     return "";
-  }
-}
-
-export function classifyErrorKind(err: unknown): string {
-  try {
-    const name =
-      err instanceof Error
-        ? err.name
-        : err && typeof err === "object"
-          ? safeReadStringProp(err as Record<string, unknown>, "name")
-          : "";
-    const message =
-      err instanceof Error
-        ? err.message
-        : typeof err === "string"
-          ? err
-          : err && typeof err === "object"
-            ? safeReadStringProp(err as Record<string, unknown>, "message")
-            : "";
-
-    const lowerName = name.toLowerCase();
-    const lowerMessage = message.toLowerCase();
-
-    if (lowerName === "aborterror" || lowerMessage.includes("abort")) {
-      return "abort";
-    }
-    if (lowerName === "timeouterror" || lowerMessage.includes("timeout")) {
-      return "timeout";
-    }
-    if (lowerName === "quotaexceedederror" || lowerMessage.includes("quota")) {
-      return "quota";
-    }
-    if (lowerName === "securityerror") {
-      return "security";
-    }
-    if (lowerName === "syntaxerror") {
-      return "syntax";
-    }
-    if (
-      lowerName === "typeerror" &&
-      (lowerMessage.includes("fetch") ||
-        lowerMessage.includes("network") ||
-        lowerMessage.includes("offline") ||
-        lowerMessage.includes("load failed"))
-    ) {
-      return "network";
-    }
-    if (
-      lowerMessage.includes("network") ||
-      lowerMessage.includes("failed to fetch") ||
-      lowerMessage.includes("offline") ||
-      lowerMessage.includes("econnrefused") ||
-      lowerMessage.includes("enotfound")
-    ) {
-      return "network";
-    }
-    if (lowerName === "typeerror") {
-      return "type";
-    }
-    return "unknown";
-  } catch {
-    // benign-catch: error classification must never throw
-    return "unknown";
   }
 }
 
@@ -453,3 +392,8 @@ export function initDiagnosticTelemetry(options: DiagnosticTelemetryOptions = {}
   const sink = createDiagnosticTelemetrySink(options);
   return registerDiagnosticSink(sink);
 }
+
+attachDiagnosticsModule({
+  reportDiagnostic,
+  initDiagnosticTelemetry,
+});

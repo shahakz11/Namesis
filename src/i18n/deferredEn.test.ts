@@ -4,7 +4,7 @@ import { deferredHeCatalog } from "@/i18n/deferredHe";
 describe("ensureDeferredEnglishCatalog telemetry and fallback refresh", () => {
   afterEach(() => {
     vi.doUnmock("@/i18n/deferredEn");
-    vi.doUnmock("@/telemetry/rum");
+    vi.doUnmock("@/telemetry/bootBridge");
     vi.resetModules();
     window.localStorage.clear();
   });
@@ -12,9 +12,13 @@ describe("ensureDeferredEnglishCatalog telemetry and fallback refresh", () => {
   it("records deferredEn chunk telemetry on success and does not notify redundantly without fallback", async () => {
     vi.resetModules();
     const recordChunkLoad = vi.fn();
-    vi.doMock("@/telemetry/rum", () => ({
-      recordChunkLoad,
-    }));
+    vi.doMock("@/telemetry/bootBridge", async (importOriginal) => {
+      const actual = await importOriginal<typeof import("@/telemetry/bootBridge")>();
+      return {
+        ...actual,
+        recordChunkLoad,
+      };
+    });
 
     const i18n = await import("@/i18n");
     i18n.resetI18nForTests({ clearCatalogCache: true, clearExtraHeCatalog: true });
@@ -38,9 +42,13 @@ describe("ensureDeferredEnglishCatalog telemetry and fallback refresh", () => {
   it("records error telemetry on transient failure and notifies listeners on retry after fallback", async () => {
     vi.resetModules();
     const recordChunkLoad = vi.fn();
-    vi.doMock("@/telemetry/rum", () => ({
-      recordChunkLoad,
-    }));
+    vi.doMock("@/telemetry/bootBridge", async (importOriginal) => {
+      const actual = await importOriginal<typeof import("@/telemetry/bootBridge")>();
+      return {
+        ...actual,
+        recordChunkLoad,
+      };
+    });
     vi.doMock("@/i18n/deferredEn", () => {
       throw new Error("Simulated transient deferredEn failure");
     });

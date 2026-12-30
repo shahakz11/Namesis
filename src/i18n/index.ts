@@ -10,7 +10,7 @@
 
 import { loadUiLanguage, saveUiLanguage } from "@/network/storage";
 import { extractLocaleFromUrl } from "@/network/url";
-import { recordChunkLoad } from "@/telemetry/rum";
+import { recordChunkLoad } from "@/telemetry/bootBridge";
 import { isValidUiLocale, type UiLocale } from "@/types";
 import type { DeferredTranslationKey } from "./deferredHe";
 import { type CoreTranslationKey, heCatalog } from "./he";

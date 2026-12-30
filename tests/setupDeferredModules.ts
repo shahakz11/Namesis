@@ -12,6 +12,7 @@
 import { beforeAll } from "vitest";
 import { registerHeCatalog } from "@/i18n";
 import { deferredHeCatalog } from "@/i18n/deferredHe";
+import { attachDiagnosticsModule, attachErrorReporterModule } from "@/telemetry/bootBridge";
 import { registerLoadedDeferredModules } from "@/ui/lazyModules";
 
 beforeAll(async () => {
@@ -43,6 +44,10 @@ beforeAll(async () => {
     dailyChallengeBanner,
     importedPresetBanner,
     soloCareerStrip,
+    pwaInstall,
+    swUpdate,
+    diagnostics,
+    errorReporter,
   ] = await Promise.all([
     import("@/ui/screens/lobby"),
     import("@/ui/screens/countdown"),
@@ -70,7 +75,17 @@ beforeAll(async () => {
     import("@/ui/components/dailyChallengeBanner"),
     import("@/ui/components/importedPresetBanner"),
     import("@/ui/components/soloCareerStrip"),
+    import("@/ui/pwaInstall"),
+    import("@/ui/swUpdate"),
+    import("@/telemetry/diagnostics"),
+    import("@/telemetry/errorReporter"),
   ]);
+
+  attachDiagnosticsModule({
+    reportDiagnostic: diagnostics.reportDiagnostic,
+    initDiagnosticTelemetry: diagnostics.initDiagnosticTelemetry,
+  });
+  attachErrorReporterModule(errorReporter.reportClientError);
 
   registerLoadedDeferredModules({
     lobby,
@@ -111,5 +126,7 @@ beforeAll(async () => {
     dailyChallengeBanner,
     importedPresetBanner,
     soloCareerStrip,
+    pwaInstall,
+    swUpdate,
   });
 });

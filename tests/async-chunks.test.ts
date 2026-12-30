@@ -46,11 +46,13 @@ import {
   scoringLoader,
 } from "@/ui/lazyModules";
 import * as modals from "@/ui/modals";
+import * as pwaInstall from "@/ui/pwaInstall";
 import * as countdown from "@/ui/screens/countdown";
 import * as input from "@/ui/screens/input";
 import * as lobby from "@/ui/screens/lobby";
 import * as podium from "@/ui/screens/podium";
 import * as results from "@/ui/screens/results";
+import * as swUpdate from "@/ui/swUpdate";
 
 vi.mock("canvas-confetti", () => {
   const confettiFn = vi.fn(() => null);
@@ -110,6 +112,8 @@ describe("async chunk loaders and race-free guards", () => {
       hostStatusBanner,
       dailyChallengeBanner,
       soloCareerStrip,
+      pwaInstall,
+      swUpdate,
     });
   });
 
