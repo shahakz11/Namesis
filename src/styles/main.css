@@ -146,6 +146,34 @@
   padding-bottom: calc(5.5rem + env(safe-area-inset-bottom, 0px));
 }
 
+.safe-area-top-nav {
+  padding-top: calc(0.75rem + env(safe-area-inset-top, 0px));
+  padding-left: calc(0.75rem + env(safe-area-inset-left, 0px));
+  padding-right: calc(0.75rem + env(safe-area-inset-right, 0px));
+}
+
+@media (min-width: 640px) {
+  .safe-area-top-nav {
+    padding-left: calc(1rem + env(safe-area-inset-left, 0px));
+    padding-right: calc(1rem + env(safe-area-inset-right, 0px));
+  }
+}
+
+.safe-area-skip-link:focus {
+  top: calc(0.75rem + env(safe-area-inset-top, 0px));
+  inset-inline-start: calc(0.75rem + env(safe-area-inset-left, 0px));
+}
+
+[dir="rtl"] .safe-area-skip-link:focus {
+  inset-inline-start: calc(0.75rem + env(safe-area-inset-right, 0px));
+}
+
+.safe-area-bottom-offset {
+  bottom: var(--namesis-toast-bottom-offset, calc(env(safe-area-inset-bottom, 0px) + 0.75rem));
+  padding-left: calc(0.75rem + env(safe-area-inset-left, 0px));
+  padding-right: calc(0.75rem + env(safe-area-inset-right, 0px));
+}
+
 /* Subtle animated party aurora layer */
 .namesis-aurora {
   position: fixed;
