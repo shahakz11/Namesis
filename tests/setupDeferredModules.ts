@@ -25,6 +25,7 @@ beforeAll(async () => {
     modals,
     networkBarrel,
     hostTransportMod,
+    hostTransportBridge,
     clientTransportMod,
     avatarPicker,
     nameInsightsCard,
@@ -50,6 +51,7 @@ beforeAll(async () => {
     import("@/ui/modals"),
     import("@/network"),
     import("@/network/hostTransport"),
+    import("@/ui/hostTransportBridge"),
     import("@/network/clientTransport"),
     import("@/ui/components/avatarPicker"),
     import("@/ui/components/nameInsightsCard"),
@@ -79,6 +81,7 @@ beforeAll(async () => {
       ...hostTransportMod,
       createHostTransport: networkBarrel.createHostTransport,
     },
+    hostTransportBridge,
     clientTransport: {
       ...clientTransportMod,
       createClientTransport: networkBarrel.createClientTransport,
