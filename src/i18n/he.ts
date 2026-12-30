@@ -78,7 +78,6 @@ export const heCatalog = {
   // Country dataset labels & Home metadata
   "country.selectorAria": "בחירת מדינת מאגר השמות",
   "country.il.short": "ישראל",
-  "country.il.selector": "🇮🇱 ישראל",
   "country.il.sourceShort": "למ״ס",
   "country.il.datasetName": "מאגר הלמ״ס המלא",
   "country.il.homeBadge": "מאגר הלמ״ס המלא • {count} שמות ישראליים",
@@ -86,7 +85,6 @@ export const heCatalog = {
     "בחרו שם פרטי ישראלי שקיים אצל כמה שפחות אנשים במדינה — אבל אצל לפחות אדם אחד!",
   "country.il.inCountry": "בישראל",
   "country.us.short": "ארה״ב",
-  "country.us.selector": "🇺🇸 ארה״ב",
   "country.us.sourceShort": "SSA",
   "country.us.datasetName": "מאגר השמות האמריקאי (SSA)",
   "country.us.homeBadge": "מאגר השמות האמריקאי (SSA) • {count} שמות בארה״ב",
@@ -107,6 +105,8 @@ export const heCatalog = {
   "home.changeRoom": "החלף חדר",
   "home.roomCodeLabel": "קוד חדר",
   "home.roomCodePlaceholder": "למשל: K7P2M",
+  "home.pasteNoRoomCode":
+    "לא נמצא קוד חדר בטקסט שהודבק — הדביקו קישור הזמנה לחדר או הזינו קוד בן 4 עד 6 תווים",
   "home.nicknameLabel": "כינוי במשחק ",
   "home.nicknameHint": "(2–18 תווים)",
   "home.nicknamePlaceholder": "הכינוי שלך",

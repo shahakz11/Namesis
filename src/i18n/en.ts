@@ -82,7 +82,6 @@ export const enCatalog: Record<TranslationKey, string> = {
   // Country dataset labels & Home metadata
   "country.selectorAria": "Choose name dataset country",
   "country.il.short": "Israel",
-  "country.il.selector": "🇮🇱 Israel",
   "country.il.sourceShort": "CBS",
   "country.il.datasetName": "Israeli CBS Names Dataset",
   "country.il.homeBadge": "Full Israeli CBS Dataset • {count} Israeli names",
@@ -90,7 +89,6 @@ export const enCatalog: Record<TranslationKey, string> = {
     "Pick a real Israeli first name held by as few people as possible — but at least one!",
   "country.il.inCountry": "in Israel",
   "country.us.short": "USA",
-  "country.us.selector": "🇺🇸 USA",
   "country.us.sourceShort": "SSA",
   "country.us.datasetName": "US SSA Names Dataset",
   "country.us.homeBadge": "US SSA Names Dataset • {count} US names",
@@ -111,6 +109,8 @@ export const enCatalog: Record<TranslationKey, string> = {
   "home.changeRoom": "Change room",
   "home.roomCodeLabel": "Room Code",
   "home.roomCodePlaceholder": "e.g. K7P2M",
+  "home.pasteNoRoomCode":
+    "No room code found in pasted text — paste a room invite link or enter a 4 to 6 character code",
   "home.nicknameLabel": "Nickname ",
   "home.nicknameHint": "(2–18 chars)",
   "home.nicknamePlaceholder": "Your nickname",
