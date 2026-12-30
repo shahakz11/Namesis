@@ -12,6 +12,8 @@
  *   and leak-free `dispose()`.
  */
 
+import { registerHeCatalog } from "@/i18n";
+import { deferredHeCatalog } from "@/i18n/deferredHe";
 import { classifyErrorKind, reportDiagnostic } from "@/telemetry/diagnostics";
 import type {
   AppRole,
@@ -77,6 +79,8 @@ import {
   sanitizeDiagnosticCode,
   teardownBroadcastChannel,
 } from "./transportHelpers";
+
+registerHeCatalog(deferredHeCatalog);
 
 export { INVALID_REJOIN_REASON };
 

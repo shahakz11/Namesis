@@ -4720,7 +4720,7 @@ export function mountNamesisApp(
     };
 
     const loadedClientTransport = clientTransportLoader.get();
-    if (loadedClientTransport) {
+    if (loadedClientTransport && (getLocale() !== "en" || isDeferredEnglishCatalogLoaded())) {
       startClientWithModule(loadedClientTransport);
     } else {
       void clientTransportLoader
