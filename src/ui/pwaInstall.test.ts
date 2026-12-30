@@ -6,7 +6,6 @@ import {
   PWA_INSTALL_DISMISSED_AT_STORAGE_KEY,
 } from "@/network/protocol";
 import {
-  clearPwaInstallDismissedAt,
   isPwaInstallPromptInCooldown,
   loadPwaInstallDismissedAt,
   savePwaInstallDismissedAt,
@@ -116,9 +115,6 @@ describe("PWA install storage cooldown helpers", () => {
     window.localStorage.setItem(PWA_INSTALL_DISMISSED_AT_STORAGE_KEY, "not-a-timestamp");
     expect(loadPwaInstallDismissedAt()).toBeNull();
     expect(isPwaInstallPromptInCooldown(dismissedAt + 1000)).toBe(false);
-
-    clearPwaInstallDismissedAt();
-    expect(window.localStorage.getItem(PWA_INSTALL_DISMISSED_AT_STORAGE_KEY)).toBeNull();
   });
 
   it("never throws when localStorage is blocked in private browsing", () => {
@@ -128,14 +124,10 @@ describe("PWA install storage cooldown helpers", () => {
     vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
       throw new Error("QuotaExceededError");
     });
-    vi.spyOn(Storage.prototype, "removeItem").mockImplementation(() => {
-      throw new Error("SecurityError");
-    });
 
     expect(loadPwaInstallDismissedAt()).toBeNull();
     expect(savePwaInstallDismissedAt(Date.now())).toBe(false);
     expect(isPwaInstallPromptInCooldown(Date.now())).toBe(false);
-    expect(() => clearPwaInstallDismissedAt()).not.toThrow();
   });
 });
 

@@ -237,7 +237,7 @@ export async function ensureDeferredEnglishCatalog(): Promise<void> {
         const hadFallback = deferredEnglishFallbackRendered;
         registerEnCatalog(deferredMod.deferredEnCatalog);
         recordChunkLoad("deferredEn", Math.max(0, nowPerfMs() - startMs), "ok");
-        if (activeLocale === "en" && hasExtraHeCatalog() && hadFallback) {
+        if (activeLocale === "en" && hadFallback) {
           notifyListeners(activeLocale);
         }
       })
@@ -389,7 +389,7 @@ export function tLocale(locale: UiLocale, key: TranslationKey, params?: Translat
     activeLocale === "en" &&
     !enDeferredCatalogLoaded &&
     enLookup === undefined &&
-    Object.hasOwn(extraHeCatalog, key)
+    !Object.hasOwn(heCatalog, key)
   ) {
     deferredEnglishFallbackRendered = true;
   }
