@@ -1,7 +1,7 @@
 // @vitest-environment node
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createAppServer } from "./index.js";
 import { hashRelayIdentifier } from "./relayLogger.js";
 import handleRumRequest, {
@@ -146,6 +146,8 @@ describe("server/rum ingestion handler", () => {
     const entry = logs[0]!;
     expect(entry.record.event).toBe("rum.ingest");
     expect(entry.record.level).toBe("info");
+    expect(entry.record.severity).toBe("INFO");
+    expect(entry.record.message).toBe("rum.ingest 202 accepted=3");
     expect(entry.record.status).toBe(202);
     expect(entry.record.ok).toBe(true);
     expect(entry.record.acceptedCount).toBe(3);
@@ -397,6 +399,45 @@ describe("server/rum ingestion handler", () => {
     expect(limitedRes.status).toBe(429);
     expect(await limitedRes.json()).toEqual({ ok: false, error: "RATE_LIMITED" });
     currentTime += 1;
+  });
+
+  it("emits severity and message to stdout (console.log) for info and warn RUM records without calling console.warn or console.error", async () => {
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    try {
+      setRumLogLevelForTests("info");
+
+      const okRes = await handleRumRequest(makeRumRequest(makeValidPayload()), {
+        requestId: "req-rum-stdout-ok",
+      });
+      expect(okRes.status).toBe(202);
+
+      const oversizedRes = await handleRumRequest(
+        makeRumRequest("x".repeat(MAX_RUM_BODY_BYTES + 1)),
+        { requestId: "req-rum-stdout-413" },
+      );
+      expect(oversizedRes.status).toBe(413);
+
+      expect(logSpy).toHaveBeenCalledTimes(2);
+      expect(warnSpy).not.toHaveBeenCalled();
+      expect(errorSpy).not.toHaveBeenCalled();
+
+      const okRecord = JSON.parse(String(logSpy.mock.calls[0]?.[0])) as RumIngestLogRecord;
+      expect(okRecord.level).toBe("info");
+      expect(okRecord.severity).toBe("INFO");
+      expect(okRecord.message).toBe("rum.ingest 202 accepted=3");
+      expect(okRecord.requestId).toBe("req-rum-stdout-ok");
+
+      const warnRecord = JSON.parse(String(logSpy.mock.calls[1]?.[0])) as RumIngestLogRecord;
+      expect(warnRecord.level).toBe("warn");
+      expect(warnRecord.severity).toBe("WARNING");
+      expect(warnRecord.message).toBe("rum.ingest 413 PAYLOAD_TOO_LARGE");
+      expect(warnRecord.requestId).toBe("req-rum-stdout-413");
+    } finally {
+      vi.restoreAllMocks();
+    }
   });
 
   it("evicts a 10% batch of oldest IP buckets at saturation while preserving 429 Retry-After on recent IPs", async () => {
