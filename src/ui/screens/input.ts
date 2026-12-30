@@ -29,12 +29,8 @@ import {
 } from "lucide";
 import { getCountryMeta } from "@/data/countryMeta";
 import { getConstraintById, validateLiveInput } from "@/engine";
-import { registerHeCatalog, t } from "@/i18n";
-import { deferredHeCatalog } from "@/i18n/deferredHe";
+import { t } from "@/i18n";
 import { classifyErrorKind, reportDiagnostic } from "@/telemetry/diagnostics";
-
-registerHeCatalog(deferredHeCatalog);
-
 import {
   type AppRole,
   DEFAULT_COUNTRY_CODE,

@@ -44,6 +44,7 @@ import {
   hasExtraHeCatalog,
   hasTranslationKey,
   isDeferredEnglishCatalogLoaded,
+  isDeferredHebrewCatalogLoaded,
   setLocale,
   subscribeLocale,
   type TranslationKey,
@@ -141,6 +142,7 @@ import {
   clientTransportLoader,
   constraintsLoader,
   countdownScreenLoader,
+  dailyChallengeBannerLoader,
   dailyEngineLoader,
   databaseLoader,
   hostStatusBannerLoader,
@@ -155,6 +157,7 @@ import {
   resultsScreenLoader,
   roomEngineLoader,
   scoringLoader,
+  soloCareerStripLoader,
 } from "./lazyModules";
 import type {
   HostReconnectOverlayHandle,
@@ -769,8 +772,10 @@ function runDeferredModule<T>(
 ): void {
   const needsDeferredEn =
     Boolean(loader.requiresDeferredEn) && getLocale() === "en" && !isDeferredEnglishCatalogLoaded();
+  const needsDeferredHe =
+    Boolean(loader.requiresDeferredHe) && getLocale() === "he" && !isDeferredHebrewCatalogLoaded();
   const loaded = loader.get();
-  if (loaded && !needsDeferredEn) {
+  if (loaded && !needsDeferredEn && !needsDeferredHe) {
     onLoaded(loaded, false);
     return;
   }
@@ -1602,19 +1607,20 @@ export function mountNamesisApp(
           const hasDeferredHomeWidgets =
             screen === "home" &&
             (Boolean(pendingDailyChallenge) ||
+              Boolean(soloCareerStripLoader.get()) ||
+              Boolean(dailyChallengeBannerLoader.get()) ||
+              Boolean(importedPresetBannerLoader.get()) ||
               Boolean(
                 root.querySelector(
-                  "#home-solo-stats-strip, #home-solo-stats-strip-slot, #home-daily-challenge-banner, #home-daily-challenge-banner-slot, #home-avatar-picker:not([hidden])",
+                  "#home-solo-stats-strip, #home-solo-stats-strip-slot, #home-daily-challenge-banner, #home-daily-challenge-banner-slot, #home-imported-preset-banner, #home-avatar-picker:not([hidden])",
                 ),
               ));
-          const localeOptions =
-            nextLocale === "en" &&
-            (screen === "room" ||
-              Boolean(activeModal) ||
-              hasDeferredHomeWidgets ||
-              hasExtraHeCatalog())
-              ? { includeDeferred: true }
-              : undefined;
+          const hasActiveDeferredUi =
+            screen === "room" ||
+            Boolean(activeModal) ||
+            hasDeferredHomeWidgets ||
+            (nextLocale === "en" && hasExtraHeCatalog());
+          const localeOptions = hasActiveDeferredUi ? { includeDeferred: true } : undefined;
           void setLocale(nextLocale, localeOptions)
             .then(() => {
               if (!disposed) {

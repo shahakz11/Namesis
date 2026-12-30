@@ -43,8 +43,7 @@ import {
 } from "@/engine";
 import { buildRoomScorecardModel, shareOrDownloadScorecard } from "@/engine/scorecardImage";
 import { formatShareSummary } from "@/engine/shareSummary";
-import { formatRankOrdinal, getLocale, getLocaleDir, registerHeCatalog, t, tLocale } from "@/i18n";
-import { deferredHeCatalog } from "@/i18n/deferredHe";
+import { formatRankOrdinal, getLocale, getLocaleDir, t, tLocale } from "@/i18n";
 import type { SoloCareerStats, SoloRarestNameRecord } from "@/network/storage";
 import {
   buildDailyChallengeUrl,
@@ -100,8 +99,6 @@ import { nameInsightsCardLoader } from "../lazyModules";
 import type { DailyHubTab } from "../modals";
 import type { PwaInstallMode } from "../pwaInstall";
 import { createShareActionRow, type ShareIntentPayload } from "../shareIntents";
-
-registerHeCatalog(deferredHeCatalog);
 
 export interface PodiumCallbacks {
   onPlayAgain: () => void;

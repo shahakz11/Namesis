@@ -7,8 +7,7 @@
  * - 8 high-contrast color-ring swatches (44px min touch targets, RTL arrow-key navigation)
  */
 
-import { getLocaleDir, registerHeCatalog, t } from "@/i18n";
-import { deferredHeCatalog } from "@/i18n/deferredHe";
+import { getLocaleDir, t } from "@/i18n";
 import {
   AVATAR_COLORS,
   AVATAR_EMOJIS,
@@ -27,8 +26,6 @@ import {
   getAvatarColorLabel,
   getAvatarEmojiLabel,
 } from "./avatarBadge";
-
-registerHeCatalog(deferredHeCatalog);
 
 export { AVATAR_EMOJI_LABELS, describeAvatar, formatAvatarTriggerLabel };
 
