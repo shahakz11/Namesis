@@ -282,12 +282,6 @@ export const deferredHeCatalog = {
   "input.sendTimeout": "לא התקבל אישור מהמארח. נסו לשלוח שוב.",
   "input.guessLockedHeading": "הניחוש נשלח! 🔒",
   "input.editGuess": "ערוך ניחוש",
-  "input.spectatorBadge": "מצב צפייה",
-  "input.spectatorTitle": "צופים בסיבוב בזמן אמת",
-  "input.spectatorDesc":
-    "אפשר לעקוב אחרי השעון, האילוץ והתקדמות ההגשות בלי להשתתף בניחוש או בניקוד.",
-  "input.midRoundTitle": "הצטרפת באמצע הסיבוב!",
-  "input.midRoundDesc": "תצפו בסיבוב הנוכחי ותשתתפו אוטומטית בסיבוב הבא.",
   "input.shadowSpectatorBadge": "צופה · משחק בצד",
   "input.shadowMidRoundBadge": "סיבוב חימום",
   "input.shadowLockBtn": "נעל ניחוש צד",

@@ -290,12 +290,6 @@ export const deferredEnCatalog: Record<DeferredTranslationKey, string> = {
   "input.sendTimeout": "No confirmation received from host. Try sending again.",
   "input.guessLockedHeading": "Guess Locked! 🔒",
   "input.editGuess": "Edit Guess",
-  "input.spectatorBadge": "Spectator Mode",
-  "input.spectatorTitle": "Watching the Round Live",
-  "input.spectatorDesc":
-    "You can follow the timer, rule, and submission progress without guessing or scoring.",
-  "input.midRoundTitle": "You Joined Mid-Round!",
-  "input.midRoundDesc": "Watch this round — you'll automatically play in the next round.",
   "input.shadowSpectatorBadge": "Spectator · Shadow Play-Along",
   "input.shadowMidRoundBadge": "Mid-Round Practice",
   "input.shadowLockBtn": "Lock Shadow Guess",
