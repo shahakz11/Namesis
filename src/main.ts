@@ -661,9 +661,9 @@ export function initAppBootstrap(options: BootstrapOptions = {}): () => void {
       markBootWatchdogDone();
       schedulePreloadGuardCleanup();
       void import("@/telemetry/rum")
-        .then(({ initRumTelemetry }) => {
-          if (isDisposed) return;
-          disposeRum = initRumTelemetry();
+        .then((mod) => {
+          if (isDisposed || !mod) return;
+          disposeRum = mod.initRumTelemetry();
         })
         .catch((err) => {
           reportDiagnostic("app.rum_init", err, {

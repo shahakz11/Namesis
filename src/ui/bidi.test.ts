@@ -281,13 +281,15 @@ describe("bidi helpers split (UI-locale vs. country-name)", () => {
       expect(liveFeedback?.getAttribute("dir")).toBe(tc.expectedUiDir);
       expect(liveFeedback?.getAttribute("lang")).toBe(tc.uiLocale);
 
-      // Name input keeps country-derived dir and lang
-      expect(guessInput?.getAttribute("dir")).toBe(tc.expectedNameDir);
-      expect(guessInput?.getAttribute("lang")).toBe(tc.expectedNameLang);
+      // Empty #inp-guess uses UI-locale dir/lang for its localized placeholder
+      expect(guessInput?.getAttribute("dir")).toBe(tc.expectedUiDir);
+      expect(guessInput?.getAttribute("lang")).toBe(tc.uiLocale);
 
-      // Typing invalid script triggers live feedback & validation submit error in UI locale
+      // Typing invalid script switches #inp-guess to country-derived dir/lang while feedback stays in UI locale
       guessInput!.value = tc.invalidInput;
       guessInput!.dispatchEvent(new Event("input", { bubbles: true }));
+      expect(guessInput?.getAttribute("dir")).toBe(tc.expectedNameDir);
+      expect(guessInput?.getAttribute("lang")).toBe(tc.expectedNameLang);
       expect(liveFeedback?.hidden).toBe(false);
       expect(liveFeedback?.getAttribute("dir")).toBe(tc.expectedUiDir);
       expect(liveFeedback?.getAttribute("lang")).toBe(tc.uiLocale);
