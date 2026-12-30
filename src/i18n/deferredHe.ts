@@ -162,7 +162,6 @@ export const deferredHeCatalog = {
   "podium.noDataYet": "עדיין אין נתונים",
   "podium.highlightsAria": "שיאי המשחק",
   "podium.fullStandings": "דירוג מלא",
-  "podium.shareDailyWhatsapp": "שתף אתגר יומי לוואטסאפ",
   "podium.shareResultsWhatsapp": "שתף תוצאות לוואטסאפ",
   "podium.shareScorecardImage": "שתף תמונת סיכום",
   "podium.shareDailyImage": "שתף תמונת אתגר יומי",

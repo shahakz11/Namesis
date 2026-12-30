@@ -168,7 +168,6 @@ export const deferredEnCatalog: Record<DeferredTranslationKey, string> = {
   "podium.noDataYet": "No data yet",
   "podium.highlightsAria": "Game highlights",
   "podium.fullStandings": "Full Standings",
-  "podium.shareDailyWhatsapp": "Share Daily Challenge on WhatsApp",
   "podium.shareResultsWhatsapp": "Share Results on WhatsApp",
   "podium.shareScorecardImage": "Share Scorecard Image",
   "podium.shareDailyImage": "Share Daily Image",
