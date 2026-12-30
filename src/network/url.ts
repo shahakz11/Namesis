@@ -257,10 +257,6 @@ export function extractQueryParams(urlOrSearch: string): URLSearchParams | null 
   if (!input) return null;
 
   try {
-    if (input.startsWith("?")) {
-      const hashIdx = input.indexOf("#");
-      return new URLSearchParams(hashIdx >= 0 ? input.slice(0, hashIdx) : input);
-    }
     if (/^https?:\/\//i.test(input)) {
       return new URL(input).searchParams;
     }
