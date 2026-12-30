@@ -25,7 +25,7 @@ function getSessionStorage(): Storage | null {
       return globalThis.sessionStorage;
     }
   } catch {
-    // benign-catch: storage getter throws SecurityError in restricted/private browsing
+    // benign-catch: sessionStorage access may throw SecurityError in restricted browsing contexts
     return null;
   }
   return null;
@@ -51,7 +51,7 @@ function parseStoredEntry(raw: string): StoredShadowGuess | null {
     }
     return { roomCode, round, rawName, lockedAt };
   } catch {
-    // benign-catch: malformed sessionStorage JSON is discarded safely
+    // benign-catch: malformed sessionStorage JSON is safely discarded
     return null;
   }
 }
@@ -75,7 +75,7 @@ function readStoredEntry(): StoredShadowGuess | null {
     inMemoryShadowGuess = parsed;
     return parsed;
   } catch {
-    // benign-catch: sessionStorage access throws SecurityError in restricted/private browsing
+    // benign-catch: sessionStorage read/remove may fail in restricted browsing contexts
     return null;
   }
 }
@@ -137,7 +137,7 @@ export function clearShadowGuess(): void {
     try {
       storage.removeItem(SHADOW_GUESS_STORAGE_KEY);
     } catch {
-      // benign-catch: ignore storage removal errors in restricted environments
+      // benign-catch: ignore sessionStorage removal errors in restricted browsing contexts
     }
   }
 }

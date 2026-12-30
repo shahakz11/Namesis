@@ -24,6 +24,7 @@ import {
   Sparkles,
   Trophy,
   Users,
+  Zap,
 } from "lucide";
 import { getCountryMeta } from "@/data/countryMeta";
 import {
@@ -45,6 +46,7 @@ import {
   type RoomState,
   type RoundResult,
   resolveResultsAutoAdvanceSec,
+  resolveRoundMultiplier,
   type UiLocale,
 } from "@/types";
 import { announcePolite } from "../announcer";
@@ -202,6 +204,12 @@ export function createResultsScreen(
   const constraint = getConstraintById(room.constraint, country, options.locale);
   const results = room.roundResults[room.round] ?? [];
   const validResults = results.filter((r) => r.status === "valid");
+  const roundMultiplier = results.some((r) => (r.multiplier ?? 1) > 1)
+    ? 2
+    : results.length === 0
+      ? resolveRoundMultiplier(room, { dailyChallenge: isDailyChallenge })
+      : 1;
+  const isDoublePointsRound = roundMultiplier > 1;
   const duplicateCallouts = buildDuplicateCallouts(results);
 
   // Extract deduplicated CBS-backed round names (count > 0), ordered:
@@ -468,27 +476,59 @@ export function createResultsScreen(
       country,
     );
 
-    // Points display: positive gets emerald/amber `+N`, zero gets neutral slate `0` (NEVER red `+0`!)
+    // Points display: positive gets emerald/amber `+N` (with rarity & multiplier math), zero gets neutral slate `0` (NEVER red `+0`!)
+    const cardMultiplier = res.multiplier ?? 1;
+    const pointsBreakdown =
+      cardMultiplier > 1
+        ? res.rarityBonus > 0
+          ? el(
+              "div",
+              {
+                className: "text-[11px] font-bold text-violet-200 tabular-nums",
+                dataset: { multiplierBreakdown: "true" },
+              },
+              el(
+                "bdi",
+                { attrs: { dir: "ltr" } },
+                `(${res.basePoints} + ${res.rarityBonus} 💎) `,
+                el("span", { className: "text-amber-300 font-black", text: `× ${cardMultiplier}` }),
+              ),
+            )
+          : el(
+              "div",
+              {
+                className: "text-[11px] font-bold text-slate-300 tabular-nums",
+                dataset: { multiplierBreakdown: "true" },
+              },
+              el(
+                "bdi",
+                { attrs: { dir: "ltr" } },
+                `${res.basePoints} `,
+                el("span", { className: "text-amber-300 font-black", text: `× ${cardMultiplier}` }),
+              ),
+            )
+        : res.rarityBonus > 0
+          ? el("div", {
+              className: "text-[11px] font-bold text-violet-200 tabular-nums",
+              text: `${res.basePoints} + ${res.rarityBonus} 💎`,
+              attrs: { dir: "ltr" },
+            })
+          : null;
+
     const pointsBlock =
       res.points > 0
         ? el(
             "div",
             { className: "text-end shrink-0 space-y-0.5" },
             el("div", {
-              className: `text-xl sm:text-2xl font-black ${isWinner ? "text-amber-300" : "text-emerald-300"}`,
+              className: `text-xl sm:text-2xl font-black tabular-nums ${isWinner ? "text-amber-300" : "text-emerald-300"}`,
               text: `+${res.points}`,
               attrs: { dir: "ltr" },
             }),
-            res.rarityBonus > 0
-              ? el("div", {
-                  className: "text-[11px] font-bold text-violet-200",
-                  text: `${res.basePoints} + ${res.rarityBonus} 💎`,
-                  attrs: { dir: "ltr" },
-                })
-              : null,
+            pointsBreakdown,
           )
         : el("div", {
-            className: "text-xl font-black text-slate-400 shrink-0",
+            className: "text-xl font-black text-slate-400 shrink-0 tabular-nums",
             text: "0",
             attrs: { dir: "ltr" },
           });
@@ -810,7 +850,7 @@ export function createResultsScreen(
                 dataset: { shadowRankBadge: "true" },
               }),
             ),
-            applyCountryTextAttributes(
+            applyCountryNameAttributes(
               el(
                 "div",
                 {
@@ -1562,15 +1602,37 @@ export function createResultsScreen(
     { className: "flex items-center justify-between gap-3 flex-wrap" },
     el(
       "div",
-      { className: "space-y-0.5" },
+      { className: "space-y-1" },
       el(
         "div",
-        { className: "text-xs font-bold text-amber-300" },
-        t("results.headerRoundPrefix", {
-          round: room.round,
-          roundsCount: room.settings.roundsCount,
-        }),
-        isolateUiLocaleText(constraint.label, options.locale),
+        { className: "flex items-center gap-2 flex-wrap" },
+        el(
+          "div",
+          { className: "text-xs font-bold text-amber-300" },
+          t("results.headerRoundPrefix", {
+            round: room.round,
+            roundsCount: room.settings.roundsCount,
+          }),
+          isolateUiLocaleText(constraint.label, options.locale),
+        ),
+        isDoublePointsRound
+          ? el(
+              "span",
+              {
+                id: "results-double-points-badge",
+                className:
+                  "inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-400 text-slate-950 text-[11px] font-black shadow-[0_0_16px_rgba(245,158,11,0.4)]",
+                dataset: { doublePoints: "true" },
+              },
+              icon(Zap, "w-3 h-3 shrink-0"),
+              el(
+                "span",
+                {},
+                el("bdi", { attrs: { dir: "ltr" }, text: `${roundMultiplier}×` }),
+                t("results.finalRoundDoubleSuffix"),
+              ),
+            )
+          : null,
       ),
       el("h1", {
         className: "text-2xl sm:text-3xl font-black text-white flex items-center gap-2",
