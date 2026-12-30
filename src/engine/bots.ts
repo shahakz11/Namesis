@@ -9,7 +9,9 @@ import {
   type BotPersona,
   type ConstraintId,
   DEFAULT_COUNTRY_CODE,
+  getOwnRecordValue,
   type Player,
+  type RoomState,
   type UiLocale,
 } from "@/types";
 import {
@@ -449,4 +451,60 @@ export function computeBotDelayMs(
   const delay = minDelayMs + safeIndex * slotWidth + jitter * slotWidth;
 
   return Math.round(Math.max(minDelayMs, Math.min(hardCeilingMs, delay)));
+}
+
+export function flushPendingBotGuessesForRoom(
+  room: RoomState,
+  pendingBotGuesses: Map<string, string>,
+  usePreselected: boolean,
+  resolvedDb: NameDatabase | null,
+  normalizer: CountryNormalizer,
+): void {
+  const targetRound = room.round;
+  const roundSubs = room.submissions[targetRound] ?? {};
+  const activePendingBots = Object.values(room.players).filter(
+    (p) => p.isBot && !p.joinedMidRound && !getOwnRecordValue(roundSubs, p.id),
+  );
+  if (activePendingBots.length === 0) return;
+
+  const alreadyPicked = new Set<string>(
+    Object.values(roundSubs).map((s) => normalizer.toDedupeKey(s.normalizedName)),
+  );
+  const now = Date.now();
+
+  for (const bot of activePendingBots) {
+    const preselected = usePreselected ? pendingBotGuesses.get(bot.id) : undefined;
+    const guess =
+      preselected ??
+      (resolvedDb
+        ? pickBotGuess(
+            room.constraint,
+            bot.botDifficulty ?? room.settings.botDifficulty,
+            resolvedDb,
+            alreadyPicked,
+            undefined,
+            normalizer.country,
+          )
+        : undefined);
+    if (!guess) continue;
+    const trimmed = String(guess || "")
+      .trim()
+      .slice(0, 60);
+    if (!trimmed) continue;
+
+    const normalized = normalizer.normalize(trimmed);
+    alreadyPicked.add(normalizer.toDedupeKey(normalized));
+    roundSubs[bot.id] = {
+      playerId: bot.id,
+      rawName: trimmed,
+      normalizedName: normalized,
+      submittedAt: now,
+    };
+    if (!room.submittedPlayerIds.includes(bot.id)) {
+      room.submittedPlayerIds = [...room.submittedPlayerIds, bot.id];
+    }
+    pendingBotGuesses.delete(bot.id);
+  }
+
+  room.submissions[targetRound] = roundSubs;
 }

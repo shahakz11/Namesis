@@ -94,8 +94,6 @@ import {
   getFallbackAvatar,
   getOwnRecordValue,
   type HostToClientMessage,
-  isReservedLocalPlayerId,
-  isSafeIdentifier,
   isValidAvatarColor,
   isValidAvatarEmoji,
   isValidReactionEmoji,
@@ -105,7 +103,6 @@ import {
   type KickReasonCode,
   MAX_PLAYERS_PER_ROOM,
   MAX_SPECTATORS_PER_ROOM,
-  type NameHighlightRecord,
   type PeerStatus,
   type Player,
   type PlayerAvatar,
@@ -117,7 +114,6 @@ import {
   resolveGameCountry,
   resolveResultsAutoAdvanceSec,
   type ScoringErrorKind,
-  type Spectator,
   sanitizeRoomCode,
   type UiLocale,
 } from "@/types";
@@ -139,6 +135,7 @@ import {
   dailyEngineLoader,
   databaseLoader,
   hostStatusBannerLoader,
+  hostTransportBridgeLoader,
   hostTransportLoader,
   inputScreenLoader,
   type LazyModuleLoader,
@@ -196,22 +193,18 @@ export interface ToastController {
 const TOAST_STICKY_FOOTER_GAP_PX = 12;
 
 export function createToastController(root: HTMLElement, modalRoot: HTMLElement): ToastController {
-  let infoTimeoutHandle: number | null = null;
-  let infoHideTimeoutHandle: number | null = null;
-  let infoVisible = false;
-  let infoPersistAcrossNav = false;
-  let infoPersistent = false;
-  let infoToastTag: string | null = null;
+  interface ToastSlotState {
+    el: HTMLElement;
+    timeout: number | null;
+    hideTimeout: number | null;
+    visible: boolean;
+    persistAcrossNav: boolean;
+    persistent: boolean;
+    tag: string | null;
+  }
 
-  let actionTimeoutHandle: number | null = null;
-  let actionHideTimeoutHandle: number | null = null;
-  let actionVisible = false;
-  let actionPersistAcrossNav = false;
-  let actionPersistent = false;
-  let actionToastTag: string | null = null;
   let actionOnDismiss: (() => void) | null = null;
   let actionPreviouslyFocusedEl: HTMLElement | null = null;
-
   let isToastPopoverOpen = false;
   let disposed = false;
 
@@ -224,19 +217,36 @@ export function createToastController(root: HTMLElement, modalRoot: HTMLElement)
       popover: "manual",
     },
   });
+  const INFO_PILL_BASE =
+    "namesis-toast-pill rounded-full px-5 py-2 text-sm font-bold text-white max-w-[min(28rem,calc(100vw-2rem))] text-center transition-[opacity,transform] duration-200";
+  const ACTION_PILL_BASE =
+    "namesis-toast-pill w-full max-w-[min(28rem,calc(100vw-2rem))] rounded-2xl sm:rounded-full py-1.5 ps-3.5 pe-1.5 text-xs sm:text-sm font-bold text-white flex flex-wrap items-center justify-between gap-x-2.5 gap-y-2 transition-[opacity,transform] duration-200";
+  const HIDDEN_PILL_CLS = "pointer-events-none opacity-0 translate-y-2";
+  const SHOWN_PILL_CLS = "pointer-events-auto opacity-100 translate-y-0";
+
   const infoToastInner = el("div", {
-    className:
-      "pointer-events-none namesis-toast-pill rounded-full px-5 py-2 text-sm font-bold text-white max-w-md text-center transition-[opacity,transform] duration-200 opacity-0 translate-y-2",
+    className: `${HIDDEN_PILL_CLS} ${INFO_PILL_BASE}`,
     attrs: { hidden: true },
     dataset: { toastSlot: "info" },
   });
   const actionToastInner = el("div", {
-    className:
-      "pointer-events-none namesis-toast-pill w-full max-w-[min(28rem,calc(100vw-2rem))] rounded-2xl sm:rounded-full py-1.5 ps-3.5 pe-1.5 text-xs sm:text-sm font-bold text-white flex flex-wrap items-center justify-between gap-x-2.5 gap-y-2 transition-[opacity,transform] duration-200 opacity-0 translate-y-2",
+    className: `${HIDDEN_PILL_CLS} ${ACTION_PILL_BASE}`,
     attrs: { hidden: true },
     dataset: { toastSlot: "action" },
   });
   toastEl.append(infoToastInner, actionToastInner);
+
+  const makeSlot = (slotEl: HTMLElement): ToastSlotState => ({
+    el: slotEl,
+    timeout: null,
+    hideTimeout: null,
+    visible: false,
+    persistAcrossNav: false,
+    persistent: false,
+    tag: null,
+  });
+  const infoSlot = makeSlot(infoToastInner);
+  const actionSlot = makeSlot(actionToastInner);
 
   const toastRegion = el(
     "div",
@@ -315,25 +325,14 @@ export function createToastController(root: HTMLElement, modalRoot: HTMLElement)
     return { mountedInModal, reparented };
   };
 
-  const clearInfoTimeouts = (): void => {
-    if (infoTimeoutHandle !== null) {
-      window.clearTimeout(infoTimeoutHandle);
-      infoTimeoutHandle = null;
+  const clearSlotTimeouts = (slot: ToastSlotState): void => {
+    if (slot.timeout !== null) {
+      window.clearTimeout(slot.timeout);
+      slot.timeout = null;
     }
-    if (infoHideTimeoutHandle !== null) {
-      window.clearTimeout(infoHideTimeoutHandle);
-      infoHideTimeoutHandle = null;
-    }
-  };
-
-  const clearActionTimeouts = (): void => {
-    if (actionTimeoutHandle !== null) {
-      window.clearTimeout(actionTimeoutHandle);
-      actionTimeoutHandle = null;
-    }
-    if (actionHideTimeoutHandle !== null) {
-      window.clearTimeout(actionHideTimeoutHandle);
-      actionHideTimeoutHandle = null;
+    if (slot.hideTimeout !== null) {
+      window.clearTimeout(slot.hideTimeout);
+      slot.hideTimeout = null;
     }
   };
 
@@ -367,7 +366,7 @@ export function createToastController(root: HTMLElement, modalRoot: HTMLElement)
   };
 
   const syncToastTagAttr = (): void => {
-    const activeTag = actionToastTag ?? infoToastTag;
+    const activeTag = actionSlot.tag ?? infoSlot.tag;
     if (activeTag) {
       toastEl.dataset.toastTag = activeTag;
     } else {
@@ -376,7 +375,7 @@ export function createToastController(root: HTMLElement, modalRoot: HTMLElement)
   };
 
   const syncContainerHide = (hideImmediately: boolean): void => {
-    if (infoVisible || actionVisible) return;
+    if (infoSlot.visible || actionSlot.visible) return;
     toastEl.classList.remove("opacity-100", "translate-y-0");
     toastEl.classList.add("opacity-0", "translate-y-2");
     if (hideImmediately) {
@@ -385,30 +384,32 @@ export function createToastController(root: HTMLElement, modalRoot: HTMLElement)
     }
   };
 
-  const dismissInfoSlot = (immediate: boolean): void => {
-    clearInfoTimeouts();
-    infoVisible = false;
-    infoPersistAcrossNav = false;
-    infoPersistent = false;
-    infoToastTag = null;
-    infoToastInner.classList.remove("pointer-events-auto", "opacity-100", "translate-y-0");
-    infoToastInner.classList.add("pointer-events-none", "opacity-0", "translate-y-2");
+  const dismissSlot = (slot: ToastSlotState, immediate: boolean, afterHide?: () => void): void => {
+    clearSlotTimeouts(slot);
+    slot.visible = false;
+    slot.persistAcrossNav = false;
+    slot.persistent = false;
+    slot.tag = null;
+    slot.el.classList.remove("pointer-events-auto", "opacity-100", "translate-y-0");
+    slot.el.classList.add("pointer-events-none", "opacity-0", "translate-y-2");
     syncToastTagAttr();
     if (immediate) {
-      infoToastInner.hidden = true;
-      infoToastInner.replaceChildren();
+      slot.el.hidden = true;
+      slot.el.replaceChildren();
       syncContainerHide(true);
+      afterHide?.();
       return;
     }
     syncContainerHide(false);
-    infoHideTimeoutHandle = window.setTimeout(() => {
-      infoToastInner.hidden = true;
-      infoToastInner.replaceChildren();
-      infoHideTimeoutHandle = null;
-      if (!infoVisible && !actionVisible) {
+    slot.hideTimeout = window.setTimeout(() => {
+      slot.el.hidden = true;
+      slot.el.replaceChildren();
+      slot.hideTimeout = null;
+      if (!infoSlot.visible && !actionSlot.visible) {
         safeHideToastPopover();
         toastRegion.hidden = true;
       }
+      afterHide?.();
     }, 200);
   };
 
@@ -416,66 +417,43 @@ export function createToastController(root: HTMLElement, modalRoot: HTMLElement)
     const shouldRestoreFocus = isFocusInsideActionToast();
     const focusTarget = actionPreviouslyFocusedEl;
     const onDismiss = userInitiated ? actionOnDismiss : null;
-    clearActionTimeouts();
-    actionVisible = false;
-    actionPersistAcrossNav = false;
-    actionPersistent = false;
-    actionToastTag = null;
     actionOnDismiss = null;
     actionPreviouslyFocusedEl = null;
-    actionToastInner.classList.remove("pointer-events-auto", "opacity-100", "translate-y-0");
-    actionToastInner.classList.add("pointer-events-none", "opacity-0", "translate-y-2");
-    syncToastTagAttr();
-    if (immediate) {
-      actionToastInner.hidden = true;
-      actionToastInner.replaceChildren();
-      syncContainerHide(true);
+    dismissSlot(actionSlot, immediate, () => {
       if (shouldRestoreFocus) {
         restoreFocusAfterDismiss(focusTarget);
       }
-      onDismiss?.();
-      return;
-    }
-    syncContainerHide(false);
-    actionHideTimeoutHandle = window.setTimeout(() => {
-      actionToastInner.hidden = true;
-      actionToastInner.replaceChildren();
-      actionHideTimeoutHandle = null;
-      if (!infoVisible && !actionVisible) {
-        safeHideToastPopover();
-        toastRegion.hidden = true;
+      if (immediate) {
+        onDismiss?.();
       }
-      if (shouldRestoreFocus) {
-        restoreFocusAfterDismiss(focusTarget);
-      }
-    }, 200);
+    });
   };
 
   const dismissToast = (): void => {
-    dismissInfoSlot(true);
+    dismissSlot(infoSlot, true);
     dismissActionSlot(false, true);
   };
 
   const dismissToastByTag = (tag: string): void => {
-    if (actionToastTag === tag) {
+    if (actionSlot.tag === tag) {
       dismissActionSlot(false, true);
     }
-    if (infoToastTag === tag) {
-      dismissInfoSlot(true);
+    if (infoSlot.tag === tag) {
+      dismissSlot(infoSlot, true);
     }
   };
 
-  const getActiveTag = (): string | null => actionToastTag ?? infoToastTag;
+  const getActiveTag = (): string | null => actionSlot.tag ?? infoSlot.tag;
 
   const handleScreenUnmount = (): void => {
-    if (infoVisible && !infoPersistent) {
-      if (infoPersistAcrossNav) {
-        infoPersistAcrossNav = false;
+    if (infoSlot.visible && !infoSlot.persistent) {
+      if (infoSlot.persistAcrossNav) {
+        infoSlot.persistAcrossNav = false;
       } else {
-        dismissInfoSlot(true);
+        dismissSlot(infoSlot, true);
       }
     }
-    if (actionVisible && !actionPersistent && !actionPersistAcrossNav) {
+    if (actionSlot.visible && !actionSlot.persistent && !actionSlot.persistAcrossNav) {
       dismissActionSlot(false, true);
     }
   };
@@ -524,17 +502,16 @@ export function createToastController(root: HTMLElement, modalRoot: HTMLElement)
         actionPreviouslyFocusedEl = document.activeElement;
       }
 
-      clearActionTimeouts();
-      actionVisible = true;
-      actionPersistAcrossNav = Boolean(options?.persistAcrossNav);
-      actionPersistent = Boolean(options?.persistAcrossNav && durationMs === 0);
-      actionToastTag = options?.tag ?? null;
+      clearSlotTimeouts(actionSlot);
+      actionSlot.visible = true;
+      actionSlot.persistAcrossNav = Boolean(options?.persistAcrossNav);
+      actionSlot.persistent = Boolean(options?.persistAcrossNav && durationMs === 0);
+      actionSlot.tag = options?.tag ?? null;
       actionOnDismiss = options?.onDismiss ?? null;
       syncToastTagAttr();
 
       actionToastInner.hidden = false;
-      actionToastInner.className =
-        "pointer-events-auto namesis-toast-pill w-full max-w-[min(28rem,calc(100vw-2rem))] rounded-2xl sm:rounded-full py-1.5 ps-3.5 pe-1.5 text-xs sm:text-sm font-bold text-white flex flex-wrap items-center justify-between gap-x-2.5 gap-y-2 transition-[opacity,transform] duration-200 opacity-100 translate-y-0";
+      actionToastInner.className = `${SHOWN_PILL_CLS} ${ACTION_PILL_BASE}`;
       const actionBtn = el(
         "button",
         {
@@ -593,38 +570,37 @@ export function createToastController(root: HTMLElement, modalRoot: HTMLElement)
       promoteToastContainer(false);
 
       if (durationMs > 0) {
-        actionTimeoutHandle = window.setTimeout(() => {
-          actionTimeoutHandle = null;
+        actionSlot.timeout = window.setTimeout(() => {
+          actionSlot.timeout = null;
           dismissActionSlot(false, false);
         }, durationMs);
       }
       return;
     }
 
-    clearInfoTimeouts();
-    infoVisible = true;
-    infoPersistAcrossNav = Boolean(options?.persistAcrossNav);
-    infoPersistent = Boolean(options?.persistAcrossNav && durationMs === 0);
-    infoToastTag = options?.tag ?? null;
+    clearSlotTimeouts(infoSlot);
+    infoSlot.visible = true;
+    infoSlot.persistAcrossNav = Boolean(options?.persistAcrossNav);
+    infoSlot.persistent = Boolean(options?.persistAcrossNav && durationMs === 0);
+    infoSlot.tag = options?.tag ?? null;
     syncToastTagAttr();
 
     infoToastInner.hidden = false;
-    infoToastInner.className =
-      "pointer-events-auto namesis-toast-pill rounded-full px-5 py-2 text-sm font-bold text-white max-w-[min(28rem,calc(100vw-2rem))] text-center transition-[opacity,transform] duration-200 opacity-100 translate-y-0";
+    infoToastInner.className = `${SHOWN_PILL_CLS} ${INFO_PILL_BASE}`;
     infoToastInner.textContent = message;
     announcePolite(message);
     promoteToastContainer(isFocusInsideActionToast());
 
     if (durationMs > 0) {
-      infoTimeoutHandle = window.setTimeout(() => {
-        infoTimeoutHandle = null;
-        dismissInfoSlot(false);
+      infoSlot.timeout = window.setTimeout(() => {
+        infoSlot.timeout = null;
+        dismissSlot(infoSlot, false);
       }, durationMs);
     }
   };
 
   const handleDocumentKeyDown = (ev: KeyboardEvent): void => {
-    if (ev.key !== "Escape" || ev.defaultPrevented || !actionVisible) return;
+    if (ev.key !== "Escape" || ev.defaultPrevented || !actionSlot.visible) return;
     if (typeof document !== "undefined" && document.querySelector("dialog[open]")) {
       return;
     }
@@ -799,50 +775,6 @@ function clearUrlDailyParams(): void {
   } catch {
     // benign-catch: ignore history API restrictions
   }
-}
-
-function createNameHighlightRecord(res: RoundResult, round: number): NameHighlightRecord {
-  return {
-    name: res.canonicalName || res.submittedName,
-    count: res.count,
-    playerId: res.playerId,
-    nickname: res.nickname,
-    round,
-  };
-}
-
-function updateMostCommonHighlight(
-  targetRoom: RoomState,
-  res: RoundResult,
-  targetRound: number,
-): void {
-  if (
-    res.count > 0 &&
-    (!targetRoom.mostCommonOverall || res.count > targetRoom.mostCommonOverall.count)
-  ) {
-    targetRoom.mostCommonOverall = createNameHighlightRecord(res, targetRound);
-  }
-}
-
-function findPlayerRarestValidName(
-  targetRoom: RoomState,
-  playerId: string | null,
-): SoloRarestNameRecord | null {
-  if (!playerId) return null;
-  let best: SoloRarestNameRecord | null = null;
-  for (const roundEntries of Object.values(targetRoom.roundResults)) {
-    for (const res of roundEntries) {
-      if (res.playerId !== playerId || res.status !== "valid" || res.count <= 0) {
-        continue;
-      }
-      const name = (res.canonicalName || res.submittedName).trim();
-      if (!name) continue;
-      if (!best || res.count < best.count) {
-        best = { name, count: res.count };
-      }
-    }
-  }
-  return best;
 }
 
 function runDeferredModule<T>(
@@ -2927,60 +2859,16 @@ export function mountNamesisApp(
   ): void => {
     if (!room || role !== "host") return;
     if (!allowDuringFinalizing && (room.phase !== "input" || room.isFinalizingRound)) return;
-
-    const targetRound = room.round;
-    const roundSubs = room.submissions[targetRound] ?? {};
-    const activePendingBots = Object.values(room.players).filter(
-      (p) => p.isBot && !p.joinedMidRound && !getOwnRecordValue(roundSubs, p.id),
-    );
-    if (activePendingBots.length === 0) return;
-
+    const botsMod = botsLoader.get();
+    if (!botsMod) return;
     const resolvedDb = activeDb ?? getSyncDb(resolveGameCountry(room.settings.country));
-    const normalizer = getActiveNormalizer(resolvedDb);
-    const alreadyPicked = new Set<string>(
-      Object.values(roundSubs).map((s) => normalizer.toDedupeKey(s.normalizedName)),
+    botsMod.flushPendingBotGuessesForRoom(
+      room,
+      pendingBotGuesses,
+      room.round === pendingBotGuessesRound && room.roundToken === pendingBotGuessesToken,
+      resolvedDb,
+      getActiveNormalizer(resolvedDb),
     );
-    const now = Date.now();
-
-    for (const bot of activePendingBots) {
-      const preselected =
-        room.round === pendingBotGuessesRound && room.roundToken === pendingBotGuessesToken
-          ? pendingBotGuesses.get(bot.id)
-          : undefined;
-      const botsMod = botsLoader.get();
-      const guess =
-        preselected ??
-        (resolvedDb && botsMod
-          ? botsMod.pickBotGuess(
-              room.constraint,
-              bot.botDifficulty ?? room.settings.botDifficulty,
-              resolvedDb,
-              alreadyPicked,
-              undefined,
-              normalizer.country,
-            )
-          : undefined);
-      if (!guess) continue;
-      const trimmed = String(guess || "")
-        .trim()
-        .slice(0, 60);
-      if (!trimmed) continue;
-
-      const normalized = normalizer.normalize(trimmed);
-      alreadyPicked.add(normalizer.toDedupeKey(normalized));
-      roundSubs[bot.id] = {
-        playerId: bot.id,
-        rawName: trimmed,
-        normalizedName: normalized,
-        submittedAt: now,
-      };
-      if (!room.submittedPlayerIds.includes(bot.id)) {
-        room.submittedPlayerIds = [...room.submittedPlayerIds, bot.id];
-      }
-      pendingBotGuesses.delete(bot.id);
-    }
-
-    room.submissions[targetRound] = roundSubs;
   };
 
   const beginInputPhase = (expectedToken: number): void => {
@@ -3321,55 +3209,6 @@ export function mountNamesisApp(
     maybeAdvanceInputRound();
   };
 
-  const applyRoundResultsToRoom = (
-    targetRoom: RoomState,
-    targetRound: number,
-    results: readonly RoundResult[],
-  ): void => {
-    targetRoom.roundResults[targetRound] = [...results];
-
-    const duplicateGroups = new Set<string>();
-    for (const res of results) {
-      const player = getOwnRecordValue(targetRoom.players, res.playerId);
-      if (!player) continue;
-
-      player.score += res.points;
-
-      if (res.status === "valid") {
-        player.validRounds += 1;
-        if (res.rank === 1) {
-          player.streak += 1;
-          player.firstPlaceCount += 1;
-        } else {
-          player.streak = 0;
-        }
-        if (res.count > 0) {
-          player.bestRarityCount =
-            player.bestRarityCount === null
-              ? res.count
-              : Math.min(player.bestRarityCount, res.count);
-
-          if (!targetRoom.rarestOverall || res.count < targetRoom.rarestOverall.count) {
-            targetRoom.rarestOverall = createNameHighlightRecord(res, targetRound);
-          }
-          updateMostCommonHighlight(targetRoom, res, targetRound);
-        }
-      } else {
-        player.streak = 0;
-        if (res.status === "duplicate") {
-          duplicateGroups.add(res.canonicalName || res.submittedName);
-          updateMostCommonHighlight(targetRoom, res, targetRound);
-        }
-      }
-    }
-
-    targetRoom.totalDuplicateCollisions += duplicateGroups.size;
-    const scoringForAwards = scoringLoader.get();
-    if (scoringForAwards) {
-      targetRoom.mostConsistentPlayer = scoringForAwards.computeMostConsistent(targetRoom);
-    }
-  };
-
   const finalizeRound = async (options?: {
     flushPendingBots?: boolean;
     allowRetry?: boolean;
@@ -3411,6 +3250,7 @@ export function mountNamesisApp(
     const activePlayers = Object.values(room.players).filter((p) => !p.joinedMidRound);
 
     let results: RoundResult[] = [];
+    let scoringModForApply: typeof import("@/engine/scoring") | null = null;
     let failureStage: ScoringErrorKind = "db_load_failed";
     try {
       const activeDb = await ensureHostDb(resolveGameCountry(room.settings.country));
@@ -3419,6 +3259,7 @@ export function mountNamesisApp(
       }
       failureStage = "scoring_failed";
       const scoringMod = await scoringLoader.load();
+      scoringModForApply = scoringMod;
       if (isStaleFinalizingRound()) {
         return;
       }
@@ -3469,7 +3310,7 @@ export function mountNamesisApp(
 
     pendingFlushBotsOnRetry = false;
     room.scoringError = null;
-    applyRoundResultsToRoom(room, targetRound, results);
+    scoringModForApply?.applyRoundResultsToRoom(room, targetRound, results);
     room.isFinalizingRound = false;
     room.isPaused = false;
     room.roundRemainingMs = 0;
@@ -3498,7 +3339,11 @@ export function mountNamesisApp(
     if (!existingSkipped.includes(targetRound)) {
       room.skippedRounds = [...existingSkipped, targetRound];
     }
-    applyRoundResultsToRoom(room, targetRound, []);
+    room.roundResults[targetRound] = [];
+    const scoringForAwards = scoringLoader.get();
+    if (scoringForAwards) {
+      room.mostConsistentPlayer = scoringForAwards.computeMostConsistent(room);
+    }
     room.isFinalizingRound = false;
     room.isPaused = false;
     room.roundRemainingMs = 0;
@@ -3568,7 +3413,9 @@ export function mountNamesisApp(
               )
             : [];
           const soloEntry = standings.find((entry) => entry.player.id === localPlayerId);
-          const matchRarest = findPlayerRarestValidName(room, localPlayerId);
+          const matchRarest = scoringMod
+            ? scoringMod.findPlayerRarestValidName(room, localPlayerId)
+            : null;
           lastSoloMatchRarest = matchRarest;
           lastSoloPodiumRecord = recordSoloGameResult(
             {
@@ -3897,449 +3744,122 @@ export function mountNamesisApp(
     }
   };
 
-  const createAppHostTransport = (
-    createTransport: typeof import("@/network/hostTransport").createHostTransport,
-  ): HostTransport =>
-    createTransport({
-      onBatchStart: () => {
-        hostBatchDepth += 1;
+  const createAppHostTransportContext =
+    (): import("./hostTransportBridge").AppHostTransportContext => ({
+      isDisposed: () => disposed,
+      getRoom: () => room,
+      getRole: () => role,
+      isSoloSession: () => isSoloSession,
+      getHostBatchDepth: () => hostBatchDepth,
+      setHostBatchDepth: (depth) => {
+        hostBatchDepth = depth;
       },
-      onBatchEnd: () => {
-        if (hostBatchDepth <= 0) return;
-        hostBatchDepth -= 1;
-        if (hostBatchDepth > 0) return;
-
-        const shouldPersistImmediately = hostBatchPendingImmediateStorage;
-        const shouldScheduleStorage = hostBatchPendingScheduledStorage;
-        const shouldPatchView = hostBatchPendingViewPatch;
+      consumeHostBatchFlags: () => {
+        const flags = {
+          shouldPersistImmediately: hostBatchPendingImmediateStorage,
+          shouldScheduleStorage: hostBatchPendingScheduledStorage,
+          shouldPatchView: hostBatchPendingViewPatch,
+        };
         resetHostBatchPending();
-
-        if (disposed || !room || role !== "host") return;
-
-        if (!isSoloSession) {
-          if (shouldPersistImmediately) {
-            persistHostSessionNow();
-          } else if (shouldScheduleStorage) {
-            scheduleHostStorageSave();
-          }
-        }
-
-        if (shouldPatchView) {
-          applyActiveRoomViewPatch();
-        }
+        return flags;
       },
-      onPeerStatusChange: (status, activeCode) => {
-        if (disposed || !room || role !== "host") return;
-        const wasDropped = hostHadConnectionDrop;
+      persistHostSessionNow,
+      scheduleHostStorageSave,
+      applyActiveRoomViewPatch,
+      getPeerStatus: () => peerStatus,
+      setPeerStatus: (status) => {
         peerStatus = status;
-        if (isHostAlertStatus(status)) {
-          hostHadConnectionDrop = true;
-        } else if (status === "ready" && wasDropped) {
-          hostHadConnectionDrop = false;
-          if (!isSoloSession) {
-            showToast(t("app.reconnected"));
-          }
-        }
-        if (activeCode && room.code !== activeCode) {
-          room.code = activeCode;
-          syncHeaderChrome();
-        } else {
-          syncHostStatusBanner();
-        }
-        mountedView?.lobby?.patch(room, peerStatus);
       },
-      onRoomCodeChanged: (newCode) => {
-        if (disposed || !room || role !== "host") return;
-        const oldHostId = hostPlayerIdFor(room.code);
-        const newHostId = hostPlayerIdFor(newCode);
-        const existingHost = getOwnRecordValue(room.players, oldHostId);
-        if (existingHost) {
-          delete room.players[oldHostId];
-          room.players[newHostId] = { ...existingHost, id: newHostId };
-          localPlayerId = newHostId;
-        }
-        room.code = newCode;
-        syncHeaderChrome();
-        broadcastHostRoom({ immediateStorage: true });
-        mountedView?.lobby?.patch(room, peerStatus);
+      getHostHadConnectionDrop: () => hostHadConnectionDrop,
+      setHostHadConnectionDrop: (dropped) => {
+        hostHadConnectionDrop = dropped;
       },
-      onClientJoin: (playerId, nickname, isRejoin, avatar, asSpectator) => {
-        const reject = (
-          reasonCode: JoinRejectReasonCode,
-          extra?: { canSpectate?: boolean; spectatorCount?: number },
-        ) => ({
-          accepted: false as const,
-          reasonCode,
-          reason: localizeJoinRejectCode(reasonCode, Boolean(extra?.canSpectate)),
-          ...extra,
-        });
-        if (!room || role !== "host") return reject("ROOM_INACTIVE");
-        if (!isSafeIdentifier(playerId, 2, 64)) return reject("INVALID_PLAYER_ID");
-        if (isReservedLocalPlayerId(playerId)) return reject("RESERVED_PLAYER_ID");
-        if (!room.spectators) {
-          room.spectators = {};
-        }
-
-        // 1. Returning player authenticated via REJOIN: restore connected without touching joinedMidRound/score/streak
-        const existing = getOwnRecordValue(room.players, playerId);
-        if (existing) {
-          if (existing.isHost || existing.isBot) return reject("RESERVED_PLAYER_ID");
-          if (!isRejoin) return reject("DUPLICATE_PLAYER_ID");
-          existing.connected = true;
-          existing.ready = false;
-          if (room.phase === "lobby" && avatar) {
-            if (isValidAvatarEmoji(avatar.emoji)) existing.avatarEmoji = avatar.emoji;
-            if (isValidAvatarColor(avatar.color)) existing.avatarColor = avatar.color;
-          }
-          broadcastHostRoom({ immediateStorage: true });
-          patchActiveRoomView();
-          const roomEngine = roomEngineLoader.get();
-          if (!roomEngine) return reject("ROOM_INACTIVE");
-          return {
-            accepted: true,
-            role: "player",
-            assignedNickname: existing.nickname,
-            room: roomEngine.sanitizeRoomForPeer(room, playerId),
-          };
-        }
-
-        // 2. Returning spectator authenticated via REJOIN
-        const existingSpectator = getOwnRecordValue(room.spectators, playerId);
-        if (existingSpectator) {
-          if (!isRejoin) return reject("DUPLICATE_SPECTATOR_ID");
-          if (isPlayerBlockedFromRoom(playerId, existingSpectator.nickname)) {
-            return reject("PLAYER_BLOCKED", { canSpectate: false });
-          }
-          existingSpectator.connected = true;
-          broadcastHostRoom({ immediateStorage: true });
-          if (hostBatchDepth === 0) {
-            syncHeaderChrome();
-          }
-          patchActiveRoomView();
-          const roomEngine = roomEngineLoader.get();
-          if (!roomEngine) return reject("ROOM_INACTIVE");
-          return {
-            accepted: true,
-            role: "spectator",
-            assignedNickname: existingSpectator.nickname,
-            room: roomEngine.sanitizeRoomForPeer(room, playerId),
-          };
-        }
-
-        // 3. Enforce kick blocklist for both players and spectators
-        if (isPlayerBlockedFromRoom(playerId, nickname)) {
-          return reject("PLAYER_BLOCKED", { canSpectate: false });
-        }
-
-        const roomEngine = roomEngineLoader.get();
-        if (!roomEngine) return reject("ROOM_INACTIVE");
-        const allowSpectators = room.settings.allowSpectators !== false;
-        const totalSpectators = Object.keys(room.spectators).length;
-        const connectedSpectators = roomEngine.getConnectedSpectatorCount(room);
-        const canAcceptSpectator = allowSpectators && totalSpectators < MAX_SPECTATORS_PER_ROOM;
-
-        // 4. Explicit spectator join request
-        if (asSpectator) {
-          if (!allowSpectators) {
-            return reject("SPECTATORS_DISABLED", {
-              canSpectate: false,
-              spectatorCount: connectedSpectators,
-            });
-          }
-          if (totalSpectators >= MAX_SPECTATORS_PER_ROOM) {
-            return reject("SPECTATORS_FULL", {
-              canSpectate: false,
-              spectatorCount: connectedSpectators,
-            });
-          }
-          const assignedNickname = roomEngine.disambiguateNickname(
-            nickname || getDefaultSpectatorNickname(),
-            room.players,
-            undefined,
-            getActiveUiLocale(),
-          );
-          const spectator: Spectator = {
-            id: playerId,
-            nickname: assignedNickname,
-            connected: true,
-            joinedAt: Date.now(),
-          };
-          room.spectators[playerId] = spectator;
-          broadcastHostRoom({ immediateStorage: true });
-          if (hostBatchDepth === 0) {
-            syncHeaderChrome();
-          }
-          patchActiveRoomView();
-          return {
-            accepted: true,
-            role: "spectator",
-            assignedNickname,
-            room: roomEngine.sanitizeRoomForPeer(room, playerId),
-          };
-        }
-
-        if (room.isLocked) {
-          return reject("ROOM_LOCKED", {
-            canSpectate: canAcceptSpectator,
-            spectatorCount: connectedSpectators,
-          });
-        }
-
-        if (Object.keys(room.players).length >= MAX_PLAYERS_PER_ROOM) {
-          return reject("ROOM_FULL", {
-            canSpectate: canAcceptSpectator,
-            spectatorCount: connectedSpectators,
-          });
-        }
-
-        const assignedNickname = roomEngine.disambiguateNickname(
-          nickname,
-          room.players,
-          undefined,
-          getActiveUiLocale(),
-        );
-        const midRound =
-          room.phase === "countdown" || room.phase === "input" || room.phase === "finalizing";
-        const fallbackAvatar = getFallbackAvatar(playerId);
-
-        const player: Player = {
-          id: playerId,
-          nickname: assignedNickname,
-          score: 0,
-          isBot: false,
-          isHost: false,
-          avatarEmoji: isValidAvatarEmoji(avatar?.emoji) ? avatar.emoji : fallbackAvatar.emoji,
-          avatarColor: isValidAvatarColor(avatar?.color) ? avatar.color : fallbackAvatar.color,
-          connected: true,
-          joinedMidRound: midRound,
-          ready: false,
-          streak: 0,
-          validRounds: 0,
-          firstPlaceCount: 0,
-          bestRarityCount: null,
-        };
-        room.players[playerId] = player;
-        playCue("join");
-        broadcastHostRoom({ immediateStorage: true });
-        patchActiveRoomView();
-
-        return {
-          accepted: true,
-          role: "player",
-          assignedNickname,
-          room: roomEngine.sanitizeRoomForPeer(room, playerId),
-        };
+      isHostAlertStatus,
+      showToast,
+      syncHeaderChrome,
+      syncHostStatusBanner,
+      patchLobbyView: (activeRoom, status) => {
+        mountedView?.lobby?.patch(activeRoom, status);
       },
-      onClientUpdateAvatar: (playerId, avatarEmoji, avatarColor) => {
-        if (!room || role !== "host" || room.phase !== "lobby") return;
-        if (isReservedLocalPlayerId(playerId)) return;
-        if (getOwnRecordValue(room.spectators, playerId)) return;
-        if (!isValidAvatarEmoji(avatarEmoji) || !isValidAvatarColor(avatarColor)) return;
-        const target = getOwnRecordValue(room.players, playerId);
-        if (!target || target.isHost || target.isBot) return;
-        if (target.avatarEmoji === avatarEmoji && target.avatarColor === avatarColor) return;
-        target.avatarEmoji = avatarEmoji;
-        target.avatarColor = avatarColor;
-        broadcastHostRoom();
-        patchActiveRoomView();
+      hostPlayerIdFor,
+      setLocalPlayerId: (id) => {
+        localPlayerId = id;
       },
-      onClientUpdateNickname: (playerId, nextNickname) => {
-        if (!room || role !== "host" || room.phase !== "lobby") return;
-        if (isReservedLocalPlayerId(playerId)) return;
-        if (getOwnRecordValue(room.spectators, playerId)) return;
-        const trimmed = nextNickname.trim().slice(0, 18);
-        if (trimmed.length < 2) return;
-        const target = getOwnRecordValue(room.players, playerId);
-        if (!target || target.isHost || target.isBot) return;
-        const roomEngine = roomEngineLoader.get();
-        if (!roomEngine) return;
-        const resolved = roomEngine.disambiguateNickname(
-          trimmed,
-          room.players,
-          playerId,
-          getActiveUiLocale(),
-        );
-        if (target.nickname === resolved && trimmed === resolved) return;
-        target.nickname = resolved;
-        broadcastHostRoom();
-        patchActiveRoomView();
-      },
-      onClientSetReady: (playerId, ready) => {
-        if (!room || role !== "host" || room.phase !== "lobby") return;
-        if (isReservedLocalPlayerId(playerId)) return;
-        if (getOwnRecordValue(room.spectators, playerId)) return;
-        const target = getOwnRecordValue(room.players, playerId);
-        if (!target || target.isHost || target.isBot || !target.connected) return;
-        if (Boolean(target.ready) === ready) return;
-        target.ready = ready;
-        broadcastHostRoom();
-        patchActiveRoomView();
-      },
-      onClientClaimSeat: (playerId, requestedNickname, avatar) => {
-        const rejectClaim = (reasonCode: JoinRejectReasonCode) => ({
-          accepted: false as const,
-          reasonCode,
-          reason: localizeJoinRejectCode(reasonCode, false),
-        });
-        if (!room || role !== "host") return rejectClaim("ROOM_INACTIVE");
-        const roomEngine = roomEngineLoader.get();
-        if (!roomEngine) return rejectClaim("ROOM_INACTIVE");
-        if (!isSafeIdentifier(playerId, 2, 64)) return rejectClaim("INVALID_PLAYER_ID");
-        if (isReservedLocalPlayerId(playerId)) return rejectClaim("RESERVED_PLAYER_ID");
-        if (room.phase !== "lobby") return rejectClaim("CLAIM_SEAT_LOBBY_ONLY");
-        if (room.isLocked) return rejectClaim("ROOM_LOCKED");
-        const existingSpectator = getOwnRecordValue(room.spectators, playerId);
-        if (!existingSpectator) return rejectClaim("CLAIM_SEAT_SPECTATORS_ONLY");
-        const trimmedRequested = requestedNickname?.trim().slice(0, 18) ?? "";
-        const desiredNickname =
-          trimmedRequested.length >= 2 ? trimmedRequested : existingSpectator.nickname;
-        if (
-          isPlayerBlockedFromRoom(playerId, desiredNickname) ||
-          isPlayerBlockedFromRoom(playerId, existingSpectator.nickname)
-        ) {
-          return rejectClaim("PLAYER_BLOCKED");
-        }
-        if (Object.keys(room.players).length >= MAX_PLAYERS_PER_ROOM) {
-          return rejectClaim("ROOM_FULL");
-        }
-
-        const assignedNickname = roomEngine.disambiguateNickname(
-          desiredNickname,
-          room.players,
-          undefined,
-          getActiveUiLocale(),
-        );
-        const fallbackAvatar = getFallbackAvatar(playerId);
-        if (room.spectators) {
-          delete room.spectators[playerId];
-        }
-        const player: Player = {
-          id: playerId,
-          nickname: assignedNickname,
-          score: 0,
-          isBot: false,
-          isHost: false,
-          avatarEmoji: isValidAvatarEmoji(avatar?.emoji) ? avatar.emoji : fallbackAvatar.emoji,
-          avatarColor: isValidAvatarColor(avatar?.color) ? avatar.color : fallbackAvatar.color,
-          connected: true,
-          ready: false,
-          joinedMidRound: false,
-          streak: 0,
-          validRounds: 0,
-          firstPlaceCount: 0,
-          bestRarityCount: null,
-        };
-        room.players[playerId] = player;
-        playCue("join");
-        broadcastHostRoom({ immediateStorage: true });
-        if (hostBatchDepth === 0) {
-          syncHeaderChrome();
-        }
-        patchActiveRoomView();
-        return {
-          accepted: true,
-          role: "player",
-          assignedNickname,
-          room: roomEngine.sanitizeRoomForPeer(room, playerId),
-        };
-      },
-      onClientSubmit: (playerId, targetRound, guess) => {
-        if (!room || role !== "host") return;
-        if (isReservedLocalPlayerId(playerId)) return;
-        if (getOwnRecordValue(room.spectators, playerId)) return;
-        const sender = getOwnRecordValue(room.players, playerId);
-        if (!sender || sender.isHost || sender.isBot) return;
-        recordHostSubmission(playerId, targetRound, guess);
-      },
-      onClientReaction: (playerId, emoji) => {
-        if (!room || role !== "host") return;
-        if (isReservedLocalPlayerId(playerId)) return;
-        dispatchHostReactionBurst(playerId, emoji);
-      },
-      onClientLeave: (playerId) => {
-        if (!room || role !== "host") return;
-        if (isReservedLocalPlayerId(playerId)) return;
-        if (room.spectators && getOwnRecordValue(room.spectators, playerId)) {
-          delete room.spectators[playerId];
-          broadcastHostRoom();
-          if (hostBatchDepth === 0) {
-            syncHeaderChrome();
-          }
-          patchActiveRoomView();
-          return;
-        }
-        const leaving = getOwnRecordValue(room.players, playerId);
-        if (!leaving || leaving.isHost || leaving.isBot) return;
-        delete room.players[playerId];
-        room.submittedPlayerIds = room.submittedPlayerIds.filter((id) => id !== playerId);
-        syncHostAfterPlayerDeparture();
-      },
-      onPeerDisconnected: (playerId) => {
-        if (!room || role !== "host") return;
-        if (isReservedLocalPlayerId(playerId)) return;
-        const spec = getOwnRecordValue(room.spectators, playerId);
-        if (spec) {
-          spec.connected = false;
-          broadcastHostRoom();
-          if (hostBatchDepth === 0) {
-            syncHeaderChrome();
-          }
-          patchActiveRoomView();
-          return;
-        }
-        const p = getOwnRecordValue(room.players, playerId);
-        if (!p || p.isHost || p.isBot) return;
-        p.connected = false;
-        p.ready = false;
-        syncHostAfterPlayerDeparture();
-      },
+      broadcastHostRoom,
+      patchActiveRoomView,
+      localizeJoinRejectCode,
+      isPlayerBlockedFromRoom,
+      getDefaultSpectatorNickname,
+      getActiveUiLocale,
+      playCue,
+      recordHostSubmission,
+      dispatchHostReactionBurst,
+      syncHostAfterPlayerDeparture,
     });
 
   const startDeferredHostTransport = (startTransport: (transport: HostTransport) => void): void => {
     const transportGen = ++transportGeneration;
-    runDeferredModule(
-      hostTransportLoader,
-      (mod, isAsync) => {
-        if (
-          disposed ||
-          transportGen !== transportGeneration ||
-          screen !== "room" ||
-          role !== "host" ||
-          !room ||
-          isSoloSession
-        ) {
-          return;
-        }
-        const transport = createAppHostTransport(mod.createHostTransport);
-        hostTransport = transport;
-        startTransport(transport);
-        if (isAsync) {
-          broadcastHostRoom({ immediateStorage: true });
-        }
-      },
-      (err) => {
-        reportDiagnostic("ui.transport_import", err, {
-          level: "error",
-          failureStage: "host_transport_import",
-          transportMode: "host",
-          errorKind: classifyErrorKind(err),
-        });
-        if (
-          disposed ||
-          transportGen !== transportGeneration ||
-          screen !== "room" ||
-          role !== "host"
-        ) {
-          return;
-        }
-        peerStatus = "offline";
-        syncHostStatusBanner();
-        if (room) {
-          mountedView?.lobby?.patch(room, peerStatus);
-        }
-        showToast(t("app.transportLoadErr"));
-      },
-    );
+    const finishStart = (
+      transportMod: typeof import("@/network/hostTransport"),
+      bridgeMod: typeof import("./hostTransportBridge"),
+      isAsync: boolean,
+    ): void => {
+      if (
+        disposed ||
+        transportGen !== transportGeneration ||
+        screen !== "room" ||
+        role !== "host" ||
+        !room ||
+        isSoloSession
+      ) {
+        return;
+      }
+      const transport = bridgeMod.createAppHostTransportWithBridge(
+        transportMod.createHostTransport,
+        createAppHostTransportContext(),
+      );
+      hostTransport = transport;
+      startTransport(transport);
+      if (isAsync) {
+        broadcastHostRoom({ immediateStorage: true });
+      }
+    };
+
+    const handleLoadError = (err: unknown): void => {
+      reportDiagnostic("ui.transport_import", err, {
+        level: "error",
+        failureStage: "host_transport_import",
+        transportMode: "host",
+        errorKind: classifyErrorKind(err),
+      });
+      if (
+        disposed ||
+        transportGen !== transportGeneration ||
+        screen !== "room" ||
+        role !== "host"
+      ) {
+        return;
+      }
+      peerStatus = "offline";
+      syncHostStatusBanner();
+      if (room) {
+        mountedView?.lobby?.patch(room, peerStatus);
+      }
+      showToast(t("app.transportLoadErr"));
+    };
+
+    const cachedTransport = hostTransportLoader.get();
+    const cachedBridge = hostTransportBridgeLoader.get();
+    if (cachedTransport && cachedBridge) {
+      finishStart(cachedTransport, cachedBridge, false);
+      return;
+    }
+
+    void Promise.all([hostTransportLoader.load(), hostTransportBridgeLoader.load()])
+      .then(([transportMod, bridgeMod]) => {
+        finishStart(transportMod, bridgeMod, true);
+      })
+      .catch(handleLoadError);
   };
 
   const showSessionLoadRecovery = (recoveryKey: string, onRetry: () => void): void => {
@@ -4610,11 +4130,9 @@ export function mountNamesisApp(
     teardownTransports();
 
     const finishResumeHostSession = (): void => {
-      const restoredRoom = JSON.parse(JSON.stringify(saved.room)) as RoomState;
-      restoredRoom.settings = {
-        ...restoredRoom.settings,
-        country: resolveGameCountry(restoredRoom.settings?.country),
-      };
+      const roomEngine = roomEngineLoader.get();
+      if (!roomEngine) return;
+      const restoredRoom = roomEngine.cloneSavedHostRoomForResume(saved.room);
       // Begin loading the restored room's country dataset in parallel
       void ensureHostDb(restoredRoom.settings.country).catch((err) => {
         reportDiagnostic("ui.db_preload", err, {
@@ -4626,19 +4144,7 @@ export function mountNamesisApp(
           showToast(getNamesDbLoadErrToast());
         }
       });
-      restoredRoom.isLocked = Boolean(restoredRoom.isLocked);
-      restoredRoom.spectators = restoredRoom.spectators ?? {};
       clearKickBlocklist();
-      for (const player of Object.values(restoredRoom.players)) {
-        if (!player.isBot && !player.isHost) {
-          player.connected = false;
-        } else {
-          player.connected = true;
-        }
-      }
-      for (const spectator of Object.values(restoredRoom.spectators)) {
-        spectator.connected = false;
-      }
 
       role = "host";
       room = restoredRoom;
@@ -4983,187 +4489,108 @@ export function mountNamesisApp(
           isValidAvatarColor(latestSession.avatarColor),
       );
 
-    const startClientWithModule = (mod: typeof import("@/network/clientTransport")): void => {
+    const startClientWithModules = (
+      mod: typeof import("@/network/clientTransport"),
+      bridgeMod: typeof import("./hostTransportBridge"),
+    ): void => {
       if (disposed || transportGen !== transportGeneration || !isJoining) {
         return;
       }
-      clientTransport = mod.createClientTransport({
-        onStatusChange: (status) => {
-          if (disposed) return;
+      clientTransport = bridgeMod.createAppClientTransportWithBridge(mod.createClientTransport, {
+        code,
+        nickname,
+        isRejoin,
+        allowFreshFallback,
+        asSpectator,
+        hasExplicitAvatar,
+        activeAvatar,
+        savedReconnectToken,
+        isDisposed: () => disposed,
+        getScreen: () => screen,
+        setScreen: (next) => {
+          screen = next;
+        },
+        getRoom: () => room,
+        getRole: () => role,
+        setRole: (next) => {
+          role = next;
+        },
+        getPreferredAvatar: () => preferredAvatar,
+        getClientTransport: () => clientTransport,
+        setPeerStatus: (status) => {
           peerStatus = status;
-          if (status === "ready") {
-            setReconnectOverlayVisible(false);
-          } else {
-            clearSeatClaimTimeout();
-            if (status === "reconnecting" && screen === "room") {
-              syncReconnectOverlay(
-                clientTransport?.reconnectState ?? {
-                  state: "reconnecting",
-                  attempt: 1,
-                  maxAttempts: 3,
-                  reason: null,
-                },
-              );
-            }
-          }
-          if (room && room.phase === "lobby") {
-            mountedView?.lobby?.patch(room, peerStatus);
-          }
         },
-        onReconnectStateChange: (state) => {
-          if (disposed) return;
-          syncReconnectOverlay(state);
+        setIsJoining: (joining) => {
+          isJoining = joining;
         },
-        onJoinAck: (ack) => {
-          if (disposed) return;
-          clearJoinTimeout();
-          clearSeatClaimTimeout();
-          isJoining = false;
-
-          if (!ack.accepted) {
-            if (isRejoin) {
-              clearPlayerSession();
-              mountedView?.home?.clearResumeSession();
-              if (allowFreshFallback && isInvalidReconnectTokenReason(ack)) {
-                teardownTransports();
-                joinExistingRoom(code, nickname, hasExplicitAvatar ? activeAvatar : undefined, {
-                  allowFreshFallback: false,
-                  asSpectator,
-                });
-                return;
-              }
-              updateUrlRoomParam(null);
-              isDeepLinked = false;
-              initialRoomCode = "";
-              mountedView?.home?.clearDeepLink({ preserveRoomCode: true });
-            }
-            teardownTransports();
-            homeError = {
-              kind: "joinReject",
-              ack: {
-                reasonCode: ack.reasonCode,
-                reason: ack.reason,
-                canSpectate: ack.canSpectate,
-              },
-            };
-            homeErrorField = "form";
-            homeCanSpectate = Boolean(ack.canSpectate);
-            homeSpectatorCount =
-              typeof ack.spectatorCount === "number" && ack.spectatorCount > 0
-                ? ack.spectatorCount
-                : 0;
-            mountedView?.home?.updateJoinStatus(false, resolveHomeErrorMessage(), homeErrorField, {
-              canSpectate: homeCanSpectate,
-              spectatorCount: homeSpectatorCount,
-            });
-            return;
-          }
-
-          const prevRole = role;
-          const resolvedClientRole: "player" | "spectator" =
-            ack.role === "spectator"
-              ? "spectator"
-              : ack.role === "player"
-                ? "player"
-                : asSpectator
-                  ? "spectator"
-                  : "player";
-          const promotedFromSpectator = prevRole === "spectator" && resolvedClientRole === "player";
-          role = resolvedClientRole;
-          const existingSession = loadPlayerSession();
-          const finalNick = ack.assignedNickname || existingSession?.nickname || nickname;
-          localPlayerId = ack.playerId;
-          const syncedPromotedPlayer = ack.room
-            ? getOwnRecordValue(ack.room.players, ack.playerId)
-            : undefined;
-          const resolvedAvatarEmoji =
-            syncedPromotedPlayer?.avatarEmoji ??
-            (promotedFromSpectator ? preferredAvatar.emoji : activeAvatar.emoji);
-          const resolvedAvatarColor =
-            syncedPromotedPlayer?.avatarColor ??
-            (promotedFromSpectator ? preferredAvatar.color : activeAvatar.color);
-          savePlayerSession({
-            playerId: ack.playerId,
-            roomCode: code,
-            nickname: finalNick,
-            role: resolvedClientRole,
-            avatarEmoji: resolvedAvatarEmoji,
-            avatarColor: resolvedAvatarColor,
-            reconnectToken:
-              ack.reconnectToken ?? existingSession?.reconnectToken ?? savedReconnectToken,
-            savedAt: Date.now(),
+        setLocalPlayerId: (id) => {
+          localPlayerId = id;
+        },
+        setReconnectOverlayVisible,
+        syncReconnectOverlay,
+        clearJoinTimeout,
+        clearSeatClaimTimeout,
+        patchLobbyView: (activeRoom, status) => {
+          mountedView?.lobby?.patch(activeRoom, status);
+        },
+        resetLobbyClaimPending: () => {
+          mountedView?.lobby?.resetClaimPending?.();
+        },
+        clearHomeResumeSession: () => {
+          mountedView?.home?.clearResumeSession();
+        },
+        clearHomeDeepLink: () => {
+          mountedView?.home?.clearDeepLink({ preserveRoomCode: true });
+        },
+        isInvalidReconnectTokenReason,
+        teardownTransports,
+        retryFreshJoin: () => {
+          joinExistingRoom(code, nickname, hasExplicitAvatar ? activeAvatar : undefined, {
+            allowFreshFallback: false,
+            asSpectator,
           });
-          updateUrlRoomParam(code);
-
-          if (promotedFromSpectator) {
-            syncHeaderChrome();
-            showToast(t("app.seatClaimed"));
-          }
-
-          if (ack.room) {
-            applyIncomingRoomSync(ack.room);
-          } else {
-            screen = "room";
-            syncScreenView();
-          }
         },
-        onRoomSync: (incomingRoom, serverNow) => {
-          if (disposed) return;
-          clearJoinTimeout();
-          isJoining = false;
-          setReconnectOverlayVisible(false);
-          applyIncomingRoomSync(incomingRoom, serverNow);
-        },
-        onKicked: (reason, reasonCode) => {
-          if (disposed) return;
-          clearPlayerSession();
-          updateUrlRoomParam(null);
+        updateUrlRoomParam,
+        clearDeepLinkState: () => {
           isDeepLinked = false;
           initialRoomCode = "";
-          leaveToHome();
-          showToast(localizeKickReason(reason, reasonCode));
         },
-        onReactionBurst: (burst) => {
-          if (disposed || !room || !isReactionPhase(room.phase)) return;
-          pushReactionBurst(burst);
+        setJoinRejectError: (ack) => {
+          homeError = {
+            kind: "joinReject",
+            ack: {
+              reasonCode: ack.reasonCode,
+              reason: ack.reason,
+              canSpectate: ack.canSpectate,
+            },
+          };
+          homeErrorField = "form";
+          homeCanSpectate = Boolean(ack.canSpectate);
+          homeSpectatorCount =
+            typeof ack.spectatorCount === "number" && ack.spectatorCount > 0
+              ? ack.spectatorCount
+              : 0;
+          mountedView?.home?.updateJoinStatus(false, resolveHomeErrorMessage(), homeErrorField, {
+            canSpectate: homeCanSpectate,
+            spectatorCount: homeSpectatorCount,
+          });
         },
-        onError: (errCode, message) => {
-          if (disposed) return;
-          clearJoinTimeout();
-          clearSeatClaimTimeout();
-          if (screen === "home") {
-            if (errCode === "JOIN_REJECTED") {
-              return;
-            }
-            isJoining = false;
-            homeError = { kind: "wireError", code: errCode, message };
-            homeErrorField = "form";
-            homeCanSpectate = false;
-            homeSpectatorCount = 0;
-            mountedView?.home?.updateJoinStatus(false, resolveHomeErrorMessage(), homeErrorField);
-          } else {
-            mountedView?.lobby?.resetClaimPending?.();
-            showToast(localizeWireError(errCode, message, "room"));
-          }
+        setWireErrorOnHome: (errCode, message) => {
+          homeError = { kind: "wireError", code: errCode, message };
+          homeErrorField = "form";
+          homeCanSpectate = false;
+          homeSpectatorCount = 0;
+          mountedView?.home?.updateJoinStatus(false, resolveHomeErrorMessage(), homeErrorField);
         },
-        onHostDisconnected: () => {
-          if (disposed) return;
-          clearSeatClaimTimeout();
-          mountedView?.lobby?.resetClaimPending?.();
-          if (screen === "room") {
-            const transportState = clientTransport?.reconnectState;
-            syncReconnectOverlay(
-              transportState && transportState.state === "offline"
-                ? transportState
-                : {
-                    state: "offline",
-                    attempt: transportState?.attempt ?? 0,
-                    maxAttempts: transportState?.maxAttempts ?? 3,
-                    reason: transportState?.reason ?? "connection_lost",
-                  },
-            );
-          }
-        },
+        syncHeaderChrome,
+        showToast,
+        applyIncomingRoomSync,
+        syncScreenView,
+        leaveToHome,
+        localizeKickReason,
+        isReactionPhase,
+        pushReactionBurst,
+        localizeWireError,
       });
 
       if (asSpectator) {
@@ -5191,12 +4618,14 @@ export function mountNamesisApp(
     };
 
     const loadedClientTransport = clientTransportLoader.get();
-    if (loadedClientTransport) {
-      startClientWithModule(loadedClientTransport);
+    const loadedBridge = hostTransportBridgeLoader.get();
+    if (loadedClientTransport && loadedBridge) {
+      startClientWithModules(loadedClientTransport, loadedBridge);
     } else {
-      void clientTransportLoader
-        .load()
-        .then(startClientWithModule)
+      void Promise.all([clientTransportLoader.load(), hostTransportBridgeLoader.load()])
+        .then(([mod, bridgeMod]) => {
+          startClientWithModules(mod, bridgeMod);
+        })
         .catch((err) => {
           reportDiagnostic("ui.transport_import", err, {
             level: "error",
