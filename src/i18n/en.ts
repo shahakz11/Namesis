@@ -41,6 +41,7 @@ export const enCatalog: Record<TranslationKey, string> = {
   "nav.langHeCode": "עב",
   "nav.langTitle": "Switch language: עברית / English",
   "nav.langSwitched": "Interface language switched to English",
+  "nav.langLoadErr": "Failed to load language — check your connection and try again",
   "nav.specsNoneAria": "No spectators connected in room",
   "nav.specsOneAria": "1 spectator connected in room",
   "nav.toastsAria": "System notifications",
