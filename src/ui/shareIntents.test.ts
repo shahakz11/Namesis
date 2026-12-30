@@ -1,0 +1,373 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createRoomState } from "@/engine/room";
+import { ensureDeferredEnglishCatalog, setLocale, t } from "@/i18n";
+import type { Player } from "@/types";
+import { createInvitePanel } from "./components/invitePanel";
+import { openDailySummaryModal, openRoomInviteModal } from "./modals";
+import { createPodiumScreen } from "./screens/podium";
+import {
+  buildChannelShareUrl,
+  buildTelegramShareUrl,
+  buildWhatsAppShareUrl,
+  buildXShareUrl,
+  createShareActionRow,
+  openShareIntent,
+} from "./shareIntents";
+
+vi.mock("canvas-confetti", () => {
+  const fn = vi.fn();
+  const create = vi.fn(() => Object.assign(vi.fn(), { reset: vi.fn() }));
+  return {
+    default: Object.assign(fn, { create, reset: vi.fn() }),
+  };
+});
+
+vi.mock("qrcode", () => ({
+  default: {
+    toDataURL: vi.fn(async () => "data:image/png;base64,stub"),
+  },
+  toDataURL: vi.fn(async () => "data:image/png;base64,stub"),
+}));
+
+function makePlayer(overrides: Partial<Player> & { id: string; nickname: string }): Player {
+  return {
+    score: 100,
+    streak: 1,
+    validRounds: 3,
+    firstPlaceCount: 1,
+    bestRarityCount: 12,
+    connected: true,
+    isBot: false,
+    isHost: false,
+    joinedMidRound: false,
+    avatarEmoji: "🦊",
+    avatarColor: "indigo",
+    ...overrides,
+  };
+}
+
+describe("shareIntents helpers", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("builds properly URL-encoded WhatsApp, Telegram, and X intent URLs with Hebrew RTL text and emojis", () => {
+    const hebrewText = "🏆 Namesis — סיכום משחק!\n🥇 נועם (420 נק׳) 💎\nhttps://namesis.app/";
+    const url = "https://namesis.app/";
+
+    const waUrl = buildWhatsAppShareUrl(hebrewText);
+    expect(waUrl.startsWith("https://wa.me/?text=")).toBe(true);
+    expect(decodeURIComponent(waUrl.slice("https://wa.me/?text=".length))).toBe(hebrewText);
+
+    const tgUrl = buildTelegramShareUrl(url, hebrewText);
+    expect(tgUrl.startsWith("https://t.me/share/url?")).toBe(true);
+    const tgParsed = new URL(tgUrl);
+    expect(tgParsed.searchParams.get("url")).toBe(url);
+    // Trailing duplicate URL is stripped from Telegram text
+    expect(tgParsed.searchParams.get("text")).toBe(
+      "🏆 Namesis — סיכום משחק!\n🥇 נועם (420 נק׳) 💎",
+    );
+
+    const xUrl = buildXShareUrl(hebrewText, url);
+    expect(xUrl.startsWith("https://x.com/intent/tweet?")).toBe(true);
+    const xParsed = new URL(xUrl);
+    expect(xParsed.searchParams.get("url")).toBe(url);
+    expect(xParsed.searchParams.get("text")).toBe("🏆 Namesis — סיכום משחק!\n🥇 נועם (420 נק׳) 💎");
+  });
+
+  it("appends URL to WhatsApp intent when not already present in text and supports X without URL", () => {
+    const waUrl = buildChannelShareUrl("whatsapp", {
+      text: "Come play Namesis! Room code: K7P2M",
+      url: "https://namesis.app/?room=K7P2M",
+    });
+    expect(decodeURIComponent(waUrl.slice("https://wa.me/?text=".length))).toBe(
+      "Come play Namesis! Room code: K7P2M\nhttps://namesis.app/?room=K7P2M",
+    );
+
+    const xNoUrl = buildXShareUrl("Namesis #42 🟪🟨🟩");
+    expect(xNoUrl).toBe(
+      `https://x.com/intent/tweet?text=${encodeURIComponent("Namesis #42 🟪🟨🟩")}`,
+    );
+  });
+
+  it("openShareIntent enforces noopener,noreferrer and rejects non-HTTPS URLs", () => {
+    const openSpy = vi.spyOn(window, "open").mockReturnValue(null);
+
+    openShareIntent("https://wa.me/?text=Hello");
+    expect(openSpy).toHaveBeenCalledTimes(1);
+    expect(openSpy).toHaveBeenCalledWith(
+      "https://wa.me/?text=Hello",
+      "_blank",
+      "noopener,noreferrer",
+    );
+
+    // Reject javascript:, http:, and invalid URLs
+    expect(openShareIntent("javascript:alert(1)")).toBeNull();
+    expect(openShareIntent("http://wa.me/?text=Hello")).toBeNull();
+    expect(openShareIntent("not a url")).toBeNull();
+    expect(openSpy).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("createShareActionRow and multi-channel surface integration", () => {
+  let root: HTMLDivElement;
+  let origShare: typeof navigator.share;
+  let origClipboard: typeof navigator.clipboard;
+
+  beforeEach(async () => {
+    await setLocale("en");
+    await ensureDeferredEnglishCatalog();
+    await setLocale("he");
+    root = document.createElement("div");
+    document.body.appendChild(root);
+    origShare = navigator.share;
+    origClipboard = navigator.clipboard;
+  });
+
+  afterEach(async () => {
+    root?.remove();
+    Object.defineProperty(navigator, "share", {
+      value: origShare,
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(navigator, "clipboard", {
+      value: origClipboard,
+      configurable: true,
+      writable: true,
+    });
+    await setLocale("he");
+    vi.restoreAllMocks();
+  });
+
+  it("shows honest Copy label on desktop (non-Web-Share) and Share label on mobile (Web Share) in Hebrew and English", async () => {
+    // Desktop Hebrew
+    Object.defineProperty(navigator, "share", { value: undefined, configurable: true });
+    const desktopHe = createShareActionRow({
+      getPayload: () => ({ text: "Hello", url: "https://namesis.app/" }),
+    });
+    expect(desktopHe.primaryButton?.textContent?.trim()).toBe("העתק");
+    expect(desktopHe.primaryButton?.dataset.shareAction).toBe("copy");
+    const getVisibleText = (btn: HTMLElement): string =>
+      Array.from(btn.childNodes)
+        .filter(
+          (node) => !(node instanceof HTMLElement && node.getAttribute("aria-hidden") === "true"),
+        )
+        .map((node) => node.textContent ?? "")
+        .join("")
+        .trim();
+
+    expect(getVisibleText(desktopHe.whatsappButton)).toBe("וואטסאפ");
+    expect(getVisibleText(desktopHe.telegramButton)).toBe("טלגרם");
+    expect(getVisibleText(desktopHe.xButton)).toBe("X");
+    // Every button satisfies >= 44px touch targets and WCAG 2.5.3 label-in-name
+    for (const btn of [
+      desktopHe.whatsappButton,
+      desktopHe.telegramButton,
+      desktopHe.xButton,
+      desktopHe.primaryButton!,
+    ]) {
+      expect(btn.className).toMatch(/min-h-\[(44|48)px\]/);
+      expect(btn.className).toContain("min-w-[44px]");
+      const aria = btn.getAttribute("aria-label") ?? "";
+      const visible = getVisibleText(btn);
+      expect(aria.startsWith(visible)).toBe(true);
+    }
+    desktopHe.dispose();
+
+    // Mobile English with Web Share
+    await setLocale("en");
+    Object.defineProperty(navigator, "share", {
+      value: vi.fn(async () => undefined),
+      configurable: true,
+    });
+    const mobileEn = createShareActionRow({
+      getPayload: () => ({ text: "Hello", url: "https://namesis.app/" }),
+    });
+    expect(getVisibleText(mobileEn.primaryButton!)).toBe("Share");
+    expect(mobileEn.primaryButton?.dataset.shareAction).toBe("native");
+    expect(getVisibleText(mobileEn.whatsappButton)).toBe("WhatsApp");
+    expect(getVisibleText(mobileEn.telegramButton)).toBe("Telegram");
+    expect(getVisibleText(mobileEn.xButton)).toBe("X");
+    mobileEn.dispose();
+  });
+
+  it("launches WhatsApp, Telegram, and X intents from Podium and shows honest Copy toast on desktop", async () => {
+    await setLocale("en");
+    Object.defineProperty(navigator, "share", { value: undefined, configurable: true });
+    const writeText = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+    const openSpy = vi.spyOn(window, "open").mockReturnValue(null);
+    const onNotify = vi.fn();
+
+    const room = createRoomState("POD77", { hostPlays: true });
+    room.phase = "podium";
+    room.players["p1"] = makePlayer({ id: "p1", nickname: "Noam", score: 420, isHost: true });
+    room.players["p2"] = makePlayer({ id: "p2", nickname: "Maya", score: 350 });
+
+    const podium = createPodiumScreen(room, "host", "p1", "https://namesis.app/?room=POD77", {
+      onPlayAgain: vi.fn(),
+      onReturnHome: vi.fn(),
+      onNotify,
+      onPlayCue: vi.fn(),
+    });
+    root.replaceChildren(podium.element);
+
+    const copyBtn = root.querySelector<HTMLButtonElement>("#btn-share-summary")!;
+    expect(copyBtn.textContent?.trim()).toBe("Copy");
+    expect(copyBtn.textContent).not.toContain("WhatsApp");
+
+    root.querySelector<HTMLButtonElement>("#btn-share-summary-whatsapp")!.click();
+    expect(openSpy).toHaveBeenLastCalledWith(
+      expect.stringMatching(/^https:\/\/wa\.me\/\?text=/),
+      "_blank",
+      "noopener,noreferrer",
+    );
+
+    root.querySelector<HTMLButtonElement>("#btn-share-summary-telegram")!.click();
+    expect(openSpy).toHaveBeenLastCalledWith(
+      expect.stringMatching(/^https:\/\/t\.me\/share\/url\?url=/),
+      "_blank",
+      "noopener,noreferrer",
+    );
+
+    root.querySelector<HTMLButtonElement>("#btn-share-summary-x")!.click();
+    expect(openSpy).toHaveBeenLastCalledWith(
+      expect.stringMatching(/^https:\/\/x\.com\/intent\/tweet\?text=/),
+      "_blank",
+      "noopener,noreferrer",
+    );
+
+    copyBtn.click();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(writeText).toHaveBeenCalledTimes(1);
+    expect(onNotify).toHaveBeenCalledWith(t("podium.copiedGame"));
+    expect(t("podium.copiedGame")).not.toContain("WhatsApp");
+
+    podium.dispose?.();
+  });
+
+  it("launches WhatsApp, Telegram, and X intents from Daily Summary modal", async () => {
+    await setLocale("en");
+    Object.defineProperty(navigator, "share", { value: undefined, configurable: true });
+    const openSpy = vi.spyOn(window, "open").mockReturnValue(null);
+
+    const modal = openDailySummaryModal(root, {
+      country: "IL",
+      locale: "en",
+      result: {
+        dateKey: "2026-04-01",
+        puzzleNumber: 42,
+        score: 410,
+        rank: 1,
+        rounds: ["legendary", "very_rare", "rare", "very_rare", "legendary"],
+        completedAt: Date.UTC(2026, 3, 1, 15, 0, 0),
+      },
+      currentStreak: 4,
+      bestStreak: 7,
+      shareUrl: "https://namesis.app/",
+      onNotify: vi.fn(),
+    });
+
+    root.querySelector<HTMLButtonElement>("#btn-daily-modal-share-whatsapp")!.click();
+    expect(openSpy).toHaveBeenLastCalledWith(
+      expect.stringMatching(/^https:\/\/wa\.me\/\?text=.*42/),
+      "_blank",
+      "noopener,noreferrer",
+    );
+
+    root.querySelector<HTMLButtonElement>("#btn-daily-modal-share-telegram")!.click();
+    expect(openSpy).toHaveBeenLastCalledWith(
+      expect.stringMatching(/^https:\/\/t\.me\/share\/url\?url=/),
+      "_blank",
+      "noopener,noreferrer",
+    );
+
+    root.querySelector<HTMLButtonElement>("#btn-daily-modal-share-x")!.click();
+    expect(openSpy).toHaveBeenLastCalledWith(
+      expect.stringMatching(/^https:\/\/x\.com\/intent\/tweet\?text=/),
+      "_blank",
+      "noopener,noreferrer",
+    );
+
+    modal.close();
+  });
+
+  it("copies full localized invite message with room code and URL on invite clipboard fallback and launches direct channel intents", async () => {
+    await setLocale("en");
+    Object.defineProperty(navigator, "share", { value: undefined, configurable: true });
+    const writeText = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+    const openSpy = vi.spyOn(window, "open").mockReturnValue(null);
+    const onNotify = vi.fn();
+
+    const panel = createInvitePanel({
+      roomCode: "K7P2M",
+      baseUrl: "https://namesis.app/",
+      onNotify,
+      ids: {
+        shareLinkBtn: "btn-test-share-invite",
+        whatsappBtn: "btn-test-invite-wa",
+        telegramBtn: "btn-test-invite-tg",
+        xBtn: "btn-test-invite-x",
+      },
+    });
+    root.replaceChildren(panel.element);
+
+    // Desktop non-Web-Share label is honest "Copy Invite"
+    const shareBtn = root.querySelector<HTMLButtonElement>("#btn-test-share-invite")!;
+    expect(shareBtn.textContent?.trim()).toBe("Copy Invite");
+
+    // Clicking copies localized invite text + room code + invite URL (not bare URL)
+    shareBtn.click();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(writeText).toHaveBeenCalledWith(
+      "Come play Namesis! Room code: K7P2M\nhttps://namesis.app/?room=K7P2M",
+    );
+    expect(onNotify).toHaveBeenCalledWith(t("vMOk"));
+
+    // Direct channel buttons open intents with room invite URL and code
+    root.querySelector<HTMLButtonElement>("#btn-test-invite-wa")!.click();
+    const waCall = String(openSpy.mock.calls[0]?.[0] ?? "");
+    expect(waCall.startsWith("https://wa.me/?text=")).toBe(true);
+    expect(decodeURIComponent(waCall)).toContain("K7P2M");
+    expect(decodeURIComponent(waCall)).toContain("https://namesis.app/?room=K7P2M");
+
+    root.querySelector<HTMLButtonElement>("#btn-test-invite-tg")!.click();
+    expect(openSpy).toHaveBeenLastCalledWith(
+      expect.stringMatching(
+        /^https:\/\/t\.me\/share\/url\?url=https%3A%2F%2Fnamesis\.app%2F%3Froom%3DK7P2M/,
+      ),
+      "_blank",
+      "noopener,noreferrer",
+    );
+
+    root.querySelector<HTMLButtonElement>("#btn-test-invite-x")!.click();
+    expect(openSpy).toHaveBeenLastCalledWith(
+      expect.stringMatching(
+        /^https:\/\/x\.com\/intent\/tweet\?text=.*K7P2M.*&url=https%3A%2F%2Fnamesis\.app%2F%3Froom%3DK7P2M/,
+      ),
+      "_blank",
+      "noopener,noreferrer",
+    );
+
+    panel.dispose();
+
+    // Also verify mid-game room invite modal renders direct-share buttons
+    const modal = openRoomInviteModal(root, {
+      roomCode: "MID42",
+      baseUrl: "https://namesis.app/",
+      onNotify,
+    });
+    expect(root.querySelector("#btn-modal-invite-whatsapp")).not.toBeNull();
+    expect(root.querySelector("#btn-modal-invite-telegram")).not.toBeNull();
+    expect(root.querySelector("#btn-modal-invite-x")).not.toBeNull();
+    modal.close();
+  });
+});
