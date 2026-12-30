@@ -1,6 +1,7 @@
 /**
- * Lightweight RUM state and recorder bridge kept in the initial bundle so
- * `src/telemetry/rum.ts` can be dynamically imported after first mount.
+ * Lightweight shared RUM screen-phase state and no-op-until-initialized event
+ * recorder hooks so the initial landing bundle does not need to eagerly load
+ * the full RUM collector (`src/telemetry/rum.ts`).
  */
 
 import type { CountryCode } from "@/engine/normalize";
@@ -25,7 +26,7 @@ export const VALID_SCREEN_PHASES: ReadonlySet<string> = new Set<RumScreenPhase>(
   "room:podium",
 ]);
 
-export interface RumRecorderHooks {
+export interface RumRecorders {
   readonly recordChunkLoad: (chunk: string, durationMs: number, outcome: "ok" | "error") => void;
   readonly recordShardFetch: (
     country: CountryCode,
@@ -36,7 +37,7 @@ export interface RumRecorderHooks {
 }
 
 let currentPhase: RumScreenPhase = "home";
-let activeRecorders: RumRecorderHooks | null = null;
+let activeRecorders: RumRecorders | null = null;
 
 export function formatRumScreenPhase(screen: AppScreen, phase?: RoundPhase | null): RumScreenPhase {
   if (screen === "room" && phase) {
@@ -56,11 +57,7 @@ export function getRumScreenPhase(): RumScreenPhase {
   return currentPhase;
 }
 
-export function resetRumScreenPhase(): void {
-  currentPhase = "home";
-}
-
-export function registerRumRecorders(recorders: RumRecorderHooks | null): void {
+export function setRumRecorders(recorders: RumRecorders | null): void {
   activeRecorders = recorders;
 }
 
@@ -75,4 +72,9 @@ export function recordShardFetch(
   httpStatus?: number,
 ): void {
   activeRecorders?.recordShardFetch(country, durationMs, outcome, httpStatus);
+}
+
+export function __resetRumScreenPhaseForTests(): void {
+  currentPhase = "home";
+  activeRecorders = null;
 }
