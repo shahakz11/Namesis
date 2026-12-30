@@ -33,6 +33,7 @@ import {
 } from "lucide";
 import { getCountryMeta } from "@/data/countryMeta";
 import { getCountryCalibration, stripBotSuffix } from "@/engine/calibration";
+import * as constraintsMod from "@/engine/constraints";
 import {
   getAllActiveConstraintIds,
   getClassicActiveConstraintIds,
@@ -117,7 +118,7 @@ import {
   shortcutKeycap,
   transferFocusIfContained,
 } from "../dom";
-import { avatarPickerLoader } from "../lazyModules";
+import { avatarPickerLoader, constraintsLoader } from "../lazyModules";
 
 function formatPlayersHeading(count: number, maxPlayers?: number): string {
   return maxPlayers != null
@@ -402,6 +403,9 @@ export function createLobbyScreen(
   callbacks: LobbyCallbacks,
   options?: LobbyOptions,
 ): LobbyView {
+  if (!constraintsLoader.get()) {
+    constraintsLoader.register(constraintsMod);
+  }
   const isHost = role === "host";
   const uiLocale = options?.locale;
   const isSpectator = role === "spectator";
