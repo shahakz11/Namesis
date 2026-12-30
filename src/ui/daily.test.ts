@@ -7,7 +7,7 @@ import {
   getPreviousDateKey,
 } from "@/engine/dailyDate";
 import { createRoomState } from "@/engine/room";
-import { resetI18nForTests, setLocale } from "@/i18n";
+import { resetI18nForTests, setLocale, t } from "@/i18n";
 import {
   clearDailyChallengeState,
   loadDailyChallengeState,
@@ -1212,5 +1212,256 @@ describe("Daily Challenge UI", () => {
     expect(footerSwitchBtn?.hidden).toBe(true);
 
     handle.close();
+  });
+
+  it("renders the 4-button share row inside #podium-daily-summary-card with WhatsApp, Telegram, X, Copy/Share, and clean timer disposal", async () => {
+    vi.useFakeTimers();
+    const openSpy = vi.spyOn(window, "open").mockReturnValue(null);
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+    Object.defineProperty(navigator, "share", {
+      value: undefined,
+      configurable: true,
+    });
+
+    try {
+      const room = createRoomState("DAILY", { roundsCount: 5, country: "US" });
+      room.phase = "podium";
+      room.players["p1"] = {
+        id: "p1",
+        nickname: "Noa",
+        score: 460,
+        isBot: false,
+        isHost: true,
+        connected: true,
+        joinedMidRound: false,
+        streak: 4,
+        validRounds: 5,
+        firstPlaceCount: 4,
+        bestRarityCount: 15,
+      };
+      room.rarestOverall = {
+        name: "Zephaniah",
+        count: 15,
+        playerId: "p1",
+        nickname: "Noa",
+        round: 1,
+      };
+
+      const onNotify = vi.fn();
+      const podium = createPodiumScreen(
+        room,
+        "host",
+        "p1",
+        "https://namesis.app/",
+        {
+          onPlayAgain: vi.fn(),
+          onReturnHome: vi.fn(),
+          onNotify,
+          onPlayCue: vi.fn(),
+        },
+        {
+          soloMode: true,
+          suppressCelebration: true,
+          locale: "en",
+          dailyChallenge: {
+            dateKey: "2026-12-30",
+            puzzleNumber: 42,
+            score: 460,
+            streak: 4,
+            bestStreak: 6,
+            rounds: ["legendary", "very_rare", "rare", "familiar", "legendary"],
+          },
+        },
+      );
+
+      const card = podium.element.querySelector("#podium-daily-summary-card");
+      const imageBtn = card?.querySelector<HTMLButtonElement>("#btn-daily-podium-share-image");
+      const shareRow = card?.querySelector<HTMLElement>("#daily-podium-share-row");
+      const whatsappBtn = shareRow?.querySelector<HTMLButtonElement>(
+        "#btn-daily-podium-share-whatsapp",
+      );
+      const telegramBtn = shareRow?.querySelector<HTMLButtonElement>(
+        "#btn-daily-podium-share-telegram",
+      );
+      const xBtn = shareRow?.querySelector<HTMLButtonElement>("#btn-daily-podium-share-x");
+      const copyBtn = shareRow?.querySelector<HTMLButtonElement>("#btn-daily-podium-share");
+
+      expect(card).not.toBeNull();
+      expect(imageBtn).not.toBeNull();
+      expect(shareRow).not.toBeNull();
+      expect(whatsappBtn).not.toBeNull();
+      expect(telegramBtn).not.toBeNull();
+      expect(xBtn).not.toBeNull();
+      expect(copyBtn).not.toBeNull();
+
+      // Share row appears directly below the image share button wrapper
+      expect(imageBtn?.parentElement?.nextElementSibling).toBe(shareRow);
+      // Responsive 2x2 mobile -> 4-column desktop layout and >= 44px touch targets
+      expect(shareRow?.className).toContain("grid-cols-2");
+      expect(shareRow?.className).toContain("sm:grid-cols-4");
+      for (const btn of [whatsappBtn, telegramBtn, xBtn, copyBtn]) {
+        expect(btn?.className).toContain("min-h-[44px]");
+        expect(btn?.className).toContain("min-w-[44px]");
+      }
+      // Non-daily share row is not duplicated
+      expect(podium.element.querySelector("#podium-share-row")).toBeNull();
+
+      // WhatsApp, Telegram, and X open encoded HTTPS intent URLs with noopener,noreferrer
+      whatsappBtn?.click();
+      telegramBtn?.click();
+      xBtn?.click();
+
+      expect(openSpy).toHaveBeenCalledTimes(3);
+      const expectedUrl = "https://namesis.app/?daily=2026-12-30&c=US&target=460&by=Noa";
+
+      const [waUrl, waTarget, waFeatures] = openSpy.mock.calls[0] ?? [];
+      expect(waTarget).toBe("_blank");
+      expect(waFeatures).toBe("noopener,noreferrer");
+      expect(String(waUrl)).toMatch(/^https:\/\/wa\.me\/\?text=/);
+      const waDecoded = decodeURIComponent(String(waUrl).split("?text=")[1] ?? "");
+      expect(waDecoded).toContain("Namesis #42");
+      expect(waDecoded).toContain("🟪🟨🟩🟦🟪");
+      expect(waDecoded).toContain(expectedUrl);
+      expect(waDecoded).not.toContain("Zephaniah");
+
+      const [tgUrl, tgTarget, tgFeatures] = openSpy.mock.calls[1] ?? [];
+      expect(tgTarget).toBe("_blank");
+      expect(tgFeatures).toBe("noopener,noreferrer");
+      expect(String(tgUrl)).toMatch(/^https:\/\/t\.me\/share\/url\?/);
+      const tgParams = new URL(String(tgUrl)).searchParams;
+      expect(tgParams.get("url")).toBe(expectedUrl);
+      expect(tgParams.get("text")).toContain("Namesis #42");
+      expect(tgParams.get("text")).toContain("🟪🟨🟩🟦🟪");
+
+      const [xUrl, xTarget, xFeatures] = openSpy.mock.calls[2] ?? [];
+      expect(xTarget).toBe("_blank");
+      expect(xFeatures).toBe("noopener,noreferrer");
+      expect(String(xUrl)).toMatch(/^https:\/\/x\.com\/intent\/tweet\?/);
+      const xParams = new URL(String(xUrl)).searchParams;
+      expect(xParams.get("url")).toBe(expectedUrl);
+      expect(xParams.get("text")).toContain("Namesis #42");
+      expect(xParams.get("text")).toContain("🟪🟨🟩🟦🟪");
+
+      // Primary button copies summary, sets copied feedback, and notifies podium.copiedDaily
+      copyBtn?.click();
+      await vi.waitFor(() => {
+        expect(onNotify).toHaveBeenCalledWith(t("podium.copiedDaily"));
+      });
+      expect(writeText).toHaveBeenCalledTimes(1);
+      expect(copyBtn?.dataset.copied).toBe("true");
+
+      // Disposing clears the pending copy feedback timer cleanly without resetting after dispose
+      podium.dispose?.();
+      await vi.advanceTimersByTimeAsync(2500);
+      expect(copyBtn?.dataset.copied).toBe("true");
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      openSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("wires Web Share and copyFailed notification on the daily podium share row", async () => {
+    const shareSpy = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "share", {
+      value: shareSpy,
+      configurable: true,
+    });
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: vi.fn().mockRejectedValue(new Error("denied")) },
+      configurable: true,
+    });
+
+    const room = createRoomState("DAILY", { roundsCount: 5, country: "IL" });
+    room.phase = "podium";
+    room.players["p1"] = {
+      id: "p1",
+      nickname: "שחקן",
+      score: 380,
+      isBot: false,
+      isHost: true,
+      connected: true,
+      joinedMidRound: false,
+      streak: 0,
+      validRounds: 5,
+      firstPlaceCount: 3,
+      bestRarityCount: 20,
+    };
+
+    const onNotify = vi.fn();
+    const archivePodium = createPodiumScreen(
+      room,
+      "host",
+      "p1",
+      "https://namesis.app/",
+      {
+        onPlayAgain: vi.fn(),
+        onReturnHome: vi.fn(),
+        onNotify,
+        onPlayCue: vi.fn(),
+      },
+      {
+        soloMode: true,
+        suppressCelebration: true,
+        dailyChallenge: {
+          dateKey: "2026-12-20",
+          puzzleNumber: 32,
+          score: 380,
+          streak: 0,
+          bestStreak: 3,
+          rounds: ["legendary", "rare", "rare", "familiar", "miss"],
+          isArchive: true,
+        },
+      },
+    );
+
+    expect(archivePodium.element.querySelector("#daily-podium-share-row")).not.toBeNull();
+    archivePodium.element.querySelector<HTMLButtonElement>("#btn-daily-podium-share")?.click();
+    await vi.waitFor(() => {
+      expect(shareSpy).toHaveBeenCalledTimes(1);
+    });
+    expect(onNotify).not.toHaveBeenCalled();
+    archivePodium.dispose?.();
+
+    // When native share is absent and clipboard fails, onFailed notifies podium.copyFailed
+    Object.defineProperty(navigator, "share", {
+      value: undefined,
+      configurable: true,
+    });
+    const fallbackPodium = createPodiumScreen(
+      room,
+      "host",
+      "p1",
+      "https://namesis.app/",
+      {
+        onPlayAgain: vi.fn(),
+        onReturnHome: vi.fn(),
+        onNotify,
+        onPlayCue: vi.fn(),
+      },
+      {
+        soloMode: true,
+        suppressCelebration: true,
+        dailyChallenge: {
+          dateKey: "2026-12-20",
+          puzzleNumber: 32,
+          score: 380,
+          streak: 0,
+          bestStreak: 3,
+          rounds: ["legendary", "rare", "rare", "familiar", "miss"],
+          isArchive: true,
+        },
+      },
+    );
+
+    fallbackPodium.element.querySelector<HTMLButtonElement>("#btn-daily-podium-share")?.click();
+    await vi.waitFor(() => {
+      expect(onNotify).toHaveBeenCalledWith(t("podium.copyFailed"));
+    });
+    fallbackPodium.dispose?.();
   });
 });
