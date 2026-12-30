@@ -2025,8 +2025,41 @@ describe("network module", () => {
 
       expect(extractRoomCodeFromUrl("https://namesis.app/?room=ab12c")).toBe("AB12C");
       expect(extractRoomCodeFromUrl("?room=ab12c#hash")).toBe("AB12C");
+      expect(
+        extractRoomCodeFromUrl("Join Namesis: https://namesis.app/?room=k7p2m come play!"),
+      ).toBe("K7P2M");
+      expect(
+        extractRoomCodeFromUrl("בואו לשחק Namesis: https://namesis.app/?room=k7p2m מחכים לכם!"),
+      ).toBe("K7P2M");
+      expect(extractRoomCodeFromUrl("https://namesis.app/?room=K7P2M!")).toBe("K7P2M");
+      expect(extractRoomCodeFromUrl("https://namesis.app/?room=K7P2M.")).toBe("K7P2M");
+      expect(extractRoomCodeFromUrl("https://namesis.app/?room=K7P2M, join now")).toBe("K7P2M");
+      expect(extractRoomCodeFromUrl("(https://namesis.app/?room=K7P2M)")).toBe("K7P2M");
+      expect(extractRoomCodeFromUrl("[https://namesis.app/?room=K7P2M]")).toBe("K7P2M");
+      expect(extractRoomCodeFromUrl("https://namesis.app/?room=K7P2M; see you!")).toBe("K7P2M");
+      expect(extractRoomCodeFromUrl("https://namesis.app/?room=K7P2M:")).toBe("K7P2M");
+      expect(extractRoomCodeFromUrl('"https://namesis.app/?room=K7P2M"')).toBe("K7P2M");
+      expect(extractRoomCodeFromUrl("'https://namesis.app/?room=K7P2M'")).toBe("K7P2M");
+      expect(
+        extractRoomCodeFromUrl(
+          "Check https://namesis.app/ or join https://namesis.app/?room=K7P2M!",
+        ),
+      ).toBe("K7P2M");
+      expect(extractRoomCodeFromUrl("https://namesis.app/")).toBeNull();
+      expect(
+        extractRoomCodeFromUrl("https://namesis.app/?daily=2026-04-01&c=IL&target=120"),
+      ).toBeNull();
+      expect(extractRoomCodeFromUrl("javascript:alert(1)?room=K7P2M")).toBeNull();
+      expect(extractRoomCodeFromUrl("file:///index.html?room=K7P2M")).toBeNull();
+      expect(extractRoomCodeFromUrl("data:text/html,?room=K7P2M")).toBeNull();
+      expect(extractRoomCodeFromUrl("ftp://namesis.app/?room=K7P2M")).toBeNull();
+      expect(extractRoomCodeFromUrl("Check javascript:alert(1)?room=K7P2M")).toBeNull();
       expect(extractRoomCodeFromUrl("?room=<img src=x onerror=alert(1)>")).toBeNull();
+      expect(
+        extractRoomCodeFromUrl("https://namesis.app/?room=<img src=x onerror=alert(1)>"),
+      ).toBeNull();
       expect(extractRoomCodeFromUrl("?room=!!")).toBeNull();
+      expect(extractRoomCodeFromUrl("https://namesis.app/?room=!!")).toBeNull();
       expect(extractRoomCodeFromUrl("?room=abc")).toBeNull();
       expect(extractRoomCodeFromUrl("?room=abcdefg")).toBeNull();
       expect(extractRoomCodeFromUrl("?room=ab-12")).toBeNull();
