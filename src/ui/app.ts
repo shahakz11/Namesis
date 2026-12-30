@@ -58,6 +58,7 @@ import {
   getDailyResultForDate,
   getEffectiveDailyStreak,
   loadDailyChallengeState,
+  loadHomeCountry,
   loadHostSession,
   loadPlayerAvatar,
   loadPlayerProfile,
@@ -68,6 +69,7 @@ import {
   type SavedHostSession,
   type SoloMatchRecordResult,
   type SoloRarestNameRecord,
+  saveHomeCountry,
   saveHostSession,
   savePlayerAvatar,
   savePlayerProfile,
@@ -85,7 +87,7 @@ import {
   sanitizeBaseUrl,
 } from "@/network/url";
 import { classifyErrorKind, reportDiagnostic } from "@/telemetry/diagnostics";
-import { setRumScreenPhase } from "@/telemetry/rum";
+import { setRumScreenPhase } from "@/telemetry/rumState";
 import {
   type AppRole,
   type AppScreen,
@@ -102,6 +104,7 @@ import {
   isSafeIdentifier,
   isValidAvatarColor,
   isValidAvatarEmoji,
+  isValidGameCountry,
   isValidReactionEmoji,
   isValidReconnectToken,
   isValidRoomCode,
@@ -170,6 +173,7 @@ import type { InputView } from "./screens/input";
 import type { BlockedPlayerInfo, LobbyView } from "./screens/lobby";
 import type { PodiumDailyChallengeInfo, PodiumView } from "./screens/podium";
 import type { ResultsAutoAdvancePauseReason, ResultsView } from "./screens/results";
+import { clearShadowGuess } from "./shadowGuessStore";
 import { createSwUpdateCoordinator, type SwUpdateCoordinator } from "./swUpdate";
 
 export interface ToastAction {
@@ -700,6 +704,21 @@ function updateUrlRoomParam(roomCode: string | null): void {
   }
 }
 
+function updateUrlCountryParam(country: GameCountry | null): void {
+  try {
+    const url = new URL(window.location.href);
+    if (country && isValidGameCountry(country)) {
+      url.searchParams.set("country", country);
+    } else {
+      url.searchParams.delete("country");
+    }
+    const nextUrl = `${url.pathname}${url.search}${url.hash}`;
+    window.history.replaceState(window.history.state, "", nextUrl);
+  } catch {
+    // benign-catch: ignore history API restrictions
+  }
+}
+
 function clearUrlParams(keys: readonly string[]): void {
   try {
     const url = new URL(window.location.href);
@@ -1002,7 +1021,7 @@ export function mountNamesisApp(
   let screen: AppScreen = "home";
   let role: AppRole = "host";
   let room: RoomState | null = null;
-  let selectedHomeCountry: GameCountry = "IL";
+  let selectedHomeCountry: GameCountry = DEFAULT_COUNTRY_CODE;
   let localPlayerId: string | null = null;
   const getDefaultHostNickname = (): string => t("role.host");
   const getDefaultSpectatorNickname = (): string => t("role.spectator");
@@ -1096,6 +1115,7 @@ export function mountNamesisApp(
       ? null
       : extractLaunchModeFromUrl(window.location.search);
   const urlCountry = extractCountryFromUrl(window.location.search);
+  const savedHomeCountry = loadHomeCountry();
   if (pendingDailyChallenge) {
     selectedHomeCountry = pendingDailyChallenge.country;
   } else if (pendingRulePreset) {
@@ -1103,6 +1123,10 @@ export function mountNamesisApp(
     clearUrlPresetParams();
   } else if (urlCountry) {
     selectedHomeCountry = urlCountry;
+  } else if (savedHomeCountry) {
+    selectedHomeCountry = savedHomeCountry;
+  } else {
+    selectedHomeCountry = DEFAULT_COUNTRY_CODE;
   }
   const savedSession = loadPlayerSession();
   const savedProfile = loadPlayerProfile();
@@ -5670,6 +5694,7 @@ export function mountNamesisApp(
       dailyChallenge: {
         dateKey,
         puzzleNumber: getDailyPuzzleNumber(dateKey),
+        country,
       },
     });
   };
@@ -5810,6 +5835,8 @@ export function mountNamesisApp(
             const nextCountry = resolveGameCountry(country);
             if (nextCountry === selectedHomeCountry) return;
             selectedHomeCountry = nextCountry;
+            saveHomeCountry(nextCountry);
+            updateUrlCountryParam(nextCountry);
             if (screen === "home" && !room) {
               unmountCurrentView();
               syncScreenView();
@@ -5940,6 +5967,7 @@ export function mountNamesisApp(
     };
 
     if (effectivePhase === "lobby") {
+      clearShadowGuess();
       const mountLobby = (mod: typeof import("./screens/lobby")): void => {
         if (!isMountCurrent() || !room) return;
         const lobbyView = mod.createLobbyScreen(
@@ -6007,6 +6035,8 @@ export function mountNamesisApp(
                     });
                 }
                 selectedHomeCountry = nextCountry;
+                saveHomeCountry(nextCountry);
+                updateUrlCountryParam(nextCountry);
                 void ensureHostDb(nextCountry).catch(() => {
                   if (!disposed && screen === "room" && role === "host") {
                     showToast(getNamesDbLoadErrToast());
@@ -6233,6 +6263,7 @@ export function mountNamesisApp(
     }
 
     if (effectivePhase === "countdown") {
+      clearShadowGuess();
       const mountCountdown = (mod: typeof import("./screens/countdown")): void => {
         if (!isMountCurrent() || !room) return;
         const countdownView = mod.createCountdownScreen(
@@ -6408,6 +6439,7 @@ export function mountNamesisApp(
     }
 
     if (effectivePhase === "podium") {
+      clearShadowGuess();
       const mountPodium = (mod: typeof import("./screens/podium")): void => {
         if (!isMountCurrent() || !room) return;
         const shareUrl = sanitizeBaseUrl(publicBaseUrl) || CANONICAL_ORIGIN;
