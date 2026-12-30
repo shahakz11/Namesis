@@ -1,0 +1,12 @@
+`$p.catch($handler)` where {
+  $handler <: or {
+    `() => { $body }`,
+    `() => $expr`,
+    `async () => { $body }`,
+    `async () => $expr`,
+    `function () { $body }`,
+    `async function () { $body }`
+  },
+  not $handler <: r"(?s)^(?:async\s+)?(?:\(\)\s*=>|function\s*\(\))\s*\{\s*//\s*benign-catch:\s*\S.*",
+  register_diagnostic(span=$handler, message="Avoid untagged parameterless `.catch(() => ...)` handlers. Bind the error parameter and call `reportDiagnostic(...)` (or `logRelayDiagnostic(...)` on the server), or use a block body with `// benign-catch: <reason>` as its first line.", severity="error")
+}
