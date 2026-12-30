@@ -270,12 +270,24 @@ function getBucketedPool(
 
   const constraint = getConstraintById(constraintId, calibration.country);
   const buckets: [string[], string[], string[], string[]] = [[], [], [], []];
+  const allCounts = db.getAllCounts?.();
+  const hasAlignedCounts = allCounts !== undefined && allCounts.length === allKeys.length;
+
   if (constraint.id === "none") {
-    for (let i = 0; i < allKeys.length; i += 1) {
-      const key = allKeys[i];
-      if (key === undefined) continue;
-      const count = db.getCountForKey(key) ?? calibration.bigBlunderThreshold;
-      buckets[classifyBucket(count, calibration)].push(key);
+    if (hasAlignedCounts) {
+      for (let i = 0; i < allKeys.length; i += 1) {
+        const key = allKeys[i];
+        if (key === undefined) continue;
+        const count = allCounts[i] ?? calibration.bigBlunderThreshold;
+        buckets[classifyBucket(count, calibration)].push(key);
+      }
+    } else {
+      for (let i = 0; i < allKeys.length; i += 1) {
+        const key = allKeys[i];
+        if (key === undefined) continue;
+        const count = db.getCountForKey(key) ?? calibration.bigBlunderThreshold;
+        buckets[classifyBucket(count, calibration)].push(key);
+      }
     }
 
     const entry = { buckets: buckets as BucketedPool, all: allKeys };
@@ -313,13 +325,25 @@ function getBucketedPool(
     }
   } else {
     const { matcher } = constraint;
-    for (let i = 0; i < allKeys.length; i += 1) {
-      const key = allKeys[i];
-      if (key === undefined) continue;
-      if (matcher(key)) {
-        matching.push(key);
-        const count = db.getCountForKey(key) ?? calibration.bigBlunderThreshold;
-        buckets[classifyBucket(count, calibration)].push(key);
+    if (hasAlignedCounts) {
+      for (let i = 0; i < allKeys.length; i += 1) {
+        const key = allKeys[i];
+        if (key === undefined) continue;
+        if (matcher(key)) {
+          matching.push(key);
+          const count = allCounts[i] ?? calibration.bigBlunderThreshold;
+          buckets[classifyBucket(count, calibration)].push(key);
+        }
+      }
+    } else {
+      for (let i = 0; i < allKeys.length; i += 1) {
+        const key = allKeys[i];
+        if (key === undefined) continue;
+        if (matcher(key)) {
+          matching.push(key);
+          const count = db.getCountForKey(key) ?? calibration.bigBlunderThreshold;
+          buckets[classifyBucket(count, calibration)].push(key);
+        }
       }
     }
   }

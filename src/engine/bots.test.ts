@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { NAMES_DB } from "@/data/namesDb";
-import { loadNamesDb } from "@/data/namesMeta";
+import { loadNamesDb, loadNamesTable } from "@/data/namesMeta";
 import { USA_UNISEX_NAMES } from "@/data/usaUnisexNames";
 import type { Player } from "@/types";
 import {
@@ -463,6 +463,29 @@ describe("bots", () => {
     expect(sparseSpy).toHaveBeenCalledTimes(USA_UNISEX_NAMES.size);
     expect([...sparsePool.all].sort()).toEqual(["Jordan", "Riley"]);
     expect(sparsePool.buckets.map((b) => b.length)).toEqual([1, 0, 1, 0]);
+  });
+
+  it("reads counts directly from SortedNamesTable in getBucketedPool with exact Record parity", async () => {
+    const [usaTable, usaRecord] = await Promise.all([loadNamesTable("US"), loadNamesDb("US")]);
+    const tableDb = createNameDatabase(usaTable, { preNormalized: true, country: "US" });
+    const recordDb = createNameDatabase(usaRecord, { preNormalized: true, country: "US" });
+
+    const countSpy = vi.spyOn(tableDb, "getCountForKey");
+    for (const constraintId of ["none", "starts_a", "len_4"] as const) {
+      const tablePool = __getBucketedPoolForTests(tableDb, constraintId, "US");
+      const recordPool = __getBucketedPoolForTests(recordDb, constraintId, "US");
+      expect(tablePool.all).toEqual(recordPool.all);
+      expect(tablePool.buckets).toEqual(recordPool.buckets);
+    }
+    // Direct Uint32Array count access avoids per-key getCountForKey lookups on none and matcher scans
+    expect(countSpy).not.toHaveBeenCalled();
+
+    // Unisex fast path still matches Record parity
+    const tableUnisex = __getBucketedPoolForTests(tableDb, "unisex", "US");
+    const recordUnisex = __getBucketedPoolForTests(recordDb, "unisex", "US");
+    expect(tableUnisex.all).toEqual(recordUnisex.all);
+    expect(tableUnisex.buckets).toEqual(recordUnisex.buckets);
+    countSpy.mockRestore();
   });
 
   describe("UI locale decoupling for bot personas", () => {

@@ -5,7 +5,12 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getCountryMeta } from "@/data/countryMeta";
-import { __resetLoadedNamesDbForTests, registerLoadedNamesDb } from "@/data/namesMeta";
+import {
+  __resetLoadedNamesDbForTests,
+  getLoadedNamesDb,
+  loadNamesTable,
+  registerLoadedNamesDb,
+} from "@/data/namesMeta";
 import { validateLiveInput } from "@/engine/constraints";
 import { getDailyDateKey } from "@/engine/dailyDate";
 import * as databaseEngine from "@/engine/database";
@@ -1387,7 +1392,7 @@ describe("Country setting, validation, selectors, LTR input, and dynamic dataset
       }
     });
 
-    it("reads live US dataset counts from getLoadedNamesDb('US') in openHowToPlayModal when loaded and falls back cleanly when unloaded", () => {
+    it("reads live US dataset counts from sorted table or getLoadedNamesDb('US') in openHowToPlayModal when loaded and falls back cleanly when unloaded", async () => {
       __resetLoadedNamesDbForTests("US");
 
       const unloadedModal = openHowToPlayModal(root, undefined, "US");
@@ -1395,6 +1400,14 @@ describe("Country setting, validation, selectors, LTR input, and dynamic dataset
       expect(unloadedModal.element.textContent).toContain("6,098");
       expect(unloadedModal.element.textContent).toContain("5");
       unloadedModal.close();
+
+      await loadNamesTable("US");
+      expect(getLoadedNamesDb("US")).toBeNull();
+      const tableLoadedModal = openHowToPlayModal(root, undefined, "US");
+      expect(tableLoadedModal.element.textContent).toContain("5,274,520");
+      expect(tableLoadedModal.element.textContent).toContain("6,098");
+      expect(tableLoadedModal.element.textContent).toContain("5");
+      tableLoadedModal.close();
 
       registerLoadedNamesDb("US", {
         James: 5_300_001,

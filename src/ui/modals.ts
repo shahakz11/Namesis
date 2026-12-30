@@ -35,7 +35,7 @@ import {
   X,
 } from "lucide";
 import { getCountryMeta } from "@/data/countryMeta";
-import { getLoadedNamesDb } from "@/data/namesMeta";
+import { getLoadedNameCount } from "@/data/namesMeta";
 import { type CountryCalibrationInput, getCountryCalibration } from "@/engine/calibration";
 import {
   buildDailyArchiveMonthGrid,
@@ -550,11 +550,10 @@ export function openHowToPlayModal(
     ),
   );
 
-  const loadedNamesDb = getLoadedNamesDb(countryMeta.code);
   const examples = countryMeta.howToPlay.examples.map((ex) => ({
     name: ex.name,
     detail: t("modals.htp.examplePeople", {
-      count: formatNumber(loadedNamesDb?.[ex.name] ?? ex.fallbackCount),
+      count: formatNumber(getLoadedNameCount(countryMeta.code, ex.name) ?? ex.fallbackCount),
     }),
     badge: ex.badge,
     tone: ex.tone,

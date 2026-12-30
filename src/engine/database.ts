@@ -3,7 +3,14 @@
  * fallback with session caching.
  */
 
-import { getLoadedNamesDb, loadNamesDb } from "@/data/namesMeta";
+import {
+  findSortedNameIndex,
+  getLoadedNamesDb,
+  getLoadedNamesTable,
+  loadNamesDb,
+  loadNamesTable,
+  type SortedNamesTable,
+} from "@/data/namesMeta";
 import { classifyErrorKind, reportDiagnostic } from "@/telemetry/diagnostics";
 import {
   type CountryCode,
@@ -83,6 +90,17 @@ const EXCLUDED_COUNT_COLUMNS: ReadonlySet<string> = new Set([
 
 const YEAR_COLUMN_REGEX = /^(?:19|20)\d{2}$/;
 
+export type NameDatabaseSource = Readonly<Record<string, number>> | SortedNamesTable;
+
+function isSortedNamesTable(value: unknown): value is SortedNamesTable {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    Array.isArray((value as SortedNamesTable).names) &&
+    (value as SortedNamesTable).counts instanceof Uint32Array
+  );
+}
+
 export interface NameDatabase {
   readonly country: CountryCode;
   lookup(rawName: string): NameLookupResult;
@@ -93,6 +111,11 @@ export interface NameDatabase {
   getCount(): number;
   getAllKeys(): readonly string[];
   getCountForKey(key: string): number | undefined;
+  /**
+   * Optional parallel-array counts aligned 1:1 with `getAllKeys()` when backed
+   * by a sorted parallel-array table without remote overrides.
+   */
+  getAllCounts?(): Uint32Array | undefined;
 }
 
 function parsePositiveCount(raw: unknown): number | null {
@@ -239,15 +262,28 @@ export interface CreateNameDatabaseOptions {
  * fallback with session caching for Israel (`"IL"`) and strict offline lookup for USA (`"US"`).
  */
 export function createNameDatabase(
-  baseDb?: Readonly<Record<string, number>>,
+  baseDb?: NameDatabaseSource,
   options?: CreateNameDatabaseOptions,
 ): NameDatabase {
   const country: CountryCode = options?.country ?? DEFAULT_COUNTRY_CODE;
   const normalizer = getCountryNormalizer(country);
   const defaultSkipNetwork = options?.skipNetwork ?? country === "US";
   const loadedBundledDb = getLoadedNamesDb(country);
-  const effectiveBase = baseDb ?? loadedBundledDb ?? {};
+  const loadedBundledTable = getLoadedNamesTable(country);
+  const effectiveBase: NameDatabaseSource = baseDb ?? loadedBundledDb ?? loadedBundledTable ?? {};
+  const sortedTable: SortedNamesTable | null = isSortedNamesTable(effectiveBase)
+    ? effectiveBase
+    : null;
+  if (sortedTable && sortedTable.names.length !== sortedTable.counts.length) {
+    throw new Error(
+      `Sorted names table mismatch: ${sortedTable.names.length} names vs ${sortedTable.counts.length} counts`,
+    );
+  }
+  const baseRecord: Readonly<Record<string, number>> | null = sortedTable
+    ? null
+    : (effectiveBase as Readonly<Record<string, number>>);
   const isPreNormalizedBase =
+    sortedTable !== null ||
     Boolean(options?.preNormalized) ||
     (loadedBundledDb !== null && effectiveBase === loadedBundledDb);
   const baseEntries = isPreNormalizedBase ? null : new Map<string, IndexedEntry>();
@@ -255,10 +291,10 @@ export function createNameDatabase(
   const remoteMissCache = new Set<string>();
   const inFlightLookups = new Map<string, Promise<NameLookupResult | null>>();
 
-  if (baseEntries) {
-    for (const rawKey of Object.keys(effectiveBase)) {
+  if (baseEntries && baseRecord) {
+    for (const rawKey of Object.keys(baseRecord)) {
       if (!isSafeKey(rawKey)) continue;
-      const count = parsePositiveCount(effectiveBase[rawKey]);
+      const count = parsePositiveCount(baseRecord[rawKey]);
       if (count === null) continue;
       const norm = normalizer.normalize(rawKey);
       if (!norm) continue;
@@ -268,15 +304,22 @@ export function createNameDatabase(
 
   let fuzzyIndex: Map<string, IndexedEntry> | null = null;
   let latinLowerIndex: Map<string, IndexedEntry> | null = null;
-  let cachedKeys: readonly string[] | null = null;
-  let baseCount = baseEntries ? baseEntries.size : -1;
+  let cachedKeys: readonly string[] | null = sortedTable
+    ? Object.isFrozen(sortedTable.names)
+      ? sortedTable.names
+      : Object.freeze(sortedTable.names.slice())
+    : null;
+  let baseCount = sortedTable ? sortedTable.names.length : baseEntries ? baseEntries.size : -1;
   let remoteNewCount = 0;
 
   function hasBaseKey(key: string): boolean {
+    if (sortedTable) {
+      return findSortedNameIndex(sortedTable.names, key) !== -1;
+    }
     if (baseEntries) {
       return baseEntries.has(key);
     }
-    return Object.hasOwn(effectiveBase, key);
+    return baseRecord !== null && Object.hasOwn(baseRecord, key);
   }
 
   function ensureCachedKeys(): readonly string[] {
@@ -284,7 +327,7 @@ export function createNameDatabase(
       if (baseEntries) {
         cachedKeys = Object.freeze(Array.from(baseEntries.keys()));
       } else {
-        const keys = Object.keys(effectiveBase);
+        const keys = baseRecord ? Object.keys(baseRecord) : [];
         baseCount = keys.length;
         cachedKeys = Object.freeze(keys);
       }
@@ -295,11 +338,25 @@ export function createNameDatabase(
   function lookupExact(variant: string): IndexedEntry | undefined {
     const remote = remoteEntries.get(variant);
     if (remote) return remote;
+    if (sortedTable) {
+      const idx = findSortedNameIndex(sortedTable.names, variant);
+      if (idx !== -1) {
+        const count = sortedTable.counts[idx];
+        if (count !== undefined) {
+          return {
+            canonical: variant,
+            count,
+            source: "local_db",
+          };
+        }
+      }
+      return undefined;
+    }
     if (baseEntries) {
       return baseEntries.get(variant);
     }
-    if (Object.hasOwn(effectiveBase, variant)) {
-      const count = effectiveBase[variant];
+    if (baseRecord !== null && Object.hasOwn(baseRecord, variant)) {
+      const count = baseRecord[variant];
       if (count !== undefined) {
         return {
           canonical: variant,
@@ -314,10 +371,14 @@ export function createNameDatabase(
   function lookupCountExact(key: string): number | undefined {
     const remote = remoteEntries.get(key);
     if (remote) return remote.count;
+    if (sortedTable) {
+      const idx = findSortedNameIndex(sortedTable.names, key);
+      return idx !== -1 ? sortedTable.counts[idx] : undefined;
+    }
     if (baseEntries) {
       return baseEntries.get(key)?.count;
     }
-    return Object.hasOwn(effectiveBase, key) ? effectiveBase[key] : undefined;
+    return baseRecord !== null && Object.hasOwn(baseRecord, key) ? baseRecord[key] : undefined;
   }
 
   function ensureFuzzyIndex(): Map<string, IndexedEntry> {
@@ -335,12 +396,29 @@ export function createNameDatabase(
           next.set(unified, entry);
         }
       }
-    } else {
+    } else if (sortedTable) {
+      const { names, counts } = sortedTable;
+      for (let i = 0; i < names.length; i += 1) {
+        const key = names[i];
+        if (key === undefined) continue;
+        const unified = toFuzzyKey(key);
+        if (unified !== key || next.has(key)) {
+          const count = counts[i];
+          if (count !== undefined) {
+            next.set(unified, {
+              canonical: key,
+              count,
+              source: "local_db",
+            });
+          }
+        }
+      }
+    } else if (baseRecord) {
       const keys = ensureCachedKeys();
       for (const key of keys) {
         const unified = toFuzzyKey(key);
         if (unified !== key || next.has(key)) {
-          const count = effectiveBase[key];
+          const count = baseRecord[key];
           if (count !== undefined) {
             next.set(unified, {
               canonical: key,
@@ -373,11 +451,27 @@ export function createNameDatabase(
           next.set(key.toLowerCase(), entry);
         }
       }
-    } else {
+    } else if (sortedTable) {
+      const { names, counts } = sortedTable;
+      for (let i = 0; i < names.length; i += 1) {
+        const key = names[i];
+        if (key === undefined) continue;
+        if (/[A-Za-z]/.test(key)) {
+          const count = counts[i];
+          if (count !== undefined) {
+            next.set(key.toLowerCase(), {
+              canonical: key,
+              count,
+              source: "local_db",
+            });
+          }
+        }
+      }
+    } else if (baseRecord) {
       const keys = ensureCachedKeys();
       for (const key of keys) {
         if (/[A-Za-z]/.test(key)) {
-          const count = effectiveBase[key];
+          const count = baseRecord[key];
           if (count !== undefined) {
             next.set(key.toLowerCase(), {
               canonical: key,
@@ -578,6 +672,10 @@ export function createNameDatabase(
     return norm === key ? undefined : lookupCountExact(norm);
   }
 
+  function getAllCounts(): Uint32Array | undefined {
+    return sortedTable && remoteEntries.size === 0 ? sortedTable.counts : undefined;
+  }
+
   return {
     country,
     lookup,
@@ -585,11 +683,12 @@ export function createNameDatabase(
     getCount,
     getAllKeys,
     getCountForKey,
+    getAllCounts,
   };
 }
 
-type DefaultNamesDbLoader = (country: CountryCode) => Promise<Readonly<Record<string, number>>>;
-type UsNamesDbLoader = () => Promise<Readonly<Record<string, number>>>;
+type DefaultNamesDbLoader = (country: CountryCode) => Promise<NameDatabaseSource>;
+type UsNamesDbLoader = () => Promise<NameDatabaseSource>;
 
 const defaultDbPromises = new Map<CountryCode, Promise<NameDatabase>>();
 let customDefaultDbLoader: DefaultNamesDbLoader | null = null;
@@ -597,7 +696,7 @@ let customUsDbLoader: UsNamesDbLoader | null = null;
 
 function loadCachedNameDatabase(
   country: CountryCode,
-  rawLoader: () => Promise<Readonly<Record<string, number>>>,
+  rawLoader: () => Promise<NameDatabaseSource>,
   preNormalized = true,
 ): Promise<NameDatabase> {
   const existing = defaultDbPromises.get(country);
@@ -626,19 +725,22 @@ function loadCachedNameDatabase(
 export function loadDefaultNameDatabase(
   country: CountryCode = DEFAULT_COUNTRY_CODE,
 ): Promise<NameDatabase> {
+  if (country === "US" && customDefaultDbLoader === null) {
+    return loadNameDatabaseForCountry("US");
+  }
   const loader = customDefaultDbLoader ?? loadNamesDb;
   return loadCachedNameDatabase(country, () => loader(country), customDefaultDbLoader === null);
 }
 
 /**
  * Lazily loads and caches the `NameDatabase` for the requested country (`"IL"` or `"US"`).
- * Loading `"US"` never loads the Israeli CBS dataset unnecessarily.
+ * Loading `"US"` uses the sorted parallel-array table directly and never loads the Israeli CBS dataset.
  */
 export function loadNameDatabaseForCountry(country: GameCountry = "IL"): Promise<NameDatabase> {
   if (country === "IL") {
     return loadDefaultNameDatabase("IL");
   }
-  const rawLoader = customUsDbLoader ?? (() => loadNamesDb("US"));
+  const rawLoader = customUsDbLoader ?? (() => loadNamesTable("US"));
   return loadCachedNameDatabase("US", rawLoader, customUsDbLoader === null);
 }
 
