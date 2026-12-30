@@ -109,6 +109,8 @@ export const enCatalog: Record<TranslationKey, string> = {
   "home.changeRoom": "Change room",
   "home.roomCodeLabel": "Room Code",
   "home.roomCodePlaceholder": "e.g. K7P2M",
+  "home.pasteNoRoomCode":
+    "No room code found in pasted text — paste a room invite link or enter a 4 to 6 character code",
   "home.nicknameLabel": "Nickname ",
   "home.nicknameHint": "(2–18 chars)",
   "home.nicknamePlaceholder": "Your nickname",
