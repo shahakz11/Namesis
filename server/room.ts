@@ -41,6 +41,7 @@ const PRESENCE_WRITE_THROTTLE_MS = 3_000; // 3 seconds
 export const MAX_INBOX_SIZE = 200;
 export const MAX_INBOX_PER_SENDER = 10;
 export const MAX_OUTBOX_PER_SENDER = 50;
+export const MAX_OUTBOX_PER_ROOM = 400;
 export const MAX_REACTIONS_PER_ROOM = 50;
 const MAX_STANDARD_REQUEST_BYTES = 16 * 1024; // 16 KB
 const MAX_BROADCAST_REQUEST_BYTES = 256 * 1024; // 256 KB
@@ -51,6 +52,8 @@ export const CLIENT_SEND_RATE_WINDOW_MS = 10_000; // 10 seconds
 export const MAX_CLIENT_SEND_PER_WINDOW = 20;
 export const CLIENT_POLL_RATE_WINDOW_MS = 10_000; // 10 seconds
 export const MAX_CLIENT_POLL_PER_WINDOW = 30;
+export const HOST_SEND_RATE_WINDOW_MS = 10_000; // 10 seconds
+export const MAX_HOST_SEND_PER_WINDOW = 120;
 export const IP_LOOKUP_FAILURE_RATE_WINDOW_MS = 60_000; // 1 minute
 export const MAX_IP_LOOKUP_FAILURES_PER_WINDOW = 30;
 export const CLIENT_REGISTER_RATE_WINDOW_MS = 60_000; // 1 minute
@@ -254,6 +257,7 @@ interface RoomKeyIndex {
   presenceKeys: Set<string>;
   clientKeys: Set<string>;
   snapshotKeys: Set<string>;
+  outboxKeys: Set<string>;
   outboxBySender: Map<string, Set<string>>;
 }
 
@@ -273,19 +277,21 @@ let sortableCounter = 0;
 let lastGeneratedSeq = 0;
 
 const clientPollRateBuckets = new Map<string, number[]>();
+const hostSendRateBuckets = new Map<string, number[]>();
 const ipLookupFailureRateBuckets = new Map<string, number[]>();
 const rateLimitMapLastSweepAt = new Map<Map<string, number[]>, number>();
 const senderPresenceCache = new Map<string, CachedPresenceState>();
 const roomInboxPendingCounts = new Map<string, number>();
 const senderInboxPendingCounts = new Map<string, number>();
 const roomSenderInboxCountKeys = new Map<string, Set<string>>();
+const roomOutboxPendingCounts = new Map<string, number>();
+const senderOutboxPendingCounts = new Map<string, number>();
 const inProcessRoomLocks = new Map<string, Promise<void>>();
 const inProcessIpRateLimitLocks = new Map<string, Promise<void>>();
 const inProcessRoomQuotaEpoch = new Map<string, number>();
 const inProcessSenderRateEpoch = new Map<string, number>();
 const inProcessSenderIndexEpoch = new Map<string, number>();
 let inProcessEpochSeq = 0;
-let hostSendPruneCounter = 0;
 let clientSendPruneCounter = 0;
 
 function nextMemoryEtag(): string {
@@ -307,6 +313,7 @@ function createRoomKeyIndex(): RoomKeyIndex {
     presenceKeys: new Set<string>(),
     clientKeys: new Set<string>(),
     snapshotKeys: new Set<string>(),
+    outboxKeys: new Set<string>(),
     outboxBySender: new Map<string, Set<string>>(),
   };
 }
@@ -347,6 +354,7 @@ function indexMemoryKey(key: string): void {
       senderEnd > ROOM_OUTBOX_SEGMENT.length
         ? rest.slice(ROOM_OUTBOX_SEGMENT.length, senderEnd)
         : "";
+    roomIndex.outboxKeys.add(key);
     let senderKeys = roomIndex.outboxBySender.get(bucketKey);
     if (!senderKeys) {
       senderKeys = new Set<string>();
@@ -389,6 +397,7 @@ function unindexMemoryKey(key: string): void {
   } else if (rest.startsWith(ROOM_SNAPSHOT_SEGMENT)) {
     roomIndex.snapshotKeys.delete(key);
   } else if (rest.startsWith(ROOM_OUTBOX_SEGMENT)) {
+    roomIndex.outboxKeys.delete(key);
     const senderEnd = rest.indexOf(":", ROOM_OUTBOX_SEGMENT.length);
     const bucketKey =
       senderEnd > ROOM_OUTBOX_SEGMENT.length
@@ -533,14 +542,7 @@ function listMemoryKeys(prefix: string): string[] {
       }
       if (rest.startsWith(ROOM_OUTBOX_SEGMENT)) {
         if (rest.length === ROOM_OUTBOX_SEGMENT.length) {
-          const matched: string[] = [];
-          for (const senderKeys of roomIndex.outboxBySender.values()) {
-            for (const key of senderKeys) {
-              matched.push(key);
-            }
-          }
-          matched.sort();
-          return matched;
+          return Array.from(roomIndex.outboxKeys).sort();
         }
         const senderEnd = rest.indexOf(":", ROOM_OUTBOX_SEGMENT.length);
         if (senderEnd > ROOM_OUTBOX_SEGMENT.length) {
@@ -567,6 +569,47 @@ function extractRoomCodeFromMetaKey(key: string): string | null {
   }
   const code = key.slice(ROOM_KEY_PREFIX.length, -ROOM_META_SUFFIX.length);
   return code.length > 0 && !code.includes(":") ? code : null;
+}
+
+function extractRoomOutboxKeyInfo(key: string): { code: string; bucketKey: string } | null {
+  if (!key.startsWith(ROOM_KEY_PREFIX)) {
+    return null;
+  }
+  const codeEnd = key.indexOf(":", ROOM_KEY_PREFIX.length);
+  if (codeEnd <= ROOM_KEY_PREFIX.length) {
+    return null;
+  }
+  const rest = key.slice(codeEnd + 1);
+  if (!rest.startsWith(ROOM_OUTBOX_SEGMENT)) {
+    return null;
+  }
+  const senderEnd = rest.indexOf(":", ROOM_OUTBOX_SEGMENT.length);
+  const bucketKey =
+    senderEnd > ROOM_OUTBOX_SEGMENT.length ? rest.slice(ROOM_OUTBOX_SEGMENT.length, senderEnd) : "";
+  return {
+    code: key.slice(ROOM_KEY_PREFIX.length, codeEnd),
+    bucketKey,
+  };
+}
+
+function enforceMemoryRoomOutboxLimits(code: string, bucketKey: string): void {
+  const roomIndex = roomKeyIndexes.get(code);
+  if (!roomIndex) return;
+  const senderKeys = roomIndex.outboxBySender.get(bucketKey);
+  if (senderKeys && senderKeys.size > MAX_OUTBOX_PER_SENDER) {
+    while (senderKeys.size > MAX_OUTBOX_PER_SENDER) {
+      const oldestKey = senderKeys.values().next().value;
+      if (oldestKey === undefined) break;
+      deleteMemoryEntry(oldestKey);
+    }
+  }
+  if (roomIndex.outboxKeys.size > MAX_OUTBOX_PER_ROOM) {
+    while (roomIndex.outboxKeys.size > MAX_OUTBOX_PER_ROOM) {
+      const oldestKey = roomIndex.outboxKeys.values().next().value;
+      if (oldestKey === undefined) break;
+      deleteMemoryEntry(oldestKey);
+    }
+  }
 }
 
 function memoryRoomHasJoinedClients(code: string): boolean {
@@ -723,6 +766,10 @@ function writeMemoryBlobEntry(
   }
   memoryStoreSetCount += 1;
   setMemoryEntry(key, { ...entryData, etag: nextMemoryEtag() });
+  const outboxInfo = extractRoomOutboxKeyInfo(key);
+  if (outboxInfo) {
+    enforceMemoryRoomOutboxLimits(outboxInfo.code, outboxInfo.bucketKey);
+  }
   return { modified: true };
 }
 
@@ -820,35 +867,39 @@ export function resetMemoryStoreForTests(): void {
   sortableCounter = 0;
   lastGeneratedSeq = 0;
   clientPollRateBuckets.clear();
+  hostSendRateBuckets.clear();
   ipLookupFailureRateBuckets.clear();
   rateLimitMapLastSweepAt.clear();
   senderPresenceCache.clear();
   roomInboxPendingCounts.clear();
   senderInboxPendingCounts.clear();
   roomSenderInboxCountKeys.clear();
+  roomOutboxPendingCounts.clear();
+  senderOutboxPendingCounts.clear();
   inProcessRoomLocks.clear();
   inProcessIpRateLimitLocks.clear();
   inProcessRoomQuotaEpoch.clear();
   inProcessSenderRateEpoch.clear();
   inProcessSenderIndexEpoch.clear();
   inProcessEpochSeq = 0;
-  hostSendPruneCounter = 0;
   clientSendPruneCounter = 0;
 }
 
 export function setStoreForTests(store: BlobStoreLike | null): void {
   storeOverrideForTests = store;
+  hostSendRateBuckets.clear();
   senderPresenceCache.clear();
   roomInboxPendingCounts.clear();
   senderInboxPendingCounts.clear();
   roomSenderInboxCountKeys.clear();
+  roomOutboxPendingCounts.clear();
+  senderOutboxPendingCounts.clear();
   inProcessRoomLocks.clear();
   inProcessIpRateLimitLocks.clear();
   inProcessRoomQuotaEpoch.clear();
   inProcessSenderRateEpoch.clear();
   inProcessSenderIndexEpoch.clear();
   inProcessEpochSeq = 0;
-  hostSendPruneCounter = 0;
   clientSendPruneCounter = 0;
 }
 
@@ -1518,11 +1569,18 @@ function clearRoomSenderInboxPendingCounts(code: string): void {
 function clearRoomCaches(code: string): void {
   const roomKeyPrefix = `${code}:`;
   roomInboxPendingCounts.delete(code);
+  roomOutboxPendingCounts.delete(code);
+  hostSendRateBuckets.delete(code);
   inProcessRoomQuotaEpoch.delete(code);
   inProcessSenderIndexEpoch.delete(code);
   for (const key of senderPresenceCache.keys()) {
     if (key.startsWith(roomKeyPrefix)) {
       senderPresenceCache.delete(key);
+    }
+  }
+  for (const key of senderOutboxPendingCounts.keys()) {
+    if (key.startsWith(roomKeyPrefix)) {
+      senderOutboxPendingCounts.delete(key);
     }
   }
   for (const key of inProcessSenderRateEpoch.keys()) {
@@ -1647,6 +1705,20 @@ async function removeSenderSlot(
   options?: { skipSenderIndexUpdate?: boolean },
 ): Promise<void> {
   senderPresenceCache.delete(`${code}:${senderId}`);
+  if (store !== memoryStore) {
+    const senderOutboxKey = `${code}:${senderId}`;
+    const prevSenderCount = senderOutboxPendingCounts.get(senderOutboxKey) ?? 0;
+    senderOutboxPendingCounts.delete(senderOutboxKey);
+    if (prevSenderCount > 0) {
+      const prevRoomCount = roomOutboxPendingCounts.get(code) ?? 0;
+      const nextRoomCount = Math.max(0, prevRoomCount - prevSenderCount);
+      if (nextRoomCount === 0) {
+        roomOutboxPendingCounts.delete(code);
+      } else {
+        roomOutboxPendingCounts.set(code, nextRoomCount);
+      }
+    }
+  }
   let presenceKeys: string[];
   let outboxKeys: string[];
   if (prelisted) {
@@ -2331,6 +2403,31 @@ async function pruneExcessKeys(
   const excess = sorted.slice(0, sorted.length - maxSize);
   await Promise.all(excess.map((key) => store.delete(key)));
   return true;
+}
+
+function extractOutboxMessageIdFromKey(key: string): string {
+  const lastColon = key.lastIndexOf(":");
+  return lastColon >= 0 ? key.slice(lastColon + 1) : key;
+}
+
+async function pruneExcessRoomOutboxKeys(
+  store: BlobStoreLike,
+  code: string,
+  maxSize: number,
+): Promise<number> {
+  const { blobs } = await store.list({ prefix: roomOutboxPrefix(code) });
+  if (blobs.length <= maxSize) return 0;
+  const sorted = blobs
+    .map((b) => b.key)
+    .sort((a, b) => {
+      const idCmp = extractOutboxMessageIdFromKey(a).localeCompare(
+        extractOutboxMessageIdFromKey(b),
+      );
+      return idCmp !== 0 ? idCmp : a.localeCompare(b);
+    });
+  const excess = sorted.slice(0, sorted.length - maxSize);
+  await Promise.all(excess.map((key) => store.delete(key)));
+  return excess.length;
 }
 
 function maxOptionalTimestamp(a: number | undefined, b: number | undefined): number | undefined {
@@ -3253,10 +3350,36 @@ async function executeHandler(
           const ipLimitResponse = checkIpLookupFailureRateLimit(clientIp, Date.now());
           if (ipLimitResponse) return ipLimitResponse;
 
-          const auth = await loadAuthorizedHostRoom(store, code, hostToken, clientIp);
+          const [auth, targetTokenEntry] = await Promise.all([
+            loadAuthorizedHostRoom(store, code, hostToken, clientIp),
+            storeGetObject<ClientTokenEntry>(store, clientTokenKey(code, targetSenderId)),
+          ]);
           if (!auth.ok) return auth.response;
 
           const now = Date.now();
+          if (
+            !consumeRateLimit(
+              hostSendRateBuckets,
+              code,
+              MAX_HOST_SEND_PER_WINDOW,
+              HOST_SEND_RATE_WINDOW_MS,
+              now,
+            )
+          ) {
+            const oldest = hostSendRateBuckets.get(code)?.[0] ?? now;
+            const retryAfterSeconds = Math.max(
+              1,
+              Math.ceil((oldest + HOST_SEND_RATE_WINDOW_MS - now) / 1000),
+            );
+            return jsonResponse({ ok: false, error: "RATE_LIMITED" }, 429, {
+              "Retry-After": String(retryAfterSeconds),
+            });
+          }
+
+          if (!targetTokenEntry || !isNonEmptyString(targetTokenEntry.token)) {
+            return jsonResponse({ ok: false, error: "UNKNOWN_SENDER" }, 404);
+          }
+
           const { id, seq } = createSortableMessageMeta(now);
           const entry: OutboxMessage = {
             id,
@@ -3290,9 +3413,45 @@ async function executeHandler(
                 ]
               : []),
           ]);
-          hostSendPruneCounter += 1;
-          if (hostSendPruneCounter % SEND_PRUNE_FALLBACK_INTERVAL === 0) {
-            await pruneExcessKeys(store, outboxPrefix(code, targetSenderId), MAX_OUTBOX_PER_SENDER);
+          if (store !== memoryStore) {
+            const senderOutboxKey = `${code}:${targetSenderId}`;
+            const nextSenderCount = (senderOutboxPendingCounts.get(senderOutboxKey) ?? 0) + 1;
+            let nextRoomCount = (roomOutboxPendingCounts.get(code) ?? 0) + 1;
+            setBoundedMapEntry(
+              senderOutboxPendingCounts,
+              senderOutboxKey,
+              nextSenderCount,
+              MAX_INBOX_COUNT_ENTRIES,
+            );
+            setBoundedMapEntry(
+              roomOutboxPendingCounts,
+              code,
+              nextRoomCount,
+              MAX_INBOX_COUNT_ENTRIES,
+            );
+            if (nextSenderCount > MAX_OUTBOX_PER_SENDER) {
+              const prunedSender = await pruneExcessKeys(
+                store,
+                outboxPrefix(code, targetSenderId),
+                MAX_OUTBOX_PER_SENDER,
+              );
+              if (prunedSender) {
+                const trimmed = nextSenderCount - MAX_OUTBOX_PER_SENDER;
+                senderOutboxPendingCounts.set(senderOutboxKey, MAX_OUTBOX_PER_SENDER);
+                nextRoomCount = Math.max(0, nextRoomCount - trimmed);
+                roomOutboxPendingCounts.set(code, nextRoomCount);
+              }
+            }
+            if (nextRoomCount > MAX_OUTBOX_PER_ROOM) {
+              const prunedRoomCount = await pruneExcessRoomOutboxKeys(
+                store,
+                code,
+                MAX_OUTBOX_PER_ROOM,
+              );
+              if (prunedRoomCount > 0) {
+                roomOutboxPendingCounts.set(code, MAX_OUTBOX_PER_ROOM);
+              }
+            }
           }
 
           return jsonResponse({ ok: true, id, seq });
@@ -4635,6 +4794,23 @@ async function executeHandler(
             await removeSenderSlot(store, code, senderId);
           } else if (keysToDelete.length > 0) {
             await Promise.all(keysToDelete.map((key) => store.delete(key)));
+            if (store !== memoryStore) {
+              const senderOutboxKey = `${code}:${senderId}`;
+              const prevSenderCount = senderOutboxPendingCounts.get(senderOutboxKey) ?? 0;
+              const nextSenderCount = Math.max(0, prevSenderCount - keysToDelete.length);
+              if (nextSenderCount === 0) {
+                senderOutboxPendingCounts.delete(senderOutboxKey);
+              } else {
+                senderOutboxPendingCounts.set(senderOutboxKey, nextSenderCount);
+              }
+              const prevRoomCount = roomOutboxPendingCounts.get(code) ?? 0;
+              const nextRoomCount = Math.max(0, prevRoomCount - keysToDelete.length);
+              if (nextRoomCount === 0) {
+                roomOutboxPendingCounts.delete(code);
+              } else {
+                roomOutboxPendingCounts.set(code, nextRoomCount);
+              }
+            }
           }
 
           let roomSync: RoomSnapshotEntry | null = null;
