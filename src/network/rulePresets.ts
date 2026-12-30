@@ -463,15 +463,3 @@ export function deleteRulePreset(
   }
   return next;
 }
-
-/**
- * Removes all saved custom rule presets for the specified country pack.
- */
-export function clearRulePresets(
-  country: CountryCode = DEFAULT_COUNTRY_CODE,
-  storageOverride?: Storage | null,
-): void {
-  const resolvedCountry = resolveGameCountry(country);
-  const storage = storageOverride === undefined ? getLocalStorage() : storageOverride;
-  removeStorageItem(storage, getCustomRulePresetsStorageKey(resolvedCountry));
-}

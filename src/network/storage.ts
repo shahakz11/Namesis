@@ -745,17 +745,6 @@ export function saveSoloCareerStats(
 }
 
 /**
- * Clears persisted solo career statistics from `localStorage` for `country`.
- */
-export function clearSoloCareerStats(country: CountryCode = DEFAULT_COUNTRY_CODE): void {
-  const local = getBrowserStorage("localStorage");
-  removeStorageItem(local, getSoloCareerStatsStorageKey(country));
-  if (country === DEFAULT_COUNTRY_CODE) {
-    removeStorageItem(local, SOLO_CAREER_STATS_STORAGE_KEY);
-  }
-}
-
-/**
  * Records a completed solo match into persisted career stats for `country`, returning the updated
  * totals alongside whether the match achieved a new personal best score or rarest name.
  */
@@ -1012,17 +1001,6 @@ export function saveDailyChallengeState(
 }
 
 /**
- * Removes persisted Daily Challenge state from `localStorage` for `country`.
- */
-export function clearDailyChallengeState(country: CountryCode = DEFAULT_COUNTRY_CODE): void {
-  const local = getBrowserStorage("localStorage");
-  removeStorageItem(local, getDailyChallengeStorageKey(country));
-  if (country === DEFAULT_COUNTRY_CODE) {
-    removeStorageItem(local, DAILY_CHALLENGE_STORAGE_KEY);
-  }
-}
-
-/**
  * Returns the persisted completion result for `dateKey`, or `null` if not yet played.
  */
 export function getDailyResultForDate(
@@ -1083,14 +1061,6 @@ export function saveUiLanguage(locale: StoredUiLanguage): boolean {
 }
 
 /**
- * Removes any persisted UI language preference from `localStorage`.
- */
-export function clearUiLanguage(): void {
-  const storage = getBrowserStorage("localStorage");
-  removeStorageItem(storage, UI_LANG_STORAGE_KEY);
-}
-
-/**
  * Safely reads the persisted home country preference (`"IL"` | `"US"`) from
  * `localStorage`, returning `null` when unset, invalid, or storage is blocked.
  * Stored independently from `namesis_ui_lang_v1`.
@@ -1114,14 +1084,6 @@ export function saveHomeCountry(country: GameCountry): boolean {
   }
   const storage = getBrowserStorage("localStorage");
   return writeStorageItem(storage, HOME_COUNTRY_STORAGE_KEY, country);
-}
-
-/**
- * Removes any persisted home country preference from `localStorage`.
- */
-export function clearHomeCountry(): void {
-  const storage = getBrowserStorage("localStorage");
-  removeStorageItem(storage, HOME_COUNTRY_STORAGE_KEY);
 }
 
 /**
@@ -1156,14 +1118,6 @@ export function savePwaInstallDismissedAt(timestamp: number = Date.now()): boole
       : Date.now();
   const storage = getBrowserStorage("localStorage");
   return writeStorageItem(storage, PWA_INSTALL_DISMISSED_AT_STORAGE_KEY, String(safeTs));
-}
-
-/**
- * Removes any persisted Podium PWA install prompt dismissal timestamp from `localStorage`.
- */
-export function clearPwaInstallDismissedAt(): void {
-  const storage = getBrowserStorage("localStorage");
-  removeStorageItem(storage, PWA_INSTALL_DISMISSED_AT_STORAGE_KEY);
 }
 
 /**
