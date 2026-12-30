@@ -17,7 +17,7 @@ export const enCatalog: Record<TranslationKey, string> = {
   "nav.skipToMain": "Skip to main content",
   "nav.topBarAria": "Top navigation bar",
   "nav.exit": "Exit",
-  "nav.exitRoomAria": "Leave room",
+  "nav.exitRoomAria": "Exit room",
   "nav.exitGameAria": "Exit game",
   "nav.inviteAria": "Invite players to room",
   "nav.inviteTitle": "Show QR code and invite link",
@@ -238,12 +238,12 @@ export const enCatalog: Record<TranslationKey, string> = {
   // PWA install & update (Home & app-level)
   "pwa.homeBtnPrefix": "Install ",
   "pwa.homeBtnAria": "Install Namesis app to home screen",
-  "pwa.homeBtnIosAria": "Guide to add Namesis to Home Screen in Safari",
+  "pwa.homeBtnIosAria": "Install Namesis — guide to add to Home Screen in Safari",
   "pwa.installedToast": "Namesis was added to your home screen!",
   "pwa.guideLoadErr": "Failed to load the install guide — please try again",
   "pwa.updateAvailableToast": "A new version of Namesis is available",
   "pwa.updateAction": "Update now",
-  "pwa.updateActionAria": "Update and reload to the latest version of Namesis",
+  "pwa.updateActionAria": "Update now — reload to the latest version of Namesis",
   "pwa.updateDismissAria": "Dismiss app update notification",
   "pwa.offlineChunkErr": "No internet connection — check your connection and try again",
 };
