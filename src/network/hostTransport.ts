@@ -53,6 +53,8 @@ import {
   DEFAULT_RELAY_CLIENT_TIMEOUT_MS,
   DEFAULT_RELAY_IDLE_POLL_INTERVAL_MS,
   DEFAULT_RELAY_LIVENESS_SWEEP_INTERVAL_MS,
+  DEFAULT_RELAY_LOBBY_GRACE_MS,
+  DEFAULT_RELAY_LOBBY_POLL_INTERVAL_MS,
   DEFAULT_RELAY_MAX_CONSECUTIVE_ERRORS,
   DEFAULT_RELAY_RECONNECTING_ERRORS,
   INVALID_REJOIN_REASON,
@@ -147,6 +149,8 @@ export interface HostTransport {
 interface HostTransportOptions extends BaseTransportOptions {
   eagerPeerFallback?: boolean;
   relayIdlePollIntervalMs?: number;
+  relayLobbyPollIntervalMs?: number;
+  relayLobbyGraceMs?: number;
   relayClientTimeoutMs?: number;
   relayLivenessSweepIntervalMs?: number;
   relayReconnectingErrors?: number;
@@ -274,6 +278,10 @@ export function createHostTransport(
     (options.relayPollIntervalMs !== undefined
       ? options.relayPollIntervalMs
       : DEFAULT_RELAY_IDLE_POLL_INTERVAL_MS);
+  const relayLobbyPollIntervalMs =
+    options.relayLobbyPollIntervalMs ??
+    Math.min(DEFAULT_RELAY_LOBBY_POLL_INTERVAL_MS, relayPollIntervalMs, relayIdlePollIntervalMs);
+  const relayLobbyGraceMs = options.relayLobbyGraceMs ?? DEFAULT_RELAY_LOBBY_GRACE_MS;
   const relayClientTimeoutMs = options.relayClientTimeoutMs ?? DEFAULT_RELAY_CLIENT_TIMEOUT_MS;
   const relayLivenessSweepIntervalMs =
     options.relayLivenessSweepIntervalMs ??
@@ -487,6 +495,7 @@ export function createHostTransport(
     }
     pendingTimers.clear();
     clearAllHandshakeTimers();
+    clearRelayLobbyGraceTimer();
   }
 
   function enqueuePendingPeerMessage(conn: DataConnectionLike, msg: HostToClientMessage): void {
@@ -712,7 +721,42 @@ export function createHostTransport(
     relaySendChains.set(targetSenderId, next);
   }
 
+  let relayLobbyGraceUntilMs: number | null = null;
+  let relayLobbyGraceTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function clearRelayLobbyGraceTimer(): void {
+    if (relayLobbyGraceTimer !== null) {
+      clearTimeout(relayLobbyGraceTimer);
+      relayLobbyGraceTimer = null;
+    }
+  }
+
+  function isRelayLobbyGraceActive(now = Date.now()): boolean {
+    return (
+      relayLobbyGraceMs > 0 &&
+      relayLobbyPollIntervalMs > 0 &&
+      relayLobbyGraceUntilMs !== null &&
+      now < relayLobbyGraceUntilMs
+    );
+  }
+
+  function armRelayLobbyGraceWindow(): void {
+    clearRelayLobbyGraceTimer();
+    if (disposed || !relayActive || relayLobbyGraceMs <= 0 || relayLobbyPollIntervalMs <= 0) {
+      relayLobbyGraceUntilMs = null;
+      return;
+    }
+    relayLobbyGraceUntilMs = Date.now() + relayLobbyGraceMs;
+    relayLobbyGraceTimer = setTimeout(() => {
+      relayLobbyGraceTimer = null;
+      if (disposed || !relayActive) return;
+      syncRelayPollInterval();
+    }, relayLobbyGraceMs);
+  }
+
   function stopRelayPolling(): void {
+    clearRelayLobbyGraceTimer();
+    relayLobbyGraceUntilMs = null;
     relayPoll.stop();
     relayPollIntervalActiveMs = null;
     stopRelayLivenessSweeper();
@@ -724,7 +768,17 @@ export function createHostTransport(
 
   function getDesiredRelayPollIntervalMs(): number {
     if (relayPollIntervalMs <= 0) return 0;
-    return hasRelayTargets() ? relayPollIntervalMs : relayIdlePollIntervalMs;
+    if (hasRelayTargets()) {
+      if (latestRoom?.phase === "lobby" && isRelayLobbyGraceActive()) {
+        return relayLobbyPollIntervalMs;
+      }
+      return relayPollIntervalMs;
+    }
+    const isOpenLobby = latestRoom === null || latestRoom.phase === "lobby";
+    if (isOpenLobby && isRelayLobbyGraceActive()) {
+      return relayLobbyPollIntervalMs;
+    }
+    return relayIdlePollIntervalMs;
   }
 
   function syncRelayPollInterval(): void {
@@ -1310,6 +1364,9 @@ export function createHostTransport(
         }
         if (initialPresence) {
           processRelayPresence(initialPresence, now);
+        }
+        if (latestRoom === null || latestRoom.phase === "lobby") {
+          armRelayLobbyGraceWindow();
         }
         publishLatestRoomToRelay();
         syncRelayPollInterval();
@@ -2642,8 +2699,18 @@ export function createHostTransport(
 
     broadcast(room: RoomState, sanitize: RoomSanitizer): void {
       if (disposed) return;
+      const previousPhase = latestRoom?.phase ?? null;
       latestRoom = room;
       latestSanitizer = sanitize;
+      if (previousPhase !== room.phase) {
+        if (room.phase === "lobby" && previousPhase !== null) {
+          armRelayLobbyGraceWindow();
+        } else if (room.phase !== "lobby") {
+          clearRelayLobbyGraceTimer();
+          relayLobbyGraceUntilMs = null;
+        }
+        syncRelayPollInterval();
+      }
       if (batchDepth > 0) {
         batchBroadcastPending = true;
         return;
