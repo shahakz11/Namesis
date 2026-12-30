@@ -132,13 +132,25 @@ describe("canonical origin HTML and crawl asset transforms", () => {
     expect(queryRobots).not.toContain("\r");
   });
 
-  it("rewrites <loc> URLs in sitemap.xml for custom origins, falls back on invalid origins, and preserves query strings, XML entities, <lastmod>, and LF endings", () => {
+  it("rewrites <loc> and xhtml:link href URLs in sitemap.xml for custom origins, falls back on invalid origins, and preserves query strings, XML entities, <lastmod>, and LF endings", () => {
     const sourceSitemap = readFileSync(SITEMAP_XML_PATH, "utf8");
     const customSitemap = transformCanonicalOriginSitemapXml(sourceSitemap, "https://namesis.app");
 
     expect(customSitemap).toContain('<?xml version="1.0" encoding="UTF-8"?>');
-    expect(customSitemap).toContain('<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">');
+    expect(customSitemap).toContain(
+      '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">',
+    );
     expect(customSitemap).toContain("<loc>https://namesis.app/</loc>");
+    expect(customSitemap).toContain("<loc>https://namesis.app/?lang=en</loc>");
+    expect(customSitemap).toContain(
+      '<xhtml:link rel="alternate" hreflang="he-IL" href="https://namesis.app/" />',
+    );
+    expect(customSitemap).toContain(
+      '<xhtml:link rel="alternate" hreflang="en" href="https://namesis.app/?lang=en" />',
+    );
+    expect(customSitemap).toContain(
+      '<xhtml:link rel="alternate" hreflang="x-default" href="https://namesis.app/" />',
+    );
     expect(customSitemap).toContain("<lastmod>");
     expect(customSitemap).not.toContain("namesis.netlify.app");
     expect(customSitemap).not.toContain("\r");
@@ -146,14 +158,18 @@ describe("canonical origin HTML and crawl asset transforms", () => {
 
     const multiSitemap = [
       '<?xml version="1.0" encoding="UTF-8"?>',
-      '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
+      '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">',
       "  <url>",
       "    <loc>https://old.example.com/</loc>",
       "    <lastmod>2026-12-28</lastmod>",
+      '    <xhtml:link rel="alternate" hreflang="he-IL" href="https://old.example.com/" />',
+      '    <xhtml:link rel="alternate" hreflang="en" href="https://old.example.com/?lang=en&amp;mode=daily" />',
       "  </url>",
       "  <url>",
       "    <loc>https://old.example.com/?lang=en&amp;mode=daily</loc>",
       "    <lastmod>2026-12-29</lastmod>",
+      '    <xhtml:link rel="alternate" hreflang="he-IL" href="https://old.example.com/" />',
+      '    <xhtml:link rel="alternate" hreflang="en" href="https://old.example.com/?lang=en&amp;mode=daily" />',
       "  </url>",
       "</urlset>",
       "",
@@ -162,9 +178,16 @@ describe("canonical origin HTML and crawl asset transforms", () => {
     const customMulti = transformCanonicalOriginSitemapXml(multiSitemap, "https://namesis.app");
     expect(customMulti).toContain("<loc>https://namesis.app/</loc>");
     expect(customMulti).toContain("<loc>https://namesis.app/?lang=en&amp;mode=daily</loc>");
+    expect(customMulti).toContain(
+      '<xhtml:link rel="alternate" hreflang="he-IL" href="https://namesis.app/" />',
+    );
+    expect(customMulti).toContain(
+      '<xhtml:link rel="alternate" hreflang="en" href="https://namesis.app/?lang=en&amp;mode=daily" />',
+    );
     expect(customMulti).toContain("<lastmod>2026-12-28</lastmod>");
     expect(customMulti).toContain("<lastmod>2026-12-29</lastmod>");
     expect(customMulti).toContain('xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"');
+    expect(customMulti).toContain('xmlns:xhtml="http://www.w3.org/1999/xhtml"');
     expect(customMulti).not.toContain("old.example.com");
     expect(customMulti).not.toContain("\r");
     expect(customMulti.endsWith("\n")).toBe(true);
@@ -173,6 +196,9 @@ describe("canonical origin HTML and crawl asset transforms", () => {
     expect(fallbackMulti).toContain(`<loc>${DEFAULT_CANONICAL_ORIGIN}/</loc>`);
     expect(fallbackMulti).toContain(
       `<loc>${DEFAULT_CANONICAL_ORIGIN}/?lang=en&amp;mode=daily</loc>`,
+    );
+    expect(fallbackMulti).toContain(
+      `<xhtml:link rel="alternate" hreflang="en" href="${DEFAULT_CANONICAL_ORIGIN}/?lang=en&amp;mode=daily" />`,
     );
   });
 

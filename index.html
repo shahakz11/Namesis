@@ -19,6 +19,7 @@
     (function () {
       var locale = "he";
       var urlLang = null;
+      var urlCountry = null;
       var search = "";
       var pairs;
       var pair;
@@ -44,7 +45,7 @@
               }
               eqIdx = pair.indexOf("=");
               key = eqIdx >= 0 ? pair.slice(0, eqIdx) : pair;
-              if (key === "lang") {
+              if (key === "lang" && urlLang === null) {
                 val = eqIdx >= 0 ? pair.slice(eqIdx + 1) : "";
                 try {
                   val = decodeURIComponent(val.replace(/\+/g, " "));
@@ -55,13 +56,24 @@
                 if (val === "he" || val === "en") {
                   urlLang = val;
                 }
-                break;
+              } else if (key === "country" && urlCountry === null) {
+                val = eqIdx >= 0 ? pair.slice(eqIdx + 1) : "";
+                try {
+                  val = decodeURIComponent(val.replace(/\+/g, " "));
+                } catch (_decodeCountryErr) {
+                  // Ignore malformed percent-encoding
+                }
+                val = val.replace(/^\s+|\s+$/g, "").toUpperCase();
+                if (val === "US" || val === "IL") {
+                  urlCountry = val;
+                }
               }
             }
           }
         }
       } catch (_urlErr) {
         urlLang = null;
+        urlCountry = null;
       }
       if (urlLang) {
         locale = urlLang;
@@ -75,6 +87,8 @@
         }
         if (saved === "he" || saved === "en") {
           locale = saved;
+        } else if (urlCountry === "US") {
+          locale = "en";
         } else if (typeof navigator !== "undefined") {
           langs =
             Object.prototype.toString.call(navigator.languages) === "[object Array]" &&

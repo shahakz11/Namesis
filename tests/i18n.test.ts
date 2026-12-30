@@ -1443,6 +1443,33 @@ describe("URL ?lang= parity, manifest neutrality, and bilingual landmarks", () =
     expect(window.__NAMESIS_LOCALE__).toBe("en");
     expect(document.documentElement.lang).toBe("en");
     expect(document.documentElement.dir).toBe("ltr");
+
+    // ?country=US without ?lang= or saved locale selects English LTR
+    window.localStorage.clear();
+    window.history.replaceState({}, "", "/?country=US");
+    // biome-ignore lint/security/noGlobalEval: test executes repository's own inline pre-paint locale script
+    window.eval(prePaintScript);
+    expect(window.__NAMESIS_LOCALE__).toBe("en");
+    expect(document.documentElement.lang).toBe("en");
+    expect(document.documentElement.dir).toBe("ltr");
+
+    // Saved "he" takes precedence over ?country=US when ?lang= is absent
+    saveUiLanguage("he");
+    window.history.replaceState({}, "", "/?country=US");
+    // biome-ignore lint/security/noGlobalEval: test executes repository's own inline pre-paint locale script
+    window.eval(prePaintScript);
+    expect(window.__NAMESIS_LOCALE__).toBe("he");
+    expect(document.documentElement.lang).toBe("he");
+    expect(document.documentElement.dir).toBe("rtl");
+
+    // Explicit ?lang=he overrides ?country=US even without saved locale
+    window.localStorage.clear();
+    window.history.replaceState({}, "", "/?country=US&lang=he");
+    // biome-ignore lint/security/noGlobalEval: test executes repository's own inline pre-paint locale script
+    window.eval(prePaintScript);
+    expect(window.__NAMESIS_LOCALE__).toBe("he");
+    expect(document.documentElement.lang).toBe("he");
+    expect(document.documentElement.dir).toBe("rtl");
   });
 
   it("keeps public/manifest.webmanifest direction-neutral while preserving bilingual metadata and start_url", () => {

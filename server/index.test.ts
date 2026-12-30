@@ -1362,10 +1362,11 @@ describe("server/index dynamic social preview metadata and English OG image", ()
     expect(extractCanonicalHref(html)).toBe("https://namesis.netlify.app/");
   });
 
-  it("rewrites ?lang=en and ?country=US with English tags, /og-image-en.jpg, self canonical, and HEAD support", async () => {
+  it("rewrites ?lang=en, ?country=US, and ?country=US&lang=he with consolidated canonicals, synced html lang/dir, /og-image-en.jpg, and HEAD support", async () => {
     const langRes = await fetch(`${baseUrl}/?lang=en`);
     expect(langRes.status).toBe(200);
     const langHtml = await langRes.text();
+    expect(langHtml).toContain('<html lang="en" dir="ltr">');
     expect(extractMetaContent(langHtml, "property", "og:locale")).toBe("en_US");
     expect(extractMetaContent(langHtml, "property", "og:image")).toMatch(/\/og-image-en\.jpg$/);
     expect(extractCanonicalHref(langHtml)).toBe("https://namesis.netlify.app/?lang=en");
@@ -1380,9 +1381,23 @@ describe("server/index dynamic social preview metadata and English OG image", ()
     const countryRes = await fetch(`${baseUrl}/?country=US`);
     expect(countryRes.status).toBe(200);
     const countryHtml = await countryRes.text();
+    expect(countryHtml).toContain('<html lang="en" dir="ltr">');
     expect(extractMetaContent(countryHtml, "property", "og:locale")).toBe("en_US");
     expect(extractMetaContent(countryHtml, "property", "og:image")).toMatch(/\/og-image-en\.jpg$/);
-    expect(extractCanonicalHref(countryHtml)).toBe("https://namesis.netlify.app/?country=US");
+    expect(extractMetaContent(countryHtml, "property", "og:url")).toBe(
+      "https://namesis.netlify.app/?country=US",
+    );
+    expect(extractCanonicalHref(countryHtml)).toBe("https://namesis.netlify.app/?lang=en");
+
+    const countryHeRes = await fetch(`${baseUrl}/?country=US&lang=he`);
+    expect(countryHeRes.status).toBe(200);
+    const countryHeHtml = await countryHeRes.text();
+    expect(countryHeHtml).toContain('<html lang="he" dir="rtl">');
+    expect(extractMetaContent(countryHeHtml, "property", "og:locale")).toBe("he_IL");
+    expect(extractMetaContent(countryHeHtml, "property", "og:url")).toBe(
+      "https://namesis.netlify.app/?country=US&amp;lang=he",
+    );
+    expect(extractCanonicalHref(countryHeHtml)).toBe("https://namesis.netlify.app/");
   });
 
   it("ignores XSS payloads in query params and returns safe default metadata", async () => {
