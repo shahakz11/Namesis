@@ -26092,3 +26092,270 @@ describe("Propagate relocalized nicknames into result and highlight records on l
     }
   });
 });
+
+describe("topNav fullscreen presentation toggle", () => {
+  let root: HTMLElement;
+  let origFullscreenEnabledDesc: PropertyDescriptor | undefined;
+  let origFullscreenElementDesc: PropertyDescriptor | undefined;
+  let origRequestFullscreenDesc: PropertyDescriptor | undefined;
+  let origExitFullscreenDesc: PropertyDescriptor | undefined;
+
+  const setFullscreenApi = (options: {
+    enabled: boolean;
+    fullscreenElement?: Element | null;
+    requestFullscreen?: (() => Promise<void>) | undefined;
+    exitFullscreen?: (() => Promise<void>) | undefined;
+  }) => {
+    let currentEl: Element | null = options.fullscreenElement ?? null;
+    Object.defineProperty(document, "fullscreenEnabled", {
+      configurable: true,
+      get: () => options.enabled,
+    });
+    Object.defineProperty(document, "fullscreenElement", {
+      configurable: true,
+      get: () => currentEl,
+    });
+    Object.defineProperty(document.documentElement, "requestFullscreen", {
+      configurable: true,
+      writable: true,
+      value: options.requestFullscreen,
+    });
+    Object.defineProperty(document, "exitFullscreen", {
+      configurable: true,
+      writable: true,
+      value: options.exitFullscreen,
+    });
+    return {
+      setElement(el: Element | null) {
+        currentEl = el;
+      },
+    };
+  };
+
+  beforeEach(() => {
+    localStorage.clear();
+    sessionStorage.clear();
+    history.replaceState({}, "", "/");
+    resetI18nForTests();
+    root = document.createElement("div");
+    root.id = "app";
+    document.body.innerHTML = "";
+    document.body.append(root);
+    origFullscreenEnabledDesc = Object.getOwnPropertyDescriptor(document, "fullscreenEnabled");
+    origFullscreenElementDesc = Object.getOwnPropertyDescriptor(document, "fullscreenElement");
+    origRequestFullscreenDesc = Object.getOwnPropertyDescriptor(
+      document.documentElement,
+      "requestFullscreen",
+    );
+    origExitFullscreenDesc = Object.getOwnPropertyDescriptor(document, "exitFullscreen");
+  });
+
+  afterEach(() => {
+    if (origFullscreenEnabledDesc) {
+      Object.defineProperty(document, "fullscreenEnabled", origFullscreenEnabledDesc);
+    } else {
+      Reflect.deleteProperty(document, "fullscreenEnabled");
+    }
+    if (origFullscreenElementDesc) {
+      Object.defineProperty(document, "fullscreenElement", origFullscreenElementDesc);
+    } else {
+      Reflect.deleteProperty(document, "fullscreenElement");
+    }
+    if (origRequestFullscreenDesc) {
+      Object.defineProperty(
+        document.documentElement,
+        "requestFullscreen",
+        origRequestFullscreenDesc,
+      );
+    } else {
+      Reflect.deleteProperty(document.documentElement, "requestFullscreen");
+    }
+    if (origExitFullscreenDesc) {
+      Object.defineProperty(document, "exitFullscreen", origExitFullscreenDesc);
+    } else {
+      Reflect.deleteProperty(document, "exitFullscreen");
+    }
+    document.body.innerHTML = "";
+    localStorage.clear();
+    sessionStorage.clear();
+    resetI18nForTests();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it("hides #btn-fullscreen and ignores F shortcut when Fullscreen API is unsupported", () => {
+    setFullscreenApi({ enabled: false, requestFullscreen: undefined });
+    const dispose = mountNamesisApp(root);
+    try {
+      const btn = root.querySelector<HTMLButtonElement>("#btn-fullscreen")!;
+      expect(btn).not.toBeNull();
+      expect(btn.hidden).toBe(true);
+
+      const keyEv = new KeyboardEvent("keydown", {
+        key: "f",
+        code: "KeyF",
+        bubbles: true,
+        cancelable: true,
+      });
+      document.dispatchEvent(keyEv);
+      expect(keyEv.defaultPrevented).toBe(false);
+    } finally {
+      dispose();
+    }
+  });
+
+  it("toggles fullscreen on click with toast feedback, syncs on fullscreenchange, and handles rejections safely", async () => {
+    let api!: ReturnType<typeof setFullscreenApi>;
+    const requestFullscreen = vi.fn(() => {
+      api.setElement(document.documentElement);
+      document.dispatchEvent(new Event("fullscreenchange"));
+      return Promise.resolve();
+    });
+    const exitFullscreen = vi.fn(() => {
+      api.setElement(null);
+      document.dispatchEvent(new Event("fullscreenchange"));
+      return Promise.resolve();
+    });
+    api = setFullscreenApi({
+      enabled: true,
+      requestFullscreen,
+      exitFullscreen,
+    });
+
+    const dispose = mountNamesisApp(root);
+    try {
+      const btn = root.querySelector<HTMLButtonElement>("#btn-fullscreen")!;
+      expect(btn.hidden).toBe(false);
+      expect(btn.getAttribute("aria-pressed")).toBe("false");
+      expect(btn.getAttribute("aria-keyshortcuts")).toBe("F");
+      expect(btn.getAttribute("aria-label")).toBe("מסך מלא");
+      expect(btn.getAttribute("title")).toBe("מעבר למסך מלא (F)");
+      const initialIconHtml = btn.innerHTML;
+
+      // Enter fullscreen via click
+      btn.click();
+      await Promise.resolve();
+      expect(requestFullscreen).toHaveBeenCalledTimes(1);
+      expect(btn.getAttribute("aria-pressed")).toBe("true");
+      expect(btn.getAttribute("aria-label")).toBe("יציאה ממסך מלא");
+      expect(btn.getAttribute("title")).toBe("יציאה ממסך מלא (F)");
+      expect(btn.innerHTML).not.toBe(initialIconHtml);
+      expect(root.querySelector("#toast-region")?.textContent ?? "").toContain("מצב מסך מלא הופעל");
+
+      // Exit fullscreen via click
+      btn.click();
+      await Promise.resolve();
+      expect(exitFullscreen).toHaveBeenCalledTimes(1);
+      expect(btn.getAttribute("aria-pressed")).toBe("false");
+      expect(btn.getAttribute("aria-label")).toBe("מסך מלא");
+      expect(btn.getAttribute("title")).toBe("מעבר למסך מלא (F)");
+      expect(root.querySelector("#toast-region")?.textContent ?? "").toContain(
+        "יציאה ממצב מסך מלא",
+      );
+
+      // External fullscreenchange (e.g. Escape key) keeps state synchronized
+      api.setElement(document.documentElement);
+      document.dispatchEvent(new Event("fullscreenchange"));
+      expect(btn.getAttribute("aria-pressed")).toBe("true");
+      api.setElement(null);
+      document.dispatchEvent(new Event("fullscreenchange"));
+      expect(btn.getAttribute("aria-pressed")).toBe("false");
+
+      // Rejection does not cause unhandled rejection and keeps button synced
+      requestFullscreen.mockImplementationOnce(() => Promise.reject(new Error("gesture required")));
+      btn.click();
+      await new Promise((r) => setTimeout(r, 0));
+      expect(btn.getAttribute("aria-pressed")).toBe("false");
+    } finally {
+      dispose();
+    }
+  });
+
+  it("handles bare F shortcut, respects modifiers/modals/inputs, updates on locale switch, and cleans up on dispose", async () => {
+    let api!: ReturnType<typeof setFullscreenApi>;
+    const requestFullscreen = vi.fn(() => {
+      api.setElement(document.documentElement);
+      document.dispatchEvent(new Event("fullscreenchange"));
+      return Promise.resolve();
+    });
+    const exitFullscreen = vi.fn(() => {
+      api.setElement(null);
+      document.dispatchEvent(new Event("fullscreenchange"));
+      return Promise.resolve();
+    });
+    api = setFullscreenApi({
+      enabled: true,
+      requestFullscreen,
+      exitFullscreen,
+    });
+
+    const dispose = mountNamesisApp(root);
+    const btn = root.querySelector<HTMLButtonElement>("#btn-fullscreen")!;
+
+    // Modified and repeated KeyF events must NOT toggle fullscreen
+    for (const init of [
+      { key: "f", code: "KeyF", ctrlKey: true },
+      { key: "f", code: "KeyF", altKey: true },
+      { key: "f", code: "KeyF", metaKey: true },
+      { key: "F", code: "KeyF", shiftKey: true },
+      { key: "f", code: "KeyF", repeat: true },
+    ]) {
+      const ev = new KeyboardEvent("keydown", { ...init, bubbles: true, cancelable: true });
+      document.dispatchEvent(ev);
+      expect(ev.defaultPrevented).toBe(false);
+    }
+    expect(requestFullscreen).not.toHaveBeenCalled();
+
+    // Editable input guard blocks F shortcut
+    const nickInput = root.querySelector<HTMLInputElement>("#inp-nick")!;
+    nickInput.focus();
+    const inputEv = new KeyboardEvent("keydown", {
+      key: "f",
+      code: "KeyF",
+      bubbles: true,
+      cancelable: true,
+    });
+    nickInput.dispatchEvent(inputEv);
+    expect(inputEv.defaultPrevented).toBe(false);
+    expect(requestFullscreen).not.toHaveBeenCalled();
+
+    // Modal guard blocks F shortcut while How-to-Play dialog is open
+    root.querySelector<HTMLButtonElement>("#btn-how-to-play")!.click();
+    expect(root.querySelector("dialog#modal-how-to-play")).not.toBeNull();
+    const modalEv = new KeyboardEvent("keydown", {
+      key: "f",
+      code: "KeyF",
+      bubbles: true,
+      cancelable: true,
+    });
+    document.dispatchEvent(modalEv);
+    expect(modalEv.defaultPrevented).toBe(false);
+    expect(requestFullscreen).not.toHaveBeenCalled();
+
+    // Close modal -> bare F toggles fullscreen
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    const soloBtn = root.querySelector<HTMLButtonElement>("#btn-solo-quick-play")!;
+    soloBtn.focus();
+    const toggleEv = new KeyboardEvent("keydown", {
+      key: "f",
+      code: "KeyF",
+      bubbles: true,
+      cancelable: true,
+    });
+    soloBtn.dispatchEvent(toggleEv);
+    await Promise.resolve();
+    expect(toggleEv.defaultPrevented).toBe(true);
+    expect(requestFullscreen).toHaveBeenCalledTimes(1);
+    expect(btn.getAttribute("aria-pressed")).toBe("true");
+
+    // Live locale switch updates aria-label & title
+    await setLocale("en", { persist: false });
+    expect(btn.getAttribute("aria-label")).toBe("Exit fullscreen");
+    expect(btn.getAttribute("title")).toBe("Exit fullscreen (F)");
+
+    // Dispose removes fullscreenchange listener
+    const removeSpy = vi.spyOn(document, "removeEventListener");
+    dispose();
+    expect(removeSpy).toHaveBeenCalledWith("fullscreenchange", expect.any(Function));
+  });
+});
