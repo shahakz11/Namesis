@@ -8,7 +8,7 @@
  */
 
 import { ensureDeferredEnglishCatalog, getLocale, isDeferredEnglishCatalogLoaded } from "@/i18n";
-import { recordChunkLoad } from "@/telemetry/rum";
+import { recordChunkLoad } from "@/telemetry/rumBridge";
 
 type LobbyScreenModule = typeof import("./screens/lobby");
 type CountdownScreenModule = typeof import("./screens/countdown");
