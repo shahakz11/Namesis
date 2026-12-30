@@ -40,7 +40,16 @@ import {
 } from "@/network/storage";
 import { extractLocaleFromUrl } from "@/network/url";
 import { formatDocumentTitle, mountNamesisApp } from "@/ui/app";
+import * as avatarPickerModule from "@/ui/components/avatarPicker";
+import * as dailyChallengeBannerModule from "@/ui/components/dailyChallengeBanner";
+import * as soloCareerStripModule from "@/ui/components/soloCareerStrip";
 import { formatCount, formatHebrewCount, formatNumber } from "@/ui/dom";
+import {
+  avatarPickerLoader,
+  dailyChallengeBannerLoader,
+  registerLoadedDeferredModules,
+  soloCareerStripLoader,
+} from "@/ui/lazyModules";
 import { createHomeScreen } from "@/ui/screens/home";
 import { createLobbyScreen, getLobbyModePresets } from "@/ui/screens/lobby";
 import { createPodiumScreen } from "@/ui/screens/podium";
@@ -1147,6 +1156,55 @@ describe("Dynamic active UI locale resolution across app, screens, modals, and c
     }
   });
 
+  it("renders cold English Home deferred widgets with zero Hebrew fallback text when caches are cleared", async () => {
+    const hebrewRe = /[\u0590-\u05FF]/;
+    resetI18nForTests({ clearCatalogCache: true, clearExtraHeCatalog: true });
+    dailyChallengeBannerLoader.reset();
+    soloCareerStripLoader.reset();
+    avatarPickerLoader.reset();
+    try {
+      recordSoloGameResult({
+        score: 360,
+        won: true,
+        rarestName: { name: "Calliope", count: 6098 },
+      });
+      window.history.replaceState({}, "", "/?daily=2026-12-30&c=IL&target=390&by=Maya");
+      await setLocale("en", { persist: false, includeDeferred: false });
+      expect(isDeferredEnglishCatalogLoaded()).toBe(false);
+
+      cleanup = mountNamesisApp(root);
+      root.querySelector<HTMLButtonElement>("#btn-home-avatar-toggle")?.click();
+
+      await vi.waitFor(() => {
+        expect(root.querySelector("#home-daily-challenge-banner")).not.toBeNull();
+        expect(root.querySelector("#home-solo-stats-strip")).not.toBeNull();
+        const picker = root.querySelector<HTMLElement>("#home-avatar-picker");
+        expect(picker).not.toBeNull();
+        expect(picker?.hidden).toBe(false);
+      });
+
+      expect(isDeferredEnglishCatalogLoaded()).toBe(true);
+
+      const dailyText = root.querySelector("#home-daily-challenge-banner")?.textContent ?? "";
+      const stripText = root.querySelector("#home-solo-stats-strip")?.textContent ?? "";
+      const pickerText = root.querySelector("#home-avatar-picker")?.textContent ?? "";
+
+      expect(dailyText).toContain("Daily Challenge");
+      expect(stripText).toContain("Your Solo Stats");
+      expect(pickerText).toContain("Choose Avatar");
+      expect(hebrewRe.test(dailyText)).toBe(false);
+      expect(hebrewRe.test(stripText)).toBe(false);
+      expect(hebrewRe.test(pickerText)).toBe(false);
+    } finally {
+      registerHeCatalog(deferredHeCatalog);
+      registerLoadedDeferredModules({
+        dailyChallengeBanner: dailyChallengeBannerModule,
+        soloCareerStrip: soloCareerStripModule,
+        avatarPicker: avatarPickerModule,
+      });
+    }
+  });
+
   it("loads deferredEn when switching live from Hebrew to English with an open modal or room screen", async () => {
     resetI18nForTests({ clearCatalogCache: true, clearExtraHeCatalog: true });
     try {
@@ -1310,6 +1368,39 @@ describe("Dynamic active UI locale resolution across app, screens, modals, and c
       vi.doUnmock("@/i18n/deferredHe");
       vi.resetModules();
     }
+  });
+
+  it("tags #btn-lang-switcher segments per H58 and keeps aria-label/title single-language in both locales", async () => {
+    cleanup = mountNamesisApp(root);
+
+    const switcher = root.querySelector<HTMLButtonElement>("#btn-lang-switcher");
+    expect(switcher).not.toBeNull();
+    const [heSpan, dividerSpan, enSpan] = Array.from(switcher?.querySelectorAll("span") ?? []);
+
+    expect(heSpan?.getAttribute("lang")).toBe("he");
+    expect(enSpan?.getAttribute("lang")).toBe("en");
+    expect(dividerSpan?.getAttribute("aria-hidden")).toBe("true");
+
+    // Hebrew: single-language Hebrew attributes starting with active code "עב"
+    const heAria = switcher?.getAttribute("aria-label") ?? "";
+    const heTitle = switcher?.getAttribute("title") ?? "";
+    expect(heAria.startsWith("עב")).toBe(true);
+    expect(/[A-Za-z]/.test(heAria)).toBe(false);
+    expect(/[A-Za-z]/.test(heTitle)).toBe(false);
+
+    // Switch to English: single-language English attributes starting with active code "EN"
+    switcher?.click();
+    await vi.waitFor(() => {
+      expect(document.documentElement.lang).toBe("en");
+    });
+
+    expect(heSpan?.getAttribute("lang")).toBe("he");
+    expect(enSpan?.getAttribute("lang")).toBe("en");
+    const enAria = switcher?.getAttribute("aria-label") ?? "";
+    const enTitle = switcher?.getAttribute("title") ?? "";
+    expect(enAria.startsWith("EN")).toBe(true);
+    expect(/[\u0590-\u05FF]/.test(enAria)).toBe(false);
+    expect(/[\u0590-\u05FF]/.test(enTitle)).toBe(false);
   });
 });
 

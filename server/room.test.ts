@@ -20,15 +20,18 @@ import handler, {
   CLIENT_SEND_RATE_WINDOW_MS,
   getRoomStoreHealthMetadata,
   HOST_OPEN_RATE_LIMIT_MAX,
+  HOST_SEND_RATE_WINDOW_MS,
   IP_LOOKUP_FAILURE_RATE_WINDOW_MS,
   listMemoryStoreKeysForTests,
   MAX_CLIENT_POLL_PER_WINDOW,
   MAX_CLIENT_REGISTER_PER_IP,
   MAX_CLIENT_REGISTER_PER_ROOM_IP,
   MAX_CLIENT_SEND_PER_WINDOW,
+  MAX_HOST_SEND_PER_WINDOW,
   MAX_INBOX_PER_SENDER,
   MAX_INBOX_SIZE,
   MAX_IP_LOOKUP_FAILURES_PER_WINDOW,
+  MAX_OUTBOX_PER_ROOM,
   MAX_OUTBOX_PER_SENDER,
   MAX_REQUEST_BODY_BYTES,
   MAX_SENDERS_PER_ROOM,
@@ -2310,7 +2313,7 @@ describe("netlify/functions/room Blobs query consolidation regressions", () => {
     expect(clientSendMetrics.waves).toBe(2);
     expect(clientSendMetrics.ops.filter((o) => o.op === "list")).toHaveLength(0);
 
-    // 2. Normal host_send executes in 2 waves and 2 ops with 0 store.list calls
+    // 2. Normal host_send executes in 2 waves and 3 ops (meta + clientToken get in wave 1, outbox set in wave 2) with 0 store.list calls
     tracker.resetMetrics();
     const hostSendRes = await post({
       action: "host_send",
@@ -2322,7 +2325,7 @@ describe("netlify/functions/room Blobs query consolidation regressions", () => {
     expect(hostSendRes.status).toBe(200);
     const hostSendMetrics = tracker.getMetrics();
     expect(hostSendMetrics.waves).toBe(2);
-    expect(hostSendMetrics.ops).toHaveLength(2);
+    expect(hostSendMetrics.ops).toHaveLength(3);
     expect(hostSendMetrics.ops.filter((o) => o.op === "list")).toHaveLength(0);
 
     // 3. host_poll enforces MAX_INBOX_SIZE (200) by pruning oldest excess keys
@@ -5926,5 +5929,299 @@ describe("saturated rate limiter batch eviction and throttled sweeps", () => {
     });
     expect(badClaimExtra.status).toBe(400);
     expect(badClaimExtra.data).toEqual({ ok: false, error: "INVALID_PAYLOAD" });
+  });
+
+  it("rejects host_send for unregistered targetSenderId values with 404 UNKNOWN_SENDER without persisting outbox keys", async () => {
+    const code = "MEM1";
+    const hostToken = "verify-host-token-inert";
+    const openRes = await post({ action: "host_open", code, hostToken }, "192.0.2.50");
+    expect(openRes.status).toBe(200);
+
+    for (let i = 1; i <= 45; i += 1) {
+      const res = await post(
+        {
+          action: "host_send",
+          code,
+          hostToken,
+          targetSenderId: `unreg_${i}`,
+          payload: { type: "PING", marker: `unreg_${i}` },
+        },
+        "192.0.2.50",
+      );
+      expect(res.status).toBe(404);
+      expect(res.data).toEqual({ ok: false, error: "UNKNOWN_SENDER" });
+    }
+
+    expect(listMemoryStoreKeysForTests(`room:${code}:outbox:`)).toEqual([]);
+
+    // Subsequent registration and poll for unreg_1 must not observe any pre-registered outbox entry
+    const joinRes = await post(
+      {
+        action: "client_send",
+        code,
+        senderId: "unreg_1",
+        payload: { type: "JOIN", playerId: "p_unreg_1", nickname: "LateJoiner" },
+      },
+      "198.51.100.51",
+    );
+    expect(joinRes.status).toBe(200);
+    const clientToken = joinRes.data["clientToken"] as string;
+
+    const pollRes = await post(
+      {
+        action: "client_poll",
+        code,
+        senderId: "unreg_1",
+        clientToken,
+        afterSeq: 0,
+      },
+      "198.51.100.51",
+    );
+    expect(pollRes.status).toBe(200);
+    expect(pollRes.data["messages"]).toEqual([]);
+  });
+
+  it("allows JOIN_ACK rejection for registered senders and skips outbox writes with 404 UNKNOWN_SENDER once the slot is removed", async () => {
+    const code = "REJ03";
+    const hostToken = "host-rej03";
+    expect((await post({ action: "host_open", code, hostToken }, "192.0.2.51")).status).toBe(200);
+
+    const joinRes = await post(
+      {
+        action: "client_send",
+        code,
+        senderId: "sender-rej",
+        payload: { type: "JOIN", playerId: "p_rej", nickname: "Rejected" },
+      },
+      "198.51.100.52",
+    );
+    expect(joinRes.status).toBe(200);
+    const clientToken = joinRes.data["clientToken"] as string;
+
+    // Registered sender can still receive JOIN_ACK { accepted: false }
+    const rejectRes = await post(
+      {
+        action: "host_send",
+        code,
+        hostToken,
+        targetSenderId: "sender-rej",
+        payload: { type: "JOIN_ACK", playerId: "p_rej", accepted: false, reason: "locked" },
+      },
+      "192.0.2.51",
+    );
+    expect(rejectRes.status).toBe(200);
+    expect(listMemoryStoreKeysForTests(`room:${code}:outbox:sender-rej:`)).toHaveLength(1);
+
+    // Client polls, receives the rejection, and its sender slot is removed
+    const pollRes = await post(
+      {
+        action: "client_poll",
+        code,
+        senderId: "sender-rej",
+        clientToken,
+        afterSeq: 0,
+      },
+      "198.51.100.52",
+    );
+    expect(pollRes.status).toBe(200);
+    expect(pollRes.data["messages"]).toHaveLength(1);
+    expect(listMemoryStoreKeysForTests(`room:${code}:client:sender-rej`)).toEqual([]);
+
+    // Delayed host_send after slot removal returns 404 UNKNOWN_SENDER and writes no outbox key
+    const delayedRes = await post(
+      {
+        action: "host_send",
+        code,
+        hostToken,
+        targetSenderId: "sender-rej",
+        payload: { type: "KICKED", playerId: "p_rej", reason: "kicked" },
+      },
+      "192.0.2.51",
+    );
+    expect(delayedRes.status).toBe(404);
+    expect(delayedRes.data).toEqual({ ok: false, error: "UNKNOWN_SENDER" });
+    expect(listMemoryStoreKeysForTests(`room:${code}:outbox:`)).toEqual([]);
+  });
+
+  it("deterministically enforces MAX_OUTBOX_PER_SENDER and MAX_OUTBOX_PER_ROOM on host_send writes", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2026-01-01T00:00:00.000Z"));
+      const code = "OBCAP";
+      const hostToken = "host-obcap";
+      expect((await post({ action: "host_open", code, hostToken }, "192.0.2.52")).status).toBe(200);
+
+      // Register 10 distinct senders (10 * 50 = 500 > MAX_OUTBOX_PER_ROOM = 400)
+      const senderCount = 10;
+      const tokens: Record<string, string> = {};
+      for (let s = 1; s <= senderCount; s += 1) {
+        const senderId = `sender_${s}`;
+        const joinRes = await post(
+          {
+            action: "client_send",
+            code,
+            senderId,
+            payload: { type: "JOIN", playerId: `p_${s}`, nickname: `Player ${s}` },
+          },
+          `198.51.100.${60 + s}`,
+        );
+        expect(joinRes.status).toBe(200);
+        tokens[senderId] = joinRes.data["clientToken"] as string;
+      }
+
+      // 1. Per-sender deterministic cap: send MAX_OUTBOX_PER_SENDER + 5 messages to sender_1
+      for (let i = 1; i <= MAX_OUTBOX_PER_SENDER + 5; i += 1) {
+        const res = await post(
+          {
+            action: "host_send",
+            code,
+            hostToken,
+            targetSenderId: "sender_1",
+            payload: { type: "PONG", seqMarker: i },
+          },
+          "192.0.2.52",
+        );
+        expect(res.status).toBe(200);
+        expect(
+          listMemoryStoreKeysForTests(`room:${code}:outbox:sender_1:`).length,
+        ).toBeLessThanOrEqual(MAX_OUTBOX_PER_SENDER);
+      }
+      expect(listMemoryStoreKeysForTests(`room:${code}:outbox:sender_1:`)).toHaveLength(
+        MAX_OUTBOX_PER_SENDER,
+      );
+
+      // Poll sender_1 to verify the newest MAX_OUTBOX_PER_SENDER messages were retained
+      const s1Poll = await post(
+        {
+          action: "client_poll",
+          code,
+          senderId: "sender_1",
+          clientToken: tokens["sender_1"],
+          afterSeq: 0,
+        },
+        "198.51.100.61",
+      );
+      expect(s1Poll.status).toBe(200);
+      const s1Messages = s1Poll.data["messages"] as Array<{ payload: { seqMarker: number } }>;
+      expect(s1Messages).toHaveLength(MAX_OUTBOX_PER_SENDER);
+      expect(s1Messages[0]?.payload.seqMarker).toBe(6);
+      expect(s1Messages[s1Messages.length - 1]?.payload.seqMarker).toBe(MAX_OUTBOX_PER_SENDER + 5);
+
+      // 2. Room-wide deterministic cap: fill across all 10 senders beyond MAX_OUTBOX_PER_ROOM
+      let sentInWindow = MAX_OUTBOX_PER_SENDER + 5;
+      for (let s = 2; s <= senderCount; s += 1) {
+        for (let i = 1; i <= MAX_OUTBOX_PER_SENDER; i += 1) {
+          if (sentInWindow >= MAX_HOST_SEND_PER_WINDOW) {
+            vi.advanceTimersByTime(HOST_SEND_RATE_WINDOW_MS + 100);
+            sentInWindow = 0;
+          }
+          const res = await post(
+            {
+              action: "host_send",
+              code,
+              hostToken,
+              targetSenderId: `sender_${s}`,
+              payload: { type: "PONG", sender: s, index: i },
+            },
+            "192.0.2.52",
+          );
+          expect(res.status).toBe(200);
+          sentInWindow += 1;
+          expect(listMemoryStoreKeysForTests(`room:${code}:outbox:`).length).toBeLessThanOrEqual(
+            MAX_OUTBOX_PER_ROOM,
+          );
+        }
+      }
+
+      expect(listMemoryStoreKeysForTests(`room:${code}:outbox:`)).toHaveLength(MAX_OUTBOX_PER_ROOM);
+      // Oldest sender's unpolled outbox entries (sender_1) were evicted first as room cap was exceeded
+      expect(listMemoryStoreKeysForTests(`room:${code}:outbox:sender_1:`)).toEqual([]);
+      // Newest sender's outbox entries remain intact
+      expect(listMemoryStoreKeysForTests(`room:${code}:outbox:sender_10:`)).toHaveLength(
+        MAX_OUTBOX_PER_SENDER,
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("rate-limits excessive host_send bursts per room with 429 RATE_LIMITED and recovers after the window", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2026-01-01T00:00:00.000Z"));
+      const code = "HRL01";
+      const hostToken = "host-hrl01";
+      expect((await post({ action: "host_open", code, hostToken }, "192.0.2.53")).status).toBe(200);
+
+      const joinRes = await post(
+        {
+          action: "client_send",
+          code,
+          senderId: "sender_rl",
+          payload: { type: "JOIN", playerId: "p_rl", nickname: "RateTest" },
+        },
+        "198.51.100.80",
+      );
+      expect(joinRes.status).toBe(200);
+
+      // Unauthorized host_send with wrong hostToken fails with 403 and does not consume room quota
+      const badAuthRes = await post(
+        {
+          action: "host_send",
+          code,
+          hostToken: "wrong-token",
+          targetSenderId: "sender_rl",
+          payload: { type: "PONG" },
+        },
+        "198.51.100.81",
+      );
+      expect(badAuthRes.status).toBe(403);
+
+      // Up to MAX_HOST_SEND_PER_WINDOW calls succeed in a single window
+      for (let i = 1; i <= MAX_HOST_SEND_PER_WINDOW; i += 1) {
+        const res = await post(
+          {
+            action: "host_send",
+            code,
+            hostToken,
+            targetSenderId: "sender_rl",
+            payload: { type: "PONG", i },
+          },
+          "192.0.2.53",
+        );
+        expect(res.status).toBe(200);
+      }
+
+      // Next call in the same window is rejected with 429 RATE_LIMITED and Retry-After
+      const limitedRes = await post(
+        {
+          action: "host_send",
+          code,
+          hostToken,
+          targetSenderId: "sender_rl",
+          payload: { type: "PONG", i: MAX_HOST_SEND_PER_WINDOW + 1 },
+        },
+        "192.0.2.53",
+      );
+      expect(limitedRes.status).toBe(429);
+      expect(limitedRes.data).toEqual({ ok: false, error: "RATE_LIMITED" });
+      expect(Number(limitedRes.headers.get("Retry-After"))).toBeGreaterThanOrEqual(1);
+
+      // After HOST_SEND_RATE_WINDOW_MS elapses, host_send succeeds again
+      vi.advanceTimersByTime(HOST_SEND_RATE_WINDOW_MS + 50);
+      const recoveredRes = await post(
+        {
+          action: "host_send",
+          code,
+          hostToken,
+          targetSenderId: "sender_rl",
+          payload: { type: "PONG", recovered: true },
+        },
+        "192.0.2.53",
+      );
+      expect(recoveredRes.status).toBe(200);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
