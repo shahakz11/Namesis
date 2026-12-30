@@ -1,0 +1,504 @@
+#!/usr/bin/env node
+/**
+ * Runtime smoke check for the compiled Namesis server and deployed Cloud Run URLs.
+ *
+ * Usage:
+ *   Local boot mode (default):
+ *     node scripts/smoke-check-server.mjs
+ *
+ *   Remote URL mode:
+ *     node scripts/smoke-check-server.mjs --url https://namesis.example.run.app \
+ *       [--retries 10] [--retry-delay-ms 2000] [--timeout-ms 5000]
+ */
+
+import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
+import { createServer } from "node:net";
+import { resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+
+const REPO_ROOT = resolve(fileURLToPath(new URL("..", import.meta.url)));
+const DEFAULT_SERVER_ENTRY = resolve(REPO_ROOT, "dist-server", "server", "index.js");
+
+const DEFAULT_LOCAL_RETRIES = 30;
+const DEFAULT_LOCAL_RETRY_DELAY_MS = 250;
+const DEFAULT_LOCAL_TIMEOUT_MS = 5000;
+
+const DEFAULT_REMOTE_RETRIES = 10;
+const DEFAULT_REMOTE_RETRY_DELAY_MS = 2000;
+const DEFAULT_REMOTE_TIMEOUT_MS = 10000;
+
+const SHUTDOWN_GRACE_MS = 3000;
+const MAX_OUTPUT_CHARS = 4000;
+
+function parsePositiveInt(rawValue, flagName) {
+  const parsed = Number.parseInt(rawValue, 10);
+  if (!Number.isFinite(parsed) || parsed <= 0 || String(parsed) !== rawValue.trim()) {
+    throw new Error(
+      `Invalid value for ${flagName}: expected a positive integer, got ${JSON.stringify(rawValue)}`,
+    );
+  }
+  return parsed;
+}
+
+export function normalizeBaseUrl(rawUrl) {
+  let parsed;
+  try {
+    parsed = new URL(rawUrl);
+  } catch (err) {
+    throw new Error(
+      `Invalid --url value ${JSON.stringify(rawUrl)}: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error(
+      `Unsupported URL protocol ${JSON.stringify(parsed.protocol)}; expected http: or https:`,
+    );
+  }
+
+  return parsed.origin + parsed.pathname.replace(/\/+$/, "");
+}
+
+export function parseCliArgs(argv) {
+  let url = null;
+  let retries = null;
+  let retryDelayMs = null;
+  let timeoutMs = null;
+  let serverEntry = DEFAULT_SERVER_ENTRY;
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+
+    if (arg === "--url") {
+      const next = argv[i + 1];
+      if (!next || next.startsWith("--")) {
+        throw new Error("Missing value for --url");
+      }
+      url = normalizeBaseUrl(next);
+      i += 1;
+      continue;
+    }
+
+    if (arg.startsWith("--url=")) {
+      url = normalizeBaseUrl(arg.slice("--url=".length));
+      continue;
+    }
+
+    if (arg === "--retries") {
+      const next = argv[i + 1];
+      if (!next) {
+        throw new Error("Missing value for --retries");
+      }
+      retries = parsePositiveInt(next, "--retries");
+      i += 1;
+      continue;
+    }
+
+    if (arg.startsWith("--retries=")) {
+      retries = parsePositiveInt(arg.slice("--retries=".length), "--retries");
+      continue;
+    }
+
+    if (arg === "--retry-delay-ms") {
+      const next = argv[i + 1];
+      if (!next) {
+        throw new Error("Missing value for --retry-delay-ms");
+      }
+      retryDelayMs = parsePositiveInt(next, "--retry-delay-ms");
+      i += 1;
+      continue;
+    }
+
+    if (arg.startsWith("--retry-delay-ms=")) {
+      retryDelayMs = parsePositiveInt(arg.slice("--retry-delay-ms=".length), "--retry-delay-ms");
+      continue;
+    }
+
+    if (arg === "--timeout-ms") {
+      const next = argv[i + 1];
+      if (!next) {
+        throw new Error("Missing value for --timeout-ms");
+      }
+      timeoutMs = parsePositiveInt(next, "--timeout-ms");
+      i += 1;
+      continue;
+    }
+
+    if (arg.startsWith("--timeout-ms=")) {
+      timeoutMs = parsePositiveInt(arg.slice("--timeout-ms=".length), "--timeout-ms");
+      continue;
+    }
+
+    if (arg === "--entry") {
+      const next = argv[i + 1];
+      if (!next || next.startsWith("--")) {
+        throw new Error("Missing value for --entry");
+      }
+      serverEntry = resolve(next);
+      i += 1;
+      continue;
+    }
+
+    if (arg.startsWith("--entry=")) {
+      serverEntry = resolve(arg.slice("--entry=".length));
+      continue;
+    }
+
+    throw new Error(`Unknown argument: ${arg}`);
+  }
+
+  const isRemote = url !== null;
+  return {
+    url,
+    serverEntry,
+    retries: retries ?? (isRemote ? DEFAULT_REMOTE_RETRIES : DEFAULT_LOCAL_RETRIES),
+    retryDelayMs:
+      retryDelayMs ?? (isRemote ? DEFAULT_REMOTE_RETRY_DELAY_MS : DEFAULT_LOCAL_RETRY_DELAY_MS),
+    timeoutMs: timeoutMs ?? (isRemote ? DEFAULT_REMOTE_TIMEOUT_MS : DEFAULT_LOCAL_TIMEOUT_MS),
+  };
+}
+
+function appendCapped(current, chunk) {
+  const combined = current + chunk;
+  if (combined.length <= MAX_OUTPUT_CHARS) {
+    return combined;
+  }
+  return combined.slice(combined.length - MAX_OUTPUT_CHARS);
+}
+
+export async function allocateEphemeralPort(host = "127.0.0.1") {
+  return await new Promise((resolvePort, rejectPort) => {
+    const probe = createServer();
+    probe.unref();
+    probe.once("error", rejectPort);
+    probe.listen(0, host, () => {
+      const addr = probe.address();
+      if (!addr || typeof addr === "string") {
+        probe.close(() => {
+          rejectPort(new Error("Failed to determine ephemeral TCP port"));
+        });
+        return;
+      }
+      const { port } = addr;
+      probe.close((closeErr) => {
+        if (closeErr) {
+          rejectPort(closeErr);
+          return;
+        }
+        resolvePort(port);
+      });
+    });
+  });
+}
+
+async function fetchWithTimeout(fetchImpl, targetUrl, init, timeoutMs) {
+  const signal = AbortSignal.timeout(timeoutMs);
+  return await fetchImpl(targetUrl, {
+    ...init,
+    signal,
+  });
+}
+
+async function checkJsonHealthEndpoint(fetchImpl, baseUrl, path, timeoutMs) {
+  const targetUrl = `${baseUrl}${path}`;
+  const response = await fetchWithTimeout(fetchImpl, targetUrl, { method: "GET" }, timeoutMs);
+  if (response.status !== 200) {
+    throw new Error(`GET ${path} returned HTTP ${response.status} (expected 200)`);
+  }
+
+  let body;
+  try {
+    body = await response.json();
+  } catch (err) {
+    throw new Error(
+      `GET ${path} returned invalid JSON: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+
+  if (body === null || typeof body !== "object") {
+    throw new Error(`GET ${path} returned non-object JSON payload`);
+  }
+
+  if (body.ok !== true) {
+    throw new Error(`GET ${path} expected ok === true, got ${JSON.stringify(body.ok)}`);
+  }
+
+  if (body.status !== "ok") {
+    throw new Error(`GET ${path} expected status === "ok", got ${JSON.stringify(body.status)}`);
+  }
+
+  const storeReady =
+    body.store !== null && typeof body.store === "object" ? body.store.ready : undefined;
+  if (storeReady !== true) {
+    throw new Error(`GET ${path} expected store.ready === true, got ${JSON.stringify(storeReady)}`);
+  }
+
+  return body;
+}
+
+async function checkRootHeadEndpoint(fetchImpl, baseUrl, timeoutMs) {
+  const targetUrl = `${baseUrl}/`;
+  const response = await fetchWithTimeout(fetchImpl, targetUrl, { method: "HEAD" }, timeoutMs);
+  if (response.status !== 200) {
+    throw new Error(`HEAD / returned HTTP ${response.status} (expected 200)`);
+  }
+
+  const contentType = response.headers.get("content-type") ?? "";
+  if (!contentType.toLowerCase().includes("text/html")) {
+    throw new Error(`HEAD / expected text/html content-type, got ${JSON.stringify(contentType)}`);
+  }
+
+  return { status: response.status, contentType };
+}
+
+export async function verifyServerEndpoints(
+  baseUrl,
+  { fetchImpl = globalThis.fetch, timeoutMs = DEFAULT_REMOTE_TIMEOUT_MS } = {},
+) {
+  const health = await checkJsonHealthEndpoint(fetchImpl, baseUrl, "/api/health", timeoutMs);
+  const ready = await checkJsonHealthEndpoint(fetchImpl, baseUrl, "/api/ready", timeoutMs);
+  const root = await checkRootHeadEndpoint(fetchImpl, baseUrl, timeoutMs);
+  return { health, ready, root };
+}
+
+export async function verifyWithRetries(
+  baseUrl,
+  {
+    retries = DEFAULT_REMOTE_RETRIES,
+    retryDelayMs = DEFAULT_REMOTE_RETRY_DELAY_MS,
+    timeoutMs = DEFAULT_REMOTE_TIMEOUT_MS,
+    fetchImpl = globalThis.fetch,
+    sleep = delay,
+    logger = console,
+    abortCheck = null,
+  } = {},
+) {
+  let lastError = null;
+
+  for (let attempt = 1; attempt <= retries; attempt += 1) {
+    if (abortCheck) {
+      abortCheck();
+    }
+
+    try {
+      const result = await verifyServerEndpoints(baseUrl, { fetchImpl, timeoutMs });
+      return { attempts: attempt, ...result };
+    } catch (err) {
+      lastError = err instanceof Error ? err : new Error(String(err));
+      if (abortCheck) {
+        abortCheck();
+      }
+      if (attempt < retries) {
+        logger.log(
+          `[smoke-check] Attempt ${attempt}/${retries} failed for ${baseUrl}: ${lastError.message}; retrying in ${retryDelayMs}ms...`,
+        );
+        await sleep(retryDelayMs);
+      }
+    }
+  }
+
+  throw new Error(
+    `Smoke check failed for ${baseUrl} after ${retries} attempt(s): ${lastError?.message ?? "unknown error"}`,
+  );
+}
+
+async function terminateChildProcess(child) {
+  if (child.exitCode !== null || child.signalCode !== null) {
+    return;
+  }
+
+  await new Promise((resolveExit) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      clearTimeout(forceKillTimer);
+      resolveExit();
+    };
+
+    child.once("exit", finish);
+    child.once("close", finish);
+
+    const forceKillTimer = setTimeout(() => {
+      if (child.exitCode === null && child.signalCode === null) {
+        try {
+          child.kill("SIGKILL");
+        } catch {
+          // benign-catch: child process may have exited between check and kill
+        }
+      }
+      finish();
+    }, SHUTDOWN_GRACE_MS);
+    forceKillTimer.unref();
+
+    try {
+      child.kill("SIGTERM");
+    } catch {
+      // benign-catch: child process may already have exited
+      finish();
+    }
+  });
+}
+
+export async function runLocalSmokeCheck({
+  serverEntry = DEFAULT_SERVER_ENTRY,
+  retries = DEFAULT_LOCAL_RETRIES,
+  retryDelayMs = DEFAULT_LOCAL_RETRY_DELAY_MS,
+  timeoutMs = DEFAULT_LOCAL_TIMEOUT_MS,
+  fetchImpl = globalThis.fetch,
+  sleep = delay,
+  logger = console,
+} = {}) {
+  if (!existsSync(serverEntry)) {
+    throw new Error(
+      `Compiled server entrypoint not found at ${serverEntry}. Run "npm run build" first.`,
+    );
+  }
+
+  const port = await allocateEphemeralPort("127.0.0.1");
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  let stdoutBuffer = "";
+  let stderrBuffer = "";
+  let exitInfo = null;
+  let spawnError = null;
+
+  const child = spawn(process.execPath, [serverEntry], {
+    cwd: REPO_ROOT,
+    env: {
+      ...process.env,
+      PORT: String(port),
+    },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+
+  child.stdout?.on("data", (chunk) => {
+    stdoutBuffer = appendCapped(stdoutBuffer, chunk.toString("utf8"));
+  });
+  child.stderr?.on("data", (chunk) => {
+    stderrBuffer = appendCapped(stderrBuffer, chunk.toString("utf8"));
+  });
+  child.once("error", (err) => {
+    spawnError = err;
+  });
+  child.once("exit", (code, signal) => {
+    exitInfo = { code, signal };
+  });
+
+  const handleSignal = (signal) => {
+    try {
+      child.kill("SIGTERM");
+    } catch {
+      // benign-catch: child process may already have exited during signal forwarding
+    }
+    process.exitCode = signal === "SIGINT" ? 130 : 143;
+  };
+
+  process.once("SIGINT", handleSignal);
+  process.once("SIGTERM", handleSignal);
+
+  const formatChildOutput = () => {
+    const parts = [];
+    if (stderrBuffer.trim()) {
+      parts.push(`stderr:\n${stderrBuffer.trim()}`);
+    }
+    if (stdoutBuffer.trim()) {
+      parts.push(`stdout:\n${stdoutBuffer.trim()}`);
+    }
+    return parts.length > 0 ? `\n${parts.join("\n")}` : "";
+  };
+
+  const abortIfChildExited = () => {
+    if (spawnError) {
+      throw new Error(
+        `Failed to spawn server process: ${spawnError.message}${formatChildOutput()}`,
+      );
+    }
+    if (exitInfo !== null) {
+      throw new Error(
+        `Server process exited prematurely (code=${String(exitInfo.code)}, signal=${String(exitInfo.signal)})${formatChildOutput()}`,
+      );
+    }
+  };
+
+  try {
+    logger.log(`[smoke-check] Starting compiled server on ${baseUrl} (${serverEntry})`);
+    const result = await verifyWithRetries(baseUrl, {
+      retries,
+      retryDelayMs,
+      timeoutMs,
+      fetchImpl,
+      sleep,
+      logger,
+      abortCheck: abortIfChildExited,
+    });
+    logger.log(
+      `[smoke-check] Passed local smoke check on ${baseUrl} in ${result.attempts} attempt(s) (GET /api/health, GET /api/ready, HEAD / -> ${result.root.contentType})`,
+    );
+    return { mode: "local", baseUrl, ...result };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    throw new Error(`${message}${formatChildOutput()}`);
+  } finally {
+    process.removeListener("SIGINT", handleSignal);
+    process.removeListener("SIGTERM", handleSignal);
+    await terminateChildProcess(child);
+  }
+}
+
+export async function runSmokeCheck(options = {}) {
+  const {
+    url = null,
+    serverEntry = DEFAULT_SERVER_ENTRY,
+    retries,
+    retryDelayMs,
+    timeoutMs,
+    fetchImpl = globalThis.fetch,
+    sleep = delay,
+    logger = console,
+  } = options;
+
+  if (url !== null) {
+    const baseUrl = normalizeBaseUrl(url);
+    const result = await verifyWithRetries(baseUrl, {
+      retries: retries ?? DEFAULT_REMOTE_RETRIES,
+      retryDelayMs: retryDelayMs ?? DEFAULT_REMOTE_RETRY_DELAY_MS,
+      timeoutMs: timeoutMs ?? DEFAULT_REMOTE_TIMEOUT_MS,
+      fetchImpl,
+      sleep,
+      logger,
+    });
+    logger.log(
+      `[smoke-check] Passed remote smoke check on ${baseUrl} in ${result.attempts} attempt(s) (GET /api/health, GET /api/ready, HEAD / -> ${result.root.contentType})`,
+    );
+    return { mode: "remote", baseUrl, ...result };
+  }
+
+  return await runLocalSmokeCheck({
+    serverEntry,
+    retries: retries ?? DEFAULT_LOCAL_RETRIES,
+    retryDelayMs: retryDelayMs ?? DEFAULT_LOCAL_RETRY_DELAY_MS,
+    timeoutMs: timeoutMs ?? DEFAULT_LOCAL_TIMEOUT_MS,
+    fetchImpl,
+    sleep,
+    logger,
+  });
+}
+
+const isMainModule =
+  process.argv[1] !== undefined &&
+  resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url));
+
+if (isMainModule) {
+  try {
+    const options = parseCliArgs(process.argv.slice(2));
+    await runSmokeCheck(options);
+  } catch (err) {
+    console.error(`[smoke-check] ERROR: ${err instanceof Error ? err.message : String(err)}`);
+    process.exitCode = 1;
+  }
+}

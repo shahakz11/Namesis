@@ -12,6 +12,7 @@
     "build": "tsc --noEmit && vite build && tsc -p tsconfig.server.json",
     "build:deploy": "npm test && npm run build",
     "start": "node dist-server/server/index.js",
+    "smoke:server": "node scripts/smoke-check-server.mjs",
     "preview": "vite preview",
     "test": "vitest run",
     "test:watch": "vitest",
