@@ -5,7 +5,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getCountryMeta } from "@/data/countryMeta";
-import { __resetLoadedNamesDbForTests } from "@/data/namesMeta";
+import { __resetLoadedNamesDbForTests, registerLoadedNamesDb } from "@/data/namesMeta";
 import * as engine from "@/engine";
 import {
   createRoomState,
@@ -664,7 +664,7 @@ describe("Country setting, validation, selectors, LTR input, and dynamic dataset
       expect(modal.element.textContent).toContain("בארה״ב");
       expect(modal.element.textContent).toContain("James");
       expect(modal.element.textContent).toContain("Calliope");
-      expect(modal.element.textContent).toContain("Zephaniah");
+      expect(modal.element.textContent).toContain("Methuselah");
       assertNoIsraelCbsCopy(modal.element.textContent, "How to Play modal in USA mode");
       modal.close();
     });
@@ -1010,8 +1010,30 @@ describe("Country setting, validation, selectors, LTR input, and dynamic dataset
       const exampleNames = Array.from(
         modal.element.querySelectorAll<HTMLElement>('div[dir="ltr"][lang="en"]'),
       ).map((node) => node.textContent);
-      expect(exampleNames).toEqual(["James", "Calliope", "Zephaniah"]);
+      expect(exampleNames).toEqual(["James", "Calliope", "Methuselah"]);
       modal.close();
+    });
+
+    it("reads live US dataset counts from getLoadedNamesDb('US') in openHowToPlayModal when loaded and falls back cleanly when unloaded", () => {
+      __resetLoadedNamesDbForTests("US");
+
+      const unloadedModal = openHowToPlayModal(root, undefined, "US");
+      expect(unloadedModal.element.textContent).toContain("5,274,520");
+      expect(unloadedModal.element.textContent).toContain("6,098");
+      expect(unloadedModal.element.textContent).toContain("5");
+      unloadedModal.close();
+
+      registerLoadedNamesDb("US", {
+        James: 5_300_001,
+        Calliope: 6_123,
+        Methuselah: 7,
+      });
+
+      const loadedModal = openHowToPlayModal(root, undefined, "US");
+      expect(loadedModal.element.textContent).toContain("5,300,001");
+      expect(loadedModal.element.textContent).toContain("6,123");
+      expect(loadedModal.element.textContent).toContain("7");
+      loadedModal.close();
     });
   });
 
