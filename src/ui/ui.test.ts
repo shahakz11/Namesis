@@ -16889,10 +16889,11 @@ describe("Read-Only Spectator Mode", () => {
     });
   });
 
-  it("renders watch-only Input screen for spectators with no guess input or submit button", () => {
+  it("renders local shadow play-along form for spectators and mid-round joiners with zero transport calls, live validation, lock/edit, and pause/timer disabling", () => {
     const room = createRoomState("WATCH", { hostPlays: true, roundDurationSec: 30 });
     room.phase = "input";
-    room.round = 1;
+    room.round = 2;
+    room.constraint = "starts_alef";
     room.roundRemainingMs = 24000;
     room.players = {
       host_WATCH: makePlayer({ id: "host_WATCH", nickname: "מארח", isHost: true }),
@@ -16903,8 +16904,9 @@ describe("Read-Only Spectator Mode", () => {
     };
     room.submittedPlayerIds = ["p_1"];
 
+    const onSubmitGuess = vi.fn(() => false);
     const inputView = createInputScreen(room, "spectator", "spec_1", {
-      onSubmitGuess: vi.fn(() => false),
+      onSubmitGuess,
       onFinishRoundEarly: vi.fn(),
       onKickPlayer: vi.fn(),
     });
@@ -16912,12 +16914,188 @@ describe("Read-Only Spectator Mode", () => {
 
     const watchCard = root.querySelector<HTMLElement>("#spectator-watch-card");
     expect(watchCard).not.toBeNull();
-    expect(watchCard?.textContent).toContain("מצב צפייה");
+    expect(watchCard?.dataset["shadowPlayAlong"]).toBe("true");
+    // Must not render scored player input or submit button
     expect(root.querySelector("#inp-guess")).toBeNull();
     expect(root.querySelector("#btn-submit-guess")).toBeNull();
     expect(root.querySelector("#timer-seconds")).not.toBeNull();
 
+    const shadowInput = root.querySelector<HTMLInputElement>("#inp-shadow-guess")!;
+    const lockBtn = root.querySelector<HTMLButtonElement>("#btn-lock-shadow-guess")!;
+    const feedback = root.querySelector<HTMLElement>("#shadow-live-feedback")!;
+    expect(shadowInput).not.toBeNull();
+    expect(lockBtn).not.toBeNull();
+
+    // Live spoiler-free rule validation: non-alef name shows warning/blocked state
+    shadowInput.value = "דניאל";
+    shadowInput.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(feedback.hidden).toBe(false);
+    expect(lockBtn.getAttribute("aria-disabled")).toBe("true");
+
+    // Valid rule name enables lock button
+    shadowInput.value = "אבישג";
+    shadowInput.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(lockBtn.getAttribute("aria-disabled")).toBeNull();
+
+    // Locking saves locally and NEVER invokes onSubmitGuess / network transport
+    watchCard?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    expect(onSubmitGuess).not.toHaveBeenCalled();
+    expect(root.querySelector<HTMLElement>("#shadow-locked-guess-value")?.textContent).toBe(
+      "אבישג",
+    );
+
+    // Edit locked shadow guess
+    const editBtn = root.querySelector<HTMLButtonElement>("#btn-edit-shadow-guess")!;
+    expect(editBtn).not.toBeNull();
+    editBtn.click();
+    const editInput = root.querySelector<HTMLInputElement>("#inp-shadow-guess")!;
+    expect(editInput.value).toBe("אבישג");
+    editInput.value = "אוריאל";
+    editInput.dispatchEvent(new Event("input", { bubbles: true }));
+    root
+      .querySelector<HTMLFormElement>("#spectator-watch-card")
+      ?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    expect(onSubmitGuess).not.toHaveBeenCalled();
+    expect(root.querySelector<HTMLElement>("#shadow-locked-guess-value")?.textContent).toBe(
+      "אוריאל",
+    );
+
+    // Disables edit/input when paused, at 0s, or finalizing
+    inputView.patchRoom({ ...room, isPaused: true });
+    expect(root.querySelector<HTMLButtonElement>("#btn-edit-shadow-guess")?.disabled).toBe(true);
+    inputView.patchRoom({ ...room, isPaused: false });
+    expect(root.querySelector<HTMLButtonElement>("#btn-edit-shadow-guess")?.disabled).toBe(false);
+    inputView.updateTimer(0, 30_000);
+    expect(root.querySelector<HTMLButtonElement>("#btn-edit-shadow-guess")?.disabled).toBe(true);
+    inputView.updateTimer(10_000, 30_000);
+    inputView.patchRoom({ ...room, phase: "finalizing", isFinalizingRound: true });
+    expect(root.querySelector<HTMLButtonElement>("#btn-edit-shadow-guess")?.disabled).toBe(true);
+
     inputView.dispose();
+    root.replaceChildren();
+
+    // Mid-round joiner also gets shadow play-along practice form with zero transport calls
+    const midRoundRoom = createRoomState("MIDR1", { hostPlays: true, roundDurationSec: 30 });
+    midRoundRoom.phase = "input";
+    midRoundRoom.round = 1;
+    midRoundRoom.roundRemainingMs = 20000;
+    midRoundRoom.players = {
+      host_MIDR1: makePlayer({ id: "host_MIDR1", nickname: "מארח", isHost: true }),
+      p_mid: makePlayer({ id: "p_mid", nickname: "מאחר", joinedMidRound: true }),
+    };
+    const midSubmitSpy = vi.fn(() => false);
+    const midView = createInputScreen(midRoundRoom, "player", "p_mid", {
+      onSubmitGuess: midSubmitSpy,
+      onFinishRoundEarly: vi.fn(),
+      onKickPlayer: vi.fn(),
+    });
+    root.appendChild(midView.element);
+    expect(root.querySelector("#mid-round-shadow-card")).not.toBeNull();
+    const midShadowInput = root.querySelector<HTMLInputElement>("#inp-shadow-guess")!;
+    midShadowInput.value = "תמר";
+    midShadowInput.dispatchEvent(new Event("input", { bubbles: true }));
+    root
+      .querySelector<HTMLFormElement>("#mid-round-shadow-card")
+      ?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    expect(midSubmitSpy).not.toHaveBeenCalled();
+    expect(root.querySelector<HTMLElement>("#shadow-locked-guess-value")?.textContent).toBe("תמר");
+    midView.dispose();
+  });
+
+  it("renders local shadow comparison card on Results when spectator locked a shadow guess, and omits it when none was locked", async () => {
+    const room = createRoomState("SHDR1", { hostPlays: true, roundDurationSec: 30 });
+    room.phase = "results";
+    room.round = 1;
+    room.constraint = "none";
+    room.players = {
+      host_SHDR1: makePlayer({ id: "host_SHDR1", nickname: "מארח", isHost: true, score: 100 }),
+      p_1: makePlayer({ id: "p_1", nickname: "יעל", score: 70 }),
+    };
+    room.spectators = {
+      spec_1: { id: "spec_1", nickname: "צופה", connected: true, joinedAt: 100 },
+    };
+    room.roundResults[1] = [
+      {
+        playerId: "host_SHDR1",
+        nickname: "מארח",
+        submittedName: "דניאל",
+        canonicalName: "דניאל",
+        count: 45000,
+        status: "valid",
+        rank: 1,
+        basePoints: 100,
+        rarityBonus: 0,
+        points: 100,
+        rarityTier: "mainstream",
+        rarityPct: 20,
+        source: "local_db",
+      },
+      {
+        playerId: "p_1",
+        nickname: "יעל",
+        submittedName: "נועה",
+        canonicalName: "נועה",
+        count: 55000,
+        status: "valid",
+        rank: 2,
+        basePoints: 70,
+        rarityBonus: 0,
+        points: 70,
+        rarityTier: "mainstream",
+        rarityPct: 15,
+        source: "local_db",
+      },
+    ];
+
+    // 1. Without a locked shadow guess -> standard Results screen with no shadow card
+    sessionStorage.clear();
+    const emptyResView = createResultsScreen(room, "spectator", "spec_1", new Map(), {
+      onNextRound: vi.fn(),
+      onPlayCue: vi.fn(),
+    });
+    root.appendChild(emptyResView.element);
+    expect(root.querySelector("#shadow-results-card")).toBeNull();
+    emptyResView.dispose();
+    root.replaceChildren();
+
+    // 2. Lock a shadow guess via input screen, then mount Results screen
+    const inputRoom = { ...room, phase: "input" as const, roundRemainingMs: 15000 };
+    const inputView = createInputScreen(inputRoom, "spectator", "spec_1", {
+      onSubmitGuess: vi.fn(() => false),
+      onFinishRoundEarly: vi.fn(),
+      onKickPlayer: vi.fn(),
+    });
+    root.appendChild(inputView.element);
+    const shadowInp = root.querySelector<HTMLInputElement>("#inp-shadow-guess")!;
+    shadowInp.value = "דניאל";
+    shadowInp.dispatchEvent(new Event("input", { bubbles: true }));
+    root
+      .querySelector<HTMLFormElement>("#spectator-watch-card")
+      ?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    inputView.dispose();
+    root.replaceChildren();
+
+    const resultsView = createResultsScreen(room, "spectator", "spec_1", new Map(), {
+      onNextRound: vi.fn(),
+      onPlayCue: vi.fn(),
+    });
+    root.appendChild(resultsView.element);
+
+    // Wait for async local evaluation to populate `#shadow-results-card`
+    await vi.waitFor(() => {
+      const card = root.querySelector<HTMLElement>("#shadow-results-card");
+      expect(card).not.toBeNull();
+      expect(card?.dataset["shadowStatus"]).toBe("duplicate");
+    });
+
+    // Duplicate collision notice names the active player who picked דניאל
+    const dupNotice = root.querySelector<HTMLElement>("#shadow-duplicate-notice");
+    expect(dupNotice?.textContent).toContain("מארח");
+    // Official roundResults and leaderboard scores remain untouched
+    expect(room.roundResults[1]).toHaveLength(2);
+    expect(room.players["host_SHDR1"]?.score).toBe(100);
+
+    resultsView.dispose();
   });
 
   it("enforces allowSpectators toggle, kick blocklist, locked-room spectating, and updates persistent header spectator badge", async () => {

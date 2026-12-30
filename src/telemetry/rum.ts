@@ -14,18 +14,18 @@
  */
 
 import type { CountryCode } from "@/engine/normalize";
+import { nowRelativeMs, sendTelemetryPayload } from "@/telemetry/transport";
 import {
-  __registerRumRecorders,
-  __resetRumStateForTests,
+  __resetRumScreenPhaseForTests,
   formatRumScreenPhase,
   getRumScreenPhase,
   type RumScreenPhase,
   recordChunkLoad,
   recordShardFetch,
+  setRumRecorders,
   setRumScreenPhase,
   VALID_SCREEN_PHASES,
-} from "@/telemetry/rumState";
-import { nowRelativeMs, sendTelemetryPayload } from "@/telemetry/transport";
+} from "./rumState";
 
 export {
   formatRumScreenPhase,
@@ -563,7 +563,7 @@ export function initRumTelemetry(options: RumInitOptions = {}): () => void {
     disposed: false,
   };
   activeState = state;
-  __registerRumRecorders({
+  setRumRecorders({
     recordChunkLoad: recordChunkLoadImpl,
     recordShardFetch: recordShardFetchImpl,
   });
@@ -633,7 +633,7 @@ export function initRumTelemetry(options: RumInitOptions = {}): () => void {
     }
     if (activeState === state) {
       activeState = null;
-      __registerRumRecorders(null);
+      setRumRecorders(null);
     }
     if (activeCleanup === dispose) {
       activeCleanup = null;
@@ -652,5 +652,5 @@ export function __resetRumForTests(): void {
   activeCleanup?.();
   activeCleanup = null;
   activeState = null;
-  __resetRumStateForTests();
+  __resetRumScreenPhaseForTests();
 }

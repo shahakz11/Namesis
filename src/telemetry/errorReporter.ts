@@ -11,8 +11,8 @@
  * - Never throws, blocks rendering, or delays recovery UI.
  */
 
-import { getRumScreenPhase, type RumScreenPhase } from "@/telemetry/rumState";
 import { nowRelativeMs, sendTelemetryPayload } from "@/telemetry/transport";
+import { getRumScreenPhase, type RumScreenPhase } from "./rumState";
 
 export type TelemetryErrorKind =
   "error" | "unhandledrejection" | "preload_error" | "mount_error" | "boot_timeout";

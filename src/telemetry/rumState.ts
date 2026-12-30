@@ -1,10 +1,7 @@
 /**
- * Lightweight zero-dependency screen-phase tracker and recorder bridge for
- * Real User Monitoring (RUM).
- *
- * Kept separate from `src/telemetry/rum.ts` so the full RUM collector (and its
- * `web-vitals` loader) stays out of the initial entry bundle until RUM is
- * initialized after mount.
+ * Lightweight shared RUM screen-phase state and no-op-until-initialized event
+ * recorder hooks so the initial landing bundle does not need to eagerly load
+ * the full RUM collector (`src/telemetry/rum.ts`).
  */
 
 import type { CountryCode } from "@/engine/normalize";
@@ -29,7 +26,7 @@ export const VALID_SCREEN_PHASES: ReadonlySet<string> = new Set<RumScreenPhase>(
   "room:podium",
 ]);
 
-export interface RumRecorderHooks {
+export interface RumRecorders {
   readonly recordChunkLoad: (chunk: string, durationMs: number, outcome: "ok" | "error") => void;
   readonly recordShardFetch: (
     country: CountryCode,
@@ -40,7 +37,7 @@ export interface RumRecorderHooks {
 }
 
 let currentPhase: RumScreenPhase = "home";
-let activeRecorders: RumRecorderHooks | null = null;
+let activeRecorders: RumRecorders | null = null;
 
 export function formatRumScreenPhase(screen: AppScreen, phase?: RoundPhase | null): RumScreenPhase {
   if (screen === "room" && phase) {
@@ -60,12 +57,12 @@ export function getRumScreenPhase(): RumScreenPhase {
   return currentPhase;
 }
 
+export function setRumRecorders(recorders: RumRecorders | null): void {
+  activeRecorders = recorders;
+}
+
 export function recordChunkLoad(chunk: string, durationMs: number, outcome: "ok" | "error"): void {
-  try {
-    activeRecorders?.recordChunkLoad(chunk, durationMs, outcome);
-  } catch {
-    // benign-catch: RUM telemetry must never throw
-  }
+  activeRecorders?.recordChunkLoad(chunk, durationMs, outcome);
 }
 
 export function recordShardFetch(
@@ -74,18 +71,10 @@ export function recordShardFetch(
   outcome: "ok" | "http_error" | "network_error",
   httpStatus?: number,
 ): void {
-  try {
-    activeRecorders?.recordShardFetch(country, durationMs, outcome, httpStatus);
-  } catch {
-    // benign-catch: RUM telemetry must never throw
-  }
+  activeRecorders?.recordShardFetch(country, durationMs, outcome, httpStatus);
 }
 
-export function __registerRumRecorders(hooks: RumRecorderHooks | null): void {
-  activeRecorders = hooks;
-}
-
-export function __resetRumStateForTests(): void {
-  activeRecorders = null;
+export function __resetRumScreenPhaseForTests(): void {
   currentPhase = "home";
+  activeRecorders = null;
 }
