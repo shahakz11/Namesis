@@ -23,7 +23,6 @@ import {
   RefreshCw,
   Settings,
   Share2,
-  TriangleAlert,
   UserPlus,
   Users,
   Wifi,
@@ -96,6 +95,10 @@ import {
   getAvatarPickerLoadErrorMessage,
 } from "../components/avatarControlGroup";
 import type { AvatarPickerView } from "../components/avatarPicker";
+import {
+  type BlockedPlayerInfo,
+  createBlockedPlayersListController,
+} from "../components/blockedPlayersList";
 import { createInvitePanel } from "../components/invitePanel";
 import {
   createKickConfirmationController,
@@ -131,11 +134,7 @@ function formatPlayersHeading(count: number, maxPlayers?: number): string {
     : t("lobby.playersHeading", { count });
 }
 
-export interface BlockedPlayerInfo {
-  playerId: string;
-  nickname: string;
-  expiresAt: number;
-}
+export type { BlockedPlayerInfo } from "../components/blockedPlayersList";
 
 interface HostNickInputOptions {
   className: string;
@@ -510,24 +509,6 @@ export function createLobbyScreen(
   let isEditingGuestNick = false;
   let guestNickDraft = "";
   let guestNickError: string | null = null;
-  let currentBlockedPlayers: BlockedPlayerInfo[] = [...(options?.blockedPlayers ?? [])];
-  let blockedRefreshTimer: number | null = null;
-
-  const clearBlockedRefreshTimer = (): void => {
-    if (blockedRefreshTimer !== null && typeof window !== "undefined") {
-      window.clearTimeout(blockedRefreshTimer);
-      blockedRefreshTimer = null;
-    }
-  };
-
-  const formatBlockedRemainingLabel = (expiresAt: number, now: number): string => {
-    const remainingMs = Math.max(0, expiresAt - now);
-    const remainingMin = Math.ceil(remainingMs / 60_000);
-    if (remainingMin <= 1) {
-      return remainingMs <= 45_000 ? t("lobby.blocked.lessThanMin") : t("lobby.blocked.oneMin");
-    }
-    return t("lobby.blocked.manyMins", { mins: remainingMin });
-  };
 
   const blockedPlayersBanner = el("div", {
     id: "lobby-blocked-players-banner",
@@ -539,121 +520,48 @@ export function createLobbyScreen(
     },
   });
 
-  const renderBlockedPlayersBanner = (): void => {
-    clearBlockedRefreshTimer();
-    if (!isHost || soloMode) {
-      blockedPlayersBanner.hidden = true;
-      blockedPlayersBanner.replaceChildren();
-      return;
-    }
-
-    const now = Date.now();
-    const active = currentBlockedPlayers.filter((entry) => entry.expiresAt > now);
-    currentBlockedPlayers = active;
-
-    if (active.length === 0) {
+  const blockedPlayersController = createBlockedPlayersListController({
+    initialBlockedPlayers: options?.blockedPlayers ?? [],
+    variant: "banner",
+    unblockAllButtonId: "btn-unblock-all-players",
+    maxRefreshMs: 15_000,
+    minRefreshMs: 0,
+    onEmpty: () => {
       if (!blockedPlayersBanner.hidden) {
         transferFocusIfContained(blockedPlayersBanner, playerCountHeading);
       }
       blockedPlayersBanner.hidden = true;
       blockedPlayersBanner.replaceChildren();
+    },
+    onRender: (headerRow, rowsList) => {
+      blockedPlayersBanner.hidden = false;
+      replaceChildrenPreservingFocus(
+        blockedPlayersBanner,
+        el("div", { className: "space-y-2" }, headerRow, rowsList),
+        {
+          itemSelector: "button[data-unblock-player-id]",
+          fallbacks: [playerCountHeading],
+        },
+      );
+    },
+    onUnblockPlayer: callbacks.onUnblockPlayer,
+    onUnblockAllPlayers: callbacks.onUnblockAllPlayers,
+  });
+
+  const renderBlockedPlayersBanner = (blockedPlayers?: readonly BlockedPlayerInfo[]): void => {
+    if (!isHost || soloMode) {
+      blockedPlayersController.dispose();
+      blockedPlayersBanner.hidden = true;
+      blockedPlayersBanner.replaceChildren();
       return;
     }
-
-    const headerActions =
-      active.length >= 2 && callbacks.onUnblockAllPlayers
-        ? el(
-            "button",
-            {
-              id: "btn-unblock-all-players",
-              className:
-                "min-h-[44px] px-3 rounded-full bg-amber-400/15 hover:bg-amber-400/25 border border-amber-400/35 text-amber-200 font-bold text-xs active:scale-95 transition shrink-0 inline-flex items-center justify-center whitespace-nowrap",
-              attrs: {
-                type: "button",
-                "aria-label": t("lobby.blocked.unblockAllAria"),
-              },
-              on: {
-                click: () => {
-                  callbacks.onUnblockAllPlayers?.();
-                },
-              },
-            },
-            t("lobby.blocked.unblockAll"),
-          )
-        : null;
-
-    const headerRow = el(
-      "div",
-      { className: "flex items-center justify-between gap-2" },
-      el(
-        "div",
-        { className: "flex items-center gap-1.5 min-w-0" },
-        icon(TriangleAlert, "w-4 h-4 text-amber-400 shrink-0"),
-        el("span", {
-          className: "text-xs font-bold text-amber-300",
-          text: t("lobby.blocked.heading", { count: active.length }),
-        }),
-      ),
-      headerActions,
-    );
-
-    const rowsList = el(
-      "ul",
-      { className: "space-y-1.5" },
-      ...active.map((entry) =>
-        el(
-          "li",
-          {
-            className: "flex items-center justify-between gap-2",
-            dataset: { blockedPlayerId: entry.playerId },
-          },
-          el("span", {
-            className: "text-xs font-medium text-amber-100/90 truncate ps-5",
-            text: `${entry.nickname} · ${formatBlockedRemainingLabel(entry.expiresAt, now)}`,
-          }),
-          el(
-            "button",
-            {
-              className:
-                "min-h-[44px] px-3.5 rounded-full bg-amber-400/20 hover:bg-amber-400/30 border border-amber-400/40 text-amber-200 font-bold text-xs active:scale-95 transition shrink-0 inline-flex items-center justify-center whitespace-nowrap",
-              attrs: {
-                type: "button",
-                "aria-label": t("lobby.blocked.unblockAria", { nickname: entry.nickname }),
-              },
-              dataset: { unblockPlayerId: entry.playerId },
-              on: {
-                click: () => {
-                  callbacks.onUnblockPlayer?.(entry.playerId);
-                },
-              },
-            },
-            t("lobby.blocked.unblock"),
-          ),
-        ),
-      ),
-    );
-
-    blockedPlayersBanner.hidden = false;
-    replaceChildrenPreservingFocus(
-      blockedPlayersBanner,
-      el("div", { className: "space-y-2" }, headerRow, rowsList),
-      {
-        itemSelector: "button[data-unblock-player-id]",
-        fallbacks: [playerCountHeading],
-      },
-    );
-
-    const soonestExpiryMs = Math.min(...active.map((entry) => Math.max(0, entry.expiresAt - now)));
-    if (typeof window !== "undefined") {
-      blockedRefreshTimer = window.setTimeout(
-        () => {
-          blockedRefreshTimer = null;
-          if (!disposed) {
-            renderBlockedPlayersBanner();
-          }
-        },
-        Math.min(soonestExpiryMs + 50, 15_000),
-      );
+    if (disposed) {
+      return;
+    }
+    if (blockedPlayers !== undefined) {
+      blockedPlayersController.update(blockedPlayers);
+    } else {
+      blockedPlayersController.render();
     }
   };
 
@@ -3519,16 +3427,13 @@ export function createLobbyScreen(
     nextRelayFailoverActive?: boolean,
   ): void => {
     currentRoom = room;
-    if (blockedPlayers !== undefined) {
-      currentBlockedPlayers = [...blockedPlayers];
-    }
     if (nextRelayFailoverActive !== undefined) {
       relayFailoverActive = nextRelayFailoverActive;
       if (autoFailoverPillRef) {
         autoFailoverPillRef.hidden = !relayFailoverActive;
       }
     }
-    renderBlockedPlayersBanner();
+    renderBlockedPlayersBanner(blockedPlayers);
 
     if (!soloMode) {
       invitePanel?.update(
@@ -3890,7 +3795,7 @@ export function createLobbyScreen(
         document.documentElement.style.removeProperty(SCROLL_PADDING_BOTTOM_VAR);
       }
       flushHostNickChange();
-      clearBlockedRefreshTimer();
+      blockedPlayersController.dispose();
       if (customPresetCopiedTimer !== null) {
         window.clearTimeout(customPresetCopiedTimer);
         customPresetCopiedTimer = null;
