@@ -1,6 +1,6 @@
 import { readFile, stat } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { extname, join, normalize, resolve } from "node:path";
+import { extname, join, normalize, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { brotliCompress, gzip, constants as zlibConstants } from "node:zlib";
@@ -68,6 +68,7 @@ const ROOT_IMAGE_ASSETS: ReadonlySet<string> = new Set([
   "/icon-512.png",
   "/apple-touch-icon.png",
   "/og-image.jpg",
+  "/og-image.png",
   "/og-image.svg",
 ]);
 
@@ -190,9 +191,25 @@ function appendVaryAcceptEncoding(res: ServerResponse): void {
   }
 }
 
+export interface StaticFileStat {
+  isFile(): boolean;
+  readonly size: number;
+  readonly mtimeMs: number;
+  readonly mtime: Date;
+}
+
+export interface StaticAssetMetadata {
+  readonly etag: string;
+  readonly lastModified: string;
+  readonly mtimeMs: number;
+}
+
 interface StaticCacheEntry {
   readonly raw: Buffer;
   readonly compressible: boolean;
+  readonly etag: string;
+  readonly lastModified: string;
+  readonly mtimeMs: number;
   br?: Buffer | null;
   gzip?: Buffer | null;
   brPending?: Promise<Buffer | null>;
@@ -226,10 +243,18 @@ export class StaticAssetCache {
     return entry;
   }
 
-  set(key: string, raw: Buffer, compressible: boolean): StaticCacheEntry {
+  set(
+    key: string,
+    raw: Buffer,
+    compressible: boolean,
+    metadata?: StaticAssetMetadata,
+  ): StaticCacheEntry {
     const entry: StaticCacheEntry = {
       raw,
       compressible,
+      etag: metadata?.etag ?? "",
+      lastModified: metadata?.lastModified ?? "",
+      mtimeMs: metadata?.mtimeMs ?? 0,
       totalBytes: raw.byteLength,
     };
 
@@ -334,10 +359,7 @@ function applySecurityHeaders(res: ServerResponse): void {
   res.setHeader("X-Content-Type-Options", "nosniff");
   res.setHeader("X-Frame-Options", "DENY");
   res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
-  res.setHeader(
-    "Permissions-Policy",
-    "camera=(), microphone=(), geolocation=(), interest-cohort=()",
-  );
+  res.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
 }
 
 export const DEFAULT_MAX_BODY_BYTES = 16 * 1024; // 16 KiB
@@ -568,7 +590,19 @@ function sendApiNotFound(req: IncomingMessage, res: ServerResponse): void {
   res.end(JSON.stringify({ ok: false, error: "NOT_FOUND" }));
 }
 
-function sendCrawlFileNotFound(req: IncomingMessage, res: ServerResponse): void {
+function sendBadRequest(req: IncomingMessage, res: ServerResponse): void {
+  applySecurityHeaders(res);
+  res.statusCode = 400;
+  res.setHeader("Content-Type", "text/plain; charset=utf-8");
+  res.setHeader("Cache-Control", "no-store");
+  if ((req.method ?? "GET").toUpperCase() === "HEAD") {
+    res.end();
+    return;
+  }
+  res.end("Bad Request");
+}
+
+function sendStaticFileNotFound(req: IncomingMessage, res: ServerResponse): void {
   applySecurityHeaders(res);
   res.statusCode = 404;
   res.setHeader("Content-Type", "text/plain; charset=utf-8");
@@ -580,14 +614,90 @@ function sendCrawlFileNotFound(req: IncomingMessage, res: ServerResponse): void 
   res.end("Not Found");
 }
 
+export function isPathWithinRoot(rootDir: string, candidatePath: string): boolean {
+  const resolvedRoot = resolve(rootDir);
+  const resolvedCandidate = resolve(candidatePath);
+  const rootPrefix = resolvedRoot.endsWith(sep) ? resolvedRoot : `${resolvedRoot}${sep}`;
+  return resolvedCandidate === resolvedRoot || resolvedCandidate.startsWith(rootPrefix);
+}
+
+function isNonSpaAssetPath(pathname: string): boolean {
+  return (
+    pathname === "/assets" ||
+    pathname.startsWith("/assets/") ||
+    pathname in EXPLICIT_CRAWL_CONTENT_TYPES ||
+    isServiceWorkerAsset(pathname) ||
+    extname(pathname) !== ""
+  );
+}
+
+function createWeakEtag(fileStat: StaticFileStat): string {
+  return `W/"${fileStat.size.toString(16)}-${Math.trunc(fileStat.mtimeMs).toString(16)}"`;
+}
+
+function stripWeakEtagPrefix(tag: string): string {
+  const trimmed = tag.trim();
+  return trimmed.startsWith("W/") || trimmed.startsWith("w/") ? trimmed.slice(2).trim() : trimmed;
+}
+
+function matchesIfNoneMatch(headerValue: string, etag: string): boolean {
+  const trimmed = headerValue.trim();
+  if (trimmed === "*") {
+    return true;
+  }
+  const target = stripWeakEtagPrefix(etag);
+  return trimmed.split(",").some((candidate) => stripWeakEtagPrefix(candidate) === target);
+}
+
+function isNotModified(req: IncomingMessage, etag: string, mtimeMs: number): boolean {
+  const ifNoneMatch = req.headers["if-none-match"];
+  if (typeof ifNoneMatch === "string" && ifNoneMatch.trim().length > 0) {
+    return matchesIfNoneMatch(ifNoneMatch, etag);
+  }
+  if (Array.isArray(ifNoneMatch) && ifNoneMatch.length > 0) {
+    return matchesIfNoneMatch(ifNoneMatch.join(","), etag);
+  }
+
+  const ifModifiedSince = req.headers["if-modified-since"];
+  if (typeof ifModifiedSince === "string" && ifModifiedSince.trim().length > 0) {
+    const sinceMs = Date.parse(ifModifiedSince);
+    if (!Number.isNaN(sinceMs)) {
+      const fileMtimeSecMs = Math.floor(mtimeMs / 1000) * 1000;
+      return fileMtimeSecMs <= sinceMs;
+    }
+  }
+
+  return false;
+}
+
+function getCacheControlForStaticFile(pathname: string, ext: string): string {
+  if (pathname.startsWith("/assets/")) {
+    return "public, max-age=31536000, immutable";
+  }
+  if (isServiceWorkerAsset(pathname) || ext === ".html") {
+    return "no-cache";
+  }
+  if (ROOT_IMAGE_ASSETS.has(pathname) || isScreenshotImageAsset(pathname)) {
+    return ROOT_IMAGE_CACHE_CONTROL;
+  }
+  if (pathname === "/manifest.webmanifest" || pathname in EXPLICIT_CRAWL_CONTENT_TYPES) {
+    return "public, max-age=3600";
+  }
+  return "public, max-age=3600";
+}
+
+type ReadFileFn = (filePath: string) => Promise<Buffer>;
+
 async function serveFile(
   req: IncomingMessage,
   res: ServerResponse,
   filePath: string,
   pathname: string,
   cache: StaticAssetCache,
-  readFileFn: AppServerFsOps["readFile"],
+  statFn: AppServerFsOps["stat"],
+  readFileFn: ReadFileFn,
   isHead = false,
+  existingStat?: StaticFileStat,
 ): Promise<void> {
   const ext = extname(filePath).toLowerCase();
   const contentType =
@@ -595,29 +705,54 @@ async function serveFile(
   const compressible = isCompressibleExtension(ext);
 
   let entry = cache.get(filePath);
-  if (!entry) {
-    const data = await readFileFn(filePath);
-    entry = cache.set(filePath, data, compressible);
+  let etag: string;
+  let lastModified: string;
+  let mtimeMs: number;
+  let rawSize: number;
+
+  if (entry) {
+    etag = entry.etag;
+    lastModified = entry.lastModified;
+    mtimeMs = entry.mtimeMs;
+    rawSize = entry.raw.byteLength;
+  } else {
+    const fileStat = existingStat ?? (await statFn(filePath));
+    etag = createWeakEtag(fileStat);
+    lastModified = fileStat.mtime.toUTCString();
+    mtimeMs = fileStat.mtimeMs;
+    rawSize = fileStat.size;
   }
 
   applySecurityHeaders(res);
+  res.setHeader("Cache-Control", getCacheControlForStaticFile(pathname, ext));
+  res.setHeader("ETag", etag);
+  res.setHeader("Last-Modified", lastModified);
+  if (compressible) {
+    appendVaryAcceptEncoding(res);
+  }
+
+  if (isNotModified(req, etag, mtimeMs)) {
+    res.statusCode = 304;
+    res.end();
+    return;
+  }
+
   res.setHeader("Content-Type", contentType);
 
-  if (pathname.startsWith("/assets/")) {
-    res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
-  } else if (isServiceWorkerAsset(pathname) || ext === ".html") {
-    res.setHeader("Cache-Control", "no-cache");
-  } else if (ROOT_IMAGE_ASSETS.has(pathname) || isScreenshotImageAsset(pathname)) {
-    res.setHeader("Cache-Control", ROOT_IMAGE_CACHE_CONTROL);
-  } else if (pathname === "/manifest.webmanifest" || pathname in EXPLICIT_CRAWL_CONTENT_TYPES) {
-    res.setHeader("Cache-Control", "public, max-age=3600");
-  } else {
-    res.setHeader("Cache-Control", "public, max-age=3600");
+  if (isHead && !entry) {
+    res.setHeader("Content-Length", String(rawSize));
+    res.statusCode = 200;
+    res.end();
+    return;
+  }
+
+  if (!entry) {
+    const data = await readFileFn(filePath);
+    entry = cache.set(filePath, data, compressible, { etag, lastModified, mtimeMs });
   }
 
   let body: Buffer = entry.raw;
   if (entry.compressible) {
-    appendVaryAcceptEncoding(res);
     const encoding = negotiateEncoding(req.headers["accept-encoding"]);
     if (encoding !== null) {
       const compressed = await cache.getCompressedVariant(filePath, entry, encoding);
@@ -630,6 +765,7 @@ async function serveFile(
 
   res.setHeader("Content-Length", String(body.byteLength));
   res.statusCode = 200;
+
   if (isHead) {
     res.end();
     return;
@@ -638,8 +774,8 @@ async function serveFile(
 }
 
 export interface AppServerFsOps {
-  readonly stat: (filePath: string) => Promise<{ isFile(): boolean }>;
-  readonly readFile: (filePath: string) => Promise<Buffer>;
+  readonly stat: (filePath: string) => Promise<StaticFileStat>;
+  readonly readFile: ReadFileFn;
 }
 
 export interface AppServerOptions {
@@ -647,6 +783,7 @@ export interface AppServerOptions {
   readonly staticCacheMaxBytes?: number;
   readonly apiCompressionThresholdBytes?: number;
   readonly fsOps?: AppServerFsOps;
+  readonly readFile?: ReadFileFn;
 }
 
 export function createAppServer(options?: AppServerOptions): Server {
@@ -657,12 +794,24 @@ export function createAppServer(options?: AppServerOptions): Server {
   const apiCompressionThresholdBytes =
     options?.apiCompressionThresholdBytes ?? DEFAULT_API_COMPRESSION_THRESHOLD_BYTES;
   const statFn = options?.fsOps?.stat ?? stat;
-  const readFileFn = options?.fsOps?.readFile ?? readFile;
+  const readFileFn: ReadFileFn = options?.fsOps?.readFile ?? options?.readFile ?? readFile;
 
   return createServer(async (req, res) => {
     try {
-      const url = new URL(req.url ?? "/", `http://localhost:${PORT}`);
-      const pathname = decodeURIComponent(url.pathname);
+      let pathname: string;
+      try {
+        const url = new URL(req.url ?? "/", `http://localhost:${PORT}`);
+        pathname = decodeURIComponent(url.pathname);
+      } catch {
+        // benign-catch: malformed request URL or percent-encoding returns HTTP 400
+        sendBadRequest(req, res);
+        return;
+      }
+
+      if (pathname.includes("\0")) {
+        sendBadRequest(req, res);
+        return;
+      }
 
       if (pathname === "/api/health") {
         await handleWebApiHandler(req, res, "/api/health", handleHealthRequest, {
@@ -716,7 +865,7 @@ export function createAppServer(options?: AppServerOptions): Server {
       }
 
       if (pathname.toLowerCase().endsWith(".map")) {
-        sendCrawlFileNotFound(req, res);
+        sendStaticFileNotFound(req, res);
         return;
       }
 
@@ -731,26 +880,45 @@ export function createAppServer(options?: AppServerOptions): Server {
       const safeRelPath = normalize(pathname)
         .replace(/^(\.\.[/\\])+/, "")
         .replace(/^[/\\]+/, "");
-      const candidatePath = join(staticRoot, safeRelPath);
+      const candidatePath = resolve(staticRoot, safeRelPath);
 
-      if (safeRelPath.length > 0 && candidatePath.startsWith(staticRoot)) {
+      if (safeRelPath.length > 0 && isPathWithinRoot(staticRoot, candidatePath)) {
         if (staticCache.get(candidatePath) !== undefined) {
-          await serveFile(req, res, candidatePath, pathname, staticCache, readFileFn, isHead);
+          await serveFile(
+            req,
+            res,
+            candidatePath,
+            pathname,
+            staticCache,
+            statFn,
+            readFileFn,
+            isHead,
+          );
           return;
         }
         try {
           const info = await statFn(candidatePath);
           if (info.isFile()) {
-            await serveFile(req, res, candidatePath, pathname, staticCache, readFileFn, isHead);
+            await serveFile(
+              req,
+              res,
+              candidatePath,
+              pathname,
+              staticCache,
+              statFn,
+              readFileFn,
+              isHead,
+              info,
+            );
             return;
           }
         } catch {
-          // benign-catch: missing static asset falls through to SPA index unless explicit crawl asset
+          // benign-catch: missing static asset falls through to 404 for asset paths or SPA index.html fallback
         }
       }
 
-      if (pathname in EXPLICIT_CRAWL_CONTENT_TYPES || isServiceWorkerAsset(pathname)) {
-        sendCrawlFileNotFound(req, res);
+      if (isNonSpaAssetPath(pathname)) {
+        sendStaticFileNotFound(req, res);
         return;
       }
 
@@ -760,6 +928,7 @@ export function createAppServer(options?: AppServerOptions): Server {
         join(staticRoot, "index.html"),
         "/index.html",
         staticCache,
+        statFn,
         readFileFn,
         isHead,
       );
